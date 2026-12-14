@@ -456,8 +456,8 @@ void WarpTests() {
   const DWORD savedTop = ptiming::g_topTid.load();
   const uint64_t savedFrame = ptiming::g_execFrame.load();
   // The frame id is ptiming::g_execFrame for the whole test (early_shaders.h VbFrame): with g_quadFrame 0, as when no
-  // earlier test of the process counted a Quad Views frame, the id is another one, and setting it midway made the id jump (one frame
-  // drawn stock: "bbpk R2" failed whenever this test ran alone).
+  // earlier test of the process counted a Quad Views frame, the id is another one, and setting it midway made the id
+  // jump (one frame drawn stock: "bbpk R2" failed whenever this test ran alone).
   const uint64_t savedQuad = g_quadFrame.load();
   g_quadFrame = 1;
   eshd::g_ctx = r.w.c, eshd::g_dev = r.w.d;

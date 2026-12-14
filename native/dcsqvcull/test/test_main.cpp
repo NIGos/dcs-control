@@ -2746,7 +2746,11 @@ int main(int argc, char** argv) {
   if (QvGroup("treestest")) treestest::Run();      // N4: distant trees by what limits (pure rule on synthetic seconds, perf_mon wiring)
   if (QvGroup("ipdsparsetest")) ipdsparsetest::Run();  // extended IPD dormancy (CockpitIpdLearnSparse) and the R2 / sparse keys' defaults
   if (QvTimingGroup("fabtest")) fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
-  if (QvGroup("diagtest")) diagtest::Run();       // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
+  // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
+  if (QvGroup("diagtest")) {
+    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
+    diagtest::Run();
+  }
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
@@ -2804,7 +2808,11 @@ int main(int argc, char** argv) {
   if (QvGroup("gatest")) gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
   if (QvGpuGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   if (QvGroup("gaptest")) gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
-  if (QvGroup("estest")) estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
+  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
+  if (QvGroup("estest")) {
+    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
+    estest::Run();
+  }
   if (QvGroupWith("vbsptest", "sitest 1")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   if (QvGroup("vbpintest")) vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
   if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)

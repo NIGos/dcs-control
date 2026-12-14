@@ -94,6 +94,9 @@ void EmptyTests() {
   ID3D11Device* const savedDev = eshd::g_dev;
   const DWORD savedTop = ptiming::g_topTid.load();
   const uint64_t savedFrame = ptiming::g_execFrame.load();
+  // Quad Views frames counted: the frame id is g_execFrame (early_shaders.h VbFrame), whatever ran before this test.
+  const uint64_t savedQuad = g_quadFrame.load();
+  g_quadFrame = 1;
   eshd::g_ctx = r.w.c, eshd::g_dev = r.w.d;
   for (int k = 0; k < eshd::kDkCount; ++k) eshd::g_slot[k] = DcsQv_ContextSlot(eshd::kDkNames[k]);
   eshd::g_stopping = false, eshd::g_fault = false;
@@ -203,6 +206,7 @@ void EmptyTests() {
   eshd::g_ctx = savedCtx, eshd::g_dev = savedDev;
   ptiming::g_topTid = savedTop;
   ptiming::g_execFrame = savedFrame;
+  g_quadFrame = savedQuad;
   g_every = 8;
 }
 
