@@ -1347,6 +1347,7 @@ void* const kHooks[kDkCount] = {
     reinterpret_cast<void*>(&E_DispatchInd)};
 bool g_indParked = false;  // BillboardFastReject: the indirect entry is d3d11's again, put back by ParkIndirect
 void ParkIndirect();
+void UnparkSrvPoints();
 void Rearm(Ctx* c) {
   if (c != g_ctx || g_armDepth < 0 || !g_vt || *reinterpret_cast<void***>(c) != g_vt) return;
   // Stopping (Shutdown restores the slots) or faulted (the pass end takes the arms out): never armed again.
@@ -1354,9 +1355,12 @@ void Rearm(Ctx* c) {
   for (int k = 0; k < kDkCount; ++k) {
     if (!g_armed[k]) continue;
     // BillboardFastReject: the next indirect draw's noted state is one the prefilter rejects: d3d11's entry, not ours
-    if (k == kDIdxInd && vbsp::g_rt.fast && vbsp::RejectNowCached()) {
-      ParkIndirect();
-      continue;
+    if (k == kDIdxInd && vbsp::g_rt.fast) {
+      if (vbsp::FastRejects()) {
+        ParkIndirect();
+        continue;
+      }
+      UnparkSrvPoints();
     }
     void* cur = g_vt[g_slot[k]];
     if (cur == kHooks[k] || d3ds::InPayload(cur) || !fixdepth::InD3d11(cur)) continue;
@@ -1377,6 +1381,7 @@ void Rearm(Ctx* c) {
 // back after forwarding: d3d11's current entry (normal or "after flush") becomes the original, as Rearm does. A setter
 // slot holding another hook of this payload or another module's is not taken (counted).
 enum Rp : int { kRpVsSrv, kRpPsSrv, kRpIaVb, kRpIaIb, kRpCount };
+extern void* const kRpHooks[kRpCount];  // below
 const char* const kRpNames[kRpCount] = {"VSSetShaderResources", "PSSetShaderResources", "IASetVertexBuffers",
                                         "IASetIndexBuffer"};
 int g_rpSlot[kRpCount] = {-1, -1, -1, -1};
@@ -1385,14 +1390,40 @@ bool g_rpArmed[kRpCount] = {};
 std::atomic<uint64_t> g_rpRefused{0}, g_rpRearms{0}, g_rpHeld{0};
 // BillboardFastReject (vb_spread.h g_fastReject): our hook out of the DrawIndexedInstancedIndirect slot, d3d11's entry
 // it forwards to (g_orig) back in it, while the noted IA state is one the prefilter rejects. Only our own hook is taken
-// out: a slot d3d11 rewrote since (a toggle) or another hook holds is left as it is (it already bypasses ours). The
+// out: a slot d3d11 rewrote since (a toggle) already bypasses ours, and its entry is the one the hook goes over next. The
 // slot still holding our hook means d3d11 wrote nothing there since we did, so g_orig is the entry it would hold.
+// The SRV re-arm points go out with it: a rejected state has no hook to keep in the slot, and only the IA setters and our
+// own draw hook can change the verdict (vb_spread.h). Another hook in front of ours (it forwards to us): nothing is
+// marked parked, so every setter goes on asking.
 void ParkIndirect() {
+  if (vbsp::g_rt.parked && g_vt[g_slot[kDIdxInd]] != kHooks[kDIdxInd]) return;
   void** const slot = &g_vt[g_slot[kDIdxInd]];
-  if (*slot != kHooks[kDIdxInd]) return;
-  d3ds::WriteTablePointer(slot, g_orig[kDIdxInd]);
+  void* const cur = *slot;
+  if (cur == kHooks[kDIdxInd]) {
+    d3ds::WriteTablePointer(slot, g_orig[kDIdxInd]);
+    vbsp::CountRt(vbsp::c_fastParks);
+  } else if (d3ds::InPayload(cur) || !fixdepth::InD3d11(cur)) {
+    return;
+  } else {
+    g_orig[kDIdxInd] = cur;
+  }
   g_indParked = true;
-  vbsp::CountRt(vbsp::c_fastParks);
+  for (int k : {kRpVsSrv, kRpPsSrv})
+    if (g_rpArmed[k] && g_vt[g_rpSlot[k]] == kRpHooks[k]) d3ds::WriteTablePointer(&g_vt[g_rpSlot[k]], g_rpOrig[k]);
+  vbsp::g_rt.parked = true;
+}
+// The state is a candidate's again: the SRV re-arm points back over d3d11's own entries, before the indirect hook. One
+// that something else took meanwhile stays out until a later call finds d3d11's entry there.
+void UnparkSrvPoints() {
+  vbsp::g_rt.parked = false;
+  for (int k : {kRpVsSrv, kRpPsSrv}) {
+    if (!g_rpArmed[k]) continue;
+    void* const cur = g_vt[g_rpSlot[k]];
+    if (cur == kRpHooks[k]) continue;
+    if (cur != g_rpOrig[k] && (d3ds::InPayload(cur) || !fixdepth::InD3d11(cur))) continue;
+    g_rpOrig[k] = cur;
+    d3ds::WriteTablePointer(&g_vt[g_rpSlot[k]], kRpHooks[k]);
+  }
 }
 // The DrawIndexedInstancedIndirect entry back (render thread, after a re-arm point forwarded).
 void RearmIndirect(Ctx* c) {
@@ -1400,13 +1431,17 @@ void RearmIndirect(Ctx* c) {
     return;
   if (g_stopping.load(std::memory_order_relaxed) || g_fault.load(std::memory_order_relaxed)) return;
   // BillboardFastReject: a rejected state keeps (or puts) d3d11's own entry in the slot; DCS's draw skips the hook
-  if (vbsp::g_rt.fast && vbsp::RejectNowCached()) {
-    ParkIndirect();
-    return;
+  if (vbsp::g_rt.fast) {
+    if (vbsp::FastRejects()) {
+      ParkIndirect();
+      return;
+    }
+    UnparkSrvPoints();
   }
   void* cur = g_vt[g_slot[kDIdxInd]];
   if (cur == kHooks[kDIdxInd]) return;
-  if (d3ds::InPayload(cur) || !fixdepth::InD3d11(cur)) {
+  // (what we parked is taken back whatever it is: an arm chained in front of another module's hook parks that hook)
+  if (!(g_indParked && cur == g_orig[kDIdxInd]) && (d3ds::InPayload(cur) || !fixdepth::InD3d11(cur))) {
     g_rpHeld.fetch_add(1, std::memory_order_relaxed);  // another hook in front: it forwards to whatever it adopted
     return;
   }
@@ -1441,15 +1476,27 @@ void STDMETHODCALLTYPE R_PsSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView*
 }
 void STDMETHODCALLTYPE R_IaVb(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* o) {
   reinterpret_cast<IaVbFn>(g_rpOrig[kRpIaVb])(c, s, n, b, st, o);
-  if (c == g_ctx && !t_inHook) vbsp::NoteVb(s, n, b, st, o);  // the IA prefilter (vb_spread.h, final audit A2)
+  if (c == g_ctx && !t_inHook) {
+    vbsp::NoteVb(s, n, b, st, o);  // the IA prefilter (vb_spread.h, final audit A2)
+    if (vbsp::g_rt.fast) {         // BillboardFastReject: parked and still rejected: nothing to put back
+      vbsp::FastNoteVb();
+      if (vbsp::g_rt.parked && vbsp::FastRejects()) return;
+    }
+  }
   RearmIndirectSeh(c);
 }
 void STDMETHODCALLTYPE R_IaIb(Ctx* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
   reinterpret_cast<IaIbFn>(g_rpOrig[kRpIaIb])(c, b, f, o);
-  if (c == g_ctx && !t_inHook) vbsp::NoteIb(b, f, o);  // the IA prefilter (vb_spread.h, final audit A2)
+  if (c == g_ctx && !t_inHook) {
+    vbsp::NoteIb(b, f, o);  // the IA prefilter (vb_spread.h, final audit A2)
+    if (vbsp::g_rt.fast) {  // BillboardFastReject: as R_IaVb
+      vbsp::FastNoteIb();
+      if (vbsp::g_rt.parked && vbsp::FastRejects()) return;
+    }
+  }
   RearmIndirectSeh(c);
 }
-void* const kRpHooks[kRpCount] = {reinterpret_cast<void*>(&R_VsSrv), reinterpret_cast<void*>(&R_PsSrv),
+extern void* const kRpHooks[kRpCount] = {reinterpret_cast<void*>(&R_VsSrv), reinterpret_cast<void*>(&R_PsSrv),
                                   reinterpret_cast<void*>(&R_IaVb), reinterpret_cast<void*>(&R_IaIb)};
 // At the begin of a pass armed for the spread (after Arm took the indirect entry): the setters' slots that hold
 // d3d11's own entry (or our hook from an earlier arm). Returns how many are armed.
@@ -1590,11 +1637,11 @@ bool Disarm() {
     g_armed[k] = false;
     if (g_vt && g_vt[g_slot[k]] == kHooks[k])
       d3ds::WriteTablePointer(&g_vt[g_slot[k]], g_orig[k]);
-    else if (!(k == kDIdxInd && g_indParked && g_vt && g_vt[g_slot[k]] == g_orig[k]))  // parked: d3d11's already
-      kept = false;
+    else if (!(k == kDIdxInd && g_indParked && g_vt && (g_vt[g_slot[k]] == g_orig[k] || fixdepth::InD3d11(g_vt[g_slot[k]]))))
+      kept = false;  // (parked: d3d11's own entry is there already, not a lost arm)
   }
   g_indParked = false;
-  if (vbsp::g_rt.fast) vbsp::g_rt.fast = false;  // BillboardFastReject: the pass's parking ends with its arm
+  vbsp::g_rt.fast = vbsp::g_rt.parked = false;  // BillboardFastReject: the pass's parking ends with its arm
   if (!kept) g_armLost.fetch_add(1, std::memory_order_relaxed);
   return kept;
 }
@@ -1752,6 +1799,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
         // BillboardFastReject: parking needs every re-arm point (they note the IA state and put the hook back)
         g_indParked = false;
         vbsp::g_rt.fast = vbsp::g_rt.fast && points >= kRpCount;
+        if (vbsp::g_rt.fast && vbsp::FastSampleFrame(vbsp::g_rt.frame)) vbsp::g_rt.fast = false, vbsp::FastSamplePass();
         if (vbsp::g_rt.fast) vbsp::CountRt(vbsp::c_fastPasses);
         vbsp::PassArmed(true, armed && g_armed[kDIdxInd]);
       } else {

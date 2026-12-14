@@ -416,15 +416,27 @@ std::atomic<bool> g_prefilterOff{false};
 std::atomic<bool> g_sizeCacheOff{false};  // [D3D] BillboardVbSpreadTiming bit 4: the prefilter's size cache off (A/B)
 std::atomic<bool> g_sizeCacheLeanOff{false};  // [D3D] RtLeanOff bit 32768 (perception_tick.inc): the same, frame A/B-able
 std::atomic<bool> g_cpuCost{false};
+inline bool SizeCacheOn() {
+  return !g_sizeCacheOff.load(std::memory_order_relaxed) && !g_sizeCacheLeanOff.load(std::memory_order_relaxed);
+}
 // [D3D] BillboardFastReject (audit 2026-12-14 O2; default 0, live, dev ini until flown): a draw the prefilter rejects
-// never enters the draw hook. In a pass armed for the spread alone (no census, SSAO, heat, timing or count arm), the
-// re-arm setters (early_shaders.h RearmIndirect, after DCS's IA / SRV set) and the hook's own Post ask the prefilter's
-// verdict on the noted state (RejectNowCached: cached, recomputed when a note, the size table, the pass or a prefilter
-// key changed); a reject puts d3d11's own DrawIndexedInstancedIndirect entry back in the slot ("parked"), so DCS's next
-// draw goes to d3d11 directly; a pass-on puts the hook back. The decision is the prefilter's, on the same notes, so
-// a parked draw is one the hook would have rejected without a D3D call; every other draw takes the hook as before.
-// One-way like the prefilter itself: a key toggled by the worker between a setter and the draw can at worst leave one
-// draw on DCS's own binding (stock, the same image). Its line: "vb spread fast reject: ..." (LogPrefilter).
+// never enters the draw hook. In a pass armed for the spread alone (no census, SSAO, heat, timing or count arm) a noted
+// state the prefilter rejects puts d3d11's own DrawIndexedInstancedIndirect entry back in the slot ("parked"), so DCS's
+// next draws go to d3d11 directly; a state it passes on puts the hook back (early_shaders.h ParkIndirect /
+// RearmIndirect). The decision is the prefilter's, on the same notes, so a parked draw is one the hook would have
+// rejected without a D3D call; every other draw takes the hook as before. Its line: "vb spread fast reject: ..."
+// (LogPrefilter).
+// What it costs (flight 20261214-1315: ~3,800 rejected draws, but ~19,700 setter calls per frame, each asking for a
+// verdict; -0.196 ms [-0.610, +0.219], not resolved), so the verdict is asked only where it can change (FastRejects):
+//   - its inputs are the two IA notes, the size table and the keys. The keys are latched for the pass. The size table
+//     changes between passes and inside our own draw hook (NoteSize), whose Post asks again. So while parked only the
+//     IASetVertexBuffers / IASetIndexBuffer notes can end it, and the two SRV setters leave the table with the indirect
+//     entry (d3d11's own entries, no hook: half of the setter calls) and come back with it;
+//   - a note first compares its own form (format, stride, offset, null), kept per buffer: a bad form on either side
+//     answers without the size table; the sizes are looked up once both forms are a billboard's, once per pointer;
+//   - parked and still rejected: nothing else runs (no slot read, no SEH frame, no second verdict).
+// One-way like the prefilter itself: a key toggled by the worker inside a parking pass acts from the next pass; until
+// then a draw rejected under the old keys stays on DCS's own binding (stock, the same image).
 std::atomic<bool> g_fastReject{false};
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
@@ -500,7 +512,7 @@ constexpr int kSizeSlots = 512;
 constexpr uint64_t kSizeTtl = 10000;
 uint64_t g_sizePass = 0;  // selected top-level passes begun (render thread): the size cache's clock
 // BillboardFastReject: moves at every change of what KnownSize can answer (a size written, the tables cleared, the
-// clock above moved), so a cached prefilter verdict is dropped with it (render thread).
+// clock above moved), so the sizes FastSizeRejects remembers are dropped with it (render thread).
 uint64_t g_sizeGen = 0;
 struct SizeSlot {
   const void* p = nullptr;
@@ -606,13 +618,17 @@ struct Rt {
   UINT ibOffSet = 0;
   ID3D11Buffer* vbSet = nullptr;  // pointer only, never dereferenced
   UINT vbStrideSet = 0, vbOffSet = 0;
-  // BillboardFastReject: the prefilter's verdict on the notes above (RejectNowCached), valid while vOk and the size
-  // table's generation and the prefilter keys are those it was computed with; fast = this pass may park the entry
-  // (latched at the pass begin; early_shaders.h adds its own conditions).
-  bool vOk = false, vReject = false;
-  uint8_t vKeys = 0;
-  uint64_t vGen = 0;
-  bool fast = false;
+  // BillboardFastReject. fast = this pass may park the entry, fastSize = its size cache is on (both latched at the pass
+  // begin; early_shaders.h adds its own conditions). parked = the last verdict was a reject and neither our indirect hook
+  // nor the SRV re-arm points are in the table (early_shaders.h ParkIndirect). ibBad / vbBad = the noted form alone
+  // refuses the draw (FastNoteIb / FastNoteVb). fastIb / fastVb = the pointers whose size verdict is known at the size
+  // generation fastGen. fastSample = a spread-alone pass of a frame left unparked to count its hooked rejects.
+  bool fast = false, fastSize = false, parked = false, fastSample = false;
+  bool ibBad = false, vbBad = false, fastIbBad = false, fastVbBad = false;
+  const void *fastIb = nullptr, *fastVb = nullptr;
+  uint64_t fastGen = 0;
+  uint64_t fastChecks = 0, fastLookups = 0;  // since the pass began (plain: added to the counters at its end)
+  uint64_t fastSampleFrame = ~0ull;          // the last frame counted as left unparked
   // rt_measure.h ([RtMeasure] EmptyIndirect, measure only): the counted pass's index (-1: not counted) and whether the
   // pass is armed for the count alone (the spread does not select it: no spread, no timing, no spread counters)
   int countPass = -1;
@@ -649,11 +665,19 @@ inline uint64_t TakeRt(const std::atomic<uint64_t>& c, uint64_t& base) {
   base = v;
   return d;
 }
-// A selected pass begins (PassBegin; the tests): no note yet, the size cache's clock one pass on, every cached
-// prefilter verdict dropped.
+// BillboardFastReject's counters (CountRt / TakeRt); the pass's plain ones are added at its end.
+std::atomic<uint64_t> c_fastChecks{0}, c_fastLookups{0}, c_fastParks{0}, c_fastUnparks{0}, c_fastPasses{0},
+    c_fastHooked{0}, c_fastSampleFrames{0}, c_fastSampled{0};
+inline void FastFlush() {
+  if (!g_rt.fastChecks) return;
+  CountRt(c_fastChecks, g_rt.fastChecks), CountRt(c_fastLookups, g_rt.fastLookups);
+  g_rt.fastChecks = g_rt.fastLookups = 0;
+}
+// A selected pass begins (PassBegin; the tests): no note yet, the size cache's clock one pass on, every remembered
+// size verdict dropped.
 inline void NewPassNotes() {
   g_rt.ibKnown = g_rt.vbKnown = false;
-  g_rt.vOk = false;
+  g_rt.ibBad = g_rt.vbBad = false;
   ++g_sizePass;
   ++g_sizeGen;
 }
@@ -834,7 +858,7 @@ void FrameStep(Ctx* c, ID3D11Device* d, uint64_t frame) {
 // pass wants the DrawIndexedInstancedIndirect arm (a spread or any timing bit).
 bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   g_rt.inPass = false;
-  g_rt.fast = false;
+  g_rt.fast = g_rt.parked = g_rt.fastSample = false;
   g_rt.passOpen = false;
   g_rt.passTs = -1;
   g_rt.oneWriter = SmallRt(kSr2VbCount);  // small RT 2: live, per pass
@@ -891,6 +915,7 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   g_rt.fast = g_fastReject.load(std::memory_order_relaxed) && !timing && g_rt.countPass < 0 &&
               !g_prefilterOff.load(std::memory_order_relaxed) && !g_cpuCost.load(std::memory_order_relaxed) &&
               !srt2::Timing();
+  g_rt.fastSize = SizeCacheOn();
   g_rt.stride = ps.stride;  // 0 in a pass selected for timing only
   g_rt.timing = timing;
   // packing: G-buffer passes (the cascades were never measured), the flat shadow pass with BillboardPack + 256 (k16flat),
@@ -917,7 +942,8 @@ void PassEnd(Ctx* c, ID3D11Device* d) {
   if (g_rt.passTs >= 0) AddPair(g_rt.passTs, Stamp(c, d), g_rt.passKind);
   g_rt.passOpen = false;
   g_rt.inPass = false;
-  g_rt.fast = false;
+  g_rt.fast = g_rt.fastSample = false;
+  FastFlush();
   g_rt.passTs = -1;
   g_rt.countPass = -1;
   g_rt.countOnly = false;
@@ -1028,11 +1054,9 @@ void LogIa(const DrawIa& ia, Match m) {
 // The IA prefilter's notes (early_shaders.h re-arm setters, render thread, DCS's context, outside our own hooks).
 inline void NoteIb(ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
   g_rt.ibSet = b, g_rt.ibFmtSet = f, g_rt.ibOffSet = o, g_rt.ibKnown = true;
-  g_rt.vOk = false;
 }
 inline void NoteVb(UINT start, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* o) {
   if (start > 0 || n == 0) return;  // slot 0 untouched
-  g_rt.vOk = false;
   if (!b || !st || !o) { g_rt.vbKnown = false; return; }
   g_rt.vbSet = b[0], g_rt.vbStrideSet = st[0], g_rt.vbOffSet = o[0], g_rt.vbKnown = true;
 }
@@ -1048,13 +1072,11 @@ inline bool PassedOn(bool sizeCache) {
   if (!sizeCache || !KnownSize(g_rt.ibSet, g_sizePass) || !KnownSize(g_rt.vbSet, g_sizePass)) return CountRt(c_passNoSize), false;
   return CountRt(c_passMatch), false;
 }
-// The prefilter's verdict on the notes, nothing counted (PrefilterRejects counts it; RejectNowCached caches it):
+// The prefilter's verdict on the notes, nothing counted (PrefilterRejects counts it; FastRejects is the same verdict
+// asked piece by piece):
 // kPfPass, or rejected by the noted form (format, stride, offset, no buffer) or by the size cache. sizeCache: the size
 // cache is on (neither A/B key sets it off). Called with the prefilter on (BillboardVbSpreadTiming bit 2 clear).
 enum PfVerdict : int { kPfPass = 0, kPfForm = 1, kPfSize = 2 };
-inline bool SizeCacheOn() {
-  return !g_sizeCacheOff.load(std::memory_order_relaxed) && !g_sizeCacheLeanOff.load(std::memory_order_relaxed);
-}
 inline int PrefilterVerdict(bool sizeCache) {
   if (g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0)) return kPfForm;
   if (g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0)) return kPfForm;
@@ -1080,25 +1102,51 @@ inline bool PrefilterRejects() {
   if (g_sizeAssoc) PassedOn(sizeCache);  // R2's reasons: key 1 only
   return false;
 }
-// BillboardFastReject (render thread): the same verdict as PrefilterRejects on the current notes, cached between the
-// changes of its inputs (a note: NoteIb / NoteVb / NewPassNotes clear vOk; the size table: g_sizeGen; the prefilter
-// keys, read each time). Counted: verdicts computed and taken from the cache (the line's "negative checks").
-std::atomic<uint64_t> c_fvComputed{0}, c_fvCached{0}, c_fastParks{0}, c_fastUnparks{0}, c_fastPasses{0}, c_fastHooked{0};
-inline uint8_t PfKeys() {
-  return static_cast<uint8_t>((g_prefilterOff.load(std::memory_order_relaxed) ? 1 : 0) |
-                              (g_sizeCacheOff.load(std::memory_order_relaxed) ? 2 : 0) |
-                              (g_sizeCacheLeanOff.load(std::memory_order_relaxed) ? 4 : 0) | (g_sizeAssoc ? 8 : 0));
+// BillboardFastReject (render thread, a parking pass): the same verdict as PrefilterVerdict(g_rt.fastSize) on the
+// current notes, asked piece by piece. FastNoteIb / FastNoteVb run right after NoteIb / NoteVb and keep each buffer's
+// form verdict; FastRejects answers from the two forms, and only when both are a billboard's from the size table.
+inline void FastNoteIb() {
+  g_rt.ibBad = g_rt.ibKnown && (!g_rt.ibSet || g_rt.ibFmtSet != DXGI_FORMAT_R32_UINT || g_rt.ibOffSet != 0);
 }
-inline bool RejectNowCached() {
-  const uint8_t k = PfKeys();
-  if (g_rt.vOk && g_rt.vGen == g_sizeGen && g_rt.vKeys == k) {
-    CountRt(c_fvCached);
-    return g_rt.vReject;
+inline void FastNoteVb() {
+  g_rt.vbBad = g_rt.vbKnown && (!g_rt.vbSet || g_rt.vbStrideSet != kVertexBytes || g_rt.vbOffSet != 0);
+}
+// Both forms pass (a known note's pointer is not null): the sizes, looked up once per pointer and size generation.
+inline bool FastSizeRejects() {
+  if (g_rt.fastGen != g_sizeGen) g_rt.fastIb = g_rt.fastVb = nullptr, g_rt.fastGen = g_sizeGen;
+  if (g_rt.ibKnown) {
+    if (g_rt.fastIb != g_rt.ibSet) {
+      const UINT n = KnownSize(g_rt.ibSet, g_sizePass);
+      g_rt.fastIb = g_rt.ibSet, g_rt.fastIbBad = n && n != kIndexBytes;
+      ++g_rt.fastLookups;
+    }
+    if (g_rt.fastIbBad) return true;
   }
-  g_rt.vReject = !(k & 1) && PrefilterVerdict((k & 6) == 0) != kPfPass;
-  g_rt.vOk = true, g_rt.vGen = g_sizeGen, g_rt.vKeys = k;
-  CountRt(c_fvComputed);
-  return g_rt.vReject;
+  if (g_rt.vbKnown) {
+    if (g_rt.fastVb != g_rt.vbSet) {
+      const UINT n = KnownSize(g_rt.vbSet, g_sizePass);
+      g_rt.fastVb = g_rt.vbSet, g_rt.fastVbBad = n && n != kSrcBytes;
+      ++g_rt.fastLookups;
+    }
+    if (g_rt.fastVbBad) return true;
+  }
+  return false;
+}
+inline bool FastRejects() {
+  ++g_rt.fastChecks;
+  if (g_rt.ibBad || g_rt.vbBad) return true;
+  return g_rt.fastSize && FastSizeRejects();
+}
+// What a parking pass saves cannot be seen while it parks (the draws go to d3d11 without us): every kFastSampleEvery-th
+// frame its passes are left unparked and the draws the prefilter rejects in the hook are counted.
+constexpr uint64_t kFastSampleEvery = 128;
+inline bool FastSampleFrame(uint64_t frame) { return frame % kFastSampleEvery == 0; }
+inline void FastSamplePass() {
+  g_rt.fastSample = true;
+  if (g_rt.fastSampleFrame != g_rt.frame) {
+    g_rt.fastSampleFrame = g_rt.frame;
+    CountRt(c_fastSampleFrames);
+  }
 }
 std::atomic<uint64_t> c_preTicks{0}, c_preCalls{0};
 // The worker's bases of the render thread's per-draw counters (TakeRt; small RT 2).
@@ -1106,30 +1154,39 @@ struct RtBases {
   uint64_t passNoNote = 0, passNoSize = 0, passMatch = 0;
   uint64_t prefiltered = 0, prefilteredSize = 0, preTicks = 0, preCalls = 0, drawsSeen = 0, drawsSpread = 0, drawsStock = 0, nearMiss = 0,
            flatSeen = 0, flatSpread = 0, flatStock = 0, flatIndirect = 0, indirect = 0;
-  uint64_t fvComputed = 0, fvCached = 0, fastParks = 0, fastUnparks = 0, fastPasses = 0, fastHooked = 0;  // BillboardFastReject
+  uint64_t fastChecks = 0, fastLookups = 0, fastParks = 0, fastUnparks = 0, fastPasses = 0, fastHooked = 0,
+           fastSampleFrames = 0, fastSampled = 0;  // BillboardFastReject
 };
 RtBases g_rtBase;
 // The prefilter line's counters dropped (a new window): their bases moved to their current values.
 inline void DropPrefilter() {
   TakeRt(c_passNoNote, g_rtBase.passNoNote), TakeRt(c_passNoSize, g_rtBase.passNoSize), TakeRt(c_passMatch, g_rtBase.passMatch);
   TakeRt(c_prefiltered, g_rtBase.prefiltered), TakeRt(c_prefilteredSize, g_rtBase.prefilteredSize), TakeRt(c_preTicks, g_rtBase.preTicks), TakeRt(c_preCalls, g_rtBase.preCalls);
-  TakeRt(c_fvComputed, g_rtBase.fvComputed), TakeRt(c_fvCached, g_rtBase.fvCached), TakeRt(c_fastParks, g_rtBase.fastParks);
+  TakeRt(c_fastChecks, g_rtBase.fastChecks), TakeRt(c_fastLookups, g_rtBase.fastLookups), TakeRt(c_fastParks, g_rtBase.fastParks);
   TakeRt(c_fastUnparks, g_rtBase.fastUnparks), TakeRt(c_fastPasses, g_rtBase.fastPasses), TakeRt(c_fastHooked, g_rtBase.fastHooked);
+  TakeRt(c_fastSampleFrames, g_rtBase.fastSampleFrames), TakeRt(c_fastSampled, g_rtBase.fastSampled);
 }
-// BillboardFastReject's window line (pure: the tests). The negative checks: draws the prefilter rejected inside the
-// draw hook (prefiltered; key 0: every rejected draw) and verdicts on the notes outside it (computed / from the cache);
-// parked draws are not seen (they go to d3d11 directly), so a key-1 window's indirect / prefiltered counts are only
-// the draws that still took the hook.
-inline std::string FastRejectLine(int block, bool key, uint64_t frames, uint64_t passes, uint64_t prefiltered, uint64_t hooked,
-                                  uint64_t computed, uint64_t cached, uint64_t parks, uint64_t unparks) {
+// BillboardFastReject's window line (pure: the tests). The cost side: draws the prefilter still rejected inside the draw
+// hook (prefiltered; key 0: every rejected draw) and the verdicts asked outside it, of which size table lookups. The
+// gain side: the hooked rejects avoided per frame, counted on the frames left unparked (FastSampleFrame; their draws are
+// also in "negative checks in the hook"). Parked draws are not seen, so a key-1 window's indirect / prefiltered counts
+// are only the draws that still took the hook.
+struct FastCounts {
+  uint64_t passes = 0, prefiltered = 0, hooked = 0, checks = 0, lookups = 0, parks = 0, unparks = 0, sampleFrames = 0, sampled = 0;
+};
+inline std::string FastRejectLine(int block, bool key, uint64_t frames, const FastCounts& n) {
   const double f = frames ? double(frames) : 1.0;
-  char b[512];
+  char avoided[96] = "not counted (no frame left unparked)";
+  if (n.sampleFrames)
+    snprintf(avoided, sizeof(avoided), "%.1f/f (counted on %llu frames left unparked)",
+             double(n.sampled) / double(n.sampleFrames), static_cast<unsigned long long>(n.sampleFrames));
+  char b[640];
   snprintf(b, sizeof(b),
            "vb spread fast reject: block=%d [D3D] BillboardFastReject=%d | passes parking %.2f/f | negative checks in the "
-           "hook %.1f/f (of which in parking passes %.1f/f) | verdicts outside it computed %.1f/f, cached %.1f/f | entry "
-           "parked %.1f/f, hook back %.1f/f",
-           block, key ? 1 : 0, double(passes) / f, double(prefiltered) / f, double(hooked) / f, double(computed) / f,
-           double(cached) / f, double(parks) / f, double(unparks) / f);
+           "hook %.1f/f (of which in parking passes %.1f/f) | checks outside it %.1f/f, size lookups %.1f/f | entry "
+           "parked %.1f/f, hook back %.1f/f | hooked rejects avoided %s",
+           block, key ? 1 : 0, double(n.passes) / f, double(n.prefiltered) / f, double(n.hooked) / f, double(n.checks) / f,
+           double(n.lookups) / f, double(n.parks) / f, double(n.unparks) / f, avoided);
   return b;
 }
 bool DrawPreBody(Ctx* c, ID3D11Device* d);
@@ -1154,11 +1211,14 @@ inline void LogPrefilter(uint64_t frames, int block) {
       block, double(nn) / fr, double(ns) / fr, double(nm) / fr,
       g_sizeAssoc ? "4-way" : "direct-mapped; reasons not counted with BillboardPrefilterCache=0");
   RtBases& rb = g_rtBase;
-  const uint64_t fc = TakeRt(c_fvComputed, rb.fvComputed), fk = TakeRt(c_fvCached, rb.fvCached),
-                 fp = TakeRt(c_fastParks, rb.fastParks), fu = TakeRt(c_fastUnparks, rb.fastUnparks),
-                 fa = TakeRt(c_fastPasses, rb.fastPasses), fh = TakeRt(c_fastHooked, rb.fastHooked);
+  FastCounts fc;
+  fc.prefiltered = pf;
+  fc.checks = TakeRt(c_fastChecks, rb.fastChecks), fc.lookups = TakeRt(c_fastLookups, rb.fastLookups);
+  fc.parks = TakeRt(c_fastParks, rb.fastParks), fc.unparks = TakeRt(c_fastUnparks, rb.fastUnparks);
+  fc.passes = TakeRt(c_fastPasses, rb.fastPasses), fc.hooked = TakeRt(c_fastHooked, rb.fastHooked);
+  fc.sampleFrames = TakeRt(c_fastSampleFrames, rb.fastSampleFrames), fc.sampled = TakeRt(c_fastSampled, rb.fastSampled);
   const bool key = g_fastReject.load(std::memory_order_relaxed);
-  if (key || fa || fc || fp) Log("%s", FastRejectLine(block, key, frames, fa, pf, fh, fc, fk, fp, fu).c_str());
+  if (key || fc.passes || fc.checks || fc.parks || fc.sampleFrames) Log("%s", FastRejectLine(block, key, frames, fc).c_str());
 }
 bool DrawPreTimed(Ctx* c, ID3D11Device* d);
 bool DrawPre(Ctx* c, ID3D11Device* d) {
@@ -1202,6 +1262,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     ++g_rt.passIndirect;
     CountRt(c_prefiltered);
     if (g_rt.fast) CountRt(c_fastHooked);  // BillboardFastReject: a reject that still took the hook
+    if (g_rt.fastSample) CountRt(c_fastSampled);  // ... one of a frame left unparked: what parking avoids
     return false;
   }
   DrawIa ia;

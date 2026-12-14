@@ -586,6 +586,50 @@ void WarpTests() {
     Check(c_converts.load() == cv0 + 1 && c_convRecords.load() == cr0 + 3 && c_packed.load() == p0 + 3,
           "bbpk v2: 3 billboard draws in one pass execution: one conversion dispatch for 3 records, 3 packed draws");
     Check(on.size() == 3 && on == stock, "bbpk v2: each of the 3 packed draws renders byte-identically to stock");
+    // BillboardFastReject (vb_spread.h): a rejected draw (R16 indices) before each billboard: the same draws packed, the
+    // same conversion, the same pictures with the key off and on; with it on the rejected draws never reach the hook.
+    {
+      auto mixed = [&](bool key, std::vector<std::vector<uint8_t>>* imgs) {
+        vbsp::g_fastReject = key;
+        ptiming::g_execFrame = frame;
+        r.Bind(r.right);
+        eshd::OnBoundaryBody(pass, true, 0);
+        for (UINT k = 0; k < 3; ++k) {
+          r.w.c->IASetIndexBuffer(r.ib, DXGI_FORMAT_R16_UINT, 0);
+          r.w.c->DrawIndexedInstancedIndirect(r.args3, 20 * k);
+          const float cf[4] = {};
+          r.w.c->ClearRenderTargetView(r.rtv, cf);
+          r.w.c->IASetIndexBuffer(r.ib, DXGI_FORMAT_R32_UINT, 0);
+          r.w.c->DrawIndexedInstancedIndirect(r.args3, 20 * k);
+          if (imgs) imgs->push_back(r.Read());
+        }
+        eshd::OnBoundaryBody(pass, false, 0);
+        r.w.c->Flush();
+        vbsp::FrameStep(r.w.c, r.w.d, frame * 10 + 1);
+        vbsp::g_fastReject = false;
+        ++frame;
+      };
+      do mixed(false, nullptr);  // the records; on to three frames none of which is left unparked (FastSampleFrame)
+      while (frame % vbsp::kFastSampleEvery == 0 || frame % vbsp::kFastSampleEvery > vbsp::kFastSampleEvery - 4);
+      struct Got {
+        std::vector<std::vector<uint8_t>> img;
+        uint64_t packed = 0, converts = 0, hooked = 0;
+      } got[2];
+      for (int key = 0; key < 2; ++key) {
+        const uint64_t pk = c_packed.load(), cv = c_converts.load(), pf = vbsp::c_prefiltered.load();
+        mixed(key != 0, &got[key].img);
+        got[key].packed = c_packed.load() - pk, got[key].converts = c_converts.load() - cv;
+        got[key].hooked = vbsp::c_prefiltered.load() - pf;
+      }
+      printf("  bbpk fast reject: key 0 packed %llu, converts %llu, rejected in the hook %llu; key 1 packed %llu, converts %llu, "
+             "rejected in the hook %llu\n",
+             (unsigned long long)got[0].packed, (unsigned long long)got[0].converts, (unsigned long long)got[0].hooked,
+             (unsigned long long)got[1].packed, (unsigned long long)got[1].converts, (unsigned long long)got[1].hooked);
+      Check(got[0].packed == 3 && got[1].packed == 3 && got[0].converts == got[1].converts && got[0].img == stock &&
+                got[1].img == stock && got[0].hooked == 3 && got[1].hooked == 0,
+            "bbpk fast reject: key 0 and key 1 pack the same 3 draws among rejected ones, each picture stock's; at key 1 no "
+            "rejected draw takes the hook");
+    }
     // R2: the periodic check (budget spent) rotates over the pass's records: the third record's turn checks the third
     // draw, not the pass's first packed draw again
     {
