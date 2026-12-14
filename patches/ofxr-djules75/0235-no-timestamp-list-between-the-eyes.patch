@@ -1,0 +1,724 @@
+No timestamp-only list between the two eyes' optical flows (DCS Control, 2026-12-14).
+
+With two eyes to an image (Quad Views' layers under foveated frame generation) every timed pair put a command list on
+the synthesis queue that held one timestamp, behind a wait for the first eye's optical flow. The queue trace of the
+flight of 2026-12-08 (heavy, 3X) shows it as a packet of 0.13 ms of the 3D engine per synthesizer, in front of the
+second flow's own preparation. Timing is on whenever adaptive 2X/3X or the flight log is, so for everyone with them.
+
+The list is gone for two eyes as it already was for one (0012). What it told, the flow wait split between the eyes, was
+used by nothing but the log line: adaptive control takes the sum, which the pack's end and the composition's start
+give. D3D12NvidiaGpuTiming has that sum (optical_flow_microseconds) in place of the two fields;
+split_synthesis_gpu_time takes it; nvidia_gpu_stages writes it in b and 0 in c, so b + c reads old and new logs;
+scripts/summarize-flight-log.ps1 prints OpticalFlowAvg that way.
+
+Queue order: the wait in front of the list ordered nothing else. Each eye's flow names its own fence points (this
+pair's pack, the eye before it); the composition waits for the last flow, whose signal follows the others'; the slot's
+fence is signalled after the composition; the next pair's gate and both teardown paths wait for the flow fence itself,
+which also covers a second flow that could not be started. The timestamp's query index is gone too: the indexes are
+resolved together and an unwritten one may not be.
+
+Tests: the stereo motion test and the single-eye test check that pack, flow wait and composition fit in the total;
+xrfg_latency_control_tests follows the signature. Bench STEREO_LAYERS (tests/stereo_layers_bench.inc, label bench): the
+two layers as stereo images on one queue, a hash of every output byte and each synthesizer's time, at 2X and 3X.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index aa074e3..f166045 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2362,7 +2362,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         # required), labelled bench: `ctest -L bench` runs them, a build
+         # leaves them out (-LE bench). Skipped without NVIDIA hardware.
+         # DCS Control (0059): and WARM_ONE, adaptive cadence's 1X.
+-        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR WARM_ONE FOVEATED)
++        foreach(XRFG_BENCH PARALLEL_EYES DCS_MOTION COCKPIT_DEPTH OCCLUSION TRIPLE CURSOR WARM_ONE FOVEATED STEREO_LAYERS)
+             string(TOLOWER "${XRFG_BENCH}" XRFG_BENCH_NAME)
+             add_test(NAME xrfg_d3d12_bench_${XRFG_BENCH_NAME} COMMAND xrfg_d3d12_history_tests)
+             set_tests_properties(xrfg_d3d12_bench_${XRFG_BENCH_NAME} PROPERTIES
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index d5ba340..6d89c3a 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -163,6 +163,10 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
+     // finds the thread by this id).
+     presenter_transition,
++    // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
++    // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before
++    // it b and c were the first and the second eye's wait: read b + c), all in
++    // microseconds.
+     nvidia_gpu_stages,
+     nvidia_gpu_total,
+     // How long the presenter held itself back before starting a runtime frame
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index 6420603..9d70140 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -82,8 +82,9 @@ struct D3D12NvidiaGpuTiming {
+     std::uint64_t previous_serial{};
+     std::uint64_t current_serial{};
+     std::uint64_t pack_microseconds{};
+-    std::uint64_t eye0_microseconds{};
+-    std::uint64_t eye1_microseconds{};
++    // DCS Control (0235): the queue's wait for the optical flow of every eye
++    // (pack end to composition begin); it was two fields, one per eye.
++    std::uint64_t optical_flow_microseconds{};
+     std::uint64_t composition_microseconds{};
+     std::uint64_t total_microseconds{};
+     // The pair's whole GPU span, as QueryPerformanceCounter values. Zero
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index 39a396e..84762c9 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -284,9 +284,9 @@ private:
+ // ---------------------------------------------------------------------------
+ // DCS VR Control (0006): what synthesis costs the GPU.
+ //
+-// The NVIDIA path times five points: the pack (downscale) on the layer's
+-// queue, each eye's optical flow - which runs on the optical-flow engine while
+-// the queue waits for it - and the final draw. Adaptive 2X/3X was given the
++// The NVIDIA path times the pack (downscale) on the layer's queue, the eyes'
++// optical flow - which runs on the optical-flow engine while the queue waits
++// for it - and the final draw. Adaptive 2X/3X was given the
+ // whole span, so a live DCS flight's synthesis read 7.4 ms when the shader
+ // work was about 1.5: 2.9 ms per eye was the graphics queue waiting for the
+ // engine, which takes nothing from the application's rendering. The shader
+@@ -300,8 +300,7 @@ struct SynthesisGpuSplit {
+ 
+ [[nodiscard]] SynthesisGpuSplit split_synthesis_gpu_time(
+     std::uint64_t pack_microseconds,
+-    std::uint64_t eye0_microseconds,
+-    std::uint64_t eye1_microseconds,
++    std::uint64_t optical_flow_microseconds,
+     std::uint64_t composition_microseconds,
+     std::uint64_t total_microseconds) noexcept;
+ 
+diff --git a/scripts/summarize-flight-log.ps1 b/scripts/summarize-flight-log.ps1
+index 18e1412..9600578 100644
+--- a/scripts/summarize-flight-log.ps1
++++ b/scripts/summarize-flight-log.ps1
+@@ -116,8 +116,8 @@ if ($nvidiaStages.Count -gt 0 -and $nvidiaTotals.Count -gt 0) {
+     Write-Output "NVIDIA GPU timings ($($nvidiaTotals.Count) completed pairs, microseconds):"
+     [pscustomobject]@{
+         PackAvg = Get-Average -Values @($nvidiaStages | ForEach-Object A)
+-        Eye0Avg = Get-Average -Values @($nvidiaStages | ForEach-Object B)
+-        Eye1Avg = Get-Average -Values @($nvidiaStages | ForEach-Object C)
++        # Both eyes: B alone since DCS Control 0235 (C is 0), B + C in older logs.
++        OpticalFlowAvg = Get-Average -Values @($nvidiaStages | ForEach-Object { $_.B + $_.C })
+         CompositionAvg = Get-Average -Values @($nvidiaTotals | ForEach-Object A)
+         TotalAvg = Get-Average -Values @($nvidiaTotals | ForEach-Object B)
+         TotalMax = ($nvidiaTotals | Measure-Object B -Maximum).Maximum
+diff --git a/src/core/latency_control.cpp b/src/core/latency_control.cpp
+index 2c36e8a..820a8a7 100644
+--- a/src/core/latency_control.cpp
++++ b/src/core/latency_control.cpp
+@@ -258,19 +258,17 @@ LateSkipStep LateFrameSkipController::close_window(Nanoseconds now) noexcept {
+ 
+ SynthesisGpuSplit split_synthesis_gpu_time(
+     std::uint64_t pack_microseconds,
+-    std::uint64_t eye0_microseconds,
+-    std::uint64_t eye1_microseconds,
++    std::uint64_t optical_flow_microseconds,
+     std::uint64_t composition_microseconds,
+     std::uint64_t total_microseconds) noexcept {
+     SynthesisGpuSplit split{};
+     const std::uint64_t staged = pack_microseconds + composition_microseconds;
+-    const std::uint64_t waits = eye0_microseconds + eye1_microseconds;
+-    if (staged == 0 && waits == 0) {
++    if (staged == 0 && optical_flow_microseconds == 0) {
+         split.shader = static_cast<Nanoseconds>(total_microseconds) * 1000;
+         return split;
+     }
+     split.shader = static_cast<Nanoseconds>(staged) * 1000;
+-    split.optical_flow_wait = static_cast<Nanoseconds>(waits) * 1000;
++    split.optical_flow_wait = static_cast<Nanoseconds>(optical_flow_microseconds) * 1000;
+     return split;
+ }
+ 
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 71b6965..54b886c 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -310,22 +310,23 @@ const std::array kExtrasShaders{
+     }
+     return nullptr;
+ }
+-constexpr UINT kNvidiaTimestampCount = 5;
+ constexpr UINT kNvidiaTimestampPackBegin = 0;
+ constexpr UINT kNvidiaTimestampPackEnd = 1;
+-constexpr UINT kNvidiaTimestampEye0End = 2;
+-constexpr UINT kNvidiaTimestampCompositionBegin = 3;
+-constexpr UINT kNvidiaTimestampCompositionEnd = 4;
++// DCS Control (0235): no mark between the eyes' optical flows (see
++// execute_nvidia_and_signal). Every index here is written by every timed NVIDIA
++// pair: they are resolved together, and an unwritten query may not be.
++constexpr UINT kNvidiaTimestampCompositionBegin = 2;
++constexpr UINT kNvidiaTimestampCompositionEnd = 3;
+ // Two more, written by both backends, bracketing all of a pair's GPU work.
+ // The NVIDIA stage marks above stay as they are; these exist so the
+ // FidelityFX path is measurable too, and so the span can be reported as
+ // absolute times rather than only as a duration.
+-constexpr UINT kSpanBegin = 5;
+-constexpr UINT kSpanEnd = 6;
++constexpr UINT kSpanBegin = 4;
++constexpr UINT kSpanEnd = 5;
+ // DCS VR Control (0010): around the smooth cursor's detection passes.
+-constexpr UINT kCursorBegin = 7;
+-constexpr UINT kCursorEnd = 8;
+-constexpr UINT kTimestampCount = 9;
++constexpr UINT kCursorBegin = 6;
++constexpr UINT kCursorEnd = 7;
++constexpr UINT kTimestampCount = 8;
+ constexpr float kPositionToleranceMeters = 1.0e-4F;
+ constexpr float kCameraTolerance = 1.0e-5F;
+ constexpr D3D12_RESOURCE_STATES kShaderReadState =
+@@ -1752,8 +1753,6 @@ struct D3D12FrameSynthesizer::Impl {
+         // handed to the runtime, so it is not queued ahead of it.
+         ComPtr<ID3D12CommandAllocator> current_copy_allocator;
+         ComPtr<ID3D12GraphicsCommandList> current_copy_command_list;
+-        ComPtr<ID3D12CommandAllocator> timing_marker_allocator;
+-        ComPtr<ID3D12GraphicsCommandList> timing_marker_command_list;
+         ComPtr<ID3D12DescriptorHeap> descriptor_heap;
+         // DCS VR Control (0008): this slot's visibility-mask vertices, one
+         // region of kMaskVerticesPerView per target view, written when the
+@@ -8321,30 +8320,6 @@ struct D3D12FrameSynthesizer::Impl {
+                 if (FAILED(result)) {
+                     return result;
+                 }
+-                if (nvidia_gpu_timing_enabled) {
+-                    result = device->CreateCommandAllocator(
+-                        D3D12_COMMAND_LIST_TYPE_DIRECT,
+-                        IID_PPV_ARGS(
+-                            slot.timing_marker_allocator.GetAddressOf()));
+-                    if (FAILED(result)) {
+-                        return result;
+-                    }
+-                    result = device->CreateCommandList(
+-                        node_mask,
+-                        D3D12_COMMAND_LIST_TYPE_DIRECT,
+-                        slot.timing_marker_allocator.Get(),
+-                        nullptr,
+-                        IID_PPV_ARGS(
+-                            slot.timing_marker_command_list.GetAddressOf()));
+-                    if (FAILED(result)) {
+-                        return result;
+-                    }
+-                    slot.timing_marker_command_list->SetName(L"OFXR NVIDIA Timing");
+-                    result = slot.timing_marker_command_list->Close();
+-                    if (FAILED(result)) {
+-                        return result;
+-                    }
+-                }
+             }
+ 
+             D3D12_DESCRIPTOR_HEAP_DESC descriptor_description{};
+@@ -9102,8 +9077,6 @@ struct D3D12FrameSynthesizer::Impl {
+         if (values[kNvidiaTimestampPackBegin] >
+                 values[kNvidiaTimestampPackEnd] ||
+             values[kNvidiaTimestampPackEnd] >
+-                values[kNvidiaTimestampEye0End] ||
+-            values[kNvidiaTimestampEye0End] >
+                 values[kNvidiaTimestampCompositionBegin] ||
+             values[kNvidiaTimestampCompositionBegin] >
+                 values[kNvidiaTimestampCompositionEnd]) {
+@@ -9114,15 +9087,10 @@ struct D3D12FrameSynthesizer::Impl {
+         slot.cached_timing.pack_microseconds = timestamp_microseconds(
+             values[kNvidiaTimestampPackBegin],
+             values[kNvidiaTimestampPackEnd]);
+-        slot.cached_timing.eye0_microseconds = timestamp_microseconds(
++        // DCS Control (0235): the wait for the optical flow of every eye.
++        slot.cached_timing.optical_flow_microseconds = timestamp_microseconds(
+             values[kNvidiaTimestampPackEnd],
+-            values[kNvidiaTimestampEye0End]);
+-        slot.cached_timing.eye1_microseconds =
+-            slot.cached_timing.eye_count > 1
+-                ? timestamp_microseconds(
+-                      values[kNvidiaTimestampEye0End],
+-                      values[kNvidiaTimestampCompositionBegin])
+-                : 0;
++            values[kNvidiaTimestampCompositionBegin]);
+         slot.cached_timing.composition_microseconds = timestamp_microseconds(
+             values[kNvidiaTimestampCompositionBegin],
+             values[kNvidiaTimestampCompositionEnd]);
+@@ -10306,16 +10274,6 @@ struct D3D12FrameSynthesizer::Impl {
+             slot.synthesis_command_list.Get();
+         dred_marker(synthesis, "OFXR NVIDIA composition begin");
+         if (nvidia_gpu_timing_enabled) {
+-            // DCS VR Control (0011): with one eye the first eye's flow ends
+-            // where the composition begins (the same queue wait precedes
+-            // both), so its mark is taken here and the marker list is not
+-            // submitted at all.
+-            if (image_description.DepthOrArraySize == 1) {
+-                synthesis->EndQuery(
+-                    nvidia_timestamp_heap.Get(),
+-                    D3D12_QUERY_TYPE_TIMESTAMP,
+-                    slot.timing_query_base + kNvidiaTimestampEye0End);
+-            }
+             synthesis->EndQuery(
+                 nvidia_timestamp_heap.Get(),
+                 D3D12_QUERY_TYPE_TIMESTAMP,
+@@ -11443,37 +11401,16 @@ struct D3D12FrameSynthesizer::Impl {
+             queue->ExecuteCommandLists(1, cursor_lists);
+         }
+ 
+-        const bool marker_list = nvidia_gpu_timing_enabled &&
+-            image_description.DepthOrArraySize > 1; // DCS VR Control (0011)
+-        if (marker_list) {
+-            result = slot.timing_marker_allocator->Reset();
+-            if (FAILED(result)) {
+-                synthesis_enabled = false;
+-                untracked_source = std::move(*newly_acquired);
+-                return result;
+-            }
+-            result = slot.timing_marker_command_list->Reset(
+-                slot.timing_marker_allocator.Get(),
+-                nullptr);
+-            if (FAILED(result)) {
+-                synthesis_enabled = false;
+-                untracked_source = std::move(*newly_acquired);
+-                return result;
+-            }
+-            slot.timing_marker_command_list->EndQuery(
+-                nvidia_timestamp_heap.Get(),
+-                D3D12_QUERY_TYPE_TIMESTAMP,
+-                slot.timing_query_base + kNvidiaTimestampEye0End);
+-            result = slot.timing_marker_command_list->Close();
+-            if (FAILED(result)) {
+-                synthesis_enabled = false;
+-                untracked_source = std::move(*newly_acquired);
+-                return result;
+-            }
+-        }
+-
++        // DCS Control (0235): nothing runs on this queue between the eyes'
++        // optical flows. With two eyes to an image there was a list here that
++        // held one timestamp, behind a wait for the first eye's flow: a switch
++        // of the 3D engine per pair, in front of the second flow's own
++        // preparation. Only the split of the flow wait between the eyes came
++        // from it. No order came from it either: each flow names what it waits
++        // for (the pack, the eye before it), the wait below is for the last
++        // flow, which starts after the others have signalled, and the slot's
++        // fence, the next pair's gate and the teardown stand behind that one.
+         std::uint64_t preceding_eye_value = 0;
+-        std::uint64_t eye0_fence_value = 0;
+         // DCS Control (0057): 0038's optical-flow chain (parallel_eye_synthesis=2)
+         // is gone: each job waits for its pack and this synthesizer's last.
+         for (UINT eye_index = 0;
+@@ -11520,21 +11457,6 @@ struct D3D12FrameSynthesizer::Impl {
+                 return result;
+             }
+             preceding_eye_value = next_nvidia_fence_value;
+-            if (eye_index == 0) {
+-                eye0_fence_value = next_nvidia_fence_value;
+-                if (marker_list) {
+-                    result = queue->Wait(
+-                        nvidia_fence.Get(), eye0_fence_value);
+-                    if (FAILED(result)) {
+-                        synthesis_enabled = false;
+-                        untracked_source = std::move(*newly_acquired);
+-                        return result;
+-                    }
+-                    ID3D12CommandList* timing_lists[] = {
+-                        slot.timing_marker_command_list.Get()};
+-                    queue->ExecuteCommandLists(1, timing_lists);
+-                }
+-            }
+             last_nvidia_fence_value = next_nvidia_fence_value;
+             ++next_nvidia_fence_value;
+         }
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 06a1454..d76db9f 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -4037,16 +4037,17 @@ void log_completed_nvidia_gpu_timings(
+                 result);
+             return;
+         }
++        // DCS Control (0235): b is the wait for every eye's optical flow, c is
++        // always 0. Older logs have one eye in each: b + c reads both.
+         xrfg::bridge_flight_logger().event(
+             xrfg::BridgeFlightOperation::nvidia_gpu_stages,
+             timing.eye_count,
+             timing.pack_microseconds,
+-            timing.eye0_microseconds,
+-            timing.eye1_microseconds);
++            timing.optical_flow_microseconds,
++            0);
+         const auto split = xrfg::latency::split_synthesis_gpu_time(
+             timing.pack_microseconds,
+-            timing.eye0_microseconds,
+-            timing.eye1_microseconds,
++            timing.optical_flow_microseconds,
+             timing.composition_microseconds,
+             timing.total_microseconds);
+         if (layer_gpu_ns != nullptr) {
+diff --git a/tests/d3d12_history_tests.cpp b/tests/d3d12_history_tests.cpp
+index d9446e2..5fc65ba 100644
+--- a/tests/d3d12_history_tests.cpp
++++ b/tests/d3d12_history_tests.cpp
+@@ -373,7 +373,8 @@ private:
+     // NVIDIA Synthesis') at every size.
+     bool parallel_eyes_expected_{GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES", nullptr, 0) != 0 ||
+         GetEnvironmentVariableA("XRFG_TEST_PARALLEL_EYES_BENCH", nullptr, 0) != 0 ||
+-        GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0) != 0};
++        GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0) != 0 ||
++        GetEnvironmentVariableA("XRFG_TEST_STEREO_LAYERS_BENCH", nullptr, 0) != 0}; // 0235
+ };
+ 
+ // DCS Control (0104): the format test textures are made in (kFormat; a test
+@@ -3119,11 +3120,11 @@ void test_stereo_motion_synthesis_beats_same_pixel_blend(
+                 timing.eye_count == kEyeCount &&
+                 timing.total_microseconds >=
+                     timing.pack_microseconds +
+-                        timing.composition_microseconds,
++                        timing.optical_flow_microseconds +
++                        timing.composition_microseconds - 3U, // DCS Control (0235): each rounded
+             "NVIDIA GPU timing did not resolve the measured stereo pair");
+         std::cout << "nvidia gpu pack_us=" << timing.pack_microseconds
+-                  << " eye0_us=" << timing.eye0_microseconds
+-                  << " eye1_us=" << timing.eye1_microseconds
++                  << " optical_flow_us=" << timing.optical_flow_microseconds
+                   << " composition_us=" << timing.composition_microseconds
+                   << " total_us=" << timing.total_microseconds << '\n';
+     }
+@@ -5802,8 +5803,8 @@ void test_cursor_template_decoding() {
+ }
+ 
+ // DCS VR Control (0012): one eye per swapchain, as DCS's Quad Views stereo
+-// images are: the NVIDIA path then takes the first eye's flow mark in the
+-// composition list instead of a marker list of its own. Every 2X and 3X pair
++// images are. DCS Control (0235): two eyes to an image go the same way now,
++// without a list between the flows. Every 2X and 3X pair
+ // must still yield a complete, ordered GPU timing.
+ void test_single_eye_nvidia_timing(D3D12WarpFixture& fixture) {
+     constexpr UINT kSide = 512;
+@@ -5852,8 +5853,9 @@ void test_single_eye_nvidia_timing(D3D12WarpFixture& fixture) {
+         xrfg::D3D12NvidiaGpuTiming timing{};
+         while (synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
+             if (timing.previous_serial == 0) continue;
+-            require(timing.eye_count == 1 && timing.eye1_microseconds == 0 &&
+-                        timing.total_microseconds >= timing.composition_microseconds,
++            require(timing.eye_count == 1 && timing.optical_flow_microseconds != 0 &&
++                        timing.total_microseconds >= timing.pack_microseconds +
++                            timing.optical_flow_microseconds + timing.composition_microseconds - 3U,
+                 "single eye: incomplete or disordered GPU timing");
+             ++timings;
+         }
+@@ -6786,7 +6788,7 @@ LayerSwapchainRun run_layer_swapchains(D3D12WarpFixture& fixture, std::span<cons
+                 end = std::max(end, matched.gpu_end_qpc);
+                 composition += matched.composition_microseconds;
+                 pack += matched.pack_microseconds;
+-                flow += matched.eye0_microseconds + matched.eye1_microseconds;
++                flow += matched.optical_flow_microseconds;
+                 total += matched.total_microseconds;
+             }
+             if (timed && end >= begin) {
+@@ -6896,7 +6898,7 @@ void bench_foveated_layers() {
+                       << percentile(t.written_us, 0.5) << "/" << percentile(t.written_us, 0.9)
+                       << "; composition GPU (all swapchains) p10/p50/p90 us " << percentile(t.composition_us, 0.1)
+                       << "/" << percentile(t.composition_us, 0.5) << "/" << percentile(t.composition_us, 0.9)
+-                      << "; p50 us pack " << percentile(t.pack_us, 0.5) << " flow (eye0+eye1) "
++                      << "; p50 us pack " << percentile(t.pack_us, 0.5) << " flow "
+                       << percentile(t.flow_us, 0.5) << " synthesizer total " << percentile(t.gpu_total_us, 0.5)
+                       << " (" << t.written_us.size() << " pairs)" << std::endl;
+         }
+@@ -6904,6 +6906,9 @@ void bench_foveated_layers() {
+     fixture.require_no_debug_errors();
+ }
+ 
++// DCS Control (0235): the two layers as stereo images (XRFG_TEST_STEREO_LAYERS_BENCH=1).
++#include "stereo_layers_bench.inc"
++
+ // Foveated layers: the quality of generated frames per view against composed,
+ // each against the true frame between (XRFG_TEST_FOVEATED_QUALITY=1).
+ #include "foveated_quality.inc"
+@@ -6950,7 +6955,8 @@ int main() {
+                  "XRFG_TEST_COCKPIT_DEPTH_BENCH", "XRFG_TEST_OCCLUSION_BENCH", "XRFG_TEST_TRIPLE_BENCH",
+                  "XRFG_TEST_CURSOR_BENCH", "XRFG_TEST_WARM_ONE_BENCH", // 0059
+                  "XRFG_TEST_FOVEATED_BENCH", "XRFG_TEST_FOVEATED_QUALITY", "XRFG_TEST_FG_TRIPLE_BENCH", // 0123
+-                 "XRFG_TEST_FG_EXTRAS_ASYNC"}) { // 0125
++                 "XRFG_TEST_FG_EXTRAS_ASYNC", // 0125
++                 "XRFG_TEST_STEREO_LAYERS_BENCH"}) { // 0235
+             if (GetEnvironmentVariableA(bench, nullptr, 0) && !nvidia_hardware_present()) {
+                 std::cout << bench << " skipped: no NVIDIA hardware adapter\n";
+                 return kSkipped;
+@@ -6971,6 +6977,10 @@ int main() {
+             bench_parallel_eye_synthesis();
+             return 0;
+         }
++        if (GetEnvironmentVariableA("XRFG_TEST_STEREO_LAYERS_BENCH", nullptr, 0)) { // DCS Control (0235)
++            bench_stereo_layers();
++            return 0;
++        }
+         // Foveated layers: one composed image per eye against two layers.
+         if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_BENCH", nullptr, 0)) {
+             bench_foveated_layers();
+diff --git a/tests/foveated_quality.inc b/tests/foveated_quality.inc
+index c10fa18..25f65aa 100644
+--- a/tests/foveated_quality.inc
++++ b/tests/foveated_quality.inc
+@@ -1506,7 +1506,7 @@ void bench_foveated_quality() {
+                         "focus_composition_us=%llu focus_total_us=%llu periphery_total_us=%llu",
+                         c.name, triple ? "3X" : "2X", run.mode,
+                         static_cast<unsigned long long>(focus_time.pack_microseconds),
+-                        static_cast<unsigned long long>(focus_time.eye0_microseconds + focus_time.eye1_microseconds),
++                        static_cast<unsigned long long>(focus_time.optical_flow_microseconds),
+                         static_cast<unsigned long long>(focus_time.composition_microseconds),
+                         static_cast<unsigned long long>(focus_time.total_microseconds),
+                         static_cast<unsigned long long>(periphery_time.total_microseconds));
+diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
+index d911c99..97a737b 100644
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -1988,19 +1988,20 @@ void late_skip_tests() {
+ void gpu_split_tests() {
+     {
+         // The live flight's NVIDIA record: pack 0.6 ms, 2.9 ms waiting on the
+-        // engine per eye, composition 0.9 ms - 7.4 ms of span, 1.5 of shader.
+-        const auto split = split_synthesis_gpu_time(600, 2900, 2950, 900, 7400);
++        // engine per eye (one figure for both since 0235), composition 0.9 ms -
++        // 7.4 ms of span, 1.5 of shader.
++        const auto split = split_synthesis_gpu_time(600, 5850, 900, 7400);
+         require(split.shader == 1'500'000, "shader is pack plus composition: " + std::to_string(split.shader));
+         require(split.optical_flow_wait == 5'850'000, "the engine waits apart");
+     }
+     {
+         // FidelityFX: no stage marks, the span is shader work.
+-        const auto split = split_synthesis_gpu_time(0, 0, 0, 0, 4200);
++        const auto split = split_synthesis_gpu_time(0, 0, 0, 4200);
+         require(split.shader == 4'200'000 && split.optical_flow_wait == 0, "span is shader");
+     }
+     {
+         // A single eye.
+-        const auto split = split_synthesis_gpu_time(400, 2500, 0, 500, 3500);
++        const auto split = split_synthesis_gpu_time(400, 2500, 500, 3500);
+         require(split.shader == 900'000 && split.optical_flow_wait == 2'500'000, "one eye");
+     }
+ }
+diff --git a/tests/nvidia_fast_patterns.inc b/tests/nvidia_fast_patterns.inc
+index 0712d9b..651a191 100644
+--- a/tests/nvidia_fast_patterns.inc
++++ b/tests/nvidia_fast_patterns.inc
+@@ -2500,7 +2500,7 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
+                 if (timing.previous_serial == 0) continue;
+                 pipeline.composition.push_back(timing.composition_microseconds);
+                 pipeline.pack.push_back(timing.pack_microseconds); // DCS Control (0104)
+-                pipeline.flow.push_back(timing.eye0_microseconds + timing.eye1_microseconds);
++                pipeline.flow.push_back(timing.optical_flow_microseconds);
+                 pipeline.total.push_back(timing.total_microseconds);
+             }
+         }
+diff --git a/tests/stereo_layers_bench.inc b/tests/stereo_layers_bench.inc
+new file mode 100644
+index 0000000..8bd2470
+--- /dev/null
++++ b/tests/stereo_layers_bench.inc
+@@ -0,0 +1,209 @@
++// DCS Control (0235): XRFG_TEST_STEREO_LAYERS_BENCH=1 on NVIDIA hardware: a frame's generation the way Quad Views hands
++// it over with foveated frame generation: two swapchains with BOTH eyes in one image (two slices), the periphery
++// (flow input at 100 %) and the focus (at 50 %), each with its synthesizer, both on one synthesis queue, at 2X and 3X.
++// run_layer_swapchains has one swapchain per eye instead, so a difference between the eyes' flows does not show there.
++// First every byte of the generated and the real images of 12 pairs, as one hash per swapchain (the same content in
++// every run: two builds' lines must be equal), then the times: each synthesizer's own span, and from the periphery's
++// pack to the focus's last copy. Sizes: XRFG_STEREO_LAYERS_PERIPHERY / _FOCUS = <width>x<height> (default: a Crystal
++// Super's in the user's profile). XRFG_STEREO_LAYERS_PAIRS (default 300, the first 20 left out).
++// Written so the same file builds against the patch set before 0235, for a like-for-like comparison.
++struct StereoLayer {
++    std::array<ComPtr<ID3D12Resource>, 3> sources{};
++    std::array<ComPtr<ID3D12Resource>, 2> currents{};
++    std::array<ComPtr<ID3D12Resource>, 2> synthetics{};
++    std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
++    std::unique_ptr<xrfg::D3D12FrameSynthesizer> synthesizer;
++    ComPtr<ID3D12Fence> completion;
++};
++
++struct StereoLayersRun {
++    std::array<std::vector<double>, 2> total_us, pack_us, composition_us; // [0] periphery, [1] focus
++    std::vector<double> written_us;
++    std::array<std::uint64_t, 2> hash{14695981039346656037ULL, 14695981039346656037ULL}; // FNV-1a, 8 bytes a step
++    std::uint64_t bytes{};
++};
++
++StereoLayersRun run_stereo_layers(D3D12WarpFixture& fixture, const std::array<std::pair<UINT, UINT>, 2>& sizes,
++    int pairs, int warm_up, bool triple, bool hash_outputs) {
++    const ComPtr<ID3D12CommandQueue> shared = synthesis_queue(fixture);
++    std::array<StereoLayer, 2> layers{};
++    for (std::size_t index = 0; index < layers.size(); ++index) {
++        StereoLayer& layer = layers[index];
++        const auto [width, height] = sizes[index];
++        const UINT step = std::max(1U, (width * 12U + 2712U) / 5424U);
++        StereoPattern background;
++        for (UINT eye = 0; eye < kEyeCount; ++eye) {
++            background[eye].resize(static_cast<std::size_t>(width) * height * kBytesPerPixel);
++            for (UINT y = 0; y < height; ++y) {
++                for (UINT x = 0; x < width; ++x) {
++                    const RgbaBytes texel =
++                        cursor_background_texel((x + 7U * y / 5U) % kCursorWidth, y % kCursorHeight, eye);
++                    std::copy(texel.begin(), texel.end(), background[eye].begin() +
++                        static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * width + x) * kBytesPerPixel));
++                }
++            }
++        }
++        std::array<ID3D12Resource*, 3> source_pointers{};
++        for (UINT frame = 0; frame < layer.sources.size(); ++frame) {
++            layer.sources[frame] = create_source_texture(fixture, width, height);
++            source_pointers[frame] = layer.sources[frame].Get();
++            StereoPattern image = background;
++            for (UINT eye = 0; eye < kEyeCount; ++eye) {
++                std::rotate(image[eye].begin(), image[eye].begin() + frame * step * kBytesPerPixel, image[eye].end());
++            }
++            upload_pattern(fixture, layer.sources[frame].Get(), image);
++        }
++        for (auto* set : {&layer.currents, &layer.synthetics}) {
++            for (auto& texture : *set) {
++                texture = create_source_texture(fixture, width, height, D3D12_RESOURCE_STATE_COMMON);
++            }
++        }
++        const std::array<ID3D12Resource*, 2> current_pointers{layer.currents[0].Get(), layer.currents[1].Get()};
++        const std::array<ID3D12Resource*, 2> synthetic_pointers{layer.synthetics[0].Get(), layer.synthetics[1].Get()};
++        layer.history = std::make_shared<xrfg::D3D12SwapchainHistory>();
++        require(operation_succeeded(layer.history->initialize(fixture.device(), fixture.queue(),
++                    std::span<ID3D12Resource* const>(source_pointers), D3D12_RESOURCE_STATE_RENDER_TARGET)),
++            "stereo layers: history");
++        xrfg::D3D12NvidiaOpticalFlowOptions options{};
++        options.input_scale = index == 0 ? xrfg::D3D12NvidiaInputScale::full : xrfg::D3D12NvidiaInputScale::half;
++        options.foveated_layers = true;
++        layer.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
++        require(operation_succeeded(layer.synthesizer->initialize(fixture.device(), shared.Get(), layer.history,
++                    std::span<ID3D12Resource* const>(current_pointers),
++                    std::span<ID3D12Resource* const>(synthetic_pointers), kFormat, D3D12_RESOURCE_STATE_COMMON,
++                    xrfg::D3D12OpticalFlowBackend::nvidia, options, true)), "stereo layers: synthesizer");
++        layer.synthesizer->set_foveated_focus(index == 1);
++        require_hresult(layer.synthesizer->completion_fence(layer.completion.GetAddressOf()),
++            "stereo layers: completion fence");
++    }
++    const ReprojectionViews views = make_reprojection_views();
++    LARGE_INTEGER frequency{};
++    QueryPerformanceFrequency(&frequency);
++    const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
++    StereoLayersRun run;
++    for (int frame = 0; frame <= pairs; ++frame) {
++        const UINT slot = static_cast<UINT>(frame) % 3U;
++        std::array<xrfg::D3D12HistoryCaptureTicket, 2> captures{};
++        std::array<xrfg::D3D12FrameSynthesisTicket, 2> tickets{};
++        for (std::size_t index = 0; index < layers.size(); ++index) {
++            require(operation_succeeded(layers[index].history->capture(slot, &captures[index])) &&
++                        operation_succeeded(layers[index].history->commit(captures[index])), "stereo layers: capture");
++        }
++        for (std::size_t index = 0; index < layers.size(); ++index) {
++            xrfg::D3D12FrameSynthesizer& synthesizer = *layers[index].synthesizer;
++            const HRESULT submitted = frame == 0
++                ? synthesizer.submit_prime(captures[index], views, 0, &tickets[index])
++                : synthesizer.submit_pair(captures[index], views, views, 0, 0, &tickets[index], std::nullopt, {}, false,
++                      triple ? 1.0F / 3.0F : 0.5F,
++                      triple ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F})
++                             : std::nullopt);
++            require(operation_succeeded(submitted), "stereo layers: submission at frame " + std::to_string(frame));
++        }
++        // Both pairs waited for, then an idle GPU for 4 ms, as between DCS frames.
++        for (std::size_t index = 0; index < layers.size(); ++index) {
++            if (layers[index].completion->GetCompletedValue() < tickets[index].fence_value) {
++                require_hresult(layers[index].completion->SetEventOnCompletion(tickets[index].fence_value, event),
++                    "stereo layers: completion event");
++                require(WaitForSingleObject(event, 10000) == WAIT_OBJECT_0, "stereo layers: a pair never completed");
++            }
++        }
++        if (frame > 0 && hash_outputs) {
++            for (std::size_t index = 0; index < layers.size(); ++index) {
++                for (ID3D12Resource* texture : {layers[index].synthetics[0].Get(),
++                         triple ? layers[index].synthetics[1].Get() : nullptr, layers[index].currents[0].Get()}) {
++                    if (texture == nullptr) continue;
++                    const StereoPattern image = readback_pattern(fixture, texture, D3D12_RESOURCE_STATE_COMMON);
++                    for (const std::vector<std::uint8_t>& eye : image) {
++                        for (std::size_t at = 0; at < eye.size(); at += 8) {
++                            std::uint64_t value = 0;
++                            std::memcpy(&value, eye.data() + at, std::min<std::size_t>(8, eye.size() - at));
++                            run.hash[index] = (run.hash[index] ^ value) * 1099511628211ULL;
++                        }
++                        run.bytes += eye.size();
++                    }
++                }
++            }
++        }
++        if (frame > warm_up && !hash_outputs) {
++            std::array<xrfg::D3D12NvidiaGpuTiming, 2> matched{};
++            bool timed = true;
++            for (std::size_t index = 0; index < layers.size(); ++index) {
++                bool found = false;
++                for (int attempt = 0; attempt < 50 && !found; ++attempt) {
++                    xrfg::D3D12NvidiaGpuTiming timing{};
++                    while (layers[index].synthesizer->consume_nvidia_gpu_timing(&timing) == S_OK) {
++                        if (timing.current_serial == captures[index].serial) {
++                            matched[index] = timing;
++                            found = true;
++                        }
++                    }
++                    if (!found) Sleep(1);
++                }
++                timed = timed && found && matched[index].eye_count == kEyeCount;
++            }
++            if (timed) {
++                for (std::size_t index = 0; index < layers.size(); ++index) {
++                    run.total_us[index].push_back(static_cast<double>(matched[index].total_microseconds));
++                    run.pack_us[index].push_back(static_cast<double>(matched[index].pack_microseconds));
++                    run.composition_us[index].push_back(static_cast<double>(matched[index].composition_microseconds));
++                }
++                run.written_us.push_back(static_cast<double>(matched[1].gpu_end_qpc - matched[0].gpu_begin_qpc) *
++                    1.0e6 / static_cast<double>(frequency.QuadPart));
++            }
++        }
++        Sleep(4);
++    }
++    for (StereoLayer& layer : layers) {
++        require(operation_succeeded(layer.synthesizer->wait_for_idle()), "stereo layers: idle");
++    }
++    CloseHandle(event);
++    fixture.require_no_debug_errors();
++    return run;
++}
++
++void bench_stereo_layers() {
++    D3D12WarpFixture fixture(true);
++    const auto size_from = [](const char* name, UINT width, UINT height) {
++        char text[32]{};
++        const DWORD length = GetEnvironmentVariableA(name, text, sizeof(text));
++        if (length > 0 && length < sizeof(text)) {
++            char* rest = nullptr;
++            width = static_cast<UINT>(std::strtoul(text, &rest, 10));
++            height = rest != nullptr && *rest == 'x' ? static_cast<UINT>(std::strtoul(rest + 1, nullptr, 10)) : 0U;
++            require(width >= 64U && height >= 64U && width <= 16384U && height <= 16384U,
++                std::string(name) + " must be <width>x<height>, 64..16384");
++        }
++        return std::pair<UINT, UINT>{width, height};
++    };
++    const std::array<std::pair<UINT, UINT>, 2> sizes{size_from("XRFG_STEREO_LAYERS_PERIPHERY", 1076, 1060),
++        size_from("XRFG_STEREO_LAYERS_FOCUS", 1952, 1928)};
++    char text[16]{};
++    const DWORD length = GetEnvironmentVariableA("XRFG_STEREO_LAYERS_PAIRS", text, sizeof(text));
++    const int pairs = std::max(length > 0 && length < sizeof(text) ? std::atoi(text) : 300, 40);
++    const auto print = [](const char* label, std::vector<double> values) {
++        std::sort(values.begin(), values.end());
++        const auto at = [&](double p) {
++            return values.empty() ? 0.0 : values[static_cast<std::size_t>(p * static_cast<double>(values.size() - 1))];
++        };
++        std::cout << "; " << label << " " << at(0.1) << "/" << at(0.5) << "/" << at(0.9);
++    };
++    for (const bool triple : {false, true}) {
++        const char* const mode = triple ? "3X" : "2X";
++        const StereoLayersRun bytes = run_stereo_layers(fixture, sizes, 12, 0, triple, true);
++        std::cout << "stereo layers bytes " << mode << " 12 pairs, " << bytes.bytes << " bytes, hash periphery "
++                  << std::hex << bytes.hash[0] << " focus " << bytes.hash[1] << std::dec << std::endl;
++    }
++    for (const bool triple : {false, true}) {
++        const StereoLayersRun run = run_stereo_layers(fixture, sizes, pairs, 20, triple, false);
++        std::cout << "stereo layers times " << (triple ? "3X" : "2X") << " " << sizes[0].first << "x" << sizes[0].second
++                  << " + " << sizes[1].first << "x" << sizes[1].second << ", p10/p50/p90 us";
++        print("periphery total", run.total_us[0]);
++        print("focus total", run.total_us[1]);
++        print("both written", run.written_us);
++        print("periphery pack", run.pack_us[0]);
++        print("focus pack", run.pack_us[1]);
++        print("periphery composition", run.composition_us[0]);
++        print("focus composition", run.composition_us[1]);
++        std::cout << "; " << run.written_us.size() << " pairs" << std::endl;
++    }
++}
