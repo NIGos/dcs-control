@@ -57,7 +57,7 @@ if (Test-Path -LiteralPath $dini) {
   $want = [ordered]@{ AllocSlabs = '1'; BigModelPages = '1'; FrameHeapSlabs = '1'; PlainTriangleCounter = '1'; TaskQueueClock = '1'; ShaderTimeCache = '1'
     StreamDedupe = '1'; SkipSameConstantBuffer = '1'; CostWeights = '1'; PartitionBoost = '1'; ShadowInstancing = '1'; ShadowBatching = '1'
     ShadowPlanAsync = '1'; ShadowTextureSkip = '1'; ShadowRecorder = '1'; GBufferRecorder = '1'; SplitFilter = '1'; Mode = 'skip'
-    BillboardVbSpread = '256'; BillboardPack = '272'; EarlyShaders = '3'; AsubGpuGrid = '1'; SrvTailTrim = '1'; PerceptionOnly = '0' }
+    BillboardVbSpread = '256'; BillboardPack = '272'; TreesByLimit = '3'; BillboardPinAtCreation = '1'; EarlyShaders = '3'; AsubGpuGrid = '1'; SrvTailTrim = '1'; PerceptionOnly = '0' }
   $miss = @($want.Keys | Where-Object { $iniTxt -notmatch "(?m)^$_=$([regex]::Escape($want[$_]))\s*$" })
   Row 'default engine-on ini = the spec''s expectation' $(if (-not $miss.Count) { 'OK' } else { 'FAIL' }) $(if ($miss.Count) { "the package's default writes otherwise: $($miss -join ', ') (spec defprofile.json was written for 18 features + 6 status parts + trim; rewrite it BEFORE the flight)" } else { "18 features, the 6 status parts' keys and SrvTailTrim=1 ($dini)" })
 } else { Row 'default engine-on ini' 'FAIL' "not written: $dini" }

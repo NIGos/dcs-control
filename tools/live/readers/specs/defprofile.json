@@ -30,6 +30,8 @@
    "why": "Faster distant trees engaged"},
   {"id": "pack_on", "log": "module", "kind": "present", "regex": "billboard pack status: (?:on|partial)",
    "why": "Packed distant trees engaged"},
+  {"id": "trees_by_limit_mode3", "log": "module", "kind": "present", "regex": "trees by limit: .*\\(\\[D3D\\] TreesByLimit=3\\)",
+   "why": "AMENDMENT 2026-12-14, written before any flight of this item: since 4f3fc860 the default profile writes TreesByLimit=3 with BillboardPinAtCreation=1; the module says it judges, or waits because not every billboard VB is pinned"},
   {"id": "early_shaders_on", "log": "module", "kind": "present", "regex": "early shaders status: (?:on|partial)",
    "why": "Skip unused effects (EarlyShaders=3) engaged"},
   {"id": "asub_on", "log": "module", "kind": "present", "regex": "asub grid status: (?:on|partial)",
