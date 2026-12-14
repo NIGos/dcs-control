@@ -419,7 +419,7 @@ std::atomic<bool> g_cpuCost{false};
 inline bool SizeCacheOn() {
   return !g_sizeCacheOff.load(std::memory_order_relaxed) && !g_sizeCacheLeanOff.load(std::memory_order_relaxed);
 }
-// [D3D] BillboardFastReject (audit 2026-12-14 O2; default 0, live, dev ini until flown): a draw the prefilter rejects
+// [D3D] BillboardFastReject (audit 2026-12-14 O2; default 1, live, flown GO 2026-12-14): a draw the prefilter rejects
 // never enters the draw hook. In a pass armed for the spread alone (no census, SSAO, heat, timing or count arm) a noted
 // state the prefilter rejects puts d3d11's own DrawIndexedInstancedIndirect entry back in the slot ("parked"), so DCS's
 // next draws go to d3d11 directly; a state it passes on puts the hook back (early_shaders.h ParkIndirect /

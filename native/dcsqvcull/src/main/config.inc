@@ -121,7 +121,7 @@ struct Config {
   bool dlssIgnoreDriverPreset = false;   // [DLSS] IgnoreDriverPreset (R122: hide the driver profile's forced preset from DLSS; only before NGX starts)
   bool dlssReplayLegacy = false;         // [DLSS] ReplayLegacy (perf-ground 2026-12-03, dev: the DLSS mask replays as before R1-R2, for A/Bs)
   bool dlssReplayVerify = false;         // [DLSS] ReplayVerify (dev, live: the mask replays' reused state, RtLeanOff 8192, checked against fresh reads; differences counted, one line per 10 s)
-  bool dlssReplayLean = false;           // [DLSS] ReplayLean (dev, live, default 0 until flown: the replays reuse DCS's targets while proven unchanged; dlss_masks.h g_replayLean)
+  bool dlssReplayLean = true;            // [DLSS] ReplayLean (dev, live, default 1, flown GO 2026-12-14: the replays reuse DCS's targets while proven unchanged; dlss_masks.h g_replayLean)
   bool dlssInstrument = false;           // [DLSS] Instrument (R130, dev: read-only DLSS feature lifetime counters and summaries; 0 = nothing installed)
   bool dlssReleaseIdleSets = false;      // [DLSS] ReleaseIdleSets (R132, opt-in: release DCS's never-again-evaluated DLSS sets; 0 = nothing installed)
   bool dlssForceAutoExposure = false;    // [DLSS] ForceAutoExposure (DLSS computes the exposure itself; applies at the next feature creation)
@@ -426,8 +426,8 @@ struct Config {
   int billboardPrefilterCache = 0;
   // audit 2026-12-14 O2 (vb_spread.h g_fastReject): [D3D] BillboardFastReject 1 = a draw the prefilter rejects goes to
   // d3d11 without the spread's draw hook (the entry parked between DCS's IA setters and its draw). Exact (one-way, the
-  // prefilter's own verdict); live; default 0 (dev ini until flown).
-  int billboardFastReject = 0;
+  // prefilter's own verdict); live; default 1 (flown GO 2026-12-14 with ReplayLean: -0.41 ms); no app key, 0 in the dev ini.
+  int billboardFastReject = 1;
   // VB pinned at creation (fable audit 2026-12-07 REVIEW-2 §1.2, vb_pin.h): [D3D] BillboardPinAtCreation 0 off (default:
   // nothing installed), 1 = DCS's 720-byte IMMUTABLE VBs get a fast GPU address at CreateBuffer (exact: DCS's bytes,
   // another allocation; the spread's per-draw hook goes out once every billboard VB is pinned and BillboardPack is
