@@ -184,7 +184,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     z = 0.35 + 0.05 * Hash(floor(s / 32.0)); mv = float2(1.0, 0.0); c = float3(0.03, 0.03, 0.032); light = 0.0; part = float4(1, 1, 0, 0);
     if (s.y > gSize.y * 0.8 && Hash(floor(s / 10.0) + 5.0) < 0.06) { c = float3(0.4, 2.0, 0.4); light = float2(1.0, 0.36); }
   }
-  if (s.y < gSize.y * 0.6) {
+  if (gPad.x > 0.5) {  // Candidates(): one pane with a smooth tint, steps every gPad.x texels, as a canopy has
+    if (s.y < gSize.y * 0.6 && !strut) glass = 0.85 - 0.05 * fmod(floor(s.x / gPad.x) + floor(s.y / gPad.x), 2.0);
+  } else if (s.y < gSize.y * 0.6) {
     glass = 0.6 + 0.4 * floor(Hash(floor(s / 3.0) + 9.0) * 8.0) / 8.0;  // steps of 5 %: edges for thresholds up to 5
     if (abs(s.x - gSize.x * 0.5) < 3.0) glass = 0.55;                   // a canopy bow frame line
     if (s.y < 4.0) glass = 0.97;                                         // near the top edge: a faint tint (OnGlass < 0.98)
@@ -200,7 +202,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 struct View {
   int w = 0, h = 0, bx = 0, by = 0;  // the view and its offset inside the textures (tw = w + 2 bx, th = h + 2 by)
-  Tex color, depth, mv, light, part, glass, out[2];
+  Tex color, depth, mv, light, part, glass, edge, out[4];  // edge, out[2..3]: Candidates() only
+  float pane = 0.f;  // the scene's glass: 0 dense 3 px cells, else the step of a smooth pane
   bool Make(ID3D11Device* dev, int w_, int h_, int bx_, int by_) {
     w = w_, h = h_, bx = bx_, by = by_;
     const int tw = w + 2 * bx, th = h + 2 * by;
@@ -210,12 +213,13 @@ struct View {
            out[0].Make(dev, DXGI_FORMAT_R16G16_FLOAT, w, h) && out[1].Make(dev, DXGI_FORMAT_R16G16_FLOAT, w, h);
   }
   void Free() {
-    color.Free(), depth.Free(), mv.Free(), light.Free(), part.Free(), glass.Free(), out[0].Free(), out[1].Free();
+    color.Free(), depth.Free(), mv.Free(), light.Free(), part.Free(), glass.Free(), edge.Free();
+    for (Tex& o : out) o.Free();
   }
 };
 
 struct Shaders {
-  ID3D11ComputeShader *scene = nullptr, *inj[2] = {};  // [0] shipped (drep's blob), [1] the reference
+  ID3D11ComputeShader *scene = nullptr, *inj[4] = {}, *edge = nullptr;  // [0] shipped (drep's blob), [1] the reference, [2..] Candidates()
   ID3D11Buffer *cb = nullptr, *scb = nullptr;
   bool Make(ID3D11Device* dev) {
     scene = CsSrc(dev, kInjSceneCs, sizeof(kInjSceneCs) - 1);
@@ -228,7 +232,7 @@ struct Shaders {
     ok = ok && SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &scb));
     return ok && scene && inj[0] && inj[1];
   }
-  void Free() { Rel(scene), Rel(inj[0]), Rel(inj[1]), Rel(cb), Rel(scb); }
+  void Free() { Rel(scene), Rel(inj[0]), Rel(inj[1]), Rel(inj[2]), Rel(inj[3]), Rel(edge), Rel(cb), Rel(scb); }
 };
 
 struct Opt {
@@ -240,7 +244,7 @@ struct Opt {
 inline void Scene(Gpu& g, Shaders& sh, View& v, int t, uint32_t seed) {
   ID3D11DeviceContext* c = g.c;
   SceneCb s{};
-  s.size[0] = v.w, s.size[1] = v.h, s.t = static_cast<float>(t), s.seed = seed, s.base[0] = v.bx, s.base[1] = v.by;
+  s.size[0] = v.w, s.size[1] = v.h, s.t = static_cast<float>(t), s.seed = seed, s.base[0] = v.bx, s.base[1] = v.by, s.pad[0] = v.pane;
   c->UpdateSubresource(sh.scb, 0, nullptr, &s, 0, 0);
   c->CSSetConstantBuffers(0, 1, &sh.scb);
   ID3D11UnorderedAccessView* u[6] = {v.color.uav, v.depth.uav, v.mv.uav, v.light.uav, v.part.uav, v.glass.uav};
@@ -250,6 +254,7 @@ inline void Scene(Gpu& g, Shaders& sh, View& v, int t, uint32_t seed) {
   c->Dispatch((v.w + 2 * v.bx + 7) / 8, (v.h + 2 * v.by + 7) / 8, 1);
   c->CSSetUnorderedAccessViews(0, 6, none, nullptr);
 }
+constexpr int kTile = 2, kOracle = 3, kEdgePass = 4;  // Candidates()
 // One injection of view v by variant k (as drep::Before binds it).
 inline void Inject(Gpu& g, Shaders& sh, View& v, int k, const Opt& o) {
   ID3D11DeviceContext* c = g.c;
@@ -262,25 +267,25 @@ inline void Inject(Gpu& g, Shaders& sh, View& v, int k, const Opt& o) {
   p.partThr = o.havePart ? static_cast<uint32_t>(o.partThr) : 0u;
   p.glassThr = o.haveGlass ? static_cast<uint32_t>(o.glassThr) : 0u;
   c->UpdateSubresource(sh.cb, 0, nullptr, &p, 0, 0);
-  ID3D11ShaderResourceView* s[6] = {v.color.srv, v.depth.srv, v.mv.srv, o.haveLight ? v.light.srv : nullptr,
+  ID3D11ShaderResourceView* s[7] = {v.color.srv, v.depth.srv, v.mv.srv, o.haveLight ? v.light.srv : nullptr,
                                     (p.flags & drep::flag::kInjAlphaFx) ? v.part.srv : nullptr,
-                                    (p.flags & drep::flag::kInjGlass) ? v.glass.srv : nullptr};
-  ID3D11ShaderResourceView* none[6] = {};
+                                    (p.flags & drep::flag::kInjGlass) ? v.glass.srv : nullptr, k == kOracle ? v.edge.srv : nullptr};
+  ID3D11ShaderResourceView* none[7] = {};
   ID3D11UnorderedAccessView* noUav = nullptr;
-  c->CSSetShader(sh.inj[k], nullptr, 0);
+  c->CSSetShader(k == kEdgePass ? sh.edge : sh.inj[k], nullptr, 0);
   c->CSSetConstantBuffers(0, 1, &sh.cb);
-  c->CSSetUnorderedAccessViews(0, 1, &v.out[k].uav, nullptr);
-  c->CSSetShaderResources(0, 6, s);
+  c->CSSetUnorderedAccessViews(0, 1, k == kEdgePass ? &v.edge.uav : &v.out[k].uav, nullptr);
+  c->CSSetShaderResources(0, 7, s);
   c->Dispatch((v.w + 7) / 8, (v.h + 7) / 8, 1);
-  c->CSSetShaderResources(0, 6, none);
+  c->CSSetShaderResources(0, 7, none);
   c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
 }
 // The two variants' outputs, byte for byte (differing half values); the shipped one's bytes into h.
-inline uint64_t Compare(Gpu& g, View& v, dlssgold::Hash* h, uint64_t* changedFromDcs = nullptr) {
+inline uint64_t Compare(Gpu& g, View& v, dlssgold::Hash* h, uint64_t* changedFromDcs = nullptr, int variant = 0) {
   ID3D11DeviceContext* saved = dlssrig::g_rig.c;
   ID3D11Device* savedDev = dlssrig::g_rig.dev;
   dlssrig::g_rig.c = g.c, dlssrig::g_rig.dev = g.dev;
-  const std::vector<uint16_t> a = dlssrig::ReadTex<uint16_t>(v.out[0].t, v.w, v.h, 2);
+  const std::vector<uint16_t> a = dlssrig::ReadTex<uint16_t>(v.out[variant].t, v.w, v.h, 2);
   const std::vector<uint16_t> b = dlssrig::ReadTex<uint16_t>(v.out[1].t, v.w, v.h, 2);
   uint64_t diff = 0;
   if (a.size() != b.size() || a.empty()) diff = 1;
@@ -468,6 +473,173 @@ inline void Perf() {
         for (auto*& q : a) Rel(q);
     }
     for (View& vw : v) vw.Free();
+  }
+  sh.Free();
+  Rel(g.c), Rel(g.dev);
+}
+
+// QV_DLSS_INJECT_CAND=1 (dev/srv-glass, 2026-12-14): is there anything to gain from sharing the glass edge test's loads?
+//  - tile: the shipped shader with GlassEdge() reading a 12x12 group-memory tile (the group's 8x8 texels and the halo of
+//    2), filled through the same clamped G(): a texel's 9 loads become 2.25;
+//  - oracle: the shipped shader with GlassEdge() replaced by one load of an edge bit an untimed pass wrote before. No
+//    way of sharing the loads can be faster: its saving is the ceiling of the whole idea.
+// Both must equal the shipped shader bit for bit on the real GPU (flown sizes, view offsets, partial edge groups).
+// Timed at the flown sizes (run 20261214-1957: 2x 624x616, 2x 1132x1120) on the dense glass of Scene() and on smooth
+// panes, whose edges are as rare as a canopy's; the order of the variants rotates every frame.
+inline bool Swap(std::string& s, const char* from, const char* to) {
+  const size_t at = s.find(from);
+  if (at == std::string::npos || s.find(from, at + 1) != std::string::npos) return false;
+  s.replace(at, strlen(from), to);
+  return true;
+}
+inline bool MakeCandidates(ID3D11Device* dev, Shaders& sh) {
+  const std::string src(drep::kInjectShader, sizeof(drep::kInjectShader) - 1);
+  std::string tile = src, oracle = src, edge = src;
+  bool ok = Swap(tile, "// An edge of the cockpit glass", R"(groupshared float gsG[12 * 12];  // the group's texels and 2 around them, row-major from (-2, -2)
+bool TileEdge(int2 t) {
+  const int c = (t.y + 2) * 12 + t.x + 2;
+  const float v = gsG[c], th = gGlassThr * 0.01;
+  const int d4[4] = {1, -1, 12, -12};
+  [unroll] for (int k = 0; k < 4; ++k)
+    [unroll] for (int r = 1; r <= 2; ++r)
+      if (abs(gsG[c + d4[k] * r] - v) >= th) return true;
+  return false;
+}
+// An edge of the cockpit glass)") &&
+            Swap(tile, "void main(uint3 id : SV_DispatchThreadID) {", R"(void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+  if (gFlags & F_INJ_GLASS) {
+    [unroll] for (uint n = 0; n < 3; ++n) {
+      const uint i = gi + n * 64u;
+      if (i < 144u) gsG[i] = G(int2(gid.xy * 8u) - 2 + int2(i % 12u, i / 12u));
+    }
+    GroupMemoryBarrierWithGroupSync();
+  })") &&
+            Swap(tile, "glassEm = GlassEdge(p);", "glassEm = (gFlags & F_INJ_GLASS) && TileEdge(int2(gt.xy));");
+  ok = ok && Swap(oracle, "// An edge of the cockpit glass", "Texture2D<float> gEdge : register(t6);\n// An edge of the cockpit glass") &&
+       Swap(oracle, "glassEm = GlassEdge(p);", "glassEm = (gFlags & F_INJ_GLASS) && gEdge.Load(int3(p, 0)) > 0.5;");
+  const size_t body = edge.find("  int2 p = int2(id.xy);");
+  ok = ok && body != std::string::npos && Swap(edge, "RWTexture2D<float2> gOut", "RWTexture2D<float> gOut");
+  if (ok) edge = edge.substr(0, body) + "  gOut[id.xy] = GlassEdge(int2(id.xy)) ? 1.0 : 0.0;\n}\n";
+  if (!ok) return false;
+  sh.inj[kTile] = CsSrc(dev, tile.c_str(), tile.size());
+  sh.inj[kOracle] = CsSrc(dev, oracle.c_str(), oracle.size());
+  sh.edge = CsSrc(dev, edge.c_str(), edge.size());
+  return sh.inj[kTile] && sh.inj[kOracle] && sh.edge;
+}
+inline bool MakeMore(ID3D11Device* dev, View& v) {
+  return v.edge.Make(dev, DXGI_FORMAT_R8_UNORM, v.w, v.h) && v.out[kTile].Make(dev, DXGI_FORMAT_R16G16_FLOAT, v.w, v.h) &&
+         v.out[kOracle].Make(dev, DXGI_FORMAT_R16G16_FLOAT, v.w, v.h);
+}
+inline void Candidates() {
+  printf("-- DLSS injection: shared glass loads on the GPU (shipped / tile / oracle) --\n");
+  Gpu g;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g.dev, nullptr, &g.c))) {
+    QvSkip("DLSS injection candidates: no hardware device\n");
+    return;
+  }
+  Shaders sh;
+  if (!drep::Compile() || drep::g_injBlob.empty() || !sh.Make(g.dev) || !MakeCandidates(g.dev, sh)) {
+    Check(false, "DLSS injection candidates: the shaders compile");
+    sh.Free();
+    Rel(g.c), Rel(g.dev);
+    return;
+  }
+  const int ks[3] = {0, kTile, kOracle};
+  const char* const names[4] = {"shipped", "reference", "tile", "oracle"};
+  // Bit for bit, every case: the flown sizes, offsets into larger textures, partial groups on both edges, tiny views.
+  struct Size {
+    int w, h, bx, by;
+  };
+  const Size sizes[] = {{624, 616, 0, 0}, {1132, 1120, 0, 0}, {624, 616, 5, 3}, {1132, 1120, 9, 1}, {1129, 1117, 2, 7}, {157, 93, 1, 6}, {6, 5, 3, 3}};
+  for (const Case& cs : Cases()) {
+    uint64_t diff[4] = {}, changed = 0;
+    bool made = true;
+    for (const Size& s : sizes)
+      for (const float pane : {0.f, 40.f}) {
+        View v;
+        const bool ok = v.Make(g.dev, s.w, s.h, s.bx, s.by) && MakeMore(g.dev, v);
+        made = made && ok;
+        v.pane = pane;
+        for (int t = 0; t < 2 && ok; ++t) {
+          Scene(g, sh, v, t * 7, static_cast<uint32_t>(s.w * 31 + t));
+          Inject(g, sh, v, kEdgePass, cs.o);
+          for (int k = 0; k < 4; ++k) Inject(g, sh, v, k, cs.o);
+          for (int k : ks) diff[k] += Compare(g, v, nullptr, k == 0 ? &changed : nullptr, k);
+        }
+        v.Free();
+      }
+    printf("  %-11s differing half values against the reference: shipped %llu, tile %llu, oracle %llu (%llu vectors injected)\n", cs.name,
+           static_cast<unsigned long long>(diff[0]), static_cast<unsigned long long>(diff[kTile]),
+           static_cast<unsigned long long>(diff[kOracle]), static_cast<unsigned long long>(changed));
+    for (int k : ks)
+      Check(made && diff[k] == 0, (std::string("DLSS injection candidates (GPU): ") + cs.name + ", " + names[k] + " = the reference, bit for bit").c_str());
+  }
+  // The cost.
+  const int frames = getenv("QV_DLSS_INJECT_PERF_FRAMES") ? atoi(getenv("QV_DLSS_INJECT_PERF_FRAMES")) : 600;
+  const int flown[4][2] = {{624, 616}, {624, 616}, {1132, 1120}, {1132, 1120}};
+  for (const Case& cs : Cases()) {
+    if (strcmp(cs.name, "all") != 0 && strcmp(cs.name, "glassonly") != 0) continue;
+    for (const float pane : {0.f, 16.f, 64.f, 4096.f}) {
+      View v[4];
+      bool ok = true;
+      for (int i = 0; i < 4; ++i) ok = ok && v[i].Make(g.dev, flown[i][0], flown[i][1], 0, 0) && MakeMore(g.dev, v[i]), v[i].pane = pane;
+      ID3D11Query* dj = nullptr;
+      ID3D11Query* ts[3][2] = {};
+      D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, qt{D3D11_QUERY_TIMESTAMP, 0};
+      ok = ok && SUCCEEDED(g.dev->CreateQuery(&qd, &dj));
+      for (auto& a : ts)
+        for (auto*& q : a) ok = ok && SUCCEEDED(g.dev->CreateQuery(&qt, &q));
+      std::vector<double> us[3];
+      double edgeShare = 0;
+      for (int t = 0; t < 16 + frames && ok; ++t) {
+        if (t < 16)
+          for (View& vw : v) Scene(g, sh, vw, t, 7u), Inject(g, sh, vw, kEdgePass, cs.o);
+        g.c->Begin(dj);
+        for (int n = 0; n < 3; ++n) {
+          const int i = (n + t) % 3;
+          g.c->End(ts[i][0]);
+          for (View& vw : v) Inject(g, sh, vw, ks[i], cs.o);
+          g.c->End(ts[i][1]);
+        }
+        g.c->End(dj);
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+        const ULONGLONG t0 = GetTickCount64();
+        HRESULT hr;
+        while ((hr = g.c->GetData(dj, &d, sizeof(d), 0)) == S_FALSE && GetTickCount64() - t0 < 5000) YieldProcessor();
+        if (hr != S_OK) ok = false;  // a removed or hung device ends the run
+        UINT64 q[3][2] = {};
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 2; ++b) ok = ok && g.c->GetData(ts[a][b], &q[a][b], sizeof(UINT64), 0) == S_OK;
+        if (ok && t >= 16 && !d.Disjoint && d.Frequency)
+          for (int a = 0; a < 3; ++a) us[a].push_back(static_cast<double>(q[a][1] - q[a][0]) * 1e6 / static_cast<double>(d.Frequency));
+      }
+      if (ok) {  // how many texels of a focus view are edges
+        ID3D11DeviceContext* sc = dlssrig::g_rig.c;
+        ID3D11Device* sd = dlssrig::g_rig.dev;
+        dlssrig::g_rig.c = g.c, dlssrig::g_rig.dev = g.dev;
+        const std::vector<uint8_t> e = dlssrig::ReadTex<uint8_t>(v[2].edge.t, v[2].w, v[2].h, 1);
+        dlssrig::g_rig.c = sc, dlssrig::g_rig.dev = sd;
+        for (uint8_t x : e) edgeShare += x != 0;
+        edgeShare = e.empty() ? 0 : 100.0 * edgeShare / e.size();
+      }
+      Check(ok, "DLSS injection candidates (GPU): the timed frames ran");
+      if (ok && !us[0].empty()) {
+        double m[3], lo[3], hi[3];
+        for (int a = 0; a < 3; ++a) {
+          std::sort(us[a].begin(), us[a].end());
+          m[a] = us[a][us[a].size() / 2], lo[a] = us[a][us[a].size() / 10], hi[a] = us[a][us[a].size() * 9 / 10];
+        }
+        printf("  %-9s glass step %4.0f px (%4.1f %% edges): us/frame (4 views) shipped %6.1f [%.1f, %.1f] | tile %6.1f [%.1f, %.1f], saved %+5.1f %% | "
+               "oracle %6.1f [%.1f, %.1f], saved %+5.1f %%\n",
+               cs.name, pane, edgeShare, m[0], lo[0], hi[0], m[1], lo[1], hi[1], 100.0 * (m[0] - m[1]) / m[0], m[2], lo[2], hi[2],
+               100.0 * (m[0] - m[2]) / m[0]);
+      }
+      Rel(dj);
+      for (auto& a : ts)
+        for (auto*& q : a) Rel(q);
+      for (View& vw : v) vw.Free();
+    }
   }
   sh.Free();
   Rel(g.c), Rel(g.dev);

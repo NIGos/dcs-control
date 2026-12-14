@@ -962,6 +962,11 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+  if (getenv("QV_DLSS_INJECT_CAND")) {  // only the shared glass loads candidates on the GPU (never with DCS running)
+    dlssinjperf::Candidates();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   if (getenv("QV_DLSS_VALIDATE_ONLY")) {  // only the DLSS validation (off path, replay harness, lifecycle with the fake NGX core)
     dlssval::Run();
     PrintSummary();
