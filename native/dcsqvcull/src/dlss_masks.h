@@ -265,7 +265,7 @@ inline std::atomic<uint64_t> g_clsHits{0}, g_clsMisses{0};  // R2: cache lookups
 // 10 s while the key is on (main/worker.inc, ReplayVerifyLine). Render thread writes, worker reads.
 inline std::atomic<bool> g_replayVerify{false};
 inline std::atomic<uint64_t> g_rvBlend{0}, g_rvBlendDiff{0}, g_rvPs{0}, g_rvPsDiff{0};
-// [DLSS] ReplayLean (dev, live reload, default 0; only with the 8192 reuse on and ReplayLegacy off): 1 =
+// [DLSS] ReplayLean (dev, live reload, default 1 since 2026-12-14; only with the 8192 reuse on and ReplayLegacy off): 1 =
 // DCS's render targets and DSV, as the previous replay of this pass read and put them back, are reused while nothing can have
 // changed them (fixation_depth.h MaskKeep: what proves it, what is assumed). ReplayVerify reads the targets, DSV and UAVs
 // again at every reuse. (Tried and left out, measured 0 on the GPU path: the pixel shader read without the 256-slot
