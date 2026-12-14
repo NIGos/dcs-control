@@ -6125,15 +6125,11 @@ bool MaskReplayBegin() {
     MaskSaveTargetsAndUavs(s.ctx, sv);
   else
     s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
-  s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
   const bool census = ::dmask::g_census.load(std::memory_order_relaxed);  // [Log] MaskReplayCensus (measure only)
   const int cls = ::dmask::ReplayClassOf(g_mkKind);
   if (census) CensusAdd(cls, ::dmask::kCfBegins);
   if (!sv.rtv[0]) {
     MaskSavedReleaseRead(sv);  // what was read (the UAVs too after the one getter): released and nulled
-    for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
-    if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
-    g_mkSavedClean = true;  // only the targets were read: released and nulled
     if (census) CensusAdd(cls, ::dmask::kCfAborted);
     return false;
   }
@@ -6276,9 +6272,6 @@ bool MaskReplayBegin() {
   }
   if (!ok) {
     MaskSavedReleaseRead(sv);  // what was read: released and nulled
-    for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
-    if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
-    g_mkSavedClean = true;  // only the targets were read: released and nulled
     if (census) CensusAdd(cls, ::dmask::kCfAborted);
     return false;
   }
