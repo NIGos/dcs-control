@@ -445,6 +445,56 @@ void WarpTests() {
   Rel(bm);
   Tick(0, 0, false);
 
+  // Q7 (2026-12-14, run 20261214-0714): the counting hook at payload start (AtStart, from LoadConfig(true)); DCS's
+  // start-up mission load begins before the worker's first Tick. No billboard VB created yet: bound inside the load,
+  // covered.
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  const bool early = AtStart(1, 0);
+  const bool counting = g_installed.load() && g_mode.load() == 0 && g_bound.load() == 0 &&
+                        vt[kSlotCreateBuffer] == reinterpret_cast<void*>(&H_CreateBuffer);
+  NoteMissionEvent(2);
+  Tick(1, 0, false);  // inside the load (no frame yet)
+  g_fakeNext = 0x200200;
+  bm = MakeVb(w.d, bytes, &hr);
+  Check(early && counting && !g_gap.load() && g_bound.load() == 1 && g_mode.load() == 1 && c_unseen.load() == 0 &&
+            c_pinned.load() == 1 && bm && SameBytes(w, bm, bytes) && CoversNow(),
+        "vbpin warp: Q7 hook in at payload start (counting), a load begins before the first tick, no billboard VB yet: "
+        "bound inside the load, pinned, covered");
+  Rel(bm);
+  Tick(0, 0, false);
+  // ... a billboard VB created while the hook only counts: forwarded (d3d11's create, DCS's bytes), counted, coverage
+  // ends; no bind inside the load any more (as before Q7), bound once frames move, pinned but not covered.
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  AtStart(1, 0);
+  NoteMissionEvent(2);
+  ID3D11Buffer* bu = MakeVb(w.d, bytes, &hr);
+  const bool counted = bu && SameBytes(w, bu, bytes) && c_unseen.load() == 1 && c_seen.load() == 0 &&
+                       c_created.load() == 0 && g_gap.load() && !CoversNow();
+  Tick(1, 0, false);  // inside the load
+  const bool held = g_bound.load() == 0 && g_mode.load() == 0;
+  Tick(1, 1, false);  // frames move
+  g_fakeNext = 0x200200;
+  bm = MakeVb(w.d, bytes, &hr);
+  Check(counted && held && g_bound.load() == 1 && c_pinned.load() == 1 && !CoversNow(),
+        "vbpin warp: Q7 a billboard VB created while the start hook counts: forwarded and counted, no bind inside the "
+        "load, pinned once frames move, never covered (the spread stays)");
+  Rel(bu);
+  Rel(bm);
+  Tick(0, 0, false);
+  // ... NVAPI without the address query: the counting hook goes out at the first tick (as without the key)
+  ResetForTests();
+  g_queryOverride = &FakeQueryNoVa;
+  AtStart(1, 0);
+  Tick(1, 0, false);
+  Check(!g_installed.load() && g_bound.load() == -1 && vt[kSlotCreateBuffer] == d3d11Entry,
+        "vbpin warp: Q7 the start hook with NVAPI unusable: taken out at the first tick, d3d11's entry back");
+  // ... key 0 or invalid at start: nothing installed
+  ResetForTests();
+  Check(!AtStart(0, 0) && !AtStart(3, 0) && !g_installed.load() && vt[kSlotCreateBuffer] == d3d11Entry,
+        "vbpin warp: Q7 key 0 (or refused) at start: no hook");
+
   // NVAPI without the address query: nothing installed
   ResetForTests();
   g_queryOverride = &FakeQueryNoVa;

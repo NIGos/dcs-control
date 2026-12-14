@@ -28,7 +28,31 @@ $cache = 'E:\Storage\Code Projects\DCSControl\.cache\symbols'
 $env:_NT_SYMBOL_PATH = "srv*$cache*https://msdl.microsoft.com/download/symbols"
 $ro = Join-Path $Run 'readout'; New-Item -ItemType Directory -Force $ro | Out-Null
 $mode = if ($KeepBarrier) { 'barrier spin INCLUDED (-KeepBarrier: the old read-out)' } else { 'barrier spin excluded (stacks_xb.py --exclude-barrier)' }
-$sum = @('# WPR read-out (symbolised, render thread)', '', "run: $Run", "render thread: $mode", "symbol cache: $cache (map build 2.9.32.30490: a different DCS build resolves nothing: NO DATA)", '')
+# Amendment 2026-12-14 (Q27): the symbol line is checked, not a fixed caveat. The map builds come from
+# <cache>\dcs\index.json; the installed DCS.exe (tools\symbols dcs_sig.dcs_bin_dir: DCS_BIN, else the registry) is
+# matched by sha256 (exact), else by FileVersion; NO DATA only when no map is for the installed DCS. symload names a
+# frame from the newest map (the dump carries no TimeDateStamp), so the newest map must be the installed build's.
+function Get-SymbolLine([string]$CacheDir, [string]$RepoDir) {
+  $idx = Join-Path $CacheDir 'dcs\index.json'
+  if (-not (Test-Path -LiteralPath $idx)) { return "symbol cache: $CacheDir`: no map at all (run tools\symbols\symmap.py build): NO DATA" }
+  $builds = (Get-Content -LiteralPath $idx -Raw | ConvertFrom-Json).builds.PSObject.Properties | Sort-Object { $_.Value.created }
+  $keys = ($builds | ForEach-Object { $_.Name }) -join ', '
+  $newest = ($builds | Select-Object -Last 1).Name
+  $sym = Join-Path $RepoDir 'native\dcsqvcull\tools'
+  $bin = & py -3 -I -c "import sys; sys.path.insert(0, sys.argv[1]); import dcs_sig; print(dcs_sig.dcs_bin_dir(None))" $sym 2>$null | Select-Object -Last 1
+  $exe = if ($bin) { Join-Path $bin.Trim() 'DCS.exe' } else { $null }
+  if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return "symbol cache: $CacheDir (maps: $keys; newest $newest); installed DCS not found: check by hand that the capture's build has a map" }
+  $ver = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion -replace ', ', '.'
+  $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
+  $exact = $builds | Where-Object { $_.Value.modules.'DCS.exe'.sha256 -eq $sha } | Select-Object -Last 1
+  $same = $builds | Where-Object { $_.Value.dcs_version -eq $ver } | Select-Object -Last 1
+  $m = if ($exact) { $exact.Name } elseif ($same) { $same.Name } else { $null }
+  if (-not $m) { return "symbol cache: $CacheDir (maps: $keys); installed DCS $ver has no map: NO DATA (run tools\symbols\symmap.py build)" }
+  $how = if ($exact) { 'DCS.exe sha256 matches' } else { 'same FileVersion, DCS.exe differs: rebuild the map' }
+  $warn = if ($m -ne $newest) { "; WARNING the newest map is $newest, not the installed build's: names come from $newest" } else { '' }
+  return "symbol cache: $CacheDir (maps: $keys); installed DCS $ver -> map $m ($how)$warn. A capture from another DCS build is named from the newest map"
+}
+$sum = @('# WPR read-out (symbolised, render thread)', '', "run: $Run", "render thread: $mode", (Get-SymbolLine $cache (Split-Path (Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent) -Parent)), '')
 foreach ($d in Get-ChildItem -LiteralPath $Run -Recurse -Directory -Filter 'etw-wpr-*') {
   $arm = Split-Path (Split-Path $d.FullName -Parent) -Leaf; $state = $d.Name.Substring(8)
   if (-not (Test-Path -LiteralPath (Join-Path $d.FullName 'dump.txt'))) { & pwsh -NoProfile -File $etwcap -ExportOnly $d.FullName -Symbols }

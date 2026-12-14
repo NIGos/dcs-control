@@ -385,6 +385,24 @@ def main(argv=None):
     return 0
 
 
+# Amendment 2026-12-14 (Q7, run 20261214-0714; watchdog only, no criterion / verdict change): the vb pin's CreateBuffer
+# hook went in after DCS's start-up mission load had begun ("...: the spread keeps its hook this session" on the hook-in
+# line or, with the Q7 start hook in the module, on the "pinning from now on" line). Coverage is then lost for the whole
+# session and no ON block can log "cost set pinned": INVALID at once instead of at block 2 (~8 min later). Checked at
+# every watchdog call; a call before the first "block k" mark (the "settle" watchdog) checks only this and early.common.
+PIN_LINE_RX = re.compile(r'vb pin: (?:CreateBuffer hook in|pinning from now on)')
+PIN_GAP_RX = re.compile(r'the spread keeps its hook this session')
+
+
+def pin_start_problem(tl):
+    """The INVALID reason when the start's vb pin hook line says coverage is lost (None when fine or no line yet)."""
+    for _, l in tl:
+        if PIN_LINE_RX.search(l) and PIN_GAP_RX.search(l):
+            return ('vb pin coverage lost at start (' + l.split('vb pin: ', 1)[1][:240] + '): no ON block can show '
+                    '"cost set pinned" (Q7 start-up race, 2026-12-14)')
+    return None
+
+
 def early_check(argv):
     import early
     a = early.args(argv)
@@ -393,6 +411,11 @@ def early_check(argv):
     if a.item != ITEM or name not in ARMS:
         return early.finish(probs + [f'arm name {name!r} is not an arm of {ITEM}'], info)
     tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
+    pp = pin_start_problem(tl)
+    if pp:
+        probs.append(pp)
+    if not any(re.match(r'^(block \d+ |gate \d+$)', lab) for _, lab in rb.marks(arm)):
+        return early.finish(probs, info + ['before the first block: start checks only (vb pin hook line, FLY, fps)'])
     ev = gate_events(tl)
     if name == FG_ARM:
         if not any(k == 'on' for _, k in ev):

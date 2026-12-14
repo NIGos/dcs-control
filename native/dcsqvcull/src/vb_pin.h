@@ -45,6 +45,13 @@
 // loading (R53: NVAPI object creation during a load hung DCS once; here nothing is created, but the bind itself is
 // kept out of loads too), and the private device that reaches the shared table is chainfast's (created at payload
 // start), never created during a load.
+// Start-up (Q7, 2026-12-14): the hook goes in at payload start in counting mode (AtStart, from LoadConfig(true) before
+// its Apply chain: ~0.1 s after the payload starts instead of the worker's first Tick ~1.4 s after it). At mode 0 the
+// hook forwards every create and counts a billboard-size one (c_unseen, g_gap), so a mission DCS loads right after
+// start (the rig's start-up mission, 0.6 s after the Lua hooks) no longer ends the session's coverage by itself: the
+// gap is what the hook counted. Inside such a load NVAPI is bound while nothing was counted yet (the bind creates
+// nothing; 12-08..12-10 runs bound 0.7-1.4 s into the start-up load without a hang). A load that begins before the hook
+// is in still ends coverage (NoteMissionEvent), as before.
 //
 // [D3D] BillboardPinAtCreation: 0 off (nothing installed; the hook taken out when it goes back to 0, and then Covers()
 // stays false for the session: a VB created meanwhile is unseen), 1 pin, 2 observe (classify the stock allocation
@@ -546,6 +553,7 @@ inline bool CoversNow() {
 struct WorkerState {
   int lastKey = 0;
   bool bindLogged = false, heldLogged = false, parkFullLogged = false, gapLogged = false, faultLogged = false, bypassLogged = false, lastBypass = false;
+  bool earlyBoundLogged = false;  // Q7: the bind under the counting hook put in at payload start (AtStart)
   uint64_t lastSeen = 0;
   int quietTicks = 0;
   uint64_t lastFrames = 0;
@@ -558,6 +566,26 @@ inline void NoteMissionEvent(uint32_t event) {
   if (event != 2) return;
   g_loadSeen.store(true);
   if (!g_installed.load()) g_gap.store(true);  // this load's VBs are created before the hook is in
+}
+
+// Q7 (2026-12-14): LoadConfig(true), before its Apply chain (worker.inc VbPinAtStart). key: [D3D]
+// BillboardPinAtCreation as loaded (0 under the kill switch); frames: world frames so far (a payload started
+// mid-session: an earlier mission's VBs were not seen). Puts the CreateBuffer hook in counting mode (g_mode stays 0:
+// every create forwarded, a billboard-size one counted in c_unseen and g_gap set); the first Tick binds NVAPI and pins
+// from then on. Returns whether the hook went in.
+bool AtStart(int key, uint64_t frames) {
+  if (ModeFromKey(key) <= 0 || g_installed.load() || g_disabled.load()) return false;
+  if (frames > 0) g_gap = true;  // DCS already drew a mission: its VBs were not seen
+  ID3D11Device* dev = TableDevice(!g_loadSeen.load() && frames == 0);
+  if (!dev) return false;  // the first Tick tries again (as before)
+  const bool ok = InstallOn(dev);
+  dev->Release();
+  if (!ok) return false;
+  g_mode = 0;  // counting until NVAPI is bound
+  Log("vb pin: CreateBuffer hook in at payload start (counting: every create forwarded until NVAPI is bound at the "
+      "first worker tick)%s",
+      g_gap.load() ? "; a mission began before it: the spread keeps its hook this session" : "");
+  return true;
 }
 
 // Every second (worker.inc, before the spread's Configure). key: [D3D] BillboardPinAtCreation as applied (0 under the
@@ -582,33 +610,50 @@ void Tick(int key, uint64_t frames, bool bypass) {
   }
   const bool frameMoved = frames != g_w.lastFrames;
   g_w.lastFrames = frames;
-  if (mode != 0 && !g_installed.load()) {
-    // NVAPI bind: at payload start (no mission yet) or while frames flow (not inside a load)
-    if (g_bound.load() == 0 && (!g_loadSeen.load() || frameMoved)) {
+  if (mode != 0 && (!g_installed.load() || g_bound.load() != 1)) {
+    // NVAPI bind: at payload start (no mission yet), while frames flow (not inside a load), or (Q7) inside a load while
+    // the counting hook put in at payload start (AtStart) has seen no billboard-size VB: nothing was missed so far
+    const bool countedClean = g_installed.load() && c_unseen.load() == 0 && !g_gap.load();
+    if (g_bound.load() == 0 && (!g_loadSeen.load() || frameMoved || countedClean)) {
       char why[192] = "";
       const int r = Bind(g_queryOverride ? g_queryOverride : SystemQuery(), why, sizeof(why));
       g_bound = r == 0 ? 1 : -1;
       Log("vb pin: %s%s", why, r == 0 ? "" : ": nothing pinned, the spread covers the billboards (as without the key)");
     }
     if (g_bound.load() != 1 && !g_classifyOverride) {
+      if (g_bound.load() == -1 && g_installed.load()) {
+        Uninstall();  // the counting hook from AtStart: no pin this session (as without the key)
+        Log("vb pin: CreateBuffer hook out (NVAPI not bound)");
+      }
       g_mode = 0;
       return;
     }
-    if (g_loadSeen.load() || frames > 0) g_gap = true;  // a mission already began: its VBs were not seen
-    ID3D11Device* dev = TableDevice(!g_loadSeen.load() && frames == 0);
-    if (!dev) return;  // retried next second
-    const bool ok = InstallOn(dev);
-    dev->Release();
-    if (!ok) {
-      if (!g_w.heldLogged)
-        g_w.heldLogged = true,
-        Log(g_refused == 2 ? "vb pin: the chain the CreateBuffer hook was left in changed: not put back (retried every second)"
-                           : "vb pin: the CreateBuffer entry is held by another hook of this payload (VRAM count phase): retried every second");
-      return;
+    if (g_installed.load()) {
+      // AtStart's counting hook (Q7): pinning from now on (g_mode = mode below); the gap is what it counted
+      if (!g_w.earlyBoundLogged) {
+        g_w.earlyBoundLogged = true;
+        Log("vb pin: pinning from now on, mode %d (hook in since payload start)%s", mode,
+            !g_gap.load()         ? ": no billboard-size VB was created before it"
+            : c_unseen.load() > 0 ? "; billboard-size VB(s) were created before the bind: the spread keeps its hook this session"
+                                  : "; a mission began before the hook: the spread keeps its hook this session");
+      }
+    } else {
+      if (g_loadSeen.load() || frames > 0) g_gap = true;  // a mission already began: its VBs were not seen
+      ID3D11Device* dev = TableDevice(!g_loadSeen.load() && frames == 0);
+      if (!dev) return;  // retried next second
+      const bool ok = InstallOn(dev);
+      dev->Release();
+      if (!ok) {
+        if (!g_w.heldLogged)
+          g_w.heldLogged = true,
+          Log(g_refused == 2 ? "vb pin: the chain the CreateBuffer hook was left in changed: not put back (retried every second)"
+                             : "vb pin: the CreateBuffer entry is held by another hook of this payload (VRAM count phase): retried every second");
+        return;
+      }
+      Log("vb pin: CreateBuffer hook in (shared device table), mode %d (%s)%s", mode,
+          mode == 1 ? "720-byte IMMUTABLE VBs get a fast address" : "observe: stock addresses classified only",
+          g_gap.load() ? "; a mission began before it: the spread keeps its hook this session" : "");
     }
-    Log("vb pin: CreateBuffer hook in (shared device table), mode %d (%s)%s", mode,
-        mode == 1 ? "720-byte IMMUTABLE VBs get a fast address" : "observe: stock addresses classified only",
-        g_gap.load() ? "; a mission began before it: the spread keeps its hook this session" : "");
   }
   if (mode == 0 && g_installed.load()) {
     Uninstall();

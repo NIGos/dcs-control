@@ -1,3 +1,11 @@
+// Q7 (2026-12-14): LoadConfig(true) calls this before its Apply chain (~0.1 s after payload start; the chain and
+// ChainFastAtStart end ~1.4 s after it, after a start-up mission's load has begun): [D3D] BillboardPinAtCreation's
+// CreateBuffer hook in counting mode (vb_pin.h AtStart). Not in PerceptionOnly or under the kill switch (as its Tick).
+void VbPinAtStart() {
+  if (g_perceptionOnly.load() || g_engineOff.load()) return;
+  vbpin::AtStart(g_cfg.billboardPinAtCreation, g_quadFrame.load());
+}
+
 // Worker start, after LoadConfig(true): [D3D] ChainFast's creation hook and the self tests' private device.
 // R115 P6b: both only with the engine kill switch off (the device was created and held for the session
 // even with the engine off). Not released if the kill switch turns on later: TestPending / PrepareClear

@@ -7,6 +7,7 @@ bool g_lastIniEngineChange = false;
 std::atomic<uint64_t> g_iniReloads{0};  // non-initial reloads (tests)
 void ArmReloadFrameTimes(const std::string& when, const std::vector<inidiff::Change>& changes);
 void ApplyLoadedConfig(const Config& c);
+void VbPinAtStart();  // worker.inc (Q7): the VB pin's counting hook, before the initial Apply chain
 
 std::string LocalTimeText() {
   SYSTEMTIME st;
@@ -892,6 +893,9 @@ void LoadConfig(bool initial) {
     PerceptionOnlyFlags();
     return;
   }
+  // Q7 (2026-12-14): the VB pin's CreateBuffer hook in counting mode now, ~1.3 s before the Apply chain below ends (a
+  // start-up mission's load begins ~0.5 s after payload start; vb_pin.h AtStart)
+  if (initial) VbPinAtStart();
   // R142: only an engine key's new value turns the kill switch back ON (before: any new mtime did, so DCS Control's
   // Live write of a colour key re-enabled the optimizations the pilot had switched off in flight).
   // The collect hook missing (worker.inc: g_collectMissing): latched off for the session, no key turns it back on.

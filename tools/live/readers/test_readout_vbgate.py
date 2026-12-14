@@ -342,6 +342,33 @@ run, rig = new_run('e-fgoff')
 d = make_fg(rig, on=False, end_at=T0 + 125)
 code, out = early(d, 'vg_fg', min_fps=15)
 check(code == 3 and 'gate is not on' in out, 'early vg_fg: no "trees by limit: on" line -> ABORT', out)
+# amendment 2026-12-14 (Q7): the vb pin hook line at start; a watchdog call at "settle" (before any block mark)
+def with_hook(d, text):
+    p = os.path.join(d, 'DcsQvCull.log')
+    body = open(p, encoding='utf-8').read()
+    write(d, 'DcsQvCull.log', f'{ts(T0 - 90)} {text}\n' + body)
+    return d
+GAP = ('vb pin: CreateBuffer hook in (shared device table), mode 1 (720-byte IMMUTABLE VBs get a fast address); '
+       'a mission began before it: the spread keeps its hook this session')
+run, rig = new_run('e-hookgap-settle')
+d = with_hook(make_arm(rig, 'vg_cpu', end_at=T0 - 20), GAP)
+code, out = early(d, 'vg_cpu')
+check(code == 3 and 'coverage lost at start' in out, 'early vg_cpu at settle: hook in after the start-up load -> ABORT', out)
+run, rig = new_run('e-hookok-settle')
+d = with_hook(make_arm(rig, 'vg_cpu', end_at=T0 - 20),
+              'vb pin: pinning from now on, mode 1 (hook in since payload start): no billboard-size VB was created before it')
+code, out = early(d, 'vg_cpu')
+check(code == 0 and 'before the first block' in out, 'early vg_cpu at settle: clean start hook -> OK (start checks only)', out)
+run, rig = new_run('e-hookgap-early2')
+d = with_hook(make_arm(rig, 'vg_cpu', end_at=T0 - 20),
+              'vb pin: pinning from now on, mode 1 (hook in since payload start); billboard-size VB(s) were created before '
+              'the bind: the spread keeps its hook this session')
+code, out = early(d, 'vg_cpu')
+check(code == 3 and 'coverage lost at start' in out, 'early vg_cpu at settle: start hook counted a missed VB -> ABORT', out)
+run, rig = new_run('e-hookgap-blocks')
+d = with_hook(make_arm(rig, 'vg_cpu', eff=-0.45, end_at=E3), GAP)
+code, out = early(d, 'vg_cpu')
+check(code == 3 and 'coverage lost at start' in out, 'early vg_cpu at block 3: the start hook gap is reported too', out)
 run, rig = new_run('e-other')
 d = make_arm(rig, 'vg_cpu', end_at=E3)
 code, out = early(d, 'vbpin_p')
