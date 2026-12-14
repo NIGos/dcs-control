@@ -2603,9 +2603,11 @@ int main(int argc, char** argv) {
   }
 
   // Shadow instancing stage 1 (shadow_inst.h): FX11 parser, compile pipeline,
-  // source edits, runtime path, install/unload. Two groups (the longest of the suite): sections 1-2, then 3-7.
+  // source edits, runtime path, install/unload. Three groups (the longest of the suite): sections 1-2, 3-7 without the
+  // disk cache (a hardware device), and 3b the disk cache (no device).
   if (QvGroup("sitest 1")) sitest::Run(1);
   if (QvGpuGroup("sitest 2")) sitest::Run(2);
+  if (QvGroup("sitest cache")) sitest::Run(3);
   // Shadow texture skip masks from shadow_inst's (a) compiles.
   if (QvGroup("sttest")) sttest::Run();
   // G-buffer instancing stage 1 (R13): model_vs variants, checks 1-4, gate.
@@ -2708,7 +2710,7 @@ int main(int argc, char** argv) {
   // R33 far shadow cascade cache: census-matrix math, refresh/reuse decisions, caster lists, WARP replica of the pass.
   if (QvGroup("cctest")) cctest::Run();
   // R34 shorter culling chains: variants vs CPU transcription and stock stand-ins, hook path, live check, shutdown.
-  if (QvGroup("cftest")) cftest::Run();
+  if (QvGpuGroup("cftest")) cftest::Run();
   // Audit A2/B4: the focus-chain census's compare logic (focus list = filtered periphery list).
   if (QvGroup("cdtest")) cdtest::Run();
   // R36 wider grids for single-SM kernels: variants vs stock stand-ins, identification by output, Dispatch hook.
@@ -2803,7 +2805,7 @@ int main(int argc, char** argv) {
   if (QvGpuGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   if (QvGroup("gaptest")) gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   if (QvGroup("estest")) estest::Run();  // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
-  if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
+  if (QvGroupWith("vbsptest", "sitest 1")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   if (QvGroup("vbpintest")) vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
   if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
   if (QvGroup("eskiptest")) eskiptest::Run();  // empty terrain buckets: region proof and skip gate
@@ -2812,7 +2814,12 @@ int main(int argc, char** argv) {
   if (QvGroup("sx2test")) sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   if (QvGroup("bbpktest")) bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   if (QvGroup("bbflattest")) bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
-  if (QvGroup("eotest")) eotest::Run();  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
+  if (QvGroup("eotest")) {
+    // In the submit variant its device runs direct, as it did in the unsplit suite (another test still held a device):
+    // d3d11's table switch, which the toggle checks need, does not happen in the private table.
+    subvar::NoWrap noWrap;
+    eotest::Run();
+  }  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
   if (QvGroup("shcattest")) shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
   if (QvGroup("rtmtest")) rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
   if (QvGroup("invtest")) invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)

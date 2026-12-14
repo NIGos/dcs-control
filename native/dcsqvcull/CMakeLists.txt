@@ -130,10 +130,12 @@ set(DCSQV_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/test-run)
 file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
 # The suite runs split (test/qv_shard.h): DcsQvCullTests runs only the groups with a wall-clock verdict (--shard timing,
 # label alone below); DcsQvCullTests_gpu the groups on the real GPU, one process at a time;
-# DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest --parallel). Together they are the whole suite, each group once. QV_SHARD=all in the environment runs every group in
-# any of them (the suite in one process, as before the split). A shard and its Submit twin run the same groups at the
+# DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest --parallel). Together
+# they are the whole suite, each group once. QV_SHARD=all in the environment runs every group in any of them (the suite
+# in one process, as before the split). Four shards: the longest group (sitest 1) takes as long as a quarter of the
+# rest, more shards end no sooner. A shard and its Submit twin run the same groups at the
 # same time: the groups name their temporary files and shared blocks per process.
-set(DCSQV_TEST_SHARDS 6)
+set(DCSQV_TEST_SHARDS 4)
 add_test(NAME DcsQvCullTests COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)  # about 4 min idle; much longer when another game loads the PC
 # The same suite with the f7 d3d11 submission thread ([D3D] SubmitThread) on every device it creates (test_main.cpp

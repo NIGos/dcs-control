@@ -1355,7 +1355,7 @@ void Run(int part = 0) {
   const std::wstring& shaders = prep.shaders;
   const int fxoCopied = prep.fxoCopied, srcCopied = prep.srcCopied;
 
-  if (part != 2) {
+  if (part == 0 || part == 1) {
     // ---- 1. FX11 parser on DCS's effect cache, against D3DReflect ----
     if (fxoCopied == 0) {
       QvSkip("shadow inst: no .fxo files in %ls\n", kFxoDir);
@@ -1524,6 +1524,10 @@ void Run(int part = 0) {
   if (part == 1) return;
 
   // ---- 3. Source edits on the real model sources ----
+  if (part == 3) {  // the disk cache alone (part 2 reports missing sources)
+    if (srcCopied) CacheTests(cc, shaders, root);
+    return;
+  }
   if (!srcCopied) {
     if (!dcsinstall::Found())
       dcsinstall::Skip("shadow inst (sources, cache, runtime path, lifecycle)");
@@ -1615,7 +1619,7 @@ void Run(int part = 0) {
   Check(negOk, "shadow inst: the variant check rejects a non-instanced shader");
 
   // ---- 3b. Disk cache ----
-  CacheTests(cc, shaders, root);
+  if (part == 0) CacheTests(cc, shaders, root);
 
   // ---- 4. Key and map helpers ----
   {

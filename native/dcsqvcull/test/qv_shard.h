@@ -20,13 +20,13 @@ struct Cost {
   int ms;
 };
 // Wall time per group in ms (QV_GROUP_TIMES=1, the whole suite in one process, 2026-12-14). Only the balance reads it:
-// a group missing here (a new one) is placed by its name's hash. "sitest 1" / "sitest 2": the unsplit group's 146 s
-// shared by the compile times it prints. The timing and gpu groups are not here (each kind has its own process).
+// a group missing here (a new one) is placed by its name's hash. "sitest 1" / "sitest cache": parts of the unsplit
+// group's 146 s, from its log. The timing and gpu groups are not here (each kind has its own process).
 const Cost kCosts[] = {
     {"lptest", 611}, {"fnvtest", 0}, {"iktest", 288}, {"scdtest", 10}, {"r142test", 21}, {"frustum", 0},
     {"frame heap", 52}, {"allocator slabs", 15}, {"shadow caster", 29}, {"saccade", 0}, {"scene dll", 0},
     {"shadow tex pure", 7}, {"gbbtest build", 11}, {"shadow tex ngmodel", 0},
-    {"sitest 1", 70000}, {"sttest", 8184}, {"sbtest", 3}, {"putest", 33},
+    {"sitest 1", 70000}, {"sitest cache", 48000}, {"sttest", 8184}, {"sbtest", 3}, {"putest", 33},
     {"dutest", 85}, {"gbbtest", 10}, {"ctxguardtest", 485},
     {"wmtest", 0},
     {"d2933test", 41}, {"rstest", 1000}, {"rs1test", 357}, {"rs2test", 568}, {"s3test", 64}, {"rs45test", 130},
@@ -34,7 +34,7 @@ const Cost kCosts[] = {
     {"frctest", 0}, {"fstest", 0}, {"fxstest", 51}, {"swtest", 8},
     {"plodtest", 3}, {"rbtest", 3360}, {"govtest", 549}, {"extest", 52}, {"fdtest", 650}, {"sctest", 96},
     {"fartest", 614}, {"tvtest", 1279}, {"mask65test", 6715}, {"cktest::r128t", 1547},
-    {"potest", 99}, {"cctest", 26}, {"cftest", 1313}, {"cdtest", 4}, {"shfasttest", 595}, {"asubtest", 1851},
+    {"potest", 99}, {"cctest", 26}, {"cdtest", 4}, {"shfasttest", 595}, {"asubtest", 1851},
     {"nttest", 1}, {"cgtest", 0}, {"r122test", 60}, {"r130test", 3}, {"r132test", 13}, {"dlsspartstest", 0},
     {"dlssbench", 4475}, {"drqtest", 128}, {"dlsscosttest", 123}, {"dlsslifetest", 2426}, {"dlssval", 2740},
     {"rtlean", 348}, {"srt2test", 361}, {"treestest", 1}, {"ipdsparsetest", 0}, {"diagtest", 148}, {"fbtest", 0},
