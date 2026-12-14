@@ -276,4 +276,51 @@ inline int ReplayVerifyLine(char* out, size_t n, double sec, bool reuseOn, uint6
                   static_cast<unsigned long long>(psDiff), static_cast<unsigned long long>(blendDiff + psDiff));
 }
 
+// [Log] MaskReplayCensus (audit 2026-12-14 O1, measure only; default 0, live): what each mask replay finds of DCS's
+// state, to price a replay path that reuses proven state instead of reading and setting it again. Per replay class
+// (emitter, vapour = the alpha effects' transmittance replay with its depth replay, glass), counted in
+// fixation_depth.h's MaskReplayBegin: begins (each one an OMGetRenderTargets(8) of DCS's targets), aborted (no target
+// or a mask not made: released at once), replays (the mask bound), and for every replay against the previous one of
+// the same pass (any class; references held, so an address cannot come back as another object): the same 8 RTVs and
+// DSV, no OM bind of DCS's through the hooks since the previous replay's End (om quiet), the same blend state, factor
+// and sample mask, the same pixel shader (glass with the E3 reuse: not read, counted apart), any UAV bound, and the
+// census-only reads: the same rasterizer state, depth-stencil state and stencil ref, viewports. allSame = all of them
+// the same and om quiet: the replays a context-state snapshot could have served. Nothing is read or held without the
+// key. One line per 10 s while on (main/worker.inc), frames from ptiming::g_execFrame.
+inline std::atomic<bool> g_census{false};
+enum ReplayClass : int { kRcEmitter = 0, kRcVapour = 1, kRcGlass = 2, kRcCount = 3 };
+inline int ReplayClassOf(int kind) { return kind == kRkGlass ? kRcGlass : IsAlphaEffectKind(kind) ? kRcVapour : kRcEmitter; }
+inline const char* const kRcClassNames[kRcCount] = {"emitter", "vapour", "glass"};
+enum CensusField : int {
+  kCfBegins, kCfAborted, kCfReplays, kCfFirst, kCfTargets, kCfOmQuiet, kCfBlend, kCfPs, kCfPsNotRead, kCfUav, kCfRs,
+  kCfDss, kCfVp, kCfAllSame, kCfCount
+};
+inline std::atomic<uint64_t> g_cen[kRcCount][kCfCount] = {};
+// The census line (pure: test/dlss_validate_test.h). d: the window's counts; frames: quad frames in the window.
+inline int CensusLine(char* out, size_t n, double sec, uint64_t frames, const uint64_t (&d)[kRcCount][kCfCount]) {
+  const double f = frames ? static_cast<double>(frames) : 1.0;
+  int w = snprintf(out, n, "dlss masks: replay census (%.0f s, %llu frames)", sec, static_cast<unsigned long long>(frames));
+  for (int c = 0; c < kRcCount && w >= 0 && static_cast<size_t>(w) < n; ++c) {
+    const uint64_t* x = d[c];
+    const uint64_t cmp = x[kCfReplays] > x[kCfFirst] ? x[kCfReplays] - x[kCfFirst] : 0;  // replays with a previous one
+    auto pct = [&](uint64_t v) { return cmp ? 100.0 * static_cast<double>(v) / static_cast<double>(cmp) : 0.0; };
+    w += snprintf(out + w, n - static_cast<size_t>(w),
+                  " | %s: OMGetRenderTargets %.1f/f, aborted %.1f/f, replays %.1f/f (first in pass %llu); of the %llu after "
+                  "another: same targets %.1f %%, om quiet %.1f %%, same blend %.1f %%, same ps %.1f %% (not read %llu), uav "
+                  "bound %llu, same raster %.1f %%, same depth %.1f %%, same viewport %.1f %%, all same %.1f %%",
+                  kRcClassNames[c], static_cast<double>(x[kCfBegins]) / f, static_cast<double>(x[kCfAborted]) / f,
+                  static_cast<double>(x[kCfReplays]) / f, static_cast<unsigned long long>(x[kCfFirst]),
+                  static_cast<unsigned long long>(cmp), pct(x[kCfTargets]), pct(x[kCfOmQuiet]), pct(x[kCfBlend]), pct(x[kCfPs]),
+                  static_cast<unsigned long long>(x[kCfPsNotRead]), static_cast<unsigned long long>(x[kCfUav]), pct(x[kCfRs]),
+                  pct(x[kCfDss]), pct(x[kCfVp]), pct(x[kCfAllSame]));
+  }
+  return w;
+}
+// [DLSS] Instrument: the replays' render-thread time per replay class too (fixation_depth.h MaskCostAdd; the pass kinds
+// above stay as they were). One line with the 30 s cost line (dlss_repair_tick.h LogRepairCost).
+struct ClassCost {
+  std::atomic<uint64_t> replays{0}, ticks{0};
+};
+inline ClassCost g_rcClass[kRcCount];
+
 }  // namespace dmask

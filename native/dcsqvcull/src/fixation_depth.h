@@ -2535,6 +2535,7 @@ ID3D11Resource* PassDepthTexNow() {
   if (r) r->Release();  // identity only
   return r;
 }
+extern uint64_t g_cenOmBinds;  // [Log] MaskReplayCensus (defined with the census, below)
 void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r,
                               ID3D11DepthStencilView* d) {
   HookBusy busy;
@@ -2547,6 +2548,7 @@ void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTarget
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
   g_omOrig(c, n, r, d);
+  if (c == g_s.ctx && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
   if (g_tvArm && c == g_s.ctx && n && r && r[0]) TvOnBind(c, n, r, d);  // 0.7 three views
   if (c == g_s.ctx) InPassRearm(), g_lastCall = 4;
   if (auto o = ptiming::g_omObserver.load(std::memory_order_relaxed)) o(c, n, r, d, false, ret);  // R140
@@ -2565,6 +2567,7 @@ void STDMETHODCALLTYPE OmUavHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTar
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
   g_omUavOrig(c, n, r, d, us, un, u, ic);
+  if (c == g_s.ctx && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
   if (g_tvArm && c == g_s.ctx && n && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL && r && r[0]) TvOnBind(c, n, r, d);
   if (c == g_s.ctx) InPassRearm();
   if (auto o = ptiming::g_omObserver.load(std::memory_order_relaxed)) o(c, n, r, d, true, ret);  // R140
@@ -5524,6 +5527,7 @@ struct MaskTarget {
   uint32_t vx = 0, vy = 0;
 };
 MaskTarget g_mkTarget;
+void CensusDrop();  // [Log] MaskReplayCensus (below)
 void MaskTargetDrop() {
   if (g_mkTarget.rtv) g_mkTarget.rtv->Release();
   g_mkTarget = MaskTarget{};
@@ -5542,6 +5546,11 @@ void MaskCostAdd(int64_t t0, bool replay) {
   ::dmask::ReplayCost& r = ::dmask::g_rc[::dmask::ReplayPassIndex(g_mkDecal, g_mkCockpit)];
   (replay ? r.replays : r.seen).fetch_add(1, std::memory_order_relaxed);
   (replay ? r.replayTicks : r.seenTicks).fetch_add(static_cast<uint64_t>(q.QuadPart - t0), std::memory_order_relaxed);
+  if (replay) {  // audit 2026-12-14 O1: by replay class too (g_mkKind: the draw's, kept through Begin / End)
+    ::dmask::ClassCost& k = ::dmask::g_rcClass[::dmask::ReplayClassOf(g_mkKind)];
+    k.replays.fetch_add(1, std::memory_order_relaxed);
+    k.ticks.fetch_add(static_cast<uint64_t>(q.QuadPart - t0), std::memory_order_relaxed);
+  }
 }
 uint64_t g_mkFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};
 uint64_t g_mkSizeFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};  // the frame whose replays set the view's mask size
@@ -5613,6 +5622,7 @@ void MaskBoundary(void* pass, bool begin, int k) {
                            (cockpit && (::dmask::GlassMasksOn() || g_mkPass));
   if (!transparent) return;
   MaskTargetDrop();  // the replays' cached target lives within one pass
+  CensusDrop();      // [Log] MaskReplayCensus: consecutive replays of one pass only
   if (begin) g_mkDecal = strcmp(n, "TransparentDecalPass") == 0, g_mkCockpit = cockpit;
   if (!begin) {
     if (g_mkPass) {
@@ -5985,6 +5995,80 @@ void MaskSavedReleaseRead(MaskSaved& sv) {
   for (UINT i = 0; i < nu; ++i) if (sv.uav[i]) sv.uav[i]->Release(), sv.uav[i] = nullptr;
   g_mkSavedClean = true;
 }
+// [Log] MaskReplayCensus (dlss_masks.h g_census, measure only): the previous replay's state of DCS by identity only
+// (addresses, never dereferenced, no reference held: the census changes no object's lifetime), DCS's OM binds since the
+// previous replay's End, and the record. An object freed and another created at its address between two replays of one
+// pass would count as "same": a miscount of the measure at worst, never a different command.
+struct CensusPrev {
+  bool have = false;
+  ID3D11RenderTargetView* rtv[8] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  ID3D11BlendState* bs = nullptr;
+  float bf[4] = {};
+  UINT bm = 0;
+  ID3D11PixelShader* ps = nullptr;
+  bool psRead = false;
+  ID3D11RasterizerState* rs = nullptr;
+  ID3D11DepthStencilState* dss = nullptr;
+  UINT sref = 0;
+  UINT nvp = 0;
+  D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+};
+CensusPrev g_cenPrev;
+uint64_t g_cenOmBinds = 0;  // DCS's OM binds through OmHook / OmUavHook while the census is on (render thread)
+uint64_t g_cenOmAtEnd = 0;  // their count at the previous replay's End
+template <class T>
+inline void CenRel(T*& p) {
+  if (p) p->Release();  // the Get* reference given back at once: the address is kept as the identity
+}
+// At a transparent pass boundary (and the drained shutdown): the previous replay forgotten.
+void CensusDrop() {
+  g_cenPrev = CensusPrev{};
+}
+inline void CensusAdd(int cls, int field) {
+  ::dmask::g_cen[cls][field].fetch_add(1, std::memory_order_relaxed);
+}
+// A replay about to bind its mask (MaskReplayBegin, DCS's state in sv; only with the key): compared with the previous one.
+void CensusRecord(int cls, const MaskSaved& sv) {
+  ID3D11DeviceContext* const c = g_s.ctx;
+  CensusPrev n;
+  n.have = true;
+  for (int i = 0; i < 8; ++i) n.rtv[i] = sv.rtv[i];
+  n.dsv = sv.dsv, n.bs = sv.bs, n.bm = sv.bm, n.ps = sv.ps, n.psRead = sv.psRead;
+  for (int i = 0; i < 4; ++i) n.bf[i] = sv.bf[i];
+  c->RSGetState(&n.rs);  // census-only reads (the replay never changes them), their references given back at once
+  c->OMGetDepthStencilState(&n.dss, &n.sref);
+  CenRel(n.rs), CenRel(n.dss);
+  n.nvp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+  c->RSGetViewports(&n.nvp, n.vp);
+  bool uav = false;
+  for (UINT i = 0; i < sv.nUav && i < D3D11_1_UAV_SLOT_COUNT; ++i) uav = uav || sv.uav[i] != nullptr;
+  CensusAdd(cls, ::dmask::kCfReplays);
+  if (uav) CensusAdd(cls, ::dmask::kCfUav);
+  const CensusPrev& p = g_cenPrev;
+  if (!p.have) {
+    CensusAdd(cls, ::dmask::kCfFirst);
+  } else {
+    bool targets = n.dsv == p.dsv;
+    for (int i = 0; i < 8; ++i) targets = targets && n.rtv[i] == p.rtv[i];
+    const bool om = g_cenOmBinds == g_cenOmAtEnd;
+    const bool blend = n.bs == p.bs && n.bm == p.bm && memcmp(n.bf, p.bf, sizeof n.bf) == 0;
+    const bool ps = n.psRead && p.psRead && n.ps == p.ps;
+    const bool rs = n.rs == p.rs, dss = n.dss == p.dss && n.sref == p.sref;
+    const bool vp = n.nvp == p.nvp && memcmp(n.vp, p.vp, sizeof(D3D11_VIEWPORT) * n.nvp) == 0;
+    if (targets) CensusAdd(cls, ::dmask::kCfTargets);
+    if (om) CensusAdd(cls, ::dmask::kCfOmQuiet);
+    if (blend) CensusAdd(cls, ::dmask::kCfBlend);
+    if (ps) CensusAdd(cls, ::dmask::kCfPs);
+    if (!n.psRead) CensusAdd(cls, ::dmask::kCfPsNotRead);
+    if (rs) CensusAdd(cls, ::dmask::kCfRs);
+    if (dss) CensusAdd(cls, ::dmask::kCfDss);
+    if (vp) CensusAdd(cls, ::dmask::kCfVp);
+    // all the same (the pixel shader as far as it was read: the glass with E3 runs DCS's own, nothing to compare)
+    if (targets && om && blend && (ps || !n.psRead) && !uav && rs && dss && vp) CensusAdd(cls, ::dmask::kCfAllSame);
+  }
+  g_cenPrev = n;  // the new previous (identities; sv keeps and releases its own references)
+}
 // The second replay of an alpha effect: the same mask, blue only, the effect's own depth (MAX). DCS's targets, blend
 // and PS are saved as for the first; MaskReplayEnd puts them back.
 bool MaskReplayFxDepthBegin() {
@@ -6041,8 +6125,16 @@ bool MaskReplayBegin() {
     MaskSaveTargetsAndUavs(s.ctx, sv);
   else
     s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
+  s.ctx->OMGetRenderTargets(8, sv.rtv, &sv.dsv);
+  const bool census = ::dmask::g_census.load(std::memory_order_relaxed);  // [Log] MaskReplayCensus (measure only)
+  const int cls = ::dmask::ReplayClassOf(g_mkKind);
+  if (census) CensusAdd(cls, ::dmask::kCfBegins);
   if (!sv.rtv[0]) {
     MaskSavedReleaseRead(sv);  // what was read (the UAVs too after the one getter): released and nulled
+    for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
+    if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
+    g_mkSavedClean = true;  // only the targets were read: released and nulled
+    if (census) CensusAdd(cls, ::dmask::kCfAborted);
     return false;
   }
   MaskTarget& tg = g_mkTarget;
@@ -6184,6 +6276,10 @@ bool MaskReplayBegin() {
   }
   if (!ok) {
     MaskSavedReleaseRead(sv);  // what was read: released and nulled
+    for (auto*& r : sv.rtv) if (r) r->Release(), r = nullptr;
+    if (sv.dsv) sv.dsv->Release(), sv.dsv = nullptr;
+    g_mkSavedClean = true;  // only the targets were read: released and nulled
+    if (census) CensusAdd(cls, ::dmask::kCfAborted);
     return false;
   }
   if (!oneRead) MaskSaveUavs(s.ctx, sv);
@@ -6226,6 +6322,7 @@ bool MaskReplayBegin() {
   } else {
     s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
   }
+  if (census) CensusRecord(cls, sv);  // DCS's state as saved, before the mask is bound
   if (g_mkKind == ::dmask::kRkGlass) {
     // The cockpit glass: DCS's own pixel shader again (its second output is the glass's transmittance colour).
     ID3D11RenderTargetView* mine = g_gmMask.rtv[v];
@@ -6315,6 +6412,7 @@ void MaskReplayEnd() {
   sv.psRead = true;
   g_mkBound = false;
   g_mkSavedClean = true;  // every slot filled by the save released and nulled above
+  g_cenOmAtEnd = g_cenOmBinds;  // [Log] MaskReplayCensus: DCS's OM binds from here on break "om quiet"
 }
 void MaskSavedDropSeh() {
   __try {
@@ -7927,6 +8025,7 @@ void OnBoundaryInner(void* pass, bool begin) {
         MaskCarryDrop();
         MaskDisarm();
         MaskTargetDrop();
+        CensusDrop();
       }
       if (g_etrPass || g_etrArmOwn) {  // the effects trace: the same
         EffectsTraceCloseClass();
@@ -8376,8 +8475,8 @@ void Uninstall(bool keepExports = true) {
   g_mkView = -1;
   g_mkCockpit = g_mkDecal = false;
   for (auto& fr : g_mkFrame) fr = ~0ull;
-  if (drained) MaskTargetDrop(), MaskCarryDrop(), g_mkPsCheck.Drop();  // the replays' held colour target (not drained: left, as the masks below)
-  else g_mkTarget = MaskTarget{}, g_mkCarry = MaskCarry{}, g_mkPsCheck = MaskPsCheck{};
+  if (drained) MaskTargetDrop(), MaskCarryDrop(), g_mkPsCheck.Drop(), CensusDrop();  // the replays' held colour target (not drained: left, as the masks below)
+  else g_mkTarget = MaskTarget{}, g_mkCarry = MaskCarry{}, g_mkPsCheck = MaskPsCheck{}, g_cenPrev = CensusPrev{};
   EffectsTraceCloseClass();  // the effects trace: its open class's target reference
   g_etrPass = false;
   if (!drained) {  // the light / alpha / glass masks, their views, blend states and pixel shader kept (see above)

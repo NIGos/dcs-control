@@ -21,6 +21,7 @@ Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
 Contract	*	measure only (frame contract, contract_frame.h): off by default since the audit 2026-12-08 (I4, 20-30 us/frame in flight); dev ini
+D3D	BillboardFastReject	dev A/B (audit 2026-12-14 O2: rejected billboard-prefilter draws bypass the spread hook, exact; written 2026-12-14, not flown); default 0 ships until its ABBA verdict (MEASUREMENTS q-new-dev-rt-savings)
 D3D	BillboardPackShippedOnly	dev only (Packed distant trees: 1 = the tree shader scan skips Saved Games\DCS\metashaders2 and reads only the maps' shipped caches, a stock install's view); default 0 ships (every folder read, dev ini)
 D3D	BillboardPinAtCreation	off by default: its live GO (run 20261209-1605, CPU-bound, FG off) is pinned with Packed distant trees off, which costs about 1 ms of GPU; it ships only through TreesByLimit once that has a verdict (VB pinned at creation; dev ini)
 D3D	BillboardVbSpreadBlock	measure only (Faster distant trees A/B block tag, dev ini)
@@ -86,6 +87,7 @@ Log	CostTiming	measure only (the render thread's cost timers and counters, overh
 Log	FrameBudget	measure only (audit 2026-12-14 T2 + T3: the "frame budget:" line after each perf line, diag_kit.h fbud); default kFrameBudgetDefault (0 until its self cost is measured in flight at <= 20 us/frame)
 Log	FrameBudgetMaxUs	tuning of FrameBudget (its self-cost guard, us per frame; 0 = no guard); default 20 ships
 Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
+Log	MaskReplayCensus	measure only (audit 2026-12-14 O1: DLSS mask replay state census, dev ini)
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
 Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; no app option
