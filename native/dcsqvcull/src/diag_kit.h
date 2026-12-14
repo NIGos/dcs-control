@@ -215,8 +215,14 @@ void InlineNameRaw(const void* pass, char* out, size_t cap) {
     out[0] = 0;
   }
 }
-// Identity of a pass object for the cache: its vtable and the first 8 bytes of its inline name (a freed pass object's
-// address reused by another kind after a mission change classifies again).
+// The cache key of a pass object (2026-12-14, flights 20261214-0750 / -0841): its kind, not its address. The bucket
+// is a pure function of (vtable, inline name): Classify reads the RTTI through the vtable and the inline name (length
+// at +8, at most 32 bytes at +0x10). The key holds exactly that: the vtable, the length (0 when it is not 1..32, as
+// InlineNameRaw then reads no name) and the 32 name bytes with everything past the length zeroed. So a reused address
+// classifies by what it holds now, and the table holds the few dozen kinds of a frame instead of every object seen
+// (the address-keyed 4096-slot table spread 400+ objects over 128 KB: in flight about 26 us per frame of callbacks
+// with ~1 miss per frame, against 2.6 us warm offline). Reads only the pass object's first 0x30 bytes.
+// The older address-keyed identity (vtable + first 8 name bytes), kept for contract_frame.h's own pass-id cache.
 bool IdentityRaw(const void* pass, void** vt, uint64_t* name8) {
   __try {
     *vt = *static_cast<void* const*>(pass);
@@ -226,16 +232,50 @@ bool IdentityRaw(const void* pass, void** vt, uint64_t* name8) {
     return false;
   }
 }
+struct Key {
+  void* vt = nullptr;
+  uint64_t len = 0;
+  uint64_t w[4] = {};
+};
+inline bool KeyEq(const Key& a, const Key& b) {
+  return a.vt == b.vt && a.len == b.len && a.w[0] == b.w[0] && a.w[1] == b.w[1] && a.w[2] == b.w[2] && a.w[3] == b.w[3];
+}
+// Pure: the name words with the bytes past len zeroed (len 0: all zero).
+inline void MaskName(uint64_t len, uint64_t w[4]) {
+  for (int i = 0; i < 4; ++i) {
+    const uint64_t from = static_cast<uint64_t>(i) * 8;
+    if (len <= from) w[i] = 0;
+    else if (len < from + 8) w[i] &= (1ull << ((len - from) * 8)) - 1;
+  }
+}
+bool KeyRaw(const void* pass, Key* k) {
+  __try {
+    const uint8_t* b = static_cast<const uint8_t*>(pass);
+    k->vt = *reinterpret_cast<void* const*>(b);
+    const uint64_t n = *reinterpret_cast<const uint64_t*>(b + 8);
+    k->len = (n >= 1 && n <= 32) ? n : 0;
+    for (int i = 0; i < 4; ++i) k->w[i] = k->len ? *reinterpret_cast<const uint64_t*>(b + 0x10 + 8 * i) : 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+  MaskName(k->len, k->w);
+  return true;
+}
+inline uint32_t KeyHash(const Key& k) {
+  uint64_t h = reinterpret_cast<uintptr_t>(k.vt) * 0x9E3779B97F4A7C15ull;
+  h ^= k.len + 0x632BE59BD9B4E019ull + (h << 6) + (h >> 2);
+  for (uint64_t x : k.w) h ^= x * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
+  return static_cast<uint32_t>(h ^ (h >> 32));
+}
 
 struct Entry {
-  const void* pass = nullptr;
-  void* vt = nullptr;
-  uint64_t name8 = 0;
+  Key key;
+  bool used = false;
   int bucket = kOther;
 };
-constexpr uint32_t kSlots = 4096;  // render thread only
+constexpr uint32_t kSlots = 256;  // render thread only; kinds, not objects (a few dozen per frame)
 Entry g_cache[kSlots];
-uint64_t g_classified = 0;  // render thread: cache misses (first sight)
+uint64_t g_classified = 0;  // render thread: cache misses (a kind seen for the first time, or evicted)
 
 int ClassifyObject(const void* pass) {
   char rtti[512] = {}, inl[40] = {};
@@ -244,21 +284,24 @@ int ClassifyObject(const void* pass) {
   return Classify(rtti, inl);
 }
 int BucketOf(const void* pass) {
-  void* vt = nullptr;
-  uint64_t n8 = 0;
-  if (!IdentityRaw(pass, &vt, &n8)) return kOther;
-  const uint32_t h = static_cast<uint32_t>((reinterpret_cast<uintptr_t>(pass) >> 4) * 2654435761u) & (kSlots - 1);
+  Key k;
+  if (!KeyRaw(pass, &k)) return kOther;
+  const uint32_t h = KeyHash(k) & (kSlots - 1);
   for (uint32_t i = 0; i < 8; ++i) {
     Entry& e = g_cache[(h + i) & (kSlots - 1)];
-    if (e.pass == pass && e.vt == vt && e.name8 == n8) return e.bucket;
-    if (e.pass == nullptr || e.pass == pass) {
-      e = {pass, vt, n8, ClassifyObject(pass)};
+    if (e.used && KeyEq(e.key, k)) return e.bucket;
+    if (!e.used) {
+      e.key = k;
+      e.bucket = ClassifyObject(pass);
+      e.used = true;
       ++g_classified;
       return e.bucket;
     }
   }
   Entry& e = g_cache[h];  // probe run full: the home slot is replaced
-  e = {pass, vt, n8, ClassifyObject(pass)};
+  e.key = k;
+  e.bucket = ClassifyObject(pass);
+  e.used = true;
   ++g_classified;
   return e.bucket;
 }
