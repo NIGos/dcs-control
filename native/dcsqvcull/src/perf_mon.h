@@ -1079,7 +1079,7 @@ void TreesByLimitTick(const Sec& s) {
           "of the deciding frame and at least %.2f ms above the GPU per frame (the switch's own shift %.2f ms + margin "
           "%.2f ms); back on with the GPU at least %.2f ms above it (the trees-on scene GPU-limited) or "
           "the render thread (with the trees' %.2f ms) below %d%%; at least %d s between switches",
-          c.mode == treelim::kOn ? "on" : "observe only", c.mode, treelim::WindowSec(c.needSec),
+          c.mode == treelim::kOn ? "on" : "observe only", g_cfg.treesByLimit, treelim::WindowSec(c.needSec),
           treelim::MinValid(treelim::WindowSec(c.needSec)), c.renderPct, c.gpuCostMs + c.rtCostMs + c.marginMs,
           c.gpuCostMs + c.rtCostMs, c.marginMs, treelim::Shift(c) - c.marginMs / 2, c.rtCostMs, c.renderPct - 10, c.dwellSec);
     else if (g_cfg.treesByLimit == treelim::kOnPinned)
