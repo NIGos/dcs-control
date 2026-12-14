@@ -231,7 +231,10 @@ if ($Sign) {
     $buildStep = 'KnownComponents.txt'
     Add-KnownComponents @(foreach ($file in $RecordedComponentFiles) { @{ Name = $file.Name; Hash = (Get-FileHash -LiteralPath (Join-Path $workspaceRoot $file.Path) -Algorithm SHA256).Hash.ToLowerInvariant() } })
 }
-$nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'))
+# Pupil shift's build and functional tests run beside DcsQvCull's; its timing tests come later, under the same run id.
+$pupilRun = [guid]::NewGuid().ToString('N')
+$nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'),
+    (Start-NativeBuild 'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = $true; RunId = $pupilRun }))
 # A release that stops before collecting them stops them too (the trap at the top of the script).
 # The launcher at the top of the release folder (starts files\DcsControl.exe); the interface render below uses it too.
 $launcher = & (Join-Path $PSScriptRoot 'build-launcher.ps1') | Select-Object -Last 1
@@ -298,10 +301,11 @@ New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/ofxr') -F
 $deferredOfxr = Join-Path $payloadRoot 'components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll'
 Copy-StampedOutput 'ofxr' 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll' $deferredOfxr
 Write-Sha256Sidecar $deferredOfxr
-# DcsQvCull and dcs-cpu-opt, started at the top; then pupil shift alone, then BinauralCore alone: their timing tests
+# DcsQvCull, dcs-cpu-opt and pupil shift's functional part, started at the top; then pupil shift alone (its timing tests;
+# the functional ones again only if the first call did not pass them), then BinauralCore alone: their timing tests
 # (ctest label alone: the harness's head_pose_cost p99 < 20 us, A12 real time) on a PC this release no longer loads.
 Wait-NativeBuilds $nativeBuilds
-$nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1')
+$nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1' @{ RunId = $pupilRun })
 Wait-NativeBuilds $nativeBuilds
 $nativeBuilds = @(Start-NativeBuild 'binaural' 'build-binaural.ps1')
 Wait-NativeBuilds $nativeBuilds

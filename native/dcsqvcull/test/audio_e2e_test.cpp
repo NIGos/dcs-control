@@ -43,8 +43,10 @@ constexpr uint32_t kRate = 48000, kFrames = 480;  // 10 ms blocks; one DCS sound
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kC = 343.0;
 constexpr float kCircumferenceCm = 57.0f;
+// The scenarios run beside other programs, so their CPU budget is the widest the key allows (50 % of a block): a block
+// that waits for a core does not set off the back-off. Cpu() alone, which judges the budget, keeps the default 25 %.
 const char* kIni =
-    "[Audio]\r\nBinaural=1\r\nHrtf=default\r\nHeadCircumferenceCm=57\r\nLateHeadTracking=0\r\nNearField=1\r\n"
+    "[Audio]\r\nCpuBudgetPercent=50\r\nBinaural=1\r\nHrtf=default\r\nHeadCircumferenceCm=57\r\nLateHeadTracking=0\r\nNearField=1\r\n"
     "MaxObjects=48\r\nCockpitSpace=0\r\n";  // scenarios 1-4 measure the direct path; the space (default Subtle) is 5's
 
 std::vector<uint32_t> g_set;  // the synthetic set (.dcshrtf image, 4-byte words)
@@ -605,10 +607,10 @@ constexpr int kCockpitCtx = 2, kWorldCtx = 3;
 const char* const kLevelName[] = {"Off", "Subtle", "Normal", "Strong"};
 const double kIdentity[4] = {0, 0, 0, 1};
 
-std::string Ini(int level, const char* extra = "") {
+std::string Ini(int level, const char* extra = "", int cpuBudgetPercent = 50) {
   return std::string("[Audio]\r\nBinaural=1\r\nHrtf=default\r\nHeadCircumferenceCm=57\r\nLateHeadTracking=0\r\n"
                      "NearField=1\r\nMaxObjects=48\r\nCockpitSpace=") +
-         std::to_string(level) + "\r\n" + extra;
+         std::to_string(level) + "\r\nCpuBudgetPercent=" + std::to_string(cpuBudgetPercent) + "\r\n" + extra;
 }
 // DCS's use-cockpit-gain flag of a context (+0xe1): set on the world context while the camera is in the cockpit.
 void SetCtxCockpitGain(Rig& r, int ctx, bool on) { W<uint8_t>(r.im.base + kCtxArray + 0x388 * ctx, 0xe1, on ? 1 : 0); }
@@ -950,7 +952,7 @@ void Cpu() {
     double p99 = 0, roomP50 = 0, roomP99 = 0;
     uint32_t limit = 0;
     bool early = false;
-    Run t = Scene(Ini(level), vs, 60, 1100, [&](Rig& r, int k) {
+    Run t = Scene(Ini(level, "", 25), vs, 60, 1100, [&](Rig& r, int k) {
       double q[4];
       const double yaw = -0.5 * (k * 0.9) * kPi / 180.0;
       q[0] = 0, q[1] = std::sin(yaw), q[2] = 0, q[3] = std::cos(yaw);
@@ -1265,24 +1267,33 @@ void RunAll() {
   RoomTailHonoursMute();
   Clicks();
   OffExact();
-  Cpu();
 }
 
 }  // namespace space
 
 }  // namespace e2e
 
-int main() {
+// No argument: everything. --functional: all but Cpu(), no wall clock judged (ctest: beside the other tests); --clock:
+// Cpu() alone, the measured time per block (ctest label alone).
+int main(int argc, char** argv) {
+  const bool functionalOnly = argc > 1 && !strcmp(argv[1], "--functional"), clockOnly = argc > 1 && !strcmp(argv[1], "--clock");
+  if (argc > 1 && !functionalOnly && !clockOnly) {
+    printf("FAIL unknown argument '%s' (--functional or --clock)\n1 failure(s)\n", argv[1]);
+    return 1;
+  }
   synth::Options o;
   o.headRadius = 0.0875;
   e2e::g_set = synth::Build(o);
   audiotest::g_rigHrtf = &e2e::SyntheticHrtf;
   printf("---- binaural audio end to end (fake ed_sound, real BinauralCore, synthetic spherical-head HRTF)\n");
-  e2e::Circle();
-  e2e::Radio();
-  e2e::Stereo();
-  e2e::Wide();
-  e2e::space::RunAll();
+  if (!clockOnly) {
+    e2e::Circle();
+    e2e::Radio();
+    e2e::Stereo();
+    e2e::Wide();
+    e2e::space::RunAll();
+  }
+  if (!functionalOnly) e2e::space::Cpu();
   audio::g_testNoThread = false;
   printf("%d failure(s)\n", g_fail);
   return g_fail ? 1 : 0;

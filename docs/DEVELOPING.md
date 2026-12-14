@@ -129,15 +129,34 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   OFXR also keeps the outcome of its last run: with `-LocalOnly`, a run that failed (the known environmental
   `xrfg_layer_two_layers_deep_hold_arming_single`) is reused and stamped local-only again; without it the tests run.
   `DCSC_FORCE_TESTS=1` runs every suite.
-- `build-release.ps1` builds and tests DcsQvCull and pupil shift side by side, in two processes of their own, while
-  it publishes the app. Their output goes to `artifacts\native\dcsqvcull-release.log` and `pupil-shift-release.log`
-  and is printed when both have ended. With `-Sign` they always run their tests (`DCSC_FORCE_TESTS=1`); without it a
-  suite whose inputs are unchanged is skipped as above.
+- `build-release.ps1` builds and tests DcsQvCull, dcs-cpu-opt and the functional part of pupil shift side by side, in
+  processes of their own, while it publishes the app; then pupil shift's timing tests, then BinauralCore, each alone.
+  Their output goes to `artifacts\native\<name>-release.log` (`pupil-shift-functional` and `pupil-shift`) and is printed
+  when they end. The second pupil shift call leaves the functional tests out only when the first passed them under the
+  same run id with the same inputs. With `-Sign` they always run their tests (`DCSC_FORCE_TESTS=1`); without it a suite
+  whose inputs are unchanged is skipped as above.
 - Run the component builds (Cheeky, OFXR, Quad Views) one after another, not side by side: OFXR's second test phase
   needs the machine to itself, Cheeky's build resets `external\cheeky`, whose OpenXR headers the pupil shift build
   reads, and the Cheeky and Quad Views tests both use the GPU.
-- ctest parallelism stays as it was: DcsQvCull and pupil shift are one long test each (about 4 minutes, the pupil shift
-  harness in real time), OFXR's labelled `alone` / `pacing` tests run one at a time, its other tests and Cheeky's two
+- The long native suites are split over processes that ctest runs side by side (up to 8). What a process runs is on its
+  command line, never in the environment, and a variable that runs only a part (`QV_*_ONLY`, `QV_*_PERF`,
+  `PUPIL_HARNESS_*_ONLY`) fails a ctest entry; by hand its run ends with `PARTIAL RUN`.
+  - DcsQvCull (`native/dcsqvcull/test/qv_shard.h`): each block of `main()` is a group. `QvGroup` goes to a shard (no
+    hardware device, no wall-clock verdict), `QvGpuGroup` to the one process on the real GPU, `QvSourcesGroup` to the
+    process with the long shader compiles, `QvTimingGroup` to the timing run under the exclusive lock. Split a group
+    that mixes a wall-clock check with functional ones, and keep only the clock part in a timing group.
+  - The submit variant (`DCSQV_TEST_SUBMIT=1`) runs the suite again with the d3d11 submission thread on every device the
+    tests create. A group that creates no such device would be the same run twice: those worth it are in `kOnce` and run
+    in the plain variant only. Every run proves the list: a `kOnce` group that creates a device fails. A new long group
+    without a device belongs there.
+  - The pupil shift harness: `--part <k>/<n>` (the scenarios on the scripted clock, side by side) and `--part clock` (those
+    judged by the real clock, alone). `PUPIL_HARNESS_CHECK_LIST=<file>` writes the checks a process evaluated, to compare
+    a split with the whole run.
+- The app's tests (`tests/DcsVr.Tests`) run in several processes (`--jobs <n>`, default half the cores, 8 at most;
+  `--jobs 1`: one process). Each test runs in the process that claims it first; the run fails unless every test ran
+  exactly once. A test that shares something across processes (a named mutex, a fixed registry key) is registered with
+  `TestAlone`. `--only`, `--rerun-failed` and `--shard` are partial runs, which an upload refuses.
+- OFXR's labelled `alone` / `pacing` tests run one at a time, its other tests and Cheeky's two
   at a time (GPU and WARP tests, never checked with more neighbours). A release builds pupil shift and BinauralCore
   each alone, after DcsQvCull and dcs-cpu-opt.
 

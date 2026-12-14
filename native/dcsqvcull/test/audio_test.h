@@ -2276,10 +2276,16 @@ void StopGrace() {
 
 #include "audio_space_test.h"  // cockpit space, the module's side (namespace audiotest::spacetest)
 
-inline void Run() {
-  printf("---- binaural audio module\n");
+// Three groups of the suite (test_main.cpp): what reads no clock against a bound, beside other work (kFunctional); the
+// 20 s stress, which needs load rather than quiet (kStress: counts well over its floors, no upper bound); and what the
+// wall clock decides (kClock, alone): the overrun and CPU budget shares of a block's time, the ages of a head pose and
+// of an aircraft frame, the stop's grace, the room's cost.
+enum Part { kFunctional = 1, kStress = 2, kClock = 4, kEverything = 7 };
+inline void Run(int part = kEverything) {
+  printf("---- binaural audio module%s\n", part == kFunctional ? "" : part == kStress ? " (stress)" : part == kClock ? " (wall clock)" : " (all)");
   g_rigHrtf = &TestHrtf;
   g_rigResetExtra = &ResetStandIn;
+  if (part & kFunctional) {
   RealEdSound();
   FakeResolveInstall();
   MonoGain();
@@ -2288,9 +2294,7 @@ inline void Run() {
   NullTest();
   SteadyState();
   Fades();
-  SwitchesAndFallbacks();
   Config();
-  LateHead();
   TwoOutputs();
   TornSnapshot();
   StereoNull();
@@ -2309,14 +2313,20 @@ inline void Run() {
   Handover();
   EngineNotStarted();
   ThunksNotExecutable();
-  StopGrace();
   NoSetNoHooks();
   DormantWhenOff();
   NoSetNamesInLog();
   NoAlloc();
   Phrases();
   spacetest::Run();
-  Stress();
+  }
+  if (part & kClock) {
+    SwitchesAndFallbacks();
+    LateHead();
+    StopGrace();
+    spacetest::RunClock();
+  }
+  if (part & kStress) Stress();
   audio::g_testNoThread = false;
   // The test folders (ini files, flags) away.
   const std::wstring root = TestDir(L"x").substr(0, TestDir(L"x").size() - 2);

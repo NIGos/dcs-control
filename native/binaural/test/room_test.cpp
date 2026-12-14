@@ -645,7 +645,8 @@ static void TestCpu(const std::vector<std::uint32_t>& file) {
         if (ok || strict || quietest < 0.25) {
             CHECKM(ok, "%s over its time limit", what);
         } else {
-            std::printf("    SKIPPED (PC busy: %.0f %% load from other programs): %s over its time limit\n", quietest * 100.0, what);
+            std::printf("    SKIPPED (PC busy: %.0f %% load from other programs): %s over its time limit; run `binaural_room_test --real-time` on a quiet PC\n",
+                        quietest * 100.0, what);
         }
     };
     long long allocs = 0;
@@ -1593,6 +1594,11 @@ int main(int argc, char** argv) {
         }
     } else if (mode == "--diag") {
         Diag(file);
+    } else if (mode == "--real-time") {
+        // What a whole run may have left SKIPPED on a busy PC (C9), alone, with its verdicts: the retry of those lines.
+        TestCpu(file);
+    } else if (!mode.empty() && mode != "--cpu" && mode != "--long") {
+        CHECKM(false, "unknown argument %s", mode.c_str());
     } else if (mode == "--cpu") {
         TestCpu(file);
         TestSpikes(file, "(synthetic)");

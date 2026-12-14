@@ -6665,9 +6665,17 @@ void TestReviewEngine() {
 #include "ovl_cpu_test.h"  // R32: the symbology camera set on the CPU (DCS replica on WARP)
 #include "r128_test.h"     // R128: the dormant mode, whole-path exactness on that replica (WARP; HW variant)
 
-void Run() {
+// Two parts (main() runs each as its own group). kClock: the checks that read the clock (TestStereoAck's 150 ms hold and
+// 200 ms window, ReviewStress's µs limits, the learner's idle frame end); kFunctional: the rest.
+enum Part { kFunctional = 1, kClock = 2, kEverything = 3 };
+void Run(int part = kEverything) {
   printf("-- cockpit_ipd.h --\n");
-  TestStereoAck();
+  if (part & kClock) {
+    TestStereoAck();
+    TestReviewEngine();
+    ocpt::TestPure();
+  }
+  if (!(part & kFunctional)) return;
   rigidtest::Test();
   TestDualCameraStatus();
   TestDumpWorkerStop();
@@ -6679,7 +6687,6 @@ void Run() {
   TestMatcher();
   TestUploadFilter();
   TestReviewFixes();
-  TestReviewEngine();
   TestBoostOut();
   TestOff();
   TestSplit(DXGI_FORMAT_R24G8_TYPELESS, false, false);
@@ -6688,7 +6695,7 @@ void Run() {
   TestSplit(DXGI_FORMAT_R24G8_TYPELESS, false, true);
   TestSplit(DXGI_FORMAT_R24G8_TYPELESS, false, false, true);
   TestPipeline();
-  ocpt::Run();
+  ocpt::Run();  // without TestPure (kClock)
 }
 
 }  // namespace cktest

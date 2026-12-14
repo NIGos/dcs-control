@@ -1830,7 +1830,7 @@ std::vector<uint8_t> ReadTargets(Dev& d) {
     const UINT sub = k < kTargets ? static_cast<UINT>(k) : 0;
     const UINT bpp = k < kTargets ? 8 : 4;
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(d.imm->Map(st, sub, D3D11_MAP_READ, 0, &m))) return {};
+    if (FAILED(d.imm->Map(st, sub, D3D11_MAP_READ, 0, &m))) return Check(false, "gb_rec readback: Map"), std::vector<uint8_t>();
     for (UINT y = 0; y < kSize; ++y) {
       const uint8_t* row = static_cast<uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch;
       out.insert(out.end(), row, row + kSize * bpp);

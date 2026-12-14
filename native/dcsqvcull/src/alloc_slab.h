@@ -36,6 +36,8 @@ namespace posesweep {
 bool PatchAllSuspended(uint8_t* addr, const uint8_t* bytes, size_t len);  // pose_sweep.h
 }
 
+#include "detour_page.h"  // the detour's two pages (DetourPage, SlotOf, NewDetourPage)
+
 namespace allocslab {
 
 constexpr uint32_t kVtableRva = 0x58650;  // StructBufferManager (RTTI); the research paths' analysed RVA
@@ -73,23 +75,6 @@ using AllocFn = uint8_t*(__fastcall*)(void* mgr, uint32_t size, uint32_t count, 
 using ScanFn = uint8_t*(__fastcall*)(void* mgr, uint32_t size, uint32_t count);  // a Page record (g_layout)
 using MutexFn = void(__fastcall*)(void* mutex);
 using ResetFn = void(__fastcall*)(void* mgr);
-
-// Persistent detour: two pages, never freed, found again after payload
-// reloads from the patched bytes. The first page holds code (stub and
-// trampoline) and stays execute-read. The second page holds the target
-// pointer: the loader changes that page's protection to write it, which
-// must never touch a page other threads are executing (a hot reload while
-// culling tasks ran through the stub crashed DCS on 2026-10-08).
-struct DetourPage {
-  uint8_t stub[16];   // jmp [rip -> slot in the data page]
-  uint8_t tramp[32];  // original 14 bytes + jmp back
-  uint32_t magic;
-  uint32_t pad2;
-  uint8_t* target;
-};
-constexpr uint32_t kMagic = 0x32515644;  // "DVQ2": code page + separate data page
-constexpr size_t kPage = 4096;
-inline void** SlotOf(DetourPage* pg) { return reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(pg) + kPage); }
 
 std::atomic<bool>& g_on = g_allocSlabsOn;
 std::atomic<bool>& texbind_measure() { return g_hookMeasure; }  // slabs active (else pass-through with counters)
@@ -364,31 +349,11 @@ bool Prepare() {
   // the trampoline until HookAlloc is registered: pass-through).
   int next = 0;
   if (memcmp(cur, kPrologue, 14) == 0) {
-    auto* pg = static_cast<DetourPage*>(VirtualAlloc(nullptr, 2 * kPage, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    DetourPage* pg = NewDetourPage(base + allocRva, kPrologue);
     if (!pg) {
       g_state = -1;
       return false;
     }
-    memset(pg, 0xCC, sizeof(DetourPage));
-    // stub: jmp qword ptr [rip + (slot - (stub + 6))], slot at the start of the data page
-    int32_t rel = static_cast<int32_t>(kPage - 6);
-    pg->stub[0] = 0xFF;
-    pg->stub[1] = 0x25;
-    memcpy(pg->stub + 2, &rel, 4);
-    memcpy(pg->tramp, kPrologue, 14);
-    uint8_t* back = base + allocRva + 14;
-    const uint8_t jmpAbs[6] = {0xFF, 0x25, 0, 0, 0, 0};
-    memcpy(pg->tramp + 14, jmpAbs, 6);
-    memcpy(pg->tramp + 20, &back, 8);
-    *SlotOf(pg) = pg->tramp;
-    pg->magic = kMagic;
-    pg->target = base + allocRva;
-    DWORD oldProt;
-    if (!VirtualProtect(pg, kPage, PAGE_EXECUTE_READ, &oldProt)) {
-      g_state = -1;
-      return false;
-    }
-    FlushInstructionCache(GetCurrentProcess(), pg, kPage);
     g_page = pg;
     next = 1;  // patch on the next collect
   } else if (cur[0] == 0xFF && cur[1] == 0x25 && cur[2] == 0 && cur[3] == 0 && cur[4] == 0 && cur[5] == 0) {

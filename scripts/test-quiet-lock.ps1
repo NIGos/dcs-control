@@ -337,6 +337,20 @@ try {
         Check "${b}: functional run (-LE alone), then timing run (-L alone) unless Get-TimingSkipReason" (($src.Contains("'-LE', 'alone'") -or $src.Contains('-LE alone')) -and ($src.Contains("'-L', 'alone'") -or $src.Contains('-L alone')) -and $src.Contains('Get-TimingSkipReason') -and $src.Contains('Write-TimingTestsSkipped'))
     }
 
+    # Pupil shift in two calls (build-release.ps1): the functional tests are left out of the second only under the first's
+    # run id and inputs, and only the timing run records a pass
+    $pupil = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-pupil-shift.ps1') -Raw).Replace("`r`n", "`n")
+    $r = & pwsh -NoProfile -Command "try { & '$(Join-Path $PSScriptRoot 'build-pupil-shift.ps1')' -FunctionalOnly; 'NOTHROW' } catch { `$_.Exception.Message }"
+    Check 'build-pupil-shift.ps1: -FunctionalOnly without -RunId stops before building' (($r | Select-Object -Last 1) -match '-FunctionalOnly needs -RunId')
+    Check 'build-pupil-shift.ps1: the functional stamp holds the run id and the inputs, and is cleared before a run' ($pupil.Contains('$functionalRun = "$RunId $testFingerprint"') -and
+        $pupil.Contains('if ($RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun)') -and
+        $pupil.IndexOf('Remove-Item -LiteralPath $functionalStamp') -lt $pupil.IndexOf('-LE alone --parallel'))
+    Check 'build-pupil-shift.ps1: the functional call returns before the timing run and the record of a pass' ($pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -gt 0 -and
+        $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('--no-tests=error -L alone') -and $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('Save-NativeTestsPassed'))
+    $rel = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
+    Check 'build-release.ps1: both pupil shift calls, one new run id, the second after the first has ended' (([regex]::Matches($rel, 'RunId = \$pupilRun')).Count -eq 2 -and $rel.Contains('$pupilRun = [guid]::NewGuid()') -and
+        $rel.IndexOf("'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = `$true") -lt $rel.IndexOf("'pupil-shift' 'build-pupil-shift.ps1' @{ RunId"))
+
     # build-jobs.ps1: Get-BuildJobs waits once for a foreign lock, then counts as usual
     Set-Lock 'bench-runner, x'
     $env:DCSC_QUIET_WAIT_SEC = '0'

@@ -507,6 +507,8 @@ struct Rig {
         out.insert(out.end(), r, r + 64 * 16);
       }
       w.c->Unmap(st, 0);
+    } else {
+      Check(false, "vbsp readback: Map");
     }
     return out;
   }
@@ -1064,6 +1066,7 @@ void WarpPathTests() {
     g_quadFrame = 1;  // the frame id is g_execFrame (VbFrame)
     struct RandOut {
       std::vector<uint32_t> dec;
+      std::vector<uint8_t> gone;  // per draw: our hook was out of the table without being parked (d3d11 wrote its entry back)
       std::vector<std::vector<uint8_t>> img;
       uint64_t draws = 0, seen = 0, hooked = 0, parks = 0, unparks = 0, sampled = 0, sampleFrames = 0, checks = 0, lookups = 0;
       int fastPasses = 0, badState = 0, badBind = 0, left = 0;
@@ -1136,6 +1139,7 @@ void WarpPathTests() {
               const bool rejected = PrefilterVerdict(g_rt.fastSize) != kPfPass;
               if (rejected != g_rt.parked) ++o.badState;
             }
+            o.gone.push_back(!g_rt.parked && vt[slot] != eshd::kHooks[eshd::kDIdxInd] ? 1 : 0);
             r.w.c->DrawIndexedInstancedIndirect(r.args, 0);
             o.dec.push_back(static_cast<uint32_t>((c_drawsSeen.load() - a) | (c_drawsSpread.load() - b) << 4 |
                                                   (c_drawsStock.load() - c) << 8));
@@ -1163,9 +1167,32 @@ void WarpPathTests() {
     if (big && ib96 && cb) {
       bool same = true, state = true, counted = true;
       uint64_t draws = 0, seen = 0, hook0 = 0, hook1 = 0, parks = 0, unparks = 0, checks = 0, lookups = 0;
+      size_t racedAll = 0;
       for (uint32_t seed : {0x1234567u, 0x2545f491u, 0x9e3779b9u, 0x77777777u, 0x0badf00du, 0x31415926u}) {
         const RandOut a = run(false, seed), b = run(true, seed);
-        same = same && a.dec == b.dec && a.img == b.img && a.draws == b.draws && a.seen == b.seen && a.seen > 50;
+        // After a Flush d3d11 writes its own draw entry back at a moment of its own, which moves with the PC's load: now and
+        // then one run has lost the hook at a draw and the other has not (either key, 1 or 2 draws of 2000; such a draw is
+        // DCS's own, the picture is the same). Such a draw compares nothing. Every other draw must be decided the same, and
+        // the lost ones must stay rare: a key that fails to put the hook back loses far more than 1 %.
+        size_t d = 0, p = 0, raced = 0;
+        bool decSame = a.dec.size() == b.dec.size();
+        for (; decSame && d < a.dec.size(); ++d) {
+          if (a.dec[d] == b.dec[d]) continue;
+          if (a.gone[d] == b.gone[d] || (a.gone[d] ? a.dec[d] : b.dec[d]) != 0) decSame = false;
+          else ++raced;
+          if (!decSame) break;
+        }
+        while (p < a.img.size() && p < b.img.size() && a.img[p] == b.img[p]) ++p;
+        const bool eq = decSame && raced * 100 <= a.draws && a.img == b.img && a.draws == b.draws && a.seen > 50;
+        racedAll += raced;
+        if (!eq)
+          printf("  vbsp fast reject random, seed %08x DIFFERS: draws %llu / %llu, seen %llu / %llu, hook lost in one run only %zu; "
+                 "first draw %zu of %zu (%x / %x, hook gone %d / %d); first pass image %zu of %zu\n",
+                 seed, (unsigned long long)a.draws, (unsigned long long)b.draws, (unsigned long long)a.seen,
+                 (unsigned long long)b.seen, raced, d, a.dec.size(), d < a.dec.size() ? a.dec[d] : 0,
+                 d < b.dec.size() ? b.dec[d] : 0, d < a.gone.size() ? a.gone[d] : 0, d < b.gone.size() ? b.gone[d] : 0, p,
+                 a.img.size());
+        same = same && eq;
         state = state && !a.badBind && !b.badBind && !a.badState && !b.badState && !a.left && !b.left;
         counted = counted && a.fastPasses == 0 && b.fastPasses == 39 && b.sampleFrames == 1 && b.sampled > 0 &&
                   a.sampleFrames == 0 && a.parks == 0 && a.checks == 0 && b.parks > 0 && b.unparks > 0 && b.hooked < a.hooked / 5;
@@ -1178,9 +1205,9 @@ void WarpPathTests() {
         checks += b.checks, lookups += b.lookups;
       }
       printf("  vbsp fast reject random: %llu draws, %llu billboards seen; rejected in the hook: key 0 %llu, key 1 %llu; key 1: "
-             "%llu parks, %llu hook back, %llu checks, %llu size lookups\n",
+             "%llu parks, %llu hook back, %llu checks, %llu size lookups; hook lost in one run only: %zu draws\n",
              (unsigned long long)draws, (unsigned long long)seen, (unsigned long long)hook0, (unsigned long long)hook1,
-             (unsigned long long)parks, (unsigned long long)unparks, (unsigned long long)checks, (unsigned long long)lookups);
+             (unsigned long long)parks, (unsigned long long)unparks, (unsigned long long)checks, (unsigned long long)lookups, racedAll);
       Check(same, "vbsp fast reject: random sequences (6 seeds, 40 passes each; table toggles, mission reset, latch off, key and "
                   "size cache off inside a pass): key 0 and key 1 take the same draws, every pass's image is the same");
       Check(state, "vbsp fast reject: random sequences: parked exactly while the prefilter rejects the noted state, the SRV "

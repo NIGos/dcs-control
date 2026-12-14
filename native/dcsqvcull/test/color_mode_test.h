@@ -1950,10 +1950,14 @@ inline void GlareHalfAddressing() {
   dev->Release();
 }
 
-inline void Run() {
+// Two parts (main() runs each as its own group). kClock: the colour pass on WARP, whose eye adaptation goes by the real
+// time between frames; kFunctional: the rest.
+enum Part { kFunctional = 1, kClock = 2, kEverything = 3 };
+inline void Run(int part = kEverything) {
+  if (part & kClock) GpuTests();
+  if (!(part & kFunctional)) return;
   PureTests();
   R50PureTests();
-  GpuTests();
   GlareHalfBytecode();  // f7 vram-engine-2
   GlareHalfRig();
   GlareHalfAddressing();

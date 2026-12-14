@@ -2728,7 +2728,6 @@ void TestReplica() {
 
 void Run() {
   printf("-- ovl_cpu.h (R32) --\n");
-  TestPure();
   TestSignatures();
   TestReplica();
 }

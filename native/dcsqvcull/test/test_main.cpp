@@ -202,10 +202,21 @@ void Report() {
 // the group, in a shard that runs beside others; in any other run it first takes the machine's GPU lock.
 namespace gpuguard {
 subvar::CreateFn g_next = nullptr;
-std::string g_told;
+std::string g_told, g_device;
 std::mutex g_mu;
 HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
                       UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
+  // The submit variant puts its thread on this device (outside NoWrap): its group must run in both variants.
+  if (!subvar::g_noWrap && qvshard::g_cur) {
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (g_device != qvshard::g_cur) {
+      g_device = qvshard::g_cur;
+      if (qvshard::IsOnce(qvshard::g_cur))
+        printf("FAIL shard: group '%s' creates a D3D11 device but runs in the plain variant only (take it off kOnce, qv_shard.h)\n", qvshard::g_cur), ++g_fail;
+      else if (qvshard::g_times)
+        printf("     (group %s: a device for the submit variant)\n", qvshard::g_cur);
+    }
+  }
   if (t == D3D_DRIVER_TYPE_HARDWARE || t == D3D_DRIVER_TYPE_UNKNOWN) {
     std::lock_guard<std::mutex> lock(g_mu);
     const char* group = qvshard::g_cur ? qvshard::g_cur : "(no group)";
@@ -221,6 +232,11 @@ HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, c
     if (!ok) return DXGI_ERROR_UNSUPPORTED;
   }
   return g_next(a, t, sw, fl, lv, n, sdk, dev, got, ctx);
+}
+// The last Release of a device a sources group created: the GPU lock goes back with it, when the process runs those
+// groups alone (any other run keeps the lock until it ends).
+void Done(ID3D11Device* dev) {
+  if (dev && dev->Release() == 0 && qvshard::g_sourcesOnly) gpulock::Release();
 }
 void Start() {  // before subvar::Start, which wraps what it finds in the import
   void** slot = timercache::FindImport(GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDevice");
@@ -240,6 +256,8 @@ void PrintSummary() {
     printf("SKIPPED (%zu):\n", g_skipped.size());
     for (const std::string& s : g_skipped) printf("  SKIP %s\n", s.c_str());
   }
+  // A part of the suite (QV_*_ONLY and the like, by hand) never reads as the whole: no "N of M groups ran" line.
+  if (!qvshard::g_total && !qvshard::g_subset.empty()) printf("PARTIAL RUN (%s): not the suite\n", qvshard::g_subset.c_str());
   printf("%d failure(s), %zu skipped\n", g_fail, g_skipped.size());
 }
 void Check(bool ok, const char* what) {
@@ -713,6 +731,17 @@ int main(int argc, char** argv) {
   g_log = stdout;
   g_mute = true;
   UseTempOutputDir();
+  qvshard::Init(argc, argv);  // --shard / QV_SHARD (qv_shard.h), before the first switch that runs a part only
+  if (qvshard::g_bad) {  // no valid shard, or a part's switch beside --shard: nothing runs
+    printf("%d failure(s), nothing ran\n", g_fail);
+    return 1;
+  }
+  // The clock factor and the ini folder the groups expect ("benchmark" used to leave them for every group after it; now
+  // no group may run before or after it). "./", not empty: the profile API looks for a bare name in the Windows folder.
+  LARGE_INTEGER qpf;
+  QueryPerformanceFrequency(&qpf);
+  g_qpcToUs = 1e6 / static_cast<double>(qpf.QuadPart);
+  g_dir = L"./";
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
   cpass::g_idAssumeForTests = true;  // update-robust F3: the colour rigs' stand-in DCS shader is not a tone map
   resolve::cache::g_disabled = true;  // update-robust: no resolver cache in the user's folder from the tests
@@ -736,7 +765,6 @@ int main(int argc, char** argv) {
   StartTestLoad();
   gpuguard::Start();  // hardware devices: only outside the shards, one process at a time
   subvar::Start();  // DCSQV_TEST_SUBMIT=1: the suite's [D3D] SubmitThread way
-  qvshard::Init(argc, argv);  // QV_SHARD / --shard (qv_shard.h); the *_ONLY switches below run as they always did
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).
   if (getenv("QV_R146_ONLY")) {
     sftest::Run();
@@ -1192,7 +1220,9 @@ int main(int argc, char** argv) {
   if (QvGroup("lptest")) lptest::Run();  // R107: app-parsed log phrases
   if (QvGroup("fnvtest")) fnvtest::Run();  // src/fnv.h: known answers for every call site that uses it
   if (QvGroup("iktest")) iktest::Run();  // R107: the app's ini keys, retired keys
-  if (QvTimingGroup("audiotest")) audiotest::Run();  // binaural audio module
+  if (QvGroup("audiotest")) audiotest::Run(audiotest::kFunctional);  // binaural audio module
+  if (QvGroup("audiotest stress")) audiotest::Run(audiotest::kStress);
+  if (QvTimingGroup("audiotest clock")) audiotest::Run(audiotest::kClock);
   // The cache prewarm compiles on the workers whenever they idle: off for the suite (counts of D3DCompile calls
   // would depend on timing); "shadow inst prewarm" turns it on for its own worker.
   shadowinst::g_prewarmOn = false;
@@ -1805,8 +1835,9 @@ int main(int argc, char** argv) {
     Check(vt && fn && vt[kCollectSlot] == fn, "vtable slot 3 == collectSceneObjectsRenderables");
   }
   }
-  // Benchmark: synthetic frames, ON is 10% cheaper.
-  if (QvTimingGroup("benchmark")) {
+  // Benchmark: synthetic frames, ON is 10% cheaper. Its one check (the state before it comes back) reads no clock:
+  // beside the other shards.
+  if (QvGroup("benchmark")) {
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_qpcToUs = 1e6 / static_cast<double>(f.QuadPart);
@@ -2603,15 +2634,25 @@ int main(int argc, char** argv) {
   }
 
   // Shadow instancing stage 1 (shadow_inst.h): FX11 parser, compile pipeline,
-  // source edits, runtime path, install/unload. Three groups (the longest of the suite): sections 1-2, 3-7 without the
-  // disk cache (a hardware device), and 3b the disk cache (no device).
+  // source edits, runtime path, install/unload. Five groups (the longest of the suite): sections 1-2, 3 (the model
+  // sources' compiles, then a hardware device that only creates the resulting shaders), the disk cache and its prewarm
+  // (no device), 4-7 (hardware devices).
   if (QvGroup("sitest 1")) sitest::Run(1);
-  if (QvGpuGroup("sitest 2")) sitest::Run(2);
+  if (QvSourcesGroup("sitest model")) {
+    subvar::NoWrap noWrap;  // its device has no use for the submission thread: no context call
+    sitest::Run(4);
+  }
   if (QvGroup("sitest cache")) sitest::Run(3);
+  if (QvGroup("sitest prewarm")) sitest::Run(5);
+  if (QvGpuGroup("sitest 2")) sitest::Run(2);
   // Shadow texture skip masks from shadow_inst's (a) compiles.
   if (QvGroup("sttest")) sttest::Run();
   // G-buffer instancing stage 1 (R13): model_vs variants, checks 1-4, gate.
-  if (QvGpuGroup("gbtest")) gbtest::Run();
+  if (QvSourcesGroup("gbtest sources")) {
+    subvar::NoWrap noWrap;  // as "sitest model"
+    gbtest::Run(2);
+  }
+  if (QvGpuGroup("gbtest")) gbtest::Run(1);
   if (QvGroup("sbtest")) sbtest::Run();
   if (QvTimingGroup("sptest")) sptest::Run();
   if (QvGroup("putest")) putest::Run();
@@ -2703,9 +2744,13 @@ int main(int argc, char** argv) {
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
   if (QvGroup("mask65test")) mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).
-  if (QvTimingGroup("cktest")) {
+  if (QvTimingGroup("cktest clock")) {
     subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
-    cktest::Run();
+    cktest::Run(cktest::kClock);
+  }
+  if (QvGroup("cktest")) {
+    subvar::NoWrap noWrap;
+    cktest::Run(cktest::kFunctional);
   }
   if (QvGroup("cktest::r128t")) cktest::r128t::Run(false);  // R128: cockpit ipd's dormant mode (exactness against the full work, first boosted frame)
   // [General] PerceptionOnly: no engine module, the perception features, status 0, keys inert, dual camera status.
@@ -2725,8 +2770,9 @@ int main(int argc, char** argv) {
   // R40 [Color]: opt-in post-tonemap grading, pure parts (all keys default 0 = identity).
   if (QvGroup("cgtest")) cgtest::Run();
   // R42 [Color] Mode (Fix / Enhanced): parameters, CPU reference, the pixel shader swap on WARP (default off).
-  if (QvTimingGroup("cmtest")) {
-    cmtest::Run();
+  if (QvTimingGroup("cmtest clock")) cmtest::Run(cmtest::kClock);
+  if (QvGroup("cmtest")) {
+    cmtest::Run(cmtest::kFunctional);
     r111test::Run();  // R111: PanelGamut (after the R42 tests: same WARP rig helpers)
   }
   if (QvGroup("r122test")) r122test::Run();  // R122: per-view DLSS preset ([DLSS] keys; fake NGX core and NvAPI, no driver call)
@@ -2804,7 +2850,8 @@ int main(int argc, char** argv) {
   if (QvGroup("regress07test")) regress07test::Run();  // regress-07: recorder lines without frames, gbuffer inst selection check names
   if (QvGroup("r94")) r94::Run();  // R94: SymbologyTrace (dev live HUD trace)
   if (QvGroup("r95test")) r95test::Run();  // R95: the symbology emission export (last: it installs and stops the cockpit mask export itself)
-  if (QvTimingGroup("r97test")) r97test::Run();  // R97: its fixes after the first live run
+  if (QvTimingGroup("r97test clock")) r97test::Run(r97test::kClock);
+  if (QvGroup("r97test")) r97test::Run(r97test::kFunctional);  // R97: its fixes after the first live run
   if (QvTimingGroup("r99test")) r99test::Run();  // R99: the pose hook by displayTime; the symbology replay stage's cost
   if (QvGroup("r101test")) r101test::Run();  // R101: the learnt HUD field recovers after a bank
   if (QvGroup("r64test")) r64test::Run();  // GitHub #64: the helmet's symbology alone for frame generation (cut windows)
@@ -2820,7 +2867,7 @@ int main(int argc, char** argv) {
     subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     estest::Run();
   }
-  if (QvGroupWith("vbsptest", "sitest 1")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
+  if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   if (QvGroup("vbpintest")) vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
   if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
   if (QvGroup("eskiptest")) eskiptest::Run();  // empty terrain buckets: region proof and skip gate
