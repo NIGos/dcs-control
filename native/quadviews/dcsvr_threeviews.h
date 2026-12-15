@@ -315,11 +315,18 @@ class ThreeViews {
         ID3D11ShaderResourceView* srvs[8] = {left, right, dL, sL, dR, sR, psL, psR};
         ID3D11UnorderedAccessView* uavs[3] = {m_splatUav.Get(), m_outUav.Get(), m_clsUav.Get()};
         ctx->CSSetConstantBuffers(0, 1, m_cb.GetAddressOf());
-        ctx->CSSetShaderResources(0, 8, srvs);
+        // The splat gets the one view it reads (t2), the fill the rest after it. On NVIDIA (32.0.16.2147, RTX 5090) a
+        // copy of a drawn target that is bound for a dispatch which does not read it is served with an older content to
+        // the next dispatch that reads it through the same binding (here the right view's stencil: 23 of 24 frames).
+        // Setting the same view again does not help, another view or null in between does. tests/threeviews check 6;
+        // native/dcsqvcull/tools/depth_copy_bench on dev/tree-cull.
+        ctx->CSSetShaderResources(0, 8, nullSrv);
+        ctx->CSSetShaderResources(2, 1, &srvs[2]);
         ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
         ctx->CSSetSamplers(0, 1, &sampler);
         ctx->CSSetShader(m_splatCs.Get(), nullptr, 0);
         ctx->Dispatch((lw + 7) / 8, (lh + 7) / 8, 1);
+        ctx->CSSetShaderResources(0, 8, srvs);
         ctx->CSSetShader(m_fillCs.Get(), nullptr, 0);
         ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
         ID3D11UnorderedAccessView* nullUav[3] = {};

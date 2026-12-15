@@ -6,11 +6,15 @@
 //   3. the filled pixels match the right view rendered directly (the wall) within a small error;
 //   4. the panel never appears in the right view's world away from its edge (the wall the right eye sees past
 //      it, hidden from the left eye, takes the background);
-//   5. without the pushes (no THREE_VIEWS flag) nothing is filled.
+//   5. without the pushes (no THREE_VIEWS flag) nothing is filled;
+//   6. the splat has only the view bound that it reads, and frames whose depth copy is refilled by a whole
+//      CopySubresourceRegion (as the engine does) read this frame's stencil, not an older one (the NVIDIA driver defect
+//      in dcsvr_threeviews.h's Fill; the image check can only fail on a GPU that has it, the binding check anywhere).
 // Usage: threeviews_test.exe
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <cmath>
@@ -56,6 +60,27 @@ static void PlantDecoyCompiler() {
     g_systemCompiler = std::wstring(sys) + L"\\d3dcompiler_47.dll";
     g_decoy = dir + L"d3dcompiler_47.dll";
     if (!CopyFileW(g_systemCompiler.c_str(), g_decoy.c_str(), FALSE)) g_decoy.clear();
+}
+
+// Check 6: which of t0-t7 are bound at each Dispatch, one bit per slot.
+static std::vector<UINT> g_boundAtDispatch;
+static void(STDMETHODCALLTYPE* g_dispatch)(ID3D11DeviceContext*, UINT, UINT, UINT) = nullptr;
+static void STDMETHODCALLTYPE RecordDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) {
+    ID3D11ShaderResourceView* v[8] = {};
+    c->CSGetShaderResources(0, 8, v);
+    UINT bits = 0;
+    for (UINT i = 0; i < 8; ++i)
+        if (v[i]) bits |= 1u << i, v[i]->Release();
+    g_boundAtDispatch.push_back(bits);
+    g_dispatch(c, x, y, z);
+}
+static void SwapDispatch(ID3D11DeviceContext* c, void* to, void** old) {
+    void** slot = *reinterpret_cast<void***>(c) + 41;  // ID3D11DeviceContext::Dispatch
+    DWORD prot = 0;
+    VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &prot);
+    if (old) *old = *slot;
+    *slot = to;
+    VirtualProtect(slot, sizeof(void*), prot, &prot);
 }
 
 int main() {
@@ -291,6 +316,110 @@ int main() {
         snprintf(m2, sizeof(m2), "old depth copies are let go by the layer's view cache (left refs %lu while used, %lu / right %lu after %d fills on new copies)",
                  held, after, afterR, filled);
         Check(filled == 130 && held > 1 && after == 1 && afterR == 1, m2);
+    }
+    {  // 6. what is bound at each dispatch
+        ID3D11ShaderResourceView* left[8];  // what a pass before it left in the slots
+        for (auto*& v : left) v = sL.Get();
+        ctx->CSSetShaderResources(0, 8, left);
+        SwapDispatch(ctx.Get(), reinterpret_cast<void*>(&RecordDispatch), reinterpret_cast<void**>(&g_dispatch));
+        run(true);
+        SwapDispatch(ctx.Get(), reinterpret_cast<void*>(g_dispatch), nullptr);
+        char text[160];
+        snprintf(text, sizeof(text), "the splat has only the left depth (t2) bound, the fill all eight views (bound: %02x, %02x)",
+                 g_boundAtDispatch.empty() ? 0u : g_boundAtDispatch[0], g_boundAtDispatch.size() < 2 ? 0u : g_boundAtDispatch[1]);
+        Check(g_boundAtDispatch.size() == 2 && g_boundAtDispatch[0] == 0x04 && g_boundAtDispatch[1] == 0xff, text);
+    }
+    {  // 6. the right view's stencil changes every frame, drawn into a depth target as DCS's: read there, and from a copy
+       // of it. Drawn, not cleared: the driver defect needs a source that was drawn into.
+        const int kFrames = 24;
+        D3D11_TEXTURE2D_DESC td{DW, DH, 1, 1, DXGI_FORMAT_R32G8X24_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT,
+                                D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
+        vd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT, vd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11Texture2D> live;
+        ComPtr<ID3D11DepthStencilView> dsv;
+        dev->CreateTexture2D(&td, nullptr, &live);
+        dev->CreateDepthStencilView(live.Get(), &vd, &dsv);
+        const HMODULE dc = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto compile = dc ? reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(dc, "D3DCompile")) : nullptr;
+        const char vsText[] = "float4 main(uint v : SV_VertexID) : SV_Position { return float4(v == 2 ? 3 : -1, v == 1 ? 3 : -1, 0.005, 1); }";
+        ComPtr<ID3DBlob> code;
+        ComPtr<ID3D11VertexShader> vs;
+        if (compile && SUCCEEDED(compile(vsText, sizeof(vsText) - 1, "vs", nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, nullptr)))
+            dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vs);
+        D3D11_DEPTH_STENCIL_DESC sdDesc{};
+        sdDesc.DepthEnable = sdDesc.StencilEnable = TRUE;
+        sdDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, sdDesc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        sdDesc.StencilReadMask = sdDesc.StencilWriteMask = 0xff;
+        sdDesc.FrontFace = {D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS};
+        sdDesc.BackFace = sdDesc.FrontFace;
+        ComPtr<ID3D11DepthStencilState> writes;
+        dev->CreateDepthStencilState(&sdDesc, &writes);
+        // The stencil after the transparents is another texture that never changes: only the one before them may decide.
+        auto post = texture(DXGI_FORMAT_R32G8X24_TYPELESS, DW, DH, depR.data(), DW * 8);
+        std::vector<ComPtr<ID3D11Texture2D>> shots[2];  // 0: read in place, 1: read from the copy
+        for (int way = 0; way < 2; ++way)
+            for (int f = 0; f < kFrames; ++f) {
+                ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
+                ctx->OMSetRenderTargets(0, nullptr, dsv.Get());
+                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                ctx->VSSetShader(vs.Get(), nullptr, 0);
+                ctx->PSSetShader(nullptr, nullptr, 0);
+                // The wall, then a cockpit block that moves: where it is, DCS's own pixels are kept.
+                const D3D11_VIEWPORT wall{0, 0, float(DW), float(DH), 0, 1}, block{float(10 + 9 * f), 40, 30, 60, 0, 1};
+                ctx->RSSetViewports(1, &wall);
+                ctx->OMSetDepthStencilState(writes.Get(), 0x08);
+                ctx->Draw(3, 0);
+                ctx->RSSetViewports(1, &block);
+                ctx->OMSetDepthStencilState(writes.Get(), 0x28);
+                ctx->Draw(3, 0);
+                if (!way) ctx->OMSetRenderTargets(0, nullptr, nullptr);  // read in place: not bound as the target
+                if (way) ctx->CopySubresourceRegion(dR.Get(), 0, 0, 0, 0, live.Get(), 0, nullptr);
+                DcsVrDepthView l = desc(0, camL, dL.Get(), false), r = desc(1, camR, way ? dR.Get() : live.Get(), true);
+                r.postTransparent = post.Get();
+                r.flags |= DCSVR_DEPTH_HAS_POST_TRANSPARENT;
+                imp.Push(&l), imp.Push(&r);
+                pass.BeginFrame(imp);
+                ID3D11ShaderResourceView* v = pass.Fill(dev.Get(), ctx.Get(), sL.Get(), sR.Get(), W, H, samp.Get());
+                if (!v) continue;
+                ComPtr<ID3D11Resource> image;
+                v->GetResource(&image);
+                ComPtr<ID3D11Texture2D> t, shot;
+                image.As(&t);
+                D3D11_TEXTURE2D_DESC d{};
+                t->GetDesc(&d);
+                d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                dev->CreateTexture2D(&d, nullptr, &shot);
+                ctx->CopyResource(shot.Get(), t.Get());
+                shots[way].push_back(shot);
+            }
+        const bool all = shots[0].size() == size_t(kFrames) && shots[1].size() == size_t(kFrames);
+        auto pixels = [&](ID3D11Texture2D* t) {
+            std::vector<uint8_t> o(size_t(W) * H * 8);
+            D3D11_TEXTURE2D_DESC d{};
+            t->GetDesc(&d);
+            d.Usage = D3D11_USAGE_STAGING, d.BindFlags = 0, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ, d.MiscFlags = 0;
+            ComPtr<ID3D11Texture2D> st;
+            dev->CreateTexture2D(&d, nullptr, &st);
+            ctx->CopyResource(st.Get(), t);
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (FAILED(ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return std::vector<uint8_t>();
+            for (UINT y = 0; y < H; ++y) memcpy(&o[size_t(y) * W * 8], static_cast<uint8_t*>(m.pData) + size_t(y) * m.RowPitch, W * 8);
+            ctx->Unmap(st.Get(), 0);
+            return o;
+        };
+        int stale = 0, changes = 0;
+        std::vector<uint8_t> before;
+        for (int f = 0; all && f < kFrames; ++f) {
+            const std::vector<uint8_t> want = pixels(shots[0][f].Get());
+            stale += want.empty() || want != pixels(shots[1][f].Get());
+            changes += f && want != before;
+            before = want;
+        }
+        char text[160];
+        snprintf(text, sizeof(text), "refilled depth copies: each frame reads its own stencil (%d of %d frames differ from a read in place; %d changes)",
+                 stale, kFrames, changes);
+        Check(all && stale == 0 && changes == kFrames - 1, text);
     }
     printf("%d failure(s)\n", g_fail);
     return g_fail ? 1 : 0;

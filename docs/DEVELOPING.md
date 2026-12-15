@@ -321,6 +321,9 @@ To publish a notice:
   parked after the headset test on 2026-11-21 (too many artefacts in the right eye). The code stays in place and off;
   the app has no control for it and never writes the key. Its decision half (`three_views.h`) is now shelved research
   code (below): only a developer build turns it on, through `DcsQvCull.ini` or the Developer-mode ini.
+  Rule from its fill (any compute pass that reads a copy of a depth or colour target): bind the copy only for the
+  dispatch that reads it. Bound for an earlier dispatch that does not read it, the RTX 5090's driver serves the next
+  one an older content (`tests/threeviews` check 6).
 - **Shelved research code** in DcsQvCull (`native/dcsqvcull/src/build_flags.h`) is compiled only in a developer
   build; the shipped build keeps a stand-in that reads the keys, logs "not in this build" once when one is set on and
   installs nothing:
