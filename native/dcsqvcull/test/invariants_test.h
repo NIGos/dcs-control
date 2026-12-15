@@ -86,6 +86,8 @@ const NotParts kNotParts[] = {
     {"R2 prefilter size cache and the 2026-12-14 O2 fast reject (vb_spread.h): the prefilter's own table and where its "
      "rejects go, exact (one-way); off by default",
      "billboardPrefilterCache billboardFastReject"},
+    {"small payload savings as one set (config.inc kPl*): how our own hooks count, check and signal, exact; off by default",
+     "payloadLean"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
      "cockpitIpdLearnSparse"},
     {"governor: steps the recorders' settings only, nothing of its own",
@@ -666,6 +668,9 @@ const KeyRow kKeys[] = {
     {L"D3D", L"BillboardPack", kNum, L"0", IV(g_cfg.billboardPack)},  // the app writes 272 (K16 + flat shadows) or 0
     {L"D3D", L"BillboardPrefilterCache", kNum, L"0", IV(g_cfg.billboardPrefilterCache)},  // the app writes 1 (on) or 0
     {L"D3D", L"BillboardFastReject", kNum, L"1", IV(g_cfg.billboardFastReject)},  // no app key (audit 2026-12-14 O2)
+    {L"D3D", L"BillboardPinAtCreation", kNum, L"0", IV(g_cfg.billboardPinAtCreation)},  // the app writes 1 with Packed distant trees
+    {L"D3D", L"TreesByLimit", kNum, L"0", IV(g_cfg.treesByLimit)},  // the app writes 3 with Packed distant trees
+    {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // no app key (small payload savings, one set)
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},
