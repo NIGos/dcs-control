@@ -15,7 +15,8 @@ ExecuteCommandList itself. The line "stale bindings" counts binds whose recorded
 the capture did not see. Equality is the capture's 64-bit hash of the bytes plus the size.
 
 Usage: py -3 -I cb_share_census.py <folder with gdd_*.csv> [--trace-frame N --trace out.txt]
-The trace is the input of cb_share_bench.exe: one line per upload ("U buffer size content binds...") and per draw ("D").
+The trace is the input of cb_share_bench.exe: one line per upload ("U buffer size
+content partner-hit in-frame-before binds...") and per draw ("D").
 """
 
 import argparse
@@ -290,7 +291,7 @@ def write_trace(rp, path):
     """One frame for the bench. Buffers and contents are renumbered from 0 in order of first use."""
     bufs, contents = {}, {}
     with open(path, 'w', encoding='ascii', newline='\n') as f:
-        f.write('# cb share trace v1, capture frame %d\n' % rp.trace_frame)
+        f.write('# cb share trace v2, capture frame %d\n' % rp.trace_frame)
         for e in rp.trace:
             if e == 'D':
                 f.write('D\n')
@@ -299,7 +300,7 @@ def write_trace(rp, path):
             c = contents.setdefault(e.key, len(contents))
             # VS and PS only: the bench has no compute, hull or domain work (the others are counted in the report).
             vp = ['%s%d' % x for x in sorted(e.binds) if x[0] in 'VP']
-            f.write(' '.join(['U', str(b), str(e.size), str(c), str(int(e.partner))] + vp) + '\n')
+            f.write(' '.join(['U', str(b), str(e.size), str(c), str(int(e.partner)), str(int(e.last_frame))] + vp) + '\n')
 
 
 def main(argv=None):

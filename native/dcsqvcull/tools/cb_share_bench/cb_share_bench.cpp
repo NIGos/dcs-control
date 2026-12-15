@@ -13,16 +13,22 @@
 //   rshare  ring, but bytes already in this frame's ring are found (hash, table, byte compare) and bound again.
 //   pool    a set of DEFAULT buffers per size: new bytes go to a free buffer with UpdateSubresource, known bytes bind
 //           the buffer that holds them. No offsets, so no 256-byte rule and no bytes past the end.
+//           Binding again is skipped when the buffer already stands for those bytes.
+//   same    stock, but an upload with the bytes its buffer already holds is dropped (compare with a kept copy; no bind).
+//   poolx   pool whose contents live on across frames. Uploads the capture did not see in the frame before are made
+//           misses; nothing is charged for giving buffers back. Best case: the recorded scene stands still.
 //   drop    stock without the repeated uploads, and nothing charged for finding them or for binding. The image is wrong:
-//           this is the most that any reuse could save, whatever its design.
+//           this is the most that any reuse inside one frame could save, whatever its design.
+//   dropx   drop, and also without the uploads whose bytes the frame before had: the same ceiling across frames.
+//   stock2  stock again: the A/A. Its saving must be within +-0.02 ms, else the run is INVALID.
 // Charged to ring / rshare / pool: the hook's lookup of the buffer, the hash, the kept CPU copy and the compare, zeroing
 // a slice's tail (a read past the buffer must return 0), the binds. --restore N also writes DCS's own buffer for N of the
 // hits of rshare and pool (the ones the census finds read by a copy or before a partial update).
 //
-// Every arm but drop must draw the same image: each draw is one pixel holding a hash of what both stages read in all 14
+// Every arm but the two drops must draw the same image: each draw is one pixel holding a hash of what both stages read in all 14
 // slots.
 //
-// Rule, fixed before the first run: the lever is killed unless rshare or pool saves at least 0.15 ms of calling-thread
+// Rule, fixed before the first run (same and poolx are for information): the lever is killed unless rshare or pool saves at least 0.15 ms of calling-thread
 // time per frame (median of the paired repetitions) with the GPU time no worse than +0.02 ms. If drop itself stays under
 // 0.15 ms, no design can pass.
 //
@@ -50,11 +56,11 @@
 
 namespace {
 
-constexpr double kKillMs = 0.15, kGpuSlackMs = 0.02;
+constexpr double kKillMs = 0.15, kGpuSlackMs = 0.02, kAaMs = 0.02;
 constexpr UINT kSlots = 14, kTargetSide = 128;
 
-enum Arm { kStock, kBatch, kRing, kRShare, kPool, kDrop, kArms };
-const char* const kArmNames[kArms] = {"stock", "batch", "ring", "rshare", "pool", "drop"};
+enum Arm { kStock, kBatch, kRing, kRShare, kPool, kSame, kPoolX, kDrop, kDropX, kStock2, kArms };
+const char* const kArmNames[kArms] = {"stock", "batch", "ring", "rshare", "pool", "same", "poolx", "drop", "dropx", "stock2"};
 
 struct Bind {
   uint8_t ps, slot;  // ps: 0 = VS, 1 = PS
@@ -62,7 +68,8 @@ struct Bind {
 struct Op {
   bool draw = false;
   uint32_t buf = 0, size = 0, content = 0;
-  bool seen = false;  // the same content came earlier in this frame
+  bool seen = false;    // the same content came earlier in this frame
+  bool before = false;  // ... or in the frame before
   uint32_t firstBind = 0, binds = 0;
 };
 struct Trace {
@@ -132,9 +139,9 @@ bool LoadTrace(const char* path, Trace& t) {
     }
     char* ctx = nullptr;
     char* tok = strtok_s(line, " \n", &ctx);
-    uint32_t v[4] = {};
+    uint32_t v[5] = {};
     bool good = tok && !std::strcmp(tok, "U");
-    for (int i = 0; i < 4 && good; ++i) {
+    for (int i = 0; i < 5 && good; ++i) {
       tok = strtok_s(nullptr, " \n", &ctx);
       good = tok != nullptr;
       if (good) v[i] = static_cast<uint32_t>(std::strtoul(tok, nullptr, 10));
@@ -144,7 +151,7 @@ bool LoadTrace(const char* path, Trace& t) {
       ok = false;
       break;
     }
-    o.buf = v[0], o.size = v[1], o.content = v[2];
+    o.buf = v[0], o.size = v[1], o.content = v[2], o.before = v[4] != 0;
     o.firstBind = static_cast<uint32_t>(t.binds.size());
     while ((tok = strtok_s(nullptr, " \n", &ctx)) != nullptr) {
       const int slot = std::atoi(tok + 1);
@@ -168,6 +175,7 @@ void MakeSynthetic(Trace& t, uint32_t n) {
       o.buf = i & 1, o.size = o.buf ? 48 : 304;
       o.content = (view & 1) && i % 33 ? last[i] : next++;
       last[i] = o.content;
+      o.before = i % 25 != 0;
       o.firstBind = static_cast<uint32_t>(t.binds.size());
       o.binds = 1 + o.buf;
       t.binds.push_back({0, static_cast<uint8_t>(o.buf)});
@@ -348,10 +356,14 @@ struct Work {
   ID3D11Buffer* ring = nullptr;
   std::map<uint32_t, std::vector<ID3D11Buffer*>> bySize;  // pool, by size
   std::vector<std::vector<ID3D11Buffer*>*> poolOf;     // per DCS buffer: its size's set
+  std::vector<uint32_t> nextX;                         // poolx: per size, buffers taken so far
   std::vector<uint32_t> next;                          // per size: the next free pool buffer of this frame
   std::vector<uint32_t> sizeOf;                        // per DCS buffer: index of its size
   std::vector<uint32_t> slots;                         // per DCS buffer: the slots it is bound to (VS 0-13, PS 14-27)
-  Table table;
+  Table table, tableX;                                 // tableX: poolx, never cleared
+  std::vector<ID3D11Buffer*> stands;                   // per DCS buffer: the pool buffer bound for it now
+  std::vector<std::vector<uint8_t>> held;              // same: per DCS buffer, the bytes it holds
+  std::vector<uint8_t> heldOk;
   uint32_t restoreEvery = 0;
 };
 
@@ -372,6 +384,8 @@ bool MakeWork(Gpu& g, const Trace& t, uint32_t restore, Work& w) {
   for (const Op& o : t.ops)
     if (!o.draw && !o.seen) ++distinct[o.size], copies += o.size;
   w.table.copies.resize(copies + 16);
+  w.tableX.copies.resize(copies + 16);
+  w.tableX.Begin();
   std::map<uint32_t, uint32_t> sizeIdx;
   for (const auto& d : distinct) {
     const uint32_t k = static_cast<uint32_t>(sizeIdx.size());
@@ -384,7 +398,11 @@ bool MakeWork(Gpu& g, const Trace& t, uint32_t restore, Work& w) {
     }
   }
   w.next.assign(sizeIdx.size(), 0);
+  w.nextX.assign(sizeIdx.size(), 0);
   w.slots.assign(t.bufSize.size(), 0);
+  w.stands.assign(t.bufSize.size(), nullptr);
+  w.heldOk.assign(t.bufSize.size(), 0);
+  for (uint32_t s : t.bufSize) w.held.emplace_back(s);
   for (uint32_t s : t.bufSize) {
     if (!sizeIdx.count(s)) return std::fprintf(stderr, "a buffer is uploaded with two sizes\n"), false;
     w.poolOf.push_back(&w.bySize[s]);
@@ -425,6 +443,8 @@ void PlayFrame(Gpu& g, Arm arm, const Trace& t, Work& w) {
   int at[2 * kSlots];         // per stage and slot: the DCS buffer logically bound there
   std::fill(std::begin(at), std::end(at), -1);
   std::fill(w.slots.begin(), w.slots.end(), 0u);
+  std::fill(w.stands.begin(), w.stands.end(), nullptr);
+  std::fill(w.heldOk.begin(), w.heldOk.end(), uint8_t{0});
   const Bind* const binds = t.binds.data();
   if (arm == kBatch) {
     D3D11_MAPPED_SUBRESOURCE m{};
@@ -453,23 +473,35 @@ void PlayFrame(Gpu& g, Arm arm, const Trace& t, Work& w) {
       fresh |= 1u << s;
     }
     w.slots[o.buf] |= fresh;
-    if (arm == kStock || arm == kDrop) {
-      if (arm == kStock || !o.seen) g.ctx->UpdateSubresource(own, 0, nullptr, src, 0, 0);
+    if (arm == kStock || arm == kStock2 || arm == kDrop || arm == kDropX) {
+      const bool skip = (arm == kDrop || arm == kDropX) && (o.seen || (arm == kDropX && o.before));
+      if (!skip) g.ctx->UpdateSubresource(own, 0, nullptr, src, 0, 0);
       ForSlots(fresh, [&](Bind b) { BindWhole(g, b, own); });
       continue;
     }
     const uint32_t id = w.map.Get(own);
     const UINT aligned = Align256(o.size);
-    if (arm == kPool) {
+    if (arm == kSame) {
+      uint8_t* const h = w.held[id].data();
+      if (!w.heldOk[id] || std::memcmp(h, src, o.size)) {
+        std::memcpy(h, src, o.size), w.heldOk[id] = 1;
+        g.ctx->UpdateSubresource(own, 0, nullptr, src, 0, 0);
+      }
+      ForSlots(fresh, [&](Bind b) { BindWhole(g, b, own); });
+      continue;
+    }
+    if (arm == kPool || arm == kPoolX) {
       bool hit = false;
-      Known* k = w.table.Find(src, o.size, hit);
+      Known* k = (arm == kPool ? w.table : w.tableX).Find(src, o.size, hit);
+      if (!hit) k->buf = (*w.poolOf[id])[arm == kPool ? w.next[w.sizeOf[id]]++ : w.nextX[w.sizeOf[id]]++];
+      if (arm == kPoolX && !o.seen) hit = hit && o.before;
       if (!hit) {
-        k->buf = (*w.poolOf[id])[w.next[w.sizeOf[id]]++];
         g.ctx->UpdateSubresource(k->buf, 0, nullptr, src, 0, 0);
       } else if (w.restoreEvery && ++hits % w.restoreEvery == 0) {
         g.ctx->UpdateSubresource(own, 0, nullptr, src, 0, 0);
       }
-      ForSlots(w.slots[o.buf], [&](Bind b) { BindWhole(g, b, k->buf); });
+      ForSlots(w.stands[id] == k->buf ? fresh : w.slots[o.buf], [&](Bind b) { BindWhole(g, b, k->buf); });
+      w.stands[id] = k->buf;
       continue;
     }
     UINT from = off;
@@ -613,21 +645,26 @@ int main(int argc, char** argv) {
   std::printf("%-7s %10s %10s %10s   %s\n", "arm", "thread ms", "wall ms", "GPU ms",
               "saved against stock, paired: thread median [p10, p90], GPU median");
   bool same = true, pass = false;
-  double ceiling = 0;
+  double ceiling = 0, ceilingX = 0, aa = 0;
   for (int k = 0; k < kArms; ++k) {
     std::vector<double> d, dg;
     for (int r = 0; r < reps; ++r) d.push_back(rt[kStock][r] - rt[k][r]), dg.push_back(gpu[kStock][r] - gpu[k][r]);
     const bool eq = image[k] == image[kStock];
-    if (k != kDrop) same = same && eq;
+    const bool wrong = k == kDrop || k == kDropX;
+    if (!wrong) same = same && eq;
     std::printf("%-7s %10.3f %10.3f %10.3f   %+.3f [%+.3f, %+.3f], %+.3f  image %s\n", kArmNames[k], Pct(rt[k], 0.5),
                 Pct(wall[k], 0.5), Pct(gpu[k], 0.5), Pct(d, 0.5), Pct(d, 0.1), Pct(d, 0.9), Pct(dg, 0.5),
-                eq ? "same" : k == kDrop ? "differs (by design)" : "DIFFERS");
+                eq ? "same" : wrong ? "differs (by design)" : "DIFFERS");
     if (k == kDrop) ceiling = Pct(d, 0.5);
+    if (k == kDropX) ceilingX = Pct(d, 0.5);
+    if (k == kStock2) aa = Pct(d, 0.5);
     if ((k == kRShare || k == kPool) && Pct(d, 0.5) >= kKillMs && Pct(dg, 0.5) >= -kGpuSlackMs) pass = true;
   }
   if (!same) return std::printf("INVALID: an arm drew another image\n"), 10;
-  std::printf("rule: %.2f ms of calling-thread time. Ceiling (drop) %+.3f ms: %s. Verdict: %s\n", kKillMs, ceiling,
-              ceiling < kKillMs ? "no design can pass" : "room for a design",
+  if (!smoke && !warp && (aa > kAaMs || aa < -kAaMs))
+    return std::printf("INVALID: A/A %+.3f ms, limit %.2f (the PC was not quiet)\n", aa, kAaMs), 11;
+  std::printf("rule: %.2f ms of calling-thread time. A/A %+.3f ms. Ceiling in the frame (drop) %+.3f ms: %s; across frames (dropx) %+.3f ms. Verdict: %s\n", kKillMs, aa, ceiling,
+              ceiling < kKillMs ? "no design can pass" : "room for a design", ceilingX,
               smoke || warp ? "none (smoke)" : pass ? "PASS, write the counting rider" : "KILL");
   return 0;
 }

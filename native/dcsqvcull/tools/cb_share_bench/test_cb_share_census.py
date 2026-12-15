@@ -127,8 +127,8 @@ class CensusTest(unittest.TestCase):
             census.write_trace(rp, p)
             with open(p, encoding='ascii') as f:
                 lines = f.read().splitlines()
-        self.assertEqual(lines[1:7], ['U 0 64 0 0 P0 V0', 'D', 'U 0 64 1 0 V0', 'D', 'U 0 64 0 1 V0', 'D'])
-        self.assertEqual(lines[7], 'U 1 304 2 0 V0')
+        self.assertEqual(lines[1:7], ['U 0 64 0 0 0 P0 V0', 'D', 'U 0 64 1 0 0 V0', 'D', 'U 0 64 0 1 0 V0', 'D'])
+        self.assertEqual(lines[7], 'U 1 304 2 0 0 V0')
 
     def test_main(self):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
