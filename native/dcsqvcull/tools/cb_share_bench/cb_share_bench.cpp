@@ -25,12 +25,21 @@
 // a slice's tail (a read past the buffer must return 0), the binds. --restore N also writes DCS's own buffer for N of the
 // hits of rshare and pool (the ones the census finds read by a copy or before a partial update).
 //
+//   pre     prefilled slices (second opinion of 2026-12-15): every content of this frame that the frame before also had, or
+//           that came earlier in this frame, already lies in one large buffer on the GPU. Such an upload becomes an offset
+//           bind and nothing else: finding the slice, checking the bytes and keeping them there is free. A ceiling.
+//   prechk  pre, with the least a real hook pays: DCS's buffer looked up by pointer, the slice guessed from the upload's
+//           place in the frame (always right here) and its CPU copy compared with DCS's bytes, the restores.
+//
 // Every arm but the two drops must draw the same image: each draw is one pixel holding a hash of what both stages read in all 14
 // slots.
 //
 // Rule, fixed before the first run (same and poolx are for information): the lever is killed unless rshare or pool saves at least 0.15 ms of calling-thread
 // time per frame (median of the paired repetitions) with the GPU time no worse than +0.02 ms. If drop itself stays under
 // 0.15 ms, no design can pass.
+//
+// Rule for prechk, fixed on 2026-12-15 before its first run: killed unless it saves more than 0.05 ms (median of the paired
+// repetitions) with the GPU time no worse than +0.02 ms.
 //
 // Build: build.ps1. Run: run.ps1 (takes the quiet lock; nothing else may run).
 #define NOMINMAX
@@ -56,11 +65,11 @@
 
 namespace {
 
-constexpr double kKillMs = 0.15, kGpuSlackMs = 0.02, kAaMs = 0.02;
+constexpr double kKillMs = 0.15, kPreKillMs = 0.05, kGpuSlackMs = 0.02, kAaMs = 0.02;
 constexpr UINT kSlots = 14, kTargetSide = 128;
 
-enum Arm { kStock, kBatch, kRing, kRShare, kPool, kSame, kPoolX, kDrop, kDropX, kStock2, kArms };
-const char* const kArmNames[kArms] = {"stock", "batch", "ring", "rshare", "pool", "same", "poolx", "drop", "dropx", "stock2"};
+enum Arm { kStock, kBatch, kRing, kRShare, kPool, kSame, kPoolX, kDrop, kDropX, kPre, kPreChk, kStock2, kArms };
+const char* const kArmNames[kArms] = {"stock", "batch", "ring", "rshare", "pool", "same", "poolx", "drop", "dropx", "pre", "prechk", "stock2"};
 
 struct Bind {
   uint8_t ps, slot;  // ps: 0 = VS, 1 = PS
@@ -364,6 +373,10 @@ struct Work {
   std::vector<ID3D11Buffer*> stands;                   // per DCS buffer: the pool buffer bound for it now
   std::vector<std::vector<uint8_t>> held;              // same: per DCS buffer, the bytes it holds
   std::vector<uint8_t> heldOk;
+  ID3D11Buffer* shelf = nullptr;                       // pre: every distinct content, in slices of 256 bytes
+  std::vector<uint32_t> shelfAt;                       // per content: its byte offset there
+  std::vector<uint8_t> shelfCpu;                       // prechk: the CPU copy it compares with
+  std::vector<int64_t> on;                             // per DCS buffer: the slice bound for it, -1 = DCS's own buffer
   uint32_t restoreEvery = 0;
 };
 
@@ -379,6 +392,16 @@ bool MakeWork(Gpu& g, const Trace& t, uint32_t restore, Work& w) {
   const D3D11_BUFFER_DESC rd{static_cast<UINT>(t.ringBytes + 256), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER,
                              D3D11_CPU_ACCESS_WRITE, 0, 0};
   if (!Check(g.dev->CreateBuffer(&rd, nullptr, &w.ring), "ring")) return false;
+  w.shelfAt.assign(t.bytes.size(), 0);
+  for (size_t c = 0; c < t.bytes.size(); ++c) {
+    w.shelfAt[c] = static_cast<uint32_t>(w.shelfCpu.size());
+    w.shelfCpu.insert(w.shelfCpu.end(), t.bytes[c].begin(), t.bytes[c].end());
+    w.shelfCpu.resize((w.shelfCpu.size() + 255) & ~size_t{255}, 0);
+  }
+  const D3D11_BUFFER_DESC sd{static_cast<UINT>(w.shelfCpu.size()), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init{w.shelfCpu.data(), 0, 0};
+  if (!Check(g.dev->CreateBuffer(&sd, &init, &w.shelf), "shelf")) return false;
+  w.on.assign(t.bufSize.size(), -1);
   std::map<uint32_t, uint32_t> distinct;
   size_t copies = 0;
   for (const Op& o : t.ops)
@@ -445,6 +468,7 @@ void PlayFrame(Gpu& g, Arm arm, const Trace& t, Work& w) {
   std::fill(w.slots.begin(), w.slots.end(), 0u);
   std::fill(w.stands.begin(), w.stands.end(), nullptr);
   std::fill(w.heldOk.begin(), w.heldOk.end(), uint8_t{0});
+  std::fill(w.on.begin(), w.on.end(), int64_t{-1});
   const Bind* const binds = t.binds.data();
   if (arm == kBatch) {
     D3D11_MAPPED_SUBRESOURCE m{};
@@ -477,6 +501,24 @@ void PlayFrame(Gpu& g, Arm arm, const Trace& t, Work& w) {
       const bool skip = (arm == kDrop || arm == kDropX) && (o.seen || (arm == kDropX && o.before));
       if (!skip) g.ctx->UpdateSubresource(own, 0, nullptr, src, 0, 0);
       ForSlots(fresh, [&](Bind b) { BindWhole(g, b, own); });
+      continue;
+    }
+    if (arm == kPre || arm == kPreChk) {
+      const uint32_t at = w.shelfAt[o.content];
+      const uint32_t b = arm == kPreChk ? w.map.Get(own) : o.buf;
+      bool hit = o.seen || o.before;
+      if (arm == kPreChk && hit) hit = !std::memcmp(&w.shelfCpu[at], src, o.size);
+      if (hit) {
+        if (arm == kPreChk && w.restoreEvery && ++hits % w.restoreEvery == 0) g.ctx->UpdateSubresource(own, 0, nullptr, src, 0, 0);
+        const uint32_t mask = w.on[b] == at ? fresh : w.slots[o.buf];
+        w.on[b] = at;
+        ForSlots(mask, [&](Bind s) { BindAt(g, s, w.shelf, at / 16, Align256(o.size) / 16); });
+      } else {
+        g.ctx->UpdateSubresource(own, 0, nullptr, src, 0, 0);
+        const uint32_t mask = w.on[b] < 0 ? fresh : w.slots[o.buf];
+        w.on[b] = -1;
+        ForSlots(mask, [&](Bind s) { BindWhole(g, s, own); });
+      }
       continue;
     }
     const uint32_t id = w.map.Get(own);
@@ -644,7 +686,8 @@ int main(int argc, char** argv) {
 
   std::printf("%-7s %10s %10s %10s   %s\n", "arm", "thread ms", "wall ms", "GPU ms",
               "saved against stock, paired: thread median [p10, p90], GPU median");
-  bool same = true, pass = false;
+  bool same = true, pass = false, prePass = false;
+  double pre = 0, preChk = 0;
   double ceiling = 0, ceilingX = 0, aa = 0;
   for (int k = 0; k < kArms; ++k) {
     std::vector<double> d, dg;
@@ -658,6 +701,8 @@ int main(int argc, char** argv) {
     if (k == kDrop) ceiling = Pct(d, 0.5);
     if (k == kDropX) ceilingX = Pct(d, 0.5);
     if (k == kStock2) aa = Pct(d, 0.5);
+    if (k == kPre) pre = Pct(d, 0.5);
+    if (k == kPreChk) preChk = Pct(d, 0.5), prePass = preChk > kPreKillMs && Pct(dg, 0.5) >= -kGpuSlackMs;
     if ((k == kRShare || k == kPool) && Pct(d, 0.5) >= kKillMs && Pct(dg, 0.5) >= -kGpuSlackMs) pass = true;
   }
   if (!same) return std::printf("INVALID: an arm drew another image\n"), 10;
@@ -666,5 +711,7 @@ int main(int argc, char** argv) {
   std::printf("rule: %.2f ms of calling-thread time. A/A %+.3f ms. Ceiling in the frame (drop) %+.3f ms: %s; across frames (dropx) %+.3f ms. Verdict: %s\n", kKillMs, aa, ceiling,
               ceiling < kKillMs ? "no design can pass" : "room for a design", ceilingX,
               smoke || warp ? "none (smoke)" : pass ? "PASS, write the counting rider" : "KILL");
+  std::printf("prefilled slices: ceiling (pre) %+.3f ms, with lookup and compare (prechk) %+.3f ms, line %.2f ms. Verdict: %s\n", pre,
+              preChk, kPreKillMs, smoke || warp ? "none (smoke)" : prePass ? "PASS" : "KILL");
   return 0;
 }
