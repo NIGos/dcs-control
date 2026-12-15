@@ -153,6 +153,9 @@ public:
 
     // Everything the layer will read from image `index` this frame has been
     // queued: signal, so the next before_write of this image waits for it.
+    // DCS Control (0236): S_FALSE, and no signal, after a release that was
+    // skipped: nothing reads that image, and the next before_write waits only
+    // for a read made before it, if there was one.
     [[nodiscard]] HRESULT mark_read(std::uint32_t index) noexcept;
 
     [[nodiscard]] HRESULT wait_for_idle() noexcept;

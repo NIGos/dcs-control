@@ -8,6 +8,7 @@
 #include "xrfg/frame_gpu_timer.hpp"
 #include "xrfg/latency_control.hpp" // DCS Control (0148)
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -1019,11 +1020,17 @@ void test_destroyed_busy_keeps_objects(const Devices& devices) {
     }
 }
 
+#include "bridge_skipped_reads.inc" // DCS Control (0236)
+
 int main() {
     Devices devices;
     if (!create_devices(&devices)) {
         std::cerr << "no hardware D3D11 and D3D12 device on one adapter; skipping\n";
         return 0;
+    }
+    if (GetEnvironmentVariableA("XRFG_TEST_BRIDGE_SKIPPED_BENCH", nullptr, 0) != 0) { // DCS Control (0236)
+        bench_skipped_sources(devices);
+        return g_failures != 0 ? 1 : 0;
     }
     test_direct(devices);
     test_mipmapped(devices);
@@ -1035,6 +1042,8 @@ int main() {
     test_deferred_copies(devices);
     test_failed_copy_retried(devices); // DCS Control (0042)
     test_virtual(devices); // DCS VR Control (0008)
+    test_skipped_release_is_no_read(devices); // DCS Control (0236)
+    test_outstanding_read_survives_skip(devices); // DCS Control (0236)
     test_gpu_timing(devices);
     test_destroyed_busy_keeps_objects(devices); // DCS Control (0234)
     if (g_failures != 0) {

@@ -2278,6 +2278,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 WIN32_LEAN_AND_MEAN)
         endif()
         add_test(NAME xrfg_d3d11_bridge_tests COMMAND xrfg_d3d11_bridge_tests)
+        # DCS Control (0236): the calling thread's cost of sources no frame names.
+        add_test(NAME xrfg_d3d11_bridge_bench_skipped COMMAND xrfg_d3d11_bridge_tests)
+        set_tests_properties(xrfg_d3d11_bridge_bench_skipped PROPERTIES
+            ENVIRONMENT "XRFG_TEST_BRIDGE_SKIPPED_BENCH=1" LABELS bench TIMEOUT 300)
 
         add_executable(xrfg_d3d12_history_tests tests/d3d12_history_tests.cpp)
         target_include_directories(xrfg_d3d12_history_tests PRIVATE include)

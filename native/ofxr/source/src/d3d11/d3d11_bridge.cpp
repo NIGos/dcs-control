@@ -1009,6 +1009,13 @@ struct D3D11BridgeSwapchain::Impl {
         if (path == D3D11BridgePath::depth_private) {
             return S_OK;
         }
+        // DCS Control (0236): the release of this image was skipped, so it was
+        // never handed over and nothing on the layer's queue reads it. An
+        // earlier read keeps its value in last_read, and whatever copies the
+        // image later (frame_ended, copy_pending_to) marks its own.
+        if (index == stale_index && !stale_handed_over) {
+            return S_FALSE;
+        }
         const std::uint64_t value = allocate();
         const HRESULT result = d3d12_queue->Signal(d3d12_fence.Get(), value);
         if (FAILED(result)) {
