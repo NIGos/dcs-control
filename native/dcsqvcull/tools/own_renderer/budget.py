@@ -1,4 +1,4 @@
-"""Budget of an own terrain renderer for the G-buffer (OWN-RENDERER.md, question 4). Arithmetic only.
+"""Budget of an own terrain renderer for the G-buffer (OWN-RENDERER.md, section 4). Arithmetic only.
 
 [M] measured, [E] estimate. Usage: py -3 -I budget.py
 """
@@ -15,14 +15,22 @@ TEXTURES = 1414 + 1413 + 1211 + 1214  # [M] distinct PS textures, summed over th
 
 d3d = sum(CALLS[k] * NS[k] for k in CALLS) / DRAWS
 tex = TEXTURES / DRAWS
+# [M] the census's price of taking an item at its draw, tools/item_price_bench on dev/terrain-workers, with and without references held.
+TAKE = (147, 238, 238)
+CHECK = 710             # [M] ns per item, the archived shadow recorder's full check (W-3, terrain-workers-lifetime.md)
+LEFT = (0.02, 0.05, 0.15)        # [E] share of items not known yet or not covered: DCS draws them, we take them
+VERIFY = (0, 1 / 64, 1 / 16)     # [E] share of records checked in full each frame
 # ns per item: low cost, central, high cost
 COST = {
     'our D3D calls': (0.8 * d3d, d3d, 1.7 * d3d),                                     # [M] calls x bench; spread [E]
     'walk, hash, 256-byte record': (12, 46, 92),                                      # [M] walk_bench, cold; high = twice [E]
-    "item's live fields (3 lines)": (21, 65, 150),                                    # [M] walk_bench cold; high [E]
+    # One cold line 21 ns, three dependent ones 65 ns [M walk_bench]. Patches need the item only (two lines), instancers also the
+    # instance manager's presence and arguments. High [E].
+    "item's and manager's live fields": (21, 74, 170),
     'texture request and view check': (20 * tex, 50 * tex, 100 * tex),                # [E] per distinct texture and view
     "state for DCS's next draw": (8, 20, 220),                                        # [E]; high = the shadow recorder, measured
-    'items DCS still draws': (0.02 * 887, 0.05 * 887, 0.15 * 887),                    # [E] share not known or not covered
+    'rolling check': tuple(v * (CHECK + t) for v, t in zip(VERIFY, TAKE)),            # [M] prices x [E] share
+    'items DCS still draws, taking': tuple(v * (887 + t) for v, t in zip(LEFT, TAKE)),
 }
 
 
@@ -35,8 +43,9 @@ def main():
     print('%-32s %s ns/item   %s ms' % ('total', ' '.join('%5.0f' % x for x in total), ' '.join('%5.2f' % (x * ITEMS / 1e6) for x in total)))
     print('stock %.2f ms; net %s ms' % (stock, ' '.join('%.2f' % (stock - x * ITEMS / 1e6) for x in total)))
     print('1.5 ms needs a total of at most %.2f us per item' % (STOCK_US - 1.5 / ITEMS * 1000))
+    print('1.5 ms at the central cost needs a stock price of at least %.2f us per item' % (total[1] / 1000 + 1.5 / ITEMS * 1000))
     # The same with what the shadow recorder really paid per item [M: guard 0.29 us, state and requests 0.285 us] in place of our estimates.
-    seen = 290 + 285 + d3d + 46 + COST['items DCS still draws'][1]
+    seen = 290 + 285 + d3d + 46 + COST['items DCS still draws, taking'][1]
     print("with the shadow recorder's measured check and restore: %.2f us per item, net %.2f ms" % (
         seen / 1000, stock - seen * ITEMS / 1e6))
 
