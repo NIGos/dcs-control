@@ -90,17 +90,19 @@ struct Missing {
   }
 };
 inline void WaitingLine(char* out, size_t n, const Missing& m) {
-  char why[256];
+  char why[320];
   char counted[40] = "";
   if (m.gap) snprintf(counted, sizeof(counted), " (%llu counted)", static_cast<unsigned long long>(m.unseen));
   if (m.unpinned)
-    snprintf(why, sizeof(why), "%llu of %llu billboard VBs have no fast address (time budget %llu, other %llu)%s%s",
+    snprintf(why, sizeof(why), "%llu of %llu billboard VBs have no fast address (time budget %llu, other %llu)%s%s%s",
              static_cast<unsigned long long>(m.unpinned), static_cast<unsigned long long>(m.seen),
              static_cast<unsigned long long>(m.budget),
              static_cast<unsigned long long>(m.unpinned > m.budget ? m.unpinned - m.budget : 0),
-             m.gap ? ", and others may have been created before the pin's hook or while it was out" : "", counted);
+             m.gap ? ", and others may have been created before the pin's hook or while it was out" : "", counted,
+             m.hook ? "" : ", and the pin is out now");
   else if (m.gap)
-    snprintf(why, sizeof(why), "billboard VBs may have been created before the pin's hook or while it was out%s", counted);
+    snprintf(why, sizeof(why), "billboard VBs may have been created before the pin's hook or while it was out%s%s", counted,
+             m.hook ? "" : ", and the pin is out now");
   else if (!m.hook)
     snprintf(why, sizeof(why), "the pin is not in ([D3D] BillboardPinAtCreation)");
   else

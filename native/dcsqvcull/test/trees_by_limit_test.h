@@ -393,7 +393,7 @@ void Wiring() {
         "trees by limit wiring: mode 3 without the pin's coverage: the rule does not run");
   {  // the waiting line: what is missing, and again when the count moves (not every second)
     treelim::Missing m;
-    char a[400], b[400], g[400], k[400], z[400];
+    char a[400], b[400], g[400], k[400], z[400], h[400], o[400];
     m.hook = true;
     treelim::WaitingLine(z, sizeof(z), m);
     m.seen = 155, m.unpinned = 3, m.budget = 3;
@@ -402,11 +402,16 @@ void Wiring() {
     treelim::WaitingLine(b, sizeof(b), m);
     m.unpinned = m.budget = 0;
     treelim::WaitingLine(g, sizeof(g), m);
+    // The longest line: the largest counts, a gap and the hook out, whole.
+    treelim::WaitingLine(h, sizeof(h), treelim::Missing{UINT64_MAX, UINT64_MAX, 10000000000000000000u, UINT64_MAX, true, false});
+    treelim::WaitingLine(o, sizeof(o), treelim::Missing{155, 0, 0, 2, true, false});  // a gap only, and the hook out
     treelim::WaitingLine(k, sizeof(k), treelim::Missing{});
     Check(strstr(a, "waiting ([D3D] TreesByLimit=3): 3 of 155 billboard VBs have no fast address (time budget 3, other 0); the rule "
                     "switches nothing") &&
               strstr(b, "others may have been created before the pin's hook or while it was out (2 counted)") && strstr(g, "(2 counted)") &&
-              strstr(k, "the pin is not in") && strstr(z, "no billboard VB was created yet") && strstr(b, "own keys"),
+              strstr(k, "the pin is not in") && strstr(z, "no billboard VB was created yet") && strstr(b, "own keys") &&
+              !strstr(a, "out now") && !strstr(g, "out now") && strstr(h, "the pin is out now") && strstr(h, "own keys") &&
+              strstr(o, "(2 counted), and the pin is out now; the rule"),
           "trees by limit: the waiting line says how many VBs are missing, why, and that nothing is switched");
     perfmon::g_treesMissing = treelim::Missing{155, 1, 1, 0, false, true};
     w.t = 316;
