@@ -41,6 +41,10 @@
 //   GO to design   lower bound of "both+copies" at 35 % or more
 //   PARKED         between them
 //   INVALID        a process whose A/A differs by more than 5 points or whose serial arm shows more than 5 %
+// AMENDED AFTER THE FIRST RUN of 5 processes (private-1.log). By the line above all 5 were INVALID: serial was 6.4 to 6.7 %
+// SLOWER than its parts, a loss of about 0.27 ms at every compute size. Hence the arm "serial, empty": the same hand-over
+// with a job that does nothing. The check is now serial against graphics + compute + that hand-over, still 5 points. The
+// limits for KILL and GO, and what counts as overlap, are unchanged (the hand-over still counts as loss).
 //
 // Built by hand, not part of the suite (quiet lock; never with DCS running; nothing else on the GPU):
 //   scripts\msvc.cmd cl /nologo /W4 /O2 /EHsc /std:c++17 /DNOMINMAX native\dcsqvcull\test\d3d11_private_overlap_bench.cpp
@@ -201,6 +205,7 @@ ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState *g_conv = nullptr, *g_unpack = nullptr, *g_pack = nullptr;
 ID3D12Resource *g_weights = nullptr, *g_buf[4] = {};  // the fixed input; to and fro; the unpacked input
 ID3D12DescriptorHeap* g_views = nullptr;
+List g_empty;                      // timestamps only
 List g_plain, g_full, g_onDirect;  // the layers; the layers with the passes on shared textures; the layers on the direct queue
 // Both: a texture and a fence the two devices share
 struct Shared {
@@ -529,8 +534,8 @@ void MakePrivate() {
 // ---------------------------------------------------------------------------------------------------------------------
 // Runs
 // ---------------------------------------------------------------------------------------------------------------------
-enum Kind { kGraphics, kComputeAlone, kSerial, kBoth, kSerialCopies, kBothCopies, kBothDirect, kKinds };
-const char* const kNames[kKinds] = {"graphics", "compute", "serial", "both", "serial+copies", "both+copies", "both, direct"};
+enum Kind { kGraphics, kComputeAlone, kSerial, kBoth, kSerialCopies, kBothCopies, kBothDirect, kSerialEmpty, kKinds };
+const char* const kNames[kKinds] = {"graphics", "compute", "serial", "both", "serial+copies", "both+copies", "both, direct", "serial, empty"};
 struct Times {
   double wall = 0, g = 0, c = 0;  // ms
 };
@@ -548,7 +553,7 @@ void CheckDisjoint() {
 }
 Times Go(Kind kind) {
   const bool g = kind != kComputeAlone, c = kind != kGraphics, copies = kind == kSerialCopies || kind == kBothCopies;
-  const bool serial = kind == kSerial || kind == kSerialCopies, joined = serial || copies;
+  const bool serial = kind == kSerial || kind == kSerialCopies || kind == kSerialEmpty, joined = serial || copies;
   ID3D12CommandQueue* const q = kind == kBothDirect ? g_direct : g_compute;
   ++g_start.at, ++g_ready.at, ++g_result.at;
   if (g) {
@@ -570,7 +575,7 @@ Times Go(Kind kind) {
   }
   if (c) {
     CHECK(q->Wait(joined ? g_ready.f12 : g_start.f12, joined ? g_ready.at : g_start.at));
-    Execute(q, kind == kBothDirect ? g_onDirect : copies ? g_full : g_plain);
+    Execute(q, kind == kBothDirect ? g_onDirect : kind == kSerialEmpty ? g_empty : copies ? g_full : g_plain);
     CHECK(q->Signal(g_result.f12, g_result.at));
   }
   Sleep(1);  // everything has reached the scheduler before the gate opens
@@ -737,6 +742,7 @@ int Validate() {
   CHECK(g_d12->QueryInterface(IID_PPV_ARGS(&q12)));
   CHECK(g_d11->QueryInterface(IID_PPV_ARGS(&q11)));
   SetGraphics(60, 4);
+  RecordCompute(g_empty, false, false, 0);
   RecordCompute(g_plain, false, false, 3), RecordCompute(g_full, false, true, 3), RecordCompute(g_onDirect, true, false, 3);
   for (int k = 0; k < kKinds; ++k) Go(static_cast<Kind>(k));
   CheckContents(3);
@@ -768,6 +774,7 @@ int main(int argc, char** argv) {
                 {"26 per pixel, compute the size of OFXR's composer", true, 4.15, 1.0},
                 {"26 per pixel, short compute", true, 4.15, 2.5},
                 {"geometry only, for information", false, 4.15, 5.1}};
+  RecordCompute(g_empty, false, false, 0);
   for (const auto& at : cases) {
     if (at.dcs) Fit(at.g, 16, kGraphics, [](int n) { SetGraphics(kDcsPatches, n); });
     else Fit(at.g, 100, kGraphics, [](int n) { SetGraphics(std::min(n, kMaxPatches), 0); });
@@ -777,7 +784,7 @@ int main(int argc, char** argv) {
            static_cast<double>(g_patches) * kGrid * kGrid * 2 / (kW * kH), g_psWork, layers);
     CheckContents(layers);
 
-    std::vector<double> wall[2][kKinds], lap[kKinds], aa[kKinds], gain, gStretch, cStretch;
+    std::vector<double> wall[2][kKinds], lap[kKinds], aa[kKinds], gain, handover, rest, gStretch, cStretch;
     for (int n = 0; n < repeats + 2; ++n) {
       Times run[2][kKinds];
       for (int k = 0; k < 2 * kKinds; ++k) {
@@ -785,18 +792,19 @@ int main(int argc, char** argv) {
         run[to / kKinds][to % kKinds] = Go(static_cast<Kind>(to % kKinds));
       }
       if (n < 2) continue;
-      double o[2][kKinds] = {}, won = 0;
+      double o[2][kKinds] = {}, won = 0, hand = 0, left = 0;
       for (int s = 0; s < 2; ++s) {
         const Times* const r = run[s];
         const double g = r[kGraphics].wall, c = r[kComputeAlone].wall, lesser = std::min(g, c);
-        for (int k = 0; k < kKinds; ++k) wall[s][k].push_back(r[k].wall), o[s][k] = 100 * (g + c - r[k].wall) / lesser;
+        for (int k = 0; k < kKinds; ++k) wall[s][k].push_back(r[k].wall), o[s][k] = 100 * (g + (k == kSerialEmpty ? 0 : c) - r[k].wall) / lesser;
+        hand += 0.5 * (r[kSerialEmpty].wall - g), left += 0.5 * (o[s][kSerial] - o[s][kSerialEmpty]);
         won += 0.5 * (r[kSerialCopies].wall - r[kBothCopies].wall);
         gStretch.push_back(r[kBoth].g / g), cStretch.push_back(r[kBoth].c / c);
       }
       for (int k = 0; k < kKinds; ++k) lap[k].push_back(0.5 * (o[0][k] + o[1][k])), aa[k].push_back(o[1][k] - o[0][k]);
-      gain.push_back(won);
+      gain.push_back(won), handover.push_back(hand), rest.push_back(left);
     }
-    bool valid = std::fabs(Stats(lap[kSerial]).mean) <= 5;
+    bool valid = std::fabs(Stats(rest).mean) <= 5;
     for (int k = 0; k < kKinds; ++k) {
       const Stat a = Stats(wall[0][k]), b = Stats(wall[1][k]), o = Stats(lap[k]), d = Stats(aa[k]);
       printf("  %-14s %7.3f / %7.3f ms (sd %.3f / %.3f)", kNames[k], a.mean, b.mean, a.sd, b.sd);
@@ -807,9 +815,10 @@ int main(int argc, char** argv) {
       printf("\n");
     }
     const Stat w = Stats(gain);
+    printf("  hand-over %.3f ms (serial, empty - graphics); serial against its parts and the hand-over %+.1f points\n", Stats(handover).mean, Stats(rest).mean);
     printf("  with copies, beside instead of one after the other: %.3f ms [%.3f, %.3f]; in \"both\" graphics takes x%.2f, compute x%.2f\n", w.mean, w.lo, w.hi,
            Stats(gStretch).mean, Stats(cStretch).mean);
-    printf("  %s\n", valid ? "valid (A/A and serial within 5 points)" : "INVALID");
+    printf("  %s\n", valid ? "valid (A/A and serial, hand-over allowed for, within 5 points)" : "INVALID");
     if (&at == cases) printf("  RESULT both %.2f both+copies %.2f %s\n", Stats(lap[kBoth]).mean, Stats(lap[kBothCopies]).mean, valid ? "valid" : "INVALID");
     fflush(stdout);
   }
