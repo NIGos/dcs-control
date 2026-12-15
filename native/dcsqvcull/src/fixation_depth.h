@@ -1716,12 +1716,25 @@ void FdWriteSlot(void** slot, void* value) {
 // Uninstall (config thread) stops every re-arm before it disarms: g_rearmOk
 // false, then g_hookBusy drained, so no render-thread re-arm can write a hook
 // back into the table after the disarm restored d3d11's entry.
+// g_hookBusy: busy_lanes.h (two locked adds per call, or with [D3D] PayloadLean this thread's lane). g_rearmOk is the
+// stop flag of its ordering argument: written (seq_cst) before the first Count() of the drain, read by every re-arm
+// after the hook counted itself in.
 std::atomic<bool> g_rearmOk{true};
-std::atomic<int> g_hookBusy{0};
+qvbusy::InFlight g_hookBusy;
 struct HookBusy {
-  HookBusy() { g_hookBusy.fetch_add(1, std::memory_order_acq_rel); }
-  ~HookBusy() { g_hookBusy.fetch_sub(1, std::memory_order_acq_rel); }
+  qvbusy::Scope in;
+  HookBusy() : in(g_hookBusy, PayloadLean(kPlBusy)) {}
 };
+// The uninstall's wait: no render-thread re-arm from here on (a hook running now may still re-arm, one entered later
+// only forwards), then up to `ms` milliseconds for the hooks running now. True: none is inside.
+bool StopRearmsAndWait(int ms) {
+  g_rearmOk = false;
+  for (int i = 0; i < ms; ++i) {
+    if (g_hookBusy.Count() == 0) return true;
+    Sleep(1);
+  }
+  return g_hookBusy.Count() == 0;
+}
 // d3d11's own entries of the upload slots in the table's normal state (after
 // any call through them), learned after each upload of ours; a slot holding
 // something else (neither our hook nor these) is in the after-Flush state.
@@ -8603,15 +8616,13 @@ void Uninstall(bool keepExports = true) {
   g_cpArmOwn = g_cpLearnArmOwn = false;
   // No render-thread re-arm from here on: a hook running now may still re-arm, so wait for it (bounded); a hook
   // entered later only forwards. Then our entries go (draw entries too).
-  g_rearmOk = false;
-  for (int i = 0; i < 200 && g_hookBusy.load(); ++i) Sleep(1);
-  if (g_hookBusy.load()) {
+  bool drained = StopRearmsAndWait(200);
+  if (!drained) {
     // Extended (bounded) wait; still busy after it: the objects a context hook can touch are kept (a leak, never a
     // use after free), as dlss_views.h Stop does.
     Log("fixation depth: a context hook was still running at the uninstall (200 ms); waiting up to 2 s");
-    for (int i = 0; i < 1800 && g_hookBusy.load(); ++i) Sleep(1);
+    drained = StopRearmsAndWait(1800);
   }
-  const bool drained = g_hookBusy.load() == 0;
   if (!drained)
     Log("fixation depth: a context hook still running at the uninstall: its objects kept (a leak, never a use after "
         "free)");

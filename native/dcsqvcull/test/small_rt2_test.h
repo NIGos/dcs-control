@@ -362,6 +362,7 @@ void ObserverTests() {
   const bool dst0 = si::g_deviceSingleThreaded;
   si::g_modelVtbl = g_fakeModelVtbl;
   si::g_selOk = true;
+  si::g_selCounting = true;  // as SuitePhaseGb while it measures ([D3D] PayloadLean)
   si::g_collectGb = true;
   si::g_stop = false;
   si::g_texCountOn = false;
@@ -439,6 +440,7 @@ void ObserverTests() {
   si::g_modelVtbl = mv0;
   si::g_selOk = selOk0;
   si::g_collectGb = cgb0;
+  si::g_selCounting = false;
   si::g_stop = stop0;
   si::g_texCountOn = tc0;
   si::g_deviceSingleThreaded = dst0;
@@ -457,6 +459,7 @@ void ObserverDrainTests() {
   const bool dst0 = si::g_deviceSingleThreaded;
   si::g_modelVtbl = g_fakeModelVtbl;
   si::g_selOk = true;
+  si::g_selCounting = true;  // as SuitePhaseGb while it measures ([D3D] PayloadLean)
   si::g_collectGb = true;
   si::g_texCountOn = false;
   si::g_deviceSingleThreaded = false;
@@ -520,6 +523,7 @@ void ObserverDrainTests() {
   si::g_modelVtbl = mv0;
   si::g_selOk = selOk0;
   si::g_collectGb = cgb0;
+  si::g_selCounting = false;
   si::g_stop = stop0;
   si::g_texCountOn = tc0;
   si::g_deviceSingleThreaded = dst0;

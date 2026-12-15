@@ -668,6 +668,7 @@ void LoadConfig(bool initial) {
     c.treesByLimitPinnedMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedMarginMs", 0.5, ini)));
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
     c.billboardFastReject = clampInt(L"D3D", L"BillboardFastReject", 1, 0, 1);  // audit 2026-12-14 O2 (vb_spread.h)
+    c.payloadLean = clampInt(L"D3D", L"PayloadLean", 0, 0, 1);  // small payload savings, one set (config.inc kPl*)
     // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there
     c.billboardPinAtCreation = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPinAtCreation", 0, ini.c_str()));
     c.cockpitIpdLearnSparse = clampInt(L"D3D", L"CockpitIpdLearnSparse", 0, 0, 1) != 0;  // extended IPD dormancy

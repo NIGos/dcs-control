@@ -1925,6 +1925,7 @@ bool RecordOnPool(defrec::Pool& pool, Job& j, std::vector<ID3D11CommandList*>& c
     j.recFail.store(0);
     j.recWorkers = 1;
     j.pieceCount = 0;
+    j.helpers = 2;  // as Arm: final before the primary is queued (it signals them only when there are some)
     if (!pool.Submit(1, &HelperMain<1>, &j, nullptr) || !pool.Submit(2, &HelperMain<2>, &j, nullptr) ||
         !pool.Submit(0, &JobMain, &j, nullptr))
       return false;
