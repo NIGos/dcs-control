@@ -681,6 +681,18 @@ class E15Test(unittest.TestCase):
             self.assertIn('20261211-1025', res.warns[0])
 
 
+class E16Test(unittest.TestCase):
+    def test_markers(self):
+        left = '| a |\n||||||| 0de4b049\n| b |\n<<<<<<< HEAD\n=======\n>>>>>>> dev/x\n'
+        res = Fixture(self, {'MEASUREMENTS.md': left}).run(cld.check_e16)
+        self.assertEqual(len(res.fails), 4, res.fails)
+        self.assertIn('MEASUREMENTS.md line 2', res.fails[0])
+
+    def test_clean(self):
+        res = Fixture(self, {'MEASUREMENTS.md': '| a |\nTitle\n==========\n|---|---|\n'}).run(cld.check_e16)
+        self.assertEqual(res.fails, [])
+
+
 class ReportTest(unittest.TestCase):
     def _results(self):
         hard, soft = cld.Result(), cld.Result()
@@ -708,9 +720,9 @@ class ReportTest(unittest.TestCase):
     def test_only_and_default_selection(self):
         names = [c[0] for c in cld.CHECKS]
         self.assertEqual(names[:2], ['keys', 'links'])
-        self.assertEqual(['E%d' % i for i in range(1, 16)], names[2:])
+        self.assertEqual(['E%d' % i for i in range(1, 17)], names[2:])
         hard = {c[0] for c in cld.CHECKS if c[2]}
-        self.assertEqual(hard, {'keys', 'links', 'E1', 'E2', 'E4', 'E5', 'E9', 'E10', 'E11', 'E12', 'E14'})
+        self.assertEqual(hard, {'keys', 'links', 'E1', 'E2', 'E4', 'E5', 'E9', 'E10', 'E11', 'E12', 'E14', 'E16'})
 
 
 class RepoTest(unittest.TestCase):

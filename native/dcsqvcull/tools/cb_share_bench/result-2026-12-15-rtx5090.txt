@@ -1,0 +1,146 @@
+cb_share_bench, two runs under the quiet lock, 2026-12-15, build aa0ed2e5 (run.ps1 -Restore 4 -Runs 2)
+caps: CB offsets 1, NO_OVERWRITE on dynamic CB 1, partial CB update 1
+cb share bench: NVIDIA GeForce RTX 5090; trace ...\trace_f1.txt: 8006 uploads into 117 buffers, 6417 repeat earlier bytes, 8252 draws, 11840 binds; 4 restores; 30 frames x 20 reps
+arm      thread ms    wall ms     GPU ms   saved against stock, paired: thread median [p10, p90], GPU median
+stock        0.375      0.376      0.274   +0.000 [+0.000, +0.000], +0.000  image same
+batch        0.363      0.364      0.233   +0.010 [-0.003, +0.067], +0.040  image same
+ring         0.591      0.592      0.426   -0.216 [-0.234, -0.163], -0.153  image same
+rshare       0.576      0.576      0.378   -0.195 [-0.218, -0.048], -0.102  image same
+pool         0.659      0.660      0.430   -0.277 [-0.339, -0.235], -0.151  image same
+same         0.410      0.412      0.284   -0.027 [-0.046, -0.003], -0.005  image same
+poolx        0.563      0.564      0.401   -0.179 [-0.204, -0.131], -0.115  image same
+drop         0.217      0.218      0.127   +0.160 [+0.141, +0.201], +0.149  image differs (by design)
+dropx        0.177      0.177      0.104   +0.202 [+0.184, +0.253], +0.171  image differs (by design)
+stock2       0.364      0.364      0.266   +0.004 [-0.003, +0.027], +0.002  image same
+rule: 0.15 ms of calling-thread time. A/A +0.004 ms. Ceiling in the frame (drop) +0.160 ms: room for a design; across frames (dropx) +0.202 ms. Verdict: KILL
+exit 0; log ...\bench_20261215-074942.txt
+caps: CB offsets 1, NO_OVERWRITE on dynamic CB 1, partial CB update 1
+cb share bench: NVIDIA GeForce RTX 5090; trace ...\trace_f1.txt: 8006 uploads into 117 buffers, 6417 repeat earlier bytes, 8252 draws, 11840 binds; 4 restores; 30 frames x 20 reps
+arm      thread ms    wall ms     GPU ms   saved against stock, paired: thread median [p10, p90], GPU median
+stock        0.383      0.383      0.282   +0.000 [+0.000, +0.000], +0.000  image same
+batch        0.372      0.372      0.235   +0.010 [-0.008, +0.072], +0.043  image same
+ring         0.589      0.589      0.423   -0.202 [-0.237, -0.027], -0.150  image same
+rshare       0.561      0.562      0.360   -0.110 [-0.212, +0.009], -0.048  image same
+pool         0.660      0.662      0.425   -0.224 [-0.370, -0.059], -0.121  image same
+same         0.404      0.405      0.277   -0.029 [-0.066, +0.097], -0.006  image same
+poolx        0.560      0.561      0.394   -0.175 [-0.212, +0.014], -0.108  image same
+drop         0.220      0.220      0.124   +0.166 [+0.141, +0.239], +0.157  image differs (by design)
+dropx        0.177      0.178      0.102   +0.207 [+0.179, +0.286], +0.176  image differs (by design)
+stock2       0.376      0.376      0.271   +0.013 [-0.023, +0.052], +0.006  image same
+rule: 0.15 ms of calling-thread time. A/A +0.013 ms. Ceiling in the frame (drop) +0.166 ms: room for a design; across frames (dropx) +0.207 ms. Verdict: KILL
+exit 0; log ...\bench_20261215-074947.txt
+
+Census of capture frame 1 (frames 0, 2 and 3 agree within 16 uploads):
+== frame 1: 8006 whole CB uploads, 1414336 bytes
+   CB binds read                              94216
+   CB maps, type 4                            279
+   CB updates                                 8006
+   copies into a CB                           28
+   copies out of a CB                         28
+   draws and dispatches                       8252
+   of them empty (indirect, 0 instances)      4460
+   stale bindings                             0
+   updates of other resources                 23
+   hits (bytes seen earlier in this frame):  6417 /  8006 ( 80.2 %)
+   same buffer, same bytes as its last upload (SkipSameConstantUpload's case):  1348 /  8006 ( 16.8 %)
+   view   pass                         partner, same pass      partner, any pass       own view earlier       anything earlier
+   shared CascadeShadowPass0           0 /   366 (  0.0 %)     0 /   366 (  0.0 %)    47 /   366 ( 12.8 %)    47 /   366 ( 12.8 %)
+   shared CascadeShadowPass1           0 /   480 (  0.0 %)     0 /   480 (  0.0 %)   383 /   480 ( 79.8 %)   383 /   480 ( 79.8 %)
+   shared CascadeShadowPass2           0 /   585 (  0.0 %)     0 /   585 (  0.0 %)   483 /   585 ( 82.6 %)   483 /   585 ( 82.6 %)
+   shared CascadeShadowPass3           0 /   630 (  0.0 %)     0 /   630 (  0.0 %)   569 /   630 ( 90.3 %)   569 /   630 ( 90.3 %)
+   shared (outside)                    0 /    27 (  0.0 %)     0 /    27 (  0.0 %)     0 /    27 (  0.0 %)     0 /    27 (  0.0 %)
+   shared HeightMapPass                0 /    55 (  0.0 %)     0 /    55 (  0.0 %)    42 /    55 ( 76.4 %)    42 /    55 ( 76.4 %)
+   LP     LightsBuffersPass            0 /    17 (  0.0 %)     0 /    17 (  0.0 %)     1 /    17 (  5.9 %)     9 /    17 ( 52.9 %)
+   LP     GBufferPass                  0 /  1210 (  0.0 %)     0 /  1210 (  0.0 %)   404 /  1210 ( 33.4 %)   700 /  1210 ( 57.9 %)
+   LP     WaterWaveMaskPass            0 /    65 (  0.0 %)     0 /    65 (  0.0 %)    42 /    65 ( 64.6 %)    42 /    65 ( 64.6 %)
+   LP     RiversPass                   0 /    44 (  0.0 %)     0 /    44 (  0.0 %)    26 /    44 ( 59.1 %)    26 /    44 ( 59.1 %)
+   LP     SimpleFlatShadowPass         0 /   220 (  0.0 %)     0 /   220 (  0.0 %)     3 /   220 (  1.4 %)     3 /   220 (  1.4 %)
+   LP     TransparentDecalPass         0 /    29 (  0.0 %)     0 /    29 (  0.0 %)     5 /    29 ( 17.2 %)     5 /    29 ( 17.2 %)
+   RP     LightsBuffersPass           12 /    17 ( 70.6 %)    12 /    17 ( 70.6 %)     2 /    17 ( 11.8 %)    12 /    17 ( 70.6 %)
+   RP     GBufferPass               1181 /  1215 ( 97.2 %)  1181 /  1215 ( 97.2 %)   408 /  1215 ( 33.6 %)  1197 /  1215 ( 98.5 %)
+   RP     WaterWaveMaskPass           54 /    66 ( 81.8 %)    54 /    66 ( 81.8 %)    43 /    66 ( 65.2 %)    58 /    66 ( 87.9 %)
+   RP     RiversPass                  36 /    44 ( 81.8 %)    39 /    44 ( 88.6 %)    25 /    44 ( 56.8 %)    41 /    44 ( 93.2 %)
+   RP     SimpleFlatShadowPass       217 /   222 ( 97.7 %)   217 /   222 ( 97.7 %)     3 /   222 (  1.4 %)   217 /   222 ( 97.7 %)
+   RP     TransparentDecalPass        23 /    29 ( 79.3 %)    23 /    29 ( 79.3 %)     5 /    29 ( 17.2 %)    24 /    29 ( 82.8 %)
+   LF     LightsBuffersPass            0 /    17 (  0.0 %)     0 /    17 (  0.0 %)     1 /    17 (  5.9 %)    11 /    17 ( 64.7 %)
+   LF     GBufferPass                  0 /   942 (  0.0 %)     0 /   942 (  0.0 %)   259 /   942 ( 27.5 %)   938 /   942 ( 99.6 %)
+   LF     WaterWaveMaskPass            0 /    42 (  0.0 %)     0 /    42 (  0.0 %)    26 /    42 ( 61.9 %)    35 /    42 ( 83.3 %)
+   LF     RiversPass                   0 /    24 (  0.0 %)     0 /    24 (  0.0 %)    10 /    24 ( 41.7 %)    22 /    24 ( 91.7 %)
+   LF     SimpleFlatShadowPass         0 /   203 (  0.0 %)     0 /   203 (  0.0 %)     3 /   203 (  1.5 %)   200 /   203 ( 98.5 %)
+   LF     TransparentDecalPass         0 /    29 (  0.0 %)     0 /    29 (  0.0 %)     5 /    29 ( 17.2 %)    24 /    29 ( 82.8 %)
+   RF     LightsBuffersPass           12 /    17 ( 70.6 %)    12 /    17 ( 70.6 %)     2 /    17 ( 11.8 %)    13 /    17 ( 76.5 %)
+   RF     GBufferPass                923 /   937 ( 98.5 %)   923 /   937 ( 98.5 %)   259 /   937 ( 27.6 %)   934 /   937 ( 99.7 %)
+   RF     WaterWaveMaskPass           31 /    39 ( 79.5 %)    31 /    39 ( 79.5 %)    24 /    39 ( 61.5 %)    32 /    39 ( 82.1 %)
+   RF     RiversPass                  19 /    22 ( 86.4 %)    19 /    22 ( 86.4 %)     9 /    22 ( 40.9 %)    20 /    22 ( 90.9 %)
+   RF     SimpleFlatShadowPass       199 /   202 ( 98.5 %)   199 /   202 ( 98.5 %)     3 /   202 (  1.5 %)   199 /   202 ( 98.5 %)
+   RF     TransparentDecalPass        23 /    29 ( 79.3 %)    23 /    29 ( 79.3 %)     5 /    29 ( 17.2 %)    24 /    29 ( 82.8 %)
+   claim RP GBufferPass: recorded 1181 of 1214, here 1181 of 1215
+   claim RF GBufferPass: recorded 923 of 936, here 923 of 937
+   -- all uploads: 8006
+      size: 48 3249, 176 1348, 64 996, 32 739, 560 408, 528 404, 16 211, 192 175, 160 166, 2416 99, 2176 47, 80 37
+      stages and slots: P0+V0 3909, V0 3656, C0 171, P7+V7 42, P0 28, never read 27, C7+P7+V7 24, C11 14, P10+V10 10, C11+P11+V11 9, P11+V11 8, C10+G10+P10+V10 8
+      binds per upload: 2 3984, 1 3893, 3 52, 0 27, 4 25, 6 9, 5 8, 7 4, 9 4
+      read by the draws of: edterrainGraphics41.dll 5990, metaShader.dll 1697, GraphicsCore.dll 137, enlight.dll 37, none 27, animator.dll+edterrainGraphics41.dll 12, GraphicsCore.dll+metaShader.dll 8, GraphicsCore.dll+SpaceRenderer.dll+edterrainGraphics41.dll 8, SpaceRenderer.dll 8, GraphicsCore.dll+edterrainGraphics41.dll+metaShader.dll 6, Effects2.dll+GraphicsCore.dll+GraphicsVista.dll+NGModel.dll+SceneRenderer.dll+edterrainGraphics41.dll+enlight.dll 6, animator.dll 5
+      draws per upload: 1 7726, 9 122, 2 78, 3 29, 0 27, 4 11, 7 8, 8 4, 5 1 (9 = 9 or more)
+      feeds only empty draws:  4453 /  8006 ( 55.6 %)
+      never read: 27; read by a copy: 9; followed by a partial update: 0
+      read by a compute shader: 292
+   -- hits, anything earlier: 6417
+      size: 48 2625, 176 1218, 64 784, 32 527, 560 343, 528 332, 16 168, 192 162, 160 123, 2416 76, 80 32, 896 8
+      stages and slots: P0+V0 3431, V0 2767, C0 105, P7+V7 31, P0 18, C7+P7+V7 17, never read 8, G7+P7+V7 7, C7+G7+P7+V7 5, C7+D7+G7+H7+P7+V7 4, D0+G0+H0 4, D7+H7+P7+V7 4
+      binds per upload: 2 3467, 1 2898, 3 31, 4 9, 0 8, 6 4
+      read by the draws of: edterrainGraphics41.dll 4764, metaShader.dll 1511, GraphicsCore.dll 82, enlight.dll 13, none 8, animator.dll+edterrainGraphics41.dll 6, animator.dll 4, NGModel.dll+SpaceRenderer.dll+edterrainGraphics41.dll+enlight.dll 4, edterrainGraphics41.dll+enlight.dll 4, Effects2.dll+GraphicsCore.dll+NGModel.dll+SceneRenderer.dll 4, GraphicsCore.dll+GraphicsVista.dll 3, Effects2.dll 3
+      draws per upload: 1 6288, 2 57, 9 30, 3 15, 4 8, 0 8, 7 7, 8 4 (9 = 9 or more)
+      feeds only empty draws:  3485 /  6417 ( 54.3 %)
+      never read: 8; read by a copy: 4; followed by a partial update: 0
+      read by a compute shader: 138
+   -- hits, partner eye: 2774
+      size: 48 1149, 176 638, 64 479, 560 204, 16 79, 160 75, 192 74, 528 30, 32 20, 80 17, 112 4, 240 2
+      stages and slots: P0+V0 1915, V0 800, C0 39, P0 14, C2 2, G0+V0 2, G0 2
+      binds per upload: 2 1917, 1 857
+      read by the draws of: edterrainGraphics41.dll 1938, metaShader.dll 789, GraphicsCore.dll 33, enlight.dll 6, edterrainGraphics41.dll+enlight.dll 2, Effects2.dll 2, SceneRenderer.dll 2, animator.dll+edterrainGraphics41.dll 1, animator.dll 1
+      draws per upload: 1 2753, 2 14, 3 3, 7 2, 9 2 (9 = 9 or more)
+      feeds only empty draws:  1471 /  2774 ( 53.0 %)
+      never read: 0; read by a copy: 0; followed by a partial update: 0
+      read by a compute shader: 41
+   uploads that feed at least one draw with instances: 3553, hits among them 2932, partner hits 1303
+   a ring of every distinct content: 1589 slices, 678400 bytes at 256-byte slices (every upload: 2854656 bytes)
+   bytes also uploaded in the frame before:  7701 /  8006 ( 96.2 %)
+
+== frame 2: 8009 whole CB uploads, 1414272 bytes
+
+Prefilled slices (arms pre and prechk added), two runs under the quiet lock, 2026-12-15 (--restore 4)
+caps: CB offsets 1, NO_OVERWRITE on dynamic CB 1, partial CB update 1
+cb share bench: NVIDIA GeForce RTX 5090; trace ...\trace_f1.txt: 8006 uploads into 117 buffers, 6417 repeat earlier bytes, 8252 draws, 11840 binds; 4 restores; 30 frames x 20 reps
+arm      thread ms    wall ms     GPU ms   saved against stock, paired: thread median [p10, p90], GPU median
+stock        0.375      0.383      0.279   +0.000 [+0.000, +0.000], +0.000  image same
+batch        0.365      0.366      0.234   +0.015 [-0.012, +0.053], +0.043  image same
+ring         0.588      0.590      0.425   -0.214 [-0.233, -0.165], -0.150  image same
+rshare       0.583      0.597      0.399   -0.210 [-0.227, -0.154], -0.119  image same
+pool         0.661      0.708      0.458   -0.277 [-0.374, -0.233], -0.173  image same
+same         0.406      0.409      0.284   -0.029 [-0.051, -0.011], -0.004  image same
+poolx        0.553      0.555      0.399   -0.173 [-0.196, -0.118], -0.130  image same
+drop         0.218      0.219      0.126   +0.157 [+0.139, +0.207], +0.156  image differs (by design)
+dropx        0.174      0.175      0.104   +0.200 [+0.183, +0.253], +0.169  image differs (by design)
+pre          0.297      0.303      0.234   +0.083 [+0.059, +0.221], +0.037  image same
+prechk       0.353      0.357      0.273   +0.021 [+0.002, +0.176], +0.003  image same
+stock2       0.361      0.364      0.265   +0.008 [-0.008, +0.024], +0.006  image same
+rule: 0.15 ms of calling-thread time. A/A +0.008 ms. Ceiling in the frame (drop) +0.157 ms: room for a design; across frames (dropx) +0.200 ms. Verdict: KILL
+prefilled slices: ceiling (pre) +0.083 ms, with lookup and compare (prechk) +0.021 ms, line 0.05 ms. Verdict: KILL
+caps: CB offsets 1, NO_OVERWRITE on dynamic CB 1, partial CB update 1
+cb share bench: NVIDIA GeForce RTX 5090; trace ...\trace_f1.txt: 8006 uploads into 117 buffers, 6417 repeat earlier bytes, 8252 draws, 11840 binds; 4 restores; 30 frames x 20 reps
+arm      thread ms    wall ms     GPU ms   saved against stock, paired: thread median [p10, p90], GPU median
+stock        0.369      0.370      0.271   +0.000 [+0.000, +0.000], +0.000  image same
+batch        0.366      0.368      0.233   +0.006 [-0.002, +0.062], +0.038  image same
+ring         0.582      0.585      0.422   -0.206 [-0.220, -0.125], -0.149  image same
+rshare       0.587      0.595      0.401   -0.214 [-0.230, -0.141], -0.123  image same
+pool         0.666      0.679      0.456   -0.282 [-0.376, -0.228], -0.177  image same
+same         0.409      0.411      0.286   -0.027 [-0.045, -0.008], -0.005  image same
+poolx        0.566      0.570      0.408   -0.191 [-0.202, -0.118], -0.134  image same
+drop         0.220      0.221      0.127   +0.162 [+0.144, +0.207], +0.152  image differs (by design)
+dropx        0.174      0.175      0.106   +0.199 [+0.184, +0.258], +0.165  image differs (by design)
+pre          0.296      0.305      0.239   +0.083 [+0.065, +0.223], +0.032  image same
+prechk       0.351      0.351      0.269   +0.024 [+0.008, +0.187], +0.005  image same
+stock2       0.368      0.368      0.272   +0.010 [-0.010, +0.023], +0.006  image same
+rule: 0.15 ms of calling-thread time. A/A +0.010 ms. Ceiling in the frame (drop) +0.162 ms: room for a design; across frames (dropx) +0.199 ms. Verdict: KILL
+prefilled slices: ceiling (pre) +0.083 ms, with lookup and compare (prechk) +0.024 ms, line 0.05 ms. Verdict: KILL
