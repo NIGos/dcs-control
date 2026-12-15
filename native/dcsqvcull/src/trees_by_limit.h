@@ -61,8 +61,9 @@
 // perf_mon.h passes the pin's coverage every second, and coverage lost while stock puts the trees back on at once.
 // Flown as GO on 2026-12-14 (2.9.33, vg_cpu 20261214-1434, vg_dlss and vg_fg 20261214-1544) with the margin at 0.5 ms, so
 // that is the default again. Mode 3 (what the app writes) is mode 1 only while the pin covers every billboard VB: the
-// unpinned cost set has no gain verdict, and a VB that missed its fast address (start-up race, create budget) leaves the
-// trees on as without the rule.
+// unpinned cost set has no gain verdict, and a VB that missed its fast address (start-up race, a run of slow slots) leaves
+// the trees on as without the rule. The "waiting" line says how many are missing and why (WaitingLine), again whenever the
+// count changes.
 // Included from main.cpp after gov.h (pure: the offline tests drive it with synthetic seconds).
 #pragma once
 
@@ -74,6 +75,43 @@ namespace treelim {
 enum Mode : int { kOff = 0, kOn = 1, kObserve = 2, kOnPinned = 3 };
 // The mode the rule runs in this second: kOnPinned is kOn while the pin covers every billboard VB, else kOff.
 inline int EffectiveMode(int key, bool pinned) { return key == kOnPinned ? (pinned ? kOn : kOff) : key; }
+// What mode 3 waits for (vb_pin.h MissingNow, written by the worker): how many billboard VBs have no fast address.
+struct Missing {
+  uint64_t seen = 0;      // billboard VBs created through the hook
+  uint64_t unpinned = 0;  // of them without a fast address
+  uint64_t budget = 0;    // ... because the time budget ended the search
+  uint64_t unseen = 0;    // created while the hook only counted
+  bool gap = false;       // some may have been created unseen (a mission before the hook, or the hook was out)
+  bool hook = false;      // the hook is in and pins
+  // The same VBs missing for the same reasons (seen grows with every pinned VB and is not a reason for a new line).
+  bool SameReason(const Missing& o) const {
+    return unpinned == o.unpinned && budget == o.budget && unseen == o.unseen && gap == o.gap &&
+           hook == o.hook;
+  }
+};
+inline void WaitingLine(char* out, size_t n, const Missing& m) {
+  char why[320];
+  char counted[40] = "";
+  if (m.gap) snprintf(counted, sizeof(counted), " (%llu counted)", static_cast<unsigned long long>(m.unseen));
+  if (m.unpinned)
+    snprintf(why, sizeof(why), "%llu of %llu billboard VBs have no fast address (time budget %llu, other %llu)%s%s%s",
+             static_cast<unsigned long long>(m.unpinned), static_cast<unsigned long long>(m.seen),
+             static_cast<unsigned long long>(m.budget),
+             static_cast<unsigned long long>(m.unpinned > m.budget ? m.unpinned - m.budget : 0),
+             m.gap ? ", and others may have been created before the pin's hook or while it was out" : "", counted,
+             m.hook ? "" : ", and the pin is out now");
+  else if (m.gap)
+    snprintf(why, sizeof(why), "billboard VBs may have been created before the pin's hook or while it was out%s%s", counted,
+             m.hook ? "" : ", and the pin is out now");
+  else if (!m.hook)
+    snprintf(why, sizeof(why), "the pin is not in ([D3D] BillboardPinAtCreation)");
+  else
+    snprintf(why, sizeof(why), "no billboard VB was created yet");
+  snprintf(out, n,
+           "trees by limit: waiting ([D3D] TreesByLimit=3): %s; the rule switches nothing, the distant trees follow their "
+           "own keys",
+           why);
+}
 constexpr int kMaxDwellSec = 600;
 // A second below this frame rate is not judged (loading, a mission start's stall: the first window after a load reads
 // 140+ ms of render thread at 4-5 fps in the logs, which would switch at once).

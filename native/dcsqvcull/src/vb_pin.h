@@ -24,6 +24,12 @@
 // Exact by construction: DCS gets a buffer made from its own description and its own bytes (IMMUTABLE: nobody can
 // write it later); only which allocation it is changes.
 //
+// The time budget (2026-12-15): kBudgetMs runs again after a create that used it up, at most kMaxStalls times per VB. It
+// is wall time, and one create that stalls on a loading thread (2.0-8.7 ms in the logs; a try takes about 4 us) ended the search
+// after that one slow candidate: 15 of the 16 fallbacks in 109 recorded sessions, and one fallback of 155 VBs takes the coverage
+// away for the whole session (13 of the 109), so TreesByLimit=3 cannot run in them. A stall says nothing about the next
+// address. The cap went from 6 to 16 candidates for the one run of 6 slow slots seen.
+//
 // Fallback: no fast candidate within kMaxCandidates or kBudgetMs, a probe that fails (not NVIDIA, the driver refuses,
 // NVAPI not bound) or the first create failing: DCS gets the first candidate (an allocation like the one it would have
 // had; a failed create returns d3d11's own result), the VB is counted as a fallback and the spread keeps its per-draw
@@ -37,7 +43,8 @@
 // Pinning also covers the cascades (the spread's default passes leave them out): the VB itself is fast everywhere.
 //
 // Cost: at creation only, never per frame. Per billboard-sized create: 1-kMaxCandidates creates and two NVAPI queries
-// each (k1ppin: half the addresses are fast, so ~2 on average), bounded by kBudgetMs; per load one log line with the
+// each (k1ppin: half the addresses are fast, so ~2 on average), bounded by kMaxStalls runs of kBudgetMs, each longer
+// by what the create that ends it takes (three creates of 8.7 ms in a row: 26 ms; before, one run); per load one log line with the
 // totals (VBs, pinned, fallbacks by reason, candidates created / freed / parked / handed, parked total and its bytes,
 // extra live buffers (0 by construction), probe ms total and max per VB). Every other CreateBuffer: one description test, then d3d11's.
 // Threads: CreateBuffer is free-threaded and so is this (DCS creates its meshes on its loader threads during a
@@ -70,9 +77,10 @@ namespace vbpin {
 // Pure parts (unit-tested)
 // ===========================================================================
 constexpr UINT kBytes = vbsp::kSrcBytes;  // 720
-constexpr int kMaxCandidates = 6;         // k1ppin: 31 of 64 fast; 6 tries miss only on a run of 6 slow slots
+constexpr int kMaxCandidates = 16;        // k1ppin: 31 of 64 fast; a run of 6 slow slots was seen once in 109 sessions
 constexpr int kCandidateCap = 16;         // Pin's array bound (maxCand is clamped to it)
-constexpr double kBudgetMs = 2.0;         // per VB; a load creates on the order of 10-100 billboard VBs
+constexpr double kBudgetMs = 2.0;         // a load creates on the order of 10-100 billboard VBs
+constexpr int kMaxStalls = 3;             // per VB: this many times the budget may run out (a stall is about 1 create in 1000)
 constexpr int kParkCap = 1024;            // slow losers kept alive per session (768 KB at most)
 
 // A buffer DCS creates exactly like a SpeedTree billboard VB (vb_spread.h: 720 bytes, IMMUTABLE).
@@ -112,13 +120,15 @@ struct Result {
   int parked = 0;        // slow candidates parked (released + parked = created - 1 whenever out is set)
   int releasedLive = 0;  // releases that left a reference (someone else holds it: a leak to report)
   int slow = 0;          // candidates classified slow
+  bool late = false;     // pinned although the budget ran out (fewer than kMaxStalls times)
   uint64_t va = 0;       // the handed buffer's address (0 unknown)
   int64_t ticks = 0;     // time spent, create to hand-off
 };
-// One billboard-sized create: candidates until a fast one (or maxCand, the budget, a failed probe). Every candidate
+// One billboard-sized create: candidates until a fast one (or maxCand, a failed probe, or the budget run out maxStalls
+// times). Every candidate
 // that is not handed is released before return; until then all are held, so the allocator gives a new slot each
 // time. Plain data only (runs under the hook's SEH frame).
-inline Result Pin(const Ops& o, int maxCand, int64_t budgetTicks) {
+inline Result Pin(const Ops& o, int maxCand, int64_t budgetTicks, int maxStalls = kMaxStalls) {
   Result r;
   ID3D11Buffer* held[kCandidateCap] = {};
   uint64_t vas[kCandidateCap] = {};
@@ -127,6 +137,8 @@ inline Result Pin(const Ops& o, int maxCand, int64_t budgetTicks) {
   if (maxCand > kCandidateCap) maxCand = kCandidateCap;
   const int64_t t0 = o.now(o.user);
   int keep = -1;
+  int stalls = 0;
+  int64_t from = t0;  // the budget's start
   r.outcome = kNoFast;
   for (int i = 0; i < maxCand; ++i) {
     ID3D11Buffer* b = nullptr;
@@ -156,11 +168,16 @@ inline Result Pin(const Ops& o, int maxCand, int64_t budgetTicks) {
       break;
     }
     ++r.slow;
-    if (o.now(o.user) - t0 > budgetTicks) {
-      r.outcome = kBudget;
-      break;
+    const int64_t t = o.now(o.user);
+    if (t - from > budgetTicks) {
+      if (++stalls >= maxStalls) {
+        r.outcome = kBudget;
+        break;
+      }
+      from = t;  // a stalled create says nothing about the next address: the budget runs again
     }
   }
+  r.late = stalls > 0 && r.outcome == kPinned;
   if (keep < 0) keep = 0;
   for (int i = 0; i < r.created; ++i)
     if (i != keep) {
@@ -194,6 +211,7 @@ inline int ModeFromKey(int key) { return key >= 0 && key <= 2 ? key : -1; }
 struct Totals {
   uint64_t seen = 0, pinned = 0, fallback[kOutcomes] = {}, created = 0, released = 0, releasedLive = 0, handed = 0;
   uint64_t observedFast = 0, observedSlow = 0, observedFail = 0;
+  uint64_t late = 0;         // pinned past the time budget (before 2026-12-15 a fallback)
   uint64_t parked = 0;       // parked in this window
   uint64_t parkedNow = 0;    // parked buffers alive (session; a level, not a difference)
   double probeMs = 0, maxUs = 0;
@@ -221,7 +239,8 @@ inline std::string LoadLine(const Totals& t, int mode, bool covers, bool bypass)
            "vb pin: load total: %llu billboard-size VBs (720 B IMMUTABLE), %llu pinned to a fast address, %llu fallback "
            "(no fast address %llu, budget %llu, probe failed %llu, create failed %llu); candidates %llu created, %llu "
            "freed at once (%llu still referenced), %llu parked (slow; %llu parked alive, %llu B VRAM), %llu handed to "
-           "DCS, extra live %lld (%lld B VRAM); probe %.3f ms total, max %.1f us per VB; spread hook %s",
+           "DCS, extra live %lld (%lld B VRAM); probe %.3f ms total, max %.1f us per VB; spread hook %s; %llu pinned past "
+           "the %.0f ms budget",
            static_cast<unsigned long long>(t.seen), static_cast<unsigned long long>(t.pinned),
            static_cast<unsigned long long>(fb), static_cast<unsigned long long>(t.fallback[kNoFast]),
            static_cast<unsigned long long>(t.fallback[kBudget]), static_cast<unsigned long long>(t.fallback[kProbeFail]),
@@ -232,7 +251,8 @@ inline std::string LoadLine(const Totals& t, int mode, bool covers, bool bypass)
            static_cast<long long>(extra),
            static_cast<long long>(extra) * kBytes, t.probeMs, t.maxUs,
            bypass ? "out (every billboard VB pinned)"
-                  : covers ? "needed by the packing (BillboardPack)" : "kept (not every billboard VB is pinned)");
+                  : covers ? "needed by the packing (BillboardPack)" : "kept (not every billboard VB is pinned)",
+           static_cast<unsigned long long>(t.late), kBudgetMs);
   return b;
 }
 
@@ -269,6 +289,7 @@ int (*g_classifyOverride)(ID3D11Device* d, ID3D11Buffer* b, uint64_t* va) = null
 // counters (any creating thread adds; the worker reads)
 std::atomic<uint64_t> c_seen{0}, c_pinned{0}, c_fallback[kOutcomes]{}, c_created{0}, c_released{0}, c_releasedLive{0},
     c_handed{0}, c_obsFast{0}, c_obsSlow{0}, c_obsFail{0}, c_ticks{0}, c_maxTicks{0}, c_unseen{0}, c_faults{0};
+std::atomic<uint64_t> c_late{0};     // pinned past the time budget
 std::atomic<int64_t> g_inFlight{0};  // candidates alive inside Pin right now (0 between creates)
 std::atomic<uint64_t> c_parked{0};   // slow losers parked (session total)
 std::atomic<bool> g_parkOn{true};    // tests / the hardware test: false = every loser freed at once
@@ -417,6 +438,7 @@ inline void Account(const Result& r, int mode) {
         .fetch_add(1, std::memory_order_relaxed);
     return;
   }
+  if (r.late) c_late.fetch_add(1, std::memory_order_relaxed);
   (r.outcome == kPinned ? c_pinned : c_fallback[r.outcome]).fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -522,6 +544,7 @@ inline Totals ReadTotals() {
   for (int i = 0; i < kOutcomes; ++i) t.fallback[i] = c_fallback[i].load();
   t.releasedLive = c_releasedLive.load(), t.handed = c_handed.load();
   t.observedFast = c_obsFast.load(), t.observedSlow = c_obsSlow.load(), t.observedFail = c_obsFail.load();
+  t.late = c_late.load();
   t.parked = c_parked.load(), t.parkedNow = static_cast<uint64_t>(ParkedNow());
   t.probeMs = double(c_ticks.load()) * 1e3 / double(Freq());
   t.maxUs = double(c_maxTicks.load()) * 1e6 / double(Freq());
@@ -534,6 +557,7 @@ inline Totals Diff(const Totals& a, const Totals& b) {  // a - b (max is the win
   for (int i = 0; i < kOutcomes; ++i) d.fallback[i] = a.fallback[i] - b.fallback[i];
   d.observedFast = a.observedFast - b.observedFast, d.observedSlow = a.observedSlow - b.observedSlow;
   d.observedFail = a.observedFail - b.observedFail;
+  d.late = a.late - b.late;
   d.parked = a.parked - b.parked, d.parkedNow = a.parkedNow;
   d.probeMs = a.probeMs - b.probeMs, d.maxUs = a.maxUs;
   return d;
@@ -544,6 +568,20 @@ inline uint64_t Fallbacks() {
   uint64_t n = 0;
   for (int i = 1; i < kOutcomes; ++i) n += c_fallback[i].load(std::memory_order_relaxed);
   return n;
+}
+// Why CoversNow is false, for the rule that waits for it (trees_by_limit.h WaitingLine).
+inline treelim::Missing MissingNow() {
+  treelim::Missing m;
+  for (int i = 1; i < kOutcomes; ++i) {
+    const uint64_t n = c_fallback[i].load();
+    m.unpinned += n;
+    if (i == kBudget) m.budget = n;
+  }
+  m.seen = c_seen.load();  // after the fallbacks (Account counts a VB before its outcome): never fewer than them
+  m.unseen = c_unseen.load(std::memory_order_relaxed);
+  m.gap = g_gap.load(std::memory_order_relaxed);
+  m.hook = g_installed.load() && g_mode.load() == 1 && !g_disabled.load();
+  return m;
 }
 inline bool CoversNow() {
   return Covers(g_mode.load(), g_installed.load(), g_gap.load(), g_disabled.load(), Fallbacks(), c_pinned.load());
@@ -709,7 +747,7 @@ void ResetForTests() {
   g_slot = nullptr;
   g_chained = false, g_chainedHead = nullptr, g_refused = 0;
   for (auto* c : {&c_seen, &c_pinned, &c_created, &c_released, &c_releasedLive, &c_handed, &c_obsFast, &c_obsSlow,
-                  &c_obsFail, &c_ticks, &c_maxTicks, &c_unseen, &c_faults, &c_parked})
+                  &c_obsFail, &c_ticks, &c_maxTicks, &c_unseen, &c_faults, &c_parked, &c_late})
     c->store(0);
   for (auto& c : c_fallback) c.store(0);
   g_inFlight = 0;

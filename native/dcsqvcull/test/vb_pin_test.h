@@ -74,6 +74,9 @@ struct Model {
   int creates = 0, frees = 0, failAt = -1;  // failAt: the create index that fails (-1 none)
   int classifyMode = 0;                     // 0 by address, 1 always slow, 2 fails
   int64_t clock = 0, tick = 1;              // the fake QPC (tick per call)
+  int stallAt = -1, stallEvery = 0;         // the create index (or every n-th) that takes stallTicks
+  int64_t stallTicks = 0;
+  int slowRun = 0;                          // the first n candidates classify slow, then by address from a fast slot
   ID3D11Buffer* Alloc() {
     uint64_t a;
     if (!freeList.empty()) a = freeList.back(), freeList.pop_back();
@@ -86,6 +89,7 @@ struct Model {
   static HRESULT Create(void* u, ID3D11Buffer** o) {
     Model* m = static_cast<Model*>(u);
     if (m->creates == m->failAt) return ++m->failAt, E_OUTOFMEMORY;
+    if (m->creates == m->stallAt || (m->stallEvery && m->creates % m->stallEvery == m->stallEvery - 1)) m->clock += m->stallTicks;
     *o = m->Alloc();
     return S_OK;
   }
@@ -93,6 +97,7 @@ struct Model {
     Model* m = static_cast<Model*>(u);
     if (m->classifyMode == 2) return kFail;
     *va = m->live[b];
+    if (m->slowRun) return m->creates <= m->slowRun ? kSlow : kFast;
     return m->classifyMode == 1 ? kSlow : ClassOfVa(*va, 720);
   }
   static ULONG Release(void* u, ID3D11Buffer* b) {
@@ -166,14 +171,76 @@ void ModelTests() {
     const Result r = Pin(m.MakeOps(), kMaxCandidates, 1000);
     Check(r.outcome == kNoFast && r.created == kMaxCandidates && r.released == kMaxCandidates - 1 && r.slow == kMaxCandidates &&
               r.hr == S_OK && m.live.size() == 1 && m.live.count(r.out) && m.live[r.out] == 0x100000,
-          "vbpin model: no fast address in 6: fallback, DCS gets the first candidate, 5 freed");
+          "vbpin model: no fast address in kMaxCandidates: fallback, DCS gets the first candidate, the others freed");
   }
   {  // the budget: a slow clock stops after the first slow candidate
     Model m;
     m.tick = 1000;  // the first slot is slow; t0 = 1000, the check after it reads 2000 > 500
-    const Result r = Pin(m.MakeOps(), kMaxCandidates, 500);
+    const Result r = Pin(m.MakeOps(), kMaxCandidates, 500, 1);
     Check(r.outcome == kBudget && r.created == 1 && r.released == 0 && m.live.size() == 1,
-          "vbpin model: over the time budget after a slow candidate: fallback with that one");
+          "vbpin model: maxStalls 1 (before 2026-12-15): over the budget after one slow candidate: fallback with that one");
+  }
+  {  // 2026-12-15 (run 20261215-1600 fgd: 3 of 155 VBs): ONE create stalls past the budget on a slow slot. Planted fault:
+     // the same stall with the old rule (maxStalls 1) is a fallback; now the search goes on and the next slot is fast.
+    Model was, m;
+    was.stallAt = m.stallAt = 0, was.stallTicks = m.stallTicks = 8700;
+    const Result old = Pin(was.MakeOps(true), kMaxCandidates, 2000, 1);
+    const Result r = Pin(m.MakeOps(true), kMaxCandidates, 2000);
+    Check(old.outcome == kBudget && !old.late && old.created == 1,
+          "vbpin model: one stalled create, the old rule (planted fault): a fallback, the session's coverage is lost");
+    Check(r.outcome == kPinned && r.late && r.created == 2 && r.parked == 1 && r.released == 0 && m.parked.size() == 1 &&
+              !m.parked.count(r.out) && ClassOfVa(m.live[r.out], 720) == kFast && m.live.size() == 2,
+          "vbpin model: one stalled create: the search goes on, the VB is pinned (counted late), the slow one parked");
+  }
+  {  // no stall, or a stall on the create that is fast: pinned, not late
+    Model m;
+    m.stallAt = 1, m.stallTicks = 8700;
+    const Result r = Pin(m.MakeOps(true), kMaxCandidates, 2000);
+    Check(r.outcome == kPinned && !r.late && r.created == 2, "vbpin model: the stall on the fast candidate itself: not late");
+  }
+  {  // a driver that is slow on every create: the budget still ends it, run out kMaxStalls times; the first is handed once
+    Model m;
+    m.classifyMode = 1, m.tick = 1000;
+    const Result r = Pin(m.MakeOps(true), kMaxCandidates, 500);
+    Check(r.outcome == kBudget && !r.late && r.created == kMaxStalls && r.parked == kMaxStalls - 1 && r.released == 0 &&
+              m.live.size() == size_t(kMaxStalls) && !m.parked.count(r.out) && m.live[r.out] == 0x100000,
+          "vbpin model: every create slow: the budget ends it after kMaxStalls, DCS gets the first candidate, the others parked");
+  }
+  {  // a run of slow slots: 7 slow, then fast (the old cap of 6 fell back; run 20261213-0543)
+    Model was, m;
+    was.slowRun = m.slowRun = 7;
+    const Result old = Pin(was.MakeOps(true), 6, 2000, 1);
+    const Result r = Pin(m.MakeOps(true), kMaxCandidates, 2000);
+    Check(old.outcome == kNoFast && old.created == 6 && r.outcome == kPinned && r.created == 8 && r.parked == 7,
+          "vbpin model: a run of 7 slow slots: past the old cap of 6, pinned now");
+  }
+  {  // fast only on the last candidate allowed, and one later
+    Model m, n;
+    m.slowRun = 15, n.slowRun = 16;  // the numbers, not the constant: a lower cap must fail here
+    const Result r = Pin(m.MakeOps(true), kMaxCandidates, 2000), s = Pin(n.MakeOps(true), kMaxCandidates, 2000);
+    Check(r.outcome == kPinned && r.created == 16 && r.parked == 15 && !m.parked.count(r.out) &&
+              s.outcome == kNoFast && s.created == 16 && n.live[s.out] == 0x100000 && !n.parked.count(s.out),
+          "vbpin model: fast on the last candidate: pinned; none fast: DCS gets the first, every other one parked");
+  }
+  {  // the sessions on disk: 155 VBs, every 40th create stalls: the old rule loses VBs, now none; nothing leaks
+    for (const bool now : {false, true}) {
+      Model m;
+      m.stallEvery = 40, m.stallTicks = 8700;
+      int fallbacks = 0, late = 0;
+      std::set<ID3D11Buffer*> handed;
+      for (int i = 0; i < 155; ++i) {
+        const Result r = Pin(m.MakeOps(true), now ? kMaxCandidates : 6, 2000, now ? kMaxStalls : 1);
+        fallbacks += r.outcome != kPinned, late += r.late;
+        handed.insert(r.out);
+      }
+      printf("     vbpin model: 155 VBs with stalls, %s: %d fallback(s), %d pinned late\n", now ? "now" : "old rule", fallbacks, late);
+      bool apart = true;
+      for (ID3D11Buffer* b : handed) apart &= !m.parked.count(b) && m.live.count(b);
+      Check((now ? fallbacks == 0 && late > 0 : fallbacks > 0 && late == 0) && handed.size() == 155 && apart &&
+                m.live.size() == 155 + m.parked.size() && m.frees == 0,
+            now ? "vbpin model: 155 VBs with stalled creates: every one pinned, each handed once, none parked or freed"
+                : "vbpin model: 155 VBs with stalled creates, the old rule (planted fault): fallbacks");
+    }
   }
   {  // the probe fails: fallback with the first candidate, nothing else created
     Model m;
@@ -315,12 +382,23 @@ void WarpTests() {
         "vbpin warp: a DEFAULT 720-byte VB is not a candidate: d3d11's create, nothing counted");
   Rel(bd);
 
+  {
+    const treelim::Missing ok = MissingNow();
+    Check(ok.seen == 64 && ok.unpinned == 0 && !ok.gap && ok.hook, "vbpin warp: 64 pinned: nothing missing");
+  }
   // fallback: no fast address -> the first candidate, the spread stays
   g_fakeMode = 1;
   ID3D11Buffer* bf = MakeVb(w.d, bytes, &hr);
   Check(bf && SameBytes(w, bf, bytes) && c_fallback[kNoFast].load() == 1 && Refs(bf) == 1 && !CoversNow() &&
             !SpreadBypass(CoversNow(), 256, 0) && g_inFlight.load() == 0 && ExtraLive(ReadTotals()) == 0,
         "vbpin warp: no fast address: fallback (DCS's bytes, first candidate), the spread keeps its hook, no leak");
+  {
+    const treelim::Missing miss = MissingNow();
+    char line[400];
+    treelim::WaitingLine(line, sizeof(line), miss);
+    Check(miss.unpinned == 1 && miss.seen == 65 && strstr(line, "1 of 65 billboard VBs have no fast address (time budget 0, other 1)"),
+          "vbpin warp: a VB created late without a fast address ends the coverage; the waiting line counts it");
+  }
   Rel(bf);
   // a failed address query -> fallback with one candidate
   g_fakeMode = 2;

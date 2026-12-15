@@ -1040,6 +1040,10 @@ int g_treesModeWas = 0;
 // second; vb_pin.h is included after this file). Picks the pinned cost set (trees_by_limit.h PinnedCosts).
 std::atomic<bool> g_treesPinned{false};
 int g_treesPinnedWas = -1;  // the cost set last logged (-1 none yet)
+// Why it is not pinned (vb_pin.h MissingNow): worker thread only, written just before this tick's reader runs.
+treelim::Missing g_treesMissing;
+treelim::Missing g_treesMissingLogged;  // what the waiting line last gave
+bool g_treesWaiting = false;            // and whether it was written since the rule began to wait
 void TreesByLimitTick(const Sec& s) {
   treelim::Config c;
   c.gpuCostMs = g_cfg.treesByLimitGpuMs;
@@ -1072,6 +1076,18 @@ void TreesByLimitTick(const Sec& s) {
   const bool frozen = g_perceptionOnly.load() || g_engineOff.load() || g_benchRunningFlag.load() ||
                       g_cfg.billboardVbSpread == 0 || missionEvent;
   g_treesMissionSeen = ev;
+  // Mode 3 without the pin's coverage: one line when it starts to wait and one whenever the number of missing VBs moves.
+  if (g_cfg.treesByLimit == treelim::kOnPinned && c.mode == treelim::kOff) {
+    if (!g_treesWaiting || !g_treesMissing.SameReason(g_treesMissingLogged)) {
+      char line[400];
+      treelim::WaitingLine(line, sizeof(line), g_treesMissing);
+      Log("%s", line);
+      g_treesMissingLogged = g_treesMissing;
+      g_treesWaiting = true;
+    }
+  } else {
+    g_treesWaiting = false;
+  }
   if (c.mode != g_treesModeWas) {
     if (c.mode != treelim::kOff)
       Log("trees by limit: %s ([D3D] TreesByLimit=%d): judged on the means of the last %d s (at least %d of them "
@@ -1082,9 +1098,7 @@ void TreesByLimitTick(const Sec& s) {
           c.mode == treelim::kOn ? "on" : "observe only", g_cfg.treesByLimit, treelim::WindowSec(c.needSec),
           treelim::MinValid(treelim::WindowSec(c.needSec)), c.renderPct, c.gpuCostMs + c.rtCostMs + c.marginMs,
           c.gpuCostMs + c.rtCostMs, c.marginMs, treelim::Shift(c) - c.marginMs / 2, c.rtCostMs, c.renderPct - 10, c.dwellSec);
-    else if (g_cfg.treesByLimit == treelim::kOnPinned)
-      Log("trees by limit: waiting ([D3D] TreesByLimit=3): not every billboard VB is pinned, the distant trees follow their own keys");
-    else
+    else if (g_cfg.treesByLimit != treelim::kOnPinned)
       Log("trees by limit: off ([D3D] TreesByLimit=0): the distant trees follow their own keys");
     g_treesModeWas = c.mode;
     g_treesPinnedWas = -1;  // the cost set is logged again at the next second
