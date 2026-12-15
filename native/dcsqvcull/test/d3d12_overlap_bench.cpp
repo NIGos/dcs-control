@@ -9,8 +9,13 @@
 // ** A SYNTHETIC COMPUTE LOAD IS NOT NGX. ** DLSS 5 and OFXR may use other units (tensor cores, optical flow), more
 // memory bandwidth, or barriers of their own; a GO here only earns the next step, a test with the real features.
 //
+// Added AFTER the first run (2026-12-15), for information: the fit needs about 180 triangles per pixel. "26/px" draws
+// DCS's 26 and fills the rest of the time with arithmetic in the pixel shader. How DCS's time really divides between the
+// two is not known. And two processes disagreed (17 % and 29 %, each with a good A/A): judge over several processes.
+//
 // Built by hand, not part of the suite (quiet lock; never with DCS running; nothing else on the GPU):
 //   scripts\msvc.cmd cl /nologo /W4 /O2 /EHsc /std:c++17 /DNOMINMAX native\dcsqvcull\test\d3d12_overlap_bench.cpp
+//   d3d12_overlap_bench.exe --validate   (first: one small pass under the debug layer, no timing)
 //   d3d12_overlap_bench.exe [--repeats 40]
 //
 // Sizes, as GPU ms alone (DCS: periphery G-buffer 4.15, cascades 2.5 to 3.3, focus DLSS 5 about 5.1, synthesis about
@@ -24,6 +29,7 @@
 //   INVALID  the A/A differs by more than 5 points, or the control shows more than 5 %.
 #include <windows.h>
 #include <d3d12.h>
+#include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
@@ -76,7 +82,7 @@ struct VO { float4 p : SV_Position; float3 n : N; float2 u : U; };
 VO vs(VI i) {
   VO o;
   o.p = float4(rect.xy + i.p.xy * rect.zw, misc.x + i.p.z * misc.y, 1);
-  o.n = normalize(i.n + misc.zww * 0.1);
+  o.n = normalize(i.n + misc.zzz * 0.1);
   o.u = i.u;
   return o;
 }
@@ -85,7 +91,9 @@ PO ps(VO i) {
   PO o;
   o.a = float4(i.u, misc.z, 1);
   o.b = float4(i.n * 0.5 + 0.5, 1);
-  o.c = float4(i.u.yx, i.p.z, 1);
+  float4 a = float4(i.u, i.n.xy);
+  [loop] for (uint k = 0; k < (uint)misc.w; ++k) { a = a * 0.75 + a.yzwx * 0.2 + 0.01; a = a - a.wxyz * a * 0.125; }
+  o.c = float4(i.u.yx, i.p.z, 1) + a * (misc.w > 0 ? 0.001 : 0);
   return o;
 }
 )";
@@ -223,6 +231,8 @@ void UavBarrier(ID3D12GraphicsCommandList* l) {
 void Stamp(ID3D12GraphicsCommandList* l, Queue& q, UINT at) { l->EndQuery(q.heap, D3D12_QUERY_TYPE_TIMESTAMP, at); }
 void Resolve(ID3D12GraphicsCommandList* l, Queue& q, UINT at) { l->ResolveQueryData(q.heap, D3D12_QUERY_TYPE_TIMESTAMP, at, 2, q.read, at * 8); }
 
+constexpr int kDcsPatches = 305;  // a view: 26 triangles per pixel
+int g_psWork = 0;  // turns of the pixel shader's loop
 void RecordGraphics(int patches) {
   g_gList.Begin(D3D12_COMMAND_LIST_TYPE_DIRECT);
   ID3D12GraphicsCommandList* const l = g_gList.l;
@@ -246,7 +256,7 @@ void RecordGraphics(int patches) {
     for (int k = 0; k < patches; ++k) {
       // Side 0.17 to 0.29 of clip space's 2: about 4 layers over the view at 300 patches.
       const float side = 0.17f + 0.12f * r.Unit();
-      const float c[8] = {(2 - side) * r.Unit() - 1, (2 - side) * r.Unit() - 1, side, side, 0.1f + 0.8f * r.Unit(), 0.02f, r.Unit(), r.Unit()};
+      const float c[8] = {(2 - side) * r.Unit() - 1, (2 - side) * r.Unit() - 1, side, side, 0.1f + 0.8f * r.Unit(), 0.02f, r.Unit(), static_cast<float>(g_psWork)};
       l->SetGraphicsRoot32BitConstants(0, 8, c, 0);
       l->DrawIndexedInstanced(kIndices, 1, 0, 0, 0);
     }
@@ -390,11 +400,20 @@ Run Go(Kind kind) {
   const bool g = kind != kComputeAlone, c = kind == kComputeAlone || kind == kBoth, s = kind == kSerial;
   ID3D12CommandList *const gl[1] = {g_gList.l}, *const cl[1] = {g_cList.l}, *const sl[1] = {g_sList.l};
   ++g_startAt;
-  if (g) CHECK(g_direct.q->Wait(g_start, g_startAt)), g_direct.q->ExecuteCommandLists(1, gl);
+  if (g) {
+    CHECK(g_direct.q->Wait(g_start, g_startAt));
+    g_direct.q->ExecuteCommandLists(1, gl);
+  }
   if (s) g_direct.q->ExecuteCommandLists(1, sl);
-  if (c) CHECK(g_compute.q->Wait(g_start, g_startAt)), g_compute.q->ExecuteCommandLists(1, cl);
+  if (c) {
+    CHECK(g_compute.q->Wait(g_start, g_startAt));
+    g_compute.q->ExecuteCommandLists(1, cl);
+  }
   // The end: the compute queue's signal, then the direct queue's behind it.
-  if (c) CHECK(g_compute.q->Signal(g_done, ++g_doneAt)), CHECK(g_direct.q->Wait(g_done, g_doneAt));
+  if (c) {
+    CHECK(g_compute.q->Signal(g_done, ++g_doneAt));
+    CHECK(g_direct.q->Wait(g_done, g_doneAt));
+  }
   CHECK(g_direct.q->Signal(g_done, ++g_doneAt));
   Sleep(1);  // both submissions have reached the scheduler before the gate opens
   CHECK(g_start->Signal(g_startAt));
@@ -503,21 +522,53 @@ int Fit(double ms, int start, Kind kind, void (*record)(int)) {
 
 int main(int argc, char** argv) {
   int repeats = 40;
+  bool validate = false;
   for (int i = 1; i < argc; ++i) {
     if (i + 1 < argc && strcmp(argv[i], "--repeats") == 0) repeats = std::max(30, atoi(argv[++i]));
-    else return printf("usage: d3d12_overlap_bench [--repeats 40]\n"), 2;
+    else if (strcmp(argv[i], "--validate") == 0) validate = true;
+    else return printf("usage: d3d12_overlap_bench [--validate] [--repeats 40]\n"), 2;
   }
   if (!gpulock::Take()) return printf("another test process kept the GPU\n"), 2;
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   g_qpcFreq = f.QuadPart;
+  if (validate) {
+    ID3D12Debug* dbg = nullptr;
+    if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) return printf("no D3D12 debug layer on this PC: not validated\n"), 4;
+    dbg->EnableDebugLayer();
+  }
   MakeAll();
+  if (validate) {
+    ID3D12InfoQueue* iq = nullptr;
+    CHECK(g_dev->QueryInterface(IID_PPV_ARGS(&iq)));
+    size_t lit = 0;
+    for (const bool alu : {false, true}) {
+      RecordGraphics(20), RecordCompute(g_cList, false, alu, 3), RecordCompute(g_sList, true, alu, 3);
+      for (int k = 0; k < kKinds; ++k) Go(static_cast<Kind>(k));
+      Contents(3, &lit);
+    }
+    const UINT64 n = iq->GetNumStoredMessages();
+    UINT64 bad = 0;
+    for (UINT64 k = 0; k < n; ++k) {
+      SIZE_T bytes = 0;
+      iq->GetMessage(k, nullptr, &bytes);
+      std::vector<uint8_t> buf(bytes);
+      auto* const m = reinterpret_cast<D3D12_MESSAGE*>(buf.data());
+      if (FAILED(iq->GetMessage(k, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_WARNING) continue;
+      if (++bad <= 10) printf("  %s\n", m->pDescription);
+    }
+    printf("validation: %llu errors or warnings, %zu pixels drawn\n", static_cast<unsigned long long>(bad), lit);
+    return bad ? 1 : 0;
+  }
   printf("d3d12_overlap_bench: %d repeats. A SYNTHETIC compute load, not NGX.\n", repeats);
   const double sizes[3][2] = {{4.15, 2.5}, {4.15, 5.1}, {7.0, 9.0}};
   std::string rule = "no result";
-  for (const bool alu : {false, true})
+  for (const int load : {0, 1, 2})
     for (int size = 0; size < 3; ++size) {
-      const int patches = Fit(sizes[size][0], 100, kGraphics, [](int n) { RecordGraphics(n); });
+      const bool alu = load == 2, dcs = load == 1;
+      g_psWork = 0;
+      const int patches = dcs ? kDcsPatches : Fit(sizes[size][0], 100, kGraphics, [](int n) { RecordGraphics(n); });
+      if (dcs) g_psWork = Fit(sizes[size][0], 16, kGraphics, [](int n) { g_psWork = n, RecordGraphics(kDcsPatches); });
       const int layers = alu ? Fit(sizes[size][1], 4, kComputeAlone, [](int n) { RecordCompute(g_cList, false, true, n); })
                              : Fit(sizes[size][1], 4, kComputeAlone, [](int n) { RecordCompute(g_cList, false, false, n); });
       RecordCompute(g_sList, true, alu, layers);
@@ -550,8 +601,8 @@ int main(int argc, char** argv) {
       const Stat o = Stats(both), z = Stats(serial), d = Stats(aa);
       const bool valid = std::fabs(d.mean) <= 5 && std::fabs(z.mean) <= 5;
       const char* const verdict = !valid ? "INVALID" : o.lo >= 35 ? "GO to the next step" : o.mean < 10 ? "KILL" : "UNDECIDED";
-      printf("\n%s, graphics %d patches a view (%.1f triangles per pixel, %zu of %u pixels drawn), compute %d layers\n", alu ? "alu" : "conv", patches,
-             static_cast<double>(patches) * kGrid * kGrid * 2 / (kW * kH), lit, kW * 2 * kH, layers);
+      printf("\n%s, graphics %d patches a view (%.1f triangles per pixel, %zu of %u pixels drawn, pixel shader loop %d), compute %d layers\n", alu ? "alu" : dcs ? "conv, 26/px" : "conv", patches,
+             static_cast<double>(patches) * kGrid * kGrid * 2 / (kW * kH), lit, kW * 2 * kH, g_psWork, layers);
       for (int s = 0; s < 2; ++s)
         printf("  %s ms: graphics %.3f (sd %.3f), compute %.3f (sd %.3f), both %.3f (sd %.3f), one after the other %.3f (sd %.3f)\n", s ? "again" : "first",
                Stats(wall[s][0]).mean, Stats(wall[s][0]).sd, Stats(wall[s][1]).mean, Stats(wall[s][1]).sd, Stats(wall[s][2]).mean, Stats(wall[s][2]).sd,
@@ -560,7 +611,7 @@ int main(int argc, char** argv) {
              d.hi, z.mean);
       printf("  while together graphics takes x%.2f and compute x%.2f of its time alone: %s\n", Stats(gStretch).mean, Stats(cStretch).mean, verdict);
       fflush(stdout);
-      if (!alu && size == 1) rule = verdict;
+      if (load == 0 && size == 1) rule = verdict;
     }
   printf("\nRULE (conv, middle size): %s. A synthetic compute load is not NGX.\n", rule.c_str());
   return 0;
