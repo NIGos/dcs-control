@@ -91,6 +91,45 @@ struct OwnedWritesEcl {
 };
 
 // ---------------------------------------------------------------------------
+// The recorders' handshake events ([D3D] PayloadLean kPlEvents)
+// ---------------------------------------------------------------------------
+// The sets of one event and, for an auto-reset event with one waiting thread, the sets that thread took. Counted with
+// the key on or off. A job's Arm resets its events; with the key on it skips that kernel call when `begun` == `taken`.
+// Why the event is then unset: it is set only by Signal, which counts before SetEvent. Invariant: while the event is
+// set, or a SetEvent of it is under way, begun > taken.
+//   - a take consumes a set event, so at least one SetEvent that no earlier take consumed: taken never passes the
+//     number of sets that have landed;
+//   - a reset clears the sets that had landed. Those whose Signal had ended (`ended`, read before the ResetEvent) are
+//     written off as taken; one still under way is not, so it keeps begun > taken wherever it lands.
+// Sets that merged into one wake-up leave begun > taken: the next Arm resets, as the old code always did.
+// No wake-up can be lost: a set is never skipped here, a reset is done only where the old code did one, and a skipped
+// reset could at worst leave an extra wake-up. Every waiter reads its state (startState, goState, recPhase, preState,
+// recState) after the wake-up, as before.
+// A manual-reset event is never taken: one that was set is always reset.
+struct EventMark {
+  std::atomic<uint32_t> begun{0}, ended{0}, taken{0};
+};
+inline void Signal(HANDLE h, EventMark& m) {
+  m.begun.fetch_add(1);
+  SetEvent(h);
+  m.ended.fetch_add(1);
+}
+// The one waiter of an auto-reset event.
+inline DWORD WaitMarked(HANDLE h, EventMark& m, DWORD ms) {
+  const DWORD r = WaitForSingleObject(h, ms);
+  if (r == WAIT_OBJECT_0) m.taken.fetch_add(1);
+  return r;
+}
+// Arm, the job's workers idle (nobody waits): the event unset. True when the kernel call was made.
+inline bool ResetAtArm(HANDLE h, EventMark& m) {
+  if (PayloadLean(kPlEvents) && m.begun.load() == m.taken.load()) return false;
+  const uint32_t ended = m.ended.load();
+  ResetEvent(h);
+  m.taken.store(ended);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Capabilities
 // ---------------------------------------------------------------------------
 struct Caps {
@@ -1069,7 +1108,9 @@ class Pool {
     w.list = nullptr;
     w.faultCode = 0;
     w.faultAddr = nullptr;
-    ResetEvent(w.done);
+    // [D3D] PayloadLean kPlEvents: the event may stay set from the last job. Only Wait reads it, as a wake-up and not as
+    // a result (its R75 loop: a set event of a worker still busy is reset and the states are read again).
+    if (!PayloadLean(kPlEvents)) ResetEvent(w.done);
     w.state.store(kQueued, std::memory_order_release);
     submitted_ |= 1u << wi;
     SetEvent(w.wake);
