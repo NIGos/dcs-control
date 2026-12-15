@@ -365,6 +365,12 @@ def find_table(im, values) -> list[tuple[int, int]]:
     return out
 
 
+def known_builds(prot: dict, module: str) -> list:
+    """The known_sites entries of a module, one per DCS build (a single entry may be written without the list)."""
+    ks = prot.get("known_sites", {}).get(module) or []
+    return [ks] if isinstance(ks, dict) else ks
+
+
 def exclusions(im, fns: Funcs, prot: dict) -> dict:
     """Protected ranges of one module: {roots: set, ranges: [(b, e)], data: [(b, e)], why: {root: reason}}.
 
@@ -419,9 +425,10 @@ def exclusions(im, fns: Funcs, prot: dict) -> dict:
                 continue
             if _is_branch_at(im, site, t):
                 roots.add(sr); why.setdefault(sr, "small wrapper of a caller")
-    ks = prot.get("known_sites", {}).get(im.name)
-    if ks and int(ks["timestamp"], 16) == im.timestamp:
-        for s in ks["sites"]:
+    for ks in known_builds(prot, im.name):
+        if int(ks["timestamp"], 16) != im.timestamp:
+            continue
+        for s in ks["sites"] + ks.get("neighbours", []):  # neighbours: not found by the rule, kept out by hand
             r = fns.root_of(int(s, 16))
             if r is not None:
                 roots.add(r); why.setdefault(r, "known site")

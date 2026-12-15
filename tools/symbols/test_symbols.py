@@ -191,10 +191,12 @@ def t_installed():
     import dcs_sig
     prot = symlib.load_protected()
     rule_only = dict(prot, known_sites={})
-    for mod, ks in prot["known_sites"].items():
+    for mod in prot["known_sites"]:
         im = dcs_sig.Image(os.path.join(bin_dir, mod))
-        if int(ks["timestamp"], 16) != im.timestamp:
-            print(f"SKIP installed: {mod} is not the build of known_sites")
+        ks = next((k for k in symlib.known_builds(prot, mod) if int(k["timestamp"], 16) == im.timestamp), None)
+        if ks is None:
+            print(f"WARNING installed: protected.json has no known_sites for this build of {mod} ({im.timestamp:#x}): "
+                  "only the build-independent rule protects it")
             continue
         r, fr = symlib.functions(im)
         fns = symlib.Funcs(r, fr, im)
@@ -202,6 +204,9 @@ def t_installed():
         miss = [s for s in ks["sites"] if not symlib.in_ranges(int(s, 16), ex["ranges"])]
         check(f"protected: the build-independent rule alone covers every known site in {mod}", not miss, miss)
         check(f"protected: prime table found in {mod}", bool(ex["data"]), ex["data"])
+        full = symlib.exclusions(im, fns, prot)
+        miss = [s for s in ks["sites"] + ks.get("neighbours", []) if not symlib.in_ranges(int(s, 16), full["ranges"])]
+        check(f"protected: every listed site and neighbour of {mod} is excluded", not miss, miss)
     m = symlib.build(bin_dir, ["Scene.dll", "edterrainGraphics41.dll", "NGModel.dll", "DCS.exe"], log=lambda *_: None)
     terr = m["modules"]["edterrainGraphics41.dll"]
     xr = sorted((int(x["begin"], 16), int(x["end"], 16)) for x in terr["excluded"])
