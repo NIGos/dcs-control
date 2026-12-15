@@ -158,7 +158,7 @@ void ConfigurePerception() {
     if (logged != g_cfg.payloadLean) {
       logged = g_cfg.payloadLean;
       const uint32_t b = g_payloadLean.load(std::memory_order_relaxed);
-      Log("payload lean: PayloadLean=%d (hook counts per thread %s, check prefetch %s, G-buffer observer early leave %s, "
+      Log("payload lean: PayloadLean=%d (hook counts per thread %s, material check prefetch %s, G-buffer observer early leave %s, "
           "recorder event calls %s)",
           g_cfg.payloadLean, (b & kPlBusy) ? "on" : "off", (b & kPlPrefetch) ? "on" : "off",
           (b & kPlObserver) ? "on" : "off", (b & kPlEvents) ? "on" : "off");

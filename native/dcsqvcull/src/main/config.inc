@@ -596,8 +596,7 @@ inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | k
 // more than it saves leaves kPlAll.
 //   1 kPlBusy      fixation_depth.h HookBusy: the threads inside the upload / draw / map / state hooks counted on
 //                  per-thread lanes (busy_lanes.h) instead of two locked adds per call
-//   2 kPlPrefetch  the recorders' checks prefetch what they read next: a texture's view set, view and threshold arrays
-//                  (shadow_rec.h TexPfTex), a material's constants (gb_rec.h CheckSegmentRaw, RestoreRaw)
+//   2 kPlPrefetch  gb_rec.h CheckSegmentRaw: the materials the check reads next are prefetched
 //   4 kPlObserver  shadow_inst.h GbObserver: only items of the G-buffer model passes are read; technique selections are
 //                  counted only while [Suite] GBufferInstCompile measures them
 //   8 kPlEvents    deferred_rec.h, shadow_rec.h, gb_rec.h: no ResetEvent on an event known to be unset, no SetEvent on

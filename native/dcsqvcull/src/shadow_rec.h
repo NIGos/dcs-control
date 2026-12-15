@@ -1355,25 +1355,6 @@ inline void TexPfEntry(const void* e) {
   _mm_prefetch(p + 64, _MM_HINT_T0);
   _mm_prefetch(p + 128, _MM_HINT_T0);
 }
-// [D3D] PayloadLean kPlPrefetch: what TexCheckRaw reads behind the texture. Every address is the entry's own copy of a
-// pointer (the check returns before it uses one that changed); DCS's current pointers are not loaded ahead.
-inline void TexPfBehind(const TexEntry* e) {
-  if (!e->usable || e->compatNull) return;
-  auto at = [](const void* p, size_t off) { _mm_prefetch(static_cast<const char*>(p) + off, _MM_HINT_T0); };
-  if (e->aux != -1) {
-    if (e->gAux) at(e->gAux, static_cast<size_t>(e->aux) * 24 + 0x10);
-    return;
-  }
-  if (e->g190) return;
-  if (e->gP) at(e->gP, 0x20), at(e->gP, 0x40);  // SetReady
-  if (e->gS) at(e->gS, 8), at(e->gS, 0x40);     // SetReady, the vectors' bounds
-  if (!e->sReady || e->mode != kTmAreas || !e->nviews || !e->nthr) return;
-  // the view and threshold arrays, and our copies of them
-  const size_t vb = static_cast<size_t>(e->nviews) * 8, tb = static_cast<size_t>(e->nthr) * 4;
-  at(e->gVb, 0), at(e->gVb, vb - 1);
-  at(e->gTb, 0), at(e->gTb, tb - 1);
-  at(e->views, vb - 1), at(e->thr, 0), at(e->thr, tb - 1);
-}
 inline void TexPfTex(const TexEntry* e) {
   const char* t = reinterpret_cast<const char*>(e->tex);
   if (!t) return;
@@ -1381,7 +1362,6 @@ inline void TexPfTex(const TexEntry* e) {
   _mm_prefetch(t + 0x80, _MM_HINT_T0);
   _mm_prefetch(t + 0x180, _MM_HINT_T0);
   _mm_prefetch(t + 0x678, _MM_HINT_T0);
-  if (PayloadLean(kPlPrefetch)) TexPfBehind(e);
 }
 // Before checking ents[k] of [k, end): the two prefetch stages for the entries ahead.
 inline void TexPfAhead(const TexEntry* const* ents, uint32_t k, uint32_t end) {

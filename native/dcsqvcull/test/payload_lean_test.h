@@ -3,8 +3,7 @@
 //     threads than lanes), nested, and when the key changes while it is inside; fixation depth's own uninstall wait does
 //     not return while a hook is parked inside. A drain that forgets the lanes is run on the same scene and must miss
 //     the thread (the scene can fail). A stress run: hooks that use an object while a drain stops them and takes it.
-//   2 kPlPrefetch: the texture checks (with mip sets whose views are chosen by area), the segment's material check and
-//     the restore give the same answers, marks and bytes with the prefetch off and on.
+//   2 kPlPrefetch: the segment's material check gives the same answers with the prefetch off and on.
 //   4 kPlObserver: the G-buffer observer still queues the shaders of passes 1 and 2 and counts every selection while the
 //     suite measures; outside that it does not read an item of another pass.
 //   8 kPlEvents: an event whose reset was skipped is unset (random sequences against the event itself, a SetEvent still
@@ -152,110 +151,20 @@ void BusyStressTests() {
         "payload lean (busy): 3 threads entering and leaving against 20000 drains: no use of the object after a drain");
 }
 
-// ==== 2: the prefetches ==============================================================================================
-// rtlean's pool of fake textures, every other mip-set one turned into a ready set whose view is chosen by area (the
-// vectors behind the set: what the new prefetch reaches), and some read through their aux array.
-struct AreaPool {
-  rtlean::TexPool p;
-  std::vector<void*> vb, aux;  // kTexViews view pointers; 64 aux slots of 24 bytes, per texture
-  std::vector<int32_t> tb;
-  std::vector<uint32_t> area;  // the textures with area sets
-};
-void BuildAreaPool(AreaPool& a, size_t n, size_t slotBytes) {
-  rtlean::BuildTexPool(a.p, n, slotBytes);
-  constexpr size_t kV = shrec::kTexViews;
-  a.vb.assign(n * kV, nullptr), a.tb.assign(n * kV, 0), a.aux.assign(n * 24, nullptr);
-  a.area.clear();
-  for (size_t i = 0; i < n; ++i) {
-    shrec::TexEntry& e = a.p.ents[i];
-    uint8_t* t = a.p.tex[i];
-    if (!e.gS) {
-      if (Next() % 8 == 0) {  // an aux texture: [[tex+0x90] + aux*24 + 0x10]
-        const uint32_t ix = Next() % 8;
-        void** arr = &a.aux[i * 24];
-        arr[ix * 3 + 2] = reinterpret_cast<void*>(uintptr_t{0x600000} + i * 16);
-        *reinterpret_cast<void**>(t + 0x90) = arr;
-        e.aux = ix, e.gAux = arr;
-        e.views[0] = static_cast<ID3D11ShaderResourceView*>(arr[ix * 3 + 2]);
-      }
-      continue;
-    }
-    if (Next() % 2) continue;
-    const uint8_t nv = static_cast<uint8_t>(1 + Next() % kV);
-    void** vb = &a.vb[i * kV];
-    int32_t* tb = &a.tb[i * kV];
-    for (uint8_t v = 0; v < nv; ++v) {
-      vb[v] = reinterpret_cast<void*>(uintptr_t{0x700000} + (i * kV + v) * 16);
-      tb[v] = static_cast<int32_t>(1 << (20 - v));
-      e.views[v] = static_cast<ID3D11ShaderResourceView*>(vb[v]), e.thr[v] = tb[v];
-    }
-    uint8_t* s = e.gS;
-    *reinterpret_cast<int32_t*>(s + 0x40) = 5, *reinterpret_cast<void**>(s + 0x20) = t;
-    *reinterpret_cast<void**>(s + 8) = vb, *reinterpret_cast<void**>(s + 0x10) = vb + nv;
-    *reinterpret_cast<void**>(s + 0x28) = tb, *reinterpret_cast<void**>(s + 0x30) = tb + nv;
-    e.sReady = 1, e.mode = shrec::kTmAreas, e.nviews = e.nthr = nv;
-    e.gVb = vb, e.gVe = vb + nv, e.gTb = tb, e.gTe = tb + nv;
-    a.area.push_back(static_cast<uint32_t>(i));
-  }
-}
-
-void TexPrefetchTests() {
-  const uint32_t small0 = g_smallRtOff.load();
-  SetSmallRtOff(0);  // the older prefetch on: ours extends it
-  gbbatch::TexEnv tenv{};
-  int cases = 0, same = 0, fails = 0, cleanArea = 0;
-  for (int round = 0; round < 4; ++round) {
-    AreaPool a;
-    BuildAreaPool(a, 3000, round & 1 ? 0x1000 : 0x800);
-    for (uint32_t i : a.area) cleanArea += shrec::TexCheckRaw(tenv, a.p.ents[i]);
-    cleanArea -= static_cast<int>(a.area.size());  // 0: every area set passes as built
-    for (int step = 0; step < 6; ++step) {
-      if (step) {
-        rtlean::MutateTexPool(a.p);
-        for (uint32_t i : a.area) {  // a view or a threshold changed in place, the set no longer ready
-          const uint32_t r = Next() % 100;
-          if (r == 0) a.vb[i * shrec::kTexViews] = &a;
-          if (r == 1) a.tb[i * shrec::kTexViews + a.p.ents[i].nthr - 1] += 1;
-          if (r == 2) *reinterpret_cast<int32_t*>(a.p.ents[i].gS + 0x40) = 1;
-        }
-      }
-      const rtlean::EntList l = rtlean::PickEnts(a.p, 2048);
-      for (int seg = 0; seg < 40; ++seg) {
-        const uint32_t first = Next() % 2048, len = Next() % 4 == 0 ? Next() % 3 : Next() % 60;
-        const uint32_t end = (std::min)(first + len, 2048u);
-        int why[2];
-        std::vector<uint8_t> dirty[2];
-        for (int arm = 0; arm < 2; ++arm) {
-          rtlean::ClearDirty(a.p);
-          SetPayloadLean(arm ? kPlPrefetch : 0);
-          why[arm] = gbrec::SegTexCheckRaw(tenv, l.ents.data(), l.vers.data(), first, end);
-          dirty[arm] = rtlean::DirtyOf(a.p);
-        }
-        ++cases, same += why[0] == why[1] && dirty[0] == dirty[1], fails += why[0] != 0;
-      }
-    }
-  }
-  g_smallRtOff = small0;
-  printf("  (texture checks: %d of %d cases equal, %d of them failing a check)\n", same, cases, fails);
-  Check(cleanArea == 0 && same == cases && fails > 0 && fails < cases,
-        "payload lean (prefetch): the segment texture check gives the same answer and the same dirty marks off and on "
-        "(view sets chosen by area, aux arrays, rebuilt, evicted and changed textures)");
-}
-
-// A job with kMats materials, one segment over all of them and one restore each.
+// ==== 2: the material check prefetch ==============================================================================================
+// A job with kMats materials and one segment over all of them.
 struct MatRig {
   static constexpr uint32_t kMats = 600;
   gbrec::Env env;
   gbrec::Job* j = gbrec::NewJob();
-  std::vector<uint8_t> mats, items, recs;
-  static constexpr size_t kMatBytes = 0x400, kItemBytes = 0x100, kRecBytes = 0x40;
+  std::vector<uint8_t> mats;
+  static constexpr size_t kMatBytes = 0x400;
   uint8_t* Mat(uint32_t i) { return mats.data() + i * kMatBytes; }
   MatRig() {
     if (!j) return;
-    mats.resize(kMats * kMatBytes), items.resize(kMats * kItemBytes), recs.resize(kMats * kRecBytes);
-    for (auto* v : {&mats, &items}) for (auto& b : *v) b = static_cast<uint8_t>(Next());
+    mats.resize(kMats * kMatBytes);
+    for (auto& b : mats) b = static_cast<uint8_t>(Next());
     j->env = &env;
-    for (auto& b : j->ratio) b = static_cast<uint8_t>(Next());
     for (uint32_t i = 0; i < kMats; ++i) {
       gbrec::MatRec& m = j->mats[i];
       m = gbrec::MatRec{};
@@ -265,11 +174,7 @@ struct MatRig {
       if (i % 5 == 0) m.guard[0] = m.guard[1] = 0;
       memcpy(m.cb, m.mat + gbrec::kCbOff, gbrec::kCbLen);
       j->segMats[i] = i;
-      *reinterpret_cast<void**>(&recs[i * kRecBytes + 0x10]) = &items[i * kItemBytes];
-      j->snap[i] = &recs[i * kRecBytes];
-      j->matRest[i].mat = i, j->matRest[i].item = kMats - 1 - i, j->matRest[i].seg = static_cast<uint8_t>(i % 3);
     }
-    j->matRestCount = kMats;
   }
   ~MatRig() { gbrec::FreeJob(j); }
 };
@@ -297,20 +202,9 @@ void MatPrefetchTests() {
     if (at) *at ^= 0x55;
     ++cases, same += why[0] == why[1], guards += why[0] == gbrec::kSGuard;
   }
-  // the restore, segment 1 not executed
-  const uint8_t executed[gbrec::kMaxSegments] = {1, 0, 1};
-  const std::vector<uint8_t> before = r.mats;
-  std::vector<uint8_t> after[2];
-  for (int arm = 0; arm < 2; ++arm) {
-    std::copy(before.begin(), before.end(), r.mats.begin());
-    SetPayloadLean(arm ? kPlPrefetch : 0);
-    gbrec::RestoreRaw(*r.j, executed);
-    after[arm] = r.mats;
-  }
   printf("  (material checks: %d of %d equal, %d with a changed guard)\n", same, cases, guards);
-  Check(same == cases && guards > 0 && guards < cases && after[0] == after[1] && after[0] != before,
-        "payload lean (prefetch): the segment's material check and the restore after the pass: the same answers and the "
-        "same bytes off and on");
+  Check(same == cases && guards > 0 && guards < cases,
+        "payload lean (prefetch): the segment's material check gives the same answers off and on");
 }
 
 // ==== 4: the G-buffer observer =======================================================================================
@@ -594,13 +488,22 @@ double NsPer(uint64_t ticks, uint64_t n) {
   const double hz = ::fixdepth::ckipd::TscPerSec();
   return n && hz > 0 ? static_cast<double>(ticks) * 1e9 / hz / static_cast<double>(n) : 0;
 }
-// one(lean): ns per call; the median of 9 interleaved runs of each arm.
+// one(lean): ns per call. 21 rounds of old, new and old again (the A/A arm) in a rotating order; medians of the arms and
+// of the differences within a round, with the differences' quartiles: a saving counts when it clears the A/A line.
 template <class F>
 void PerfLine(const char* what, F one) {
-  std::vector<double> o, n;
-  for (int r = 0; r < 9; ++r) o.push_back(one(false)), n.push_back(one(true));
-  std::sort(o.begin(), o.end()), std::sort(n.begin(), n.end());
-  printf("%-72s old %8.2f ns  new %8.2f ns  (%+.2f ns)\n", what, o[4], n[4], n[4] - o[4]);
+  std::vector<double> o, n, d, aa;
+  for (int r = 0; r < 21; ++r) {
+    double v[3]{};  // old, new, old again
+    for (int k = 0; k < 3; ++k) {
+      const int arm = (k + r) % 3;
+      v[arm] = one(arm == 1);
+    }
+    o.push_back(v[0]), n.push_back(v[1]), d.push_back(v[1] - v[0]), aa.push_back(v[2] - v[0]);
+  }
+  for (auto* v : {&o, &n, &d, &aa}) std::sort(v->begin(), v->end());
+  printf("%-72s old %8.2f  new %8.2f  new-old %+7.2f [%+.2f, %+.2f]  A/A %+7.2f [%+.2f, %+.2f] ns\n", what, o[10], n[10],
+         d[10], d[5], d[15], aa[10], aa[5], aa[15]);
 }
 
 void PerfBusy() {
@@ -615,28 +518,11 @@ void PerfBusy() {
 
 // Cold: the caches flushed before each pass over the data (the checks run once a frame on what others wrote).
 void PerfPrefetch() {
-  const uint32_t small0 = g_smallRtOff.load();
-  SetSmallRtOff(0);
-  AreaPool a;
-  BuildAreaPool(a, 8000, 0x1000);
-  rtlean::EntList l = rtlean::PickEnts(a.p, 4096);
-  for (size_t k = 0; k < l.ents.size(); ++k) l.vers[k] = l.ents[k]->version.load();
-  gbbatch::TexEnv tenv{};
   MatRig r;
-  const uint8_t executed[gbrec::kMaxSegments] = {1, 1, 1};
+  if (!r.j) return;
   for (const bool cold : {true, false}) {
-    PerfLine(cold ? "segment texture check per entry, caches flushed" : "segment texture check per entry, warm", [&](bool lean) {
-      SetPayloadLean(lean ? kPlPrefetch : 0);
-      if (cold) rtlean::FlushCaches();
-      const uint64_t t0 = __rdtsc();
-      for (uint32_t s = 0; s < 4096; s += 64) gbrec::SegTexCheckRaw(tenv, l.ents.data(), l.vers.data(), s, s + 64);
-      return NsPer(__rdtsc() - t0, 4096);
-    });
-    if (!r.j) continue;
     PerfLine(cold ? "segment material check per material, caches flushed" : "segment material check per material, warm", [&](bool lean) {
       SetPayloadLean(lean ? kPlPrefetch : 0);
-      for (uint32_t i = 0; i < MatRig::kMats; ++i)  // an earlier restore changed the constants
-        memcpy(r.j->mats[i].cb, r.j->mats[i].mat + gbrec::kCbOff, gbrec::kCbLen);
       if (cold) rtlean::FlushCaches();
       gbrec::Seg s{};
       s.matEnd = MatRig::kMats;
@@ -644,15 +530,7 @@ void PerfPrefetch() {
       gbrec::CheckSegmentRaw(*r.j, s);
       return NsPer(__rdtsc() - t0, MatRig::kMats);
     });
-    PerfLine(cold ? "restore per material, caches flushed" : "restore per material, warm", [&](bool lean) {
-      SetPayloadLean(lean ? kPlPrefetch : 0);
-      if (cold) rtlean::FlushCaches();
-      const uint64_t t0 = __rdtsc();
-      gbrec::RestoreRaw(*r.j, executed);
-      return NsPer(__rdtsc() - t0, MatRig::kMats);
-    });
   }
-  g_smallRtOff = small0;
 }
 
 void PerfObserver() {
@@ -691,7 +569,7 @@ void PerfEvents() {
 }
 
 void Perf() {
-  printf("-- payload lean: costs (median of 9 interleaved runs) --\n");
+  printf("-- payload lean: costs (medians of 21 interleaved rounds, quartiles in brackets) --\n");
   const uint32_t lean0 = g_payloadLean.load();
   PerfBusy();
   PerfPrefetch();
@@ -711,7 +589,6 @@ void Run() {
   }
   qvbusy::g_laneNext = lanes0;
   const uint32_t lean0 = g_payloadLean.load();
-  TexPrefetchTests();
   MatPrefetchTests();
   ObserverLeanTests();
   EventMarkTests();
