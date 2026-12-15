@@ -1,4 +1,6 @@
 // Offline checks: frustum decoding, exclusion building, Scene.dll export lookup.
+static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo
+#define GBREC_FAULT(k) (g_gbrecPlant == (k))
 #include "../src/main.cpp"
 #include "gpu_lock.h"  // one test process on the real GPU at a time (global scope)
 #include "audio_fake_core.h"  // binaural audio: the stand-in core's controls (global scope: defined in audio_fake_core.cpp)

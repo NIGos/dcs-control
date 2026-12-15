@@ -1126,6 +1126,7 @@ struct TexEntry {
   // for the versions it recorded with (another slot's maintenance may rebuild
   // an entry between that job's recording and its pass).
   std::atomic<uint32_t> version{0};
+  uint32_t id = 0;  // another number once another texture takes the entry (TexInsert)
   uint8_t* tex = nullptr;
   int64_t aux = -1;
   int32_t type = 0;
@@ -1194,6 +1195,7 @@ TexEntry* TexInsert(TexTable& t, uint8_t* tex, int64_t aux, int32_t type, bool* 
       if (t.live + t.tomb >= t.size * 3 / 4 && !tomb) return nullptr;
       TexEntry* d = tomb ? tomb : &e;
       if (tomb) --t.tomb;
+      if (d->tex != tex || d->aux != aux || d->type != type) ++d->id;
       d->tex = tex;
       d->aux = aux;
       d->type = type;

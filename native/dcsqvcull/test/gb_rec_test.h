@@ -2006,6 +2006,187 @@ void ResetDcsState(World& w) {
     for (FakeVar& v : row) v.value = nullptr;
 }
 
+// Two ways a re-record could leave the pass with another texture than stock. GBREC_FAULT(1) and (2) are the code before the
+// fix.
+//   1. Between a job and its pass another view's upkeep (MaintainTex itself) wipes the texture table and one of its own
+//      textures lands in an entry the job points into. The re-record built that entry's texture.
+//   2. A texture changes after segment A was drawn and a later segment B is re-recorded. The variable A wrote last was
+//      restored with B's view.
+template <class Setup>
+void StaleRedo(Dev& d, World& w, Job& j, defrec::Pool& pool, TexTable& tt, std::vector<ID3D11CommandList*>& cls, const Setup& setup) {
+  TexTable live;
+  auto record = [&] {
+    for (auto*& l : cls) Rel(l);
+    ReleaseSegLists(j);
+    ReleaseRedo(j);
+    for (auto& st : j.redoState) st.store(kRedoNone);
+    TexWipe(tt);
+    FillTex(tt, w);
+    setup(0);
+    j.splitMin = 16;
+    ResetDcsState(w);
+    return RecordOnPool(pool, j, cls, false) && j.segCount > 1;
+  };
+  auto redo = [&] {  // every queued segment, as PumpRedo does it
+    uint32_t done = 0;
+    for (uint32_t k = 0; k < j.segCount; ++k) {
+      if (j.redoState[k].load() != kRedoWant) continue;
+      j.redoArg[k] = {&j, static_cast<uint8_t>(k), 0};
+      j.redoState[k].store(kRedoRun);
+      for (int t = 0; t < 200 && !pool.Submit(0, &RedoMain, &j.redoArg[k], nullptr); ++t) Sleep(10);
+      pool.Wait(60000);
+      done += j.redoState[k].load() == kRedoOk && j.redoCl[k];
+    }
+    return done;
+  };
+  // The pass with the recorder's own last check: its list, or DCS's draws.
+  auto pass = [&](uint32_t* lists) {
+    *lists = 0;
+    ResetDcsState(w);
+    PassSetup(d);
+    for (uint32_t e = 1; e < j.swapCount; ++e) {
+      uint32_t k = 0;
+      while (k < j.segCount && j.swapList[e] != j.execObj[k]) ++k;
+      if (k == j.segCount) {
+        for (int i = 0; i < kN; ++i)
+          if (w.rend[i] == j.swapList[e]) DrawItem(d, w, i, live);
+        continue;
+      }
+      uint32_t n = 0;
+      if (ReplayAndCheckGuarded(j, j.segs[k], &n)) {
+        for (uint32_t c = j.segs[k].candFirst; c < j.segs[k].candEnd; ++c)
+          for (int i = 0; j.cands[c].alive && i < kN; ++i)
+            if (w.rend[i] == j.snap[j.cands[c].item]) DrawItem(d, w, i, live);
+        continue;
+      }
+      ++*lists;
+      ID3D11Buffer* now[2][3] = {};
+      d.imm->VSGetConstantBuffers(6, 3, now[0]), d.imm->PSGetConstantBuffers(6, 3, now[1]);
+      for (int s = 0; s < 2; ++s)
+        for (int q = 0; q < 3; ++q) {
+          if (j.ctxBuf[s][q] && now[s][q]) d.imm->CopyResource(j.ctxBuf[s][q], now[s][q]);
+          Rel(now[s][q]);
+        }
+      if (j.redoState[k].load() == kRedoOk && j.redoCl[k]) d.imm->ExecuteCommandList(j.redoCl[k], TRUE);
+      else
+        for (uint32_t q = j.segs[k].pieceFirst; q < j.segs[k].pieceEnd; ++q) d.imm->ExecuteCommandList(cls[q], TRUE);
+    }
+    return ReadTargets(d);
+  };
+  ResetDcsState(w);
+  PassSetup(d);
+  for (int i = 0; i < kN; ++i) DrawItem(d, w, i, live);
+  const std::vector<uint8_t> ref = ReadTargets(d);
+
+  // 1. Another view's new texture: texture 1's look, at an address whose place in the table is texture 0's (or nobody's).
+  const size_t kBlobs = 8192;
+  std::vector<uint8_t> blobs(kBlobs * 0x700);
+  Job* other = NewJob();
+  struct R {
+    bool ok;
+    uint32_t redone, lists;
+    std::vector<uint8_t> img;
+  };
+  auto wiped = [&](bool onto, int plant) {
+    R r{};
+    if (!record()) return r;
+    const TexEntry* const e0 = TexFind(tt, w.tex[0], 0, kRecType);
+    const size_t at = static_cast<size_t>(e0 - tt.e);
+    uint8_t* q = nullptr;
+    for (size_t b = 0; b < kBlobs && !q; ++b) {
+      const size_t h = TexHash(&blobs[b * 0x700], 0, kRecType) & (tt.size - 1);
+      if (onto ? h == at : tt.e[h].slot.load() == kTeEmpty) q = &blobs[b * 0x700];
+    }
+    if (!q) return r;
+    memcpy(q, w.tex[1], 0x700);
+    other->missCount = 1, other->refreshCount = other->entCount = 0;
+    other->misses[0] = {q, 0, kRecType};
+    tt.tomb = tt.size * 3 / 4;  // a long session's evictions
+    const uint64_t wipes = tt.wipes;
+    MaintainTex(tt, w.env.tex, *other, 9);
+    r.ok = tt.wipes == wipes + 1 && (e0->tex == q) == onto;
+    Stat st;
+    g_gbrecPlant = plant;
+    r.ok = PlanSegsGuarded(j, 0, j.segCount, false, st) && r.ok;
+    g_gbrecPlant = 0;
+    r.redone = redo();
+    r.img = pass(&r.lists);
+    return r;
+  };
+  const R old = wiped(true, 1), now = wiped(true, 0), free = wiped(false, 0);
+  size_t wrong = 0;
+  for (size_t k = 0; k < old.img.size() && k < ref.size(); ++k) wrong += old.img[k] != ref[k];
+  printf("     table wiped, entry taken: before the fix %u segments re-recorded, %u lists pass the last check, %zu bytes differ; now %u / %u; entry free: %u / %u\n", old.redone, old.lists,
+         wrong, now.redone, now.lists, free.redone, free.lists);
+  Check(old.ok && old.redone > 0 && old.lists > 0 && wrong > 0, "gbuffer rec stale redo: (planted) the table wiped, another texture in the entry: the re-record draws that one and the last check passes");
+  Check(now.ok && now.img == ref, "gbuffer rec stale redo: the table wiped, another texture in the entry: as stock");
+  Check(free.ok && free.redone > 0 && free.lists > 0 && free.img == ref, "gbuffer rec stale redo: the table wiped, the entry free: still re-recorded, as stock");
+  FreeJob(other);
+
+  // 2. The variables after the pass. A's are drawn and written before the change. The A2C shader's last items get an opaque
+  // material, so that its last writer is in an earlier segment.
+  bool found = false;
+  std::vector<std::pair<int, uint8_t*>> was;
+  for (int i = 220; i < kN; ++i)
+    if (World::ShaderOfMat(w.MatOf(i)) == 3) {
+      auto*& m = *reinterpret_cast<uint8_t**>(w.item[i] + 0x10);
+      was.push_back({i, m}), m = w.mat[0];
+    }
+  for (int t = 0; t < kTex && !found; ++t) {
+    if (!record()) break;
+    uint8_t executed[kMaxSegments];
+    memset(executed, 1, sizeof(executed));
+    auto values = [&] {
+      std::vector<void*> v;
+      RestoreGuarded(j, executed);
+      for (uint32_t k = 0; k < j.varRestCount; ++k) v.push_back(reinterpret_cast<FakeVar*>(j.varRest[k].var)->value);
+      return v;
+    };
+    const std::vector<void*> v0 = values();
+    auto uses = [&](uint32_t k) {
+      for (uint32_t q = j.segs[k].entFirst; q < j.segs[k].entEnd; ++q)
+        if (j.segEnts[q]->tex == w.tex[t]) return true;
+      return false;
+    };
+    uint32_t b = 0;
+    for (uint32_t k = 0; k < j.varRestCount; ++k)
+      if (j.varRest[k].set && j.varRest[k].set->tex == w.tex[t])
+        for (uint32_t s = j.varRest[k].seg + 1u; s < j.segCount && !b; ++s)
+          if (uses(s)) b = s;
+    if (!b) continue;
+    found = true;
+    w.SetView(t, d.texSrv[(t + 1) % kTex]);
+    Stat st;
+    const bool planned = PlanSegsGuarded(j, b, j.segCount, false, st) && j.redoState[b].load() == kRedoWant;
+    g_gbrecPlant = 2;
+    const std::vector<void*> vOld = values();
+    g_gbrecPlant = 0;
+    const std::vector<void*> vNow = values();
+    Stat st2;
+    PlanSegsGuarded(j, 0, b, false, st2);  // the earlier ones re-recorded too: now theirs are the new view
+    const std::vector<void*> vAll = values();
+    size_t oldBad = 0, nowBad = 0, fresh = 0, freshOk = 0;
+    for (uint32_t k = 0; k < j.varRestCount; ++k) {
+      const VarRestore& vr = j.varRest[k];
+      if (vr.seg < b) oldBad += vOld[k] != v0[k], nowBad += vNow[k] != v0[k];
+      if (vr.set && vr.set->tex == w.tex[t]) ++fresh, freshOk += vAll[k] == d.texSrv[(t + 1) % kTex];
+    }
+    printf("     texture %d changes before segment %u of %u: variables of earlier segments wrong before the fix %zu, now %zu; of re-recorded ones %zu of %zu new\n", t, b, j.segCount, oldBad, nowBad,
+           freshOk, fresh);
+    Check(planned && oldBad > 0, "gbuffer rec stale redo: (planted) an earlier segment's variable restored with a later segment's new view");
+    Check(nowBad == 0 && fresh > 0 && freshOk == fresh, "gbuffer rec stale redo: each variable gets the view its own segment drew with");
+    w.SetView(t, d.texSrv[t]);
+  }
+  for (auto& [i, m] : was) *reinterpret_cast<uint8_t**>(w.item[i] + 0x10) = m;
+  Check(found, "gbuffer rec stale redo: a texture shared by a variable's last segment and a later one");
+  for (auto*& l : cls) Rel(l);
+  ReleaseSegLists(j);
+  ReleaseRedo(j);
+  for (auto& st : j.redoState) st.store(kRedoNone);
+  TexWipe(tt);
+  FillTex(tt, w);
+}
+
 // Issue #3 replay: the first access violation while armed bumps the frame-heap generation before the frame-based
 // handlers run (DCS's reset_memory landing between RecordRange's check and its read).
 std::atomic<int> g_raceResetArmed{0};
@@ -2360,6 +2541,7 @@ void DeviceTests(srtest::Compiler& comp) {
     ReleaseRedo(*j);
     FillTex(tt, *w);  // the table's entry rebuilt (the re-record marked it for that)
     for (auto*& l : cls) Rel(l);
+    StaleRedo(d, *w, *j, pool, tt, cls, setup);
     // Control: lists recorded without the pass's sampler pool differ (the PS reads s5).
     setup(0);
     for (auto& row : j->pool)

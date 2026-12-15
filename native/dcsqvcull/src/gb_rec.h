@@ -1263,12 +1263,11 @@ struct VarRestore {
   uint8_t* var;
   void* value;
   uint8_t seg;
-  // A texture value is resolved at restore time from its set's entry (the
-  // newest one after a re-record), not kept as the view picked at build: a
-  // re-recorded segment draws with the swapped entry's view, and the build's
-  // view may have been released by then (SetResource on freed memory).
-  const TexEntry* e = nullptr;
-  uint64_t size = 0;
+  // A texture value is resolved at restore time from its set, not kept as the view picked at build: a re-recorded
+  // segment draws with the swapped entry's view (PlanSegRaw puts that entry into the segment's sets), and the build's
+  // view may have been released by then (SetResource on freed memory). The set's own entry, not the job's newest for
+  // that texture: that one may come from a later segment's re-record.
+  const SetRef* set = nullptr;
 };
 struct Dd {
   uint64_t a, b;
@@ -1380,6 +1379,7 @@ struct Job {
   Dd dd[kDedupe];
   const TexEntry* segEnts[kMaxSegEnts];
   uint32_t segEntVer[kMaxSegEnts];  // the entry's version when the job read it
+  uint32_t segEntId[kMaxSegEnts];   // and its id: another one = another texture is in the entry now
   Pair segPairs[kMaxSegPairs];
   uint32_t segMats[kMaxSegMats];
   PageRef segPages[kMaxSegPages];
@@ -2260,6 +2260,7 @@ int FinishBuild(Job& j) {
         if (DdInsert(j, reinterpret_cast<uintptr_t>(sr.e), 1)) {
           if (j.entCount == kMaxSegEnts) return j.result = kBuildOversize;
           j.segEntVer[j.entCount] = sr.e->version.load(std::memory_order_relaxed);
+          j.segEntId[j.entCount] = sr.e->id;
           j.segEnts[j.entCount++] = sr.e;
           const_cast<TexEntry*>(sr.e)->lastUse.store(j.useGen, std::memory_order_relaxed);
         }
@@ -2297,7 +2298,7 @@ int FinishBuild(Job& j) {
     auto* item = *reinterpret_cast<uint8_t**>(r + 0x10);
     const bool recorded = it.seg != kNoSeg;
     const Cand* cd = recorded ? &j.cands[it.cand] : nullptr;
-    auto note = [&](uint8_t* var, void* value, const TexEntry* te = nullptr, uint64_t tsize = 0) -> bool {
+    auto note = [&](uint8_t* var, void* value, const SetRef* set = nullptr) -> bool {
       if (!var) return true;
       if (*reinterpret_cast<void**>(var) == nullptr ||
           (*reinterpret_cast<void***>(var))[31] != env.setResource)
@@ -2305,7 +2306,7 @@ int FinishBuild(Job& j) {
       if (!DdInsert(j, reinterpret_cast<uintptr_t>(var), 7)) return true;
       if (!recorded) return true;
       if (j.varRestCount == kMaxRestores) return false;
-      j.varRest[j.varRestCount++] = {var, value, it.seg, te, tsize};
+      j.varRest[j.varRestCount++] = {var, value, it.seg, set};
       return true;
     };
     const uint32_t page = *reinterpret_cast<uint32_t*>(item + 0xd0);
@@ -2320,8 +2321,7 @@ int FinishBuild(Job& j) {
       const int64_t h = ngb::Tex(m.mat)[k];
       if (h == -1 || !*reinterpret_cast<void* const*>(en + k * 0x18 + 8)) continue;
       void* value = nullptr;
-      const TexEntry* te = nullptr;
-      uint64_t tsize = 0;
+      const SetRef* set = nullptr;
       if (recorded) {
         // The set's entry (Pass2One kept every set with a texture, in handle order).
         for (uint32_t q = 0; q < cd->setCount; ++q) {
@@ -2330,12 +2330,11 @@ int FinishBuild(Job& j) {
             ID3D11ShaderResourceView* v = nullptr;
             TexPick(*sr.e, sr.size, &v);
             value = v;  // the last set of h wins
-            te = sr.e;
-            tsize = sr.size;
+            set = &sr;
           }
         }
       }
-      if (!note(VarOf(m.shader, h), value, te, tsize)) return j.result = kBuildVarClass;
+      if (!note(VarOf(m.shader, h), value, set)) return j.result = kBuildVarClass;
     }
   }
   // DCS's loop: [front, residual items and one exec entry per segment, in order].
@@ -2943,6 +2942,10 @@ int ReplayAndCheckGuarded(const Job& j, const Seg& s, uint32_t* replays) {
   }
 }
 
+#ifndef GBREC_FAULT
+#define GBREC_FAULT(k) false  // test/gb_rec_test.h plants faults here
+#endif
+
 const TexEntry* RedoOf(const Job& j, const TexEntry* e);
 
 // After the pass, for the executed segments: the triangle counter, the
@@ -2973,12 +2976,12 @@ void RestoreRaw(const Job& j, const uint8_t* executed) {
     const VarRestore& vr = j.varRest[k];
     if (!executed[vr.seg]) continue;
     void* value = vr.value;
-    if (vr.e) {
-      // The entry the segment's list drew with (PlanSegRaw's re-record chain).
-      const TexEntry* e = vr.e;
-      for (const TexEntry* r = RedoOf(j, e); r; r = RedoOf(j, e)) e = r;
+    if (vr.set) {
+      const TexEntry* e = vr.set->e;
+      if (GBREC_FAULT(2))
+        for (const TexEntry* r = RedoOf(j, e); r; r = RedoOf(j, e)) e = r;
       ID3D11ShaderResourceView* v = nullptr;
-      if (TexPick(*e, vr.size, &v)) value = v;
+      if (TexPick(*e, vr.set->size, &v)) value = v;
     }
     (*reinterpret_cast<SetResFn**>(vr.var))[31](vr.var, value);
   }
@@ -4288,6 +4291,9 @@ void PlanSegRaw(Job& j, uint32_t k, bool swapAhead, Stat& st) {
     if (pf) TexPfAhead(j.segEnts, q, sg.entEnd);
     if (EntryStaleRaw(env, *j.segEnts[q], j.segEntVer[q])) {
       stale = true;
+      // Another slot's upkeep wiped the table and a texture of its own took this entry: what the segment draws with is not
+      // in it any more. Nothing to rebuild from, the segment is drawn stock.
+      if (j.segEnts[q]->id != j.segEntId[q] && !GBREC_FAULT(1)) return;
       if (!RedoEntryRaw(j, *j.segEnts[q], swapAhead, st)) return;
     }
   }
@@ -4318,6 +4324,7 @@ void PlanSegRaw(Job& j, uint32_t k, bool swapAhead, Stat& st) {
     for (const TexEntry* r = RedoOf(j, e); r; r = RedoOf(j, e)) e = r;
     j.segEnts[q] = e;
     j.segEntVer[q] = e->version.load(std::memory_order_relaxed);
+    j.segEntId[q] = e->id;
   }
   if (j.redoCl[k]) {
     j.redoCl[k]->Release();
