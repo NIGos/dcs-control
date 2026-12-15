@@ -1,0 +1,344 @@
+compute_cull_bench, RTX 5090, 2026-12-15. Rule: head of compute_cull_bench.cpp, written before the first timed run.
+Scenes (make_scene.py; GpuDedup captures of 2026-11-17, DCS 2.9.30; geometry from the terrain file installed on 2026-12-15):
+  low_f2, low_f1 = dense low flight, F2 / F1; ramp_f2, ramp_f1 = Germany ramp. The terrain was updated after the captures:
+  triangles with geometry 95 % / 97 % / 91 % / 73 % of the captured ones; most patches differ a little in size from the captured ones.
+  Simple pixel shader, one colour target. Boxes and index pool are built on the CPU before timing: that cost is not measured.
+
+1. IDENTITY (shared hold, no timing): the recorded frame, then 40 random cameras a scene
+== run 1, low_f2
+scene low_f2.ccr, adapter NVIDIA GeForce RTX 5090
+draws 127 + 135, triangles 5445765 + 6001065 (99.93 % in culled draws); DCS's GPU stamps of these draws 328 + 375 us
+terrain pixels 55.1 % + 54.7 %
+tri   view 0: colour 0, depth 0 px differ; 11153 live groups  view 1: colour 0, depth 0 px differ; 11539 live groups; survivors 5.51 %; pool 215.9 MB, survivor indices 3.6 MB (worst case 68.6 MB)
+c4    view 0: colour 0, depth 0 px differ; 13191 live groups  view 1: colour 0, depth 0 px differ; 13667 live groups; survivors 12.48 %; pool 57.6 MB, survivor indices 8.4 MB (worst case 68.6 MB)
+c8    view 0: colour 0, depth 0 px differ; 13528 live groups  view 1: colour 0, depth 0 px differ; 14022 live groups; survivors 18.12 %; pool 53.1 MB, survivor indices 12.1 MB (worst case 68.6 MB)
+c16   view 0: colour 0, depth 0 px differ; 13781 live groups  view 1: colour 0, depth 0 px differ; 14321 live groups; survivors 25.30 %; pool 50.9 MB, survivor indices 16.9 MB (worst case 68.6 MB)
+identity: bit-identical in every arm
+pool: 6226704 triangles in 24385 groups, up to 23487 groups a view; 3.45 M vertices with the next LOD
+other cameras: 40, 320 images compared, 0 differ; mean terrain cover 58 %
+== run 1, low_f1
+scene low_f1.ccr, adapter NVIDIA GeForce RTX 5090
+draws 133 + 137, triangles 8328181 + 8790790 (100.00 % in culled draws); DCS's GPU stamps of these draws 510 + 536 us
+terrain pixels 35.4 % + 35.6 %
+tri   view 0: colour 0, depth 0 px differ; 13419 live groups  view 1: colour 0, depth 0 px differ; 14470 live groups; survivors 5.35 %; pool 312.4 MB, survivor indices 5.4 MB (worst case 100.6 MB)
+c4    view 0: colour 0, depth 0 px differ; 14940 live groups  view 1: colour 0, depth 0 px differ; 15658 live groups; survivors 9.51 %; pool 84.8 MB, survivor indices 9.5 MB (worst case 100.6 MB)
+c8    view 0: colour 0, depth 0 px differ; 15350 live groups  view 1: colour 0, depth 0 px differ; 16055 live groups; survivors 13.77 %; pool 78.2 MB, survivor indices 13.8 MB (worst case 100.6 MB)
+c16   view 0: colour 0, depth 0 px differ; 15664 live groups  view 1: colour 0, depth 0 px differ; 16383 live groups; survivors 19.11 %; pool 74.9 MB, survivor indices 19.2 MB (worst case 100.6 MB)
+identity: bit-identical in every arm
+pool: 9175079 triangles in 35913 groups, up to 34407 groups a view; 4.94 M vertices with the next LOD
+other cameras: 40, 320 images compared, 0 differ; mean terrain cover 28 %
+== run 1, ramp_f2
+scene ramp_f2.ccr, adapter NVIDIA GeForce RTX 5090
+draws 121 + 125, triangles 4126190 + 4486749 (99.85 % in culled draws); DCS's GPU stamps of these draws 250 + 277 us
+terrain pixels 55.9 % + 55.5 %
+tri   view 0: colour 0, depth 0 px differ; 9545 live groups  view 1: colour 0, depth 0 px differ; 10833 live groups; survivors 8.52 %; pool 162.7 MB, survivor indices 4.3 MB (worst case 51.3 MB)
+c4    view 0: colour 0, depth 0 px differ; 10398 live groups  view 1: colour 0, depth 0 px differ; 11848 live groups; survivors 21.60 %; pool 42.5 MB, survivor indices 11.3 MB (worst case 51.3 MB)
+c8    view 0: colour 0, depth 0 px differ; 10542 live groups  view 1: colour 0, depth 0 px differ; 12027 live groups; survivors 29.02 %; pool 39.2 MB, survivor indices 15.2 MB (worst case 51.3 MB)
+c16   view 0: colour 0, depth 0 px differ; 10666 live groups  view 1: colour 0, depth 0 px differ; 12182 live groups; survivors 37.08 %; pool 37.5 MB, survivor indices 19.4 MB (worst case 51.3 MB)
+identity: bit-identical in every arm
+pool: 4596401 triangles in 18006 groups, up to 17551 groups a view; 2.62 M vertices with the next LOD
+other cameras: 40, 320 images compared, 0 differ; mean terrain cover 59 %
+== run 1, ramp_f1
+scene ramp_f1.ccr, adapter NVIDIA GeForce RTX 5090
+draws 56 + 56, triangles 1091398 + 1105760 (99.20 % in culled draws); DCS's GPU stamps of these draws 85 + 89 us
+terrain pixels 38.0 % + 37.5 %
+tri   view 0: colour 0, depth 0 px differ; 3539 live groups  view 1: colour 0, depth 0 px differ; 3587 live groups; survivors 27.15 %; pool 53.4 MB, survivor indices 3.4 MB (worst case 12.6 MB)
+c4    view 0: colour 0, depth 0 px differ; 3396 live groups  view 1: colour 0, depth 0 px differ; 3448 live groups; survivors 31.05 %; pool 10.8 MB, survivor indices 4.0 MB (worst case 12.6 MB)
+c8    view 0: colour 0, depth 0 px differ; 3420 live groups  view 1: colour 0, depth 0 px differ; 3483 live groups; survivors 40.15 %; pool 10.0 MB, survivor indices 5.2 MB (worst case 12.6 MB)
+c16   view 0: colour 0, depth 0 px differ; 3439 live groups  view 1: colour 0, depth 0 px differ; 3501 live groups; survivors 49.74 %; pool 9.5 MB, survivor indices 6.4 MB (worst case 12.6 MB)
+identity: bit-identical in every arm
+pool: 1167909 triangles in 4581 groups, up to 4303 groups a view; 0.95 M vertices with the next LOD
+other cameras: 40, 320 images compared, 0 differ; mean terrain cover 33 %
+
+2. TIMES, two runs, exclusive quiet lock
+2026-12-15T09:37:06.9149986+01:00 GPU use before: 0 %
+== run 1, low_f2
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.5696   0.5582   0.5764   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.5675   0.5572   0.5752   +0.0017 [-0.0001, +0.0036] ms
+tri        0.3834   0.3803   0.3918   +0.1845 [+0.1828, +0.1860] ms
+c4         0.2515   0.2454   0.2590   +0.3179 [+0.3164, +0.3191] ms
+c8         0.2510   0.2462   0.2567   +0.3177 [+0.3153, +0.3197] ms
+c16        0.2784   0.2743   0.2836   +0.2907 [+0.2889, +0.2918] ms
+tri-cs     0.3313   0.3281   0.3350   +0.2376 [+0.2359, +0.2384] ms
+c4-cs      0.1526   0.1486   0.1540   +0.4176 [+0.4160, +0.4186] ms
+c8-cs      0.1192   0.1167   0.1204   +0.4500 [+0.4491, +0.4515] ms
+c16-cs     0.1040   0.1029   0.1051   +0.4653 [+0.4640, +0.4666] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0153   0.0142   0.0179   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0152   0.0142   0.0183   added -0.0001 [-0.0002, +0.0001] ms
+tri        0.0482   0.0439   0.0567   added +0.0328 [+0.0320, +0.0335] ms
+c4         0.0237   0.0225   0.0308   added +0.0085 [+0.0083, +0.0088] ms
+c8         0.0235   0.0224   0.0313   added +0.0084 [+0.0083, +0.0087] ms
+c16        0.0234   0.0224   0.0329   added +0.0085 [+0.0082, +0.0087] ms
+== run 1, low_f1
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.8931   0.8816   0.9028   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.8916   0.8813   0.8997   +0.0023 [+0.0007, +0.0043] ms
+tri        0.5984   0.5945   0.6067   +0.2935 [+0.2927, +0.2945] ms
+c4         0.3048   0.2994   0.3102   +0.5875 [+0.5865, +0.5896] ms
+c8         0.3108   0.3066   0.3164   +0.5820 [+0.5801, +0.5832] ms
+c16        0.3465   0.3426   0.3529   +0.5460 [+0.5438, +0.5477] ms
+tri-cs     0.5195   0.5154   0.5234   +0.3738 [+0.3724, +0.3750] ms
+c4-cs      0.1881   0.1854   0.1895   +0.7059 [+0.7039, +0.7071] ms
+c8-cs      0.1548   0.1525   0.1560   +0.7387 [+0.7369, +0.7401] ms
+c16-cs     0.1398   0.1388   0.1406   +0.7533 [+0.7515, +0.7555] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0154   0.0144   0.0176   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0155   0.0144   0.0181   added +0.0001 [-0.0001, +0.0003] ms
+tri        0.0571   0.0526   0.0676   added +0.0417 [+0.0407, +0.0423] ms
+c4         0.0239   0.0222   0.0310   added +0.0085 [+0.0083, +0.0086] ms
+c8         0.0235   0.0223   0.0314   added +0.0084 [+0.0081, +0.0085] ms
+c16        0.0236   0.0223   0.0310   added +0.0083 [+0.0081, +0.0086] ms
+== run 1, ramp_f2
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.4258   0.4151   0.4316   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.4233   0.4136   0.4304   +0.0018 [-0.0006, +0.0030] ms
+tri        0.3234   0.3188   0.3307   +0.1004 [+0.0985, +0.1019] ms
+c4         0.2606   0.2553   0.2666   +0.1635 [+0.1624, +0.1649] ms
+c8         0.2540   0.2489   0.2598   +0.1704 [+0.1685, +0.1720] ms
+c16        0.2701   0.2666   0.2753   +0.1537 [+0.1518, +0.1554] ms
+tri-cs     0.2585   0.2542   0.2612   +0.1667 [+0.1650, +0.1681] ms
+c4-cs      0.1435   0.1410   0.1448   +0.2823 [+0.2798, +0.2832] ms
+c8-cs      0.1101   0.1069   0.1117   +0.3152 [+0.3129, +0.3159] ms
+c16-cs     0.0952   0.0942   0.0965   +0.3302 [+0.3281, +0.3315] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0143   0.0133   0.0160   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0141   0.0133   0.0162   added -0.0001 [-0.0003, +0.0001] ms
+tri        0.0418   0.0383   0.0460   added +0.0270 [+0.0263, +0.0278] ms
+c4         0.0218   0.0211   0.0267   added +0.0080 [+0.0078, +0.0082] ms
+c8         0.0221   0.0212   0.0280   added +0.0080 [+0.0078, +0.0084] ms
+c16        0.0219   0.0211   0.0294   added +0.0079 [+0.0078, +0.0081] ms
+== run 1, ramp_f1
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.1147   0.1068   0.1211   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.1145   0.1060   0.1209   -0.0001 [-0.0010, +0.0011] ms
+tri        0.1263   0.1208   0.1330   -0.0119 [-0.0129, -0.0108] ms
+c4         0.1484   0.1444   0.1531   -0.0347 [-0.0359, -0.0338] ms
+c8         0.1263   0.1231   0.1303   -0.0121 [-0.0134, -0.0112] ms
+c16        0.1196   0.1170   0.1238   -0.0056 [-0.0073, -0.0045] ms
+tri-cs     0.0732   0.0684   0.0749   +0.0420 [+0.0407, +0.0428] ms
+c4-cs      0.0984   0.0954   0.1008   +0.0157 [+0.0150, +0.0169] ms
+c8-cs      0.0682   0.0655   0.0697   +0.0472 [+0.0456, +0.0485] ms
+c16-cs     0.0530   0.0509   0.0545   +0.0616 [+0.0602, +0.0635] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0065   0.0061   0.0092   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0066   0.0061   0.0091   added +0.0000 [-0.0001, +0.0000] ms
+tri        0.0170   0.0162   0.0246   added +0.0105 [+0.0103, +0.0107] ms
+c4         0.0118   0.0113   0.0206   added +0.0054 [+0.0052, +0.0054] ms
+c8         0.0119   0.0114   0.0222   added +0.0054 [+0.0053, +0.0055] ms
+c16        0.0118   0.0113   0.0206   added +0.0053 [+0.0053, +0.0054] ms
+== run 2, low_f2
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.5698   0.5583   0.5795   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.5677   0.5579   0.5775   +0.0020 [-0.0001, +0.0036] ms
+tri        0.3840   0.3803   0.3943   +0.1828 [+0.1800, +0.1848] ms
+c4         0.2525   0.2467   0.2612   +0.3173 [+0.3150, +0.3185] ms
+c8         0.2513   0.2468   0.2598   +0.3184 [+0.3161, +0.3198] ms
+c16        0.2787   0.2744   0.2879   +0.2905 [+0.2882, +0.2927] ms
+tri-cs     0.3314   0.3287   0.3363   +0.2363 [+0.2334, +0.2380] ms
+c4-cs      0.1526   0.1485   0.1545   +0.4179 [+0.4162, +0.4193] ms
+c8-cs      0.1194   0.1166   0.1208   +0.4505 [+0.4490, +0.4518] ms
+c16-cs     0.1040   0.1030   0.1065   +0.4659 [+0.4641, +0.4670] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0151   0.0140   0.0179   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0151   0.0141   0.0176   added +0.0000 [-0.0002, +0.0003] ms
+tri        0.0488   0.0440   0.0570   added +0.0329 [+0.0320, +0.0341] ms
+c4         0.0233   0.0221   0.0335   added +0.0084 [+0.0081, +0.0087] ms
+c8         0.0239   0.0222   0.0335   added +0.0087 [+0.0085, +0.0091] ms
+c16        0.0239   0.0223   0.0334   added +0.0087 [+0.0083, +0.0090] ms
+== run 2, low_f1
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.8927   0.8820   0.9017   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.8912   0.8813   0.9000   +0.0014 [-0.0008, +0.0034] ms
+tri        0.5981   0.5939   0.6060   +0.2936 [+0.2923, +0.2949] ms
+c4         0.3049   0.2990   0.3102   +0.5875 [+0.5863, +0.5890] ms
+c8         0.3106   0.3066   0.3166   +0.5811 [+0.5792, +0.5824] ms
+c16        0.3465   0.3429   0.3519   +0.5460 [+0.5440, +0.5479] ms
+tri-cs     0.5190   0.5149   0.5222   +0.3737 [+0.3723, +0.3746] ms
+c4-cs      0.1881   0.1852   0.1895   +0.7052 [+0.7030, +0.7062] ms
+c8-cs      0.1549   0.1526   0.1561   +0.7379 [+0.7361, +0.7390] ms
+c16-cs     0.1397   0.1389   0.1405   +0.7529 [+0.7508, +0.7546] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0164   0.0132   0.0201   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0162   0.0125   0.0198   added -0.0001 [-0.0002, +0.0001] ms
+tri        0.0628   0.0517   0.0827   added +0.0454 [+0.0427, +0.0515] ms
+c4         0.0255   0.0209   0.0353   added +0.0092 [+0.0087, +0.0098] ms
+c8         0.0262   0.0215   0.0368   added +0.0095 [+0.0089, +0.0106] ms
+c16        0.0257   0.0214   0.0375   added +0.0090 [+0.0086, +0.0098] ms
+== run 2, ramp_f2
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.4261   0.4155   0.4355   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.4237   0.4146   0.4337   +0.0018 [-0.0005, +0.0041] ms
+tri        0.3237   0.3187   0.3343   +0.0995 [+0.0968, +0.1022] ms
+c4         0.2615   0.2553   0.2701   +0.1643 [+0.1626, +0.1658] ms
+c8         0.2544   0.2487   0.2635   +0.1716 [+0.1695, +0.1734] ms
+c16        0.2710   0.2667   0.2777   +0.1539 [+0.1523, +0.1568] ms
+tri-cs     0.2588   0.2542   0.2628   +0.1660 [+0.1626, +0.1679] ms
+c4-cs      0.1439   0.1412   0.1454   +0.2828 [+0.2808, +0.2841] ms
+c8-cs      0.1105   0.1074   0.1120   +0.3161 [+0.3140, +0.3171] ms
+c16-cs     0.0954   0.0943   0.0971   +0.3308 [+0.3280, +0.3322] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0144   0.0132   0.0168   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0142   0.0132   0.0174   added -0.0001 [-0.0003, +0.0001] ms
+tri        0.0421   0.0383   0.0505   added +0.0277 [+0.0269, +0.0283] ms
+c4         0.0221   0.0210   0.0300   added +0.0080 [+0.0079, +0.0084] ms
+c8         0.0223   0.0210   0.0300   added +0.0083 [+0.0079, +0.0086] ms
+c16        0.0221   0.0209   0.0316   added +0.0081 [+0.0078, +0.0085] ms
+== run 2, ramp_f1
+identity: bit-identical in every arm
+GPU, both periphery views, 300 rounds in random order
+arm        median      p10      p90   saved against stock: paired median [95 %]
+stock      0.1146   0.1064   0.1211   +0.0000 [+0.0000, +0.0000] ms
+stockB     0.1148   0.1056   0.1214   -0.0008 [-0.0018, +0.0007] ms
+tri        0.1261   0.1207   0.1328   -0.0121 [-0.0134, -0.0106] ms
+c4         0.1487   0.1445   0.1535   -0.0346 [-0.0359, -0.0336] ms
+c8         0.1261   0.1232   0.1301   -0.0124 [-0.0134, -0.0111] ms
+c16        0.1195   0.1172   0.1240   -0.0059 [-0.0080, -0.0045] ms
+tri-cs     0.0732   0.0686   0.0751   +0.0417 [+0.0404, +0.0427] ms
+c4-cs      0.0988   0.0955   0.1009   +0.0156 [+0.0147, +0.0167] ms
+c8-cs      0.0682   0.0655   0.0698   +0.0467 [+0.0452, +0.0483] ms
+c16-cs     0.0530   0.0509   0.0545   +0.0614 [+0.0596, +0.0633] ms
+calling thread, both views (recording, uploads, dispatches, replay), 400 rounds
+stock      0.0064   0.0060   0.0076   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0065   0.0060   0.0079   added +0.0000 [+0.0000, +0.0001] ms
+tri        0.0169   0.0163   0.0206   added +0.0105 [+0.0104, +0.0106] ms
+c4         0.0117   0.0113   0.0172   added +0.0054 [+0.0053, +0.0055] ms
+c8         0.0117   0.0113   0.0164   added +0.0054 [+0.0053, +0.0054] ms
+c16        0.0117   0.0113   0.0176   added +0.0053 [+0.0053, +0.0054] ms
+
+3. CALLING THREAD, warm and cold caches, two runs, exclusive quiet lock (--reps 0: no GPU part)
+== run 1, low_f2
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0154   0.0142   0.0176   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0154   0.0141   0.0181   added +0.0001 [+0.0000, +0.0003] ms
+tri        0.0521   0.0477   0.0633   added +0.0366 [+0.0354, +0.0373] ms
+c4         0.0235   0.0222   0.0310   added +0.0083 [+0.0081, +0.0085] ms
+c8         0.0236   0.0222   0.0328   added +0.0084 [+0.0081, +0.0087] ms
+c16        0.0237   0.0222   0.0335   added +0.0085 [+0.0083, +0.0088] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0316   0.0228   0.0430   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0312   0.0233   0.0412   added -0.0013 [-0.0029, -0.0003] ms
+tri        0.0797   0.0661   0.1119   added +0.0506 [+0.0461, +0.0543] ms
+c4         0.0559   0.0436   0.0731   added +0.0241 [+0.0217, +0.0268] ms
+c8         0.0541   0.0396   0.0726   added +0.0220 [+0.0190, +0.0255] ms
+c16        0.0543   0.0406   0.0715   added +0.0218 [+0.0196, +0.0249] ms
+== run 1, low_f1
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0160   0.0146   0.0184   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0159   0.0147   0.0184   added -0.0001 [-0.0003, +0.0001] ms
+tri        0.0643   0.0594   0.0797   added +0.0483 [+0.0473, +0.0492] ms
+c4         0.0246   0.0229   0.0322   added +0.0086 [+0.0083, +0.0088] ms
+c8         0.0245   0.0227   0.0340   added +0.0088 [+0.0086, +0.0092] ms
+c16        0.0245   0.0229   0.0330   added +0.0087 [+0.0084, +0.0089] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0327   0.0245   0.0436   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0319   0.0239   0.0423   added -0.0008 [-0.0021, +0.0011] ms
+tri        0.0882   0.0756   0.1127   added +0.0561 [+0.0534, +0.0603] ms
+c4         0.0516   0.0419   0.0693   added +0.0208 [+0.0185, +0.0229] ms
+c8         0.0525   0.0406   0.0668   added +0.0202 [+0.0181, +0.0222] ms
+c16        0.0507   0.0399   0.0716   added +0.0186 [+0.0172, +0.0204] ms
+== run 1, ramp_f2
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0141   0.0131   0.0158   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0140   0.0132   0.0163   added +0.0001 [-0.0002, +0.0003] ms
+tri        0.0453   0.0412   0.0522   added +0.0309 [+0.0303, +0.0317] ms
+c4         0.0217   0.0209   0.0277   added +0.0080 [+0.0079, +0.0082] ms
+c8         0.0217   0.0209   0.0264   added +0.0078 [+0.0075, +0.0080] ms
+c16        0.0218   0.0209   0.0256   added +0.0079 [+0.0078, +0.0082] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0300   0.0219   0.0438   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0308   0.0224   0.0417   added +0.0006 [-0.0010, +0.0010] ms
+tri        0.0738   0.0601   0.1071   added +0.0456 [+0.0436, +0.0477] ms
+c4         0.0537   0.0379   0.0781   added +0.0253 [+0.0224, +0.0270] ms
+c8         0.0552   0.0393   0.0770   added +0.0252 [+0.0224, +0.0274] ms
+c16        0.0537   0.0392   0.0756   added +0.0239 [+0.0219, +0.0269] ms
+== run 1, ramp_f1
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0065   0.0061   0.0074   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0065   0.0062   0.0074   added +0.0000 [-0.0001, +0.0001] ms
+tri        0.0185   0.0179   0.0211   added +0.0120 [+0.0119, +0.0121] ms
+c4         0.0119   0.0115   0.0137   added +0.0054 [+0.0053, +0.0055] ms
+c8         0.0119   0.0115   0.0141   added +0.0054 [+0.0053, +0.0055] ms
+c16        0.0119   0.0115   0.0134   added +0.0054 [+0.0053, +0.0055] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0172   0.0121   0.0259   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0175   0.0114   0.0268   added +0.0005 [-0.0006, +0.0015] ms
+tri        0.0454   0.0333   0.0637   added +0.0288 [+0.0264, +0.0314] ms
+c4         0.0389   0.0270   0.0555   added +0.0218 [+0.0197, +0.0235] ms
+c8         0.0389   0.0275   0.0539   added +0.0213 [+0.0195, +0.0248] ms
+c16        0.0385   0.0272   0.0556   added +0.0216 [+0.0198, +0.0229] ms
+== run 2, low_f2
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0151   0.0141   0.0176   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0152   0.0141   0.0179   added +0.0001 [+0.0000, +0.0003] ms
+tri        0.0519   0.0477   0.0627   added +0.0364 [+0.0355, +0.0375] ms
+c4         0.0230   0.0220   0.0304   added +0.0081 [+0.0079, +0.0084] ms
+c8         0.0232   0.0221   0.0305   added +0.0084 [+0.0082, +0.0086] ms
+c16        0.0231   0.0220   0.0329   added +0.0082 [+0.0079, +0.0085] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0374   0.0257   0.0498   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0365   0.0250   0.0481   added -0.0012 [-0.0020, +0.0001] ms
+tri        0.0945   0.0695   0.1304   added +0.0573 [+0.0506, +0.0660] ms
+c4         0.0643   0.0471   0.0867   added +0.0287 [+0.0248, +0.0311] ms
+c8         0.0637   0.0458   0.0862   added +0.0254 [+0.0217, +0.0295] ms
+c16        0.0640   0.0475   0.0855   added +0.0270 [+0.0246, +0.0290] ms
+== run 2, low_f1
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0159   0.0146   0.0188   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0159   0.0146   0.0192   added +0.0001 [-0.0002, +0.0003] ms
+tri        0.0656   0.0591   0.0843   added +0.0492 [+0.0477, +0.0503] ms
+c4         0.0247   0.0226   0.0343   added +0.0088 [+0.0085, +0.0095] ms
+c8         0.0244   0.0225   0.0352   added +0.0087 [+0.0084, +0.0092] ms
+c16        0.0244   0.0225   0.0356   added +0.0087 [+0.0083, +0.0095] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0357   0.0260   0.0476   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0356   0.0253   0.0485   added -0.0006 [-0.0013, +0.0008] ms
+tri        0.0981   0.0785   0.1360   added +0.0622 [+0.0581, +0.0716] ms
+c4         0.0607   0.0417   0.0829   added +0.0234 [+0.0198, +0.0292] ms
+c8         0.0588   0.0411   0.0780   added +0.0222 [+0.0199, +0.0263] ms
+c16        0.0567   0.0406   0.0809   added +0.0208 [+0.0186, +0.0241] ms
+== run 2, ramp_f2
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0141   0.0086   0.0179   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0142   0.0086   0.0178   added +0.0000 [-0.0002, +0.0001] ms
+tri        0.0443   0.0338   0.0629   added +0.0295 [+0.0281, +0.0329] ms
+c4         0.0228   0.0148   0.0348   added +0.0085 [+0.0079, +0.0097] ms
+c8         0.0223   0.0150   0.0354   added +0.0082 [+0.0078, +0.0090] ms
+c16        0.0220   0.0147   0.0342   added +0.0080 [+0.0076, +0.0089] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0275   0.0208   0.0368   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0283   0.0205   0.0385   added +0.0003 [-0.0007, +0.0020] ms
+tri        0.0710   0.0573   0.0999   added +0.0435 [+0.0409, +0.0469] ms
+c4         0.0502   0.0374   0.0707   added +0.0220 [+0.0202, +0.0252] ms
+c8         0.0492   0.0386   0.0721   added +0.0210 [+0.0198, +0.0238] ms
+c16        0.0481   0.0382   0.0658   added +0.0208 [+0.0188, +0.0229] ms
+== run 2, ramp_f1
+calling thread, both views (recording, uploads, dispatches, replay), warm caches, 400 rounds
+stock      0.0065   0.0060   0.0079   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0066   0.0061   0.0077   added +0.0001 [+0.0000, +0.0002] ms
+tri        0.0184   0.0177   0.0230   added +0.0120 [+0.0118, +0.0121] ms
+c4         0.0117   0.0113   0.0156   added +0.0053 [+0.0052, +0.0054] ms
+c8         0.0118   0.0113   0.0153   added +0.0054 [+0.0053, +0.0055] ms
+c16        0.0117   0.0113   0.0153   added +0.0053 [+0.0052, +0.0054] ms
+calling thread, both views (recording, uploads, dispatches, replay), cold caches, 200 rounds
+stock      0.0160   0.0112   0.0240   added +0.0000 [+0.0000, +0.0000] ms
+stockB     0.0157   0.0112   0.0242   added -0.0003 [-0.0010, +0.0012] ms
+tri        0.0422   0.0317   0.0601   added +0.0254 [+0.0237, +0.0274] ms
+c4         0.0370   0.0266   0.0506   added +0.0209 [+0.0184, +0.0225] ms
+c8         0.0372   0.0265   0.0524   added +0.0208 [+0.0197, +0.0220] ms
+c16        0.0364   0.0263   0.0514   added +0.0204 [+0.0187, +0.0219] ms
