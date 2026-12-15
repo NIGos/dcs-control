@@ -332,3 +332,5 @@ To publish a notice:
 
   A developer build goes to `artifacts\native\dcsqvcull-dev` and runs the parts' own tests; the release never takes it.
   The CMake options of the same names do the same for a hand-made build folder.
+  Known failure there: with `QV_FOCUS_TWIN_TESTS=1` the focus twin check "key 1 without DCS's modules installs nothing"
+  fails since 1073d668 (2026-12-11, before the tests were split): the retired part sets state -1, the check still expects 0.
