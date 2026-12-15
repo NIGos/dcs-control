@@ -2048,17 +2048,22 @@ void ReleaseSsaoObjects() {
   if (g_ssao.fpVs) g_ssao.fpVs->Release(), g_ssao.fpVs = nullptr;
 }
 
-std::mutex g_installMu;  // a worker that outlived the stop's wait for it must not install again behind Shutdown
+// g_stopping, once set, stays (the next payload is another module): a worker that outlived the stop's wait for it does not
+// install again behind Shutdown. No lock: published first, then the stop looked at, so one of the two takes it back.
 bool Install() {
+  if (g_stopping.load()) return false;
   if (g_installed.load()) return true;
-  std::lock_guard<std::mutex> lock(g_installMu);
-  if (g_stopping.load()) return false;  // for good: the next payload is another module
   if (!AcquireDcs()) return false;
   for (int k = 0; k < kDkCount; ++k) g_slot[k] = DcsQv_ContextSlot(kDkNames[k]);
   for (int k = 0; k < kDkCount; ++k)
     if (g_slot[k] < 0) return false;
   ptiming::Install();
   ptiming::g_earlyBoundary = &OnBoundary;
+  if (g_stopping.load()) {
+    ptiming::BoundaryFn me = &OnBoundary;
+    ptiming::g_earlyBoundary.compare_exchange_strong(me, nullptr);
+    return false;
+  }
   g_installed = true;
   return true;
 }
@@ -2299,10 +2304,7 @@ void AtStart(int censusKey) {
 }
 
 void Shutdown() {
-  {
-    std::lock_guard<std::mutex> lock(g_installMu);
-    g_stopping = true;
-  }
+  g_stopping = true;
   g_mask = 0;  // the hot-air intercept passes everything through from now on
   sfilt::GuardDrop(sfilt::kGuardHeat);
   {
@@ -2310,9 +2312,9 @@ void Shutdown() {
     ptiming::g_intercept2.compare_exchange_strong(me, nullptr);
   }
   const bool wasIn = g_installed.exchange(false);
+  ptiming::BoundaryFn me = &OnBoundary;
+  ptiming::g_earlyBoundary.compare_exchange_strong(me, nullptr);
   if (wasIn) {
-    ptiming::BoundaryFn me = &OnBoundary;
-    ptiming::g_earlyBoundary.compare_exchange_strong(me, nullptr);
     Sleep(50);  // a draw inside Pre finishes (g_stopping is set)
   }
   // F3: a draw still inside the indirect hook (a driver wait) would bind released objects in its Post and release

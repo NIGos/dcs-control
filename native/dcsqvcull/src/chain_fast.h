@@ -1416,7 +1416,7 @@ void FpOnSet(ID3D11DeviceContext* c) {
   if (FpJob* j = g_fpJob.load()) FpStep(c, j);
   if (outer) g_fpIn.store(false, std::memory_order_release);
 }
-// Shutdown, the job already taken away: false after a second, its objects then stay.
+// The job already taken away (Shutdown, or given up after 20 s): false after a second, its objects then stay.
 bool FpLeft() {
   for (int i = 0; i < 200 && g_fpIn.load(); ++i) Sleep(5);
   return !g_fpIn.load();
@@ -1557,6 +1557,11 @@ void IdentTick(uint32_t mask) {
     if (st != 3 && st != -1 && now - j->t0 <= 20000) return;
     g_fpLive = false;
     g_fpJob = nullptr;
+    if (!FpLeft()) {  // given up while the render thread is inside it: what it uses stays
+      ++g_candTested, ++g_candRejected;
+      g_fpDone.push_back(j);
+      return;
+    }
     int cases = 0;
     const bool pass = st == 3 && FpEvaluate(*j, &cases);
     ++g_candTested;

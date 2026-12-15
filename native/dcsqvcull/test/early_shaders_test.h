@@ -689,7 +689,7 @@ void StopTests(Warp& w) {
   OnBoundary(&passObj, true, 0);
   g_ssao.job = nullptr;
   Check(!g_fault.load() && !g_inBoundary.load(), "early: stop: a boundary that starts after the stop does nothing");
-  Check(!Install() && !g_installed.load(), "early: stop: a worker that outlived the stop cannot install again");
+  Check(!eshd::Install() && !g_installed.load() && ptiming::g_earlyBoundary.load() != &OnBoundary, "early: stop: a worker that outlived the stop cannot install again");
   // a boundary under way at the stop arms the table before it leaves: the table is d3d11's again afterwards
   {
     void** vt = *reinterpret_cast<void***>(w.c);

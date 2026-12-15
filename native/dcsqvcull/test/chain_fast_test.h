@@ -543,16 +543,25 @@ void main(uint tid : SV_GroupIndex) {
     Check(!g_identOn.load() && vt[DcsQv_ContextSlot("Dispatch")] != reinterpret_cast<void*>(&H_IdDispatch) &&
               vt[DcsQv_ContextSlot("DispatchIndirect")] != reinterpret_cast<void*>(&H_IdDispatchIndirect),
           "chain fast id: probe hooks withdrawn once every kind is found");
-    {  // the stop while the render thread is inside a test job: the job stays; it is let go once the thread is out
-      FpJob* const j = new FpJob;
-      g_fpDone.push_back(j);
+    {  // the render thread inside a test job: given up after 20 s, then at the stop: the shader it tests is not let go
+      const auto refs = [](IUnknown* p) { return p->AddRef(), p->Release(); };
+      const ULONG before = refs(decoy);
+      FpJob* const a = new FpJob;
+      FpJob* const b = new FpJob;
+      for (FpJob* j : {a, b}) decoy->AddRef(), j->cand.cs = decoy, j->cand.kind = 0, j->state = 2, j->t0 = 0;
       g_fpIn = true;
+      g_fpJob = a, g_fpLive = true;
+      IdentTick(0x7);
+      Check(!g_fpJob.load() && a->cand.cs == decoy && refs(decoy) == before + 2, "chain fast id: a test job given up while the render thread is inside it: kept");
+      g_fpJob = b;
       Shutdown();
-      Check(!g_fpDone.empty() && g_fpDone.back() == j, "chain fast id: a stop while the render thread is inside a test job: the job stays");
+      Check(!g_fpJob.load() && b->cand.cs == decoy && refs(decoy) == before + 2, "chain fast id: a stop while the render thread is inside a test job: kept");
       g_fpIn = false;
+      decoy->Release(), delete b;
+      Shutdown();
+      Check(g_fpDone.empty() && refs(decoy) == before + 1, "chain fast id: nobody inside: the jobs are let go");
+      decoy->Release();
     }
-    Shutdown();
-    Check(g_fpDone.empty(), "chain fast id: nobody inside: the jobs are let go");
     Check(g_n.load() == 0 && g_found.load() == 0 && bound(pre[0]) == pre[0], "chain fast id: shutdown releases the pairs");
     for (TBuf* b : {&in, &out, &ain, &aout, &sb, &mb, &ib, &cbuf, &args}) b->Release();
     cb0->Release();
