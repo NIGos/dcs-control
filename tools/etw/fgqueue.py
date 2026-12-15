@@ -66,6 +66,8 @@ def main(argv=None):
                 return out('NO DATA', f'the capture failed: {s.get("why")}', 4)
             if s.get('eventsLost'):
                 return out('INVALID', f'{s["eventsLost"]} events lost', 3)
+            if s.get('eventsLost') is None:
+                print('note: the capture does not say whether events were lost; the matched completions are the only check')
         o.dump = os.path.join(o.dump, 'dump.txt')
     if not os.path.exists(o.dump):
         return out('NO DATA', f'no {o.dump} (etwcap.ps1 -ExportOnly <folder> after the flight)', 4)

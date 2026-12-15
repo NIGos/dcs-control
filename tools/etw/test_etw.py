@@ -233,6 +233,10 @@ def t_fgqueue():
         json.dump({'ok': True, 'eventsLost': 12, 'profile': 'gpuqueue'}, fh)
     code, out = run(fgqueue.main, [d])
     check('fgqueue: lost events: INVALID', code == 3 and 'INVALID' in out, out)
+    with open(os.path.join(d, 'status.json'), 'w') as fh:
+        json.dump({'ok': True, 'eventsLost': None, 'profile': 'gpuqueue'}, fh)
+    code, out = run(fgqueue.main, [d])
+    check('fgqueue: lost events not known: said, not taken for zero', code == 0 and 'does not say whether events were lost' in out, out)
     shutil.rmtree(d)
 
 
