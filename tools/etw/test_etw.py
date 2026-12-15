@@ -167,17 +167,25 @@ def t_waits():
     check('waits: all packets matched, waits included', matched == 250, matched)
     check('waits: copy engine 1 ms per 20, not the 11 since its submit', per.get(1) == 1.0, per)
     check('waits: 3D engine 10 + 1 ms, the gap of 2 ms behind the fence is idle', per.get(0) == 11.0, per)
+    # a packet behind wait 1 (over at 5 ms); wait 2, submitted after the packet, is over at 5.5, before the packet (6 ms)
+    n = {'0xa1': ('0xd1', 0)}
+    q = write(rundown(n, {'0xd1': 100}) + [x[1] for x in sorted(packet(Q0 + 10, Q0 + 5 * ms, '0xa1', 1, 4)
+              + packet(Q0 + 20, Q0 + 6 * ms, '0xa1', 2) + packet(Q0 + 30, Q0 + 11 * ms // 2, '0xa1', 3, 4), key=lambda x: x[0])])
+    c2, d2, _, s2, e2, _ = gpuqueue.load(q)
+    r2 = gpuqueue.engine_runs(c2, d2, s2, e2)[0][0]
+    check('waits: a later wait that is over first does not hide the one in front', [(r[1] - r[0]) / ms for r in r2] == [1.0], r2)
+    os.remove(q)
     check('waits: one row per queue', code == 0 and out.count('queue ') == 3, out)
     os.remove(p)
 
 
 def fg_trace(synth_packets=2, images=2, frames=60, late=False, extra=()):
     """A frame-generation trace: per 44 ms frame DCS 0-14 ms, two Cheeky packets of 1.7 ms, then two synthesizers (periphery,
-    focus): on the synthesis queue `synth_packets` packets of 0.2 ms each, two flow jobs of 0.8 ms on the optical-flow
-    engine and four 0.1 ms helpers; then `images` composer packets and as many of the runtime's. late = DCS's next work runs
+    focus), all on ONE D3D12 device as in DCS: on the synthesis queue `synth_packets` packets of 0.2 ms each, two flow jobs of 0.8 ms on the optical-flow
+    engine and two 0.05 ms helpers; then `images` composer packets and as many of the runtime's. late = DCS's next work runs
     into the synthesis."""
     ms, seq, ev = QF // 1000, 0, []
-    ctxs = {'0xb1': ('0xd1', 0), '0xb2': ('0xd2', 0), '0xb3': ('0xd3', 0), '0xb4': ('0xd3', 0), '0xb5': ('0xd3', 9), '0xb6': ('0xd3', 0),
+    ctxs = {'0xb1': ('0xd1', 0), '0xb2': ('0xd3', 0), '0xb8': ('0xd2', 0), '0xb3': ('0xd3', 0), '0xb4': ('0xd3', 0), '0xb5': ('0xd3', 9), '0xb6': ('0xd3', 0),
             '0xb7': ('0xd4', 0)}
     for f in range(frames):
         t = Q0 + QF + f * 44 * ms
@@ -196,7 +204,7 @@ def fg_trace(synth_packets=2, images=2, frames=60, late=False, extra=()):
         if late:
             add('0xb1', 18.4, 0.1)
         for i in range(images):
-            add('0xb6', 22 + i * 44 / images, 0.3)
+            add('0xb6', 22 + i * 44 / images, 0.3); add('0xb8', 22.31 + i * 44 / images, 0.1)
             add('0xb7', 22.5 + i * 44 / images, 0.98, 'pi_server.exe (200)')
     ev.sort(key=lambda x: x[0])
     return write(rundown(ctxs, {'0xd1': 100, '0xd2': 100, '0xd3': 100, '0xd4': 200}) + [x[1] for x in ev] + list(extra))
@@ -209,6 +217,10 @@ def t_fgqueue():
         check(f'fgqueue: {2 * packets} synthesis packets per frame = {word}', code == 0 and f'{2 * packets}.00 packets' in out and word in out, out)
         check('fgqueue: 2X from the composer, REPORT', '2.00 images per real frame' in out and 'REPORT' in out, out)
         os.remove(p)
+    check('fgqueue: Cheeky on OFXR\'s device is DLSS, the runtime inside DCS.exe is not',
+          any('DLSS (Cheeky)' in l and '3.400' in l for l in out.splitlines()) and
+          any('the runtime in DCS.exe' in l and '0.200' in l for l in out.splitlines()), out)
+    check('fgqueue: our share adds DLSS, synthesis, helpers and composer (5.40 ms)', 'our devices 5.40 ms' in out, out)
     check('fgqueue: Cheeky 3.40 ms, flow engine 2.00 ms, runtime 1.96 ms per real frame',
           all(x in out for x in ('3.400', '2.000', '1.960')), out)
     p = fg_trace(2, images=3)

@@ -104,13 +104,15 @@ def engine_runs(ctx, dev, sub, done):
         pk[ctx.get(h, (None, -1))[1]].append((end, s[0], pid, h, s[2]))
     runs = {}
     for node in sorted(pk):
-        last, gate, rr = None, {}, []
+        last, gate, rr = None, collections.defaultdict(list), []
         for end, s, pid, h, kind in sorted(pk[node], key=lambda p: p[0]):
             if kind not in BUSY_TYPES:      # neither occupies nor frees the engine: it holds back its own queue
-                gate[h] = (s, end)
+                gate[h].append((s, end))
                 continue
-            g = gate.get(h)
-            st = max(x for x in (s, last, g[1] if g and g[0] <= s else None) if x is not None)   # only a wait in FRONT of it
+            # only the waits in FRONT of it, and all of them: a later wait can be over before this packet is
+            front = [e for q, e in gate[h] if q <= s]
+            gate[h] = [w for w in gate[h] if w[0] > s]
+            st = max([s] + front + ([] if last is None else [last]))
             last = end if last is None else max(last, end)
             if st < end:
                 rr.append((st, end, pid, h, s))

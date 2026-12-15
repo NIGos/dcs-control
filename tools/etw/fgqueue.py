@@ -7,15 +7,15 @@ Input: a 10 s etwcap.ps1 -Profile gpuqueue capture taken while frame generation 
 ramp). Engine times by gpuqueue.py's model (fence waits are not work).
 
 Who is who, from the trace alone (DCS.exe's queues):
-  OFXR's device = the one that owns a queue on an engine with optical-flow jobs (an engine other than the 3D one, all of
-  whose DCS.exe queues belong to devices with their own 3D queues, several jobs per frame); among its 3D queues:
-    synthesis = packets in clusters (most gaps under 4 ms) with the most busy time; helpers = the other clustered ones;
-    composer = the one whose packets come alone, one per displayed image
-  DCS = the DCS.exe device with the most 3D time (Quad Views, Cheeky's copies and the engine hooks run inside it);
-  other DCS.exe devices = Cheeky's D3D12 device (DLSS); other processes by name (the runtime).
+  DCS = the DCS.exe device with the most 3D time (Quad Views, Cheeky's copies and the engine hooks run inside it)
+  OFXR's device = the one whose jobs on another engine (optical flow) fall inside the packet groups of one of its 3D
+  queues; that queue = synthesis. Its other 3D queues: helpers = those that work inside those groups (90 % of their
+  packets); of the rest the one with the shortest packets = composer (one packet per displayed image) and the others =
+  DLSS (Cheeky shares the D3D12 device with OFXR: D3D12 gives a process one device per adapter)
+  other DCS.exe devices = the runtime's part inside DCS.exe; other processes by name
 A real frame = one cluster of the synthesis queue.
 
-PRE-REGISTERED (2026-12-14, before any capture at 2X): no GO / NO-GO, it tells where the next work is worth doing.
+PRE-REGISTERED (2026-12-14, before any capture at 2X; who-is-who corrected 2026-12-15 on the 3X trace, also before any): no GO / NO-GO, it tells where the next work is worth doing.
   NO DATA   no dump, no optical flow, fewer than 50 real frames, or images per real frame off --images by over 0.15
   INVALID   events lost, or under 90 % of completions matched to a submit
   REPORT    otherwise, with these reads:
@@ -30,7 +30,7 @@ import argparse, bisect, collections, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpuqueue
 
-MIN_FRAMES, CLUSTER_MS, SPLIT_MS = 50, 4.0, 5.0
+MIN_FRAMES, SPLIT_MS = 50, 5.0
 KNOWN = {'cheeky': 3.47, 'synthesis': 1.11, 'helpers': 0.62, 'image': 0.30}
 
 
@@ -48,6 +48,12 @@ def clusters(rr, gap):
         else:
             groups.append([r])
     return groups
+
+
+def within(groups, t):
+    """Does t fall inside one of the groups (from its first packet's start to its last one's end)?"""
+    k = bisect.bisect_right(groups, t, key=lambda g: g[0][0]) - 1
+    return k >= 0 and t <= groups[k][-1][1]
 
 
 def main(argv=None):
@@ -92,30 +98,25 @@ def main(argv=None):
     if not by_dev:
         return out('NO DATA', f'no {o.process} packet on a 3D engine', 4)
     game = max(by_dev, key=lambda d: busy(by_dev[d]))
-    # the synthesis queue of every device but the game's that also works on another engine
     best = None
     for node, rr in runs.items():
         if node == three_d:
             continue
         for d in {device(r) for r in rr if r[2] in dcs} - {game}:
+            jobs = [r for r in rr if device(r) == d]
             queues = collections.defaultdict(list)
             for r in by_dev.get(d, []):
                 queues[r[3]].append(r)
-            clustered = {}
             for q, qr in queues.items():
-                qr.sort()
-                gaps = [b[0] - a[1] for a, b in zip(qr, qr[1:])]
-                if len(qr) >= MIN_FRAMES and sum(g < CLUSTER_MS * ms for g in gaps) >= 0.5 * len(gaps):
-                    clustered[q] = qr
-            if not clustered:
-                continue
-            q = max(clustered, key=lambda k: busy(clustered[k]))
-            jobs = [r for r in rr if device(r) == d]
-            if best is None or busy(jobs) > busy(best['jobs']):
-                best = dict(device=d, queue=q, synth=clustered[q], clustered=clustered, queues=queues, jobs=jobs, node=node)
+                groups = clusters(qr, SPLIT_MS * ms)
+                held = sum(within(groups, r[0]) for r in jobs)
+                if held >= 0.8 * len(jobs) and len(jobs) >= MIN_FRAMES:
+                    key = (busy(jobs), busy(qr))
+                    if best is None or key > best['key']:
+                        best = dict(key=key, device=d, queue=q, synth=qr, queues=queues, jobs=jobs, node=node, groups=groups)
     if best is None:
         return out('NO DATA', 'no optical flow beside a synthesis queue: frame generation off in this window?', 4)
-    groups = clusters(best['synth'], SPLIT_MS * ms)
+    groups = best['groups']
     if len(groups) < MIN_FRAMES + 2:
         return out('NO DATA', f'{len(groups)} real frames in the window (minimum {MIN_FRAMES + 2})', 4)
     # whole frames: from the first packet of the second cluster to that of the last
@@ -123,15 +124,25 @@ def main(argv=None):
     groups = groups[1:-1]
     n = len(groups)
     inside = lambda rr: [r for r in rr if a <= r[0] < b]
-    single = [inside(qr) for q, qr in best['queues'].items() if q not in best['clustered']]
-    composer = max(single, key=len, default=[])
+    helpers, alone = [], []
+    for q, qr in best['queues'].items():
+        qr = inside(qr)
+        if q == best['queue'] or not qr:
+            continue
+        if sum(within(groups, r[0]) for r in qr) >= 0.9 * len(qr):
+            helpers += qr
+        else:
+            alone.append(qr)
+    steady = sorted((x for x in alone if len(x) >= 0.9 * n), key=lambda x: busy(x) / len(x))
+    composer = steady[0] if steady else []
     images = len(composer) / n
-    helpers = inside(r for q, qr in best['clustered'].items() if q != best['queue'] for r in qr)
-    parts = [('DCS device (with Quad Views, Cheeky copies, hooks)', 'game', inside(by_dev[game]))]
-    parts += [('other DCS.exe device (Cheeky DLSS)', 'cheeky', inside(r for d, rr in by_dev.items() if d not in (game, best['device']) for r in rr)),
-              ('OFXR synthesis', 'synthesis', inside(best['synth'])), ('OFXR flow helpers', 'helpers', helpers),
-              ('OFXR composer', 'composer', composer)]
-    parts.append(('OFXR other queues', 'rest', [r for x in single if x is not composer for r in x]))
+    parts = [('DCS device (with Quad Views, Cheeky copies, hooks)', 'game', inside(by_dev[game])),
+             ('DLSS (Cheeky)', 'cheeky', [r for x in steady[1:] for r in x]),
+             ('OFXR synthesis', 'synthesis', inside(best['synth'])), ('OFXR flow helpers', 'helpers', helpers),
+             ('OFXR composer', 'composer', composer),
+             ('OFXR device, other', 'rest', [r for x in alone if not any(x is y for y in steady) for r in x]),
+             ('other DCS.exe devices (the runtime in DCS.exe)', 'indcs',
+              inside(r for d, rr in by_dev.items() if d not in (game, best['device']) for r in rr))]
     others = collections.defaultdict(list)
     for r in inside(runs[three_d]):
         if r[2] not in dcs:
