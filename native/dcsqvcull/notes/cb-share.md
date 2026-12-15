@@ -54,7 +54,22 @@ frame (the census prints the count).
 Only FX uploads are candidates (the call sites of `ApplyShaderBlock` in dx11backend). The camera buffers b5-b12 are written
 by the engine and are the ones the recorders, the fixation depth and the cockpit levers read: they stay out.
 
-## Counting rider (not built: the bench did not pass)
+## Counting rider as built (2026-12-15, for [prefilled slices](../../../docs/MEASUREMENTS.md#prefilled-constant-slices), Q62)
+
+`[Suite] CbShareCount=1` (default 0, live, measure only; `src/cb_share_count.h`). Smaller than the first plan below:
+
+- It watches FX Apply (SPassBlock vt[13]), not the D3D context. The uploads of `DX11ConstantBuffer::update` and maps are not
+  seen; in the two CPU captures of 12-14 FX Apply was 89-93 % of the constant upload time.
+- Of 16 frames two are hashed (repeats of bytes already sent in the frame, any buffer) and one is timed (clock around each
+  UpdateSubresource, the clock's cost removed). Its own time in a hashed frame is printed (`self_ms`).
+- The terrain census hooks the same slot and needs it untouched: run the rider after the census's last block, with
+  `[TerrainHold] On=0`. Whoever comes second waits and says so in the log. The same holds for `[D3D] FxApplySkip`.
+- Lines every 10 s: `cb share: ...` and `cb share time: ... net_ms=`, net = repeats a frame x (mean ns - 22).
+- Reader rule (Q62): INVALID under 200 hashed or 100 timed frames, with `table_full` or `unread` above 1 % of the uploads,
+  `lost` + `armed` above 20 % of the uploads of the timed frames, or uploads a frame more than 20 % apart between hashed and
+  timed frames. NO-GO at `net_ms` of 0.05 or less. Above it: the bench again with missed guesses, refills and observers.
+
+## First plan of the rider (not built)
 
 One recording on DCS 2.9.30, parked, in F2, without the draws our recorders took, is weak evidence. The rider counts the
 calls that are left today. It flies inside the terrain census flight (`dev/terrain-workers`, `fly-r12-thold.ps1`).

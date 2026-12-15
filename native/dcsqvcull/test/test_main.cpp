@@ -654,6 +654,7 @@ struct NgBuildPin {
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
+#include "cb_share_test.h"  // [Suite] CbShareCount: constant uploads repeated in a frame, their price (QV_CBSHARE_ONLY=1)
 #include "frame_budget_test.h"  // [Log] FrameBudget: buckets, residual, line, guard (QV_DIAG_ONLY=1; QV_BUDGET_PERF=1 cost)
 #include "contract_test.h"  // [Contract] frame contract: views, passes, content time, events, block (QV_CONTRACT_ONLY=1; QV_CONTRACT_PERF=1 cost)
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
@@ -943,6 +944,11 @@ int main(int argc, char** argv) {
   if (getenv("QV_DIAG_ONLY") || getenv("QV_BBOX_PERF") || getenv("QV_BUDGET_PERF")) {  // [Diag] field instruments and [Log] FrameBudget (QV_BBOX_PERF / QV_BUDGET_PERF: also their cost)
     diagtest::Run();
     fbtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_CBSHARE_ONLY")) {  // [Suite] CbShareCount
+    cbsharetest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2818,6 +2824,7 @@ int main(int argc, char** argv) {
     subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     diagtest::Run();
   }
+  if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)

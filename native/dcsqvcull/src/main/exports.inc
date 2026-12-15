@@ -242,6 +242,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   w1::Shutdown();       // W1: held-back water passes flushed by the render thread, the pass intercept out
   wmerge::Shutdown();   // F9: the sample add back to pass-through, the frustum tap out (no-op unless used)
   ShutdownContract();   // frame contract: taps out, render side drained, block closed (no-op unless [Contract] Enable ran)
+  cbshare::Uninstall();  // [Suite] CbShareCount: FX Apply's slot back (no-op unless used)
   ShutdownDiag();       // [Diag] instruments: boundary callback, terrain hooks, queries, ETW provider out (no-op unless used)
   gap::Stop();          // GPU map ([GapDev], development only): nothing ablated any more; its draw hooks leave with gpt's
   gpt::Shutdown();      // GPU pass timing's context-table hooks and xrEndFrame hook, if a phase was running

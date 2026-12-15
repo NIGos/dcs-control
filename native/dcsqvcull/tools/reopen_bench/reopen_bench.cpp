@@ -12,6 +12,21 @@
 //          masked 64-byte compares (AVX-512). Every arm must give the loop's answer for a change of any single dword
 //          under every mask, or the bench fails.
 //
+//   loop   the read-ahead as a lever would do it (terrain_ahead.h): DCS's loop over groups of records, with every check charged.
+//          The loop reads each record, item and material vtable, makes a virtual call that can reject the item, reads
+//          the item's later fields, then calls the material's draw (the work of "walk", its deep chain not prefetched).
+//          Arms: stock; the hook in, read-ahead at 1 .. 16 items. "tenth": 9 of 10 records rejected by the virtual call;
+//          "short": groups of 6 records. Rule, written before its first run: warm, the gain x 8,270 items must be
+//          above 0.05 ms (6.05 ns an item) at the default lookahead, or the lever is killed.
+//          The first run lost 18 ns at every lookahead, but its model was not valid: the next item's loads ran hidden
+//          under the long tail of the one before, while DCS's samples show 42-62 ns an item of stall on exactly these
+//          loads. Since then a drawn item ends in a fence (a d3d11 call ends in locked operations) and "hot" (the same
+//          loop over 8 items that stay in L1) shows the stall the model has: the run counts only if warm is at or
+//          below that range (a smaller stall than DCS's is the cautious side) and cold at or above it.
+//          The second run failed that check (stall 1.5 ns warm, 10-13 cold; the read-ahead lost 4 ns): the binder chain
+//          stood at the front of the draw and hid the same loads. Third and last model: the chain comes after the item's
+//          other work, where DCS applies its binders. Whatever it gives is the answer; no further model.
+//
 // Cold: 256 MB read twice between passes. Warm: 4 MB read (out of L2, still in L3), like a later view of the same frame.
 // Rules, written before the first run: an arm counts only if its median gain over stock clears the A/A arm's quartiles
 // on the same line. walk is killed at a net gain of 0.05 ms or less per frame after its hook; guard survives with any
@@ -28,6 +43,8 @@
 #include <cstring>
 #include <functional>
 #include <vector>
+
+#include "terrain_ahead.h"
 
 static uint64_t g_seed = 0x9e3779b97f4a7c15ull;
 static uint32_t Rnd(uint32_t n) {
@@ -138,6 +155,68 @@ static double Walk(const std::vector<Record>& rec, ItemFn volatile fn, bool pre)
   const uint64_t t1 = __rdtsc();
   g_sink = g_sink + s;
   return static_cast<double>(t1 - t0) * g_nsPerTick / kItems;
+}
+
+// ---- loop ------------------------------------------------------------------------------------------------------------
+constexpr size_t kItemBytes = 0x180;
+typedef bool (*WantFn)(void* mat, uint64_t mask);
+typedef void (*DrawFn)(void* mat, void* item, void* ctx, void* r);
+static void* g_vt[9];
+static tahead::Cursor g_cur;
+static tahead::Stats g_st;
+static volatile bool g_hookOn = true;
+static DWORD g_owner;
+static size_t g_ahead;
+static uint64_t g_sum;
+static int g_serial;
+static std::vector<const Binder*> g_binders;
+static bool Want(void* mat, uint64_t mask) { return (static_cast<uint64_t*>(mat)[1] & mask) != 0; }
+// The work of one item behind its first lines: as ItemWork, with the binder from a list of its own.
+__declspec(noinline) static void Draw(void* mat, void* item, void*, void*) {
+  const int k = g_serial++ % kItems;
+  uint64_t h = reinterpret_cast<uint64_t>(mat) | 1;
+  (void)item;
+  for (int i = 0; i < kOther; ++i) h = h * 0x9e3779b97f4a7c15ull + *g_other[static_cast<size_t>(k) * kOther + i];
+  for (int i = 0; i < 240; ++i) h = (h ^ (h >> 29)) * 0xbf58476d1ce4e5b9ull;
+  const Binder* b = g_binders[k] + (h == 0);
+  for (int i = 0; i < kSlots; ++i) h += *reinterpret_cast<uint64_t*>(b->tab[2 * i] + 8);
+  for (int i = 0; i < kSlots; ++i) h += reinterpret_cast<uint64_t>((*b->streams[i])->vt);
+  g_sum += h;
+  _mm_lfence();
+}
+__declspec(noinline) static void DrawHook(void* mat, void* item, void* ctx, void* r) {
+  if (g_hookOn && GetCurrentThreadId() == g_owner) tahead::Step(g_cur, item, ctx, g_ahead, g_st);
+  Draw(mat, item, ctx, r);
+}
+struct Group { uint8_t head[0x20]; const uint8_t *b, *e; uint64_t tail; };
+static_assert(sizeof(Group) == tahead::kGroupSize);
+struct Rend { uint8_t head[0x10]; const Group *b, *e; std::vector<Group> groups; std::vector<uint8_t> recs; int drawn = 0; };
+__declspec(noinline) static void Loop(const Rend& r, const uint8_t* ctx, uint64_t mask) {  // TerrainRenderable::render's
+  for (size_t g = 0; g < static_cast<size_t>(r.e - r.b); ++g) {
+    const uint8_t* skip = tahead::Rd<const uint8_t*>(ctx, tahead::kCtxSkip);
+    if (skip && g < tahead::kSkipGroups && skip[g]) continue;
+    for (int i = 0; i < static_cast<int>((r.b[g].e - r.b[g].b) / 0x68); ++i) {
+      uint8_t* it = tahead::Rd<uint8_t*>(r.b[g].b + static_cast<size_t>(i) * 0x68, 0x58);
+      if (!it) continue;
+      void* mat = tahead::Rd<void*>(it, 8);
+      void** vt = *static_cast<void***>(mat);
+      if (!reinterpret_cast<WantFn>(vt[7])(mat, mask)) continue;
+      if (tahead::Rd<uint32_t>(it, 0x24) > 31 || it[0xa0] > 1) continue;
+      reinterpret_cast<DrawFn>(vt[8])(mat, it, const_cast<uint8_t*>(ctx), const_cast<Rend*>(&r));
+    }
+  }
+}
+static double LoopRun(const Rend& r, size_t ahead) {  // 0: hook out; 1..: in
+  static uint8_t ctx[0x400];
+  g_vt[7] = reinterpret_cast<void*>(&Want), g_vt[8] = ahead ? reinterpret_cast<void*>(&DrawHook) : reinterpret_cast<void*>(&Draw);
+  g_serial = 0, g_sum = 0;
+  const uint64_t t0 = __rdtsc();
+  if (ahead) g_owner = GetCurrentThreadId(), g_ahead = ahead, tahead::Begin(g_cur, &r);
+  Loop(r, ctx, 2);
+  if (ahead) g_cur.self = nullptr;
+  const uint64_t t1 = __rdtsc();
+  g_sink = g_sink + g_sum;
+  return static_cast<double>(t1 - t0) * g_nsPerTick / r.drawn;
 }
 
 // ---- guard -----------------------------------------------------------------------------------------------------------
@@ -278,6 +357,43 @@ int main(int argc, char** argv) {
       {"one", [] { return Walk(g_rec, &HookOne, false); }},       {"staged", [] { return Walk(g_rec, &HookStaged, false); }},
       {"pre", [] { return Walk(g_rec, &ItemWork, true); }}};
   for (bool cold : {true, false}) Table("walk, per item", cold, walk, 101);
+
+  Arena items(64u << 20, kItemBytes / 64 * 64);
+  for (const Record& q : g_rec) g_binders.push_back(q.item->binder);
+  auto makeLoop = [&](Rend& r, int perGroup, int oneIn, int distinct = 1 << 30) {
+    std::vector<uint8_t*> made;
+    const int n = kItems * (oneIn > 1 ? 2 : 1);
+    r.recs.assign(static_cast<size_t>(n) * 0x68, 0);
+    for (int k = 0; k < n; ++k) {
+      if (k >= distinct) {
+        memcpy(&r.recs[static_cast<size_t>(k) * 0x68 + 0x58], &made[static_cast<size_t>(k % distinct)], 8), ++r.drawn;
+        continue;
+      }
+      uint8_t* it = items.Get() + 16;  // DCS's heap gives 16-byte alignment, not a line
+      made.push_back(it);
+      uint64_t* mat = reinterpret_cast<uint64_t*>(lines.Get());
+      const bool want = k % oneIn == 0;
+      mat[0] = reinterpret_cast<uint64_t>(g_vt), mat[1] = want ? 3 : 1;
+      memcpy(it + 8, &mat, 8), it[0x24] = 3;
+      memcpy(&r.recs[static_cast<size_t>(k) * 0x68 + 0x58], &it, 8);
+      r.drawn += want;
+    }
+    for (int k = 0; k < n; k += perGroup)
+      r.groups.push_back({{}, &r.recs[static_cast<size_t>(k) * 0x68], r.recs.data() + static_cast<size_t>(std::min(n, k + perGroup)) * 0x68, 0});
+    r.b = r.groups.data(), r.e = r.b + r.groups.size();
+  };
+  static Rend full, tenth, shortG, hot;
+  makeLoop(hot, kItems, 1, 8);
+  makeLoop(full, kItems, 1), makeLoop(tenth, 2 * kItems, 10), makeLoop(shortG, 6, 1);
+  for (auto& c : {std::pair<const char*, const Rend*>{"loop, per drawn item", &full}, {"loop, a tenth drawn", &tenth}, {"loop, groups of 6", &shortG}}) {
+    const Rend* r = c.second;
+    std::vector<Arm> arms = {{"stock", [r] { return LoopRun(*r, 0); }}, {"A/A", [r] { return LoopRun(*r, 0); }}};
+    if (r != &tenth) arms.push_back({"hot", [] { return LoopRun(hot, 0); }});
+    static const char* names[] = {"2", "3", "4", "6", "8", "16"};
+    for (const char* a : names) arms.push_back({a, [r, a] { return LoopRun(*r, static_cast<size_t>(atoi(a))); }});
+    for (bool cold : {true, false}) Table(c.first, cold, arms, 101);
+  }
+  printf("loop: %llu steps, %llu items asked for, position lost %llu times\n", g_st.steps, g_st.hinted, g_st.lost);
 
   struct W { uint64_t lo, hi; uint32_t w; };
   std::vector<W> masks;

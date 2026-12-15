@@ -618,6 +618,7 @@ DWORD WINAPI WorkerThread(void*) {
       // frame-block A/B run owns it.
       TickFrameAb(po);
       TickDiag(po);  // [Diag] field instruments (measure only; the black box per kBlackBoxDefault, the rest default 0)
+      cbshare::Tick(!po && g_cfg.suiteCbShareCount && !g_benchRunningFlag.load() && perfgov::g_frames.load() > 0, g_tscHz);  // [Suite] CbShareCount (default 0)
       TickContract(po);  // [Contract] frame contract (passive; default kContractDefault)
       // Fixation depth (Depth boost): not an optimization, so neither the kill
       // switch nor a benchmark turns it off.
