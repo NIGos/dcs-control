@@ -6,6 +6,7 @@
 // for the offline equivalence proof (tools\shader_exact, `pair`). Without an install those checks SKIP.
 // QV_EARLY_ONLY=1 runs only these tests.
 #pragma once
+#include <thread>
 
 namespace estest {
 using namespace eshd;
@@ -665,6 +666,43 @@ void OwnerTests(Warp& w) {
 // bugfix-07: on a WARP context, a HotAirPass whose draw entries are armed only in part (DrawIndexed held by another
 // hook) is not watched: a heat draw through the refused slot would not be counted and the frame would read idle.
 // And a fault inside a draw hook mid-pass: the pass end still takes the arms out.
+// The stop waits for a pass boundary under way, not only for draws, and releases nothing under one that does not end.
+// Called by ArmTests with g_ctx / g_dev = w's; leaves both as they were.
+void StopTests(Warp& w) {
+  g_stopping = false;
+  Check(!g_inBoundary.load() && Drained(), "early: stop: nothing under way: goes on at once");
+  g_inBoundary = true;
+  const ULONGLONG t0 = GetTickCount64();
+  std::thread leaves([] { Sleep(150), g_inBoundary = false; });
+  Check(Drained() && GetTickCount64() - t0 >= 100, "early: stop: a boundary under way is waited for");
+  leaves.join();
+  // a fault inside a boundary (its first step reads a job that is not one): contained, the mark gone
+  int passObj = 0;
+  g_fault = false;
+  g_ssao.job = reinterpret_cast<FpJob*>(8);
+  OnBoundary(&passObj, true, 0);
+  const bool faulted = g_fault.exchange(false);
+  vbsp::g_disabled = false;
+  Check(faulted && !g_inBoundary.load(), "early: stop: a fault inside a boundary does not leave it marked");
+  // stopping: a boundary that gets in late does nothing (the same call would fault)
+  g_stopping = true;
+  OnBoundary(&passObj, true, 0);
+  g_ssao.job = nullptr;
+  Check(!g_fault.load() && !g_inBoundary.load(), "early: stop: a boundary that starts after the stop does nothing");
+  // the whole stop, with a boundary that never ends, then without one
+  const uint32_t mask = g_mask.load();
+  w.c->AddRef(), w.d->AddRef();
+  g_inBoundary = true;
+  Shutdown();
+  Check(g_ctx == w.c && g_dev == w.d, "early: stop: a boundary that never ends: nothing is released under it");
+  g_inBoundary = false;
+  Shutdown();
+  Check(!g_ctx && !g_dev, "early: stop: nothing under way: everything is released");
+  g_ctx = w.c, g_dev = w.d;
+  g_stopping = false;
+  g_mask = mask;
+}
+
 void ArmTests() {
   Warp w;
   if (!w.Make()) {
@@ -707,6 +745,7 @@ void ArmTests() {
   Check(armed && out, "early: a fault in a draw hook mid-pass: the pass end takes the arms out of DCS's table");
   g_heatKind.erase(pass), g_passLabel.erase(pass), g_passSsao.erase(pass);
   OwnerTests(w);
+  StopTests(w);
   if (g_tiny) g_tiny->Release(), g_tiny = nullptr;
   g_mask = savedMask;
   ptiming::g_topTid = savedTop;

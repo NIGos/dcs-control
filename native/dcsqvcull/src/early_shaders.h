@@ -1314,6 +1314,7 @@ void STDMETHODCALLTYPE E_DrawAuto(Ctx* c) { ES_BODY(kDAuto, DrawAutoFn, 0, 0, c)
 // F3: DCS's indirect draws inside this hook (the billboard spread / packing path: Pre binds our objects, Post puts
 // DCS's back); Shutdown releases vb_spread's objects only once none is.
 std::atomic<int> g_inIndirect{0};
+std::atomic<bool> g_inBoundary{false};  // the render thread is inside OnBoundary (frame steps, pass begins)
 struct InIndirect {
   InIndirect() { g_inIndirect.fetch_add(1); }
   ~InIndirect() { g_inIndirect.fetch_sub(1); }
@@ -1828,9 +1829,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
     if (!kept && g_cState.load(std::memory_order_relaxed) == 2) ++g_cLostPasses;
   }
 }
-void OnBoundary(void* pass, bool begin, int depth) {
-  if (g_stopping.load(std::memory_order_relaxed)) return;
-  if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed) || !g_ctx) return;
+void OnBoundaryGuarded(void* pass, bool begin, int depth) {
   if (g_fault.load(std::memory_order_relaxed)) {
     // A fault in a draw hook (Pre) mid-pass: the arms of that pass come out at its end, as without the fault (they
     // would otherwise stay in DCS's table for the session and every other feature's per-pass arm be refused).
@@ -1857,6 +1856,21 @@ void OnBoundary(void* pass, bool begin, int depth) {
     DisarmRearmPoints();
     if (AnyArmed()) Disarm();
   }
+}
+
+void OnBoundary(void* pass, bool begin, int depth) {
+  if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) return;
+  // The mark first, then the stop (both in one total order): either Drained() sees the mark or this sees the stop.
+  g_inBoundary.store(true);
+  if (!g_stopping.load() && g_ctx) OnBoundaryGuarded(pass, begin, depth);  // a fault in it does not leave it
+  g_inBoundary.store(false, std::memory_order_release);
+}
+// Shutdown (the loader's thread, hooks and callback out, g_stopping set): nothing of ours is under way on the render
+// thread; false after a second. Only reads and sleeps.
+bool Drained() {
+  const auto busy = [] { return g_inIndirect.load() != 0 || g_inBoundary.load(); };
+  for (int i = 0; i < 200 && busy(); ++i) Sleep(5);
+  return !busy();
 }
 
 // --- census report (worker) ---
@@ -2309,12 +2323,13 @@ void Shutdown() {
       if (g_createSlot[i]) UnhookSlot(g_createSlot[i], o[i]);
   }
   // F3: a draw still inside the indirect hook (a driver wait) would bind released objects in its Post and release
-  // DCS's VB twice: wait for it (bounded); if it does not leave, the objects are leaked instead.
-  for (int i = 0; i < 200 && g_inIndirect.load() != 0; ++i) Sleep(5);
-  if (g_inIndirect.load() == 0)
-    vbsp::ReleaseAll();  // billboard VB spread: copies, DCS's VBs, queries (the hooks and the callback are out)
-  else
-    Log("early shaders: a draw was still inside the indirect hook at the stop (1 s); the billboard objects are kept");
+  // DCS's VB twice, and a pass boundary still inside a frame step uses these objects and the ones below: wait for both
+  // (bounded); if one does not leave, everything is leaked instead.
+  if (!Drained()) {
+    Log("early shaders: a draw or a pass boundary was still inside our hooks at the stop (1 s); our objects are kept");
+    return;
+  }
+  vbsp::ReleaseAll();  // billboard VB spread: copies, DCS's VBs, queries (the hooks and the callback are out)
   if (FpJob* j = g_ssao.job.exchange(nullptr)) g_ssao.done.push_back(j);
   for (FpJob* j : g_ssao.done) {
     j->ReleaseGpu();
