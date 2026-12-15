@@ -689,15 +689,33 @@ void StopTests(Warp& w) {
   OnBoundary(&passObj, true, 0);
   g_ssao.job = nullptr;
   Check(!g_fault.load() && !g_inBoundary.load(), "early: stop: a boundary that starts after the stop does nothing");
+  Check(!Install() && !g_installed.load(), "early: stop: a worker that outlived the stop cannot install again");
+  // a boundary under way at the stop arms the table before it leaves: the table is d3d11's again afterwards
+  {
+    void** vt = *reinterpret_cast<void***>(w.c);
+    Normalize();
+    void* const was = vt[g_slot[kDIdxInd]];
+    w.c->AddRef(), w.d->AddRef();
+    g_installed = true;
+    g_inBoundary = true;
+    bool armed = false;
+    std::thread late([&] { Sleep(200), armed = Arm(kDIdxInd, kDIdxInd + 1), Sleep(20), g_inBoundary = false; });
+    const uint32_t m = g_mask.load();
+    Shutdown();
+    late.join();
+    Check(armed && was != kHooks[kDIdxInd] && vt[g_slot[kDIdxInd]] != kHooks[kDIdxInd] && !AnyArmed(),
+          "early: stop: a boundary that arms the table while the stop waits: our hook is out again");
+    g_ctx = w.c, g_dev = w.d, g_mask = m;
+  }
   // the whole stop, with a boundary that never ends, then without one
   const uint32_t mask = g_mask.load();
   w.c->AddRef(), w.d->AddRef();
   g_inBoundary = true;
   Shutdown();
-  Check(g_ctx == w.c && g_dev == w.d, "early: stop: a boundary that never ends: nothing is released under it");
+  Check(g_ctx == w.c && g_dev == w.d, "early: stop: a boundary that never ends: our device and context stay");
   g_inBoundary = false;
   Shutdown();
-  Check(!g_ctx && !g_dev, "early: stop: nothing under way: everything is released");
+  Check(!g_ctx && !g_dev, "early: stop: nothing under way: our device and context are let go");
   g_ctx = w.c, g_dev = w.d;
   g_stopping = false;
   g_mask = mask;

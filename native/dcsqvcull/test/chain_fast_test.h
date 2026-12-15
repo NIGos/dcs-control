@@ -543,7 +543,16 @@ void main(uint tid : SV_GroupIndex) {
     Check(!g_identOn.load() && vt[DcsQv_ContextSlot("Dispatch")] != reinterpret_cast<void*>(&H_IdDispatch) &&
               vt[DcsQv_ContextSlot("DispatchIndirect")] != reinterpret_cast<void*>(&H_IdDispatchIndirect),
           "chain fast id: probe hooks withdrawn once every kind is found");
+    {  // the stop while the render thread is inside a test job: the job stays; it is let go once the thread is out
+      FpJob* const j = new FpJob;
+      g_fpDone.push_back(j);
+      g_fpIn = true;
+      Shutdown();
+      Check(!g_fpDone.empty() && g_fpDone.back() == j, "chain fast id: a stop while the render thread is inside a test job: the job stays");
+      g_fpIn = false;
+    }
     Shutdown();
+    Check(g_fpDone.empty(), "chain fast id: nobody inside: the jobs are let go");
     Check(g_n.load() == 0 && g_found.load() == 0 && bound(pre[0]) == pre[0], "chain fast id: shutdown releases the pairs");
     for (TBuf* b : {&in, &out, &ain, &aout, &sb, &mb, &ib, &cbuf, &args}) b->Release();
     cb0->Release();

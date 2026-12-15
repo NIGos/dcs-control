@@ -1861,9 +1861,9 @@ void OnBoundaryGuarded(void* pass, bool begin, int depth) {
 void OnBoundary(void* pass, bool begin, int depth) {
   if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) return;
   // The mark first, then the stop (both in one total order): either Drained() sees the mark or this sees the stop.
-  g_inBoundary.store(true);
+  const bool outer = !g_inBoundary.exchange(true);  // only who set it takes it back
   if (!g_stopping.load() && g_ctx) OnBoundaryGuarded(pass, begin, depth);  // a fault in it does not leave it
-  g_inBoundary.store(false, std::memory_order_release);
+  if (outer) g_inBoundary.store(false, std::memory_order_release);
 }
 // Shutdown (the loader's thread, hooks and callback out, g_stopping set): nothing of ours is under way on the render
 // thread; false after a second. Only reads and sleeps.
@@ -2048,14 +2048,16 @@ void ReleaseSsaoObjects() {
   if (g_ssao.fpVs) g_ssao.fpVs->Release(), g_ssao.fpVs = nullptr;
 }
 
+std::mutex g_installMu;  // a worker that outlived the stop's wait for it must not install again behind Shutdown
 bool Install() {
   if (g_installed.load()) return true;
+  std::lock_guard<std::mutex> lock(g_installMu);
+  if (g_stopping.load()) return false;  // for good: the next payload is another module
   if (!AcquireDcs()) return false;
   for (int k = 0; k < kDkCount; ++k) g_slot[k] = DcsQv_ContextSlot(kDkNames[k]);
   for (int k = 0; k < kDkCount; ++k)
     if (g_slot[k] < 0) return false;
   ptiming::Install();
-  g_stopping = false;
   ptiming::g_earlyBoundary = &OnBoundary;
   g_installed = true;
   return true;
@@ -2297,17 +2299,27 @@ void AtStart(int censusKey) {
 }
 
 void Shutdown() {
-  g_stopping = true;
+  {
+    std::lock_guard<std::mutex> lock(g_installMu);
+    g_stopping = true;
+  }
   g_mask = 0;  // the hot-air intercept passes everything through from now on
   sfilt::GuardDrop(sfilt::kGuardHeat);
   {
     ptiming::InterceptFn me = &HeatIntercept;
     ptiming::g_intercept2.compare_exchange_strong(me, nullptr);
   }
-  if (g_installed.exchange(false)) {
+  const bool wasIn = g_installed.exchange(false);
+  if (wasIn) {
     ptiming::BoundaryFn me = &OnBoundary;
     ptiming::g_earlyBoundary.compare_exchange_strong(me, nullptr);
-    Sleep(50);  // a pass boundary already inside OnBoundary finishes (and a draw inside Pre: g_stopping is set)
+    Sleep(50);  // a draw inside Pre finishes (g_stopping is set)
+  }
+  // F3: a draw still inside the indirect hook (a driver wait) would bind released objects in its Post and release
+  // DCS's VB twice, and a pass boundary still inside a frame step uses these objects and the ones below, and may yet arm
+  // the table: wait for both (bounded) before the table goes back; if one does not leave, everything is leaked instead.
+  const bool drained = Drained();
+  if (wasIn) {
     g_armDepth = -1;  // Rearm stays out (it also checks g_stopping)
     g_swapPass = g_heatPass = false;
     for (int k = 0; k < kDkCount; ++k)
@@ -2322,10 +2334,7 @@ void Shutdown() {
     for (int i = 0; i < 3; ++i)
       if (g_createSlot[i]) UnhookSlot(g_createSlot[i], o[i]);
   }
-  // F3: a draw still inside the indirect hook (a driver wait) would bind released objects in its Post and release
-  // DCS's VB twice, and a pass boundary still inside a frame step uses these objects and the ones below: wait for both
-  // (bounded); if one does not leave, everything is leaked instead.
-  if (!Drained()) {
+  if (!drained) {
     Log("early shaders: a draw or a pass boundary was still inside our hooks at the stop (1 s); our objects are kept");
     return;
   }
