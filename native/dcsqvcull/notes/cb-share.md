@@ -1,8 +1,10 @@
 # Constant-buffer bytes shared between the two eyes
 
-State: written 2026-12-14, nothing run. Source: survivor 1 of the Codex debate of the 2026-12-14 audit. Tools:
-`tools/cb_share_bench` (census of the recorded frames, bench). Rule, fixed before the first run: the lever is built only if
-the bench shows at least 0.15 ms per frame of calling-thread time, net, with the GPU time no worse than +0.02 ms.
+State: **closed, NO-GO, 2026-12-15** ([ledger row](../../../docs/MEASUREMENTS.md#cb-share-between-eyes)). Source: survivor 1 of the
+Codex debate of the 2026-12-14 audit. Tools: `tools/cb_share_bench` (census of the recorded frames, bench, results). Rule,
+fixed before the first run: the lever is built only if the bench shows at least 0.15 ms per frame of calling-thread time,
+net, with the GPU time no worse than +0.02 ms. No design came out above zero, so neither the lever nor the counting rider
+below was built. The table of what a hook must keep true stays useful for any lever that replaces DCS's buffers.
 
 ## The idea
 
@@ -17,7 +19,7 @@ Two shapes:
 Both replace the buffer DCS believes is bound, and both pay on every upload, hit or not: the buffer's lookup, a hash of the
 bytes, a table, a CPU copy, and a new bind per stage. Today those binds are dropped, because the pointer does not change.
 
-## What the known numbers already say
+## What the known numbers said before the bench
 
 - `tools/cb_upload_bench`, repeated twice on 2026-12-08 (RTX 5090, thread pinned, other load 14-33 % of the CPU): one
   upload **with its two binds** costs 45-46 ns at 304 bytes and 67-71 ns at 2,176 bytes; one ring slice (map, copy, two
@@ -52,7 +54,7 @@ frame (the census prints the count).
 Only FX uploads are candidates (the call sites of `ApplyShaderBlock` in dx11backend). The camera buffers b5-b12 are written
 by the engine and are the ones the recorders, the fixation depth and the cockpit levers read: they stay out.
 
-## Counting rider (only if the bench passes)
+## Counting rider (not built: the bench did not pass)
 
 One recording on DCS 2.9.30, parked, in F2, without the draws our recorders took, is weak evidence. The rider counts the
 calls that are left today. It flies inside the terrain census flight (`dev/terrain-workers`, `fly-r12-thold.ps1`).
