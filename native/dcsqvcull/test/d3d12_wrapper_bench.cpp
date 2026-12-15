@@ -10,7 +10,7 @@
 //
 // Built by hand, not part of the suite (quiet lock; never with DCS running):
 //   scripts\msvc.cmd cl /nologo /W4 /O2 /EHsc /std:c++17 /DNOMINMAX native\dcsqvcull\test\d3d12_wrapper_bench.cpp
-//   d3d12_wrapper_bench.exe --out <folder> [--rounds 30] [--frames 12] [--work 640] [--mt]
+//   d3d12_wrapper_bench.exe --out <folder> [--rounds 30] [--frames 12] [--work 640] [--uploads 44000] [--mt]
 //                           [--dll <...>\dxvk-probe\x64\d3d11.dll --state <...>\dxvk-probe\state]
 //   --mt: multithread protection on, as OFXR leaves it under frame generation.
 //   --out: where each arm's image goes (native.rgba, ...). --state: the external arm's working folder, caches and logs.
@@ -22,7 +22,9 @@
 //     one item = one draw): 22,116 indexed draws are issued directly, 12 ExecuteCommandList(TRUE);
 //   15,095 SRV binds that reach the context; 41,647 slots with the shipped tail trim, 72,953 without it (span histogram
 //     of run 20261211-0405, ledger W-18), about half VS and half PS;
-//   44,000 UpdateSubresource of 304 bytes into constant buffers, the path DCS uses (D3D11-SUBMIT-DESIGN.md section 1);
+//   UpdateSubresource of 304 bytes into constant buffers, the path DCS uses. How many is NOT known for a frame with this
+//     many draws: "~44k" in D3D11-SUBMIT-DESIGN.md section 1 is an estimate (the default here), and the census of one
+//     light recorded frame has 8,006 (dev/cb-share). --uploads sets it; the verdict needs both;
 //   200 Map(WRITE_DISCARD) of structured buffers (same file, section 2);
 //   390,000 state calls for 34,000 draws before our filters, i.e. 11.5 per draw (same census);
 //   273 pipelines: the recorders' tables held 216 G-buffer and 57 cascade keys (same run);
@@ -124,7 +126,8 @@ struct Op {
 };
 constexpr uint32_t kFrameDraws = 34000, kGbLists = 8, kGbItems = 7606, kShLists = 4, kShItems = 4278;
 constexpr uint32_t kDraws = kFrameDraws - kGbItems - kShItems, kLists = kGbLists + kShLists;
-constexpr uint32_t kCbUpdates = 44000, kCbBytes = 304, kMaps = 200, kPasses = 24;
+uint32_t g_cbUpdates = 44000;  // --uploads
+constexpr uint32_t kCbBytes = 304, kMaps = 200, kPasses = 24;
 constexpr double kStatePerDraw = 11.5;
 constexpr uint32_t kShaders = 16, kViews = 16384, kTextures = 1024, kMeshes = 1024, kCbs = 256, kSide = 512, kTargets = 4, kMats = 216 + 57;
 
@@ -184,7 +187,7 @@ std::vector<Op> MakeStream(bool unfiltered, double assumed, uint64_t seed) {
     if (r.Chance(0.1 * assumed)) set(kPsSamp, r.Below(4));
     for (; si < static_cast<uint64_t>(d + 1) * srv.size() / kDraws; ++si)
       out.push_back({srv[si].second ? kSrvPs : kSrvVs, static_cast<uint8_t>(r.Below(17u - srv[si].first)), srv[si].first, r()}), ++state;
-    for (; cb < static_cast<uint64_t>(d + 1) * kCbUpdates / kDraws; ++cb) out.push_back({kCbUpdate, 0, 0, r()});
+    for (; cb < static_cast<uint64_t>(d + 1) * g_cbUpdates / kDraws; ++cb) out.push_back({kCbUpdate, 0, 0, r()});
     for (uint32_t k = static_cast<uint32_t>((d + 1) * assumed) - static_cast<uint32_t>(d * assumed); k; --k) set(kVb, r()), set(kIb, r());
     if (unfiltered)  // what our filters take out: state set again to what it is
       while (state < static_cast<uint64_t>((d + 1) * kStatePerDraw)) {
@@ -790,7 +793,7 @@ bool Start(Proc& p, uint64_t iters, bool mt, const std::wstring& outDir, const s
   SetHandleInformation(p.in, HANDLE_FLAG_INHERIT, 0), SetHandleInformation(p.out, HANDLE_FLAG_INHERIT, 0);
   const bool ext = p.arm == "external";
   std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --child " + (p.arm == "native2" ? L"native" : Wide(p.arm)) + L" " + std::to_wstring(iters) +
-                     (mt ? L" 1" : L" 0") + L" \"" + outDir + L"\\" + Wide(p.arm) + L".rgba\" \"" + (ext ? dll : L"-") + L"\"";
+                     (mt ? L" 1" : L" 0") + L" \"" + outDir + L"\\" + Wide(p.arm) + L".rgba\" \"" + (ext ? dll : L"-") + L"\" " + std::to_wstring(g_cbUpdates);
   // The external arm's environment only (DXVK 3.2.1's README and dxvk.conf; the names are in its DLLs too): caches and
   // logs in the state folder, which is also its working folder (a dxvk.conf is looked for there). It may report an
   // NVIDIA card as an AMD one: off, so that the same-adapter check reads the truth. The Vulkan loader's
@@ -859,7 +862,7 @@ int main(int argc, char** argv) {
   g_usPerQpc = 1e6 / static_cast<double>(f.QuadPart);
   int wargc = 0;
   wchar_t** const wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
-  if (argc == 7 && wargc == 7 && strcmp(argv[1], "--child") == 0) return Child(argv[2], _strtoui64(argv[3], nullptr, 10), argv[4][0] == '1', wargv[5], wargv[6]);
+  if (argc == 8 && wargc == 8 && strcmp(argv[1], "--child") == 0) return g_cbUpdates = static_cast<uint32_t>(atoi(argv[7])), Child(argv[2], _strtoui64(argv[3], nullptr, 10), argv[4][0] == '1', wargv[5], wargv[6]);
   int rounds = 30, frames = 12, workNs = 640;
   bool mt = false;
   std::wstring dll, outDir, state;
@@ -870,6 +873,7 @@ int main(int argc, char** argv) {
     else if (more && a == "--rounds") rounds = std::max(4, atoi(argv[++i]));
     else if (more && a == "--frames") frames = std::max(4, atoi(argv[++i]));
     else if (more && a == "--work") workNs = std::max(0, atoi(argv[++i]));
+    else if (more && a == "--uploads") g_cbUpdates = static_cast<uint32_t>(std::max(0, atoi(argv[++i])));
     else if (more && a == "--dll") dll = wargv[++i];
     else if (more && a == "--out") outDir = wargv[++i];
     else if (more && a == "--state") state = wargv[++i];
@@ -899,7 +903,7 @@ int main(int argc, char** argv) {
   const uint64_t iters = static_cast<uint64_t>(workNs * 2000000.0 / (best * 1000.0) + 0.5);
   std::vector<Proc> arms(dll.empty() ? 3 : 4);
   const char* const names[] = {"native", "native2", "on12", "external"};
-  printf("d3d12_wrapper_bench: %d rounds, %d frames a block, %d ns of other work per draw, multithread protection %s\n", rounds, frames, workNs, mt ? "on" : "off");
+  printf("d3d12_wrapper_bench: %d rounds, %d frames a block, %d ns of other work per draw, %u constant uploads, multithread protection %s\n", rounds, frames, workNs, g_cbUpdates, mt ? "on" : "off");
   bool ok = true;
   for (size_t k = 0; k < arms.size() && ok; ++k) {
     Proc& p = arms[k];
