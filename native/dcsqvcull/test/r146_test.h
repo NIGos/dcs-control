@@ -104,6 +104,11 @@ std::string Line() {
 }
 
 // Writers on two slots of one read-only page, through the protect / write / restore path.
+// Alone, every write must take that path: the counter is exact there. With two writers it is not: while one has the page
+// writable, the other finds it so and writes directly (d3dstate.h's remembered region; thousands in a row when the first one
+// is switched off the CPU in between), so until 2026-12-16 "at least kWrites protected writes" failed by chance, 1 run in 20
+// to 60, with every write in place. What the lock promises is asked instead: each write is there when the call returns,
+// and no write finds the page closed inside the protect path (a retry means that another writer restored it there).
 void ProtectRace() {
   auto* page = static_cast<void**>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
   if (!page) {
@@ -112,22 +117,37 @@ void ProtectRace() {
   }
   DWORD old = 0;
   VirtualProtect(page, 4096, PAGE_READONLY, &old);
-  const uint64_t w0 = d3ds::g_protectWrites.load();
   static constexpr int kWrites = 4000;
-  auto writer = [page](int slot) {
-    for (int i = 0; i < kWrites; ++i)
-      d3ds::WriteTablePointer(&page[slot], reinterpret_cast<void*>(static_cast<uintptr_t>(slot * 0x100000 + i)));
+  std::atomic<int> lost{0};
+  auto writer = [page, &lost](int slot) {
+    for (int i = 0; i < kWrites; ++i) {
+      void* const value = reinterpret_cast<void*>(static_cast<uintptr_t>(slot * 0x100000 + i));
+      d3ds::WriteTablePointer(&page[slot], value);
+      if (*static_cast<void* volatile*>(&page[slot]) != value) lost.fetch_add(1);
+    }
   };
-  std::thread a(writer, 1), b(writer, 2);
-  a.join();
-  b.join();
-  MEMORY_BASIC_INFORMATION mbi{};
-  VirtualQuery(page, &mbi, sizeof(mbi));
-  Check(page[1] == reinterpret_cast<void*>(static_cast<uintptr_t>(0x100000 + kWrites - 1)) &&
-            page[2] == reinterpret_cast<void*>(static_cast<uintptr_t>(0x200000 + kWrites - 1)) &&
-            d3ds::g_protectWrites.load() - w0 >= static_cast<uint64_t>(kWrites) && mbi.Protect == PAGE_READONLY,
+  auto readOnly = [page] {
+    MEMORY_BASIC_INFORMATION mbi{};
+    return VirtualQuery(page, &mbi, sizeof(mbi)) && mbi.Protect == PAGE_READONLY;
+  };
+  const uint64_t w0 = d3ds::g_protectWrites.load(), r0 = d3ds::g_protectRetries.load();
+  writer(3);
+  const uint64_t alone = d3ds::g_protectWrites.load() - w0;
+  Check(lost.load() == 0 && alone >= static_cast<uint64_t>(kWrites) && readOnly(),
+        "R146: one writer on a read-only table page: every write through protect / write / restore, the page read-only again");
+  int open = 0;  // rounds after which the page was left writable
+  for (int round = 0; round < 4; ++round) {
+    std::thread a(writer, 1), b(writer, 2);
+    a.join();
+    b.join();
+    open += !readOnly();
+  }
+  const uint64_t retries = d3ds::g_protectRetries.load() - r0;
+  const bool ok = lost.load() == 0 && retries == 0 && open == 0;
+  Check(ok,
         "R146: two writers on one read-only table page (a proxy's vtable): every write lands, no fault, the page "
         "read-only again");
+  if (!ok) printf("     %d writes lost, %llu retries, page left writable %d of 4\n", lost.load(), static_cast<unsigned long long>(retries), open);
   VirtualFree(page, 0, MEM_RELEASE);
 }
 
