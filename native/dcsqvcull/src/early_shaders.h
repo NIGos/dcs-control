@@ -2058,13 +2058,14 @@ bool Install() {
   for (int k = 0; k < kDkCount; ++k)
     if (g_slot[k] < 0) return false;
   ptiming::Install();
+  g_installed = true;
   ptiming::g_earlyBoundary = &OnBoundary;
   if (g_stopping.load()) {
     ptiming::BoundaryFn me = &OnBoundary;
     ptiming::g_earlyBoundary.compare_exchange_strong(me, nullptr);
+    g_installed = false;
     return false;
   }
-  g_installed = true;
   return true;
 }
 
@@ -2311,17 +2312,15 @@ void Shutdown() {
     ptiming::InterceptFn me = &HeatIntercept;
     ptiming::g_intercept2.compare_exchange_strong(me, nullptr);
   }
-  const bool wasIn = g_installed.exchange(false);
+  g_installed = false;
   ptiming::BoundaryFn me = &OnBoundary;
   ptiming::g_earlyBoundary.compare_exchange_strong(me, nullptr);
-  if (wasIn) {
-    Sleep(50);  // a draw inside Pre finishes (g_stopping is set)
-  }
+  Sleep(50);  // a draw inside Pre finishes (g_stopping is set)
   // F3: a draw still inside the indirect hook (a driver wait) would bind released objects in its Post and release
   // DCS's VB twice, and a pass boundary still inside a frame step uses these objects and the ones below, and may yet arm
   // the table: wait for both (bounded) before the table goes back; if one does not leave, everything is leaked instead.
   const bool drained = Drained();
-  if (wasIn) {
+  {  // whatever is armed, also by a boundary that came in before an install was done
     g_armDepth = -1;  // Rearm stays out (it also checks g_stopping)
     g_swapPass = g_heatPass = false;
     for (int k = 0; k < kDkCount; ++k)

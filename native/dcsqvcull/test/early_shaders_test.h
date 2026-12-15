@@ -696,7 +696,7 @@ void StopTests(Warp& w) {
     Normalize();
     void* const was = vt[g_slot[kDIdxInd]];
     w.c->AddRef(), w.d->AddRef();
-    g_installed = true;
+    g_installed = false;  // also when the install was not done yet
     g_inBoundary = true;
     bool armed = false;
     std::thread late([&] { Sleep(200), armed = Arm(kDIdxInd, kDIdxInd + 1), Sleep(20), g_inBoundary = false; });

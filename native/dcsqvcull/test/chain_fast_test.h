@@ -557,10 +557,8 @@ void main(uint tid : SV_GroupIndex) {
       Shutdown();
       Check(!g_fpJob.load() && b->cand.cs == decoy && refs(decoy) == before + 2, "chain fast id: a stop while the render thread is inside a test job: kept");
       g_fpIn = false;
-      decoy->Release(), delete b;
       Shutdown();
-      Check(g_fpDone.empty() && refs(decoy) == before + 1, "chain fast id: nobody inside: the jobs are let go");
-      decoy->Release();
+      Check(g_fpDone.empty() && refs(decoy) == before, "chain fast id: nobody inside: both jobs are let go, the shader with them");
     }
     Check(g_n.load() == 0 && g_found.load() == 0 && bound(pre[0]) == pre[0], "chain fast id: shutdown releases the pairs");
     for (TBuf* b : {&in, &out, &ain, &aout, &sb, &mb, &ib, &cbuf, &args}) b->Release();

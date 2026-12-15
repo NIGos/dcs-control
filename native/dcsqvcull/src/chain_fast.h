@@ -2077,13 +2077,13 @@ void Shutdown() {
     e.state = 0;
   }
   g_n = 0;
+  if (job) g_fpDone.push_back(job);
   if (fpLeft) {
-    if (job) {
-      job->ReleaseGpu();
-      if (job->cand.cs) job->cand.cs->Release();
-      g_fpDone.push_back(job);
+    for (FpJob* j : g_fpDone) {  // one given up or stopped while in use still has its objects
+      j->ReleaseGpu();
+      if (j->cand.cs) j->cand.cs->Release();
+      delete j;
     }
-    for (FpJob* j : g_fpDone) delete j;
     g_fpDone.clear();
   }
   {
