@@ -4614,7 +4614,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
             continue;
         }
         Require(dropped.Keys.All(k => !now.ContainsKey(k)), name + ": a constant key is still written: " + string.Join(", ", dropped.Keys.Where(now.ContainsKey)));
-        Require(newText.Length < oldText.Length / 2, $"{name}: {newText.Length} of {oldText.Length} characters");
+        // The size of what the trim left: the keys added since are not its work.
+        var trimmed = string.Join("\n", newText.ReplaceLineEndings("\n").Split('\n').Where(l => !newSinceTrim.Any(k => l.StartsWith(k.Item2 + "=", StringComparison.Ordinal))));
+        Require(trimmed.Length < oldText.Length / 2, $"{name}: {trimmed.Length} of {oldText.Length} characters (without the keys added since)");
     }
 });
 Test("Visual realism: all off writes the ini as before; each mode, the key and [VrFx] write their keys; the module for a visual feature alone", () =>
@@ -9367,10 +9369,16 @@ Test("GO levers shipped: Prefilter size cache with Faster distant trees, Cheeky 
     // Live: the prefilter cache follows Faster distant trees in flight (the module's worker swaps its table within a second).
     Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPrefilterCache", "0", "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.BillboardPrefilterCache", "1", "0"),
         "BillboardPrefilterCache is live both ways");
-    // VB pin at creation and Trees by limit stay developer keys (module default 0): the app never writes them.
-    foreach (var p in ProfilePresets.All.Select(x => x with { EngineOptimizations = true }))
-        Require(Key(ConfigurationWriters.DcsQvCull(p), "D3D", "BillboardPinAtCreation") == "missing" && Key(ConfigurationWriters.DcsQvCull(p), "D3D", "TreesByLimit") == "missing",
-            p.Id + ": BillboardPinAtCreation and TreesByLimit not written");
+    // Packed distant trees (GO 2026-12-14) writes BillboardPinAtCreation=1 and TreesByLimit=3 with the packing; without it
+    // (Engine Optimizations, the packing or Faster distant trees off) both are 0.
+    static string PinAndLimit(VrProfile p) { var ini = ConfigurationWriters.DcsQvCull(p); return Key(ini, "D3D", "BillboardPinAtCreation") + "," + Key(ini, "D3D", "TreesByLimit"); }
+    foreach (var p in ProfilePresets.All.Select(x => x with { EngineOptimizations = true, EngineBillboardSpread = true, EngineBillboardPack = true }))
+    {
+        Require(PinAndLimit(p) == "1,3", p.Id + ", packing on: BillboardPinAtCreation,TreesByLimit=" + PinAndLimit(p));
+        foreach (var (name, off) in new[] { ("packing off", p with { EngineBillboardPack = false }), ("Faster distant trees off", p with { EngineBillboardSpread = false }), ("Engine Optimizations off", p with { EngineOptimizations = false }) })
+            Require(PinAndLimit(off) == "0,0", $"{p.Id}, {name}: BillboardPinAtCreation,TreesByLimit={PinAndLimit(off)}");
+    }
+    foreach (var p in ProfilePresets.All.Select(x => x with { EngineOptimizations = true })) Require(PinAndLimit(p) == "1,3", p.Id + " as shipped, with Engine Optimizations: " + PinAndLimit(p));
 });
 Test("Every key the app writes is read by its component (scripts/written-keys.txt, scripts/check-written-keys.ps1)", () =>
 {
