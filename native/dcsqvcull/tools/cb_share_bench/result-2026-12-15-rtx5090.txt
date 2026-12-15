@@ -108,3 +108,39 @@ Census of capture frame 1 (frames 0, 2 and 3 agree within 16 uploads):
    bytes also uploaded in the frame before:  7701 /  8006 ( 96.2 %)
 
 == frame 2: 8009 whole CB uploads, 1414272 bytes
+
+Prefilled slices (arms pre and prechk added), two runs under the quiet lock, 2026-12-15 (--restore 4)
+caps: CB offsets 1, NO_OVERWRITE on dynamic CB 1, partial CB update 1
+cb share bench: NVIDIA GeForce RTX 5090; trace ...\trace_f1.txt: 8006 uploads into 117 buffers, 6417 repeat earlier bytes, 8252 draws, 11840 binds; 4 restores; 30 frames x 20 reps
+arm      thread ms    wall ms     GPU ms   saved against stock, paired: thread median [p10, p90], GPU median
+stock        0.375      0.383      0.279   +0.000 [+0.000, +0.000], +0.000  image same
+batch        0.365      0.366      0.234   +0.015 [-0.012, +0.053], +0.043  image same
+ring         0.588      0.590      0.425   -0.214 [-0.233, -0.165], -0.150  image same
+rshare       0.583      0.597      0.399   -0.210 [-0.227, -0.154], -0.119  image same
+pool         0.661      0.708      0.458   -0.277 [-0.374, -0.233], -0.173  image same
+same         0.406      0.409      0.284   -0.029 [-0.051, -0.011], -0.004  image same
+poolx        0.553      0.555      0.399   -0.173 [-0.196, -0.118], -0.130  image same
+drop         0.218      0.219      0.126   +0.157 [+0.139, +0.207], +0.156  image differs (by design)
+dropx        0.174      0.175      0.104   +0.200 [+0.183, +0.253], +0.169  image differs (by design)
+pre          0.297      0.303      0.234   +0.083 [+0.059, +0.221], +0.037  image same
+prechk       0.353      0.357      0.273   +0.021 [+0.002, +0.176], +0.003  image same
+stock2       0.361      0.364      0.265   +0.008 [-0.008, +0.024], +0.006  image same
+rule: 0.15 ms of calling-thread time. A/A +0.008 ms. Ceiling in the frame (drop) +0.157 ms: room for a design; across frames (dropx) +0.200 ms. Verdict: KILL
+prefilled slices: ceiling (pre) +0.083 ms, with lookup and compare (prechk) +0.021 ms, line 0.05 ms. Verdict: KILL
+caps: CB offsets 1, NO_OVERWRITE on dynamic CB 1, partial CB update 1
+cb share bench: NVIDIA GeForce RTX 5090; trace ...\trace_f1.txt: 8006 uploads into 117 buffers, 6417 repeat earlier bytes, 8252 draws, 11840 binds; 4 restores; 30 frames x 20 reps
+arm      thread ms    wall ms     GPU ms   saved against stock, paired: thread median [p10, p90], GPU median
+stock        0.369      0.370      0.271   +0.000 [+0.000, +0.000], +0.000  image same
+batch        0.366      0.368      0.233   +0.006 [-0.002, +0.062], +0.038  image same
+ring         0.582      0.585      0.422   -0.206 [-0.220, -0.125], -0.149  image same
+rshare       0.587      0.595      0.401   -0.214 [-0.230, -0.141], -0.123  image same
+pool         0.666      0.679      0.456   -0.282 [-0.376, -0.228], -0.177  image same
+same         0.409      0.411      0.286   -0.027 [-0.045, -0.008], -0.005  image same
+poolx        0.566      0.570      0.408   -0.191 [-0.202, -0.118], -0.134  image same
+drop         0.220      0.221      0.127   +0.162 [+0.144, +0.207], +0.152  image differs (by design)
+dropx        0.174      0.175      0.106   +0.199 [+0.184, +0.258], +0.165  image differs (by design)
+pre          0.296      0.305      0.239   +0.083 [+0.065, +0.223], +0.032  image same
+prechk       0.351      0.351      0.269   +0.024 [+0.008, +0.187], +0.005  image same
+stock2       0.368      0.368      0.272   +0.010 [-0.010, +0.023], +0.006  image same
+rule: 0.15 ms of calling-thread time. A/A +0.010 ms. Ceiling in the frame (drop) +0.162 ms: room for a design; across frames (dropx) +0.199 ms. Verdict: KILL
+prefilled slices: ceiling (pre) +0.083 ms, with lookup and compare (prechk) +0.024 ms, line 0.05 ms. Verdict: KILL
