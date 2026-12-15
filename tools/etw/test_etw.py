@@ -3,7 +3,7 @@
 import contextlib, io, json, os, random, shutil, sqlite3, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import etwlib, gpuqueue, pmcblocks, stacks, nsys_passes
+import etwlib, fgqueue, gpuqueue, pmcblocks, stacks, nsys_passes
 
 FAILS = []
 N = [0]
@@ -130,6 +130,126 @@ def t_gpuqueue():
     check('gpuqueue: tail pass 2 ms = 1 ms idle + 1 ms pi_server', line.split()[1:5] == ['2.000', '0.000', '1.000', '1.000'], line)
     check('gpuqueue: clock line from the Sync marker (0.3 ms)', '0.300 ms' in out, out)
     os.remove(p); os.remove(pp)
+
+
+def packet(q_start, q_end, ctx, seq, kind=0, proc='DCS.exe (100)'):
+    """[(time, line)] of one queue packet; kind 4 = a fence wait (its Start layout carries no PacketType)."""
+    a = {'hContext': ctx, 'SubmitSequence': seq}
+    a.update({'PacketType': kind} if kind < 4 else {'Flags': 0, 'hSyncObject': '0x1'})
+    return [(q_start, manifest('Microsoft-Windows-DxgKrnl/QueuePacket/win:Start', q_start, proc, 5, a)),
+            (q_end, manifest('Microsoft-Windows-DxgKrnl/QueuePacket/win:Stop', q_end, 'Idle (   0)', 0,
+                             {'hContext': ctx, 'PacketType': kind, 'SubmitSequence': seq}))]
+
+
+def rundown(contexts, devices):
+    """contexts = {queue: (device, node)}, devices = {device: pid}."""
+    L = [manifest('Microsoft-Windows-DxgKrnl/Device/win:DC_Start', Q0 + 1, 'xperf.exe (9)', 1, {'hProcessId': hex(p), 'hDevice': d})
+         for d, p in devices.items()]
+    return L + [manifest('Microsoft-Windows-DxgKrnl/Context/win:DC_Start', Q0 + 4, 'xperf.exe (9)', 1,
+                         {'hDevice': d, 'NodeOrdinal': n, 'hContext': c}) for c, (d, n) in contexts.items()]
+
+
+def t_waits():
+    """Fence waits are not work. Per 20 ms: DCS draws 0-10 ms; the copy queue holds a wait (0-10 ms) and then 1 ms of copy,
+    both submitted at 0; a second queue on the 3D engine holds a wait until 12 ms and then 1 ms of work."""
+    ms, seq, ev = QF // 1000, 0, []
+    for f in range(50):
+        t = Q0 + QF + f * 20 * ms
+        for ctx, a, b, kind in (('0xa1', 0, 10, 0), ('0xa2', 0, 10, 4), ('0xa2', 0, 11, 0), ('0xa3', 0, 12, 4), ('0xa3', 0, 13, 0)):
+            seq += 1
+            ev += packet(t + a * ms, t + b * ms, ctx, seq, kind)
+    ev.sort(key=lambda x: x[0])
+    p = write(rundown({'0xa1': ('0xd1', 0), '0xa2': ('0xd2', 1), '0xa3': ('0xd2', 0)}, {'0xd1': 100, '0xd2': 100}) + [x[1] for x in ev])
+    code, out = run(gpuqueue.main, [p, '--queues'])
+    ctx, dev, _, subs, done, clock = gpuqueue.load(p)
+    runs, matched = gpuqueue.engine_runs(ctx, dev, subs, done)
+    per = {n: round(sum(e - s for s, e, *_ in rr) / 50 / ms, 6) for n, rr in runs.items()}
+    check('waits: all packets matched, waits included', matched == 250, matched)
+    check('waits: copy engine 1 ms per 20, not the 11 since its submit', per.get(1) == 1.0, per)
+    check('waits: 3D engine 10 + 1 ms, the gap of 2 ms behind the fence is idle', per.get(0) == 11.0, per)
+    # a packet behind wait 1 (over at 5 ms); wait 2, submitted after the packet, is over at 5.5, before the packet (6 ms)
+    n = {'0xa1': ('0xd1', 0)}
+    q = write(rundown(n, {'0xd1': 100}) + [x[1] for x in sorted(packet(Q0 + 10, Q0 + 5 * ms, '0xa1', 1, 4)
+              + packet(Q0 + 20, Q0 + 6 * ms, '0xa1', 2) + packet(Q0 + 30, Q0 + 11 * ms // 2, '0xa1', 3, 4), key=lambda x: x[0])])
+    c2, d2, _, s2, e2, _ = gpuqueue.load(q)
+    r2 = gpuqueue.engine_runs(c2, d2, s2, e2)[0][0]
+    check('waits: a later wait that is over first does not hide the one in front', [(r[1] - r[0]) / ms for r in r2] == [1.0], r2)
+    os.remove(q)
+    check('waits: one row per queue', code == 0 and out.count('queue ') == 3, out)
+    os.remove(p)
+
+
+def fg_trace(synth_packets=2, images=2, frames=60, late=False, extra=()):
+    """A frame-generation trace: per 44 ms frame DCS 0-14 ms, two Cheeky packets of 1.7 ms, then two synthesizers (periphery,
+    focus), all on ONE D3D12 device as in DCS: on the synthesis queue `synth_packets` packets of 0.2 ms each, two flow jobs of 0.8 ms on the optical-flow
+    engine and two 0.05 ms helpers; then `images` composer packets and as many of the runtime's. late = DCS's next work runs
+    into the synthesis."""
+    ms, seq, ev = QF // 1000, 0, []
+    ctxs = {'0xb1': ('0xd1', 0), '0xb2': ('0xd3', 0), '0xb8': ('0xd2', 0), '0xb3': ('0xd3', 0), '0xb4': ('0xd3', 0), '0xb5': ('0xd3', 9), '0xb6': ('0xd3', 0),
+            '0xb7': ('0xd4', 0)}
+    for f in range(frames):
+        t = Q0 + QF + f * 44 * ms
+
+        def add(ctx, a, length, proc='DCS.exe (100)'):
+            nonlocal seq
+            seq += 1
+            ev.extend(packet(int(t + a * ms), int(t + (a + length) * ms), ctx, seq, 0, proc))
+        add('0xb1', 0, 7); add('0xb2', 7, 1.7); add('0xb2', 8.7, 1.7); add('0xb1', 10.4, 5)
+        for k in (0, 1):
+            b = 16 + 2 * k
+            for i in range(synth_packets):
+                add('0xb3', b + (1.5 if i == synth_packets - 1 else 0.4 * i), 0.2)
+            add('0xb5', b + 0.2, 0.5); add('0xb5', b + 0.9, 0.5)
+            add('0xb4', b + 0.25, 0.05); add('0xb4', b + 0.75, 0.05)
+        if late:
+            add('0xb1', 18.4, 0.1)
+        for i in range(images):
+            add('0xb6', 22 + i * 44 / images, 0.3); add('0xb8', 22.31 + i * 44 / images, 0.1)
+            add('0xb7', 22.5 + i * 44 / images, 0.98, 'pi_server.exe (200)')
+    ev.sort(key=lambda x: x[0])
+    return write(rundown(ctxs, {'0xd1': 100, '0xd2': 100, '0xd3': 100, '0xd4': 200}) + [x[1] for x in ev] + list(extra))
+
+
+def t_fgqueue():
+    for packets, word in ((2, 'no marker list'), (3, 'marker list present')):
+        p = fg_trace(packets)
+        code, out = run(fgqueue.main, [p])
+        check(f'fgqueue: {2 * packets} synthesis packets per frame = {word}', code == 0 and f'{2 * packets}.00 packets' in out and word in out, out)
+        check('fgqueue: 2X from the composer, REPORT', '2.00 images per real frame' in out and 'REPORT' in out, out)
+        os.remove(p)
+    check('fgqueue: Cheeky on OFXR\'s device is DLSS, the runtime inside DCS.exe is not',
+          any('DLSS (Cheeky)' in l and '3.400' in l for l in out.splitlines()) and
+          any('the runtime in DCS.exe' in l and '0.200' in l for l in out.splitlines()), out)
+    check('fgqueue: our share adds DLSS, synthesis, helpers and composer (5.40 ms)', 'our devices 5.40 ms' in out, out)
+    check('fgqueue: Cheeky 3.40 ms, flow engine 2.00 ms, runtime 1.96 ms per real frame',
+          all(x in out for x in ('3.400', '2.000', '1.960')), out)
+    p = fg_trace(2, images=3)
+    code, out = run(fgqueue.main, [p])
+    check('fgqueue: a window at 3X is not the 2X window asked for: NO DATA', code == 4 and 'NO DATA' in out, out)
+    code, out = run(fgqueue.main, [p, '--images', '3'])
+    check('fgqueue: the same read as 3X', code == 0 and '3.00 images per real frame' in out, out)
+    os.remove(p)
+    p = fg_trace(2, late=True)
+    code, out = run(fgqueue.main, [p])
+    check('fgqueue: DCS work inside the synthesis is seen (0.100 ms)', code == 0 and 'DCS inside the synthesis 0.100 ms' in out, out)
+    os.remove(p)
+    p = write(rundown({'0xa1': ('0xd1', 0)}, {'0xd1': 100}) + [x[1] for i in range(60) for x in packet(Q0 + i * 1000, Q0 + i * 1000 + 500, '0xa1', i)])
+    code, out = run(fgqueue.main, [p])
+    check('fgqueue: no optical flow in the window (frame generation off): NO DATA, never a report', code == 4 and 'NO DATA' in out and 'REPORT' not in out, out)
+    os.remove(p)
+    d = tempfile.mkdtemp(prefix='etwtest_')
+    code, out = run(fgqueue.main, [d])
+    check('fgqueue: a folder without a dump: NO DATA', code == 4 and 'NO DATA' in out, out)
+    p = fg_trace(2); shutil.move(p, os.path.join(d, 'dump.txt'))
+    with open(os.path.join(d, 'status.json'), 'w') as fh:
+        json.dump({'ok': True, 'eventsLost': 12, 'profile': 'gpuqueue'}, fh)
+    code, out = run(fgqueue.main, [d])
+    check('fgqueue: lost events: INVALID', code == 3 and 'INVALID' in out, out)
+    with open(os.path.join(d, 'status.json'), 'w') as fh:
+        json.dump({'ok': True, 'eventsLost': None, 'profile': 'gpuqueue'}, fh)
+    code, out = run(fgqueue.main, [d])
+    check('fgqueue: lost events not known: said, not taken for zero', code == 0 and 'does not say whether events were lost' in out, out)
+    shutil.rmtree(d)
 
 
 def t_pmc():
@@ -292,7 +412,7 @@ def t_nsys():
 
 
 if __name__ == '__main__':
-    for t in (t_lib, t_gpuqueue, t_pmc, t_stacks, t_nsys):
+    for t in (t_lib, t_gpuqueue, t_waits, t_fgqueue, t_pmc, t_stacks, t_nsys):
         try:
             t()
         except Exception as e:      # a crash is a failed check, not a stopped suite

@@ -40,6 +40,15 @@ function Mark([string]$L, [int]$Sec) { (Step 'mark' @{ label = $L }), (Step 'wai
 function Lead { @((Step 'orbit' @{ cmd = [ordered]@{ view = 'air'; mode = 'off' }; label = 'F2' }), (Step 'wait' @{ seconds = 15 }),
     (Step 'orbit' @{ cmd = [ordered]@{ view = 'cockpit'; mode = 'off' }; label = 'F1' }), (Step 'wait' @{ seconds = 10 })) }
 function KeyStep([string]$Sec, [hashtable]$Set) { $o = [ordered]@{}; foreach ($k in $Set.Keys) { $o[$k] = [string]$Set[$k] }; Step 'engineini' @{ section = $Sec; set = $o } }
+# A 10 s GPU queue trace as a rider on any frame-generation flight, at a moment when the step is fixed (2X for the open
+# question; 2026-12-14, not flown). It hooks nothing in DCS; its own load is not priced, so never inside an A/B window. The
+# 24 s cover the start and the stop of the sessions. After landing: etwcap.ps1 -ExportOnly <arm folder>\etw-<name>, then
+# tools\etw\fgqueue.py <that folder> (--images 3 for a 3X window; its rules are in its header).
+function GpuQueueRider([string]$Name = 'gpuqueue2x') {
+  (Step 'mark' @{ label = $Name }),
+  (Step 'sidescript' @{ script = '@@REPO@@\tools\etw\etwcap.ps1'; name = "etw-$Name"; seconds = 10; args = [ordered]@{ Profile = 'gpuqueue'; Export = 'later' } }),
+  (Step 'wait' @{ seconds = 24 })
+}
 function Stamp-At($st) {   # the rig's sequential schedule: "at" only orders the steps
   # legs (the rig, final audit H 1.4c): every step after a 'restart' belongs to the next leg ("leg": N), "at" restarts per leg
   $i = 0; $w = 0; $leg = 1
