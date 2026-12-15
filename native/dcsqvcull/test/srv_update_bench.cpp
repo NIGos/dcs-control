@@ -23,7 +23,7 @@ struct Range {
 };
 using UpdateFn = Range (*)(void**, uint32_t*, uint32_t, void* const*);
 
-// srv_tail_trim.h Update(), verbatim.
+// srv_tail_trim.h Update() as shipped until 2026-12-15, verbatim (TwoEnds below replaced it).
 __declspec(noinline) Range Scalar(void** cache, uint32_t* countSlot, uint32_t count, void* const* views) {
   const uint32_t old = *countSlot;
   uint32_t i = 0;
