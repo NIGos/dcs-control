@@ -337,7 +337,7 @@ if ($a12Unverified) {
 $buildStep = 'every native check ran'
 $skipGates = @((Get-NativeSkipProblems (Join-Path $workspaceRoot 'artifacts/native')), (Get-StampSkipProblems ([ordered]@{ ofxr = (Get-BuildStamp 'ofxr').Skipped; quadviews = (Get-BuildStamp 'quadviews').Skipped })))
 foreach ($line in $skipGates.Allowed) { Write-Host "SKIP allowed by scripts/release-skip-allow.txt: $line" }
-$skipGateProblems = @($skipGates.Problems) + @($skipGates.Missing | ForEach-Object { "not recorded: $_ (run that component's build script again)" })
+$skipGateProblems = @(Join-SkipProblems $skipGates)
 if ($skipGateProblems.Count) {
     $skipWhy = "$($skipGateProblems.Count) native check(s) did not run:`n  $($skipGateProblems -join "`n  ")`nInstall what is missing (DCS, or set DCS_ROOT; py with zstandard for fxo.edcz; the component named), or list a check in scripts/release-skip-allow.txt with its reason"
     if ($AcceptDcsSkips) { $releaseWaivers.Add((New-ReleaseWaiver 'dcs-skips' $AcceptDcsSkips 'build' ($skipGateProblems -join '; '))); Write-Warning "SKIPs accepted (-AcceptDcsSkips '$AcceptDcsSkips'):`n  $($skipGateProblems -join "`n  ")" }

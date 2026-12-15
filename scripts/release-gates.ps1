@@ -74,6 +74,16 @@ function Get-StampSkipProblems([Collections.IDictionary]$Stamps, [object[]]$Allo
     $result.Missing = @($Stamps.Keys | Where-Object { -not $Stamps[$_] } | ForEach-Object { "the skipped tests in the $_ build stamp" })
     return $result
 }
+# The problems of several of those results as one list of texts, each missing list named. Result by result: $several.Missing
+# on an array of results with nothing in them gives one empty entry per result, which read as "2 check(s) did not run" (and
+# stopped a -Sign build) with every check run. No result at all is an error, never an empty list.
+function Join-SkipProblems([object[]]$Gates) {
+    if (-not $Gates -or $Gates -contains $null) { throw 'Join-SkipProblems: a skip gate gave no result.' }
+    foreach ($gate in $Gates) {
+        foreach ($problem in $gate.Problems) { $problem }
+        foreach ($list in $gate.Missing) { "not recorded: $list (run that component's build script again)" }
+    }
+}
 # $Suite: the release test's record of the C# suite (skipped: "<test>: <reason>" strings).
 function Get-SuiteSkipProblems($Suite, [object[]]$Allow) {
     if ($null -eq $Allow) { $Allow = Read-ReleaseSkipAllowlist }

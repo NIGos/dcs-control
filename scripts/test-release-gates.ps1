@@ -101,6 +101,40 @@ Intro text | not a table.
     $suiteGate = Get-SuiteSkipProblems ('{"skipped":["Lua actual DCS parse and patch without writing: reads the real options","DLSS 5 runtime: not here"]}' | ConvertFrom-Json)
     Check 'suite: a skip outside the allowlist is a problem' ($suiteGate.Problems.Count -eq 1 -and $suiteGate.Problems[0] -like 'suite: SKIP DLSS 5 runtime*' -and $suiteGate.Allowed.Count -eq 1)
 
+    # ---- The gate as build-release.ps1 runs it: its own lines, with -Sign, on skip lists and stamps made here --------------
+    & {
+        $source = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw).Replace("`r`n", "`n")
+        $from = $source.IndexOf("`$buildStep = 'every native check ran'"); $to = $source.IndexOf("`n# The engine DLLs are the ones whose tests passed", [Math]::Max($from, 0))
+        Check 'sign gate: its lines are found in build-release.ps1' ($from -gt 0 -and $to -gt $from)
+        $block = [scriptblock]::Create($source.Substring($from, $to - $from))
+        $skipText = @{}
+        function Get-BuildStamp([string]$Name) { [pscustomobject]@{ Skipped = $skipText[$Name] } }
+        $workspaceRoot = Join-Path $scratch 'signgate'; $lists = Join-Path $workspaceRoot 'artifacts/native'
+        $Sign = $true; $AcceptDcsSkips = ''; $releaseWaivers = [Collections.Generic.List[object]]::new()
+        function Reset-Lists { Remove-Item -LiteralPath $workspaceRoot -Recurse -Force -ErrorAction SilentlyContinue; foreach ($n in $NativeSkipLists) { Write-File (Join-Path $lists "$n/test-skips.txt") '' }; $skipText.ofxr = 'none'; $skipText.quadviews = 'none' }
+        function Get-Refusal { try { . $block 3>$null 6>$null | Out-Null; '' } catch { $_.Exception.Message } }
+        Reset-Lists
+        Check 'sign gate: nothing skipped, nothing missing: passes' ((Get-Refusal) -ceq '') (Get-Refusal)
+        Write-File (Join-Path $lists 'pupil-shift/test-skips.txt') "SKIP layer_chain_old_dlls: no pair of DLLs from before PR #46 given`n"; $skipText.ofxr = 'SKIP xrfg_tray_lifecycle_tests (excluded)'
+        Check 'sign gate: only skips of the committed allowlist: passes' ((Get-Refusal) -ceq '') (Get-Refusal)
+        $cases = @(
+            @{ Name = 'a component with no skip list'; Do = { Remove-Item -LiteralPath (Join-Path $lists 'binaural/test-skips.txt') }; Says = '1 native check(s) did not run:', 'not recorded: artifacts/native/binaural/test-skips.txt' }
+            @{ Name = 'no skip list at all'; Do = { Remove-Item -LiteralPath $lists -Recurse -Force }; Says = , '4 native check(s) did not run:' }
+            @{ Name = 'a stamp that does not say what skipped'; Do = { $skipText.quadviews = $null }; Says = '1 native check(s) did not run:', 'not recorded: the skipped tests in the quadviews build stamp' }
+            @{ Name = 'a native skip that is not on the list'; Do = { Write-File (Join-Path $lists 'dcsqvcull/test-skips.txt') "SKIP made up check: no reason`n" }; Says = '1 native check(s) did not run:', 'dcsqvcull: SKIP made up check' }
+            @{ Name = 'a stamp skip that is not on the list'; Do = { $skipText.ofxr = 'SKIP xrfg_made_up_tests (ctest: skipped)' }; Says = '1 native check(s) did not run:', 'ofxr: SKIP xrfg_made_up_tests' }
+            @{ Name = 'no DCS install'; Do = { Write-File (Join-Path $lists 'dcsqvcull-release.log') "WARNING: NO DCS INSTALL FOUND: x`n" }; Says = '1 native check(s) did not run:', 'NO DCS INSTALL FOUND' }
+        )
+        foreach ($case in $cases) {
+            Reset-Lists; . $case.Do; $said = Get-Refusal
+            Check "sign gate: $($case.Name): refused, named and counted" (-not @($case.Says | Where-Object { -not $said.Contains($_) }).Count) $said
+        }
+        Check 'sign gate: a gate without a result is an error, not a pass' ((Throws { Join-SkipProblems @($null, $cleanGate) } 'no result') -and (Throws { Join-SkipProblems @() } 'no result'))
+        # The same sum on ONE result (release-preflight.ps1, upload-release.ps1) has no empty entry: nothing to change there.
+        $one = Get-StampSkipProblems ([ordered]@{ ofxr = 'none'; quadviews = 'none' })
+        Check 'sign gate: one empty result has no problem, as the preflight and the upload add it up' ((@($one.Problems) + @($one.Missing | ForEach-Object { "not recorded: $_" })).Count -eq 0)
+    }
+
     # ---- test-cache.ps1: skips read from a test run, partial runs refused ----------------------------------------------
     & {
         . (Join-Path $PSScriptRoot 'test-cache.ps1')
