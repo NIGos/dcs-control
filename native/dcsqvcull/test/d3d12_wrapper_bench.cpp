@@ -24,7 +24,7 @@
 //     of run 20261211-0405, ledger W-18), about half VS and half PS;
 //   UpdateSubresource of 304 bytes into constant buffers, the path DCS uses. How many is NOT known for a frame with this
 //     many draws: "~44k" in D3D11-SUBMIT-DESIGN.md section 1 is an estimate (the default here), and the census of one
-//     light recorded frame has 8,006 (dev/cb-share). --uploads sets it; the verdict needs both;
+//     light recorded frame has 8,006 for 8,252 draws (dev/cb-share). About one per draw: --uploads 21500 fits this stream;
 //   200 Map(WRITE_DISCARD) of structured buffers (same file, section 2);
 //   390,000 state calls for 34,000 draws before our filters, i.e. 11.5 per draw (same census);
 //   273 pipelines: the recorders' tables held 216 G-buffer and 57 cascade keys (same run);
