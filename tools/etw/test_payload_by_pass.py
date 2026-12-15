@@ -60,6 +60,17 @@ class Instructions(unittest.TestCase):
         self.assertEqual(H.excess(100, 100, 1, 2), 100)  # all of it in the class
         self.assertEqual(H.excess(100, 100, 2, 2), 0)    # nothing to compare with
 
+    def test_leaf_without_unwind_data(self):
+        # unwind data for [0, 16) and [64, 80); between them two leaf functions, each padded with int3
+        img = H.Image.__new__(H.Image)
+        img.f, img.s = [(0, 16), (64, 80)], [0, 64]
+        a, b = bytes.fromhex('488b01c3'), bytes.fromhex('4883c2014883c202c3')
+        mem = bytes([0x90]) * 16 + a.ljust(16, bytes([0xcc])) + b.ljust(32, bytes([0xcc])) + bytes([0x90]) * 16
+        img.code = lambda x, y: mem[x:y]
+        self.assertEqual(img.leaf(19), (16, 20))
+        self.assertEqual(img.leaf(36), (32, 41))
+        self.assertIsNone(img.leaf(50))  # padding is no function
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -120,6 +120,24 @@ class Image:
         k = bisect.bisect_right(self.s, rva) - 1
         return self.f[k] if k >= 0 and rva < self.f[k][1] else None
 
+    def leaf(self, rva):
+        """Bounds of a function without unwind data: from the end of the padding before rva to the padding after it."""
+        k = bisect.bisect_right(self.s, rva) - 1
+        a = self.f[k][1] if k >= 0 else rva & ~0xfff
+        b = self.f[k + 1][0] if k + 1 < len(self.f) else rva + 0x1000
+        a, b = max(a, rva - 0x1000), min(b, rva + 0x1000)
+        c = self.code(a, b)
+        for s in [x for x in range(rva & ~15, a - 1, -16) if x == a or c[x - a - 1] in (0xcc, 0x90, 0xc3)] + [a]:
+            ins = []
+            for i in decode(c[s - a:], s):  # one function: ends at the padding
+                if i[2] == 'int3':
+                    break
+                ins.append(i)
+            if ins and ins[0][2] != 'nop' and any(i[0] == rva for i in ins) and not any(
+                    i[2] == 'ret' and i[0] + i[1] <= rva and c[i[0] + i[1] - a] == 0xcc for i in ins):
+                return s, ins[-1][0] + ins[-1][1]
+        return None
+
     def code(self, a, b):
         return self.pe.get_data(a, b - a)
 
@@ -154,15 +172,17 @@ def main(argv=None):
                     hist[m][a - im[k][0]] += 1
                 elif is_payload(m) and j < len(o.payload):
                     hist[f'payload {j}'][a - im[k][0]] += 1
-    grand, gexc, gsq = collections.Counter(), collections.Counter(), 0
+    grand, gexc, lseen, lexc = (collections.Counter() for _ in range(4))
     for m, h in sorted(hist.items()):
         pay = m.startswith('payload')
         img = Image(o.payload[int(m.split()[1])] if pay else os.path.join(o.bin, m))
         names = {int(k, 16): v[-1][0] for k, v in json.load(open(o.names[int(m.split()[1])], encoding='utf-8')).items()} if pay and o.names else {}
-        fn, prot, none = collections.defaultdict(collections.Counter), 0, 0
+        fn, prot, none, leaves = collections.defaultdict(collections.Counter), 0, 0, set()
         for r, v in h.items():
             n = names.get(r, 'payload') if pay else sm.name(m, r, img.t)
             c = img.chunk(r)
+            if not c and n != '<excluded>' and (c := next((q for q in leaves if q[0] <= r < q[1]), None) or img.leaf(r)):
+                leaves.add(c)
             if n == '<excluded>' or (c and not pay and sm.name(m, c[0], img.t) == '<excluded>'):
                 prot += v
             elif not c:
@@ -180,6 +200,8 @@ def main(argv=None):
         ts, te = collections.Counter(), collections.Counter()
         for r in res:
             ts.update(r[3]), te.update(r[4])
+            if r[2] in leaves:
+                lseen.update(r[3]), lexc.update(r[4])
         grand.update(ts), gexc.update(te)
         grand['protected'] += prot
         grand['no unwind data'] += none
@@ -194,6 +216,8 @@ def main(argv=None):
                     if r in at:
                         k = at[r]
                         print(f'        {v:4} 0x{r:x}  ' + ' ; '.join(f'{i[2]} {i[3]}' for i in ins[max(0, k - 3):k]) + f'  >> {ins[k][2]} {ins[k][3]}')
+    print('\nof these, functions without unwind data: ' + ', '.join(
+        f'{x} {100 * lseen[x] / total:.2f} (excess {100 * lexc[x] / total:.2f})' for x in CLASSES) + ' % of the thread')
     print(f'\nthread: {total} samples')
     for x in CLASSES + ('protected', 'no unwind data', '?'):
         print(f'  {x:15} {grand[x]:6} = {100 * grand[x] / total:5.2f} % +- {100 * math.sqrt(grand[x]) / total:.2f}   excess {100 * gexc[x] / total:5.2f} %')
