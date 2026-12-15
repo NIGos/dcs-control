@@ -1,8 +1,8 @@
 """Check the lever registry and the tracking docs. Usage: py -3 -I tools/check_levers_doc.py [--root DIR] [--list]
 [--integ BRANCH] [--only E2,E10] [--strict] [--local] [--verbose] [--write-branches]
 
-Two checks from the start, plus E1-E15 (the docs audit of 2026-12-11, registry-audit.md section 6). Every check has a
-name for --only: keys, links, E1 ... E15. Exit 0: no failure (warnings are printed); 1: the failures are listed.
+Two checks from the start, plus E1-E16 (the docs audit of 2026-12-11, registry-audit.md section 6). Every check has a
+name for --only: keys, links, E1 ... E16. Exit 0: no failure (warnings are printed); 1: the failures are listed.
 
 keys  Every ini key the app writes and every key the native components read is named in docs/LEVERS.md, so no lever is
       lost. The keys come from:
@@ -68,6 +68,8 @@ E13 Module defaults: a LEVERS row whose Default is a bare number matches the def
     native/dcsqvcull/src/main/config_load.inc (kConstants resolved from config.inc).
 E15 (--local only) Run folders under artifacts/motion-study/fg-diag/runs (this tree, else the main checkout) newer
     than the newest run MEASUREMENTS cites that hold a readout file.
+E16 Merge leftovers: no conflict marker line (<<<<<<<, |||||||, =======, >>>>>>>) in README, LEVERS, MEASUREMENTS or
+    PARKED.
 
 The integration branch is HEAD's branch when it is rN/integ, else --integ; without one E1 and E10 are skipped with a
 notice. Git is read through subprocess at below-normal priority. Standard library only.
@@ -1344,6 +1346,18 @@ def check_e15(ctx, res):
             res.warns.append('%s has a readout and is newer than every run MEASUREMENTS cites (%s)' % (name, newest or '-'))
 
 
+# ---- E16 merge leftovers ---------------------------------------------------------------------------------------------
+
+MARKER = re.compile(r'^(?:<{7}|\|{7}|>{7})(?: .*)?$|^={7}$')
+
+
+def check_e16(ctx, res):
+    for name in ('README', 'LEVERS', 'MEASUREMENTS', 'PARKED'):
+        for i, line in enumerate((ctx.doc(name) or '').splitlines(), 1):
+            if MARKER.match(line):
+                res.fails.append('docs/%s.md line %d is a merge conflict marker: %s' % (name, i, line[:40]))
+
+
 # ---- the original two checks as named checks -------------------------------------------------------------------------
 
 def check_keys(ctx, res, doc_path, list_keys=False):
@@ -1389,6 +1403,7 @@ CHECKS = [
     ('E13', check_e13, False, 'module defaults'),
     ('E14', check_e14, True, 'README "Needs update" honesty'),
     ('E15', check_e15, False, 'uncited local runs'),
+    ('E16', check_e16, True, 'no merge conflict marker'),
 ]
 
 
@@ -1468,7 +1483,7 @@ def main(argv=None):
     ap.add_argument('--doc', default=None, help='default: <root>/docs/LEVERS.md')
     ap.add_argument('--list', action='store_true', help='print every key found, then check')
     ap.add_argument('--integ', default=None, help='integration branch (default: HEAD\'s branch when it is rN/integ)')
-    ap.add_argument('--only', default=None, help='comma list of checks: keys, links, E1 ... E15')
+    ap.add_argument('--only', default=None, help='comma list of checks: keys, links, E1 ... E16')
     ap.add_argument('--strict', action='store_true', help='warnings fail too')
     ap.add_argument('--local', action='store_true', help='also E15 (local run folders)')
     ap.add_argument('--runs', default=None, help='E15 runs folder (default: artifacts/motion-study/fg-diag/runs)')
