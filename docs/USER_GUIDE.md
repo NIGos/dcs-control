@@ -681,7 +681,7 @@ The status line says **Ready to fly** (installed files match the draft), **Chang
 
 Good to know:
 
-- **Always start DCS with Launch DCS.** A Steam or desktop shortcut does not pass the profile's VR settings to DCS.
+- **Always start DCS with Launch DCS.** A Steam or desktop shortcut does not pass the profile's VR settings to DCS. If DCS was started another way, Home says so a few minutes into the flight and after it, and names what was not active, such as Quad Views or DLSS 5. The message goes away the next time you use Launch DCS.
 - **Flying on the monitor for a while?** Use **Launch in 2D** (the arrow next to Launch DCS). It does the same checks and starts DCS on the monitor; your VR profile stays applied, so the next Launch DCS is in VR again. DCS opens with your own window size, frame cap and vertical sync instead of the ones the profile sets for the headset; the next Launch DCS puts the profile's back. Configured vs ran then says the VR parts were not expected to run. A VR profile turns on DCS's VR option, so DCS started from Steam or a shortcut opens in VR until you go back to stock DCS. The CPU Boost helper runs without the VR-only parts (monitor mode, Tobii pause). From the command line: `DcsVr.Cli launch --2d`.
 - **A dedicated server on the same PC** (`DCS_server.exe`, or `DCS.exe --server` / `--norender`) does not count as DCS running. Launch DCS starts DCS next to it, and End DCS leaves it alone. If Launch DCS has to change files in DCS's bin folder (after an update of DCS Control, or a new DLSS 5 file), it tells you to close the server first.
 - **Steam edition: keep Steam running.** The app passes Steam's launch identifiers so DCS does not restart itself through Steam (which would lose the profile).

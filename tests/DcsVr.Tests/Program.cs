@@ -91,6 +91,8 @@ DcsVr.Tests.CoreStateTests.Register(Test, Require, root, workspace);
 DcsVr.Tests.StateAuditTests.Register(Test, Require, root, workspace);
 // The 0.7.7 release-note lines that had only a code change behind them (Notes077Tests.cs).
 DcsVr.Tests.Notes077Tests.Register(Test, TestAlone, Require, Skip, root, workspace);
+// A DCS started without Launch DCS is said in the app (GitHub #78, LaunchNoticeTests.cs).
+DcsVr.Tests.LaunchNoticeTests.Register(Test, Require, root);
 void Throws<T>(Action action) where T : Exception { try { action(); } catch (T) { return; } throw new Exception("Expected " + typeof(T).Name); }
 string DeferredOfxr = Path.Combine(workspace, "artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll");
 string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }

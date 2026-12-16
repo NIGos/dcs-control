@@ -628,7 +628,7 @@ public static class DcsProcess
     }
 
     /// <summary>Command-line tokens split on white space, with double quotes grouping (enough for DCS's own switches).</summary>
-    private static List<string> Tokens(string line)
+    internal static List<string> Tokens(string line)
     {
         var tokens = new List<string>(); var current = new System.Text.StringBuilder(); var quoted = false; var any = false;
         foreach (var c in line)

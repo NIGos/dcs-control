@@ -1,0 +1,99 @@
+using System.Text.RegularExpressions;
+
+namespace DcsVr.Core;
+
+/// <summary>What the app says while a DCS started without Launch DCS runs, or after it (GitHub #78): the parts of the
+/// applied profile that only exist in the environment Launch DCS gives DCS (its OpenXR layers and variables) and so are not
+/// in that flight. Shown only when dcs.log and app.log prove it; whatever cannot be told apart gives nothing.</summary>
+/// <param name="Running">That DCS still runs; otherwise it was the last flight.</param>
+/// <param name="Keys">The named parts, as the page knows them: quad, dlss, framegen, pupil, depth.</param>
+public sealed partial record LaunchNotice(bool Running, string Text, string Todo, IReadOnlyList<string> Keys)
+{
+    /// <summary>The launch line lands in app.log after DCS starts (an administrator prompt can be in between).</summary>
+    public static readonly TimeSpan Settle = TimeSpan.FromMinutes(3);
+    /// <summary>How long after DCS has closed it is still said.</summary>
+    public static readonly TimeSpan Recent = TimeSpan.FromHours(12);
+    /// <summary>How long after Launch DCS a DCS started by DCS's own updater may still belong to that launch.</summary>
+    public static readonly TimeSpan UpdateSpan = TimeSpan.FromHours(6);
+
+    /// <summary>The parts of <paramref name="profile"/> that need Launch DCS. Not Pimax's own Quad Views, the engine and CPU
+    /// optimizations or 3D audio, which run from any start; DLSS 5 only where it works on the Quad Views focus area.</summary>
+    public static IReadOnlyList<(string Key, string Name)> Parts(VrProfile profile)
+    {
+        var p = profile.ForLaunch();
+        if (p.Desktop) return [];
+        return new (bool On, string Key, string Name)[]
+        {
+            (p.QuadViews == QuadProvider.QuadViewsFoveated, "quad", "Quad Views"),
+            (p.NeuralRendering && p.UsesQuadFocus, "dlss", "DLSS 5"),
+            (p.FrameGen != FrameGeneration.Off, "framegen", "frame generation"),
+            (p.UsesPupilShift, "pupil", "Pupil shift"),
+            (p.UsesDepthBoost, "depth", "Depth boost"),
+        }.Where(x => x.On).Select(x => (x.Key, x.Name)).ToArray();
+    }
+
+    /// <summary>The notice itself, or null when the profile has no part that needs Launch DCS.</summary>
+    public static LaunchNotice? For(VrProfile profile, bool running)
+    {
+        var parts = Parts(profile);
+        if (parts.Count == 0) return null;
+        var names = parts.Select(p => p.Name).ToArray();
+        var list = names.Length == 1 ? names[0] : string.Join(", ", names[..^1]) + " and " + names[^1];
+        list = char.ToUpperInvariant(list[0]) + list[1..];
+        var many = names.Length > 1;
+        return new(running,
+            $"DCS was started without Launch DCS. {list} from this profile {(running ? many ? "are" : "is" : many ? "were" : "was")} not active in {(running ? "this" : "the last")} flight.",
+            running ? "Close DCS and start it with Launch DCS." : "Next time, start DCS with Launch DCS.", [.. parts.Select(p => p.Key)]);
+    }
+
+    /// <summary>The notice for the last session in <paramref name="dcsLog"/>, from the same evidence as Configured vs ran
+    /// (<see cref="Diagnostics.ReadLaunchEvidence"/>). <paramref name="running"/>: the game DCS processes running now.</summary>
+    public static LaunchNotice? Read(string? stateRoot, AppliedProfile? applied, string? dcsLog, IReadOnlyList<DcsInstance> running, DateTimeOffset now)
+    {
+        if (stateRoot is null || applied?.Executable is not { } appliedExe || Parts(applied.Profile).Count == 0) return null;
+        try
+        {
+            if (dcsLog is null || !File.Exists(dcsLog)) return null;
+            var written = new DateTimeOffset(File.GetLastWriteTimeUtc(dcsLog), TimeSpan.Zero);
+            var head = SharedFile.ReadHead(dcsLog, 256 * 1024);
+            if (LastFlight.ParseDcsSession(head, "", written) is not { } session) return null;
+            var start = session.Start;
+            if (now - start < Settle) return null;
+            // A DCS that runs must be the one this log is from: another one (another install or Saved Games folder, one that
+            // cannot be read) says nothing about this session, nor this session about it.
+            if (running.Count > 0)
+            {
+                if (!running.Any(r => r.StartTicks != 0 && new DateTimeOffset(new DateTime(r.StartTicks, DateTimeKind.Utc)) is var at && at >= start.AddMinutes(-1) && at <= start.AddSeconds(5))) return null;
+            }
+            else if (now - written > Recent) return null;
+            // The profile was applied after DCS had started: that flight never had it.
+            if (applied.Journal.CreatedAt > start) return null;
+            // On the monitor no VR part was expected.
+            if (!head.Contains("OpenXR:", StringComparison.Ordinal)) return null;
+            if (CommandLineRegex().Match(head) is not { Success: true } line || DcsProcess.ParseCommandLine(line.Groups[1].Value) is not { Server: false }) return null;
+            // --restarted: DCS's launcher or DCS itself started it again, perhaps from a Launch DCS of any time before.
+            var tokens = DcsProcess.Tokens(line.Groups[1].Value); var exe = tokens[0];
+            if (!Path.IsPathFullyQualified(exe) || tokens.Any(t => t.Equals("--restarted", StringComparison.OrdinalIgnoreCase) || t.Equals(LaunchArguments.ForceDisableVr, StringComparison.OrdinalIgnoreCase))) return null;
+            if (InstallRoot(exe) is not { } root || !root.Equals(InstallRoot(appliedExe), StringComparison.OrdinalIgnoreCase)) return null;
+            var launch = Diagnostics.ReadLaunchEvidence(stateRoot, start);
+            if (launch is not { State: "other", Covered: true, Later: null }) return null;
+            if (launch.LaunchedAt is { } last && start - last < UpdateSpan && UpdatedSince(root, last)) return null;
+            return For(applied.Profile, running.Count > 0);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    /// <summary>The install folder of a DCS.exe (it is in bin, or bin-mt on older versions).</summary>
+    private static string? InstallRoot(string executable) => Path.GetDirectoryName(Path.GetDirectoryName(SystemPaths.Canonical(executable)));
+
+    /// <summary>DCS's own updater (the standalone edition has one; Steam updates its own) worked after the launch at
+    /// <paramref name="launched"/>: it may have started this DCS for that launch. Without its log that cannot be ruled out.</summary>
+    private static bool UpdatedSince(string root, DateTimeOffset launched)
+    {
+        if (!File.Exists(Path.Combine(root, "bin", "DCS_updater.exe"))) return false;
+        var log = Path.Combine(root, "autoupdate_log.txt");
+        return !File.Exists(log) || File.GetLastWriteTimeUtc(log) >= launched.UtcDateTime;
+    }
+
+    [GeneratedRegex(@"\): Command line: ([^\r\n]+)")] private static partial Regex CommandLineRegex();
+}

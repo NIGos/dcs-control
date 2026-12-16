@@ -24,7 +24,13 @@ public sealed record QuadViewsRun(string State, string? Application, string? Run
 /// <param name="State">"launch-dcs", "other" (DCS started without Launch DCS shortly before), "no-session".</param>
 /// <param name="In2D">That launch was Launch in 2D (<see cref="Diagnostics.LaunchIn2DNote"/>): DCS ran on the monitor, so
 /// the VR layers were not expected to run.</param>
-public sealed record LaunchEvidence(string State, DateTimeOffset? LaunchedAt, DateTimeOffset? SessionStart, bool In2D = false);
+public sealed record LaunchEvidence(string State, DateTimeOffset? LaunchedAt, DateTimeOffset? SessionStart, bool In2D = false)
+{
+    /// <summary>The first launch line too late for this session: a newer Launch DCS, or this one's line held up.</summary>
+    public DateTimeOffset? Later { get; init; }
+    /// <summary>app.log was read and goes back to before the session, so a missing launch line means no Launch DCS.</summary>
+    public bool Covered { get; init; }
+}
 
 /// <summary>One line of the "configured vs ran" table: what the applied profile asks for and what the logs of the
 /// last DCS start say actually ran.</summary>
@@ -158,21 +164,31 @@ public static partial class Diagnostics
         var matches = launches.Where(l => l.At >= start.AddMinutes(-5) && l.At <= start.AddMinutes(2)).OrderByDescending(l => l.At).ToList();
         if (matches.Count > 0) return new("launch-dcs", matches[0].At, start, matches[0].In2D);
         var before = launches.Where(l => l.At <= start).OrderByDescending(l => l.At).Select(l => (DateTimeOffset?)l.At).FirstOrDefault();
-        return new("other", before, start);
+        return new("other", before, start) { Later = launches.Where(l => l.At > start).OrderBy(l => l.At).Select(l => (DateTimeOffset?)l.At).FirstOrDefault() };
     }
+
+    private static DateTimeOffset? LogTime(string line) =>
+        line.Length > 23 && DateTime.TryParseExact(line[..23], "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local)
+            ? new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local)) : null;
 
     /// <summary><see cref="ParseLastLaunch"/> from the app's app.log (and app.log.old, which it rolls over to) in <paramref name="stateRoot"/>.</summary>
     public static LaunchEvidence ReadLaunchEvidence(string? stateRoot, DateTimeOffset? sessionStart)
     {
-        var lines = new List<string>();
+        var lines = new List<string>(); var readable = true; DateTimeOffset? from = null;
         if (stateRoot is not null)
             foreach (var name in new[] { "app.log.old", "app.log" })
             {
                 var path = Path.Combine(stateRoot, name);
-                try { if (File.Exists(path)) lines.AddRange(Tail(path, 2L * 1024 * 1024).Split('\n').Where(l => l.Contains("DCS launch: ", StringComparison.Ordinal))); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                try
+                {
+                    if (!File.Exists(path)) continue;
+                    var all = Tail(path, 2L * 1024 * 1024).Split('\n');
+                    lines.AddRange(all.Where(l => l.Contains("DCS launch: ", StringComparison.Ordinal)));
+                    from ??= all.Select(LogTime).FirstOrDefault(t => t is not null);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { readable = false; }
             }
-        return ParseLastLaunch(lines, sessionStart);
+        return ParseLastLaunch(lines, sessionStart) with { Covered = readable && sessionStart is { } start && from <= start.AddMinutes(-5) };
     }
 
     /// <summary>The applied profile against the logs of the last DCS start, one row per part. Every input is optional:
