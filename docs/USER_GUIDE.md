@@ -42,7 +42,9 @@
 - **The headset panel names an optimization that turned itself off**, for 10 seconds under the Engine line (GitHub #73).
 - **Helmet display symbols** (such as the AH-64 IHADSS) no longer double during head turns with frame generation (GitHub #64).
 - **Your own Quad Views** keeps running next to DCS Control's layers when Quad Views is off here (GitHub #65).
-- **Fixes:** shadows that could flicker for a frame while textures loaded, Sharp HUD staying off after a colour change in flight, frame generation recovering cleanly after a stall, CPU Boost on Ryzen X3D, and the DLSS 5 file picker (GitHub #70). The full list is in the [release notes](RELEASE_NOTES.md).
+- **Started without Launch DCS?** Home now says which parts of your profile are not active in that flight (GitHub #78).
+- **Frame pacing in the engine test suite's report:** worst frame, slowest 1% and late frames, with each part on and off (GitHub #77).
+- **Fixes:** shadows that could flicker for a frame while textures loaded, Sharp HUD staying off after a colour change in flight, a frame limit set too low by Match refresh, frame generation recovering cleanly after a stall, CPU Boost on Ryzen X3D, and the DLSS 5 file picker (GitHub #70). The full list is in the [release notes](RELEASE_NOTES.md).
 
 ## New in 0.7.6
 

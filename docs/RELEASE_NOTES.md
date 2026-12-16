@@ -18,6 +18,10 @@
 
 - The headset panel names an engine optimization that turned itself off, for 10 seconds under the Engine line, and
   the Engine line keeps the count while it stays off (#73).
+- When DCS was started without Launch DCS, Home says which parts of your profile are not active in that flight, such as
+  Quad Views, DLSS 5 and frame generation, and the DLSS 5 status says it too (#78).
+- The engine test suite's report shows frame pacing: the worst frame, the slowest 1% and 0.1%, and how many frames came
+  late, with each part on and off. It explains its change figure and gives none when there are too few values (#77).
 - Packed distant trees: when the processor limits the frame rate and the graphics card has room, distant trees are
   drawn with less processor work, about 0.7 to 0.9 ms less per frame in a heavy mission without frame generation. The
   image is the same.
@@ -36,7 +40,14 @@
 
 ## Fixed
 
-- DLSS 5 could stay off until DCS was restarted when Windows loaded its Direct3D 12 library at an unusual address.
+- DLSS 5 could stay off until DCS was restarted when Windows loaded its Direct3D 12 library or an NVIDIA DLSS library at
+  an unusual address.
+- Match refresh could set DCS's frame limit from half the headset's refresh rate, or from the last session's. It now uses
+  only the rate the headset runs at; while that is not known, DCS keeps your own limit and the app says so.
+- A steady frame rate near 60 FPS on a 90 Hz headset was taken for a frame limit, so Packed distant trees could stay
+  undecided.
+- A change made in the DLSS overlay was lost when another program held its settings file open; it is now saved as soon as
+  the file is free.
 - Shadows of some objects could flicker for a frame while textures streamed in after a mission loaded or a slot change.
 - Sharp HUD could stay off until DCS restarted after switching the colour mode to Off in flight.
 - A rare crash when another tool hooks the same DCS graphics functions as the engine optimizations.
@@ -71,6 +82,7 @@
   Quest 3 VD and back gives your focus values back even after other actions in between.
 - Go back keeps your draft and presets through a power cut, and a damaged settings file is set aside instead of
   blocking every settings change.
+- Several rare crash risks inside the engine optimizations removed.
 
 # 0.7.6 preview
 
