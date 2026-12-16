@@ -293,38 +293,45 @@ void WarpTests() {
           "vbpin warp: one slow VB ends the coverage (the spread back as today); the waiting line counts it");
   }
 
-  // the next load: topped up from the render thread only with under half the places left (its VBs may come meanwhile)
+  // refilled only after DCS's "simulation stopped": not in flight, not with the F10 map open (the world stands still and no
+  // stop comes), not in a load or its first draws (review 2026-12-16)
   g_fakePolicy = 0;
+  c_slow = 0;  // as if every VB had been fast: a slow one ends the refills too (below)
+  c_others.fetch_add(kPlaces);
+  auto drawAll = [&] { Arm(), Draw(w.c); };  // a draw that looks for work, whatever the worker thinks
+  g_prepareWant = true;
+  Tick(1, 11, false), drawAll();
+  const bool flight = g_prepares.load() == 1;
+  for (int i = 0; i < 6; ++i) Tick(1, 11, false), drawAll();
+  Check(flight && g_prepares.load() == 1 && UsedPlaces() > kPlaces, "vbpin warp: in flight and with the F10 map open (the world stands still): no refill");
   NoteMissionEvent(2);
-  Tick(1, 10, false);
-  const bool enough = !g_prepareWant.load() && UsedPlaces() == 342 && ReadTotals().used == 342;
-  c_others.fetch_add(kTopUpLoad);
-  NoteMissionEvent(2);
-  Tick(1, 10, false);
-  Check(enough && Armed() && g_prepareWant.load(), "vbpin warp: the next load: places prepared again with under half left, not before");
-  Draw(w.c);
-  Check(g_prepares.load() == 2 && g_prepared.inLoad && g_prepared.fast == kPlaces && g_bound.load() == 1 && g_fakeInits == 1 && g_fakeOffThread == 0,
-        "vbpin warp: ... done in the next draw, NVAPI not bound again");
-  // the load line after three quiet seconds
-  for (int i = 0; i < 4; ++i) Tick(1, 10, false);
-  Check(g_w.base.seen == c_seen.load(), "vbpin warp: the per-load line is written after 3 quiet seconds");
-
-  // the menus after a mission (the world stands still for 3 seconds): topped up there; not inside a load, not in flight
-  c_others.fetch_add(kTopUpIdle);
-  for (int i = 0; i < 5; ++i) Tick(1, 10, false);  // still the load: no world frame yet
-  const bool inLoad = g_prepareWant.load();
-  for (int i = 11; i < 16; ++i) Tick(1, i, false);
-  const bool inFlight = g_prepareWant.load();
-  for (int i = 0; i < 2; ++i) Tick(1, 15, false);
-  const bool early = g_prepareWant.load();
+  Tick(1, 11, false), drawAll(), Tick(1, 11, false), drawAll();
+  const bool load = g_prepares.load() == 1;
+  drawAll(), Tick(1, 12, false), drawAll();  // its first draws, before and after the worker saw its first frame
+  Check(load && g_prepares.load() == 1, "vbpin warp: a load, its first draws and its first frames: no refill, also with one wanted");
+  g_prepareWant = false;
+  NoteMissionEvent(1), NoteMissionEvent(2);  // a restart that does not pass the menus
+  Tick(1, 12, false), drawAll();
+  Check(g_prepares.load() == 1, "vbpin warp: stopped and loading again at once: no refill");
+  Tick(1, 13, false), Tick(1, 14, false), Tick(1, 15, false);
+  NoteMissionEvent(1);
+  c_slow = 1;
+  Tick(1, 15, false), drawAll();
+  Check(g_prepares.load() == 1 && !g_prepareWant.load(), "vbpin warp: after the stop, but a slow VB has ended the coverage: no refill");
+  c_slow = 0;
   Tick(1, 15, false);
-  const bool idle = g_prepareWant.load() && Armed();
+  const bool armedNow = Armed();
   Draw(w.c);
-  for (int i = 0; i < 4; ++i) Tick(1, 15, false);
-  Check(!inLoad && !inFlight && !early && idle && g_prepares.load() == 3 && !g_prepareWant.load() && UsedPlaces() == 0,
-        "vbpin warp: the world standing still after a mission: places prepared again, once");
+  Check(armedNow && g_prepares.load() == 2 && !g_prepared.inLoad && g_prepared.fast == kPlaces && UsedPlaces() == 0 && g_bound.load() == 1 &&
+            g_fakeInits == 1 && g_fakeOffThread == 0,
+        "vbpin warp: after the stop: refilled in the next draw, NVAPI not bound again");
+  for (int i = 0; i < 3; ++i) Tick(1, 15, false), drawAll();
+  Check(g_prepares.load() == 2, "vbpin warp: ... once");
   NoteMissionEvent(2);
-  Tick(1, 15, false), Tick(1, 15, false);
+  Tick(1, 15, false);
+  // the load line after three quiet seconds
+  for (int i = 0; i < 4; ++i) Tick(1, 15, false);
+  Check(g_w.base.seen == c_seen.load(), "vbpin warp: the per-load line is written after 3 quiet seconds");
 
   // key 0 inside the load: hook out at once, parked buffers kept until frames move; DCS's buffers stay DCS's
   b = MakeVb(w.d, bytes);
@@ -406,6 +413,12 @@ void WarpTests() {
   Check(held0 && held && g_bound.load() == 1 && c_seen.load() == 1 && PendingNow() == 0 && !CoversNow() && g_fakeOffThread == 0,
         "vbpin warp: a load already running: hook in, no bind inside it, its VB checked later, not covered");
   Rel(b);
+  // the first draw comes just after the load began (DCS started with a mission): the first places are prepared all the same
+  fresh();
+  AtStart(1, 0);
+  NoteMissionEvent(2);
+  Tick(1, 0, false), Draw(w.c);
+  Check(g_prepares.load() == 1 && g_prepared.inLoad && g_prepared.fast == kPlaces, "vbpin warp: the session's first places are prepared inside a load too, before any VB");
   // a load that begins while NVAPI initialises: its VB is noted and checked
   fresh(3);
   g_fakeLoadInInit = true, g_fakeLoadDev = w.d;
@@ -424,8 +437,9 @@ void WarpTests() {
   // the address query fails: the preparation stops, the VB is a miss, no buffer lost
   fresh(2);
   AtStart(1, 0);
-  b = MakeVb(w.d, bytes);
   Draw(w.c);
+  b = MakeVb(w.d, bytes);
+  Tick(1, 0, false), Draw(w.c);
   Check(g_prepared.failed && g_prepared.made == 1 && ParkedNow() == 0 && c_failed.load() == 1 && Refs(b) == 1 && !CoversNow(),
         "vbpin warp: no GPU address: one try, the VB counts as a miss, the spread stays");
   Rel(b);
