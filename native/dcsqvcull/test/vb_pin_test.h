@@ -330,52 +330,71 @@ void WarpTests() {
   // three whole seconds after the stop: DCS releases the old mission's buffers first; a new stop waits anew
   auto second = [&](uint64_t frames) { Tick(1, frames, false), drawAll(); };
   const auto done = [] { return static_cast<int>(g_prepares.load()); };
-  NoteMissionEvent(2);
-  for (int i = 0; i < 3; ++i) second(15);
+  uint64_t f = 15;
+  auto fly = [&] {  // a load, then its mission flies
+    NoteMissionEvent(2);
+    for (int i = 0; i < 3; ++i) second(f);
+    for (int i = 0; i < 3; ++i) second(++f);
+  };
+  fly();
   c_others.fetch_add(1100);
   NoteMissionEvent(1);
-  second(15), second(15);
-  NoteMissionEvent(2), NoteMissionEvent(1);
-  for (int i = 0; i < 3; ++i) second(15);
+  second(f), second(f);
+  NoteMissionEvent(1);
+  for (int i = 0; i < 3; ++i) second(f);
   const bool waits = done() == 2;
-  second(15);
+  second(f);
   Check(waits && done() == 3, "vbpin warp: the refill waits three seconds after the last stop");
-  NoteMissionEvent(2);
+  fly();
   c_others.fetch_add(kShortAt);
   NoteMissionEvent(1);
-  second(15);
+  second(f);
   Check(done() == 4, "vbpin warp: ... but not when the places run short: the next load can begin within a second");
-  // a stop that comes after the next load's begin: its mission flies, the world stands still later (F10, pause)
-  NoteMissionEvent(2), NoteMissionEvent(1);
-  second(15);
-  for (uint64_t f = 16; f < 22; ++f) second(f);
-  c_others.fetch_add(kShortAt);
-  for (int i = 0; i < 6; ++i) second(21);
-  Check(done() == 4, "vbpin warp: world frames moving for two seconds take the stop back: no refill in that flight");
+  // the old mission's stop comes after the next load's begin: that load uses places, then its mission flies
+  for (const int used : {1100, kShortAt}) {
+    NoteMissionEvent(2), NoteMissionEvent(1);
+    c_others.fetch_add(used);
+    for (int i = 0; i < 6; ++i) Tick(1, f, false);  // DCS draws nothing in a load
+    drawAll();
+    for (int i = 0; i < 6; ++i) second(++f);
+    for (int i = 0; i < 6; ++i) second(f);  // F10, pause
+    Check(done() == 4, "vbpin warp: a stop that comes during the next load does not count: no refill at the flight's first draw or later");
+  }
   NoteMissionEvent(1);
-  second(21);
-  Check(done() == 5, "vbpin warp: ... and the next stop counts again");
-  NoteMissionEvent(2), NoteMissionEvent(1);
+  second(f);
+  Check(done() == 5, "vbpin warp: ... and that mission's own stop does");
+  // a stop after which world frames go on
+  fly();
+  NoteMissionEvent(1);
+  for (int i = 0; i < 4; ++i) second(++f);
+  c_others.fetch_add(kShortAt);
+  for (int i = 0; i < 6; ++i) second(f);
+  Check(done() == 5, "vbpin warp: world frames moving for two seconds take the stop back");
+  NoteMissionEvent(1);
+  second(f);
+  Check(done() == 6, "vbpin warp: ... and the next stop counts again");
+  fly();
   c_others.fetch_add(1100);
-  second(21), second(22), second(23);  // the last frames of a mission may end after the stop
-  for (int i = 0; i < 3; ++i) second(23);
-  Check(done() == 6, "vbpin warp: a last frame or two after the stop do not take it back");
+  NoteMissionEvent(1);
+  second(++f), second(++f);  // the last frames of a mission may end after the stop
+  for (int i = 0; i < 3; ++i) second(f);
+  Check(done() == 7, "vbpin warp: a last frame or two after the stop do not take it back");
   NoteMissionEvent(2);
-  Tick(1, 15, false);
+  Tick(1, f, false);
   // the load line after three quiet seconds
-  for (int i = 0; i < 4; ++i) Tick(1, 15, false);
+  for (int i = 0; i < 4; ++i) Tick(1, f, false);
   Check(g_w.base.seen == c_seen.load(), "vbpin warp: the per-load line is written after 3 quiet seconds");
 
   // key 0 inside the load: hook out at once, parked buffers kept until frames move; DCS's buffers stay DCS's
   b = MakeVb(w.d, bytes);
-  Tick(0, 15, false);
+  Tick(0, f, false);
   const bool kept = !g_installed.load() && vt[kSlotCreateBuffer] == d3d11Entry && ParkedNow() > 0 && PendingNow() == 0 && Refs(b) == 1 && !Armed();
-  Tick(0, 15, false), Tick(0, 15, false);
+  Tick(0, f, false), Tick(0, f, false);
   const bool still = ParkedNow() > 0;
-  Tick(0, 16, false);
+  Tick(0, f + 1, false);
   Check(kept && still && ParkedNow() == 0 && g_gap.load(),
         "vbpin warp: key 0 inside a load: hook out, the waiting reference given back, the park released when world frames move");
-  Tick(1, 17, false);
+  Tick(1, f + 2, false);
   Check(g_installed.load() && !CoversNow(), "vbpin warp: back on: installed, but the spread keeps its hook (gap)");
   Rel(b);
   for (auto& g : got)

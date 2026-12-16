@@ -112,6 +112,7 @@ void RunMix(const Mix& m) {
   const Totals one = ReadTotals();
   for (size_t i = 0; i < made.size(); i += 2) Rel(made[i]);  // the mission ends: half of it goes, the next load is short
   c->Flush();
+  g_flown = true;
   NoteMissionEvent(1);
   g_stopWaited = g_stopNo.load();  // as after the three seconds
   if (m.refill) g_prepareWant = true, RenderWork(c);
