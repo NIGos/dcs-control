@@ -595,6 +595,75 @@ void ItemsViewMap() {
   dev->Release();
 }
 
+// The instance count that the hook of DCS's indirect draw copies. The places, counts and buckets are 21 draws of a cascade as DCS drew them
+// (recording of flight 20261216-2105, 2.9.33; the place is the D3D call's, in bytes). DCS hands its own draw function the same place in
+// 4-byte words.
+uint64_t __fastcall NoDraw(void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) { return 77; }
+void ItemsArgsPlace() {
+  using namespace titem;
+  struct D {
+    uint32_t place, count, bucket;
+  };
+  const D draws[] = {
+      {2784, 1, 139}, {5152, 0, 209}, {5280, 1, 219}, {5408, 1, 219}, {5600, 0, 227}, {8736, 11, 327}, {10848, 6,
+      393}, {64800, 0, 2085}, {146144, 1, 4821}, {147040, 0, 4849}, {155680, 0, 5117}, {157920, 0, 5189}, {188608,
+      2, 6148}, {188736, 0, 6152}, {188800, 4, 6154}, {191232, 0, 6230}, {606720, 7, 19304}, {610304, 0, 19416},
+      {610624, 0, 19426}, {611264, 0, 19446}, {616960, 0, 19624}};
+  constexpr UINT n = static_cast<UINT>(std::size(draws));
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+    QvSkip("diag: terrain items, the place of the arguments: no WARP device\n");
+    return;
+  }
+  std::vector<uint32_t> a((1u << 20) / 4);
+  for (const D& d : draws) a[d.place / 4] = 36, a[d.place / 4 + 1] = d.count, a[d.place / 4 + 7] = d.bucket;
+  D3D11_BUFFER_DESC bd{1u << 20, D3D11_USAGE_DEFAULT, 0, 0, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 0};
+  const D3D11_SUBRESOURCE_DATA init{a.data(), 0, 0};
+  struct Obj {  // DCS's argument object: the buffer at +0x20
+    uint8_t pad[0x20] = {};
+    ID3D11Buffer* b = nullptr;
+  } obj;
+  dev->CreateBuffer(&bd, &init, &obj.b);
+  bd = {n * 4, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  ID3D11Buffer* back = nullptr;
+  dev->CreateBuffer(&bd, nullptr, &back);
+  ID3D11Device* const wasDev = g_dev;
+  ID3D11DeviceContext* const wasCtx = g_ctx;
+  const DrawFn wasDraw = g_indOrig;
+  const DWORD wasRt = dpass::g_rt.load();
+  g_dev = dev, g_ctx = ctx, g_indOrig = &NoDraw, dpass::g_rt = GetCurrentThreadId();
+  const bool made = MakeBuffers();
+  g_curMeta.clear();
+  g_sampled = g_inItem = true, g_itemCls = 1, g_on = true;
+  bool through = true;
+  uint32_t ok = 0, filled = 0;
+  size_t kept = 0;
+  if (made && obj.b && back) {
+    for (const D& d : draws) through = IndHook(nullptr, 1, 2, 3, reinterpret_cast<uint64_t>(&obj), d.place / 4, 4, 5) == 77 && through;
+    kept = g_curMeta.size();
+    IndHook(nullptr, 1, 2, 3, reinterpret_cast<uint64_t>(&obj), (1u << 20) / 4, 4, 5);  // past the end
+    const D3D11_BOX box{0, 0, 0, n * 4, 1, 1};
+    ctx->CopySubresourceRegion(back, 0, 0, 0, 0, g_gather, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(ctx->Map(back, 0, D3D11_MAP_READ, 0, &m))) {
+      for (UINT i = 0; i < n; ++i) ok += static_cast<const uint32_t*>(m.pData)[i] == draws[i].count, filled += draws[i].count != 0;
+      ctx->Unmap(back, 0);
+    }
+  }
+  Check(through && kept == n && ok == n && filled && filled < n,
+        "diag: terrain items: the count read is the one DCS's draw uses (DCS gives the place in 4-byte words)");
+  Check(g_curMeta.size() == kept, "diag: terrain items: arguments past the buffer's end are not counted");
+  g_on = g_sampled = g_inItem = false, g_itemCls = 0;
+  ReleaseBuffers();
+  g_dev = wasDev, g_ctx = wasCtx, g_indOrig = wasDraw, dpass::g_rt = wasRt, g_acc = Acc{};
+  if (back) back->Release();
+  if (obj.b) obj.b->Release();
+  ctx->Release();
+  dev->Release();
+}
+
 // ---------------------------------------------------------------------------
 // G6
 // ---------------------------------------------------------------------------
@@ -822,6 +891,7 @@ void Run() {
   Marks();
   ItemsPure();
   ItemsViewMap();
+  ItemsArgsPlace();
   PhasesPure();
   Forbidden();
   Installed();

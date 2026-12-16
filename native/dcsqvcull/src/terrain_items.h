@@ -334,6 +334,10 @@ inline void Item(MatFn orig, int cls, void* mat, void* item, void* ctx, void* r)
 void __fastcall MatHook(void* mat, void* item, void* ctx, void* r) { Item(g_matOrig, 0, mat, item, ctx, r); }
 void __fastcall InstHook(void* mat, void* item, void* ctx, void* r) { Item(g_instOrig, 1, mat, item, ctx, r); }
 
+// DCS passes the place of a draw's arguments in 4-byte words (4 x it is the D3D call's offset: empty_skip2.h ArgsOf). Taken as bytes until
+// 2026-12-16: what was read were counts, base vertices and bucket numbers of other draws, so the empty figures of earlier logs are void.
+inline uint64_t ArgsByteOffset(uint64_t e) { return static_cast<uint64_t>(static_cast<uint32_t>(e)) * 4; }
+
 uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f,
                             uint64_t g) {
   const uint64_t ret = g_indOrig(r, a, b, c, d, e, f, g);
@@ -343,8 +347,11 @@ uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_
       return ret;
     }
     ID3D11Buffer* args = nullptr;  // argsObj + 0x20 = the ID3D11Buffer [V terrain recorder AfterDraw]
-    if (d && allocslab::ReadBytes(reinterpret_cast<uint8_t*>(d) + 0x20, &args, sizeof(args)) && args) {
-      const UINT off = static_cast<UINT>(e);
+    const uint64_t at = ArgsByteOffset(e);
+    D3D11_BUFFER_DESC ad{};
+    if (d && allocslab::ReadBytes(reinterpret_cast<uint8_t*>(d) + 0x20, &args, sizeof(args)) && args) args->GetDesc(&ad);
+    if (args && at + 8 <= ad.ByteWidth) {  // D3D drops a copy from past the end: the count would be an old one
+      const UINT off = static_cast<UINT>(at);
       D3D11_BOX box{off + 4, 0, 0, off + 8, 1, 1};
       g_ctx->CopySubresourceRegion(g_gather, 0, static_cast<UINT>(g_curMeta.size() * 4), 0, 0, args, 0, &box);
       g_curMeta.push_back(PackMeta(g_group, g_view, g_itemCls, g_itemSerial));
