@@ -56,6 +56,24 @@ Check 'report: module lines' ((Near $r.benches[0].module['render_thread_cpu_ms/f
 Check 'report: no cap note -> null' ($null -eq $r.benches[1].capFps)
 Check 'report: water csv' ($r.water.csv -eq 'water_timing_20261123_021812.csv')
 Check 'report: skipped bench noted' (@($r.skipped | Where-Object { $_ -match 'bench skipped' }).Count -eq 1) ($r.skipped -join '|')
+# the report since #77: more notes, a row with too few values (no row for the reader), the pacing part, another last line
+$rn = Read-SuiteReport (@'
+==== BENCH RESULT: all engine optimizations vs parts off, module loaded (24 blocks, file bench_20261216_203141.csv) ====
+NOTE: no frames counted in block 24 (ON) of 24: left out of every figure below (blocks count from 1 here, from 0 in the csv file)
+NOTE: OFF and ON are means over all blocks; change is the mean of each ON block's own change against the OFF blocks next to it, which takes out slow drift. The two can differ, even in sign
+  render_thread_cpu_ms/frame   OFF    10.000  ON     9.000  change -10.00% +/- 1.00% (significant)
+  collect_thread_cpu_ms/frame  OFF     0.080  ON     0.086  change  too few values (pairs: 1)
+  frame pacing, ms between DCS's frames; late = over 33.3 ms, 1.5 x the frame budget of 22.2 ms (the detected cap, 45.0 fps = 90 Hz / 2)
+    all OFF    frames   3432  worst    61.5  p99    25.0  p99.9    33.0  late 3 (0.09 %)
+    24 ON      frames    286  worst    20.0  p99    19.9  p99.9 too few  late 0 (0.00 %)
+  pacing NOT MEANINGFUL for what you see: frame generation is loaded; these are DCS's own frames, not the ones the headset shows
+==== end of bench: the engine optimizations are ON again as configured. Your own settings apply again ====
+==== BENCH RESULT: shadow recorder (R17 S3) (4 blocks, file bench_20261216_203300.csv) ====
+'@)
+$bn = $rn.benches[0]
+Check 'report (#77): rows with a figure as before, none from the rest' ($bn.module.Count -eq 1 -and (Near $bn.module['render_thread_cpu_ms/frame'].changePct -10)) ($bn.module.Keys -join ',')
+Check 'report (#77): no cap read from the pacing part, nothing noted as skipped' ($null -eq $bn.capFps -and $rn.skipped.Count -eq 0) "$($bn.capFps) / $($rn.skipped -join '|')"
+Check 'report (#77): the new last line ends the part' ($rn.benches.Count -eq 2 -and $rn.benches[1].module.Count -eq 0) $rn.benches.Count
 Check 'report: aborted suite' ((Read-SuiteReport '==== suite aborted ====').ended -eq 'aborted')
 
 # ---- scene parts from a flight folder (report + csv files) --------------------------------------------------------

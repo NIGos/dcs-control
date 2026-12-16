@@ -227,6 +227,14 @@ if ($SelfTest) {
         '  gpu bundle block 3/4: ON (items 0x0)', '  gpu passes: 15.10 ms/frame exclusive GPU time in passes, 40 kinds',
         '  gpu bundle block 4/4: OFF (items 0x0)', '  gpu passes: 15.20 ms/frame exclusive GPU time in passes, 40 kinds')
     T ((Get-Label $r) -eq 'A5 cockpit recorder') 'label'
+    # The report since GitHub #77: a row with too few values is no row, the pacing part none either, another last line.
+    $b77 = @(Get-Benches @('==== BENCH RESULT: prefetch repeat table 2^16 vs TableBits (R41 p95) (4 blocks, file bench_y.csv) ====',
+        '  p95_frame_ms                 OFF    40.000  ON    39.800  change  -0.50% +/- 0.80% (within noise)',
+        '  render_thread_cpu_ms/frame   OFF    20.000  ON    19.500  change  too few values (pairs: 2)',
+        '    all OFF    frames   3432  worst    61.5  p99    25.0  p99.9    33.0  late 3 (0.09 %)',
+        '==== end of bench: the tested part is back as configured. Your own settings apply again ====',
+        '  gpu_util_%                   OFF    70.000  ON    69.000  change  -1.40% +/- 2.00% (within noise)'))
+    T ($b77.Count -eq 1 -and $b77[0].Fields.Count -eq 1 -and $b77[0].Fields['p95_frame_ms'].ChangePct -eq -0.5) 'bench report since #77'
     $tl = Get-Timeline $r
     T ($tl.Frames -eq 2700 -and $tl.P95 -eq 21.3 -and $tl.RtBusy -eq 96.5 -and $tl.Kinds[0].Kind -eq 'GBufferPass' -and $tl.Culling.Count -eq 1) 'timeline'
     $old = Get-Timeline @('  pass timeline: 1 frames (3712 quad-view frames, 66.0 s, 519694 events); render-thread pass execution mean 50318.275 ms, p50 50318.275, p95 50318.275, max 50318.275 ms/frame', '  pass timeline: render thread CPU 16.716 ms/frame (busy 94.0% of wall time)', '    pass timeline GBufferPassData                    20893.810 20893.810 20893.810  29640.0')

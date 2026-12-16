@@ -1313,6 +1313,8 @@ void HeadsetRateTests() {
   perfmon::g_gov = Governor();
 }
 
+void BenchReportTests();
+void BenchPacingTests();
 void CapTests() {
   HeadsetRateTests();
   struct Want {
@@ -1674,7 +1676,7 @@ void CapTests() {
       blocks.push_back(b);
     }
     StartReportCapture();
-    Summarize(blocks, 3e9, true, "cap test");
+    Summarize(blocks, 3e9, "the switch is back", "cap test");
     const std::string r = StopReportCapture();
     const size_t head = r.find("==== BENCH RESULT"), note = r.find("NOTE: frame rate was locked at 30.0 fps (refresh 90 Hz / 3)");
     Check(head != std::string::npos && note != std::string::npos && note > head &&
@@ -1682,6 +1684,144 @@ void CapTests() {
           "bench: both states capped -> the note right under BENCH RESULT (compare process CPU per frame instead)");
   }
   CadenceRegimeTests();
+  BenchReportTests();
+  BenchPacingTests();
+}
+
+// The A/B report (bench.h, GitHub #77): what a reader can take from it.
+std::vector<BenchBlock> ReportBlocks(int n, int frames, double ms) {
+  std::vector<BenchBlock> v;
+  for (int i = 0; i < n; ++i) {
+    BenchBlock b;
+    b.on = i % 2 == 1;
+    b.seconds = frames * ms / 1000;
+    b.frames = frames;
+    b.intervalsMs = Steady(ms, frames, 3.0, i + 11);  // too uneven for a cap
+    b.procCycles = 3000000ull * frames;               // 1 ms per frame at 3 GHz
+    v.push_back(std::move(b));
+  }
+  return v;
+}
+std::string ReportText(const std::vector<BenchBlock>& blocks) {
+  StartReportCapture();
+  Summarize(blocks, 3e9, "the engine optimizations are ON again as configured", "report test");
+  return StopReportCapture();
+}
+std::string ReportRow(const std::string& r, const char* field) {  // the line that starts with the field's name
+  const size_t a = r.find("\n  " + std::string(field) + " ");
+  return a == std::string::npos ? "" : r.substr(a + 1, r.find('\n', a + 1) - a - 1);
+}
+void BenchReportTests() {
+  const int hz0 = g_headsetHz;
+  g_headsetHz = 72;
+  {  // #77: collect-thread CPU non-zero in 2 of 24 blocks (OFF and ON, 0.96 and 1.03 ms): reported as -100 %
+    std::vector<BenchBlock> b = ReportBlocks(24, 286, 17.0);
+    b[0].rtCycles = 2868000ull * 286, b[0].rtFrames = 286;   // next to block 1 (ON, zero): the only pair
+    b[13].rtCycles = 3090000ull * 286, b[13].rtFrames = 286;  // between two zero OFF blocks: no pair
+    const std::string r = ReportText(b), row = ReportRow(r, "collect_thread_cpu_ms/frame");
+    Check(row.find("too few values (pairs: 1)") != std::string::npos && row.find('%') == std::string::npos &&
+              row.find("OFF     0.080  ON     0.086") != std::string::npos,
+          "bench report: a value in 2 of 24 blocks (#77) gets no percentage, its means stay");
+    Check(ReportRow(r, "process_cpu_ms/frame").find("% +/- ") != std::string::npos, "bench report: ... the other rows keep theirs");
+  }
+  {  // enough pairs, but most OFF blocks are zero: three lucky blocks would make the figure
+    std::vector<BenchBlock> b = ReportBlocks(16, 286, 17.0);
+    for (int i : {0, 4, 8}) b[i].rtCycles = 3000000ull * 286, b[i].rtFrames = 286;
+    Check(ReportRow(ReportText(b), "collect_thread_cpu_ms/frame").find("too few values") != std::string::npos,
+          "bench report: zero in most OFF blocks: no percentage, also with five pairs");
+    for (int i = 0; i < 16; i += 2) b[i].rtCycles = 3000000ull * 286, b[i].rtFrames = 286;
+    Check(ReportRow(ReportText(b), "collect_thread_cpu_ms/frame").find("change -100.00% +/- 0.00% (significant)") != std::string::npos,
+          "bench report: work that is gone in every ON block is a real -100 %");
+  }
+  {  // two pairs (a run cut short by discarded blocks), three pairs
+    std::vector<BenchBlock> b = ReportBlocks(6, 286, 17.0);
+    Check(ReportRow(ReportText(b), "process_cpu_ms/frame").find("change  +0.00% +/- 0.00%") != std::string::npos,
+          "bench report: three pairs give a percentage");
+    b[3].frames = 0;
+    const std::string r = ReportText(b);
+    Check(ReportRow(r, "process_cpu_ms/frame").find("too few values (pairs: 2)") != std::string::npos, "bench report: two pairs do not");
+    Check(r.find("no frames counted in block 4 (ON) of 6") != std::string::npos, "bench report: a block without frames is named");
+    Check(ReportText(ReportBlocks(6, 286, 17.0)).find("no frames counted") == std::string::npos, "bench report: ... and only then");
+  }
+  {  // a drift: the means say less, each pair says more
+    std::vector<BenchBlock> b = ReportBlocks(8, 286, 17.0);
+    const double cpu[8] = {8, 7, 4, 3.5, 2, 1.8, 1, 5};
+    for (int i = 0; i < 8; ++i) b[i].procCycles = static_cast<uint64_t>(cpu[i] * 3e6 * 286);
+    const std::string r = ReportText(b);
+    const size_t note = r.find("NOTE: OFF and ON are means over all blocks; change is the mean of each ON block's own change"),
+                 row = r.find("  process_cpu_ms/frame ");
+    Check(note != std::string::npos && row != std::string::npos && note < row && r.find("even in sign", note) < row,
+          "bench report: the line above the rows says what change is and why it can differ from OFF / ON");
+  }
+  {  // the last line
+    const std::string r = ReportText(ReportBlocks(6, 286, 17.0));
+    Check(r.find("==== end of bench") != std::string::npos && r.find("restored to") == std::string::npos &&
+              r.find("the engine optimizations are ON again as configured. Your own settings apply again") != std::string::npos,
+          "bench report: the last line says what is back; its first words stay (the rig readers end the part there)");
+  }
+  {  // pacing: 72 Hz, uncapped: late = over 20.8 ms; one state with three long frames
+    std::vector<BenchBlock> b = ReportBlocks(8, 300, 14.5);
+    b[2].intervalsMs[7] = 61.5f, b[2].intervalsMs[90] = 25.0f, b[4].intervalsMs[3] = 33.0f;
+    const std::string r = ReportText(b);
+    Check(r.find("late = over 20.8 ms, 1.5 x the frame budget of 13.9 ms (the headset's 72 Hz)") != std::string::npos,
+          "bench report: pacing names its limit and where the budget comes from");
+    Check(r.find("    all OFF    frames   1200  worst    61.5  p99 ") != std::string::npos &&
+              r.find("late 3 (0.25 %)") != std::string::npos && r.find("    all ON     frames   1200") != std::string::npos,
+          "bench report: pacing per state: worst frame and late frames");
+    Check(r.find("    3 OFF      frames    300  worst    61.5  p99 ") != std::string::npos &&
+              r.find("p99.9 too few  late 2 (0.67 %)") != std::string::npos,
+          "bench report: pacing per block; p99.9 is not given from 300 frames");
+    Check(r.find("NOT MEANINGFUL") == std::string::npos, "bench report: pacing of 1200 frames a state without a warning");
+    // the csv file: the old columns first, the pacing after them
+    const size_t f = r.find("bench_");
+    const std::string name = f == std::string::npos ? "" : r.substr(f, r.find(')', f) - f);
+    std::string head, third;
+    if (FILE* csv = _wfsopen((g_dir + std::wstring(name.begin(), name.end())).c_str(), L"r", _SH_DENYNO)) {
+      char line[1024];
+      for (int i = 0; fgets(line, sizeof(line), csv); ++i) {
+        if (i == 0) head = line;
+        if (i == 3) third = line;
+      }
+      fclose(csv);
+    }
+    Check(head.rfind("block,on,seconds,frames,fps,frame_ms,p95_ms,process_cpu_ms_per_frame,", 0) == 0 &&
+              head.find("gbuffer_pass_ms_per_frame,worst_ms,p99_ms,p999_ms,late_frames,late_over_ms\n") != std::string::npos &&
+              third.rfind("2,0,", 0) == 0 && third.find(",61.500,") != std::string::npos && third.find(",,2,20.833\n") != std::string::npos,
+          "bench report: the csv keeps its columns and gets the pacing at the end, empty where not given");
+  }
+  {  // too few frames; and DCS held at a fraction of the rate
+    Check(ReportText(ReportBlocks(6, 200, 17.0)).find("NOT MEANINGFUL: too few frames (OFF 600, ON 600") != std::string::npos,
+          "bench report: pacing from 600 frames a state says that it is not meaningful");
+    std::vector<BenchBlock> b = ReportBlocks(8, 300, 1000.0 / 36);
+    for (auto& x : b) x.intervalsMs = Steady(1000.0 / 36, 300, 0.4, 5);
+    const std::string r = ReportText(b);
+    Check(r.find("frame budget of 27.8 ms (the detected cap, 36.0 fps = 72 Hz / 2)") != std::string::npos &&
+              r.find("NOT MEANINGFUL for what you see: DCS runs at a fraction") != std::string::npos,
+          "bench report: held at half the rate: the budget is the cap's, and the figures are said to be DCS's own frames");
+    g_headsetHz = 0;
+    const std::string u = ReportText(ReportBlocks(8, 300, 15.7));
+    Check(u.find("late frames not counted: no frame budget") != std::string::npos && u.find("late -") != std::string::npos,
+          "bench report: no rate and no cap: no late frames are counted, and the report says why");
+  }
+  g_headsetHz = hz0;
+}
+void BenchPacingTests() {
+  std::vector<float> v;
+  for (int i = 1; i <= 1000; ++i) v.push_back(static_cast<float>(i));
+  const Pacing p = PacingOf(v, 900);
+  Check(p.worst == 1000 && p.p99 == 990 && p.p999 == 999 && p.late == 100, "bench pacing: nearest rank over 1000 frames");
+  v.resize(999);
+  Check(PacingOf(v, 0).p999 < 0 && PacingOf(v, 0).late == 0, "bench pacing: no p99.9 from 999 frames, no late frames without a limit");
+  v.resize(99);
+  Check(PacingOf(v, 0).p99 < 0 && PacingOf({}, 5).frames == 0, "bench pacing: no p99 from 99 frames; no frames, no figure");
+  Cap c72, c36, none;
+  c72.fps = 72, c72.hz = 72, c72.div = 1, c36.fps = 36, c36.hz = 72, c36.div = 2;
+  Check(std::fabs(PacingBudgetOf(c36, c72, 0).ms - 1000.0 / 72) < 1e-9 && std::fabs(PacingBudgetOf(c36, none, 0).ms - 1000.0 / 72) < 1e-9 &&
+            std::fabs(PacingBudgetOf(c36, c36, 90).ms - 1000.0 / 36) < 1e-9 && PacingBudgetOf(none, none, 0).ms == 0,
+        "bench pacing: one budget for both states: the faster cap, else one refresh, else none");
+  std::string all;
+  for (const std::string& l : PacingLines(ReportBlocks(8, 300, 15.7), none, none, 72, true)) all += l + "\n";
+  Check(all.find("frame generation is loaded") != std::string::npos, "bench pacing: frame generation loaded: said next to the figures");
 }
 
 // Every new log line runs once with plausible data (a format/argument
