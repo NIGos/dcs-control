@@ -355,6 +355,24 @@ void WarpTests() {
   Tick(1, 0, false), Draw(w.c);
   Check(g_prepares.load() == 1 && !Armed(), "vbpin warp: an armed hook whose work was claimed by a late draw is armed again");
 
+  // the claim reopened while another draw does the work: the second draw does nothing but DCS's own
+  fresh();
+  AtStart(1, 0);
+  g_drawWork = true;
+  Draw(w.c);
+  const bool out = g_prepares.load() == 0 && g_fakeQueries == 0 && g_draws == 1;
+  g_drawWork = false;
+  Tick(1, 0, false), Draw(w.c);
+  Check(out && g_prepares.load() == 1 && !g_drawWork.load() && g_workTid.load() == GetCurrentThreadId() && g_workMoved.load() == 0,
+        "vbpin warp: one draw at a time does the work, also when the claim was reopened; the thread is kept for the log");
+  std::thread([&] {
+    Tick(1, 0, false);
+    g_prepareWant = true;
+    Arm();
+    Draw(w.c);
+  }).join();
+  Check(g_workMoved.load() == 1, "vbpin warp: work on another thread than before is counted");
+
   // a load that runs already when the payload starts: no NVAPI bind until frames move (stale frames do not count)
   fresh();
   NoteMissionEvent(2);
