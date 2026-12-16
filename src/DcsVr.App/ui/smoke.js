@@ -1193,6 +1193,21 @@ window.runWebSmoke = async function() {
       button().click(); const asked = button()?.textContent === 'End DCS? Click again' && ui.state.dcsRunning;
       await command(() => button().click());
       check('A DCS with no window is offered to be ended; the second click ends it and the app is free again',offered && asked && !ui.state.dcsRunning && !button() && !(await ui.request('dcsStatus',{})).dcsRunning); }
+    // A DCS started without Launch DCS (GitHub #78): Home, its rows and the DLSS 5 card say it, and it goes with the notice.
+    { ui.navigate('overview'); const before = ui.draft().profile;
+      const poll = async data => { const r = await ui.request('dcsStatus',data); ui.state.dcsRunning = r.dcsRunning; ui.state.launchNotice = r.launchNotice ?? null; ui.showLaunchNotice(); return r.launchNotice; };
+      const box = $('launchNotice'), none = box.hidden, note = key => $('featureNotes-'+key).textContent;
+      ui.adoptDraft({profile:{...before,desktop:false,quadViews:'QuadViewsFoveated',quadFocusAdapter:true,neuralRendering:true,frameGen:'Off',pupilShift:false,depthBoost:false}}); await ui.run('refresh',ui.draft());
+      const during = await poll({simulate:true,otherStart:true});
+      const said = !box.hidden && box.textContent === 'DCS was started without Launch DCS. Quad Views and DLSS 5 from this profile are not active in this flight.Close DCS and start it with Launch DCS.'
+        && note('quad').includes('Not active in this flight.') && note('dlss').includes('Not active in this flight.') && !note('framegen').includes('Not active');
+      ui.navigate('support'); await ui.refreshDlssFocus(); const card = $('dlssFocus').textContent.startsWith('DCS was started without Launch DCS.'); ui.navigate('overview');
+      const stays = (await ui.request('dcsStatus',{}))?.launchNotice?.keys.join() === 'quad,dlss';
+      await poll({simulate:false,otherStart:true}); const after = box.textContent.includes('were not active in the last flight.Next time, start DCS with Launch DCS.') && note('dlss').includes('Not active in the last flight.');
+      await poll({otherStart:true,otherQuad:true}); const other = note('quad').includes('Other Quad Views ran in the last flight.') && note('dlss').includes('Not active in the last flight.');
+      await poll({otherStart:false}); const gone = box.hidden && !box.textContent && !note('quad').includes('Not active'); ui.navigate('support'); await ui.refreshDlssFocus(); const cardGone = !$('dlssFocus').textContent.includes('without Launch DCS'); ui.navigate('overview');
+      check('A DCS started without Launch DCS: Home, the rows and the DLSS 5 card name what is not active, while it runs and after it, then nothing',none && Boolean(during) && said && card && stays && after && other && gone && cardGone);
+      ui.adoptDraft({profile:before}); await ui.run('refresh',ui.draft()); }
     // Before a flight: one line when programs that can be closed hold 1.5 GB or more of video memory, naming them; no
     // buttons, and nothing while DCS runs (VRAM audit 2026-12-07, item B; the host's census is the audit's idle PC).
     { ui.navigate('overview'); const line = () => $('dashStatus').querySelector('.dash-vram');

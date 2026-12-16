@@ -453,7 +453,17 @@ function featureNotes(p) {
   if (gb && p.frameGen !== 'Off') notes.framegen.push(foveatedFgCan(p) && !p.frameGenFoveated
     ? ['info',`${gb} GB card: Foveated FG saves 4-5 GB.`,'frameGenFoveated','Open']
     : ['info',`${gb} GB card: may run short of memory.`]);
+  // What is not in the flight of a DCS started without Launch DCS (the applied profile's parts).
+  const missed = state?.launchNotice;
+  if (missed) for (const key of ['quad','dlss','framegen']) if (missed.keys.includes(key)) notes[key].push(['info',key === 'quad' && missed.otherQuadViews ? missed.running ? 'Other Quad Views run in this flight.' : 'Other Quad Views ran in the last flight.'
+    : missed.running ? 'Not active in this flight.' : 'Not active in the last flight.']);
   return notes;
+}
+/** A DCS started without Launch DCS (C# LaunchNotice): said on Home, in the rows of its parts and in DLSS 5 on the focus area. */
+const launchNoticeHtml = n => `<b>${escape(n.text)}</b><p>${escape(n.todo)}</p>`;
+function renderLaunchNotice() {
+  const n = state?.launchNotice, box = $('launchNotice'), html = n ? launchNoticeHtml(n) : '';
+  box.hidden = !n; if (box.innerHTML !== html) box.innerHTML = html;
 }
 function noteHtml([kind,text,path,action]) { return `<div class="feature-note ${kind}"><span>${escape(text)}</span>${path ? `<button class="link-button" data-reveal="${path}"${action === 'Select file' ? ' data-browse-after="1"' : ''}>${escape(action)} →</button>` : ''}</div>`; }
 function renderFeatures() {
@@ -1909,7 +1919,8 @@ async function refreshDlssFocus() {
     const [label, tone] = FOCUS_STATE[r.state] || [r.state,''];
     const rows = [['DLSS 5 runtime',r.version],['Focus views identified',r.accepted ? String(r.accepted) : null],['Rejections',r.rejected ? String(r.rejected) : null],
       ['DCS ran DLSS at',r.dlssSize?.replace('x','×')],['Focus views',r.focusSize?.replace('x','×')]].filter(([,v]) => v);
-    box.innerHTML = `<div class="engine-state ${tone}"><b>${escape(label)}</b><span>${escape(r.summary)}</span></div>`
+    const missed = state?.launchNotice?.keys.includes('dlss') ? state.launchNotice : null;
+    box.innerHTML = (missed ? `<div class="launch-missed">${launchNoticeHtml(missed)}</div>` : '') + `<div class="engine-state ${tone}"><b>${escape(label)}</b><span>${escape(r.summary)}</span></div>`
       + (r.explanation ? `<p class="pimax-note${r.state === 'applied' ? '' : ' warn'}">${escape(r.explanation)}</p>` : '')
       + (rows.length ? `<dl class="pimax-values">${rows.map(([k,v]) => `<dt>${escape(k)}</dt><dd>${escape(v)}</dd>`).join('')}</dl>` : '')
       + (r.evidence.length ? `<details class="advanced"><summary>Log lines<small>From the DLSS 5 log</small></summary><pre class="log-lines">${escape(r.evidence.join('\n'))}</pre></details>` : '');
@@ -2326,10 +2337,13 @@ document.addEventListener('change', e => {
   if (!liveOn) livePending = null;
   if (liveOn) liveSoon(); updateWorkflow();
 });
+/** The launch notice came or went with a poll: Home, the rows and the open status card follow. */
+function showLaunchNotice() { renderFeatures(); renderDashboard(); if (page === 'support') refreshDlssFocus(); }
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
 async function pollDcs() {
   if (!state || busy || document.hidden) return;
-  try { const {dcsRunning, dcsStuck, dcsStuckIds, vramLine} = await request('dcsStatus');
+  try { const {dcsRunning, dcsStuck, dcsStuckIds, vramLine, launchNotice} = await request('dcsStatus');
+    if (state && JSON.stringify(launchNotice ?? null) !== JSON.stringify(state.launchNotice ?? null)) { state.launchNotice = launchNotice ?? null; showLaunchNotice(); }
     // The video memory census lands after the scan that started it: its line appears with the next poll.
     if (state && vramLine !== undefined && (vramLine || null) !== (state.vramLine || null)) { state.vramLine = vramLine || null; renderDashboard(); }
     // A DCS with no window, or one that stopped answering, is offered to be ended (GitHub #21): on Home and in
@@ -2481,6 +2495,7 @@ function runsWith(p) {
 /** Home: what Launch DCS will do now and the checks in one line. What runs is the groups below; the route is in the top bar. */
 function renderDashboard() {
   if (!profile || !state) return;
+  renderLaunchNotice();
   const mode = launchState(), items = checkItems(), fix = items.filter(c => c.group === 'fix').length, check = items.filter(c => c.group === 'check').length;
   // While DCS runs, what is in DCS is what was applied: named only when the switches below (the draft) say something else.
   const inDcs = mode === 'running' && state.appliedDraft && runsWith(state.appliedDraft) !== runsWith(profile) ? 'In DCS now: ' + runsWith(state.appliedDraft).split(' · ').slice(1).join(' · ') : '';
@@ -3269,7 +3284,7 @@ function adoptDraft(next) {
   showProfile(); change(); boostChanged();
 }
 // Test hooks exercise the same controls and command bridge; the fixture host never starts DCS or opens dialogs.
-window.dcsUi = {loadNotices,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
+window.dcsUi = {loadNotices,showLaunchNotice,refreshDlssFocus,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
 // More / Less: shows or hides a setting's (or a card's) detail text; every page load starts with it folded.
 document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;
