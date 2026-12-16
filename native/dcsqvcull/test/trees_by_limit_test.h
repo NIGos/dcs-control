@@ -168,6 +168,55 @@ void Pinned() {
   Check(!strstr(line, "pinned"), "trees by limit pinned: the unpinned switch line does not");
 }
 
+// The stall guard inside a cadence at refresh / 2 (run 20261216-1513): the deciding frame is half the real frame there, so
+// steady render-thread work of one whole frame must not read as a stall.
+void StallLimit() {
+  Rule c;
+  c.mode = kOn;
+  c = treelim::PinnedCosts(c, true, 1.0, 0.5, 0.5);
+  // Uncapped at 58 fps on a 90 Hz headset, taken for 120 Hz / 2: judged against 8.33 ms.
+  Input f = Sec(17.1, 13.5, 1000.0 / 120);
+  f.fps = 58;
+  State a;
+  double t = 0;
+  int ev = 0;
+  for (int i = 0; i < 10; ++i) ev |= Step(a, c, f, t += 1);
+  Check(ev == kToStock && a.stock && a.lastValid == 10 && !a.undecided,
+        "trees by limit: 58 fps taken for 120 Hz / 2, render thread 17.1 ms: judged, stock after 10 s");
+  // A real 2X cadence at 90 Hz with the render thread at the whole 22.2 ms frame.
+  Input r = Sec(22.3, 18.0, 1000.0 / 90);
+  r.fps = 44.8;
+  State b;
+  t = 0;
+  ev = 0;
+  for (int i = 0; i < 10; ++i) ev |= Step(b, c, r, t += 1);
+  Check(ev == kToStock && b.stock && b.lastValid == 10, "trees by limit: a real 2X cadence with a full render thread: judged, stock");
+  // The same 2X cadence limited by the GPU: judged, and the trees stay on.
+  Input g = Sec(20.0, 21.5, 1000.0 / 90);
+  g.fps = 44.8;
+  State d;
+  t = 0;
+  for (int i = 0; i < 300; ++i) Step(d, c, g, t += 1);
+  Check(!d.stock && d.switches == 0 && d.lastValid == 10, "trees by limit: a 2X cadence the GPU limits: judged, trees stay on");
+  // Undecided: only stalls say so, with their numbers; a window without readings, a short one and a judged one do not.
+  State u;
+  t = 0;
+  for (int i = 0; i < 9; ++i) Step(u, c, Sec(80.2, 20.8, 22.2), t += 1);
+  const bool early = u.undecided;
+  Step(u, c, Sec(80.2, 20.8, 22.2), t += 1);
+  char line[400];
+  treelim::UndecidedLine(line, sizeof(line), u, c);
+  Check(!early && u.undecided && u.dropped == 10 && !u.stock && strstr(line, "undecided: 10 of the last 10 s not judged") &&
+            strstr(line, "80.2 ms") && strstr(line, "66.6 ms") && strstr(line, "22.2 ms") && strstr(line, "stay on"),
+        "trees by limit: ten stall seconds: undecided, the line gives the count, the limit and the render thread");
+  for (int i = 0; i < 8; ++i) Step(u, c, kForest, t += 1);
+  Check(!u.undecided && u.lastValid == 8, "trees by limit: 8 judged seconds again: no longer undecided");
+  State n;
+  t = 0;
+  for (int i = 0; i < 20; ++i) Step(n, c, Input{}, t += 1);
+  Check(!n.undecided, "trees by limit: seconds without a reading are not stalls: nothing to say");
+}
+
 void Pure() {
   Rule c;
   c.mode = kOn;
@@ -230,7 +279,7 @@ void Pure() {
   Check(!l.stock && l.switches == 0 && l.lastValid == 0, "trees by limit: seconds under 10 fps (loading) are not judged");
   for (int i = 0; i < 30; ++i) Step(l, c, Sec(80.2, 20.8, 22.2), t += 1);
   Check(!l.stock && l.switches == 0 && l.lastValid == 0,
-        "trees by limit: a render thread over two deciding frames (a stall) is not judged");
+        "trees by limit: a render thread over three deciding frames (a stall) is not judged");
   // A mission start (Settle): the vg_fg start (render thread 38.6 ms against a 26.5 ms GPU for 2 s, then G -2.4 ms,
   // then the FG ramp's G 2.9-5.4 ms) is not judged for 30 s; the same window later would be.
   State st;
@@ -286,6 +335,7 @@ void Pure() {
   Check(Step(ob, off, kRamp, t += 1) == kNone && !ob.stock && !HoldsStock(ob, off), "trees by limit: mode 0 clears the state");
   ClosedLoop();
   Pinned();
+  StallLimit();
 }
 
 // The wiring: the module's tick against the governor's second, the worker's spread key, the kill paths.
@@ -444,8 +494,38 @@ void Wiring() {
     perfmon::TreesByLimitTick(w);
   }
   Check(perfmon::g_treesStock.load() && perfmon::g_treesModeWas == treelim::kOn, "trees by limit wiring: mode 3 with it: stock");
+  {  // the undecided line: written once, again only after a minute, the key switched off and on between them included
+    const perfgov::CadenceRegime cad = perfmon::g_cadence;
+    perfmon::g_cadence.Clear();
+    perfmon::g_cadence.active = perfmon::g_cadence.inSec = true;
+    perfmon::g_cadence.hz = 120, perfmon::g_cadence.slow = 2;
+    perfmon::Sec x;
+    x.fps = 20;  // 50 ms: 6 deciding frames of 8.33 ms
+    x.renderPct = 97, x.gpuPct = x.dcsPct = 70;
+    double first = 0;
+    int lines = 0;
+    double was = perfmon::g_treesUndecidedLineT = -1e9;
+    for (int i = 0; i < 85; ++i) {
+      g_cfg.treesByLimit = i == 30 ? treelim::kOff : treelim::kOnPinned;
+      x.t = 400 + i;
+      perfmon::TreesByLimitTick(x);
+      if (perfmon::g_treesUndecidedLineT == was) continue;
+      was = perfmon::g_treesUndecidedLineT;
+      if (!lines++) first = was;
+    }
+    Check(lines == 2 && first > 400 && was - first == 60, "trees by limit wiring: undecided: one line, the next a minute later");
+    perfmon::g_cadence = cad;
+    perfmon::g_treesUndecidedLineT = -1e9;
+    g_cfg.treesByLimit = treelim::kOnPinned;
+    perfmon::g_trees.Reset();
+    for (int i = 0; i < 12; ++i) {
+      w.t = 500 + i;
+      perfmon::TreesByLimitTick(w);
+    }
+    Check(perfmon::g_treesStock.load() && perfmon::g_treesUndecidedLineT == -1e9, "trees by limit wiring: judged seconds write no undecided line");
+  }
   perfmon::g_treesPinned = false;
-  w.t = 340;
+  w.t = 520;
   perfmon::TreesByLimitTick(w);
   Check(!perfmon::g_treesStock.load() && !perfmon::g_trees.stock, "trees by limit wiring: mode 3, coverage lost while stock: back on at once");
   g_cfg.treesByLimit = treelim::kOn;
