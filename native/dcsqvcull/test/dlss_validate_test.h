@@ -2147,6 +2147,8 @@ void UninstallHarness() {
         StartReportCapture();
         if (stop) fd::Shutdown();
         else tick(true);
+        // Another group of this shard may have loaded DCS's GraphicsCore.dll: then that install was a real one. Out again.
+        if (fd::g_installed.load()) tick(false);
         const std::string log = StopReportCapture();
         const bool gone = !fd::g_keptInside.load() && !fd::g_installed.load() && !fd::g_s.ctx && !fd::g_lmMask.Any() &&
                           !fd::g_fault.Stopped() && noHooks();
