@@ -170,6 +170,29 @@ private:
     std::map<std::string, std::string, std::less<>> staged_;
 };
 
+// A save that failed (another program held the INI open) stays pending: before, the request was dropped, and the change
+// was only in the running game until some later change saved it. Persistence worker only; times are GetTickCount64 ms.
+class DcsSaveRetry {
+public:
+    void request() noexcept { wanted_ = true; }
+    // A first attempt is due at once; after a failed one, new requests wait for the pause too.
+    [[nodiscard]] bool due(const std::uint64_t now) const noexcept { return wanted_ && (!attempts_ || now >= next_); }
+    // Before each attempt, so one that throws counts as failed. Pauses 0.5, 1, 2, 4, 8, then 10 s. Returns its number.
+    unsigned attempt(const std::uint64_t now) noexcept {
+        const std::uint64_t pause = attempts_ < 5 ? 500ULL << attempts_ : 10000ULL;
+        next_ = now + pause;
+        if (attempts_ < ~0U) ++attempts_;
+        return attempts_;
+    }
+    // The attempt worked: nothing is pending. Returns how many it took.
+    unsigned saved() noexcept { const auto used = attempts_; wanted_ = false; attempts_ = 0; return used; }
+
+private:
+    bool wanted_{};
+    unsigned attempts_{};
+    std::uint64_t next_{};
+};
+
 // One per process.
 inline DcsLiveReload& dcs_live_reload() {
     static DcsLiveReload reload;

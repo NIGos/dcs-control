@@ -80,6 +80,23 @@ void dcs_live_reload_tests() {
     reload.clear();
     require(reload.staged() == 0, "Defaults clear staged values");
 
+    // A failed save stays pending: tried again after growing pauses, never at every wake, until it works.
+    DcsSaveRetry retry;
+    require(!retry.due(0), "Nothing to save");
+    retry.request();
+    require(retry.due(1000) && retry.attempt(1000) == 1, "The first attempt is due at once");
+    retry.request(); // A slider still being dragged.
+    require(!retry.due(1499) && retry.due(1500), "A new change waits for the pause too");
+    std::uint64_t now = 1500;
+    for (const std::uint64_t pause : {1000ULL, 2000ULL, 4000ULL, 8000ULL, 10000ULL, 10000ULL}) {
+        static_cast<void>(retry.attempt(now));
+        require(!retry.due(now + pause - 1) && retry.due(now + pause), "Pauses double up to ten seconds");
+        now += pause;
+    }
+    require(retry.attempt(now) == 8 && retry.saved() == 8 && !retry.due(now + 60000), "Saved: nothing pending");
+    retry.request();
+    require(retry.due(now) && retry.attempt(now) == 1 && retry.saved() == 1, "The next save starts afresh");
+
     // A session-only change (the DLSS 5 key) is not a file change: the INI keeps NrEnabled=1, nothing to reload.
     DcsSessionOverrides overrides;
     auto session = base; session.nr_enabled = true;

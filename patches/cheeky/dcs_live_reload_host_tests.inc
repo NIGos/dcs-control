@@ -91,4 +91,25 @@ void verify_dcs_live_reload(CheekyRuntimeCommandFn command, CheekyRuntimeSnapsho
     require(command(attachment, "1\n902\nset\nNrStyle=1"), "Overlay set after the unstaging");
     require(dcs_wait([&] { return contains(dcs_read_text(ini), "NrStyle=1\n"); }), "Third overlay change saved");
     require(contains(dcs_read_text(ini), "NrWidth=0.600000024\n"), "An unstaged key saves its running value");
+
+    // Another program holds the INI open without sharing while Cheeky saves: the changes stay pending, with a few
+    // attempts and one error line, and are saved once the file is free (2026-12-16: they were lost).
+    const auto refusals = [&] { return dcs_count(log_text(), "Cannot replace settings file"); };
+    Sleep(1500); // A save still pending from above ends first.
+    const auto refused = refusals();
+    HANDLE held = INVALID_HANDLE_VALUE;
+    require(dcs_wait([&] { held = CreateFileW(ini.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return held != INVALID_HANDLE_VALUE; }), "Hold the INI without sharing");
+    const auto first = command(attachment, "1\n903\nset\nNrRoundness=0.5");
+    Sleep(2500);
+    const auto second = command(attachment, "1\n904\nset\nNrPaperWhiteScale=1.25");
+    Sleep(2500);
+    const auto while_held = refusals() - refused;
+    CloseHandle(held);
+    require(first && second, "Overlay sets while the INI is held");
+    require(dcs_wait([&] { const auto text_now = dcs_read_text(ini);
+        return contains(text_now, "NrRoundness=0.5\n") && contains(text_now, "NrPaperWhiteScale=1.25\n"); }, 12000),
+        "Changes made while the INI was held are saved once it is free");
+    require(while_held == 1, "One error line for a save refused several times");
+    require(dcs_wait([&] { return contains(log_text(), "DCS Control: settings saved at attempt "); }), "The late save is logged");
 }

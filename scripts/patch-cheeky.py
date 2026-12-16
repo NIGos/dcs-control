@@ -1834,12 +1834,15 @@ replace('uevr/runtime.cpp', """DWORD WINAPI persistence_worker(void*) {
                 std::lock_guard lock(s.mutex);""", """#include "dcs_live_reload_runtime.inc"
 DWORD WINAPI persistence_worker(void*) {
     auto& s = state();
+    cheeky::dcsvr::DcsSaveRetry save; // DCS Control: a failed save stays pending and is tried again after a pause.
     for (;;) {
         // DCS Control: wakes at least once a second for the live INI reload (dcs_live_reload_runtime.inc).
         WaitForSingleObject(s.save_event, 1000);
         try {
             dcs_live_reload_check(s);
-            if (s.save_requested.exchange(false)) {
+            if (s.save_requested.exchange(false)) save.request();
+            if (const auto now = GetTickCount64(); save.due(now)) {
+                const auto save_try = save.attempt(now);
                 Settings settings; std::uint64_t revision{};
                 // DCS VR Control: fields changed only for this session are saved with their persisted values, start-only
                 // keys DCS Control changed with their staged values; an INI change that arrived meanwhile is taken first.
@@ -1852,6 +1855,21 @@ DWORD WINAPI persistence_worker(void*) {
                 const auto success = write_settings_file(s.config, settings, error);
                 if (success) { const auto saved = serialize_settings(settings); cheeky::dcsvr::dcs_live_reload().note_content(saved, saved); }
                 std::lock_guard lock(s.mutex);""")
+# 2026-12-16: a save that failed was dropped (the request flag is cleared before the write). Now it stays pending
+# (DcsSaveRetry); one line for the first failure, one when a later attempt worked.
+replace('uevr/runtime.cpp', """                if (success) s.saved_revision = revision;
+                else { s.message = error; log_error(error.c_str()); }
+""", """                if (success) {
+                    s.saved_revision = revision;
+                    if (save.saved() > 1) {
+                        s.message = "Settings saved";
+                        trace_event("DCS Control: settings saved at attempt %u", save_try);
+                    }
+                } else if (save_try == 1) {
+                    error += "; trying again until it works";
+                    s.message = error; log_error(error.c_str());
+                }
+""")
 replace('uevr/runtime.cpp', '            update_settings(settings); s.revision = 1;\n',
     '            update_settings(settings); s.revision = 1;\n            dcs_live_reload_start(s.config, settings); // DCS Control: the INI read at start is no reload.\n')
 replace('uevr/runtime.cpp', """            else if (action.starts_with("defaults")) cheeky::dcsvr::dcs_session_overrides().clear();
@@ -1863,6 +1881,9 @@ replace('uevr/runtime.cpp', """            else if (action.starts_with("defaults
                 cheeky::dcsvr::dcs_session_overrides().persistent(before, after, dcs_keys);
                 cheeky::dcsvr::dcs_live_reload().forget(dcs_keys); // DCS Control: the overlay's own value replaces a staged one.
             }""")
+# The host test names its data folder, so a failed run's kept logs can be told apart (scripts/keep-failed-tests.ps1).
+replace('tests/runtime_host_tests.cpp', '        const auto directory_text = directory.wstring();\n',
+    '        const auto directory_text = directory.wstring();\n        printf("Test data: %s\\n", directory.filename().string().c_str());\n')
 # Tests: the reload logic in CheekyUEVRTests (links settings_io.cpp), the resident runtime end to end in
 # CheekyRuntimeHostTests --dcs-live-reload.
 shutil.copyfile(root / 'patches/cheeky/dcs_live_reload_tests.inc', source / 'tests/dcs_live_reload_tests.inc')
