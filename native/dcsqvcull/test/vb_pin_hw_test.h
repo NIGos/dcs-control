@@ -2,15 +2,15 @@
 // criterion (backlog-20261208-0157 row 9) repeated with the payload's own code (vb_pin.h: the real NVAPI address
 // queries, the real hook in d3d11's device table).
 //   Stock: 64 IMMUTABLE 720-byte VBs created back to back with the hook out (as DCS gets them today).
-//   Pinned: 64 more through the hook, mode 1.
+//   Pinned: 64 more from another thread, on the places the pin prepared (mode 1).
 // Every VB is timed with the k1ppin probe VS (the 8 billboard attributes fetched, empty scissor; k1ppin: it classifies
 // like DCS's speedtree G-buffer shader 64 of 64) at the periphery's instance count (355,629 x 18 indices), median of
 // kReps after kWarm, interleaved; then again after allocator churn (4,000 buffers created, half kept).
 // PASS when (1) the stock set shows the lottery: slow - fast timed median >= 0.2 ms with both classes present (if
 // every stock VB is fast the lottery is absent on this adapter: reported, (1) fails), (2) the address class agrees with
 // the timed class in >= 95 % of the 128 VBs, (3) >= 95 % of the pinned VBs are timed fast, in both rounds, and every
-// pinned VB was pinned (no fallback), (4) 0 bytes differ (all 128 read back), (5) no leak: in flight 0, extra live 0,
-// every freed candidate held by nobody. Prints the medians, the per-VB probe time and the hook's totals.
+// pinned VB was pinned (no fallback), (4) 0 bytes differ (all 128 read back), (5) every reference
+// given back. Prints the medians, the checks' time and the hook's totals.
 #pragma once
 
 namespace vbpinhw {
@@ -121,37 +121,22 @@ void Run() {
   for (int i = 0; i < kVbs; ++i) make(i);
   void** const vt = *reinterpret_cast<void***>(dev);
   void* const d3d11Entry = vt[kSlotCreateBuffer];
-  InstallOn(dev);
+  // the pin as in DCS: places prepared on this thread (it owns the immediate context), the VBs made on another, checked here
   g_mode = 1;
-  for (int i = kVbs; i < 2 * kVbs; ++i) make(i);
+  InstallOn(dev);
+  g_prepareWant = true;
+  RenderWork(c);
+  printf("     vbpin hw: %d fast places, %d parked, %.2f ms, first query %.3f ms\n", g_prepared.fast, g_prepared.parked, g_prepared.ms, g_prepared.firstMs);
+  std::thread([&] {
+    for (int i = kVbs; i < 2 * kVbs; ++i) make(i);
+  }).join();
+  RenderWork(c);
   const Totals tot = ReadTotals();
-  // information: the same with every loser freed at once (does the driver hand a freed slot out again first?)
-  {
-    g_parkOn = false;
-    const Totals a = ReadTotals();
-    std::vector<ID3D11Buffer*> extra(kVbs, nullptr);
-    for (int i = 0; i < kVbs; ++i) {
-      D3D11_BUFFER_DESC d{720, D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
-      D3D11_SUBRESOURCE_DATA s{data[i].data(), 0, 0};
-      dev->CreateBuffer(&d, &s, &extra[i]);
-    }
-    const Totals b = Diff(ReadTotals(), a);
-    uint64_t fb = 0;
-    for (int i = 1; i < kOutcomes; ++i) fb += b.fallback[i];
-    printf("     vbpin hw: losers freed at once (information): %llu of %d pinned, %llu fallback, %llu candidates\n",
-           static_cast<unsigned long long>(b.pinned), kVbs, static_cast<unsigned long long>(fb),
-           static_cast<unsigned long long>(b.created));
-    for (ID3D11Buffer*& x : extra) Rel(x);
-    g_parkOn = true;
-  }
-  g_mode = 0;
   Uninstall();
-  Check(ParkedNow() == 0, "vbpin hw: the parked candidates released at Uninstall");
+  Check(ParkedNow() == 0 && PendingNow() == 0, "vbpin hw: every reference given back at Uninstall");
   Check(vt[kSlotCreateBuffer] == d3d11Entry, "vbpin hw: d3d11's CreateBuffer entry back after the test");
   printf("     vbpin hw: %s\n", LoadLine(tot, 1, CoversNow(), false).c_str());
-  Check(tot.seen == kVbs && tot.pinned == kVbs, "vbpin hw: every VB created through the hook pinned (no fallback)");
-  Check(g_inFlight.load() == 0 && ExtraLive(tot) == 0 && tot.releasedLive == 0,
-        "vbpin hw: no leak (in flight 0, extra live 0, every freed candidate held by nobody)");
+  Check(tot.seen == kVbs && tot.fast == kVbs, "vbpin hw: every VB created through the hook on a fast address");
   int made = 0;
   for (ID3D11Buffer* b : vbs) made += b != nullptr;
   if (made != 2 * kVbs || !il || !ib || !rs) {
@@ -289,9 +274,9 @@ void Run() {
   const double gap = (!sf.empty() && !ss.empty()) ? Median(ss) - Median(sf) : 0.0;
   printf("     vbpin hw: stock fast %zu slow %zu, median fast %.3f slow %.3f ms (gap %.3f); round 0 classes fast %.3f "
          "slow %.3f, after churn fast %.3f slow %.3f; address = timed %d/128; pinned timed fast %d/64, after churn "
-         "%d/64; same class after churn %d/128; probe %.3f ms for 64 VBs, max %.1f us per VB\n",
+         "%d/64; same class after churn %d/128; checks %.3f ms for 64 VBs\n",
          sf.size(), ss.size(), Median(sf), Median(ss), gap, f0, s0, f1, s1, agree, pinnedFast0, pinnedFast1, stable,
-         tot.probeMs, tot.maxUs);
+         tot.checkMs);
   Check(!sf.empty() && !ss.empty() && gap >= 0.2,
         "vbpin hw: (1) the stock VBs show the lottery: slow - fast probe median >= 0.2 ms");
   Check(agree * 100 >= 95 * 2 * kVbs, "vbpin hw: (2) the address class agrees with the timed class in >= 95 %");

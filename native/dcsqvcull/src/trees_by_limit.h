@@ -83,9 +83,10 @@ struct Missing {
   uint64_t unseen = 0;    // created while the hook only counted
   bool gap = false;       // some may have been created unseen (a mission before the hook, or the hook was out)
   bool hook = false;      // the hook is in and pins
+  int unchecked = 0;      // waiting for their address check
   // The same VBs missing for the same reasons (seen grows with every pinned VB and is not a reason for a new line).
   bool SameReason(const Missing& o) const {
-    return unpinned == o.unpinned && budget == o.budget && unseen == o.unseen && gap == o.gap &&
+    return unpinned == o.unpinned && budget == o.budget && unseen == o.unseen && gap == o.gap && !unchecked == !o.unchecked &&
            hook == o.hook;
   }
 };
@@ -105,6 +106,8 @@ inline void WaitingLine(char* out, size_t n, const Missing& m) {
              m.hook ? "" : ", and the pin is out now");
   else if (!m.hook)
     snprintf(why, sizeof(why), "the pin is not in ([D3D] BillboardPinAtCreation)");
+  else if (m.unchecked)
+    snprintf(why, sizeof(why), "%d billboard VBs wait for the check of their address", m.unchecked);
   else
     snprintf(why, sizeof(why), "no billboard VB was created yet");
   snprintf(out, n,

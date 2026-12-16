@@ -1,9 +1,10 @@
-// Q7 (2026-12-14): LoadConfig(true) calls this before its Apply chain (~0.1 s after payload start; the chain and
-// ChainFastAtStart end ~1.4 s after it, after a start-up mission's load has begun): [D3D] BillboardPinAtCreation's
-// CreateBuffer hook in counting mode (vb_pin.h AtStart). Not in PerceptionOnly or under the kill switch (as its Tick).
+// Q7 (2026-12-14, 2026-12-16): LoadConfig(true) calls this before its Apply chain (~0.1 s after payload start; the chain
+// and ChainFastAtStart end ~1.4 s after it, after a start-up mission's load has begun): [D3D] BillboardPinAtCreation's
+// NVAPI bind and CreateBuffer hook (vb_pin.h AtStart), as early as it can be (a mission given at DCS's start loads already). Not in PerceptionOnly or
+// under the kill switch (as its Tick).
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
-  vbpin::AtStart(g_cfg.billboardPinAtCreation, g_quadFrame.load());
+  vbpin::AtStart(g_cfg.billboardPinAtCreation, g_quadFrame.load(), g_cfg.submitThread != 0);
 }
 
 // Worker start, after LoadConfig(true): [D3D] ChainFast's creation hook and the self tests' private device.
@@ -113,7 +114,8 @@ void TickEngineParts() {
   // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
-  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, g_quadFrame.load(), pinBypass);
+  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, g_quadFrame.load(), pinBypass,
+              g_cfg.submitThread != 0);
   // r10 vbpin gate: N4 judges with the pinned cost set while every billboard VB is pinned (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
   perfmon::g_treesMissing = vbpin::MissingNow();  // for the waiting line (this thread reads it too: perfmon::Tick)

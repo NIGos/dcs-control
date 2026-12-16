@@ -9,64 +9,48 @@
 // 64 of 64, 0 bytes differ. The spread (vb_spread.h, stride 256) reaches 0.44 ms but needs a per-draw hook on the
 // render thread (0.45-0.5 ms per frame, fable audit I_LEVERS §3).
 //
-// What this does: in ID3D11Device::CreateBuffer (d3d11's shared device table, so before DCS's device is known too),
-// for a buffer DCS creates exactly like a billboard VB (IsCandidate: 720 bytes, IMMUTABLE, bind VERTEX_BUFFER only, no
-// CPU access, no misc flags, initial data), up to kMaxCandidates buffers are created with DCS's own description and
-// initial data, one after the other, each classified by its GPU virtual address (NVAPI, nvapi_va_min.h: a query on a
-// buffer that exists, no object created, no GPU work, no context touched); the first one that spans two 1 KB blocks
-// is handed to DCS. The candidates that were not handed: a slow one is parked (kept alive, up to kParkCap per session,
-// 768 B of VRAM each, released at Uninstall / Shutdown), any other is released right there. Why parked and not freed:
-// an allocator that hands a freed slot out again first (the model in test/vb_pin_test.h, LIFO reuse) gives the next
-// billboard VB the same slow slots back, and the run of slow candidates grows with every VB until Pin falls back (the
-// model: pinning fails within 64 VBs when losers are freed at once, never when they are parked). A parked slot stays
-// taken, so the allocator moves on. Once kParkCap is reached losers are freed at once (logged). QV_VBPIN_HW=1 measures
-// both on the real driver.
-// Exact by construction: DCS gets a buffer made from its own description and its own bytes (IMMUTABLE: nobody can
-// write it later); only which allocation it is changes.
+// What this does (second form, 2026-12-16): it prepares the driver's free places instead of asking about every buffer on
+// DCS's loader threads. The driver puts immutable and default vertex / index buffers of 513-768 bytes in places of 768
+// bytes, half of them fast, and gives a freed place to the next create of that class from any thread (measured on 617.42,
+// tools/vb_pin_stress/slots.cpp: 300 of 300 creates on another thread in prepared places, 0 to 500 ms after their release
+// and one Flush; 100 of 200 fast without preparation; dynamic and constant buffers take none).
+//   1. Prepare (render thread): buffers like a billboard VB are created until kPlaces of them lie on fast addresses; the
+//      slow ones stay alive (parked: their places stay taken, 768 B of VRAM each), the fast ones are released, one Flush.
+//      DCS's own creates then land on the fast places. At DCS's first draw after the payload starts (long before the
+//      first billboard VB, ~20 s into a load), and again at a later load when kTopUpAt places were used.
+//   2. The hook on ID3D11Device::CreateBuffer (d3d11's shared device table) forwards every create unchanged: no second
+//      create, no NVAPI, no DXGI. A billboard VB (IsCandidate) is noted with a reference; the others of the class are counted.
+//   3. Check (render thread): the noted buffers' addresses, then the reference goes. Every one fast = covered.
+// Exact by construction: every buffer DCS gets is d3d11's own answer to DCS's own call.
 //
-// The time budget (2026-12-15): kBudgetMs runs again after a create that used it up, at most kMaxStalls times per VB. It
-// is wall time, and one create that stalls on a loading thread (2.0-8.7 ms in the logs; a try takes about 4 us) ended the search
-// after that one slow candidate: 15 of the 16 fallbacks in 109 recorded sessions, and one fallback of 155 VBs takes the coverage
-// away for the whole session (13 of the 109), so TreesByLimit=3 cannot run in them. A stall says nothing about the next
-// address. The cap went from 6 to 16 candidates for the one run of 6 slow slots seen.
+// Where the queries run. GetResourceHandle is IDXGIDevice::QueryResourceResidency, and Direct3D 11 forbids most DXGI calls
+// while another thread uses the immediate context ("Introduction to Multithreading in Direct3D 11"). The first form asked on
+// DCS's loader threads. Now every query runs inside DX11Renderer::draw on a renderer that holds the immediate context, so on
+// the thread that is using that context; the hook on that entry is put in only while there is work, does it in the first
+// draw and takes itself out (as perception_device.h). Refused: a single-threaded device (its buffers must not be touched
+// from two threads) and [D3D] SubmitThread (another thread then replays the context's calls).
 //
-// Fallback: no fast candidate within kMaxCandidates or kBudgetMs, a probe that fails (not NVIDIA, the driver refuses,
-// NVAPI not bound) or the first create failing: DCS gets the first candidate (an allocation like the one it would have
-// had; a failed create returns d3d11's own result), the VB is counted as a fallback and the spread keeps its per-draw
-// hook (worker.inc: SpreadBypass is false), so that VB is spread exactly as today.
+// The spread's per-draw hook goes out only when Covers(): mode 1, the hook in place before any mission began (no billboard
+// VB can predate it), never taken out since, no fault, every checked VB fast, at least one, and at the first time none
+// waiting for its check. VBs streamed in later do not end it until a check finds a slow one (a second or two; only speed
+// depends on it, never the image). And only when nothing else needs that hook: BillboardPack rides on it (SpreadBypass).
+// One slow VB (the places ran out, an address not given) and the spread is back, as without the pin.
 //
-// The spread's per-draw hook goes out (rule N4's "hooks off" state at the GPU cost of the spread, 0.477 vs 0.44 ms per
-// periphery view) only when Covers(): mode 1, the hook in place before any mission began (no billboard VB can predate
-// it), never taken out since, no fault, every candidate-sized VB pinned (no fallback), at least one pinned. And only
-// when nothing else needs that hook: BillboardPack rides on it (bb_pack.h), so with packing configured the spread
-// stays as it is (SpreadBypass). Covers() is re-read every worker second: one fallback brings the spread back.
-// Pinning also covers the cascades (the spread's default passes leave them out): the VB itself is fast everywhere.
-//
-// Cost: at creation only, never per frame. Per billboard-sized create: 1-kMaxCandidates creates and two NVAPI queries
-// each (k1ppin: half the addresses are fast, so ~2 on average), bounded by kMaxStalls runs of kBudgetMs, each longer
-// by what the create that ends it takes (three creates of 8.7 ms in a row: 26 ms; before, one run); per load one log line with the
-// totals (VBs, pinned, fallbacks by reason, candidates created / freed / parked / handed, parked total and its bytes,
-// extra live buffers (0 by construction), probe ms total and max per VB). Every other CreateBuffer: one description test, then d3d11's.
-// Threads: CreateBuffer is free-threaded and so is this (DCS creates its meshes on its loader threads during a
-// load); the probe uses no context and waits for nothing. NVAPI is bound on the worker only, at a time no mission is
-// loading (R53: NVAPI object creation during a load hung DCS once; here nothing is created, but the bind itself is
-// kept out of loads too), and the private device that reaches the shared table is chainfast's (created at payload
-// start), never created during a load.
-// Start-up (Q7, 2026-12-14): the hook goes in at payload start in counting mode (AtStart, from LoadConfig(true) before
-// its Apply chain: ~0.1 s after the payload starts instead of the worker's first Tick ~1.4 s after it). At mode 0 the
-// hook forwards every create and counts a billboard-size one (c_unseen, g_gap), so a mission DCS loads right after
-// start (the rig's start-up mission, 0.6 s after the Lua hooks) no longer ends the session's coverage by itself: the
-// gap is what the hook counted. Inside such a load NVAPI is bound while nothing was counted yet (the bind creates
-// nothing; 12-08..12-10 runs bound 0.7-1.4 s into the start-up load without a hang). A load that begins before the hook
-// is in still ends coverage (NoteMissionEvent), as before.
+// Cost: per start about 6-7 ms once, in that first draw; per checked VB about 0.5 us, at most kCheckPerDraw in one draw while
+// the world is drawn; every other CreateBuffer one description test. Nothing per draw call.
+// NVAPI is bound on the worker, not while a mission is known to load (MayBind; not known: DCS started with a mission, whose
+// load begins before the payload, 0.5-1.4 s in two starts read 2026-12-16: the loader does not pass that on; R53: NVAPI object creation during a load hung
+// DCS once): at payload start (AtStart, from LoadConfig(true) before its Apply chain), else once world frames move. The
+// parked buffers are not released during a load either (g_releaseOwed). BSOD 2026-12-16: artifacts\bsod-2026-12-16\PIN-FIX.md;
+// one log line per second with creates or checks says what was done and when (ActivityLine).
 //
 // [D3D] BillboardPinAtCreation: 0 off (nothing installed; the hook taken out when it goes back to 0, and then Covers()
-// stays false for the session: a VB created meanwhile is unseen), 1 pin, 2 observe (classify the stock allocation
-// only, hand it to DCS, count lucky / unlucky; the spread is never bypassed). Live; under the kill switch (parts.inc
-// "billboard VB pin") and its own fault latch.
+// stays false for the session: a VB created meanwhile is unseen), 1 pin, 2 observe (nothing prepared, the stock addresses
+// checked and counted; the spread is never bypassed). Live; under the kill switch (parts.inc "billboard VB pin") and its own
+// fault latch.
 //
-// Included once from main.cpp (main/features.inc) after vb_spread.h and early_shaders.h (uses vbsp, chainfast,
-// shadowinst, sfilt, d3ds, defrec::Qpc, Log).
+// Included once from main.cpp (main/features.inc) after vb_spread.h, early_shaders.h and perception_device.h (uses vbsp,
+// chainfast, shadowinst, sfilt, d3ds, pdev, defrec::Qpc, HookSlot, Log).
 #pragma once
 
 #include "nvapi_va_min.h"
@@ -77,16 +61,23 @@ namespace vbpin {
 // Pure parts (unit-tested)
 // ===========================================================================
 constexpr UINT kBytes = vbsp::kSrcBytes;  // 720
-constexpr int kMaxCandidates = 16;        // k1ppin: 31 of 64 fast; a run of 6 slow slots was seen once in 109 sessions
-constexpr int kCandidateCap = 16;         // Pin's array bound (maxCand is clamped to it)
-constexpr double kBudgetMs = 2.0;         // a load creates on the order of 10-100 billboard VBs
-constexpr int kMaxStalls = 3;             // per VB: this many times the budget may run out (a stall is about 1 create in 1000)
-constexpr int kParkCap = 1024;            // slow losers kept alive per session (768 KB at most)
+constexpr int kPlaces = 512;              // fast places prepared (DCS made 14-200 billboard VBs per start)
+constexpr int kMaxMade = 2048;            // creates per preparation at most (half the places are fast: ~1024)
+constexpr int kTopUpAt = 128;             // places used since the last preparation before a load prepares again
+constexpr int kParkCap = 4096;            // slow buffers kept alive per session (3 MB)
+constexpr int kPendingCap = 4096;         // billboard VBs waiting for their check
+constexpr int kCheckPerDraw = 64;         // checked in one draw while world frames move (else all)
 
 // A buffer DCS creates exactly like a SpeedTree billboard VB (vb_spread.h: 720 bytes, IMMUTABLE).
 inline bool IsCandidate(const D3D11_BUFFER_DESC* d, const D3D11_SUBRESOURCE_DATA* init) {
   return d && init && init->pSysMem && d->ByteWidth == kBytes && d->Usage == D3D11_USAGE_IMMUTABLE &&
          d->BindFlags == D3D11_BIND_VERTEX_BUFFER && d->CPUAccessFlags == 0 && d->MiscFlags == 0;
+}
+
+// A buffer that takes a place of the billboard VBs' class (slots.cpp: 513-768 bytes, immutable or default, vertex or index).
+inline bool TakesPlace(const D3D11_BUFFER_DESC* d) {
+  return d && d->ByteWidth > 512 && d->ByteWidth <= 768 && (d->Usage == D3D11_USAGE_IMMUTABLE || d->Usage == D3D11_USAGE_DEFAULT) &&
+         (d->BindFlags & (D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER));
 }
 
 enum Class : int { kFail = -1, kSlow = 0, kFast = 1 };
@@ -96,163 +87,61 @@ inline int ClassOfVa(uint64_t va, UINT bytes) {
   return vbsp::Blocks1K(va, bytes) >= 2 ? kFast : kSlow;
 }
 
-enum Outcome : int { kPinned = 0, kNoFast, kBudget, kProbeFail, kCreateFail, kOutcomes };
-inline const char* OutcomeName(int o) {
-  static const char* const n[] = {"pinned", "no fast address", "budget", "probe failed", "create failed"};
-  return o >= 0 && o < kOutcomes ? n[o] : "?";
-}
-
-// What Pin needs from the outside (d3d11 and NVAPI in the payload, a model allocator in the tests).
-struct Ops {
-  void* user = nullptr;
-  HRESULT (*create)(void* user, ID3D11Buffer** out) = nullptr;           // DCS's description and initial data
-  int (*classify)(void* user, ID3D11Buffer* b, uint64_t* va) = nullptr;  // kFast / kSlow / kFail
-  ULONG (*release)(void* user, ID3D11Buffer* b) = nullptr;               // returns the remaining reference count
-  int64_t (*now)(void* user) = nullptr;                                  // ticks (QPC in the payload)
-  bool (*park)(void* user, ID3D11Buffer* b) = nullptr;  // keep a slow loser alive (false / null: release it)
-};
-struct Result {
-  ID3D11Buffer* out = nullptr;  // handed to DCS (null only with kCreateFail)
-  HRESULT hr = E_FAIL;          // what DCS's CreateBuffer returns
-  int outcome = kCreateFail;
-  int created = 0;       // candidates created (the handed one included)
-  int released = 0;      // candidates released here
-  int parked = 0;        // slow candidates parked (released + parked = created - 1 whenever out is set)
-  int releasedLive = 0;  // releases that left a reference (someone else holds it: a leak to report)
-  int slow = 0;          // candidates classified slow
-  bool late = false;     // pinned although the budget ran out (fewer than kMaxStalls times)
-  uint64_t va = 0;       // the handed buffer's address (0 unknown)
-  int64_t ticks = 0;     // time spent, create to hand-off
-};
-// One billboard-sized create: candidates until a fast one (or maxCand, a failed probe, or the budget run out maxStalls
-// times). Every candidate
-// that is not handed is released before return; until then all are held, so the allocator gives a new slot each
-// time. Plain data only (runs under the hook's SEH frame).
-inline Result Pin(const Ops& o, int maxCand, int64_t budgetTicks, int maxStalls = kMaxStalls) {
-  Result r;
-  ID3D11Buffer* held[kCandidateCap] = {};
-  uint64_t vas[kCandidateCap] = {};
-  int cls[kCandidateCap] = {};
-  if (maxCand < 1) maxCand = 1;
-  if (maxCand > kCandidateCap) maxCand = kCandidateCap;
-  const int64_t t0 = o.now(o.user);
-  int keep = -1;
-  int stalls = 0;
-  int64_t from = t0;  // the budget's start
-  r.outcome = kNoFast;
-  for (int i = 0; i < maxCand; ++i) {
-    ID3D11Buffer* b = nullptr;
-    const HRESULT hr = o.create(o.user, &b);
-    if (FAILED(hr) || !b) {
-      if (r.created == 0) {  // nothing to hand: d3d11's own answer
-        r.hr = FAILED(hr) ? hr : E_FAIL;
-        r.outcome = kCreateFail;
-        r.ticks = o.now(o.user) - t0;
-        return r;
-      }
-      break;  // a later candidate failed: the first one is handed (kNoFast)
-    }
-    held[r.created] = b;
-    uint64_t va = 0;
-    const int c = o.classify(o.user, b, &va);
-    vas[r.created] = va;
-    cls[r.created] = c;
-    ++r.created;
-    if (c == kFast) {
-      keep = r.created - 1;
-      r.outcome = kPinned;
-      break;
-    }
-    if (c != kSlow) {
-      r.outcome = kProbeFail;
-      break;
-    }
-    ++r.slow;
-    const int64_t t = o.now(o.user);
-    if (t - from > budgetTicks) {
-      if (++stalls >= maxStalls) {
-        r.outcome = kBudget;
-        break;
-      }
-      from = t;  // a stalled create says nothing about the next address: the budget runs again
-    }
-  }
-  r.late = stalls > 0 && r.outcome == kPinned;
-  if (keep < 0) keep = 0;
-  for (int i = 0; i < r.created; ++i)
-    if (i != keep) {
-      if (cls[i] == kSlow && o.park && o.park(o.user, held[i])) {
-        ++r.parked;
-        continue;
-      }
-      ++r.released;
-      if (o.release(o.user, held[i]) != 0) ++r.releasedLive;
-    }
-  r.out = held[keep];
-  r.va = vas[keep];
-  r.hr = S_OK;
-  r.ticks = o.now(o.user) - t0;
-  return r;
-}
-
-// Whether every billboard VB DCS can draw is a pinned one (the spread's per-draw hook may go out).
-inline bool Covers(int mode, bool installed, bool gap, bool disabled, uint64_t fallbacks, uint64_t pinned) {
-  return mode == 1 && installed && !gap && !disabled && fallbacks == 0 && pinned > 0;
+// Whether every billboard VB DCS can draw is a fast one (the spread's per-draw hook may go out). pending: not checked yet;
+// was: covered at the last look.
+inline bool Covers(int mode, bool installed, bool gap, bool disabled, uint64_t missed, uint64_t pinned, int pending, bool was) {
+  return mode == 1 && installed && !gap && !disabled && missed == 0 && pinned > 0 && (pending == 0 || was);
 }
 // Whether the worker gives the spread stride 0 although its key is on: covered, and nothing else rides on its hook
 // (BillboardPack needs the spread's arm: with packing configured nothing changes).
 inline bool SpreadBypass(bool covers, int spreadKey, int packKey) {
   return covers && spreadKey > 0 && vbsp::PackKFromKey(packKey) <= 0;
 }
+// Whether NVAPI may be bound now: never while a mission loads (a load began and no world frame since the last second).
+inline bool MayBind(bool loadSeen, bool frameMoved) { return !loadSeen || frameMoved; }
 // [D3D] BillboardPinAtCreation: 0, 1, 2; anything else is refused (-1: logged, taken as 0).
 inline int ModeFromKey(int key) { return key >= 0 && key <= 2 ? key : -1; }
 
 // Per-load totals (the worker's line; pure so the tests read its words).
 struct Totals {
-  uint64_t seen = 0, pinned = 0, fallback[kOutcomes] = {}, created = 0, released = 0, releasedLive = 0, handed = 0;
-  uint64_t observedFast = 0, observedSlow = 0, observedFail = 0;
-  uint64_t late = 0;         // pinned past the time budget (before 2026-12-15 a fallback)
-  uint64_t parked = 0;       // parked in this window
-  uint64_t parkedNow = 0;    // parked buffers alive (session; a level, not a difference)
-  double probeMs = 0, maxUs = 0;
+  uint64_t seen = 0, fast = 0, slow = 0, failed = 0, foreign = 0;  // billboard VBs noted; of them checked
+  uint64_t others = 0;                                             // other buffers of the class: they take places too
+  int pending = 0, parked = 0;                                     // now
+  double checkMs = 0;
 };
-// Candidates alive besides the ones DCS got and the parked ones: 0 by construction (Pin releases every other one).
-inline int64_t ExtraLive(const Totals& t) {
-  return static_cast<int64_t>(t.created) - static_cast<int64_t>(t.released) - static_cast<int64_t>(t.handed) -
-         static_cast<int64_t>(t.parked);
-}
 inline std::string LoadLine(const Totals& t, int mode, bool covers, bool bypass) {
-  char b[768];
-  uint64_t fb = 0;
-  for (int i = 1; i < kOutcomes; ++i) fb += t.fallback[i];
-  const int64_t extra = ExtraLive(t);
-  if (mode == 2) {
+  char b[600];
+  auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+  if (mode == 2)
     snprintf(b, sizeof(b),
-             "vb pin: load total (observe): %llu billboard-size VBs (720 B IMMUTABLE), stock address fast %llu, slow "
-             "%llu, probe failed %llu; probe %.3f ms total, max %.1f us per VB",
-             static_cast<unsigned long long>(t.seen), static_cast<unsigned long long>(t.observedFast),
-             static_cast<unsigned long long>(t.observedSlow), static_cast<unsigned long long>(t.observedFail), t.probeMs,
-             t.maxUs);
-    return b;
-  }
+             "vb pin: load total (observe): %llu billboard-size VBs (720 B IMMUTABLE), stock address fast %llu, slow %llu, "
+             "probe failed %llu; %d not checked yet, %llu other buffers of 513-768 B",
+             u(t.seen), u(t.fast), u(t.slow), u(t.failed), t.pending, u(t.others));
+  else
+    snprintf(b, sizeof(b),
+             "vb pin: load total: %llu billboard-size VBs (720 B IMMUTABLE), %llu pinned to a fast address, %llu fallback (no "
+             "fast address %llu, probe failed %llu); %d not checked yet, %llu on another device; %llu other buffers of 513-768 B; "
+             "%d slow places parked (%llu B VRAM); checks %.3f ms total; spread hook %s",
+             u(t.seen), u(t.fast), u(t.slow + t.failed), u(t.slow), u(t.failed), t.pending, u(t.foreign), u(t.others), t.parked,
+             u(static_cast<uint64_t>(t.parked) * 768), t.checkMs,
+             bypass ? "out (every billboard VB pinned)"
+                    : covers ? "needed by the packing (BillboardPack)" : "kept (not every billboard VB is pinned)");
+  return b;
+}
+
+// What happened since the last line (the worker, every second with creates or checks): the BSOD evidence line.
+struct Activity {
+  uint64_t seen = 0, others = 0, checked = 0;  // in the window
+  int pending = 0, threads = 0;                // now; creating threads so far
+  int hh = 0, mm = 0, ss = 0, ms = 0;          // local time of the last query
+};
+inline std::string ActivityLine(const Activity& a) {
+  char b[320];
   snprintf(b, sizeof(b),
-           "vb pin: load total: %llu billboard-size VBs (720 B IMMUTABLE), %llu pinned to a fast address, %llu fallback "
-           "(no fast address %llu, budget %llu, probe failed %llu, create failed %llu); candidates %llu created, %llu "
-           "freed at once (%llu still referenced), %llu parked (slow; %llu parked alive, %llu B VRAM), %llu handed to "
-           "DCS, extra live %lld (%lld B VRAM); probe %.3f ms total, max %.1f us per VB; spread hook %s; %llu pinned past "
-           "the %.0f ms budget",
-           static_cast<unsigned long long>(t.seen), static_cast<unsigned long long>(t.pinned),
-           static_cast<unsigned long long>(fb), static_cast<unsigned long long>(t.fallback[kNoFast]),
-           static_cast<unsigned long long>(t.fallback[kBudget]), static_cast<unsigned long long>(t.fallback[kProbeFail]),
-           static_cast<unsigned long long>(t.fallback[kCreateFail]), static_cast<unsigned long long>(t.created),
-           static_cast<unsigned long long>(t.released), static_cast<unsigned long long>(t.releasedLive),
-           static_cast<unsigned long long>(t.parked), static_cast<unsigned long long>(t.parkedNow),
-           static_cast<unsigned long long>(t.parkedNow * 768), static_cast<unsigned long long>(t.handed),
-           static_cast<long long>(extra),
-           static_cast<long long>(extra) * kBytes, t.probeMs, t.maxUs,
-           bypass ? "out (every billboard VB pinned)"
-                  : covers ? "needed by the packing (BillboardPack)" : "kept (not every billboard VB is pinned)",
-           static_cast<unsigned long long>(t.late), kBudgetMs);
+           "vb pin: activity: %llu billboard VBs and %llu others of 513-768 B created by DCS (%d thread(s) so far), %llu checked on "
+           "the render thread, %d waiting; last NVAPI query at %02d:%02d:%02d.%03d",
+           static_cast<unsigned long long>(a.seen), static_cast<unsigned long long>(a.others), a.threads,
+           static_cast<unsigned long long>(a.checked), a.pending, a.hh, a.mm, a.ss, a.ms);
   return b;
 }
 
@@ -263,12 +152,15 @@ constexpr int kSlotCreateBuffer = 3;  // ID3D11Device: QueryInterface, AddRef, R
 using CreateBufferFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*,
                                                    ID3D11Buffer**);
 
-std::atomic<int> g_mode{0};             // applied (the hook forwards at 0)
+std::atomic<int> g_mode{0};             // applied (the hook only forwards at 0)
 std::atomic<bool> g_want{false};        // requested (parts.inc): key 1 or 2 and the kill switch off
 std::atomic<bool> g_installed{false};   // our entry is in the shared device table
 std::atomic<bool> g_gap{false};         // a billboard VB may have been created unseen (session)
 std::atomic<bool> g_disabled{false};    // fault latch (session)
+std::atomic<int> g_refusal{0};          // 1 a single-threaded device, 2 [D3D] SubmitThread (session; g_disabled is set too)
 std::atomic<bool> g_loadSeen{false};    // a mission load began (any time this session)
+std::atomic<bool> g_loadFresh{false};   // ... since the last Tick: that second's world frames were drawn before it
+std::atomic<bool> g_framesMove{false};  // the last Tick saw world frames (the render thread's budget)
 void** g_slot = nullptr;                // the table entry (worker)
 void* volatile g_orig = nullptr;        // the entry before ours (d3d11's or another hook's; never unloaded)
 // Audit 2026-12-08 M3: taken out under a foreign hook (its original is ours), our entry stays in the chain beneath it.
@@ -278,54 +170,70 @@ bool g_chained = false;
 void* g_chainedHead = nullptr;
 int g_refused = 0;  // why the last InstallOn refused: 1 a hook of this payload holds the entry, 2 the chain we left changed
 
-// NVAPI (bound on the worker; read by any thread after g_bound)
+// NVAPI (bound on the worker; read by the render thread after g_bound)
 nvva::GetHandleFn g_getHandle = nullptr;
 nvva::GetVaFn g_getVa = nullptr;
 std::atomic<int> g_bound{0};  // 0 not tried, 1 ok, -1 failed (not retried)
 nvva::QueryFn g_queryOverride = nullptr;  // tests: a fake nvapi_QueryInterface
-// tests: a classifier instead of NVAPI (the model allocator / WARP, which has no GPU address)
-int (*g_classifyOverride)(ID3D11Device* d, ID3D11Buffer* b, uint64_t* va) = nullptr;
+int64_t g_initTicks = 0;                  // NvAPI_Initialize alone (worker, Bind)
 
-// counters (any creating thread adds; the worker reads)
-std::atomic<uint64_t> c_seen{0}, c_pinned{0}, c_fallback[kOutcomes]{}, c_created{0}, c_released{0}, c_releasedLive{0},
-    c_handed{0}, c_obsFast{0}, c_obsSlow{0}, c_obsFail{0}, c_ticks{0}, c_maxTicks{0}, c_unseen{0}, c_faults{0};
-std::atomic<uint64_t> c_late{0};     // pinned past the time budget
-std::atomic<int64_t> g_inFlight{0};  // candidates alive inside Pin right now (0 between creates)
-std::atomic<uint64_t> c_parked{0};   // slow losers parked (session total)
-std::atomic<bool> g_parkOn{true};    // tests / the hardware test: false = every loser freed at once
+// counters (the creating threads and the render thread add; the worker reads)
+std::atomic<uint64_t> c_seen{0}, c_others{0}, c_unseen{0}, c_faults{0};  // noted / of the class / unchecked / faults
+std::atomic<uint64_t> c_fast{0}, c_slow{0}, c_failed{0}, c_foreign{0}, c_checkTicks{0};
+std::atomic<uint64_t> g_usedAtPrepare{0};  // c_seen + c_others then
+std::atomic<int64_t> g_lastQuery{0};       // when the last query ended (UTC, 100 ns)
+std::atomic<int> g_threadCount{0};
+std::atomic<DWORD> g_threads[64]{};
 
-// Parked slow losers (any creating thread adds under the lock; released by the worker / Shutdown).
-SRWLOCK g_parkLock = SRWLOCK_INIT;
+// Billboard VBs DCS created, each with our reference, waiting for their check; the parked slow ones.
+SRWLOCK g_lock = SRWLOCK_INIT;
+ID3D11Buffer* g_pending[kPendingCap] = {};
+int g_pendingN = 0;
 ID3D11Buffer* g_parked[kParkCap] = {};
 int g_parkedN = 0;
-std::atomic<bool> g_parkFullLogged{false};
-// Under g_parkLock: Uninstall closed the park. A loader thread still inside Pin frees its slow losers at once from
-// then on (parked after Uninstall's release, a buffer stayed until the process ended); InstallOn opens it again.
-bool g_parkClosed = false;
-inline void OpenPark() {
-  AcquireSRWLockExclusive(&g_parkLock);
-  g_parkClosed = false;
-  ReleaseSRWLockExclusive(&g_parkLock);
+// Under g_lock: the hook is in. Uninstall closes both lists before it empties them, so a loader thread or a preparation
+// still on its way gives its buffer back instead of leaving it in a list nobody empties (review 2026-12-16).
+bool g_listsOpen = false;
+inline void OpenLists(bool open) {
+  AcquireSRWLockExclusive(&g_lock);
+  g_listsOpen = open;
+  ReleaseSRWLockExclusive(&g_lock);
 }
-inline int ParkedNow() {
-  AcquireSRWLockShared(&g_parkLock);
-  const int n = g_parkedN;
-  ReleaseSRWLockShared(&g_parkLock);
-  return n;
+// Uninstall inside a load keeps the parked buffers until world frames move (Tick) or Shutdown.
+std::atomic<bool> g_releaseOwed{false};
+inline int CountLocked(const int& n) {
+  AcquireSRWLockShared(&g_lock);
+  const int r = n;
+  ReleaseSRWLockShared(&g_lock);
+  return r;
 }
-// Releases every parked buffer (Uninstall, Shutdown, tests). Returns how many still had a reference elsewhere.
-// close: nothing is parked any more until OpenPark.
-inline int ReleaseParked(bool close = false) {
-  AcquireSRWLockExclusive(&g_parkLock);
-  if (close) g_parkClosed = true;
-  int live = 0;
-  for (int i = 0; i < g_parkedN; ++i) {
-    if (g_parked[i] && g_parked[i]->Release() != 0) ++live;
-    g_parked[i] = nullptr;
-  }
-  g_parkedN = 0;
-  ReleaseSRWLockExclusive(&g_parkLock);
-  return live;
+inline int ParkedNow() { return CountLocked(g_parkedN); }
+std::atomic<int> g_checking{0};  // the render thread holds VBs it took off the list
+// Not checked yet, the ones being checked right now included (the order matters: they leave the list after g_checking is set).
+inline int PendingNow() {
+  const int n = CountLocked(g_pendingN);
+  return n + g_checking.load();
+}
+// Takes up to `max` buffers off a list (the caller releases them outside the lock).
+inline int TakeLocked(ID3D11Buffer** list, int& n, ID3D11Buffer** out, int max) {
+  AcquireSRWLockExclusive(&g_lock);
+  const int k = n < max ? n : max;
+  for (int i = 0; i < k; ++i) out[i] = list[n - 1 - i], list[n - 1 - i] = nullptr;
+  n -= k;
+  ReleaseSRWLockExclusive(&g_lock);
+  return k;
+}
+inline bool PutLocked(ID3D11Buffer** list, int& n, int cap, ID3D11Buffer* b) {
+  AcquireSRWLockExclusive(&g_lock);
+  const bool ok = g_listsOpen && n < cap;
+  if (ok) list[n++] = b;
+  ReleaseSRWLockExclusive(&g_lock);
+  return ok;
+}
+inline void ReleaseAll(ID3D11Buffer** list, int& n) {
+  ID3D11Buffer* b[64];
+  while (const int k = TakeLocked(list, n, b, 64))
+    for (int i = 0; i < k; ++i) b[i]->Release();
 }
 
 inline int64_t Freq() {
@@ -342,7 +250,9 @@ inline int Bind(nvva::QueryFn q, char* why, size_t cap) {
   g_getHandle = nullptr, g_getVa = nullptr;
   if (!q) return snprintf(why, cap, "nvapi64.dll or its nvapi_QueryInterface not found (not an NVIDIA driver)"), 1;
   const auto init = reinterpret_cast<nvva::InitFn>(q(nvva::kId_Initialize));
+  const int64_t t0 = defrec::Qpc();
   const int is = init ? init() : nvva::kNoImplementation;
+  g_initTicks = defrec::Qpc() - t0;
   if (is != nvva::kOk) return snprintf(why, cap, "NvAPI_Initialize failed (status %d)", is), 2;
   const auto h = reinterpret_cast<nvva::GetHandleFn>(q(nvva::kId_D3D11_GetResourceHandle));
   const auto v = reinterpret_cast<nvva::GetVaFn>(q(nvva::kId_D3D11_GetResourceGPUVirtualAddress));
@@ -366,104 +276,201 @@ inline nvva::QueryFn SystemQuery() {
   return reinterpret_cast<nvva::QueryFn>(reinterpret_cast<void*>(GetProcAddress(nv, "nvapi_QueryInterface")));
 }
 
-// --- the Ops of the real path ---
-struct CreateArgs {
-  ID3D11Device* d;
-  const D3D11_BUFFER_DESC* desc;
-  const D3D11_SUBRESOURCE_DATA* init;
-  CreateBufferFn orig;
-};
-HRESULT OpCreate(void* u, ID3D11Buffer** out) {
-  const CreateArgs* a = static_cast<const CreateArgs*>(u);
-  const HRESULT hr = a->orig(a->d, a->desc, a->init, out);
-  if (SUCCEEDED(hr) && *out) c_created.fetch_add(1, std::memory_order_relaxed), g_inFlight.fetch_add(1);
-  return hr;
-}
-int OpClassify(void* u, ID3D11Buffer* b, uint64_t* va) {
-  ID3D11Device* d = static_cast<const CreateArgs*>(u)->d;
-  if (g_classifyOverride) return g_classifyOverride(d, b, va);
-  if (g_bound.load(std::memory_order_acquire) != 1) return kFail;
-  nvva::Handle h = nullptr;
-  if (g_getHandle(d, b, &h) != nvva::kOk || !h) return kFail;
-  uint64_t a = 0;
-  if (g_getVa(d, h, &a) != nvva::kOk) return kFail;
-  *va = a;
-  return ClassOfVa(a, kBytes);
-}
-ULONG OpRelease(void*, ID3D11Buffer* b) {
-  g_inFlight.fetch_sub(1);
-  return b->Release();
-}
-int64_t OpNow(void*) { return defrec::Qpc(); }
-bool OpPark(void*, ID3D11Buffer* b) {
-  if (!g_parkOn.load(std::memory_order_relaxed)) return false;
-  AcquireSRWLockExclusive(&g_parkLock);
-  const bool closed = g_parkClosed;
-  const bool ok = !closed && g_parkedN < kParkCap;
-  if (ok) g_parked[g_parkedN++] = b;
-  ReleaseSRWLockExclusive(&g_parkLock);
-  if (ok) g_inFlight.fetch_sub(1);
-  else if (!closed) g_parkFullLogged.store(true, std::memory_order_relaxed);  // (the worker logs it once)
-  return ok;
-}
-
-// Pin under an SEH frame (a fault in the driver's NVAPI or in d3d11: false, the caller forwards and latches off).
-bool PinSeh(CreateArgs* a, int maxCand, Result* r) {
-  Ops o;
-  o.user = a, o.create = &OpCreate, o.classify = &OpClassify, o.release = &OpRelease, o.now = &OpNow, o.park = &OpPark;
-  __try {
-    *r = Pin(o, maxCand, static_cast<int64_t>(kBudgetMs * 1e-3 * Freq()));
-    return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
+// --- the hook (DCS's creating threads) ---
+inline void NoteThread() {
+  const DWORD id = GetCurrentThreadId();
+  for (auto& t : g_threads) {
+    DWORD cur = t.load(std::memory_order_relaxed);
+    if (cur == id) return;
+    if (!cur && t.compare_exchange_strong(cur, id)) {
+      g_threadCount.fetch_add(1);
+      return;
+    }
   }
 }
-
-inline void Account(const Result& r, int mode) {
-  c_seen.fetch_add(1, std::memory_order_relaxed);
-  if (r.out) {
-    c_handed.fetch_add(1, std::memory_order_relaxed);
-    g_inFlight.fetch_sub(1);  // the handed one is DCS's now
-  }
-  c_released.fetch_add(r.released, std::memory_order_relaxed);
-  c_parked.fetch_add(r.parked, std::memory_order_relaxed);
-  c_releasedLive.fetch_add(r.releasedLive, std::memory_order_relaxed);
-  const uint64_t t = static_cast<uint64_t>(r.ticks > 0 ? r.ticks : 0);
-  c_ticks.fetch_add(t, std::memory_order_relaxed);
-  uint64_t m = c_maxTicks.load(std::memory_order_relaxed);
-  while (t > m && !c_maxTicks.compare_exchange_weak(m, t, std::memory_order_relaxed)) {
-  }
-  if (mode == 2) {
-    (r.outcome == kPinned ? c_obsFast : r.outcome == kProbeFail || r.outcome == kCreateFail ? c_obsFail : c_obsSlow)
-        .fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  if (r.late) c_late.fetch_add(1, std::memory_order_relaxed);
-  (r.outcome == kPinned ? c_pinned : c_fallback[r.outcome]).fetch_add(1, std::memory_order_relaxed);
-}
-
 HRESULT STDMETHODCALLTYPE H_CreateBuffer(ID3D11Device* d, const D3D11_BUFFER_DESC* desc,
                                          const D3D11_SUBRESOURCE_DATA* init, ID3D11Buffer** out) {
-  const CreateBufferFn orig = reinterpret_cast<CreateBufferFn>(g_orig);
-  if (!out || !IsCandidate(desc, init)) return orig(d, desc, init, out);
-  const int mode = g_mode.load(std::memory_order_relaxed);
-  if (mode == 0 || g_disabled.load(std::memory_order_relaxed)) {
+  const HRESULT hr = reinterpret_cast<CreateBufferFn>(g_orig)(d, desc, init, out);
+  if (!out || FAILED(hr) || !*out || !TakesPlace(desc)) return hr;
+  if (!IsCandidate(desc, init)) {
+    c_others.fetch_add(1, std::memory_order_relaxed);
+    return hr;
+  }
+  if (g_mode.load(std::memory_order_relaxed) == 0 || g_disabled.load(std::memory_order_relaxed)) {
     c_unseen.fetch_add(1, std::memory_order_relaxed);
-    g_gap.store(true, std::memory_order_relaxed);  // a billboard VB DCS may draw that is not pinned
-    return orig(d, desc, init, out);
+    g_gap.store(true, std::memory_order_relaxed);  // a billboard VB DCS may draw that is not checked
+    return hr;
   }
-  CreateArgs a{d, desc, init, orig};
-  Result r;
-  if (!PinSeh(&a, mode == 2 ? 1 : kMaxCandidates, &r)) {
-    c_faults.fetch_add(1, std::memory_order_relaxed);
-    g_disabled.store(true, std::memory_order_relaxed);
+  NoteThread();
+  if (d->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) {  // its buffers belong to one thread
+    c_foreign.fetch_add(1, std::memory_order_relaxed);               // (DCS's own device is refused in RenderWork)
+    return hr;
+  }
+  (*out)->AddRef();
+  c_seen.fetch_add(1, std::memory_order_relaxed);
+  if (!PutLocked(g_pending, g_pendingN, kPendingCap, *out)) {
+    (*out)->Release();
+    c_unseen.fetch_add(1, std::memory_order_relaxed);
     g_gap.store(true, std::memory_order_relaxed);
-    g_inFlight.store(0);  // what the fault left (a candidate may leak once; counted in the fault line)
-    return orig(d, desc, init, out);
   }
-  Account(r, mode);
-  *out = r.out;
-  return r.hr;
+  return hr;
+}
+
+// --- the render thread's part (inside DX11Renderer::draw: this thread is the one using the immediate context) ---
+std::atomic<bool> g_prepareWant{false};
+std::atomic<uint32_t> g_prepares{0};  // done (the worker logs each)
+struct Prepared {
+  int made = 0, fast = 0, parked = 0;
+  double ms = 0, firstMs = 0;  // the whole of it; the first address query alone (it sets up NVAPI's device object)
+  bool inLoad = false, failed = false;
+};
+Prepared g_prepared;  // written before g_prepares
+
+inline int ClassOf(ID3D11Device* dev, ID3D11Buffer* b) {
+  nvva::Handle h = nullptr;
+  uint64_t va = 0;
+  if (g_getHandle(dev, b, &h) != nvva::kOk || !h || g_getVa(dev, h, &va) != nvva::kOk) return kFail;
+  return ClassOfVa(va, kBytes);
+}
+void CheckPending(ID3D11Device* dev, int max) {
+  const int64_t t0 = defrec::Qpc();
+  ID3D11Buffer* b[kCheckPerDraw];
+  g_checking.store(1);
+  while (max > 0) {
+    const int k = TakeLocked(g_pending, g_pendingN, b, max < kCheckPerDraw ? max : kCheckPerDraw);
+    if (!k) break;
+    max -= k;
+    for (int i = 0; i < k; ++i) {
+      ID3D11Device* own = nullptr;
+      b[i]->GetDevice(&own);
+      if (own) own->Release();
+      if (own != dev) {
+        c_foreign.fetch_add(1, std::memory_order_relaxed);  // DCS's renderer does not draw it
+      } else {
+        const int c = ClassOf(dev, b[i]);
+        (c == kFast ? c_fast : c == kSlow ? c_slow : c_failed).fetch_add(1, std::memory_order_relaxed);
+      }
+      b[i]->Release();
+    }
+  }
+  g_checking.store(0);
+  c_checkTicks.fetch_add(static_cast<uint64_t>(defrec::Qpc() - t0), std::memory_order_relaxed);
+}
+void Prepare(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
+  static ID3D11Buffer* fast[kPlaces];  // one thread at a time (the draw hook's claim)
+  static const uint8_t zero[kBytes] = {};
+  const D3D11_BUFFER_DESC d{kBytes, D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init{zero, 0, 0};
+  const CreateBufferFn create = reinterpret_cast<CreateBufferFn>(g_orig);
+  Prepared p;
+  p.inLoad = g_loadSeen.load() && !g_framesMove.load();
+  const int64_t t0 = defrec::Qpc();
+  while (p.made < kMaxMade && p.fast < kPlaces) {
+    ID3D11Buffer* b = nullptr;
+    if (FAILED(create(dev, &d, &init, &b)) || !b) {
+      p.failed = true;
+      break;
+    }
+    ++p.made;
+    const int64_t q = defrec::Qpc();
+    const int c = ClassOf(dev, b);
+    if (p.made == 1) p.firstMs = double(defrec::Qpc() - q) * 1e3 / double(Freq());
+    if (c == kFast) {
+      fast[p.fast++] = b;
+    } else if (c == kSlow && PutLocked(g_parked, g_parkedN, kParkCap, b)) {
+      ++p.parked;
+    } else {
+      b->Release();
+      p.failed = true;  // no address, or the park is full
+      break;
+    }
+  }
+  for (int i = 0; i < p.fast; ++i) fast[i]->Release(), fast[i] = nullptr;
+  ctx->Flush();  // the driver gives the places back with the next submission
+  p.ms = double(defrec::Qpc() - t0) * 1e3 / double(Freq());
+  g_usedAtPrepare.store(c_seen.load() + c_others.load());
+  g_prepared = p;
+  g_prepares.fetch_add(1);
+}
+// Everything there is to do, with DCS's immediate context on the thread that is using it.
+void RenderWork(ID3D11DeviceContext* ctx) {
+  if (g_bound.load(std::memory_order_acquire) != 1 || g_mode.load() == 0 || g_disabled.load()) return;
+  ID3D11Device* dev = nullptr;
+  ctx->GetDevice(&dev);
+  if (!dev) return;
+  if (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) {
+    g_refusal = 1;
+    g_disabled = true;
+    g_gap = true;
+  } else {
+    CheckPending(dev, g_framesMove.load() ? kCheckPerDraw : kPendingCap);
+    if (g_mode.load() == 1 && g_prepareWant.exchange(false)) Prepare(dev, ctx);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    g_lastQuery.store(static_cast<int64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime);
+  }
+  dev->Release();
+}
+void RenderWorkSeh(ID3D11DeviceContext* ctx) {
+  __try {
+    RenderWork(ctx);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    c_faults.fetch_add(1);
+    g_disabled.store(true);
+    g_gap.store(true);
+    g_checking.store(0);  // what it held is not given back (once per session)
+  }
+}
+
+// DX11Renderer::draw, hooked while there is work (perception_device.h's way; the same exports).
+void** g_drawSlot = nullptr;
+pdev::DrawFn g_drawOrig = nullptr;
+std::atomic<bool> g_drawTaken{true};  // no draw claims the work while true
+std::atomic<int> g_drawBusy{0}, g_drawTries{0};
+std::atomic<bool> g_drawRefused{false};  // kDrawTries draws without an immediate context
+constexpr int kDrawTries = 4096;
+void __fastcall DrawHook(void* self, int a, void* b, int c, int d, int e, int f, const char* g);
+void Disarm() {
+  if (g_drawSlot && *g_drawSlot == reinterpret_cast<void*>(&DrawHook)) UnhookSlot(g_drawSlot, reinterpret_cast<void*>(g_drawOrig));
+}
+void __fastcall DrawHook(void* self, int a, void* b, int c, int d, int e, int f, const char* g) {
+  g_drawBusy.fetch_add(1, std::memory_order_acq_rel);
+  if (!g_drawTaken.load(std::memory_order_relaxed) && !g_drawTaken.exchange(true)) {
+    if (ID3D11DeviceContext* const ctx = pdev::CheckContextSeh(pdev::ReadPtrSeh(static_cast<uint8_t*>(self) + pdev::kRendererContext))) {
+      RenderWorkSeh(ctx);
+      Disarm();
+    } else if (g_drawTries.fetch_add(1) + 1 >= kDrawTries) {
+      g_drawRefused = true;
+      Disarm();
+    } else {
+      g_drawTaken = false;  // the next draw looks again
+    }
+  }
+  g_drawBusy.fetch_sub(1, std::memory_order_acq_rel);
+  g_drawOrig(self, a, b, c, d, e, f, g);
+}
+// Worker: the hook in for the next draw (nothing when it waits already, or another hook of this payload holds the entry).
+void Arm() {
+  if (!g_drawSlot) {
+    HMODULE dx = GetModuleHandleW(L"dx11backend.dll");
+    if (!dx) return;
+    auto** vtbl = reinterpret_cast<void**>(GetProcAddress(dx, pdev::kRendererVtbl));
+    void* const draw = reinterpret_cast<void*>(GetProcAddress(dx, pdev::kRendererDraw));
+    if (!vtbl || !draw) return;
+    for (int i = 0; i < 256 && !g_drawSlot; ++i)
+      if (SlotOriginal(&vtbl[i]) == draw) g_drawOrig = reinterpret_cast<pdev::DrawFn>(draw), g_drawSlot = &vtbl[i];
+    if (!g_drawSlot) return;
+  }
+  if (g_drawBusy.load()) return;
+  if (*g_drawSlot == reinterpret_cast<void*>(&DrawHook)) {  // in already: a late draw may have claimed it before it went in
+    g_drawTaken = false;
+    return;
+  }
+  if (*g_drawSlot != reinterpret_cast<void*>(g_drawOrig)) return;
+  g_drawTries = 0;
+  g_drawRefused = false;
+  g_drawTaken = false;
+  if (!HookSlot(g_drawSlot, reinterpret_cast<void*>(&DrawHook), nullptr)) g_drawTaken = true;
 }
 
 // --- install (worker) ---
@@ -484,10 +491,7 @@ ID3D11Device* TableDevice(bool mayCreate) {
   }
   return dev;
 }
-bool InstallOn(ID3D11Device* dev) {
-  if (g_installed.load()) return true;
-  if (!dev) return false;
-  OpenPark();
+bool InstallEntry(ID3D11Device* dev) {
   void** vt = *reinterpret_cast<void***>(dev);
   void** slot = &vt[kSlotCreateBuffer];
   g_refused = 0;
@@ -521,9 +525,23 @@ bool InstallOn(ID3D11Device* dev) {
   g_installed = true;
   return true;
 }
-// Takes our entry out where it is still ours (a hook on top keeps calling ours, which forwards at mode 0).
-void Uninstall() {
+bool InstallOn(ID3D11Device* dev) {
+  if (g_installed.load()) return true;
+  if (!dev) return false;
+  OpenLists(true);
+  if (!InstallEntry(dev)) {  // refused: the release stays owed
+    OpenLists(false);
+    return false;
+  }
+  g_releaseOwed = false;                         // what is parked stays parked: the pin goes on with it
+  return true;
+}
+// Takes our entry out where it is still ours (a hook on top keeps calling ours, which forwards at mode 0). loading: a
+// mission loads now, so the parked buffers are released later (g_releaseOwed), not in a row among DCS's own creates.
+void Uninstall(bool loading = false) {
   g_mode = 0;
+  g_drawTaken = true;
+  Disarm();
   if (!g_installed.load()) return;
   if (g_slot && *g_slot == reinterpret_cast<void*>(&H_CreateBuffer)) {
     d3ds::WriteTablePointer(g_slot, g_orig);
@@ -534,94 +552,107 @@ void Uninstall() {
   }
   g_installed = false;
   g_gap = true;  // from now on a billboard VB can be created unseen
-  // the parked slow losers: nothing to keep their slots taken for any more (and none parked from here on)
-  ReleaseParked(true);
+  g_prepareWant = false;
+  OpenLists(false);
+  ReleaseAll(g_pending, g_pendingN);
+  if (!loading) ReleaseAll(g_parked, g_parkedN);
+  g_releaseOwed = loading;
 }
 
 inline Totals ReadTotals() {
   Totals t;
-  t.seen = c_seen.load(), t.pinned = c_pinned.load(), t.created = c_created.load(), t.released = c_released.load();
-  for (int i = 0; i < kOutcomes; ++i) t.fallback[i] = c_fallback[i].load();
-  t.releasedLive = c_releasedLive.load(), t.handed = c_handed.load();
-  t.observedFast = c_obsFast.load(), t.observedSlow = c_obsSlow.load(), t.observedFail = c_obsFail.load();
-  t.late = c_late.load();
-  t.parked = c_parked.load(), t.parkedNow = static_cast<uint64_t>(ParkedNow());
-  t.probeMs = double(c_ticks.load()) * 1e3 / double(Freq());
-  t.maxUs = double(c_maxTicks.load()) * 1e6 / double(Freq());
+  t.seen = c_seen.load(), t.fast = c_fast.load(), t.slow = c_slow.load(), t.failed = c_failed.load(), t.foreign = c_foreign.load();
+  t.others = c_others.load(), t.pending = PendingNow(), t.parked = ParkedNow();
+  t.checkMs = double(c_checkTicks.load()) * 1e3 / double(Freq());
   return t;
 }
-inline Totals Diff(const Totals& a, const Totals& b) {  // a - b (max is the window's: taken as a's)
-  Totals d;
-  d.seen = a.seen - b.seen, d.pinned = a.pinned - b.pinned, d.created = a.created - b.created;
-  d.released = a.released - b.released, d.releasedLive = a.releasedLive - b.releasedLive, d.handed = a.handed - b.handed;
-  for (int i = 0; i < kOutcomes; ++i) d.fallback[i] = a.fallback[i] - b.fallback[i];
-  d.observedFast = a.observedFast - b.observedFast, d.observedSlow = a.observedSlow - b.observedSlow;
-  d.observedFail = a.observedFail - b.observedFail;
-  d.late = a.late - b.late;
-  d.parked = a.parked - b.parked, d.parkedNow = a.parkedNow;
-  d.probeMs = a.probeMs - b.probeMs, d.maxUs = a.maxUs;
-  return d;
+inline Totals Diff(Totals a, const Totals& b) {  // a - b (pending and parked are levels: a's)
+  a.seen -= b.seen, a.fast -= b.fast, a.slow -= b.slow, a.failed -= b.failed, a.foreign -= b.foreign, a.others -= b.others;
+  a.checkMs -= b.checkMs;
+  return a;
 }
 
-// Session totals so far (the worker's coverage test).
-inline uint64_t Fallbacks() {
-  uint64_t n = 0;
-  for (int i = 1; i < kOutcomes; ++i) n += c_fallback[i].load(std::memory_order_relaxed);
-  return n;
-}
+// --- worker ---
+struct WorkerState {
+  int lastKey = 0;
+  bool heldLogged = false, gapLogged = false, offLogged = false, lastBypass = false, drawLogged = false;
+  std::atomic<bool> covered{false};  // at the last Tick
+  uint32_t preparesLogged = 0;
+  uint64_t actSeen = 0, actOthers = 0, actChecked = 0;  // at the last activity line
+  uint64_t lastSeen = 0;
+  int quietTicks = 0;
+  uint64_t lastFrames = 0;
+  int loadHold = 0;  // ticks whose world frames may still be from before the load that just began
+  Totals base;       // the totals at the last load line
+};
+WorkerState g_w;
+
+inline uint64_t Missed() { return c_slow.load() + c_failed.load(); }
 // Why CoversNow is false, for the rule that waits for it (trees_by_limit.h WaitingLine).
 inline treelim::Missing MissingNow() {
   treelim::Missing m;
-  for (int i = 1; i < kOutcomes; ++i) {
-    const uint64_t n = c_fallback[i].load();
-    m.unpinned += n;
-    if (i == kBudget) m.budget = n;
-  }
-  m.seen = c_seen.load();  // after the fallbacks (Account counts a VB before its outcome): never fewer than them
+  m.unpinned = Missed();
+  m.seen = c_seen.load();  // after the misses: never fewer than them
+  m.unchecked = PendingNow();
   m.unseen = c_unseen.load(std::memory_order_relaxed);
   m.gap = g_gap.load(std::memory_order_relaxed);
   m.hook = g_installed.load() && g_mode.load() == 1 && !g_disabled.load();
   return m;
 }
 inline bool CoversNow() {
-  return Covers(g_mode.load(), g_installed.load(), g_gap.load(), g_disabled.load(), Fallbacks(), c_pinned.load());
+  const int waiting = PendingNow();  // before the counts: a VB leaves it only after it was counted
+  return Covers(g_mode.load(), g_installed.load(), g_gap.load(), g_disabled.load(), Missed(), c_fast.load(), waiting, g_w.covered);
 }
-
-// --- worker ---
-struct WorkerState {
-  int lastKey = 0;
-  bool bindLogged = false, heldLogged = false, parkFullLogged = false, gapLogged = false, faultLogged = false, bypassLogged = false, lastBypass = false;
-  bool earlyBoundLogged = false;  // Q7: the bind under the counting hook put in at payload start (AtStart)
-  uint64_t lastSeen = 0;
-  int quietTicks = 0;
-  uint64_t lastFrames = 0;
-  Totals base;  // the totals at the last load line
-};
-WorkerState g_w;
 
 // main/exports.inc OnMissionEvent (the loader's thread): 2 = a mission load begins.
 inline void NoteMissionEvent(uint32_t event) {
   if (event != 2) return;
   g_loadSeen.store(true);
+  g_loadFresh.store(true);
+  g_framesMove.store(false);
   if (!g_installed.load()) g_gap.store(true);  // this load's VBs are created before the hook is in
 }
 
-// Q7 (2026-12-14): LoadConfig(true), before its Apply chain (worker.inc VbPinAtStart). key: [D3D]
-// BillboardPinAtCreation as loaded (0 under the kill switch); frames: world frames so far (a payload started
-// mid-session: an earlier mission's VBs were not seen). Puts the CreateBuffer hook in counting mode (g_mode stays 0:
-// every create forwarded, a billboard-size one counted in c_unseen and g_gap set); the first Tick binds NVAPI and pins
-// from then on. Returns whether the hook went in.
-bool AtStart(int key, uint64_t frames) {
-  if (ModeFromKey(key) <= 0 || g_installed.load() || g_disabled.load()) return false;
+// NVAPI bound and logged (worker). During a load never called (MayBind). The time of NvAPI_Initialize says who was first:
+// the process's first one takes milliseconds and reaches the kernel, a later one microseconds and does not.
+void BindNow(const char* when) {
+  char why[192] = "";
+  g_initTicks = 0;
+  const int r = Bind(g_queryOverride ? g_queryOverride : SystemQuery(), why, sizeof(why));
+  g_bound = r == 0 ? 1 : -1;
+  Log("vb pin: %s (%s, NvAPI_Initialize %.3f ms)%s", why, when, double(g_initTicks) * 1e3 / double(Freq()),
+      r == 0 ? "" : ": nothing pinned, the spread covers the billboards (as without the key)");
+}
+void RefuseSubmitThread() {
+  g_refusal = 2;
+  g_disabled = true;
+}
+
+// LoadConfig(true), before its Apply chain (worker.inc VbPinAtStart). key: [D3D] BillboardPinAtCreation as loaded (0
+// under the kill switch); frames: world frames so far (a payload started mid-session: an earlier mission's VBs were not
+// seen); submitThread: [D3D] SubmitThread. The hook first (a load that begins during the bind is still seen), then NVAPI
+// unless a load already runs, then the work for DCS's first draw. Returns whether the hook stays in.
+bool AtStart(int key, uint64_t frames, bool submitThread = false) {
+  const int mode = ModeFromKey(key);
+  if (mode > 0 && submitThread) RefuseSubmitThread();
+  if (mode <= 0 || g_installed.load() || g_disabled.load()) return false;
   if (frames > 0) g_gap = true;  // DCS already drew a mission: its VBs were not seen
   ID3D11Device* dev = TableDevice(!g_loadSeen.load() && frames == 0);
-  if (!dev) return false;  // the first Tick tries again (as before)
+  if (!dev) return false;  // the first Tick tries again
+  g_mode = mode;           // before the entry: no create passes it unnoted
   const bool ok = InstallOn(dev);
   dev->Release();
-  if (!ok) return false;
-  g_mode = 0;  // counting until NVAPI is bound
-  Log("vb pin: CreateBuffer hook in at payload start (counting: every create forwarded until NVAPI is bound at the "
-      "first worker tick)%s",
+  if (!ok) return g_mode = 0, false;
+  g_want = true;
+  g_prepareWant = mode == 1;
+  if (g_bound.load() == 0 && frames == 0 && MayBind(g_loadSeen.load(), false)) BindNow("at payload start, no mission load yet");
+  if (g_bound.load() == -1) {  // no pin this session (as without the key)
+    Uninstall(g_loadSeen.load());
+    return false;
+  }
+  if (g_bound.load() == 1) Arm();
+  Log("vb pin: CreateBuffer hook in at payload start, mode %d (DCS's creates are only noted)%s%s", mode,
+      g_bound.load() == 1 ? "" : "; a mission loads: NVAPI is bound once world frames move",
       g_gap.load() ? "; a mission began before it: the spread keeps its hook this session" : "");
   return true;
 }
@@ -629,7 +660,7 @@ bool AtStart(int key, uint64_t frames) {
 // Every second (worker.inc, before the spread's Configure). key: [D3D] BillboardPinAtCreation as applied (0 under the
 // kill switch); frames: world frames so far (g_quadFrame); bypass: what the worker decided for the spread this tick
 // (logged when it changes).
-void Tick(int key, uint64_t frames, bool bypass) {
+void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
   int mode = ModeFromKey(key);
   if (mode < 0) {
     if (key != g_w.lastKey) Log("vb pin: [D3D] BillboardPinAtCreation=%d refused (0 off, 1 pin, 2 observe): taken as 0", key);
@@ -637,70 +668,86 @@ void Tick(int key, uint64_t frames, bool bypass) {
   }
   g_w.lastKey = key;
   g_want = mode != 0;
+  if (mode > 0 && submitThread && !g_disabled.load()) RefuseSubmitThread();
   if (g_disabled.load()) {
-    if (!g_w.faultLogged) {
-      g_w.faultLogged = true;
-      Log("vb pin: OFF for this session (a fault inside the CreateBuffer hook, %llu): DCS's own allocations from now on; "
-          "the spread covers the billboards",
-          static_cast<unsigned long long>(c_faults.load()));
+    if (!g_w.offLogged && mode != 0) {
+      g_w.offLogged = true;
+      Log("vb pin: OFF for this session (%s): the spread covers the billboards",
+          g_refusal.load() == 1   ? "DCS's D3D11 device is single-threaded"
+          : g_refusal.load() == 2 ? "[D3D] SubmitThread replays the context on another thread"
+                                  : "a fault in the render thread's part");
     }
     mode = 0;
   }
-  const bool frameMoved = frames != g_w.lastFrames;
+  if (const uint32_t n = g_prepares.load(); n != g_w.preparesLogged) {  // before another one can be asked for (below)
+    g_w.preparesLogged = n;
+    const Prepared p = g_prepared;
+    Log("vb pin: places prepared %s a mission load: %d fast ones free for DCS, %d slow ones parked (%d made, %.2f ms on the render "
+        "thread, first query %.3f ms)%s",
+        p.inLoad ? "INSIDE" : "outside", p.fast, p.parked, p.made, p.ms, p.firstMs,
+        p.failed ? "; stopped early: a create or an address query failed, or the pin went out" : "");
+  }
+  // A load that began since the last tick: neither this tick's frames nor the next one's prove that it is over (the caller
+  // read `frames` before this line, and one more frame may have ended before the load began).
+  if (g_loadFresh.exchange(false)) {
+    g_w.loadHold = 2;
+    // the next mission's VBs: places enough? (A second preparation takes the free ones first, so it parks few.)
+    if (c_seen.load() + c_others.load() - g_usedAtPrepare.load() >= static_cast<uint64_t>(kTopUpAt)) g_prepareWant = true;
+  }
+  const bool frameMoved = frames != g_w.lastFrames && g_w.loadHold == 0;
+  if (g_w.loadHold > 0) --g_w.loadHold;
   g_w.lastFrames = frames;
-  if (mode != 0 && (!g_installed.load() || g_bound.load() != 1)) {
-    // NVAPI bind: at payload start (no mission yet), while frames flow (not inside a load), or (Q7) inside a load while
-    // the counting hook put in at payload start (AtStart) has seen no billboard-size VB: nothing was missed so far
-    const bool countedClean = g_installed.load() && c_unseen.load() == 0 && !g_gap.load();
-    if (g_bound.load() == 0 && (!g_loadSeen.load() || frameMoved || countedClean)) {
-      char why[192] = "";
-      const int r = Bind(g_queryOverride ? g_queryOverride : SystemQuery(), why, sizeof(why));
-      g_bound = r == 0 ? 1 : -1;
-      Log("vb pin: %s%s", why, r == 0 ? "" : ": nothing pinned, the spread covers the billboards (as without the key)");
-    }
-    if (g_bound.load() != 1 && !g_classifyOverride) {
-      if (g_bound.load() == -1 && g_installed.load()) {
-        Uninstall();  // the counting hook from AtStart: no pin this session (as without the key)
+  g_framesMove = frameMoved;
+  const bool loading = !MayBind(g_loadSeen.load(), frameMoved);
+  if (g_releaseOwed.load() && !loading) {  // the park an Uninstall left inside a load
+    g_releaseOwed = false;
+    const int n = ParkedNow();
+    ReleaseAll(g_parked, g_parkedN);
+    Log("vb pin: %d parked buffers released (kept until the mission load was over)", n);
+  }
+  if (mode != 0) {
+    if (g_bound.load() == 0 && !loading && !g_loadFresh.load()) BindNow(frameMoved ? "world frames moving" : "no mission load yet");
+    if (g_bound.load() == -1) {
+      if (g_installed.load()) {
+        Uninstall(loading);
         Log("vb pin: CreateBuffer hook out (NVAPI not bound)");
       }
-      g_mode = 0;
       return;
     }
-    if (g_installed.load()) {
-      // AtStart's counting hook (Q7): pinning from now on (g_mode = mode below); the gap is what it counted
-      if (!g_w.earlyBoundLogged) {
-        g_w.earlyBoundLogged = true;
-        Log("vb pin: pinning from now on, mode %d (hook in since payload start)%s", mode,
-            !g_gap.load()         ? ": no billboard-size VB was created before it"
-            : c_unseen.load() > 0 ? "; billboard-size VB(s) were created before the bind: the spread keeps its hook this session"
-                                  : "; a mission began before the hook: the spread keeps its hook this session");
-      }
-    } else {
+    if (!g_installed.load()) {
       if (g_loadSeen.load() || frames > 0) g_gap = true;  // a mission already began: its VBs were not seen
       ID3D11Device* dev = TableDevice(!g_loadSeen.load() && frames == 0);
       if (!dev) return;  // retried next second
+      g_mode = mode;
       const bool ok = InstallOn(dev);
       dev->Release();
       if (!ok) {
+        g_mode = 0;
         if (!g_w.heldLogged)
           g_w.heldLogged = true,
           Log(g_refused == 2 ? "vb pin: the chain the CreateBuffer hook was left in changed: not put back (retried every second)"
                              : "vb pin: the CreateBuffer entry is held by another hook of this payload (VRAM count phase): retried every second");
         return;
       }
+      g_prepareWant = mode == 1;
       Log("vb pin: CreateBuffer hook in (shared device table), mode %d (%s)%s", mode,
-          mode == 1 ? "720-byte IMMUTABLE VBs get a fast address" : "observe: stock addresses classified only",
+          mode == 1 ? "DCS's creates are only noted" : "observe: stock addresses checked only",
           g_gap.load() ? "; a mission began before it: the spread keeps its hook this session" : "");
     }
-  }
-  if (mode == 0 && g_installed.load()) {
-    Uninstall();
+  } else if (g_installed.load()) {
+    Uninstall(loading);
     Log("vb pin: CreateBuffer hook out (key 0 or kill switch); the spread keeps its hook for the rest of the session");
   }
+  if (g_mode.load() == 2 && mode == 1) g_gap = true, g_prepareWant = true;  // observed VBs: stock addresses, not this mode's
   g_mode = mode;
+  if (mode != 0 && g_bound.load() == 1 && (PendingNow() > 0 || (g_prepareWant.load() && mode == 1))) Arm();
+  if (g_drawRefused.load() && !g_w.drawLogged) {
+    g_w.drawLogged = true;
+    Log("vb pin: %d renderer draws without DCS's immediate context: tried again every second", kDrawTries);
+  }
   if (g_gap.load() && g_installed.load() && !g_w.gapLogged && c_unseen.load()) {
     g_w.gapLogged = true;
-    Log("vb pin: %llu billboard-size VB(s) created while the hook forwarded: the spread keeps its hook this session",
+    Log("vb pin: %llu billboard-size VB(s) created unchecked: the spread keeps its hook this session",
         static_cast<unsigned long long>(c_unseen.load()));
   }
   if (bypass != g_w.lastBypass) {
@@ -708,50 +755,55 @@ void Tick(int key, uint64_t frames, bool bypass) {
     Log("vb pin: spread per-draw hook %s", bypass ? "out: every billboard VB is pinned (DCS's binding, fast address)"
                                                   : "back in: not every billboard VB is pinned");
   }
-  if (g_parkFullLogged.load() && !g_w.parkFullLogged) {
-    g_w.parkFullLogged = true;
-    Log("vb pin: %d slow candidates parked (the cap): further slow candidates are freed at once", kParkCap);
+  g_w.covered = CoversNow();
+  // the activity line: every second with creates or checks (a crash loses at most the last second)
+  const uint64_t seen = c_seen.load(), others = c_others.load(), checked = c_fast.load() + Missed();
+  if (seen != g_w.actSeen || checked != g_w.actChecked) {
+    Activity a;
+    a.seen = seen - g_w.actSeen, a.others = others - g_w.actOthers, a.checked = checked - g_w.actChecked;
+    a.pending = PendingNow(), a.threads = g_threadCount.load();
+    g_w.actSeen = seen, g_w.actOthers = others, g_w.actChecked = checked;
+    const int64_t t = g_lastQuery.load();
+    const FILETIME ft{static_cast<DWORD>(t), static_cast<DWORD>(t >> 32)};
+    SYSTEMTIME u{}, l{};
+    if (t && FileTimeToSystemTime(&ft, &u) && SystemTimeToTzSpecificLocalTime(nullptr, &u, &l))
+      a.hh = l.wHour, a.mm = l.wMinute, a.ss = l.wSecond, a.ms = l.wMilliseconds;
+    Log("%s", ActivityLine(a).c_str());
   }
   // the per-load line: after creates, once nothing was created for 3 seconds
-  const uint64_t seen = c_seen.load();
   if (seen != g_w.lastSeen) {
     g_w.lastSeen = seen;
     g_w.quietTicks = 0;
   } else if (seen != g_w.base.seen && ++g_w.quietTicks >= 3) {
     const Totals now = ReadTotals();
-    const Totals d = Diff(now, g_w.base);
-    Log("%s; in flight %lld", LoadLine(d, g_mode.load(), CoversNow(), bypass).c_str(),
-        static_cast<long long>(g_inFlight.load()));
-    if (d.releasedLive) Log("vb pin: WARNING %llu released candidate(s) still referenced elsewhere",
-                            static_cast<unsigned long long>(d.releasedLive));
+    Log("%s", LoadLine(Diff(now, g_w.base), g_mode.load(), g_w.covered, bypass).c_str());
     g_w.base = now;
-    c_maxTicks = 0;
   }
 }
 
-// Shutdown (exports.inc): the entry out where it is still ours.
+// Shutdown (exports.inc): both entries out where they are still ours, no draw left inside, every reference released.
 void Shutdown() {
-  if (!g_installed.load()) return;
   const Totals t = Diff(ReadTotals(), g_w.base);
-  if (t.seen) Log("%s", LoadLine(t, g_mode.load(), CoversNow(), false).c_str());
+  if (g_installed.load() && t.seen) Log("%s", LoadLine(t, g_mode.load(), g_w.covered, false).c_str());
   Uninstall();
+  for (int i = 0; i < 200 && g_drawBusy.load(); ++i) Sleep(5);
+  g_releaseOwed = false;
+  ReleaseAll(g_pending, g_pendingN);
+  ReleaseAll(g_parked, g_parkedN);
 }
 
 // tests: back to the state of a fresh session
 void ResetForTests() {
-  Uninstall();
-  ReleaseParked();
-  OpenPark();
-  g_parkOn = true, g_parkFullLogged = false;
-  g_gap = false, g_disabled = false, g_loadSeen = false, g_want = false, g_bound = 0;
+  Shutdown();
+  g_gap = false, g_disabled = false, g_refusal = 0, g_loadSeen = false, g_loadFresh = false, g_framesMove = false, g_want = false, g_bound = 0;
   g_slot = nullptr;
   g_chained = false, g_chainedHead = nullptr, g_refused = 0;
-  for (auto* c : {&c_seen, &c_pinned, &c_created, &c_released, &c_releasedLive, &c_handed, &c_obsFast, &c_obsSlow,
-                  &c_obsFail, &c_ticks, &c_maxTicks, &c_unseen, &c_faults, &c_parked, &c_late})
-    c->store(0);
-  for (auto& c : c_fallback) c.store(0);
-  g_inFlight = 0;
-  g_w = WorkerState{};
+  for (auto* c : {&c_seen, &c_others, &c_unseen, &c_faults, &c_fast, &c_slow, &c_failed, &c_foreign, &c_checkTicks, &g_usedAtPrepare}) c->store(0);
+  g_prepareWant = false, g_prepares = 0, g_prepared = Prepared{}, g_lastQuery = 0, g_initTicks = 0, g_threadCount = 0;
+  g_drawRefused = false;
+  for (auto& t : g_threads) t.store(0);
+  g_w.~WorkerState();
+  new (&g_w) WorkerState{};
 }
 
 }  // namespace vbpin
