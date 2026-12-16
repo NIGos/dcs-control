@@ -685,26 +685,37 @@ void StartTestLoad() {
 // (..\src, ..\lua) are taken from the exe's path, not the current directory, so they are unaffected.
 // The folder is removed at exit when no check failed (kept for inspection otherwise).
 std::wstring g_testOutDir;
-void CleanTestOutDir() {
-  if (g_testOutDir.empty() || g_fail) return;
+void RemoveTree(const std::wstring& dir) {  // a link inside is removed itself, never followed
   WIN32_FIND_DATAW fd;
-  HANDLE h = FindFirstFileW((g_testOutDir + L"\\*").c_str(), &fd);
+  HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
   if (h != INVALID_HANDLE_VALUE) {
-    do
-      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((g_testOutDir + L"\\" + fd.cFileName).c_str());
-    while (FindNextFileW(h, &fd));
+    do {
+      const std::wstring path = dir + L"\\" + fd.cFileName;
+      if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path.c_str());
+      else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(path.c_str());
+      else RemoveTree(path);
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
   }
+  RemoveDirectoryW(dir.c_str());
+}
+void CleanTestOutDir() {
+  if (g_testOutDir.empty() || g_fail) return;
   wchar_t tmp[MAX_PATH] = {};
   GetTempPathW(MAX_PATH, tmp);
   SetCurrentDirectoryW(tmp);
-  RemoveDirectoryW(g_testOutDir.c_str());
+  RemoveTree(g_testOutDir);
 }
 void UseTempOutputDir() {
   wchar_t tmp[MAX_PATH] = {};
   GetTempPathW(MAX_PATH, tmp);
-  g_testOutDir = std::wstring(tmp) + L"qv_test_" + std::to_wstring(GetCurrentProcessId());
-  CreateDirectoryW(g_testOutDir.c_str(), nullptr);
+  // A new folder every time. Windows gives a process ID again: on 2026-12-16 a run got the folder of one from the day
+  // before, found its resolve_cache entry and failed "a full scan writes the module's entry".
+  for (int i = 0; i < 1000; ++i) {
+    g_testOutDir = std::wstring(tmp) + L"qv_test_" + std::to_wstring(GetCurrentProcessId()) + (i ? L"_" + std::to_wstring(i) : L"");
+    if (CreateDirectoryW(g_testOutDir.c_str(), nullptr) || GetLastError() != ERROR_ALREADY_EXISTS) break;
+  }
   if (!SetCurrentDirectoryW(g_testOutDir.c_str())) {
     printf("     (test output: %ls not usable; files go to the current folder)\n", g_testOutDir.c_str());
     g_testOutDir.clear();
