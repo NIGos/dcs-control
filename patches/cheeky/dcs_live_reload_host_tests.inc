@@ -1,4 +1,5 @@
 #include <iterator>
+#include <sddl.h>
 // DCS Control: live INI reload on the resident runtime (dcs_live_reload.hpp, dcs_live_reload_runtime.inc), on the
 // generic host without graphics. DCS Control's writer starts the INI; the runtime saves it at start (its own write,
 // never a reload); an atomic replace by DCS Control applies the live keys within about a second and stages the
@@ -15,6 +16,15 @@ void dcs_write_atomic(const std::filesystem::path& path, const std::string& text
     { std::ofstream out(temporary, std::ios::binary | std::ios::trunc); out << text; }
     require(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0,
         "Replace the INI like DCS Control");
+}
+// Everyone gets every right on the file, or every right but reading its data.
+bool dcs_readable(const std::filesystem::path& path, const bool readable) {
+    PSECURITY_DESCRIPTOR rights{};
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(readable ? L"D:P(A;;0x1F01FF;;;WD)" : L"D:P(A;;0x1F01FE;;;WD)",
+            SDDL_REVISION_1, &rights, nullptr)) return false;
+    const bool set = SetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, rights) != 0;
+    LocalFree(rights);
+    return set;
 }
 unsigned dcs_count(const std::string& text, const char* part) {
     unsigned count{};
@@ -112,4 +122,23 @@ void verify_dcs_live_reload(CheekyRuntimeCommandFn command, CheekyRuntimeSnapsho
         "Changes made while the INI was held are saved once it is free");
     require(while_held == 1, "One error line for a save refused several times");
     require(dcs_wait([&] { return contains(log_text(), "DCS Control: settings saved at attempt "); }), "The late save is logged");
+
+    // A new INI from DCS Control that cannot be read yet (here its access rights allow everything but reading, so a
+    // replace works): an overlay change waits instead of replacing it, and both are kept once it can be read.
+    auto next = dcs_read_text(ini);
+    const auto at = next.find("NrIntensity=0.25\n");
+    require(at != std::string::npos, "The INI before the unreadable one");
+    next.replace(at, 17, "NrIntensity=0.375\n");
+    auto unread = ini; unread += L".unread.tmp";
+    { std::ofstream out(unread, std::ios::binary | std::ios::trunc); out << next; }
+    require(dcs_readable(unread, false), "Take the read right away");
+    require(dcs_wait([&] { return MoveFileExW(unread.c_str(), ini.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; }) &&
+        dcs_read_text(ini).empty(), "Replace the INI with one that cannot be read");
+    const auto sent = command(attachment, "1\n905\nset\nNrRoundness=0.25");
+    Sleep(2500);
+    require(dcs_readable(ini, true) && sent, "An overlay set while the INI cannot be read");
+    require(dcs_wait([&] { const auto text_now = dcs_read_text(ini);
+        return contains(text_now, "NrIntensity=0.375\n") && contains(text_now, "NrRoundness=0.25\n"); }, 12000),
+        "A DCS Control write Cheeky could not read yet is not overwritten, and the overlay's change is saved too");
+    require(contains(snapshot(get), "\"NrIntensity\":0.375,"), "That DCS Control write is applied");
 }

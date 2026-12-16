@@ -1846,13 +1846,16 @@ DWORD WINAPI persistence_worker(void*) {
                 Settings settings; std::uint64_t revision{};
                 // DCS VR Control: fields changed only for this session are saved with their persisted values, start-only
                 // keys DCS Control changed with their staged values; an INI change that arrived meanwhile is taken first.
+                // One that still cannot be read is not overwritten: this save waits.
+                bool unread = false;
                 for (unsigned attempt = 0;; ++attempt) {
                     dcs_live_reload_check(s);
                     { std::lock_guard lock(s.mutex); settings = dcs_persisted_settings_locked(); revision = s.revision; }
-                    if (attempt == 2 || !cheeky::dcsvr::dcs_live_reload().stamp_changed(dcs_ini_stamp(s.config))) break;
+                    unread = cheeky::dcsvr::dcs_live_reload().stamp_changed(dcs_ini_stamp(s.config));
+                    if (attempt == 2 || !unread) break;
                 }
-                std::string error;
-                const auto success = write_settings_file(s.config, settings, error);
+                std::string error = "Cannot read the changed settings file";
+                const bool success = !unread && write_settings_file(s.config, settings, error);
                 if (success) { const auto saved = serialize_settings(settings); cheeky::dcsvr::dcs_live_reload().note_content(saved, saved); }
                 std::lock_guard lock(s.mutex);""")
 # 2026-12-16: a save that failed was dropped (the request flag is cleared before the write). Now it stays pending
