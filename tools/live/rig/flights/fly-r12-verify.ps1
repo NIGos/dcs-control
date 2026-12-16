@@ -24,7 +24,10 @@
 # Exit 0 ok (read-out written; the verdict is in the json), 2 pre-flight FAIL, 3 the rig made no round, other = the rig's code.
 param([string]$Trial = 'E:\Storage\Code Projects\DCSControl\artifacts\fable-audit-2026-12-07\trial-r12',
   [string]$Repo = 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ',
-  [string]$Commit = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+  [string]$Commit = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force, [switch]$FirstStartOnly)
+# 2026-12-16: -FirstStartOnly (cand-r12l's short round, the amendment of readout_verify_r12.py): the verify start alone, no vsound. Only with the
+# dcs_cpu_opt.dll whose vsound start passed (20261214-2245); another one is a pre-flight FAIL.
+$CpuOptFlown = '7324c68d8125117cf8ba9f6f65fa759ef1657a95fd58aad636a9695bb5cd4c33'
 # 2026-12-11 night: -Commit <sha prefix> (optional) = the package's release-manifest commit (cand-r12d and later), as fly-r12-soak.ps1; default unchanged.
 $ErrorActionPreference = 'Stop'
 $Item = 'verifyr12'
@@ -85,7 +88,7 @@ $st += Step 'mark' @{ label = 'end' }
 $i = 0; $w = 0
 foreach ($s in $st) { $i++; $s | Add-Member -NotePropertyName at -NotePropertyValue ([Math]::Round(15 + 0.01 * $i, 2)) -Force; if ($s.do -eq 'wait') { $w += [int]$s.seconds } }
 $suiteS = 150      # the default suite on the ramp: configuration, GPU passes 5 s, frame start 10 s, the A/B bench ~2 min (stereonr 12-09: 127 s)
-$arm = [pscustomobject][ordered]@{ name = 'verify'; options = @($false); mission = $Ramp; seconds = [int](15 + $w + $suiteS + 5); schedule = @($st) }
+$arm = [pscustomobject][ordered]@{ name = 'verify'; options = @($false); mission = $Ramp; seconds = [int](15 + $w + $suiteS + 5); tailSec = 15; schedule = @($st) }
 $arm | Add-Member -NotePropertyName estSeconds -NotePropertyValue ([int](5 + 15 + $w + $suiteS + 20)) -Force
 # vsound: 3D audio off + CPU Opt sound culling on (UsesCpuOptSoundCull = soundCull && !binaural), no suite
 $st2 = @((Step 'orbit' @{ cmd = [ordered]@{ view = 'air'; mode = 'off' }; label = 'F2' }), (Step 'wait' @{ seconds = 15 }),
@@ -101,7 +104,7 @@ $st2 += Step 'mark' @{ label = 'end' }
 $i = 0; $w2 = 0
 $leg2 = 1
 foreach ($s2 in $st2) { $i++; $s2 | Add-Member -NotePropertyName at -NotePropertyValue ([Math]::Round(15 + 0.01 * $i, 2)) -Force; if ($leg2 -gt 1) { $s2 | Add-Member -NotePropertyName leg -NotePropertyValue $leg2 -Force }; if ($s2.do -eq 'wait') { $w2 += [int]$s2.seconds }; if ($s2.do -eq 'restart') { $leg2++; $i = 0 } }
-$arm2 = [pscustomobject][ordered]@{ name = 'vsound'; options = @($false); mission = $Ramp; seconds = [int](15 + $w2 + 5); schedule = @($st2)
+$arm2 = [pscustomobject][ordered]@{ name = 'vsound'; options = @($false); mission = $Ramp; seconds = [int](15 + $w2 + 5); tailSec = 15; schedule = @($st2)
   profileOverrides = [pscustomobject]@{ binauralAudio = $false; engineCpuOptSoundCull = $true; freeVram = $false; lowerMonitor = $false }
   engineIniPre = [pscustomobject]@{ D3D = [pscustomobject]@{ BillboardPinAtCreation = '1' } } }
 $arm2 | Add-Member -NotePropertyName estSeconds -NotePropertyValue ([int](5 + 15 + $w2 + 90 + 20)) -Force
@@ -123,18 +126,20 @@ $s.sideEffects = @('1 DCS start (~5 min after FLY), DCS kept in front, no other 
   'DcsCpuOpt.log read (never written); the pilot profile re-applied after')
 $s | Add-Member -NotePropertyName fgMode -NotePropertyValue 'pilot' -Force
 $s | Add-Member -NotePropertyName schedule -NotePropertyValue @() -Force
-$s | Add-Member -NotePropertyName arms -NotePropertyValue @($arm, $arm2) -Force
-$s | Add-Member -NotePropertyName flyOrder -NotePropertyValue @('verify', 'vsound') -Force
+$arms = @($arm; if (-not $FirstStartOnly) { $arm2 }); $armNames = @($arms | ForEach-Object name)
+$s | Add-Member -NotePropertyName arms -NotePropertyValue $arms -Force
+$s | Add-Member -NotePropertyName flyOrder -NotePropertyValue $armNames -Force
 $s.seconds = $arm.seconds
 $s | Add-Member -NotePropertyName keepDcsFront -NotePropertyValue $true -Force
-$minutes = [Math]::Round(($arm.estSeconds + $arm2.estSeconds + 2 * 270) / 60.0, 1)
-Write-Host "== pre-flight $Item (2 starts, ~$minutes min; trial $Trial)"
+$minutes = [Math]::Round((($arms | Measure-Object estSeconds -Sum).Sum + $arms.Count * 270) / 60.0, 1)
+Write-Host "== pre-flight $Item ($($arms.Count) start(s), ~$minutes min; trial $Trial)"
 
 # ---- machine state ------------------------------------------------------------------------------------------------
 foreach ($p in 'DCS', 'DcsControl') { if (Get-Process $p -ErrorAction SilentlyContinue) { Row "$p closed" $soft "$p is running" } else { Row "$p closed" 'OK' } }
 $busy = Join-Path $Lane 'pilot-busy.flag'; $lock = Join-Path $Lane 'quiet.lock'
 if (Test-Path -LiteralPath $busy) { Row 'pilot-busy.flag absent' $soft 'the pilot uses the PC: no flight' } else { Row 'pilot-busy.flag absent' 'OK' }
-if (Test-Path -LiteralPath $lock) { Row 'quiet.lock absent' $soft "held: $((Get-Content -LiteralPath $lock -TotalCount 1))" } else { Row 'quiet.lock absent' 'OK' }
+if ((Test-Path -LiteralPath $lock) -and $env:DCSC_QUIET_LOCK_TOKEN -and (Get-Content -LiteralPath $lock -Raw) -match "token $([regex]::Escape($env:DCSC_QUIET_LOCK_TOKEN))") { Row 'quiet.lock absent' 'OK' 'held by the queue that started this' }   # 2026-12-15, as Test-Machine in fly-r12-lib.ps1
+elseif (Test-Path -LiteralPath $lock) { Row 'quiet.lock absent' $soft "held: $((Get-Content -LiteralPath $lock -TotalCount 1))" } else { Row 'quiet.lock absent' 'OK' }
 $prompts = @(Get-Process PickerHost, consent, CredentialUIBroker -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) pid $($_.Id)" })
 Row 'no picker / consent window' $(if ($prompts.Count) { 'WARN' } else { 'OK' }) $(if ($prompts.Count) { "open: $($prompts -join '; ') - close it before the flight" } else { 'none open' })
 $free = [Math]::Round((Get-PSDrive E).Free / 1GB)
@@ -152,6 +157,7 @@ $payOk = Test-Path -LiteralPath $payloadSrc -PathType Leaf
 Row 'trial payload' $(if ($payOk) { 'OK' } else { 'FAIL' }) $(if ($payOk) { "$payloadSrc (sha $((Sha $payloadSrc).Substring(0, 12)); no rebuild: the package as it is)" } else { "missing: $payloadSrc" })
 $cpuDll = Join-Path $comp 'dcsqvcull\dcs_cpu_opt.dll'
 Row 'trial CPU Opt' $(if (Test-Path -LiteralPath $cpuDll) { 'OK' } else { 'FAIL' }) $(if (Test-Path -LiteralPath $cpuDll) { "$cpuDll (sha $((Sha $cpuDll).Substring(0, 12)); the app installs it at the profile apply)" } else { "missing: $cpuDll" })
+if ($FirstStartOnly) { $ch = $(if (Test-Path -LiteralPath $cpuDll) { Sha $cpuDll } else { 'missing' }); Row 'CPU Opt = the one whose sound start passed' $(if ($ch -eq $CpuOptFlown) { 'OK' } else { 'FAIL' }) "sha $($ch.Substring(0, [Math]::Min(12, $ch.Length))), flown in 20261214-2245: $($CpuOptFlown.Substring(0, 12))" }
 $req = @(
   @{ dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = 'cockpit mask: xrEndFrame hooked'; what = 'cockpit mask OpenXR hook' }
   @{ dll = 'dcsqvcull\DcsQvCullPayload.dll'; string = 'frame start: OpenXR dispatch hooked'; what = 'frame start OpenXR hook' }
@@ -221,15 +227,15 @@ Row 'test flags' $(if ($okFlags) { 'OK' } else { 'FAIL' }) 'freeVram=false, lowe
 Row 'developer payload / ini' $(if ([string]$fpo.engineDevPayloadPath -eq $payDst -and [string]$fpo.engineDevIniPath -eq $engIni -and [string]$f.engineDevIni -eq $engIni -and $fpo.engineDevMode -eq $true) { 'OK' } else { 'FAIL' }) "$($fpo.engineDevPayloadPath); $($f.engineDevIni)"
 $ei = $f.engineIniPre
 $a2 = @($f.arms | Where-Object name -eq 'vsound')[0]
-$okSnd = $a2 -and $a2.profileOverrides.binauralAudio -eq $false -and $a2.profileOverrides.engineCpuOptSoundCull -eq $true -and $a2.profileOverrides.freeVram -eq $false -and $a2.profileOverrides.lowerMonitor -eq $false
-Row 'vsound arm' $(if ($okSnd) { 'OK' } else { 'FAIL' }) 'binauralAudio=false, engineCpuOptSoundCull=true, test flags'
+$okSnd = $FirstStartOnly -or ($a2 -and $a2.profileOverrides.binauralAudio -eq $false -and $a2.profileOverrides.engineCpuOptSoundCull -eq $true -and $a2.profileOverrides.freeVram -eq $false -and $a2.profileOverrides.lowerMonitor -eq $false)
+Row 'vsound arm' $(if ($okSnd) { 'OK' } else { 'FAIL' }) $(if ($FirstStartOnly) { 'not flown: -FirstStartOnly' } else { 'binauralAudio=false, engineCpuOptSoundCull=true, test flags' })
 $okKeys = $ei.Shadows.CascadeCache -eq '1' -and $ei.Suite.FrameStartGap -eq '1' -and $ei.Suite.GpuPassTiming -eq '1' -and $ei.Suite.HoldPose -eq '1'
 $sch = @($f.arms[0].schedule)
 $okSch = @($sch | Where-Object do -eq 'suite').Count -eq 1 -and @($sch | Where-Object do -eq 'waitsuite').Count -eq 1 -and @($sch | Where-Object { $_.do -eq 'watchdog' -and $_.item -eq $Item -and (Test-Path -LiteralPath $_.reader) }).Count -eq 1 -and $f.arms[0].mission -eq $Ramp
 Row 'keys / schedule as designed' $(if ($okKeys -and $okSch) { 'OK' } else { 'FAIL' }) "[Shadows] CascadeCache=1, [Suite] FrameStartGap=1 GpuPassTiming=1 HoldPose=1; watchdog + suite + waitsuite; $(Split-Path $Ramp -Leaf)"
 $pl = Join-Path $Out 'playlist.json'
-[IO.File]::WriteAllText($pl, ([ordered]@{ items = @([ordered]@{ scenario = $fp; arms = 'verify,vsound'; label = $Item; minutes = $minutes }); pauseSec = 60; readyMinSec = 15; keepGoing = $true; expectedMinutes = [Math]::Ceiling($minutes) } | ConvertTo-Json -Depth 6), $Utf8)
-Row 'estimate' 'INFO' "2 DCS starts, about $minutes min (verify ~$($arm.estSeconds) s incl. the suite ~$suiteS s, vsound ~$($arm2.estSeconds) s, + 2 x 270 s start)"
+[IO.File]::WriteAllText($pl, ([ordered]@{ items = @([ordered]@{ scenario = $fp; arms = ($armNames -join ','); label = $Item; minutes = $minutes }); pauseSec = 60; readyMinSec = 15; keepGoing = $true; expectedMinutes = [Math]::Ceiling($minutes) } | ConvertTo-Json -Depth 6), $Utf8)
+Row 'estimate' 'INFO' "$($arms.Count) DCS start(s), about $minutes min (verify ~$($arm.estSeconds) s incl. the suite ~$suiteS s$(if (-not $FirstStartOnly) { ", vsound ~$($arm2.estSeconds) s" }), + 270 s for each start)"
 Row 'headset' 'INFO' 'awake recipe: headset on its stand facing the light, screen saver Off, Pimax Play running'
 $md = @("# Pre-flight $Item $stamp", '', "trial: $Trial", "payload: $payloadSrc -> $payDst$(if ($PreflightOnly) { ' (not copied: -PreflightOnly)' })", "repo: $Repo", '', '| check | state | detail |', '|---|---|---|') + $report + @('', "FAIL $fails, WARN $warns")
 [IO.File]::WriteAllLines((Join-Path $Out 'preflight.md'), $md)
@@ -252,7 +258,7 @@ Copy-Item -LiteralPath (Join-Path $Out 'preflight.md') -Destination $round.FullN
 if ($DryRun) { Write-Host 'dry run: no read-out (nothing flown)'; exit $rc }
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }
 # CPU Opt's log: copied (read, never written) into the arm folder with when it was last written
-foreach ($an in 'verify', 'vsound') {
+foreach ($an in $armNames) {
 $armDir = @(Get-ChildItem -LiteralPath (Join-Path $round.FullName 'rig') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^$Item`_$an`_\d{4}-\d{4}_(on|off)$" } | Sort-Object Name -Descending)[0]
 if ($armDir -and (Test-Path -LiteralPath (Join-Path $armDir.FullName 'DcsCpuOpt.copy.json'))) {
   # 2026-12-10 (cpu-opt): the rig copies DcsCpuOpt.log before its restore (the restore deletes it as the app's runtime log;
@@ -271,7 +277,7 @@ if ($armDir -and (Test-Path -LiteralPath (Join-Path $armDir.FullName 'DcsCpuOpt.
   Write-Host "DcsCpuOpt.log -> $($armDir.FullName) (written this start: $($meta.writtenThisStart))"
 } else { Write-Host "no arm folder $Item`_$an`_* in $($round.FullName)\rig: DcsCpuOpt.log not copied" }
 }
-& py -3 -I (Join-Path $Live 'readout_verify_r12.py') --run $round.FullName --repo $Repo
+& py -3 -I (Join-Path $Live 'readout_verify_r12.py') --run $round.FullName --repo $Repo @(if ($FirstStartOnly) { '--first-start-only' })
 $rr = $LASTEXITCODE
 $vj = Join-Path $round.FullName "readout-$Item.json"
 $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json).verdict } else { 'NO READ-OUT' })

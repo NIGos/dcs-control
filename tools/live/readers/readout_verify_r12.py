@@ -55,6 +55,10 @@ readout_verify2933), and
                   did not reach CPU Opt), "sound=skip(...)" / "on(by=<build>[...])" = FAIL with the line.
   profile_sound   the arm's profile.json has binauralAudio false and engineCpuOptSoundCull true.
 VERDICT: PASS only when every required row of BOTH arms is PASS. A missing arm folder = NO DATA (of that arm) = not PASS.
+AMENDMENT 2026-12-16 (before any start of cand-r12l; the coordinator's decision on the pilot's order for a quick release round):
+  --first-start-only reads the verify arm alone: PASS (first start only) when every required row of it is PASS, and no vsound arm is
+  wanted. Allowed only for a package whose dcs_cpu_opt.dll is byte for byte the one whose vsound arm passed (round 20261214-2245); the
+  runner's pre-flight checks the hash and fails otherwise. Without the switch nothing changed.
 --early ABORT rows: verify arm = readout_verify2933's EARLY_ROWS without reloc, plus scene_layout and resolve_levers (both
 logged at install); vsound arm = dcs_version, mission, mission_done, flying.
 """
@@ -320,6 +324,7 @@ def main(argv=None):
     ap.add_argument('--repo', default=REPO_DEFAULT)
     ap.add_argument('--dcs-logs', default=os.path.join(os.path.expanduser('~'), 'Saved Games', 'DCS', 'Logs'))
     ap.add_argument('--check-source', action='store_true')
+    ap.add_argument('--first-start-only', action='store_true')
     a = ap.parse_args(argv)
     if a.check_source:
         res = check_source(a.repo)
@@ -334,7 +339,7 @@ def main(argv=None):
     md = [f'# Read-out verify r12 on DCS 2.9.33: {os.path.basename(os.path.normpath(a.run))}', '',
           f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_verify_r12.py (criteria pre-registered in its docstring).', '']
     body = []
-    for arm_name, reader, req in (('verify', read_verify, VERIFY_REQ), ('vsound', read_vsound, VSOUND_REQ)):
+    for arm_name, reader, req in (('verify', read_verify, VERIFY_REQ), ('vsound', read_vsound, VSOUND_REQ))[:1 if a.first_start_only else 2]:
         arm, older = v33.find_arm(a.run, ITEM, arm_name)
         if not arm:
             res[arm_name] = {'verdict': 'NO DATA', 'failing': [], 'rows': {}}
@@ -351,10 +356,13 @@ def main(argv=None):
             body.append(f'| {k} | {s if k in req else "REPORT " + s} | {str(d).replace("|", "/")} |')
         body += [''] + [f'- {n}' for n in notes if n] + ([f'- older arm folders not read: {", ".join(os.path.basename(x) for x in older)}'] if older else []) + \
                 [f'- {rb.arm_info(arm)} (whole arm)', '']
-    vs = [res[k]['verdict'] for k in ('verify', 'vsound')]
+    vs = [res[k]['verdict'] for k in ('verify', 'vsound') if k in res]
     verdict = 'PASS' if all(v == 'PASS' for v in vs) else ('NO DATA' if all(v == 'NO DATA' for v in vs) else 'FAIL')
     if 'NOT FLOWN' in vs and 'FAIL' not in vs:
         verdict = 'NOT FLOWN'
+    if a.first_start_only and verdict == 'PASS':
+        verdict = 'PASS (first start only)'
+    vs += ['not flown by plan'] if a.first_start_only else []
     md += [f'**Verdict: {verdict}** (verify {vs[0]}, vsound {vs[1]})', ''] + body
     out = os.path.join(a.run, f'readout-{ITEM}.md')
     with open(out, 'w', encoding='utf-8') as fh:
