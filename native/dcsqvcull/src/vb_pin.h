@@ -17,7 +17,11 @@
 //   1. Prepare (render thread): buffers like a billboard VB are created until kPlaces of them lie on fast addresses; the
 //      slow ones stay alive (parked: their places stay taken, 768 B of VRAM each), the fast ones are released, one Flush.
 //      DCS's own creates then land on the fast places. At DCS's first draw after the payload starts (long before the
-//      first billboard VB, ~20 s into a load), and again at a later load when kTopUpAt places were used.
+//      first billboard VB, ~20 s into a load). Enough for a whole load, since DCS draws nothing on the immediate context
+//      from its start to its end (2026-12-16: 48 s, 230 billboard VBs among 2,900 others of the class: 512 places ran out).
+//      Again when the world stands still after a mission (menus) and kTopUpIdle were used, or at a load with under half left.
+//      Not in flight: it would cost a visible frame. A place held back and released just before DCS's create does not
+//      help: the driver gives it back only after a Flush (slots.cpp), and there is none during a load.
 //   2. The hook on ID3D11Device::CreateBuffer (d3d11's shared device table) forwards every create unchanged: no second
 //      create, no NVAPI, no DXGI. A billboard VB (IsCandidate) is noted with a reference; the others of the class are counted.
 //   3. Check (render thread): the noted buffers' addresses, then the reference goes. Every one fast = covered.
@@ -61,10 +65,11 @@ namespace vbpin {
 // Pure parts (unit-tested)
 // ===========================================================================
 constexpr UINT kBytes = vbsp::kSrcBytes;  // 720
-constexpr int kPlaces = 512;              // fast places prepared (DCS made 14-200 billboard VBs per start)
-constexpr int kMaxMade = 2048;            // creates per preparation at most (half the places are fast: ~1024)
-constexpr int kTopUpAt = 128;             // places used since the last preparation before a load prepares again
-constexpr int kParkCap = 4096;            // slow buffers kept alive per session (3 MB)
+constexpr int kPlaces = 8192;             // fast places prepared: 2.6 x the most one load was seen to use (3,131, 2026-12-16)
+constexpr int kMaxMade = 3 * kPlaces;     // creates per preparation at most (half the places are fast: ~2 x kPlaces)
+constexpr int kTopUpIdle = 1024;          // places used (at most) before a standing world prepares again
+constexpr int kTopUpLoad = kPlaces / 2;   // ... before a load does (its first VBs may come while the places are held)
+constexpr int kParkCap = 4 * kPlaces;     // slow buffers kept alive per session (768 B each; about kPlaces = 6 MB)
 constexpr int kPendingCap = 4096;         // billboard VBs waiting for their check
 constexpr int kCheckPerDraw = 64;         // checked in one draw while world frames move (else all)
 
@@ -107,6 +112,7 @@ struct Totals {
   uint64_t seen = 0, fast = 0, slow = 0, failed = 0, foreign = 0;  // billboard VBs noted; of them checked
   uint64_t others = 0;                                             // other buffers of the class: they take places too
   int pending = 0, parked = 0;                                     // now
+  uint64_t used = 0;  // places used since they were prepared, at most (what DCS released since is not known)
   double checkMs = 0;
 };
 inline std::string LoadLine(const Totals& t, int mode, bool covers, bool bypass) {
@@ -121,9 +127,9 @@ inline std::string LoadLine(const Totals& t, int mode, bool covers, bool bypass)
     snprintf(b, sizeof(b),
              "vb pin: load total: %llu billboard-size VBs (720 B IMMUTABLE), %llu pinned to a fast address, %llu fallback (no "
              "fast address %llu, probe failed %llu); %d not checked yet, %llu on another device; %llu other buffers of 513-768 B; "
-             "%d slow places parked (%llu B VRAM); checks %.3f ms total; spread hook %s",
+             "%d slow places parked (%llu B VRAM); at most %llu of %d prepared places used; checks %.3f ms total; spread hook %s",
              u(t.seen), u(t.fast), u(t.slow + t.failed), u(t.slow), u(t.failed), t.pending, u(t.foreign), u(t.others), t.parked,
-             u(static_cast<uint64_t>(t.parked) * 768), t.checkMs,
+             u(static_cast<uint64_t>(t.parked) * 768), u(t.used), kPlaces, t.checkMs,
              bypass ? "out (every billboard VB pinned)"
                     : covers ? "needed by the packing (BillboardPack)" : "kept (not every billboard VB is pinned)");
   return b;
@@ -571,10 +577,14 @@ void Uninstall(bool loading = false) {
   g_releaseOwed = loading;
 }
 
+inline uint64_t UsedPlaces() {
+  const uint64_t then = g_usedAtPrepare.load();  // first: a preparation meanwhile must not make it negative
+  return c_seen.load() + c_others.load() - then;
+}
 inline Totals ReadTotals() {
   Totals t;
   t.seen = c_seen.load(), t.fast = c_fast.load(), t.slow = c_slow.load(), t.failed = c_failed.load(), t.foreign = c_foreign.load();
-  t.others = c_others.load(), t.pending = PendingNow(), t.parked = ParkedNow();
+  t.others = c_others.load(), t.pending = PendingNow(), t.parked = ParkedNow(), t.used = UsedPlaces();
   t.checkMs = double(c_checkTicks.load()) * 1e3 / double(Freq());
   return t;
 }
@@ -595,6 +605,8 @@ struct WorkerState {
   uint64_t lastSeen = 0;
   int quietTicks = 0;
   uint64_t lastFrames = 0;
+  bool worldSeen = false;  // world frames moved since the last load began
+  int idleTicks = 0;       // ... and stand still since
   int loadHold = 0;  // ticks whose world frames may still be from before the load that just began
   Totals base;       // the totals at the last load line
 };
@@ -714,12 +726,17 @@ void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
   if (g_loadFresh.exchange(false)) {
     g_w.loadHold = 2;
     // the next mission's VBs: places enough? (A second preparation takes the free ones first, so it parks few.)
-    if (c_seen.load() + c_others.load() - g_usedAtPrepare.load() >= static_cast<uint64_t>(kTopUpAt)) g_prepareWant = true;
+    if (UsedPlaces() >= static_cast<uint64_t>(kTopUpLoad)) g_prepareWant = true;
+    g_w.worldSeen = false;
   }
   const bool frameMoved = frames != g_w.lastFrames && g_w.loadHold == 0;
   if (g_w.loadHold > 0) --g_w.loadHold;
   g_w.lastFrames = frames;
   g_framesMove = frameMoved;
+  // after a mission, in the menus: fill up for the next load, which may draw nothing before its end
+  if (frameMoved) g_w.worldSeen = true;
+  g_w.idleTicks = frameMoved || !g_w.worldSeen ? 0 : g_w.idleTicks + 1;
+  if (g_w.idleTicks >= 3 && UsedPlaces() >= static_cast<uint64_t>(kTopUpIdle)) g_prepareWant = true;
   const bool loading = !MayBind(g_loadSeen.load(), frameMoved);
   if (g_releaseOwed.load() && !loading) {  // the park an Uninstall left inside a load
     g_releaseOwed = false;

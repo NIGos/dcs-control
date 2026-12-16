@@ -293,11 +293,15 @@ void WarpTests() {
           "vbpin warp: one slow VB ends the coverage (the spread back as today); the waiting line counts it");
   }
 
-  // the next mission: the used places are topped up, from the render thread
+  // the next load: topped up from the render thread only with under half the places left (its VBs may come meanwhile)
   g_fakePolicy = 0;
   NoteMissionEvent(2);
   Tick(1, 10, false);
-  Check(Armed() && g_prepareWant.load(), "vbpin warp: the next load after 342 used places: a second preparation wanted");
+  const bool enough = !g_prepareWant.load() && UsedPlaces() == 342 && ReadTotals().used == 342;
+  c_others.fetch_add(kTopUpLoad);
+  NoteMissionEvent(2);
+  Tick(1, 10, false);
+  Check(enough && Armed() && g_prepareWant.load(), "vbpin warp: the next load: places prepared again with under half left, not before");
   Draw(w.c);
   Check(g_prepares.load() == 2 && g_prepared.inLoad && g_prepared.fast == kPlaces && g_bound.load() == 1 && g_fakeInits == 1 && g_fakeOffThread == 0,
         "vbpin warp: ... done in the next draw, NVAPI not bound again");
@@ -305,16 +309,33 @@ void WarpTests() {
   for (int i = 0; i < 4; ++i) Tick(1, 10, false);
   Check(g_w.base.seen == c_seen.load(), "vbpin warp: the per-load line is written after 3 quiet seconds");
 
+  // the menus after a mission (the world stands still for 3 seconds): topped up there; not inside a load, not in flight
+  c_others.fetch_add(kTopUpIdle);
+  for (int i = 0; i < 5; ++i) Tick(1, 10, false);  // still the load: no world frame yet
+  const bool inLoad = g_prepareWant.load();
+  for (int i = 11; i < 16; ++i) Tick(1, i, false);
+  const bool inFlight = g_prepareWant.load();
+  for (int i = 0; i < 2; ++i) Tick(1, 15, false);
+  const bool early = g_prepareWant.load();
+  Tick(1, 15, false);
+  const bool idle = g_prepareWant.load() && Armed();
+  Draw(w.c);
+  for (int i = 0; i < 4; ++i) Tick(1, 15, false);
+  Check(!inLoad && !inFlight && !early && idle && g_prepares.load() == 3 && !g_prepareWant.load() && UsedPlaces() == 0,
+        "vbpin warp: the world standing still after a mission: places prepared again, once");
+  NoteMissionEvent(2);
+  Tick(1, 15, false), Tick(1, 15, false);
+
   // key 0 inside the load: hook out at once, parked buffers kept until frames move; DCS's buffers stay DCS's
   b = MakeVb(w.d, bytes);
-  Tick(0, 10, false);
+  Tick(0, 15, false);
   const bool kept = !g_installed.load() && vt[kSlotCreateBuffer] == d3d11Entry && ParkedNow() > 0 && PendingNow() == 0 && Refs(b) == 1 && !Armed();
-  Tick(0, 10, false), Tick(0, 10, false);
+  Tick(0, 15, false), Tick(0, 15, false);
   const bool still = ParkedNow() > 0;
-  Tick(0, 11, false);
+  Tick(0, 16, false);
   Check(kept && still && ParkedNow() == 0 && g_gap.load(),
         "vbpin warp: key 0 inside a load: hook out, the waiting reference given back, the park released when world frames move");
-  Tick(1, 12, false);
+  Tick(1, 17, false);
   Check(g_installed.load() && !CoversNow(), "vbpin warp: back on: installed, but the spread keeps its hook (gap)");
   Rel(b);
   for (auto& g : got)
@@ -411,7 +432,7 @@ void WarpTests() {
   // a driver that only gives slow places: bounded
   fresh(1);
   AtStart(1, 0), Draw(w.c);
-  Check(g_prepared.made == kMaxMade && g_prepared.fast == 0 && ParkedNow() == kMaxMade, "vbpin warp: only slow places: 2048 tries, then stop");
+  Check(g_prepared.made == kMaxMade && g_prepared.fast == 0 && ParkedNow() == kMaxMade, "vbpin warp: only slow places: a bounded number of tries, then stop");
 
   // device lost: DCS gets d3d11's own answer after one call, nothing noted; the preparation stops
   fresh();

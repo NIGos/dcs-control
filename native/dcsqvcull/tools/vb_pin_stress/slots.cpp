@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <random>
 #include <thread>
@@ -116,6 +117,44 @@ static void Run(const Case& k) {
   Release(slow);
 }
 
+// The other way (2026-12-16): the fast buffers stay held, and each tree create first releases one of them. 230 trees among
+// 2,900 others of 513-768 bytes from 16 threads; flushEveryMs 0: the render thread does nothing meanwhile (as in DCS's load).
+static void Held(const char* name, int flushEveryMs, int pauseUs) {
+  World w;
+  std::vector<ID3D11Buffer*> slow, fast, trees(3130), others(3130);
+  for (int i = 0; i < 1024; ++i) {
+    ID3D11Buffer* b = w.Make(720);
+    (Fast(w.Va(b)) ? fast : slow).push_back(b);
+  }
+  w.Frames(3);
+  std::vector<int> order(3130);
+  for (int i = 0; i < 3130; ++i) order[i] = i < 230;
+  std::mt19937 r(16);
+  std::shuffle(order.begin(), order.end(), r);
+  std::atomic<int> at{0}, held{0}, running{16};
+  std::vector<std::thread> th;
+  for (int t = 0; t < 16; ++t)
+    th.emplace_back([&] {
+      for (int i; (i = at.fetch_add(1)) < 3130;) {
+        if (order[i]) {
+          const int h = held.fetch_add(1);
+          if (h < int(fast.size())) fast[h]->Release(), fast[h] = nullptr;
+          trees[i] = w.Make(720);
+        } else {
+          others[i] = w.Make(516 + i % 64 * 4);
+        }
+        if (pauseUs) std::this_thread::sleep_for(std::chrono::microseconds(pauseUs));
+      }
+      --running;
+    });
+  while (flushEveryMs && running.load()) w.c->Flush(), Sleep(flushEveryMs);
+  for (auto& t : th) t.join();
+  int n = 0;
+  for (auto* b : trees) n += b && Fast(w.Va(b));
+  printf("held, one released per tree create, %-40s: %3d of 230 trees on fast addresses\n", name, n);
+  Release(trees), Release(others), Release(slow), Release(fast);
+}
+
 int main() {
   auto q = reinterpret_cast<nvva::QueryFn>(reinterpret_cast<void*>(GetProcAddress(LoadLibraryW(L"nvapi64.dll"), "nvapi_QueryInterface")));
   if (!q || reinterpret_cast<nvva::InitFn>(q(nvva::kId_Initialize))() != 0) return 2;
@@ -136,6 +175,9 @@ int main() {
       {"10 frames, noise 1024 B x1", 1024, 10, 4, 50, 1, 1024, false},
   };
   for (const auto& k : cases) Run(k);
+  Held("no flush meanwhile", 0, 0);
+  Held("no flush meanwhile, over some seconds", 0, 10000);
+  Held("a flush every ms", 1, 0);
   // Which other sizes take the free places (64 made of each kind, 256 free), and what happens when they run out.
   for (UINT size = 480; size <= 592; size += 16) {
     World w;

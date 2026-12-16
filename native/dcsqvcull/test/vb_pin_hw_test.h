@@ -37,6 +37,97 @@ double Median(std::vector<double> v) {
   return v[v.size() / 2];
 }
 
+// DCS's mix in one load (2026-12-16, 0947: 230 billboard VBs among 2,900 others of 513-768 bytes, 16 threads, no draw and
+// no Flush by the render thread from the load's start to its end), then a load that makes few. beforeHook: others of the
+// class made before the places are prepared and released during the load (a mission started from the menus).
+struct Mix {
+  const char* name;
+  int others, beforeHook;
+  bool must;  // else only reported
+  bool fullSecond = false;  // the second load is another mission as large as the first, not a restart with few creates
+  bool refill = false;      // ... with the places filled up in the menus before it
+};
+void RunMix(const Mix& m) {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* c = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &c))) return;
+  ResetForTests();
+  char why[192] = "";
+  if (Bind(SystemQuery(), why, sizeof(why)) != 0) {
+    Check(false, "vbpin hw mix: NVAPI's address queries bound");
+    Rel(c), Rel(dev);
+    return;
+  }
+  g_bound = 1;
+  const std::vector<uint8_t> bytes(768, 7);
+  auto make = [&](uint32_t r, bool tree) {
+    const bool ib = !tree && (r & 1), def = !tree && (r & 2);
+    UINT size = tree ? 720u : 516u + (r >> 8) % 64 * 4;
+    if (!tree && size == 720) size = 724;  // an immutable VB of 720 bytes would count as a billboard VB
+    const D3D11_BUFFER_DESC d{size, def ? D3D11_USAGE_DEFAULT : D3D11_USAGE_IMMUTABLE,
+                              UINT(ib ? D3D11_BIND_INDEX_BUFFER : D3D11_BIND_VERTEX_BUFFER), 0, 0, 0};
+    const D3D11_SUBRESOURCE_DATA s{bytes.data(), 0, 0};
+    ID3D11Buffer* b = nullptr;
+    dev->CreateBuffer(&d, &s, &b);
+    return b;
+  };
+  uint64_t rng = 20261216;
+  auto next = [&] { return static_cast<uint32_t>((rng = rng * 6364136223846793005ull + 1442695040888963407ull) >> 32); };
+  std::vector<ID3D11Buffer*> old(m.beforeHook), made;
+  for (auto*& b : old) b = make(next(), false);
+  g_mode = 1;
+  InstallOn(dev);
+  g_prepareWant = true;
+  RenderWork(c);
+  // one load: the creates in a mixed order from 16 threads; every 10th other buffer released again at once
+  auto load = [&](int trees, int others) {
+    std::vector<uint32_t> order(trees + others);
+    for (size_t i = 0; i < order.size(); ++i) order[i] = next() << 1 | uint32_t(i < size_t(trees));
+    for (size_t i = order.size(); i > 1; --i) std::swap(order[i - 1], order[next() % i]);
+    std::vector<ID3D11Buffer*> got(order.size());
+    std::atomic<size_t> at{0};
+    std::vector<std::thread> th;
+    for (int t = 0; t < 16; ++t)
+      th.emplace_back([&] {
+        for (size_t i; (i = at.fetch_add(1)) < order.size();) {
+          got[i] = make(order[i] >> 1, order[i] & 1);
+          if (!(order[i] & 1) && i % 10 == 0) Rel(got[i]);
+        }
+      });
+    std::thread freeing([&] {  // the buffers from before the hook, spread over the load
+      for (size_t i = 0; i < old.size(); ++i) {
+        Rel(old[i]);
+        if (i % 16 == 0) Sleep(1);
+      }
+    });
+    for (auto& t : th) t.join();
+    freeing.join();
+    old.clear();
+    made.insert(made.end(), got.begin(), got.end());
+  };
+  load(230, m.others);
+  RenderWork(c);  // the first draw after the load
+  const Totals one = ReadTotals();
+  for (size_t i = 0; i < made.size(); i += 2) Rel(made[i]);  // the mission ends: half of it goes, the next load is short
+  c->Flush();
+  if (m.refill) g_prepareWant = true, RenderWork(c);
+  const int trees2 = m.fullSecond ? 230 : 6;
+  load(trees2, m.fullSecond ? m.others : 30);
+  RenderWork(c);
+  const Totals two = Diff(ReadTotals(), one);
+  printf("     vbpin hw mix: %s: %d places in %.1f ms (%d made, %d parked); load 1: %llu of %llu fast; load 2: %llu of %llu fast\n", m.name,
+         g_prepared.fast, g_prepared.ms, g_prepared.made, g_prepared.parked, static_cast<unsigned long long>(one.fast),
+         static_cast<unsigned long long>(one.seen), static_cast<unsigned long long>(two.fast), static_cast<unsigned long long>(two.seen));
+  if (m.must)
+    Check(one.seen == 230 && one.fast == 230 && two.seen == uint64_t(trees2) && two.fast == two.seen && CoversNow(),
+          "vbpin hw mix: every billboard VB of both loads on a fast address");
+  Uninstall();
+  for (auto*& b : made) Rel(b);
+  ResetForTests();
+  Rel(c), Rel(dev);
+}
+
 void Run() {
   const char* e = getenv("QV_VBPIN_HW");
   if (!e || atoi(e) == 0) {
@@ -288,6 +379,14 @@ void Run() {
   for (ID3D11Buffer*& b : vbs) Rel(b);
   Rel(il), Rel(ib), Rel(rs), Rel(vs), Rel(c), Rel(dev);
   ResetForTests();
+  RunMix({"DCS's mix (230 + 2,900, 16 threads)", 2900, 0, true});
+  RunMix({"twice the others (230 + 5,800)", 5800, 0, true});
+  RunMix({"more than prepared (230 + 12,000)", 12000, 0, false});
+  RunMix({"DCS's mix, 300 others from before the pin released meanwhile", 2900, 300, false});
+  RunMix({"300 from before, then a second full mission", 2900, 300, false, true});
+  RunMix({"1,000 from before, then a second full mission", 2900, 1000, false, true});
+  RunMix({"1,000 from before, refilled in the menus, a second full mission", 2900, 1000, true, true, true});
+  RunMix({"none from before, a second full mission, not refilled", 2900, 0, true, true});
 }
 
 }  // namespace vbpinhw
