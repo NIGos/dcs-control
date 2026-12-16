@@ -48,10 +48,12 @@ int main(int argc, char** argv) {
   const ULONGLONG t0 = GetTickCount64();
   ULONGLONG last = t0;
   int n45 = 0, n100 = 0;
+  bool hit100 = false;  // also one that never ended
   for (;;) {
     const bool ended = p ? WaitForSingleObject(p, 20) == WAIT_OBJECT_0 : (Sleep(20), false);
     std::vector<dpcmeter::Burst> b, run;
     m.Sample(&b, &run);
+    for (const auto& x : run) hit100 |= x.ms >= 100;
     for (const auto& x : run) Line("dpc_watch: RUNNING for %.0f ms now on CPU %d, %.1f s after the start", x.ms, x.cpu, double(GetTickCount64() - t0) / 1e3);
     for (const auto& x : b)
       if (x.ms >= minMs) ++n45, n100 += x.ms >= 100, Line("dpc_watch: BURST %.0f ms of DPC time on CPU %d, %.1f s after the start", x.ms, x.cpu, double(GetTickCount64() - t0) / 1e3);
@@ -62,6 +64,6 @@ int main(int argc, char** argv) {
       Line("dpc_watch: %s %.0f s: longest burst %.0f ms (CPU %d), %d of at least %.0f ms, %d of at least 100 ms, DPC time %.0f ms on all CPUs",
            done ? "end after" : "after", double(now - t0) / 1e3, m.longest.ms, m.longest.cpu, n45, minMs, n100, m.total);
     }
-    if (done) return n100 ? 10 : 0;
+    if (done) return n100 || hit100 ? 10 : 0;
   }
 }

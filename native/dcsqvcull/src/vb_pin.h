@@ -269,17 +269,20 @@ inline std::string LoadLine(const Totals& t, int mode, bool covers, bool bypass)
 struct Activity {
   uint64_t seen = 0, created = 0, queries = 0, overlapped = 0;  // in the window (overlapped: creates begun while another ran)
   uint64_t queriesAll = 0;                                      // session
+  int running = 0;                                              // pins inside a create right now
+  double firstMs = 0;                                           // the session's first address query (its device's set-up)
   int threads = 0, most = 0, devices = 0;                       // session: creating threads, most at once, D3D11 devices
   int hh = 0, mm = 0, ss = 0, ms = 0;                           // local time the last one ended
 };
 inline std::string ActivityLine(const Activity& a) {
-  char b[400];
+  char b[480];
   snprintf(b, sizeof(b),
            "vb pin: activity: %llu VBs, %llu candidate creates, %llu NVAPI queries (%llu so far), %llu begun while another "
-           "ran (at most %d at once), %d thread(s) and %d device(s) so far, last at %02d:%02d:%02d.%03d",
+           "ran (at most %d at once, %d running now), %d thread(s) and %d device(s) so far, first query %.3f ms, last at "
+           "%02d:%02d:%02d.%03d",
            static_cast<unsigned long long>(a.seen), static_cast<unsigned long long>(a.created),
            static_cast<unsigned long long>(a.queries), static_cast<unsigned long long>(a.queriesAll),
-           static_cast<unsigned long long>(a.overlapped), a.most, a.threads, a.devices, a.hh, a.mm, a.ss, a.ms);
+           static_cast<unsigned long long>(a.overlapped), a.most, a.running, a.threads, a.devices, a.firstMs, a.hh, a.mm, a.ss, a.ms);
   return b;
 }
 
@@ -321,6 +324,8 @@ std::atomic<uint64_t> c_late{0};     // pinned past the time budget
 std::atomic<int64_t> g_inFlight{0};  // candidates alive inside Pin right now (0 between creates)
 std::atomic<uint64_t> c_parked{0};   // slow losers parked (session total)
 std::atomic<uint64_t> c_queries{0};     // NVAPI calls (two per classified candidate)
+std::atomic<int64_t> g_firstQueryTicks{0};  // how long the session's first address query took
+int64_t g_initTicks = 0;                    // NvAPI_Initialize alone (worker, Bind)
 std::atomic<uint64_t> c_overlapped{0};  // pins begun while another was running
 std::atomic<int> g_running{0}, g_mostRunning{0};
 std::atomic<int64_t> g_lastFileTime{0};  // when the last pin ended (UTC, 100 ns)
@@ -404,7 +409,9 @@ inline int Bind(nvva::QueryFn q, char* why, size_t cap) {
   g_getHandle = nullptr, g_getVa = nullptr;
   if (!q) return snprintf(why, cap, "nvapi64.dll or its nvapi_QueryInterface not found (not an NVIDIA driver)"), 1;
   const auto init = reinterpret_cast<nvva::InitFn>(q(nvva::kId_Initialize));
+  const int64_t t0 = defrec::Qpc();
   const int is = init ? init() : nvva::kNoImplementation;
+  g_initTicks = defrec::Qpc() - t0;
   if (is != nvva::kOk) return snprintf(why, cap, "NvAPI_Initialize failed (status %d)", is), 2;
   const auto h = reinterpret_cast<nvva::GetHandleFn>(q(nvva::kId_D3D11_GetResourceHandle));
   const auto v = reinterpret_cast<nvva::GetVaFn>(q(nvva::kId_D3D11_GetResourceGPUVirtualAddress));
@@ -446,10 +453,14 @@ int OpClassify(void* u, ID3D11Buffer* b, uint64_t* va) {
   if (g_classifyOverride) return g_classifyOverride(d, b, va);
   if (g_bound.load(std::memory_order_acquire) != 1) return kFail;
   nvva::Handle h = nullptr;
-  c_queries.fetch_add(2, std::memory_order_relaxed);
+  c_queries.fetch_add(1, std::memory_order_relaxed);
   if (g_getHandle(d, b, &h) != nvva::kOk || !h) return kFail;
   uint64_t a = 0;
-  if (g_getVa(d, h, &a) != nvva::kOk) return kFail;
+  const bool first = c_queries.fetch_add(1, std::memory_order_relaxed) < 2;
+  const int64_t t0 = first ? defrec::Qpc() : 0;
+  const int st = g_getVa(d, h, &a);
+  if (first) g_firstQueryTicks.store(defrec::Qpc() - t0, std::memory_order_relaxed);
+  if (st != nvva::kOk) return kFail;
   *va = a;
   return ClassOfVa(a, kBytes);
 }
@@ -528,7 +539,9 @@ HRESULT STDMETHODCALLTYPE H_CreateBuffer(ID3D11Device* d, const D3D11_BUFFER_DES
   {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
-    g_lastFileTime.store(static_cast<int64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime, std::memory_order_relaxed);
+    const int64_t now = static_cast<int64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime;
+    for (int64_t t = g_lastFileTime.load(); now > t && !g_lastFileTime.compare_exchange_weak(t, now);) {
+    }
   }
   if (!ok) {
     c_faults.fetch_add(1, std::memory_order_relaxed);
@@ -560,11 +573,7 @@ ID3D11Device* TableDevice(bool mayCreate) {
   }
   return dev;
 }
-bool InstallOn(ID3D11Device* dev) {
-  if (g_installed.load()) return true;
-  if (!dev) return false;
-  OpenPark();
-  g_releaseOwed = false;  // what is parked stays parked: the pin goes on with it
+bool InstallEntry(ID3D11Device* dev) {
   void** vt = *reinterpret_cast<void***>(dev);
   void** slot = &vt[kSlotCreateBuffer];
   g_refused = 0;
@@ -596,6 +605,13 @@ bool InstallOn(ID3D11Device* dev) {
   g_slot = slot;
   d3ds::WriteTablePointer(slot, reinterpret_cast<void*>(&H_CreateBuffer));
   g_installed = true;
+  return true;
+}
+bool InstallOn(ID3D11Device* dev) {
+  if (g_installed.load()) return true;
+  if (!dev || !InstallEntry(dev)) return false;  // refused: the park stays closed and its release owed
+  OpenPark();
+  g_releaseOwed = false;  // what is parked stays parked: the pin goes on with it
   return true;
 }
 // Takes our entry out where it is still ours (a hook on top keeps calling ours, which forwards at mode 0). loading: a
@@ -680,6 +696,7 @@ struct WorkerState {
   uint64_t lastSeen = 0;
   int quietTicks = 0;
   uint64_t lastFrames = 0;
+  int loadHold = 0;  // ticks whose world frames may still be from before the load that just began
   Totals base;  // the totals at the last load line
 };
 WorkerState g_w;
@@ -692,35 +709,39 @@ inline void NoteMissionEvent(uint32_t event) {
   if (!g_installed.load()) g_gap.store(true);  // this load's VBs are created before the hook is in
 }
 
-// NVAPI bound and logged (worker). During a load never called (MayBind). The time says who was first: the process's
-// first NvAPI_Initialize takes milliseconds and reaches the kernel, a later one microseconds and does not.
+// NVAPI bound and logged (worker). During a load never called (MayBind). The time of NvAPI_Initialize says who was first:
+// the process's first one takes milliseconds and reaches the kernel, a later one microseconds and does not.
 void BindNow(const char* when) {
   char why[192] = "";
-  const int64_t t0 = defrec::Qpc();
+  g_initTicks = 0;
   const int r = Bind(g_queryOverride ? g_queryOverride : SystemQuery(), why, sizeof(why));
   g_bound = r == 0 ? 1 : -1;
-  Log("vb pin: %s (%s, %.3f ms)%s", why, when, double(defrec::Qpc() - t0) * 1e3 / double(Freq()),
+  Log("vb pin: %s (%s, NvAPI_Initialize %.3f ms)%s", why, when, double(g_initTicks) * 1e3 / double(Freq()),
       r == 0 ? "" : ": nothing pinned, the spread covers the billboards (as without the key)");
 }
 
 // LoadConfig(true), before its Apply chain (worker.inc VbPinAtStart). key: [D3D] BillboardPinAtCreation as loaded (0
 // under the kill switch); frames: world frames so far (a payload started mid-session: an earlier mission's VBs were not
-// seen). No load yet: NVAPI bound here and the hook in, pinning at once. A load already running: no bind, the hook in
-// counting mode (g_mode stays 0: every create forwarded, a billboard-size one counted in c_unseen and g_gap set); a
-// Tick binds once world frames move. Returns whether the hook went in.
+// seen). The hook goes in first, counting (g_mode 0: every create forwarded, a billboard-size one counted in c_unseen and
+// g_gap set), so a load that begins during the bind is still seen. No load yet: then NVAPI is bound here and the hook
+// pins at once. A load already running: no bind; a Tick binds once world frames move. Returns whether the hook stays in.
 bool AtStart(int key, uint64_t frames) {
   const int mode = ModeFromKey(key);
   if (mode <= 0 || g_installed.load() || g_disabled.load()) return false;
   if (frames > 0) g_gap = true;  // DCS already drew a mission: its VBs were not seen
-  if (g_bound.load() == 0 && frames == 0 && MayBind(g_loadSeen.load(), false)) BindNow("at payload start, no mission load yet");
-  if (g_bound.load() == -1 && !g_classifyOverride) return false;  // no pin this session (as without the key)
   ID3D11Device* dev = TableDevice(!g_loadSeen.load() && frames == 0);
   if (!dev) return false;  // the first Tick tries again (as before)
   const bool ok = InstallOn(dev);
   dev->Release();
   if (!ok) return false;
-  const bool pins = g_bound.load() == 1;
+  g_mode = 0;
   g_want = true;
+  if (g_bound.load() == 0 && frames == 0 && MayBind(g_loadSeen.load(), false)) BindNow("at payload start, no mission load yet");
+  if (g_bound.load() == -1 && !g_classifyOverride) {  // no pin this session (as without the key)
+    Uninstall(g_loadSeen.load());
+    return false;
+  }
+  const bool pins = g_bound.load() == 1;
   g_mode = pins ? mode : 0;
   g_w.earlyBoundLogged = pins;
   Log("vb pin: CreateBuffer hook in at payload start, mode %d (%s)%s", pins ? mode : 0,
@@ -749,8 +770,11 @@ void Tick(int key, uint64_t frames, bool bypass) {
     }
     mode = 0;
   }
-  const bool loadFresh = g_loadFresh.exchange(false);  // before the frames are compared with the last second's
-  const bool frameMoved = frames != g_w.lastFrames && !loadFresh;
+  // A load that began since the last tick: neither this tick's frames nor the next one's prove that it is over (the caller
+  // read `frames` before this line, and one more frame may have ended before the load began).
+  if (g_loadFresh.exchange(false)) g_w.loadHold = 2;
+  const bool frameMoved = frames != g_w.lastFrames && g_w.loadHold == 0;
+  if (g_w.loadHold > 0) --g_w.loadHold;
   g_w.lastFrames = frames;
   const bool loading = !MayBind(g_loadSeen.load(), frameMoved);
   if (g_releaseOwed.load() && !loading) {  // the park an Uninstall closed inside a load
@@ -818,11 +842,13 @@ void Tick(int key, uint64_t frames, bool bypass) {
     Log("vb pin: %d slow candidates parked (the cap): further slow candidates are freed at once", kParkCap);
   }
   // the activity line: every second with creates (a crash loses at most the last second)
-  if (const uint64_t n = c_seen.load(); n != g_w.actSeen) {
+  // (also while a pin is stuck inside a create: it is not in `seen` yet)
+  if (const uint64_t n = c_seen.load(), cr = c_created.load(); n != g_w.actSeen || cr != g_w.actCreated || g_running.load() > 0) {
     Activity a;
-    const uint64_t cr = c_created.load(), q = c_queries.load(), ov = c_overlapped.load();
+    const uint64_t q = c_queries.load(), ov = c_overlapped.load();
     a.seen = n - g_w.actSeen, a.created = cr - g_w.actCreated, a.queries = q - g_w.actQueries, a.overlapped = ov - g_w.actOverlapped;
     a.queriesAll = q, a.threads = g_threads.Count(), a.most = g_mostRunning.load(), a.devices = g_devices.Count();
+    a.running = g_running.load(), a.firstMs = double(g_firstQueryTicks.load()) * 1e3 / double(Freq());
     g_w.actSeen = n, g_w.actCreated = cr, g_w.actQueries = q, g_w.actOverlapped = ov;
     const int64_t t = g_lastFileTime.load();
     const FILETIME ft{static_cast<DWORD>(t), static_cast<DWORD>(t >> 32)};
@@ -869,7 +895,7 @@ void ResetForTests() {
   for (auto* c : {&c_seen, &c_pinned, &c_created, &c_released, &c_releasedLive, &c_handed, &c_obsFast, &c_obsSlow,
                   &c_obsFail, &c_ticks, &c_maxTicks, &c_unseen, &c_faults, &c_parked, &c_late, &c_queries, &c_overlapped})
     c->store(0);
-  g_running = 0, g_mostRunning = 0, g_lastFileTime = 0, g_releaseOwed = false;
+  g_running = 0, g_mostRunning = 0, g_lastFileTime = 0, g_releaseOwed = false, g_firstQueryTicks = 0, g_initTicks = 0;
   g_threads.Clear(), g_devices.Clear();
   for (auto& c : c_fallback) c.store(0);
   g_inFlight = 0;

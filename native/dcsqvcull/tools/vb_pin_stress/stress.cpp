@@ -15,7 +15,10 @@
 //   new      fix/vb-pin-safe: NVAPI bound and the hook in before the load (shipped code, vb_pin.h AtStart)
 // --amp N multiplies the billboard VBs only, so a dose effect of the pin shows; the rest of the load stays as it is.
 // The log is written through to the disk line by line: after a blue screen its last line names the arm that ran.
-// Arms are shuffled inside every round. An arm is convicted by a blue screen or by its longest DPC, not by one run.
+// What it is not: no drawing, no presentation, no headset compositor and no overlay, and the create mix is made up. So a
+// clean run clears nothing; only a difference between arms says something. Run it with the headset on (the driver's queue
+// fills at the display's rate), dpc_etw.ps1 around it, and the programs open that were open at the crashes.
+// Arms are shuffled inside every round and share the round's seed. An arm is convicted by a blue screen or by its longest DPC, not by one run.
 #include <d3d11.h>
 #include <dxgi.h>
 #include <tlhelp32.h>
@@ -135,8 +138,8 @@ static int RunOne(const Opt& o) {
       const int steps = perThreadVb + others + tex;
       int vb = perThreadVb, ot = others, tx = tex;
       for (int i = 0; i < steps; ++i) {
-        if (!o.smoke)  // spread over the load
-          while (double(defrec::Qpc() - t0) / f < o.sec * i / steps) Sleep(1);
+        if (!o.smoke)  // eight waves over the load, each as fast as the driver takes it
+          while (double(defrec::Qpc() - t0) / f < o.sec * (i * 8 / steps) / 8) Sleep(1);
         const int pick = int(r() % unsigned(vb + ot + tx));
         IUnknown* u = nullptr;
         HRESULT hr;
@@ -165,12 +168,18 @@ static int RunOne(const Opt& o) {
   ID3D11Buffer* b = nullptr;
   const D3D11_BUFFER_DESC dd{1 << 20, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
   dev->CreateBuffer(&dd, nullptr, &a), dev->CreateBuffer(&dd, nullptr, &b);
-  bool bound = false;
   int64_t tick = t0;
-  std::thread watch([&] {
+  std::atomic<bool> over{false};
+  std::thread worker([&] {  // what the first worker tick did until 2026-12-16
+    if (!old) return;
+    if (!o.smoke) Sleep(900);
+    vbpin::BindNow("INSIDE the load, as cand-r12g..k");
+    vbpin::g_mode = vbpin::g_bound.load() == 1 ? 1 : 0;
+  });
+  std::thread watch([&] {  // until after the releases
     dpcmeter::PlaceWatcher();
     std::vector<dpcmeter::Burst> ended, run;
-    while (left.load() > 0) {
+    while (!over.load()) {
       Sleep(20);
       ended.clear(), run.clear();
       m.Sample(&ended, &run);
@@ -182,24 +191,23 @@ static int RunOne(const Opt& o) {
   while (left.load() > 0) {
     if (a && b) c->CopyResource(a, b), c->Flush();
     Sleep(11);
-    if (old && !bound && (double(defrec::Qpc() - t0) / f > 0.9 || o.smoke)) {  // what the first worker tick did until 2026-12-16
-      bound = true;
-      vbpin::BindNow("INSIDE the load, as cand-r12g..k");
-      vbpin::g_mode = vbpin::g_bound.load() == 1 ? 1 : 0;
-    }
     if (double(defrec::Qpc() - tick) / f >= 1.0) tick = defrec::Qpc(), Log("  %.0f s", double(tick - t0) / f);
   }
   for (auto& t : th) t.join();
-  watch.join();
+  worker.join();
   const vbpin::Totals t = vbpin::ReadTotals();
+  for (auto& v : keep)
+    for (IUnknown* u : v) u->Release();
+  c->Flush();
+  if (!o.smoke) Sleep(1000);
+  over = true;
+  watch.join();
   Log("done: arm %s: longest DPC burst %.0f ms (CPU %d); billboard VBs through the hook %llu pinned of %llu (%llu unseen), %llu creates, %llu NVAPI "
       "queries, at most %d at once, %d threads; failed creates %d, device %s",
       o.one.c_str(), m.longest.ms, m.longest.cpu, static_cast<unsigned long long>(t.pinned), static_cast<unsigned long long>(t.seen),
       static_cast<unsigned long long>(vbpin::c_unseen.load()), static_cast<unsigned long long>(t.created),
       static_cast<unsigned long long>(vbpin::c_queries.load()), vbpin::g_mostRunning.load(), vbpin::g_threads.Count(), failed.load(),
       dev->GetDeviceRemovedReason() == S_OK ? "ok" : "REMOVED");
-  for (auto& v : keep)
-    for (IUnknown* u : v) u->Release();
   vbpin::Uninstall();
   if (a) a->Release();
   if (b) b->Release();
@@ -242,12 +250,14 @@ int main(int argc, char** argv) {
   std::mt19937 r(o.seed);
   char self[MAX_PATH];
   GetModuleFileNameA(nullptr, self, MAX_PATH);
+  int bad = 0;
   for (int n = 0; n < o.rounds; ++n) {
+    const unsigned seed = r();
     std::shuffle(arms.begin(), arms.end(), r);
     for (const std::string& arm : arms) {
       if (DcsRuns()) return Log("DCS was started: stopped"), 3;
       std::string cmd = "\"" + std::string(self) + "\" --one " + arm + " --threads " + std::to_string(o.threads) + " --sec " + std::to_string(o.sec) +
-                        " --amp " + std::to_string(o.amp) + " --seed " + std::to_string(r()) + (o.smoke ? " --smoke" : " --i-have-the-pc") +
+                        " --amp " + std::to_string(o.amp) + " --seed " + std::to_string(seed) + (o.smoke ? " --smoke" : " --i-have-the-pc") +
                         (o.log.empty() ? "" : " --log \"" + o.log + "\"");
       STARTUPINFOA si{sizeof si};
       PROCESS_INFORMATION pi{};
@@ -257,7 +267,9 @@ int main(int argc, char** argv) {
       GetExitCodeProcess(pi.hProcess, &code);
       CloseHandle(pi.hProcess), CloseHandle(pi.hThread);
       Log("round %d of %d, arm %s: exit %lu", n + 1, o.rounds, arm.c_str(), code);
+      bad += code != 0;
     }
   }
-  return 0;
+  Log("all rounds done: %d run(s) with a failed create, a lost device or a DPC burst of 100 ms and more", bad);
+  return bad ? 10 : 0;
 }

@@ -7,7 +7,7 @@ time after the process start, every DPC over 1 ms, each routine's count and its 
 also overrun because more is queued: compare the rates of two starts with the headset at the same refresh rate; a hint only, one DPC can empty several
 records), and the pairs the nine 0x139 dumps show (a run of 1-35 ms followed by a
 longer run of the same routine within 100 ms). Verdict: NORMAL (none over 1 ms), UNUSUAL (over 1 ms), NEAR MISS (100 ms or
-more), OVERRUN LENGTH (240 ms or more: the driver's 64-entry queue is full at 90 Hz), NO DATA (no DPC events).
+more), NO VERDICT (nothing long found, but the trace lost events: the long one may be among them), OVERRUN LENGTH (240 ms or more: the driver's 64-entry queue is full at 90 Hz), NO DATA (no DPC events).
 """
 import argparse
 import os
@@ -42,10 +42,12 @@ def read(lines, driver, process):
     return dpcs, base, start, seen
 
 
-def verdict(dpcs, seen):
+def verdict(dpcs, seen, lost=False):
     if not seen or not dpcs:
         return "NO DATA"
     worst = max(d[1] for d in dpcs)
+    if lost and worst < 100000:
+        return "NO VERDICT"
     return "OVERRUN LENGTH" if worst >= 240000 else "NEAR MISS" if worst >= 100000 else "UNUSUAL" if worst > 1000 else "NORMAL"
 
 
@@ -73,7 +75,7 @@ def rates(dpcs):
     return sorted(((a, c[0], max(c[1].values()), c[2]) for a, c in by.items()), key=lambda r: -r[1])
 
 
-def report(dpcs, base, start, seen, driver):
+def report(dpcs, base, start, seen, driver, lost=False):
     def name(a):
         return f"{driver}+0x{a - base:x}" if base else f"0x{a:x}"
 
@@ -89,7 +91,7 @@ def report(dpcs, base, start, seen, driver):
         out.append(f"routine {name(a)}: {n} times, at most {most} in one second, longest {longest / 1000:.3f} ms")
     for p, d in pairs(dpcs):
         out.append(f"pair as in the dumps: {p[1] / 1000:.1f} ms then {d[1] / 1000:.1f} ms of {name(d[3])} on CPU {d[2]}")
-    out.append("verdict: " + verdict(dpcs, seen))
+    out.append("verdict: " + verdict(dpcs, seen, lost))
     return out
 
 
@@ -99,14 +101,19 @@ def main():
     ap.add_argument("--driver", default="nvlddmkm.sys")
     ap.add_argument("--from-process", default="DCS.exe")
     a = ap.parse_args()
-    p = subprocess.Popen([XPERF, "-i", a.trace, "-tle", "-a", "dumper"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                         text=True, encoding="utf-8", errors="replace")
-    r = read(p.stdout, a.driver.lower(), a.from_process.lower())
-    if p.wait():
+    for lost in (False, True):  # xperf refuses a trace with lost events unless told to tolerate them (-tle)
+        p = subprocess.Popen([XPERF, "-i", a.trace] + ["-tle"] * lost + ["-a", "dumper"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+        r = read(p.stdout, a.driver.lower(), a.from_process.lower())
+        if not p.wait():
+            break
+    else:
         print("xperf could not read the trace")
         return 2
-    print("\n".join(report(*r, a.driver.lower())))
-    return {"NORMAL": 0, "UNUSUAL": 1, "NEAR MISS": 10, "OVERRUN LENGTH": 11}.get(verdict(r[0], r[3]), 2)
+    if lost:
+        print("the trace lost events")
+    print("\n".join(report(*r, a.driver.lower(), lost)))
+    return {"NORMAL": 0, "UNUSUAL": 1, "NEAR MISS": 10, "OVERRUN LENGTH": 11}.get(verdict(r[0], r[3], lost), 2)
 
 
 if __name__ == "__main__":

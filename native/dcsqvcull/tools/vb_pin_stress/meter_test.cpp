@@ -20,5 +20,7 @@ int main() {
   Check(r.Passed() == 0 && r.ms == 0 && r.marks == 0, "then a fresh run");
   Check(!r.Feed(0, 20, &done) && !r.Feed(4, 20, &done) && r.ms == 0, "ordinary DPC time (4 ms in 20) is no run");
   Check(!r.Feed(15.6, 20, &done) && r.Passed() == 0 && r.Feed(0, 20, &done) && done == 15.6, "one clock tick: a run of 15.6 ms, no line while it runs");
+  Check(!r.Feed(500, 1100, &done) && r.Passed() == 45 && r.Passed() == 100 && r.Passed() == 240 && r.Passed() == 0,
+        "the reader itself held up for 1.1 s: the 500 ms inside are still reported");
   return g_fail ? 1 : 0;
 }

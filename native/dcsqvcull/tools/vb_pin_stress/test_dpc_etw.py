@@ -37,6 +37,7 @@ check(d.verdict(r[0], r[3]) == "OVERRUN LENGTH" and len(d.pairs(r[0])) == 1, "th
 check(any("+0xf1a90" in x and "500.000 ms" in x and "1.560 s after" in x for x in d.report(*r, "nvlddmkm.sys")), "the longest with its offset and its time after the start")
 check(d.verdict(run(dpc(1, 120000))[0], 1) == "NEAR MISS" and d.verdict(run(dpc(1, 1400))[0], 1) == "UNUSUAL", "120 ms near miss, 1.4 ms unusual")
 check(d.verdict(*[run()[i] for i in (0, 3)]) == "NO DATA", "a trace without DPC events is NO DATA, never NORMAL")
+check(d.verdict(run(dpc(1, 400))[0], 1, True) == "NO VERDICT" and d.verdict(run(dpc(1, 120000))[0], 1, True) == "NEAR MISS", "events lost: never NORMAL, a long one still counts")
 check(not d.pairs(run(dpc(2040000, 34500), dpc(9000000, 500000))[0]), "seconds apart: no pair")
 r = run(dpc(2000000, 5), dpc(2000100, 7), dpc(3000100, 2), dpc(3000200, 9, off=0x10))
 check(d.rates(r[0]) == [(0xFFFFF80100000000 + 0xF1A90, 3, 2, 7), (0xFFFFF80100000000 + 0x10, 1, 1, 9)], "each routine's count, highest rate in one second, longest")

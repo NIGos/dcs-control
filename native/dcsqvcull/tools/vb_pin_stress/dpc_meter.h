@@ -34,9 +34,10 @@ struct Run {
   double Passed() {
     return marks < 3 && ms >= kMarks[marks] ? kMarks[marks++] : 0;
   }
-  // dpcMs of DPC time in a window of wallMs. A window is busy when at least half of it was DPC time.
+  // dpcMs of DPC time in a window of wallMs. A window is busy when at least half of it was DPC time, or 45 ms of it (a
+  // window made long by a reader that was held up itself must not hide a stall).
   bool Feed(double dpcMs, double wallMs, double* done) {
-    const bool busy = wallMs > 0 && dpcMs >= 0.5 * wallMs;
+    const bool busy = wallMs > 0 && (dpcMs >= 0.5 * wallMs || dpcMs >= kMarks[0]);
     if (busy || (ms > 0 && dpcMs > 0)) ms += dpcMs;  // the window a run ends in belongs to it
     if (busy || ms == 0) return false;
     *done = ms;

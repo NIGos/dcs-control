@@ -33,10 +33,11 @@ void PureTests() {
   {
     Activity act;
     act.seen = 41, act.created = 70, act.queries = 140, act.queriesAll = 324, act.overlapped = 3, act.threads = 5;
-    act.most = 2, act.devices = 1, act.hh = 4, act.mm = 18, act.ss = 53, act.ms = 7;
+    act.most = 2, act.running = 1, act.firstMs = 0.11, act.devices = 1, act.hh = 4, act.mm = 18, act.ss = 53, act.ms = 7;
     const std::string l = ActivityLine(act);
     Check(l == "vb pin: activity: 41 VBs, 70 candidate creates, 140 NVAPI queries (324 so far), 3 begun while another ran "
-               "(at most 2 at once), 5 thread(s) and 1 device(s) so far, last at 04:18:53.007",
+               "(at most 2 at once, 1 running now), 5 thread(s) and 1 device(s) so far, first query 0.110 ms, last at "
+               "04:18:53.007",
           "vbpin: the activity line's words");
   }
   auto with = [&](auto f) {
@@ -283,7 +284,18 @@ std::vector<ID3D11Buffer*> g_fakeSeen;
 bool g_fakeRecord = true;           // g_fakeSeen is for one thread: off while several create
 std::atomic<bool> g_fakeHold{false};  // the address query waits (at most 2 s) until two pins run at once
 int g_fakeInits = 0;                // NvAPI_Initialize calls
-int __cdecl FakeInit() { return ++g_fakeInits, 0; }
+bool g_fakeLoadInInit = false;      // a mission load and its first billboard VB come while NVAPI initialises
+ID3D11Device* g_fakeLoadDev = nullptr;
+ID3D11Buffer* MakeVb(ID3D11Device* d, const uint8_t* bytes, HRESULT* hr, D3D11_USAGE usage = D3D11_USAGE_IMMUTABLE);
+int __cdecl FakeInit() {
+  if (g_fakeLoadInInit) {
+    const uint8_t zero[720] = {};
+    HRESULT hr;
+    NoteMissionEvent(2);
+    if (ID3D11Buffer* b = MakeVb(g_fakeLoadDev, zero, &hr, D3D11_USAGE_IMMUTABLE)) b->Release();
+  }
+  return ++g_fakeInits, 0;
+}
 int __cdecl FakeHandle(ID3D11Device*, ID3D11Resource* r, nvva::Handle* h) {
   *h = r;
   if (g_fakeRecord) g_fakeSeen.push_back(static_cast<ID3D11Buffer*>(r));
@@ -314,7 +326,7 @@ void* __cdecl FakeQueryNoVa(uint32_t id) {
   return id == nvva::kId_D3D11_GetResourceGPUVirtualAddress ? nullptr : FakeQuery(id);
 }
 
-ID3D11Buffer* MakeVb(ID3D11Device* d, const uint8_t* bytes, HRESULT* hr, D3D11_USAGE usage = D3D11_USAGE_IMMUTABLE) {
+ID3D11Buffer* MakeVb(ID3D11Device* d, const uint8_t* bytes, HRESULT* hr, D3D11_USAGE usage) {
   D3D11_BUFFER_DESC desc{720, usage, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
   D3D11_SUBRESOURCE_DATA init{bytes, 0, 0};
   ID3D11Buffer* b = nullptr;
@@ -526,7 +538,8 @@ void WarpTests() {
   g_queryOverride = &FakeQuery;
   NoteMissionEvent(2);
   Tick(1, 1, false);  // the second the load began in
-  Tick(1, 2, false);  // frames moving: the bind is allowed after a load began
+  Tick(1, 2, false);  // one frame more may still be from before it
+  Tick(1, 3, false);  // frames moving: the bind is allowed after a load began
   g_fakeNext = 0x200200;
   ID3D11Buffer* bm = MakeVb(w.d, bytes, &hr);
   Check(g_installed.load() && c_pinned.load() == 1 && !CoversNow(),
@@ -583,9 +596,10 @@ void WarpTests() {
   const bool counted = bu && SameBytes(w, bu, bytes) && c_unseen.load() == 1 && c_seen.load() == 0 &&
                        c_created.load() == 0 && c_queries.load() == 0 && g_gap.load() && !CoversNow();
   Tick(1, 7, false);  // frames differ from the last tick's, but the load began since: still inside it
-  Tick(1, 7, false);
+  Tick(1, 8, false);  // one frame ended between the worker's reading and the load's beginning (review 2026-12-16)
+  Tick(1, 8, false);
   const bool held = g_bound.load() == 0 && g_mode.load() == 0 && g_fakeInits == 0;
-  Tick(1, 8, false);  // world frames move
+  Tick(1, 9, false);  // world frames move
   g_fakeNext = 0x200200;
   bm = MakeVb(w.d, bytes, &hr);
   Check(countingIn && counted && held && g_bound.load() == 1 && g_fakeInits == 1 && c_pinned.load() == 1 && !CoversNow(),
@@ -597,11 +611,12 @@ void WarpTests() {
   g_fakeNext = 0x200000;  // slow, then fast: one parked
   bm = MakeVb(w.d, bytes, &hr);
   NoteMissionEvent(2);
-  Tick(0, 8, false);
-  const bool kept = !g_installed.load() && ParkedNow() == 1 && !OpPark(nullptr, bm);
-  Tick(0, 8, false);
-  const bool still = ParkedNow() == 1;
   Tick(0, 9, false);
+  const bool kept = !g_installed.load() && ParkedNow() == 1 && !OpPark(nullptr, bm);
+  Tick(0, 10, false);
+  Tick(0, 10, false);
+  const bool still = ParkedNow() == 1;
+  Tick(0, 11, false);
   Check(kept && still && ParkedNow() == 0 && bm && Refs(bm) == 1,
         "vbpin warp: key 0 inside a load: the hook out at once, nothing released among the load's creates, the park "
         "released when world frames move, DCS's buffer untouched");
@@ -657,8 +672,7 @@ void WarpTests() {
     Tick(1, 0, false);
     Check(g_w.actSeen == t.seen && g_w.actQueries == c_queries.load(), "vbpin warp: the activity line written in the same second");
     for (ID3D11Buffer*& b : got2) Rel(b);
-    Tick(0, 1, false);
-    Tick(0, 2, false);
+    for (uint64_t f = 1; f < 5; ++f) Tick(0, f, false);
     g_fakeRecord = true;
   }
   // ... the device lost inside a load: d3d11's own answer, one try, no NVAPI query on a buffer that does not exist
@@ -676,6 +690,36 @@ void WarpTests() {
     g_orig = d3d11Entry;
     Shutdown();
   }
+  // ... a load that begins while NVAPI initialises: the hook is in before the bind, so its billboard VB is counted (a gap,
+  // honestly), not missed (review 2026-12-16: bound first, the hook was absent for those milliseconds)
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  g_fakeLoadInInit = true, g_fakeLoadDev = w.d;
+  AtStart(1, 0);
+  g_fakeLoadInInit = false;
+  Check(g_installed.load() && g_bound.load() == 1 && g_mode.load() == 1 && c_unseen.load() == 1 && g_gap.load() && !CoversNow(),
+        "vbpin warp: a load beginning inside the bind: the hook is already in, its VB counted, coverage honestly lost");
+  Shutdown();
+  // ... the key off inside a load, then on again under a changed chain (refused), then shutdown: the parked buffer is
+  // still owed and released (review 2026-12-16: the refused install had cleared the debt)
+  ResetForTests();
+  g_queryOverride = &FakeQuery;
+  AtStart(1, 0);
+  g_fakeNext = 0x200000;
+  bm = MakeVb(w.d, bytes, &hr);
+  NoteMissionEvent(2);
+  if (void* const foreign = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)) {
+    d3ds::WriteTablePointer(&vt[kSlotCreateBuffer], foreign);
+    Tick(0, 0, false);  // ours stays beneath the foreign hook; the park owed
+    d3ds::WriteTablePointer(&vt[kSlotCreateBuffer], static_cast<uint8_t*>(foreign) + 64);
+    Tick(1, 0, false);  // the chain changed: refused
+    const bool refusedOwed = !g_installed.load() && g_refused == 2 && g_releaseOwed.load() && ParkedNow() == 1;
+    d3ds::WriteTablePointer(&vt[kSlotCreateBuffer], d3d11Entry);
+    Shutdown();
+    Check(refusedOwed && ParkedNow() == 0, "vbpin warp: a refused install keeps the release owed; Shutdown releases the park");
+    VirtualFree(foreign, 0, MEM_RELEASE);
+  }
+  Rel(bm);
   // ... NVAPI without the address query: nothing installed at payload start, nor later
   ResetForTests();
   g_queryOverride = &FakeQueryNoVa;
