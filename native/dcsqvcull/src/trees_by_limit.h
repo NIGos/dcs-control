@@ -120,8 +120,13 @@ constexpr int kMaxDwellSec = 600;
 // 140+ ms of render thread at 4-5 fps in the logs, which would switch at once).
 constexpr double kMinFps = 10.0;
 // Nor a second whose render thread runs more than this many deciding frames per DCS frame (a stall or a hitch
-// window, not steady work: 80 ms against a 22 ms frame in a replayed F-14B log).
-constexpr double kMaxRtFrames = 2.0;
+// window, not steady work: 80 ms against a 22 ms frame in a replayed F-14B log). Inside a cadence at refresh / N the
+// deciding frame is (N-1)/N of the real one, so at refresh / 2 the whole real frame is already 2 deciding frames: with the
+// former 2.0 a full render thread sat on the limit, and one a little over it was never judged (20261216-1513: uncapped
+// 54-60 fps taken for 120 Hz / 2, render thread 16.2-17.6 ms against a limit of 16.7 ms, the rule silent in four of six
+// blocks). 3.0 leaves half a real frame at refresh / 2 and more at / 3 and / 4. Outside a cadence the deciding frame is
+// the second's mean frame, which the render thread cannot exceed: the guard does nothing there.
+constexpr double kMaxRtFrames = 3.0;
 // The window: at most this many seconds (TreesByLimitSec is clamped to 600), and at least 8 judged in 10.
 constexpr int kMaxWindowSec = 600;
 constexpr int kMinValidPerTen = 8;
@@ -155,6 +160,7 @@ enum Event : int { kNone = 0, kToStock = 1, kToOn = 2 };
 struct Slot {
   bool valid;
   float rt, gpu, budget;
+  bool dropped;  // a full reading not judged only because its render thread is over kMaxRtFrames deciding frames
 };
 
 struct State {
@@ -168,6 +174,11 @@ struct State {
   bool lastBounce = false;  // the last switch was a bounce
   double lastRt = -1, lastGpu = -1, lastBudget = -1;  // the last full window's means (for the log line)
   int lastValid = 0, lastWindow = 0;                   // its judged seconds of how many
+  // This second's full window has too few judged seconds, and would have enough without the dropped ones: no decision
+  // for that reason alone (UndecidedLine; perf_mon.h logs it at most once a minute). The dropped seconds' count and means.
+  bool undecided = false;
+  int dropped = 0;
+  double dropRt = -1, dropBudget = -1;
   double settleUntil = -1e9;  // seconds up to this one are not judged (Settle: after a mission event)
   void Reset() { *this = State(); }
   // A mission event at second t: the rule starts over and judges nothing for kSettleSec seconds.
@@ -206,22 +217,31 @@ inline Event Step(State& s, const Config& c, const Input& in, double t) {
     return kNone;
   }
   if (s.dwell <= 0) s.dwell = c.dwellSec;
-  const bool judged = t > s.settleUntil && in.valid && in.fps >= kMinFps && in.rtMs >= 0 && in.gpuMs >= 0 && in.budgetMs > 0 &&
-                      in.rtMs <= kMaxRtFrames * in.budgetMs;
-  s.ring[s.head] = Slot{judged, judged ? (float)in.rtMs : 0.f, judged ? (float)in.gpuMs : 0.f,
-                        judged ? (float)in.budgetMs : 0.f};
+  s.undecided = false;
+  const bool reading = t > s.settleUntil && in.valid && in.fps >= kMinFps && in.rtMs >= 0 && in.gpuMs >= 0 && in.budgetMs > 0;
+  const bool judged = reading && in.rtMs <= kMaxRtFrames * in.budgetMs;
+  s.ring[s.head] = Slot{judged, reading ? (float)in.rtMs : 0.f, reading ? (float)in.gpuMs : 0.f,
+                        reading ? (float)in.budgetMs : 0.f, reading && !judged};
   s.head = (s.head + 1) % kMaxWindowSec;
   if (s.n < kMaxWindowSec) ++s.n;
   const int window = WindowSec(c.needSec);
   if (s.n < window) return kNone;
-  int valid = 0;
-  double rt = 0, gpu = 0, budget = 0;
+  int valid = 0, dropped = 0;
+  double rt = 0, gpu = 0, budget = 0, dropRt = 0, dropBudget = 0;
   for (int i = 1; i <= window; ++i) {
     const Slot& q = s.ring[(s.head - i + kMaxWindowSec) % kMaxWindowSec];
+    if (q.dropped) ++dropped, dropRt += q.rt, dropBudget += q.budget;
     if (!q.valid) continue;
     ++valid, rt += q.rt, gpu += q.gpu, budget += q.budget;
   }
-  if (valid < MinValid(window)) return kNone;
+  if (valid < MinValid(window)) {
+    if (valid + dropped >= MinValid(window)) {
+      s.undecided = true;
+      s.dropped = dropped, s.dropRt = dropRt / dropped, s.dropBudget = dropBudget / dropped;
+      s.lastWindow = window;
+    }
+    return kNone;
+  }
   Input m;
   m.valid = true;
   m.fps = in.fps;
@@ -257,6 +277,16 @@ inline void EventLine(char* out, size_t n, Event e, const State& s, const Config
                          : "distant trees back on (the GPU limits or the render thread has room)",
            s.switches, s.dwell, s.lastBounce ? ", a bounce: dwell doubled" : "", Shift(c),
            c.pinned ? ", billboard VBs pinned" : "");
+}
+
+// Why the rule decides nothing (State::undecided). Without this line a flight looked as if the rule had judged and stayed
+// (20261216-1513: four of six blocks).
+inline void UndecidedLine(char* out, size_t n, const State& s, const Config& c) {
+  snprintf(out, n,
+           "trees by limit%s: undecided: %d of the last %d s not judged, the render thread's %.1f ms per frame is over the "
+           "stall limit %.1f ms (%.1f x the deciding frame of %.1f ms); the distant trees stay %s",
+           c.mode == kObserve ? " (observe only, nothing switched)" : "", s.dropped, s.lastWindow, s.dropRt,
+           kMaxRtFrames * s.dropBudget, kMaxRtFrames, s.dropBudget, HoldsStock(s, c) ? "stock" : "on");
 }
 
 }  // namespace treelim

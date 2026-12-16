@@ -64,7 +64,7 @@ MAX_DWELL = 600
 MAX_WINDOW = 600
 MIN_VALID_PER_TEN = 8
 MIN_FPS = 10.0
-MAX_RT_FRAMES = 2.0
+MAX_RT_FRAMES = 3.0  # treelim::kMaxRtFrames (2.0 before 2026-12-16)
 PINNED = dict(gpu_cost=1.0, rt_cost=0.5, margin=0.5, rt_effect=0.48, gpu_effect=0.98)
 
 

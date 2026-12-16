@@ -1044,6 +1044,8 @@ int g_treesPinnedWas = -1;  // the cost set last logged (-1 none yet)
 treelim::Missing g_treesMissing;
 treelim::Missing g_treesMissingLogged;  // what the waiting line last gave
 bool g_treesWaiting = false;            // and whether it was written since the rule began to wait
+constexpr double kTreesUndecidedLineSec = 60.0;  // the undecided line: at most one in this time, key switches included
+double g_treesUndecidedLineT = -1e9;
 void TreesByLimitTick(const Sec& s) {
   treelim::Config c;
   c.gpuCostMs = g_cfg.treesByLimitGpuMs;
@@ -1128,6 +1130,12 @@ void TreesByLimitTick(const Sec& s) {
     char line[400];
     treelim::EventLine(line, sizeof(line), e, g_trees, c);
     Log("%s", line);
+  }
+  if (g_trees.undecided && s.t - g_treesUndecidedLineT >= kTreesUndecidedLineSec) {
+    char line[400];
+    treelim::UndecidedLine(line, sizeof(line), g_trees, c);
+    Log("%s", line);
+    g_treesUndecidedLineT = s.t;
   }
   g_treesStock.store(treelim::HoldsStock(g_trees, c), std::memory_order_relaxed);
 }
