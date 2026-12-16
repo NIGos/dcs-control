@@ -22,6 +22,9 @@ blocks and of defprofile in the short release round (the pilot's order for a qui
      upper limit for the places lost to them; the module cannot count those), and in how many ON blocks the spread hook was out
      (rule at "distant trees stock" with the pinned cost set, for the whole measured window). The ending of a load line about the
      spread hook is not used (the line at DCS's close always says it is in).
+     thread   the line "the address checks ran on thread N, DCS's render passes on thread M: ..." (added by the pin's last commit): "NOT the
+              same", a change of thread, or no such line at all is LOOK: it is added to the verdict, and the pin needs a closer look before the
+              release. It is no FAIL and stops no flight.
   B. THE GAIN, frame interval ON - OFF (ms), one-sided 95 % t interval over the clean pairs, at least 5 of the 6.
      INVALID as vg_cpu: A/A missing, unclean, or apart by more than 0.50 ms; capped; CPU share of the A/A under 0.60; a switch not
      confirmed; a clean ON block without the pinned cost set; an OFF block where the rule switched.
@@ -54,6 +57,7 @@ HOOK_RX = re.compile(r'vb pin: CreateBuffer hook in\b.*\bmode 1\b')
 BAD_RX = re.compile(r'vb pin: (OFF for this session.*|CreateBuffer hook out.*|.*\brefused\b.*|.*the spread keeps its hook this session.*|the chain the CreateBuffer.*|.*held by another hook.*)')
 PREP_RX = re.compile(r'vb pin: places prepared (INSIDE|outside) a mission load: (\d+) fast ones free for DCS, (\d+) slow ones parked \((\d+) made, ([\d.]+) ms')
 LOAD_RX = re.compile(r'vb pin: load total: (\d+) billboard-size VBs \(720 B IMMUTABLE\), (\d+) pinned to a fast address, (\d+) fallback .*?; (\d+) not checked yet')
+THREAD_RX = re.compile(r"vb pin: the address checks ran on thread \d+, DCS's render passes on thread \d+: (.*?); (\d+) change")
 OTHER_RX = re.compile(r'(\d+) other buffers of 513-768 B')
 MISSION_RX = re.compile(r'^(\S+ \S+) INFO .*loadMission (?!Done)\S')
 
@@ -113,6 +117,10 @@ def pin_rows(tl, load):
     last = int(tot[-1].group(4)) if tot else 0
     notes.append(f'billboard buffers on fast addresses: {fast} of {seen}, fallback {fall}, not checked at the end {max(left, 0)} ({len(tot)} load lines)')
     notes.append(f'places eaten by other buffers: at most {f["others"]} (other buffers of 513-768 B created; the module cannot count the places they took)')
+    th = [(THREAD_RX.search(l), l) for _, l in tl if 'vb pin: the address checks ran on thread' in l]
+    odd = [l for m, l in th if not m or m.group(1) != 'the same' or m.group(2) != '0']
+    f['look'] = (odd[0][odd[0].find('vb pin:'):][:200] if odd else '' if th else 'no line on the thread of the address checks')
+    notes.append('address checks on DCS\'s render thread: ' + (f'LOOK BEFORE THE RELEASE: {f["look"]}' if f['look'] else f'yes, in {len(th)} line(s), no change of thread'))
     if tot and not seen:
         bad.append('no billboard buffer was created')
     if fall:
@@ -157,7 +165,7 @@ def main(argv=None):
     a.out = os.path.join(a.run, f'readout-{ITEM}.md')
     use_lever()
     c = rb2.Ctx2(a)
-    notes, facts, st, arm = [], {}, None, None
+    notes, facts, st, arm, look = [], {}, None, None, ''
     try:
         arm = (c.newest(ITEM, ARM) or [None])[0]
         if not arm:
@@ -178,6 +186,8 @@ def main(argv=None):
             if s['mean'] is not None and s['up'] is not None:
                 over = s['dn'] <= REF[1] and s['up'] >= REF[0]
                 notes.append(f'the old pin in this test: -0.900 ms [{REF[0]}, {REF[1]}]: the intervals {"overlap" if over else "do NOT overlap"}')
+            if facts.get('look') and not bad:
+                look = f' (LOOK: {facts["look"]})'
             if bad:
                 st = 'FAIL (pin: ' + '; '.join(bad) + ')'
             if kx:
@@ -190,6 +200,7 @@ def main(argv=None):
                     st = 'NOT RESOLVED (start or exit not proven)'
             if errs and not bad:
                 st = rb.aborted_status(st, errs, notes)
+            st += look
     except Exception as e:      # odd data must still give a file
         st = 'ERROR'
         notes.append(f'{type(e).__name__}: {e}')

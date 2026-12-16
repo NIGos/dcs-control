@@ -18,13 +18,16 @@ PREP = ('vb pin: places prepared outside a mission load: 512 fast ones free for 
         'first query 0.810 ms)')
 
 
+THREAD = "vb pin: the address checks ran on thread 4711, DCS's render passes on thread 4711: the same; 0 change(s) of thread so far"
+
+
 def load(seen, fast, slow=0, pend=0, oth=40, end='needed by the packing (BillboardPack)'):
     return (f'vb pin: load total: {seen} billboard-size VBs (720 B IMMUTABLE), {fast} pinned to a fast address, {slow} fallback (no fast address {slow}, '
             f'probe failed 0); {pend} not checked yet, 0 on another device; {oth} other buffers of 513-768 B; 498 slow places parked (382464 B VRAM); '
             f'checks 0.412 ms total; spread hook {end}')
 
 
-def start(tag, hook=HOOK, prep=PREP, loads=None, extra=(), load_at=-120.0, prep_at=-95.0, **kw):
+def start(tag, hook=HOOK, prep=PREP, loads=None, extra=(), load_at=-120.0, prep_at=-95.0, thread=THREAD, **kw):
     run, rig = T['new_run']('pb-' + tag)
     d = T['make_arm'](rig, 'vg_cpu', **(dict(eff=-0.9, n=12) | kw))
     n = d.replace('vbgate_vg_cpu', 'pinblock_pb')
@@ -32,7 +35,7 @@ def start(tag, hook=HOOK, prep=PREP, loads=None, extra=(), load_at=-120.0, prep_
     p = os.path.join(n, 'DcsQvCull.log')
     body = open(p, encoding='utf-8').read().replace('0->1', '0->3').replace('1->0', '3->0')
     head = [(T0 - 98, hook)] + ([(T0 + prep_at, prep)] if prep else [])
-    tail = [(T0 - 60, x) for x in (loads if loads is not None else [load(169, 160, pend=9), load(2, 11)])] + list(extra)
+    tail = [(T0 - 60, x) for x in (loads if loads is not None else [load(169, 160, pend=9), load(2, 11)])] + list(extra) + ([(T0 - 59, thread)] if thread else [])
     ls = [f'{ts(s)} {x}' for s, x in head + tail] + body.splitlines()
     open(p, 'w', encoding='utf-8').write('\n'.join(sorted(ls, key=lambda x: x[:12])) + '\n')
     j = os.path.join(n, 'run.json'); r = json.load(open(j)); r['run'] = os.path.basename(n); json.dump(r, open(j, 'w'))
@@ -61,9 +64,12 @@ def check(ok, what, detail=''):
 
 v, md, f, out = read(start('go')[0])
 check(v == 'GO' and f['hookOut'] == 6 and f['fast'] == f['seen'] == 171 and f['others'] == 80 and f['placesBeforeLoad'] is False, 'the planned start -> GO, 6 of 6 hook out, 171 of 171 fast, places not before the load', (v, f, md))
-check('intervals overlap' in md and out.count('REPORT PIN') == 4, 'the four pin rows and the old gain are printed', out)
+check('intervals overlap' in md and out.count('REPORT PIN') == 5, 'the five pin rows and the old gain are printed', out)
 check(read(start('menu', load_at=-90.0)[0])[2]['placesBeforeLoad'] is True, 'load after the preparation -> before the load: yes')
 check(read(start('inside', prep=PREP.replace('outside', 'INSIDE'), load_at=-90.0)[0])[2]['placesBeforeLoad'] is False, 'INSIDE -> no')
+for tag, th in (('other', THREAD.replace('thread 4711: the same', 'thread 99: NOT the same')), ('moved', THREAD.replace('; 0 change', '; 2 change')), ('none', None)):
+    v, md, _, _ = read(start('thr-' + tag, thread=th)[0])
+    check(v.startswith('GO (LOOK: ') and 'LOOK BEFORE THE RELEASE' in md, f'thread line {tag} -> LOOK beside the verdict', v + md)
 for tag, kw, want in (('gap', dict(hook=HOOK + GAP), 'keeps its hook'), ('noprep', dict(prep=None), 'no "places prepared"'), ('few', dict(prep=PREP.replace('512 fast', '200 fast')), '200 fast places'),
                       ('early', dict(prep=PREP + '; stopped early: a create or an address query failed, or the pin went out'), 'stopped early'),
                       ('slow', dict(loads=[load(169, 168, slow=1)]), '1 billboard buffer(s) on a slow'), ('unchecked', dict(loads=[load(169, 160, pend=9), load(0, 0)]), '9 billboard buffer(s) never'),

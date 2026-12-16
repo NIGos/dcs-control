@@ -63,7 +63,7 @@ foreach ($p in $parts) {
       if ($rc -or $v -notmatch '^SMOKE PASS') { L "=== r12l queue STOPPED after rcsmoke: '$v' (exit $rc)"; exit 1 }
       if (-not (Test-SmokeLog ([string]$j.round))) { L "=== r12l queue STOPPED: the smoke's log check failed (check_pinsafe.py)"; exit 1 }
     }
-    'pinblock' { if ($v -match '^(FAIL|KILL)') { L "=== r12l queue STOPPED after pinblock: $v"; exit 1 }; if ($rc -or $v -notmatch '^(GO|PASS)') { $open += $p } }
+    'pinblock' { if ($v -match '^(FAIL|KILL)') { L "=== r12l queue STOPPED after pinblock: $v"; exit 1 }; if ($rc -or $v -notmatch '^(GO|PASS)' -or $v -match 'LOOK') { $open += $p } }
     'verify' { if ($rc -or $v -notmatch '^PASS') { L "=== r12l queue STOPPED after verify: '$v' (exit $rc)"; exit 1 } }
     'soak' { if (-not (Test-PartDone 'soak' $rc $v)) { $open += $p } }
   }
