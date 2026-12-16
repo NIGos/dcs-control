@@ -1156,7 +1156,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// when a profile writes none (<see cref="VrProfile.RefreshUnknown"/>).</summary>
     public InventorySnapshot WithOwnFrameCap(InventorySnapshot inventory)
     {
-        if (inventory.OptionsPath is not { } options || Originals.OwnedSettings(options) is not { } owned || !owned.TryGetValue(FrameCapPath, out var own)) return inventory;
+        if (inventory.OptionsPath is not { } options || Originals.RecordedSettings(options) is not { } owned || !owned.TryGetValue(FrameCapPath, out var own)) return inventory;
         var settings = new Dictionary<string, string>(inventory.DcsSettings);
         if (own is null) settings.Remove(FrameCapPath); else settings[FrameCapPath] = own;
         return inventory with { DcsSettings = settings };

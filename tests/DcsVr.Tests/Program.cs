@@ -1098,6 +1098,8 @@ Test("Back to stock DCS with a damaged record (and its copy) removes only DCS Co
     File.WriteAllText(baseline, "{\"schemaVersion\": 2, \"files\": [{\"path\": "); File.WriteAllText(baseline + ".prev", "\0\0\0");
     Require(service.Originals.Status() is { State: "damaged", Count: 0, Problem: { } problem } && problem.StartsWith(OriginalsStore.DamagedMessage), "A plain damaged state, never an exception");
     Require(service.Originals.ReadCurrent() is null && service.ReadAppliedProfile() is null && service.LeftoverFiles(exe, options).Count == 12, "Reads that only look keep working");
+    var shown = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, DcsSettings = new Dictionary<string, string> { ["graphics.maxFPS"] = "89" } };
+    Require(ReferenceEquals(service.WithOwnFrameCap(shown), shown), "so does the pilot's own frame limit, which the page reads with every state");
     Throws<OriginalsDamagedException>(() => service.SyncApplied(new VrProfile { FpsLimit = FpsLimitMode.Custom, RenderedFpsCap = 60 }, new() { DcsExecutable = exe, OptionsPath = options }));
     Require(File.ReadAllText(options) == Lua, "Launch refuses: nothing guessed, nothing written");
     var result = service.RestoreOriginals(exe, options);
