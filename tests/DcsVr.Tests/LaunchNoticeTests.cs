@@ -46,6 +46,7 @@ static class LaunchNoticeTests
             require(after is { Running: false, Text: "DCS was started without Launch DCS. Quad Views and DLSS 5 from this profile were not active in the last flight.", Todo: "Next time, start DCS with Launch DCS." }, after?.ToString() ?? "nothing");
             require(Case(launches: [-600]) is not null, "a Launch DCS of ten hours before is another flight");
             require(LaunchNotice.For(flying with { QuadViews = QuadProvider.None, NeuralRendering = false, FrameGen = FrameGeneration.Nvidia }, true)?.Text == "DCS was started without Launch DCS. Frame generation from this profile is not active in this flight.", "one part");
+            require(LaunchNotice.For(flying with { NeuralRendering = false }, true)?.Text.Contains(" Quad Views from this profile are not active ") == true, "Quad Views alone");
             require(LaunchNotice.For(flying with { FrameGen = FrameGeneration.Nvidia }, true)?.Text.Contains(" Quad Views, DLSS 5 and frame generation from ") == true, "three parts");
             Nothing(Case(running: false, closedMinutes: 13 * 60, startedMinutes: -14 * 60), "a flight of long ago");
         });

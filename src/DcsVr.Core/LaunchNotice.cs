@@ -43,7 +43,7 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
         var names = parts.Select(p => p.Name).ToArray();
         var list = names.Length == 1 ? names[0] : string.Join(", ", names[..^1]) + " and " + names[^1];
         list = char.ToUpperInvariant(list[0]) + list[1..];
-        var many = names.Length > 1;
+        var many = names.Length > 1 || parts[0].Key == "quad";
         return new(running,
             $"DCS was started without Launch DCS. {list} from this profile {(running ? many ? "are" : "is" : many ? "were" : "was")} not active in {(running ? "this" : "the last")} flight.",
             running ? "Close DCS and start it with Launch DCS." : "Next time, start DCS with Launch DCS.", [.. parts.Select(p => p.Key)]);
