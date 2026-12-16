@@ -85,7 +85,7 @@ function Test-MatrixDefinition($M) {
 # ---- statistics ---------------------------------------------------------------------------------------------------
 # Student's t (95 %, two-sided) by degrees of freedom, as the module's bench.h uses it.
 $Script:T95 = @(0, 12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18)
-# The module's own A/B statistic (bench.h): each ON block against the mean of its OFF neighbours, in % of that mean
+# The module's own A/B statistic (bench.h ChangeOf, without its rule for too few values: the gate has MinPairs): each ON block against the mean of its OFF neighbours, in % of that mean
 # (cancels slow drift). Returns OFF / ON means, mean change %, its standard error (sd / sqrt n) and the module's 95 %
 # interval (t * SE), n pairs, n blocks, and the ON - OFF difference of the means in the metric's unit. $Rows: objects
 # with an 'on' (0/1) property and the column; values < 0 (= not measured) and blocks with 0 frames are left out.

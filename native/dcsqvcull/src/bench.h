@@ -160,10 +160,168 @@ BlockMetrics Metrics(const BenchBlock& b, double tscHz) {
   return m;
 }
 
-void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, bool restoreOn, const char* what,
+// --- frame pacing (GitHub #77): from the frame intervals the A/B already keeps, worked out on the suite thread after the
+// last block. Nothing more is taken per frame. ---
+// The q quantile by nearest rank, only when at least one frame is slower than it: p99 from 100 frames, p99.9 from 1000;
+// -1 with fewer (it would be the worst frame under another name).
+inline float PacingQuantile(const std::vector<float>& sorted, double q) {
+  const double n = static_cast<double>(sorted.size());
+  if (n * (1.0 - q) < 1.0 - 1e-6) return -1;
+  return sorted[static_cast<size_t>(std::ceil(n * q - 1e-6)) - 1];
+}
+struct Pacing {
+  size_t frames = 0;
+  float worst = -1, p99 = -1, p999 = -1, median = -1;
+  size_t late = 0;  // longer than limitMs (0: no limit)
+};
+inline Pacing PacingOf(std::vector<float> v, double limitMs) {
+  Pacing p;
+  p.frames = v.size();
+  if (v.empty()) return p;
+  std::sort(v.begin(), v.end());
+  p.worst = v.back();
+  p.median = v[v.size() / 2];
+  p.p99 = PacingQuantile(v, 0.99);
+  p.p999 = PacingQuantile(v, 0.999);
+  if (limitMs > 0)
+    p.late = static_cast<size_t>(v.end() - std::upper_bound(v.begin(), v.end(), static_cast<float>(limitMs)));
+  return p;
+}
+// The time a frame has, the same for both states: the cap both are held at (the faster one when they differ), else one
+// refresh of the headset (the rate the app measured, or the one a cap in one state shows); 0 = not known.
+// A frame is late half a refresh after it: 1.5 x the budget at the full rate. At a cap of refresh / N frames come in whole
+// refreshes: 1.5 x would lie on a real frame time at / 2 (3 refreshes: jitter would decide) and past the first late one
+// at / 3.
+struct PacingBudget {
+  double ms = 0, lateMs = 0;
+  char from[96] = "";
+};
+inline PacingBudget PacingBudgetOf(const perfgov::Cap& off, const perfgov::Cap& on, int headsetHz) {
+  PacingBudget b;
+  if (off.fps > 0 && on.fps > 0) {
+    const perfgov::Cap& c = on.fps > off.fps ? on : off;
+    b.ms = 1000.0 / c.fps, b.lateMs = b.ms + 500.0 / c.hz;
+    snprintf(b.from, sizeof(b.from), "the detected cap, %.1f fps = %d Hz / %d", c.fps, c.hz, c.div);
+  } else if (headsetHz > 0) {
+    b.ms = 1000.0 / headsetHz, b.lateMs = b.ms * 1.5;
+    snprintf(b.from, sizeof(b.from), "the headset's %d Hz", headsetHz);
+  } else if (off.fps > 0 || on.fps > 0) {
+    const perfgov::Cap& c = on.fps > 0 ? on : off;
+    b.ms = 1000.0 / c.hz, b.lateMs = b.ms * 1.5;
+    snprintf(b.from, sizeof(b.from), "%d Hz, from the cap detected in the %s blocks", c.hz, on.fps > 0 ? "ON" : "OFF");
+  }
+  return b;
+}
+constexpr size_t kPacingMinFrames = 1000;  // a state with fewer: its worst frames are chance
+inline std::string PacingRow(const char* name, const Pacing& p, const PacingBudget& b) {
+  char t[256], q99[24], q999[24], late[64];
+  auto ms = [](char (&o)[24], float v) { v < 0 ? snprintf(o, sizeof(o), "too few") : snprintf(o, sizeof(o), "%.1f", v); };
+  ms(q99, p.p99), ms(q999, p.p999);
+  if (b.ms > 0 && p.frames)
+    snprintf(late, sizeof(late), "%zu (%.2f %%)", p.late, 100.0 * p.late / p.frames);
+  else
+    snprintf(late, sizeof(late), "-");
+  snprintf(t, sizeof(t), "    %-10s frames %6zu  worst %7.1f  p99 %7s  p99.9 %7s  late %s", name, p.frames, p.worst, q99, q999, late);
+  return t;
+}
+// The report's pacing part, one string per line (pure: offline tested). frameGen: the frame generation layer is loaded.
+inline std::vector<std::string> PacingLines(const std::vector<BenchBlock>& blocks, const perfgov::Cap& offCap,
+                                            const perfgov::Cap& onCap, int headsetHz, bool frameGen) {
+  std::vector<std::string> out;
+  std::vector<float> iv[2];
+  for (const auto& b : blocks)
+    if (b.frames) iv[b.on].insert(iv[b.on].end(), b.intervalsMs.begin(), b.intervalsMs.end());
+  if (iv[0].empty() && iv[1].empty()) return out;
+  const PacingBudget bud = PacingBudgetOf(offCap, onCap, headsetHz);
+  const double limit = bud.lateMs;
+  const Pacing st[2] = {PacingOf(iv[0], limit), PacingOf(iv[1], limit)};
+  char t[400];
+  if (bud.ms > 0)
+    snprintf(t, sizeof(t), "  frame pacing, ms between DCS's frames; late = over %.1f ms, half a refresh past the frame budget of %.1f ms (%s)",
+             limit, bud.ms, bud.from);
+  else
+    snprintf(t, sizeof(t), "  frame pacing, ms between DCS's frames; late frames not counted: no frame budget, the headset's rate "
+                           "is not known and no cap was detected");
+  out.push_back(t);
+  out.push_back(PacingRow("all OFF", st[0], bud));
+  out.push_back(PacingRow("all ON", st[1], bud));
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    if (!blocks[i].frames) continue;
+    char name[24];
+    snprintf(name, sizeof(name), "%zu %s", i + 1, blocks[i].on ? "ON" : "OFF");
+    out.push_back(PacingRow(name, PacingOf(blocks[i].intervalsMs, limit), bud));
+  }
+  if (st[0].frames < kPacingMinFrames || st[1].frames < kPacingMinFrames) {
+    snprintf(t, sizeof(t), "  pacing NOT MEANINGFUL: too few frames (OFF %zu, ON %zu, at least %zu each): the worst frames are chance",
+             st[0].frames, st[1].frames, kPacingMinFrames);
+    out.push_back(t);
+  }
+  if ((offCap.fps > 0 && offCap.div > 1) || (onCap.fps > 0 && onCap.div > 1))
+    out.push_back("  pacing NOT MEANINGFUL for what you see: DCS runs at a fraction of the headset's rate (frame generation, "
+                  "reprojection or a cap); these are DCS's own frames, not the ones the headset shows");
+  else if (frameGen)  // loaded for the headset panel alone too: whether it generates is not known here
+    out.push_back("  pacing: the frame generation layer is loaded; if it is generating, these are DCS's own frames, not the "
+                  "ones the headset shows, and not meaningful for what you see");
+  if (limit > 0 && (st[0].median > limit || st[1].median > limit))
+    out.push_back("  pacing: more than half the frames are late in one state: the count shows load here, not stutter");
+  return out;
+}
+
+// A field's change in %: the mean over the ON blocks of each one's change against its OFF neighbours. tooFew: no
+// percentage is given.
+//  - Fewer than 3 pairs: with 2 the 95 % interval is 12.7 times the standard error, with 1 there is none.
+//  - Zero in more than half of a state's blocks: the few others alone would make the figure (#77: 2 of 24 blocks, one
+//    pair, -100 %). Zero in every ON block is a real result (the work is gone) and stays.
+// A value below 0 was not measured in that block (BlockMetrics) and is left out.
+constexpr size_t kMinPairs = 3;
+struct FieldChange {
+  double off = 0, on = 0;  // means over the state's blocks
+  int nOff = 0, nOn = 0;
+  std::vector<double> pct;
+  bool tooFew = false;
+};
+inline FieldChange ChangeOf(const std::vector<BenchBlock>& blocks, const std::vector<BlockMetrics>& ms,
+                            double BlockMetrics::*ptr) {
+  FieldChange c;
+  int zero[2] = {};
+  auto has = [&](size_t i) { return i < blocks.size() && blocks[i].frames && ms[i].*ptr >= 0; };
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    if (!has(i)) continue;
+    const double v = ms[i].*ptr;
+    zero[blocks[i].on] += v == 0;
+    (blocks[i].on ? c.on : c.off) += v;
+    ++(blocks[i].on ? c.nOn : c.nOff);
+    if (!blocks[i].on) continue;
+    double base = 0;
+    int nb = 0;
+    for (const size_t j : {i - 1, i + 1})  // (0 - 1 is past the end)
+      if (has(j) && !blocks[j].on) base += ms[j].*ptr, ++nb;
+    if (nb && base != 0) c.pct.push_back((v - base / nb) / (base / nb) * 100.0);
+  }
+  if (c.nOff) c.off /= c.nOff;
+  if (c.nOn) c.on /= c.nOn;
+  c.tooFew = c.pct.size() < kMinPairs || zero[0] * 2 > c.nOff || (zero[1] * 2 > c.nOn && zero[1] < c.nOn);
+  return c;
+}
+
+// after: what the A/B left behind, for the last line.
+void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, const char* after, const char* what,
                bool wholeFrame = false) {
   std::vector<BlockMetrics> ms;
   for (const auto& b : blocks) ms.push_back(Metrics(b, tscHz));
+
+  perfgov::Cap offCap, onCap;
+  {
+    std::vector<float> offIv, onIv;
+    for (const auto& b : blocks) {
+      if (!b.frames) continue;
+      std::vector<float>& d = b.on ? onIv : offIv;
+      d.insert(d.end(), b.intervalsMs.begin(), b.intervalsMs.end());
+    }
+    offCap = perfgov::DetectCap(offIv, 1.5, 8.0, 20, perfgov::g_headsetHz);
+    onCap = perfgov::DetectCap(onIv, 1.5, 8.0, 20, perfgov::g_headsetHz);
+  }
+  const double lateMs = PacingBudgetOf(offCap, onCap, perfgov::g_headsetHz).lateMs;
 
   SYSTEMTIME st;
   GetLocalTime(&st);
@@ -176,14 +334,19 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, bool restore
     fprintf(csv,
             "block,on,seconds,frames,fps,frame_ms,p95_ms,process_cpu_ms_per_frame,"
             "collect_thread_cpu_ms_per_frame,collect_ms,periph_renderables,focus_renderables,gpu_util,"
-            "render_thread_cpu_ms_per_frame,render_thread_busy_pct,pass_ms_per_frame,gbuffer_pass_ms_per_frame\n");
+            "render_thread_cpu_ms_per_frame,render_thread_busy_pct,pass_ms_per_frame,gbuffer_pass_ms_per_frame,"
+            "worst_ms,p99_ms,p999_ms,late_frames,late_over_ms\n");
     for (size_t i = 0; i < blocks.size(); ++i) {
       const BlockMetrics& m = ms[i];
-      fprintf(csv, "%zu,%d,%.2f,%llu,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.0f,%.0f,%.1f,%.3f,%.1f,%.3f,%.3f\n", i,
+      fprintf(csv, "%zu,%d,%.2f,%llu,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.0f,%.0f,%.1f,%.3f,%.1f,%.3f,%.3f", i,
               blocks[i].on ? 1 : 0, blocks[i].seconds,
               static_cast<unsigned long long>(blocks[i].frames), m.fps, m.frameMs, m.p95Ms,
               m.procCpuMs, m.rtCpuMs, m.collectMs, m.periph, m.focus, m.gpuUtil, m.renderCpuMs, m.renderBusyPct,
               m.passMs, m.gbPassMs);
+      // Frame pacing, at the end so that the columns before keep their places; empty = not given.
+      const Pacing p = blocks[i].frames ? PacingOf(blocks[i].intervalsMs, lateMs) : Pacing{};
+      for (const float v : {p.worst, p.p99, p.p999}) v < 0 ? fprintf(csv, ",") : fprintf(csv, ",%.3f", v);
+      p.frames && lateMs > 0 ? fprintf(csv, ",%zu,%.3f\n", p.late, lateMs) : fprintf(csv, ",,\n");
     }
     fclose(csv);
   }
@@ -193,7 +356,7 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, bool restore
   struct Field {
     const char* name;
     double BlockMetrics::*ptr;
-    bool optional;  // measurement kit: left out when no block measured it (-1)
+    bool optional;  // measurement kit: not taken in every A/B (a field no block measured, -1, is left out)
     bool quadOnly = false;  // a quad-view figure: left out of a whole-frame (stereo) comparison
   };
   const Field fields[] = {{"fps", &BlockMetrics::fps, false},
@@ -216,14 +379,6 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, bool restore
         "render-thread CPU per frame); the per-view figures are left out");
   // R30: a frame-rate cap in both states (VD/SteamVR at refresh/N with SSW or a cap) pins fps: say so first.
   {
-    std::vector<float> offIv, onIv;
-    for (const auto& b : blocks) {
-      if (!b.frames) continue;
-      std::vector<float>& d = b.on ? onIv : offIv;
-      d.insert(d.end(), b.intervalsMs.begin(), b.intervalsMs.end());
-    }
-    const perfgov::Cap offCap = perfgov::DetectCap(offIv, 1.5, 8.0, 20, perfgov::g_headsetHz),
-                       onCap = perfgov::DetectCap(onIv, 1.5, 8.0, 20, perfgov::g_headsetHz);
     if (offCap.fps > 0 && onCap.fps > 0) {
       if (offCap == onCap)
         Log("NOTE: frame rate was locked at %.1f fps (refresh %d Hz / %d) in both OFF and ON blocks; fps cannot show "
@@ -237,58 +392,45 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, bool restore
             offCap.fps, offCap.hz, offCap.div, onCap.fps, onCap.hz, onCap.div);
     }
   }
+  {
+    std::string empty;
+    for (size_t i = 0; i < blocks.size(); ++i)
+      if (!blocks[i].frames)
+        empty += (empty.empty() ? "" : ", ") + std::to_string(i + 1) + (blocks[i].on ? " (ON)" : " (OFF)");
+    if (!empty.empty())
+      Log("NOTE: no frames counted in block %s of %zu: left out of every figure below (blocks count from 1 here, from 0 "
+          "in the csv file)",
+          empty.c_str(), blocks.size());
+  }
+  Log("NOTE: OFF and ON are means over all blocks; change is the mean of each ON block's own change against the OFF "
+      "blocks next to it, which takes out slow drift. The two can differ, even in sign");
   for (const Field& fd : fields) {
     if (wholeFrame && fd.quadOnly) continue;
-    if (fd.optional) {
-      bool any = false;
-      for (size_t i = 0; i < blocks.size(); ++i) any = any || (blocks[i].frames && ms[i].*fd.ptr >= 0);
-      if (!any) continue;
-    }
-    std::vector<double> diffsPct;
-    double sumOn = 0, sumOff = 0;
-    int nOn = 0, nOff = 0;
-    for (size_t i = 0; i < blocks.size(); ++i) {
-      double v = ms[i].*fd.ptr;
-      if (!blocks[i].frames) continue;
-      if (blocks[i].on) {
-        sumOn += v;
-        ++nOn;
-      } else {
-        sumOff += v;
-        ++nOff;
-      }
-      if (!blocks[i].on) continue;
-      double base = 0;
-      int nb = 0;
-      if (i > 0 && !blocks[i - 1].on && blocks[i - 1].frames) {
-        base += ms[i - 1].*fd.ptr;
-        ++nb;
-      }
-      if (i + 1 < blocks.size() && !blocks[i + 1].on && blocks[i + 1].frames) {
-        base += ms[i + 1].*fd.ptr;
-        ++nb;
-      }
-      if (!nb) continue;
-      base /= nb;
-      if (base != 0) diffsPct.push_back((v - base) / base * 100.0);
+    const FieldChange fc = ChangeOf(blocks, ms, fd.ptr);
+    if (!fc.nOff && !fc.nOn) continue;  // measured in no block
+    const std::vector<double>& diffsPct = fc.pct;
+    if (fc.tooFew) {  // not the form of a figure: the readers then have no row for it
+      Log("  %-28s OFF %9.3f  ON %9.3f  change  too few values (pairs: %zu)", fd.name, fc.off, fc.on, diffsPct.size());
+      continue;
     }
     double mean = 0, sd = 0;
     for (double d : diffsPct) mean += d;
-    if (!diffsPct.empty()) mean /= diffsPct.size();
+    mean /= diffsPct.size();
     for (double d : diffsPct) sd += (d - mean) * (d - mean);
-    if (diffsPct.size() > 1) sd = std::sqrt(sd / (diffsPct.size() - 1));
+    sd = std::sqrt(sd / (diffsPct.size() - 1));
     // 95% interval with Student's t for n-1 degrees of freedom (short runs
     // have few pairs, so a fixed t would overstate the confidence).
     static const double kT95[] = {0, 12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18};
-    size_t dof = diffsPct.size() > 1 ? diffsPct.size() - 1 : 0;
+    const size_t dof = diffsPct.size() - 1;
     double t95 = dof < sizeof(kT95) / sizeof(kT95[0]) ? kT95[dof] : 2.10;
-    double ci = diffsPct.size() > 1 ? t95 * sd / std::sqrt(static_cast<double>(diffsPct.size())) : 0;
-    bool significant = diffsPct.size() > 1 && std::fabs(mean) > ci;
-    Log("  %-28s OFF %9.3f  ON %9.3f  change %+6.2f%% +/- %.2f%% %s", fd.name,
-        nOff ? sumOff / nOff : 0.0, nOn ? sumOn / nOn : 0.0, mean, ci,
+    const double ci = t95 * sd / std::sqrt(static_cast<double>(diffsPct.size()));
+    const bool significant = std::fabs(mean) > ci;
+    Log("  %-28s OFF %9.3f  ON %9.3f  change %+6.2f%% +/- %.2f%% %s", fd.name, fc.off, fc.on, mean, ci,
         significant ? "(significant)" : "(within noise)");
   }
-  Log("==== end of bench, optimisation restored to %s ====", restoreOn ? "ON" : "OFF");
+  const bool frameGen = GetModuleHandleW(L"XR_APILAYER_XRFrameBridge_diagnostic.dll") != nullptr;
+  for (const std::string& l : PacingLines(blocks, offCap, onCap, perfgov::g_headsetHz, frameGen)) Log("%s", l.c_str());
+  Log("==== end of bench: %s ====", after);
 }
 
 std::atomic<int> g_benchActiveMode{0};  // read by SetBenchVariant
@@ -356,6 +498,9 @@ bool RunBenchmark(int mode, bool beeps) {
   }
   Log("bench: start, %d blocks x %d s (settle %.1f s), alternating OFF/ON", blocks, blockMs / 1000,
       settleMs / 1000.0);
+  if (blocks < 8)
+    Log("bench: [Bench] Blocks under 8: one discarded block, or 4 blocks, leave fewer than %zu pairs and the report then "
+        "gives no percentages", kMinPairs);
   if (beeps) {
     Chime(800, 100);
     Chime(1200, 100);
@@ -530,7 +675,14 @@ bool RunBenchmark(int mode, bool beeps) {
     return false;
   }
   Log("bench: TSC %.0f MHz", tscHz / 1e6);
-  Summarize(done, tscHz, restoreOn,
+  Summarize(done, tscHz,
+            mode == 0    ? (restoreOn ? "the peripheral exclusion is ON again, as before the test"
+                                      : "the peripheral exclusion is OFF again, as before the test")
+            : mode == 11 ? (g_engineOff.load() ? "the engine optimizations stay OFF, as before the test"
+                                               : "the engine optimizations are ON again as configured")
+            : mode == 1 || mode == 4 || mode == 32 ? "the tested part is off again"  // tests only, no setting of their own
+            : g_engineOff.load() ? "the tested part is back as it was, the engine optimizations OFF"
+                                 : "the tested part is back as configured",
             mode == 1   ? "collect threads (OFF = DCS default, ON = ThreadsB)"
             : mode == 2 ? "shader time cache OFF/ON"
             : mode == 3 ? "culling partition 12 -> 16 tasks"
