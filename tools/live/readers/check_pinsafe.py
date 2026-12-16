@@ -4,7 +4,7 @@ check_treeswait.py, whose payload line "pinned past the 2 ms budget" the new pin
   py -3 -I check_pinsafe.py --run <rcsmoke round> | --selftest
 
 Written before any start of cand-r12l. PASS needs all of, in the smoke's DcsQvCull.log:
-  the pin        part A of readout_pinblock.py (hook in mode 1, coverage kept, 512 places, no buffer on a slow address);
+  the pin        part A of readout_pinblock.py (hook in mode 1, coverage kept, 8192 places (512 until cand-r12l), no buffer on a slow address);
   rule on        "trees by limit: on ([D3D] TreesByLimit=3)";
   not waiting    at the end of no leg the rule's last state is "waiting".
 Exit 0 PASS, 1 FAIL, 2 no data. Read only.
@@ -42,7 +42,7 @@ def selftest():
     t0 = dt.datetime(2026, 12, 16, 10)
     at = lambda s: t0 + dt.timedelta(seconds=s)
     hook = (at(1), 'vb pin: CreateBuffer hook in at payload start, mode 1 (x)')
-    prep = (at(2), 'vb pin: places prepared outside a mission load: 512 fast ones free for DCS, 498 slow ones parked (1010 made, 6.20 ms on the render thread, first query 0.8 ms)')
+    prep = (at(2), 'vb pin: places prepared outside a mission load: 8192 fast ones free for DCS, 8191 slow ones parked (16383 made, 72.40 ms on the render thread, first query 0.8 ms)')
     load = lambda slow: (at(5), f'vb pin: load total: 9 billboard-size VBs (720 B IMMUTABLE), {9 - slow} pinned to a fast address, {slow} fallback (no fast address {slow}, '
                                 'probe failed 0); 0 not checked yet, 0 on another device; 4 other buffers of 513-768 B; x')
     on, w = (at(6), ON + ': judged'), WAIT + '[D3D] TreesByLimit=3): 1 of 3 billboard VBs have no fast address; x'

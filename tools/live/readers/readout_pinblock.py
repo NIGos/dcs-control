@@ -14,7 +14,7 @@ blocks and of defprofile in the short release round (the pilot's order for a qui
   A. THE PIN, from the module's log of the whole start. Each must hold, else the verdict is FAIL (pin: ...), also when the timing is INVALID:
      hook     "vb pin: CreateBuffer hook in" with mode 1, without "the spread keeps its hook this session"; no "OFF for this session",
               no "CreateBuffer hook out", no "refused" line of the pin;
-     places   a "places prepared" line, none of them with "stopped early", the first with 512 fast places or more;
+     places   a "places prepared" line, none of them with "stopped early", the first with 8192 fast places or more (512 until the amendment);
      buffers  at least one billboard buffer, 0 fallback, summed over every "load total" line (they are per window; the numbers add up);
               at most as many without a check at the end as the last line says.
      Reported beside it: places prepared before the load yes / no (the line against dcs.log's loadMission; the rig starts DCS with
@@ -33,6 +33,9 @@ blocks and of defprofile in the short release round (the pilot's order for a qui
      GO / PASS need the start proof (flying, the mission, a clean exit), else NOT RESOLVED.
      Reported: render thread ms per frame ON - OFF. The old pin in the same test (20261214-1434, 10 pairs): frame interval -0.900 ms
      [-1.102, -0.698], render thread -0.89 ms. Whether this start's interval overlaps it is said, no verdict.
+  AMENDMENT 2026-12-16, after the smoke of cand-r12l (round 20261216-0947: 100 of 247 tree buffers slow, the 512 places used up by
+  3302 other buffers) and before any start of cand-r12n, whose pin prepares 8192 places: the first preparation must have 8192 fast places
+  (was 512), and "at most N of 8192 prepared places used" is reported. Nothing else changed; no limit was loosened.
   --early stops the start (INVALID class only) as vg_cpu does, at the third block; a billboard buffer on a slow address is a result, no stop.
 """
 import argparse
@@ -51,12 +54,13 @@ import readout_block2 as rb2    # noqa: E402
 import readout_verify2933 as v33  # noqa: E402
 
 ITEM, ARM = 'pinblock', 'pb'
-MIN_PAIRS, PLACES = 5, 512
+MIN_PAIRS, PLACES = 5, 8192
 REF = (-1.102, -0.698)
 HOOK_RX = re.compile(r'vb pin: CreateBuffer hook in\b.*\bmode 1\b')
 BAD_RX = re.compile(r'vb pin: (OFF for this session.*|CreateBuffer hook out.*|.*\brefused\b.*|.*the spread keeps its hook this session.*|the chain the CreateBuffer.*|.*held by another hook.*)')
 PREP_RX = re.compile(r'vb pin: places prepared (INSIDE|outside) a mission load: (\d+) fast ones free for DCS, (\d+) slow ones parked \((\d+) made, ([\d.]+) ms')
 LOAD_RX = re.compile(r'vb pin: load total: (\d+) billboard-size VBs \(720 B IMMUTABLE\), (\d+) pinned to a fast address, (\d+) fallback .*?; (\d+) not checked yet')
+USED_RX = re.compile(r'at most (\d+) of (\d+) prepared places used')
 THREAD_RX = re.compile(r"vb pin: threads: places prepared on \d+, addresses last checked on \d+, DCS's render passes on \d+: same thread (\w+); (\d+) change")
 OTHER_RX = re.compile(r'(\d+) other buffers of 513-768 B')
 MISSION_RX = re.compile(r'^(\S+ \S+) INFO .*loadMission (?!Done)\S')
@@ -121,6 +125,9 @@ def pin_rows(tl, load):
     odd = [l for m, l in th if not m or m.group(1) != 'yes' or m.group(2) != '0']
     f['look'] = (odd[0][odd[0].find('vb pin:'):][:200] if odd else '' if th else 'no line on the thread of the address checks')
     notes.append('address checks on DCS\'s render thread: ' + (f'LOOK BEFORE THE RELEASE: {f["look"]}' if f['look'] else f'yes, in {len(th)} line(s), no change of thread'))
+    used = [(int(m.group(1)), m.group(2)) for _, l in tl if 'vb pin: load total:' in l for m in [USED_RX.search(l)] if m]
+    f['placesUsed'] = max(used)[0] if used else None
+    notes.append(f'prepared places used: at most {max(used)[0]} of {max(used)[1]}' if used else 'prepared places used: not in the log')
     if tot and not seen:
         bad.append('no billboard buffer was created')
     if fall:
