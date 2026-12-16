@@ -36,6 +36,9 @@ blocks and of defprofile in the short release round (the pilot's order for a qui
   AMENDMENT 2026-12-16, after the smoke of cand-r12l (round 20261216-0947: 100 of 247 tree buffers slow, the 512 places used up by
   3302 other buffers) and before any start of cand-r12n, whose pin prepares 8192 places: the first preparation must have 8192 fast places
   (was 512), and "at most N of 8192 prepared places used" is reported. Nothing else changed; no limit was loosened.
+  AMENDMENT 2026-12-16 (2), before any start of cand-r12n: a "places prepared" line between mission start and mission stop is a FAIL of
+  the pin (its 60 to 90 ms would be a hitch in flight or on the F10 map). Start = dcs.log's "loadMission Done", stop = its "Dispatcher: Stop"
+  (none: the end of the log). The line can come 1 s after the work, so the first 2 s after the start do not count.
   --early stops the start (INVALID class only) as vg_cpu does, at the third block; a billboard buffer on a slow address is a result, no stop.
 """
 import argparse
@@ -60,6 +63,8 @@ HOOK_RX = re.compile(r'vb pin: CreateBuffer hook in\b.*\bmode 1\b')
 BAD_RX = re.compile(r'vb pin: (OFF for this session.*|CreateBuffer hook out.*|.*\brefused\b.*|.*the spread keeps its hook this session.*|the chain the CreateBuffer.*|.*held by another hook.*)')
 PREP_RX = re.compile(r'vb pin: places prepared (INSIDE|outside) a mission load: (\d+) fast ones free for DCS, (\d+) slow ones parked \((\d+) made, ([\d.]+) ms')
 LOAD_RX = re.compile(r'vb pin: load total: (\d+) billboard-size VBs \(720 B IMMUTABLE\), (\d+) pinned to a fast address, (\d+) fallback .*?; (\d+) not checked yet')
+FLOWN_RX = re.compile(r'^(\S+ \S+) INFO\s+Dispatcher \(Main\): (loadMission Done|Stop\b)')
+START_S = 2.0
 USED_RX = re.compile(r'at most (\d+) of (\d+) prepared places used')
 THREAD_RX = re.compile(r"vb pin: threads: places prepared on \d+, addresses last checked on \d+, DCS's render passes on \d+: same thread (\w+); (\d+) change")
 OTHER_RX = re.compile(r'(\d+) other buffers of 513-768 B')
@@ -81,7 +86,23 @@ def load_begin(arm):
     return None
 
 
-def pin_rows(tl, load):
+def missions(arm):
+    """[(start, stop or None)] of the missions flown, local time, from dcs.log (UTC)."""
+    out = []
+    for l in rb.lines(os.path.join(arm, 'dcs.log')):
+        m = FLOWN_RX.match(l)
+        if not m:
+            continue
+        t = rb.naive(m.group(1).replace(' ', 'T') + '+00:00')
+        if m.group(2) == 'Stop':
+            if out and out[-1][1] is None:
+                out[-1] = (out[-1][0], t)
+        else:
+            out.append((t, None))
+    return out
+
+
+def pin_rows(tl, load, flown=()):
     """-> (problems, notes, facts)."""
     bad, notes, f = [], [], {}
     if not any(HOOK_RX.search(l) for _, l in tl):
@@ -110,6 +131,11 @@ def pin_rows(tl, load):
                      + (f' (line {abs(s):.1f} s {"before" if s < 0 else "after"} the load began; it can be up to 1 s late)' if s is not None else '')
                      + (f', {(first - t).total_seconds():.0f} s before the rule first saw a billboard buffer' if first and first > t else '')
                      + f'; the log line itself says {m.group(1)}, which is no proof; {m.group(2)} fast, {m.group(3)} slow, {m.group(5)} ms on the render thread; {len(prep)} preparation(s)')
+    mid = [t for t, l in tl if 'vb pin: places prepared' in l and any(s + dt.timedelta(seconds=START_S) < t and (e is None or t < e) for s, e in flown)]
+    f['preparedInMission'] = len(mid)
+    if mid:
+        bad.append(f'places prepared during a mission, {len(mid)} time(s), first at {mid[0]:%H:%M:%S}')
+    notes.append(f'places prepared between mission start and stop: {len(mid) if flown else "not known (no mission start in dcs.log)"}')
     tot = [LOAD_RX.search(l) for _, l in tl if 'vb pin: load total:' in l]
     oth = [OTHER_RX.search(l) for _, l in tl if 'vb pin: load total:' in l]
     if not tot or not all(tot):
@@ -179,7 +205,7 @@ def main(argv=None):
             st = f'NO DATA ({ARM} not flown)'
         else:
             tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
-            bad, pn, facts = pin_rows(tl, load_begin(arm))
+            bad, pn, facts = pin_rows(tl, load_begin(arm), missions(arm))
             notes += ['PIN: ' + x for x in pn]
             errs = rb.arm_errors([arm])
             s0, s, r, inval, ne, no = vg.judge_arm(c, arm, 'vg_cpu', notes)

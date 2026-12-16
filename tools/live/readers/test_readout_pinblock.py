@@ -45,6 +45,9 @@ def start(tag, hook=HOOK, prep=PREP, loads=None, extra=(), load_at=-120.0, prep_
     dl = os.path.join(n, 'dcs.log')
     t = (T['DAY'] + T['dt'].timedelta(seconds=T0 + load_at)).astimezone(T['dt'].timezone.utc)
     x = re.sub(r'^\S+ \S+(?= INFO    Dispatcher)', f'{t:%Y-%m-%d %H:%M:%S}.000', open(dl, encoding='utf-8').read(), count=1, flags=re.M)
+    for s, w in ((T0 - 45, 'loadMission Done: Control passed to the player'), (T0 + 5000, 'Stop')):
+        t = (T['DAY'] + T['dt'].timedelta(seconds=s)).astimezone(T['dt'].timezone.utc)
+        x = x.rstrip('\n') + f'\n{t:%Y-%m-%d %H:%M:%S}.000 INFO    Dispatcher (Main): {w}\n'
     open(dl, 'w', encoding='utf-8').write(x)
     return run, n
 
@@ -64,7 +67,7 @@ def check(ok, what, detail=''):
 
 v, md, f, out = read(start('go')[0])
 check(v == 'GO' and f['hookOut'] == 6 and f['fast'] == f['seen'] == 171 and f['others'] == 80 and f['placesBeforeLoad'] is False, 'the planned start -> GO, 6 of 6 hook out, 171 of 171 fast, places not before the load', (v, f, md))
-check('intervals overlap' in md and out.count('REPORT PIN') == 6 and f['placesUsed'] == 3549, 'the six pin rows and the old gain are printed', out)
+check('intervals overlap' in md and out.count('REPORT PIN') == 7 and f['placesUsed'] == 3549, 'the seven pin rows and the old gain are printed', out)
 check(read(start('menu', load_at=-90.0)[0])[2]['placesBeforeLoad'] is True, 'load after the preparation -> before the load: yes')
 check(read(start('inside', prep=PREP.replace('outside', 'INSIDE'), load_at=-90.0)[0])[2]['placesBeforeLoad'] is False, 'INSIDE -> no')
 for tag, th in (('other', THREAD.replace('passes on 4711: same thread yes', 'passes on 99: same thread NO')), ('moved', THREAD.replace('; 0 change', '; 2 change')), ('none', None)):
@@ -74,6 +77,7 @@ for tag, kw, want in (('gap', dict(hook=HOOK + GAP), 'keeps its hook'), ('noprep
                       ('early', dict(prep=PREP + '; stopped early: a create or an address query failed, or the pin went out'), 'stopped early'),
                       ('slow', dict(loads=[load(169, 168, slow=1)]), '1 billboard buffer(s) on a slow'), ('unchecked', dict(loads=[load(169, 160, pend=9), load(0, 0)]), '9 billboard buffer(s) never'),
                       ('none', dict(loads=[load(0, 0)]), 'no billboard buffer'), ('noload', dict(loads=[]), '0 load total'),
+                      ('inflight', dict(extra=[(T0 + 200, PREP)]), 'places prepared during a mission, 1 time(s)'),
                       ('off', dict(extra=[(T0 + 60, 'vb pin: OFF for this session (a fault in the render thread\'s part): the spread covers the billboards')]), 'OFF for this session'),
                       ('out', dict(extra=[(T0 + 60, 'vb pin: CreateBuffer hook out (key 0 or kill switch); the spread keeps its hook for the rest of the session')]), 'hook out'),
                       ('old', dict(loads=['vb pin: load total: 3 billboard-size VBs (720 B IMMUTABLE), 3 pinned to a fast address, 0 fallback (no fast address 0, budget 0, probe failed 0, create failed 0); candidates 6 created']), 'in the new form'),

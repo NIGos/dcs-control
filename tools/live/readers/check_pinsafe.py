@@ -4,7 +4,8 @@ check_treeswait.py, whose payload line "pinned past the 2 ms budget" the new pin
   py -3 -I check_pinsafe.py --run <rcsmoke round> | --selftest
 
 Written before any start of cand-r12l. PASS needs all of, in the smoke's DcsQvCull.log:
-  the pin        part A of readout_pinblock.py (hook in mode 1, coverage kept, 8192 places (512 until cand-r12l), no buffer on a slow address);
+  the pin        part A of readout_pinblock.py (hook in mode 1, coverage kept, 8192 places (512 until cand-r12l), no buffer on a slow address,
+                 no places prepared between mission start and stop);
   rule on        "trees by limit: on ([D3D] TreesByLimit=3)";
   not waiting    at the end of no leg the rule's last state is "waiting".
 Exit 0 PASS, 1 FAIL, 2 no data. Read only.
@@ -23,9 +24,9 @@ import readout_rcsmoke as rs    # noqa: E402
 ON, WAIT = 'trees by limit: on ([D3D] TreesByLimit=3)', 'trees by limit: waiting ('
 
 
-def judge(tl, legs, load=None):
+def judge(tl, legs, load=None, flown=()):
     """tl = [(time, line)], legs = [(n, start, end)] -> (problems, notes)."""
-    bad, notes, _ = pb.pin_rows(tl, load)
+    bad, notes, _ = pb.pin_rows(tl, load, flown)
     st = [(t, 'on' if ON in l else 'waiting', l) for t, l in tl if ON in l or WAIT in l]
     if not any(s == 'on' for _, s, _ in st):
         bad.append('the rule never came on (no "trees by limit: on ([D3D] TreesByLimit=3)")')
@@ -52,6 +53,8 @@ def selftest():
              (ok + [on, (at(50), w), (at(105), on[1])], False), ([hook, prep, load(1), on], False), ([prep, load(0), on], False), ([hook, load(0), on], False), ([], False)]
     wrong = [i for i, (tl, good) in enumerate(cases) if (not judge(sorted(tl), legs)[0]) != good]
     wrong += [] if judge(ok + [on], [])[0] else ['no legs']
+    fl = [(at(8), at(100)), (at(108), None)]
+    wrong += [f'mission {x}' for x, good in ((9, True), (50, False), (104, True), (109, True), (150, False)) if (not judge(sorted(ok + [on, (at(x), prep[1])]), legs, None, fl)[0]) != good]
     print('selftest', 'ok' if not wrong else f'WRONG {wrong}')
     return 1 if wrong else 0
 
@@ -68,7 +71,7 @@ def main():
     if not log:
         print(f'CHECK pinsafe: NO DATA ({a.run})')
         return 2
-    bad, notes = judge(rb.timed(arm, log), rs.leg_bounds(arm), pb.load_begin(arm))
+    bad, notes = judge(rb.timed(arm, log), rs.leg_bounds(arm), pb.load_begin(arm), pb.missions(arm))
     print(f'CHECK pinsafe: {"FAIL: " + "; ".join(bad) if bad else "PASS"} | {"; ".join(notes)}')
     return 1 if bad else 0
 
