@@ -1883,7 +1883,7 @@ void UninstallHarness() {
       dev->AddRef(), c->AddRef();
       dmask::g_masksOn = true, dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_instr = false;
       fd::g_mkBroken = false, fd::g_mkFailLogs = 0;
-      fd::g_fault = false, fd::g_faultSite = 0;
+      fd::g_fault = false, fd::g_faultSite = 0, fd::g_faultLogged = false;
       fd::g_fault.SetStop(false);
       fd::g_installed = true;
     };
@@ -2036,7 +2036,134 @@ void UninstallHarness() {
         Check(had && in && kept && masks && !fault && armedSince == armOnly && forwards && refused && fin && gone && refs,
               armOnly ? "fixation depth uninstall: what a stuck boundary callback armed afterwards only forwards and goes out with the rest"
                       : "fixation depth uninstall: a stuck boundary callback keeps everything, then leaves nothing armed");
-      fd::g_fault = false, fd::g_faultSite = 0;
+      fd::g_fault = false, fd::g_faultSite = 0, fd::g_faultLogged = false;
+    }
+    // 4. The render thread's calls that have a count of their own: the xrEndFrame commit, cockpit ipd's observer (its
+    // count held as ObserverBody does), an overlay replay. ctxThen: the context the call still finds. plant: as before.
+    namespace ck = fd::ckipd;
+    static std::atomic<bool> inside, go;
+    static std::atomic<void*> ctxThen;
+    static auto hold = [] {
+      inside = true;
+      while (!go.load()) Sleep(1);
+      ctxThen = fd::g_s.ctx;
+    };
+    const auto xeOrig0 = fd::cmask::g_xeOrig;
+    const auto xeNext0 = fd::cmask::g_xeNext.load();
+    const auto tap0 = fcttap::g_xrEnd.load();
+    const bool ckOn0 = ck::g_on.load(), pass0 = ck::ocpu::g_passThrough.load();
+    const int ocpu0 = ck::ocpu::g_state.load();
+    const char* const kinds[3] = {"the xrEndFrame commit", "cockpit ipd's observer", "an overlay replay"};
+    for (int kind = 0; kind < 3; ++kind)
+      for (const bool plant : {true, false}) {
+        install();
+        Boundary(tp, true);
+        Bind(c, sc, em);
+        Issue(c, em);
+        Boundary(tp, false);
+        inside = go = false, ctxThen = nullptr;
+        if (kind == 2) ck::ocpu::g_state = ck::ocpu::kStateOn;
+        std::thread t([&] {
+          ptiming::g_topTid = GetCurrentThreadId();
+          if (kind == 0) {
+            alignas(8) uint8_t info[40] = {};
+            *reinterpret_cast<int32_t*>(info) = 12;
+            fcttap::g_xrEnd = [](const void*) { hold(); };
+            fd::cmask::g_xeNext = nullptr;
+            fd::cmask::g_xeOrig = [](void*, const void*) -> int32_t { return 0; };
+            fd::cmask::g_xeOn = true;
+            fd::cmask::H_EndFrame(nullptr, info);
+          } else {
+            std::atomic<int>& n = kind == 1 ? ck::g_busy : ck::ocpu::g_replayBusy;
+            n.fetch_add(1);
+            hold();
+            n.fetch_sub(1);
+          }
+        });
+        const bool in = waitFor(inside);
+        fd::Uninstall();
+        const bool kept = fd::g_keptInside.load() && fd::g_s.ctx == c && fd::g_lmMask.Any() && !fd::FinishUninstall(true);
+        if (plant) fd::ReleaseAfterUninstall(true);
+        go = true;
+        t.join();
+        const bool same = ctxThen.load() == c;
+        const bool fin = fd::FinishUninstall(true) && !fd::g_keptInside.load();
+        const bool gone = !fd::g_s.ctx && !fd::g_lmMask.Any() && !fd::g_fault.Stopped() && noHooks();
+        c->ClearState();
+        const bool refs = Refs(sc.rtv) == r0[0] && Refs(sc.dsv) == r0[1];
+        printf("  %s inside (planted %d): in %d, kept %d, context still there %d, finished %d, gone %d, refs %d\n", kinds[kind], plant,
+               in, kept, same, fin, gone, refs);
+        Check(plant ? in && kept && !same : in && kept && same && fin && gone && refs,
+              (std::string("fixation depth uninstall: ") + (plant ? "planted: released under " : "everything is kept for ") + kinds[kind] +
+               (plant ? ", which then finds no context" : " until it has ended, then released"))
+                  .c_str());
+      }
+    fcttap::g_xrEnd = tap0;
+    fd::cmask::g_xeNext = xeNext0, fd::cmask::g_xeOrig = xeOrig0;
+    ck::ocpu::g_state = ocpu0, ck::ocpu::g_passThrough = pass0;
+    ck::g_on = ckOn0;
+
+    // 5. What follows a kept uninstall, by the config thread's own ways: Tick with every output off, Tick with one on
+    // (Install refuses), a fault latched meanwhile, a re-arm's late write, the payload stop while the call is inside.
+    {
+      const auto orig0 = ptiming::g_orig;
+      ptiming::g_orig = nullptr;  // Install ends there: no real install in this test
+      const bool cfg0 = dmask::g_masksCfg.load(), cone0 = fd::g_coneOn.load(), grid0 = fd::g_gridOn.load();
+      const bool far0 = fd::fdexport::g_on.load();
+      dmask::g_masksCfg = false;
+      auto tick = [&](bool cone) { fd::Tick(cone, false, 0, L"", false, L""); };
+      for (const bool stop : {false, true}) {
+        tick(false);
+        install();
+        Boundary(tp, true);
+        Bind(c, sc, em);
+        Issue(c, em);
+        Boundary(tp, false);
+        inside = go = false;
+        std::thread t([&] {
+          fd::HookBusy busy;
+          hold();
+          fd::g_fault = true;  // as its SEH would
+        });
+        const bool in = waitFor(inside);
+        auto held = [&] {
+          return fd::g_keptInside.load() && !fd::g_installed.load() && fd::g_s.ctx == c && fd::g_lmMask.Any() && fd::g_fault.Stopped();
+        };
+        tick(false);
+        const bool off = held();
+        tick(true);
+        const bool refused = held();
+        if (stop) fd::Shutdown();
+        const bool stopped = held();
+        // UsRearm, stalled between its stop check and its write.
+        const bool slots = fd::UsSlots();
+        void* const usWas = vt[fd::g_usSlot];
+        fd::g_usOrig = reinterpret_cast<fd::UsFn>(usWas);
+        d3ds::WriteTablePointer(&vt[fd::g_usSlot], reinterpret_cast<void*>(&fd::UsHook));
+        go = true;
+        t.join();
+        const bool faulted = fd::g_fault.load() && fd::g_fault.Stopped();
+        const bool left = fd::EntriesOutAndWait(0) && vt[fd::g_usSlot] == reinterpret_cast<void*>(&fd::UsHook);
+        StartReportCapture();
+        if (stop) fd::Shutdown();
+        else tick(true);
+        const std::string log = StopReportCapture();
+        const bool gone = !fd::g_keptInside.load() && !fd::g_installed.load() && !fd::g_s.ctx && !fd::g_lmMask.Any() &&
+                          !fd::g_fault.Stopped() && noHooks();
+        const bool swept = vt[fd::g_usSlot] == usWas, logged = Count(log, "fixation depth: fault latched") == 1;
+        c->ClearState();
+        const bool refs = Refs(sc.rtv) == r0[0] && Refs(sc.dsv) == r0[1];
+        printf("  after a kept uninstall (%s): in %d, off %d, install refused %d, payload stop %d, fault %d, late entry left %d swept %d, gone %d, logged %d, refs %d\n",
+               stop ? "payload stop" : "Tick", in, off, refused, stopped, faulted, left, swept, gone, logged, refs);
+        Check(in && off && refused && stopped && faulted && slots && left && swept && gone && logged && refs,
+              stop ? "fixation depth uninstall: a payload stop while a call is inside releases nothing; a stop after it has left does"
+                   : "fixation depth uninstall: Tick keeps everything and refuses to install while a call is inside, releases once it has "
+                     "left; a fault latched meanwhile is logged, an entry written late is taken out");
+        fd::g_fault = false, fd::g_faultSite = 0, fd::g_faultLogged = false;
+      }
+      tick(false);
+      ptiming::g_orig = orig0;
+      dmask::g_masksCfg = cfg0, fd::g_coneOn = cone0, fd::g_gridOn = grid0, fd::fdexport::g_on = far0;
     }
     ptiming::g_topTid = tid0;
     fd::g_s = state0;

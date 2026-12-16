@@ -7000,12 +7000,14 @@ bool Start() {
 // split-draw hooks count themselves in it before they read g_on), makes the
 // render thread leave every object below alone before it is released or reset.
 // outerDrained: fixation depth's boundary callback left within its wait (C4: else nothing below is released either).
-void Stop(bool outerDrained = true) {
+// False: a call may still be inside (the callback, our observer or upload hooks, an overlay replay): fixation depth
+// keeps its objects too and calls this again.
+bool Stop(bool outerDrained = true) {
   const bool was = g_on.exchange(false);
   NoteDroppedShift();  // the last frame sent a shift its successor will not correct: a motion reset
   g_draining = false;
   ocpu::Uninstall();  // the replay / filter slots back to DCS's, its hooks drained
-  const bool drained = ObserverOut() && outerDrained;
+  const bool drained = ObserverOut() && outerDrained && ocpu::g_state.load() != ocpu::kStatePass;
   if (drained) {
     CloseBoost();
     CloseAck(g_frame);  // flags 0 once, then unmapped
@@ -7032,6 +7034,7 @@ void Stop(bool outerDrained = true) {
   DumpWorkerStop();  // the queued frame-dump files written first
   g_faultLoggedCk = false;
   if (was) Log("cockpit ipd: off");
+  return drained;
 }
 
 uint64_t g_costFrames0 = 0;

@@ -924,7 +924,7 @@ void CloseBuried(bool all) {
 
 // Audit 2026-12-12 F10: calls inside H_EndFrame, which commits into the blocks below (declared here for UnmapBlock).
 std::atomic<int> g_xeBusy{0};
-// Unmaps a block view once no H_EndFrame call is inside (UninstallXr waits only 200 ms and reports nothing). A call
+// Unmaps a block view once no H_EndFrame call is inside (UninstallXr waits only 200 ms; fixation depth's Uninstall asks XrInside). A call
 // still inside after 2 s: the view stays mapped for the session (logged), as the frame contract's CloseBlock does,
 // instead of a write into an unmapped view that latched the export off.
 void UnmapBlock(void* v, const char* what) {
@@ -4687,6 +4687,9 @@ void Install() {
                                   : "");
 }
 
+// A call is still inside H_EndFrame (it commits with fixation depth's context and our objects). After UninstallXr a
+// call that comes in later only forwards.
+bool XrInside() { return g_xeBusy.load() != 0; }
 // fixation_depth.h Uninstall: first (the hook out, while the boundary callback still runs), then Release after the
 // callback drained.
 void UninstallHook() {

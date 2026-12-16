@@ -6108,6 +6108,23 @@ bool EntriesOutAndWait(int ms) {
   Sleep(20);   // a call that read our entry from the table before: most are in and out by now
   return StopRearmsAndWait(ms) && !g_armTable;
 }
+// FinishUninstall, with nothing inside: an entry of ours that a stalled re-arm or arm wrote after EntriesOutAndWait
+// had taken them out (no arm knows it any more) goes back to what it forwards to.
+void SweepEntries() {
+  if (!g_s.ctx) return;
+  void** const vt = *reinterpret_cast<void***>(g_s.ctx);
+  auto back = [vt](int slot, void* hook, void* orig) {
+    if (slot >= 0 && orig && vt[slot] == hook) FdWriteSlot(&vt[slot], orig);
+  };
+  back(g_usSlot, reinterpret_cast<void*>(&UsHook), reinterpret_cast<void*>(g_usOrig));
+  back(g_us1Slot, reinterpret_cast<void*>(&Us1Hook), reinterpret_cast<void*>(g_us1Orig));
+  back(g_omSlot, reinterpret_cast<void*>(&OmHook), reinterpret_cast<void*>(g_omOrig));
+  back(g_omUavSlot, reinterpret_cast<void*>(&OmUavHook), reinterpret_cast<void*>(g_omUavOrig));
+  back(g_vpSlot, reinterpret_cast<void*>(&VpHook), reinterpret_cast<void*>(g_vpOrig));
+  back(g_mkCsUavSlot, reinterpret_cast<void*>(&MkCsUavHook), reinterpret_cast<void*>(g_mkCsUavOrig));
+  for (int k = 0; k < fdexport::kDkCount; ++k) back(g_dSlot[k], DrawHookOf(k), g_dOrig[k]);
+  for (int k = 0; k < kTpCount; ++k) back(g_tpSlot[k], TogglePointHook(k), g_tpOrig[k]);
+}
 // The save block forgets targets it only borrowed from g_mkKeep.
 inline void MaskSavedUnborrow(MaskSaved& sv) {
   if (!sv.omKept) return;
@@ -8676,13 +8693,37 @@ void ReleaseAfterUninstall(bool keepExports) {
   g_fault.SetStop(false);
   Log("fixation depth: off");
 }
+// The latched fault, once per install.
+void LogFaultOnce() {
+  if (!g_fault.load() || g_faultLogged) return;
+  // R69: where (site = the SEH line in fixation_depth.h; the address as module + offset).
+  const uintptr_t at = g_faultAddr.load();
+  HMODULE mod = nullptr;
+  wchar_t name[MAX_PATH] = L"?";
+  if (at && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(at), &mod) && mod) {
+    wchar_t full[MAX_PATH] = {};
+    if (GetModuleFileNameW(mod, full, MAX_PATH)) {
+      const wchar_t* sl = wcsrchr(full, L'\\');
+      wcsncpy_s(name, sl ? sl + 1 : full, _TRUNCATE);
+    }
+  }
+  Log("fixation depth: fault latched (SEH at fixation_depth.h line %d, code 0x%08x, address %ls+0x%llx); "
+      "publishing stopped until the payload reloads",
+      g_faultSite.load(), g_faultCode.load(), name,
+      static_cast<unsigned long long>(mod ? at - reinterpret_cast<uintptr_t>(mod) : at));
+  g_faultLogged = true;
+}
 // What an uninstall kept for a call still inside goes once that call has left. True: nothing is kept.
 bool FinishUninstall(bool keepExports) {
   if (!g_keptInside.load()) return true;
-  if (g_busy.load() || !StopRearmsAndWait(0)) return false;
-  ckipd::Stop(true);  // again: the first one kept what the call may have been using, and its open pass
+  if (g_busy.load() || cmask::XrInside() || ckipd::g_busy.load() || !StopRearmsAndWait(0)) return false;
+  // Again: the first one kept what the call may have been using, and its open pass.
+  if (!ckipd::Stop(true)) return false;
   // A callback that was inside may have armed since (it had read the stop bit before it was set).
   if (!EntriesOutAndWait(0) || g_busy.load()) return false;
+  SweepEntries();
+  LogFaultOnce();  // one latched since the uninstall: the next install clears it
   Log("fixation depth: the call still running at the uninstall has ended: its objects released");
   ReleaseAfterUninstall(keepExports);
   g_keptInside = false;
@@ -8713,7 +8754,7 @@ void Uninstall(bool keepExports = true) {
   const bool cbDrained = !g_busy.load();
   if (!cbDrained) Log("fixation depth: the boundary callback was still running at the uninstall (1 s)");
   Sleep(50);  // a callback that loaded the pointer but had not entered yet (one later still finds g_installed false)
-  ckipd::Stop(cbDrained);  // gbpass observer out and drained, BoostOut unmapped, phase-2 objects released (C4: if drained)
+  const bool ckOut = ckipd::Stop(cbDrained);  // gbpass observer out and drained, BoostOut unmapped, phase-2 objects released (C4: if drained)
   g_ckWith = false;
   {
     std::lock_guard<std::mutex> lock(g_jobMutex);
@@ -8734,8 +8775,10 @@ void Uninstall(bool keepExports = true) {
   }
   if (!EntriesOutAndWait(drained ? 2000 : 0)) drained = false;
   // The boundary callback uses the same objects and is not counted in g_hookBusy. One that outlasted its wait may have
-  // armed until it left, so it takes this way too when it has ended since.
-  if (!drained || !cbDrained) {
+  // armed until it left, so it takes this way too when it has ended since. Nor are cockpit ipd's observer and overlay
+  // replays, and the xrEndFrame commit of the cockpit exports (its hook is out since the first line above).
+  const bool xrInside = cmask::XrInside();
+  if (!drained || !cbDrained || !ckOut || xrInside) {
     // Nothing is cleared or released under the call that is still inside: a draw of DCS's in the middle of a mask
     // replay or a tone-map swap still puts DCS's targets and shaders back.
     g_keptInside = true;
@@ -8744,7 +8787,10 @@ void Uninstall(bool keepExports = true) {
     ReleaseSRWLockExclusive(&::dmask::g_masksLock);
     if (cbDrained) InvalidateRecords();
     Log("fixation depth: %s still running at the uninstall: its objects are kept until it has ended",
-        cbDrained ? "a context hook was" : "the boundary callback was");
+        !cbDrained ? "the boundary callback was"
+        : !drained ? "a context hook was"
+        : xrInside ? "the xrEndFrame commit was"
+                   : "a cockpit ipd hook was");
     FinishUninstall(keepExports);
     return;
   }
@@ -9035,25 +9081,7 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
         static_cast<unsigned long long>(g_cycleBreaks.load()));
   }
   if (g_fault.load()) {
-    if (!g_faultLogged) {
-      // R69: where (site = the SEH line in fixation_depth.h; the address as module + offset).
-      const uintptr_t at = g_faultAddr.load();
-      HMODULE mod = nullptr;
-      wchar_t name[MAX_PATH] = L"?";
-      if (at && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   reinterpret_cast<LPCWSTR>(at), &mod) && mod) {
-        wchar_t full[MAX_PATH] = {};
-        if (GetModuleFileNameW(mod, full, MAX_PATH)) {
-          const wchar_t* sl = wcsrchr(full, L'\\');
-          wcsncpy_s(name, sl ? sl + 1 : full, _TRUNCATE);
-        }
-      }
-      Log("fixation depth: fault latched (SEH at fixation_depth.h line %d, code 0x%08x, address %ls+0x%llx); "
-          "publishing stopped until the payload reloads",
-          g_faultSite.load(), g_faultCode.load(), name,
-          static_cast<unsigned long long>(mod ? at - reinterpret_cast<uintptr_t>(mod) : at));
-    }
-    g_faultLogged = true;
+    LogFaultOnce();
     return;
   }
   const ULONGLONG now = GetTickCount64();
