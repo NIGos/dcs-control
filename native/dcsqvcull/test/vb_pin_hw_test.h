@@ -106,12 +106,15 @@ void RunMix(const Mix& m) {
     old.clear();
     made.insert(made.end(), got.begin(), got.end());
   };
+  NoteMissionEvent(2);
   load(230, m.others);
   RenderWork(c);  // the first draw after the load
   const Totals one = ReadTotals();
   for (size_t i = 0; i < made.size(); i += 2) Rel(made[i]);  // the mission ends: half of it goes, the next load is short
   c->Flush();
+  NoteMissionEvent(1);
   if (m.refill) g_prepareWant = true, RenderWork(c);
+  NoteMissionEvent(2);
   const int trees2 = m.fullSecond ? 230 : 6;
   load(trees2, m.fullSecond ? m.others : 30);
   RenderWork(c);
