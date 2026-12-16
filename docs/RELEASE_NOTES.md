@@ -36,6 +36,7 @@
 
 ## Fixed
 
+- DLSS 5 could stay off until DCS was restarted when Windows loaded its Direct3D 12 library at an unusual address.
 - Shadows of some objects could flicker for a frame while textures streamed in after a mission loaded or a slot change.
 - Sharp HUD could stay off until DCS restarted after switching the colour mode to Off in flight.
 - A rare crash when another tool hooks the same DCS graphics functions as the engine optimizations.
