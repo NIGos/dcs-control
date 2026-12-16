@@ -12,6 +12,9 @@ sealed record E2eFixture(ControlService Service, string Base, string Exe, string
 /// <paramref name="Started"/> its start time in ticks (0: unreadable).</summary>
 sealed class FakeDcsEntry(int pid, int session, bool exited = false, DcsWindow? window = null, bool refuse = false, bool ends = true, string? commandLine = null, long started = 0) : IDcsProcessEntry
 {
+    /// <summary>Added to a made-up process id: far above any id Windows gives out. A small one may belong to a real
+    /// process, which <see cref="DcsProcess.Hold"/> then opens and reports as a running DCS until it exits.</summary>
+    public const int NoProcess = 2_000_000_000;
     public int Kills, Disposed, WindowReads;
     public int Pid => pid;
     public int SessionId => session;

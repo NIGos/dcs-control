@@ -2056,13 +2056,13 @@ Test("End DCS ends only the DCS it warned about: one started since, also under a
         var now = DateTimeOffset.UnixEpoch;
         using var watch = new DcsStuckWatch(Timeout.InfiniteTimeSpan, () => now);
         // An old DCS with no window stays that way long enough to be offered: the offer names it.
-        var old = new FakeDcsEntry(4242, session, started: 100);
+        var old = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4242, session, started: 100);
         list = [old];
         for (var elapsed = TimeSpan.Zero; elapsed <= DcsStuckTracker.NoWindowPatience; elapsed += DcsStuckWatch.Interval) { watch.Read(); now += DcsStuckWatch.Interval; }
-        Require(watch.Read() == DcsHealth.NoWindow && watch.Judged.SequenceEqual([new DcsInstance(4242, 100)]), "offered, for the DCS it judged");
+        Require(watch.Read() == DcsHealth.NoWindow && watch.Judged.SequenceEqual([new DcsInstance(FakeDcsEntry.NoProcess + 4242, 100)]), "offered, for the DCS it judged");
         var judged = watch.Judged;
         // Between the offer and the confirm the old DCS exits and a new one starts, still without a window: nothing is ended.
-        var fresh = new FakeDcsEntry(4300, session, started: 200);
+        var fresh = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4300, session, started: 200);
         list = [fresh];
         var restarted = DcsProcess.EndStuck(judged);
         Require(restarted is { Restarted: true, Ended: 0, OnlyExited: false } && fresh.Kills == 0 && old.Kills == 0, "a DCS started since is not ended");
@@ -2079,28 +2079,28 @@ Test("End DCS ends only the DCS it warned about: one started since, also under a
             Require(t.Update(DcsHealth.NoWindow, at, [new(2, 2)]) == DcsHealth.NoWindow && t.Instances.SequenceEqual([new DcsInstance(2, 2)]), "offered after its own patience");
         }
         // The new DCS under the old one's id (Windows reuses ids): another start time, not the same DCS.
-        var reused = new FakeDcsEntry(4242, session, started: 300);
+        var reused = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4242, session, started: 300);
         list = [reused];
         Require(DcsProcess.EndStuck(judged) is { Restarted: true } && reused.Kills == 0, "a reused id is not the DCS it warned about");
         // The original DCS, back and answering: left running. Still stuck: ended. Gone: it had exited.
-        var back = new FakeDcsEntry(4242, session, window: new("DCS", "Digital Combat Simulator", true), started: 100);
+        var back = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4242, session, window: new("DCS", "Digital Combat Simulator", true), started: 100);
         list = [back]; Require(DcsProcess.EndStuck(judged) is null && back.Kills == 0, "the original DCS answering again is left running");
         list = [old]; Require(DcsProcess.EndStuck(judged) is { Ended: 1, Restarted: false } && old.Kills == 1, "the original DCS still stuck is ended");
         list = []; Require(DcsProcess.EndStuck(judged) is { Exited: 1, OnlyExited: true } r && DcsProcess.EndedMessage(r) == "DCS had already closed.", "the original DCS gone: it had exited");
         // Several DCS: the ones judged are ended; a third one started since means none is.
-        var a = new FakeDcsEntry(5000, session, started: 1); var b = new FakeDcsEntry(5001, session, window: new("DCS", "Digital Combat Simulator", false), started: 2);
+        var a = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5000, session, started: 1); var b = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5001, session, window: new("DCS", "Digital Combat Simulator", false), started: 2);
         list = [a, b];
         var both = DcsProcess.Instances();
-        Require(DcsProcess.Health() == DcsHealth.NotResponding && DcsInstance.SameSet(both, [new(5001, 2), new(5000, 1)]), "both judged");
-        var c = new FakeDcsEntry(5002, session, started: 3);
+        Require(DcsProcess.Health() == DcsHealth.NotResponding && DcsInstance.SameSet(both, [new(FakeDcsEntry.NoProcess + 5001, 2), new(FakeDcsEntry.NoProcess + 5000, 1)]), "both judged");
+        var c = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5002, session, started: 3);
         list = [a, b, c];
         Require(DcsProcess.EndStuck(both) is { Restarted: true } && a.Kills + b.Kills + c.Kills == 0, "a third DCS started since: none is ended");
         list = [b];
         Require(DcsProcess.EndStuck(both) is { Ended: 1, Exited: 1 } && b.Kills == 1 && a.Kills == 0, "one judged DCS gone, the other still stuck: that one is ended");
         // A dedicated server and another session's DCS are neither judged nor a restart, and never ended.
-        var d = new FakeDcsEntry(5003, session, started: 4); var server = new FakeDcsEntry(5100, session, commandLine: "DCS.exe --server --norender", started: 5); var other = new FakeDcsEntry(5101, session + 1, started: 6);
+        var d = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5003, session, started: 4); var server = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5100, session, commandLine: "DCS.exe --server --norender", started: 5); var other = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5101, session + 1, started: 6);
         list = [d, server, other];
-        Require(DcsProcess.Instances().SequenceEqual([new DcsInstance(5003, 4)]) && DcsProcess.EndStuck([new(5003, 4)]) is { Ended: 1, Restarted: false } && d.Kills == 1 && server.Kills == 0 && other.Kills == 0, "only this session's game DCS");
+        Require(DcsProcess.Instances().SequenceEqual([new DcsInstance(FakeDcsEntry.NoProcess + 5003, 4)]) && DcsProcess.EndStuck([new(FakeDcsEntry.NoProcess + 5003, 4)]) is { Ended: 1, Restarted: false } && d.Kills == 1 && server.Kills == 0 && other.Kills == 0, "only this session's game DCS");
         // An unreadable start time (0) is matched by the id alone.
         Require(new DcsInstance(1, 0).Same(new(1, 5)) && new DcsInstance(1, 5).Same(new(1, 0)) && !new DcsInstance(1, 4).Same(new(1, 5)) && !new DcsInstance(2, 5).Same(new(1, 5)), "start times");
         // Real start ticks are about 6.4e17, past JavaScript's 53-bit integers: they go to the page as a string and come back exact.
@@ -2115,7 +2115,7 @@ Test("End DCS ends only the DCS it warned about: one started since, also under a
         var cli = Make("end-dcs-cli-judged/DcsVr.Cli.exe", "cli");
         Require(DcsProcess.ElevatedEndStart(Path.GetDirectoryName(cli), [new(4242, 100), new(4243, 0)])!.ArgumentList.SequenceEqual([DcsProcess.EndCommand, DcsProcess.InstancesOption, "4242:100,4243:0"]), "elevated end-dcs names them");
         Require(DcsProcess.ElevatedEndStart(Path.GetDirectoryName(cli))!.ArgumentList.SequenceEqual([DcsProcess.EndCommand]), "without them as before");
-        var output = new StringWriter(); var late = new FakeDcsEntry(4400, session, started: 7);
+        var output = new StringWriter(); var late = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4400, session, started: 7);
         list = [late];
         Require(DcsProcess.EndFromCommand(output, judged) == DcsProcess.RestartedCode && output.ToString().Contains(DcsProcess.RestartedMessage, StringComparison.Ordinal) && late.Kills == 0, "the elevated command ends nothing either");
         Require(DcsProcess.EndFailure(new(0, 1, 0), true, DcsProcess.RestartedCode) == DcsProcess.RestartedMessage, "and the app says so");
@@ -2169,7 +2169,7 @@ Test("A DCS that has exited but is still listed (OpenKneeboard holds a handle to
         FakeDcsEntry[] list = [];
         DcsProcess.Source = () => list;
         // The reporter's case: DCS exited, the entry stays (no threads, no window, exit code set).
-        var zombie = new FakeDcsEntry(4242, session, exited: true);
+        var zombie = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4242, session, exited: true);
         list = [zombie];
         Require(!DcsProcess.AnyRunning() && !DcsProcess.AnyRunningHere() && DcsProcess.Running().Count == 0, "an exited DCS is not running");
         Require(DcsProcess.Health() == DcsHealth.NotRunning && zombie.WindowReads == 0, "nor read as a DCS with no window");
@@ -2185,24 +2185,24 @@ Test("A DCS that has exited but is still listed (OpenKneeboard holds a handle to
         Require(DcsProcess.EndFromCommand(output) == DcsProcess.EndedCode && output.ToString().Contains("already exited: 1", StringComparison.Ordinal), "the elevated command says the same");
         Require(DcsProcess.EndedMessage(new(1, 0, 0)) == "DCS ended.", "a real end is said as before");
         // A live DCS with no window (what ending it from Task Manager's app list leaves, GitHub #21) is still offered.
-        var noWindow = new FakeDcsEntry(4243, session);
+        var noWindow = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4243, session);
         list = [noWindow];
         Require(DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.NoWindow, "a live DCS with no window is still seen");
         var ended = DcsProcess.EndStuck();
         Require(ended is { Ended: 1, Exited: 0 } && noWindow.Kills == 1 && DcsProcess.EndedMessage(ended!) == "DCS ended.", "and ended");
         // Next to an exited one (the last flight's), the new DCS is the one read.
-        list = [new FakeDcsEntry(4242, session, exited: true), new FakeDcsEntry(4244, session, window: gameWindow)];
-        Require(DcsProcess.Running().Single().Pid == 4244 && DcsProcess.Health() == DcsHealth.Healthy, "the flying DCS next to an exited one is healthy");
-        list = [new FakeDcsEntry(4242, session, exited: true), new FakeDcsEntry(4245, session)];
+        list = [new FakeDcsEntry(FakeDcsEntry.NoProcess + 4242, session, exited: true), new FakeDcsEntry(FakeDcsEntry.NoProcess + 4244, session, window: gameWindow)];
+        Require(DcsProcess.Running().Single().Pid == FakeDcsEntry.NoProcess + 4244 && DcsProcess.Health() == DcsHealth.Healthy, "the flying DCS next to an exited one is healthy");
+        list = [new FakeDcsEntry(FakeDcsEntry.NoProcess + 4242, session, exited: true), new FakeDcsEntry(FakeDcsEntry.NoProcess + 4245, session)];
         Require(DcsProcess.Health() == DcsHealth.NoWindow, "and a stuck one next to it still stuck");
         // A crash window (GitHub #21) is still told apart, also next to an exited DCS.
-        var crashed = new FakeDcsEntry(4246, session, window: new("#32770", "DCS Crash", true));
-        list = [new FakeDcsEntry(4242, session, exited: true), crashed];
+        var crashed = new FakeDcsEntry(FakeDcsEntry.NoProcess + 4246, session, window: new("#32770", "DCS Crash", true));
+        list = [new FakeDcsEntry(FakeDcsEntry.NoProcess + 4242, session, exited: true), crashed];
         Require(DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.Crashed, "a crash window is still a crash");
         // A DCS Windows refuses to end is counted as before; one that cannot be read at all counts as running (session -1).
-        list = [new FakeDcsEntry(4247, session, refuse: true)];
+        list = [new FakeDcsEntry(FakeDcsEntry.NoProcess + 4247, session, refuse: true)];
         Require(DcsProcess.EndAll() is { Denied: 1, Ended: 0, Exited: 0 }, "a refusal is still a refusal");
-        list = [new FakeDcsEntry(4248, -1)];
+        list = [new FakeDcsEntry(FakeDcsEntry.NoProcess + 4248, -1)];
         Require(DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.Healthy, "an unreadable DCS is running but not judged");
         list = [];
         Require(!DcsProcess.AnyRunning() && DcsProcess.Health() == DcsHealth.NotRunning);
@@ -2232,22 +2232,22 @@ Test("A DCS.exe started as a dedicated server is not DCS running and is never en
         FakeDcsEntry[] list = [];
         DcsProcess.Source = () => list;
         // Only the server (no window: it renders nothing): DCS is not running, nothing to judge or end.
-        var server = new FakeDcsEntry(5000, session, commandLine: "\"C:\\DCS World\\bin\\DCS.exe\" --server --norender -w DCS_Server");
+        var server = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5000, session, commandLine: "\"C:\\DCS World\\bin\\DCS.exe\" --server --norender -w DCS_Server");
         list = [server];
         Require(!DcsProcess.AnyRunning() && !DcsProcess.AnyRunningHere() && DcsProcess.Health() == DcsHealth.NotRunning && server.WindowReads == 0, "a server alone is not DCS running");
         Require(DcsProcess.EndAll() is { Ended: 0, Denied: 0, Lingering: 0, Exited: 0 } && server.Kills == 0, "End DCS leaves the server alone");
-        Require(DcsProcess.ReadServers().Single() is { Pid: 5000, Name: DcsProcess.ServerName, SavedGames: "DCS_Server", Server: true, FileName: "DCS.exe" }, "listed as a dedicated server with its -w folder");
+        Require(DcsProcess.ReadServers().Single() is { Pid: FakeDcsEntry.NoProcess + 5000, Name: DcsProcess.ServerName, SavedGames: "DCS_Server", Server: true, FileName: "DCS.exe" }, "listed as a dedicated server with its -w folder");
         // Next to the pilot's DCS: the game is the one seen, judged and ended.
-        var game = new FakeDcsEntry(5001, session, window: new DcsWindow("DCS", "Digital Combat Simulator", true), commandLine: "\"C:\\DCS World\\bin\\DCS.exe\" -w DCS_VR");
+        var game = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5001, session, window: new DcsWindow("DCS", "Digital Combat Simulator", true), commandLine: "\"C:\\DCS World\\bin\\DCS.exe\" -w DCS_VR");
         list = [server, game];
-        Require(DcsProcess.Running().Single().Pid == 5001 && DcsProcess.Health() == DcsHealth.Healthy && DcsProcess.ReadServers().Single().Pid == 5000, "the game next to the server");
+        Require(DcsProcess.Running().Single().Pid == FakeDcsEntry.NoProcess + 5001 && DcsProcess.Health() == DcsHealth.Healthy && DcsProcess.ReadServers().Single().Pid == FakeDcsEntry.NoProcess + 5000, "the game next to the server");
         Require(DcsProcess.EndAll() is { Ended: 1 } && game.Kills == 1 && server.Kills == 0, "End DCS ends the game only");
         // A command line that cannot be read (an elevated or another user's DCS): DCS running, as before.
-        var unreadable = new FakeDcsEntry(5002, session);
+        var unreadable = new FakeDcsEntry(FakeDcsEntry.NoProcess + 5002, session);
         list = [unreadable];
         Require(DcsProcess.AnyRunning() && DcsProcess.ReadServers().Count == 0, "unreadable: counted as DCS running");
         // An exited server is not listed at all.
-        list = [new FakeDcsEntry(5003, session, exited: true, commandLine: "DCS.exe --server")];
+        list = [new FakeDcsEntry(FakeDcsEntry.NoProcess + 5003, session, exited: true, commandLine: "DCS.exe --server")];
         Require(!DcsProcess.AnyRunning() && DcsProcess.ReadServers().Count == 0, "an exited server is gone");
     }
     finally { DcsProcess.Source = source; DcsProcess.Provider = provider; DcsProcess.HealthProvider = health; DcsProcess.Ender = ender; }
