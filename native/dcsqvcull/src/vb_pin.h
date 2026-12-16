@@ -174,6 +174,7 @@ std::atomic<bool> g_stopped{false};     // DCS's "simulation stopped" came and n
 // Which stop that was, and what the worker's seconds made of it (Tick): both hold a stop's number, so that a verdict on an
 // older stop never counts for a new one that comes at the same moment on the loader's thread.
 std::atomic<uint32_t> g_stopNo{0};      // stops so far
+std::atomic<bool> g_counted{false};     // world frames were counted this session (never without Quad Views: g_quadFrame)
 std::atomic<bool> g_flown{false};       // world frames moved since the last load began (Tick)
 std::atomic<uint32_t> g_stopWaited{0};  // kStopWaitTicks have passed since this one
 std::atomic<uint32_t> g_stopOver{0};    // world frames moved on after this one: a mission flies, it is taken back
@@ -661,7 +662,8 @@ inline void NoteMissionEvent(uint32_t event) {
   if (event == 1) {
     // Before the loaded mission's first frames it can only be the old mission's, come late: the places would be refilled
     // at the start of the flight. (A load given up before its first frame gets no refill either.)
-    if (g_loadSeen.load() && !g_flown.load()) return;
+    // Without Quad Views no frame is counted, so nothing can be told from that: every stop counts.
+    if (g_loadSeen.load() && g_counted.load() && !g_flown.load()) return;
     g_stopNo.fetch_add(1);  // first: what was said of an older stop does not count for this one
     g_stopped.store(true);
   }
@@ -770,6 +772,7 @@ void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
   if (g_w.loadHold > 0) --g_w.loadHold;
   g_w.lastFrames = frames;
   g_framesMove = frameMoved;
+  if (frames > 0) g_counted = true;
   if (frameMoved && !g_loadFresh.load()) g_flown = true;
   if (const uint32_t no = g_stopNo.load(); g_stopped.load()) {
     if (no != g_w.stopNo) g_w.stopNo = no, g_w.stopTicks = 0, g_w.stopMoved = 0;
@@ -878,7 +881,7 @@ void Shutdown() {
 // tests: back to the state of a fresh session
 void ResetForTests() {
   Shutdown();
-  g_gap = false, g_disabled = false, g_refusal = 0, g_loadSeen = false, g_loadFresh = false, g_stopped = false, g_stopNo = 0, g_flown = false, g_stopWaited = 0, g_stopOver = 0, g_framesMove = false, g_want = false, g_bound = 0;
+  g_gap = false, g_disabled = false, g_refusal = 0, g_loadSeen = false, g_loadFresh = false, g_stopped = false, g_stopNo = 0, g_counted = false, g_flown = false, g_stopWaited = 0, g_stopOver = 0, g_framesMove = false, g_want = false, g_bound = 0;
   g_slot = nullptr;
   g_chained = false, g_chainedHead = nullptr, g_refused = 0;
   for (auto* c : {&c_seen, &c_others, &c_unseen, &c_faults, &c_fast, &c_slow, &c_failed, &c_foreign, &c_checkTicks, &g_usedAtPrepare}) c->store(0);

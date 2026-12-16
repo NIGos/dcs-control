@@ -428,6 +428,19 @@ void WarpTests() {
   Check(b && Refs(b) == 1 && PendingNow() == 0 && ParkedNow() == 0 && g_prepared.failed && g_gap.load(),
         "vbpin warp: a create or a preparation that overtakes the hook's removal leaves no reference behind");
   Rel(b);
+  // without Quad Views no world frame is ever counted: a mission's stop counts all the same
+  fresh();
+  AtStart(1, 0);
+  Draw(w.c);
+  for (uint32_t n = 1; n <= 2; ++n) {
+    NoteMissionEvent(2);
+    c_others.fetch_add(1100);
+    for (int i = 0; i < 4; ++i) Tick(1, 0, false), Draw(w.c);
+    const bool none = g_prepares.load() == n;
+    NoteMissionEvent(1);
+    for (int i = 0; i < 4; ++i) Tick(1, 0, false), Draw(w.c);
+    Check(none && g_prepares.load() == n + 1, "vbpin warp: without Quad Views (no world frames counted): one refill after each mission");
+  }
   // a late draw that claimed the work before the hook went in: the next second arms it again
   fresh();
   AtStart(1, 0);
