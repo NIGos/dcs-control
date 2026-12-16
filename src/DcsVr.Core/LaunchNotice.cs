@@ -9,6 +9,9 @@ namespace DcsVr.Core;
 /// <param name="Keys">The named parts, as the page knows them: quad, dlss, framegen, pupil, depth.</param>
 public sealed partial record LaunchNotice(bool Running, string Text, string Todo, IReadOnlyList<string> Keys)
 {
+    /// <summary>DCS ran with quad views all the same: Pimax's own or the pilot's own install, not this profile's.</summary>
+    public bool OtherQuadViews { get; init; }
+
     /// <summary>The launch line lands in app.log after DCS starts (an administrator prompt can be in between).</summary>
     public static readonly TimeSpan Settle = TimeSpan.FromMinutes(3);
     /// <summary>How long after DCS has closed it is still said.</summary>
@@ -68,8 +71,13 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
             else if (now - written > Recent) return null;
             // The profile was applied after DCS had started: that flight never had it.
             if (applied.Journal.CreatedAt > start) return null;
-            // On the monitor no VR part was expected.
-            if (!head.Contains("OpenXR:", StringComparison.Ordinal)) return null;
+            // On the monitor no VR part was expected: DCS lists its OpenXR layers only in VR.
+            if (!head.Contains("OpenXR: Available Layers:", StringComparison.Ordinal)) return null;
+            // A layer only Launch DCS loads is there: it was Launch DCS, whatever app.log says (its line not written, or a
+            // version before 0.7.0). The pilot's own Quad Views has the bundled one's name, so alone it settles nothing.
+            bool Layer(string name) => head.Contains("Name=XR_APILAYER_" + name, StringComparison.Ordinal);
+            if (Layer("CHEEKY_") || Layer("XRFrameBridge_") || Layer("DCSVR_")) return null;
+            if (Layer("MBUCCHIA_quad_views_foveated") && Parts(applied.Profile).All(p => p.Key == "quad")) return null;
             if (CommandLineRegex().Match(head) is not { Success: true } line || DcsProcess.ParseCommandLine(line.Groups[1].Value) is not { Server: false }) return null;
             // --restarted: DCS's launcher or DCS itself started it again, perhaps from a Launch DCS of any time before.
             var tokens = DcsProcess.Tokens(line.Groups[1].Value); var exe = tokens[0];
@@ -78,7 +86,8 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
             var launch = Diagnostics.ReadLaunchEvidence(stateRoot, start);
             if (launch is not { State: "other", Covered: true, Later: null }) return null;
             if (launch.LaunchedAt is { } last && start - last < UpdateSpan && UpdatedSince(root, last)) return null;
-            return For(applied.Profile, running.Count > 0);
+            var notice = For(applied.Profile, running.Count > 0);
+            return notice is null ? null : notice with { OtherQuadViews = head.Contains("Enabled extension: XR_VARJO_quad_views", StringComparison.Ordinal) };
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }

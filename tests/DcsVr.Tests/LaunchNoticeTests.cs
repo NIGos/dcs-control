@@ -15,7 +15,7 @@ static class LaunchNoticeTests
         var flying = new VrProfile { Desktop = false, QuadViews = QuadProvider.QuadViewsFoveated, QuadFocusAdapter = true, NeuralRendering = true, FrameGen = FrameGeneration.Off, PupilShift = false, DepthBoost = false };
 
         // One PC: a DCS install, its dcs.log and the app's app.log. The session starts 20 minutes ago.
-        LaunchNotice? Case(string? options = "", double[]? launches = null, bool running = true, VrProfile? profile = null, string? exe = null, string log = "OpenXR: Available Extensions: (17)",
+        LaunchNotice? Case(string? options = "", double[]? launches = null, bool running = true, VrProfile? profile = null, string? exe = null, string log = "OpenXR: Available Layers: (0)",
             double appliedMinutes = -60 * 24, double startedMinutes = -20, double closedMinutes = 0, double processOffset = -1, bool processTime = true, double? logFrom = -60 * 48, bool updater = false, double? updated = null, Action<string>? prepare = null, bool noLog = false)
         {
             var folder = Path.Combine(root, "launch-notice", (++number).ToString()); var state = Path.Combine(folder, "state"); var install = Path.Combine(folder, "DCS World");
@@ -69,6 +69,17 @@ static class LaunchNoticeTests
             require(Case(launches: [-40], updater: true, updated: -90) is not null, "the updater last ran before that Launch DCS: another start");
             require(Case(launches: [-40]) is not null, "the Steam edition has no updater"); require(Case(launches: [-60 * 8], updater: true, updated: -1) is not null, "the launch was eight hours before");
             require(Case(updater: true, updated: -1) is not null, "never launched with Launch DCS");
+        });
+        test("Launch notice: the layers dcs.log lists decide over a missing launch line; another Quad Views that ran is told apart", () =>
+        {
+            string Layers(params string[] names) => $"OpenXR: Available Layers: ({names.Length})" + string.Concat(names.Select(n => $"\n2026-12-16 15:52:04.041 INFO    VISUALIZER (Main): [16:52:04.133][Info   ] OpenXR:   Name=XR_APILAYER_{n} SpecVersion=1.0.0 LayerVersion=1"));
+            foreach (var ours in new[] { "CHEEKY_foveated_dlss", "XRFrameBridge_diagnostic", "DCSVR_pupil_shift" }) Nothing(Case(log: Layers("RIG_other", ours)), ours + " is only in Launch DCS's environment");
+            const string quad = "MBUCCHIA_quad_views_foveated", on = "\n2026-12-16 15:52:04.047 INFO    VISUALIZER (Main): OpenXR: Enabled extension: XR_VARJO_quad_views";
+            require(Case(log: Layers("OTHER_tool")) is { OtherQuadViews: false }, "another program's layer proves nothing");
+            require(Case(log: Layers(quad) + on) is { OtherQuadViews: true } own && own.Keys.SequenceEqual(["quad", "dlss"]), "the pilot's own Quad Views ran, DLSS 5's layer did not");
+            require(Case(log: Layers() + on) is { OtherQuadViews: true }, "Pimax's own Quad Views ran (GitHub #78)");
+            Nothing(Case(log: Layers(quad), profile: flying with { NeuralRendering = false }), "only Quad Views in the profile and a layer of that name: the bundled one or the pilot's own");
+            Nothing(Case(log: "OpenXR: Available Extensions: (17)"), "no layer list");
         });
         test("Launch notice: DCS already running when the app opens is judged by app.log's record; without one that reaches back, nothing", () =>
         {

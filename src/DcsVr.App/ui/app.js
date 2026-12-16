@@ -455,7 +455,8 @@ function featureNotes(p) {
     : ['info',`${gb} GB card: may run short of memory.`]);
   // What is not in the flight of a DCS started without Launch DCS (the applied profile's parts).
   const missed = state?.launchNotice;
-  if (missed) for (const key of ['quad','dlss','framegen']) if (missed.keys.includes(key)) notes[key].push(['info',missed.running ? 'Not active in this flight.' : 'Not active in the last flight.']);
+  if (missed) for (const key of ['quad','dlss','framegen']) if (missed.keys.includes(key)) notes[key].push(['info',key === 'quad' && missed.otherQuadViews ? missed.running ? 'Other Quad Views run in this flight.' : 'Other Quad Views ran in the last flight.'
+    : missed.running ? 'Not active in this flight.' : 'Not active in the last flight.']);
   return notes;
 }
 /** A DCS started without Launch DCS (C# LaunchNotice): said on Home, in the rows of its parts and in DLSS 5 on the focus area. */

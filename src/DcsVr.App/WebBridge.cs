@@ -621,21 +621,23 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         add { if (_stuck is not null) _stuck.RunningRead += value; }
         remove { if (_stuck is not null) _stuck.RunningRead -= value; }
     }
-    private LaunchNotice? _launchNotice; private long _launchNoticeAt; private int _launchNoticeReading;
+    private LaunchNotice? _launchNotice; private long _launchNoticeAt; private int _launchNoticeReading; private volatile bool _launchNoticeRunning;
     /// <summary>"DCS was started without Launch DCS" (<see cref="LaunchNotice"/>, GitHub #78), as last read: the logs are
     /// read in the background, at most every 15 s and when DCS starts or closes, so neither the page's poll nor a command waits.</summary>
     private LaunchNotice? LaunchNoticeNow(bool running)
     {
         var known = Volatile.Read(ref _launchNotice);
-        if (known is not null && known.Running != running) { known = null; Volatile.Write(ref _launchNotice, null); Volatile.Write(ref _launchNoticeAt, 0); }
+        if (known is not null && known.Running != running) { known = null; Volatile.Write(ref _launchNotice, null); }
+        if (_launchNoticeRunning != running) { _launchNoticeRunning = running; Volatile.Write(ref _launchNoticeAt, 0); }
         if (offline || Volatile.Read(ref _launchNoticeAt) is var at && at != 0 && Environment.TickCount64 - at < 15_000) return known;
         if (Interlocked.Exchange(ref _launchNoticeReading, 1) != 0) return known;
         _ = Task.Run(() =>
         {
             try
             {
-                var applied = service.ReadAppliedProfile();
-                Volatile.Write(ref _launchNotice, applied is null ? null : LaunchNotice.Read(service.StateRoot, applied, DcsLogPath(applied.OptionsPath), running ? DcsProcess.Instances() : [], DateTimeOffset.Now));
+                var applied = service.ReadAppliedProfile(); var instances = running ? DcsProcess.Instances() : [];
+                // Running, but not in this Windows session (another user's): nothing to say about it.
+                Volatile.Write(ref _launchNotice, applied is null || running && instances.Count == 0 ? null : LaunchNotice.Read(service.StateRoot, applied, DcsLogPath(applied.OptionsPath), instances, DateTimeOffset.Now));
             }
             catch (Exception e) { Volatile.Write(ref _launchNotice, null); AppLog.Error("Launch notice", e); }
             finally { Volatile.Write(ref _launchNoticeAt, Environment.TickCount64); Volatile.Write(ref _launchNoticeReading, 0); }
@@ -865,6 +867,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // Its DCS started without Launch DCS: the notice for the profile on screen (the decision itself has its own tests).
                     if (offline && doc.RootElement.TryGetProperty("data", out var startData) && startData.ValueKind == JsonValueKind.Object
                         && startData.TryGetProperty("otherStart", out var otherStart)) _launchNotice = otherStart.ValueKind == JsonValueKind.True ? LaunchNotice.For(_profile, runningNow) : null;
+                    if (offline && _launchNotice is not null && doc.RootElement.TryGetProperty("data", out var quadData) && quadData.ValueKind == JsonValueKind.Object && quadData.TryGetProperty("otherQuad", out _)) _launchNotice = _launchNotice with { OtherQuadViews = true };
                     NoteDcsRunning(runningNow);
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
                     // up to 5 seconds), not a second one beside it; gone, the count starts again at once.
