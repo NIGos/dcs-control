@@ -3368,10 +3368,13 @@ void TestPipeline() {
           cmask::ReleaseBuilt(p);
           cmask::g_dxgiOffThread = 0;
           // A half made set let go closes its handles. The process's handle count alone does not tell (the runtime frees
-          // a shared texture's own handle later): the same sets without any handle made are the control.
+          // a shared texture's own handle later): the same sets without any handle made are the control, taken before and
+          // after, the larger one: some of those late frees once fell into the one control (+108, +120 with handles; in 8
+          // repeats +120 both). One handle left open per set is 20 more.
           DWORD grew[2] = {};
           int halves = 0, open = 0;
-          for (int with = 0; with < 2; ++with) {
+          for (int pass = 0; pass < 3; ++pass) {
+            const int with = pass == 1;
             DWORD k0 = 0, k1 = 0;
             for (int n2 = 0; n2 < 25; ++n2) {
               if (n2 == 5) GetProcessHandleCount(GetCurrentProcess(), &k0);
@@ -3392,7 +3395,8 @@ void TestPipeline() {
               g_s.ctx->Flush();
             }
             GetProcessHandleCount(GetCurrentProcess(), &k1);
-            grew[with] = k1 - k0;
+            const DWORD g = k1 > k0 ? k1 - k0 : 0;
+            grew[with] = (std::max)(grew[with], g);
           }
           cmask::g_testFailHandle = 0;
           printf("  half made sets let go: %d of 25, handles still open %d, process handles over 20 sets: %+ld without handles "
