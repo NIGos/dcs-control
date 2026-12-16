@@ -1250,7 +1250,71 @@ void CadenceRegimeTests() {
   }
 }
 
+// The headset's rate passed at launch (run 20261216-1513: uncapped 54-60 fps on a 90 Hz headset read as 120 Hz / 2).
+void HeadsetRateTests() {
+  Check(HeadsetHzFrom(L"90") == 90 && HeadsetHzFrom(L"72.4") == 72 && HeadsetHzFrom(L"89.1") == 90 && HeadsetHzFrom(L"75") == 75 &&
+            HeadsetHzFrom(L"119.9") == 120 && HeadsetHzFrom(nullptr) == 0 && HeadsetHzFrom(L"") == 0 && HeadsetHzFrom(L"90 Hz") == 0 &&
+            HeadsetHzFrom(L"90,0") == 0 && HeadsetHzFrom(L"0") == 0 && HeadsetHzFrom(L"nan") == 0 && HeadsetHzFrom(L"1e9") == 0,
+        "headset rate: the common rate near the measured one, else the rounded one; anything else is unknown");
+  auto at = [](double fps, int hz) { return DetectCap(Steady(1000.0 / fps, 300, 0.5, 3), 1.5, 8.0, 20, hz); };
+  auto is = [](const Cap& c, int hz, int div) { return c.hz == hz && c.div == div && c.fps > 0; };
+  Check(at(60, 90).fps == 0 && at(40, 90).fps == 0 && at(36, 90).fps == 0 && at(72, 90).fps == 0,
+        "headset rate: at 90 Hz, 60 / 40 / 36 / 72 fps are not fractions of it: no cap");
+  Check(is(at(90, 90), 90, 1) && is(at(45, 90), 90, 2) && is(at(30, 90), 90, 3) && is(at(22.5, 90), 90, 4) && is(at(60, 120), 120, 2) &&
+            is(at(40, 120), 120, 3) && is(at(30, 120), 120, 4) && is(at(36, 72), 72, 2) && is(at(37.5, 75), 75, 2),
+        "headset rate: its own fractions are still caps, named with its own rate (30 fps at 120 Hz = 120/4)");
+  Check(is(at(60, 0), 120, 2) && is(at(30, 0), 90, 3), "headset rate unknown: the common rates, as before");
+  // The governor: the same uncapped 54-60 fps, the rate known and unknown.
+  for (const int hz : {90, 0}) {
+    perfmon::g_gov = Governor();
+    perfmon::g_cadence.Clear();
+    perfmon::g_capHoldLogged = false;
+    perfmon::SetStage(0);
+    CadRig rig;
+    rig.tr.headsetHz = hz;
+    rig.t = 90000 + hz;
+    perfmon::g_gov.Reset(rig.t);
+    bool any = false;
+    for (int i = 0; i < 60; ++i) {
+      rig.Second(Steady(i < 20 ? 1000.0 / 60 : 1000.0 / 57, i < 20 ? 60 : 57, 0.6, 900 + i), 13.5, 17.0);
+      any |= perfmon::g_cadence.active;
+    }
+    if (hz)
+      Check(!any, "headset rate: uncapped 57-60 fps at 90 Hz never starts a cadence");
+    else
+      Check(any && perfmon::g_cadence.active, "headset rate unknown: the same frames still read as 120 Hz / 2 (as before)");
+  }
+  {  // a real 3X cadence at 90 Hz stays one
+    perfmon::g_gov = Governor();
+    perfmon::g_cadence.Clear();
+    CadRig rig;
+    rig.tr.headsetHz = 90;
+    rig.t = 91000;
+    perfmon::g_gov.Reset(rig.t);
+    for (int i = 0; i < 20; ++i) rig.Second(CadSec(90, 30, 0, 1.0, 40 + i), 24.0);
+    Check(perfmon::g_cadence.active && perfmon::g_cadence.hz == 90 && perfmon::g_cadence.slow == 3,
+          "headset rate: frame generation at 90 Hz / 3 is still its cadence");
+  }
+  {  // the launch variable reaches both detectors
+    wchar_t was[32] = {};
+    const DWORD n = GetEnvironmentVariableW(L"DCSVR_HEADSET_HZ", was, 32);
+    const int hzWas = perfgov::g_headsetHz;
+    SetEnvironmentVariableW(L"DCSVR_HEADSET_HZ", L"72.4");
+    perfmon::ReadHeadsetHz();
+    const bool told = perfgov::g_headsetHz == 72 && perfmon::g_capTrack.headsetHz == 72;
+    SetEnvironmentVariableW(L"DCSVR_HEADSET_HZ", nullptr);
+    perfmon::ReadHeadsetHz();
+    Check(told && perfgov::g_headsetHz == 0 && perfmon::g_capTrack.headsetHz == 0, "headset rate: read from DCSVR_HEADSET_HZ, unknown without it");
+    if (n && n < 32) SetEnvironmentVariableW(L"DCSVR_HEADSET_HZ", was);
+    perfmon::SetHeadsetHz(hzWas);
+  }
+  perfmon::g_cadence.Clear();
+  perfmon::SetStage(0);
+  perfmon::g_gov = Governor();
+}
+
 void CapTests() {
+  HeadsetRateTests();
   struct Want {
     double ms;
     int hz, div;

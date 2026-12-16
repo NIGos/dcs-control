@@ -222,7 +222,8 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, bool restore
       std::vector<float>& d = b.on ? onIv : offIv;
       d.insert(d.end(), b.intervalsMs.begin(), b.intervalsMs.end());
     }
-    const perfgov::Cap offCap = perfgov::DetectCap(offIv), onCap = perfgov::DetectCap(onIv);
+    const perfgov::Cap offCap = perfgov::DetectCap(offIv, 1.5, 8.0, 20, perfgov::g_headsetHz),
+                       onCap = perfgov::DetectCap(onIv, 1.5, 8.0, 20, perfgov::g_headsetHz);
     if (offCap.fps > 0 && onCap.fps > 0) {
       if (offCap == onCap)
         Log("NOTE: frame rate was locked at %.1f fps (refresh %d Hz / %d) in both OFF and ON blocks; fps cannot show "

@@ -2956,8 +2956,16 @@ Test("The live Pimax compositor rate wins over the last session's report", () =>
     try
     {
         Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is { Hz: 72.4 }, "live rate first");
+        Require(HeadsetRefresh.ForModule(new VrProfile()) == "72.4" && HeadsetRefresh.ForModule(new VrProfile { RefreshFromHeadset = false }) == "72.4"
+            && HeadsetRefresh.ForModule(new VrProfile { Desktop = true }) is null && HeadsetRefresh.ForModule(new VrProfile { Runtime = RuntimeKind.VirtualDesktop }) is null,
+            "the engine module gets the measured rate, and none where nothing is measured");
+        var launched = LaunchFixture("headset-rate");
+        Require(launched.Service.PrepareLaunchApplied().Environment.TryGetValue(HeadsetRefresh.LaunchVariable, out var told) && told == "72.4", "passed to DCS at launch");
+        Require(!launched.Service.PrepareLaunchApplied(in2D: true).Environment.ContainsKey(HeadsetRefresh.LaunchVariable), "not in 2D");
         HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(root, "no-such-runtime");
         Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is { Hz: 90 }, "session report when the runtime log is missing");
+        Require(HeadsetRefresh.ForModule(new VrProfile()) is null && !launched.Service.PrepareLaunchApplied().Environment.ContainsKey(HeadsetRefresh.LaunchVariable),
+            "a past session's rate is not passed on");
     }
     finally { (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.PimaxLogFolder) = (previousRuntime, previousLogs); }
 });

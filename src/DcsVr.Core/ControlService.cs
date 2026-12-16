@@ -1531,15 +1531,22 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (!LaunchSafety.SteamRunning()) throw new InvalidOperationException("Start Steam before launching the Steam edition of DCS.");
         }
         // The applied files tell which Saved Games folder this profile was written to (options.lua first).
-        return BuildStartInfo(launch, current.Entries.OrderBy(e => Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase) ? 0 : 1).Select(e => e.Path), in2D);
+        var start = BuildStartInfo(launch, current.Entries.OrderBy(e => Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase) ? 0 : 1).Select(e => e.Path), in2D);
+        // Read at each launch, not saved with the profile: the pilot may have switched the headset to another rate since.
+        if (!in2D && SavedDraft(current) is { } draft && HeadsetRefresh.ForModule(draft) is { } hz) start.Environment[HeadsetRefresh.LaunchVariable] = hz;
+        else start.Environment.Remove(HeadsetRefresh.LaunchVariable);
+        return start;
     }
 
     /// <summary>The applied profile shows the DCS launcher (its saved draft has <see cref="VrProfile.KeepDcsLauncher"/>).</summary>
-    private static bool KeepsLauncher(TransactionJournal journal)
+    private static bool KeepsLauncher(TransactionJournal journal) => SavedDraft(journal)?.KeepDcsLauncher == true;
+
+    /// <summary>The applied profile's saved draft, or null when it cannot be read.</summary>
+    private static VrProfile? SavedDraft(TransactionJournal journal)
     {
         var saved = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase));
-        try { return saved is not null && File.Exists(saved.Path) && JsonData.Deserialize<VrProfile>(File.ReadAllText(saved.Path)).KeepDcsLauncher; }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return false; }
+        try { return saved is not null && File.Exists(saved.Path) ? JsonData.Deserialize<VrProfile>(File.ReadAllText(saved.Path)) : null; }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>Every installed file still holds what the profile installed and every external dependency is unchanged;

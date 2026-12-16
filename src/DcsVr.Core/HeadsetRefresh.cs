@@ -120,6 +120,16 @@ public static partial class HeadsetRefresh
         return null;
     }
 
+    /// <summary>The variable that tells DCS's engine module the headset's rate, so it never takes an uncapped frame rate for
+    /// a fraction of another one.</summary>
+    public const string LaunchVariable = "DCSVR_HEADSET_HZ";
+
+    /// <summary>The rate for <see cref="LaunchVariable"/>: only one the Pimax compositor measured just now. Null for a past
+    /// session's, SteamVR's preferred rate (a setting, not a measurement) and a rate set by hand: a wrong rate would hide a
+    /// real hold, while without one the module compares with the common rates.</summary>
+    public static string? ForModule(VrProfile profile) =>
+        !profile.Desktop && Detect(profile.Runtime) is { Source: "Pimax Play" } fact ? fact.Hz.ToString("0.#", CultureInfo.InvariantCulture) : null;
+
     /// <summary>The rate read from the headset when the profile follows it and uses exactly that rate.</summary>
     public static HeadsetRefreshFact? ReadFor(VrProfile profile) =>
         profile.RefreshFromHeadset && !profile.Desktop && Detect(profile.Runtime) is { } fact && fact.Hz == profile.HeadsetRefreshHz ? fact : null;
