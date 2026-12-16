@@ -113,6 +113,7 @@ void RunMix(const Mix& m) {
   for (size_t i = 0; i < made.size(); i += 2) Rel(made[i]);  // the mission ends: half of it goes, the next load is short
   c->Flush();
   NoteMissionEvent(1);
+  g_stopWaited = g_stopNo.load();  // as after the three seconds
   if (m.refill) g_prepareWant = true, RenderWork(c);
   NoteMissionEvent(2);
   const int trees2 = m.fullSecond ? 230 : 6;

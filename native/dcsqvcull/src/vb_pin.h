@@ -19,7 +19,8 @@
 //      DCS's own creates then land on the fast places. At DCS's first draw after the payload starts (long before the
 //      first billboard VB, ~20 s into a load). Enough for a whole load, since DCS draws nothing on the immediate context
 //      from its start to its end (2026-12-16: 48 s, 230 billboard VBs among 2,900 others of the class: 512 places ran out).
-//      Again only between DCS's "simulation stopped" and the next load, when kTopUpAt were used (MayPrepare): in flight, F10
+//      Again only between DCS's "simulation stopped" and the next load, when kTopUpAt were used (MayPrepare), three seconds after
+//      the stop or, short of places, at once; world frames that move on for two seconds take the stop back: in flight, F10
 //      map included, it would cost a visible frame, and in a load it would come too late. A place held back and released just before DCS's create does not
 //      help: the driver gives it back only after a Flush (slots.cpp), and there is none during a load.
 //   2. The hook on ID3D11Device::CreateBuffer (d3d11's shared device table) forwards every create unchanged: no second
@@ -68,6 +69,8 @@ constexpr UINT kBytes = vbsp::kSrcBytes;  // 720
 constexpr int kPlaces = 8192;             // fast places prepared: 2.6 x the most one load was seen to use (3,131, 2026-12-16)
 constexpr int kMaxMade = 3 * kPlaces;     // creates per preparation at most (half the places are fast: ~2 x kPlaces)
 constexpr int kTopUpAt = 1024;            // places used (at most) before the menus after a mission prepare again
+constexpr int kStopWaitTicks = 4;         // seconds of Tick after the stop before the refill: three whole ones have passed
+constexpr int kStopMovedTicks = 3;        // seconds in a row with world frames after it that take the stop back: two whole ones
 constexpr int kShortAt = kPlaces / 2;     // ... before a load that starts without that is said to be short of places
 constexpr int kParkCap = 4 * kPlaces;     // slow buffers kept alive per session (768 B each; about kPlaces = 6 MB)
 constexpr int kPendingCap = 4096;         // billboard VBs waiting for their check
@@ -167,6 +170,11 @@ std::atomic<int> g_refusal{0};          // 1 a single-threaded device, 2 [D3D] S
 std::atomic<bool> g_loadSeen{false};    // a mission load began (any time this session)
 std::atomic<bool> g_loadFresh{false};   // ... since the last Tick: that second's world frames were drawn before it
 std::atomic<bool> g_stopped{false};     // DCS's "simulation stopped" came and no load since (menus, debriefing)
+// Which stop that was, and what the worker's seconds made of it (Tick): both hold a stop's number, so that a verdict on an
+// older stop never counts for a new one that comes at the same moment on the loader's thread.
+std::atomic<uint32_t> g_stopNo{0};      // stops so far
+std::atomic<uint32_t> g_stopWaited{0};  // kStopWaitTicks have passed since this one
+std::atomic<uint32_t> g_stopOver{0};    // world frames moved on after this one: a mission flies, it is taken back
 std::atomic<bool> g_framesMove{false};  // the last Tick saw world frames (the render thread's budget)
 void** g_slot = nullptr;                // the table entry (worker)
 void* volatile g_orig = nullptr;        // the entry before ours (d3d11's or another hook's; never unloaded)
@@ -336,10 +344,22 @@ Prepared g_prepared;  // written before g_prepares
 
 // Every billboard VB so far noted and none slow: the pin can still cover this session (both are for the session).
 inline bool CanStillCover() { return !g_gap.load() && c_slow.load() + c_failed.load() == 0; }
+inline uint64_t UsedPlaces() {
+  const uint64_t then = g_usedAtPrepare.load();  // first: a preparation meanwhile must not make it negative
+  return c_seen.load() + c_others.load() - then;
+}
+// DCS's "simulation stopped" came, no load since, and it still holds. Should DCS ever send it after the next load's begin,
+// world frames that move take it back: a refill then would cost the flight a visible frame.
+inline bool StopHolds() { return g_stopped.load() && g_stopOver.load() != g_stopNo.load(); }
+// ... and the refill need not wait any more. Three seconds, so that DCS has released the old mission's buffers; at once when
+// the places run short: the next load can begin within a second (33 restarts logged 2026-12-13..16: 0.7-1.5 s).
+inline bool StopReady() {
+  return StopHolds() && (g_stopWaited.load() == g_stopNo.load() || UsedPlaces() >= static_cast<uint64_t>(kShortAt));
+}
 // Whether places may be prepared in this draw: between a mission's end and the next load; or the session's first time, before
 // any billboard VB and any world frame. Asked in the draw itself: the worker's answer can be a second old.
 inline bool MayPrepare() {
-  return CanStillCover() && (g_stopped.load() || (g_prepares.load() == 0 && c_seen.load() == 0 && !g_framesMove.load()));
+  return CanStillCover() && (StopReady() || (g_prepares.load() == 0 && c_seen.load() == 0 && !g_framesMove.load()));
 }
 
 inline int ClassOf(ID3D11Device* dev, ID3D11Buffer* b) {
@@ -380,7 +400,7 @@ void Prepare(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
   const CreateBufferFn create = reinterpret_cast<CreateBufferFn>(g_orig);
   Prepared p;
   p.tid = GetCurrentThreadId();
-  p.inLoad = g_loadSeen.load() && !g_framesMove.load() && !g_stopped.load();
+  p.inLoad = g_loadSeen.load() && !g_framesMove.load() && !StopHolds();
   const int64_t t0 = defrec::Qpc();
   while (p.made < kMaxMade && p.fast < kPlaces) {
     ID3D11Buffer* b = nullptr;
@@ -586,10 +606,6 @@ void Uninstall(bool loading = false) {
   g_releaseOwed = loading;
 }
 
-inline uint64_t UsedPlaces() {
-  const uint64_t then = g_usedAtPrepare.load();  // first: a preparation meanwhile must not make it negative
-  return c_seen.load() + c_others.load() - then;
-}
 inline Totals ReadTotals() {
   Totals t;
   t.seen = c_seen.load(), t.fast = c_fast.load(), t.slow = c_slow.load(), t.failed = c_failed.load(), t.foreign = c_foreign.load();
@@ -614,6 +630,8 @@ struct WorkerState {
   uint64_t lastSeen = 0;
   int quietTicks = 0;
   uint64_t lastFrames = 0;
+  uint32_t stopNo = 0;                // the stop the two counts below are for
+  int stopTicks = 0, stopMoved = 0;  // seconds since it; of these the last ones in a row with world frames
   int loadHold = 0;  // ticks whose world frames may still be from before the load that just began
   Totals base;       // the totals at the last load line
 };
@@ -638,7 +656,10 @@ inline bool CoversNow() {
 
 // main/exports.inc OnMissionEvent (the loader's thread): 2 = a mission load begins.
 inline void NoteMissionEvent(uint32_t event) {
-  if (event == 1) g_stopped.store(true);
+  if (event == 1) {
+    g_stopNo.fetch_add(1);  // first: what was said of an older stop does not count for this one
+    g_stopped.store(true);
+  }
   if (event != 2) return;
   g_stopped.store(false);
   g_loadSeen.store(true);
@@ -743,8 +764,15 @@ void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
   if (g_w.loadHold > 0) --g_w.loadHold;
   g_w.lastFrames = frames;
   g_framesMove = frameMoved;
+  if (const uint32_t no = g_stopNo.load(); g_stopped.load()) {
+    if (no != g_w.stopNo) g_w.stopNo = no, g_w.stopTicks = 0, g_w.stopMoved = 0;
+    g_w.stopMoved = frameMoved ? g_w.stopMoved + 1 : 0;
+    if (g_w.stopMoved >= kStopMovedTicks && g_stopOver.exchange(no) != no)
+      Log("vb pin: world frames move on after DCS's 'simulation stopped': a mission flies, no places prepared until the next stop");
+    if (++g_w.stopTicks >= kStopWaitTicks) g_stopWaited = no;
+  }
   // after a mission: fill up for the next load, which may draw nothing before its end (done while MayPrepare only)
-  if (g_stopped.load() && UsedPlaces() >= static_cast<uint64_t>(kTopUpAt)) g_prepareWant = true;
+  if (StopHolds() && UsedPlaces() >= static_cast<uint64_t>(kTopUpAt)) g_prepareWant = true;
   const bool loading = !MayBind(g_loadSeen.load(), frameMoved);
   if (g_releaseOwed.load() && !loading) {  // the park an Uninstall left inside a load
     g_releaseOwed = false;
@@ -843,7 +871,7 @@ void Shutdown() {
 // tests: back to the state of a fresh session
 void ResetForTests() {
   Shutdown();
-  g_gap = false, g_disabled = false, g_refusal = 0, g_loadSeen = false, g_loadFresh = false, g_stopped = false, g_framesMove = false, g_want = false, g_bound = 0;
+  g_gap = false, g_disabled = false, g_refusal = 0, g_loadSeen = false, g_loadFresh = false, g_stopped = false, g_stopNo = 0, g_stopWaited = 0, g_stopOver = 0, g_framesMove = false, g_want = false, g_bound = 0;
   g_slot = nullptr;
   g_chained = false, g_chainedHead = nullptr, g_refused = 0;
   for (auto* c : {&c_seen, &c_others, &c_unseen, &c_faults, &c_fast, &c_slow, &c_failed, &c_foreign, &c_checkTicks, &g_usedAtPrepare}) c->store(0);

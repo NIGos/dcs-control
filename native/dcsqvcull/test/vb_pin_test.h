@@ -327,6 +327,39 @@ void WarpTests() {
         "vbpin warp: after the stop: refilled in the next draw, NVAPI not bound again");
   for (int i = 0; i < 3; ++i) Tick(1, 15, false), drawAll();
   Check(g_prepares.load() == 2, "vbpin warp: ... once");
+  // three whole seconds after the stop: DCS releases the old mission's buffers first; a new stop waits anew
+  auto second = [&](uint64_t frames) { Tick(1, frames, false), drawAll(); };
+  const auto done = [] { return static_cast<int>(g_prepares.load()); };
+  NoteMissionEvent(2);
+  for (int i = 0; i < 3; ++i) second(15);
+  c_others.fetch_add(1100);
+  NoteMissionEvent(1);
+  second(15), second(15);
+  NoteMissionEvent(2), NoteMissionEvent(1);
+  for (int i = 0; i < 3; ++i) second(15);
+  const bool waits = done() == 2;
+  second(15);
+  Check(waits && done() == 3, "vbpin warp: the refill waits three seconds after the last stop");
+  NoteMissionEvent(2);
+  c_others.fetch_add(kShortAt);
+  NoteMissionEvent(1);
+  second(15);
+  Check(done() == 4, "vbpin warp: ... but not when the places run short: the next load can begin within a second");
+  // a stop that comes after the next load's begin: its mission flies, the world stands still later (F10, pause)
+  NoteMissionEvent(2), NoteMissionEvent(1);
+  second(15);
+  for (uint64_t f = 16; f < 22; ++f) second(f);
+  c_others.fetch_add(kShortAt);
+  for (int i = 0; i < 6; ++i) second(21);
+  Check(done() == 4, "vbpin warp: world frames moving for two seconds take the stop back: no refill in that flight");
+  NoteMissionEvent(1);
+  second(21);
+  Check(done() == 5, "vbpin warp: ... and the next stop counts again");
+  NoteMissionEvent(2), NoteMissionEvent(1);
+  c_others.fetch_add(1100);
+  second(21), second(22), second(23);  // the last frames of a mission may end after the stop
+  for (int i = 0; i < 3; ++i) second(23);
+  Check(done() == 6, "vbpin warp: a last frame or two after the stop do not take it back");
   NoteMissionEvent(2);
   Tick(1, 15, false);
   // the load line after three quiet seconds
