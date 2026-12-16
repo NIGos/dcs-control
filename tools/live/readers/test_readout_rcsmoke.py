@@ -108,5 +108,25 @@ with open(os.path.join(run, 'readout-rcsmoke.json'), encoding='utf-8') as fh:
     out = json.load(fh)
 check(rc == 0 and out['verdict'] == 'NO DATA', 'main() without an arm: NO DATA, exit 0', (rc, out))
 
+# REPORT 2026-12-16: D3D12Core.dll's address and Cheeky's lines about it; no row reads them.
+def cheeky(*ls):
+    run, rig = new_round(); d = arm(rig, 'rcsmoke_rcs_1216-1500_off'); os.makedirs(os.path.join(d, 'cheeky'))
+    with open(os.path.join(d, 'cheeky', 'CheekyFoveatedDLSS-Standalone.log'), 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(ls) + '\n')
+    return rr.d3d12_notes(d)
+
+
+LOAD = '13:31:42.117 [T28436] HOOKDBG DLL LOAD seq=21 name=D3D12Core.dll base=%s size=3469312'
+READY = '13:32:44.146 [T29036] D3D12 observer family ready methods=5 execute=0000029AE6769820'
+n = cheeky(LOAD % '0000029AE6730000', '13:31:42.120 [T1] D3D12Core.dll is loaded at 0000029AE6730000, outside the usual DLL range: 2 of 2 address blocks of 64 KB kept near it for the D3D12 observer',
+           '13:32:44.140 [T29036] D3D12 observer: 1 kept address block(s) given back for the hook at 0000029AE6769820', READY)
+check(len(n) == 4 and 'OUTSIDE 7FF' in n[0] and '2 of 2 address blocks' in n[1] and 'given back' in n[2] and 'family ready' in n[3], 'low address with blocks: all reported', n)
+n = cheeky(LOAD % '00007FFE88E20000', READY)
+check(len(n) == 3 and 'usual range' in n[0] and n[2] == 'Cheeky: no line about address blocks', 'usual address: reported', n)
+n = cheeky(LOAD % '0000029AE6730000', *[f'13:32:{i}.146 [T29036] [1] Could not install all D3D12 observer methods for this object family' for i in range(10, 50)])
+check(len(n) == 3 and '(x40)' in n[1], 'forty equal failures: one line with the count', n)
+run, rig = new_round()
+check(rr.d3d12_notes(arm(rig, 'rcsmoke_rcs_1216-1501_off'))[0].endswith('no load line in the Cheeky log'), 'no Cheeky log: said, no error')
+
 print(f'\n{passes} passed, {fails} failed')
 sys.exit(1 if fails else 0)

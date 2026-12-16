@@ -41,6 +41,10 @@ the F10 start kind: each leg needs at least 0.8 x (leg seconds / PerfIntervalSec
 The floor of 5 applies only to legs of 120 s or more. (The K_f1006 re-read under 20:1x was a reader check, not a verdict:
 cand-r12, worker off.)
 
+REPORT ADDED (2026-12-16, before any start of cand-r12o; NO RULE CHANGED): where Windows put D3D12Core.dll in this start (inside
+or outside 7FF...), and Cheeky's own lines about it: address blocks kept or given back, the D3D12 observer ready or not hooked.
+Told, never judged: whether DLSS 5 worked is the worker row's question.
+
 READER FIX (2026-12-11 night, labelled; written before the next rcsmoke / Q3 read; NO RULE CHANGED: the rows, the
 thresholds, the amendment 20:1x and the correction 20:5x above are untouched, only WHICH start of a round is read). Before:
 only the newest rcsmoke_rcs_* folder of the round, so the F10 start of fly-cand-stall.ps1 (named cand_<prefix>_f10NN_*,
@@ -136,6 +140,27 @@ def cheeky_crash(arm):
     if not mk:
         return [x for x in ls if x.strip()]
     return [x for t, x in rb.timed(arm, ls) if t >= mk[0][0] - dt.timedelta(minutes=6)]
+
+
+D3D12_RX = re.compile(r'D3D12Core\.dll base=([0-9A-Fa-f]+)')
+NEAR_RX = re.compile(r'address block|D3D12 observer|Could not install all D3D12 observer')
+
+
+def d3d12_notes(arm):
+    """REPORT 2026-12-16: D3D12Core.dll's address and what Cheeky's log says about it; repeats are counted, at most 8 kinds."""
+    ls = rb.lines(os.path.join(arm, 'cheeky', 'CheekyFoveatedDLSS-Standalone.log'))
+    m = next((m for m in map(D3D12_RX.search, ls) if m), None)
+    out = ['D3D12Core.dll: no load line in the Cheeky log'] if not m else [
+        f'D3D12Core.dll at {m.group(1)}, ' + ('OUTSIDE 7FF (the case of 20261216-1330)' if int(m.group(1), 16) < 0x7FF000000000 else 'the usual range')]
+    seen = {}
+    for x in ls:
+        if NEAR_RX.search(x):
+            k = re.sub(r'^[\d:.]+\s*(\[T\d+\]\s*)?(\[\d\]\s*)?', '', x.strip())
+            seen.setdefault(k, [0, x.strip()[:12]])[0] += 1
+    out += [f'Cheeky {t}: {k[:240]}' + (f' (x{n})' if n > 1 else '') for k, (n, t) in list(seen.items())[:8]]
+    if not any('address block' in k for k in seen):
+        out.append('Cheeky: no line about address blocks')
+    return out
 
 
 def in_leg(tl, s, e):
@@ -248,6 +273,7 @@ def read(arm, run, dcs_logs):
         if flt or crash else ('PASS', 'no EXCEPTION / access violation line, no Cheeky crash line this start')
     r['exit'], en = v33.exit_row(arm, run, dcs_logs)
     notes += en
+    notes += d3d12_notes(arm)
     vr = [x for x in ql if 'vram' in x.lower()]
     if vr:
         notes.append(f'VRAM lines {len(vr)}; first: {v33.short(vr[0], 160)}; last: {v33.short(vr[-1], 160)}')
@@ -302,8 +328,11 @@ def main(argv=None):
         fh.write('\n'.join(md))
     with open(os.path.join(a.run, f'readout-{ITEM}.json'), 'w', encoding='utf-8') as fh:
         json.dump({'item': ITEM, 'verdict': verdict, 'failing': bad, 'rows': {k: list(v) for k, v in rows.items()},
+                   'd3d12': d3d12_notes(arm) if arm else [],
                    'written': dt.datetime.now().isoformat(timespec='seconds')}, fh, indent=1)
     print(f'VERDICT {ITEM}: {verdict}' + (f' (failing: {", ".join(bad)})' if bad else ''))
+    for n in (d3d12_notes(arm) if arm else []):
+        print('REPORT ' + n)
     return 0
 
 
