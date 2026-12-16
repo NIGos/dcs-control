@@ -636,6 +636,127 @@ void TexTableTests() {
   delete w;
 }
 
+// The upkeep after a pass and a texture DCS has freed. A job found its texture's entry unusable and asked for a rebuild;
+// another view's upkeep wiped the table and put its own texture T into that entry; T is freed before this job's upkeep.
+// GBREC_FAULT(3) is the code before the fix: it built T again. Both recorders' upkeep, three states of the freed object:
+//   gone    the page is not there any more
+//   pool    as DCS leaves it: ed::BlockPool::free writes its link over the vtable, the rest is stale
+//   dying   another thread is in the destructor: the vtable is still DX11Texture's, the views are already released
+struct DeadView : IUnknown {  // a view that counts every use after its last Release
+  ULONG refs = 1, afterDeath = 0;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** out) override { return *out = nullptr, E_NOINTERFACE; }
+  ULONG STDMETHODCALLTYPE AddRef() override { return afterDeath += !refs, ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+};
+
+void FreedTexTests() {
+  NgBuildPin pin;
+  World* w = new World;
+  w->Init();
+  enum { kGone, kPool, kDying, kOwn };  // kOwn: no wipe, the job's own texture, alive
+  static const char* const kState[] = {"page gone", "back in DCS's pool", "caught in its destructor"};
+  struct R {
+    bool ok, touched;
+    uint64_t faults;
+    uint32_t dead;
+    uint8_t why;
+  };
+  auto run = [&](bool shadow, int state, int plant, bool rearmed = false) {
+    g_gbrecPlant = plant;
+    R r{};
+    uint8_t* const mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    FakeTex* own = new FakeTex;  // the job's texture
+    FakeTex* t = new FakeTex;    // T: its object lives at `page`, a page of its own
+    FakeView fv;
+    DeadView dv;
+    own->Init(*w), t->Init(*w);
+    *reinterpret_cast<void**>(own->t + 0x1b8) = &fv;
+    *reinterpret_cast<void**>(t->t + 0x1b8) = &dv;
+    TexTable local;
+    TexTable& tt = shadow ? shrec::g_tex : local;
+    const shrec::TexTable keep = shrec::g_tex;
+    if (shadow) shrec::g_tex = shrec::TexTable();
+    const auto envWas = shrec::g_env.tex;
+    shrec::g_env.tex = w->env.tex;
+    AllocTex(tt, 4);
+    uint8_t* page = mem;  // T gets the job's entry
+    while (mem && page + 0x710 < mem + 0x1000 && (TexHash(page, -1, kRecType) ^ TexHash(own->t, -1, kRecType)) & 3) page += 16;
+    if (!mem) return r;
+    memcpy(page, t->t, 0x700);
+    bool fresh = false;
+    TexEntry* e = TexInsert(tt, own->t, -1, kRecType, &fresh);
+    r.ok = e && TexBuildGuarded(w->env.tex, *e) == kTwOk;
+    e->dirty.store(1);  // both find it unusable and ask for it, as in a frame
+    Job* j = NewJob();
+    shrec::Job* sj = shadow ? shrec::NewJob() : nullptr;
+    if (shadow) {
+      shrec::g_pendStaleCount = shrec::g_pendMissCount = 0, shrec::g_pendEvict = false;
+      sj->tex = &tt;
+      sj->env = &shrec::g_env;
+      sj->missCount = sj->refreshCount = 0;
+      sj->texKeyCount = 1;
+      sj->texKeys[0] = {own->t, -1, kRecType, 1};
+      shrec::ResolveTexKeys(*sj);
+      r.ok = r.ok && sj->refreshCount == 1;
+    } else {
+      NextStamp(*j);
+      AddRefresh(*j, e);
+      r.ok = r.ok && j->refreshCount == 1;
+    }
+    if (rearmed) shadow ? shrec::ClearRequests(*sj) : ClearRequests(*j);
+    if (shadow) shrec::QueueMaint(*sj);
+    if (state != kOwn) TexWipe(tt);
+    if (state != kOwn) r.ok = r.ok && TexInsert(tt, page, -1, kRecType, &fresh) == e && TexBuildGuarded(w->env.tex, *e) == kTwOk && dv.refs == 2;
+    DWORD old = 0;
+    if (state == kGone) VirtualProtect(mem, 0x1000, PAGE_NOACCESS, &old);
+    if (state == kPool) *reinterpret_cast<void**>(page) = mem + 8;
+    dv.Release();  // DCS's own reference: the entry's is the last one now
+    const uint32_t v0 = e->version.load();
+    uint64_t* const whys = shadow ? shrec::g_texWhy : g_texWhy;
+    const uint64_t f0 = whys[kTwFault];
+    if (shadow) shrec::TryMaintain();
+    else MaintainTex(tt, w->env.tex, *j, 9);
+    g_gbrecPlant = 0;
+    r.touched = e->version.load() != v0;
+    r.faults = whys[kTwFault] - f0;
+    r.why = e->why;
+    r.dead = dv.afterDeath;
+    if (shadow) r.ok = r.ok && shrec::g_pendStaleCount == 0;
+    if (state == kGone) VirtualProtect(mem, 0x1000, PAGE_READWRITE, &old);
+    FreeTex(tt);
+    r.ok = r.ok && fv.refs == 1;
+    if (shadow) shrec::g_tex = keep;
+    shrec::g_env.tex = envWas;
+    FreeJob(j);
+    if (sj) shrec::FreeJob(sj);
+    shrec::g_pendEvict = false;
+    VirtualFree(mem, 0, MEM_RELEASE);
+    delete own;
+    delete t;
+    return r;
+  };
+  for (int sh = 0; sh < 2; ++sh)
+    for (int s = 0; s < 3; ++s) {
+      const R was = run(sh != 0, s, 3), now = run(sh != 0, s, 0);
+      printf("     %s upkeep, freed texture %s: before the fix touched %d, faults caught %llu, result '%s', dead view used %u; now touched %d, faults %llu, dead view used %u\n",
+             sh ? "shadow" : "gbuffer", kState[s], was.touched, static_cast<unsigned long long>(was.faults), kTexWhyName[was.why], was.dead, now.touched,
+             static_cast<unsigned long long>(now.faults), now.dead);
+      const bool shown = s == kGone ? was.faults == 1 && !was.dead : s == kPool ? was.why == kTwClass && !was.faults && !was.dead : was.dead > 0;
+      char msg[200];
+      snprintf(msg, sizeof(msg), "%s freed texture: (planted) %s: %s", sh ? "shadow rec" : "gbuffer rec", kState[s],
+               s == kGone ? "read, the fault is caught" : s == kPool ? "refused by its vtable, no view used" : "a released view is used");
+      Check(was.ok && was.touched && shown, msg);
+      snprintf(msg, sizeof(msg), "%s freed texture: %s: the upkeep leaves another job's texture alone", sh ? "shadow rec" : "gbuffer rec", kState[s]);
+      Check(now.ok && !now.touched && !now.faults && !now.dead, msg);
+    }
+  for (int sh = 0; sh < 2; ++sh) {
+    const R own = run(sh != 0, kOwn, 0), late = run(sh != 0, kOwn, 4, true), armed = run(sh != 0, kOwn, 0, true);
+    Check(own.ok && own.touched && own.why == kTwOk, sh ? "shadow rec freed texture: the job's own texture is rebuilt" : "gbuffer rec freed texture: the job's own texture is rebuilt");
+    Check(late.ok && late.touched && armed.ok && !armed.touched, sh ? "shadow rec freed texture: a job armed again has no requests of the last frame (planted: it has)" : "gbuffer rec freed texture: a job armed again has no requests of the last frame (planted: it has)");
+  }
+  delete w;
+}
+
 // ---------------------------------------------------------------------------
 // Reflection and key checks
 // ---------------------------------------------------------------------------
@@ -3210,6 +3331,7 @@ void Run() {
   PureTests();
   R129VerifyTests();
   TexTableTests();
+  FreedTexTests();
   srtest::Compiler c;
   if (!c.Load()) {
     Check(false, "gbuffer rec: d3dcompiler_47 for the reflection tests");

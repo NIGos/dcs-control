@@ -1387,6 +1387,7 @@ struct Job {
   VarRestore varRest[kMaxRestores];
   Miss misses[kMaxMisses];
   const TexEntry* refresh[kMaxRefresh];  // entries found unusable (rebuilt after the pass)
+  uint32_t refreshId[kMaxRefresh];       // and their id then (TexSame)
   ReadWant readWants[kMaxReadWants];
   uint64_t wantKey[kWantTable];
   uint32_t wantGen[kWantTable];
@@ -1563,6 +1564,7 @@ void AddMiss(Job& j, uint8_t* tex, int64_t aux, int32_t type) {
 
 void AddRefresh(Job& j, const TexEntry* e) {
   if (j.refreshCount == kMaxRefresh || !DdInsert(j, reinterpret_cast<uintptr_t>(e), 0x2222)) return;
+  j.refreshId[j.refreshCount] = e->id;
   j.refresh[j.refreshCount++] = e;
 }
 
@@ -2942,10 +2944,6 @@ int ReplayAndCheckGuarded(const Job& j, const Seg& s, uint32_t* replays) {
   }
 }
 
-#ifndef GBREC_FAULT
-#define GBREC_FAULT(k) false  // test/gb_rec_test.h plants faults here
-#endif
-
 const TexEntry* RedoOf(const Job& j, const TexEntry* e);
 
 // After the pass, for the executed segments: the triangle counter, the
@@ -3005,6 +3003,12 @@ uint64_t g_texWhy[kTwCount] = {};
 // An entry the job rebuilt for itself during a pass (not the table's).
 inline bool IsRedoEnt(const Job& j, const TexEntry* e) { return e >= j.redoEnt && e < j.redoEnt + kMaxRedoEnts; }
 
+// A job armed again: a start that comes too late for its worker leaves it unbuilt, and the upkeep would take the last
+// frame's requests for this one's (their textures may be gone).
+inline void ClearRequests(Job& j) {
+  if (!GBREC_FAULT(4)) j.readWantCount = j.missCount = j.refreshCount = j.entCount = 0;
+}
+
 // Builds the job's misses and rebuilds its unusable and dirty entries.
 void MaintainTex(TexTable& t, const gbbatch::TexEnv& env, const Job& j, uint32_t gen) {
   if (t.live + t.tomb >= t.size * 3 / 4) TexWipe(t);  // rare: everything is rebuilt on demand
@@ -3023,17 +3027,17 @@ void MaintainTex(TexTable& t, const gbbatch::TexEnv& env, const Job& j, uint32_t
     e->lastUse.store(gen, std::memory_order_relaxed);
     g_texBuilt++;
   }
-  auto rebuild = [&](const TexEntry* ce) {
+  auto rebuild = [&](const TexEntry* ce, uint32_t id) {
     TexEntry& e = *const_cast<TexEntry*>(ce);
-    if (e.slot.load(std::memory_order_relaxed) != kTeLive) return;
+    if (e.slot.load(std::memory_order_relaxed) != kTeLive || !shrec::TexSame(e, id)) return;
     const uint8_t why = TexBuildGuarded(env, e, &g_census);
     g_texWhy[why < kTwCount ? why : kTwFault]++;
     e.dirty.store(why == kTwOk ? 0 : 1, std::memory_order_relaxed);
     g_texRefreshed++;
   };
-  for (uint32_t k = 0; k < j.refreshCount; ++k) rebuild(j.refresh[k]);
+  for (uint32_t k = 0; k < j.refreshCount; ++k) rebuild(j.refresh[k], j.refreshId[k]);
   for (uint32_t k = 0; k < j.entCount; ++k)
-    if (!IsRedoEnt(j, j.segEnts[k]) && j.segEnts[k]->dirty.load(std::memory_order_relaxed)) rebuild(j.segEnts[k]);
+    if (!IsRedoEnt(j, j.segEnts[k]) && j.segEnts[k]->dirty.load(std::memory_order_relaxed)) rebuild(j.segEnts[k], j.segEntId[k]);
 }
 
 // The texture records pass 0 of (shader, tech) reads, from shadow_inst's (a)
@@ -4251,7 +4255,10 @@ const TexEntry* RedoEntryRaw(Job& j, const TexEntry& e, bool swapAhead, Stat& st
   if (j.redoEntCount == kMaxRedoEnts) return nullptr;
   if (!IsRedoEnt(j, &e)) {  // the table's entry: rebuilt after the pass (the segments now use the job's)
     const_cast<TexEntry&>(e).dirty.store(1, std::memory_order_relaxed);
-    if (j.refreshCount < kMaxRefresh) j.refresh[j.refreshCount++] = &e;
+    if (j.refreshCount < kMaxRefresh) {
+      j.refreshId[j.refreshCount] = e.id;
+      j.refresh[j.refreshCount++] = &e;
+    }
   }
   TexEntry& p = j.redoEnt[j.redoEntCount];
   p.tex = e.tex;
@@ -6026,6 +6033,7 @@ bool Arm(int s) {
   j.recFail.store(0, std::memory_order_relaxed);
   j.recWorkers = 1;
   j.pieceCount = 0;
+  ClearRequests(j);
   j.phase.store(kJobEmpty, std::memory_order_relaxed);
   j.startState.store(kStartArmed, std::memory_order_release);  // the sort hook may start it from here on
   // Helpers first (they wait for stage A to open); a busy one (a late job) is left out.

@@ -1115,6 +1115,10 @@ enum TexWhy : uint8_t { kTwOk = 0, kTwClass, kTw678, kTwMipSet, kTwSwap, kTwFaul
 const char* const kTexWhyName[kTwCount] = {"usable", "texture class", "tex+0x678 path", "mip-set shape",
                                            "swap due", "fault"};
 
+#ifndef GBREC_FAULT
+#define GBREC_FAULT(k) false  // test/gb_rec_test.h plants faults here
+#endif
+
 struct TexEntry {
   std::atomic<uint8_t> slot{kTeEmpty};
   uint8_t usable = 0, mode = kTmFixed, t678 = 0, compatNull = 0, sReady = 0, nviews = 0, nthr = 0;
@@ -1147,6 +1151,10 @@ struct TexEntry {
   ID3D11ShaderResourceView* views[kTexViews] = {};  // one reference each (null allowed)
   int32_t thr[kTexViews] = {};
 };
+
+// The texture a job read is still the one in the entry (an upkeep runs after the pass: a wipe may have given the entry to
+// another job's texture since, whose lifetime this job knows nothing about).
+inline bool TexSame(const TexEntry& e, uint32_t id) { return e.id == id || GBREC_FAULT(3); }
 
 struct TexTable {
   TexEntry* e = nullptr;  // kTexTable
@@ -1628,6 +1636,7 @@ struct TexKey {
   ID3D11ShaderResourceView* view;
   const TexEntry* e;  // texture table (read keys): the entry the view came from, and its version
   uint32_t ver;
+  uint32_t id;
 };
 struct TexMiss {  // a read key without a table entry
   uint8_t* tex;
@@ -1806,6 +1815,7 @@ struct Job {
   void* swapList[kMaxCasters + 1];
   TexMiss misses[kMaxTexKeys];  // read keys without a table entry (built after the pass)
   const TexEntry* refresh[kMaxTexKeys];  // read keys' entries found unusable (rebuilt after the pass)
+  uint32_t refreshId[kMaxTexKeys];       // and their id then (TexSame)
   uint32_t missCount = 0, refreshCount = 0;
   Pre pre[kMaxCasters];
   std::atomic<uint32_t> chunkGen[kPreChunks];  // = gen once chunk k's casters are read
@@ -2558,12 +2568,15 @@ void ResolveTexKeys(Job& j) {
     ID3D11ShaderResourceView* v = nullptr;
     if (!e->usable || e->dirty.load(std::memory_order_relaxed) || TexSwapDueGuarded(*e) || !TexPick(*e, kTexSize, &v)) {
       if ((e->usable || e->why == kTwSwap || e->why == kTwFault || e->dirty.load(std::memory_order_relaxed)) &&
-          j.refreshCount < kMaxTexKeys)
+          j.refreshCount < kMaxTexKeys) {
+        j.refreshId[j.refreshCount] = e->id;
         j.refresh[j.refreshCount++] = e;
+      }
       continue;
     }
     tk.e = e;
     tk.ver = e->version.load(std::memory_order_relaxed);
+    tk.id = e->id;
     tk.view = v;
     tk.ok = 1;
   }
@@ -3987,19 +4000,32 @@ uint64_t g_texWhy[kTwCount] = {};
 // Pending maintenance (render thread): the finished jobs' misses and stale entries.
 TexMiss g_pendMiss[kMaxTexKeys];
 const TexEntry* g_pendStale[kMaxTexKeys];
+uint32_t g_pendStaleId[kMaxTexKeys];  // the entry's id when its job read it (TexSame)
 uint32_t g_pendMissCount = 0, g_pendStaleCount = 0, g_pendGen = 0;
 bool g_pendEvict = false;
 TexIdle g_texIdle;  // R77
 inline void NoteMissionEvent() { g_texIdle.eventGen.fetch_add(1, std::memory_order_acq_rel); }
 
+// A job armed again: a start that comes too late for its worker leaves it unbuilt, and the upkeep would take the last
+// frame's requests for this one's (their textures may be gone).
+inline void ClearRequests(Job& j) {
+  if (GBREC_FAULT(4)) return;
+  j.resolved = false;
+  j.missCount = j.refreshCount = j.texKeyCount = 0;
+}
+
 // A finished job's misses and stale entries, queued (render thread, its workers idle).
 void QueueMaint(const Job& j) {
   for (uint32_t k = 0; k < j.missCount && g_pendMissCount < kMaxTexKeys; ++k) g_pendMiss[g_pendMissCount++] = j.misses[k];
-  for (uint32_t k = 0; k < j.refreshCount && g_pendStaleCount < kMaxTexKeys; ++k)
+  for (uint32_t k = 0; k < j.refreshCount && g_pendStaleCount < kMaxTexKeys; ++k) {
+    g_pendStaleId[g_pendStaleCount] = j.refreshId[k];
     g_pendStale[g_pendStaleCount++] = j.refresh[k];
+  }
   for (uint32_t k = 0; k < j.texKeyCount && g_pendStaleCount < kMaxTexKeys; ++k)
-    if (j.texKeys[k].e && j.texKeys[k].e->dirty.load(std::memory_order_relaxed))
+    if (j.texKeys[k].e && j.texKeys[k].e->dirty.load(std::memory_order_relaxed)) {
+      g_pendStaleId[g_pendStaleCount] = j.texKeys[k].id;
       g_pendStale[g_pendStaleCount++] = j.texKeys[k].e;
+    }
   g_pendGen = j.useGen;
   g_pendEvict = true;
 }
@@ -4032,7 +4058,7 @@ void TryMaintain() {
   }
   for (uint32_t k = 0; k < g_pendStaleCount; ++k) {
     TexEntry& e = *const_cast<TexEntry*>(g_pendStale[k]);
-    if (e.slot.load(std::memory_order_relaxed) != kTeLive) continue;
+    if (e.slot.load(std::memory_order_relaxed) != kTeLive || !TexSame(e, g_pendStaleId[k])) continue;
     const uint8_t why = TexBuildGuarded(env, e, &g_census);
     g_texWhy[why < kTwCount ? why : kTwFault]++;
     e.dirty.store(why == kTwOk ? 0 : 1, std::memory_order_relaxed);
@@ -5174,6 +5200,7 @@ bool Arm(int s) {
   j.preState.store(kGoWait, std::memory_order_relaxed);
   j.snapBell = &g_snapBell;
   j.slotBit = 1u << s;
+  ClearRequests(j);
   j.phase.store(kJobEmpty, std::memory_order_relaxed);
   j.startState.store(kStartArmed, std::memory_order_release);  // the sort hook may start it from here on
   // Helpers first (they wait for stage A to open); one that cannot be queued ends the count.
