@@ -511,7 +511,7 @@ The **DCS frame limit** card sets DCS's own limit at launch; Back to stock DCS p
 
 - **Frame limit** — keep your current DCS limit (default), match the refresh rate, 300 FPS, or a custom value. Match refresh (recommended): DCS renders only the frames the headset needs: the full refresh rate, or half or a third with 2× or 3×. Written to `options.lua` and restored with the originals. Keep leaves your own limit, except with Only when needed, which sets the refresh rate (DCS's own limit is backed up and comes back with Back to stock DCS).
 - **Disable desktop VSync** — stops VSync of the desktop DCS window from holding the frame rate back. Headset sync is unaffected.
-- **Use the headset's refresh rate** (on) — Pimax Play: the rate the headset runs at now; Sboys: SteamVR's rate. While it is not known (headset off or in standby, Pimax Play just started), the app says so and Match refresh sets no limit: that flight uses your own DCS limit, and the next launch with a known rate sets it again. Off: the **Headset refresh rate** you enter is used.
+- **Use the headset's refresh rate** (on) — Pimax Play: the rate the headset runs at now; Sboys: SteamVR's rate, or the **Headset refresh rate** below while SteamVR has none set. While Pimax Play's is not known (headset off, or just started), the app says so and Match refresh sets no limit: that flight uses your own DCS limit, and the next launch with a known rate sets it again. Off: the **Headset refresh rate** you enter is used.
 
 ![Image quality, and the Advanced fold open](screenshots/framegen-image-quality.png)
 

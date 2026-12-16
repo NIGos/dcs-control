@@ -588,7 +588,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// <param name="profileSource">Where <paramref name="profile"/> came from ("--profile", "applied", "default"), for the reader.</param>
     public string ExportDiagnostic(InventorySnapshot inventory, VrProfile profile, string output, string? profileSource = null)
     {
-        var report = new { schemaVersion = 1, version = ProductInfo.Version, inventory, profileSource, profile, cadence = FramePacing.Describe(HeadsetRefresh.Resolve(profile), inventory), pacingChecks = FramePacing.Checks(HeadsetRefresh.Resolve(profile), inventory), pipeline = profile.UsesQuadFocus ? "DCS quad views -> mapped focus processing -> software stereo composition -> optional OFXR -> selected runtime" : "Standard profile", issues = ProfileValidation.Validate(ResolveNeuralRuntime(profile), inventory), originals = Originals.Status(), packages = PackageCatalog.All };
+        var resolved = HeadsetRefresh.Resolve(profile); var pacing = PacingInventory(resolved, inventory);
+        var report = new { schemaVersion = 1, version = ProductInfo.Version, inventory, profileSource, profile, cadence = FramePacing.Describe(resolved, pacing), pacingChecks = FramePacing.Checks(resolved, pacing), pipeline = profile.UsesQuadFocus ? "DCS quad views -> mapped focus processing -> software stereo composition -> optional OFXR -> selected runtime" : "Standard profile", issues = ProfileValidation.Validate(ResolveNeuralRuntime(profile), inventory), originals = Originals.Status(), packages = PackageCatalog.All };
         Diagnostics.WriteReport(output, JsonData.Serialize(report), StateRoot, Diagnostics.SavedGamesFromOptions(inventory.OptionsPath));
         return Path.GetFullPath(output);
     }
@@ -1148,6 +1149,18 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked, ignoreCap);
     private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked, ignoreCap);
     private const string FrameCapPath = "graphics.maxFPS";
+    /// <summary>The inventory <see cref="FramePacing"/> judges <paramref name="resolved"/> by: with the pilot's own frame limit
+    /// while the refresh rate is not known (<see cref="WithOwnFrameCap"/>).</summary>
+    public InventorySnapshot PacingInventory(VrProfile resolved, InventorySnapshot inventory) => resolved.RefreshUnknown ? WithOwnFrameCap(inventory) : inventory;
+    /// <summary>The inventory with the pilot's own DCS frame limit instead of the one DCS Control installed: what DCS gets
+    /// when a profile writes none (<see cref="VrProfile.RefreshUnknown"/>).</summary>
+    public InventorySnapshot WithOwnFrameCap(InventorySnapshot inventory)
+    {
+        if (inventory.OptionsPath is not { } options || Originals.OwnedSettings(options) is not { } owned || !owned.TryGetValue(FrameCapPath, out var own)) return inventory;
+        var settings = new Dictionary<string, string>(inventory.DcsSettings);
+        if (own is null) settings.Remove(FrameCapPath); else settings[FrameCapPath] = own;
+        return inventory with { DcsSettings = settings };
+    }
     /// <summary>DCS's frame limit as it started (what the applied profile wrote, else what options.lua has) lets DCS
     /// render what <paramref name="launchDraft"/>'s generated-frame mode asks of it: the refresh rate divided by
     /// <see cref="FramePacing.CapDivider"/>. No limit holds any mode. A lower limit (3X's third of the refresh rate, then
@@ -1206,8 +1219,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var set = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == FrameCapPath)?.InstalledRaw;
         if (FramePacing.RequestedCap(resolved) is not { } wanted) return resolved.RefreshUnknown && set is not null ? "the headset's refresh rate is not known now, so DCS keeps your own frame limit" : null;
         // What the profile wrote, or (when it wrote none) what DCS has now.
-        if ((set ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath)) is not { } installed) return null;
-        if (FramePacing.PositiveNumber(installed) is { } had && Math.Abs(had - wanted) <= 0.01) return null;
+        if (FramePacing.PositiveNumber(set ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath)) is { } had && Math.Abs(had - wanted) <= 0.01) return null;
         return set is null ? "the headset's refresh rate is known now" : "the headset's refresh rate changed";
     }
 

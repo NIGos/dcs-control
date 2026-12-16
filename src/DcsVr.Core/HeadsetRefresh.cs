@@ -56,41 +56,61 @@ public static partial class HeadsetRefresh
             ? hz.ToString("0.#", CultureInfo.InvariantCulture) : null;
 
     [GeneratedRegex(@"eyeSize h:.*\brefresh_rate:(\d+(?:\.\d+)?)")] private static partial Regex PanelRate();
-    [GeneratedRegex(@"^\[(\d\d-\d\d-\d\d \d\d:\d\d:\d\d)[^\]]*\].*rendering fps:\(a:[\d.]+,c:(\d+(?:\.\d+)?)\)")] private static partial Regex TimedCompositorRate();
+    [GeneratedRegex(@"^\[(\d\d-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})[^\]]*\].*rendering fps:\(a:[\d.]+,c:(\d+(?:\.\d+)?)\)(?: Missed:\(a:\d+,c:(\d+))?")] private static partial Regex TimedCompositorRate();
+
+    // What was read of one server log so far: complete lines up to End. One immutable entry, swapped whole.
+    private sealed record PanelLog(string Path, long End, double? Panel, (DateTime At, bool Agrees)[] Last);
+    private static PanelLog? _panelLog;
 
     /// <summary>
     /// The panel's rate as the newest server log states it ("eyeSize ... refresh_rate:89.999863", written when the headset
     /// starts), when the compositor's last five reports, the newest at most 10 s before <paramref name="now"/>, agree with
-    /// it within 1.5 %. Else null. The compositor alone is not enough: it reports half the panel's rate for up to half a
-    /// minute after some starts (5 of 40 logs), about 13 Hz in standby, and an earlier rate stays in the log.
+    /// it. Else null. The compositor alone is not enough: it reports half the panel's rate for up to half a minute after
+    /// some starts (5 of 40 logs), and an earlier rate stays in the log. A report agrees within 1.5 %; in standby, where the
+    /// compositor draws about 13 frames a second, drawn and missed frames together agree within 8 % (84 to 91 at 90 Hz in
+    /// 585 of 588 standby reports; the half rate counts no missed frames).
     /// </summary>
     internal static double? ReadPimaxPanel(string folder, DateTime now)
     {
-        double? panel = null; var last = new Queue<(DateTime At, double Hz)>();
+        PanelLog read;
         try
         {
             var log = Directory.Exists(folder) ? new DirectoryInfo(folder).GetFiles("pvr_srv_log_*.txt").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault() : null;
             if (log is null) return null;
-            // The whole file (1.3 MB at most in 40 logs): the panel's line is near its start.
+            // The panel's line is near the start of the log: read whole once (1.3 MB at most in 40 logs), then only what was added.
             using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            for (var line = reader.ReadLine(); line is not null; line = reader.ReadLine())
-            {
-                if (line.Contains("eyeSize h:", StringComparison.Ordinal))
-                {
-                    if (PanelRate().Match(line) is { Success: true } m && Parse(m.Groups[1].Value) is { } hz) panel = hz;
-                }
-                else if (line.Contains("rendering fps:", StringComparison.Ordinal) && TimedCompositorRate().Match(line) is { Success: true } r && Parse(r.Groups[2].Value) is { } rate
-                    && DateTime.TryParseExact(r.Groups[1].Value, "yy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
-                {
-                    last.Enqueue((at, rate));
-                    if (last.Count > 5) last.Dequeue();
-                }
-            }
+            read = Volatile.Read(ref _panelLog) is { } before && before.Path == log.FullName && before.End <= stream.Length ? before : new(log.FullName, 0, null, []);
+            var added = new byte[stream.Length - read.End];
+            stream.Position = read.End;
+            // A line still being written is read the next time.
+            var end = Array.LastIndexOf(added, (byte)'\n', Math.Max(0, stream.ReadAtLeast(added, added.Length, throwOnEndOfStream: false) - 1)) + 1;
+            if (end > 0) Volatile.Write(ref _panelLog, read = Add(read, System.Text.Encoding.UTF8.GetString(added, 0, end), read.End + end));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
-        return panel is >= 50 and <= 240 && last.Count == 5 && (now - last.Last().At).Duration() <= TimeSpan.FromSeconds(10)
-            && last.All(r => Math.Abs(r.Hz - panel.Value) <= panel.Value * 0.015) ? Math.Round(panel.Value, 1) : null;
+        return read.Panel is { } panel && read.Last.Length == 5 && (now - read.Last[^1].At).Duration() <= TimeSpan.FromSeconds(10) && read.Last.All(r => r.Agrees) ? Math.Round(panel, 1) : null;
+    }
+
+    private static PanelLog Add(PanelLog before, string text, long end)
+    {
+        var panel = before.Panel; var last = new Queue<(DateTime At, bool Agrees)>(before.Last);
+        foreach (var line in text.Split('\n'))
+        {
+            if (line.Contains("eyeSize h:", StringComparison.Ordinal))
+            {
+                // Reports before the headset's new line say nothing about the new rate.
+                if (PanelRate().Match(line) is { Success: true } m && Parse(m.Groups[1].Value) is >= 50 and <= 240 and var hz) { panel = hz; last.Clear(); }
+            }
+            else if (line.Contains("rendering fps:", StringComparison.Ordinal) && TimedCompositorRate().Match(line) is { Success: true } r && Parse(r.Groups[2].Value) is { } drawn
+                && DateTime.TryParseExact(r.Groups[1].Value, "yy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
+            {
+                var agrees = panel is { } rate && Math.Abs(drawn - rate) <= rate * 0.015;
+                if (!agrees && panel is { } full && drawn < 20 && last.Count > 0 && (at - last.Last().At).TotalSeconds is > 0.5 and < 2 and var seconds && Parse(r.Groups[3].Value) is { } missed)
+                    agrees = Math.Abs(drawn + missed / seconds - full) <= full * 0.08;
+                last.Enqueue((at, agrees));
+                if (last.Count > 5) last.Dequeue();
+            }
+        }
+        return new(before.Path, end, panel, [.. last]);
         static double? Parse(string text) => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
     }
 
@@ -100,8 +120,10 @@ public static partial class HeadsetRefresh
 
     /// <summary>The profile with the headset's own refresh rate when it follows the headset. A rate that is not known now is
     /// marked (<see cref="VrProfile.RefreshUnknown"/>), never replaced by the profile's number or an earlier one: no frame limit
-    /// is then derived from it. Virtual Desktop's rate is the one set in the profile.</summary>
+    /// is then derived from it. Virtual Desktop's rate is the one set in the profile, and so is SteamVR's while its settings
+    /// hold none (it is a setting there, not something read while the headset runs).</summary>
     public static VrProfile Resolve(VrProfile profile) =>
         !profile.RefreshFromHeadset || profile.Desktop || profile.Runtime == RuntimeKind.VirtualDesktop ? profile
-        : Detect(profile.Runtime) is { } fact ? profile with { HeadsetRefreshHz = fact.Hz, RefreshUnknown = false } : profile with { RefreshUnknown = true };
+        : Detect(profile.Runtime) is { } fact ? profile with { HeadsetRefreshHz = fact.Hz, RefreshUnknown = false }
+        : profile with { RefreshUnknown = profile.Runtime == RuntimeKind.Pimax };
 }

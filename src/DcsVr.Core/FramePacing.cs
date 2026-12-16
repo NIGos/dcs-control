@@ -37,7 +37,7 @@ public static class FramePacing
         {
             FpsLimitMode.Preserve => cap is null ? "Keeps DCS's own limit (none set)" : "Keeps DCS's own limit",
             FpsLimitMode.RuntimeHeadroom => "Very high (300 FPS); the headset still sets the pace",
-            FpsLimitMode.MatchRefresh when profile.RefreshUnknown => "The headset's refresh rate is not known now: no limit is set and DCS keeps its own" + (cap is null ? " (none set)" : ""),
+            FpsLimitMode.MatchRefresh when profile.RefreshUnknown => "The headset's refresh rate is not known now: no limit is set and DCS keeps your own" + (cap is null ? " (none set)" : ""),
             FpsLimitMode.MatchRefresh => profile.StartsNative ? (profile.FpsLimit == FpsLimitMode.Preserve ? "Set to the refresh rate for Native (instead of keeping DCS's own limit)" : "The full refresh rate; no generated frames until you switch")
                 : WrittenCapDivider(profile) == 1 && fg && !profile.UsesAdaptiveCadence ? "The full refresh rate, so the frame generation key can switch to Native; the headset still sets the pace"
                 : profile.UsesAdaptiveCadence ? (profile.FpsLimit == FpsLimitMode.Preserve ? "Set to the refresh rate for Only when needed (instead of keeping DCS's own limit)" : "The full refresh rate; generated frames only while DCS falls behind") : fg ? (profile.FrameGenFactor == VrProfile.FrameGenAuto ? "Half the refresh rate; a second generated frame while DCS falls behind" : Multiplier(profile) == 3 ? "A third of the refresh rate, for two generated frames" : "Half the refresh rate, for one generated frame") : "The full refresh rate; frame generation is off",
@@ -86,6 +86,9 @@ public static class FramePacing
             checks.Add(new("adaptive-cadence-cap", CheckState.Warning, "Frame limit below the refresh rate", string.Create(CultureInfo.InvariantCulture, $"Only when needed needs a frame limit equal to the refresh rate, {profile.HeadsetRefreshHz:0.###} FPS. At {capped:0.###} FPS frames are always generated. Set Frame limit to Match refresh.")));
         else if (plan.DcsCap is { } cap && cap + .01 < plan.RequiredRenderedFps)
             checks.Add(new("fps-under-target", CheckState.Warning, "Frame limit too low", string.Create(CultureInfo.InvariantCulture, $"A limit of {cap:0.###} FPS is below what DCS needs to render for {profile.HeadsetRefreshHz:0.###} Hz: at most {plan.ConfiguredOutputCeiling:0.###} frames per second reach the headset. Raise the limit or lower the refresh rate.")));
+        // Not a comparison with the headset (its rate is not known): a limit below the rate in the profile is worth a look.
+        if (profile.RefreshUnknown && plan.DcsCap is { } own && own + .01 < profile.HeadsetRefreshHz / CapDivider(profile) && EffectiveLimit(profile) == FpsLimitMode.MatchRefresh)
+            checks.Add(new("fps-under-target", CheckState.Warning, "Frame limit may be too low", string.Create(CultureInfo.InvariantCulture, $"DCS keeps your own limit of {own:0.###} FPS while the headset's refresh rate is not known. At {profile.HeadsetRefreshHz:0.###} Hz DCS needs to render {profile.HeadsetRefreshHz / CapDivider(profile):0.###} FPS.")));
         if (inventory.AutoexecPath is not null)
             checks.Add(new("autoexec-pacing", inventory.AutoexecMaxFps is not null || inventory.AutoexecPacingUnknown ? CheckState.Warning : CheckState.Pass, "autoexec.cfg frame limit", inventory.AutoexecMaxFps is { } value
                 ? "DCS's autoexec.cfg sets max_fps = " + value + ", a second frame limit that can hold DCS back. DCS Control leaves this file as it is: check that line yourself."

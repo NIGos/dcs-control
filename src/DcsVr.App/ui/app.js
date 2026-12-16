@@ -358,9 +358,10 @@ function effectiveFovea(p) {
     side:quad(p) && p.gaze === 'Fixed' ? Math.max(-.5, Math.min(.5, Number(p.quadHorizontalOffset) || 0)) : 0,pimax:false};
 }
 /** The refresh rate in use: the headset's own when the profile follows it, null while that is not known (no frame limit is
- *  then derived, HeadsetRefresh.Resolve); the profile's when it is set by hand, as always with Virtual Desktop. */
-const followsHeadset = p => p.refreshFromHeadset && !vdRoute(p);
-const refreshHz = (p, st = state) => followsHeadset(p) ? st?.headsetRefresh?.hz ?? null : p.headsetRefreshHz;
+ *  then derived, HeadsetRefresh.Resolve); the profile's when it is set by hand, as always with Virtual Desktop and with a
+ *  SteamVR that has no rate set. */
+const followsHeadset = (p, st = state) => p.refreshFromHeadset && !vdRoute(p) && (p.runtime === 'Pimax' || Boolean(st?.headsetRefresh));
+const refreshHz = (p, st = state) => followsHeadset(p, st) ? st?.headsetRefresh?.hz ?? null : p.headsetRefreshHz;
 const PRIORITY = {Normal:'normal priority',AboveNormal:'above-normal priority',High:'high priority'};
 // <uses-rules>
 /** The Engine facts the backend sends (ControlService.EngineFacts: one rule for the launch and the page): the draft's
@@ -2043,7 +2044,7 @@ function updateControls() {
     for (const el of [f.range, f.input]) { el.min = f.values[0]; el.max = f.values[1]; }
     f.range.value = profile.headsetRefreshHz; paintRange(f.range);
     $('help-headsetRefreshHz').textContent = vdRoute(profile) ? 'The rate set in Virtual Desktop: 72, 80, 90 or 120 Hz.'
-      : !profile.refreshFromHeadset ? f.description : hz ? `Read from the headset: ${num(hz)} Hz.` : 'Not known now, so Match refresh sets no limit. It is read while the headset is on.'; }
+      : !profile.refreshFromHeadset ? f.description : hz ? `Read from the headset: ${num(hz)} Hz.` : profile.runtime !== 'Pimax' ? 'SteamVR has no refresh rate set: this value is used.' : 'Not known now, so Match refresh sets no limit. It is read while the headset is on.'; }
   // Stereo Cheeky clamps these ratios to 0.2 or more: say which value is written when the field holds less.
   fields.filter(f => ['foveaWidth','foveaHeight'].includes(f.path)).forEach(f => {
     const help = $('help-'+f.path), clamped = stereoCheeky(profile) && Number(profile[f.path]) < CHEEKY_MIN;
@@ -2173,16 +2174,19 @@ function renderCadence() {
   const detected = Number(state?.inventory?.dcsSettings?.['graphics.maxFPS']);
   // With frame generation only when needed, Keep is written as Match refresh (FramePacing.EffectiveLimit).
   const limit = profile.fpsLimit === 'Preserve' && (adaptive || native) ? 'MatchRefresh' : profile.fpsLimit;
-  const cap = limit === 'RuntimeHeadroom' ? 300 : limit === 'MatchRefresh' && hz ? Math.max(30, hz / writtenCapDivider(profile)) : limit === 'Custom' ? profile.renderedFpsCap : Number.isFinite(detected) && detected > 0 ? detected : null;
+  const cap = limit === 'RuntimeHeadroom' ? 300 : limit === 'MatchRefresh' && hz ? Math.max(30, hz / writtenCapDivider(profile)) : limit === 'Custom' ? profile.renderedFpsCap : limit === 'MatchRefresh' ? state?.ownFrameLimit ?? null : Number.isFinite(detected) && detected > 0 ? detected : null;
   const n = value => Number(value.toFixed(3)).toLocaleString('en-US');
   const metrics = [
     ['DCS NEEDS TO RENDER',target ? n(target)+' FPS' : 'Unknown',native ? 'The full refresh rate; no generated frames until you switch.' : adaptive ? 'The full refresh rate; generated frames only while DCS falls behind.' : fg ? (profile.frameGenFactor === 0 ? 'Half the refresh rate; a third while DCS falls behind.' : multiplier === 3 ? 'A third of the refresh rate.' : 'Half the refresh rate.') : 'The full refresh rate; frame generation is off.'],
-    ['DCS FRAME LIMIT',cap === null ? 'Not set' : n(cap)+' FPS',limit === 'Preserve' ? (cap === null ? 'DCS has no limit set; left as it is.' : 'DCS\'s own limit, left as it is.') : limit === 'MatchRefresh' && !hz ? 'Left as it is: the headset\'s refresh rate is not known now.' : profile.fpsLimit === 'Preserve' ? (native ? 'Set to the refresh rate for Native.' : 'Set to the refresh rate for Only when needed.') : 'Set in DCS at launch.'],
+    ['DCS FRAME LIMIT',cap === null ? 'Not set' : n(cap)+' FPS',limit === 'Preserve' ? (cap === null ? 'DCS has no limit set; left as it is.' : 'DCS\'s own limit, left as it is.') : limit === 'MatchRefresh' && !hz ? (cap === null ? 'You have none set; the' : 'Your own limit: the') + ' headset\'s refresh rate is not known now.' : profile.fpsLimit === 'Preserve' ? (native ? 'Set to the refresh rate for Native.' : 'Set to the refresh rate for Only when needed.') : 'Set in DCS at launch.'],
     !hz ? ['HEADSET','Unknown','The refresh rate is read while the headset is on. To enter it yourself, turn off Use the headset\'s refresh rate.']
       : ['HEADSET',n(hz)+' Hz' + (profile.refreshFromHeadset && state?.headsetRefresh ? ' · '+escape(state.headsetRefresh.source) : ''),fg ? `Up to ${n(cap === null ? hz : Math.min(hz,cap*multiplier))} FPS with generated frames.` : 'Set this refresh rate in ' + routeOf(profile).software + '.']
   ];
   $('cadenceMetrics').innerHTML = metrics.map(b => `<div class="budget"><span>${b[0]}</span><strong>${b[1]}</strong><p>${b[2]}</p></div>`).join('');
   const warnings = [];
+  // Not a comparison with the headset (its rate is not known): a limit below the rate in the profile is worth a look.
+  const likely = profile.headsetRefreshHz / capDivider(profile);
+  if (!hz && limit === 'MatchRefresh' && cap !== null && cap + .01 < likely) warnings.push(`DCS keeps your own limit of ${n(cap)} FPS while the headset's refresh rate is not known. At ${n(profile.headsetRefreshHz)} Hz DCS needs to render ${n(likely)} FPS.`);
   if (hz && cap !== null && cap + .01 < target && adaptive) warnings.push(`Only when needed needs a frame limit equal to the refresh rate, ${n(hz)} FPS. At ${n(cap)} FPS frames are always generated. Set Frame limit to Match refresh.`);
   else if (hz && cap !== null && cap + .01 < target) warnings.push(`The frame limit (${n(cap)} FPS) is below what DCS needs to render (${n(target)} FPS). Raise the limit or choose a lower headset refresh rate.`);
   if (state?.inventory?.autoexecPath && (state.inventory.autoexecMaxFps !== null || state.inventory.autoexecPacingUnknown)) warnings.push('DCS\'s autoexec.cfg sets its own frame limit'+(state.inventory.autoexecMaxFps ? ' (max_fps = '+state.inventory.autoexecMaxFps+')' : '')+'. DCS Control leaves it as it is; make sure it does not hold DCS back.');

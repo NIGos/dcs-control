@@ -2913,16 +2913,18 @@ Test("options.lua is changed only where the pipeline needs a different value", (
 });
 // A Pimax server log: the camera's line, the panel's line at its start, then one compositor report a second, the last at
 // `now`. HeadsetRefresh.Clock is set to `age` seconds after it. One folder per rate: the folder is part of Detect's 3 s cache.
-static void PimaxLog(string folder, double? panel, double[] rates, int age = 0)
+// A new file each time, as each start of the Pimax server writes: what was read of a log is remembered.
+static void PimaxLog(string folder, double? panel, double[] rates, int age = 0, int missed = 0)
 {
+    if (Directory.Exists(folder)) Directory.Delete(folder, true);
     Directory.CreateDirectory(folder);
     var now = new DateTime(2026, 12, 16, 15, 30, 0);
     string At(int back) => "[" + now.AddSeconds(-back).ToString("yy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + "][35444][info][PSRV] ";
     var text = At(rates.Length + 1) + "w:1280,h:832,refresh_rate:60.000000,sub_type:YUY2\n";
     if (panel is { } hz) text += At(rates.Length + 1) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"eyeSize h: 4814 eyeSize w: 5200 refresh_rate:{hz:0.000000} driver_value: 4505.897125\n");
     text += new string('x', 300 * 1024) + "\n";
-    for (var i = 0; i < rates.Length; i++) text += At(rates.Length - 1 - i) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 Normal rendering fps:(a:45.1,c:{rates[i]:0.000000}) Missed:(a:0,c:0,bl:0)\n");
-    File.WriteAllText(Path.Combine(folder, "pvr_srv_log_26-12-16-15-13-15.txt"), text);
+    for (var i = 0; i < rates.Length; i++) text += At(rates.Length - 1 - i) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 Normal rendering fps:(a:45.1,c:{rates[i]:0.000000}) Missed:(a:0,c:{(rates[i] < 20 ? missed : 0)},bl:0)\n");
+    File.WriteAllText(Path.Combine(folder, "pvr_srv_log_" + Guid.NewGuid().ToString("N") + ".txt"), text);
     HeadsetRefresh.Clock = () => now.AddSeconds(age);
 }
 static double[] SteadyHz(double hz, int n = 15) => Enumerable.Repeat(hz, n).ToArray();
@@ -2957,10 +2959,12 @@ Test("The app and Match refresh use the rate DCS is told: the panel's, confirmed
                 Require(plan is { RefreshHz: null, RequiredRenderedFps: null, ConfiguredOutputCeiling: null, DcsCap: 180 } && plan.CapDescription.Contains("not known now"), name + ": said as such, " + plan.CapDescription);
                 var checks = FramePacing.Checks(unknown, new() { DcsSettings = new Dictionary<string, string> { ["graphics.maxFPS"] = "45" } });
                 Require(checks.Single(c => c.Id == "refresh-rate") is { State: CheckState.Manual } check && check.Detail.StartsWith("Not known now.", StringComparison.Ordinal)
-                    && checks.All(c => c.Id is not ("adaptive-cadence-cap" or "fps-under-target" or "fg-key-cap")), name + ": nothing compared with an unknown rate");
+                    && checks.All(c => c.Id is not ("adaptive-cadence-cap" or "fg-key-cap")) && checks.Single(c => c.Id == "fps-under-target").Detail.StartsWith("DCS keeps your own limit of 45 FPS", StringComparison.Ordinal)
+                    && FramePacing.Checks(unknown, own).All(c => c.Id != "fps-under-target"), name + ": the pilot's own limit is named, and questioned only when it is low");
             }
             Require(HeadsetRefresh.Resolve(match with { RefreshFromHeadset = false }) is { RefreshUnknown: false, HeadsetRefreshHz: 90 }, "set by hand stays");
             Require(HeadsetRefresh.Resolve(match with { Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 72 }) is { RefreshUnknown: false, HeadsetRefreshHz: 72 }, "Virtual Desktop's is the profile's");
+            Require(HeadsetRefresh.Resolve(match with { Runtime = RuntimeKind.SboysSteamVr, HeadsetRefreshHz = 72 }) is { RefreshUnknown: false, HeadsetRefreshHz: 72 }, "and so is SteamVR's while it has none set");
         }
         Require(!JsonData.Serialize(HeadsetRefresh.Resolve(match)).Contains("refreshUnknown", StringComparison.OrdinalIgnoreCase), "never saved");
     }
@@ -2969,8 +2973,7 @@ Test("The app and Match refresh use the rate DCS is told: the panel's, confirmed
 Test("DCS is told the headset's refresh rate at launch only when the panel's line and the compositor's last reports agree", () =>
 {
     var folder = Path.Combine(root, "pimax-panel"); Directory.CreateDirectory(folder);
-    var file = Path.Combine(folder, "pvr_srv_log_26-12-16-15-13-15.txt");
-    void Log(double? panel, double[] rates, int age = 0) => PimaxLog(folder, panel, rates, age);
+    void Log(double? panel, double[] rates, int age = 0, int missed = 0) => PimaxLog(folder, panel, rates, age, missed);
     double[] Steady(double hz, int n = 15) => SteadyHz(hz, n);
     var clock = HeadsetRefresh.Clock;
     var previous = HeadsetRefresh.PimaxRuntimeFolder; HeadsetRefresh.PimaxRuntimeFolder = folder;
@@ -2987,12 +2990,23 @@ Test("DCS is told the headset's refresh rate at launch only when the panel's lin
         Require(!f.Service.PrepareLaunchApplied().Environment.ContainsKey(HeadsetRefresh.LaunchVariable), "nothing passed then");
         Log(120, [.. Steady(60), .. Steady(120, 4)]); Require(Told() is null, "four full-rate reports after it are not enough");
         Log(120, [.. Steady(60), .. Steady(119.9, 5)]); Require(Told() == "120", "five are");
-        Log(90, [.. Steady(90), .. Steady(12.86, 5)]); Require(Told() is null, "standby");
+        Log(90, [.. Steady(90), .. Steady(12.86, 5)]); Require(Told() is null, "13 Hz with no frame missed");
+        Log(90, [.. Steady(90), .. Steady(12.86, 5)], missed: 77); Require(Told() == "90", "standby: 13 drawn and 77 missed are 90");
+        Log(90, Steady(12.86), missed: 72); Require(Told() == "90", "the lower count of some standby phases");
+        Log(120, Steady(12.86), missed: 77); Require(Told() is null, "standby at another rate than the panel's line");
+        Log(90, [.. Steady(90), .. Steady(12.86, 2), 50, .. Steady(90, 2)], missed: 77); Require(Told() is null, "the second the headset wakes up");
         Log(90, Steady(72.4)); Require(Told() is null, "the rate was changed, the panel's line is older");
         Log(90, Steady(90), age: 60); Require(Told() is null, "the last report is a minute old");
         Log(90, Steady(90, 3)); Require(Told() is null, "too few reports");
         Log(null, Steady(90)); Require(Told() is null, "no line of the panel (the camera's refresh_rate is not it)");
-        File.Delete(file); Require(Told() is null, "no log");
+        // Only what was added is read; a line still being written waits for the next reading.
+        Log(90, Steady(90)); Require(Told() == "90");
+        var open = Directory.GetFiles(folder).Single(); var stamp = HeadsetRefresh.Clock().ToString("yy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
+        File.AppendAllText(open, "[" + stamp + "][1][info][PSRV] 0 Normal rendering fps:(a:45.1,c:60.0"); Require(Told() == "90", "a half-written report");
+        File.AppendAllText(open, "00) Missed:(a:0,c:0,bl:0)\n"); Require(Told() is null, "it disagrees once complete");
+        File.AppendAllText(open, string.Concat(Enumerable.Repeat("[" + stamp + "][1][info][PSRV] 0 Normal rendering fps:(a:45.1,c:90.0) Missed:(a:0,c:0,bl:0)\n", 5))); Require(Told() == "90", "five later ones agree");
+        File.AppendAllText(open, "[" + stamp + "][1][info][PSRV] eyeSize h: 4814 eyeSize w: 5200 refresh_rate:72.400000 driver_value: 1\n"); Require(Told() is null, "a new panel line starts over");
+        Directory.Delete(folder, true); Require(Told() is null, "no log");
     }
     finally { (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.Clock) = (previous, clock); }
 });
@@ -10481,6 +10495,7 @@ Test("E2E: component settings this version writes differently are applied once a
         // The rate is not known (standby): the pilot's own limit is back, neither the last reading's nor one for the 90 Hz in
         // the profile; the headset may run at another rate by now.
         Refresh(0);
+        Require(FramePacing.Describe(HeadsetRefresh.Resolve(profile), f.Service.WithOwnFrameCap(E2eInventory(f))).DcsCap == FramePacing.PositiveNumber(own), "the limit shown is the pilot's, not the 60 installed");
         var unknown = f.Service.SyncApplied(profile, E2eInventory(f));
         Require(unknown.Kind == LaunchSyncKind.Applied && unknown.Message.Contains("not known now, so DCS keeps your own frame limit") && Cap() == own, unknown.Message + " " + Cap());
         Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "once");
