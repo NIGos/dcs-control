@@ -91,6 +91,9 @@ void Cadence() {
   std::vector<float> m72(100, 13.9f);
   Check(diagkit::CadenceOf(m72).hz == 72 && diagkit::CadenceOf(m72).pct[1] > 99,
         "diag: cadence: a 72 Hz stream is found on the 72 Hz grid");
+  const std::vector<float> m60(100, 16.67f);
+  Check(diagkit::CadenceOf(m60).hz == 120 && diagkit::CadenceOf(m60, 90).hz == 90 && diagkit::CadenceOf(m60, 90).pct[0] > 99,
+        "diag: cadence: 60 fps with the headset known to run at 90 Hz is off its grid, not 120 Hz / 2");
   Check(diagkit::CadenceOf({}).hz == 0, "diag: cadence: no frames, no rate");
 }
 

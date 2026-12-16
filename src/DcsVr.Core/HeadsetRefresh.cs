@@ -124,11 +124,51 @@ public static partial class HeadsetRefresh
     /// a fraction of another one.</summary>
     public const string LaunchVariable = "DCSVR_HEADSET_HZ";
 
-    /// <summary>The rate for <see cref="LaunchVariable"/>: only one the Pimax compositor measured just now. Null for a past
-    /// session's, SteamVR's preferred rate (a setting, not a measurement) and a rate set by hand: a wrong rate would hide a
-    /// real hold, while without one the module compares with the common rates.</summary>
+    /// <summary>The rate for <see cref="LaunchVariable"/>: the Pimax panel's, confirmed by the compositor just now
+    /// (<see cref="ReadPimaxPanel"/>). Null on the other routes (SteamVR's preferred rate is a setting, not a measurement):
+    /// a wrong rate would hide a real hold, while without one the module compares with the common rates.</summary>
     public static string? ForModule(VrProfile profile) =>
-        !profile.Desktop && Detect(profile.Runtime) is { Source: "Pimax Play" } fact ? fact.Hz.ToString("0.#", CultureInfo.InvariantCulture) : null;
+        !profile.Desktop && profile.Runtime is not (RuntimeKind.SboysSteamVr or RuntimeKind.VirtualDesktop) && ReadPimaxPanel(PimaxRuntimeFolder, DateTime.Now) is { } hz
+            ? hz.ToString("0.#", CultureInfo.InvariantCulture) : null;
+
+    [GeneratedRegex(@"eyeSize h:.*\brefresh_rate:(\d+(?:\.\d+)?)")] private static partial Regex PanelRate();
+    [GeneratedRegex(@"^\[(\d\d-\d\d-\d\d \d\d:\d\d:\d\d)[^\]]*\].*rendering fps:\(a:[\d.]+,c:(\d+(?:\.\d+)?)\)")] private static partial Regex TimedCompositorRate();
+
+    /// <summary>
+    /// The panel's rate as the newest server log states it ("eyeSize ... refresh_rate:89.999863", written when the headset
+    /// starts), when the compositor's last five reports, the newest at most 10 s before <paramref name="now"/>, agree with
+    /// it within 1.5 %. Else null. The compositor alone is not enough: it reports half the panel's rate for up to half a
+    /// minute after some starts (5 of 40 logs), about 13 Hz in standby, and an earlier rate stays in the log.
+    /// </summary>
+    internal static double? ReadPimaxPanel(string folder, DateTime now)
+    {
+        double? panel = null; var last = new Queue<(DateTime At, double Hz)>();
+        try
+        {
+            var log = Directory.Exists(folder) ? new DirectoryInfo(folder).GetFiles("pvr_srv_log_*.txt").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault() : null;
+            if (log is null) return null;
+            // The whole file, once per launch: the panel's line is near its start.
+            using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            for (var line = reader.ReadLine(); line is not null; line = reader.ReadLine())
+            {
+                if (line.Contains("eyeSize h:", StringComparison.Ordinal))
+                {
+                    if (PanelRate().Match(line) is { Success: true } m && Parse(m.Groups[1].Value) is { } hz) panel = hz;
+                }
+                else if (line.Contains("rendering fps:", StringComparison.Ordinal) && TimedCompositorRate().Match(line) is { Success: true } r && Parse(r.Groups[2].Value) is { } rate
+                    && DateTime.TryParseExact(r.Groups[1].Value, "yy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
+                {
+                    last.Enqueue((at, rate));
+                    if (last.Count > 5) last.Dequeue();
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        return panel is >= 50 and <= 240 && last.Count == 5 && (now - last.Last().At).Duration() <= TimeSpan.FromSeconds(10)
+            && last.All(r => Math.Abs(r.Hz - panel.Value) <= panel.Value * 0.015) ? Math.Round(panel.Value, 1) : null;
+        static double? Parse(string text) => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
+    }
 
     /// <summary>The rate read from the headset when the profile follows it and uses exactly that rate.</summary>
     public static HeadsetRefreshFact? ReadFor(VrProfile profile) =>

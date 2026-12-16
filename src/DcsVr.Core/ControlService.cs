@@ -1546,7 +1546,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     {
         var saved = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase));
         try { return saved is not null && File.Exists(saved.Path) ? JsonData.Deserialize<VrProfile>(File.ReadAllText(saved.Path)) : null; }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return null; }
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>Every installed file still holds what the profile installed and every external dependency is unchanged;

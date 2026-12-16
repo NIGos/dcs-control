@@ -2956,18 +2956,49 @@ Test("The live Pimax compositor rate wins over the last session's report", () =>
     try
     {
         Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is { Hz: 72.4 }, "live rate first");
-        Require(HeadsetRefresh.ForModule(new VrProfile()) == "72.4" && HeadsetRefresh.ForModule(new VrProfile { RefreshFromHeadset = false }) == "72.4"
-            && HeadsetRefresh.ForModule(new VrProfile { Desktop = true }) is null && HeadsetRefresh.ForModule(new VrProfile { Runtime = RuntimeKind.VirtualDesktop }) is null,
-            "the engine module gets the measured rate, and none where nothing is measured");
-        var launched = LaunchFixture("headset-rate");
-        Require(launched.Service.PrepareLaunchApplied().Environment.TryGetValue(HeadsetRefresh.LaunchVariable, out var told) && told == "72.4", "passed to DCS at launch");
-        Require(!launched.Service.PrepareLaunchApplied(in2D: true).Environment.ContainsKey(HeadsetRefresh.LaunchVariable), "not in 2D");
         HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(root, "no-such-runtime");
         Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is { Hz: 90 }, "session report when the runtime log is missing");
-        Require(HeadsetRefresh.ForModule(new VrProfile()) is null && !launched.Service.PrepareLaunchApplied().Environment.ContainsKey(HeadsetRefresh.LaunchVariable),
-            "a past session's rate is not passed on");
     }
     finally { (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.PimaxLogFolder) = (previousRuntime, previousLogs); }
+});
+Test("DCS is told the headset's refresh rate at launch only when the panel's line and the compositor's last reports agree", () =>
+{
+    var folder = Path.Combine(root, "pimax-panel"); Directory.CreateDirectory(folder);
+    var file = Path.Combine(folder, "pvr_srv_log_26-12-16-15-13-15.txt");
+    // A log with the panel's line at its start, then one compositor report a second, the newest `age` seconds ago.
+    void Log(double? panel, double[] rates, int age = 0)
+    {
+        var now = DateTime.Now.AddSeconds(-age);
+        string At(int back) => "[" + now.AddSeconds(-back).ToString("yy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + "][35444][info][PSRV] ";
+        var text = At(rates.Length + 1) + "w:1280,h:832,refresh_rate:60.000000,sub_type:YUY2\n";
+        if (panel is { } hz) text += At(rates.Length + 1) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"eyeSize h: 4814 eyeSize w: 5200 refresh_rate:{hz:0.000000} driver_value: 4505.897125\n");
+        text += new string('x', 300 * 1024) + "\n";
+        for (var i = 0; i < rates.Length; i++) text += At(rates.Length - 1 - i) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 Normal rendering fps:(a:45.1,c:{rates[i]:0.000000}) Missed:(a:0,c:0,bl:0)\n");
+        File.WriteAllText(file, text);
+    }
+    double[] Steady(double hz, int n = 15) => Enumerable.Repeat(hz, n).ToArray();
+    var previous = HeadsetRefresh.PimaxRuntimeFolder; HeadsetRefresh.PimaxRuntimeFolder = folder;
+    try
+    {
+        string? Told(VrProfile? p = null) => HeadsetRefresh.ForModule(p ?? new VrProfile());
+        Log(89.999863, Steady(89.996));
+        Require(Told() == "90" && Told(new VrProfile { RefreshFromHeadset = false }) == "90", "both agree");
+        Require(Told(new VrProfile { Desktop = true }) is null && Told(new VrProfile { Runtime = RuntimeKind.VirtualDesktop }) is null && Told(new VrProfile { Runtime = RuntimeKind.SboysSteamVr }) is null, "only where it is measured");
+        var f = LaunchFixture("headset-rate");
+        Require(f.Service.PrepareLaunchApplied().Environment.TryGetValue(HeadsetRefresh.LaunchVariable, out var told) && told == "90", "passed to DCS at launch");
+        Require(!f.Service.PrepareLaunchApplied(in2D: true).Environment.ContainsKey(HeadsetRefresh.LaunchVariable), "not in 2D");
+        Log(120, Steady(60)); Require(Told() is null, "half the panel's rate after a Pimax start");
+        Require(!f.Service.PrepareLaunchApplied().Environment.ContainsKey(HeadsetRefresh.LaunchVariable), "nothing passed then");
+        Log(120, [.. Steady(60), .. Steady(120, 4)]); Require(Told() is null, "four full-rate reports after it are not enough");
+        Log(120, [.. Steady(60), .. Steady(119.9, 5)]); Require(Told() == "120", "five are");
+        Log(90, [.. Steady(90), .. Steady(12.86, 5)]); Require(Told() is null, "standby");
+        Log(90, Steady(72.4)); Require(Told() is null, "the rate was changed, the panel's line is older");
+        Log(90, Steady(90), age: 60); Require(Told() is null, "the last report is a minute old");
+        Log(90, Steady(90, 3)); Require(Told() is null, "too few reports");
+        Log(null, Steady(90)); Require(Told() is null, "no line of the panel (the camera's refresh_rate is not it)");
+        File.Delete(file); Require(Told() is null, "no log");
+    }
+    finally { HeadsetRefresh.PimaxRuntimeFolder = previous; }
 });
 Test("An installation from before the rename keeps its state folder; a new one uses DcsControl", () =>
 {
