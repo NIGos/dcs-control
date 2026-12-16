@@ -323,6 +323,7 @@ struct Prepared {
   int made = 0, fast = 0, parked = 0;
   double ms = 0, firstMs = 0;  // the whole of it; the first address query alone (it sets up NVAPI's device object)
   bool inLoad = false, failed = false;
+  DWORD tid = 0;
 };
 Prepared g_prepared;  // written before g_prepares
 
@@ -363,6 +364,7 @@ void Prepare(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
   const D3D11_SUBRESOURCE_DATA init{zero, 0, 0};
   const CreateBufferFn create = reinterpret_cast<CreateBufferFn>(g_orig);
   Prepared p;
+  p.tid = GetCurrentThreadId();
   p.inLoad = g_loadSeen.load() && !g_framesMove.load();
   const int64_t t0 = defrec::Qpc();
   while (p.made < kMaxMade && p.fast < kPlaces) {
@@ -427,6 +429,11 @@ void** g_drawSlot = nullptr;
 pdev::DrawFn g_drawOrig = nullptr;
 std::atomic<bool> g_drawTaken{true};  // no draw claims the work while true
 std::atomic<int> g_drawBusy{0}, g_drawTries{0};
+std::atomic<bool> g_drawWork{false};  // a draw does the work: one at a time, also when Arm reopens the claim meanwhile
+// The thread that did the work last, and how often it was another one than before: evidence that DCS draws from one thread
+// (the queries are legal only while no other thread uses the immediate context; the worker logs it, review 2026-12-16).
+std::atomic<DWORD> g_workTid{0};
+std::atomic<uint32_t> g_workMoved{0};
 std::atomic<bool> g_drawRefused{false};  // kDrawTries draws without an immediate context
 constexpr int kDrawTries = 4096;
 void __fastcall DrawHook(void* self, int a, void* b, int c, int d, int e, int f, const char* g);
@@ -437,8 +444,13 @@ void __fastcall DrawHook(void* self, int a, void* b, int c, int d, int e, int f,
   g_drawBusy.fetch_add(1, std::memory_order_acq_rel);
   if (!g_drawTaken.load(std::memory_order_relaxed) && !g_drawTaken.exchange(true)) {
     if (ID3D11DeviceContext* const ctx = pdev::CheckContextSeh(pdev::ReadPtrSeh(static_cast<uint8_t*>(self) + pdev::kRendererContext))) {
-      RenderWorkSeh(ctx);
-      Disarm();
+      if (!g_drawWork.exchange(true)) {
+        const DWORD tid = GetCurrentThreadId(), was = g_workTid.exchange(tid);
+        if (was && was != tid) g_workMoved.fetch_add(1);
+        RenderWorkSeh(ctx);
+        Disarm();
+        g_drawWork = false;
+      }
     } else if (g_drawTries.fetch_add(1) + 1 >= kDrawTries) {
       g_drawRefused = true;
       Disarm();
@@ -577,7 +589,8 @@ struct WorkerState {
   int lastKey = 0;
   bool heldLogged = false, gapLogged = false, offLogged = false, lastBypass = false, drawLogged = false;
   std::atomic<bool> covered{false};  // at the last Tick
-  uint32_t preparesLogged = 0;
+  uint32_t preparesLogged = 0, movedLogged = 0;
+  DWORD workTidLogged = 0;
   uint64_t actSeen = 0, actOthers = 0, actChecked = 0;  // at the last activity line
   uint64_t lastSeen = 0;
   int quietTicks = 0;
@@ -683,9 +696,18 @@ void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
     g_w.preparesLogged = n;
     const Prepared p = g_prepared;
     Log("vb pin: places prepared %s a mission load: %d fast ones free for DCS, %d slow ones parked (%d made, %.2f ms on the render "
-        "thread, first query %.3f ms)%s",
+        "thread, first query %.3f ms)%s%s",
         p.inLoad ? "INSIDE" : "outside", p.fast, p.parked, p.made, p.ms, p.firstMs,
-        p.failed ? "; stopped early: a create or an address query failed, or the pin went out" : "");
+        p.failed ? "; stopped early: a create or an address query failed, or the pin went out" : "",
+        g_loadSeen.load() ? "" : "; a load begun before the payload (DCS started with a mission) is not known here");
+  }
+  if (const DWORD tid = g_workTid.load(), pass = perfmon::RenderTid(); tid && pass) {  // once DCS's pass thread is known
+    const uint32_t moved = g_workMoved.load();
+    if (tid != g_w.workTidLogged || moved != g_w.movedLogged)
+      Log("vb pin: threads: places prepared on %lu, addresses last checked on %lu, DCS's render passes on %lu: same thread %s; %u "
+          "change(s) so far",
+          g_prepared.tid, tid, pass, tid == pass && (!g_prepared.tid || g_prepared.tid == pass) && !moved ? "yes" : "NO", moved);
+    g_w.workTidLogged = tid, g_w.movedLogged = moved;
   }
   // A load that began since the last tick: neither this tick's frames nor the next one's prove that it is over (the caller
   // read `frames` before this line, and one more frame may have ended before the load began).
@@ -800,7 +822,7 @@ void ResetForTests() {
   g_chained = false, g_chainedHead = nullptr, g_refused = 0;
   for (auto* c : {&c_seen, &c_others, &c_unseen, &c_faults, &c_fast, &c_slow, &c_failed, &c_foreign, &c_checkTicks, &g_usedAtPrepare}) c->store(0);
   g_prepareWant = false, g_prepares = 0, g_prepared = Prepared{}, g_lastQuery = 0, g_initTicks = 0, g_threadCount = 0;
-  g_drawRefused = false;
+  g_drawRefused = false, g_drawWork = false, g_workTid = 0, g_workMoved = 0;
   for (auto& t : g_threads) t.store(0);
   g_w.~WorkerState();
   new (&g_w) WorkerState{};
