@@ -154,6 +154,10 @@ def pin_rows(tl, load, flown=()):
     used = [(int(m.group(1)), m.group(2)) for _, l in tl if 'vb pin: load total:' in l for m in [USED_RX.search(l)] if m]
     f['placesUsed'] = max(used)[0] if used else None
     notes.append(f'prepared places used: at most {max(used)[0]} of {max(used)[1]}' if used else 'prepared places used: not in the log')
+    short = [(t, l) for t, l in tl if 'vb pin: this load starts short of places' in l]     # a warning, no failure: the load lines decide
+    f['shortLoads'] = len(short)
+    if short:
+        notes.append(f'{len(short)} load(s) started short of places, first {short[0][0]:%H:%M:%S}: {short[0][1][short[0][1].find("this load"):][:160]}')
     if tot and not seen:
         bad.append('no billboard buffer was created')
     if fall:

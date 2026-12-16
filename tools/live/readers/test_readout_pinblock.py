@@ -68,6 +68,8 @@ def check(ok, what, detail=''):
 v, md, f, out = read(start('go')[0])
 check(v == 'GO' and f['hookOut'] == 6 and f['fast'] == f['seen'] == 171 and f['others'] == 80 and f['placesBeforeLoad'] is False, 'the planned start -> GO, 6 of 6 hook out, 171 of 171 fast, places not before the load', (v, f, md))
 check('intervals overlap' in md and out.count('REPORT PIN') == 7 and f['placesUsed'] == 3549, 'the seven pin rows and the old gain are printed', out)
+v, md, f, _ = read(start('short', extra=[(T0 - 50, 'vb pin: this load starts short of places: at most 5000 of 8192 used and none prepared since (x)')])[0])
+check(v == 'GO' and f['shortLoads'] == 1 and 'started short of places' in md, 'a load short of places: said, no failure', v + md)
 check(read(start('menu', load_at=-90.0)[0])[2]['placesBeforeLoad'] is True, 'load after the preparation -> before the load: yes')
 check(read(start('inside', prep=PREP.replace('outside', 'INSIDE'), load_at=-90.0)[0])[2]['placesBeforeLoad'] is False, 'INSIDE -> no')
 for tag, th in (('other', THREAD.replace('passes on 4711: same thread yes', 'passes on 99: same thread NO')), ('moved', THREAD.replace('; 0 change', '; 2 change')), ('none', None)):
