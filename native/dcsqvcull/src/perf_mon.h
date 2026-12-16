@@ -132,6 +132,9 @@ struct Vram {
   bool ok = false;
   uint64_t budget = 0, usage = 0, nlUsage = 0;
 };
+// DXGI on the worker thread, while the render thread uses the immediate context: against the letter of D3D11's
+// threading rule (the query goes to the adapter, not to the device; no trouble seen from it). Left here: it runs once
+// per [Log] VramIntervalSec (60 s) and would cost the render thread its time (QV_MASK_HANDLES_PERF measures it).
 Vram ReadVram() {
   Vram v;
   DXGI_QUERY_VIDEO_MEMORY_INFO i{};

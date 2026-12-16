@@ -84,8 +84,10 @@
 //     change). The motion companion has no source in the map: inactive there anyway.
 // 13. Off the render thread (R91 = R90 phase 2). The shaders compile and the base objects (parameter buffer, both
 //     fences and their NT handles, the timing queries) are made by Install on the config thread when DCS's device is
-//     known (else by the render thread at the first capture, as before). A new set's textures, UAVs and NT handles
-//     are made by the builder thread (BuilderLoop): the render thread requests the set at the relayout and swaps it
+//     known (else by the render thread at the first capture, as before). A new set's textures and UAVs
+//     are made by the builder thread (BuilderLoop): the render thread requests the set at the relayout, makes the NT
+//     handles of the made set (MakeHandles: IDXGIResource1::CreateSharedHandle is a DXGI call, and D3D11 forbids DXGI
+//     calls while another thread uses the immediate context; a few per commit, g_handleBudgetUs) and swaps it
 //     in at a later commit (SwapIn: the clears, the generation, the records; the old set released there, as by
 //     CreateAtlas before). Generations and the R85 / R86 release semantics are unchanged. g_asyncBuild 0 makes the set
 //     on the render thread (the old path); g_buildWaitMs (tests) waits for the builder in the same commit.
@@ -1329,7 +1331,10 @@ void ReleaseAll() {
   ClearSymSet();
 }
 
+std::atomic<int> g_testFailHandle{0};  // tests: the n-th handle from now on cannot be made
 HANDLE SharedHandleOf(ID3D11Resource* r) {
+  NoteDxgiCall();
+  if (g_testFailHandle.load(std::memory_order_relaxed) > 0 && --g_testFailHandle == 0) return nullptr;
   IDXGIResource1* d = nullptr;
   HANDLE h = nullptr;
   if (SUCCEEDED(r->QueryInterface(__uuidof(IDXGIResource1), reinterpret_cast<void**>(&d))) && d) {
@@ -1414,8 +1419,19 @@ bool EnsureBase(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     RelP(g_r.ctx4);
   }
   if (!g_r.relH) RelP(g_r.rel);
+  MakeQueries(dev);
+  g_r.baseOk = true;
+  g_r.baseFailed = false;
+  (g_baseFromInstall ? g_baseAtInstall : g_baseAtCapture)++;  // R91
+  return true;
+}
+
+// The adapter's LUID for the records (DXGI: the render thread, before the first set is published).
+void EnsureLuid() {
+  if (g_r.luid || !g_r.dev) return;
+  NoteDxgiCall();
   IDXGIDevice* dx = nullptr;
-  if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dx))) && dx) {
+  if (SUCCEEDED(g_r.dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dx))) && dx) {
     IDXGIAdapter* a = nullptr;
     if (SUCCEEDED(dx->GetAdapter(&a)) && a) {
       DXGI_ADAPTER_DESC ad{};
@@ -1425,17 +1441,12 @@ bool EnsureBase(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     }
     dx->Release();
   }
-  MakeQueries(dev);
-  g_r.baseOk = true;
-  g_r.baseFailed = false;
-  (g_baseFromInstall ? g_baseAtInstall : g_baseAtCapture)++;  // R91
-  return true;
 }
 
 void PublishSet(bool depth, bool motion, bool sym = false);
-// R91 (R90 phase 2, F9): a new set's objects (three slot textures with their UAVs and NT handles per atlas: mask, and
+// R91 (R90 phase 2, F9): a new set's objects (three slot textures with their UAVs per atlas: mask, and
 // depth / motion / class when wanted) are made by the builder thread (13. at the top), or inline with g_asyncBuild 0;
-// SwapIn (render thread) clears them and publishes them. Before R91 CreateAtlas made them on the render thread.
+// the render thread makes their NT handles (MakeHandles), clears and publishes them (SwapIn). Before R91 CreateAtlas made them on the render thread.
 std::atomic<bool> g_testFailAtlas{false};  // R86 (tests): the set's creation fails (SwapIn: after the old set's release)
 std::atomic<int> g_testBuildFault{0};  // R115 (tests): BuildSet raises an access violation on the builder thread
 std::atomic<DWORD> g_bLoopTid{0};      // R115: the builder thread's id (BuilderLoop)
@@ -1490,9 +1501,9 @@ struct Built {
   ID3D11UnorderedAccessView* sSigUav = nullptr;
   bool haveSym = false;
   uint32_t sCap[2] = {}, sW = 0, sH = 0;
-  int64_t sUse0 = -1, sUse1 = -1;  // R97: DXGI local CurrentUsage right before / after the symbology objects were made
+  int64_t sUse0 = -1, sUse1 = -1;  // R97: DXGI local CurrentUsage at the request / the swap-in of a set with symbology
 };
-int64_t g_sUse0 = -1, g_sUse1 = -1;  // R97: the published set's DXGI usage around its symbology textures
+int64_t g_sUse0 = -1, g_sUse1 = -1;  // R97: the published set's
 // A set that was never published (failed, discarded or stale): its NT handles were in no record, so they close now.
 void ReleaseBuilt(Built& b) {
   auto closeH = [](HANDLE& h) {
@@ -1553,8 +1564,6 @@ bool BuildSet(Built& b) {
     if (FAILED(dev->CreateTexture2D(&td, nullptr, &b.tex[i])) || !b.tex[i]) return false;
     ++b.made;
     if (FAILED(dev->CreateUnorderedAccessView(b.tex[i], nullptr, &b.uav[i])) || !b.uav[i]) return false;
-    b.texH[i] = SharedHandleOf(b.tex[i]);
-    if (!b.texH[i]) return false;
   }
   // R69: the depth companion's textures, the same size, made with the mask's (one generation for both).
   if (b.key.depth) {
@@ -1564,8 +1573,6 @@ bool BuildSet(Built& b) {
       if (FAILED(dev->CreateTexture2D(&dd, nullptr, &b.dtex[i])) || !b.dtex[i]) return false;
       ++b.made;
       if (FAILED(dev->CreateUnorderedAccessView(b.dtex[i], nullptr, &b.duav[i])) || !b.duav[i]) return false;
-      b.dtexH[i] = SharedHandleOf(b.dtex[i]);
-      if (!b.dtexH[i]) return false;
     }
     b.haveDepth = true;
   }
@@ -1588,16 +1595,14 @@ bool BuildSet(Built& b) {
         cd.Format = DXGI_FORMAT_R8_UINT;
         D3D11_TEXTURE2D_DESC pd = md;
         pd.Format = DXGI_FORMAT_R16_FLOAT;
-        auto one = [&](const D3D11_TEXTURE2D_DESC& d, ID3D11Texture2D*& t, ID3D11UnorderedAccessView*& u, HANDLE& h) {
+        auto one = [&](const D3D11_TEXTURE2D_DESC& d, ID3D11Texture2D*& t, ID3D11UnorderedAccessView*& u) {
           if (FAILED(dev->CreateTexture2D(&d, nullptr, &t)) || !t) return false;
           ++b.made;
-          if (FAILED(dev->CreateUnorderedAccessView(t, nullptr, &u)) || !u) return false;
-          h = SharedHandleOf(t);
-          return h != nullptr;
+          return SUCCEEDED(dev->CreateUnorderedAccessView(t, nullptr, &u)) && u;
         };
         for (int i = 0; ok && i < kSlots; ++i) {
-          ok = one(md, b.mtex[i], b.muav[i], b.mtexH[i]) && (!b.key.cls || one(cd, b.ctex[i], b.cuav[i], b.ctexH[i])) &&
-               (!plane || one(pd, b.ptex[i], b.puav[i], b.ptexH[i]));
+          ok = one(md, b.mtex[i], b.muav[i]) && (!b.key.cls || one(cd, b.ctex[i], b.cuav[i])) &&
+               (!plane || one(pd, b.ptex[i], b.puav[i]));
         }
       }
       if (ok) {
@@ -1607,13 +1612,8 @@ bool BuildSet(Built& b) {
         b.havePlane = plane;
         return true;
       }
-      for (int i = 0; i < kSlots; ++i) {  // never published: the handles close now
+      for (int i = 0; i < kSlots; ++i)
         RelP(b.muav[i]), RelP(b.mtex[i]), RelP(b.cuav[i]), RelP(b.ctex[i]), RelP(b.puav[i]), RelP(b.ptex[i]);
-        for (HANDLE* h : {&b.mtexH[i], &b.ctexH[i], &b.ptexH[i]}) {
-          if (*h) CloseHandle(*h);
-          *h = nullptr;
-        }
-      }
       for (int v = 0; v < 4; ++v) b.mx[v] = b.my[v] = b.mw[v] = b.mh[v] = 0;
       b.mW = b.mH = 0;
       return false;
@@ -1628,7 +1628,6 @@ bool BuildSet(Built& b) {
   // R95: the symbology atlases (the contract's packing: the periphery windows stacked, the focus windows beside them)
   // and the private textures sized for the larger capacity.
   if (b.key.sym) {
-    b.sUse0 = LocalUsageBytes(dev);  // R97
     const uint32_t cp = b.key.sCap[0], cf = b.key.sCap[1];
     const uint32_t W = cp + 2 * cf, H = std::max(2 * cp, cf), cmax = std::max(cp, cf);
     if (!cp || !cf || W > 16384 || H > 16384) return false;
@@ -1642,13 +1641,9 @@ bool BuildSet(Built& b) {
       if (FAILED(dev->CreateTexture2D(&ed, nullptr, &b.stex[i])) || !b.stex[i]) return false;
       ++b.made;
       if (FAILED(dev->CreateUnorderedAccessView(b.stex[i], nullptr, &b.suav[i])) || !b.suav[i]) return false;
-      b.stexH[i] = SharedHandleOf(b.stex[i]);
-      if (!b.stexH[i]) return false;
       if (FAILED(dev->CreateTexture2D(&cd, nullptr, &b.sctex[i])) || !b.sctex[i]) return false;
       ++b.made;
       if (FAILED(dev->CreateUnorderedAccessView(b.sctex[i], nullptr, &b.scuav[i])) || !b.scuav[i]) return false;
-      b.sctexH[i] = SharedHandleOf(b.sctex[i]);
-      if (!b.sctexH[i]) return false;
     }
     D3D11_TEXTURE2D_DESC pd{};
     pd.Width = pd.Height = cmax;
@@ -1667,10 +1662,46 @@ bool BuildSet(Built& b) {
     // f7 vram-engine-2: the scan signatures are made at the first scan, sized to the views (symbology.h EnsureSig).
     b.haveSym = true;
     b.sCap[0] = cp, b.sCap[1] = cf, b.sW = W, b.sH = H;
-    b.sUse1 = LocalUsageBytes(dev);  // R97
   }
   b.ok = true;
   return true;
+}
+
+// The NT handles of a made set (render thread only: a DXGI call), at least one per call and no more once budgetUs is
+// used up (< 0: all). 1: every texture has its handle; 0: more at the next call; -1: one could not be made.
+// RTX 5090, 2026-12-16: 2-3 us a handle (90 % under 5), so a full set (21) fits one commit as a rule.
+std::atomic<int> g_handleBudgetUs{100};
+std::atomic<uint64_t> g_handleWaits{0}, g_handleUsMax{0};  // commits that left handles for the next one; the longest call
+int MakeHandles(Built& b, int64_t budgetUs) {
+  LARGE_INTEGER q0, q1, f;
+  QueryPerformanceCounter(&q0);
+  QueryPerformanceFrequency(&f);
+  auto us = [&] {
+    QueryPerformanceCounter(&q1);
+    return (q1.QuadPart - q0.QuadPart) * 1000000 / (f.QuadPart ? f.QuadPart : 1);
+  };
+  int r = 1;
+  auto one = [&](ID3D11Texture2D* t, HANDLE& h) {
+    if (r != 1 || !t || h) return;
+    if (budgetUs >= 0 && us() >= budgetUs) {
+      r = 0;
+      return;
+    }
+    h = SharedHandleOf(t);
+    if (!h) r = -1;
+  };
+  for (int i = 0; i < kSlots; ++i) {
+    one(b.tex[i], b.texH[i]);
+    one(b.dtex[i], b.dtexH[i]);
+    one(b.stex[i], b.stexH[i]);
+    one(b.sctex[i], b.sctexH[i]);
+    one(b.mtex[i], b.mtexH[i]);
+    one(b.ctex[i], b.ctexH[i]);
+    one(b.ptex[i], b.ptexH[i]);
+  }
+  const uint64_t took = static_cast<uint64_t>(us());
+  if (took > g_handleUsMax.load()) g_handleUsMax = took;
+  return r;
 }
 
 // The builder thread (R91): one request at a time. g_bState (under g_bMutex): 0 idle, 1 requested, 2 being made,
@@ -1689,6 +1720,8 @@ Built g_bJob;                     // under g_bMutex: the request (1) / the resul
 // a set was requested and is not swapped in yet, and for what.
 bool g_bPending = false;
 BuildKey g_bPendKey;
+Built g_bTaken;        // the pending set taken from the builder, its handles being made (MakeHandles)
+int64_t g_bUse0 = -1;  // R97: DXGI's local usage at the request of a set with symbology textures
 std::atomic<int> g_asyncBuild{1};   // 0: SwapIn's set made inline on the render thread (before R91)
 std::atomic<int> g_buildWaitMs{0};  // tests: the render thread waits up to this for the builder in the same commit
 std::atomic<uint64_t> g_buildN{0}, g_buildUsSum{0}, g_buildUsMax{0}, g_buildsInline{0}, g_buildWaits{0},
@@ -1805,6 +1838,7 @@ void StopBuilder() {
   g_bRunning = false;
   std::lock_guard<std::mutex> lock(g_bMutex);
   if (g_bState == 3) ReleaseBuilt(g_bJob);
+  if (g_bTaken.key.dev) ReleaseBuilt(g_bTaken);  // its handles were being made
   g_bState = 0;
   g_bStop = false;
   g_bCancel = false;
@@ -1843,6 +1877,7 @@ void WaitBuild(int ms) {
 // The requested set is not wanted (another layout, a device change, the uninstall): released when made, else when
 // the builder finishes it (any thread; the render thread's g_bPending, see above).
 void DiscardBuild() {
+  if (g_bTaken.key.dev) ReleaseBuilt(g_bTaken);
   if (!g_bPending) return;
   g_bPending = false;
   g_buildsDiscarded++;
@@ -2546,6 +2581,8 @@ void SwapIn(Built& b) {
         L.atlasW, L.atlasH);
     return;
   }
+  EnsureLuid();
+  if (b.haveSym) b.sUse1 = LocalUsageBytes(b.key.dev);  // R97
   ID3D11DeviceContext* ctx = g_s.ctx;
   const float zero[4] = {};
   const UINT zu[4] = {};
@@ -2678,15 +2715,15 @@ void SwapIn(Built& b) {
         "statistics and read-back %.3f MB: %.1f MB in all",
         g_r.sW, g_r.sH, g_r.sCap[0], g_r.sCap[1], vr.shared, kSlots, vr.e, vr.cls, vr.priv, vr.snap, vr.snap, vr.pre,
         vr.acc, vr.sig, vr.stats, vr.total);
-    // R97 (Dev): the allocation estimates (64 KiB placement) and DXGI's local usage around the builder's symbology
-    // textures (process-wide: other allocations in that interval count too).
+    // R97 (Dev): the allocation estimates (64 KiB placement) and DXGI's local usage around the making of the
+    // whole set (process-wide: other allocations in that interval count too).
     const double MB = 1e6;
     const uint64_t eA = TexAlloc64k(g_r.sW, g_r.sH, 8), cA = TexAlloc64k(g_r.sW, g_r.sH, 1);
     const uint32_t sn = std::max(g_r.sCap[0], g_r.sCap[1]);
     const uint64_t pA = TexAlloc64k(sn, sn, 8), aA = TexAlloc64k(sn, sn, 16), gA = TexAlloc64k(512, 512, 4);
     Log("cockpit mask: symbology VRAM (generation %u): allocations (64 KiB placement estimate; D3D11 has no "
         "GetResourceAllocationInfo) E %llu B x %d, class %llu B x %d, snapshot %llu B, accumulator %llu B, signatures "
-        "%llu B: %.1f MB; DXGI local usage %.1f MB before / %.1f MB after the symbology textures (delta %+.1f MB)",
+        "%llu B: %.1f MB; DXGI local usage %.1f MB before / %.1f MB after the whole set was made (delta %+.1f MB)",
         g_gen, static_cast<unsigned long long>(eA), kSlots, static_cast<unsigned long long>(cA), kSlots,
         static_cast<unsigned long long>(pA), static_cast<unsigned long long>(aA), static_cast<unsigned long long>(gA),
         (double(eA + cA) * kSlots + double(pA + aA + gA)) / MB, g_sUse0 >= 0 ? g_sUse0 / MB : -1.0,
@@ -2775,25 +2812,43 @@ void Relayout() {
       }
       g_bPending = true;
       g_bPendKey = key;
+      g_bUse0 = key.sym ? LocalUsageBytes(key.dev) : -1;  // R97
     }
-    if (const int waitMs = g_buildWaitMs.load(std::memory_order_relaxed)) WaitBuild(waitMs);
-    if (!TakeBuild(b)) {
-      g_buildWaits++;
-      g_relayout = true;
-      return;
+    const int waitMs = g_buildWaitMs.load(std::memory_order_relaxed);
+    if (!g_bTaken.key.dev) {
+      if (waitMs) WaitBuild(waitMs);
+      if (!TakeBuild(g_bTaken)) {
+        g_buildWaits++;
+        g_relayout = true;
+        return;
+      }
+      if (!g_bTaken.key.Same(key)) {  // (not expected: a request for another key is discarded above)
+        ReleaseBuilt(g_bTaken);
+        g_bPending = false;
+        g_relayout = true;
+        return;
+      }
+      g_bTaken.sUse0 = g_bUse0;
     }
+    if (g_bTaken.ok) {
+      const int h = MakeHandles(g_bTaken, waitMs ? -1 : g_handleBudgetUs.load(std::memory_order_relaxed));
+      if (h == 0) {  // the rest at the next commits; the set in use stays until then
+        g_handleWaits++;
+        g_relayout = true;
+        return;
+      }
+      if (h < 0) g_bTaken.ok = false;  // as a set that could not be made
+    }
+    b = g_bTaken;
+    g_bTaken = Built{};
     g_bPending = false;
-    if (!b.key.Same(key)) {  // (not expected: a request for another key is discarded above)
-      ReleaseBuilt(b);
-      g_relayout = true;
-      return;
-    }
   } else {
     b.key = key;
     key.dev->AddRef();
     LARGE_INTEGER q0, q1;
     QueryPerformanceCounter(&q0);
-    BuildSet(b);
+    if (key.sym) b.sUse0 = LocalUsageBytes(key.dev);  // R97
+    if (BuildSet(b) && MakeHandles(b, -1) < 0) b.ok = false;
     QueryPerformanceCounter(&q1);
     NoteBuildTime(q0.QuadPart, q1.QuadPart);
     g_buildTid = GetCurrentThreadId();
@@ -5030,12 +5085,12 @@ void LogStats() {
         "layout, %llu released by a new layout, %llu frames held, %llu frames waiting without a set, %llu backstops; "
         "off the render thread (R91): base objects made at the install %llu, at a capture %llu; %llu sets made by "
         "the builder (%llu inline), %llu commits waited for one, %llu discarded, %llu failed; build %.2f ms avg / "
-        "%.2f max",
+        "%.2f max; NT handles on the render thread: %llu commits left some for the next, longest %.2f ms",
         g_flightGate.load() ? "on" : "off", static_cast<unsigned long long>(g_quadFrame.load()), u(g_mapHolds),
         u(g_mapResumes), u(g_mapRelayouts), u(g_mapHeldFrames), u(g_mapWaitFrames), u(g_mapTimeouts),
         u(g_baseAtInstall), u(g_baseAtCapture), static_cast<unsigned long long>(bn), u(g_buildsInline), u(g_buildWaits),
         u(g_buildsDiscarded), u(g_buildsFailed), bn ? bus / 1000.0 / static_cast<double>(bn) : 0.0,
-        g_buildUsMax.load() / 1000.0);
+        g_buildUsMax.load() / 1000.0, u(g_handleWaits), g_handleUsMax.load() / 1000.0);
   }
   if (g_dview.load() || g_mview.load()) Log("cockpit mask: %s", ctime::StatsText().c_str());  // R74a
   Log("cockpit mask: %s", covl::StatsText().c_str());  // R74b

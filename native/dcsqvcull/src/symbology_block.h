@@ -22,10 +22,18 @@ std::atomic<int> g_symVramNote{0};  // R97: the export turned on (1) / off (2): 
 std::wstring g_sBlockName = csy::block_name;  // + DCSVR_PERCEPTION_SHM_SUFFIX (Configure)
 bool SymWanted() { return g_on.load(std::memory_order_relaxed) && g_symOn.load(std::memory_order_relaxed); }
 
+// DXGI calls of this module made off the render thread (which owns the immediate context): 0, checked by the tests.
+std::atomic<uint64_t> g_dxgiOffThread{0};
+void NoteDxgiCall() {
+  if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) g_dxgiOffThread++;
+}
+
 // R97 (Dev): DXGI's local-segment CurrentUsage of the device's adapter (bytes; -1 unknown). Process-wide: DCS's and
 // OFXR's allocations in the same interval are in a difference too, so the lines that log it say when it was read.
+// DXGI: only on the render thread (cockpit_mask.h NoteDxgiCall).
 inline int64_t LocalUsageBytes(ID3D11Device* dev) {
   if (!dev) return -1;
+  NoteDxgiCall();
   IDXGIDevice* dx = nullptr;
   IDXGIAdapter* ad = nullptr;
   IDXGIAdapter3* a3 = nullptr;

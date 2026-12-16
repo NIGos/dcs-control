@@ -3305,6 +3305,7 @@ void TestPipeline() {
         cmask::g_buildWaitMs = 0;
         cmask::g_testBuildDelayMs = 300;
         cmask::g_buildTid = 0;
+        const uint64_t off0 = cmask::g_dxgiOffThread.load();
         vpCut = 4;
         run(1);
         const Rec b = rec();  // requested, the builder still at it: the records as they were
@@ -3320,9 +3321,91 @@ void TestPipeline() {
                   cmask::g_buildWaits.load() > w0 && cmask::g_buildN.load() == n0 + 1 && tid != 0 &&
                   tid != GetCurrentThreadId();
         for (int k = 0; k < 3; ++k) ok = ok && act(d, k) && d.gen[k] == c2.gen[0];
-        Check(ok, "R91: a layout change's textures, UAVs and NT handles are made by the builder thread (not the render "
+        Check(ok, "R91: a layout change's textures and UAVs are made by the builder thread (not the render "
                   "thread) and swapped in at a later commit; meanwhile the records stay as they were");
+        const bool own = cmask::g_dxgiOffThread.load() == off0 && cmask::g_dxgiOffThread.load() == 0;
         settle();
+        // The NT handles (DXGI): on the render thread only, spread over commits; the set in use stays until all are there.
+        {
+          const Rec a1 = rec();
+          const uint64_t h0 = cmask::g_handleWaits.load(), dsc = cmask::g_buildsDiscarded.load();
+          cmask::g_handleBudgetUs = 0;  // none fits: the set waits
+          vpCut = 0;
+          run(1);
+          Sleep(300);
+          run(3);
+          const Rec w = rec();
+          const bool waits = cmask::g_bPending && cmask::g_bTaken.ok && !cmask::g_bTaken.texH[0] && sameSet(a1, w, 0) &&
+                             act(w, 0) && cmask::g_handleWaits.load() >= h0 + 1;
+          vpCut = 4;
+          run(1);  // the set's own layout again: the taken set is let go
+          const bool gone = !cmask::g_bPending && !cmask::g_bTaken.key.dev && cmask::g_buildsDiscarded.load() == dsc + 1 &&
+                            sameSet(a1, rec(), 0);
+          cmask::g_handleBudgetUs = 1;  // one or a few per commit
+          vpCut = 0;
+          run(1);
+          Sleep(300);
+          const uint64_t h1 = cmask::g_handleWaits.load();
+          run(40);
+          const uint64_t spread = cmask::g_handleWaits.load() - h1;
+          const Rec n = rec();
+          bool all = n.gen[0] != a1.gen[0];
+          for (int k = 0; k < 3; ++k) all = all && act(n, k) && n.gen[k] == n.gen[0] && n.h[k][0] && n.h[k][1] && n.h[k][2];
+          cmask::g_handleBudgetUs = 100;
+          const uint64_t off1 = cmask::g_dxgiOffThread.load();
+          printf("  NT handles: off thread %llu, waits %d, discarded %d, spread over %llu commits, complete %d\n",
+                 static_cast<unsigned long long>(off1), waits, gone, static_cast<unsigned long long>(spread), all);
+          Check(own && off1 == 0 && waits && gone && spread >= 1 && all,
+                "cockpit mask handles: made on the render thread only, over several commits; the set in use stays until every "
+                "texture has one, a set not wanted any more is let go");
+          // Planted: the order before, the handles made on the thread that makes the textures.
+          cmask::Built p;
+          p.key = cmask::BuildKey{g_s.dev, cmask::g_r.layout, true};
+          g_s.dev->AddRef();
+          std::thread([&] { cmask::BuildSet(p) && cmask::MakeHandles(p, -1); }).join();
+          const uint64_t seen = cmask::g_dxgiOffThread.load();
+          const bool made = p.ok && p.texH[2] && p.dtexH[2];
+          cmask::ReleaseBuilt(p);
+          cmask::g_dxgiOffThread = 0;
+          // A half made set let go closes its handles. The process's handle count alone does not tell (the runtime frees
+          // a shared texture's own handle later): the same sets without any handle made are the control.
+          DWORD grew[2] = {};
+          int halves = 0, open = 0;
+          for (int with = 0; with < 2; ++with) {
+            DWORD k0 = 0, k1 = 0;
+            for (int n2 = 0; n2 < 25; ++n2) {
+              if (n2 == 5) GetProcessHandleCount(GetCurrentProcess(), &k0);
+              cmask::Built q;
+              q.key = cmask::BuildKey{g_s.dev, cmask::g_r.layout, true};
+              g_s.dev->AddRef();
+              cmask::BuildSet(q);
+              HANDLE hs[4] = {};
+              if (with) {
+                cmask::g_testFailHandle = 5;
+                const bool failed = cmask::MakeHandles(q, -1) < 0;
+                hs[0] = q.texH[0], hs[1] = q.dtexH[0], hs[2] = q.texH[1], hs[3] = q.dtexH[1];
+                halves += failed && hs[0] && hs[1] && hs[2] && hs[3] && !q.texH[2] && !q.dtexH[2];
+              }
+              cmask::ReleaseBuilt(q);
+              DWORD fl = 0;
+              for (HANDLE h : hs) open += h && GetHandleInformation(h, &fl);
+              g_s.ctx->Flush();
+            }
+            GetProcessHandleCount(GetCurrentProcess(), &k1);
+            grew[with] = k1 - k0;
+          }
+          cmask::g_testFailHandle = 0;
+          printf("  half made sets let go: %d of 25, handles still open %d, process handles over 20 sets: %+ld without handles "
+                 "made, %+ld with\n", halves, open, static_cast<long>(grew[0]), static_cast<long>(grew[1]));
+          Check(halves == 25 && open == 0 && static_cast<long>(grew[1]) <= static_cast<long>(grew[0]) + 8,
+                "cockpit mask handles: a half made set let go closes its handles (none of 100 open; no more process handles "
+                "than from the same sets without any made)");
+          Check(made && seen == 6, "cockpit mask handles: planted: handles made on another thread are counted (6 of 6)");
+          vpCut = 4;
+          run(4);
+          settle();
+        }
+        const Rec d2 = rec();
         // Requested and not wanted any more before it was made (the set's own layout again): discarded.
         const uint64_t dsc0 = cmask::g_buildsDiscarded.load();
         cmask::g_testBuildDelayMs = 300;
@@ -3334,9 +3417,41 @@ void TestPipeline() {
         Sleep(500);
         run(2);
         const Rec e = rec();
-        Check(cmask::g_buildsDiscarded.load() == dsc0 + 1 && !cmask::g_bPending && sameSet(d, e, 0) && act(e, 0),
+        Check(cmask::g_buildsDiscarded.load() == dsc0 + 1 && !cmask::g_bPending && sameSet(d2, e, 0) && act(e, 0),
               "R91: a set requested and not wanted any more (the layout back to the set's own before it was made) is "
               "discarded; the set in use stays (the same generation and handles)");
+        // A handle that cannot be made: a failed set, its other handles closed.
+        {
+          DWORD hs0 = 0, hs1 = 0;
+          const uint64_t bf0 = cmask::g_buildsFailed.load();
+          cmask::g_buildWaitMs = 5000;
+          GetProcessHandleCount(GetCurrentProcess(), &hs0);
+          cmask::g_testFailHandle = 5;
+          vpCut = 0;
+          run(1);
+          GetProcessHandleCount(GetCurrentProcess(), &hs1);
+          const Rec f = rec();
+          bool bad = f.ok && f.gen[0] != e.gen[0] && f.gen[0] != 0 && cmask::g_testFailHandle.load() == 0;
+          for (int k = 0; k < 3; ++k) bad = bad && f.gen[k] == f.gen[0] && !act(f, k) && f.h[k][0] == 0;
+          bad = bad && cmask::g_buildsFailed.load() == bf0 + 1 && cmask::g_fault.load() && !cmask::g_bPending &&
+                !cmask::g_bTaken.key.dev;
+          cmask::g_testFailHandle = 0;
+          maskOn(false);
+          tick();
+          maskOn(true);
+          tick();  // the reinstall clears the latched fault
+          run(4);
+          const Rec g = rec();
+          bool again = !cmask::g_fault.load();
+          for (int k = 0; k < 3; ++k) again = again && act(g, k) && g.gen[k] == g.gen[0];
+          printf("  a handle failure: failed set %d, process handles %lu -> %lu, again %d\n", bad, hs0, hs1, again);
+          Check(bad && again, "cockpit mask handles: one that cannot be made is a failed set (a new generation, flags 0, no handles "
+                              "in all three blocks, the fault latched); after a reinstall a set is made");
+          vpCut = 4;
+          run(4);
+          settle();
+        }
+        const Rec e2 = rec();
         // R115 (H2): a contained fault inside BuildSet on the builder thread: the set counts as failed (SwapIn's
         // failure record: a new generation, flags 0, no handles in all three blocks; the fault latched) and the builder
         // thread goes on (after a reinstall a set is made by it again).
@@ -3348,7 +3463,7 @@ void TestPipeline() {
           run(1);  // the relayout: the builder faults, the render thread takes the failed set
           cmask::g_testBuildFault = 0;
           const Rec f = rec();
-          bool rec76 = f.ok && f.gen[0] != e.gen[0] && f.gen[0] != 0;
+          bool rec76 = f.ok && f.gen[0] != e2.gen[0] && f.gen[0] != 0;
           for (int k = 0; k < 3; ++k) rec76 = rec76 && f.gen[k] == f.gen[0] && !act(f, k) && f.h[k][0] == 0;
           const bool failed = cmask::g_buildFaults.load() == bx0 + 1 && cmask::g_buildsFailed.load() == bf0 + 1 &&
                               cmask::g_fault.load() && !cmask::g_bPending;
@@ -3366,7 +3481,7 @@ void TestPipeline() {
           for (int k = 0; k < 3; ++k) again = again && act(g, k) && g.gen[k] == g.gen[0];
           if (!(rec76 && failed && again))
             printf("     (R115 H2: record %d (generation %u -> %u), failed %d (faults +%llu, failed +%llu, latched %d), "
-                   "again %d (generation %u, builds +%llu, tid %lu))\n", rec76, e.gen[0], f.gen[0], failed,
+                   "again %d (generation %u, builds +%llu, tid %lu))\n", rec76, e2.gen[0], f.gen[0], failed,
                    static_cast<unsigned long long>(cmask::g_buildFaults.load() - bx0),
                    static_cast<unsigned long long>(cmask::g_buildsFailed.load() - bf0),
                    static_cast<int>(cmask::g_fault.load()), again, g.gen[0],
@@ -3956,7 +4071,69 @@ void TestPipeline() {
   Rel(dev);
 }
 
+// QV_MASK_HANDLES_PERF=1: what the render thread's DXGI calls cost on this PC's GPU (no DCS, quiet lock).
+void HandlePerf() {
+  ID3D11Device* d = nullptr;
+  ID3D11DeviceContext* ic = nullptr;
+  const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d, nullptr, &ic))) {
+    QvSkip("cockpit mask handles: no hardware device\n");
+    return;
+  }
+  ptiming::g_topTid = GetCurrentThreadId();
+  LARGE_INTEGER f, a, b;
+  QueryPerformanceFrequency(&f);
+  auto line = [](const char* what, std::vector<double> v) {
+    if (v.empty()) return;
+    const double first = v[0];
+    std::sort(v.begin(), v.end());
+    printf("  %-44s n %3zu: median %7.1f us, 90 %% %7.1f, max %7.1f, first %7.1f\n", what, v.size(), v[v.size() / 2],
+           v[v.size() * 9 / 10], v.back(), first);
+  };
+  struct Kind {
+    const char* what;
+    UINT w, h;
+    DXGI_FORMAT fmt;
+  };
+  const Kind kinds[] = {{"handle, mask 2048x1024 R8", 2048, 1024, DXGI_FORMAT_R8_UNORM},
+                        {"handle, motion 4096x2304 R16G16F", 4096, 2304, DXGI_FORMAT_R16G16_FLOAT},
+                        {"handle, symbology 3072x2048 RGBA16F", 3072, 2048, DXGI_FORMAT_R16G16B16A16_FLOAT}};
+  for (const Kind& k : kinds) {
+    std::vector<double> us, mk;
+    for (int r = 0; r < 60; ++r) {
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = k.w, td.Height = k.h, td.MipLevels = td.ArraySize = 1, td.Format = k.fmt, td.SampleDesc.Count = 1;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+      td.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+      ID3D11Texture2D* t = nullptr;
+      QueryPerformanceCounter(&a);
+      d->CreateTexture2D(&td, nullptr, &t);
+      QueryPerformanceCounter(&b);
+      if (!t) break;
+      mk.push_back((b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart);
+      QueryPerformanceCounter(&a);
+      const HANDLE h = cmask::SharedHandleOf(t);
+      QueryPerformanceCounter(&b);
+      if (h) us.push_back((b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart), CloseHandle(h);
+      t->Release();
+      ic->Flush();
+    }
+    line(k.what, us);
+    line("  its CreateTexture2D", mk);
+  }
+  std::vector<double> q;
+  for (int r = 0; r < 60; ++r) {
+    QueryPerformanceCounter(&a);
+    cmask::LocalUsageBytes(d);
+    QueryPerformanceCounter(&b);
+    q.push_back((b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart);
+  }
+  line("LocalUsageBytes (adapter + memory query)", q);
+  ic->Release(), d->Release();
+}
+
 void Run() {
+  if (getenv("QV_MASK_HANDLES_PERF")) return HandlePerf();
   printf("-- cockpit_mask.h --\n");
   TestR74Contract();  // R74a / R74b
   TestR74Pure();
