@@ -612,6 +612,50 @@ struct BlendFailPatch {
   }
 };
 
+// A draw of DCS's that stays inside our draw hook: this stands for d3d11's entry; the call after `skip` others parks.
+struct ParkedDraw {
+  static inline void* orig[7] = {};
+  static inline std::atomic<int> skip{0};
+  static inline std::atomic<bool> inside{false}, go{false};
+  static void Here() {
+    if (skip.fetch_sub(1) != 0) return;
+    inside = true;
+    while (!go.load()) Sleep(1);
+  }
+  static void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* c, UINT n, UINT s) {
+    reinterpret_cast<fd::DrawFnT>(orig[fd::fdexport::kDkDraw])(c, n, s);
+    Here();
+  }
+  static void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* c, UINT n, UINT s, INT b) {
+    reinterpret_cast<fd::DrawIdxFn>(orig[fd::fdexport::kDkIndexed])(c, n, s, b);
+    Here();
+  }
+  static void STDMETHODCALLTYPE Instanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, UINT si) {
+    reinterpret_cast<fd::DrawInstFn>(orig[fd::fdexport::kDkInstanced])(c, n, i, s, si);
+    Here();
+  }
+  static void STDMETHODCALLTYPE IndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, INT b, UINT si) {
+    reinterpret_cast<fd::DrawIdxInstFn>(orig[fd::fdexport::kDkIndexedInstanced])(c, n, i, s, b, si);
+    Here();
+  }
+  static void In() {
+    const std::pair<int, void*> p[4] = {{fd::fdexport::kDkDraw, reinterpret_cast<void*>(&Draw)},
+                                        {fd::fdexport::kDkIndexed, reinterpret_cast<void*>(&Indexed)},
+                                        {fd::fdexport::kDkInstanced, reinterpret_cast<void*>(&Instanced)},
+                                        {fd::fdexport::kDkIndexedInstanced, reinterpret_cast<void*>(&IndexedInstanced)}};
+    for (const auto& [k, f] : p) orig[k] = fd::g_dOrig[k], fd::g_dOrig[k] = f;
+    inside = go = false;
+  }
+  // The table and the hooks' notes back to d3d11's entries (a disarm wrote these functions there).
+  static void Out(void** vt) {
+    for (int k : {fd::fdexport::kDkDraw, fd::fdexport::kDkIndexed, fd::fdexport::kDkInstanced, fd::fdexport::kDkIndexedInstanced}) {
+      void* const f = fd::g_dOrig[k];
+      if (vt[fd::g_dSlot[k]] == f) d3ds::WriteTablePointer(&vt[fd::g_dSlot[k]], orig[k]);
+      fd::g_dOrig[k] = orig[k];
+    }
+  }
+};
+
 void ReplayHarness() {
   printf("-- DLSS masks: replay harness through the real draw hooks (fixation_depth.h, WARP) --\n");
   if (!OpenWarp()) {
@@ -1716,6 +1760,46 @@ void ReplayLeanHarness() {
       Boundary(tp, false);
       const bool co = ok && vt[csUav] == asub;
       d3ds::WriteTablePointer(&vt[csUav], csOrig);
+      // D. The uninstall with a draw that came in after its first wait: it is inside a mask replay, on the kept targets.
+      // now 1: EntriesOutAndWait. 0: the order before (kept targets let go, entries out, no second wait).
+      bool parked[2] = {}, keptThen[2] = {}, waited = false, out[2] = {}, after = false, refsD = true;
+      for (int now = 0; now < 2; ++now) {
+        const ULONG r0 = Refs(rtv2);
+        Boundary(tp, true);
+        Bind(c, s2, sc.transparent[0]);
+        Issue(c, sc.transparent[0]);  // its replay keeps the targets
+        const bool have = fd::g_mkKeep.have;
+        const bool first = fd::StopRearmsAndWait(200);  // passes: nothing inside yet
+        ParkedDraw::In();
+        ParkedDraw::skip = 1;  // DCS's own draw runs, the replay's parks
+        std::thread t([&] { Issue(c, sc.transparent[0]); });
+        for (int i = 0; i < 4000 && !ParkedDraw::inside; ++i) Sleep(1);
+        parked[now] = have && first && ParkedDraw::inside && fd::g_mkSaved.omKept;
+        if (now) {
+          waited = !fd::EntriesOutAndWait(30);
+        } else {
+          fd::MaskKeepDisarm();
+          fd::DisarmOm();
+        }
+        keptThen[now] = fd::g_mkKeep.have && fd::g_hookBusy.Count() == 1;
+        out[now] = !fd::g_armTable && vt[fd::g_dSlot[fd::fdexport::kDkDraw]] != fd::DrawHookOf(fd::fdexport::kDkDraw) &&
+                   vt[csUav] != reinterpret_cast<void*>(&fd::MkCsUavHook);
+        ParkedDraw::go = true;
+        t.join();
+        if (now) after = fd::EntriesOutAndWait(200) && fd::g_mkKeep.have && !fd::g_mkSaved.rtv[0];
+        ParkedDraw::Out(vt);
+        fd::g_rearmOk = true;
+        fd::MaskKeepDrop();
+        Boundary(tp, false);
+        c->ClearState();
+        fd::MaskRelease();
+        refsD = refsD && Refs(rtv2) == r0;
+      }
+      printf("  uninstall with a draw inside: parked %d %d, kept meanwhile %d %d, waited %d, entries out %d %d, then %d, refs %d\n", parked[0],
+             parked[1], keptThen[0], keptThen[1], waited, out[0], out[1], after, refsD);
+      Check(parked[0] && !keptThen[0] && out[0], "fixation depth uninstall: planted: the old order lets go of the targets a replay is using");
+      Check(parked[1] && waited && keptThen[1] && out[1] && after && refsD,
+            "fixation depth uninstall: a draw that came in after the first wait keeps its targets until it has left; the entries are out at once");
       dmask::g_replayLean = false;
       c->ClearState();
       fd::MaskRelease();

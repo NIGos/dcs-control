@@ -6060,12 +6060,25 @@ void MaskKeepArm() {
   }
 }
 // The hook out (d3d11's entry stays when it rewrote the table since) and nothing kept any more.
-void MaskKeepDisarm() {
+void MaskKeepUnhook() {
   if (g_mkCsUavIn && g_mkKeepVt[g_mkCsUavSlot] == reinterpret_cast<void*>(&MkCsUavHook))
     FdWriteSlot(&g_mkKeepVt[g_mkCsUavSlot], reinterpret_cast<void*>(g_mkCsUavOrig));
   g_mkCsUavIn = false;
   g_mkKeepVt = nullptr;
+}
+void MaskKeepDisarm() {
+  MaskKeepUnhook();
   MaskKeepDrop();
+}
+// The uninstall's second step, after StopRearmsAndWait: our entries leave the table, then the calls that still came in
+// through them are waited for. Until they are out a draw of DCS's runs our code in full (the mask replays use the kept
+// targets, masks and shaders), so nothing it can touch goes before this returns true. False: one is still inside, or
+// an arm stays in (DisarmOm: a cockpit pass still open).
+bool EntriesOutAndWait(int ms) {
+  MaskKeepUnhook();
+  DisarmOm();  // a pass that began before the callback went out (draw entries too)
+  Sleep(20);   // a call that read our entry from the table before and has not counted itself in yet
+  return StopRearmsAndWait(ms) && !g_armTable;
 }
 // The save block forgets targets it only borrowed from g_mkKeep.
 inline void MaskSavedUnborrow(MaskSaved& sv) {
@@ -8563,6 +8576,7 @@ void FarReleaseOnRenderThread() {
 // closed. Safe to call when not installed. R85: keepExports (an export key
 // switched, Tick) keeps the cockpit exports' shared set held (cockpit_mask.h
 // top, 11.); false (Shutdown: the payload stop or reload) releases it.
+std::atomic<bool> g_keptInside{false};  // the last uninstall left a call inside our hooks: what it uses stays (colour pass too)
 void Uninstall(bool keepExports = true) {
   if (!g_installed.load()) return;
   cmask::UninstallHook();  // R65: xrEndFrame hook out and drained; no new capture or commit
@@ -8623,6 +8637,9 @@ void Uninstall(bool keepExports = true) {
     Log("fixation depth: a context hook was still running at the uninstall (200 ms); waiting up to 2 s");
     drained = StopRearmsAndWait(1800);
   }
+  // Also when not drained: the entries go all the same.
+  if (!EntriesOutAndWait(drained ? 2000 : 0)) drained = false;
+  g_keptInside = !drained;
   if (!drained)
     Log("fixation depth: a context hook still running at the uninstall: its objects kept (a leak, never a use after "
         "free)");
@@ -8633,10 +8650,9 @@ void Uninstall(bool keepExports = true) {
   g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
   g_etrArmOwn = false;  // the effects trace
   if (!drained) g_mkKeep = MaskKeep{};  // ReplayLean: a replay may still use them (left, as the pointers below)
-  MaskKeepDisarm();
-  DisarmOm();  // a pass that began before the callback went out (draw entries too)
+  MaskKeepDrop();
   g_rearmOk = true;  // nothing of ours is armed now (g_armTable null): a re-arm needs a new arm first
-  // After the drain and DisarmOm: no DrawPre / DrawPost between them any more (drained), else dropped unreleased.
+  // After EntriesOutAndWait: no DrawPre / DrawPost between them any more (drained), else dropped unreleased.
   if (g_cmp.rtv && drained) g_cmp.rtv->Release();
   g_cmp = Cmp{};
   g_cmpPassView = -1;
