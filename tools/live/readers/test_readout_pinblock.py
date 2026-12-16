@@ -15,10 +15,10 @@ fails = passes = 0
 HOOK = 'vb pin: CreateBuffer hook in at payload start, mode 1 (DCS\'s creates are only noted)'
 GAP = '; a mission began before it: the spread keeps its hook this session'
 PREP = ('vb pin: places prepared outside a mission load: 512 fast ones free for DCS, 498 slow ones parked (1010 made, 6.20 ms on the render thread, '
-        'first query 0.810 ms)')
+        'first query 0.810 ms); a load begun before the payload (DCS started with a mission) is not known here')
 
 
-THREAD = "vb pin: the address checks ran on thread 4711, DCS's render passes on thread 4711: the same; 0 change(s) of thread so far"
+THREAD = "vb pin: threads: places prepared on 4711, addresses last checked on 4711, DCS's render passes on 4711: same thread yes; 0 change(s) so far"
 
 
 def load(seen, fast, slow=0, pend=0, oth=40, end='needed by the packing (BillboardPack)'):
@@ -67,7 +67,7 @@ check(v == 'GO' and f['hookOut'] == 6 and f['fast'] == f['seen'] == 171 and f['o
 check('intervals overlap' in md and out.count('REPORT PIN') == 5, 'the five pin rows and the old gain are printed', out)
 check(read(start('menu', load_at=-90.0)[0])[2]['placesBeforeLoad'] is True, 'load after the preparation -> before the load: yes')
 check(read(start('inside', prep=PREP.replace('outside', 'INSIDE'), load_at=-90.0)[0])[2]['placesBeforeLoad'] is False, 'INSIDE -> no')
-for tag, th in (('other', THREAD.replace('thread 4711: the same', 'thread 99: NOT the same')), ('moved', THREAD.replace('; 0 change', '; 2 change')), ('none', None)):
+for tag, th in (('other', THREAD.replace('passes on 4711: same thread yes', 'passes on 99: same thread NO')), ('moved', THREAD.replace('; 0 change', '; 2 change')), ('none', None)):
     v, md, _, _ = read(start('thr-' + tag, thread=th)[0])
     check(v.startswith('GO (LOOK: ') and 'LOOK BEFORE THE RELEASE' in md, f'thread line {tag} -> LOOK beside the verdict', v + md)
 for tag, kw, want in (('gap', dict(hook=HOOK + GAP), 'keeps its hook'), ('noprep', dict(prep=None), 'no "places prepared"'), ('few', dict(prep=PREP.replace('512 fast', '200 fast')), '200 fast places'),
