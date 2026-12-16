@@ -1,6 +1,6 @@
 #Requires -Version 7
 # Runs every script test of the repository that no build runs, each in its own pwsh / Python process, a few at a time:
-#   - scripts: test-check-written-keys, test-check-personal-data, test-quiet-lock, test-release-gates, test-adapter-patch
+#   - scripts: test-check-written-keys, test-check-personal-data, test-quiet-lock, test-release-gates, test-keep-failed-tests, test-adapter-patch
 #     (needs the pinned external\cheeky checkout and says so when it is not here);
 #   - the tools: tools\release-matrix\tests, tools\live\readers, tools\rig, tools\abtest and tools\fgpace, every
 #     test_* / test-* file there. A folder that yields none fails the run; a test that cannot run offline is in $excluded
@@ -25,7 +25,7 @@ $excluded = [ordered]@{
 }
 foreach ($name in 'a2v2', 'gen_cheekyini', 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'readout_water', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }
 $folders = @('tools/release-matrix/tests', 'tools/live/readers', 'tools/rig', 'tools/abtest', 'tools/fgpace')
-$tests = @('test-check-written-keys.ps1', 'test-check-personal-data.ps1', 'test-quiet-lock.ps1', 'test-release-gates.ps1', 'test-adapter-patch.py' | ForEach-Object { "scripts/$_" })
+$tests = @('test-check-written-keys.ps1', 'test-check-personal-data.ps1', 'test-quiet-lock.ps1', 'test-release-gates.ps1', 'test-keep-failed-tests.ps1', 'test-adapter-patch.py' | ForEach-Object { "scripts/$_" })
 foreach ($folder in $folders) {
     $here = @(Get-ChildItem -LiteralPath (Join-Path $root $folder) -File | Where-Object { $_.Name -match '^test[-_].*\.(py|ps1)$' } | ForEach-Object { "$folder/$($_.Name)" } | Sort-Object)
     if (-not $here.Count) { Write-Host "FAILED: no test found in $folder"; exit 1 }

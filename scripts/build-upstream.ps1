@@ -68,6 +68,14 @@ if (-not $ctest) { throw 'ctest not found.' }
 # (label alone, patch-cheeky.py) with the machine to themselves (the exclusive lock). While the pilot uses the PC the
 # timing run is left out: the build passes unrecorded (no test pass, no build stamp), as OFXR's pacing phase.
 $timingSkip = Get-TimingSkipReason
+# The next build empties the test folders: a failed run's logs are copied out first (scripts/keep-failed-tests.ps1).
+. (Join-Path $PSScriptRoot 'keep-failed-tests.ps1')
+$testsStarted = [DateTime]::UtcNow
+function Stop-FailedTests([string]$Message) {
+    $data = @(foreach ($folder in 'uevr-test-data', 'standalone-host-tests', 'runtime-host-test-data') { Join-Path $nativeBuild "bin/Release/$folder" })
+    $kept = Save-FailedTestLogs $Component $nativeBuild $data $testsStarted (Join-Path $workspaceRoot 'artifacts/test-failures')
+    throw "$Message$(if ($kept) { " Logs kept in $kept" })"
+}
 foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
     $runOptions = $testOptions + $phase
     if ($phase[0] -eq '-L') {
@@ -77,12 +85,12 @@ foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
     $gate = Get-CtestGateCode $runOptions -Hold
     if ($gate -ne 0) { throw "Native tests not started (quiet-lock gate ${gate}: $(if ($gate -eq 3) { 'the pilot is using the PC' } else { 'the quiet lock was not released in time' }))." }
     & $ctest @runOptions
-    if ($LASTEXITCODE -ne 0) { throw 'Native tests failed.' }
+    if ($LASTEXITCODE -ne 0) { Stop-FailedTests 'Native tests failed.' }
 }
 if ($Component -eq 'cheeky') {
     # Through msvc.cmd: its gate waits again for a lock taken while the first run was going.
     & $nativeWrapper ctest --test-dir $nativeBuild --output-on-failure --parallel 1 -R MixedCalibration
-    if ($LASTEXITCODE -ne 0) { throw 'Mixed calibration tests failed.' }
+    if ($LASTEXITCODE -ne 0) { Stop-FailedTests 'Mixed calibration tests failed.' }
 }
 if ($timingSkip -and @(Get-CtestTimingTests ($testOptions + @('-L', 'alone'))).Count) { return }   # timing tests not run: nothing recorded
 Save-NativeTestsPassed $nativeBuild $testFingerprint
