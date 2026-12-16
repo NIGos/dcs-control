@@ -3451,6 +3451,53 @@ void TestPipeline() {
           run(4);
           settle();
         }
+        // The payload stops while a commit is inside MakeHandles: the taken set stays the commit's, released when it left.
+        {
+          static bool kept, whole, lost;
+          kept = whole = lost = false;
+          cmask::g_testInHandle = [] {  // on the render thread, inside the commit; the config thread stops the payload
+            std::thread([] { Shutdown(); }).join();
+            kept = g_keptInside.load();
+            DWORD fl = 0;
+            whole = cmask::g_bTaken.key.dev && cmask::g_bTaken.tex[0] && cmask::g_bTaken.uav[0] && cmask::g_bTaken.dtex[0] &&
+                    cmask::g_bPending && !cmask::g_bRunning.load() && cmask::g_r.tex[0] && cmask::g_r.texH[0] &&
+                    GetHandleInformation(cmask::g_r.texH[0], &fl);
+            // Planted: the stop as before, on a copy of the state (the set put aside, a small one in its place).
+            const cmask::Built mine = cmask::g_bTaken;
+            cmask::g_bTaken = cmask::Built{};
+            cmask::g_bTaken.key = mine.key;
+            mine.key.dev->AddRef();
+            cmask::g_bRunning = true;
+            cmask::StopBuilder(false);
+            lost = !cmask::g_bTaken.key.dev && !cmask::g_bPending;
+            cmask::g_bTaken = mine;
+            cmask::g_bPending = true;
+          };
+          vpCut = 0;
+          cmask::g_xeBusy++;  // as H_EndFrame, around the commit
+          run(1);
+          cmask::g_xeBusy--;
+          const bool called = !cmask::g_testInHandle.exchange(nullptr);
+          const bool fin = FinishUninstall(false) && !g_keptInside.load();
+          const bool gone = !cmask::g_bTaken.key.dev && !cmask::g_bPending && !cmask::g_r.tex[0] && !cmask::g_fault.load() &&
+                            !g_fault.load();
+          maskOn(false);
+          tick();
+          maskOn(true);
+          tick();
+          run(4);
+          const Rec g = rec();
+          bool again = cmask::g_bRunning.load();
+          for (int k = 0; k < 3; ++k) again = again && act(g, k) && g.gen[k] == g.gen[0];
+          printf("  stop inside MakeHandles: called %d, kept %d, the taken set whole %d (planted: lost %d), finished %d, released %d, again %d\n",
+                 called, kept, whole, lost, fin, gone, again);
+          Check(called && kept && whole && lost && fin && gone && again,
+                "cockpit mask handles: the payload stopping while a commit makes the handles leaves the taken set to it; "
+                "released once the commit has left; the next install makes a set");
+          vpCut = 4;
+          run(4);
+          settle();
+        }
         const Rec e2 = rec();
         // R115 (H2): a contained fault inside BuildSet on the builder thread: the set counts as failed (SwapIn's
         // failure record: a new generation, flags 0, no handles in all three blocks; the fault latched) and the builder
@@ -3909,6 +3956,36 @@ void TestPipeline() {
       for (int f = 0; f < 3; ++f) frame(5700 + f, true);
       Check(idle && cmask::g_mFocusViews.load() > f0 && cmask::g_mPlaneViews.load() > p0,
             "motion revision 4: without the motion reader's heartbeat no focus copy and no depth plane; back with it");
+    }
+    // A handle of the larger set cannot be made: the set in use stays published, then revision 3's set; no fault.
+    {
+      const int cut0 = vpCut;
+      cmv::Header a0{}, a1{}, a2{};
+      int s = -1;
+      readMotion(5702, a0, s);
+      const uint64_t rl = cmask::g_relayouts.load(), ef = cmask::g_mExtFails.load(), bf = cmask::g_buildsFailed.load();
+      cmask::g_testFailHandle = 3;
+      vpCut = cut0 + 2;
+      int n = 0;
+      while (cmask::g_testFailHandle.load() && n < 4) frame(5720 + n++, true);
+      readMotion(5720 + n - 1, a1, s);
+      const bool stays = !cmask::g_testFailHandle.load() && a1.generation == a0.generation && a1.textureHandle[0] &&
+                         a1.textureHandle[0] == a0.textureHandle[0] && (a1.flags & cmv::header_flags::active) &&
+                         cmask::g_relayouts.load() == rl && cmask::g_extFailed.load() && cmask::g_mExtFails.load() == ef + 1;
+      cmask::g_testFailHandle = 0;
+      for (int f = 0; f < 4; ++f) frame(5730 + f, true);
+      readMotion(5733, a2, s);
+      const bool rev3 = s >= 0 && a2.generation != a0.generation && a2.slot[s].viewMask == 3 && zeroTail(a2) &&
+                        !(a2.flags & (cmv::header_flags::focus_views | cmv::header_flags::depth_plane)) &&
+                        cmask::g_relayouts.load() == rl + 1 && cmask::g_buildsFailed.load() == bf && !cmask::g_fault.load();
+      vpCut = cut0;  // another layout: the larger set is tried again
+      for (int f = 0; f < 4; ++f) frame(5740 + f, true);
+      cmv::Header a3{};
+      readMotion(5743, a3, s);
+      const bool back = s >= 0 && !cmask::g_extFailed.load() && (a3.flags & cmv::header_flags::focus_views);
+      printf("  larger motion atlases, no handle: the set in use stays %d, revision 3 %d, back %d\n", stays, rev3, back);
+      Check(stays && rev3 && back, "motion revision 4: a handle of the larger set not made -> the set in use stays published, "
+                                   "then revision 3's set, no fault; another layout tries the larger one again");
     }
     // 7. The larger atlases cannot be made (VRAM): revision 3's set at the next relayout, logged once, no build loop;
     // a key change tries again.

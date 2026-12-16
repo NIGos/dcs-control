@@ -1332,8 +1332,11 @@ void ReleaseAll() {
 }
 
 std::atomic<int> g_testFailHandle{0};  // tests: the n-th handle from now on cannot be made
+std::atomic<void (*)()> g_testInHandle{nullptr};  // tests: called once, inside the next handle's making
 HANDLE SharedHandleOf(ID3D11Resource* r) {
   NoteDxgiCall();
+  if (g_testInHandle.load(std::memory_order_relaxed))
+    if (auto f = g_testInHandle.exchange(nullptr)) f();
   if (g_testFailHandle.load(std::memory_order_relaxed) > 0 && --g_testFailHandle == 0) return nullptr;
   IDXGIResource1* d = nullptr;
   HANDLE h = nullptr;
@@ -1817,8 +1820,10 @@ void EnsureBuilder() {
   g_bRunning = true;
 }
 
-// Config thread (fixation_depth.h Shutdown, after the uninstall): the builder ends; a set it made is released.
-void StopBuilder() {
+// Config thread (fixation_depth.h Shutdown, after the uninstall): the builder ends; a set it made is released. kept:
+// a commit of the render thread is still inside (fixdepth::g_keptInside), maybe making the taken set's handles: that
+// set stays as it is (the uninstall's end releases it: DiscardBuild).
+void StopBuilder(bool kept) {
   if (!g_bRunning.load()) return;
   {
     std::lock_guard<std::mutex> lock(g_bMutex);
@@ -1838,11 +1843,11 @@ void StopBuilder() {
   g_bRunning = false;
   std::lock_guard<std::mutex> lock(g_bMutex);
   if (g_bState == 3) ReleaseBuilt(g_bJob);
-  if (g_bTaken.key.dev) ReleaseBuilt(g_bTaken);  // its handles were being made
+  if (!kept && g_bTaken.key.dev) ReleaseBuilt(g_bTaken);  // its handles were being made
   g_bState = 0;
   g_bStop = false;
   g_bCancel = false;
-  g_bPending = false;
+  if (!kept) g_bPending = false;
 }
 
 // Render thread: a set for key (its device referenced by the request). False: the builder is still busy with one
@@ -2540,6 +2545,17 @@ void MapHold(const Layout& L) {
 // R91: the made set replaces the old one (render thread, at a commit): the old set released (its handles buried), the
 // new one cleared and published under a new generation. What CreateAtlas did after its creates (and the relayout's
 // release accounting and log lines), now at the swap. b's objects move into g_r (b empty afterwards).
+// Revision 4: the larger motion atlases could not be made: revision 3's until a key turns on or the layout changes
+// (LOW-1); no build loop.
+void LatchExtFailed(const BuildKey& key) {
+  g_extFailed = true;
+  g_extFailedAt = key.L;
+  g_extFailedAtSet = true;
+  if (g_mExtFails++ == 0)
+    Log("cockpit mask: the larger motion atlases (focus views %s, depth plane %s) could not be made; revision 3's "
+        "motion set is used (views 0 / 1, no depth plane) until CockpitMotionFocus / CockpitMotionDepth change "
+        "(logged once)", key.focus ? "on" : "off", key.plane ? "on" : "off");
+}
 void SwapIn(Built& b) {
   const Layout L = b.key.L;
   if (g_held) {
@@ -2651,15 +2667,7 @@ void SwapIn(Built& b) {
   }
   g_r.mW = b.mW;
   g_r.mH = b.mH;
-  if (b.extFailed) {  // revision 4: latched until a key turns on or the layout changes (LOW-1); no build loop
-    g_extFailed = true;
-    g_extFailedAt = L;
-    g_extFailedAtSet = true;
-    if (g_mExtFails++ == 0)
-      Log("cockpit mask: the larger motion atlases (focus views %s, depth plane %s) could not be made; revision 3's "
-          "motion set is used (views 0 / 1, no depth plane) until CockpitMotionFocus / CockpitMotionDepth change "
-          "(logged once)", b.key.focus ? "on" : "off", b.key.plane ? "on" : "off");
-  }
+  if (b.extFailed) LatchExtFailed(b.key);
   RelP(b.key.dev);
   b = Built{};  // the objects are g_r's now
   g_r.layout = L;
@@ -2801,6 +2809,7 @@ void Relayout() {
   key.focus = wantFocus || (extOk && g_r.haveFocus && (L.views & 12u));
   key.plane = wantPlane || (extOk && g_r.havePlane);
   Built b;
+  bool noHandle = false;
   if (g_asyncBuild.load(std::memory_order_relaxed) && g_bRunning.load()) {
     // R91: the builder makes the set; swapped in at the commit that finds it made (Capture skips the views meanwhile:
     // the layout differs, so it asks for this relayout again).
@@ -2837,7 +2846,7 @@ void Relayout() {
         g_relayout = true;
         return;
       }
-      if (h < 0) g_bTaken.ok = false;  // as a set that could not be made
+      if (h < 0) noHandle = true, g_bTaken.ok = false;  // as a set that could not be made
     }
     b = g_bTaken;
     g_bTaken = Built{};
@@ -2848,11 +2857,19 @@ void Relayout() {
     LARGE_INTEGER q0, q1;
     QueryPerformanceCounter(&q0);
     if (key.sym) b.sUse0 = LocalUsageBytes(key.dev);  // R97
-    if (BuildSet(b) && MakeHandles(b, -1) < 0) b.ok = false;
+    if (BuildSet(b) && MakeHandles(b, -1) < 0) noHandle = true, b.ok = false;
     QueryPerformanceCounter(&q1);
     NoteBuildTime(q0.QuadPart, q1.QuadPart);
     g_buildTid = GetCurrentThreadId();
     g_buildsInline++;
+  }
+  // A handle of a set with the larger motion atlases failed: laid out again with revision 3's at the next commit (the
+  // set in use stays published). With those it is a failed set.
+  if (noHandle && (b.haveFocus || b.havePlane)) {
+    LatchExtFailed(b.key);
+    ReleaseBuilt(b);
+    g_relayout = true;
+    return;
   }
   SwapIn(b);
 }

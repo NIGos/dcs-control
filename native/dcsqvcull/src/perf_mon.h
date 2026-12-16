@@ -134,7 +134,9 @@ struct Vram {
 };
 // DXGI on the worker thread, while the render thread uses the immediate context: against the letter of D3D11's
 // threading rule (the query goes to the adapter, not to the device; no trouble seen from it). Left here: it runs once
-// per [Log] VramIntervalSec (60 s) and would cost the render thread its time (QV_MASK_HANDLES_PERF measures it).
+// per [Log] VramIntervalSec (60 s). At the render thread's frame end it would need a request, the result handed back
+// and a3 kept alive across the two threads (this one replaces and releases it), and OpenDcsAdapter's GetAdapter would
+// still be here.
 Vram ReadVram() {
   Vram v;
   DXGI_QUERY_VIDEO_MEMORY_INFO i{};

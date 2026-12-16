@@ -9132,7 +9132,7 @@ void Shutdown() {
   Uninstall(false);  // R85: the stop releases the cockpit exports' shared set (R76's records: a new generation, flags 0)
   cmask::ReleaseHeld("payload stop");  // R85: a set held while the exports were off
   cmask::CloseBuried(true);  // R76: the unload: no later Tick
-  cmask::StopBuilder();  // R91: the export's builder thread ends (a set it made and nobody took is released)
+  cmask::StopBuilder(g_keptInside.load());  // R91: the export's builder thread ends (a set it made and nobody took is released)
 }
 
 }  // namespace fixdepth
