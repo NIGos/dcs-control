@@ -189,22 +189,25 @@ inline Pacing PacingOf(std::vector<float> v, double limitMs) {
 }
 // The time a frame has, the same for both states: the cap both are held at (the faster one when they differ), else one
 // refresh of the headset (the rate the app measured, or the one a cap in one state shows); 0 = not known.
+// A frame is late half a refresh after it: 1.5 x the budget at the full rate. At a cap of refresh / N frames come in whole
+// refreshes: 1.5 x would lie on a real frame time at / 2 (3 refreshes: jitter would decide) and past the first late one
+// at / 3.
 struct PacingBudget {
-  double ms = 0;
+  double ms = 0, lateMs = 0;
   char from[96] = "";
 };
 inline PacingBudget PacingBudgetOf(const perfgov::Cap& off, const perfgov::Cap& on, int headsetHz) {
   PacingBudget b;
   if (off.fps > 0 && on.fps > 0) {
     const perfgov::Cap& c = on.fps > off.fps ? on : off;
-    b.ms = 1000.0 / c.fps;
+    b.ms = 1000.0 / c.fps, b.lateMs = b.ms + 500.0 / c.hz;
     snprintf(b.from, sizeof(b.from), "the detected cap, %.1f fps = %d Hz / %d", c.fps, c.hz, c.div);
   } else if (headsetHz > 0) {
-    b.ms = 1000.0 / headsetHz;
+    b.ms = 1000.0 / headsetHz, b.lateMs = b.ms * 1.5;
     snprintf(b.from, sizeof(b.from), "the headset's %d Hz", headsetHz);
   } else if (off.fps > 0 || on.fps > 0) {
     const perfgov::Cap& c = on.fps > 0 ? on : off;
-    b.ms = 1000.0 / c.hz;
+    b.ms = 1000.0 / c.hz, b.lateMs = b.ms * 1.5;
     snprintf(b.from, sizeof(b.from), "%d Hz, from the cap detected in the %s blocks", c.hz, on.fps > 0 ? "ON" : "OFF");
   }
   return b;
@@ -230,11 +233,11 @@ inline std::vector<std::string> PacingLines(const std::vector<BenchBlock>& block
     if (b.frames) iv[b.on].insert(iv[b.on].end(), b.intervalsMs.begin(), b.intervalsMs.end());
   if (iv[0].empty() && iv[1].empty()) return out;
   const PacingBudget bud = PacingBudgetOf(offCap, onCap, headsetHz);
-  const double limit = bud.ms * 1.5;
+  const double limit = bud.lateMs;
   const Pacing st[2] = {PacingOf(iv[0], limit), PacingOf(iv[1], limit)};
   char t[400];
   if (bud.ms > 0)
-    snprintf(t, sizeof(t), "  frame pacing, ms between DCS's frames; late = over %.1f ms, 1.5 x the frame budget of %.1f ms (%s)",
+    snprintf(t, sizeof(t), "  frame pacing, ms between DCS's frames; late = over %.1f ms, half a refresh past the frame budget of %.1f ms (%s)",
              limit, bud.ms, bud.from);
   else
     snprintf(t, sizeof(t), "  frame pacing, ms between DCS's frames; late frames not counted: no frame budget, the headset's rate "
@@ -253,11 +256,12 @@ inline std::vector<std::string> PacingLines(const std::vector<BenchBlock>& block
              st[0].frames, st[1].frames, kPacingMinFrames);
     out.push_back(t);
   }
-  if (frameGen || (offCap.fps > 0 && offCap.div > 1) || (onCap.fps > 0 && onCap.div > 1))
-    out.push_back(frameGen ? "  pacing NOT MEANINGFUL for what you see: frame generation is loaded; these are DCS's own frames, not the "
-                             "ones the headset shows"
-                           : "  pacing NOT MEANINGFUL for what you see: DCS runs at a fraction of the headset's rate (frame "
-                             "generation, reprojection or a cap); these are DCS's own frames, not the ones the headset shows");
+  if ((offCap.fps > 0 && offCap.div > 1) || (onCap.fps > 0 && onCap.div > 1))
+    out.push_back("  pacing NOT MEANINGFUL for what you see: DCS runs at a fraction of the headset's rate (frame generation, "
+                  "reprojection or a cap); these are DCS's own frames, not the ones the headset shows");
+  else if (frameGen)  // loaded for the headset panel alone too: whether it generates is not known here
+    out.push_back("  pacing: the frame generation layer is loaded; if it is generating, these are DCS's own frames, not the "
+                  "ones the headset shows, and not meaningful for what you see");
   if (limit > 0 && (st[0].median > limit || st[1].median > limit))
     out.push_back("  pacing: more than half the frames are late in one state: the count shows load here, not stutter");
   return out;
@@ -317,7 +321,7 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, const char* 
     offCap = perfgov::DetectCap(offIv, 1.5, 8.0, 20, perfgov::g_headsetHz);
     onCap = perfgov::DetectCap(onIv, 1.5, 8.0, 20, perfgov::g_headsetHz);
   }
-  const double lateMs = PacingBudgetOf(offCap, onCap, perfgov::g_headsetHz).ms * 1.5;
+  const double lateMs = PacingBudgetOf(offCap, onCap, perfgov::g_headsetHz).lateMs;
 
   SYSTEMTIME st;
   GetLocalTime(&st);
@@ -426,7 +430,7 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, const char* 
   }
   const bool frameGen = GetModuleHandleW(L"XR_APILAYER_XRFrameBridge_diagnostic.dll") != nullptr;
   for (const std::string& l : PacingLines(blocks, offCap, onCap, perfgov::g_headsetHz, frameGen)) Log("%s", l.c_str());
-  Log("==== end of bench: %s. Your own settings apply again ====", after);
+  Log("==== end of bench: %s ====", after);
 }
 
 std::atomic<int> g_benchActiveMode{0};  // read by SetBenchVariant
@@ -494,6 +498,9 @@ bool RunBenchmark(int mode, bool beeps) {
   }
   Log("bench: start, %d blocks x %d s (settle %.1f s), alternating OFF/ON", blocks, blockMs / 1000,
       settleMs / 1000.0);
+  if (blocks < 8)
+    Log("bench: [Bench] Blocks under 8: one discarded block, or 4 blocks, leave fewer than %zu pairs and the report then "
+        "gives no percentages", kMinPairs);
   if (beeps) {
     Chime(800, 100);
     Chime(1200, 100);
@@ -673,7 +680,9 @@ bool RunBenchmark(int mode, bool beeps) {
                                       : "the peripheral exclusion is OFF again, as before the test")
             : mode == 11 ? (g_engineOff.load() ? "the engine optimizations stay OFF, as before the test"
                                                : "the engine optimizations are ON again as configured")
-                         : "the tested part is back as configured",
+            : mode == 1 || mode == 4 || mode == 32 ? "the tested part is off again"  // tests only, no setting of their own
+            : g_engineOff.load() ? "the tested part is back as it was, the engine optimizations OFF"
+                                 : "the tested part is back as configured",
             mode == 1   ? "collect threads (OFF = DCS default, ON = ThreadsB)"
             : mode == 2 ? "shader time cache OFF/ON"
             : mode == 3 ? "culling partition 12 -> 16 tasks"

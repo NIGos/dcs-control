@@ -1756,14 +1756,14 @@ void BenchReportTests() {
   {  // the last line
     const std::string r = ReportText(ReportBlocks(6, 286, 17.0));
     Check(r.find("==== end of bench") != std::string::npos && r.find("restored to") == std::string::npos &&
-              r.find("the engine optimizations are ON again as configured. Your own settings apply again") != std::string::npos,
+              r.find("the engine optimizations are ON again as configured ====") != std::string::npos,
           "bench report: the last line says what is back; its first words stay (the rig readers end the part there)");
   }
   {  // pacing: 72 Hz, uncapped: late = over 20.8 ms; one state with three long frames
     std::vector<BenchBlock> b = ReportBlocks(8, 300, 14.5);
     b[2].intervalsMs[7] = 61.5f, b[2].intervalsMs[90] = 25.0f, b[4].intervalsMs[3] = 33.0f;
     const std::string r = ReportText(b);
-    Check(r.find("late = over 20.8 ms, 1.5 x the frame budget of 13.9 ms (the headset's 72 Hz)") != std::string::npos,
+    Check(r.find("late = over 20.8 ms, half a refresh past the frame budget of 13.9 ms (the headset's 72 Hz)") != std::string::npos,
           "bench report: pacing names its limit and where the budget comes from");
     Check(r.find("    all OFF    frames   1200  worst    61.5  p99 ") != std::string::npos &&
               r.find("late 3 (0.25 %)") != std::string::npos && r.find("    all ON     frames   1200") != std::string::npos,
@@ -1798,6 +1798,17 @@ void BenchReportTests() {
     Check(r.find("frame budget of 27.8 ms (the detected cap, 36.0 fps = 72 Hz / 2)") != std::string::npos &&
               r.find("NOT MEANINGFUL for what you see: DCS runs at a fraction") != std::string::npos,
           "bench report: held at half the rate: the budget is the cap's, and the figures are said to be DCS's own frames");
+    for (auto& x : b) x.intervalsMs[9] = 41.4f, x.intervalsMs[70] = 41.95f;  // one refresh late (41.7), with jitter
+    const std::string l = ReportText(b);
+    Check(l.find("late = over 34.7 ms") != std::string::npos && l.find("late 8 (0.67 %)") != std::string::npos &&
+              l.find("late 2 (0.67 %)") != std::string::npos,
+          "bench report: at half the rate a frame one refresh late counts, whatever the jitter (1.5 x would lie on it)");
+    g_headsetHz = 90;
+    for (auto& x : b) x.intervalsMs = Steady(x.on ? 2000.0 / 90 : 3000.0 / 90, 300, 0.4, 5);
+    const std::string d = ReportText(b);
+    Check(d.find("late = over 27.8 ms") != std::string::npos && d.find("late 1200 (100.00 %)") != std::string::npos &&
+              d.find("late 0 (0.00 %)") != std::string::npos && d.find("more than half the frames are late") != std::string::npos,
+          "bench report: 90 / 3 against 90 / 2: every frame of the slower state is late, none by chance");
     g_headsetHz = 0;
     const std::string u = ReportText(ReportBlocks(8, 300, 15.7));
     Check(u.find("late frames not counted: no frame budget") != std::string::npos && u.find("late -") != std::string::npos,
@@ -1821,7 +1832,8 @@ void BenchPacingTests() {
         "bench pacing: one budget for both states: the faster cap, else one refresh, else none");
   std::string all;
   for (const std::string& l : PacingLines(ReportBlocks(8, 300, 15.7), none, none, 72, true)) all += l + "\n";
-  Check(all.find("frame generation is loaded") != std::string::npos, "bench pacing: frame generation loaded: said next to the figures");
+  Check(all.find("if it is generating") != std::string::npos && all.find("NOT MEANINGFUL") == std::string::npos,
+        "bench pacing: the frame generation layer loaded (the headset panel alone loads it too): said, without a verdict");
 }
 
 // Every new log line runs once with plausible data (a format/argument

@@ -232,7 +232,7 @@ if ($SelfTest) {
         '  p95_frame_ms                 OFF    40.000  ON    39.800  change  -0.50% +/- 0.80% (within noise)',
         '  render_thread_cpu_ms/frame   OFF    20.000  ON    19.500  change  too few values (pairs: 2)',
         '    all OFF    frames   3432  worst    61.5  p99    25.0  p99.9    33.0  late 3 (0.09 %)',
-        '==== end of bench: the tested part is back as configured. Your own settings apply again ====',
+        '==== end of bench: the tested part is back as configured ====',
         '  gpu_util_%                   OFF    70.000  ON    69.000  change  -1.40% +/- 2.00% (within noise)'))
     T ($b77.Count -eq 1 -and $b77[0].Fields.Count -eq 1 -and $b77[0].Fields['p95_frame_ms'].ChangePct -eq -0.5) 'bench report since #77'
     $tl = Get-Timeline $r

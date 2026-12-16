@@ -1150,6 +1150,7 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(1, false);
   }
   ok = ok && !g_benchAbort;
+  Log("suite: no test is running any more, your own settings apply again");
   Log("==== suite %s ====", ok ? "finished" : "aborted");
   std::string report = StopReportCapture();
   wchar_t name[64];

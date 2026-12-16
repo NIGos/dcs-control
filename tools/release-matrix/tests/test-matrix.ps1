@@ -63,11 +63,11 @@ NOTE: no frames counted in block 24 (ON) of 24: left out of every figure below (
 NOTE: OFF and ON are means over all blocks; change is the mean of each ON block's own change against the OFF blocks next to it, which takes out slow drift. The two can differ, even in sign
   render_thread_cpu_ms/frame   OFF    10.000  ON     9.000  change -10.00% +/- 1.00% (significant)
   collect_thread_cpu_ms/frame  OFF     0.080  ON     0.086  change  too few values (pairs: 1)
-  frame pacing, ms between DCS's frames; late = over 33.3 ms, 1.5 x the frame budget of 22.2 ms (the detected cap, 45.0 fps = 90 Hz / 2)
+  frame pacing, ms between DCS's frames; late = over 27.8 ms, half a refresh past the frame budget of 22.2 ms (the detected cap, 45.0 fps = 90 Hz / 2)
     all OFF    frames   3432  worst    61.5  p99    25.0  p99.9    33.0  late 3 (0.09 %)
     24 ON      frames    286  worst    20.0  p99    19.9  p99.9 too few  late 0 (0.00 %)
-  pacing NOT MEANINGFUL for what you see: frame generation is loaded; these are DCS's own frames, not the ones the headset shows
-==== end of bench: the engine optimizations are ON again as configured. Your own settings apply again ====
+  pacing NOT MEANINGFUL for what you see: DCS runs at a fraction of the headset's rate (frame generation, reprojection or a cap); these are DCS's own frames, not the ones the headset shows
+==== end of bench: the engine optimizations are ON again as configured ====
 ==== BENCH RESULT: shadow recorder (R17 S3) (4 blocks, file bench_20261216_203300.csv) ====
 '@)
 $bn = $rn.benches[0]
