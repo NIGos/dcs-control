@@ -899,7 +899,7 @@ void LoadConfig(bool initial) {
     return;
   }
   // Q7 (2026-12-14, 2026-12-16): the VB pin's NVAPI bind and CreateBuffer hook now, ~1.3 s before the Apply chain below
-  // ends (a start-up mission's load begins ~0.5 s after payload start, and nothing is bound inside it; vb_pin.h AtStart)
+  // ends (DCS started with a mission is loading it already, its billboard VBs come ~20 s later; vb_pin.h AtStart)
   if (initial) VbPinAtStart();
   // R142: only an engine key's new value turns the kill switch back ON (before: any new mtime did, so DCS Control's
   // Live write of a colour key re-enabled the optimizations the pilot had switched off in flight).

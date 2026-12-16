@@ -3,7 +3,7 @@
 // only) during: an idle step, stock creates, candidate creates, NvAPI_D3D11_GetResourceHandle,
 // NvAPI_D3D11_GetResourceGPUVirtualAddress, and the releases. Prints where the two NVAPI queries go (module + RVA of
 // the DXGI entry and of the user-mode driver's function), for static reading. No DCS, no stress: 256 buffers of 720 B.
-// Every tool of this folder is one file, not part of the build (from the repository root, NAME = calls, stress, dpc_watch,
+// Every tool of this folder is one file, not part of the build (from the repository root, NAME = calls, slots, dpc_watch,
 // meter_test):
 //   scripts\msvc.cmd cl /nologo /W4 /O2 /EHsc /std:c++17 /DUNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX
 //     native\dcsqvcull\tools\vb_pin_stress\NAME.cpp /link d3d11.lib dxgi.lib user32.lib gdi32.lib
