@@ -3970,10 +3970,13 @@ replace('src/hooks.cpp', '''    struct ReportingReset { bool& flag; ~ReportingRe
 # session (src/dcs_near_block.hpp has the story). Two 64 KB blocks of address space are kept near the DLL when Windows maps
 # it among the heaps, in the loader notification the hook diagnostics already have, and given back when MinHook needs
 # them. The observer logs which method failed, where and why, once per change, and without room tries again every 30 s.
-# Tests: CheekyNrObserverTests --near-block, --near-block-low, --near-block-none.
+# The same for _nvngx.dll and nvngx_dlss*.dll (the DLSS hooks, install_direct_hook). When D3D12Core.dll is low, the
+# interception worker logs once what lies in the 4 MB below our runtime, where Windows would have put it.
+# Tests: CheekyNrObserverTests --near-block, --near-block-low, --near-block-none; CheekyCoreDiscoveryTests low-ngx.
 shutil.copyfile(root / 'patches/cheeky/dcs_near_block.hpp', source / 'src/dcs_near_block.hpp')
 shutil.copyfile(root / 'patches/cheeky/dcs_near_block_tests.cpp', source / 'tests/dcs_near_block_tests.cpp')
 replace(hooks, '#include "dcs_log_roll.hpp"\n', '#include "dcs_log_roll.hpp"\n#include "dcs_near_block.hpp"\n')
+replace(hooks, '#include <mutex>\n#include <vector>\n', '#include <mutex>\n#include <vector>\nextern "C" IMAGE_DOS_HEADER __ImageBase; // DCS Control: this DLL (log_memory_below_runtime)\n')
 replace(hooks, '''    const auto& entry = reason == 1U ? data->loaded : data->unloaded;
 ''', '''    const auto& entry = reason == 1U ? data->loaded : data->unloaded;
     // DCS Control: under the loader lock, VirtualQuery / VirtualAlloc / VirtualFree only; logged by the worker's drain.
@@ -3989,11 +3992,25 @@ replace(hooks, '''            static_cast<unsigned long>(event.size_of_image)
 void install_hook_debug_diagnostics() noexcept {''', '''            static_cast<unsigned long>(event.size_of_image)
         );
     }
+    const char* low_name{};
     void* low_image{};
     unsigned kept_blocks{};
-    if (cheeky::dcsvr::dcs_near_blocks.take_log(low_image, kept_blocks)) // DCS Control
-        trace_event("D3D12Core.dll is loaded at %p, outside the usual DLL range: %u of 2 address blocks of 64 KB kept near it for the D3D12 observer",
-            low_image, kept_blocks);
+    while (cheeky::dcsvr::dcs_near_blocks.take_log(low_name, low_image, kept_blocks)) // DCS Control
+        trace_event("%s is loaded at %p, outside the usual DLL range: %u of 2 address blocks of 64 KB kept near it for the %s",
+            low_name, low_image, kept_blocks, low_name == cheeky::dcsvr::dcs_d3d12core ? "D3D12 observer" : "DLSS hooks");
+}
+
+// DCS Control: D3D12Core.dll is low, so something held a part of its place just below this DLL: what lies there now.
+void log_memory_below_runtime() noexcept {
+    const auto runtime = reinterpret_cast<std::uintptr_t>(&__ImageBase);
+    trace_event("Memory map of the 4 MB below Cheeky's runtime at %p, lowest first (D3D12Core.dll is loaded low)",
+        static_cast<void*>(&__ImageBase));
+    cheeky::dcsvr::dcs_memory_map(runtime - 0x400000U, runtime, [](const cheeky::dcsvr::DcsMemoryPiece& piece) noexcept {
+        trace_event("Memory map: %p to %p %s, %llu KB, committed %llu KB, allocation %p, protection 0x%lX %ls",
+            reinterpret_cast<void*>(piece.from), reinterpret_cast<void*>(piece.to), piece.kind(),
+            static_cast<unsigned long long>((piece.to - piece.from) / 1024U),
+            static_cast<unsigned long long>(piece.committed / 1024U), piece.allocation, piece.protect, piece.file);
+    });
 }
 
 void install_hook_debug_diagnostics() noexcept {''')
@@ -4002,13 +4019,38 @@ replace(hooks, '''    if (status >= 0) {
     }
 ''', '''    if (status >= 0) {
         hook_debug_loader_cookie.store(cookie, std::memory_order_release);
-        cheeky::dcsvr::dcs_near_blocks.check_loaded(); // DCS Control: D3D12Core.dll may be there already
+        cheeky::dcsvr::dcs_near_blocks.check_loaded(); // DCS Control: the DLLs may be there already
     }
 ''')
 replace(hooks, '''    drain_hook_debug_loader_events();
     const auto veh = hook_debug_veh.exchange(nullptr, std::memory_order_acq_rel);''', '''    drain_hook_debug_loader_events();
     cheeky::dcsvr::dcs_near_blocks.forget(); // DCS Control: no notification, no news of an unload
     const auto veh = hook_debug_veh.exchange(nullptr, std::memory_order_acq_rel);''')
+replace(hooks, '''WaitForSingleObject(event, 250U) == WAIT_TIMEOUT) {
+        drain_hook_debug_loader_events();
+''', '''WaitForSingleObject(event, 250U) == WAIT_TIMEOUT) {
+        drain_hook_debug_loader_events();
+        if (cheeky::dcsvr::dcs_near_blocks.take_map()) log_memory_below_runtime(); // DCS Control: once per session
+''')
+replace(hooks, '''    const auto create_result = MH_CreateHook(target, detour, &trampoline);
+    trace_event(
+        "HOOKDBG MinHook create export=%s target=%p result=%d(%s) trampoline=%p",
+        export_name, target, static_cast<int>(create_result),
+        hook_debug_minhook_status_name(create_result), trampoline
+    );
+''', '''    // DCS Control: without room near a low DLL, a block kept since it was loaded is given back for the hook.
+    unsigned released_blocks{};
+    const auto create_result = cheeky::dcsvr::dcs_near_blocks.create_hook(target, released_blocks, [&]() noexcept {
+        return MH_CreateHook(target, detour, &trampoline);
+    });
+    trace_event(
+        "HOOKDBG MinHook create export=%s target=%p result=%d(%s) trampoline=%p",
+        export_name, target, static_cast<int>(create_result),
+        hook_debug_minhook_status_name(create_result), trampoline
+    );
+    if (released_blocks)
+        trace_event("DLSS hooks: %u kept address block(s) given back for the hook at %p", released_blocks, target);
+''')
 observer = 'src/graphics_observer.cpp'
 replace(observer, '#include "d3d12_native.hpp"\n', '#include "d3d12_native.hpp"\n#include "dcs_near_block.hpp"\n')
 replace(observer, '''std::size_t method_count{}; // Protected by install_mutex; callbacks use atomics.
@@ -4123,6 +4165,26 @@ foreach(mode near-block near-block-low near-block-none)
     add_test(NAME DcsObserver-${mode} COMMAND CheekyNrObserverTests --${mode})
 endforeach()
 set_tests_properties(DcsObserver-near-block-low DcsObserver-near-block-none PROPERTIES SKIP_RETURN_CODE 77)
+''')
+
+# The DLSS hooks on a low nvngx_dlss.dll, end to end: the real runtime, its loader notification and its worker.
+shutil.copyfile(root / 'patches/cheeky/dcs_low_ngx_test.inc', source / 'tests/dcs_low_ngx_test.inc')
+discovery_tests = 'tests/core_discovery_tests.cpp'
+replace(discovery_tests, '''void test_dx12_ota(const wchar_t* runtime_path, const wchar_t* fixture_path) {
+''', '''#include "dcs_low_ngx_test.inc"
+void test_dx12_ota(const wchar_t* runtime_path, const wchar_t* fixture_path) {
+''')
+replace(discovery_tests, '''        if (std::wstring(argv[1]) == L"dx12-ota") {
+''', '''        if (std::wstring(argv[1]) == L"low-ngx") return test_low_ngx(argv[2], argv[3]);
+        if (std::wstring(argv[1]) == L"dx12-ota") {
+''')
+replace('cmake/Standalone.cmake', '''            $<TARGET_FILE:CheekyFoveatedDLSSRuntime> $<TARGET_FILE:CheekyFakeNGX> unused)
+    endforeach()
+''', '''            $<TARGET_FILE:CheekyFoveatedDLSSRuntime> $<TARGET_FILE:CheekyFakeNGX> unused)
+    endforeach()
+    add_test(NAME DcsLowNgx COMMAND CheekyCoreDiscoveryTests low-ngx
+        $<TARGET_FILE:CheekyFoveatedDLSSRuntime> $<TARGET_FILE:CheekyFakeNGX> unused)
+    set_tests_properties(DcsLowNgx PROPERTIES SKIP_RETURN_CODE 77) # Windows mapped the DLL as usual
 ''')
 
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
