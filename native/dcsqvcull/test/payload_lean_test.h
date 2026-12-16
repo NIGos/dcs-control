@@ -86,21 +86,21 @@ void BusyParkedTests() {
 void BusyUninstallTests() {
   namespace fd = ::fixdepth;
   const uint32_t lean0 = g_payloadLean.load();
-  const bool ok0 = fd::g_rearmOk.load();
+  const bool stop0 = fd::g_fault.Stopped();
   bool held = true, left = true, flag = true;
   for (int mode = 0; mode < 4; ++mode) {
     SetPayloadLean(mode & 1 ? kPlBusy : 0);
-    fd::g_rearmOk = true;
+    fd::g_fault.SetStop(false);
     Parked p;
     p.Add([&](auto park) { fd::HookBusy busy; park(); });
     p.WaitInside(1);
     if (mode & 2) SetPayloadLean(mode & 1 ? 0 : kPlBusy);
     held = held && !fd::StopRearmsAndWait(5);
-    flag = flag && !fd::g_rearmOk.load();
+    flag = flag && fd::g_fault.Stopped();
     p.Release();
     left = left && fd::StopRearmsAndWait(200);
   }
-  fd::g_rearmOk = ok0;
+  fd::g_fault.SetStop(stop0);
   g_payloadLean = lean0;
   Check(held && left && flag,
         "payload lean (busy): fixation depth's uninstall wait does not pass a thread parked inside a hook and passes "

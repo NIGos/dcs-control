@@ -1760,9 +1760,11 @@ void ReplayLeanHarness() {
       Boundary(tp, false);
       const bool co = ok && vt[csUav] == asub;
       d3ds::WriteTablePointer(&vt[csUav], csOrig);
-      // D. The uninstall with a draw that came in after its first wait: it is inside a mask replay, on the kept targets.
-      // now 1: EntriesOutAndWait. 0: the order before (kept targets let go, entries out, no second wait).
-      bool parked[2] = {}, keptThen[2] = {}, waited = false, out[2] = {}, after = false, refsD = true;
+      // D. A draw that comes in after the uninstall's first wait. now 1: the stop bit is still set, it only forwards.
+      // 0: planted: no stop for hook bodies, and the order before (kept targets let go, entries out, no second wait): it
+      // is inside a mask replay, on the kept targets.
+      bool parked[2] = {}, keptThen[2] = {}, out[2] = {}, after = false, refsD = true;
+      int drawn = 0;
       for (int now = 0; now < 2; ++now) {
         const ULONG r0 = Refs(rtv2);
         Boundary(tp, true);
@@ -1770,36 +1772,39 @@ void ReplayLeanHarness() {
         Issue(c, sc.transparent[0]);  // its replay keeps the targets
         const bool have = fd::g_mkKeep.have;
         const bool first = fd::StopRearmsAndWait(200);  // passes: nothing inside yet
+        if (!now) fd::g_fault.SetStop(false);
         ParkedDraw::In();
         ParkedDraw::skip = 1;  // DCS's own draw runs, the replay's parks
         std::thread t([&] { Issue(c, sc.transparent[0]); });
-        for (int i = 0; i < 4000 && !ParkedDraw::inside; ++i) Sleep(1);
-        parked[now] = have && first && ParkedDraw::inside && fd::g_mkSaved.omKept;
         if (now) {
-          waited = !fd::EntriesOutAndWait(30);
+          t.join();
+          drawn = 1 - ParkedDraw::skip;
+          parked[now] = have && first && !ParkedDraw::inside && !fd::g_mkSaved.rtv[0];
+          after = fd::EntriesOutAndWait(200);
         } else {
+          for (int i = 0; i < 4000 && !ParkedDraw::inside; ++i) Sleep(1);
+          parked[now] = have && first && ParkedDraw::inside && fd::g_mkSaved.omKept;
           fd::MaskKeepDisarm();
           fd::DisarmOm();
         }
-        keptThen[now] = fd::g_mkKeep.have && fd::g_hookBusy.Count() == 1;
+        keptThen[now] = fd::g_mkKeep.have;
         out[now] = !fd::g_armTable && vt[fd::g_dSlot[fd::fdexport::kDkDraw]] != fd::DrawHookOf(fd::fdexport::kDkDraw) &&
                    vt[csUav] != reinterpret_cast<void*>(&fd::MkCsUavHook);
         ParkedDraw::go = true;
-        t.join();
-        if (now) after = fd::EntriesOutAndWait(200) && fd::g_mkKeep.have && !fd::g_mkSaved.rtv[0];
+        if (t.joinable()) t.join();
         ParkedDraw::Out(vt);
-        fd::g_rearmOk = true;
+        fd::g_fault.SetStop(false);
         fd::MaskKeepDrop();
         Boundary(tp, false);
         c->ClearState();
         fd::MaskRelease();
         refsD = refsD && Refs(rtv2) == r0;
       }
-      printf("  uninstall with a draw inside: parked %d %d, kept meanwhile %d %d, waited %d, entries out %d %d, then %d, refs %d\n", parked[0],
-             parked[1], keptThen[0], keptThen[1], waited, out[0], out[1], after, refsD);
+      printf("  a draw after the uninstall's first wait: planted inside %d, kept %d, out %d; now forwards %d (drawn %d), kept %d, out %d %d, refs %d\n",
+             parked[0], keptThen[0], out[0], parked[1], drawn, keptThen[1], out[1], after, refsD);
       Check(parked[0] && !keptThen[0] && out[0], "fixation depth uninstall: planted: the old order lets go of the targets a replay is using");
-      Check(parked[1] && waited && keptThen[1] && out[1] && after && refsD,
-            "fixation depth uninstall: a draw that came in after the first wait keeps its targets until it has left; the entries are out at once");
+      Check(parked[1] && drawn == 1 && keptThen[1] && out[1] && after && refsD,
+            "fixation depth uninstall: a draw that comes in after the first wait is DCS's own only; the entries are out");
       dmask::g_replayLean = false;
       c->ClearState();
       fd::MaskRelease();
@@ -1814,6 +1819,229 @@ void ReplayLeanHarness() {
   g_quietOm = false;
   dmask::g_replayLean = false, dmask::g_replayVerify = false, dmask::g_census = false;
   g_smallRtOff = small0;
+  sc.Free();
+  CloseWarp();
+}
+
+// ==== 1c. The whole fixdepth::Uninstall() with a call of DCS's that does not keep to its waits ====================
+// An object whose Release runs a function: placed among what the uninstall releases, it is that moment.
+struct ReleaseProbe {
+  void** vt;
+  static inline void* table[16] = {};
+  static inline std::function<void()> fn;
+  static ULONG STDMETHODCALLTYPE Release(void*) {
+    if (fn) fn();
+    return 0;
+  }
+  ReleaseProbe() : vt(table) { table[2] = reinterpret_cast<void*>(&Release); }
+};
+// The boundary callback held inside ArmOm, after it read the stop bit: this stands for IAGetPrimitiveTopology.
+struct ParkedGetter {
+  static constexpr int kSlot = 83;
+  using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, D3D11_PRIMITIVE_TOPOLOGY*);
+  static inline Fn orig = nullptr;
+  static inline std::atomic<bool> inside{false}, go{false};
+  static void STDMETHODCALLTYPE Get(ID3D11DeviceContext* c, D3D11_PRIMITIVE_TOPOLOGY* t) {
+    inside = true;
+    while (!go.load()) Sleep(1);
+    orig(c, t);
+  }
+};
+
+void UninstallHarness() {
+  printf("-- fixation depth: the whole uninstall with a call still inside, coming late, stuck (WARP) --\n");
+  subvar::NoWrap noWrap;
+  if (!OpenWarp()) {
+    QvSkip("fixation depth uninstall: no WARP device\n");
+    return;
+  }
+  ID3D11Device* dev = g_rig.dev;
+  ID3D11DeviceContext* c = g_rig.c;
+  Scene sc;
+  if (!drep::Compile() || fd::g_installed.load() || fd::g_keptInside.load() || fd::g_worker || fd::g_armTable ||
+      fd::ForeignTableHooks() || !sc.Make()) {
+    Check(false, "fixation depth uninstall: the shaders and the scene, nothing installed or armed when it starts");
+    sc.Free();
+    CloseWarp();
+    return;
+  }
+  {
+    FdSaved saved;
+    const fd::State state0 = fd::g_s;
+    const DWORD tid0 = ptiming::g_topTid.load();
+    void** const vt = *reinterpret_cast<void***>(c);
+    const D3D11_VIEWPORT vp{0.f, 0.f, static_cast<float>(kRw), static_cast<float>(kRh), 0.f, 1.f};
+    const D3D11_RECT scis{0, 0, kRw, kRh};
+    FakePass tp("TransparentPass");
+    const Draw& em = sc.transparent[0];  // an emitter: replayed into the mask
+    uint64_t frame = 9000;
+    auto install = [&] {  // as Install leaves it, without the worker and the mappings
+      c->ClearState();
+      c->RSSetViewports(1, &vp), c->RSSetScissorRects(1, &scis), c->RSSetState(sc.rs);
+      fd::g_s = fd::State{};
+      fd::g_s.dev = dev, fd::g_s.ctx = c, fd::g_s.frame = ++frame;
+      dev->AddRef(), c->AddRef();
+      dmask::g_masksOn = true, dmask::g_emOn = true, dmask::g_fxOn = true, dmask::g_instr = false;
+      fd::g_mkBroken = false, fd::g_mkFailLogs = 0;
+      fd::g_fault = false, fd::g_faultSite = 0;
+      fd::g_fault.SetStop(false);
+      fd::g_installed = true;
+    };
+    auto noHooks = [&] {
+      bool ok = !fd::g_armTable && !fd::g_drawArmed && vt[fd::g_omSlot] != reinterpret_cast<void*>(&fd::OmHook) &&
+                vt[fd::g_vpSlot] != reinterpret_cast<void*>(&fd::VpHook);
+      for (int k = 0; k < fd::fdexport::kDkCount; ++k) ok = ok && vt[fd::g_dSlot[k]] != fd::DrawHookOf(k);
+      return ok;
+    };
+    auto bound = [&] {
+      ID3D11RenderTargetView* r = nullptr;
+      ID3D11DepthStencilView* d = nullptr;
+      c->OMGetRenderTargets(1, &r, &d);
+      const bool ok = r == sc.rtv && d == sc.dsv;
+      if (r) r->Release();
+      if (d) d->Release();
+      return ok;
+    };
+    auto waitFor = [](const std::atomic<bool>& b) {
+      for (int i = 0; i < 4000 && !b.load(); ++i) Sleep(1);
+      return b.load();
+    };
+    c->ClearState();
+    const ULONG r0[2] = {Refs(sc.rtv), Refs(sc.dsv)};
+
+    // 1. A draw inside a mask replay for longer than every wait. plant: released under it all the same, as before.
+    for (const bool plant : {true, false}) {
+      install();
+      Boundary(tp, true);
+      Bind(c, sc, em);
+      ParkedDraw::In();
+      ParkedDraw::skip = 1;  // DCS's own draw runs, the replay's parks
+      std::thread t([&] { Issue(c, em); });
+      const bool in = waitFor(ParkedDraw::inside) && !bound();
+      const ULONGLONG t0 = GetTickCount64();
+      fd::Uninstall();
+      const ULONGLONG ms = GetTickCount64() - t0;
+      const bool kept = fd::g_keptInside.load() && !fd::g_installed.load() && fd::g_s.ctx == c && fd::g_lmMask.Any() &&
+                        fd::g_fault.Stopped() && noHooks() && !fd::FinishUninstall(true);
+      if (plant) fd::ReleaseAfterUninstall(true);
+      ParkedDraw::go = true;
+      t.join();
+      const bool back = bound(), broken = fd::g_mkBroken;
+      const bool fin = plant || (fd::FinishUninstall(true) && !fd::g_keptInside.load());
+      fd::g_keptInside = false;
+      ParkedDraw::Out(vt);
+      const bool gone = !fd::g_s.ctx && !fd::g_s.dev && !fd::g_lmMask.Any() && !fd::g_fault.Stopped() && noHooks();
+      c->ClearState();
+      const bool refs = Refs(sc.rtv) == r0[0] && Refs(sc.dsv) == r0[1];
+      printf("  a draw inside (planted %d): in %d, uninstall %llu ms, kept %d, DCS's targets back %d, masks off %d, finished %d, gone %d, refs %d\n",
+             plant, in, static_cast<unsigned long long>(ms), kept, back, broken, fin, gone, refs);
+      if (plant)
+        Check(in && kept && !back && broken,
+              "fixation depth uninstall: planted: released under a draw inside a replay, DCS's targets are not put back and the masks latch off");
+      else
+        Check(in && kept && back && !broken && fin && gone && refs,
+              "fixation depth uninstall: a draw that outlasts the waits keeps everything, puts DCS's targets back, and the rest goes once it has left");
+      if (plant) fd::MaskSavedDropSeh();
+    }
+
+    // 2. A thread that read our entries before they left the table and comes in while the uninstall releases. plant:
+    // the stop already taken back there, as before.
+    for (const bool plant : {true, false}) {
+      install();
+      Boundary(tp, true);
+      Bind(c, sc, em);
+      ParkedDraw::In();
+      bool ran = false, stopped = false;
+      auto late = [&] {  // DCS's draw and bind through our entries: {d3d11 draws, binds our hook counted}
+        const uint64_t e0 = fd::g_mkOmEpoch;
+        ParkedDraw::skip = 1000;
+        for (int k = 0; k < fd::fdexport::kDkCount; ++k) d3ds::WriteTablePointer(&vt[fd::g_dSlot[k]], fd::DrawHookOf(k));
+        Issue(c, em);
+        for (int k = 0; k < fd::fdexport::kDkCount; ++k) d3ds::WriteTablePointer(&vt[fd::g_dSlot[k]], fd::g_dOrig[k]);
+        fd::OmHook(c, 1, &sc.rtv, sc.dsv);
+        return std::pair<int, int>(1000 - ParkedDraw::skip, static_cast<int>(fd::g_mkOmEpoch - e0));
+      };
+      std::pair<int, int> during{}, after{};
+      ReleaseProbe probe;
+      ReleaseProbe::fn = [&] {
+        ran = true, stopped = fd::g_fault.Stopped() && fd::g_s.ctx == c;
+        if (plant) fd::g_fault.SetStop(false);
+        during = late();
+      };
+      fd::g_passMv = reinterpret_cast<ID3D11RenderTargetView*>(&probe);
+      fd::Uninstall();
+      ReleaseProbe::fn = nullptr;
+      const bool gone = !fd::g_keptInside.load() && !fd::g_s.ctx && !fd::g_fault.Stopped() && !fd::g_lmMask.Any();
+      after = late();  // later still: nothing of ours is left
+      ParkedDraw::Out(vt);
+      const bool clean = noHooks();
+      c->ClearState();
+      const bool refs = Refs(sc.rtv) == r0[0] && Refs(sc.dsv) == r0[1];
+      printf("  a late entry (planted %d): ran %d, stopped %d, during %d draws %d binds, after %d draws %d binds, gone %d, clean %d, refs %d\n",
+             plant, ran, stopped, during.first, during.second, after.first, after.second, gone, clean, refs);
+      if (plant)
+        Check(ran && during.first > 1 && during.second > 0,
+              "fixation depth uninstall: planted: with the stop taken back before the releases a late draw is replayed in the middle of them");
+      else
+        Check(ran && stopped && during.first == 1 && during.second == 0 && after.first == 1 && after.second == 0 && gone &&
+                  clean && refs,
+              "fixation depth uninstall: a late draw and bind, during the releases and after them, are only forwarded");
+    }
+
+    // 3. The boundary callback stuck for over a second in front of its arm. plant: released under it, as before.
+    // armOnly: a pass that arms the binds alone (the mask pass takes its own out again when its draws are refused).
+    for (int mode = 0; mode < 3; ++mode) {
+      const bool plant = mode == 0, armOnly = mode == 2;
+      install();
+      Boundary(tp, true);
+      Bind(c, sc, em);
+      Issue(c, em);  // the emitter mask exists
+      Boundary(tp, false);
+      const bool had = fd::g_lmMask.Any();
+      fd::g_s.frame = ++frame;
+      ParkedGetter::inside = ParkedGetter::go = false;
+      ParkedGetter::orig = reinterpret_cast<ParkedGetter::Fn>(vt[ParkedGetter::kSlot]);
+      d3ds::WriteTablePointer(&vt[ParkedGetter::kSlot], reinterpret_cast<void*>(&ParkedGetter::Get));
+      std::thread t([&] {
+        ptiming::g_topTid = GetCurrentThreadId();
+        if (!armOnly) return fd::OnBoundary(&tp, true, 1);
+        fd::g_busy.fetch_add(1);
+        fd::ArmOm(true);
+        fd::g_busy.fetch_sub(1);
+      });
+      const bool in = waitFor(ParkedGetter::inside) && fd::g_busy.load() == 1;
+      d3ds::WriteTablePointer(&vt[ParkedGetter::kSlot], reinterpret_cast<void*>(ParkedGetter::orig));
+      fd::Uninstall();
+      const bool kept = fd::g_keptInside.load() && fd::g_s.ctx == c && fd::g_lmMask.Any() && !fd::FinishUninstall(true);
+      if (plant) fd::ReleaseAfterUninstall(true);
+      const bool masks = fd::g_lmMask.Any();
+      ParkedGetter::go = true;
+      t.join();
+      const bool armedSince = vt[fd::g_omSlot] == reinterpret_cast<void*>(&fd::OmHook), fault = fd::g_fault.load();
+      const uint64_t e0 = fd::g_mkOmEpoch;
+      c->OMSetRenderTargets(1, &sc.rtv, sc.dsv);  // through our entry when it armed: forwarded only
+      const bool forwards = fd::g_mkOmEpoch == e0 && bound();
+      const bool refused = !fd::ArmOm(true) && !fd::ArmUsOnly(false);
+      const bool fin = plant || (fd::FinishUninstall(true) && !fd::g_keptInside.load());
+      fd::g_keptInside = false;
+      const bool gone = !fd::g_s.ctx && !fd::g_lmMask.Any() && !fd::g_fault.Stopped() && noHooks();
+      c->ClearState();
+      const bool refs = Refs(sc.rtv) == r0[0] && Refs(sc.dsv) == r0[1];
+      printf("  the callback stuck (planted %d, arm alone %d): had %d, in %d, kept %d, masks %d, fault %d, armed since %d, forwards %d, refused %d, finished %d, gone %d, refs %d\n",
+             plant, armOnly, had, in, kept, masks, fault, armedSince, forwards, refused, fin, gone, refs);
+      if (plant)
+        Check(had && in && kept && !masks && fault,
+              "fixation depth uninstall: planted: released under a stuck boundary callback, the callback faults on it");
+      else
+        Check(had && in && kept && masks && !fault && armedSince == armOnly && forwards && refused && fin && gone && refs,
+              armOnly ? "fixation depth uninstall: what a stuck boundary callback armed afterwards only forwards and goes out with the rest"
+                      : "fixation depth uninstall: a stuck boundary callback keeps everything, then leaves nothing armed");
+      fd::g_fault = false, fd::g_faultSite = 0;
+    }
+    ptiming::g_topTid = tid0;
+    fd::g_s = state0;
+  }
+  c->ClearState();
   sc.Free();
   CloseWarp();
 }
@@ -2427,6 +2655,7 @@ void Run() {
   OffPath();  // first: the module's DLSS log state as a fresh process has it
   ReplayHarness();
   ReplayLeanHarness();
+  UninstallHarness();
   Lifecycle();
   NotEngine();
 }

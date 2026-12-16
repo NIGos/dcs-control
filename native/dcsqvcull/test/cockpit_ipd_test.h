@@ -5217,16 +5217,16 @@ void TestOff() {
   const bool usUntouched = vt[us] == snap[us] && vt[us1] == snap[us1] && !g_usArmed;
   DisarmOm();
   const bool same = std::equal(snap.begin(), snap.end(), vt);
-  // The uninstall stops every re-arm before it disarms (g_rearmOk false, hooks drained): a render-thread re-arm
+  // The uninstall stops every re-arm before it disarms (the stop bit, hooks drained): a render-thread re-arm
   // after that never writes our hook back over d3d11's entry.
   bool noRearm = false;
   if (ArmUsOnly(false)) {
     void* const real = vt[us] == reinterpret_cast<void*>(&UsHook) ? reinterpret_cast<void*>(g_usOrig) : vt[us];
     d3ds::WriteTablePointer(&vt[us], reinterpret_cast<void*>(&fartest::VariantUs));  // d3d11 switched it
-    g_rearmOk = false;
+    g_fault.SetStop(true);
     UsRearm();
     noRearm = vt[us] == reinterpret_cast<void*>(&fartest::VariantUs);
-    g_rearmOk = true;
+    g_fault.SetStop(false);
     d3ds::WriteTablePointer(&vt[us], real);
     g_usOrig = reinterpret_cast<UsFn>(real);
     DisarmUsOnly();

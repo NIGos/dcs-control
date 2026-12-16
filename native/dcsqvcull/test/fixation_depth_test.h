@@ -1150,14 +1150,14 @@ void TestPipeline() {
     g_cpDrawView = 2;
     std::atomic<bool> inHook{false};
     std::thread draw([&] {
-      // R60: the uninstall's drain is bounded (200 x Sleep(1)); this draw must see g_rearmOk drop and read within
+      // R60: the uninstall's drain is bounded (200 x Sleep(1)); this draw must see the stop bit and read within
       // it. At normal priority with Sleep(0) a loaded machine could keep it off the CPU past the drain (the view
       // then read as -1). Above normal and spinning, it reacts at once; the deadline only guards a hang.
       SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
       HookBusy busy;
       inHook = true;
       const ULONGLONG until = GetTickCount64() + 60000;
-      while (g_rearmOk.load() && GetTickCount64() < until) YieldProcessor();  // the uninstall reached the drain
+      while (!g_fault.Stopped() && GetTickCount64() < until) YieldProcessor();  // the uninstall reached the drain
       drawViewKept = *static_cast<volatile int*>(&g_cpDrawView) == 2;  // what this draw's DrawPost would read
     });
     while (!inHook.load()) Sleep(0);

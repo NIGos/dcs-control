@@ -920,7 +920,27 @@ DXGI_FORMAT SrvFormat(DXGI_FORMAT tex) {
 std::atomic<uint64_t> g_frames{0}, g_runs{0}, g_dispatches{0}, g_published{0}, g_publishedValid{0},
     g_noGaze{0}, g_staleGaze{0}, g_noTarget{0}, g_ringFull{0}, g_noSrv{0}, g_badProj{0}, g_mismatch{0}, g_mismatchLocated{0},
     g_noMatch{0}, g_matchOk{0}, g_retarget{0}, g_omUnbinds{0}, g_mapLate{0}, g_badCb{0};
-std::atomic<bool> g_fault{false};
+// Two bits in one word, so that a draw of DCS's reads both with one load: the latched fault (load / store, as a bool),
+// and the uninstall's stop. While the stop is set every hook entry only forwards and nothing is armed or re-armed; it
+// is set before the hooks are waited for and cleared when everything they use has been released (Uninstall).
+struct FaultWord {
+  static constexpr uint8_t kFault = 1, kStop = 2;
+  std::atomic<uint8_t> w{0};
+  bool load(std::memory_order o = std::memory_order_seq_cst) const { return w.load(o) & kFault; }
+  void store(bool v, std::memory_order o = std::memory_order_seq_cst) {
+    if (v) w.fetch_or(kFault, o);
+    else w.fetch_and(static_cast<uint8_t>(~kFault), o);
+  }
+  bool operator=(bool v) { return store(v), v; }
+  // (acquire: what the hook reads next, g_s.ctx first, is not older; a plain load on x64)
+  uint8_t Bits() const { return w.load(std::memory_order_acquire); }
+  bool Stopped() const { return Bits() & kStop; }
+  void SetStop(bool v) {
+    if (v) w.fetch_or(kStop);
+    else w.fetch_and(static_cast<uint8_t>(~kStop));
+  }
+};
+FaultWord g_fault;
 // R69: the first fault of this load, for the log (fault latched line): the SEH site (its source line), the
 // exception code and the faulting address as module + offset (Tick resolves the module).
 std::atomic<int> g_faultSite{0};
@@ -1713,22 +1733,24 @@ void FdWriteSlot(void** slot, void* value) {
   }
   d3ds::WriteTablePointer(slot, value);  // not plainly writable: the protect / write / restore path
 }
-// Uninstall (config thread) stops every re-arm before it disarms: g_rearmOk
-// false, then g_hookBusy drained, so no render-thread re-arm can write a hook
-// back into the table after the disarm restored d3d11's entry.
-// g_hookBusy: busy_lanes.h (two locked adds per call, or with [D3D] PayloadLean this thread's lane). g_rearmOk is the
-// stop flag of its ordering argument: written (seq_cst) before the first Count() of the drain, read by every re-arm
-// after the hook counted itself in.
-std::atomic<bool> g_rearmOk{true};
+// Uninstall (config thread) stops every hook body and re-arm before it disarms: g_fault's stop bit set, then
+// g_hookBusy drained, so no render-thread re-arm can write a hook back into the table after the disarm restored
+// d3d11's entry, and a call that read our entry from the table but comes in late only forwards.
+// g_hookBusy: busy_lanes.h (two locked adds per call, or with [D3D] PayloadLean this thread's lane). The stop bit is the
+// stop flag of its ordering argument: written (seq_cst) before the first Count() of the drain, read by every hook
+// after it counted itself in (HookMine, the draw bodies).
 qvbusy::InFlight g_hookBusy;
 struct HookBusy {
   qvbusy::Scope in;
   HookBusy() : in(g_hookBusy, PayloadLean(kPlBusy)) {}
 };
-// The uninstall's wait: no render-thread re-arm from here on (a hook running now may still re-arm, one entered later
-// only forwards), then up to `ms` milliseconds for the hooks running now. True: none is inside.
+// After HookBusy: the call is on DCS's context and no uninstall has begun. Read once per call: a hook that began its
+// work before the stop also ends it (the uninstall waits for it, or keeps everything).
+inline bool HookMine(const void* c) { return !g_fault.Stopped() && c == static_cast<void*>(g_s.ctx); }
+// The uninstall's wait: hooks entered from here on only forward and nothing re-arms, then up to `ms` milliseconds for
+// the hooks running now. True: none is inside.
 bool StopRearmsAndWait(int ms) {
-  g_rearmOk = false;
+  g_fault.SetStop(true);
   for (int i = 0; i < ms; ++i) {
     if (g_hookBusy.Count() == 0) return true;
     Sleep(1);
@@ -1747,7 +1769,7 @@ int g_lastCall = 0;
 std::atomic<uint64_t> g_togglePrev[32] = {};
 void UsRearm() {
   void** vt = g_armTable;
-  if (!g_rearmOk.load(std::memory_order_acquire)) return;
+  if (g_fault.Stopped()) return;
   if (!g_usArmed || !vt || !g_s.ctx || *reinterpret_cast<void***>(g_s.ctx) != vt) return;
   void* cur = vt[g_usSlot];
   // Found switched at a re-arm point that is not our own upload (OM / viewport / draw / toggle point) inside an
@@ -1796,7 +1818,7 @@ void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT su
   CycleGuard cyc;
   if (cyc.broken) return;  // #61: a hook cycle, not forwarded
   HookBusy busy;
-  const bool ours = c == g_s.ctx && !g_ckRawUpload;
+  const bool ours = HookMine(c) && !g_ckRawUpload;
   if (ours) fdexport::NoteUpload(r, sub, box, src);  // DCS's original bytes, as before
   if (ours)
     if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, r, sub, box, src);  // R139
@@ -1818,7 +1840,7 @@ void STDMETHODCALLTYPE Us1Hook(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT 
   if (cyc.broken) return;  // #61
   HookBusy busy;
   // NO_OVERWRITE / DISCARD keep the bytes' meaning: the source is the new content of the box.
-  const bool ours = static_cast<ID3D11DeviceContext*>(c) == g_s.ctx && !g_ckRawUpload;
+  const bool ours = HookMine(static_cast<ID3D11DeviceContext*>(c)) && !g_ckRawUpload;
   if (ours) fdexport::NoteUpload(r, sub, box, src);
   if (ours)  // R139 (VRS probe)
     if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(static_cast<ID3D11DeviceContext*>(c), r, sub, box, src);
@@ -1895,7 +1917,7 @@ int DrawPreSeh(int kind, UINT count, UINT inst);  // below; 1: copy after the dr
 void DrawPostSeh(int act);
 void DrawRearm() {
   void** vt = g_armTable;
-  if (!g_rearmOk.load(std::memory_order_acquire)) return;
+  if (g_fault.Stopped()) return;
   if (!g_drawArmed || !vt || !g_s.ctx || *reinterpret_cast<void***>(g_s.ctx) != vt) return;
   for (int k = 0; k < fdexport::kDkCount; ++k) {
     void* cur = vt[g_dSlot[k]];
@@ -1935,9 +1957,11 @@ void MaskCostAdd(int64_t t0, bool replay);
   if (cyc.broken) return; /* #61: a hook cycle, not forwarded */      \
   HookBusy busy;                                                       \
   ckipd::CostScopeIf cost(ckipd::kCostDraw, ckipd::g_on.load(std::memory_order_relaxed)); \
-  const bool ours = c == g_s.ctx && !g_fault.load(std::memory_order_relaxed); \
-  if (c == g_s.ctx) ckipd::LightDrawSeen();                           \
-  if (c == g_s.ctx && ckipd::t_cls == ckipd::kClsOvl) OvlDrawSeh(c);  \
+  const uint8_t off = g_fault.Bits(); /* one load: the stop and the fault */ \
+  const bool mine = !(off & FaultWord::kStop) && c == g_s.ctx;         \
+  const bool ours = mine && !off;                                      \
+  if (mine) ckipd::LightDrawSeen();                                    \
+  if (mine && ckipd::t_cls == ckipd::kClsOvl) OvlDrawSeh(c);           \
   const int act = ours ? DrawPreSeh(KIND, COUNT, INST) : 0;            \
   reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                    \
   if (ours && g_mkReplay) {                                            \
@@ -1960,7 +1984,7 @@ void MaskCostAdd(int64_t t0, bool replay);
   }                                                                    \
   g_mkReplay = false;                                                  \
   g_mkDepthNext = false;                                               \
-  if (c == g_s.ctx && g_mkCarry.bs) MaskCarryDrop(); /* E2, DCS's ctx */\
+  if (mine && g_mkCarry.bs) MaskCarryDrop(); /* E2, DCS's ctx */       \
   if (ours) DrawPostSeh(act);
 bool SplitDrawSeh(ID3D11DeviceContext* c, UINT n, UINT sv);  // below (cockpit ipd phase 2)
 void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
@@ -1968,6 +1992,7 @@ void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
     CycleGuard cyc;
     if (cyc.broken) return;  // #61
     HookBusy busy;
+    if (g_fault.Stopped()) return reinterpret_cast<DrawFnT>(g_dOrig[fdexport::kDkDraw])(c, n, sv);
     ckipd::LightDrawSeen();
     if (SplitDrawSeh(c, n, sv)) {
       DrawRearm();
@@ -2013,7 +2038,7 @@ void* DrawHookOf(int k) {
 // table, and not into the forward cockpit pass's own arm (it wants no draws).
 void ArmDraws() {
   void** vt = g_armTable;
-  if (g_drawArmed || !vt || g_usOnlyArm) return;
+  if (g_drawArmed || !vt || g_usOnlyArm || g_fault.Stopped()) return;
   if (ForeignTableHooks()) {
     fdexport::g_drawSkipForeign++;
     return;
@@ -2199,8 +2224,7 @@ void RevalidateTable(ID3D11DeviceContext* c) {
 // only a table that shows the toggle is repaired (Map / GetData usually do not).
 void AfterToggle(bool sure, int point = -1) {
   void** vt = g_armTable;
-  if (!vt || !g_s.ctx || *reinterpret_cast<void***>(g_s.ctx) != vt || !g_rearmOk.load(std::memory_order_acquire))
-    return;
+  if (!vt || !g_s.ctx || *reinterpret_cast<void***>(g_s.ctx) != vt || g_fault.Stopped()) return;
   const bool toggled = UsToggled(vt);
   if (toggled && point >= 0 && point < kTpCount) g_tpHits[point]++;
   if (toggled) g_togglePrev[g_lastCall < 32 ? g_lastCall : 31]++;
@@ -2228,7 +2252,7 @@ void AfterToggleSeh(bool sure, int point = -1) {
   }
 }
 inline bool OnRenderCtx(ID3D11DeviceContext* c) {
-  if (c != g_s.ctx) return false;
+  if (!HookMine(c)) return false;
   if (GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed)) return true;
   ckipd::g_st.tpOtherThread++;  // a toggle point on DCS's context from another thread (not repaired here)
   return false;
@@ -2255,16 +2279,16 @@ void STDMETHODCALLTYPE UnmapHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT
   HookBusy busy;
   // Only the render thread's own Unmap (R32 r3: another thread's Unmap of DCS's context, with an overlay pass
   // open on the render thread, must not consume or observe that pass's mapping).
-  if (c == g_s.ctx && ckipd::t_cls == ckipd::kClsOvl &&
+  if (ckipd::t_cls == ckipd::kClsOvl && HookMine(c) &&
       GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed))
     ckipd::OvlNoteUnmap(r, sub);
   reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT)>(g_tpOrig[kTpUnmap])(c, r, sub);
-  if (c == g_s.ctx) TpAfter(c, kTpUnmap);
+  if (HookMine(c)) TpAfter(c, kTpUnmap);
 }
 HRESULT STDMETHODCALLTYPE GetDataHook(ID3D11DeviceContext* c, ID3D11Asynchronous* a, void* d, UINT n, UINT flags) {
   HookBusy busy;
   const HRESULT hr = reinterpret_cast<GetDataFn>(g_tpOrig[kTpGetData])(c, a, d, n, flags);
-  if (c == g_s.ctx) g_lastCall = 10 + kTpGetData;
+  if (HookMine(c)) g_lastCall = 10 + kTpGetData;
   if (OnRenderCtx(c)) AfterToggleSeh(false, kTpGetData);
   return hr;
 }
@@ -2294,7 +2318,7 @@ void TpAfter(ID3D11DeviceContext* c, int k) {
     HookBusy busy;                                                                    \
     using Fn = void(STDMETHODCALLTYPE*) PARAMS;                                       \
     reinterpret_cast<Fn>(g_tpOrig[K]) ARGS;                                           \
-    if (c == g_s.ctx) TpAfter(c, K);                                                  \
+    if (HookMine(c)) TpAfter(c, K);                                                   \
   }
 FD_TP_HOOK(TpPSSetSRV, kTpPSSetSRV, (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11ShaderResourceView* const* v),
            (c, s0, n, v))
@@ -2358,8 +2382,8 @@ void* TogglePointHook(int k) {
 }
 // The split filter's ExecuteCommandList hook (or a recorder after its own) on DCS's immediate context.
 void AfterEclEntry(void* ctx) {
+  HookBusy busy;  // before the stop is read (OnRenderCtx)
   if (!OnRenderCtx(static_cast<ID3D11DeviceContext*>(ctx))) return;
-  HookBusy busy;
   AfterToggleSeh(true, -1);
 }
 // Far depth pre-overlay (far_depth.h 5): while an overlay-class pass runs, the
@@ -2476,13 +2500,14 @@ extern bool g_geoActive;  // R41 GeoOnlyProbe (defined with the probes below)
 extern uint64_t g_geoVps;
 void STDMETHODCALLTYPE VpHook(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
   HookBusy busy;
-  if (g_dumpPass && c == g_s.ctx && n && v) ckipd::DumpVpSet(v[0]);
-  if (g_omCapture && c == g_s.ctx && n && v && g_seqN && g_seqVp[g_seqN - 1].Width == 0) g_seqVp[g_seqN - 1] = v[0];
+  const bool mine = HookMine(c);
+  if (g_dumpPass && mine && n && v) ckipd::DumpVpSet(v[0]);
+  if (g_omCapture && mine && n && v && g_seqN && g_seqVp[g_seqN - 1].Width == 0) g_seqVp[g_seqN - 1] = v[0];
   // Pre-overlay: copied before DCS's call (the copy reads the target only;
   // the viewport is not needed bound for it).
-  if (g_omCapture && g_overlayArm) OverlayViewport(c, n, v);
-  if (g_omCapture && g_cmOvlArm) CmOvlViewport(c, n, v);  // R74b
-  if (g_geoActive && c == g_s.ctx && n && v) {  // R41 [Suite] GeoOnlyProbe: every triangle set up, no pixel written
+  if (mine && g_omCapture && g_overlayArm) OverlayViewport(c, n, v);
+  if (mine && g_omCapture && g_cmOvlArm) CmOvlViewport(c, n, v);  // R74b
+  if (g_geoActive && mine && n && v) {  // R41 [Suite] GeoOnlyProbe: every triangle set up, no pixel written
     D3D11_VIEWPORT off[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
     const UINT m = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
     for (UINT i = 0; i < m; ++i) off[i] = D3D11_VIEWPORT{-64.0f, -64.0f, 16.0f, 16.0f, v[i].MinDepth, v[i].MaxDepth};
@@ -2491,7 +2516,7 @@ void STDMETHODCALLTYPE VpHook(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPO
   } else {
     g_vpOrig(c, n, v);
   }
-  if (c == g_s.ctx) InPassRearm(), g_lastCall = 5;
+  if (mine) InPassRearm(), g_lastCall = 5;
   if (auto o = ptiming::g_vpObserver.load(std::memory_order_relaxed)) o(c, n, v);  // R140 (DCS's viewports)
 }
 D3D11_VIEWPORT g_passVp{};  // the viewport that goes with g_passDsv (Width 0 = unknown)
@@ -2553,39 +2578,41 @@ extern uint64_t g_mkOmEpoch;   // [DLSS] ReplayLean (MaskKeep, below): every bin
 void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r,
                               ID3D11DepthStencilView* d) {
   HookBusy busy;
+  const bool mine = HookMine(c);
   void* const ret = _ReturnAddress();  // R140: for the VRS probe's observer
-  if (g_dumpPass && c == g_s.ctx) ckipd::DumpOmBind(n && r ? r[0] : nullptr);
-  if (g_omCapture) {
+  if (g_dumpPass && mine) ckipd::DumpOmBind(n && r ? r[0] : nullptr);
+  if (g_omCapture && mine) {
     KeepDsv(c, d);
     KeepMv(c, d, n, r);  // R70
     if (g_overlayArm) OverlayBind(c, n, r);
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
   g_omOrig(c, n, r, d);
-  if (c == g_s.ctx) ++g_mkOmEpoch;
-  if (c == g_s.ctx && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
-  if (g_tvArm && c == g_s.ctx && n && r && r[0]) TvOnBind(c, n, r, d);  // 0.7 three views
-  if (c == g_s.ctx) InPassRearm(), g_lastCall = 4;
+  if (mine) ++g_mkOmEpoch;
+  if (mine && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
+  if (g_tvArm && mine && n && r && r[0]) TvOnBind(c, n, r, d);  // 0.7 three views
+  if (mine) InPassRearm(), g_lastCall = 4;
   if (auto o = ptiming::g_omObserver.load(std::memory_order_relaxed)) o(c, n, r, d, false, ret);  // R140
 }
 void STDMETHODCALLTYPE OmUavHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r,
                                  ID3D11DepthStencilView* d, UINT us, UINT un, ID3D11UnorderedAccessView* const* u,
                                  const UINT* ic) {
   HookBusy busy;
+  const bool mine = HookMine(c);
   void* const ret = _ReturnAddress();  // R140: for the VRS probe's observer
-  if (g_dumpPass && c == g_s.ctx && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL)
+  if (g_dumpPass && mine && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL)
     ckipd::DumpOmBind(n && r ? r[0] : nullptr);
-  if (g_omCapture && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
+  if (g_omCapture && mine && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
     KeepDsv(c, d);
     KeepMv(c, d, n, r);  // R70
     if (g_overlayArm) OverlayBind(c, n, r);
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
   g_omUavOrig(c, n, r, d, us, un, u, ic);
-  if (c == g_s.ctx) ++g_mkOmEpoch;
-  if (c == g_s.ctx && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
-  if (g_tvArm && c == g_s.ctx && n && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL && r && r[0]) TvOnBind(c, n, r, d);
-  if (c == g_s.ctx) InPassRearm();
+  if (mine) ++g_mkOmEpoch;
+  if (mine && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
+  if (g_tvArm && mine && n && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL && r && r[0]) TvOnBind(c, n, r, d);
+  if (mine) InPassRearm();
   if (auto o = ptiming::g_omObserver.load(std::memory_order_relaxed)) o(c, n, r, d, true, ret);  // R140
 }
 
@@ -2771,7 +2798,7 @@ bool DisarmOmEntries(void** vt) {
 // or an arm is held already, by the caller's own feature or another one).
 bool ArmOm(bool overlay = false) {
   State& s = g_s;
-  if (!s.ctx || g_armTable) return false;
+  if (!s.ctx || g_armTable || g_fault.Stopped()) return false;
   // The D3D meter re-arms OMSetRenderTargets* itself (ForeignTableHooks; gpu_dedup.h did too until R107):
   // no in-pass arm while it holds the table.
   if (d3ds::g_vtblCount.load(std::memory_order_relaxed) > 0) {
@@ -2852,7 +2879,7 @@ void DisarmOm() {
 // draws: the draw entries too (own arm only; unused today).
 bool ArmUsOnly(bool draws = false) {
   State& s = g_s;
-  if (!s.ctx || g_usOnlyArm || g_fwdNested) return false;
+  if (!s.ctx || g_usOnlyArm || g_fwdNested || g_fault.Stopped()) return false;
   if (ForeignTableHooks()) {
     fdexport::g_usSkipForeign++;
     return false;
@@ -6020,7 +6047,7 @@ bool g_mkCsUavIn = false;        // MkCsUavHook is in g_mkKeepVt
 void STDMETHODCALLTYPE MkCsUavHook(ID3D11DeviceContext* c, UINT s, UINT n, ID3D11UnorderedAccessView* const* u, const UINT* ic) {
   HookBusy busy;
   g_mkCsUavOrig(c, s, n, u, ic);
-  if (c == g_s.ctx) ++g_mkOmEpoch;
+  if (HookMine(c)) ++g_mkOmEpoch;
 }
 inline bool ReplayLean() { return MaskReuse() && ::dmask::g_replayLean.load(std::memory_order_relaxed); }
 // Every entry that can change the output merger is under a hook that counts it, now and (each is lost for good in this
@@ -6041,7 +6068,7 @@ void MaskKeepDrop() {
 }
 // At a transparent pass's begin, after its arm (MaskBoundary), only with the key.
 void MaskKeepArm() {
-  if (!ReplayLean() || !g_s.ctx || !g_armTable || !sfilt::GuardActive()) return;
+  if (!ReplayLean() || !g_s.ctx || !g_armTable || !sfilt::GuardActive() || g_fault.Stopped()) return;
   void** const vt = *reinterpret_cast<void***>(g_s.ctx);
   if (vt != g_armTable || vt != sfilt::g_table || g_omSlot < 0 || g_omUavSlot < 0) return;
   if (g_mkCsUavSlot < 0) g_mkCsUavSlot = DcsQv_ContextSlot("CSSetUnorderedAccessViews");
@@ -6070,14 +6097,15 @@ void MaskKeepDisarm() {
   MaskKeepUnhook();
   MaskKeepDrop();
 }
-// The uninstall's second step, after StopRearmsAndWait: our entries leave the table, then the calls that still came in
-// through them are waited for. Until they are out a draw of DCS's runs our code in full (the mask replays use the kept
-// targets, masks and shaders), so nothing it can touch goes before this returns true. False: one is still inside, or
-// an arm stays in (DisarmOm: a cockpit pass still open).
+// The uninstall's second step, after StopRearmsAndWait: our entries leave the table, then the calls still inside are
+// waited for (one that began before the stop runs our code in full: the mask replays use the kept targets, masks and
+// shaders), so nothing they can touch goes before this returns true. A call that read our entry and was held up for
+// longer than this comes in later and only forwards (the stop bit). False: one is still inside, or an arm stays in
+// (DisarmOm: a cockpit pass still open).
 bool EntriesOutAndWait(int ms) {
   MaskKeepUnhook();
   DisarmOm();  // a pass that began before the callback went out (draw entries too)
-  Sleep(20);   // a call that read our entry from the table before and has not counted itself in yet
+  Sleep(20);   // a call that read our entry from the table before: most are in and out by now
   return StopRearmsAndWait(ms) && !g_armTable;
 }
 // The save block forgets targets it only borrowed from g_mkKeep.
@@ -8450,6 +8478,11 @@ void OpenMappings() {
   }
 }
 
+// The last records say "not valid" (the views stay mapped).
+void InvalidateRecords() {
+  if (void* v = g_gridView.load()) SeqWrite(v, DepthGrid{});
+  if (void* v = g_depthView.load()) SeqWrite(v, DepthIn{});
+}
 void CloseMappings() {
   if (void* v = g_gridView.exchange(nullptr)) {
     DepthGrid g{};  // a last record: not valid
@@ -8482,8 +8515,10 @@ bool g_maskWith = false;  // R65: installed with the cockpit mask export wanted
 bool g_depthWith = false;  // R69: installed with the cockpit depth companion wanted
 bool g_motionWith = false;  // R70: installed with the motion-vector companion wanted
 bool g_symWith = false;  // R95: installed with the symbology companion wanted
+bool FinishUninstall(bool keepExports);  // below
 bool Install() {
   if (g_installed.load()) return true;
+  if (!FinishUninstall(true)) return false;  // a call of DCS's is still inside since the last uninstall: tried again
   if (!CompileShaders()) {
     static bool logged = false;
     if (!logged) {
@@ -8536,7 +8571,7 @@ bool Install() {
   UnsyncViewCount();  // R46 / R48: the render thread may be mid-frame (before the boundary callback goes in)
   cpass::g_tp.open = false;
   ptiming::g_depthBoundary = &OnBoundary;
-  g_rearmOk = true;
+  g_fault.SetStop(false);
   sfilt::g_afterEcl = &AfterEclEntry;
   // Called from split_filter.h's ExecuteCommandList hook: its context table guard keeps that hook in with
   // [D3D] SplitFilter off (an engine part: the worker's engine tick installs it, never in PerceptionOnly).
@@ -8576,9 +8611,88 @@ void FarReleaseOnRenderThread() {
 // closed. Safe to call when not installed. R85: keepExports (an export key
 // switched, Tick) keeps the cockpit exports' shared set held (cockpit_mask.h
 // top, 11.); false (Shutdown: the payload stop or reload) releases it.
-std::atomic<bool> g_keptInside{false};  // the last uninstall left a call inside our hooks: what it uses stays (colour pass too)
+// The last uninstall left a call of DCS's inside a hook or the boundary callback: everything it uses stays as it is
+// (the colour pass's objects too) and the hooks keep forwarding only, until FinishUninstall finds it gone (the next
+// Install or Uninstall, once a second from Tick; at a payload stop never: a leak, never a use after free).
+std::atomic<bool> g_keptInside{false};
+// The uninstall's last step: everything the hooks and the boundary callback use. Only with none of them inside, our
+// entries out of the table and the stop bit set; the stop bit goes last (g_s.ctx is null then: a call later still
+// only forwards too).
+void ReleaseAfterUninstall(bool keepExports) {
+  // Slots never mapped: nothing outstanding on our side (queries and copies
+  // complete on their own). Unmap is never pending: we unmap at once.
+  {
+    std::lock_guard<std::mutex> lock(g_jobMutex);
+    g_jobs.clear();
+  }
+  g_trOpen = false;
+  g_hdrArmOwn = false;
+  g_cpView = g_cpLearnView = -1;  // R42
+  g_cpTpAdded = false;  // R47 (the entries went with the arm)
+  g_cpSynced = false;  // R46
+  cpass::g_tp.open = false;
+  g_cpArmOwn = g_cpLearnArmOwn = false;
+  g_cpDrawView = -1;  // R58: a draw between its ToneDrawPre and DrawPost restores by it
+  g_cpAct = 0;
+  g_stTmView = -1;  // R94
+  g_stArmOwn = false;
+  g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
+  g_etrArmOwn = false;  // the effects trace
+  MaskKeepDrop();
+  auto drop = [](auto*& p) {
+    if (p) p->Release();
+    p = nullptr;
+  };
+  drop(g_cmp.rtv);  // DCS's RTV, AddRef'd by DrawPre and released by DrawPost's CmpFinish
+  g_cmp = Cmp{};
+  g_cmpPassView = -1;
+  drop(g_tinyCb);
+  g_tinyDev = nullptr;
+  g_usNormal = g_us1Normal = nullptr;
+  HdrRelease();
+  g_overlayArm = false;
+  drop(g_passDsv);
+  cmask::Uninstall(keepExports);  // R65: the block inactive; R85: the shared set held or released
+  fdexport::DropFrameModule();  // R91: a frame's Quad Views module reference whose frame end did not come
+  drop(g_passMv);  // R70: the MV targets of DCS held for the motion export
+  drop(g_runMv);
+  g_maskWith = false;
+  g_depthWith = false;
+  g_motionWith = false;
+  g_symWith = false;  // R95
+  g_mkPass = false;  // [DLSS] EdgeRepairLightMask: the masks, their views and the pixel shader (registry cleared first)
+  g_mkReplay = false;
+  g_mkDepthNext = false;
+  g_mkView = -1;
+  g_mkCockpit = g_mkDecal = false;
+  for (auto& fr : g_mkFrame) fr = ~0ull;
+  MaskTargetDrop(), MaskCarryDrop(), g_mkPsCheck.Drop(), CensusDrop();  // the replays' held colour target
+  EffectsTraceCloseClass();  // the effects trace: its open class's target reference
+  g_etrPass = false;
+  MaskRelease();
+  symtr::Reset();  // R94: its copies and the targets it holds (before the device reference goes)
+  ReleaseD3D();
+  CloseMappings();
+  g_fault.SetStop(false);
+  Log("fixation depth: off");
+}
+// What an uninstall kept for a call still inside goes once that call has left. True: nothing is kept.
+bool FinishUninstall(bool keepExports) {
+  if (!g_keptInside.load()) return true;
+  if (g_busy.load() || !StopRearmsAndWait(0)) return false;
+  ckipd::Stop(true);  // again: the first one kept what the call may have been using, and its open pass
+  // A callback that was inside may have armed since (it had read the stop bit before it was set).
+  if (!EntriesOutAndWait(0) || g_busy.load()) return false;
+  Log("fixation depth: the call still running at the uninstall has ended: its objects released");
+  ReleaseAfterUninstall(keepExports);
+  g_keptInside = false;
+  return true;
+}
 void Uninstall(bool keepExports = true) {
-  if (!g_installed.load()) return;
+  if (!g_installed.load()) {
+    FinishUninstall(keepExports);
+    return;
+  }
   cmask::UninstallHook();  // R65: xrEndFrame hook out and drained; no new capture or commit
   FarReleaseOnRenderThread();  // while the callback is still in
   if (ckipd::g_on.load()) {
@@ -8598,7 +8712,7 @@ void Uninstall(bool keepExports = true) {
   for (int i = 0; i < 200 && g_busy.load(); ++i) Sleep(5);
   const bool cbDrained = !g_busy.load();
   if (!cbDrained) Log("fixation depth: the boundary callback was still running at the uninstall (1 s)");
-  Sleep(50);  // a callback that loaded the pointer but had not entered yet
+  Sleep(50);  // a callback that loaded the pointer but had not entered yet (one later still finds g_installed false)
   ckipd::Stop(cbDrained);  // gbpass observer out and drained, BoostOut unmapped, phase-2 objects released (C4: if drained)
   g_ckWith = false;
   {
@@ -8611,100 +8725,30 @@ void Uninstall(bool keepExports = true) {
     delete g_worker;
     g_worker = nullptr;
   }
-  {
-    std::lock_guard<std::mutex> lock(g_jobMutex);
-    g_jobs.clear();
-  }
-  // Slots never mapped: nothing outstanding on our side (queries and copies
-  // complete on their own). Unmap is never pending: we unmap at once.
-  // g_cmp (DCS's RTV AddRef'd by DrawPre, released by DrawPost's CmpFinish) goes only after the draw hooks drained
-  // (below): released here, a draw between DrawPre and DrawPost used and released it again.
-  g_trOpen = false;
-  g_hdrArmOwn = false;
-  // R58: g_cpDrawView (the tone-map draw in flight) is cleared only after the hooks drained below: cleared here, a
-  // draw between its ToneDrawPre and DrawPost skipped the restore (our PS and slots left bound, DCS's refs leaked).
-  g_cpView = g_cpLearnView = -1;  // R42
-  g_cpTpAdded = false;  // R47 (the entries go with the arm below)
-  g_cpSynced = false;  // R46
-  cpass::g_tp.open = false;
-  g_cpArmOwn = g_cpLearnArmOwn = false;
-  // No render-thread re-arm from here on: a hook running now may still re-arm, so wait for it (bounded); a hook
-  // entered later only forwards. Then our entries go (draw entries too).
+  // The stop bit: a hook entered from here on only forwards, nothing arms or re-arms. A hook running now is waited for
+  // (bounded); then our entries go (draw entries too), also when one is still inside.
   bool drained = StopRearmsAndWait(200);
   if (!drained) {
-    // Extended (bounded) wait; still busy after it: the objects a context hook can touch are kept (a leak, never a
-    // use after free), as dlss_views.h Stop does.
     Log("fixation depth: a context hook was still running at the uninstall (200 ms); waiting up to 2 s");
     drained = StopRearmsAndWait(1800);
   }
-  // Also when not drained: the entries go all the same.
   if (!EntriesOutAndWait(drained ? 2000 : 0)) drained = false;
-  g_keptInside = !drained;
-  if (!drained)
-    Log("fixation depth: a context hook still running at the uninstall: its objects kept (a leak, never a use after "
-        "free)");
-  g_cpDrawView = -1;  // R58: after the drain (see above)
-  g_cpAct = 0;
-  g_stTmView = -1;  // R94
-  g_stArmOwn = false;
-  g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
-  g_etrArmOwn = false;  // the effects trace
-  if (!drained) g_mkKeep = MaskKeep{};  // ReplayLean: a replay may still use them (left, as the pointers below)
-  MaskKeepDrop();
-  g_rearmOk = true;  // nothing of ours is armed now (g_armTable null): a re-arm needs a new arm first
-  // After EntriesOutAndWait: no DrawPre / DrawPost between them any more (drained), else dropped unreleased.
-  if (g_cmp.rtv && drained) g_cmp.rtv->Release();
-  g_cmp = Cmp{};
-  g_cmpPassView = -1;
-  // Not drained: the pointers below are dropped without a Release (the hook may still use them).
-  auto drop = [drained](auto*& p) {
-    if (p && drained) p->Release();
-    p = nullptr;
-  };
-  drop(g_tinyCb);
-  g_tinyDev = nullptr;
-  g_usNormal = g_us1Normal = nullptr;
-  if (!drained)
-    for (HdrSrc& h : g_hdr) h.res = nullptr;  // HdrRelease below then releases nothing
-  HdrRelease();
-  g_overlayArm = false;
-  drop(g_passDsv);
-  cmask::Uninstall(keepExports);  // R65: after the callback drained: the block inactive; R85: the shared set held or released
-  fdexport::DropFrameModule();  // R91: a frame's Quad Views module reference whose frame end did not come
-  drop(g_passMv);  // R70: the MV targets of DCS held for the motion export
-  drop(g_runMv);
-  g_maskWith = false;
-  g_depthWith = false;
-  g_motionWith = false;
-  g_symWith = false;  // R95
-  g_mkPass = false;  // [DLSS] EdgeRepairLightMask: the masks, their views and the pixel shader (registry cleared first)
-  g_mkReplay = false;
-  g_mkDepthNext = false;
-  g_mkView = -1;
-  g_mkCockpit = g_mkDecal = false;
-  for (auto& fr : g_mkFrame) fr = ~0ull;
-  if (drained) MaskTargetDrop(), MaskCarryDrop(), g_mkPsCheck.Drop(), CensusDrop();  // the replays' held colour target (not drained: left, as the masks below)
-  else g_mkTarget = MaskTarget{}, g_mkCarry = MaskCarry{}, g_mkPsCheck = MaskPsCheck{}, g_cenPrev = CensusPrev{};
-  EffectsTraceCloseClass();  // the effects trace: its open class's target reference
-  g_etrPass = false;
-  if (!drained) {  // the light / alpha / glass masks, their views, blend states and pixel shader kept (see above)
+  // The boundary callback uses the same objects and is not counted in g_hookBusy. One that outlasted its wait may have
+  // armed until it left, so it takes this way too when it has ended since.
+  if (!drained || !cbDrained) {
+    // Nothing is cleared or released under the call that is still inside: a draw of DCS's in the middle of a mask
+    // replay or a tone-map swap still puts DCS's targets and shaders back.
+    g_keptInside = true;
     AcquireSRWLockExclusive(&::dmask::g_masksLock);
-    g_lmMask.Forget(), g_pmMask.Forget(), g_gmMask.Forget();
+    for (auto& vm : ::dmask::g_viewMasks) vm = ::dmask::ViewMasks{};  // no DLSS evaluation takes them any more
     ReleaseSRWLockExclusive(&::dmask::g_masksLock);
-    for (auto*& b : g_pmBlend) b = nullptr;
-    g_gmBlend = nullptr;
-    g_lmPs = nullptr;
-    g_lmBlend = nullptr;
-    g_fxDepthPs = nullptr;
-    g_fxDepthBlend = nullptr;
-    g_mkSaved = MaskSaved{};
-    MaskClsCacheForget();  // R2: its keys dropped unreleased, as the masks
+    if (cbDrained) InvalidateRecords();
+    Log("fixation depth: %s still running at the uninstall: its objects are kept until it has ended",
+        cbDrained ? "a context hook was" : "the boundary callback was");
+    FinishUninstall(keepExports);
+    return;
   }
-  MaskRelease();
-  symtr::Reset();  // R94: its copies and the targets it holds (before the device reference goes)
-  ReleaseD3D();
-  CloseMappings();
-  Log("fixation depth: off");
+  ReleaseAfterUninstall(keepExports);
 }
 
 void FarLogStats() {
