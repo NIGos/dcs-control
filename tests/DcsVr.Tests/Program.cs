@@ -44,7 +44,7 @@ System.Runtime.InteropServices.GCHandle.Alloc(new FileStream(Path.Combine(root, 
 var tests = new List<(string Name, Action Test)>();
 Readiness.ActiveRouteProvider = () => new(null, "Test fixture: no running headset route.", TrackingKind.Unknown);
 PimaxFovea.SettingsPath = Path.Combine(root, "no-pimax-play/global.json"); // never the build machine's Pimax Play settings
-HeadsetRefresh.PimaxLogFolder = Path.Combine(root, "no-pimax-logs"); HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(root, "no-pimax-runtime"); HeadsetRefresh.SteamVrSettings = Path.Combine(root, "no-steamvr.vrsettings");
+HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(root, "no-pimax-runtime"); HeadsetRefresh.SteamVrSettings = Path.Combine(root, "no-steamvr.vrsettings");
 GpuInfo.Adapters = () => [new("NVIDIA GeForce RTX 4090", "NVIDIA", "32.0.15.0")]; // the verified pipeline's card, never the build machine's
 NvidiaSettings.ThreadedOptimizationForDcs = () => new(ThreadedOptimization.Auto, false); // nor its driver settings
 NvidiaSettings.MfaaForDcs = () => new(false, false);
@@ -2911,72 +2911,68 @@ Test("options.lua is changed only where the pipeline needs a different value", (
     var changes = planner.Build(stereo, new() { DcsExecutable = exe, OptionsPath = off, PimaxRuntime = runtime }, Path.Combine(root, "minimal-lua/managed2")).Files.Single(f => f.Path == off).LuaChanges!;
     Require(changes.Select(c => c.Path).SequenceEqual(["VR.enable"])); // eye gaze and other options are never touched
 });
-Test("The refresh rate is read from Pimax Play's newest session report (fps_target), and follows the headset unless set by hand", () =>
+// A Pimax server log: the camera's line, the panel's line at its start, then one compositor report a second, the last at
+// `now`. HeadsetRefresh.Clock is set to `age` seconds after it. One folder per rate: the folder is part of Detect's 3 s cache.
+static void PimaxLog(string folder, double? panel, double[] rates, int age = 0)
 {
-    var logs = Path.Combine(root, "pimax-logs"); Directory.CreateDirectory(logs);
-    var older = Path.Combine(logs, "PiService__2026-10-09-20.log");
-    // Pimax Play's real report: fps_target is the headset's rate (72.4 at 72 Hz); refresh_rate is 120 whatever it is.
-    File.WriteAllText(older, "x [rformanceSessionData] Performance body to send: {\"game_info\":{\"fps_analysis\":{\"fps_target\":72.40000000000001}},\"refresh_rate\":120}\n");
-    File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddHours(-2));
-    Require(HeadsetRefresh.ReadPimax(logs) is { Hz: 72.4 }, "fps_target, not refresh_rate");
-    var newer = Path.Combine(logs, "PiService__2026-10-10-20.log");
-    File.WriteAllText(newer, "a line without it\nx Performance body to send: {\"fps_analysis\":{\"fps_target\":72.40000000000001},\"refresh_rate\":120}\nx Performance body to send: {\"fps_analysis\":{\"fps_target\":90},\"refresh_rate\":120}\nx other: {\"fps_target\":60}\n");
-    Require(HeadsetRefresh.ReadPimax(logs) is { Hz: 90 }, "newest file, last report");
-    var previous = HeadsetRefresh.PimaxLogFolder; HeadsetRefresh.PimaxLogFolder = logs;
+    Directory.CreateDirectory(folder);
+    var now = new DateTime(2026, 12, 16, 15, 30, 0);
+    string At(int back) => "[" + now.AddSeconds(-back).ToString("yy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + "][35444][info][PSRV] ";
+    var text = At(rates.Length + 1) + "w:1280,h:832,refresh_rate:60.000000,sub_type:YUY2\n";
+    if (panel is { } hz) text += At(rates.Length + 1) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"eyeSize h: 4814 eyeSize w: 5200 refresh_rate:{hz:0.000000} driver_value: 4505.897125\n");
+    text += new string('x', 300 * 1024) + "\n";
+    for (var i = 0; i < rates.Length; i++) text += At(rates.Length - 1 - i) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 Normal rendering fps:(a:45.1,c:{rates[i]:0.000000}) Missed:(a:0,c:0,bl:0)\n");
+    File.WriteAllText(Path.Combine(folder, "pvr_srv_log_26-12-16-15-13-15.txt"), text);
+    HeadsetRefresh.Clock = () => now.AddSeconds(age);
+}
+static double[] SteadyHz(double hz, int n = 15) => Enumerable.Repeat(hz, n).ToArray();
+Test("The app and Match refresh use the rate DCS is told: the panel's, confirmed by the compositor just now, else none", () =>
+{
+    var (previous, clock) = (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.Clock);
+    void Headset(string name, double? panel, double[] rates, int age = 0)
+    {
+        PimaxLog(HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(root, "pimax-app-" + name), panel, rates, age);
+    }
+    var match = new VrProfile { FrameGen = FrameGeneration.Off, FpsLimit = FpsLimitMode.MatchRefresh };
+    var own = new InventorySnapshot { DcsSettings = new Dictionary<string, string> { ["graphics.maxFPS"] = "180" } };
     try
     {
-        Require(HeadsetRefresh.Resolve(new VrProfile { HeadsetRefreshHz = 72 }).HeadsetRefreshHz == 90, "follows the headset");
-        Require(HeadsetRefresh.Resolve(new VrProfile { HeadsetRefreshHz = 72, RefreshFromHeadset = false }).HeadsetRefreshHz == 72, "set by hand");
-        var read = HeadsetRefresh.Resolve(new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = 2, FpsLimit = FpsLimitMode.MatchRefresh });
-        Require(FramePacing.RequestedCap(read) == 45, "the DCS cap follows 90 Hz");
-        Require(FramePacing.Checks(read, new InventorySnapshot()).Single(c => c.Id == "refresh-rate").State == CheckState.Pass, "a read rate needs no confirmation");
-        Require(FramePacing.Checks(read with { RefreshFromHeadset = false }, new InventorySnapshot()).Single(c => c.Id == "refresh-rate").State == CheckState.Manual, "a rate set by hand is confirmed in the headset software");
+        Headset("90", 89.999863, SteadyHz(89.996));
+        Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is { Hz: 90, Source: "Pimax Play" }, "read");
+        var read = HeadsetRefresh.Resolve(match with { HeadsetRefreshHz = 72 });
+        Require(read is { HeadsetRefreshHz: 90, RefreshUnknown: false } && FramePacing.RequestedCap(read) == 90, "Match refresh follows the headset");
+        Require(FramePacing.Checks(read, own).Single(c => c.Id == "refresh-rate").State == CheckState.Pass, "a read rate needs no confirmation");
+        var hand = HeadsetRefresh.Resolve(match with { HeadsetRefreshHz = 72, RefreshFromHeadset = false });
+        Require(FramePacing.RequestedCap(hand) == 72 && FramePacing.Checks(hand, own).Single(c => c.Id == "refresh-rate").State == CheckState.Manual, "a rate set by hand is used as set");
+        // Each of these gave a rate before: 60 for a 120 Hz headset just after a Pimax start, and the last one for a past session.
+        foreach (var (name, panel, rates, age) in new (string, double?, double[], int)[] { ("half", 120, SteadyHz(60), 0), ("old", 90, SteadyHz(90), 60), ("standby", 90, [.. SteadyHz(90), .. SteadyHz(12.86, 5)], 0), ("nopanel", null, SteadyHz(90), 0) })
+        {
+            Headset(name, panel, rates, age);
+            Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is null, name + ": unknown");
+            foreach (var limit in new[] { match, match with { FrameGen = FrameGeneration.Nvidia, FpsLimit = FpsLimitMode.Preserve } })
+            {
+                var unknown = HeadsetRefresh.Resolve(limit);
+                Require(unknown.RefreshUnknown && FramePacing.RequestedCap(unknown) is null, name + ": no limit is derived, neither from 60 nor from the profile's 90");
+                var plan = FramePacing.Describe(unknown, own);
+                Require(plan is { RefreshHz: null, RequiredRenderedFps: null, ConfiguredOutputCeiling: null, DcsCap: 180 } && plan.CapDescription.Contains("not known now"), name + ": said as such, " + plan.CapDescription);
+                var checks = FramePacing.Checks(unknown, new() { DcsSettings = new Dictionary<string, string> { ["graphics.maxFPS"] = "45" } });
+                Require(checks.Single(c => c.Id == "refresh-rate") is { State: CheckState.Manual } check && check.Detail.StartsWith("Not known now.", StringComparison.Ordinal)
+                    && checks.All(c => c.Id is not ("adaptive-cadence-cap" or "fps-under-target" or "fg-key-cap")), name + ": nothing compared with an unknown rate");
+            }
+            Require(HeadsetRefresh.Resolve(match with { RefreshFromHeadset = false }) is { RefreshUnknown: false, HeadsetRefreshHz: 90 }, "set by hand stays");
+            Require(HeadsetRefresh.Resolve(match with { Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 72 }) is { RefreshUnknown: false, HeadsetRefreshHz: 72 }, "Virtual Desktop's is the profile's");
+        }
+        Require(!JsonData.Serialize(HeadsetRefresh.Resolve(match)).Contains("refreshUnknown", StringComparison.OrdinalIgnoreCase), "never saved");
     }
-    finally { HeadsetRefresh.PimaxLogFolder = previous; }
-    Require(HeadsetRefresh.ReadPimax(Path.Combine(root, "no-such-folder")) is null);
-});
-Test("The live Pimax compositor rate wins over the last session's report", () =>
-{
-    var runtime = Path.Combine(root, "pimax-runtime"); Directory.CreateDirectory(runtime);
-    var older = Path.Combine(runtime, "pvr_srv_log_26-10-09-20-19-29.txt");
-    File.WriteAllText(older, "[PSRV] 0 Normal rendering fps:(a:89.9,c:89.996436) Missed:(a:0)\n");
-    File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddHours(-2));
-    // Pimax Play switched from 90 to 72 Hz (display_timing_selection 0 to 1) in the newest log; one second missed frames
-    // (c:66.1) and the last, partial second reads low too: neither is the panel's rate.
-    File.WriteAllText(Path.Combine(runtime, "pvr_srv_log_26-10-10-14-12-32.txt"), new string('x', 300 * 1024)
-        + string.Concat(Enumerable.Repeat("\n[PSRV] 0 Normal rendering fps:(a:90.02,c:89.996436) Missed:(a:0)", 4)) + "\n[PSRV] set display_timing_selection:1"
-        + string.Concat(Enumerable.Repeat("\n[PSRV] 31556 Normal rendering fps:(a:36.1,c:72.402376) Missed:(a:0)", 6)) + "\n[PSRV] 31556 Warning rendering fps:(a:30.2,c:66.1) Missed:(a:9)"
-        + string.Concat(Enumerable.Repeat("\n[PSRV] 31556 Normal rendering fps:(a:36.1,c:72.401) Missed:(a:0)", 4)) + "\n[PSRV] 31556 Normal rendering fps:(a:20.0,c:61.0) Missed:(a:0)\n[PSRV] hmd: 493.15 FPS\n");
-    Require(HeadsetRefresh.ReadPimaxRuntime(runtime) is { Hz: 72.4, Source: "Pimax Play" }, "the newest log's steady compositor rate");
-    Require(HeadsetRefresh.ReadPimaxRuntime(Path.Combine(root, "no-such-runtime")) is null);
-    var logs = Path.Combine(root, "pimax-session-logs"); Directory.CreateDirectory(logs);
-    File.WriteAllText(Path.Combine(logs, "PiService__2026-10-10-14.log"), "x Performance body to send: {\"fps_analysis\":{\"fps_target\":90}}\n");
-    var (previousRuntime, previousLogs) = (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.PimaxLogFolder);
-    HeadsetRefresh.PimaxRuntimeFolder = runtime; HeadsetRefresh.PimaxLogFolder = logs;
-    try
-    {
-        Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is { Hz: 72.4 }, "live rate first");
-        HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(root, "no-such-runtime");
-        Require(HeadsetRefresh.Detect(RuntimeKind.Pimax) is { Hz: 90 }, "session report when the runtime log is missing");
-    }
-    finally { (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.PimaxLogFolder) = (previousRuntime, previousLogs); }
+    finally { (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.Clock) = (previous, clock); }
 });
 Test("DCS is told the headset's refresh rate at launch only when the panel's line and the compositor's last reports agree", () =>
 {
     var folder = Path.Combine(root, "pimax-panel"); Directory.CreateDirectory(folder);
     var file = Path.Combine(folder, "pvr_srv_log_26-12-16-15-13-15.txt");
-    // A log with the panel's line at its start, then one compositor report a second, the newest `age` seconds ago.
-    void Log(double? panel, double[] rates, int age = 0)
-    {
-        var now = DateTime.Now.AddSeconds(-age);
-        string At(int back) => "[" + now.AddSeconds(-back).ToString("yy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + "][35444][info][PSRV] ";
-        var text = At(rates.Length + 1) + "w:1280,h:832,refresh_rate:60.000000,sub_type:YUY2\n";
-        if (panel is { } hz) text += At(rates.Length + 1) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"eyeSize h: 4814 eyeSize w: 5200 refresh_rate:{hz:0.000000} driver_value: 4505.897125\n");
-        text += new string('x', 300 * 1024) + "\n";
-        for (var i = 0; i < rates.Length; i++) text += At(rates.Length - 1 - i) + string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 Normal rendering fps:(a:45.1,c:{rates[i]:0.000000}) Missed:(a:0,c:0,bl:0)\n");
-        File.WriteAllText(file, text);
-    }
-    double[] Steady(double hz, int n = 15) => Enumerable.Repeat(hz, n).ToArray();
+    void Log(double? panel, double[] rates, int age = 0) => PimaxLog(folder, panel, rates, age);
+    double[] Steady(double hz, int n = 15) => SteadyHz(hz, n);
+    var clock = HeadsetRefresh.Clock;
     var previous = HeadsetRefresh.PimaxRuntimeFolder; HeadsetRefresh.PimaxRuntimeFolder = folder;
     try
     {
@@ -2998,7 +2994,7 @@ Test("DCS is told the headset's refresh rate at launch only when the panel's lin
         Log(null, Steady(90)); Require(Told() is null, "no line of the panel (the camera's refresh_rate is not it)");
         File.Delete(file); Require(Told() is null, "no log");
     }
-    finally { HeadsetRefresh.PimaxRuntimeFolder = previous; }
+    finally { (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.Clock) = (previous, clock); }
 });
 Test("An installation from before the rename keeps its state folder; a new one uses DcsControl", () =>
 {
@@ -10169,23 +10165,6 @@ Test("A desktop Tobii left stopped is offered to the pilot, with an elevated CLI
     Require(start is { Verb: "runas", UseShellExecute: true } && start.ArgumentList.SequenceEqual(["tobii-resume", "--state", state]));
     Require(BoostRuntime.TobiiResumeStart(state, Path.Combine(root, "no-cli")) is null);
 });
-Test("A Pimax server log from a past session is not the live refresh rate", () =>
-{
-    var runtime = Path.Combine(root, "pimax-stale-runtime"); Directory.CreateDirectory(runtime);
-    var log = Path.Combine(runtime, "pvr_srv_log_26-10-01-10-00-00.txt");
-    File.WriteAllText(log, string.Concat(Enumerable.Repeat("\n[PSRV] 0 Normal rendering fps:(a:90.02,c:89.996436) Missed:(a:0)", 6)));
-    var running = HeadsetRefresh.PimaxRuntimeRunning;
-    try
-    {
-        HeadsetRefresh.PimaxRuntimeRunning = () => false;
-        Require(HeadsetRefresh.ReadPimaxRuntime(runtime) is { Hz: 90, Source: "Pimax Play" }, "a log written now is live");
-        File.SetLastWriteTimeUtc(log, DateTime.UtcNow.AddHours(-3));
-        Require(HeadsetRefresh.ReadPimaxRuntime(runtime) is null, "stale and no Pimax server: the session report is used instead");
-        HeadsetRefresh.PimaxRuntimeRunning = () => true;
-        Require(HeadsetRefresh.ReadPimaxRuntime(runtime) is { Hz: 90, Source: "Pimax Play, last session" }, "stale while the server runs: labelled as the last session");
-    }
-    finally { HeadsetRefresh.PimaxRuntimeRunning = running; }
-});
 Test("Small fixes: DST-safe DCS lifetime, Sboys \"1.3\", the SteamVR log read once per change", () =>
 {
     // Process.StartTime is local; the helper passes UTC now. An hour of offset (or a DST change) must not matter.
@@ -10472,14 +10451,10 @@ Test("E2E: state written by 0.5.10 (no lastInstalled, an older profile.json) kee
 Test("E2E: component settings this version writes differently are applied once at launch; a refresh change keeps its own reason", () =>
 {
     var f = E2e("writers");
-    // One log folder per rate: the folder is part of HeadsetRefresh's 3 s answer cache.
-    void Refresh(int hz)
-    {
-        var logs = Path.Combine(f.Base, "pimax-logs-" + hz); Directory.CreateDirectory(logs);
-        File.WriteAllText(Path.Combine(logs, "PiService__2026-10-20-20.log"), "x Performance body to send: {\"fps_analysis\":{\"fps_target\":" + hz + "},\"refresh_rate\":120}\n");
-        HeadsetRefresh.PimaxLogFolder = logs;
-    }
-    var previous = HeadsetRefresh.PimaxLogFolder; Refresh(90);
+    // 0 Hz: the headset is in standby.
+    void Refresh(int hz) => PimaxLog(HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(f.Base, "pimax-" + hz), hz == 0 ? 90 : hz, SteadyHz(hz == 0 ? 12.86 : hz));
+    string? Cap() => new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "maxFPS");
+    var (previous, clock) = (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.Clock); var own = Cap(); Refresh(90);
     try
     {
         var profile = E2eB(null) with { RefreshFromHeadset = true };
@@ -10503,9 +10478,25 @@ Test("E2E: component settings this version writes differently are applied once a
         var refresh = f.Service.SyncApplied(profile, E2eInventory(f));
         Require(refresh.Kind == LaunchSyncKind.Applied && refresh.Message.Contains("(the headset's refresh rate changed)") && new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "maxFPS") == "60", refresh.Message);
         Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "Up to date at 120 Hz");
-        Require(f.Service.RestoreOriginals().Complete);
+        // The rate is not known (standby): the pilot's own limit is back, neither the last reading's nor one for the 90 Hz in
+        // the profile; the headset may run at another rate by now.
+        Refresh(0);
+        var unknown = f.Service.SyncApplied(profile, E2eInventory(f));
+        Require(unknown.Kind == LaunchSyncKind.Applied && unknown.Message.Contains("not known now, so DCS keeps your own frame limit") && Cap() == own, unknown.Message + " " + Cap());
+        Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "once");
+        var changed = profile with { HeadsetRefreshHz = 72, DisableDcsVSync = !profile.DisableDcsVSync };
+        Require(f.Service.SyncApplied(changed, E2eInventory(f)).Kind == LaunchSyncKind.Applied && Cap() == own, "DCS keeps the pilot's own limit, not " + Cap());
+        Require(f.Service.SyncApplied(changed, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "Up to date without a rate");
+        Refresh(120);
+        var known = f.Service.SyncApplied(changed, E2eInventory(f));
+        Require(known.Kind == LaunchSyncKind.Applied && known.Message.Contains("(the headset's refresh rate is known now)") && Cap() == "60", known.Message);
+        // Live, a rate not known now holds nothing back: DCS keeps the limit it started with, as any limit is read at start.
+        Refresh(0);
+        var live = WhileDcsRuns(f, () => f.Service.ApplyLive(changed with { EngineBeeps = !changed.EngineBeeps }, E2eInventory(f)));
+        Require(live.Applied.SequenceEqual(["engineBeeps"]) && live.Waiting.Count == 0 && Cap() == "60", live.Message);
+        Require(f.Service.RestoreOriginals().Complete && Cap() == own);
     }
-    finally { HeadsetRefresh.PimaxLogFolder = previous; }
+    finally { (HeadsetRefresh.PimaxRuntimeFolder, HeadsetRefresh.Clock) = (previous, clock); }
 });
 Test("E2E: after an app update that changed only component files, Launch DCS installs this version's components once", () =>
 {
