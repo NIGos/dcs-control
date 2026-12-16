@@ -3457,10 +3457,13 @@ void TestPipeline() {
         }
         // The payload stops while a commit is inside MakeHandles: the taken set stays the commit's, released when it left.
         {
-          static bool kept, whole, lost;
-          kept = whole = lost = false;
+          static bool kept, whole, lost, held;
+          kept = whole = lost = held = false;
           cmask::g_testInHandle = [] {  // on the render thread, inside the commit; the config thread stops the payload
+            cmask::g_held = true;  // as after the F10 map: the old set is held until the new one is in
             std::thread([] { Shutdown(); }).join();
+            held = cmask::g_held;
+            cmask::g_held = false;
             kept = g_keptInside.load();
             DWORD fl = 0;
             whole = cmask::g_bTaken.key.dev && cmask::g_bTaken.tex[0] && cmask::g_bTaken.uav[0] && cmask::g_bTaken.dtex[0] &&
@@ -3495,7 +3498,7 @@ void TestPipeline() {
           for (int k = 0; k < 3; ++k) again = again && act(g, k) && g.gen[k] == g.gen[0];
           printf("  stop inside MakeHandles: called %d, kept %d, the taken set whole %d (planted: lost %d), finished %d, released %d, again %d\n",
                  called, kept, whole, lost, fin, gone, again);
-          Check(called && kept && whole && lost && fin && gone && again,
+          Check(called && kept && held && whole && lost && fin && gone && again,
                 "cockpit mask handles: the payload stopping while a commit makes the handles leaves the taken set to it; "
                 "released once the commit has left; the next install makes a set");
           vpCut = 4;

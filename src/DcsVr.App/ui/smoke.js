@@ -1200,7 +1200,8 @@ window.runWebSmoke = async function() {
       ui.adoptDraft({profile:{...before,desktop:false,quadViews:'QuadViewsFoveated',quadFocusAdapter:true,neuralRendering:true,frameGen:'Off',pupilShift:false,depthBoost:false}}); await ui.run('refresh',ui.draft());
       const during = await poll({simulate:true,otherStart:true});
       const said = !box.hidden && box.textContent === 'DCS was started without Launch DCS. Quad Views and DLSS 5 from this profile are not active in this flight.Close DCS and start it with Launch DCS.'
-        && note('quad').includes('Not active in this flight.') && note('dlss').includes('Not active in this flight.') && !note('framegen').includes('Not active');
+        && note('quad').includes('Not active in this flight.') && note('dlss').includes('Not active in this flight.') && !note('framegen').includes('Not active')
+        && /Quad Views \+ DLSS 5/.test(ui.runsWith(ui.profile)) && !/Quad Views|DLSS 5/.test(ui.runsWith(ui.profile,ui.state.launchNotice));
       ui.navigate('support'); await ui.refreshDlssFocus(); const card = $('dlssFocus').textContent.startsWith('DCS was started without Launch DCS.'); ui.navigate('overview');
       const stays = (await ui.request('dcsStatus',{}))?.launchNotice?.keys.join() === 'quad,dlss';
       await poll({simulate:false,otherStart:true}); const after = box.textContent.includes('were not active in the last flight.Next time, start DCS with Launch DCS.') && note('dlss').includes('Not active in the last flight.');

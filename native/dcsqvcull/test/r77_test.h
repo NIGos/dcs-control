@@ -32,6 +32,18 @@ inline void TexIdle() {
   const bool thenKeeps = !shrec::TexIdleStep(t, lock, s, true) && t.live == live0;
   Check(alloc && live0 == 8 && keepActive && offWipes && staysOff && busyWaits && eventWipes && thenKeeps && s.wipes == 2,
         "R77: recorder texture tables released after the recorder goes inactive and at a mission event (lock-safe)");
+  // A late job's requests go with the table, also with an empty one (the next job armed would queue them).
+  shrec::TexWipe(t);
+  s.eventGen.fetch_add(1);
+  shrec::Casc& late = shrec::g_casc[0];
+  const bool late0 = late.lateMaint;
+  const uint32_t miss0 = shrec::g_pendMissCount;
+  late.lateMaint = true;
+  shrec::g_pendMissCount = 1;
+  const bool emptyToo = shrec::TexIdleStep(t, lock, s, true) && s.wipes == 2;
+  if (emptyToo) shrec::DropRequests();
+  Check(emptyToo && !late.lateMaint && !shrec::g_pendMissCount && !late0 && !miss0,
+        "R77: a mission event drops the requests made before it, a late job's too, also with an empty texture table");
   shrec::FreeTex(t);
   // The modules' own triggers are the ones main.cpp's OnMissionEvent bumps.
   const uint32_t g0 = gbrec::g_texIdle.eventGen.load(), s0 = shrec::g_texIdle.eventGen.load();

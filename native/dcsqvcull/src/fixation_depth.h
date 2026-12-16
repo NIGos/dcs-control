@@ -9062,7 +9062,7 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   cmask::CloseBuried(false);  // R76: the mask export's old NT handles, closed after their grace (also while it is off)
   // R85: a held set whose device was removed is released. R86: also while installed for other features with the mask
   // export off (the cockpit mask not installed: its render-thread paths do not run).
-  if (!g_installed.load() || !g_maskWith) cmask::CheckHeld();
+  if ((!g_installed.load() || !g_maskWith) && !g_keptInside.load()) cmask::CheckHeld();
   if (!on) {
     Uninstall();
     return;
@@ -9130,7 +9130,8 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
 
 void Shutdown() {
   Uninstall(false);  // R85: the stop releases the cockpit exports' shared set (R76's records: a new generation, flags 0)
-  cmask::ReleaseHeld("payload stop");  // R85: a set held while the exports were off
+  // R85: a set held while the exports were off. Not under a commit still inside: it may be making the next set's handles.
+  if (!g_keptInside.load()) cmask::ReleaseHeld("payload stop");
   cmask::CloseBuried(true);  // R76: the unload: no later Tick
   cmask::StopBuilder(g_keptInside.load());  // R91: the export's builder thread ends (a set it made and nobody took is released)
 }

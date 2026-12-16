@@ -2485,11 +2485,13 @@ document.addEventListener('click', e => {
   const action = e.target.closest('#checkGroups [data-run]'); if (action && !busy) run(action.dataset.run).catch(()=>{});
 });
 /** The route and the features a profile runs, e.g. "Pimax · Quad Views + DLSS 5". With Optimizations only the VR
- *  features stay in the profile for the next VR flight but do not run, so they are not named. */
-function runsWith(p) {
+ *  features stay in the profile for the next VR flight but do not run, so they are not named, and neither is what the
+ *  launch notice (missed) says is not in this flight. */
+function runsWith(p, missed) {
   if (!p) return 'DCS as it is';
   const on = featureState(p), vr = !p.desktop, route = p.desktop ? 'Optimizations only' : routeOf(p).name;
-  const running = [vr && on.quad && (p.quadViews === 'PimaxNative' ? 'Pimax Quad Views' : 'Quad Views'), vr && (p.neuralRendering ? 'DLSS 5' : foveatedSr(p) && 'Foveated Super Resolution'), vr && on.framegen && 'Frame generation', on.boost && 'CPU Boost', engineRuns(p) && 'Engine Optimizations'].filter(Boolean);
+  const out = key => Boolean(missed?.keys.includes(key));
+  const running = [vr && on.quad && !out('quad') && (p.quadViews === 'PimaxNative' ? 'Pimax Quad Views' : 'Quad Views'), vr && !out('dlss') && (p.neuralRendering ? 'DLSS 5' : foveatedSr(p) && 'Foveated Super Resolution'), vr && on.framegen && !out('framegen') && 'Frame generation', on.boost && 'CPU Boost', engineRuns(p) && 'Engine Optimizations'].filter(Boolean);
   return route+' · '+(running.length ? running.join(' + ') : 'DCS as it is');
 }
 /** Home: what Launch DCS will do now and the checks in one line. What runs is the groups below; the route is in the top bar. */
@@ -2498,7 +2500,7 @@ function renderDashboard() {
   renderLaunchNotice();
   const mode = launchState(), items = checkItems(), fix = items.filter(c => c.group === 'fix').length, check = items.filter(c => c.group === 'check').length;
   // While DCS runs, what is in DCS is what was applied: named only when the switches below (the draft) say something else.
-  const inDcs = mode === 'running' && state.appliedDraft && runsWith(state.appliedDraft) !== runsWith(profile) ? 'In DCS now: ' + runsWith(state.appliedDraft).split(' · ').slice(1).join(' · ') : '';
+  const inDcs = mode === 'running' && state.appliedDraft && runsWith(state.appliedDraft) !== runsWith(profile) ? 'In DCS now: ' + runsWith(state.appliedDraft, state.launchNotice).split(' · ').slice(1).join(' · ') : '';
   // Guided setup: the first step while nothing has ever been applied, a quiet link afterwards.
   const first = !state.appliedProfile && !state.originals?.count;
   const guided = `<button id="guidedSetup" class="${first ? 'button primary dash-setup' : 'link-button'}">${first ? 'First time? Guided setup' : 'Guided setup'}</button>`;

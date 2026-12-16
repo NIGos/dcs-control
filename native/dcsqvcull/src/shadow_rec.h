@@ -1471,7 +1471,7 @@ struct TexIdle {
   bool pending = false, wasActive = false;
   uint64_t wipes = 0;
 };
-// Render thread, at its entry; true when the table was wiped now (a busy lock retries at the next entry).
+// Render thread, at its entry; true when the table was wiped now or held nothing (a busy lock retries at the next entry).
 inline bool TexIdleStep(TexTable& t, SRWLOCK& lock, TexIdle& s, bool active) {
   if (const uint32_t g = s.eventGen.load(std::memory_order_acquire); g != s.seen) s.seen = g, s.pending = true;
   if (s.wasActive && !active) s.pending = true;
@@ -1479,7 +1479,7 @@ inline bool TexIdleStep(TexTable& t, SRWLOCK& lock, TexIdle& s, bool active) {
   if (!s.pending) return false;
   if (!t.e || !t.live) {
     s.pending = false;
-    return false;
+    return true;
   }
   if (!TryAcquireSRWLockExclusive(&lock)) return false;
   TexWipe(t);
@@ -4030,6 +4030,13 @@ void QueueMaint(const Job& j) {
   g_pendEvict = true;
 }
 
+// With the table wiped: no request made before it counts any more, a late job's neither (its textures may be gone).
+void DropRequests() {
+  g_pendMissCount = g_pendStaleCount = 0;
+  g_pendEvict = false;
+  for (Casc& cs : g_casc) cs.lateMaint = false;
+}
+
 // Builds the queued misses and rebuilds the queued entries when no job holds
 // the lock (render thread: after the cascade passes, after every top-level
 // pass, at the render entry).
@@ -5302,10 +5309,7 @@ void OnRender(void* rg, void* renderables) {
   ++g_entryGen;
   ApplyPriority();
   const bool active = Active();
-  if (TexIdleStep(g_tex, g_texLock, g_texIdle, active)) {  // R77: its misses / stale entries named the old table
-    g_pendMissCount = g_pendStaleCount = 0;
-    g_pendEvict = false;
-  }
+  if (TexIdleStep(g_tex, g_texLock, g_texIdle, active)) DropRequests();  // R77: they named the old table
   if (active) TryMaintain();  // the texture table, before this entry's jobs take its lock
   if (active) MaintainTables();  // the key and mesh tables (long sessions)
   const uint32_t scope = g_scope.load();
