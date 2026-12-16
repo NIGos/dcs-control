@@ -3966,6 +3966,165 @@ replace('src/hooks.cpp', '''    struct ReportingReset { bool& flag; ~ReportingRe
     if (const auto flush_trace = trace_crash_flush.load(std::memory_order_acquire)) flush_trace(); // DCS Control: the trace lines before the fault
 ''')
 
+# D3D12Core.dll mapped low (2026-12-16): no room for MinHook's trampolines, so no DLSS 5 and no transport worker for a whole
+# session (src/dcs_near_block.hpp has the story). Two 64 KB blocks of address space are kept near the DLL when Windows maps
+# it among the heaps, in the loader notification the hook diagnostics already have, and given back when MinHook needs
+# them. The observer logs which method failed, where and why, once per change, and without room tries again every 30 s.
+# Tests: CheekyNrObserverTests --near-block, --near-block-low, --near-block-none.
+shutil.copyfile(root / 'patches/cheeky/dcs_near_block.hpp', source / 'src/dcs_near_block.hpp')
+shutil.copyfile(root / 'patches/cheeky/dcs_near_block_tests.cpp', source / 'tests/dcs_near_block_tests.cpp')
+replace(hooks, '#include "dcs_log_roll.hpp"\n', '#include "dcs_log_roll.hpp"\n#include "dcs_near_block.hpp"\n')
+replace(hooks, '''    const auto& entry = reason == 1U ? data->loaded : data->unloaded;
+''', '''    const auto& entry = reason == 1U ? data->loaded : data->unloaded;
+    // DCS Control: under the loader lock, VirtualQuery / VirtualAlloc / VirtualFree only; logged by the worker's drain.
+    if (entry.base_dll_name != nullptr)
+        cheeky::dcsvr::dcs_near_blocks.on_loader(reason, entry.base_dll_name->buffer,
+            entry.base_dll_name->length / sizeof(wchar_t), entry.dll_base, entry.size_of_image);
+''')
+replace(hooks, '''            static_cast<unsigned long>(event.size_of_image)
+        );
+    }
+}
+
+void install_hook_debug_diagnostics() noexcept {''', '''            static_cast<unsigned long>(event.size_of_image)
+        );
+    }
+    void* low_image{};
+    unsigned kept_blocks{};
+    if (cheeky::dcsvr::dcs_near_blocks.take_log(low_image, kept_blocks)) // DCS Control
+        trace_event("D3D12Core.dll is loaded at %p, outside the usual DLL range: %u of 2 address blocks of 64 KB kept near it for the D3D12 observer",
+            low_image, kept_blocks);
+}
+
+void install_hook_debug_diagnostics() noexcept {''')
+replace(hooks, '''    if (status >= 0) {
+        hook_debug_loader_cookie.store(cookie, std::memory_order_release);
+    }
+''', '''    if (status >= 0) {
+        hook_debug_loader_cookie.store(cookie, std::memory_order_release);
+        cheeky::dcsvr::dcs_near_blocks.check_loaded(); // DCS Control: D3D12Core.dll may be there already
+    }
+''')
+replace(hooks, '''    drain_hook_debug_loader_events();
+    const auto veh = hook_debug_veh.exchange(nullptr, std::memory_order_acq_rel);''', '''    drain_hook_debug_loader_events();
+    cheeky::dcsvr::dcs_near_blocks.forget(); // DCS Control: no notification, no news of an unload
+    const auto veh = hook_debug_veh.exchange(nullptr, std::memory_order_acq_rel);''')
+observer = 'src/graphics_observer.cpp'
+replace(observer, '#include "d3d12_native.hpp"\n', '#include "d3d12_native.hpp"\n#include "dcs_near_block.hpp"\n')
+replace(observer, '''std::size_t method_count{}; // Protected by install_mutex; callbacks use atomics.
+''', '''std::size_t method_count{}; // Protected by install_mutex; callbacks use atomics.
+// DCS Control: why the last installation failed, for one log line per change. Protected by install_mutex.
+struct InstallFailure {
+    void* target{};
+    const char* step{};
+    const char* reason{};
+    unsigned released{}; // kept blocks given back for it (dcs_near_block.hpp)
+    bool operator==(const InstallFailure& other) const noexcept {
+        return target == other.target && step == other.step && std::strcmp(reason ? reason : "", other.reason ? other.reason : "") == 0;
+    }
+};
+InstallFailure install_failure{}, logged_failure{};
+unsigned failed_tries{};
+std::atomic<bool> install_no_room{}; // the last installation failed for want of address space near the target
+bool install_failed(void* target, const char* step, const char* reason, unsigned released = 0U) noexcept {
+    install_failure = {target, step, reason, released};
+    return false;
+}
+''')
+replace(observer, '#include <atomic>\n', '#include <atomic>\n#include <cstring>\n')
+replace(observer, 'if (method_hooks[index].handler != handler) return false;', 'if (method_hooks[index].handler != handler) return install_failed(target, "lookup", "already hooked as another method");')
+replace(observer, 'if (method_count == max_method_hooks) return false;', 'if (method_count == max_method_hooks) return install_failed(target, "lookup", "no hook slot left");')
+replace(observer, '''        if (MH_CreateHook(target, reinterpret_cast<void*>(entries[index]), &trampoline) != MH_OK) return false;
+''', '''        // DCS Control: without room near the target, a block kept since D3D12Core.dll was loaded is given back for it.
+        unsigned released{};
+        const auto created = cheeky::dcsvr::dcs_near_blocks.create_hook(target, released, [&]() noexcept {
+            return MH_CreateHook(target, reinterpret_cast<void*>(entries[index]), &trampoline);
+        });
+        if (released && created == MH_OK)
+            trace_event("D3D12 observer: %u kept address block(s) given back for the hook at %p", released, target);
+        if (created != MH_OK) {
+            if (created == MH_ERROR_MEMORY_ALLOC) install_no_room = true;
+            return install_failed(target, "create", MH_StatusToString(created), released);
+        }
+''')
+replace(observer, 'if (result != MH_OK && result != MH_ERROR_ENABLED) return false;\n', 'if (result != MH_OK && result != MH_ERROR_ENABLED) return install_failed(target, "enable", MH_StatusToString(result));\n')
+replace(observer, '''    const auto before = method_count;
+''', '''    const auto before = method_count;
+    install_no_room = false;
+''')
+replace(observer, '''        log_error("Could not install all D3D12 observer methods for this object family");
+        return false;
+    }
+    ready = true;
+''', '''        // DCS Control: once per change (it was the same line at every try, without the reason).
+        ++failed_tries;
+        if (!(install_failure == logged_failure)) {
+            logged_failure = install_failure;
+            constexpr std::array<const char*, 5> names{"ExecuteCommandLists", "Reset", "CopyResource", "CopyTextureRegion", "ResolveSubresource"};
+            std::size_t failed{};
+            while (failed + 1U < targets.size() && targets[failed] != install_failure.target) ++failed;
+            log_error("Could not install all D3D12 observer methods for this object family");
+            trace_event("D3D12 observer: method %zu of 5 (%s) at %p not hooked: %s: %s; kept address blocks given back: %u; next try in %llu s",
+                failed + 1U, names[failed], install_failure.target, install_failure.step, install_failure.reason, install_failure.released,
+                static_cast<unsigned long long>(cheeky::dcsvr::dcs_observer_retry_ms(install_no_room.load()) / 1000U));
+        }
+        return false;
+    }
+    ready = true;
+    cheeky::dcsvr::dcs_near_blocks.release_rest(targets[0]);
+    if (failed_tries) trace_event("D3D12 observer: installed after %u failed tries", failed_tries);
+    failed_tries = 0U;
+    logged_failure = {};
+''')
+replace(observer, '''        bool attempted{}, succeeded{}, hooks_ready{};
+''', '''        bool attempted{}, succeeded{}, hooks_ready{};
+        std::uint64_t retry_ms{1000U}; // DCS Control: dcs_observer_retry_ms
+''')
+replace(observer, 'if (cached->attempted && cached->hooks_ready == ready.load() && now - cached->attempted_at < 1000U)',
+    'if (cached->attempted && cached->hooks_ready == ready.load() && now - cached->attempted_at < cached->retry_ms)')
+replace(observer, '''    cached->attempted_at = now;
+''', '''    cached->attempted_at = now;
+    install_no_room = false;
+''')
+replace(observer, '''    cached->hooks_ready = ready.load();
+''', '''    cached->hooks_ready = ready.load();
+    cached->retry_ms = cheeky::dcsvr::dcs_observer_retry_ms(!cached->succeeded && install_no_room.load());
+''')
+observer_tests = 'tests/nr_observer_tests.cpp'
+replace(observer_tests, '''namespace cheeky::foveated_dlss {
+void log_info''', '''#include <cstdarg>
+#include <string>
+#include <vector>
+std::vector<std::string> dcs_test_log; // DCS Control: the trace lines, for tests/dcs_near_block_tests.cpp
+int run_dcs_near_block_tests(const char* mode);
+namespace cheeky::foveated_dlss {
+void log_info''')
+replace(observer_tests, 'void trace_event(const char*, ...) noexcept {}\n', '''void trace_event(const char* format, ...) noexcept {
+    char line[1024]{};
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    if (dcs_test_log.size() < 1000U) dcs_test_log.emplace_back(line);
+}
+''')
+replace(observer_tests, '#include <chrono>\n', '#include <chrono>\n#include <mutex>\n')
+replace(observer_tests, '''int main(int argc, char** argv) {
+''', '''int main(int argc, char** argv) {
+    if (argc==2 && std::strncmp(argv[1],"--near-block",12)==0) return run_dcs_near_block_tests(argv[1]);
+''')
+replace('CMakeLists.txt', '    tests/nr_observer_tests.cpp tests/nr_lifetime_tests.cpp', '    tests/nr_observer_tests.cpp tests/dcs_near_block_tests.cpp tests/nr_lifetime_tests.cpp')
+replace('CMakeLists.txt', '''add_test(NAME CheekyNrObserverOpaqueVR COMMAND CheekyNrObserverTests --opaque-vr)
+''', '''add_test(NAME CheekyNrObserverOpaqueVR COMMAND CheekyNrObserverTests --opaque-vr)
+# DCS Control: hooks near a D3D12Core.dll that Windows mapped among the heaps (77: Windows mapped it as usual).
+foreach(mode near-block near-block-low near-block-none)
+    add_test(NAME DcsObserver-${mode} COMMAND CheekyNrObserverTests --${mode})
+endforeach()
+set_tests_properties(DcsObserver-near-block-low DcsObserver-near-block-none PROPERTIES SKIP_RETURN_CODE 77)
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07
