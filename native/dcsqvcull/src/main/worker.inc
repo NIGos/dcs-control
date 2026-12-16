@@ -1,6 +1,7 @@
-// Q7 (2026-12-14): LoadConfig(true) calls this before its Apply chain (~0.1 s after payload start; the chain and
-// ChainFastAtStart end ~1.4 s after it, after a start-up mission's load has begun): [D3D] BillboardPinAtCreation's
-// CreateBuffer hook in counting mode (vb_pin.h AtStart). Not in PerceptionOnly or under the kill switch (as its Tick).
+// Q7 (2026-12-14, 2026-12-16): LoadConfig(true) calls this before its Apply chain (~0.1 s after payload start; the chain
+// and ChainFastAtStart end ~1.4 s after it, after a start-up mission's load has begun): [D3D] BillboardPinAtCreation's
+// NVAPI bind and CreateBuffer hook (vb_pin.h AtStart), before that load instead of inside it. Not in PerceptionOnly or
+// under the kill switch (as its Tick).
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
   vbpin::AtStart(g_cfg.billboardPinAtCreation, g_quadFrame.load());
