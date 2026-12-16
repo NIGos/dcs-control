@@ -575,9 +575,12 @@ public sealed record VrProfile
     public bool ShowOverlay { get; init; }
     public FpsLimitMode FpsLimit { get; init; }
     public double HeadsetRefreshHz { get; init; } = 90;
-    /// <summary>The refresh rate is read from the headset software (<see cref="HeadsetRefresh"/>) whenever it can be;
-    /// <see cref="HeadsetRefreshHz"/> is then only the fallback. Off: <see cref="HeadsetRefreshHz"/> as set.</summary>
+    /// <summary>The refresh rate is read from the headset software (<see cref="HeadsetRefresh"/>); while it cannot be read it
+    /// is unknown, and Match refresh writes no limit. Off, and with Virtual Desktop: <see cref="HeadsetRefreshHz"/> as set.</summary>
     public bool RefreshFromHeadset { get; init; } = true;
+    /// <summary>Set by <see cref="HeadsetRefresh.Resolve"/>, never saved: the profile follows the headset and its rate is not
+    /// known now, so <see cref="HeadsetRefreshHz"/> says nothing about it.</summary>
+    internal bool RefreshUnknown { get; init; }
     public double RenderedFpsCap { get; init; } = 45;
     public bool DisableDcsVSync { get; init; }
     /// <summary>Keep the DCS launcher window when launching from the app. Off: the profile sets

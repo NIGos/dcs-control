@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <vector>
 
 namespace perfgov {
@@ -150,9 +151,13 @@ inline Verdict Classify(const Second& s, const Thresholds& t) {
 // ran at exactly 30.0 fps = 90/3 with the GPU at 67-75%; every A/B then reads
 // "+0.03%", and an fps trial cannot show anything). A cap is a steady median
 // frame time at 1000 * N / Hz for a common headset rate (N = 1..4): the
-// runtime releases frames on its vsync multiples. The OpenXR display refresh
-// is not read (no OpenXR call is hooked in production); the common rates
-// cover the headsets in the field.
+// runtime releases frames on its vsync multiples. No OpenXR call that tells the
+// display refresh is hooked in production: the app passes the rate it measured
+// at launch (HeadsetHzFrom below), and only fractions of that one are caps
+// then. Unknown (DCS not started by the app, no measurement): the common rates
+// cover the headsets in the field, and an uncapped rate near one of their
+// fractions can be taken for a cap (20261216-1513: 54-60 fps at 90 Hz read as
+// 120 Hz / 2 for ten minutes).
 // ---------------------------------------------------------------------------
 struct Cap {
   double fps = 0;  // 0 = not capped
@@ -162,11 +167,27 @@ struct Cap {
 
 constexpr int kCapRates[] = {90, 72, 80, 120, 144};  // the order breaks ties (30 = 90/3 before 120/4)
 
+int g_headsetHz = 0;  // the headset's refresh rate the app measured at launch (perf_mon.h ReadHeadsetHz; 0: unknown)
+
+// The headset's refresh rate from the app's launch variable ("90", "72.4"): the common rate within 1.5 % (the compositor's
+// measured rate is a little off the nominal one), else the rounded value; 0 = unknown (not set, not a number, not 50-240).
+inline int HeadsetHzFrom(const wchar_t* text) {
+  if (!text || !*text) return 0;
+  wchar_t* end = nullptr;
+  const double hz = wcstod(text, &end);
+  if (end == text || *end || !(hz >= 50 && hz <= 240)) return 0;
+  for (int r : kCapRates)
+    if (hz >= r * 0.985 && hz <= r * 1.015) return r;
+  return static_cast<int>(hz + 0.5);
+}
+
+// headsetHz: the headset's known refresh rate (0: unknown, every common rate is tried).
 // Frame intervals (ms) of a window. Capped when at least minFrames, the
 // interquartile range within iqrPct of the median, the median's rate within
 // tolPct of Hz/N and the mean rate within 2 * tolPct (a long tail is not a
 // cap). The smallest N matches first.
-inline Cap DetectCap(std::vector<float> iv, double tolPct = 1.5, double iqrPct = 8.0, size_t minFrames = 20) {
+inline Cap DetectCap(std::vector<float> iv, double tolPct = 1.5, double iqrPct = 8.0, size_t minFrames = 20,
+                     int headsetHz = 0) {
   Cap c;
   if (iv.size() < minFrames) return c;
   double sum = 0;
@@ -175,8 +196,11 @@ inline Cap DetectCap(std::vector<float> iv, double tolPct = 1.5, double iqrPct =
   const double p25 = iv[iv.size() / 4], p50 = iv[iv.size() / 2], p75 = iv[(iv.size() * 3) / 4];
   if (p50 <= 0 || sum <= 0 || 100.0 * (p75 - p25) / p50 > iqrPct) return c;
   const double fpsMed = 1000.0 / p50, fpsMean = 1000.0 * iv.size() / sum;
+  const int* rates = headsetHz > 0 ? &headsetHz : kCapRates;
+  const int rateCount = headsetHz > 0 ? 1 : static_cast<int>(sizeof(kCapRates) / sizeof(kCapRates[0]));
   for (int n = 1; n <= 4; ++n)
-    for (int hz : kCapRates) {
+    for (int i = 0; i < rateCount; ++i) {
+      const int hz = rates[i];
       const double f = static_cast<double>(hz) / n;
       const double errMed = 100.0 * (fpsMed > f ? fpsMed - f : f - fpsMed) / f;
       const double errMean = 100.0 * (fpsMean > f ? fpsMean - f : f - fpsMean) / f;
@@ -409,6 +433,7 @@ struct CapTracker {
   static constexpr int kMax = 16;
   std::vector<float> sec[kMax];
   int head = 0, filled = 0, seconds = 5;
+  int headsetHz = 0;  // DetectCap's (0: unknown)
   Cap last;
   void Add(const std::vector<float>& thisSecond) {
     sec[head] = thisSecond;
@@ -416,7 +441,7 @@ struct CapTracker {
     if (filled < seconds) ++filled;
     std::vector<float> all;
     for (int i = 0; i < filled; ++i) all.insert(all.end(), sec[i].begin(), sec[i].end());
-    last = filled >= (seconds + 1) / 2 ? DetectCap(all) : Cap();
+    last = filled >= (seconds + 1) / 2 ? DetectCap(all, 1.5, 8.0, 20, headsetHz) : Cap();
   }
   void Clear() {
     filled = head = 0;

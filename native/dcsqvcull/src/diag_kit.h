@@ -123,15 +123,16 @@ inline double Quant(std::vector<float> v, double q) {
 
 // Frame cadence on a display refresh grid (pure): the share of frame intervals at k = 1..4 refresh periods (within
 // 0.15 of a period: wider tolerances let 80 Hz claim a 90 Hz stream), the rest "off". The refresh is the common headset rate (gov.h kCapRates) with the most intervals on
-// its grid; ties keep the earlier rate.
+// its grid; ties keep the earlier rate. With the headset's rate known (headsetHz) only that one.
 struct Cadence {
   int hz = 0;
   double pct[5] = {};  // [1..4] k periods, [0] off the grid
 };
-inline Cadence CadenceOf(const std::vector<float>& ms) {
+inline Cadence CadenceOf(const std::vector<float>& ms, int headsetHz = 0) {
   Cadence best;
   int bestOn = -1;
   for (int hz : perfgov::kCapRates) {
+    if (headsetHz > 0) hz = headsetHz;  // known (perf_mon.h ReadHeadsetHz): the only rate, the same at every turn
     int n[5] = {}, total = 0;
     for (float v : ms) {
       if (v <= 0) continue;
@@ -724,7 +725,7 @@ inline std::string FormatLine(const Window& w) {
   std::string s;
   char b[256];
   const double f = w.frames ? static_cast<double>(w.frames) : 1.0;
-  const diagkit::Cadence c = diagkit::CadenceOf(w.ftMs);
+  const diagkit::Cadence c = diagkit::CadenceOf(w.ftMs, perfgov::g_headsetHz);
   snprintf(b, sizeof(b), "blackbox: sec=%.1f frames=%llu fps=%.1f ft_p50=%.2f ft_p95=%.2f rt_busy=%.2f cad_hz=%d "
                          "cad=%.0f/%.0f/%.0f/%.0f/%.0f |",
            w.sec, static_cast<unsigned long long>(w.frames), w.sec > 0 ? w.frames / w.sec : 0.0,

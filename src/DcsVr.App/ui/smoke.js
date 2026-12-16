@@ -316,7 +316,12 @@ window.runWebSmoke = async function() {
       $('compatHide').click(); const hid = $('compatBanner').hidden;
       ui.notices = {...saved, compat:{kind:'unchecked', build:'2.9.35.1', short:'2.9.35', count:0, text:'DCS 2.9.35 has not been checked with this version of DCS Control yet.', parts:[]}}; const nextBuild = !$('compatBanner').hidden;
       localStorage.removeItem('compatHidden'); ui.notices = saved;
-      check('Home\'s DCS build line: how many optimizations stayed off with what (as text), the line before a first flight on a new build, hidden with one click until the build changes', shown && details && unchecked && hid && nextBuild && $('compatBanner').hidden); }    edit('fpsLimit','MatchRefresh'); edit('headsetRefreshHz',90); edit('frameGen','Nvidia');
+      check('Home\'s DCS build line: how many optimizations stayed off with what (as text), the line before a first flight on a new build, hidden with one click until the build changes', shown && details && unchecked && hid && nextBuild && $('compatBanner').hidden); }    edit('fpsLimit','MatchRefresh');
+    // Following the headset while its rate is not known: no rate and no limit made from the profile's number.
+    const followed = ui.profile.refreshFromHeadset, readRefresh = ui.state.headsetRefresh; const routeNow = ui.profile.runtime, ownLimit = ui.state.ownFrameLimit; ui.state.ownFrameLimit = 60; ui.state.headsetRefresh = null; ui.profile.runtime = 'Pimax'; ui.profile.headsetRefreshHz = 91; edit('refreshFromHeadset',false); edit('refreshFromHeadset',true);
+    check('The headset\'s refresh rate not known: said so, no frame limit derived from the profile\'s number',$('cadenceMetrics').textContent.includes('Unknown') && !/\b(91|45\.5)\b/.test($('cadenceMetrics').textContent) && $('cadenceMetrics').textContent.includes('60 FPS') && $('cadenceWarnings').textContent.startsWith('DCS keeps your own limit of 60 FPS') && $('input-headsetRefreshHz').disabled && $('cadenceMetrics').textContent.includes('refresh rate is not known now'));
+    ui.profile.runtime = 'SboysSteamVr'; ui.invalidate(); check('SteamVR without a refresh rate set: the profile\'s number is used and can be changed',$('cadenceMetrics').textContent.includes('91 Hz') && !$('input-headsetRefreshHz').disabled);
+    ui.profile.runtime = routeNow; ui.state.headsetRefresh = readRefresh; ui.state.ownFrameLimit = ownLimit; edit('refreshFromHeadset',false); edit('headsetRefreshHz',90); edit('frameGen','Nvidia');
     check('OFXR matching mode with frames only when needed lets DCS render up to 90 FPS at 90 Hz',$('cadenceMetrics').textContent.includes('90 FPS'));
     edit('frameGenAdaptiveCadence',false);
     check('OFXR matching mode shows 45 rendered FPS for 90 Hz',$('cadenceMetrics').textContent.includes('45 FPS') && $('cadenceMetrics').textContent.includes('Up to 90 FPS'));
@@ -339,14 +344,14 @@ window.runWebSmoke = async function() {
         delete ui.profile.developerOptions; ui.profile.flowPreset = was; ui.invalidate();
         check('Optical flow quality Slow is shown with Developer options or while chosen (options review 2026-12-02)',!off && chosen && dev); }
       const refreshOn = ui.profile.refreshFromHeadset, hz = ui.state.headsetRefresh?.hz; edit('refreshFromHeadset',true);
-      check('Read from the headset: the refresh rate help says which value is used',$('help-headsetRefreshHz').textContent === (hz ? `Read from the headset: ${hz} Hz.` : 'Not read yet: this value is used until the headset software reports one.'));
+      check('Read from the headset: the refresh rate help says which value is used',$('help-headsetRefreshHz').textContent === (hz ? `Read from the headset: ${hz} Hz.` : ui.profile.runtime !== 'Pimax' ? 'SteamVR has no refresh rate set: this value is used.' : 'Not known now, so Match refresh sets no limit. It is read while the headset is on.'));
       edit('refreshFromHeadset',false); check('Set by hand: the refresh rate help is the plain description',$('help-headsetRefreshHz').textContent === ui.fields.find(f => f.path === 'headsetRefreshHz').description); edit('refreshFromHeadset',refreshOn); }
     edit('fpsLimit','Custom'); edit('renderedFpsCap',30); edit('frameGen','Nvidia');
     check('With frames only when needed, a low cap says it keeps frames always generated',$('cadenceWarnings').textContent.startsWith('Only when needed needs a frame limit equal to the refresh rate') && $('cadenceWarnings').textContent.includes('frames are always generated. Set Frame limit to Match refresh.') && $('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',false); check('Low cap exposes output shortfall',$('cadenceWarnings').textContent.includes('below'));
     check('Only the real cadence problem is warned about',$('cadenceWarnings').children.length === 1);
     edit('frameGenAdaptiveCadence',true);
-    edit('fpsLimit','Preserve');
+    edit('fpsLimit','Preserve'); edit('refreshFromHeadset',followed);
     { const before = ui.profile.frameGenFactor; edit('frameGenFactor',2); const deep = ui.fields.find(f => f.path === 'frameGenDeepPipeline');
       check('Smoothness buffer sits under Frame generation, on by default and editable in 2x',deep.page === 'framegen' && ui.profile.frameGenDeepPipeline === true && !$('input-frameGenDeepPipeline').disabled);
       edit('frameGenDeepPipeline',false); check('Smoothness buffer off is kept in the profile',ui.profile.frameGenDeepPipeline === false);
@@ -1001,7 +1006,7 @@ window.runWebSmoke = async function() {
         select(route,{quad:true,dlss:true,framegen:true});
         edit('neuralRendering',true); edit('neuralRuntimePath',window.offlineFixture.neuralRuntimePath);
         edit('neuralLocalTone',1.12); edit('neuralColorStrength',.87); edit('quadFocusScale',150); edit('flowPreset','Slow');
-        edit('fpsLimit','MatchRefresh'); edit('headsetRefreshHz',90);
+        edit('fpsLimit','MatchRefresh'); edit('refreshFromHeadset',false); edit('headsetRefreshHz',90);
         await ui.run('preview'); check(route+' supplied neural DLL verified through web bridge',ui.plan.files.some(f => f.path.endsWith('nvngx_dlssnr.dll')));
         { const need = ui.state.cadence.requiredRenderedFps; check(route+' combined neural pipeline carries the frame limit DCS needs (the refresh rate with Only when needed)',need === 90 && ui.state.cadence.dcsCap === need && ui.plan.files.some(f => f.luaChanges?.some(c => c.path === 'graphics.maxFPS' && c.installedRaw === String(need)))); }
         await ui.run('launch'); check(route+' neural + framegen + foveation deployed from WebView2',ui.state.launchReady && ui.matchesApplied());

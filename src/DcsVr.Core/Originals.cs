@@ -130,6 +130,14 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         return new(items.Length, items, baseline.Current?.ProfileId, baseline.State, baseline.LastActionAt, baseline.LastAction, Directory, baseline.Current);
     }
 
+    /// <summary>The owned options.lua settings with their original values, only to show them: read like <see cref="Status"/>,
+    /// null for a record that cannot be read, never an exception. The planner uses <see cref="OwnedSettings"/>, which refuses.</summary>
+    public IReadOnlyDictionary<string, string?>? RecordedSettings(string optionsPath)
+    {
+        try { return Find(Read(), System.IO.Path.GetFullPath(optionsPath))?.Settings; }
+        catch (OriginalsDamagedException) { return null; }
+    }
+
     /// <summary>The owned options.lua settings with their original values, for the planner (null when none).</summary>
     public IReadOnlyDictionary<string, string?>? OwnedSettings(string optionsPath)
     {

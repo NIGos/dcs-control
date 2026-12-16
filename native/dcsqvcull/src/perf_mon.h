@@ -1286,7 +1286,7 @@ void PerfLine(double t) {
   perfgov::Thresholds th;
   th.cpuBusyPct = g_cfg.govCpuBusyPct;
   th.gpuFreePct = g_cfg.govGpuFreePct;
-  perfgov::Cap cap = perfgov::DetectCap(iv);
+  perfgov::Cap cap = perfgov::DetectCap(iv, 1.5, 8.0, 20, perfgov::g_headsetHz);
   if (cap.fps > 0 && !perfgov::CapPlausible(a.Rt(), a.Gpu(), th)) cap = perfgov::Cap();  // both working: not a cap (#27)
   char vtext[64];
   if (cap.fps > 0)
@@ -1303,8 +1303,22 @@ void PerfLine(double t) {
   BudgetPerfTail(a.Dcs(), a.Gpu(), a.Fps());  // [Log] FrameBudget: its own line (nothing while it is off)
 }
 
+void SetHeadsetHz(int hz) { perfgov::g_headsetHz = g_capTrack.headsetHz = hz; }
+
+void ReadHeadsetHz() {
+  wchar_t hz[32] = {};
+  const DWORD n = GetEnvironmentVariableW(L"DCSVR_HEADSET_HZ", hz, 32);
+  SetHeadsetHz(n && n < 32 ? perfgov::HeadsetHzFrom(hz) : 0);
+}
+
 void Start() {
   perfgov::Init();
+  ReadHeadsetHz();
+  if (perfgov::g_headsetHz)
+    Log("perf: headset at %d Hz (measured by DCS Control at launch): only its fractions count as a held frame rate",
+        perfgov::g_headsetHz);
+  else
+    Log("perf: the headset's refresh rate is not known (not measured at launch): a held frame rate is matched against the common rates");
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
   g_qpc0 = q.QuadPart;

@@ -588,7 +588,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// <param name="profileSource">Where <paramref name="profile"/> came from ("--profile", "applied", "default"), for the reader.</param>
     public string ExportDiagnostic(InventorySnapshot inventory, VrProfile profile, string output, string? profileSource = null)
     {
-        var report = new { schemaVersion = 1, version = ProductInfo.Version, inventory, profileSource, profile, cadence = FramePacing.Describe(profile, inventory), pacingChecks = FramePacing.Checks(profile, inventory), pipeline = profile.UsesQuadFocus ? "DCS quad views -> mapped focus processing -> software stereo composition -> optional OFXR -> selected runtime" : "Standard profile", issues = ProfileValidation.Validate(ResolveNeuralRuntime(profile), inventory), originals = Originals.Status(), packages = PackageCatalog.All };
+        var resolved = HeadsetRefresh.Resolve(profile); var pacing = PacingInventory(resolved, inventory);
+        var report = new { schemaVersion = 1, version = ProductInfo.Version, inventory, profileSource, profile, cadence = FramePacing.Describe(resolved, pacing), pacingChecks = FramePacing.Checks(resolved, pacing), pipeline = profile.UsesQuadFocus ? "DCS quad views -> mapped focus processing -> software stereo composition -> optional OFXR -> selected runtime" : "Standard profile", issues = ProfileValidation.Validate(ResolveNeuralRuntime(profile), inventory), originals = Originals.Status(), packages = PackageCatalog.All };
         Diagnostics.WriteReport(output, JsonData.Serialize(report), StateRoot, Diagnostics.SavedGamesFromOptions(inventory.OptionsPath));
         return Path.GetFullPath(output);
     }
@@ -725,7 +726,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // since the last launch: the layers DCS loads, and their order, follow it only when the profile is applied
             // again (GitHub #35: turned on afterwards, Ultraleap loaded above Quad Views as in #20).
             else if (preview is not null && LayerChange(InstalledEnvironment(applied.Journal), preview.LaunchEnvironment) is { } layers) { planned = preview; reason = layers; }
-            else if (FrameCapChanged(draft, applied.Journal, inventory)) reason = "the headset's refresh rate changed";
+            else if (FrameCapOutOfDate(draft, applied.Journal, inventory) is { } cap) reason = cap;
             else
             {
                 var journal = originals.ReadCurrent() ?? applied.Journal;
@@ -1148,17 +1149,31 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked, ignoreCap);
     private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked, ignoreCap);
     private const string FrameCapPath = "graphics.maxFPS";
+    /// <summary>The inventory <see cref="FramePacing"/> judges <paramref name="resolved"/> by: with the pilot's own frame limit
+    /// while the refresh rate is not known (<see cref="WithOwnFrameCap"/>).</summary>
+    public InventorySnapshot PacingInventory(VrProfile resolved, InventorySnapshot inventory) => resolved.RefreshUnknown ? WithOwnFrameCap(inventory) : inventory;
+    /// <summary>The inventory with the pilot's own DCS frame limit instead of the one DCS Control installed: what DCS gets
+    /// when a profile writes none (<see cref="VrProfile.RefreshUnknown"/>).</summary>
+    public InventorySnapshot WithOwnFrameCap(InventorySnapshot inventory)
+    {
+        if (inventory.OptionsPath is not { } options || Originals.RecordedSettings(options) is not { } owned || !owned.TryGetValue(FrameCapPath, out var own)) return inventory;
+        var settings = new Dictionary<string, string>(inventory.DcsSettings);
+        if (own is null) settings.Remove(FrameCapPath); else settings[FrameCapPath] = own;
+        return inventory with { DcsSettings = settings };
+    }
     /// <summary>DCS's frame limit as it started (what the applied profile wrote, else what options.lua has) lets DCS
     /// render what <paramref name="launchDraft"/>'s generated-frame mode asks of it: the refresh rate divided by
     /// <see cref="FramePacing.CapDivider"/>. No limit holds any mode. A lower limit (3X's third of the refresh rate, then
-    /// 2X) would hold DCS under the new mode until the next launch, so the mode waits.</summary>
+    /// 2X) would hold DCS under the new mode until the next launch, so the mode waits. A refresh rate not known now counts
+    /// as the highest one (240 Hz).</summary>
     internal static bool FrameCapHolds(VrProfile launchDraft, TransactionJournal journal, InventorySnapshot inventory)
     {
         var raw = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == FrameCapPath)?.InstalledRaw
             ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath);
         if (raw is null) return true;
         if (FramePacing.PositiveNumber(raw) is not { } cap) return false;
-        var needs = HeadsetRefresh.Resolve(launchDraft).HeadsetRefreshHz / FramePacing.CapDivider(launchDraft);
+        var resolved = HeadsetRefresh.Resolve(launchDraft);
+        var needs = (resolved.RefreshUnknown ? 240 : resolved.HeadsetRefreshHz) / FramePacing.CapDivider(launchDraft);
         return cap + 0.01 >= needs;
     }
     /// <summary>A live file that could not be written live (<paramref name="blocked"/>) counts like any other file: a
@@ -1193,17 +1208,19 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
 
     /// <summary>The installed profile differs only in owned DCS settings of options.lua: every other check of
     /// <see cref="VerifyInstalled"/> passes.</summary>
-    /// <summary>DCS's frame limit follows the headset's refresh rate (Match refresh, read from the headset): the pilot
-    /// switched the headset to another rate since the profile was applied, so the installed limit is out of date.</summary>
-    private static bool FrameCapChanged(VrProfile draft, TransactionJournal journal, InventorySnapshot inventory)
+    /// <summary>DCS's frame limit follows the headset's refresh rate (Match refresh, read from the headset). Why the applied
+    /// limit is out of date, or null: the rate changed since, it is known now and was not then, or it is not known now and
+    /// the limit of an earlier reading would hold DCS below a headset switched to a higher rate since (DCS then gets the
+    /// pilot's own limit back).</summary>
+    private static string? FrameCapOutOfDate(VrProfile draft, TransactionJournal journal, InventorySnapshot inventory)
     {
-        if (draft.Desktop) return false;
-        var wanted = FramePacing.RequestedCap(HeadsetRefresh.Resolve(draft.ForLaunch()));
-        // What the profile wrote, or (when options.lua already held the wanted value) what DCS has now.
-        var installed = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == "graphics.maxFPS")?.InstalledRaw
-            ?? inventory.DcsSettings.GetValueOrDefault("graphics.maxFPS");
-        if (wanted is null || installed is null) return false;
-        return !double.TryParse(installed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var had) || Math.Abs(had - wanted.Value) > 0.01;
+        if (draft.Desktop) return null;
+        var resolved = HeadsetRefresh.Resolve(draft.ForLaunch());
+        var set = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == FrameCapPath)?.InstalledRaw;
+        if (FramePacing.RequestedCap(resolved) is not { } wanted) return resolved.RefreshUnknown && set is not null ? "the headset's refresh rate is not known now, so DCS keeps your own frame limit" : null;
+        // What the profile wrote, or (when it wrote none) what DCS has now.
+        if (FramePacing.PositiveNumber(set ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath)) is { } had && Math.Abs(had - wanted) <= 0.01) return null;
+        return set is null ? "the headset's refresh rate is known now" : "the headset's refresh rate changed";
     }
 
     /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky and the
@@ -1531,15 +1548,22 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (!LaunchSafety.SteamRunning()) throw new InvalidOperationException("Start Steam before launching the Steam edition of DCS.");
         }
         // The applied files tell which Saved Games folder this profile was written to (options.lua first).
-        return BuildStartInfo(launch, current.Entries.OrderBy(e => Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase) ? 0 : 1).Select(e => e.Path), in2D);
+        var start = BuildStartInfo(launch, current.Entries.OrderBy(e => Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase) ? 0 : 1).Select(e => e.Path), in2D);
+        // Read at each launch, not saved with the profile: the pilot may have switched the headset to another rate since.
+        if (!in2D && SavedDraft(current) is { } draft && HeadsetRefresh.ForModule(draft) is { } hz) start.Environment[HeadsetRefresh.LaunchVariable] = hz;
+        else start.Environment.Remove(HeadsetRefresh.LaunchVariable);
+        return start;
     }
 
     /// <summary>The applied profile shows the DCS launcher (its saved draft has <see cref="VrProfile.KeepDcsLauncher"/>).</summary>
-    private static bool KeepsLauncher(TransactionJournal journal)
+    private static bool KeepsLauncher(TransactionJournal journal) => SavedDraft(journal)?.KeepDcsLauncher == true;
+
+    /// <summary>The applied profile's saved draft, or null when it cannot be read.</summary>
+    private static VrProfile? SavedDraft(TransactionJournal journal)
     {
         var saved = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase));
-        try { return saved is not null && File.Exists(saved.Path) && JsonData.Deserialize<VrProfile>(File.ReadAllText(saved.Path)).KeepDcsLauncher; }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return false; }
+        try { return saved is not null && File.Exists(saved.Path) ? JsonData.Deserialize<VrProfile>(File.ReadAllText(saved.Path)) : null; }
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>Every installed file still holds what the profile installed and every external dependency is unchanged;
