@@ -669,6 +669,32 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     Check(moveFrames == 8 && movePresent == 16 && moveWinChanges > 0 && moveTex > 100 && moveBad == 0 && moveZero == 0 &&
               moveCls == 0,
           what);
+    // Same right-eye fixture, now the full focus including its outer columns.
+    Check(cmask::sym::PrepareSamples(), "diagnostic count shaders compile");
+    helmetFrames(A, B, dA);
+    const auto standardBytes = A.F[3];
+    cmask::sym::g_helmetFlags = cmask::sym::kWhole | cmask::sym::kDiag;
+    for (int f = 0; f < 32; ++f) Frame(p, dt++);
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    bool complete = sl >= 0 && ReadAtlas(p, s.h, sl, a);
+    if (complete) {
+      const auto& m = s.h.slot[sl].view[3];
+      const auto k = CheckView(m, a, A, B, 3);
+      complete = m.winW == m.outW && m.winH == m.outH && k.symTex > 0 && !k.outside &&
+                 !k.idBad && !k.zeroBad && !k.clsBad && (hw || !k.nearOne);
+    }
+    Check(complete, "whole helmet: every focus texel extracted, correct classes and subtraction");
+    Check(cmask::sym::g_b.diagSrv && standardBytes == A.F[3] && !standardBytes.empty(),
+          "whole and diagnostics keep real focus bytes");
+    cmask::sym::g_helmetFlags = cmask::sym::kArmed;
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    Check(sl >= 0 && s.h.slot[sl].view[3].winW == 40 && standardBytes == A.F[3],
+          "switching back restores the standard cut and identical real image without reallocating");
+    cmask::sym::g_helmetFlags = 0;
     cmask::sym::g_capPeri = csy::default_capacity_periphery, cmask::sym::g_capFocus = csy::default_capacity_focus;
     cmask::ConfigureSymbology(true, true, false, false);
     for (int f = 0; f < 12; ++f) Frame(p, dt++);

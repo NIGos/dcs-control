@@ -134,5 +134,20 @@ with tempfile.TemporaryDirectory() as d:
     with contextlib.redirect_stdout(io.StringIO()):
         expect('CLI: no records gives 1', pose_drift.main([q]) == 1)
 
+def rec(result, key, y, dt):
+    return (f'seq=1 ms=2.0 tid=1 phase=I op=pose_drift result={result} dur_us=0 a={key} '
+            f'b={(y & 0x1fffff) << 21} c={(dt & 0xffffffff) | (2 << 32)}\n')
+
+
+sample = [rec(12, 123, 4000, -7700), rec(14, 123, 6000, -7700), rec(13, 123, -2000, 3400)]
+expect('planning records never create Q42 windows', not pose_drift.parse(sample + [rec(10, 0, 0, 0)])[0])
+row = pose_drift.helmet(sample)['pairs'][0]
+expect('right pair signed residual and offsets', row['residual'] < .001 and row['opposite'] > 1
+       and row['synthetic_ms'] == -7.7 and row['real_ms'] == 3.4 and row['mode'] == 2)
+expect('wrong real rejected', not pose_drift.helmet(sample[:2] + [rec(13, 124, 0, 0)])['pairs'])
+expect('repeat breaks a pair', not pose_drift.helmet(sample[:2] + ['op=presenter_submission c=0'] + sample[2:])['pairs'])
+pixel = 'helmet sample frame=16 view=3 flags=25 cut=0 class1=2 outside1=0 class2=9 outside2=1'
+expect('per-view sampled pixels', pose_drift.helmet_pixels([pixel, pixel])[0]['class2'] == 18)
+
 print(f'{failures} failed')
 sys.exit(1 if failures else 0)

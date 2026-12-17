@@ -130,6 +130,38 @@ namespace cdp = ::dcsvr_cockpit_depth;
 namespace cmv = ::dcsvr_motion;
 namespace csy = ::dcsvr_symbology;  // R95
 namespace sym {  // R95 (symbology.h)
+// Private allocation key, not shared memory. The v1 reader takes x/y/capW/capH
+// from each emission view. With one wide eye, stack the smaller focus over
+// the two peripheries in a single column. No second large empty square.
+struct Wide {
+  uint32_t side = 0, eyes = 0;
+  bool operator==(const Wide& b) const { return side == b.side && eyes == b.eyes; }
+};
+// Default packing stacks the periphery windows beside both focus windows.
+struct Pack {
+  uint32_t x[4] = {}, y[4] = {}, cap[4] = {}, W = 0, H = 0;
+};
+inline Pack MakePack(uint32_t cp, uint32_t cf, Wide wide = {}) {
+  Pack p;
+  p.x[0] = 0, p.y[0] = 0, p.x[1] = 0, p.y[1] = cp, p.x[2] = cp, p.y[2] = 0, p.x[3] = cp + cf, p.y[3] = 0;
+  p.cap[0] = p.cap[1] = cp, p.cap[2] = p.cap[3] = cf;
+  p.W = cp + 2 * cf;
+  p.H = std::max(2 * cp, cf);
+  if (wide.side > cf && wide.eyes) {
+    if (wide.eyes == 3) return MakePack(cp, wide.side);
+    const int big = wide.eyes == 1 ? 2 : 3;
+    const int otherEye = 5 - big;
+    p.x[otherEye] = 0;
+    p.y[0] = p.y[1] = cf;
+    p.x[1] = cp;
+    p.cap[big] = wide.side;
+    p.x[big] = std::max(cf, 2 * cp);
+    p.W = p.x[big] + wide.side;
+    p.H = std::max(wide.side, cf + cp);
+  }
+  return p;
+}
+
 bool CompileCs(pD3DCompile compile, std::string& err);
 bool MakeBase(ID3D11Device* dev);
 void ReleaseBase();
@@ -827,6 +859,7 @@ struct Res {
   ID3D11Texture2D* sSig = nullptr;
   ID3D11UnorderedAccessView* sSigUav = nullptr;
   bool haveSym = false;
+  sym::Wide wide{};
   uint32_t sCap[2] = {}, sW = 0, sH = 0;  // the capacities (periphery, focus) and the atlas size of this set
   // DCS's MV targets as SRVs (keyed by the resource; references held).
   struct MvSrv {
@@ -1278,6 +1311,7 @@ void ReleaseAtlas() {
   RelP(g_r.sSigUav);
   RelP(g_r.sSig);
   g_r.haveSym = false;
+  g_r.wide = {};
   g_r.sCap[0] = g_r.sCap[1] = g_r.sW = g_r.sH = 0;
   g_r.haveDepth = false;
   g_r.haveMotion = g_r.haveClass = false;
@@ -1458,11 +1492,12 @@ struct BuildKey {
   Layout L;
   bool depth = false, motion = false, cls = false;
   bool sym = false;           // R95: the symbology atlases (capacities sCap: periphery, focus)
+  sym::Wide wide{};
   uint32_t sCap[2] = {};
   bool focus = false, plane = false;  // revision 4: the focus views' rects, the depth plane (with motion)
   bool Same(const BuildKey& o) const {
     return dev == o.dev && L.Same(o.L) && depth == o.depth && motion == o.motion && cls == o.cls && sym == o.sym &&
-           sCap[0] == o.sCap[0] && sCap[1] == o.sCap[1] && focus == o.focus && plane == o.plane;
+           wide == o.wide && sCap[0] == o.sCap[0] && sCap[1] == o.sCap[1] && focus == o.focus && plane == o.plane;
   }
 };
 struct Built {
@@ -1503,6 +1538,7 @@ struct Built {
   ID3D11Texture2D* sSig = nullptr;
   ID3D11UnorderedAccessView* sSigUav = nullptr;
   bool haveSym = false;
+  sym::Wide wide{};
   uint32_t sCap[2] = {}, sW = 0, sH = 0;
   int64_t sUse0 = -1, sUse1 = -1;  // R97: DXGI local CurrentUsage at the request / the swap-in of a set with symbology
 };
@@ -1632,7 +1668,9 @@ bool BuildSet(Built& b) {
   // and the private textures sized for the larger capacity.
   if (b.key.sym) {
     const uint32_t cp = b.key.sCap[0], cf = b.key.sCap[1];
-    const uint32_t W = cp + 2 * cf, H = std::max(2 * cp, cf), cmax = std::max(cp, cf);
+    b.wide = b.key.wide;
+    const auto pk = sym::MakePack(cp, cf, b.wide);
+    const uint32_t W = pk.W, H = pk.H, cmax = std::max(std::max(cp, cf), b.wide.side);
     if (!cp || !cf || W > 16384 || H > 16384) return false;
     D3D11_TEXTURE2D_DESC ed = td;
     ed.Width = W;
@@ -2650,6 +2688,7 @@ void SwapIn(Built& b) {
     g_r.sPre = b.sPre, g_r.sPreSrv = b.sPreSrv;
     g_r.sAcc = b.sAcc, g_r.sAccSrv = b.sAccSrv, g_r.sAccUav = b.sAccUav;
     g_r.sSig = b.sSig, g_r.sSigUav = b.sSigUav;
+    g_r.wide = b.wide;
     g_r.sCap[0] = b.sCap[0], g_r.sCap[1] = b.sCap[1], g_r.sW = b.sW, g_r.sH = b.sH;
   }
   g_r.haveSym = b.haveSym;
@@ -2715,7 +2754,7 @@ void SwapIn(Built& b) {
       g_r.sSig->GetDesc(&sd);
       sigW = sd.Width, sigH = sd.Height;
     }
-    const sym::Vram vr = sym::VramOf(g_r.sW, g_r.sH, g_r.sCap[0], g_r.sCap[1], sigW, sigH);
+    const sym::Vram vr = sym::VramOf(g_r.sW, g_r.sH, g_r.sCap[0], std::max(g_r.sCap[1], g_r.wide.side), sigW, sigH);
     Log("cockpit mask: symbology companion atlas %ux%u RGBA16F + class R8_UINT (capacities periphery %u, focus %u); "
         "VRAM: shared %.1f MB (%d slots x (E %.1f + class %.1f)), private %.1f MB (the run-start snapshot %ux%u "
         "RGBA16F %.1f, the accumulator RGBA32F %.1f, the scan signatures %.1f (made at the first scan, sized to the views); "
@@ -2727,7 +2766,7 @@ void SwapIn(Built& b) {
     // whole set (process-wide: other allocations in that interval count too).
     const double MB = 1e6;
     const uint64_t eA = TexAlloc64k(g_r.sW, g_r.sH, 8), cA = TexAlloc64k(g_r.sW, g_r.sH, 1);
-    const uint32_t sn = std::max(g_r.sCap[0], g_r.sCap[1]);
+    const uint32_t sn = std::max(g_r.sCap[0], std::max(g_r.sCap[1], g_r.wide.side));
     const uint64_t pA = TexAlloc64k(sn, sn, 8), aA = TexAlloc64k(sn, sn, 16), gA = TexAlloc64k(512, 512, 4);
     Log("cockpit mask: symbology VRAM (generation %u): allocations (64 KiB placement estimate; D3D11 has no "
         "GetResourceAllocationInfo) E %llu B x %d, class %llu B x %d, snapshot %llu B, accumulator %llu B, signatures "
@@ -2764,7 +2803,7 @@ void Relayout() {
   // that is not wanted now stays in it (its block inactive), so its re-enable needs nothing new either.
   const bool cls = g_motionClass.load(std::memory_order_relaxed);
   const bool clsChange = wantMotion && g_r.haveMotion && g_r.haveClass != cls;
-  const bool capChange = wantSym && g_r.haveSym && (g_r.sCap[0] != capP || g_r.sCap[1] != capF);  // R95
+  const bool capChange = wantSym && g_r.haveSym && (g_r.sCap[0] != capP || g_r.sCap[1] != capF || !(g_r.wide == sym::g_wanted));
   if (g_r.haveLayout && g_r.layout.Same(L) && (!wantDepth || g_r.haveDepth) && (!wantMotion || g_r.haveMotion) &&
       (!wantFocus || g_r.haveFocus) && (!wantPlane || g_r.havePlane) && (!wantSym || g_r.haveSym) && !clsChange &&
       !capChange) {
@@ -2803,7 +2842,7 @@ void Relayout() {
     }
   }
   BuildKey key{s.dev, L, wantDepth, wantMotion, wantMotion && cls};
-  if (wantSym) key.sym = true, key.sCap[0] = capP, key.sCap[1] = capF;  // R95
+  if (wantSym) key.wide = sym::g_wanted, key.sym = true, key.sCap[0] = capP, key.sCap[1] = capF;  // R95
   // Revision 4: what is wanted, and what the set has now although its key is off (the larger set stays larger: an off
   // key never costs a generation by itself, 15. at the top).
   key.focus = wantFocus || (extOk && g_r.haveFocus && (L.views & 12u));
@@ -2865,6 +2904,15 @@ void Relayout() {
   }
   // A handle of a set with the larger motion atlases failed: laid out again with revision 3's at the next commit (the
   // set in use stays published). With those it is a failed set.
+  if (!b.ok && key.wide.eyes) {
+    // Never retire a working set because the optional upgrade failed.
+    ReleaseBuilt(b);
+    sym::g_wideFailed = true;
+    sym::g_wanted = {};
+    g_relayout = true;
+    Log("helmet: whole allocation failed, reverting to standard capacity until mission reset");
+    return;
+  }
   if (noHandle && (b.haveFocus || b.havePlane)) {
     LatchExtFailed(b.key);
     ReleaseBuilt(b);
@@ -4204,6 +4252,7 @@ void Commit(int64_t displayTime, bool paired, const XrFrameInfo* xr = nullptr) {
   if (f.skipped) g_mPrev.valid = false;  // R70: a frame without a commit breaks the MV chain
   covl::FrameEnd(f);  // R74b
   sym::FrameEnd(symCommitted);  // R95: its statistics ring, the learning from older frames
+  if (sym::UpdateWide()) g_relayout = true;
   PollTiming();
   PollDumps();
   PollFg();  // R71

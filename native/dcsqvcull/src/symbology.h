@@ -120,17 +120,37 @@ inline void NoteMissionEvent() { g_resetGen.fetch_add(1, std::memory_order_acq_r
 // Pure helpers (offline tested)
 // ---------------------------------------------------------------------------
 
-// The atlas packing (contract: the periphery windows stacked in one column, the focus windows beside it).
-struct Pack {
-  uint32_t x[4] = {}, y[4] = {}, cap[4] = {}, W = 0, H = 0;
-};
-inline Pack MakePack(uint32_t cp, uint32_t cf) {
-  Pack p;
-  p.x[0] = 0, p.y[0] = 0, p.x[1] = 0, p.y[1] = cp, p.x[2] = cp, p.y[2] = 0, p.x[3] = cp + cf, p.y[3] = 0;
-  p.cap[0] = p.cap[1] = cp, p.cap[2] = p.cap[3] = cf;
-  p.W = cp + 2 * cf;
-  p.H = std::max(2 * cp, cf);
-  return p;
+// Private V1 handshake with the loaded reader. Resolve under a short DLL
+// reference on the config thread. An older reader leaves all flags zero.
+constexpr unsigned kWhole = 1, kRelative = 2, kUnlocked = 4, kDiag = 8, kArmed = 16;
+std::atomic<unsigned> g_helmetFlags{0}, g_helmetViews{0};
+unsigned g_frameFlags = 0;
+Wide g_wanted{};
+bool g_wideFailed = false;
+bool PrepareSamples();
+void TickHelmet() {
+  const unsigned seen = g_helmetViews.load();
+  if (!seen && !g_helmetFlags.load()) return;
+  // A bound trial follows every key poll. Otherwise discovery only needs
+  // the normal configuration cadence. Always send a mission reset promptly.
+  static ULONGLONG next = 0;
+  const auto now = GetTickCount64();
+  if (seen && now < next && !(g_helmetFlags.load() & kArmed)) return;
+  next = seen ? now + 1000 : 0;
+  unsigned flags = 0;
+  HMODULE mod = nullptr;
+  if (GetModuleHandleExW(0, L"XR_APILAYER_XRFrameBridge_diagnostic.dll", &mod)) {
+    using Poll = unsigned (*)(unsigned);
+    if (auto poll = reinterpret_cast<Poll>(GetProcAddress(mod, "OFXR_HelmetControlV1"))) flags = poll(seen);
+    FreeLibrary(mod);
+  }
+  if (!seen) flags = 0;
+  if ((flags & kDiag) && !PrepareSamples()) flags &= ~kDiag;
+  if ((flags & kArmed) && flags != g_helmetFlags.load()) {
+    const unsigned mode = (flags & kUnlocked) ? 4 : (flags & kWhole) ? 3 : (flags & kRelative) ? 2 : 1;
+    Log("helmet comparison mode=%u flags=%u", mode, flags);
+  }
+  g_helmetFlags.store(flags);
 }
 
 // A box in view pixels, exclusive ends.
@@ -946,6 +966,7 @@ inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, u
 }
 // What a read-back frame's view was (the render thread's ring entry).
 struct StatMeta {
+  unsigned diag = 0;
   bool win = false, scan = false, hudOnly = false;
   bool clip = false;             // #64: the window was a cut helmet window (its edges cut symbols by design)
   bool angOk = false;            // the GPU had the view's FOV (the angles in the statistics are meaningful)
@@ -1147,7 +1168,7 @@ cbuffer P : register(b0) {
   float4 rot[3]; //      the tracking-space angles of the type 1 texels' groups
 };
 Texture2D<float4> hdr : register(t0);
-#if MODE == 0
+#if MODE == 0 || MODE == 4
 Texture2D<float4> pre : register(t1);
 RWTexture2D<float4> acc : register(u0);
 RWBuffer<uint> st : register(u1);
@@ -1196,7 +1217,19 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
   if (gi < 8) gs[gi] = 0;
   GroupMemoryBarrierWithGroupSync();
   uint base = atl.z * 32u;
-#if MODE == 0
+#if MODE == 4
+  // Diagnostic sample only. Count changes per run (including outside
+  // the window), never infer a pixel count from a changed 8x8 tile.
+  if (all(id.xy < box.zw)) {
+    uint2 xy = box.xy + id.xy;
+    if (any(asuint(hdr.Load(int3(xy,0))) != asuint(pre.Load(int3(id.xy,0))))) {
+      InterlockedAdd(gs[0], 1u);
+      if (any(xy < win.xy) || any(xy >= win.xy + win.zw)) InterlockedAdd(gs[1], 1u);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (gi < 2 && gs[gi]) InterlockedAdd(st[base + (TYPE == 2 ? 30u : 28u) + gi], gs[gi]);
+#elif MODE == 0
   if (id.x < win.z && id.y < win.w) {
     float4 h = hdr.Load(int3(win.xy + id.xy, 0));
     float4 a = pre.Load(int3(id.xy, 0));
@@ -1297,14 +1330,14 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 )";
 // cs[0..3]: accumulation type 1 first run, type 1, type 2 first run, type 2; cs[4] scan start; cs[5 / 6] scan end
 // of a type 1 / 2 run; cs[7] E from DCS's bytes after the tone-map draw (t0 = its target).
-constexpr int kCsN = 8;
+constexpr int kCsN = 10;  // 8/9: sampled class 1/2 counts
 std::vector<uint8_t> g_blob[kCsN];
 
-bool CompileCs(pD3DCompile compile, std::string& err) {
-  const char* mode[kCsN] = {"0", "0", "0", "0", "1", "2", "2", "3"};
-  const char* type[kCsN] = {"1", "1", "2", "2", "1", "1", "2", "1"};
-  const char* init[kCsN] = {"1", "0", "1", "0", "0", "0", "0", "0"};
-  for (int i = 0; i < kCsN; ++i) {
+bool CompileRange(pD3DCompile compile, std::string& err, int begin, int end) {
+  const char* mode[kCsN] = {"0", "0", "0", "0", "1", "2", "2", "3", "4", "4"};
+  const char* type[kCsN] = {"1", "1", "2", "2", "1", "1", "2", "1", "1", "2"};
+  const char* init[kCsN] = {"1", "0", "1", "0", "0", "0", "0", "0", "0", "0"};
+  for (int i = begin; i < end; ++i) {
     const D3D_SHADER_MACRO defs[] = {{"MODE", mode[i]}, {"TYPE", type[i]}, {"INIT", init[i]}, {nullptr, nullptr}};
     ID3DBlob* code = nullptr;
     ID3DBlob* e = nullptr;
@@ -1326,10 +1359,29 @@ bool CompileCs(pD3DCompile compile, std::string& err) {
 }
 
 // ---------------------------------------------------------------------------
+// Keep diagnostic compilation off the render thread and out of normal startup.
+// Compile() keeps d3dcompiler loaded. These two blobs are published by the
+// release of g_helmetFlags, and are immutable after that.
+bool CompileCs(pD3DCompile compile, std::string& err) { return CompileRange(compile, err, 0, 8); }
+bool PrepareSamples() {
+  static const bool ready = [] {
+    HMODULE m = GetModuleHandleW(L"d3dcompiler_47.dll");
+    auto compile = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
+    std::string error;
+    if (compile && CompileRange(compile, error, 8, kCsN)) return true;
+    Log("helmet samples unavailable: %s", error.c_str());
+    return false;
+  }();
+  return ready;
+}
+
 // Base objects (made with cockpit_mask.h's EnsureBase: the config thread at the install, or the first capture)
 // ---------------------------------------------------------------------------
 constexpr UINT kCbBytes = 128;  // the compute constants P (8 x 16 bytes; R97: + the FOV and the rotation)
 struct Base {
+  ID3D11Texture2D* diag = nullptr;
+  ID3D11ShaderResourceView* diagSrv = nullptr;
+  uint32_t diagW = 0, diagH = 0;
   ID3D11ComputeShader* cs[kCsN] = {};
   ID3D11Buffer* cb[kViews] = {};    // the views' compute constants (P above)
   ID3D11Buffer* psCb[kViews] = {};  // the views' pixel-shader constants (color_pass.h's cbQvSym)
@@ -1364,6 +1416,8 @@ void MakeQueriesB(ID3D11Device* dev) {
   }
 }
 void ReleaseBase() {
+  RelP(g_b.diagSrv);
+  RelP(g_b.diag);
   for (auto*& c : g_b.cs) RelP(c);
   for (auto*& b : g_b.cb) RelP(b);
   for (auto*& b : g_b.psCb) RelP(b);
@@ -1375,7 +1429,7 @@ void ReleaseBase() {
 }
 bool MakeBase(ID3D11Device* dev) {
   ReleaseBase();
-  for (int i = 0; i < kCsN; ++i)
+  for (int i = 0; i < 8; ++i)
     if (g_blob[i].empty() || FAILED(dev->CreateComputeShader(g_blob[i].data(), g_blob[i].size(), nullptr, &g_b.cs[i])))
       return false;
   D3D11_BUFFER_DESC bd{};
@@ -1424,11 +1478,39 @@ struct Learn : Field {
   ID3D11RenderTargetView* rtv = nullptr;  // R99: the RTV the target was learnt through (reference: its pointer is unique)
 };
 Learn g_l[kViews];
+inline Wide Wanted(unsigned flags, unsigned views, const Learn* learn, uint32_t normal) {
+  Wide w{};
+  if (flags & (kWhole | kArmed)) {
+    for (int v = 2; v < 4; ++v) {
+      if (!(views & (1u << v))) continue;
+      const uint32_t side = std::max(learn[v].bw, learn[v].bh);
+      if (side > normal && side <= kTile * kScanTiles) {
+        w.side = std::max(w.side, side);
+        w.eyes |= 1u << (v - 2);
+      }
+    }
+  }
+  return w;
+}
+// Keep using the previous valid atlas throughout the asynchronous build.
+// Pre-warm only for an explicitly bound comparison, retain until mission reset.
+bool UpdateWide() {
+  if (g_wideFailed) return false;
+  if (!g_wanted.eyes && !(g_frameFlags & (kWhole | kArmed))) return false;
+  const auto next = Wanted(g_frameFlags, g_helmetViews.load(), g_l, g_capFocus.load());
+  if (next == g_wanted) return false;
+  g_wanted = next;
+  return true;
+}
+inline bool WholeView(unsigned flags, unsigned views, int v, const Learn& l, uint32_t cap) {
+  return v >= 2 && (flags & kWhole) && (views & (1u << v)) && l.bw && l.bh && l.bw <= cap && l.bh <= cap;
+}
 AlphaHold g_alphaHold;  // render thread: emission_flags::alpha_valid as published
 uint32_t g_alphaGen = 0;  // the generation g_alphaHold belongs to (R97: its latch lasts the generation)
 csy::FocusLayout g_lastFocus{};  // the last frame's focus layout (a frame without poses publishes it again)
 // Per view, this frame.
 struct FrameView {
+  bool sample = false;
   bool seen = false;       // its OverlayHDRPass began this frame (the record is this frame's)
   bool armed = false;      // its replay's records are reported (window, scan or the target learnt)
   bool win = false, overflow = false, scan = false, learnOnly = false;
@@ -1557,6 +1639,11 @@ void ReleaseTargets() {
 // Everything learnt dropped (a mission event, the install). R97: the alpha flag's latch stays (it lasts the
 // generation); its qualifying run restarts.
 void ResetLearn() {
+  g_helmetViews.store(0);
+  RelP(g_b.diagSrv);
+  RelP(g_b.diag);
+  g_b.diagW = g_b.diagH = 0;
+  g_wideFailed = false;
   for (Learn& l : g_l) static_cast<Field&>(l) = Field{};
   g_alphaHold.run = 0;
   g_voteWinOk = false;
@@ -1588,6 +1675,7 @@ void TsEnd(int op) {
 
 // cockpit_mask.h BeginFrame (the frame's first capture): this frame's view records start empty.
 void FrameBegin() {
+  g_frameFlags = g_helmetFlags.load();
   for (FrameView& f : g_fv) f = FrameView{};
   g_watch = -1;
   g_tsOps = 0;
@@ -1758,7 +1846,7 @@ void PassBegin(int v) {
     ResetLearn();
   }
   Learn& L = g_l[v];
-  const Pack pk = MakePack(g_r.sCap[0], g_r.sCap[1]);
+  const Pack pk = MakePack(g_r.sCap[0], g_r.sCap[1], g_r.wide);
   if (!L.tgtOk) {  // the target is learnt at the replay's first record; windows from the next frame on
     fv.armed = fv.learnOnly = true;
     ckipd::ocpu::g_symViews |= 1u << v;
@@ -1777,7 +1865,11 @@ void PassBegin(int v) {
   const bool headOk = FrameHeadDir(head);  // R2 #3: the cut window's centre
   // REVIEW_R3 #1: a focus view with eye tracking centres it on the gaze (the periphery stays on the head)
   const double* ctr = WindowCentreDir(v, fv.pose, v >= 2 ? FrameGaze(v) : nullptr, headOk ? head : nullptr, centre);
-  const WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, pk.cap[v], g_frameN, ctr);
+  // Keep the normal learner independent of the experiment (instant return
+  // to the original hold/clip). Full bounds also cover a sudden gaze jump.
+  WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, g_r.sCap[v >= 2], g_frameN, ctr);
+  const bool whole = (g_frameFlags & kWhole) && WholeView(g_frameFlags, g_helmetViews.load(), v, L, pk.cap[v]);
+  if (whole) w = {true, false, 0, 0, L.bw, L.bh};
   if ((g_frameN + static_cast<uint64_t>(v)) % 64 == 0) {  // the centre for the log, sampled (a projection per view)
     int cx = -1, cy = -1;
     bool onAxis = false;
@@ -1793,9 +1885,9 @@ void PassBegin(int v) {
   } else if (w.any) {
     fv.win = true;
     fv.wx = w.x, fv.wy = w.y, fv.ww = w.w, fv.wh = w.h;
-    fv.hudOnly = L.hudOnly;
-    fv.clip = L.helClip;
-    fv.helFirst = L.helFirst;
+    fv.hudOnly = !whole && L.hudOnly;
+    fv.clip = !whole && L.helClip;
+    fv.helFirst = !whole && L.helFirst;
     g_viewsWin++;
     if (fv.hudOnly) g_hudOnlyViews++;
     if (fv.clip) g_helClipViews++;  // #64
@@ -1962,11 +2054,38 @@ void RunSym(ID3D11ComputeShader* cs, ID3D11Buffer* cb, ID3D11ShaderResourceView*
 // extent is learnt from the scans while it is left out).
 // #64 R2 #4: a HUD (type 1) run likewise only outside the helmet-first fallback.
 inline bool AccRun(const FrameView& fv, int t) { return fv.win && (t == 1 ? !fv.helFirst : !fv.hudOnly); }
+// Once per 16 frames with diagnostics enabled. Grow only, never wait on a
+// readback. The four unused words of the existing stats ring carry counts.
+bool DiagSnapshot(const Learn& l) {
+  for (int i = 8; i < kCsN; ++i)
+    if (!g_b.cs[i] && (g_blob[i].empty() ||
+        FAILED(g_r.dev->CreateComputeShader(g_blob[i].data(), g_blob[i].size(), nullptr, &g_b.cs[i])))) return false;
+  if (g_b.diagW < l.bw || g_b.diagH < l.bh) {
+    RelP(g_b.diagSrv);
+    RelP(g_b.diag);
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = std::max(g_b.diagW, l.bw);
+    d.Height = std::max(g_b.diagH, l.bh);
+    d.SampleDesc.Count = d.ArraySize = d.MipLevels = 1;
+    d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    g_b.diagW = g_b.diagH = 0;
+    if (FAILED(g_r.dev->CreateTexture2D(&d, nullptr, &g_b.diag)) ||
+        FAILED(g_r.dev->CreateShaderResourceView(g_b.diag, nullptr, &g_b.diagSrv))) return false;
+    g_b.diagW = d.Width;
+    g_b.diagH = d.Height;
+  }
+  const D3D11_BOX src{l.bx, l.by, 0, l.bx + l.bw, l.by + l.bh, 1};
+  g_s.ctx->CopySubresourceRegion(g_b.diag, 0, 0, 0, 0, l.tex, l.sub, &src);
+  return true;
+}
 void RunStart(int v, int t) {
+  if (t == 2 && !(g_helmetViews.load() & (1u << v))) g_helmetViews.fetch_or(1u << v);
   FrameView& fv = g_fv[v];
   const Learn& L = g_l[v];
   ID3D11DeviceContext* c = g_s.ctx;
   int op;
+  fv.sample = (g_frameFlags & kDiag) && (g_frameN % 16 == 0) && DiagSnapshot(L);
   if (AccRun(fv, t)) {
     TsBegin(op, kGCopy);
     const D3D11_BOX b{L.bx + fv.wx, L.by + fv.wy, 0, L.bx + fv.wx + fv.ww, L.by + fv.wy + fv.wh, 1};
@@ -1998,6 +2117,9 @@ void RunEnd(int v, int t) {
            (ty + 7) / 8, true);
     TsEnd(op);
   }
+  if (fv.sample)
+    RunSym(g_b.cs[7 + t], g_b.cb[v], L.srv, g_b.diagSrv, nullptr, g_b.statUav, nullptr,
+           (L.bw + 7) / 8, (L.bh + 7) / 8, true);
   ++fv.runs;
   g_runs++;
 }
@@ -2178,6 +2300,11 @@ void ProcessStats(const RingMeta& m, const uint32_t* w) {
       continue;
     }
     LearnCount n;
+    if (sm.diag) {
+      const auto* d = w + v * kStatU + 28;
+      Log("helmet sample frame=%llu view=%d flags=%u cut=%u class1=%u outside1=%u class2=%u outside2=%u",
+          static_cast<unsigned long long>(sm.frame), v, sm.diag, unsigned(sm.clip), d[0], d[1], d[2], d[3]);
+    }
     verdict[v] = LearnStats(L, sm, w + v * kStatU, n);
     g_learnCol += n.col, g_learnHel += n.hel, g_edges += n.edges;
   }
@@ -2218,6 +2345,7 @@ void FrameEnd(bool committed) {
         m.armed[v] = f.armed && !f.tgtBad && !f.learnOnly;
         m.seen[v] = f.seen;
         s.win = f.win, s.scan = f.scan, s.hudOnly = f.hudOnly;
+        s.diag = f.sample ? g_frameFlags : 0;
         s.clip = f.clip;  // #64
         s.angOk = f.pose.ok;
         s.pose = f.pose;
@@ -2326,7 +2454,7 @@ bool Commit(const Frame& f, uint64_t seq, int64_t displayTime, bool paired, cons
   CpuScope cpu(kCCommit);
   csy::EmissionSlot& s = g_shdr.slot[f.slot];
   s = csy::EmissionSlot{};
-  const Pack pk = MakePack(g_r.sCap[0], g_r.sCap[1]);
+  const Pack pk = MakePack(g_r.sCap[0], g_r.sCap[1], g_r.wide);
   // The FOVs: DCS's submitted (the image's); for composition the pupil shift layer's originals when it has them.
   const bool poses = paired && xr && xr->poses && xr->viewCount > 0;
   const uint32_t nv = poses ? std::min<uint32_t>(xr->viewCount, 4) : 0;

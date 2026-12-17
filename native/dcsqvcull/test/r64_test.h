@@ -345,7 +345,30 @@ void TestBackoff() {
   Check(slow && reset, what);
 }
 
+inline void TestWhole() {
+  sy::Learn l[4]{};
+  l[2].bw = l[3].bw = kFW;
+  l[2].bh = l[3].bh = kFH;
+  const auto base = sy::MakePack(512, 1024);
+  const auto off = sy::MakePack(512, 1024, sy::Wanted(0, 8, l, 1024));
+  Check(!memcmp(&off, &base, sizeof(base)) && !sy::Wanted(sy::kWhole, 0, l, 1024).eyes,
+        "helmet disabled or absent: unchanged pack");
+  for (unsigned eyes : {1u,2u,3u}) {
+    const auto pk = sy::MakePack(512, 1024, sy::Wanted(sy::kWhole, eyes << 2, l, 1024));
+    bool ok = true;
+    for (int i = 0; i < 4; ++i) {
+      ok &= pk.x[i] + pk.cap[i] <= pk.W && pk.y[i] + pk.cap[i] <= pk.H;
+      if (i >= 2) ok &= sy::WholeView(sy::kWhole, eyes << 2, i, l[i], pk.cap[i]) == !!((eyes << 2) & (1u << i));
+      for (int j = 0; j < i; ++j)
+        ok &= pk.x[i]+pk.cap[i] <= pk.x[j] || pk.x[j]+pk.cap[j] <= pk.x[i] ||
+              pk.y[i]+pk.cap[i] <= pk.y[j] || pk.y[j]+pk.cap[j] <= pk.y[i];
+    }
+    Check(ok, "helmet whole atlas: complete and disjoint");
+  }
+}
+
 inline void Run() {
+  TestWhole();
   printf("-- #64 helmet symbology with frame generation --\n");
   TestClipWindow();
   TestDecide();
