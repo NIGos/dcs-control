@@ -135,6 +135,7 @@ struct HudRotation {
     // in its own frame. Needs the tangents above; takes the place of
     // `helmet_by_tangents` (identity: the same mapping).
     bool helmet_rotate{};
+    bool omit_helmet{}; // 0242, synthetic outputs only
     std::array<float, 4> helmet_to_source{0.0F, 0.0F, 0.0F, 1.0F};
 };
 

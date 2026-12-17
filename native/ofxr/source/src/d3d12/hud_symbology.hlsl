@@ -234,7 +234,7 @@ void readd_parts(float2 uv, out float4 collimated, out float2 collimated_uv, out
         helmet_uv = same_tangent_uv(uv);
     }
     helmet = float4(0.0, 0.0, 0.0, 0.0);
-    if (helmet_visible) {
+    if (helmet_visible && (Flags & 128u) == 0u) { // 0242: omit class 2 in both additive and coverage paths
         helmet = eye_emission(helmet_uv, 4u);
     }
 }

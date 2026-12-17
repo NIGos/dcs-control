@@ -125,6 +125,11 @@ struct OpenXrFpsOverlay::Impl {
     int fg_joystick{-1};
     bool fg_was_down{};
     FgModeKeyHandler fg_handler;
+    DiagnosticHotkey helmet_hotkey;
+    int helmet_joystick{-1};
+    bool helmet_was_down{};
+    HelmetKeyHandler helmet_handler;
+    bool helmet_flash{};
     std::string flash_text;
     std::int64_t flash_until{};
     [[nodiscard]] bool flashing(std::int64_t now) const noexcept { return flash_until != 0 && now < flash_until; }
@@ -620,7 +625,21 @@ struct OpenXrFpsOverlay::Impl {
             fg_was_down = down;
             if (pressed && game_in_foreground()) {
                 try {
+                    helmet_flash = false;
                     flash_text = fg_handler();
+                    flash_until = now + 2'500'000'000LL;
+                    next_refresh = now;
+                } catch (...) {}
+            }
+        }
+        if (helmet_handler && helmet_hotkey.set()) {
+            const bool down = key_down(helmet_hotkey, helmet_joystick);
+            const bool pressed = down && !helmet_was_down;
+            helmet_was_down = down;
+            if (pressed && game_in_foreground()) {
+                try {
+                    helmet_flash = true;
+                    flash_text = helmet_handler(true);
                     flash_until = now + 2'500'000'000LL;
                     next_refresh = now;
                 } catch (...) {}
@@ -633,6 +652,9 @@ struct OpenXrFpsOverlay::Impl {
             next_refresh = now;
         }
         if (now < next_refresh) return false;
+        if (helmet_flash && flashing(now)) {
+            try { flash_text = helmet_handler(false); } catch (...) {}
+        }
         next_refresh = now + 250'000'000;
         return true;
     }
@@ -877,6 +899,7 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
     // DCS Control (0228): the frame generation key (read once a handler is set).
     if (!parse_diagnostic_hotkey(environment("DCSVR_FG_HOTKEY"), impl_->fg_hotkey)) impl_->fg_hotkey = {};
+    if (!parse_diagnostic_hotkey(environment("DCSVR_HELMET_HOTKEY"), impl_->helmet_hotkey)) impl_->helmet_hotkey = {};
     // DCS Control (0227): a joystick button for the panel's key.
     try {
         auto joysticks = std::make_unique<JoystickButtons>();
@@ -884,6 +907,8 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
             impl_->hotkey_joystick = joysticks->watch(impl_->hotkey.joy_vendor, impl_->hotkey.joy_product, impl_->hotkey.joy_button);
         if (impl_->fg_hotkey.joystick()) // DCS Control (0228)
             impl_->fg_joystick = joysticks->watch(impl_->fg_hotkey.joy_vendor, impl_->fg_hotkey.joy_product, impl_->fg_hotkey.joy_button);
+        if (impl_->helmet_hotkey.joystick()) // DCS Control (0242)
+            impl_->helmet_joystick = joysticks->watch(impl_->helmet_hotkey.joy_vendor, impl_->helmet_hotkey.joy_product, impl_->helmet_hotkey.joy_button);
         if (joysticks->start()) impl_->joysticks = std::move(joysticks);
     } catch (...) {}
 }
@@ -955,6 +980,14 @@ void OpenXrFpsOverlay::set_vram_status(const VramStatus& status, bool show) noex
 void OpenXrFpsOverlay::set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept {
     try { std::scoped_lock lock(impl_->mutex); impl_->fg_handler = std::move(handler); }
     catch (...) {}
+}
+bool OpenXrFpsOverlay::set_helmet_key_handler(HelmetKeyHandler handler) noexcept {
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        if (!impl_->helmet_hotkey.set()) return false;
+        impl_->helmet_handler = std::move(handler);
+        return true;
+    } catch (...) { return false; }
 }
 bool OpenXrFpsOverlay::diagnostic_visible() const noexcept {
     std::scoped_lock lock(impl_->mutex);

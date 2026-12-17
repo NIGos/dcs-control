@@ -1380,6 +1380,11 @@ void test_hud_synthesis(Gpu& gpu) {
         hud_synthesis_frame(gpu, still, true, 1), hud_synthesis_frame(gpu, still, true, 2)};
     const auto on = hud_synthesize(gpu, frame_a, frame_a, true, still_frames);
     require(on.current == frame_a, "hud synthesis: the real frame's copy changed");
+    xrfg::D3D12HudDisplayPoses no_helmet{};
+    no_helmet.mode = 5;
+    const auto hud_only = hud_synthesize(gpu, frame_a, frame_a, true,
+        {hud_synthesis_frame(gpu, still, true, 1), hud_synthesis_frame(gpu, still, true, 2)}, false, &no_helmet);
+    require(hud_only.synthetic == on.synthetic && hud_only.current == on.current, "mode 5 changed class 1");
     const auto& counters = *still_frames[1]->counters;
     require(counters.hud_views.load() == 2 && counters.hud_from_current.load() == 2 &&
             counters.hud_from_previous.load() == 0 && counters.hud_fallback_views.load() == 0,
@@ -3368,6 +3373,20 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
     const auto turned_frames = frames();
     const auto locked = hud_synthesize(gpu, frame, frame, true, turned_frames, false, &turned);
     require(locked.current == frame, "helmet lock synthesis: the real frame's copy changed");
+    // 0242: two non-zero but equal drags must cancel. Missing R
+    // must keep every 0230 byte even for a non-identity synthetic pose.
+    auto relative = turned;
+    relative.relative = true;
+    relative.real = turned.eyes[0];
+    const auto aligned = hud_synthesize(gpu, frame, frame, true, frames(), false, &relative);
+    require(aligned.synthetic == plain.synthetic && aligned.current == frame, "equal drag must cancel");
+    for (auto& q : relative.real) q = {0,0,0,0};
+    const auto fallback = hud_synthesize(gpu, frame, frame, true, frames(), false, &relative);
+    require(fallback.synthetic == locked.synthetic && fallback.current == locked.current, "invalid R changed 0230 bytes");
+    relative.relative = false;
+    relative.real = turned.eyes[0];
+    const auto disabled = hud_synthesize(gpu, frame, frame, true, frames(), false, &relative);
+    require(disabled.synthetic == locked.synthetic && disabled.current == locked.current, "disabled B changed 0230 bytes");
     const auto& counters = *turned_frames[1]->counters;
     const double mean_mdeg = static_cast<double>(counters.hud_helmet_angle_mdeg.load()) / 2.0;
     require(counters.hud_helmet_locked.load() == 2 && std::abs(mean_mdeg - 4500.0) < 2.0 &&
@@ -3402,8 +3421,32 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
         }
         return sum > 0.0 ? weighted / sum : -1.0;
     };
+    namespace hl = xrfg::helmet_head_lock;
+    auto omit = none;
+    omit.mode = 5;
+    const auto hidden = hud_synthesize(gpu, frame, frame, true, frames(), false, &omit);
+    require(centroid(hidden.synthetic) < 0 && hidden.current == frame, "mode 5 left the helmet or changed R");
+    for (int fail : {0, 1, -1}) {
+        hl::trial.reset();
+        hl::fail_reserve_role_for_tests.store(fail);
+        auto warm = turned;
+        warm.reserve_views = 8;
+        const auto tried = hud_synthesize(gpu, frame, frame, true, frames(), false, &warm);
+        require(tried.current == locked.current && tried.synthetic == locked.synthetic, "prewarm changed 0230");
+        require(hl::trial.failed.load() == (fail >= 0) && hl::trial.ready.load() == (fail < 0 ? 8u : 0u),
+            "optional backup failure or readiness");
+    }
+    hl::trial.reset();
     const double at_plain = centroid(plain.synthetic);
     const double at_locked = centroid(locked.synthetic);
+    // Opposite drags, like an early S and late R. +3 minus -1.5 degrees
+    // must move the generated bar exactly as far as 0230 at +4.5.
+    relative.relative = true;
+    for (auto& q : relative.eyes[0]) q = {0, std::sin(angle / 3), 0, std::cos(angle / 3)};
+    for (auto& q : relative.real) q = {0, -std::sin(angle / 6), 0, std::cos(angle / 6)};
+    const auto split = hud_synthesize(gpu, frame, frame, true, frames(), false, &relative);
+    require(std::abs(centroid(split.synthetic) - at_locked) < .02 && split.current == frame,
+        "pair-relative early/late sign or real bytes");
     // Nothing moves but the bar: every pixel away from both places is the same.
     const double shift = expected - 61.5;
     int changed_elsewhere = 0;

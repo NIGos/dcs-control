@@ -840,6 +840,11 @@ struct D3D12HudDisplayPoses {
     bool requested{};
     std::array<bool, 2> valid{};
     std::array<std::array<Quaternion, 2>, 2> eyes{};
+    bool relative{};
+    std::array<Quaternion, 2> real{};
+    std::uint64_t trace_time{}; // 0242: pair id while pose_drift is on
+    std::uint64_t trial_time{};
+    unsigned mode{}, reserve_views{};
 };
 
 // DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`). Given, the pair's fractions are taken as

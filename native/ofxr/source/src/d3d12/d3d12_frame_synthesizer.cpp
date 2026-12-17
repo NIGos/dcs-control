@@ -2636,6 +2636,7 @@ struct D3D12FrameSynthesizer::Impl {
     // cleaned) without its synthesis list (which puts it back) yet.
     std::array<ComPtr<ID3D12Resource>, 2> hud_backup{};
     std::array<std::uint64_t, 2> hud_backup_bytes{};
+    unsigned helmet_reserved{};
     bool hud_restore_armed{};
     // DCS Control (0056): the pair being submitted's removal and restore, as
     // far as the flight log is concerned (result=24): a removal in place
@@ -7080,16 +7081,18 @@ struct D3D12FrameSynthesizer::Impl {
     // backup made again is logged again (result=22, replacing the old one in
     // the owner's total); slots whose pairs used the old one keep it alive.
     // False (for the session, as 0049's clean copies) where one cannot be.
-    [[nodiscard]] bool ensure_hud_backups(UINT width, UINT height, UINT views) noexcept {
-        for (std::size_t role = 0; role < hud_backup.size(); ++role) {
+    [[nodiscard]] bool ensure_hud_backups(UINT width, UINT height, UINT views, bool optional = false,
+        bool prewarm = false) noexcept {
+        const auto make = [&](unsigned role, ComPtr<ID3D12Resource>& made) {
             ComPtr<ID3D12Resource>& backup = hud_backup[role];
             D3D12_RESOURCE_DESC old{};
             if (backup) {
                 old = backup->GetDesc();
                 if (old.Width >= width && old.Height >= height && old.DepthOrArraySize >= views) {
-                    continue;
+                    return true;
                 }
             }
+            if (prewarm && helmet_head_lock::fail_reserve_role_for_tests.load() == static_cast<int>(role)) return false;
             const UINT made_width = std::max<UINT>(
                 hud_clean_window_side(width, static_cast<UINT>(image_description.Width)), static_cast<UINT>(old.Width));
             const UINT made_height =
@@ -7099,18 +7102,22 @@ struct D3D12FrameSynthesizer::Impl {
                 made_width, made_height, hud_typeless_format(view_format), D3D12_RESOURCE_FLAG_NONE);
             description.DepthOrArraySize =
                 static_cast<UINT16>(std::max<UINT>(std::max<UINT>(views, 1U), old.DepthOrArraySize));
-            ComPtr<ID3D12Resource> made;
             if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
                     D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(made.GetAddressOf())))) {
-                hud_passes_failed = true;
                 return false;
             }
             made->SetName(L"OFXR HUD Symbology Window Backup");
-            hud_backup_bytes[role] = log_hud_allocation(HudAllocationKind::clean_window, description,
-                static_cast<std::uint32_t>(role) + 1U, D3D12_HEAP_TYPE_DEFAULT, hud_backup_bytes[role]);
-            backup = std::move(made);
+            return true;
+        };
+        const bool ok = helmet_head_lock::grow_pair(hud_backup, make, [&](unsigned role, const auto& made) {
+            hud_backup_bytes[role] = log_hud_allocation(HudAllocationKind::clean_window, made->GetDesc(),
+                role + 1U, D3D12_HEAP_TYPE_DEFAULT, hud_backup_bytes[role]);
+        });
+        if (!ok) {
+            if (optional) helmet_head_lock::trial.failed.store(true);
+            else hud_passes_failed = true;
         }
-        return true;
+        return ok;
     }
 
     // DCS Control (0055): the slot's restore list (the NVIDIA path), made at
@@ -7309,9 +7316,23 @@ struct D3D12FrameSynthesizer::Impl {
         if (needed_views == 0) {
             return true; // no rectangle: nothing taken out, nothing to put back
         }
-        if (!ensure_hud_backups(needed_width, needed_height, needed_views)) {
+        // 0242: standard pair first, then optional full-image backups. Never
+        // latch the session failure on a wide frame crossing a layout change.
+        const bool wide = pair_hud_display.reserve_views && (foveated_focus_layer() || !foveated_linked());
+        if (!ensure_hud_backups(needed_width, needed_height, needed_views, wide)) {
             hud_pair.in_place = false;
             return false;
+        }
+        if (wide && !helmet_head_lock::trial.failed.load()) {
+            unsigned mask = 0;
+            for (UINT i = 0; i < current_source.view_count; ++i) {
+                const auto eye = cockpit_mask_eye(current_source.views[i], i);
+                if (eye < 2) mask |= (4U << eye) & pair_hud_display.reserve_views;
+            }
+            if ((mask & ~helmet_reserved) &&
+                ensure_hud_backups(width, height, current_source.view_count, true, true)) helmet_reserved |= mask;
+            if (mask && (helmet_head_lock::trial.ready.load() & mask) != mask)
+                helmet_head_lock::trial.ready.fetch_or(mask & helmet_reserved);
         }
         slot.hud_backups = hud_backup;
         if (backend == D3D12OpticalFlowBackend::nvidia) {
@@ -7524,6 +7545,13 @@ struct D3D12FrameSynthesizer::Impl {
             }
             return;
         }
+        // Full clean copies already cover the entire image.
+        if (pair_hud_display.reserve_views && (foveated_focus_layer() || !foveated_linked())) {
+            for (UINT i = 0; i < view_count; ++i) {
+                const auto eye = cockpit_mask_eye(target_views[i], i);
+                if (eye < 2) helmet_head_lock::trial.ready.fetch_or(pair_hud_display.reserve_views & (4U << eye));
+            }
+        }
         int previous_entry = -1;
         for (int entry = 0; entry < static_cast<int>(hud_clean.size()); ++entry) {
             if (hud_clean[entry].serial != 0 && hud_clean[entry].serial == previous_source.ticket.serial &&
@@ -7689,14 +7717,18 @@ struct D3D12FrameSynthesizer::Impl {
                 // DCS Control (0230): the helmet symbology head-locked on the
                 // headset, from the eye's predicted orientation at this
                 // output's display time (none: as above).
+                rotation.omit_helmet = pair_hud_display.mode == 5 && !output_is_current(output);
                 bool helmet_locked = false;
                 double helmet_angle = 0.0;
                 if (!output_is_current(output) && output < pair_hud_display.valid.size() &&
                     pair_hud_display.valid[output] && eye < 2U) {
                     const Quaternion& display = pair_hud_display.eyes[output][eye];
                     const Quaternion& target = target_views[index].pose.orientation;
-                    if (const auto q = helmet_head_lock::target_to_display(
-                            {display.x, display.y, display.z, display.w}, {target.x, target.y, target.z, target.w})) {
+                    const Quaternion& real = pair_hud_display.real[eye];
+                    const helmet_head_lock::Quat r{real.x, real.y, real.z, real.w};
+                    if (const auto q = helmet_head_lock::lookup(
+                            {display.x, display.y, display.z, display.w}, {target.x, target.y, target.z, target.w},
+                            pair_hud_display.relative ? &r : nullptr)) {
                         rotation.helmet_rotate = true;
                         rotation.helmet_to_source = {q->x, q->y, q->z, q->w};
                         rotation.helmet_by_tangents = false;
@@ -7711,6 +7743,42 @@ struct D3D12FrameSynthesizer::Impl {
                     srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
                     hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
                     clean, rotation, with_alpha, &helmet_rotated);
+                if (pair_hud_display.trial_time && eye < 2 && output == 0 && recorded && from_current) {
+                    const unsigned mode = pair_hud_display.mode;
+                    const bool correct = mode == 5 ? rotation.omit_helmet : mode == 4 ? !helmet_rotated :
+                        helmet_rotated && (mode == 1 || pair_hud_display.relative);
+                    for (unsigned v = eye; correct && v < 4; v += 2) {
+                        if (foveated_linked() && (v >= 2) != foveated_focus_layer()) continue;
+                        const auto& m = frame.hud_symbology.views[v];
+                        if (!m.present) continue;
+                        if (mode == 3 && v >= 2) {
+                            const auto full = [](const auto& view) {
+                                return view.present && view.window_width == view.out_width &&
+                                    view.window_height == view.out_height;
+                            };
+                            if (!full(m) || !full(previous_frame->hud_symbology.views[v])) continue;
+                        }
+                        helmet_head_lock::trial.drew[v].store(pair_hud_display.trial_time);
+                    }
+                }
+                if (pair_hud_display.trace_time && eye == 1 && output == 0 && recorded) {
+                    // Baseline lookup also in mode 2/3, to score the same
+                    // predicted 0230 split on these very pairs.
+                    if (pair_hud_display.valid[0]) {
+                        const auto& s = pair_hud_display.eyes[0][1];
+                        const auto& t = target_views[index].pose.orientation;
+                        if (const auto base = helmet_head_lock::target_to_display({s.x,s.y,s.z,s.w}, {t.x,t.y,t.z,t.w}))
+                            bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
+                                foveated_focus_layer() ? 17 : 16, pair_hud_display.trace_time,
+                                helmet_head_lock::pack(*base), 0);
+                    }
+                    const auto& q = rotation.helmet_to_source;
+                    const auto actual = helmet_rotated ? helmet_head_lock::Quat{q[0], q[1], q[2], q[3]}
+                                                       : helmet_head_lock::Quat{};
+                    bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
+                        foveated_focus_layer() ? 15 : 14, pair_hud_display.trace_time,
+                        helmet_head_lock::pack(actual), (helmet_rotated ? 1U : 0U) | (from_current ? 2U : 0U));
+                }
                 if (recorded && current->counters) {
                     (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
                         .fetch_add(1U, std::memory_order_relaxed);

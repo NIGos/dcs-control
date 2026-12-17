@@ -597,6 +597,7 @@ bool D3D12HudSymbologyPasses::record_readd(ID3D12GraphicsCommandList* list, std:
         constants.target_tangents = rotation.target_tangents;
         constants.source_tangents = rotation.source_tangents;
     }
+    if (rotation.omit_helmet) constants.flags |= 128U;
     if (helmet_rotate) { // DCS Control (0230)
         constants.flags |= kFlagHelmetRotate;
         constants.helmet_to_source = rotation.helmet_to_source;

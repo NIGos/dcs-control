@@ -1256,11 +1256,22 @@ void busy_fence_watch_sink(std::uint64_t elapsed_us, std::uint64_t a, std::uint6
     }
 }
 
+// 0242: process-local producer handshake. No pointers cross the DLL boundary.
+// One active DCS session. The producer polls on its config thread and reports
+// which views have changed helmet pixels this mission (no extra locate otherwise).
+namespace hl0242 = xrfg::helmet_head_lock;
+std::atomic<unsigned> helmet_control{};
+std::atomic<void*> helmet_owner{};
 struct SessionState {
     explicit SessionState(std::shared_ptr<Dispatch> next_dispatch)
         : dispatch(std::move(next_dispatch)), manual_control(current_layer_directory()) {}
 
     ~SessionState() {
+        void* owner = this;
+        if (helmet_owner.compare_exchange_strong(owner, nullptr)) {
+            helmet_control.store(0);
+            hl0242::trial.reset();
+        }
         // Its thread reports into adaptive_controller; stop it first.
         readiness_probe.reset();
         gpu_stats.reset(); // DCS VR Control (0007)
@@ -1384,6 +1395,9 @@ struct SessionState {
     // application's xrEndFrame thread only), with their 10 s record
     // (pose_drift result=10: frames planned, not frames that became a pair).
     bool hud_helmet_head_lock{};
+    unsigned helmet_mode{}, helmet_flags{}; // sampled once per pair
+    std::atomic<unsigned> helmet_selected{}, helmet_presented{};
+    unsigned helmet_options{};
     std::mutex helmet_shown_mutex;
     xrfg::helmet_head_lock::ShownOffsets helmet_shown;
     XrTime helmet_display_time{};
@@ -3810,7 +3824,7 @@ void note_pose_drift(
     SessionState& state,
     const XrFrameEndInfo* info,
     XrTime rendered,
-    char kind) noexcept {
+    char kind, unsigned trace = 0) noexcept {
     if (!xrfg::pose_drift::enabled()) {
         return;
     }
@@ -3868,6 +3882,21 @@ void note_pose_drift(
         }
         const bool valid = XR_SUCCEEDED(result) && located != 0 &&
             (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
+        // Right-eye rotation at handoff. Output mapping D * inverse(lookup).
+        // Keep the signed axis (canonical quaternion vector in millionths),
+        // and pair by original application XrTime, never by log adjacency alone.
+        if (trace && valid && located >= 2 && projection->viewCount >= 2) {
+            const auto cv = [](const auto& q) { return hl0242::Quat{q.x,q.y,q.z,q.w}; };
+            const auto target = cv(projection->views[1].pose.orientation);
+            const auto d = hl0242::target_to_display(cv(views[1].pose.orientation), target);
+            if (d) {
+                using Op = xrfg::BridgeFlightOperation;
+                const auto dt = static_cast<std::uint32_t>((info->displayTime - rendered) / 1000);
+                const auto tag = static_cast<std::uint64_t>(dt) | (static_cast<std::uint64_t>(trace & 511U) << 32);
+                xrfg::bridge_flight_logger().event(Op::pose_drift, kind == 'S' ? 12 : 13,
+                    rendered, hl0242::pack(*d), tag);
+            }
+        }
         const auto quat = [](const XrQuaternionf& q) {
             return pd::Quat{q.x, q.y, q.z, q.w};
         };
@@ -7940,6 +7969,16 @@ XrResult layer_create_session_impl(
     // DCS Control (0230): fixed for the session (with hud_symbology).
     state->hud_helmet_head_lock = state->nvidia_options.hud_symbology &&
         xrfg::implicit_layer::read_hud_helmet_head_lock(current_layer_directory());
+    if (state->hud_helmet_head_lock) {
+        const auto ini = current_layer_directory() / L"ofxr_bridge.ini";
+        state->helmet_options =
+            (GetPrivateProfileIntW(L"ofxr", L"hud_helmet_whole", 0, ini.c_str()) ? hl0242::whole : 0u) |
+            (GetPrivateProfileIntW(L"ofxr", L"hud_helmet_pair_relative", 0, ini.c_str()) ? hl0242::relative : 0u) |
+            (xrfg::pose_drift::enabled() ? hl0242::diagnostics : 0u);
+        hl0242::trial.reset();
+        helmet_owner.store(state.get());
+        helmet_control.store(state->helmet_options);
+    }
     // Foveated layers: fixed for the session.
     state->foveated_layers =
         xrfg::implicit_layer::read_foveated_layers(current_layer_directory());
@@ -8475,6 +8514,32 @@ XrResult layer_create_session_impl(
         if (initial_control.desired.enabled) {
             state->fps_overlay->set_fg_mode_key_handler(
                 [keyed_session](void) { return fg_mode_key_pressed(*keyed_session); });
+            if (state->hud_helmet_head_lock && state->fps_overlay->set_helmet_key_handler(
+                [keyed_session, changed = ULONGLONG{}](bool press) mutable {
+                    if (!press) {
+                        const unsigned want = keyed_session->helmet_selected.load();
+                        static const char* const names[] = {"", "1 Standard", "2 Pair", "3 Whole + pair",
+                            "4 Lock off", "5 No generated symbols"};
+                        if (want && want == keyed_session->helmet_presented.load())
+                            return std::string("Helmet ") + names[want];
+                        if (GetTickCount64() - changed < 400) return std::string("Helmet switching");
+                        return std::string("Helmet ") + std::to_string(want) + " n/a";
+                    }
+                    changed = GetTickCount64();
+                    keyed_session->helmet_presented.store(0);
+                    const unsigned mode = hl0242::next_mode(keyed_session->helmet_selected.load());
+                    keyed_session->helmet_selected.store(mode);
+                    const unsigned flags = hl0242::armed | hl0242::mode_flags(mode) |
+                        (keyed_session->helmet_options & hl0242::diagnostics);
+                    helmet_control.store(flags);
+                    xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::pose_drift, 11, mode, flags, 0);
+                    return std::string("Helmet switching");
+                })) {
+                state->helmet_selected.store(1);
+                const unsigned flags = hl0242::armed | (state->helmet_options & hl0242::diagnostics);
+                helmet_control.store(flags);
+                xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::pose_drift, 11, 1, flags, 0);
+            }
         }
     } catch (...) {}
     // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
@@ -11533,6 +11598,7 @@ struct GeneratedFrameEndInfo {
     // by (note_helmet_shown); 0 for everything else (the real frame, a free
     // cadence slot frame, a prime), which is not recorded.
     std::uint32_t helmet_periods_before{};
+    unsigned helmet_trace{}; // low 8 bits mode, bit 8 relative, bit 9 a 2x pair
     // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
     // two projection layers: which of `projections` is the periphery
     // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
@@ -14806,10 +14872,17 @@ void continuous_presenter_main(
             trace_runtime_submission( // DCS Control (0092)
                 downstream, request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'), 1,
                 state->fps_overlay != nullptr);
+            // The flash follows a confirmed synthetic at handoff, never a
+            // key press, stale preceding pair or a real-frame repeat.
+            if (state->helmet_selected.load() && (fresh_synthetic || !request)) {
+                state->helmet_presented.store(fresh_synthetic && request && request->owned_frame
+                    ? request->owned_frame->helmet_trace & 255U : 0U);
+            }
             note_pose_drift( // DCS Control (0224)
                 *state, downstream,
                 source != nullptr ? source->displayTime : submitted.displayTime,
-                request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'));
+                request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'),
+                request && request->owned_frame ? request->owned_frame->helmet_trace : 0u);
             note_helmet_shown( // DCS Control (0230)
                 *state, submitted.displayTime,
                 source != nullptr ? source->displayTime : submitted.displayTime,
@@ -18295,6 +18368,14 @@ void fetch_output_fence(
                         ? state->session->helmet_display
                         : xrfg::D3D12HudDisplayPoses{};
                     poses.requested = true;
+                    const auto seen = hl0242::trial.views.load();
+                    if (seen) {
+                        const auto mode = state->session->helmet_mode;
+                        poses.reserve_views = hl0242::reserve_mask(mode, state->session->helmet_options, seen);
+                        poses.mode = mode;
+                        if (mode) poses.trial_time = display_time;
+                        if (xrfg::pose_drift::enabled()) poses.trace_time = display_time;
+                    }
                     generation->synthesizer->set_hud_display_poses(poses);
                 }
                 submit_result = request_pair
@@ -18694,7 +18775,10 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
     namespace hl = xrfg::helmet_head_lock;
     state.helmet_display = {};
     state.helmet_display_time = 0;
-    if (!state.hud_helmet_head_lock) {
+    state.helmet_mode = state.helmet_selected.load();
+    state.helmet_flags = state.helmet_mode ? hl::mode_flags(state.helmet_mode) : state.helmet_options;
+    if (state.helmet_mode && !hl::trial.views.load()) state.helmet_flags = 0;
+    if (!state.hud_helmet_head_lock || (state.helmet_flags & (hl::unlocked | hl::omit))) {
         return;
     }
     try {
@@ -18774,6 +18858,29 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
                 offsets[output] = time - static_cast<std::int64_t>(snapshot.display_time);
                 measured |= planned.measured & (1U << output);
                 ++posed_outputs;
+                // At fixed/adaptive 2x the current follows its synthetic one
+                // presenter period later. Predict both together. A failed
+                // second locate leaves the already good absolute lookup.
+                if (frames == 2 && !extra && !skip_led && period > 0 &&
+                    time <= (std::numeric_limits<XrTime>::max)() - period &&
+                    hl::needs_real(state.helmet_flags, hl::trial.views.load())) {
+                    locate_info.displayTime = time + period;
+                    view_state = {XR_TYPE_VIEW_STATE};
+                    located = 0;
+                    const auto rr = state.dispatch->locate_views(state.handle, &locate_info, &view_state,
+                        static_cast<std::uint32_t>(views.size()), &located, views.data());
+                    if (XR_SUCCEEDED(rr) && located >= 2 &&
+                        (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
+                        bool valid = true;
+                        for (unsigned eye = 0; eye < 2; ++eye) {
+                            const auto& q = views[eye].pose.orientation;
+                            const float n = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+                            valid = valid && std::isfinite(n) && n > 1.0e-12F;
+                            state.helmet_display.real[eye] = {q.x, q.y, q.z, q.w};
+                        }
+                        state.helmet_display.relative = valid;
+                    }
+                }
             }
         }
         if (posed_outputs != 0) {
@@ -23157,6 +23264,13 @@ XrResult layer_end_frame_impl(
     // by: the refreshes before the real frame each is planned at (free
     // cadence's slots place theirs otherwise: not recorded).
     if (state->hud_helmet_head_lock && !slots_plan) {
+        if (pair_ready && frames_per_frame == 2 && (state->helmet_mode || xrfg::pose_drift::enabled()) &&
+            hl0242::trial.views.load()) {
+            const unsigned active = hl0242::trial.confirmed(state->helmet_mode, current_snapshot.display_time)
+                ? state->helmet_mode : 0u;
+            first_generated.helmet_trace = current_generated.helmet_trace =
+                512U | active | (state->helmet_display.relative ? 256U : 0U);
+        }
         first_generated.helmet_periods_before =
             pair_ready ? xrfg::helmet_head_lock::periods_before(frames_per_frame, skip_led_frame, 0U) : 0U;
         extra_generated.helmet_periods_before =
@@ -24189,6 +24303,10 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
 }
 
 }  // namespace
+
+extern "C" __declspec(dllexport) unsigned OFXR_HelmetControlV2(unsigned request) noexcept {
+    return hl0242::trial.poll(request, helmet_control.load());
+}
 
 // DCS Control (0216): private, for the live-ini test: the submission trace's
 // switch as trace_runtime_submission takes it: bit 0 on, bit 1 when it looked

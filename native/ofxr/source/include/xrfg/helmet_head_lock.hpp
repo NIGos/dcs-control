@@ -29,11 +29,13 @@
 // a skip-led frame reads the slot it is shown in. Free cadence's slot frames, primes and repeats are not recorded.
 // Header only, free of Windows, D3D and OpenXR; not thread safe (the layer holds a lock around a session's tracker).
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace xrfg::helmet_head_lock {
 
@@ -226,6 +228,88 @@ struct Quat {
     const double v = std::sqrt(static_cast<double>(q.x) * q.x + static_cast<double>(q.y) * q.y +
         static_cast<double>(q.z) * q.z);
     return 2.0 * std::atan2(v, std::fabs(static_cast<double>(q.w))) * 57.295779513082320876798;
+}
+
+// D_i = inverse(display_i)*target takes submitted rays to the displayed eye.
+// Backward lookup inverse(D_real)*D_syn places h at inverse(lookup)*h.
+// Displayed there it becomes D_real*h. A missing/bad R keeps 0230.
+inline std::optional<Quat> lookup(Quat synthetic, Quat target, const Quat* real) noexcept {
+    const auto s = target_to_display(synthetic, target);
+    if (!real || !s) return s;
+    const auto r = target_to_display(*real, target);
+    return r ? target_to_display(*r, *s) : s;
+}
+
+inline std::uint64_t pack(Quat q) noexcept {
+    const auto enc = [](float x) {
+        return static_cast<std::uint64_t>(std::lround(x * 1000000.0)) & 0x1fffffULL;
+    };
+    return enc(q.x) | (enc(q.y) << 21) | (enc(q.z) << 42);
+}
+
+// Private V2 poll. V1 engines cannot acknowledge the backup handshake.
+// A V2 reader and writer verify both magic values before enabling a trial.
+constexpr unsigned whole = 1, relative = 2, unlocked = 4, diagnostics = 8, armed = 16, omit = 32, reserve = 64;
+constexpr unsigned query = 0x48420000u, reply = 0x52420000u;
+constexpr unsigned mode_flags(unsigned mode) noexcept {
+    return mode == 2 ? relative : mode == 3 ? whole | relative : mode == 4 ? unlocked : mode == 5 ? omit : 0;
+}
+constexpr unsigned next_mode(unsigned mode) noexcept {
+    return mode == 1 ? 2 : mode == 2 ? 4 : mode == 4 ? 5 : mode == 5 ? 3 : 1;
+}
+
+// One DCS session. Each focus synthesizer acknowledges its own backup pair.
+// Submitters tag actual re-adds by the source XrTime, before queueing S and R.
+struct Trial {
+    std::atomic<unsigned> views{}, ready{};
+    std::atomic<bool> failed{};
+    std::array<std::atomic<std::uint64_t>,4> drew{};
+    void reset() noexcept {
+        views.store(0);
+        ready.store(0);
+        failed.store(false);
+        for (auto& time : drew) time.store(0);
+    }
+    unsigned poll(unsigned request, unsigned flags) noexcept {
+        if ((request & ~15u) != query) return 0;
+        const unsigned seen = request & 15u;
+        if (!seen) { reset(); return reply; }
+        views.store(seen);
+        const unsigned focus = seen & 12u;
+        if ((flags & whole) && !(flags & armed)) flags |= reserve;
+        if (!focus || failed.load() || (ready.load() & focus) != focus) flags &= ~whole;
+        return reply | flags;
+    }
+    bool confirmed(unsigned mode, std::uint64_t time) const noexcept {
+        const auto seen = views.load();
+        if (!mode || !time || !seen || (mode == 3 && (!(seen & 12u) || failed.load()))) return false;
+        for (unsigned v = 0; v < drew.size(); ++v)
+            if ((seen & (1u << v)) && drew[v].load() != time) return false;
+        return true;
+    }
+};
+inline Trial trial;
+inline std::atomic<int> fail_reserve_role_for_tests{-1};
+constexpr bool needs_real(unsigned flags, unsigned views) noexcept {
+    return (flags & relative) && views;
+}
+constexpr unsigned reserve_mask(unsigned mode, unsigned options, unsigned views) noexcept {
+    return (mode || (options & whole)) ? views & 12u : 0;
+}
+
+// Make both replacements before retiring either working backup. On failure
+// the temporary references die here and standard extraction can continue.
+template<class Pair, class Make, class Publish>
+bool grow_pair(Pair& active, Make make, Publish publish) {
+    Pair staged{};
+    for (unsigned i = 0; i < staged.size(); ++i)
+        if (!make(i, staged[i])) return false;
+    for (unsigned i = 0; i < staged.size(); ++i)
+        if (staged[i]) {
+            publish(i, staged[i]);
+            active[i] = std::move(staged[i]);
+        }
+    return true;
 }
 
 }  // namespace xrfg::helmet_head_lock

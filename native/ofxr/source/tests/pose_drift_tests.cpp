@@ -1,5 +1,6 @@
 // DCS Control (0224): the pose drift diagnostic's math and window (xrfg/pose_drift.hpp, GitHub #64).
 #include "xrfg/pose_drift.hpp"
+#include "xrfg/helmet_head_lock.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -211,6 +212,36 @@ void pack_tests() {
 
 int main() {
     try {
+        namespace hl = xrfg::helmet_head_lock;
+        const hl::Quat t{0,0,0,1}, s{0,-0.004f,0,1}, real{0,0.002f,0,1}, bad{0,0,0,0};
+        const auto old = hl::target_to_display(s,t);
+        const auto rel = hl::lookup(s,t,&real);
+        require(old && rel && rel->y > old->y && std::abs(rel->y - .006f) < .000001f, "pair sign");
+        require(!hl::lookup(bad,t,&real) && hl::lookup(s,t,&bad)->y == old->y &&
+            hl::lookup(s,t,nullptr)->y == old->y, "invalid and off retain absolute");
+        const hl::Quat roll{0,0,.2f,.98f};
+        const auto mixed = hl::lookup(s,roll,&real);
+        require(mixed && mixed->x > .002f && mixed->y > .005f, "non-commuting order");
+        require(hl::next_mode(1)==2 && hl::next_mode(2)==4 && hl::next_mode(4)==5 &&
+            hl::next_mode(5)==3 && hl::next_mode(3)==1 && hl::mode_flags(5)==hl::omit && hl::mode_flags(1)==0 && hl::mode_flags(2)==hl::relative &&
+            hl::mode_flags(3)==(hl::relative|hl::whole) && hl::mode_flags(4)==hl::unlocked, "flight sequence");
+        hl::Trial test;
+        const auto all = hl::armed | hl::relative | hl::whole;
+        require(test.poll(10, all) == 0 && !test.views && !test.confirmed(2, 1), "V1 writer enabled trial");
+        require(!hl::needs_real(0,0) && !hl::needs_real(hl::relative,0) && !hl::reserve_mask(0,0,0)
+            && !hl::reserve_mask(1,0,0) && !hl::reserve_mask(0,0,10), "no-helmet locate/allocation");
+        require(test.poll(hl::query|10, all)==(hl::reply|hl::armed|hl::relative), "wide before backups");
+        test.ready = 8;
+        require(test.poll(hl::query|10, all)==(hl::reply|all), "V2 ready");
+        test.drew[3] = 15;
+        require(!test.confirmed(3,15), "missing periphery");
+        test.drew[1] = 15;
+        require(test.confirmed(3,15) && !test.confirmed(3,16), "panel must follow actual pair");
+        test.failed = true;
+        require(!(test.poll(hl::query|10,all)&hl::whole) && !test.confirmed(3,15) && test.confirmed(2,15),
+            "wide failure changed pair mode");
+        test.poll(hl::query,all);
+        require(!test.views && !test.ready && !test.failed && !test.drew[3], "mission reset");
         angle_tests();
         speed_tests();
         series_tests();
