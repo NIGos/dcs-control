@@ -1,5 +1,5 @@
 {
-  "issued": "2026-12-17T16:40:12Z",
+  "issued": "2026-12-17T19:21:12Z",
   "schema": 1,
   "notices": [
     {
@@ -14,10 +14,10 @@
       }
     },
     {
-      "id": "dcs-2934-app-076",
-      "severity": "warning",
-      "title": "DCS 2.9.34: some parts of DCS Control 0.7.6 turn off",
-      "body": "Some parts of DCS Control 0.7.6 don't recognise the DCS update of 17 December (2.9.34) and turn themselves off. We're working on a fix for the next version.\n\nOff on 2.9.34: Sharp HUD, the separate helmet symbols in generated frames, and Cache distant shadows. Frame generation still runs, but follows the cockpit outline less exactly.\n\nIf you use Depth boost, the symbols on the cockpit screens (MFDs, DED) can appear at a slightly wrong depth. Turn Depth boost off until the next version to avoid it.",
+      "id": "dcs-2934-fixed-077",
+      "severity": "info",
+      "title": "DCS 2.9.34: update to DCS Control 0.7.7",
+      "body": "DCS Control 0.7.7 brings back the parts of 0.7.6 that turn off on DCS 2.9.34: Sharp HUD, Cache distant shadows, the exact cockpit outline in generated frames, and Depth boost's symbols on the cockpit screens (MFDs, DED).\n\nAfter updating, start DCS once with Launch DCS. If you stay on 0.7.6, keep Depth boost off to avoid symbols at a slightly wrong depth.",
       "filters": {
         "app": {
           "min": "0.7.6",
@@ -38,6 +38,15 @@
       },
       "builds": [
         "2.9.33.31054"
+      ]
+    },
+    {
+      "app": {
+        "min": "0.7.7",
+        "max": "0.7.7"
+      },
+      "builds": [
+        "2.9.34.31370"
       ]
     }
   ]
