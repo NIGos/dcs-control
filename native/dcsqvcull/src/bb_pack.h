@@ -113,8 +113,10 @@ constexpr UINT kVBytes = 72;       // vertex bytes
 constexpr UINT kDefaultStride = 256;  // packed VB stride when [D3D] BillboardVbSpread is 0 (K1P: 256 spreads the fetch)
 constexpr UINT kProbeM = 64;       // instances per identification replay (a multiple of every accepted K)
 constexpr int kProbeBatch = 32;    // candidates per replay batch (79 on 2.9.31 + ATMOSX: 3 batches)
-constexpr int kTieRounds = 64;     // rounds at full pace while several candidates are equal; then one per kTieFrames
-constexpr uint64_t kTieFrames = 30;
+constexpr int kProofs = 3;           // draws with trees the one left has to match (DCS's own may not be in the cache)
+constexpr int kTieRounds = 64;       // rounds at full pace while several candidates are equal; then one per kTieSlow
+constexpr uint64_t kTieFrames = 10;  // frames after which a draw may be compared on again
+constexpr uint64_t kTieSlow = 60;
 constexpr int kSlots = 1024;       // argument ring slots (68 billboard draws per frame in F1)
 constexpr int kMaxEnt = 256;       // billboard argument records converted by one dispatch (one pass execution)
 constexpr int kMirrors = 4;        // DCS argument buffers one dispatch reads (c_f1: one, InstanceManager2's)
@@ -359,14 +361,15 @@ inline OutMask OutputsOf(const std::vector<SigElem>& sig) {
       if (e.mask & ~e.rw & 1 << k) m.set(e.reg * 4 + k);
   return m;
 }
-// Those of them a streamed vertex list shows in use (a dword not 0). The list holds them in register order (SoDecl).
+// Those of them a streamed vertex list shows in use: the value varies (an output DCS's shader does not have reads as
+// some constant, whatever the candidate asked for). The list holds them in register order (SoDecl).
 inline OutMask OutputsSeen(const uint32_t* x, size_t words, const OutMask& written) {
   OutMask seen;
   const size_t perV = written.count();
   size_t at = 0;
   for (size_t b = 0; b < written.size(); ++b) {
     if (!written[b]) continue;
-    for (size_t w = at; w < words && !seen[b]; w += perV) seen[b] = x[w] != 0;
+    for (size_t w = at; w < words && !seen[b]; w += perV) seen[b] = x[w] != x[at];
     ++at;
   }
   return seen;
@@ -1186,6 +1189,8 @@ struct VsEntry {
   std::vector<int> todo, left;
   bool proven = true;  // this round: every equal candidate was read and had a tree that is not collapsed
   int rounds = 0;      // rounds finished
+  int proofs = 0;      // of them proven, with one left or several
+  bool dropped = false;  // a candidate could not be compared (no patched shader for this K): it may be DCS's
   OutMask writes;      // the outputs DCS's shader was seen to write: a candidate without one of them is not it
   std::vector<std::pair<const void*, UINT>> used;  // the draws compared so far (DCS's argument record)
   uint64_t again = 0;                              // from this frame on a draw may be used again (the view has moved)
@@ -1522,7 +1527,7 @@ void NoMatch(VsEntry& v, int n) {
   vbsp::Note("bb pack: DCS VS %p bindings at its billboard draw: %s", static_cast<void*>(v.dcs), v.ctx.c_str());
 }
 // Whether this draw is one to compare on: any in the first round, then one not used yet (its trees may tell apart what
-// the others could not), or any again after kTieFrames. Notes it as used.
+// the others could not), or any again after kTieFrames (kTieSlow from round kTieRounds on). Notes it as used.
 bool FreshDraw(VsEntry& v, const void* args, UINT argsOff, uint64_t frame) {
   const std::pair<const void*, UINT> key{args, argsOff};
   if (frame >= v.again || v.used.size() >= 256) {
@@ -1530,7 +1535,7 @@ bool FreshDraw(VsEntry& v, const void* args, UINT argsOff, uint64_t frame) {
   } else if (v.rounds >= kTieRounds || (v.rounds && std::find(v.used.begin(), v.used.end(), key) != v.used.end())) {
     return false;
   }
-  if (v.used.empty()) v.again = frame + kTieFrames;
+  if (v.used.empty()) v.again = frame + (v.rounds >= kTieRounds ? kTieSlow : kTieFrames);
   v.used.push_back(key);
   return true;
 }
@@ -1551,7 +1556,14 @@ void EndRound(VsEntry& v) {
     for (size_t k = 0; k < i; ++k) seen = seen || cands[v.left[k]]->same == cands[v.left[i]]->same;
     codes += !seen;
   }
-  if (codes == 1 && v.proven) {
+  v.proofs += v.proven;
+  if (codes == 1 && v.dropped) {
+    v.state = 3;
+    vbsp::Note("bb pack%s: DCS VS %p: candidate #%d is the only one left, but another has no patched shader and was not "
+               "compared: its draws stay unpacked", v.flat ? " flat" : "", static_cast<void*>(v.dcs), v.left[0]);
+    return;
+  }
+  if (codes == 1 && v.proofs >= kProofs) {
     v.cand = v.left[0];
     v.state = 2;
     (v.flat ? g_vsIdentFlat : g_vsIdent).fetch_add(1, std::memory_order_relaxed);
@@ -1563,7 +1575,7 @@ void EndRound(VsEntry& v) {
                v.rounds, more);
     return;
   }
-  if (v.rounds == 1 || v.rounds == kTieRounds) {
+  if ((codes > 1 && v.rounds == 1) || v.rounds == kTieRounds) {
     std::string list;
     for (size_t i = 0; i < v.left.size() && i < 8; ++i) list += (i ? " #" : "#") + std::to_string(v.left[i]);
     vbsp::Note("bb pack%s: DCS VS %p: %d candidates of different code (%s%s)%s after %d round(s): DCS draws these trees itself, "
@@ -1599,6 +1611,7 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
     const int ci = v.todo.front();
     v.todo.erase(v.todo.begin());
     if (cands[ci]->vs[ki].load()) p.cand[p.n++] = ci;
+    else v.dropped = true;
   }
   if (!p.n) {  // none of the rest has a vertex shader for this K
     EndRound(v);

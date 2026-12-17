@@ -864,7 +864,7 @@ void TieTests() {
     const OutMask m = OutputsOf(sg);
     const uint32_t x[20] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 5};
     const OutMask seen = OutputsSeen(x, 20, m);
-    Check(read && m.count() == 10 && m[9] && seen.count() == 2 && seen[0] && seen[9], "bbpk tie: the outputs written, and those seen in use");
+    Check(read && m.count() == 10 && m[9] && seen.count() == 1 && seen[9], "bbpk tie: the outputs written, and those seen to vary");
   }
   ID3D11VertexShader *twinVs = nullptr, *moreVs = nullptr;
   r.w.d->CreateVertexShader(twin.data(), twin.size(), nullptr, &twinVs);
@@ -946,6 +946,18 @@ void TieTests() {
     const uint64_t k = run(r.right, near_, 64, 40, &equal);
     Check(ok && k && VsState(r.right, &cand) == 2 && cand == 1 && equal, "bbpk tie: ... nor one with an output more than DCS's");
   }
+  {  // DCS's own shader not among the candidates: a near one has to hold on several draws
+    bool ok = reset({twin}), equal = true;
+    const uint64_t none = run(r.right, near_, 64, 12, &equal);
+    run(r.right, all, 64, 60, &equal);
+    Check(ok && !none && VsState(r.right, nullptr) == 3 && equal, "bbpk tie: the only candidate, equal on one draw, is not taken on it; other trees prove it wrong");
+  }
+  {  // a candidate without its patched shader may be DCS's
+    bool ok = reset({r.vsRight, twin}), equal = true;
+    if (ID3D11VertexShader* p = g_cands[0]->vs[KIndex(16)].exchange(nullptr)) p->Release();
+    const uint64_t none = run(r.right, near_, 64, 60, &equal);
+    Check(ok && !none && VsState(r.right, nullptr) == 3 && equal, "bbpk tie: a candidate that could not be compared: the other one is not taken");
+  }
   {  // a draw without trees proves nothing
     bool ok = reset({twin}), equal = true;
     const uint64_t none = run(r.right, near_, 0, 60, &equal);
@@ -962,8 +974,9 @@ void TieTests() {
     ok = ok && !FreshDraw(v, &a, 0, 101) && FreshDraw(v, &a, 20, 101) && FreshDraw(v, &b, 0, 102) && !FreshDraw(v, &b, 0, 103) &&
          FreshDraw(v, &a, 0, 100 + kTieFrames) && !FreshDraw(v, &a, 0, 101 + kTieFrames);
     v.rounds = kTieRounds;
-    ok = ok && !FreshDraw(v, &a, 40, 102 + kTieFrames) && FreshDraw(v, &a, 40, 100 + 2 * kTieFrames);
-    Check(ok, "bbpk tie: another draw each round, the same again after 30 frames; after 64 rounds one per 30 frames");
+    ok = ok && !FreshDraw(v, &a, 40, 102 + kTieFrames) && FreshDraw(v, &a, 40, 100 + 2 * kTieFrames) &&
+         !FreshDraw(v, &a, 60, 99 + 2 * kTieFrames + kTieSlow) && FreshDraw(v, &a, 60, 100 + 2 * kTieFrames + kTieSlow);
+    Check(ok, "bbpk tie: another draw each round, the same again after 10 frames; after 64 rounds one per 60 frames");
   }
   vbsp::g_stride = 0, vbsp::g_packK = 0;
   vbsp::ReleaseAll();
