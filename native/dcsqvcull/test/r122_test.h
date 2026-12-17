@@ -143,7 +143,7 @@ void NewGeneration() {
   g_nvGetSetting = nullptr;
   g_drs = DrsInfo{};
   g_drsState = -1;  // tests: never touch the real NvAPI (set to 1 with a fake profile where needed)
-  g_pW = g_pH = g_fW = g_fH = 0;
+  StoreSizes({});
   g_qvfrLogTime = 0;
   g_creates = 0, g_applied = 0, g_hiddenReads = 0, g_getSettingCalls = 0;
   g_waitLogged = false, g_warned = false, g_offLogged = true, g_badKeyLogged = false;
@@ -210,6 +210,32 @@ void Pure() {
             !ParseQvfrLog("Recommended peripheral resolution: 2028x2004\nRecommended focus resolution: 1040x1028\n", &u) &&
             u.periph.w == 0,
         "R122 QVFR log: a missing or inconsistent line gives no sizes");
+  // Eyes of different sizes (GitHub #78): the right eye's follow on the same lines (Quad Views patch 0044).
+  const char* const uneven =
+      "x: Recommended peripheral resolution: 1828x1708 (0.320x density), right eye 1700x1708\r\n"
+      "x: Recommended focus resolution: 1960x1888 (1.100x density), right eye 1824x1888\r\n"
+      "x:   Stereo pixel count was: 60895904 (5704x5338)\r\n";
+  ViewSizes e;
+  Check(ParseQvfrLog(uneven, &e) && Classify(1828, 1708, e) == kPeriph && Classify(1700, 1708, e) == kPeriph &&
+            Classify(1960, 1888, e) == kFocus && Classify(1824, 1888, e) == kFocus && Classify(1764, 1888, e) == kUnknown,
+        "R122 classify: eyes of different sizes, both peripheries and both focus views known");
+  for (const auto& [w, h, want] : {std::tuple{1700u, 1708u, 5u}, std::tuple{1824u, 1888u, 11u}}) {
+    FakeParam p;
+    DcsFeature(p, w / 2, h / 2, w, h);
+    Decision d;
+    Decide(&p, 5, 11, false, 0, e, &d);
+    Check(d.preset == static_cast<int>(want) && AllHints(p, want), "R122 decide: the right eye gets its preset too");
+  }
+  Check(!ParseQvfrLog("Recommended peripheral resolution: 1828x1708 (0.3x density), right eye junk\n"
+                      "Recommended focus resolution: 1960x1888 (1.1x density)\n", &u),
+        "R122 QVFR log: a broken right-eye size gives no sizes");
+  // A right focus of the left periphery's size: that size is neither, the other two stay known.
+  ViewSizes x;
+  Check(ParseQvfrLog("Recommended peripheral resolution: 1800x1700 (x), right eye 1600x1600\n"
+                     "Recommended focus resolution: 1960x1888 (x), right eye 1800x1700\n", &x) &&
+            Classify(1800, 1700, x) == kUnknown && Classify(1960, 1888, x) == kFocus && Classify(1600, 1600, x) == kPeriph,
+        "R122 classify: a size that is one eye's focus and the other's periphery is unknown");
+  Check(ParseQvfrLog(two, &v) && v.periphRight.w == 0 && v.focusRight.w == 0, "R122 QVFR log: equal eyes, no right size");
 
   // Prologue decoder.
   const uint8_t evalP[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57,

@@ -42,6 +42,8 @@
 
 - DLSS 5 stayed off with Bundled Quad Views when the headset's two eyes have images of different sizes; the headset
   panel said "focus views not identified" (#78).
+- On such headsets the Periphery and Focus DLSS presets reached the left eye only. Far depth still does not work on
+  them; the diagnostic report now says so.
 - DLSS 5 could stay off until DCS was restarted when Windows loaded its Direct3D 12 library or an NVIDIA DLSS library at
   an unusual address.
 - Match refresh could set DCS's frame limit from half the headset's refresh rate, or from the last session's. It now uses

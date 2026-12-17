@@ -190,12 +190,13 @@ private:
 enum class DcsQuadSizeProof : unsigned {
     accepted, eye_identity_required, layout_unavailable, layout_invalid, layout_stale, layout_session,
     focus_pair_mismatch, peripheral_pair_mismatch, peripheral_equals_focus, snapshot_layout_mismatch,
-    output_not_focus_size, handle_census,
+    output_not_focus_size, handle_census, handle_census_eyes,
 };
 inline const char* dcs_quad_size_proof_name(DcsQuadSizeProof value) noexcept {
     constexpr const char* names[]{"accepted", "eye-identity-required", "layout-unavailable", "layout-invalid",
         "layout-stale", "layout-session-mismatch", "focus-pair-size-mismatch", "peripheral-pair-size-mismatch",
-        "peripheral-equals-focus-size", "snapshot-layout-mismatch", "output-not-focus-size", "handle-census"};
+        "peripheral-equals-focus-size", "snapshot-layout-mismatch", "output-not-focus-size", "handle-census",
+        "handle-census-eyes"};
     const auto index = static_cast<unsigned>(value);
     return index < std::size(names) ? names[index] : "unknown";
 }
@@ -221,7 +222,8 @@ inline DcsQuadSizeProof dcs_quad_focus_size_proof(const CheekyGazeSnapshotV1& s,
             v.swapchain_identity != l.swapchain[2 + eye]) return P::snapshot_layout_mismatch;
     }
     if (!dcs_quad_layout_pair_has(l, 2, width, height)) return P::output_not_focus_size;
-    if (census.focus != 2 || census.peripheral != 2 || census.other != 0 || census.uneven) return P::handle_census;
+    if (census.focus != 2 || census.peripheral != 2 || census.other != 0) return P::handle_census;
+    if (census.uneven) return P::handle_census_eyes; // the right number, but two of one eye's size
     return P::accepted;
 }
 
@@ -297,7 +299,8 @@ inline bool dcs_quad_focus_transient(const DcsQuadFocusDecision& d) noexcept {
     if (d.reason == DcsQuadFocusReason::snapshot_not_ready)
         return d.snapshot_problems && !(d.snapshot_problems & ~dcs_quad_focus_transient_snapshot_problems);
     if (d.reason == DcsQuadFocusReason::no_proof)
-        return d.size == DcsQuadSizeProof::layout_stale || d.size == DcsQuadSizeProof::handle_census;
+        return d.size == DcsQuadSizeProof::layout_stale || d.size == DcsQuadSizeProof::handle_census ||
+            d.size == DcsQuadSizeProof::handle_census_eyes;
     return false;
 }
 // Applies the hold to a fresh decision. Returns true when the decision was a

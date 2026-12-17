@@ -2723,6 +2723,24 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
 ''')
 
+# GitHub #78: eyes whose images differ in size; fixture --transport-dcs-deferred-uneven (dcs_deferred_tests.inc scenario 8).
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
+''', '''            else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
+            else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 5) {''', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 8) { // DCS Control: GitHub #78
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts("PASS: DCS focus views of eyes with different sizes: both proven by size, DLSS 5 at each size, nothing made again, also after a mission change");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 5) {''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredPrewarm COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-prewarm)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredUneven COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-uneven)
+''')
+
 # A1 (Fable audit 2026-12-07): DcsTransportWorker=1 runs the private D3D12 part of a transport frame (DLSS 5 and DLSS
 # SR NGX evaluation, command list, ExecuteCommandLists) on one Cheeky worker thread instead of DCS's render thread.
 # The render thread keeps the D3D11 fence Signal, the copy of DCS's DLSS parameters, the D3D11 Wait and the

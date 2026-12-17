@@ -118,6 +118,7 @@ public static partial class Diagnostics
         "no-proof/output-not-focus-size" => "DCS did not run DLSS on the focus area, so DLSS 5 had nothing to work on. Set Quad Views provider to Bundled Quad Views and remove any other Quad Views layer."
             + (dlssSize is null ? "" : $" DCS ran DLSS on {dlssSize.Replace('x', '×')} images.") + (focusSize is null ? "" : $" The focus area is {focusSize.Replace('x', '×')}."),
         "no-proof/handle-census" => "DCS used DLSS on more images than the four of Quad Views, such as a mirror or a second view, so the focus area could not be told apart. Turn off DLSS anywhere else DCS uses it, or send a diagnostic package.",
+        "no-proof/handle-census-eyes" => "DLSS 5 saw two images of one eye and none of the other, so it waited. This is normal for a moment when a mission loads. If it lasts, please send a diagnostic package.",
         "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "Quad Views did not tell DLSS 5 where the focus area is. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer.",
         "no-proof/layout-invalid" => "Another OpenXR layer changed the focus images, so DLSS 5 could not use them. Keep Bundled Quad Views as the only Quad Views layer and turn off layers that change the image.",
         "no-proof/eye-identity-required" => "DCS's images could not be matched to the left and right eye. Please send a diagnostic package.",

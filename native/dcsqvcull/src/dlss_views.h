@@ -30,7 +30,9 @@
 // DCS's DLSS output size is the view size, so a feature whose output matches the periphery size (within 2 px) is
 // periphery and one matching the focus size is focus. The sizes are used only when the QVFR layer is loaded in this
 // process and the log was written since this process started; anything else (no QVFR, stereo VR, 2D, a size that
-// matches neither, sizes that do not make sense) leaves the feature untouched and is logged.
+// matches neither, sizes that do not make sense) leaves the feature untouched and is logged. A headset whose two eyes
+// have images of different sizes (GitHub #78): the bundled Quad Views (patch 0044) adds ", right eye WxH" to both lines,
+// and each class takes either eye's size. Without that text the right eye has the left one's sizes.
 //
 // When it applies. DCS never releases its DLSS features (R82), so a change applies at the NEXT MISSION LOAD (when DCS
 // creates its four features). The kill input (Tick's `killed`: toggle_dlss.flag, worker.inc TickDlssParts; since 0.7.4
@@ -172,37 +174,50 @@ struct Size {
   uint32_t w = 0, h = 0;
 };
 struct ViewSizes {
-  Size periph, focus;
+  Size periph, focus;        // the left eye's (both eyes' on most headsets)
+  Size periphRight, focusRight;  // 0x0: as the left eye's
+  Size PeriphRight() const { return periphRight.w ? periphRight : periph; }
+  Size FocusRight() const { return focusRight.w ? focusRight : focus; }
 };
 enum Class { kUnknown = 0, kPeriph = 1, kFocus = 2 };
 constexpr uint32_t kSizeTolerance = 2;
 inline const char* ClassName(int c) { return c == kPeriph ? "periphery" : c == kFocus ? "focus" : "unknown view"; }
 inline bool SizesUsable(const ViewSizes& s) {
   const auto ok = [](const Size& z) { return z.w >= 16 && z.h >= 16 && z.w <= 16384 && z.h <= 16384; };
-  return ok(s.periph) && ok(s.focus) &&
-         static_cast<uint64_t>(s.periph.w) * s.periph.h < static_cast<uint64_t>(s.focus.w) * s.focus.h &&
-         (s.periph.w + kSizeTolerance < s.focus.w || s.periph.h + kSizeTolerance < s.focus.h);
+  const auto pair = [&](const Size& p, const Size& f) {
+    return ok(p) && ok(f) && static_cast<uint64_t>(p.w) * p.h < static_cast<uint64_t>(f.w) * f.h &&
+           (p.w + kSizeTolerance < f.w || p.h + kSizeTolerance < f.h);
+  };
+  return pair(s.periph, s.focus) && pair(s.PeriphRight(), s.FocusRight());
 }
 inline bool Near(uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) <= kSizeTolerance; }
 inline Class Classify(uint32_t outW, uint32_t outH, const ViewSizes& s) {
   if (!SizesUsable(s) || !outW || !outH) return kUnknown;
-  const bool p = Near(outW, s.periph.w) && Near(outH, s.periph.h);
-  const bool f = Near(outW, s.focus.w) && Near(outH, s.focus.h);
+  const auto is = [&](const Size& z) { return Near(outW, z.w) && Near(outH, z.h); };
+  const bool p = is(s.periph) || is(s.PeriphRight());
+  const bool f = is(s.focus) || is(s.FocusRight());
   if (p == f) return kUnknown;
   return p ? kPeriph : kFocus;
 }
-// The last "Recommended peripheral resolution: WxH" and "Recommended focus resolution: WxH" of QVFR's log text.
+// The last "Recommended peripheral resolution: WxH" and "Recommended focus resolution: WxH" of QVFR's log text, each with
+// the right eye's size when its line has one.
 inline bool ParseQvfrLog(const std::string& t, ViewSizes* out) {
-  const auto last = [&](const char* key, Size* z) {
+  const auto last = [&](const char* key, Size* z, Size* right) {
     const size_t at = t.rfind(key);
     if (at == std::string::npos) return false;
     unsigned w = 0, h = 0;
     if (sscanf_s(t.c_str() + at + strlen(key), "%ux%u", &w, &h) != 2) return false;
     z->w = w, z->h = h;
+    const size_t eye = t.find(", right eye ", at);
+    if (eye != std::string::npos && eye < t.find('\n', at)) {
+      if (sscanf_s(t.c_str() + eye, ", right eye %ux%u", &w, &h) != 2 || !w || !h) return false;
+      right->w = w, right->h = h;
+    }
     return true;
   };
   ViewSizes v;
-  if (!last("Recommended peripheral resolution: ", &v.periph) || !last("Recommended focus resolution: ", &v.focus))
+  if (!last("Recommended peripheral resolution: ", &v.periph, &v.periphRight) ||
+      !last("Recommended focus resolution: ", &v.focus, &v.focusRight))
     return false;
   if (!SizesUsable(v)) return false;
   *out = v;
@@ -634,6 +649,11 @@ GetSettingFn g_nvGetSetting = nullptr;  // NvAPI's own (resolved by ReadDrs; the
 DrsInfo g_drs;
 std::atomic<int> g_drsState{0};
 std::atomic<uint32_t> g_pW{0}, g_pH{0}, g_fW{0}, g_fH{0};
+std::atomic<uint32_t> g_pRW{0}, g_pRH{0}, g_fRW{0}, g_fRH{0};  // the right eye's where it differs, else 0
+inline void StoreSizes(const ViewSizes& v) {
+  g_pW = v.periph.w, g_pH = v.periph.h, g_fW = v.focus.w, g_fH = v.focus.h;
+  g_pRW = v.periphRight.w, g_pRH = v.periphRight.h, g_fRW = v.focusRight.w, g_fRH = v.focusRight.h;
+}
 std::atomic<uint64_t> g_qvfrLogTime{0};
 std::atomic<uint32_t> g_creates{0}, g_applied{0}, g_hiddenReads{0}, g_getSettingCalls{0};
 std::mutex g_sizeMutex;
@@ -657,6 +677,8 @@ inline ViewSizes CurrentSizes() {
   ViewSizes s;
   s.periph = {g_pW.load(), g_pH.load()};
   s.focus = {g_fW.load(), g_fH.load()};
+  s.periphRight = {g_pRW.load(), g_pRH.load()};
+  s.focusRight = {g_fRW.load(), g_fRH.load()};
   return s;
 }
 
@@ -673,7 +695,7 @@ uint64_t FileTime64(const FILETIME& f) { return (static_cast<uint64_t>(f.dwHighD
 bool RefreshSizes() {
   std::lock_guard<std::mutex> lock(g_sizeMutex);
   if (!g_testNoQvfrModule && g_testQvfrLog.empty() && !GetModuleHandleW(kQvfrModule)) {
-    g_pW = g_pH = g_fW = g_fH = 0;  // no Quad Views in this process: no class
+    StoreSizes({});  // no Quad Views in this process: no class
     return false;
   }
   const std::wstring path = QvfrLogPath();
@@ -704,14 +726,21 @@ bool RefreshSizes() {
   g_qvfrLogTime = t;
   ViewSizes v;
   if (!ParseQvfrLog(text, &v)) {
-    g_pW = g_pH = g_fW = g_fH = 0;
+    StoreSizes({});
     return false;
   }
   const ViewSizes old = CurrentSizes();
-  g_pW = v.periph.w, g_pH = v.periph.h, g_fW = v.focus.w, g_fH = v.focus.h;
-  if (old.periph.w != v.periph.w || old.periph.h != v.periph.h || old.focus.w != v.focus.w || old.focus.h != v.focus.h)
-    Log("dlss views: Quad Views sizes periphery %ux%u, focus %ux%u (from Quad-Views-Foveated.log)", v.periph.w,
-        v.periph.h, v.focus.w, v.focus.h);
+  StoreSizes(v);
+  const auto differ = [](const Size& a, const Size& b) { return a.w != b.w || a.h != b.h; };
+  if (differ(old.periph, v.periph) || differ(old.focus, v.focus) || differ(old.periphRight, v.periphRight) ||
+      differ(old.focusRight, v.focusRight)) {
+    char right[80] = "";
+    if (v.periphRight.w || v.focusRight.w)
+      snprintf(right, sizeof(right), "; right eye periphery %ux%u, focus %ux%u", v.PeriphRight().w, v.PeriphRight().h,
+               v.FocusRight().w, v.FocusRight().h);
+    Log("dlss views: Quad Views sizes periphery %ux%u, focus %ux%u%s (from Quad-Views-Foveated.log)", v.periph.w,
+        v.periph.h, v.focus.w, v.focus.h, right);
+  }
   return true;
 }
 

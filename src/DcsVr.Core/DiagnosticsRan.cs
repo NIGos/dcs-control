@@ -18,7 +18,8 @@ public sealed record AppIdentity(string Version, string? Commit, string? Manifes
 /// <param name="State">"ran" (it used the runtime), "bypassed" (the layer stepped aside: DCS did not ask for quad views
 /// with D3D11), "started" (loaded, nothing more logged), "other-app" (the log's instances are another program's, named
 /// in Application) or "no-log".</param>
-public sealed record QuadViewsRun(string State, string? Application, string? Runtime, bool? EyeTracking, DateTime? LogTime);
+/// <param name="FarDepthRefused">The layer said Far depth is not applied: the two eyes' images differ in size (GitHub #78).</param>
+public sealed record QuadViewsRun(string State, string? Application, string? Runtime, bool? EyeTracking, DateTime? LogTime, bool FarDepthRefused = false);
 
 /// <summary>Whether the last DCS session was started with Launch DCS (app.log's "DCS launch:" line).</summary>
 /// <param name="State">"launch-dcs", "other" (DCS started without Launch DCS shortly before), "no-session".</param>
@@ -101,15 +102,16 @@ public static partial class Diagnostics
         var end = instances.FirstOrDefault(i => i > start, lines.Count);
         var block = lines.Skip(Math.Max(0, start)).Take(end - Math.Max(0, start)).ToList();
         string? application = start >= 0 ? App(lines[start]) : null;
-        string? runtime = null; bool? eye = null; var bypassed = false;
+        string? runtime = null; bool? eye = null; bool bypassed = false, farDepthRefused = false;
         foreach (var line in block)
         {
+            if (line.Contains("DCSVR Far depth: not applied, the headset's two eyes", StringComparison.Ordinal)) farDepthRefused = true;
             if (line.Contains("layer will be bypassed", StringComparison.Ordinal)) bypassed = true;
             if (line.IndexOf("Using OpenXR runtime: ", StringComparison.Ordinal) is var r and >= 0) runtime = line[(r + 22)..].Trim();
             if (line.Contains("Eye tracking is supported", StringComparison.Ordinal)) eye = true;
             else if (line.Contains("Eye tracking is not supported", StringComparison.Ordinal)) eye = false;
         }
-        return new(bypassed ? "bypassed" : runtime is not null ? "ran" : "started", application, runtime, eye, logTime);
+        return new(bypassed ? "bypassed" : runtime is not null ? "ran" : "started", application, runtime, eye, logTime, farDepthRefused);
     }
 
     /// <summary>"DCS World (DCS.exe)": the layer writes the executable's name in brackets after the application name.</summary>
@@ -260,6 +262,10 @@ public static partial class Diagnostics
             quadRan = "your own Quad Views: " + quadRan;
         AddVr("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log" or "other-app"
             || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false);
+
+        // Far depth: only when the layer said it cannot run on this headset.
+        if (p?.UsesFarDepth == true && quadViews is { FarDepthRefused: true })
+            AddVr("Far depth", "on", "not applied: your headset's two eyes have images of different sizes, which Far depth does not support yet", true);
 
         // Pupil shift and Depth boost: the pupil shift layer's log.
         var pupilWanted = p?.UsesPupilShift;

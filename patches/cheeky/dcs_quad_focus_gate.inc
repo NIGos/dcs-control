@@ -141,13 +141,13 @@ bool dcs_quad_focus_processing_allowed(DlssViewId view_id, IUnknown* output,
                 v1.image_rect_width == width && v1.image_rect_height == height ? "match" : "differ",
                 static_cast<unsigned long long>(copy_graph.recent_edges(now_ms).size()),
                 static_cast<unsigned long long>(diagnostics.submitted_copies));
-            trace_event("DCS quad focus: layout handle=0x%llX export=%s valid=%u generation=%llu/%llu age_ms=%.1f peripheral=%ux%u,%ux%u focus=%ux%u,%ux%u arrays=%u,%u,%u,%u census=focus%u/peripheral%u/other%u eye_identity_required=%u",
+            trace_event("DCS quad focus: layout handle=0x%llX export=%s valid=%u generation=%llu/%llu age_ms=%.1f peripheral=%ux%u,%ux%u focus=%ux%u,%ux%u arrays=%u,%u,%u,%u census=focus%u/peripheral%u/other%u%s eye_identity_required=%u",
                 handle, layout_loaded ? "present" : "missing", l.valid,
                 static_cast<unsigned long long>(l.session_generation), static_cast<unsigned long long>(sample.session_generation),
                 dcs_quad_age_ms(now, l.publication_qpc, freq), l.width[0], l.height[0], l.width[1], l.height[1],
                 l.width[2], l.height[2], l.width[3], l.height[3], l.array_index[0], l.array_index[1], l.array_index[2],
                 l.array_index[3], decision.census.focus, decision.census.peripheral, decision.census.other,
-                eye_identity_required ? 1U : 0U);
+                decision.census.uneven ? "/uneven" : "", eye_identity_required ? 1U : 0U);
         }
     }
     return finish(false);

@@ -1,0 +1,75 @@
+Eyes of different sizes: both sizes in the log, and why Far depth does not run.
+
+GitHub #78, on 0043. Some headsets give the two eyes images of different
+sizes. The log named the left eye's only, and the engine module sorts DCS's DLSS images into periphery and focus by
+these lines: the right eye matched neither, so a Periphery or Focus DLSS preset reached the left eye only. The right
+eye's size now follows on the same line, only when it differs: the line is as before for every other headset.
+
+Far depth builds both eyes' fields at one size and refuses such a pair (DepthReject::Aspect / Viewport) on every frame,
+with no word about why. It says so once per session now. Nothing drawn changes.
+diff --git a/openxr-api-layer/layer.cpp b/openxr-api-layer/layer.cpp
+--- a/openxr-api-layer/layer.cpp
++++ b/openxr-api-layer/layer.cpp
+@@ -598,14 +598,26 @@
+                         }
+ 
+                         if (!m_loggedResolution) {
+-                            Log(fmt::format("Recommended peripheral resolution: {}x{} ({:.3f}x density)\n",
++                            // DCSVR (0044): the right eye's size too when the headset's two eyes differ, on the same line:
++                            // the engine module sorts DCS's DLSS images by these sizes (dlss_views.h, ParseQvfrLog).
++                            const auto rightEye = [&](uint32_t left, uint32_t right) {
++                                return views[left].recommendedImageRectWidth == views[right].recommendedImageRectWidth &&
++                                               views[left].recommendedImageRectHeight == views[right].recommendedImageRectHeight
++                                           ? std::string()
++                                           : fmt::format(", right eye {}x{}",
++                                                         views[right].recommendedImageRectWidth,
++                                                         views[right].recommendedImageRectHeight);
++                            };
++                            Log(fmt::format("Recommended peripheral resolution: {}x{} ({:.3f}x density){}\n",
+                                             views[xr::StereoView::Left].recommendedImageRectWidth,
+                                             views[xr::StereoView::Left].recommendedImageRectHeight,
+-                                            m_peripheralPixelDensity));
+-                            Log(fmt::format("Recommended focus resolution: {}x{} ({:.3f}x density)\n",
++                                            m_peripheralPixelDensity,
++                                            rightEye(xr::StereoView::Left, xr::StereoView::Right)));
++                            Log(fmt::format("Recommended focus resolution: {}x{} ({:.3f}x density){}\n",
+                                             views[xr::QuadView::FocusLeft].recommendedImageRectWidth,
+                                             views[xr::QuadView::FocusLeft].recommendedImageRectHeight,
+-                                            m_focusPixelDensity));
++                                            m_focusPixelDensity,
++                                            rightEye(xr::QuadView::FocusLeft, xr::QuadView::FocusRight)));
+ 
+                             const int32_t stereoPixelsCount =
+                                 xr::StereoView::Count * stereoResolution.width * stereoResolution.height;
+@@ -2822,6 +2834,15 @@
+             dcsvr::DepthFrame depth{};
+             if (enabled) {
+                 const XrExtent2Di& extent = proj->views[xr::QuadView::FocusLeft].subImage.imageRect.extent;
++                // DCSVR Far depth (0044): the two eyes' fields have one size, so eyes of different sizes are refused
++                // below (Aspect or Viewport), always: said once per session, and the app shows it.
++                const XrExtent2Di& extentRight = proj->views[xr::QuadView::FocusRight].subImage.imageRect.extent;
++                if (!m_dcsvrFarUnevenLogged && (extent.width != extentRight.width || extent.height != extentRight.height)) {
++                    Log(fmt::format("DCSVR Far depth: not applied, the headset's two eyes have images of different sizes "
++                                    "(focus {}x{} left, {}x{} right)\n",
++                                    extent.width, extent.height, extentRight.width, extentRight.height));
++                    m_dcsvrFarUnevenLogged = true;
++                }
+                 depth = depthImport.Validate(displayTime,
+                                              extent.height > 0 ? (float)extent.width / (float)extent.height : 0.f,
+                                              m_dcsvrFarDepth.requireCoverage);
+@@ -5152,6 +5173,7 @@
+             if (!dcsvr::live::SameFarCurve(before, values)) {
+                 dcsvr::live::FarCurve<dcsvr::DisparitySettings, dcsvr::FarDepthPreset>(values, m_dcsvrFarDepth);
+                 m_dcsvrFarLogged = false;
++                m_dcsvrFarUnevenLogged = false;
+             }
+             // 0026: Far depth's key, polled by this thread; counted as held until released, so the press that set it in
+             // DCS Control does not switch. Without a key the switch can no longer turn Far depth back on: on.
+@@ -5759,6 +5781,7 @@
+         bool m_dcsvrFarFrameWarp{false};  // this display time's fields are valid for both eyes
+         bool m_dcsvrFarWarp{false};       // and the projection layer being composited uses them
+         bool m_dcsvrFarLogged{false};
++        bool m_dcsvrFarUnevenLogged{false};
+         bool m_dcsvrFarNoMemoryLogged{false};
+         uint64_t m_dcsvrFarFrames{0};
+         std::chrono::steady_clock::time_point m_dcsvrFarStatsAt{};

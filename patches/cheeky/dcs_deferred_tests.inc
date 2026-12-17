@@ -9,7 +9,9 @@
 // toggled off in flight (private D3D12 SR without NR, never DCS's feature; the session-only key never reaches
 // the INI), 3 DLSS 5 evaluations that keep failing (stopped for the session after dcs_nr_failure_limit attempts,
 // the private SR goes on), 4 a transport that rejects frames (brief runs held with a bilinear upscale, only a
-// lasting one creates DCS's own feature).
+// lasting one creates DCS's own feature),
+// 8 a headset whose two eyes have images of different sizes (GitHub #78: 1960x1888 and 1824x1888): both focus views
+// proven by size only, DLSS 5 on each at its own size, also after a mission change that leaves the old features.
 #include "dcs_quad_focus_policy.hpp"
 #include "dcs_nr_failure_latch.hpp"
 using cheeky::foveated_dlss::DcsNrFailureLatch;
@@ -125,6 +127,130 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
     // The DLSS-NR runtime fixture is loaded with the first NR evaluation.
     const auto nr_evaluates = [&] { const auto module = GetModuleHandleW(L"nvngx_dlssnr.dll"); return module ? counter(module, "CheekyFakeEvaluates") : 0U; };
 
+    if (scenario == 8) {
+        const auto layer = LoadLibraryW((bin / "test-fixtures/dcs-layer/CheekyOpenXRLayer.dll").c_str());
+        require(layer != nullptr, "Load the Quad Views layer fixture");
+        const auto publish = proc<void(*)(const CheekyGazeSnapshotV1*, const DcsQuadLayoutV1*)>(layer, "CheekyFakeDcsLayer");
+        DcsQuadLayoutV1 layout{};
+        layout.structure_size = sizeof(layout); layout.valid = 1U; layout.session_generation = 1U; layout.sequence = 1U;
+        layout.width = {1828U, 1700U, 1960U, 1824U}; layout.height = {1708U, 1708U, 1888U, 1888U};
+        layout.swapchain = {1U, 2U, 3U, 4U};
+        // No resource of the layer is an NGX output, as in DCS (its post-processing runs after DLSS): only the size route is left.
+        const auto publish_frame = [&](bool ready) {
+            CheekyGazeSnapshotV1 sample{};
+            sample.abi_version = CHEEKY_GAZE_ABI_VERSION; sample.structure_size = sizeof(sample);
+            sample.status_flags = dcs_quad_focus_required_flags & (ready ? ~0U : ~CHEEKY_GAZE_STATUS_MAPPING_READY);
+            sample.view_count = 2U; sample.session_generation = 1U; sample.predicted_display_time = 1;
+            LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
+            sample.publication_qpc = static_cast<std::uint64_t>(now.QuadPart);
+            for (unsigned eye = 0; eye < 2U; ++eye) {
+                auto& view = sample.views[eye];
+                view.structure_size = sizeof(view); view.view_index = eye; view.flags = CHEEKY_GAZE_VIEW_RESOURCE_VALID;
+                view.image_rect_width = layout.width[2U + eye]; view.image_rect_height = layout.height[2U + eye];
+                view.resource_identity = 0x1234U + eye; view.swapchain_identity = layout.swapchain[2U + eye];
+            }
+            auto published = layout;
+            published.publication_qpc = sample.publication_qpc;
+            publish(&sample, &published);
+        };
+        struct View { std::array<ComPtr<ID3D11Texture2D>, 4> textures; MockNgxParameters parameters; unsigned width{}, height{}; };
+        std::array<View, 4> views; // the layout's order: periphery left and right, focus left and right
+        for (unsigned v = 0; v < 4U; ++v) {
+            auto& view = views[v];
+            view.width = layout.width[v]; view.height = layout.height[v];
+            const unsigned in_width = view.width * 2U / 3U, in_height = view.height * 2U / 3U;
+            view.parameters = parameters;
+            view.parameters.Set("Width", in_width); view.parameters.Set("Height", in_height);
+            view.parameters.Set("OutWidth", view.width); view.parameters.Set("OutHeight", view.height);
+            for (unsigned i = 0; i < 4U; ++i) {
+                D3D11_TEXTURE2D_DESC desc{};
+                textures[i]->GetDesc(&desc);
+                desc.Width = i == 3U ? view.width : in_width; desc.Height = i == 3U ? view.height : in_height;
+                require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &view.textures[i])), "View texture");
+                view.parameters.Set(names[i], static_cast<ID3D11Resource*>(view.textures[i].Get()));
+            }
+            dcs_clear(device, context, view.textures[0].Get(), scene);
+        }
+        const auto create_views = [&] {
+            std::array<NgxHandle*, 4> handles{};
+            for (unsigned v = 0; v < 4U; ++v) {
+                publish_frame(false);
+                require(ngx_succeeded(create(context, 1, &views[v].parameters, &handles[v])) && handles[v], "View create");
+            }
+            return handles;
+        };
+        const auto run_view = [&](const std::array<NgxHandle*, 4>& handles, unsigned v) {
+            publish_frame(true);
+            require(ngx_succeeded(evaluate(context, handles[v], &views[v].parameters, nullptr)), "View frame");
+        };
+        const auto run_frame = [&](const std::array<NgxHandle*, 4>& handles, const std::array<unsigned, 4>& order) {
+            for (const unsigned v : order) run_view(handles, v);
+            context->Flush();
+        };
+        // DLSS 5 evaluations of each focus view alone in one steady frame.
+        const auto nr_per_focus_view = [&](const std::array<NgxHandle*, 4>& handles) {
+            std::array<unsigned, 2> runs{};
+            run_view(handles, 0U); run_view(handles, 1U);
+            for (unsigned eye = 0; eye < 2U; ++eye) {
+                const auto before = nr_evaluates();
+                run_view(handles, 2U + eye);
+                runs[eye] = nr_evaluates() - before;
+            }
+            context->Flush();
+            return runs;
+        };
+        const auto settle = [&](const std::array<NgxHandle*, 4>& handles, const std::array<unsigned, 4>& order, const char* what) {
+            bool both{};
+            const auto started = GetTickCount64();
+            while (!both && GetTickCount64() - started < 20000U) {
+                run_frame(handles, order);
+                both = nr_per_focus_view(handles) == std::array<unsigned, 2>{1U, 1U};
+            }
+            if (!both) puts(snapshot(get).c_str());
+            require(both, what);
+        };
+        constexpr std::array<unsigned, 4> left_first{0U, 1U, 2U, 3U}, right_first{3U, 1U, 2U, 0U};
+
+        const auto handles = create_views();
+        const auto own_creates = counter(core, "CheekyFakeCreates");
+        require(own_creates == creates0 + 2U, "Only the two peripheral views get DCS's own feature at their create");
+        settle(handles, left_first, "Eyes of different sizes: DLSS 5 runs on both focus views");
+        for (unsigned i = 0; i < 4U; ++i) run_frame(handles, left_first);
+        require(log_count("mapped focus accepted") >= 2U && log_count("route=size-bijection") >= 1U,
+            "Both focus views proven by size");
+        require(log_count("output=1960x1888") >= 1U && log_count("output=1824x1888") >= 1U, "DLSS 5 at each eye's own size");
+        // Steady: nothing is made again while the two sizes alternate, in either eye order.
+        const auto steady = allocations();
+        const auto steady_private = counter(ngx, "CheekyFakeCreates");
+        const auto steady_nr = counter(GetModuleHandleW(L"nvngx_dlssnr.dll"), "CheekyFakeCreates");
+        for (unsigned i = 0; i < 10U; ++i) run_frame(handles, i % 2U ? right_first : left_first);
+        require(allocations() == steady && counter(ngx, "CheekyFakeCreates") == steady_private &&
+            counter(GetModuleHandleW(L"nvngx_dlssnr.dll"), "CheekyFakeCreates") == steady_nr,
+            "Alternating sizes make no texture and no feature again");
+        for (unsigned eye = 0; eye < 2U; ++eye) {
+            const auto& view = views[2U + eye];
+            dcs_clear(device, context, view.textures[3].Get(), sentinel);
+            run_frame(handles, left_first);
+            for (const auto& [x, y] : {std::pair{0U, 0U}, std::pair{view.width - 1U, view.height - 1U}, std::pair{view.width / 2U, view.height / 2U}})
+                require(!dcs_pixel_is(dcs_read_pixel(device, context, view.textures[3].Get(), x, y), sentinel),
+                    "The whole output of each eye is written, to its last pixel");
+        }
+        // The peripheral views stay DCS's own: no DLSS 5 there.
+        {
+            const auto before = nr_evaluates();
+            run_view(handles, 0U); run_view(handles, 1U);
+            require(nr_evaluates() == before, "No DLSS 5 on the peripheral views");
+        }
+        // Mission change: DCS never releases the old features. Four new ones of the same sizes run; the old ones leave the
+        // census after its window, and DLSS 5 runs on the two new focus views.
+        const auto next = create_views();
+        settle(next, right_first, "DLSS 5 runs on both focus views after a mission change");
+        require(counter(core, "CheekyFakeCreates") == own_creates + 2U, "No focus view ever needed DCS's own feature");
+        for (const auto handle : next) require(ngx_succeeded(release(handle)), "Release the second mission's views");
+        for (const auto handle : handles) require(ngx_succeeded(release(handle)), "Release the first mission's views");
+        context->Flush();
+        return;
+    }
     if (scenario != 0) {
         // The adapted OpenXR layer's two exports, as published after a mission load.
         const auto layer = LoadLibraryW((bin / "test-fixtures/dcs-layer/CheekyOpenXRLayer.dll").c_str());

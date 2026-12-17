@@ -21,6 +21,11 @@ the depth target is multisampled, so the engine copies and pushes nothing (DcsQv
 MSAA n`, copies 0). Since GitHub #53 the engine pushes an MSAA notice instead (duty 5), the panel shows "Far depth:
 off with MSAA", the engine logs `far depth: off, DCS uses MSAA` once, and Checks warns (`dcs-msaa`).
 
+Eyes of different sizes are not supported either (GitHub #78: focus 1960x1888 left, 1824x1888 right): both eyes' fields
+are built and composed at one size, so `DepthImport::Check` refuses every frame (`Aspect` or `Viewport`) and the image
+stays as without Far depth. Quad Views logs `DCSVR Far depth: not applied, the headset's two eyes ...` once per session
+(patch 0044), and the diagnostic report's "Configured vs ran" table has a Far depth row for it.
+
 ## 1. The curve
 
 For range R along the ray and rendered IPD I (pupil shift's rendered IPD, Depth boost included; the layer reads it

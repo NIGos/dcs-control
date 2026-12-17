@@ -169,10 +169,10 @@ void dcs_quad_focus_policy_unit_test() {
         // Two features of one eye's size and none of the other's: not one each.
         census.clear();
         decide(11, w[0], h[0], us, &ul, 7000); decide(12, w[1], h[1], us, &ul, 7000); decide(13, w[2], h[2], us, &ul, 7000);
-        require(decide(14, w[2], h[2], us, &ul, 7001).size == DcsQuadSizeProof::handle_census, "Two left focus features accepted");
+        require(decide(14, w[2], h[2], us, &ul, 7001).size == DcsQuadSizeProof::handle_census_eyes, "Two left focus features accepted");
         census.clear();
         decide(11, w[0], h[0], us, &ul, 7500); decide(12, w[0], h[0], us, &ul, 7500); decide(13, w[2], h[2], us, &ul, 7500);
-        require(decide(14, w[3], h[3], us, &ul, 7501).size == DcsQuadSizeProof::handle_census, "Two left peripheral features accepted");
+        require(decide(14, w[3], h[3], us, &ul, 7501).size == DcsQuadSizeProof::handle_census_eyes, "Two left peripheral features accepted");
         // A focus view as large as the other eye's peripheral view cannot be told apart.
         auto crossed = ul; crossed.width[1] = w[3]; crossed.height[1] = h[3];
         census.clear(); all(8000);

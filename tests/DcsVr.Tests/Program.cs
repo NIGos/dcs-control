@@ -3738,7 +3738,8 @@ Test("Diagnostics explains DLSS 5 on the focus area from the last session of Che
     // An earlier session's acceptance does not count for the last one.
     var notApplied = Diagnostics.DiagnoseDlssFocus([start, accepted, start, init, periphery, detail, periphery]);
     Require(notApplied.State == "not-applied" && notApplied.Reason == "no-proof/output-not-focus-size" && notApplied.Rejected == 2 && notApplied.DlssSize == "816x804" && notApplied.FocusSize == "1520x1480");
-    Require(Diagnostics.Explain("no-proof/focus-pair-size-mismatch", null, null).Contains("before 0.7.7") && !Diagnostics.Explain("no-proof/peripheral-equals-focus-size", null, null).Contains("eyes")); // GitHub #78
+    Require(Diagnostics.Explain("no-proof/focus-pair-size-mismatch", null, null).Contains("before 0.7.7") && !Diagnostics.Explain("no-proof/peripheral-equals-focus-size", null, null).Contains("eyes")
+        && Diagnostics.Explain("no-proof/handle-census-eyes", null, null) is var eyes && eyes.Contains("one eye") && !eyes.Contains("more images")); // GitHub #78
     Require(notApplied.Explanation!.Contains("816×804") && notApplied.Explanation.Contains("1520×1480"), notApplied.Explanation);
     Require(Diagnostics.DiagnoseDlssFocus([start, init]).State == "no-dlss");
     // Focus images Cheeky's layout check refuses (mip-mapped, array, rectangle outside the swapchain) name the Quad Views setup.
@@ -4115,6 +4116,10 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var none = Diagnostics.ConfiguredVsRan(null, null, null, null, null, null);
     Require(none.Count == rows.Count && none.All(r => !r.Mismatch) && none.Single(r => r.Part == "Pupil shift").Configured == "no profile applied", "without a profile nothing is a mismatch");
     // GitHub #72: the files Launch DCS installed came from an earlier version (updated, DCS started another way): named.
+    // GitHub #78: Far depth on a headset whose eyes' images differ in size: the layer's line gives a row of its own.
+    var refused = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: PimaxXR 1.2.3", "2026-12-16 00:09:20 +0000: DCSVR Far depth: not applied, the headset's two eyes have images of different sizes (focus 1960x1888 left, 1824x1888 right)"]);
+    Require(refused.FarDepthRefused && !ran.FarDepthRefused && Diagnostics.ConfiguredVsRan(profile with { FarDepth = true }, flight, null, null, refused, null).Single(r => r.Part == "Far depth") is { Configured: "on", Mismatch: true } far && far.Ran.Contains("different sizes")
+        && !Diagnostics.ConfiguredVsRan(profile with { FarDepth = false }, flight, null, null, refused, null).Any(r => r.Part == "Far depth") && !Diagnostics.ConfiguredVsRan(profile with { FarDepth = true }, flight, null, null, ran, null).Any(r => r.Part == "Far depth"), "Far depth row only when refused");
     var older = Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, new LaunchEvidence("other", null, start), "0.7.5-preview").SingleOrDefault(r => r.Part == "Installed files");
     Require(older is { Mismatch: true } && older.Ran == "installed by DCS Control 0.7.5-preview" && older.Configured.Contains(ProductInfo.Version, StringComparison.Ordinal), older?.ToString() ?? "no Installed files row");
     Require(!rows.Any(r => r.Part == "Installed files") && !Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, null, ProductInfo.Version).Any(r => r.Part == "Installed files")
