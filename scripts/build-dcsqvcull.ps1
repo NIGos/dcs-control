@@ -117,7 +117,11 @@ try {
         Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
         # Side by side (at most 8 programs, one of them on the GPU): the DcsQvCullTests
         # shards (test/qv_shard.h) and the small programs; LastTest.log still holds every test's whole output, one after the other.
-        & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
+        # While the pilot uses the PC nothing runs on the real GPU either (a driver reset then is his screen): the tests named
+        # *_gpu are left out with the timing ones, and the build passes unrecorded.
+        $gpuSkip = @(if ($timingSkip -match '^pilot-busy') { '-E', '_gpu$' })
+        if ($gpuSkip) { Write-Warning 'DcsQvCull GPU TESTS NOT RUN (pilot-busy.flag): DcsQvCullTests_gpu, DcsQvCullTestsSubmit_gpu. They are owed.' }
+        & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone @gpuSkip --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
         $testExit = $LASTEXITCODE
         & $readSkips
         if ($testExit -eq 0 -and -not $timingSkip) {
