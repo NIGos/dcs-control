@@ -42,8 +42,11 @@ void dcs_quad_focus_policy_unit_test() {
     auto same = l; same.width = {1040, 1040, 1040, 1040}; same.height = {1028, 1028, 1028, 1028};
     require(decide(1, 1040, 1028, s, &same, 901).size == DcsQuadSizeProof::peripheral_equals_focus,
         "Equal peripheral/focus extents accepted");
+    // A focus pair of two sizes: the census (two features of one of them) does not fit it, the snapshot neither.
     auto uneven = l; uneven.width[3] = 1041;
-    require(decide(1, 1040, 1028, s, &uneven, 901).size == DcsQuadSizeProof::focus_pair_mismatch, "Uneven focus pair accepted");
+    require(!decide(1, 1040, 1028, s, &uneven, 901).allowed, "Equal features accepted for an uneven focus pair");
+    auto empty = l; empty.width[3] = 0;
+    require(decide(1, 1040, 1028, s, &empty, 901).size == DcsQuadSizeProof::focus_pair_mismatch, "Empty focus view accepted");
     auto stale = l; stale.publication_qpc = 700;
     require(decide(1, 1040, 1028, s, &stale, 901).size == DcsQuadSizeProof::layout_stale, "Stale layout accepted");
     auto other_session = l; other_session.session_generation = 8;
@@ -135,6 +138,48 @@ void dcs_quad_focus_policy_unit_test() {
         auto exact = dcs_quad_focus_decide(1, true, s, 1001, 1000, 30, 0, 0, 1040, 1028, no_copy, &l, census, 4100, false);
         require(exact.allowed && !dcs_quad_focus_apply_hold(exact, hold, s, &l, 1040, 1028, 4100, false) && !hold.valid,
             "Exact route armed the size hold");
+        census.clear();
+    }
+
+    // Eyes of different sizes (Pimax Crystal Super, GitHub #78: focus 1960x1888 / 1824x1888, periphery 1828x1708 / 1700x1708).
+    {
+        constexpr unsigned w[4] = {1828, 1700, 1960, 1824}, h[4] = {1708, 1708, 1888, 1888};
+        auto us = s; auto ul = l;
+        for (unsigned v = 0; v < 4; ++v) { ul.width[v] = w[v]; ul.height[v] = h[v]; }
+        for (unsigned eye = 0; eye < 2; ++eye) { us.views[eye].image_rect_width = w[2 + eye]; us.views[eye].image_rect_height = h[2 + eye]; }
+        census.clear();
+        // Features 11-14 = views 0-3, in DCS's order.
+        const auto all = [&](std::uint64_t at) { for (unsigned v = 0; v < 4; ++v) decide(11 + v, w[v], h[v], us, &ul, at); };
+        all(6000);
+        for (unsigned v = 0; v < 4; ++v) {
+            const auto u = decide(11 + v, w[v], h[v], us, &ul, 6001);
+            require(u.allowed == (v >= 2) && (v >= 2 ? std::string(u.route) == "size-bijection" : u.size == DcsQuadSizeProof::output_not_focus_size),
+                "Eyes of different sizes: the two focus views, and only they, are proven");
+        }
+        // The hold covers each eye's own size.
+        for (unsigned v = 2; v < 4; ++v) {
+            all(6100 + v);
+            DcsQuadFocusHold hold;
+            auto good = decide(11 + v, w[v], h[v], us, &ul, 6110);
+            dcs_quad_focus_apply_hold(good, hold, us, &ul, w[v], h[v], 6110, false);
+            auto late_s = us; late_s.publication_qpc = 700;
+            auto late_d = decide(11 + v, w[v], h[v], late_s, &ul, 6120);
+            require(dcs_quad_focus_apply_hold(late_d, hold, late_s, &ul, w[v], h[v], 6120, false), "Uneven focus view not held");
+        }
+        // Two features of one eye's size and none of the other's: not one each.
+        census.clear();
+        decide(11, w[0], h[0], us, &ul, 7000); decide(12, w[1], h[1], us, &ul, 7000); decide(13, w[2], h[2], us, &ul, 7000);
+        require(decide(14, w[2], h[2], us, &ul, 7001).size == DcsQuadSizeProof::handle_census, "Two left focus features accepted");
+        census.clear();
+        decide(11, w[0], h[0], us, &ul, 7500); decide(12, w[0], h[0], us, &ul, 7500); decide(13, w[2], h[2], us, &ul, 7500);
+        require(decide(14, w[3], h[3], us, &ul, 7501).size == DcsQuadSizeProof::handle_census, "Two left peripheral features accepted");
+        // A focus view as large as the other eye's peripheral view cannot be told apart.
+        auto crossed = ul; crossed.width[1] = w[3]; crossed.height[1] = h[3];
+        census.clear(); all(8000);
+        require(decide(13, w[2], h[2], us, &crossed, 8001).size == DcsQuadSizeProof::peripheral_equals_focus,
+            "A focus size equal to the other eye's periphery accepted");
+        require(decide(13, w[2], h[2], us, &ul, 8002, true).size == DcsQuadSizeProof::eye_identity_required,
+            "Eye-dependent size proof accepted for uneven eyes");
         census.clear();
     }
 

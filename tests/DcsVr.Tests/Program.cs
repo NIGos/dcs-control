@@ -3738,6 +3738,7 @@ Test("Diagnostics explains DLSS 5 on the focus area from the last session of Che
     // An earlier session's acceptance does not count for the last one.
     var notApplied = Diagnostics.DiagnoseDlssFocus([start, accepted, start, init, periphery, detail, periphery]);
     Require(notApplied.State == "not-applied" && notApplied.Reason == "no-proof/output-not-focus-size" && notApplied.Rejected == 2 && notApplied.DlssSize == "816x804" && notApplied.FocusSize == "1520x1480");
+    Require(Diagnostics.Explain("no-proof/focus-pair-size-mismatch", null, null).Contains("before 0.7.7") && !Diagnostics.Explain("no-proof/peripheral-equals-focus-size", null, null).Contains("eyes")); // GitHub #78
     Require(notApplied.Explanation!.Contains("816×804") && notApplied.Explanation.Contains("1520×1480"), notApplied.Explanation);
     Require(Diagnostics.DiagnoseDlssFocus([start, init]).State == "no-dlss");
     // Focus images Cheeky's layout check refuses (mip-mapped, array, rectangle outside the swapchain) name the Quad Views setup.

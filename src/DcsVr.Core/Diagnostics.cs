@@ -121,7 +121,9 @@ public static partial class Diagnostics
         "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "Quad Views did not tell DLSS 5 where the focus area is. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer.",
         "no-proof/layout-invalid" => "Another OpenXR layer changed the focus images, so DLSS 5 could not use them. Keep Bundled Quad Views as the only Quad Views layer and turn off layers that change the image.",
         "no-proof/eye-identity-required" => "DCS's images could not be matched to the left and right eye. Please send a diagnostic package.",
-        "no-proof/focus-pair-size-mismatch" or "no-proof/peripheral-pair-size-mismatch" or "no-proof/peripheral-equals-focus-size" => "The focus area and the periphery could not be told apart: they have the same size, or the two eyes differ in size. Lower the periphery resolution or raise the focus resolution.",
+        // From 0.7.7 on only an empty image gives these two; before, also eyes of different sizes (GitHub #78).
+        "no-proof/focus-pair-size-mismatch" or "no-proof/peripheral-pair-size-mismatch" => "Your headset's two eyes have images of different sizes, which DLSS 5 could not handle before 0.7.7. Start DCS once with Launch DCS and fly again. If it stays, please send a diagnostic package.",
+        "no-proof/peripheral-equals-focus-size" => "The focus area and the periphery could not be told apart: they have the same size. Lower the periphery resolution or raise the focus resolution.",
         "no-proof/snapshot-layout-mismatch" => "DLSS 5 and Quad Views disagreed about the focus area. Please send a diagnostic package.",
         _ => "Please send a diagnostic package.",
     };

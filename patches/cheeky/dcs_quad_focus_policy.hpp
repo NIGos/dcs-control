@@ -125,13 +125,22 @@ unsigned dcs_quad_focus_match_count(const CheekyGazeSnapshotV1& s, std::uint64_t
     return matches;
 }
 
+// The extents of the layout's views: the pair starting at `first` (0 peripheral,
+// 2 focus) has an image of this size.
+inline bool dcs_quad_layout_pair_has(const DcsQuadLayoutV1& l, unsigned first, unsigned width, unsigned height) noexcept {
+    return (l.width[first] == width && l.height[first] == height) ||
+        (l.width[first + 1] == width && l.height[first + 1] == height);
+}
+
 // Recently evaluated NGX features and their created output extents. DCS
 // evaluates one feature per VARJO view; the census lets the size proof require
-// that the evaluated set is exactly two focus-sized and two peripheral-sized.
+// that the evaluated set is exactly the layout's four views. The two eyes of a
+// pair may differ in size (seen on a Pimax Crystal Super, GitHub #78).
 class DcsQuadHandleCensus {
 public:
     static constexpr std::uint64_t window_ms = 250;
-    struct Counts { unsigned focus{}, peripheral{}, other{}; };
+    // uneven: a pair whose eyes differ in size does not have one feature of each size.
+    struct Counts { unsigned focus{}, peripheral{}, other{}; bool uneven{}; };
     void record(std::uint64_t handle, unsigned width, unsigned height, std::uint64_t now_ms) noexcept {
         Entry* slot{};
         for (auto& e : entries_) {
@@ -146,15 +155,18 @@ public:
         }
         *slot = {handle, now_ms, width, height};
     }
-    Counts count(unsigned focus_width, unsigned focus_height, unsigned peripheral_width,
-        unsigned peripheral_height, std::uint64_t now_ms) const noexcept {
+    Counts count(const DcsQuadLayoutV1& l, std::uint64_t now_ms) const noexcept {
         Counts result{};
+        std::array<unsigned, 4> views{};
         for (const auto& e : entries_) {
             if (!e.handle || now_ms - e.time_ms > window_ms) continue;
-            if (e.width == focus_width && e.height == focus_height) ++result.focus;
-            else if (e.width == peripheral_width && e.height == peripheral_height) ++result.peripheral;
+            for (unsigned v = 0; v < 4; ++v) if (l.width[v] == e.width && l.height[v] == e.height) ++views[v];
+            if (dcs_quad_layout_pair_has(l, 2, e.width, e.height)) ++result.focus;
+            else if (dcs_quad_layout_pair_has(l, 0, e.width, e.height)) ++result.peripheral;
             else ++result.other;
         }
+        // Equal eyes share their count (two each); different ones have their own.
+        result.uneven = views[0] != views[1] || views[2] != views[3];
         if (now_ms < overflow_until_) ++result.other;
         return result;
     }
@@ -169,12 +181,12 @@ private:
 // copy proves the role (DCS post-processes/HUD-composites after DLSS, so its NGX
 // output is never the swapchain image and D3D11 copies are not observed).
 // Accept only when the submitted VARJO layout and the evaluated NGX features
-// agree as a one-to-one size mapping: both focus views share one extent, both
-// peripheral views share a different extent, the snapshot's focus pair matches
-// the layout, this evaluation's created output has the focus extent, and the
-// live features are exactly two focus-sized plus two peripheral-sized. It does
-// not identify the eye, so it is refused whenever processing consumes eye
-// identity (foveated SR or foveated NR).
+// agree as a one-to-one size mapping: no focus view has a peripheral view's
+// extent, the snapshot's focus pair matches the layout, this evaluation's
+// created output has a focus view's extent, and the live features are exactly
+// the layout's four views. The eyes of a pair may differ in size: each size then
+// has exactly one feature. It does not identify the eye, so it is refused
+// whenever processing consumes eye identity (foveated SR or foveated NR).
 enum class DcsQuadSizeProof : unsigned {
     accepted, eye_identity_required, layout_unavailable, layout_invalid, layout_stale, layout_session,
     focus_pair_mismatch, peripheral_pair_mismatch, peripheral_equals_focus, snapshot_layout_mismatch,
@@ -198,19 +210,18 @@ inline DcsQuadSizeProof dcs_quad_focus_size_proof(const CheekyGazeSnapshotV1& s,
     if (!frequency || !l.publication_qpc || now < l.publication_qpc || now - l.publication_qpc > frequency / 4)
         return P::layout_stale;
     if (l.session_generation != s.session_generation) return P::layout_session;
-    if (!l.width[2] || !l.height[2] || l.width[2] != l.width[3] || l.height[2] != l.height[3])
-        return P::focus_pair_mismatch;
-    if (!l.width[0] || !l.height[0] || l.width[0] != l.width[1] || l.height[0] != l.height[1])
-        return P::peripheral_pair_mismatch;
-    if (l.width[0] == l.width[2] && l.height[0] == l.height[2]) return P::peripheral_equals_focus;
+    if (!l.width[2] || !l.height[2] || !l.width[3] || !l.height[3]) return P::focus_pair_mismatch;
+    if (!l.width[0] || !l.height[0] || !l.width[1] || !l.height[1]) return P::peripheral_pair_mismatch;
+    if (dcs_quad_layout_pair_has(l, 0, l.width[2], l.height[2]) || dcs_quad_layout_pair_has(l, 0, l.width[3], l.height[3]))
+        return P::peripheral_equals_focus;
     for (unsigned eye = 0; eye < 2; ++eye) {
         const auto& v = s.views[eye];
         if (!(v.flags & CHEEKY_GAZE_VIEW_RESOURCE_VALID) || v.image_rect_width != l.width[2 + eye] ||
             v.image_rect_height != l.height[2 + eye] || v.array_index != l.array_index[2 + eye] ||
             v.swapchain_identity != l.swapchain[2 + eye]) return P::snapshot_layout_mismatch;
     }
-    if (width != l.width[2] || height != l.height[2]) return P::output_not_focus_size;
-    if (census.focus != 2 || census.peripheral != 2 || census.other != 0) return P::handle_census;
+    if (!dcs_quad_layout_pair_has(l, 2, width, height)) return P::output_not_focus_size;
+    if (census.focus != 2 || census.peripheral != 2 || census.other != 0 || census.uneven) return P::handle_census;
     return P::accepted;
 }
 
@@ -250,7 +261,7 @@ DcsQuadFocusDecision dcs_quad_focus_decide(std::uint64_t handle, bool snapshot_l
     d.missing_flags = dcs_quad_focus_required_flags & ~s.status_flags;
     d.rejected_flags = s.status_flags & dcs_quad_focus_rejected_flags;
     if (layout && layout->valid)
-        d.census = census.count(layout->width[2], layout->height[2], layout->width[0], layout->height[0], now_ms);
+        d.census = census.count(*layout, now_ms);
     if (d.snapshot_problems) { d.reason = DcsQuadFocusReason::snapshot_not_ready; return d; }
     // The proof is only consulted for views that are not exact matches.
     d.matches = dcs_quad_focus_match_count(s, resource, x, y, width, height, [&](const CheekyGazeViewV1& v) {
@@ -302,8 +313,8 @@ inline bool dcs_quad_focus_apply_hold(DcsQuadFocusDecision& d, DcsQuadFocusHold&
         return false;
     }
     const bool layout_consistent = !layout || !layout->valid ||
-        (layout->session_generation == hold.session_generation && layout->width[2] == width &&
-            layout->height[2] == height && !(layout->width[0] == width && layout->height[0] == height));
+        (layout->session_generation == hold.session_generation && dcs_quad_layout_pair_has(*layout, 2, width, height) &&
+            !dcs_quad_layout_pair_has(*layout, 0, width, height));
     if (hold.valid && !eye_identity_required && dcs_quad_focus_transient(d) && width == hold.width &&
         height == hold.height && s.session_generation == hold.session_generation && layout_consistent &&
         now_ms >= hold.proven_ms && now_ms - hold.proven_ms <= dcs_quad_focus_hold_ms) {
