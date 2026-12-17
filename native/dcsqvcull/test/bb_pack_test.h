@@ -228,13 +228,13 @@ void PatchTests() {
               st.psPrimId == 0 && out.size() == 1 && out[0].blob == vs,
           "bbpk: cache scan: 4 blobs, 3 VS (1 duplicate), 1 patchable candidate, 1 refused, 1 PS without SV_PrimitiveID");
   }
-  // DCS's own speedtree G-buffer VS from this PC's cache (the bench's file), if present
+  // DCS's own speedtree G-buffer VS (the bench's file; shader_source_test.h says where from), if present
   {
-    wchar_t prof[MAX_PATH];
-    const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
     std::vector<uint8_t> bytes;
-    const std::wstring f = std::wstring(n && n < MAX_PATH ? prof : L"") + L"\\Saved Games\\DCS\\metashaders2\\9cff895a16104e4cf1c59011cbb40687.meta2";
-    if (!n || !pep::ReadFileBytes(f, bytes, 64ull << 20)) {
+    const std::wstring f = shsrc::Find(shsrc::Sources(), [](const std::wstring& p) {
+      return p.size() > 38 && p.compare(p.size() - 38, 38, L"9cff895a16104e4cf1c59011cbb40687.meta2") == 0;
+    });
+    if (f.empty() || !pep::ReadFileBytes(f, bytes, 64ull << 20)) {
       QvSkip("bbpk: DCS's speedtree cache file (9cff895a...meta2) not on this PC: real-blob patch test\n");
     } else {
       std::vector<CandSrc> out;
@@ -989,13 +989,77 @@ void TieTests() {
   ptiming::g_execFrame = savedFrame;
   g_quadFrame = savedQuad;
 }
-// The live build path on this PC's own DCS shader cache (if present): the scan, the stream-output GS of every
-// candidate and the patched VS for K 16, created on WARP (what the payload's build thread does on DCS's device).
+// The live build path on DCS's own shader cache (shader_source_test.h: the live one, QV_META2_DIR or the shipped map
+// caches): the scan, the stream-output GS of every candidate and the patched VS for K 16, created on WARP (what the
+// payload's build thread does on DCS's device).
+struct RealScan {
+  int cands = 0, patched = 0;
+  ULONGLONG ms = 0;
+  bool ok = false;
+};
+RealScan ScanReal(ID3D11Device* d, bool flat) {
+  RealScan r;
+  const ULONGLONG t0 = GetTickCount64();
+  Scan(d, flat);
+  BuildK(d, 16);
+  r.ms = GetTickCount64() - t0;
+  r.cands = NCands(flat);
+  for (int i = 0; i < r.cands; ++i) r.patched += Cands(flat)[i]->vs[KIndex(16)].load() != nullptr;
+  r.ok = flat ? g_fscan.speedtree > 0 && r.cands > 0 && r.patched == r.cands && g_fkReady[KIndex(16)].load() && g_fscan.psPrimId == 0 &&
+                    !g_flatPrimId.load() && g_off.load() == kOffNone
+              : g_scan.speedtree > 0 && r.cands > 0 && r.patched == r.cands && g_cs[KIndex(16)].load() && g_ringReady.load() &&
+                    g_scan.psPrimId == 0;
+  return r;
+}
+// The folders Scan reads for a source: the shipped caches as the payload reads them, beside the live folder; a folder
+// source alone; none: the live folder.
+void UseSource(const shsrc::Source* s) {
+  const std::wstring live = shsrc::LiveDir();
+  g_metaDir = s && !s->shipped ? s->dirs[0] : live.empty() ? L"none" : live;
+  g_installRoot = s && s->shipped ? dcsinstall::Root() : std::wstring();
+}
+void PrintWorkerLines(bool print) {
+  std::vector<std::string> lines;
+  {
+    std::lock_guard<std::mutex> lock(g_logMu);
+    lines.swap(g_workerLines);
+  }
+  if (print)
+    for (const std::string& l : lines) printf("  %s\n", l.c_str());
+}
+// Negative control of RealCacheTest: the same checks on one real DCS file of the wrong kind. The flat shadow file alone
+// must fail the G-buffer check and pass the flat one; the G-buffer file alone the other way round.
+void RealCacheWrongPick(ID3D11Device* d, const std::vector<shsrc::Source>& from) {
+  const std::wstring tree = shsrc::Find(from, shsrc::IsTree), shadow = shsrc::Find(from, shsrc::IsTreeShadow);
+  wchar_t tmp[MAX_PATH];
+  GetTempPathW(MAX_PATH, tmp);
+  const std::wstring dir = std::wstring(tmp) + L"qv_bbpk_wrong_" + std::to_wstring(GetCurrentProcessId()), file = dir + L"\\pick.meta2";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  bool got[2][2] = {}, copied = true;
+  for (int i = 0; i < 2; ++i) {
+    copied = CopyFileW((i ? shadow : tree).c_str(), file.c_str(), FALSE) && copied;
+    for (int flat = 0; flat < 2; ++flat) {
+      vbsp::ReleaseAll();
+      g_metaDir = dir;
+      got[i][flat] = ScanReal(d, flat != 0).ok;
+    }
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(file.c_str());
+  }
+  RemoveDirectoryW(dir.c_str());
+  PrintWorkerLines(false);
+  printf("  bbpk: wrong pick: tree file: G-buffer check %d, flat check %d; tree shadow file: %d, %d\n", got[0][0], got[0][1], got[1][0], got[1][1]);
+  Check(copied && got[0][0] && !got[0][1] && !got[1][0] && got[1][1],
+        "bbpk: negative control: the real cache checks fail on a DCS file of the wrong kind (a tree shadow file for the "
+        "G-buffer set, a G-buffer file for the flat set) and pass on the right one");
+}
 void RealCacheTest() {
-  wchar_t prof[MAX_PATH];
-  const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
-  const std::wstring dir = std::wstring(n && n < MAX_PATH ? prof : L"") + L"\\Saved Games\\DCS\\metashaders2";
-  if (!n || GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) {
+  const std::wstring live = shsrc::LiveDir();
+  const std::vector<shsrc::Source> all = shsrc::Sources();
+  const shsrc::Source* src = nullptr;  // the first source with both tree sets
+  for (const shsrc::Source& s : all)
+    if (!src && !shsrc::Find({s}, shsrc::IsTree).empty() && !shsrc::Find({s}, shsrc::IsTreeShadow).empty()) src = &s;
+  if (!src && !shsrc::IsDir(live)) {
     QvSkip("bbpk: no DCS shader cache on this PC: real cache build test\n");
     return;
   }
@@ -1004,44 +1068,26 @@ void RealCacheTest() {
     QvSkip("bbpk: WARP not available: real cache build test\n");
     return;
   }
+  printf("  bbpk: real cache test reads: %s\n", src ? src->name.c_str() : "Saved Games metashaders2 (no source has the tree shaders)");
   vbsp::ReleaseAll();
-  g_metaDir = dir;
-  const ULONGLONG t0 = GetTickCount64();
-  Scan(w.d);
-  BuildK(w.d, 16);
-  const ULONGLONG ms = GetTickCount64() - t0;
-  int patched = 0;
-  for (int i = 0; i < g_nCands.load(); ++i) patched += g_cands[i]->vs[KIndex(16)].load() != nullptr;
-  std::vector<std::string> lines;
-  {
-    std::lock_guard<std::mutex> lock(g_logMu);
-    lines.swap(g_workerLines);
-  }
-  for (const std::string& l : lines) printf("  %s\n", l.c_str());
-  printf("  bbpk: real cache: %d candidates, %d patched for K16, %llu ms (scan + build on WARP)\n", g_nCands.load(), patched,
-         static_cast<unsigned long long>(ms));
-  Check(g_scan.speedtree > 0 && g_nCands.load() > 0 && patched == g_nCands.load() && g_cs[KIndex(16)].load() && g_ringReady.load() &&
-            g_scan.psPrimId == 0,
+  UseSource(src);
+  const RealScan r = ScanReal(w.d, false);
+  PrintWorkerLines(true);
+  printf("  bbpk: real cache: %d candidates, %d patched for K16, %llu ms (scan + build on WARP)\n", r.cands, r.patched,
+         static_cast<unsigned long long>(r.ms));
+  Check(r.ok,
         "bbpk: this PC's DCS cache: speedtree candidates found, every one patched and created for K 16 with its "
         "stream-output GS; no speedtree PS reads SV_PrimitiveID");
   // k16flat: the flat set on the same cache (the speedtree shadow files), as the payload reads it with BillboardPack + 256
-  const ULONGLONG t1 = GetTickCount64();
-  Scan(w.d, true);
-  BuildK(w.d, 16);
-  int fpatched = 0;
-  for (int i = 0; i < g_nFCands.load(); ++i) fpatched += g_fcands[i]->vs[KIndex(16)].load() != nullptr;
-  {
-    std::lock_guard<std::mutex> lock(g_logMu);
-    lines.clear();
-    lines.swap(g_workerLines);
-  }
-  for (const std::string& l : lines) printf("  %s\n", l.c_str());
-  printf("  bbpk flat: real cache: %d flat candidates, %d patched for K16, %llu ms\n", g_nFCands.load(), fpatched,
-         static_cast<unsigned long long>(GetTickCount64() - t1));
-  Check(g_fscan.speedtree > 0 && g_nFCands.load() > 0 && fpatched == g_nFCands.load() && g_fkReady[KIndex(16)].load() &&
-            g_fscan.psPrimId == 0 && !g_flatPrimId.load() && g_off.load() == kOffNone,
+  const RealScan f = ScanReal(w.d, true);
+  PrintWorkerLines(true);
+  printf("  bbpk flat: real cache: %d flat candidates, %d patched for K16, %llu ms\n", f.cands, f.patched,
+         static_cast<unsigned long long>(f.ms));
+  Check(f.ok,
         "bbpk flat: this PC's DCS cache: speedtree shadow candidates found, every one patched and created for K 16 with "
         "its stream-output GS; no speedtree shadow PS reads SV_PrimitiveID");
+  g_installRoot.clear();
+  if (src) RealCacheWrongPick(w.d, {*src});
   g_metaDir.clear();
   vbsp::ReleaseAll();
 }

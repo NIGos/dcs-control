@@ -1,6 +1,6 @@
 // Empty indirect draws (rt-audit 2026-12-05 lever L2, step 1): the conservative empty-bucket proof (empty_oracle.h) and
 // its read-only live check (empty_live.h, [RtMeasure] EmptyOracle).
-// - DCS's own Parse kernels (both variants, from this PC's metashaders2 cache: the file whose key is
+// - DCS's own Parse kernels (both variants, shader_source_test.h says where from: the file whose key is
 //   metashaders/terrain/compute/computemanager.fx with INSTANCER50 / INSTANCER52; SKIP when absent) on WARP over random
 //   scenes (perspective and ortho cameras, instances on LOD boundaries, spheres straddling frustum planes): every
 //   bucket the kernel writes and every parent type it appends is "possible" for the oracle (0 false empty).
@@ -435,28 +435,37 @@ static bool Run(Dev& D, ID3D11ComputeShader* cs, Variant v, const Scene& s, Stat
   return ok;
 }
 
-// The Parse DXBC of a layout from this PC's metashaders2 cache (empty: not found).
+// The Parse DXBC of a layout from DCS's shader caches (shader_source_test.h; empty: not found).
 std::vector<uint8_t> FindParse(Variant v) {
-  wchar_t prof[MAX_PATH];
-  const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
-  if (!n || n >= MAX_PATH) return {};
-  const std::wstring dir = std::wstring(prof) + L"\\Saved Games\\DCS\\metashaders2\\";
-  WIN32_FIND_DATAW fd{};
-  HANDLE h = FindFirstFileW((dir + L"*.meta2").c_str(), &fd);
-  if (h == INVALID_HANDLE_VALUE) return {};
   std::vector<uint8_t> out;
   const char* want = v == kSimple ? "INSTANCER50" : "INSTANCER52";
-  do {
-    const std::wstring f = dir + fd.cFileName;
+  shsrc::Find(shsrc::Sources(), [&](const std::wstring& f) {
+    if (shsrc::EffectOf(f).find("compute/computemanager.fx") == std::string::npos) return false;
     std::vector<uint8_t> b;
-    if (!pep::ReadFileBytes(f, b, 64ull << 20)) continue;
+    if (!pep::ReadFileBytes(f, b, 64ull << 20)) return false;
     const std::string head(reinterpret_cast<const char*>(b.data()), (std::min)(b.size(), size_t(8192)));
-    if (head.find("compute/computemanager.fx") == std::string::npos || head.find(want) == std::string::npos) continue;
+    if (head.find("compute/computemanager.fx") == std::string::npos || head.find(want) == std::string::npos) return false;
     out = FirstDxbc(b);
-    if (!out.empty()) break;
-  } while (FindNextFileW(h, &fd));
-  FindClose(h);
+    return !out.empty();
+  });
   return out;
+}
+// What KernelTests asks of the kernel's scenes. With buckets written: a kernel that writes next to nothing has "every
+// bucket it writes is possible" for free (2026-12-17: the other layout's wrote 0 and 1 in 25 scenes, the right ones 12
+// to 60 in each).
+bool KernelOk(const Stats& st, uint64_t scenes) {
+  return st.falseEmpty == 0 && st.falseParent == 0 && st.cases == scenes && st.caught > 0 && st.actualBuckets >= scenes * 4;
+}
+// Negative control: the other layout's kernel on this layout's scenes must not pass KernelTests' check.
+void WrongKernelTest(Dev& D, ID3D11ComputeShader* wrong, Variant v, int perMode) {
+  Stats st;
+  std::mt19937 g(1234 + v * 100);
+  for (int k = 0; k < perMode; ++k) Run(D, wrong, v, Make(g, v, false, 0), st, false);
+  printf("  empty oracle: wrong kernel on %s scenes: %llu scenes, %llu buckets written, %llu false empty, %llu false parent\n",
+         v == kSimple ? "INSTANCER50" : "INSTANCER52", (unsigned long long)st.cases, (unsigned long long)st.actualBuckets,
+         (unsigned long long)st.falseEmpty, (unsigned long long)st.falseParent);
+  Check(st.cases == static_cast<uint64_t>(perMode) && !KernelOk(st, static_cast<uint64_t>(perMode)),
+        "empty oracle: negative control: the other layout's Parse kernel fails the kernel check (a wrong pick is seen)");
 }
 
 void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
@@ -502,7 +511,7 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
     Check(st.tFalseEmpty == 0 && st.tFalseParent == 0 && st.tCases == ((mode & 1) ? static_cast<uint64_t>(perMode) : 0u),
           "empty oracle: tables-only proof (ortho cameras, no instance data) on DCS's Parse kernel: every bucket written "
           "and every parent appended is possible (0 false empty)");
-    Check(st.falseEmpty == 0 && st.falseParent == 0 && st.cases == static_cast<uint64_t>(perMode) && st.caught > 0,
+    Check(KernelOk(st, static_cast<uint64_t>(perMode)),
           "empty oracle: DCS's Parse kernel on the test device (WARP, or the adapter with QV_EOR_HW=1): every bucket it writes and every parent it appends is possible "
           "(0 false empty), and some empty buckets are proven");
   }
@@ -522,8 +531,7 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
            v == kSimple ? "INSTANCER50" : "INSTANCER52", (unsigned long long)st.cases, (unsigned long long)st.actualBuckets,
            (unsigned long long)st.emptyCand, (unsigned long long)st.caught, (unsigned long long)st.falseEmpty,
            (unsigned long long)st.falseParent, (unsigned long long)st.tCases);
-    Check(st.falseEmpty == 0 && st.falseParent == 0 && st.cases == static_cast<uint64_t>(perMode) * 3 && st.caught > 0 &&
-              st.tCases == 0,
+    Check(KernelOk(st, static_cast<uint64_t>(perMode) * 3) && st.tCases == 0,
           "empty oracle: orthoCamera = 2 (the live cascades' value) on DCS's Parse kernel: 0 false empty, 0 false parent, "
           "and the tables-only proof does not apply (levers audit E8)");
   }
@@ -1618,6 +1626,12 @@ void Run() {
       continue;
     }
     KernelTests(D, cs, v, perMode);
+    const std::vector<uint8_t> other = FindParse(v == kSimple ? kPacked : kSimple);
+    ID3D11ComputeShader* wrong = nullptr;
+    if (!other.empty() && SUCCEEDED(D.d->CreateComputeShader(other.data(), other.size(), nullptr, &wrong)) && wrong) {
+      WrongKernelTest(D, wrong, v, perMode);
+      wrong->Release();
+    }
     FixtureTests(D, cs, v, getenv("QV_EOR_FIXTURES"));
     if (v == kSimple) LiveTests(D, cs);
     cs->Release();

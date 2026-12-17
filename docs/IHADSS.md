@@ -17,6 +17,8 @@ Use the matching engine and OFXR builds. Keep the 12-17 profile, 90 Hz, a custom
 7. Return to 1 and repeat that round. Then use the separate frame generation key to reach Native.
 8. Repeat the turns in Native. Expect no generated copy or mode-5 flicker. Report any double or uneven motion.
 
+The rig's unattended flight uses the same modes but stands parked with rotors running: the Apache does not hold the air without a pilot. That is enough to check the submitted images. It is not the view in the headset, which stays with this card.
+
 ### Decision table
 
 Score centre and edges separately. Read the four letters in **1, 2, 4, 5** order. S means one image, D means a spatial double. Flicker alone counts as S in 5. Use the middle column when 3 was skipped. The last two columns cover all 32 five-mode outcomes, including an unexpected result if 3 was tried at the centre. Apply the Native check below to every row.
