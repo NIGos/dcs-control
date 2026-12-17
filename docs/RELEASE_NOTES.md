@@ -2,9 +2,7 @@
 
 ## Compatibility
 
-- Verified with DCS World 2.9.33.31054.
-- DCS World 2.9.34.31370: every optimization finds its place in DCS again, the six that 2.9.34 switched off in 0.7.6
-  included.
+- Verified with DCS World 2.9.34.31370.
 
 ## New
 
@@ -42,6 +40,8 @@
 
 ## Fixed
 
+- The parts of 0.7.6 that turned off on DCS 2.9.34 work again: Sharp HUD, Cache distant shadows, the exact cockpit outline
+  in generated frames, and Depth boost's symbols on the cockpit screens (MFDs, DED).
 - DLSS 5 stayed off with Bundled Quad Views when the headset's two eyes have images of different sizes; the headset
   panel said "focus views not identified" (#78).
 - On such headsets the Periphery and Focus DLSS presets reached the left eye only. Far depth still does not work on
