@@ -15,6 +15,7 @@ import re
 import struct
 
 import capstone
+from x86_disp import disp_width
 import pefile
 
 def _registry_value(root: str, key: str, name: str) -> str | None:
@@ -256,14 +257,14 @@ class Image:
         n = insn.size
         mask = [True] * n
         try:
-            if insn.disp_size and insn.disp_offset and any(
+            if insn.disp_offset and any(
                     op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP
                     for op in insn.operands):
-                for k in range(insn.disp_offset, insn.disp_offset + insn.disp_size):
+                for k in range(insn.disp_offset, insn.disp_offset + 4):  # always a disp32
                     mask[k] = False
             # [base + index*scale + rva]: MSVC switch tables address their
             # table as __ImageBase + RVA; the RVA moves with the table.
-            if insn.disp_size == 4 and insn.disp_offset and any(
+            if disp_width(insn) == 4 and insn.disp_offset and any(
                     op.type == capstone.x86.X86_OP_MEM and op.mem.base != capstone.x86.X86_REG_RIP and
                     op.mem.index != 0 and 0x1000 <= (op.mem.disp & 0xFFFFFFFF) < self.size
                     for op in insn.operands):

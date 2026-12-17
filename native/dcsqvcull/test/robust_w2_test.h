@@ -46,7 +46,7 @@ void CascadePass() {
     }
     shadowpass::Resolved r;
     const char* why = Pass(img, &r);
-    Check(!why && r.vt == shadowpass::kVtableRva && r.thunk == kThunk && r.res == 0x48 && r.vectors == 0x438,
+    Check(!why && r.vt == rstest::Place{rg::kGraphicsCore, shadowpass::kVtableRva} && r.thunk == kThunk && r.res == 0x48 && r.vectors == 0x438,
           "W2 cascade pass: installed GraphicsCore: the pass vtable by RTTI (analysed 0xd9b68), vt[19] the verified "
           "thunk to the execute body (masked hash), resources +0x48 and caster vectors +0x438 learnt");
     Why(why);
@@ -86,7 +86,7 @@ void CascadePass() {
     Image img;
     img.Load(L"GraphicsCore.dll");
     const uint64_t pref = img.Nt()->OptionalHeader.ImageBase + kBody;
-    memcpy(img.p + shadowpass::kVtableRva + shadowpass::kExecSlot * 8, &pref, 8);
+    memcpy(img.p + rstest::Place{rg::kGraphicsCore, shadowpass::kVtableRva} + shadowpass::kExecSlot * 8, &pref, 8);
     shadowpass::Resolved r;
     Check(Pass(img, &r) != nullptr, "W2 cascade pass: vt[19] not one of the verified thunks: refused");
   }

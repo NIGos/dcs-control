@@ -29,8 +29,9 @@ void Why(const char* why) {
 }
 
 // The analysed 2.9.32 / 2.9.33 places (water_merge.h's old kMergeRva / kCode / kSyncPtrRva): oracles only.
-constexpr uint32_t kAdd = 0xcb6e0, kParser = 0x12cd80, kCall0 = 0x12cfda, kCall1 = 0x12d0e3, kSyncStatic = 0x2ef508;
-constexpr uint32_t kCamSetup = 0xca640, kBarrier = 0xbabc0;
+constexpr rstest::Place Vis(uint32_t rva) { return {rg::kVisualizer, rva}; }
+constexpr rstest::Place kAdd = Vis(0xcb6e0), kParser = Vis(0x12cd80), kCall0 = Vis(0x12cfda), kCall1 = Vis(0x12d0e3);
+constexpr rstest::Place kSyncStatic = Vis(0x2ef508), kCamSetup = Vis(0xca640), kBarrier = Vis(0xbabc0);
 
 const char* Merge(Image& img, wmerge::Resolved* r) {
   resolve::Engine e(rg::kManifest);

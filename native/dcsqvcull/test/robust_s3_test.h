@@ -21,11 +21,13 @@ namespace s3test {
 
 namespace rg = resolve::gen;
 using rstest::Image;
+using rstest::Place;
 
 // The analysed build's places (2.9.32 / 2.9.33): the RVAs gb_batch.h / cascade_cache.h / gb_rec.h hard-coded.
-constexpr uint32_t kSmVt = 0xd98d0, kParse = 0xa8170, kCtor = 0xa4870, kShParse = 0x6c3a0;
-constexpr uint32_t kGbVt = gbpass::kVtableRva, kExec = 0x88de0, kThunk = gbpass::kThunkRva;
-constexpr uint32_t kPush = 0x56a60, kCopy = 0x40a20, kDump = 0x50f10;
+constexpr Place Gc(uint32_t rva) { return {rg::kGraphicsCore, rva}; }
+constexpr Place kSmVt = Gc(0xd98d0), kParse = Gc(0xa8170), kCtor = Gc(0xa4870), kShParse = Gc(0x6c3a0);
+constexpr Place kGbVt = Gc(gbpass::kVtableRva), kExec = Gc(0x88de0), kThunk = Gc(gbpass::kThunkRva);
+constexpr Place kPush = Gc(0x56a60), kCopy = Gc(0x40a20), kDump = Gc(0x50f10);
 
 bool Ready(resolve::Engine& e, uint16_t lever) { return e.Lever(lever).ready; }
 bool AllReady(resolve::Engine& e) {
@@ -116,7 +118,7 @@ void Clean() {
                       e.Dep(rg::GC_gbufferPassThunk).sites == std::vector<uint32_t>{kThunk} &&
                       e.Dep(rg::GC_collPush).rva == kPush && e.Dep(rg::GC_collCopy).rva == kCopy &&
                       e.Dep(rg::GC_collDump).rva == kDump;
-  Check(AllReady(e) && places && e.Run(rg::kGraphicsCore).refused == 0 && e.Run(rg::kGraphicsCore).moved == 0,
+  Check(AllReady(e) && places && rstest::AsExpected(e, rg::kGraphicsCore),
         "s3: installed GraphicsCore: cascade cache, g-buffer pass and collection descriptors ready by content at the "
         "analysed places (vtables 0xd98d0 / 0xd8770, parse 0xa8170, ctor 0xa4870, Shadows parse 0x6c3a0, execute "
         "0x88de0 via the one thunk 0x8b9e0, push 0x56a60 / copy 0x40a20 / dump 0x50f10)");

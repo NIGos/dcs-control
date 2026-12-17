@@ -26,6 +26,8 @@ import sys
 import capstone
 import pefile
 
+from x86_disp import disp_width, rip_disp
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "src", "resolve", "manifest_gen.h")
 
@@ -96,19 +98,14 @@ class Image:
         out, last = [], fn
         for ins in self.md.disasm(self.img[fn:end], fn):
             last = ins.address + ins.size
-            x = ins.detail if hasattr(ins, "detail") else None
-            rip = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP]
-            if rip and ins.disp_size == 4:
-                target = ins.address + ins.size + rip[0].mem.disp
-                if not fn <= target < end:
-                    at = ins.address + ins.disp_offset - fn
-                    out.append((at, 4, K_RIP, ins.size - ins.disp_offset - 4))
+            rip = rip_disp(ins)
+            if rip and not fn <= rip[2] < end:
+                out.append((ins.address + rip[0] - fn, 4, K_RIP, rip[1]))
             if ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and ins.imm_size == 4:
                 target = ins.operands[0].imm
                 if not fn <= target < end:
                     kind = K_CALL if ins.group(capstone.CS_GRP_CALL) else K_JUMP
                     out.append((ins.address + ins.imm_offset - fn, 4, kind, 0))
-            del x
         if last != end:
             sys.exit("0x%x: linear decode stops at 0x%x, extent ends 0x%x (data inside: needs manual masks)" % (fn, last, end))
         return out
@@ -239,7 +236,7 @@ def field_use(im, parent, base, insn, value, part="disp"):
     """A Use reading `value` from the instruction at `insn` (its displacement or its immediate), relative to `base`
     (the parent's RVA: a function, or one site of a call site); with its ModRM mod checked when it has one."""
     ins = insn_at(im, insn)
-    off, size = (ins.disp_offset, ins.disp_size) if part == "disp" else (ins.imm_offset, ins.imm_size)
+    off, size = (ins.disp_offset, disp_width(ins)) if part == "disp" else (ins.imm_offset, ins.imm_size)
     if size not in (1, 4):
         sys.exit("0x%x: no %s of 1 or 4 bytes" % (insn, part))
     v = struct.unpack_from("<b" if size == 1 else "<i", im.img, insn + off)[0]
@@ -556,7 +553,7 @@ def build(bin_dir):
         mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
         if not mem or mem[0].mem.base == capstone.x86.X86_REG_RIP or mem[0].mem.disp != VIS_PACER_FIELD:
             continue
-        if ins.operands[0].type != capstone.x86.X86_OP_MEM or ins.disp_size != 4:
+        if ins.operands[0].type != capstone.x86.X86_OP_MEM or disp_width(ins) != 4:
             sys.exit("pacer wait: a use of +0x%x at 0x%x is not a disp32 store" % (VIS_PACER_FIELD, ins.address))
         at = ins.address + ins.disp_offset - wfn
         if vis.img[wfn + at - 1] >> 6 != 2:
@@ -745,11 +742,11 @@ def sig_ext(im, fn, extract=()):
             if op.type != capstone.x86.X86_OP_MEM:
                 continue
             m = op.mem
-            if m.base == capstone.x86.X86_REG_RIP and ins.disp_size == 4:
-                target = ins.address + ins.size + m.disp
+            if m.base == capstone.x86.X86_REG_RIP:
+                at, tail, target = rip_disp(ins)
                 if not fn <= target < end:
-                    out.append((ins.address + ins.disp_offset - fn, 4, K_RIP, ins.size - ins.disp_offset - 4))
-            elif m.base != 0 and m.index != 0 and m.scale == 4 and fn <= m.disp < end and ins.disp_size == 4:
+                    out.append((ins.address + at - fn, 4, K_RIP, tail))
+            elif m.base != 0 and m.index != 0 and m.scale == 4 and fn <= m.disp < end and disp_width(ins) == 4:
                 out.append((ins.address + ins.disp_offset - fn, 4, K_JUMP, 0))
                 tables.append(m.disp)
                 code_end = min(code_end, m.disp)
@@ -793,10 +790,9 @@ def rip_uses(im, fn, target):
     """(offset, tail) of every RIP disp32 in fn's code that reaches target."""
     out = []
     for ins in insns(im, fn):
-        for op in ins.operands:
-            if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP and ins.disp_size == 4:
-                if ins.address + ins.size + op.mem.disp == target:
-                    out.append((ins.address + ins.disp_offset - fn, ins.size - ins.disp_offset - 4))
+        rip = rip_disp(ins)
+        if rip and rip[2] == target:
+            out.append((ins.address + rip[0] - fn, rip[1]))
     return out
 
 
@@ -1043,12 +1039,11 @@ def masks_until(im, fn, stop, end):
     out, last = [], fn
     for ins in im.md.disasm(im.img[fn:stop], fn):
         last = ins.address + ins.size
-        rip = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP]
-        if rip and ins.disp_size == 4:
-            target = ins.address + ins.size + rip[0].mem.disp
-            if not fn <= target < end:
-                out.append((ins.address + ins.disp_offset - fn, 4, K_RIP, ins.size - ins.disp_offset - 4))
-        elif ins.disp_size == 4:
+        rip = rip_disp(ins)
+        if rip:
+            if not fn <= rip[2] < end:
+                out.append((ins.address + rip[0] - fn, 4, K_RIP, rip[1]))
+        elif disp_width(ins) == 4:
             mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
             if mem and mem[0].mem.index != 0 and fn <= (mem[0].mem.disp & 0xFFFFFFFF) < end:
                 out.append((ins.address + ins.disp_offset - fn, 4, K_IMAGE_REL, 0))
@@ -1069,7 +1064,7 @@ def sig_switch(im, fn):
     table = None
     for ins in im.md.disasm(im.img[fn:end], fn):
         mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
-        if ins.disp_size == 4 and mem and mem[0].mem.base != capstone.x86.X86_REG_RIP and mem[0].mem.index != 0:
+        if disp_width(ins) == 4 and mem and mem[0].mem.base != capstone.x86.X86_REG_RIP and mem[0].mem.index != 0:
             d = mem[0].mem.disp & 0xFFFFFFFF
             if fn < d < end:
                 table = d if table is None else min(table, d)
@@ -1255,7 +1250,7 @@ def build_s45(ims, dep, uses, levers, sigs, sig_of):
     get, reset = exports[ED_GET_EXPORT], exports[ED_RESET_EXPORT]
     body = []
     for ins in ed.md.disasm(ed.img[get:get + 0x40], get):
-        if ins.disp_size == 4 or ins.group(capstone.CS_GRP_BRANCH_RELATIVE) or "rip" in ins.op_str:
+        if disp_width(ins) == 4 or ins.group(capstone.CS_GRP_BRANCH_RELATIVE) or "rip" in ins.op_str:
             sys.exit("quick_get_memory is not position-free")
         body += list(ins.bytes)
         if ins.mnemonic == "ret":
@@ -1317,7 +1312,7 @@ def find_uses(im, fn, value, part="disp", kinds=None):
         if part == "disp":
             mem = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM]
             if mem and mem[0].mem.base not in (0, capstone.x86.X86_REG_RIP) and mem[0].mem.index == 0 and \
-                    mem[0].mem.disp == value and ins.disp_size in (1, 4):
+                    mem[0].mem.disp == value and disp_width(ins) in (1, 4):
                 out.append(ins.address)
         else:
             imm = [op for op in ins.operands if op.type == capstone.x86.X86_OP_IMM]
@@ -1974,7 +1969,8 @@ def export_rva(im, name):
 def rip_use(im, parent, base, insn, target):
     """A Use taking the RIP target of the instruction at insn (relative to base) as a Global; checked to be target."""
     ins = insn_at(im, insn)
-    if ins.disp_size != 4 or im.rip(insn + ins.disp_offset, ins.size - ins.disp_offset - 4) != target:
+    rip = rip_disp(ins)
+    if not rip or rip[2] != target:
         sys.exit("0x%x: no RIP operand reaching 0x%x" % (insn, target))
     return dict(parent=parent, at=insn + ins.disp_offset - base, width=4, tail=ins.size - ins.disp_offset - 4,
                 addend=0, modrmAt=ins.modrm_offset - ins.disp_offset, mod=ins.modrm >> 6)
@@ -2463,9 +2459,9 @@ def leaf_sig(im, sigs, name, rva, end):
     masks, last = [], rva
     for ins in im.md.disasm(im.img[rva:end], rva):
         last = ins.address + ins.size
-        rip = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP]
+        rip = rip_disp(ins)
         if rip:
-            masks.append((ins.address + ins.disp_offset - rva, 4, K_RIP, ins.size - ins.disp_offset - 4))
+            masks.append((ins.address + rip[0] - rva, 4, K_RIP, rip[1]))
         elif ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and not rva <= ins.operands[0].imm < end:
             sys.exit("leaf 0x%x branches out" % rva)
     if last != end:
@@ -2842,9 +2838,9 @@ def masked_leaf(im, sigs, name, rva, end, allow_tail=False):
     masks, last, out = [], rva, []
     for ins in im.md.disasm(im.img[rva:end], rva):
         last = ins.address + ins.size
-        rip = [op for op in ins.operands if op.type == capstone.x86.X86_OP_MEM and op.mem.base == capstone.x86.X86_REG_RIP]
+        rip = rip_disp(ins)
         if rip:
-            masks.append((ins.address + ins.disp_offset - rva, 4, K_RIP, ins.size - ins.disp_offset - 4))
+            masks.append((ins.address + rip[0] - rva, 4, K_RIP, rip[1]))
         elif ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and not rva <= ins.operands[0].imm < end:
             if not allow_tail or ins.imm_size != 4 or ins.bytes[0] != 0xE9:
                 sys.exit("leaf 0x%x branches out at 0x%x" % (rva, ins.address))

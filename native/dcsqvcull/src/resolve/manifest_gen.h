@@ -39,10 +39,10 @@ inline constexpr ModuleDef kModules[] = {
 inline constexpr Mask kMasks_VIS_getInstance[] = {
     {0x1d, 4, 0, 0}, {0x2f, 4, 1, 0}, {0x6a, 4, 1, 0}, {0x85, 4, 0, 0}, {0x90, 4, 0, 0}, {0x9b, 4, 0, 0},
     {0xd2, 4, 1, 0}, {0xd8, 4, 1, 0}, {0xf0, 4, 0, 0}, {0xfb, 4, 0, 0}, {0x105, 4, 0, 0}, {0x13e, 4, 1, 0},
-    {0x177, 4, 0, 0}, {0x17d, 4, 1, 0}, {0x1b6, 4, 0, 0}, {0x1bc, 4, 1, 0}, {0x205, 4, 0, 0}, {0x20b, 4, 1, 0},
-    {0x272, 4, 1, 0}, {0x2e3, 4, 0, 0}, {0x2ec, 4, 1, 0}, {0x301, 4, 1, 0},
+    {0x177, 4, 0, 0}, {0x17d, 4, 1, 0}, {0x1b6, 4, 0, 0}, {0x1bc, 4, 1, 0}, {0x1c4, 4, 0, 0}, {0x205, 4, 0, 0},
+    {0x20b, 4, 1, 0}, {0x272, 4, 1, 0}, {0x2e3, 4, 0, 0}, {0x2ec, 4, 1, 0}, {0x301, 4, 1, 0},
 };
-inline constexpr FnSig kSig_VIS_getInstance = {0x31du, 0xbb07bc8c67b256fcull, kMasks_VIS_getInstance, 22};
+inline constexpr FnSig kSig_VIS_getInstance = {0x31du, 0x9f96760742827eb7ull, kMasks_VIS_getInstance, 23};
 inline constexpr Mask kMasks_VIS_instanceStatic[] = {
     {0xf, 4, 0, 0}, {0x21, 4, 0, 0}, {0x2a, 4, 0, 0}, {0x36, 4, 0, 0}, {0x3b, 4, 1, 0}, {0x41, 4, 0, 1},
     {0x4b, 4, 0, 0}, {0x50, 4, 1, 0}, {0x57, 4, 0, 0}, {0x5c, 4, 1, 0},
@@ -56,11 +56,11 @@ inline constexpr Mask kMasks_VIS_openXr_beginFrame[] = {
 inline constexpr FnSig kSig_VIS_openXr_beginFrame = {0x169u, 0x8b144ca7a587c949ull, kMasks_VIS_openXr_beginFrame, 16};
 inline constexpr Mask kMasks_VIS_openXr_endFrame[] = {
     {0x15, 4, 0, 0}, {0x37, 4, 0, 0}, {0x5c, 4, 1, 0}, {0x6c, 4, 0, 0}, {0x87, 4, 1, 0}, {0x97, 4, 0, 0},
-    {0xad, 4, 1, 0}, {0xb4, 4, 0, 0}, {0xca, 4, 1, 0}, {0xd1, 4, 0, 0}, {0x14d, 4, 0, 0}, {0x2cb, 4, 0, 0},
-    {0x2ee, 4, 0, 0}, {0x2fa, 4, 0, 0}, {0x306, 4, 1, 0}, {0x311, 4, 1, 0}, {0x31b, 4, 0, 0}, {0x327, 4, 0, 0},
-    {0x32c, 4, 1, 0}, {0x353, 4, 0, 0}, {0x363, 4, 1, 0},
+    {0xad, 4, 1, 0}, {0xb4, 4, 0, 0}, {0xca, 4, 1, 0}, {0xd1, 4, 0, 0}, {0x14d, 4, 0, 0}, {0x197, 4, 0, 0},
+    {0x218, 4, 0, 0}, {0x2cb, 4, 0, 0}, {0x2ee, 4, 0, 0}, {0x2fa, 4, 0, 0}, {0x306, 4, 1, 0}, {0x311, 4, 1, 0},
+    {0x31b, 4, 0, 0}, {0x327, 4, 0, 0}, {0x32c, 4, 1, 0}, {0x353, 4, 0, 0}, {0x363, 4, 1, 0},
 };
-inline constexpr FnSig kSig_VIS_openXr_endFrame = {0x37fu, 0x94b5f6a9baec9130ull, kMasks_VIS_openXr_endFrame, 21};
+inline constexpr FnSig kSig_VIS_openXr_endFrame = {0x37fu, 0xab9584d6f53172cfull, kMasks_VIS_openXr_endFrame, 23};
 inline constexpr Mask kMasks_VIS_pacerWait[] = {
     {0x26, 4, 3, 0}, {0x5b, 4, 1, 0}, {0x86, 6, 3, 0}, {0xa0, 4, 1, 0}, {0xcc, 4, 0, 0}, {0xe4, 4, 3, 0},
     {0x126, 4, 3, 0}, {0x161, 4, 0, 0},
@@ -88,25 +88,27 @@ inline constexpr Mask kMasks_VIS_pacerLoop[] = {
 };
 inline constexpr FnSig kSig_VIS_pacerLoop = {0x2c9u, 0x943412d28e484906ull, kMasks_VIS_pacerLoop, 14};
 inline constexpr Mask kMasks_GC_parseShadowMap[] = {
-    {0x1e, 4, 1, 0}, {0x30, 4, 0, 0}, {0xa1, 4, 1, 0}, {0xc3, 4, 0, 0}, {0x14e, 4, 0, 0}, {0x165, 4, 1, 0},
-    {0x1c5, 4, 1, 0}, {0x1d8, 4, 1, 0}, {0x238, 4, 1, 0}, {0x24b, 4, 1, 0}, {0x352, 4, 1, 0}, {0x430, 4, 1, 0},
-    {0x561, 4, 0, 0}, {0x593, 4, 1, 0}, {0x5a6, 4, 1, 0}, {0x5c4, 4, 1, 0}, {0x5ca, 4, 3, 0}, {0x5f8, 4, 1, 0},
-    {0x64f, 4, 1, 0}, {0x67e, 4, 1, 0},
+    {0x1e, 4, 1, 0}, {0x30, 4, 0, 0}, {0xa1, 4, 1, 0}, {0xc3, 4, 0, 0}, {0xe7, 4, 0, 0}, {0x100, 4, 0, 0},
+    {0x14e, 4, 0, 0}, {0x165, 4, 1, 0}, {0x17e, 4, 0, 0}, {0x1c5, 4, 1, 0}, {0x1d8, 4, 1, 0}, {0x1f1, 4, 0, 0},
+    {0x238, 4, 1, 0}, {0x24b, 4, 1, 0}, {0x352, 4, 1, 0}, {0x430, 4, 1, 0}, {0x4fc, 4, 0, 0}, {0x50b, 4, 0, 0},
+    {0x51a, 4, 0, 0}, {0x529, 4, 0, 0}, {0x561, 4, 0, 0}, {0x593, 4, 1, 0}, {0x5a6, 4, 1, 0}, {0x5c4, 4, 1, 0},
+    {0x5ca, 4, 3, 0}, {0x5f8, 4, 1, 0}, {0x64f, 4, 1, 0}, {0x67e, 4, 1, 0},
 };
-inline constexpr FnSig kSig_GC_parseShadowMap = {0x6a5u, 0x06fe3181a429a353ull, kMasks_GC_parseShadowMap, 20};
+inline constexpr FnSig kSig_GC_parseShadowMap = {0x6a5u, 0x46534481ee8c9b1bull, kMasks_GC_parseShadowMap, 28};
 inline constexpr Mask kMasks_GC_shadowMapModuleCtor[] = {
     {0x15, 4, 0, 0}, {0x1f, 4, 0, 0}, {0x2e, 4, 0, 0}, {0x3a, 4, 0, 0}, {0x4a, 4, 1, 0}, {0x5c, 4, 3, 0},
     {0xe8, 4, 3, 0}, {0x116, 4, 1, 0}, {0x14f, 4, 1, 0},
 };
 inline constexpr FnSig kSig_GC_shadowMapModuleCtor = {0x217u, 0xb5f5e667b159ef42ull, kMasks_GC_shadowMapModuleCtor, 9};
 inline constexpr Mask kMasks_GC_shadowsParse[] = {
-    {0x46, 4, 0, 0}, {0x75, 4, 0, 0}, {0x8e, 4, 3, 0}, {0xaf, 4, 3, 0}, {0xc8, 4, 0, 0}, {0xcf, 1, 3, 0},
-    {0xdd, 4, 0, 0}, {0xed, 1, 3, 0}, {0x106, 1, 3, 0}, {0x17e, 4, 1, 0}, {0x1dd, 1, 3, 0}, {0x20d, 4, 1, 0},
-    {0x225, 4, 3, 0}, {0x241, 4, 0, 0}, {0x24d, 4, 0, 0}, {0x2b4, 4, 0, 0}, {0x2d6, 4, 0, 0}, {0x2e1, 4, 0, 0},
-    {0x322, 4, 1, 0}, {0x329, 4, 0, 0}, {0x34a, 4, 1, 0}, {0x35e, 4, 3, 0}, {0x38b, 4, 3, 0}, {0x391, 1, 3, 0},
-    {0x39c, 1, 3, 0}, {0x4f8, 4, 1, 0}, {0x504, 4, 1, 0}, {0x54d, 4, 1, 0},
+    {0x46, 4, 0, 0}, {0x56, 4, 0, 0}, {0x63, 4, 0, 0}, {0x6c, 4, 0, 0}, {0x75, 4, 0, 0}, {0x8e, 4, 3, 0},
+    {0xa1, 4, 0, 0}, {0xaf, 4, 3, 0}, {0xc8, 4, 0, 0}, {0xcf, 1, 3, 0}, {0xdd, 4, 0, 0}, {0xed, 1, 3, 0},
+    {0x106, 1, 3, 0}, {0x17e, 4, 1, 0}, {0x1dd, 1, 3, 0}, {0x20d, 4, 1, 0}, {0x225, 4, 3, 0}, {0x241, 4, 0, 0},
+    {0x24d, 4, 0, 0}, {0x2b4, 4, 0, 0}, {0x2d6, 4, 0, 0}, {0x2e1, 4, 0, 0}, {0x322, 4, 1, 0}, {0x329, 4, 0, 0},
+    {0x34a, 4, 1, 0}, {0x35e, 4, 3, 0}, {0x38b, 4, 3, 0}, {0x391, 1, 3, 0}, {0x39c, 1, 3, 0}, {0x3de, 4, 0, 0},
+    {0x4f8, 4, 1, 0}, {0x504, 4, 1, 0}, {0x54d, 4, 1, 0},
 };
-inline constexpr FnSig kSig_GC_shadowsParse = {0x58fu, 0xf8abcf1661e4db70ull, kMasks_GC_shadowsParse, 28};
+inline constexpr FnSig kSig_GC_shadowsParse = {0x58fu, 0xfc6f8dd8c5b69406ull, kMasks_GC_shadowsParse, 33};
 inline constexpr Mask kMasks_GC_gbufferPassExec[] = {
     {0x1f, 4, 0, 0}, {0x4a, 4, 1, 0}, {0x5f, 4, 1, 0}, {0x96, 4, 1, 0}, {0xd6, 4, 1, 0}, {0xf2, 1, 3, 0},
     {0xfc, 1, 3, 0}, {0x106, 4, 3, 0}, {0x120, 4, 0, 0}, {0x13b, 4, 0, 0}, {0x148, 4, 0, 0}, {0x1af, 4, 1, 0},
@@ -153,10 +155,10 @@ inline constexpr Mask kMasks_ETG_zoneWalk[] = {
 inline constexpr FnSig kSig_ETG_zoneWalk = {0x220u, 0xdbb4b8fd52336c91ull, kMasks_ETG_zoneWalk, 2};
 inline constexpr Mask kMasks_ETG_zoneVisitor[] = {
     {0x10, 4, 1, 0}, {0x22, 4, 0, 0}, {0xd8, 4, 0, 0}, {0x120, 4, 1, 0}, {0x13b, 4, 1, 0}, {0x15c, 4, 1, 0},
-    {0x1ac, 4, 1, 0}, {0x254, 4, 1, 0}, {0x25f, 4, 1, 0}, {0x46f, 4, 0, 0}, {0x53c, 4, 1, 0}, {0x5dc, 4, 0, 0},
-    {0x643, 4, 1, 0}, {0x773, 4, 1, 0}, {0x782, 4, 1, 0}, {0x7d3, 4, 1, 0},
+    {0x1ac, 4, 1, 0}, {0x254, 4, 1, 0}, {0x25f, 4, 1, 0}, {0x2c8, 4, 0, 0}, {0x46f, 4, 0, 0}, {0x53c, 4, 1, 0},
+    {0x5dc, 4, 0, 0}, {0x643, 4, 1, 0}, {0x773, 4, 1, 0}, {0x782, 4, 1, 0}, {0x7d3, 4, 1, 0},
 };
-inline constexpr FnSig kSig_ETG_zoneVisitor = {0x7f0u, 0x2214c3b32a0ebe4full, kMasks_ETG_zoneVisitor, 16};
+inline constexpr FnSig kSig_ETG_zoneVisitor = {0x7f0u, 0xd6fa17f3e72d6a87ull, kMasks_ETG_zoneVisitor, 17};
 inline constexpr Mask kMasks_ETG_zoneWalkLast[] = {
     {0x1f, 4, 0, 0}, {0x3c, 4, 1, 0}, {0x6f, 4, 1, 0}, {0x79, 4, 0, 0}, {0xcc, 4, 1, 0}, {0x12a, 4, 1, 0},
     {0x17f, 4, 1, 0}, {0x1b3, 4, 1, 0}, {0x1c0, 4, 1, 0}, {0x1dd, 4, 0, 0}, {0x232, 4, 0, 0}, {0x290, 4, 0, 0},
@@ -205,10 +207,10 @@ inline constexpr Mask kMasks_NG_route[] = {
 inline constexpr FnSig kSig_NG_route = {0x314u, 0x29fe1820ba7b9087ull, kMasks_NG_route, 16};
 inline constexpr Mask kMasks_NG_parseMT2[] = {
     {0x1b, 4, 1, 0}, {0x59, 4, 0, 0}, {0x260, 4, 0, 0}, {0x26e, 4, 0, 0}, {0x2ae, 4, 0, 0}, {0x2d4, 4, 1, 0},
-    {0x330, 4, 1, 0}, {0x3ba, 4, 1, 0}, {0x3de, 4, 1, 0}, {0x454, 4, 1, 0}, {0x4de, 4, 1, 0}, {0x59a, 4, 1, 0},
-    {0x5f2, 4, 1, 0}, {0x604, 4, 0, 0}, {0x635, 4, 1, 0}, {0x668, 4, 0, 0}, {0x677, 4, 1, 0},
+    {0x330, 4, 1, 0}, {0x3ba, 4, 1, 0}, {0x3de, 4, 1, 0}, {0x454, 4, 1, 0}, {0x4de, 4, 1, 0}, {0x501, 4, 0, 0},
+    {0x59a, 4, 1, 0}, {0x5f2, 4, 1, 0}, {0x604, 4, 0, 0}, {0x635, 4, 1, 0}, {0x668, 4, 0, 0}, {0x677, 4, 1, 0},
 };
-inline constexpr FnSig kSig_NG_parseMT2 = {0x6b1u, 0x9066e6e5e1dd66b7ull, kMasks_NG_parseMT2, 17};
+inline constexpr FnSig kSig_NG_parseMT2 = {0x6b1u, 0x31effac9a84364e0ull, kMasks_NG_parseMT2, 18};
 inline constexpr Mask kMasks_NG_glassDrawShadow[] = {
     {0x30, 4, 0, 0}, {0x39, 4, 1, 0}, {0x68, 4, 0, 0}, {0x71, 4, 0, 0}, {0x83, 4, 0, 0}, {0x8c, 4, 0, 0},
     {0x13e, 4, 2, 0},
@@ -433,16 +435,17 @@ inline constexpr Mask kMasks_VIS_wmCamBuild[] = {
 inline constexpr FnSig kSig_VIS_wmCamBuild = {0x2aeu, 0x5a2826aa46331c1aull, kMasks_VIS_wmCamBuild, 26};
 inline constexpr Mask kMasks_VIS_wmCamSetup[] = {
     {0x2b, 4, 0, 0}, {0x67, 4, 1, 0}, {0xc9, 4, 1, 0}, {0xdb, 4, 3, 0}, {0xee, 4, 3, 0}, {0x120, 4, 3, 0},
-    {0x177, 4, 3, 0}, {0x1d0, 4, 0, 0}, {0x1f3, 4, 3, 0}, {0x290, 1, 3, 0}, {0x297, 4, 1, 0}, {0x2a0, 1, 3, 0},
-    {0x2a7, 4, 1, 0}, {0x300, 4, 3, 0}, {0x380, 4, 3, 0}, {0x4dc, 4, 3, 0}, {0x519, 4, 3, 0}, {0x526, 4, 3, 0},
-    {0x550, 4, 3, 0}, {0x55d, 4, 3, 0}, {0x580, 4, 3, 0}, {0x58d, 4, 3, 0}, {0x5b7, 4, 3, 0}, {0x5c4, 4, 3, 0},
-    {0x5e7, 4, 3, 0}, {0x5f4, 4, 3, 0}, {0x626, 1, 3, 0}, {0x660, 4, 1, 0}, {0x66d, 4, 1, 0}, {0x679, 4, 1, 0},
-    {0x682, 4, 3, 0}, {0x695, 4, 3, 0}, {0x6ed, 4, 3, 0}, {0x6fe, 4, 1, 0}, {0x70c, 4, 3, 0}, {0x711, 4, 1, 0},
-    {0x720, 4, 1, 0}, {0x72e, 4, 1, 0}, {0x73a, 4, 1, 0}, {0x745, 4, 3, 0}, {0x74a, 4, 1, 0}, {0x751, 4, 3, 0},
-    {0x77e, 4, 0, 0}, {0x7cc, 4, 1, 0}, {0x7fb, 4, 0, 0}, {0x852, 4, 0, 0}, {0x898, 4, 1, 0}, {0x8c3, 4, 0, 0},
-    {0x90e, 4, 0, 0}, {0x94c, 4, 1, 0}, {0x97e, 4, 1, 0},
+    {0x177, 4, 3, 0}, {0x1ba, 4, 0, 0}, {0x1c5, 4, 0, 0}, {0x1d0, 4, 0, 0}, {0x1f3, 4, 3, 0}, {0x290, 1, 3, 0},
+    {0x297, 4, 1, 0}, {0x2a0, 1, 3, 0}, {0x2a7, 4, 1, 0}, {0x300, 4, 3, 0}, {0x380, 4, 3, 0}, {0x4dc, 4, 3, 0},
+    {0x519, 4, 3, 0}, {0x526, 4, 3, 0}, {0x550, 4, 3, 0}, {0x55d, 4, 3, 0}, {0x580, 4, 3, 0}, {0x58d, 4, 3, 0},
+    {0x5b7, 4, 3, 0}, {0x5c4, 4, 3, 0}, {0x5e7, 4, 3, 0}, {0x5f4, 4, 3, 0}, {0x61f, 4, 0, 0}, {0x626, 1, 3, 0},
+    {0x62b, 4, 0, 0}, {0x660, 4, 1, 0}, {0x66d, 4, 1, 0}, {0x679, 4, 1, 0}, {0x682, 4, 3, 0}, {0x695, 4, 3, 0},
+    {0x6ed, 4, 3, 0}, {0x6fe, 4, 1, 0}, {0x70c, 4, 3, 0}, {0x711, 4, 1, 0}, {0x720, 4, 1, 0}, {0x72e, 4, 1, 0},
+    {0x73a, 4, 1, 0}, {0x745, 4, 3, 0}, {0x74a, 4, 1, 0}, {0x751, 4, 3, 0}, {0x77e, 4, 0, 0}, {0x7cc, 4, 1, 0},
+    {0x7fb, 4, 0, 0}, {0x852, 4, 0, 0}, {0x898, 4, 1, 0}, {0x8c3, 4, 0, 0}, {0x90e, 4, 0, 0}, {0x94c, 4, 1, 0},
+    {0x97e, 4, 1, 0},
 };
-inline constexpr FnSig kSig_VIS_wmCamSetup = {0x9a7u, 0x6a224a37ec00b518ull, kMasks_VIS_wmCamSetup, 51};
+inline constexpr FnSig kSig_VIS_wmCamSetup = {0x9a7u, 0x6ecef667b49b37baull, kMasks_VIS_wmCamSetup, 55};
 inline constexpr Mask kMasks_SC_groupFrustum[] = {
     {0x69, 4, 3, 0}, {0x7b, 1, 3, 0}, {0x7f, 4, 3, 0}, {0xc0, 4, 1, 0}, {0xcd, 4, 3, 0}, {0xf0, 4, 0, 0},
     {0xf9, 4, 1, 0}, {0x11d, 1, 3, 0}, {0x13c, 4, 1, 0}, {0x1b4, 4, 1, 0}, {0x1f1, 4, 1, 0}, {0x204, 4, 1, 0},
@@ -510,10 +513,10 @@ inline constexpr Mask kMasks_SC_planeBuilder[] = {
     {0xdb, 4, 0, 0}, {0xea, 4, 0, 0}, {0x125, 4, 0, 0}, {0x208, 4, 1, 0}, {0x291, 1, 3, 0}, {0x2af, 1, 3, 0},
     {0x2b5, 4, 0, 0}, {0x2be, 1, 3, 0}, {0x2c3, 1, 3, 0}, {0x2c7, 1, 3, 0}, {0x2d6, 4, 0, 0}, {0x2ec, 4, 0, 0},
     {0x2f9, 4, 0, 0}, {0x3de, 4, 1, 0}, {0x43a, 4, 0, 0}, {0x45b, 1, 3, 0}, {0x469, 1, 3, 0}, {0x49b, 1, 3, 0},
-    {0x4a3, 1, 3, 0}, {0x4a7, 1, 3, 0}, {0x4c0, 4, 0, 0}, {0x4f3, 4, 0, 0}, {0xa10, 4, 1, 0}, {0xa65, 4, 1, 0},
-    {0xa8e, 4, 0, 0}, {0xae2, 4, 0, 0},
+    {0x4a3, 1, 3, 0}, {0x4a7, 1, 3, 0}, {0x4c0, 4, 0, 0}, {0x4e6, 4, 0, 0}, {0x4f3, 4, 0, 0}, {0xa10, 4, 1, 0},
+    {0xa65, 4, 1, 0}, {0xa8e, 4, 0, 0}, {0xae2, 4, 0, 0}, {0xbab, 4, 0, 0},
 };
-inline constexpr FnSig kSig_SC_planeBuilder = {0xc82u, 0x90d09eedab669e6full, kMasks_SC_planeBuilder, 26};
+inline constexpr FnSig kSig_SC_planeBuilder = {0xc82u, 0x8c606e56032948b3ull, kMasks_SC_planeBuilder, 28};
 inline constexpr Mask kMasks_SC_volCtor[] = {
     {0x12, 4, 3, 0}, {0x36, 1, 3, 0}, {0x40, 4, 3, 0}, {0x55, 4, 3, 0}, {0x5c, 4, 3, 0}, {0x61, 4, 1, 0},
     {0x68, 4, 3, 0}, {0x6f, 4, 3, 0}, {0x76, 4, 3, 0}, {0x80, 4, 3, 0}, {0x84, 4, 3, 0},
@@ -534,12 +537,12 @@ inline constexpr Mask kMasks_CB_range[] = {
 };
 inline constexpr FnSig kSig_CB_range = {0x186u, 0x2d9ad60fe26c028cull, kMasks_CB_range, 9};
 inline constexpr Mask kMasks_CB_recordLoop[] = {
-    {0x11, 4, 3, 0}, {0x18, 4, 3, 0}, {0x58, 4, 3, 0}, {0x83, 1, 3, 0}, {0x8c, 4, 3, 0}, {0x97, 4, 3, 0},
-    {0xe5, 4, 0, 0}, {0x107, 4, 0, 0}, {0x128, 1, 3, 0}, {0x12b, 4, 0, 0}, {0x442, 4, 1, 0}, {0x449, 1, 3, 0},
-    {0x44d, 1, 3, 0}, {0x472, 1, 3, 0}, {0x479, 1, 3, 0}, {0x486, 4, 0, 0}, {0x494, 1, 3, 0}, {0x497, 4, 0, 0},
-    {0x4a0, 1, 3, 0}, {0x4a3, 4, 0, 0}, {0x4aa, 4, 3, 0},
+    {0x11, 4, 3, 0}, {0x18, 4, 3, 0}, {0x58, 4, 3, 0}, {0x70, 4, 0, 0}, {0x79, 4, 0, 0}, {0x83, 1, 3, 0},
+    {0x8c, 4, 3, 0}, {0x97, 4, 3, 0}, {0xe5, 4, 0, 0}, {0x107, 4, 0, 0}, {0x128, 1, 3, 0}, {0x12b, 4, 0, 0},
+    {0x442, 4, 1, 0}, {0x449, 1, 3, 0}, {0x44d, 1, 3, 0}, {0x472, 1, 3, 0}, {0x479, 1, 3, 0}, {0x486, 4, 0, 0},
+    {0x494, 1, 3, 0}, {0x497, 4, 0, 0}, {0x4a0, 1, 3, 0}, {0x4a3, 4, 0, 0}, {0x4aa, 4, 3, 0},
 };
-inline constexpr FnSig kSig_CB_recordLoop = {0x4f6u, 0x4707d45701d35d90ull, kMasks_CB_recordLoop, 21};
+inline constexpr FnSig kSig_CB_recordLoop = {0x4f6u, 0x2a4284b1f1fcbbfdull, kMasks_CB_recordLoop, 23};
 inline constexpr Mask kMasks_CB_recorder[] = {
     {0x51, 4, 1, 0}, {0x12c, 4, 1, 0}, {0x1b3, 1, 3, 0}, {0x1bf, 1, 3, 0}, {0x1c7, 4, 0, 0}, {0x1cd, 4, 3, 0},
     {0x1d4, 4, 0, 0}, {0x1da, 4, 3, 0}, {0x242, 4, 1, 0},
@@ -554,9 +557,10 @@ inline constexpr Mask kMasks_GC_updateBuffers[] = {
 };
 inline constexpr FnSig kSig_GC_updateBuffers = {0x9efu, 0x3399cc357444d643ull, kMasks_GC_updateBuffers, 30};
 inline constexpr Mask kMasks_GV_mvpBuilder0[] = {
-    {0x11, 4, 0, 0}, {0x37, 4, 1, 0}, {0x63, 4, 3, 0}, {0x7f, 4, 1, 0}, {0x10e, 4, 1, 0}, {0x130, 4, 1, 0},
+    {0x11, 4, 0, 0}, {0x37, 4, 1, 0}, {0x3f, 4, 0, 0}, {0x4c, 4, 0, 0}, {0x5c, 4, 0, 0}, {0x63, 4, 3, 0},
+    {0x70, 4, 0, 0}, {0x7f, 4, 1, 0}, {0x10e, 4, 1, 0}, {0x130, 4, 1, 0},
 };
-inline constexpr FnSig kSig_GV_mvpBuilder0 = {0x142u, 0xbb6f9573679c61f7ull, kMasks_GV_mvpBuilder0, 6};
+inline constexpr FnSig kSig_GV_mvpBuilder0 = {0x142u, 0x0af4f21fdaae3b30ull, kMasks_GV_mvpBuilder0, 10};
 inline constexpr Mask kMasks_GV_mvpBuilder1[] = {
     {0x14, 4, 0, 0}, {0x54, 4, 0, 0}, {0x17d, 4, 0, 0}, {0x184, 4, 0, 0}, {0x1c7, 4, 0, 0}, {0x1d0, 4, 0, 0},
     {0x1d5, 4, 1, 0}, {0x1db, 4, 0, 1}, {0x1e5, 4, 0, 0}, {0x1ec, 4, 0, 0}, {0x1f1, 4, 1, 0}, {0x238, 4, 0, 0},
@@ -567,53 +571,55 @@ inline constexpr Mask kMasks_GV_mvpBuilder1[] = {
     {0x3c9, 4, 0, 1}, {0x3d3, 4, 0, 0}, {0x3da, 4, 0, 0}, {0x3df, 4, 1, 0}, {0x415, 4, 0, 0}, {0x41e, 4, 0, 0},
     {0x423, 4, 1, 0}, {0x429, 4, 0, 1}, {0x433, 4, 0, 0}, {0x43a, 4, 0, 0}, {0x43f, 4, 1, 0}, {0x487, 4, 0, 0},
     {0x490, 4, 0, 0}, {0x495, 4, 1, 0}, {0x49b, 4, 0, 1}, {0x4a5, 4, 0, 0}, {0x4ac, 4, 0, 0}, {0x4b1, 4, 1, 0},
-    {0x4d3, 4, 1, 0}, {0x4e9, 4, 0, 0}, {0x4fe, 4, 0, 0}, {0x526, 4, 0, 0}, {0x599, 4, 1, 0}, {0x5c5, 4, 3, 0},
-    {0x5de, 4, 1, 0}, {0x6fa, 4, 1, 0},
+    {0x4d3, 4, 1, 0}, {0x4e9, 4, 0, 0}, {0x4fe, 4, 0, 0}, {0x526, 4, 0, 0}, {0x599, 4, 1, 0}, {0x5a1, 4, 0, 0},
+    {0x5ae, 4, 0, 0}, {0x5be, 4, 0, 0}, {0x5c5, 4, 3, 0}, {0x5d1, 4, 0, 0}, {0x5de, 4, 1, 0}, {0x6fa, 4, 1, 0},
 };
-inline constexpr FnSig kSig_GV_mvpBuilder1 = {0x709u, 0x19661ed7b48a4bb0ull, kMasks_GV_mvpBuilder1, 62};
+inline constexpr FnSig kSig_GV_mvpBuilder1 = {0x709u, 0xac7926c9abe2cf30ull, kMasks_GV_mvpBuilder1, 66};
 inline constexpr Mask kMasks_GV_mvpBuilder2[] = {
-    {0xe, 4, 0, 0}, {0xb0, 4, 1, 0}, {0xdd, 4, 3, 0}, {0xfc, 4, 1, 0}, {0x16d, 4, 1, 0},
+    {0xe, 4, 0, 0}, {0xb0, 4, 1, 0}, {0xb8, 4, 0, 0}, {0xc4, 4, 0, 0}, {0xd6, 4, 0, 0}, {0xdd, 4, 3, 0},
+    {0xea, 4, 0, 0}, {0xfc, 4, 1, 0}, {0x16d, 4, 1, 0},
 };
-inline constexpr FnSig kSig_GV_mvpBuilder2 = {0x17cu, 0xb951a31122ae7589ull, kMasks_GV_mvpBuilder2, 5};
+inline constexpr FnSig kSig_GV_mvpBuilder2 = {0x17cu, 0x842463f4386808a5ull, kMasks_GV_mvpBuilder2, 9};
 inline constexpr Mask kMasks_GV_mvpBuilder3[] = {
-    {0x16, 4, 0, 0}, {0x51, 4, 0, 0}, {0x262, 4, 1, 0}, {0x28d, 4, 3, 0}, {0x2a6, 4, 1, 0}, {0x32a, 4, 1, 0},
+    {0x16, 4, 0, 0}, {0x51, 4, 0, 0}, {0x262, 4, 1, 0}, {0x26a, 4, 0, 0}, {0x276, 4, 0, 0}, {0x286, 4, 0, 0},
+    {0x28d, 4, 3, 0}, {0x299, 4, 0, 0}, {0x2a6, 4, 1, 0}, {0x32a, 4, 1, 0},
 };
-inline constexpr FnSig kSig_GV_mvpBuilder3 = {0x33bu, 0x0fe5351ef6d713e1ull, kMasks_GV_mvpBuilder3, 6};
+inline constexpr FnSig kSig_GV_mvpBuilder3 = {0x33bu, 0xddec02ebe5db5d42ull, kMasks_GV_mvpBuilder3, 10};
 inline constexpr Mask kMasks_SC_cullTaskCall0[] = {
-    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
-    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0x9a, 4, 0, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0},
+    {0x105, 4, 1, 0}, {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
 };
-inline constexpr FnSig kSig_SC_cullTaskCall0 = {0x198u, 0x0a9fb1d04c3617efull, kMasks_SC_cullTaskCall0, 11};
+inline constexpr FnSig kSig_SC_cullTaskCall0 = {0x198u, 0xdccdd86bc1bbbb88ull, kMasks_SC_cullTaskCall0, 12};
 inline constexpr Mask kMasks_SC_cullTaskCall1[] = {
-    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
-    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0x9a, 4, 0, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0},
+    {0x105, 4, 1, 0}, {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
 };
-inline constexpr FnSig kSig_SC_cullTaskCall1 = {0x198u, 0x5a075bfdd7b85283ull, kMasks_SC_cullTaskCall1, 11};
+inline constexpr FnSig kSig_SC_cullTaskCall1 = {0x198u, 0xdccdd86bc1bbbb88ull, kMasks_SC_cullTaskCall1, 12};
 inline constexpr Mask kMasks_SC_cullTaskCall2[] = {
-    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
-    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0x9a, 4, 0, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0},
+    {0x105, 4, 1, 0}, {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
 };
-inline constexpr FnSig kSig_SC_cullTaskCall2 = {0x198u, 0x4ec58e99b207ece1ull, kMasks_SC_cullTaskCall2, 11};
+inline constexpr FnSig kSig_SC_cullTaskCall2 = {0x198u, 0xdccdd86bc1bbbb88ull, kMasks_SC_cullTaskCall2, 12};
 inline constexpr Mask kMasks_SC_cullTaskCall3[] = {
-    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
-    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0x9a, 4, 0, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0},
+    {0x105, 4, 1, 0}, {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
 };
-inline constexpr FnSig kSig_SC_cullTaskCall3 = {0x198u, 0x42d988768bf8f647ull, kMasks_SC_cullTaskCall3, 11};
+inline constexpr FnSig kSig_SC_cullTaskCall3 = {0x198u, 0xdccdd86bc1bbbb88ull, kMasks_SC_cullTaskCall3, 12};
 inline constexpr Mask kMasks_SC_cullTaskCall4[] = {
-    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
-    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0x9a, 4, 0, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0},
+    {0x105, 4, 1, 0}, {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
 };
-inline constexpr FnSig kSig_SC_cullTaskCall4 = {0x198u, 0xcfc406bc3d8f05e6ull, kMasks_SC_cullTaskCall4, 11};
+inline constexpr FnSig kSig_SC_cullTaskCall4 = {0x198u, 0xdccdd86bc1bbbb88ull, kMasks_SC_cullTaskCall4, 12};
 inline constexpr Mask kMasks_SC_cullTaskCall5[] = {
-    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
-    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0x9a, 4, 0, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0},
+    {0x105, 4, 1, 0}, {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x13d, 4, 1, 0}, {0x173, 4, 0, 0}, {0x183, 4, 1, 0},
 };
-inline constexpr FnSig kSig_SC_cullTaskCall5 = {0x198u, 0xe04a57873a0da754ull, kMasks_SC_cullTaskCall5, 11};
+inline constexpr FnSig kSig_SC_cullTaskCall5 = {0x198u, 0xdccdd86bc1bbbb88ull, kMasks_SC_cullTaskCall5, 12};
 inline constexpr Mask kMasks_SC_cullTaskCall6[] = {
-    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0}, {0x105, 4, 1, 0},
-    {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x147, 4, 1, 0}, {0x17d, 4, 0, 0}, {0x18d, 4, 1, 0},
+    {0x14, 4, 0, 0}, {0x82, 4, 1, 0}, {0x9a, 4, 0, 0}, {0xaa, 1, 3, 0}, {0xd0, 4, 1, 0}, {0xed, 4, 0, 0},
+    {0x105, 4, 1, 0}, {0x112, 4, 1, 0}, {0x11e, 1, 3, 0}, {0x147, 4, 1, 0}, {0x17d, 4, 0, 0}, {0x18d, 4, 1, 0},
 };
-inline constexpr FnSig kSig_SC_cullTaskCall6 = {0x1a2u, 0x7e5c3592b43baf24ull, kMasks_SC_cullTaskCall6, 11};
+inline constexpr FnSig kSig_SC_cullTaskCall6 = {0x1a2u, 0x96abaa377ed9f6c7ull, kMasks_SC_cullTaskCall6, 12};
 inline constexpr Mask kMasks_SC_chunk[] = {
     {0x7a, 4, 1, 0}, {0xb8, 4, 1, 0}, {0xc6, 4, 1, 0}, {0xd4, 4, 1, 0}, {0xf8, 4, 0, 0}, {0x11e, 4, 0, 0},
     {0x156, 4, 1, 0},
@@ -775,15 +781,15 @@ inline constexpr FnSig kSig_ETG_terrainUpdateBody = {0xc15u, 0x0ca5d9ace484c4b4u
 inline constexpr Mask kMasks_ETG_terrainUpdateTail[] = {
     {0x50, 4, 0, 0}, {0x73, 4, 1, 0}, {0xdf, 4, 0, 0}, {0xea, 4, 1, 0}, {0x106, 4, 1, 0}, {0x134, 4, 1, 0},
     {0x150, 4, 0, 0}, {0x16d, 4, 0, 0}, {0x1a8, 4, 0, 0}, {0x1af, 4, 0, 0}, {0x1f8, 4, 1, 0}, {0x205, 4, 1, 0},
-    {0x216, 4, 0, 0}, {0x23a, 4, 0, 0}, {0x24d, 4, 0, 0}, {0x28e, 4, 0, 0}, {0x33c, 4, 1, 0}, {0x37c, 4, 1, 0},
-    {0x447, 4, 1, 0}, {0x44f, 4, 1, 0}, {0x472, 4, 0, 0}, {0x486, 4, 0, 0}, {0x48c, 4, 0, 0}, {0x49c, 4, 0, 0},
-    {0x4a6, 4, 0, 0}, {0x576, 4, 0, 0}, {0x580, 4, 0, 0}, {0x596, 4, 0, 0}, {0x59f, 4, 1, 0}, {0x5a7, 4, 1, 0},
-    {0x5b4, 4, 1, 0}, {0x5e1, 4, 0, 0}, {0x5ed, 4, 1, 0}, {0x606, 4, 1, 0}, {0x616, 4, 1, 0}, {0x68d, 4, 1, 0},
-    {0x693, 4, 0, 0}, {0x6de, 4, 0, 0}, {0x715, 4, 1, 0}, {0x724, 4, 0, 0}, {0x73d, 4, 1, 0}, {0x74e, 4, 1, 0},
-    {0x75c, 4, 0, 0}, {0x786, 4, 0, 0}, {0x843, 4, 0, 0}, {0x87e, 4, 0, 0}, {0x88a, 4, 0, 0}, {0x88f, 4, 1, 0},
-    {0x89b, 4, 1, 0},
+    {0x216, 4, 0, 0}, {0x23a, 4, 0, 0}, {0x24d, 4, 0, 0}, {0x28e, 4, 0, 0}, {0x2ba, 4, 0, 0}, {0x33c, 4, 1, 0},
+    {0x37c, 4, 1, 0}, {0x447, 4, 1, 0}, {0x44f, 4, 1, 0}, {0x472, 4, 0, 0}, {0x486, 4, 0, 0}, {0x48c, 4, 0, 0},
+    {0x49c, 4, 0, 0}, {0x4a6, 4, 0, 0}, {0x576, 4, 0, 0}, {0x580, 4, 0, 0}, {0x596, 4, 0, 0}, {0x59f, 4, 1, 0},
+    {0x5a7, 4, 1, 0}, {0x5b4, 4, 1, 0}, {0x5e1, 4, 0, 0}, {0x5ed, 4, 1, 0}, {0x606, 4, 1, 0}, {0x616, 4, 1, 0},
+    {0x68d, 4, 1, 0}, {0x693, 4, 0, 0}, {0x6de, 4, 0, 0}, {0x715, 4, 1, 0}, {0x724, 4, 0, 0}, {0x73d, 4, 1, 0},
+    {0x74e, 4, 1, 0}, {0x75c, 4, 0, 0}, {0x786, 4, 0, 0}, {0x794, 4, 0, 0}, {0x843, 4, 0, 0}, {0x87e, 4, 0, 0},
+    {0x88a, 4, 0, 0}, {0x88f, 4, 1, 0}, {0x89b, 4, 1, 0},
 };
-inline constexpr FnSig kSig_ETG_terrainUpdateTail = {0x8e3u, 0x6dde8299b3eb6d02ull, kMasks_ETG_terrainUpdateTail, 49};
+inline constexpr FnSig kSig_ETG_terrainUpdateTail = {0x8e3u, 0xdf736bd38a02fc80ull, kMasks_ETG_terrainUpdateTail, 51};
 inline constexpr Mask kMasks_ETG_spatialCall[] = {
     {0xc, 4, 0, 0}, {0x20, 4, 1, 0}, {0x39, 4, 0, 0}, {0x58, 4, 0, 0}, {0x65, 4, 1, 0}, {0x8e, 4, 1, 0},
 };
@@ -2189,7 +2195,7 @@ inline constexpr LeafBytes kLeaves[] = {
     {ETG_im2ArgsEntry, kLeaf_ETG_im2ArgsEntry, static_cast<uint8_t>(sizeof(kLeaf_ETG_im2ArgsEntry))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0xf5e41d26a7183191ull;
+constexpr uint64_t kVersion = 0x13f92051550eb0dcull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

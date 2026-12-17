@@ -11,11 +11,19 @@
       {"timestamp": "0x6b127b98", "build": "2.9.33.31054",
        "sites": ["0x6ef35", "0x6f01b", "0x6f0b5", "0x61050", "0x60930", "0x619e0", "0x61bc8", "0x63535", "0x635e8",
                  "0x63dd0", "0x763d0", "0x763f0", "0xe45fa"],
+       "neighbours": ["0x61d50", "0x63fd0"]},
+      {"timestamp": "0x6b214cc8", "build": "2.9.34.31370",
+       "identified": "read only: the module's whole code is byte for byte 2.9.33's (same digest of the code sections), so every site is where it was; the content rule gives the same 12 functions at the same places",
+       "sites": ["0x6ef35", "0x6f01b", "0x6f0b5", "0x61050", "0x60930", "0x619e0", "0x61bc8", "0x63535", "0x635e8",
+                 "0x63dd0", "0x763d0", "0x763f0", "0xe45fa"],
        "neighbours": ["0x61d50", "0x63fd0"]}
     ],
     "Visualizer.dll": [
       {"timestamp": "0x6afec037", "build": "2.9.32.30490", "sites": ["0x1a4920"]},
-      {"timestamp": "0x6b127d20", "build": "2.9.33.31054", "sites": ["0x1a4920"]}
+      {"timestamp": "0x6b127d20", "build": "2.9.33.31054", "sites": ["0x1a4920"]},
+      {"timestamp": "0x6b214e63", "build": "2.9.34.31370",
+       "identified": "read only: the content rule (prime table, twist constant, direct callers and callees) gives 6 functions in both builds, same order and same sizes; the site is the fifth one's start, 0x40 further on",
+       "sites": ["0x1a4960"]}
     ]
   }
 }

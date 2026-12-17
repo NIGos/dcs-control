@@ -182,9 +182,11 @@ struct Join {
     return jointail::ResolveIn(e, sc.p, ed.p, gc.p, r);
   }
 };
-bool Analysed(const jointail::Resolved& r) {
-  return r.chunk == jointail::kHintChunk && r.site == jointail::kHintInlineSite && r.tryRun == jointail::kHintTryRun &&
-         r.spinRet == jointail::kHintSpinRet;
+bool Analysed(const jointail::Resolved& r) {  // 2.9.33's places, where the installed build has them
+  return r.chunk == rstest::Place{rg::kScene, jointail::kHintChunk} &&
+         r.site == rstest::Place{rg::kScene, jointail::kHintInlineSite} &&
+         r.tryRun == rstest::Place{rg::kedCore, jointail::kHintTryRun} &&
+         r.spinRet == rstest::Place{rg::kGraphicsCore, jointail::kHintSpinRet};
 }
 
 void JoinTail() {
@@ -682,6 +684,9 @@ const char* Pass(Image& img, resolve::Grant* g, uint32_t* thunk, std::string* li
   return why ? (*line = why).c_str() : nullptr;
 }
 
+// 2.9.33's places, where the installed build has them.
+constexpr rstest::Place kFwThunk{rg::kGraphicsCore, 0xa9ec0}, kFwVt{rg::kGraphicsCore, 0xd9fc0};
+
 void ForwardPass() {
   {
     Image img;
@@ -693,7 +698,7 @@ void ForwardPass() {
     uint32_t thunk = 0;
     std::string line;
     const char* why = Pass(img, &g, &thunk, &line);
-    Check(!why && thunk == 0xa9ec0 && g.data() == img.p + 0xd9fc0 + 19 * 8 && g.size() == 8,
+    Check(!why && thunk == kFwThunk && g.data() == img.p + kFwVt + 19 * 8 && g.size() == 8,
           "S7b forward pass: installed GraphicsCore: SimplePassData vtable by RTTI (0xd9fc0), slot 19 = the verified "
           "thunk 0xa9ec0 (2.9.30's 0xa9ed0 moved: why ForwardRecCount / ForwardSplit did not start), the execute body "
           "by hash; every learnt offset the compiled one; W: the grant is vt[19], 8 bytes");
@@ -706,7 +711,7 @@ void ForwardPass() {
     resolve::Grant g;
     uint32_t thunk = 0;
     std::string line;
-    Check(!Pass(img, &g, &thunk, &line) && thunk == 0xa9ec0, "S7b forward pass M0: GraphicsCore restamped: same thunk");
+    Check(!Pass(img, &g, &thunk, &line) && thunk == kFwThunk, "S7b forward pass M0: GraphicsCore restamped: same thunk");
   }
   {
     // M1: the execute body moved (the thunk's jmp follows): found there, the slot still the thunk.
@@ -718,7 +723,7 @@ void ForwardPass() {
     uint32_t thunk = 0;
     std::string line;
     const char* why = Pass(img, &g, &thunk, &line);
-    Check(cave && callers >= 1 && !why && thunk == 0xa9ec0,
+    Check(cave && callers >= 1 && !why && thunk == kFwThunk,
           "S7b forward pass M1: the execute body moved (thunk retargeted): found there, ready");
     Why(why);
   }
@@ -728,9 +733,9 @@ void ForwardPass() {
     img.Load(L"GraphicsCore.dll");
     const uint64_t pref = img.Nt()->OptionalHeader.ImageBase;
     uint64_t v;
-    memcpy(&v, img.p + 0xd9fc0 + 19 * 8, 8);
+    memcpy(&v, img.p + kFwVt + 19 * 8, 8);
     v += 0x10;
-    memcpy(img.p + 0xd9fc0 + 19 * 8, &v, 8);
+    memcpy(img.p + kFwVt + 19 * 8, &v, 8);
     resolve::Grant g;
     uint32_t thunk = 0;
     std::string line;
@@ -862,7 +867,7 @@ void Payload() {
       c = fwdreccount::RendererIn(resolve::payload::Get(), d, nullptr);
     }
     Check(!a && apply == 0x65850 && slot.data() == d + 0xb96b0 + 13 * 8 && !b &&
-              g19.data() == reinterpret_cast<uint8_t*>(gc) + 0xd9fc0 + 19 * 8 && !c,
+              g19.data() == reinterpret_cast<uint8_t*>(gc) + kFwVt + 19 * 8 && !c,
           "S7b: on the loader-mapped dx11backend and GraphicsCore the payload's engine readies FxApplyCount, "
           "ForwardPass (relocated slot 19 = the verified thunk) and ForwardRenderer; the grants are the two slots");
     if (a) Why(as.c_str());
