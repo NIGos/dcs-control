@@ -1982,6 +1982,14 @@ struct SessionState {
     xrfg::latency::Nanoseconds test_cadence_after_gpu{-1};
     bool cadence_accountable_enabled{};
     std::atomic<std::uint32_t> leader_late_streak{0};
+    // DCS Control (0241), GitHub #79: the deeper pipeline's hold has nothing
+    // it may re-present: the real frames carry a layer that is not one of the
+    // layer's own projections (a kneeboard's panel), on a pipelined presenter
+    // with `pipelined_deep_hold` (DeepHoldRefusal). The queue then never gets
+    // the period the depth is made of: see paced_shallow. The presenter
+    // thread writes both, under presenter_mutex; a restart keeps them.
+    xrfg::latency::DeepHoldRefusal deep_hold_refusal;
+    std::atomic<bool> deep_hold_unavailable{false};
     xrfg::latency::ReleaseRephase release_rephase;
     bool release_rephase_anchor{};
     // DCS Control (0081): the 2X release offset judged against the frame it
@@ -12449,6 +12457,20 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
                                       : state.presenter_skip_repeat;
 }
 
+// DCS Control (0241): whether 0079's re-phase and three_accountable apply (its
+// half-period deadline does not: 0078's detector, which it relies on, never
+// arms in the deeper pipeline) - at the shallow depth, and
+// in the deeper pipeline while its hold has nothing to re-present
+// (SessionState::deep_hold_unavailable). The report's flight (72 Hz, 9.7 ms
+// of work, a kneeboard): 99% of first synthetics 5-7 ms late at 2 and at 3
+// alike, 2 left for 3 on them after half a second every time, the run at 3
+// doubled to 640 frames: 24 fps for the whole mission.
+[[nodiscard]] bool paced_shallow(const SessionState& state) noexcept {
+    return xrfg::latency::cadence_paced_shallow(
+        state.deep_pipeline,
+        state.deep_hold_unavailable.load(std::memory_order_relaxed));
+}
+
 // DCS Control (0050): the frame the 2X deeper pipeline's hold re-presents
 // (xrfg::latency::deep_hold_repeat): the presenter's last frame, or, under
 // `[ofxr] pipelined_deep_hold`, at 2X with the deeper pipeline on a
@@ -15595,6 +15617,19 @@ void continuous_presenter_main(
                         skip_repeat_safe(*request->owned_frame)
                     ? request->owned_frame
                     : nullptr;
+                // DCS Control (0241): judged on each real frame. The run of
+                // late first synthetics the re-phase asks for counts from
+                // the moment the hold is known unavailable.
+                if (state->presenter_previous_real && request->owned_frame) {
+                    const bool was = state->deep_hold_refusal.unavailable();
+                    const bool now = state->deep_hold_refusal.real_frame(
+                        state->pipelined_presenter_mode && state->pipelined_deep_hold,
+                        state->presenter_skip_repeat != nullptr);
+                    if (now && !was && state->deep_pipeline) {
+                        state->leader_late_streak.store(0, std::memory_order_relaxed);
+                    }
+                    state->deep_hold_unavailable.store(now, std::memory_order_relaxed);
+                }
             } else if (depth_slot) {
                 // DCS VR Control (0007): the next slot is still the first
                 // synthetic's.
@@ -16193,10 +16228,11 @@ void stop_continuous_presenter(
         std::uint64_t rephase_turn = 0;
         const bool rephase_scope = after_hand_over &&
             state->cadence_accountable_enabled && frames >= 2 &&
-            !state->deep_pipeline &&
             state->cadence_running.load(std::memory_order_relaxed) &&
             state->frames_per_application_frame == 2;
-        if (rephase_scope && !lead_active && !state->hand_over_block.latched) {
+        // DCS Control (0241): asked for in the deeper pipeline too, while its
+        // hold is unavailable; once used, the anchor below stays with it.
+        if (rephase_scope && paced_shallow(*state) && !lead_active && !state->hand_over_block.latched) {
             rephase_streak =
                 state->leader_late_streak.load(std::memory_order_relaxed);
             if (state->release_rephase.due(
@@ -21288,7 +21324,7 @@ void apply_live_frame_multiplier(
                 // lost on every frame, where 0078 alone held a clean 30.
                 // Turned off, a hold on missed slots in force is dropped.
                 state->cadence_controller.set_three_accountable(
-                    state->cadence_accountable_enabled && !state->deep_pipeline &&
+                    state->cadence_accountable_enabled && paced_shallow(*state) && // 0241
                     !state->leader_lead_armed.load(std::memory_order_relaxed));
                 step = state->cadence_controller.decide(
                     now_ns, static_cast<xrfg::latency::Nanoseconds>(period));

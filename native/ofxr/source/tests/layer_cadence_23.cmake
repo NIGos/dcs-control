@@ -22,6 +22,12 @@ file(COPY "${CADENCE_INI}" DESTINATION "${WORK_DIR}")
 get_filename_component(cadence_ini_name "${CADENCE_INI}" NAME)
 file(RENAME "${WORK_DIR}/${cadence_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
 
+# DCS Control (0241): KEYS - further lines of the [ofxr] section.
+if(DEFINED KEYS)
+    file(READ "${WORK_DIR}/ofxr_bridge.ini" cadence_ini_text)
+    string(REPLACE "[ofxr]" "[ofxr]\n${KEYS}" cadence_ini_text "${cadence_ini_text}")
+    file(WRITE "${WORK_DIR}/ofxr_bridge.ini" "${cadence_ini_text}")
+endif()
 if(DEFINED EXPECT)
     set(ENV{XRFG_TEST_C23_EXPECT} "${EXPECT}")
 else()
@@ -54,6 +60,11 @@ file(READ "${flight_log}" contents)
 # DCS Control (0131): FIXED - a fixed 2X at the shallow depth with adaptive
 # control off (dcs-leader-fixed): the session's shape only, and no adaptive
 # record at all.
+# DCS Control (0241): DEEP - the deeper pipeline's shape (dcs-cadence-panel).
+set(cadence_depth 0)
+if(DEFINED DEEP)
+    set(cadence_depth 1)
+endif()
 if(DEFINED FIXED)
     set(expected_records
         "op=presenter_transition result=700 dur_us=0 a=2 b=0 c=0")
@@ -65,7 +76,7 @@ else()
     set(expected_records
         # Adaptive cadence on at creation, in 2X's shape at the shallow depth.
         "op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0"
-        "op=presenter_transition result=700 dur_us=0 a=2 b=0 c=0"
+        "op=presenter_transition result=700 dur_us=0 a=2 b=${cadence_depth} c=0"
         "op=adaptive_throughput result=6 ")
 endif()
 foreach(expected IN LISTS expected_records)

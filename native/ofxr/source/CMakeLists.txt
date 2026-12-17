@@ -1902,7 +1902,19 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "shallow_off|dcs-cadence||-DFORBID=${cadence_23_records}"
             "held_off|dcs-cadence-held|3|-DREQUIRE=${cadence_23_armed}|-DFORBID=${cadence_23_records}"
             "limit_off|dcs-cadence-limit|3|-DFORBID=${cadence_23_records}"
-            "hitch_off|dcs-cadence-hitch|1|-DFORBID=op=adaptive_switch result=9 @@${cadence_23_records}")
+            "hitch_off|dcs-cadence-hitch|1|-DFORBID=op=adaptive_switch result=9 @@${cadence_23_records}"
+            # DCS Control (0241), GitHub #79: the Smoothness buffer on and a
+            # panel on every frame, so the buffer's hold has nothing to
+            # re-present (no 406). From 1X through a load (11): the release
+            # is moved a slot earlier instead (802) and 2 is kept; off, as
+            # before 0241, 3 is stayed at. And limit's missed slots, which 3
+            # does not cure: 2 is gone back to (16).
+            "panel|dcs-cadence-panel|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=11 @@op=presenter_transition result=802 |-DFORBID=op=presenter_transition result=406 "
+            "panel_limit|dcs-cadence-panel-limit|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=16 |-DFORBID=op=presenter_transition result=406 "
+            "panel_limit_off|dcs-cadence-panel-limit|3|-DDEEP=1|-DKEYS=cadence_accountable=0|-DFORBID=${cadence_23_records}"
+            "panel_off|dcs-cadence-panel|3|-DDEEP=1|-DKEYS=cadence_accountable=0|-DFORBID=${cadence_23_records}"
+            # One frame in a hundred with the panel: the buffer as ever.
+            "panel_single|dcs-cadence-panel-single|2|-DDEEP=1|-DREQUIRE=op=presenter_transition result=406 |-DFORBID=${cadence_23_records}")
         foreach(cadence_23_case IN LISTS cadence_23_cases)
             string(REPLACE "|" ";" cadence_23_fields "${cadence_23_case}")
             list(GET cadence_23_fields 0 cadence_23_name)
@@ -1913,7 +1925,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             if(NOT cadence_23_expect STREQUAL "")
                 list(APPEND cadence_23_checks "-DEXPECT=${cadence_23_expect}")
             endif()
-            if(cadence_23_name MATCHES "_off$")
+            if(cadence_23_name MATCHES "^panel")
+                set(cadence_23_ini "ofxr_bridge_adaptive_cadence_deep_hold.ini")
+            elseif(cadence_23_name MATCHES "_off$")
                 set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow_off.ini")
             else()
                 set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow.ini")

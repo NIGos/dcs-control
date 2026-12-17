@@ -653,6 +653,19 @@ bool g_c23_fixed_free_mode = false;
 bool g_c23_fixed_off_mode = false;
 bool g_c23_limit_mode = false;
 bool g_c23_hitch_mode = false;
+//  - dcs-cadence-panel (0241, GitHub #79): the Smoothness buffer on
+//    (`deep_pipeline=1`, `pipelined_deep_hold=1`) and a panel of another
+//    program beside the projection on every frame, as OpenKneeboard's: the
+//    buffer's hold has nothing it may re-present. As in the report: light
+//    until 1X (its menu), a gap of 2.5 s (its load), then work of most of a
+//    period. 1X leaves the release a slot late; without the hold every
+//    first synthetic was late from there on and 3 was stayed at.
+//    "-limit": dcs-cadence-limit's stretches with the panel (missed slots
+//    that 3 does not cure): 2 must be gone back to.
+//    "-single": the panel on one frame in a hundred, light work, 2 kept.
+bool g_c23_panel_mode = false;
+bool g_c23_panel_single_mode = false;
+bool g_c23_panel_limit_mode = false;
 bool g_c23_mode = false;
 std::atomic<std::int64_t> g_c23_hold_ns{0};
 std::atomic<int> g_c23_held_calls{0};
@@ -4145,6 +4158,7 @@ int call_chain_main(int argc, char** argv) {
             "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
             "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
             "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
+            "dcs-cadence-panel|dcs-cadence-panel-single|dcs-cadence-panel-limit|"
             "dcs-free-cadence|dcs-free-cadence-deep|dcs-free-cadence-slots|"
             "dcs-free-cadence-ahead|dcs-free-cadence-light|dcs-free-cadence-live]\n";
         return EXIT_FAILURE;
@@ -4229,6 +4243,18 @@ int call_chain_main(int argc, char** argv) {
         g_c23_held_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-held") == 0;
         g_c23_limit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-limit") == 0;
         g_c23_hitch_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-hitch") == 0;
+        // DCS Control (0241).
+        g_c23_panel_single_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel-single") == 0;
+        g_c23_panel_limit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel-limit") == 0;
+        g_c23_panel_mode = g_c23_panel_single_mode || g_c23_panel_limit_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel") == 0);
+        if (g_c23_panel_mode) {
+            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "10000,9000");
+            if (!g_c23_panel_single_mode && !g_c23_panel_limit_mode) {
+                SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
+                SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_AFTER_US", "10000,9000");
+            }
+        }
         // DCS Control (0131).
         g_c23_fixed_free_mode =
             argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-free") == 0;
@@ -4238,7 +4264,7 @@ int call_chain_main(int argc, char** argv) {
         g_c23_fixed_mode = g_c23_fixed_free_mode || g_c23_fixed_off_mode ||
             (argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed") == 0);
         g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode ||
-            g_c23_fixed_mode;
+            g_c23_panel_mode || g_c23_fixed_mode;
         if (g_c23_held_mode) {
             // Every first synthetic is one handed over unwritten for 0078's
             // detector (the layer's test switch), as on the headset.
@@ -4247,6 +4273,7 @@ int call_chain_main(int argc, char** argv) {
         g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
             g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode ||
             g_c23_fixed_mode || // 0131
+            g_c23_panel_mode || // 0241
             g_free_cadence_mode; // 0160: late frames lose slots, as on a headset
         if (g_cadence_stall_mode) {
             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
@@ -5278,9 +5305,13 @@ int call_chain_main(int argc, char** argv) {
         XrFrameEndInfo frame_end_info{XR_TYPE_FRAME_END_INFO};
         frame_end_info.displayTime = display_time;
         frame_end_info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        static std::uint32_t c23_panel_frames = 0; // 0241
+        const bool c23_panel = g_c23_panel_mode &&
+            (!g_c23_panel_single_mode || ++c23_panel_frames % 100 == 0);
         frame_end_info.layerCount = g_submit_no_layers
             ? 0
-            : (g_flight_simulator_mode || g_triple_deep_quad_mode ? 2 : 1);
+            : (g_flight_simulator_mode || g_triple_deep_quad_mode ||
+                       c23_panel ? 2 : 1); // 0241
         frame_end_info.layers = layers;
         // Two layers: the frame's focus image (its field of view from this
         // frame's views; in "two:dcs" its alpha written), then both layers.
@@ -6769,7 +6800,34 @@ int call_chain_main(int argc, char** argv) {
                 g_simulated_render_us = 0;
                 c23_for(300, false);
                 g_gpu_simulator.reset();
-            } else if (g_c23_limit_mode) {
+            } else if (g_c23_panel_single_mode) { // DCS Control (0241)
+                for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                    c23_frame(false);
+                }
+                g_simulated_render_us = 7'000;
+                c23_for(9'000, false);
+                c23_for(6'000, true);
+                g_simulated_render_us = 0;
+                c23_for(300, false);
+            } else if (g_c23_panel_mode && !g_c23_panel_limit_mode) { // DCS Control (0241)
+                c23_one_seen = c23_until_one();
+                g_cadence_one_light = c23_one_seen;
+                c23_for(1'000, false);
+                g_cadence_one_light = false;
+                if (const HANDLE heavier = OpenEventA(EVENT_MODIFY_STATE, FALSE,
+                        ("XRFG_TEST_CADENCE_WORK_" +
+                            std::to_string(GetCurrentProcessId())).c_str())) {
+                    SetEvent(heavier);
+                    CloseHandle(heavier);
+                }
+                g_simulated_render_us = 2'500'000;
+                c23_frame(false);
+                g_simulated_render_us = 7'000;
+                c23_for(6'000, false);
+                c23_for(5'000, true);
+                g_simulated_render_us = 0;
+                c23_for(300, false);
+            } else if (g_c23_limit_mode || g_c23_panel_limit_mode) {
                 c23_one_seen = c23_until_one();
                 g_cadence_one_light = c23_one_seen;
                 c23_for(1'000, false);
@@ -7561,7 +7619,8 @@ int call_chain_main(int argc, char** argv) {
                 g_c23_held_long.load(std::memory_order_relaxed));
             valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
                 violations == 0 && judged >= 100 && share &&
-                (g_c23_held_mode || g_c23_fixed_mode || c23_one_seen) &&
+                (g_c23_held_mode || g_c23_fixed_mode || g_c23_panel_single_mode ||
+                 g_c23_panel_limit_mode || c23_one_seen) &&
                 g_waited_display_times.empty() && !g_begun_display_time;
             // DCS Control (0131): at a fixed 2X the judged stretch runs at
             // half the display's rate (nine tenths of it at least) with at

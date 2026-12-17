@@ -5259,7 +5259,8 @@ RephaseModelResult run_rephase_model(
     Nanoseconds work,
     bool late_start,
     Nanoseconds switch_at = 0,
-    std::uint32_t switch_cadence = 0) {
+    std::uint32_t switch_cadence = 0,
+    Nanoseconds period = kPeriod) {
     constexpr Nanoseconds kTick = 50'000;
     constexpr Nanoseconds kTotal = 20 * kSecond;
     struct Item {
@@ -5272,7 +5273,7 @@ RephaseModelResult run_rephase_model(
     std::uint64_t served = 0;
     // The presenter: its next slot's wait returns at `slot_at`; `slot_open`
     // is the wait of a slot still without its submission (-1: none open).
-    Nanoseconds slot_at = kPeriod;
+    Nanoseconds slot_at = period;
     Nanoseconds slot_open = -1;
     // The application: 0 working until `app_at`, 1 held, 2 sleeping the
     // release offset until `app_at`.
@@ -5308,7 +5309,7 @@ RephaseModelResult run_rephase_model(
                 }
             }
             // The runtime's next wait returns at the next slot.
-            slot_at = (now / kPeriod + 1) * kPeriod;
+            slot_at = (now / period + 1) * period;
             slot_open = -1;
         }
         if (app == 0 && now >= app_at) {
@@ -5528,6 +5529,79 @@ void release_rephase_tests() {
     }
 }
 
+// DCS Control (0241), GitHub #79, from the report's two logs (72 Hz, the
+// Smoothness buffer on, a panel of another program on every frame): 9.7 ms
+// of work, each release 10.3 ms after its slot, 99% of first synthetics 5-7
+// ms late at 2 and at 3 alike.
+void cadence_deep_panel_tests() {
+    constexpr Nanoseconds kPeriod72 = 13'810'000;
+    require(cadence_paced_shallow(false, false) && cadence_paced_shallow(false, true) &&
+            !cadence_paced_shallow(true, false),
+        "deep panel: the shallow depth, and a deep pipeline whose hold works, as before");
+    // What calls the hold unavailable: `frames` real frames, the hold refused
+    // on every `every`th (0: on none); the count of turns on and off.
+    const auto refused = [](int every, int frames, DeepHoldRefusal& state) {
+        int turns = 0;
+        for (int index = 1; index <= frames; ++index) {
+            const bool was = state.unavailable();
+            turns += state.real_frame(true, every == 0 || index % every != 0) != was;
+        }
+        return turns;
+    };
+    {
+        DeepHoldRefusal panel;
+        require(refused(1, 7, panel) == 0 && !panel.unavailable() && refused(1, 1, panel) == 1,
+            "deep panel: eight frames with a panel make the hold unavailable");
+        require(refused(1, 1000, panel) == 0 && refused(2, 1000, panel) == 0 && refused(8, 1000, panel) == 0,
+            "deep panel: one that comes and goes keeps it so");
+        require(refused(0, 59, panel) == 0 && refused(0, 1, panel) == 1 && !panel.unavailable(),
+            "deep panel: sixty frames without it end it");
+        DeepHoldRefusal alternate;
+        require(refused(2, 1000, alternate) == 1 && alternate.unavailable(),
+            "deep panel: on every second frame, unavailable once and for good");
+        DeepHoldRefusal seldom;
+        DeepHoldRefusal eighth;
+        require(refused(8, 400, eighth) == 0 && refused(8, 100, eighth) == 1,
+            "deep panel: one frame in eight is enough");
+        require(refused(9, 5000, seldom) == 0 && refused(0, 5000, seldom) == 0,
+            "deep panel: a frame now and then, or none, never");
+        require(panel.real_frame(true, false) == false && refused(1, 20, panel) == 1 &&
+                !panel.real_frame(false, false),
+            "deep panel: a presenter without the hold ends it at once");
+    }
+    const auto handed = [&](bool unavailable) {
+        CadenceController controller(cadence_config_for(CadencePreference::rate));
+        controller.set_three_exit_learned(true);
+        Nanoseconds now = kSecond;
+        controller.start(now);
+        std::array<std::uint32_t, 4> frames{};
+        for (int index = 0; index < 1500; ++index) {
+            controller.add_late(now, 1);
+            controller.add_frame(now, 9'700'000, 9'700'000, 2'700'000);
+            controller.set_three_accountable(cadence_paced_shallow(true, unavailable));
+            const CadenceStep step = controller.decide(now, kPeriod72);
+            ++frames[step.level];
+            now += kPeriod72 * step.level;
+        }
+        return frames;
+    };
+    const auto before = handed(false);
+    const auto after = handed(true);
+    std::cout << "deep panel: frames of 3, the hold taken as working " << before[3]
+              << " of 1500, known unavailable " << after[3] << '\n';
+    require(before[3] > 1300, "deep panel: the report's 24 fps is reproduced");
+    require(after[3] < 100, "deep panel: 2 is kept once the hold is known unavailable");
+    const auto late = run_rephase_model(
+        cadence_paced_shallow(true, false), 3, 10'300'000, 9'700'000, true, 10 * kSecond, 2, kPeriod72);
+    const auto cured = run_rephase_model(
+        cadence_paced_shallow(true, true), 3, 10'300'000, 9'700'000, true, 10 * kSecond, 2, kPeriod72);
+    require(late.leaders_last > 100 && late.late_last == late.leaders_last &&
+            late.late_after == late.leaders_after,
+        "deep panel: every first synthetic late at 3 and at 2 without the re-phase");
+    require(cured.rephases == 1 && cured.late_last == 0 && cured.late_after == 0,
+        "deep panel: one re-phase and they are on time, at 3 and at 2");
+}
+
 } // namespace
 
 int main() {
@@ -5571,6 +5645,7 @@ int main() {
         cadence_3x_exit_after_one_tests(); // DCS Control (0102)
         release_rephase_tests(); // DCS Control (0079)
         release_offset_guard_tests(); // DCS Control (0081)
+        cadence_deep_panel_tests(); // DCS Control (0241)
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

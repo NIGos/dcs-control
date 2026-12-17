@@ -2685,6 +2685,46 @@ struct LeaderLeadRelease {
         wait_to_submit >= cadence_one_deadline(period);
 }
 
+// DCS Control (0241), GitHub #79: whether 0079's re-phase and its rule for
+// misses that 3 does not cure apply: at the shallow depth, and in the deeper
+// pipeline while its hold has nothing it may re-present (a panel of another
+// program on every frame): the queue then never gets the period the depth is
+// made of.
+[[nodiscard]] constexpr bool cadence_paced_shallow(
+    bool deep_pipeline, bool deep_hold_unavailable) noexcept {
+    return !deep_pipeline || deep_hold_unavailable;
+}
+
+// Whether the hold has been refused its frame for long enough to call it
+// unavailable, judged on each real frame. Eight refused frames in a row, or
+// as little as one in eight for some 420 frames, turn it on; one in nine or
+// fewer never does. Sixty clean frames in a row turn it off (a few more when
+// a refused one falls among them): a panel that comes and goes must not make
+// the controller forget, on one frame without it, what it has learned about
+// 3. Once on, one refused frame in nine is enough to keep it on.
+class DeepHoldRefusal final {
+public:
+    // in_use: a pipelined presenter with the hold on. Returns the state.
+    constexpr bool real_frame(bool in_use, bool repeatable) noexcept {
+        if (!in_use) {
+            level_ = 0;
+        } else if (!repeatable) {
+            level_ = level_ + kRefused < kFull ? level_ + kRefused : kFull;
+        } else if (level_ != 0) {
+            --level_;
+        }
+        unavailable_ = level_ == kFull || (unavailable_ && level_ != 0);
+        return unavailable_;
+    }
+    [[nodiscard]] constexpr bool unavailable() const noexcept { return unavailable_; }
+
+private:
+    static constexpr std::uint32_t kFull = 60;
+    static constexpr std::uint32_t kRefused = 8;
+    std::uint32_t level_ = 0;
+    bool unavailable_ = false;
+};
+
 // The once-per-frame hold releases the application when the presenter has
 // run the frame's cadence in frames since the last release, and which slot
 // that count started from is whatever it was left at: by the start, by a
