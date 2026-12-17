@@ -495,6 +495,61 @@ void Forbidden() {
   }
 }
 
+// M6, the walk's number: 12 other functions have its code. The walk itself changed leaves those 12, one more copy makes
+// 14: either way the module's writes are all refused, as with no match. Private copies: the walk "changes" by one byte
+// less of .pdata extent, the copy is made of one of the 12.
+void ForbiddenCount() {
+  constexpr uint16_t walk = rg::ETG_zoneWalk;
+  const resolve::FnSig& sig = rg::kDeps[walk].sig;
+  size_t found[3] = {};
+  bool all[3] = {}, write[3] = {}, target[3] = {};
+  std::string why[3];
+  for (int k = 0; k < 3; ++k) {  // as installed, the walk changed, one more copy
+    Image img;
+    if (!img.Load(L"edterrainGraphics41.dll", 0x20000)) return Check(false, "resolve: edterrainGraphics41.dll mapped");
+    const uint32_t real = Here(walk), lod = Here(rg::ETG_periphLod);
+    const IMAGE_DATA_DIRECTORY dir = img.Nt()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    auto* rf = reinterpret_cast<IMAGE_RUNTIME_FUNCTION_ENTRY*>(img.p + dir.VirtualAddress);
+    const size_t n = dir.Size / sizeof(*rf);
+    if (k == 1)
+      for (size_t i = 0; i < n; ++i)
+        if (rf[i].BeginAddress == real) rf[i].EndAddress -= 1;
+    if (k == 2) {
+      resolve::Engine e(rg::kManifest);
+      e.ResolveModule(rg::kedterrainGraphics41, img.p, false);
+      uint32_t twin = 0, unwind = 0;
+      for (uint32_t s : e.Dep(walk).sites)
+        if (s != real) twin = s;
+      size_t last = n;
+      for (size_t i = 0; i < n; ++i) {
+        if (twin && rf[i].BeginAddress == twin) unwind = rf[i].UnwindData;
+        if (rf[i].BeginAddress) last = i;
+      }
+      const uint32_t cave = img.AddCave(sig.len + 0x20);
+      if (!cave || !unwind || last == n) return Check(false, "resolve M6: a 14th copy of the walk's code planted");
+      memcpy(img.p + cave, img.p + twin, sig.len);
+      rf[last].BeginAddress = cave, rf[last].EndAddress = cave + sig.len, rf[last].UnwindData = unwind;
+    }
+    resolve::Engine e(rg::kManifest);
+    const resolve::ModuleRun& run = e.ResolveModule(rg::kedterrainGraphics41, img.p, false);
+    found[k] = e.Dep(walk).sites.size(), all[k] = run.forbid.all, why[k] = run.forbid.why;
+    write[k] = false;
+    for (uint16_t i = 0; i < rg::kManifest.depCount; ++i)
+      if (rg::kDeps[i].module == rg::kedterrainGraphics41 && (rg::kDeps[i].flags & resolve::kWrite))
+        write[k] = write[k] || e.Dep(i).state == resolve::State::Verified;
+    target[k] = resolve::payload::AllowedIn(run, lod, nullptr);
+  }
+  char what[300];
+  snprintf(what, sizeof(what),
+           "resolve M6: the zone walk and its identical functions: %zu as installed (writes outside the zone allowed); the "
+           "walk changed, %zu left, and one more, %zu: every write and every target of the module refused",
+           found[0], found[1], found[2]);
+  Check(found[0] == 13 && found[1] == 12 && found[2] == 14 && !all[0] && write[0] && target[0] && all[1] && !write[1] &&
+            !target[1] && all[2] && !write[2] && !target[2],
+        what);
+  printf("     %s; %s\n", why[1].c_str(), why[2].c_str());
+}
+
 // M7 / M8: the per-module cache.
 void Cache() {
   wchar_t cur[MAX_PATH];
@@ -801,7 +856,7 @@ void Places() {
 // The masks leave addresses out of the hash, so a copy whose every masked address differs counts as the same code: with
 // both present the function is ambiguous and refused, never one of them taken. A copy that differs in code too: refused
 // when found by its pattern (the head matches twice); found by its signature, the true one stays. What this cannot show:
-// a build where only a function with other constants is left is taken (the constants behind a mask are not checked).
+// a build where only a function with other constants is left is taken, but for the constants M10 covers.
 void NearTwins() {
   int twins = 0, wrong = 0, wanted = 0;
   for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
@@ -857,6 +912,50 @@ void NearTwins() {
   Check(twins == wanted && wanted >= 60 && !wrong, what);
 }
 
+// M10: the constants whose contents the signature holds (pe.h, Const). Each one moved elsewhere in the image: the same
+// bytes there are the same function, one bit changed there refuses it.
+void Constants() {
+  int fns = 0, planted = 0, wrong = 0;
+  for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
+    const resolve::Dep& d = rg::kDeps[i];
+    if (d.kind != resolve::Kind::Function || !d.sig.constCount) continue;
+    ++fns;
+    Image img;
+    const uint32_t f = Here(i), cave = img.Load(DllOf(d.module), 0x20000) ? img.AddCave(0x100) : 0;
+    if (!cave) {
+      ++wrong;
+      continue;
+    }
+    for (uint16_t k = 0; k < d.sig.constCount; ++k) {
+      const resolve::Const& c = d.sig.consts[k];
+      uint8_t* field = img.p + f + c.at;
+      int32_t was;
+      memcpy(&was, field, 4);
+      memcpy(img.p + cave, img.p + resolve::pe::RipTarget(img.p, f + c.at, c.tail), c.len);
+      const int32_t now = static_cast<int32_t>(cave) - static_cast<int32_t>(f + c.at + 4 + c.tail);
+      memcpy(field, &now, 4);
+      for (const bool changed : {false, true}) {
+        img.p[cave + c.len - 1] ^= changed ? 0x01 : 0x00;  // the last byte read: the width is right
+        resolve::Engine e(rg::kManifest);
+        e.ResolveModule(d.module, img.p, false);
+        const resolve::Outcome& o = e.Dep(i);
+        const bool ok = changed ? o.state == resolve::State::Changed && std::string(o.why).find("constant") != std::string::npos
+                                : o.state == resolve::State::Verified && o.rva == f;
+        ++planted;
+        if (ok) continue;
+        ++wrong;
+        printf("     resolve M10: %s constant %d %s: state %d (%s)\n", d.id, k, changed ? "changed" : "moved",
+               static_cast<int>(o.state), std::string(o.why).c_str());
+      }
+      memcpy(field, &was, 4);
+    }
+  }
+  char what[200];
+  snprintf(what, sizeof(what),
+           "resolve M10: %d constants of %d functions moved: the same bytes verify, one changed bit refuses", planted / 2, fns);
+  Check(fns >= 19 && planted >= 100 && !wrong, what);
+}
+
 void Run() {
   // The resolver's cache never goes to the user's folder from a test: off, except in Cache() (its own folder).
   resolve::cache::g_disabled = true;
@@ -868,7 +967,9 @@ void Run() {
     WriteLevers();
     Places();
     NearTwins();
+    Constants();
     Forbidden();
+    ForbiddenCount();
     resolve::cache::g_disabled = false;
     Cache();
     resolve::cache::g_disabled = true;

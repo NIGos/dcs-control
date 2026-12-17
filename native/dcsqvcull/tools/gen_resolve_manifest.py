@@ -56,6 +56,7 @@ def dcs_bin():
 class Image:
     def __init__(self, path):
         self.pe = pefile.PE(path, fast_load=False)
+        self._relocs = None
         self.img = bytes(self.pe.get_memory_mapped_image())
         self.stamp = self.pe.FILE_HEADER.TimeDateStamp
         self.size = self.pe.OPTIONAL_HEADER.SizeOfImage
@@ -92,6 +93,11 @@ class Image:
                 fns[root] = end
             i = j
         return fns
+
+    def reloc_rvas(self):
+        if self._relocs is None:
+            self._relocs = {e.rva for b in getattr(self.pe, "DIRECTORY_ENTRY_BASERELOC", []) for e in b.entries if e.type}
+        return self._relocs
 
     def masks(self, fn):
         end = self.fns[fn]
@@ -263,8 +269,35 @@ def sig_with_fields(im, sigs, name, rva, extracts):
     return name
 
 
-def unique_by_sig(im, s):
-    """The function is the only one in the .pdata index with its extent length and masked hash."""
+# Constants whose contents go into the signature (the mask takes only their address out): the 66-prefixed reads, whose
+# address stood in the hash until 2026-12-17. Width really read: capstone calls comisd's operand 16 bytes, and hashing the
+# neighbour too would refuse for a change the function never sees.
+CONST_READ = {"movdqa": 16, "comisd": 8, "ucomisd": 8}
+
+
+def consts(im, s):
+    """[(mask offset, tail, width)] of the constants in read-only, not relocated data, and the hash of their bytes."""
+    out, data = [], b""
+    at = {m[0] for m in s["masks"] if m[2] == K_RIP}
+    if not at:
+        return out, 0
+    relocs = im.reloc_rvas()
+    for ins in im.md.disasm(im.img[s["rva"]:s["rva"] + s["len"]], s["rva"]):
+        n = CONST_READ.get(ins.mnemonic)
+        r = rip_disp(ins) if n else None
+        if not r or ins.address + r[0] - s["rva"] not in at:
+            continue
+        sec = next((x for x in im.pe.sections
+                    if x.VirtualAddress <= r[2] and r[2] + n <= x.VirtualAddress + x.Misc_VirtualSize), None)
+        if sec is None or sec.Characteristics & 0x80000000 or any(x in relocs for x in range(r[2] - 7, r[2] + n)):
+            continue  # writable or relocated: not a constant
+        out.append((ins.address + r[0] - s["rva"], r[1], n))
+        data += im.img[r[2]:r[2] + n]
+    return out, fnv(data) if out else 0
+
+
+def count_by_sig(im, s):
+    """How many functions of the .pdata index have its extent length and masked hash."""
     n = 0
     for fb, fe in im.fns.items():
         if fe - fb != s["len"]:
@@ -273,7 +306,12 @@ def unique_by_sig(im, s):
         for at, ln, _, _ in s["masks"]:
             buf[at:at + ln] = b"\0" * ln
         n += fnv(buf) == s["hash"]
-    return n == 1
+    return n
+
+
+def unique_by_sig(im, s):
+    """The function is the only one in the .pdata index with its extent length and masked hash."""
+    return count_by_sig(im, s) == 1
 
 
 def graphics_core(gc, deps_ref, dep, uses, levers, sigs):
@@ -2988,6 +3026,8 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
         w('    {L"%s", 0x%08xu, 0x%xu},' % (m, ims[m].stamp, ims[m].size))
     w("};")
     w("")
+    # Never of a zone-check anchor: those carry only extent, masks and masked hash.
+    sig_im = {d["sig"]: ims[MODULES[d["module"]]] for d in deps if d.get("sig") and "kAnchor" not in d["flags"]}
     for name, s in sigs.items():
         if not s["masks"]:  # a fully exact body: no mask array (C++ has no zero-size arrays)
             w("inline constexpr FnSig kSig_%s = {0x%xu, 0x%016xull, nullptr, 0};" % (name, s["len"], s["hash"]))
@@ -2999,8 +3039,13 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
         for k in range(0, len(row), 6):
             w("    " + ", ".join(row[k:k + 6]) + ",")
         w("};")
-        w("inline constexpr FnSig kSig_%s = {0x%xu, 0x%016xull, kMasks_%s, %d};" % (
-            name, s["len"], s["hash"], name, len(s["masks"])))
+        cs, ch = consts(sig_im[name], s) if name in sig_im else ([], 0)
+        tail = ""
+        if cs:
+            w("inline constexpr Const kConsts_%s[] = {%s};" % (name, ", ".join("{0x%x, %d, %d}" % c for c in cs)))
+            tail = ", kConsts_%s, %d, 0x%016xull" % (name, len(cs), ch)
+        w("inline constexpr FnSig kSig_%s = {0x%xu, 0x%016xull, kMasks_%s, %d%s};" % (
+            name, s["len"], s["hash"], name, len(s["masks"]), tail))
     w("")
     w("enum DepId : uint16_t {")
     for i, d in enumerate(deps):
@@ -3074,8 +3119,11 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     w("// edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.")
     w("inline constexpr Zone kEtgHard[] = {%s};" % ", ".join("{0x%x, 0x%x}" % z for z in forbid["hard"]))
     w("inline constexpr uint16_t kEtgAnchors[] = {%s};" % ", ".join(deps[a]["enum"] for a in forbid["anchors"]))
+    w("// How many functions have each anchor's signature: the walk shares its code with 12 others.")
+    w("inline constexpr uint8_t kEtgAnchorCopies[] = {%s};" % ", ".join(
+        str(count_by_sig(ims["edterrainGraphics41.dll"], sigs[deps[a]["sig"]])) for a in forbid["anchors"]))
     w("inline constexpr ForbidDef kForbids[] = {")
-    w("    {kedterrainGraphics41, kEtgHard, %d, kEtgAnchors, %d, %s, %s}," % (
+    w("    {kedterrainGraphics41, kEtgHard, %d, kEtgAnchors, kEtgAnchorCopies, %d, %s, %s}," % (
         len(forbid["hard"]), len(forbid["anchors"]), deps[forbid["spanFrom"]]["enum"], deps[forbid["spanTo"]]["enum"]))
     w("};")
     w("")
