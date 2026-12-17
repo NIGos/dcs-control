@@ -602,6 +602,43 @@ void Cache() {
           "resolve M7b: a cache entry vouching for a module whose code changed: re-verified, refused, no grant, no "
           "write");
   }
+  // M7c: a constant changed in read-only data, which the cache's key does not cover: the entry is found, re-verified
+  // and refused.
+  {
+    resolve::Engine w(rg::kManifest);
+    w.ResolveModule(rg::kVisualizer, img.p);  // the entry as it should be
+    Image bad;
+    const bool loaded = bad.Load(L"Visualizer.dll");
+    const resolve::FnSig& sig = rg::kDeps[rg::VIS_getInstance].sig;
+    const bool has = loaded && sig.constCount;
+    if (has) bad.p[resolve::pe::RipTarget(bad.p, kGetter + sig.consts[0].at, sig.consts[0].tail)] ^= 0x01;
+    resolve::Engine e(rg::kManifest);
+    const resolve::ModuleRun r = e.ResolveModule(rg::kVisualizer, bad.p);
+    Check(has && r.staleCache && !r.fromCache && e.Dep(rg::VIS_getInstance).state == resolve::State::Changed,
+          "resolve M7c: a cache entry for a module with a changed constant: re-verified, refused");
+  }
+  // M7d: the zone walk's 13 cached places: a hit keeps the writes; one listed twice in place of another is no 13.
+  {
+    Image etg;
+    const bool loaded = etg.Load(L"edterrainGraphics41.dll");
+    resolve::Engine a(rg::kManifest), b(rg::kManifest), c(rg::kManifest);
+    bool ok = false, forged = false;
+    if (loaded) {
+      const resolve::ModuleRun ra = a.ResolveModule(rg::kedterrainGraphics41, etg.p);
+      const resolve::ModuleRun rb = b.ResolveModule(rg::kedterrainGraphics41, etg.p);
+      ok = rb.fromCache && !rb.forbid.all && b.Dep(rg::ETG_zoneWalk).sites.size() == 13 &&
+           Ready(b, rg::kLeverPeripheralLodScale);
+      resolve::cache::File f;
+      if (resolve::cache::Read(ra.key, rg::kVersion, f))
+        for (auto& d : f.deps)
+          if (d.id == std::string(rg::kDeps[rg::ETG_zoneWalk].id) && d.sites.size() == 13) d.sites[12] = d.sites[11], forged = true;
+      resolve::cache::Write(f);
+      const resolve::ModuleRun rc = c.ResolveModule(rg::kedterrainGraphics41, etg.p);
+      forged = forged && rc.staleCache && !rc.fromCache && c.Dep(rg::ETG_zoneWalk).sites == a.Dep(rg::ETG_zoneWalk).sites;
+    }
+    Check(ok && forged, "resolve M7d: the zone walk's 13 places from the cache: writes outside the zone allowed; a place "
+                        "listed twice: the entry is dropped and the module scanned again");
+  }
   // M8: a corrupt entry: ignored (a full scan), rewritten.
   {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -929,13 +966,19 @@ void Constants() {
     for (uint16_t k = 0; k < d.sig.constCount; ++k) {
       const resolve::Const& c = d.sig.consts[k];
       uint8_t* field = img.p + f + c.at;
+      // The width, from the instruction itself: 66 [REX] 0F 6F movdqa 16 bytes, 2E / 2F (u)comisd 8.
+      const uint8_t op = field[-2];
+      if (field[-3] != 0x0F || c.len != (op == 0x6F ? 16 : op == 0x2E || op == 0x2F ? 8 : 0)) {
+        ++wrong;
+        printf("     resolve M10: %s constant %d: %d bytes, opcode %02x\n", d.id, k, c.len, op);
+      }
       int32_t was;
       memcpy(&was, field, 4);
       memcpy(img.p + cave, img.p + resolve::pe::RipTarget(img.p, f + c.at, c.tail), c.len);
       const int32_t now = static_cast<int32_t>(cave) - static_cast<int32_t>(f + c.at + 4 + c.tail);
       memcpy(field, &now, 4);
       for (const bool changed : {false, true}) {
-        img.p[cave + c.len - 1] ^= changed ? 0x01 : 0x00;  // the last byte read: the width is right
+        img.p[cave + c.len - 1] ^= changed ? 0x01 : 0x00;
         resolve::Engine e(rg::kManifest);
         e.ResolveModule(d.module, img.p, false);
         const resolve::Outcome& o = e.Dep(i);

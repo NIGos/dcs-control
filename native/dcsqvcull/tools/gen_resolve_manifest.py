@@ -283,14 +283,17 @@ def consts(im, s):
         return out, 0
     relocs = im.reloc_rvas()
     for ins in im.md.disasm(im.img[s["rva"]:s["rva"] + s["len"]], s["rva"]):
-        n = CONST_READ.get(ins.mnemonic)
-        r = rip_disp(ins) if n else None
-        if not r or ins.address + r[0] - s["rva"] not in at:
+        r = rip_disp(ins)
+        if not r or ins.address + r[0] - s["rva"] not in at or (
+                ins.mnemonic not in CONST_READ and ins.encoding.disp_size == 4):
             continue
+        n = CONST_READ.get(ins.mnemonic, 1)
         sec = next((x for x in im.pe.sections
                     if x.VirtualAddress <= r[2] and r[2] + n <= x.VirtualAddress + x.Misc_VirtualSize), None)
         if sec is None or sec.Characteristics & 0x80000000 or any(x in relocs for x in range(r[2] - 7, r[2] + n)):
             continue  # writable or relocated: not a constant
+        if ins.mnemonic not in CONST_READ:
+            sys.exit("0x%x: %s %s reads a constant: add its width to CONST_READ" % (ins.address, ins.mnemonic, ins.op_str))
         out.append((ins.address + r[0] - s["rva"], r[1], n))
         data += im.img[r[2]:r[2] + n]
     return out, fnv(data) if out else 0

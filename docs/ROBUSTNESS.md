@@ -32,7 +32,8 @@ their hash, so any shift of their constants refused them: the safe way to fail, 
   by that, not by the hash: the first six culling tasks now have the same one.
 - The 50 constants whose address left the hash this way (20 functions, 16-byte `movdqa` and one 8-byte `comisd`) are back
   in by their contents (`pe.h`, `Const`): moved with the same bytes they verify, one changed bit refuses (test `resolve
-  M10`). The hash still does not check what `movss`, `lea` or an integer read finds behind its address, as it never did.
+  M10`). A 51st, in the zone visitor, stays out: anchors carry no constants, and the visitor is forbidden anyway. The
+  hash still does not check what `movss`, `lea` or an integer read finds behind its address, as it never did.
 - `test/dcs_places.h` lists where 2.9.34 has the places that moved, worked out by comparing the two builds function by
   function without the manifest. Test `resolve places` holds every dependency of all 12 modules to it, and on 2.9.33 to
   the manifest's own. The other tests look their 2.9.33 addresses up on the installed build (`rstest::Place`). On a build
@@ -50,8 +51,9 @@ How the code enforces it:
 - `native/dcsqvcull/src/resolve/forbid.h`: each module can declare forbidden zones. For edterrainGraphics41 they are the
   hard ranges of the analysed builds plus the extents of four anchor functions found by content (the decoder, the walk,
   the visitor, the last walk) and the span between them. A `kWrite` dependency (written, hooked or timed) that overlaps a
-  zone is `Forbidden`. If an anchor is not found exactly once, the zone cannot be located and **every** `kWrite`
-  dependency of that module refuses: the protection never depends on finding the helper.
+  zone is `Forbidden`. If an anchor is not found exactly as often as on the analysed builds (once, the walk 13 times),
+  the zone cannot be located and **every** `kWrite` dependency of that module refuses: the protection never depends on
+  finding the helper.
 - `resolve/payload.h` `TargetAllowed`: code addresses learnt at run time (the developer counters' vtable slots) are
   refused when their function overlaps a zone, or when the zone cannot be located.
 - Upstream work is allowed: reducing terrain visits before they reach the visitor (for example merging each view's water

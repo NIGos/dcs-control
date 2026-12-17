@@ -3,11 +3,11 @@
 // The terrain zone check in edterrainGraphics41 is ED protection code: never patched, hooked, timed, cached, skipped
 // or fed different inputs, in any build (reading it is fine). A module's ForbidSet holds
 //   - the hard RVA ranges of the analysed builds (applied on every build: on another build they can only refuse more);
-//   - the extent of every anchor function found by content (masked-hash signature over the .pdata index, unique), the
-//     extents of its out-of-function callees, and the span between two anchors;
+//   - the extent of every anchor function found by content (masked-hash signature over the .pdata index), the extents of its out-of-function callees, and the span between two anchors;
 //   - `all`: an anchor was not found exactly as often as on the analysed builds (once; the walk 13 times: 12 other
 //     functions have the same code, and with the walk itself changed those 12 would still be found), so the zone
-//     cannot be located on this build and every kWrite dependency of the module refuses. The protection never depends on finding the helper.
+//     cannot be located on this build and every kWrite dependency of the module refuses. The protection never depends
+//     on finding the helper.
 // Header-only, C++17.
 #pragma once
 

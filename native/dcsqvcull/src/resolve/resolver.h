@@ -429,6 +429,8 @@ class Engine {
         if (hint) {
           rva = hint->rva;
           if ((d.flags & kAnchor) && hint->sites.size() > 1) {  // every cached place verified below / here
+            for (size_t k = 1; k < hint->sites.size(); ++k)  // their number counts (forbid.h): none listed twice
+              if (hint->sites[k] <= hint->sites[k - 1]) return Refuse(o, State::Changed, "cached places out of order");
             for (uint32_t r : hint->sites) {
               const char* why = nullptr;
               if (!pe::VerifyFunction(base, idx, r, d.sig, &why)) return Refuse(o, State::Changed, why);
