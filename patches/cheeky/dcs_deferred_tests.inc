@@ -218,12 +218,19 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
         for (unsigned i = 0; i < 4U; ++i) run_frame(handles, left_first);
         require(log_count("mapped focus accepted") >= 2U && log_count("route=size-bijection") >= 1U,
             "Both focus views proven by size");
-        require(log_count("output=1960x1888") >= 1U && log_count("output=1824x1888") >= 1U, "DLSS 5 at each eye's own size");
+        require(log_count("region=1306x1258@0,0") >= 1U && log_count("region=1216x1258@0,0") >= 1U,
+            "DLSS 5 over each eye's own render size (before upscaling)");
         // Steady: nothing is made again while the two sizes alternate, in either eye order.
         const auto steady = allocations();
         const auto steady_private = counter(ngx, "CheekyFakeCreates");
         const auto steady_nr = counter(GetModuleHandleW(L"nvngx_dlssnr.dll"), "CheekyFakeCreates");
-        for (unsigned i = 0; i < 10U; ++i) run_frame(handles, i % 2U ? right_first : left_first);
+        bool unheld{}; // a busy PC can make one round longer than the census window: ten frames in a row, in some attempt
+        for (unsigned attempt = 0; attempt < 10U && !unheld; ++attempt) {
+            const auto held = log_count("DCS quad focus: holding focus");
+            for (unsigned i = 0; i < 10U; ++i) run_frame(handles, i % 2U ? right_first : left_first);
+            unheld = log_count("DCS quad focus: holding focus") == held;
+        }
+        require(unheld, "Steady frames have their own proof, none is held");
         require(allocations() == steady && counter(ngx, "CheekyFakeCreates") == steady_private &&
             counter(GetModuleHandleW(L"nvngx_dlssnr.dll"), "CheekyFakeCreates") == steady_nr,
             "Alternating sizes make no texture and no feature again");
@@ -241,11 +248,35 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
             run_view(handles, 0U); run_view(handles, 1U);
             require(nr_evaluates() == before, "No DLSS 5 on the peripheral views");
         }
+        // The reduced DLSS 5 area (the app's 70 %, fixed and centred), before and after upscaling: each eye has its own region.
+        require(command(attachment, "1\n46\nset\nNrFoveated=true\nNrUseSrFoveation=false\nNrWidth=0.7\nNrHeight=0.7\nNrTransitionWidth=0.04"),
+            "DLSS 5 area 70 %, before upscaling");
+        settle(handles, left_first, "DLSS 5 runs on 70 % of both focus views, before upscaling");
+        const auto own_region = [&](const char* left, const char* right) {
+            return log_count(left) >= 1U && log_count(right) >= 1U;
+        };
+        require(own_region("input=920x888", "input=856x888"),
+            "DLSS 5 area 70 %, before upscaling: each eye's own region");
+        for (const auto v : {2U, 3U}) {
+            const auto& view = views[v];
+            dcs_clear(device, context, view.textures[3].Get(), sentinel);
+            run_frame(handles, left_first);
+            for (const auto& [x, y] : {std::pair{0U, 0U}, std::pair{view.width - 1U, view.height - 1U}, std::pair{view.width / 2U, view.height / 2U}})
+                require(!dcs_pixel_is(dcs_read_pixel(device, context, view.textures[3].Get(), x, y), sentinel),
+                    "DLSS 5 area 70 %: the whole output of each eye is written");
+        }
+        require(counter(core, "CheekyFakeCreates") == own_creates, "Before upscaling no focus view needs DCS's own feature");
+        // After upscaling DCS's own feature does the upscaling (made once per focus view); DLSS 5 runs on its output.
+        require(command(attachment, "1\n47\nset\nNrProcessingOrder=0"), "DLSS 5 after upscaling");
+        settle(handles, right_first, "DLSS 5 runs on 70 % of both focus views, after upscaling");
+        require(own_region("input=1376x1328", "input=1280x1328"), "DLSS 5 area 70 %, after upscaling: each eye's own region");
+        require(command(attachment, "1\n48\nset\nNrProcessingOrder=1\nNrFoveated=false"), "Back to the whole view before upscaling");
+        const auto before_mission = counter(core, "CheekyFakeCreates");
         // Mission change: DCS never releases the old features. Four new ones of the same sizes run; the old ones leave the
         // census after its window, and DLSS 5 runs on the two new focus views.
         const auto next = create_views();
         settle(next, right_first, "DLSS 5 runs on both focus views after a mission change");
-        require(counter(core, "CheekyFakeCreates") == own_creates + 2U, "No focus view ever needed DCS's own feature");
+        require(counter(core, "CheekyFakeCreates") == before_mission + 2U, "The second mission's focus views never needed DCS's own feature");
         for (const auto handle : next) require(ngx_succeeded(release(handle)), "Release the second mission's views");
         for (const auto handle : handles) require(ngx_succeeded(release(handle)), "Release the first mission's views");
         context->Flush();

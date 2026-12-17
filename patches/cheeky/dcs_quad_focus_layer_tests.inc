@@ -165,6 +165,9 @@ void dcs_quad_focus_policy_unit_test() {
             auto late_s = us; late_s.publication_qpc = 700;
             auto late_d = decide(11 + v, w[v], h[v], late_s, &ul, 6120);
             require(dcs_quad_focus_apply_hold(late_d, hold, late_s, &ul, w[v], h[v], 6120, false), "Uneven focus view not held");
+            auto one_eye = late_d; one_eye.allowed = false; one_eye.reason = DcsQuadFocusReason::no_proof;
+            one_eye.size = DcsQuadSizeProof::handle_census_eyes;
+            require(dcs_quad_focus_apply_hold(one_eye, hold, us, &ul, w[v], h[v], 6130, false), "One eye's images twice for a moment not held");
         }
         // Two features of one eye's size and none of the other's: not one each.
         census.clear();

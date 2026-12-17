@@ -1,4 +1,5 @@
-param([Parameter(Mandatory=$true)][string]$NeuralRuntime, [string]$NgxCore)
+# -Eyes 1306x1258,1216x1258: only DLSS 5 on two eyes of different sizes (GitHub #78), no composition or frame generation.
+param([Parameter(Mandatory=$true)][string]$NeuralRuntime, [string]$NgxCore, [ValidateCount(2,2)][string[]]$Eyes)
 $ErrorActionPreference='Stop'
 $workspaceRoot=Split-Path -Parent $PSScriptRoot
 $neuralPath=(Resolve-Path -LiteralPath $NeuralRuntime).Path
@@ -25,13 +26,14 @@ Copy-Item -LiteralPath $neuralPath -Destination (Join-Path $buildRoot 'nvngx_dls
 $stdout=Join-Path $buildRoot 'combined.log'; $stderr=Join-Path $buildRoot 'errors.log'
 $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $buildRoot 'neural_gpu.exe'))
 $start.UseShellExecute=$false; $start.CreateNoWindow=$true; $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
-$start.ArgumentList.Add($corePath); $start.ArgumentList.Add($workspaceRoot)
+$start.ArgumentList.Add($corePath)
+if ($Eyes) { $start.ArgumentList.Add('--eyes'); foreach ($eye in $Eyes) { $start.ArgumentList.Add($eye) } } else { $start.ArgumentList.Add($workspaceRoot) }
 $process=[Diagnostics.Process]::Start($start)
 $outputTask=$process.StandardOutput.ReadToEndAsync(); $errorTask=$process.StandardError.ReadToEndAsync()
 if (!$process.WaitForExit(60000)) { $process.Kill(); throw 'Combined GPU test timed out.' }
 $output=$outputTask.GetAwaiter().GetResult(); $errors=$errorTask.GetAwaiter().GetResult()
 $output | Set-Content -LiteralPath $stdout; $errors | Set-Content -LiteralPath $stderr
-$passed=$process.ExitCode -eq 0 -and $output.Contains('PASS: real DLSS-NR -> exact Quad Views composition shaders -> NVIDIA stereo optical-flow synthesis on one GPU') -and $output.Contains('PASS: real DLSS-NR before upscaling in place on the SR input is bit-identical')
+$passed=$process.ExitCode -eq 0 -and ($Eyes ? $output.Contains('PASS: real DLSS-NR on two eyes of different sizes') : ($output.Contains('PASS: real DLSS-NR -> exact Quad Views composition shaders -> NVIDIA stereo optical-flow synthesis on one GPU') -and $output.Contains('PASS: real DLSS-NR before upscaling in place on the SR input is bit-identical')))
 $report=[ordered]@{ passed=$passed; exitCode=$process.ExitCode; scope='Offscreen GPU stages; no DCS, OpenXR session, headset, eye tracking or DX11 hook validation'; neuralVersion=$version; neuralSha256=(Get-FileHash -LiteralPath $neuralPath).Hash.ToLowerInvariant(); ngxCore=$corePath; ngxCoreSha256=(Get-FileHash -LiteralPath $corePath).Hash.ToLowerInvariant(); log=$stdout }
 $report | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $buildRoot 'result.json')
 $process.Dispose()

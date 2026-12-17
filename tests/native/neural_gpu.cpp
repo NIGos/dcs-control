@@ -112,12 +112,55 @@ bool read_openvr_gaze(const Settings&, IUnknown*, CheekyGazeSnapshotV1&, std::ui
 bool read_libovr_gaze(const Settings&, IUnknown*, CheekyGazeSnapshotV1&, std::uint64_t) noexcept { return false; }
 }
 
+// Two eyes of different sizes (GitHub #78): --eyes <WxH left> <WxH right>. Every frame evaluates both, in both orders.
+int run_uneven_eyes(Gpu& gpu, const Settings& settings, const wchar_t* left, const wchar_t* right) {
+    struct Eye { UINT width{}, height{}; ComPtr<ID3D12Resource> color, depth, motion; std::vector<float> original; };
+    std::array<Eye,2> eyes;
+    for(unsigned eye=0;eye<2;++eye) {
+        auto& e=eyes[eye];
+        require(swscanf_s(eye==0?left:right,L"%ux%u",&e.width,&e.height)==2 && e.width>=256 && e.width<=4096 && e.height>=256 && e.height<=4096,"Invalid eye size");
+        width=e.width; height=e.height;
+        e.depth=gpu.texture(DXGI_FORMAT_R32_FLOAT,std::vector<float>(size_t(width)*height,.5f));
+        e.motion=gpu.texture(DXGI_FORMAT_R32G32_FLOAT,std::vector<float>(size_t(width)*height*2,0));
+        e.original.resize(size_t(width)*height*4);
+        for(UINT y=0;y<height;++y) for(UINT x=0;x<width;++x) {
+            const auto p=(size_t(y)*width+x)*4;
+            e.original[p]=.05f+.7f*x/width; e.original[p+1]=.1f+.6f*y/height; e.original[p+2]=(((x+eye*8)/32+y/32)%2)*.5f+.1f; e.original[p+3]=1;
+        }
+        e.color=gpu.texture(DXGI_FORMAT_R32G32B32A32_FLOAT,e.original);
+    }
+    for(unsigned cycle=0;cycle<12;++cycle) for(unsigned i=0;i<2;++i) {
+        const auto eye=cycle%2?1-i:i; auto& e=eyes[eye]; width=e.width; height=e.height;
+        DlssNrFrame f{}; f.view_id=2+eye; f.route=DlssNrRoute::d3d12_native; f.command_list=gpu.list.Get(); f.color=e.color.Get(); f.depth=e.depth.Get(); f.motion_vectors=e.motion.Get();
+        f.input_width=f.output_width=f.depth_width=f.motion_width=e.width; f.input_height=f.output_height=f.depth_height=f.motion_height=e.height; f.depth_state=f.motion_state=D3D12_RESOURCE_STATE_UNORDERED_ACCESS; f.reset=cycle==0;
+        const auto ok=evaluate_dlss_nr(f,settings); const auto s=dlss_nr_snapshot();
+        gpu.submit();
+        if(!ok || s.state!=DlssNrState::active || s.failed_calls) std::cerr<<"eye "<<eye<<" cycle "<<cycle<<" state="<<dlss_nr_state_name(s.state)<<" result=0x"<<std::hex<<s.last_result<<std::dec<<'\n';
+        require(ok && s.state==DlssNrState::active && s.failed_calls==0,"Real neural evaluation failed on eyes of different sizes");
+    }
+    for(unsigned eye=0;eye<2;++eye) {
+        auto& e=eyes[eye]; width=e.width; height=e.height;
+        const auto pixels=gpu.read(e.color.Get());
+        // Changed and finite in each quarter, so a region left at the other eye's size shows.
+        std::array<size_t,4> changed{};
+        for(UINT y=0;y<height;++y) for(UINT x=0;x<width;++x) for(unsigned c=0;c<4;++c) {
+            const auto p=(size_t(y)*width+x)*4+c; require(std::isfinite(pixels[p]),"Non-finite neural output");
+            changed[(x>=width/2?1:0)+(y>=height/2?2:0)]+=std::abs(double(pixels[p])-e.original[p])>1e-5;
+        }
+        for(const auto count:changed) require(count>size_t(width)*height/40,"A quarter of one eye is not processed");
+        std::cout<<"Eye "<<eye<<' '<<width<<'x'<<height<<" changed per quarter "<<changed[0]<<' '<<changed[1]<<' '<<changed[2]<<' '<<changed[3]<<'\n';
+    }
+    std::cout<<"PASS: real DLSS-NR on two eyes of different sizes, 24 evaluations\n";
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
     try {
         const bool benchmark = argc == 9 && std::wstring_view(argv[3]) == L"--benchmark";
-        require(argc == 2 || argc == 3 || benchmark, "Usage: neural_gpu <NGX core> [workspace] [--benchmark report.json focusDimension stereoDimension neuralScale flowScale,preset[,bidirectional]]");
+        const bool eyes = argc == 5 && std::wstring_view(argv[2]) == L"--eyes";
+        require(argc == 2 || argc == 3 || benchmark || eyes, "Usage: neural_gpu <NGX core> [workspace] [--benchmark report.json focusDimension stereoDimension neuralScale flowScale,preset[,bidirectional]]");
         if (benchmark) {
             width=height=std::stoul(argv[5]); stereo_extent=std::stoul(argv[6]); quiet_trace=true;
             require(width>=256 && width<=4096 && stereo_extent>=width && stereo_extent<=6144,"Invalid benchmark dimensions");
@@ -128,6 +171,7 @@ int wmain(int argc, wchar_t** argv) {
         auto depth=gpu.texture(DXGI_FORMAT_R32_FLOAT,std::vector<float>(width*height,.5f));
         auto motion=gpu.texture(DXGI_FORMAT_R32G32_FLOAT,std::vector<float>(width*height*2,0));
         Settings settings; settings.enabled=false; settings.nr_enabled=true; settings.nr_foveated=false; settings.nr_use_sr_foveation=false; settings.auto_stereo_alignment=false; settings.nr_intensity=.35f; settings.nr_working_scale=.75f;
+        if (eyes) { settings.nr_working_scale=1.f; const int result=run_uneven_eyes(gpu,settings,argv[3],argv[4]); release_dlss_nr_resources(); return result; }
         std::array<ComPtr<ID3D12Resource>,2> colors;
         std::array<std::vector<float>,2> originals;
         for(unsigned eye=0;eye<2;++eye) {
