@@ -25,13 +25,16 @@ namespace rs2test {
 
 namespace rg = resolve::gen;
 using rstest::Image;
+using rstest::Place;
 
 // The analysed 2.9.32 / 2.9.33 places (the old gpu_pass_timing.h / pass_flush.h / view_profile.h / pacer.h tables).
-constexpr uint32_t kVt = 0x23f8c8, kBegin = 0x150fc0, kEnd = 0x151130;
-constexpr uint32_t kWait = 0xbabc0, kCaller = 0x185dd0, kCall = 0x185f8f, kStatic = 0x2ef508, kField = 0x118;
-constexpr uint32_t kLoop = 0xba810, kSite = 0xba95e;
-constexpr uint32_t kFieldUses[3] = {kWait + 0x26, kWait + 0xe4, kWait + 0x126};  // the wait's stores of its time
-constexpr uint32_t kCpuOptPatch = kWait + 0x86;                                 // dcs-cpu-opt's 6 bytes
+constexpr Place Vis(uint32_t rva) { return {rg::kVisualizer, rva}; }
+constexpr Place kVt = Vis(0x23f8c8), kBegin = Vis(0x150fc0), kEnd = Vis(0x151130);
+constexpr Place kWait = Vis(0xbabc0), kCaller = Vis(0x185dd0), kCall = Vis(0x185f8f), kStatic = Vis(0x2ef508);
+constexpr uint32_t kField = 0x118;
+constexpr Place kLoop = Vis(0xba810), kSite = Vis(0xba95e);
+constexpr Place kFieldUses[3] = {Vis(0xbabc0 + 0x26), Vis(0xbabc0 + 0xe4), Vis(0xbabc0 + 0x126)};  // the wait's stores
+constexpr Place kCpuOptPatch = Vis(0xbabc0 + 0x86);  // dcs-cpu-opt's 6 bytes
 
 bool GptReady(resolve::Engine& e) { return e.Lever(rg::kLeverGpuPassTimingXr).ready; }
 bool PfReady(resolve::Engine& e) { return e.Lever(rg::kLeverPassFlushXr).ready; }
@@ -122,14 +125,14 @@ void Clean() {
     return;
   }
   Res r(img.p);
-  const bool ok = AllReady(r.e) && Places(r.e) && r.run->refused == 0 && r.run->moved == 0;
+  const bool ok = AllReady(r.e) && Places(r.e) && rstest::AsExpected(r.e, rg::kVisualizer);
   if (!ok)
     for (uint16_t l : {rg::kLeverGpuPassTimingXr, rg::kLeverPassFlushXr, rg::kLeverViewProfilePacer, rg::kLeverLowPowerPacer})
       if (!r.e.Lever(l).ready) printf("     %s\n", r.e.Lever(l).line.c_str());
   Check(ok,
         "s2: installed Visualizer: OpenXR vtable 0x23f8c8 (RTTI), vt[9] 0x150fc0 and vt[10] 0x151130 verified; pacer "
         "wait 0xbabc0, its caller 0x185dd0 and call 0x185f8f, static 0x2ef508, wait field +0x118 (three stores "
-        "agree); pacer loop 0xba810, site 0xba95e: the old tables' RVAs, nothing moved or refused, four levers ready");
+        "agree); pacer loop 0xba810, site 0xba95e: 2.9.33's places, nothing refused, four levers ready");
   // M0: restamp only.
   img.Nt()->FileHeader.TimeDateStamp ^= 0x00a5a5a5u;
   Res r0(img.p);

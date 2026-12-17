@@ -1196,12 +1196,9 @@ void TestSignatures() {
     oc::Sites s;
     const char* why = verify(img, &s);
     if (why) printf("     (signature: %s)\n", why);
-    Check(!why && s.vt[oc::kVtReplay] == 0x55ead0 && s.target[oc::kVtReplay] == 0x4b5890 &&
-              s.vt[oc::kVtComp] == 0x55eb58 && s.target[oc::kVtComp] == 0x4b3100 && s.vt[oc::kVtVis] == 0x243ee8 &&
-              s.target[oc::kVtVis] == 0x18cf70 && s.renderIat == 0x537530 && s.renderRet == 0x4b538b &&
-              s.curCtx == 0x11d510,
-          "ovl cpu signatures (S6): every site found by content on the installed DCS, at the places the 2.9.32 table "
-          "had (replay, composite and overlay filter slots, render import and return, currentContext)");
+    Check(!why && rs6test::Analysed(s),
+          "ovl cpu signatures (S6): every site found by content on the installed DCS, where 2.9.33's places are on it "
+          "(replay, composite and overlay filter slots, render import and return, currentContext)");
     Check(!why && sigscan::ImportSlotRva(img[oc::kModCockpit], "GraphicsVista.dll", oc::kRenderImport) == s.renderIat &&
               sigscan::ExportRva(img[oc::kModGv], oc::kRenderImport) != 0 &&
               sigscan::ExportRva(img[oc::kModGc], oc::kCurCtxExport) == s.curCtx,
@@ -1215,14 +1212,15 @@ void TestSignatures() {
     uint8_t* keep = img[oc::kModCockpit];
     img[oc::kModCockpit] = copy.data();
     const bool copyOk = !why && verify(img, nullptr) == nullptr;
-    const uint32_t filterCall = 0x4b4f70 + 0x2c, stride = 0x4b5397 + 3;  // call [rax+0x10] (ff 50 10); add rbx, 0xd0
+    using rs6test::Cb;
+    const uint32_t filterCall = Cb(0x4b4f70 + 0x2c), stride = Cb(0x4b5397) + 3;  // call [rax+0x10] (ff 50 10); add rbx, 0xd0
     const bool strideIsD0 = copy[stride] == 0xd0 && copy[filterCall] == 0xff;  // ff 50 10: the opcode
     copy[filterCall] ^= 0x01;
     const bool flipRefused = verify(img, nullptr) != nullptr;
     copy[filterCall] ^= 0x01;
     copy[stride] = 0xe0;
     const bool strideRefused = verify(img, nullptr) != nullptr;
-    const uint32_t strideUses[] = {0x4b5397 + 3, 0x4b4f44 + 4, 0x4b598d + 3, 0x4b59a4 + 3};  // every 0xd0 use
+    const uint32_t strideUses[] = {stride, Cb(0x4b4f44) + 4, Cb(0x4b598d) + 3, Cb(0x4b59a4) + 3};  // every 0xd0 use
     bool allD0 = true;
     for (uint32_t u : strideUses) {
       allD0 = allD0 && (copy[u] == 0xd0 || u == stride);
@@ -1232,7 +1230,7 @@ void TestSignatures() {
     const bool allRefused = allWhy && strstr(allWhy, "record size is 0xe0") != nullptr;
     if (allWhy) printf("     (stride in every use: %s)\n", allWhy);
     for (uint32_t u : strideUses) copy[u] = 0xd0;
-    uint64_t* slot = reinterpret_cast<uint64_t*>(copy.data() + 0x55ead0 + 8 * 3);
+    uint64_t* slot = reinterpret_cast<uint64_t*>(copy.data() + Cb(0x55ead0) + 8 * 3);
     *slot += 16;
     const bool vtRefused = verify(img, nullptr) != nullptr;
     *slot -= 16;

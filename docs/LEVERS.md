@@ -30,6 +30,9 @@ Columns:
   at that address; `stamp` = a PE-stamp allowlist.
 - **2.9.33**: `yes` = finds DCS by content, works on 2.9.33 and refuses cleanly when DCS changes; `conditional` = works
   on 2.9.33 only because 2.9.33 kept 2.9.32's code layout (a later build can turn it off); `no` = off on 2.9.33.
+  **2.9.34.31370**: every `manifest` lever resolves there too (67 of 67, offline, 2026-12-17). 0.7.6 and cand-r12s lose six on
+  it (OverlayCpu, CockpitMaskXr, ContentTimeXr, FrameStartXr, FrameTimelineXr, CascadeCache): an address the manifest
+  had left inside the hash, not changed code ([ROBUSTNESS.md](ROBUSTNESS.md), "What 2.9.34 taught").
 - **Verdict**: the latest one, with its date (DCS version in brackets). "-" = no measured verdict. A link opens the
   [MEASUREMENTS.md](MEASUREMENTS.md) section that holds the evidence; a verdict without a link has no row there yet.
 - **Status**: `shipped` (in the app, on or as an option), `dev-only` (developer ini or a profile field without a

@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+#include "dcs_places.h"
+
 namespace rstest {
 
 namespace rg = resolve::gen;
@@ -109,6 +111,93 @@ inline uint32_t Unmasked(const resolve::FnSig& sig, uint32_t from) {
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Places on the installed DCS. The tests were written against 2.9.33's addresses; a DCS update shifts them without
+// changing what the tests are about. A Place is a 2.9.33 address that reads as that code's (or data's) address on the
+// installed build: the resolver's place for the dependency found there, or, inside a function, its place plus the
+// offset. An address the resolver cannot place stays as it is (its test then fails). AsExpected checks the resolver's
+// places themselves against dcs_places.h, which was made without the resolver.
+// ---------------------------------------------------------------------------
+
+inline const wchar_t* DllOf(uint8_t module) { return rg::kModules[module].name; }
+
+// The installed module, resolved once from a clean private copy (no cache).
+inline resolve::Engine& Installed(uint8_t module) {
+  static struct {
+    resolve::Engine e{rg::kManifest};
+    Image img;
+    bool done = false;
+  } m[16];
+  if (!m[module].done) {
+    m[module].done = true;
+    if (m[module].img.Load(DllOf(module))) m[module].e.ResolveModule(module, m[module].img.p, false);
+  }
+  return m[module].e;
+}
+
+// A dependency's place on the installed DCS (a field: its analysed value).
+inline uint32_t Here(uint16_t dep) {
+  const resolve::Dep& d = rg::kDeps[dep];
+  if (d.kind == resolve::Kind::Field) return d.hint;
+  const resolve::Outcome& o = Installed(d.module).Dep(dep);
+  return o.state == resolve::State::Verified ? o.rva : d.hint;
+}
+
+inline uint32_t Here(uint8_t module, uint32_t rva) {
+  int inside = -1;
+  for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
+    const resolve::Dep& d = rg::kDeps[i];
+    if (d.module != module || d.kind == resolve::Kind::Field || !d.hint) continue;
+    if (d.hint == rva) return Here(i);
+    if (d.kind == resolve::Kind::Function && rva > d.hint && rva < d.hint + d.sig.len) inside = i;
+  }
+  return inside < 0 ? rva : Here(static_cast<uint16_t>(inside)) + (rva - rg::kDeps[inside].hint);
+}
+
+struct Place {
+  uint8_t module;
+  uint32_t rva;  // on 2.9.33
+  operator uint32_t() const { return Here(module, rva); }
+};
+
+// Nothing refused, and every dependency where this build is known to hold it: 2.9.33 (the stamps in the manifest) where
+// the manifest was made, 2.9.34 where dcs_places.h, made without the resolver, says. Another build: there is nothing to
+// compare with; a visible SKIP (the release gate stops on it), and a table to add to dcs_places.h.
+inline bool AsExpected(resolve::Engine& e, uint8_t module) {
+  const resolve::ModuleRun& run = e.Run(module);
+  const dcsplaces::Build* known = nullptr;
+  for (const dcsplaces::Build& b : dcsplaces::kBuilds)
+    if (!wcscmp(b.module, DllOf(module)) && b.stamp == run.key.stamp) known = &b;
+  if (!known && run.key.stamp != rg::kModules[module].stamp) {
+    QvSkip("resolve places: %ls 0x%x is a DCS build dcs_places.h does not know: %d places moved, not compared\n",
+           DllOf(module), run.key.stamp, run.moved);
+    return !run.refused;
+  }
+  bool ok = !run.refused;
+  int listed = 0;
+  for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
+    const resolve::Dep& d = rg::kDeps[i];
+    if (d.module != module) continue;
+    const resolve::Outcome& o = e.Dep(i);
+    if (d.kind == resolve::Kind::Field) {  // learnt offsets: the same in both builds
+      if (d.hint && o.value != static_cast<int64_t>(static_cast<int32_t>(d.hint))) {
+        printf("     %s: learnt 0x%llx, analysed 0x%x\n", d.id, static_cast<unsigned long long>(o.value), d.hint);
+        ok = false;
+      }
+      continue;
+    }
+    uint32_t want = d.hint;  // 0: a set of call sites, compared on 2.9.34 by its first place
+    for (int k = 0; known && k < known->count; ++k)
+      if (!strcmp(known->moved[k].id, d.id)) want = known->moved[k].rva, ++listed;
+    if (!want || o.rva == want) continue;
+    // A forbidden-zone anchor may match several identical functions (all forbidden): the known one is among them.
+    if ((d.flags & resolve::kAnchor) && std::find(o.sites.begin(), o.sites.end(), want) != o.sites.end()) continue;
+    printf("     %s: resolved at 0x%x, expected at 0x%x\n", d.id, o.rva, want);
+    ok = false;
+  }
+  return ok && listed == (known ? known->count : 0);
+}
+
 inline bool Ready(resolve::Engine& e, uint16_t lever) { return e.Lever(lever).ready; }
 inline bool AllVisReady(resolve::Engine& e) {
   return Ready(e, rg::kLeverCockpitMaskXr) && Ready(e, rg::kLeverContentTimeXr) && Ready(e, rg::kLeverFrameStartXr) &&
@@ -122,16 +211,21 @@ inline bool LineHas(resolve::Engine& e, uint16_t lever, const char* what) {
   return e.Lever(lever).line.find(what) != std::string::npos;
 }
 
+// 2.9.33's places (Place: where the installed build has them).
+constexpr Place kGetter{rg::kVisualizer, 0x1f3a20}, kStaticGetter{rg::kVisualizer, 0x1f3d50};
+constexpr Place kStatic{rg::kVisualizer, 0x2f6038}, kXrEndFrame{rg::kVisualizer, 0x1e324f};
+constexpr Place kSmVtbl{rg::kGraphicsCore, 0xd98d0};
+
 // The analysed 2.9.32 / 2.9.33 Visualizer (old kVisBuilds column 2 and the callers' trampoline tables).
 void Oracles(resolve::Engine& e) {
-  const bool vis = e.Dep(rg::VIS_getInstance).rva == 0x1f3a20 && e.Dep(rg::VIS_instanceStaticGetter).rva == 0x1f3d50 &&
-                   e.Dep(rg::VIS_instanceStatic).rva == 0x2f6038 && e.Dep(rg::VIS_dispatchField).value == 0x48 &&
-                   e.Dep(rg::VIS_xr_waitFrame).rva == 0x1e3fd0 && e.Dep(rg::VIS_xr_beginFrame).rva == 0x1e2c1f &&
-                   e.Dep(rg::VIS_xr_endFrame).rva == 0x1e324f && e.Dep(rg::VIS_xr_locateViews).rva == 0x1e3b99 &&
-                   e.Dep(rg::VIS_xr_locateSpace).rva == 0x1e3af5 &&
-                   e.Dep(rg::VIS_xr_createReferenceSpace).rva == 0x1e2ea0 &&
-                   e.Dep(rg::VIS_xr_acquireSwapchainImage).rva == 0x1e2aa0 &&
-                   e.Dep(rg::VIS_xr_waitSwapchainImage).rva == 0x1e404f &&
+  const bool vis = e.Dep(rg::VIS_getInstance).rva == kGetter && e.Dep(rg::VIS_instanceStaticGetter).rva == kStaticGetter &&
+                   e.Dep(rg::VIS_instanceStatic).rva == kStatic && e.Dep(rg::VIS_dispatchField).value == 0x48 &&
+                   e.Dep(rg::VIS_xr_waitFrame).rva == Place{rg::kVisualizer, 0x1e3fd0} && e.Dep(rg::VIS_xr_beginFrame).rva == Place{rg::kVisualizer, 0x1e2c1f} &&
+                   e.Dep(rg::VIS_xr_endFrame).rva == Place{rg::kVisualizer, 0x1e324f} && e.Dep(rg::VIS_xr_locateViews).rva == Place{rg::kVisualizer, 0x1e3b99} &&
+                   e.Dep(rg::VIS_xr_locateSpace).rva == Place{rg::kVisualizer, 0x1e3af5} &&
+                   e.Dep(rg::VIS_xr_createReferenceSpace).rva == Place{rg::kVisualizer, 0x1e2ea0} &&
+                   e.Dep(rg::VIS_xr_acquireSwapchainImage).rva == Place{rg::kVisualizer, 0x1e2aa0} &&
+                   e.Dep(rg::VIS_xr_waitSwapchainImage).rva == Place{rg::kVisualizer, 0x1e404f} &&
                    e.Dep(rg::VIS_xr_all).count == rg::kAllTrampolinesOnAnalysedBuild;
   Check(vis && AllVisReady(e),
         "resolve: installed Visualizer: getter 0x1f3a20, static 0x2f6038, dispatch +0x48, the eight trampolines at the "
@@ -150,9 +244,10 @@ void Visualizer() {
       return;
     }
     resolve::Engine e(rg::kManifest);
-    const resolve::ModuleRun& run = e.ResolveModule(rg::kVisualizer, img.p, false);
+    e.ResolveModule(rg::kVisualizer, img.p, false);
     Oracles(e);
-    Check(run.moved == 0 && run.refused == 0, "resolve: installed Visualizer: no dependency moved or refused");
+    Check(AsExpected(e, rg::kVisualizer),
+          "resolve: installed Visualizer: nothing refused, every dependency where this DCS build is known to hold it");
   }
   // M0: restamp only.
   {
@@ -161,7 +256,7 @@ void Visualizer() {
     img.Nt()->FileHeader.TimeDateStamp ^= 0x5a5a5a5au;
     resolve::Engine e(rg::kManifest);
     e.ResolveModule(rg::kVisualizer, img.p, false);
-    Check(AllVisReady(e) && e.Dep(rg::VIS_getInstance).rva == 0x1f3a20 && e.Dep(rg::VIS_instanceStatic).rva == 0x2f6038,
+    Check(AllVisReady(e) && e.Dep(rg::VIS_getInstance).rva == kGetter && e.Dep(rg::VIS_instanceStatic).rva == kStatic,
           "resolve M0: Visualizer with another PE stamp and the same code resolves at the same places");
   }
   // M1: the getter moved to a new code section, every caller retargeted, the old body destroyed.
@@ -169,7 +264,7 @@ void Visualizer() {
     Image img;
     img.Load(L"Visualizer.dll");
     const resolve::FnSig& sig = rg::kSig_VIS_getInstance;
-    const uint32_t f = 0x1f3a20, cave = img.AddCave(0x1000);
+    const uint32_t f = kGetter, cave = img.AddCave(0x1000);
     bool ok = cave != 0;
     int callers = 0;
     if (ok) {
@@ -194,11 +289,11 @@ void Visualizer() {
     resolve::Engine e(rg::kManifest);
     const resolve::ModuleRun& run = e.ResolveModule(rg::kVisualizer, img.p, false);
     Check(ok && callers >= rg::kAllTrampolinesOnAnalysedBuild && AllVisReady(e) &&
-              e.Dep(rg::VIS_getInstance).rva == cave && e.Dep(rg::VIS_instanceStatic).rva == 0x2f6038 &&
+              e.Dep(rg::VIS_getInstance).rva == cave && e.Dep(rg::VIS_instanceStatic).rva == kStatic &&
               e.Dep(rg::VIS_xr_all).count == rg::kAllTrampolinesOnAnalysedBuild && run.moved >= 1,
           "resolve M1: the instance getter moved to a new code section (callers retargeted): found at its new place, "
           "the static and the 39 trampolines verified through it, all four levers ready");
-    printf("     resolve M1: getter moved 0x1f3a20 -> 0x%x, %d callers retargeted, %d dependencies moved\n", cave, callers,
+    printf("     resolve M1: getter moved 0x%x -> 0x%x, %d callers retargeted, %d dependencies moved\n", f, cave, callers,
            run.moved);
   }
   // M2: one byte changed inside the getter (outside its masks and its pattern).
@@ -206,7 +301,7 @@ void Visualizer() {
     Image img;
     img.Load(L"Visualizer.dll");
     const uint32_t off = Unmasked(rg::kSig_VIS_getInstance, 0x40);
-    img.p[0x1f3a20 + off] ^= 0x01;
+    img.p[kGetter + off] ^= 0x01;
     resolve::Engine e(rg::kManifest);
     e.ResolveModule(rg::kVisualizer, img.p, false);
     Check(off && NoVisReady(e) && e.Dep(rg::VIS_getInstance).state == resolve::State::Changed &&
@@ -218,12 +313,12 @@ void Visualizer() {
   {
     Image img;
     img.Load(L"Visualizer.dll");
-    img.p[0x1f3d50 + Unmasked(rg::kSig_VIS_instanceStatic, 0x8)] ^= 0x10;
+    img.p[kStaticGetter + Unmasked(rg::kSig_VIS_instanceStatic, 0x8)] ^= 0x10;
     resolve::Engine e(rg::kManifest);
     e.ResolveModule(rg::kVisualizer, img.p, false);
     Image img2;
     img2.Load(L"Visualizer.dll");
-    img2.p[0x1e324f + 5] ^= 0x01;  // xrEndFrame's slot displacement 0x118 -> 0x119
+    img2.p[kXrEndFrame + 7] ^= 0x01;  // xrEndFrame's slot displacement 0x118 -> 0x119
     resolve::Engine e2(rg::kManifest);
     e2.ResolveModule(rg::kVisualizer, img2.p, false);
     Check(NoVisReady(e) && !Ready(e2, rg::kLeverCockpitMaskXr) && !Ready(e2, rg::kLeverFrameTimelineXr) &&
@@ -259,7 +354,7 @@ void Visualizer() {
     Image img;
     img.Load(L"Visualizer.dll");
     const uint32_t cave = img.AddCave(0x1000);
-    if (cave) memcpy(img.p + cave + 0x10, img.p + 0x1f3a20, 0x40);
+    if (cave) memcpy(img.p + cave + 0x10, img.p + kGetter, 0x40);
     resolve::Engine e(rg::kManifest);
     e.ResolveModule(rg::kVisualizer, img.p, false);
     Check(cave && NoVisReady(e) && e.Dep(rg::VIS_getInstance).state == resolve::State::Ambiguous &&
@@ -281,17 +376,20 @@ void WriteLevers() {
     const wchar_t* dll;
     uint8_t module;
     uint16_t lever, vt, fn;
-    uint32_t vtRva, fnRva;
+    Place vtRva, fnRva;
     const resolve::FnSig* sig;
     const char* name;
   };
   const Case cases[] = {
       {L"GraphicsCore.dll", rg::kGraphicsCore, rg::kLeverCascadeCache, rg::GC_shadowMapSceneRenderVtbl,
-       rg::GC_parseShadowMap, 0xd98d0, 0xa8170, &rg::kSig_GC_parseShadowMap, "cascade cache"},
+       rg::GC_parseShadowMap, {rg::kGraphicsCore, 0xd98d0}, {rg::kGraphicsCore, 0xa8170},
+        &rg::kSig_GC_parseShadowMap, "cascade cache"},
       {L"dx11backend.dll", rg::kdx11backend, rg::kLeverParallelUpload, rg::DX_structuredBufferVtbl,
-       rg::DX_structuredBufferUpdate, 0xb5980, 0x32290, &rg::kSig_DX_structuredBufferUpdate, "parallel upload"},
+       rg::DX_structuredBufferUpdate, {rg::kdx11backend, 0xb5980}, {rg::kdx11backend, 0x32290},
+        &rg::kSig_DX_structuredBufferUpdate, "parallel upload"},
       {L"edterrainGraphics41.dll", rg::kedterrainGraphics41, rg::kLeverPeripheralLodScale, rg::ETG_periphLodVtbl,
-       rg::ETG_periphLod, 0x14f4f8, 0xa3700, &rg::kSig_ETG_periphLod, "peripheral LOD scale"},
+       rg::ETG_periphLod, {rg::kedterrainGraphics41, 0x14f4f8}, {rg::kedterrainGraphics41, 0xa3700},
+        &rg::kSig_ETG_periphLod, "peripheral LOD scale"},
   };
   for (const Case& c : cases) {
     char what[256];
@@ -305,9 +403,9 @@ void WriteLevers() {
       resolve::Engine e(rg::kManifest);
       e.ResolveModule(c.module, img.p, false);
       snprintf(what, sizeof(what),
-               "resolve: installed %ls: %s ready, vtable by RTTI at 0x%x, the slot's function verified at 0x%x (the "
-               "old fixed RVAs)",
-               c.dll, c.name, c.vtRva, c.fnRva);
+               "resolve: installed %ls: %s ready, vtable by RTTI at 0x%x, the slot's function verified at 0x%x (2.9.33's "
+               "places)",
+               c.dll, c.name, c.vtRva.rva, c.fnRva.rva);
       Check(Ready(e, c.lever) && e.Dep(c.vt).rva == c.vtRva && e.Dep(c.fn).rva == c.fnRva, what);
       if (!Ready(e, c.lever)) printf("     %s\n", e.Lever(c.lever).line.c_str());
     }
@@ -415,7 +513,7 @@ void Cache() {
   resolve::Engine e2(rg::kManifest);
   const resolve::ModuleRun r2 = e2.ResolveModule(rg::kVisualizer, img.p);
   Check(r1.cacheWritten && !r1.fromCache && r2.fromCache && AllVisReady(e2) &&
-            e2.Dep(rg::VIS_getInstance).rva == 0x1f3a20,
+            e2.Dep(rg::VIS_getInstance).rva == kGetter,
         "resolve cache: a full scan writes the module's entry; a hit re-verifies every dependency at its cached place");
   // M7: a forged entry for the same key (the getter's place moved by 0x10): re-scan, correct place, re-written.
   {
@@ -427,14 +525,14 @@ void Cache() {
     resolve::Engine e3(rg::kManifest);
     const resolve::ModuleRun r3 = e3.ResolveModule(rg::kVisualizer, img.p);
     Check(read && r3.staleCache && !r3.fromCache && r3.cacheWritten && AllVisReady(e3) &&
-              e3.Dep(rg::VIS_getInstance).rva == 0x1f3a20,
+              e3.Dep(rg::VIS_getInstance).rva == kGetter,
           "resolve M7: a forged cache entry (a dependency's place moved): not trusted, re-scanned by content, rewritten");
   }
   // M7b: a stale entry vouching for a changed module (M2's image under the clean entry's content): still refused.
   {
     Image bad;
     bad.Load(L"Visualizer.dll");
-    bad.p[0x1f3a20 + Unmasked(rg::kSig_VIS_getInstance, 0x40)] ^= 0x01;
+    bad.p[kGetter + Unmasked(rg::kSig_VIS_getInstance, 0x40)] ^= 0x01;
     resolve::cache::File f;
     resolve::cache::Read(r1.key, rg::kVersion, f);
     f.key = {r1.key.module, resolve::pe::Stamp(bad.p), resolve::pe::SizeOfImage(bad.p), resolve::pe::TextDigest(bad.p)};
@@ -492,11 +590,11 @@ void Ledger() {
   const resolve::Grant slot = e.GrantFor(rg::GC_shadowMapSceneRenderVtbl, 8, 8);
   resolve::ledger::Register(slot);
   const bool hooked = resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&RecordHook), nullptr);
-  const bool slotOk = g_hooked.size() == 1 && g_hooked[0] == reinterpret_cast<void**>(img.p + 0xd98d0 + 8);
+  const bool slotOk = g_hooked.size() == 1 && g_hooked[0] == reinterpret_cast<void**>(img.p + kSmVtbl + 8);
   const bool emptyRefused = !resolve::ledger::HookSlot(resolve::Grant(), reinterpret_cast<void*>(&RecordHook), nullptr);
   const bool wide = !e.GrantFor(rg::GC_shadowMapSceneRenderVtbl, 0, 0x1000).ok();  // beyond the vtable
-  const bool inside = resolve::ledger::Check(img.p + 0xd98d0 + 8, 8);
-  const bool outside = !resolve::ledger::Check(img.p + 0xd98d0 + 16, 8);
+  const bool inside = resolve::ledger::Check(img.p + kSmVtbl + 8, 8);
+  const bool outside = !resolve::ledger::Check(img.p + kSmVtbl + 16, 8);
   const uint64_t violations = resolve::ledger::g_violations.load();
   resolve::ledger::g_on = false;
   resolve::ledger::Reset();
@@ -516,7 +614,7 @@ void Payload() {
   std::string why;
   bool permanent = true;
   const resolve::Grant t = visxr::Dispatch(reinterpret_cast<const uint8_t*>(vis), visxr::kFrameTimeline, &why, &permanent);
-  Check(!t.ok() && !permanent && why.find("no VR session") != std::string::npos && visxr::InstanceStaticRva() == 0x2f6038,
+  Check(!t.ok() && !permanent && why.find("no VR session") != std::string::npos && visxr::InstanceStaticRva() == kStatic,
         "resolve: vis_xr on the loader-mapped Visualizer: verified, the dispatch table not there yet (no session): "
         "retried later, not refused");
   FreeLibrary(vis);
@@ -687,6 +785,78 @@ void ColorIdentity() {
   rel(c), rel(dev);
 }
 
+// Every module, every dependency: the place this DCS build is known to have it at (AsExpected). The other tests take
+// 2.9.33's addresses through Place / Hint, which ask the resolver; this is the check that the resolver is right.
+void Places() {
+  for (uint8_t m = 0; m < rg::kModuleCount; ++m) {
+    char what[160];
+    snprintf(what, sizeof(what), "resolve places: installed %ls: nothing refused, every place and learnt offset the known one",
+             DllOf(m));
+    Check(AsExpected(Installed(m), m), what);
+  }
+}
+
+// M9: a near twin of every function the manifest finds by a pattern or by its signature (the other functions are named
+// by a vtable slot, a call or an export: which one they are comes from there, the hash only says the code is as analysed).
+// The masks leave addresses out of the hash, so a copy whose every masked address differs counts as the same code: with
+// both present the function is ambiguous and refused, never one of them taken. A copy that differs in code too: refused
+// when found by its pattern (the head matches twice); found by its signature, the true one stays. What this cannot show:
+// a build where only a function with other constants is left is taken (the constants behind a mask are not checked).
+void NearTwins() {
+  int twins = 0, wrong = 0, wanted = 0;
+  for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
+    const resolve::Dep& d = rg::kDeps[i];
+    if (d.kind != resolve::Kind::Function || (d.flags & resolve::kAnchor)) continue;  // anchors: every match is forbidden
+    if (d.find != resolve::Find::Pattern && d.find != resolve::Find::Hash) continue;
+    const bool pattern = d.find == resolve::Find::Pattern;
+    for (const bool codeToo : {false, true}) {
+      Image img;
+      ++wanted;
+      if (!img.Load(DllOf(d.module), 0x10000 + d.sig.len)) continue;
+      const uint32_t f = Here(i), cave = img.AddCave(d.sig.len + 0x20), twin = cave + 0x10;
+      if (!cave) {
+        ++wrong;
+        continue;
+      }
+      memcpy(img.p + twin, img.p + f, d.sig.len);
+      for (uint16_t k = 0; k < d.sig.maskCount; ++k)  // every constant and callee another one
+        if (d.sig.masks[k].kind == resolve::kRip || d.sig.masks[k].kind == resolve::kCall)
+          img.p[twin + d.sig.masks[k].at] ^= 0x10;
+      if (codeToo) img.p[twin + Unmasked(d.sig, d.sig.len - 16)] ^= 0x01;
+      // Its own .pdata entry: the table's last one (the cave is behind all code, the table stays sorted).
+      const IMAGE_DATA_DIRECTORY dir = img.Nt()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+      auto* rf = reinterpret_cast<IMAGE_RUNTIME_FUNCTION_ENTRY*>(img.p + dir.VirtualAddress);
+      const size_t n = dir.Size / sizeof(*rf);
+      uint32_t unwind = 0;
+      size_t last = n;
+      for (size_t k = 0; k < n; ++k) {
+        if (rf[k].BeginAddress == f) unwind = rf[k].UnwindData;
+        if (rf[k].BeginAddress) last = k;
+      }
+      if (!unwind || last == n) {
+        ++wrong;
+        continue;
+      }
+      rf[last].BeginAddress = twin, rf[last].EndAddress = twin + d.sig.len, rf[last].UnwindData = unwind;
+      resolve::Engine e(rg::kManifest);
+      e.ResolveModule(d.module, img.p, false);
+      const resolve::Outcome& o = e.Dep(i);
+      const bool ok = codeToo && !pattern ? o.state == resolve::State::Verified && o.rva == f
+                                          : o.state == resolve::State::Ambiguous;
+      ++twins;
+      if (ok) continue;
+      ++wrong;
+      printf("     resolve M9: %s with a near twin (%s): state %d at 0x%x\n", d.id, codeToo ? "code differs" : "same code",
+             static_cast<int>(o.state), o.rva);
+    }
+  }
+  char what[256];
+  snprintf(what, sizeof(what),
+           "resolve M9: %d near twins planted (every function found by pattern or signature, every address in it changed, "
+           "with and without a changed code byte): none taken for the function", twins);
+  Check(twins == wanted && wanted >= 60 && !wrong, what);
+}
+
 void Run() {
   // The resolver's cache never goes to the user's folder from a test: off, except in Cache() (its own folder).
   resolve::cache::g_disabled = true;
@@ -696,6 +866,8 @@ void Run() {
   } else {
     Visualizer();
     WriteLevers();
+    Places();
+    NearTwins();
     Forbidden();
     resolve::cache::g_disabled = false;
     Cache();

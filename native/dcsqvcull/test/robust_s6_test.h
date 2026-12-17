@@ -188,10 +188,16 @@ struct Ovl {
   }
 };
 
+// 2.9.33's places, where the installed build has them.
+using rstest::Place;
+constexpr Place Cb(uint32_t rva) { return {rg::kCockpitBase, rva}; }
+constexpr Place Vis(uint32_t rva) { return {rg::kVisualizer, rva}; }
+
 bool Analysed(const oc::Sites& s) {
-  return s.vt[oc::kVtReplay] == 0x55ead0 && s.target[oc::kVtReplay] == 0x4b5890 && s.vt[oc::kVtComp] == 0x55eb58 &&
-         s.target[oc::kVtComp] == 0x4b3100 && s.vt[oc::kVtVis] == 0x243ee8 && s.target[oc::kVtVis] == 0x18cf70 &&
-         s.renderIat == 0x537530 && s.renderRet == 0x4b538b && s.curCtx == 0x11d510;
+  return s.vt[oc::kVtReplay] == Cb(0x55ead0) && s.target[oc::kVtReplay] == Cb(0x4b5890) &&
+         s.vt[oc::kVtComp] == Cb(0x55eb58) && s.target[oc::kVtComp] == Cb(0x4b3100) && s.vt[oc::kVtVis] == Vis(0x243ee8) &&
+         s.target[oc::kVtVis] == Vis(0x18cf70) && s.renderIat == Cb(0x537530) && s.renderRet == Cb(0x4b538b) &&
+         s.curCtx == Place{rg::kGraphicsCore, 0x11d510};
 }
 
 void OverlaySites() {
@@ -237,8 +243,9 @@ void OverlaySites() {
     const char* why = o.Verify(&s);
     bool where = true;
     if (m.dep == rg::CB_replay) where = s.target[oc::kVtReplay] == cave;
-    if (m.dep == rg::CB_recordLoop) where = s.renderRet == 0x4b538b - f + cave;
-    Check(cave && !why && where && s.renderIat == 0x537530 && s.curCtx == 0x11d510,
+    if (m.dep == rg::CB_recordLoop) where = s.renderRet == Cb(0x4b538b) - f + cave;
+    Check(cave && !why && where && s.renderIat == Cb(0x537530) &&
+              s.curCtx == Place{rg::kGraphicsCore, 0x11d510},
           (std::string("S6 overlay sites M1: ") + m.what + " moved: found there, the sites follow").c_str());
     Why(why);
   }
@@ -251,7 +258,7 @@ void OverlaySites() {
   }
   {
     Ovl o;
-    o.img[oc::kModVis].p[0x18cf70 + 3] ^= 0x01;  // the overlay lambda's leaf (bt eax, edx: its exact bytes)
+    o.img[oc::kModVis].p[Vis(0x18cf70) + 3] ^= 0x01;  // the overlay lambda's leaf (bt eax, edx: its exact bytes)
     const char* why = o.Verify();
     Check(why && strstr(why, "vis.overlayFilter.call"), "S6 overlay sites M2: one byte of the Visualizer leaf: refused");
     Why(why);
@@ -262,9 +269,9 @@ void OverlaySites() {
     Ovl o;
     uint8_t* p = o.img[oc::kModCockpit].p;
     int32_t d;
-    memcpy(&d, p + 0x4b5385 + 2, 4);
+    memcpy(&d, p + Cb(0x4b5385) + 2, 4);
     d += static_cast<int32_t>(0x537518) - static_cast<int32_t>(0x537530);
-    memcpy(p + 0x4b5385 + 2, &d, 4);
+    memcpy(p + Cb(0x4b5385) + 2, &d, 4);
     const char* why = o.Verify();
     Check(why && strstr(why, "render call"), "S6 overlay sites: the render call through another import slot: refused");
     Why(why);
@@ -274,9 +281,9 @@ void OverlaySites() {
     Ovl o;
     uint8_t* p = o.img[oc::kModGc].p;
     int32_t d;
-    memcpy(&d, p + 0x1d70 + 3, 4);
+    memcpy(&d, p + Place{rg::kGraphicsCore, 0x1d70} + 3, 4);
     d += 8;
-    memcpy(p + 0x1d70 + 3, &d, 4);
+    memcpy(p + Place{rg::kGraphicsCore, 0x1d70} + 3, &d, 4);
     const char* why = o.Verify();
     Check(why != nullptr, "S6 overlay sites: GraphicsCore's getCurrentContext reading another static: refused");
     Why(why);

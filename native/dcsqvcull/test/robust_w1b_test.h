@@ -21,7 +21,8 @@ namespace rg = resolve::gen;
 using rstest::Image;
 using rstest::Unmasked;
 
-uint32_t Hint(uint16_t dep) { return rg::kDeps[dep].hint; }
+// The dependency's place on the installed DCS (2.9.33: the manifest's hint).
+uint32_t Hint(uint16_t dep) { return rstest::Here(dep); }
 
 // Every 8-byte pointer to `from` in the image (preferred base, as the file holds it) made a pointer to `to`.
 int RetargetPointers(Image& img, uint32_t from, uint32_t to) {

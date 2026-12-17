@@ -13,6 +13,29 @@ On 2.9.33 the S7 resolution rests on the offline resolver tests: the only live r
 taken on trial-r12 bc02bccf, before S7; the re-read on the final package (cand-r12d) passed on 2026-12-12
 ([MEASUREMENTS.md, r12 verify](MEASUREMENTS.md#r12-verify-2-9-33)).
 
+## What 2.9.34 taught (2026-12-17)
+
+DCS 2.9.34.31370 moved data and a little code; the functions our levers rest on kept every instruction. Still six levers
+of 67 were refused ("code differs"). Cause: `gen_resolve_manifest.py` took an address out of a function's hash only when
+capstone called the displacement 4 bytes wide, and capstone calls it 2 for every instruction with a 66 prefix and for some
+VEX / EVEX forms (`movdqa`, `pxor`, `ucomisd`, `cmp word ptr [rip+x], imm`...). 21 functions had such an address left in
+their hash, so any shift of their constants refused them: the safe way to fail, but a needless one.
+
+- The generator now reads the displacement's place and width from ModRM and SIB (`tools/x86_disp.py`), and stops when the
+  bytes there are not the displacement that was decoded. `tools/test_x86_disp.py` encodes every opcode of every legacy,
+  VEX and EVEX map with a RIP operand and checks each.
+- The manifest is still made from 2.9.33 and holds on both builds: 67 of 67 levers, 390 of 390 dependencies.
+- A looser hash could match a second function that differs only in an address. Every function found by a pattern or by its
+  signature is unique on both builds (but `etg.zoneWalk`, which only forbids: all 13 matches are forbidden), and test
+  `resolve M9` plants such a twin of each: ambiguous, refused. Functions named by a vtable slot or a call are told apart
+  by that, not by the hash: the first six culling tasks now have the same one.
+- The hash does not check the constants behind a masked address, as it never did for `movss` or `lea`. Compared by hand
+  for 2.9.34: equal.
+- `test/dcs_places.h` lists where 2.9.34 has the places that moved, worked out by comparing the two builds function by
+  function without the manifest. Test `resolve places` holds every dependency of all 12 modules to it, and on 2.9.33 to
+  the manifest's own. The other tests look their 2.9.33 addresses up on the installed build (`rstest::Place`). On a build
+  neither knows, `resolve places` is a SKIP: make the table (compare the builds) before the next release.
+
 ## The rule that comes first: the terrain zone check
 
 edterrainGraphics41 contains a per-item zone check that is ED protection code (a hidden per-area flag, the same decoder

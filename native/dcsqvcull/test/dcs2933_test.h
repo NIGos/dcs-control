@@ -129,12 +129,13 @@ void Visualizer() {
                           !pflush::XrBeginSlot(vis.p, &why).slot.ok() && !pacer::SiteGrant(vis.p, &why).ok();
   bool pacerInstalled = true;
   if (HMODULE real = dcsinstall::Found() ? dcsinstall::LoadBinary(L"Visualizer.dll") : nullptr) {
-    pacerInstalled = vprof::PacerObjRva(reinterpret_cast<const uint8_t*>(real)) == 0x2ef508;
+    pacerInstalled = vprof::PacerObjRva(reinterpret_cast<const uint8_t*>(real)) ==
+                     rstest::Place{resolve::gen::kVisualizer, 0x2ef508};
     FreeLibrary(real);
   }
   Check(stampAlone && pacerInstalled,
         "dcs 2.9.33: Visualizer 0x6b127d20's stamp and the pacer static's load alone give no xrEndFrame / xrBeginFrame "
-        "slot, pacer pointer or pacer site; the installed Visualizer.dll's pacer pointer is 0x2ef508, by content");
+        "slot, pacer pointer or pacer site; the installed Visualizer.dll's pacer pointer (2.9.33: 0x2ef508) is found by content");
 }
 
 void Run() {

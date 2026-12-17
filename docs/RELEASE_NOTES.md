@@ -3,6 +3,8 @@
 ## Compatibility
 
 - Verified with DCS World 2.9.33.31054.
+- DCS World 2.9.34.31370: every optimization finds its place in DCS again, the six that 2.9.34 switched off in 0.7.6
+  included.
 
 ## New
 
