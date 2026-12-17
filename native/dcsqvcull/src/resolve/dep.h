@@ -83,8 +83,8 @@ struct Lever {
 // Zones of a module where no dependency flagged kWrite may land (the zone-check rule): hard RVA ranges (applied on
 // every build, conservatively), plus the extents of anchor functions found by content (kAnchor dependencies of the
 // module), each anchor's out-of-function callees, and the span [spanFrom's begin, spanTo's end). When an anchor is
-// not found exactly once, every kWrite dependency of the module is Forbidden: the protection never depends on
-// finding the helper.
+// not found exactly as often as on the analysed builds (anchorCopies), every kWrite dependency of the module is
+// Forbidden: the protection never depends on finding the helper.
 struct Zone {
   uint32_t begin, end;
 };
@@ -100,6 +100,7 @@ struct ForbidDef {
   const Zone* hard;
   uint8_t hardCount;
   const uint16_t* anchors;
+  const uint8_t* anchorCopies;  // how many identical functions each anchor matches: any other number refuses
   uint8_t anchorCount;
   int16_t spanFrom, spanTo;  // anchor dependencies (kNoDep: no span)
 };

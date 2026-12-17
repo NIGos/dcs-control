@@ -33,12 +33,23 @@ struct Mask {
 };
 enum MaskKind : uint8_t { kRip = 0, kCall = 1, kJump = 2, kExtract = 3 };
 
-// A function's signature: its .pdata extent and its masked hash.
+// A constant the function reads from read-only data through the kRip mask at +at (its instruction ends `tail` bytes
+// after the field), `len` bytes: the mask leaves its address out of the hash, consts put its contents back in.
+struct Const {
+  uint16_t at;
+  uint8_t tail;
+  uint8_t len;
+};
+
+// A function's signature: its .pdata extent, its masked hash and the hash of its constants' bytes, one after the other.
 struct FnSig {
   uint32_t len = 0;
   uint64_t hash = 0;
   const Mask* masks = nullptr;
   uint16_t maskCount = 0;
+  const Const* consts = nullptr;
+  uint16_t constCount = 0;
+  uint64_t constHash = 0;
 };
 
 namespace pe {
@@ -210,7 +221,8 @@ class FnIndex {
 };
 
 // The function signature check: the extent starting at rva (from .pdata, or sig.len when the index is empty for a
-// leaf-only image) is sig.len long and its masked hash is sig.hash. why: the first check that failed.
+// leaf-only image) is sig.len long, its masked hash is sig.hash and the constants listed with it hold the same bytes.
+// why: the first check that failed.
 inline bool VerifyFunction(const uint8_t* base, const FnIndex& idx, uint32_t rva, const FnSig& sig, const char** why) {
   const Fn* f = idx.At(rva);
   if (!f) return *why = "no .pdata extent starts there", false;
@@ -218,6 +230,13 @@ inline bool VerifyFunction(const uint8_t* base, const FnIndex& idx, uint32_t rva
   if (!In(base, rva, sig.len) || !InCode(base, rva, sig.len)) return *why = "extent outside the code", false;
   if (MaskedFnv(base + rva, sig.len, sig.masks, sig.maskCount) != sig.hash)
     return *why = "code differs (masked hash of its function)", false;
+  uint64_t h = kFnvBasis;
+  for (uint16_t i = 0; i < sig.constCount; ++i) {
+    const uint32_t t = RipTarget(base, rva + sig.consts[i].at, sig.consts[i].tail);
+    if (!In(base, t, sig.consts[i].len)) return *why = "a constant it reads is outside the image", false;
+    h = Fnv(base + t, sig.consts[i].len, h);
+  }
+  if (sig.constCount && h != sig.constHash) return *why = "a constant it reads differs", false;
   return true;
 }
 

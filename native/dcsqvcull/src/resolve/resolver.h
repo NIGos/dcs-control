@@ -448,8 +448,8 @@ class Engine {
             ++n;
           }
         }
-        // A forbidden-zone anchor may match several identical functions: all of them are forbidden (more refusal,
-        // never less). Any other dependency found by its signature must be unique.
+        // A forbidden-zone anchor may match several identical functions: all of them are forbidden, and forbid.h wants
+        // exactly the analysed builds' number of them. Any other dependency found by its signature must be unique.
         if ((d.flags & kAnchor) && n > 1) {
           o.sites = all;
           o.count = n;
