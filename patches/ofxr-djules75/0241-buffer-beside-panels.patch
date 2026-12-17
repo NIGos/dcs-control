@@ -1,0 +1,463 @@
+The Smoothness buffer beside another program's panel (DCS Control, 2026-12-17, GitHub #79).
+
+With the buffer on, the deeper pipeline gets its period of queue from the 2X hold (0050), which re-presents the last
+real frame. It may only re-present a frame made of the layer's own projections. With a kneeboard or a performance panel
+on every frame it has nothing to show, so the queue never fills and every first synthetic is handed over late, at 2X and
+at 3X alike (99% in the report's two flights, 9.7 ms of work at 72 Hz). Adaptive cadence counts those as missed slots:
+each return to 2X lasts about half a second and doubles the stay at 3X, up to 640 frames. The answer of 0079 to that
+fault (GitHub #23) was for the buffer off only.
+
+Two of 0079's three rules, the re-phase and "3 is left when it misses as much", now apply with the buffer on as well,
+while the hold has been refused its frame for at least eight real frames (DeepHoldRefusal), until about sixty without
+such a layer (one refused frame in nine is enough to keep it on). The third, the half-period deadline, stays with the buffer off: 0078's detector, which it relies on, never
+arms in the deeper pipeline. A frame with a panel now and then changes nothing, and a flight without one is decided as
+before. `cadence_accountable=0` turns all of it off, as before. No new key. A native Vulkan session holds at admission
+and gets the second rule only.
+
+Tests: the second rule in the call chain (panel, panel_off, panel_single). The re-phase with the buffer on is not
+reproduced offline: it needs the flight.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 90a1d4a..1afc5f5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1902,7 +1902,16 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+             "shallow_off|dcs-cadence||-DFORBID=${cadence_23_records}"
+             "held_off|dcs-cadence-held|3|-DREQUIRE=${cadence_23_armed}|-DFORBID=${cadence_23_records}"
+             "limit_off|dcs-cadence-limit|3|-DFORBID=${cadence_23_records}"
+-            "hitch_off|dcs-cadence-hitch|1|-DFORBID=op=adaptive_switch result=9 @@${cadence_23_records}")
++            "hitch_off|dcs-cadence-hitch|1|-DFORBID=op=adaptive_switch result=9 @@${cadence_23_records}"
++            # DCS Control (0241), GitHub #79: the Smoothness buffer on and a
++            # panel on every frame, so the buffer's hold has nothing to
++            # re-present (no 406), in limit's scenario: 3 does not cure the
++            # missed slots and 2 is gone back to (16). Off, as before 0241,
++            # it stays at 3.
++            "panel|dcs-cadence-panel|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=16 |-DFORBID=op=presenter_transition result=406 "
++            "panel_off|dcs-cadence-panel|3|-DDEEP=1|-DKEYS=cadence_accountable=0|-DFORBID=${cadence_23_records}"
++            # One frame in a hundred with the panel: the buffer as ever.
++            "panel_single|dcs-cadence-panel-single|2|-DDEEP=1|-DREQUIRE=op=presenter_transition result=406 |-DFORBID=${cadence_23_records}")
+         foreach(cadence_23_case IN LISTS cadence_23_cases)
+             string(REPLACE "|" ";" cadence_23_fields "${cadence_23_case}")
+             list(GET cadence_23_fields 0 cadence_23_name)
+@@ -1913,7 +1922,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+             if(NOT cadence_23_expect STREQUAL "")
+                 list(APPEND cadence_23_checks "-DEXPECT=${cadence_23_expect}")
+             endif()
+-            if(cadence_23_name MATCHES "_off$")
++            if(cadence_23_name MATCHES "^panel")
++                set(cadence_23_ini "ofxr_bridge_adaptive_cadence_deep_hold.ini")
++            elseif(cadence_23_name MATCHES "_off$")
+                 set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow_off.ini")
+             else()
+                 set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow.ini")
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 402c2d7..86cfa00 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -241,8 +241,10 @@ struct ConfiguredNvidiaOptions {
+ // and a cadence of 3 that misses as many slots as 2 did goes back to 2 and
+ // is not taken on missed slots alone again
+ // (xrfg::latency::CadenceConfig::three_accountable). On unless set to 0;
+-// nothing changes at a fixed 2X or 3X or in the deeper pipeline, and none
+-// of it acts while 0078's detector is armed (a runtime that holds
++// nothing changes at a fixed 2X or 3X or in the deeper pipeline (but for the
++// re-phase and three_accountable, while
++// its hold has nothing it may re-present, 0241), and none of it acts
++// while 0078's detector is armed (a runtime that holds
+ // xrEndFrame: `leader_lead` is what answers there). Read once per session.
+ [[nodiscard]] bool read_cadence_accountable(
+     const std::filesystem::path& module_directory) noexcept;
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index 84762c9..6825dc3 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -2685,6 +2685,46 @@ struct LeaderLeadRelease {
+         wait_to_submit >= cadence_one_deadline(period);
+ }
+ 
++// DCS Control (0241), GitHub #79: whether 0079's re-phase and its rule for
++// misses that 3 does not cure apply: at the shallow depth, and in the deeper
++// pipeline while its hold has nothing it may re-present (a panel of another
++// program on every frame): the queue then never gets the period the depth is
++// made of.
++[[nodiscard]] constexpr bool cadence_paced_shallow(
++    bool deep_pipeline, bool deep_hold_unavailable) noexcept {
++    return !deep_pipeline || deep_hold_unavailable;
++}
++
++// Whether the hold has been refused its frame for long enough to call it
++// unavailable, judged on each real frame. Eight refused frames in a row, or
++// as little as one in eight for some 420 frames, turn it on; one in nine or
++// fewer never does. Sixty clean frames in a row turn it off (a few more when
++// a refused one falls among them): a panel that comes and goes must not make
++// the controller forget, on one frame without it, what it has learned about
++// 3. Once on, one refused frame in nine is enough to keep it on.
++class DeepHoldRefusal final {
++public:
++    // in_use: a pipelined presenter with the hold on. Returns the state.
++    constexpr bool real_frame(bool in_use, bool repeatable) noexcept {
++        if (!in_use) {
++            level_ = 0;
++        } else if (!repeatable) {
++            level_ = level_ + kRefused < kFull ? level_ + kRefused : kFull;
++        } else if (level_ != 0) {
++            --level_;
++        }
++        unavailable_ = level_ == kFull || (unavailable_ && level_ != 0);
++        return unavailable_;
++    }
++    [[nodiscard]] constexpr bool unavailable() const noexcept { return unavailable_; }
++
++private:
++    static constexpr std::uint32_t kFull = 60;
++    static constexpr std::uint32_t kRefused = 8;
++    std::uint32_t level_ = 0;
++    bool unavailable_ = false;
++};
++
+ // The once-per-frame hold releases the application when the presenter has
+ // run the frame's cadence in frames since the last release, and which slot
+ // that count started from is whatever it was left at: by the start, by a
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index d76db9f..d551f11 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1982,6 +1982,14 @@ struct SessionState {
+     xrfg::latency::Nanoseconds test_cadence_after_gpu{-1};
+     bool cadence_accountable_enabled{};
+     std::atomic<std::uint32_t> leader_late_streak{0};
++    // DCS Control (0241), GitHub #79: the deeper pipeline's hold has nothing
++    // it may re-present: the real frames carry a layer that is not one of the
++    // layer's own projections (a kneeboard's panel), on a pipelined presenter
++    // with `pipelined_deep_hold` (DeepHoldRefusal). The queue then never gets
++    // the period the depth is made of: see paced_shallow. The presenter
++    // thread writes both, under presenter_mutex; a restart keeps them.
++    xrfg::latency::DeepHoldRefusal deep_hold_refusal;
++    std::atomic<bool> deep_hold_unavailable{false};
+     xrfg::latency::ReleaseRephase release_rephase;
+     bool release_rephase_anchor{};
+     // DCS Control (0081): the 2X release offset judged against the frame it
+@@ -12449,6 +12457,20 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
+                                       : state.presenter_skip_repeat;
+ }
+ 
++// DCS Control (0241): whether 0079's re-phase and three_accountable apply (its
++// half-period deadline does not: 0078's detector, which it relies on, never
++// arms in the deeper pipeline) - at the shallow depth, and
++// in the deeper pipeline while its hold has nothing to re-present
++// (SessionState::deep_hold_unavailable). The report's flight (72 Hz, 9.7 ms
++// of work, a kneeboard): 99% of first synthetics 5-7 ms late at 2 and at 3
++// alike, 2 left for 3 on them after half a second every time, the run at 3
++// doubled to 640 frames: 24 fps for the whole mission.
++[[nodiscard]] bool paced_shallow(const SessionState& state) noexcept {
++    return xrfg::latency::cadence_paced_shallow(
++        state.deep_pipeline,
++        state.deep_hold_unavailable.load(std::memory_order_relaxed));
++}
++
+ // DCS Control (0050): the frame the 2X deeper pipeline's hold re-presents
+ // (xrfg::latency::deep_hold_repeat): the presenter's last frame, or, under
+ // `[ofxr] pipelined_deep_hold`, at 2X with the deeper pipeline on a
+@@ -15595,6 +15617,19 @@ void continuous_presenter_main(
+                         skip_repeat_safe(*request->owned_frame)
+                     ? request->owned_frame
+                     : nullptr;
++                // DCS Control (0241): judged on each real frame. The run of
++                // late first synthetics the re-phase asks for counts from
++                // the moment the hold is known unavailable.
++                if (state->presenter_previous_real && request->owned_frame) {
++                    const bool was = state->deep_hold_refusal.unavailable();
++                    const bool now = state->deep_hold_refusal.real_frame(
++                        state->pipelined_presenter_mode && state->pipelined_deep_hold,
++                        state->presenter_skip_repeat != nullptr);
++                    if (now && !was && state->deep_pipeline) {
++                        state->leader_late_streak.store(0, std::memory_order_relaxed);
++                    }
++                    state->deep_hold_unavailable.store(now, std::memory_order_relaxed);
++                }
+             } else if (depth_slot) {
+                 // DCS VR Control (0007): the next slot is still the first
+                 // synthetic's.
+@@ -16193,10 +16228,11 @@ void stop_continuous_presenter(
+         std::uint64_t rephase_turn = 0;
+         const bool rephase_scope = after_hand_over &&
+             state->cadence_accountable_enabled && frames >= 2 &&
+-            !state->deep_pipeline &&
+             state->cadence_running.load(std::memory_order_relaxed) &&
+             state->frames_per_application_frame == 2;
+-        if (rephase_scope && !lead_active && !state->hand_over_block.latched) {
++        // DCS Control (0241): asked for in the deeper pipeline too, while its
++        // hold is unavailable; once used, the anchor below stays with it.
++        if (rephase_scope && paced_shallow(*state) && !lead_active && !state->hand_over_block.latched) {
+             rephase_streak =
+                 state->leader_late_streak.load(std::memory_order_relaxed);
+             if (state->release_rephase.due(
+@@ -21288,7 +21324,7 @@ void apply_live_frame_multiplier(
+                 // lost on every frame, where 0078 alone held a clean 30.
+                 // Turned off, a hold on missed slots in force is dropped.
+                 state->cadence_controller.set_three_accountable(
+-                    state->cadence_accountable_enabled && !state->deep_pipeline &&
++                    state->cadence_accountable_enabled && paced_shallow(*state) && // 0241
+                     !state->leader_lead_armed.load(std::memory_order_relaxed));
+                 step = state->cadence_controller.decide(
+                     now_ns, static_cast<xrfg::latency::Nanoseconds>(period));
+diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
+index 97a737b..a6d499d 100644
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -5259,7 +5259,8 @@ RephaseModelResult run_rephase_model(
+     Nanoseconds work,
+     bool late_start,
+     Nanoseconds switch_at = 0,
+-    std::uint32_t switch_cadence = 0) {
++    std::uint32_t switch_cadence = 0,
++    Nanoseconds period = kPeriod) {
+     constexpr Nanoseconds kTick = 50'000;
+     constexpr Nanoseconds kTotal = 20 * kSecond;
+     struct Item {
+@@ -5272,7 +5273,7 @@ RephaseModelResult run_rephase_model(
+     std::uint64_t served = 0;
+     // The presenter: its next slot's wait returns at `slot_at`; `slot_open`
+     // is the wait of a slot still without its submission (-1: none open).
+-    Nanoseconds slot_at = kPeriod;
++    Nanoseconds slot_at = period;
+     Nanoseconds slot_open = -1;
+     // The application: 0 working until `app_at`, 1 held, 2 sleeping the
+     // release offset until `app_at`.
+@@ -5308,7 +5309,7 @@ RephaseModelResult run_rephase_model(
+                 }
+             }
+             // The runtime's next wait returns at the next slot.
+-            slot_at = (now / kPeriod + 1) * kPeriod;
++            slot_at = (now / period + 1) * period;
+             slot_open = -1;
+         }
+         if (app == 0 && now >= app_at) {
+@@ -5528,6 +5529,79 @@ void release_rephase_tests() {
+     }
+ }
+ 
++// DCS Control (0241), GitHub #79, from the report's two logs (72 Hz, the
++// Smoothness buffer on, a panel of another program on every frame): 9.7 ms
++// of work, each release 10.3 ms after its slot, 99% of first synthetics 5-7
++// ms late at 2 and at 3 alike.
++void cadence_deep_panel_tests() {
++    constexpr Nanoseconds kPeriod72 = 13'810'000;
++    require(cadence_paced_shallow(false, false) && cadence_paced_shallow(false, true) &&
++            !cadence_paced_shallow(true, false),
++        "deep panel: the shallow depth, and a deep pipeline whose hold works, as before");
++    // What calls the hold unavailable: `frames` real frames, the hold refused
++    // on every `every`th (0: on none); the count of turns on and off.
++    const auto refused = [](int every, int frames, DeepHoldRefusal& state) {
++        int turns = 0;
++        for (int index = 1; index <= frames; ++index) {
++            const bool was = state.unavailable();
++            turns += state.real_frame(true, every == 0 || index % every != 0) != was;
++        }
++        return turns;
++    };
++    {
++        DeepHoldRefusal panel;
++        require(refused(1, 7, panel) == 0 && !panel.unavailable() && refused(1, 1, panel) == 1,
++            "deep panel: eight frames with a panel make the hold unavailable");
++        require(refused(1, 1000, panel) == 0 && refused(2, 1000, panel) == 0 && refused(8, 1000, panel) == 0,
++            "deep panel: one that comes and goes keeps it so");
++        require(refused(0, 59, panel) == 0 && refused(0, 1, panel) == 1 && !panel.unavailable(),
++            "deep panel: sixty frames without it end it");
++        DeepHoldRefusal alternate;
++        require(refused(2, 1000, alternate) == 1 && alternate.unavailable(),
++            "deep panel: on every second frame, unavailable once and for good");
++        DeepHoldRefusal seldom;
++        DeepHoldRefusal eighth;
++        require(refused(8, 400, eighth) == 0 && refused(8, 100, eighth) == 1,
++            "deep panel: one frame in eight is enough");
++        require(refused(9, 5000, seldom) == 0 && refused(0, 5000, seldom) == 0,
++            "deep panel: a frame now and then, or none, never");
++        require(panel.real_frame(true, false) == false && refused(1, 20, panel) == 1 &&
++                !panel.real_frame(false, false),
++            "deep panel: a presenter without the hold ends it at once");
++    }
++    const auto handed = [&](bool unavailable) {
++        CadenceController controller(cadence_config_for(CadencePreference::rate));
++        controller.set_three_exit_learned(true);
++        Nanoseconds now = kSecond;
++        controller.start(now);
++        std::array<std::uint32_t, 4> frames{};
++        for (int index = 0; index < 1500; ++index) {
++            controller.add_late(now, 1);
++            controller.add_frame(now, 9'700'000, 9'700'000, 2'700'000);
++            controller.set_three_accountable(cadence_paced_shallow(true, unavailable));
++            const CadenceStep step = controller.decide(now, kPeriod72);
++            ++frames[step.level];
++            now += kPeriod72 * step.level;
++        }
++        return frames;
++    };
++    const auto before = handed(false);
++    const auto after = handed(true);
++    std::cout << "deep panel: frames of 3, the hold taken as working " << before[3]
++              << " of 1500, known unavailable " << after[3] << '\n';
++    require(before[3] > 1300, "deep panel: the report's 24 fps is reproduced");
++    require(after[3] < 100, "deep panel: 2 is kept once the hold is known unavailable");
++    const auto late = run_rephase_model(
++        cadence_paced_shallow(true, false), 3, 10'300'000, 9'700'000, true, 10 * kSecond, 2, kPeriod72);
++    const auto cured = run_rephase_model(
++        cadence_paced_shallow(true, true), 3, 10'300'000, 9'700'000, true, 10 * kSecond, 2, kPeriod72);
++    require(late.leaders_last > 100 && late.late_last == late.leaders_last &&
++            late.late_after == late.leaders_after,
++        "deep panel: every first synthetic late at 3 and at 2 without the re-phase");
++    require(cured.rephases == 1 && cured.late_last == 0 && cured.late_after == 0,
++        "deep panel: one re-phase and they are on time, at 3 and at 2");
++}
++
+ } // namespace
+ 
+ int main() {
+@@ -5571,6 +5645,7 @@ int main() {
+         cadence_3x_exit_after_one_tests(); // DCS Control (0102)
+         release_rephase_tests(); // DCS Control (0079)
+         release_offset_guard_tests(); // DCS Control (0081)
++        cadence_deep_panel_tests(); // DCS Control (0241)
+         std::cout << "Latency control tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {
+diff --git a/tests/layer_cadence_23.cmake b/tests/layer_cadence_23.cmake
+index d011950..2743036 100644
+--- a/tests/layer_cadence_23.cmake
++++ b/tests/layer_cadence_23.cmake
+@@ -22,6 +22,12 @@ file(COPY "${CADENCE_INI}" DESTINATION "${WORK_DIR}")
+ get_filename_component(cadence_ini_name "${CADENCE_INI}" NAME)
+ file(RENAME "${WORK_DIR}/${cadence_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
+ 
++# DCS Control (0241): KEYS - further lines of the [ofxr] section.
++if(DEFINED KEYS)
++    file(READ "${WORK_DIR}/ofxr_bridge.ini" cadence_ini_text)
++    string(REPLACE "[ofxr]" "[ofxr]\n${KEYS}" cadence_ini_text "${cadence_ini_text}")
++    file(WRITE "${WORK_DIR}/ofxr_bridge.ini" "${cadence_ini_text}")
++endif()
+ if(DEFINED EXPECT)
+     set(ENV{XRFG_TEST_C23_EXPECT} "${EXPECT}")
+ else()
+@@ -54,6 +60,11 @@ file(READ "${flight_log}" contents)
+ # DCS Control (0131): FIXED - a fixed 2X at the shallow depth with adaptive
+ # control off (dcs-leader-fixed): the session's shape only, and no adaptive
+ # record at all.
++# DCS Control (0241): DEEP - the deeper pipeline's shape (dcs-cadence-panel).
++set(cadence_depth 0)
++if(DEFINED DEEP)
++    set(cadence_depth 1)
++endif()
+ if(DEFINED FIXED)
+     set(expected_records
+         "op=presenter_transition result=700 dur_us=0 a=2 b=0 c=0")
+@@ -65,7 +76,7 @@ else()
+     set(expected_records
+         # Adaptive cadence on at creation, in 2X's shape at the shallow depth.
+         "op=adaptive_switch result=13 dur_us=0 a=0 b=2 c=0"
+-        "op=presenter_transition result=700 dur_us=0 a=2 b=0 c=0"
++        "op=presenter_transition result=700 dur_us=0 a=2 b=${cadence_depth} c=0"
+         "op=adaptive_throughput result=6 ")
+ endif()
+ foreach(expected IN LISTS expected_records)
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index f058b40..e36f755 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -653,6 +653,16 @@ bool g_c23_fixed_free_mode = false;
+ bool g_c23_fixed_off_mode = false;
+ bool g_c23_limit_mode = false;
+ bool g_c23_hitch_mode = false;
++//  - dcs-cadence-panel (0241, GitHub #79): the Smoothness buffer on
++//    (`deep_pipeline=1`, `pipelined_deep_hold=1`) and a panel of another
++//    program beside the projection on every frame, as OpenKneeboard's: the
++//    buffer's hold has nothing it may re-present. dcs-cadence-limit's
++//    stretches (missed slots that 3 does not cure): 2 must be gone back to.
++//    The late first synthetics of the report itself, and the re-phase, are
++//    not reproduced here.
++//    "-single": the panel on one frame in a hundred, light work, 2 kept.
++bool g_c23_panel_mode = false;
++bool g_c23_panel_single_mode = false;
+ bool g_c23_mode = false;
+ std::atomic<std::int64_t> g_c23_hold_ns{0};
+ std::atomic<int> g_c23_held_calls{0};
+@@ -4145,6 +4155,7 @@ int call_chain_main(int argc, char** argv) {
+             "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
+             "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
+             "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
++            "dcs-cadence-panel|dcs-cadence-panel-single|"
+             "dcs-free-cadence|dcs-free-cadence-deep|dcs-free-cadence-slots|"
+             "dcs-free-cadence-ahead|dcs-free-cadence-light|dcs-free-cadence-live]\n";
+         return EXIT_FAILURE;
+@@ -4229,6 +4240,13 @@ int call_chain_main(int argc, char** argv) {
+         g_c23_held_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-held") == 0;
+         g_c23_limit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-limit") == 0;
+         g_c23_hitch_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-hitch") == 0;
++        // DCS Control (0241).
++        g_c23_panel_single_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel-single") == 0;
++        g_c23_panel_mode = g_c23_panel_single_mode ||
++            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel") == 0);
++        if (g_c23_panel_mode) {
++            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "10000,9000");
++        }
+         // DCS Control (0131).
+         g_c23_fixed_free_mode =
+             argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-free") == 0;
+@@ -4238,7 +4256,7 @@ int call_chain_main(int argc, char** argv) {
+         g_c23_fixed_mode = g_c23_fixed_free_mode || g_c23_fixed_off_mode ||
+             (argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed") == 0);
+         g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode ||
+-            g_c23_fixed_mode;
++            g_c23_panel_mode || g_c23_fixed_mode;
+         if (g_c23_held_mode) {
+             // Every first synthetic is one handed over unwritten for 0078's
+             // detector (the layer's test switch), as on the headset.
+@@ -4247,6 +4265,7 @@ int call_chain_main(int argc, char** argv) {
+         g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
+             g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode ||
+             g_c23_fixed_mode || // 0131
++            g_c23_panel_mode || // 0241
+             g_free_cadence_mode; // 0160: late frames lose slots, as on a headset
+         if (g_cadence_stall_mode) {
+             SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
+@@ -5278,9 +5297,13 @@ int call_chain_main(int argc, char** argv) {
+         XrFrameEndInfo frame_end_info{XR_TYPE_FRAME_END_INFO};
+         frame_end_info.displayTime = display_time;
+         frame_end_info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
++        static std::uint32_t c23_panel_frames = 0; // 0241
++        const bool c23_panel = g_c23_panel_mode &&
++            (!g_c23_panel_single_mode || ++c23_panel_frames % 100 == 0);
+         frame_end_info.layerCount = g_submit_no_layers
+             ? 0
+-            : (g_flight_simulator_mode || g_triple_deep_quad_mode ? 2 : 1);
++            : (g_flight_simulator_mode || g_triple_deep_quad_mode ||
++                       c23_panel ? 2 : 1); // 0241
+         frame_end_info.layers = layers;
+         // Two layers: the frame's focus image (its field of view from this
+         // frame's views; in "two:dcs" its alpha written), then both layers.
+@@ -6769,7 +6792,16 @@ int call_chain_main(int argc, char** argv) {
+                 g_simulated_render_us = 0;
+                 c23_for(300, false);
+                 g_gpu_simulator.reset();
+-            } else if (g_c23_limit_mode) {
++            } else if (g_c23_panel_single_mode) { // DCS Control (0241)
++                for (int index = 0; sequence_succeeded && index < 150; ++index) {
++                    c23_frame(false);
++                }
++                g_simulated_render_us = 7'000;
++                c23_for(9'000, false);
++                c23_for(6'000, true);
++                g_simulated_render_us = 0;
++                c23_for(300, false);
++            } else if (g_c23_limit_mode || g_c23_panel_mode) { // 0241: the same, with the panel
+                 c23_one_seen = c23_until_one();
+                 g_cadence_one_light = c23_one_seen;
+                 c23_for(1'000, false);
+@@ -7561,7 +7593,7 @@ int call_chain_main(int argc, char** argv) {
+                 g_c23_held_long.load(std::memory_order_relaxed));
+             valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                 violations == 0 && judged >= 100 && share &&
+-                (g_c23_held_mode || g_c23_fixed_mode || c23_one_seen) &&
++                (g_c23_held_mode || g_c23_fixed_mode || g_c23_panel_mode || c23_one_seen) &&
+                 g_waited_display_times.empty() && !g_begun_display_time;
+             // DCS Control (0131): at a fixed 2X the judged stretch runs at
+             // half the display's rate (nine tenths of it at least) with at
