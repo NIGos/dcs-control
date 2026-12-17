@@ -56,6 +56,8 @@
   the file is free.
 - Shadows of some objects could flicker for a frame while textures streamed in after a mission loaded or a slot change.
 - Sharp HUD could stay off until DCS restarted after switching the colour mode to Off in flight.
+- Engine Optimizations could cancel a Windows timer setting that a frame limiter relies on. This may be why the frame
+  rate swung up and down with a frame limit set, even with most optimizations off (#34).
 - A rare crash when another tool hooks the same DCS graphics functions as the engine optimizations.
 - The Engine page said a CPU optimization was On after you switched it off; it now says it turns off at the next DCS
   start (#76).
