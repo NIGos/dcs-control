@@ -651,7 +651,8 @@ std::atomic<int> g_drsState{0};
 std::atomic<uint32_t> g_pW{0}, g_pH{0}, g_fW{0}, g_fH{0};
 std::atomic<uint32_t> g_pRW{0}, g_pRH{0}, g_fRW{0}, g_fRH{0};  // the right eye's where it differs, else 0
 inline void StoreSizes(const ViewSizes& v) {
-  // The right eye's first: a feature created meanwhile finds no usable left size yet, never a left one without its right.
+  // The right eye's first: on the first fill a feature created meanwhile finds no usable left size yet, not a left one
+  // without its right.
   g_pRW = v.periphRight.w, g_pRH = v.periphRight.h, g_fRW = v.focusRight.w, g_fRH = v.focusRight.h;
   g_pW = v.periph.w, g_pH = v.periph.h, g_fW = v.focus.w, g_fH = v.focus.h;
 }

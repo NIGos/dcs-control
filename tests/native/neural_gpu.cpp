@@ -141,15 +141,21 @@ int run_uneven_eyes(Gpu& gpu, const Settings& settings, const wchar_t* left, con
     for(unsigned eye=0;eye<2;++eye) {
         auto& e=eyes[eye]; width=e.width; height=e.height;
         const auto pixels=gpu.read(e.color.Get());
-        // Changed and finite in each quarter, so a region left at the other eye's size shows.
-        std::array<size_t,4> changed{};
+        // Finite everywhere; changed in each quarter and, on their own, in the last 32 columns and the last 32 rows: a
+        // region left at the other eye's size would miss one of those.
+        std::array<size_t,4> changed{}; size_t columns{}, rows{};
         for(UINT y=0;y<height;++y) for(UINT x=0;x<width;++x) for(unsigned c=0;c<4;++c) {
             const auto p=(size_t(y)*width+x)*4+c; require(std::isfinite(pixels[p]),"Non-finite neural output");
-            changed[(x>=width/2?1:0)+(y>=height/2?2:0)]+=std::abs(double(pixels[p])-e.original[p])>1e-5;
+            const size_t different=std::abs(double(pixels[p])-e.original[p])>1e-5;
+            changed[(x>=width/2?1:0)+(y>=height/2?2:0)]+=different;
+            if(x+32>=width) columns+=different;
+            if(y+32>=height) rows+=different;
         }
         for(const auto count:changed) require(count>size_t(width)*height/40,"A quarter of one eye is not processed");
-        std::cout<<"Eye "<<eye<<' '<<width<<'x'<<height<<" changed per quarter "<<changed[0]<<' '<<changed[1]<<' '<<changed[2]<<' '<<changed[3]<<'\n';
+        require(columns>size_t(32)*height/10 && rows>size_t(32)*width/10,"The right or lower edge of one eye is not processed");
+        std::cout<<"Eye "<<eye<<' '<<width<<'x'<<height<<" changed per quarter "<<changed[0]<<' '<<changed[1]<<' '<<changed[2]<<' '<<changed[3]<<", last columns "<<columns<<", last rows "<<rows<<'\n';
     }
+    require(dlss_nr_snapshot().evaluation_calls==24,"Unexpected neural evaluation count");
     std::cout<<"PASS: real DLSS-NR on two eyes of different sizes, 24 evaluations\n";
     return 0;
 }

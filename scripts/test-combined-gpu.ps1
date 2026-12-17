@@ -1,5 +1,5 @@
-# -Eyes 1306x1258,1216x1258: only DLSS 5 on two eyes of different sizes (GitHub #78), no composition or frame generation.
-param([Parameter(Mandatory=$true)][string]$NeuralRuntime, [string]$NgxCore, [ValidateCount(2,2)][string[]]$Eyes)
+# -Eyes '1306x1258,1216x1258' (quoted): only DLSS 5 on two eyes of different sizes (GitHub #78), no composition or frame generation.
+param([Parameter(Mandatory=$true)][string]$NeuralRuntime, [string]$NgxCore, [ValidatePattern('^\d+x\d+,\d+x\d+$')][string]$Eyes)
 $ErrorActionPreference='Stop'
 $workspaceRoot=Split-Path -Parent $PSScriptRoot
 $neuralPath=(Resolve-Path -LiteralPath $NeuralRuntime).Path
@@ -27,7 +27,7 @@ $stdout=Join-Path $buildRoot 'combined.log'; $stderr=Join-Path $buildRoot 'error
 $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $buildRoot 'neural_gpu.exe'))
 $start.UseShellExecute=$false; $start.CreateNoWindow=$true; $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
 $start.ArgumentList.Add($corePath)
-if ($Eyes) { $start.ArgumentList.Add('--eyes'); foreach ($eye in $Eyes) { $start.ArgumentList.Add($eye) } } else { $start.ArgumentList.Add($workspaceRoot) }
+if ($Eyes) { $start.ArgumentList.Add('--eyes'); foreach ($eye in $Eyes.Split(',')) { $start.ArgumentList.Add($eye) } } else { $start.ArgumentList.Add($workspaceRoot) }
 $process=[Diagnostics.Process]::Start($start)
 $outputTask=$process.StandardOutput.ReadToEndAsync(); $errorTask=$process.StandardError.ReadToEndAsync()
 if (!$process.WaitForExit(60000)) { $process.Kill(); throw 'Combined GPU test timed out.' }
