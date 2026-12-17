@@ -826,6 +826,131 @@ void WarpTests() {
   ptiming::g_execFrame = savedFrame;
   g_quadFrame = savedQuad;
 }
+// Candidates that agree on some draws (2026-12-17): until 0.7.6 the first equal one in list order was taken. `twin` is
+// the right shader but for the trees whose record is past 100; list `near` has none of them, list `all` does.
+void TieTests() {
+  Rig r;
+  std::string twinSrc = kVsFmt;
+  const size_t at = twinSrc.find("^ SALT)");
+  twinSrc.replace(at, 7, "^ SALT ^ (d.w > 100 ? 1u : 0u))");
+  const std::vector<uint8_t> twin = Compile(twinSrc.c_str(), "vs_5_0", "0x1234u"), old = Compile(kVsFmt, "vs_4_1", "0x1234u");
+  if (twin.empty() || !r.Make()) {
+    QvSkip("bbpk: WARP or the compiler not available: tie tests\n");
+    return;
+  }
+  Check(!old.empty() && old != r.vsRight && CodeKey(old) == CodeKey(r.vsRight) && !CodeKey(old).empty(),
+        "bbpk tie: the vs_4_1 and the vs_5_0 build of one source are the same code");
+  Check(CodeKey(r.vsDecoy) != CodeKey(r.vsRight) && CodeKey(twin) != CodeKey(r.vsRight) && CodeKey({1, 2, 3}).empty(),
+        "bbpk tie: another constant or another instruction is another code; junk has none");
+  {
+    uint32_t v[12] = {0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0};
+    const bool w0 = AnyTree(v, 12, 4, 0);
+    v[3] = v[7] = v[11] = 0x3f800000u;
+    const bool there = AnyTree(v, 12, 4, 0);
+    v[8] = v[4], v[9] = v[5];
+    const bool line = AnyTree(v, 12, 4, 0);
+    v[8] = 7, v[9] = 0x7fc00000u;
+    Check(!w0 && there && !line && !AnyTree(v, 12, 4, 0) && !AnyTree(v, 12, 4, -1),
+          "bbpk tie: a collapsed, a one-point or a NaN triangle is no tree");
+  }
+  ID3D11VertexShader* twinVs = nullptr;
+  r.w.d->CreateVertexShader(twin.data(), twin.size(), nullptr, &twinVs);
+  ID3D11DeviceContext* const savedCtx = eshd::g_ctx;
+  ID3D11Device* const savedDev = eshd::g_dev;
+  const DWORD savedTop = ptiming::g_topTid.load();
+  const uint64_t savedFrame = ptiming::g_execFrame.load(), savedQuad = g_quadFrame.load();
+  g_quadFrame = 1;
+  eshd::g_ctx = r.w.c, eshd::g_dev = r.w.d;
+  for (int k = 0; k < eshd::kDkCount; ++k) eshd::g_slot[k] = DcsQv_ContextSlot(eshd::kDkNames[k]);
+  eshd::g_stopping = false, eshd::g_fault = false;
+  ptiming::g_topTid = GetCurrentThreadId();
+  vbsptest::FakePass gb{&vbsptest::g_vt[0], 11, "GBufferPass"};
+  void* pass = &gb;
+  eshd::g_passLabel[pass] = "GBufferPassData:GBufferPass";
+  eshd::g_passSsao[pass] = false;
+  uint32_t all[128], near_[128];
+  for (int i = 0; i < 128; ++i) all[i] = static_cast<uint32_t>((i * 37 + 11) % 128), near_[i] = static_cast<uint32_t>(i % 64);
+  uint64_t frame = 50000;
+  // `frames` frames of DCS's shader `vs` over a list: every picture is compared with the stock one; packed draws
+  const auto run = [&](ID3D11VertexShader* vs, const uint32_t* list, uint32_t n, int frames, bool* equal) {
+    r.SetN(n);
+    r.w.c->UpdateSubresource(r.lst, 0, nullptr, list, 0, 0);
+    vbsp::g_stride = 0, vbsp::g_packK = 0;
+    const std::vector<uint8_t> stock = Frame(r, pass, frame++, vs, nullptr);
+    vbsp::g_stride = 256, vbsp::g_packK = 16;
+    const uint64_t p0 = c_packed.load();
+    for (int i = 0; i < frames; ++i) {
+      if (Frame(r, pass, frame++, vs, nullptr) != stock) *equal = false;
+      Sleep(1);
+    }
+    return c_packed.load() - p0;
+  };
+  const auto reset = [&](const std::vector<std::vector<uint8_t>>& c) {
+    vbsp::g_stride = 0, vbsp::g_packK = 0;
+    vbsp::g_disabled = false, vbsp::g_resetReq = false;
+    vbsp::ReleaseAll();
+    vbsp::g_passes = 1, vbsp::g_timing = 0;
+    return InjectCandidates(r.w.d, c, {16});
+  };
+  std::vector<std::vector<uint8_t>> many(34, r.vsDecoy);
+  many[0] = twin, many[33] = r.vsRight;  // the right one in the second batch
+  struct Case {
+    const char* what;
+    std::vector<std::vector<uint8_t>> cands;
+    ID3D11VertexShader* own;
+    int right;
+  } cases[] = {{"the wrong one first", {twin, r.vsRight, r.vsDecoy}, r.right, 1},
+               {"the wrong one last", {r.vsRight, twin}, r.right, 0},
+               {"the other shader DCS's, the wrong one first", {r.vsRight, twin}, twinVs, 1},
+               {"the wrong one first, the right one in the next batch", many, r.right, 33}};
+  for (Case& k : cases) {
+    bool ok = reset(k.cands), equal = true;
+    const uint64_t tied = run(k.own, near_, 64, 80, &equal);
+    int cand = -2;
+    int st = VsState(k.own, &cand);
+    Check(ok && equal && !tied && (st == 0 || st == 1) && cand == -1,
+          ("bbpk tie: " + std::string(k.what) + ": equal on every tree so far: none taken, DCS draws itself, picture stock").c_str());
+    const uint64_t packed = run(k.own, all, 64, 80, &equal);
+    st = VsState(k.own, &cand);
+    const uint64_t later = run(k.own, near_, 64, 3, &equal);
+    if (!(packed && st == 2 && cand == k.right)) printf("  packed %llu state %d cand %d\n", static_cast<unsigned long long>(packed), st, cand);
+    Check(packed && later == 3 && st == 2 && cand == k.right && equal,
+          ("bbpk tie: " + std::string(k.what) + ": told apart on other trees: DCS's own taken, picture equal").c_str());
+  }
+  {  // two builds of the same code: not a tie
+    bool ok = !old.empty() && reset({old, r.vsRight}), equal = true;
+    Check(ok && run(r.right, near_, 64, 40, &equal) && VsState(r.right, nullptr) == 2 && equal,
+          "bbpk tie: two builds of the same code are one candidate: packed, picture equal");
+  }
+  {  // a draw without trees proves nothing
+    bool ok = reset({twin}), equal = true;
+    const uint64_t none = run(r.right, near_, 0, 60, &equal);
+    const int before = VsState(r.right, nullptr);
+    run(r.right, all, 64, 60, &equal);
+    Check(ok && !none && (before == 0 || before == 1) && VsState(r.right, nullptr) == 3 && equal,
+          "bbpk tie: one candidate, draws without trees: not taken on them; the first trees prove it wrong");
+  }
+  {  // the draws to compare on
+    VsEntry v;
+    const int a = 0, b = 0;
+    bool ok = FreshDraw(v, &a, 0, 100) && FreshDraw(v, &a, 0, 100);  // the first round: any draw
+    v.rounds = 1;
+    ok = ok && !FreshDraw(v, &a, 0, 101) && FreshDraw(v, &a, 20, 101) && FreshDraw(v, &b, 0, 102) && !FreshDraw(v, &b, 0, 103) &&
+         FreshDraw(v, &a, 0, 100 + kTieFrames) && !FreshDraw(v, &a, 0, 101 + kTieFrames);
+    v.rounds = kTieRounds;
+    ok = ok && !FreshDraw(v, &a, 40, 102 + kTieFrames) && FreshDraw(v, &a, 40, 100 + 2 * kTieFrames);
+    Check(ok, "bbpk tie: another draw each round, the same again after 30 frames; after 64 rounds one per 30 frames");
+  }
+  vbsp::g_stride = 0, vbsp::g_packK = 0;
+  vbsp::ReleaseAll();
+  if (twinVs) twinVs->Release();
+  if (eshd::g_tiny) eshd::g_tiny->Release(), eshd::g_tiny = nullptr;
+  eshd::g_passLabel.erase(pass), eshd::g_passSsao.erase(pass);
+  eshd::g_ctx = savedCtx, eshd::g_dev = savedDev;
+  ptiming::g_topTid = savedTop;
+  ptiming::g_execFrame = savedFrame;
+  g_quadFrame = savedQuad;
+}
 // The live build path on this PC's own DCS shader cache (if present): the scan, the stream-output GS of every
 // candidate and the patched VS for K 16, created on WARP (what the payload's build thread does on DCS's device).
 void RealCacheTest() {
@@ -1541,6 +1666,7 @@ void Run() {
   PatchTests();
   ConfigureTests();
   WarpTests();
+  TieTests();
   RescanTests();
   CacheFolderTests();
   RealCacheTest();

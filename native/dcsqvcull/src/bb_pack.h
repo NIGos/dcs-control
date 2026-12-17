@@ -58,6 +58,11 @@
 //      candidate is DCS's when both wrote 6 x kProbeM triangles and every streamed byte is equal: that is also the
 //      proof that the packed draw reproduces DCS's vertices in DCS's primitive order for those instances. Batches of
 //      kProbeBatch candidates, one batch in flight, read back without waiting. No candidate equal: that VS stays stock.
+//      DCS's cache holds variants that agree on most trees (with and without the sway in the motion vectors: the same
+//      for a card, not for a grass mesh), so one draw is not enough: EVERY candidate is compared, those still equal are
+//      compared again on other draws, and DCS draws itself until one is left (2026-12-17; until 0.7.6 the first equal
+//      candidate in list order was taken). Builds of one source whose instructions are the same (CodeKey: vs_4_1 and
+//      vs_5_0) are one candidate here. A draw whose trees are all collapsed proves nothing.
 //  (d) the draw: DCS's VS, IB and slot-0 VB swapped for ours, DCS's argument buffer / offset replaced by our slot
 //      (early_shaders.h E_DrawIdxInd), everything of DCS's put back right after the draw.
 //
@@ -107,6 +112,8 @@ constexpr UINT kVBytes = 72;       // vertex bytes
 constexpr UINT kDefaultStride = 256;  // packed VB stride when [D3D] BillboardVbSpread is 0 (K1P: 256 spreads the fetch)
 constexpr UINT kProbeM = 64;       // instances per identification replay (a multiple of every accepted K)
 constexpr int kProbeBatch = 32;    // candidates per replay batch (79 on 2.9.31 + ATMOSX: 3 batches)
+constexpr int kTieRounds = 64;     // rounds at full pace while several candidates are equal; then one per kTieFrames
+constexpr uint64_t kTieFrames = 30;
 constexpr int kSlots = 1024;       // argument ring slots (68 billboard draws per frame in F1)
 constexpr int kMaxEnt = 256;       // billboard argument records converted by one dispatch (one pass execution)
 constexpr int kMirrors = 4;        // DCS argument buffers one dispatch reads (c_f1: one, InstanceManager2's)
@@ -325,6 +332,62 @@ inline bool PsReadsPrimitiveId(const uint8_t* b, size_t n) {
   for (const SigElem& e : in)
     if (e.sysval == 7 && e.rw) return true;
   return false;
+}
+// Whether a streamed triangle list has a tree that is there: a triangle of three different, finite positions with w not
+// 0. The instances past DCS's count are collapsed (w 0, or all on one point) whatever the shader does for a tree.
+inline bool AnyTree(const uint32_t* x, size_t words, size_t perV, int posAt) {
+  if (posAt < 0 || perV < 4) return false;
+  for (size_t v = 0; (v + 3) * perV <= words; v += 3) {
+    const uint32_t* p[3];
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+      p[i] = x + (v + i) * perV + posAt;
+      for (int k = 0; k < 4; ++k) ok = ok && (p[i][k] & 0x7f800000u) != 0x7f800000u;
+      ok = ok && (p[i][3] & 0x7fffffffu) != 0;
+    }
+    if (ok && memcmp(p[0], p[1], 16) && memcmp(p[1], p[2], 16) && memcmp(p[0], p[2], 16)) return true;
+  }
+  return false;
+}
+// What a shader computes, as bytes to compare: its signatures and its instructions, without what two builds of one
+// source differ in and no instruction reads: the program version, the raw / structured buffer flag, and the resource
+// type notes vs_5_0 puts on a load or a sample (the resource declarations, kept, say the same). Empty: not readable.
+inline std::vector<uint8_t> CodeKey(const std::vector<uint8_t>& b) {
+  std::vector<uint8_t> k;
+  const auto put = [&k](uint32_t w) { k.insert(k.end(), reinterpret_cast<uint8_t*>(&w), reinterpret_cast<uint8_t*>(&w) + 4); };
+  uint32_t o = 0, s = 0;
+  for (uint32_t cc : {FourCC('I', 'S', 'G', 'N'), FourCC('O', 'S', 'G', 'N')}) {
+    if (!FindChunk(b.data(), b.size(), cc, &o, &s)) return {};
+    put(s);
+    k.insert(k.end(), b.begin() + o, b.begin() + o + s);
+  }
+  if (!FindChunk(b.data(), b.size(), FourCC('S', 'H', 'E', 'X'), &o, &s) &&
+      !FindChunk(b.data(), b.size(), FourCC('S', 'H', 'D', 'R'), &o, &s))
+    return {};
+  std::vector<uint32_t> t(s / 4);
+  memcpy(t.data(), b.data() + o, t.size() * 4);
+  if (t.size() < 2 || t[1] < 2 || t[1] > t.size()) return {};
+  t.resize(t[1]);
+  for (size_t p = 2; p < t.size();) {
+    const uint32_t op = t[p] & 0x7ff;
+    const uint32_t L = op == 53 ? (p + 1 < t.size() ? t[p + 1] : 0) : (t[p] >> 24) & 0x7f;
+    if (!L || p + L > t.size()) return {};
+    if (op == 53) {  // a constant table: as it is
+      for (uint32_t i = 0; i < L; ++i) put(t[p + i]);
+    } else {
+      put(op == 106 ? t[p] & 0x00ffffff & ~(1u << 14) : t[p] & 0x00ffffff);
+      uint32_t i = 1;
+      for (bool ext = (t[p] >> 31) != 0; ext && i < L; ++i) {
+        ext = (t[p + i] >> 31) != 0;
+        const uint32_t kind = t[p + i] & 0x3f;
+        if (kind != 2 && kind != 3) put(t[p + i] & 0x7fffffff);  // 2, 3: resource dimension, return type
+      }
+      put(L - i);
+      for (; i < L; ++i) put(t[p + i]);
+    }
+    p += L;
+  }
+  return k;
 }
 // The stream-output declaration of a VS's output signature: every written component, register order, runs of
 // contiguous components. Semantic names point into `sig` (keep it alive). stride: bytes per vertex.
@@ -634,6 +697,9 @@ struct Cand {
   std::vector<SigElem> osgn;
   ID3D11GeometryShader* so = nullptr;  // pass-through GS with stream output of the candidate's outputs
   UINT soStride = 0;
+  int posAt = -1;             // the dword of a streamed vertex where SV_Position starts (4 components); -1: not found
+  std::vector<uint8_t> code;  // CodeKey
+  int same = 0;               // the first candidate of the set with the same code (itself: none before it)
   std::atomic<ID3D11VertexShader*> vs[kKs] = {};  // patched per K
 };
 std::vector<std::unique_ptr<Cand>> g_cands;  // filled before g_nCands is published, never resized after
@@ -729,7 +795,20 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
   }
   for (UINT cur = g_maxSoStride.load(); c->soStride > cur && !g_maxSoStride.compare_exchange_weak(cur, c->soStride);) {
   }
-  Cands(flat).push_back(std::move(c));
+  int at = 0;
+  for (const D3D11_SO_DECLARATION_ENTRY& e : decl) {
+    if (e.SemanticName && !_stricmp(e.SemanticName, "SV_Position") && e.ComponentCount == 4) c->posAt = at;
+    at += e.ComponentCount;
+  }
+  std::vector<std::unique_ptr<Cand>>& set = Cands(flat);
+  c->code = CodeKey(c->blob);
+  c->same = static_cast<int>(set.size());
+  for (size_t i = 0; i < set.size() && !c->code.empty(); ++i)
+    if (set[i]->code == c->code) {
+      c->same = set[i]->same;
+      break;
+    }
+  set.push_back(std::move(c));
   return true;
 }
 // The patched VS of every candidate of one set for K: made, failed.
@@ -1077,8 +1156,14 @@ struct VsEntry {
   bool flat = false;  // met in the flat shadow pass: probed against the flat set only (k16flat)
   int state = 0;  // 0 unknown, 1 probing, 2 identified, 3 no candidate equal, 4 refused (GS / SO bound by DCS)
   int cand = -1;
-  int next = 0;   // next candidate to probe
-  int matches = 0;
+  // The candidates are compared in rounds: `todo` still to compare in this one, `left` equal so far in it. A round over:
+  // `left` is the next round's `todo`, on other draws, until one is left.
+  bool begun = false;
+  std::vector<int> todo, left;
+  bool proven = true;  // this round: every equal candidate was read and had a tree that is not collapsed
+  int rounds = 0;      // rounds finished
+  std::vector<std::pair<const void*, UINT>> used;  // the draws compared so far (DCS's argument record)
+  uint64_t again = 0;                              // from this frame on a draw may be used again (the view has moved)
   // diagnostics of the probes (a VS no candidate reproduces): how the candidates failed
   int linked = 0, unlinkedRef = 0, unlinkedCand = 0;  // both streamed 6 x kProbeM triangles / DCS's VS did not / the candidate did not
   int best = -1;                                      // linked candidate with the fewest differing dwords
@@ -1372,6 +1457,99 @@ bool ProbeBuffers(ID3D11Device* d) {
   g_soBytes = bytes;
   return true;
 }
+// No candidate streams DCS's vertices: the VS stays unpacked, and why.
+void NoMatch(VsEntry& v, int n) {
+  std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
+  v.state = 3;
+  g_vsNoMatch.fetch_add(1, std::memory_order_relaxed);
+  if (v.flat) g_vsNoMatchFlat.fetch_add(1, std::memory_order_relaxed);
+  vbsp::Note("bb pack%s: DCS VS %p: none of %d candidates streams DCS's vertices: its draws stay unpacked "
+             "(a shader not in the cache or not a billboard shader: live 2.9.31 these were varyhouse5.1.decomposed "
+             "buildings, vertices fetched by SV_VertexID, drawn with a billboard-shaped IA state left bound)",
+             v.flat ? " flat" : "", static_cast<void*>(v.dcs), n);
+  // why: the stream output linked (same output signature) for `linked` candidates; DCS's own replay wrote nothing
+  // for `unlinkedRef` (its outputs do not match that candidate's signature); the patched candidate wrote nothing for
+  // `unlinkedCand`. The closest linked candidate: how many output dwords differ and where the first one is.
+  char where[200] = "no candidate linked: DCS's output signature is none of the cache's (variant not in the cache)";
+  if (v.best >= 0) {
+    Cand& bc = *cands[v.best];
+    std::vector<D3D11_SO_DECLARATION_ENTRY> decl;
+    UINT stride = 0;
+    SoDecl(bc.osgn, decl, &stride);
+    const UINT perV = bc.soStride / 4;
+    const UINT inV = perV ? static_cast<UINT>(v.bestFirst % perV) : 0;
+    const char* el = "?";
+    UINT at = 0;
+    for (const D3D11_SO_DECLARATION_ENTRY& e : decl) {
+      if (inV < at + e.ComponentCount) {
+        el = e.SemanticName;
+        break;
+      }
+      at += e.ComponentCount;
+    }
+    snprintf(where, sizeof(where), "closest #%d (%s): %llu of %llu dwords differ, first at vertex %llu dword %u (%s)",
+             v.best, bc.where.c_str(), static_cast<unsigned long long>(v.bestDiff),
+             static_cast<unsigned long long>(v.bestTotal), static_cast<unsigned long long>(perV ? v.bestFirst / perV : 0),
+             inV, el);
+  }
+  vbsp::Note("bb pack: DCS VS %p why: %d candidates linked and differ, DCS's replay wrote nothing with %d, the patched "
+             "candidate wrote nothing with %d; %s", static_cast<void*>(v.dcs), v.linked, v.unlinkedRef, v.unlinkedCand, where);
+  vbsp::Note("bb pack: DCS VS %p bindings at its billboard draw: %s", static_cast<void*>(v.dcs), v.ctx.c_str());
+}
+// Whether this draw is one to compare on: any in the first round, then one not used yet (its trees may tell apart what
+// the others could not), or any again after kTieFrames. Notes it as used.
+bool FreshDraw(VsEntry& v, const void* args, UINT argsOff, uint64_t frame) {
+  const std::pair<const void*, UINT> key{args, argsOff};
+  if (frame >= v.again || v.used.size() >= 256) {
+    v.used.clear();
+  } else if (v.rounds >= kTieRounds || (v.rounds && std::find(v.used.begin(), v.used.end(), key) != v.used.end())) {
+    return false;
+  }
+  if (v.used.empty()) v.again = frame + kTieFrames;
+  v.used.push_back(key);
+  return true;
+}
+// A round's last batch is in: one candidate left (or several builds of the same code): DCS's. None: stays unpacked.
+// Several: compared again on other draws, never chosen by their order; DCS draws itself meanwhile.
+void EndRound(VsEntry& v) {
+  std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
+  const int n = NCands(v.flat);
+  if (v.left.empty()) {
+    NoMatch(v, n);
+    return;
+  }
+  ++v.rounds;
+  int codes = 1;
+  for (size_t i = 1; i < v.left.size(); ++i) {
+    bool seen = false;
+    for (size_t k = 0; k < i; ++k) seen = seen || cands[v.left[k]]->same == cands[v.left[i]]->same;
+    codes += !seen;
+  }
+  if (codes == 1 && v.proven) {
+    v.cand = v.left[0];
+    v.state = 2;
+    (v.flat ? g_vsIdentFlat : g_vsIdent).fetch_add(1, std::memory_order_relaxed);
+    char more[96] = "";
+    if (v.left.size() > 1) snprintf(more, sizeof(more), "; %zu builds of the same code", v.left.size());
+    vbsp::Note("bb pack%s: DCS VS %p identified by output: candidate #%d (%s, %u-byte outputs) streams the same %u "
+               "triangles x 3 vertices stock and packed, the only one left of %d after %d round(s)%s", v.flat ? " flat" : "",
+               static_cast<void*>(v.dcs), v.cand, cands[v.cand]->where.c_str(), cands[v.cand]->soStride, 6 * kProbeM, n,
+               v.rounds, more);
+    return;
+  }
+  if (v.rounds == 1 || v.rounds == kTieRounds) {
+    std::string list;
+    for (size_t i = 0; i < v.left.size() && i < 8; ++i) list += (i ? " #" : "#") + std::to_string(v.left[i]);
+    vbsp::Note("bb pack%s: DCS VS %p: %d candidates of different code (%s%s)%s after %d round(s): DCS draws these trees itself, "
+               "compared again on other draws", v.flat ? " flat" : "", static_cast<void*>(v.dcs), codes, list.c_str(),
+               v.left.size() > 8 ? " ..." : "", v.proven ? " still equal" : " not settled, a draw without trees or not read,",
+               v.rounds);
+  }
+  v.todo.swap(v.left);
+  v.left.clear();
+  v.proven = true;
+  v.state = 0;
+}
 // One batch of candidates replayed on this draw's state into stream output (nothing rasterized); DCS's binding back.
 // vb / stride / off: DCS's slot-0 binding; ib / fmt / ibOff: DCS's index buffer.
 void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffer* vb, UINT stride, UINT off,
@@ -1387,12 +1565,17 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
   Probe& p = g_probe;
   p = Probe();
   p.vs = vsIdx;
-  while (p.n < kProbeBatch && v.next < n) {
-    const int ci = v.next++;
+  if (!v.begun) {
+    v.begun = true;
+    for (int ci = 0; ci < n; ++ci) v.todo.push_back(ci);
+  }
+  while (p.n < kProbeBatch && !v.todo.empty()) {
+    const int ci = v.todo.front();
+    v.todo.erase(v.todo.begin());
     if (cands[ci]->vs[ki].load()) p.cand[p.n++] = ci;
   }
-  if (!p.n) {
-    v.state = v.matches ? 2 : 3;
+  if (!p.n) {  // none of the rest has a vertex shader for this K
+    EndRound(v);
     return;
   }
   v.state = 1;
@@ -1473,12 +1656,14 @@ void PollProbe(Ctx* c) {
   Probe& p = g_probe;
   if (!p.live) return;
   D3D11_QUERY_DATA_SO_STATISTICS qr[kProbeBatch] = {}, qc[kProbeBatch] = {};
+  bool read[kProbeBatch] = {};  // both counts read: a candidate that could not be compared is not "different"
   for (int i = 0; i < p.n; ++i) {
     const HRESULT a = c->GetData(g_qRef[i], &qr[i], sizeof(qr[i]), D3D11_ASYNC_GETDATA_DONOTFLUSH);
     const HRESULT b = c->GetData(g_qCand[i], &qc[i], sizeof(qc[i]), D3D11_ASYNC_GETDATA_DONOTFLUSH);
     if (a == S_FALSE || b == S_FALSE) {
       if (++p.tries < 2000) return;
     }
+    read[i] = a == S_OK && b == S_OK;
   }
   VsEntry& v = g_vs[p.vs];
   std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
@@ -1492,17 +1677,20 @@ void PollProbe(Ctx* c) {
     if (SUCCEEDED(hb)) c->Unmap(g_stCand[i], 0);
     if ((ha == DXGI_ERROR_WAS_STILL_DRAWING || hb == DXGI_ERROR_WAS_STILL_DRAWING) && ++p.tries < 2000) return;
   }
-  int first = -1, equal = 0;
   for (int i = 0; i < p.n; ++i) {
     Cand& cd = *cands[p.cand[i]];
     const bool refOk = qr[i].NumPrimitivesWritten == want, candOk = qc[i].NumPrimitivesWritten == want;
     bool same = refOk && candOk;
+    if (!read[i]) {
+      v.left.push_back(p.cand[i]), v.proven = false;
+      continue;
+    }
     if (!refOk) ++v.unlinkedRef;
     else if (!candOk) ++v.unlinkedCand;
     else ++v.linked;
     if (same) {
       D3D11_MAPPED_SUBRESOURCE a{}, b{};
-      same = false;
+      bool compared = false, tree = false;
       if (SUCCEEDED(c->Map(g_stRef[i], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &a))) {
         if (SUCCEEDED(c->Map(g_stCand[i], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &b))) {
           const size_t words = static_cast<size_t>(want) * 3 * cd.soStride / 4;
@@ -1514,68 +1702,22 @@ void PollProbe(Ctx* c) {
               if (!diff) firstDiff = w;
               ++diff;
             }
-          same = diff == 0;
+          same = diff == 0, compared = true;
+          if (same) tree = AnyTree(x, words, cd.soStride / 4, cd.posAt);
           if (diff && diff < v.bestDiff) v.bestDiff = diff, v.bestTotal = words, v.bestFirst = firstDiff, v.best = p.cand[i];
           c->Unmap(g_stCand[i], 0);
         }
         c->Unmap(g_stRef[i], 0);
       }
-    }
-    if (same) {
-      ++equal;
-      if (first < 0) first = p.cand[i];
+      if (same) {
+        v.left.push_back(p.cand[i]);
+        v.proven = v.proven && compared && tree;
+      }
     }
   }
   p.live = false;
-  const int n = NCands(v.flat);
-  if (first >= 0) {
-    v.matches += equal;
-    v.cand = first;
-    v.state = 2;
-    (v.flat ? g_vsIdentFlat : g_vsIdent).fetch_add(1, std::memory_order_relaxed);
-    vbsp::Note("bb pack%s: DCS VS %p identified by output: candidate #%d (%s, %u-byte outputs) streams the same %u "
-               "triangles x 3 vertices stock and packed%s", v.flat ? " flat" : "",
-               static_cast<void*>(v.dcs), first, cands[first]->where.c_str(), cands[first]->soStride,
-               static_cast<unsigned>(want), equal > 1 ? " (more than one candidate of the batch equal: the first taken)" : "");
-  } else if (v.next >= n) {
-    v.state = 3;
-    g_vsNoMatch.fetch_add(1, std::memory_order_relaxed);
-    if (v.flat) g_vsNoMatchFlat.fetch_add(1, std::memory_order_relaxed);
-    vbsp::Note("bb pack%s: DCS VS %p: none of %d candidates streams DCS's vertices: its draws stay unpacked "
-               "(a shader not in the cache or not a billboard shader: live 2.9.31 these were varyhouse5.1.decomposed "
-               "buildings, vertices fetched by SV_VertexID, drawn with a billboard-shaped IA state left bound)",
-               v.flat ? " flat" : "", static_cast<void*>(v.dcs), n);
-    // why: the stream output linked (same output signature) for `linked` candidates; DCS's own replay wrote nothing
-    // for `unlinkedRef` (its outputs do not match that candidate's signature); the patched candidate wrote nothing for
-    // `unlinkedCand`. The closest linked candidate: how many output dwords differ and where the first one is.
-    char where[200] = "no candidate linked: DCS's output signature is none of the cache's (variant not in the cache)";
-    if (v.best >= 0) {
-      Cand& bc = *cands[v.best];
-      std::vector<D3D11_SO_DECLARATION_ENTRY> decl;
-      UINT stride = 0;
-      SoDecl(bc.osgn, decl, &stride);
-      const UINT perV = bc.soStride / 4;
-      const UINT inV = perV ? static_cast<UINT>(v.bestFirst % perV) : 0;
-      const char* el = "?";
-      UINT at = 0;
-      for (const D3D11_SO_DECLARATION_ENTRY& e : decl) {
-        if (inV < at + e.ComponentCount) {
-          el = e.SemanticName;
-          break;
-        }
-        at += e.ComponentCount;
-      }
-      snprintf(where, sizeof(where), "closest #%d (%s): %llu of %llu dwords differ, first at vertex %llu dword %u (%s)",
-               v.best, bc.where.c_str(), static_cast<unsigned long long>(v.bestDiff),
-               static_cast<unsigned long long>(v.bestTotal), static_cast<unsigned long long>(perV ? v.bestFirst / perV : 0),
-               inV, el);
-    }
-    vbsp::Note("bb pack: DCS VS %p why: %d candidates linked and differ, DCS's replay wrote nothing with %d, the patched "
-               "candidate wrote nothing with %d; %s", static_cast<void*>(v.dcs), v.linked, v.unlinkedRef, v.unlinkedCand, where);
-    vbsp::Note("bb pack: DCS VS %p bindings at its billboard draw: %s", static_cast<void*>(v.dcs), v.ctx.c_str());
-  } else {
-    v.state = 0;  // next batch at a later draw of this VS
-  }
+  if (v.todo.empty()) EndRound(v);
+  else v.state = 0;  // the next batch at a later draw of this VS
 }
 void PollArgs(Ctx* c) {
   for (size_t i = 0; i < g_argChecks.size();) {
@@ -1879,7 +2021,8 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
     Stock(c_stockMesh, flat);
     return false;
   }
-  if (v.state == 0 && !g_probe.live) IssueProbe(c, d, vi, ki, *m, vb, vbStride, vbOff, ib, ibFmt, ibOff);
+  if (v.state == 0 && !g_probe.live && FreshDraw(v, args, argsOff, frame))
+    IssueProbe(c, d, vi, ki, *m, vb, vbStride, vbOff, ib, ibFmt, ibOff);
   ID3D11VertexShader* ours = v.state == 2 && v.cand >= 0 ? Cands(v.flat)[v.cand]->vs[ki].load() : nullptr;
   if (!ours) {
     vs->Release();
