@@ -254,6 +254,7 @@ struct Pipe {
   bool flight = false;
   int vpCut = 0;
   bool hudOn = true, helmetOn = true, mfdOn = true, nvgPass = false;
+  bool hasHelmet = true;
   float alphaBefore = 0;  // (unused: the scene's alpha is 0)
   double yaw = 0;
   cmask::XrFrameInfo xi{};
@@ -369,7 +370,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
       const cmask::sym::Box m{true, fo.hud[v].x1 + 1, fo.hud[v].y1 - 8, fo.hud[v].x1 + 6, fo.hud[v].y1 + 3};
       DrawRect(r, v, cmask::sym::Clip(m, int(kOW[v]), int(kOH[v])), 1, mfdCol, r.bMfd);
     }
-    if (v & 1) {
+    if (p.hasHelmet && (v & 1)) {
       cmask::sym::Record(v, 2);
       cmask::sym::Record(v, 2);
       if (p.helmetOn) DrawRect(r, v, HelBox(v), 2, helCol, r.bHud);

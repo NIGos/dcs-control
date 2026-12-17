@@ -188,7 +188,7 @@ def angle(q):
 
 def helmet(lines, t0=None, t1=None):
     """Right-eye geometric residual on adjacent, matched S/R submissions.
-    Counterfactual +/- lookup tests retain sign. No claim about actual scanout."""
+    A model check only. Neither sign nor runtime reprojection is observed."""
     modes, pairs, syn, draws = [], [], None, {}
     for line in lines:
         if 'op=presenter_submission ' in line and line.rstrip().endswith(' c=0'):
@@ -208,7 +208,7 @@ def helmet(lines, t0=None, t1=None):
             syn = None
         elif result == 12:
             syn = (key, unpack_quat(value), tag)
-        elif result in (14, 15):
+        elif result in (14, 15, 16, 17):
             # Draw records precede handoff, sometimes by several log events.
             # Bound unmatched entries after dropped submissions.
             draws.setdefault(key, {})[result] = (unpack_quat(value), tag)
@@ -220,13 +220,20 @@ def helmet(lines, t0=None, t1=None):
                 ds, dr = syn[1], unpack_quat(value)
                 s, r = int32(syn[2]) / 1000, int32(tag) / 1000
                 miss = lambda q: angle(product(inv(dr), product(ds, q)))
+                mode = (tag >> 32) & 255
                 for layer, (lookup, flags) in layers.items():
-                    if 0 < r - s < 50:
-                        pairs.append(dict(ms=ms, mode=(tag >> 32) & 255, relative=bool(syn[2] >> 40 & 1),
+                    if layer in (14, 15) and 0 < r - s < 50:
+                        base = layers.get(layer + 2)
+                        baseline = miss(inv(base[0])) if base else None
+                        noise = angle(product(ds, inv(base[0]))) if base else None
+                        pairs.append(dict(ms=ms, mode=mode, source_time=key, sweep=len(modes),
+                                          baseline=baseline, forecast_error=noise, omitted=mode == 5,
+                                          relative=bool(syn[2] >> 40 & 1),
                                           layer='focus' if layer == 15 else 'periphery/stereo',
                                           rotated=bool(flags & 1), current=bool(flags & 2),
                                           synthetic_ms=s, real_ms=r, uncorrected=angle(product(inv(dr), ds)),
-                                          residual=miss(inv(lookup)), opposite=miss(lookup),
+                                          residual=None if mode == 5 else miss(inv(lookup)),
+                                          opposite=None if mode == 5 else miss(lookup),
                                           real_drag=angle(dr), synthetic_drag=angle(ds)))
             syn = None
     summary = []
@@ -234,11 +241,49 @@ def helmet(lines, t0=None, t1=None):
         rows = [p for p in pairs if p['mode'] == mode and p['layer'] == layer]
         row = dict(mode=mode, layer=layer, pairs=len(rows), relative=sum(p['relative'] for p in rows),
                    rotated=sum(p['rotated'] for p in rows), current=sum(p['current'] for p in rows))
-        for name in ('real_ms', 'synthetic_ms', 'real_drag', 'synthetic_drag', 'residual', 'uncorrected', 'opposite'):
-            values = sorted(p[name] for p in rows)
+        for name in ('real_ms', 'synthetic_ms', 'real_drag', 'synthetic_drag', 'residual', 'uncorrected', 'opposite',
+                     'baseline', 'forecast_error'):
+            values = sorted(p[name] for p in rows if p[name] is not None)
+            if not values:
+                continue
             row[name] = dict(median=statistics.median(values), p90=values[math.ceil(.9*len(values))-1])
         summary.append(row)
-    return dict(switches=modes, summary=summary, pairs=pairs)
+    return dict(switches=modes, summary=summary, pairs=pairs, timing=helmet_timing(pairs, modes))
+
+
+def helmet_timing(pairs, switches):
+    """Q? B only. Pair both right-eye layers and score the same baseline on either setting."""
+    grouped = {}
+    for p in pairs:
+        sweep = p['sweep']
+        if not sweep or p['mode'] not in (1, 2):
+            continue
+        switch = switches[sweep-1]
+        if p['mode'] != switch['mode'] or p['ms'] - switch['ms'] < 3000:
+            continue
+        if not (p['current'] and p['rotated'] and p['baseline'] is not None
+                and (p['mode'] == 1 or p['relative']) and 10 <= p['real_ms'] - p['synthetic_ms'] <= 12
+                and 0.45 <= p['uncorrected'] <= 0.90):
+            continue
+        grouped.setdefault((sweep, p['source_time']), {})[p['layer']] = p
+
+    def p90(values):
+        return sorted(values)[math.ceil(.9 * len(values))-1] if values else None
+
+    matched = [(sweep, views) for (sweep, _), views in grouped.items() if len(views) == 2]
+    error = p90([max(p['forecast_error'] for p in views.values()) for _, views in matched])
+    threshold = max(.12, 3 * (error or 0))
+    scores = []
+    for i, switch in enumerate(switches, 1):
+        if switch['mode'] not in (1, 2):
+            continue
+        rows = [views for sweep, views in matched if sweep == i]
+        scored = [views for views in rows if all(p['baseline'] >= threshold for p in views.values())]
+        scores.append(dict(sweep=i, mode=switch['mode'], matched=len(rows), scored=len(scored),
+                           sufficient=len(scored) >= 100,
+                           p90={layer: p90([views[layer]['residual'] for views in scored])
+                                for layer in ('focus', 'periphery/stereo')}))
+    return dict(forecast_p90=error, threshold_deg=threshold, sweeps=scores)
 
 
 def helmet_pixels(lines):
@@ -254,6 +299,10 @@ def helmet_pixels(lines):
         key = (int(fields['flags']), int(fields['view']))
         row = counts.setdefault(key, dict(flags=key[0], view=key[1], samples=0))
         row['samples'] += 1
+        if 'strip' in fields:
+            strip = int(fields['strip'])
+            if 0 <= strip < 16:
+                row['strip_mask'] = row.get('strip_mask', 0) | (1 << strip)
         for k in names[2:]:
             row[k] = row.get(k, 0) + int(fields[k])
     return list(counts.values())
@@ -286,6 +335,8 @@ def main(argv=None):
         print('Helmet switch', entry)
     for row in right['summary']:
         print('Right eye (ms, degrees)', row)
+    if right['timing']['sweeps']:
+        print('Timing eligibility (degrees)', right['timing'])
     for row in right.get('pixels', []):
         print('Helmet pixels', row)
     if not windows and right['pairs']:

@@ -1,24 +1,40 @@
-0242: helmet pair-relative display rotation, right-eye diagnostics and four-mode comparison.
+0242: helmet pair-relative display rotation, right-eye diagnostics and five-mode comparison.
 
 diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
-index 9d70140c..35d1ad20 100644
+index 9d70140c..1c4416bb 100644
 --- a/include/xrfg/d3d12_frame_synthesizer.hpp
 +++ b/include/xrfg/d3d12_frame_synthesizer.hpp
-@@ -840,6 +840,9 @@ struct D3D12HudDisplayPoses {
+@@ -840,6 +840,11 @@ struct D3D12HudDisplayPoses {
      bool requested{};
      std::array<bool, 2> valid{};
      std::array<std::array<Quaternion, 2>, 2> eyes{};
 +    bool relative{};
 +    std::array<Quaternion, 2> real{};
 +    std::uint64_t trace_time{}; // 0242: pair id while pose_drift is on
++    std::uint64_t trial_time{};
++    unsigned mode{}, reserve_views{};
  };
  
  // DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`). Given, the pair's fractions are taken as
 diff --git a/include/xrfg/helmet_head_lock.hpp b/include/xrfg/helmet_head_lock.hpp
-index 984af3e3..41c1286d 100644
+index 984af3e3..0fe8e972 100644
 --- a/include/xrfg/helmet_head_lock.hpp
 +++ b/include/xrfg/helmet_head_lock.hpp
-@@ -228,4 +228,28 @@ struct Quat {
+@@ -29,11 +29,13 @@
+ // a skip-led frame reads the slot it is shown in. Free cadence's slot frames, primes and repeats are not recorded.
+ // Header only, free of Windows, D3D and OpenXR; not thread safe (the layer holds a lock around a session's tracker).
+ #include <algorithm>
++#include <atomic>
+ #include <array>
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
+ #include <optional>
++#include <utility>
+
+ namespace xrfg::helmet_head_lock {
+
+@@ -228,4 +230,86 @@ struct Quat {
      return 2.0 * std::atan2(v, std::fabs(static_cast<double>(q.w))) * 57.295779513082320876798;
  }
  
@@ -39,23 +55,94 @@ index 984af3e3..41c1286d 100644
 +    return enc(q.x) | (enc(q.y) << 21) | (enc(q.z) << 42);
 +}
 +
-+// Private OFXR_HelmetControlV1 poll. The v1 atlas contract stays unchanged.
-+constexpr unsigned whole = 1, relative = 2, unlocked = 4, diagnostics = 8, armed = 16;
++// Private V2 poll. V1 engines cannot acknowledge the backup handshake.
++// A V2 reader and writer verify both magic values before enabling a trial.
++constexpr unsigned whole = 1, relative = 2, unlocked = 4, diagnostics = 8, armed = 16, omit = 32, reserve = 64;
++constexpr unsigned query = 0x48420000u, reply = 0x52420000u;
 +constexpr unsigned mode_flags(unsigned mode) noexcept {
-+    return mode == 2 ? relative : mode == 3 ? whole | relative : mode == 4 ? unlocked : 0;
++    return mode == 2 ? relative : mode == 3 ? whole | relative : mode == 4 ? unlocked : mode == 5 ? omit : 0;
 +}
-+constexpr unsigned next_mode(unsigned mode) noexcept { return mode >= 4 ? 1 : mode + 1; }
++constexpr unsigned next_mode(unsigned mode) noexcept {
++    return mode == 1 ? 2 : mode == 2 ? 4 : mode == 4 ? 5 : mode == 5 ? 3 : 1;
++}
++
++// One DCS session. Each focus synthesizer acknowledges its own backup pair.
++// Submitters tag actual re-adds by the source XrTime, before queueing S and R.
++struct Trial {
++    std::atomic<unsigned> views{}, ready{};
++    std::atomic<bool> failed{};
++    std::array<std::atomic<std::uint64_t>,4> drew{};
++    void reset() noexcept {
++        views.store(0);
++        ready.store(0);
++        failed.store(false);
++        for (auto& time : drew) time.store(0);
++    }
++    unsigned poll(unsigned request, unsigned flags) noexcept {
++        if ((request & ~15u) != query) return 0;
++        const unsigned seen = request & 15u;
++        if (!seen) { reset(); return reply; }
++        views.store(seen);
++        const unsigned focus = seen & 12u;
++        if ((flags & whole) && !(flags & armed)) flags |= reserve;
++        if (!focus || failed.load() || (ready.load() & focus) != focus) flags &= ~whole;
++        return reply | flags;
++    }
++    bool confirmed(unsigned mode, std::uint64_t time) const noexcept {
++        const auto seen = views.load();
++        if (!mode || !time || !seen || (mode == 3 && (!(seen & 12u) || failed.load()))) return false;
++        for (unsigned v = 0; v < drew.size(); ++v)
++            if ((seen & (1u << v)) && drew[v].load() != time) return false;
++        return true;
++    }
++};
++inline Trial trial;
++inline std::atomic<int> fail_reserve_role_for_tests{-1};
++constexpr bool needs_real(unsigned flags, unsigned views) noexcept {
++    return (flags & relative) && views;
++}
++constexpr unsigned reserve_mask(unsigned mode, unsigned options, unsigned views) noexcept {
++    return (mode || (options & whole)) ? views & 12u : 0;
++}
++
++// Make both replacements before retiring either working backup. On failure
++// the temporary references die here and standard extraction can continue.
++template<class Pair, class Make, class Publish>
++bool grow_pair(Pair& active, Make make, Publish publish) {
++    Pair staged{};
++    for (unsigned i = 0; i < staged.size(); ++i)
++        if (!make(i, staged[i])) return false;
++    for (unsigned i = 0; i < staged.size(); ++i)
++        if (staged[i]) {
++            publish(i, staged[i]);
++            active[i] = std::move(staged[i]);
++        }
++    return true;
++}
 +
  }  // namespace xrfg::helmet_head_lock
+diff --git a/include/xrfg/hud_symbology.hpp b/include/xrfg/hud_symbology.hpp
+index 7c525b6f..c8b7dae0 100644
+--- a/include/xrfg/hud_symbology.hpp
++++ b/include/xrfg/hud_symbology.hpp
+@@ -135,6 +135,7 @@ struct HudRotation {
+     // in its own frame. Needs the tangents above; takes the place of
+     // `helmet_by_tangents` (identity: the same mapping).
+     bool helmet_rotate{};
++    bool omit_helmet{}; // 0242, synthetic outputs only
+     std::array<float, 4> helmet_to_source{0.0F, 0.0F, 0.0F, 1.0F};
+ };
+
 diff --git a/include/xrfg/openxr_fps_overlay.hpp b/include/xrfg/openxr_fps_overlay.hpp
-index 313bc5d3..a35184d9 100644
+index 313bc5d3..b02ca377 100644
 --- a/include/xrfg/openxr_fps_overlay.hpp
 +++ b/include/xrfg/openxr_fps_overlay.hpp
-@@ -55,6 +55,7 @@ public:
+@@ -55,6 +55,8 @@ public:
      // is not read.
      using FgModeKeyHandler = std::function<std::string()>;
      void set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept;
-+    bool set_helmet_key_handler(FgModeKeyHandler handler) noexcept;
++    using HelmetKeyHandler = std::function<std::string(bool)>;
++    bool set_helmet_key_handler(HelmetKeyHandler handler) noexcept;
      // Whether the diagnostic panel is currently toggled on (session only).
      [[nodiscard]] bool diagnostic_visible() const noexcept;
      // Called on the application's end-frame thread, not the presenter thread.
@@ -75,10 +162,116 @@ index dc293381..ef2cde32 100644
  ; eye no longer waits for the other's, with the same pixels. 1 on, 0 off
  ; (default). Read when the game starts its session.
 diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
-index 54b886c4..c62c6610 100644
+index 54b886c4..da16c24b 100644
 --- a/src/d3d12/d3d12_frame_synthesizer.cpp
 +++ b/src/d3d12/d3d12_frame_synthesizer.cpp
-@@ -7695,8 +7695,11 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -2636,6 +2636,7 @@ struct D3D12FrameSynthesizer::Impl {
+     // cleaned) without its synthesis list (which puts it back) yet.
+     std::array<ComPtr<ID3D12Resource>, 2> hud_backup{};
+     std::array<std::uint64_t, 2> hud_backup_bytes{};
++    unsigned helmet_reserved{};
+     bool hud_restore_armed{};
+     // DCS Control (0056): the pair being submitted's removal and restore, as
+     // far as the flight log is concerned (result=24): a removal in place
+@@ -7080,16 +7081,18 @@ struct D3D12FrameSynthesizer::Impl {
+     // backup made again is logged again (result=22, replacing the old one in
+     // the owner's total); slots whose pairs used the old one keep it alive.
+     // False (for the session, as 0049's clean copies) where one cannot be.
+-    [[nodiscard]] bool ensure_hud_backups(UINT width, UINT height, UINT views) noexcept {
+-        for (std::size_t role = 0; role < hud_backup.size(); ++role) {
++    [[nodiscard]] bool ensure_hud_backups(UINT width, UINT height, UINT views, bool optional = false,
++        bool prewarm = false) noexcept {
++        const auto make = [&](unsigned role, ComPtr<ID3D12Resource>& made) {
+             ComPtr<ID3D12Resource>& backup = hud_backup[role];
+             D3D12_RESOURCE_DESC old{};
+             if (backup) {
+                 old = backup->GetDesc();
+                 if (old.Width >= width && old.Height >= height && old.DepthOrArraySize >= views) {
+-                    continue;
++                    return true;
+                 }
+             }
++            if (prewarm && helmet_head_lock::fail_reserve_role_for_tests.load() == static_cast<int>(role)) return false;
+             const UINT made_width = std::max<UINT>(
+                 hud_clean_window_side(width, static_cast<UINT>(image_description.Width)), static_cast<UINT>(old.Width));
+             const UINT made_height =
+@@ -7099,18 +7102,22 @@ struct D3D12FrameSynthesizer::Impl {
+                 made_width, made_height, hud_typeless_format(view_format), D3D12_RESOURCE_FLAG_NONE);
+             description.DepthOrArraySize =
+                 static_cast<UINT16>(std::max<UINT>(std::max<UINT>(views, 1U), old.DepthOrArraySize));
+-            ComPtr<ID3D12Resource> made;
+             if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                     D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(made.GetAddressOf())))) {
+-                hud_passes_failed = true;
+                 return false;
+             }
+             made->SetName(L"OFXR HUD Symbology Window Backup");
+-            hud_backup_bytes[role] = log_hud_allocation(HudAllocationKind::clean_window, description,
+-                static_cast<std::uint32_t>(role) + 1U, D3D12_HEAP_TYPE_DEFAULT, hud_backup_bytes[role]);
+-            backup = std::move(made);
++            return true;
++        };
++        const bool ok = helmet_head_lock::grow_pair(hud_backup, make, [&](unsigned role, const auto& made) {
++            hud_backup_bytes[role] = log_hud_allocation(HudAllocationKind::clean_window, made->GetDesc(),
++                role + 1U, D3D12_HEAP_TYPE_DEFAULT, hud_backup_bytes[role]);
++        });
++        if (!ok) {
++            if (optional) helmet_head_lock::trial.failed.store(true);
++            else hud_passes_failed = true;
+         }
+-        return true;
++        return ok;
+     }
+
+     // DCS Control (0055): the slot's restore list (the NVIDIA path), made at
+@@ -7309,10 +7316,24 @@ struct D3D12FrameSynthesizer::Impl {
+         if (needed_views == 0) {
+             return true; // no rectangle: nothing taken out, nothing to put back
+         }
+-        if (!ensure_hud_backups(needed_width, needed_height, needed_views)) {
++        // 0242: standard pair first, then optional full-image backups. Never
++        // latch the session failure on a wide frame crossing a layout change.
++        const bool wide = pair_hud_display.reserve_views && (foveated_focus_layer() || !foveated_linked());
++        if (!ensure_hud_backups(needed_width, needed_height, needed_views, wide)) {
+             hud_pair.in_place = false;
+             return false;
+         }
++        if (wide && !helmet_head_lock::trial.failed.load()) {
++            unsigned mask = 0;
++            for (UINT i = 0; i < current_source.view_count; ++i) {
++                const auto eye = cockpit_mask_eye(current_source.views[i], i);
++                if (eye < 2) mask |= (4U << eye) & pair_hud_display.reserve_views;
++            }
++            if ((mask & ~helmet_reserved) &&
++                ensure_hud_backups(width, height, current_source.view_count, true, true)) helmet_reserved |= mask;
++            if (mask && (helmet_head_lock::trial.ready.load() & mask) != mask)
++                helmet_head_lock::trial.ready.fetch_or(mask & helmet_reserved);
++        }
+         slot.hud_backups = hud_backup;
+         if (backend == D3D12OpticalFlowBackend::nvidia) {
+             const bool recorded = ensure_hud_restore_list(slot) &&
+@@ -7524,6 +7545,13 @@ struct D3D12FrameSynthesizer::Impl {
+             }
+             return;
+         }
++        // Full clean copies already cover the entire image.
++        if (pair_hud_display.reserve_views && (foveated_focus_layer() || !foveated_linked())) {
++            for (UINT i = 0; i < view_count; ++i) {
++                const auto eye = cockpit_mask_eye(target_views[i], i);
++                if (eye < 2) helmet_head_lock::trial.ready.fetch_or(pair_hud_display.reserve_views & (4U << eye));
++            }
++        }
+         int previous_entry = -1;
+         for (int entry = 0; entry < static_cast<int>(hud_clean.size()); ++entry) {
+             if (hud_clean[entry].serial != 0 && hud_clean[entry].serial == previous_source.ticket.serial &&
+@@ -7689,14 +7717,18 @@ struct D3D12FrameSynthesizer::Impl {
+                 // DCS Control (0230): the helmet symbology head-locked on the
+                 // headset, from the eye's predicted orientation at this
+                 // output's display time (none: as above).
++                rotation.omit_helmet = pair_hud_display.mode == 5 && !output_is_current(output);
+                 bool helmet_locked = false;
+                 double helmet_angle = 0.0;
+                 if (!output_is_current(output) && output < pair_hud_display.valid.size() &&
                      pair_hud_display.valid[output] && eye < 2U) {
                      const Quaternion& display = pair_hud_display.eyes[output][eye];
                      const Quaternion& target = target_views[index].pose.orientation;
@@ -92,11 +285,39 @@ index 54b886c4..c62c6610 100644
                          rotation.helmet_rotate = true;
                          rotation.helmet_to_source = {q->x, q->y, q->z, q->w};
                          rotation.helmet_by_tangents = false;
-@@ -7711,6 +7714,14 @@ struct D3D12FrameSynthesizer::Impl {
+@@ -7711,6 +7743,42 @@ struct D3D12FrameSynthesizer::Impl {
                      srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
                      hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
                      clean, rotation, with_alpha, &helmet_rotated);
++                if (pair_hud_display.trial_time && eye < 2 && output == 0 && recorded && from_current) {
++                    const unsigned mode = pair_hud_display.mode;
++                    const bool correct = mode == 5 ? rotation.omit_helmet : mode == 4 ? !helmet_rotated :
++                        helmet_rotated && (mode == 1 || pair_hud_display.relative);
++                    for (unsigned v = eye; correct && v < 4; v += 2) {
++                        if (foveated_linked() && (v >= 2) != foveated_focus_layer()) continue;
++                        const auto& m = frame.hud_symbology.views[v];
++                        if (!m.present) continue;
++                        if (mode == 3 && v >= 2) {
++                            const auto full = [](const auto& view) {
++                                return view.present && view.window_width == view.out_width &&
++                                    view.window_height == view.out_height;
++                            };
++                            if (!full(m) || !full(previous_frame->hud_symbology.views[v])) continue;
++                        }
++                        helmet_head_lock::trial.drew[v].store(pair_hud_display.trial_time);
++                    }
++                }
 +                if (pair_hud_display.trace_time && eye == 1 && output == 0 && recorded) {
++                    // Baseline lookup also in mode 2/3, to score the same
++                    // predicted 0230 split on these very pairs.
++                    if (pair_hud_display.valid[0]) {
++                        const auto& s = pair_hud_display.eyes[0][1];
++                        const auto& t = target_views[index].pose.orientation;
++                        if (const auto base = helmet_head_lock::target_to_display({s.x,s.y,s.z,s.w}, {t.x,t.y,t.z,t.w}))
++                            bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
++                                foveated_focus_layer() ? 17 : 16, pair_hud_display.trace_time,
++                                helmet_head_lock::pack(*base), 0);
++                    }
 +                    const auto& q = rotation.helmet_to_source;
 +                    const auto actual = helmet_rotated ? helmet_head_lock::Quat{q[0], q[1], q[2], q[3]}
 +                                                       : helmet_head_lock::Quat{};
@@ -107,22 +328,55 @@ index 54b886c4..c62c6610 100644
                  if (recorded && current->counters) {
                      (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
                          .fetch_add(1U, std::memory_order_relaxed);
+diff --git a/src/d3d12/hud_symbology.cpp b/src/d3d12/hud_symbology.cpp
+index 97998cf1..58309934 100644
+--- a/src/d3d12/hud_symbology.cpp
++++ b/src/d3d12/hud_symbology.cpp
+@@ -597,6 +597,7 @@ bool D3D12HudSymbologyPasses::record_readd(ID3D12GraphicsCommandList* list, std:
+         constants.target_tangents = rotation.target_tangents;
+         constants.source_tangents = rotation.source_tangents;
+     }
++    if (rotation.omit_helmet) constants.flags |= 128U;
+     if (helmet_rotate) { // DCS Control (0230)
+         constants.flags |= kFlagHelmetRotate;
+         constants.helmet_to_source = rotation.helmet_to_source;
+diff --git a/src/d3d12/hud_symbology.hlsl b/src/d3d12/hud_symbology.hlsl
+index 165b29d5..5a887589 100644
+--- a/src/d3d12/hud_symbology.hlsl
++++ b/src/d3d12/hud_symbology.hlsl
+@@ -234,7 +234,7 @@ void readd_parts(float2 uv, out float4 collimated, out float2 collimated_uv, out
+         helmet_uv = same_tangent_uv(uv);
+     }
+     helmet = float4(0.0, 0.0, 0.0, 0.0);
+-    if (helmet_visible) {
++    if (helmet_visible && (Flags & 128u) == 0u) { // 0242: omit class 2 in both additive and coverage paths
+         helmet = eye_emission(helmet_uv, 4u);
+     }
+ }
 diff --git a/src/layer/openxr_fps_overlay.cpp b/src/layer/openxr_fps_overlay.cpp
-index c2312a73..88340ea3 100644
+index c2312a73..81ad506f 100644
 --- a/src/layer/openxr_fps_overlay.cpp
 +++ b/src/layer/openxr_fps_overlay.cpp
-@@ -125,6 +125,10 @@ struct OpenXrFpsOverlay::Impl {
+@@ -125,6 +125,11 @@ struct OpenXrFpsOverlay::Impl {
      int fg_joystick{-1};
      bool fg_was_down{};
      FgModeKeyHandler fg_handler;
 +    DiagnosticHotkey helmet_hotkey;
 +    int helmet_joystick{-1};
 +    bool helmet_was_down{};
-+    FgModeKeyHandler helmet_handler;
++    HelmetKeyHandler helmet_handler;
++    bool helmet_flash{};
      std::string flash_text;
      std::int64_t flash_until{};
      [[nodiscard]] bool flashing(std::int64_t now) const noexcept { return flash_until != 0 && now < flash_until; }
-@@ -626,6 +630,18 @@ struct OpenXrFpsOverlay::Impl {
+@@ -620,12 +625,26 @@ struct OpenXrFpsOverlay::Impl {
+             fg_was_down = down;
+             if (pressed && game_in_foreground()) {
+                 try {
++                    helmet_flash = false;
+                     flash_text = fg_handler();
+                     flash_until = now + 2'500'000'000LL;
+                     next_refresh = now;
                  } catch (...) {}
              }
          }
@@ -132,7 +386,8 @@ index c2312a73..88340ea3 100644
 +            helmet_was_down = down;
 +            if (pressed && game_in_foreground()) {
 +                try {
-+                    flash_text = helmet_handler();
++                    helmet_flash = true;
++                    flash_text = helmet_handler(true);
 +                    flash_until = now + 2'500'000'000LL;
 +                    next_refresh = now;
 +                } catch (...) {}
@@ -141,7 +396,17 @@ index c2312a73..88340ea3 100644
          // Its line gone: drawn again (or taken away) at once.
          if (flash_until != 0 && now >= flash_until) {
              flash_until = 0;
-@@ -877,6 +893,7 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
+@@ -633,6 +652,9 @@ struct OpenXrFpsOverlay::Impl {
+             next_refresh = now;
+         }
+         if (now < next_refresh) return false;
++        if (helmet_flash && flashing(now)) {
++            try { flash_text = helmet_handler(false); } catch (...) {}
++        }
+         next_refresh = now + 250'000'000;
+         return true;
+     }
+@@ -877,6 +899,7 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
      impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
      // DCS Control (0228): the frame generation key (read once a handler is set).
      if (!parse_diagnostic_hotkey(environment("DCSVR_FG_HOTKEY"), impl_->fg_hotkey)) impl_->fg_hotkey = {};
@@ -149,7 +414,7 @@ index c2312a73..88340ea3 100644
      // DCS Control (0227): a joystick button for the panel's key.
      try {
          auto joysticks = std::make_unique<JoystickButtons>();
-@@ -884,6 +901,8 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
+@@ -884,6 +907,8 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
              impl_->hotkey_joystick = joysticks->watch(impl_->hotkey.joy_vendor, impl_->hotkey.joy_product, impl_->hotkey.joy_button);
          if (impl_->fg_hotkey.joystick()) // DCS Control (0228)
              impl_->fg_joystick = joysticks->watch(impl_->fg_hotkey.joy_vendor, impl_->fg_hotkey.joy_product, impl_->fg_hotkey.joy_button);
@@ -158,11 +423,11 @@ index c2312a73..88340ea3 100644
          if (joysticks->start()) impl_->joysticks = std::move(joysticks);
      } catch (...) {}
  }
-@@ -956,6 +975,14 @@ void OpenXrFpsOverlay::set_fg_mode_key_handler(FgModeKeyHandler handler) noexcep
+@@ -956,6 +981,14 @@ void OpenXrFpsOverlay::set_fg_mode_key_handler(FgModeKeyHandler handler) noexcep
      try { std::scoped_lock lock(impl_->mutex); impl_->fg_handler = std::move(handler); }
      catch (...) {}
  }
-+bool OpenXrFpsOverlay::set_helmet_key_handler(FgModeKeyHandler handler) noexcept {
++bool OpenXrFpsOverlay::set_helmet_key_handler(HelmetKeyHandler handler) noexcept {
 +    try {
 +        std::scoped_lock lock(impl_->mutex);
 +        if (!impl_->helmet_hotkey.set()) return false;
@@ -174,19 +439,18 @@ index c2312a73..88340ea3 100644
      std::scoped_lock lock(impl_->mutex);
      return impl_->toggle.visible();
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index d551f110..4e7f2084 100644
+index d551f110..65727ecf 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
-@@ -1256,11 +1256,23 @@ void busy_fence_watch_sink(std::uint64_t elapsed_us, std::uint64_t a, std::uint6
+@@ -1256,11 +1256,22 @@ void busy_fence_watch_sink(std::uint64_t elapsed_us, std::uint64_t a, std::uint6
      }
  }
  
 +// 0242: process-local producer handshake. No pointers cross the DLL boundary.
 +// One active DCS session. The producer polls on its config thread and reports
-+// whether a HELMET run was seen in this mission (no extra locate otherwise).
++// which views have changed helmet pixels this mission (no extra locate otherwise).
 +namespace hl0242 = xrfg::helmet_head_lock;
 +std::atomic<unsigned> helmet_control{};
-+std::atomic<bool> helmet_seen{};
 +std::atomic<void*> helmet_owner{};
  struct SessionState {
      explicit SessionState(std::shared_ptr<Dispatch> next_dispatch)
@@ -196,22 +460,22 @@ index d551f110..4e7f2084 100644
 +        void* owner = this;
 +        if (helmet_owner.compare_exchange_strong(owner, nullptr)) {
 +            helmet_control.store(0);
-+            helmet_seen.store(false);
++            hl0242::trial.reset();
 +        }
          // Its thread reports into adaptive_controller; stop it first.
          readiness_probe.reset();
          gpu_stats.reset(); // DCS VR Control (0007)
-@@ -1384,6 +1396,9 @@ struct SessionState {
+@@ -1384,6 +1395,9 @@ struct SessionState {
      // application's xrEndFrame thread only), with their 10 s record
      // (pose_drift result=10: frames planned, not frames that became a pair).
      bool hud_helmet_head_lock{};
 +    unsigned helmet_mode{}, helmet_flags{}; // sampled once per pair
-+    std::atomic<unsigned> helmet_selected{};
++    std::atomic<unsigned> helmet_selected{}, helmet_presented{};
 +    unsigned helmet_options{};
      std::mutex helmet_shown_mutex;
      xrfg::helmet_head_lock::ShownOffsets helmet_shown;
      XrTime helmet_display_time{};
-@@ -3810,7 +3825,7 @@ void note_pose_drift(
+@@ -3810,7 +3824,7 @@ void note_pose_drift(
      SessionState& state,
      const XrFrameEndInfo* info,
      XrTime rendered,
@@ -220,7 +484,7 @@ index d551f110..4e7f2084 100644
      if (!xrfg::pose_drift::enabled()) {
          return;
      }
-@@ -3868,6 +3883,21 @@ void note_pose_drift(
+@@ -3868,6 +3882,21 @@ void note_pose_drift(
          }
          const bool valid = XR_SUCCEEDED(result) && located != 0 &&
              (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
@@ -242,7 +506,7 @@ index d551f110..4e7f2084 100644
          const auto quat = [](const XrQuaternionf& q) {
              return pd::Quat{q.x, q.y, q.z, q.w};
          };
-@@ -7940,6 +7970,15 @@ XrResult layer_create_session_impl(
+@@ -7940,6 +7969,16 @@ XrResult layer_create_session_impl(
      // DCS Control (0230): fixed for the session (with hud_symbology).
      state->hud_helmet_head_lock = state->nvidia_options.hud_symbology &&
          xrfg::implicit_layer::read_hud_helmet_head_lock(current_layer_directory());
@@ -252,25 +516,37 @@ index d551f110..4e7f2084 100644
 +            (GetPrivateProfileIntW(L"ofxr", L"hud_helmet_whole", 0, ini.c_str()) ? hl0242::whole : 0u) |
 +            (GetPrivateProfileIntW(L"ofxr", L"hud_helmet_pair_relative", 0, ini.c_str()) ? hl0242::relative : 0u) |
 +            (xrfg::pose_drift::enabled() ? hl0242::diagnostics : 0u);
++        hl0242::trial.reset();
 +        helmet_owner.store(state.get());
 +        helmet_control.store(state->helmet_options);
 +    }
      // Foveated layers: fixed for the session.
      state->foveated_layers =
          xrfg::implicit_layer::read_foveated_layers(current_layer_directory());
-@@ -8475,6 +8514,21 @@ XrResult layer_create_session_impl(
+@@ -8475,6 +8514,32 @@ XrResult layer_create_session_impl(
          if (initial_control.desired.enabled) {
              state->fps_overlay->set_fg_mode_key_handler(
                  [keyed_session](void) { return fg_mode_key_pressed(*keyed_session); });
-+            if (state->hud_helmet_head_lock && state->fps_overlay->set_helmet_key_handler([keyed_session]() {
++            if (state->hud_helmet_head_lock && state->fps_overlay->set_helmet_key_handler(
++                [keyed_session, changed = ULONGLONG{}](bool press) mutable {
++                    if (!press) {
++                        const unsigned want = keyed_session->helmet_selected.load();
++                        static const char* const names[] = {"", "1 Standard", "2 Pair", "3 Whole + pair",
++                            "4 Lock off", "5 No generated symbols"};
++                        if (want && want == keyed_session->helmet_presented.load())
++                            return std::string("Helmet ") + names[want];
++                        if (GetTickCount64() - changed < 400) return std::string("Helmet switching");
++                        return std::string("Helmet ") + std::to_string(want) + " n/a";
++                    }
++                    changed = GetTickCount64();
++                    keyed_session->helmet_presented.store(0);
 +                    const unsigned mode = hl0242::next_mode(keyed_session->helmet_selected.load());
 +                    keyed_session->helmet_selected.store(mode);
 +                    const unsigned flags = hl0242::armed | hl0242::mode_flags(mode) |
 +                        (keyed_session->helmet_options & hl0242::diagnostics);
 +                    helmet_control.store(flags);
 +                    xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::pose_drift, 11, mode, flags, 0);
-+                    static const char* const names[] = {"", "1 Standard", "2 Pair", "3 Whole + pair", "4 Lock off"};
-+                    return std::string("Helmet ") + names[mode];
++                    return std::string("Helmet switching");
 +                })) {
 +                state->helmet_selected.store(1);
 +                const unsigned flags = hl0242::armed | (state->helmet_options & hl0242::diagnostics);
@@ -280,7 +556,7 @@ index d551f110..4e7f2084 100644
          }
      } catch (...) {}
      // DCS Control (0019): with generation off ([ofxr] enabled=0, read once at
-@@ -11533,6 +11587,7 @@ struct GeneratedFrameEndInfo {
+@@ -11533,6 +11598,7 @@ struct GeneratedFrameEndInfo {
      // by (note_helmet_shown); 0 for everything else (the real frame, a free
      // cadence slot frame, a prime), which is not recorded.
      std::uint32_t helmet_periods_before{};
@@ -288,7 +564,16 @@ index d551f110..4e7f2084 100644
      // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
      // two projection layers: which of `projections` is the periphery
      // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
-@@ -14809,7 +14864,8 @@ void continuous_presenter_main(
+@@ -14806,10 +14872,17 @@ void continuous_presenter_main(
+             trace_runtime_submission( // DCS Control (0092)
+                 downstream, request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'), 1,
+                 state->fps_overlay != nullptr);
++            // The flash follows a confirmed synthetic at handoff, never a
++            // key press, stale preceding pair or a real-frame repeat.
++            if (state->helmet_selected.load() && (fresh_synthetic || !request)) {
++                state->helmet_presented.store(fresh_synthetic && request && request->owned_frame
++                    ? request->owned_frame->helmet_trace & 255U : 0U);
++            }
              note_pose_drift( // DCS Control (0224)
                  *state, downstream,
                  source != nullptr ? source->displayTime : submitted.displayTime,
@@ -298,26 +583,34 @@ index d551f110..4e7f2084 100644
              note_helmet_shown( // DCS Control (0230)
                  *state, submitted.displayTime,
                  source != nullptr ? source->displayTime : submitted.displayTime,
-@@ -18295,6 +18351,7 @@ void fetch_output_fence(
+@@ -18295,6 +18368,14 @@ void fetch_output_fence(
                          ? state->session->helmet_display
                          : xrfg::D3D12HudDisplayPoses{};
                      poses.requested = true;
-+                    if (xrfg::pose_drift::enabled() && helmet_seen.load()) poses.trace_time = display_time;
++                    const auto seen = hl0242::trial.views.load();
++                    if (seen) {
++                        const auto mode = state->session->helmet_mode;
++                        poses.reserve_views = hl0242::reserve_mask(mode, state->session->helmet_options, seen);
++                        poses.mode = mode;
++                        if (mode) poses.trial_time = display_time;
++                        if (xrfg::pose_drift::enabled()) poses.trace_time = display_time;
++                    }
                      generation->synthesizer->set_hud_display_poses(poses);
                  }
                  submit_result = request_pair
-@@ -18694,7 +18751,9 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
+@@ -18694,7 +18775,10 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
      namespace hl = xrfg::helmet_head_lock;
      state.helmet_display = {};
      state.helmet_display_time = 0;
 -    if (!state.hud_helmet_head_lock) {
 +    state.helmet_mode = state.helmet_selected.load();
 +    state.helmet_flags = state.helmet_mode ? hl::mode_flags(state.helmet_mode) : state.helmet_options;
-+    if (!state.hud_helmet_head_lock || (state.helmet_flags & hl::unlocked)) {
++    if (state.helmet_mode && !hl::trial.views.load()) state.helmet_flags = 0;
++    if (!state.hud_helmet_head_lock || (state.helmet_flags & (hl::unlocked | hl::omit))) {
          return;
      }
      try {
-@@ -18774,6 +18833,29 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
+@@ -18774,6 +18858,29 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
                  offsets[output] = time - static_cast<std::int64_t>(snapshot.display_time);
                  measured |= planned.measured & (1U << output);
                  ++posed_outputs;
@@ -326,7 +619,7 @@ index d551f110..4e7f2084 100644
 +                // second locate leaves the already good absolute lookup.
 +                if (frames == 2 && !extra && !skip_led && period > 0 &&
 +                    time <= (std::numeric_limits<XrTime>::max)() - period &&
-+                    (state.helmet_flags & hl::relative) && helmet_seen.load()) {
++                    hl::needs_real(state.helmet_flags, hl::trial.views.load())) {
 +                    locate_info.displayTime = time + period;
 +                    view_state = {XR_TYPE_VIEW_STATE};
 +                    located = 0;
@@ -347,34 +640,48 @@ index d551f110..4e7f2084 100644
              }
          }
          if (posed_outputs != 0) {
-@@ -23157,6 +23239,10 @@ XrResult layer_end_frame_impl(
+@@ -23157,6 +23264,13 @@ XrResult layer_end_frame_impl(
      // by: the refreshes before the real frame each is planned at (free
      // cadence's slots place theirs otherwise: not recorded).
      if (state->hud_helmet_head_lock && !slots_plan) {
-+        if (pair_ready && frames_per_frame == 2 && xrfg::pose_drift::enabled() && helmet_seen.load()) {
++        if (pair_ready && frames_per_frame == 2 && (state->helmet_mode || xrfg::pose_drift::enabled()) &&
++            hl0242::trial.views.load()) {
++            const unsigned active = hl0242::trial.confirmed(state->helmet_mode, current_snapshot.display_time)
++                ? state->helmet_mode : 0u;
 +            first_generated.helmet_trace = current_generated.helmet_trace =
-+                512U | state->helmet_mode | (state->helmet_display.relative ? 256U : 0U);
++                512U | active | (state->helmet_display.relative ? 256U : 0U);
 +        }
          first_generated.helmet_periods_before =
              pair_ready ? xrfg::helmet_head_lock::periods_before(frames_per_frame, skip_led_frame, 0U) : 0U;
          extra_generated.helmet_periods_before =
-@@ -24190,6 +24276,11 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
+@@ -24190,6 +24304,10 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
  
  }  // namespace
  
-+extern "C" __declspec(dllexport) unsigned OFXR_HelmetControlV1(unsigned seen) noexcept {
-+    helmet_seen.store(seen != 0);
-+    return helmet_control.load();
++extern "C" __declspec(dllexport) unsigned OFXR_HelmetControlV2(unsigned request) noexcept {
++    return hl0242::trial.poll(request, helmet_control.load());
 +}
 +
  // DCS Control (0216): private, for the live-ini test: the submission trace's
  // switch as trace_runtime_submission takes it: bit 0 on, bit 1 when it looked
  // at the ini and the flag file itself (no watcher reading yet).
 diff --git a/tests/hud_symbology_tests.inc b/tests/hud_symbology_tests.inc
-index 75d4c028..b064fb39 100644
+index 75d4c028..54820735 100644
 --- a/tests/hud_symbology_tests.inc
 +++ b/tests/hud_symbology_tests.inc
-@@ -3368,6 +3368,20 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
+@@ -1380,6 +1380,11 @@ void test_hud_synthesis(Gpu& gpu) {
+         hud_synthesis_frame(gpu, still, true, 1), hud_synthesis_frame(gpu, still, true, 2)};
+     const auto on = hud_synthesize(gpu, frame_a, frame_a, true, still_frames);
+     require(on.current == frame_a, "hud synthesis: the real frame's copy changed");
++    xrfg::D3D12HudDisplayPoses no_helmet{};
++    no_helmet.mode = 5;
++    const auto hud_only = hud_synthesize(gpu, frame_a, frame_a, true,
++        {hud_synthesis_frame(gpu, still, true, 1), hud_synthesis_frame(gpu, still, true, 2)}, false, &no_helmet);
++    require(hud_only.synthetic == on.synthetic && hud_only.current == on.current, "mode 5 changed class 1");
+     const auto& counters = *still_frames[1]->counters;
+     require(counters.hud_views.load() == 2 && counters.hud_from_current.load() == 2 &&
+             counters.hud_from_previous.load() == 0 && counters.hud_fallback_views.load() == 0,
+@@ -3368,6 +3373,20 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
      const auto turned_frames = frames();
      const auto locked = hud_synthesize(gpu, frame, frame, true, turned_frames, false, &turned);
      require(locked.current == frame, "helmet lock synthesis: the real frame's copy changed");
@@ -395,8 +702,26 @@ index 75d4c028..b064fb39 100644
      const auto& counters = *turned_frames[1]->counters;
      const double mean_mdeg = static_cast<double>(counters.hud_helmet_angle_mdeg.load()) / 2.0;
      require(counters.hud_helmet_locked.load() == 2 && std::abs(mean_mdeg - 4500.0) < 2.0 &&
-@@ -3404,6 +3418,14 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
+@@ -3402,8 +3421,32 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
+         }
+         return sum > 0.0 ? weighted / sum : -1.0;
      };
++    namespace hl = xrfg::helmet_head_lock;
++    auto omit = none;
++    omit.mode = 5;
++    const auto hidden = hud_synthesize(gpu, frame, frame, true, frames(), false, &omit);
++    require(centroid(hidden.synthetic) < 0 && hidden.current == frame, "mode 5 left the helmet or changed R");
++    for (int fail : {0, 1, -1}) {
++        hl::trial.reset();
++        hl::fail_reserve_role_for_tests.store(fail);
++        auto warm = turned;
++        warm.reserve_views = 8;
++        const auto tried = hud_synthesize(gpu, frame, frame, true, frames(), false, &warm);
++        require(tried.current == locked.current && tried.synthetic == locked.synthetic, "prewarm changed 0230");
++        require(hl::trial.failed.load() == (fail >= 0) && hl::trial.ready.load() == (fail < 0 ? 8u : 0u),
++            "optional backup failure or readiness");
++    }
++    hl::trial.reset();
      const double at_plain = centroid(plain.synthetic);
      const double at_locked = centroid(locked.synthetic);
 +    // Opposite drags, like an early S and late R. +3 minus -1.5 degrees
@@ -411,7 +736,7 @@ index 75d4c028..b064fb39 100644
      const double shift = expected - 61.5;
      int changed_elsewhere = 0;
 diff --git a/tests/pose_drift_tests.cpp b/tests/pose_drift_tests.cpp
-index d6d07b20..e2762907 100644
+index d6d07b20..ed6ccde5 100644
 --- a/tests/pose_drift_tests.cpp
 +++ b/tests/pose_drift_tests.cpp
 @@ -1,5 +1,6 @@
@@ -421,7 +746,7 @@ index d6d07b20..e2762907 100644
  
  #include <cmath>
  #include <cstdint>
-@@ -211,6 +212,18 @@ void pack_tests() {
+@@ -211,6 +212,36 @@ void pack_tests() {
  
  int main() {
      try {
@@ -435,8 +760,26 @@ index d6d07b20..e2762907 100644
 +        const hl::Quat roll{0,0,.2f,.98f};
 +        const auto mixed = hl::lookup(s,roll,&real);
 +        require(mixed && mixed->x > .002f && mixed->y > .005f, "non-commuting order");
-+        require(hl::next_mode(4)==1 && hl::mode_flags(1)==0 && hl::mode_flags(2)==hl::relative &&
++        require(hl::next_mode(1)==2 && hl::next_mode(2)==4 && hl::next_mode(4)==5 &&
++            hl::next_mode(5)==3 && hl::next_mode(3)==1 && hl::mode_flags(5)==hl::omit && hl::mode_flags(1)==0 && hl::mode_flags(2)==hl::relative &&
 +            hl::mode_flags(3)==(hl::relative|hl::whole) && hl::mode_flags(4)==hl::unlocked, "flight sequence");
++        hl::Trial test;
++        const auto all = hl::armed | hl::relative | hl::whole;
++        require(test.poll(10, all) == 0 && !test.views && !test.confirmed(2, 1), "V1 writer enabled trial");
++        require(!hl::needs_real(0,0) && !hl::needs_real(hl::relative,0) && !hl::reserve_mask(0,0,0)
++            && !hl::reserve_mask(1,0,0) && !hl::reserve_mask(0,0,10), "no-helmet locate/allocation");
++        require(test.poll(hl::query|10, all)==(hl::reply|hl::armed|hl::relative), "wide before backups");
++        test.ready = 8;
++        require(test.poll(hl::query|10, all)==(hl::reply|all), "V2 ready");
++        test.drew[3] = 15;
++        require(!test.confirmed(3,15), "missing periphery");
++        test.drew[1] = 15;
++        require(test.confirmed(3,15) && !test.confirmed(3,16), "panel must follow actual pair");
++        test.failed = true;
++        require(!(test.poll(hl::query|10,all)&hl::whole) && !test.confirmed(3,15) && test.confirmed(2,15),
++            "wide failure changed pair mode");
++        test.poll(hl::query,all);
++        require(!test.views && !test.ready && !test.failed && !test.drew[3], "mission reset");
          angle_tests();
          speed_tests();
          series_tests();

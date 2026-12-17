@@ -149,5 +149,19 @@ expect('repeat breaks a pair', not pose_drift.helmet(sample[:2] + ['op=presenter
 pixel = 'helmet sample frame=16 view=3 flags=25 cut=0 class1=2 outside1=0 class2=9 outside2=1'
 expect('per-view sampled pixels', pose_drift.helmet_pixels([pixel, pixel])[0]['class2'] == 18)
 
+trial = [rec(11, 2, 0, 0)]
+for key, real in [(123, -2000), (124, -350)]:
+    rows = [rec(12, key, 4000, -7700), rec(13, key, real, 3400)]
+    for layer in [14, 15]:
+        rows.insert(0, rec(layer, key, 4000-real, 3))
+        rows.insert(0, rec(layer+2, key, 4000, 0))
+    for line in rows:
+        a, b = line.rsplit(' c=', 1)
+        trial.append(a.replace('ms=2.0', 'ms=4000.0') + ' c=' + str(int(b) | (1 << 40)) + '\n')
+score = pose_drift.helmet(trial)['timing']
+expect('both layers required and small predicted baseline excluded',
+       score['threshold_deg'] == .12 and score['sweeps'][0]['matched'] == 2
+       and score['sweeps'][0]['scored'] == 1 and not score['sweeps'][0]['sufficient'])
+expect('strip coverage', pose_drift.helmet_pixels([pixel+' strip=0', pixel+' strip=15'])[0]['strip_mask'] == 32769)
 print(f'{failures} failed')
 sys.exit(1 if failures else 0)

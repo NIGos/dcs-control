@@ -346,6 +346,24 @@ void TestBackoff() {
 }
 
 inline void TestWhole() {
+  Check(!sy::HelmetFlags(nullptr, 10) &&
+            !sy::HelmetFlags([](unsigned) { return 27u; }, 10) &&
+            sy::HelmetFlags([](unsigned q) { return q == 0x4842000au ? 0x5242001bu : 0u; }, 10) == 27u,
+        "helmet handshake: absent or V1 reader stays standard, V2 accepts flags");
+  bool covered = true;
+  for (int v = 0; v < 4; ++v) {
+    unsigned row = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+      sy::FrameView sample{};
+      sy::SampleStrip(sample, i, v, kFH);
+      if (sample.rows) {
+        covered &= sample.firstRow == row && i % 4 == unsigned(v) && sample.rows <= 121;
+        row += sample.rows;
+      }
+    }
+    covered &= row == kFH;
+  }
+  Check(covered, "helmet strips cover 1928 rows exactly once per view, staggered");
   sy::Learn l[4]{};
   l[2].bw = l[3].bw = kFW;
   l[2].bh = l[3].bh = kFH;
