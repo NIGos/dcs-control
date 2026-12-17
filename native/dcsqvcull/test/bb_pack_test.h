@@ -853,8 +853,22 @@ void TieTests() {
     Check(!w0 && there && !line && !AnyTree(v, 12, 4, 0) && !AnyTree(v, 12, 4, -1),
           "bbpk tie: a collapsed, a one-point or a NaN triangle is no tree");
   }
-  ID3D11VertexShader* twinVs = nullptr;
+  // the right shader with one output more (DCS's: TEXCOORD12 of speedtree5.1, not in other variants)
+  std::string moreSrc = kVsFmt;
+  moreSrc.replace(moreSrc.find("uint4 h : H; }"), 14, "uint4 h : H; float2 m : M; }");
+  moreSrc.replace(moreSrc.find("  return o;"), 11, "  o.m = float2(0, d.z);\n  return o;");
+  const std::vector<uint8_t> more = Compile(moreSrc.c_str(), "vs_5_0", "0x1234u");
+  {
+    std::vector<SigElem> sg;
+    const bool read = ReadSig(more.data(), more.size(), FourCC('O', 'S', 'G', 'N'), sg);
+    const OutMask m = OutputsOf(sg);
+    const uint32_t x[20] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 5};
+    const OutMask seen = OutputsSeen(x, 20, m);
+    Check(read && m.count() == 10 && m[9] && seen.count() == 2 && seen[0] && seen[9], "bbpk tie: the outputs written, and those seen in use");
+  }
+  ID3D11VertexShader *twinVs = nullptr, *moreVs = nullptr;
   r.w.d->CreateVertexShader(twin.data(), twin.size(), nullptr, &twinVs);
+  r.w.d->CreateVertexShader(more.data(), more.size(), nullptr, &moreVs);
   ID3D11DeviceContext* const savedCtx = eshd::g_ctx;
   ID3D11Device* const savedDev = eshd::g_dev;
   const DWORD savedTop = ptiming::g_topTid.load();
@@ -922,6 +936,16 @@ void TieTests() {
     Check(ok && run(r.right, near_, 64, 40, &equal) && VsState(r.right, nullptr) == 2 && equal,
           "bbpk tie: two builds of the same code are one candidate: packed, picture equal");
   }
+  {  // a candidate with fewer outputs than DCS's shader streams the same of those it has
+    bool ok = reset({r.vsRight, more}), equal = true;
+    const uint64_t n = run(moreVs, near_, 64, 40, &equal);
+    int cand = -2;
+    Check(ok && n && VsState(moreVs, &cand) == 2 && cand == 1 && equal,
+          "bbpk tie: a candidate without an output DCS's shader writes is not taken, though all it has is equal");
+    ok = reset({more, r.vsRight}), equal = true;
+    const uint64_t k = run(r.right, near_, 64, 40, &equal);
+    Check(ok && k && VsState(r.right, &cand) == 2 && cand == 1 && equal, "bbpk tie: ... nor one with an output more than DCS's");
+  }
   {  // a draw without trees proves nothing
     bool ok = reset({twin}), equal = true;
     const uint64_t none = run(r.right, near_, 0, 60, &equal);
@@ -944,6 +968,7 @@ void TieTests() {
   vbsp::g_stride = 0, vbsp::g_packK = 0;
   vbsp::ReleaseAll();
   if (twinVs) twinVs->Release();
+  if (moreVs) moreVs->Release();
   if (eshd::g_tiny) eshd::g_tiny->Release(), eshd::g_tiny = nullptr;
   eshd::g_passLabel.erase(pass), eshd::g_passSsao.erase(pass);
   eshd::g_ctx = savedCtx, eshd::g_dev = savedDev;

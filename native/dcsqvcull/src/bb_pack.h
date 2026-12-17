@@ -62,7 +62,8 @@
 //      for a card, not for a grass mesh), so one draw is not enough: EVERY candidate is compared, those still equal are
 //      compared again on other draws, and DCS draws itself until one is left (2026-12-17; until 0.7.6 the first equal
 //      candidate in list order was taken). Builds of one source whose instructions are the same (CodeKey: vs_4_1 and
-//      vs_5_0) are one candidate here. A draw whose trees are all collapsed proves nothing.
+//      vs_5_0) are one candidate here. A candidate that lacks an output DCS's shader is seen to write is out as well:
+//      the streams hold a candidate's own outputs only. A draw whose trees are all collapsed proves nothing.
 //  (d) the draw: DCS's VS, IB and slot-0 VB swapped for ours, DCS's argument buffer / offset replaced by our slot
 //      (early_shaders.h E_DrawIdxInd), everything of DCS's put back right after the draw.
 //
@@ -348,6 +349,27 @@ inline bool AnyTree(const uint32_t* x, size_t words, size_t perV, int posAt) {
     if (ok && memcmp(p[0], p[1], 16) && memcmp(p[1], p[2], 16) && memcmp(p[0], p[2], 16)) return true;
   }
   return false;
+}
+// The written output components of a shader, bit register * 4 + component.
+using OutMask = std::bitset<128>;
+inline OutMask OutputsOf(const std::vector<SigElem>& sig) {
+  OutMask m;
+  for (const SigElem& e : sig)
+    for (int k = 0; k < 4 && e.reg < 32; ++k)
+      if (e.mask & ~e.rw & 1 << k) m.set(e.reg * 4 + k);
+  return m;
+}
+// Those of them a streamed vertex list shows in use (a dword not 0). The list holds them in register order (SoDecl).
+inline OutMask OutputsSeen(const uint32_t* x, size_t words, const OutMask& written) {
+  OutMask seen;
+  const size_t perV = written.count();
+  size_t at = 0;
+  for (size_t b = 0; b < written.size(); ++b) {
+    if (!written[b]) continue;
+    for (size_t w = at; w < words && !seen[b]; w += perV) seen[b] = x[w] != 0;
+    ++at;
+  }
+  return seen;
 }
 // What a shader computes, as bytes to compare: its signatures and its instructions, without what two builds of one
 // source differ in and no instruction reads: the program version, the raw / structured buffer flag, and the resource
@@ -698,6 +720,7 @@ struct Cand {
   ID3D11GeometryShader* so = nullptr;  // pass-through GS with stream output of the candidate's outputs
   UINT soStride = 0;
   int posAt = -1;             // the dword of a streamed vertex where SV_Position starts (4 components); -1: not found
+  OutMask outs;               // OutputsOf
   std::vector<uint8_t> code;  // CodeKey
   int same = 0;               // the first candidate of the set with the same code (itself: none before it)
   std::atomic<ID3D11VertexShader*> vs[kKs] = {};  // patched per K
@@ -801,6 +824,7 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
     at += e.ComponentCount;
   }
   std::vector<std::unique_ptr<Cand>>& set = Cands(flat);
+  c->outs = OutputsOf(c->osgn);
   c->code = CodeKey(c->blob);
   c->same = static_cast<int>(set.size());
   for (size_t i = 0; i < set.size() && !c->code.empty(); ++i)
@@ -1162,6 +1186,7 @@ struct VsEntry {
   std::vector<int> todo, left;
   bool proven = true;  // this round: every equal candidate was read and had a tree that is not collapsed
   int rounds = 0;      // rounds finished
+  OutMask writes;      // the outputs DCS's shader was seen to write: a candidate without one of them is not it
   std::vector<std::pair<const void*, UINT>> used;  // the draws compared so far (DCS's argument record)
   uint64_t again = 0;                              // from this frame on a draw may be used again (the view has moved)
   // diagnostics of the probes (a VS no candidate reproduces): how the candidates failed
@@ -1514,6 +1539,7 @@ bool FreshDraw(VsEntry& v, const void* args, UINT argsOff, uint64_t frame) {
 void EndRound(VsEntry& v) {
   std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
   const int n = NCands(v.flat);
+  v.left.erase(std::remove_if(v.left.begin(), v.left.end(), [&](int i) { return (v.writes & ~cands[i]->outs).any(); }), v.left.end());
   if (v.left.empty()) {
     NoMatch(v, n);
     return;
@@ -1703,7 +1729,7 @@ void PollProbe(Ctx* c) {
               ++diff;
             }
           same = diff == 0, compared = true;
-          if (same) tree = AnyTree(x, words, cd.soStride / 4, cd.posAt);
+          if (same) tree = AnyTree(x, words, cd.soStride / 4, cd.posAt), v.writes |= OutputsSeen(x, words, cd.outs);
           if (diff && diff < v.bestDiff) v.bestDiff = diff, v.bestTotal = words, v.bestFirst = firstDiff, v.best = p.cand[i];
           c->Unmap(g_stCand[i], 0);
         }
