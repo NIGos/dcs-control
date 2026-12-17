@@ -1,5 +1,44 @@
 {
+  "issued": "2026-12-17T16:40:12Z",
   "schema": 1,
-  "notices": [],
-  "verifiedDcsBuilds": []
+  "notices": [
+    {
+      "id": "launch-after-update-076",
+      "severity": "info",
+      "title": "After an update, start DCS once with Launch DCS",
+      "body": "An update installs DCS Control's new engine and headset layers at the next Launch DCS or Apply. If you start DCS from its own shortcut right after updating, it still runs the previous version's files. Starting it once with Launch DCS sorts that out.",
+      "filters": {
+        "app": {
+          "max": "0.7.6"
+        }
+      }
+    },
+    {
+      "id": "dcs-2934-app-076",
+      "severity": "warning",
+      "title": "DCS 2.9.34: some parts of DCS Control 0.7.6 turn off",
+      "body": "Some parts of DCS Control 0.7.6 don't recognise the DCS update of 17 December (2.9.34) and turn themselves off. We're working on a fix for the next version.\n\nOff on 2.9.34: Sharp HUD, the separate helmet symbols in generated frames, and Cache distant shadows. Frame generation still runs, but follows the cockpit outline less exactly.\n\nIf you use Depth boost, the symbols on the cockpit screens (MFDs, DED) can appear at a slightly wrong depth. Turn Depth boost off until the next version to avoid it.",
+      "filters": {
+        "app": {
+          "min": "0.7.6",
+          "max": "0.7.6"
+        },
+        "dcs": {
+          "min": "2.9.34",
+          "max": "2.9.34"
+        }
+      }
+    }
+  ],
+  "verifiedDcsBuilds": [
+    {
+      "app": {
+        "min": "0.7.6",
+        "max": "0.7.6"
+      },
+      "builds": [
+        "2.9.33.31054"
+      ]
+    }
+  ]
 }
