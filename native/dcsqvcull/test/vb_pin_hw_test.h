@@ -6,11 +6,22 @@
 // Every VB is timed with the k1ppin probe VS (the 8 billboard attributes fetched, empty scissor; k1ppin: it classifies
 // like DCS's speedtree G-buffer shader 64 of 64) at the periphery's instance count (355,629 x 18 indices), median of
 // kReps after kWarm, interleaved; then again after allocator churn (4,000 buffers created, half kept).
+// Each VB is timed with the index data in kIbs = 3 places (1 KB blocks next to each other) and counts with its best one.
+// Why (2026-12-17, 160 VBs on fast addresses x 16 places, two runs, artifacts/bsod-2026-12-16/half-fast): with a given place
+// 3-10 % of the VBs on a fast address take 0.67-0.72 ms instead of 0.45, other ones for every place, the same ones each
+// time, and each reaches 0.45 with most places; a VB on a slow address never goes below 0.81. So one place says where the
+// index data lies as much as where the VB does, and (3) below failed on it in 6 of the 7 recorded runs. The seventh had
+// four such VBs too and passed only because one VB at 0.999 ms had moved the midpoint between the classes to 0.722.
+// Likely the two share a cache slice; DCS's own index buffers were not timed.
 // PASS when (1) the stock set shows the lottery: slow - fast timed median >= 0.2 ms with both classes present (if
 // every stock VB is fast the lottery is absent on this adapter: reported, (1) fails), (2) the address class agrees with
 // the timed class in >= 95 % of the 128 VBs, (3) >= 95 % of the pinned VBs are timed fast, in both rounds, and every
 // pinned VB was pinned (no fallback), (4) 0 bytes differ (all 128 read back), (5) every reference
-// given back. Prints the medians, the checks' time and the hook's totals.
+// given back, and the two controls hold (else (3) proves nothing):
+//   (6) under the same best of three at most 75 % of the 64 stock VBs (48) are timed fast, in both rounds; (3) needs 61.
+//   (7) the VBs that are fast with the first place alone (64 of them, stock or pinned) are timed fast again with that
+//       place in the second round, >= 95 %: the timing itself is steady.
+// Written 2026-12-17 before the first run of this form. Prints the medians, the checks' time and the hook's totals.
 #pragma once
 
 namespace vbpinhw {
@@ -22,7 +33,8 @@ void Rel(T*& p) {
   p = nullptr;
 }
 
-constexpr int kVbs = 64, kWarm = 5, kReps = 25;
+constexpr int kVbs = 64, kWarm = 5, kReps = 25, kIbs = 3;
+constexpr UINT kIbStep = 1024;
 constexpr UINT kInstances = 355629;
 const char kProbeVs[] = R"(
 struct VI { float3 a : TEXCOORD0; float3 b : TEXCOORD1; int c : TEXCOORD2; float2 d : TEXCOORD3; float4 e : TEXCOORD4; float f : TEXCOORD5; float3 g : TEXCOORD6; int h : TEXCOORD7; };
@@ -191,8 +203,10 @@ void Run() {
   const uint32_t idx[18] = {0, 1, 2, 0, 2, 3, 3, 2, 4, 3, 4, 5, 6, 7, 8, 8, 9, 6};
   ID3D11Buffer* ib = nullptr;
   {
-    D3D11_BUFFER_DESC d{72, D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0};
-    D3D11_SUBRESOURCE_DATA s{idx, 0, 0};
+    std::vector<uint8_t> places(kIbs * kIbStep, 0);  // the same indices once per place
+    for (int k = 0; k < kIbs; ++k) memcpy(&places[k * kIbStep], idx, sizeof(idx));
+    D3D11_BUFFER_DESC d{UINT(places.size()), D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0};
+    D3D11_SUBRESOURCE_DATA s{places.data(), 0, 0};
     dev->CreateBuffer(&d, &s, &ib);
   }
   D3D11_RASTERIZER_DESC rd{};
@@ -271,7 +285,7 @@ void Run() {
   }
   Check(diff == 0, "vbpin hw: 0 bytes differ over the 128 VBs (stock and pinned, read back)");
 
-  // timing: one round = kWarm + kReps passes over all 128 VBs, each draw between two timestamps
+  // timing: one round = for each place of the index data kWarm + kReps passes over all 128 VBs, each draw between two timestamps
   ID3D11Query* dj = nullptr;
   std::vector<ID3D11Query*> ts(4 * kVbs, nullptr);
   {
@@ -280,7 +294,7 @@ void Run() {
     q.Query = D3D11_QUERY_TIMESTAMP;
     for (ID3D11Query*& t : ts) dev->CreateQuery(&q, &t);
   }
-  auto round = [&](std::vector<double>& med) {
+  auto timeWith = [&](UINT ibOffset) {
     std::vector<std::vector<double>> ms(2 * kVbs);
     const D3D11_VIEWPORT vp{0, 0, 624, 616, 0, 1};
     const D3D11_RECT sc{0, 0, 0, 0};
@@ -291,7 +305,7 @@ void Run() {
         c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const UINT stride = 72, off = 0;
         c->IASetVertexBuffers(0, 1, &vbs[i], &stride, &off);
-        c->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, 0);
+        c->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, ibOffset);
         c->VSSetShader(vs, nullptr, 0);
         c->PSSetShader(nullptr, nullptr, 0);
         c->RSSetState(rs);
@@ -313,13 +327,23 @@ void Run() {
         ms[i].push_back(double(b - a) * 1e3 / double(d.Frequency));
       }
     }
-    med.assign(2 * kVbs, 0.0);
+    std::vector<double> med(2 * kVbs, 0.0);
     for (int i = 0; i < 2 * kVbs; ++i) med[i] = Median(ms[i]);
+    return med;
   };
-  // the timed class: split at the midpoint of the fastest and slowest median
-  auto classes = [&](const std::vector<double>& med, std::vector<int>& cls, double* fastMed, double* slowMed) {
-    const double lo = *std::min_element(med.begin(), med.end()), hi = *std::max_element(med.begin(), med.end());
-    const double mid = 0.5 * (lo + hi);
+  auto round = [&](std::vector<double>& best, std::vector<double>& first) {
+    best = first = timeWith(0);
+    for (int k = 1; k < kIbs; ++k) {
+      const std::vector<double> m = timeWith(k * kIbStep);
+      for (int i = 0; i < 2 * kVbs; ++i) best[i] = (std::min)(best[i], m[i]);
+    }
+  };
+  // the timed class: split at the midpoint of the 10th and 90th percentile (one outlier must not move it)
+  auto classes = [&](const std::vector<double>& med, std::vector<int>& cls, double* fastMed, double* slowMed, double* split = nullptr) {
+    std::vector<double> o = med;
+    std::sort(o.begin(), o.end());
+    const double mid = 0.5 * (o[o.size() / 10] + o[o.size() - 1 - o.size() / 10]);
+    if (split) *split = mid;
     cls.assign(med.size(), kSlow);
     std::vector<double> f, s;
     for (size_t i = 0; i < med.size(); ++i) {
@@ -328,8 +352,8 @@ void Run() {
     }
     *fastMed = Median(f), *slowMed = Median(s);
   };
-  std::vector<double> med0, med1;
-  round(med0);
+  std::vector<double> med0, med1, one0, one1;  // best of the places, the first place alone
+  round(med0, one0);
   {  // allocator churn (k1ppin's round 2): 4,000 buffers of 64 B - 256 KB, every other one kept during the next round
     std::vector<ID3D11Buffer*> keep;
     uint64_t rng = 4711;
@@ -347,37 +371,47 @@ void Run() {
         else b->Release();
       }
     }
-    round(med1);
+    round(med1, one1);
     for (ID3D11Buffer*& b : keep) Rel(b);
   }
   std::vector<int> cls0, cls1;
-  double f0 = 0, s0 = 0, f1 = 0, s1 = 0;
-  classes(med0, cls0, &f0, &s0);
+  double f0 = 0, s0 = 0, f1 = 0, s1 = 0, split = 0;
+  classes(med0, cls0, &f0, &s0, &split);
   classes(med1, cls1, &f1, &s1);
   // stock lottery (the first 64), agreement (all 128), pinned fast (the last 64), both rounds
   std::vector<double> sf, ss;
-  int agree = 0, pinnedFast0 = 0, pinnedFast1 = 0, stable = 0;
+  int agree = 0, pinnedFast0 = 0, pinnedFast1 = 0, stable = 0, stockFast0 = 0, stockFast1 = 0, stockOne = 0, pinnedOne = 0;
+  int good = 0, goodAgain = 0;
   for (int i = 0; i < 2 * kVbs; ++i) {
     if (i < kVbs) (cls0[i] == kFast ? sf : ss).push_back(med0[i]);
     agree += vaCls[i] == cls0[i];
     stable += cls0[i] == cls1[i];
-    if (i >= kVbs) pinnedFast0 += cls0[i] == kFast, pinnedFast1 += cls1[i] == kFast;
+    (i < kVbs ? stockFast0 : pinnedFast0) += cls0[i] == kFast;
+    (i < kVbs ? stockFast1 : pinnedFast1) += cls1[i] == kFast;
+    (i < kVbs ? stockOne : pinnedOne) += one0[i] <= split;
+    if (one0[i] <= split && good < kVbs) ++good, goodAgain += one1[i] <= split;
   }
   for (int i = 0; i < 2 * kVbs; ++i)
-    printf("     vbpin hw: %s%02d va %llx (%s) timed %.3f / %.3f ms\n", i < kVbs ? "stock " : "pinned", i % kVbs,
+    printf("     vbpin hw: %s%02d va %llx (%s) timed %.3f / %.3f ms, first place %.3f / %.3f\n", i < kVbs ? "stock " : "pinned", i % kVbs,
            static_cast<unsigned long long>(vas[i]), vaCls[i] == kFast ? "fast" : vaCls[i] == kSlow ? "slow" : "fail", med0[i],
-           med1[i]);
+           med1[i], one0[i], one1[i]);
   const double gap = (!sf.empty() && !ss.empty()) ? Median(ss) - Median(sf) : 0.0;
   printf("     vbpin hw: stock fast %zu slow %zu, median fast %.3f slow %.3f ms (gap %.3f); round 0 classes fast %.3f "
          "slow %.3f, after churn fast %.3f slow %.3f; address = timed %d/128; pinned timed fast %d/64, after churn "
          "%d/64; same class after churn %d/128; checks %.3f ms for 64 VBs\n",
          sf.size(), ss.size(), Median(sf), Median(ss), gap, f0, s0, f1, s1, agree, pinnedFast0, pinnedFast1, stable,
          tot.checkMs);
+  printf("     vbpin hw: best of %d index places: pinned fast %d / %d, stock fast %d / %d of 64; first place alone: pinned %d, stock "
+         "%d; known good again fast %d of %d\n",
+         kIbs, pinnedFast0, pinnedFast1, stockFast0, stockFast1, pinnedOne, stockOne, goodAgain, good);
   Check(!sf.empty() && !ss.empty() && gap >= 0.2,
         "vbpin hw: (1) the stock VBs show the lottery: slow - fast probe median >= 0.2 ms");
   Check(agree * 100 >= 95 * 2 * kVbs, "vbpin hw: (2) the address class agrees with the timed class in >= 95 %");
   Check(pinnedFast0 * 100 >= 95 * kVbs && pinnedFast1 * 100 >= 95 * kVbs,
         "vbpin hw: (3) >= 95 % of the pinned VBs timed fast, before and after allocator churn");
+  Check(stockFast0 * 100 <= 75 * kVbs && stockFast1 * 100 <= 75 * kVbs,
+        "vbpin hw: (6) control: at most 75 % of the stock VBs timed fast the same way (else (3) proves nothing)");
+  Check(good == kVbs && goodAgain * 100 >= 95 * kVbs, "vbpin hw: (7) control: 64 known good VBs timed fast again in >= 95 %");
   Check(stable * 100 >= 95 * 2 * kVbs, "vbpin hw: classes stable over the churn in >= 95 %");
   Rel(dj);
   for (ID3D11Query*& t : ts) Rel(t);
