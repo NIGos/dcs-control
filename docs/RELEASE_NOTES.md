@@ -46,6 +46,8 @@
   them; the diagnostic report now says so.
 - Frame generation in Auto could stay at 3× after a mission load while a kneeboard or a performance panel was shown
   in the headset and Smoothness buffer was on (#79). It now goes back to 2×.
+- Packed distant trees could draw some trees and grass with the wrong one of DCS's tree shaders, so grass on Iraq and
+  Marianas 1944 gave DLSS and frame generation no motion of its sway (since 0.7.5).
 - DLSS 5 could stay off until DCS was restarted when Windows loaded its Direct3D 12 library or an NVIDIA DLSS library at
   an unusual address.
 - Match refresh could set DCS's frame limit from half the headset's refresh rate, or from the last session's. It now uses

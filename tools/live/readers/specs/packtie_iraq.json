@@ -1,0 +1,139 @@
+{
+ "name": "packtie_iraq",
+ "item": "Q82 packed distant trees: DCS's own grass shader picked on Iraq (fix/pack-tie)",
+ "written": "2026-12-17, before any flight of fix/pack-tie",
+ "description": "One rig start on the F-4E Iraq take-off (green-fodder grass, 184-byte outputs), BillboardPack 272, the pilot's shader caches. PASS: the 184-byte grass shader is identified as the variant with motion (8c810f... @237995: it reads TerrainContext_timePrevFrame, @120193 does not) as the only one left, within 60 s of flying; every billboard draw's shader settled in the last window, at least 95 % of the draws packed there (99.9 to 100 % in the Iraq starts of 2026-12-14); no latch or fault. Strings from native/dcsqvcull/src/bb_pack.h (EndRound, WorkerStatus).",
+ "logs": {
+  "module": {
+   "paths": [
+    "DcsQvCull.log",
+    "live-logs/DcsQvCull.log"
+   ],
+   "pick": "first"
+  },
+  "dcs": {
+   "paths": [
+    "dcs.log",
+    "live-logs/dcs.log"
+   ],
+   "pick": "first"
+  }
+ },
+ "preconditions": [
+  {
+   "id": "flying",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "a start that never flew is NO DATA"
+  },
+  {
+   "id": "iraq",
+   "log": "dcs",
+   "kind": "present",
+   "flags": "i",
+   "regex": "terrains.{1,3}iraq",
+   "why": "the Iraq map was loaded"
+  }
+ ],
+ "assertions": [
+  {
+   "id": "grass_own_shader",
+   "log": "module",
+   "kind": "present",
+   "regex": "bb pack: DCS VS \\S+ identified by output: candidate #\\d+ \\(8c810fbeb8292b22a9b13c7ac01018b6\\.meta2 @237995, 184-byte outputs\\) .*the only one left of \\d+ after \\d+ round",
+   "why": "the grass takes the variant with motion, as the only one left"
+  },
+  {
+   "id": "first_equal_not_taken",
+   "log": "module",
+   "kind": "absent",
+   "regex": "more than one candidate of the batch equal: the first taken",
+   "why": "the old choice is gone"
+  },
+  {
+   "id": "all_compared",
+   "log": "module",
+   "kind": "absent",
+   "regex": "another has no patched shader and was not compared",
+   "why": "no candidate was left out of the comparison"
+  },
+  {
+   "id": "settled_at_end",
+   "log": "module",
+   "kind": "value",
+   "regex": "\\| pack K=16 packed=\\d+ \\([^)]*\\) stock: vs=(?P<v>\\d+) ",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "last window: no draw left to DCS because its shader is not identified"
+  },
+  {
+   "id": "packed_share_end",
+   "log": "module",
+   "kind": "value",
+   "regex": "\\| pack K=16 packed=\\d+ \\([\\d.]+/f, (?P<v>[\\d.]+) % of seen\\)",
+   "value": {
+    "agg": "last",
+    "ge": 95
+   },
+   "why": "packing works as before: at least 95 % of the billboard draws in the last window"
+  },
+  {
+   "id": "status_on",
+   "log": "module",
+   "kind": "present",
+   "regex": "billboard pack status: on\\b",
+   "why": "the part's status reached on"
+  },
+  {
+   "id": "no_bad_status",
+   "log": "module",
+   "kind": "absent",
+   "regex": "billboard pack status: (?:off|inactive|partial)\\b",
+   "why": "no off / inactive / partial status"
+  },
+  {
+   "id": "no_pack_latch",
+   "log": "module",
+   "kind": "absent",
+   "regex": "bb pack: OFF for this session|bb pack: fault in the build thread|packing refused for this session|argument CS NOT compiled",
+   "why": "no packing latch or build fault"
+  },
+  {
+   "id": "no_fault_module",
+   "log": "module",
+   "kind": "absent",
+   "flags": "i",
+   "regex": "EXCEPTION|access violation",
+   "why": "no exception in the engine log"
+  },
+  {
+   "id": "no_fault_dcs",
+   "log": "dcs",
+   "kind": "absent",
+   "flags": "i",
+   "regex": "EXCEPTION|access violation",
+   "why": "no exception in dcs.log"
+  },
+  {
+   "id": "variant_without_motion",
+   "log": "module",
+   "kind": "present",
+   "min": 0,
+   "report": true,
+   "regex": "identified by output: candidate #\\d+ \\(8c810fbeb8292b22a9b13c7ac01018b6\\.meta2 @120193",
+   "why": "REPORT: the variant without motion, taken for another DCS shader"
+  },
+  {
+   "id": "ties",
+   "log": "module",
+   "kind": "present",
+   "min": 0,
+   "report": true,
+   "regex": "candidates of different code",
+   "why": "REPORT: shaders with several equal candidates after the first round"
+  }
+ ]
+}
