@@ -251,9 +251,9 @@ void TestDcs() {
   // Expectations of the builds checked here: 0x6aae1e68 and 0x6acb85e4 (DCS 2.9.30 hotfix and 2.9.31, R147, the
   // analysed build of tools/hooks_manifest.json) have every RVA below in the same place; 0x6ae72a12 (DCS 2.9.32.30490,
   // which the payload resolves by scanning) moved ModelMaterialMT's vtable by 0x10 (tools/dcs_patch_check.py); 0x6b127c95
-  // (DCS 2.9.33.31054, a rebuild of 2.9.32) has 2.9.32's places.
+  // (DCS 2.9.33.31054, a rebuild of 2.9.32) and 0x6b214ea8 (DCS 2.9.34.31370, the same code) have 2.9.32's places.
   const uint32_t stamp = sigscan::NtHeaders(base)->FileHeader.TimeDateStamp;
-  const bool layout2932 = stamp == 0x6ae72a12 || stamp == 0x6b127c95;
+  const bool layout2932 = stamp == 0x6ae72a12 || stamp == 0x6b127c95 || stamp == 0x6b214ea8;
   if (stamp != 0x6aae1e68 && stamp != 0x6acb85e4 && !layout2932) {
     Skip("dcs: NGModel.dll is not a build checked here (run tools/dcs_patch_check.py instead)");
     FreeLibrary(m);
