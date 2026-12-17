@@ -4,7 +4,9 @@
 // the addresses taken out and by their order, data through the references of the aligned functions, vtables by class,
 // leaves by vtable slot, imports by name. None of the manifest's signatures, masks or patterns took part, so a wrong
 // mask that made a signature match somewhere else would show here. Only places that moved are listed; every other
-// dependency of a listed module must be where 2.9.33 had it.
+// dependency of a listed module must be where 2.9.33 had it. The comparison placed every dependency but five leaves that
+// did not move (two vtable targets in Visualizer, two in ModelDesc, one export of edCore) and edterrainGraphics41's
+// forbidden zone (that module's code is byte for byte the same); none of them disagreed with the resolver.
 // Included from resolve_test.h.
 #pragma once
 

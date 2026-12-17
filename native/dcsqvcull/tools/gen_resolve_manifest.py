@@ -873,6 +873,10 @@ def build_s1(ims, dep, built_deps, uses, levers, sigs, d_im2vt):
                     tex.append(ins.address + ins.disp_offset - ds)
                 elif op.mem.disp in (0x2D8, 0x2E0):
                     cnt.append(ins.address + ins.disp_offset - ds)
+                else:
+                    continue
+                if disp_width(ins) != 4:
+                    sys.exit("drawShadow: the texture field at 0x%x is not a disp32" % ins.address)
     if len(tex) != 1 or len(cnt) != 2:
         sys.exit("drawShadow: texture fields %s / %s" % (tex, cnt))
     d_ds, _ = slot_fn(ng, M_NG, "NG_drawShadow", "ng.drawShadow", d_mat, NG_MAT_VT, 5, "kWrite",

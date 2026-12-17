@@ -26,10 +26,15 @@ their hash, so any shift of their constants refused them: the safe way to fail, 
   VEX and EVEX map with a RIP operand and checks each.
 - The manifest is still made from 2.9.33 and holds on both builds: 67 of 67 levers, 390 of 390 dependencies.
 - A looser hash could match a second function that differs only in an address. Every function found by a pattern or by its
-  signature is unique on both builds, and test `resolve M9` plants such a twin of each: ambiguous, refused.
+  signature is unique on both builds (but `etg.zoneWalk`, which only forbids: all 13 matches are forbidden), and test
+  `resolve M9` plants such a twin of each: ambiguous, refused. Functions named by a vtable slot or a call are told apart
+  by that, not by the hash: the first six culling tasks now have the same one.
+- The hash does not check the constants behind a masked address, as it never did for `movss` or `lea`. Compared by hand
+  for 2.9.34: equal.
 - `test/dcs_places.h` lists where 2.9.34 has the places that moved, worked out by comparing the two builds function by
-  function without the manifest; the tests hold the resolver to it. The tests' own 2.9.33 addresses in the modules that
-  moved are now looked up on the installed build (`rstest::Place`).
+  function without the manifest. Test `resolve places` holds every dependency of all 12 modules to it, and on 2.9.33 to
+  the manifest's own. The other tests look their 2.9.33 addresses up on the installed build (`rstest::Place`). On a build
+  neither knows, `resolve places` is a SKIP: make the table (compare the builds) before the next release.
 
 ## The rule that comes first: the terrain zone check
 

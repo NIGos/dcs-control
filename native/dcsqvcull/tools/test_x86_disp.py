@@ -71,12 +71,19 @@ def main():
     # The other displacement forms: [reg], [reg+d8], [reg+d32], [base+index*s+d32], [index*s+d32], with and without 66.
     for raw, width in (("8b01", 0), ("8b4110", 1), ("8b8110000000", 4), ("8b848110000000", 4), ("8b048510000000", 4),
                        ("668b8110000000", 4), ("66890c8510000000", 4), ("660f6f8110000000", 4), ("660f6f4110", 1),
-                       ("0fb6841100100000", 4), ("8bc1", 0), ("e800000000", 0), ("c3", 0)):
+                       ("0fb6841100100000", 4), ("8bc1", 0), ("e800000000", 0), ("c3", 0),
+                       ("48a1" + "11" * 8, 8), ("67a111111111", 4), ("678b4110", 1), ("62f17c48104102", 1)):
         ins = next(md.disasm(bytes.fromhex(raw), 0x1000))
         if disp_width(ins) != width:
             bad.append((raw, ins.mnemonic, ins.op_str, disp_width(ins), width))
+    # 67 + [eip+disp32]: refused, never passed over as an instruction without an address.
+    try:
+        rip_disp(next(md.disasm(bytes.fromhex("678b0544332211"), 0x1000)))
+        bad.append("67 8B 05: an EIP-relative address not refused")
+    except SystemExit:
+        pass
     for b in bad[:20]:
-        print("FAIL", *b)
+        print("FAIL", b)
     print("%d encodings, %d forms, %d instructions with a RIP operand; capstone's own disp_size is wrong for %d of "
           "them (%s ...)" % (sum(forms.values()), len(forms), len(names), len(capstone_wrong),
                              ", ".join(sorted(capstone_wrong)[:6])))

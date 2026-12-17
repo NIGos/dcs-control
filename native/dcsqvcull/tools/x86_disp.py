@@ -41,6 +41,8 @@ def disp_width(ins):
 def rip_disp(ins):
     """(offset of the disp32, bytes after it, target RVA) of a RIP-relative operand, else None. The bytes at that offset
     must be the displacement capstone decoded: anything else stops the generator rather than mask a wrong field."""
+    if any(op.mem.base == X86.X86_REG_EIP for op in mem_ops(ins)):  # 67 prefix: compilers do not emit it
+        sys.exit("0x%x: %s %s: an EIP-relative address is not supported" % (ins.address, ins.mnemonic, ins.op_str))
     rip = [op for op in mem_ops(ins) if op.mem.base == X86.X86_REG_RIP]
     if not rip:
         return None

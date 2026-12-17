@@ -160,31 +160,42 @@ struct Place {
   operator uint32_t() const { return Here(module, rva); }
 };
 
-// Nothing refused, and every dependency where this build is known to hold it: 2.9.33 where the manifest was made,
-// 2.9.34 where dcs_places.h (made without the resolver) says. Another build: nothing to compare with, said.
+// Nothing refused, and every dependency where this build is known to hold it: 2.9.33 (the stamps in the manifest) where
+// the manifest was made, 2.9.34 where dcs_places.h, made without the resolver, says. Another build: there is nothing to
+// compare with; a visible SKIP (the release gate stops on it), and a table to add to dcs_places.h.
 inline bool AsExpected(resolve::Engine& e, uint8_t module) {
   const resolve::ModuleRun& run = e.Run(module);
-  if (run.refused) return false;
-  if (!run.moved) return true;
-  for (const dcsplaces::Build& b : dcsplaces::kBuilds) {
-    if (wcscmp(b.module, DllOf(module)) || b.stamp != run.key.stamp) continue;
-    bool ok = true;
-    int moved = 0;
-    for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
-      const resolve::Dep& d = rg::kDeps[i];
-      if (d.module != module || d.kind == resolve::Kind::Field) continue;
-      uint32_t want = d.hint;  // 0: a set of call sites, its first place compared when it is listed
-      for (int k = 0; k < b.count; ++k)
-        if (!strcmp(b.moved[k].id, d.id)) want = b.moved[k].rva, ++moved;
-      if (!want || e.Dep(i).rva == want) continue;
-      printf("     %s: resolved at 0x%x, the function comparison says 0x%x\n", d.id, e.Dep(i).rva, want);
-      ok = false;
-    }
-    return ok && moved == b.count;
+  const dcsplaces::Build* known = nullptr;
+  for (const dcsplaces::Build& b : dcsplaces::kBuilds)
+    if (!wcscmp(b.module, DllOf(module)) && b.stamp == run.key.stamp) known = &b;
+  if (!known && run.key.stamp != rg::kModules[module].stamp) {
+    QvSkip("resolve places: %ls 0x%x is a DCS build dcs_places.h does not know: %d places moved, not compared\n",
+           DllOf(module), run.key.stamp, run.moved);
+    return !run.refused;
   }
-  printf("     %ls 0x%x: a DCS build dcs_places.h does not know: %d places moved, not compared\n", DllOf(module),
-         run.key.stamp, run.moved);
-  return true;
+  bool ok = !run.refused;
+  int listed = 0;
+  for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
+    const resolve::Dep& d = rg::kDeps[i];
+    if (d.module != module) continue;
+    const resolve::Outcome& o = e.Dep(i);
+    if (d.kind == resolve::Kind::Field) {  // learnt offsets: the same in both builds
+      if (d.hint && o.value != static_cast<int64_t>(static_cast<int32_t>(d.hint))) {
+        printf("     %s: learnt 0x%llx, analysed 0x%x\n", d.id, static_cast<unsigned long long>(o.value), d.hint);
+        ok = false;
+      }
+      continue;
+    }
+    uint32_t want = d.hint;  // 0: a set of call sites, compared on 2.9.34 by its first place
+    for (int k = 0; known && k < known->count; ++k)
+      if (!strcmp(known->moved[k].id, d.id)) want = known->moved[k].rva, ++listed;
+    if (!want || o.rva == want) continue;
+    // A forbidden-zone anchor may match several identical functions (all forbidden): the known one is among them.
+    if ((d.flags & resolve::kAnchor) && std::find(o.sites.begin(), o.sites.end(), want) != o.sites.end()) continue;
+    printf("     %s: resolved at 0x%x, expected at 0x%x\n", d.id, o.rva, want);
+    ok = false;
+  }
+  return ok && listed == (known ? known->count : 0);
 }
 
 inline bool Ready(resolve::Engine& e, uint16_t lever) { return e.Lever(lever).ready; }
@@ -307,7 +318,7 @@ void Visualizer() {
     e.ResolveModule(rg::kVisualizer, img.p, false);
     Image img2;
     img2.Load(L"Visualizer.dll");
-    img2.p[kXrEndFrame + 5] ^= 0x01;  // xrEndFrame's slot displacement 0x118 -> 0x119
+    img2.p[kXrEndFrame + 7] ^= 0x01;  // xrEndFrame's slot displacement 0x118 -> 0x119
     resolve::Engine e2(rg::kManifest);
     e2.ResolveModule(rg::kVisualizer, img2.p, false);
     Check(NoVisReady(e) && !Ready(e2, rg::kLeverCockpitMaskXr) && !Ready(e2, rg::kLeverFrameTimelineXr) &&
@@ -774,22 +785,33 @@ void ColorIdentity() {
   rel(c), rel(dev);
 }
 
+// Every module, every dependency: the place this DCS build is known to have it at (AsExpected). The other tests take
+// 2.9.33's addresses through Place / Hint, which ask the resolver; this is the check that the resolver is right.
+void Places() {
+  for (uint8_t m = 0; m < rg::kModuleCount; ++m) {
+    char what[160];
+    snprintf(what, sizeof(what), "resolve places: installed %ls: nothing refused, every place and learnt offset the known one",
+             DllOf(m));
+    Check(AsExpected(Installed(m), m), what);
+  }
+}
+
 // M9: a near twin of every function the manifest finds by a pattern or by its signature (the other functions are named
-// by a vtable slot, a call or an export). The masks leave addresses out of the hash, so a copy that only reads another
-// constant counts as the same code: it must make the function ambiguous, never be taken for it. A copy that differs in
-// code too: still refused when found by its pattern (the head matches twice), and for a signature the true one stays.
+// by a vtable slot, a call or an export: which one they are comes from there, the hash only says the code is as analysed).
+// The masks leave addresses out of the hash, so a copy whose every masked address differs counts as the same code: with
+// both present the function is ambiguous and refused, never one of them taken. A copy that differs in code too: refused
+// when found by its pattern (the head matches twice); found by its signature, the true one stays. What this cannot show:
+// a build where only a function with other constants is left is taken (the constants behind a mask are not checked).
 void NearTwins() {
-  int twins = 0, wrong = 0;
+  int twins = 0, wrong = 0, wanted = 0;
   for (uint16_t i = 0; i < rg::kManifest.depCount; ++i) {
     const resolve::Dep& d = rg::kDeps[i];
     if (d.kind != resolve::Kind::Function || (d.flags & resolve::kAnchor)) continue;  // anchors: every match is forbidden
     if (d.find != resolve::Find::Pattern && d.find != resolve::Find::Hash) continue;
     const bool pattern = d.find == resolve::Find::Pattern;
-    const resolve::Mask* rip = nullptr;
-    for (uint16_t k = 0; k < d.sig.maskCount && !rip; ++k)
-      if (d.sig.masks[k].kind == resolve::kRip || d.sig.masks[k].kind == resolve::kCall) rip = &d.sig.masks[k];
     for (const bool codeToo : {false, true}) {
       Image img;
+      ++wanted;
       if (!img.Load(DllOf(d.module), 0x10000 + d.sig.len)) continue;
       const uint32_t f = Here(i), cave = img.AddCave(d.sig.len + 0x20), twin = cave + 0x10;
       if (!cave) {
@@ -797,7 +819,9 @@ void NearTwins() {
         continue;
       }
       memcpy(img.p + twin, img.p + f, d.sig.len);
-      if (rip) img.p[twin + rip->at] ^= 0x10;  // another constant / callee
+      for (uint16_t k = 0; k < d.sig.maskCount; ++k)  // every constant and callee another one
+        if (d.sig.masks[k].kind == resolve::kRip || d.sig.masks[k].kind == resolve::kCall)
+          img.p[twin + d.sig.masks[k].at] ^= 0x10;
       if (codeToo) img.p[twin + Unmasked(d.sig, d.sig.len - 16)] ^= 0x01;
       // Its own .pdata entry: the table's last one (the cave is behind all code, the table stays sorted).
       const IMAGE_DATA_DIRECTORY dir = img.Nt()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
@@ -828,9 +852,9 @@ void NearTwins() {
   }
   char what[256];
   snprintf(what, sizeof(what),
-           "resolve M9: %d near twins planted (every function found by pattern or signature, another address in it, with "
-           "and without a changed code byte): none taken for the function", twins);
-  Check(twins >= 40 && !wrong, what);
+           "resolve M9: %d near twins planted (every function found by pattern or signature, every address in it changed, "
+           "with and without a changed code byte): none taken for the function", twins);
+  Check(twins == wanted && wanted >= 60 && !wrong, what);
 }
 
 void Run() {
@@ -842,6 +866,7 @@ void Run() {
   } else {
     Visualizer();
     WriteLevers();
+    Places();
     NearTwins();
     Forbidden();
     resolve::cache::g_disabled = false;
