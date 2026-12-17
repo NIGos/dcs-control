@@ -19,6 +19,7 @@
 #include <d3dkmthk.h>   // D3DKMTQueryStatistics: GPU engine busy for the perf line and the governor (perf_mon.h)
 
 #include <atomic>
+#include <bitset>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
