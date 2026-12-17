@@ -23,7 +23,7 @@
 - The engine test suite's report shows frame pacing: the worst frame, the slowest 1% and 0.1%, and how many frames came
   late, with each part on and off. It explains its change figure and gives none when there are too few values (#77).
 - Packed distant trees: when the processor limits the frame rate and the graphics card has room, distant trees are
-  drawn with less processor work, about 0.7 to 0.9 ms less per frame in a heavy mission without frame generation. The
+  drawn with less processor work, about 0.4 ms less per frame in a heavy mission without frame generation. The
   image is the same.
 - Engine Optimizations: fewer repeated texture bindings when DCS draws, about 0.1 ms less per frame on the render
   thread (on with State filter).
