@@ -71,8 +71,6 @@
   (#65).
 - The DLSS 5 file picker lists NVIDIA's DLSS files and says which file it needs when the folder has no
   nvngx_dlssnr.dll, or why a file was refused (#70).
-- Helmet display symbols (such as the AH-64 IHADSS) no longer double during head turns with frame
-  generation: generated frames place them for where your head is when the frame is shown (#64).
 - After an update, a DCS started another way than Launch still ran the old engine files: Home now says so and the
   diagnostic summary names it (#72).
 - Back to stock DCS follows a renamed or moved DCS or Saved Games folder instead of recording DCS Control's own values
@@ -94,6 +92,11 @@
 - Go back keeps your draft and presets through a power cut, and a damaged settings file is set aside instead of
   blocking every settings change.
 - Several rare crash risks inside the engine optimizations removed.
+
+## Known issues
+
+- With frame generation, helmet symbols (AH-64 IHADSS) can still double when you turn your head. A fix is in the
+  works (#64).
 
 # 0.7.6 preview
 

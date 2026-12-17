@@ -25,7 +25,7 @@ Everything the app changes in DCS is backed up and comes back with one button, *
 
 ## What's new in 0.7
 
-**New in 0.7.7:** a frame generation key that switches between Native, Auto and 2× in flight, also from a joystick button (#68, #71); the headset panel names an optimization that turned itself off (#73); helmet display symbols no longer double during head turns with frame generation (#64); your own Quad Views kept next to DCS Control's layers (#65); Home says what is not active when DCS was started without Launch DCS (#78); and fixes for shadows, Sharp HUD and frame generation after a stall. [Release notes](docs/RELEASE_NOTES.md#077-preview).
+**New in 0.7.7:** a frame generation key that switches between Native, Auto and 2× in flight, also from a joystick button (#68, #71); the headset panel names an optimization that turned itself off (#73); your own Quad Views kept next to DCS Control's layers (#65); Home says what is not active when DCS was started without Launch DCS (#78); and fixes for shadows, Sharp HUD and frame generation after a stall. [Release notes](docs/RELEASE_NOTES.md#077-preview).
 
 **New in 0.7.6:** support for DCS 2.9.33, with the engine optimizations now finding DCS code by its contents instead of a list of known builds; a redesigned Home page with notices; Foveated Super Resolution with its own periphery settings; Generated frames (Auto, 2×, 3×) switchable in flight with Live mode (#68); less app overhead while you fly; and fixes for a crashed DCS on Home (#21) and your own Quad Views (#65). [Release notes](docs/RELEASE_NOTES.md#076-preview).
 
