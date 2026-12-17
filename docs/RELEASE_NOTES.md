@@ -44,8 +44,8 @@
   panel said "focus views not identified" (#78).
 - On such headsets the Periphery and Focus DLSS presets reached the left eye only. Far depth still does not work on
   them; the diagnostic report now says so.
-- Frame generation in Auto stayed at 3× while a kneeboard or a performance panel was shown in the headset and
-  Smoothness buffer was on (#79). It now goes back to 2×.
+- Frame generation in Auto could stay at 3× after a mission load while a kneeboard or a performance panel was shown
+  in the headset and Smoothness buffer was on (#79). It now goes back to 2×.
 - DLSS 5 could stay off until DCS was restarted when Windows loaded its Direct3D 12 library or an NVIDIA DLSS library at
   an unusual address.
 - Match refresh could set DCS's frame limit from half the headset's refresh rate, or from the last session's. It now uses
