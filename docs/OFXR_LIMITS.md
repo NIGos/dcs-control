@@ -169,7 +169,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `history_in_place` | 0008 | 1 | kill switch |
 | `lazy_synthetic_slot` | 0034 | 1 | kill switch |
 | `leader_lead` | 0078 | 1 | kill switch |
-| `cadence_accountable` | 0079 | 1 | kill switch |
+| `cadence_accountable` | 0079, 0241 | 1 | kill switch; since 0241 also with the Smoothness buffer on while another program's panel is on every frame |
 | `release_offset_guard` | 0081 | 1 | kill switch |
 | `steady_2x_deadline` | 0138 | 1 | kill switch: a steady 2X slot with nothing queued 3/4 of a period after its wait re-presents the last real frame (412). Flown: its 412 transition appears in every FG start, and in the 2026-12-11 start-up stall dumps as a victim of the lock, not its trigger ([MEASUREMENTS.md](MEASUREMENTS.md#r12-startup-stall)) |
 | `cadence_3x_exit` | 0098, 0102 | 1 | kill switch: adaptive cadence leaves 3X on the work it would cost at 2X (the learned 2X-to-3X excess is taken off before the 0.85-of-two-periods rule; 0.90 until measured). Balanced and Prefer refresh only. Made for the flight of 2026-11-23 (95 % of the mission at 3X). `0` keeps the older rule |
