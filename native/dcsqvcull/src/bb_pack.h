@@ -1561,7 +1561,6 @@ void EndRound(VsEntry& v) {
     v.state = 3;
     g_vsNoMatch.fetch_add(1, std::memory_order_relaxed);
     if (v.flat) g_vsNoMatchFlat.fetch_add(1, std::memory_order_relaxed);
-    (v.flat ? g_vsNoMatchFlat : g_vsNoMatch).fetch_add(1, std::memory_order_relaxed);
     vbsp::Note("bb pack%s: DCS VS %p: candidate #%d is the only one left, but another has no patched shader and was not "
                "compared: its draws stay unpacked", v.flat ? " flat" : "", static_cast<void*>(v.dcs), v.left[0]);
     return;
