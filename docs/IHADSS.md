@@ -9,8 +9,21 @@ below. The latter cycles Standard → Whole + pair → Standard with marker → 
 The marker is centred at (9/16, 7/16) of the submitted right projection and spans
 1/32 of each axis including transparent padding. Size and placement follow the
 source FOV, eye pose and projection-space-to-VIEW transform at source time.
-Invalid samples, unavailable layers or mismatched queued poses suppress the marker.
-After a rejected submission the probe stays disabled. Restart to retry.
+Since 0244 a missed lookup or queued pose match can reuse the complete last
+accepted quad in VIEW space. It stays tied to the same released image, space,
+eye, field of view and stereo geometry. A fresh match takes over immediately.
+There is no replay across mode switches or a suspension. With no valid prior
+quad or no spare layer the game image remains intact. A rejected marker
+submission disables the probe for the session. Restart to retry.
+
+With `pose_drift=1` the bridge records exceptional cases only. Result 18 uses
+a = source time and b = reason (1 gate busy, 2 inside runtime end, 3 setup,
+4 locate error, 5 invalid pose). Result 19 uses a = submitted display time
+and b = 1 for a held quad or 0 for no compatible hold after a failed match.
+The source time in results 12/13 joins the two halves to result 18.
+Never reuse the old world transform against a new head pose. The static
+marker has one release. Changing symbols require an immutable release and
+matching content and clipping. Leave uncertain draws in the scene.
 
 1. Use the parked 45/90 rig sweep, marker only. Save a complete capture after
    warm-up with the panel hidden. Repeat in Native and 2X, with Quad Views off/on.
@@ -28,7 +41,7 @@ After a rejected submission the probe stays disabled. Restart to retry.
    Check the individual focus and periphery views against the direct render too.
    The rig cannot measure final runtime reprojection.
 
-Offline checks are `scripts/test-helmet-view.ps1` after applying 0243 and
+Offline checks are `scripts/test-helmet-view.ps1` after applying through 0244 and
 `tools/rig/test_helmet_view.ps1`. Both write test products under artifacts.
 
 ## Flight
