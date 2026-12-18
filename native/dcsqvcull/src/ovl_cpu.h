@@ -1339,6 +1339,11 @@ int TraceRenderPreSeh(const uint8_t* ro) {
           t_rp.recFirst && t_rp.recIdx && t_rp.recIdx <= t_rp.recN &&
           t_rp.recFirst + size_t(t_rp.recIdx - 1) * kRecSize == recp - kRecFromRo)
         symtr::g_rep.observing = t_tagKey;
+      auto& rep = symtr::g_rep;
+      rep.aligned = rep.observing != 0;
+      rep.calls = rep.buffers = 0;
+      rep.armIn = HelmetTraceArm(true);
+      rep.inHelmet = true;
     }
     return c[1];
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1409,7 +1414,10 @@ void RenderHook(void* ro, uint32_t pass) {
   __try {
     g_renderOrig(ro, pass);  // (never null: the original is set before the slot is written)
   } __finally {
-    if (trC9 >= 0) symtr::g_rep.observing = 0;
+    if (trC9 >= 0) {
+      symtr::g_rep.observing = 0;
+      if (AbnormalTermination()) symtr::g_rep.inHelmet = false;
+    }
     if (mine) t_tagValid = t_tagTrue = false;
     g_hookBusy.fetch_sub(1, std::memory_order_acq_rel);
   }
@@ -1833,6 +1841,7 @@ void KeyFailure(Replay& rp, uint64_t key, bool wrongB) {
 }
 void ObserveUploadImpl(ID3D11Resource* r, const uint8_t* s, UINT len) {
   Replay& rp = t_rp;
+  if (symtr::g_rep.inHelmet && len >= 64) ++symtr::g_rep.buffers;
   if (!rp.open || !t_tagValid || rp.t < 0 || rp.t > 3 || len < 64) return;
   const bool helmet = symtr::g_rep.observing && symtr::g_rep.observing == t_tagKey && symtr::g_rep.t == rp.t;
   if (t_traceOnly && !helmet) return;

@@ -32,8 +32,9 @@ the IPD learner. Wait for the session to finish and the files to flush.
 Set the key back to zero and let the rig reload it before retriggering.
 Each `symtrace: helmet frame` log line reports render-thread microseconds
 in the trace and observed upload scopes, including regular observer work.
-This excludes game draws, file writing and hook setup. It is not a net
-frame-time delta.
+The nested text time measures formatting and appending rows to memory.
+The scopes exclude game draws, file writing, draw callbacks and hook setup.
+Measure net frame time separately.
 
 In the AH-64D, record a stationary baseline, yaw in both directions, pitch
 and roll, then change page and target designation. Include a moving conformal
@@ -43,6 +44,7 @@ separately, without tracing. Read each sym_trace session directory separately.
 
 ```powershell
 tools/rig/read-helmet-runs.ps1 -Session $session -ExpectedFrames 30 | Format-Table
+tools/rig/read-helmet-runs.ps1 -Session $session -ExpectedFrames 30 -RequireComplete
 tools/rig/test_helmet_runs.ps1
 scripts/test-helmet-view.ps1
 ```
@@ -53,9 +55,21 @@ Each A row contains engine frame, view, gViewInv right/up/forward and position.
 Each E row contains engine frame, submitted displayTime, view count, view,
 orientation xyzw, eye position xyz and FOV left/right/up/down in radians.
 Use matching view and frame only, with XR forward along negative Z.
-H lines enumerate drawn HDR type-2 records by view and draw sequence.
+H lines enumerate HDR type-2 RenderObject calls by view and draw sequence.
 M lines are observed MVP uploads inside the aligned render call. W lines
 give the matched world matrix's four xyz rows for that view and draw.
+Since phase 13 the text burst also arms the existing overlay draw and
+state observers during HDR. J closes H with view, draw, record alignment,
+entry arm (0 unavailable, 1 intact, 2 repaired), exit arm (0/1), observed
+D3D draw calls and observed eligible buffer uploads. Zero draws with intact
+endpoints suggests an empty render. A transient loss inside the call is
+still possible. Keep these records in C10. RequireComplete rejects any H
+without one verified M/W pair or with known observer trouble. The first
+command keeps partial evidence available for diagnosis. Legacy sessions
+have no J and cannot distinguish empty calls from missed observations.
+Never carry a transform across frames. For helmruns the runner reserves
+at least 110 submissions per burst to cover the one-second polling gap
+at 90 Hz. Verify actual overlap by QPC and keep real/generated labels.
 The reader
 checks the D run list and reports resource reuse, missing or ambiguous samples
 and the span of the projected model origin. Spans include projection motion,

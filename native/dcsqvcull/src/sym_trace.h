@@ -14,6 +14,8 @@
 //   D <t> ...                    the records the replay drew (the render point, ovl_cpu.h RenderHook), c9.c8 runs,
 //                                and the render target bound at its first draw
 //   H <t> <draw> <c8> <token>   text-only sessions (views=0), type 2 in HDR. One-based within R, all types count.
+//   J <t> <draw> <aligned> <arm-in> <arm-out> <D3D draws> <eligible CB observations>
+//                                Arm 0 unavailable, 1 intact, 2 repaired before render. Never impute an M.
 //   M <t> <draw> <W> <MVP...>   zero or more observed uploads within H. W=1 for matched camera. Row-major.
 //                                Resource equality and projected motion are diagnostics, never semantic IDs.
 //   B <t> c9=<n> ...             the blend state (RT0) and render target of the first drawn record of each type
@@ -63,6 +65,8 @@ struct Rep {
   bool helmetTrace = false;
   unsigned draw = 0;
   uint64_t observing = 0;
+  bool inHelmet = false, aligned = false;
+  unsigned armIn = 0, calls = 0, buffers = 0;
   int t = -1;
   std::string drawn;
   int lastKey = -1, run = 0;
@@ -75,6 +79,7 @@ Rep g_rep;
 // and the writer. Nested spans charge once (M rows inside the observer).
 inline bool Helmet() { return g_on.load(std::memory_order_relaxed) && !g_views; }
 int64_t g_traceTicks = 0;
+int64_t g_lineTicks = 0;
 unsigned g_traceDepth = 0;
 struct TraceCost {
   LARGE_INTEGER start{};
@@ -161,6 +166,8 @@ inline void RleAdd(std::string& s, int& lastKey, int& run, int key) {
 
 inline void Line(const char* fmt, ...) {
   TraceCost cost;
+  LARGE_INTEGER begin{};
+  if (cost.on) QueryPerformanceCounter(&begin);
   char b[700];
   va_list ap;
   va_start(ap, fmt);
@@ -169,6 +176,11 @@ inline void Line(const char* fmt, ...) {
   if (n <= 0) return;
   g_text.append(b, static_cast<size_t>(std::min(n, static_cast<int>(sizeof(b)) - 1)));
   g_text += '\n';
+  if (cost.on) {
+    LARGE_INTEGER end;
+    QueryPerformanceCounter(&end);
+    g_lineTicks += end.QuadPart - begin.QuadPart;
+  }
 }
 
 // The subresource of a view on a 2D texture (array slice, mip); false for other dimensions.
@@ -473,6 +485,11 @@ inline void RenderPost(int c9) {
   TraceCost cost;
   State& s = fixdepth::g_s;
   const int t = g_rep.t;
+  if (g_rep.inHelmet) {
+    g_rep.inHelmet = false;
+    Line("J %d %u %d %u %u %u %u", t, g_rep.draw, int(g_rep.aligned), g_rep.armIn,
+         HelmetTraceArm(false), g_rep.calls, g_rep.buffers);
+  }
   if (!s.ctx) return;
   if (!g_rep.rtLogged) {
     g_rep.rtLogged = true;
@@ -509,8 +526,9 @@ inline void EndFrame() {
     if (Helmet()) {
       LARGE_INTEGER hz;
       QueryPerformanceFrequency(&hz);
-      Log("symtrace: helmet frame %llu render thread trace + observed uploads %.2f us (QPC, excludes draws and writer)",
-          static_cast<unsigned long long>(g_frameNo), 1.e6 * g_traceTicks / hz.QuadPart);
+      Log("symtrace: helmet frame %llu render thread trace + observed uploads %.2f us (QPC, excludes draws and writer)"
+          " including text formatting and append %.2f us",
+          static_cast<unsigned long long>(g_frameNo), 1.e6 * g_traceTicks / hz.QuadPart, 1.e6 * g_lineTicks / hz.QuadPart);
     }
     Out o;
     o.dir = g_dir;
@@ -568,7 +586,7 @@ inline void EndFrame() {
   }
   if (g_on.load(std::memory_order_relaxed)) {
     g_frameNo = s.frame;
-    g_traceTicks = 0;
+    g_traceTicks = g_lineTicks = 0;
     for (int v = 0; v < 4; ++v) {
       g_preRes[v] = nullptr;
       g_preDone[v] = g_tmDone[v] = g_postDone[v] = false;

@@ -2,8 +2,10 @@
 # Even a constant MVP can carry moving vertices. A changing projection can
 # move a fixed origin. Report observations in NDC, not inferred semantics.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Session,[ValidateRange(0,30)][int]$ExpectedFrames=0)
+param([Parameter(Mandatory)][string]$Session,[ValidateRange(0,30)][int]$ExpectedFrames=0,
+      [switch]$RequireComplete)
 $ErrorActionPreference='Stop'
+if ($RequireComplete -and !$ExpectedFrames) { throw 'Specify -ExpectedFrames to check complete transform coverage' }
 $frames=@(Get-ChildItem -LiteralPath $Session -File -Filter 'frame_*.txt')
 if (!$frames.Count) { throw 'No frame traces. Aggregate cockpit counters contain no run identity.' }
 if ($ExpectedFrames -and $frames.Count -ne $ExpectedFrames) { throw 'Wrong burst length' }
@@ -69,13 +71,22 @@ foreach ($file in ($frames | Sort-Object { [long]$_.BaseName.Substring(6) })) {
                 [int]$Matches[1] -ne $view -or [int]$Matches[2] -le $last) { throw 'Invalid helmet draw' }
             $last=[int]$Matches[2]
             $row=[pscustomobject]@{Frame=$frame; View=$view; Draw=$last; C8=[int]$Matches[3]; Token=$Matches[4]
-                Uploads=0; Worlds=0; X=$null; Y=$null}
+                Uploads=0; Worlds=0; X=$null; Y=$null; Calls=$null; Buffers=$null; ArmOk=$false; Repaired=$false}
             $draws[$last]=$row
             $rows.Add($row)
+        } elseif ($line -cmatch '^J ') {
+            if ($line -cnotmatch '^J ([0-3]) (\d+) ([01]) ([012]) ([01]) (\d+) (\d+)$' -or
+                $view -lt 0 -or !$last -or [int]$Matches[1] -ne $view -or [int]$Matches[2] -ne $last -or
+                $null -ne $row.Calls) { throw 'Orphan or duplicate draw diagnostic' }
+            $row.ArmOk=$Matches[3] -eq '1' -and $Matches[4] -ne '0' -and $Matches[5] -eq '1'
+            $row.Repaired=$Matches[4] -eq '2'
+            $row.Calls=[uint32]$Matches[6]
+            $row.Buffers=[uint32]$Matches[7]
+            if ($row.Buffers -lt $row.Uploads) { throw 'Fewer observed buffers than matrices' }
         } elseif ($line -cmatch '^M ') {
             $fields=$line.Split(' ')
             if ($view -lt 0 -or $fields.Count -ne 20 -or [int]$fields[1] -ne $view -or
-                !$last -or [int]$fields[2] -ne $last) { throw 'Orphan or incomplete matrix' }
+                !$last -or [int]$fields[2] -ne $last -or $null -ne $row.Calls) { throw 'Orphan or incomplete matrix' }
             $row.Uploads++
             $m=[double[]]$fields[4..19]
             foreach ($value in $m) {
@@ -88,7 +99,8 @@ foreach ($file in ($frames | Sort-Object { [long]$_.BaseName.Substring(6) })) {
         } elseif ($ExpectedFrames -and $line -cmatch '^W ') {
             $fields=$line.Split(' ')
             if ($view -lt 0 -or $fields.Count -ne 15 -or [int]$fields[1] -ne $view -or
-                !$last -or [int]$fields[2] -ne $last -or $row.Worlds -ge $row.Uploads) { throw 'Orphan world matrix' }
+                !$last -or [int]$fields[2] -ne $last -or $row.Worlds -ge $row.Uploads -or
+                $null -ne $row.Calls) { throw 'Orphan world matrix' }
             foreach ($value in [double[]]$fields[3..14]) {
                 if ([double]::IsNaN($value) -or [double]::IsInfinity($value)) { throw 'Invalid world matrix' }
             }
@@ -131,10 +143,21 @@ foreach ($file in ($frames | Sort-Object { [long]$_.BaseName.Substring(6) })) {
     }
 }
 if (!$rows.Count) { throw 'No type-2 observations' }
+$diagnosed=@($rows | Where-Object { $null -ne $_.Calls }).Count
+if ($diagnosed -and $diagnosed -ne $rows.Count) { throw 'Missing draw diagnostic' }
+# C10 counts every H, including empty render calls. Keep the descriptive
+# mode available for incomplete flights, without silently relaxing C10.
+if ($RequireComplete) {
+    foreach ($r in $rows) {
+        if ($r.Uploads -ne 1 -or $r.Worlds -ne 1 -or $null -eq $r.X -or ($diagnosed -and !$r.ArmOk)) {
+            throw "Incomplete transform at frame $($r.Frame) view $($r.View) draw $($r.Draw)"
+        }
+    }
+}
 foreach ($group in ($rows | Group-Object View,Token)) {
     $first=$group.Group[0]
     $bad=@($group.Group | Where-Object { $_.Uploads -ne 1 -or $null -eq $_.X -or
-        ($ExpectedFrames -and $_.Worlds -ne 1) }).Count
+        ($ExpectedFrames -and $_.Worlds -ne 1) -or ($diagnosed -and !$_.ArmOk) }).Count
     $unique=@($group.Group.Frame | Sort-Object -Unique).Count
     $status='incomplete'
     $dx=$dy=$null
@@ -146,6 +169,19 @@ foreach ($group in ($rows | Group-Object View,Token)) {
         $dy=$y.Maximum-$y.Minimum
         $status='observed'
     }
+    $noDraw=$lost=$missed=$repaired=$rejected=$null
+    if ($diagnosed) {
+        $noDraw=$lost=$missed=$repaired=$rejected=0
+        foreach ($r in $group.Group) {
+            if ($r.Repaired) { $repaired++ }
+            if (!$r.ArmOk) { $lost++ }
+            elseif (!$r.Calls) { $noDraw++ }
+            elseif (!$r.Buffers) { $missed++ }
+            elseif (!$r.Uploads) { $rejected++ }
+        }
+    }
     [pscustomobject]@{View=$first.View; Token=$first.Token; Draws=$group.Count; Frames=$unique
+        NoDrawObserved=$noDraw; ObserverUncertain=$lost; Repaired=$repaired
+        DrawNoBuffer=$missed; BufferNoMvp=$rejected
         Invalid=$bad; Evidence=$status; SpanNdcX=$dx; SpanNdcY=$dy; Decision='scene'}
 }

@@ -1123,6 +1123,7 @@ void PassName(void* pass, char* out, size_t cap);
 bool ForeignTableHooks();
 void NoteContextTable(ID3D11DeviceContext* c);  // #61 (below)
 ID3D11Resource* PassDepthTexNow();
+unsigned HelmetTraceArm(bool repair);
 #include "sym_trace.h"  // R94: [Perception] SymbologyTrace (dev, default off): the live HUD trace (ovl_cpu.h reports into it)
 #include "cockpit_ipd.h"
 
@@ -2243,6 +2244,18 @@ void AfterToggle(bool sure, int point = -1) {
   if (ckipd::t_cls == ckipd::kClsOvl) ckipd::g_st.ovlToggles++;
   if (g_usArmed || g_drawArmed) NormalizeTable(vt);
   InPassRearm();
+}
+// R94 text only. An unobserved table switch can otherwise hide every upload
+// through the end of the replay. Only maintain the current pass's own arm.
+unsigned HelmetTraceArm(bool repair) {
+  symtr::TraceCost cost;
+  void** vt = g_armTable;
+  if (ckipd::t_cls != ckipd::kClsOvl || !g_usArmed || !g_drawArmed || !vt || !g_s.ctx ||
+      *reinterpret_cast<void***>(g_s.ctx) != vt || g_fault.Stopped()) return 0;
+  if (!ArmNotOurs(vt)) return 1;
+  if (!repair || ForeignTableHooks()) return 0;
+  AfterToggle(false, -1);
+  return ArmNotOurs(vt) ? 0 : 2;
 }
 void AfterToggleSeh(bool sure, int point = -1) {
   __try {
@@ -7089,6 +7102,7 @@ void OvlDrawSeh(ID3D11DeviceContext* c) {
   ckipd::g_busy.fetch_add(1);
   if (ckipd::g_on.load() && ckipd::Active()) {
     __try {
+      if (symtr::g_rep.inHelmet) ++symtr::g_rep.calls;
       void** vt = g_armTable;
       if (g_usArmed && vt && *reinterpret_cast<void***>(c) == vt &&
           (vt[g_usSlot] != reinterpret_cast<void*>(&UsHook) || vt[g_us1Slot] != reinterpret_cast<void*>(&Us1Hook))) {
@@ -8062,7 +8076,9 @@ void CockpitIpdOverlayBegin(void* pass) {
   const bool own = !g_armTable;
   // The cpu path (R32): the arm only observes the effect uploads (the learner's samples): the upload entries and
   // the basic toggle points; no draw entries, no state-call toggle points (no image depends on them).
-  const bool full = ovl && !ckipd::PathCpu();
+  // A text burst needs the actual D3D draw count and the state-call repairs
+  // even at scale 1. Leave the normal CPU learner and LDR arm alone.
+  const bool full = ovl && (!ckipd::PathCpu() || (!ckipd::t_ovlLdr && symtr::Helmet()));
   const bool ok = ArmUsOnly(full && own);
   ckipd::PassArmed(ok);
   if (!full) {
@@ -8074,7 +8090,7 @@ void CockpitIpdOverlayBegin(void* pass) {
     g_ovlAddedDraws = g_drawArmed;
   }
   if (ok && ovl && !own && g_fwdNested && g_armTable) ArmTpExtendedD3d11Only(g_armTable);  // its state-call points (R49: d3d11's own only)
-  if (ok && ovl && g_drawArmed && ckipd::OvlProbeDraws()) ckipd::OvlProbePassArmed();
+  if (ok && ovl && !ckipd::PathCpu() && g_drawArmed && ckipd::OvlProbeDraws()) ckipd::OvlProbePassArmed();
   if (ok && g_fwdNested && ovl) ckipd::g_st.ovlNested++;
 }
 
