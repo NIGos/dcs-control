@@ -887,6 +887,8 @@ dialog{border-radius:12px;background:var(--s0)}
 @media(min-width:1001px){.two-column{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1000px){.two-column{grid-template-columns:1fr}.flight-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.topbar .workflow-status p{display:none}}
 @media(max-width:900px){#shell{grid-template-columns:52px minmax(0,1fr)}.page-heading{padding:16px 18px 0}#scrollArea{padding:14px 18px 22px}}
+/* Leave room between Ready to fly and its status dot at the 850px minimum. */
+@media(max-width:900px){.route-switch button,.route-switch button[data-route="Desktop"]{padding-inline:6px}}
 @media(max-height:1000px){.feature{padding:14px 16px}.feature-list{gap:12px}}
 .setting>select.seg-native,.setting.inactive>select.seg-native{border:0}
 .setting-number input[type=number],.setting-number input.number-input{min-height:var(--control-h)}

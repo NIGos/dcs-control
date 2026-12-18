@@ -11,6 +11,9 @@ namespace DcsVr.App;
 /// <summary>Real WebView2 Chromium + .NET bridge, hosted in an HWND that is never shown.</summary>
 internal static class WebVerification
 {
+    // Opt in only on the hidden fixture host. Some restricted runners cannot start
+    // Chromium's separate compositor/renderer processes even with acceleration off.
+    internal static bool SoftwareOnly => Environment.GetEnvironmentVariable("DCSVR_SMOKE_SOFTWARE") == "1";
     /// <summary>Logs of one flight in the formats DCS Control reads (see LastFlight): 2× most of the time, 3× for a
     /// stretch, DLSS 5 on, CPU Boost restored with one service it could not move, the engine optimizations' prefetch fix
     /// skipping repeats (in <paramref name="savedGames"/>\Scripts\DcsQvCull).</summary>
@@ -428,6 +431,133 @@ internal static class WebVerification
             scrolled = x.GetProperty("scrolled").GetBoolean(), file = Path.GetFileName(x.GetProperty("path").GetString())
         })];
     }
+    // Listen before navigation, including during app startup. Never write console arguments
+    // (which can contain profile data) into the published verification results.
+    private static async Task<Action> WatchErrors(CoreWebView2 core)
+    {
+        var errors = new List<string>();
+        var console = core.GetDevToolsProtocolEventReceiver("Runtime.consoleAPICalled");
+        var exceptions = core.GetDevToolsProtocolEventReceiver("Runtime.exceptionThrown");
+        var browser = core.GetDevToolsProtocolEventReceiver("Log.entryAdded");
+        browser.DevToolsProtocolEventReceived += (_, e) =>
+        {
+            using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
+            var entry = json.RootElement.GetProperty("entry");
+            if (entry.GetProperty("level").GetString() == "error") errors.Add("browser error from " + entry.GetProperty("source").GetString());
+        };
+        console.DevToolsProtocolEventReceived += (_, e) =>
+        {
+            using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
+            if (json.RootElement.GetProperty("type").GetString() is "error" or "assert") errors.Add("console error");
+        };
+        exceptions.DevToolsProtocolEventReceived += (_, e) =>
+        {
+            using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
+            var detail = json.RootElement.GetProperty("exceptionDetails");
+            errors.Add("uncaught exception at line " + (detail.GetProperty("lineNumber").GetInt32() + 1));
+        };
+        await core.CallDevToolsProtocolMethodAsync("Log.enable", "{}");
+        await core.CallDevToolsProtocolMethodAsync("Runtime.enable", "{}");
+        return () =>
+        {
+            GC.KeepAlive(console); GC.KeepAlive(exceptions); GC.KeepAlive(browser);
+            if (errors.Count != 0) throw new IOException("Web interface errors: " + string.Join(", ", errors.Take(5)));
+        };
+    }
+
+    private static async Task HelmetAccessibility(CoreWebView2 core, string selected)
+    {
+        // Check the names, help and checked state Chromium actually exposes to assistive technology.
+        using var tree = JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Accessibility.getFullAXTree", "{}"));
+        var nodes = tree.RootElement.GetProperty("nodes").EnumerateArray().Where(n => !n.GetProperty("ignored").GetBoolean());
+        static string? Text(JsonElement node, string key) =>
+            node.TryGetProperty(key, out var item) && item.TryGetProperty("value", out var value) ? value.ToString() : null;
+        var groups = nodes.Where(n => Text(n, "role") == "radiogroup" && Text(n, "name") == "Helmet symbols").ToArray();
+        if (groups.Length != 1 || Text(groups[0], "description")?.Contains("Faster saves video memory") != true)
+            throw new IOException("Helmet group name or help missing in the accessibility tree.");
+        var radios = nodes.Where(n => Text(n, "role") == "radio" && n.GetProperty("parentId").GetString() == groups[0].GetProperty("nodeId").GetString()).ToArray();
+        if (!radios.Select(r => Text(r, "name")).SequenceEqual(["Best", "Faster", "Off"]) ||
+            !radios.All(r => r.GetProperty("properties").EnumerateArray().Any(p => p.GetProperty("name").GetString() == "checked" &&
+                Text(p, "value") == (Text(r, "name") == selected ? "true" : "false"))))
+            throw new IOException("Helmet radio labels or checked state missing in the accessibility tree.");
+    }
+
+    // A fresh WebView, bridge and service per start. Only the on-disk fixture carries
+    // the selection across starts. A deliberately different selection precedes each import.
+    private static async Task HelmetProfiles(CoreWebView2Environment env, IntPtr parent, string root,
+        InventorySnapshot inventory, FlightSources flight, string links, Action<string> log)
+    {
+        var state = Path.Combine(root, "state");
+        // Apply/restore may clean up the module's logs. Keep the main flight fixture intact.
+        var bin = Directory.CreateDirectory(Path.Combine(root, "game", "bin")).FullName;
+        var config = Directory.CreateDirectory(Path.Combine(root, "saved", "Config")).FullName;
+        inventory = inventory with { DcsExecutable = Path.Combine(bin, "DCS.exe"), OptionsPath = Path.Combine(config, "options.lua") };
+        File.WriteAllText(inventory.DcsExecutable, "Offline placeholder. Never executed.");
+        File.WriteAllText(inventory.OptionsPath, "options={graphics={Upscaling=\"DLSS\"},VR={enable=false}}");
+        var update = UpdateFixture(Path.Combine(root, "updates"), state);
+        new AppSettingsStore(state).Save(new(false, ProductInfo.Version));
+        var notices = NoticesFixture(state, serve: false);
+        var drafts = new DraftStore(state);
+        drafts.Save(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.None }, inventory.DcsExecutable, inventory.OptionsPath);
+        using (var old = JsonDocument.Parse(File.ReadAllText(drafts.Path)))
+            if (old.RootElement.GetProperty("profile").TryGetProperty("frameGenHelmetSymbols", out _))
+                throw new IOException("The legacy draft should have no helmet field.");
+        var script = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ui/smoke.js"));
+        string expected = "Best";
+        foreach (var choice in new string?[] { "Off", "Faster", "Best", null })
+        {
+            var service = new ControlService(AppContext.BaseDirectory, state) { AssumeGenericHrtf = true };
+            var bridge = new WebBridge(service, capture: (_,_) => inventory, offline: true, flightSources: (_,_) => flight,
+                updates: update.Updates, releaseNotesPath: update.NotesPath, linksPath: links, notices: notices.Notices);
+            var view = await env.CreateCoreWebView2ControllerAsync(parent).WaitAsync(TimeSpan.FromSeconds(30));
+            try
+            {
+                view.ShouldDetectMonitorScaleChanges = false;
+                var scale = expected == "Off" || expected == "Faster" ? 1.5 : 1;
+                view.RasterizationScale = scale;
+                view.Bounds = new(0, 0, (int)(WebWindow.MinimumWidth * scale), (int)(WebWindow.MinimumHeight * scale));
+                view.IsVisible = true;
+                var core = view.CoreWebView2;
+                var checkErrors = await WatchErrors(core);
+                await WebHost.ConfigureAsync(core, bridge);
+                await core.AddScriptToExecuteOnDocumentCreatedAsync("window.offlineFixture={};");
+                var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                core.NavigationCompleted += (_, e) => ready.TrySetResult(e.IsSuccess);
+                core.Navigate(WebHost.Address);
+                if (!await ready.Task.WaitAsync(TimeSpan.FromSeconds(15))) throw new IOException("Helmet page navigation failed.");
+                await core.ExecuteScriptAsync(script);
+                var args = new { expected, choice, scale, width = WebWindow.MinimumWidth, height = WebWindow.MinimumHeight };
+                var result = await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", JsonSerializer.Serialize(new
+                {
+                    expression = "window.checkHelmetProfile(" + JsonSerializer.Serialize(args) + ")", awaitPromise = true, returnByValue = true
+                })).WaitAsync(TimeSpan.FromSeconds(20));
+                using var reply = JsonDocument.Parse(result);
+                if (!reply.RootElement.GetProperty("result").TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.True)
+                    throw new IOException("Helmet verification on restart with " + expected + " failed: " + result);
+                await HelmetAccessibility(core, choice ?? expected);
+                if (choice is "Off" or "Faster")
+                {
+                    await using var image = File.Create(Path.Combine(root, $"helmet-{(int)(scale * 100)}.png"));
+                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, image);
+                }
+                checkErrors();
+                log($"Helmet restart {expected}, minimum window at {scale:P0} passed");
+                if (choice is null) break;
+                var applied = service.ReadAppliedProfile() ?? throw new IOException("No reproducible helmet profile.");
+                foreach (var path in new[] { Path.Combine(state, "offline-profile.json"), applied.ProfilePath })
+                {
+                    using var file = JsonDocument.Parse(File.ReadAllText(path));
+                    if (file.RootElement.GetProperty("frameGenHelmetSymbols").GetString() != choice)
+                        throw new IOException("Wrong helmet choice in " + Path.GetFileName(path));
+                }
+                if (drafts.Load()?.Profile.FrameGenHelmetSymbols.ToString() != choice) throw new IOException("Wrong helmet draft.");
+                service.RestoreOriginals(inventory.DcsExecutable, inventory.OptionsPath);
+                expected = choice;
+            }
+            finally { view.Close(); }
+        }
+    }
+
     public static async Task Run(string output)
     {
         output = Path.GetFullPath(output); Directory.CreateDirectory(Path.GetDirectoryName(output)!);
@@ -503,9 +633,16 @@ internal static class WebVerification
             tips = new[] { "Ctrl+K finds any setting.", "Presets keep whole setups: one for day, one for night, one for a heavy mission." } }));
         var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter(),linksPath:links,notices:noticeFixture.Notices);
         using var source = new HwndSource(new HwndSourceParameters("DCS Control offline web verification") { Width = 1320, Height = 920, WindowStyle = unchecked((int)0x80000000), PositionX = -32000, PositionY = -32000 });
-        var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,"browser"),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
-        Log("Environment ready");
-        var controller = await env.CreateCoreWebView2ControllerAsync(source.Handle);
+        var software = SoftwareOnly ? " --disable-gpu --disable-webgl --in-process-gpu --single-process --disable-sync --host-resolver-rules=\"MAP * ~NOTFOUND\"" : "";
+        var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,"browser"),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + software + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
+        Log("Environment ready, creating hidden controller (software fixture: " + SoftwareOnly + ")");
+        CoreWebView2Controller controller;
+        try { controller = await env.CreateCoreWebView2ControllerAsync(source.Handle).WaitAsync(TimeSpan.FromSeconds(30)); }
+        catch (TimeoutException ex)
+        {
+            throw new IOException("WebView2 controller creation timed out. Check the fixture browser crash reports." +
+                (SoftwareOnly ? "" : " For a restricted offline runner try DCSVR_SMOKE_SOFTWARE=1."), ex);
+        }
         try
         {
             // Keep the initial CSS viewport deterministic, independent of the desktop's display scaling.
@@ -513,6 +650,8 @@ internal static class WebVerification
             controller.RasterizationScale = 1;
             controller.Bounds = new System.Drawing.Rectangle(0,0,1320,920); controller.IsVisible = true;
             var core = controller.CoreWebView2;
+            await HelmetProfiles(env, source.Handle, Path.Combine(fixture, "helmet"), inventory, flight, links, Log);
+            var checkErrors = await WatchErrors(core);
             // Every reply to the page is walked: a whole number past 2^53 arrives rounded in JavaScript (End DCS's start
             // ticks did, 0.7.6), so it must travel as a string. The first one found fails the verification, by name.
             var rounded = new TaskCompletionSource<JsonElement>();
@@ -544,7 +683,8 @@ internal static class WebVerification
             var completed = new TaskCompletionSource<JsonElement>();
             core.WebMessageReceived += (_,e) => { using var doc = JsonDocument.Parse(e.WebMessageAsJson); if (doc.RootElement.TryGetProperty("smokeResult",out var result)) completed.TrySetResult(result.Clone()); };
             Log("Smoke injection: "+await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"ui/smoke.js"))));
-            Log("Smoke run: "+await core.ExecuteScriptAsync("window.runWebSmoke()"));
+            var guide = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "docs", "USER_GUIDE.md"));
+            Log("Smoke run: "+await core.ExecuteScriptAsync("window.runWebSmoke(" + JsonSerializer.Serialize(guide) + ")"));
             Task<JsonElement> finished;
             try { finished = await Task.WhenAny(completed.Task,rounded.Task).WaitAsync(TimeSpan.FromSeconds(100)); }
             catch (TimeoutException)
@@ -559,6 +699,7 @@ internal static class WebVerification
             if (rounded.Task.IsFaulted) await rounded.Task;
             File.WriteAllText(output+"-checks.json",checks.GetRawText());
             if (!checks.GetProperty("passed").GetBoolean()) throw new IOException("Web interface verification failed: "+checks.GetRawText());
+            checkErrors();
             if (new DraftStore(service.StateRoot).Load() is null) throw new IOException("The draft was not kept for the next start.");
             if (Directory.Exists(staleSetup) || !Directory.Exists(setupTemp)) throw new IOException("The update check did not remove the folder a setup left behind: " + staleSetup);
             // The update: the altered first download was deleted, the second kept with its signature; nothing else was fetched.
@@ -721,6 +862,7 @@ internal static class WebVerification
             if (await DcsNow("{simulate:true,stuck:null}") is var running && !running.StartsWith("DCS is running|", StringComparison.Ordinal)) throw new IOException("Home does not show DCS running: " + running);
             await Capture("home-dcs-running");
             await DcsNow("{simulate:false,stuck:null}");
+            checkErrors();
             File.WriteAllText(output+"-renders.json",JsonData.Serialize(screenshots));
             // The same list, short, next to the checks: which screenshot file shows which page, at which size, scrolled or not.
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!,"screenshots.json"),JsonData.Serialize(ShotList(JsonData.Serialize(screenshots))));

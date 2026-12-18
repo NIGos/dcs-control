@@ -1,4 +1,62 @@
-window.runWebSmoke = async function() {
+// Called by the hidden host on a fresh page for each saved draft. The last
+// restart only verifies the previous edit. No native file picker is opened.
+window.checkHelmetProfile = async function({expected,choice,width,height,scale}) {
+  const check = (ok,message) => { if (!ok) throw new Error(message); };
+  for (let i=0; i<300 && !window.uiReady; i++) await new Promise(resolve => setTimeout(resolve,20));
+  check(window.uiReady,'Helmet page did not start');
+  const ui = window.dcsUi, $ = id => document.getElementById(id), path = 'frameGenHelmetSymbols';
+  const group = $('seg-'+path), row = $('setting-'+path), area = $('scrollArea'), buttons = [...group.querySelectorAll('button')];
+  const selected = value => ui.profile[path] === value && $('input-'+path).value === value &&
+    buttons.filter(b => b.getAttribute('aria-checked') === 'true').map(b => b.dataset.value).join() === value;
+  const pick = value => { buttons.find(b => b.dataset.value === value).click(); check(selected(value),'Could not choose '+value); };
+  ui.navigate('framegen');
+  check(selected(expected),'Wrong helmet choice on startup');
+  check(innerWidth === width && innerHeight === height && devicePixelRatio === scale,
+    'Wrong viewport '+innerWidth+' × '+innerHeight+' @ '+devicePixelRatio);
+  const toggle = row.querySelector('.more-toggle');
+  for (const expanded of [false,true]) {
+    if (expanded) toggle.click();
+    row.scrollIntoView({block:'center',behavior:'instant'});
+    const bounds = area.getBoundingClientRect();
+    check(!row.closest('[hidden]') && area.scrollWidth <= area.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+      'Frame generation overflows at '+scale);
+    for (const e of [row,group,toggle,...buttons,...(expanded ? [$('more-'+path)] : [])]) {
+      const rect = e.getBoundingClientRect();
+      check(rect.width > 0 && rect.height > 0 && rect.left >= bounds.left-1 && rect.right <= bounds.right+1 &&
+        rect.top >= bounds.top-1 && rect.bottom <= bounds.bottom+1 && e.scrollWidth <= e.clientWidth+1 && e.scrollHeight <= e.clientHeight+1,
+        'Clipped '+(e.id || e.textContent)+' at '+scale);
+    }
+  }
+  if (!choice) return true;
+  pick(choice);
+  const saved = () => ui.savedDraft === JSON.stringify(ui.draft()) && $('presetSaved').textContent === 'Saved';
+  for (let i=0; i<200 && !saved(); i++) await new Promise(resolve => setTimeout(resolve,20));
+  check(saved(),'Helmet edit did not autosave');
+  const click = async id => {
+    ui.navigate('presets');
+    const before = ui.commandsStarted; $(id).click();
+    check(ui.commandsStarted > before,id+' did not start');
+    await ui.commandDone;
+  };
+  await click('saveProfile');
+  ui.navigate('framegen'); pick(choice === 'Off' ? 'Best' : 'Off');
+  await click('importProfile');
+  check(selected(choice),'Import did not restore '+choice);
+  await flushDraft();
+  await ui.run('apply');
+  await flushDraft();
+  ui.navigate('framegen');
+  row.scrollIntoView({block:'center',behavior:'instant'});
+  check(selected(choice),'Apply lost the helmet choice');
+  // The text can paint over the status dot even when the header has no scrollbar.
+  const title = document.createRange(); title.selectNodeContents($('statusTitle'));
+  const text = title.getBoundingClientRect(), dot = $('statusDot').getBoundingClientRect();
+  check(text.width > 0 && text.right < dot.left && text.left > document.querySelector('.route-switch').getBoundingClientRect().right &&
+    dot.right < $('launch').getBoundingClientRect().left, 'Header overlaps at '+scale);
+  return true;
+};
+
+window.runWebSmoke = async function(userGuide) {
   const checks = [], ui = window.dcsUi, $ = id => document.getElementById(id);
   // webSmokeProgress: what the host names when the whole run takes too long.
   function check(name,value) { if (!value) throw new Error(name); checks.push(name); window.webSmokeProgress = {passed:checks.length,last:name}; }
@@ -408,7 +466,42 @@ window.runWebSmoke = async function() {
       $('seg-frameGen').querySelector('[data-value=Nvidia]').click();
       check('Clicking a segment sets the profile and the select',ui.profile.frameGen === 'Nvidia' && $('input-frameGen').value === 'Nvidia' && radios('frameGen').filter(b => b.getAttribute('aria-checked') === 'true').map(b => b.dataset.value).join() === 'Nvidia');
       { const path = 'frameGenHelmetSymbols', original = ui.profile[path], buttons = radios(path), hud = ui.profile.frameGenHudSymbology;
-        check('Helmet symbols offers Best by default, Faster and Off',buttons.map(b => b.textContent).join() === 'Best,Faster,Off' && buttons[0].classList.contains('is-default') && !$('setting-'+path).closest('details.advanced'));
+        const row = $('setting-'+path), group = $('seg-'+path), card = row.closest('.card'), label = $('label-'+path);
+        const more = $('more-'+path), toggle = row.querySelector('.more-toggle'), reason = $('why-'+path);
+        const cost = 'Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns.';
+        check('Helmet symbols is in Frame generation → Image quality',row.closest('.page') === $('page-framegen') &&
+          card.querySelector('.card-heading h2').textContent === 'Image quality' && !row.closest('details') && row.getClientRects().length && label.textContent === 'Helmet symbols');
+        const dot = getComputedStyle(buttons[0],'::after');
+        check('Helmet symbols labels, tooltips and visible Best default dot',buttons.map(b => b.textContent).join() === 'Best,Faster,Off' &&
+          buttons.map(b => b.title).join() === 'Best · default,Faster,Off' && group.querySelectorAll('.is-default').length === 1 &&
+          buttons[0].classList.contains('is-default') && dot.content !== 'none' && parseFloat(dot.width) > 0 && parseFloat(dot.opacity) > 0);
+        check('Helmet group has one name, three radios and readable help',group.getAttribute('role') === 'radiogroup' &&
+          group.getAttribute('aria-labelledby') === label.id && buttons.length === 3 && buttons.every(b => b.getAttribute('role') === 'radio') &&
+          ['help-','more-','why-'].every(prefix => group.getAttribute('aria-describedby').split(' ').includes(prefix+path)) &&
+          $('input-'+path).getAttribute('aria-hidden') === 'true' && $('input-'+path).tabIndex === -1);
+        toggle.click();
+        check('Helmet symbols More explains coverage, memory and Off',toggle.getAttribute('aria-expanded') === 'true' && !more.hidden &&
+          $('help-'+path).textContent === 'Reduces double images during head turns with Sharp HUD on or off.' &&
+          more.textContent === 'Best covers the whole sharp area. '+cost+' Off restores the 0.7.7 behavior.');
+        toggle.click();
+        buttons[0].click(); buttons[0].focus();
+        for (const [key,index] of [['ArrowLeft',2],['Home',0],['ArrowRight',1],['End',2]]) {
+          document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+          check('Helmet keyboard '+key+' moves focus, checked state and the single Tab stop',document.activeElement === buttons[index] &&
+            ui.profile[path] === buttons[index].dataset.value && buttons.every((b,i) => b.tabIndex === (i===index ? 0 : -1) && b.getAttribute('aria-checked') === String(i===index)));
+        }
+        buttons[1].click(); ui.navigate('guide');
+        const guide = [...$('featureGuide').querySelectorAll('article')].filter(a => a.querySelector('h3')?.textContent === 'Helmet symbols');
+        check('Helmet guide matches the setting and mentions both Sharp HUD states',guide.length === 1 && guide[0].classList.contains('on') &&
+          guide[0].querySelector('.guide-lead').textContent === 'Fewer double images on helmet displays such as the Apache’s IHADSS.' &&
+          guide[0].querySelector('.guide-expect').textContent === 'Best covers the whole sharp area. Off restores the 0.7.7 behavior.' &&
+          [...guide[0].querySelectorAll('.guide-meta p')].map(p => p.textContent).join('|') === cost+'|Frame generation with Sharp HUD on or off. Does not cover the A-10C’s HMCS.');
+        const paragraph = userGuide.replaceAll('**','').split(/\r?\n\s*\r?\n|\r?\n- /).find(p => p.includes('The Helmet symbols setting reduces double images'));
+        check('Packaged user guide agrees with Helmet symbols and More',paragraph?.includes('Sharp HUD on or off') &&
+          paragraph.includes('Best (default)') && paragraph.replace(' (default)','').replace(/\s+/g,' ').includes(more.textContent) &&
+          paragraph.includes('The A-10C’s HMCS is not covered.'));
+        guide[0].querySelector('[data-guide-page]').click();
+        check('Helmet guide opens the correct page',!$('page-framegen').hidden && row.getClientRects().length);
         for (const sharp of [true,false]) {
           const before = ui.profile[path]; edit('frameGenHudSymbology',sharp);
           check('Sharp HUD '+(sharp?'on':'off')+' keeps Helmet symbols available and unchanged',buttons.every(b => !b.disabled) && ui.profile[path] === before);
@@ -418,8 +511,15 @@ window.runWebSmoke = async function() {
         const override = {...ui.profile,frameGenHelmetSymbologyOff:true};
         check('The profile override only disables helmet correction without Sharp HUD',!available(override) && available({...override,frameGenHudSymbology:true}));
         edit('frameGenHudSymbology',hud);
-        edit('frameGen','Off'); check('Helmet choice waits while frame generation is off',buttons.every(b => b.disabled));
+        const disabled = () => buttons.every(b => b.disabled && b.tabIndex === -1) && group.getAttribute('aria-disabled') === 'true';
+        edit('frameGen','Off'); buttons[0].click();
+        check('Helmet choice waits with a reason while frame generation is off',disabled() && ui.profile[path] === 'Off' &&
+          [...card.querySelectorAll('.why')].some(w => w.getClientRects().length && w.textContent === 'Choose a Frame generation method to change these.'));
         edit('frameGen','FidelityFx'); check('FidelityFX keeps the choice',ui.profile[path] === 'Off' && buttons.every(b => !b.disabled));
+        ui.profile.desktop = true; ui.invalidate(); ui.navigate('framegen');
+        check('Desktop hides VR pages and the disabled helmet control explains why',disabled() && $('page-framegen').hidden && $('nav-framegen').hidden &&
+          !reason.hidden && reason.textContent === 'Available in VR.');
+        ui.profile.desktop = false; ui.invalidate(); ui.navigate('framegen');
         edit('frameGen','Nvidia'); edit(path,original); }
       { const group = radios('frameGenFactor'), from = group.find(b => b.getAttribute('aria-checked') === 'true'), next = group[(group.indexOf(from)+1) % group.length];
         from.focus(); from.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
