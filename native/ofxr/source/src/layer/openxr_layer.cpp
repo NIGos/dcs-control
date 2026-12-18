@@ -8518,7 +8518,7 @@ XrResult layer_create_session_impl(
                 [keyed_session, changed = ULONGLONG{}](bool press, unsigned requested) mutable {
                     if (!press) {
                         const unsigned want = keyed_session->helmet_selected.load();
-                        static const char* const names[] = {"", "1 Standard", "2 Pair", "3 Whole + pair",
+                        static const char* const names[] = {"", "1 Off", "2 Faster", "3 Best",
                             "4 Lock off", "5 No generated symbols"};
                         if (want && want == keyed_session->helmet_presented.load())
                             return std::string("Helmet ") + names[want];
