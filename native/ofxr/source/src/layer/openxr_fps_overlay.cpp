@@ -1,4 +1,5 @@
 #include "xrfg/openxr_fps_overlay.hpp"
+#include "xrfg/helmet_view.hpp"
 #include "xrfg/steamvr_delivery.hpp"
 #include "xrfg/joystick_buttons.hpp" // DCS Control (0227)
 #include <openxr/openxr_platform.h>
@@ -110,6 +111,15 @@ struct OpenXrFpsOverlay::Impl {
     };
     Surface number;
     Surface panel;
+    // No additional lookup, images, space, or runtime calls for ordinary sessions.
+    struct Probe {
+        Surface cross;
+        PFN_xrLocateSpace locate{};
+        helmet_view::Samples samples;
+        unsigned step{};
+        bool submitted{}, refused{};
+    };
+    std::unique_ptr<Probe> probe;
     DiagnosticToggle toggle;
     DiagnosticHotkey hotkey;
     // DCS Control (0227, GitHub #71): the joystick buttons bound to the
@@ -215,6 +225,7 @@ struct OpenXrFpsOverlay::Impl {
             else result = S_FALSE;
             if (result == S_OK) WaitForSingleObject(event, INFINITE);
         }
+        if (probe && probe->cross.swapchain && destroy_swapchain) destroy_swapchain(probe->cross.swapchain);
         if (panel.swapchain && destroy_swapchain) destroy_swapchain(panel.swapchain);
         if (number.swapchain && destroy_swapchain) destroy_swapchain(number.swapchain);
         if (space && destroy_space) destroy_space(space);
@@ -599,6 +610,32 @@ struct OpenXrFpsOverlay::Impl {
         return bits ? xrfg::engine_off_names(bits, engine_off_name_table) : std::vector<std::string>{};
     }
 
+    // 0243. A diagnostic VIEW marker only. Never remove game pixels. Keep the
+    // source transform in a bounded ring even when the overlay refresh is idle.
+    void sample_probe(const XrFrameEndInfo* info) {
+        const auto p = helmet_view::first(info);
+        if (!p || info->displayTime <= 0 || disabled || probe->refused) return;
+        const auto extent = p->views[1].subImage.imageRect.extent;
+        if (extent.width <= 0 || extent.height <= 0) return;
+        auto& m = *probe;
+        XrSpaceLocation base{XR_TYPE_SPACE_LOCATION};
+        auto sample = [&] {
+            if (runtime_presenting() || !initialize(static_cast<unsigned>(extent.width))) return;
+            if (!m.locate && !load(get,instance,"xrLocateSpace",m.locate)) return;
+            if (m.locate(p->space,space,info->displayTime,&base) != XR_SUCCESS) base.locationFlags=0;
+            if (!m.cross.image_valid && !m.cross.failed && create_surface(m.cross,64,64)) {
+                m.cross.quad.eyeVisibility = XR_EYE_VISIBILITY_RIGHT;
+                std::vector<std::uint32_t> pixels(64*64);
+                for (unsigned i=8; i<56; ++i) {
+                    for (unsigned j=31; j<=32; ++j) pixels[i*64+j]=pixels[j*64+i]=0xffffffffu;
+                }
+                upload_gated(m.cross,pixels);
+            }
+        };
+        if (runtime_gate) runtime_gate(sample); else sample();
+        m.samples.remember(*p,base,info->displayTime);
+    }
+
     // DCS Control (0140): the refresh in three steps, so the presenter's
     // end_frame (which takes this lock for every generated and repeated frame)
     // never waits for file reads, status exports or rasterisation. The lock is
@@ -639,7 +676,13 @@ struct OpenXrFpsOverlay::Impl {
             if (pressed && game_in_foreground()) {
                 try {
                     helmet_flash = true;
-                    flash_text = helmet_handler(true);
+                    unsigned request = 0;
+                    if (probe) {
+                        request = helmet_view::advance(probe->step);
+                        probe->submitted = false;
+                        probe->samples = {};
+                    }
+                    flash_text = helmet_handler(true,request);
                     flash_until = now + 2'500'000'000LL;
                     next_refresh = now;
                 } catch (...) {}
@@ -651,9 +694,14 @@ struct OpenXrFpsOverlay::Impl {
             flash_text.clear();
             next_refresh = now;
         }
+        if (probe && probe->step == 2) sample_probe(info);
         if (now < next_refresh) return false;
         if (helmet_flash && flashing(now)) {
-            try { flash_text = helmet_handler(false); } catch (...) {}
+            try {
+                flash_text = helmet_handler(false,0);
+                if (probe && probe->step == 2)
+                    flash_text = (probe->submitted ? "Marker + " : "Marker n/a + ") + flash_text;
+            } catch (...) {}
         }
         next_refresh = now + 250'000'000;
         return true;
@@ -899,7 +947,15 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
     // DCS Control (0228): the frame generation key (read once a handler is set).
     if (!parse_diagnostic_hotkey(environment("DCSVR_FG_HOTKEY"), impl_->fg_hotkey)) impl_->fg_hotkey = {};
-    if (!parse_diagnostic_hotkey(environment("DCSVR_HELMET_HOTKEY"), impl_->helmet_hotkey)) impl_->helmet_hotkey = {};
+    auto key = environment("DCSVR_HELMET_HOTKEY");
+    const bool cycle = key.starts_with("probe:");
+    const bool fixed_marker = key == "marker";
+    if (cycle) key.erase(0,6);
+    if (!parse_diagnostic_hotkey(key, impl_->helmet_hotkey)) impl_->helmet_hotkey = {};
+    if (fixed_marker || (cycle && impl_->helmet_hotkey.set())) {
+        impl_->probe = std::make_unique<Impl::Probe>();
+        if (fixed_marker) impl_->probe->step = 2;
+    }
     // DCS Control (0227): a joystick button for the panel's key.
     try {
         auto joysticks = std::make_unique<JoystickButtons>();
@@ -1047,10 +1103,19 @@ XrResult OpenXrFpsOverlay::end_frame(
     const bool add_panel = usable && impl.panel.ready && impl.panel.image_valid && !impl.panel.failed &&
         impl.panel_shown(now_ns()); // DCS Control (0228)
     std::uint32_t room = usable && info->layerCount < impl.max_layers ? impl.max_layers - info->layerCount : 0;
-    if (room && (add_number || add_panel)) {
+    XrCompositionLayerQuad cross;
+    bool marker = false;
+    if (impl.probe && room > unsigned(add_number) + unsigned(add_panel) &&
+        impl.probe->step == 2 && !impl.probe->refused &&
+        impl.probe->cross.image_valid && !impl.probe->cross.failed) {
+        cross = impl.probe->cross.quad;
+        marker = impl.probe->samples.resolve(info,cross);
+    }
+    if (room && (add_number || add_panel || marker)) {
         std::copy_n(info->layers, info->layerCount, layers.begin());
         composed = *info; // Preserve every app layer, next chain and display time.
         composed.layers = layers.data();
+        if (marker) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&cross); --room; }
         // The counter keeps its place; the panel goes on top when there is room for it.
         number_quad = impl.number.quad;
         panel_quad = impl.panel.quad;
@@ -1063,6 +1128,12 @@ XrResult OpenXrFpsOverlay::end_frame(
     impl.presenting.fetch_add(1, std::memory_order_acq_rel);
     const auto result = downstream_end(session, submitted);
     impl.presenting.fetch_sub(1, std::memory_order_acq_rel);
+    if (impl.probe) {
+        std::scoped_lock update(impl.mutex);
+        impl.probe->submitted = marker && result == XR_SUCCESS;
+        // A failed xrEndFrame cannot be retried under the same xrBeginFrame.
+        if (marker && XR_FAILED(result)) impl.probe->refused = true;
+    }
     if (result == XR_SUCCESS && nonempty) {
         lock.lock();
         impl.counter.submitted(now_ns(), synthetic, new_content);

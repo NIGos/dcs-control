@@ -55,7 +55,7 @@ public:
     // is not read.
     using FgModeKeyHandler = std::function<std::string()>;
     void set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept;
-    using HelmetKeyHandler = std::function<std::string(bool)>;
+    using HelmetKeyHandler = std::function<std::string(bool, unsigned)>;
     bool set_helmet_key_handler(HelmetKeyHandler handler) noexcept;
     // Whether the diagnostic panel is currently toggled on (session only).
     [[nodiscard]] bool diagnostic_visible() const noexcept;

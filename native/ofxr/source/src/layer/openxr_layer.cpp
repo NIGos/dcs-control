@@ -8515,7 +8515,7 @@ XrResult layer_create_session_impl(
             state->fps_overlay->set_fg_mode_key_handler(
                 [keyed_session](void) { return fg_mode_key_pressed(*keyed_session); });
             if (state->hud_helmet_head_lock && state->fps_overlay->set_helmet_key_handler(
-                [keyed_session, changed = ULONGLONG{}](bool press) mutable {
+                [keyed_session, changed = ULONGLONG{}](bool press, unsigned requested) mutable {
                     if (!press) {
                         const unsigned want = keyed_session->helmet_selected.load();
                         static const char* const names[] = {"", "1 Standard", "2 Pair", "3 Whole + pair",
@@ -8527,7 +8527,8 @@ XrResult layer_create_session_impl(
                     }
                     changed = GetTickCount64();
                     keyed_session->helmet_presented.store(0);
-                    const unsigned mode = hl0242::next_mode(keyed_session->helmet_selected.load());
+                    const unsigned mode = requested == 1 || requested == 3 ? requested :
+                        hl0242::next_mode(keyed_session->helmet_selected.load());
                     keyed_session->helmet_selected.store(mode);
                     const unsigned flags = hl0242::armed | hl0242::mode_flags(mode) |
                         (keyed_session->helmet_options & hl0242::diagnostics);

@@ -1,4 +1,5 @@
 #include "xrfg/openxr_fps_overlay.hpp"
+#include "xrfg/helmet_view.hpp"
 #include <openxr/openxr_platform.h>
 #include <windows.h>
 #include <dxgi1_6.h>
@@ -54,6 +55,16 @@ const XrCompositionLayerBaseHeader* expected_layer{};
 const void* expected_next{};
 unsigned expected_count{1}, observed_count{};
 XrPosef last_pose{};
+bool probe{}, bad_format{}, invalid_pose{}, refuse_surface{};
+unsigned locations{};
+XrResult XRAPI_CALL locate(XrSpace space, XrSpace reference, XrTime time, XrSpaceLocation* output) {
+    check(space == handle<XrSpace>(99) && reference == overlay_space && time == 123, "wrong marker source");
+    ++locations;
+    output->pose.orientation.w = 1;
+    output->pose.position.x = -.25f;
+    output->locationFlags = invalid_pose ? 0 : XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    return XR_SUCCESS;
+}
 // DCS Control (0149): an ini source (the layer gives the live watcher's).
 xrfg::OverlayIniValues source_values{};
 bool source_known{};
@@ -81,12 +92,13 @@ XrResult XRAPI_CALL destroy_space(XrSpace space) {
     check(space == overlay_space, "destroyed app space"); ++space_destroyed; return XR_SUCCESS;
 }
 XrResult XRAPI_CALL formats(XrSession, std::uint32_t capacity, std::uint32_t* count, std::int64_t* output) {
-    *count = 1; if (capacity) output[0] = DXGI_FORMAT_R8G8B8A8_UNORM; return XR_SUCCESS;
+    *count = 1; if (capacity) output[0] = bad_format ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R8G8B8A8_UNORM; return XR_SUCCESS;
 }
 XrResult XRAPI_CALL properties(XrInstance, XrSystemId, XrSystemProperties* output) {
     output->graphicsProperties = {4096, 4096, 2}; return XR_SUCCESS;
 }
 XrResult XRAPI_CALL create_chain(XrSession, const XrSwapchainCreateInfo* info, XrSwapchain* output) {
+    if (refuse_surface && info->width == 64) return XR_ERROR_LIMIT_REACHED;
     check(info->arraySize == 1 && info->sampleCount == 1 && info->format == DXGI_FORMAT_R8G8B8A8_UNORM,
           "overlay swapchain geometry/format");
     check((info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) != 0, "upload usage missing");
@@ -149,12 +161,13 @@ XrResult XRAPI_CALL end(XrSession, const XrFrameEndInfo* info) {
         check(info->layerCount == expected_count + 1, "wrong layer count");
         const auto* quad = reinterpret_cast<const XrCompositionLayerQuad*>(info->layers[expected_count]);
         check(quad->type == XR_TYPE_COMPOSITION_LAYER_QUAD && quad->space == overlay_space &&
-            quad->subImage.swapchain == overlay_chain && quad->eyeVisibility == XR_EYE_VISIBILITY_BOTH,
+            quad->subImage.swapchain == overlay_chain &&
+            quad->eyeVisibility == (probe ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_BOTH),
             "invalid overlay quad");
         check(releases > 0 && quad->subImage.imageRect.extent.width == static_cast<int>(width), "unreleased overlay image");
         check(quad->layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
               "overlay must blend premultiplied source alpha");
-        check(width == height * 2, "numeric overlay aspect ratio");
+        check(probe ? (width == 64 && height == 64) : width == height * 2, "overlay aspect ratio");
         last_pose = quad->pose;
     }
     if (fail_end) { fail_end = false; return XR_ERROR_RUNTIME_FAILURE; }
@@ -169,6 +182,7 @@ XrResult XRAPI_CALL get(XrInstance, const char* name, PFN_xrVoidFunction* output
     FN("xrEnumerateSwapchainFormats", formats) FN("xrEnumerateSwapchainImages", enumerate)
     FN("xrAcquireSwapchainImage", acquire) FN("xrWaitSwapchainImage", wait) FN("xrReleaseSwapchainImage", release)
     FN("xrGetSystemProperties", properties)
+    FN("xrLocateSpace", locate)
 #undef FN
     return XR_ERROR_FUNCTION_UNSUPPORTED;
 }
@@ -240,6 +254,7 @@ int main(int argc, char** argv) {
     const auto ini = std::filesystem::temp_directory_path() /
         (L"ofxr-overlay-test-" + std::to_wstring(GetCurrentProcessId()) + L".ini");
     try {
+        SetEnvironmentVariableA("DCSVR_HELMET_HOTKEY", nullptr);
         d3d11 = argc > 1 && std::string(argv[1]) == "d3d11";
         if (d3d11) {
             check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
@@ -432,6 +447,56 @@ int main(int argc, char** argv) {
             overlay.application_frame(&info);
             check(overlay.end_frame(&info, false) == XR_SUCCESS && observed_count == 2, "optional API failure broke game");
         }
+        check(!locations, "off called xrLocateSpace");
+        unsigned step=0;
+        for (int cycle=0; cycle<2; ++cycle) {
+            check(xrfg::helmet_view::advance(step)==3 && step==1,"whole switch");
+            check(xrfg::helmet_view::advance(step)==1 && step==2,"probe switch");
+            check(xrfg::helmet_view::advance(step)==1 && step==0,"standard switch");
+        }
+        unsupported = false;
+        probe = true;
+        expected_count = info.layerCount = 1;
+        info.displayTime = 123;
+        std::array eyes{view,view};
+        eyes[1].pose = {{0,0,0,1},{.282f,0,0}};
+        projection.views = eyes.data(); projection.viewCount = 2;
+        const auto before = eyes;
+        SetEnvironmentVariableA("DCSVR_HELMET_HOTKEY", "marker");
+        write_position(ini, L"off");
+        for (int failure=0; failure<4; ++failure) {
+            bad_format = failure == 1;
+            invalid_pose = failure == 2;
+            refuse_surface = failure == 3;
+            xrfg::OpenXrFpsOverlay overlay(handle<XrInstance>(1), session, 1, get, end,
+                device.Get(), queue.Get(), device11.Get(), ini, nullptr);
+            info.displayTime = 123;
+            overlay.application_frame(&info);
+            if (failure) {
+                check(overlay.end_frame(&info,false)==XR_SUCCESS && observed_count==1, "failed probe changed composition");
+                continue;
+            }
+            const auto uploaded = releases;
+            check(pixel_count(0xffffffffu)==188 && pixel_count(0)==4096-188, "marker alpha footprint");
+            for (int path=0; path<4; ++path) {
+                info.displayTime += 31;
+                check(overlay.end_frame(&info,path==2,path!=3)==XR_SUCCESS && observed_count==2, "probe omitted");
+                check(std::abs(last_pose.position.x-(.032f+.125f*std::tan(.8f)))<1.e-6f &&
+                    last_pose.position.z==-1 && releases==uploaded, "probe moved or re-uploaded");
+            }
+            check(!std::memcmp(eyes.data(),before.data(),sizeof(eyes)), "app views mutated");
+            eyes[1].pose.position.x += .01f;
+            check(overlay.end_frame(&info,true)==XR_SUCCESS && observed_count==1,"wrong pose accepted");
+            eyes = before;
+            info.layerCount = expected_count = 2;
+            check(overlay.end_frame(&info,false)==XR_SUCCESS && observed_count==2,"layer limit");
+            info.layerCount = expected_count = 1;
+            fail_end = true;
+            const auto prior = ends;
+            check(overlay.end_frame(&info,false)==XR_ERROR_RUNTIME_FAILURE && ends==prior+1,"end retried or masked");
+            check(overlay.end_frame(&info,false)==XR_SUCCESS && observed_count==1,"refusal latch");
+        }
+        check(created==destroyed && space_created==space_destroyed,"probe leak");
         std::filesystem::remove(ini);
         std::cout << "Overlay " << (d3d11 ? "D3D11" : "D3D12")
                   << " GPU colors, composition, timeout ownership, live controls, counters and lifetime passed\n";
