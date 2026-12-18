@@ -1229,15 +1229,13 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         _status = $"Preset {name} deleted. Your settings on screen stay as they are."; break;
                     }
                 case "save":
-                    EnsureInteractive(); var save = new SaveFileDialog { Filter = "DCS Control profile|*.json", FileName = "dcs-control-profile.json" };
-                    if (save.ShowDialog(owner) == true) { service.SaveProfile(_profile, save.FileName); _status = "Settings exported."; } break;
+                    if (ProfileFile(save: true) is { } save) { service.SaveProfile(_profile, save, export: true); _status = "Settings exported."; } break;
                 case "import":
-                    EnsureInteractive(); var import = new OpenFileDialog { Filter = "DCS Control profile|*.json" };
-                    if (import.ShowDialog(owner) == true)
+                    if (ProfileFile(save: false) is { } import)
                     {
                         // Paths DCS loads code from are not taken from a file: the pilot selects them on this PC.
                         var left = new List<string>();
-                        _profile = service.LoadProfile(import.FileName, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info, current: _profile, left: left);
+                        _profile = service.LoadProfile(import, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info, current: _profile, left: left);
                         lock (_draftLock) Presets.SetActive(null); Invalidate();
                         _status = "Settings imported. Save them as a preset to keep them by name."
                             + (left.Count > 0 ? " Not taken from the file: " + string.Join(", ", left) + ". Select " + (left.Count == 1 ? "it" : "them") + " again on this PC." : "");
@@ -1383,6 +1381,16 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         ? launched + " " + _profile.Name + "." + (sync.Notes is { Count: > 0 } notes ? " " + string.Join(" ", notes) : "") : sync.Message + " " + launched;
     private static string SyncReport(LaunchSync sync) => sync.Message + "\nProfile: " + sync.Journal.ProfileId
         + (sync.ReplacedProfileId is { } replaced && replaced != sync.Journal.ProfileId && !sync.Message.Contains(" over " + replaced, StringComparison.Ordinal) ? "\nWritten over: " + replaced : "");
+    // The hidden WebView exercises both commands without opening a native dialog.
+    // Its only file is inside the fixture. The page never supplies a path.
+    private string? ProfileFile(bool save)
+    {
+        if (offline) return Path.Combine(service.StateRoot, "offline-profile.json");
+        FileDialog dialog = save ? new SaveFileDialog { FileName = "dcs-control-profile.json" } : new OpenFileDialog();
+        dialog.Filter = "DCS Control profile|*.json";
+        return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+    }
+
     private void EnsureInteractive() { if (offline) throw new InvalidOperationException("Interactive commands are disabled during offline verification."); }
     /// <summary>Runs a step that writes game files (Launch, Apply). Only when Windows actually refuses a write (a
     /// protected folder: DCS under Program Files) is it asked for the permission, once, and the step runs again; a

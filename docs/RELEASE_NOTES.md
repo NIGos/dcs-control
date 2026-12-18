@@ -1,3 +1,16 @@
+# Unreleased
+
+## New
+
+- The Helmet symbols setting under Frame generation works with Sharp HUD on or off.
+  Best (default) covers the whole sharp area. Faster uses less video memory.
+  Off restores the 0.7.7 behavior.
+
+## Fixed
+
+- Double images on the AH-64D’s IHADSS during head turns with 2× frame generation. The pilot confirmed the fix
+  with both Best and Faster. On the rig, Best covered the full sharp area in all 870 samples.
+
 # 0.7.7 preview
 
 ## Compatibility

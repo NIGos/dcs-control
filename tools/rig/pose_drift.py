@@ -33,7 +33,7 @@
 # 2X and 3X windows are also reported apart: 3X = second synthetic samples >= half the first's, 2X = at most a tenth.
 #
 # Usage: py tools\rig\pose_drift.py <flight log> [--from <s>] [--to <s>] [--json]
-import argparse, json, re, statistics, sys
+import argparse, json, math, re, statistics, sys
 
 PLACES = ['real', 'synthetic 1', 'synthetic 2', 'repeat']
 SPEED = 8
@@ -70,6 +70,8 @@ def parse(lines, t0_ms=None, t1_ms=None):
         if (t0_ms is not None and ms < t0_ms) or (t1_ms is not None and ms > t1_ms):
             continue
         result, dur, a, b, c = (int(m.group(i)) for i in range(5, 10))
+        if result > START:  # planning / helmet records are not Q42 windows
+            continue
         if result == START:
             starts.append(dict(ms=ms, view_configuration=a, located=b, views=c))
             continue
@@ -162,21 +164,182 @@ def summarize(windows, starts):
     return dict(starts=starts, windows=rows, verdict=verdict(windows))
 
 
+def unpack_quat(value):
+    """0242 canonical quaternion, signed 21-bit xyz in millionths."""
+    xyz = [(((value >> shift) & 0x1fffff) ^ 0x100000) - 0x100000 for shift in (0, 21, 42)]
+    xyz = [x / 1e6 for x in xyz]
+    return (*xyz, math.sqrt(max(0, 1 - sum(x*x for x in xyz))))
+
+
+def product(a, b):
+    x, y, z, w = a
+    i, j, k, l = b
+    return (w*i + x*l + y*k - z*j, w*j - x*k + y*l + z*i,
+            w*k + x*j - y*i + z*l, w*l - x*i - y*j - z*k)
+
+
+def inv(q):
+    return (-q[0], -q[1], -q[2], q[3])
+
+
+def angle(q):
+    return math.degrees(2 * math.atan2(math.hypot(*q[:3]), abs(q[3])))
+
+
+def helmet(lines, t0=None, t1=None):
+    """Right-eye geometric residual on adjacent, matched S/R submissions.
+    A model check only. Neither sign nor runtime reprojection is observed."""
+    modes, pairs, syn, draws = [], [], None, {}
+    for line in lines:
+        if 'op=presenter_submission ' in line and line.rstrip().endswith(' c=0'):
+            syn = None
+        if 'op=pose_drift ' not in line:
+            continue
+        m = RX.search(line)
+        if not m:
+            continue
+        ms = float(m[2])
+        if (t0 is not None and ms < t0) or (t1 is not None and ms > t1):
+            continue
+        result, _, key, value, tag = map(int, m.groups()[4:])
+        if result in (START, 11):
+            if result == 11:
+                modes.append(dict(ms=ms, mode=key, flags=value))
+            syn = None
+        elif result == 12:
+            syn = (key, unpack_quat(value), tag)
+        elif result in (14, 15, 16, 17):
+            # Draw records precede handoff, sometimes by several log events.
+            # Bound unmatched entries after dropped submissions.
+            draws.setdefault(key, {})[result] = (unpack_quat(value), tag)
+            if len(draws) > 32:
+                del draws[next(iter(draws))]
+        elif result == 13:
+            layers = draws.pop(key, {})
+            if syn and layers and key == syn[0] and (tag >> 32) == (syn[2] >> 32):
+                ds, dr = syn[1], unpack_quat(value)
+                s, r = int32(syn[2]) / 1000, int32(tag) / 1000
+                miss = lambda q: angle(product(inv(dr), product(ds, q)))
+                mode = (tag >> 32) & 255
+                for layer, (lookup, flags) in layers.items():
+                    if layer in (14, 15) and 0 < r - s < 50:
+                        base = layers.get(layer + 2)
+                        baseline = miss(inv(base[0])) if base else None
+                        noise = angle(product(ds, inv(base[0]))) if base else None
+                        pairs.append(dict(ms=ms, mode=mode, source_time=key, sweep=len(modes),
+                                          baseline=baseline, forecast_error=noise, omitted=mode == 5,
+                                          relative=bool(syn[2] >> 40 & 1),
+                                          layer='focus' if layer == 15 else 'periphery/stereo',
+                                          rotated=bool(flags & 1), current=bool(flags & 2),
+                                          synthetic_ms=s, real_ms=r, uncorrected=angle(product(inv(dr), ds)),
+                                          residual=None if mode == 5 else miss(inv(lookup)),
+                                          opposite=None if mode == 5 else miss(lookup),
+                                          real_drag=angle(dr), synthetic_drag=angle(ds)))
+            syn = None
+    summary = []
+    for mode, layer in sorted({(p['mode'], p['layer']) for p in pairs}):
+        rows = [p for p in pairs if p['mode'] == mode and p['layer'] == layer]
+        row = dict(mode=mode, layer=layer, pairs=len(rows), relative=sum(p['relative'] for p in rows),
+                   rotated=sum(p['rotated'] for p in rows), current=sum(p['current'] for p in rows))
+        for name in ('real_ms', 'synthetic_ms', 'real_drag', 'synthetic_drag', 'residual', 'uncorrected', 'opposite',
+                     'baseline', 'forecast_error'):
+            values = sorted(p[name] for p in rows if p[name] is not None)
+            if not values:
+                continue
+            row[name] = dict(median=statistics.median(values), p90=values[math.ceil(.9*len(values))-1])
+        summary.append(row)
+    return dict(switches=modes, summary=summary, pairs=pairs, timing=helmet_timing(pairs, modes))
+
+
+def helmet_timing(pairs, switches):
+    """Q? B only. Pair both right-eye layers and score the same baseline on either setting."""
+    grouped = {}
+    for p in pairs:
+        sweep = p['sweep']
+        if not sweep or p['mode'] not in (1, 2):
+            continue
+        switch = switches[sweep-1]
+        if p['mode'] != switch['mode'] or p['ms'] - switch['ms'] < 3000:
+            continue
+        if not (p['current'] and p['rotated'] and p['baseline'] is not None
+                and (p['mode'] == 1 or p['relative']) and 10 <= p['real_ms'] - p['synthetic_ms'] <= 12
+                and 0.45 <= p['uncorrected'] <= 0.90):
+            continue
+        grouped.setdefault((sweep, p['source_time']), {})[p['layer']] = p
+
+    def p90(values):
+        return sorted(values)[math.ceil(.9 * len(values))-1] if values else None
+
+    matched = [(sweep, views) for (sweep, _), views in grouped.items() if len(views) == 2]
+    error = p90([max(p['forecast_error'] for p in views.values()) for _, views in matched])
+    threshold = max(.12, 3 * (error or 0))
+    scores = []
+    for i, switch in enumerate(switches, 1):
+        if switch['mode'] not in (1, 2):
+            continue
+        rows = [views for sweep, views in matched if sweep == i]
+        scored = [views for views in rows if all(p['baseline'] >= threshold for p in views.values())]
+        scores.append(dict(sweep=i, mode=switch['mode'], matched=len(rows), scored=len(scored),
+                           sufficient=len(scored) >= 100,
+                           p90={layer: p90([views[layer]['residual'] for views in scored])
+                                for layer in ('focus', 'periphery/stereo')}))
+    return dict(forecast_p90=error, threshold_deg=threshold, sweeps=scores)
+
+
+def helmet_pixels(lines):
+    """Counts of changed HDR pixels per run on sampled frames, by mode flags and view."""
+    counts = {}
+    for line in lines:
+        if 'helmet sample frame=' not in line:
+            continue
+        fields = dict(re.findall(r'(\w+)=(\d+)', line))
+        names = ('flags', 'view', 'cut', 'class1', 'outside1', 'class2', 'outside2')
+        if not all(k in fields for k in names):
+            continue
+        key = (int(fields['flags']), int(fields['view']))
+        row = counts.setdefault(key, dict(flags=key[0], view=key[1], samples=0))
+        row['samples'] += 1
+        if 'strip' in fields:
+            strip = int(fields['strip'])
+            if 0 <= strip < 16:
+                row['strip_mask'] = row.get('strip_mask', 0) | (1 << strip)
+        for k in names[2:]:
+            row[k] = row.get(k, 0) + int(fields[k])
+    return list(counts.values())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="OFXR pose drift per image place (GitHub #64), from pose_drift records of a flight log.",
         epilog="Hypothesis: synthetic k refreshes early ~ head speed x k / refresh, real ~ 0. The rule is in the "
                "file's header (pre-registered).")
     ap.add_argument('log')
+    ap.add_argument('--engine', help='DcsQvCull.log (whole file, grouped by flags and view)')
     ap.add_argument('--from', dest='t0', type=float, help='window start, s of the log')
     ap.add_argument('--to', dest='t1', type=float, help='window end, s of the log')
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
     with open(a.log, encoding='utf-8', errors='replace') as fh:
         windows, starts = parse(fh, None if a.t0 is None else a.t0 * 1000, None if a.t1 is None else a.t1 * 1000)
+        fh.seek(0)
+        right = helmet(fh, None if a.t0 is None else a.t0*1000, None if a.t1 is None else a.t1*1000)
     s = summarize(windows, starts)
+    s['helmet'] = right
+    if a.engine:
+        with open(a.engine, encoding='utf-8', errors='replace') as fh:
+            right['pixels'] = helmet_pixels(fh)
     if a.json:
         print(json.dumps(s, indent=1))
+        return 0
+    for entry in right['switches']:
+        print('Helmet switch', entry)
+    for row in right['summary']:
+        print('Right eye (ms, degrees)', row)
+    if right['timing']['sweeps']:
+        print('Timing eligibility (degrees)', right['timing'])
+    for row in right.get('pixels', []):
+        print('Helmet pixels', row)
+    if not windows and right['pairs']:
         return 0
     if not windows:
         print('no pose_drift records (was [diagnostics] pose_drift=1 set, with logging on?)')

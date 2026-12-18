@@ -1623,8 +1623,19 @@ void TestPipeline() {
     *reinterpret_cast<int64_t*>(info + 16) = 5555;
     *reinterpret_cast<uint32_t*>(info + 28) = 2;
     *reinterpret_cast<const void* const**>(info + 32) = layers;
+    const int oldViews = symtr::g_views;
+    symtr::g_views = 0;
+    symtr::g_framesLeft = 1;
     frame(0, false);
     const int32_t rc = cmask::H_EndFrame(reinterpret_cast<void*>(0x1234), info);
+    const std::string frameId = std::to_string(g_s.frame);
+    Check(symtr::g_frameNo == g_s.frame && r94::CountLines(symtr::g_text, "A ") == 4 &&
+              r94::CountLines(symtr::g_text, "E ") == 4 &&
+              symtr::g_text.find("A " + frameId + " 0 ") != std::string::npos &&
+              symtr::g_text.find("E " + frameId + " 5555 4 3 ") != std::string::npos,
+          "helmet trace: current G-buffer axes and four projection poses join to the same frame and display time");
+    symtr::Reset();
+    symtr::g_views = oldViews;
     cmask::g_xeOn = false;
     cm::Header hh{};
     const bool ok = cm::seqlock_read(blk, hh);

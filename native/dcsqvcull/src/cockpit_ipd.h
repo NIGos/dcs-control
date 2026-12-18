@@ -5232,7 +5232,8 @@ bool OvlBegin(void* pass) {
   if (!WantUploads() || t_cls != kClsNone) return false;
   // R128: a dormant frame moves no view (no move arm) and traces nothing (no watch): only the learner's frames
   // can arm.
-  if (g_f.dormant && !LearnFrameH0(g_frame)) return false;
+  const bool trace = symtr::Helmet();
+  if (g_f.dormant && !LearnFrameH0(g_frame) && !trace) return false;
   char n[48];
   PassName(pass, n, sizeof(n));
   if (!IsOverlayName(n)) return false;
@@ -5247,11 +5248,14 @@ bool OvlBegin(void* pass) {
   // the observer costs ~0.19 ms per frame (live F-16), and a quarter of the frames at scale 1 still commit a class
   // in about 64 frames (0.7 s) after a mission load.
   const bool moveArm = t >= 0 && t <= 3 && g_f.v[t].patched && !g_f.v[t].failed && NonZero(g_f.v[t].dw);
-  const bool learnArm = PathCpu() && t >= 0 && t <= 3 && !g_f.observe && g_f.h == 0 && !NonZero(g_f.v[t].dw) &&
-                        !g_f.v[t].failed && LearnFrameH0(g_frame);
+  const bool eligible = PathCpu() && t >= 0 && t <= 3 && !g_f.observe && g_f.h == 0 && !NonZero(g_f.v[t].dw) &&
+                        !g_f.v[t].failed;
+  const bool learnArm = eligible && LearnFrameH0(g_frame);
+  const bool extra = trace && eligible && !learnArm && strcmp(n, "OverlayHDRPass") == 0;
   if (g_cfgOverlays.load(std::memory_order_relaxed) && !g_ovlInert.load(std::memory_order_relaxed) && !g_f.off &&
-      (moveArm || learnArm) && (!PathCpu() || ocpu::Installed())) {
-    if (!moveArm) g_st.ovlLearnPasses++;
+      (moveArm || learnArm || extra) && (!PathCpu() || ocpu::Installed())) {
+    ocpu::t_traceOnly = extra;
+    if (learnArm) g_st.ovlLearnPasses++;
     t_cls = kClsOvl;
     t_view = t;
     t_pass = pass;
@@ -5373,6 +5377,7 @@ bool PassOpen() {
 // switch may have come before the binder and its upload went past us.
 void PassEnd(void* pass, bool armIntact = true) {
   const int cls = t_cls, t = t_view;
+  ocpu::t_traceOnly = false;
   HelmetPassEnd();  // DCS's item vector and b7 back (helmet models' camera switch in a forward cockpit pass)
   OwnPassEnd();     // ... and the ownship's in the world's transparent pass
   // Read before the reset below: the failure reason must use the begin's

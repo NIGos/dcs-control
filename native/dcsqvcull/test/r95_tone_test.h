@@ -13,6 +13,7 @@
 //  - the coverage alpha (the added alpha, 0 where the alpha before was not 0, 0 with the switch off); the atlas outside
 //    the window untouched; DCS's b10 / t25 / OM UAV slots back after the draw.
 #pragma once
+#include "../src/helmet_colour.h"
 
 namespace r95tone {
 
@@ -369,8 +370,34 @@ void Test(D3D_DRIVER_TYPE drv = D3D_DRIVER_TYPE_WARP) {
     for (int k = 0; k < 3; ++k) Run(s, true, false, s.postSrv, s.accSrv, true);  // settle the state
     const Out A = Run(s, true, false, s.postSrv, s.accSrv, true);
     const Out B = Run(s, true, true, s.postSrv, s.accSrv, true);
-    const Out R = cf.local ? Run(s, true, false, s.preRefSrv, s.accZeroSrv, true) : Out{};
+    const bool warp = drv == D3D_DRIVER_TYPE_WARP;
+    const Out R = (cf.local || warp) ? Run(s, true, false, s.preRefSrv, s.accZeroSrv, true) : Out{};
     const Out N = Run(s, true, false, s.postSrv, s.accSrv, false);  // the alpha switch off
+    if (warp) {
+      // Independent draw without HUD. T0 changes, lum and bloom SRVs stay
+      // fixed. Measure how much the in-draw C differs, including off-stroke
+      // pixels where the production export does not evaluate a second time.
+      int residual = 0, spread = 0, peak = 0, active = 0;
+      for (unsigned y = 0; y < s.H; ++y) for (unsigned x = 0; x < s.W; ++x) {
+        const int i = int(x) - s.wx, j = int(y) - s.wy;
+        const bool inside = i >= 0 && i < s.ww && j >= 0 && j < s.wh;
+        const bool stroke = inside && s.cov[size_t(j)*s.ww+i] > 0;
+        const size_t tp = (size_t(y)*s.W+x)*4;
+        const auto layer = helmet_colour::solve(&A.F[tp], &R.F[tp]);
+        active += layer.alpha != 0;
+        for (int k = 0; k < 3; ++k) {
+          const int c = stroke ? int(std::lround(255*B.C[(size_t(s.ay+j)*s.AW+s.ax+i)*4+k])) : A.F[tp+k];
+          const int error = std::abs(c-int(R.F[tp+k]));
+          residual = std::max(residual,error);
+          spread += !stroke && error > 1;
+          const double over = Dec8(layer.rgb[k]) + (1.-layer.alpha/255.) * Dec8(R.F[tp+k]);
+          peak = std::max(peak, std::abs(int(helmet_colour::encode(over))-int(A.F[tp+k])));
+        }
+      }
+      printf("     VIEW %s: %d active px, solved peak %d codes, shared-C peak %d, off-stroke channels >1 %d\n",
+             cf.name, active, peak, residual, spread);
+      Check(active > 500 && peak <= 1, "VIEW colour vs independent WARP direct draw within 1 sRGB code");
+    }
     int zeroBad = 0, cBad = 0, idBad = 0, prodBad = 0, refFar = 0, refBytes = 0, aBad = 0, sentBad = 0, a0Bad = 0;
     int hud = 0, mfdN = 0;
     double idWorst = 0, refWorst = 0, eMax = 0;

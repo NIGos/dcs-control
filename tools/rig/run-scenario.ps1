@@ -601,6 +601,17 @@ function Get-CursorCalibration {
   $f = Join-Path $RigData 'cursor-calibration.json'; if (-not (Test-Path -LiteralPath $f)) { throw "no ${f}: fly -Scenario cursor-calib, then py tools\rig\cursor_calib.py <its run folder> --write" }
   Get-Content -LiteralPath $f -Raw | ConvertFrom-Json
 }
+# The engine polls the trace request once per second. At 90 submissions/s
+# the old 40-shot window could close before even the first H row (1218d).
+function Set-HelmetCaptureWindow($Scenario) {
+  if ($Scenario.name -ne 'helmruns') { return }
+  $actions = @($Scenario.schedule) + @($Scenario.arms | ForEach-Object { $_.schedule; $_.tracked.schedule })
+  foreach ($action in $actions) {
+    if ($action.do -eq 'capture' -and [int]$action.frames -lt 110) {
+      $action | Add-Member -NotePropertyName frames -NotePropertyValue 110 -Force
+    }
+  }
+}
 function Arm-Capture([string]$Tap, $A, $Twin) {
   $lines = @("frames=$(if ($A.frames) { $A.frames } else { 40 })", "budget_mb=$(if ($A.budget_mb) { $A.budget_mb } else { 2048 })")
   if ($Twin) {      # like with like: the ON arm's focus window at full resolution + the whole image near the ON periphery's size
@@ -908,6 +919,7 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
 $scPath = if (Test-Path -LiteralPath $Scenario -PathType Leaf) { $Scenario } else { Join-Path $Rig "scenarios\$Scenario.json" }
 if (-not (Test-Path -LiteralPath $scPath)) { throw "scenario not found: $scPath (have: $((Get-ChildItem (Join-Path $Rig 'scenarios') -Filter *.json).BaseName -join ', '))" }
 $sc = Get-Content -LiteralPath $scPath -Raw | ConvertFrom-Json
+Set-HelmetCaptureWindow $sc   # before disk sizing and the flight use the schedule
 $arms = @($sc.arms | Where-Object { $_ }); if (-not $arms.Count) { $arms = @([pscustomobject]@{ name = 'default'; profileOverrides = $null }) }
 $armDef = if ($Arm) { $arms | Where-Object { $_.name -eq $Arm } | Select-Object -First 1 } else { $arms[0] }
 if (-not $armDef) { throw "arm '$Arm' not in the scenario (have: $($arms.name -join ', '))" }

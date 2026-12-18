@@ -384,6 +384,8 @@ Ofxr	ofxr	enabled
 Ofxr	ofxr	foveated_layers
 Ofxr	ofxr	foveated_periphery_flow_scale
 Ofxr	ofxr	foveated_uncovered_fill
+Ofxr	ofxr	hud_helmet_pair_relative
+Ofxr	ofxr	hud_helmet_whole
 Ofxr	ofxr	hud_symbology
 Ofxr	ofxr	lazy_runtime_reclaim_ms
 Ofxr	ofxr	leader_lead_fixed

@@ -345,7 +345,48 @@ void TestBackoff() {
   Check(slow && reset, what);
 }
 
+inline void TestWhole() {
+  Check(!sy::HelmetFlags(nullptr, 10) &&
+            !sy::HelmetFlags([](unsigned) { return 27u; }, 10) &&
+            sy::HelmetFlags([](unsigned q) { return q == 0x4842000au ? 0x5242001bu : 0u; }, 10) == 27u,
+        "helmet handshake: absent or V1 reader stays standard, V2 accepts flags");
+  bool covered = true;
+  for (int v = 0; v < 4; ++v) {
+    unsigned row = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+      sy::FrameView sample{};
+      sy::SampleStrip(sample, i, v, kFH);
+      if (sample.rows) {
+        covered &= sample.firstRow == row && i % 4 == unsigned(v) && sample.rows <= 121;
+        row += sample.rows;
+      }
+    }
+    covered &= row == kFH;
+  }
+  Check(covered, "helmet strips cover 1928 rows exactly once per view, staggered");
+  sy::Learn l[4]{};
+  l[2].bw = l[3].bw = kFW;
+  l[2].bh = l[3].bh = kFH;
+  const auto base = sy::MakePack(512, 1024);
+  const auto off = sy::MakePack(512, 1024, sy::Wanted(0, 8, l, 1024));
+  Check(!memcmp(&off, &base, sizeof(base)) && !sy::Wanted(sy::kWhole, 0, l, 1024).eyes,
+        "helmet disabled or absent: unchanged pack");
+  for (unsigned eyes : {1u,2u,3u}) {
+    const auto pk = sy::MakePack(512, 1024, sy::Wanted(sy::kWhole, eyes << 2, l, 1024));
+    bool ok = true;
+    for (int i = 0; i < 4; ++i) {
+      ok &= pk.x[i] + pk.cap[i] <= pk.W && pk.y[i] + pk.cap[i] <= pk.H;
+      if (i >= 2) ok &= sy::WholeView(sy::kWhole, eyes << 2, i, l[i], pk.cap[i]) == !!((eyes << 2) & (1u << i));
+      for (int j = 0; j < i; ++j)
+        ok &= pk.x[i]+pk.cap[i] <= pk.x[j] || pk.x[j]+pk.cap[j] <= pk.x[i] ||
+              pk.y[i]+pk.cap[i] <= pk.y[j] || pk.y[j]+pk.cap[j] <= pk.y[i];
+    }
+    Check(ok, "helmet whole atlas: complete and disjoint");
+  }
+}
+
 inline void Run() {
+  TestWhole();
   printf("-- #64 helmet symbology with frame generation --\n");
   TestClipWindow();
   TestDecide();

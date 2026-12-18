@@ -477,6 +477,10 @@ static class SettingsMatrixTests
             Expect(ofxr, "ofxr.enabled", launch.FrameGen == FrameGeneration.Off ? "0" : "1");
             Expect(ofxr, "ofxr.foveated_layers", launch.UsesFoveatedFrameGen ? "1" : "0");
             Expect(ofxr, "ofxr.hud_symbology", launch.UsesSymbologyLayer ? "1" : "0");
+            var helmet = launch.UsesSymbologyLayer ? launch.FrameGenHelmetSymbols : HelmetSymbols.Off;
+            if (ofxr.GetValueOrDefault("ofxr.hud_helmet_whole") != (helmet == HelmetSymbols.Off ? null : helmet == HelmetSymbols.Best ? "1" : "0")
+                || ofxr.GetValueOrDefault("ofxr.hud_helmet_pair_relative") != (helmet == HelmetSymbols.Off ? null : "1"))
+                problem($"{what}: incorrect helmet options for {helmet}");
             if (quad is null && launch.UsesFoveatedFrameGen) problem($"{what}: foveated frame generation without the bundled Quad Views' half");
         }
         if (pupil is not null)

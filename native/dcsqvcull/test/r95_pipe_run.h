@@ -283,6 +283,7 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
                     "an extra margin %d (the HUD and helmet learnt before: %d)",
               tag, oldCol, oldHel, oldExtra, before);
     Check(before && oldCol == 0 && oldHel == 0 && oldExtra == 0, what);
+    Check(!sy::g_helmetViews, "empty helmet runs do not activate the trial");
     p.hudOn = p.helmetOn = true;
     for (int f = 0; f < 10; ++f) Frame(p, dt++);
     // R115 (S6): a timed frame's disjoint query begun (TsBegin) and an uninstall's HoldRes before its FrameEnd: the
@@ -669,6 +670,44 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     Check(moveFrames == 8 && movePresent == 16 && moveWinChanges > 0 && moveTex > 100 && moveBad == 0 && moveZero == 0 &&
               moveCls == 0,
           what);
+    // Same right-eye fixture, now the full focus including its outer columns.
+    Check(cmask::sym::PrepareSamples(), "diagnostic count shaders compile");
+    helmetFrames(A, B, dA);
+    const auto standardBytes = A.F[3];
+    // Fail the optional upgrade while a working standard set is live.
+    cmask::g_testFailAtlas = true;
+    cmask::sym::g_helmetFlags = cmask::sym::kArmed;
+    for (int f = 0; f < 32 && !cmask::sym::g_wideFailed; ++f) Frame(p, dt++);
+    cmask::g_testFailAtlas = false;
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    Check(cmask::sym::g_wideFailed && !cmask::g_r.wide.eyes && sl >= 0 &&
+              s.h.slot[sl].view[3].winW == 40 && standardBytes == A.F[3],
+          "failed whole atlas keeps standard extraction and real bytes");
+    cmask::sym::NoteMissionEvent();
+    cmask::sym::g_helmetFlags = cmask::sym::kWhole | cmask::sym::kDiag;
+    for (int f = 0; f < 32; ++f) Frame(p, dt++);
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    bool complete = sl >= 0 && ReadAtlas(p, s.h, sl, a);
+    if (complete) {
+      const auto& m = s.h.slot[sl].view[3];
+      const auto k = CheckView(m, a, A, B, 3);
+      complete = m.winW == m.outW && m.winH == m.outH && k.symTex > 0 && !k.outside &&
+                 !k.idBad && !k.zeroBad && !k.clsBad && (hw || !k.nearOne);
+    }
+    Check(complete, "whole helmet: every focus texel extracted, correct classes and subtraction");
+    Check(cmask::sym::g_b.diagSrv && cmask::sym::g_b.diagH <= (cmask::sym::g_l[3].bh + 15) / 16 && standardBytes == A.F[3] && !standardBytes.empty(),
+          "whole and diagnostics keep real focus bytes");
+    cmask::sym::g_helmetFlags = cmask::sym::kArmed;
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    Check(sl >= 0 && s.h.slot[sl].view[3].winW == 40 && standardBytes == A.F[3],
+          "switching back restores the standard cut and identical real image without reallocating");
+    cmask::sym::g_helmetFlags = 0;
     cmask::sym::g_capPeri = csy::default_capacity_periphery, cmask::sym::g_capFocus = csy::default_capacity_focus;
     cmask::ConfigureSymbology(true, true, false, false);
     for (int f = 0; f < 12; ++f) Frame(p, dt++);
@@ -693,6 +732,28 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     const std::string st = cmask::sym::StatsText(&cost);
     printf("     (%s steady state, 120 frames (%llu scans): %s)\n     (%s)\n", tag,
            static_cast<unsigned long long>(cmask::sym::g_scans.load() - scans0), st.c_str(), cost.c_str());
+  }
+  // Enter a fixed-HUD aircraft after the wide trial. Keep this after the
+  // learning/overflow fixtures so their scan schedule is unchanged.
+  {
+    namespace sy = cmask::sym;
+    p.helmetOn = false;
+    sy::NoteMissionEvent();
+    const auto creates = cmask::g_texCreates.load(), builds = cmask::g_buildN.load();
+    p.hasHelmet = false;
+    p.hudOn = true;
+    for (int f = 0; f < 20; ++f) Frame(p, dt++);
+    const auto runs = sy::g_runs.load();
+    for (int f = 0; f < 4; ++f) Frame(p, dt++);
+    const auto& res = cmask::g_r;
+    const auto base = sy::MakePack(res.sCap[0], res.sCap[1]);
+    Check(!sy::g_helmetViews && !sy::g_helmetFlags && !res.wide.eyes && !sy::g_wanted.eyes &&
+              !sy::g_b.diag && res.sW == base.W && res.sH == base.H && cmask::g_texCreates == creates &&
+              cmask::g_buildN == builds && sy::g_runs - runs == 16,
+          "fixed HUD and keys off: four runs per frame, no builds, new textures, wide or diagnostic VRAM");
+    p.hasHelmet = true;
+    p.helmetOn = true;
+    sy::NoteMissionEvent();
   }
   // ---- Lifecycle (the R85 / R86 / R88 / R91 rules, as the other companions) ----
   p.flight = true;
