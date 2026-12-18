@@ -57,11 +57,12 @@ unsigned expected_count{1}, observed_count{};
 XrPosef last_pose{};
 bool probe{}, bad_format{}, invalid_pose{}, refuse_surface{};
 unsigned locations{};
+XrTime locate_time=123;
+XrPosef locate_base{{0,0,0,1},{-.25f,0,0}};
 XrResult XRAPI_CALL locate(XrSpace space, XrSpace reference, XrTime time, XrSpaceLocation* output) {
-    check(space == handle<XrSpace>(99) && reference == overlay_space && time == 123, "wrong marker source");
+    check(space == handle<XrSpace>(99) && reference == overlay_space && time == locate_time, "wrong marker source");
     ++locations;
-    output->pose.orientation.w = 1;
-    output->pose.position.x = -.25f;
+    output->pose = locate_base;
     output->locationFlags = invalid_pose ? 0 : XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
     return XR_SUCCESS;
 }
@@ -248,6 +249,136 @@ std::size_t pixel_count(std::uint32_t wanted) {
     }
     const D3D12_RANGE empty{}; readback->Unmap(0, &empty); return result;
 }
+}
+
+// 0244: 18 Dec, Xa. Source and display XrTimes and roles in presenter order
+// (13126..13149, bridge log 280069..280573). Poses are generated: the trace
+// doesn't contain the rig's full projections. The missing pair is n3,n4.
+static void xa(const std::filesystem::path& ini, bool gate_busy) {
+    struct Slot { XrTime source, display; unsigned role; };
+    constexpr Slot burst[] = {
+        {381956854683,381956877687,1}, {381979088283,381967970687,2}, {381979088283,381979089287,1},
+        {382001314583,381990190887,2}, {382001314583,382001305887,1}, {382023533283,382012426487,2},
+        {382023533283,382023535187,1}, {382045748583,382034648787,2}, {382045748583,382045770687,1},
+        {382067968783,382056869687,2}, {382067968783,382067967259,1}, {382090204383,382090200587,2},
+        {382090204383,382101314087,1}, {382112426683,382112439687,2}, {382112426683,382123550087,1},
+        {382134647583,382134646387,2}, {382134647583,382145756187,1}, {382167978483,382156874487,2},
+        {382167978483,382167978787,1}, {382190217583,382179092587,2}, {382190217583,382190201287,1},
+        {382212424283,382201311887,2}, {382212424283,382212431387,1}, {382234652383,382223544187,2}
+    };
+    xrfg::OpenXrFpsOverlay overlay(handle<XrInstance>(1),session,1,get,end,
+        device.Get(),queue.Get(),device11.Get(),ini,nullptr);
+    bool blocked=false;
+    overlay.set_runtime_gate([&](const std::function<void()>& fn) {
+        if (blocked && gate_busy) return false;
+        fn();
+        return true;
+    });
+    struct Frame {
+        XrCompositionLayerProjectionView views[2]{};
+        XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+        const XrCompositionLayerBaseHeader* ptr{};
+        XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO};
+        XrPosef inverse{};
+    } frames[24];
+    for (unsigned i=0;i<24;++i) {
+        auto& b=frames[i];
+        const float half=float(double(burst[i].source-burst[0].source)*1.e-9*75.*3.14159265/360.);
+        const XrQuaternionf yaw{0,std::sin(half),0,std::cos(half)};
+        b.inverse={{0,-yaw.y,0,yaw.w},{0,0,0}};
+        for (int eye=0;eye<2;++eye) {
+            auto& v=b.views[eye];
+            v.type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+            v.pose={yaw,xrfg::helmet_view::point({yaw,{}},{eye?.032f:-.032f,0,0})};
+            v.fov={-.8f,.8f,.8f,-.8f};
+            v.subImage.imageRect.extent={5424,5356};
+        }
+        b.layer.views=b.views; b.layer.viewCount=2; b.layer.space=handle<XrSpace>(99);
+        b.ptr=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&b.layer);
+        b.info.layerCount=1; b.info.layers=&b.ptr; b.info.next=expected_next;
+        b.info.displayTime=burst[i].source;
+    }
+    auto sample=[&](unsigned i) {
+        locate_time=burst[i].source; locate_base=frames[i].inverse;
+        overlay.application_frame(&frames[i].info);
+    };
+    const unsigned prior=releases, prior_locations=locations;
+    sample(0); sample(1);
+    unsigned seen=0, missing=0;
+    XrPosef last_good{};
+    for(unsigned i=0;i<24;++i){
+        if (!i) {
+            // While n0 is inside downstream end, the application reaches
+            // xrEndFrame for the source that will become n3 and n4.
+            blocked=true;
+            locate_time=burst[3].source; locate_base=frames[3].inverse;
+            upload_inside_end=&overlay;
+            upload_inside_end_info=&frames[3].info;
+        }
+        if(i>=3 && i%2 && i+2<24) sample(i+2);
+        auto submitted=frames[i].info;
+        submitted.displayTime=burst[i].display;
+        expected_layer=frames[i].ptr;
+        check(overlay.end_frame(&submitted,burst[i].role==2)==XR_SUCCESS,"Xa rejected");
+        blocked=false;
+        if(observed_count==2) {
+            ++seen;
+            if (i==2) last_good=last_pose;
+            if (i==3 || i==4) check(!std::memcmp(&last_pose,&last_good,sizeof(last_pose)),"held pose changed");
+            check(std::abs(last_pose.position.x-(.032f+.125f*std::tan(.8f)))<1.e-6f,"Xa registration");
+        } else missing|=1u<<i;
+    }
+    std::cout << "Xa " << (gate_busy?"gate":"presenting") << " " << seen << "/24 missing mask " << missing << '\n';
+    check(seen==24 && releases==prior+1,"Xa blink or re-upload");
+    check(locations==prior_locations+12 && upload_inside_end_skipped,"wrong Xa overlap");
+
+    // Future source has no sample in the ring. Both queued halves and a
+    // repeat must retain the last VIEW pose, even with no key match at all.
+    auto& next=frames[23];
+    next.info.displayTime=burst[23].display+11111111;
+    for (auto& v:next.views) v.pose.position.x+=.1f;
+    const auto held=last_pose;
+    for (int path=0;path<3;++path) {
+        check(overlay.end_frame(&next.info,path==0,path!=2)==XR_SUCCESS && observed_count==2 &&
+            !std::memcmp(&held,&last_pose,sizeof(held)),"no-key hold");
+        next.info.displayTime+=11111111;
+    }
+    // A real locate failure must also hold. Fresh samples then take over.
+    invalid_pose=true;
+    locate_time=next.info.displayTime;
+    overlay.application_frame(&next.info);
+    check(locations==prior_locations+13,"invalid sample not attempted");
+    check(overlay.end_frame(&next.info,false)==XR_SUCCESS && observed_count==2,"invalid locate blink");
+    invalid_pose=false;
+    next.info.displayTime+=22222222;
+    locate_time=next.info.displayTime;
+    overlay.application_frame(&next.info);
+    check(overlay.end_frame(&next.info,false)==XR_SUCCESS && observed_count==2 &&
+          std::abs(last_pose.position.x-held.position.x)>.05f,"fresh pose did not replace hold");
+    check(releases==prior+1,"recovery uploaded another cross");
+
+    xrfg::helmet_view::LastGood cache;
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    quad.space=overlay_space; quad.eyeVisibility=XR_EYE_VISIBILITY_RIGHT;
+    quad.subImage.swapchain=overlay_chain; quad.subImage.imageRect.extent={64,64};
+    quad.pose=last_pose;
+    cache.accept(&next.info,quad,5);
+    check(cache.reuse(&next.info,quad,5) && !cache.reuse(&next.info,quad,6),"same handle, new release");
+    auto changed=quad;
+    changed.eyeVisibility=XR_EYE_VISIBILITY_LEFT;
+    check(!cache.reuse(&next.info,changed,5),"held wrong eye");
+    next.views[1].fov.angleLeft-=.01f;
+    check(!cache.reuse(&next.info,quad,5),"held changed field");
+    check(overlay.end_frame(&next.info,false)==XR_SUCCESS && observed_count==1,"wrong field overlay");
+    next.views[1].fov=frames[0].views[1].fov;
+    next.views[0].pose.position.x+=.01f;
+    check(!cache.reuse(&next.info,quad,5),"held across IPD change");
+    next.views[0].pose.position.x-=.01f;
+    next.layer.space=handle<XrSpace>(100);
+    check(!cache.reuse(&next.info,quad,5),"held across space change");
+    next.layer.space=handle<XrSpace>(99);
+    overlay.suspend();
+    check(overlay.end_frame(&next.info,false)==XR_SUCCESS && observed_count==1,"suspended marker");
 }
 
 int main(int argc, char** argv) {
@@ -459,6 +590,7 @@ int main(int argc, char** argv) {
         expected_count = info.layerCount = 1;
         info.displayTime = 123;
         std::array eyes{view,view};
+        eyes[0].pose = {{0,0,0,1},{.218f,0,0}};
         eyes[1].pose = {{0,0,0,1},{.282f,0,0}};
         projection.views = eyes.data(); projection.viewCount = 2;
         const auto before = eyes;
@@ -496,6 +628,9 @@ int main(int argc, char** argv) {
             check(overlay.end_frame(&info,false)==XR_ERROR_RUNTIME_FAILURE && ends==prior+1,"end retried or masked");
             check(overlay.end_frame(&info,false)==XR_SUCCESS && observed_count==1,"refusal latch");
         }
+        refuse_surface=false;
+        xa(ini,false);
+        xa(ini,true);
         check(created==destroyed && space_created==space_destroyed,"probe leak");
         std::filesystem::remove(ini);
         std::cout << "Overlay " << (d3d11 ? "D3D11" : "D3D12")

@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 
 // 0243. The application's projection pose is relative to the projection space,
 // NOT VIEW. Transform it at source time, never at the presenter's replacement time.
@@ -86,6 +87,63 @@ struct Quads {
         return true;
     }
 };
+// 0244. Save the complete accepted VIEW quad, never the old world-to-VIEW
+// transform. An XR swapchain handle alone does NOT identify an image. The
+// owner must invalidate this on release/recreation, switch, or clip change.
+// The probe releases its cross exactly once. A changing symbol stream needs
+// an independently retained release, or must leave its draws in the scene.
+struct LastGood {
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrSpace projection_space{};
+    std::uint64_t release{};
+    XrFovf fov{};
+    XrPosef relative{};
+
+    static bool stereo(const XrCompositionLayerProjection& p, XrPosef& out) noexcept {
+        const auto& l=p.views[0].pose;
+        const auto& r=p.views[1].pose;
+        if (p.views[0].type!=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW ||
+            !valid(l) || !valid(r)) return false;
+        const auto q=l.orientation;
+        const XrQuaternionf inverse{-q.x,-q.y,-q.z,q.w};
+        out={mul(inverse,r.orientation),point({inverse,{}},
+             {r.position.x-l.position.x,r.position.y-l.position.y,r.position.z-l.position.z})};
+        return valid(out);
+    }
+    void accept(const XrFrameEndInfo* info, const XrCompositionLayerQuad& accepted,
+                std::uint64_t image_release) noexcept {
+        projection_space=XR_NULL_HANDLE;
+        const auto* p=first(info);
+        if (!p || !image_release || !stereo(*p,relative)) return;
+        release=image_release;
+        quad=accepted;
+        projection_space=p->space;
+        fov=p->views[accepted.eyeVisibility==XR_EYE_VISIBILITY_LEFT ? 0 : 1].fov;
+    }
+    bool reuse(const XrFrameEndInfo* info, XrCompositionLayerQuad& out,
+               std::uint64_t image_release) const noexcept {
+        const auto* p=first(info);
+        const unsigned eye=out.eyeVisibility==XR_EYE_VISIBILITY_LEFT ? 0 : 1;
+        XrPosef rig{};
+        if (!p || info->displayTime<=0 || p->space!=projection_space || release!=image_release ||
+            quad.space!=out.space || quad.eyeVisibility!=out.eyeVisibility ||
+            quad.subImage.swapchain!=out.subImage.swapchain || quad.subImage.imageArrayIndex!=out.subImage.imageArrayIndex ||
+            std::memcmp(&quad.subImage.imageRect,&out.subImage.imageRect,sizeof(out.subImage.imageRect)) ||
+            std::memcmp(&p->views[eye].fov,&fov,sizeof(fov)) || !stereo(*p,rig)) return false;
+        // Compare optics in left-eye coordinates. Rigid head motion cancels.
+        // Ignore numerical jitter (<10 micrometres, <20 microradians).
+        const auto delta=mul({-relative.orientation.x,-relative.orientation.y,
+                              -relative.orientation.z,relative.orientation.w},rig.orientation);
+        const float dx=rig.position.x-relative.position.x;
+        const float dy=rig.position.y-relative.position.y;
+        const float dz=rig.position.z-relative.position.z;
+        if (dx*dx+dy*dy+dz*dz>=1.e-10f ||
+            delta.x*delta.x+delta.y*delta.y+delta.z*delta.z>=1.e-10f) return false;
+        out=quad;
+        return true;
+    }
+};
+
 // Diagnostic only. Match the submitted projection rather than assuming a FIFO
 // offset. No app image handles or extension chains retained.
 struct Samples {

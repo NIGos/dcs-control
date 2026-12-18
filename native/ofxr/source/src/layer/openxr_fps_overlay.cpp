@@ -1,5 +1,7 @@
 #include "xrfg/openxr_fps_overlay.hpp"
 #include "xrfg/helmet_view.hpp"
+#include "xrfg/bridge_flight_logger.hpp"
+#include "xrfg/pose_drift.hpp"
 #include "xrfg/steamvr_delivery.hpp"
 #include "xrfg/joystick_buttons.hpp" // DCS Control (0227)
 #include <openxr/openxr_platform.h>
@@ -116,6 +118,8 @@ struct OpenXrFpsOverlay::Impl {
         Surface cross;
         PFN_xrLocateSpace locate{};
         helmet_view::Samples samples;
+        helmet_view::LastGood held;
+        std::uint64_t epoch{};
         unsigned step{};
         bool submitted{}, refused{};
     };
@@ -619,10 +623,19 @@ struct OpenXrFpsOverlay::Impl {
         if (extent.width <= 0 || extent.height <= 0) return;
         auto& m = *probe;
         XrSpaceLocation base{XR_TYPE_SPACE_LOCATION};
+        unsigned miss=1; // runtime gate did not enter
         auto sample = [&] {
-            if (runtime_presenting() || !initialize(static_cast<unsigned>(extent.width))) return;
+            if (runtime_presenting()) { miss=2; return; }
+            miss=3;
+            if (!initialize(static_cast<unsigned>(extent.width))) return;
             if (!m.locate && !load(get,instance,"xrLocateSpace",m.locate)) return;
-            if (m.locate(p->space,space,info->displayTime,&base) != XR_SUCCESS) base.locationFlags=0;
+            if (m.locate(p->space,space,info->displayTime,&base) != XR_SUCCESS) {
+                base.locationFlags=0;
+                miss=4;
+            } else {
+                constexpr auto both=XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+                miss=(base.locationFlags & both)==both && helmet_view::valid(base.pose) ? 0u : 5u;
+            }
             if (!m.cross.image_valid && !m.cross.failed && create_surface(m.cross,64,64)) {
                 m.cross.quad.eyeVisibility = XR_EYE_VISIBILITY_RIGHT;
                 std::vector<std::uint32_t> pixels(64*64);
@@ -634,6 +647,8 @@ struct OpenXrFpsOverlay::Impl {
         };
         if (runtime_gate) runtime_gate(sample); else sample();
         m.samples.remember(*p,base,info->displayTime);
+        if (miss && pose_drift::enabled())
+            bridge_flight_logger().event(BridgeFlightOperation::pose_drift,18,info->displayTime,miss,0);
     }
 
     // DCS Control (0140): the refresh in three steps, so the presenter's
@@ -681,6 +696,8 @@ struct OpenXrFpsOverlay::Impl {
                         request = helmet_view::advance(probe->step);
                         probe->submitted = false;
                         probe->samples = {};
+                        probe->held = {};
+                        ++probe->epoch;
                     }
                     flash_text = helmet_handler(true,request);
                     flash_until = now + 2'500'000'000LL;
@@ -1062,6 +1079,10 @@ void OpenXrFpsOverlay::reset_metrics() noexcept {
 void OpenXrFpsOverlay::suspend() noexcept {
     std::scoped_lock lock(impl_->mutex);
     impl_->disabled = true;
+    if (impl_->probe) {
+        impl_->probe->held = {};
+        ++impl_->probe->epoch;
+    }
     impl_->number.image_valid = false;
     impl_->panel.image_valid = false;
     impl_->counter.reset();
@@ -1104,12 +1125,19 @@ XrResult OpenXrFpsOverlay::end_frame(
         impl.panel_shown(now_ns()); // DCS Control (0228)
     std::uint32_t room = usable && info->layerCount < impl.max_layers ? impl.max_layers - info->layerCount : 0;
     XrCompositionLayerQuad cross;
-    bool marker = false;
+    bool marker = false, fresh = false;
+    std::uint64_t image_release = 0;
+    const auto epoch = impl.probe ? impl.probe->epoch : 0;
     if (impl.probe && room > unsigned(add_number) + unsigned(add_panel) &&
         impl.probe->step == 2 && !impl.probe->refused &&
         impl.probe->cross.image_valid && !impl.probe->cross.failed) {
         cross = impl.probe->cross.quad;
-        marker = impl.probe->samples.resolve(info,cross);
+        const auto& surface = impl.probe->cross;
+        image_release = surface.images[surface.index].fence_value;
+        fresh = impl.probe->samples.resolve(info,cross);
+        marker = fresh || impl.probe->held.reuse(info,cross,image_release);
+        if (!fresh && pose_drift::enabled())
+            bridge_flight_logger().event(BridgeFlightOperation::pose_drift,19,info->displayTime,marker?1:0,0);
     }
     if (room && (add_number || add_panel || marker)) {
         std::copy_n(info->layers, info->layerCount, layers.begin());
@@ -1130,7 +1158,11 @@ XrResult OpenXrFpsOverlay::end_frame(
     impl.presenting.fetch_sub(1, std::memory_order_acq_rel);
     if (impl.probe) {
         std::scoped_lock update(impl.mutex);
-        impl.probe->submitted = marker && result == XR_SUCCESS;
+        if (impl.probe->epoch == epoch) {
+            impl.probe->submitted = marker && result == XR_SUCCESS;
+            if (fresh && result == XR_SUCCESS) impl.probe->held.accept(info,cross,image_release);
+            else if (!marker) impl.probe->held = {};
+        }
         // A failed xrEndFrame cannot be retried under the same xrBeginFrame.
         if (marker && XR_FAILED(result)) impl.probe->refused = true;
     }
