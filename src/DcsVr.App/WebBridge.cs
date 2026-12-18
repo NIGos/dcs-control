@@ -1230,7 +1230,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     }
                 case "save":
                     EnsureInteractive(); var save = new SaveFileDialog { Filter = "DCS Control profile|*.json", FileName = "dcs-control-profile.json" };
-                    if (save.ShowDialog(owner) == true) { service.SaveProfile(_profile, save.FileName); _status = "Settings exported."; } break;
+                    if (save.ShowDialog(owner) == true) { service.SaveProfile(_profile, save.FileName, export: true); _status = "Settings exported."; } break;
                 case "import":
                     EnsureInteractive(); var import = new OpenFileDialog { Filter = "DCS Control profile|*.json" };
                     if (import.ShowDialog(owner) == true)

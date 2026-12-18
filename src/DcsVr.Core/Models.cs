@@ -10,6 +10,8 @@ public enum QuadProvider { None, PimaxNative, QuadViewsFoveated }
 /// <summary>The corner of the view the in-headset panel is drawn in.</summary>
 public enum PanelPosition { UpperRight, UpperLeft, LowerRight, LowerLeft }
 public enum FrameGeneration { Off, Nvidia, FidelityFx }
+/// <summary>Helmet correction during frame generation. Off keeps 0.7.7's head lock.</summary>
+public enum HelmetSymbols { Best, Faster, Off }
 public enum GazeMode { Fixed, EyeTracked }
 public enum TrackingKind { Unknown, Slam, Lighthouse }
 public enum NeuralDepthMode { Game, Normal, Reversed }
@@ -194,6 +196,8 @@ public sealed record VrProfile
     /// they stop smearing. 0.7: no longer needs Depth boost; without its dual camera the engine module hooks the overlay
     /// render point on its own, passing DCS's records through. "Sharp HUD" on the Framegen page, experimental, off by default.</summary>
     public bool FrameGenHudSymbology { get; init; }
+    /// <summary>Best covers the full sharp area. Faster keeps the smaller window. Independent of Sharp HUD.</summary>
+    [WrittenWhenChanged] public HelmetSymbols FrameGenHelmetSymbols { get; init; } = HelmetSymbols.Best;
     public bool UsesHudSymbology => FrameGenHudSymbology && FrameGen != FrameGeneration.Off && !Desktop;
     /// <summary>GitHub #64: with frame generation in VR and Sharp HUD off, the helmet's symbols alone (IHADSS, JHMCS,
     /// HMCS: DCS's HELMET indicators) still go through the same layer ([Perception] SymbologyExport=1 with
@@ -1458,6 +1462,15 @@ public static class JsonData
         foreach (var (name, value) in WrittenWhenSet)
             if (!node.ContainsKey(name)) node[name] = value?.DeepClone();
         return node;
+    }
+
+    // Keep normal presets compact for older readers. Pin the helmet choice, including Best,
+    // in exports and the reproducible launch file so a later default cannot reinterpret it.
+    public static string PortableProfile(VrProfile profile)
+    {
+        var node = JsonSerializer.SerializeToNode(profile, Options)!.AsObject();
+        node["frameGenHelmetSymbols"] = JsonSerializer.SerializeToNode(profile.FrameGenHelmetSymbols, Options);
+        return Serialize(node);
     }
 
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);

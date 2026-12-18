@@ -460,7 +460,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             environment["XR_ENABLE_API_LAYERS"] = string.Join(';', layerNames);
         }
         else if (!profile.Desktop) { environment["XR_API_LAYER_PATH"] = ""; environment["XR_ENABLE_API_LAYERS"] = ""; }
-        AddText(PathPolicy.UnderRoot(profileRoot, "profile.json"), JsonData.Serialize(savedProfile ?? profile), "Reproducible profile");
+        AddText(PathPolicy.UnderRoot(profileRoot, "profile.json"), JsonData.PortableProfile(savedProfile ?? profile), "Reproducible profile");
         if (appliedFovea is not null) AddText(PathPolicy.UnderRoot(profileRoot, AppliedFovea.FileName), JsonData.Serialize(appliedFovea), "Focus area values read from Pimax Play");
         AddText(PathPolicy.UnderRoot(profileRoot, "launch.json"), JsonData.Serialize(new LaunchConfiguration(exe, environment, dependencies, File.Exists(autoexec) ? [] : [autoexec])), "Profile launch environment");
         return new(profile.Id, profile.Name, files, environment, exe);

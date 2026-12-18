@@ -1,5 +1,28 @@
 # IHADSS double during head turns
 
+## Frame generation → Image quality → Helmet symbols
+
+The app reads `frameGenHelmetSymbols` from the profile. A missing choice means Best.
+Sharp HUD is independent. The OFXR session reads both [ofxr] keys at startup.
+
+| Choice | hud_helmet_whole | hud_helmet_pair_relative | Comparison mode |
+|---|---:|---:|---|
+| Best (default) | 1 | 1 | 3, whole + pair |
+| Faster | 0 | 1 | 2, pair |
+| Off | 0 (omitted) | 0 (omitted) | 1, 0.7.7 head lock |
+
+Both keys are omitted without a VR symbology layer. OFXR defaults missing keys to zero.
+Pair timing applies to eligible 2× pairs. Whole coverage needs a detected helmet
+focus view and a matching engine. The developer-only `DCSVR_HELMET_HOTKEY`
+overrides the profile for a comparison session and starts at 1. Leave it unset
+to measure the app choices. Modes 4 and 5 are diagnostics.
+
+The AH-64D pilot reported no doubling with 2 or 3 on 18 December and saw no
+difference between 2, 3 and 5. On the 04:24 rig run the right focus window
+cut 1,778/1,778 samples in 2 and 0/870 in 3. The switch preallocates both
+paths, so measure costs in separate launches. The original trial rules below
+remain the record of that experiment. The VIEW marker is a separate study.
+
 ## Real helmet evidence gate
 
 The 0244 marker passed 72/72 on the rig. The marker key still selects the
@@ -95,7 +118,7 @@ independent effect chains, including focus composition, for the live test.
 This is a geometry instrument. **No live helmet symbol leaves the DCS image.**
 Use `DCSVR_HELMET_HOTKEY=marker` for the continuous white right-eye cross, or
 `DCSVR_HELMET_HOTKEY=probe:119:3` for Ctrl+Alt+F8 with the 2X trial configuration
-below. The latter cycles Standard → Whole + pair → Standard with marker → Standard.
+below. The latter cycles Off → Best → Off with marker → Off.
 The marker is centred at (9/16, 7/16) of the submitted right projection and spans
 1/32 of each axis including transparent padding. Size and placement follow the
 source FOV, eye pose and projection-space-to-VIEW transform at source time.

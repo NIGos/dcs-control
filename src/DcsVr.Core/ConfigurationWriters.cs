@@ -533,6 +533,14 @@ public static class ConfigurationWriters
     internal static Dictionary<string, string> FineTuneValues(VrProfile p, bool runs) =>
         FineTuneKeys.ToDictionary(k => k.Key, k => NvidiaOption(p, runs && k.Get(p)).ToString(CultureInfo.InvariantCulture), StringComparer.OrdinalIgnoreCase);
 
+    // Both keys default to zero in OFXR. Omit them in Off for the exact 0.7.7 file, including its line endings.
+    private static string HelmetOptions(VrProfile p) => !p.UsesSymbologyLayer ? "" : p.FrameGenHelmetSymbols switch
+    {
+        HelmetSymbols.Best => "\nhud_helmet_whole=1\nhud_helmet_pair_relative=1",
+        HelmetSymbols.Faster => "\nhud_helmet_whole=0\nhud_helmet_pair_relative=1",
+        _ => ""
+    };
+
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),
     /// where the smooth cursor finds the cursor images if the running game has not loaded them.</summary>
     public static string Ofxr(VrProfile p, string? cursorTemplates = null) => $"""
@@ -571,7 +579,7 @@ public static class ConfigurationWriters
         cockpit_mask=1
         ; The engine module's HUD symbols: taken out before frame generation and put back on the generated frames
         ; (without Sharp HUD the helmet's symbols only, GitHub #64).
-        hud_symbology={(p.UsesSymbologyLayer ? 1 : 0)}
+        hud_symbology={(p.UsesSymbologyLayer ? 1 : 0)}{HelmetOptions(p)}
         ; With the engine module's cockpit depth too, the cockpit is reprojected exactly when the head moves (no block: no cost).
         cockpit_depth=1
         ; DCS's own motion vectors for terrain, aircraft, water and sky, checked against the colours (NVIDIA path only).

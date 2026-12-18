@@ -821,6 +821,8 @@ function captureHotkey(f) {
 // <uses-rules>
 /** quad: the bundled Quad Views (VrProfile.UsesBundledQuadViews); a blank layer folder is no folder. */
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
+// Mirrors VrProfile.UsesSymbologyLayer. The file-only override affects only the helmet-only export.
+const helmetSymbolsAvailable = p => !p.desktop && p.frameGen !== 'Off' && (p.frameGenHudSymbology || !p.frameGenHelmetSymbologyOff);
 /** Frame generation only when needed (VrProfile.UsesAdaptiveCadence): Auto only; a pinned 2× or 3× always generates. */
 const usesAdaptiveCadence = p => Boolean(p.frameGen !== 'Off' && !p.desktop && p.frameGenAdaptiveCadence && p.frameGenFactor === 0);
 /** Generated frames Native (VrProfile.StartsNative): set up but paused until switched in flight. */
@@ -1037,7 +1039,8 @@ function buildFields() {
   field(c,'headsetRefreshHz','Headset refresh rate','Refresh rate used for frame pacing.','number',[50,240,.5],p => !followsHeadset(p),'Hz');
   field(c,'disableDcsVSync','Disable desktop VSync','Prevents monitor VSync from limiting DCS. Headset sync is unchanged.','toggle');
   c = card('pacingControls','Image quality','Control artifacts in generated frames.');
-  field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps the HUD sharper during fast motion. Helmet symbols stay fixed to your head with frame generation even without it.', 'Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
+  segmented(field(c,'frameGenHelmetSymbols','Helmet symbols',['Reduces double images during head turns with Sharp HUD on or off.', 'Best covers the whole sharp area. Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. Off restores the 0.7.7 behavior.'],'select',[['Best','Best · default'],['Faster','Faster'],['Off','Off']],helmetSymbolsAvailable));
+  field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps the HUD sharper during fast motion.', 'Helmet symbols work independently. Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
   field(c,'smoothCursor','Smooth mouse cursor','Interpolates cursor position in generated frames. Click positions are unchanged.','toggle',null,p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only: Developer options only (data-dev). None showed a visible
   // gain in flight and DLSS improvements removes the trails they were for, so a pilot profile loads them off
@@ -1372,6 +1375,7 @@ function buildFields() {
   because(at('frameGenAdaptiveCadence'),p => fgOff(p) ? fgWhy : 'Set Generated frames to Auto to use this.');
   because(at('frameGenPassThrough'),p => fgOff(p) ? fgWhy : p.frameGenFactor !== 0 && p.frameGenFactor !== 1 ? 'Set Generated frames to Auto to use this.' : 'Turn on Only when needed to use this.');
   because(at('frameGenHudSymbology'),fgWhy);
+  because(at('frameGenHelmetSymbols'),p => p.desktop ? 'Available in VR.' : fgOff(p) ? fgWhy : 'This profile needs Sharp HUD on to correct helmet symbols.');
   because(at('diagnosticFrameRecords'),p => fgOff(p) ? fgWhy : 'Turn on Frame generation log to use this.');
   because(f => f.condition === flow,p => fgOff(p) ? fgWhy : 'NVIDIA Optical Flow only.');
   because(at('frameGenFoveated'),p => fgOff(p) ? fgWhy : p.frameGen !== 'Nvidia' ? 'NVIDIA frame generation only.' : ['Needs the bundled Quad Views (Quad Views page).','quadViews']);
@@ -2375,6 +2379,7 @@ const CHECK_INFO = {
   'originals-damaged':['Original files',{page:'recovery',label:'Stock DCS'}], 'leftovers':['Original files',{page:'recovery',label:'Stock DCS'}],
   'vd-not-found':['Virtual Desktop',{page:'setup',label:'Open'}], 'vd-gaze':['Focus movement',{reveal:'gaze',label:'Open'}], 'vd-refresh':['Headset refresh rate',{reveal:'headsetRefreshHz',label:'Open'}],
   'depth-agl':['Depth boost',{reveal:'depthBoostMinAglM',label:'Open'}], 'framegen-pass-through':['Stop generating',{reveal:'frameGenPassThrough',label:'Open'}],
+  'framegen-helmet-symbols':['Helmet symbols',{reveal:'frameGenHelmetSymbols',label:'Open'}],
   'dcs-not-found':['DCS executable',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
   'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
   'game':['DCS and Saved Games',{reveal:'dcs',label:'Open'}], 'dcs-launcher':['DCS launcher',{reveal:'keepDcsLauncher',label:'Open'}],
@@ -2757,9 +2762,14 @@ const FEATURE_GUIDE = [
    gives:'Generated frames between the ones DCS renders, so the headset gets a frame at every refresh.',
    expect:'Smooth motion even when DCS can\'t keep up. With Auto and Only when needed (the default), DCS renders at the refresh rate and frames are generated only while it falls behind, so you get less latency whenever DCS keeps up.',
    cost:'A little latency while frames are generated (more in 3×); the mouse moves at DCS\'s own frame rate unless Smooth mouse cursor is on.',
-   needs:'An NVIDIA RTX card, or FidelityFX on other cards. Only when needed sets the DCS frame limit to the refresh rate unless you chose Custom or 300 FPS. Generated frames also use DCS\'s cockpit outline, depth and motion, and keep helmet symbols fixed to your head (not the A-10C\'s HMCS).'},
+   needs:'An NVIDIA RTX card, or FidelityFX on other cards. Only when needed sets the DCS frame limit to the refresh rate unless you chose Custom or 300 FPS. Generated frames also use DCS\'s cockpit outline, depth and motion.'},
+  {section:'vr', page:'framegen', name:'Helmet symbols', impact:'Clearer symbols', on:p => helmetSymbolsAvailable(p) && p.frameGenHelmetSymbols !== 'Off',
+   gives:'Fewer double images on helmet displays such as the Apache’s IHADSS.',
+   expect:'Best covers the whole sharp area. Off restores the 0.7.7 behavior.',
+   cost:'Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns.',
+   needs:'Frame generation with Sharp HUD on or off. Does not cover the A-10C’s HMCS.'},
   {section:'vr', page:'framegen', name:'Sharp HUD', impact:'Sharper HUD', on:usesHudSymbology,
-   gives:'HUD symbols a little crisper in fast motion. Helmet symbols stay fixed to your head with frame generation alone.',
+   gives:'HUD symbols a little crisper in fast motion. Helmet symbols work independently.',
    expect:'A clean HUD while you turn. The symbols update at DCS\'s own HUD rate, about 20 times a second.',
    cost:'About 0.15 ms of GPU and 160 MB of video memory.',
    needs:'Frame generation.'},

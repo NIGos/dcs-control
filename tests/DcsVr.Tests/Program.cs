@@ -224,6 +224,58 @@ Test("Panel color correction is written only with a color mode and only when set
     Require(!ConfigurationWriters.DcsQvCull(new VrProfile { PanelGamut = 1 }).Contains("PanelGamut"), "no color mode: nothing to correct");
     Require(ProfileValidation.Validate(fix with { PanelGamut = 3 }).Any(i => i.Severity == IssueSeverity.Error), "out of range");
 });
+Test("Helmet symbols: migration, export, headset choices and byte-identical Off", () =>
+{
+    var service = new ControlService(root, Path.Combine(root, "helmet/state"));
+    var file = Make("helmet/flight.json", """{"schemaVersion":1,"id":"old","name":"Old","frameGen":"Nvidia"}""");
+    var old = service.LoadProfile(file, imported: true);
+    Require(old.FrameGenHelmetSymbols == HelmetSymbols.Best && JsonData.ProfileNode(old)["frameGenHelmetSymbols"]!.GetValue<string>() == "Best");
+    Require(ProfilePresets.All.All(p => p.FrameGenHelmetSymbols == HelmetSymbols.Best));
+    Require(ProfileValidation.Validate(old with { FrameGenHelmetSymbols = (HelmetSymbols)99 }).Any(i => i.Code == "framegen-helmet-symbols"));
+    static string Hash(string ini) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(ini)));
+    foreach (var choice in Enum.GetValues<HelmetSymbols>())
+    {
+        var saved = old with { FrameGenHelmetSymbols = choice };
+        service.SaveProfile(saved, file, export: true);
+        var plan = PacingFixture("helmet-" + choice, saved).Plan;
+        var json = Encoding.UTF8.GetString(plan.Files.Single(x => x.Path.EndsWith("profile.json")).Content);
+        Require(json == File.ReadAllText(file) && json.Contains($"\"frameGenHelmetSymbols\": \"{choice}\"") &&
+            JsonData.Deserialize<VrProfile>(json) == saved, "Export and reproducible profile pin the choice");
+        Require(!plan.LaunchEnvironment.ContainsKey("DCSVR_HELMET_HOTKEY"));
+        Require(service.LoadProfile(file, keepDeveloper: false, imported: true, current: old with { FrameGenHelmetSymbols = HelmetSymbols.Off }).FrameGenHelmetSymbols == choice);
+        Require(JsonData.Deserialize<VrProfile>($"{{\"frameGenHelmetSymbols\":\"{choice}\"}}").FrameGenHelmetSymbols == choice);
+        foreach (var method in new[] { FrameGeneration.Nvidia, FrameGeneration.FidelityFx })
+        foreach (var hud in new[] { false, true })
+        {
+            var p = new VrProfile { FrameGen = method, FrameGenHelmetSymbols = choice, FrameGenHudSymbology = hud };
+            var text = ConfigurationWriters.Ofxr(p);
+            var ini = IniFile.Parse(text);
+            var engineText = ConfigurationWriters.DcsQvCull(p);
+            var engine = IniFile.Parse(engineText);
+            Require(engine["Perception.SymbologyExport"] == "1");
+            Require(engine.GetValueOrDefault("Perception.SymbologyHelmetOnly") == (hud ? null : "1"));
+            Require(ini["ofxr.hud_symbology"] == "1");
+            Require(ini.GetValueOrDefault("ofxr.hud_helmet_whole") == (choice == HelmetSymbols.Off ? null : choice == HelmetSymbols.Best ? "1" : "0"));
+            Require(ini.GetValueOrDefault("ofxr.hud_helmet_pair_relative") == (choice == HelmetSymbols.Off ? null : "1"));
+            if (choice != HelmetSymbols.Off) continue;
+            // UTF-8 bytes from the unmodified 9c0dced3 writers, before the profile setting.
+            Require(Hash(text) == (method == FrameGeneration.Nvidia
+                ? "710FBA9518556B29C3486D95BAC36D5E78E9941CF56222F9D2C6D5B929E23AAB"
+                : "42238739A53B5A05C36820EA50BCC2439207F2F633C6252983D1FCBF01108C3D"));
+            // 0.7.7 chooses one or three ShadowRecorderHelpers according to the CPU count.
+            var expectedEngine = (Environment.ProcessorCount <= 8, hud) switch
+            {
+                (true, true) => "CAA1A3358336BE3199F5A95F818EB2286C71A0A1624E54A0C93A5E085B554DDE",
+                (true, false) => "2F9FCFE65CF325C29830C9974FAB2D578669FDA763AF718DC87FBE04C0E246FD",
+                (false, true) => "FD9EA7B16466D02A8A218B7CAF9972E4293361FE715DCD4E0C4D09A3293E891A",
+                (false, false) => "BA74F8770FFB85DF83F8E88A3F465D7E317BCADACBBF79728B6E01B101AAAEE3"
+            };
+            Require(Hash(engineText) == expectedEngine, "Off must keep the original engine INI bytes");
+        }
+    }
+    foreach (var p in new[] { new VrProfile(), old with { Desktop = true }, old with { FrameGenHelmetSymbologyOff = true } })
+        Require(!ConfigurationWriters.Ofxr(p).Contains("hud_helmet_"));
+});
 Test("OFXR per-frame records only on request, with a larger log", () =>
 {
     var off = ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia });
@@ -327,7 +379,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
     string[] newSince070 = ["binauralAudio", "binauralHrtf", "headCircumferenceCm", "binauralLateHeadTracking", "binauralNearField", "binauralMaxObjects",
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
-        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff",
+        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols",
         "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
         "frameGenModeKey"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
     var strict070 = new System.Text.Json.JsonSerializerOptions
@@ -11861,7 +11913,7 @@ Test("Live: the live table names real profile settings, each a field of the inte
     }
     Require(LiveSettings.Fields.Select(f => f.Name).Distinct().Count() == LiveSettings.Fields.Count, "listed twice");
     // Read only at start, or carried by Quad Views, OFXR, Cheeky or options.lua: never live.
-    foreach (var name in new[] { "engineOptimizations", "engineDevMode", "foveaWidth", "frameGenAdaptiveCadence", "frameGenPassThrough", "frameGen", "farDepth", "frameGenHudSymbology", "fpsLimit", "eyeDistance",
+    foreach (var name in new[] { "engineOptimizations", "engineDevMode", "foveaWidth", "frameGenAdaptiveCadence", "frameGenPassThrough", "frameGen", "farDepth", "frameGenHudSymbology", "frameGenHelmetSymbols", "fpsLimit", "eyeDistance",
         "quadRoundFocus", "quadTurbo", "quadFocusScale", "peripheralScale", "neuralFocusArea", "neuralWorkingScale", "neuralBeforeUpscaling", "quadNeuralEdgeFade", "flowPreset",
         "smoothCursor", "diagnosticOverlayKey", "gaze", "headsetPanel" })
         Require(LiveSettings.Find(name) is null, "must wait for the next launch: " + name);

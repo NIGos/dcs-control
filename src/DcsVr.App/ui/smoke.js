@@ -12,7 +12,7 @@ window.runWebSmoke = async function() {
     'focusDlssPreset','peripheryDlssPreset','dlssImprovements','dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure','dlssEdgeRepairLight','foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
     'neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch','neuralDepth','neuralMotionScaleX','neuralMotionScaleY',
     'frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','frameGenPassThrough','frameGenDeepPipeline','frameGenParallelEyes','fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz','disableDcsVSync',
-    'frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
+    'frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
     'cpuBoost','boostDcsPriority','boostMoveVrRuntime','boostMoveBackgroundApps','boostBackgroundApps','boostElevated','freeVram','freeVramApps','freeVramReopen',
     'freeVramForce','pauseTobiiDesktop','smallDcsWindow','lowerMonitor','flightDisplayMode',
     'engineOptimizations','engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder',
@@ -375,7 +375,7 @@ window.runWebSmoke = async function() {
     check('Each feature is one card or row: a switch, and its name with a short state that wraps, opening its page',ui.FEATURES.every(([key]) => { const row = $('feature-'+key), summary = $('featureSummary-'+key), name = summary.closest('.home-name'); return row.querySelector('input.switch[data-feature]') && name?.dataset.openPage && getComputedStyle(summary).whiteSpace === 'normal' && getComputedStyle(row.querySelector('input')).appearance === 'none' && summary.title.startsWith(summary.textContent) && !/^(On|Off) · /.test(summary.textContent); }));
     check('Dependency notes are short and only where they apply',[...document.querySelectorAll('#featureList .feature-note span')].every(n => n.textContent.length <= 40) && $('featureNotes-framegen').textContent === '' && $('featureNotes-boost').textContent === '');
     // Compact settings: segmented choices, short help with More, fold values, folded program lists, toggle lists, density.
-    { const SEGMENTED_S1 = ['quadViews','gaze','foveaSource','frameGen','frameGenFactor','frameGenPassThrough','fpsLimit','nvidiaFlowScale','flowPreset','boostDcsPriority'];
+    { const SEGMENTED_S1 = ['quadViews','gaze','foveaSource','frameGen','frameGenFactor','frameGenPassThrough','fpsLimit','frameGenHelmetSymbols','nvidiaFlowScale','flowPreset','boostDcsPriority'];
       const SEGMENTED = [...SEGMENTED_S1,'neuralStyle','dlssEdgeRepairLight','neuralDepth','boostPrefetch','eyeDistance','depthBoostMode','farDepthPreset','colorMode','panelGamut','gVisionMode','engineShaderCompileWorkers','cockpitSpace'];
       const radios = p => [...$('seg-'+p).querySelectorAll('[role=radio]')], segDiff = listDiff(SEGMENTED,ui.fields.filter(f => f.segments).map(f => f.path));
       check('Short choices are segmented buttons over their select, one per option in the same order'+segDiff,!segDiff && SEGMENTED.every(p => { const f = ui.fields.find(x => x.path === p), g = $('seg-'+p);
@@ -407,6 +407,20 @@ window.runWebSmoke = async function() {
         && (bg => radios('frameGenFactor').every(b => (b.getAttribute('aria-checked') === 'true') === (getComputedStyle(b).backgroundColor !== bg)))(getComputedStyle(radios('frameGenFactor').find(b => b.getAttribute('aria-checked') !== 'true')).backgroundColor));
       $('seg-frameGen').querySelector('[data-value=Nvidia]').click();
       check('Clicking a segment sets the profile and the select',ui.profile.frameGen === 'Nvidia' && $('input-frameGen').value === 'Nvidia' && radios('frameGen').filter(b => b.getAttribute('aria-checked') === 'true').map(b => b.dataset.value).join() === 'Nvidia');
+      { const path = 'frameGenHelmetSymbols', original = ui.profile[path], buttons = radios(path), hud = ui.profile.frameGenHudSymbology;
+        check('Helmet symbols offers Best by default, Faster and Off',buttons.map(b => b.textContent).join() === 'Best,Faster,Off' && buttons[0].classList.contains('is-default') && !$('setting-'+path).closest('details.advanced'));
+        for (const sharp of [true,false]) {
+          const before = ui.profile[path]; edit('frameGenHudSymbology',sharp);
+          check('Sharp HUD '+(sharp?'on':'off')+' keeps Helmet symbols available and unchanged',buttons.every(b => !b.disabled) && ui.profile[path] === before);
+          for (const b of buttons) { b.click(); check('Helmet symbols selects '+b.dataset.value+' with Sharp HUD '+(sharp?'on':'off'),ui.profile[path] === b.dataset.value && ui.profile.frameGenHudSymbology === sharp); }
+        }
+        const available = ui.fields.find(f => f.path === path).condition;
+        const override = {...ui.profile,frameGenHelmetSymbologyOff:true};
+        check('The profile override only disables helmet correction without Sharp HUD',!available(override) && available({...override,frameGenHudSymbology:true}));
+        edit('frameGenHudSymbology',hud);
+        edit('frameGen','Off'); check('Helmet choice waits while frame generation is off',buttons.every(b => b.disabled));
+        edit('frameGen','FidelityFx'); check('FidelityFX keeps the choice',ui.profile[path] === 'Off' && buttons.every(b => !b.disabled));
+        edit('frameGen','Nvidia'); edit(path,original); }
       { const group = radios('frameGenFactor'), from = group.find(b => b.getAttribute('aria-checked') === 'true'), next = group[(group.indexOf(from)+1) % group.length];
         from.focus(); from.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
         check('Arrow keys move a segmented choice and its focus, with one Tab stop in the group',String(ui.profile.frameGenFactor) === next.dataset.value && document.activeElement === next && group.filter(b => b.tabIndex === 0).length === 1 && next.tabIndex === 0); }
