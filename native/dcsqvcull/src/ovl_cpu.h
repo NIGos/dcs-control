@@ -1324,6 +1324,19 @@ int TraceRenderPreSeh(const uint8_t* ro) {
         !allocslab::ReadBytes(recp - kRecFromRo + kRecC8, c, 2))
       return -1;
     symtr::RenderPre(c[1], c[0]);
+    if (c[1] == 2 && symtr::g_rep.helmetTrace) {
+      // Re-read the same record as the aligner. The resource token deliberately omits
+      // the occurrence ordinal so the reader can *see* collisions within a view.
+      const RecId id = ReadRec(recp - kRecFromRo);
+      const bool valid = id.ok && !id.state && id.c8 == c[0] && id.c9 == c[1];
+      const uint64_t token = valid ? Mix64(ElemBase(id.obj0,id.obj8,id.c9,id.c8) ^ symtr::g_session) : 0;
+      symtr::Line("H %d %u %u %016llx", symtr::g_rep.t, symtr::g_rep.draw, unsigned(c[0]),
+                  static_cast<unsigned long long>(token));
+      if (valid && token && t_tagValid && t_rp.open && !t_rp.lost && t_rp.t == symtr::g_rep.t &&
+          t_rp.recFirst && t_rp.recIdx && t_rp.recIdx <= t_rp.recN &&
+          t_rp.recFirst + size_t(t_rp.recIdx - 1) * kRecSize == recp - kRecFromRo)
+        symtr::g_rep.observing = t_tagKey;
+    }
     return c[1];
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return -1;
@@ -1393,6 +1406,7 @@ void RenderHook(void* ro, uint32_t pass) {
   __try {
     g_renderOrig(ro, pass);  // (never null: the original is set before the slot is written)
   } __finally {
+    if (trC9 >= 0) symtr::g_rep.observing = 0;
     if (mine) t_tagValid = t_tagTrue = false;
     g_hookBusy.fetch_sub(1, std::memory_order_acq_rel);
   }
@@ -1844,6 +1858,14 @@ void ObserveUploadImpl(ID3D11Resource* r, const uint8_t* s, UINT len) {
   const int k = rp.wasMoved ? MatchWorld(s, std::min<UINT>(len, kMaxSrc), m, h.off, used, other, &woff, &word, cached)
                             : MatchWorld(s, std::min<UINT>(len, kMaxSrc), m, h.off, rp.vpDcs, rp.vpDcs, &woff, &word,
                                          cached);
+  if (symtr::g_rep.observing && symtr::g_rep.observing == t_tagKey && symtr::g_rep.t == rp.t) {
+    // Already decoded by the existing observer. Never request another upload, map or draw.
+    // Count ambiguous scans as unverified, even if the first candidate matched.
+    symtr::Line("M %d %u %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+                rp.t, symtr::g_rep.draw, sc.n == 1 ? k : 0,
+                m.a[0][0], m.a[0][1], m.a[0][2], m.a[0][3], m.a[1][0], m.a[1][1], m.a[1][2], m.a[1][3],
+                m.a[2][0], m.a[2][1], m.a[2][2], m.a[2][3], m.a[3][0], m.a[3][1], m.a[3][2], m.a[3][3]);
+  }
   double ow[3];
   if (k) {
     wc.res = r, wc.off = woff, wc.order = word, wc.have = true;

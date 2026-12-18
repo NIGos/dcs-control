@@ -13,6 +13,9 @@
 //                                run-length list of the view's records as c9.c8 (S = a state record)
 //   D <t> ...                    the records the replay drew (the render point, ovl_cpu.h RenderHook), c9.c8 runs,
 //                                and the render target bound at its first draw
+//   H <t> <draw> <c8> <token>   text-only sessions (views=0), type 2 in HDR. One-based within R, all types count.
+//   M <t> <draw> <W> <MVP...>   zero or more observed uploads within H. W=1 for matched camera. Row-major.
+//                                Resource equality and projected motion are diagnostics, never semantic IDs.
 //   B <t> c9=<n> ...             the blend state (RT0) and render target of the first drawn record of each type
 //   T <v> ...                    the view's tone-map draw: its PS SRV0 (the HDR source) and RTV (the LDR target)
 //   C <v> <tag> ...              a target copy (raw file, listed in captures.txt)
@@ -57,6 +60,9 @@ uint32_t g_blendLogged[4] = {};  // bit c9 (0-7): the type's first drawn record 
 // A replay in progress (render thread): its drawn records' runs.
 struct Rep {
   bool open = false;
+  bool helmetTrace = false;
+  unsigned draw = 0;
+  uint64_t observing = 0;
   int t = -1;
   std::string drawn;
   int lastKey = -1, run = 0;
@@ -381,6 +387,7 @@ inline void ReplayBegin(int t, char pk, int dcsView, uint32_t n, const std::stri
   g_rep = Rep{};
   g_rep.open = true;
   g_rep.t = t;
+  g_rep.helmetTrace = !g_views && pk == 'H' && t >= 0 && t < 4;
   ++g_replays[pk == 'H' ? 0 : pk == 'L' ? 1 : pk == 'G' ? 2 : 3];
   Line("R %d %c hmd %d dcsview %d recs %u: %s", t, pk, fixdepth::g_s.hmdOrd, dcsView, n, recs.c_str());
 }
@@ -420,6 +427,8 @@ inline std::string BoundTarget(ID3D11DeviceContext* c, ID3D11Resource** resOut =
 // target is copied (SymbologyTraceSegments).
 inline void RenderPre(int c9, int c8) {
   if (!g_rep.open) return;
+  ++g_rep.draw;
+  g_rep.observing = 0;
   RleAdd(g_rep.drawn, g_rep.lastKey, g_rep.run, c9 * 256 + c8);
   State& s = fixdepth::g_s;
   const int t = g_rep.t;

@@ -2382,6 +2382,25 @@ void TestReplica() {
           rLdr += r94::CountLines(tx, h);
         }
       }
+      // Text-only helmet evidence. This fixture deliberately includes c9=2 for
+      // a non-helmet instrument. A stable transform is not a classification.
+      const auto priorCaps = symtr::g_caps.size();
+      symtr::g_text.clear();
+      symtr::g_views = symtr::g_segs = 0;
+      symtr::g_on = true;
+      FrameOpts traceOptions;
+      traceOptions.nullFilter = true;
+      RunFrame(traceOptions);
+      symtr::g_on = false;
+      bool movedAll[4] = {true, true, true, true};
+      Analyse(tt, true, movedAll, 606);
+      int helmetRows = 0;
+      for (int t = 0; t < 4; ++t)
+        for (const Rec& r : g_list[t]) helmetRows += r.elem >= 0 && r.c9 == 2;
+      const int uploads = r94::CountLines(symtr::g_text, "M ");
+      Check(helmetRows > 0 && r94::CountLines(symtr::g_text, "H ") == helmetRows && uploads > 0 &&
+                symtr::g_caps.size() == priorCaps && !symtr::g_rep.observing,
+            "helmet evidence: text-only HDR type-2 draws and observed uploads, no captures or tag leak");
       size_t segs = 0;
       bool segTarget = true;
       for (const symtr::Cap& cp : symtr::g_caps) {

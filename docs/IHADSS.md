@@ -1,5 +1,60 @@
 # IHADSS double during head turns
 
+## Real helmet evidence gate
+
+The 0244 marker passed 72/72 on the rig. The marker key still selects the
+marker. No aircraft has a verified fixed-element binding. Keep all real draws
+in the scene. The IPD learner's T class includes cockpit-fixed records and
+its B class does not identify a Lua cue. Never ship a list of resource keys
+or use the record number as a cross-frame identity.
+
+For a text-only recording with the existing overlay render point and upload
+observer active, set these developer options after settling in the cockpit.
+Start with SymbologyTrace at zero. Change it to 30 for a burst and return
+it to zero between bursts. Each session learns one frame before recording.
+
+```ini
+[Perception]
+SymbologyTraceViews=0
+SymbologyTraceSegments=0
+SymbologyTraceTone=0
+SymbologyTraceEffects=0
+SymbologyTrace=30
+```
+
+In the AH-64D, record a stationary baseline, yaw in both directions, pitch
+and roll, then change page and target designation. Include a moving conformal
+cue. Save the frame numbers, poses, page and matched eye images. A parked
+yaw sweep alone cannot exercise attitude or every controller. Do timing
+separately, without tracing. Read each sym_trace session directory separately.
+
+```powershell
+tools/rig/read-helmet-runs.ps1 -Session $session | Format-Table
+tools/rig/test_helmet_runs.ps1
+scripts/test-helmet-view.ps1
+```
+
+H lines enumerate drawn HDR type-2 records by view and draw sequence.
+M lines are the observed uploads inside the aligned render call. The reader
+checks the D run list and reports resource reuse, missing or ambiguous samples
+and the span of the projected model origin. Spans include projection motion,
+especially in the focus views. A constant origin cannot rule out animated
+vertices, controller changes, clipping or a mixed batch. Zero or multiple
+uploads are missing evidence. The reader cannot authorize diversion. Require
+a binding from every record to the actual element, controllers and clip
+chain before accepting any fixed classification. Verify independently with
+labelled draws including a target crossing the reticle.
+
+The offline colour reference in helmet_colour.h requires two independently
+finished, registered images in sRGB and premultiplied linear blending.
+An unchanged release is valid only for the same optical geometry, symbols,
+clipping **and background under the strokes**. The marker has no DCS
+tone-map dependency. Do not extend its hold
+to a background-dependent colour solution. The R95 test compares the shared
+second evaluation to an independent HDR input but keeps the bloom and
+luminance textures fixed. It cannot certify independent bloom. Require
+independent effect chains, including focus composition, for the live test.
+
 ## 0243 registration probe (rig only)
 
 This is a geometry instrument. **No live helmet symbol leaves the DCS image.**

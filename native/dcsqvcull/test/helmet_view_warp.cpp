@@ -1,5 +1,6 @@
 // Standalone CPU + WARP only. Run scripts/test-helmet-view.ps1.
 #include "../src/helmet_isolation.h"
+#include "../src/helmet_colour.h"
 #include "../src/helmet_raster.h"
 #include "../src/color_grade.h"
 #include <xrfg/helmet_view.hpp>
@@ -79,6 +80,8 @@ float4 PS(float4 p:SV_Position):SV_Target {
   if(abs(p.x-80)>3 && abs(p.y-75)>3 && abs(length(p.xy-float2(80,75))-38)>2) discard;
   return float4(.125,1,.25,.5);
 }
+Texture2D<float4> viewLayer : register(t0);
+float4 Over(float4 p:SV_Position):SV_Target { return viewLayer.Load(int3(p.xy,0)); }
 )";
 struct Warp {
   ComPtr<ID3D11Device> d;
@@ -87,6 +90,12 @@ struct Warp {
   ComPtr<ID3D11RenderTargetView> direct,layer;
   ComPtr<ID3D11BlendState> original,coverage;
   ComPtr<ID3D11DepthStencilView> ro,rw;
+  ComPtr<ID3D11PixelShader> overPs;
+  ComPtr<ID3D11BlendState> premul;
+  ComPtr<ID3D11Texture2D> ldr,overlay,readback;
+  ComPtr<ID3D11RenderTargetView> output;
+  ComPtr<ID3D11ShaderResourceView> input;
+  int peakCode=0,staleCode=0,flightPeak=0,flightStale=0;
   vector<unsigned char> clip;
   Warp(): clip(W*H) {
     hr(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c));
@@ -126,6 +135,72 @@ struct Warp {
     c->VSSetShader(vertex.Get(),nullptr,0); c->PSSetShader(pixel.Get(),nullptr,0);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     D3D11_VIEWPORT viewport{0,0,W,H,0,1}; c->RSSetViewports(1,&viewport);
+    blend.RenderTarget[0].SrcBlend=D3D11_BLEND_ONE;
+    blend.RenderTarget[0].DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+    hr(d->CreateBlendState(&blend,&premul));
+    hr(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"Over","ps_5_0",0,0,ps.ReleaseAndGetAddressOf(),nullptr));
+    hr(d->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&overPs));
+    t.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; t.BindFlags=D3D11_BIND_RENDER_TARGET;
+    hr(d->CreateTexture2D(&t,nullptr,&ldr));
+    hr(d->CreateRenderTargetView(ldr.Get(),nullptr,&output));
+    t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    hr(d->CreateTexture2D(&t,nullptr,&overlay));
+    hr(d->CreateShaderResourceView(overlay.Get(),nullptr,&input));
+    t.BindFlags=0; t.Usage=D3D11_USAGE_STAGING; t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    hr(d->CreateTexture2D(&t,nullptr,&readback));
+  }
+  // Same-frame VIEW over a clean projection. Probe the common failure case
+  // separately: reusing that release over a displaced background.
+  void composite(const Frame& bg,const Frame& reference) {
+    using namespace helmet_colour;
+    static_assert(sizeof(Pixel)==4);
+    Frame shifted(W*H);
+    for (int i=0;i<W*H;++i) shifted[i]=bg[(i/W)*W+(i%W+20)%W];
+    setup(shifted); draw();
+    const Frame shiftedDirect=read(scene.Get());
+    vector<Pixel> clean(W*H),full(W*H),layerPixels(W*H);
+    auto ldrPixel=[](Half p) {
+      const auto x=decode(p);
+      auto q=[](float v){return uint8_t(std::lround(255*tone(v)));};
+      return Pixel{{q(x.r),q(x.g),q(x.b)},255};
+    };
+    for (int i=0;i<W*H;++i) {
+      clean[i]=ldrPixel(bg[i]); full[i]=ldrPixel(reference[i]);
+      const auto p=layerPixels[i]=solve(full[i].rgb,clean[i].rgb);
+      check(clip[i] || !p.alpha,"VIEW clip leak");
+      for(int k=0;k<3;++k) check(linear(p.rgb[k])<=p.alpha/255.,"not premultiplied");
+      if (decode(reference[i]).a==decode(bg[i]).a) continue;
+      const auto moved=ldrPixel(shifted[i]),wanted=ldrPixel(shiftedDirect[i]);
+      const auto channel=encode(linear(p.rgb[1])+(1.-p.alpha/255.)*linear(moved.rgb[1]));
+      int delta=std::abs(int(channel)-int(wanted.rgb[1]));
+      staleCode=std::max(staleCode,delta);
+      if (frames>=6) flightStale=std::max(flightStale,delta);
+    }
+    c->UpdateSubresource(ldr.Get(),0,nullptr,clean.data(),4*W,0);
+    c->UpdateSubresource(overlay.Get(),0,nullptr,layerPixels.data(),4*W,0);
+    ComPtr<ID3D11PixelShader> old;
+    c->PSGetShader(&old,nullptr,nullptr);
+    c->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
+    c->OMSetBlendState(premul.Get(),nullptr,~0u);
+    c->PSSetShader(overPs.Get(),nullptr,0);
+    c->PSSetShaderResources(0,1,input.GetAddressOf());
+    c->Draw(3,0);
+    c->PSSetShader(old.Get(),nullptr,0);
+    ID3D11ShaderResourceView* none=nullptr;
+    c->PSSetShaderResources(0,1,&none);
+    c->OMSetRenderTargets(0,nullptr,nullptr);
+    c->CopyResource(readback.Get(),ldr.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    hr(c->Map(readback.Get(),0,D3D11_MAP_READ,0,&map));
+    for(int y=0;y<H;++y) {
+      auto row=static_cast<const BYTE*>(map.pData)+y*map.RowPitch;
+      for(int x=0;x<W;++x) for(int k=0;k<3;++k) {
+        int delta=std::abs(int(row[4*x+k])-int(full[y*W+x].rgb[k]));
+        peakCode=std::max(peakCode,delta);
+        if (frames>=6) flightPeak=std::max(flightPeak,delta);
+      }
+    }
+    c->Unmap(readback.Get(),0);
   }
   Frame read(ID3D11Texture2D* src){
     c->CopyResource(stage.Get(),src);
@@ -208,6 +283,7 @@ struct Warp {
       compare(a.g,b.g,p.g,p.a,h.g,h.a);
       compare(a.b,b.b,p.b,p.a,h.b,h.a);
     }
+    composite(bg,reference);
     ++frames;
   }
   unsigned frames{};
@@ -218,6 +294,23 @@ struct Warp {
     return std::clamp(cgrade::Filmic(float(std::log10(std::max(1.e-30,x))),.90f,.56f,.36f,0,.06f),0.f,1.f);
   }
   static double layerTone(double x,double alpha){return alpha ? alpha*tone(x/alpha) : 0;}
+  void saturatedBackgrounds() {
+    // Same texel, same two strokes. The clean projection codes collide,
+    // but no background-independent layer can satisfy both direct outputs.
+    int directCodes[2]{};
+    for (int n=0;n<2;++n) {
+      float green=n ? 16.f : 5.f;
+      check(tone(green)==1.,"expected clipped background");
+      setup(Frame(W*H,Half(0.f,green,0.f,0.f)));
+      draw();
+      const auto centre=decode(read(scene.Get())[75*W+80]);
+      check(centre.g==.75f+.25f*green,"overlap reference");
+      directCodes[n]=int(std::lround(255*tone(centre.g)));
+    }
+    printf("Clean green 255/255, direct %d/%d, unavoidable static peak >= %d codes\n",
+           directCodes[0],directCodes[1],(directCodes[1]-directCodes[0]+1)/2);
+    check(directCodes[1]-directCodes[0]>2,"static VIEW counterexample");
+  }
   void compare(double bg,double directValue,double rgb,double alpha,double g,double ga){
     auto pre=rgb+bg*(1-alpha);
     worst=std::max(worst,std::abs(pre-directValue));
@@ -331,6 +424,7 @@ int wmain(int argc,wchar_t** argv){
     ComPtr<IWICImagingFactory> wic;
     hr(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)));
     Warp gpu;
+    gpu.saturatedBackgrounds();
     Frame ramp(W*H,Half(0.f,0.f,0.f,0.f));
     gpu.run(ramp);
     for(int i=0;i<W*H;++i) ramp[i]=Half((i%W)*.05f,(i/W)*.05f,.75f,0.f);
@@ -359,6 +453,10 @@ int wmain(int argc,wchar_t** argv){
     printf("WARP: %u scenes, %u fallbacks identical. Peak errors linear %.6f combined-tone %.6f split-tone %.6f halo %.6f halo-change %.6f\n",
            gpu.frames,15*gpu.frames,gpu.worst,gpu.post,gpu.separate,gpu.glow,gpu.haloDifference);
     check(gpu.worst<=.008 && gpu.post<=.002,"HDR blend precision");
+    printf("VIEW: %u WARP pixels, max error %d sRGB codes, displaced green counterexample %d codes\n",
+           gpu.frames*W*H,gpu.peakCode,gpu.staleCode);
+    printf("Flight backgrounds only: %d codes, displaced green %d codes\n",gpu.flightPeak,gpu.flightStale);
+    check(gpu.peakCode<=1 && gpu.staleCode>1,"VIEW colour or stale-background sensitivity");
     return 0;
   }catch(const std::exception& e){printf("FAIL: %s\n",e.what());return 1;}
 }
