@@ -1,5 +1,36 @@
 # IHADSS double during head turns
 
+## 0243 registration probe (rig only)
+
+This is a geometry instrument. **No live helmet symbol leaves the DCS image.**
+Use `DCSVR_HELMET_HOTKEY=marker` for the continuous white right-eye cross, or
+`DCSVR_HELMET_HOTKEY=probe:119:3` for Ctrl+Alt+F8 with the 2X trial configuration
+below. The latter cycles Standard → Whole + pair → Standard with marker → Standard.
+The marker is centred at (9/16, 7/16) of the submitted right projection and spans
+1/32 of each axis including transparent padding. Size and placement follow the
+source FOV, eye pose and projection-space-to-VIEW transform at source time.
+Invalid samples, unavailable layers or mismatched queued poses suppress the marker.
+After a rejected submission the probe stays disabled. Restart to retry.
+
+1. Use the parked 45/90 rig sweep, marker only. Save a complete capture after
+   warm-up with the panel hidden. Repeat in Native and 2X, with Quad Views off/on.
+   Run `tools/rig/check-helmet-view.ps1 -Capture <cap-directory>` on each burst.
+   Require every submission to have one right-only VIEW cross, stable image,
+   valid pose and correct angular extent. This checks metadata, not visible placement.
+2. Do **not** fly real symbols until the engine can identify fixed elements and
+   guarantee recovery. Stock rigtap omits quad pixels. A future paired capture must
+   save independent direct and reprojected binary coverage for each submission n,
+   `direct-n.mask` and `layer-n.mask` (0/255 bytes, full right projection grid),
+   and `registration-n.json` with displayTime, directSource, layerSource, releaseSeq
+   and maximum projected displacement maxErrorPx from corresponding source texels.
+   No fitted image shifts. Require `-Stage Registration` to pass on every burst,
+   no changed mask pixel, no displacement above 0.5 px, and no left-eye leakage.
+   Check the individual focus and periphery views against the direct render too.
+   The rig cannot measure final runtime reprojection.
+
+Offline checks are `scripts/test-helmet-view.ps1` after applying 0243 and
+`tools/rig/test_helmet_view.ps1`. Both write test products under artifacts.
+
 ## Flight
 
 [Q?](MEASUREMENTS.md#q-new-fix-ihadss-trail) was amended **before any flight**. Requiring a double in 4 would discard the strongest evidence against 0230. A small computed residual tests internal consistency only. The runtime can apply a different warp, and the same sign assumption is used in the correction and its evaluation. Uniform doubling makes a centre test more discriminating than a capacity test. The changes separate those tests and avoid crediting B for tiny baseline errors.
