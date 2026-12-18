@@ -8,19 +8,32 @@ in the scene. The IPD learner's T class includes cockpit-fixed records and
 its B class does not identify a Lua cue. Never ship a list of resource keys
 or use the record number as a cross-frame identity.
 
-For a text-only recording with the existing overlay render point and upload
-observer active, set these developer options after settling in the cockpit.
-Start with SymbologyTrace at zero. Change it to 30 for a burst and return
-it to zero between bursts. Each session learns one frame before recording.
+For a text-only recording use the 2X rig with a live OFXR cockpit mask
+reader, Depth boost at scale 1, and HUD_MFD_after_DLSS enabled. Set these
+engine options before launch. The mask heartbeat enables the CPU camera
+capture. No marker, CostTiming or change to sparse learning is needed.
 
 ```ini
 [Perception]
+CockpitMaskExport=1
+CockpitTrueIpd=1
+CockpitTrueIpdOverlays=1
+CockpitTrueIpdOverlayPath=cpu
 SymbologyTraceViews=0
 SymbologyTraceSegments=0
 SymbologyTraceTone=0
 SymbologyTraceEffects=0
-SymbologyTrace=30
+SymbologyTrace=0
 ```
+
+Once settled, change only SymbologyTrace to 30. After one learn frame the
+next 30 frames record every HDR helmet replay, including frames skipped by
+the IPD learner. Wait for the session to finish and the files to flush.
+Set the key back to zero and let the rig reload it before retriggering.
+Each `symtrace: helmet frame` log line reports render-thread microseconds
+in the trace and observed upload scopes, including regular observer work.
+This excludes game draws, file writing and hook setup. It is not a net
+frame-time delta.
 
 In the AH-64D, record a stationary baseline, yaw in both directions, pitch
 and roll, then change page and target designation. Include a moving conformal
@@ -29,13 +42,21 @@ yaw sweep alone cannot exercise attitude or every controller. Do timing
 separately, without tracing. Read each sym_trace session directory separately.
 
 ```powershell
-tools/rig/read-helmet-runs.ps1 -Session $session | Format-Table
+tools/rig/read-helmet-runs.ps1 -Session $session -ExpectedFrames 30 | Format-Table
 tools/rig/test_helmet_runs.ps1
 scripts/test-helmet-view.ps1
 ```
 
+Keep the raw files. With ExpectedFrames, reject gaps, duplicate or missing
+camera/pose rows and non-increasing display times. Omit for legacy files.
+Each A row contains engine frame, view, gViewInv right/up/forward and position.
+Each E row contains engine frame, submitted displayTime, view count, view,
+orientation xyzw, eye position xyz and FOV left/right/up/down in radians.
+Use matching view and frame only, with XR forward along negative Z.
 H lines enumerate drawn HDR type-2 records by view and draw sequence.
-M lines are the observed uploads inside the aligned render call. The reader
+M lines are observed MVP uploads inside the aligned render call. W lines
+give the matched world matrix's four xyz rows for that view and draw.
+The reader
 checks the D run list and reports resource reuse, missing or ambiguous samples
 and the span of the projected model origin. Spans include projection motion,
 especially in the focus views. A constant origin cannot rule out animated

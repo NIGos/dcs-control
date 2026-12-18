@@ -2401,6 +2401,39 @@ void TestReplica() {
       Check(helmetRows > 0 && r94::CountLines(symtr::g_text, "H ") == helmetRows && uploads > 0 &&
                 symtr::g_caps.size() == priorCaps && !symtr::g_rep.observing,
             "helmet evidence: text-only HDR type-2 draws and observed uploads, no captures or tag leak");
+      const int prevFx = g_fxMode;
+      g_fxMode = kFxDirty;
+      traceOptions.scale1 = true;
+      traceOptions.toggles = false;
+      bool every = true, schedule = true;
+      int extra = 0;
+      for (int i = 0; i < 40; ++i) {
+        const bool traced = i < 30;
+        const bool learn = ck::OvlLearnFrameH0(ck::g_frame);
+        const auto before = oc::g_learn.samples;
+        symtr::g_on = traced;
+        symtr::g_text.clear();
+        symtr::g_traceTicks = 0;
+        ck::g_f.dormant = (i & 1) != 0;
+        RunFrame(traceOptions);
+        symtr::g_on = false;
+        schedule &= (oc::g_learn.samples > before) == learn && !oc::t_traceOnly;
+        if (!traced) {
+          every &= symtr::g_text.empty() && !symtr::g_traceTicks;
+          continue;
+        }
+        extra += !learn;
+        int draws = r94::CountLines(symtr::g_text, "H ");
+        int matrices = r94::CountLines(symtr::g_text, "M ");
+        int worlds = r94::CountLines(symtr::g_text, "W ");
+        if (draws <= 0 || matrices != draws || worlds != draws || !symtr::g_traceTicks) {
+          printf("     trace frame %d learner %d H/M/W %d/%d/%d\n", i, learn, draws, matrices, worlds);
+          every = false;
+        }
+      }
+      g_fxMode = prevFx;
+      Check(every && extra > 15 && schedule, "helmet trace: every type-2 draw over 30 scale-1 frames, dormant and active, "
+            "unchanged learner schedule during burst and after disarm");
       size_t segs = 0;
       bool segTarget = true;
       for (const symtr::Cap& cp : symtr::g_caps) {

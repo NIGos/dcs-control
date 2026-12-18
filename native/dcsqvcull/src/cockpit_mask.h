@@ -2106,6 +2106,15 @@ void DropPending() {
 
 // CloseRun: HMD view idx's G-buffer run (hmdCount HMD views in the previous frame).
 void NoteRun(const Run& r, int idx, int hmdCount, ID3D11RenderTargetView* mvRtv = nullptr) {
+  // R102: the G-buffer camera in this engine frame, before view selection
+  // for mask textures. Never carry axes across a missing CPU projection.
+  if (symtr::Helmet() && symtr::g_frameNo == g_s.frame && r.cpuProj && idx >= 0 &&
+      (hmdCount == 2 || hmdCount == 4) && idx < hmdCount && g_hmdOffset.load() == 0) {
+    const auto& m = r.viewInv;
+    symtr::Line("A %llu %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+                static_cast<unsigned long long>(g_s.frame), idx, m[0],m[1],m[2], m[4],m[5],m[6],
+                m[8],m[9],m[10], m[12],m[13],m[14]);
+  }
   const uint32_t cfgViews = g_views.load(std::memory_order_relaxed) | (g_focusViewsKept.load(std::memory_order_relaxed) ? 12u : 0u);
   if (g_idle || !Active() || idx < 0 || idx > 3 || !(cfgViews & (1u << idx))) return;
   if ((hmdCount != 2 && hmdCount != 4) || idx >= hmdCount || g_hmdOffset.load() != 0) {
@@ -4272,6 +4281,17 @@ void Commit(int64_t displayTime, bool paired, const XrFrameInfo* xr = nullptr) {
 // transparent passes: dropped. Then the commit with the frame's displayTime.
 void OnXrEndFrame(int64_t displayTime, const XrFrameInfo* xr = nullptr) {
   if (!Active()) return;
+  if (symtr::Helmet() && symtr::g_frameNo == g_s.frame && xr && xr->poses && displayTime > 0 &&
+      (xr->viewCount == 2 || xr->viewCount == 4)) {
+    for (unsigned v = 0; v < xr->viewCount; ++v) {
+      const auto& q = xr->q[v];
+      const auto& p = xr->p[v];
+      const auto& f = xr->fov[v];
+      symtr::Line("E %llu %lld %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+                  static_cast<unsigned long long>(g_s.frame), static_cast<long long>(displayTime), xr->viewCount, v,
+                  q[0],q[1],q[2],q[3], p[0],p[1],p[2], f[0],f[1],f[2],f[3]);
+    }
+  }
   if (g_idle && !g_f.begun && !HasPending()) return;  // R67: no reader; nothing was sampled this frame
   if (HasPending()) {
     g_droppedAtEnd++;
@@ -4454,7 +4474,7 @@ int32_t __stdcall H_EndFrame(void* session, const void* info) {
       if (const fcttap::XrEndFn ct = fcttap::g_xrEnd.load(std::memory_order_relaxed)) ct(info);  // frame contract
       XrFrameInfo xr;
       xr.displayTime = ReadDisplayTimeSeh(info);
-      if (g_f.depth || g_f.motion || g_f.sym) ReadPosesSeh(info, xr);  // R69 / R70 / R95: only when a companion writes
+      if (g_f.depth || g_f.motion || g_f.sym || symtr::Helmet()) ReadPosesSeh(info, xr);
       OnXrEndFrameSeh(xr.displayTime, &xr);
     } else
       g_xeOffThread++;

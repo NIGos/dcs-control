@@ -862,6 +862,7 @@ struct Replay {
 Replay t_rp;
 // The record drawn now (tags the observer's uploads).
 bool t_tagValid = false, t_tagTrue = false;
+bool t_traceOnly = false;  // R105-style extra HDR arm. Never contributes learner samples.
 uint64_t t_tagKey = 0;
 
 // Per view and frame: the latched decision. 0 none, 1 moved, 2 not moved (rule), 3 failed.
@@ -909,6 +910,7 @@ inline bool Installed() { return g_state.load(std::memory_order_relaxed) == kSta
 // Render thread only, with no replay open (ConsumeResets at a frame end; tests).
 void ResetRender() {
   t_rp = Replay{};
+  t_traceOnly = false;
   t_tagValid = t_tagTrue = false;
   for (Latch& l : g_latch) l = Latch{};
   g_fd = FrameDec{};
@@ -1271,6 +1273,7 @@ bool OnRender(const uint8_t* ro) {
 // thread reports its view's records (c9.c8 runs) and the records it draws (the render point) with the blend state of
 // the first record of each type; nothing here changes what DCS draws.
 void TraceReplay(void* self, int view) {
+  symtr::TraceCost cost;
   const uint8_t* h = static_cast<const uint8_t*>(self);
   const uint8_t* recs = nullptr;
   const int32_t *vb = nullptr, *ve = nullptr;
@@ -1831,10 +1834,14 @@ void KeyFailure(Replay& rp, uint64_t key, bool wrongB) {
 void ObserveUploadImpl(ID3D11Resource* r, const uint8_t* s, UINT len) {
   Replay& rp = t_rp;
   if (!rp.open || !t_tagValid || rp.t < 0 || rp.t > 3 || len < 64) return;
+  const bool helmet = symtr::g_rep.observing && symtr::g_rep.observing == t_tagKey && symtr::g_rep.t == rp.t;
+  if (t_traceOnly && !helmet) return;
+  symtr::TraceCost cost;
   if (rp.sampleLazy) SampleNow(rp);  // R128
   if (!rp.sampleOk) return;
   g_os.obsUploads++;
-  const MvpScan sc = ScanMvpsCached(r, s, std::min<UINT>(len, kMaxSrc), rp.vpInv, rp.vm, rp.C);
+  const MvpScan sc = t_traceOnly ? ScanMvps(s, std::min<UINT>(len, kMaxSrc), rp.vpInv, rp.vm, rp.C)
+                                 : ScanMvpsCached(r, s, std::min<UINT>(len, kMaxSrc), rp.vpInv, rp.vm, rp.C);
   int hi = -1;
   for (int i = 0; i < sc.n && hi < 0; ++i)
     if (sc.hit[i].usable) hi = i;
@@ -1858,7 +1865,7 @@ void ObserveUploadImpl(ID3D11Resource* r, const uint8_t* s, UINT len) {
   const int k = rp.wasMoved ? MatchWorld(s, std::min<UINT>(len, kMaxSrc), m, h.off, used, other, &woff, &word, cached)
                             : MatchWorld(s, std::min<UINT>(len, kMaxSrc), m, h.off, rp.vpDcs, rp.vpDcs, &woff, &word,
                                          cached);
-  if (symtr::g_rep.observing && symtr::g_rep.observing == t_tagKey && symtr::g_rep.t == rp.t) {
+  if (helmet) {
     // Already decoded by the existing observer. Never request another upload, map or draw.
     // Count ambiguous scans as unverified, even if the first candidate matched.
     symtr::Line("M %d %u %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
@@ -1868,7 +1875,7 @@ void ObserveUploadImpl(ID3D11Resource* r, const uint8_t* s, UINT len) {
   }
   double ow[3];
   if (k) {
-    wc.res = r, wc.off = woff, wc.order = word, wc.have = true;
+    if (!t_traceOnly) wc.res = r, wc.off = woff, wc.order = word, wc.have = true;
     g_os.obsWorld++;
     M4 w = LoadM(s, woff);
     if (word) {
@@ -1878,11 +1885,16 @@ void ObserveUploadImpl(ID3D11Resource* r, const uint8_t* s, UINT len) {
       w = tr;
     }
     for (int i = 0; i < 3; ++i) ow[i] = w.a[3][i];
+    if (helmet)
+      symtr::Line("W %d %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
+                  rp.t, symtr::g_rep.draw, w.a[0][0], w.a[0][1], w.a[0][2], w.a[1][0], w.a[1][1], w.a[1][2],
+                  w.a[2][0], w.a[2][1], w.a[2][2], ow[0], ow[1], ow[2]);
   } else {
     // No W: X = MVP * VP_dcs^-1 = W (DCS's camera) or W * T(-dw) (VP_true written).
     const M4 x = MulM(m, rp.vpInv);
     for (int i = 0; i < 3; ++i) ow[i] = x.a[3][i] + (t_tagTrue ? rp.dw[i] : 0.0);
   }
+  if (t_traceOnly) return;
   if (rp.wasMoved) {
     if (t_tagTrue) {
       (k == 1 ? g_os.cpuOk : k == 2 ? g_os.cpuMiss : g_os.cpuUnverified)++;

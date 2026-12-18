@@ -71,6 +71,24 @@ struct Rep {
 };
 Rep g_rep;
 
+// Text-only R94 bursts. Render-thread QPC spans exclude the DCS draws
+// and the writer. Nested spans charge once (M rows inside the observer).
+inline bool Helmet() { return g_on.load(std::memory_order_relaxed) && !g_views; }
+int64_t g_traceTicks = 0;
+unsigned g_traceDepth = 0;
+struct TraceCost {
+  LARGE_INTEGER start{};
+  bool on = Helmet();
+  TraceCost() { if (on && !g_traceDepth++) QueryPerformanceCounter(&start); }
+  ~TraceCost() {
+    if (on && !--g_traceDepth) {
+      LARGE_INTEGER end;
+      QueryPerformanceCounter(&end);
+      g_traceTicks += end.QuadPart - start.QuadPart;
+    }
+  }
+};
+
 // A pending copy.
 struct Cap {
   ID3D11Texture2D* st = nullptr;
@@ -142,6 +160,7 @@ inline void RleAdd(std::string& s, int& lastKey, int& run, int key) {
 }
 
 inline void Line(const char* fmt, ...) {
+  TraceCost cost;
   char b[700];
   va_list ap;
   va_start(ap, fmt);
@@ -331,6 +350,7 @@ inline void PollCaps(bool force) {
 inline void OnBoundary(void* pass, bool begin, int k) {
   State& s = fixdepth::g_s;
   if (!g_on.load(std::memory_order_relaxed)) return;
+  TraceCost cost;
   char n[48];
   fixdepth::PassName(pass, n, sizeof(n));
   Line("P %c %d %s", begin ? 'B' : 'E', s.hmdOrd, n);
@@ -357,6 +377,7 @@ inline void OnBoundary(void* pass, bool begin, int k) {
 // HDR source) and RTV 0 (the LDR target); in a traced frame copy the source (hdr_post).
 inline void ToneDraw(int v, ID3D11DeviceContext* c, const D3D11_VIEWPORT& vp) {
   if (!c || v < 0 || v > 3) return;
+  TraceCost cost;
   ID3D11ShaderResourceView* srv = nullptr;
   c->PSGetShaderResources(0, 1, &srv);
   ID3D11RenderTargetView* rtv = nullptr;
@@ -449,6 +470,7 @@ inline void RenderPre(int c9, int c8) {
 // After DCS's render call of that record: the first drawn record of each type logs the blend state it drew with.
 inline void RenderPost(int c9) {
   if (!g_rep.open) return;
+  TraceCost cost;
   State& s = fixdepth::g_s;
   const int t = g_rep.t;
   if (!s.ctx) return;
@@ -484,6 +506,12 @@ inline void EndFrame() {
   State& s = fixdepth::g_s;
   if (g_on.load(std::memory_order_relaxed)) {
     if (g_rep.open) ReplayEnd();
+    if (Helmet()) {
+      LARGE_INTEGER hz;
+      QueryPerformanceFrequency(&hz);
+      Log("symtrace: helmet frame %llu render thread trace + observed uploads %.2f us (QPC, excludes draws and writer)",
+          static_cast<unsigned long long>(g_frameNo), 1.e6 * g_traceTicks / hz.QuadPart);
+    }
     Out o;
     o.dir = g_dir;
     wchar_t name[64];
@@ -540,6 +568,7 @@ inline void EndFrame() {
   }
   if (g_on.load(std::memory_order_relaxed)) {
     g_frameNo = s.frame;
+    g_traceTicks = 0;
     for (int v = 0; v < 4; ++v) {
       g_preRes[v] = nullptr;
       g_preDone[v] = g_tmDone[v] = g_postDone[v] = false;
