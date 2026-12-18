@@ -159,7 +159,7 @@ Offline checks are `scripts/test-helmet-view.ps1` after applying through 0244 an
 
 ## Flight
 
-[Q?](MEASUREMENTS.md#q-new-fix-ihadss-trail) was amended **before any flight**. Requiring a double in 4 would discard the strongest evidence against 0230. A small computed residual tests internal consistency only. The runtime can apply a different warp, and the same sign assumption is used in the correction and its evaluation. Uniform doubling makes a centre test more discriminating than a capacity test. The changes separate those tests and avoid crediting B for tiny baseline errors.
+[Q83](MEASUREMENTS.md#q83) was amended **before any flight**. Requiring a double in 4 would discard the strongest evidence against 0230. A small computed residual tests internal consistency only. The runtime can apply a different warp, and the same sign assumption is used in the correction and its evaluation. Uniform doubling makes a centre test more discriminating than a capacity test. The changes separate those tests and avoid crediting B for tiny baseline errors.
 
 Use the matching engine and OFXR builds. Keep the 12-17 profile, 90 Hz, a custom 45 fps cap and Quad Views. In the launched ofxr_bridge.ini keep cockpit_mask, hud_symbology and hud_helmet_head_lock on in [ofxr]. Set logging_enabled=1 and pose_drift=1 in [diagnostics]. Set the launch environment variable `DCSVR_HELMET_HOTKEY=119:3` for Ctrl+Alt+F8 if unused. Bind a separate frame generation mode key in the profile (0228). Confirm 2X and the actual cap after binding. Native may still be limited to 45. Record its actual rate. Both keys support the existing joystick format. Leave the helmet key unset outside the trial.
 
