@@ -1464,15 +1464,6 @@ public static class JsonData
         return node;
     }
 
-    // Keep normal presets compact for older readers. Pin the helmet choice, including Best,
-    // in exports and the reproducible launch file so a later default cannot reinterpret it.
-    public static string PortableProfile(VrProfile profile)
-    {
-        var node = JsonSerializer.SerializeToNode(profile, Options)!.AsObject();
-        node["frameGenHelmetSymbols"] = JsonSerializer.SerializeToNode(profile.FrameGenHelmetSymbols, Options);
-        return Serialize(node);
-    }
-
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
     public static T Deserialize<T>(string text) => JsonSerializer.Deserialize<T>(text, Options)
         ?? throw new InvalidDataException("The JSON document is empty.");

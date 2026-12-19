@@ -237,11 +237,12 @@ Test("Helmet symbols: migration, export, headset choices and byte-identical Off"
     foreach (var choice in Enum.GetValues<HelmetSymbols>())
     {
         var saved = old with { FrameGenHelmetSymbols = choice };
-        service.SaveProfile(saved, file, export: true);
+        service.SaveProfile(saved, file);
         var plan = PacingFixture("helmet-" + choice, saved).Plan;
         var json = Encoding.UTF8.GetString(plan.Files.Single(x => x.Path.EndsWith("profile.json")).Content);
-        Require(json == File.ReadAllText(file) && json.Contains($"\"frameGenHelmetSymbols\": \"{choice}\"") &&
-            JsonData.Deserialize<VrProfile>(json) == saved, "Export and reproducible profile pin the choice");
+        // 0.7.7 refuses a key it does not know: the applied profile and an export name the choice only when it is not the default.
+        Require(json == File.ReadAllText(file) && json.Contains("frameGenHelmetSymbols") == (choice != HelmetSymbols.Best) &&
+            JsonData.Deserialize<VrProfile>(json) == saved, "Export and reproducible profile keep the choice, and 0.7.7 opens them with Best");
         Require(!plan.LaunchEnvironment.ContainsKey("DCSVR_HELMET_HOTKEY"));
         Require(service.LoadProfile(file, keepDeveloper: false, imported: true, current: old with { FrameGenHelmetSymbols = HelmetSymbols.Off }).FrameGenHelmetSymbols == choice);
         Require(JsonData.Deserialize<VrProfile>($"{{\"frameGenHelmetSymbols\":\"{choice}\"}}").FrameGenHelmetSymbols == choice);
@@ -3551,6 +3552,10 @@ Test("The pilot's own Quad Views with its Turbo mode on is turned off with frame
     var built = Build(pilot);
     Require(Chain(built) == Off && built.LaunchEnvironment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] == "1"
         && built.Files.Where(f => f.Path == options).SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "false"), "Turbo with frame generation: " + Chain(built));
+    // An install that names another variable, next to a registration with no path at all.
+    var otherManifest = Make("own-qv-turbo/other/openxr-api-layer.json", File.ReadAllText(qvManifest).Replace("DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated", "DISABLE_MY_QUAD_VIEWS"));
+    var other = planner.Build(pilot, inventory with { Layers = [new("HKLM", "", true, null, null, false), new("HKLM", otherManifest, true, DeploymentPlanner.QuadViewsLayerName, qvDll, true)] }, Path.Combine(root, "own-qv-turbo/managed-other"));
+    Require(Chain(other) == Off && other.LaunchEnvironment.GetValueOrDefault("DISABLE_MY_QUAD_VIEWS") == "1", "turned off by its own variable");
     Require(DeploymentPlanner.OwnQuadViewsOff(pilot, inventory, true) && !DeploymentPlanner.RegisteredLayersLoaded(pilot.ForLaunch(), inventory, true).Contains(DeploymentPlanner.QuadViewsLayerName), "the page and the cheap check agree");
     Require(OwnQuadTurbo.Check(pilot, inventory) is { State: CheckState.Warning } said && said.Detail.Contains("turbo_mode=0", StringComparison.Ordinal), "Checks says how to keep it");
     Require(OwnQuadTurbo.Check(pilot, inventory with { DcsSettings = new Dictionary<string, string> { ["VR.openxr_quadView"] = "false" } }) is { State: CheckState.Manual }, "only a note when DCS does not ask for quad views");

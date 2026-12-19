@@ -20,7 +20,7 @@ public static class OwnQuadTurbo
     {
         profile = profile.ForLaunch();
         return !profile.Desktop && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && profile.FrameGen != FrameGeneration.Off
-            && DeploymentPlanner.OwnQuadViewsInstall(inventory) is { } manifest && IsOn(LayerFolder(manifest, inventory), profile);
+            && DeploymentPlanner.OwnQuadViewsLayer(inventory) is { } layer && IsOn(Path.GetDirectoryName(string.IsNullOrWhiteSpace(layer.LibraryPath) ? layer.ManifestPath : layer.LibraryPath), profile);
     }
 
     /// <summary>What Checks says about Turbo with frame generation; null when there is nothing to say.</summary>
@@ -46,6 +46,7 @@ public static class OwnQuadTurbo
     internal static bool IsOn(string? folder, VrProfile profile)
     {
         var runtime = RuntimeName(profile);
+        if (runtime.Contains("Varjo", StringComparison.Ordinal)) return false; // the layer never runs it there, whatever the files say
         var on = true;
         foreach (var file in new[] { folder is null ? null : Path.Combine(folder, "settings.cfg"), UserSettingsProvider() })
             if (file is not null && ReadText(file) is { } text) on = Apply(text, runtime, on);
@@ -91,13 +92,6 @@ public static class OwnQuadTurbo
         profile.RuntimeManifestPath is { } manifest
             ? OpenXrRuntimeNames.Name(manifest) switch { "SteamVR" => "SteamVR/OpenXR", "Pimax" => "Pimax OpenXR", "Virtual Desktop (VDXR)" => "VirtualDesktopXR", "Meta (Oculus)" => "Oculus", { } name => name, null => "" }
             : profile.Runtime switch { RuntimeKind.SboysSteamVr => "SteamVR/OpenXR", RuntimeKind.VirtualDesktop => "VirtualDesktopXR", _ => "Pimax OpenXR" };
-
-    // The layer reads settings.cfg next to its DLL, which an installer may keep apart from the manifest.
-    private static string? LayerFolder(string manifest, InventorySnapshot inventory)
-    {
-        var dll = inventory.Layers.FirstOrDefault(l => string.Equals(Path.GetFullPath(l.ManifestPath), manifest, StringComparison.OrdinalIgnoreCase))?.LibraryPath;
-        return Path.GetDirectoryName(string.IsNullOrWhiteSpace(dll) ? manifest : dll);
-    }
 
     private static string? ReadText(string path)
     {

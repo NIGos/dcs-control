@@ -547,7 +547,8 @@ internal static class WebVerification
                 foreach (var path in new[] { Path.Combine(state, "offline-profile.json"), applied.ProfilePath })
                 {
                     using var file = JsonDocument.Parse(File.ReadAllText(path));
-                    if (file.RootElement.GetProperty("frameGenHelmetSymbols").GetString() != choice)
+                    // Best is the default and is left out: 0.7.7 refuses a key it does not know.
+                    if ((file.RootElement.TryGetProperty("frameGenHelmetSymbols", out var written) ? written.GetString() : "Best") != choice)
                         throw new IOException("Wrong helmet choice in " + Path.GetFileName(path));
                 }
                 if (drafts.Load()?.Profile.FrameGenHelmetSymbols.ToString() != choice) throw new IOException("Wrong helmet draft.");

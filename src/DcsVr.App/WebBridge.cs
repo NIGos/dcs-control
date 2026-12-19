@@ -1229,7 +1229,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         _status = $"Preset {name} deleted. Your settings on screen stay as they are."; break;
                     }
                 case "save":
-                    if (ProfileFile(save: true) is { } save) { service.SaveProfile(_profile, save, export: true); _status = "Settings exported."; } break;
+                    if (ProfileFile(save: true) is { } save) { service.SaveProfile(_profile, save); _status = "Settings exported."; } break;
                 case "import":
                     if (ProfileFile(save: false) is { } import)
                     {

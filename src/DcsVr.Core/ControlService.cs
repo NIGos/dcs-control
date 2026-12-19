@@ -1610,8 +1610,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         foreach (var argument in LaunchArguments.For(launch.Executable, savedGamesPaths ?? [], in2D)) start.ArgumentList.Add(argument);
         return start;
     }
-    public void SaveProfile(VrProfile profile, string path, bool export = false) =>
-        AtomicFile.WriteText(path, export ? JsonData.PortableProfile(profile) : JsonData.Serialize(profile));
+    public void SaveProfile(VrProfile profile, string path) => AtomicFile.WriteText(path, JsonData.Serialize(profile));
     /// <param name="keepDeveloper">False for a file the interface opens while the current profile has no Developer
     /// options: they and the developer paths are left out (<see cref="VrProfile.ForImport"/>). The CLI keeps them.</param>
     /// <param name="imported">The app's Import: a file an earlier version wrote gets the one-time profile updates

@@ -453,14 +453,20 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 layerNames.Insert(VectorXr.InsertAt(layerNames), vector.Name!);
             }
         }
-        if (OwnQuadViewsOff(profile, layerNames)) environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
+        if (OwnQuadViewsOff(profile, layerNames))
+        {
+            environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
+            // A registered install whose manifest names another variable is turned off by that one.
+            foreach (var layer in inventory.Layers)
+                if (OwnQuadViewsDisable(layer) is { } ownOff) environment[ownOff] = "1";
+        }
         if (layerNames.Count > 0)
         {
             environment["XR_API_LAYER_PATH"] = layersRoot;
             environment["XR_ENABLE_API_LAYERS"] = string.Join(';', layerNames);
         }
         else if (!profile.Desktop) { environment["XR_API_LAYER_PATH"] = ""; environment["XR_ENABLE_API_LAYERS"] = ""; }
-        AddText(PathPolicy.UnderRoot(profileRoot, "profile.json"), JsonData.PortableProfile(savedProfile ?? profile), "Reproducible profile");
+        AddText(PathPolicy.UnderRoot(profileRoot, "profile.json"), JsonData.Serialize(savedProfile ?? profile), "Reproducible profile");
         if (appliedFovea is not null) AddText(PathPolicy.UnderRoot(profileRoot, AppliedFovea.FileName), JsonData.Serialize(appliedFovea), "Focus area values read from Pimax Play");
         AddText(PathPolicy.UnderRoot(profileRoot, "launch.json"), JsonData.Serialize(new LaunchConfiguration(exe, environment, dependencies, File.Exists(autoexec) ? [] : [autoexec])), "Profile launch environment");
         return new(profile.Id, profile.Name, files, environment, exe);
@@ -586,15 +592,18 @@ public sealed class DeploymentPlanner(ComponentLocations components)
 
     /// <summary>The manifest of a Quad-Views-Foveated install registered and on in Windows that can be turned off for one
     /// process (its manifest names a disable_environment); null when there is none.</summary>
-    public static string? OwnQuadViewsInstall(InventorySnapshot inventory)
+    public static string? OwnQuadViewsInstall(InventorySnapshot inventory) => OwnQuadViewsLayer(inventory) is { } layer ? Path.GetFullPath(layer.ManifestPath) : null;
+
+    /// <summary>The registration <see cref="OwnQuadViewsInstall"/> takes.</summary>
+    internal static LayerFact? OwnQuadViewsLayer(InventorySnapshot inventory) => inventory.Layers.FirstOrDefault(l => OwnQuadViewsDisable(l) is not null);
+
+    /// <summary>The variable that turns off this Quad-Views-Foveated registration for one process; null for any other
+    /// layer, one off in Windows, or one that names none.</summary>
+    private static string? OwnQuadViewsDisable(LayerFact layer)
     {
-        foreach (var layer in inventory.Layers)
-        {
-            if (!layer.Enabled || !layer.LibraryExists || !string.Equals(layer.Name, QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)) continue;
-            try { if (File.Exists(layer.ManifestPath) && GazeBridge.DisableVariable(File.ReadAllText(layer.ManifestPath)) is not null) return Path.GetFullPath(layer.ManifestPath); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
-        }
-        return null;
+        if (!layer.Enabled || !layer.LibraryExists || !string.Equals(layer.Name, QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)) return null;
+        try { return File.Exists(layer.ManifestPath) ? GazeBridge.DisableVariable(File.ReadAllText(layer.ManifestPath)) : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 
     /// <summary>Build enables at least one OpenXR layer for this launch profile: the conditions of its layer blocks, in their
