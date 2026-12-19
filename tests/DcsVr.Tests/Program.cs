@@ -3556,8 +3556,8 @@ Test("The pilot's own Quad Views with its Turbo mode on is turned off with frame
     Require(OwnQuadTurbo.Check(pilot, inventory with { DcsSettings = new Dictionary<string, string> { ["VR.openxr_quadView"] = "false" } }) is { State: CheckState.Manual }, "only a note when DCS does not ask for quad views");
 
     // Nothing changes without frame generation, on SteamVR (off there as shipped), with Optimizations only, or without an install.
-    var blur = pilot with { GazeDof = true, FrameGen = FrameGeneration.Off };
-    Require(Chain(Build(blur)) == "XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_MBUCCHIA_quad_views_foveated" && OwnQuadTurbo.Check(blur, inventory) is null, "Turbo without frame generation");
+    var blur = pilot with { PupilShift = true, FrameGen = FrameGeneration.Off };
+    Require(Chain(Build(blur)) == "XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_MBUCCHIA_quad_views_foveated" && OwnQuadTurbo.Check(blur, inventory) is null, "Turbo without frame generation: " + Chain(Build(blur)));
     var steam = pilot with { Runtime = RuntimeKind.SboysSteamVr };
     Require(Chain(Build(steam)) == Kept && OwnQuadTurbo.Check(steam, inventory) is null, "SteamVR");
     Require(OwnQuadTurbo.Check(pilot with { Desktop = true }, inventory) is null && OwnQuadTurbo.Check(pilot, inventory with { Layers = [] }) is null, "Optimizations only; none installed");
