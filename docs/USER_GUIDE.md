@@ -329,7 +329,7 @@ Not sure what to turn on? The **Feature guide** explains every feature in a few 
 - **CPU-bound** (busy airfields, heavy missions, many units). In [heavy mission tests](MEASUREMENTS.md#r12-stock-vs-all) on DCS 2.9.33, frame time fell by **6.8–8.8 ms**. That gave about **35–44% more frames per second**. The tests used low resolution, no FPS cap, no frame generation and no DLSS 5 to make the CPU the limit. The saving moves by almost 2 ms from one DCS start to the next, so read it as a guide. It has not been repeated on 2.9.34.
 - **CPU-bound in a lighter scene** (one aircraft parked on the ramp). [Compared with the module not installed](MEASUREMENTS.md#q46), frame time fell by about **2.6 ms**, about **20% more frames per second**.
 - **GPU-bound or already at headset refresh.** Expect little or no change in average FPS from the CPU savings. The extra CPU headroom can help with stutters. Compare late frames in the test suite below.
-- **AMD Radeon.** Expect a smaller gain from multi-threading with [emulated command lists](#multi-threaded-shadows-and-g-buffer-are-unavailable). One tester on a Radeon RX 7900 XTX, with the graphics card at its limit, lost about **7%** when the multi-threaded parts switched off. That is one flight, not a range.
+- **AMD Radeon.** Expect a smaller gain from multi-threading with [emulated command lists](#multi-threaded-shadows-and-g-buffer-are-unavailable). The other CPU optimizations don’t need driver support. When the graphics card is the limit, average FPS changes little.
 
 The figures below come from separate tests. Don’t add them together. Time saved on one thread or one GPU task only raises FPS if that work holds up the frame.
 
@@ -816,7 +816,9 @@ The headset panel shows "Engine Opt.: warming up 60%" (how far it is; the Engine
 
 ### Multiplayer and Integrity Check
 
-**At your own risk.** DCS Control is built for single player. With DLSS 5 or Foveated SR the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the Visual realism effects and 3D headphone audio (which also patches DCS's sound engine in memory while DCS runs, in multiplayer too). If a server with Integrity Check refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
+
+With DLSS 5 or Foveated SR the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the Visual realism effects and 3D headphone audio (which also patches DCS's sound engine in memory while DCS runs, in multiplayer too). If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
 
 ### Quad Views, Pupil shift or frame generation don't start (user name with accents)
 

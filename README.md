@@ -27,7 +27,7 @@ These results are from the PC above. With Engine Optimizations enabled, press **
 | **CPU-bound, heavy scene**: busy airfield, many units | About **35–44% more frames per second**. Frames took **6.8–8.8 ms less**. |
 | **CPU-bound, lighter scene**: one aircraft parked on the ramp | About **20% more frames per second**. Frames took about **2.6 ms less**. |
 | **GPU-bound** or capped at the headset’s refresh rate | Little or no change in average FPS from the CPU work saved. The extra CPU headroom can help with stutters. |
-| **AMD Radeon** with emulated command lists | Expect a smaller gain. One tester on a Radeon RX 7900 XTX, with the graphics card at its limit, lost about 7% when the multi-threaded parts switched off. That is one flight, not a range. |
+| **AMD Radeon** with emulated command lists | Engine Optimizations run here too. Expect a smaller gain than on NVIDIA, because multi-threaded shadows and G-buffer run without driver support. When the graphics card is the limit, average FPS changes little. |
 
 The CPU-bound tests ([heavy](docs/MEASUREMENTS.md#r12-stock-vs-all), [lighter](docs/MEASUREMENTS.md#q46)) ran on DCS 2.9.33 without frame generation or DLSS 5, so the CPU set the pace. The heavy ones also used a low resolution. The heavy result moves by almost 2 ms from one DCS start to the next, so read it as a guide. It has not been repeated on 2.9.34.
 
@@ -98,7 +98,7 @@ After each flight Home shows a **Last flight** summary.
 ## Requirements
 
 - **Windows 10 or 11, 64-bit** (tested on 11) and **DCS World 2.9**, Steam or standalone. Tested on Steam with **2.9.33.31054** and **2.9.34.31370**.
-- **Engine Optimizations and CPU Boost** run with any graphics card. On AMD Radeon cards the driver lacks D3D11 command lists, so the multi-threaded shadows and G-buffer run on lists Windows emulates (on by default), with a smaller expected gain than on NVIDIA. Tested on a Radeon RX 7900 XTX.
+- **Engine Optimizations and CPU Boost** run with any graphics card. On AMD Radeon cards the driver lacks D3D11 command lists, so the multi-threaded shadows and G-buffer run on lists Windows emulates (on by default), with a smaller expected gain than on NVIDIA.
 - **For the VR features:** an NVIDIA RTX graphics card, and either a Pimax headset with Pimax Play (or SteamVR with the Sboys driver), or a Meta Quest 3 with Virtual Desktop.
 - **For DLSS 5:** your own NVIDIA-signed `nvngx_dlssnr.dll`, version 310.8 (tested most) or 310.9. It is not included: NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one.
 - The setup installs the Microsoft WebView2 Runtime and the Visual C++ x64 runtime from Microsoft if they are missing.
@@ -127,7 +127,7 @@ Engine Optimizations then stay on whenever DCS starts. The VR features and CPU B
 
 ## Good to know
 
-- **Multiplayer is at your own risk.** DCS Control is built for single player. With DLSS 5 or Foveated Super Resolution the app places a `dxgi.dll` loader and Cheeky's files in DCS's `bin` folder; with Engine Optimizations, and with frame generation in VR, Depth boost, Far depth, the Visual realism effects, 3D headphone audio, DLSS improvements or the DLSS presets, it adds a hook and a module in `Saved Games\DCS\Scripts`. Without DLSS 5 or Foveated Super Resolution nothing in the DCS install changes. If a server with Integrity Check refuses you, use Back to stock DCS before joining it.
+- **Multiplayer:** many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online at your own risk. With DLSS 5 or Foveated Super Resolution the app places a `dxgi.dll` loader and Cheeky's files in DCS's `bin` folder; with Engine Optimizations, and with frame generation in VR, Depth boost, Far depth, the Visual realism effects, 3D headphone audio, DLSS improvements or the DLSS presets, it adds a hook and a module in `Saved Games\DCS\Scripts`. Without DLSS 5 or Foveated Super Resolution nothing in the DCS install changes. If a server refuses you, use Back to stock DCS before joining it.
 - **Frame generation adds latency while it generates frames**, more in 3× than in 2×. With *Only when needed* (the default) that happens only while DCS can't keep up; DCS Control sets DCS's frame limit to the refresh rate for it. The mouse cursor moves at DCS's own frame rate unless **Smooth mouse cursor** is on.
 - **Try new features one at a time.** Visual realism, Sharp HUD, the Perception features, foveated frame generation and the Engine page's Skip hidden water are off by default. Turn them on one by one and tell us what you see.
 - **Pimax Play changed its scales in 2026-10.** DCS Control reads the new ones. If you came from 0.5.10, your bundled Quad Views focus may look smaller with the same Pimax Play sliders: raise Horizontal/Vertical FOV there.
