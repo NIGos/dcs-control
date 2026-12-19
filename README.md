@@ -40,6 +40,8 @@ The CPU-bound tests ([heavy](docs/MEASUREMENTS.md#r12-stock-vs-all), [lighter](d
 
 ## What's new in 0.7
 
+**New in 0.7.8:** a Helmet symbols setting (Best, Faster or Off) that removes double images on the AH-64D’s IHADSS during head turns with frame generation (#64); and your own Quad Views no longer runs its Turbo mode under frame generation. [Release notes](docs/RELEASE_NOTES.md#078-preview).
+
 **New in 0.7.7:** a frame generation key that switches between Native, Auto and 2× in flight, also from a joystick button (#68, #71); the headset panel names an optimization that turned itself off (#73); your own Quad Views kept next to DCS Control's layers (#65); Home says what is not active when DCS was started without Launch DCS (#78); and fixes for shadows, Sharp HUD and frame generation after a stall. [Release notes](docs/RELEASE_NOTES.md#077-preview).
 
 **New in 0.7.6:** support for DCS 2.9.33, with the engine optimizations now finding DCS code by its contents instead of a list of known builds; a redesigned Home page with notices; Foveated Super Resolution with its own periphery settings; Generated frames (Auto, 2×, 3×) switchable in flight with Live mode (#68); less app overhead while you fly; and fixes for a crashed DCS on Home (#21) and your own Quad Views (#65). [Release notes](docs/RELEASE_NOTES.md#076-preview).
@@ -105,8 +107,8 @@ After each flight Home shows a **Last flight** summary.
 
 ## Install
 
-1. Download `DcsControl-0.7.7-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. It installs DCS Control for your Windows user (no administrator rights) in the folder you choose, with Start menu and desktop shortcuts, then opens it. Windows SmartScreen says the publisher is unknown (the preview is not code-signed): choose More info, then Run anyway.
-2. Or take `DcsControl-0.7.7-preview-win-x64.zip` for a portable copy: unzip it anywhere and double-click `DcsControl.exe` (keep the `files` folder next to it).
+1. Download `DcsControl-0.7.8-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. It installs DCS Control for your Windows user (no administrator rights) in the folder you choose, with Start menu and desktop shortcuts, then opens it. Windows SmartScreen says the publisher is unknown (the preview is not code-signed): choose More info, then Run anyway.
+2. Or take `DcsControl-0.7.8-preview-win-x64.zip` for a portable copy: unzip it anywhere and double-click `DcsControl.exe` (keep the `files` folder next to it).
 
 From 0.6.3 or later, open **Help & support → Updates** to install this release. The app checks the release signature before running the setup. Uninstall it from Settings → Apps; press **Back to stock DCS** first. Details: [Install](docs/USER_GUIDE.md#install).
 
