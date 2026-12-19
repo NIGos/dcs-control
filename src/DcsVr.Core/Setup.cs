@@ -100,6 +100,8 @@ public static class Readiness
         }
         // VectorXR: off for DCS, or kept for its head rotation with its settings read (VectorXr.Checks).
         checks.AddRange(VectorXr.Checks(profile, inventory));
+        // Turbo mode of a Quad Views that is not the bundled one, with frame generation (OwnQuadTurbo).
+        if (OwnQuadTurbo.Check(profile, inventory) is { } turbo) checks.Add(turbo);
         // Ultraleap with the bundled Quad Views is moved below it (GitHub #20, #35): not one of the add-ons that load first.
         var handsMoved = !profile.Desktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && HandTrackingLayer.Plan(inventory).Load is not null;
         if (handsMoved)

@@ -53,6 +53,7 @@ LaunchSafety.CurrentJob = () => default; // never the job object the test runner
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
 DcsProcess.InstancesProvider = () => []; // nor the stuck watch's list of judged DCS processes (review 07 tests set the real reader over a fake list)
 DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (HardwareTests set fake ones)
+OwnQuadTurbo.UserSettingsProvider = () => Path.Combine(root, "no-quad-views/settings.cfg"); // nor its Quad Views settings
 VectorXr.ConfigPathProvider = () => Path.Combine(root, "no-vectorxr/settings.json"); // never the build machine's VectorXR settings
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
 Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
@@ -3422,7 +3423,7 @@ Test("GitHub #65: with Quad Views off, the pilot's own registered Quad Views is 
     string QvManifest(bool canDisable) => "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_quad_views_foveated\",\"library_path\":\".\\\\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\""
         + (canDisable ? ",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated\"" : "") + "}}";
     var qvManifest = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/openxr-api-layer.json", QvManifest(true));
-    var settings = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/settings.cfg", "peripheral_multiplier=0.4\n");
+    var settings = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/settings.cfg", "turbo_mode=0\nperipheral_multiplier=0.4\n");
     var settingsBefore = File.ReadAllText(settings);
     LayerFact Registered(string manifest, bool enabled = true) => new("HKLM", manifest, enabled, DeploymentPlanner.QuadViewsLayerName, qvDll, true);
     var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime, Layers = [Registered(qvManifest)] };
@@ -3515,6 +3516,63 @@ Test("GitHub #65: with Quad Views off, the pilot's own registered Quad Views is 
     var service = new ControlService(Path.Combine(root, "own-qv-chain/distribution"), Path.Combine(root, "own-qv-chain/state"));
     Require(service.OwnQuadViews(pilot with { FrameGen = FrameGeneration.Nvidia }, inventory) == (false, true), "the page: your own Quad Views stays on");
 });
+Test("The pilot's own Quad Views with its Turbo mode on is turned off with frame generation, and Checks says how to keep it", () =>
+{
+    // settings.cfg as upstream ships it (the lines that matter): Turbo on, off on Varjo and SteamVR.
+    const string shipped = "# Common settings\nturbo_mode=1\n\n[Oculus]\nperipheral_multiplier=0.4\n\n[Varjo]\nturbo_mode=0\n\n[SteamVR]\n# Turbo Mode causes unexplained errors with SteamVR.\nturbo_mode=0\n";
+    foreach (var (text, runtime, expected) in new[] {
+        (shipped, "Pimax OpenXR", true), (shipped, "VirtualDesktopXR", true), (shipped, "SteamVR/OpenXR", false),
+        ("", "Pimax OpenXR", true), ("turbo_mode=0\r\n", "Pimax OpenXR", false), ("#turbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=off\n", "Pimax OpenXR", true),
+        ("[exe:DCS]\nturbo_mode=0\n", "Pimax OpenXR", false), ("[exe:Other]\nturbo_mode=0\n", "Pimax OpenXR", true), ("[app:DCS World]\nturbo_mode= 0\n", "Pimax OpenXR", false),
+        ("turbo_mode=0\n[Varjo]\nturbo_mode=1\n", "Pimax OpenXR", false),
+        // A headset's name: not known here, so it can only turn Turbo on.
+        ("[Pimax Crystal]\nturbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=0\n[Pimax Crystal]\nturbo_mode=1\n", "Pimax OpenXR", true) })
+        Require(OwnQuadTurbo.Apply(text, runtime, true) == expected, runtime + ": " + text);
+
+    var exe = Make("own-qv-turbo/bin/DCS.exe", "fixture");
+    var options = Make("own-qv-turbo/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = true,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
+    var runtimeJson = Make("own-qv-turbo/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("own-qv-turbo/runtime.dll", "fixture");
+    var ofxrDll = Make("own-qv-turbo/components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "fixture ofxr");
+    var pupilDll = Make("own-qv-turbo/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "fixture pupil shift");
+    var qvDll = Make("own-qv-turbo/qv/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "the pilot's own build");
+    var qvManifest = Make("own-qv-turbo/qv/openxr-api-layer.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_quad_views_foveated\",\"library_path\":\".\\\\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated\"}}");
+    Make("own-qv-turbo/qv/settings.cfg", shipped);
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtimeJson, SteamVrRuntime = runtimeJson,
+        Layers = [new("HKLM", qvManifest, true, DeploymentPlanner.QuadViewsLayerName, qvDll, true)] };
+    var planner = new DeploymentPlanner(new(null, null, null, OfxrLayerDll: ofxrDll, PupilShiftDll: pupilDll));
+    var n = 0;
+    ApplyPlan Build(VrProfile p) => planner.Build(p, inventory, Path.Combine(root, "own-qv-turbo/managed" + n++));
+    static string Chain(ApplyPlan plan) => plan.LaunchEnvironment.GetValueOrDefault("XR_ENABLE_API_LAYERS") ?? "(unset)";
+    const string Off = "XR_APILAYER_XRFrameBridge_diagnostic", Kept = "XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic";
+    var pilot = ProfileValidation.ResolveFeatures(new VrProfile { Runtime = RuntimeKind.Pimax, QuadViews = QuadProvider.None, FrameGen = FrameGeneration.Nvidia,
+        NeuralRendering = false, FoveatedDlss = false, PupilShift = false, DepthBoost = false, EngineOptimizations = false });
+
+    // Turbo on: off for this DCS, normal stereo, and said.
+    var built = Build(pilot);
+    Require(Chain(built) == Off && built.LaunchEnvironment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] == "1"
+        && built.Files.Where(f => f.Path == options).SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "false"), "Turbo with frame generation: " + Chain(built));
+    Require(DeploymentPlanner.OwnQuadViewsOff(pilot, inventory, true) && !DeploymentPlanner.RegisteredLayersLoaded(pilot.ForLaunch(), inventory, true).Contains(DeploymentPlanner.QuadViewsLayerName), "the page and the cheap check agree");
+    Require(OwnQuadTurbo.Check(pilot, inventory) is { State: CheckState.Warning } said && said.Detail.Contains("turbo_mode=0", StringComparison.Ordinal), "Checks says how to keep it");
+    Require(OwnQuadTurbo.Check(pilot, inventory with { DcsSettings = new Dictionary<string, string> { ["VR.openxr_quadView"] = "false" } }) is { State: CheckState.Manual }, "only a note when DCS does not ask for quad views");
+
+    // Nothing changes without frame generation, on SteamVR (off there as shipped), with Optimizations only, or without an install.
+    var blur = pilot with { GazeDof = true, FrameGen = FrameGeneration.Off };
+    Require(Chain(Build(blur)) == "XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_MBUCCHIA_quad_views_foveated" && OwnQuadTurbo.Check(blur, inventory) is null, "Turbo without frame generation");
+    var steam = pilot with { Runtime = RuntimeKind.SboysSteamVr };
+    Require(Chain(Build(steam)) == Kept && OwnQuadTurbo.Check(steam, inventory) is null, "SteamVR");
+    Require(OwnQuadTurbo.Check(pilot with { Desktop = true }, inventory) is null && OwnQuadTurbo.Check(pilot, inventory with { Layers = [] }) is null, "Optimizations only; none installed");
+
+    // An alternative provider folder is the pilot's explicit choice: used, and only said.
+    var folder = pilot with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = Path.GetDirectoryName(qvDll) };
+    Require(OwnQuadTurbo.Check(folder, inventory) is { State: CheckState.Warning } && OwnQuadTurbo.Check(folder with { QuadViewsLayerDirectory = null }, inventory) is null, "alternative folder; bundled");
+
+    // The pilot turns Turbo off in the file they edit: kept again.
+    var none = OwnQuadTurbo.UserSettingsProvider;
+    var user = Make("own-qv-turbo/local/Quad-Views-Foveated/settings.cfg", "turbo_mode=0\n");
+    OwnQuadTurbo.UserSettingsProvider = () => user;
+    try { Require(Chain(Build(pilot)) == Kept && OwnQuadTurbo.Check(pilot, inventory) is null && OwnQuadTurbo.Check(folder, inventory) is null, "turned off in the pilot's settings.cfg"); }
+    finally { OwnQuadTurbo.UserSettingsProvider = none; }
+});
 Test("Quad Views off: the page's summary says what the planner does (normal stereo, the pilot's own, Pimax's own) (Node)", () =>
 {
     // app.js's rule (quadOffSummary, in a <uses-rules> region, used by featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
@@ -3525,7 +3583,8 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         + " for (const [off, installed, runtime] of [[true,false,'Pimax'],[true,true,'SteamVR'],[false,true,'Pimax'],[false,false,'Pimax'],[false,false,'SteamVR']]) {"
         + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); }"
         // Not known yet (before the first scan): the hedged line.
-        + " state = {}; out.push(summary({quadViews:'None', runtime:'SteamVR'})); process.stdout.write(JSON.stringify(out));";
+        + " state = {}; out.push(summary({quadViews:'None', runtime:'SteamVR'}));"
+        + " state = {ownQuadViews:{off:true, installed:true, turbo:true}}; out.push(summary({quadViews:'None', runtime:'Pimax'})); process.stdout.write(JSON.stringify(out));";
     ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     start.ArgumentList.Add("-e"); start.ArgumentList.Add(script);
     Process node;
@@ -3539,7 +3598,7 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         var texts = System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
         // Home shows the switch off next to it, so the line says only what happens instead.
         string[] expected = ["Normal stereo rendering", "Normal stereo rendering", "Your own Quad Views stays on",
-            "Pimax's own Quad Views runs if it is on in Pimax Play", "Normal stereo rendering", "Your own Quad Views, if installed, stays as it is"];
+            "Pimax's own Quad Views runs if it is on in Pimax Play", "Normal stereo rendering", "Your own Quad Views, if installed, stays as it is", "Normal stereo: Turbo is on in your own Quad Views (see Checks)"];
         Require(texts.SequenceEqual(expected), string.Join(" / ", texts));
     }
 });

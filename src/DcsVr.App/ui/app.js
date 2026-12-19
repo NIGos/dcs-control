@@ -394,7 +394,7 @@ function engineSummary(p) {
 }
 /** The Home line of "Quad Views off": what the planner does (DeploymentPlanner.OwnQuadViewsOff, GitHub #65), from the backend's ownQuadViews facts. */
 function quadOffSummary(p) {
-  const own = state?.ownQuadViews; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
+  const own = state?.ownQuadViews; if (own?.off && own.turbo) return 'Normal stereo: Turbo is on in your own Quad Views (see Checks)'; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
 }
 // </uses-rules>
 function featureSummary(key, p) {

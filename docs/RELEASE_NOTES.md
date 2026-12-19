@@ -10,6 +10,8 @@
 
 - Double images on the AH-64D’s IHADSS during head turns with 2× frame generation. The pilot confirmed the fix
   with both Best and Faster. On the rig, Best covered the full sharp area in all 870 samples.
+- With Quad Views off, your own Quad Views (Quad-Views-Foveated) no longer runs its Turbo mode under frame generation.
+  While Turbo is on it is turned off for DCS, as before 0.7.7, and Checks says how to keep it.
 
 # 0.7.7 preview
 

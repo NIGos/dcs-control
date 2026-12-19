@@ -1570,7 +1570,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     }
     /// <summary>The Quad Views summary's facts (GitHub #65): off = Launch DCS turns off the pilot's own Quad Views for DCS
     /// (the planner's rule), installed = one is registered and on in Windows.</summary>
-    private object OwnQuadViewsView(VrProfile draft) { var (off, installed) = service.OwnQuadViews(draft, CurrentInventory); return new { off, installed }; }
+    private object OwnQuadViewsView(VrProfile draft) { var (off, installed) = service.OwnQuadViews(draft, CurrentInventory); return new { off, installed, turbo = OwnQuadTurbo.TurnsOwnQuadViewsOff(draft, CurrentInventory) }; }
     /// <summary>The Engine page's facts from the profile's own rule (GitHub #34), so the page keeps no second list of parts:
     /// runs = Engine Optimizations run in DCS (<see cref="VrProfile.EngineRuns"/>), nothingToRun = on with no part on,
     /// moduleUsed = Launch DCS installs the module (the planner's condition).</summary>

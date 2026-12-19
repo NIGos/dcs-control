@@ -573,12 +573,14 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     /// DLSS presets, 3D audio's head tracking, VectorXR head rotation) would otherwise turn it off. In the chain it runs
     /// where the bundled Quad Views would (below Pupil shift, above OFXR, Ultraleap and the eye-tracker bridge), from its
     /// own folder with its own settings.cfg. Not with DLSS 5 or Foveated Super Resolution in stereo (Cheeky needs stereo),
+    /// not with frame generation while its Turbo mode is on (frames stall, <see cref="OwnQuadTurbo"/>),
     /// and only for an install registered and on in Windows whose manifest names its disable_environment (so the registered
     /// copy can be turned off for this DCS).</summary>
     public static string? OwnQuadViewsInChain(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent)
     {
         profile = profile.ForLaunch();
         return !profile.Desktop && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && LoadsOwnLayers(profile, inventory, perceptionLayerPresent)
+            && !OwnQuadTurbo.TurnsOwnQuadViewsOff(profile, inventory)
             ? OwnQuadViewsInstall(inventory) : null;
     }
 
