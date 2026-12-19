@@ -1097,7 +1097,7 @@ function buildFields() {
   // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
-  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Runs Multi-threaded G-buffer and Multi-threaded shadows on graphics drivers without support for them, with a smaller expected gain.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
+  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Runs Multi-threaded G-buffer and Multi-threaded shadows on graphics drivers without support for them, with a smaller expected gain.', 'On by default with AMD or Intel graphics. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
   // The parts, biggest measured gain first, folded: all on is the tested set.
   // The fold counts like the Engine row on the Overview: the terrain prefetch fix is one more part when it skips repeats.
   more = disclosure(c,'Individual optimizations','Toggle each optimization separately for troubleshooting.',p => `${ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0)} of ${ENGINE_PARTS.length + 1} on`);
@@ -2839,7 +2839,7 @@ const FEATURE_GUIDE = [
   {section:'safety', page:'recovery', name:'Back to stock DCS', impact:'Undo all', on:() => false,
    gives:'Puts back every file and setting DCS Control changed, in one step.',
    expect:'DCS exactly as it was before. Your profiles stay, so Launch DCS applies them again.',
-   needs:'Use it before joining a multiplayer server, updating or repairing DCS.'}
+   needs:'Use it before updating or repairing DCS, or if a multiplayer server refuses you.'}
 ];
 const GUIDE_START_DESKTOP = [
   ['1','Engine Optimizations','Turn it on first: more FPS where the CPU is the limit, same image.'],
