@@ -451,7 +451,7 @@ function featureNotes(p) {
   // Short like every note here (the smoke keeps them within 40 characters); Checks says the rest.
   if (gb && p.neuralRendering) notes.dlss.push(['info',`${gb} GB card: DLSS 5 adds about 1.5 GB.`]);
   if (gb && p.frameGen !== 'Off') notes.framegen.push(foveatedFgCan(p) && !p.frameGenFoveated
-    ? ['info',`${gb} GB card: Foveated FG saves 4-5 GB.`,'frameGenFoveated','Open']
+    ? ['info',`${gb} GB card: Foveated FG can save VRAM.`,'frameGenFoveated','Open']
     : ['info',`${gb} GB card: may run short of memory.`]);
   // What is not in the flight of a DCS started without Launch DCS (the applied profile's parts).
   const missed = state?.launchNotice;
@@ -950,7 +950,7 @@ function buildFields() {
   // (VrProfile.UsesFocusDlssPreset, on its own or with the periphery's). VR only.
   field(c,'focusDlssPreset','Focus DLSS preset','DLSS upscaling preset for the focus area. K, L and M offer more detail at higher GPU cost.','select',[[0,'Same as DCS · default'],[11,'K'],[12,'L'],[13,'M'],[5,'E']],p => ((nr(p) || p.foveatedDlss) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter) || dlssViewPresetsCan(p) || p.focusDlssPreset !== 0,'',p => p.desktop);
   // The engine module's per-view preset (VrProfile.UsesPeripheryDlssPreset); ProfileValidation says what it still needs.
-  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter (about 0.3 ms) and can add shimmer; M leaves fewer trails and costs more.', 'Requires the bundled Quad Views and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => dlssViewPresetsCan(p) || p.peripheryDlssPreset !== 'Off','',p => p.desktop);
+  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter and can add shimmer; M leaves fewer trails and costs more.', 'Requires the bundled Quad Views and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => dlssViewPresetsCan(p) || p.peripheryDlssPreset !== 'Off','',p => p.desktop);
   // DLSS improvements (VrProfile.UsesDlssImprovements): one switch, in VR and on a monitor, with or without Engine
   // Optimizations; its parts in the fold below, each on its own (none needs another), greyed out while the switch is
   // off. Its value counts the parts on.
@@ -1010,7 +1010,7 @@ function buildFields() {
   field(c,'frameGenAdaptiveCadence','Only when needed',['Generates frames when DCS falls below the refresh rate.', 'Requires Auto (or Native, for Auto after you switch). If Frame limit is set to Keep, DCS Control sets it to the headset refresh rate.'],'toggle',null,p => p.frameGen !== 'Off' && (p.frameGenFactor === 0 || p.frameGenFactor === 1));
   // Right after Only when needed: it decides how much GPU the generated frames take. Greyed out until it can run, but
   // never while it is on (ProfileValidation's foveated-fg-needs says why), so it can be turned off.
-  field(c,'frameGenFoveated','<span class="tag">EXPERIMENTAL</span> Foveated frame generation',['Generates frames separately inside and outside the focus area. A small focus area can halve GPU time for generated frames and reduce VRAM use.', 'Requires bundled Quad Views and NVIDIA frame generation. A large focus area can cost more. Expect a brief pause on the loading screen.'],'toggle',null,p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
+  field(c,'frameGenFoveated','<span class="tag">EXPERIMENTAL</span> Foveated frame generation',['Generates frames separately inside and outside the focus area. A small focus area can save GPU time and VRAM.', 'Requires bundled Quad Views and NVIDIA frame generation. A large focus area can cost more. Expect a brief pause on the loading screen.'],'toggle',null,p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
   // When to stop generating and how frames are buffered: the defaults suit most pilots.
   more = disclosure(c,'Advanced','Frame buffering and when to skip generation.',p => p.frameGen === 'Off' ? 'Off' : [p.frameGenPassThrough !== 'Balanced' && 'Stop generating: '+shown('frameGenPassThrough'), !p.frameGenDeepPipeline && 'No smoothness buffer', p.frameGenAsyncArm && 'Prepare in the background', p.frameGenParallelEyes && 'Generate both eyes in parallel'].filter(Boolean).join(' · ') || 'Defaults');
   segmented(field(more,'frameGenPassThrough','Stop generating',['Sets how readily native DCS frames pass through at full refresh. Applies at the next DCS start.', 'Steady waits for spare capacity. Balanced tries when DCS can sustain the refresh rate. Prefer refresh rate tries sooner and resumes generation when frames arrive late.'],'select',[['Steady','Steady'],['Balanced','Balanced · default'],['PreferRefresh','Prefer refresh rate']],p => usesAdaptiveCadence(p) || (startsNative(p) && p.frameGenAdaptiveCadence)),{Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'});
@@ -1092,29 +1092,29 @@ function buildFields() {
     {prop:'flightDisplayMode',get:p => displayModeKey(p),set:(p,v) => { const [w,h,hz] = v.split(/[x@]/).map(Number); p.flightDisplayWidth = w; p.flightDisplayHeight = h; p.flightDisplayRefresh = hz; }});
   // Engine Optimizations page: the DcsQvCull module, installed in Saved Games with the profile.
   const engine = p => p.engineOptimizations;
-  c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In a heavy CPU-bound mission they cut the frame time from 28.8 to 20.0 ms, about 44% more frames.']);
+  c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In CPU-bound tests FPS rose by about 20% in a light scene and 35–44% in a heavy one. Expect little change when the graphics card or the refresh rate is the limit.']);
   field(c,'engineOptimizations','Enable Engine Optimizations',['Applies to every DCS launch, including Steam and desktop shortcuts.', 'The module runs from Saved Games. Back to stock DCS removes it. Each part finds the DCS code it needs and stays off if it can’t.'],'toggle');
   // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
-  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Runs Multi-threaded G-buffer and Multi-threaded shadows on graphics drivers without support for them, with a smaller gain.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
+  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Runs Multi-threaded G-buffer and Multi-threaded shadows on graphics drivers without support for them, with a smaller expected gain.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
   // The parts, biggest measured gain first, folded: all on is the tested set.
   // The fold counts like the Engine row on the Overview: the terrain prefetch fix is one more part when it skips repeats.
   more = disclosure(c,'Individual optimizations','Toggle each optimization separately for troubleshooting.',p => `${ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0)} of ${ENGINE_PARTS.length + 1} on`);
   more = toggleList(more);
-  field(more,'engineGBufferRecorder','Multi-threaded G-buffer','Moves G-buffer recording to worker threads. About 22% more FPS in our test.','toggle',null,engine);
-  field(more,'engineModelAllocator','Model data allocator','Gives model threads separate memory pools, so they wait less on each other. About 6% more FPS in our test.','toggle',null,engine);
-  field(more,'engineShaderTimeCache','Streaming timer cache','Reads the clock less often during texture streaming. About 5% more FPS in our test.','toggle',null,engine);
+  field(more,'engineGBufferRecorder','Multi-threaded G-buffer','Moves G-buffer recording to worker threads. FPS rose 22–24% in external view on DCS 2.9.30 with driver command lists.','toggle',null,engine);
+  field(more,'engineModelAllocator','Model data allocator','Gives model threads separate memory pools, so they wait less on each other.','toggle',null,engine);
+  field(more,'engineShaderTimeCache','Streaming timer cache','Reads the clock less often during texture streaming.','toggle',null,engine);
   field(more,'engineTaskQueueClock','Task queue clock cache','Reads the clock less often at the start of each frame. Requires Streaming timer cache.','toggle',null,p => engine(p) && p.engineShaderTimeCache);
   segmented(field(more,'boostPrefetch','Terrain prefetch fix','Skips repeated memory prefetch requests from terrain threads.','select',[['Off','Off'],['Observe','Observe · count only'],['Skip','Skip repeats · recommended']],engine),{Off:'Off',Observe:'Observe',Skip:'Skip'});
   field(more,'engineShadowRecorder','Multi-threaded shadows','Records shadows on worker threads. 3–5% more FPS in our test, with slightly higher total CPU use.','toggle',null,engine);
-  field(more,'engineShadowInstancing','Faster shadow drawing','Groups shadow drawing and skips repeated shadow work. About 3% more FPS in our test, after a 2½-minute warm-up.','toggle',null,engine);
-  field(more,'engineCostWeights','Balance culling by object cost','Distributes visibility checks based on estimated object cost. About 3% more FPS in our test.','toggle',null,engine);
-  field(more,'enginePartitionBoost','Culling partition boost','Splits visibility checks into more evenly sized batches. About 2% more FPS in our test.','toggle',null,engine);
-  field(more,'engineTextureDedupe','Skip duplicate texture requests','Skips repeated requests for the same texture. About 2% more FPS in our test.','toggle',null,engine);
+  field(more,'engineShadowInstancing','Faster shadow drawing','Groups shadow drawing and skips repeated shadow work.','toggle',null,engine);
+  field(more,'engineCostWeights','Balance culling by object cost','Distributes visibility checks based on estimated object cost.','toggle',null,engine);
+  field(more,'enginePartitionBoost','Culling partition boost','Splits visibility checks into more evenly sized batches.','toggle',null,engine);
+  field(more,'engineTextureDedupe','Skip duplicate texture requests','Skips repeated requests for the same texture.','toggle',null,engine);
   field(more,'engineEffectBufferSkip','Skip duplicate effect data','Skips effect data updates when the values are unchanged.','toggle',null,engine);
   field(more,'enginePlainCounter','Lock-free statistics counter','Reduces waits between model threads.','toggle',null,engine);
-  field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory. About 1.5% more FPS in our test.','toggle',null,engine);
+  field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory.','toggle',null,engine);
   field(more,'engineStateFilter','Redundant state filter','Skips duplicate graphics state changes. Turns itself off if a DCS update changes this code.','toggle',null,engine);
   field(more,'engineBeeps','In-flight toggle beeps','One beep when disabled, two when enabled.','toggle',null,engine);
   const cpuOpt = toggleList(disclosure(c,'CPU optimizations',
@@ -2735,7 +2735,7 @@ const GUIDE_SECTIONS = [
 const FEATURE_GUIDE = [
   {section:'every', page:'engine', name:'Engine Optimizations', impact:'More FPS', on:p => p.engineOptimizations,
    gives:'DCS needs less CPU time for every frame. The image stays exactly the same.',
-   expect:'The busier the scene, the bigger the gain: airfields, carriers and large missions run noticeably smoother. Little or no change when the graphics card is the limit.',
+   expect:'Busy airfields and large missions benefit most when the CPU limits FPS. When GPU-bound or capped at headset refresh, average FPS changes little. Check for fewer late frames.',
    cost:'Nothing visible. The first start prepares some data for a few minutes.',
    needs:'On NVIDIA, MFAA off for DCS (Checks tells you). On AMD Radeon, the multi-threaded parts run without driver support, with a smaller gain.',
    keyPath:'engineToggleKey', keyText:'off and on, to compare'},
@@ -2765,8 +2765,8 @@ const FEATURE_GUIDE = [
    needs:'Frame generation.'},
   {section:'vr', page:'framegen', name:'Foveated frame generation', impact:'Less GPU and video memory', on:p => usesFoveatedFg(p),
    gives:'Generated frames are made for the focus area and for the rest of the view separately, instead of for the whole image.',
-   expect:'The same image and frame rate, with more GPU time and video memory left.',
-   cost:'Little or no gain with a very large focus area. One half-second pause on the loading screen.',
+   expect:'A small focus area frees up GPU time and video memory. FPS stays the same at the refresh cap.',
+   cost:'A very large focus area can cost more than it saves. One half-second pause on the loading screen.',
    needs:'NVIDIA frame generation and the bundled Quad Views.'},
   {section:'vr', page:'dlss', name:'DLSS 5', impact:'New look', vr:true, on:p => p.neuralRendering,
    gives:'NVIDIA\'s neural rendering reworks the image; with Quad Views, only where you look.',
@@ -2776,7 +2776,7 @@ const FEATURE_GUIDE = [
    keyPath:'neuralToggleKey', keyText:'off and on'},
   {section:'vr', page:'dlss', name:'Periphery DLSS preset', impact:'More FPS or fewer trails', vr:true, on:p => usesPeripheryDlssPreset(p),
    gives:'Another DLSS model outside the focus area; the focus area stays as sharp as before.',
-   expect:'E or F: about 0.3 ms faster per frame, a little more shimmer on head turns. M: fewer trails behind canopy frames.',
+   expect:'E or F: less GPU work, a little more shimmer on head turns. M: fewer trails behind canopy frames.',
    cost:'E or F: a little more shimmer at the edge of view. M: more GPU time.',
    needs:'The bundled Quad Views and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'osd', name:'Headset panel', impact:'Status', vr:true, on:usesHeadsetPanel,

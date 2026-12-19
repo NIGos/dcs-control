@@ -36,7 +36,7 @@ public static class VramAdvice
         if (profile.NeuralRendering) steps.Add("turn off DLSS 5 (about 1.5 GB)");
         if (profile.FrameGen != FrameGeneration.Off)
             steps.Add(profile.UsesFoveatedFrameGen ? "turn off frame generation"
-                : CanUseFoveatedFrameGen(profile) ? "turn on Foveated frame generation (4-5 GB less), or turn frame generation off"
+                : CanUseFoveatedFrameGen(profile) ? "turn on Foveated frame generation, or turn frame generation off"
                 : "turn off frame generation (4-7 GB)");
         return string.Join(", then ", steps) + ".";
     }
