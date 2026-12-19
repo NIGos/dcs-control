@@ -242,6 +242,13 @@ int main() {
             "wide failure changed pair mode");
         test.poll(hl::query,all);
         require(!test.views && !test.ready && !test.failed && !test.drew[3], "mission reset");
+        const auto best = hl::relative | hl::whole;
+        require(test.poll(hl::query|10,best)==(hl::reply|hl::relative|hl::reserve), "Best reserves before the backups");
+        test.failed = true;
+        require(test.poll(hl::query|10,best)==(hl::reply|hl::relative), "a failed Best keeps the wide atlas");
+        require(test.poll(hl::query|10,hl::relative)==(hl::reply|hl::relative), "Faster reserves");
+        test.poll(hl::query,best);
+        require(test.poll(hl::query|10,best)==(hl::reply|hl::relative|hl::reserve), "the next mission tries Best again");
         angle_tests();
         speed_tests();
         series_tests();

@@ -46,6 +46,7 @@
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
 #include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
 #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
+#include "xrfg/helmet_head_lock.hpp" // DCS Control (0246): the wide atlas given up
 #include "xrfg/hud_symbology.hpp" // DCS Control (0054): the allocation record
 #include "xrfg/pair_busy.hpp" // DCS Control (0226): wait_fence_event
 
@@ -2289,6 +2290,9 @@ struct CockpitMaskConsumer::Impl {
         if (hud.result == CockpitHudLookup::paired &&
             !ensure_hud_textures(*entry->frame, hud_opened->atlas_width, hud_opened->atlas_height)) {
             hud.result = CockpitHudLookup::no_texture;
+            // DCS Control (0246): no memory for the copies: Best falls back to
+            // Faster until the next mission, so the engine's atlas gets small again.
+            helmet_head_lock::trial.failed.store(true);
         }
         const bool with_hud = hud.result == CockpitHudLookup::paired;
         // DCS Control (0054): an entry taken over without symbology while no

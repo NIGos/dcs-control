@@ -278,6 +278,8 @@ struct Trial {
         const unsigned focus = seen & 12u;
         if ((flags & whole) && !(flags & armed)) flags |= reserve;
         if (!focus || failed.load() || (ready.load() & focus) != focus) flags &= ~whole;
+        // 0246: after a failure the engine gives its wide atlas back too.
+        if (failed.load() && !(flags & armed)) flags &= ~reserve;
         return reply | flags;
     }
     bool confirmed(unsigned mode, std::uint64_t time) const noexcept {
