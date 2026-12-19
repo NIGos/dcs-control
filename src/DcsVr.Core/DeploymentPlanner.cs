@@ -134,7 +134,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // stereo there, and with the option on the Pimax runtime would still give DCS its own quad views. With none of our
         // layers, or with the pilot's own Quad Views moved into our chain, it is left alone, so the pilot's own Quad Views
         // (Quad-Views-Foveated, or Pimax's) runs as on any other day (GitHub #65).
-        if (profile.QuadViews != QuadProvider.None) Require("VR.openxr_quadView", true);
+        // VectorXR's Quadviews, kept on for DCS, needs the option on as our own provider does (GitHub #82).
+        if (profile.QuadViews != QuadProvider.None || VectorXr.RunsQuadViews(profile, inventory)) Require("VR.openxr_quadView", true);
         else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, perceptionPresent))
                  && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
         // Cheeky and DLSS 5 work on DCS's DLSS Super Resolution.
@@ -579,14 +580,15 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     /// DLSS presets, 3D audio's head tracking, VectorXR head rotation) would otherwise turn it off. In the chain it runs
     /// where the bundled Quad Views would (below Pupil shift, above OFXR, Ultraleap and the eye-tracker bridge), from its
     /// own folder with its own settings.cfg. Not with DLSS 5 or Foveated Super Resolution in stereo (Cheeky needs stereo),
-    /// not with frame generation while its Turbo mode is on (frames stall, <see cref="OwnQuadTurbo"/>),
+    /// not with frame generation while its Turbo mode is on (frames stall, <see cref="OwnQuadTurbo"/>), not while VectorXR
+    /// gives DCS its quad views (<see cref="VectorXr.RunsQuadViews"/>),
     /// and only for an install registered and on in Windows whose manifest names its disable_environment (so the registered
     /// copy can be turned off for this DCS).</summary>
     public static string? OwnQuadViewsInChain(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent)
     {
         profile = profile.ForLaunch();
         return !profile.Desktop && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && LoadsOwnLayers(profile, inventory, perceptionLayerPresent)
-            && !OwnQuadTurbo.TurnsOwnQuadViewsOff(profile, inventory)
+            && !OwnQuadTurbo.TurnsOwnQuadViewsOff(profile, inventory) && !VectorXr.RunsQuadViews(profile, inventory)
             ? OwnQuadViewsInstall(inventory) : null;
     }
 

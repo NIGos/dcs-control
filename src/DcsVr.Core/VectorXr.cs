@@ -98,10 +98,22 @@ public static class VectorXr
         }
     }
 
+    private const string QuadviewsTitle = "Quadviews";
     /// <summary>VectorXR's modules besides Pivot that stack on a DCS Control VR profile, by settings key, with the name its
     /// app shows. Mirror (a desktop window) is not one of them.</summary>
     private static readonly (string Key, string Title)[] OtherModuleKeys =
-        [("framegen", "Frame Generation"), ("quadviews", "Quadviews"), ("depthxr", "Depth"), ("turbo", "Turbo")];
+        [("framegen", "Frame Generation"), ("quadviews", QuadviewsTitle), ("depthxr", "Depth"), ("turbo", "Turbo")];
+
+    /// <summary>VectorXR gives DCS its quad views (GitHub #82): the profile keeps VectorXR with Quad Views off, and its
+    /// Quadviews module is on for DCS in its own app. DCS's quad views option is then on, and a Quad-Views-Foveated of the
+    /// pilot's is off, so only one provider runs. Not with DLSS 5 or Foveated Super Resolution, which need stereo there.</summary>
+    public static bool RunsQuadViews(VrProfile profile, InventorySnapshot inventory)
+    {
+        profile = profile.ForLaunch();
+        return profile.KeepsVectorXr && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && Installed(inventory)
+            && HandTrackingLayer.PlanFor(inventory, LayerName).Load is not null
+            && ReadSettings(ConfigPathProvider(), inventory.DcsExecutable ?? "DCS.exe").OtherModules.Contains(QuadviewsTitle);
+    }
 
     /// <summary>The Checks entries about VectorXR for <paramref name="profile"/> (VR profiles only).</summary>
     public static IEnumerable<ReadinessCheck> Checks(VrProfile profile, InventorySnapshot inventory)
@@ -133,8 +145,16 @@ public static class VectorXr
             yield return new("vectorxr", CheckState.Manual, "VectorXR", "VectorXR stays on in DCS, but Pivot is off for DCS in its settings, so your view turns as usual. Turn on Pivot for DCS in VectorXR.");
         else
             yield return new("vectorxr", CheckState.Pass, "VectorXR", "VectorXR stays on in DCS for its head rotation (Pivot)." + (settings.OtherModules.Count == 0 ? " Its other modules are off for DCS." : ""));
+        var quads = RunsQuadViews(profile, inventory);
+        if (quads)
+        {
+            settings = settings with { OtherModules = [.. settings.OtherModules.Where(m => m != QuadviewsTitle)] };
+            yield return profile.FrameGen == FrameGeneration.Off
+                ? new("vectorxr-quad", CheckState.Pass, "VectorXR Quadviews", "Quad Views is off here, so VectorXR's Quadviews does that job in DCS.")
+                : new("vectorxr-quad", CheckState.Manual, "VectorXR Quadviews", "Quad Views is off here, so VectorXR's Quadviews does that job in DCS, with frame generation on top. If the picture is wrong, choose Bundled Quad Views and turn off Quadviews in VectorXR.");
+        }
         if (settings.OtherModules.Count > 0)
-            yield return new("vectorxr-modules", CheckState.Warning, "VectorXR modules", $"VectorXR has {Join(settings.OtherModules)} on for DCS. {(settings.OtherModules.Count == 1 ? "It would" : "They would")} stack on this profile's own. In VectorXR, turn {(settings.OtherModules.Count == 1 ? "it" : "them")} off for DCS and keep only Pivot.");
+            yield return new("vectorxr-modules", CheckState.Warning, "VectorXR modules", $"VectorXR has {Join(settings.OtherModules)} on for DCS. {(settings.OtherModules.Count == 1 ? "It would" : "They would")} stack on this profile's own. In VectorXR, turn {(settings.OtherModules.Count == 1 ? "it" : "them")} off for DCS{(quads ? "" : " and keep only Pivot")}.");
         if (profile.QuadViews == QuadProvider.PimaxNative)
             yield return new("vectorxr-pimax-quad", CheckState.Warning, "VectorXR head rotation", "VectorXR head rotation does not work with Pimax Quad Views. Choose Bundled Quad Views on the Quad Views page, or turn off Keep VectorXR head rotation.");
         if (inventory.Layers.Any(l => l.Enabled && OtherLayers.Classify(l) == OtherLayerKind.NeckSafer))

@@ -394,7 +394,7 @@ function engineSummary(p) {
 }
 /** The Home line of "Quad Views off": what the planner does (DeploymentPlanner.OwnQuadViewsOff, GitHub #65), from the backend's ownQuadViews facts. */
 function quadOffSummary(p) {
-  const own = state?.ownQuadViews; if (own?.off && own.turbo) return 'Normal stereo: Turbo is on in your own Quad Views (see Checks)'; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
+  const own = state?.ownQuadViews; if (own?.vectorXr) return "VectorXR's Quadviews runs"; if (own?.off && own.turbo) return 'Normal stereo: Turbo is on in your own Quad Views (see Checks)'; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
 }
 // </uses-rules>
 function featureSummary(key, p) {
@@ -1341,7 +1341,7 @@ function buildFields() {
     // Another headset's OpenXR runtime (Varjo, Meta, Virtual Desktop…): one plain line on what works with it.
     const other = document.createElement('p'); other.className = 'fine'; other.id = 'otherRuntime'; other.hidden = true; c.append(line, other, $('sboysCard')); }
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
-  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Checks tells you if one is still on.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
+  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
   more = disclosure(c,'Runtime override','Use a runtime manifest outside the Windows OpenXR registry.',p => p.runtimeManifestPath ? p.runtimeManifestPath.split(/[\\/]/).pop() : 'Registered runtime');
   field(more,'runtimeManifestPath','OpenXR runtime file','Select an OpenXR runtime manifest. Leave blank to use the registered runtime. Ignored in Optimizations only.','path',null,p => !p.desktop);
   // Why a greyed-out setting waits (field()'s why), for the fields that do not set one: what to turn on or choose first.
@@ -2381,7 +2381,7 @@ const CHECK_INFO = {
   'depth-agl':['Depth boost',{reveal:'depthBoostMinAglM',label:'Open'}], 'framegen-pass-through':['Stop generating',{reveal:'frameGenPassThrough',label:'Open'}],
   'framegen-helmet-symbols':['Helmet symbols',{reveal:'frameGenHelmetSymbols',label:'Open'}],
   'dcs-not-found':['DCS executable',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
-  'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
+  'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'vectorxr-quad':['VectorXR Quadviews',{reveal:'quadViews',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
   'game':['DCS and Saved Games',{reveal:'dcs',label:'Open'}], 'dcs-launcher':['DCS launcher',{reveal:'keepDcsLauncher',label:'Open'}],
   'dcs-running':['DCS is running',null], 'closed':['DCS is closed',null],
   'neural-hotkey':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}], 'neural-hotkey-dcs':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}],

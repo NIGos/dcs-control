@@ -3380,6 +3380,39 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
     var withVxr = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(issue with { KeepVectorXrHeadRotation = true },
         inventory with { Layers = [new("HKLM", vxrManifest, true, VectorXr.LayerName, Path.Combine(Path.GetDirectoryName(vxrManifest)!, "layer.dll"), true)] }, Path.Combine(root, "own-qv/managed-vxr"));
     Require(Chain(withVxr) == VectorXr.LayerName && withVxr.LaunchEnvironment[OwnQv] == "1", "VectorXR kept: " + Chain(withVxr));
+
+    // VectorXR's own Quadviews, on for DCS in its app (GitHub #82): DCS's option on, and the pilot's own install off, so one provider runs.
+    var vxrDll = Path.Combine(Path.GetDirectoryName(vxrManifest)!, "layer.dll");
+    var ownQvDll = Make("own-qv/installed/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "the pilot's own build");
+    var ownQvManifest = Make("own-qv/installed/openxr-api-layer.json", File.ReadAllText(vxrManifest).Replace(VectorXr.LayerName, DeploymentPlanner.QuadViewsLayerName).Replace("layer.dll", "XR_APILAYER_MBUCCHIA_quad_views_foveated.dll"));
+    var bothInventory = inventory with { Layers = [new("HKLM", ownQvManifest, true, DeploymentPlanner.QuadViewsLayerName, ownQvDll, true), new("HKLM", vxrManifest, true, VectorXr.LayerName, vxrDll, true)] };
+    var vxrProfile = issue with { KeepVectorXrHeadRotation = true };
+    var noConfig = VectorXr.ConfigPathProvider;
+    static string VxrSettings(bool quad) => "{\"version\":3,\"applications\":[{\"id\":\"dcs\",\"match\":{\"exe\":\"DCS.exe\"}}],\"modules\":{\"pivotxr\":{\"enabled\":true},\"quadviews\":{\"enabled\":" + (quad ? "true" : "false") + "}}}";
+    try
+    {
+        foreach (var quad in new[] { true, false })
+        {
+            var config = Make($"own-qv/vxr/settings-{quad}.json", VxrSettings(quad)); VectorXr.ConfigPathProvider = () => config;
+            Require(VectorXr.RunsQuadViews(vxrProfile, bothInventory) == quad, "VectorXR Quadviews " + quad);
+            var built = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(vxrProfile, bothInventory, Path.Combine(root, "own-qv/managed-vxrquad" + quad));
+            Require(Chain(built).Contains(VectorXr.LayerName) && Chain(built).Contains(DeploymentPlanner.QuadViewsLayerName) == !quad, $"one provider with VectorXR Quadviews {quad}: " + Chain(built));
+            Require(built.LaunchEnvironment.GetValueOrDefault(OwnQv) == "1", "the registered own Quad Views off");
+            Require(!built.Files.SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "false"), "DCS's option is never turned off under a provider");
+            var checks = VectorXr.Checks(vxrProfile, bothInventory).ToArray();
+            Require(checks.Any(c => c.Id == "vectorxr-quad" && c.State == CheckState.Pass) == quad && !checks.Any(c => c.Id == "vectorxr-modules"), "Checks says who does quad views");
+        }
+        var on = Make("own-qv/vxr/settings-on.json", VxrSettings(true)); VectorXr.ConfigPathProvider = () => on;
+        var offOptions = Make("own-qv/vxr/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = false,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
+        var turnedOn = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(vxrProfile, bothInventory with { OptionsPath = offOptions }, Path.Combine(root, "own-qv/managed-vxrquad-option"));
+        Require(turnedOn.Files.SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "true"), "an option left off by 0.7.6 or 0.7.7 is turned on");
+        // Where it would stack, or DLSS needs stereo: as before, with the warning.
+        foreach (var other in new[] { vxrProfile with { QuadViews = QuadProvider.QuadViewsFoveated }, vxrProfile with { FoveatedDlss = true } })
+            Require(!VectorXr.RunsQuadViews(other, bothInventory) && VectorXr.Checks(other, bothInventory).Any(c => c.Id == "vectorxr-modules" && c.Detail.Contains("Quadviews")), "stacking is still warned about");
+        Require(!VectorXr.RunsQuadViews(issue, bothInventory) && !VectorXr.RunsQuadViews(vxrProfile with { Desktop = true }, bothInventory), "VectorXR not kept, Optimizations only");
+        Require(VectorXr.Checks(vxrProfile with { FrameGen = FrameGeneration.Nvidia }, bothInventory).Any(c => c.Id == "vectorxr-quad" && c.State == CheckState.Manual), "with frame generation a note");
+    }
+    finally { VectorXr.ConfigPathProvider = noConfig; }
     // A Quad Views provider picked in the profile runs alone: bundled (it sets the variable itself) and Pimax's own, also
     // with none of our layers.
     var pimaxNative = Build(issue with { QuadViews = QuadProvider.PimaxNative });
@@ -3589,7 +3622,8 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); }"
         // Not known yet (before the first scan): the hedged line.
         + " state = {}; out.push(summary({quadViews:'None', runtime:'SteamVR'}));"
-        + " state = {ownQuadViews:{off:true, installed:true, turbo:true}}; out.push(summary({quadViews:'None', runtime:'Pimax'})); process.stdout.write(JSON.stringify(out));";
+        + " state = {ownQuadViews:{off:true, installed:true, turbo:true}}; out.push(summary({quadViews:'None', runtime:'Pimax'}));"
+        + " state = {ownQuadViews:{off:true, installed:true, turbo:false, vectorXr:true}}; out.push(summary({quadViews:'None', runtime:'Pimax'})); process.stdout.write(JSON.stringify(out));";
     ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     start.ArgumentList.Add("-e"); start.ArgumentList.Add(script);
     Process node;
@@ -3603,7 +3637,7 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         var texts = System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
         // Home shows the switch off next to it, so the line says only what happens instead.
         string[] expected = ["Normal stereo rendering", "Normal stereo rendering", "Your own Quad Views stays on",
-            "Pimax's own Quad Views runs if it is on in Pimax Play", "Normal stereo rendering", "Your own Quad Views, if installed, stays as it is", "Normal stereo: Turbo is on in your own Quad Views (see Checks)"];
+            "Pimax's own Quad Views runs if it is on in Pimax Play", "Normal stereo rendering", "Your own Quad Views, if installed, stays as it is", "Normal stereo: Turbo is on in your own Quad Views (see Checks)", "VectorXR's Quadviews runs"];
         Require(texts.SequenceEqual(expected), string.Join(" / ", texts));
     }
 });

@@ -16,6 +16,8 @@
   (Helmet symbols Best or Faster, GitHub #64).
 - With Quad Views off, your own Quad Views (Quad-Views-Foveated) no longer runs its Turbo mode under frame generation.
   While Turbo is on it is turned off for DCS, as before 0.7.7, and Checks says how to keep it.
+- VectorXR's Quadviews runs again next to its Pivot: with Keep VectorXR head rotation on and Quad Views off, DCS's quad
+  views option is turned on for it (#82).
 
 # 0.7.7 preview
 

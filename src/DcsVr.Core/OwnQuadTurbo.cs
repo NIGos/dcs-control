@@ -20,6 +20,7 @@ public static class OwnQuadTurbo
     {
         profile = profile.ForLaunch();
         return !profile.Desktop && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && profile.FrameGen != FrameGeneration.Off
+            && !VectorXr.RunsQuadViews(profile, inventory)
             && DeploymentPlanner.OwnQuadViewsLayer(inventory) is { } layer && IsOn(Path.GetDirectoryName(string.IsNullOrWhiteSpace(layer.LibraryPath) ? layer.ManifestPath : layer.LibraryPath), profile);
     }
 

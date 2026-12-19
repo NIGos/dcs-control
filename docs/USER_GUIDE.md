@@ -39,6 +39,7 @@
 
 - **Helmet symbols.** A new setting under Frame generation, with Sharp HUD on or off: **Best** (default) and **Faster** stop double images on the AH-64D’s IHADSS during head turns, **Off** keeps the 0.7.7 behavior (GitHub #64).
 - **Your own Quad Views** no longer runs its Turbo mode under frame generation: while Turbo is on, it is turned off for DCS, and Checks says how to keep it (see [Quad Views](#quad-views)).
+- **VectorXR's Quadviews** works again next to its Pivot, with Quad Views off here (GitHub #82). See [VectorXR head rotation](#vectorxr-head-rotation).
 
 ## New in 0.7.7
 
@@ -807,10 +808,10 @@ The headset panel shows "Engine Opt.: warming up 60%" (how far it is; the Engine
 
 ### VectorXR head rotation
 
-[VectorXR](https://github.com/DienerTech/vectorxr)'s **Pivot** turns your view further than your head, so you can check six without turning all the way round. DCS Control turns VectorXR off in the DCS it starts, because its frame generation, Quad Views and Depth would stack on the profile's own. **Keep VectorXR head rotation** (DCS & headset page, off by default) leaves it on, for Pivot only:
+[VectorXR](https://github.com/DienerTech/vectorxr)'s **Pivot** turns your view further than your head, so you can check six without turning all the way round. DCS Control turns VectorXR off in the DCS it starts, because its frame generation, Quad Views and Depth would stack on the profile's own. **Keep VectorXR head rotation** (DCS & headset page, off by default) leaves it on, for Pivot and, if you want, its Quadviews:
 
 1. Install VectorXR and set up Pivot for DCS in its app (a profile for `DCS.exe`, or its Default Profile).
-2. In VectorXR, keep **Frame Generation**, **Quadviews**, **Depth** and **Turbo** off for DCS. DCS Control does those jobs.
+2. In VectorXR, keep **Frame Generation**, **Quadviews**, **Depth** and **Turbo** off for DCS. DCS Control does those jobs. To use VectorXR's **Quadviews** instead of the bundled one, leave it on there and set **Quad Views provider** to **Off** here: DCS Control turns on DCS's quad views option for it. Not with DLSS 5 or Foveated Super Resolution, which need normal stereo then.
 3. Turn on **Keep VectorXR head rotation** and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
 
 - Use **Bundled Quad Views**, or Quad Views off. Pivot does not work with Pimax's own Quad Views, and Checks says so.
