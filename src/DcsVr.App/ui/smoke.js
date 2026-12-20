@@ -878,6 +878,14 @@ window.runWebSmoke = async function(userGuide) {
       check('The Coverage preview and Home name the preset and its focus size',$('coverageDetail').textContent === 'Pimax preset Balanced · focus 31% × 32% of the view' && $('coverageFocus').textContent.startsWith('Focus 31% × 32%') && $('featureSummary-quad').textContent.endsWith('Pimax Balanced · focus 31% × 32%'));
       ui.profile.gaze = 'Fixed'; show();
       check('With a fixed focus the preset has its larger size, the one measured without eye tracking',ui.effectiveFovea(ui.profile).w === .4573 && ui.effectiveFovea(ui.profile).h === .4546 && $('pimaxFocusSize').textContent === 'Focus area: 46% × 45% of the view, with a fixed focus.' && $('coverageDetail').textContent === 'Pimax preset Balanced · focus 46% × 45% of the view');
+      // The Quest 3's tall focus area on a narrow view, and taller ones: the focus and periphery labels never touch.
+      { const conv = ui.state.pimax.converted, at = [conv.fixedWidth,conv.fixedHeight];
+        ui.navigate('foveation');
+        const touching = [.45,.6,.75,.9,1].filter(h => { Object.assign(conv,{fixedWidth:.55,fixedHeight:h}); show();
+          const a = $('coverageFocus').getBoundingClientRect(), b = $('coveragePeriphery').getBoundingClientRect();
+          return !a.width || !b.width || (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); });
+        check('The Coverage preview\u2019s labels do not overlap at any focus height',touching.length === 0,touching.join(', '));
+        [conv.fixedWidth,conv.fixedHeight] = at; show(); }
       ui.profile.gaze = gazeBefore;
       Object.assign(ui.state.pimax,{preset:true,presetName:'Off',level:-1,quadViewsOff:true,short:'Quad View Off',presetNote:'Off: own values.',converted:saved.converted}); show();
       check('Quad View Off in Pimax still uses this profile\u2019s own values',!ui.effectiveFovea(ui.profile).pimax && !$('pimaxFocusSize') && box.textContent.includes('Off: own values.'));

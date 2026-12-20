@@ -440,7 +440,7 @@ function featureNotes(p) {
   const notes = {engine:[],boost:[],quad:[],dlss:[],framegen:[]}, cheeky = p.neuralRendering || p.foveatedDlss;
   // Only when the provider the user picked (Pimax native) was replaced.
   if (p.quadViews === 'QuadViewsFoveated' && lastProvider === 'PimaxNative' && !nativeAllowed(p))
-    notes.quad.push(['info',cheeky ? "Pimax's own can't run with DLSS 5." : "Pimax's own needs the Pimax route."]);
+    notes.quad.push(['info',cheeky && p.runtime === 'Pimax' ? "Pimax's own can't run with DLSS 5." : "Pimax's own needs the Pimax route."]);
   if (p.quadViews === 'QuadViewsFoveated' && cheeky && p.quadViewsLayerDirectory) notes.quad.push(['needs','DLSS 5 needs the built-in Quad Views.','quadViewsLayerDirectory','Open']);
   if (pimaxSource(p) && state?.pimax && !state.pimax.found) notes.quad.push(['needs','Pimax Play values not found.','foveaSource','Open']);
   // The app keeps a verified copy of the runtime file, so it is asked for only when there is neither that copy nor a file of the profile's own.
@@ -2080,6 +2080,8 @@ function updateControls() {
     view.style.aspectRatio = r?.width && r?.height ? `${r.width} / ${r.height}` : '1 / 1';
     view.style.setProperty('--cell', cell(e.periphery)); $('focusBox').style.setProperty('--cell', cell(e.focus));
     $('focusBox').classList.toggle('round', Boolean(profile.quadRoundFocus));
+    // No room above the area (a tall focus, as on the Quest 3): its label goes inside, below the periphery's.
+    $('focusBox').classList.toggle('tall', 50 - e.offset*50 - e.h*50 < 20);
     $('coverageFocus').textContent = `Focus ${Math.round(e.w*100)}% × ${Math.round(e.h*100)}% · ${x(e.focus)}×`;
     $('coveragePeriphery').textContent = `Periphery · ${x(e.periphery)}×`;
     // The cross is where you look (or the center of the view); a vertical offset puts the focus area below or above it.

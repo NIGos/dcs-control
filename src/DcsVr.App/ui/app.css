@@ -108,6 +108,7 @@ input::-webkit-inner-spin-button{opacity:.6}
 .focus-box.round{border-radius:50%}
 .coverage-tag{position:absolute;font:600 10.5px "Segoe UI",sans-serif;letter-spacing:.3px;color:var(--soft);white-space:nowrap;pointer-events:none}
 .focus-box .coverage-tag{left:50%;bottom:calc(100% + 5px);transform:translateX(-50%);color:var(--accent-hi,#ffc25a)}
+.focus-box.tall .coverage-tag{top:22px;bottom:auto}
 .coverage-tag.periphery{left:10px;top:8px}
 .coverage-tag.gaze{right:10px;bottom:8px;color:var(--muted)}
 .reticle{position:absolute;left:50%;top:50%;width:10px;height:10px;transform:translate(-50%,-50%);background:linear-gradient(var(--text),var(--text)) center/1.5px 100% no-repeat,linear-gradient(var(--text),var(--text)) center/100% 1.5px no-repeat;opacity:.8}
