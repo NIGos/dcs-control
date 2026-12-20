@@ -39,6 +39,7 @@
 
 - **Helmet symbols.** A new setting under Frame generation, with Sharp HUD on or off: **Best** (default) and **Faster** stop double images on the AH-64D’s IHADSS during head turns, **Off** keeps the 0.7.7 behavior (GitHub #64).
 - **Your own Quad Views** no longer runs its Turbo mode under frame generation: while Turbo is on, it is turned off for DCS, and Checks says how to keep it (see [Quad Views](#quad-views)).
+- **Other VR add-ons**, a new card on the DCS & headset page, lists the programs that add to VR in every game, such as OpenKneeboard or OpenXR Toolkit. **Off for DCS** turns one off only for DCS (see [DCS & headset](#dcs--headset)).
 - **VectorXR's Quadviews** works again next to its Pivot, with Quad Views off here (GitHub #82). See [VectorXR head rotation](#vectorxr-head-rotation).
 
 ## New in 0.7.7
@@ -647,7 +648,8 @@ The panel shows FPS, DLSS 5 state (on with GPU ms, off, or why it is not applied
 At the top: **Read settings from this PC** and **Guided setup** (see [First run](#first-run)).
 
 - **DCS**: **DCS executable** (`DCS.exe` in your installation's `bin` folder) and **DCS settings file** (`options.lua` in `Saved Games\DCS\Config`), found automatically; change them only if DCS is somewhere else or you have more than one install. **Show the DCS launcher** (off by default) opens DCS's own launcher first (see [The DCS launcher option](#the-dcs-launcher-option)).
-- **Headset software**: the VR software of the route you chose (Pimax Play, SteamVR for Sboys, or Virtual Desktop for Quest 3 VD) and what runs now. On the Sboys route it also holds the **Sboys driver**: **Download / verify** (the official 1.3.0 release, checked before it is unpacked), **Import ZIP** and **Open Sboys tool** (install the driver from its About page; more in [SETUP.md](SETUP.md#sboys--steamvr-route)). **Runtime override** (folded) is only for an OpenXR runtime that is not registered in Windows; normally leave it empty. **Keep VectorXR head rotation** (off by default) leaves VectorXR's head rotation on in DCS (see [VectorXR head rotation](#vectorxr-head-rotation)).
+- **Headset software**: the VR software of the route you chose (Pimax Play, SteamVR for Sboys, or Virtual Desktop for Quest 3 VD) and what runs now. On the Sboys route it also holds the **Sboys driver**: **Download / verify** (the official 1.3.0 release, checked before it is unpacked), **Import ZIP** and **Open Sboys tool** (install the driver from its About page; more in [SETUP.md](SETUP.md#sboys--steamvr-route)). **Runtime override** (folded) is only for an OpenXR runtime that is not registered in Windows; normally leave it empty.
+- **Other VR add-ons**: the programs that add to VR in every game (OpenXR layers registered in Windows), one line each, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation. Each line says whether the program works with your settings. **Off for DCS** turns a program off only when DCS starts from DCS Control; other games keep it. It applies at the next Launch DCS. The switch shows only for programs that allow this. For the others, use the program's own app. VectorXR, Ultraleap and your own Quad Views have no switch here: DCS Control already turns them off, moves them or loads them as your settings need. **Keep VectorXR head rotation** (off by default) leaves VectorXR's head rotation on in DCS (see [VectorXR head rotation](#vectorxr-head-rotation)).
 
 ### Checks
 

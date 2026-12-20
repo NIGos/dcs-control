@@ -598,6 +598,11 @@ public sealed record VrProfile
     [WrittenWhenChanged] public bool KeepVectorXrHeadRotation { get; init; }
     /// <summary>VectorXR is loaded for this launch (<see cref="KeepVectorXrHeadRotation"/> in a VR profile).</summary>
     [JsonIgnore] public bool KeepsVectorXr => KeepVectorXrHeadRotation && !Desktop;
+    /// <summary>Other programs' OpenXR layers (registered in Windows) turned off for DCS started from the app, by layer
+    /// name: each gets its own disable_environment variable at launch, so other games keep it (<see cref="OtherLayers"/>).
+    /// Only a layer whose manifest names such a variable can be turned off this way. Written only when set.</summary>
+    [WrittenWhenChanged] public IReadOnlyList<string> LayersOffForDcs { get => _layersOffForDcs; init => _layersOffForDcs = new(value); }
+    private readonly NameList _layersOffForDcs = new([]);
     public string? NeuralRuntimePath { get; init; }
     public string? RuntimeManifestPath { get; init; }
     public string? QuadViewsLayerDirectory { get; init; }

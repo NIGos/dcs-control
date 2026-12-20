@@ -457,6 +457,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 layerNames.Insert(VectorXr.InsertAt(layerNames), vector.Name!);
             }
         }
+        // Other programs' layers the pilot turned off for DCS (DCS & headset page, Other VR add-ons): each by its own
+        // disable_environment, so other games keep it. Also in Optimizations only: those are the pilot's choice.
+        foreach (var off in OtherLayers.LaunchDisables(profile, inventory)) environment[off] = "1";
         if (OwnQuadViewsOff(profile, layerNames))
         {
             environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";

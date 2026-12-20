@@ -1230,11 +1230,29 @@ window.runWebSmoke = async function(userGuide) {
     // VectorXR head rotation: off by default, on the DCS & headset page with the headset software; kept on, its Checks
     // lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
     { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation');
-      check('Keep VectorXR head rotation starts off, on the DCS & headset page',!ui.profile.keepVectorXrHeadRotation && f.page === 'setup' && Boolean($('headsetControls').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
+      check('Keep VectorXR head rotation starts off, on the DCS & headset page',!ui.profile.keepVectorXrHeadRotation && f.page === 'setup' && Boolean($('addOnControls').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
       edit('keepVectorXrHeadRotation',true); await ui.run('refresh');
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
       edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation); }
+    // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in
+    // layersOffForDcs by layer name, empty again when the last one is turned back on.
+    { const was = ui.state.addOns, before = ui.profile.layersOffForDcs;
+      ui.state.addOns = []; ui.invalidate();
+      check('Other VR add-ons: none found says so',$('addOnList').textContent.includes('None found'));
+      ui.state.addOns = [{name:'XR_APILAYER_FREDEMMOTT_OpenKneeboard',title:'OpenKneeboard',note:'Works alongside these settings.',state:'ok',canTurnOff:true},
+        {name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Does not work with Quad Views.',state:'warn',canTurnOff:true},
+        {name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}];
+      ui.profile.layersOffForDcs = []; ui.invalidate();
+      const rows = [...$('addOnList').querySelectorAll('.addon-row')], box = name => $('addOnList').querySelector(`input[data-off="${name}"]`);
+      check('Other VR add-ons: a line each, a switch only where it can be turned off',rows.length === 3 && rows[1].classList.contains('warn') && Boolean(box('XR_APILAYER_MBUCCHIA_toolkit')) && !box('XR_APILAYER_DIENERTECH_VECTORXR') && !box('XR_APILAYER_MBUCCHIA_toolkit').checked);
+      const toolkit = box('XR_APILAYER_MBUCCHIA_toolkit'); toolkit.checked = true; toolkit.dispatchEvent(new Event('change',{bubbles:true}));
+      check('Off for DCS goes into the profile by layer name',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
+      const again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it',Boolean(again?.checked));
+      again.checked = false; again.dispatchEvent(new Event('change',{bubbles:true}));
+      check('Back on: the list is empty again, as a new profile has it',Array.isArray(ui.profile.layersOffForDcs) && ui.profile.layersOffForDcs.length === 0);
+      check('A new profile has the empty list',Array.isArray(before));
+      ui.profile.layersOffForDcs = before; ui.state.addOns = was; ui.invalidate(); await ui.run('refresh'); }
     // Foveated frame generation: greyed out with its reason where it cannot run; left on there, the switch stays usable
     // and Checks says that it does not run.
     { const before = JSON.parse(JSON.stringify(ui.profile)), f = ui.fields.find(x => x.path === 'frameGenFoveated');

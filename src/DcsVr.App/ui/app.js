@@ -112,6 +112,7 @@ function sendChangedSoon(keep = false) {
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
   state.issues = r.issues; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
+  if ('addOns' in r) { state.addOns = r.addOns; renderAddOns(); }
   if ('engine' in r) { state.engine = r.engine; renderFeatures(); if (engineStatus) renderEngine(); }
   renderEdits(); updateControls();
 }
@@ -1340,8 +1341,21 @@ function buildFields() {
   { const line = document.createElement('p'); line.className = 'headset-active'; line.id = 'headsetActive';
     // Another headset's OpenXR runtime (Varjo, Meta, Virtual Desktop…): one plain line on what works with it.
     const other = document.createElement('p'); other.className = 'fine'; other.id = 'otherRuntime'; other.hidden = true; c.append(line, other, $('sboysCard')); }
+  // Other programs' OpenXR layers (OtherLayers.AddOns): one line each, with Off for DCS where its manifest allows it
+  // (VrProfile.LayersOffForDcs). Shown on every route: Optimizations only uses the same switches.
+  const headsetCard = c;
+  c = card('addOnControls','Other VR add-ons',['Programs that add to VR in every game, such as kneeboards or head rotation.','Off for DCS turns one off when DCS starts from here. Other games keep it.']);
+  { const list = document.createElement('div'); list.id = 'addOnList'; list.className = 'addon-list'; c.append(list);
+    list.addEventListener('change', e => {
+      const name = e.target.dataset.off; if (!name) return;
+      const now = (profile.layersOffForDcs ?? []).filter(n => n.toLowerCase() !== name.toLowerCase()); if (e.target.checked) now.push(name);
+      // The page's profile has every setting (JsonData.ProfileNode): empty is the default, saved as nothing.
+      profile.layersOffForDcs = now;
+      change();
+    }); }
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
   field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
+  c = headsetCard;
   more = disclosure(c,'Runtime override','Use a runtime manifest outside the Windows OpenXR registry.',p => p.runtimeManifestPath ? p.runtimeManifestPath.split(/[\\/]/).pop() : 'Registered runtime');
   field(more,'runtimeManifestPath','OpenXR runtime file','Select an OpenXR runtime manifest. Leave blank to use the registered runtime. Ignored in Optimizations only.','path',null,p => !p.desktop);
   // Why a greyed-out setting waits (field()'s why), for the fields that do not set one: what to turn on or choose first.
@@ -2131,13 +2145,14 @@ function updateControls() {
   // The Sboys driver is only needed on the Sboys route.
   $('sboysCard').hidden = profile.runtime !== 'SboysSteamVr' || Boolean(profile.desktop);
   $('headsetControls').hidden = Boolean(profile.desktop);
-  renderHeadsetSoftware(); renderSuiteNote();
+  renderHeadsetSoftware(); renderAddOns(); renderSuiteNote();
   renderCadence();
   // A fold whose settings are all greyed out shows its value greyed out too.
   foldValues.forEach(({box,value}) => { box.querySelector(':scope > summary > .fold-value').textContent = value(profile);
     const shownSettings = [...box.querySelectorAll('.setting')].filter(e => !e.hidden); box.classList.toggle('idle', shownSettings.length > 0 && shownSettings.every(e => e.classList.contains('inactive'))); });
   // A folded program list can be opened and read while its setting is greyed out, but not while a command runs.
   fields.forEach(f => { if (f.listSummary) f.listSummary.disabled = busy; });
+  document.querySelectorAll('#addOnList input').forEach(i => { i.disabled = busy; });
   updateWorkflow();
 }
 /** DCS & headset: the headset software of this profile (with Pimax Play's version) and what runs on this PC now. */
@@ -2149,6 +2164,15 @@ function renderHeadsetSoftware() {
   // The Quest 3 VD route runs on VDXR by design: the line is for headsets without a route of their own.
   otherLine.hidden = !other || vdRoute(profile);
   otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features are made for Pimax Play and SteamVR.` : '';
+}
+/** DCS & headset: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches. */
+function renderAddOns() {
+  const list = $('addOnList'); if (!list) return;
+  const items = state?.addOns ?? [], off = new Set((profile.layersOffForDcs ?? []).map(n => n.toLowerCase()));
+  const html = !items.length ? '<p class="fine">None found. Kneeboards, head rotation and similar programs show up here.</p>'
+    : items.map(a => `<div class="addon-row ${escape(a.state)}"><div class="addon-text"><b>${escape(a.title)}</b><span class="fine">${escape(a.note)}</span></div>`
+      + (a.canTurnOff ? `<label class="addon-off"><input type="checkbox" class="switch" role="switch" data-off="${escape(a.name)}"${off.has(a.name.toLowerCase()) ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="${escape(a.title)}: off for DCS"><span>Off for DCS</span></label>` : '') + '</div>').join('');
+  if (list.dataset.html !== html) { list.dataset.html = html; list.innerHTML = html; }
 }
 /** The rail says at a glance what is on: ON or OFF next to each feature page (Perception and Visual realism are on when
  *  any of their features is). */
@@ -2385,7 +2409,10 @@ const CHECK_INFO = {
   'depth-agl':['Depth boost',{reveal:'depthBoostMinAglM',label:'Open'}], 'framegen-pass-through':['Stop generating',{reveal:'frameGenPassThrough',label:'Open'}],
   'framegen-helmet-symbols':['Helmet symbols',{reveal:'frameGenHelmetSymbols',label:'Open'}],
   'dcs-not-found':['DCS executable',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
-  'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'vectorxr-quad':['VectorXR Quadviews',{reveal:'quadViews',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
+  'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}],
+  // The other add-ons' lines open their card (Keep VectorXR head rotation sits in it; hidden, the card itself is shown).
+  'layers-off-for-dcs':['Turned off for DCS',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'layer-openxr-toolkit':['OpenXR Toolkit',{reveal:'keepVectorXrHeadRotation',label:'Open'}],
+  'implicit-layers':['Other VR add-ons',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'layer-motion-compensation':['Motion compensation',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'vectorxr-quad':['VectorXR Quadviews',{reveal:'quadViews',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
   'game':['DCS and Saved Games',{reveal:'dcs',label:'Open'}], 'dcs-launcher':['DCS launcher',{reveal:'keepDcsLauncher',label:'Open'}],
   'dcs-running':['DCS is running',null], 'closed':['DCS is closed',null],
   'neural-hotkey':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}], 'neural-hotkey-dcs':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}],

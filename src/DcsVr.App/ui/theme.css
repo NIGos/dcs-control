@@ -1216,3 +1216,9 @@ nav::-webkit-scrollbar{width:0;height:0}
 .launch-missed{margin:0 0 10px;padding:8px 10px;border-left:3px solid var(--cyan);background:#ffffff08;font-size:12.5px}
 .launch-missed p{margin:3px 0 0;color:var(--soft)}
 .home-notice .home-card-links{margin-top:6px}
+/* DCS & headset: Other VR add-ons, one line per program (renderAddOns). */
+.addon-list{display:grid;gap:6px;margin-top:4px}
+.addon-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 12px;background:var(--s0);border:1px solid var(--line);border-radius:8px}
+.addon-row.warn{border-color:var(--accent-dark)}
+.addon-text{display:grid;gap:2px;min-width:0}.addon-text .fine{margin:0;overflow-wrap:anywhere}
+.addon-off{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:13px}

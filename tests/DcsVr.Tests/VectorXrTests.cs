@@ -164,5 +164,41 @@ static class VectorXrTests
             Require(checks.Single(c => c.Id == "layer-known").Detail == "OpenKneeboard is on. It works alongside these settings.", "not in the harmless list any more");
             Require(!OtherLayers.Checks(qv with { KeepVectorXrHeadRotation = true }, [necksafer]).Single().Detail.Contains("Keep VectorXR head rotation"), "with VectorXR kept, no pointer to the option");
         });
+
+        test("Other VR add-ons: Off for DCS sets each named layer's own disable variable at launch, also in Optimizations only; layers the app handles and ones without a variable are never offered", () =>
+        {
+            var toolkit = Layer("XR_APILAYER_MBUCCHIA_toolkit"); var kneeboard = Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard");
+            var stuck = Layer("XR_APILAYER_SOMEONE_overlay", disable: false); var vector = Layer(VectorXr.LayerName); var hands = Layer(HandTrackingLayer.LayerName);
+            var gone = new LayerFact("HKCU", Make("vectorxr-layers/gone.json", "{}"), true, "XR_APILAYER_SOMEONE_gone", null, false);
+            var offInWindows = toolkit with { Enabled = false, Scope = "HKCU" };
+            Require(OtherLayers.CanTurnOff(toolkit) && OtherLayers.CanTurnOff(kneeboard) && !OtherLayers.CanTurnOff(stuck) && !OtherLayers.CanTurnOff(vector) && !OtherLayers.CanTurnOff(hands) && !OtherLayers.CanTurnOff(gone) && !OtherLayers.CanTurnOff(offInWindows), "who can be turned off");
+            var exe = Make("addons-plan/bin/DCS.exe", "fixture"); var options = Make("addons-plan/options.lua", Lua);
+            var runtime = Make("addons-plan/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("addons-plan/runtime.dll", "fixture");
+            var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime, Layers = [toolkit, offInWindows, kneeboard, stuck, vector, hands, gone] };
+            var profile = new VrProfile { QuadViews = QuadProvider.None, LayersOffForDcs = ["xr_apilayer_mbucchia_TOOLKIT", "XR_APILAYER_SOMEONE_overlay", VectorXr.LayerName, HandTrackingLayer.LayerName] };
+            Require(OtherLayers.LaunchDisables(profile, inventory).SequenceEqual(["DISABLE_XR_APILAYER_MBUCCHIA_toolkit"]), "only the toolkit's variable (every registration of it, once): " + string.Join(",", OtherLayers.LaunchDisables(profile, inventory)));
+            foreach (var (name, p) in new[] { ("VR", profile), ("Optimizations only", profile with { Desktop = true }) })
+            {
+                var plan = new DeploymentPlanner(new(null, null, null)).Build(p, inventory, Path.Combine(root, "addons-plan", name.Replace(' ', '-')));
+                Require(plan.LaunchEnvironment.GetValueOrDefault("DISABLE_XR_APILAYER_MBUCCHIA_toolkit") == "1" && !plan.LaunchEnvironment.ContainsKey("DISABLE_XR_APILAYER_FREDEMMOTT_OpenKneeboard"), name + ": the toolkit off, the kneeboard on");
+            }
+            var none = new DeploymentPlanner(new(null, null, null)).Build(profile with { LayersOffForDcs = [] }, inventory, Path.Combine(root, "addons-plan", "none"));
+            Require(!none.LaunchEnvironment.ContainsKey("DISABLE_XR_APILAYER_MBUCCHIA_toolkit"), "nothing named: nothing turned off");
+            // The card: one line per layer name, layers off in Windows left out, the switch where it can work.
+            var lines = OtherLayers.AddOns(profile, inventory);
+            OtherLayers.AddOn Line(string n) => lines.Single(l => l.Name == n);
+            Require(lines.Count == 6 && Line("XR_APILAYER_MBUCCHIA_toolkit") is { CanTurnOff: true, Title: "OpenXR Toolkit", Note: "Off for DCS. Other games keep it." }
+                && Line("XR_APILAYER_FREDEMMOTT_OpenKneeboard") is { CanTurnOff: true, State: "ok", Title: "OpenKneeboard" }
+                && Line("XR_APILAYER_SOMEONE_overlay") is { CanTurnOff: false, State: "warn" } other && other.Note.Contains("in its own app") && other.Title == "SOMEONE overlay"
+                && Line(VectorXr.LayerName) is { CanTurnOff: false, Title: "VectorXR" } && Line(HandTrackingLayer.LayerName) is { CanTurnOff: false }
+                && Line("XR_APILAYER_SOMEONE_gone") is { CanTurnOff: false, State: "info" }, string.Join(" | ", lines));
+            Require(OtherLayers.AddOns(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, inventory).Single(l => l.Name == "XR_APILAYER_MBUCCHIA_toolkit") is { State: "warn", Note: "Does not work with Quad Views." }, "not off: the toolkit's warning");
+            // Checks: the turned-off ones get one pass line instead of their warning.
+            var checks = OtherLayers.Checks(profile with { QuadViews = QuadProvider.QuadViewsFoveated }, [toolkit, kneeboard]).ToArray();
+            Require(checks.Single(c => c.Id == "layers-off-for-dcs") is { State: CheckState.Pass, Detail: "OpenXR Toolkit is off for DCS (DCS & headset page). Other games keep it." } && !checks.Any(c => c.Id == "layer-openxr-toolkit") && checks.Any(c => c.Id == "layer-known"), string.Join("; ", checks.Select(c => c.Id)));
+            // Saved only when set: profiles of earlier versions, which refuse unknown keys, stay readable.
+            Require(!JsonData.Serialize(new VrProfile()).Contains("layersOffForDcs") && JsonData.Serialize(profile).Contains("layersOffForDcs"), "written only when set");
+            Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(profile)).LayersOffForDcs.SequenceEqual(profile.LayersOffForDcs), "round trip");
+        });
     }
 }

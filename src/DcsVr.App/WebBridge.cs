@@ -926,8 +926,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { return Reply(id, new { invalidated = true }); }
                     // Off the UI thread: the checks read the applied record (its lock) and the dxgi.dll check hashes files.
                     var draftNow = _profile;
-                    var (issues, foreignDxgi, headsetRefresh, ownQuadViews) = await Task.Run(() => (Issues(), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow)));
-                    return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews, engine = EngineView(draftNow) });
+                    var (issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns) = await Task.Run(() => (Issues(), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow), OtherLayers.AddOns(draftNow, CurrentInventory)));
+                    return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns, engine = EngineView(draftNow) });
                 case "detect":
                     EnsureInteractive();
                     // Proposes a profile from the running headset route and existing tool settings. Nothing is applied
@@ -1566,7 +1566,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             // 3D headphone audio: the pilot's own HRTF sets (the generic one is always there), and whether this build has
             // the pupil shift layer that publishes the head pose.
             // The SOFA converter (DcsVr.Cli hrtf-convert, out of process) ships with every build: nothing is probed here.
-            ownQuadViews = OwnQuadViewsView(_profile), engine = EngineView(_profile), appliedEngine = applied?.Profile is { } appliedFacts ? EngineView(appliedFacts) : null, appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")) };
+            ownQuadViews = OwnQuadViewsView(_profile), addOns = OtherLayers.AddOns(_profile, CurrentInventory), engine = EngineView(_profile), appliedEngine = applied?.Profile is { } appliedFacts ? EngineView(appliedFacts) : null, appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")) };
     }
     /// <summary>The Quad Views summary's facts (GitHub #65): off = Launch DCS turns off the pilot's own Quad Views for DCS
     /// (the planner's rule), installed = one is registered and on in Windows.</summary>
