@@ -2774,7 +2774,7 @@ const FEATURE_GUIDE = [
    gives:'Fewer double images on helmet displays such as the Apache’s IHADSS.',
    expect:'Best covers the whole sharp area. Off restores the 0.7.7 behavior.',
    cost:'Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns.',
-   needs:'Frame generation with Sharp HUD on or off. Does not cover the A-10C’s HMCS.'},
+   needs:'Frame generation with Sharp HUD on or off.'},
   {section:'vr', page:'framegen', name:'Sharp HUD', impact:'Sharper HUD', on:usesHudSymbology,
    gives:'HUD symbols a little crisper in fast motion. Helmet symbols work independently.',
    expect:'A clean HUD while you turn. The symbols update at DCS\'s own HUD rate, about 20 times a second.',

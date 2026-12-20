@@ -495,11 +495,11 @@ window.runWebSmoke = async function(userGuide) {
         check('Helmet guide matches the setting and mentions both Sharp HUD states',guide.length === 1 && guide[0].classList.contains('on') &&
           guide[0].querySelector('.guide-lead').textContent === 'Fewer double images on helmet displays such as the Apache’s IHADSS.' &&
           guide[0].querySelector('.guide-expect').textContent === 'Best covers the whole sharp area. Off restores the 0.7.7 behavior.' &&
-          [...guide[0].querySelectorAll('.guide-meta p')].map(p => p.textContent).join('|') === cost+'|Frame generation with Sharp HUD on or off. Does not cover the A-10C’s HMCS.');
+          [...guide[0].querySelectorAll('.guide-meta p')].map(p => p.textContent).join('|') === cost+'|Frame generation with Sharp HUD on or off.');
         const paragraph = userGuide.replaceAll('**','').split(/\r?\n\s*\r?\n|\r?\n- /).find(p => p.includes('The Helmet symbols setting reduces double images'));
         check('Packaged user guide agrees with Helmet symbols and More',paragraph?.includes('Sharp HUD on or off') &&
           paragraph.includes('Best (default)') && paragraph.replace(' (default)','').replace(/\s+/g,' ').includes(more.textContent) &&
-          paragraph.includes('The A-10C’s HMCS is not covered.'));
+          !paragraph.includes('not covered'));
         guide[0].querySelector('[data-guide-page]').click();
         check('Helmet guide opens the correct page',!$('page-framegen').hidden && row.getClientRects().length);
         for (const sharp of [true,false]) {

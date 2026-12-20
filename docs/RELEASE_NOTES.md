@@ -9,11 +9,13 @@
 - The Helmet symbols setting under Frame generation works with Sharp HUD on or off.
   Best (default) covers the whole sharp area. Faster uses less video memory.
   Off restores the 0.7.7 behavior.
+- It now also covers the A-10C II's HMCS.
 
 ## Fixed
 
 - Double images on the AH-64D’s IHADSS during head turns with 2× frame generation
   (Helmet symbols Best or Faster, GitHub #64).
+- Sharp HUD and Helmet symbols now also work without Quad Views when an eye's image is larger than 4096 pixels.
 - With Quad Views off, your own Quad Views (Quad-Views-Foveated) no longer runs its Turbo mode under frame generation.
   While Turbo is on it is turned off for DCS, as before 0.7.7, and Checks says how to keep it.
 - VectorXR's Quadviews runs again next to its Pivot: with Keep VectorXR head rotation on and Quad Views off, DCS's quad
