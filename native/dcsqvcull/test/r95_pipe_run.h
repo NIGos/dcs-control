@@ -792,7 +792,7 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
           if (k.helmetOnly && !(v & 1)) ++extra;
           ++present;
           if (k.whole && v == 3) notWhole += m.winW != kOW[v] || m.winH != kOH[v];
-          const ViewCheck c = CheckLateView(m, a, A, B, v);
+          const ViewCheck c = CheckLateView(m, a, A, B, v, hw);
           for (size_t i = 0; i < B.F[v].size(); i += 4) lit += B.F[v][i + 1] > 8;
           tex += c.symTex, bad += c.idBad, zero += c.zeroBad, cls += c.clsBad, out += c.outside, oneOff += c.nearOne;
           worst = std::max(worst, c.worst);

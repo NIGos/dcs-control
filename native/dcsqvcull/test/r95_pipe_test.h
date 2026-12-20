@@ -586,7 +586,7 @@ ViewCheck CheckView(const csy::EmissionView& m, const Atl& a, const FrameOut& A,
 }
 
 // E of a late helmet's frame (the 8-bit target's bytes) against the same frame without the symbols, per view.
-ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut& A, const FrameOut& B, int v) {
+ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut& A, const FrameOut& B, int v, bool hw) {
   ViewCheck k;
   for (UINT y = 0; y < kOH[v]; ++y)
     for (UINT x = 0; x < kOW[v]; ++x) {
@@ -617,7 +617,11 @@ ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut
         const double step = e > 0 ? std::ldexp(1.0, std::max(std::ilogb(e), -14) - 10) : 0;
         const int mid = (h.x0 + h.x1) / 2;
         const int stores = inHel && int(x) >= mid && int(x) < mid + 4 ? 2 : 1;  // (the strip both helmet runs draw)
-        k.idBad += d >= half && d > 0.5 * step * stores + 1e-9;
+        // the HUD's texels went through the tone map: the GPU's own rounding of that frame may be one code off (CheckView)
+        const double code = hw && !inHel ? 1.5 * std::max(b < 255 ? Dec8(uint8_t(b + 1)) - Dec8(uint8_t(b)) : 0.0,
+                                                          b > 0 ? Dec8(uint8_t(b)) - Dec8(uint8_t(b - 1)) : 0.0)
+                                       : half;
+        k.idBad += d >= code && d > 0.5 * step * stores + 1e-9;
         k.nearOne += d >= half;
       }
     }
