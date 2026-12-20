@@ -1,7 +1,7 @@
 // Unload menu hangar in flight: DCS keeps the VR main menu's scene (a hangar with an aircraft) loaded during a mission.
 // Scripts/UI/ManagerDemoScene.lua changes that scene through a function of DCS's menu state, which the hooks' own Lua
 // state does not have. This calls what that function calls, HMDUtils::UI_VRScene::changeScene (exported by
-// Visualizer.dll), on the same thread: an empty scene when the simulation starts, the menu's own when it stops. Nothing
+// Visualizer.dll), on the same thread: an empty scene when a mission begins to load, the menu's own when it ends. Nothing
 // is patched or hooked and no DCS file changes. The scene object and its path are found from the one place in
 // Visualizer.dll that calls changeScene; where the code there is not the expected one, nothing is touched.
 #pragma once

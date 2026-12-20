@@ -257,7 +257,7 @@ end
 
 -- Unload menu hangar in flight (docs/INTERFACE.md): DCS keeps the VR main menu's hangar and its aircraft loaded during a
 -- mission. With the option on, DCS Control puts an empty scene next to the module, and the module gives it to DCS when
--- the simulation starts and the menu's own scene again when it stops (src/menu_scene.h: DCS's own function for a change
+-- a mission begins to load (before DCS's own clean-up there) and the menu's own scene again when it ends (src/menu_scene.h: DCS's own function for a change
 -- of the menu theme, which this Lua state does not have). No DCS file changes; the module's log says what was done.
 local function menuHangar()
   if not isFile(lfs.writedir() .. [[Scripts\DcsQvCull\empty-menu-scene.lua]]) then return end
@@ -268,18 +268,20 @@ local function menuHangar()
   if not ok or not out or not back then say(log.WARNING, 'kept: the native module does not have it') return end
   local away = false
   local cb = {}
-  function cb.onSimulationStart()
+  function cb.onMissionLoadBegin()
     if away then return end
     local okS, done = pcall(out)
     away = okS and done == true
     if away then say(log.INFO, 'unloaded for the mission') else say(log.WARNING, 'kept (DcsQvCull.log says why)') end
   end
+  cb.onSimulationStart = cb.onMissionLoadBegin  -- a mission that did not announce its loading
   function cb.onSimulationStop()
     if not away then return end
     away = false
     local okS, done = pcall(back)
     if okS and done then say(log.INFO, 'loaded again') else say(log.ERROR, 'not loaded again (DcsQvCull.log says why)') end
   end
+  cb.onNetDisconnect = cb.onSimulationStop  -- a server left before its mission started
   local okC, err = pcall(DCS.setUserCallbacks, cb)
   if okC then say(log.INFO, 'ready') else say(log.ERROR, 'kept: no simulation callbacks: ' .. tostring(err)) end
 end

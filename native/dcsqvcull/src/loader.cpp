@@ -583,7 +583,7 @@ extern "C" __declspec(dllexport) int DcsQvCull_Agl(void* ls) {
   return 0;
 }
 
-// Unload menu hangar in flight (menu_scene.h): the hook's onSimulationStart / onSimulationStop, while the empty scene's
+// Unload menu hangar in flight (menu_scene.h): the hook's onMissionLoadBegin / onSimulationStop, while the empty scene's
 // file is next to this module. Return true when the scene is now the one asked for; the log says why not.
 namespace {
 int MenuScene(void* ls, bool out) {
