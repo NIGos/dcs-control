@@ -10794,7 +10794,7 @@ Test("E2E: VectorXR's Quadviews turned on or off after a launch changes DCS's qu
     var f = E2e("vxr-quad");
     AtomicFile.WriteText(f.Options, E2eLua.Contains("openxr_quadView") ? new LuaOptions(E2eLua).SetLiteral(["VR", "openxr_quadView"], "false") : throw new InvalidOperationException("the fixture's options.lua names no quad views option"));
     var dll = Make("e2e/vxr-quad/vxr/layer.dll", "fixture");
-    var manifest = Make("e2e/vxr-quad/vxr/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + VectorXr.LayerName + "\",\"library_path\":\".\\\\layer.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"x\",\"disable_environment\":{\"" + VectorXr.DisableVariable + "\":\"1\"}}}");
+    var manifest = Make("e2e/vxr-quad/vxr/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + VectorXr.LayerName + "\",\"library_path\":\".\\\\layer.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"x\",\"disable_environment\":\"" + VectorXr.DisableVariable + "\"}}");
     var config = Path.Combine(root, "e2e/vxr-quad/settings.json"); var reads = 0;
     void Quad(bool on) => AtomicFile.WriteText(config, "{\"version\":3,\"applications\":[{\"id\":\"dcs\",\"match\":{\"exe\":\"DCS.exe\"}}],\"modules\":{\"pivotxr\":{\"enabled\":true},\"quadviews\":{\"enabled\":" + (on ? "true" : "false") + "}}}");
     InventorySnapshot Now() => E2eInventory(f) with { Layers = [new("HKLM", manifest, true, VectorXr.LayerName, dll, true)] };
