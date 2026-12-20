@@ -19,6 +19,7 @@ local function session(opts)
   local env = setmetatable({}, {__index = _G})
   env._G = env
   env.lfs = {writedir = function() return 'SG\\' end, attributes = function(p) return files[p] and 'file' or nil end}
+  env.os = setmetatable({getenv = function(n) if n == 'DCSC_MONITOR_START' then return opts.monitor end end}, {__index = os})
   env.io = {open = function() return nil end}
   env.package = {loaded = {}, loadlib = function() return nil, 'none' end}
   env.log = {INFO = 1, WARNING = 2, ERROR = 3, write = function(_, level, m) table.insert(s.logs, level .. ' ' .. m) end}
@@ -79,6 +80,10 @@ check(s.ok and #s.loads == 0 and s.logged("menu's scene is not known"), 'menu sc
 s = session({on = true, fail = true})
 s.call('onSimulationStart') s.call('onSimulationStop')
 check(s.ok and #s.loads == 0 and s.logged('not unloaded'), 'a refusal is logged and nothing is restored')
+
+s = session({on = true, monitor = '1'})
+s.call('onSimulationStart') s.call('onSimulationStop')
+check(s.ok and #s.loads == 0 and not s.logged('menu hangar'), 'Launch in 2D: nothing is touched')
 
 print(string.format('%d checks, %d failed', checks, fails))
 os.exit(fails == 0 and 0 or 1)

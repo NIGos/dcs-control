@@ -29,6 +29,7 @@ bool Contains(const csy::EmissionView& m, const cmask::sym::Box& b) {
 
 void Test(D3D_DRIVER_TYPE drv, bool hw) {
   Pipe p;
+  const auto lateRuns0 = cmask::sym::g_lateRuns.load();  // (a second run, on the GPU, starts from the first one's count)
   if (!MakeRig(p.r, drv)) {
     Check(false, "R95 pipeline: device, HDR / LDR targets, DCS's tone map and symbol shaders, our colour objects");
     p.r.Release();
@@ -725,7 +726,7 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
   {
     namespace sy = cmask::sym;
     char what[500];
-    Check(sy::g_lateRuns.load() == 0 && !sy::g_lp.tex,
+    Check(sy::g_lateRuns.load() == lateRuns0 && !sy::g_lp.tex,
           "late helmet: none of the earlier cases (helmets in OverlayHDRPass) took a run or made its texture");
     struct Case {
       const char* name;
@@ -815,11 +816,12 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     for (int f = 0; f < 14; ++f) Frame(p, dt++);
     bool part0 = true, part1 = false;
     const int all = views(0, &part0);
-    p.nvgPass = true;
-    views(0, &part1);
-    p.nvgPass = false;
-    printf("     (late helmet with a HUD: %d views, partial %d; a pass before the tone map of view 2: partial %d)\n", all, part0, part1);
+    p.nvgPass = true, p.nvgView = 3;  // a view the late helmet is drawn in
+    const int kept = views(0, &part1);
+    p.nvgPass = false, p.nvgView = 2;
+    printf("     (late helmet with a HUD: %d views, partial %d; a pass before the tone map of view 3: %d views, partial %d)\n", all, part0, kept, part1);
     Check(all == 4 && !part0, "late helmet with the HUD's E: four views, not partial");
+    Check(kept == 4 && part1, "late helmet where the HUD's E is missing: the helmet's view stays present, the slot partial");
     p.lateHelmet = p.preDlss = p.lateScene = false;
     cmask::ConfigureSymbology(true, true, false, false);
     sy::NoteMissionEvent();

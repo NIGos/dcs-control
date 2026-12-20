@@ -50,7 +50,7 @@ public static class OwnQuadTurbo
         if (runtime.Contains("Varjo", StringComparison.Ordinal)) return false; // the layer never runs it there, whatever the files say
         var on = true;
         foreach (var file in new[] { folder is null ? null : Path.Combine(folder, "settings.cfg"), UserSettingsProvider() })
-            if (file is not null && ReadText(file) is { } text) on = Apply(text, runtime, on);
+            if (file is not null && PilotSettings.Read("turbo|" + file, () => ReadText(file)) is { } text) on = Apply(text, runtime, on);
         return on;
     }
 

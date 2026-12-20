@@ -599,6 +599,16 @@ Test("Leftovers: DCS Control's files without a record go, the pilot's chained dx
     Require(File.Exists(Path.Combine(module, "report_1.txt")) && !Directory.Exists(Path.Combine(module, "payload")) && !File.Exists(Path.Combine(module, "DcsQvCull.ini")), "An unknown file keeps its folder; the emptied payload folder goes");
     Require(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Count == 0, "A second pass finds nothing");
 });
+Test("Leftovers: the empty menu scene goes too (its presence alone turns Unload menu hangar on); a scene of the pilot's stays", () =>
+{
+    var f = LeftoverFixture("menu-scene");
+    var scene = Path.Combine(f.SavedGames, "Scripts", "DcsQvCull", ConfigurationWriters.EmptyMenuScene);
+    AtomicFile.WriteText(scene, "-- my own scene");
+    Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Any(l => l.Path == scene), "not ours");
+    AtomicFile.WriteText(scene, ConfigurationWriters.EmptyMenuSceneText());
+    Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [scene]).Any(l => l.Path == scene), "recorded: the record's");
+    Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []), _ => { }).Count == 0 && !File.Exists(scene), "removed");
+});
 Test("Leftovers: a Cheeky, ReShade or file the pilot installed, and anything the record lists, is never a leftover", () =>
 {
     var f = LeftoverFixture("foreign");
@@ -6739,7 +6749,9 @@ Test("Launch in 2D: the same contract and environment, the profile stays applied
     var f = LaunchFixture("in-2d"); var before = f.Service.Originals.ReadCurrent()!.Entries.ToDictionary(e => e.Path, e => Hashing.FileSha256(e.Path));
     var vr = f.Service.PrepareLaunchApplied(); var flat = f.Service.PrepareLaunchApplied(in2D: true);
     Require(vr.FileName == flat.FileName && vr.WorkingDirectory == flat.WorkingDirectory && !flat.UseShellExecute, "same executable and folder");
-    Require(vr.Environment.Count == flat.Environment.Count && vr.Environment.All(p => flat.Environment[p.Key] == p.Value), "same environment");
+    Require(!vr.Environment.ContainsKey(LaunchArguments.MonitorVariable) && flat.Environment[LaunchArguments.MonitorVariable] == "1", "the engine hook is told of the monitor start");
+    Require(File.ReadAllText(Path.Combine(workspace, "native/dcsqvcull/lua/DcsQvCull.lua")).Contains("os.getenv('" + LaunchArguments.MonitorVariable + "')"), "by the name the hook reads");
+    Require(vr.Environment.Count == flat.Environment.Count - 1 && vr.Environment.All(p => flat.Environment[p.Key] == p.Value), "otherwise the same environment");
     Require(!vr.ArgumentList.Contains(LaunchArguments.ForceDisableVr) && flat.ArgumentList.Last() == LaunchArguments.ForceDisableVr, "only the 2D start gets the switch");
     Require(!flat.ArgumentList.Contains(LaunchArguments.ForceEnableVr) && flat.ArgumentList.Count(a => a.StartsWith("--force_", StringComparison.Ordinal)) == 1, "never both force switches");
     var inventory = new InventorySnapshot { DcsExecutable = f.Exe, OptionsPath = f.Options, PimaxRuntime = f.Runtime };
@@ -10777,6 +10789,35 @@ Test("E2E: Ultraleap turned on or off in Windows after a launch is a change Laun
     Require(f.Service.SyncApplied(profile, With(false)).Kind == LaunchSyncKind.Unchanged);
     Require(f.Service.RestoreOriginals().Complete);
 });
+Test("E2E: VectorXR's Quadviews turned on or off after a launch changes DCS's quad views option at the next one, with the same layers (GitHub #82)", () =>
+{
+    var f = E2e("vxr-quad");
+    AtomicFile.WriteText(f.Options, E2eLua.Contains("openxr_quadView") ? new LuaOptions(E2eLua).SetLiteral(["VR", "openxr_quadView"], "false") : throw new InvalidOperationException("the fixture's options.lua names no quad views option"));
+    var dll = Make("e2e/vxr-quad/vxr/layer.dll", "fixture");
+    var manifest = Make("e2e/vxr-quad/vxr/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + VectorXr.LayerName + "\",\"library_path\":\".\\\\layer.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"x\",\"disable_environment\":{\"" + VectorXr.DisableVariable + "\":\"1\"}}}");
+    var config = Path.Combine(root, "e2e/vxr-quad/settings.json"); var reads = 0;
+    void Quad(bool on) => AtomicFile.WriteText(config, "{\"version\":3,\"applications\":[{\"id\":\"dcs\",\"match\":{\"exe\":\"DCS.exe\"}}],\"modules\":{\"pivotxr\":{\"enabled\":true},\"quadviews\":{\"enabled\":" + (on ? "true" : "false") + "}}}");
+    InventorySnapshot Now() => E2eInventory(f) with { Layers = [new("HKLM", manifest, true, VectorXr.LayerName, dll, true)] };
+    string? Option() => new LuaOptions(File.ReadAllText(f.Options)).Get("VR", "openxr_quadView");
+    var noConfig = VectorXr.ConfigPathProvider; VectorXr.ConfigPathProvider = () => { reads++; return config; };
+    try
+    {
+        var profile = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-vxr", Name = "VectorXR", QuadViews = QuadProvider.None, KeepVectorXrHeadRotation = true, RefreshFromHeadset = false });
+        Quad(false);
+        Require(f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Applied && f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Unchanged, "applied once");
+        Require(Option() == "false", "Quadviews off: the option as it was: " + Option());
+        reads = 0; f.Service.Preview(profile, Now());
+        Require(reads == 1, "one plan reads VectorXR's settings once: " + reads);
+        Quad(true);
+        var on = f.Service.SyncApplied(profile, Now());
+        Require(on.Kind == LaunchSyncKind.Applied && on.Message.Contains("quad views option") && Option() == "true", on.Message + " " + Option());
+        Require(f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Unchanged, "once");
+        Quad(false);
+        Require(f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Applied && Option() == "false", "off again: " + Option());
+        Require(f.Service.RestoreOriginals().Complete);
+    }
+    finally { VectorXr.ConfigPathProvider = noConfig; }
+});
 Test("Launch DCS's layer comparison: same layers unchanged, a moved order or another disabled registration is a change", () =>
 {
     Dictionary<string, string> Env(string layers, params string[] disabled) { var e = new Dictionary<string, string> { ["XR_ENABLE_API_LAYERS"] = layers, ["XR_API_LAYER_PATH"] = "x", ["DCSVR_QUAD_FOCUS"] = "0" }; foreach (var d in disabled) e[d] = "1"; return e; }
@@ -10785,6 +10826,7 @@ Test("Launch DCS's layer comparison: same layers unchanged, a moved order or ano
     Require(ControlService.LayerChange(Env("a;b"), focus) is null, "other variables are not layers");
     Require(ControlService.LayerChange(Env("q;o;XR_APILAYER_ULTRALEAP_hand_tracking"), Env("q;XR_APILAYER_ULTRALEAP_hand_tracking;o")) == "the OpenXR layers registered in Windows changed", "0.7.0's order");
     Require(ControlService.LayerChange(Env("q"), Env("q", "DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking")) is not null, "a registration now turned off for DCS");
+    Require(ControlService.LayerChange(Env("q"), Env("q", "QV_OFF")) is null && ControlService.LayerChange(Env("q"), Env("q", "QV_OFF"), ["QV_OFF"]) is not null, "a disable variable the manifest named its own way");
     Require(ControlService.LayerChange(null, Env("q")) is not null, "no record");
 });
 Test("E2E: the CLI's apply, launch-check and restore write exactly what the app writes", () =>

@@ -251,6 +251,8 @@ end
 local function menuHangar()
   local empty = lfs.writedir() .. [[Scripts\DcsQvCull\empty-menu-scene.lua]]
   if not isFile(empty) then return end
+  local okE, monitor = pcall(function() return os.getenv('DCSC_MONITOR_START') end)
+  if okE and monitor == '1' then return end  -- Launch in 2D: DCS shows no VR menu
   local function say(level, msg) log.write('DcsQvCull', level, 'menu hangar: ' .. msg) end
   local manager = package.loaded['ManagerDemoScene']
   if type(manager) ~= 'table' then

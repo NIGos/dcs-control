@@ -41,6 +41,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     {
         // Optimizations only: none of the VR settings the profile keeps for later is deployed.
         profile = profile.ForLaunch();
+        // VectorXR's and the pilot's own Quad Views settings are read once for the whole plan: their app may save them
+        // while it is built, and DCS's option and the layer chain must follow the same values.
+        using var pilotSettings = PilotSettings.Once();
         var issues = ProfileValidation.Validate(profile, inventory);
         var errors = issues.Where(i => i.Severity == IssueSeverity.Error).ToArray();
         if (errors.Length > 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors.Select(i => i.Message)));
@@ -604,7 +607,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
 
     /// <summary>The variable that turns off this Quad-Views-Foveated registration for one process; null for any other
     /// layer, one off in Windows, or one that names none.</summary>
-    private static string? OwnQuadViewsDisable(LayerFact layer)
+    internal static string? OwnQuadViewsDisable(LayerFact layer)
     {
         if (!layer.Enabled || !layer.LibraryExists || !string.Equals(layer.Name, QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)) return null;
         try { return File.Exists(layer.ManifestPath) ? GazeBridge.DisableVariable(File.ReadAllText(layer.ManifestPath)) : null; }

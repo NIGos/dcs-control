@@ -41,7 +41,7 @@ inline bool LoadDcsFlat(DcsFlat& out) {
   const std::vector<shsrc::Source> all = shsrc::Sources();
   std::string from;
   shsrc::Find(all, [&](const std::wstring& path) {
-    std::vector<uint8_t> b;
+    std::vector<uint8_t> b, vs, ps;  // (taken only when this one file has both)
     if (!pep::ReadFileBytes(path, b, 64ull << 20) || !SpeedtreeShadowKey(Meta2Key(b.data(), b.size()))) return false;
     for (size_t p = 0; p + 32 <= b.size();) {
       const uint8_t* d = static_cast<const uint8_t*>(memchr(b.data() + p, 'D', b.size() - p));
@@ -52,11 +52,12 @@ inline bool LoadDcsFlat(DcsFlat& out) {
         p = o + 1;
         continue;
       }
-      if (out.vs.empty() && memcmp(d + 4, vsSum, 16) == 0) out.vs.assign(d, d + size);
-      if (out.ps.empty() && memcmp(d + 4, psSum, 16) == 0) out.ps.assign(d, d + size);
+      if (vs.empty() && memcmp(d + 4, vsSum, 16) == 0) vs.assign(d, d + size);
+      if (ps.empty() && memcmp(d + 4, psSum, 16) == 0) ps.assign(d, d + size);
       p = o + size;
     }
-    if (out.vs.empty() || out.ps.empty()) return false;
+    if (vs.empty() || ps.empty()) return false;
+    out.vs = std::move(vs), out.ps = std::move(ps);
     const std::wstring nm = path.substr(path.rfind(L'\\') + 1);
     out.where.assign(nm.begin(), nm.end());
     return true;

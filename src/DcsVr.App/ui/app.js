@@ -1575,20 +1575,20 @@ function renderEngine() {
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
   const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
-    || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile)));
+    || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile) || usesMenuHangarUnload(profile)));
   const pending = profile && moduleUsed !== (s.state !== 'not-installed') ? `<p class="fine">${moduleUsed ? 'Launch DCS installs it with this profile.' : 'Launch DCS removes it with this profile.'}</p>` : '';
   const frameGenOn = Boolean(profile && profile.frameGen !== 'Off' && !profile.desktop);
   // Every feature VrProfile.UsesEngineModule counts: frame generation takes the cockpit outline, depth and motion from it.
   const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Visual realism' : null, usesFarDepth(profile) ? 'Far depth' : null,
     frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null,
-    usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null].filter(Boolean) : [];
+    usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null, usesMenuHangarUnload(profile) ? 'Unload menu hangar' : null].filter(Boolean) : [];
   const users = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
   const nothing = engineFacts(profile)?.nothingToRun ? '<p class="fine">No part is on, so Engine Optimizations have nothing to run. Turn a part on to use them.</p>' : '';
   const perceptionOnly = profile && !engineRuns(profile) && users ? `<p class="fine">Used by ${users} only: none of the optimizations run, and there is no test suite.</p>` : '';
   const devNote = engineRuns(profile) && profile.engineDevMode ? '<p class="pimax-note warn">Developer mode is on: DCS loads the module and its settings from the developer paths, not the ones this release installs. Turn it off on the left for normal flying.</p>' : '';
   box.innerHTML = devNote + `<div class="engine-state ${escape(s.state)}"><b>${escape(ENGINE_STATE[s.state] || s.state)}</b><span>${escape(s.summary)}</span></div>${pending}${nothing}${perceptionOnly}`
     + s.warnings.map(w => `<p class="pimax-note warn">${escape(w)}</p>`).join('')
-    + (s.suiteRunning ? '<p class="pimax-note">The test suite is running in DCS. Keep the view still (in VR, keep the headset on); it takes about 7 minutes.</p>' : '')
+    + (s.suiteRunning ? '<p class="pimax-note">The test suite is running in DCS. Keep the view still (in VR, keep the headset on); it takes about 2 minutes.</p>' : '')
     + `<dl class="pimax-values">${cpuOpt}${report}</dl>` + shaderRows();
   $('engineSuite').disabled = busy || s.state !== 'loaded' || s.suiteRunning || !engineRuns(profile) || state?.appliedEngineRuns === false;
   $('engineReport').disabled = busy || !s.lastReport;
@@ -1677,6 +1677,8 @@ const usesDlssImprovements = p => Boolean(p.dlssImprovements);
 /** The CPU optimizations run, with or without Engine Optimizations (VrProfile.UsesCpuOpt). */
 /** Low-power frame pacing (AMD): shown with Developer options or while on (options review 2026-12-02). */
 const lowPowerPacerShown = p => Boolean(p.developerOptions || p.engineCpuOptLowPowerPacer);
+/** VrProfile.UsesMenuHangarUnload. */
+const usesMenuHangarUnload = p => Boolean(p.unloadMenuHangar && !p.desktop);
 const usesCpuOpt = p => Boolean(p.engineCpuOptInflate || p.engineCpuOptTerrain || p.engineCpuOptGroundRoutes || p.engineCpuOptLowPowerPacer || (p.engineCpuOptSoundCull && !p.binauralAudio));
 const usesDlssPart = (p, part) => Boolean(p[part] && usesDlssImprovements(p));
 /** A part of DLSS improvements runs (VrProfile.UsesAnyDlssImprovement). */
@@ -2081,7 +2083,9 @@ function updateControls() {
     view.style.setProperty('--cell', cell(e.periphery)); $('focusBox').style.setProperty('--cell', cell(e.focus));
     $('focusBox').classList.toggle('round', Boolean(profile.quadRoundFocus));
     // No room above the area (a tall focus, as on the Quest 3): its label goes inside, below the periphery's.
-    $('focusBox').classList.toggle('tall', 50 - e.offset*50 - e.h*50 < 20);
+    { const top = 50 - e.offset*50 - e.h*50; $('focusBox').classList.toggle('tall', top < 20);
+      // An area that reaches past the view's top edge is clipped there: its label keeps to the visible part.
+      $('focusBox').style.setProperty('--label-top', top < 0 ? `calc(${num(-top/(e.h*100)*100)}% + 22px)` : '22px'); }
     $('coverageFocus').textContent = `Focus ${Math.round(e.w*100)}% × ${Math.round(e.h*100)}% · ${x(e.focus)}×`;
     $('coveragePeriphery').textContent = `Periphery · ${x(e.periphery)}×`;
     // The cross is where you look (or the center of the view); a vertical offset puts the focus area below or above it.

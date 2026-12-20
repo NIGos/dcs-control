@@ -255,13 +255,13 @@ struct Pipe {
   bool flight = false;
   int vpCut = 0;
   bool hudOn = true, helmetOn = true, mfdOn = true, nvgPass = false;
+  int nvgView = 2;          // the view nvgPass is put in
   bool hasHelmet = true;
   bool lateHelmet = false;  // the helmet drawn in OverlayLDRPass, after the tone map (A-10C II, OH-58D)
   bool preDlss = false;     // HUD_MFD_after_DLSS = false: OverlayHDRPassDLSS instead of OverlayHDRPass
   bool lateScene = false;   // a gradient in the 8-bit target (the fixture's stock tone map draws plain magenta)
   int lateCut = 0;          // the OverlayLDRPass's viewport smaller by this much (a box that is not the view's)
   int lateLost = 0;         // records after which the target was not bound as DCS left it
-  float alphaBefore = 0;  // (unused: the scene's alpha is 0)
   double yaw = 0;
   cmask::XrFrameInfo xi{};
   bool readback = false;
@@ -392,7 +392,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
       OnBoundary(&p.hist, true, 0);
       OnBoundary(&p.hist, false, 0);
     }
-    if (p.nvgPass && v == 2) {  // a pass of unknown effect between the overlay and the tone map
+    if (p.nvgPass && v == p.nvgView) {  // a pass of unknown effect between the overlay and the tone map
       OnBoundary(&p.nvg, true, 0);
       OnBoundary(&p.nvg, false, 0);
     }

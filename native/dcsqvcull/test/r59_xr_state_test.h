@@ -20,6 +20,9 @@ void Run() {
                            "XrEventDataSessionStateChanged: state XR_SESSION_STATE_READY->";
   append("2026-10-17 09:59:59.000 INFO    EDCORE (Main): start\n", L"wb");
   append(line + "XR_SESSION_STATE_SYNCHRONIZED session=1 time=1\n" + line + "XR_SESSION_STATE_FOCUSED\r\n");
+  XrStateTail none;
+  Check(none.Poll(path + L".missing") == "unread" && !XrStateMeasurable("unread"),
+        "xr state: a log that cannot be opened is not a monitor: the suite waits");
   XrStateTail t;
   const std::string s0 = t.Poll(path);
   // A long, log-heavy session: 5 MB more without a state change.

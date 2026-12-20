@@ -18,9 +18,11 @@ public static class ConfigurationWriters
     internal const string CpuOptLog = "DcsCpuOpt.log";
     /// <summary>The scene Unload menu hangar loads while a mission runs, next to the engine module (the hook looks for it).</summary>
     internal const string EmptyMenuScene = "empty-menu-scene.lua";
+    /// <summary>How that file starts: proof that one found without a record is DCS Control's (<see cref="Leftovers"/>).</summary>
+    internal const string EmptyMenuSceneMark = "-- Written by DCS Control (Unload menu hangar in flight)";
     /// <summary>A DCS menu scene with a camera and nothing to draw: no model, so none is kept loaded.</summary>
-    internal static string EmptyMenuSceneText() => """
-        -- Written by DCS Control (Unload menu hangar in flight): the VR menu's scene while a mission runs, without models.
+    internal static string EmptyMenuSceneText() => EmptyMenuSceneMark + """
+        : the VR menu's scene while a mission runs, without models.
         -- DCS loads the menu's own scene again when the mission ends.
         package.path = package.path .. ';./Scripts/DemoScenes/?.lua;'
         local sceneEnvironment = require('demosceneEnvironment')
@@ -425,7 +427,7 @@ public static class ConfigurationWriters
         ; Written by DCS Control for the applied profile; edits here are replaced the next time it is applied.
         ; DcsQvCull re-reads this file every second while DCS runs. Only the settings that follow the profile are
         ; written; every other key takes the module's built-in default.
-        ; Ctrl+Alt+F11 in the cockpit: about 3 minutes of A/B, all optimizations OFF (parts off, module loaded) against ON, written to
+        ; Ctrl+Alt+F11 in the cockpit: about 2 minutes of A/B, all optimizations OFF (parts off, module loaded) against ON, written to
         ; report_*.txt and bench_*.csv next to this file. Nothing runs until the key is pressed.
         ; DcsQvCull.log: a perf line every 10 s (fps, frame times, CPU- or GPU-bound), VRAM every 60 s.
 

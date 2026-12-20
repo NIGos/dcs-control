@@ -112,7 +112,7 @@ public static class VectorXr
         profile = profile.ForLaunch();
         return profile.KeepsVectorXr && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && Installed(inventory)
             && HandTrackingLayer.PlanFor(inventory, LayerName).Load is not null
-            && ReadSettings(ConfigPathProvider(), inventory.DcsExecutable ?? "DCS.exe").OtherModules.Contains(QuadviewsTitle);
+            && PilotSettings.Read("vectorxr", () => ReadSettings(ConfigPathProvider(), inventory.DcsExecutable ?? "DCS.exe")).OtherModules.Contains(QuadviewsTitle);
     }
 
     /// <summary>The Checks entries about VectorXR for <paramref name="profile"/> (VR profiles only).</summary>
