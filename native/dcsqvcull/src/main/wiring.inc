@@ -817,6 +817,20 @@ bool RecycleGuardReady(const char* who) {
   return false;
 }
 
+// The suite's recorder phases start a recorder themselves: under the same check (the hooks installed for it, up to 5 s).
+bool RecycleGuardForPhase(const char* who) {
+  for (int i = 0; i < 20 && frameheap::g_state.load() == 0; ++i) {
+    frameheap::Install();
+    if (frameheap::g_state.load() == 0) Sleep(250);
+  }
+  if (RecycleGuardReady(who)) return true;
+  Log("  %s not available: the frame-heap reset hooks are not installed (state %d)", who, frameheap::g_state.load());
+  return false;
+}
+
+// G-buffer batching as it runs (it needs ShadowInstancing). The recorders stay off with it.
+inline bool GbBatchingOn(const Config& c) { return c.gbufferBatch && c.shadowInst; }
+
 void ApplyShadowRecorder() {
   const perfgov::StageSettings gs = perfgov::ForStage(g_govStage.load(), g_cfg.shadowRecorderSplit,
                                                       static_cast<uint32_t>(g_cfg.gbufferRecorderHelpers));
@@ -828,7 +842,7 @@ void ApplyShadowRecorder() {
   shrec::g_instancing = g_cfg.shadowRecorderInstancing;
   shrec::g_nest = g_cfg.shadowRecorderNest || g_cfg.smallGpuBundle;  // perf audit A6 b (the bundle: every built A6 item)
   defrec::g_allowEmulatedLists = g_cfg.recordersEmulatedLists;       // read by Install
-  const bool on = g_cfg.shadowRecorder && !g_engineOff.load() && !gs.pause && !(g_cfg.gbufferBatch && g_cfg.shadowInst);
+  const bool on = g_cfg.shadowRecorder && !g_engineOff.load() && !gs.pause && !GbBatchingOn(g_cfg);
   if (on && frameheap::g_state.load() == 0) frameheap::Install();  // the workers' recycled-heap check needs the generation
   // Its keys are collected and compiled for it, also with ShadowInstancing off.
   if (on != shadowinst::g_onRec.load() || (on && shadowinst::g_state.load() == 0)) shadowinst::SetOnRec(on);
@@ -858,7 +872,7 @@ void ApplyGBufferRecorder() {
   gbrec::g_cockpit = g_cfg.gbufferRecorderCockpit;
   gbrec::g_byOrdinal = g_cfg.gbufferRecorderByOrdinal;
   defrec::g_allowEmulatedLists = g_cfg.recordersEmulatedLists;  // read by Install
-  const bool on = g_cfg.gbufferRecorder && !g_engineOff.load() && !gs.pause && !g_cfg.gbufferBatch;
+  const bool on = g_cfg.gbufferRecorder && !g_engineOff.load() && !gs.pause && !GbBatchingOn(g_cfg);
   // The frame-heap reset hooks (pass-through unless [Model] FrameHeapSlabs): the
   // workers' recycled-memory check needs the generation (retried every second).
   if (on && frameheap::g_state.load() == 0) frameheap::Install();

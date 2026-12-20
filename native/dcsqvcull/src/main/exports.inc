@@ -269,7 +269,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   drained &= shrec::Shutdown();      // recorder chain out, its worker joined, before batching's shutdown
   PassThroughAfterStop();  // timer cache, frame heap and alloc slabs: our leftover hooks pass through
   timercache::g_stopUpdater = true;
-  const bool gbDrained = gbbatch::Shutdown();  // G-buffer batching callbacks first
+  const bool gbDrained = gbbatch::Shutdown(drained);  // G-buffer batching callbacks first (the recorder uses its context)
   if (gbDrained) gbverify::Shutdown();  // else a pass (maybe inside Verify) still uses its copies
   drained &= gbDrained;
   directupload::Shutdown();  // waits for mapped pages to be restored; before the update hook goes

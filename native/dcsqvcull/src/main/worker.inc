@@ -610,11 +610,6 @@ DWORD WINAPI WorkerThread(void*) {
       lastCfg = now;
       ftl::TaskScope ts(ftl::kTConfig);
       LoadConfig(false);
-      // An ini reload during a benchmark / suite held its Apply chain (config_load.inc): applied once now.
-      if (!po && !g_benchRunningFlag.load() && g_applyPending.exchange(false)) {
-        Log("config: applying the ini changes held while the benchmark ran");
-        ApplyLoadedConfig(g_cfg);
-      }
       {
         // 3D audio turned on Live while its control thread is not running (it starts only with [Audio] Binaural=1):
         // looked at only when the ini was reloaded, the thread started once.

@@ -307,7 +307,12 @@ local function menuHangar()
     local okS, err = pcall(real, menu)
     if okS then say(log.INFO, 'loaded again') else say(log.ERROR, 'not loaded again: ' .. tostring(err)) end
   end
-  pcall(DCS.setUserCallbacks, cb)
+  local okC, err = pcall(DCS.setUserCallbacks, cb)
+  if not okC then
+    base.setMainVRSceneTheme = real
+    say(log.ERROR, 'kept: no simulation callbacks: ' .. tostring(err))
+    return
+  end
   say(log.INFO, 'ready')
 end
 if DCS and type(DCS.setUserCallbacks) == 'function' and log and type(log.write) == 'function' then

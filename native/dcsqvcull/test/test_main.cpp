@@ -2180,6 +2180,28 @@ int main(int argc, char** argv) {
         const bool reread = g_iniReloads.load() == r7 + 1 && g_colorCfg.mode == 2;
         Check(lk != INVALID_HANDLE_VALUE && before && kept && reread,
               "D3: an unreadable ini at a reload keeps the last settings; read again at the next tick");
+        // 8. The same at the start: no engine optimization by the keys' defaults.
+        const int tries = g_iniStartTries;
+        g_iniStartTries = 2;
+        lk = CreateFileW(iniPath, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        LoadConfig(true);
+        const bool engineStaysOut = g_perceptionOnly.load() && !g_cfg.shadowInst;
+        if (lk != INVALID_HANDLE_VALUE) CloseHandle(lk);
+        LoadConfig(true);
+        g_iniStartTries = tries;
+        Check(lk != INVALID_HANDLE_VALUE && engineStaysOut && !g_perceptionOnly.load() && g_cfg.shadowInst,
+              "an ini that cannot be read at the start: the engine's optimizations stay out; read as usual otherwise");
+        // 9. During a benchmark nothing of the configuration moves; the change is read when it has ended.
+        writeIni("[Prefetch]\nMode=off\n[Model]\nShadowInstancing=0\n");
+        bumpIni();
+        const uint64_t r9 = g_iniReloads.load();
+        g_benchRunningFlag = true;
+        LoadConfig(false);
+        const bool held = g_cfg.shadowInst && g_iniReloads.load() == r9;
+        g_benchRunningFlag = false;
+        LoadConfig(false);
+        Check(held && !g_cfg.shadowInst && g_iniReloads.load() == r9 + 1,
+              "an ini change during a benchmark is read after it, the configuration unchanged until then");
       }
       // Dev mode: [Dev] IniPath replaces the deployed ini, and is watched too.
       {

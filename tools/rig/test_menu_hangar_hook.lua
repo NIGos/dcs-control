@@ -28,7 +28,10 @@ local function session(opts)
     return nil, 'none'
   end}
   env.log = {INFO = 1, WARNING = 2, ERROR = 3, write = function(_, level, m) table.insert(s.logs, level .. ' ' .. m) end}
-  env.DCS = {setUserCallbacks = function(cb) table.insert(s.cbs, cb) end}
+  env.DCS = {setUserCallbacks = function(cb)
+    if opts.noCallbacks and cb.onSimulationStart then error('no callbacks') end
+    table.insert(s.cbs, cb)
+  end}
   if not opts.noFn then
     env.setMainVRSceneTheme = function(p) if opts.fail then error('refused') end table.insert(s.loads, p) end
   end
@@ -36,6 +39,7 @@ local function session(opts)
     local base, curDirSkins = env, 'theme'
     env.package.loaded.ManagerDemoScene = {setSkin = function(d) curDirSkins = d base.setMainVRSceneTheme(d .. '/x.lua') end}
   end
+  s.theme = env.setMainVRSceneTheme
   env.require = function(n) if env.package.loaded[n] then return env.package.loaded[n] end error('no ' .. n) end
   local chunk = assert(loadfile(hook))
   setfenv(chunk, env)
@@ -89,6 +93,10 @@ check(s.ok and #s.loads == 0 and s.logged("menu's scene is not known"), 'menu sc
 s = session({on = true, fail = true})
 s.call('onSimulationStart') s.call('onSimulationStop')
 check(s.ok and #s.loads == 0 and s.logged('not unloaded'), 'a refusal is logged and nothing is restored')
+
+s = session({on = true, noCallbacks = true})
+check(s.ok and not s.logged('ready') and s.logged('no simulation callbacks') and s.env.setMainVRSceneTheme == s.theme,
+  "refused callbacks: DCS's function is back, logged, not ready")
 
 s = session({on = true, monitor = '1'})
 s.call('onSimulationStart') s.call('onSimulationStop')

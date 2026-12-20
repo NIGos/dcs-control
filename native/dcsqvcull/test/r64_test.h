@@ -350,6 +350,18 @@ inline void TestWhole() {
             !sy::HelmetFlags([](unsigned) { return 27u; }, 10) &&
             sy::HelmetFlags([](unsigned q) { return q == 0x4842000au ? 0x5242001bu : 0u; }, 10) == 27u,
         "helmet handshake: absent or V1 reader stays standard, V2 accepts flags");
+  static unsigned asked[4];
+  static int askedN;
+  askedN = 0;
+  const auto reader = [](unsigned q) { asked[askedN++ & 3] = q; return 0x5242001bu; };
+  const unsigned after = sy::HelmetPollOnce(reader, 10, true);
+  const bool told = askedN == 2 && asked[0] == 0x48420000u && asked[1] == 0x4842000au && after == 27u;
+  askedN = 0;
+  sy::HelmetPollOnce(reader, 10, false);
+  const bool plain = askedN == 1;
+  askedN = 0;
+  const bool none = !sy::HelmetPollOnce(reader, 0, true) && askedN == 1 && asked[0] == 0x48420000u;
+  Check(told && plain && none, "helmet handshake: a mission reset is told before views learnt again, once");
   bool covered = true;
   for (int v = 0; v < 4; ++v) {
     unsigned row = 0;

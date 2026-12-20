@@ -265,6 +265,7 @@ struct Pipe {
   double yaw = 0;
   cmask::XrFrameInfo xi{};
   bool readback = false;
+  bool twoViews = false;  // the commit's XrFrameInfo of a stereo submission (no Quad Views)
   bool noPoses = false;  // the commit's XrFrameInfo without poses (an unreadable submission)
   DWORD settleMs = 0;    // WARP: a pause after each frame (the statistics' read-back must not lag the test's frames)
 };
@@ -328,12 +329,12 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
   p.xi = cmask::XrFrameInfo{};
   p.xi.displayTime = displayTime;
   p.xi.poses = !p.noPoses;
-  p.xi.viewCount = 4;
+  p.xi.viewCount = p.twoViews ? 2 : 4;
   for (int v = 0; v < 4; ++v) memcpy(p.xi.q[v], hq, 16), memcpy(p.xi.fov[v], kFov[v], 16);
   OnBoundary(&p.casc, true, 0);
   OnBoundary(&p.casc, false, 0);
   const std::vector<float> cbData = fartest::CbData(r.g0, r.g0.P);
-  for (int v = 0; v < 4; ++v) {
+  for (int v = 0; v < (p.twoViews ? 2 : 4); ++v) {
     if (v == 0) {  // the mask's view: its G-buffer run, sampled at WaterSeaPass's end
       c->CopyResource(r.g0.tex, r.g0scene);
       OnBoundary(&p.lights, true, 0);

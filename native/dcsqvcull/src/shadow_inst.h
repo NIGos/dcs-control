@@ -2056,8 +2056,14 @@ std::atomic<uint32_t> g_inboxCount{0};
 std::atomic<uint32_t> g_pendingCount{0};
 HANDLE g_workers[kMaxWorkers] = {};
 int g_busy = 0;  // workers inside a compile
-ID3D11Device* g_device = nullptr;
-bool g_deviceSingleThreaded = false;
+// Written under g_mutex, read without it by the worker and the render thread: atomic, the flag stored first.
+struct DevicePtr : std::atomic<ID3D11Device*> {
+  using std::atomic<ID3D11Device*>::atomic;
+  using std::atomic<ID3D11Device*>::operator=;
+  ID3D11Device* operator->() const { return load(); }
+};
+DevicePtr g_device{nullptr};
+std::atomic<bool> g_deviceSingleThreaded{false};
 std::atomic<bool> g_deviceChecked{false};
 std::atomic<uint32_t> g_seenShaders{0}, g_rejectedSnapshots{0}, g_keysDone{0}, g_keysOk{0}, g_vsCreated{0};
 std::atomic<uint32_t> g_seenGb{0}, g_rejectedGb{0}, g_keysDoneGb{0}, g_keysOkGb{0};  // G-buffer kind
@@ -2277,7 +2283,7 @@ void CheckDevice(const Snapshot& s) {
     dev->Release();
     return;
   }
-  if (g_device) g_device->Release();
+  // (An adopted device this one replaces keeps its reference: a reader may be between the load and its AddRef.)
   g_deviceSingleThreaded = (flags & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
   g_device = dev;
 }

@@ -136,6 +136,7 @@ std::atomic<unsigned> g_helmetFlags{0}, g_helmetViews{0};
 unsigned g_frameFlags = 0;
 Wide g_wanted{};
 bool g_wideFailed = false;
+std::atomic<uint32_t> g_learnResets{0};  // ResetLearn's count: TickHelmet tells the reader of each
 bool PrepareSamples();
 using HelmetPoll = unsigned (*)(unsigned);
 inline unsigned HelmetFlags(HelmetPoll poll, unsigned seen) {
@@ -143,19 +144,30 @@ inline unsigned HelmetFlags(HelmetPoll poll, unsigned seen) {
   const unsigned response = poll(0x48420000u | (seen & 15u));
   return seen && (response & ~127u) == 0x52420000u ? response & 127u : 0;
 }
+inline unsigned HelmetPollOnce(HelmetPoll poll, unsigned seen, bool reset) {
+  if (reset && seen) HelmetFlags(poll, 0);
+  return HelmetFlags(poll, seen);
+}
 void TickHelmet() {
+  // A mission reset is told by itself (a poll without views): the next aircraft's views may be learnt before this tick,
+  // and the reader would keep its refusal of Best (no memory) from the aircraft before.
+  static uint32_t told = 0;
+  const uint32_t resets = g_learnResets.load(std::memory_order_acquire);
+  const bool reset = resets != told;
   const unsigned seen = g_helmetViews.load();
-  if (!seen && !g_helmetFlags.load()) return;
+  if (!seen && !g_helmetFlags.load() && !reset) return;
   // A bound trial follows every key poll. Otherwise discovery only needs
   // the normal configuration cadence. Always send a mission reset promptly.
   static ULONGLONG next = 0;
   const auto now = GetTickCount64();
-  if (seen && now < next && !(g_helmetFlags.load() & kArmed)) return;
+  if (seen && now < next && !reset && !(g_helmetFlags.load() & kArmed)) return;
   next = seen ? now + 1000 : 0;
+  told = resets;
   unsigned flags = 0;
   HMODULE mod = nullptr;
   if (GetModuleHandleExW(0, L"XR_APILAYER_XRFrameBridge_diagnostic.dll", &mod)) {
-    flags = HelmetFlags(reinterpret_cast<HelmetPoll>(GetProcAddress(mod, "OFXR_HelmetControlV2")), seen);
+    const auto poll = reinterpret_cast<HelmetPoll>(GetProcAddress(mod, "OFXR_HelmetControlV2"));
+    flags = HelmetPollOnce(poll, seen, reset);
     FreeLibrary(mod);
   }
   if ((flags & kDiag) && !PrepareSamples()) flags &= ~kDiag;
@@ -1153,6 +1165,21 @@ inline bool PupilOriginal(const dcsvr_pupil_fov::Block& b, int64_t displayTime, 
   for (uint32_t v = 0; v < nViews; ++v) memcpy(orig[v], e->views[v].originalFov, sizeof(orig[v]));
   return true;
 }
+// Two views (no Quad Views): no focus view. The reader asks for a layout all the same, so each eye's focus rect lies
+// outside its image (2..3 of its size), as OFXR's own kHudLayerNoFocusRect.
+inline bool MakeLayout2(const float tan[4][4], csy::FocusLayout& L) {
+  L = csy::FocusLayout{};
+  bool ok = true;
+  for (int e = 0; e < 2; ++e) {
+    const float l = tan[e][0], r = tan[e][1], u = tan[e][2], d = tan[e][3];
+    const float f[4] = {l + 2 * (r - l), l + 3 * (r - l), u - 2 * (u - d), u - 3 * (u - d)};
+    memcpy(L.eye[e].eyeFovTan, tan[e], sizeof(L.eye[e].eyeFovTan));
+    memcpy(L.eye[e].focusFovTan, f, sizeof(L.eye[e].focusFovTan));
+    ok = csy::focus_rect(tan[e], f, L.eye[e].rectNorm) && ok;
+  }
+  if (ok) L.flags = csy::layout_flags::layout_valid | csy::layout_flags::from_submit;
+  return ok;
+}
 // The focus layout from four views' FOV tangents (contract: focus_rect per eye).
 inline bool MakeLayout(const float tan[4][4], csy::FocusLayout& L) {
   L = csy::FocusLayout{};
@@ -1568,7 +1595,11 @@ inline Wide Wanted(unsigned flags, unsigned views, const Learn* learn, uint32_t 
 // Keep using the previous valid atlas throughout the asynchronous build.
 // Pre-warm only for an explicitly bound comparison, retain until mission reset.
 bool UpdateWide() {
-  if (g_wideFailed) return false;
+  if (g_wideFailed) {  // refused: the standard capacity again (EnsureLatePre; a failed build did it itself)
+    const bool back = g_wanted.eyes != 0;
+    g_wanted = {};
+    return back;
+  }
   if (!g_wanted.eyes && !(g_frameFlags & (kWhole | kArmed | kReserve))) return false;
   const auto next = Wanted(g_frameFlags, g_helmetViews.load(), g_l, g_capFocus.load());
   if (next == g_wanted) return false;
@@ -1709,25 +1740,35 @@ struct LatePre {
   ID3D11Texture2D* tex = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
   uint32_t side = 0;
+  uint32_t failed = 0;  // the smallest side without memory: not asked for again until the next mission
 };
 LatePre g_lp;
 std::atomic<uint64_t> g_lateRuns{0}, g_lateBad{0}, g_lateViews{0}, g_lateAfter{0};
 std::atomic<int> g_lateNote{0};  // what the target was, logged once: 1 taken, 2 another format or box
+std::atomic<uint32_t> g_lateMemTest{~0u};  // tests: a larger side has no memory
 bool EnsureLatePre(uint32_t side) {
   if (g_lp.srv && g_lp.side >= side) return true;
-  RelP(g_lp.srv);
-  RelP(g_lp.tex);
-  g_lp.side = 0;
+  if (!side || (g_lp.failed && side >= g_lp.failed)) return false;
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
   D3D11_TEXTURE2D_DESC d{};
   d.Width = d.Height = side;
   d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
   d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  if (!side || FAILED(g_r.dev->CreateTexture2D(&d, nullptr, &g_lp.tex)) ||
-      FAILED(g_r.dev->CreateShaderResourceView(g_lp.tex, nullptr, &g_lp.srv))) {
-    RelP(g_lp.tex);
+  if (g_lateMemTest.load(std::memory_order_relaxed) < side || FAILED(g_r.dev->CreateTexture2D(&d, nullptr, &tex)) ||
+      FAILED(g_r.dev->CreateShaderResourceView(tex, nullptr, &srv))) {
+    RelP(tex);
+    g_lp.failed = side;
+    if (g_r.wide.eyes) g_wideFailed = true;  // Best's size: UpdateWide goes back to the standard one at this frame's end
+    Log("symbology: no memory for the helmet symbols drawn after the tone map (%u x %u)%s", side, side,
+        g_r.wide.eyes ? "; the standard capacity until the next mission" : "");
     return false;
   }
+  RelP(g_lp.srv);
+  RelP(g_lp.tex);
+  g_lp.tex = tex;
+  g_lp.srv = srv;
   g_lp.side = side;
   return true;
 }
@@ -1755,12 +1796,13 @@ void ReleaseTargets() {
 // generation); its qualifying run restarts.
 void ResetLearn() {
   g_helmetViews.store(0);
+  g_learnResets.fetch_add(1, std::memory_order_release);
   RelP(g_b.diagSrv);
   RelP(g_b.diag);
   g_b.diagW = g_b.diagH = 0;
   RelP(g_lp.srv);  // (the next aircraft may have no late helmet)
   RelP(g_lp.tex);
-  g_lp.side = 0;
+  g_lp.side = g_lp.failed = 0;
   g_wideFailed = false;
   for (Learn& l : g_l) {
     static_cast<Field&>(l) = Field{};
@@ -1869,6 +1911,14 @@ const float* FrameGaze(int v) {
 }
 
 // The view's constants (R97: only written when they change: a still head keeps them).
+// Two HMD views (no Quad Views): the frame's eyes take the focus views' larger windows of the atlas, which nothing else
+// uses then. Set at the frame's begin from the previous frame's views (cockpit_mask.h BeginFrame).
+bool g_two = false;
+inline Pack FramePack() {
+  Pack p = MakePack(g_r.sCap[0], g_r.sCap[1], g_r.wide);
+  for (int v = 0; g_two && v < 2; ++v) p.x[v] = p.x[v + 2], p.y[v] = p.y[v + 2], p.cap[v] = p.cap[v + 2];
+  return p;
+}
 void WriteConstants(int v, const FrameView& fv, const Learn& L, const Pack& pk) {
   const uint32_t tx = std::min((L.bw + kTile - 1) / kTile, kScanTiles), ty = std::min((L.bh + kTile - 1) / kTile, kScanTiles);
   const uint32_t edge = (fv.wx > 0 ? 1u : 0u) | (fv.wy > 0 ? 2u : 0u) | (fv.wx + fv.ww < L.bw ? 4u : 0u) |
@@ -1982,7 +2032,7 @@ void PassBegin(int v) {
     ResetLearn();
   }
   Learn& L = g_l[v];
-  const Pack pk = MakePack(g_r.sCap[0], g_r.sCap[1], g_r.wide);
+  const Pack pk = FramePack();
   if (!L.HasBox()) {  // the target is learnt at the replay's first record; windows from the next frame on
     fv.armed = fv.learnOnly = true;
     ckipd::ocpu::g_symViews |= 1u << v;
@@ -2003,7 +2053,7 @@ void PassBegin(int v) {
   const double* ctr = WindowCentreDir(v, fv.pose, v >= 2 ? FrameGaze(v) : nullptr, headOk ? head : nullptr, centre);
   // Keep the normal learner independent of the experiment (instant return
   // to the original hold/clip). Full bounds also cover a sudden gaze jump.
-  WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, g_r.sCap[v >= 2], g_frameN, ctr);
+  WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, g_r.sCap[g_two || v >= 2], g_frameN, ctr);
   const bool whole = (g_frameFlags & kWhole) && WholeView(g_frameFlags, g_helmetViews.load(), v, L, pk.cap[v]);
   if (whole) w = {true, false, 0, 0, L.bw, L.bh};
   if ((g_frameN + static_cast<uint64_t>(v)) % 64 == 0) {  // the centre for the log, sampled (a projection per view)
@@ -2750,7 +2800,7 @@ bool Commit(const Frame& f, uint64_t seq, int64_t displayTime, bool paired, cons
   CpuScope cpu(kCCommit);
   csy::EmissionSlot& s = g_shdr.slot[f.slot];
   s = csy::EmissionSlot{};
-  const Pack pk = MakePack(g_r.sCap[0], g_r.sCap[1], g_r.wide);
+  const Pack pk = FramePack();
   // The FOVs: DCS's submitted (the image's); for composition the pupil shift layer's originals when it has them.
   const bool poses = paired && xr && xr->poses && xr->viewCount > 0;
   const uint32_t nv = poses ? std::min<uint32_t>(xr->viewCount, 4) : 0;
@@ -2783,7 +2833,8 @@ bool Commit(const Frame& f, uint64_t seq, int64_t displayTime, bool paired, cons
               (fv.preDlss ? csy::view_flags::pre_dlss_hud : 0u) | (fv.overflow ? csy::view_flags::overflow : 0u);
     m.x = pk.x[v], m.y = pk.y[v], m.capW = m.capH = pk.cap[v];
     m.outW = L.HasBox() ? L.bw : 0, m.outH = L.HasBox() ? L.bh : 0;
-    if (fv.written && fv.win && static_cast<uint32_t>(v) < nv) {
+    // (Four views after a frame of two: this frame's eyes lie in the focus views' windows; published again from the next.)
+    if (fv.written && fv.win && static_cast<uint32_t>(v) < nv && !(g_two && nv > 2)) {
       m.flags |= csy::view_flags::present | (fv.toned ? csy::view_flags::own_tonemap : 0u);
       m.winX = fv.wx, m.winY = fv.wy, m.winW = fv.ww, m.winH = fv.wh;
       g_viewsPresent++;
@@ -2803,7 +2854,7 @@ bool Commit(const Frame& f, uint64_t seq, int64_t displayTime, bool paired, cons
     s.viewMask |= 1u << v;
   }
   // The focus layout always (Dev's 0049 skips a slot without one): this frame's, else the last one again.
-  if (nv == 4 && MakeLayout(pubTan, s.focus)) {
+  if ((nv == 4 && MakeLayout(pubTan, s.focus)) || (nv == 2 && MakeLayout2(pubTan, s.focus))) {
     s.focus.fovSource = pupil ? csy::fov_source_pupil_original : csy::fov_source_dcs_submitted;
     g_lastFocus = s.focus;
   } else if (g_lastFocus.flags & csy::layout_flags::layout_valid) {

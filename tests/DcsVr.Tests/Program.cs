@@ -13215,6 +13215,13 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     var delays = 0;
     Require(f.Service.RecheckLiveAsync(second.Rechecks, _ => { delays++; return Task.CompletedTask; }).GetAwaiter().GetResult().SequenceEqual([LiveRecheckOutcome.Rewritten]) && delays == 2
         && IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.NrIntensity"] == "0.5" && IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.EyeCalibrationLearnedYaw"] == "0.0123", "written once more");
+    // Dropped, and the file now holds a byte that is not UTF-8: it stays byte for byte, the value counts as lost.
+    var ansi = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NeuralIntensity = 0.55, NeuralStyle = NeuralStyle.Cinematic, NeuralPaperWhiteScale = 1.1 }, inventory));
+    var readable = File.ReadAllText(ini).Replace("NrIntensity=0.55", "NrIntensity=0.5");
+    byte[] ansiBytes = [.. Encoding.UTF8.GetBytes(readable), (byte)';', 0xE9, (byte)'\n'];
+    File.WriteAllBytes(ini, ansiBytes);
+    Require(f.Service.RecheckLiveAsync(ansi.Rechecks, _ => Task.CompletedTask).GetAwaiter().GetResult().SequenceEqual([LiveRecheckOutcome.Lost]) && File.ReadAllBytes(ini).SequenceEqual(ansiBytes), "a file in a code page is not rewritten");
+    File.WriteAllText(ini, readable, new UTF8Encoding(false));
     // Dropped again after the rewrite: left to the next launch, never a loop; the record follows the file.
     var third = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NeuralIntensity = 0.6, NeuralStyle = NeuralStyle.Cinematic, NeuralPaperWhiteScale = 1.1 }, inventory));
     var rounds = 0;

@@ -2193,6 +2193,7 @@ bool BeginFrame() {
   g_f.focus = g_f.motion && g_r.haveFocus && FocusMotionWanted();  // revision 4
   g_f.plane = g_f.motion && g_r.havePlane && PlaneWanted();
   g_f.sym = !g_sIdle && SymWanted() && g_r.haveSym && g_sview.load() != nullptr;  // R95
+  sym::g_two = g_s.lastHmdCount == 2;
   if (const int note = g_symVramNote.exchange(0)) {  // R97 (Dev): DXGI's local usage when the export turned on / off
     const int64_t u = LocalUsageBytes(g_r.dev);
     Log("cockpit mask: SymbologyExport %s; DXGI local usage %.1f MB (process-wide; the set is made / held by the next "

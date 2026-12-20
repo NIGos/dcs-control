@@ -321,6 +321,15 @@ void TestPure() {
   Check(lok && (L.flags & csy::layout_flags::layout_valid) && !memcmp(L.eye[1].rectNorm, want, 16) &&
             std::fabs(L.eye[0].rectNorm[0] - (-0.3f + 1.2f) / 2.2f) < 1e-6 && !memcmp(L.eye[0].focusFovTan, tan[2], 16),
         "R95 pure: the focus layout per eye (rectNorm = focus_rect(eye, focus) in the published FOV source)");
+  // Two views (no Quad Views): usable, each focus rect outside its eye's image.
+  csy::FocusLayout L2;
+  const bool lok2 = MakeLayout2(tan, L2);
+  bool outsideRect = true;
+  for (int e = 0; e < 2; ++e)
+    for (int k = 0; k < 4; ++k)
+      outsideRect = outsideRect && std::fabs(L2.eye[e].rectNorm[k] - (k < 2 ? 2.0f : 3.0f)) < 1e-4f;
+  Check(lok2 && (L2.flags & csy::layout_flags::layout_valid) && outsideRect && !memcmp(L2.eye[1].eyeFovTan, tan[1], 16),
+        "R95 pure: two submitted views give a usable layout whose focus rects lie outside the images");
   // cockpit_time.h: every located view's orientation and FOV (XrView: orientation at 16, FOV at 44).
   alignas(8) uint8_t views[64 * 4] = {};
   for (int i = 0; i < 4; ++i) {

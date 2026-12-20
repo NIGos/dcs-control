@@ -684,9 +684,6 @@ std::atomic<bool> g_faulted{false};
 // off for the session (the kill switch, an ini engine key and the worker's ticks never turn it back on); the rest of
 // the payload keeps running (worker.inc).
 std::atomic<bool> g_collectMissing{false};
-// Set while an ini reload's Apply chain was skipped because a benchmark / suite ran (config_load.inc): applied once
-// by the worker's 1 s config tick after the benchmark ends.
-std::atomic<bool> g_applyPending{false};
 FILETIME g_iniTime{};
 std::atomic<bool> g_benchRunningFlag{false};
 std::atomic<bool> g_partitionBoost{false};  // see HookCollect

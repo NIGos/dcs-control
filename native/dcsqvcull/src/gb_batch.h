@@ -1389,7 +1389,9 @@ bool Install() {
 
 // True when its objects were released (false: a pass still runs; the
 // caller then keeps gbverify's and shadow_inst's objects alive as well).
-bool Shutdown() {
+// othersDrained: false while a pass of the G-buffer recorder still runs: it uses
+// g_ctx and the verifier's copies too, so they stay.
+bool Shutdown(bool othersDrained = true) {
   g_shutdown = true;
   g_on = false;
   if (gbpass::g_wrap.load() == &Wrap) gbpass::g_wrap = nullptr;
@@ -1399,6 +1401,7 @@ bool Shutdown() {
     Log("g-buffer batching: a pass was still running at unload; its objects are left alive");
     return false;
   }
+  if (!othersDrained) return false;
   if (g_srv) g_srv->Release();
   if (g_buf) g_buf->Release();
   if (g_ctx) g_ctx->Release();

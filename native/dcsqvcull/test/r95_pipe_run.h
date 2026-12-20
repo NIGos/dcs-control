@@ -407,6 +407,26 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
           "DCSVR_QUAD_SETTINGS), published in the header (qv_settings), settingsGen counts changes; no file read -> "
           "qv_settings clear (the reader applies QV's defaults 0.2 / 0)");
   }
+  // Two submitted views (no Quad Views): both eyes usable by the reader (layout_usable, the eye present), no focus view.
+  {
+    p.twoViews = true;
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    const int64_t d = dt;
+    Frame(p, dt++);
+    p.twoViews = false;
+    const SymRec s = ReadSym(p);
+    const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+    Check(sl >= 0 && csy::layout_usable(s.h, sl) && csy::view_present(s.h, sl, 0) && csy::view_present(s.h, sl, 1) &&
+              s.h.slot[sl].view[0].capW == csy::default_capacity_focus && s.h.slot[sl].view[1].capW == csy::default_capacity_focus &&
+              !csy::view_present(s.h, sl, 2) && !csy::view_present(s.h, sl, 3) && s.h.slot[sl].focus.eye[0].rectNorm[0] > 1.5f &&
+              s.h.slot[sl].focus.eye[1].rectNorm[1] > 1.5f,
+          "two submitted views: the eyes' symbols are present in the larger windows with a usable layout, its focus rects outside the images");
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    const SymRec q = ReadSym(p);
+    const int sq = q.ok ? csy::find_slot(q.h, dt - 1) : -1;
+    Check(sq >= 0 && csy::view_present(q.h, sq, 0) && csy::view_present(q.h, sq, 2) && q.h.slot[sq].view[0].capW == csy::default_capacity_periphery,
+          "four views again: each in its own window");
+  }
   // A frame committed without DCS's poses (late, or unreadable): the last focus layout again (0049 skips a slot
   // without one).
   {
@@ -788,6 +808,22 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
       Check(reads == steps && present == steps * (k.helmetOnly ? 2 : 4) && !extra && tex > 150 * steps && bad == 0 && zero == 0 &&
                 cls == 0 && (k.move || out == 0) && alpha == 0 && notWhole == 0 && p.lateLost == 0,
             what);
+    }
+    // Best's larger texture refused: back to the standard capacity, the symbols still taken, asked for once per mission.
+    {
+      cmask::ConfigureSymbology(true, true, false, true);
+      sy::NoteMissionEvent();
+      sy::g_capPeri = sy::g_capFocus = 160, sy::g_helmetFlags = sy::kWhole, sy::g_lateMemTest = 200;
+      for (int f = 0; f < 40; ++f) Frame(p, dt++);
+      const bool back = sy::g_wideFailed && !cmask::g_r.wide.eyes;
+      const auto taken = sy::g_lateRuns.load();
+      for (int f = 0; f < 3; ++f) Frame(p, dt++);
+      const bool still = sy::g_lateRuns.load() > taken;
+      printf("     (refused side %u, wide eyes %u, capacity %u)\n", sy::g_lp.failed, cmask::g_r.wide.eyes, cmask::g_r.sCap[1]);
+      sy::g_capPeri = csy::default_capacity_periphery, sy::g_capFocus = csy::default_capacity_focus, sy::g_helmetFlags = 0, sy::g_lateMemTest = ~0u;
+      Check(back && still, "late helmet: no memory for Best's texture: the standard capacity, its symbols still taken");
+      sy::NoteMissionEvent();
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
     }
     // A target box that is not the view's: nothing taken, the image DCS's.
     p.lateCut = 4;

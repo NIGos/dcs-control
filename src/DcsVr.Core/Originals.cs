@@ -498,7 +498,8 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             Save(baseline);
             return LiveRecheckOutcome.Kept;
         }
-        if (!rewrite)
+        // A file that does not decode exactly (a code page) is left as it is, as by the first live write.
+        if (!rewrite || IniFile.Rewrite(bytes, check.Values) is not { } content)
         {
             entry.InstalledSha256 = Hashing.BytesSha256(bytes);
             // The record follows the file for the lost keys, so live results no longer count them as in effect.
@@ -512,10 +513,9 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             }
             entry.IniValues = values;
             Save(baseline);
-            Log("Live update of " + full + " was undone by its component again; the next launch writes it.");
+            Log("Live update of " + full + " was undone by its component; the next launch writes it.");
             return LiveRecheckOutcome.Lost;
         }
-        var content = IniFile.Encode(IniFile.SetValues(text, check.Values), bytes);
         PathPolicy.RejectReparsePoints(entry.Path, entry.Root);
         AtomicFile.Write(entry.Path, content);
         entry.InstalledSha256 = Hashing.BytesSha256(content);
