@@ -395,11 +395,12 @@ The terrain prefetch fix that used to be a CPU Boost option is now part of [Engi
 
 #### Flight helpers (VRAM)
 
-Four more options on the CPU Boost page, all off by default and usable without CPU Boost:
+Five more options on the CPU Boost page, all off by default and usable without CPU Boost:
 
 - **Free VRAM before flight** — closes the programs in **Programs to close** when DCS starts to free up video memory (default list: NVIDIA Overlay, Edge, ChatGPT, Hue Sync, Razer Cortex/Synapse, Wallpaper Engine; Discord and OBS are deliberately not listed). Programs get a normal close request; they are ended after 5 s only if you allow it (**Force close unresponsive programs**). **Reopen after DCS exits** starts them again when DCS exits. Both are under **Close and reopen**. What happens at launch shows each program's VRAM now (approximate). NVIDIA Overlay held about 1.4 GB on the test PC, but it can ignore a close request or restart itself.
 - **Pause the desktop Tobii eye tracker** — for a Tobii Eye Tracker 5 or 4C next to a Pimax Crystal. Its software (Tobii Experience) also takes hold of the headset's Tobii eye tracker, and Pimax eye tracking (and so the moving focus area of Quad Views) stops working. With this on, the desktop tracker's services (Tobii Experience and the Eye Tracker 5/4C runtime) are stopped while DCS runs and started again when DCS exits; the headset's own eye-tracking services are never touched. It needs administrator rights, so Windows asks (UAC) when DCS starts. What happens at launch lists the services it would pause. If the helper was ended before DCS exited (a crash, Task Manager), Checks shows *Desktop Tobii eye tracker* with **Start Tobii** (one Windows prompt).
 - **Smaller VR mirror window** — sets the DCS desktop window to 1280×720 windowed (restored with the originals). The headset image is unchanged; the smaller desktop buffers save some VRAM and GPU time.
+- **Unload menu hangar in flight** — DCS keeps the hangar and aircraft of its VR main menu loaded while you fly. With this on they are unloaded when a mission starts and loaded again when it ends, so the menu may take a moment to show them. It follows the menu theme you chose, and no DCS file is changed. VR only.
 - **Switch monitor mode during flight** — switches your main monitor to a smaller mode (1920×1080 at 60 Hz suggested) for the flight only; the previous mode comes back when DCS exits, even after a crash (at the next start). Windows never saves the flight mode. HDR is left alone.
 
 ### Quad Views

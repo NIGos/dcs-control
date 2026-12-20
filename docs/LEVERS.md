@@ -443,6 +443,7 @@ in `src/DcsVr.Core/Models.cs`.
 | Free VRAM before flight | freeVram, freeVramApps, freeVramReopen, freeVramForce | off, list, on, off | Closes listed programs at launch and reopens them after DCS exits. | independent | yes | [rig flights run with it off](MEASUREMENTS.md#free-vram-before-flight-freevram) | shipped |
 | Pause the desktop Tobii eye tracker | pauseTobiiDesktop | off | Pauses Tobii services during a Pimax Crystal flight (admin). | independent | yes | - | shipped |
 | Smaller VR mirror window | smallDcsWindow | off | 1280x720 desktop mirror window (options.lua). | independent | yes | - | shipped |
+| Unload menu hangar in flight | unloadMenuHangar | off | The engine hook loads an empty VR menu scene at the mission start and the theme's scene at its end (DCS's `setMainVRSceneTheme`). | DCS's GUI Lua state | no (2.9.34 read, not flown) | - | not flown |
 | Switch monitor mode during flight | lowerMonitor, flightDisplayWidth, flightDisplayHeight, flightDisplayRefresh | off, 1920x1080 @ 60 | Changes the monitor mode while DCS runs. | independent | yes | - | shipped |
 | Frame limit; custom limit | fpsLimit, renderedFpsCap | Keep, 45 | DCS frame cap (options.lua / autoexec.cfg). | independent | yes | - | shipped |
 | Headset refresh | refreshFromHeadset, headsetRefreshHz | on, 90 Hz | Refresh source for pacing. | independent | yes | - | shipped |

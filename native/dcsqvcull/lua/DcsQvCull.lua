@@ -243,6 +243,63 @@ if ok then
   end
 end
 
+-- Unload menu hangar in flight (docs/INTERFACE.md): DCS keeps the VR main menu's hangar and its aircraft loaded during a
+-- mission. With the option on, DCS Control puts an empty scene next to the module; it replaces the menu's scene when the
+-- simulation starts, and the menu's own scene (the theme's) is loaded again when it stops. Both go through DCS's own
+-- setMainVRSceneTheme, as a change of the menu theme does (Scripts/UI/ManagerDemoScene.lua); no DCS file changes. Where a
+-- part of this is missing, or the menu's scene is not known, nothing is touched.
+local function menuHangar()
+  local empty = lfs.writedir() .. [[Scripts\DcsQvCull\empty-menu-scene.lua]]
+  if not isFile(empty) then return end
+  local function say(level, msg) log.write('DcsQvCull', level, 'menu hangar: ' .. msg) end
+  local manager = package.loaded['ManagerDemoScene']
+  if type(manager) ~= 'table' then
+    local okR, r = pcall(require, 'ManagerDemoScene')
+    manager = okR and type(r) == 'table' and r or nil
+  end
+  -- The globals DCS's menu uses, and the folder of the theme it last set: both are upvalues of setSkin.
+  local base, dir = _G, nil
+  if manager and type(manager.setSkin) == 'function' and debug and type(debug.getupvalue) == 'function' then
+    for i = 1, 20 do
+      local name, value = debug.getupvalue(manager.setSkin, i)
+      if not name then break end
+      if name == 'base' and type(value) == 'table' then base = value end
+      if name == 'curDirSkins' and type(value) == 'string' then dir = value end
+    end
+  end
+  local real = base.setMainVRSceneTheme
+  if type(real) ~= 'function' then say(log.WARNING, 'kept: DCS has no setMainVRSceneTheme here') return end
+  local menu, away = nil, false
+  if dir then  -- ManagerDemoScene.setSkin's own choice
+    menu = dir .. '/DemoScenes/sceneVR.lua'
+    if not isFile(menu) then menu = 'Scripts/DemoScenes/sceneVR.lua' end
+  end
+  base.setMainVRSceneTheme = function(path, ...)  -- a theme chosen later
+    if type(path) == 'string' then menu = path end
+    if away then return end  -- loaded when the simulation stops
+    return real(path, ...)
+  end
+  local cb = {}
+  function cb.onSimulationStart()
+    if away then return end
+    if not menu then say(log.WARNING, "kept: the menu's scene is not known") return end
+    local okS, err = pcall(real, empty)
+    away = okS
+    if okS then say(log.INFO, 'unloaded for the mission') else say(log.ERROR, 'not unloaded: ' .. tostring(err)) end
+  end
+  function cb.onSimulationStop()
+    if not away then return end
+    away = false
+    local okS, err = pcall(real, menu)
+    if okS then say(log.INFO, 'loaded again') else say(log.ERROR, 'not loaded again: ' .. tostring(err)) end
+  end
+  pcall(DCS.setUserCallbacks, cb)
+  say(log.INFO, 'ready')
+end
+if DCS and type(DCS.setUserCallbacks) == 'function' and log and type(log.write) == 'function' then
+  pcall(menuHangar)
+end
+
 -- Test rig only: start a single-player mission past its briefing without a click, in DCS's own GUI state (the FLY
 -- button's function), so no window focus or mouse is involved. Off unless DCS was started with the environment
 -- variable DCSC_RIG_AUTOSTART naming a file that exists (tools/rig/run-scenario.ps1 sets it on the DCS it starts);

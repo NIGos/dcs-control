@@ -383,7 +383,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
         "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols",
         "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
-        "frameGenModeKey"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
+        "unloadMenuHangar", "frameGenModeKey"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -407,10 +407,10 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
         DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
         QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true,
-        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, FrameGenModeKey = "120:0" };
+        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, UnloadMenuHangar = true, FrameGenModeKey = "120:0" };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
-    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(8).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
+    Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(9).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
         && writtenKeys.Contains("frameGenHelmetSymbologyOff"), "changed: written");
     Require(JsonData.Serialize(JsonData.Deserialize<VrProfile>(written)) == written, "changed: round-trips");
     Require(JsonData.Serialize(new VrProfile { HeadCircumferenceCm = Binaural.HeadCircumferenceDefault, BinauralNearField = true, BinauralHrtf = "DEFAULT" }) == JsonData.Serialize(new VrProfile()), "57 cm, on by default and any case of default: unchanged, not written");
@@ -3184,6 +3184,29 @@ Test("Experimental CPU options deploy independently, leave DCS files alone, and 
     }
     Make("cpu-opt/saved/DCS/Scripts/Hooks/DcsCpuOpt.lua", "-- standalone mod");
     Throws<InvalidDataException>(() => planner.Build(profile, inventory, managed));
+});
+Test("Unload menu hangar in flight: off by default, in VR alone it installs the hook, the module and an empty scene; on a monitor nothing", () =>
+{
+    var exe = Make("hangar/bin/DCS.exe", "fixture");
+    var options = Make("hangar/saved/DCS/Config/options.lua", "options = {\n\t[\"graphics\"] = {\n\t},\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t},\n}\n");
+    var engine = Path.GetDirectoryName(Make("hangar/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+    Make("hangar/runtime.dll", "fixture"); Make("hangar/components/dcsqvcull/DcsQvCullPayload.dll", "payload"); Make("hangar/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+    var planner = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine));
+    var scripts = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(options))!, "Scripts");
+    var scene = Path.Combine(scripts, "DcsQvCull", "empty-menu-scene.lua");
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = Make("hangar/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}") };
+    var managed = Path.Combine(root, "hangar/managed");
+    var files = (VrProfile p) => planner.Build(p, inventory, managed).Files;
+    Require(!new VrProfile().UnloadMenuHangar, "off by default");
+    var off = new VrProfile { QuadViews = QuadProvider.None };
+    Require(!files(off).Any(f => f.Path == scene) && !off.UsesEngineModule, "off: nothing");
+    var on = files(off with { UnloadMenuHangar = true });
+    var text = Encoding.UTF8.GetString(on.Single(f => f.Path == scene).Content);
+    Require(text.Contains("function loadScene(scenePtr)") && text.Contains("function sceneVRUpdate(t, dt)") && text.Contains(":setActive()") && !text.Contains("addModel"), "a camera and no model: " + text);
+    Require(on.Any(f => f.Path == Path.Combine(scripts, "Hooks", "DcsQvCull.lua")) && IniFile.Decode(on.Single(f => f.Path.EndsWith("DcsQvCull.ini")).Content).Contains("PerceptionOnly=1"), "the hook, and none of the engine optimizations");
+    Require(!files(off with { UnloadMenuHangar = true, Desktop = true }).Any(f => f.Path.StartsWith(scripts, StringComparison.OrdinalIgnoreCase)), "on a monitor: nothing");
+    // The hook looks for the file by this name.
+    Require(File.ReadAllText(Path.Combine(workspace, "native/dcsqvcull/lua/DcsQvCull.lua")).Contains(@"Scripts\DcsQvCull\empty-menu-scene.lua"), "the hook's name for it");
 });
 Test("Engine Optimizations on with no part on deploys as off and says nothing to run; a part turned on installs the module again (GitHub #34)", () =>
 {
