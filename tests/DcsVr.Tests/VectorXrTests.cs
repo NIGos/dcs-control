@@ -171,7 +171,29 @@ static class VectorXrTests
             var stuck = Layer("XR_APILAYER_SOMEONE_overlay", disable: false); var vector = Layer(VectorXr.LayerName); var hands = Layer(HandTrackingLayer.LayerName);
             var gone = new LayerFact("HKCU", Make("vectorxr-layers/gone.json", "{}"), true, "XR_APILAYER_SOMEONE_gone", null, false);
             var offInWindows = toolkit with { Enabled = false, Scope = "HKCU" };
-            Require(OtherLayers.CanTurnOff(toolkit) && OtherLayers.CanTurnOff(kneeboard) && !OtherLayers.CanTurnOff(stuck) && !OtherLayers.CanTurnOff(vector) && !OtherLayers.CanTurnOff(hands) && !OtherLayers.CanTurnOff(gone) && !OtherLayers.CanTurnOff(offInWindows), "who can be turned off");
+            bool Can(params LayerFact[] l) => OtherLayers.CanTurnOff(l, new VrProfile());
+            Require(Can(toolkit) && Can(kneeboard) && !Can(stuck) && !Can(vector) && !Can(hands) && !Can(gone) && !Can(offInWindows) && Can(toolkit, offInWindows), "who can be turned off");
+            // A second registration of the same name without the variable would still load: no switch for that name.
+            var twin = Layer("XR_APILAYER_MBUCCHIA_toolkit", disable: false) with { Scope = "HKCU" };
+            Require(!Can(toolkit, twin) && !Can(twin, toolkit), "a twin without its variable: no switch, in either order");
+            var twinInventory = new InventorySnapshot { Layers = [toolkit, twin] };
+            var twinProfile = new VrProfile { LayersOffForDcs = ["XR_APILAYER_MBUCCHIA_toolkit"] };
+            Require(!OtherLayers.LaunchDisables(twinProfile, twinInventory).Any() && OtherLayers.AddOns(twinProfile, twinInventory).Single() is { CanTurnOff: false, State: "warn" }
+                && !OtherLayers.Checks(twinProfile with { QuadViews = QuadProvider.QuadViewsFoveated }, [toolkit, twin]).Any(c => c.Id == "layers-off-for-dcs"), "the twin: not reported as off");
+            // Cheeky and OFXR of the pilot's own: replaced only while the profile loads its own Cheeky (which turns the
+            // registered one off by its variable); otherwise lines of their own, with the switch.
+            var cheeky = new LayerFact("HKLM", Make("vectorxr-layers/cheeky.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_CHEEKY_foveated_dlss\",\"library_path\":\"layer.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"CHEEKY_OPENXR_LAYER_DISABLE\"}}"), true, "XR_APILAYER_CHEEKY_foveated_dlss", null, true);
+            var ofxr = Layer("XR_APILAYER_XRFrameBridge_diagnostic"); var own = new InventorySnapshot { Layers = [cheeky, ofxr] };
+            var dlss5 = new VrProfile { NeuralRendering = true, FrameGen = FrameGeneration.Off };
+            var withDlss = OtherLayers.AddOns(dlss5, own); var withoutDlss = OtherLayers.AddOns(new VrProfile { FrameGen = FrameGeneration.Off }, own);
+            Require(withDlss.Single(l => l.Name == cheeky.Name) is { CanTurnOff: false, Note: "Its own copy stays off for DCS: DCS Control loads its own." }
+                && withoutDlss.Single(l => l.Name == cheeky.Name) is { CanTurnOff: true, Note: "Loads in DCS as in other games.", Title: "Cheeky (DLSS)" }
+                && withoutDlss.Single(l => l.Name == ofxr.Name) is { CanTurnOff: true, State: "info" }
+                && OtherLayers.AddOns(new VrProfile { FrameGen = FrameGeneration.Nvidia }, own).Single(l => l.Name == ofxr.Name) is { CanTurnOff: true, State: "warn", Note: "Can clash with DCS Control's own frame generation." },
+                string.Join(" | ", withDlss.Concat(withoutDlss)));
+            // A VectorXR without its variable cannot be turned off for DCS: said so, not "off for DCS".
+            var oldVector = Layer(VectorXr.LayerName, disable: false);
+            Require(OtherLayers.AddOns(new VrProfile(), new InventorySnapshot { Layers = [oldVector] }).Single() is { State: "warn" } v && v.Note.Contains("Update VectorXR"), "an old VectorXR");
             var exe = Make("addons-plan/bin/DCS.exe", "fixture"); var options = Make("addons-plan/options.lua", Lua);
             var runtime = Make("addons-plan/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("addons-plan/runtime.dll", "fixture");
             var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime, Layers = [toolkit, offInWindows, kneeboard, stuck, vector, hands, gone] };

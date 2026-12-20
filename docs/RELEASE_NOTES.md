@@ -7,7 +7,7 @@
 ## New
 
 - The Helmet symbols setting under Frame generation works with Sharp HUD on or off.
-  Best (default) covers the whole sharp area. Faster uses less video memory.
+  Best (default) covers the whole sharp area of Quad Views. Faster uses less video memory.
   Off restores the 0.7.7 behavior.
 - It now also covers the A-10C II's HMCS and the OH-58D's ODA.
 - VR add-ons, a new page under Setup, lists the programs that add to VR in every game,

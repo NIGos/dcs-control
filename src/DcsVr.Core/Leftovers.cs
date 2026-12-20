@@ -112,10 +112,19 @@ public static class Leftovers
                     if (Free(file)) Add(file, "CPU optimization settings or log");
                 }
             }
+            // Left by a development build of Unload menu hangar (removed before 0.7.8) whose record is gone.
+            var scene = Path.Combine(module, ConfigurationWriters.EmptyMenuScene);
+            if (Free(scene) && StartsWith(scene, ConfigurationWriters.EmptyMenuSceneMark)) Add(scene, "Empty menu scene (Unload menu hangar), written by DCS Control");
             var ini = Path.Combine(module, "DcsQvCull.ini");
             if (parts.Length > 0 && Free(ini)) Add(ini, "Engine Optimizations settings");
         }
         return found;
+    }
+
+    private static bool StartsWith(string path, string text)
+    {
+        try { return SharedFile.ReadHead(path, 4096).TrimStart('\uFEFF').StartsWith(text, StringComparison.Ordinal); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Removes the leftovers (or puts the chained dxgi.dll back), then the folders only DCS Control creates when

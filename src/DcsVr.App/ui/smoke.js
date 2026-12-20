@@ -482,7 +482,7 @@ window.runWebSmoke = async function(userGuide) {
         toggle.click();
         check('Helmet symbols More explains coverage, memory and Off',toggle.getAttribute('aria-expanded') === 'true' && !more.hidden &&
           $('help-'+path).textContent === 'Reduces double images during head turns with Sharp HUD on or off.' &&
-          more.textContent === 'Best covers the whole sharp area. '+cost+' Off restores the 0.7.7 behavior.');
+          more.textContent === 'Best covers the whole sharp area of Quad Views. '+cost+' Off restores the 0.7.7 behavior.');
         toggle.click();
         buttons[0].click(); buttons[0].focus();
         for (const [key,index] of [['ArrowLeft',2],['Home',0],['ArrowRight',1],['End',2]]) {
@@ -494,7 +494,7 @@ window.runWebSmoke = async function(userGuide) {
         const guide = [...$('featureGuide').querySelectorAll('article')].filter(a => a.querySelector('h3')?.textContent === 'Helmet symbols');
         check('Helmet guide matches the setting and mentions both Sharp HUD states',guide.length === 1 && guide[0].classList.contains('on') &&
           guide[0].querySelector('.guide-lead').textContent === 'Fewer double images on helmet displays such as the Apache’s IHADSS.' &&
-          guide[0].querySelector('.guide-expect').textContent === 'Best covers the whole sharp area. Off restores the 0.7.7 behavior.' &&
+          guide[0].querySelector('.guide-expect').textContent === 'Best covers the whole sharp area of Quad Views. Off restores the 0.7.7 behavior.' &&
           [...guide[0].querySelectorAll('.guide-meta p')].map(p => p.textContent).join('|') === cost+'|Frame generation with Sharp HUD on or off.');
         const paragraph = userGuide.replaceAll('**','').split(/\r?\n\s*\r?\n|\r?\n- /).find(p => p.includes('The Helmet symbols setting reduces double images'));
         check('Packaged user guide agrees with Helmet symbols and More',paragraph?.includes('Sharp HUD on or off') &&
@@ -1254,8 +1254,11 @@ window.runWebSmoke = async function(userGuide) {
       check('The rail counts them and marks the one that needs a look',!$('navState-addons').hidden && $('navState-addons').textContent === '3' && $('navState-addons').classList.contains('warn'));
       const toolkit = box('XR_APILAYER_MBUCCHIA_toolkit'); toolkit.checked = true; toolkit.dispatchEvent(new Event('change',{bubbles:true}));
       check('Off for DCS goes into the profile by layer name',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
-      const again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-addons').classList.contains('warn'));
-      again.checked = false; again.dispatchEvent(new Event('change',{bubbles:true}));
+      let again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-addons').classList.contains('warn'));
+      // Through the app and back: the draft keeps the choice (the backend's list replaces the injected one).
+      await ui.run('refresh'); check('The choice survives a round trip through the app',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
+      ui.state.addOns = [{name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Off for DCS. Other games keep it.',state:'info',canTurnOff:true}]; ui.invalidate();
+      again = box('XR_APILAYER_MBUCCHIA_toolkit'); again.checked = false; again.dispatchEvent(new Event('change',{bubbles:true}));
       check('Back on: the list is empty again, as a new profile has it',Array.isArray(ui.profile.layersOffForDcs) && ui.profile.layersOffForDcs.length === 0);
       check('A new profile has the empty list',Array.isArray(before));
       ui.profile.layersOffForDcs = before; ui.state.addOns = was; ui.invalidate(); await ui.run('refresh'); }

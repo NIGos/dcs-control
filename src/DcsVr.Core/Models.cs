@@ -1393,13 +1393,14 @@ public static class JsonData
     /// "frameGenOcclusionFill" (Fill around moving aircraft, OFXR dcs_motion_occlusion_fill: in the 0.7.1 development
     /// builds only, removed before release: in flight it never fired in the cockpit view and made the external view's
     /// halo worse by day; saved as Off / WithSharpHud / Always,
-    /// earlier as a bool) and "frameGenOcclusionFillOverHud" (its second bool in the first dev builds).
+    /// earlier as a bool), "frameGenOcclusionFillOverHud" (its second bool in the first dev builds) and "unloadMenuHangar"
+    /// (Unload menu hangar, in development builds before 0.7.8).
     /// Dropped when a profile loads, in any casing.</summary>
     private static readonly HashSet<string> ObsoleteProfileKeys = new(["externalLimiter", "externalLimiterFps", "runtimeReprojection",
         "experimentalAcknowledged", "sboysDriverDirectory", "depthBoostTransition", "depthBoostTransitionKey", "tracking",
         "usesThreeViews", "usesQuadSaccadeTail", "usesQuadLostGazeEase", "usesWaterSkip", "usesIdleEffectSkip", "engineModuleRequired",
         "usesLayerOwnGaze", "usesLayerGaze", "quadSaccadeHoldMs", "quadSaccadeMaxExtend", "frameGenFocusLayer",
-        "engineReleaseIdleDlss", "usesReleaseIdleDlss", "frameGenOcclusionFill", "frameGenOcclusionFillOverHud"], StringComparer.OrdinalIgnoreCase);
+        "engineReleaseIdleDlss", "usesReleaseIdleDlss", "frameGenOcclusionFill", "frameGenOcclusionFillOverHud", "unloadMenuHangar"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Reads a profile with the plain options, without the <see cref="ObsoleteProfileKeys"/> (unknown keys are
     /// refused), then marks a profile saved without "foveaSource" (written before the setting existed) as using its own

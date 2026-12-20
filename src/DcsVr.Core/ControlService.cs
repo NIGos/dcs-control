@@ -725,7 +725,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // An OpenXR layer registered in Windows (Ultraleap hand tracking, the eye-tracker bridge) was turned on or off
             // since the last launch: the layers DCS loads, and their order, follow it only when the profile is applied
             // again (GitHub #35: turned on afterwards, Ultraleap loaded above Quad Views as in #20).
-            else if (preview is not null && LayerChange(InstalledEnvironment(applied.Journal), preview.LaunchEnvironment, OwnQuadViewsVariables(inventory)) is { } layers) { planned = preview; reason = layers; }
+            else if (preview is not null && LayerChange(InstalledEnvironment(applied.Journal), preview.LaunchEnvironment, [.. OwnQuadViewsVariables(inventory), .. OtherLayers.AllDisableVariables(inventory)]) is { } layers) { planned = preview; reason = layers; }
             // Who gives DCS its quad views changed outside the app (VectorXR's Quadviews module turned on or off, GitHub
             // #82): the layers can stay the same, and only DCS's own option differs.
             else if (preview is not null && QuadViewOption(preview.Files.Select(f => f.LuaChanges)) != QuadViewOption(applied.Journal.Entries.Select(e => e.LuaChanges)))

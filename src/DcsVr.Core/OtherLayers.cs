@@ -67,31 +67,49 @@ public static class OtherLayers
     }
 
     /// <summary>A layer the app itself turns off, moves or loads for DCS (VectorXR, Ultraleap, the eye-tracker bridge, the
-    /// pilot's own Quad Views, a registered Cheeky or OFXR): its own settings decide, never <see cref="VrProfile.LayersOffForDcs"/>.</summary>
-    public static bool HandledByApp(LayerFact layer) =>
-        VectorXr.Is(layer) || GazeBridge.IsGazeLayer(layer) || layer.Name is { } name && AppLayers.Contains(name, StringComparer.OrdinalIgnoreCase);
-    private static readonly string[] AppLayers = [DeploymentPlanner.QuadViewsLayerName, HandTrackingLayer.LayerName, "XR_APILAYER_CHEEKY_foveated_dlss", "XR_APILAYER_XRFrameBridge_diagnostic"];
+    /// pilot's own Quad Views, and a registered Cheeky while the profile loads its own, which turns the registered one
+    /// off): its own settings decide, never <see cref="VrProfile.LayersOffForDcs"/>.</summary>
+    public static bool HandledByApp(LayerFact layer, VrProfile profile) =>
+        VectorXr.Is(layer) || GazeBridge.IsGazeLayer(layer) || layer.Name is { } name && AppLayers.Contains(name, StringComparer.OrdinalIgnoreCase)
+        || CheekyReplaced(layer, profile);
+    private static readonly string[] AppLayers = [DeploymentPlanner.QuadViewsLayerName, HandTrackingLayer.LayerName];
+    internal const string CheekyLayerName = "XR_APILAYER_CHEEKY_foveated_dlss", OfxrLayerName = "XR_APILAYER_XRFrameBridge_diagnostic";
+    /// <summary>A registered Cheeky that the profile's own Cheeky turns off (CHEEKY_OPENXR_LAYER_DISABLE, DeploymentPlanner).</summary>
+    private static bool CheekyReplaced(LayerFact layer, VrProfile profile) =>
+        string.Equals(layer.Name, CheekyLayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop && profile.UsesCheeky
+        && string.Equals(DisableVariable(layer), "CHEEKY_OPENXR_LAYER_DISABLE", StringComparison.Ordinal);
 
-    /// <summary>This registration is on in Windows, loads, is not <see cref="HandledByApp"/> and names its disable variable:
-    /// the pilot can turn it off for DCS alone.</summary>
-    public static bool CanTurnOff(LayerFact layer) => layer.Enabled && layer.LibraryExists && layer.Name is not null && !HandledByApp(layer) && DisableVariable(layer) is not null;
+    /// <summary>The registrations of one layer name (HKLM and HKCU) can be turned off for DCS alone: every one on in Windows
+    /// that loads names its disable variable and none is <see cref="HandledByApp"/>. One without the variable would still
+    /// load, so the switch would not do what it says.</summary>
+    public static bool CanTurnOff(IEnumerable<LayerFact> registrations, VrProfile profile)
+    {
+        var live = registrations.Where(l => l.Enabled && l.LibraryExists).ToArray();
+        return live.Length > 0 && live.All(l => l.Name is not null && !HandledByApp(l, profile) && DisableVariable(l) is not null);
+    }
 
-    /// <summary>The profile turns this registration off for DCS (<see cref="VrProfile.LayersOffForDcs"/>, by layer name), and it can be.</summary>
-    public static bool TurnedOff(VrProfile profile, LayerFact layer) =>
-        layer.Name is { } name && profile.LayersOffForDcs.Contains(name, StringComparer.OrdinalIgnoreCase) && CanTurnOff(layer);
+    /// <summary>The layer names this profile turns off for DCS (<see cref="VrProfile.LayersOffForDcs"/>) that can be.</summary>
+    public static IReadOnlySet<string> OffForDcs(VrProfile profile, IEnumerable<LayerFact> layers) =>
+        layers.Where(l => l.Name is { } n && profile.LayersOffForDcs.Contains(n, StringComparer.OrdinalIgnoreCase))
+            .GroupBy(l => l.Name!, StringComparer.OrdinalIgnoreCase).Where(g => CanTurnOff(g, profile)).Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The disable variables Launch DCS sets for the layers this profile turns off for DCS: every registration of
-    /// each named layer (HKLM and HKCU) whose manifest names one.</summary>
+    /// each named layer (HKLM and HKCU, on or off in Windows) whose manifest names one.</summary>
     public static IEnumerable<string> LaunchDisables(VrProfile profile, InventorySnapshot inventory)
     {
-        var off = inventory.Layers.Where(l => TurnedOff(profile, l)).Select(l => l.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return inventory.Layers.Where(l => l.Name is { } n && off.Contains(n) && !HandledByApp(l)).Select(DisableVariable).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+        var off = OffForDcs(profile, inventory.Layers);
+        return inventory.Layers.Where(l => l.Name is { } n && off.Contains(n)).Select(DisableVariable).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
     }
+
+    /// <summary>Every disable variable the registered layers' manifests name: what a launch environment can hold for them.</summary>
+    public static IReadOnlyList<string> AllDisableVariables(InventorySnapshot inventory) =>
+        [.. inventory.Layers.Select(DisableVariable).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>One line of the VR add-ons page: a registered layer as the pilot knows it.</summary>
     /// <param name="Name">The layer name (the key of <see cref="VrProfile.LayersOffForDcs"/>).</param>
     /// <param name="State">ok, warn or info: how the line is marked.</param>
-    /// <param name="CanTurnOff">The Off for DCS switch is offered (<see cref="CanTurnOff(LayerFact)"/>).</param>
+    /// <param name="CanTurnOff">The Off for DCS switch is offered (<see cref="CanTurnOff(IEnumerable{LayerFact}, VrProfile)"/>).</param>
     public sealed record AddOn(string Name, string Title, string Note, string State, bool CanTurnOff);
 
     /// <summary>The other programs' layers registered in Windows, one line per layer name, for the card. Layers off in
@@ -105,9 +123,16 @@ public static class OtherLayers
             var name = group.Key;
             if (name.StartsWith("XR_APILAYER_DCSVR_", StringComparison.OrdinalIgnoreCase)) continue;
             var title = Title(layer);
+            if (!group.Any(l => l.LibraryExists))
+                lines.Add(new(name, title, "Its files are gone, so it does not load. Nothing to do.", "info", false));
             // Optimizations only moves and turns off none of them (the planner's VR blocks): they load as in other games.
-            if (profile.Desktop && HandledByApp(layer) && group.Any(l => l.LibraryExists))
+            else if (profile.Desktop && HandledByApp(layer, profile))
                 lines.Add(new(name, title, "Loads as in other games.", "ok", false));
+            // A registration without its disable variable loads where Windows puts it, whatever Launch DCS sets (VectorXr.Checks).
+            else if (VectorXr.Is(layer) && HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName).Load is null)
+                lines.Add(new(name, title, profile.KeepsVectorXr
+                    ? "This version loads above Quad Views, so DCS may lose quad views. Update VectorXR."
+                    : "This version can't be turned off for DCS alone, so it loads in DCS too. Update VectorXR.", "warn", false));
             else if (VectorXr.Is(layer))
                 lines.Add(new(name, title, profile.KeepsVectorXr
                     ? "Head rotation kept, below Quad Views. Turn off its other modules for DCS in VectorXR."
@@ -120,17 +145,19 @@ public static class OtherLayers
                 lines.Add(new(name, title, "Loads as in other games.", "ok", false));
             else if (GazeBridge.IsGazeLayer(layer))
                 lines.Add(new(name, title, "Loaded where eye tracking needs it.", "ok", false));
-            else if (HandledByApp(layer))
+            else if (CheekyReplaced(layer, profile))
                 lines.Add(new(name, title, "Its own copy stays off for DCS: DCS Control loads its own.", "ok", false));
-            else if (!group.Any(l => l.LibraryExists))
-                lines.Add(new(name, title, "Its files are gone, so it does not load. Nothing to do.", "info", false));
             else
             {
-                var can = CanTurnOff(layer);
+                var can = CanTurnOff(group, profile);
                 if (can && profile.LayersOffForDcs.Contains(name, StringComparer.OrdinalIgnoreCase))
                 { lines.Add(new(name, title, "Off for DCS. Other games keep it.", "info", true)); continue; }
+                var ofxr = string.Equals(name, OfxrLayerName, StringComparison.OrdinalIgnoreCase);
                 var (note, state) = Classify(layer) switch
                 {
+                    // An OFXR of its own: the profile's frame generation loads DCS Control's copy, and two can clash.
+                    _ when ofxr && !profile.Desktop && DeploymentPlanner.LoadsOfxr(profile) => ("Can clash with DCS Control's own frame generation.", "warn"),
+                    _ when ofxr || string.Equals(name, CheekyLayerName, StringComparison.OrdinalIgnoreCase) => ("Loads in DCS as in other games.", "info"),
                     OtherLayerKind.Harmless => ("Works alongside these settings.", "ok"),
                     OtherLayerKind.NeckSafer => ("Works alongside these settings.", "ok"),
                     OtherLayerKind.OpenXrToolkit => (profile.QuadViews != QuadProvider.None && !profile.Desktop ? "Does not work with Quad Views." : "Can clash with these add-ons.", "warn"),
@@ -150,6 +177,8 @@ public static class OtherLayers
         _ when VectorXr.Is(layer) => "VectorXR",
         _ when string.Equals(layer.Name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) => "Ultraleap hand tracking",
         _ when GazeBridge.IsGazeLayer(layer) => "Eye-tracker bridge",
+        _ when string.Equals(layer.Name, CheekyLayerName, StringComparison.OrdinalIgnoreCase) => "Cheeky (DLSS)",
+        _ when string.Equals(layer.Name, OfxrLayerName, StringComparison.OrdinalIgnoreCase) => "OpenXR frame generation (OFXR)",
         OtherLayerKind.OpenXrToolkit => "OpenXR Toolkit",
         OtherLayerKind.NeckSafer => "XRNeckSafer",
         OtherLayerKind.Harmless => HarmlessTitle(layer)!,
@@ -162,13 +191,13 @@ public static class OtherLayers
     public static IEnumerable<ReadinessCheck> Checks(VrProfile profile, IReadOnlyList<LayerFact> layers)
     {
         if (profile.Desktop || layers.Count == 0) yield break;
-        var turnedOff = layers.Where(l => TurnedOff(profile, l)).ToArray();
+        var names = OffForDcs(profile, layers);
+        var turnedOff = layers.Where(l => l.Name is { } n && names.Contains(n)).ToArray();
         if (turnedOff.Length > 0)
         {
             var titles = turnedOff.Select(Title).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             yield return new("layers-off-for-dcs", CheckState.Pass, "Turned off for DCS", string.Join(", ", titles)
                 + (titles.Length == 1 ? " is" : " are") + " off for DCS (VR add-ons page). Other games keep " + (titles.Length == 1 ? "it." : "them."));
-            var names = turnedOff.Select(l => l.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
             layers = layers.Where(l => l.Name is null || !names.Contains(l.Name)).ToArray();
             if (layers.Count == 0) yield break;
         }

@@ -16,6 +16,10 @@ public static class ConfigurationWriters
     public const int TreesByLimitOn = 3;
     internal const string CpuOptIni = "DcsCpuOpt.ini";
     internal const string CpuOptLog = "DcsCpuOpt.log";
+    /// <summary>The empty menu scene that development builds of Unload menu hangar (removed before 0.7.8) wrote next to the
+    /// engine module, and how it starts: one found without a record is removed as DCS Control's (<see cref="Leftovers"/>).</summary>
+    internal const string EmptyMenuScene = "empty-menu-scene.lua";
+    internal const string EmptyMenuSceneMark = "-- Written by DCS Control (Unload menu hangar in flight)";
     internal const string CpuOptDirectory = "cpu-opt";
 
     internal static string CpuOpt(VrProfile profile) =>

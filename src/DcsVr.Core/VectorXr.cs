@@ -157,7 +157,8 @@ public static class VectorXr
             yield return new("vectorxr-modules", CheckState.Warning, "VectorXR modules", $"VectorXR has {Join(settings.OtherModules)} on for DCS. {(settings.OtherModules.Count == 1 ? "It would" : "They would")} stack on this profile's own. In VectorXR, turn {(settings.OtherModules.Count == 1 ? "it" : "them")} off for DCS{(quads ? "" : " and keep only Pivot")}.");
         if (profile.QuadViews == QuadProvider.PimaxNative)
             yield return new("vectorxr-pimax-quad", CheckState.Warning, "VectorXR head rotation", "VectorXR head rotation does not work with Pimax Quad Views. Choose Bundled Quad Views on the Quad Views page, or turn off Keep VectorXR head rotation.");
-        if (inventory.Layers.Any(l => l.Enabled && OtherLayers.Classify(l) == OtherLayerKind.NeckSafer))
+        var offForDcs = OtherLayers.OffForDcs(profile, inventory.Layers);
+        if (inventory.Layers.Any(l => l.Enabled && l.LibraryExists && OtherLayers.Classify(l) == OtherLayerKind.NeckSafer && !(l.Name is { } n && offForDcs.Contains(n))))
             yield return new("vectorxr-necksafer", CheckState.Warning, "Head rotation", "XRNeckSafer is on too. Both turn your view and the turns add up: turn one of them off.");
     }
 

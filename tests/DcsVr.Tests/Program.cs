@@ -383,7 +383,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
         "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols",
         "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
-        "frameGenModeKey"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
+        "frameGenModeKey", "layersOffForDcs"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -407,7 +407,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
         DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
         QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true,
-        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, FrameGenModeKey = "120:0" };
+        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, FrameGenModeKey = "120:0", LayersOffForDcs = ["XR_APILAYER_MBUCCHIA_toolkit"] };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
     Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(8).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
@@ -598,6 +598,16 @@ Test("Leftovers: DCS Control's files without a record go, the pilot's chained dx
     var module = Path.Combine(f.SavedGames, "Scripts/DcsQvCull");
     Require(File.Exists(Path.Combine(module, "report_1.txt")) && !Directory.Exists(Path.Combine(module, "payload")) && !File.Exists(Path.Combine(module, "DcsQvCull.ini")), "An unknown file keeps its folder; the emptied payload folder goes");
     Require(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Count == 0, "A second pass finds nothing");
+});
+Test("Leftovers: the empty menu scene of a development build of Unload menu hangar goes too; a scene of the pilot's stays", () =>
+{
+    var f = LeftoverFixture("menu-scene");
+    var scene = Path.Combine(f.SavedGames, "Scripts", "DcsQvCull", ConfigurationWriters.EmptyMenuScene);
+    AtomicFile.WriteText(scene, "-- my own scene");
+    Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Any(l => l.Path == scene), "not ours");
+    AtomicFile.WriteText(scene, ConfigurationWriters.EmptyMenuSceneMark + ": the VR menu's scene while a mission runs, without models.\n");
+    Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [scene]).Any(l => l.Path == scene), "recorded: the record's");
+    Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []), _ => { }).Count == 0 && !File.Exists(scene), "removed");
 });
 Test("Leftovers: a Cheeky, ReShade or file the pilot installed, and anything the record lists, is never a leftover", () =>
 {
@@ -4927,6 +4937,14 @@ Test("Visual realism: the pupil shift layer publishes the gaze for eye-focus blu
     var withPupil = planner.Build(on with { PupilShift = true }, inventory, Path.Combine(root, "publish/managed-pupil"));
     Require((withPupil.Files.Single(f => f.Path.EndsWith("options.lua")).LuaChanges ?? []).Any(c => c.Path == "VR.custom_IPD_enable" && c.InstalledRaw == "false"), "with Pupil shift the layer still takes over DCS's IPD");
     Require(!planner.Build(vr with { GVision = true, GVisionUseGaze = false }, inventory, Path.Combine(root, "publish/managed-g")).Files.Any(f => f.Path.Contains("pupilshift")), "G vision straight ahead needs no layer");
+});
+Test("Unload menu hangar of the 0.7.8 development builds is gone: a profile with it loads without it", () =>
+{
+    foreach (var json in new[] { "{\"unloadMenuHangar\":true}", "{\"UnloadMenuHangar\":false,\"keepVectorXrHeadRotation\":true}" })
+    {
+        var loaded = JsonData.Deserialize<VrProfile>(json);
+        Require(!JsonData.Serialize(loaded).Contains("MenuHangar", StringComparison.OrdinalIgnoreCase) && loaded.KeepVectorXrHeadRotation == json.Contains("keepVectorXr"), json);
+    }
 });
 Test("The occlusion fill of the 0.7.1 development builds is gone: a profile with it (a mode, a bool, frameGenOcclusionFillOverHud) loads without it", () =>
 {
@@ -10789,6 +10807,10 @@ Test("Launch DCS's layer comparison: same layers unchanged, a moved order or ano
     Require(ControlService.LayerChange(Env("a;b", "DISABLE_A"), Env("a;b", "DISABLE_A")) is null);
     var focus = Env("a;b"); focus["DCSVR_QUAD_FOCUS"] = "1";
     Require(ControlService.LayerChange(Env("a;b"), focus) is null, "other variables are not layers");
+    // A manifest may name its disable variable as it likes (VR add-ons, Off for DCS): counted when the caller names it.
+    var toolkitOff = Env("a;b"); toolkitOff["TOOLKIT_OFF"] = "1";
+    Require(ControlService.LayerChange(Env("a;b"), toolkitOff) is null && ControlService.LayerChange(Env("a;b"), toolkitOff, ["TOOLKIT_OFF"]) is not null
+        && ControlService.LayerChange(toolkitOff, Env("a;b"), ["toolkit_off"]) is not null, "a named disable variable counts both ways");
     Require(ControlService.LayerChange(Env("q;o;XR_APILAYER_ULTRALEAP_hand_tracking"), Env("q;XR_APILAYER_ULTRALEAP_hand_tracking;o")) == "the OpenXR layers registered in Windows changed", "0.7.0's order");
     Require(ControlService.LayerChange(Env("q"), Env("q", "DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking")) is not null, "a registration now turned off for DCS");
     Require(ControlService.LayerChange(Env("q"), Env("q", "QV_OFF")) is null && ControlService.LayerChange(Env("q"), Env("q", "QV_OFF"), ["QV_OFF"]) is not null, "a disable variable the manifest named its own way");

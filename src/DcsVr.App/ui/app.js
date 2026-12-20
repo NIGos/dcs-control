@@ -169,7 +169,7 @@ function setBusy(value) {
   document.querySelectorAll('#pages button, #pages input, #pages select, #pages textarea, .panel-top button, .panel-top input').forEach(el => { if (value) { el.dataset.wasDisabled = String(el.disabled); el.disabled = true; } else if (el.dataset.wasDisabled) { el.disabled = el.dataset.wasDisabled === 'true'; delete el.dataset.wasDisabled; } });
   ['importProfile','saveProfile'].forEach(id => $(id).disabled = value);
   // Controls whose state changed during the command (a reply, an update check) must not get the old one back.
-  if (!value && state) { $('openSboys').disabled = !state.sboysReady; renderOriginals(); renderUpdates(); }
+  if (!value && state) { $('openSboys').disabled = !state.sboysReady; renderOriginals(); renderUpdates(); renderAddOns(); }
   updateWorkflow();
   // A Live edit that came while a command ran goes now (unless the settings were replaced or Live went off meanwhile).
   if (!value && livePending) liveResume();
@@ -1041,7 +1041,7 @@ function buildFields() {
   field(c,'headsetRefreshHz','Headset refresh rate','Refresh rate used for frame pacing.','number',[50,240,.5],p => !followsHeadset(p),'Hz');
   field(c,'disableDcsVSync','Disable desktop VSync','Prevents monitor VSync from limiting DCS. Headset sync is unchanged.','toggle');
   c = card('pacingControls','Image quality','Control artifacts in generated frames.');
-  segmented(field(c,'frameGenHelmetSymbols','Helmet symbols',['Reduces double images during head turns with Sharp HUD on or off.', 'Best covers the whole sharp area. Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. Off restores the 0.7.7 behavior.'],'select',[['Best','Best · default'],['Faster','Faster'],['Off','Off']],helmetSymbolsAvailable));
+  segmented(field(c,'frameGenHelmetSymbols','Helmet symbols',['Reduces double images during head turns with Sharp HUD on or off.', 'Best covers the whole sharp area of Quad Views. Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. Off restores the 0.7.7 behavior.'],'select',[['Best','Best · default'],['Faster','Faster'],['Off','Off']],helmetSymbolsAvailable));
   field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps the HUD sharper during fast motion.', 'Helmet symbols work independently. Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
   field(c,'smoothCursor','Smooth mouse cursor','Interpolates cursor position in generated frames. Click positions are unchanged.','toggle',null,p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only: Developer options only (data-dev). None showed a visible
@@ -2804,7 +2804,7 @@ const FEATURE_GUIDE = [
    needs:'An NVIDIA RTX card, or FidelityFX on other cards. Only when needed sets the DCS frame limit to the refresh rate unless you chose Custom or 300 FPS. Generated frames also use DCS\'s cockpit outline, depth and motion.'},
   {section:'vr', page:'framegen', name:'Helmet symbols', impact:'Clearer symbols', on:p => helmetSymbolsAvailable(p) && p.frameGenHelmetSymbols !== 'Off',
    gives:'Fewer double images on helmet displays such as the Apache’s IHADSS.',
-   expect:'Best covers the whole sharp area. Off restores the 0.7.7 behavior.',
+   expect:'Best covers the whole sharp area of Quad Views. Off restores the 0.7.7 behavior.',
    cost:'Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns.',
    needs:'Frame generation with Sharp HUD on or off.'},
   {section:'vr', page:'framegen', name:'Sharp HUD', impact:'Sharper HUD', on:usesHudSymbology,
