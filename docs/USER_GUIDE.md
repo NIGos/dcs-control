@@ -38,7 +38,7 @@
 
 ## New in 0.7.8
 
-- **Helmet symbols.** A new setting under Frame generation, with Sharp HUD on or off: **Best** (default) and **Faster** stop double images on the AH-64D’s IHADSS during head turns, **Off** keeps the 0.7.7 behavior (GitHub #64).
+- **Helmet symbols.** A new setting under Frame generation, with Sharp HUD on or off: **Best** (default) and **Faster** stop double images on the AH-64D’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns, **Off** keeps the 0.7.7 behavior (GitHub #64).
 - **Your own Quad Views** no longer runs its Turbo mode under frame generation: while Turbo is on, it is turned off for DCS, and Checks says how to keep it (see [Quad Views](#quad-views)).
 - **VR add-ons**, a new page under Setup, lists the programs that add to VR in every game, such as OpenKneeboard or OpenXR Toolkit. **Off for DCS** turns one off only for DCS (see [VR add-ons](#vr-add-ons)).
 - **VectorXR's Quadviews** works again next to its Pivot, with Quad Views off here (GitHub #82). See [VectorXR head rotation](#vectorxr-head-rotation).

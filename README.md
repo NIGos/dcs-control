@@ -40,7 +40,7 @@ The CPU-bound tests ([heavy](docs/MEASUREMENTS.md#r12-stock-vs-all), [lighter](d
 
 ## What's new in 0.7
 
-**New in 0.7.8:** a Helmet symbols setting (Best, Faster or Off) that removes double images on the AH-64D’s IHADSS during head turns with frame generation (#64); and your own Quad Views no longer runs its Turbo mode under frame generation. [Release notes](docs/RELEASE_NOTES.md#078-preview).
+**New in 0.7.8:** a Helmet symbols setting (Best, Faster or Off) that removes double images on helmet displays during head turns with frame generation: the AH-64D’s IHADSS (#64), the A-10C II’s HMCS and the OH-58D’s ODA; a VR add-ons page that lists the programs adding to VR in every game, such as OpenKneeboard or OpenXR Toolkit, and can turn one off for DCS only; VectorXR’s Quadviews works again next to its Pivot (#82); and your own Quad Views no longer runs its Turbo mode under frame generation. [Release notes](docs/RELEASE_NOTES.md#078-preview).
 
 **New in 0.7.7:** a frame generation key that switches between Native, Auto and 2× in flight, also from a joystick button (#68, #71); the headset panel names an optimization that turned itself off (#73); your own Quad Views kept next to DCS Control's layers (#65); Home says what is not active when DCS was started without Launch DCS (#78); and fixes for shadows, Sharp HUD and frame generation after a stall. [Release notes](docs/RELEASE_NOTES.md#077-preview).
 
