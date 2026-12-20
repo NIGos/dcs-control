@@ -819,7 +819,8 @@ DWORD WINAPI WorkerThread(void*) {
     if (now - lastXr >= 2000) {
       lastXr = now;
       ftl::TaskScope ts(ftl::kTXrState);
-      bool focused = XrSessionState() == "XR_SESSION_STATE_FOCUSED";
+      const std::string xrState = XrSessionState();
+      const bool focused = XrStateMeasurable(xrState);
       // The first poll only learns the state (g_xrFocused starts true): a session not focused yet at the start did
       // not leave FOCUSED and is no focus loss.
       static bool polled = false;

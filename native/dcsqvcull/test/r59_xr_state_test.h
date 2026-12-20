@@ -47,6 +47,12 @@ void Run() {
             XrStateOfLine("x A->XR_SESSION_STATE_FOCUSED\r") == "XR_SESSION_STATE_FOCUSED" &&
             XrStateOfLine("x A->XR_SESSION_STATE_FOCUSED session=1") == "XR_SESSION_STATE_FOCUSED",
         "R59 xr state: FOCUSED stays FOCUSED after 5 MB of log with no state change; reads only the new bytes");
+  // On a monitor dcs.log names no session state: the test suite must run and not wait for a headset. A headset that is
+  // not worn still makes it wait.
+  Check(XrStateMeasurable("unknown") && XrStateMeasurable("XR_SESSION_STATE_FOCUSED") &&
+            !XrStateMeasurable("XR_SESSION_STATE_VISIBLE") && !XrStateMeasurable("XR_SESSION_STATE_SYNCHRONIZED") &&
+            !XrStateMeasurable("XR_SESSION_STATE_IDLE"),
+        "xr state: the suite measures without any session state (monitor) and in FOCUSED only");
 }
 
 }  // namespace r59xr
