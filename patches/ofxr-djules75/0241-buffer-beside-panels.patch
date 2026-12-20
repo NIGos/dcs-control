@@ -14,14 +14,16 @@ arms in the deeper pipeline. A frame with a panel now and then changes nothing, 
 before. `cadence_accountable=0` turns all of it off, as before. No new key. A native Vulkan session holds at admission
 and gets the second rule only.
 
-Tests: the second rule in the call chain (panel, panel_off, panel_single). The re-phase with the buffer on is not
-reproduced offline: it needs the flight.
+Where it starts: at a return from 1X (the report's menu, an F10 map) the queue is empty. The hold fills it within 0.1 s
+(seen in every flight of ours); refused, the frame has one period, and the release offset, which is steered for two, adds
+to its lateness one for one (call chain: no offset in force, or none kept, and work that fits one period is in time). Tests (call chain): panel / panel_off are that, on and off; panel_limit / panel_limit_off the second rule;
+panel_single one panel frame in a hundred.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 90a1d4a..1afc5f5 100644
+index 90a1d4a..5702d78 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1902,7 +1902,16 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1902,7 +1902,19 @@ if(WIN32 AND XRFG_BUILD_LAYER)
              "shallow_off|dcs-cadence||-DFORBID=${cadence_23_records}"
              "held_off|dcs-cadence-held|3|-DREQUIRE=${cadence_23_armed}|-DFORBID=${cadence_23_records}"
              "limit_off|dcs-cadence-limit|3|-DFORBID=${cadence_23_records}"
@@ -29,17 +31,20 @@ index 90a1d4a..1afc5f5 100644
 +            "hitch_off|dcs-cadence-hitch|1|-DFORBID=op=adaptive_switch result=9 @@${cadence_23_records}"
 +            # DCS Control (0241), GitHub #79: the Smoothness buffer on and a
 +            # panel on every frame, so the buffer's hold has nothing to
-+            # re-present (no 406), in limit's scenario: 3 does not cure the
-+            # missed slots and 2 is gone back to (16). Off, as before 0241,
-+            # it stays at 3.
-+            "panel|dcs-cadence-panel|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=16 |-DFORBID=op=presenter_transition result=406 "
++            # re-present (no 406). From 1X through a load (11): the release
++            # is moved a slot earlier instead (802) and 2 is kept; off, as
++            # before 0241, 3 is stayed at. And limit's missed slots, which 3
++            # does not cure: 2 is gone back to (16).
++            "panel|dcs-cadence-panel|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=11 @@op=presenter_transition result=802 |-DFORBID=op=presenter_transition result=406 "
++            "panel_limit|dcs-cadence-panel-limit|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=16 |-DFORBID=op=presenter_transition result=406 "
++            "panel_limit_off|dcs-cadence-panel-limit|3|-DDEEP=1|-DKEYS=cadence_accountable=0|-DFORBID=${cadence_23_records}"
 +            "panel_off|dcs-cadence-panel|3|-DDEEP=1|-DKEYS=cadence_accountable=0|-DFORBID=${cadence_23_records}"
 +            # One frame in a hundred with the panel: the buffer as ever.
 +            "panel_single|dcs-cadence-panel-single|2|-DDEEP=1|-DREQUIRE=op=presenter_transition result=406 |-DFORBID=${cadence_23_records}")
          foreach(cadence_23_case IN LISTS cadence_23_cases)
              string(REPLACE "|" ";" cadence_23_fields "${cadence_23_case}")
              list(GET cadence_23_fields 0 cadence_23_name)
-@@ -1913,7 +1922,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1913,7 +1925,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
              if(NOT cadence_23_expect STREQUAL "")
                  list(APPEND cadence_23_checks "-DEXPECT=${cadence_23_expect}")
              endif()
@@ -360,49 +365,57 @@ index d011950..2743036 100644
  endif()
  foreach(expected IN LISTS expected_records)
 diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
-index f058b40..e36f755 100644
+index f058b40..2e624a1 100644
 --- a/tests/layer_call_chain.cpp
 +++ b/tests/layer_call_chain.cpp
-@@ -653,6 +653,16 @@ bool g_c23_fixed_free_mode = false;
+@@ -653,6 +653,19 @@ bool g_c23_fixed_free_mode = false;
  bool g_c23_fixed_off_mode = false;
  bool g_c23_limit_mode = false;
  bool g_c23_hitch_mode = false;
 +//  - dcs-cadence-panel (0241, GitHub #79): the Smoothness buffer on
 +//    (`deep_pipeline=1`, `pipelined_deep_hold=1`) and a panel of another
 +//    program beside the projection on every frame, as OpenKneeboard's: the
-+//    buffer's hold has nothing it may re-present. dcs-cadence-limit's
-+//    stretches (missed slots that 3 does not cure): 2 must be gone back to.
-+//    The late first synthetics of the report itself, and the re-phase, are
-+//    not reproduced here.
++//    buffer's hold has nothing it may re-present. As in the report: light
++//    until 1X (its menu), a gap of 2.5 s (its load), then work of most of a
++//    period. 1X leaves the release a slot late; without the hold every
++//    first synthetic was late from there on and 3 was stayed at.
++//    "-limit": dcs-cadence-limit's stretches with the panel (missed slots
++//    that 3 does not cure): 2 must be gone back to.
 +//    "-single": the panel on one frame in a hundred, light work, 2 kept.
 +bool g_c23_panel_mode = false;
 +bool g_c23_panel_single_mode = false;
++bool g_c23_panel_limit_mode = false;
  bool g_c23_mode = false;
  std::atomic<std::int64_t> g_c23_hold_ns{0};
  std::atomic<int> g_c23_held_calls{0};
-@@ -4145,6 +4155,7 @@ int call_chain_main(int argc, char** argv) {
+@@ -4145,6 +4158,7 @@ int call_chain_main(int argc, char** argv) {
              "dcs-cadence|dcs-deep-hold|dcs-async-arm|dcs-cadence-exit|"
              "dcs-cadence-jitter|dcs-cadence-stall|dcs-cadence-idle|"
              "dcs-cadence-reidle|dcs-cadence-pause|dcs-cadence-close|"
-+            "dcs-cadence-panel|dcs-cadence-panel-single|"
++            "dcs-cadence-panel|dcs-cadence-panel-single|dcs-cadence-panel-limit|"
              "dcs-free-cadence|dcs-free-cadence-deep|dcs-free-cadence-slots|"
              "dcs-free-cadence-ahead|dcs-free-cadence-light|dcs-free-cadence-live]\n";
          return EXIT_FAILURE;
-@@ -4229,6 +4240,13 @@ int call_chain_main(int argc, char** argv) {
+@@ -4229,6 +4243,18 @@ int call_chain_main(int argc, char** argv) {
          g_c23_held_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-held") == 0;
          g_c23_limit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-limit") == 0;
          g_c23_hitch_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-hitch") == 0;
 +        // DCS Control (0241).
 +        g_c23_panel_single_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel-single") == 0;
-+        g_c23_panel_mode = g_c23_panel_single_mode ||
++        g_c23_panel_limit_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel-limit") == 0;
++        g_c23_panel_mode = g_c23_panel_single_mode || g_c23_panel_limit_mode ||
 +            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-panel") == 0);
 +        if (g_c23_panel_mode) {
 +            SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "10000,9000");
++            if (!g_c23_panel_single_mode && !g_c23_panel_limit_mode) {
++                SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_US", "1500,3500");
++                SetEnvironmentVariableA("XRFG_TEST_CADENCE_WORK_AFTER_US", "10000,9000");
++            }
 +        }
          // DCS Control (0131).
          g_c23_fixed_free_mode =
              argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed-free") == 0;
-@@ -4238,7 +4256,7 @@ int call_chain_main(int argc, char** argv) {
+@@ -4238,7 +4264,7 @@ int call_chain_main(int argc, char** argv) {
          g_c23_fixed_mode = g_c23_fixed_free_mode || g_c23_fixed_off_mode ||
              (argc == 4 && std::strcmp(argv[3], "dcs-leader-fixed") == 0);
          g_c23_mode = g_c23_held_mode || g_c23_limit_mode || g_c23_hitch_mode ||
@@ -411,7 +424,7 @@ index f058b40..e36f755 100644
          if (g_c23_held_mode) {
              // Every first synthetic is one handed over unwritten for 0078's
              // detector (the layer's test switch), as on the headset.
-@@ -4247,6 +4265,7 @@ int call_chain_main(int argc, char** argv) {
+@@ -4247,6 +4273,7 @@ int call_chain_main(int argc, char** argv) {
          g_fixed_display_grid = g_cadence_jitter_mode || g_cadence_stall_mode ||
              g_cadence_idle_mode || g_cadence_61_mode || g_c23_held_mode ||
              g_c23_fixed_mode || // 0131
@@ -419,7 +432,7 @@ index f058b40..e36f755 100644
              g_free_cadence_mode; // 0160: late frames lose slots, as on a headset
          if (g_cadence_stall_mode) {
              SetEnvironmentVariableA("XRFG_TEST_SLOW_PRIME", "150");
-@@ -5278,9 +5297,13 @@ int call_chain_main(int argc, char** argv) {
+@@ -5278,9 +5305,13 @@ int call_chain_main(int argc, char** argv) {
          XrFrameEndInfo frame_end_info{XR_TYPE_FRAME_END_INFO};
          frame_end_info.displayTime = display_time;
          frame_end_info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -434,7 +447,7 @@ index f058b40..e36f755 100644
          frame_end_info.layers = layers;
          // Two layers: the frame's focus image (its field of view from this
          // frame's views; in "two:dcs" its alpha written), then both layers.
-@@ -6769,7 +6792,16 @@ int call_chain_main(int argc, char** argv) {
+@@ -6769,7 +6800,34 @@ int call_chain_main(int argc, char** argv) {
                  g_simulated_render_us = 0;
                  c23_for(300, false);
                  g_gpu_simulator.reset();
@@ -448,16 +461,35 @@ index f058b40..e36f755 100644
 +                c23_for(6'000, true);
 +                g_simulated_render_us = 0;
 +                c23_for(300, false);
-+            } else if (g_c23_limit_mode || g_c23_panel_mode) { // 0241: the same, with the panel
++            } else if (g_c23_panel_mode && !g_c23_panel_limit_mode) { // DCS Control (0241)
++                c23_one_seen = c23_until_one();
++                g_cadence_one_light = c23_one_seen;
++                c23_for(1'000, false);
++                g_cadence_one_light = false;
++                if (const HANDLE heavier = OpenEventA(EVENT_MODIFY_STATE, FALSE,
++                        ("XRFG_TEST_CADENCE_WORK_" +
++                            std::to_string(GetCurrentProcessId())).c_str())) {
++                    SetEvent(heavier);
++                    CloseHandle(heavier);
++                }
++                g_simulated_render_us = 2'500'000;
++                c23_frame(false);
++                g_simulated_render_us = 7'000;
++                c23_for(6'000, false);
++                c23_for(5'000, true);
++                g_simulated_render_us = 0;
++                c23_for(300, false);
++            } else if (g_c23_limit_mode || g_c23_panel_limit_mode) {
                  c23_one_seen = c23_until_one();
                  g_cadence_one_light = c23_one_seen;
                  c23_for(1'000, false);
-@@ -7561,7 +7593,7 @@ int call_chain_main(int argc, char** argv) {
+@@ -7561,7 +7619,8 @@ int call_chain_main(int argc, char** argv) {
                  g_c23_held_long.load(std::memory_order_relaxed));
              valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
                  violations == 0 && judged >= 100 && share &&
 -                (g_c23_held_mode || g_c23_fixed_mode || c23_one_seen) &&
-+                (g_c23_held_mode || g_c23_fixed_mode || g_c23_panel_mode || c23_one_seen) &&
++                (g_c23_held_mode || g_c23_fixed_mode || g_c23_panel_single_mode ||
++                 g_c23_panel_limit_mode || c23_one_seen) &&
                  g_waited_display_times.empty() && !g_begun_display_time;
              // DCS Control (0131): at a fixed 2X the judged stretch runs at
              // half the display's rate (nine tenths of it at least) with at
