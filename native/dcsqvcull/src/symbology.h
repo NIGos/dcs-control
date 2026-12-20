@@ -56,7 +56,11 @@ namespace sym {
 
 constexpr int kViews = 4;
 constexpr uint32_t kTile = 8;          // scan tile (output px)
-constexpr uint32_t kScanTiles = 512;   // the scan signature texture: 512 x 512 tiles (views up to 4096 px)
+constexpr uint32_t kScanTiles = 1024;  // the scan signature texture: at most 1024 x 1024 tiles (views up to 8192 px)
+constexpr uint32_t kMaxWide = 4096;    // the widest whole-view window (the atlas grows with it)
+// A view the scans cover. Without Quad Views an eye is one large view: 5424 x 5356 px on a Crystal Super (flight
+// 2026-12-20 18:35: the old limit of 4096 px left Sharp HUD and Helmet symbols without a target there).
+constexpr bool ViewFits(uint32_t w, uint32_t h) { return w && h && w <= kScanTiles * kTile && h <= kScanTiles * kTile; }
 constexpr int kStatU = 32;             // statistics words per view
 constexpr int kRing = 4;               // statistics / timing frames in flight
 // Tests only (never set by the module): the poll below waits for each older frame's statistics copy instead of
@@ -1584,7 +1588,7 @@ inline Wide Wanted(unsigned flags, unsigned views, const Learn* learn, uint32_t 
     for (int v = 2; v < 4; ++v) {
       if (!(views & (1u << v))) continue;
       const uint32_t side = std::max(learn[v].bw, learn[v].bh);
-      if (side > normal && side <= kTile * kScanTiles) {
+      if (side > normal && side <= kMaxWide) {
         w.side = std::max(w.side, side);
         w.eyes |= 1u << (v - 2);
       }
@@ -1954,7 +1958,7 @@ void WriteConstants(int v, const FrameView& fv, const Learn& L, const Pack& pk) 
 }
 
 // f7 vram-engine-2: the scan signature texture, sized to the views. R95 made 512 x 512 tiles at the set's build
-// (views up to 4096 px, 1.05 MB); the pilot's largest view (focus 1952 x 1928) needs 244 x 241. Made at the first
+// (1.05 MB); the pilot's largest view (focus 1952 x 1928) needs 244 x 241. Made at the first
 // scan that needs it, on the render thread (PassBegin of the view, before its replay: no scan run of another view is
 // open), grown (never shrunk) in steps of kSigStep tiles up to kScanTiles, released with the set (ReleaseRender). A
 // scan writes (MODE 1) and reads (MODE 2) only the tiles below its view's (tx, ty), each written before it is read in
@@ -2131,7 +2135,7 @@ void CheckTarget(int v) {
       t2->GetDesc(&td);
       t2->Release();
       ok = td.SampleDesc.Count == 1 && (td.BindFlags & D3D11_BIND_SHADER_RESOURCE) && td.ArraySize == 1 &&
-           bx + bw <= td.Width && by + bh <= td.Height && bw <= kScanTiles * kTile && bh <= kScanTiles * kTile;
+           bx + bw <= td.Width && by + bh <= td.Height && ViewFits(bw, bh);
     } else {
       ok = false;
     }
@@ -2360,7 +2364,7 @@ void CheckLate(int v) {
   D3D11_TEXTURE2D_DESC td{};
   if (L.lateTex) static_cast<ID3D11Texture2D*>(L.lateTex)->GetDesc(&td);
   const bool usable = rtv && L.lateSrv && nvp && bw && bh && bx + bw <= td.Width && by + bh <= td.Height &&
-                      bw <= kScanTiles * kTile && bh <= kScanTiles * kTile;
+                      ViewFits(bw, bh);
   if (rtv) rtv->Release();
   const bool sameBox = L.HasBox() && bx == L.bx && by == L.by && bw == L.bw && bh == L.bh;
   if (usable && !sameBox && (!L.tgtOk || fv.lateOnly)) {
@@ -3097,8 +3101,8 @@ struct Vram {
   uint32_t snap = 0;
 };
 // sigW / sigH: the scan signature texture in tiles (f7: made at the first scan, sized to the views; 0 before).
-inline Vram VramOf(uint32_t atlasW, uint32_t atlasH, uint32_t capP, uint32_t capF, uint32_t sigW = kScanTiles,
-                   uint32_t sigH = kScanTiles) {
+inline Vram VramOf(uint32_t atlasW, uint32_t atlasH, uint32_t capP, uint32_t capF, uint32_t sigW = 512,
+                   uint32_t sigH = 512) {
   Vram v;
   const double MB = 1e6;
   v.e = double(atlasW) * atlasH * 8 / MB;
