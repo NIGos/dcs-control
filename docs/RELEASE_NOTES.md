@@ -18,6 +18,7 @@
   While Turbo is on it is turned off for DCS, as before 0.7.7, and Checks says how to keep it.
 - VectorXR's Quadviews runs again next to its Pivot: with Keep VectorXR head rotation on and Quad Views off, DCS's quad
   views option is turned on for it (#82).
+- The engine test suite runs on a monitor too, without waiting for a headset.
 
 # 0.7.7 preview
 
