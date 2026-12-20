@@ -1355,7 +1355,7 @@ function buildFields() {
       change();
     }); }
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
-  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
+  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'],'toggle',null,p => !p.desktop,'',p => p.desktop || (!p.keepVectorXrHeadRotation && !vectorXrFound()));
   c = headsetCard;
   more = disclosure(c,'Runtime override','Use a runtime manifest outside the Windows OpenXR registry.',p => p.runtimeManifestPath ? p.runtimeManifestPath.split(/[\\/]/).pop() : 'Registered runtime');
   field(more,'runtimeManifestPath','OpenXR runtime file','Select an OpenXR runtime manifest. Leave blank to use the registered runtime. Ignored in Optimizations only.','path',null,p => !p.desktop);
@@ -2166,6 +2166,9 @@ function renderHeadsetSoftware() {
   otherLine.hidden = !other || vdRoute(profile);
   otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features are made for Pimax Play and SteamVR.` : '';
 }
+/** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation shows only then,
+ *  or while it is on, so it can be turned off. */
+const vectorXrFound = () => (state?.addOns ?? []).some(a => a.name.toUpperCase() === 'XR_APILAYER_DIENERTECH_VECTORXR');
 /** VR add-ons: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches; the rail shows how
  *  many there are, marked when one needs a look. */
 function renderAddOns() {
@@ -2416,8 +2419,8 @@ const CHECK_INFO = {
   'dcs-not-found':['DCS executable',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
   'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}],
   // The other add-ons' lines open their card (Keep VectorXR head rotation sits in it; hidden, the card itself is shown).
-  'layers-off-for-dcs':['Turned off for DCS',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'layer-openxr-toolkit':['OpenXR Toolkit',{reveal:'keepVectorXrHeadRotation',label:'Open'}],
-  'implicit-layers':['Other VR add-ons',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'layer-motion-compensation':['Motion compensation',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'vectorxr-quad':['VectorXR Quadviews',{reveal:'quadViews',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
+  'layers-off-for-dcs':['Turned off for DCS',{page:'addons',label:'Open'}], 'layer-openxr-toolkit':['OpenXR Toolkit',{page:'addons',label:'Open'}],
+  'implicit-layers':['Other VR add-ons',{page:'addons',label:'Open'}], 'layer-motion-compensation':['Motion compensation',{page:'addons',label:'Open'}], 'vectorxr-quad':['VectorXR Quadviews',{reveal:'quadViews',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
   'game':['DCS and Saved Games',{reveal:'dcs',label:'Open'}], 'dcs-launcher':['DCS launcher',{reveal:'keepDcsLauncher',label:'Open'}],
   'dcs-running':['DCS is running',null], 'closed':['DCS is closed',null],
   'neural-hotkey':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}], 'neural-hotkey-dcs':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}],

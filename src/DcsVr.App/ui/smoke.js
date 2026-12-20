@@ -1227,14 +1227,19 @@ window.runWebSmoke = async function(userGuide) {
       await set({engineOptimizations:false,engineBillboardSpread:true}); const needsEngine = String(why()).includes('Turn on Engine Optimizations');
       check('Packed distant trees needs Faster distant trees and Engine Optimizations, and says which',usable && needsSpread && needsEngine);
       await set(before); }
-    // VectorXR head rotation: off by default, on the VR add-ons page; kept on, its Checks
-    // lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
-    { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation');
+    // VectorXR head rotation: off by default, on the VR add-ons page, shown only with VectorXR found (or while it is on);
+    // kept on, its Checks lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
+    { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation'), addOnsBefore = ui.state.addOns;
+      ui.state.addOns = []; ui.invalidate();
+      check('Keep VectorXR head rotation is hidden without VectorXR',f.hide(ui.profile) && f.element.hidden && f.hide({...ui.profile,keepVectorXrHeadRotation:false}) && !f.hide({...ui.profile,keepVectorXrHeadRotation:true}));
+      ui.state.addOns = [{name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}]; ui.invalidate();
+      check('and shown when VectorXR is found',!f.hide(ui.profile) && !f.element.hidden);
       check('Keep VectorXR head rotation starts off, on the VR add-ons page',!ui.profile.keepVectorXrHeadRotation && f.page === 'addons' && Boolean($('page-addons').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
       edit('keepVectorXrHeadRotation',true); await ui.run('refresh');
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
-      edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation); }
+      edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation);
+      ui.state.addOns = addOnsBefore; ui.invalidate(); }
     // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in
     // layersOffForDcs by layer name, empty again when the last one is turned back on.
     { const was = ui.state.addOns, before = ui.profile.layersOffForDcs;
