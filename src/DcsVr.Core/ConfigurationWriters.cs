@@ -16,34 +16,6 @@ public static class ConfigurationWriters
     public const int TreesByLimitOn = 3;
     internal const string CpuOptIni = "DcsCpuOpt.ini";
     internal const string CpuOptLog = "DcsCpuOpt.log";
-    /// <summary>The scene Unload menu hangar loads while a mission runs, next to the engine module (the hook looks for it).</summary>
-    internal const string EmptyMenuScene = "empty-menu-scene.lua";
-    /// <summary>How that file starts: proof that one found without a record is DCS Control's (<see cref="Leftovers"/>).</summary>
-    internal const string EmptyMenuSceneMark = "-- Written by DCS Control (Unload menu hangar in flight)";
-    /// <summary>A DCS menu scene with a camera and nothing to draw: no model, so none is kept loaded.</summary>
-    internal static string EmptyMenuSceneText() => EmptyMenuSceneMark + """
-        : the VR menu's scene while a mission runs, without models.
-        -- DCS loads the menu's own scene again when the mission ends.
-        package.path = package.path .. ';./Scripts/DemoScenes/?.lua;'
-        local sceneEnvironment = require('demosceneEnvironment')
-
-        scene = {}
-
-        function loadScene(scenePtr)
-          sceneAPI = sceneEnvironment.getInterface(scenePtr)
-          sceneAPI:setUpdateFunc('sceneVRUpdate')
-          sceneAPI:setSun(math.rad(-90), 0)
-          scene.cam = sceneAPI:addCamera(3, 1.8, 3)
-          scene.cam:setFarClip(1000.0)
-          scene.cam:setFov(90)
-          scene.cam.transform:lookAtPoint(-10.0, 1.8, 0)
-          scene.cam:setActive()
-        end
-
-        function sceneVRUpdate(t, dt)
-        end
-
-        """.ReplaceLineEndings("\n");
     internal const string CpuOptDirectory = "cpu-opt";
 
     internal static string CpuOpt(VrProfile profile) =>

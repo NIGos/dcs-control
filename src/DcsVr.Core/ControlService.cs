@@ -1564,8 +1564,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // Read at each launch, not saved with the profile: the pilot may have switched the headset to another rate since.
         if (!in2D && SavedDraft(current) is { } draft && HeadsetRefresh.ForModule(draft) is { } hz) start.Environment[HeadsetRefresh.LaunchVariable] = hz;
         else start.Environment.Remove(HeadsetRefresh.LaunchVariable);
-        // Launch in 2D: the engine hook leaves the VR menu's hangar alone (there is no VR menu).
-        if (in2D) start.Environment[LaunchArguments.MonitorVariable] = "1"; else start.Environment.Remove(LaunchArguments.MonitorVariable);
         return start;
     }
 

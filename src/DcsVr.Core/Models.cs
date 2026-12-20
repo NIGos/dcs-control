@@ -643,12 +643,6 @@ public sealed record VrProfile
     public bool FreeVramForce { get; init; }
     /// <summary>The profile sets DCS's desktop window to 1280×720, windowed (options.lua, restored with the profile).</summary>
     public bool SmallDcsWindow { get; init; }
-    /// <summary>Unload menu hangar in flight: the engine module's hook swaps the VR main menu's scene (a hangar and an
-    /// aircraft, which DCS keeps loaded) for an empty one while a mission runs, and loads it again after it. No DCS file
-    /// changes. Written only when set ([WrittenWhenChanged]): 0.7.7 refuses a key it does not know.</summary>
-    [WrittenWhenChanged] public bool UnloadMenuHangar { get; init; }
-    /// <summary>It runs: the switch on, in VR (a monitor's menu has no such scene).</summary>
-    [JsonIgnore] public bool UsesMenuHangarUnload => UnloadMenuHangar && !Desktop;
     public const int SmallWindowWidth = 1280, SmallWindowHeight = 720;
     /// <summary>The boost helper switches the main monitor to <see cref="FlightDisplayWidth"/> ×
     /// <see cref="FlightDisplayHeight"/> at <see cref="FlightDisplayRefresh"/> Hz while DCS runs; never saved as a Windows setting.</summary>
@@ -941,7 +935,7 @@ public sealed record VrProfile
     /// <summary>A feature that cannot run without the module wants it. Frame generation's exports alone do not: without
     /// the component (a development distribution) frame generation runs without them, as before 0.7.</summary>
     [JsonIgnore] public bool EngineModuleRequired => EngineOptimizations || UsesDepthBoost || UsesVisualRealism || UsesFarDepth || UsesBinauralAudio ||
-        UsesAnyDlssImprovement || UsesDlssViewPresets || UsesCpuOpt || UsesMenuHangarUnload;
+        UsesAnyDlssImprovement || UsesDlssViewPresets || UsesCpuOpt;
     /// <summary>The eye distance DCS renders with. Headset (default): the IPD the headset measured or was set to, the
     /// realistic one; DCS's custom IPD is turned off while the profile is applied. DcsCustom: DCS's own custom IPD as it
     /// is (the pupil shift layer applies it itself when it runs). Manual: <see cref="EyeDistanceMm"/>. VR flights only;

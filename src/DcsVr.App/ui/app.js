@@ -1090,7 +1090,6 @@ function buildFields() {
   field(toggles,'freeVramForce','Force close unresponsive programs',['Force-closes listed programs that ignore the close request; unsaved work is lost.', 'Programs get 5 seconds to close on their own first.'],'toggle',null,vram);
   field(c,'pauseTobiiDesktop','Pause the desktop Tobii eye tracker',['Pauses a desktop Tobii Eye Tracker 5 or 4C while DCS runs, so it leaves the headset’s eye tracking alone.', 'Requires administrator permission.'],'toggle',null,p => !p.desktop,'',p => p.desktop || vdRoute(p));
   field(c,'smallDcsWindow','Smaller VR mirror window',['Sets the desktop DCS window to 1280×720 to reduce GPU and VRAM use.', 'Headset resolution is unchanged. Back to stock DCS restores the previous window settings.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
-  field(c,'unloadMenuHangar','Unload menu hangar in flight',['Unloads the VR menu’s hangar and aircraft while you fly.', 'DCS keeps them in memory during missions. They load again when the mission ends, so the menu may take a moment to show them. No DCS file is changed.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
   field(c,'lowerMonitor','Switch monitor mode during flight',['Uses the display mode below while DCS runs.', 'Windows restores the original mode on exit or restart. HDR is unchanged.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
   field(c,'flightDisplayMode','Monitor mode in flight','Select a mode supported by the main monitor. 1920×1080 at 60 Hz is a good starting point.','select',[[displayModeKey(profileDefaults),displayModeLabel(profileDefaults)]],p => p.lowerMonitor && !p.desktop,'',p => p.desktop,
     {prop:'flightDisplayMode',get:p => displayModeKey(p),set:(p,v) => { const [w,h,hz] = v.split(/[x@]/).map(Number); p.flightDisplayWidth = w; p.flightDisplayHeight = h; p.flightDisplayRefresh = hz; }});
@@ -1575,13 +1574,13 @@ function renderEngine() {
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
   const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
-    || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile) || usesMenuHangarUnload(profile)));
+    || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile)));
   const pending = profile && moduleUsed !== (s.state !== 'not-installed') ? `<p class="fine">${moduleUsed ? 'Launch DCS installs it with this profile.' : 'Launch DCS removes it with this profile.'}</p>` : '';
   const frameGenOn = Boolean(profile && profile.frameGen !== 'Off' && !profile.desktop);
   // Every feature VrProfile.UsesEngineModule counts: frame generation takes the cockpit outline, depth and motion from it.
   const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Visual realism' : null, usesFarDepth(profile) ? 'Far depth' : null,
     frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null,
-    usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null, usesMenuHangarUnload(profile) ? 'Unload menu hangar' : null].filter(Boolean) : [];
+    usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null].filter(Boolean) : [];
   const users = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
   const nothing = engineFacts(profile)?.nothingToRun ? '<p class="fine">No part is on, so Engine Optimizations have nothing to run. Turn a part on to use them.</p>' : '';
   const perceptionOnly = profile && !engineRuns(profile) && users ? `<p class="fine">Used by ${users} only: none of the optimizations run, and there is no test suite.</p>` : '';
@@ -1677,8 +1676,6 @@ const usesDlssImprovements = p => Boolean(p.dlssImprovements);
 /** The CPU optimizations run, with or without Engine Optimizations (VrProfile.UsesCpuOpt). */
 /** Low-power frame pacing (AMD): shown with Developer options or while on (options review 2026-12-02). */
 const lowPowerPacerShown = p => Boolean(p.developerOptions || p.engineCpuOptLowPowerPacer);
-/** VrProfile.UsesMenuHangarUnload. */
-const usesMenuHangarUnload = p => Boolean(p.unloadMenuHangar && !p.desktop);
 const usesCpuOpt = p => Boolean(p.engineCpuOptInflate || p.engineCpuOptTerrain || p.engineCpuOptGroundRoutes || p.engineCpuOptLowPowerPacer || (p.engineCpuOptSoundCull && !p.binauralAudio));
 const usesDlssPart = (p, part) => Boolean(p[part] && usesDlssImprovements(p));
 /** A part of DLSS improvements runs (VrProfile.UsesAnyDlssImprovement). */

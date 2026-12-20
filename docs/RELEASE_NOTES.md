@@ -9,7 +9,7 @@
 - The Helmet symbols setting under Frame generation works with Sharp HUD on or off.
   Best (default) covers the whole sharp area. Faster uses less video memory.
   Off restores the 0.7.7 behavior.
-- It now also covers the A-10C II's HMCS.
+- It now also covers the A-10C II's HMCS and the OH-58D's ODA.
 
 ## Fixed
 

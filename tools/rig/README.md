@@ -18,7 +18,6 @@ while the rig was built (dated, scratch paths); this file is the current one.
 | `verdict.py` | Per capture: interpolation ratio, layer mismatch, seam, alpha, cursor; writes `verdict.txt` / `verdict.json` |
 | `compose.py` | What the compositor shows for one captured submission (both layers composed) |
 | `hudfind.py` | Finds HUD symbology, or the briefing's FLY button, in a picture; used by the runner |
-| `test_menu_hangar_hook.lua` | 15 checks of the engine hook's Unload menu hangar (empty scene at the mission start, the theme's scene at its end) against stand-ins for DCS's GUI state. |
 | `test_autostart_hook.lua` | 30 checks of the engine hook's rig autostart (FLY pressed in DCS's GUI state, no click) and its rig extension (`DCSC_RIG_EXT`) against stand-ins for DCS: `<DCS>\bin\luae.exe tools\rig\test_autostart_hook.lua native\dcsqvcull\lua\DcsQvCull.lua` |
 | `test_focus_record.ps1` | 9 checks of the passive focus record and the start proof (parsing, nearest sample, the sampler for 1 s): `pwsh -File tools\rig\test_focus_record.ps1` |
 | `selftest.py` | 26 checks of `compose.py` and `verdict.py` on generated data: `py tools\rig\selftest.py` |

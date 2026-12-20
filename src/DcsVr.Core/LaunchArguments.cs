@@ -14,8 +14,6 @@ public static class LaunchArguments
     /// <summary>DCS's own switch that starts it on the monitor whatever options.lua says (VR.enable stays as the profile
     /// wrote it). Launch in 2D adds it; the opposite switch, <see cref="ForceEnableVr"/>, is never passed.</summary>
     public const string ForceDisableVr = "--force_disable_VR";
-    /// <summary>Set to 1 for a DCS started with <see cref="ForceDisableVr"/>; native/dcsqvcull/lua/DcsQvCull.lua reads it.</summary>
-    public const string MonitorVariable = "DCSC_MONITOR_START";
     /// <summary>DCS's switch that forces VR on. Named only so tests can check it never goes with <see cref="ForceDisableVr"/>.</summary>
     public const string ForceEnableVr = "--force_enable_VR";
 
