@@ -692,6 +692,10 @@ bool DirectUploadReady() {
 
 void ApplyBigPages(bool on) {
   if (bigpages::g_state.load() == 0) bigpages::g_bigBytes = g_cfg.bigPageBytes;
+  // Its reset hook is the model allocator's: prepared here when AllocSlabs is off (the slabs themselves stay off).
+  if (allocslab::LiveInstallWanted(on, allocslab::g_state.load(), g_startInstallsDone.load(),
+                                   GetModuleHandleW(L"NGModel.dll") != nullptr))
+    allocslab::Prepare();
   if (on && !bigpages::Install()) return;
   if (!on) bigpages::UndoLeftover();  // R63: what an earlier payload of this process left patched / retired
   bigpages::SetOn(on);
@@ -701,8 +705,8 @@ void ApplyBigPages(bool on) {
 void ApplyShadowInst() {
   // The cache prewarm keeps a kind's stale entries queued while the config wants that kind (its hooks may install
   // later, the kill switch may be on) and drops them only when the config has it off (shadow_inst.h PrewarmTakeLocked).
-  shadowinst::g_prewarmWantShadow = g_cfg.shadowInst || g_cfg.shadowTexSkip ? 1 : 0;
-  shadowinst::g_prewarmWantGb = g_cfg.shadowInst && (g_cfg.gbufferBatch || g_cfg.gbufferRecorder) ? 1 : 0;
+  shadowinst::g_prewarmWantShadow = g_cfg.shadowInst || g_cfg.shadowTexSkip || g_cfg.shadowRecorder ? 1 : 0;
+  shadowinst::g_prewarmWantGb = (g_cfg.shadowInst && g_cfg.gbufferBatch) || g_cfg.gbufferRecorder ? 1 : 0;
   const bool on = g_cfg.shadowInst && !g_engineOff.load();
   if (on != shadowinst::g_on.load() || (on && shadowinst::g_state.load() == 0)) shadowinst::SetOn(on);
 }
@@ -770,8 +774,11 @@ void ApplyShadowBatch() {
 // G-buffer stage 2: the G-buffer keys are collected and compiled while on;
 // batching starts once the hooks are ready (retried every second).
 // The G-buffer keys are collected and compiled for G-buffer batching and for
-// the G-buffer recorder (off while batching is on).
-bool GbKeysWanted() { return g_cfg.shadowInst && !g_engineOff.load() && (g_cfg.gbufferBatch || g_cfg.gbufferRecorder); }
+// the G-buffer recorder (off while batching is on), which does not need
+// ShadowInstancing itself: only its compiled keys.
+bool GbKeysWanted() {
+  return !g_engineOff.load() && ((g_cfg.shadowInst && g_cfg.gbufferBatch) || g_cfg.gbufferRecorder);
+}
 
 void ApplyGBufferBatch() {
   const bool on = g_cfg.gbufferBatch && g_cfg.shadowInst && !g_engineOff.load();
@@ -823,6 +830,8 @@ void ApplyShadowRecorder() {
   defrec::g_allowEmulatedLists = g_cfg.recordersEmulatedLists;       // read by Install
   const bool on = g_cfg.shadowRecorder && !g_engineOff.load() && !gs.pause && !(g_cfg.gbufferBatch && g_cfg.shadowInst);
   if (on && frameheap::g_state.load() == 0) frameheap::Install();  // the workers' recycled-heap check needs the generation
+  // Its keys are collected and compiled for it, also with ShadowInstancing off.
+  if (on != shadowinst::g_onRec.load() || (on && shadowinst::g_state.load() == 0)) shadowinst::SetOnRec(on);
   if (on && !RecycleGuardReady("shadow recorder")) {
     shrec::g_on = false;
     return;
@@ -849,7 +858,7 @@ void ApplyGBufferRecorder() {
   gbrec::g_cockpit = g_cfg.gbufferRecorderCockpit;
   gbrec::g_byOrdinal = g_cfg.gbufferRecorderByOrdinal;
   defrec::g_allowEmulatedLists = g_cfg.recordersEmulatedLists;  // read by Install
-  const bool on = g_cfg.gbufferRecorder && g_cfg.shadowInst && !g_engineOff.load() && !gs.pause && !g_cfg.gbufferBatch;
+  const bool on = g_cfg.gbufferRecorder && !g_engineOff.load() && !gs.pause && !g_cfg.gbufferBatch;
   // The frame-heap reset hooks (pass-through unless [Model] FrameHeapSlabs): the
   // workers' recycled-memory check needs the generation (retried every second).
   if (on && frameheap::g_state.load() == 0) frameheap::Install();

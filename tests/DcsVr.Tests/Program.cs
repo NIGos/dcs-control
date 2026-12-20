@@ -11339,7 +11339,7 @@ Test("DLSS card Live: the four settings are live with a payload that reads them;
     var monitor = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-dlssfix-live", Name = "DLSS live", Desktop = true, EngineOptimizations = true, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
     Require(f.Service.SyncApplied(monitor, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
     var journal = f.Service.Originals.ReadCurrent()!;
-    string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
+    string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairLight", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
     var fields = LiveSettings.AvailableFields(f.Service.ReadAppliedProfile()!.Profile, journal);
     Require(LiveSettings.DlssFixesInstalled(journal) && dlss.All(fields.Contains), "offered live: " + string.Join(",", fields.Where(x => x.StartsWith("dlss", StringComparison.Ordinal))));
     var oldPayload = Path.Combine(root, "e2e-dlssfix-old", "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, [.. PayloadFixture(), .. Encoding.Unicode.GetBytes("EdgeRepairGlass")]);

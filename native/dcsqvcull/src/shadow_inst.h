@@ -2445,6 +2445,8 @@ TexEntry* g_texMap = nullptr;
 std::atomic<uint32_t> g_texMapUsed{0}, g_texForgotten{0};  // used: slots not empty (live and tombstones)
 std::atomic<bool> g_texMapCapLogged{false};
 std::atomic<bool> g_onTex{false};  // [Model] ShadowTextureSkip wants the shadow keys collected
+std::atomic<bool> g_onRec{false};  // [Model] ShadowRecorder wants them (it draws with the compiled keys)
+bool ShadowKeysWanted() { return g_on.load() || g_onTex.load() || g_onRec.load(); }
 Snapshot* g_compiling[kMaxWorkers] = {};  // under g_mutex: snapshots a worker is compiling
 
 inline size_t TexHash(const void* s, uint64_t tech) {
@@ -4916,7 +4918,7 @@ bool InstallGb() {
 void SetOn(bool on) {
   g_on = on;
   if (on && !Install()) return;
-  g_collect = on || g_onTex.load();
+  g_collect = ShadowKeysWanted();
 }
 
 // [Model] ShadowTextureSkip: the masks come from the compiled shadow keys, so
@@ -4924,7 +4926,15 @@ void SetOn(bool on) {
 bool SetOnTex(bool on) {
   g_onTex = on;
   if (on && !Install()) return false;
-  g_collect = on || g_on.load();
+  g_collect = ShadowKeysWanted();
+  return true;
+}
+
+// [Model] ShadowRecorder: the same for the recorder, with or without ShadowInstancing.
+bool SetOnRec(bool on) {
+  g_onRec = on;
+  if (on && !Install()) return false;
+  g_collect = ShadowKeysWanted();
   return true;
 }
 
@@ -5010,7 +5020,7 @@ void SuitePhase(int collectMs, const std::atomic<bool>& abort) {
   }
   g_collect = true;
   Sleep(collectMs);
-  g_collect = g_on.load() || g_onTex.load();
+  g_collect = ShadowKeysWanted();
   const double waitS = WaitCompiles(abort);
   const Totals t = Snap();
   {

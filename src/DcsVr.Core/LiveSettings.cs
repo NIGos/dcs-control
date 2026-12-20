@@ -73,7 +73,7 @@ public static class LiveSettings
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
         // Not engine parts since 0.7.4 (Kind.Dlss): live without Engine Optimizations too, with a payload that runs them so.
-        D("peripheryDlssPreset"), D("focusDlssPreset"), D("dlssImprovements"), .. DlssParts.All.Select(part => D(part.Json)),
+        D("peripheryDlssPreset"), D("focusDlssPreset"), D("dlssImprovements"), D("dlssEdgeRepairLight"), .. DlssParts.All.Select(part => D(part.Json)),
         V("colorMode"), V("panelGamut"), V("colorModeKey"),
         V("colorFixExposureEv"), V("colorFixNightEv"), V("colorFixSaturation"), V("colorFixWarmth"), V("colorFixAdaptBright"), V("colorFixAdaptDark"),
         V("colorEnhancedExposureEv"), V("colorEnhancedNightEv"), V("colorEnhancedSaturation"), V("colorEnhancedWarmth"), V("colorEnhancedAdaptBright"), V("colorEnhancedAdaptDark"),
@@ -127,7 +127,7 @@ public static class LiveSettings
     /// <summary>The DLSS card's settings, live only with an engine payload that reads them (<see cref="DlssFixesInstalled"/>):
     /// an earlier one ignores [DLSS] EdgeRepair* or runs the effects and glass only with EdgeRepair, so the page must say
     /// they wait for the next launch.</summary>
-    private static readonly HashSet<string> DlssFixFields = new(DlssParts.All.Select(part => part.Json).Append("dlssImprovements"), StringComparer.Ordinal);
+    private static readonly HashSet<string> DlssFixFields = new(DlssParts.All.Select(part => part.Json).Append("dlssImprovements").Append("dlssEdgeRepairLight"), StringComparer.Ordinal);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> DlssFixCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly byte[] DlssFixMarker = System.Text.Encoding.Unicode.GetBytes("EdgeRepairLightMotion");
     /// <summary>The engine payload the applied profile installed reads the DLSS card's keys: [DLSS] EdgeRepairLightMotion, the

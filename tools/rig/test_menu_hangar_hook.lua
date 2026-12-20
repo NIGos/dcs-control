@@ -15,13 +15,18 @@ local function session(opts)
   local s = {loads = {}, logs = {}, cbs = {}}
   local files = {}
   if opts.on then files[EMPTY] = true end
+  if opts.cpuOpt then files[ [[SG\Scripts\DcsQvCull\cpu-opt\dcs_cpu_opt.dll]] ] = true end
   if opts.themeScene then files[THEME] = true end
   local env = setmetatable({}, {__index = _G})
   env._G = env
   env.lfs = {writedir = function() return 'SG\\' end, attributes = function(p) return files[p] and 'file' or nil end}
   env.os = setmetatable({getenv = function(n) if n == 'DCSC_MONITOR_START' then return opts.monitor end end}, {__index = os})
   env.io = {open = function() return nil end}
-  env.package = {loaded = {}, loadlib = function() return nil, 'none' end}
+  env.package = {loaded = {}, loadlib = function(_, name)
+    if opts.cpuOpt and name == 'luaopen_dcs_cpu_opt' then return function() end end
+    if opts.cpuOpt and name == 'DcsCpuOpt_Tick' then return function() s.ticks = (s.ticks or 0) + 1 end end
+    return nil, 'none'
+  end}
   env.log = {INFO = 1, WARNING = 2, ERROR = 3, write = function(_, level, m) table.insert(s.logs, level .. ' ' .. m) end}
   env.DCS = {setUserCallbacks = function(cb) table.insert(s.cbs, cb) end}
   if not opts.noFn then
@@ -70,6 +75,10 @@ s.env.package.loaded.ManagerDemoScene.setSkin('third')
 check(#s.loads == 2, 'a theme set during a mission waits')
 s.call('onSimulationStop')
 check(s.loads[3] == 'third/x.lua', 'and is the one loaded at the end')
+
+s = session({cpuOpt = true})
+s.call('onSimulationFrame') s.call('onSimulationFrame')
+check(s.ok and s.ticks == 1, 'CPU optimizations run when the engine module does not load, once a second')
 
 s = session({on = true, noFn = true})
 s.call('onSimulationStart')

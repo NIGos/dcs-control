@@ -2,9 +2,15 @@
 // and ChainFastAtStart end ~1.4 s after it, after a start-up mission's load has begun): [D3D] BillboardPinAtCreation's
 // NVAPI bind and CreateBuffer hook (vb_pin.h AtStart), as early as it can be (a mission given at DCS's start loads already). Not in PerceptionOnly or
 // under the kill switch (as its Tick).
+// World frames as vb_pin.h counts them: Quad Views' own, else (stereo, a monitor: g_quadFrame never moves there, so a bind
+// after a load began was never made) every world frame of the governor.
+uint64_t WorldFrames() {
+  const uint64_t q = g_quadFrame.load();
+  return q ? q : perfgov::g_frames.load();
+}
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
-  vbpin::AtStart(g_cfg.billboardPinAtCreation, g_quadFrame.load(), g_cfg.submitThread != 0);
+  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames(), g_cfg.submitThread != 0);
 }
 
 // Worker start, after LoadConfig(true): [D3D] ChainFast's creation hook and the self tests' private device.
@@ -58,7 +64,7 @@ void TickEngineParts() {
   if (g_shadowTexSkipOn.load() && (shadowtex::g_state.load() == 0 || shadowinst::g_state.load() == 0) &&
       !g_benchRunningFlag.load())
     ApplyShadowTexSkip();
-  if (g_cfg.bigPages && !g_engineOff.load() && bigpages::g_state.load() == 0 && allocslab::g_state.load() >= 1 &&
+  if (g_cfg.bigPages && !g_engineOff.load() && bigpages::g_state.load() == 0 && allocslab::g_state.load() >= 0 &&
       !g_benchRunningFlag.load())
     ApplyBigPages(true);
   else if ((!g_cfg.bigPages || g_engineOff.load()) && bigpages::g_state.load() == 0 &&
@@ -132,7 +138,7 @@ void TickEngineParts() {
   // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
-  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, g_quadFrame.load(), pinBypass,
+  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass,
               g_cfg.submitThread != 0);
   // r10 vbpin gate: N4 judges with the pinned cost set while every billboard VB is pinned (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
