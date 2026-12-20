@@ -12,8 +12,8 @@ local EMPTY = [[SG\Scripts\DcsQvCull\empty-menu-scene.lua]]
 
 -- opts: on (the empty scene is there), noFn (no setMainVRSceneTheme), noManager, themeScene (the theme has its own), fail
 local function session(opts)
-  local s = {loads = {}, logs = {}, cbs = {}}
   local files = {}
+  local s = {loads = {}, logs = {}, cbs = {}, files = files}
   if opts.on then files[EMPTY] = true end
   if opts.cpuOpt then files[ [[SG\Scripts\DcsQvCull\cpu-opt\dcs_cpu_opt.dll]] ] = true end
   if opts.themeScene then files[THEME] = true end
@@ -32,6 +32,8 @@ local function session(opts)
     if opts.noCallbacks and cb.onSimulationStart then error('no callbacks') end
     table.insert(s.cbs, cb)
   end}
+  -- DCS defines the function (and the manager) after the hooks are loaded
+  local function define()
   if not opts.noFn then
     env.setMainVRSceneTheme = function(p) if opts.fail then error('refused') end table.insert(s.loads, p) end
   end
@@ -39,12 +41,13 @@ local function session(opts)
     local base, curDirSkins = env, 'theme'
     env.package.loaded.ManagerDemoScene = {setSkin = function(d) curDirSkins = d base.setMainVRSceneTheme(d .. '/x.lua') end}
   end
-  s.theme = env.setMainVRSceneTheme
+  end
   env.require = function(n) if env.package.loaded[n] then return env.package.loaded[n] end error('no ' .. n) end
   local chunk = assert(loadfile(hook))
   setfenv(chunk, env)
   local ok, err = pcall(chunk)
   s.ok, s.err, s.env = ok, err, env
+  define()
   s.call = function(name) for _, cb in ipairs(s.cbs) do if cb[name] then cb[name]() end end end
   s.logged = function(text) for _, l in ipairs(s.logs) do if l:find(text, 1, true) then return true end end return false end
   return s
@@ -76,9 +79,9 @@ s.env.package.loaded.ManagerDemoScene.setSkin('other')
 check(#s.loads == 1 and s.loads[1] == 'other/x.lua', 'a theme chosen at the menu loads at once')
 s.call('onSimulationStart')
 s.env.package.loaded.ManagerDemoScene.setSkin('third')
-check(#s.loads == 2, 'a theme set during a mission waits')
+s.files['third/DemoScenes/sceneVR.lua'] = true
 s.call('onSimulationStop')
-check(s.loads[3] == 'third/x.lua', 'and is the one loaded at the end')
+check(s.loads[#s.loads] == 'third/DemoScenes/sceneVR.lua', 'a theme set during a mission is the one loaded at the end')
 
 s = session({cpuOpt = true})
 s.call('onSimulationFrame') s.call('onSimulationFrame')
@@ -95,8 +98,8 @@ s.call('onSimulationStart') s.call('onSimulationStop')
 check(s.ok and #s.loads == 0 and s.logged('not unloaded'), 'a refusal is logged and nothing is restored')
 
 s = session({on = true, noCallbacks = true})
-check(s.ok and not s.logged('ready') and s.logged('no simulation callbacks') and s.env.setMainVRSceneTheme == s.theme,
-  "refused callbacks: DCS's function is back, logged, not ready")
+check(s.ok and not s.logged('ready') and s.logged('no simulation callbacks') and #s.loads == 0,
+  'refused callbacks: logged, not ready')
 
 s = session({on = true, monitor = '1'})
 s.call('onSimulationStart') s.call('onSimulationStop')

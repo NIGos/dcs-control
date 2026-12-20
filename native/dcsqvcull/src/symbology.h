@@ -1634,6 +1634,7 @@ struct FrameView {
   uint8_t obsWinL = 0, obsViewL = 0, obsWinR = 0, obsViewR = 0;  // R101: the sides it showed (DecideWindow's)
   bool lateBad = false;    // the OverlayLDRPass: its target is not usable this frame
   bool late = false;       // a late helmet's run was taken: E holds it
+  bool empty = false;      // nothing to take out, published all the same (PadSiblings)
   bool lateOnly = false;   // the view had no OverlayHDRPass: its record began at the OverlayLDRPass
   int toneOp = -1;         // R97: the timestamp pair of the tone-map draw with the second evaluation
 };
@@ -2794,6 +2795,35 @@ bool PupilCopy(dcsvr_pupil_fov::Block& out) {
   return false;
 }
 
+// Frame generation cleans the two eyes of a Quad Views layer together: a view that loses or gains its symbols between two
+// frames leaves both eyes of that pair uncleaned (the HUD leaving the left focus view doubled the A-10C II's helmet
+// symbols in the right one, flight 2026-12-20). So a view with nothing to take out beside one that has symbols is
+// published too, as a small window cleared to 0. Never where symbols may still be in the image (overflow, a tone map that
+// did not evaluate them, a target not usable, a HUD not learnt yet). Before the fence's signal (cockpit_mask.h Commit).
+constexpr uint32_t kEmptySide = 8;
+std::atomic<uint64_t> g_viewsEmpty{0};
+void PadSiblings(int slot) {
+  if (!g_sview.load() || !g_r.haveSym || !g_b.ok || slot < 0 || !g_s.ctx1 || !g_r.suav[slot] || !g_r.scuav[slot] ||
+      g_symHelmetOnly.load(std::memory_order_relaxed))  // (the helmet alone does not leave its view)
+    return;
+  const Pack pk = FramePack();
+  for (int v = 0; v < kViews; ++v) {
+    FrameView& fv = g_fv[v];
+    const FrameView& other = g_fv[v ^ 1];
+    const Learn& L = g_l[v];
+    if (!fv.seen || fv.written || fv.accInit || fv.overflow || fv.tgtBad || fv.lateBad || fv.learnOnly || fv.preDlss ||
+        (fv.win && fv.runs) || !L.HasBox() || !L.col.ok || L.bw < kEmptySide || L.bh < kEmptySide ||
+        !(other.seen && other.written && other.win))
+      continue;
+    const D3D11_RECT at{LONG(pk.x[v]), LONG(pk.y[v]), LONG(pk.x[v] + kEmptySide), LONG(pk.y[v] + kEmptySide)};
+    const float zero[4] = {};
+    g_s.ctx1->ClearView(g_r.suav[slot], zero, &at, 1);
+    g_s.ctx1->ClearView(g_r.scuav[slot], zero, &at, 1);
+    fv.empty = true;
+    g_viewsEmpty++;
+  }
+}
+
 // The commit (cockpit_mask.h Commit, before the depth and mask headers): the slot of this frame. True when written.
 bool Commit(const Frame& f, uint64_t seq, int64_t displayTime, bool paired, const XrFrameInfo* xr) {
   if (!f.sym || !g_sview.load()) return false;
@@ -2843,6 +2873,9 @@ bool Commit(const Frame& f, uint64_t seq, int64_t displayTime, bool paired, cons
         g_noTone++;
       }
       (L.alpha > 0 ? g_alphaValid : g_alphaInvalid)++;
+    } else if (fv.empty && static_cast<uint32_t>(v) < nv && !(g_two && nv > 2)) {
+      m.flags |= csy::view_flags::present;
+      m.winX = m.winY = 0, m.winW = m.winH = kEmptySide;
     } else if (fv.written && fv.win) {
       partial = true;  // R115: E written but no submitted pose for the view: no fovTan, so not present
       g_noPoseViews++;
@@ -3145,14 +3178,15 @@ std::string StatsText(std::string* extra = nullptr) {
             "%llu / %llu / %llu, flips %u%s; recent-field view-frames %llu (R101); read-backs from before a reset %llu, "
             "views without a submitted pose %llu, record render point faults %llu%s (R115); helmet windows cut to the "
             "capacity %llu view-frames, helmet kept over the HUD %llu view-frames, %s (#64); helmet drawn after the tone "
-            "map: runs %llu (%llu with records after), view-frames %llu, target not taken %llu; cut-window centre by view (REVIEW_R3 #1) %s",
+            "map: runs %llu (%llu with records after), view-frames %llu, target not taken %llu; views published empty beside their "
+            "other eye's %llu; cut-window centre by view (REVIEW_R3 #1) %s",
             g[kGCopy], g[kGAcc], g[kGScan], g[kGFinal], g[kGTone], gOps + g[kGTone], c[kCWin], c[kCRec], c[kCTone],
             c[kCCommit], c[kCEnd], u(g_cbWrites), u(g_hudOnlyViews), u(g_alphaVotes[2]), u(g_alphaVotes[1]),
             u(g_alphaVotes[0]), g_alphaHold.flips, g_alphaHold.latched ? ", latched off for this generation" : "",
             u(g_recentViews), u(g_staleReadbacks), u(g_noPoseViews), u(ckipd::ocpu::g_symFaults),
             g_fault.load() ? ", latched off until the next install" : "", u(g_helClipViews), u(g_helFirstViews),
             g_symHelmetOnly.load() ? "helmet symbols only" : "HUD and helmet symbols", u(g_lateRuns), u(g_lateAfter), u(g_lateViews),
-            u(g_lateBad), CentresText().c_str());
+            u(g_lateBad), u(g_viewsEmpty), CentresText().c_str());
   if (extra) *extra = x;
   return b;
 }

@@ -809,6 +809,74 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
                 cls == 0 && (k.move || out == 0) && alpha == 0 && notWhole == 0 && p.lateLost == 0,
             what);
     }
+    // The HUD out of the left focus view in a head turn, the late helmet still in the right one: the left view stays
+    // published, as a window of zeros, in every slot (frame generation would leave both eyes uncleaned otherwise).
+    {
+      cmask::ConfigureSymbology(true, true, false, false);
+      p.lateHelmet = true, p.preDlss = p.lateScene = false, p.hudOn = p.helmetOn = true;
+      sy::NoteMissionEvent();
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+      const auto still = sy::g_viewsEmpty.load();
+      for (int f = 0; f < 3; ++f) Frame(p, dt++);
+      const bool none = sy::g_viewsEmpty.load() == still;
+      p.yaw = 45;
+      const UINT marks[4] = {9, 9, 9, 9};
+      const float ones[4] = {1, 1, 1, 1};
+      for (int i = 0; i < 3; ++i) {
+        p.r.c->ClearUnorderedAccessViewFloat(cmask::g_r.suav[i], ones);
+        p.r.c->ClearUnorderedAccessViewUint(cmask::g_r.scuav[i], marks);
+      }
+      int kept = 0, zeros = 0, right = 0, partial = 0;
+      bool outOfView = true;
+      for (int f = 0; f < 6; ++f) {
+        const int64_t d = dt;
+        const FrameOut o = Frame(p, dt++);
+        outOfView = outOfView && !o.hud[2].ok && !o.hud[3].ok;
+        const SymRec s = ReadSym(p);
+        const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+        Atl a;
+        if (sl < 0 || !ReadAtlas(p, s.h, sl, a)) continue;
+        const csy::EmissionView& m = s.h.slot[sl].view[2];
+        kept += csy::view_present(s.h, sl, 2) && m.winW == sy::kEmptySide && m.winH == sy::kEmptySide;
+        right += csy::view_present(s.h, sl, 3);
+        partial += (s.h.slot[sl].flags & csy::slot_flags::partial) != 0;
+        bool z = true;
+        for (uint32_t y = 0; y < sy::kEmptySide; ++y)
+          for (uint32_t x = 0; x < sy::kEmptySide; ++x) {
+            const size_t at = size_t(m.y + y) * a.W + m.x + x;
+            for (int c = 0; c < 4; ++c) z = z && a.E[at * 4 + c] == 0;
+            z = z && a.cls[at] == 0;
+          }
+        zeros += z;
+      }
+      printf("     (HUD out of the focus views %d: left kept %d / 6, zero %d, right %d, partial %d; none added before %d)\n", outOfView,
+             kept, zeros, right, partial, none);
+      Check(none && outOfView && kept == 6 && zeros == 6 && right == 6 && !partial,
+            "late helmet: the HUD out of the left focus view: the view published as zeros beside the right eye's symbols");
+      // No symbols in either eye, and a HUD too large for the window: nothing is published for them.
+      p.lateHelmet = p.hasHelmet = false;
+      sy::NoteMissionEvent(), p.yaw = 0;  // (a learnt helmet keeps its window: learn the HUD alone)
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+      p.yaw = 45;
+      for (int f = 0; f < 4; ++f) Frame(p, dt++);  // (the HUD may still show in one periphery view)
+      const SymRec s0 = ReadSym(p);
+      const int sl0 = s0.ok ? csy::find_slot(s0.h, dt - 1) : -1;
+      const bool both = sl0 >= 0 && !csy::view_present(s0.h, sl0, 2) && !csy::view_present(s0.h, sl0, 3);
+      p.lateHelmet = p.hasHelmet = true, p.yaw = 0;
+      sy::g_capFocus = 40;
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+      const int64_t d = dt;
+      Frame(p, dt++);
+      const SymRec s = ReadSym(p);
+      const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+      printf("     (no symbols %d (slot %d, views 2 / 3 flags %x / %x); HUD above the capacity: slot %d, flags %x)\n", both, sl0,
+             sl0 >= 0 ? s0.h.slot[sl0].view[2].flags : 0, sl0 >= 0 ? s0.h.slot[sl0].view[3].flags : 0, sl, sl >= 0 ? s.h.slot[sl].view[2].flags : 0);
+      Check(both && sl >= 0 && !csy::view_present(s.h, sl, 2) && (s.h.slot[sl].view[2].flags & csy::view_flags::overflow),
+            "no symbols in either focus view, or a HUD above the capacity: never published as empty");
+      sy::g_capFocus = csy::default_capacity_focus;
+      sy::NoteMissionEvent();
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    }
     // Best's larger texture refused: back to the standard capacity, the symbols still taken, asked for once per mission.
     {
       cmask::ConfigureSymbology(true, true, false, true);

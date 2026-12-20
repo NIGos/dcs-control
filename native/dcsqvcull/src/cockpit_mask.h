@@ -4217,6 +4217,7 @@ void Commit(int64_t displayTime, bool paired, const XrFrameInfo* xr = nullptr) {
   if (!f.skipped && f.slot >= 0 && f.viewMask && g_r.haveLayout) {
     const uint64_t seq = ++g_seq;
     if (f.depth || f.motion) ctime::Make(seq, displayTime, paired, xr, t0.QuadPart);  // R74a: before both companions
+    if (f.sym) sym::PadSiblings(f.slot);  // (GPU work of this slot: before its fence value)
     if (g_r.ctx4 && g_r.fence) {
       LARGE_INTEGER s0{}, s1{};
       const bool sigTimed = qvcost::On();  // [Log] CostTiming: the fence signal's flush time (cost line only)
