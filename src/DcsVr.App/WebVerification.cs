@@ -365,7 +365,7 @@ internal static class WebVerification
         await shot("v075-quad-hoffset", "foveation", CloseFolds("foveation") + ScrollTo("setting-pimaxHorizontalOffset"));
         await Edits("edit('pimaxHorizontalOffset',0);edit('foveaSource','PimaxPlay');edit('gaze','EyeTracked');");
         await Edits("edit('keepVectorXrHeadRotation',true);");
-        await shot("v075-vectorxr", "setup", ScrollTo("setting-keepVectorXrHeadRotation"));
+        await shot("v075-vectorxr", "addons", ScrollTo("setting-keepVectorXrHeadRotation"));
         await Edits("edit('keepVectorXrHeadRotation',false);");
     }
 
@@ -824,7 +824,7 @@ internal static class WebVerification
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to app.js without being
             // listed here fails the run, so no page goes without screenshots.
-            string[] shotPages = ["overview","presets","guide","foveation","dlss","framegen","boost","engine","setup","diagnostics","recovery","pupil","visual","osd","support","audio"];
+            string[] shotPages = ["overview","presets","guide","foveation","dlss","framegen","boost","engine","setup","diagnostics","recovery","pupil","visual","osd","support","audio","addons"];
             var railPages = JsonSerializer.Deserialize<string[]>(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("JSON.stringify([...document.querySelectorAll('#pages > section.page')].map(s => s.id.slice(5)))"))!)!;
             if (railPages.Except(shotPages).ToArray() is { Length: > 0 } unlisted) throw new IOException("Pages without screenshots: " + string.Join(", ", unlisted));
             await core.ExecuteScriptAsync("window.screenshotDraft=window.dcsUi.draft();");

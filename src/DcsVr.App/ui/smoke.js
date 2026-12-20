@@ -311,7 +311,7 @@ window.runWebSmoke = async function(userGuide) {
       document.querySelector(`#routeSwitch [data-route="${before.runtime}"]`).click();
       check('Pimax or Sboys after Optimizations only brings the VR features back',ui.profile.desktop === false && ui.profile.runtime === before.runtime && ui.profile.quadViews === before.quadViews && ui.profile.frameGen === before.frameGen && ui.profile.neuralRendering === before.neural && !$('feature-quad').hidden && !$('nav-foveation').hidden); }
     check('Legacy defaults preserve the DCS frame limit and VSync',ui.profile.fpsLimit === 'Preserve' && !ui.profile.disableDcsVSync);
-    for(const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','osd','boost','engine','setup','diagnostics','support','recovery']) { ui.navigate(id); check('Navigate '+id,!$('page-'+id).hidden && $('nav-'+id).getAttribute('aria-current') === 'page'); }
+    for(const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','osd','boost','engine','setup','addons','diagnostics','support','recovery']) { ui.navigate(id); check('Navigate '+id,!$('page-'+id).hidden && $('nav-'+id).getAttribute('aria-current') === 'page'); }
     ui.navigate('overview'); document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',code:'Digit0',ctrlKey:true,bubbles:true,cancelable:true}));
     check('Ctrl+0 opens Keys & headset panel, and its rail button says so',!$('page-osd').hidden && $('nav-osd').title === 'Keys & headset panel (Ctrl 0)');
     document.dispatchEvent(new KeyboardEvent('keydown',{key:'C',code:'KeyC',ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));
@@ -818,7 +818,7 @@ window.runWebSmoke = async function(userGuide) {
       sw().click(); const flipped = Boolean(ui.profile.binauralAudio) === !audioWas && $('input-binauralAudio').checked === !audioWas && sw().checked === !audioWas;
       sw().click(); check('Audio\'s switch on Home changes the same setting as its page, both ways',flipped && Boolean(ui.profile.binauralAudio) === audioWas && $('input-binauralAudio').checked === audioWas); }
     { const rail = [...$('navigation').children].map(e => e.classList.contains('rail-group') ? '|'+e.textContent : e.id.replace('nav-','')).join(' ');
-      check('The rail has Home\'s groups in Home\'s order'+' ('+rail+')',rail === 'overview presets guide |Performance engine boost |Image foveation dlss framegen |In the headset pupil visual audio osd |Setup setup diagnostics |Help support recovery' && $('nav-overview').textContent.startsWith('Home')); }
+      check('The rail has Home\'s groups in Home\'s order'+' ('+rail+')',rail === 'overview presets guide |Performance engine boost |Image foveation dlss framegen |In the headset pupil visual audio osd |Setup setup addons diagnostics |Help support recovery' && $('nav-overview').textContent.startsWith('Home')); }
     { // Under the Image steps: what reaches the headset (round 8 review 4, 5), in known states.
       const out = $('homeOutput'), saved = JSON.stringify(ui.profile), savedInventory = ui.state.inventory, savedRunning = ui.state.dcsRunning, savedApplied = ui.state.appliedDraft, savedRefresh = ui.state.headsetRefresh;
       const base = {...JSON.parse(saved), desktop:false, refreshFromHeadset:false, headsetRefreshHz:90, fpsLimit:'Custom', renderedFpsCap:45, frameGen:'Nvidia', frameGenFactor:2, frameGenAdaptiveCadence:false};
@@ -1227,10 +1227,10 @@ window.runWebSmoke = async function(userGuide) {
       await set({engineOptimizations:false,engineBillboardSpread:true}); const needsEngine = String(why()).includes('Turn on Engine Optimizations');
       check('Packed distant trees needs Faster distant trees and Engine Optimizations, and says which',usable && needsSpread && needsEngine);
       await set(before); }
-    // VectorXR head rotation: off by default, on the DCS & headset page with the headset software; kept on, its Checks
+    // VectorXR head rotation: off by default, on the VR add-ons page; kept on, its Checks
     // lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
     { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation');
-      check('Keep VectorXR head rotation starts off, on the DCS & headset page',!ui.profile.keepVectorXrHeadRotation && f.page === 'setup' && Boolean($('addOnControls').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
+      check('Keep VectorXR head rotation starts off, on the VR add-ons page',!ui.profile.keepVectorXrHeadRotation && f.page === 'addons' && Boolean($('page-addons').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
       edit('keepVectorXrHeadRotation',true); await ui.run('refresh');
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
@@ -1239,16 +1239,17 @@ window.runWebSmoke = async function(userGuide) {
     // layersOffForDcs by layer name, empty again when the last one is turned back on.
     { const was = ui.state.addOns, before = ui.profile.layersOffForDcs;
       ui.state.addOns = []; ui.invalidate();
-      check('Other VR add-ons: none found says so',$('addOnList').textContent.includes('None found'));
+      check('VR add-ons: none found says so, with no number in the rail',$('addOnList').textContent.includes('None found') && $('navState-addons').hidden);
       ui.state.addOns = [{name:'XR_APILAYER_FREDEMMOTT_OpenKneeboard',title:'OpenKneeboard',note:'Works alongside these settings.',state:'ok',canTurnOff:true},
         {name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Does not work with Quad Views.',state:'warn',canTurnOff:true},
         {name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}];
       ui.profile.layersOffForDcs = []; ui.invalidate();
       const rows = [...$('addOnList').querySelectorAll('.addon-row')], box = name => $('addOnList').querySelector(`input[data-off="${name}"]`);
       check('Other VR add-ons: a line each, a switch only where it can be turned off',rows.length === 3 && rows[1].classList.contains('warn') && Boolean(box('XR_APILAYER_MBUCCHIA_toolkit')) && !box('XR_APILAYER_DIENERTECH_VECTORXR') && !box('XR_APILAYER_MBUCCHIA_toolkit').checked);
+      check('The rail counts them and marks the one that needs a look',!$('navState-addons').hidden && $('navState-addons').textContent === '3' && $('navState-addons').classList.contains('warn'));
       const toolkit = box('XR_APILAYER_MBUCCHIA_toolkit'); toolkit.checked = true; toolkit.dispatchEvent(new Event('change',{bubbles:true}));
       check('Off for DCS goes into the profile by layer name',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
-      const again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it',Boolean(again?.checked));
+      const again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-addons').classList.contains('warn'));
       again.checked = false; again.dispatchEvent(new Event('change',{bubbles:true}));
       check('Back on: the list is empty again, as a new profile has it',Array.isArray(ui.profile.layersOffForDcs) && ui.profile.layersOffForDcs.length === 0);
       check('A new profile has the empty list',Array.isArray(before));
@@ -1474,7 +1475,7 @@ window.runWebSmoke = async function(userGuide) {
       check('The status card reads the module\'s log (no module in this fixture: not installed)',ui.audioStatus && $('audioStatus').querySelector('.engine-state b').textContent.length > 0 && $('audioToggleNow').disabled);
       check('Checks list no audio problem for the generic ears',!ui.state.issues.some(i => i.code.startsWith('audio-') && i.severity === 'Error')); }
     // The page area never scrolls sideways (the document itself cannot: the area clips it, so it is measured here).
-    { const wide = []; for (const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','audio','osd','boost','engine','setup','diagnostics','support','recovery']) { ui.navigate(id); await sleep(40); const area = $('scrollArea'), limit = area.getBoundingClientRect().right;
+    { const wide = []; for (const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','audio','osd','boost','engine','setup','addons','diagnostics','support','recovery']) { ui.navigate(id); await sleep(40); const area = $('scrollArea'), limit = area.getBoundingClientRect().right;
         if (area.scrollWidth > area.clientWidth) wide.push(id+' +'+(area.scrollWidth - area.clientWidth)+' '+[...area.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > limit + 1).slice(0,2).map(e => e.tagName+'#'+e.id).join(',')); }
       check('No page scrolls sideways'+(wide.length ? ' ('+wide.join('; ')+')' : ''),!wide.length); }
     ui.navigate('overview'); check('No fixture change remains',ui.state.originals.count === 0 && !ui.state.launchReady);

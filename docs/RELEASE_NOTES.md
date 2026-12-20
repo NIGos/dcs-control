@@ -10,7 +10,7 @@
   Best (default) covers the whole sharp area. Faster uses less video memory.
   Off restores the 0.7.7 behavior.
 - It now also covers the A-10C II's HMCS and the OH-58D's ODA.
-- Other VR add-ons, a new card on the DCS & headset page, lists the programs that add to VR in every game,
+- VR add-ons, a new page under Setup, lists the programs that add to VR in every game,
   such as OpenKneeboard or OpenXR Toolkit, and says whether each works with your settings.
   Off for DCS turns one off for DCS only. Other games keep it.
 

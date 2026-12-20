@@ -14,6 +14,7 @@ const pages = [
   ['audio','Audio','3D headphone audio for VR and monitor play. Off by default.','3D headphone audio','M4.5 14.5v-2a7.5 7.5 0 0 1 15 0v2 M4.5 14h3v6h-3Z M16.5 14h3v6h-3Z'],
   ['osd','Keys & headset panel','In-flight shortcuts and the VR overlay.','Keys & headset panel','M3 5h18v11H3Z M8 20h8 M12 16v4 M6 8.5h6 M6 11.5h9'],
   ['setup','DCS & headset','DCS installation, launcher and OpenXR runtime.','Paths & launcher','M3 9a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-4.2l-1.8-2.4h-2L9.2 17H5a2 2 0 0 1-2-2Z M9.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z M17.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z'],
+  ['addons','VR add-ons','Programs that add to VR in every game, such as kneeboards or head rotation.','Kneeboards, head rotation…','M8.5 3.5h7v4h-7Z M12 7.5v3 M4 10.5h16v4H4Z M6 14.5v6 M18 14.5v6 M12 14.5v6'],
   ['diagnostics','Checks','Preflight checks and files changed at launch.','Checks & files','M9 3.5h6v3H9Z M9 5H6.5A1.5 1.5 0 0 0 5 6.5v13A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 17.5 5H15 M8.5 13.5l2.5 2.5 4.5-5'],
   ['support','Help & support','Headset panel messages, a diagnostic package for your report, and app updates.','Problems, reports, updates','M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6 M12 16.4v.2'],
   ['recovery','Stock DCS','Restore the original DCS files and settings.','Undo every change','M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9 M4.5 4.5V9H9 M12 8.5v3.5l2.5 1.8']
@@ -1341,10 +1342,10 @@ function buildFields() {
   { const line = document.createElement('p'); line.className = 'headset-active'; line.id = 'headsetActive';
     // Another headset's OpenXR runtime (Varjo, Meta, Virtual Desktop…): one plain line on what works with it.
     const other = document.createElement('p'); other.className = 'fine'; other.id = 'otherRuntime'; other.hidden = true; c.append(line, other, $('sboysCard')); }
-  // Other programs' OpenXR layers (OtherLayers.AddOns): one line each, with Off for DCS where its manifest allows it
-  // (VrProfile.LayersOffForDcs). Shown on every route: Optimizations only uses the same switches.
+  // VR add-ons, a page of its own: other programs' OpenXR layers (OtherLayers.AddOns), one line each, with Off for DCS
+  // where its manifest allows it (VrProfile.LayersOffForDcs). On every route: Optimizations only uses the same switches.
   const headsetCard = c;
-  c = card('addOnControls','Other VR add-ons',['Programs that add to VR in every game, such as kneeboards or head rotation.','Off for DCS turns one off when DCS starts from here. Other games keep it.']);
+  c = card('addOnControls','Programs on this PC',['Off for DCS turns one off when DCS starts from here. Other games keep it.','Only programs that allow this have the switch. For the others, use their own app. It applies at the next Launch DCS.']);
   { const list = document.createElement('div'); list.id = 'addOnList'; list.className = 'addon-list'; c.append(list);
     list.addEventListener('change', e => {
       const name = e.target.dataset.off; if (!name) return;
@@ -2165,7 +2166,8 @@ function renderHeadsetSoftware() {
   otherLine.hidden = !other || vdRoute(profile);
   otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features are made for Pimax Play and SteamVR.` : '';
 }
-/** DCS & headset: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches. */
+/** VR add-ons: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches; the rail shows how
+ *  many there are, marked when one needs a look. */
 function renderAddOns() {
   const list = $('addOnList'); if (!list) return;
   const items = state?.addOns ?? [], off = new Set((profile.layersOffForDcs ?? []).map(n => n.toLowerCase()));
@@ -2173,6 +2175,9 @@ function renderAddOns() {
     : items.map(a => `<div class="addon-row ${escape(a.state)}"><div class="addon-text"><b>${escape(a.title)}</b><span class="fine">${escape(a.note)}</span></div>`
       + (a.canTurnOff ? `<label class="addon-off"><input type="checkbox" class="switch" role="switch" data-off="${escape(a.name)}"${off.has(a.name.toLowerCase()) ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="${escape(a.title)}: off for DCS"><span>Off for DCS</span></label>` : '') + '</div>').join('');
   if (list.dataset.html !== html) { list.dataset.html = html; list.innerHTML = html; }
+  const tag = $('navState-addons'), warn = items.some(a => a.state === 'warn' && !off.has(a.name.toLowerCase()));
+  tag.hidden = !items.length; tag.textContent = String(items.length); tag.classList.toggle('warn',warn);
+  $('nav-addons').setAttribute('aria-label','VR add-ons'+(items.length ? `, ${items.length} found`+(warn ? ', one needs a look' : '') : ''));
 }
 /** The rail says at a glance what is on: ON or OFF next to each feature page (Perception and Visual realism are on when
  *  any of their features is). */

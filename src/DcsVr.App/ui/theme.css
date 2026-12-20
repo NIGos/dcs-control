@@ -1222,3 +1222,4 @@ nav::-webkit-scrollbar{width:0;height:0}
 .addon-row.warn{border-color:var(--accent-dark)}
 .addon-text{display:grid;gap:2px;min-width:0}.addon-text .fine{margin:0;overflow-wrap:anywhere}
 .addon-off{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:13px}
+.nav-state.warn{color:var(--accent)}

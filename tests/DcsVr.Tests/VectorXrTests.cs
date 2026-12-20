@@ -195,7 +195,7 @@ static class VectorXrTests
             Require(OtherLayers.AddOns(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, inventory).Single(l => l.Name == "XR_APILAYER_MBUCCHIA_toolkit") is { State: "warn", Note: "Does not work with Quad Views." }, "not off: the toolkit's warning");
             // Checks: the turned-off ones get one pass line instead of their warning.
             var checks = OtherLayers.Checks(profile with { QuadViews = QuadProvider.QuadViewsFoveated }, [toolkit, kneeboard]).ToArray();
-            Require(checks.Single(c => c.Id == "layers-off-for-dcs") is { State: CheckState.Pass, Detail: "OpenXR Toolkit is off for DCS (DCS & headset page). Other games keep it." } && !checks.Any(c => c.Id == "layer-openxr-toolkit") && checks.Any(c => c.Id == "layer-known"), string.Join("; ", checks.Select(c => c.Id)));
+            Require(checks.Single(c => c.Id == "layers-off-for-dcs") is { State: CheckState.Pass, Detail: "OpenXR Toolkit is off for DCS (VR add-ons page). Other games keep it." } && !checks.Any(c => c.Id == "layer-openxr-toolkit") && checks.Any(c => c.Id == "layer-known"), string.Join("; ", checks.Select(c => c.Id)));
             // Saved only when set: profiles of earlier versions, which refuse unknown keys, stay readable.
             Require(!JsonData.Serialize(new VrProfile()).Contains("layersOffForDcs") && JsonData.Serialize(profile).Contains("layersOffForDcs"), "written only when set");
             Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(profile)).LayersOffForDcs.SequenceEqual(profile.LayersOffForDcs), "round trip");
