@@ -242,6 +242,104 @@ internal static class WebVerification
         if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The video fixture was not restored.");
     }
 
+    /// <summary>The presentation film's app pictures: 3840 × 2160, the states before and after each click, and next to each
+    /// picture a JSON list of where every control sits (in picture pixels), so a drawn cursor lands exactly on it.</summary>
+    private static async Task PresentationViews(CoreWebView2 core, CoreWebView2Controller controller, ControlService service, string output, string? neural, Action<string> log)
+    {
+        var folder = Path.GetDirectoryName(output)!;
+        neural = Environment.GetEnvironmentVariable("DCSVR_VIDEO_NEURAL_PATH") ?? neural;
+        async Task Step(string script)
+        {
+            await core.ExecuteScriptAsync("window.docStep='pending';Promise.resolve().then(()=>"+script+").then(()=>window.docStep='done',e=>window.docStep='error:'+e.message)");
+            for (var wait = 0; wait < 1000 && await core.ExecuteScriptAsync("window.docStep") == "\"pending\""; wait++) await Task.Delay(20);
+            var result = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("window.docStep"));
+            if (result != "done") throw new IOException("Presentation step failed: " + script + " → " + result);
+        }
+        async Task Shot(string name, string? page, string prepare = "document.getElementById('scrollArea').scrollTop=0;")
+        {
+            if (page is not null) await core.ExecuteScriptAsync("window.dcsUi.navigate("+JsonSerializer.Serialize(page)+");");
+            await core.ExecuteScriptAsync("document.getElementById('toast').hidden=true;" + prepare);
+            await Task.Delay(350);
+            var view = JsonSerializer.Deserialize<double[]>(await core.ExecuteScriptAsync("[innerWidth,innerHeight,devicePixelRatio]"))!;
+            var shot = await core.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", JsonSerializer.Serialize(new { format = "png", clip = new { x = 0, y = 0, width = view[0], height = view[0] * 9 / 16, scale = 3840 / (view[0] * view[2]) } }));
+            await File.WriteAllBytesAsync(Path.Combine(folder, name + ".png"), Convert.FromBase64String(JsonDocument.Parse(shot).RootElement.GetProperty("data").GetString()!));
+            var places = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("(()=>{const k=3840/innerWidth,out=[];for(const e of document.querySelectorAll('button,summary,[id^=setting-],[id^=input-],[id^=featureCheck],h1,h2,.card')){const r=e.getBoundingClientRect();if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight)continue;out.push({tag:e.tagName.toLowerCase(),id:e.id||undefined,text:(e.innerText||'').trim().replace(/\\s+/g,' ').slice(0,60)||undefined,x:Math.round(r.x*k),y:Math.round(r.y*k),w:Math.round(r.width*k),h:Math.round(r.height*k)});}return JSON.stringify(out);})()"))!;
+            await File.WriteAllTextAsync(Path.Combine(folder, name + ".json"), places);
+            log($"Presentation view: {name} ({view[0]} × {view[1]} CSS px at {view[2]})");
+        }
+        Task Edits(string calls) => Step("(()=>{" + EditField + calls + "})()");
+        Task Features(string route, string features) => Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile { RefreshFromHeadset = false, HeadsetRefreshHz = 90 }).ToJsonString()+",{route:'"+route+"',features:{"+features+"}})});return ui.run('refresh',ui.draft());})()");
+        GpuInfo.Adapters = () => [new(DemoGpu, "NVIDIA", "32.0.15.0")];
+        controller.Bounds = new System.Drawing.Rectangle(0, 0, 3840, 2160);
+        var scaled = controller as CoreWebView2Controller; scaled.RasterizationScale = 2.88; scaled.ShouldDetectMonitorScaleChanges = false;
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown);
+        if (neural is not null) await Step("window.dcsUi.saveRuntime("+JsonSerializer.Serialize(neural)+")");
+        await Features("Pimax", "");
+        await core.ExecuteScriptAsync("window.dcsUi.navigate('overview');");
+        // The side cards hold this fixture's own placeholder texts: closed with their × as a user would.
+        foreach (var card in new[] { "news", "video", "tip" }) await core.ExecuteScriptAsync("document.querySelector('[data-hide-card=" + card + "]')?.click();");
+        await Shot("p-home-0-off", "overview");
+        string[] order = ["engine:true", "boost:true", "quad:true", "dlss:true", "framegen:true"];
+        string[] names = ["engine", "boost", "quad", "dlss5", "framegen"];
+        for (var step = 0; step < order.Length; step++) { await Features("Pimax", string.Join(",", order[..(step + 1)])); await Shot($"p-home-{step + 1}-{names[step]}", "overview"); }
+        await Features("Desktop", "engine:true,boost:true"); await Shot("p-home-only", "overview");
+        await Features("Pimax", string.Join(",", order));
+        await Shot("p-engine", "engine");
+        await Shot("p-engine-parts", "engine", CloseFolds("engine") + "(d=>{if(d)d.open=true;})([...document.querySelectorAll('#page-engine details')].find(x=>x.querySelector('summary')?.textContent.includes('Individual optimizations')));");
+        await Shot("p-engine-gpu", "engine", CloseFolds("engine") + OpenFoldOf("engineAsubGpuGrid"));
+        await Step("window.dcsUi.refreshBoostPlan ? window.dcsUi.refreshBoostPlan() : null"); await Shot("p-boost-plan", "boost", "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyes", "foveation", CloseFolds("foveation") + "document.getElementById('scrollArea').scrollTop=0;");
+        await Edits("edit('gaze','Fixed');"); await Shot("p-quad-fixed", "foveation");
+        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyetracking", "foveation", OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-gaze", "start"));
+        await core.ExecuteScriptAsync("{const b=document.querySelector('.saved-runtime-head b'),s=document.querySelector('.saved-runtime-head small');if(b)b.textContent=b.textContent.replace(/ · from .*/,'');if(s)s.textContent=s.textContent.replace(/^Kept at .*? · /,'');}"); await Shot("p-dlss", "dlss");
+        await Edits("edit('dlssImprovements',false);"); await Shot("p-improve-off", "dlss", CloseFolds("dlss") + ScrollTo("setting-dlssImprovements"));
+        await Edits("edit('dlssImprovements',true);"); await Shot("p-improve-on", null, OpenFoldOf("dlssEdgeRepairLight") + ScrollTo("setting-dlssImprovements"));
+        await Edits("edit('dlssImprovements',false);");
+        foreach (var (factor, value) in new[] { ("Auto", 0), ("X2", 2), ("X3", 3), ("Native", 1) })
+            { await Edits("edit('frameGenFactor'," + value + ");"); await Shot("p-framegen-" + factor.ToLowerInvariant(), "framegen"); }
+        await Edits("edit('frameGenFactor',0);"); await Shot("p-framegen-image", "framegen", CloseFolds("framegen") + "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('frameGenHelmetSymbols','Off');"); await Shot("p-helmet-off", null, ""); await Edits("edit('frameGenHelmetSymbols','Best');"); await Shot("p-helmet-best", null, "");
+        foreach (var mode in new[] { "Off", "Fix", "Enhanced" }) { await Edits("edit('colorMode','" + mode + "');"); await Shot("p-color-" + mode.ToLowerInvariant(), "visual"); }
+        await Shot("p-tune-a", "visual", OpenFoldOf("colorEnhancedSaturation") + ScrollTo("setting-colorEnhancedNightEv"));
+        await Edits("edit('colorEnhancedNightEv',0.5);"); await Shot("p-tune-b", null, "");
+        await Edits("edit('colorEnhancedSaturation',1.05);"); await Shot("p-tune-c", null, "");
+        await Edits("edit('colorEnhancedWarmth',0.6);"); await Shot("p-tune-d", null, "");
+        await Edits("edit('colorEnhancedNightEv',0);edit('colorEnhancedSaturation',1.15);edit('colorEnhancedWarmth',0.35);");
+        await Edits("edit('gVision',true);"); await Shot("p-gvision", "visual"); await Edits("edit('gVision',false);edit('colorMode','Off');");
+        await Shot("p-depth-off", "pupil");
+        await Edits("edit('farDepth',true);"); await Shot("p-depth-far", "pupil", "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('depthBoost',true);"); await Shot("p-depth-boost", "pupil", ScrollTo("depthControls", "start"));
+        await Edits("edit('depthBoost',false);edit('farDepth',false);");
+        await Shot("p-audio-off", "audio"); await Edits("edit('binauralAudio',true);"); await Shot("p-audio-on", "audio"); await Edits("edit('binauralAudio',false);");
+        await Shot("p-keys", "osd");
+        await Step("(()=>{const ui=window.dcsUi,d=ui.draft();ui.adoptDraft({profile:{...(d.profile??d),frameGenModeKey:'joy:1234:5678:5'}});})()"); await Shot("p-keys-stick", "osd"); await Features("Pimax", string.Join(",", order));
+        await Edits("edit('freeVram',true);edit('freeVramApps','browser\\nmusic player\\nscreen recorder');"); await Shot("p-boost", "boost");
+        await Edits("edit('freeVram',false);");
+        // As while DCS flies: the test suite's buttons available (no DCS runs here).
+        await Shot("p-engine-suite", "engine", "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
+        await Features("VirtualDesktop", "engine:true,boost:true,quad:true,framegen:true"); await Shot("p-quest-home", "overview"); await Shot("p-quest-quad", "foveation", CloseFolds("foveation") + "document.getElementById('scrollArea').scrollTop=0;");
+        await Features("Pimax", string.Join(",", order));
+        await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Desktop',features:{boost:true}});"); await Shot("p-guided-monitor", null);
+        Readiness.ActiveRouteProvider = () => new(RuntimeKind.VirtualDesktop, "Virtual Desktop is running and VDXR is the active OpenXR runtime.", TrackingKind.Unknown); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
+        await core.ExecuteScriptAsync("window.setupWizard.choose({route:'VirtualDesktop',features:{quad:true,framegen:true,boost:true}});"); await Shot("p-guided-quest", null);
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
+        await Features("Pimax", string.Join(",", order));
+        await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});"); await Shot("p-guided-1", null);
+        await core.ExecuteScriptAsync("window.setupWizard.choose({features:{dlss:false}})"); await Step("window.setupWizard.next()"); await Shot("p-guided-2", null); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
+        await Step("window.dcsUi.run('checkReadiness')"); await Shot("p-checks", "diagnostics");
+        foreach (var preset in new[] { "Heavy mission", "Day", "Night" }) await Step("window.dcsUi.run('presetSave',{name:'" + preset + "',replace:true})");
+        await Shot("p-presets", "presets");
+        await Step("window.dcsUi.run('presetLoad',{name:'Heavy mission'})"); await Shot("p-presets-heavy", "presets"); await Step("window.dcsUi.run('presetLoad',{name:'Night'})");
+        await Step("window.dcsUi.run('launch')"); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
+        await Shot("p-home-applied", "overview"); await Shot("p-last-flight", "overview", ScrollTo("flightCard", "start"));
+        await Shot("p-engine-ready", "engine", CloseFolds("engine")); await Shot("p-engine-ready-parts", "engine", CloseFolds("engine") + "(d=>{if(d)d.open=true;})([...document.querySelectorAll('#page-engine details')].find(x=>x.querySelector('summary')?.textContent.includes('Individual optimizations')));");
+        await Shot("p-engine-ready-suite", "engine", CloseFolds("engine") + "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
+        await Shot("p-support", "support");
+        await Shot("p-stock", "recovery", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
+        await Step("window.dcsUi.run('restore')"); await Shot("p-stock-done", "recovery");
+        if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The presentation fixture was not restored.");
+    }
+
     /// <summary>The demo PC's graphics card in the documentation and video views: an RTX 50, where NVIDIA's original DLSS 5
     /// runtime runs (the smoke itself keeps the verified pipeline's RTX 4090).</summary>
     private const string DemoGpu = "NVIDIA GeForce RTX 5080";
@@ -719,6 +817,8 @@ internal static class WebVerification
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_DOC_VIEWS") == "1") { await DocumentationViews(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_VIDEO_VIEWS=1: full-HD stills of the real interface for the feature video (artifacts/video).
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "1") { await VideoViews(core, controller, service, output, neural, Log); return; }
+            // DCSVR_SMOKE_VIDEO_VIEWS=2: the presentation film's app pictures (p-*), 3840 pixels wide, each with the place of every control.
+            if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "2") { await PresentationViews(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_FOCUS=<file.json>: close-ups of single settings for a UI text review, instead of the page matrix.
             if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_FOCUS") is { Length: > 0 } focusList) { await FocusViews(core, controller, output, focusList, Log); return; }
             var screenshots = new List<object>(); var index = 0;
