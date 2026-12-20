@@ -256,58 +256,29 @@ if not ok and cpuOptTick and DCS and type(DCS.setUserCallbacks) == 'function' th
 end
 
 -- Unload menu hangar in flight (docs/INTERFACE.md): DCS keeps the VR main menu's hangar and its aircraft loaded during a
--- mission. With the option on, DCS Control puts an empty scene next to the module; it replaces the menu's scene when the
--- simulation starts, and the menu's own scene (the theme's) is loaded again when it stops. Both go through DCS's own
--- setMainVRSceneTheme, as a change of the menu theme does (Scripts/UI/ManagerDemoScene.lua); no DCS file changes. DCS
--- defines that function after it has loaded the hooks, so it is looked up at each start and stop. Where a part of this is
--- missing, or the menu's scene is not known, nothing is touched.
+-- mission. With the option on, DCS Control puts an empty scene next to the module, and the module gives it to DCS when
+-- the simulation starts and the menu's own scene again when it stops (src/menu_scene.h: DCS's own function for a change
+-- of the menu theme, which this Lua state does not have). No DCS file changes; the module's log says what was done.
 local function menuHangar()
-  local empty = lfs.writedir() .. [[Scripts\DcsQvCull\empty-menu-scene.lua]]
-  if not isFile(empty) then return end
+  if not isFile(lfs.writedir() .. [[Scripts\DcsQvCull\empty-menu-scene.lua]]) then return end
   local okE, monitor = pcall(function() return os.getenv('DCSC_MONITOR_START') end)
   if okE and monitor == '1' then return end  -- Launch in 2D: DCS shows no VR menu
   local function say(level, msg) log.write('DcsQvCull', level, 'menu hangar: ' .. msg) end
-  -- DCS's function and the scene ManagerDemoScene.setSkin would choose now (the globals DCS's menu uses and the folder of
-  -- the theme it last set are upvalues of setSkin); nil and why where one is missing.
-  local function find()
-    local manager = package.loaded['ManagerDemoScene']
-    if type(manager) ~= 'table' then
-      local okR, r = pcall(require, 'ManagerDemoScene')
-      manager = okR and type(r) == 'table' and r or nil
-    end
-    local base, dir = _G, nil
-    if manager and type(manager.setSkin) == 'function' and debug and type(debug.getupvalue) == 'function' then
-      for i = 1, 20 do
-        local name, value = debug.getupvalue(manager.setSkin, i)
-        if not name then break end
-        if name == 'base' and type(value) == 'table' then base = value end
-        if name == 'curDirSkins' and type(value) == 'string' then dir = value end
-      end
-    end
-    local load = base.setMainVRSceneTheme
-    if type(load) ~= 'function' then return nil, 'DCS has no setMainVRSceneTheme here' end
-    if not dir then return nil, "the menu's scene is not known" end
-    local menu = dir .. '/DemoScenes/sceneVR.lua'
-    if not isFile(menu) then menu = 'Scripts/DemoScenes/sceneVR.lua' end
-    return load, menu
-  end
+  local out, back = native('DcsQvCull_MenuSceneOut'), native('DcsQvCull_MenuSceneBack')
+  if not ok or not out or not back then say(log.WARNING, 'kept: the native module does not have it') return end
   local away = false
   local cb = {}
   function cb.onSimulationStart()
     if away then return end
-    local load, menu = find()
-    if not load then say(log.WARNING, 'kept: ' .. menu) return end
-    local okS, err = pcall(load, empty)
-    away = okS
-    if okS then say(log.INFO, 'unloaded for the mission') else say(log.ERROR, 'not unloaded: ' .. tostring(err)) end
+    local okS, done = pcall(out)
+    away = okS and done == true
+    if away then say(log.INFO, 'unloaded for the mission') else say(log.WARNING, 'kept (DcsQvCull.log says why)') end
   end
   function cb.onSimulationStop()
     if not away then return end
-    local load, menu = find()  -- (the theme may have changed since)
-    if not load then say(log.ERROR, 'not loaded again: ' .. menu) return end
     away = false
-    local okS, err = pcall(load, menu)
-    if okS then say(log.INFO, 'loaded again: ' .. menu) else say(log.ERROR, 'not loaded again: ' .. tostring(err)) end
+    local okS, done = pcall(back)
+    if okS and done then say(log.INFO, 'loaded again') else say(log.ERROR, 'not loaded again (DcsQvCull.log says why)') end
   end
   local okC, err = pcall(DCS.setUserCallbacks, cb)
   if okC then say(log.INFO, 'ready') else say(log.ERROR, 'kept: no simulation callbacks: ' .. tostring(err)) end

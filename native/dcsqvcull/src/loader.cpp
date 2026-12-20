@@ -18,6 +18,7 @@
 #include "dev_path.h"
 #include "loader_api.h"
 #include "log_utf8.h"
+#include "menu_scene.h"
 #include "module_pin.h"
 #include "status_word.h"  // qvstatus::OffPartName for DcsQvCull_OffPartName (GitHub #73)
 
@@ -581,6 +582,39 @@ extern "C" __declspec(dllexport) int DcsQvCull_Agl(void* ls) {
   if (const DcsQvPayloadAglFn f = g_aglActive.load()) f(toNumber(ls, 1));
   return 0;
 }
+
+// Unload menu hangar in flight (menu_scene.h): the hook's onSimulationStart / onSimulationStop, while the empty scene's
+// file is next to this module. Return true when the scene is now the one asked for; the log says why not.
+namespace {
+int MenuScene(void* ls, bool out) {
+  using PushBooleanFn = void(__cdecl*)(void*, int);
+  static const PushBooleanFn pushBoolean = LuaFn<PushBooleanFn>("lua_pushboolean");
+  static menuscene::Swap swap;
+  static bool resolved = false;
+  bool ok = false;
+  const wchar_t* vis = L"Visualizer.dll";
+  if (out && !resolved) {
+    HMODULE m = GetModuleHandleW(vis);
+    const char* why = "Visualizer.dll is not loaded";
+    if (m)
+      resolved = menuscene::Resolve(reinterpret_cast<const uint8_t*>(m),
+                                    reinterpret_cast<const uint8_t*>(GetProcAddress(m, menuscene::kChangeName)), swap.t, why);
+    if (!resolved) Logf("menu hangar: kept: %s", why);
+  }
+  if (resolved) {
+    char empty[1024] = {};
+    if (WideCharToMultiByte(CP_UTF8, 0, (g_dir + L"empty-menu-scene.lua").c_str(), -1, empty, sizeof(empty), nullptr, nullptr) > 0) {
+      const std::string line = out ? swap.Out(empty, ok) : swap.Back(empty, ok);
+      if (!line.empty()) Logf("menu hangar: %s", line.c_str());
+    }
+  }
+  if (!pushBoolean || !ls) return 0;
+  pushBoolean(ls, ok ? 1 : 0);
+  return 1;
+}
+}  // namespace
+extern "C" __declspec(dllexport) int DcsQvCull_MenuSceneOut(void* ls) { return MenuScene(ls, true); }
+extern "C" __declspec(dllexport) int DcsQvCull_MenuSceneBack(void* ls) { return MenuScene(ls, false); }
 
 // R90: one log line stamped with the time the payload's asynchronous log path took it (loader_api.h).
 extern "C" __declspec(dllexport) void DcsQvCull_LogAt(const char* line, const SYSTEMTIME* st) {
