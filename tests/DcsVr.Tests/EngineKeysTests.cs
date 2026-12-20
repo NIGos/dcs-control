@@ -44,15 +44,15 @@ static class EngineKeysTests
         // Individual optimizations.
         Bool("engineGBufferRecorder", (p, v) => p with { EngineGBufferRecorder = v }, [("Model.GBufferRecorder", "1")], [("Model.GBufferRecorder", "0")]),
         Bool("engineModelAllocator", (p, v) => p with { EngineModelAllocator = v }, [("Model.AllocSlabs", "1")], [("Model.AllocSlabs", "0")]),
-        // The task-queue clock needs the streaming timer cache: both 0 with the cache off.
+        // The task-queue clock does not need the streaming timer cache: the module keeps the cached time for either.
         Bool("engineShaderTimeCache", (p, v) => p with { EngineShaderTimeCache = v },
             [("Timing.ShaderTimeCache", "1"), ("Timing.TaskQueueClock", "1"), ("Timing.CacheUs", "1000")],
-            [("Timing.ShaderTimeCache", "0"), ("Timing.TaskQueueClock", "0"), ("Timing.CacheUs", "1000")]),
+            [("Timing.ShaderTimeCache", "0"), ("Timing.TaskQueueClock", "1"), ("Timing.CacheUs", "1000")]),
         new("engineTaskQueueClock", IniKind.DcsQvCull,
         [
             S("on", p => p with { EngineTaskQueueClock = true }, ("Timing.TaskQueueClock", "1"), ("Timing.ShaderTimeCache", "1")),
             S("off", p => p with { EngineTaskQueueClock = false }, ("Timing.TaskQueueClock", "0"), ("Timing.ShaderTimeCache", "1")),
-            S("on, streaming timer cache off", p => p with { EngineTaskQueueClock = true, EngineShaderTimeCache = false }, ("Timing.TaskQueueClock", "0"), ("Timing.ShaderTimeCache", "0")),
+            S("on, streaming timer cache off", p => p with { EngineTaskQueueClock = true, EngineShaderTimeCache = false }, ("Timing.TaskQueueClock", "1"), ("Timing.ShaderTimeCache", "0")),
         ]),
         new("boostPrefetch", IniKind.DcsQvCull,
         [

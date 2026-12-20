@@ -686,7 +686,7 @@ public sealed record VrProfile
     /// falling back to the original near the end of the heap. Measured +1.5 % FPS, culling −9 %.</summary>
     public bool EngineFrameHeap { get; init; } = true;
     /// <summary>[Timing] TaskQueueClock: the frame-start drain of DCS's task queue (unlimited budget only) reads the
-    /// cached clock; needs <see cref="EngineShaderTimeCache"/>. Helps while the camera moves (render-thread drain
+    /// cached clock. Works with or without <see cref="EngineShaderTimeCache"/>: the module keeps the cached time for either. Helps while the camera moves (render-thread drain
     /// 2.9 → 1.6 ms per frame in a fast synthetic flight).</summary>
     public bool EngineTaskQueueClock { get; init; } = true;
     /// <summary>[Texture] StreamDedupe: a texture-streaming request repeated for the same texture and size within the
@@ -1132,12 +1132,11 @@ public sealed record VrProfile
     [JsonIgnore] public bool EngineNothingToRun => EngineOptimizations && !EnginePartsOn;
     /// <summary>A part of Engine Optimizations that only the module runs with PerceptionOnly=0 is on and does something: the CPU
     /// parts, the GPU savings, the terrain prefetch fix (Skip or Observe), Diagnostic hooks or Developer mode. Packed distant
-    /// trees counts only with Faster distant trees and the task-queue clock only with the streaming timer cache (each is
-    /// written 0 without the other). Beeps, the in-flight key, the timer refresh and the shader cache settings only tune
+    /// trees counts only with Faster distant trees (it is written 0 without). Beeps, the in-flight key, the timer refresh and the shader cache settings only tune
     /// those parts; the CPU optimizations, 3D audio, the DLSS options and the VR features run without Engine Optimizations
     /// (Perception-only).</summary>
     [JsonIgnore] public bool EnginePartsOn =>
-        EngineShaderTimeCache || EnginePartitionBoost || EngineCostWeights || EngineShadowInstancing || EngineModelAllocator || EngineFrameHeap
+        EngineShaderTimeCache || EngineTaskQueueClock || EnginePartitionBoost || EngineCostWeights || EngineShadowInstancing || EngineModelAllocator || EngineFrameHeap
         || EngineTextureDedupe || EngineEffectBufferSkip || EngineStateFilter || EngineFastShaderPaths || EngineBillboardSpread
         || EngineAsubGpuGrid || EngineShadowCache || EngineWaterSkip || EngineIdleEffectSkip || EngineShadowRecorder
         || EngineGBufferRecorder || EnginePlainCounter || BoostPrefetch != PrefetchFix.Off || EngineDiagnosticHooks || EngineDevMode;

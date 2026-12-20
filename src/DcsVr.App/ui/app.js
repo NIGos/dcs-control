@@ -1109,7 +1109,7 @@ function buildFields() {
   field(more,'engineGBufferRecorder','Multi-threaded G-buffer','Moves G-buffer recording to worker threads. FPS rose 22–24% in external view on DCS 2.9.30 with driver command lists.','toggle',null,engine);
   field(more,'engineModelAllocator','Model data allocator','Gives model threads separate memory pools, so they wait less on each other.','toggle',null,engine);
   field(more,'engineShaderTimeCache','Streaming timer cache','Reads the clock less often during texture streaming.','toggle',null,engine);
-  field(more,'engineTaskQueueClock','Task queue clock cache','Reads the clock less often at the start of each frame. Requires Streaming timer cache.','toggle',null,p => engine(p) && p.engineShaderTimeCache);
+  field(more,'engineTaskQueueClock','Task queue clock cache','Reads the clock less often at the start of each frame.','toggle',null,engine);
   segmented(field(more,'boostPrefetch','Terrain prefetch fix','Skips repeated memory prefetch requests from terrain threads.','select',[['Off','Off'],['Observe','Observe · count only'],['Skip','Skip repeats · recommended']],engine),{Off:'Off',Observe:'Observe',Skip:'Skip'});
   field(more,'engineShadowRecorder','Multi-threaded shadows','Records shadows on worker threads. 3–5% more FPS in our test, with slightly higher total CPU use.','toggle',null,engine);
   field(more,'engineShadowInstancing','Faster shadow drawing','Groups shadow drawing and skips repeated shadow work.','toggle',null,engine);
@@ -1163,7 +1163,7 @@ function buildFields() {
   field(more,'engineShaderCachePrewarm','Prepare shaders in the main menu',['Prepares shaders in the main menu after a DCS or app update.', 'With this off, shader preparation runs during the first few minutes of flight.'],'toggle',null,engine);
   segmented(field(more,'engineShaderCompileWorkers','Shader compile threads','More threads can finish preparation sooner, leaving less CPU time for DCS.','select',[[0,'Auto · recommended'],[2,'2'],[4,'4'],[6,'6']],engine),{0:'Auto',2:'2',4:'4',6:'6'});
   more = disclosure(c,'Developer options','Override files and timing for module development.',p => p.engineDevMode ? 'Developer mode on' : 'Off'); more.dataset.dev = '1';
-  field(more,'engineTimerRefreshUs','Streaming timer refresh','Time between updates to the cached streaming clock.','number',[250,2000,50],p => engine(p) && p.engineShaderTimeCache,'µs');
+  field(more,'engineTimerRefreshUs','Streaming timer refresh','Time between updates to the cached streaming clock.','number',[250,2000,50],p => engine(p) && (p.engineShaderTimeCache || p.engineTaskQueueClock),'µs');
   field(more,'engineDevMode','Developer mode',['Reloads the selected module when its file changes.', 'Engine settings come from the selected INI file while Developer mode is on.'],'toggle',null,engine);
   field(more,'engineDevPayloadPath','Developer payload','Select a DcsQvCullPayload.dll to test. If it is missing, DCS uses the bundled module.','path',null,p => engine(p) && p.engineDevMode);
   field(more,'engineDevIniPath','Developer settings file','Select a DcsQvCull.ini to test. A run_suite.flag in the same folder starts the test suite.','path',null,p => engine(p) && p.engineDevMode);
@@ -1382,7 +1382,7 @@ function buildFields() {
   because(at('frameGenFoveated'),p => fgOff(p) ? fgWhy : p.frameGen !== 'Nvidia' ? 'NVIDIA frame generation only.' : ['Needs the bundled Quad Views (Quad Views page).','quadViews']);
   because(at('frameGenFactor','frameGenDeepPipeline','smoothCursor','frameGenParallelEyes','frameGenAsyncArm','showOverlay','diagnosticRecorder'),fgWhy);
   because(at('renderedFpsCap'),'Choose Custom limit in Frame limit to use this.');
-  because(at('engineTaskQueueClock','engineTimerRefreshUs'),p => !engine(p) ? engineWhy : 'Turn on Streaming timer cache to use this.');
+  because(at('engineTimerRefreshUs'),p => !engine(p) ? engineWhy : 'Turn on Streaming timer cache or Task queue clock cache to use this.');
   because(at('engineDevPayloadPath','engineDevIniPath'),p => !engine(p) ? engineWhy : 'Turn on Developer mode to use this.');
   because(at('engineBillboardPack'),p => !engine(p) ? engineWhy : 'Turn on Faster distant trees to use this.');
   because(f => f.condition === engine,engineWhy);

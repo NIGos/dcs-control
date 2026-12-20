@@ -3250,8 +3250,8 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     Require(Files(none).SequenceEqual(Files(none with { EngineOptimizations = false })) && Ini(none) is null && !Files(none).Any(f => f.StartsWith(hook + "|", StringComparison.Ordinal)),
         "no hook, loader, payload or ini: " + string.Join(", ", Files(none)));
     // Each part alone needs the module, with the optimizations running (PerceptionOnly=0); so do the prefetch fix, both modes.
-    // Two parts do something only with another (round 7 M2): written 0 alone, so alone they are nothing to run.
-    var needs = new Dictionary<string, string> { [nameof(VrProfile.EngineBillboardPack)] = nameof(VrProfile.EngineBillboardSpread), [nameof(VrProfile.EngineTaskQueueClock)] = nameof(VrProfile.EngineShaderTimeCache) };
+    // One part does something only with another (round 7 M2): written 0 alone, so alone it is nothing to run.
+    var needs = new Dictionary<string, string> { [nameof(VrProfile.EngineBillboardPack)] = nameof(VrProfile.EngineBillboardSpread) };
     foreach (var (part, partner) in needs)
     {
         var alone = With(none, typeof(VrProfile).GetProperty(part));
@@ -5603,7 +5603,7 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
         && (on with { Desktop = true }).ForLaunch().UsesPrefetchFix);
     var trimmed = ConfigurationWriters.DcsQvCull(on with { EngineModelAllocator = false, EngineTextureDedupe = false, EngineEffectBufferSkip = false, EnginePlainCounter = false, EngineCostWeights = false, EngineBeeps = false, EngineFrameHeap = false, EngineShadowInstancing = false, EngineStateFilter = false, EngineShadowRecorder = false, EngineGBufferRecorder = false });
     Require(trimmed.Contains("SplitFilter=0") && trimmed.Contains("ShadowRecorder=0") && trimmed.Contains("GBufferRecorder=0") && !trimmed.Contains("\nAllocSlabs=1") && trimmed.Contains("PlainTriangleCounter=0") && trimmed.Contains("StreamDedupe=0") && trimmed.Contains("SkipSameConstantBuffer=0") && trimmed.Contains("CostWeights=0") && trimmed.Contains("Beeps=0") && trimmed.Contains("FrameHeapSlabs=0") && trimmed.Contains("BigModelPages=0") && trimmed.Contains("ShadowInstancing=0") && trimmed.Contains("ShadowBatching=0") && trimmed.Contains("ShadowPlanAsync=0") && trimmed.Contains("ShadowTextureSkip=0")
-        && ConfigurationWriters.DcsQvCull(on with { EngineShaderTimeCache = false }).Contains("TaskQueueClock=0"));
+        && ConfigurationWriters.DcsQvCull(on with { EngineShaderTimeCache = false }).Contains("TaskQueueClock=1"));
     // GitHub #28: Faster terrain and shader paths ([D3D] ChainFast / ShaderFast, module defaults 7 / 3): on (default)
     // writes nothing, so the ini is unchanged; off writes both keys 0 under [D3D]. Live like its siblings.
     var fastOff = ConfigurationWriters.DcsQvCull(on with { EngineFastShaderPaths = false }).ReplaceLineEndings("\n");

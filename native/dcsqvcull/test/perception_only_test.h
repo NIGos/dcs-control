@@ -501,6 +501,37 @@ void Device() {
             g_draws == 1 && g_drawArg == 42,
         "perception device: the first draw learns DCS's context, forwards the call unchanged and restores the slot");
   if (got) got->Release();
+  // With the engine on and neither shadow instancing nor the split filter: the worker hands that device to everything
+  // that reads shadowinst::g_device (it was never learnt then: no fixation depth, colours or symbols). With one of them
+  // on, theirs is waited for first.
+  {
+    ID3D11Device* const dev0 = shadowinst::g_device;
+    void* const ctx0 = reinterpret_cast<void*>(sfilt::g_ctx.load());
+    const Config cfg0 = g_cfg;
+    const bool engineOff0 = g_engineOff.load();
+    shadowinst::g_device = nullptr;
+    sfilt::g_ctx = nullptr;
+    g_engineOff = false;
+    g_cfg.shadowInst = true, g_cfg.splitFilter = false;
+    TickDcsDevice();
+    const bool waits = !shadowinst::g_device;
+    g_cfg.shadowInst = false;
+    dev->AddRef();
+    const ULONG before = dev->Release();
+    TickDcsDevice();
+    const bool taken = shadowinst::g_device == dev;
+    TickDcsDevice();  // known: nothing more
+    dev->AddRef();
+    const ULONG held = dev->Release();
+    Check(waits && taken && held == before + 1,
+          "device: without shadow instancing and the split filter it is taken from DCS's own draw, once; with one of them on "
+          "it is waited for");
+    if (taken) shadowinst::g_device->Release();
+    shadowinst::g_device = dev0;
+    sfilt::g_ctx = static_cast<sfilt::Ctx*>(ctx0);
+    g_cfg = cfg0;
+    g_engineOff = engineOff0;
+  }
   // A renderer whose +0x30 is not a context: the slot stays until kTries draws, then is restored; no device.
   alignas(16) uint8_t bad[0x80] = {};
   *reinterpret_cast<void**>(bad + pdev::kRendererContext) = def;

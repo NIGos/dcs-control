@@ -52,9 +52,10 @@ void ApplyPrefetch() {
   }
 }
 
-// [General] PerceptionOnly: the NGModel globals pointer the cockpit ipd's
-// helmet and ownship matching read (gbrec::g_env.globals; with
-// PerceptionOnly=0 the G-buffer recorder's install sets it). Taken once
+// The NGModel globals pointer the cockpit ipd's helmet and ownship matching
+// read (gbrec::g_env.globals). The G-buffer recorder's install sets it too,
+// but Depth boost must not need the recorder (nor, with PerceptionOnly, any
+// engine part): taken before the engine parts patch NGModel's code. Taken once
 // NGModel is the analysed build: its location by signature (shadow_tex.h
 // ResolveAddrs), ModelMaterialMT's RTTI and two of its functions' code hashes
 // (shadow_tex.h VerifyBuild's NGModel code checks, without its slot checks:
@@ -70,12 +71,12 @@ void PerceptionGlobalsTick() {
       !allocslab::RttiIs(ng, reinterpret_cast<void**>(ng + a.model), ".?AVModelMaterialMT@model@@") ||
       !shadowtex::ModelCodeMatches(ng)) {
     g_poGlobals = -1;
-    Log("perception only: NGModel is not the analysed build; the cockpit ipd's helmet and ownship matching stay off");
+    Log("perception: NGModel is not the analysed build; the cockpit ipd's helmet and ownship matching stay off");
     return;
   }
   if (!gbrec::g_env.globals) gbrec::g_env.globals = reinterpret_cast<uint8_t* const*>(ng + a.globals);
   g_poGlobals = 1;
-  Log("perception only: NGModel globals at NGModel+0x%x (the cockpit ipd's helmet and ownship matching)", a.globals);
+  Log("perception: NGModel globals at NGModel+0x%x (the cockpit ipd's helmet and ownship matching)", a.globals);
 }
 
 void ApplyThreadsMax(void* scene) {

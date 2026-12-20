@@ -1,8 +1,9 @@
 // [General] PerceptionOnly: DCS's D3D11 immediate context, for fixation depth,
 // the far depth export and CockpitTrueIpd (fixation_depth.h EnsureDevice).
 // With PerceptionOnly=0, shadow instancing (CEffect::GetDevice) or the split
-// filter (its first draw) finds DCS's device; with PerceptionOnly=1 neither
-// is installed, so this learns it instead, from one call:
+// filter (its first draw) finds DCS's device; with PerceptionOnly=1, or with
+// both of them off or failed (worker.inc TickDcsDevice), this learns it
+// instead, from one call:
 //   DX11Renderer::draw (dx11backend, virtual, through the exported vtable) is
 //   hooked once; its first call reads the renderer's immediate context
 //   (DX11Renderer+0x30: draw tests [this+0x28], [this+0x30], [this+0x40] and
@@ -123,6 +124,7 @@ bool Install() {
     Log("perception device: draw not in the DX11Renderer vtable; DCS's device not learnt");
     return false;
   }
+  if (*slot != draw) return false;  // another hook of this payload (vb_pin.h) holds the entry: looked at again next second
   g_orig = reinterpret_cast<DrawFn>(draw);
   g_slot = slot;
   g_taken = false;

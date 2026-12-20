@@ -31,6 +31,24 @@ void ChainFastAtStart() {
 // engineOff: the kill switch, or [D3D] SmallExactOff (the small exact levers' A/B holds both of its bits off).
 inline uint32_t EarlyShadersMask(bool engineOff, uint32_t configured) { return engineOff ? 0u : configured; }
 
+// DCS's D3D11 device with the engine on. Shadow instancing or the split filter finds it on the way; with both off, or
+// neither having it after kDeviceWaitTicks seconds of flight (a part that did not install on this DCS), it is learnt from
+// DCS's own draw as in PerceptionOnly, so that fixation depth, the colours, the symbols and the other levers do not
+// depend on those two. Worker, once a second; nothing once the device is known.
+constexpr int kDeviceWaitTicks = 10;
+void TickDcsDevice() {
+  if (shadowinst::g_device || sfilt::g_ctx.load()) return;
+  static int waited = 0;
+  static uint64_t lastFrames = 0;
+  const uint64_t frames = perfgov::g_frames.load();
+  if (frames != lastFrames) ++waited;
+  lastFrames = frames;
+  if ((g_cfg.shadowInst || g_cfg.splitFilter) && !g_engineOff.load() && waited < kDeviceWaitTicks) return;
+  if (pdev::Install() && shadowinst::AdoptDevice(pdev::Device()))
+    Log("device: DCS's D3D11 device taken from its own draw (shadow instancing and the split filter are off or have not "
+        "found it)");
+}
+
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
@@ -404,6 +422,7 @@ DWORD WINAPI WorkerThread(void*) {
     pdev::Install();
     PerceptionGlobalsTick();
   } else if (!g_collectMissing.load()) {
+    PerceptionGlobalsTick();  // before anything below patches NGModel
     if (g_cfg.diagnostics) InstallDiagnostics();
     if (g_cfg.allocSlabs) allocslab::Prepare();
     if (g_cfg.costWeights) partw::Install();
@@ -612,6 +631,9 @@ DWORD WINAPI WorkerThread(void*) {
       if (po || g_collectMissing.load()) {  // PerceptionOnly / engine latched off: the perception prerequisites retried
         pdev::Install();
         PerceptionGlobalsTick();
+      } else {
+        PerceptionGlobalsTick();  // before TickEngineParts patches a NGModel that just loaded
+        TickDcsDevice();
       }
       // NGModel.dll may load after the payload: retry until the hook installs.
       if (!po) TickEngineParts();

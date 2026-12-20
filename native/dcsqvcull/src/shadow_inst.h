@@ -2273,8 +2273,27 @@ void CheckDevice(const Snapshot& s) {
     return;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_device = dev;
+  if (g_device == dev) {  // AdoptDevice had it already
+    dev->Release();
+    return;
+  }
+  if (g_device) g_device->Release();
   g_deviceSingleThreaded = (flags & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
+  g_device = dev;
+}
+
+// DCS's device learnt elsewhere (perception_device.h) while neither shadow instancing nor the split filter finds it: the
+// other features take it from g_device and must not need either of them. Takes over the caller's reference. Worker.
+bool AdoptDevice(ID3D11Device* dev) {
+  if (!dev) return false;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_device || dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+    dev->Release();
+    return false;
+  }
+  g_deviceSingleThreaded = (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
+  g_device = dev;
+  return true;
 }
 
 // Creates the missing VS objects of one key on dev. R90 H2: a worker calls it without g_mutex for a key it is
@@ -5175,7 +5194,14 @@ void SuitePhaseGbTex(int warmMs, int countMs, const std::atomic<bool>& abort, co
 // left alive (the workers are still stopped). Before, they were released
 // while such a pass could still read them.
 void Shutdown(bool release = true) {
-  if (g_state.load() <= 0) return;
+  if (g_state.load() <= 0) {  // never installed: only an adopted device to give back
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_state.load() >= -1 && g_device && release) {
+      g_device->Release();
+      g_device = nullptr;
+    }
+    return;
+  }
   instcount::g_observer.store(nullptr);
   if (gbcount::g_observer.load() == &GbObserver) gbcount::g_observer.store(nullptr);
   g_texCountOn = false;
