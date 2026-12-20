@@ -246,6 +246,7 @@ struct Pipe {
   FakePass casc = MakePass("CascadeShadowPass0"), lights = MakePass("LightsBuffersPass"), gbuf = MakePass("GBufferPass"),
            resolve = MakePass("DepthResolverPass"), sea = MakePass("WaterSeaPass"), lit = MakePass("GBufferLightingPass"),
            trans = MakePass("TransparentPass"), ovl = MakePass("OverlayHDRPass"), hist = MakePass("HistogramPass"),
+           ovlDlss = MakePass("OverlayHDRPassDLSS"), late = MakePass("OverlayLDRPass"),
            tone = MakePass("ToneMappingPass"), nvg = MakePass("NVGPass"), hmd = MakePass("CopyToHMDPass");
   cm::Header* mblk = nullptr;
   csy::Header* sblk = nullptr;
@@ -255,6 +256,11 @@ struct Pipe {
   int vpCut = 0;
   bool hudOn = true, helmetOn = true, mfdOn = true, nvgPass = false;
   bool hasHelmet = true;
+  bool lateHelmet = false;  // the helmet drawn in OverlayLDRPass, after the tone map (A-10C II, OH-58D)
+  bool preDlss = false;     // HUD_MFD_after_DLSS = false: OverlayHDRPassDLSS instead of OverlayHDRPass
+  bool lateScene = false;   // a gradient in the 8-bit target (the fixture's stock tone map draws plain magenta)
+  int lateCut = 0;          // the OverlayLDRPass's viewport smaller by this much (a box that is not the view's)
+  int lateLost = 0;         // records after which the target was not bound as DCS left it
   float alphaBefore = 0;  // (unused: the scene's alpha is 0)
   double yaw = 0;
   cmask::XrFrameInfo xi{};
@@ -358,26 +364,30 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     BindDefault(r);
     // OverlayHDRPass: DCS's replay (records in DCS's order, each reported before it is drawn)
     c->CopyResource(r.hdr[v], r.scene[v]);
-    OnBoundary(&p.ovl, true, 0);
+    FakePass& hdrPass = p.preDlss ? p.ovlDlss : p.ovl;
+    OnBoundary(&hdrPass, true, 0);
     Bind(r, r.hdrRtv[v], kOW[v], kOH[v]);
     fo.hud[v] = HudBox(v, hq);
     const float hudCol[4] = {0.15f, 4.0f, 0.2f, 1.0f}, mfdCol[4] = {0.3f, 0.12f, 0.05f, 1.0f}, helCol[4] = {0.1f, 1.5f, 0.1f, 1.0f};
     // R94's F-16 replay: 129 HUD records, 37 COMMON, 2 helmet (right eye); each reported before it is drawn
-    for (int k = 0; k < 129; ++k) cmask::sym::Record(v, 1);
+    auto Rec = [&](int c9) {  // (ovl_cpu.h reports a pass's records only with its view bit set)
+      if (!p.preDlss) cmask::sym::Record(v, c9);
+    };
+    for (int k = 0; k < 129; ++k) Rec(1);
     if (p.hudOn) DrawRect(r, v, fo.hud[v], 0, hudCol, r.bHud);
-    for (int k = 0; k < 37; ++k) cmask::sym::Record(v, 0);
+    for (int k = 0; k < 37; ++k) Rec(0);
     if (p.mfdOn && fo.hud[v].ok) {  // an MFD block just right of the HUD's lower edge (inside the window's margin)
       const cmask::sym::Box m{true, fo.hud[v].x1 + 1, fo.hud[v].y1 - 8, fo.hud[v].x1 + 6, fo.hud[v].y1 + 3};
       DrawRect(r, v, cmask::sym::Clip(m, int(kOW[v]), int(kOH[v])), 1, mfdCol, r.bMfd);
     }
-    if (p.hasHelmet && (v & 1)) {
+    if (p.hasHelmet && !p.lateHelmet && (v & 1)) {
       cmask::sym::Record(v, 2);
       cmask::sym::Record(v, 2);
       if (p.helmetOn) DrawRect(r, v, HelBox(v), 2, helCol, r.bHud);
     }
-    cmask::sym::ReplayEnd(v);
+    if (!p.preDlss) cmask::sym::ReplayEnd(v);
     BindDefault(r);
-    OnBoundary(&p.ovl, false, 0);
+    OnBoundary(&hdrPass, false, 0);
     if (v == 0) {
       OnBoundary(&p.hist, true, 0);
       OnBoundary(&p.hist, false, 0);
@@ -402,6 +412,41 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     c->PSSetShaderResources(0, 3, n3);
     BindDefault(r);
     OnBoundary(&p.tone, false, 0);
+    if (p.lateHelmet) {  // OverlayLDRPass: a COMMON panel, then the helmet over a part of it in two runs
+      if (p.lateScene) {
+        std::vector<uint8_t> img(size_t(kOW[v]) * kOH[v] * 4, 255);
+        for (UINT y = 0; y < kOH[v]; ++y)
+          for (UINT x = 0; x < kOW[v]; ++x)
+            for (int k = 0; k < 3; ++k) img[(size_t(y) * kOW[v] + x) * 4 + k] = uint8_t((x * 3 + y * (5 + k) + k * 40) & 255);
+        c->UpdateSubresource(r.ldr[v], 0, nullptr, img.data(), kOW[v] * 4, 0);
+      }
+      OnBoundary(&p.late, true, 0);
+      Bind(r, r.ldrRtv[v], kOW[v] - p.lateCut, kOH[v] - p.lateCut);
+      const bool on = (ckipd::ocpu::g_symViews.load() >> (v + ckipd::ocpu::kSymLate)) & 1u;  // (ovl_cpu.h's gate)
+      auto LateRec = [&](int c9) {
+        if (on) cmask::sym::Record(v, c9);
+        ID3D11RenderTargetView* now = nullptr;
+        c->OMGetRenderTargets(1, &now, nullptr);
+        p.lateLost += now != r.ldrRtv[v];
+        Rel(now);
+      };
+      const float panel[4] = {0.2f, 0.1f, 0.05f, 0.5f}, hel[4] = {0.1f, 0.9f, 0.15f, 1.0f};
+      LateRec(0);
+      if (v & 1) {
+        const cmask::sym::Box b = HelBox(v);
+        DrawRect(r, v, {true, b.x0 - 6, b.y0 - 6, b.x0 + 8, b.y0 + 8}, 1, panel, r.bHud);
+        for (int part = 0; part < 2; ++part) {  // two runs: the second starts from the first one's E
+          LateRec(2);
+          LateRec(2);
+          const int mid = (b.x0 + b.x1) / 2;
+          if (p.helmetOn) DrawRect(r, v, {true, part ? mid : b.x0, b.y0, part ? b.x1 : mid + 4, b.y1}, 2, hel, r.bHud);
+          LateRec(0);
+        }
+      }
+      if (on) cmask::sym::ReplayEnd(v);
+      BindDefault(r);
+      OnBoundary(&p.late, false, 0);
+    }
     OnBoundary(&p.hmd, true, 0);
     OnBoundary(&p.hmd, false, 0);
     if (p.readback) fo.F[v] = ReadLdr(r, v), fo.P[v] = ReadHdr(r, v);
@@ -535,6 +580,45 @@ ViewCheck CheckView(const csy::EmissionView& m, const Atl& a, const FrameOut& A,
       bool sym = false;
       for (int c = 0; c < 4; ++c) sym = sym || A.P[v][tp + c] != B.P[v][tp + c];
       k.outside += sym;
+    }
+  return k;
+}
+
+// E of a late helmet's frame (the 8-bit target's bytes) against the same frame without the symbols, per view.
+ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut& A, const FrameOut& B, int v) {
+  ViewCheck k;
+  for (UINT y = 0; y < kOH[v]; ++y)
+    for (UINT x = 0; x < kOW[v]; ++x) {
+      const size_t tp = (size_t(y) * kOW[v] + x) * 4;
+      const bool sym = memcmp(&A.F[v][tp], &B.F[v][tp], 3) != 0;
+      if (x < m.winX || x >= m.winX + m.winW || y < m.winY || y >= m.winY + m.winH) {
+        k.outside += sym;
+        continue;
+      }
+      const size_t at = size_t(m.y + y - m.winY) * a.W + m.x + x - m.winX;
+      if (!sym) {
+        for (int c = 0; c < 3; ++c) k.zeroBad += std::fabs(a.E[at * 4 + c]) > 1e-6f;
+        continue;  // (the class may mark a texel two runs changed and changed back)
+      }
+      ++k.symTex;
+      const cmask::sym::Box h = HelBox(v);
+      const bool inHel = h.ok && int(x) >= h.x0 && int(x) < h.x1 && int(y) >= h.y0 && int(y) < h.y1;
+      k.clsBad += a.cls[at] != (inHel ? 2 : 1);
+      for (int c = 0; c < 3; ++c) {
+        const double d = std::fabs(Dec8(A.F[v][tp + c]) - a.E[at * 4 + c] - Dec8(B.F[v][tp + c]));
+        k.worst = std::max(k.worst, d);
+        // half a code at that level, so the byte comes back; where that is finer than fp16 holds a light of this size
+        // (a near-black texel behind a bright symbol), half an fp16 step
+        const int b = B.F[v][tp + c];
+        const double half = 0.5 * std::min(b < 255 ? Dec8(uint8_t(b + 1)) - Dec8(uint8_t(b)) : 1.0,
+                                           b > 0 ? Dec8(uint8_t(b)) - Dec8(uint8_t(b - 1)) : 1.0);
+        const double e = std::fabs(a.E[at * 4 + c]);
+        const double step = e > 0 ? std::ldexp(1.0, std::max(std::ilogb(e), -14) - 10) : 0;
+        const int mid = (h.x0 + h.x1) / 2;
+        const int stores = inHel && int(x) >= mid && int(x) < mid + 4 ? 2 : 1;  // (the strip both helmet runs draw)
+        k.idBad += d >= half && d > 0.5 * step * stores + 1e-9;
+        k.nearOne += d >= half;
+      }
     }
   return k;
 }

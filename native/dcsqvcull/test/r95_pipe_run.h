@@ -721,6 +721,115 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
               (back.h.emissionFlags & csy::emission_flags::class_collimated),
           what);
   }
+  // Helmet displays DCS draws after the tone map (A-10C II HMCS, OH-58D ODA: OverlayLDRPass).
+  {
+    namespace sy = cmask::sym;
+    char what[500];
+    Check(sy::g_lateRuns.load() == 0 && !sy::g_lp.tex,
+          "late helmet: none of the earlier cases (helmets in OverlayHDRPass) took a run or made its texture");
+    struct Case {
+      const char* name;
+      bool helmetOnly, preDlss, whole;
+      int move;
+    };
+    const Case cases[] = {{"Sharp HUD on (HUD and helmet)", false, false, false, 0},
+                          {"helmet symbols only", true, false, false, 0},
+                          {"helmet symbols only, HUD before DLSS", true, true, false, 0},
+                          {"helmet symbols only, whole view (Best)", true, false, true, 0},
+                          {"helmet symbols only, head turn and moving symbols", true, false, false, 3}};
+    for (const Case& k : cases) {
+      cmask::ConfigureSymbology(true, true, false, k.helmetOnly);
+      p.lateHelmet = true, p.preDlss = k.preDlss, p.lateScene = k.helmetOnly, p.lateLost = 0;
+      p.hudOn = p.helmetOn = true;
+      sy::NoteMissionEvent();
+      if (k.whole) sy::g_capFocus = 160, sy::g_helmetFlags = sy::kWhole;
+      for (int f = 0; f < (k.whole ? 32 : 14); ++f) Frame(p, dt++);
+      int present = 0, extra = 0, tex = 0, bad = 0, zero = 0, cls = 0, out = 0, reads = 0, alpha = 0, notWhole = 0, lit = 0, oneOff = 0;
+      double worst = 0;
+      const int steps = k.move ? 6 : 1;
+      for (int n = 0; n < steps; ++n) {
+        g_helDx = -k.move * n, p.yaw = k.move * n;
+        if (k.move) Frame(p, dt++);
+        p.readback = true;
+        const int64_t d = dt;
+        const FrameOut A = Frame(p, dt++);
+        const SymRec s = ReadSym(p);
+        const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+        Atl a;
+        const bool read = sl >= 0 && ReadAtlas(p, s.h, sl, a);
+        p.helmetOn = false;
+        if (!k.helmetOnly) p.hudOn = false;
+        const FrameOut B = Frame(p, dt++);
+        p.helmetOn = p.hudOn = true;
+        p.readback = false;
+        if (!read) continue;
+        ++reads;
+        alpha += (s.h.emissionFlags & csy::emission_flags::alpha_valid) != 0;
+        for (int v = 0; v < 4; ++v) {
+          const csy::EmissionView& m = s.h.slot[sl].view[v];
+          if (!csy::view_present(s.h, sl, v)) continue;
+          if (k.helmetOnly && !(v & 1)) ++extra;
+          ++present;
+          if (k.whole && v == 3) notWhole += m.winW != kOW[v] || m.winH != kOH[v];
+          const ViewCheck c = CheckLateView(m, a, A, B, v);
+          for (size_t i = 0; i < B.F[v].size(); i += 4) lit += B.F[v][i + 1] > 8;
+          tex += c.symTex, bad += c.idBad, zero += c.zeroBad, cls += c.clsBad, out += c.outside, oneOff += c.nearOne;
+          worst = std::max(worst, c.worst);
+        }
+      }
+      g_helDx = 0, p.yaw = 0;
+      if (k.whole) sy::g_capFocus = csy::default_capacity_focus, sy::g_helmetFlags = 0;
+      sprintf_s(what,
+                "%s late helmet, %s: %d / %d frames read, %d views present; image bytes - E == the frame without the "
+                "symbols at %d texels (%d wrong, %d a code off by fp16, worst %.1e), %d not 0 elsewhere (COMMON panels of the pass included), "
+                "%d class wrong, %d texels outside the window, alpha flag %d, whole-view misses %d; DCS's target lost %d; %d lit texels",
+                tag, k.name, reads, steps, present, tex, bad, oneOff, worst, zero, cls, out, alpha, notWhole, p.lateLost, lit);
+      Check(reads == steps && present == steps * (k.helmetOnly ? 2 : 4) && !extra && tex > 150 * steps && bad == 0 && zero == 0 &&
+                cls == 0 && (k.move || out == 0) && alpha == 0 && notWhole == 0 && p.lateLost == 0,
+            what);
+    }
+    // A target box that is not the view's: nothing taken, the image DCS's.
+    p.lateCut = 4;
+    const auto runs = sy::g_lateRuns.load(), refused = sy::g_lateBad.load();
+    for (int f = 0; f < 3; ++f) Frame(p, dt++);
+    Check(sy::g_lateRuns.load() == runs && sy::g_lateBad.load() > refused, "late helmet: another viewport than the view's: no run taken, counted");
+    // The same without an OverlayHDRPass (another resolution after the HUD-before-DLSS switch): the box is learnt anew.
+    auto views = [&](uint32_t w, bool* part) {
+      const int64_t d = dt;
+      Frame(p, dt++);
+      const SymRec s = ReadSym(p);
+      const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+      int n = 0;
+      for (int v = 0; v < 4 && sl >= 0; ++v) n += csy::view_present(s.h, sl, v) && s.h.slot[sl].view[v].outW == kOW[v] - w;
+      if (part) *part = sl >= 0 && (s.h.slot[sl].flags & csy::slot_flags::partial);
+      return n;
+    };
+    p.preDlss = true;
+    sy::NoteMissionEvent();
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    Check(views(4, nullptr) == 2 && sy::g_l[1].boxOk && !sy::g_l[1].tex,
+          "late helmet: another box with no OverlayHDRPass: learnt anew, both views present in its size");
+    p.lateCut = 0, p.preDlss = false;
+    // An HDR HUD whose tone map left no E (an unknown pass between) next to a late helmet: present, marked partial.
+    cmask::ConfigureSymbology(true, true, false, false);
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    bool part0 = true, part1 = false;
+    const int all = views(0, &part0);
+    p.nvgPass = true;
+    views(0, &part1);
+    p.nvgPass = false;
+    printf("     (late helmet with a HUD: %d views, partial %d; a pass before the tone map of view 2: partial %d)\n", all, part0, part1);
+    Check(all == 4 && !part0, "late helmet with the HUD's E: four views, not partial");
+    p.lateHelmet = p.preDlss = p.lateScene = false;
+    cmask::ConfigureSymbology(true, true, false, false);
+    sy::NoteMissionEvent();
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    const SymRec back = ReadSym(p);
+    const int sl = back.ok ? csy::find_slot(back.h, dt - 1) : -1;
+    int present = 0;
+    for (int v = 0; v < 4 && sl >= 0; ++v) present += csy::view_present(back.h, sl, v);
+    Check(present == 4 && !sy::g_lp.tex, "late helmet: the next aircraft (helmet in OverlayHDRPass) as before, its texture released");
+  }
   // Cost (this device): the export's render-thread time per frame and its GPU copies / dispatches.
   // Steady state: the averages reset after a warm-up; 120 frames of four views (HUD runs in all, helmet in 1 / 3).
   {

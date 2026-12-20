@@ -825,7 +825,9 @@ int t_ovlView = -1;
 // R95: the symbology export (cockpit_mask.h's symbology.h) learns each record's indicator type (+0xc9) before DCS
 // draws it, in the OverlayHDRPass of the HMD views whose bit is set here (it sets and clears them on the render
 // thread), and the replay's end. Set once at the export's install; nothing else of this file depends on them.
+// Bits 4-7: the same for the view's OverlayLDRPass (a helmet display DCS draws after the tone map).
 std::atomic<uint32_t> g_symViews{0};
+constexpr int kSymLate = 4;
 void (*g_symRec)(int view, int c9) = nullptr;
 void (*g_symReplayEnd)(int view) = nullptr;
 std::atomic<uint64_t> g_symFaults{0};
@@ -834,7 +836,8 @@ std::atomic<uint64_t> g_symFaults{0};
 std::atomic<bool> g_symFault{false};
 inline bool SymViewNow(const void* ra, bool recordLoop) {
   const uint32_t m = g_symViews.load(std::memory_order_relaxed);
-  return m && t_ovlOpen && !t_ovlLdr && t_ovlView >= 0 && t_ovlView < 4 && (m & (1u << t_ovlView)) &&
+  return m && t_ovlOpen && !t_ovlGui && t_ovlView >= 0 && t_ovlView < 4 &&
+         (m & (1u << (t_ovlView + (t_ovlLdr ? kSymLate : 0)))) &&
          (!recordLoop || !g_renderRet || ra == g_renderRet) &&
          GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed);
 }
