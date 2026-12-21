@@ -1631,7 +1631,9 @@ struct FrameView {
   int cur = 0;             // the open run's type (0: none / COMMON)
   bool accInit = false;    // a type 1 / 2 run was accumulated
   int runs = 0;
-  bool untouched = true, overlayEnded = false, preDlss = false;
+  bool untouched = true, overlayEnded = false;
+  bool preDlss = false;    // an OverlayHDRPassDLSS after the view's record began, or a late helmet's view with one before it
+  bool dlssFirst = false;  // an OverlayHDRPassDLSS before the view's record began: some symbols may be in the DLSS image
   bool written = false;    // the slot's atlas rectangle holds this frame's E
   bool toned = false;      // the tone map evaluated it
   Pose pose;               // the pose the window was chosen with
@@ -2019,7 +2021,8 @@ inline void SampleStrip(FrameView& f, uint64_t frame, int v, uint32_t height) {
   f.firstRow = i * height / 16;
   f.rows = (i + 1) * height / 16 - f.firstRow;
 }
-void PassBegin(int v) {
+// late: the record begins at the OverlayLDRPass (LateBegin), the view had no OverlayHDRPass.
+void PassBegin(int v, bool late = false) {
   if (v < 0 || v >= kViews || !Ready()) return;
   if (!RenderPoint()) {
     g_noRenderPoint++;
@@ -2028,10 +2031,13 @@ void PassBegin(int v) {
   CpuScope cpu(kCWin);
   FrameView& fv = g_fv[v];
   if (fv.seen) return;  // (a second OverlayHDRPass of the view in one frame: the first one's record stands)
-  const bool preDlss = fv.preDlss;  // (a late helmet's view: its OverlayHDRPassDLSS came before)
+  const bool dlssFirst = fv.preDlss;
   fv = FrameView{};
   fv.seen = true;
-  fv.preDlss = preDlss;
+  // What the OverlayHDRPass draws after an OverlayHDRPassDLSS is DCS's HDR before the tone map as ever: its E is taken
+  // (GitHub #64: without HUD_MFD_after_DLSS the AH-64D's helmet comes this way; 0.7.8 refused every view).
+  fv.dlssFirst = dlssFirst;
+  fv.preDlss = late && dlssFirst;
   if (const uint32_t rg = g_resetGen.load(std::memory_order_acquire); rg != g_lastResetGen) {
     g_lastResetGen = rg;
     ResetLearn();
@@ -2448,7 +2454,7 @@ void LateBegin(int v) {
   if (!Ready() || !RenderPoint()) return;
   FrameView& fv = g_fv[v];
   if (!fv.seen) {
-    PassBegin(v);
+    PassBegin(v, true);
     fv.lateOnly = fv.seen;
     ckipd::ocpu::g_symViews &= ~(1u << v);
   }
@@ -2816,7 +2822,7 @@ void PadSiblings(int slot) {
     const FrameView& other = g_fv[v ^ 1];
     const Learn& L = g_l[v];
     if (!fv.seen || fv.written || fv.accInit || fv.overflow || fv.tgtBad || fv.lateBad || fv.learnOnly || fv.preDlss ||
-        (fv.win && fv.runs) || !L.HasBox() || !L.col.ok || L.bw < kEmptySide || L.bh < kEmptySide ||
+        fv.dlssFirst || (fv.win && fv.runs) || !L.HasBox() || !L.col.ok || L.bw < kEmptySide || L.bh < kEmptySide ||
         !(other.seen && other.written && other.win))
       continue;
     const D3D11_RECT at{LONG(pk.x[v]), LONG(pk.y[v]), LONG(pk.x[v] + kEmptySide), LONG(pk.y[v] + kEmptySide)};

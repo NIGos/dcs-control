@@ -259,6 +259,7 @@ struct Pipe {
   bool hasHelmet = true;
   bool lateHelmet = false;  // the helmet drawn in OverlayLDRPass, after the tone map (A-10C II, OH-58D)
   bool preDlss = false;     // HUD_MFD_after_DLSS = false: OverlayHDRPassDLSS instead of OverlayHDRPass
+  int dlssPass = 0;         // HUD_MFD_after_DLSS = false with an OverlayHDRPass too: OverlayHDRPassDLSS before it (1), after it (2)
   bool lateScene = false;   // a gradient in the 8-bit target (the fixture's stock tone map draws plain magenta)
   int lateCut = 0;          // the OverlayLDRPass's viewport smaller by this much (a box that is not the view's)
   int lateLost = 0;         // records after which the target was not bound as DCS left it
@@ -366,6 +367,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     // OverlayHDRPass: DCS's replay (records in DCS's order, each reported before it is drawn)
     c->CopyResource(r.hdr[v], r.scene[v]);
     FakePass& hdrPass = p.preDlss ? p.ovlDlss : p.ovl;
+    if (p.dlssPass == 1) OnBoundary(&p.ovlDlss, true, 0), OnBoundary(&p.ovlDlss, false, 0);
     OnBoundary(&hdrPass, true, 0);
     Bind(r, r.hdrRtv[v], kOW[v], kOH[v]);
     fo.hud[v] = HudBox(v, hq);
@@ -389,6 +391,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     if (!p.preDlss) cmask::sym::ReplayEnd(v);
     BindDefault(r);
     OnBoundary(&hdrPass, false, 0);
+    if (p.dlssPass == 2) OnBoundary(&p.ovlDlss, true, 0), OnBoundary(&p.ovlDlss, false, 0);
     if (v == 0) {
       OnBoundary(&p.hist, true, 0);
       OnBoundary(&p.hist, false, 0);

@@ -17,6 +17,10 @@ focus view and a matching engine. The developer-only `DCSVR_HELMET_HOTKEY`
 overrides the profile for a comparison session and starts at 1. Leave it unset
 to measure the app choices. Modes 4 and 5 are diagnostics.
 
+**0.7.8 and 0.7.8 preview.2: off without `HUD_MFD_after_DLSS`** (GitHub #64, 2026-12-21). DCS then runs an
+OverlayHDRPassDLSS before each view's OverlayHDRPass. 915ed93a kept its mark, and the tone map refused every view
+(`views present 0`, `pre-DLSS HUD` = every window in DcsQvCull.log). Fixed on `fix/64-helmet-3x`, not flown: [Q84](MEASUREMENTS.md#q84).
+
 The AH-64D pilot reported no doubling with 2 or 3 on 18 December and saw no
 difference between 2, 3 and 5. On the 04:24 rig run the right focus window
 cut 1,778/1,778 samples in 2 and 0/870 in 3. The switch preallocates both
