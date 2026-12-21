@@ -157,11 +157,16 @@ void HintTests() {
 }
 
 // --- WARP: identification by output and the draw-time swap -----------------
+bool g_hardware = false;  // set around Make by the timing runs only (tree_cull_perf_test.h)
 struct Warp {
   ID3D11Device* d = nullptr;
   ID3D11DeviceContext* c = nullptr;
   bool Make() {
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (g_hardware) {
+      fl = D3D_FEATURE_LEVEL_11_1;
+      return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d, nullptr, &c));
+    }
     return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d, nullptr, &c));
   }
   ~Warp() {

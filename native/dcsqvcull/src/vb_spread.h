@@ -40,7 +40,8 @@
 // passes (timestamps at their begin / end on DCS's context, one disjoint query per frame, read back without waiting),
 // bit 1 GPU time of each matched billboard draw (timestamps right around DCS's draw). With timing bits set the draw
 // hook is armed in those passes also at BillboardVbSpread=0, so OFF and ON blocks differ only in the VB binding, and
-// the IA state of the first indirect draws is logged. One summary line every [D3D] BillboardVbSpreadLogSec seconds
+// the IA state of the first indirect draws is logged. Bit 5, with bit 1: a billboard draw's time also takes in what the trees' cull
+// ([D3D] TreeCull, tree_cull.h) adds around it, its dispatches before and its second draw after; the same places with the cull off. One summary line every [D3D] BillboardVbSpreadLogSec seconds
 // (default 60) and at every change of the keys (the window then starts again: a line never mixes two settings). GPU
 // frames recorded under an earlier setting are dropped. [D3D] BillboardVbSpreadBlock: the A/B runner's block tag.
 //
@@ -92,7 +93,28 @@ bool FlatAllowed();
 void TakeWindow(vbsp::Window& w);
 void PassBegin(void* pass, uint64_t frame);
 bool Off();
+int MeshCards(const void* vb);
 }  // namespace bbpk
+namespace tcull {  // tree_cull_observe.h, tree_cull.h ([D3D] TreeCull; included after terrain_items.h)
+extern std::atomic<bool> g_on;
+void PassBegin();
+void FrameStep(ID3D11DeviceContext* c, uint64_t frame);
+void OnTree(ID3D11DeviceContext* c, ID3D11Device* d, ID3D11Buffer* vb, ID3D11Buffer* args, UINT off, bool packed);
+extern bool g_cut;
+void DrawPost(ID3D11DeviceContext* c);
+void CutAbort(ID3D11DeviceContext* c);
+void Trip(int at);  // tests: a planted fault
+void Reset();
+void ReleaseAll();
+// Where a tree vertex shader reads its records, ids, offsets (one after the other) and counts. records < 0: no bounds for that shader.
+struct VsSlots {
+  int records = -1, counts = -1;
+  explicit operator bool() const { return records >= 0; }
+};
+uint64_t VsCode(const uint8_t* blob, size_t n);
+VsSlots SlotsOfVs(uint64_t code);
+bool BoxOfMesh(const uint8_t* v, float* out);
+}  // namespace tcull
 
 namespace vbsp {
 
@@ -581,6 +603,7 @@ void ReleaseCache() {
   for (Entry& e : g_cache) ReleaseEntry(e);
   g_cache.clear();
   g_sources = 0, g_sourcesMutable = 0, g_verifyPending = 0;
+  tcull::Reset();
   bbpk::ReleaseMeshes();  // the packed copies of the old scene's meshes (the VS identities stay)
 }
 
@@ -851,6 +874,7 @@ void FrameStep(Ctx* c, ID3D11Device* d, uint64_t frame) {
   for (int i = 0; i < kRing; ++i)
     if (g_ring[i].pending && PollSlot(c, g_ring[i])) g_ring[i].pending = false;
   if (g_verifyPending.load(std::memory_order_relaxed)) PollVerify(c);
+  if (tcull::g_on.load(std::memory_order_relaxed)) tcull::FrameStep(c, frame);
   bbpk::FrameStep(c, d, frame);  // packing: mesh / replay / argument / anomaly read-backs
 }
 
@@ -924,6 +948,7 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
   const bool packPass = kind == kPairGBuffer || (kind == kPairFlat && g_packFlat.load(std::memory_order_relaxed));
   g_rt.packK = packPass && ps.stride > 0 && packK > 0 && !bbpk::Off() ? packK : 0;
   if (g_rt.packK > 0) bbpk::PassBegin(pass, g_rt.frame);  // the pass execution's argument records
+  if (kind == kPairGBuffer && tcull::g_on.load(std::memory_order_relaxed)) tcull::PassBegin();
   if (timing & 1) g_rt.passTs = Stamp(c, d);
   // With any timing bit the arm is taken at stride 0 too: OFF and ON blocks then differ only in the VB binding.
   return true;
@@ -1337,16 +1362,26 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     CountRt(flatPass ? c_flatStock : c_drawsStock);
   }
   if (ib) ib->Release();
-  if (g_rt.timing & 2) g_rt.drawTs = Stamp(c, d);  // last before DCS's draw
+  if ((g_rt.timing & 34) == 34) g_rt.drawTs = Stamp(c, d);
+  if (g_rt.passKind == kPairGBuffer && tcull::g_on.load(std::memory_order_relaxed))  // the observer sets no state, the lever our lists and arguments
+    tcull::OnTree(c, d, vb, g_rt.dcsArgs, g_rt.dcsArgsOff, g_rt.argsOverride != nullptr && g_rt.packK == 16);
+  if ((g_rt.timing & 34) == 2) g_rt.drawTs = Stamp(c, d);  // last before DCS's draw
   return true;
 }
 // After DCS's draw (early_shaders.h Post): the draw's end timestamp, DCS's slot-0 binding put back.
 void DrawPost(Ctx* c, ID3D11Device* d) {
   if (!g_rt.pending) return;
   g_rt.pending = false;
-  if (g_rt.drawTs >= 0) AddPair(g_rt.drawTs, Stamp(c, d), g_rt.passKind == kPairFlat ? kPairFlatDraw : kPairDraw);
-  g_rt.drawTs = -1;
+  if (tcull::g_cut) tcull::Trip(5);
+  const bool around = (g_rt.timing & 32) != 0;
+  const auto end = [&] {
+    if (g_rt.drawTs >= 0) AddPair(g_rt.drawTs, Stamp(c, d), g_rt.passKind == kPairFlat ? kPairFlatDraw : kPairDraw);
+    g_rt.drawTs = -1;
+  };
+  if (!around) end();
   g_rt.argsOverride = nullptr;
+  if (tcull::g_cut) tcull::DrawPost(c);  // a culled draw: DCS's lists back
+  if (around) end();
   bbpk::DrawPost(c);  // a packed draw: DCS's VS and IB back
   if (g_rt.restore) {
     ID3D11Buffer* b = g_rt.dcsVb;
@@ -1362,6 +1397,7 @@ void DrawPost(Ctx* c, ID3D11Device* d) {
 // draw about to run (bb_pack.h's replay or swap undone, DCS's slot-0 binding, DCS's argument buffer), nothing pending.
 void DrawAbort(Ctx* c) {
   g_rt.argsOverride = nullptr;
+  if (tcull::g_cut) tcull::CutAbort(c);
   bbpk::Abort(c);
   if (g_rt.restore && g_rt.dcsVb) {
     ID3D11Buffer* b = g_rt.dcsVb;
@@ -1375,10 +1411,17 @@ void DrawAbort(Ctx* c) {
   g_rt.dcsVb = nullptr;
 }
 
+// A fault in DrawPost: what it had not put back yet, the culled batch's second draw with it.
+void PostAbort(Ctx* c) {
+  if (tcull::g_cut) tcull::DrawPost(c);
+  DrawAbort(c);
+}
+
 // Shutdown (worker, after early_shaders.h took its hooks and callback out): every object released.
 void ReleaseAll() {
   ReleaseCache();
   bbpk::ReleaseAll();
+  tcull::ReleaseAll();
   rtm::indempty::ReleaseAll();
   eolive::ReleaseAll();
   for (Slot& s : g_ring) {
@@ -1483,7 +1526,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
   passes &= kPassMask;
   timePasses &= kPassMask;
   const int timingHi = timing & 28;
-  timing &= 3;
+  timing &= (timing & 2) ? 35 : 3;  // bit 5 says what bit 1 takes in
   // packing: only with the spread on (the stride as applied), never latched off; the K's candidates are built once
   // off the render thread (bb_pack.h OnConfigure: nothing when built)
   const int packWant = PackKFromKey(packKey) > 0 && stride > 0 ? PackKFromKey(packKey) : 0;
@@ -1551,7 +1594,7 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
                           : "K billboards per instance in the G-buffer passes where the VS is identified")
               : "no packing", passes,
         (passes & 1u) ? "G-buffer" : "", (passes & 2u) ? " cascades" : "", (passes & 4u) ? " flat shadows" : "",
-        timeOnly, timing, (timing & 1) ? "pass GPU ms" : "", (timing & 2) ? " billboard draw GPU ms" : "",
+        timeOnly, timing, (timing & 1) ? "pass GPU ms" : "", (timing & 32) ? " billboard draw GPU ms, the trees' cull in it" : (timing & 2) ? " billboard draw GPU ms" : "",
         settingMoved ? "" : " (same setting, new block)");
   }
 }

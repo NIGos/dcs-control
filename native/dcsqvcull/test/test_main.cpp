@@ -8,6 +8,8 @@ static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo
 #include <cassert>
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
+#include <fstream>
+#include <iterator>
 #include <thread>
 
 namespace {
@@ -658,6 +660,9 @@ struct NgBuildPin {
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "cb_share_test.h"  // [Suite] CbShareCount: constant uploads repeated in a frame, their price (QV_CBSHARE_ONLY=1)
+#include "tree_cull_observe_test.h"  // [D3D] TreeCull: the observer of the distant trees' compute cull (QV_TCULL_ONLY=1: only these)
+#include "tree_cull_test.h"  // ... and the lever on it (QV_TCULL_ONLY=1; QV_TCULL_GPU=1: on the GPU)
+#include "tree_cull_perf_test.h"  // the price of its checks on the GPU's driver (QV_TCULL_PERF=1, under the exclusive quiet lock)
 #include "frame_budget_test.h"  // [Log] FrameBudget: buckets, residual, line, guard (QV_DIAG_ONLY=1; QV_BUDGET_PERF=1 cost)
 #include "contract_test.h"  // [Contract] frame contract: views, passes, content time, events, block (QV_CONTRACT_ONLY=1; QV_CONTRACT_PERF=1 cost)
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
@@ -958,6 +963,26 @@ int main(int argc, char** argv) {
   if (getenv("QV_DIAG_ONLY") || getenv("QV_BBOX_PERF") || getenv("QV_BUDGET_PERF")) {  // [Diag] field instruments and [Log] FrameBudget (QV_BBOX_PERF / QV_BUDGET_PERF: also their cost)
     diagtest::Run();
     fbtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TCULL_PERF")) {
+    tcullperf::Run();
+    return 0;
+  }
+  if (const char* real = getenv("QV_TCULL_REAL")) {
+    tculltest::RunLeverReal(real, getenv("QV_TCULL_REAL_WARP") != nullptr);
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TCULL_GPU")) {
+    tculltest::RunLeverGpu();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TCULL_ONLY")) {  // [D3D] TreeCull: the observer and the lever
+    tculltest::Run();
+    tculltest::RunLever();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2861,6 +2886,7 @@ int main(int argc, char** argv) {
     diagtest::Run();
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
+  if (QvGroup("tculltest")) tculltest::Run(), tculltest::RunLever();   // [D3D] TreeCull: the distant trees' compute cull, observer and lever
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)

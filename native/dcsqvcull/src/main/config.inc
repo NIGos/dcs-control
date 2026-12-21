@@ -315,6 +315,12 @@ struct Config {
   int diagTerrainItemsSec = 10;
   int diagTerrainItemsEmptyEvery = 8;
   int diagTerrainPhases = 0;
+  // [D3D] TreeCull (live), compute cull of the distant trees: 0 = nothing, 1 = the observer (tree_cull_observe.h, measure only),
+  // 2 = the cull while the GPU limits (tree_cull.h; same image), 3 = the cull always (for measuring). TreeCullCheck: 0 = off, N = every
+  // N-th frame one batch drawn both ways and compared bit for bit (for measuring: costs time). TreeCullLogSec (2-600, 10).
+  int treeCull = 0;
+  int treeCullCheck = 0;
+  int treeCullLogSec = 10;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
   // [Log] FrameBudget (0/1, default kFrameBudgetDefault; measure only): the "frame budget:" line after every perf line

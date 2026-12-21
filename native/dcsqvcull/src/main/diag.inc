@@ -23,6 +23,17 @@ struct State {
   bool items = false;
   std::string itemsWhy;
   ULONGLONG itemsLast = 0, itemsRetry = 0;
+  // the observer of the distant trees' compute cull
+  bool tree = false, treeIdle = false;
+  ULONGLONG treeLast = 0, treeStart = 0;
+  uint64_t treeFrames0 = 0, treeFramesStart = 0;
+  tcull::Acc treeTotal;
+  tcull::Gate treeGate;
+  int treeMode = 0;
+  std::string treeStatus;  // the last one logged
+  uint32_t treeGapSeen = 0, treeMission = 0;
+  bool treeLever = false, treeNoLever = false;  // its objects made; why not was logged
+  bool treeRefused = false;
   // G6 (also the frame budget's terrain update read)
   bool phases = false;
   bool phasesLines = false;  // the "terrain phases:" lines are wanted (else the hook serves the frame budget only)
@@ -193,6 +204,96 @@ void ItemsTick(bool want) {
     s.itemsLast = now;
   } else if (!titem::g_swapReq.load() && now - s.itemsLast >= static_cast<ULONGLONG>(g_cfg.diagTerrainItemsSec) * 1000) {
     titem::g_swapReq.store(true, std::memory_order_release);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The distant trees' compute cull ([D3D] TreeCull: 1 observer, 2 and 3 lever)
+// ---------------------------------------------------------------------------
+void TreeLeverTick() {
+  State& s = g_s;
+  tcull::g_checkEvery = g_cfg.treeCullCheck;
+  if (!s.treeLever && !s.treeNoLever) {
+    const ULONGLONG t0 = GetTickCount64();
+    const char* why = tcull::StartLever(eshd::g_dev);
+    if (!why) {
+      s.treeLever = true;
+      Log("tree cull lever: ready after %llu ms", static_cast<unsigned long long>(GetTickCount64() - t0));
+    } else if (*why) {
+      s.treeNoLever = true;
+      Log("tree cull lever: cannot run: %s", why);
+    }
+  }
+  if (s.treeMode != 2) return;
+  const uint32_t ev = perfmon::g_missionEvents.load(std::memory_order_acquire), seq = perfmon::g_gapSeq.load(std::memory_order_acquire);
+  if (ev != s.treeMission) {
+    s.treeMission = ev;
+    if (s.treeGate.on) Log("tree cull gate: closed (mission event)");
+    s.treeGate = tcull::Gate{};
+  }
+  if (seq != s.treeGapSeen) {
+    s.treeGapSeen = seq;
+    if (s.treeGate.Step(perfmon::g_gapMs.load())) Log("tree cull gate: %s (GPU minus render thread %.2f ms, mean of %d s)", s.treeGate.on ? "open" : "closed", s.treeGate.mean, tcull::Gate::kWindow);
+  }
+  tcull::g_gateOpen = s.treeGate.on;
+}
+void TreeTick(bool want) {
+  State& s = g_s;
+  const ULONGLONG now = GetTickCount64();
+  const uint64_t frames = perfgov::g_frames.load(std::memory_order_relaxed);
+  if (s.tree && tcull::g_fault.load()) {
+    Log("tree cull: a fault: off for this session");
+    tcull::Stop();
+    s.tree = false;
+  }
+  const bool lever = g_cfg.treeCull >= 2;
+  if (!want) s.treeRefused = s.treeNoLever = false;
+  if (s.tree && s.treeMode != g_cfg.treeCull) tcull::Stop(), s.tree = false;  // started again below, its counts from zero
+  if (!want || s.treeRefused || tcull::g_fault.load()) {
+    if (s.tree) {
+      tcull::Stop();
+      s.tree = false;
+      Log("tree cull: %s off", s.treeMode >= 2 ? "lever" : "observer");
+    }
+    return;
+  }
+  if (!s.tree) {
+    if (const char* why = tcull::Start(g_cfg.treeCull)) {
+      s.treeRefused = true;  // until the key is set again
+      return Log("tree cull: not started: %s", why);
+    }
+    s.tree = true, s.treeIdle = false, s.treeMode = g_cfg.treeCull;
+    s.treeGate = tcull::Gate{}, tcull::g_gateOpen = false;
+    s.treeLast = s.treeStart = now, s.treeFrames0 = s.treeFramesStart = frames;
+    s.treeTotal = tcull::Acc{}, s.treeStatus.clear();
+    Log("tree cull: %s on (lines every %d s; %s; timer floor %.1f ns)", lever ? "lever" : "observer", g_cfg.treeCullLogSec,
+        !lever ? "nothing is drawn differently" : s.treeMode == 2 ? "while the GPU limits" : "always", g_tscHz > 0 ? tcull::g_floorTicks * 1e9 / g_tscHz : 0.0);
+    return;
+  }
+  if (lever) TreeLeverTick();
+  if (tcull::g_swapDone.load(std::memory_order_acquire)) {
+    tcull::Merge(s.treeTotal, tcull::g_taken);
+    const auto lines = [&](const tcull::Acc& a, const char* what, ULONGLONG since, uint64_t first) {
+      const double sec = (now - since) / 1000.0;
+      if (lever) return Log("%s", tcull::LeverLine(a, what, s.treeMode, sec, frames - first, g_tscHz).c_str());
+      for (const std::string& l : tcull::Format(a, what, sec, frames - first, g_tscHz)) Log("%s", l.c_str());
+    };
+    lines(tcull::g_taken, "window", s.treeLast, s.treeFrames0);
+    lines(s.treeTotal, "total", s.treeStart, s.treeFramesStart);
+    if (lever) {
+      const std::string st = s.treeNoLever ? "OFF: the lever cannot run (see above)" : tcull::LeverStatus(tcull::g_taken, tcull::g_latch.load(), bbpk::g_scan.psDepth, tcull::g_pairsProven.load(), tcull::g_pairsGiven.load());
+      if (st != s.treeStatus) Log("tree cull status: %s", st.c_str()), s.treeStatus = st;
+    }
+    tcull::g_swapReq.store(false, std::memory_order_release);
+    tcull::g_swapDone.store(false, std::memory_order_release);
+    s.treeLast = now, s.treeFrames0 = frames, s.treeIdle = false;
+  } else if (now - s.treeLast >= static_cast<ULONGLONG>(g_cfg.treeCullLogSec) * 1000) {
+    if (!tcull::g_swapReq.load()) {
+      tcull::g_swapReq.store(true, std::memory_order_release);
+    } else if (!s.treeIdle && now - s.treeLast >= static_cast<ULONGLONG>(g_cfg.treeCullLogSec) * 1000 + 5000) {
+      s.treeIdle = true;
+      Log("tree cull: no pass reached the observer (the distant trees' own draw hook is out: TreesByLimit, a key or the kill switch)");
+    }
   }
 }
 
@@ -450,6 +551,7 @@ void TickDiag(bool po) {
   BudgetTick(wantBudget);  // its line comes with the perf line (BudgetPerfTail)
   if (s.hooked || !wantMarks) MarksTick(s.hooked ? wantMarks : 0);
   ItemsTick(wantItems && s.hooked);
+  TreeTick(ready && g_cfg.treeCull != 0 && !g_engineOff.load());
   PhasesTick(wantPhases, s.budget);
   if (!s.box && !s.items && !s.marks && !s.contract && !s.budget && s.hooked) Hook(false);
 }
@@ -462,6 +564,7 @@ void ShutdownDiag() {
   fmark::g_mode = 0;
   Hook(false);
   if (s.items) titem::Uninstall(), s.items = false;
+  if (s.tree) tcull::Stop(), s.tree = false;
   if (s.phases) tphase::Uninstall(), s.phases = false;
   BoxStop("payload stop", true);
   BudgetStop("payload stop", true);

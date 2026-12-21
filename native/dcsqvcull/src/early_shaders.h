@@ -1264,6 +1264,14 @@ ID3D11PixelShader* Pre(Ctx* c, int kind, UINT count, UINT inst) {
 // the slot, ours stays out of the chain for the rest of the pass - DCS's stock path, no gain, nothing wrong).
 std::atomic<uint64_t> g_rearms{0};
 void Rearm(Ctx* c);
+// The same behind DCS's draw (under Post's handler): what DrawPost had not put back yet (vb_spread.h PostAbort).
+void VbPostAbort(Ctx* c) {
+  __try {
+    vbsp::PostAbort(c);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    vbsp::g_rt.argsOverride = nullptr;
+  }
+}
 // Billboard VB spread: the draw's end timestamp and DCS's slot-0 binding back (vb_spread.h), under an SEH frame.
 void VbPost(Ctx* c) {
   t_inHook = true;
@@ -1273,6 +1281,7 @@ void VbPost(Ctx* c) {
     g_fault = true;
     vbsp::g_disabled = true;
     vbsp::g_rt.pending = false;
+    VbPostAbort(c);
   }
   t_inHook = false;
 }

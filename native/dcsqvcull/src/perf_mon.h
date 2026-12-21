@@ -1049,6 +1049,15 @@ int g_treesPinnedWas = -1;  // the cost set last logged (-1 none yet)
 treelim::Missing g_treesMissing;
 treelim::Missing g_treesMissingLogged;  // what the waiting line last gave
 bool g_treesWaiting = false;            // and whether it was written since the rule began to wait
+// For tree_cull.h's gate: GPU minus render thread of the last judged second, ms a frame (NaN: not known), and how many seconds so far.
+std::atomic<double> g_gapMs{std::numeric_limits<double>::quiet_NaN()};
+std::atomic<uint32_t> g_gapSeq{0};
+void GapTick(const Sec& s) {
+  const double gpuPct = s.gpuPct >= 0 ? s.gpuPct : s.dcsPct;
+  const bool known = s.fps >= 3 && s.renderPct >= 0 && gpuPct >= 0;
+  g_gapMs = known ? (gpuPct - s.renderPct) * 10.0 / s.fps : std::numeric_limits<double>::quiet_NaN();
+  g_gapSeq.fetch_add(1, std::memory_order_release);
+}
 constexpr double kTreesUndecidedLineSec = 60.0;  // the undecided line: at most one in this time, key switches included
 double g_treesUndecidedLineT = -1e9;
 void TreesByLimitTick(const Sec& s) {
@@ -1228,6 +1237,7 @@ void SampleSecond(double t) {
   // The verdict the status word shows: majority of the last 8 s.
   g_verdictNow = Majority(Aggregate(t - 8.5, t));
   GovTick(s);
+  GapTick(s);
   TreesByLimitTick(s);  // N4 (trees_by_limit.h)
 }
 

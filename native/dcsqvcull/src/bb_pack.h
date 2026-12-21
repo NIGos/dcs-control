@@ -342,6 +342,14 @@ inline bool PsReadsPrimitiveId(const uint8_t* b, size_t n) {
     if (e.sysval == 7 && e.rw) return true;
   return false;
 }
+// A pixel shader with a depth output of any kind (or an output signature that cannot be read).
+inline bool PsWritesDepth(const uint8_t* b, size_t n) {
+  std::vector<SigElem> out;
+  if (!ReadSig(b, n, FourCC('O', 'S', 'G', 'N'), out)) return true;
+  for (const SigElem& e : out)
+    if (!_strnicmp(e.name.c_str(), "SV_Depth", 8)) return true;
+  return false;
+}
 // Whether a streamed triangle list has a tree that is there: a triangle of three different, finite positions with w not
 // 0. The instances past DCS's count are collapsed (w 0, or all on one point) whatever the shader does for a tree.
 inline bool AnyTree(const uint32_t* x, size_t words, size_t perV, int posAt) {
@@ -681,7 +689,7 @@ inline bool SpeedtreeGBufferKey(const std::string& key) { return SpeedtreeKind(k
 inline bool SpeedtreeShadowKey(const std::string& key) { return SpeedtreeKind(key) == 2; }
 struct ScanStats {
   uint32_t files = 0, unreadable = 0, speedtree = 0, blobs = 0, vs = 0, duplicates = 0, patched = 0, refused = 0, ps = 0,
-           psPrimId = 0;
+           psPrimId = 0, psDepth = 0;  // psDepth: pixel shaders that write depth (tree_cull.h wants none)
   uint32_t longHead = 0;  // files whose key was not in the first kKeyHead bytes (read again with kKeyHeadMax)
   // per source (bb_pack.h CacheSrc: Saved Games metashaders2, maps' shipped caches, Saved Games map mods): folders read,
   // cache files, speedtree files of the wanted kind, patchable vertex shaders first met there (new candidates)
@@ -710,6 +718,7 @@ inline void ScanBytes(const uint8_t* b, size_t n, const std::string& where, std:
     if (type == 0) {
       ++st.ps;
       if (PsReadsPrimitiveId(d, size)) ++st.psPrimId;
+      if (PsWritesDepth(d, size)) ++st.psDepth;
     } else if (type == 1) {
       ++st.vs;
       std::array<uint8_t, 16> sum;
@@ -754,6 +763,8 @@ struct Cand {
   std::vector<SigElem> osgn;
   ID3D11GeometryShader* so = nullptr;  // pass-through GS with stream output of the candidate's outputs
   UINT soStride = 0;
+  uint64_t vsCode = 0; // tree_cull.h VsCode
+  tcull::VsSlots cull;  // tree_cull.h: set if the compute cull has bounds for what it does with a tree
   int posAt = -1;             // the dword of a streamed vertex where SV_Position starts (4 components); -1: not found
   OutMask outs;               // OutputsOf
   std::vector<uint8_t> code;  // CodeKey
@@ -827,6 +838,7 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
   std::unique_ptr<Cand> c(new Cand);
   c->blob = std::move(blob);
   c->where = std::move(where);
+  c->vsCode = tcull::VsCode(c->blob.data(), c->blob.size()), c->cull = tcull::SlotsOfVs(c->vsCode);
   if (!ReadSig(c->blob.data(), c->blob.size(), FourCC('O', 'S', 'G', 'N'), c->osgn)) return *why = "no output signature", false;
   std::vector<D3D11_SO_DECLARATION_ENTRY> decl;
   HRESULT hr = E_FAIL;
@@ -922,7 +934,7 @@ void BuildK(ID3D11Device* d, int K) {
     if (e) e->Release();
   }
   if (!g_ringReady.load()) {
-    D3D11_BUFFER_DESC bd{kSlots * 20, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
+    D3D11_BUFFER_DESC bd{kSlots * 20, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0,  // read by tree_cull.h
                          D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 0};
     bool ok = SUCCEEDED(d->CreateBuffer(&bd, nullptr, &g_argsOut));
     D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
@@ -1259,6 +1271,8 @@ struct Mesh {
   ID3D11Buffer *pvb = nullptr, *pib = nullptr;
   ID3D11Buffer *stIb = nullptr, *stVb = nullptr, *stPvb = nullptr;
   int state = 0;  // 0 read-back pending, 1 ready, 2 off
+  int cards = -1;  // tree_cull.h BoxOfMesh of DCS's bytes; -1 not read yet
+  float box[12] = {};  // its bounds (cards 1)
   int tries = 0;
   uint64_t lastCopy = ~0ull;
 };
@@ -1401,6 +1415,8 @@ struct Rt {
   DXGI_FORMAT ibFmt = DXGI_FORMAT_UNKNOWN;
   UINT ibOff = 0;
   bool vsSwapped = false, ibSwapped = false;
+  tcull::VsSlots cullVs;  // the packed draw's candidate: Cand::cull
+  int cand = -1;          // ... and which it is
 };
 Rt g_rt;
 
@@ -1419,6 +1435,18 @@ void CopyPacked(Ctx* c, Mesh& m) {
     const D3D11_BOX box{b.src0, 0, 0, b.src0 + kVBytes, 1, 1};
     c->CopySubresourceRegion(m.pvb, 0, b.dst, 0, 0, m.vb, 0, &box);
   }
+}
+// Whether the tree mesh in DCS's vertex buffer is one the compute cull has bounds for (-1: not read yet).
+int MeshCards(const void* vb) {
+  for (const Mesh& m : g_meshes_)
+    if (m.vb == vb) return m.usage == D3D11_USAGE_IMMUTABLE ? m.cards : 0;
+  return -1;
+}
+// Its bounds (tree_cull.h Box), null: none.
+const float* MeshBox(const void* vb) {
+  for (const Mesh& m : g_meshes_)
+    if (m.vb == vb && m.usage == D3D11_USAGE_IMMUTABLE && m.cards == 1) return m.box;
+  return nullptr;
 }
 // The mesh of this draw (made on first sight; its IB read back before it is used). Null: not ready / off.
 Mesh* GetMesh(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, ID3D11Buffer* ib, int K, UINT stride, uint64_t frame) {
@@ -1493,6 +1521,7 @@ void PollMeshes(Ctx* c, ID3D11Device* d) {
     UINT bad = ~0u;
     const bool vOk = PackedLayoutEqual(static_cast<const uint8_t*>(mv.pData), static_cast<const uint8_t*>(mp.pData),
                                        PackedVbBytes(m.stride, static_cast<UINT>(m.K)), m.stride, static_cast<UINT>(m.K), &bad);
+    m.cards = tcull::BoxOfMesh(static_cast<const uint8_t*>(mv.pData), m.box) ? 1 : 0;
     c->Unmap(m.stPvb, 0);
     c->Unmap(m.stVb, 0);
     c->Unmap(m.stIb, 0);
@@ -2260,6 +2289,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   g_rt.dcsVs = vs;  // the reference VSGetShader took
   ib->AddRef();
   g_rt.dcsIb = ib, g_rt.ibFmt = ibFmt, g_rt.ibOff = ibOff;
+  g_rt.cullVs = Cands(v.flat)[v.cand]->cull, g_rt.cand = v.cand;
   g_rt.active = true;
   c->VSSetShader(ours, nullptr, 0);
   g_rt.vsSwapped = true;

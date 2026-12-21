@@ -294,7 +294,7 @@ void LoadConfig(bool initial) {
   c.billboardVbSpread = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpread", 0, ini.c_str()));
   c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 5, 0x7, ini.c_str());
   c.billboardVbSpreadTimePasses = qvini::Mask(L"D3D", L"BillboardVbSpreadTimePasses", 0, 0x7, ini.c_str());
-  c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x1F, ini.c_str());  // bits 2-4: IA prefilter A/B, DrawPre CPU cost, size cache A/B (vb_spread.h)
+  c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x3F, ini.c_str());  // bits 2-4: IA prefilter A/B, DrawPre CPU cost, size cache A/B; bit 5: the trees' cull inside bit 1's time (vb_spread.h)
   c.billboardVbSpreadBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadBlock", 0, ini.c_str()));
   c.billboardVbSpreadLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadLogSec", 60, ini.c_str()))));
   // billboard packing (bb_pack.h, "Packed distant trees"; acts only with the spread on); live
@@ -532,6 +532,10 @@ void LoadConfig(bool initial) {
     c.frameAbPassMs = GetPrivateProfileIntW(L"Bench", L"FrameAbPassMs", 1, ini.c_str()) != 0;
     c.frameAbLogSec = std::max(2, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbLogSec", 10, ini.c_str()))));
   }
+  c.treeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TreeCull", 0, ini.c_str()));  // tree_cull_observe.h, tree_cull.h
+  if (c.treeCull < 0 || c.treeCull > 3) c.treeCull = 0;
+  c.treeCullCheck = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TreeCullCheck", 0, ini.c_str()))));
+  c.treeCullLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TreeCullLogSec", 10, ini.c_str()))));
   {  // Field instruments of the Fable audit (main/diag.inc): measure only.
     auto clampKey = [&](const wchar_t* k, int def, int lo, int hi) {
       return std::max(lo, std::min(hi, static_cast<int>(GetPrivateProfileIntW(L"Diag", k, def, ini.c_str()))));
