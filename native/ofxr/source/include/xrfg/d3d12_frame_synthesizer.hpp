@@ -416,6 +416,11 @@ inline constexpr std::uint32_t kFgQualityAll = 31U;
 // Without foveated layers it does nothing: a composed swapchain stays
 // bilinear (at 5424 px the taps cost about 0.4 ms a pair).
 inline constexpr std::uint32_t kFgQualitySharpComposition = 32U;
+// DCS Control (0260): `[ofxr] flow_input_fill`: where the current camera sees
+// beyond the previous frame, NVIDIA's flow gets the current frame's own pixel
+// for the previous one instead of black (no rim to match in a head turn). A
+// bit of the pack alone, not one of kFgQualityAll: no composition changes.
+inline constexpr std::uint32_t kFgQualityFlowInputFill = 64U;
 
 
 // Foveated layers: the Waits a command queue already has queued, by fence.

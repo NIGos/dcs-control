@@ -627,6 +627,10 @@ CameraSample final_current_target(float2 target_coordinate, uint slice, uint vie
 #define final_current_target sample_current_target
 #endif
 
+// DCS Control (0260): UseGameMotion in the packs' own constants (no MVs and no
+// quality bits there): what [ofxr] flow_input_fill asks of PackNvidiaFlowInput.
+static const uint kPackFillUncovered = 1u;
+
 [numthreads(8, 8, 1)]
 void PackFlowInput(uint3 thread_id : SV_DispatchThreadID) {
     if (thread_id.x >= PackedWidth || thread_id.y >= PackedHeight) {
@@ -699,6 +703,10 @@ void PackNvidiaFlowInput(uint3 thread_id : SV_DispatchThreadID) {
     // the two agree by construction. Where this camera sees beyond the
     // previous frame the input is black; the composition already treats
     // those pixels as uncovered.
+    // DCS Control (0260): or, with kPackFillUncovered, the current frame's
+    // own pixel: a black rim is an edge of the image that is not in the world,
+    // and the engine's blocks on it, whose vectors the composition reads up to
+    // a block inside the covered part, match that edge instead of the scene.
     if (slice < ArraySize) {
         float2 target_coordinate = downscaled
             ? (float2(thread_id.xy) + 0.5) / flow_input_scale() - 0.5
@@ -706,9 +714,11 @@ void PackNvidiaFlowInput(uint3 thread_id : SV_DispatchThreadID) {
         if (target_coordinate.x < float(Width) &&
             target_coordinate.y < float(Height)) {
             uint view_index = pack_view_for_pixel(target_coordinate, slice);
+            bool uncovered = false; // DCS Control (0260)
             if (view_index < 2u) {
                 CameraSample previous = sample_previous_target(
                     target_coordinate, slice, view_index);
+                uncovered = previous.valid < 0.5;
                 if (previous.valid >= 0.5) {
                     previous_color = previous.color;
                 }
@@ -719,6 +729,9 @@ void PackNvidiaFlowInput(uint3 thread_id : SV_DispatchThreadID) {
             current_color = downscaled
                 ? bilinear_current_source(target_coordinate, slice)
                 : CurrentFrame.Load(int4(int2(thread_id.xy), int(slice), 0));
+            if ((UseGameMotion & kPackFillUncovered) != 0u && uncovered) {
+                previous_color = current_color; // DCS Control (0260)
+            }
         }
     }
 #ifdef XRFG_NVIDIA_LUMA_INPUT

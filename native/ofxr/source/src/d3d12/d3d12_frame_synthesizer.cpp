@@ -730,14 +730,19 @@ constexpr UINT kQualityShaderBits = 0x3FU << 16U;
 // composition (apply_quality), never in a pack (their constants are their
 // own, use_game_motion 0).
 constexpr UINT kSharpCompositionBit = 1U << 23U;
+// DCS Control (0260): the same field in a pack's constants
+// (frame_synthesis.hlsl, kPack*).
+constexpr UINT kPackFillUncoveredBit = 1U;
 // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
-static_assert(implicit_layer::kFgQualityKeys.size() == 6U &&
+static_assert(implicit_layer::kFgQualityKeys.size() == 7U &&
     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
     implicit_layer::kFgQualityKeys[3].bit == kFgQualityHudGuard &&
     implicit_layer::kFgQualityKeys[4].bit == kFgQualityCover &&
     implicit_layer::kFgQualityKeys[5].bit == kFgQualitySharpComposition && // DCS Control (0141)
+    implicit_layer::kFgQualityKeys[6].bit == kFgQualityFlowInputFill && // DCS Control (0260)
+    (kFgQualityFlowInputFill & kFgQualityAll) == 0U &&
     (kFgQualitySharpComposition & kFgQualityAll) == 0U &&
     (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
         kFgQualityAll);
@@ -10291,6 +10296,9 @@ struct D3D12FrameSynthesizer::Impl {
         parameters.flow_width = flow_width;
         parameters.flow_height = flow_height;
         parameters.flow_block_size = flow_block_size;
+        if ((nvidia_options.fg_quality & kFgQualityFlowInputFill) != 0U) {
+            parameters.use_game_motion |= kPackFillUncoveredBit; // DCS Control (0260)
+        }
         for (UINT view_index = 0;
              view_index < static_cast<UINT>(target_views.size());
              ++view_index) {

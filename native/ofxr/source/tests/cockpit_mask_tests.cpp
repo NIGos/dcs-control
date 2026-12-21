@@ -2741,6 +2741,13 @@ void test_live_ini_section() {
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
             (xrfg::kFgQualitySharpComposition & xrfg::kFgQualityAll) == 0U,
         "live ini: sharp_composition's bit");
+    // DCS Control (0260): flow_input_fill, likewise.
+    write("[ofxr]\nflow_input_fill=1\n");
+    section = same_as_readers("live ini: as the readers (flow_input_fill)");
+    require(section.fg_quality == xrfg::kFgQualityFlowInputFill &&
+            xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+            (xrfg::kFgQualityFlowInputFill & xrfg::kFgQualityAll) == 0U,
+        "live ini: flow_input_fill's bit");
     // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
     // file that cannot be read, an empty one or one without [ofxr] gives
     // found=false, which the poll skips instead of taking 2X, adaptive off.
