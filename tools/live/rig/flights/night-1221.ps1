@@ -40,9 +40,9 @@ $Stop = Get-StopTime $StopAt; $Pay = Join-Path $Trial 'files\components\dcsqvcul
 # --- the parts. min: the pre-flight's own estimate (their playlists); item: the receipt's name
 $Parts = [ordered]@{
   eifflight = @{ file = 'fly-r12-eifflight.ps1'; item = 'eifflight'; min = 31.8; more = @('-Repo', $Repo) }
-  nightgains = @{ file = 'fly-r12-nightgains.ps1'; item = 'nightgains'; min = 26; more = @('-Census', 'TerrainHold/WithSkip=1') }
+  nightgains = @{ file = 'fly-r12-nightgains.ps1'; item = 'nightgains'; min = 27; more = @('-Census', 'TerrainHold/WithSkip=1') }
   ah64hud = @{ file = 'fly-r12-ah64hud.ps1'; item = 'ah64hud'; min = 11; more = @() }
-  fgoffset = @{ file = 'fly-r12-fgoffset.ps1'; item = 'fgoffset'; min = 13; more = @('-Starts', 'fgn') }
+  fgoffset = @{ file = 'fly-r12-fgoffset.ps1'; item = 'fgoffset'; min = 16; more = @('-Starts', 'fgn') }
   bench = @{ file = ''; item = ''; min = 7; more = @() }
   'ccull-low' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-low'; min = 10; more = @('-Mission', 'low', '-Repo', $Repo) }
   'ccull-heavy' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-heavy'; min = 10; more = @('-Mission', 'heavy', '-Repo', $Repo) }
@@ -101,6 +101,21 @@ function Add-Extra([string]$P, $Rounds, $Lines) {
     if ($b -match 'worth_ms least=([\d.-]+) most=([\d.-]+).*line=([\d.]+) (.*)$') { $w = $Matches[1..4]; $notes.Add("TerrainHold beside the skip: worth $($w[0]) to $($w[1]) ms a frame, line $($w[2]): $($w[3])$(if ($a -match 'judged=(\d+)') { ", $($Matches[1]) frames judged" })$(if ($a -match 'loop_ms=([\d.]+)') { ", terrain loop left $($Matches[1]) ms" })") }
     else { $notes.Add("TerrainHold beside the skip: NO DATA$(if ($c.Count) { ", last line: $(([string]$c[-1]).Substring(0, [Math]::Min(180, ([string]$c[-1]).Length)))" } else { ', no line in the log' })") }
     foreach ($r in $Rounds) { foreach ($l in @(Get-Content -LiteralPath (Join-Path $r.FullName 'readout-nightgains.md') -ErrorAction SilentlyContinue | Where-Object { $_ -match '^- \*\*' })) { $notes.Add(($l -replace '^- ', '')) } }
+    foreach ($r in $Rounds) { foreach ($d in @(Get-ChildItem -Path (Join-Path $r.FullName 'rig\*') -Directory -ErrorAction SilentlyContinue)) {
+      $e = Join-Path $d.FullName 'etw-cpu'; $j = $(try { Get-Content -LiteralPath (Join-Path $e 'status.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null }); $f = Join-Path $e 'trace.etl'
+      $notes.Add($(if ($j.ok -and (Test-Path -LiteralPath $f)) { "CPU trace: kept, not read, $($j.seconds) s, $($j.sizeMb) MB, $f" } else { "CPU trace: NOT CAPTURED, $(if ($j.why) { $j.why } elseif ($j) { 'no trace.etl' } else { 'the tool left no status.json (not started, or the flight ended before it)' })" }))
+    } }
+  }
+  if ($P -eq 'fgoffset') {
+    # the trees' rider behind the blocks: block tag 911 = F1, 912 = F2, the mean over the timed frames
+    $c = @($logs | ForEach-Object { Get-Content -LiteralPath $_.FullName } | Where-Object { $_ -match 'vb spread: .*timing=35 ' }); $inv = [Globalization.CultureInfo]::InvariantCulture
+    $o = @($Rounds | ForEach-Object { Get-ChildItem -Path (Join-Path $_.FullName 'rig\*\ofxr-bridge-flight-*.log') -File -ErrorAction SilentlyContinue } | ForEach-Object { Select-String -LiteralPath $_.FullName -Pattern 'op=live_settings result=228 .*?\ba=(\d+)' } | Where-Object { [int]$_.Matches[0].Groups[1].Value -band 4 })
+    foreach ($b in @(@('911', 'F1'), @('912', 'F2'))) {
+      $fr = 0; $sum = 0.0; $seen = 0.0; $pk = 0.0
+      foreach ($l in $c) { if ($l -match " block=$($b[0]) .*?gpu frames=(\d+) .*?flat_billboard_ms=([\d.]+) \(([\d.]+) draws/f\)(?: packed=\d+ \(([\d.]+)/f\))?") { $m = $Matches; $g = [int]$m[1]; $fr += $g; $sum += $g * [double]::Parse($m[2], $inv); $seen += $g * [double]::Parse($m[3], $inv); if ($m[4]) { $pk += $g * [double]::Parse($m[4], $inv) } } }
+      if ($fr -lt 300 -or -not $seen) { $notes.Add("distant-tree shadows $($b[1]): NO DATA ($fr timed frames)"); continue }
+      $v = $sum / $fr; $notes.Add([string]::Format($inv, 'distant-tree shadows {0}: flat_billboard_ms {1:0.000} ({2} timed frames, {3:0.0} draws a frame, {4:0.0} packed){5}; {6}, DLSS 5 on', $b[1], $v, $fr, ($seen / $fr), ($pk / $fr), $(if ($b[1] -eq 'F1') { ", the line is 0.26: $(if ($v -lt 0.26) { 'under it' } else { 'not under it' })" } else { '' }), $(if ($o.Count) { 'frame generation paused' } else { 'frame generation NOT confirmed as paused' })))
+    }
   }
   foreach ($l in @($Lines | Where-Object { $_ -match '^(AUTOEXEC|LEVER NOT FLOWN|driver stalls: \d|STARTS WITH|GPU LIMITS)' })) { $notes.Add("${P}: $l") }
   if ($P -like 'levers-*') { foreach ($r in $Rounds) { $j = Join-Path $r.FullName 'readout-levers.json'; if (Test-Path -LiteralPath $j) { foreach ($g in (Get-Content -LiteralPath $j -Raw | ConvertFrom-Json).levers) { $notes.Add("$($g.name): $($g.verdict), $($g.why)") } } } }

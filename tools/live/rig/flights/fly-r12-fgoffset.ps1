@@ -8,6 +8,9 @@
 # flight a start, 24 min in all with loading and closing.
 # 2026-12-21 (readout_fgoffset.py's amendment of that day): 'fgn' flies alone (-Starts fgn); after the settle at 2X the reader's
 # --early check ends the start when the frames lack their releases (pairs refused as busy, round 20261216-1055) or 2x is not held.
+# 2026-12-21, a rider behind the last block (the queue night-1221.ps1 reads it; readout_fgoffset.py does not look there): the distant trees in the
+# flat shadow pass. native_frame_gen=1 pauses frame generation (DLSS 5 stays as the start has it), [D3D] BillboardVbSpreadTiming=35 with a line
+# every 5 s, 60 s in F1 (BillboardVbSpreadBlock 911) and 60 s in F2 (912), then the keys back to the defaults 0, 60, 0. About 3 min.
 #   pwsh -NoProfile -File fly-r12-fgoffset.ps1 -Trial <package> -Commit <sha prefix> [-Starts fgn | -Starts fgf -First <round of the other start>] [-PreflightOnly] [-DryRun] [-Force]
 param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [string[]]$Starts = @('fgn'), [string]$First = '',
   [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
@@ -22,6 +25,8 @@ $Reader = Join-Path $Live 'readout_fgoffset.py'
 $FgKey = '36:7'                                                     # Ctrl+Alt+Shift+Home, as fly-r12-fgkeys.ps1
 $Plan = @(1, 0, 0, 1, 0, 1, 1, 0) * 2                              # readout_fgoffset.py PLAN
 function Unfit([int]$V) { Step 'copyini' @{ file = 'ofxr\ofxr_bridge.ini'; section = 'ofxr'; set = [ordered]@{ release_offset_unfit = "$V" } } }
+
+function Native([int]$V) { Step 'copyini' @{ file = 'ofxr\ofxr_bridge.ini'; section = 'ofxr'; set = [ordered]@{ native_frame_gen = "$V" } } }
 
 function New-Schedule {
   # The key is 0 from Auto on, so that the offset is as before 0237 when the blocks start. It is written only where it changes: the layer
@@ -45,13 +50,27 @@ function New-Schedule {
   $s += Mark 'end' 3
   $s += Unfit 0
   $s += Mark 'back to 0' 2
+  $s += Native 1
+  $s += KeyStep 'D3D' @{ BillboardVbSpreadTiming = '35'; BillboardVbSpreadLogSec = '5' }
+  $s += Mark 'trees settle' 15
+  $s += KeyStep 'D3D' @{ BillboardVbSpreadBlock = '911' }
+  $s += Mark 'trees f1' 60
+  $s += KeyStep 'D3D' @{ BillboardVbSpreadBlock = '0' }
+  $s += Step 'orbit' @{ cmd = [ordered]@{ view = 'air'; mode = 'off' }; label = 'F2' }
+  $s += Step 'wait' @{ seconds = 15 }
+  $s += KeyStep 'D3D' @{ BillboardVbSpreadBlock = '912' }
+  $s += Mark 'trees f2' 60
+  $s += KeyStep 'D3D' @{ BillboardVbSpreadTiming = '0'; BillboardVbSpreadLogSec = '60'; BillboardVbSpreadBlock = '0' }
+  $s += Native 0
+  $s += Step 'orbit' @{ cmd = [ordered]@{ view = 'cockpit'; mode = 'off' }; label = 'F1' }
+  $s += Mark 'trees end' 5
   $s
 }
 $arms = @(foreach ($n in $Starts) { New-Arm $n $Ramp (New-Schedule) @{ frameGenModeKey = $FgKey; neuralRendering = ($n -eq 'fgn'); diagnosticRecorder = $true; diagnosticFrameRecords = $true } 30 })
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' }; Suite = [ordered]@{ HoldPose = '1' } }
 $sc = New-Scenario $Item 'fgoffset: OFXR 0237 release_offset_unfit 0 / 1, fixed 2X, F-4E ramp; readout_fgoffset.py (frame interval, offset, late and uneven images, latency, from the OFXR flight log).' `
   'How it looks; a scene that makes 45 frames a second (the rule does nothing there: replay and tests).' @($arms) $pre `
-  @("$($arms.Count) DCS start(s), F-4E ramp", 'Ctrl+Alt+Shift+Home pressed once per start into DCS (kept in front)', 'the flown copy''s ofxr_bridge.ini release_offset_unfit written live') 'pilot'
+  @("$($arms.Count) DCS start(s), F-4E ramp", 'Ctrl+Alt+Shift+Home pressed once per start into DCS (kept in front)', 'the flown copy''s ofxr_bridge.ini release_offset_unfit written live', 'behind the blocks: native_frame_gen and the trees'' GPU clock ([D3D] BillboardVbSpreadTiming) for 3 min, F1 and F2') 'pilot'
 
 Write-Host "== pre-flight $Item (trial $Trial, commit $Commit)"
 Test-Machine $soft
@@ -59,15 +78,24 @@ $t = Test-Trial $Trial @()
 $ofxr = @(Get-ChildItem -LiteralPath (Join-Path $Trial 'files\components') -Recurse -File -Filter 'XR_APILAYER_XRFrameBridge*.dll' -ErrorAction SilentlyContinue)
 $has = @($ofxr | Where-Object { [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($_.FullName)).Contains('OFXR_LiveReleaseOffsetUnfitV1', [StringComparison]::Ordinal) })
 Row 'OFXR takes release_offset_unfit live (0237)' $(if ($has.Count) { 'OK' } else { 'FAIL' }) $(if ($has.Count) { ($has | ForEach-Object Name) -join ', ' } else { "PACKAGE TOO OLD: no OFXR_LiveReleaseOffsetUnfitV1 in $($ofxr.Count) OFXR DLL(s)" })
-Test-Tools @{ 'census mission' = $Ramp; 'readout_fgoffset.py' = $Reader } @('readout_fgoffset.py', 'start_check.py', 'readout_verify2933.py') @('startcheck', 'key', 'copyini', 'orbit')
+Test-Tools @{ 'census mission' = $Ramp; 'readout_fgoffset.py' = $Reader } @('readout_fgoffset.py', 'start_check.py', 'readout_verify2933.py') @('startcheck', 'key', 'copyini', 'orbit', 'engineini')
+Row 'payload has the trees'' clock (rider)' $(if ((Test-Path -LiteralPath $t.Payload) -and [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($t.Payload)).Contains('flat_billboard_ms=', [StringComparison]::Ordinal)) { 'OK' } else { 'WARN' }) 'flat_billboard_ms; without it the blocks still count'
 $App = Join-Path $env:LOCALAPPDATA 'DcsControl'
 $d = $null; try { $d = (Get-Content -LiteralPath (Join-Path $App 'draft.json') -Raw | ConvertFrom-Json).profile } catch { }
 if ($d) { Row 'pilot profile: frame generation on, adaptive' $(if ([string]$d.frameGen -and [string]$d.frameGen -ne 'Off' -and $d.frameGenAdaptiveCadence -ne $false) { 'OK' } else { 'FAIL' }) "frameGen=$($d.frameGen), frameGenAdaptiveCadence=$($d.frameGenAdaptiveCadence) (the key starts from Auto)" }
 else { Row 'pilot profile (draft.json)' 'WARN' "not readable here: $(Join-Path $App 'draft.json')" }
 if ($First) { Row 'the other start' $(if (Test-Path -LiteralPath (Join-Path $First 'rig')) { 'OK' } else { 'FAIL' }) $First }
 foreach ($a in $arms) {
-  $w = @($a.schedule | Where-Object do -eq 'copyini').Count; $b = @($a.schedule | Where-Object { $_.do -eq 'mark' -and $_.label -match '^block \d+ [01]$' }).Count
+  $w = @($a.schedule | Where-Object { $_.do -eq 'copyini' -and $null -ne $_.set.release_offset_unfit }).Count; $b = @($a.schedule | Where-Object { $_.do -eq 'mark' -and $_.label -match '^block \d+ [01]$' }).Count
   Row "blocks ($($a.name))" $(if ($b -eq 16 -and $w -eq 15) { 'OK' } else { 'FAIL' }) "$b blocks, $w writes of the key, neuralRendering=$($a.profileOverrides.neuralRendering)"
+  # the rider lies behind the blocks and leaves its four keys as they were
+  $q = @{}; $early = $false; $seen = $false
+  foreach ($x in $a.schedule) {
+    if ($x.do -eq 'mark' -and $x.label -eq 'back to 0') { $seen = $true }
+    if ($x.do -eq 'engineini' -or ($x.do -eq 'copyini' -and $null -ne $x.set.native_frame_gen)) { if (-not $seen) { $early = $true }; foreach ($y in $x.set.GetEnumerator()) { $q[$y.Key] = $y.Value } }
+  }
+  $z = "$($q.native_frame_gen)/$($q.BillboardVbSpreadTiming)/$($q.BillboardVbSpreadLogSec)/$($q.BillboardVbSpreadBlock)"
+  Row "trees' rider ($($a.name))" $(if ($z -eq '0/0/60/0' -and -not $early) { 'OK' } else { 'FAIL' }) "behind the blocks: $(-not $early); native/timing/log/block at the end $z"
 }
 $pl = Write-Filled $Item $sc $Out $t.Payload -PreflightOnly:$PreflightOnly
 Write-Preflight $Item $Out $Trial
