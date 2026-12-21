@@ -70,10 +70,34 @@ def first_mark(arm, rx=r'^(aa|block|win|cell|wblock|exact|smoke) '):
     return m[0] if m else (mk[0][0] if mk else None)
 
 
+def menu_start(arm):
+    """(problems, info) of a start from DCS's main menu (run.json menuStart, 2026-12-16): the menu stood free, then the mission was asked for, and it
+    really came from there: no --mission on DCS's command line, the menu's load line before the first loadMission. Other starts: nothing."""
+    rj = rb.run_json(arm)
+    if not rj.get('menuStart'):
+        return [], []
+    probs = [] if rj.get('menuUp') and rj.get('menuLoadSent') else ['menu start: run.json has no time for the menu or for the load']
+    ls = rb.lines(os.path.join(arm, 'dcs.log'))
+    if any('Command line: ' in l and '--mission' in l for l in ls):
+        probs.append('menu start: DCS was started with --mission')
+    ask = next((i for i, l in enumerate(ls) if 'rig menu: load ' in l), None)
+    got = next((i for i, l in enumerate(ls) if 'Dispatcher (Main): loadMission ' in l), None)
+    if ask is None or got is None or got < ask:
+        probs.append('menu start: the first mission in dcs.log was not loaded from the menu')
+    return probs, [] if probs else ['the first mission came from the main menu']
+
+
 def common(arm, min_fps=None, module=True, need_marks=True):
     """(problems, info) every start shares: FLY reached, measurement marks, the module log written, fps over the floor."""
-    probs, info = [], []
+    probs, info = menu_start(arm)
+    rj = rb.run_json(arm)
+    if (rj.get('d3d12core') or {}).get('outside'):
+        info.append(f"D3D12Core.dll at {rj['d3d12core'].get('base')}, outside 7FF: {rj['d3d12core'].get('action')}")
+    if rj.get('startBefore'):
+        info.append(f"the rig's second try: {rj['startBefore'].get('run')} was an {rj['startBefore'].get('error')}")
     floor = MIN_FPS_DEFAULT if min_fps is None else min_fps
+    if rj.get('background'):
+        floor = 0.0     # a hidden DCS rests 20 ms after every frame: its frame rate says nothing about the headset (20261216-1618)
     if not fly_reached(arm):
         probs.append('FLY not reached (no aircraft line, no ANTIFREEZE model-time line in dcs.log, no "rig autostart: flying" line)')
     now = now_of(arm)

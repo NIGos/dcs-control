@@ -1,0 +1,616 @@
+// [RtMeasure] EmptyItemsSkip's live guard: is what the proof read still what DCS's culling reads? (notes/empty-items.md, "The saving, measured".)
+// The offline proof refuses a chain whose tables, parser layout, block contents or other producers differ from the recorded ones. This is the same test
+// while DCS runs: every write DCS makes into those buffers is seen at its source, and each producer of a chain is looked at when it is dispatched.
+//
+// The source: dx11backend's classes. These functions of 2.9.33's dx11backend write a structured or constant buffer (every call and jump through D3D's Map,
+// UpdateSubresource and Copy* slots in its whole code listed 2026-12-17, also in functions without unwind data; the others write textures, vertex, index
+// and plain buffers), and all of them are hooked:
+//   DX11StructuredBuffer::update (slot 2) and ::map (slot 3)    the tables, the instances, the block list, the list of 52-byte objects
+//   DX11ConstantBuffer::update (slot 2) and ::map (slot 3)      b10 and b11 (Visualizer 0x13346f, edterrainGraphics41 0x118113)
+//   DX11Renderer's copies of structured buffers (slots 17, 18, 21, 22: whole and in part) and into a constant buffer (19)    into a watched one: content not known
+//   DX11StructuredBuffer 11 and 12 (a counter's value into a buffer)                                                        the same
+// The capture of D3D's UpdateSubresource (asub_grid.h) is not enough: it missed writes to the block table in 5 of 6 older flights, and the camera's
+// constants in about one chain in 40, because d3d11 swaps its table behind it. It is kept as a cross-check: an update it sees of a watched buffer that
+// did not come through these functions ends the proof (Direct). No function of dx11backend is protected; the buffer classes' slots give out sizes and
+// the CPU's pointer of a map, never D3D's object. Not covered: a Map or copy at D3D by code that has the pointer from elsewhere; a copy made through one
+// of this payload's own copies of the renderer's vtable (shadow and G-buffer recorders, inside their passes only), if that was taken before these hooks.
+//
+// GPU writes: refused by the buffer's flags. In round 20261210-0810 (2.9.33.31054) the write watch of EmptySkip2 found none of t3, t4, t8, sub, t7, t9,
+// b10, b11 writable in 59,926 looks. The ground details' list was not among them; DCS's only writable one of 32 bytes is the grass's (0x2e7f2).
+//
+// Begin: when EmptyItemsCount starts a folder. From there on a block written to, in the block table or in the instances, is no longer known until its new
+// entry and all its instances were seen and the proof's own test says that they can fill no proven place (Judge, worker; in round 20261217-1316 DCS
+// rewrote 8 far blocks, and cascade 3 was lost); a table written to, another buffer in its place or a mission event ends the proof. All recordings of the folder are made of copies issued
+// after Begin, so a block never written to is the recorded one to the byte.
+//
+// Render thread but for Install / Uninstall / Request (worker); the hooks may run on any thread. Included by empty_live.h before namespace eolive.
+#pragma once
+#include "empty_item_list.h"
+
+namespace eiguard {
+
+enum Role : int { kObj = 0, kLod, kBlk, kInst, kSub, kGround, kRoles };  // t3, t4, t8, t7; addsubobjects' t1; the ground details' list
+const char* const kRoleNames[kRoles] = {"objects", "levels", "blocks", "instances", "sub-objects", "ground details"};
+
+using SbUpdateFn = bool(__fastcall*)(void* self, uint32_t off, const void* data, int32_t size);
+using SbMapFn = void*(__fastcall*)(void* self, int flags);
+using CbUpdateFn = bool(__fastcall*)(void* self, const void* data, int32_t size);
+SbUpdateFn g_sbUpdate = nullptr;
+SbMapFn g_sbMap = nullptr;
+CbUpdateFn g_cbUpdate = nullptr;
+using CbMapFn = void*(__fastcall*)(void* self, void*, void*, void*);
+using CopyFn = void(__fastcall*)(void* self, const void* from, const void* to);
+using CopyPartFn = void(__fastcall*)(void* self, const void* from, const void* to, int, int, int);
+using CountFn = bool(__fastcall*)(void* self, const void* to, uint32_t at);  // 0x320f0 hands r8 on to D3D as it came: the offset
+CbMapFn g_cbMap = nullptr;
+CopyFn g_copy = nullptr, g_copyCb = nullptr;
+CopyPartFn g_copyPart = nullptr;
+CountFn g_countTo = nullptr;
+constexpr size_t kSbBuf = 0x20, kCbBuf = 0x28;  // their ID3D11Buffer*
+
+struct Up {  // DCS's last upload into one buffer
+  ID3D11Buffer* buf = nullptr;
+  std::vector<uint8_t> bytes;
+  uint64_t seq = 0;
+  bool ok = false;
+  bool dyn = false;  // a write throws the rest away
+};
+// A list of 52-byte objects: the types of its last upload (0xb183e writes it whole, from its start), behind them what earlier uploads left there.
+struct Objs {
+  ID3D11Buffer* buf = nullptr;
+  std::vector<int32_t> types;
+  uint32_t n = 0;  // of the last upload
+  bool ok = false;
+  uint64_t used = 0;
+  bool fresh = false;  // written to since its last dispatch was looked at
+};
+constexpr size_t kObjsMax = 48;
+constexpr int32_t kUnknownType = INT32_MIN;
+
+SRWLOCK g_lock = SRWLOCK_INIT;
+std::atomic<bool> g_live{false};            // between Begin and the end of the hooks
+std::atomic<uint32_t> g_req{0}, g_gen{0};   // asked for by the worker; begun by the render thread
+std::atomic<int> g_inHook{0};
+std::atomic<uint64_t> g_passes{0};          // calls of the three hooks (a lost count under two threads does not matter)
+std::atomic<bool> g_hooked{false};
+// under g_lock
+ID3D11Buffer* g_buf[kRoles] = {};
+ID3D11Buffer* g_old[kRoles] = {};           // of the watch before, until this one has seen its own: their writes still count
+std::vector<uint32_t> g_bad;                // a bit for each block written to
+struct New {                                // what DCS wrote into a block since Begin
+  eoracle::Block blk{};
+  std::vector<uint32_t> w;                  // its instances from the first on
+  bool entry = false;
+  uint64_t ver = 0, judged = 0;
+};
+std::unordered_map<uint32_t, New> g_new;
+constexpr size_t kNewMax = 4096, kJudgeMost = 64;  // of them judged at once
+uint64_t g_newSeq = 0;
+std::vector<uint32_t> g_fits;               // a bit for each block of them that the proof covers
+std::string g_broken;
+std::string g_seen;                         // the buffers taken, for the log
+Up g_list, g_cb10, g_cb11;
+std::vector<Objs> g_objs;
+std::vector<int32_t> g_past;                // types uploaded in this chain and replaced before any dispatch of them was seen
+uint64_t g_seq = 0, g_listSeen = 0, g_frame = 0;
+std::atomic<uint32_t> g_tid{0};             // the thread Begin ran on: DCS's context is its own
+std::atomic<uint64_t> c_fits{0}, c_fitsNot{0};  // blocks judged
+std::atomic<uint64_t> c_blocks{0}, c_tables{0}, c_lists{0}, c_cbs{0};
+eoracle::Cam g_cam;                         // of the chain that runs
+bool g_haveCam = false;
+const void* g_main = nullptr;               // its records (a key only)
+// what the hooks look for; any thread reads it without the lock
+constexpr size_t kKeys = kRoles + 3 + kObjsMax;
+std::atomic<const void*> g_keys[kKeys] = {};
+std::atomic<int> g_nKeys{0};
+std::atomic<uint64_t> g_sieve[4] = {};      // a bit per key: most of DCS's buffers end here
+inline uint32_t SieveBit(const void* b) {
+  const auto v = reinterpret_cast<uintptr_t>(b);
+  return static_cast<uint32_t>(v >> 4 ^ v >> 12 ^ v >> 20) & 255;
+}
+
+struct Lock {
+  Lock() { AcquireSRWLockExclusive(&g_lock); }
+  ~Lock() { ReleaseSRWLockExclusive(&g_lock); }
+};
+inline ID3D11Buffer* Keep(ID3D11Buffer* b) {  // held: its address cannot come back as another buffer
+  if (b) b->AddRef();
+  return b;
+}
+inline void Drop(ID3D11Buffer*& b) {
+  if (b) b->Release();
+  b = nullptr;
+}
+void Keys() {
+  int n = 0;
+  for (int r = 0; r < kRoles; ++r) g_keys[n++] = g_buf[r] ? g_buf[r] : g_old[r];  // never both (Adopt): one place, so that a write during a change of watch finds it
+  for (const Up* u : {&g_list, &g_cb10, &g_cb11}) g_keys[n++] = u->buf;
+  for (const Objs& o : g_objs) g_keys[n++] = o.buf;
+  g_nKeys = n;
+  uint64_t s[4] = {};
+  for (int i = 0; i < n; ++i)
+    if (const void* k = g_keys[i].load()) s[SieveBit(k) >> 6] |= 1ull << (SieveBit(k) & 63);
+  for (int i = 0; i < 4; ++i) g_sieve[i] = s[i];
+}
+inline bool Watched(const void* b) {
+  const uint32_t h = SieveBit(b);
+  if (!(g_sieve[h >> 6].load(std::memory_order_relaxed) >> (h & 63) & 1)) return false;
+  const int n = g_nKeys.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i)
+    if (g_keys[i].load(std::memory_order_relaxed) == b) return b != nullptr;
+  return false;
+}
+void Break(const std::string& why) {
+  if (g_broken.empty()) g_broken = why;
+}
+void Put(Up& u, uint32_t off, const void* data, size_t n, bool whole) {
+  if (!off) u.bytes.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + n), u.ok = true;
+  else if (!whole && !u.dyn && off <= u.bytes.size()) {
+    if (u.bytes.size() < off + n) u.bytes.resize(off + n);
+    memcpy(&u.bytes[off], data, n);
+  } else u.ok = false;
+  u.seq = ++g_seq;
+}
+void MarkBlocks(uint64_t a, uint64_t b) {  // [a, b)
+  for (uint64_t i = a; i < b; ++i) {
+    if (i >> 5 >= g_bad.size()) return Break("a write past the blocks");
+    g_bad[i >> 5] |= 1u << (i & 31);
+    if (i >> 5 < g_fits.size()) g_fits[i >> 5] &= ~(1u << (i & 31));
+  }
+  c_blocks.fetch_add(b - a, std::memory_order_relaxed);
+}
+// Keeps what was written: [off, off + n) of a buffer with `each` bytes a block. A part that does not follow on what is known makes the rest unknown.
+void KeepNew(bool entries, uint64_t off, const uint8_t* p, uint64_t n, uint64_t each) {
+  for (uint64_t at = off; at < off + n;) {
+    const uint64_t b = at / each, in = at - b * each, len = (std::min)(each - in, off + n - at);
+    at += len;
+    if (g_new.size() >= kNewMax && !g_new.count(static_cast<uint32_t>(b))) continue;  // it stays unknown
+    const uint8_t* const from = p + (at - len - off);
+    New& x = g_new[static_cast<uint32_t>(b)];
+    x.ver = ++g_newSeq;
+    if (entries) {
+      if (x.entry = !in && len == each; x.entry) memcpy(&x.blk, from, sizeof(x.blk));
+    } else if (in % 4 || len % 4 || in / 4 > x.w.size()) x.w.clear();
+    else {
+      if (x.w.size() < (in + len) / 4) x.w.resize((in + len) / 4);
+      memcpy(x.w.data() + in / 4, from, len);
+    }
+  }
+}
+// data null: the new content is not known.
+void Past(const Objs& o) {
+  if (!o.ok || g_past.size() > (1u << 20)) g_past.push_back(kUnknownType);
+  else g_past.insert(g_past.end(), o.types.begin(), o.types.end());
+}
+std::atomic<uint64_t> g_lists{0};   // uploads of the block list: a new chain comes, whether or not its parser is seen
+std::atomic<uint64_t> g_writes{0};  // of watched buffers: two dispatches with one between them are not the same one seen twice (empty_live.h ObsDispatch)
+void Wrote(ID3D11Buffer* b, uint32_t off, const void* data, int32_t size) {
+  const eiskip::Watch watch;
+  g_writes.fetch_add(1, std::memory_order_relaxed);
+  Lock lock;
+  if (b == g_list.buf) {
+    c_lists.fetch_add(1, std::memory_order_relaxed), g_lists.fetch_add(1, std::memory_order_relaxed);
+    if (data && size > 0) Put(g_list, off, data, static_cast<size_t>(size), false);
+    else g_list.ok = false;
+  }
+  for (Objs& o : g_objs) {
+    if (o.buf != b) continue;
+    if (o.fresh) Past(o);
+    o.fresh = true;
+    o.ok = data && !off && size >= 0 && size % 52 == 0 && size <= (4 << 20);
+    o.n = o.ok ? static_cast<uint32_t>(size) / 52 : 0;
+    if (!o.ok) std::fill(o.types.begin(), o.types.end(), kUnknownType);  // until an upload as long as any before it, a later one covers only its own
+    if (o.ok && o.types.size() < o.n) o.types.resize(o.n);
+    for (uint32_t i = 0; i < o.n; ++i) memcpy(&o.types[i], static_cast<const uint8_t*>(data) + i * 52ull + 36, 4);
+  }
+  for (int r = 0; r < kRoles; ++r) {
+    if (g_old[r] == b) (r == kBlk || r == kInst ? c_blocks : c_tables).fetch_add(1, std::memory_order_relaxed);
+    if (g_buf[r] != b) continue;
+    if ((r == kBlk || r == kInst) && data) {
+      if (size <= 0) continue;
+      const uint64_t each = r == kBlk ? sizeof(eoracle::Block) : 4096;
+      MarkBlocks(off / each, (static_cast<uint64_t>(off) + static_cast<uint32_t>(size) + each - 1) / each);
+      KeepNew(r == kBlk, off, static_cast<const uint8_t*>(data), static_cast<uint32_t>(size), each);
+    } else c_tables.fetch_add(1, std::memory_order_relaxed), Break(std::string("the table of ") + kRoleNames[r] + " was written to");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The hooks (vtable slots; DCS's function is always called)
+// ---------------------------------------------------------------------------
+struct InHook {
+  InHook() { g_inHook.fetch_add(1), g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+  ~InHook() { g_inHook.fetch_sub(1); }
+};
+thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynamic buffer's maps itself, and both end in D3D's
+struct InUpdate {
+  const bool was = t_inUpdate;
+  InUpdate() { t_inUpdate = true; }
+  ~InUpdate() { t_inUpdate = was; }
+};
+// A watched buffer written to by another thread: its order with the dispatches is not known. The marks of the write are made as well.
+void Foreign() {
+  if (GetCurrentThreadId() == g_tid.load(std::memory_order_relaxed)) return;
+  Lock lock;
+  Break("a watched buffer was written to by another thread");
+}
+inline ID3D11Buffer* At(const void* self, size_t off) {
+  ID3D11Buffer* b;
+  memcpy(&b, static_cast<const uint8_t*>(self) + off, sizeof(b));
+  return b;
+}
+bool __fastcall SbUpdate(void* self, uint32_t off, const void* data, int32_t size) {
+  InHook in;
+  const InUpdate up;
+  ID3D11Buffer* b = g_live.load(std::memory_order_relaxed) ? At(self, kSbBuf) : nullptr;
+  if (!Watched(b)) b = nullptr;
+  if (b) Foreign(), Wrote(b, off, data, size);
+  const bool r = g_sbUpdate(self, off, data, size);
+  if (b && !r) Wrote(b, off, nullptr, size);  // refused by DCS: what the buffer holds is not known
+  return r;
+}
+void* __fastcall SbMap(void* self, int flags) {
+  InHook in;
+  if (!t_inUpdate && g_live.load(std::memory_order_relaxed))
+    if (ID3D11Buffer* b = At(self, kSbBuf); Watched(b)) Foreign(), Wrote(b, 0, nullptr, 0);
+  return g_sbMap(self, flags);
+}
+void WroteCb(ID3D11Buffer* b, const void* data, int32_t size) {  // data null: not known
+  const eiskip::Watch watch;
+  g_writes.fetch_add(1, std::memory_order_relaxed);
+  Lock lock;
+  for (Up* u : {&g_cb10, &g_cb11}) {
+    if (u->buf != b) continue;
+    if (data && size > 0) Put(*u, 0, data, static_cast<size_t>(size), true), c_cbs.fetch_add(1, std::memory_order_relaxed);
+    else u->ok = false;
+  }
+}
+bool __fastcall CbUpdate(void* self, const void* data, int32_t size) {
+  InHook in;
+  const InUpdate up;
+  ID3D11Buffer* b = g_live.load(std::memory_order_relaxed) ? At(self, kCbBuf) : nullptr;
+  if (!Watched(b)) b = nullptr;
+  if (b) Foreign(), WroteCb(b, data, size);
+  const bool r = g_cbUpdate(self, data, size);
+  if (b && !r) WroteCb(b, nullptr, 0);
+  return r;
+}
+void* __fastcall CbMap(void* self, void* a, void* b, void* c) {
+  InHook in;
+  if (!t_inUpdate && g_live.load(std::memory_order_relaxed))
+    if (ID3D11Buffer* x = At(self, kCbBuf); Watched(x)) Foreign(), WroteCb(x, nullptr, 0);
+  return g_cbMap(self, a, b, c);
+}
+// DCS lets the GPU copy into a buffer: what it holds from here on is not known.
+void CopiedTo(const void* to) {
+  if (!to || !g_live.load(std::memory_order_relaxed)) return;
+  if (ID3D11Buffer* b = At(to, kSbBuf); Watched(b)) Foreign(), Wrote(b, 0, nullptr, 0), WroteCb(b, nullptr, 0);
+}
+void __fastcall Copy(void* self, const void* from, const void* to) {
+  InHook in;
+  CopiedTo(to), g_copy(self, from, to);
+}
+void __fastcall CopyPart(void* self, const void* from, const void* to, int a, int b, int c) {
+  InHook in;
+  CopiedTo(to), g_copyPart(self, from, to, a, b, c);
+}
+bool __fastcall CountTo(void* self, const void* to, uint32_t at) {
+  InHook in;
+  return CopiedTo(to), g_countTo(self, to, at);
+}
+void __fastcall CopyCb(void* self, const void* from, const void* to) {
+  InHook in;
+  if (to && g_live.load(std::memory_order_relaxed))
+    if (ID3D11Buffer* b = At(to, kCbBuf); Watched(b)) Foreign(), WroteCb(b, nullptr, 0);
+  g_copyCb(self, from, to);
+}
+// The capture at D3D's UpdateSubresource (empty_live.h ObsUpload) saw an update: of a watched buffer it must have come through the functions above.
+void Direct(ID3D11Resource* r) {
+  if (t_inUpdate || !g_live.load(std::memory_order_relaxed) || !Watched(r)) return;
+  Lock lock;
+  Break("a watched buffer was written to past DCS's buffer classes");
+}
+struct SlotHook {
+  void** slot = nullptr;
+  void* orig = nullptr;
+  void* hook = nullptr;
+};
+SlotHook g_slots[16];
+int g_nSlots = 0;
+std::atomic<bool> g_in{false};  // worker
+inline bool InSlots() {
+  for (int i = 0; i < g_nSlots; ++i)
+    if (!g_slots[i].slot || *g_slots[i].slot != g_slots[i].hook) return false;
+  return g_nSlots > 0;
+}
+void Clear();
+bool Uninstall(int waitMs) {  // false: a call is still inside
+  g_hooked = false, g_live = false;
+  for (SlotHook& s : g_slots)
+    if (s.slot && s.orig) UnhookSlot(s.slot, s.orig), s.slot = nullptr;
+  for (int i = 0; g_inHook.load(); ++i) {
+    if (i >= waitMs) return false;
+    Sleep(1);
+  }
+  Lock lock;
+  Clear(), Keys();
+  g_in = false, g_req = 0, g_gen = 0;
+  return true;
+}
+// The first bytes of one of DCS's functions hold all of these: it is the one read in 2.9.33, with the same place of D3D's buffer.
+bool Holds(const void* fn, std::initializer_list<std::string_view> all) {
+  uint8_t at[64];
+  if (!fn || !allocslab::ReadBytes(fn, at, sizeof(at))) return false;
+  const std::string_view code(reinterpret_cast<const char*>(at), sizeof(at));
+  return std::all_of(all.begin(), all.end(), [&](std::string_view x) { return code.find(x) != code.npos; });
+}
+// Worker. "" when every write is seen from now on.
+std::string Install() {
+  if (g_in) return InSlots() ? "" : "another hook is over the buffer classes' slots";
+  auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
+  auto* ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
+  if (!dx || !ng) return "a module is missing";
+  ducount::Resolved r;
+  if (const char* why = ducount::Resolve(ng, dx, false, &r)) return why;
+  namespace rg = resolve::gen;
+  const uint32_t cbVt = resolve::payload::Ready(rg::kLeverConstantUpload) ? resolve::payload::Rva(rg::DX_constantBufferVtbl) : 0;
+  const uint32_t sbUp = resolve::payload::Ready(rg::kLeverParallelUpload) ? resolve::payload::Rva(rg::DX_structuredBufferUpdate) : 0;
+  const uint32_t cbUp = cbVt ? resolve::payload::Rva(rg::DX_constantBufferUpdate) : 0;
+  if (!cbUp || !sbUp) return "the buffer classes do not match this build";
+  struct Want {
+    uint16_t dep;
+    uint32_t vt;
+    void* fn;
+    int slot;
+    void* hook;
+  };
+  using namespace std::string_view_literals;
+  const auto entry = [&](uint32_t vt, int slot) { return reinterpret_cast<void**>(dx + vt)[slot]; };
+  void *const cbMap = entry(cbVt, 3), *const count = entry(r.sbVt, 11);
+  std::vector<Want> want = {{rg::DX_structuredBufferVtbl, r.sbVt, dx + sbUp, 2, reinterpret_cast<void*>(&SbUpdate)},
+                            {rg::DX_structuredBufferVtbl, r.sbVt, dx + r.map, 3, reinterpret_cast<void*>(&SbMap)},
+                            {rg::DX_constantBufferVtbl, cbVt, dx + cbUp, 2, reinterpret_cast<void*>(&CbUpdate)},
+                            {rg::DX_constantBufferVtbl, cbVt, cbMap, 3, reinterpret_cast<void*>(&CbMap)},
+                            {rg::DX_structuredBufferVtbl, r.sbVt, count, 11, reinterpret_cast<void*>(&CountTo)},
+                            {rg::DX_structuredBufferVtbl, r.sbVt, count, 12, reinterpret_cast<void*>(&CountTo)}};
+  if (!Holds(cbMap, {"\x48\x8b\x51\x28"sv, "\xff\x50\x70"sv}) || !Holds(count, {"\x48\x8b\x52\x20"sv, "\xff\x90\x88\x01\x00\x00"sv})) return "another hook is in the buffer classes' slots";
+  const struct {
+    const char* name;
+    void* hook;
+    std::initializer_list<std::string_view> code;
+  } copies[3] = {{"?copyStructuredBuffer@DX11Renderer@RenderAPI@@UEAAXPEBUIStructuredBuffer@2@0@Z", reinterpret_cast<void*>(&Copy), {"\x49\x8b\x51\x20"sv}},
+                 {"?copyStructuredBuffer@DX11Renderer@RenderAPI@@UEAAXPEBUIStructuredBuffer@2@0HHH@Z", reinterpret_cast<void*>(&CopyPart), {"\x4d\x8b\x48\x20"sv}},
+                 {"?copyStructuredToConstantBuffer@DX11Renderer@RenderAPI@@UEAAXPEBUIStructuredBuffer@2@PEBUIConstantBuffer@2@@Z", reinterpret_cast<void*>(&CopyCb), {"\x49\x8b\x51\x28"sv}}};
+  void* copy[3];
+  for (int i = 0; i < 3; ++i) {
+    copy[i] = reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(dx), copies[i].name));
+    const size_t was = want.size();
+    for (int s = 0; copy[i] && s < static_cast<int>(r.rendVtbl.size() / sizeof(void*)); ++s)
+      if (entry(r.rendVt, s) == copy[i]) want.push_back({rg::DX_rendererVtbl, r.rendVt, copy[i], s, copies[i].hook});
+    if (want.size() == was || !Holds(copy[i], copies[i].code)) return "the renderer's copies into a buffer are not where this build knows them";
+  }
+  if (want.size() > std::size(g_slots)) return "more slots than expected";
+  for (const auto& w : want)
+    if (entry(w.vt, w.slot) != w.fn) return "another hook is in the buffer classes' slots";
+  g_cbMap = reinterpret_cast<CbMapFn>(cbMap), g_countTo = reinterpret_cast<CountFn>(count);
+  g_copy = reinterpret_cast<CopyFn>(copy[0]), g_copyPart = reinterpret_cast<CopyPartFn>(copy[1]), g_copyCb = reinterpret_cast<CopyFn>(copy[2]);
+  g_sbUpdate = reinterpret_cast<SbUpdateFn>(dx + sbUp), g_sbMap = reinterpret_cast<SbMapFn>(dx + r.map), g_cbUpdate = reinterpret_cast<CbUpdateFn>(dx + cbUp);
+  g_in = true;
+  g_nSlots = static_cast<int>(want.size());
+  for (int i = 0; i < g_nSlots; ++i) {
+    const resolve::Grant g = resolve::payload::GrantFor(want[i].dep, static_cast<size_t>(want[i].slot) * 8, 8);
+    resolve::ledger::Register(g);
+    g_slots[i] = SlotHook{reinterpret_cast<void**>(dx + want[i].vt) + want[i].slot, want[i].fn, want[i].hook};
+    if (!g.ok() || !resolve::ledger::HookSlot(g, want[i].hook, nullptr)) {
+      g_slots[i].slot = nullptr;
+      Uninstall(1000);
+      return "a buffer class's slot could not be written";
+    }
+  }
+  g_hooked = true;
+  return "";
+}
+std::string (*g_install)() = &Install;  // the tests put their own in
+
+// ---------------------------------------------------------------------------
+// Render thread
+// ---------------------------------------------------------------------------
+void Clear() {  // under g_lock
+  for (ID3D11Buffer*& b : g_buf) Drop(b);
+  for (ID3D11Buffer*& b : g_old) Drop(b);
+  for (Up* u : {&g_list, &g_cb10, &g_cb11}) Drop(u->buf), *u = Up{};
+  for (Objs& o : g_objs) Drop(o.buf);
+  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_seen.clear(), g_new.clear(), g_fits.clear();
+  g_haveCam = false, g_main = nullptr, g_listSeen = 0;
+}
+std::atomic<uint64_t> g_before{0};  // blocks and tables written to under the watch that ended with the last Begin; one more when that had broken off
+void Begin(uint32_t gen) {
+  Lock lock;
+  ID3D11Buffer* was[kRoles];
+  for (int r = 0; r < kRoles; ++r) {  // held over the gap to the first chain of the new watch
+    if (!g_buf[r]) std::swap(g_buf[r], g_old[r]);
+    was[r] = std::exchange(g_buf[r], nullptr);
+  }
+  const bool live = gen != 0 && g_hooked.load();  // without the hooks no mission event would let go of them
+  const bool lost = g_live.load() && !g_broken.empty();  // the watch before broke off: a write after that was not seen, and may have been one of these
+  std::vector<Objs> objs;
+  if (live && g_live.load() && !lost) objs.swap(g_objs);  // every upload was seen so far: what is known of them stays known
+  Clear();
+  g_objs.swap(objs);
+  for (int r = 0; r < kRoles; ++r) live ? g_old[r] = was[r] : (Drop(was[r]), nullptr);
+  Keys();
+  g_before = c_blocks.exchange(0) + c_tables.exchange(0) + lost;
+  c_lists = c_cbs = c_fits = c_fitsNot = 0;
+  g_tid = GetCurrentThreadId();
+  g_gen = gen, g_live = live;
+}
+void Tick() {  // worker, each second: every write is still seen
+  if (!g_live.load() || InSlots()) return;
+  Lock lock;
+  Break("another hook is over the buffer classes' slots");
+}
+// Worker: the blocks written to since the last call, by the proof's own test. One written to meanwhile is judged the next time.
+void Judge(const eilist::List& l) {
+  std::vector<std::pair<uint32_t, New>> todo;
+  {
+    Lock lock;
+    if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load()) return;
+    for (auto& e : g_new)
+      if (todo.size() < kJudgeMost && e.second.entry && e.second.judged != e.second.ver) e.second.judged = e.second.ver, todo.push_back(e);
+  }
+  for (const auto& e : todo) {
+    const bool ok = eilist::Fits(l, e.second.blk, e.second.w.data(), e.second.w.size());
+    Lock lock;
+    const auto it = g_new.find(e.first);
+    if (it == g_new.end() || it->second.ver != e.second.ver || l.gen != g_gen.load()) continue;
+    (ok ? c_fits : c_fitsNot).fetch_add(1, std::memory_order_relaxed);
+    if (!ok) continue;
+    if (g_fits.size() <= e.first >> 5) g_fits.resize((e.first >> 5) + 1, 0);
+    g_fits[e.first >> 5] |= 1u << (e.first & 31);
+  }
+}
+void Mission() {  // DCS's objects are released: so are these
+  if (!g_live.load()) return;
+  Lock lock;
+  Clear(), Keys(), Break("a mission event");
+}
+// For the log while recordings are made: "" = nothing to say yet.
+std::string Says() {
+  Lock lock;
+  if (!g_live.load()) return "";
+  if (!g_broken.empty()) return "ended: " + g_broken;
+  return g_buf[kObj] && g_buf[kLod] && g_buf[kBlk] && g_buf[kInst] && g_buf[kSub] ? "stands: " + g_seen : "";
+}
+std::string Broken() {
+  Lock lock;
+  return g_live.load() ? g_broken : "no recording was started";
+}
+// A buffer the proof depends on: kept at its first sight after Begin, the only one allowed from then on.
+void Adopt(Role r, ID3D11Buffer* b) {
+  if (b && g_buf[r] == b) return;
+  if (!b || g_buf[r]) return Break(std::string("another buffer of ") + kRoleNames[r]);
+  D3D11_BUFFER_DESC d{};
+  b->GetDesc(&d);
+  char is[64];
+  snprintf(is, sizeof(is), " (usage %d, bind 0x%x, %u bytes)", static_cast<int>(d.Usage), d.BindFlags, d.ByteWidth);
+  if (d.BindFlags & (D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_RENDER_TARGET)) return Break(std::string("the GPU may write the ") + kRoleNames[r] + is);
+  if (d.Usage == D3D11_USAGE_DYNAMIC) return Break(std::string("each write throws away the rest of the ") + kRoleNames[r] + is);
+  if (g_old[r] && g_old[r] != b) c_tables.fetch_add(1, std::memory_order_relaxed);  // another one than before: as good as rewritten
+  Drop(g_old[r]);
+  g_buf[r] = Keep(b);
+  g_seen += std::string(g_seen.empty() ? "" : ", ") + kRoleNames[r] + is;
+  if (r == kInst) g_bad.assign((static_cast<size_t>(d.ByteWidth / 4096) + 63) / 32, 0);
+  Keys();
+  if (g_inHook.load()) Break("an upload of another thread ran while a buffer was taken");  // it may not have seen the new key
+}
+void Learn(Up& u, ID3D11Buffer* b) {
+  if (u.buf == b) return;
+  Drop(u.buf);
+  u = Up{};
+  u.buf = Keep(b);
+  if (b) {
+    D3D11_BUFFER_DESC d{};
+    b->GetDesc(&d);
+    u.dyn = d.Usage == D3D11_USAGE_DYNAMIC;
+  }
+  Keys();
+}
+struct Chain {  // what a chain starts from, as DCS uploaded it
+  eilist::Why why = eilist::kNoInput;
+  uint32_t gen = 0;
+  const uint32_t* list = nullptr;
+  size_t n = 0;
+  const std::vector<uint8_t>*cb10 = nullptr, *cb11 = nullptr;
+  const std::vector<uint32_t>*bad = nullptr, *fits = nullptr;
+};
+// The Parse is about to run over x blocks. cb: b10, b11. use(Chain) is called with the lock held: an upload of another thread waits.
+template <class F>
+void OnParse(uint64_t frame, uint32_t x, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* t8, ID3D11Buffer* t9, ID3D11Buffer* const* cb, const void* main, F use) {
+  Chain c;
+  if (!g_live.load()) return use(c);
+  Lock lock;
+  g_main = main, g_haveCam = false, g_past.clear();
+  if (!g_live.load() || !g_broken.empty()) return c.why = eilist::kTables, use(c);
+  g_frame = frame;
+  Adopt(kInst, t7), Adopt(kObj, t3), Adopt(kLod, t4), Adopt(kBlk, t8);
+  Learn(g_list, t9), Learn(g_cb10, cb[0]), Learn(g_cb11, cb[1]);
+  c.gen = g_gen.load(), c.cb10 = &g_cb10.bytes, c.cb11 = &g_cb11.bytes, c.bad = &g_bad, c.fits = &g_fits;
+  const bool fresh = g_list.ok && g_list.seq > g_listSeen && g_list.bytes.size() >= static_cast<size_t>(x) * 4;
+  g_listSeen = g_seq;
+  g_haveCam = g_cb10.ok && g_cb11.ok && eoracle::CamFrom(g_cb10.bytes.data(), g_cb10.bytes.size(), g_cb11.bytes.data(), g_cb11.bytes.size(), g_cam);
+  if (!g_broken.empty()) c.why = eilist::kTables;
+  else if (fresh && x && g_haveCam) c.why = eilist::kOk, c.list = reinterpret_cast<const uint32_t*>(g_list.bytes.data()), c.n = x;
+  use(c);
+}
+inline bool SameCam(const eoracle::Cam& a, const eoracle::Cam& b) {
+  return !memcmp(a.origin, b.origin, 12) && !memcmp(a.lodZero, b.lodZero, 12) && !memcmp(&a.factor, &b.factor, 4) && a.ortho == b.ortho && !memcmp(&a.orthoDist, &b.orthoDist, 4) &&
+         a.rtLights == b.rtLights;
+}
+// Another producer of the same chain: its groups of 128 objects, stride and first element of its list (t7). l: null while only recordings are made.
+eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l) {
+  if (!g_live.load()) return eilist::kTables;
+  Lock lock;
+  if (!g_live.load() || !g_broken.empty()) return eilist::kTables;
+  Adopt(kObj, t3), Adopt(kLod, t4);
+  if (stride == 32 && !first) Adopt(kGround, t7);
+  if (stride == 52 && t7) {
+    Objs* o = nullptr;
+    for (Objs& x : g_objs)
+      if (x.buf == t7) o = &x;
+    if (!o) {
+      if (g_objs.size() >= kObjsMax) {
+        auto old = std::min_element(g_objs.begin(), g_objs.end(), [](const Objs& a, const Objs& b) { return a.used < b.used; });
+        if (old->fresh) Past(*old);
+        Drop(old->buf), g_objs.erase(old);
+      }
+      g_objs.push_back(Objs{Keep(t7), {}, 0, false, g_frame});
+      Keys();
+      o = &g_objs.back();
+    }
+    o->used = g_frame, o->fresh = false;
+    if (!o->ok || x > (o->n + 127) / 128) return eilist::kProducer;  // its content was not seen yet, or it reads past the last upload
+    if (l)
+      for (int32_t t : o->types)
+        if (t == kUnknownType || (t >= 0 && !l->Harmless(static_cast<uint32_t>(t)))) return eilist::kProducer;
+  } else if (stride != 32) return eilist::kProducer;  // a shape nobody has read
+  else if (l && !(l->roles & eilist::kGroundSeen)) return eilist::kProducer;  // the recordings had none: nothing is proven of it
+  if (first) return eilist::kProducer;
+  eoracle::Cam cam;
+  if (!g_haveCam || !g_cb10.ok || !g_cb11.ok || cb[0] != g_cb10.buf || cb[1] != g_cb11.buf || !eoracle::CamFrom(g_cb10.bytes.data(), g_cb10.bytes.size(), g_cb11.bytes.data(), g_cb11.bytes.size(), cam) ||
+      !SameCam(cam, g_cam))
+    return eilist::kProducer;
+  return g_broken.empty() ? eilist::kOk : eilist::kTables;
+}
+// Objects uploaded whose dispatch was not seen, and which the list does not know as harmless: that dispatch may have gone past the hook.
+bool Unjudged(const eilist::List& l) {
+  Lock lock;
+  const auto harm = [&](int32_t t) { return t == kUnknownType || (t >= 0 && !l.Harmless(static_cast<uint32_t>(t))); };
+  if (std::any_of(g_past.begin(), g_past.end(), harm)) return true;
+  for (const Objs& o : g_objs) {
+    if (!o.fresh) continue;
+    if (!o.ok || std::any_of(o.types.begin(), o.types.end(), harm)) return true;
+  }
+  return false;
+}
+// Types of the objects uploaded in this chain whose dispatch was not seen: for the recordings, which are judged later by the same rule (tools/empty_items/count.h OthersOk).
+std::vector<int32_t> Open() {
+  Lock lock;
+  std::vector<int32_t> v = g_past;
+  for (const Objs& o : g_objs) {
+    if (o.fresh && !o.ok) v.push_back(kUnknownType);
+    else if (o.fresh) v.insert(v.end(), o.types.begin(), o.types.end());
+  }
+  std::sort(v.begin(), v.end());
+  v.erase(std::unique(v.begin(), v.end()), v.end());
+  return v;
+}
+eilist::Why OnSub(ID3D11Buffer* t1, const eilist::List* l) {
+  if (!g_live.load()) return eilist::kTables;
+  Lock lock;
+  if (!g_live.load() || !g_broken.empty()) return eilist::kTables;
+  Adopt(kSub, t1);
+  if (l && !(l->roles & eilist::kSubSeen)) return eilist::kProducer;
+  return g_broken.empty() ? eilist::kOk : eilist::kTables;
+}
+
+}  // namespace eiguard

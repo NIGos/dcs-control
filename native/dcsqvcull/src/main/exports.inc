@@ -57,6 +57,11 @@ void OnMissionEvent(uint32_t event) {
   // R59: the helmet switch's material verdicts and instance sides name this mission's heap objects too.
   fixdepth::ckipd::HelmetOnMissionEvent();
   cascache::OnMissionEvent();  // R33: every held cascade is re-rendered at the next frame
+  town::NoteMission();      // own terrain census: what it remembers is this mission's
+  scopec::NoteMission();    // [Diag] TerrainItemsScope: the same
+  trec::NoteMissionEvent();  // terrain recorder: records, plans and caches name this mission's objects
+  thold::NoteMission();      // terrain item census: the frame with the event in it does not count
+  eiskip::NoteMission();     // EmptyItemsSkip: ended for the session, its list is of this mission
   vrfx::NoteMissionEvent();  // R58: VrFx's G / DoF state belongs to the previous mission or aircraft
   vrfx::NoteMissionPhase(event == 2 || event == 3);  // regress-07: GazeDof's flight signal without Quad Views
   perfmon::g_missionEvents.fetch_add(1, std::memory_order_release);  // the governor's unproven step goes back
@@ -93,6 +98,10 @@ void OnMissionEvent(uint32_t event) {
 // Idempotent; called on the Lua thread (never under the loader lock).
 bool QuiesceForExit(DWORD timeoutMs) {
   if (!qvexit::Begin()) return g_workerThread == nullptr;
+  town::Quiesce();  // own terrain census: its hooks only pass on from here (no-op unless [OwnCensus] On runs)
+  tslots::Quiesce(), titem::g_on = false;  // the shared terrain hook and [Diag] TerrainItems: the same
+  thold::Quiesce();  // terrain item census: its hooks only pass on from here (no-op unless [TerrainHold] On runs)
+  eiskip::Quiesce();  // EmptyItemsSkip: the same (no-op unless [RtMeasure] EmptyItemsSkip runs)
   Log("payload: DCS is shutting down; stopping the payload's threads (hooks stay in place)");
   dlssv::life::NoteNoMore("at DCS's shutdown");  // R132: no DLSS release from here on (the close set is never touched)
   g_frameHeapGen.fetch_add(1, std::memory_order_acq_rel);
@@ -232,6 +241,10 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   pdev::Uninstall();    // [General] PerceptionOnly: DX11Renderer::draw back to DCS's if the first draw never came
   srvspan::Shutdown();  // restores the ApplyShaderBlock call sites if a count was running
   srvtrim::Shutdown();  // the same two call sites back to stock if the trim was on
+  thold::Shutdown();    // terrain item census: slots back (no-op unless [TerrainHold] On ran)
+  eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
+  trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)
+  tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)
   fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
   plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)
   rtm::Shutdown();      // rt-audit measurement round: the counters' hooks to pass-through
@@ -244,6 +257,8 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   ShutdownContract();   // frame contract: taps out, render side drained, block closed (no-op unless [Contract] Enable ran)
   cbshare::Uninstall();  // [Suite] CbShareCount: FX Apply's slot back (no-op unless used)
   ShutdownDiag();       // [Diag] instruments: boundary callback, terrain hooks, queries, ETW provider out (no-op unless used)
+  town::Shutdown();     // own terrain census: its slots back (no-op unless [OwnCensus] On ran)
+  tslots::Uninstall();  // the terrain item slots back, after their observer (no-op unless used)
   gap::Stop();          // GPU map ([GapDev], development only): nothing ablated any more; its draw hooks leave with gpt's
   gpt::Shutdown();      // GPU pass timing's context-table hooks and xrEndFrame hook, if a phase was running
   asubg::Shutdown();     // addsubobjects grid: its callbacks on ShaderFast's hook and its setter hooks out (no-op unless used)

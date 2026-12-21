@@ -26,19 +26,28 @@ blocks and of defprofile in the short release round (the pilot's order for a qui
               "same thread NO", a change of thread, or no such line at all is LOOK: it is added to the verdict, and the pin needs a closer look before the
               release. It is no FAIL and stops no flight.
   B. THE GAIN, frame interval ON - OFF (ms), one-sided 95 % t interval over the clean pairs, at least 5 of the 6.
-     INVALID as vg_cpu: A/A missing, unclean, or apart by more than 0.50 ms; capped; CPU share of the A/A under 0.60; a switch not
+     INVALID as vg_cpu, but for the CPU share (amendment 3): A/A missing, unclean, or apart by more than 0.50 ms; capped; a switch not
      confirmed; a clean ON block without the pinned cost set; an OFF block where the rule switched.
      KILL     lower bound > 0, or the exit rule says so.
-     GO       upper bound < 0.    PASS (non-inferior) upper < +0.15 ms.    else NOT RESOLVED.
+     GO       upper bound < 0.    PASS (non-inferior) upper < +0.15 ms, and the gain was readable (amendment 3).    else NOT RESOLVED.
      GO / PASS need the start proof (flying, the mission, a clean exit), else NOT RESOLVED.
      Reported: render thread ms per frame ON - OFF. The old pin in the same test (20261214-1434, 10 pairs): frame interval -0.900 ms
-     [-1.102, -0.698], render thread -0.89 ms. Whether this start's interval overlaps it is said, no verdict.
+     [-1.102, -0.698], render thread -0.89 ms: another PC state (amendment 3), the sizes are not compared.
   AMENDMENT 2026-12-16, after the smoke of cand-r12l (round 20261216-0947: 100 of 247 tree buffers slow, the 512 places used up by
   3302 other buffers) and before any start of cand-r12n, whose pin prepares 8192 places: the first preparation must have 8192 fast places
   (was 512), and "at most N of 8192 prepared places used" is reported. Nothing else changed; no limit was loosened.
   AMENDMENT 2026-12-16 (2), before any start of cand-r12n: a "places prepared" line between mission start and mission stop is a FAIL of
   the pin (its 60 to 90 ms would be a hitch in flight or on the F10 map). Start = dcs.log's "loadMission Done", stop = its "Dispatcher: Stop"
   (none: the end of the log). The line can come 1 s after the work, so the first 2 s after the start do not count.
+  AMENDMENT 2026-12-16 (3), before any start of this part (no round has a pinblock arm; of cand-r12n only the smoke 20261216-1031 has flown):
+    CPU share  under 0.60 it no longer voids the start, nor stops it early. A GPU limit can hide a shorter render thread, it does not
+               make one up: GO and KILL stand at any share. A PASS says "no gain", so it needs a share of 0.60 or more and the rule
+               engaged (spread hook out) in at least 5 clean ON blocks, else NOT RESOLVED (gain not readable). Reason: the heavy
+               mission read a share of 0.38 today at 10:46, with the rule on.
+    reference  the old pin's -0.900 ms was measured while Tobii GameHub took a core or more and lengthened the frames: it is
+               printed as another PC state, the overlap is no longer said.
+    places     a start from the menu prepares the places before the load: "yes" is expected there, "no" only with --mission.
+    Unchanged: GO upper < 0, KILL lower > 0, PASS upper < +0.15 ms, 5 pairs, A/A 0.50 ms, the cap.
   --early stops the start (INVALID class only) as vg_cpu does, at the third block; a billboard buffer on a slow address is a result, no stop.
 """
 import argparse
@@ -73,7 +82,7 @@ MISSION_RX = re.compile(r'^(\S+ \S+) INFO .*loadMission (?!Done)\S')
 
 def use_lever():
     """vg_cpu of readout_vbgate with this flight's key values (in memory, this process only)."""
-    rr.LEVERS['vg_cpu'] = dict(item=ITEM, section='D3D', key='TreesByLimit', on='3', off='0', ini='engine', default='3', verdict=True, cpu=True)
+    rr.LEVERS['vg_cpu'] = dict(item=ITEM, section='D3D', key='TreesByLimit', on='3', off='0', ini='engine', default='3', verdict=True, cpu=False)     # the CPU share: amendment (3)
     vg.ON_RX = re.compile(r'trees by limit: on \(\[D3D\] TreesByLimit=3\)')
 
 
@@ -218,11 +227,14 @@ def main(argv=None):
             notes += [f'INVALID: {x}' for x in inval]
             kx, kn, ke, ku = rr.exit_kill(c, arm, 'vg_cpu')
             notes += [f'exit: {x}' for x in kn]
+            sh, sn = rr.cpu_share(tl, rr.aa_spans(arm))
+            facts['cpuShare'] = sh
+            notes.append(f'CPU share of the A/A {rr.f3(sh, 2, False)} of {sn} s (under {rr.CPU_SHARE_MIN:.2f} a missing gain is no answer)')
             st = s0 or gain(s)
+            if not s0 and st.startswith('PASS') and (sh is None or sh < rr.CPU_SHARE_MIN or ne < MIN_PAIRS):
+                st = f'NOT RESOLVED (gain not readable: CPU share {rr.f3(sh, 2, False)}, rule engaged in {ne} of {no} ON blocks)'
             facts['gain'] = st
-            if s['mean'] is not None and s['up'] is not None:
-                over = s['dn'] <= REF[1] and s['up'] >= REF[0]
-                notes.append(f'the old pin in this test: -0.900 ms [{REF[0]}, {REF[1]}]: the intervals {"overlap" if over else "do NOT overlap"}')
+            notes.append(f'the old pin, another PC state: -0.900 ms [{REF[0]}, {REF[1]}] on 2026-12-14 with Tobii GameHub running; the sizes are not compared')
             if facts.get('look') and not bad:
                 look = f' (LOOK: {facts["look"]})'
             if bad:
@@ -251,7 +263,7 @@ def main(argv=None):
     with open(os.path.join(a.run, f'readout-{ITEM}.json'), 'w', encoding='utf-8') as fh:
         json.dump({'item': ITEM, 'verdict': st, 'pin': facts, 'written': dt.datetime.now().isoformat(timespec='seconds')}, fh)
     for n in notes:
-        if n.startswith(('PIN', 'frame interval', 'render thread', 'the old pin')):
+        if n.startswith(('PIN', 'frame interval', 'render thread', 'CPU share', 'the old pin')):
             print('REPORT ' + n)
     print(f'VERDICT {ITEM}: {st}')
     return 0

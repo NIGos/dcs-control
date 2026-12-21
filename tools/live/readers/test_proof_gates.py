@@ -13,7 +13,7 @@ import readout_vbpinpack as vp, readout_fastrej as fr, readout_w11notes as w11, 
 import readout_smallex as sx, test_readout_verify2933 as tv   # noqa: E401,E402
 
 DAY, T0 = dt.datetime(2026, 12, 14), 14 * 3600
-GOOD = re.compile(r'^(\w+ )?(PASS|GO|CLEAN|EXACT|OK)\b')
+GOOD = re.compile(r'^(\w+ )?(PASS|GO|CLEAN|EXACT|OK)\b|^SMOKE .*\bWORKS\b')
 fails = passes = 0
 
 
@@ -87,11 +87,11 @@ def failing(j, row, what):
 # ------------------------------------------------------------------ every reader in use: nothing to read is never a pass
 ARMS = {'readout_rcsmoke.py': 'rcsmoke_rcs', 'readout_soak.py': 'soak_soak', 'readout_verify2933.py': 'verify2933_verify',
         'readout_verify_r12.py': 'verifyr12_verify', 'readout_stockall.py': 'stockall_sa', 'readout_vbpinpack.py': 'vbpinpack_vp1',
-        'readout_q41gain.py': 'q41gain_q41', 'readout_fastrej.py': 'fastrej_fr', 'readout_smallex.py': 'smallex_sx', 'readout_vbgate.py': 'vbgate_vg_cpu',
+        'readout_q41gain.py': 'q41gain_q41', 'readout_fastrej.py': 'fastrej_fr', 'readout_smallex.py': 'smallex_sx', 'readout_plean.py': 'plean_pl', 'readout_vbgate.py': 'vbgate_vg_cpu',
         'readout_fdmask.py': 'fdmask_fdm', 'readout_govfg.py': 'govfg_gov', 'readout_sfiltgpu.py': 'sfiltgpu_sgx', 'readout_w11notes.py': 'w11notes_w11v',
         'readout_srvtrim.py': 'srvtrim_st', 'readout_i34mon.py': 'i34mon_a', 'readout_reopen.py': 'reopen_a', 'readout_rtfi.py': 'rtfi_a',
         'readout_gpumap.py': 'gpumap_a', 'readout_water_heavy.py': 'water_a', 'readout_a2engage.py': 'a2engage_a2e_b', 'readout_i34mod.py': 'i34mod_ni1',
-        'readout_ctxlock_round.py': 'ctxlock_a', 'readout_pboost.py': 'pboost_a'}
+        'readout_ctxlock_round.py': 'ctxlock_a', 'readout_pboost.py': 'pboost_a', 'readout_keysmoke.py': 'keysmoke_ks'}
 for f, arm in ARMS.items():
     for what, setup in (('empty round', None), ('arm folder without any log', arm)):
         run = tempfile.mkdtemp(prefix='gates-'); os.makedirs(os.path.join(run, 'rig'))

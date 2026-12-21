@@ -1,0 +1,611 @@
+{
+ "name": "tcull_observer",
+ "item": "Compute cull of the distant trees, the observer, Germany ramp. Rule set before any flight: STOP (the cull is not built) if in F1 or in F2 the checks it would add cost the render thread more than 0.015 ms a frame, it recognises less than 80 % of the trees of the periphery views, the state at a batch it would cull is not as the design assumes in more than 1 % of the cases, a pass has more than 2.5 such batches, or a view has fewer than 100,000 trees. Also a FAIL: a list count that is not the draw's, unexpected arguments, a fault",
+ "written": "2026-12-15, before any flight of the item (dev/tree-cull). 0.015 = 0.038 (a fifth of the GPU time the cull saves on the ramp in F2, bench) - 0.023 (bench upper bound, cold, of everything that is not these checks). native/dcsqvcull/notes/tree-cull.md",
+ "description": "One start of fly-r12-tcull.ps1, frame generation and DLSS 5 on. The observer is switched on for F1, off, and on again for F2: each time it starts from nothing, so each view is judged by its own last 'tree cull total' line and one cannot cover for the other. cost_ms = the observer's own render-thread time per frame with trees (every 16th frame, timer floor off) + its share of the count read-back; shares are by DCS's own instance counts on every 32nd frame. Source of the fields: native/dcsqvcull/src/tree_cull_observe.h Format. A failed precondition is an instrument that did not see enough (TreesByLimit may have taken the trees' hook out), not a verdict on the cull.",
+ "logs": {
+  "module": {
+   "paths": [
+    "DcsQvCull.log",
+    "live-logs/DcsQvCull.log"
+   ],
+   "pick": "first"
+  },
+  "dcs": {
+   "paths": [
+    "dcs.log",
+    "live-logs/dcs.log"
+   ],
+   "pick": "first"
+  }
+ },
+ "preconditions": [
+  {
+   "id": "flying",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "the start reached FLY"
+  },
+  {
+   "id": "both_phases",
+   "log": "module",
+   "kind": "present",
+   "regex": "tree cull: observer on ",
+   "min": 2,
+   "max": 2,
+   "why": "the observer was started twice: once for F1, once for F2"
+  },
+  {
+   "id": "both_ended",
+   "log": "module",
+   "kind": "present",
+   "regex": "tree cull: observer off",
+   "min": 2,
+   "why": "and stopped after each"
+  },
+  {
+   "id": "f1_timed",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\btimed_frames=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 120
+   },
+   "why": "F1: at least 120 timed frames with trees"
+  },
+  {
+   "id": "f1_samples",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bsamples=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 400
+   },
+   "why": "F1: at least 400 draws read back"
+  },
+  {
+   "id": "f1_lost",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\blost_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 1
+   },
+   "why": "F1: at most 1 % of the sampled draws not read: they would be missing from the shares"
+  },
+  {
+   "id": "f1_counted",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bcounted_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 50
+   },
+   "why": "F1: the list's count could be compared for at least half of them"
+  },
+  {
+   "id": "f1_unverified",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bunverified=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F1: no packed draw of a sampled frame left without its comparison: they could all be the same fault"
+  },
+  {
+   "id": "f2_timed",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\btimed_frames=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 120
+   },
+   "why": "F2: at least 120 timed frames with trees"
+  },
+  {
+   "id": "f2_samples",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bsamples=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 400
+   },
+   "why": "F2: at least 400 draws read back"
+  },
+  {
+   "id": "f2_lost",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\blost_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 1
+   },
+   "why": "F2: at most 1 % of the sampled draws not read: they would be missing from the shares"
+  },
+  {
+   "id": "f2_counted",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bcounted_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 50
+   },
+   "why": "F2: the list's count could be compared for at least half of them"
+  },
+  {
+   "id": "f2_unverified",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bunverified=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F2: no packed draw of a sampled frame left without its comparison: they could all be the same fault"
+  }
+ ],
+ "assertions": [
+  {
+   "id": "f1_cost",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bcost_ms=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "gt": 0,
+    "le": 0.015
+   },
+   "why": "F1: RULE: above 0, at most 0.015 ms of the render thread a frame"
+  },
+  {
+   "id": "f1_recognised",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\brecognised_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 80
+   },
+   "why": "F1: RULE: at least 80 % of the trees, in the worse view"
+  },
+  {
+   "id": "f1_state_off",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bstate_off_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 1
+   },
+   "why": "F1: RULE: state not as assumed in at most 1 % of the batches, in the worse view"
+  },
+  {
+   "id": "f1_trees_min",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\btrees_min=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 100000
+   },
+   "why": "F1: RULE: at least 100,000 trees in the poorer view"
+  },
+  {
+   "id": "f1_served",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bserved_per_pass=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 2.5
+   },
+   "why": "F1: RULE: at most 2.5 batches a pass in the worse view: the price is for two"
+  },
+  {
+   "id": "f1_bad_count",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bbad_count=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F1: the list's count is the draw's instance count"
+  },
+  {
+   "id": "f1_bad_args",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bbad_args=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F1: 18 indices and no offsets in DCS's arguments"
+  },
+  {
+   "id": "f2_cost",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bcost_ms=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "gt": 0,
+    "le": 0.015
+   },
+   "why": "F2: RULE: above 0, at most 0.015 ms of the render thread a frame"
+  },
+  {
+   "id": "f2_recognised",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\brecognised_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 80
+   },
+   "why": "F2: RULE: at least 80 % of the trees, in the worse view"
+  },
+  {
+   "id": "f2_state_off",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bstate_off_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 1
+   },
+   "why": "F2: RULE: state not as assumed in at most 1 % of the batches, in the worse view"
+  },
+  {
+   "id": "f2_trees_min",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\btrees_min=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 100000
+   },
+   "why": "F2: RULE: at least 100,000 trees in the poorer view"
+  },
+  {
+   "id": "f2_served",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bserved_per_pass=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 2.5
+   },
+   "why": "F2: RULE: at most 2.5 batches a pass in the worse view: the price is for two"
+  },
+  {
+   "id": "f2_bad_count",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bbad_count=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F2: the list's count is the draw's instance count"
+  },
+  {
+   "id": "f2_bad_args",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bbad_args=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F2: 18 indices and no offsets in DCS's arguments"
+  },
+  {
+   "id": "no_fault",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: a fault|EXCEPTION|access violation",
+   "flags": "i",
+   "why": "no fault"
+  },
+  {
+   "id": "f1_cost_worst_window",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull window: v=2 .*\\bcost_ms=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "max",
+    "le": 0.015
+   },
+   "why": "F1: REPORT: the dearest 10 s",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "f1_recognised_worst_window",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull window: v=2 .*\\brecognised_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "min",
+    "ge": 80
+   },
+   "why": "F1: REPORT: the lowest 10 s (-1: no sample)",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "f1_bucket_changed",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bbucket_changed=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F1: REPORT: records whose bucket changed",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "f1_draws_gone",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total view: view=0 .*\\bfewer=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "F1: REPORT: left view: passes with fewer tree draws than the one before",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "f2_cost_worst_window",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull window: v=2 .*\\bcost_ms=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "max",
+    "le": 0.015
+   },
+   "why": "F2: REPORT: the dearest 10 s",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "f2_recognised_worst_window",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull window: v=2 .*\\brecognised_pct=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "min",
+    "ge": 80
+   },
+   "why": "F2: REPORT: the lowest 10 s (-1: no sample)",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "f2_bucket_changed",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total: v=2 .*\\bbucket_changed=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "F2: REPORT: records whose bucket changed",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "f2_draws_gone",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull total view: view=0 .*\\bfewer=(?P<v>-?[\\d.]+)",
+   "after": [
+    "tree cull: observer on ",
+    "tree cull: observer off",
+    "tree cull: observer on "
+   ],
+   "before": "tree cull: observer off",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "F2: REPORT: left view: passes with fewer tree draws than the one before",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "states_seen",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: .* state at a tree draw: .* NOT as assumed",
+   "why": "REPORT: no state object at a tree draw that the cull would refuse; the log names each",
+   "report": true
+  },
+  {
+   "id": "pixel_shaders",
+   "log": "module",
+   "kind": "present",
+   "regex": "tree cull: pixel shader \\d+ at a tree draw",
+   "max": 4,
+   "why": "REPORT: distinct pixel shaders at the batches; each needs its bytecode checked once",
+   "report": true
+  }
+ ]
+}

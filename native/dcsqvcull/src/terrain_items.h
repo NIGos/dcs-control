@@ -9,9 +9,9 @@
 // (exclusive of nothing: the item's whole work), each render call too (the view's loop, items plus the loop's own
 // work). The three vtables by RTTI name, the slot functions by their masked hashes, DX11Renderer vt[37] by its masked
 // hash and its switch table (resolve/manifest_gen.h kLeverTerrainItems / kLeverTerrainItemsIndirect), any build; the
-// slots written through the resolver's grants (slot_resolve.h). All three are render-stage functions (the parse with
-// the terrain zone check runs earlier, in the terrain update): kWrite, so forbid.h and the generator's zone_guard
-// refuse them should one ever lie in or call into the zone check.
+// slots written through the resolver's grants (slot_resolve.h). The first three belong to terrain_slots.h; this is its
+// observer. All are render-stage functions (the parse with the terrain zone check runs earlier, in the terrain update):
+// kWrite, so forbid.h and the generator's zone_guard refuse them should one ever lie in or call into the zone check.
 // Grouping: the pass the render thread is in (diag_kit.h dpass: G-buffer, cascades, flat shadows, other) and, in the
 // G-buffer, the view: DCS's own per-view depth target bound at the render call (each HMD view has its own persistent
 // depth texture, bound only inside its passes [M memory note dcs-depth-targets]). Review 3: the view is that texture's
@@ -31,7 +31,7 @@
 // Decision thresholds (REPORT.md B1), printed with the summary:
 //   G-buffer item mean >= 1.6 us  -> a G-buffer terrain recorder can pay (up to ~1.5 ms); below: NO-GO;
 //   focus views (2 + 3) loop >= 3.0 ms per frame, NET -> FocusTwin reopens; below: stays closed.
-// The timer floor (two back-to-back __rdtsc, measured at install) is printed; per-item means are given raw and with the
+// The timer floor (two back-to-back __rdtsc, their mean, measured at install) is printed; per-item means are given raw and with the
 // floor taken off. Review 3: the focus loop contains this instrument's own per-item work (two __rdtsc, the thread check,
 // the histogram), so the verdict uses the loop net of it: items timed in views 2 + 3 per frame x the per-item overhead
 // measured at install (ItemOverheadTicks: the item path around an empty call, against the empty call alone). The
@@ -39,6 +39,8 @@
 //
 // Included once from main.cpp (main/features.inc, after diag_kit.h) inside its anonymous namespace.
 #pragma once
+
+#include "scope_counters.h"  // [Diag] TerrainItemsScope: empty items that fill again, distant trees, draw order
 
 namespace titem {
 
@@ -108,16 +110,11 @@ struct Acc {
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-using TerrFn = void(__fastcall*)(void* self, int shading, void* ctx, uint32_t flags);
-using MatFn = void(__fastcall*)(void* mat, void* item, void* ctx, void* renderable);
+using tslots::MatFn;
+using tslots::TerrFn;
 using DrawFn = uint64_t(__fastcall*)(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f,
                                      uint64_t g);
-TerrFn g_terrOrig = nullptr;
-MatFn g_matOrig = nullptr, g_instOrig = nullptr;
 DrawFn g_indOrig = nullptr;
-void** g_terrSlot = nullptr;
-void** g_matSlot = nullptr;
-void** g_instSlot = nullptr;
 void** g_indSlot = nullptr;
 
 std::atomic<bool> g_on{false};
@@ -156,6 +153,8 @@ ID3D11Buffer* g_gather = nullptr;
 ID3D11Buffer* g_staging[kStaging] = {};
 std::vector<uint32_t> g_meta[kStaging];  // group << 28 | view << 24 | cls << 23 | item (23 bits)
 bool g_stPending[kStaging] = {};
+std::vector<scopec::Draw> g_stItems[kStaging];  // TerrainItemsScope: the items of that frame
+uint64_t g_stFrame[kStaging] = {};  // ... and its number; ~0: forgotten, its copy is not used
 uint64_t g_stSerial = 0;    // frames copied so far
 std::vector<uint32_t> g_curMeta;  // the open sampled frame's draws
 
@@ -207,18 +206,23 @@ void ReleaseBuffers() {
   if (g_gather) g_gather->Release(), g_gather = nullptr;
   for (auto*& s : g_staging)
     if (s) s->Release(), s = nullptr;
-  for (int i = 0; i < kStaging; ++i) g_stPending[i] = false, g_meta[i].clear();
+  for (int i = 0; i < kStaging; ++i) g_stPending[i] = false, g_meta[i].clear(), g_stItems[i].clear();
   g_curMeta.clear();
   g_bufReady = false;
 }
 
 // Render thread: finished copies are read (never waiting).
 void PollStaging() {
-  for (int i = 0; i < kStaging; ++i) {
+  for (int k = 0; k < kStaging; ++k) {
+    const int i = scopec::On() ? static_cast<int>((g_stSerial + k) % kStaging) : k;  // TerrainItemsScope: the oldest first, it compares one with the next
     if (!g_stPending[i]) continue;
     D3D11_MAPPED_SUBRESOURCE m{};
-    if (g_ctx->Map(g_staging[i], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) continue;
+    if (g_ctx->Map(g_staging[i], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) {
+      if (scopec::On()) break;
+      continue;
+    }
     CountEmpty(g_meta[i].data(), static_cast<const uint32_t*>(m.pData), g_meta[i].size(), g_acc);
+    if (scopec::On() && g_stFrame[i] != ~0ull) scopec::Read(g_stFrame[i], g_stItems[i], static_cast<const uint32_t*>(m.pData), scopec::g_acc);
     g_ctx->Unmap(g_staging[i], 0);
     g_stPending[i] = false;
     ++g_acc.readFrames;
@@ -226,37 +230,51 @@ void PollStaging() {
 }
 
 void NewFrame(uint64_t fc) {
+  g_map.Learn(g_ftex, g_fw, g_nf);  // the frame that ended: a clean four-view frame (re)learns the map
+  const bool scope = scopec::On();
+  bool mission = false;
+  const bool forget = scope && scopec::Boundary(fc, g_frame, g_map.learns, &mission);  // the frame that ended too
+  if (forget) {
+    for (uint64_t& f : g_stFrame) f = ~0ull;
+    if (mission) g_map.learnt = false;
+  }
   // The sampled frame that ends here goes to a staging buffer.
+  if (scope && g_sampled && g_curMeta.empty()) ++scopec::g_acc.blank;
+  if (scope && g_sampled && !g_curMeta.empty() && scopec::Predicated(g_ctx)) ++scopec::g_acc.lost, g_curMeta.clear();  // the copy could be dropped
   if (g_sampled && !g_curMeta.empty() && g_bufReady.load(std::memory_order_relaxed)) {
     const int s = static_cast<int>(g_stSerial % kStaging);
+    if (scope && g_stPending[s]) PollStaging();
     if (g_stPending[s]) {
       ++g_acc.lostFrames;  // not read back in time: dropped
+      if (scope) ++scopec::g_acc.lost;
       g_stPending[s] = false;
     }
     g_ctx->CopyResource(g_staging[s], g_gather);
     g_meta[s].swap(g_curMeta);
+    if (scope) g_stItems[s].swap(scopec::g_cur), g_stFrame[s] = forget ? ~0ull : g_frame;
     g_stPending[s] = true;
     ++g_stSerial;
   }
   g_curMeta.clear();
   if (g_bufReady.load(std::memory_order_relaxed)) PollStaging();
-  if (g_swapReq.load(std::memory_order_acquire) && !g_swapDone.load(std::memory_order_relaxed)) {
+  if (!g_swapDone.load(std::memory_order_acquire) && g_swapReq.load(std::memory_order_acquire)) {  // in this order: the worker clears the request first
     g_taken = g_acc;
     g_acc = Acc{};
+    if (scope) scopec::g_taken = scopec::g_acc, scopec::g_acc = scopec::Acc{};
     g_swapDone.store(true, std::memory_order_release);
   }
   g_frame = fc;
   ++g_acc.frames;
   const int every = g_emptyEvery.load(std::memory_order_relaxed);
   if (!g_bufReady.load(std::memory_order_relaxed) && g_createOnRt && every > 0) MakeBuffers();
-  g_sampled = every > 0 && g_bufReady.load(std::memory_order_relaxed) && fc % static_cast<uint64_t>(every) == 0;
+  g_sampled = every > 0 && g_bufReady.load(std::memory_order_relaxed) && (scope ? scopec::Sampled(fc) : fc % static_cast<uint64_t>(every) == 0);
   if (g_sampled)
     ++g_acc.sampledFrames;
   else
     ++g_acc.timedFrames;
-  g_map.Learn(g_ftex, g_fw, g_nf);  // the frame that ended: a clean four-view frame (re)learns the map
   g_nf = 0;
   g_itemSerial = 0;
+  if (scope) scopec::NewFrame(fc);
 }
 
 // The HMD view of the G-buffer render call: the bound depth texture looked up in the learnt map.
@@ -285,11 +303,11 @@ int ViewOfDsv() {
 
 inline bool OnRt() { return GetCurrentThreadId() == dpass::g_rt.load(std::memory_order_relaxed); }
 
-void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
-  if (!g_on.load(std::memory_order_relaxed) || !OnRt()) return g_terrOrig(self, shading, ctx, flags);
+void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
+  if (!g_on.load(std::memory_order_relaxed) || !OnRt()) return next(self, shading, ctx, flags);
   g_inHook.fetch_add(1, std::memory_order_relaxed);
   const uint64_t fc = perfgov::g_frames.load(std::memory_order_relaxed);
-  if (fc != g_frame) NewFrame(fc);
+  if (fc != g_frame && g_depth == 0) NewFrame(fc);  // never inside an item
   const int sg = g_group, sv = g_view;
   if (g_depth == 0) {
     g_group = GroupOf(dpass::g_cur);
@@ -297,7 +315,7 @@ void __fastcall TerrHook(void* self, int shading, void* ctx, uint32_t flags) {
   }
   ++g_depth;
   const uint64_t t0 = __rdtsc();
-  g_terrOrig(self, shading, ctx, flags);
+  next(self, shading, ctx, flags);
   const uint64_t dt = __rdtsc() - t0;
   --g_depth;
   if (g_depth == 0) {
@@ -320,19 +338,23 @@ inline void Account(Cell& c, uint64_t dt, bool sampled, double tscHz) {
     c.hist[b < 0 ? 0 : b >= kBins ? kBins - 1 : b]++;
   }
 }
-inline void Item(MatFn orig, int cls, void* mat, void* item, void* ctx, void* r) {
-  if (!g_on.load(std::memory_order_relaxed) || g_depth == 0 || g_inItem || !OnRt()) return orig(mat, item, ctx, r);
+void Item(MatFn orig, int cls, void* mat, void* item, void* ctx, void* r) {
+  if (!g_on.load(std::memory_order_relaxed) || !OnRt() || g_depth == 0 || g_inItem) return orig(mat, item, ctx, r);
   g_inItem = true;
   g_itemCls = cls;
+  const size_t at = g_curMeta.size();
   const uint64_t t0 = __rdtsc();
   orig(mat, item, ctx, r);
   const uint64_t dt = __rdtsc() - t0;
   g_inItem = false;
   ++g_itemSerial;
   Account(g_acc.c[g_group][g_view][cls], dt, g_sampled, g_tscHzLocal);
+  if (!scopec::On()) return;
+  const int col = scopec::ColOf(g_group, g_view);
+  if (g_sampled) scopec::Seen(g_ctx, item, cls, col, static_cast<uint32_t>(at));
+  else if (cls == 1 && col != scopec::kOther && scopec::Timed(g_frame)) scopec::Price(g_frame, item, col, dt, scopec::g_acc);
 }
-void __fastcall MatHook(void* mat, void* item, void* ctx, void* r) { Item(g_matOrig, 0, mat, item, ctx, r); }
-void __fastcall InstHook(void* mat, void* item, void* ctx, void* r) { Item(g_instOrig, 1, mat, item, ctx, r); }
+const tslots::Observer kObserver = {"terrain items", &Render, &Item};
 
 // DCS passes the place of a draw's arguments in 4-byte words (4 x it is the D3D call's offset: empty_skip2.h ArgsOf). Taken as bytes until
 // 2026-12-16: what was read were counts, base vertices and bucket numbers of other draws, so the empty figures of earlier logs are void.
@@ -341,9 +363,11 @@ inline uint64_t ArgsByteOffset(uint64_t e) { return static_cast<uint64_t>(static
 uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f,
                             uint64_t g) {
   const uint64_t ret = g_indOrig(r, a, b, c, d, e, f, g);
-  if (g_sampled && g_inItem && g_on.load(std::memory_order_relaxed) && OnRt()) {
+  if (g_on.load(std::memory_order_relaxed) && OnRt() && g_sampled && g_inItem) {
+    const int col = scopec::On() ? scopec::ColOf(g_group, g_view) : scopec::kOther;
     if (g_curMeta.size() >= kMaxDraws) {
       ++g_acc.overflow;
+      scopec::Drawn(g_ctx, col, false, false);
       return ret;
     }
     ID3D11Buffer* args = nullptr;  // argsObj + 0x20 = the ID3D11Buffer [V terrain recorder AfterDraw]
@@ -355,7 +379,10 @@ uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_
       D3D11_BOX box{off + 4, 0, 0, off + 8, 1, 1};
       g_ctx->CopySubresourceRegion(g_gather, 0, static_cast<UINT>(g_curMeta.size() * 4), 0, 0, args, 0, &box);
       g_curMeta.push_back(PackMeta(g_group, g_view, g_itemCls, g_itemSerial));
+    } else {
+      args = nullptr;
     }
+    scopec::Drawn(g_ctx, col, args != nullptr);
   }
   return ret;
 }
@@ -373,10 +400,9 @@ std::string ResolveIn(resolve::Engine& e, const uint8_t* etg, const uint8_t* dx,
   std::string line;
   const uint8_t* bases[rg::kModuleCount] = {};
   bases[rg::kedterrainGraphics41] = etg, bases[rg::kdx11backend] = dx;
-  if (const char* why = slotres::Lever(e, rg::kLeverTerrainItems, bases, &line)) return why;
-  out->terr = slotres::At(e, etg, rg::ETG_terrRender);
-  out->mat = slotres::At(e, etg, rg::ETG_metaMaterialRender);
-  out->inst = slotres::At(e, etg, rg::ETG_instancerRender);
+  slotres::Slot three[3];
+  if (const char* why = tslots::ResolveIn(e, etg, three, &line)) return why;
+  out->terr = three[0], out->mat = three[1], out->inst = three[2];
   out->ind = slotres::Slot{};
   if (empties) {
     if (const char* why = slotres::Lever(e, rg::kLeverTerrainItemsIndirect, bases, &line)) return why;
@@ -386,20 +412,50 @@ std::string ResolveIn(resolve::Engine& e, const uint8_t* etg, const uint8_t* dx,
     out->ind = slotres::At(e, dx, rg::DX_rendererIndirect);
     if (!out->ind.ok()) return "DX11Renderer vt[37] has no write grant";
   }
-  if (!out->terr.ok() || !out->mat.ok() || !out->inst.ok()) return "a terrain item slot has no write grant";
-  for (const slotres::Slot* x : {&out->terr, &out->mat, &out->inst, &out->ind})
-    if (x->slot && *x->slot != SlotOriginal(x->slot)) return "a terrain item slot is hooked already";
+  if (out->ind.slot && *out->ind.slot != SlotOriginal(out->ind.slot)) return "DX11Renderer vt[37] is hooked already";
   return "";
 }
 
-double TimerFloorTicks() {
-  uint64_t best = ~0ull;
-  for (int i = 0; i < 2000; ++i) {
+// What a pair of clock reads around a piece of work adds to it, on average. Not the smallest pair: on this PC's CPU the counter
+// moves in steps of 46-47 ticks (10 ns), a quarter of all back-to-back pairs read 1 tick, so the smallest is 0.2 ns and took
+// nothing off (smoke 2026-12-16: 0.052 ms read where about 0.040 was spent). Sums over many pieces need the mean (7.4 ns there).
+constexpr size_t kFloorPairs = 2000;
+constexpr double kFloorMin = 8, kFloorMax = 400;  // ticks: no x86 reads its clock twice in less; more is a disturbed run
+// One batch: the mean without the pairs that were interrupted; 0 = impossible.
+inline double FloorOf(std::vector<uint64_t>& v) {
+  if (v.empty()) return 0;
+  std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+  const uint64_t cut = std::max<uint64_t>(v[v.size() / 2], 1) * 5;
+  double sum = 0;
+  size_t n = 0;
+  for (uint64_t x : v)
+    if (x <= cut) sum += static_cast<double>(x), ++n;
+  const double m = sum / static_cast<double>(n);
+  return m >= kFloorMin && m <= kFloorMax ? m : 0;
+}
+inline void FloorPairs(std::vector<uint64_t>& v) {
+  volatile int sink = 0;
+  for (size_t i = 0; i < v.size(); ++i) {
+    for (size_t k = 0; k < i % 13; ++k) sink = sink + 1;  // not always at the same point of the counter's step
     const uint64_t a = __rdtsc();
     const uint64_t b = __rdtsc();
-    if (b - a < best) best = b - a;
+    v[i] = b - a;
   }
-  return static_cast<double>(best);
+}
+void (*g_floorPairs)(std::vector<uint64_t>&) = &FloorPairs;  // the tests plant their own
+constexpr const char* kNoFloor = "the timer floor cannot be measured (impossible readings): nothing timed";
+// The middle one of five possible batches, impossible ones repeated; 0 after 25 batches: the caller must refuse (kNoFloor).
+double TimerFloorTicks() {
+  std::vector<uint64_t> v(kFloorPairs);
+  double ok[5];
+  int n = 0;
+  for (int i = 0; i < 25 && n < 5; ++i) {
+    g_floorPairs(v);
+    if (const double m = FloorOf(v)) ok[n++] = m;
+  }
+  if (n < 5) return 0;
+  std::sort(ok, ok + 5);
+  return ok[2];
 }
 
 // The instrument's work per timed item, in ticks: the item path (thread check, two __rdtsc, Account) around an empty
@@ -428,18 +484,23 @@ double ItemOverheadTicks(double tscHz) {
   return best > 0 ? best : 0.0;
 }
 
-void Unhook() {
-  if (g_terrSlot) UnhookSlot(g_terrSlot, reinterpret_cast<void*>(g_terrOrig)), g_terrSlot = nullptr;
-  if (g_matSlot) UnhookSlot(g_matSlot, reinterpret_cast<void*>(g_matOrig)), g_matSlot = nullptr;
-  if (g_instSlot) UnhookSlot(g_instSlot, reinterpret_cast<void*>(g_instOrig)), g_instSlot = nullptr;
-  if (g_indSlot) UnhookSlot(g_indSlot, reinterpret_cast<void*>(g_indOrig)), g_indSlot = nullptr;
+bool Held() { return tslots::Held() && (!g_indSlot || tslots::Holds(g_indSlot, reinterpret_cast<void*>(&IndHook))); }  // every slot it looks on from
+// Worker: counting on, unless DCS began to close (QuiesceForExit) since the install's check.
+void Publish() {
+  g_on = true;
+  if (qvexit::g_exiting.load()) g_on = false;
 }
-
+bool g_leaving = false;  // worker: a call was still in at the last Uninstall; what it uses is kept until it has left
+bool Uninstall(int waitMs = 500);
 // Hooks in (the render thread starts counting at its next frame). Returns "" or why not.
-std::string Install(double tscHz) {
+std::string Install(double tscHz, bool scope = false) {
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!etg || !dx) return "edterrainGraphics41.dll / dx11backend.dll not loaded";
+  const tslots::Pin pin(etg, dx);
+  if (!pin.m[0] || !pin.m[1]) return "a module is being unloaded";
+  if (qvexit::g_exiting.load()) return "DCS is closing";
+  if (g_leaving && !Uninstall()) return "a call of the last run is still in";
   const bool empties = g_emptyEvery.load() > 0;
   Slots sl;
   std::string why;
@@ -449,47 +510,56 @@ std::string Install(double tscHz) {
   }
   if (!why.empty()) return why;
   g_tscHzLocal = tscHz;
+  if (scope && !empties) return "TerrainItemsScope needs the empty count (TerrainItemsEmptyEvery above 0)";
+  scopec::Reset(scope);
   g_floorTicks = TimerFloorTicks();
+  if (!g_floorTicks) return kNoFloor;
   g_itemOvhTicks = ItemOverheadTicks(tscHz);
   g_map = ViewMap{};
   g_nf = 0;
+  g_sampled = false;  // the last install may have ended inside a read frame
   g_dev = perfmon::DcsDevice();
   if (g_dev) {
     g_dev->GetImmediateContext(&g_ctx);
+    if (scope) scopec::g_uavs = g_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
     g_createOnRt = shadowinst::g_deviceSingleThreaded;
     if (empties && !g_createOnRt) MakeBuffers();
   }
-  g_terrOrig = reinterpret_cast<TerrFn>(*sl.terr.slot);
-  g_matOrig = reinterpret_cast<MatFn>(*sl.mat.slot);
-  g_instOrig = reinterpret_cast<MatFn>(*sl.inst.slot);
-  bool ok = slotres::Hook(sl.terr, reinterpret_cast<void*>(&TerrHook), nullptr) && (g_terrSlot = sl.terr.slot);
-  ok = ok && slotres::Hook(sl.mat, reinterpret_cast<void*>(&MatHook), nullptr) && (g_matSlot = sl.mat.slot);
-  ok = ok && slotres::Hook(sl.inst, reinterpret_cast<void*>(&InstHook), nullptr) && (g_instSlot = sl.inst.slot);
+  why = tslots::SetObserver(&kObserver);
+  if (!why.empty()) {
+    Uninstall();
+    return why;
+  }
+  bool ok = true;
   if (ok && empties && g_ctx) {
     g_indOrig = reinterpret_cast<DrawFn>(*sl.ind.slot);
-    ok = slotres::Hook(sl.ind, reinterpret_cast<void*>(&IndHook), nullptr) && (g_indSlot = sl.ind.slot);
+    ok = !qvexit::g_exiting.load() && slotres::Hook(sl.ind, reinterpret_cast<void*>(&IndHook), nullptr) && (g_indSlot = sl.ind.slot);
   }
   if (!ok) {
-    Unhook();
+    Uninstall();
     return "a vtable slot could not be written";
   }
   g_acc = Acc{};
   g_frame = ~0ull;
-  g_on = true;
+  Publish();
   return "";
 }
 
-// Hooks out, render thread drained, D3D objects released (worker or shutdown).
-void Uninstall() {
+// Hooks out, then, once every call has left, the D3D objects released (worker or shutdown). False: a call is still in after waitMs;
+// nothing it uses is released, and the next Uninstall or Install tries again.
+bool Uninstall(int waitMs) {
   g_on = false;
-  Unhook();
-  for (int i = 0; i < 500 && g_inHook.load() != 0; ++i) Sleep(1);
-  Sleep(20);  // a thread between the slot read and g_inHook's increment
+  if (tslots::Holds(g_indSlot, reinterpret_cast<void*>(&IndHook))) UnhookSlot(g_indSlot, reinterpret_cast<void*>(g_indOrig));  // else another part's now
+  g_indSlot = nullptr;
+  g_leaving = !tslots::RemoveObserver(&kObserver, waitMs) || g_inHook.load() != 0;  // IndHook works only inside an item call of the observer
+  if (g_leaving) return false;
   ReleaseBuffers();
+  scopec::Reset(false);
   if (g_ctx) g_ctx->Release(), g_ctx = nullptr;
   if (g_dev) g_dev->Release(), g_dev = nullptr;
   g_swapReq = false;
   g_swapDone = false;
+  return true;
 }
 
 // ---------------------------------------------------------------------------

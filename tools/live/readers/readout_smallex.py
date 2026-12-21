@@ -39,6 +39,8 @@ now called "no visible loss" (2 % tolerance), see its amendment of the same day.
 import os
 import re
 import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no timing verdict on a background flight)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datetime as dt  # noqa: E402

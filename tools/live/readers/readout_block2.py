@@ -187,13 +187,30 @@ def others_base(tl):
     return _BASE[k]
 
 
+def stalls_in(arm, s, e):
+    """Rule of 2026-12-16 (TEST-METHOD.md 3.5, #7), before any flight it applies to: a window that holds a stand-still of DCS is dirty, and
+    its pair drops out. The stand-stills are the rig's (run.json hitches: no new perf line for three of its intervals, then frames again within 60 s;
+    longer = a hang, the arm ends); each from its last perf line to the moment DCS went on."""
+    out = []
+    for h in rb.run_json(arm).get('hitches') or []:
+        if not isinstance(h, dict) or not h.get('seen'):
+            continue
+        seen = rb.naive(h['seen'])
+        m = re.search(r'newest perf line (\d+) s old', str(h.get('why') or ''))
+        a, z = seen - dt.timedelta(seconds=int(m.group(1)) if m else 10), seen + dt.timedelta(seconds=float(h.get('goesOnAfterSec') or 0))
+        if a <= e and z >= s:
+            out.append(f'DCS stood still {(z - a).total_seconds():.0f} s at {a:%H:%M:%S}')
+    return out
+
+
 def dirty(tl, s, e, arm=None, mark=None):
     """The window's outside causes, [] when clean:
       - the user active from rb.USER_LEAD_S (30 s) before the window's mark (default: s - SETTLE) to its end (steps.log
         "note: the user was active N s ago", ab_verdict's rule; needs arm) (audit I2);
       - other processes over the arm's baseline + OTHERS_OVER points in a perf line (audit M2; without a baseline:
         >= OTHERS_FIXED %);
-      - a perf line with governor != 0."""
+      - a perf line with governor != 0;
+      - a stand-still of DCS in it (stalls_in, 2026-12-16)."""
     why = []
     if arm:
         u = rb.user_in(arm, mark if mark is not None else s - dt.timedelta(seconds=SETTLE), e)
@@ -212,6 +229,7 @@ def dirty(tl, s, e, arm=None, mark=None):
         nf = rb.dcs_not_front(arm, s, e)
         if nf:
             why.append(nf)
+        why += stalls_in(arm, mark if mark is not None else s, e)
     return why
 
 

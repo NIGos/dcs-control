@@ -169,6 +169,19 @@ void OnRtChange();
 void AddSelf(uint64_t ticks);
 }  // namespace fbud
 
+namespace town {  // terrain_own.h ([OwnCensus] On): the frame boundary
+void OnFrame(uint64_t t);
+void OnPass(const void* pass, bool begin, int depth);
+}
+
+namespace scopec {  // scope_counters.h ([Diag] TerrainItemsScope): which cascade runs
+void OnPass(const void* pass, bool begin, int depth);
+}
+
+namespace thold {  // terrain_hold.h ([TerrainHold] On): the frame boundary
+void OnFrame(uint64_t t);
+}
+
 namespace dpass {
 
 enum Bucket : int {
@@ -311,6 +324,8 @@ int BucketOf(const void* pass) {
 constexpr uint32_t kUserBox = 1, kUserMarks = 2, kUserItems = 4;
 constexpr uint32_t kUserContract = 8;  // contract_frame.h ([Contract] Enable)
 constexpr uint32_t kUserBudget = 16;   // fbud ([Log] FrameBudget): top-level passes only
+constexpr uint32_t kUserOwn = 64;      // town ([OwnCensus] On): the frame boundary and the current pass
+constexpr uint32_t kUserHold = 32;     // thold ([TerrainHold] On): the frame boundary and the current pass
 std::atomic<uint32_t> g_users{0};
 
 // Render thread state.
@@ -368,6 +383,8 @@ void OnBoundary(void* pass, bool begin, int depth) {
     g_cur = nb;
   }
   if (users & kUserContract) fct::OnPass(pass, begin, depth, t0);
+  if (users & kUserOwn) town::OnPass(pass, begin, depth);
+  if (users & kUserItems) scopec::OnPass(pass, begin, depth);
   TakeSelf(t0);
 }
 
@@ -1032,6 +1049,8 @@ void OnFrame(uint64_t t, uint64_t fc) {
   fmark::OnFrame(t, fc);
   if (g_users.load(std::memory_order_relaxed) & kUserContract) fct::OnFrame(t, fc);
   fbud::OnFrame(t);  // off: drops its open frame (one load)
+  if (g_users.load(std::memory_order_relaxed) & kUserOwn) town::OnFrame(t);
+  if (g_users.load(std::memory_order_relaxed) & kUserHold) thold::OnFrame(t);
 }
 void OnTransition(int from, int to, uint64_t t) {
   if (bbox::g_on.load(std::memory_order_relaxed)) bbox::OnTransition(from, to, t);

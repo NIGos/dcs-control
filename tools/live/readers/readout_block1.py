@@ -19,6 +19,8 @@ Exit 0 when the summary was written.
 AMENDMENT 2026-12-14 evening (test audit; labelled; no limit changed): g9 needs at least one copy; instr judges the ON blocks only (no fallback to every window).
 """
 import argparse, datetime as dt, glob, json, os, re, statistics, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (ends a timing reader that is given a background flight)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VRX = re.compile(r'= ([+-][\d.]+) (ms|% of frames|% of s|fps)? ?\[CI 95 % ([+-][\d.]+)\.\.([+-][\d.]+)\].*?MDE ([\d.]+).*?-> '

@@ -351,6 +351,12 @@ def exit_row(arm, run, dcs_logs):
 def outcome(arm, st):
     """st, or NOT FLOWN for a FAIL of a start without run.json whose steps.log has no DCS start (AMENDMENT 2026-12-14)."""
     ls = [x for x in rb.lines(os.path.join(os.path.dirname(arm), 'steps.log')) if os.path.basename(arm) in x]
+    bg = rb.bgrule.record(arm)
+    err = str(rb.run_json(arm).get('error') or '')
+    if bg and err.startswith('background: '):   # 2026-12-16: the pilot's stop or low memory ended it: no verdict on the package
+        return f'INVALID ({err})'
+    if bg:
+        st += ' (background)'
     return 'NOT FLOWN' if 'FAIL' in st and ls and not rb.run_json(arm) and not any(' DCS started pid ' in x for x in ls) else st
 
 

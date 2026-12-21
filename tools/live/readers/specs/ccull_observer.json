@@ -1,0 +1,460 @@
+{
+ "name": "ccull_observer",
+ "item": "Compute cull of the periphery terrain, step one: the observer. Rule set before any flight: STOP (no GPU replacement is written) if the observer costs the render thread more than 0.032 ms in a heavy frame (a reading from 0.024 to 0.040 ms is undecided: that start is flown once more, and two undecided readings are judged by their mean), or if it recognises less than 80 % of the triangles of the main terrain shader. Also a FAIL, because the lever could then draw something wrong: state noted differently from d3d11's, a vertex buffer rewritten in place, pipeline state that changes unseen inside the run, a fault",
+ "written": "2026-12-15, before any flight of the item (dev/compute-cull-proto). Limit changed the same day, also before any flight: 0.03 -> 0.032 ms. 0.03 was chosen, not derived; 0.032 = 0.06 (the whole lever: a fifth of the 0.31 ms of GPU it saves in the dense F2 scene) - 0.028 (bench upper bound of everything that is not the observer). native/dcsqvcull/notes/compute-cull.md, Price limit. Coverage changed 2026-12-15 too, after a key smoke that did not read (round 20261215-1757: no surface draw seen) and before any valid flight: the 80 % are counted on the main terrain shader alone (main_pct), not on every shader with terrain vertex buffers (coverage_pct, now a report). Reason: the lever replaces only that shader's draws, and the bench gain behind the GO was measured on them only (make_scene.py keeps the one shader pair with most triangles); in the recorded frames it has 80-81 % of all terrain triangles in dense F2, so the old count could fail by definition. Undecided band added 2026-12-16, before any valid flight: under 0.024 ms passes, over 0.040 fails, from 0.024 to 0.040 the start is repeated once; a second reading outside the band decides, two inside it: their mean against 0.032. Reason: KNOWN WEAKNESS, the clock is calibrated once at the observer's start and jumped by about 0.016 ms between bench runs (8dfd03b0, 12-16) while the wall time did not; the clock is not changed now. Bench rule, written the same day after that run: DCS's order with the split filter decides (the filter is on by default in DCS); the other orders are reports",
+ "description": "Read by readout_ccull.py (the generic reader refuses the band below). One start of fly-r12-ccull.ps1 (-Mission low or heavy; each mission is read by itself and both must PASS); UNDECIDED: once more with -First <round>. [D3D] ComputeCull=1, ComputeCullLogSec=10. The verdict reads the last 'compute cull total' line: cost_heavy_ms = the observer's own render-thread time per frame with at least 4 million surface triangles in the two periphery views, every 16th frame timed, timer floor taken off, one forwarded call put on per call; main_pct = triangles of the main terrain shader (the one that drew most in the whole-pass frames before) that the lever could change / all its triangles; coverage_pct = the same over all terrain shaders; both from windows that stay open for the whole G-buffer pass on every 64th frame. Source of the fields: native/dcsqvcull/src/compute_cull_observe.h Format. A FAIL of a 'window' or 'deep' precondition is an instrument that did not see enough, not a verdict on the lever.",
+ "undecided": {
+  "id": "cost_heavy",
+  "from": 0.024,
+  "to": 0.04,
+  "limit": 0.032
+ },
+ "logs": {
+  "module": {
+   "paths": [
+    "DcsQvCull.log",
+    "live-logs/DcsQvCull.log"
+   ],
+   "pick": "first"
+  },
+  "dcs": {
+   "paths": [
+    "dcs.log",
+    "live-logs/dcs.log"
+   ],
+   "pick": "first"
+  }
+ },
+ "preconditions": [
+  {
+   "id": "flying",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "the start reached FLY"
+  },
+  {
+   "id": "observer_on",
+   "log": "module",
+   "kind": "present",
+   "regex": "compute cull: observer on ",
+   "why": "the observer was installed"
+  },
+  {
+   "id": "heavy_timed",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\btimed_heavy=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 100
+   },
+   "why": "at least 100 timed heavy frames"
+  },
+  {
+   "id": "deep_windows",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bdeep_windows=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 60
+   },
+   "why": "at least 60 whole-pass windows for the coverage"
+  },
+  {
+   "id": "unseen",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bunseen_pct=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 2
+   },
+   "why": "at most 2 % of the passes refused, stood down or lost: the coverage says nothing about them"
+  },
+  {
+   "id": "deep_lost",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bdeep_lost_pct=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 20
+   },
+   "why": "at most 20 % of the whole-pass windows lost"
+  }
+ ],
+ "assertions": [
+  {
+   "id": "cost_heavy",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bcost_heavy_ms=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 0.04
+   },
+   "why": "RULE: at most 0.032 ms of the render thread per heavy frame; one reading fails over 0.040, passes under 0.024, and is undecided between (\"undecided\" above)"
+  },
+  {
+   "id": "coverage",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bmain_pct=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 80
+   },
+   "why": "RULE: at least 80 % of the main terrain shader's triangles"
+  },
+  {
+   "id": "shadow_b0",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bbad_b0=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "the constant buffer noted is the one bound"
+  },
+  {
+   "id": "shadow_srv",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bbad_srv=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "the vertex buffers noted are the ones bound"
+  },
+  {
+   "id": "shadow_ib",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bbad_ib=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "the index buffer noted is the one bound"
+  },
+  {
+   "id": "vb_changed",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total pool: .*\\bvb_changed=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "no pooled vertex buffer was rewritten in place (its boxes would be wrong)"
+  },
+  {
+   "id": "vb_reads",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total pool: .*\\bvb_reads=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 20
+   },
+   "why": "the re-reads ran (two readings are needed to see a change)"
+  },
+  {
+   "id": "state_reads",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\breads=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 1000
+   },
+   "why": "the pipeline state was read at the main run (once per view and frame, again after any other draw)"
+  },
+  {
+   "id": "state_moved",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bmoved=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "no state changed between two draws of the main run where the lever would not look: it would draw with the wrong one"
+  },
+  {
+   "id": "state_topology",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\btopology=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with no triangle list; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_hull",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bhull=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with hull shader; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_domain",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bdomain=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with domain shader; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_geometry",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bgeometry=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with geometry shader; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_fill",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bfill=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with not solid; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_conservative",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bconservative=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with conservative raster; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_samples",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bsamples=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with more than one sample or a forced count; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_viewport",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bviewport=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with viewport not at 0,0 with the size of the target; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "state_frame",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bframe=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: reads with camera constants (b10, b11) missing, exchanged or written after the first draw of the run; such draws stay stock and count against the coverage",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "no_fault",
+   "log": "module",
+   "kind": "absent",
+   "regex": "compute cull: a fault|EXCEPTION|access violation",
+   "flags": "i",
+   "why": "no fault"
+  },
+  {
+   "id": "clock_floor",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull: observer on .*\\btimer floor (?P<v>-?[\\d.]+) ns",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "REPORT: the clock's calibration at this start: ns taken off each timed piece; compare the starts",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "clock_call",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull: observer on .*\\bforwarded call (?P<v>-?[\\d.]+) ns",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "REPORT: the same: ns put on for each forwarded call",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "cost_all",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bcost_ms=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "REPORT: every timed frame",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "cost_worst_window",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull window: v=1 .*\\bcost_heavy_ms=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "max",
+    "le": 0.032
+   },
+   "why": "REPORT: the dearest 10 s",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "coverage_all_shaders",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bcoverage_pct=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "REPORT: the share over all terrain shaders (the rule until 2026-12-15); recorded frames allow at most about 80 % in dense F2, 85 % in dense F1",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "main_share",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total: v=1 .*\\bmain_share_pct=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 50
+   },
+   "why": "REPORT: the main shader's part of all terrain triangles (recorded frames: 80 % dense F2, 85 % dense F1, 59 % ramp F1). Under 50: main_pct speaks of a small part, read it with this",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "camera_mappable",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total state: .*\\bcamera_mappable=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: windows whose camera constants are in mappable buffers; if any, the lever must also watch Map",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "coverage_worst_window",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull window: v=1 .*\\bmain_pct=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "min",
+    "ge": 80
+   },
+   "why": "REPORT: the lowest 10 s (-1 = no whole-pass window in it); the head turns in one part of the flight",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "pool_max",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total pool: .*\\bmax_mb=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "le": 192
+   },
+   "why": "REPORT: pool and output buffer, MB (cap 192)",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "new_patches",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total pool: .*\\bnew_per_s=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "max",
+    "ge": 0
+   },
+   "why": "REPORT: new patches a second, most in 10 s of the whole start so far",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "refused",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull total pool: .*\\brefused=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "REPORT: patches refused at the cap",
+   "report": true,
+   "if_none": "NO DATA"
+  }
+ ]
+}

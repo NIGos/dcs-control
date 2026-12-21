@@ -5,11 +5,13 @@
 # leg 1, mission restart (rig 'restart' step), leg 2, restart, leg 3; F2 / F1 at the start and at the end; clean close.
 # readout_rcsmoke.py (pre-registered in its docstring): SMOKE PASS only when every required row holds. Closes "A1 worker across
 # starts" (worker evaluations in every leg, failures 0). ~9 min of flight + the start.
-#   pwsh -NoProfile -File fly-r12-rcsmoke.ps1 [-Trial <package>] [-PreflightOnly] [-DryRun] [-Force]
+#   pwsh -NoProfile -File fly-r12-rcsmoke.ps1 [-Trial <package>] [-MenuStart] [-Background] [-PreflightOnly] [-DryRun] [-Force]
+# -MenuStart (2026-12-16): DCS starts as a pilot starts it, leg 1 is loaded from the main menu (the rig's menuStart).
 param([string]$Trial = 'E:\Storage\Code Projects\DCSControl\artifacts\fable-audit-2026-12-07\trial-r12',
-  [string]$Commit = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+  [string]$Commit = '', [switch]$MenuStart, [switch]$Background, [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 # 2026-12-13: -Commit <sha prefix> = the package's release-manifest commit (cand-r12e and later), as fly-r12-stock.ps1.
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
+$BackgroundNeed = @{ privateMb = 29400; gpuMb = 18400 }   # -Background (2026-12-16): the rule judges lines, legs and the exit, not milliseconds; the most seen: 29,326 and 18,386 MB
 if ($Commit) { $R12Commit = $Commit }
 $Item = 'rcsmoke'
 $Mission = Join-Path $Main 'artifacts\release-matrix\missions\qvbench_i23_f16_ap_map.miz'

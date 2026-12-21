@@ -19,7 +19,7 @@ for ($t = 0; $t -lt 120; $t++) {
   Start-Sleep 25
 }
 if (Test-Path $lock) { throw "quiet.lock held: $(Get-Content $lock -TotalCount 1)" }
-$took = Enter-QuietLock -What 'cb_upload_bench x2' -Owner 'a6-repeat' -ExpectedMinutes 30 -TimeoutSec 1800 -LockPath $lock
+$took = Enter-QuietLock -What 'cb_upload_bench x2' -Owner 'a6-repeat' -ExpectedMinutes 30 -LimitMinutes 60 -TimeoutSec 1800 -LockPath $lock
 try {
   foreach ($i in 1, 2) {
     $out = Join-Path $lane "a6_repeat_$i.txt"

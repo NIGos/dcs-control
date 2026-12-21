@@ -1,0 +1,1264 @@
+// [RtMeasure] EmptyItemsSkip=1 (developer ini, default 0; notes/empty-items.md, "The saving, measured"): what does leaving out the proven empty terrain
+// items save? A measurement, no lever: it knows one camera cell of one start, leaves items out in blocks of a few seconds and ends by itself.
+// Needs [RtMeasure] EmptyOracle=1 (its hooks see DCS's uploads and the start of every culling chain; it records nothing meanwhile) and
+// EmptyItemsSkipList=<file> (empty_item_list.h), made from recordings of this start.
+//
+// What DCS's item call does (MetaMaterial_Instancer2 vt[8], 0xb4180 of edterrainGraphics41 2.9.33; read function by function 2026-12-16), and what
+// becomes of it when the call is left out:
+//   reads the item's number for this pass, the instance manager's table and bits     pure getters; the same words are read here
+//   returns at once for a missing technique, number or count                         not left out: DCS makes the call
+//   fills the shader's variables: parameters, buffers, textures                      the next item that draws fills its own; checked (below)
+//   setTexture first asks the texture for streaming (DX11Texture vt[23], size 0)     made here: same textures, read from the item now, same order
+//   its view getter takes over a finished load of the texture (0x49ca0)              an item with such a texture is not left out
+//   the technique's record of what to unbind, made when it first ends                made when DCS first ends it: later, not otherwise
+//   FX Apply, vertex and index buffers, draws with no instance                       left out: nothing is drawn
+//   the state it leaves to what follows                                              only an item that stands in front of another seen one in DCS's list is
+//       left out. The list also holds materials of classes whose call is not seen here (VertInstancer2, Instancer21, Compute2 and others); such a one
+//       may keep what the item in front of it set (index buffer, blend, raster), so that item is DCS's, and so is the last of the list. The tests by
+//       which DCS's loop passes over an item are read as the loop reads them (FateOf; none of the functions is protected); where one is a call, not
+//       read here, the item behind that one must be of a seen class too, and so on. Should DCS still pass over the one behind, the call left out last is made when the loop is done, if nothing was applied after it: behind the loop 0x12c6e0
+//       only counts, and ends two scopes whose end is an empty function (0x144e0); context and view (the dispatcher's own objects, asked for once a
+//       call) and item (the renderable's list) outlive it. If an unseen item was applied after it (the Apply hook sees that), it is not made any more:
+//       counted as cut=. In round 20261217-0523 the call was made behind such items: another state at the end.
+//   no counter, no allocation kept, no list changed
+// Refused per item: another binder class, a getter parameter, another texture class, a place the list does not call empty. All by reading; DCS's
+// functions called: the getters DCS's own item call starts with, once a render call, and the textures' request.
+//
+// Off for a whole chain (empty_item_guard.h sees what DCS writes and what each producer reads): camera further than 25 m from the recorded ones, another
+// origin, zoom or projection; a parser with another layout of the instances; a block the proof did not know, or one written to since the recordings began,
+// in the block table or in its instances, until the proof's own test of its new content says it can fill no proven place; a table written to or exchanged, another recording's list; another producer of the chain of a shape, a list or an
+// object type the proof does not cover. Then every item is DCS's.
+// Off at once, for the session: a mission event, StreamDedupe off, the guard's end, EmptyOracle off or a lever beside it, a fault, a count other than 0
+// read back under an item left out (every place, one frame in 8 without a fixed step), one difference in the check. A place whose type in DCS's table is
+// not the one of its first look is DCS's. Off with the key or the kill switch; the key starts it again from the first check.
+//
+// First the control: each terrain call there is (by pass, shading and number; one a frame) made twice as DCS does it. If those two differ, a difference says nothing: the end, and no verdict.
+// The check, before the first block and after the last, at most 45 s: each terrain call there is, in 4 rounds, is made twice in its frame into the same targets, first with
+// items left out, then as DCS does it (the frame keeps the second). Equal to the bit: every command, binding, constant and argument of every item
+// drawn in both, all colour targets and the depth with stencil, and the state at the end (shaders, blend, depth, raster, input assembler). Of items of
+// classes not seen here: how many passes they applied, the images and the state at the end.
+// Texture, constant and sampler slots that differ at the end are counted: a later pass binds all it reads. Not seen by it: what an item left out
+// in one call does to the next call; there the second making stands in, which starts from the first one's leftovers.
+//
+// Time: the whole render call, clocked around DCS's function on both sides. With items left out that holds the lookup, the requests and the late last
+// call. Added to that side: the time of the hooks that see uploads and chains, with the test of camera and blocks (too high: they do more), and what
+// the Apply hook would have cost for the items left out: DCS's side pays it for them.
+//
+// The zone check and the functions next to the decoder are not read, hooked or called: docs/ROBUSTNESS.md has the evidence for the slots used.
+// Render thread but for Tick and what it calls. Included once from main.cpp (main/features.inc) after terrain_hold.h, inside its anonymous namespace.
+#pragma once
+
+#include "empty_item_list.h"
+
+namespace eiskip {
+
+using tslots::MatFn;
+using tslots::TerrFn;
+
+// ---------------------------------------------------------------------------
+// The plan of a start: 4 blocks without, then 8 x (with, without, without, with)
+// ---------------------------------------------------------------------------
+constexpr int kNoise = 4, kQuads = 8, kBlocks = kNoise + kQuads * 4;
+constexpr double kBlockSec = 4.0, kSettleSec = 0.5;
+constexpr int kRounds = 4, kCheckEvery = 7;  // each call in 4 rounds, one a frame, 7 frames apart: the cascades are not all drawn in every frame
+constexpr uint64_t kAbsent = 30;  // a call that no frame had for so long belongs to no round: the rare 30th of a frame
+constexpr int kTries = 10;  // a call of a judged pass whose chain the list may not be used for is asked again so often in a round (a block is judged within a second)
+constexpr double kControlSec = 15, kCheckSec = 45;  // a check that takes longer ends the start: the second look comes 70 s after the key
+inline bool BlockOn(int b) { return b >= kNoise && ((b - kNoise) % 4 == 0 || (b - kNoise) % 4 == 3); }
+
+enum Phase : int { kOff, kCheck, kWaitBlocks, kBlocksRun, kWaitCheck, kCheck2, kDrain, kDone };  // kDrain: the last copies are read
+enum Refuse : int { kGo, kPlace, kIdle, kNumber, kShader, kTexture, kSwap, kBehind, kFault, kRefuses };  // kIdle: DCS's call would draw nothing anyway; kBehind: what stands behind it in DCS's list is not seen here
+
+// ---------------------------------------------------------------------------
+// DCS's objects, read only
+// ---------------------------------------------------------------------------
+template <typename T>
+inline T Rd(const void* p, size_t off) {
+  T v;
+  memcpy(&v, static_cast<const uint8_t*>(p) + off, sizeof(v));
+  return v;
+}
+constexpr int kMaxTex = 24;
+constexpr int kTechs = 37;  // techniques of a material (+8, 0xb8630) and numbers of an item (+0x108, 0xb3e60); the cascades are 20
+struct Req {  // one texture parameter of a shader: where the item has it
+  uint32_t sub, arr, el;
+  bool pair;  // a view number in front of the texture
+};
+struct Plan {
+  const uint8_t* head = nullptr;
+  const uint8_t* first = nullptr;
+  bool ok = false;
+  std::vector<Req> req;
+};
+trec::Env g_env;
+const void* g_vtMgr = nullptr;
+std::unordered_map<const void*, Plan> g_plans;  // by shader (MetaShaderImpl2)
+int PlanRaw(uint8_t* impl, trec::ShaderPlan& p) {
+  __try {
+    return trec::BuildShaderPlanRaw(g_env, impl, p);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return trec::kGFault;
+  }
+}
+const Plan& PlanOf(uint8_t* impl, const uint8_t* head, const uint8_t* first) {
+  Plan& p = g_plans[impl];
+  if (p.head == head && p.first == first) return p;
+  p = Plan{};
+  p.head = head, p.first = first;
+  trec::ShaderPlan sp;
+  if (PlanRaw(impl, sp) != trec::kGOk) return p;
+  for (uint32_t i = 0; i < sp.b.size(); ++i)
+    for (const trec::ParamPlan& q : sp.b[i].params)
+      if (q.kind >= 2) p.req.push_back(Req{i, q.off, static_cast<uint32_t>(q.idx) * q.size, q.kind == 2});
+  p.ok = p.req.size() <= static_cast<size_t>(kMaxTex);
+  return p;
+}
+
+struct Pass {  // what stays the same for the items of one render call
+  const void* ctx = nullptr;       // the object DCS hands to the item calls
+  const uint8_t* rc = nullptr;     // its pass
+  int tech = -1;
+  const uint8_t* table = nullptr;  // [type, row, base, place] per number and level, three levels a number
+  size_t rows = 0;
+  const uint32_t* loaded = nullptr;  // a bit per type
+  ID3D11Buffer* args = nullptr;
+};
+using GetFn = void*(__fastcall*)(const void*);
+using IntFn = int(__fastcall*)(const void*);
+void* (*g_dispatch)() = nullptr;  // edterrainGraphics41's exported getter
+inline void* VCall(const void* o, int slot) { return Rd<void*>(Rd<const void*>(o, 0), static_cast<size_t>(slot) * 8); }
+bool PassRaw(const void* ctx, Pass& p) {
+  __try {
+    p.ctx = ctx;
+    p.rc = Rd<const uint8_t*>(ctx, 0x370);
+    if (!p.rc) return false;
+    p.tech = reinterpret_cast<IntFn>(VCall(p.rc, 0))(p.rc);
+    const void* d = g_dispatch();
+    if (!d || p.tech < 0 || p.tech >= kTechs) return false;
+    const void* m = reinterpret_cast<GetFn>(VCall(d, 11))(d);
+    if (!m || Rd<const void*>(m, 0) != g_vtMgr) return false;
+    auto* b = Rd<const uint8_t*>(m, 0xe0);
+    auto* e = Rd<const uint8_t*>(m, 0xe8);
+    if (!b || e < b) return false;
+    p.table = b, p.rows = static_cast<size_t>(e - b) / 48;
+    p.loaded = Rd<const uint32_t*>(Rd<const void*>(m, 0x210), 0);
+    const void* a = Rd<const void*>(m, 0x370);
+    p.args = a ? Rd<ID3D11Buffer*>(a, 0x20) : nullptr;
+    return p.loaded && p.args;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+// DCS's list, as terrain_ahead.h has it: groups of records, an item in each.
+struct Walk {
+  const uint8_t* self = nullptr;
+  const uint8_t* view = nullptr;  // DCS's view object, as the loop hands it to the items
+  int shading = 0;
+  uint32_t levels = 0;         // of the items this run of the loop draws, a bit each (item +0x24)
+  size_t group = 0, next = 0;  // the first record not passed yet
+};
+// DCS runs its loop once for each entry of the renderable's list of levels, with that level's bit, or once for all levels when there is none
+// (0x12e3e0; read as terrain_count.h does). False: several runs, which one walk of the list cannot follow, or not read.
+bool Levels(const uint8_t* self, uint32_t* levels) {
+  __try {
+    const int64_t v = Rd<int64_t>(self, 0x810);
+    const auto* first = v < 0 ? self + 0x790 : Rd<const uint8_t*>(self, 0x790);
+    const int64_t n = v < 0 ? (v == -0x21 ? 0 : -v) : (Rd<const uint8_t*>(self, 0x798) - first) / 4;
+    if (n < 0 || n > 1) return false;
+    *levels = n ? 1u << (Rd<uint32_t>(first, 0) & 31) : ~0u;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+const void* g_vtKin[3] = {};  // VertInstancer2, Compute2, Instancer21: materials whose item call is not seen
+// What DCS's loop does with an item of its list (0x12d884 to 0x12db20), by plain reads: kOver, passed over for certain; kDraws, drawn for certain;
+// kMaybe, one of its tests is a call that is not made here. The tests: the level of this run; hidden by the view (0x12c320: not loaded, its level +0x24
+// or its kind +0x20 switched off in the view or in the renderable); the item's own list of conditions (+0x70, calls); vt[6]: for these five classes the
+// material's bits of passes (vt[7] 0xb8620), its technique and the item's byte for it (0xb9210); for Instancer2 (0xb40d0) also the view's switch
+// +0x8b0, its number, and that the type of one of its two levels is loaded.
+enum Fate : int { kOver, kMaybe, kDraws };
+Fate FateOf(const uint8_t* it, const uint8_t* mat, const void* vt, const Walk& w, const Pass& p) {
+  const uint32_t level = Rd<uint32_t>(it, 0x24), kind = Rd<uint32_t>(it, 0x20);
+  const size_t tech = static_cast<size_t>(p.tech);
+  if (!(w.levels >> (level & 31) & 1)) return kOver;
+  if (level < 10 && w.view[0x253 + level]) return kOver;
+  if (kind < 50) {
+    if (w.self[0x748] && w.view[0x1bc + kind]) return kOver;
+    if (const auto* off = Rd<const uint8_t*>(w.self, 0x780); off && off[kind]) return kOver;
+  }
+  const bool inst = vt == g_env.vtInst, hooked = inst || vt == g_env.vtMat;
+  if (!hooked && vt != g_vtKin[0] && vt != g_vtKin[1] && vt != g_vtKin[2]) return kMaybe;
+  if (!(Rd<uint64_t>(mat, 0x1f0) >> (w.shading & 63) & 1) || Rd<int64_t>(mat, 8 + tech * 8) == -1 || !it[0xdc + tech]) return kOver;
+  if (inst) {
+    const int32_t v = Rd<int32_t>(it, 0x108 + tech * 4);
+    if (Rd<uint32_t>(w.view, 0x8b0) || v < 0) return kOver;
+    if (static_cast<size_t>(v) >= p.rows) return kMaybe;
+    const uint32_t a = Rd<uint32_t>(p.table, static_cast<size_t>(v) * 48), b = Rd<uint32_t>(p.table, static_cast<size_t>(v) * 48 + 16);
+    if (a >= 1u << 24 || b >= 1u << 24) return kMaybe;
+    if (!((p.loaded[a >> 5] >> (a & 31) | p.loaded[b >> 5] >> (b & 31)) & 1)) return kOver;
+  }
+  // loaded, without conditions, and its call has something to draw (MetaMaterial: the number +0xd8 it hands to MetaShader::render, 0xb9bdb)
+  return hooked && (inst || Rd<uint32_t>(it, 0xd8)) && it[0xa0] && Rd<const void*>(it, 0x70) == Rd<const void*>(it, 0x78) && Rd<uint32_t>(it, 0xb8) ? kDraws : kMaybe;
+}
+// Is the item DCS draws next behind `item` one whose call is seen here, for certain? One that may or may not be drawn must be of a seen class, and so must
+// those behind it, up to the first that is drawn for certain. False too when there is none, or `item` is not found.
+bool SeenBehind(Walk& w, const void* item, const void* ctx, const Pass& p) {
+  using namespace tahead;
+  if (!w.self || !w.view) return false;
+  const auto* skip = Rd<const uint8_t*>(ctx, kCtxSkip);
+  bool found = false;
+  size_t g = w.group, i = w.next;
+  for (const uint8_t* at; (at = Rd<const uint8_t*>(w.self, kGroups) + g * kGroupSize) < Rd<const uint8_t*>(w.self, kGroups + 8); ++g, i = 0) {
+    if (skip && g < kSkipGroups && skip[g]) continue;
+    const auto *recs = Rd<const uint8_t*>(at, kGroupItems), *end = Rd<const uint8_t*>(at, kGroupItems + 8);
+    for (const size_t n = static_cast<size_t>(end - recs) / kRecSize; i < n; ++i) {
+      const void* it = Rd<const void*>(recs + i * kRecSize, kRecItem);
+      if (!found) {
+        if (it == item) found = true, w.group = g, w.next = i + 1;
+      } else if (it) {
+        const auto* mat = Rd<const uint8_t*>(it, kItemMat);
+        const void* vt = Rd<const void*>(mat, 0);
+        const Fate f = FateOf(static_cast<const uint8_t*>(it), mat, vt, w, p);
+        if (f == kOver) continue;
+        if (vt != g_env.vtInst && vt != g_env.vtMat) return false;
+        if (f == kDraws) return true;
+      }
+    }
+  }
+  return false;
+}
+struct Found {
+  uint8_t* tex[kMaxTex];
+  int n = 0;
+  uint32_t place[2];
+  int places = 0;
+};
+std::vector<uint32_t> g_typeAt;  // by place / kStep: the type DCS's table had there at the first look + 1
+// May DCS's call for this item be left out? All reads; nothing is done yet.
+Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const uint8_t* item, const void* ctx, Walk& w, Found& f) {
+  if (Rd<const void*>(mat, 0) != g_env.vtInst) return kShader;
+  if (ctx != p.ctx || Rd<const uint8_t*>(ctx, 0x370) != p.rc) return kNumber;
+  const int32_t v = Rd<int32_t>(item, 0x108 + static_cast<size_t>(p.tech) * 4);
+  if (v < 0 || !Rd<uint32_t>(item, 0xb8) || Rd<int64_t>(mat, 8 + static_cast<size_t>(p.tech) * 8) == -1) return kIdle;
+  if (static_cast<size_t>(v) >= p.rows) return kNumber;
+  const uint8_t* e = p.table + static_cast<size_t>(v) * 48;
+  for (int lod = 0; lod < 2; ++lod, e += 16) {
+    const uint32_t type = Rd<uint32_t>(e, 0);
+    if (type >= 1u << 24) return kNumber;
+    if (!(p.loaded[type >> 5] >> (type & 31) & 1)) continue;  // DCS does not draw this level
+    const uint32_t place = Rd<uint32_t>(e, 12);
+    if (!l.Proven(place)) return kPlace;
+    uint32_t& was = g_typeAt[place / eilist::List::kStep];
+    if (!was) was = type + 1;
+    if (was != type + 1) return kNumber;  // DCS gave the place to something else; the copies judge the bucket one frame in 8 only
+    f.place[f.places++] = place;
+  }
+  if (!f.places) return kIdle;
+  auto* impl = Rd<uint8_t*>(mat, 0x188);
+  if (!impl || !impl[0x10]) return kShader;
+  auto* head = Rd<const uint8_t*>(impl, 0x3c8);
+  const Plan& q = PlanOf(impl, head, Rd<const uint8_t*>(head, 0));
+  if (!q.ok) return kShader;
+  auto* subs = Rd<const uint8_t*>(item, 0xa8 + 0x18);
+  for (const Req& r : q.req) {
+    auto* s = Rd<const uint8_t*>(subs, static_cast<size_t>(r.sub) * 16);
+    if (!s) return kShader;  // DCS's binder gives up on the item
+    const uint8_t* at = Rd<const uint8_t*>(s, r.arr) + r.el;
+    auto* t = Rd<uint8_t*>(at, r.pair ? 8 : 0);
+    if (!t) continue;  // DCS clears the variable and asks for nothing
+    if (Rd<const void*>(t, 0) != g_env.tex.texVtbl) return kTexture;
+    if ((!r.pair || Rd<int64_t>(at, 0) == -1) && !Rd<void*>(t, 0x190)) {
+      auto* next = Rd<const uint8_t*>(t, 0x1a0);
+      if (!next || gbbatch::SetReady(next)) return kSwap;
+    }
+    f.tex[f.n++] = t;
+  }
+  return SeenBehind(w, item, ctx, p) ? kGo : kBehind;
+}
+int LookFault(const Pass& p, const eilist::List& l, const void* mat, const void* item, const void* ctx, Walk& w, Found& f) {
+  __try {
+    return LookRaw(p, l, static_cast<const uint8_t*>(mat), static_cast<const uint8_t*>(item), ctx, w, f);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return kFault;
+  }
+}
+using TexFn = uint64_t(__fastcall*)(void* tex, uint64_t size);
+bool Ask(const Found& f) {  // through the slot, as DCS's setTexture does: the payload's own filter of repeats is in it
+  __try {
+    for (int i = 0; i < f.n; ++i) reinterpret_cast<TexFn>(VCall(f.tex[i], 23))(f.tex[i], 0);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// State (render thread unless said)
+// ---------------------------------------------------------------------------
+std::atomic<int> g_phase{kOff};   // worker and render thread, each its own steps
+std::atomic<bool> g_dead{false};  // nothing is left out any more in this session
+std::atomic<const eilist::List*> g_list{nullptr};  // the worker sets it while the hooks only pass on
+std::atomic<int> g_inHook{0};
+std::mutex g_lineMu;
+std::vector<std::string> g_lines;
+double g_tscUs = 1;  // worker, before the hooks run
+void Say(const char* f, ...) {
+  char b[900];
+  va_list a;
+  va_start(a, f);
+  vsnprintf(b, sizeof(b), f, a);
+  va_end(a);
+  std::lock_guard<std::mutex> lock(g_lineMu);
+  if (g_lines.size() < 600) g_lines.push_back(b);
+}
+void Kill(const char* why) {
+  if (!g_dead.exchange(true)) Say("KILLED: %s", why);
+}
+inline unsigned long long U(uint64_t x) { return x; }
+
+struct Acc {
+  uint64_t frames = 0, loop = 0, watch = 0, items = 0, skipped = 0, why[kRefuses] = {}, reqs = 0, late = 0, other = 0, cut = 0, missed = 0, unchecked = 0, calls = 0, judged = 0, passes = 0, charged = 0, chains[eilist::kWhys] = {};
+  uint64_t t0 = 0, t1 = 0;  // of its frames
+};
+struct Seen {  // an item call of a checked render call
+  void *mat, *item;
+  bool left;
+  bool moved;  // made after the loop, whose inputs had gone on to a later item: its constants say nothing
+  int32_t shot;
+  int places = 0;  // left out: what its draws were judged by
+  uint32_t place[2] = {};
+};
+struct Call {
+  Pass p;
+  int leave = 0;  // 0 no, 1 asked for, 2 the pass is known
+  std::vector<Seen>* seen = nullptr;        // check only
+  std::vector<uint32_t>* places = nullptr;  // of the items left out, when they are read back
+  Walk walk;
+  bool inItem = false;  // an item call that is seen here runs
+  size_t at = 0;        // its place in `seen`
+  // the call left out last; next is null when something was applied after it
+  void *mat = nullptr, *item = nullptr, *ctx = nullptr, *rend = nullptr;
+  MatFn next = nullptr;
+  uint32_t in[thold::kInWords] = {};
+};
+Call* g_call = nullptr;
+thold::Shot* g_shot = nullptr;
+Acc g_acc;
+int g_block = -1;
+uint64_t g_blockT0 = 0, g_frame = ~0ull;
+std::atomic<bool> g_chainOk{false};
+bool g_on = false;                     // this frame leaves items out
+uint64_t g_passes0 = 0;                // the guard's hook calls at the start of this frame
+constexpr double kApplyUs = 0.02;      // the Apply hook for the two levels of an item left out, rounded up
+constexpr double kPassUs = 0.02;       // ... what one costs where the buffer is not watched, rounded up (the test prints it)
+int g_ord = 0, g_ords = 0;             // the render call's place in its frame; how many the last frame had
+int g_ordsMost = 0;                    // ... and the most any frame had
+// How many chains start before a render call, learnt from all frames (the value most of them have). A call with fewer before it: the hook
+// missed a chain's start (d3d11 swaps its table behind it), and the last one known is not the one this call draws from.
+struct Before {
+  int v = 0, n = 0;
+};
+// A render call by what it is, not by its place in the frame: DCS puts 26 to 30 of them into one, and the places shift (round 20261217-1316: the control
+// waited 57 s for a 30th, and a flat shadow stood where another call is most of the time). The nth call of this pass and shading in its frame.
+struct Site {
+  int pass = 0, shading = 0, nth = 0;
+  Before need;
+  int starts = 0;            // chains before it in this frame
+  uint64_t frame = ~0ull;    // the last one it was in
+  int round = 0, tries = 0;  // of the check: the last one it is done for
+  bool control = false;      // DCS's own call made twice was equal: without that a difference says nothing, and it is not checked
+  bool compared = false;     // checked with items left out: only then may a block leave some out in it
+};
+constexpr int kSites = 64;
+Site g_site[kSites];
+int g_nSites = 0, g_roundNow = 0;
+Site* SiteOf(int pass, int shading, uint64_t frame) {  // null: no room, and then nothing is left out in it
+  int nth = 0;
+  for (int i = 0; i < g_nSites; ++i) {
+    Site& s = g_site[i];
+    if (s.pass != pass || s.shading != shading) continue;
+    if (s.frame != frame) return s.frame = frame, &s;
+    ++nth;
+  }
+  if (g_nSites >= kSites) return nullptr;
+  Site& s = g_site[g_nSites++];
+  s = Site{};
+  s.pass = pass, s.shading = shading, s.nth = nth, s.frame = frame;
+  return &s;
+}
+inline bool Open(const Site& s);       // the round has still to make it
+int g_starts = 0;
+uint64_t g_checkT0 = 0;
+const char* g_whyNot = "";             // why the list may not be used for this call
+uint64_t g_listsAt = 0;                // the guard's count of block lists when the chain started
+int g_checkRound = 0, g_checkCalls = 0;
+uint64_t g_checkFrame = 0, g_checkLeft = 0, g_checkMade = 0, g_checkTokens = 0;
+bool g_checkThis = false;
+ID3D11DeviceContext* g_ctx = nullptr;  // DCS's, seen at its last chain
+std::atomic<bool> g_started{false};    // the phase has begun on the render thread
+// A step of the plan, unless it was ended in between.
+bool Go(int from, int to) { return g_phase.compare_exchange_strong(from, to); }
+inline bool OnRt() { return GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed); }
+
+// ---------------------------------------------------------------------------
+// The counts under the items left out, read back some frames later
+// ---------------------------------------------------------------------------
+struct Back {
+  ID3D11Buffer* st = nullptr;
+  UINT bytes = 0;
+  std::vector<uint32_t> places;
+  int waits = 0;
+  bool used = false;
+};
+constexpr int kBacks = 64;  // a few frames' calls
+Back g_back[kBacks];
+std::atomic<uint64_t> c_read{0}, c_places{0}, c_lost{0}, c_noCopy{0};
+// nullptr, or why the list is wrong about this buffer (8 words a draw: 1 the count, 7 the bucket).
+const char* Judge(const eilist::List& l, const std::vector<uint32_t>& places, const uint32_t* w, size_t words) {
+  for (uint32_t p : places) {
+    if (static_cast<size_t>(p) + 8 > words) return "a place outside DCS's argument buffer";
+    if ((w[p + 7] & 0xffffff) != l.Bucket(p)) return "another bucket at the place of an item left out";
+    if (w[p + 1]) return "a count other than 0 under an item left out";
+  }
+  return nullptr;
+}
+void CopyBack(ID3D11DeviceContext* c, ID3D11Buffer* args, std::vector<uint32_t>& places) {
+  if (places.empty()) return;
+  Back* b = nullptr;
+  for (Back& x : g_back)
+    if (!x.used) {
+      b = &x;
+      break;
+    }
+  D3D11_BUFFER_DESC d{};
+  args->GetDesc(&d);
+  if (!b || !d.ByteWidth || d.ByteWidth > (16u << 20)) {
+    c_noCopy.fetch_add(1);
+    return;
+  }
+  if (b->st && b->bytes != d.ByteWidth) b->st->Release(), b->st = nullptr;
+  if (!b->st) {
+    ID3D11Device* dev = nullptr;
+    c->GetDevice(&dev);
+    const D3D11_BUFFER_DESC s{d.ByteWidth, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    if (dev) {
+      if (FAILED(dev->CreateBuffer(&s, nullptr, &b->st))) b->st = nullptr;
+      dev->Release();
+    }
+    b->bytes = d.ByteWidth;
+  }
+  if (!b->st) {
+    c_noCopy.fetch_add(1);
+    return;
+  }
+  c->CopyResource(b->st, args);
+  b->places.swap(places), b->used = true, b->waits = 0;
+}
+void Poll(ID3D11DeviceContext* c, const eilist::List& l) {
+  for (Back& b : g_back) {
+    if (!b.used) continue;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    const HRESULT hr = c->Map(b.st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING && ++b.waits < 240) continue;
+    b.used = false;
+    if (FAILED(hr)) {
+      c_lost.fetch_add(1);
+      continue;
+    }
+    if (const char* why = Judge(l, b.places, static_cast<const uint32_t*>(m.pData), b.bytes / 4)) Kill(why);
+    c->Unmap(b.st, 0);
+    c_read.fetch_add(1), c_places.fetch_add(b.places.size());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The item hook's part (terrain_slots.h Observer, the only one that may leave `next` out)
+// ---------------------------------------------------------------------------
+void Draw(Call& c, MatFn next, void* mat, void* item, void* ctx, void* rend, bool moved) {
+  struct In {
+    bool& b;
+    In(bool& x) : b(x) { b = true; }
+    ~In() { b = false; }
+  } in(c.inItem);
+  if (!c.seen) return next(mat, item, ctx, rend);
+  thold::Frame& f = thold::g_f;
+  thold::Shot s;
+  s.tok = static_cast<uint32_t>(f.tok.size()), s.cb = static_cast<uint32_t>(f.cb.size());
+  g_shot = &s;
+  next(mat, item, ctx, rend);
+  g_shot = nullptr;
+  s.nTok = static_cast<uint32_t>(f.tok.size()) - s.tok, s.nCb = static_cast<uint32_t>(f.cb.size()) - s.cb;
+  c.seen->push_back(Seen{mat, item, false, moved, static_cast<int32_t>(f.shot.size())});
+  f.shot.push_back(s);
+}
+void Item(MatFn next, int cls, void* mat, void* item, void* ctx, void* rend) {
+  Call* c = OnRt() ? g_call : nullptr;
+  if (!c) return next(mat, item, ctx, rend);
+  if (c->leave && cls == 1 && !g_dead.load(std::memory_order_relaxed)) {
+    if (c->leave == 1) c->leave = PassRaw(ctx, c->p) ? 2 : 0, c->walk.view = static_cast<const uint8_t*>(rend);
+    else if (rend != c->walk.view) c->walk.view = nullptr;  // another view in one loop: nothing is known of the next item
+    Found f;
+    const int r = c->leave ? LookFault(c->p, *g_list.load(std::memory_order_relaxed), mat, item, ctx, c->walk, f) : kNumber;
+    ++g_acc.why[r];
+    if (r == kFault) Kill("a read failed");
+    if (r == kGo) {
+      if (!Ask(f)) Kill("a texture request failed");
+      ++g_acc.items, ++g_acc.skipped, g_acc.reqs += static_cast<uint64_t>(f.n);
+      if (c->places) c->places->insert(c->places->end(), f.place, f.place + f.places);
+      if (c->seen) c->at = c->seen->size(), c->seen->push_back(Seen{mat, item, true, false, -1, f.places, {f.place[0], f.place[1]}}), thold::TakeInputs(ctx, c->in);
+      c->mat = mat, c->item = item, c->ctx = ctx, c->rend = rend, c->next = next;
+      return;
+    }
+  }
+  ++g_acc.items;  // its Apply takes the place of the one left out before it; one that applies nothing leaves that one's state, as in DCS
+  Draw(*c, next, mat, item, ctx, rend, false);
+}
+// One render call of DCS with items left out (control: as DCS does it).
+void Leaving(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, std::vector<Seen>* seen, std::vector<uint32_t>* places, Pass* pass, bool control = false) {
+  Call c;
+  c.leave = !control;
+  c.walk.self = static_cast<const uint8_t*>(self), c.walk.shading = shading;
+  if (c.leave && !Levels(c.walk.self, &c.walk.levels)) c.leave = 0, ++g_acc.why[kNumber];
+  c.seen = seen, c.places = places;
+  g_call = &c;
+  next(self, shading, ctx, flags);
+  if (const MatFn late = c.next) {  // the last thing applied would have been an item left out: what that call leaves bound is made by the call itself
+    bool moved = false;
+    if (seen) {
+      uint32_t in[thold::kInWords] = {};
+      moved = !thold::TakeInputs(c.ctx, in) || memcmp(in, c.in, sizeof(in));
+    }
+    ++g_acc.late, --g_acc.skipped;
+    Draw(c, late, c.mat, c.item, c.ctx, c.rend, moved);
+    if (seen) (*seen)[c.at] = seen->back(), seen->pop_back();  // items that applied nothing may stand behind it
+  }
+  g_call = nullptr;
+  *pass = c.p;
+}
+
+// ---------------------------------------------------------------------------
+// The check: one render call twice in one frame
+// ---------------------------------------------------------------------------
+const char* const kFixedNames[] = {"VS", "HS", "DS", "GS", "PS", "blend", "blendfactor", "blendfactor", "samplemask", "depthstencil", "stencilref", "raster", "layout", "topology", "ib", "ib format"};
+struct End {  // what the context holds after a call
+  uint64_t fixed[24] = {};
+  std::vector<uint64_t> slots;
+};
+template <typename T>
+uint64_t Id(T* p) {
+  if (p) p->Release();
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+}
+void TakeEnd(ID3D11DeviceContext* c, End& e) {
+  int n = 0;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11HullShader* hs = nullptr;
+  ID3D11DomainShader* ds = nullptr;
+  ID3D11GeometryShader* gs = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  c->VSGetShader(&vs, nullptr, nullptr), c->HSGetShader(&hs, nullptr, nullptr), c->DSGetShader(&ds, nullptr, nullptr);
+  c->GSGetShader(&gs, nullptr, nullptr), c->PSGetShader(&ps, nullptr, nullptr);
+  e.fixed[n++] = Id(vs), e.fixed[n++] = Id(hs), e.fixed[n++] = Id(ds), e.fixed[n++] = Id(gs), e.fixed[n++] = Id(ps);
+  ID3D11BlendState* bs = nullptr;
+  float bf[4] = {};
+  UINT mask = 0, ref = 0;
+  c->OMGetBlendState(&bs, bf, &mask);
+  e.fixed[n++] = Id(bs), e.fixed[n++] = Rd<uint64_t>(bf, 0), e.fixed[n++] = Rd<uint64_t>(bf, 8), e.fixed[n++] = mask;
+  ID3D11DepthStencilState* dss = nullptr;
+  c->OMGetDepthStencilState(&dss, &ref);
+  e.fixed[n++] = Id(dss), e.fixed[n++] = ref;
+  ID3D11RasterizerState* rs = nullptr;
+  c->RSGetState(&rs);
+  e.fixed[n++] = Id(rs);
+  ID3D11InputLayout* il = nullptr;
+  c->IAGetInputLayout(&il);
+  e.fixed[n++] = Id(il);
+  D3D11_PRIMITIVE_TOPOLOGY tp = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  c->IAGetPrimitiveTopology(&tp);
+  e.fixed[n++] = static_cast<uint64_t>(tp);
+  ID3D11Buffer* ib = nullptr;
+  DXGI_FORMAT fm = DXGI_FORMAT_UNKNOWN;
+  UINT off = 0;
+  c->IAGetIndexBuffer(&ib, &fm, &off);
+  e.fixed[n++] = Id(ib), e.fixed[n++] = static_cast<uint64_t>(fm) << 32 | off;
+  ID3D11Buffer* b[32] = {};
+  UINT st[32] = {}, of[32] = {};
+  c->IAGetVertexBuffers(0, 32, b, st, of);
+  e.slots.clear();
+  for (auto* x : b) e.slots.push_back(Id(x));
+  auto stage = [&](auto cb, auto sm, auto sr) {
+    ID3D11Buffer* k[14] = {};
+    ID3D11SamplerState* s[16] = {};
+    ID3D11ShaderResourceView* v[128] = {};
+    (c->*cb)(0, 14, k), (c->*sm)(0, 16, s), (c->*sr)(0, 128, v);
+    for (auto* x : k) e.slots.push_back(Id(x));
+    for (auto* x : s) e.slots.push_back(Id(x));
+    for (auto* x : v) e.slots.push_back(Id(x));
+  };
+  using C = ID3D11DeviceContext;
+  stage(&C::VSGetConstantBuffers, &C::VSGetSamplers, &C::VSGetShaderResources);
+  stage(&C::HSGetConstantBuffers, &C::HSGetSamplers, &C::HSGetShaderResources);
+  stage(&C::DSGetConstantBuffers, &C::DSGetSamplers, &C::DSGetShaderResources);
+  stage(&C::GSGetConstantBuffers, &C::GSGetSamplers, &C::GSGetShaderResources);
+  stage(&C::PSGetConstantBuffers, &C::PSGetSamplers, &C::PSGetShaderResources);
+}
+// The names of what differs, for the log.
+std::string EndNames(const End& a, const End& b) {
+  std::string s;
+  int more = 0;
+  auto add = [&](const std::string& n) {
+    if (s.size() > 160) ++more;
+    else s += (s.empty() ? "" : ",") + n;
+  };
+  for (size_t i = 0; i < std::size(kFixedNames); ++i)
+    if (a.fixed[i] != b.fixed[i]) add(kFixedNames[i]);
+  for (size_t i = 0; i < a.slots.size(); ++i) {
+    if (a.slots[i] == b.slots[i]) continue;
+    if (i < 32) {
+      add("vb" + std::to_string(i));
+      continue;
+    }
+    const size_t k = (i - 32) % 158;
+    const std::string st = kFixedNames[(i - 32) / 158];
+    add(st + (k < 14 ? "b" + std::to_string(k) : k < 30 ? "s" + std::to_string(k - 14) : "t" + std::to_string(k - 30)));
+  }
+  return s.empty() ? "-" : more ? s + ",+" + std::to_string(more) : s;
+}
+// The places the item's draws read, in order: DCS's own call against what it was judged by. The renderer's offset is the table's word +0xc.
+bool SamePlaces(const thold::Frame& f, const thold::Shot& s, const Seen& left) {
+  int n = 0;
+  for (uint32_t k = 0; k < s.nTok; ++k)
+    if (const thold::Tok& t = f.tok[s.tok + k]; t.tag == thold::Tag(thold::kTArg, 0, 4)) {
+      if (n >= left.places || t.v != left.place[n]) return false;
+      ++n;
+    }
+  return n == left.places;
+}
+struct Diff {
+  uint64_t both = 0, left = 0, moved = 0, tokens = 0, cbytes = 0, diff = 0, blind = 0, order = 0;
+  std::string first;
+  void Note(const std::string& s) {
+    if (first.empty()) first = s;
+  }
+};
+// `a`: as DCS does it, `b`: with items left out. Every item drawn in both has the same commands; the others are the ones left out.
+Diff CompareCalls(const thold::Frame& fa, const std::vector<Seen>& a, const thold::Frame& fb, const std::vector<Seen>& b) {
+  Diff d;
+  if (a.size() != b.size()) ++d.order, d.Note("another number of items");
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+    if (a[i].mat != b[i].mat || a[i].item != b[i].item || a[i].left) {
+      ++d.order, d.Note("another item in the list");
+      break;
+    }
+    if (b[i].left) {
+      ++d.left;
+      const thold::Shot& x = fa.shot[a[i].shot];
+      if (!x.Whole()) ++d.blind, d.Note("an item left out");
+      else if (!SamePlaces(fa, x, b[i])) ++d.diff, d.Note("the places of an item left out");
+      continue;
+    }
+    ++d.both;
+    const thold::Shot &x = fa.shot[a[i].shot], &y = fb.shot[b[i].shot];
+    if (!x.applies && !x.draws && !y.applies && !y.draws && !x.fault && !y.fault) continue;  // DCS's call drew nothing
+    if (!x.Whole() || !y.Whole()) {
+      ++d.blind;
+      d.Note(x.unsup || y.unsup ? "unsupported" : "incomplete");
+      continue;
+    }
+    bool same = x.applies == y.applies && x.draws == y.draws && x.nTok == y.nTok && x.nCb == y.nCb;
+    if (!same) d.Note("another number of commands");
+    for (uint32_t k = 0; same && k < x.nTok; ++k) {
+      const thold::Tok &p = fa.tok[x.tok + k], &q = fb.tok[y.tok + k];
+      ++d.tokens;
+      if (p.tag != q.tag || p.v != q.v) same = false, d.Note(thold::TokName(p.tag));
+    }
+    d.moved += b[i].moved;
+    for (uint32_t k = 0; same && !b[i].moved && k < x.nCb; ++k) {
+      const thold::CbShot &p = fa.cb[x.cb + k], &q = fb.cb[y.cb + k];
+      d.cbytes += p.size;
+      if (p.size != q.size || p.stage != q.stage || p.reg != q.reg || memcmp(&fa.blob[p.off], &fb.blob[q.off], p.size))
+        same = false, d.Note(thold::Where("constants", p.stage, p.reg, 'b'));
+    }
+    d.diff += !same;
+  }
+  return d;
+}
+struct Target {
+  ID3D11Resource* res = nullptr;
+  UINT sub = 0;
+  D3D11_TEXTURE2D_DESC desc{}, seen{};  // seen: the texture as it is, before anything is refused
+  ID3D11Texture2D* before = nullptr;
+  ID3D11Texture2D* st[2] = {};  // 0 with items left out, 1 as DCS does it
+};
+void Free(Target& t) {
+  if (t.before) t.before->Release();
+  for (auto* s : t.st)
+    if (s) s->Release();
+  if (t.res) t.res->Release();
+  t = Target{};
+}
+bool Make(ID3D11Device* dev, ID3D11View* view, bool depth, Target& t) {
+  view->GetResource(&t.res);
+  ID3D11Texture2D* tex = nullptr;
+  if (!t.res || FAILED(t.res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex)))) return false;
+  D3D11_TEXTURE2D_DESC td;
+  tex->GetDesc(&td);
+  tex->Release();
+  t.seen = td;
+  UINT mip = 0, slice = 0;
+  if (depth) {
+    D3D11_DEPTH_STENCIL_VIEW_DESC vd;
+    static_cast<ID3D11DepthStencilView*>(view)->GetDesc(&vd);
+    if (vd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2D) mip = vd.Texture2D.MipSlice;
+    else if (vd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY && vd.Texture2DArray.ArraySize == 1) mip = vd.Texture2DArray.MipSlice, slice = vd.Texture2DArray.FirstArraySlice;
+    else return false;
+  } else {
+    D3D11_RENDER_TARGET_VIEW_DESC vd;
+    static_cast<ID3D11RenderTargetView*>(view)->GetDesc(&vd);
+    if (vd.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) mip = vd.Texture2D.MipSlice;
+    else if (vd.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY && vd.Texture2DArray.ArraySize == 1) mip = vd.Texture2DArray.MipSlice, slice = vd.Texture2DArray.FirstArraySlice;
+    else return false;
+  }
+  if (td.SampleDesc.Count != 1 || !gbverify::TexelBytes(td.Format)) return false;
+  t.sub = D3D11CalcSubresource(mip, slice, td.MipLevels), t.desc = td;
+  t.desc.Width = (std::max)(1u, td.Width >> mip), t.desc.Height = (std::max)(1u, td.Height >> mip);
+  t.desc.MipLevels = t.desc.ArraySize = 1, t.desc.MiscFlags = t.desc.CPUAccessFlags = 0, t.desc.Usage = D3D11_USAGE_DEFAULT;
+  if (FAILED(dev->CreateTexture2D(&t.desc, nullptr, &t.before))) return false;
+  D3D11_TEXTURE2D_DESC sd = t.desc;
+  sd.Usage = D3D11_USAGE_STAGING, sd.BindFlags = 0, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  for (auto*& s : t.st)
+    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &s))) return false;
+  return true;
+}
+// Rows that differ; ~0: could not be read. The 24 unused bits beside a 32-bit depth with stencil do not count.
+uint64_t RowsOther(ID3D11DeviceContext* c, const Target& t, uint64_t* bytes) {
+  const UINT texel = gbverify::TexelBytes(t.desc.Format);
+  const bool x24 = t.desc.Format >= DXGI_FORMAT_R32G8X24_TYPELESS && t.desc.Format <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+  D3D11_MAPPED_SUBRESOURCE m[2] = {};
+  if (!texel || FAILED(c->Map(t.st[0], 0, D3D11_MAP_READ, 0, &m[0]))) return ~0ull;
+  if (FAILED(c->Map(t.st[1], 0, D3D11_MAP_READ, 0, &m[1]))) {
+    c->Unmap(t.st[0], 0);
+    return ~0ull;
+  }
+  const size_t row = static_cast<size_t>(t.desc.Width) * texel;
+  uint64_t n = 0;
+  for (UINT y = 0; y < t.desc.Height; ++y) {
+    const uint8_t* p = static_cast<const uint8_t*>(m[0].pData) + static_cast<size_t>(y) * m[0].RowPitch;
+    const uint8_t* q = static_cast<const uint8_t*>(m[1].pData) + static_cast<size_t>(y) * m[1].RowPitch;
+    bool other = memcmp(p, q, row) != 0;
+    if (other && x24) {
+      other = false;
+      for (size_t i = 0; i < row && !other; i += 8) other = (Rd<uint64_t>(p, i) ^ Rd<uint64_t>(q, i)) << 24 != 0;
+    }
+    n += other;
+  }
+  *bytes += row * t.desc.Height;
+  c->Unmap(t.st[0], 0), c->Unmap(t.st[1], 0);
+  return n;
+}
+inline const char* PassName() {
+  const int p = g_passIx.load(std::memory_order_relaxed);
+  return p >= 0 && p < rtm::kPassN ? rtm::kPassName[p] : "other";
+}
+// False: it could not be made; the call was not made either.
+bool Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, const Site& at) {
+  ID3D11DeviceContext* c = g_ctx;
+  if (!c) return false;
+  ID3D11Device* dev = nullptr;
+  ID3D11RenderTargetView* rtv[8] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  c->GetDevice(&dev);
+  c->OMGetRenderTargets(8, rtv, &dsv);
+  std::vector<Target> tg;
+  const bool deep = dsv != nullptr;
+  bool ok = dev != nullptr;
+  if (dsv) tg.emplace_back(), ok = ok && Make(dev, dsv, true, tg.back());
+  for (auto* v : rtv)
+    if (v) tg.emplace_back(), ok = ok && Make(dev, v, false, tg.back());
+  for (auto* v : rtv)
+    if (v) v->Release();
+  if (dsv) dsv->Release();
+  if (dev) dev->Release();
+  const bool control = g_checkRound < 0;
+  if (!ok || tg.empty()) {
+    if (tg.empty()) Say("targets that cannot be compared: none bound");
+    for (const Target& t : tg)
+      if (!t.st[1]) Say("targets that cannot be compared: depth=%d format=%d samples=%u size=%ux%u slices=%u", &t == &tg[0] && deep, t.seen.Format, t.seen.SampleDesc.Count, t.seen.Width, t.seen.Height, t.seen.ArraySize);
+    for (Target& t : tg) Free(t);
+    return false;
+  }
+  const unsigned long long depthId = deep ? static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(tg[0].res)) : 0;  // which view or cascade this call fills
+  const UINT depthSub = deep ? tg[0].sub : 0;
+  for (Target& t : tg) c->CopySubresourceRegion(t.before, 0, 0, 0, 0, t.res, t.sub, nullptr);
+  std::vector<Seen> sb, sa;
+  std::vector<uint32_t> places;
+  Pass pass;
+  End eb, ea;
+  g_acc = Acc{};
+  thold::g_f = thold::Frame{};
+  Leaving(next, self, shading, ctx, flags, &sb, &places, &pass, control);
+  const Acc did = g_acc;
+  TakeEnd(c, eb);
+  const thold::Frame fb = std::move(thold::g_f);
+  thold::g_f = thold::Frame{};
+  for (Target& t : tg) c->CopySubresourceRegion(t.st[0], 0, 0, 0, 0, t.res, t.sub, nullptr), c->CopySubresourceRegion(t.res, t.sub, 0, 0, 0, t.before, 0, nullptr);
+  Call stock;
+  stock.seen = &sa;
+  g_call = &stock;
+  g_acc.other = 0;
+  next(self, shading, ctx, flags);  // what the frame keeps
+  const uint64_t other = g_acc.other;
+  g_call = nullptr;
+  TakeEnd(c, ea);
+  for (Target& t : tg) c->CopySubresourceRegion(t.st[1], 0, 0, 0, 0, t.res, t.sub, nullptr);
+  const uint64_t nPlaces = places.size();
+  if (pass.args) CopyBack(c, pass.args, places);
+  Diff d = CompareCalls(thold::g_f, sa, fb, sb);
+  if (other != did.other) ++d.order, d.Note("another number of passes by items of other classes");
+  uint64_t rows = 0, bytes = 0, blind = 0, slots = 0;
+  for (const Target& t : tg) {
+    const uint64_t n = RowsOther(c, t, &bytes);
+    if (n == ~0ull) ++blind;
+    else rows += n;
+  }
+  for (size_t i = 0; i < ea.slots.size(); ++i) slots += ea.slots[i] != eb.slots[i];
+  const bool fixed = memcmp(ea.fixed, eb.fixed, sizeof(ea.fixed)) != 0;
+  Say("%s phase=%d round=%d call=%d pass=%s nth=%d depth=%llx:%u shading=%d items=%zu left_out=%llu late=%llu cut=%llu moved=%llu both=%llu places=%llu tokens=%llu cbytes=%llu diff=%llu order=%llu blind=%llu "
+      "targets=%zu size=%ux%u bytes=%llu rows_other=%llu targets_blind=%llu end_fixed=%d end_slots=%llu end=%s other=%llu refused=%llu/%llu/%llu/%llu/%llu/%llu/%llu first=%s",
+      control ? "control" : "check", g_phase.load(), g_checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, depthId, depthSub, shading, sa.size(), U(d.left), U(did.late), U(did.cut), U(d.moved), U(d.both), U(nPlaces), U(d.tokens), U(d.cbytes), U(d.diff), U(d.order), U(d.blind),
+      tg.size(), tg[0].desc.Width, tg[0].desc.Height, U(bytes), U(rows), U(blind), fixed ? 1 : 0, U(slots), EndNames(ea, eb).c_str(), U(other), U(did.why[kPlace]), U(did.why[kIdle]), U(did.why[kNumber]), U(did.why[kShader]),
+      U(did.why[kTexture]), U(did.why[kSwap]), U(did.why[kBehind]), d.first.empty() ? "-" : d.first.c_str());
+  if (control) {
+    if (d.diff || d.order || rows || fixed) Kill("the check cannot judge: DCS's own call made twice differs");
+  } else g_checkLeft += d.left, g_checkTokens += d.tokens, ++g_checkMade;
+  if (control) {
+  } else if (d.diff || d.order) Kill("the check: another command, binding or constant");
+  if (rows && !control) Kill("the check: another image");
+  if (fixed && !control) Kill("the check: another state at the end of a call");
+  if (d.blind || blind) Kill("the check could not read everything");
+  for (Target& t : tg) Free(t);
+  thold::g_f = thold::Frame{};
+  g_acc = Acc{};
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Frames, blocks, chains
+// ---------------------------------------------------------------------------
+void SayBlock() {
+  const Acc& a = g_acc;
+  if (!a.frames) return;
+  const double f = static_cast<double>(a.frames), ms = g_tscUs * 1000;
+  std::string chains;
+  for (uint64_t n : a.chains) chains += (chains.empty() ? "" : "/") + std::to_string(n);
+  Say("block i=%d on=%d frames=%llu loop_ms=%.4f watch_ms=%.4f interval_ms=%.4f calls=%.2f judged=%.3f writes=%.1f items=%.1f left_out=%.1f late=%.2f other=%.1f cut=%llu reqs=%.1f missed=%llu unchecked=%llu "
+      "refused=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f chains=%s",
+      g_block, BlockOn(g_block) ? 1 : 0, U(a.frames), a.loop / ms / f, a.watch / ms / f, (a.t1 - a.t0) / ms / f, a.calls / f, a.judged / f, a.passes / f, a.items / f, a.skipped / f, a.late / f, a.other / f, U(a.cut), a.reqs / f, U(a.missed), U(a.unchecked),
+      a.why[kPlace] / f, a.why[kIdle] / f, a.why[kNumber] / f, a.why[kShader] / f, a.why[kTexture] / f, a.why[kSwap] / f, a.why[kBehind] / f, chains.c_str());
+}
+inline bool Open(const Site& s) { return s.round != g_roundNow && (g_checkRound < 0 || s.control); }
+// A round has asked for every call there is. True: the check is through.
+bool RoundOver() {
+  g_checkCalls = 0;
+  for (int i = 0; i < g_nSites; ++i) g_checkCalls += g_site[i].round == g_roundNow;
+  ++g_roundNow, g_checkFrame = g_frame + kCheckEvery;
+  if (++g_checkRound < kRounds) return false;
+  Say("check done phase=%d calls=%d rounds=%d made=%llu left_out=%llu", g_phase.load(), g_checkCalls, g_checkRound, U(g_checkMade), U(g_checkLeft));
+  if (!g_checkLeft || !g_checkTokens) Kill("the check compared nothing");
+  g_started = false;
+  if (!Go(kCheck, kWaitBlocks)) Go(kCheck2, kDrain);  // the worker goes on from here
+  return true;
+}
+void NewFrame(uint64_t fc) {
+  const uint64_t now = __rdtsc();
+  const int ph = g_phase.load(std::memory_order_acquire);
+  const uint64_t passes = eiguard::g_passes.load(std::memory_order_relaxed), seen = passes - g_passes0;
+  g_passes0 = passes;
+  if (g_frame != ~0ull && ph == kBlocksRun && g_acc.t0) {
+    g_acc.watch += g_watchTicks.exchange(0) + static_cast<uint64_t>(static_cast<double>(seen) * kPassUs * g_tscUs);
+    g_acc.watch += static_cast<uint64_t>(static_cast<double>(g_acc.skipped - g_acc.charged) * kApplyUs * g_tscUs), g_acc.charged = g_acc.skipped;
+    g_acc.passes += seen, ++g_acc.frames, g_acc.t1 = now;
+  }
+  g_watchTicks = 0, g_watch = false;
+  const uint64_t last = g_frame;
+  const bool all = g_checkThis && g_ord && std::all_of(g_site, g_site + g_nSites, [&](const Site& s) { return !Open(s) || last - s.frame > kAbsent; });
+  g_frame = fc;
+  for (int i = 0; i < g_nSites; ++i) {
+    Site& s = g_site[i];
+    if (s.frame != last) continue;
+    if (s.need.v == s.starts) s.need.n = (std::min)(s.need.n + 1, 1000);
+    else if (--s.need.n < 0) s.need = Before{s.starts, 1};
+  }
+  g_starts = 0;
+  if (g_ord) g_ords = g_ord, g_ordsMost = (std::max)(g_ordsMost, g_ord);
+  g_ord = 0, g_chainOk = false, g_on = false, g_checkThis = false;
+  if (g_ctx && !g_dead.load()) Poll(g_ctx, *g_list.load());
+  if (!g_dead.load(std::memory_order_relaxed) && (!texbind::g_attached.load() || !(HookFlagsWord() & kHfDedupe))) Kill("StreamDedupe is off");
+  if (g_dead.load(std::memory_order_relaxed)) return;
+  if (ph == kDrain) {
+    if (std::none_of(std::begin(g_back), std::end(g_back), [](const Back& b) { return b.used; })) Go(kDrain, kDone);
+    return;
+  }
+  if (ph == kCheck || ph == kCheck2) {
+    if (!g_started.exchange(true)) g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0; });
+    else if (all && RoundOver()) return;
+    const double sec = static_cast<double>(now - g_checkT0) / (g_tscUs * 1e6);
+    if (sec > kCheckSec || (g_checkRound < 0 && sec > kControlSec)) return Kill("the check took too long");
+    g_checkThis = g_ords && fc >= g_checkFrame;
+    return;
+  }
+  if (ph != kBlocksRun) return;
+  const double per = g_tscUs * 1e6;
+  if (!g_started.exchange(true)) g_block = 0, g_blockT0 = now, g_acc = Acc{};
+  if (static_cast<double>(now - g_blockT0) >= kBlockSec * per) {
+    SayBlock();
+    g_acc = Acc{}, g_blockT0 = now;
+    if (++g_block >= kBlocks) {
+      g_block = -1, g_started = false;
+      Go(kBlocksRun, kWaitCheck);
+      return;
+    }
+  }
+  if (!g_acc.t0 && static_cast<double>(now - g_blockT0) >= kSettleSec * per) g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now;
+  g_watch = g_on = BlockOn(g_block);
+}
+inline bool Live() {
+  const int p = g_phase.load(std::memory_order_relaxed);
+  return p > kOff && p < kDone;
+}
+void Step() {
+  const uint64_t fc = perfgov::g_frames.load(std::memory_order_relaxed);
+  if (fc == g_frame) return;
+  const uint64_t t = __rdtsc();
+  NewFrame(fc);
+  g_watchOut.fetch_add(__rdtsc() - t, std::memory_order_relaxed);
+}
+struct InHook {
+  InHook() { g_inHook.fetch_add(1); }
+  ~InHook() { g_inHook.fetch_sub(1); }
+};
+bool ChainOpen() { return g_chainOk; }
+// A later producer of the chain (empty_live.h GuardProducer, GuardOther).
+void Producer(eilist::Why why) {
+  if (why == eilist::kOk || !g_chainOk || !Live() || !OnRt()) return;
+  InHook in;
+  if (!Live()) return;
+  g_chainOk = false, g_whyNot = eilist::kWhyNames[why];
+  if (g_acc.chains[eilist::kOk]) --g_acc.chains[eilist::kOk];
+  ++g_acc.chains[why];
+}
+const eilist::List* ListNow() { return Live() && g_chainOk ? g_list.load() : nullptr; }
+void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb) {
+  InHook in;  // the list is held
+  Producer(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow()));
+}
+void Sub(ID3D11Buffer* t1) {
+  InHook in;
+  Producer(eiguard::OnSub(t1, ListNow()));
+}
+// DCS starts a culling chain (empty_live.h GuardProducer): may its items be left out? layout: of the instances as its parser reads them, -1 not known.
+void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout) {
+  if (!Live() || !OnRt()) return;
+  InHook in;
+  if (!Live()) return;
+  Step();
+  ++g_starts, g_listsAt = eiguard::g_lists.load();
+  g_ctx = c, g_chainOk = false;
+  if (!g_on && !g_checkThis) return;
+  eoracle::Cam cam;
+  const eilist::List& l = *g_list.load();
+  eilist::Why why = from.why;
+  if (why == eilist::kOk && (!l.gen || l.gen != from.gen)) why = eilist::kTables;  // the list of another recording
+  if (why == eilist::kOk && !eoracle::CamFrom(from.cb10->data(), from.cb10->size(), from.cb11->data(), from.cb11->size(), cam)) why = eilist::kNoInput;
+  if (why == eilist::kOk) {
+    eilist::CamKey k;
+    memcpy(k.lodZero, cam.lodZero, 12), memcpy(k.origin, cam.origin, 12);
+    k.rtLights = cam.rtLights, k.ortho = cam.ortho, k.orthoDist = cam.orthoDist, k.factor = cam.factor;
+    why = eilist::Usable(l, k, layout, from.list, from.n, *from.bad, *from.fits);
+  }
+  ++g_acc.chains[why];
+  g_chainOk = why == eilist::kOk, g_whyNot = eilist::kWhyNames[why];
+}
+void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
+  bool done = true;
+  if (!g_chainOk && g_checkRound >= 0) {  // the control needs no proof
+    done = g_passIx.load(std::memory_order_relaxed) < 0 || ++at.tries >= kTries;  // given up once in a check, it is asked once in each later round
+    if (done)
+      Say("check phase=%d round=%d call=%d pass=%s nth=%d shading=%d not made: the proof does not hold for this chain (%s)", g_phase.load(), g_checkRound,
+          static_cast<int>(&at - g_site), PassName(), at.nth, shading, g_whyNot);
+    next(self, shading, ctx, flags);
+  } else if (!Check(next, self, shading, ctx, flags, at)) {
+    Kill("the check could not be made: targets");
+    next(self, shading, ctx, flags);
+  }
+  g_checkThis = false, g_checkFrame = g_frame + kCheckEvery;
+  if (done) at.round = g_roundNow;
+  if (g_checkRound < 0) at.control = !g_dead.load();
+  else if (g_chainOk) at.compared = !g_dead.load();
+  if (g_chainOk) at.tries = 0;
+}
+// One frame in 8, without a step that cascades drawn every 2nd, 4th or 8th frame could keep.
+inline bool Sampled(uint64_t frame) { return (frame * 0x9E3779B97F4A7C15ull) >> 61 == 0; }
+void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
+  if (!Live() || !OnRt() || g_call) return next(self, shading, ctx, flags);
+  InHook in;
+  if (!Live()) return next(self, shading, ctx, flags);
+  Step();
+  const bool dead = g_dead.load(std::memory_order_relaxed);
+  Site* const at = SiteOf(g_passIx.load(std::memory_order_relaxed), shading, g_frame);
+  if (at) at->starts = g_starts;
+  if (g_chainOk) {
+    const Watch watch;
+    // a chain or a producer the hook did not see: fewer chains than usual, a block list uploaded since, objects nobody judged
+    const char* no = !at                                      ? "no room for the call"
+                     : g_starts < at->need.v                  ? "a chain's start was missed"
+                     : eiguard::g_lists.load() != g_listsAt   ? "a block list without its chain"
+                     : eiguard::Unjudged(*g_list.load())      ? "objects without their dispatch"
+                                                              : nullptr;
+    if (no) g_chainOk = false, g_whyNot = no, ++g_acc.missed;
+  }
+  if (g_checkThis && at && Open(*at) && !dead) {
+    CheckedCall(next, self, shading, ctx, flags, *at);
+  } else if (g_on && g_chainOk && !dead && at->compared) {
+    static std::vector<uint32_t> places;
+    const bool back = Sampled(g_frame);
+    places.clear();
+    Pass p;
+    const uint64_t t = __rdtsc();
+    Leaving(next, self, shading, ctx, flags, nullptr, back ? &places : nullptr, &p);
+    g_acc.loop += __rdtsc() - t;
+    if (back && p.args && g_ctx) CopyBack(g_ctx, p.args, places);
+  } else {
+    const uint64_t t = __rdtsc();
+    next(self, shading, ctx, flags);
+    g_acc.loop += __rdtsc() - t;
+  }
+  g_acc.unchecked += g_on && g_chainOk && !at->compared;
+  ++g_acc.calls, ++g_ord;
+  g_acc.judged += g_passIx.load(std::memory_order_relaxed) >= 0;
+  if (g_ord >= g_ordsMost && g_ordsMost) g_chainOk = false;  // as many calls as any frame had: from here no kernel is looked at, and one more call is DCS's
+}
+const tslots::Observer kObserver = {"empty items skip", &Render, &Item};
+
+// Does the pass draw (a vertex shader)? 1 yes, 0 no, -1 not read.
+int Draws(const uint8_t* pass) {
+  __try {
+    return Rd<const void*>(pass, 0xc0) != nullptr;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+// A pass applied behind an item left out: the state of that one is gone in DCS too.
+__declspec(noinline) void Applied(Call& c, const uint8_t* pass) {
+  const int d = Draws(pass);
+  if (d < 0) Kill("a read failed");
+  if (!d) return;
+  c.next = nullptr;
+  g_acc.cut += !c.inItem;  // what it left to an unseen item is an earlier item's here
+}
+// Apply: in from the first check to the end of the blocks and in the last check. The draws: in only while a check runs.
+thold::ApplyFn g_applyOrig = nullptr;
+thold::DrawFn g_drawOrig = nullptr, g_indOrig = nullptr;
+uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t rs) {
+  const uint64_t r = g_applyOrig(pass, flags, ctx, rs);
+  if (!OnRt()) return r;
+  if (Call* c = g_call) {
+    g_acc.other += !c->inItem;
+    if (c->next) Applied(*c, pass);
+  }
+  if (thold::Shot* s = g_shot) thold::OnApply(*s, pass, static_cast<uint32_t>(rs));
+  return r;
+}
+uint64_t __fastcall DrawHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g) {
+  const uint64_t ret = g_drawOrig(r, a, b, c, d, e, f, g);
+  if (thold::Shot* s = OnRt() ? g_shot : nullptr) thold::OnDraw(*s, r, false, a, b, c, d, e, f);
+  return ret;
+}
+uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g) {
+  const uint64_t ret = g_indOrig(r, a, b, c, d, e, f, g);
+  if (thold::Shot* s = OnRt() ? g_shot : nullptr) thold::OnDraw(*s, r, true, a, b, c, d, e, f);
+  return ret;
+}
+
+// ---------------------------------------------------------------------------
+// Worker, once a second
+// ---------------------------------------------------------------------------
+struct Keys {
+  bool on = false, oracle = false, levers = false;  // EmptyOracle=1; EmptySkip or EmptySkip2 is on
+  std::wstring list;
+};
+bool g_in = false, g_finished = false, g_tried = false;
+void NoteMission() {
+  if (g_phase.load() != kOff) Kill("a mission event");
+}
+void Quiesce() { g_dead = true, g_phase = kOff, g_watch = false, eiguard::g_hooked = false, eiguard::g_live = false; }  // DCS is closing: the hooks only pass on
+std::string Classes() {
+  auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
+  if (!etg || !trec::InitEnv(g_env) || !g_env.texOk) return "DCS's classes are not where this build knows them";
+  constexpr uint32_t kMgrVt = 0x14f4f8;  // edtg41::InstanceManager2, 2.9.33
+  if (!allocslab::RttiIs(etg, reinterpret_cast<void**>(etg + kMgrVt), ".?AVInstanceManager2@edtg41@@")) return "the instance manager is another class";
+  g_vtMgr = etg + kMgrVt;
+  constexpr struct {
+    uint32_t at;
+    const char* name;
+  } kKin[] = {{0x151168, ".?AVMetaMaterial_VertInstancer2@edtg41@@"}, {0x1512d0, ".?AVMetaMaterial_Compute2@edtg41@@"}, {0x1514c0, ".?AVMetaMaterial_Instancer21@edtg41@@"}};
+  for (int i = 0; i < 3; ++i) {
+    if (!allocslab::RttiIs(etg, reinterpret_cast<void**>(etg + kKin[i].at), kKin[i].name)) return "a material is another class";
+    g_vtKin[i] = etg + kKin[i].at;
+  }
+  g_dispatch = reinterpret_cast<void* (*)()>(GetProcAddress(reinterpret_cast<HMODULE>(etg), "?GetITerraDispatchGraphics@edtg41@@YAPEAVITerraDispatchGraphics@1@XZ"));
+  return g_dispatch ? "" : "the terrain's dispatch getter is missing";
+}
+const char* Load(const std::wstring& path, eilist::List& l) {
+  FILE* f = nullptr;
+  if (path.empty() || _wfopen_s(&f, path.c_str(), L"rb") || !f) return "the list cannot be read";
+  std::vector<uint32_t> w;
+  uint32_t buf[4096];
+  for (size_t n; (n = fread(buf, 4, 4096, f)) > 0 && w.size() < (64u << 20);) w.insert(w.end(), buf, buf + n);
+  fclose(f);
+  return eilist::Read(w, l);
+}
+std::string CheckHooks() {
+  thold::Unhook();  // of the blocks: nothing is left out now
+  auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
+  auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
+  if (!etg || !dx) return "a module is missing";
+  const tslots::Pin pin(etg, dx);
+  thold::Slots s;
+  {
+    thold::Env env;
+    std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+    const std::string why = thold::ResolveIn(resolve::payload::Get(), etg, dx, &s, &env);
+    if (!why.empty()) return why;
+  }
+  g_applyOrig = reinterpret_cast<thold::ApplyFn>(s.apply.fn);
+  g_drawOrig = reinterpret_cast<thold::DrawFn>(s.draw.fn), g_indOrig = reinterpret_cast<thold::DrawFn>(s.ind.fn);
+  if (thold::HookOneSlot(s.apply, reinterpret_cast<void*>(&ApplyHook)) && thold::HookOneSlot(s.draw, reinterpret_cast<void*>(&DrawHook)) &&
+      thold::HookOneSlot(s.ind, reinterpret_cast<void*>(&IndHook)))
+    return "";
+  thold::Unhook();
+  return "a vtable slot could not be written";
+}
+std::string (*g_checkHooks)() = &CheckHooks;  // the tests put their own in
+void ResetState() {  // no hook is in
+  delete g_list.exchange(nullptr);
+  for (Back& b : g_back) {
+    if (b.st) b.st->Release();
+    b = Back{};
+  }
+  g_plans.clear();
+  g_ordsMost = g_starts = 0;
+  g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
+  g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;
+  g_typeAt.clear();
+  g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
+  g_watchTicks = 0;
+}
+bool Stop(int waitMs) {  // false: a call is still inside; asked again at the next tick
+  g_phase = kOff, g_watch = false;
+  for (int i = 0; g_inHook.load(); ++i) {  // first: a render call that leaves items out needs the item hook to its end, or its last item would be made out of turn
+    if (i >= waitMs) return false;
+    Sleep(1);
+  }
+  thold::Unhook();
+  if (!tslots::RemoveObserver(&kObserver, waitMs)) return false;
+  ResetState();
+  g_in = g_finished = false;
+  return true;
+}
+bool Wanted() { return g_in; }
+void Print() {
+  std::vector<std::string> l;
+  {
+    std::lock_guard<std::mutex> lock(g_lineMu);
+    l.swap(g_lines);
+  }
+  for (const std::string& s : l) Log("empty items skip: %s", s.c_str());
+}
+std::string Start(const Keys& k, double tscHz) {
+  if (g_dead.load()) return "it was ended in this session";
+  if (!k.oracle) return "EmptyOracle is off";
+  if (k.levers) return "EmptySkip or EmptySkip2 is on";
+  if (thold::Wanted()) return "TerrainHold is on";
+  if (tscHz <= 0) return "no TSC rate";
+  auto l = std::make_unique<eilist::List>();
+  if (const char* w = Load(k.list, *l)) return w;
+  if (!l->gen || l->gen != eiguard::g_gen.load()) return "the list is not of the last recordings of this start";
+  const std::string broken = eiguard::Broken();
+  if (!broken.empty()) return "the proof does not stand any more: " + broken;
+  std::string why = Classes();
+  if (!why.empty()) return why;
+  c_read = c_places = c_lost = c_noCopy = 0;
+  g_tscUs = tscHz / 1e6;
+  char say[200];
+  snprintf(say, sizeof(say), "places=%u proven=%u cams=%zu types=%u watch=%u", l->places, l->proven, l->cams.size(), l->types, l->gen);
+  g_typeAt.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
+  g_list = l.release();
+  g_in = true;
+  why = tslots::SetObserver(&kObserver);
+  if (why.empty()) why = g_checkHooks();
+  if (!why.empty()) return why;
+  eiguard::Judge(*g_list.load());  // what DCS wrote while the list was made
+  Log("empty items skip: on, measure only, %s blocks=%d x %.1f s build=%s", say, kBlocks, kBlockSec, DCSQV_COMMIT);
+  g_phase = kCheck;
+  return "";
+}
+// Before rtm::Tick: EmptyOracle records nothing and gives the item slot free while this is asked for (empty_live.h g_quiet).
+void Ask(bool on) { g_quiet = on || g_in; }
+void Tick(const Keys& k, double tscHz) {
+  if (!k.on && !g_in) {
+    g_tried = false;
+    return;
+  }
+  Print();
+  if (!k.on) {
+    if (Stop(500)) Log("empty items skip: off");
+    return;
+  }
+  if (!g_in) {
+    if (g_tried) return;  // one try for each time the key is set
+    g_tried = true;
+    const std::string why = Start(k, tscHz);
+    if (why.empty()) return;
+    if (g_in) Stop(2000);
+    Log("empty items skip: not started: %s", why.c_str());
+    return;
+  }
+  if (!g_dead.load() && !g_finished) {
+    if (const eilist::List* l = g_list.load()) eiguard::Judge(*l);
+    const std::string broken = eiguard::Broken();
+    if (!broken.empty()) Kill(("the proof does not stand any more: " + broken).c_str());
+    else if (!k.oracle || k.levers) Kill("the proof does not stand any more: EmptyOracle is off or a lever beside it is on");
+  }
+  const int ph = g_phase.load();
+  if (Live() && !thold::HeldOwn()) Kill("another part took the hook of DCS's Apply or draws");
+  if (ph == kWaitBlocks && !g_dead.load()) {  // the first check is through: the draws' hooks go out, then the blocks; Apply's tells what is owed
+    thold::Unhook(1);
+    Sleep(20);
+    Go(kWaitBlocks, kBlocksRun);
+  } else if (ph == kWaitCheck && !g_dead.load()) {
+    const std::string why = g_checkHooks();
+    if (why.empty()) Go(kWaitCheck, kCheck2);
+    else Kill(("the check could not be hooked: " + why).c_str());
+  }
+  if ((g_phase.load() == kDone || g_dead.load()) && !g_finished) {
+    for (int i = 0; g_inHook.load(); ++i) {  // a render call that still leaves items out needs the Apply hook to its end
+      if (i >= 500) return;                   // asked again at the next tick
+      Sleep(1);
+    }
+    g_finished = true;
+    g_watch = false;
+    thold::Unhook();
+    Print();
+    const std::string guard = eiguard::Broken();
+    Log("empty items skip: guard: block_fits=%llu block_fits_not=%llu block_writes=%llu table_writes=%llu lists=%llu cameras=%llu %s", U(eiguard::c_fits.load()), U(eiguard::c_fitsNot.load()), U(eiguard::c_blocks.load()), U(eiguard::c_tables.load()), U(eiguard::c_lists.load()),
+        U(eiguard::c_cbs.load()), guard.empty() ? "stands" : guard.c_str());
+    Log("empty items skip: end killed=%d copies=%llu places=%llu lost=%llu not_copied=%llu", g_dead.load() ? 1 : 0, U(c_read.load()), U(c_places.load()), U(c_lost.load()), U(c_noCopy.load()));
+  }
+}
+void Shutdown() {
+  if (g_in) Stop(2000);
+}
+
+}  // namespace eiskip

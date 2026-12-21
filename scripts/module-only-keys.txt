@@ -45,6 +45,9 @@ D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their
 D3D	SubmitThread	opt-in prototype (f7 d3d11 submission thread, D3D11-SUBMIT-DESIGN.md), default 0 = nothing installed until a rig A/B; no app option
 D3D	SubmitThreadLogSec	measure only (d3d11 submission thread summary line period; default 10)
 D3D	SubmitThreadPause	measure only (live, needs SubmitThread=1: 1 closes the d3d11 submission window at the next xrEndFrame return, 0 opens it; each switch logs "d3d submit: SWITCH ... qpc="; default 0, dev ini)
+D3D	TerrainPrefetch	terrain item list read ahead with prefetch instructions, exact, live; default 0 until a paired flight; dev ini
+D3D	TerrainPrefetchAhead	TerrainPrefetch: items ahead; dev ini
+D3D	TerrainPrefetchSpanSec	measure only (terrain loop time per frame, hooks in for both sides of an A/B), dev ini
 D3D	TreesByLimitDwellSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitGpuMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitMarginMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
@@ -117,6 +120,7 @@ Perception	SymbologyTraceViews	developer trace (R94, dev ini)
 Perf	*	measure only (frame timeline, pose probe, event log), default 0; dev ini
 Prefetch	SpinCap	tuning of the prefetch fix (0.7), default 600 ships, 0 = off, hand edit only
 Profile	*	measure only (sampling profiler window), dev ini
+OwnCensus	*	measure only: which terrain items our own code could draw from kept records, and what those rely on (terrain_own.h), developer ini, default 0
 RtMeasure	*	measure only (rt-audit 2026-12-05 round) and the EmptySkip research parts (engine parts under the kill switch, default 0; EmptySkip also needs [Dev] EmptySkipResearch); dev ini
 Shadow	FloorY	tuning of TightCasters (research, off)
 Shadow	MarginFrac	tuning of TightCasters (research, off)
@@ -187,6 +191,9 @@ Suite	VrsProbeStartDelay	R138 VRS study (closed), research builds only (vrs_prob
 Suite	VrsProbeViews	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
 Suite	WaterSkipTiming	measure only (suite, dev ini)
 Suite	WaterSkipTimingFrames	measure only (suite, dev ini)
+TerrainCensus	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): what the terrain binders read (terrain_census.h), developer ini
+TerrainHold	*	measure only: what share of the later views' terrain commands repeats an earlier view's (terrain_hold.h), developer ini, default 0
+TerrainRec	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): the archived terrain item recorder (terrain_rec.h), developer ini
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Views	*	ThreeViews research part (0.7 three_views.h), default 0 = nothing installed; no app option

@@ -1,0 +1,1451 @@
+// [RtMeasure] EmptyItemsSkip (empty_item_skip.h, measure only): the list file; 40 items of two levels with textures on stand-ins of DCS's objects, drawn
+// by this file into real WARP targets through the real hooks. Each way an item or a chain is refused has a case that fails without its guard.
+#pragma once
+
+namespace eiskiptest {
+
+using namespace eiskip;
+namespace rig = trectest::bench;
+using tholdtest::P;
+using tholdtest::U;
+
+constexpr int kN = 40, kTexs = 3;
+constexpr uint32_t kGen = 77;
+struct alignas(16) Fake {
+  uint8_t mat[0x1f8], item[0x1a0], impl[0x400], sub[0x120], arr9[24], arr10[16], subs[16];
+  uint8_t head[16], first[16];
+};
+Fake g_it[kN];
+alignas(16) uint8_t g_ctxObj[0x400], g_rcObj[16], g_mgr[0x400], g_argsObj[0x40], g_dispObj[16], g_loadedRef[8];
+void *g_rcVt[4], *g_mgrVt[4], *g_dispVt[16], *g_texVt[32], *g_matVt[4];
+struct alignas(16) FakeTex {
+  uint8_t b[0x1c0], next[0x60];
+};
+FakeTex g_tex[kTexs];
+uint32_t g_table[(kN + 1) * 12], g_bits[8];  // behind its end: what looks like a proven item
+ID3D11Buffer* g_argsBuf = nullptr;
+ID3D11Texture2D* g_dsTex = nullptr;
+ID3D11DepthStencilView* g_dsv = nullptr;
+std::vector<uint32_t> g_words;  // DCS's argument buffer
+std::vector<void*> g_asked;     // textures asked for, in order
+std::vector<int> g_calls;       // items DCS's own call was made for
+std::function<void(int i)> g_before, g_inside;
+std::function<void()> g_tail;   // DCS's loop goes on to items of classes the hook does not see
+// In DCS's list behind the last item: one that DCS draws by all that can be read of it, and that this DCS passes over all the same; none; one of another class.
+enum Behind : int { bRejected, bNone, bUnseen };
+Behind g_behind = bRejected;
+alignas(16) uint8_t g_view[0x900];
+const void* g_viewAt5 = nullptr;  // another view handed to item 5
+uint8_t g_kindsOff[50];
+std::function<void()> g_overHow;  // what the item behind the last one says of the pass
+int g_unseenAt = kN;                              // in front of this item stands one of another class
+alignas(16) uint8_t g_self[0x820], g_groups[3 * tahead::kGroupSize], g_recs[kN + 3][tahead::kRecSize], g_itOther[0x110], g_matOther[0x1f8], g_itSeen[0x1a0], g_skips[tahead::kSkipGroups];
+void* g_vtOther[2];
+int g_perCall = kN, g_dispatches = 0, g_nothing = -1;  // the item DCS's call does nothing for
+int g_elsewhere = -1;  // the item whose second draw reads another place; 100 more: whose second draw is not made
+bool g_inst[kN];                // DCS draws something for it
+std::vector<uint32_t> g_blocks;
+std::vector<uint8_t> g_cb10, g_cb11;
+
+int g_tech = 2;
+int __fastcall Tech(const void*) { return g_tech; }
+void* __fastcall Mgr(const void*) { return g_mgr; }
+void* Dispatch() { return ++g_dispatches, g_dispObj; }
+uint64_t __fastcall AskTex(void* t, uint64_t size) { return g_asked.push_back(size ? nullptr : t), 0; }
+int Of(const void* item) { return static_cast<int>(reinterpret_cast<const Fake*>(static_cast<const uint8_t*>(item) - offsetof(Fake, item)) - g_it); }
+uint32_t Place(int i, int lod) { return static_cast<uint32_t>(i * 2 + lod) * 8; }
+
+// DCS's item call: asks for its textures, Apply, draw; one with instances leaves a pixel.
+void __fastcall DcsItem(void*, void* item, void*, void*) {
+  const int i = Of(item);
+  g_calls.push_back(i);
+  AskTex(g_tex[i % kTexs].b, 0), AskTex(g_tex[(i + 1) % kTexs].b, 0);
+  tholdtest::g_cbv[0] = static_cast<float>(i);
+  tholdtest::g_vbNow = rig::g.vb, tholdtest::g_drawArg = 0;
+  if (i == g_nothing) return;
+  if (g_inside) g_inside(i);
+  eiskip::ApplyHook(tholdtest::g_pass, 0, nullptr, 0);
+  for (int l = 0; l < 2; ++l)
+    if (const uint32_t* e = g_table + i * 12 + l * 4; !(l && g_elsewhere == 100 + i) && e[0] < 256 && g_bits[e[0] >> 5] >> (e[0] & 31) & 1)
+      eiskip::IndHook(rig::g_renderer.data(), 0, reinterpret_cast<uint64_t>(&tholdtest::g_shader), 4, reinterpret_cast<uint64_t>(g_argsObj), e[3] + tholdtest::g_drawArg + (i == g_elsewhere && l), 0, 0);
+  if (!g_inst[i]) return;
+  const D3D11_BOX box{static_cast<UINT>(i), 0, 0, static_cast<UINT>(i) + 1, 1, 1};
+  const uint32_t px = 0xff000000u + static_cast<uint32_t>(i);
+  rig::g.ctx->UpdateSubresource(rig::g.rt[0], 0, &box, &px, 4, 4);
+}
+void __fastcall DcsTerr(void*, int, void*, uint32_t) {
+  const size_t at = g_frame == ~0ull ? 0 : static_cast<size_t>(g_ord) * static_cast<size_t>(g_perCall) % kN;
+  // its list: the first group is skipped, the second holds the first three records (one without an item), the third the rest
+  memset(g_groups, 0, sizeof(g_groups)), memset(g_recs, 0, sizeof(g_recs)), memset(g_skips, 0, sizeof(g_skips));
+  P(g_matOther, g_vtOther), P(g_itOther + 8, g_matOther), P(g_itSeen + 8, g_it[0].mat), g_itSeen[0xa0] = 1, U(g_itSeen + 0xb8, 1), memset(g_itSeen + 0xdc, 1, 37), memset(g_itOther + 0xdc, 1, 37), memset(g_matOther + 0x1f0, 0xff, 8);
+  if (g_overHow) g_overHow();
+  size_t n = 0;
+  auto add = [&](const void* item) { P(g_recs[n++] + tahead::kRecItem, item); };
+  add(nullptr);
+  for (size_t i = at; i < at + static_cast<size_t>(g_perCall) && i < kN; ++i) {
+    if (static_cast<int>(i) == g_unseenAt) add(g_itOther);
+    add(g_it[i].item);
+  }
+  if (g_behind != bNone) add(g_behind == bUnseen ? g_itOther : g_itSeen);
+  const size_t cut[][2] = {{0, n}, {0, 3}, {3, n}};
+  for (size_t g = 0; g < 3; ++g) P(g_groups + g * tahead::kGroupSize + tahead::kGroupItems, g_recs[cut[g][0]]), P(g_groups + g * tahead::kGroupSize + tahead::kGroupItems + 8, g_recs[cut[g][1]]);
+  P(g_self + tahead::kGroups, g_groups), P(g_self + tahead::kGroups + 8, g_groups + sizeof(g_groups));
+  g_skips[0] = 1, P(g_ctxObj + tahead::kCtxSkip, g_skips);
+  for (size_t i = at; i < at + static_cast<size_t>(g_perCall) && i < kN; ++i) {
+    U(g_ctxObj + 0x358, static_cast<uint32_t>(i) + 0x3f800000u);
+    if (g_before) g_before(static_cast<int>(i));
+    tslots::ItemHook<1>(g_it[i].mat, g_it[i].item, g_ctxObj, i == 5 && g_viewAt5 ? const_cast<void*>(g_viewAt5) : g_view);
+  }
+  if (g_tail) g_tail();
+}
+// An item of another class: its pass, its state, its draw.
+alignas(16) uint8_t g_passOther[0x100];
+void Unseen(UINT ref) {
+  eiskip::ApplyHook(g_passOther, 0, nullptr, 0);
+  rig::g.ctx->OMSetDepthStencilState(nullptr, ref), rig::g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+}
+
+eilist::CamKey Key() {
+  eilist::CamKey k;
+  k.lodZero[0] = 100, k.lodZero[1] = 20, k.lodZero[2] = -50, k.origin[0] = 96, k.rtLights = 7, k.factor = 2.1652f;
+  return k;
+}
+void SetCam(const eilist::CamKey& k) {
+  g_cb10.assign(eoracle::kCb10Bytes, 0), g_cb11.assign(eoracle::kCb11Bytes, 0);
+  memcpy(&g_cb10[144], k.lodZero, 12), memcpy(&g_cb10[792], &k.rtLights, 4);
+  memcpy(&g_cb11[560], k.origin, 12), memcpy(&g_cb11[704], &k.ortho, 4), memcpy(&g_cb11[708], &k.orthoDist, 4), memcpy(&g_cb11[992], &k.factor, 4);
+}
+std::vector<uint32_t> File() {  // items with an odd number are proven, both levels
+  std::vector<eilist::Place> p;
+  for (int i = 0; i < kN; ++i)
+    for (int l = 0; l < 2; ++l) p.push_back({Place(i, l), static_cast<uint32_t>(1000 + i * 2 + l), static_cast<uint32_t>(i & 1)});
+  std::vector<uint8_t> harmless(100, 1);
+  harmless[50] = 0;
+  // DCS's tables: type 50 has a level up to 100 (217 m at this zoom) whose bucket is the one of item 1, a proven one; type 49 one of item 0
+  eoracle::Obj obj[100] = {};
+  eoracle::Lod lod[2] = {};
+  for (int i = 0; i < 2; ++i) {
+    eoracle::Obj& o = obj[50 - i];
+    o.lodsMaxFar = 100, o.lodCount = 1, o.lodStart = i, o.lightIndex = -1;
+    lod[i].d[3] = 100, lod[i].mask = -1, lod[i].iFragment = i ? 1000 : 1002;
+  }
+  std::vector<uint32_t> tab[3];
+  tab[0].resize(1600), memcpy(tab[0].data(), obj, 6400), tab[1].resize(24), memcpy(tab[1].data(), lod, 96);
+  return eilist::Write(kGen, p, {{Key(), 1, {0x0000ffffu, 1u}}}, harmless, eilist::kSubSeen | eilist::kGroundSeen, tab);
+}
+// DCS's buffers of a chain: real ones, behind stand-ins of dx11backend's objects, written through the guard's own hooks.
+enum Buf : int { bObj, bLod, bInst, bBlk, bList, bSub, bObjs, bGround, bOther, bMain, bCb10, bCb11, bufs };
+ID3D11Buffer* g_b[bufs];
+ID3D11ShaderResourceView* g_sv[bufs];
+ID3D11ShaderResourceView *g_instLater = nullptr, *g_objsLater = nullptr, *g_objLater = nullptr;
+ID3D11UnorderedAccessView *g_mainU = nullptr, *g_otherU = nullptr;
+alignas(16) uint8_t g_bo[bufs][0x60];
+bool g_took = true, g_mapsItself = false, g_send = true;  // DCS's update says yes; a dynamic buffer; the block list is uploaded
+int g_parser = 0;                                         // its address stands for the parser's shader
+std::function<void()> g_mid;                              // the other producers of the chain
+ID3D11ComputeShader* Parser() { return reinterpret_cast<ID3D11ComputeShader*>(&g_parser); }
+void* __fastcall DcsMap(void*, int) { return nullptr; }
+bool __fastcall DcsSb(void* self, uint32_t, const void*, int32_t) { return (g_mapsItself ? eiguard::SbMap(self, 0) : nullptr), g_took; }
+bool g_tookCb = true;
+bool __fastcall DcsCb(void*, const void*, int32_t) { return g_tookCb; }
+int g_passed = 0;
+void* __fastcall DcsCbMap(void*, void*, void*, void*) { return ++g_passed, nullptr; }
+void __fastcall DcsCopy(void*, const void*, const void*) { ++g_passed; }
+void __fastcall DcsCopyPart(void*, const void*, const void*, int a, int b, int c) { g_passed += a == 1 && b == 2 && c == 3; }
+bool __fastcall DcsCount(void*, const void*, uint32_t at) { return g_passed += at == 12, true; }
+void Up(Buf b, uint32_t off, const void* p, size_t n) { eiguard::SbUpdate(g_bo[b], off, p, static_cast<int32_t>(n)); }
+void UpObjs(std::initializer_list<int32_t> types) {
+  std::vector<uint8_t> v(types.size() * 52);
+  size_t i = 0;
+  for (int32_t t : types) memcpy(&v[i++ * 52 + 36], &t, 4);
+  Up(bObjs, 0, v.data(), v.size());
+}
+bool MakeBufs() {
+  const struct {
+    UINT stride, n, bind;
+  } how[bufs] = {{64, 8, 0}, {48, 8, 0}, {32, 128 * 64, 0}, {20, 64, 0}, {4, 64, 0}, {76, 4, 0}, {52, 16, 0}, {32, 16, 0}, {20, 16, D3D11_BIND_UNORDERED_ACCESS}, {64, 16, D3D11_BIND_UNORDERED_ACCESS}, {0, 1280, 0}, {0, 2176, 0}};
+  bool ok = true;
+  for (int i = 0; i < bufs; ++i) {
+    D3D11_BUFFER_DESC d{how[i].stride ? how[i].stride * how[i].n : how[i].n, D3D11_USAGE_DEFAULT, how[i].stride ? D3D11_BIND_SHADER_RESOURCE | how[i].bind : D3D11_BIND_CONSTANT_BUFFER, 0,
+                        how[i].stride ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : 0u, how[i].stride};
+    ok = ok && SUCCEEDED(rig::g.dev->CreateBuffer(&d, nullptr, &g_b[i])) && (!how[i].stride || SUCCEEDED(rig::g.dev->CreateShaderResourceView(g_b[i], nullptr, &g_sv[i])));
+    memset(g_bo[i], 0, sizeof(g_bo[i]));
+    P(g_bo[i] + (how[i].stride ? eiguard::kSbBuf : eiguard::kCbBuf), g_b[i]);
+  }
+  D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+  v.Format = DXGI_FORMAT_UNKNOWN, v.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, v.Buffer.FirstElement = 1, v.Buffer.NumElements = 4;
+  return ok && SUCCEEDED(rig::g.dev->CreateShaderResourceView(g_b[bGround], &v, &g_instLater)) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(g_b[bObjs], &v, &g_objsLater)) &&
+         SUCCEEDED(rig::g.dev->CreateShaderResourceView(g_b[bObj], &v, &g_objLater)) &&
+         SUCCEEDED(rig::g.dev->CreateUnorderedAccessView(g_b[bMain], nullptr, &g_mainU)) && SUCCEEDED(rig::g.dev->CreateUnorderedAccessView(g_b[bOther], nullptr, &g_otherU));
+}
+void FreeBufs() {
+  for (int i = 0; i < bufs; ++i) {
+    if (g_sv[i]) g_sv[i]->Release();
+    if (g_b[i]) g_b[i]->Release();
+    g_sv[i] = nullptr, g_b[i] = nullptr;
+  }
+  for (IUnknown* u : {static_cast<IUnknown*>(g_instLater), static_cast<IUnknown*>(g_objsLater), static_cast<IUnknown*>(g_objLater), static_cast<IUnknown*>(g_mainU), static_cast<IUnknown*>(g_otherU)})
+    if (u) u->Release();
+  g_instLater = g_objsLater = g_objLater = nullptr, g_mainU = g_otherU = nullptr;
+}
+void Args() {
+  g_words.assign(kN * 16, 0);
+  for (int i = 0; i < kN; ++i)
+    for (int l = 0; l < 2; ++l) {
+      g_words[Place(i, l) + 1] = g_inst[i] && !l ? 3u : 0u;
+      g_words[Place(i, l) + 7] = static_cast<uint32_t>(1000 + i * 2 + l) | 0x5000000u;  // the upper byte is something else
+    }
+  rig::g.ctx->UpdateSubresource(g_argsBuf, 0, nullptr, g_words.data(), 0, 0);
+}
+void Chain();
+void Others();
+void Unchecked() { g_nSites = 0; }  // no call was made by a check yet
+void Checked() {                    // ... and all of them were
+  Unchecked();
+  for (int i = 0; i < 4; ++i) {
+    Site* const s = SiteOf(-1, 20, 1);
+    s->control = s->compared = true;
+  }
+  for (int i = 0; i < 4; ++i) g_site[i].frame = perfgov::g_frames.load() - 1000000;
+}
+void Build() {
+  tholdtest::Build();
+  thold::g_on = false;
+  thold::g_f = thold::Frame{};
+  g_dead = false, g_phase = kOff, g_watch = false;
+  ResetState();
+  g_lines.clear();
+  c_read = c_places = c_lost = c_noCopy = 0;
+  memset(g_it, 0, sizeof(g_it)), memset(g_ctxObj, 0, sizeof(g_ctxObj)), memset(g_mgr, 0, sizeof(g_mgr)), memset(g_tex, 0, sizeof(g_tex));
+  g_rcVt[0] = reinterpret_cast<void*>(&Tech), g_dispVt[11] = reinterpret_cast<void*>(&Mgr), g_texVt[23] = reinterpret_cast<void*>(&AskTex);
+  P(g_rcObj, g_rcVt), P(g_dispObj, g_dispVt), P(g_mgr, g_mgrVt), P(g_ctxObj + 0x370, g_rcObj);
+  P(g_mgr + 0xe0, g_table), P(g_mgr + 0xe8, g_table + kN * 12), P(g_mgr + 0x210, g_loadedRef), P(g_loadedRef, g_bits), P(g_mgr + 0x370, g_argsObj), P(g_argsObj + 0x20, g_argsBuf);
+  eiskip::g_env = trec::Env{};
+  eiskip::g_env.vtInst = g_matVt, eiskip::g_env.tex.texVtbl = g_texVt, eiskip::g_vtMgr = g_mgrVt, eiskip::g_dispatch = &Dispatch;
+  memset(g_table, 0xff, sizeof(g_table)), memset(g_bits, 0xff, sizeof(g_bits));
+  for (FakeTex& t : g_tex) P(t.b, g_texVt), P(t.b + 0x190, &t), P(t.b + 0x1a0, t.next);
+  for (int i = 0; i < kN; ++i) {
+    Fake& f = g_it[i];
+    memset(f.mat + 0x1f0, 0xff, 8), memset(f.item + 0xdc, 1, 37), f.item[0xa0] = 1;
+    P(f.item + 8, f.mat), P(f.mat, g_matVt), P(f.mat + 0x188, f.impl), f.impl[0x10] = 1, P(f.impl + 0x3c8, f.head), P(f.head, f.first);
+    U(f.item + 0x108 + 8, static_cast<uint32_t>(i)), U(f.item + 0xb8, 1), P(f.item + 0xc0, f.subs), P(f.subs, f.sub);
+    P(f.sub + 0xc8, f.arr9), P(f.sub + 0xe0, f.arr10);
+    const int64_t whole = -1;
+    memcpy(f.arr9, &whole, 8), P(f.arr9 + 8, g_tex[i % kTexs].b), P(f.arr10, g_tex[(i + 1) % kTexs].b);
+    for (uint32_t l = 0; l < 2; ++l) {
+      uint32_t* e = g_table + i * 12 + l * 4;
+      e[0] = static_cast<uint32_t>(i * 2) + l, e[1] = e[2] = 0, e[3] = Place(i, static_cast<int>(l));
+    }
+    Plan& p = g_plans[f.impl];
+    p.head = f.head, p.first = f.first, p.ok = true, p.req = {Req{0, 0xc8, 0, true}, Req{0, 0xe0, 0, false}};
+    g_inst[i] = !(i & 1) && i % 4 == 0;
+  }
+  memcpy(g_table + kN * 12, g_table + 5 * 12, 48);
+  auto l = std::make_unique<eilist::List>();
+  Check(!eilist::Read(File(), *l), "empty items skip: the list for the test");
+  eiskip::g_list = l.release();
+  g_typeAt.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
+  memset(g_passOther, 0, sizeof(g_passOther)), P(g_passOther + 0xc0, g_passOther), g_tech = 2, g_tail = {}, g_behind = bRejected, g_unseenAt = kN, g_overHow = {}, memset(g_view, 0, sizeof(g_view)), g_viewAt5 = nullptr, memset(g_kindsOff, 0, sizeof(g_kindsOff)), g_vtKin[1] = nullptr, memset(g_self, 0, sizeof(g_self)), memset(g_itOther, 0, sizeof(g_itOther)), memset(g_itSeen, 0, sizeof(g_itSeen));
+  Checked();
+  g_before = {}, g_inside = {}, g_perCall = kN, g_dispatches = 0, g_nothing = -1, g_elsewhere = -1, g_asked.clear(), g_calls.clear();
+  g_blocks = {3, 7, 32};
+  SetCam(Key()), Args();
+  const float zero[4] = {};
+  rig::g.ctx->ClearRenderTargetView(rig::g.rtv[0], zero), rig::g.ctx->ClearDepthStencilView(g_dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
+  rig::g.ctx->OMSetRenderTargets(1, &rig::g.rtv[0], g_dsv);
+  eiskip::g_applyOrig = &tholdtest::FakeApply, eiskip::g_drawOrig = eiskip::g_indOrig = &tholdtest::FakeDraw;
+  tslots::g_terrOrig = &DcsTerr, tslots::g_matOrig[0] = tslots::g_matOrig[1] = &DcsItem;
+  tslots::g_obs = &eiskip::kObserver;
+  g_hookFlags.texDedupe = true, texbind::g_attached = true;
+  g_tscUs = 1000;
+  eiguard::g_sbUpdate = &DcsSb, eiguard::g_sbMap = &DcsMap, eiguard::g_cbUpdate = &DcsCb;
+  eiguard::g_cbMap = &DcsCbMap, eiguard::g_copy = eiguard::g_copyCb = &DcsCopy, eiguard::g_copyPart = &DcsCopyPart, eiguard::g_countTo = &DcsCount, g_passed = 0;
+  g_took = g_tookCb = g_send = true, g_mapsItself = false, g_mid = {};
+  eolive::fastp::g_varOf[Parser()] = 1;
+  eiguard::g_hooked = true;
+  eiguard::Begin(kGen);
+  Chain(), Others(), UpObjs({3, 49});  // as after the recordings: every buffer is known, and nothing was written to since
+}
+void Produce(uint8_t kind, std::initializer_list<std::pair<int, ID3D11ShaderResourceView*>> in, UINT x) {
+  ID3D11ShaderResourceView* sr[10] = {};
+  for (const auto& e : in) sr[e.first] = e.second;
+  ID3D11UnorderedAccessView* u[2] = {nullptr, g_mainU};
+  ID3D11Buffer* cb[2] = {g_b[bCb10], g_b[bCb11]};
+  rig::g.ctx->CSSetConstantBuffers(10, 2, cb);
+  eolive::GuardProducer(rig::g.ctx, kind, Parser(), x, sr, u);
+}
+void Aux1(ID3D11ShaderResourceView* t7, UINT x = 1) { Produce(eolive::kParseAux, {{3, g_sv[bObj]}, {4, g_sv[bLod]}, {7, t7}}, x); }
+void Sub() { Produce(eolive::kAsub, {{1, g_sv[bSub]}}, 1); }
+void Others() { Aux1(g_sv[bObjs]), Aux1(g_sv[bGround]), Sub(); }
+void UpCam() { eiguard::CbUpdate(g_bo[bCb10], g_cb10.data(), static_cast<int32_t>(g_cb10.size())), eiguard::CbUpdate(g_bo[bCb11], g_cb11.data(), static_cast<int32_t>(g_cb11.size())); }
+void Parse() { Produce(eolive::kParseBlocks, {{3, g_sv[bObj]}, {4, g_sv[bLod]}, {7, g_sv[bInst]}, {8, g_sv[bBlk]}, {9, g_sv[bList]}}, static_cast<UINT>(g_blocks.size())); }
+void Chain() {
+  if (g_send) Up(bList, 0, g_blocks.data(), g_blocks.size() * 4);
+  UpCam(), Parse();
+  if (g_mid) g_mid();
+}
+void NextFrame() { perfgov::g_frames.fetch_add(1); }
+void Terr() { tslots::TerrHook(g_self, 20, nullptr, 0); }
+// One frame in a block with items left out. Returns how many were.
+uint64_t OnFrame1() {
+  g_phase = kBlocksRun, g_started = true, g_block = kNoise, g_blockT0 = __rdtsc();
+  const uint64_t was = g_acc.skipped + g_acc.late;
+  g_asked.clear(), g_calls.clear();
+  NextFrame(), Chain(), Terr();
+  return g_acc.skipped + g_acc.late - was;  // the late one was left out by the loop
+}
+bool Called(int i) { return std::find(g_calls.begin(), g_calls.end(), i) != g_calls.end(); }
+bool Say1(const char* part) {
+  for (const std::string& l : g_lines)
+    if (l.find(part) != std::string::npos) return true;
+  return false;
+}
+
+void ListTest() {
+  using namespace eilist;
+  const std::vector<uint32_t> w = File();
+  List l;
+  const bool ok = !Read(w, l) && l.places == kN * 2 && l.proven == kN && l.Proven(Place(1, 0)) && l.Proven(Place(39, 1)) && !l.Proven(Place(2, 0)) && !l.Proven(Place(1, 0) + 1) &&
+                  !l.Proven(1u << 19) && l.Bucket(Place(3, 1)) == 1007 && l.Bucket(Place(3, 1) + 1) == ~0u && l.Bucket(1u << 19) == ~0u;
+  Check(ok, "empty items skip: the list says which places are proven and what bucket each has");
+  auto bad = [&](size_t at, uint32_t v) {
+    std::vector<uint32_t> x = w;
+    x[at] = v;
+    return Read(x, l) != nullptr;
+  };
+  std::vector<uint32_t> cut(w.begin(), w.end() - 1), none;
+  const size_t sizes = w.size() - 1600 - 24 - 3;
+  Check(l.tab[0].size() == 1600 && l.tab[1].size() == 24 && l.tab[2].empty() && l.buckets.size() == kN && bad(sizes, 1584) && bad(sizes + 1, 23) && bad(sizes + 1, 36) && bad(sizes + 2, 19) && bad(sizes + 2, 1) && !Read(w, l),
+        "empty items skip: the list has DCS's tables, whole");
+  std::vector<uint32_t> moved = w;
+  moved[sizes] = 1588, moved[sizes + 1] = 36;  // as many words, the border between two tables elsewhere
+  Check(Read(moved, l) && !Read(w, l),
+        "empty items skip: the list has DCS's tables, whole");
+  Check(bad(0, 1) && bad(1, 1) && bad(3, 5) && bad(4, 0) && bad(5, 0) && bad(6, 0) && bad(6, 500) && bad(7, 4) && bad(8, 4) && bad(8, 8) && bad(10, 2) && Read(cut, l) && Read(none, l) && Read(w, l) == nullptr,
+        "empty items skip: a list that is cut, of another version or with impossible numbers is not used");
+  Read(w, l);
+  const uint32_t in[] = {0, 15, 32}, out[] = {0, 16}, past[] = {64};
+  Check(l.gen == kGen && l.types == 100 && l.Harmless(49) && l.Harmless(99) && !l.Harmless(50) && !l.Harmless(100), "empty items skip: the list says which object types can fill no proven place");
+  std::vector<uint32_t> written(8, 0), fits;
+  int layout = 1;
+  auto why = [&](auto set, const uint32_t* b = nullptr, size_t n = 0) {
+    CamKey k = Key();
+    set(k);
+    return Usable(l, k, layout, b ? b : in, b ? n : 3, written, fits);
+  };
+  auto same = [](CamKey&) {};
+  Check(why(same) == kOk && why([](CamKey& k) { k.lodZero[0] += 24.9f; }) == kOk && why([](CamKey& k) { k.rtLights = 12345; }) == kOk, "empty items skip: the proof holds within 25 m");
+  Check(why([](CamKey& k) { k.lodZero[0] += 20, k.lodZero[1] += 20; }) == kCell && why([](CamKey& k) { k.lodZero[2] = NAN; }) == kCell, "empty items skip: further away it does not");
+  Check(why([](CamKey& k) { k.origin[1] = 1; }) == kOrigin, "empty items skip: nor for another origin");
+  Check(why([](CamKey& k) { k.factor = 2.1653f; }) == kZoom && why([](CamKey& k) { k.ortho = 2; }) == kZoom && why([](CamKey& k) { k.orthoDist = 1; }) == kZoom &&
+            why([](CamKey& k) { k.rtLights = 0; }) == kZoom,
+        "empty items skip: nor for another zoom, projection or light list");
+  Check(why(same, out, 2) == kBlock && why(same, past, 1) == kBlock, "empty items skip: nor with a block it did not know");
+  written[0] = 1u << 15;
+  const bool w1 = why(same) == kWritten && why(same, in, 1) == kOk;
+  written[0] = 0, written[1] = 1;
+  const bool w2 = why(same) == kWritten && why(same, in, 2) == kOk;
+  written.resize(1);
+  Check(w1 && w2 && why(same) == kBlock, "empty items skip: nor with a block that was written to since");
+  written.assign(8, 0), written[0] = 1u << 15, fits = {1u << 15 | 1u << 16};
+  const bool judged = why(same) == kOk && why(same, out, 2) == kOk && why(same, past, 1) == kBlock;
+  fits = {1u << 16};
+  Check(judged && why(same) == kWritten && why(same, out, 2) == kOk, "empty items skip: ... unless its new content was judged");
+  // what is judged: the test of the proof itself, 25 m around its camera, with the zoom of the recording
+  auto fit = [&](int type, float x, uint32_t count, size_t words, size_t at = 0) {
+    eoracle::Block blk{{x, 20, -50}, 1, count};
+    std::vector<uint32_t> i(128 * 8, 0);
+    for (int k = 0; k < 128; ++k) i[static_cast<size_t>(k) * 8 + 3] = k == static_cast<int>(at) ? static_cast<uint32_t>(type) : 0xffff;
+    return Fits(l, blk, i.data(), words);
+  };
+  Check(fit(50, 500, 1, 8) && !fit(50, 430, 1, 8) && !fit(50, 100, 1, 8) && fit(49, 100, 1, 8) && fit(0xffff, 100, 1, 8), "empty items skip: a new block fits when none of its instances can fill a proven place, 25 m further too");
+  Check(!fit(50, 100, 128, 1024, 127) && fit(50, 100, 127, 1024, 127) && !fit(49, 100, 128, 1016) && fit(50, 100, 0, 0) && !fit(50, 100, 4000, 1024, 127), "empty items skip: ... all of its instances count, and one nobody saw is none");
+  {
+    List away = l;
+    away.cams.push_back(away.cams[0]), away.cams[1].k.lodZero[0] += 300;
+    const eoracle::Block blk{{500, 20, -50}, 1, 1};
+    const uint32_t one[8] = {0, 0, 0, 50};
+    away.cams[0].layout = l.cams[0].layout;
+    Check(Fits(l, blk, one, 8) && !Fits(away, blk, one, 8), "empty items skip: ... for each recorded camera");
+  }
+  fits.clear(), written.assign(8, 0), layout = 0;
+  const bool other = why(same) == kLayout;
+  layout = -1;
+  Check(other && why(same) == kLayout, "empty items skip: nor for a parser that reads the instances another way");
+}
+
+void Items() {
+  Build();
+  const uint64_t n = OnFrame1();
+  bool right = n == kN / 2 && g_asked.size() == kN * 2 + 2;  // the last one is drawn after all, and asks once more
+  for (int i = 0; i < kN; ++i) {
+    right = right && Called(i) == (!(i & 1) || i == kN - 1);
+    right = right && g_asked[static_cast<size_t>(i) * 2] == g_tex[i % kTexs].b && g_asked[static_cast<size_t>(i) * 2 + 1] == g_tex[(i + 1) % kTexs].b;
+  }
+  Check(right, "empty items skip: proven items are left out, the others drawn, the textures asked for all the same and in DCS's order");
+  Check(g_acc.late == 1 && g_calls.back() == kN - 1, "empty items skip: an item left out at the end of the loop is drawn after it");
+  Check(g_acc.reqs == kN && g_dispatches == 1, "empty items skip: DCS's getters are asked once a render call");
+  Build();
+  g_perCall = kN - 1;
+  Check(OnFrame1() == kN / 2 - 0 - 1 && g_acc.late == 0, "empty items skip: a loop that ends on a drawn item needs no late call");
+
+  // what stands behind an item in DCS's list
+  Build();
+  g_behind = bNone;
+  Check(OnFrame1() == kN / 2 - 1 && !g_acc.late && !g_acc.cut && g_acc.why[kBehind] == 1 && Called(kN - 1) && g_calls.back() == kN - 1 && !Called(1) && !Called(3), "empty items skip: the last item of the list is DCS's, in its place");
+  Build();
+  g_behind = bUnseen, g_tail = [] { Unseen(9); };
+  Check(OnFrame1() == kN / 2 - 1 && !g_acc.late && !g_acc.cut && g_acc.other == 1 && g_acc.why[kBehind] == 1 && Called(kN - 1), "empty items skip: an item in front of one of another class is DCS's");
+  Build();
+  g_unseenAt = 8, g_before = [](int i) { if (i == 8) Unseen(9); };
+  Check(OnFrame1() == kN / 2 - 1 && g_acc.why[kBehind] == 1 && Called(7) && !Called(5) && !Called(9) && !g_acc.cut && g_acc.late == 1, "empty items skip: ... also in the middle");
+  Build();
+  tslots::g_terrOrig = [](void*, int a, void* b, uint32_t c) { DcsTerr(nullptr, a, b, c); };
+  {
+    Walk w;
+    Pass p;
+    w.self = g_self, w.view = g_view, w.shading = 20, w.levels = ~0u;
+    DcsTerr(nullptr, 0, nullptr, 0);
+    const bool read = PassRaw(g_ctxObj, p);
+    const bool other = read && !SeenBehind(w, g_itSeen + 1, g_ctxObj, p) && !w.next && !w.group && SeenBehind(w, g_it[4].item, g_ctxObj, p) && w.group == 2 && !SeenBehind(w, g_it[4].item, g_ctxObj, p) && SeenBehind(w, g_it[5].item, g_ctxObj, p);
+    Check(other, "empty items skip: an item that is not in the list is DCS's, and the place in the list is kept");
+    w.view = nullptr;
+    Check(!SeenBehind(w, g_it[6].item, g_ctxObj, p), "empty items skip: without DCS's view nothing is known of the next item");
+  }
+  // an item that DCS passes over for certain is looked past: here one of another class of the family, in front of item 8
+  const std::function<void()> over[] = {[] {}, [] { memset(g_matOther + 0x1f0, 0, 8), g_matOther[0x1f0] = 4; }, [] { memset(g_matOther + 8 + 16, 0xff, 8); }, [] { g_itOther[0xdc + 2] = 0; }, [] { U(g_itOther + 0x24, 3); }};
+  for (int kin = 0; kin < 2; ++kin)
+    for (int i = 0; i < 5; ++i) {
+      Build();
+      memset(g_matOther, 0, sizeof(g_matOther));
+      g_unseenAt = 8, g_overHow = over[i], g_vtKin[1] = kin ? g_vtOther : nullptr;
+      if (i == 4) memset(g_self + 0x810, 0xff, 8);  // one level in the list, number 0
+      const uint64_t n = OnFrame1();
+      Check((kin && i) || i == 4 ? n == kN / 2 && !Called(7) && !g_acc.why[kBehind] : n == kN / 2 - 1 && Called(7) && g_acc.why[kBehind] == 1, "empty items skip: an item DCS passes over for certain does not count as the one behind, if its class is known");
+    }
+  Build();
+  g_overHow = [] { g_itSeen[0xdc + 2] = 0; };
+  Check(OnFrame1() == kN / 2 - 1 && g_acc.why[kBehind] == 1 && Called(kN - 1), "empty items skip: ... nor does one of a seen class");
+  Build();
+  g_overHow = [] { U(g_itSeen + 0x108 + 8, ~0u); };
+  Check(OnFrame1() == kN / 2 - 1 && g_acc.why[kBehind] == 1, "empty items skip: ... nor an Instancer2 without a number");
+  // each test of DCS's loop, on the item behind the last one (round 20261217-1316: 29 items had stood in front of one DCS passed over)
+  {
+    struct Last {
+      const char* what;
+      std::function<void()> set;
+      uint64_t left, behind;
+    };
+    auto seen = [](std::function<void()> f) { return [f] { g_overHow = f; }; };
+    const Last last[] = {
+        {"its level is switched off in the view", seen([] { U(g_itSeen + 0x24, 5), g_view[0x253 + 5] = 1; }), kN / 2 - 1, 1},
+        {"another level is", seen([] { U(g_itSeen + 0x24, 5), g_view[0x253 + 6] = 1; }), kN / 2, 0},
+        {"a level past the view's ten", seen([] { U(g_itSeen + 0x24, 10), g_view[0x253 + 10] = 1; }), kN / 2, 0},
+        {"its kind is switched off in the view", seen([] { U(g_itSeen + 0x20, 7), g_self[0x748] = 1, g_view[0x1bc + 7] = 1; }), kN / 2 - 1, 1},
+        {"... which counts where the renderable asks for it", seen([] { U(g_itSeen + 0x20, 7), g_view[0x1bc + 7] = 1; }), kN / 2, 0},
+        {"its kind is switched off in the renderable", seen([] { U(g_itSeen + 0x20, 7), P(g_self + 0x780, g_kindsOff), g_kindsOff[7] = 1; }), kN / 2 - 1, 1},
+        {"another kind is", seen([] { U(g_itSeen + 0x20, 8), P(g_self + 0x780, g_kindsOff), g_kindsOff[7] = 1; }), kN / 2, 0},
+        {"the view has Instancer2 switched off", [] { U(g_view + 0x8b0, 1); }, 0, kN / 2},
+        {"neither type of it is loaded", [] { g_bits[0] &= ~(3u << 4), g_overHow = [] { U(g_itSeen + 0x110, 2); }; }, kN / 2 - 1, 1},
+        {"one type of it is loaded", [] { g_bits[0] &= ~(1u << 4), g_overHow = [] { U(g_itSeen + 0x110, 2); }; }, kN / 2, 0},
+        {"its number is past the table", seen([] { U(g_itSeen + 0x110, kN); }), kN / 2 - 1, 1},
+        {"a type number nobody has", [] { g_table[2 * 12] = 1u << 24, g_overHow = [] { U(g_itSeen + 0x110, 2); }; }, kN / 2 - 1, 1},
+        {"it may not be loaded", seen([] { g_itSeen[0xa0] = 0; }), kN / 2 - 1, 1},
+        {"it has conditions of its own", seen([] { P(g_itSeen + 0x78, g_itSeen); }), kN / 2 - 1, 1},
+        {"its call draws nothing", seen([] { U(g_itSeen + 0xb8, 0); }), kN / 2 - 1, 1},
+        {"a MetaMaterial without a number to draw", seen([] { static void* mv[4]; eiskip::g_env.vtMat = mv, P(g_matOther, mv), P(g_itSeen + 8, g_matOther); }), kN / 2 - 1, 1},
+        {"a MetaMaterial that draws", seen([] { static void* mv[4]; eiskip::g_env.vtMat = mv, P(g_matOther, mv), P(g_itSeen + 8, g_matOther), U(g_itSeen + 0xd8, 1); }), kN / 2, 0},
+        {"one in the middle may be passed over, the one behind it is certain", [] { g_it[8].item[0xa0] = 0; }, kN / 2, 0},
+        {"... the one behind it is of another class", [] { g_it[8].item[0xa0] = 0, g_unseenAt = 9; }, kN / 2 - 1, 1},
+        {"another view in the middle of the loop", [] { static uint8_t v[0x900]; g_viewAt5 = v; }, 2, kN / 2 - 2},
+    };
+    for (const Last& c : last) {
+      Build();
+      c.set();
+      const uint64_t n = OnFrame1(), b = g_acc.why[kBehind];
+      const std::string what = std::string("empty items skip: the item behind: ") + c.what;
+      Check(n == c.left && b == c.behind && !g_dead.load(), what.c_str());
+      if (n != c.left || b != c.behind) printf("   left out %llu, behind %llu\n", static_cast<unsigned long long>(n), static_cast<unsigned long long>(b));
+    }
+  }
+  // DCS runs its loop once for each level in its list
+  static uint32_t lv[2] = {5, 6};
+  for (int n = 0; n < 3; ++n) {
+    Build();
+    P(g_self + 0x790, lv), P(g_self + 0x798, lv + n);
+    for (Fake& f : g_it) U(f.item + 0x24, 5);
+    g_overHow = [] { U(g_itSeen + 0x24, 5); };
+    Check(OnFrame1() == (n < 2 ? kN / 2 : 0) && (n < 2 || g_acc.why[kNumber] == 1), "empty items skip: with several levels DCS runs its loop again: nothing is left out");
+  }
+  // DCS passes over the one behind, and then: an item of another class (round 20261217-0523)
+  Build();
+  g_tail = [] { Unseen(9); };
+  const uint64_t tail = OnFrame1();
+  Check(tail == kN / 2 && !g_acc.late && g_acc.other == 1 && !Called(kN - 1) && !g_dead.load(), "empty items skip: when another class's item is drawn behind it, the last one left out is not drawn after the loop");
+  Check(g_acc.cut == 1, "empty items skip: ... and that is counted");
+  Build();
+  g_tail = [] { P(g_passOther + 0xd8, g_passOther), P(g_passOther + 0xc0, nullptr), Unseen(9); };
+  Check(OnFrame1() == kN / 2 && g_acc.late == 1 && g_acc.other == 1 && g_calls.back() == kN - 1, "empty items skip: ... a compute pass does not stand for it");
+  Build();
+  g_before = [](int i) { if (i == kN - 1) Unseen(9); };
+  Check(OnFrame1() == kN / 2 && g_acc.late == 1 && g_acc.other == 1, "empty items skip: ... nor does one in front of it");
+  // an item that applies nothing leaves the state of the one before it, as in DCS
+  Build();
+  P(g_it[38].item + 0xb8, nullptr), g_nothing = 38, g_perCall = kN - 1;
+  Check(OnFrame1() == kN / 2 - 1 && g_acc.late == 1 && Called(38) && g_calls.back() == 37, "empty items skip: an item that applies nothing does not stand for the one left out before it");
+  Build();
+  Call none;
+  none.next = &DcsItem;
+  Applied(none, reinterpret_cast<const uint8_t*>(8));
+  Check(g_dead.load() && Say1("a read failed"), "empty items skip: a pass that cannot be read ends it");
+  // every technique DCS has: the cascades are number 20
+  for (const int tech : {20, 36, 37}) {
+    Build();
+    g_tech = tech;
+    for (int i = 0; i < kN; ++i) {
+      U(g_it[i].item + 0x110, ~0u);
+      if (tech < 37) U(g_it[i].item + 0x108 + tech * 4, static_cast<uint32_t>(i));
+    }
+    const uint64_t n = OnFrame1();
+    Check(tech < 37 ? n == kN / 2 : !n && g_acc.why[kNumber] == 1 && g_calls.size() == kN, "empty items skip: an item has a number for each of DCS's 37 techniques, and no more");
+  }
+
+  struct Case {
+    const char* what;
+    std::function<void()> set;
+    int item;  // the one that must be drawn now; -1: all of them
+  };
+  static uint8_t other[0x200];
+  static void* otherVt[32];
+  otherVt[23] = reinterpret_cast<void*>(&AskTex), P(other, otherVt), P(other + 0x190, other);  // all as it should be but its class
+  const Case cases[] = {
+      {"empty items skip: one level with a place that is not proven", [] { g_table[5 * 12 + 4 + 3] = Place(4, 0); }, 5},
+      {"empty items skip: a number past the table", [] { U(g_it[5].item + 0x110, kN); }, 5},
+      {"empty items skip: no number for this pass", [] { U(g_it[5].item + 0x110, ~0u); }, 5},
+      {"empty items skip: no instances wanted", [] { U(g_it[5].item + 0xb8, 0); }, 5},
+      {"empty items skip: no technique for this pass", [] { memset(g_it[5].mat + 8 + 16, 0xff, 8); }, 5},
+      {"empty items skip: both levels switched off", [] { g_bits[0] &= ~(3u << 10); }, 5},
+      {"empty items skip: a type number nobody has", [] { g_table[5 * 12] = 0xffffffffu; }, 5},
+      {"empty items skip: a shader with a parameter nobody read", [] { g_plans[g_it[5].impl].ok = false; }, 5},
+      {"empty items skip: a shader that is not ready", [] { g_it[5].impl[0x10] = 0; }, 5},
+      {"empty items skip: no values for the shader", [] { P(g_it[5].subs, nullptr); }, 5},
+      {"empty items skip: another class of texture", [] { P(g_it[5].arr10, other); }, 5},
+      {"empty items skip: a texture whose load has finished",
+       [] {
+         static uint8_t t[0x1c0], set[0x60];
+         memset(t, 0, sizeof(t)), memset(set, 0, sizeof(set));
+         P(t, g_texVt), P(t + 0x1a0, set), U(set + 0x40, 5), P(set + 0x20, set);
+         P(g_it[5].arr9 + 8, t);
+       },
+       5},
+      {"empty items skip: a texture without its next set",
+       [] {
+         static uint8_t t[0x1c0];
+         memset(t, 0, sizeof(t)), P(t, g_texVt), P(g_it[5].arr10, t);
+       },
+       5},
+      {"empty items skip: a material of another class", [] { P(g_it[5].mat, other); }, 5},
+      {"empty items skip: another pass object in the middle of the loop",
+       [] {
+         static uint8_t rc2[16];
+         P(rc2, g_rcVt);
+         g_before = [](int i) { P(g_ctxObj + 0x370, i == 5 ? rc2 : g_rcObj); };
+       },
+       5},
+      {"empty items skip: an instance manager of another class", [] { P(g_mgr, g_rcVt); }, -1},
+      {"empty items skip: a manager without its arguments", [] { P(g_mgr + 0x370, nullptr); }, -1},
+  };
+  for (const Case& c : cases) {
+    Build();
+    c.set();
+    const uint64_t left = OnFrame1();
+    const bool ok = c.item < 0 ? left == 0 && g_calls.size() == kN : left == kN / 2 - 1 && Called(c.item) && !Called(7);
+    Check(ok && !g_dead.load(), c.what);
+    P(g_mgr, g_mgrVt);
+  }
+  Build();
+  g_bits[0] &= ~(1u << 10), g_table[5 * 12 + 3] = Place(4, 0);
+  Check(OnFrame1() == kN / 2 && !Called(5), "empty items skip: a level DCS does not draw need not be proven");
+  Build();
+  g_it[5].arr9[0] = 4, memset(g_it[5].arr9 + 1, 0, 7);
+  U(g_tex[2].next + 0x40, 5), P(g_tex[2].next + 0x20, g_tex[2].next);
+  memset(g_tex[2].b + 0x190, 0, 8), P(g_it[5].arr10, nullptr);  // a numbered view is never exchanged; no texture: nothing to ask
+  const uint64_t left = OnFrame1();
+  Check(left < kN / 2 && !Called(5) && std::count(g_asked.begin(), g_asked.end(), nullptr) == 0, "empty items skip: a numbered view and an empty parameter are read as DCS reads them");
+  Build();
+  tslots::g_matOrig[0] = &DcsItem;
+  tslots::g_terrOrig = [](void*, int, void*, uint32_t) { tslots::ItemHook<0>(g_it[5].mat, g_it[5].item, g_ctxObj, nullptr); };
+  Check(OnFrame1() == 0 && Called(5), "empty items skip: only instanced items are left out");
+}
+
+void Chains() {
+  struct Case {
+    const char* what;
+    std::function<void()> set;
+    eilist::Why why;
+  };
+  const Case cases[] = {
+      {"empty items skip: a camera that moved away stops it", [] { auto k = Key(); k.lodZero[0] += 26; SetCam(k); }, eilist::kCell},
+      {"empty items skip: another origin stops it", [] { auto k = Key(); k.origin[2] = 4; SetCam(k); }, eilist::kOrigin},
+      {"empty items skip: another zoom stops it", [] { auto k = Key(); k.factor = 3; SetCam(k); }, eilist::kZoom},
+      {"empty items skip: a new block stops it", [] { g_blocks.push_back(40); }, eilist::kBlock},
+      {"empty items skip: an upload nobody saw stops it", [] { g_send = false; }, eilist::kNoInput},
+      {"empty items skip: a camera nobody saw stops it", [] { g_cb11.resize(100); }, eilist::kNoInput},
+  };
+  for (const Case& c : cases) {
+    Build();
+    c.set();
+    Check(OnFrame1() == 0 && g_calls.size() == kN && g_acc.chains[c.why] == 1 && !g_dead.load(), c.what);
+  }
+  Build();
+  OnFrame1();
+  const uint64_t one = g_acc.skipped;
+  auto k = Key();
+  k.factor = 3, SetCam(k), Chain(), Terr();
+  const bool second = g_acc.skipped == one;
+  SetCam(Key()), Chain(), Terr();
+  const bool third = g_acc.skipped == one * 2;
+  NextFrame(), Terr();
+  Check(second && third && g_acc.skipped == one * 2, "empty items skip: each chain is asked for itself, and a new frame starts without one");
+  Build();
+  g_phase = kBlocksRun, g_started = true, g_block = kNoise + 1, g_blockT0 = __rdtsc();
+  NextFrame(), Chain(), Terr();
+  Check(g_acc.skipped == 0 && g_calls.size() == kN && g_acc.loop > 0 && !g_watch.load(), "empty items skip: a block without is DCS alone, timed the same way");
+  int on = 0;
+  bool order = true;
+  for (int b = 0; b < kBlocks; ++b) on += BlockOn(b), order = order && (b >= kNoise || !BlockOn(b));
+  for (int q = 0; q < kQuads; ++q) order = order && BlockOn(kNoise + q * 4) && !BlockOn(kNoise + q * 4 + 1) && !BlockOn(kNoise + q * 4 + 2) && BlockOn(kNoise + q * 4 + 3);
+  Check(order && on == kQuads * 2, "empty items skip: the blocks stand in the order the reader expects");
+}
+
+void Ends() {
+  struct Case {
+    const char* what;
+    std::function<void()> set;
+  };
+  const Case cases[] = {
+      {"empty items skip: a mission event ends it", [] { eiskip::NoteMission(); }},
+      {"empty items skip: StreamDedupe off ends it", [] { g_hookFlags.texDedupe = false; }},
+      {"empty items skip: StreamDedupe without its hook ends it", [] { texbind::g_attached = false; }},
+      {"empty items skip: a fault ends it", [] { P(g_it[5].sub + 0xc8, reinterpret_cast<void*>(8)); }},
+  };
+  for (const Case& c : cases) {
+    Build();
+    const bool ran = OnFrame1() == kN / 2;
+    c.set();
+    OnFrame1();
+    const bool dead = g_dead.load();
+    const uint64_t more = OnFrame1();
+    Check(ran && dead && more == 0 && g_calls.size() == kN && Say1("KILLED"), c.what);
+  }
+  Build();
+  eiskip::NoteMission();
+  g_dead = false, g_phase = kOff;
+  Check(!eiskip::Wanted(), "empty items skip: off, nothing is wanted");
+  // the counts under the items left out
+  auto back = [](std::function<void()> set) {
+    Build();
+    set();
+    for (int i = 0; i < 24 && !g_dead.load(); ++i) OnFrame1(), rig::g.ctx->Flush(), Sleep(1);
+    return g_dead.load();
+  };
+  // the last copies are judged before the end is said
+  Build();
+  OnFrame1();
+  g_back[0].used = true, g_back[0].waits = 0;
+  D3D11_BUFFER_DESC sd{kN * 64, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  if (g_back[0].st) g_back[0].st->Release();
+  rig::g.dev->CreateBuffer(&sd, nullptr, &g_back[0].st);
+  g_back[0].bytes = sd.ByteWidth, g_back[0].places = {Place(7, 0)}, g_inst[7] = true, Args();
+  rig::g.ctx->CopyResource(g_back[0].st, g_argsBuf);
+  g_phase = kDrain;
+  for (int i = 0; i < 300 && g_phase.load() == kDrain && !g_dead.load(); ++i) NextFrame(), Chain(), Terr(), rig::g.ctx->Flush(), Sleep(1);
+  Check(g_dead.load() && Say1("a count other than 0"), "empty items skip: the last copies are judged before it is done");
+  Build();
+  g_phase = kDrain;
+  NextFrame(), Chain(), Terr();
+  Check(g_phase.load() == kDone && !g_dead.load(), "empty items skip: with no copy left it is done");
+  int hit[8] = {}, every[4] = {};
+  for (uint64_t i = 0; i < 8000; ++i)
+    if (Sampled(i)) ++hit[i % 8], ++every[0];
+  Check(*std::min_element(hit, hit + 8) > 80 && every[0] > 900 && every[0] < 1100, "empty items skip: one frame in eight is read back, in no fixed step");
+  // a place DCS gives to another type
+  Build();
+  const uint64_t had = OnFrame1();
+  g_table[7 * 12] = 15;
+  const uint64_t moved = OnFrame1();
+  Check(had == kN / 2 && moved == kN / 2 - 1 && !g_dead.load(), "empty items skip: a place whose type has changed is DCS's");
+  const bool good = !back([] {}) && c_read.load() >= 1 && c_places.load() >= 1 * kN;
+  Check(good, "empty items skip: one frame in eight the counts under the items left out are read back, all 0");
+  Check(back([] { g_inst[7] = true, Args(); }) && Say1("a count other than 0"), "empty items skip: one count other than 0 ends it");
+  Check(back([] { g_words[Place(7, 1) + 7] = 5, rig::g.ctx->UpdateSubresource(g_argsBuf, 0, nullptr, g_words.data(), 0, 0); }) && Say1("another bucket"),
+        "empty items skip: another bucket at a place ends it");
+  const eilist::List* l = eiskip::g_list.load();
+  Check(Judge(*l, {Place(7, 0)}, g_words.data(), Place(7, 0) + 7) != nullptr && !Judge(*l, {Place(7, 0)}, g_words.data(), Place(7, 0) + 8),
+        "empty items skip: a place past the end of the buffer is not read");
+  // another thread
+  Build();
+  OnFrame1();
+  const uint64_t was = g_acc.items, rendered = g_acc.calls;
+  g_calls.clear();
+  std::thread([] { Terr(); }).join();
+  Check(g_calls.size() == kN && g_acc.items == was && g_acc.calls == rendered, "empty items skip: a terrain call of another thread only passes on");
+  Build();
+  static int from = 0;
+  from = 0;
+  g_before = [](int i) {
+    if (i == 4) std::thread([] { tslots::ItemHook<1>(g_it[5].mat, g_it[5].item, g_ctxObj, nullptr), from = Called(5); }).join();
+  };
+  Check(OnFrame1() == kN / 2 && from == 1, "empty items skip: an item call of another thread only passes on");
+}
+
+// The proof still holds only while DCS wrote to nothing it read and no producer brings in what it does not know (empty_item_guard.h).
+void Guard() {
+  static const uint32_t zeros[2048] = {};
+  struct Case {
+    const char* what;
+    std::function<void()> set;
+    eilist::Why why;
+  };
+  const Case cases[] = {
+      {"empty items guard: a write to a buffer the proof never read", [] { Up(bOther, 0, zeros, 20); }, eilist::kOk},
+      {"empty items guard: the table entry of a block not listed", [] { Up(bBlk, 8 * 20, zeros, 20); }, eilist::kOk},
+      {"empty items guard: the table entry of a listed block", [] { Up(bBlk, 7 * 20, zeros, 20); }, eilist::kWritten},
+      {"empty items guard: several entries at once, the listed one last", [] { Up(bBlk, 5 * 20, zeros, 60); }, eilist::kWritten},
+      {"empty items guard: a few bytes of a listed entry", [] { Up(bBlk, 32 * 20 + 16, zeros, 4); }, eilist::kWritten},
+      {"empty items guard: the instances of a block not listed", [] { Up(bInst, 8 * 4096, zeros, 4096); }, eilist::kOk},
+      {"empty items guard: the instances of a listed block", [] { Up(bInst, 32 * 4096 + 4064, zeros, 32); }, eilist::kWritten},
+      {"empty items guard: a write that runs into a listed block's instances", [] { Up(bInst, 6 * 4096, zeros, 4100); }, eilist::kWritten},
+      {"empty items guard: written to by another thread", [] { std::thread([] { Up(bBlk, 3 * 20, zeros, 20); }).join(); }, eilist::kTables},
+      {"empty items guard: a block table mapped by DCS", [] { eiguard::SbMap(g_bo[bBlk], 0); }, eilist::kTables},
+      {"empty items guard: a write past the blocks", [] { Up(bBlk, 4000 * 20, zeros, 20); }, eilist::kTables},
+      {"empty items guard: the objects' table written to", [] { Up(bObj, 64, zeros, 64); }, eilist::kTables},
+      {"empty items guard: the levels' table written to", [] { Up(bLod, 0, zeros, 48); }, eilist::kTables},
+      {"empty items guard: the sub-objects' table written to", [] { Up(bSub, 0, zeros, 76); }, eilist::kTables},
+      {"empty items guard: the ground details written to", [] { Up(bGround, 0, zeros, 32); }, eilist::kTables},
+      {"empty items guard: another table of objects", [] { std::swap(g_sv[bObj], g_sv[bOther]); }, eilist::kTables},
+      {"empty items guard: another table of levels", [] { std::swap(g_sv[bLod], g_sv[bOther]); }, eilist::kTables},
+      {"empty items guard: another block table", [] { std::swap(g_sv[bBlk], g_sv[bOther]); }, eilist::kTables},
+      {"empty items guard: other instances", [] { std::swap(g_sv[bInst], g_sv[bOther]); }, eilist::kTables},
+      {"empty items guard: a parser with another layout", [] { eolive::fastp::g_varOf[Parser()] = 0; }, eilist::kLayout},
+      {"empty items guard: a parser nobody has read", [] { eolive::fastp::g_varOf.erase(Parser()); }, eilist::kLayout},
+      {"empty items guard: a list longer than its upload", [] { Up(bList, 0, g_blocks.data(), 8), g_send = false; }, eilist::kNoInput},
+      {"empty items guard: an upload DCS refused", [] { g_took = false, Up(bList, 0, g_blocks.data(), 12), g_send = false; }, eilist::kNoInput},
+      {"empty items guard: a list mapped by DCS", [] { Up(bList, 0, g_blocks.data(), 12), eiguard::SbMap(g_bo[bList], 0), g_send = false; }, eilist::kNoInput},
+      {"empty items guard: a list that is only added to is read whole", [] { Up(bList, 0, g_blocks.data(), 4), Up(bList, 4, g_blocks.data() + 1, 8), g_send = false; }, eilist::kOk},
+      {"empty items guard: an update that maps its own buffer is no strange write", [] { g_mapsItself = true; }, eilist::kOk},
+      {"empty items guard: another buffer written to by another thread", [] { std::thread([] { Up(bOther, 0, zeros, 20); }).join(); }, eilist::kOk},
+      {"empty items guard: a table written to past DCS's classes", [] { eiguard::Direct(g_b[bObj]); }, eilist::kTables},
+      {"empty items guard: constants written to past DCS's classes", [] { eiguard::Direct(g_b[bCb10]); }, eilist::kTables},
+      {"empty items guard: another buffer written to past DCS's classes", [] { eiguard::Direct(g_b[bOther]); }, eilist::kOk},
+      {"empty items guard: a camera DCS did not take", [] { g_tookCb = false; }, eilist::kNoInput},
+      {"empty items guard: a table read from a later element", [] { std::swap(g_sv[bObj], g_objLater); }, eilist::kTables},
+      {"empty items guard: DCS copies into a table", [] { eiguard::Copy(nullptr, g_bo[bOther], g_bo[bBlk]); }, eilist::kTables},
+      {"empty items guard: DCS copies a part into the instances", [] { eiguard::CopyPart(nullptr, g_bo[bOther], g_bo[bInst], 1, 2, 3); }, eilist::kTables},
+      {"empty items guard: DCS copies into the block list", [] { Up(bList, 0, g_blocks.data(), 12), eiguard::Copy(nullptr, g_bo[bOther], g_bo[bList]), g_send = false; }, eilist::kNoInput},
+      {"empty items guard: DCS puts a counter into a table", [] { eiguard::CountTo(g_bo[bOther], g_bo[bLod], 12); }, eilist::kTables},
+      {"empty items guard: DCS copies out of a table", [] { eiguard::Copy(nullptr, g_bo[bBlk], g_bo[bOther]), eiguard::CopyPart(nullptr, g_bo[bBlk], g_bo[bOther], 1, 2, 3), eiguard::CountTo(g_bo[bBlk], g_bo[bOther], 12); }, eilist::kOk},
+      {"empty items guard: the block list mapped by another thread", [] { std::thread([] { eiguard::SbMap(g_bo[bList], 0); }).join(); }, eilist::kTables},
+      {"empty items guard: a camera written by another thread", [] { std::thread([] { UpCam(); }).join(); }, eilist::kTables},
+      {"empty items guard: an upload runs on another thread while a buffer is taken", [] { eiguard::Begin(kGen), eiguard::g_inHook = 1, Chain(), eiguard::g_inHook = 0; }, eilist::kTables},
+      {"empty items guard: a buffer whose writes throw the rest away", [] { eiguard::g_list.dyn = true, Up(bList, 0, g_blocks.data(), 4), Up(bList, 4, g_blocks.data() + 1, 8), g_send = false; }, eilist::kNoInput},
+      {"empty items guard: new recordings have begun", [] { eiguard::Begin(kGen + 1), Chain(); }, eilist::kTables},
+      {"empty items guard: another hook over the slots", [] { eiguard::Tick(); }, eilist::kTables},
+      {"empty items guard: a mission event", [] { eiguard::Mission(); }, eilist::kTables},
+      {"empty items guard: the hooks are gone", [] { eiguard::g_live = false; }, eilist::kNoInput},
+      {"empty items guard: the chain's other producers as recorded", [] { g_mid = &Others; }, eilist::kOk},
+      {"empty items guard: an object that can fill a proven place", [] { UpObjs({3, 50}), g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: an object type nobody knows", [] { UpObjs({3, 100}), g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: an object an upload DCS refused did not replace", [] { UpObjs({3, 50}), g_took = false, UpObjs({3, 3}), g_took = true, UpObjs({3}), g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: ... and known again after one as long", [] { UpObjs({3, 50}), g_took = false, UpObjs({3, 3}), g_took = true, UpObjs({3, 3}), g_mid = &Others; }, eilist::kOk},
+      {"empty items guard: an object left behind by a longer upload", [] { UpObjs({3, 50}), UpObjs({3}), g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: more objects read than the last upload had", [] { g_mid = [] { Aux1(g_sv[bObjs], 2); }; }, eilist::kProducer},
+      {"empty items guard: ground details the recordings did not have", [] { const_cast<eilist::List*>(eiskip::g_list.load())->roles = eilist::kSubSeen, g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: sub-objects the recordings did not have", [] { const_cast<eilist::List*>(eiskip::g_list.load())->roles = eilist::kGroundSeen, g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: an empty object", [] { UpObjs({3, -1}), g_mid = &Others; }, eilist::kOk},
+      {"empty items guard: half an upload of objects", [] { Up(bObjs, 0, zeros, 60), g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: objects added behind the first", [] { Up(bObjs, 52, zeros, 52), g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: objects in a buffer not seen before", [] { eiguard::Wrote(g_b[bObjs], 0, nullptr, 0), g_mid = &Others; }, eilist::kProducer},
+      {"empty items guard: a producer's list that starts later", [] { g_mid = [] { Aux1(g_objsLater); }; }, eilist::kProducer},
+      {"empty items guard: ground details that start later", [] { g_mid = [] { Aux1(g_instLater); }; }, eilist::kProducer},
+      {"empty items guard: a producer of another shape", [] { g_mid = [] { Aux1(g_sv[bOther]); }; }, eilist::kProducer},
+      {"empty items guard: a producer with another camera", [] { g_mid = [] { auto k = Key(); k.lodZero[0] += 1, SetCam(k), UpCam(), Aux1(g_sv[bObjs]), SetCam(Key()); }; }, eilist::kProducer},
+      {"empty items guard: a producer whose camera DCS did not take", [] { g_mid = [] { g_tookCb = false, UpCam(), g_tookCb = true, Aux1(g_sv[bObjs]); }; }, eilist::kProducer},
+      {"empty items guard: a producer with another table", [] { g_mid = [] { Produce(eolive::kParseAux, {{3, g_sv[bOther]}, {4, g_sv[bLod]}, {7, g_sv[bObjs]}}, 1); }; }, eilist::kTables},
+      {"empty items guard: other ground details", [] { std::swap(g_b[bGround], g_b[bInst]), g_mid = [] { Aux1(g_sv[bInst]); }; }, eilist::kTables},
+      {"empty items guard: other sub-objects", [] { g_mid = [] { Produce(eolive::kAsub, {{1, g_sv[bOther]}}, 1); }; }, eilist::kTables},
+      {"empty items guard: a kernel nobody knows writes the chain's records",
+       [] { g_mid = [] { rig::g.ctx->CSSetUnorderedAccessViews(3, 1, &g_mainU, nullptr), eolive::GuardOther(rig::g.ctx); }; }, eilist::kProducer},
+      {"empty items guard: a kernel nobody knows writes something else",
+       [] { g_mid = [] { rig::g.ctx->CSSetUnorderedAccessViews(3, 1, &g_otherU, nullptr), eolive::GuardOther(rig::g.ctx); }; }, eilist::kOk},
+  };
+  for (const Case& c : cases) {
+    ID3D11ShaderResourceView* keepS[bufs];
+    ID3D11Buffer* keepB[bufs];
+    Build();
+    memcpy(keepS, g_sv, sizeof(g_sv)), memcpy(keepB, g_b, sizeof(g_b));
+    c.set();
+    const uint64_t left = OnFrame1();
+    const bool ok = left == (c.why == eilist::kOk ? kN / 2 : 0) && g_acc.chains[c.why] == 1 && (c.why == eilist::kOk || !g_acc.chains[eilist::kOk]) && !g_dead.load();
+    Check(ok, c.what);
+    if (!ok)
+      for (int w = 0; w < eilist::kWhys; ++w)
+        if (g_acc.chains[w]) printf("   %s %llu, left out %llu, %s\n", eilist::kWhyNames[w], static_cast<unsigned long long>(g_acc.chains[w]), static_cast<unsigned long long>(left), eiguard::Broken().c_str());
+    if (g_objLater == keepS[bObj]) std::swap(g_sv[bObj], g_objLater);
+    memcpy(g_sv, keepS, sizeof(g_sv)), memcpy(g_b, keepB, sizeof(g_b));
+    ID3D11UnorderedAccessView* none = nullptr;
+    rig::g.ctx->CSSetUnorderedAccessViews(3, 1, &none, nullptr);
+  }
+  // a list is good for one parse only; and a block written to stays unknown, whatever is written next
+  Build();
+  const bool first = OnFrame1() == kN / 2;
+  g_send = false;
+  const bool stale = OnFrame1() == 0;
+  g_send = true;
+  const bool again = OnFrame1() == kN / 2;
+  Up(bBlk, 3 * 20, zeros, 20);
+  Check(first && stale && again && OnFrame1() == 0 && OnFrame1() == 0, "empty items guard: each chain needs its own list, and a block once written to stays unknown");
+  // ... until its new entry and instances were judged
+  {
+    std::vector<uint32_t> inst(1024, 0xffff);
+    auto entry = [](float x, uint32_t n) { return eoracle::Block{{x, 20, -50}, 1, n}; };
+    auto after = [&] { return eiguard::Judge(*eiskip::g_list.load()), OnFrame1() != 0; };
+    auto blk = [&](float x, uint32_t n) { const eoracle::Block b = entry(x, n); Up(bBlk, 7 * 20, &b, 20); };
+    auto type = [&](uint32_t t, uint32_t n = 128) { inst[3] = t, Up(bInst, 7 * 4096, inst.data(), n * 32); };
+    Build();
+    blk(500, 4), type(50);
+    const bool before = OnFrame1() != 0, away = after();
+    blk(100, 4);
+    const bool open = OnFrame1() != 0, close = after();
+    type(49);
+    const bool closed = OnFrame1() != 0, harmless = after();
+    Check(!before && away && !open && !close && !closed && harmless && eiguard::c_fits == 2 && eiguard::c_fitsNot == 1, "empty items guard: ... until its new content was judged; each write asks again");
+    Build();
+    blk(500, 4);
+    const bool noInst = after();
+    Build();
+    type(49);
+    const bool noEntry = after();
+    Build();
+    blk(500, 4), type(49, 3);
+    const bool few = after();
+    Up(bInst, 7 * 4096 + 3 * 32, inst.data() + 24, 32);
+    const bool rest = after();
+    Up(bInst, 7 * 4096 + 6 * 32, inst.data(), 32);  // the fifth was never seen: what is kept is not whole any more
+    const bool gap = after();
+    Build();
+    blk(500, 0);
+    const bool empty = after();
+    Up(bBlk, 7 * 20 + 16, inst.data(), 4);
+    Check(!noInst && !noEntry && !few && rest && !gap && empty && !after(), "empty items guard: ... whole: the entry and each of its instances, written one after the other");
+    Build();
+    {  // two blocks in one write
+      const eoracle::Block two[2] = {entry(500, 1), entry(500, 1)};
+      std::vector<uint32_t> in(2048, 0xffff);
+      in[3] = 50, in[1024 + 3] = 50, g_blocks = {3, 6, 7};
+      Up(bBlk, 6 * 20, two, 40), Up(bInst, 6 * 4096, in.data(), 8192);
+      const bool both = after();
+      const eoracle::Block near1 = entry(100, 1);
+      Up(bBlk, 6 * 20, &near1, 20);
+      Check(both && !after() && eiguard::g_new.size() == 2, "empty items guard: ... each block of a write for itself");
+    }
+    Build();
+    for (uint32_t i = 0; i < eiguard::kNewMax; ++i) eiguard::g_new[100000 + i];
+    eiguard::g_new.erase(100000), blk(500, 4), type(49);  // full: 7 is kept
+    const bool kept = after();
+    {  // 6 finds no room; 7 behind it is written to as well
+      const eoracle::Block two[2] = {entry(500, 1), entry(100, 1)};
+      Up(bBlk, 6 * 20, two, 40), type(50);
+    }
+    Check(kept && !after() && eiguard::g_new.size() == eiguard::kNewMax && !eiguard::g_new.count(6), "empty items guard: ... with no room for more, the ones kept are still followed");
+    blk(500, 4), type(49), eiguard::Begin(kGen + 1);
+    Check(eiguard::g_new.empty() && eiguard::g_fits.empty(), "empty items guard: ... and new recordings forget it");
+  }
+  // a chain whose start the hook missed: its calls are DCS's, and so are the later ones of that frame
+  Build();
+  auto two = [](bool start) {
+    g_perCall = kN / 2;
+    g_phase = kBlocksRun, g_started = true, g_block = kNoise, g_blockT0 = __rdtsc();
+    NextFrame(), Chain(), Terr();
+    const uint64_t was = g_acc.skipped + g_acc.late;
+    if (start) Chain();
+    Terr();
+    return g_acc.skipped + g_acc.late - was;
+  };
+  const uint64_t w1 = two(true), w2 = two(true), w3 = two(false), miss = g_acc.missed, w4 = two(true);
+  Check(w1 && w1 == w2 && !w3 && miss == 1 && w4 == w1, "empty items skip: a call before which fewer chains started than usual is DCS's");
+  g_perCall = kN;
+  // the same, where DCS makes one call less in the chain before: the new chain's block list gives it away; and objects whose dispatch was not seen
+  auto unseen = [](auto between) {
+    Build();
+    g_perCall = kN / 2;
+    g_phase = kBlocksRun, g_started = true, g_block = kNoise, g_blockT0 = __rdtsc();
+    NextFrame(), Chain(), Terr();
+    const uint64_t was = g_acc.skipped + g_acc.late;
+    between(), Terr();
+    return std::pair(g_acc.skipped + g_acc.late - was, g_acc.missed);
+  };
+  const auto plain = unseen([] {}), list = unseen([] { Up(bList, 0, g_blocks.data(), 12); }), harmful = unseen([] { UpObjs({3, 50}); }), fine = unseen([] { UpObjs({3, 49}); }),
+             judged = unseen([] { UpObjs({3, 50}), Others(); }), replaced = unseen([] { UpObjs({3, 50}), UpObjs({3, 49}); }), replaced2 = unseen([] { UpObjs({3, 50}), UpObjs({3, 49}), Others(); }), refused = unseen([] { g_took = false, UpObjs({3, 3}), g_took = true; }), refused2 = unseen([] { g_took = false, UpObjs({3, 49}), g_took = true, UpObjs({3, 49}); });
+  Check(!refused2.first && refused2.second == 1, "empty items skip: ... and so do some DCS did not take, after others came in their place");
+
+  Check(plain.first && !plain.second && !list.first && list.second == 1, "empty items skip: after a new block list nothing is left out until its parser was seen");
+  Check(!harmful.first && harmful.second == 1 && fine.first == plain.first && !fine.second && !judged.first && !judged.second && !refused.first && refused.second == 1 && !replaced.first && replaced.second == 1 && !replaced2.first && replaced2.second == 1,
+        "empty items skip: objects uploaded without a dispatch that was seen count unless they are harmless");
+  g_perCall = kN;
+  const auto bare = unseen([] { eiguard::g_objs[0].types.clear(), eiguard::Wrote(g_b[bObjs], 0, nullptr, 0); });
+  Check(!bare.first && bare.second == 1, "empty items skip: ... and so does a buffer of objects whose content was never seen");
+  const auto next = unseen([] { UpObjs({3, 50}), Others(), Chain(); });
+  Check(next.first == plain.first && !next.second, "empty items skip: objects dispatched in one chain say nothing of the next");
+  // the measurement's own work inside a watched hook is not the hook's cost
+  g_watch = true, g_watchTicks = 0;
+  {
+    eiskip::Watch w;
+    const uint64_t t = __rdtsc();
+    while (__rdtsc() - t < 3000000) {
+    }
+    g_watchOut.fetch_add(__rdtsc() - t);
+  }
+  const uint64_t own = g_watchOut.load();
+  g_watch = false, NextFrame(), Step();
+  Check(g_watchTicks.load() < 300000 && g_watchOut.load() > own, "empty items skip: a frame's end and its read-backs are not charged to the hooks");
+  // ... and what the Apply hook did not cost there because items were left out is, once
+  Build();
+  OnFrame1();
+  g_acc.t0 = g_acc.t1 = 1, g_acc.watch = 0, g_watchTicks = 0, g_passes0 = eiguard::g_passes.load();
+  const uint64_t left1 = g_acc.skipped;
+  NextFrame(), Step();
+  const uint64_t once = g_acc.watch;
+  g_watchTicks = 0, g_passes0 = eiguard::g_passes.load(), NextFrame(), Step();
+  Check(left1 == kN / 2 - 1 && once == left1 * 20 && g_acc.watch == once, "empty items skip: the side with items left out pays for the Apply hook they did not run");
+  {
+    Call in;
+    g_call = &in, in.inItem = true;
+    const ULONGLONG from = GetTickCount64();
+    uint64_t n = 0;
+    for (; GetTickCount64() - from < 60; ++n) eiskip::ApplyHook(tholdtest::g_pass, 0, nullptr, 0);
+    g_call = nullptr;
+    printf("  empty items skip: %.1f ns the Apply hook for an item of two levels (charged: %.0f)\n", 120e6 / static_cast<double>(n), kApplyUs * 1000);
+  }
+  // constants that came another way than by an update
+  Build();
+  UpCam();
+  eiguard::CbMap(g_bo[bCb10], nullptr, nullptr, nullptr);
+  const bool map = !eiguard::g_cb10.ok && eiguard::g_cb11.ok;
+  eiguard::CopyCb(nullptr, g_bo[bOther], g_bo[bCb11]);
+  const bool cb = !eiguard::g_cb11.ok && g_passed == 2;
+  eiguard::Copy(nullptr, g_bo[bOther], g_bo[bOther]), eiguard::CopyPart(nullptr, g_bo[bOther], g_bo[bOther], 1, 2, 3), eiguard::CountTo(g_bo[bOther], g_bo[bOther], 12);
+  if (!map || !cb || g_passed != 5 || !eiguard::Broken().empty()) printf("   %d %d %d %s\n", map, cb, g_passed, eiguard::Broken().c_str());
+  Check(map && cb && g_passed == 5 && eiguard::Broken().empty(), "empty items guard: a camera mapped or copied by DCS is not known; every call reaches DCS with its arguments");
+  // a kernel nobody knows, between the first terrain call of a chain and its second; and behind the frame's last one
+  auto writer = [](bool last) {
+    Build();
+    g_perCall = kN / 2, g_ordsMost = 2;
+    g_phase = kBlocksRun, g_started = true, g_block = kNoise, g_blockT0 = __rdtsc();
+    NextFrame(), Chain(), Terr();
+    if (last) Terr();
+    const bool open = ChainOpen() && eolive::ObsWants(Parser());
+    const uint64_t was = g_acc.skipped;
+    rig::g.ctx->CSSetUnorderedAccessViews(3, 1, &g_mainU, nullptr);
+    eolive::GuardOther(rig::g.ctx);
+    ID3D11UnorderedAccessView* none = nullptr;
+    rig::g.ctx->CSSetUnorderedAccessViews(3, 1, &none, nullptr);
+    Terr();
+    return std::pair<bool, bool>(open, g_acc.skipped == was);
+  };
+  const auto kinds = eolive::g_kind;
+  const bool oracleOn = eolive::g_on.load();
+  eolive::g_on = true, eolive::g_kind[Parser()] = eolive::kOther;
+  const auto between = writer(false), behind = writer(true);
+  eolive::g_kind = kinds, eolive::g_on = oracleOn;
+  Check(between.first && between.second, "empty items guard: a kernel of a known other kind is looked at between a chain's terrain calls too");
+  Check(!behind.first && behind.second, "empty items guard: behind the last terrain call nothing is looked at, and one call more is DCS's");
+  // a GPU-writable buffer, or a list made without the watch
+  Build();
+  eiguard::Begin(kGen);
+  std::swap(g_sv[bObj], g_sv[bOther]);
+  const uint64_t gpu = OnFrame1();
+  std::swap(g_sv[bObj], g_sv[bOther]);
+  Check(gpu == 0 && g_acc.chains[eilist::kTables] == 1 && eiguard::Broken().find("GPU may write") != std::string::npos, "empty items guard: a table the GPU may write proves nothing");
+  Build();
+  eiguard::Begin(kGen);
+  {
+    D3D11_BUFFER_DESC d{64 * 8, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 64};
+    ID3D11Buffer* b = nullptr;
+    ID3D11ShaderResourceView *v = nullptr, *const was = g_sv[bObj];
+    const bool made = SUCCEEDED(rig::g.dev->CreateBuffer(&d, nullptr, &b)) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(b, nullptr, &v));
+    g_sv[bObj] = v;
+    const uint64_t dyn = OnFrame1();
+    g_sv[bObj] = was;
+    Check(made && !dyn && eiguard::Broken().find("throws away") != std::string::npos, "empty items guard: a table whose every write throws the rest away proves nothing");
+    if (v) v->Release();
+    if (b) b->Release();
+  }
+  // between the recordings of two watches, before the second has seen a chain
+  Build();
+  eiguard::Begin(kGen + 1);
+  Up(bBlk, 0, zeros, 20), Up(bObj, 0, zeros, 4), Up(bInst, 0, zeros, 4);
+  const uint64_t gapB = eiguard::c_blocks.load(), gapT = eiguard::c_tables.load();
+  eiguard::Begin(kGen + 2);
+  Up(bBlk, 0, zeros, 20);
+  const uint64_t again2 = eiguard::c_blocks.load();
+  const uint64_t tables = eiguard::c_tables.load();
+  std::swap(g_sv[bObj], g_sv[bLod]);
+  Chain(), Others();
+  Check(!tables && eiguard::c_tables.load() == 2, "empty items guard: another table than under the watch before counts as rewritten");
+  Check(gapB == 2 && gapT == 1 && eiguard::g_before.load() == 3 && again2 == 1 && eiguard::Broken().empty() && std::none_of(std::begin(eiguard::g_old), std::end(eiguard::g_old), [](auto* b) { return b != nullptr; }),
+        "empty items guard: a write before the first chain of new recordings is counted too");
+  std::swap(g_sv[bObj], g_sv[bLod]);
+  Build();
+  Others(), UpObjs({3, 49}), g_took = false, UpObjs({3, 49}), g_took = true;
+  Check(eiguard::Open() == std::vector<int32_t>{eiguard::kUnknownType, 3, 49}, "empty items guard: for a recording, objects DCS did not take are of an unknown type");
+  {
+    const int stride = vbsp::g_stride.exchange(0), timing = vbsp::g_timing.exchange(0);
+    const bool quiet = g_quiet.exchange(false), none = vbsp::Wanted();
+    g_quiet = true;
+    Check(!none && vbsp::Wanted(), "empty items skip: the passes are told apart while it is asked for");
+    g_quiet = quiet, vbsp::g_stride = stride, vbsp::g_timing = timing;
+  }
+  // objects known to one watch are known to the next, unless the first had lost sight
+  Build();
+  UpObjs({3, 49}), Chain(), Others(), eiguard::Begin(kGen + 1), UpObjs({3, 50});
+  const std::vector<int32_t> open = eiguard::Open();
+  const uint64_t whole = eiguard::g_before.load();
+  eiguard::Break("test"), eiguard::Begin(kGen + 2), UpObjs({3, 50});
+  Check(!whole && eiguard::g_before.load() == 1, "empty items guard: a watch that broke off counts as a write for the recordings after it");
+  Check(open == std::vector<int32_t>{3, 50} && eiguard::g_objs.empty(), "empty items guard: objects uploaded before the first chain of new recordings are not missed");
+  Build();
+  const_cast<eilist::List*>(eiskip::g_list.load())->gen = 0, eiguard::Begin(0), eiguard::g_live = true, Chain();
+  Check(OnFrame1() == 0 && g_acc.chains[eilist::kTables] == 1, "empty items guard: a list recorded without the watch is never used");
+  // the objects' lists: more of them than are kept
+  Build();
+  for (size_t i = 0; i < eiguard::kObjsMax + 8; ++i) {
+    D3D11_BUFFER_DESC d{52, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 52};
+    ID3D11Buffer* b = nullptr;
+    ID3D11ShaderResourceView* v = nullptr;
+    if (SUCCEEDED(rig::g.dev->CreateBuffer(&d, nullptr, &b)) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(b, nullptr, &v))) eolive::g_frame = i + 1, Aux1(v);
+    if (v) v->Release();
+    if (b) b->Release();
+  }
+  Check(eiguard::g_objs.size() == eiguard::kObjsMax && eiguard::Watched(g_b[bObj]) && !eiguard::Watched(g_b[bObjs]) && !eiguard::Watched(nullptr), "empty items guard: the oldest list of objects is let go, the tables are kept");
+  // a watch that broke and then ended counts for the recordings it was for only
+  Build();
+  eiguard::Break("test"), eiguard::g_live = false;
+  eiguard::Begin(kGen + 1);
+  const uint64_t dead = eiguard::g_before;
+  eiguard::Break("test");
+  eiguard::Begin(kGen + 2);
+  Check(!dead && eiguard::g_before == 1, "empty items guard: a broken watch counts as a rewrite while it is on");
+  // Begin and the end let go of DCS's buffers
+  Build();
+  eiguard::g_hooked = false, eiguard::Begin(kGen + 1);
+  Check(std::none_of(std::begin(eiguard::g_old), std::end(eiguard::g_old), [](auto* b) { return b != nullptr; }) && !eiguard::g_live.load(), "empty items guard: without its hooks it holds none of DCS's buffers");
+  auto refs = [](ID3D11Buffer* b) { return b->AddRef(), b->Release(); };
+  Build();
+  const ULONG held = refs(g_b[bObj]);
+  eiguard::Mission();
+  const ULONG gone = refs(g_b[bObj]);
+  OnFrame1();
+  Check(held == gone + 1 && refs(g_b[bObj]) == gone, "empty items guard: after a mission event none of DCS's buffers is held, nor taken again");
+  // what one update of a buffer nobody watches costs
+  Build();
+  const ULONGLONG ms = GetTickCount64();
+  uint64_t n = 0;
+  for (; GetTickCount64() - ms < 60; ++n) Up(bOther, 0, zeros, 4);
+  const double ns = 60e6 / static_cast<double>(n);
+  printf("  empty items guard: %.1f ns an update of a buffer that is not watched (charged: %.0f)\n", ns, kPassUs * 1000);
+}
+
+// One checked call. The frame before tells how many calls there are.
+void CheckOnce(const std::function<void()>& set = {}) {
+  Build();
+  NextFrame(), g_phase = kBlocksRun, Terr();
+  g_phase = kCheck, g_started = true, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = 0, g_ords = 1, g_ord = 1, g_roundNow = 1, g_checkT0 = __rdtsc();
+  if (set) set();
+  const float zero[4] = {};
+  rig::g.ctx->ClearRenderTargetView(rig::g.rtv[0], zero);
+  g_calls.clear();
+  NextFrame(), Chain(), Terr();
+}
+void Twice() {
+  CheckOnce();
+  const std::vector<uint8_t> px = rig::Read(0);
+  bool image = true;
+  for (int i = 0; i < kN; ++i) image = image && px[static_cast<size_t>(i) * 4 + 3] == (g_inst[i] ? 0xff : 0);
+  const bool ok = !g_dead.load() && g_checkMade == 1 && g_checkLeft == kN / 2 - 1 && g_calls.size() == kN / 2 + 1 + kN && Say1("diff=0 order=0 blind=0 targets=2 size=64x64") &&
+                  Say1("moved=0 ") && !Say1("cbytes=0 ") && !Say1("tokens=0 ") && Say1("rows_other=0 targets_blind=0 end_fixed=0");
+  Check(ok && image, "empty items skip: the check makes a call twice, finds them equal, and the frame has DCS's image");
+  if (!ok)
+    for (const std::string& l : g_lines) printf("   %s\n", l.c_str());
+  struct Case {
+    const char* what;
+    const char* said;
+    std::function<void()> set;
+  };
+  const Case cases[] = {
+      {"empty items skip: an item left out that draws after all: another image", "another image", [] { g_inst[7] = true; }},
+      {"empty items skip: an item left out whose value the next one uses: other constants", "another command, binding or constant",
+       [] { g_inside = [](int i) { if (i == 7 || i == 9) tholdtest::g_cbv[3] = static_cast<float>(i); }; }},
+      {"empty items skip: an item left out whose texture the next one uses: another binding", "another command, binding or constant",
+       [] { g_inside = [](int i) { if (i == 7 || i == 9) tholdtest::g_srv[0] = &tholdtest::g_srv[i == 7 ? 1 : 2]; }; }},
+      {"empty items skip: a drawn item with another argument", "another command, binding or constant",
+       [] { g_inside = [](int i) { if (i == 6) tholdtest::g_drawArg = g_calls.size(); }; }},
+      {"empty items skip: an item left out whose draw reads another place than it was judged by", "first=the places of an item left out", [] { g_elsewhere = 7; }},
+      {"empty items skip: an item left out of whose draws one is not seen", "first=the places of an item left out", [] { g_elsewhere = 100 + 7; }},
+      {"empty items skip: another number of passes of items that are not seen", "first=another number of passes by items of other classes",
+       [] { g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10); }, g_tail = [] { Unseen(9); if (g_calls.size() < kN) Unseen(9); }; }},
+      {"empty items skip: another list the second time", "another command, binding or constant",
+       [] { g_before = [](int i) { if (i == 0 && !g_calls.empty()) tslots::ItemHook<1>(g_it[1].mat, g_it[1].item, g_ctxObj, nullptr); }; }},
+      {"empty items skip: a pass the check cannot read", "could not read everything", [] { U(tholdtest::g_ps + 0x60, 1); }},
+      {"empty items skip: another state at the end", "another state at the end",
+       [] {
+         g_perCall = kN - 1;  // no late call
+         tslots::g_terrOrig = [](void* a, int b, void* c, uint32_t d) { rig::g.ctx->OMSetDepthStencilState(nullptr, 0), DcsTerr(a, b, c, d), rig::g.ctx->OMSetDepthStencilState(nullptr, g_calls.size() < kN ? 1u : 2u); };
+       }},
+  };
+  for (const Case& c : cases) {
+    CheckOnce(c.set);
+    Check(g_dead.load() && Say1("KILLED") && Say1(c.said), c.what);
+    if (!Say1(c.said))
+      for (const std::string& l : g_lines) printf("   %s\n", l.c_str());
+  }
+  // round 20261217-0523: the loop ends on an item of another class; each item leaves its own stencil reference
+  CheckOnce([] {
+    g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10); };
+    g_tail = [] { Unseen(200); };
+  });
+  Check(!g_dead.load() && g_checkLeft == kN / 2 && Say1("late=0 ") && Say1("end_fixed=0 end_slots=0 end=- other=1 "), "empty items skip: a call that ends on an item of another class leaves what DCS's leaves");
+  if (g_dead.load())
+    for (const std::string& l : g_lines) printf("   %s\n", l.c_str());
+  CheckOnce([] { g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10); }; });
+  Check(!g_dead.load() && Say1("late=1 ") && Say1("end_fixed=0 "), "empty items skip: ... and so does one that ends on an item left out");
+  CheckOnce([] { g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10); }, P(g_it[38].item + 0xb8, nullptr), g_nothing = 38, g_perCall = kN - 1; });
+  Check(!g_dead.load() && Say1("late=1 ") && Say1("diff=0 order=0 ") && Say1("end_fixed=0 "), "empty items skip: ... and one that ends on an item that applies nothing, behind one left out");
+  if (g_dead.load())
+    for (const std::string& l : g_lines) printf("   %s\n", l.c_str());
+  // the other class keeps what the item in front of it set: that item is DCS's
+  for (const Behind b : {bUnseen, bRejected}) {
+    CheckOnce([b] {
+      g_behind = b;
+      g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10), rig::g.ctx->OMSetBlendState(nullptr, nullptr, 0xff00u + static_cast<UINT>(i)); };
+      g_tail = [] { eiskip::ApplyHook(g_passOther, 0, nullptr, 0), rig::g.ctx->OMSetDepthStencilState(nullptr, 200); };
+    });
+    const bool same = !g_dead.load() && Say1("late=0 cut=0 ") && Say1("end=- ");
+    Check(b == bUnseen ? same : g_dead.load() && Say1("cut=1 ") && Say1("end=samplemask "), "empty items skip: what an item of another class keeps of the one in front of it is DCS's; if DCS passes over the one between, the check sees it");
+  }
+  // what differs at the end is named
+  {
+    End a, b;
+    a.slots.assign(32 + 5 * 158, 1), b = a;
+    const bool same = EndNames(a, b) == "-";
+    b.fixed[13] = 5, b.slots[2] = 0, b.slots[32 + 13] = 0, b.slots[32 + 158 * 4 + 14] = 0, b.slots[32 + 158 * 4 + 157] = 0;
+    const std::string n = EndNames(a, b);
+    for (auto& s : b.slots) s = 2;
+    const std::string m = EndNames(a, b);
+    Check(same && n == "topology,vb2,VSb13,PSs0,PSt127" && m.size() < 200 && m.find(",+") != std::string::npos, "empty items skip: the log names what differs at the end");
+  }
+  // the control: DCS's own call twice
+  CheckOnce([] { g_checkRound = -1; });
+  Check(!g_dead.load() && !g_checkLeft && !g_checkMade && g_calls.size() == 2 * kN && Say1("control phase=1 round=-1") && !Say1("check phase"), "empty items skip: the control makes DCS's own call twice and counts as no check");
+  if (g_dead.load()) printf("   %s\n", g_lines.empty() ? "" : g_lines.back().c_str());
+  CheckOnce([] { g_checkRound = -1, Up(bBlk, 3 * 20, g_blocks.data(), 20); });
+  Check(!g_dead.load() && g_calls.size() == 2 * kN && Say1("control phase=1 round=-1") && !Say1("not made"), "empty items skip: the control needs no proof");
+  CheckOnce([] { g_checkRound = -1, g_inside = [](int i) { if (i == 6) tholdtest::g_drawArg = g_calls.size(); }; });
+  Check(g_dead.load() && Say1("KILLED: the check cannot judge") && !Say1("KILLED: the check: "), "empty items skip: a control that differs ends it without a verdict");
+  // the depth alone differs: an item left out writes the stencil
+  CheckOnce([] { g_inside = [](int i) { if (i == 7) rig::g.ctx->ClearDepthStencilView(g_dsv, D3D11_CLEAR_STENCIL, 1, 9); }; });
+  Check(g_dead.load() && Say1("another image"), "empty items skip: the stencil is part of the image");
+  // the loop's inputs went on before the late call was made: its constants are not compared, the rest is
+  CheckOnce([] {
+    tslots::g_terrOrig = [](void* a, int b, void* c, uint32_t d) { DcsTerr(a, b, c, d), U(g_ctxObj + 0x358, 0x40000000u); };
+    g_inside = [](int) { memcpy(&tholdtest::g_cbv[4], g_ctxObj + 0x358, 4); };
+  });
+  Check(!g_dead.load() && Say1("late=1 cut=0 moved=1"), "empty items skip: a rejected item after the last one left out is no difference");
+  // targets nobody can compare
+  CheckOnce([] { rig::g.ctx->OMSetRenderTargets(0, nullptr, nullptr); });
+  Check(g_dead.load() && Say1("targets") && Say1("cannot be compared: none") && g_calls.size() == kN, "empty items skip: without targets to compare nothing is left out");
+  // the proof does not hold for this chain
+  CheckOnce([] { g_blocks.push_back(50); });
+  Check(!g_dead.load() && g_checkMade == 0 && g_calls.size() == kN && Say1("not made"), "empty items skip: a chain the proof does not cover is not checked, and says so");
+  // the whole check: each call of a frame in four frames, then the worker's turn
+  Build(), Unchecked();
+  g_perCall = kN / 2;
+  g_phase = kCheck;
+  for (int i = 0; i < 200 && g_phase.load() == kCheck; ++i) NextFrame(), Chain(), Terr(), Chain(), Terr();
+  Check(Say1("control phase=1 round=-1 call=0") && Say1("control phase=1 round=-1 call=1") && g_phase.load() == kWaitBlocks && Say1("check done phase=1 calls=2 rounds=4 made=8") && !g_dead.load(), "empty items skip: the check goes over every call of a frame four times");
+  Build();
+  g_phase = kCheck2;
+  g_blocks.push_back(50);
+  for (int i = 0; i < 900 && g_phase.load() == kCheck2; ++i) NextFrame(), Chain(), Terr();
+  Check(g_phase.load() == kDrain && g_dead.load() && Say1("compared nothing"), "empty items skip: a check that compared nothing is no check");
+  // a call is known by its pass, shading and number; the rare one is waited for 30 frames, a cascade that not every frame has is
+  auto made = [](const char* part) { return std::count_if(g_lines.begin(), g_lines.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; }); };
+  auto call = [](int shading) { Chain(), tslots::TerrHook(g_self, shading, nullptr, 0); };
+  Build(), Unchecked();
+  g_perCall = kN / 2, g_phase = kCheck;
+  int frames = 0;
+  for (; frames < 600 && g_phase.load() == kCheck; ++frames) {
+    NextFrame();
+    if (frames == 5) call(22);          // once, and never again
+    if (frames % 5 == 3) call(21);      // not in every frame, and in front: the others' places shift
+    call(20), call(20);
+  }
+  const bool all = g_phase.load() == kWaitBlocks && !g_dead.load() && Say1("check done phase=1 calls=3 rounds=4 made=12");
+  Check(all && frames < 400 && made("check phase=1 round=") == 12 && made("nth=1 ") == 5, "empty items skip: each call is checked four times, also one not every frame has; a rare one is not waited for");
+  if (!all) printf("   %d frames, phase %d, %s\n", frames, g_phase.load(), g_lines.empty() ? "" : g_lines.back().c_str());
+  // ... nor is anything left out in one no check has made, or that has no control
+  {
+    g_started = true, g_phase = kBlocksRun, g_block = kNoise, g_blockT0 = __rdtsc(), g_calls.clear();
+    const uint64_t was = g_acc.skipped;
+    NextFrame(), call(22);
+    const uint64_t rare = g_acc.skipped - was;
+    const size_t drawn = g_calls.size();
+    NextFrame(), call(20);
+    Check(!rare && drawn == kN / 2 && g_acc.skipped > was && g_acc.unchecked == 1, "empty items skip: in a block nothing is left out in a call that no check compared");
+    g_phase = kCheck2, g_started = false, g_lines.clear();
+    for (int i = 0; i < 400 && g_phase.load() == kCheck2; ++i) NextFrame(), call(23), call(20), call(20);
+    Check(g_phase.load() == kDrain && Say1("check done phase=5 calls=2 rounds=4 made=8") && !Say1("shading=23"), "empty items skip: a call without a control is not checked: a difference there would say nothing");
+  }
+  // a call whose chain the list may not be used for is asked again: here its block is judged meanwhile
+  Build();
+  g_phase = kCheck, g_perCall = kN;
+  const int pass = g_passIx.exchange(0);
+  Unchecked();
+  g_blocks.push_back(50);
+  for (int i = 0; i < 900 && g_phase.load() == kCheck; ++i) {
+    NextFrame(), Chain(), Terr();
+    if (i == 100) {
+      const eoracle::Block b{};
+      Up(bBlk, 50 * 20, &b, 20), eiguard::Judge(*eiskip::g_list.load());
+    }
+  }
+  g_passIx = pass;
+  Check(g_phase.load() == kWaitBlocks && !g_dead.load() && Say1("rounds=4 made=4") && !Say1("not made"), "empty items skip: a call the list may not be used for yet is asked again in the same round");
+  // the time a check may take
+  for (int second = 0; second < 2; ++second) {
+    Build();
+    g_phase = kCheck;
+    for (int i = 0; i < 60; ++i) NextFrame(), Chain(), Terr();
+    g_checkRound = second ? 2 : -1, g_checkT0 = __rdtsc() - static_cast<uint64_t>(16 * g_tscUs * 1e6);
+    NextFrame(), Chain(), Terr();
+    const bool early = g_dead.load();
+    g_checkT0 = __rdtsc() - static_cast<uint64_t>(46 * g_tscUs * 1e6), NextFrame(), Chain(), Terr();
+    Check(early == !second && g_dead.load() && Say1("KILLED: the check took too long"), "empty items skip: a control over 15 s and a check over 45 s end it");
+  }
+}
+
+void Worker() {
+  Build();
+  tslots::g_obs = nullptr;
+  ResetState();
+  g_tried = false;
+  eiskip::Tick(eiskip::Keys{}, 1e9);
+  eiskip::Ask(false);
+  Check(!eiskip::Wanted() && !g_quiet.load() && g_phase.load() == kOff && !tslots::Installed() && !tslots::g_obs.load(), "empty items skip: 0, the default, installs nothing");
+  eiskip::Keys k;
+  k.on = true;
+  const std::string a = Start(k, 1e9);
+  k.oracle = true;
+  const std::string b = Start(k, 1e9);
+  k.levers = true;
+  const std::string d = Start(k, 1e9);
+  k.levers = false, g_dead = true;
+  const std::string c = Start(k, 1e9);
+  g_dead = false;
+  Check(a == "EmptyOracle is off" && b == "the list cannot be read" && d == "EmptySkip or EmptySkip2 is on" && c == "it was ended in this session" && !eiskip::Wanted(), "empty items skip: it says why it does not start");
+  eiskip::Ask(true);
+  const bool asked = g_quiet.load();
+  eiskip::Ask(false);
+  Check(asked && !g_quiet.load(), "empty items skip: the recordings pause while it is asked for");
+  // the phases the worker moves on
+  static int hooks = 0;
+  hooks = 0;
+  g_checkHooks = []() -> std::string { return ++hooks, ""; };
+  g_in = true, g_phase = kWaitBlocks;
+  eiskip::Tick(k, 1e9);
+  const bool blocks = g_phase.load() == kBlocksRun && !hooks;
+  g_phase = kWaitCheck;
+  eiskip::Tick(k, 1e9);
+  const bool second = g_phase.load() == kCheck2 && hooks == 1;
+  g_checkHooks = []() -> std::string { return "taken"; };
+  g_phase = kWaitCheck;
+  eiskip::Tick(k, 1e9);
+  Check(Say1("KILLED: the check could not be hooked: taken") || g_finished, "empty items skip: hooks that are refused are a reason from outside");
+  Check(blocks && second && g_dead.load() && g_finished, "empty items skip: the command hooks are in for the checks only; without them it ends");
+  // the Apply hook stays for the blocks; taken by another part, nothing is left out any more
+  {
+    Build();
+    static void* three[3];
+    for (int i = 0; i < 3; ++i) {
+      void* const hook = i ? reinterpret_cast<void*>(&DrawHook) : reinterpret_cast<void*>(&ApplyHook);
+      three[i] = thold::g_hookIn[i] = hook, thold::g_hooked[i].slot = &three[i], thold::g_hooked[i].fn = reinterpret_cast<void*>(&tholdtest::FakeApply);
+    }
+    thold::g_nHooked = 3, g_in = true, g_finished = false, g_phase = kWaitBlocks;
+    eiskip::Tick(k, 1e9);
+    const bool stays = g_phase.load() == kBlocksRun && !g_dead.load() && three[0] == reinterpret_cast<void*>(&ApplyHook) && three[1] == reinterpret_cast<void*>(&tholdtest::FakeApply) && three[2] == three[1];
+    three[0] = three[1];
+    eiskip::g_inHook = 1;  // a render call is inside
+    eiskip::Tick(k, 1e9);
+    Check(g_dead.load() && !g_finished && thold::g_nHooked == 1, "empty items skip: ended while a render call leaves items out: it keeps its hooks to its end");
+    eiskip::g_inHook = 0;
+    eiskip::Tick(k, 1e9);
+    Check(stays && g_dead.load() && g_finished && !thold::g_nHooked, "empty items skip: in the blocks the hook of Apply stays; when another part takes it, it ends");
+    for (int i = 0; i < 3; ++i) thold::g_hooked[i] = slotres::Slot{};
+    g_finished = false;
+  }
+  // stopped while a call leaves items out: the item hook stays to the call's end
+  {
+    Build();
+    static bool out;
+    out = true;
+    const tslots::Observer* const obs = tslots::g_obs.load();
+    g_before = [](int i) {
+      if (i == 5) std::thread([] { out = Stop(20); }).join();
+    };
+    OnFrame1();
+    g_before = {};
+    Check(!out && obs && tslots::g_obs.load() == obs && Called(6) && Called(0), "empty items skip: it is not taken out from under a render call");
+    Build();
+  }
+  // what it rests on is asked each second
+  g_dead = g_finished = false, g_lines.clear(), g_phase = kBlocksRun;
+  eiskip::Tick(k, 1e9);
+  const bool runs = !g_dead.load();
+  k.oracle = false;
+  eiskip::Tick(k, 1e9);
+  const bool off = g_dead.load();
+  k.oracle = true, g_dead = g_finished = false, g_phase = kBlocksRun;
+  Up(bObj, 0, k.list.data(), 0), eiguard::Direct(g_b[bObj]);
+  eiskip::Tick(k, 1e9);
+  Check(runs && off && g_dead.load(), "empty items skip: without EmptyOracle, or when the proof does not stand any more, it ends");
+  g_phase = kOff;
+  const bool late = Go(kCheck, kWaitBlocks);
+  Check(!late && g_phase.load() == kOff, "empty items skip: a step after the end does not start it again");
+  const bool was = eolive::g_on.exchange(true);
+  g_quiet = true;
+  const bool idle = rtm::indempty::On();
+  g_quiet = false;
+  const bool counts = rtm::indempty::On();
+  eolive::g_on = was;
+  Check(!idle && counts, "empty items skip: the oracle's own part of every draw is off while it measures");
+  g_in = true;
+  g_checkHooks = &CheckHooks;
+  k.on = false;
+  eiskip::Tick(k, 1e9);
+  Check(!eiskip::Wanted() && g_phase.load() == kOff && !eiskip::g_list.load(), "empty items skip: off leaves nothing behind");
+  g_dead = false, g_finished = false, g_tried = false;
+}
+
+// Start: only with the list of the recordings this start made last, and while nothing it read has changed.
+void Starts() {
+  Build();
+  tslots::g_obs = nullptr;
+  const std::vector<uint32_t> w = File();
+  wchar_t tmp[MAX_PATH], path[MAX_PATH];
+  GetTempPathW(MAX_PATH, tmp), GetTempFileNameW(tmp, L"eil", 0, path);
+  FILE* f = nullptr;
+  if (!_wfopen_s(&f, path, L"wb") && f) fwrite(w.data(), 4, w.size(), f), fclose(f);
+  eiskip::Keys k;
+  k.on = k.oracle = true, k.list = path;
+  const auto dispatch = eiskip::g_dispatch;
+  auto start = [&] {  // whatever comes after the list's own checks needs DCS's classes
+    ResetState();
+    const std::string why = Start(k, 1e9);
+    if (eiskip::Wanted()) Stop(100);
+    return why;
+  };
+  const std::string fine = start();
+  eiguard::Begin(kGen + 1);
+  const std::string later = start();
+  Build();
+  tslots::g_obs = nullptr;
+  Up(bObj, 0, w.data(), 64);
+  const std::string written = start();
+  eiskip::g_dispatch = dispatch;
+  DeleteFileW(path);
+  Check(fine != later && later == "the list is not of the last recordings of this start" && written == "the proof does not stand any more: the table of objects was written to" && fine != written,
+        "empty items skip: it starts only with the list of the last recordings, and while that still stands");
+  if (later.find("last recordings") == std::string::npos) printf("   %s | %s | %s\n", fine.c_str(), later.c_str(), written.c_str());
+}
+
+void OnDcs() {
+  HMODULE etg = dcsinstall::LoadBinary(L"edterrainGraphics41.dll"), ms = dcsinstall::LoadBinary(L"metaShader.dll"), dx = dcsinstall::LoadBinary(L"dx11backend.dll");
+  if (!etg || !ms || !dx) {
+    QvSkip("empty items skip: no DCS install, its classes not looked up\n");
+    return;
+  }
+  const trec::Env env = eiskip::g_env;
+  const std::string why = Classes();
+  Check(why.empty(), "empty items skip: DCS's classes and its getter are where this build knows them");
+  if (!why.empty()) printf("   %s\n", why.c_str());
+  eiskip::g_env = env, eiskip::g_dispatch = nullptr;
+  // the guard's slots, in DCS's own dx11backend: found, written, given back
+  if (!dcsinstall::LoadBinary(L"NGModel.dll")) return QvSkip("empty items guard: no NGModel.dll\n");
+  const std::string in = eiguard::Install();
+  const bool all = in.empty() && eiguard::InSlots() && eiguard::g_hooked.load();
+  void** const slot = eiguard::g_slots[0].slot;
+  std::map<void*, int> per;
+  for (int i = 0; i < eiguard::g_nSlots; ++i) ++per[eiguard::g_slots[i].hook];
+  const bool each = eiguard::g_nSlots == 11 && per[reinterpret_cast<void*>(&eiguard::Copy)] == 2 && per[reinterpret_cast<void*>(&eiguard::CopyPart)] == 2 && per[reinterpret_cast<void*>(&eiguard::CopyCb)] == 1 &&
+                    per[reinterpret_cast<void*>(&eiguard::CountTo)] == 2 && per[reinterpret_cast<void*>(&eiguard::CbMap)] == 1;
+  const std::string twice = in.empty() ? eiguard::Install() : "";
+  const bool out = in.empty() && eiguard::Uninstall(100) && *slot == reinterpret_cast<void*>(eiguard::g_sbUpdate) && !eiguard::g_hooked.load();
+  Check(all && each && twice.empty() && out, "empty items guard: the eleven slots that write a buffer are found in DCS's dx11backend, taken and given back");
+  if (!in.empty()) printf("   %s\n", in.c_str());
+  if (slot) {
+    void* const was = *slot;
+    DWORD old;
+    VirtualProtect(slot, 8, PAGE_READWRITE, &old);
+    *slot = reinterpret_cast<void*>(&DcsSb);
+    const std::string taken = eiguard::Install();
+    *slot = was;
+    VirtualProtect(slot, 8, old, &old);
+    Check(taken == "another hook is in the buffer classes' slots" && !eiguard::g_in.load(), "empty items guard: a slot somebody else holds is left alone");
+  }
+}
+
+void Run() {
+  ListTest();
+  Check(rig::Create(), "empty items skip: WARP device for the test");
+  if (!rig::g.ok) {
+    rig::Destroy();
+    return;
+  }
+  P(rig::g_renderer.data() + 0x30, rig::g.ctx);
+  D3D11_BUFFER_DESC bd{kN * 64, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0, 0};
+  bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = rig::kW, td.Height = rig::kH, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_R32G8X24_TYPELESS, td.SampleDesc.Count = 1, td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+  D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
+  vd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT, vd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+  const bool ok = SUCCEEDED(rig::g.dev->CreateBuffer(&bd, nullptr, &g_argsBuf)) && SUCCEEDED(rig::g.dev->CreateTexture2D(&td, nullptr, &g_dsTex)) &&
+                  SUCCEEDED(rig::g.dev->CreateDepthStencilView(g_dsTex, &vd, &g_dsv));
+  Check(ok, "empty items skip: targets for the test");
+  const auto top = ptiming::g_topTid.load();
+  const auto terr = tslots::g_terrOrig;
+  const tslots::MatFn mat[2] = {tslots::g_matOrig[0], tslots::g_matOrig[1]};
+  const bool dedupe = g_hookFlags.texDedupe.load(), attached = texbind::g_attached.load();
+  const auto vt = thold::g_env;
+  ptiming::g_topTid = GetCurrentThreadId();
+  const bool made = MakeBufs();
+  Check(made, "empty items guard: buffers for the test");
+  const auto varOf = eolive::fastp::g_varOf;
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts();
+  g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
+  tslots::g_obs = nullptr;
+  ResetState();
+  eiguard::Begin(0), eiguard::g_hooked = false, eiguard::g_gen = 0;
+  eolive::fastp::g_varOf = varOf;
+  FreeBufs();
+  tslots::g_terrOrig = terr, tslots::g_matOrig[0] = mat[0], tslots::g_matOrig[1] = mat[1];
+  ptiming::g_topTid = top;
+  g_hookFlags.texDedupe = dedupe, texbind::g_attached = attached;
+  thold::ResetAll(), thold::g_on = false, thold::g_env = vt;
+  OnDcs();
+  for (IUnknown* u : {static_cast<IUnknown*>(g_argsBuf), static_cast<IUnknown*>(g_dsTex), static_cast<IUnknown*>(g_dsv)})
+    if (u) u->Release();
+  g_argsBuf = nullptr, g_dsTex = nullptr, g_dsv = nullptr;
+  rig::Destroy();
+}
+
+}  // namespace eiskiptest

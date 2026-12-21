@@ -201,6 +201,10 @@ add_test(NAME DcsQvBinauralCoreAvx2Object
     COMMAND pwsh -NoProfile -File ${DCSQV_BINAURAL_DIR}/test/check_avx2_object.ps1 "$<TARGET_OBJECTS:DcsQvBinauralCore>")
 set_tests_properties(DcsQvBinauralCoreAvx2Object PROPERTIES PASS_REGULAR_EXPRESSION " 0 failure\\(s\\)")
 
+# offline tool (notes/empty-items.md step 0), built on request only
+add_executable(EmptyItemsCount EXCLUDE_FROM_ALL tools/empty_items/empty_items_count.cpp)
+target_compile_options(EmptyItemsCount PRIVATE /W4 /O2 /EHsc)
+
 # Motion contract revision 4 (docs/FOCUS_MOTION.md): the vendored header compiles on its own, keeps the revision 3
 # layout for older readers, and its reader helpers (focus views, depth plane, previous slot) behave as documented.
 add_executable(DcsQvMotionContractTests test/motion_contract_test.cpp)

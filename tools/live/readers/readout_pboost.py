@@ -63,6 +63,8 @@ import json
 import os
 import re
 import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no timing verdict on a background flight)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ITEM, ARM = 'pboost', 'pb'

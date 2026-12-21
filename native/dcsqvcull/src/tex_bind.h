@@ -19,6 +19,10 @@
 #pragma once
 #include "cost_timing.h"  // [Log] CostTiming
 
+namespace thold {  // terrain_hold.h: the requests of a captured terrain item ([TerrainHold] On, measure only)
+void NoteRequest(bool pass);
+}
+
 namespace texbind {
 
 constexpr uint32_t kVtableRva = 0xb7140;  // .?AVDX11Texture@RenderAPI@@
@@ -145,6 +149,15 @@ uint64_t __fastcall Hook(void* tex, uint64_t packedSize) {
   return g_orig(tex, packedSize);
 }
 
+// [TerrainHold], for the requests of a captured item only: will HookOne pass this one on, or answer it as a repeat? Its own test, made just before it.
+__declspec(noinline) void Tap(uint32_t f, void* tex, uint64_t packedSize) {
+  const int32_t w = static_cast<int32_t>(packedSize), h = static_cast<int32_t>(packedSize >> 32);
+  const uint32_t size = static_cast<uint16_t>(w) | static_cast<uint32_t>(static_cast<uint16_t>(h)) << 16;
+  const FastEntry& e = g_fast[((reinterpret_cast<uint64_t>(tex) >> 4) ^ (size * 0x9E3779B1u)) & 4095];
+  const bool fits = static_cast<int16_t>(w) == w && static_cast<int16_t>(h) == h;
+  thold::NoteRequest(!(fits && (f & kHfDedupe) && e.tex == tex && e.size == size && e.tick == FastTick()));
+}
+
 // Small RT 2, kSr2TexFlags (config.inc): Hook with its three flags read in one aligned 4-byte load (config.inc
 // g_hookFlags: g_dedupe byte 0, g_measure byte 1, timercache::g_on byte 2; HookFlagsWord) instead of three loads.
 // Everything else is Hook's: the same size test, the same tick (the timer cache's refresh count, else the TSC in ms:
@@ -153,7 +166,10 @@ uint64_t __fastcall Hook(void* tex, uint64_t packedSize) {
 // seen by that call or by the next one, as before (Hook read them at three instants within the call, this at one).
 uint64_t __fastcall HookOne(void* tex, uint64_t packedSize) {
   const uint32_t f = HookFlagsWord();
-  if (f & kHfMeasure) return HookMeasured(tex, packedSize);
+  if (f & (kHfMeasure | kHfTap)) {  // one test for both, as before for the first
+    if (f & kHfTap) Tap(f, tex, packedSize);
+    if (f & kHfMeasure) return HookMeasured(tex, packedSize);
+  }
   const int32_t w = static_cast<int32_t>(packedSize);
   const int32_t h = static_cast<int32_t>(packedSize >> 32);
   if (static_cast<int16_t>(w) != w || static_cast<int16_t>(h) != h) {

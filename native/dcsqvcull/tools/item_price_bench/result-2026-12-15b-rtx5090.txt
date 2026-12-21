@@ -1,0 +1,181 @@
+GPU before: 0 0 0 0 0 %; CPU load 43 %
+== run 1, cold 0 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 0 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.1953 (0.0524) |   0.1928 +- 0.0040
+  A2                             0.1870 (0.0501) |   0.1927 +- 0.0041
+  T                              0.2221 (0.0608) |   0.2277 +- 0.0044
+  TR                             0.3485 (0.0738) |   0.3476 +- 0.0055
+  RD                             0.1280 (0.0280) |   0.1217 +- 0.0022
+  RO                             0.1176 (0.0290) |   0.1098 +- 0.0020
+  RL                             0.0189 (0.0024) |   0.0198 +- 0.0002
+  RS                             0.0638 (0.0116) |   0.0599 +- 0.0008
+  recording (another thread's)   0.4242 (0.0337) |   0.4399 +- 0.0043
+  A1 - A2 (noise)                0.0030 (0.0656) |   0.0012 +- 0.0057
+  taking, T - A                  0.0336 (0.0612) |   0.0330 +- 0.0050
+  taking with references, TR - A   0.1543 (0.0695) |   0.1534 +- 0.0059
+  state put back, per LIST       2.5609 (0.6478) |   2.5525 +- 0.0503
+== run 2, cold 0 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 0 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.1874 (0.0493) |   0.1902 +- 0.0038
+  A2                             0.1844 (0.0503) |   0.1908 +- 0.0040
+  T                              0.2098 (0.0654) |   0.2151 +- 0.0045
+  TR                             0.3298 (0.0750) |   0.3219 +- 0.0054
+  RD                             0.1202 (0.0274) |   0.1119 +- 0.0020
+  RO                             0.1187 (0.0229) |   0.1084 +- 0.0018
+  RL                             0.0190 (0.0028) |   0.0197 +- 0.0002
+  RS                             0.0559 (0.0095) |   0.0586 +- 0.0008
+  recording (another thread's)   0.4088 (0.0325) |   0.4268 +- 0.0044
+  A1 - A2 (noise)                0.0029 (0.0589) |   0.0005 +- 0.0053
+  taking, T - A                  0.0232 (0.0625) |   0.0257 +- 0.0050
+  taking with references, TR - A   0.1341 (0.0718) |   0.1322 +- 0.0059
+  state put back, per LIST       2.2087 (0.6957) |   2.4724 +- 0.0528
+== run 3, cold 0 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 0 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.1381 (0.0086) |   0.1453 +- 0.0016
+  A2                             0.1378 (0.0072) |   0.1463 +- 0.0014
+  T                              0.1586 (0.0079) |   0.1687 +- 0.0017
+  TR                             0.2784 (0.0210) |   0.2887 +- 0.0024
+  RD                             0.0764 (0.0043) |   0.0862 +- 0.0014
+  RO                             0.0758 (0.0023) |   0.0831 +- 0.0012
+  RL                             0.0173 (0.0014) |   0.0176 +- 0.0002
+  RS                             0.0479 (0.0027) |   0.0519 +- 0.0007
+  recording (another thread's)   0.3813 (0.0155) |   0.3882 +- 0.0029
+  A1 - A2 (noise)                0.0001 (0.0186) |   0.0003 +- 0.0021
+  taking, T - A                  0.0187 (0.0209) |   0.0218 +- 0.0022
+  taking with references, TR - A   0.1365 (0.0265) |   0.1398 +- 0.0026
+  state put back, per LIST       2.0087 (0.2478) |   2.1774 +- 0.0398
+== run 4, cold 0 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 0 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.1450 (0.0150) |   0.1563 +- 0.0023
+  A2                             0.1379 (0.0135) |   0.1472 +- 0.0019
+  T                              0.1620 (0.0130) |   0.1731 +- 0.0023
+  TR                             0.2780 (0.0201) |   0.2884 +- 0.0027
+  RD                             0.0782 (0.0053) |   0.0874 +- 0.0014
+  RO                             0.0805 (0.0065) |   0.0896 +- 0.0014
+  RL                             0.0177 (0.0018) |   0.0181 +- 0.0002
+  RS                             0.0488 (0.0033) |   0.0532 +- 0.0008
+  recording (another thread's)   0.3896 (0.0177) |   0.4002 +- 0.0035
+  A1 - A2 (noise)                0.0015 (0.0211) |   0.0069 +- 0.0028
+  taking, T - A                  0.0191 (0.0223) |   0.0205 +- 0.0023
+  taking with references, TR - A   0.1323 (0.0300) |   0.1340 +- 0.0030
+  state put back, per LIST       2.0000 (0.2565) |   2.2172 +- 0.0469
+== run 5, cold 0 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 0 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.1392 (0.0088) |   0.1482 +- 0.0016
+  A2                             0.1394 (0.0080) |   0.1476 +- 0.0015
+  T                              0.1641 (0.0128) |   0.1717 +- 0.0019
+  TR                             0.2789 (0.0187) |   0.2902 +- 0.0023
+  RD                             0.0757 (0.0038) |   0.0839 +- 0.0013
+  RO                             0.0762 (0.0033) |   0.0844 +- 0.0013
+  RL                             0.0174 (0.0016) |   0.0179 +- 0.0002
+  RS                             0.0475 (0.0020) |   0.0514 +- 0.0007
+  recording (another thread's)   0.3857 (0.0151) |   0.3944 +- 0.0029
+  A1 - A2 (noise)                0.0010 (0.0230) |   0.0012 +- 0.0023
+  taking, T - A                  0.0187 (0.0212) |   0.0216 +- 0.0022
+  taking with references, TR - A   0.1356 (0.0285) |   0.1397 +- 0.0027
+  state put back, per LIST       1.9783 (0.2087) |   2.1220 +- 0.0382
+== run 1, cold 128 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 128 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.2912 (0.0464) |   0.2940 +- 0.0037
+  A2                             0.2929 (0.0443) |   0.2939 +- 0.0037
+  T                              0.3319 (0.0559) |   0.3336 +- 0.0043
+  TR                             0.5283 (0.0711) |   0.5281 +- 0.0054
+  RD                             0.1675 (0.0333) |   0.1694 +- 0.0026
+  RO                             0.1595 (0.0308) |   0.1618 +- 0.0024
+  RL                             0.0237 (0.0035) |   0.0247 +- 0.0003
+  RS                             0.0722 (0.0131) |   0.0671 +- 0.0008
+  recording (another thread's)   0.6382 (0.0510) |   0.6520 +- 0.0054
+  A1 - A2 (noise)                0.0027 (0.0626) |   0.0023 +- 0.0052
+  taking, T - A                  0.0291 (0.0529) |   0.0362 +- 0.0044
+  taking with references, TR - A   0.2396 (0.0739) |   0.2309 +- 0.0056
+  state put back, per LIST       2.6696 (0.7304) |   2.6980 +- 0.0556
+== run 2, cold 128 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 128 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.2782 (0.0439) |   0.2830 +- 0.0035
+  A2                             0.2823 (0.0401) |   0.2840 +- 0.0035
+  T                              0.3181 (0.0453) |   0.3167 +- 0.0036
+  TR                             0.5055 (0.0695) |   0.5113 +- 0.0054
+  RD                             0.1726 (0.0337) |   0.1694 +- 0.0025
+  RO                             0.1591 (0.0288) |   0.1592 +- 0.0023
+  RL                             0.0244 (0.0041) |   0.0250 +- 0.0003
+  RS                             0.0727 (0.0100) |   0.0677 +- 0.0008
+  recording (another thread's)   0.6184 (0.0413) |   0.6265 +- 0.0044
+  A1 - A2 (noise)                0.0015 (0.0555) |  -0.0001 +- 0.0049
+  taking, T - A                  0.0311 (0.0467) |   0.0306 +- 0.0040
+  taking with references, TR - A   0.2220 (0.0652) |   0.2265 +- 0.0055
+  state put back, per LIST       2.8217 (0.7000) |   2.7047 +- 0.0535
+== run 3, cold 128 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 128 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.2995 (0.0471) |   0.3039 +- 0.0039
+  A2                             0.2988 (0.0411) |   0.2995 +- 0.0037
+  T                              0.3284 (0.0457) |   0.3361 +- 0.0041
+  TR                             0.5299 (0.0751) |   0.5377 +- 0.0059
+  RD                             0.1776 (0.0342) |   0.1801 +- 0.0029
+  RO                             0.1698 (0.0314) |   0.1720 +- 0.0027
+  RL                             0.0235 (0.0036) |   0.0243 +- 0.0003
+  RS                             0.0677 (0.0120) |   0.0664 +- 0.0009
+  recording (another thread's)   0.6627 (0.0490) |   0.6719 +- 0.0052
+  A1 - A2 (noise)                0.0041 (0.0623) |   0.0079 +- 0.0049
+  taking, T - A                  0.0266 (0.0490) |   0.0322 +- 0.0045
+  taking with references, TR - A   0.2264 (0.0730) |   0.2346 +- 0.0061
+  state put back, per LIST       2.5609 (0.7217) |   2.6908 +- 0.0549
+== run 4, cold 128 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 128 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.3132 (0.0443) |   0.3158 +- 0.0038
+  A2                             0.3127 (0.0442) |   0.3129 +- 0.0037
+  T                              0.3419 (0.0499) |   0.3483 +- 0.0042
+  TR                             0.5574 (0.0731) |   0.5558 +- 0.0058
+  RD                             0.1740 (0.0350) |   0.1803 +- 0.0029
+  RO                             0.1623 (0.0249) |   0.1693 +- 0.0025
+  RL                             0.0226 (0.0036) |   0.0242 +- 0.0003
+  RS                             0.0716 (0.0101) |   0.0673 +- 0.0008
+  recording (another thread's)   0.6590 (0.0511) |   0.6742 +- 0.0050
+  A1 - A2 (noise)                0.0002 (0.0593) |   0.0029 +- 0.0050
+  taking, T - A                  0.0323 (0.0605) |   0.0321 +- 0.0049
+  taking with references, TR - A   0.2415 (0.0699) |   0.2391 +- 0.0059
+  state put back, per LIST       2.8870 (0.6957) |   2.7432 +- 0.0506
+== run 5, cold 128 MB ==
+device: NVIDIA GeForce RTX 5090, driver command lists 1
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+packets: 1466, 281 bytes each; every draw's state rebuilt from them is the view's; constants 417 KB in the ring
+rounds 300, 64 items per list, cold 128 MB; us per item: median (median deviation) | trimmed mean +- standard error
+  A1                             0.3121 (0.0495) |   0.3138 +- 0.0040
+  A2                             0.3033 (0.0450) |   0.3014 +- 0.0038
+  T                              0.3330 (0.0516) |   0.3381 +- 0.0044
+  TR                             0.5422 (0.0744) |   0.5429 +- 0.0057
+  RD                             0.1771 (0.0362) |   0.1774 +- 0.0028
+  RO                             0.1636 (0.0310) |   0.1667 +- 0.0026
+  RL                             0.0244 (0.0037) |   0.0249 +- 0.0003
+  RS                             0.0620 (0.0098) |   0.0664 +- 0.0008
+  recording (another thread's)   0.6717 (0.0548) |   0.6855 +- 0.0053
+  A1 - A2 (noise)                0.0070 (0.0568) |   0.0085 +- 0.0049
+  taking, T - A                  0.0301 (0.0539) |   0.0292 +- 0.0048
+  taking with references, TR - A   0.2347 (0.0769) |   0.2339 +- 0.0064
+  state put back, per LIST       2.4217 (0.7000) |   2.6299 +- 0.0541

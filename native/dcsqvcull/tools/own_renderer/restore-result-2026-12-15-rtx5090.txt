@@ -1,0 +1,865 @@
+GPU before: 0 0 0 0 0 %; CPU load 15 %
+== s1a_f2_ramp_13.txt, stock 5 %, cold 0 MB, process 1 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 73 of 1466 (5.0 %), runs 73, ours per run mean 19.1 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 74 of 1466 (5.0 %), runs 66, ours per run mean 21.1 median 4 max 289; effects per run 2.1
+check scattered     N1                       effect 2870, caches 74, context 74 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 3004, caches 75, context 68 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 5 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               121.1 +- 1.8 |   2.311
+  scattered     N2 - N1 (noise)              -0.1 +- 0.6 |  -0.003
+  scattered     E run                        11.6 +- 0.7 |   0.222
+  scattered     L on demand                  10.4 +- 0.7 |   0.199
+  scattered     I every item                 23.5 +- 0.7 |   0.449
+  scattered     P run, all bound again       42.1 +- 0.9 |   0.803
+  scattered     QC once a view, short        31.0 +- 0.8 |   0.592
+  scattered     QV once a view               47.7 +- 1.1 |   0.911
+  scattered     QR once a run                58.5 +- 1.2 |   1.117
+  scattered     QI every item               107.3 +- 1.8 |   2.047
+  whole effects N1 whole view               118.3 +- 1.8 |   2.495
+  whole effects N2 - N1 (noise)               0.3 +- 0.5 |   0.007
+  whole effects E run                         8.8 +- 0.8 |   0.186
+  whole effects L on demand                   6.6 +- 0.6 |   0.139
+  whole effects I every item                 23.0 +- 0.8 |   0.485
+  whole effects P run, all bound again       36.7 +- 0.8 |   0.774
+  whole effects QC once a view, short        27.7 +- 1.0 |   0.585
+  whole effects QV once a view               46.5 +- 1.2 |   0.981
+  whole effects QR once a run                53.6 +- 1.2 |   1.130
+  whole effects QI every item               106.8 +- 1.8 |   2.252
+== s1a_f2_ramp_13.txt, stock 5 %, cold 0 MB, process 2 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 73 of 1466 (5.0 %), runs 73, ours per run mean 19.1 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 74 of 1466 (5.0 %), runs 66, ours per run mean 21.1 median 4 max 289; effects per run 2.1
+check scattered     N1                       effect 2870, caches 74, context 74 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 3004, caches 75, context 68 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 5 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               142.4 +- 1.0 |   2.717
+  scattered     N2 - N1 (noise)              -0.3 +- 1.4 |  -0.006
+  scattered     E run                        14.0 +- 1.1 |   0.267
+  scattered     L on demand                  10.0 +- 1.3 |   0.191
+  scattered     I every item                 25.4 +- 1.4 |   0.484
+  scattered     P run, all bound again       50.1 +- 1.6 |   0.956
+  scattered     QC once a view, short        35.3 +- 1.3 |   0.674
+  scattered     QV once a view               54.5 +- 1.6 |   1.040
+  scattered     QR once a run                69.2 +- 1.8 |   1.321
+  scattered     QI every item               120.8 +- 2.1 |   2.305
+  whole effects N1 whole view               136.8 +- 1.1 |   2.886
+  whole effects N2 - N1 (noise)              -0.0 +- 1.5 |  -0.000
+  whole effects E run                        16.2 +- 1.3 |   0.341
+  whole effects L on demand                  11.5 +- 1.2 |   0.243
+  whole effects I every item                 26.4 +- 1.5 |   0.557
+  whole effects P run, all bound again       46.1 +- 1.6 |   0.972
+  whole effects QC once a view, short        36.5 +- 1.5 |   0.770
+  whole effects QV once a view               56.2 +- 1.8 |   1.186
+  whole effects QR once a run                66.8 +- 1.7 |   1.409
+  whole effects QI every item               122.3 +- 2.2 |   2.580
+== s1a_f2_ramp_13.txt, stock 5 %, cold 0 MB, process 3 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 73 of 1466 (5.0 %), runs 73, ours per run mean 19.1 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 74 of 1466 (5.0 %), runs 66, ours per run mean 21.1 median 4 max 289; effects per run 2.1
+check scattered     N1                       effect 2870, caches 74, context 74 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 3004, caches 75, context 68 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 5 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               138.3 +- 1.4 |   2.639
+  scattered     N2 - N1 (noise)               1.9 +- 1.5 |   0.036
+  scattered     E run                        12.2 +- 1.2 |   0.234
+  scattered     L on demand                  11.8 +- 1.3 |   0.226
+  scattered     I every item                 25.9 +- 1.5 |   0.495
+  scattered     P run, all bound again       47.6 +- 1.7 |   0.909
+  scattered     QC once a view, short        31.5 +- 1.7 |   0.601
+  scattered     QV once a view               56.2 +- 1.7 |   1.072
+  scattered     QR once a run                66.0 +- 2.0 |   1.259
+  scattered     QI every item               119.0 +- 2.3 |   2.272
+  whole effects N1 whole view               137.2 +- 1.4 |   2.894
+  whole effects N2 - N1 (noise)              -2.5 +- 1.5 |  -0.053
+  whole effects E run                        10.8 +- 1.3 |   0.227
+  whole effects L on demand                   9.0 +- 1.3 |   0.189
+  whole effects I every item                 23.7 +- 1.7 |   0.500
+  whole effects P run, all bound again       43.2 +- 1.7 |   0.910
+  whole effects QC once a view, short        35.2 +- 1.5 |   0.742
+  whole effects QV once a view               55.3 +- 1.9 |   1.166
+  whole effects QR once a run                63.4 +- 2.0 |   1.338
+  whole effects QI every item               117.8 +- 2.3 |   2.484
+== s1a_f2_ramp_13.txt, stock 5 %, cold 128 MB, process 1 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 73 of 1466 (5.0 %), runs 73, ours per run mean 19.1 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 74 of 1466 (5.0 %), runs 66, ours per run mean 21.1 median 4 max 289; effects per run 2.1
+check scattered     N1                       effect 2870, caches 74, context 74 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 3004, caches 75, context 68 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 5 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               242.8 +- 3.3 |   4.633
+  scattered     N2 - N1 (noise)              -5.4 +- 4.1 |  -0.103
+  scattered     E run                        27.1 +- 4.4 |   0.516
+  scattered     L on demand                  20.4 +- 4.7 |   0.389
+  scattered     I every item                 48.9 +- 4.9 |   0.934
+  scattered     P run, all bound again       82.3 +- 4.7 |   1.570
+  scattered     QC once a view, short       120.2 +- 5.9 |   2.293
+  scattered     QV once a view              201.0 +- 6.1 |   3.836
+  scattered     QR once a run               211.3 +- 6.1 |   4.031
+  scattered     QI every item               282.0 +- 7.3 |   5.382
+  whole effects N1 whole view               235.1 +- 3.2 |   4.958
+  whole effects N2 - N1 (noise)              -8.2 +- 3.6 |  -0.173
+  whole effects E run                        18.8 +- 4.2 |   0.396
+  whole effects L on demand                   9.0 +- 4.5 |   0.190
+  whole effects I every item                 49.5 +- 4.0 |   1.044
+  whole effects P run, all bound again       65.4 +- 4.6 |   1.380
+  whole effects QC once a view, short       121.0 +- 5.5 |   2.553
+  whole effects QV once a view              188.8 +- 6.4 |   3.982
+  whole effects QR once a run               211.7 +- 6.3 |   4.464
+  whole effects QI every item               278.9 +- 6.5 |   5.882
+== s1a_f2_ramp_13.txt, stock 5 %, cold 128 MB, process 2 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 73 of 1466 (5.0 %), runs 73, ours per run mean 19.1 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 74 of 1466 (5.0 %), runs 66, ours per run mean 21.1 median 4 max 289; effects per run 2.1
+check scattered     N1                       effect 2870, caches 74, context 74 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 3004, caches 75, context 68 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 5 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               240.3 +- 3.3 |   4.585
+  scattered     N2 - N1 (noise)              -1.2 +- 4.1 |  -0.022
+  scattered     E run                        26.9 +- 4.0 |   0.513
+  scattered     L on demand                  18.7 +- 3.7 |   0.357
+  scattered     I every item                 54.2 +- 3.2 |   1.034
+  scattered     P run, all bound again       75.1 +- 3.9 |   1.433
+  scattered     QC once a view, short       121.8 +- 5.0 |   2.323
+  scattered     QV once a view              182.3 +- 7.0 |   3.479
+  scattered     QR once a run               210.8 +- 6.7 |   4.023
+  scattered     QI every item               270.1 +- 7.8 |   5.154
+  whole effects N1 whole view               228.6 +- 3.7 |   4.820
+  whole effects N2 - N1 (noise)               3.9 +- 4.1 |   0.083
+  whole effects E run                        29.0 +- 3.5 |   0.613
+  whole effects L on demand                  16.2 +- 3.3 |   0.341
+  whole effects I every item                 45.6 +- 4.0 |   0.962
+  whole effects P run, all bound again       66.4 +- 4.2 |   1.400
+  whole effects QC once a view, short       122.2 +- 5.6 |   2.577
+  whole effects QV once a view              188.2 +- 6.7 |   3.968
+  whole effects QR once a run               197.0 +- 6.8 |   4.155
+  whole effects QI every item               269.7 +- 6.9 |   5.688
+== s1a_f2_ramp_13.txt, stock 5 %, cold 128 MB, process 3 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 73 of 1466 (5.0 %), runs 73, ours per run mean 19.1 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 74 of 1466 (5.0 %), runs 66, ours per run mean 21.1 median 4 max 289; effects per run 2.1
+check scattered     N1                       effect 2870, caches 74, context 74 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 3004, caches 75, context 68 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 5 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               247.4 +- 3.9 |   4.722
+  scattered     N2 - N1 (noise)              -1.5 +- 6.3 |  -0.029
+  scattered     E run                        33.9 +- 4.6 |   0.646
+  scattered     L on demand                  23.5 +- 5.1 |   0.448
+  scattered     I every item                 54.3 +- 5.4 |   1.036
+  scattered     P run, all bound again       84.1 +- 5.6 |   1.606
+  scattered     QC once a view, short       135.9 +- 5.5 |   2.593
+  scattered     QV once a view              211.3 +- 7.2 |   4.032
+  scattered     QR once a run               226.6 +- 8.0 |   4.325
+  scattered     QI every item               303.2 +- 7.4 |   5.787
+  whole effects N1 whole view               236.2 +- 4.5 |   4.982
+  whole effects N2 - N1 (noise)              -2.7 +- 4.6 |  -0.058
+  whole effects E run                        22.0 +- 5.0 |   0.463
+  whole effects L on demand                  23.3 +- 4.9 |   0.492
+  whole effects I every item                 59.7 +- 5.5 |   1.259
+  whole effects P run, all bound again       77.7 +- 5.2 |   1.639
+  whole effects QC once a view, short       128.4 +- 6.4 |   2.708
+  whole effects QV once a view              198.2 +- 7.9 |   4.180
+  whole effects QR once a run               210.3 +- 6.6 |   4.435
+  whole effects QI every item               304.5 +- 6.6 |   6.423
+== s1a_f2_ramp_13.txt, stock 10 %, cold 0 MB, process 1 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 147 of 1466 (10.0 %), runs 136, ours per run mean 9.7 median 8 max 46; effects per run 2.1
+mix whole effects seed 1: stock 165 of 1466 (11.3 %), runs 31, ours per run mean 42.0 median 7 max 565; effects per run 3.1
+check scattered     N1                       effect 5381, caches 146, context 145 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2166, caches 166, context 33 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 10 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               158.4 +- 0.6 |   1.536
+  scattered     N2 - N1 (noise)              -1.3 +- 1.3 |  -0.013
+  scattered     E run                        20.5 +- 1.3 |   0.198
+  scattered     L on demand                  16.9 +- 1.4 |   0.164
+  scattered     I every item                 32.8 +- 1.2 |   0.318
+  scattered     P run, all bound again       95.7 +- 1.6 |   0.928
+  scattered     QC once a view, short        38.7 +- 1.5 |   0.375
+  scattered     QV once a view               58.1 +- 1.7 |   0.563
+  scattered     QR once a run                83.9 +- 1.4 |   0.814
+  scattered     QI every item               124.5 +- 2.1 |   1.208
+  whole effects N1 whole view               149.9 +- 0.6 |   6.292
+  whole effects N2 - N1 (noise)              -1.3 +- 0.9 |  -0.053
+  whole effects E run                        10.3 +- 1.0 |   0.431
+  whole effects L on demand                   8.1 +- 0.9 |   0.340
+  whole effects I every item                 26.5 +- 1.0 |   1.114
+  whole effects P run, all bound again       27.9 +- 0.9 |   1.172
+  whole effects QC once a view, short        39.1 +- 0.9 |   1.642
+  whole effects QV once a view               59.1 +- 1.2 |   2.479
+  whole effects QR once a run                66.5 +- 1.4 |   2.792
+  whole effects QI every item               118.5 +- 1.6 |   4.973
+== s1a_f2_ramp_13.txt, stock 10 %, cold 0 MB, process 2 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 147 of 1466 (10.0 %), runs 136, ours per run mean 9.7 median 8 max 46; effects per run 2.1
+mix whole effects seed 1: stock 165 of 1466 (11.3 %), runs 31, ours per run mean 42.0 median 7 max 565; effects per run 3.1
+check scattered     N1                       effect 5381, caches 146, context 145 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2166, caches 166, context 33 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 10 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               157.9 +- 1.5 |   1.531
+  scattered     N2 - N1 (noise)               0.5 +- 1.9 |   0.005
+  scattered     E run                        18.7 +- 1.5 |   0.182
+  scattered     L on demand                  17.8 +- 1.5 |   0.173
+  scattered     I every item                 29.4 +- 1.7 |   0.285
+  scattered     P run, all bound again       91.2 +- 2.3 |   0.885
+  scattered     QC once a view, short        37.6 +- 1.5 |   0.364
+  scattered     QV once a view               56.5 +- 1.8 |   0.548
+  scattered     QR once a run                75.0 +- 2.1 |   0.728
+  scattered     QI every item               124.0 +- 2.3 |   1.202
+  whole effects N1 whole view               148.5 +- 1.4 |   6.233
+  whole effects N2 - N1 (noise)              -2.0 +- 1.8 |  -0.084
+  whole effects E run                         8.5 +- 1.5 |   0.355
+  whole effects L on demand                   8.9 +- 1.4 |   0.372
+  whole effects I every item                 25.4 +- 1.5 |   1.066
+  whole effects P run, all bound again       28.1 +- 1.6 |   1.180
+  whole effects QC once a view, short        37.6 +- 1.6 |   1.579
+  whole effects QV once a view               60.1 +- 1.6 |   2.522
+  whole effects QR once a run                66.6 +- 1.9 |   2.795
+  whole effects QI every item               125.5 +- 1.9 |   5.265
+== s1a_f2_ramp_13.txt, stock 10 %, cold 0 MB, process 3 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 147 of 1466 (10.0 %), runs 136, ours per run mean 9.7 median 8 max 46; effects per run 2.1
+mix whole effects seed 1: stock 165 of 1466 (11.3 %), runs 31, ours per run mean 42.0 median 7 max 565; effects per run 3.1
+check scattered     N1                       effect 5381, caches 146, context 145 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2166, caches 166, context 33 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 10 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               160.1 +- 0.6 |   1.553
+  scattered     N2 - N1 (noise)               0.1 +- 1.2 |   0.000
+  scattered     E run                        21.2 +- 1.2 |   0.205
+  scattered     L on demand                  17.9 +- 1.4 |   0.173
+  scattered     I every item                 31.7 +- 1.4 |   0.308
+  scattered     P run, all bound again       92.7 +- 2.0 |   0.899
+  scattered     QC once a view, short        40.3 +- 1.2 |   0.391
+  scattered     QV once a view               62.4 +- 1.4 |   0.605
+  scattered     QR once a run                81.7 +- 1.7 |   0.793
+  scattered     QI every item               121.6 +- 2.4 |   1.179
+  whole effects N1 whole view               150.9 +- 0.5 |   6.334
+  whole effects N2 - N1 (noise)              -0.3 +- 1.3 |  -0.012
+  whole effects E run                         9.7 +- 1.2 |   0.409
+  whole effects L on demand                   7.0 +- 1.1 |   0.294
+  whole effects I every item                 27.9 +- 1.1 |   1.173
+  whole effects P run, all bound again       27.1 +- 1.4 |   1.135
+  whole effects QC once a view, short        37.5 +- 1.5 |   1.574
+  whole effects QV once a view               60.2 +- 1.5 |   2.528
+  whole effects QR once a run                67.5 +- 1.5 |   2.831
+  whole effects QI every item               124.5 +- 1.7 |   5.225
+== s1a_f2_ramp_13.txt, stock 10 %, cold 128 MB, process 1 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 147 of 1466 (10.0 %), runs 136, ours per run mean 9.7 median 8 max 46; effects per run 2.1
+mix whole effects seed 1: stock 165 of 1466 (11.3 %), runs 31, ours per run mean 42.0 median 7 max 565; effects per run 3.1
+check scattered     N1                       effect 5381, caches 146, context 145 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2166, caches 166, context 33 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 10 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               273.3 +- 3.9 |   2.651
+  scattered     N2 - N1 (noise)               1.1 +- 5.9 |   0.011
+  scattered     E run                        48.9 +- 5.4 |   0.474
+  scattered     L on demand                  34.6 +- 5.4 |   0.335
+  scattered     I every item                 59.2 +- 4.7 |   0.574
+  scattered     P run, all bound again      153.5 +- 6.7 |   1.488
+  scattered     QC once a view, short       131.9 +- 8.3 |   1.279
+  scattered     QV once a view              210.4 +- 8.1 |   2.041
+  scattered     QR once a run               227.2 +- 9.8 |   2.203
+  scattered     QI every item               290.2 +- 9.9 |   2.814
+  whole effects N1 whole view               251.9 +- 4.3 |  10.570
+  whole effects N2 - N1 (noise)              -2.3 +- 5.3 |  -0.096
+  whole effects E run                        10.4 +- 4.9 |   0.436
+  whole effects L on demand                  -2.3 +- 3.6 |  -0.095
+  whole effects I every item                 42.8 +- 4.8 |   1.795
+  whole effects P run, all bound again       40.7 +- 4.8 |   1.709
+  whole effects QC once a view, short       121.9 +- 5.1 |   5.114
+  whole effects QV once a view              201.7 +- 6.6 |   8.466
+  whole effects QR once a run               205.1 +- 7.4 |   8.608
+  whole effects QI every item               279.6 +- 9.3 |  11.736
+== s1a_f2_ramp_13.txt, stock 10 %, cold 128 MB, process 2 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 147 of 1466 (10.0 %), runs 136, ours per run mean 9.7 median 8 max 46; effects per run 2.1
+mix whole effects seed 1: stock 165 of 1466 (11.3 %), runs 31, ours per run mean 42.0 median 7 max 565; effects per run 3.1
+check scattered     N1                       effect 5381, caches 146, context 145 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2166, caches 166, context 33 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 10 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               274.0 +- 3.6 |   2.657
+  scattered     N2 - N1 (noise)               0.5 +- 4.3 |   0.005
+  scattered     E run                        44.5 +- 5.8 |   0.432
+  scattered     L on demand                  33.9 +- 4.7 |   0.329
+  scattered     I every item                 65.0 +- 4.9 |   0.631
+  scattered     P run, all bound again      140.7 +- 6.2 |   1.365
+  scattered     QC once a view, short       121.2 +- 5.5 |   1.176
+  scattered     QV once a view              189.8 +- 6.3 |   1.841
+  scattered     QR once a run               221.8 +- 7.3 |   2.151
+  scattered     QI every item               287.1 +- 7.9 |   2.785
+  whole effects N1 whole view               248.6 +- 3.1 |  10.434
+  whole effects N2 - N1 (noise)               1.8 +- 3.5 |   0.076
+  whole effects E run                        12.1 +- 3.7 |   0.507
+  whole effects L on demand                  -1.5 +- 4.3 |  -0.062
+  whole effects I every item                 44.6 +- 3.8 |   1.873
+  whole effects P run, all bound again       36.6 +- 4.1 |   1.538
+  whole effects QC once a view, short       126.1 +- 4.3 |   5.290
+  whole effects QV once a view              193.1 +- 5.9 |   8.104
+  whole effects QR once a run               211.0 +- 4.7 |   8.856
+  whole effects QI every item               275.0 +- 5.3 |  11.542
+== s1a_f2_ramp_13.txt, stock 10 %, cold 128 MB, process 3 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 147 of 1466 (10.0 %), runs 136, ours per run mean 9.7 median 8 max 46; effects per run 2.1
+mix whole effects seed 1: stock 165 of 1466 (11.3 %), runs 31, ours per run mean 42.0 median 7 max 565; effects per run 3.1
+check scattered     N1                       effect 5381, caches 146, context 145 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2166, caches 166, context 33 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 10 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               273.3 +- 4.8 |   2.650
+  scattered     N2 - N1 (noise)               0.0 +- 6.2 |   0.000
+  scattered     E run                        47.2 +- 4.3 |   0.458
+  scattered     L on demand                  35.9 +- 5.0 |   0.348
+  scattered     I every item                 62.5 +- 4.5 |   0.606
+  scattered     P run, all bound again      137.1 +- 5.5 |   1.329
+  scattered     QC once a view, short       114.7 +- 6.5 |   1.112
+  scattered     QV once a view              184.1 +- 7.1 |   1.786
+  scattered     QR once a run               226.6 +- 6.7 |   2.198
+  scattered     QI every item               299.7 +- 7.8 |   2.907
+  whole effects N1 whole view               242.4 +- 4.0 |  10.172
+  whole effects N2 - N1 (noise)               3.0 +- 4.9 |   0.128
+  whole effects E run                        12.9 +- 4.0 |   0.540
+  whole effects L on demand                   2.5 +- 4.2 |   0.105
+  whole effects I every item                 48.0 +- 4.9 |   2.012
+  whole effects P run, all bound again       44.9 +- 4.3 |   1.884
+  whole effects QC once a view, short       122.1 +- 5.5 |   5.122
+  whole effects QV once a view              195.9 +- 7.1 |   8.222
+  whole effects QR once a run               209.9 +- 6.2 |   8.811
+  whole effects QI every item               274.4 +- 6.0 |  11.516
+== s1a_f2_ramp_13.txt, stock 20 %, cold 0 MB, process 1 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 293 of 1466 (20.0 %), runs 232, ours per run mean 5.1 median 4 max 33; effects per run 1.7
+mix whole effects seed 1: stock 302 of 1466 (20.6 %), runs 137, ours per run mean 8.5 median 4 max 102; effects per run 1.7
+check scattered     N1                       effect 9510, caches 288, context 267 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 6742, caches 303, context 145 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 20 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               182.7 +- 2.3 |   0.924
+  scattered     N2 - N1 (noise)              -0.8 +- 2.6 |  -0.004
+  scattered     E run                        33.5 +- 2.0 |   0.170
+  scattered     L on demand                  24.7 +- 2.3 |   0.125
+  scattered     I every item                 34.0 +- 2.1 |   0.172
+  scattered     P run, all bound again      146.5 +- 3.9 |   0.741
+  scattered     QC once a view, short        39.2 +- 2.3 |   0.198
+  scattered     QV once a view               59.8 +- 2.4 |   0.302
+  scattered     QR once a run                88.3 +- 2.6 |   0.447
+  scattered     QI every item               121.4 +- 3.1 |   0.614
+  whole effects N1 whole view               172.7 +- 2.3 |   1.467
+  whole effects N2 - N1 (noise)               2.6 +- 2.6 |   0.022
+  whole effects E run                        21.0 +- 2.2 |   0.178
+  whole effects L on demand                  11.6 +- 1.9 |   0.099
+  whole effects I every item                 32.7 +- 2.1 |   0.278
+  whole effects P run, all bound again       89.5 +- 2.9 |   0.760
+  whole effects QC once a view, short        39.1 +- 2.2 |   0.332
+  whole effects QV once a view               61.1 +- 2.6 |   0.519
+  whole effects QR once a run                80.2 +- 2.7 |   0.681
+  whole effects QI every item               123.0 +- 2.7 |   1.045
+== s1a_f2_ramp_13.txt, stock 20 %, cold 0 MB, process 2 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 293 of 1466 (20.0 %), runs 232, ours per run mean 5.1 median 4 max 33; effects per run 1.7
+mix whole effects seed 1: stock 302 of 1466 (20.6 %), runs 137, ours per run mean 8.5 median 4 max 102; effects per run 1.7
+check scattered     N1                       effect 9510, caches 288, context 267 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 6742, caches 303, context 145 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 20 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               191.6 +- 2.0 |   0.969
+  scattered     N2 - N1 (noise)              -4.5 +- 2.2 |  -0.023
+  scattered     E run                        32.5 +- 2.4 |   0.165
+  scattered     L on demand                  24.2 +- 2.2 |   0.122
+  scattered     I every item                 34.8 +- 2.5 |   0.176
+  scattered     P run, all bound again      153.7 +- 3.7 |   0.777
+  scattered     QC once a view, short        37.7 +- 2.2 |   0.190
+  scattered     QV once a view               60.9 +- 2.5 |   0.308
+  scattered     QR once a run                86.7 +- 2.8 |   0.439
+  scattered     QI every item               120.4 +- 3.1 |   0.609
+  whole effects N1 whole view               176.6 +- 2.1 |   1.501
+  whole effects N2 - N1 (noise)               2.7 +- 2.7 |   0.023
+  whole effects E run                        24.4 +- 2.2 |   0.208
+  whole effects L on demand                  13.1 +- 2.1 |   0.111
+  whole effects I every item                 29.6 +- 2.4 |   0.252
+  whole effects P run, all bound again       96.6 +- 3.0 |   0.820
+  whole effects QC once a view, short        43.9 +- 2.6 |   0.373
+  whole effects QV once a view               67.3 +- 2.6 |   0.572
+  whole effects QR once a run                80.9 +- 2.7 |   0.687
+  whole effects QI every item               123.7 +- 3.2 |   1.051
+== s1a_f2_ramp_13.txt, stock 20 %, cold 0 MB, process 3 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 293 of 1466 (20.0 %), runs 232, ours per run mean 5.1 median 4 max 33; effects per run 1.7
+mix whole effects seed 1: stock 302 of 1466 (20.6 %), runs 137, ours per run mean 8.5 median 4 max 102; effects per run 1.7
+check scattered     N1                       effect 9510, caches 288, context 267 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 6742, caches 303, context 145 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 20 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               188.8 +- 2.1 |   0.954
+  scattered     N2 - N1 (noise)              -2.6 +- 2.6 |  -0.013
+  scattered     E run                        32.5 +- 2.2 |   0.165
+  scattered     L on demand                  24.9 +- 2.3 |   0.126
+  scattered     I every item                 33.1 +- 2.7 |   0.168
+  scattered     P run, all bound again      155.7 +- 3.6 |   0.787
+  scattered     QC once a view, short        36.3 +- 2.4 |   0.184
+  scattered     QV once a view               58.7 +- 2.5 |   0.297
+  scattered     QR once a run                84.4 +- 2.8 |   0.426
+  scattered     QI every item               120.0 +- 3.3 |   0.607
+  whole effects N1 whole view               180.5 +- 1.9 |   1.533
+  whole effects N2 - N1 (noise)              -1.3 +- 2.4 |  -0.011
+  whole effects E run                        15.2 +- 2.3 |   0.129
+  whole effects L on demand                  14.5 +- 2.2 |   0.123
+  whole effects I every item                 31.3 +- 2.2 |   0.266
+  whole effects P run, all bound again       92.7 +- 3.2 |   0.788
+  whole effects QC once a view, short        39.2 +- 2.3 |   0.333
+  whole effects QV once a view               58.9 +- 2.6 |   0.500
+  whole effects QR once a run                79.6 +- 2.8 |   0.676
+  whole effects QI every item               117.9 +- 2.9 |   1.001
+== s1a_f2_ramp_13.txt, stock 20 %, cold 128 MB, process 1 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 293 of 1466 (20.0 %), runs 232, ours per run mean 5.1 median 4 max 33; effects per run 1.7
+mix whole effects seed 1: stock 302 of 1466 (20.6 %), runs 137, ours per run mean 8.5 median 4 max 102; effects per run 1.7
+check scattered     N1                       effect 9510, caches 288, context 267 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 6742, caches 303, context 145 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 20 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               382.9 +- 6.7 |   1.936
+  scattered     N2 - N1 (noise)              -3.4 +- 8.9 |  -0.017
+  scattered     E run                        63.9 +- 7.4 |   0.323
+  scattered     L on demand                  59.0 +- 6.8 |   0.299
+  scattered     I every item                 71.2 +- 7.2 |   0.360
+  scattered     P run, all bound again      251.3 +- 9.8 |   1.271
+  scattered     QC once a view, short       133.2 +- 9.3 |   0.674
+  scattered     QV once a view              228.3 +- 10.3 |   1.154
+  scattered     QR once a run               268.8 +- 9.8 |   1.359
+  scattered     QI every item               325.5 +- 11.8 |   1.646
+  whole effects N1 whole view               348.3 +- 5.6 |   2.960
+  whole effects N2 - N1 (noise)               0.6 +- 8.4 |   0.005
+  whole effects E run                        42.0 +- 6.2 |   0.357
+  whole effects L on demand                  25.9 +- 6.1 |   0.220
+  whole effects I every item                 71.5 +- 6.9 |   0.607
+  whole effects P run, all bound again      157.9 +- 8.5 |   1.341
+  whole effects QC once a view, short       139.5 +- 8.7 |   1.185
+  whole effects QV once a view              243.6 +- 8.6 |   2.070
+  whole effects QR once a run               236.9 +- 9.4 |   2.012
+  whole effects QI every item               322.4 +- 11.6 |   2.739
+== s1a_f2_ramp_13.txt, stock 20 %, cold 128 MB, process 2 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 293 of 1466 (20.0 %), runs 232, ours per run mean 5.1 median 4 max 33; effects per run 1.7
+mix whole effects seed 1: stock 302 of 1466 (20.6 %), runs 137, ours per run mean 8.5 median 4 max 102; effects per run 1.7
+check scattered     N1                       effect 9510, caches 288, context 267 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 6742, caches 303, context 145 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 20 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               351.7 +- 5.3 |   1.778
+  scattered     N2 - N1 (noise)               3.4 +- 7.0 |   0.017
+  scattered     E run                        60.9 +- 5.6 |   0.308
+  scattered     L on demand                  48.7 +- 6.5 |   0.246
+  scattered     I every item                 75.8 +- 7.1 |   0.383
+  scattered     P run, all bound again      232.8 +- 9.4 |   1.177
+  scattered     QC once a view, short       127.1 +- 7.7 |   0.643
+  scattered     QV once a view              215.3 +- 8.3 |   1.089
+  scattered     QR once a run               254.3 +- 9.4 |   1.286
+  scattered     QI every item               312.2 +- 10.6 |   1.579
+  whole effects N1 whole view               335.1 +- 5.5 |   2.847
+  whole effects N2 - N1 (noise)               4.0 +- 7.2 |   0.034
+  whole effects E run                        25.2 +- 7.0 |   0.214
+  whole effects L on demand                  12.8 +- 5.4 |   0.109
+  whole effects I every item                 53.6 +- 6.1 |   0.456
+  whole effects P run, all bound again      135.4 +- 7.8 |   1.150
+  whole effects QC once a view, short       125.6 +- 9.3 |   1.067
+  whole effects QV once a view              223.9 +- 7.2 |   1.902
+  whole effects QR once a run               223.8 +- 9.5 |   1.902
+  whole effects QI every item               283.9 +- 9.4 |   2.412
+== s1a_f2_ramp_13.txt, stock 20 %, cold 128 MB, process 3 ==
+trace: 1466 items; 45 constant buffers, 2138 vertex and index buffers, 2439 views, 37 vertex and 37 pixel shaders
+effects 37; per item: 12.1 resources of its own, 6.8 of them pixel shader textures, 145 bytes of constants; distinct textures 1529 (1.04 per item)
+mix scattered     seed 1: stock 293 of 1466 (20.0 %), runs 232, ours per run mean 5.1 median 4 max 33; effects per run 1.7
+mix whole effects seed 1: stock 302 of 1466 (20.6 %), runs 137, ours per run mean 8.5 median 4 max 102; effects per run 1.7
+check scattered     N1                       effect 9510, caches 288, context 267 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 6742, caches 303, context 145 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 20 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               356.1 +- 6.3 |   1.800
+  scattered     N2 - N1 (noise)              20.2 +- 8.2 |   0.102
+  scattered     E run                        46.4 +- 8.2 |   0.234
+  scattered     L on demand                  42.0 +- 6.5 |   0.212
+  scattered     I every item                 69.1 +- 7.1 |   0.349
+  scattered     P run, all bound again      247.1 +- 9.5 |   1.249
+  scattered     QC once a view, short       133.2 +- 8.6 |   0.674
+  scattered     QV once a view              219.6 +- 10.5 |   1.110
+  scattered     QR once a run               259.2 +- 9.6 |   1.311
+  scattered     QI every item               304.9 +- 13.7 |   1.542
+  whole effects N1 whole view               338.6 +- 5.9 |   2.877
+  whole effects N2 - N1 (noise)              -3.9 +- 6.7 |  -0.033
+  whole effects E run                        34.1 +- 6.8 |   0.290
+  whole effects L on demand                  16.4 +- 7.0 |   0.139
+  whole effects I every item                 59.6 +- 6.5 |   0.506
+  whole effects P run, all bound again      149.8 +- 6.9 |   1.273
+  whole effects QC once a view, short       133.6 +- 8.3 |   1.135
+  whole effects QV once a view              211.6 +- 10.6 |   1.798
+  whole effects QR once a run               253.5 +- 10.1 |   2.154
+  whole effects QI every item               296.2 +- 11.0 |   2.517
+== s2b_low_f2_14.txt, stock 5 %, cold 0 MB, process 1 ==
+trace: 1399 items; 44 constant buffers, 2162 vertex and index buffers, 1971 views, 34 vertex and 34 pixel shaders
+effects 34; per item: 11.9 resources of its own, 6.9 of them pixel shader textures, 156 bytes of constants; distinct textures 1222 (0.87 per item)
+mix scattered     seed 1: stock 70 of 1399 (5.0 %), runs 71, ours per run mean 18.7 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 87 of 1399 (6.2 %), runs 54, ours per run mean 24.3 median 3 max 667; effects per run 2.3
+check scattered     N1                       effect 2510, caches 71, context 71 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2684, caches 88, context 57 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 5 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               124.9 +- 1.7 |   2.338
+  scattered     N2 - N1 (noise)              -0.1 +- 1.3 |  -0.002
+  scattered     E run                        11.7 +- 1.3 |   0.219
+  scattered     L on demand                   9.4 +- 1.3 |   0.175
+  scattered     I every item                 23.6 +- 1.5 |   0.442
+  scattered     P run, all bound again       44.7 +- 1.7 |   0.836
+  scattered     QC once a view, short        26.3 +- 1.5 |   0.492
+  scattered     QV once a view               39.6 +- 1.6 |   0.742
+  scattered     QR once a run                53.9 +- 1.6 |   1.009
+  scattered     QI every item                97.6 +- 2.4 |   1.827
+  whole effects N1 whole view               124.5 +- 1.6 |   3.024
+  whole effects N2 - N1 (noise)              -2.4 +- 1.7 |  -0.057
+  whole effects E run                        10.0 +- 1.3 |   0.242
+  whole effects L on demand                   6.8 +- 1.4 |   0.165
+  whole effects I every item                 19.6 +- 1.5 |   0.477
+  whole effects P run, all bound again       34.0 +- 1.6 |   0.827
+  whole effects QC once a view, short        26.0 +- 1.5 |   0.632
+  whole effects QV once a view               37.6 +- 1.6 |   0.914
+  whole effects QR once a run                50.0 +- 1.7 |   1.214
+  whole effects QI every item                98.0 +- 2.4 |   2.382
+== s2b_low_f2_14.txt, stock 5 %, cold 0 MB, process 2 ==
+trace: 1399 items; 44 constant buffers, 2162 vertex and index buffers, 1971 views, 34 vertex and 34 pixel shaders
+effects 34; per item: 11.9 resources of its own, 6.9 of them pixel shader textures, 156 bytes of constants; distinct textures 1222 (0.87 per item)
+mix scattered     seed 1: stock 70 of 1399 (5.0 %), runs 71, ours per run mean 18.7 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 87 of 1399 (6.2 %), runs 54, ours per run mean 24.3 median 3 max 667; effects per run 2.3
+check scattered     N1                       effect 2510, caches 71, context 71 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2684, caches 88, context 57 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 5 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               129.6 +- 1.5 |   2.425
+  scattered     N2 - N1 (noise)              -0.2 +- 1.6 |  -0.004
+  scattered     E run                        14.8 +- 1.2 |   0.276
+  scattered     L on demand                  11.5 +- 1.3 |   0.216
+  scattered     I every item                 28.6 +- 1.5 |   0.535
+  scattered     P run, all bound again       44.7 +- 1.8 |   0.836
+  scattered     QC once a view, short        30.0 +- 1.3 |   0.562
+  scattered     QV once a view               45.1 +- 1.6 |   0.844
+  scattered     QR once a run                58.8 +- 1.6 |   1.100
+  scattered     QI every item               108.8 +- 2.0 |   2.036
+  whole effects N1 whole view               126.2 +- 1.5 |   3.066
+  whole effects N2 - N1 (noise)               3.0 +- 1.5 |   0.073
+  whole effects E run                        10.8 +- 1.3 |   0.263
+  whole effects L on demand                   8.4 +- 1.4 |   0.203
+  whole effects I every item                 22.4 +- 1.4 |   0.543
+  whole effects P run, all bound again       38.1 +- 1.6 |   0.926
+  whole effects QC once a view, short        26.5 +- 1.5 |   0.645
+  whole effects QV once a view               42.2 +- 1.5 |   1.025
+  whole effects QR once a run                55.0 +- 1.6 |   1.337
+  whole effects QI every item                99.9 +- 2.0 |   2.426
+== s2b_low_f2_14.txt, stock 5 %, cold 0 MB, process 3 ==
+trace: 1399 items; 44 constant buffers, 2162 vertex and index buffers, 1971 views, 34 vertex and 34 pixel shaders
+effects 34; per item: 11.9 resources of its own, 6.9 of them pixel shader textures, 156 bytes of constants; distinct textures 1222 (0.87 per item)
+mix scattered     seed 1: stock 70 of 1399 (5.0 %), runs 71, ours per run mean 18.7 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 87 of 1399 (6.2 %), runs 54, ours per run mean 24.3 median 3 max 667; effects per run 2.3
+check scattered     N1                       effect 2510, caches 71, context 71 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2684, caches 88, context 57 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 300, share 5 %, cold 0 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               116.3 +- 1.8 |   2.177
+  scattered     N2 - N1 (noise)               0.3 +- 0.6 |   0.006
+  scattered     E run                        12.5 +- 0.9 |   0.233
+  scattered     L on demand                  10.3 +- 0.8 |   0.192
+  scattered     I every item                 24.4 +- 1.1 |   0.456
+  scattered     P run, all bound again       43.8 +- 1.3 |   0.819
+  scattered     QC once a view, short        26.8 +- 1.0 |   0.502
+  scattered     QV once a view               38.9 +- 1.2 |   0.728
+  scattered     QR once a run                53.9 +- 1.3 |   1.010
+  scattered     QI every item                99.3 +- 2.0 |   1.858
+  whole effects N1 whole view               115.8 +- 1.8 |   2.813
+  whole effects N2 - N1 (noise)               0.7 +- 0.9 |   0.018
+  whole effects E run                         9.0 +- 0.9 |   0.220
+  whole effects L on demand                   6.3 +- 0.8 |   0.154
+  whole effects I every item                 20.3 +- 1.0 |   0.493
+  whole effects P run, all bound again       31.5 +- 1.2 |   0.765
+  whole effects QC once a view, short        25.4 +- 1.0 |   0.617
+  whole effects QV once a view               36.0 +- 1.1 |   0.876
+  whole effects QR once a run                48.5 +- 1.4 |   1.179
+  whole effects QI every item                93.0 +- 2.1 |   2.258
+== s2b_low_f2_14.txt, stock 5 %, cold 128 MB, process 1 ==
+trace: 1399 items; 44 constant buffers, 2162 vertex and index buffers, 1971 views, 34 vertex and 34 pixel shaders
+effects 34; per item: 11.9 resources of its own, 6.9 of them pixel shader textures, 156 bytes of constants; distinct textures 1222 (0.87 per item)
+mix scattered     seed 1: stock 70 of 1399 (5.0 %), runs 71, ours per run mean 18.7 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 87 of 1399 (6.2 %), runs 54, ours per run mean 24.3 median 3 max 667; effects per run 2.3
+check scattered     N1                       effect 2510, caches 71, context 71 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2684, caches 88, context 57 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 5 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               225.7 +- 6.3 |   4.225
+  scattered     N2 - N1 (noise)               1.4 +- 5.2 |   0.027
+  scattered     E run                        33.7 +- 5.6 |   0.631
+  scattered     L on demand                  21.9 +- 6.7 |   0.410
+  scattered     I every item                 67.9 +- 5.7 |   1.270
+  scattered     P run, all bound again       83.7 +- 6.1 |   1.566
+  scattered     QC once a view, short       106.4 +- 7.7 |   1.991
+  scattered     QV once a view              166.6 +- 8.4 |   3.119
+  scattered     QR once a run               197.9 +- 8.6 |   3.704
+  scattered     QI every item               251.0 +- 9.7 |   4.698
+  whole effects N1 whole view               221.6 +- 5.6 |   5.383
+  whole effects N2 - N1 (noise)              11.0 +- 6.3 |   0.268
+  whole effects E run                        13.5 +- 5.7 |   0.327
+  whole effects L on demand                   7.3 +- 5.7 |   0.178
+  whole effects I every item                 49.1 +- 5.2 |   1.193
+  whole effects P run, all bound again       54.2 +- 6.3 |   1.317
+  whole effects QC once a view, short       100.6 +- 7.2 |   2.445
+  whole effects QV once a view              137.2 +- 8.0 |   3.334
+  whole effects QR once a run               154.1 +- 7.7 |   3.744
+  whole effects QI every item               223.3 +- 9.8 |   5.424
+== s2b_low_f2_14.txt, stock 5 %, cold 128 MB, process 2 ==
+trace: 1399 items; 44 constant buffers, 2162 vertex and index buffers, 1971 views, 34 vertex and 34 pixel shaders
+effects 34; per item: 11.9 resources of its own, 6.9 of them pixel shader textures, 156 bytes of constants; distinct textures 1222 (0.87 per item)
+mix scattered     seed 1: stock 70 of 1399 (5.0 %), runs 71, ours per run mean 18.7 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 87 of 1399 (6.2 %), runs 54, ours per run mean 24.3 median 3 max 667; effects per run 2.3
+check scattered     N1                       effect 2510, caches 71, context 71 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2684, caches 88, context 57 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 5 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               212.0 +- 3.8 |   3.968
+  scattered     N2 - N1 (noise)               0.7 +- 3.9 |   0.014
+  scattered     E run                        24.2 +- 2.9 |   0.453
+  scattered     L on demand                  18.0 +- 3.4 |   0.337
+  scattered     I every item                 48.0 +- 3.1 |   0.898
+  scattered     P run, all bound again       81.8 +- 3.4 |   1.532
+  scattered     QC once a view, short       102.3 +- 4.2 |   1.914
+  scattered     QV once a view              158.5 +- 5.4 |   2.967
+  scattered     QR once a run               184.1 +- 4.1 |   3.446
+  scattered     QI every item               238.5 +- 6.2 |   4.465
+  whole effects N1 whole view               203.7 +- 3.1 |   4.949
+  whole effects N2 - N1 (noise)               1.4 +- 3.5 |   0.035
+  whole effects E run                        19.9 +- 3.5 |   0.485
+  whole effects L on demand                   9.5 +- 2.6 |   0.230
+  whole effects I every item                 51.5 +- 3.3 |   1.250
+  whole effects P run, all bound again       60.0 +- 2.9 |   1.457
+  whole effects QC once a view, short        87.2 +- 3.6 |   2.117
+  whole effects QV once a view              138.7 +- 3.8 |   3.370
+  whole effects QR once a run               156.6 +- 3.6 |   3.804
+  whole effects QI every item               200.5 +- 4.3 |   4.872
+== s2b_low_f2_14.txt, stock 5 %, cold 128 MB, process 3 ==
+trace: 1399 items; 44 constant buffers, 2162 vertex and index buffers, 1971 views, 34 vertex and 34 pixel shaders
+effects 34; per item: 11.9 resources of its own, 6.9 of them pixel shader textures, 156 bytes of constants; distinct textures 1222 (0.87 per item)
+mix scattered     seed 1: stock 70 of 1399 (5.0 %), runs 71, ours per run mean 18.7 median 15 max 63; effects per run 2.7
+mix whole effects seed 1: stock 87 of 1399 (6.2 %), runs 54, ours per run mean 24.3 median 3 max 667; effects per run 2.3
+check scattered     N1                       effect 2510, caches 71, context 71 wrong (must not be 0)
+check scattered     E run                    effect 0, caches 0, context 0 wrong
+check scattered     L on demand              effect 0, caches 0, context 0 wrong
+check scattered     I every item             effect 0, caches 0, context 0 wrong
+check scattered     P run, all bound again   effect 0, caches 0, context 0 wrong
+check whole effects N1                       effect 2684, caches 88, context 57 wrong (must not be 0)
+check whole effects E run                    effect 0, caches 0, context 0 wrong
+check whole effects L on demand              effect 0, caches 0, context 0 wrong
+check whole effects I every item             effect 0, caches 0, context 0 wrong
+check whole effects P run, all bound again   effect 0, caches 0, context 0 wrong
+rounds 100, share 5 %, cold 128 MB; ns per item of OURS: trimmed mean +- standard error | us per run
+  scattered     N1 whole view               238.1 +- 5.0 |   4.457
+  scattered     N2 - N1 (noise)              -6.9 +- 5.9 |  -0.129
+  scattered     E run                        41.3 +- 4.9 |   0.774
+  scattered     L on demand                  24.3 +- 5.2 |   0.456
+  scattered     I every item                 55.0 +- 5.5 |   1.030
+  scattered     P run, all bound again       80.7 +- 5.8 |   1.511
+  scattered     QC once a view, short       105.6 +- 7.0 |   1.976
+  scattered     QV once a view              174.7 +- 8.7 |   3.269
+  scattered     QR once a run               191.3 +- 8.0 |   3.582
+  scattered     QI every item               275.2 +- 9.4 |   5.151
+  whole effects N1 whole view               236.9 +- 4.6 |   5.757
+  whole effects N2 - N1 (noise)               3.0 +- 5.6 |   0.073
+  whole effects E run                        18.5 +- 5.8 |   0.450
+  whole effects L on demand                  14.9 +- 5.1 |   0.361
+  whole effects I every item                 38.1 +- 4.6 |   0.925
+  whole effects P run, all bound again       49.4 +- 5.6 |   1.200
+  whole effects QC once a view, short        92.2 +- 7.0 |   2.240
+  whole effects QV once a view              157.9 +- 6.6 |   3.836
+  whole effects QR once a run               162.9 +- 7.3 |   3.958
+  whole effects QI every item               235.0 +- 8.6 |   5.708

@@ -755,6 +755,77 @@ void Forbidden() {
                              "decoder-adjacent functions (their extents on the analysed build)");
 }
 
+// The research observers and censuses with their keys as they are by default, on the installed modules: the worker's ticks leave every
+// byte of the images as it was, take no observer point and log nothing. Then the same look with one key on at a time, which must see it.
+void KeysAtZero() {
+  HMODULE mods[3] = {dcsinstall::LoadBinary(L"edterrainGraphics41.dll"), dcsinstall::LoadBinary(L"metaShader.dll"), dcsinstall::LoadBinary(L"dx11backend.dll")};
+  auto drop = [&] {
+    for (HMODULE m : mods)
+      if (m) FreeLibrary(m);
+  };
+  if (!mods[0] || !mods[1] || !mods[2]) return drop(), dcsinstall::Skip("diag: research keys at 0 on the installed modules");
+  auto look = [&] {  // FNV-1a over every section of the three images, and the points an observer could sit in
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const uint8_t* p, size_t n) {
+      for (size_t i = 0; i + 8 <= n; i += 8) {
+        uint64_t v;
+        memcpy(&v, p + i, 8), h = (h ^ v) * 1099511628211ull, h ^= h >> 29;
+      }
+    };
+    for (HMODULE m : mods) {
+      auto* p = reinterpret_cast<const uint8_t*>(m);
+      auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(p + reinterpret_cast<const IMAGE_DOS_HEADER*>(p)->e_lfanew);
+      const IMAGE_SECTION_HEADER* x = IMAGE_FIRST_SECTION(nt);
+      for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) mix(p + x[i].VirtualAddress, x[i].Misc.VirtualSize);
+    }
+    const uint64_t at[] = {reinterpret_cast<uint64_t>(sfilt::g_afterEclProbe.load()), reinterpret_cast<uint64_t>(tslots::g_obs.load()),
+                           dpass::g_users.load(), g_hookFlags.tap.load(), town::g_on.load(), thold::g_on.load(), cbshare::g_on.load(),
+                           static_cast<uint64_t>(gbpass::g_state)};
+    mix(reinterpret_cast<const uint8_t*>(at), sizeof(at));
+    return h;
+  };
+  const Config keep = g_cfg;
+  const uint64_t frames = perfgov::g_frames.load();
+  const DWORD rt = dpass::g_rt.load(), top = ptiming::g_topTid.load();
+  const ULONGLONG first = diagw::g_s.firstFrameTick;
+  g_cfg = Config{}, perfgov::g_frames = 1000, dpass::g_rt = ptiming::g_topTid = GetCurrentThreadId();
+  diagw::g_s.firstFrameTick = GetTickCount64() - 2 * diagw::kStartDelayMs;
+  auto ticks = [&] {  // what the worker runs for them once a second (worker.inc)
+    StartReportCapture();
+    for (int i = 0; i < 4; ++i) {
+      TickDiag(false);
+      tslots::Tick(g_cfg.terrainPrefetch, g_cfg.terrainPrefetchAhead, g_cfg.terrainPrefetchSpanSec, 3e9);
+      cbshare::Tick(g_cfg.suiteCbShareCount, 3e9);
+    }
+    return StopReportCapture();
+  };
+  const bool zero = !g_cfg.terrainPrefetch && !g_cfg.terrainPrefetchSpanSec && !g_cfg.ownCensusOn && !g_cfg.tholdOn && !g_cfg.tcenOn && !g_cfg.trecObserve &&
+                    !g_cfg.trecReplay && !g_cfg.suiteCbShareCount && !g_cfg.diagTerrainItems;
+  const uint64_t before = look();
+  const std::string said = ticks();
+  const bool same = look() == before;
+  Check(zero && same && said.empty(), "diag: research keys at 0: the ticks change no byte of DCS's three modules, take no observer point and log nothing");
+  if (!said.empty()) printf("  %s\n", said.c_str());
+  int seen = 0, n = 0;
+  bool back = true;
+  auto with = [&](auto&& set) {
+    set(g_cfg);
+    const std::string on = ticks();
+    const bool moved = look() != before;
+    g_cfg = Config{};
+    ticks();
+    const bool b = look() == before;
+    if (!moved || on.empty() || !b) printf("  key %d: moved=%d back=%d: %s\n", n, moved, b, on.c_str());
+    ++n, seen += moved && !on.empty(), back = back && b;
+  };
+  with([](Config& k) { k.terrainPrefetch = true; });
+  with([](Config& k) { k.terrainPrefetchSpanSec = 5; });
+  with([](Config& k) { k.suiteCbShareCount = true; });
+  Check(seen == 3 && back, "diag: the same look sees each key that is on, and the images are as before once it is off");
+  g_cfg = keep, perfgov::g_frames = frames, dpass::g_rt = rt, ptiming::g_topTid = top, diagw::g_s.firstFrameTick = first;
+  drop();
+}
+
 void Installed() {
   HMODULE etg = dcsinstall::LoadBinary(L"edterrainGraphics41.dll");
   HMODULE dx = dcsinstall::LoadBinary(L"dx11backend.dll");
@@ -789,14 +860,58 @@ void Installed() {
   void* const pOrig = ps.slot ? *ps.slot : nullptr;
   titem::g_emptyEvery = 8;
   const std::string wi = titem::Install(3e9);
-  const bool hookedI = sl.terr.slot && *sl.terr.slot == reinterpret_cast<void*>(&titem::TerrHook);
+  const bool hookedI = sl.terr.slot && *sl.terr.slot == tslots::kHooks[0];
   titem::Slots again;
   std::string refused;
-  {
+  static const tslots::Observer other = {"other", &titem::Render, &titem::Item};
+  const std::string second = tslots::SetObserver(&other);
+  tslots::Tick(true, 16, 0, 3e9);  // [D3D] TerrainPrefetch beside it, on the same hook
+  const bool both = tslots::g_want.load() && sl.terr.slot && *sl.terr.slot == tslots::kHooks[0];
+  titem::Uninstall();
+  const bool stays = tslots::Installed() && sl.mat.slot && *sl.mat.slot == tslots::kHooks[1];
+  void* const hooked = sl.terr.slot ? *sl.terr.slot : nullptr;
+  tslots::Tick(false, 16, 0, 3e9);
+  const bool gone = !tslots::Installed() && sl.mat.slot && *sl.mat.slot == sl.mat.fn && *sl.inst.slot == sl.inst.fn;
+  if (sl.terr.slot) {  // another part's hook in the slot: refused
+    DWORD old;
+    VirtualProtect(sl.terr.slot, 8, PAGE_READWRITE, &old);
+    *sl.terr.slot = reinterpret_cast<void*>(&titem::Render);
     resolve::Engine e(rg::kManifest);
     refused = titem::ResolveIn(e, base, dxb, true, &again);
+    *sl.terr.slot = tOrig;
+    VirtualProtect(sl.terr.slot, 8, old, &old);
   }
-  titem::Uninstall();
+  Check(both && stays && gone && hooked == tslots::kHooks[0] && second == "the terrain item slots are watched by terrain items",
+        "diag: B1 and [D3D] TerrainPrefetch share one hook on the installed build: each leaves without the other, the last takes it out");
+  {  // [Diag] TerrainItems through the worker's tick, a slot taken by another part while it runs
+    diagw::State& ds = diagw::g_s;
+    ds.items = false, ds.itemsRetry = 0;
+    diagw::ItemsTick(true);
+    const bool in = ds.items && tslots::g_obs.load() == &titem::kObserver && tslots::Held();
+    DWORD old;
+    VirtualProtect(sl.mat.slot, 8, PAGE_READWRITE, &old);
+    *sl.mat.slot = reinterpret_cast<void*>(&titem::Render);
+    StartReportCapture();
+    diagw::ItemsTick(true);
+    const std::string said = StopReportCapture();
+    const bool out = !ds.items && ds.itemsRetry && !tslots::g_obs.load() && !tslots::Installed() && *sl.mat.slot == reinterpret_cast<void*>(&titem::Render) && *sl.terr.slot == tOrig;
+    *sl.mat.slot = sl.mat.fn;
+    VirtualProtect(sl.mat.slot, 8, old, &old);
+    ds.itemsRetry = 0;
+    diagw::ItemsTick(true);
+    const bool again2 = ds.items && tslots::Held();
+    // The indirect draw's slot alone (it is hooked only with a D3D device; here it is said to be a slot of ours that holds another hook).
+    static void* ind[1] = {reinterpret_cast<void*>(&titem::Render)};
+    void** const was = titem::g_indSlot;
+    titem::g_indSlot = ind;
+    diagw::ItemsTick(true);
+    const bool indOut = !ds.items && !tslots::g_obs.load() && ind[0] == reinterpret_cast<void*>(&titem::Render) && !titem::g_indSlot;
+    if (was && tslots::Holds(was, reinterpret_cast<void*>(&titem::IndHook))) UnhookSlot(was, reinterpret_cast<void*>(titem::g_indOrig));
+    Check(indOut, "diag: terrain items: the indirect draw's slot lost alone is seen too");
+    diagw::ItemsTick(false);
+    Check(in && out && again2 && !ds.items && said.find("taken by another part") != std::string::npos && *sl.mat.slot == sl.mat.fn,
+          "diag: terrain items: a slot taken by another part: seen at the next tick, that part's hook left alone, ours out, in again later");
+  }
   const std::string wp = tphase::Install();
   const bool hookedP = ps.slot && *ps.slot == reinterpret_cast<void*>(&tphase::Hook);
   tphase::Uninstall();
@@ -807,7 +922,19 @@ void Installed() {
   if (!wi.empty()) printf("  items: %s\n", wi.c_str());
   if (!wp.empty()) printf("  phases: %s\n", wp.c_str());
   FreeLibrary(dx);
+  // The terrain module itself unloaded under the hook, as at DCS's exit.
+  tslots::Tick(true, 16, 0, 3e9);
+  const bool in = tslots::Installed() && tslots::Held();
   FreeLibrary(etg);
+  if (GetModuleHandleW(L"edterrainGraphics41.dll")) {
+    tslots::Tick(false, 16, 0, 3e9);
+    QvSkip("diag: the installed terrain module unloaded under the hook: another test still holds it\n");
+    return;
+  }
+  const bool held = tslots::Held();
+  tslots::Tick(false, 16, 0, 3e9);
+  tslots::Uninstall();
+  Check(in && !held && !tslots::Installed(), "diag: the installed terrain module unloaded under the hook: its slots are given up without a fault");
 }
 
 // Sources: the boundary chain's fast path knows the new callback; keys and defaults.
@@ -894,6 +1021,7 @@ void Run() {
   ItemsArgsPlace();
   PhasesPure();
   Forbidden();
+  KeysAtZero();
   Installed();
   Sources();
   if (getenv("QV_BBOX_PERF")) Perf();

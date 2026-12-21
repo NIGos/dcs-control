@@ -24,11 +24,13 @@
 # Exit 0 ok (read-out written; the verdict is in the json), 2 pre-flight FAIL, 3 the rig made no round, other = the rig's code.
 param([string]$Trial = 'E:\Storage\Code Projects\DCSControl\artifacts\fable-audit-2026-12-07\trial-r12',
   [string]$Repo = 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ',
-  [string]$Commit = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force, [switch]$FirstStartOnly)
+  [string]$Commit = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force, [switch]$FirstStartOnly, [switch]$MenuStart)
+# 2026-12-16: -MenuStart: DCS starts as a pilot starts it, the mission is loaded from the main menu (the rig's menuStart).
 # 2026-12-16: -FirstStartOnly (cand-r12l's short round, the amendment of readout_verify_r12.py): the verify start alone, no vsound. Only with the
 # dcs_cpu_opt.dll whose vsound start passed (20261214-2245); another one is a pre-flight FAIL.
 $CpuOptFlown = '7324c68d8125117cf8ba9f6f65fa759ef1657a95fd58aad636a9695bb5cd4c33'
 # 2026-12-11 night: -Commit <sha prefix> (optional) = the package's release-manifest commit (cand-r12d and later), as fly-r12-soak.ps1; default unchanged.
+if ([Environment]::GetCommandLineArgs() -contains '-Background') { throw '-Background: the verify is not for the background (Germany at noon needs 48 GB of memory, and its start check wants DCS in front)' }
 $ErrorActionPreference = 'Stop'
 $Item = 'verifyr12'
 $Live = $PSScriptRoot
@@ -131,7 +133,9 @@ $s | Add-Member -NotePropertyName arms -NotePropertyValue $arms -Force
 $s | Add-Member -NotePropertyName flyOrder -NotePropertyValue $armNames -Force
 $s.seconds = $arm.seconds
 $s | Add-Member -NotePropertyName keepDcsFront -NotePropertyValue $true -Force
-$minutes = [Math]::Round((($arms | Measure-Object estSeconds -Sum).Sum + $arms.Count * 270) / 60.0, 1)
+if ($MenuStart) { $s | Add-Member -NotePropertyName menuStart -NotePropertyValue $true -Force }
+$startSec = $(if ($MenuStart) { 330 } else { 270 })
+$minutes = [Math]::Round((($arms | Measure-Object estSeconds -Sum).Sum + $arms.Count * $startSec) / 60.0, 1)
 Write-Host "== pre-flight $Item ($($arms.Count) start(s), ~$minutes min; trial $Trial)"
 
 # ---- machine state ------------------------------------------------------------------------------------------------
@@ -195,6 +199,11 @@ $tools = [ordered]@{
 foreach ($k in $tools.Keys) { Row $k $(if (Test-Path -LiteralPath $tools[$k]) { 'OK' } else { 'FAIL' }) $tools[$k] }
 $rs = $tools['rig runner']
 if (Test-Path -LiteralPath $rs) { foreach ($n in @("'watchdog'", "'mark'", "'orbit'", "'suite'", "'waitsuite'", 'function Keep-DcsFront')) { $has = Select-String -LiteralPath $rs -SimpleMatch $n -Quiet; Row "rig runner has $n" $(if ($has) { 'OK' } else { 'FAIL' }) $rs } }
+if ($MenuStart) {   # as Test-MenuStart in fly-r12-lib.ps1
+  $miss = @('menu-start.ps1', 'entry.lua', 'Options\optionsDb.lua' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $FgDiag "tools\menu_start\$_")) })
+  if (-not (Select-String -LiteralPath $rs -SimpleMatch 'function Start-FromMenu' -Quiet)) { $miss += 'the runner in use does not know menuStart' }
+  Row 'start from the main menu' $(if ($miss.Count) { 'FAIL' } else { 'OK' }) $(if ($miss.Count) { $miss -join ', ' } else { 'no --mission; the menu loads the mission' })
+}
 $gn = Join-Path $FgDiag 'go-fgdiag.next.ps1'
 if ((Test-Path -LiteralPath $gn) -and (Sha $gn) -ne (Sha $tools['rig go-fgdiag.ps1'])) { Row 'go-fgdiag == .next' 'WARN' 'swap-next.ps1 has not run since the last .next edit' } else { Row 'go-fgdiag == .next' 'OK' }
 $rn = Join-Path $FgDiag 'tools\run-scenario-fgdiag.next.ps1'
@@ -235,7 +244,7 @@ $okSch = @($sch | Where-Object do -eq 'suite').Count -eq 1 -and @($sch | Where-O
 Row 'keys / schedule as designed' $(if ($okKeys -and $okSch) { 'OK' } else { 'FAIL' }) "[Shadows] CascadeCache=1, [Suite] FrameStartGap=1 GpuPassTiming=1 HoldPose=1; watchdog + suite + waitsuite; $(Split-Path $Ramp -Leaf)"
 $pl = Join-Path $Out 'playlist.json'
 [IO.File]::WriteAllText($pl, ([ordered]@{ items = @([ordered]@{ scenario = $fp; arms = ($armNames -join ','); label = $Item; minutes = $minutes }); pauseSec = 60; readyMinSec = 15; keepGoing = $true; expectedMinutes = [Math]::Ceiling($minutes) } | ConvertTo-Json -Depth 6), $Utf8)
-Row 'estimate' 'INFO' "$($arms.Count) DCS start(s), about $minutes min (verify ~$($arm.estSeconds) s incl. the suite ~$suiteS s$(if (-not $FirstStartOnly) { ", vsound ~$($arm2.estSeconds) s" }), + 270 s for each start)"
+Row 'estimate' 'INFO' "$($arms.Count) DCS start(s), about $minutes min (verify ~$($arm.estSeconds) s incl. the suite ~$suiteS s$(if (-not $FirstStartOnly) { ", vsound ~$($arm2.estSeconds) s" }), + $startSec s for each start)"
 Row 'headset' 'INFO' 'awake recipe: headset on its stand facing the light, screen saver Off, Pimax Play running'
 $md = @("# Pre-flight $Item $stamp", '', "trial: $Trial", "payload: $payloadSrc -> $payDst$(if ($PreflightOnly) { ' (not copied: -PreflightOnly)' })", "repo: $Repo", '', '| check | state | detail |', '|---|---|---|') + $report + @('', "FAIL $fails, WARN $warns")
 [IO.File]::WriteAllLines((Join-Path $Out 'preflight.md'), $md)
@@ -282,6 +291,6 @@ $rr = $LASTEXITCODE
 $vj = Join-Path $round.FullName "readout-$Item.json"
 $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json).verdict } else { 'NO READ-OUT' })
 . (Join-Path $Live 'candidate.ps1')
-Write-Last (Join-Path $Live "$Item\last-$Item.json") $Item $round.FullName $verdict $Trial $payDst
+Write-Last (Join-Path $Live "$Item\last-$Item.json") $Item $round.FullName $verdict $Trial $payDst; $dn = Get-StartNote $round.FullName; if ($dn) { Write-Host $dn }
 Write-Host "VERDICT $Item`: $verdict"
 exit $(if ($rc) { $rc } else { $rr })

@@ -1,7 +1,7 @@
-// Read-ahead on the terrain item list, not built: failed its bench rule on 2026-12-15 (docs/MEASUREMENTS.md, terrain item prefetch;
-// result-2026-12-15-prefetch-loop.txt). Bench only: no part of the module includes it. TerrainRenderable::render walks its
-// groups' item records; each item, its material and the item's later fields are cache misses. At an item's draw call (the
-// material's vt[8], which terrain_items.h can hook) the next items' lines are asked for with prefetch instructions.
+// Read-ahead on the terrain item list ([D3D] TerrainPrefetch, default 0; hooked by terrain_slots.h). It failed its warm bench rule on
+// 2026-12-15 and is built to be flown: docs/MEASUREMENTS.md Q61, W-32. TerrainRenderable::render walks its groups' item
+// records; each item, its material and the item's later fields can be cache misses. At an item's draw call (the material's
+// vt[8]) the next items' lines are asked for with prefetch instructions.
 //
 // Hints only: no write to DCS's memory, no changed call, argument, order or result. A prefetch never faults.
 // Finding the addresses takes reads, and every one is a read DCS's loop makes itself, in the same call on the same thread

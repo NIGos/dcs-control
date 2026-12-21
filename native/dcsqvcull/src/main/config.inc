@@ -93,6 +93,9 @@ struct Config {
   bool suiteShadowInstCompile = false;  // [Suite] ShadowInstCompile
   bool suiteGBufferInstCompile = false;  // [Suite] GBufferInstCompile (R13 stage 1: main-pass model_vs variants)
   bool suiteGBufferTexCount = false;     // [Suite] GBufferTexCount (R14 lead 3: unread G-buffer texture sets)
+  bool terrainPrefetch = false;          // [D3D] TerrainPrefetch (terrain_slots.h, live): the terrain item list read ahead with prefetch instructions, exact; no app key
+  int terrainPrefetchAhead = 16;         // [D3D] TerrainPrefetchAhead: items ahead (1..32)
+  int terrainPrefetchSpanSec = 0;        // [D3D] TerrainPrefetchSpanSec (measure only, live): seconds per "terrain span:" line, 0 = no clock, no line
   bool suiteCbShareCount = false;        // [Suite] CbShareCount (cb_share_count.h, live, measure only): constant uploads repeated in a frame, ns per upload
   bool suiteFxApplyCount = false;        // [Suite] FxApplyCount (R14 lead 4: same-pass FX Apply counter)
   bool suitePerEyePassCensus = false;    // [Suite] PerEyePassCensus (per_eye_pass.h: shader-cache census, file reads only)
@@ -178,10 +181,36 @@ struct Config {
   bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
+  // Own terrain renderer, the census (terrain_own.h; measure only, developer ini, live; default 0)
+  bool ownCensusOn = false;              // [OwnCensus] On: terrain items our own code could draw, what a record of them relies on, their price
+  int ownCensusLogSec = 10;              // [OwnCensus] LogSec: seconds per report (2..3600)
+  int ownCensusBlock = 0;                // [OwnCensus] Block: the runner's block tag (a change closes the window)
+  // Terrain binder census (terrain_census.h; measure only, developer ini, all live; default 0 = nothing installed)
+  bool tcenOn = false;                   // [TerrainCensus] On: one window per Block value: binders, FX writes, sampled terrain draws
+  int tcenSec = 30;                      // [TerrainCensus] Sec: window length (5..300)
+  int tcenEvery = 30;                    // [TerrainCensus] Every: frames between sampled frame pairs (2..1000)
+  int tcenBlock = 0;                     // [TerrainCensus] Block: the runner's block tag (a change starts a new window)
+  // Terrain shadow recorder, observe mode (terrain_rec.h; measure only, developer ini, live; default 0 = nothing installed)
+  bool trecObserve = false;              // [TerrainRec] Observe: guards and predicted state of every terrain shadow draw against DCS's own
+  bool trecReplay = false;               // [TerrainRec] Replay (developer, bench-only stage): guarded shadow items drawn from command lists
+  bool trecVerify = false;               // [TerrainRec] Verify (developer): same-frame stock / replay / stock compare of one shadow call
+  int trecVerifySec = 2;                 // [TerrainRec] VerifySec: seconds between verified calls (0 = every call)
+  bool trecAlternate = false;            // [TerrainRec] Alternate (developer, measure): replay on / off every 32 frames, paired times
+  int trecLogSec = 10;                   // [TerrainRec] LogSec: seconds per line (2..3600)
+  int trecBlock = 0;                     // [TerrainRec] Block: the runner's block tag (a change starts a new window)
+  // Terrain items across the views of a frame, the census (terrain_hold.h; measure only, developer ini, live; default 0)
+  bool tholdOn = false;                  // [TerrainHold] On: what share of the later views' commands repeats an earlier view's, in runs
+  int tholdSample = 64;                  // [TerrainHold] Sample: one frame in N is captured whole (16..4096)
+  int tholdLogSec = 10;                  // [TerrainHold] LogSec: seconds per report (2..3600)
+  int tholdBlock = 0;                    // [TerrainHold] Block: the runner's block tag (a change closes the window)
   // rt-audit 2026-12-05 measurement round (rt_measure.h; measure only, developer ini, all live; default 0 = nothing installed)
   bool rtmLightDiag = false;             // [RtMeasure] LightDiag: cascade cache "light moved" refusals, which parts of the light view changed
   bool rtmEmptyOracle = false;           // [RtMeasure] EmptyOracle: read-only check of the empty-bucket proof (empty_live.h)
   int rtmEmptyOracleEvery = 30;          // [RtMeasure] EmptyOracleEvery: frames between captured chains
+  int rtmEmptyItemsCount = 0;            // [RtMeasure] EmptyItemsCount: N recordings of each chain of a frame, whole items (empty_count.h)
+  std::wstring rtmEmptyItemsCountDir;    // [RtMeasure] EmptyItemsCountDir (absolute folder; empty: <module dir>\empty_items_count\)
+  bool rtmEmptyItemsSkip = false;        // [RtMeasure] EmptyItemsSkip: terrain items a proof calls empty left out in blocks, net time (empty_item_skip.h)
+  std::wstring rtmEmptyItemsSkipList;    // [RtMeasure] EmptyItemsSkipList: the proof's list (EmptyItemsCount.exe --list), made in this start
   int rtmEmptyOracleDump = 0;            // [RtMeasure] EmptyOracleDump: N complete chains per pass written for the offline tests
   bool rtmEmptySkip2 = false;            // [RtMeasure] EmptySkip2: v2 of EmptySkip, exact by construction + every skip read back (empty_skip_live.h); default 0
   bool rtmEmptySkip = false;             // [RtMeasure] EmptySkip: skip the cascade c0-c2 draws a region proof shows empty (empty_skip_live.h)
@@ -314,6 +343,7 @@ struct Config {
   int diagTerrainItems = 0;
   int diagTerrainItemsSec = 10;
   int diagTerrainItemsEmptyEvery = 8;
+  bool diagTerrainItemsScope = false;    // [Diag] TerrainItemsScope: with TerrainItems, what an own renderer could leave out or reorder
   int diagTerrainPhases = 0;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
@@ -769,10 +799,10 @@ struct alignas(4) HookFlags {
   std::atomic<bool> texDedupe{false};    // byte 0: g_texDedupeOn
   std::atomic<bool> hookMeasure{false};  // byte 1: g_hookMeasure
   std::atomic<bool> timerCache{false};   // byte 2: timercache::g_on (timer_cache.h)
-  std::atomic<bool> unused{false};
+  std::atomic<bool> tap{false};          // byte 3: a terrain call is being captured (terrain_hold.h, measure only)
 };
 static_assert(sizeof(HookFlags) == 4 && sizeof(std::atomic<bool>) == 1, "HookFlags: one byte per flag in one word");
-enum : uint32_t { kHfDedupe = 0xffu, kHfMeasure = 0xff00u, kHfTimerCache = 0xff0000u };
+enum : uint32_t { kHfDedupe = 0xffu, kHfMeasure = 0xff00u, kHfTimerCache = 0xff0000u, kHfTap = 0xff000000u };
 HookFlags g_hookFlags;
 // The three flags at one instant: one aligned 4-byte load (single-copy atomic on x64; each byte is its flag's value).
 inline uint32_t HookFlagsWord() { return *reinterpret_cast<const volatile uint32_t*>(&g_hookFlags); }

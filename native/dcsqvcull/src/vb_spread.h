@@ -441,7 +441,7 @@ std::atomic<bool> g_fastReject{false};
 inline bool Wanted() {
   return !g_disabled.load(std::memory_order_relaxed) &&
          (g_stride.load(std::memory_order_relaxed) > 0 || g_timing.load(std::memory_order_relaxed) != 0 ||
-          rtm::indempty::On() || terrcount::g_liveOn.load(std::memory_order_relaxed));  // rt_measure.h (measure only)
+          rtm::indempty::On() || eiskip::g_quiet.load(std::memory_order_relaxed) || terrcount::g_liveOn.load(std::memory_order_relaxed));  // rt_measure.h (measure only)
 }
 
 // --- counters (render thread adds, worker takes per window) ---
@@ -873,6 +873,10 @@ bool PassBegin(void* pass, const char* label, Ctx* c, ID3D11Device* d) {
     const int tk = plod::KindRaw(pass);
     // (and no chain armed: a chain belongs to the pass its Parse was dispatched in)
     eskiplive::OnPassBegin(rtm::PassOf(label, tk == plod::kGBuffer, tk == plod::kCascade));
+  }
+  if (eiskip::g_quiet.load(std::memory_order_relaxed)) {  // [RtMeasure] EmptyItemsSkip: whose terrain calls these are
+    const int tk = plod::KindRaw(pass);
+    eiskip::g_passIx.store(rtm::PassOf(label, tk == plod::kGBuffer, tk == plod::kCascade), std::memory_order_relaxed);
   }
   if (g_disabled.load(std::memory_order_relaxed)) return false;
   const int stride = g_stride.load(std::memory_order_relaxed);

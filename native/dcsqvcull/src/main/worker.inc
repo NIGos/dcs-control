@@ -621,6 +621,10 @@ DWORD WINAPI WorkerThread(void*) {
       // frame-block A/B run owns it.
       TickFrameAb(po);
       TickDiag(po);  // [Diag] field instruments (measure only; the black box per kBlackBoxDefault, the rest default 0)
+      {  // [D3D] TerrainPrefetch (default 0: nothing installed): an engine part, stock under the kill switch
+        const bool run = !po && perfgov::g_frames.load() > 0;
+        tslots::Tick(run && g_cfg.terrainPrefetch && !g_engineOff.load(), g_cfg.terrainPrefetchAhead, run ? g_cfg.terrainPrefetchSpanSec : 0, g_tscHz);
+      }
       cbshare::Tick(!po && g_cfg.suiteCbShareCount && !g_benchRunningFlag.load() && perfgov::g_frames.load() > 0, g_tscHz);  // [Suite] CbShareCount (default 0)
       TickContract(po);  // [Contract] frame contract (passive; default kContractDefault)
       // Fixation depth (Depth boost): not an optimization, so neither the kill
@@ -632,6 +636,20 @@ DWORD WINAPI WorkerThread(void*) {
       if (!po)  // the A/B lines (measure only)
         smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff, g_cfg.smallExact2Off,
                      g_censusOn.load(std::memory_order_relaxed));
+#if DCSQV_DEV_TERRAIN_REC
+      if (!po) {  // terrain binder census ([TerrainCensus], measure only; On=0: nothing installed)
+        tcen::Keys tk;
+        tk.on = g_cfg.tcenOn, tk.sec = g_cfg.tcenSec, tk.every = g_cfg.tcenEvery, tk.block = g_cfg.tcenBlock;
+        tcen::Tick(tk, g_tscHz);
+        trec::Keys rk;
+        rk.observe = g_cfg.trecObserve && !g_engineOff.load(), rk.replay = g_cfg.trecReplay && !g_engineOff.load(), rk.verify = g_cfg.trecVerify, rk.verifySec = g_cfg.trecVerifySec, rk.alternate = g_cfg.trecAlternate, rk.logSec = g_cfg.trecLogSec, rk.block = g_cfg.trecBlock;
+        trec::Tick(rk);  // terrain shadow recorder observe mode ([TerrainRec] Observe=0: nothing installed)
+      }
+#else
+      static bool terrRecSaid = false;
+      if (!po && !terrRecSaid && (g_cfg.tcenOn || g_cfg.trecObserve || g_cfg.trecReplay))
+        terrRecSaid = true, Log("[TerrainRec] / [TerrainCensus]: not in this build");
+#endif
       if (!po)  // small RT 2's scopes ([D3D] SmallRt2Timing, measure only)
         srt2::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.rtLeanOff, g_cfg.smallRt2Timing);
       {  // rt-audit 2026-12-05 measurement round ([RtMeasure]; all 0: nothing installed). Audit 2026-12-08 I3: always
@@ -644,10 +662,16 @@ DWORD WINAPI WorkerThread(void*) {
           k.logSec = g_cfg.rtmLogSec, k.block = g_cfg.rtmBlock;
           k.emptyOracle = g_cfg.rtmEmptyOracle, k.emptyOracleEvery = g_cfg.rtmEmptyOracleEvery;
           k.emptyOracleDump = g_cfg.rtmEmptyOracleDump;
+          k.emptyItemsCount = g_cfg.rtmEmptyItemsCount, k.emptyItemsCountDir = g_cfg.rtmEmptyItemsCountDir;
           k.emptySkip = g_cfg.rtmEmptySkip, k.emptySkip2 = g_cfg.rtmEmptySkip2;
         }
+        eiskip::Keys sk;  // EmptyItemsSkip: off with everything that turns the engine parts off; asked for before rtm::Tick, which then gives it the slot
+        sk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.rtmEmptyItemsSkip;
+        sk.oracle = k.emptyOracle, sk.levers = k.emptySkip || k.emptySkip2, sk.list = g_cfg.rtmEmptyItemsSkipList;
+        eiskip::Ask(sk.on);
         k.engineOff = g_engineOff.load() || g_benchRunningFlag.load();
         rtm::Tick(k);
+        eiskip::Tick(sk, g_tscHz);
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)

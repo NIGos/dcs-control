@@ -44,7 +44,7 @@
 #include <functional>
 #include <vector>
 
-#include "terrain_ahead.h"
+#include "../../src/terrain_ahead.h"
 
 static uint64_t g_seed = 0x9e3779b97f4a7c15ull;
 static uint32_t Rnd(uint32_t n) {

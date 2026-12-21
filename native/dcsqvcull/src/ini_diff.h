@@ -174,7 +174,7 @@ inline Class Classify(const std::wstring& sec, const std::wstring& key) {
     return kEngine;
   if (s == L"general") return In(k, {L"lowpowerpacer", L"lowpowerpacertimeoutus"}) ? kEngine : kNotEngine;
   if (In(s, {L"color", L"colorfix", L"colorenhanced", L"night", L"vrfx", L"dlss", L"perception", L"depthboost",
-             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"diag", L"rtmeasure",
+             L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"diag", L"rtmeasure", L"owncensus", L"terraincensus", L"terrainrec", L"terrainhold",
              L"contract"}))  // [Contract]: the frame contract, passive (contract_frame.h)  // [RtMeasure]: measure only (rt_measure.h)
     return kNotEngine;
   return kUnknown;
