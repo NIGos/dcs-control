@@ -106,6 +106,12 @@ $rd = Join-Path $r "runs\20261221-23$($k.ToString('00'))"; $arm = Join-Path $rd 
 $tried = @(Get-Content (Join-Path $r 'flown.txt') | Where-Object { $_ -like "$item *" }).Count
 if ($how -eq 'nocockpit' -or ($how -eq 'late' -and $tried -eq 1)) { Set-Content (Join-Path $rd 'steps-agent.log') 'FINISH DONE'; Set-Content (Join-Path $arm 'run.json') '{"error":"headset not awake"}'; exit 5 }
 Set-Content (Join-Path $arm 'marks.tsv') "time`tqpc`tlabel`nx`t1`torbit"; Set-Content (Join-Path $rd 'steps-agent.log') $(if ($how -eq 'notback') { 'x' } else { 'FINISH DONE' })
+if ($item -eq 'nightgains' -and $how -ne 'notrace') { [void](New-Item -ItemType Directory (Join-Path $arm 'etw-cpu')); Set-Content (Join-Path $arm 'etw-cpu\trace.etl') 'x'; Set-Content (Join-Path $arm 'etw-cpu\status.json') '{"ok":true,"seconds":30,"sizeMb":1197.0,"why":""}' }
+if ($item -eq 'fgoffset') {
+  $vb = { param($b, $g, $f) "20:00:00.000 vb spread: 5.0 s block=$b stride=256 passes=0x5 timing=35 | frames=$g | gpu frames=$g dropped=0 gbuffer_ms=3.0 billboard_ms=0.9 (36.0 draws/f) | flat time-passes=0x0 flat_ms=0.5 (5.2 passes/f) flat_billboard_ms=$f (56.0 draws/f) packed=100 (50.0/f) pack-stock=0" }
+  Set-Content (Join-Path $arm 'DcsQvCull.log') @((& $vb 0 900 '9.0000'), (& $vb 911 300 '0.2000'), (& $vb 911 100 '0.2800'), (& $vb 912 200 '0.1000'))
+  if ($how -ne 'fgon') { Set-Content (Join-Path $arm 'ofxr-bridge-flight-1.log') 'seq=1 ms=1.0 tid=1 phase=I op=live_settings result=228 dur_us=0 a=6 b=2 c=1' }
+}
 if ($how -eq 'bluescreen') { Add-Content (Join-Path $r 'events.txt') "$((Get-Date).ToString('o')) driver event, nvlddmkm 153" }
 . (Join-Path $env:NIGHT_HERE 'candidate.ps1'); Write-Last (Join-Path $PSScriptRoot "$item\last-$item.json") $item $rd $(if ($how -eq 'fail') { 'FAIL' } else { 'PASS' }) $Trial ''
 exit $(if ($how -eq 'crash') { 5 } else { 0 })
@@ -120,6 +126,9 @@ exit $(if ($how -eq 'crash') { 5 } else { 0 })
   }
   $r = Run-Queue @{}; Ok 'queue: the order, the census key' (($r.flown -join '|') -eq 'eifflight |nightgains TerrainHold/WithSkip=1|ah64hud |fgoffset |gpumap ')
   Ok 'queue: no bench file, so ccull is named and not flown' ($r.sum -match 'bench \| no .*NOT RUN' -and $r.sum -match 'ccull-low \| no .*NOT FLOWN: the bench could not run' -and $r.code -eq 1 -and (Test-Path (Join-Path $q 'live\skip-ccull.flag'))); Ok 'queue: an empty lever list is said' ($r.sum -match 'lever slots: the list .* is empty')
+  Ok 'riders: the trees per view, frame-weighted, too few frames named' ($r.sum -match 'shadows F1: flat_billboard_ms 0\.220 \(400 timed frames, 56\.0 draws a frame, 50\.0 packed\), the line is 0\.26: under it; frame generation paused' -and $r.sum -match 'shadows F2: NO DATA \(200 timed frames\)')
+  Ok 'riders: the trace is named with its path' ($r.sum -match 'CPU trace: kept, not read, 30 s, 1197.* MB, .*etw-cpu\\trace\.etl')
+  $r = Run-Queue @{ nightgains = 'notrace'; fgoffset = 'fgon' } @('-Only', 'nightgains,fgoffset'); Ok 'riders: no trace and frame generation on are said, the queue goes on' ($r.flown.Count -eq 2 -and $r.code -eq 0 -and $r.sum -match 'CPU trace: NOT CAPTURED' -and $r.sum -match 'NOT confirmed as paused')
   $r = Run-Queue @{ eifflight = 'fail'; nightgains = 'crash' } @('-Only', 'eifflight,nightgains,gpumap'); Ok 'queue: a failed flight and a crash in the mission do not stop it and do not fly again' ($r.flown.Count -eq 3 -and $r.sum -match 'eifflight \| yes .*FAIL')
   $r = Run-Queue @{ eifflight = 'late' } @('-Only', 'eifflight,gpumap'); Ok 'queue: a start without cockpit flies once more' ($r.flown.Count -eq 3 -and $r.sum -match 'eifflight \| yes .*PASS' -and $r.code -eq 0)
   $r = Run-Queue @{ eifflight = 'nocockpit' } @('-Only', 'eifflight,gpumap'); Ok 'queue: twice without cockpit is named, then on' ($r.flown.Count -eq 3 -and $r.sum -match 'did not reach the cockpit twice .*headset not awake')
