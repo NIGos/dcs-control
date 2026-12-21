@@ -51,18 +51,20 @@ there.
 
 ## Branches with unmerged work
 
-"Unique" counts the commits `git cherry` reports as not in `r12/integ`.
+"Unique" counts the commits `git cherry` reports as not in `integ/levers-079`.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
 | `codex/building-packets` | 8092cb41 | 1 | Codex's experiment in its own worktree (outside this repository folder), branched from 93e9b705 | In work | Its owner decides | **Not to touch** (see "In work elsewhere") |
 | `research/fable-2026-12-13` | c98d5dec | 1 | Another agent's research of 2026-12-12 / 13 (shadow order / retry, building, terrain and tree probes, water / SSAO, passive budgets; docs/DCS_*_2026-12-1*.md, scripts, patches against 686262a7) and the 2026-12-11 code review | No GO in any item | Nothing to merge | Keep as research; read there |
-| `perf/f9-vram-keys` | ad06e48b | 1 | `[Dev] VramCensus, VramCensusEverySec, VramCensusAtFlySec, VramCensusNow, TexturesGcAtFlySec, TexturesGcNow`: calls DCS's resource list, render-graph dump and texture GC. Measure only, default off, locked to 2.9.32. Not the app's `VramCensus.cs`, which is in r12 | None (VRAM X2 / X3 "re-read offline", outside the ranking) | A 2.9.33 port when the VRAM question returns (weak W-24, [Q34](MEASUREMENTS.md#q34)) | Keep parked |
-| `diag/rt-measure` | 7c0c37df | 1 (partly applied) | What is left of rt-measure v2: `[RtMeasure] QuadtreeWalk` v2 (`rt_measure.h` and the quadtree tests). Profile Payload and the LightDiag buckets / light steps of the same commit are in r12/integ | Instrument, no verdict | Nothing | **Never merge: QuadtreeWalk times the terrain visitor, which the zone-check rule forbids** (r11 removed v1 in 317b8297). Delete candidate once r12 is accepted |
-| `main` | 30fdd688 | 1 | TODO: describe | - | - | - |
-| `prep/q22` | 05f28665 | 1 | TODO: describe | - | - | - |
-| `prep/q34` | 86640f96 | 1 | TODO: describe | - | - | - |
-| `prep/q44-g6-q26` | c0a57f4a | 1 | TODO: describe | - | - | - |
+| `dev/empty-skip-measure` | e734932d | 193 | Research line: measures what leaving out the proven empty terrain items saves (`[RtMeasure]`); on top of `integ/research-2026-12-20` | Measure only | Its record is kept | Keep as the record of the renderer / census work; tag before any deletion |
+| `dev/terrain-d3d12` | 7a8e906d | 176 | Research line: own terrain renderer through D3D12 (Q64), on top of `integ/research-2026-12-20` | Parked 12-21 (net 1.49 / 1.39 ms, needed 1.5) | Reopen only after the empty-items lever ships | Keep as the record; tag before any deletion |
+| `dev/tree-cull-res5` | 64373644 | 201 | Research line: tree cull, fifth research round, on top of `integ/research-2026-12-20` | Research | The lever itself is `dev/tree-cull-078` | Keep as the record; tag before any deletion |
+| `docs/levers-079-records` | 06c4577f | 5 | Ledger of the 12-21 battery and reader fixes | Done | Merge with `integ/levers-079` | Merge |
+| `feat/diag-ofxr-summary` | c39714c3 | 1 | The diagnostic package and "Copy text" name the session's FG mode, late frames, busy refusals, release offset and the #79 smearing risk | Done | Merge into the next version | Merge |
+| `fix/flaky-timing-tests` | 0c69517c | 1 | Release build: DcsQvCull's timing tests run alone after the parallel builds; audio slow-core check waits for the back-off | Done | Confirm with the full package build | Merge after that build |
+| `fix/recover-archived` | 44236bf8 | 3 | Recovered from archive tags: VB pin GPU test comment, shadow slab-mask ledger rows; DEVELOPING build order; this table | Done (Head moves with its own commits) | - | Merge |
+| `integ/research-2026-12-20` | 5d44ffd7 | 254 | Research line of 12-20 (own renderer, censuses, tree cull, empty items, Q72 `PayloadLean=2`) | Research | Its finished parts are ported one by one | Keep as the record; tag before any deletion |
 
 ## Archive tags (closed work)
 
