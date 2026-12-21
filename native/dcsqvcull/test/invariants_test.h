@@ -96,6 +96,9 @@ const NotParts kNotParts[] = {
     {"cull of the distant trees (tree_cull.h): 1 only counts; 2 and 3 drop trees that cannot be seen, exact; the kill switch stops it "
      "(diag.inc TreeTick); off by default",
      "treeCull"},
+    {"cull of the periphery terrain (compute_cull_lever.h): 1 only counts; 2 and 3 drop triangles that touch no sample, exact; the kill "
+     "switch stops it (diag.inc CullTick); off by default",
+     "computeCull computeCullFloor"},
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
      "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipMove emptyItemSkipLogSec"},
@@ -142,7 +145,7 @@ const NotParts kNotParts[] = {
       "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
-     "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCull computeCullLogSec stereoTerrain stereoTerrainArm"},
+     "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec stereoTerrain stereoTerrainArm computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
      "fixationDepth altitudeExport sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "

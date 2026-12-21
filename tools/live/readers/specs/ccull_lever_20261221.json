@@ -1,0 +1,172 @@
+{
+ "name": "ccull_lever_20261221",
+ "item": "Compute cull of the periphery terrain: the lever itself, always on ([D3D] ComputeCull=3) with no floor. PASS: it replaced draws, its own bit for bit check against DCS's draws found no difference over at least 100 compared draws, its controls (DCS's draw twice) agree, nothing went unseen in a way it cannot live with, and it cost the render thread at most 0.06 ms a frame. No gain is read here: this start says whether it is right and what it costs.",
+ "written": "2026-12-21, before any flight of the lever (dev/compute-cull-lever). 0.06 ms is the price limit of native/dcsqvcull/notes/compute-cull.md. The limit of 20 gaps: the write watch drops every box at a gap, more than a few make the lever useless, not wrong.",
+ "description": "Read by readout_logcheck.py. One start of fly-r12-ccull.ps1 -Lever. [D3D] ComputeCull=3, ComputeCullFloor=0, ComputeCullCheck=61 (every 61st frame up to 4 draws), ComputeCullLogSec=10. Fields: native/dcsqvcull/src/compute_cull_lever.h LeverLine. NO DATA with the status \"the terrain's shaders were made before the record\" or \"are not the known ones\" is an answer too: read the \"compute cull status:\" lines.",
+ "logs": {
+  "module": {
+   "paths": [
+    "DcsQvCull.log",
+    "live-logs/DcsQvCull.log"
+   ],
+   "pick": "first"
+  },
+  "dcs": {
+   "paths": [
+    "dcs.log",
+    "live-logs/dcs.log"
+   ],
+   "pick": "first"
+  }
+ },
+ "preconditions": [
+  {
+   "id": "flying",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "the start reached FLY"
+  },
+  {
+   "id": "observer_on",
+   "log": "module",
+   "kind": "present",
+   "regex": "compute cull: observer on ",
+   "why": "the observer was installed"
+  },
+  {
+   "id": "lever_ready",
+   "log": "module",
+   "kind": "present",
+   "regex": "compute cull lever: ready after ",
+   "why": "its objects were made"
+  },
+  {
+   "id": "replaced",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\breplaced_draws=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0.1
+   },
+   "why": "it replaced draws at all"
+  },
+  {
+   "id": "checked",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bchecks=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 100
+   },
+   "why": "at least 100 draws compared with DCS's own"
+  },
+  {
+   "id": "controls",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bcontrols=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 20
+   },
+   "why": "controls ran"
+  }
+ ],
+ "assertions": [
+  {
+   "id": "not_killed",
+   "log": "module",
+   "kind": "absent",
+   "regex": "compute cull: KILLED",
+   "why": "RULE: no difference, no fault, no write unseen"
+  },
+  {
+   "id": "check_bad",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bcheck_bad=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "RULE: no compared draw differed"
+  },
+  {
+   "id": "control_bad",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bcontrol_bad=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "eq": 0
+   },
+   "why": "DCS's draw made twice is the same twice: else the check says nothing"
+  },
+  {
+   "id": "cost",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bcost_ms=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 0.06
+   },
+   "why": "RULE: at most 0.06 ms of the render thread per frame, observer and lever together"
+  },
+  {
+   "id": "gaps",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bgaps=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0,
+    "le": 20
+   },
+   "why": "coverage lost at most 20 times in the start"
+  },
+  {
+   "id": "left",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bleft_pct=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "REPORT: triangles left by the cull, percent",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "seen",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\bseen_tris=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "REPORT: terrain triangles in both views per frame",
+   "report": true,
+   "if_none": "NO DATA"
+  },
+  {
+   "id": "share",
+   "log": "module",
+   "kind": "value",
+   "regex": "compute cull lever total: v=1 .*\\breplaced_tris=(?P<v>-?[\\d.]+)",
+   "value": {
+    "agg": "last",
+    "ge": 0
+   },
+   "why": "REPORT: triangles of the replaced draws per frame",
+   "report": true,
+   "if_none": "NO DATA"
+  }
+ ]
+}

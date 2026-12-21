@@ -33,6 +33,8 @@ void ChainFastAtStart() {
   if (g_cfg.gapDev && !eshd::g_createHooked.load())
     Log("gap: [GapDev] Enable=1 at payload start: shader creation record %s",
         eshd::InstallCreateRecord() ? "in (classes.csv gets shader ids)" : "NOT installed (classes.csv without shader ids)");
+  // [D3D] ComputeCull=2 / 3 (compute_cull_lever.h): the terrain's shaders are known only when DCS makes them after this.
+  if (g_cfg.computeCull >= 2) Log("compute cull: shader record %s", ccull::RecordShaders() ? "in since payload start" : "NOT installed (the lever will stand aside)");
 }
 
 // [D3D] EarlyShaders as applied: the kill switch over the configured (or, while a bench runs, the held) mask.

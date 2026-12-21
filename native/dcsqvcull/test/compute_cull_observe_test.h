@@ -13,7 +13,7 @@ void SetMats(uint8_t* cb, float nx, float wx) {
   for (int r = 0; r < 3; ++r) f[4 + r * 5] = 1, f[28 + r * 5] = 1;
   f[7] = nx, f[11] = 2, f[15] = 3;      // rows 1-3, the next surface's offset
   f[31] = wx, f[35] = 0.1f, f[39] = 0;  // rows 7-9, the world's
-  f[0] = 5;
+  f[0] = 5, f[43] = 1;                  // row 10
   memcpy(cb, f, 176);
 }
 const void* Ptr(uintptr_t v) { return reinterpret_cast<const void*>(v); }
@@ -36,6 +36,14 @@ void Pure() {
         Mats z;
         ++looked, refused += !TakeMats(b2, z);
       }
+  for (int i : {24, 40, 41, 42, 43}) {  // the vertex offset, the last row
+    uint8_t b2[176];
+    memcpy(b2, cb, 176);
+    const float y = i == 43 ? 1 + 1.2e-7f : 1e-7f;
+    memcpy(b2 + i * 4, &y, 4);
+    Mats z;
+    Check(!TakeMats(b2, z), "ccull: a vertex offset or another last row is not the surface's");
+  }
   Check(looked == 66 && refused == 66, "ccull: a rotated, scaled or non-finite matrix is not the surface's, whichever number it is");
 
   // the pool: an entry per patch, shared objects, notices by generation

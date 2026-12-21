@@ -192,5 +192,38 @@ class SkipRule(Case):
         self.assertEqual((doc['verdict'], doc['readings']), ('PASS', [0.03, 0.034]))
 
 
+SPEC3 = os.path.join(HERE, 'specs', 'ccull_lever_20261221.json')
+
+
+class LeverRule(Case):
+    """The lever's own start (fly-r12-ccull.ps1 -Lever): its line as compute_cull_lever.h LeverLine writes it."""
+
+    def lever(self, draws='96.4', cost='0.0410', checks=720, bad=0, controls=240, cbad=0, gaps=1, killed=False, ready=True):
+        d = self.start('l%d' % len(os.listdir(self.root)))
+        p = os.path.join(d, 'rig', 'ccull_1216-1000', 'DcsQvCull.log')
+        with open(p, encoding='utf-8') as fh:
+            text = fh.read()
+        if ready:
+            text += '10:00:01.000 compute cull lever: ready after 41 ms (192 MB of video memory at most)\n'
+        text += ('10:09:00.004 compute cull lever total: v=1 mode=3 sec=200.0 frames=6000 seen_tris=5600000 offered_tris=5400000 '
+                 'culled_list_tris=5300000 replaced_draws=%s replaced_tris=5200000 left_pct=20.3 cost_ms=%s cost_max_ms=0.2000 culls=11900 '
+                 'under_floor=0 core_refused=0 builds=900 build_tris=9000000 bad_patches=0 no_room=0 dropped=300 writes=0 gaps=%d '
+                 'watched_calls=8000 checks=%d check_bad=%d controls=%d control_bad=%d check_unable=0 left_to_dcs: boxes=900\n'
+                 % (draws, cost, gaps, checks, bad, controls, cbad))
+        if killed:
+            text += '10:09:01.000 compute cull: KILLED: 12 samples differ between a culled draw and DCS\'s own; DCS\'s own draws for the rest of this session\n'
+        write(p, text)
+        self.assertEqual(lc.main(['--spec', SPEC3, '--run', d]), 0)
+        with open(os.path.join(d, 'readout-logcheck-ccull_lever_20261221.json'), encoding='utf-8') as fh:
+            return json.load(fh)['verdict']
+
+    def test_verdicts(self):
+        self.assertEqual(self.lever(), 'PASS')
+        for k in ({'killed': True}, {'bad': 1}, {'cbad': 2}, {'cost': '0.0610'}, {'cost': '-1.0000'}, {'gaps': 21}):
+            self.assertEqual(self.lever(**k), 'FAIL', k)
+        for k in ({'draws': '0.0'}, {'checks': 99}, {'controls': 0}, {'ready': False}):
+            self.assertEqual(self.lever(**k), 'NO DATA', k)
+
+
 if __name__ == '__main__':
     unittest.main()

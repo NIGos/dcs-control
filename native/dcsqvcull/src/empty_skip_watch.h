@@ -124,6 +124,10 @@ struct Cotenant {
 constexpr int kMaxCo = 32;
 Cotenant g_co[kMaxCo];
 int g_coN = 0;
+// Hooks of headers included behind this one (compute_cull_lever.h): set before Install, put in by RegisterCotenants.
+constexpr int kMaxLate = 4;
+Cotenant g_late[kMaxLate];
+int g_lateN = 0;
 inline void AddCotenant(int slot, const void* hook, void* volatile* orig) {
   if (g_coN < kMaxCo && hook && orig) g_co[g_coN++] = Cotenant{slot, hook, orig, nullptr};
 }
@@ -139,6 +143,13 @@ inline void* volatile* FindCo(int slot, const void* h) {
     if (void* volatile* o = g_co[i].origOf(g_vt)) return o;
   }
   return nullptr;
+}
+
+// A second listener ([D3D] ComputeCull=2, compute_cull_lever.h), beside the watched set above: told of every write to any
+// resource (from: the entry it came through), on whatever thread made it. Coverage it reads from Check and Epoch.
+std::atomic<void (*)(ID3D11Resource* r, int from)> g_also{nullptr};
+inline void Also(ID3D11Resource* r, int from) {
+  if (auto f = g_also.load(std::memory_order_acquire)) f(r, from);
 }
 
 inline uint64_t Epoch() { return g_epoch.load(std::memory_order_acquire); }
@@ -343,7 +354,7 @@ inline void GiveUp() {
   g_gaveUp = true;
   Uninstall();
   Log("empty skip2 watch: no covered check for %.0f s (uncovered: %s; refused %llu, rearms %llu): watch taken out, the "
-      "skip stays off for this session",
+      "skip (and the compute cull, which reads it too) stays off for this session",
       g_giveUpSec, g_gaveUpWhy, (unsigned long long)c_refused.load(), (unsigned long long)c_rearms.load());
 }
 // Another component's give-up (the glue's: no chain armed for a long time, empty_skip_live.h GiveUpNoArm): the same
@@ -375,6 +386,31 @@ inline bool Check(Ctx* c) {
   Repair(c);
   if (static_cast<double>(QpcNow() - g_coveredQpc) > g_giveUpSec * static_cast<double>(QpcFreq())) GiveUp();
   return false;
+}
+// HeadsOk for a caller that asks before each of hundreds of calls (compute_cull_lever.h): the heads, and the variable under
+// a co-tenant at the head, are what they were when HeadsOk last said yes. Anything else: HeadsOk itself.
+struct Seen {
+  const void* head = nullptr;
+  void* volatile* co = nullptr;
+  const void* under = nullptr;
+} g_seenHead[kSlots];
+bool g_seenOk = false;  // render thread
+inline bool HeadsOkFast() {
+  if (g_seenOk && g_vt && g_ctx && *reinterpret_cast<void***>(g_ctx) == g_vt) {
+    int i = 0;
+    while (i < kSlots && g_vt[g_slot[i]] == g_seenHead[i].head && (!g_seenHead[i].co || *g_seenHead[i].co == g_seenHead[i].under)) ++i;
+    if (i == kSlots) return true;
+  }
+  g_seenOk = false;
+  if (!HeadsOk()) return false;
+  for (int i = 0; i < kSlots; ++i) {
+    Seen& s = g_seenHead[i];
+    s = Seen{g_vt[g_slot[i]], nullptr, nullptr};
+    if (s.head == g_thunk[i]) continue;
+    s.co = FindCo(i, s.head), s.under = *s.co;
+    if (s.under != g_thunk[i]) return true;  // two hooks above ours: asked in full each time
+  }
+  return g_seenOk = true;
 }
 // toggle points: before / after d3d11's call
 inline bool TogglePre(Ctx* c) { return Mine(c) && HeadsOk(); }
@@ -419,6 +455,7 @@ HRESULT STDMETHODCALLTYPE W_Map(Ctx* c, ID3D11Resource* r, UINT s, D3D11_MAP t, 
   const bool pre = TogglePre(c);
   const HRESULT hr = O<MapFn>(wMap)(c, r, s, t, f, m);
   if (Mine(c)) {
+    if (SUCCEEDED(hr) && t != D3D11_MAP_READ) Also(r, wMap);
     const int k = SUCCEEDED(hr) && t != D3D11_MAP_READ ? Find(r) : -1;
     if (k >= 0) {
       Watched& w = g_w[k];
@@ -446,6 +483,7 @@ inline void Range(const D3D11_BOX* b, UINT bytes, UINT& x0, UINT& x1) {
 }
 void STDMETHODCALLTYPE W_Update(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
   O<UpdFn>(wUpdate)(c, r, s, b, p, rp, dp);
+  if (Mine(c)) Also(r, wUpdate);
   if (Mine(c))
     if (const int k = Find(r); k >= 0) {
       UINT x0, x1;
@@ -456,6 +494,7 @@ void STDMETHODCALLTYPE W_Update(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_B
 void STDMETHODCALLTYPE W_Update1(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p,
                                  UINT rp, UINT dp, UINT fl) {
   O<Upd1Fn>(wUpdate1)(c, r, s, b, p, rp, dp, fl);
+  if (Mine(c)) Also(r, wUpdate1);
   if (Mine(c))
     if (const int k = Find(r); k >= 0) {
       UINT x0, x1;
@@ -466,6 +505,7 @@ void STDMETHODCALLTYPE W_Update1(ID3D11DeviceContext1* c, ID3D11Resource* r, UIN
 }
 void STDMETHODCALLTYPE W_Copy(Ctx* c, ID3D11Resource* d, ID3D11Resource* src) {
   O<CopyFn>(wCopy)(c, d, src);
+  if (Mine(c)) Also(d, wCopy);
   if (Mine(c))
     if (const int k = Find(d); k >= 0) Note(k, kCopy, 0, g_w[k].bytes, nullptr);
 }
@@ -479,12 +519,14 @@ inline void CopyRange(int k, UINT x, ID3D11Resource* src, const D3D11_BOX* b) {
 void STDMETHODCALLTYPE W_CopyRegion(Ctx* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* src,
                                     UINT ss, const D3D11_BOX* b) {
   O<CopyRegFn>(wCopyRegion)(c, d, ds, x, y, z, src, ss, b);
+  if (Mine(c)) Also(d, wCopyRegion);
   if (Mine(c))
     if (const int k = Find(d); k >= 0) CopyRange(k, x, src, b);
 }
 void STDMETHODCALLTYPE W_CopyRegion1(ID3D11DeviceContext1* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z,
                                      ID3D11Resource* src, UINT ss, const D3D11_BOX* b, UINT fl) {
   O<CopyReg1Fn>(wCopyRegion1)(c, d, ds, x, y, z, src, ss, b, fl);
+  if (Mine(c)) Also(d, wCopyRegion1);
   if (Mine(c))
     if (const int k = Find(d); k >= 0) {
       if (fl & D3D11_COPY_DISCARD) Note(k, kDiscard, 0, g_w[k].bytes, nullptr);
@@ -493,11 +535,13 @@ void STDMETHODCALLTYPE W_CopyRegion1(ID3D11DeviceContext1* c, ID3D11Resource* d,
 }
 void STDMETHODCALLTYPE W_CopyCount(Ctx* c, ID3D11Buffer* d, UINT off, ID3D11UnorderedAccessView* v) {
   O<CopyCountFn>(wCopyCount)(c, d, off, v);
+  if (Mine(c)) Also(d, wCopyCount);
   if (Mine(c))
     if (const int k = Find(d); k >= 0) Note(k, kCopy, off, off + 4, nullptr);
 }
 void STDMETHODCALLTYPE W_DiscardRes(ID3D11DeviceContext1* c, ID3D11Resource* r) {
   O<DiscResFn>(wDiscardRes)(c, r);
+  if (Mine(c)) Also(r, wDiscardRes);
   if (Mine(c))
     if (const int k = Find(r); k >= 0) Note(k, kDiscard, 0, g_w[k].bytes, nullptr);
 }
@@ -506,6 +550,7 @@ inline void DiscardOfView(ID3D11View* v) {
   ID3D11Resource* r = nullptr;
   v->GetResource(&r);
   if (!r) return;
+  Also(r, wDiscardView);
   const int k = Find(r);
   r->Release();
   if (k >= 0) Note(k, kDiscard, 0, g_w[k].bytes, nullptr);
@@ -633,6 +678,7 @@ inline void RegisterCotenants() {
   });
   AddCotenant(wMap, gap::AuxHookOf(4), &gap::g_auxOrig[4]);
   AddCotenant(wUnmap, gap::AuxHookOf(5), &gap::g_auxOrig[5]);
+  for (int i = 0; i < g_lateN; ++i) AddCotenant(g_late[i].slot, g_late[i].hook, g_late[i].orig);
 #if DCSQV_DEV_RESEARCH
   AddCotenant(wUpdate, vrsp::HookFn(vrsp::kHUs), &vrsp::g_hOrig[vrsp::kHUs]);
   AddCotenant(wUpdate1, vrsp::HookFn(vrsp::kHUs1), &vrsp::g_hOrig[vrsp::kHUs1]);
@@ -648,7 +694,7 @@ inline bool Install(Ctx* c) {
   RegisterCotenants();
   g_ctx = c;
   g_vt = *reinterpret_cast<void***>(c);
-  g_away = false;
+  g_away = g_seenOk = false;
   const bool ok = Repair(c);
   g_coveredQpc = QpcNow();
   g_live = true;
@@ -656,8 +702,11 @@ inline bool Install(Ctx* c) {
   return ok;
 }
 // Back to d3d11's entries wherever ours is (head or under a co-tenant). The thunks stay (forwarding, never observing).
-inline void Uninstall() {
+// elsewhere: not on the render thread, which may be inside a repair: it gets time to leave (nothing new starts).
+inline void UninstallNow(bool elsewhere) {
   if (!g_live.exchange(false) || !g_vt) return;
+  if (elsewhere) Sleep(50);
+  g_seenOk = false;
   for (int i = 0; i < kSlots; ++i) {
     if (g_slot[i] < 0) continue;
     void* volatile* via = nullptr;
@@ -677,6 +726,7 @@ inline void Uninstall() {
   g_tinyDev = nullptr;
   g_ctx = nullptr;
 }
+inline void Uninstall() { UninstallNow(false); }
 inline bool Covered() { return g_live.load(std::memory_order_relaxed) && HeadsOk(); }
 
 // One short reason coverage is missing now (or was missing last): the slot and what its chain ends in.

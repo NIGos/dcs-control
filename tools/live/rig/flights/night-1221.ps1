@@ -1,7 +1,7 @@
 #Requires -Version 7
 # night-1221.ps1 (2026-12-21): tonight's session, unattended, from ONE package, most valuable first; modelled on night-1216.ps1 and fly-chain-1216.ps1.
 #   eifflight, nightgains (with the TerrainHold census), ah64hud (GitHub #64), one start per scene of night-1221-levers.json, gpumap (the F-16C glass cockpit: CPU trace and GPU
-#   map), fgoffset, bench (compute cull observer), ccull-low, ccull-heavy, and last sixcores (the recorders with DCS held to six cores).
+#   map), fgoffset, bench (compute cull observer), ccull-low, ccull-heavy, ccull-lever (after a PASS of both), and last sixcores (the recorders with DCS held to six cores).
 # It does not start, and says why, while DCS, DCS Control, Unreal, a game, Tobii GameHub or a TeamViewer session runs, the pilot's flag is there, the screen is locked or a driver
 # event or blue screen is new (-Acknowledge: looked at). It never closes a program of the pilot. Between the parts it looks again: something of that kind for 5 minutes ends it.
 # A failed flight does not stop it; a new driver event or blue screen, DCS that does not close or a round that did not put the PC back does. A part flies a second time only
@@ -46,6 +46,7 @@ $Parts = [ordered]@{
   bench = @{ file = ''; item = ''; min = 7; more = @() }
   'ccull-low' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-low'; min = 10; more = @('-Mission', 'low', '-Repo', $Repo) }
   'ccull-heavy' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-heavy'; min = 10; more = @('-Mission', 'heavy', '-Repo', $Repo) }
+  'ccull-lever' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-lever-low'; min = 10; more = @('-Mission', 'low', '-Lever', '-Repo', $Repo) }
   gpumap = @{ file = 'fly-r12-gpumap.ps1'; item = 'gpumap'; min = 14; more = @('-Mission', 'glass') }
   sixcores = @{ file = 'fly-r12-levers.ps1'; item = 'levers-heavy-6cores'; min = 16; more = @('-Scene', 'heavy', '-List', (Join-Path $PSScriptRoot 'night-1221-sixcores.json'), '-Cores', '6') }
 }
@@ -58,7 +59,7 @@ foreach ($s in 'heavy', 'ramp', 'low') {
   $Parts["levers-$s"] = @{ file = 'fly-r12-levers.ps1'; item = "levers-$s"; min = [Math]::Round(($sec + 380) / 60, 1); more = @('-Scene', $s, '-List', $List) }
 }
 # by value: what decides a lever or a bug first; the parked compute cull and the question about other PCs last
-$q = [ordered]@{}; foreach ($p in 'eifflight', 'nightgains', 'ah64hud', 'levers-heavy', 'levers-ramp', 'levers-low', 'gpumap', 'fgoffset', 'bench', 'ccull-low', 'ccull-heavy', 'sixcores') { if ($Parts.Contains($p)) { $q[$p] = $Parts[$p] } }
+$q = [ordered]@{}; foreach ($p in 'eifflight', 'nightgains', 'ah64hud', 'levers-heavy', 'levers-ramp', 'levers-low', 'gpumap', 'fgoffset', 'bench', 'ccull-low', 'ccull-heavy', 'ccull-lever', 'sixcores') { if ($Parts.Contains($p)) { $q[$p] = $Parts[$p] } }
 $Parts = $q
 $want = @($Parts.Keys); if ($Only) { $want = @($Only -split ',' | ForEach-Object Trim | Where-Object { $_ }) }
 $bad = @($want | Where-Object { $_ -notin $Parts.Keys }); if ($bad.Count) { Say "not started: no part $($bad -join ', ') (there are $($Parts.Keys -join ', '))"; exit 3 }
@@ -148,7 +149,7 @@ function Get-CcullRatio([string[]]$Lines) {
   $q = @(foreach ($t in 'cold', 'warm') { foreach ($n in 1..3) { $a = $v["$t$n/as flown 12-16"]; $b = $v["$t$n/small-draw skip"]; if ($a -and $null -ne $b) { $b / $a } } }) | Sort-Object
   if (@($q).Count -ne 6) { return $null }; ($q[2] + $q[3]) / 2
 }
-$script:ccull = 'the bench has not run'; $script:low = ''; $script:over = ''
+$script:ccull = 'the bench has not run'; $script:low = ''; $script:heavy = ''; $script:over = ''
 function Invoke-Bench($Row) {
   $s = Join-Path $Repo 'native\dcsqvcull\tools\compute_cull_bench\run-observer-perf.ps1'
   foreach ($f in $s, $TestExe) { if (-not (Test-Path -LiteralPath $f)) { $Row.text = "NOT RUN: $f is not there"; $script:ccull = 'the bench could not run'; return } }
@@ -165,7 +166,7 @@ function Invoke-Part([string]$P, [int]$Try = 1) {
   if ($Stop -and (Get-Date).AddMinutes($q.min) -gt $Stop) { $r.text = "NOT FLOWN: over at $((Get-Date).AddMinutes($q.min).ToString('HH:mm')), after -StopAt $($Stop.ToString('HH:mm'))"; Say "=== $P $($r.text)"; return }
   if ($file -and -not (Test-Path -LiteralPath $file)) { $r.text = "NOT FLOWN: $file is not there"; Say "=== $P $($r.text)"; return }
   if ($P -like 'ccull-*' -and -not $Dry) {
-    $no = $(if ($script:ccull) { $script:ccull } elseif ($P -eq 'ccull-heavy' -and $script:low -match '^FAIL') { "the low start said '$($script:low)' and both must pass" } else { '' })
+    $no = $(if ($script:ccull) { $script:ccull } elseif ($P -eq 'ccull-heavy' -and $script:low -match '^FAIL') { "the low start said '$($script:low)' and both must pass" } elseif ($P -eq 'ccull-lever' -and ($script:low -notmatch '^PASS' -or $script:heavy -notmatch '^PASS')) { "the observer's starts said '$($script:low)' (low) and '$($script:heavy)' (heavy): both must PASS before the lever flies" } else { '' })
     if ($no) { $r.text = "NOT FLOWN: $no"; Say "=== $P $($r.text)"; return }
   }
   $t0 = Get-Date; Say "=== $P $(if ($Dry) { 'dry' } else { "START, over at about $($t0.AddMinutes($q.min).ToString('HH:mm'))" })$(if ($Try -gt 1) { ', second and last try' })"
@@ -185,7 +186,7 @@ function Invoke-Part([string]$P, [int]$Try = 1) {
   $j = Get-Receipt $Live $q.item $t0 (Get-Candidate $Trial); $v = [string]$j.verdict; $in = Test-Cockpit $rounds
   $r.flown = $(if ($in) { 'yes' } else { 'no' }); $r.done = $in -and -not $c -and $v -and $v -notmatch '^(NO DATA|NO READ-OUT|INVALID)'
   $r.text = $(if ($in) { "$(if ($v) { $v } else { 'NO VERDICT' })$(if ($c) { " (exit ${c}: $(Get-Why $rounds $lines))" })" } else { "NOT FLOWN: the start did not reach the cockpit$(if ($Try -gt 1) { ' twice' }) (exit ${c}): $(Get-Why $rounds $lines)" }) + $(if ($rounds.Count) { "; round $($rounds[-1].Name)" })
-  if ($P -eq 'ccull-low') { $script:low = $v }
+  if ($P -eq 'ccull-low') { $script:low = $v }; if ($P -eq 'ccull-heavy') { $script:heavy = $v }
   if ($in) { try { Add-Extra $P $rounds $lines } catch { $notes.Add("${P}: its extra lines could not be read ($($_.Exception.Message))") } }
   elseif ($P -eq 'ah64hud') { foreach ($l in @($lines -match '^AUTOEXEC')) { $notes.Add("${P}: $l") } }
   Say "    $($r.text)"

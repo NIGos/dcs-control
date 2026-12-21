@@ -379,6 +379,8 @@ struct Config {
   // terrain's shaders as DCS creates them; without it StereoTerrain does nothing.
   int stereoTerrain = 0;
   bool stereoTerrainArm = false;
+  int computeCullFloor = 5600;  // [D3D] ComputeCullFloor: thousand triangles in one view's list; under it the lever steps aside (compute_cull_lever.h)
+  int computeCullCheck = 0;     // [D3D] ComputeCullCheck=N: every Nth frame some culled draws are compared with DCS's own
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
   // [Log] FrameBudget (0/1, default kFrameBudgetDefault; measure only): the "frame budget:" line after every perf line
