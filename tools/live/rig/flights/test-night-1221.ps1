@@ -96,8 +96,8 @@ for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), 
   $q = Join-Path $T 'q'; $lane = Join-Path $q 'lane'; $runs = Join-Path $q 'runs'; $trial = Join-Path $q 'pkg'; foreach ($d in $lane, $runs, (Join-Path $trial 'files\components\dcsqvcull')) { [void](New-Item -ItemType Directory $d) }
   [IO.File]::WriteAllText((Join-Path $trial 'release-manifest.json'), '{"commit":"abc123"}'); [IO.File]::WriteAllText((Join-Path $trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'), 'p')
   $fake = @'
-param([string]$Trial, [string]$Commit, [string]$Repo, [string]$Census, [string]$Starts, [string]$Mission, [string]$Scene, [string]$List, [switch]$PreflightOnly, [switch]$DryRun)
-$item = (Split-Path $PSCommandPath -Leaf) -replace '^fly-r12-|\.ps1$'; if ($Mission -and $item -eq 'ccull') { $item = "ccull-$Mission" }
+param([string]$Trial, [string]$Commit, [string]$Repo, [string]$Census, [string]$Starts, [string]$Mission, [string]$Scene, [string]$List, [string]$Cores, [switch]$PreflightOnly, [switch]$DryRun)
+$item = (Split-Path $PSCommandPath -Leaf) -replace '^fly-r12-|\.ps1$'; if ($Mission -and $item -eq 'ccull') { $item = "ccull-$Mission" }; if ($Cores) { $item = "levers-$Scene-${Cores}cores" }
 $r = Join-Path $PSScriptRoot '..'; Add-Content (Join-Path $r 'flown.txt') "$item $Census"
 $how = $(try { (Get-Content (Join-Path $r 'how.json') -Raw | ConvertFrom-Json).$item } catch { '' }); $k = 1; while (Test-Path (Join-Path $r "runs\20261221-23$($k.ToString('00'))")) { $k++ }
 if ($how -eq 'refused') { 'FAIL payload holds x'; exit 2 }
@@ -106,7 +106,12 @@ $rd = Join-Path $r "runs\20261221-23$($k.ToString('00'))"; $arm = Join-Path $rd 
 $tried = @(Get-Content (Join-Path $r 'flown.txt') | Where-Object { $_ -like "$item *" }).Count
 if ($how -eq 'nocockpit' -or ($how -eq 'late' -and $tried -eq 1)) { Set-Content (Join-Path $rd 'steps-agent.log') 'FINISH DONE'; Set-Content (Join-Path $arm 'run.json') '{"error":"headset not awake"}'; exit 5 }
 Set-Content (Join-Path $arm 'marks.tsv') "time`tqpc`tlabel`nx`t1`torbit"; Set-Content (Join-Path $rd 'steps-agent.log') $(if ($how -eq 'notback') { 'x' } else { 'FINISH DONE' })
-if ($item -eq 'nightgains' -and $how -ne 'notrace') { [void](New-Item -ItemType Directory (Join-Path $arm 'etw-cpu')); Set-Content (Join-Path $arm 'etw-cpu\trace.etl') 'x'; Set-Content (Join-Path $arm 'etw-cpu\status.json') '{"ok":true,"seconds":30,"sizeMb":1197.0,"why":""}' }
+if ($item -in 'nightgains', 'gpumap' -and $how -ne 'notrace') { [void](New-Item -ItemType Directory (Join-Path $arm 'etw-cpu')); Set-Content (Join-Path $arm 'etw-cpu\trace.etl') 'x'; Set-Content (Join-Path $arm 'etw-cpu\status.json') '{"ok":true,"seconds":30,"sizeMb":1197.0,"why":""}' }
+if ($Cores) {
+  Set-Content (Join-Path $rd 'readout-levers.json') '{"levers":[{"name":"recorders","verdict":"OPEN","why":"x","faults":[],"ft":{"mean":0.42,"dn":0.21,"up":0.63,"n":10}}]}'
+  Set-Content (Join-Path $arm 'run.json') "{`"dcsAffinity`":{`"asked`":`"0xFFF`",`"set`":`"0xFFF`",`"atMission`":`"0xFFF`",`"atClose`":`"$(if ($how -eq 'lost') { '0xFFFF' } else { '0xFFF' })`"}}"
+  Set-Content (Join-Path $arm 'DcsQvCull.log') '20:00:00.000 threads: worker placement (selective, mode 2): our threads on 0x0fcf'
+}
 if ($item -eq 'fgoffset') {
   $vb = { param($b, $g, $f) "20:00:00.000 vb spread: 5.0 s block=$b stride=256 passes=0x5 timing=35 | frames=$g | gpu frames=$g dropped=0 gbuffer_ms=3.0 billboard_ms=0.9 (36.0 draws/f) | flat time-passes=0x0 flat_ms=0.5 (5.2 passes/f) flat_billboard_ms=$f (56.0 draws/f) packed=100 (50.0/f) pack-stock=0" }
   Set-Content (Join-Path $arm 'DcsQvCull.log') @((& $vb 0 900 '9.0000'), (& $vb 911 300 '0.2000'), (& $vb 911 100 '0.2800'), (& $vb 912 200 '0.1000'))
@@ -124,11 +129,13 @@ exit $(if ($how -eq 'crash') { 5 } else { 0 })
     $o = & pwsh -NoProfile -File (Join-Path $here 'night-1221.ps1') -Trial $trial -Commit abc123 -Live (Join-Path $q 'live') -Lane $lane -Runs $runs -Repo $q -List (Join-Path $q 'levers.json') -TestReady $rf -TestEvents (Join-Path $q 'events.txt') -DcsName 'Night1221Dcs' -WaitClearSec 1 @More *>&1 | Out-String; $c = $LASTEXITCODE
     @{ out = $o; code = $c; flown = @(Get-Content (Join-Path $q 'flown.txt') -ErrorAction SilentlyContinue); sum = [string](Get-ChildItem (Join-Path $q 'live\night-1221-*.md') | Select-Object -Last 1 | Get-Content -Raw) }
   }
-  $r = Run-Queue @{}; Ok 'queue: the order, the census key' (($r.flown -join '|') -eq 'eifflight |nightgains TerrainHold/WithSkip=1|ah64hud |fgoffset |gpumap ')
+  $r = Run-Queue @{}; Ok 'queue: the order, the census key' (($r.flown -join '|') -eq 'eifflight |nightgains TerrainHold/WithSkip=1|ah64hud |gpumap |fgoffset |levers-heavy-6cores ')
+  Ok 'six cores: held, the cost, the placement line' ($r.sum -match 'DCS held to 0xFFF from start to close' -and $r.sum -match 'they COST fps; frame interval on minus off \+0\.42 ms \(\+0\.21 to \+0\.63, 10 pairs\)' -and $r.sum -match 'placement there: .*0x0fcf'); Ok 'glass cockpit: its trace is named' ($r.sum -match 'CPU trace \(gpumap\): kept')
+  $r2 = Run-Queue @{ 'levers-heavy-6cores' = 'lost' } @('-Only', 'sixcores'); Ok 'six cores: a lost affinity is said' ($r2.sum -match 'NOT HELD')
   Ok 'queue: no bench file, so ccull is named and not flown' ($r.sum -match 'bench \| no .*NOT RUN' -and $r.sum -match 'ccull-low \| no .*NOT FLOWN: the bench could not run' -and $r.code -eq 1 -and (Test-Path (Join-Path $q 'live\skip-ccull.flag'))); Ok 'queue: an empty lever list is said' ($r.sum -match 'lever slots: the list .* is empty')
   Ok 'riders: the trees per view, frame-weighted, too few frames named' ($r.sum -match 'shadows F1: flat_billboard_ms 0\.220 \(400 timed frames, 56\.0 draws a frame, 50\.0 packed\), the line is 0\.26: under it; frame generation paused' -and $r.sum -match 'shadows F2: NO DATA \(200 timed frames\)')
-  Ok 'riders: the trace is named with its path' ($r.sum -match 'CPU trace: kept, not read, 30 s, 1197.* MB, .*etw-cpu\\trace\.etl')
-  $r = Run-Queue @{ nightgains = 'notrace'; fgoffset = 'fgon' } @('-Only', 'nightgains,fgoffset'); Ok 'riders: no trace and frame generation on are said, the queue goes on' ($r.flown.Count -eq 2 -and $r.code -eq 0 -and $r.sum -match 'CPU trace: NOT CAPTURED' -and $r.sum -match 'NOT confirmed as paused')
+  Ok 'riders: the trace is named with its path' ($r.sum -match 'CPU trace \(nightgains\): kept, not read, 30 s, 1197.* MB, .*etw-cpu\\trace\.etl')
+  $r = Run-Queue @{ nightgains = 'notrace'; fgoffset = 'fgon' } @('-Only', 'nightgains,fgoffset'); Ok 'riders: no trace and frame generation on are said, the queue goes on' ($r.flown.Count -eq 2 -and $r.code -eq 0 -and $r.sum -match 'CPU trace \(nightgains\): NOT CAPTURED' -and $r.sum -match 'NOT confirmed as paused')
   $r = Run-Queue @{ eifflight = 'fail'; nightgains = 'crash' } @('-Only', 'eifflight,nightgains,gpumap'); Ok 'queue: a failed flight and a crash in the mission do not stop it and do not fly again' ($r.flown.Count -eq 3 -and $r.sum -match 'eifflight \| yes .*FAIL')
   $r = Run-Queue @{ eifflight = 'late' } @('-Only', 'eifflight,gpumap'); Ok 'queue: a start without cockpit flies once more' ($r.flown.Count -eq 3 -and $r.sum -match 'eifflight \| yes .*PASS' -and $r.code -eq 0)
   $r = Run-Queue @{ eifflight = 'nocockpit' } @('-Only', 'eifflight,gpumap'); Ok 'queue: twice without cockpit is named, then on' ($r.flown.Count -eq 3 -and $r.sum -match 'did not reach the cockpit twice .*headset not awake')

@@ -3,12 +3,16 @@
 # frame generation and DLSS 5 off, uncapped, the view still, HoldPose, the start keys of fly-r12-nightgains.ps1; each lever alone in 20 s blocks off on on off,
 # all the others at their off. Read by readout_levers.py with the block readers' own helpers. It measures time only: that the picture is the same is the lever's own proof.
 # A lever that cannot fly (its entry, a key the package does not know, a mix of censuses) is named 'LEVER NOT FLOWN' and the others fly.
-#   pwsh -NoProfile -File fly-r12-levers.ps1 -Trial <package> -Commit <sha prefix> -Scene heavy|ramp|low [-List <json>] [-PreflightOnly] [-DryRun] [-Force]
+# -Cores 6 (2026-12-21, DCS-FRAME-MAP.md lead 5; its list is night-1221-sixcores.json): DCS.exe alone is held to the first six physical cores, 12 threads, from its start. What
+# that shows: DCS and our worker placement read the process, so they see 12; the recorders' threads are a fixed number and the app writes 3 shadow helpers above 8 threads, as on
+# a real six-core processor. Not as there: the counts read from the whole PC (shader compile threads, perhaps the driver's), this processor's large cache and clock, and two
+# free cores for all other programs. So a loss here stands; no loss here proves nothing for real six cores.
+#   pwsh -NoProfile -File fly-r12-levers.ps1 -Trial <package> -Commit <sha prefix> -Scene heavy|ramp|low [-List <json>] [-Cores 6] [-PreflightOnly] [-DryRun] [-Force]
 param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][ValidateSet('heavy', 'ramp', 'low')][string]$Scene,
-  [string]$List = (Join-Path $PSScriptRoot 'night-1221-levers.json'), [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+  [string]$List = (Join-Path $PSScriptRoot 'night-1221-levers.json'), [ValidateSet(0, 6)][int]$Cores = 0, [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 . (Join-Path $PSScriptRoot 'levers-list.ps1')
-$R12Commit = $Commit; $Item = "levers-$Scene"; $Reader = 'readout_levers.py'
+$R12Commit = $Commit; $Item = "levers-$Scene$(if ($Cores) { "-${Cores}cores" })"; $Mask = $(if ($Cores) { '0x{0:X}' -f ((1L -shl (2 * $Cores)) - 1) } else { '' }); $Reader = 'readout_levers.py'
 $Out = New-OutDir $Item -Pre:$PreflightOnly -Dry:$DryRun
 $soft = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
 $Mission = @{ heavy = $Heavy; ramp = $Ramp; low = (Join-Path $Missions 'census_germany_low.miz') }[$Scene]
@@ -45,6 +49,7 @@ function New-Plan($Levers) {
 $prof = @{ frameGen = 'Off'; neuralRendering = $false; foveatedDlss = $false }
 function New-Flight($Levers) {
   $arm = New-Arm 'lv' $Mission (New-Plan $Levers) $prof 60
+  if ($Mask) { $arm | Add-Member -NotePropertyName dcsAffinity -NotePropertyValue $Mask -Force }
   $arm | Add-Member -NotePropertyName simHead -NotePropertyValue 'mode=fixed;x=0;y=0' -Force; $arm | Add-Member -NotePropertyName simHeadBase -NotePropertyValue 'origin' -Force
   $s = New-Scenario $Item "Render-thread loop and frame interval, ON minus OFF, of: $($Levers.name -join ', ') (readout_levers.py)." 'The picture; frame generation and DLSS 5; an aircraft that moves; other scenes.' @($arm) (Get-Pre $Levers) @('1 DCS start', 'keys rewritten live in the developer ini', 'FG off, DLSS 5 off') 'normal'
   foreach ($k in $prof.Keys) { $s.profileOverrides | Add-Member -NotePropertyName $k -NotePropertyValue $prof[$k] -Force }
@@ -65,6 +70,11 @@ foreach ($l in $all | Where-Object why) { Write-Host "LEVER NOT FLOWN $($l.name)
 $fly = @($all | Where-Object { -not $_.why })
 Row 'levers of the list for this scene' $(if ($fly.Count) { 'OK' } else { 'FAIL' }) "$($fly.name -join ', ')$(if ($fly.Count -lt $all.Count) { "; not flown: $(@($all | Where-Object why).name -join ', ')" })"
 Test-Tools @{ 'mission' = $Mission; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @($Reader, 'early_generic.py') @('engineini')
+if ($Mask) {
+  $cpu = @(Get-CimInstance Win32_Processor); $two = $cpu.Count -eq 1 -and $cpu[0].NumberOfLogicalProcessors -eq 2 * $cpu[0].NumberOfCores -and $cpu[0].NumberOfCores -gt $Cores
+  Row "six of this processor's cores" $(if ($two) { 'OK' } else { 'FAIL' }) "$Mask of $($cpu[0].NumberOfCores) cores, $($cpu[0].NumberOfLogicalProcessors) threads"
+  Row 'the runner holds DCS to them' $(if (Select-String -LiteralPath (Join-Path $FgDiag 'tools\run-scenario-fgdiag.ps1') -SimpleMatch 'function Set-DcsAffinity' -Quiet) { 'OK' } else { 'FAIL' }) ''
+}
 if (-not $fly.Count) { Write-Preflight $Item $Out $Trial; exit 2 }
 $s = New-Flight $fly
 $plan = Join-Path $Out 'levers-plan.json'; [IO.File]::WriteAllText($plan, (ConvertTo-Json @($fly | Select-Object name, off, on, minutes, warmSec) -Depth 6), $Utf8)
