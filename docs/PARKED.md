@@ -16,7 +16,8 @@ developer's local evidence folder, which git ignores.
 ## Merged into integ/levers-079
 
 `integ/levers-079` starts at `main` (bc45c1d3) and holds the 0.7.8-preview.2 release (`v0.7.8-preview.2`). The rows below
-left the unmerged table when their branch was merged there.
+left the unmerged table when their branch was merged there; the branches themselves are now archive tags
+([Cleanup 2026-12-21](#cleanup-2026-12-21)).
 
 | Branch | Head | Merged as |
 |---|---|---|
@@ -131,6 +132,24 @@ its own got a tag too (`archive/2026-12-13/*`), so git keeps all of them.
 
 Left: `main` (the main checkout), `r12/integ`, `perf/f9-vram-keys`, `diag/rt-measure`, `research/fable-2026-12-13`,
 `codex/building-packets`, `hermes/workspace`.
+
+### Cleanup 2026-12-21
+
+Housekeeping round (`chore/housekeeping-1221`). Every branch below was fully merged into `integ/levers-079`; each got an
+annotated tag `archive/2026-12-21/<branch with - for />` at its tip before `git branch -D`. Heads before the round:
+`artifacts/worktree-reports/branches-before-2026-12-21.txt`.
+- With their worktrees (clean, no directory links inside, idle for more than two hours; only git-ignored build output
+  was lost): `dev/empty-skip-078`, `dev/fg-offset-078`, `dev/tree-cull-078`, `dev/ccull-078`, `fix/q82-grass-settle`
+  (the five `agent-*` worktrees), `feat/diag-ofxr-summary`, `docs/hygiene-1221`, `fix/emptyskip-check-stall`,
+  `fix/flaky-timing-tests`, `docs/levers-079-records`, `fix/recover-archived`.
+- Without a worktree: `fix/cadence-deep-panels` and the five `worktree-agent-*` branches (all at the 0.7.8-preview.2
+  tip).
+- Left on purpose: the research line (`integ/research-2026-12-20`, `dev/terrain-d3d12`, `dev/tree-cull-res5`,
+  `dev/empty-skip-measure`) and `research/dlss-cost` (unmerged, see the table above); `feat/late-helmet-symbols` (its
+  worktree `fix-ihadss-trail` holds directory links); `dev/empty-items-lever`, `dev/empty-items-flight`,
+  `dev/empty-items-flight-readout` (merged, but the empty-items flight is queued and their worktrees were in use that
+  afternoon); `feat/video-ui` (merged; its worktree serves the presentation film work); `r12/cand-r12p` (`tools/live`
+  points at its worktree `r12-integ`); `codex/building-packets`, `hermes/workspace`, `research/fable-2026-12-13`.
 
 ## Planned, not built
 
