@@ -680,6 +680,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"BillboardFastReject", kNum, L"1", IV(g_cfg.billboardFastReject)},  // no app key (audit 2026-12-14 O2)
     {L"D3D", L"BillboardPinAtCreation", kNum, L"0", IV(g_cfg.billboardPinAtCreation)},  // the app writes 1 with Packed distant trees
     {L"D3D", L"TreesByLimit", kNum, L"0", IV(g_cfg.treesByLimit)},  // the app writes 3 with Packed distant trees
+    {L"D3D", L"TreeCull", kNum, L"0", IV(g_cfg.treeCull)},  // the app writes 2 with Cull hidden distant trees (on Packed distant trees)
     {L"D3D", L"TerrainPrefetch", kNum, L"0", IV(g_cfg.terrainPrefetch)},  // no app key (terrain item list read ahead)
     {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // no app key (small payload savings, one set)
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
