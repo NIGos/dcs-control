@@ -33,6 +33,8 @@ D3D	TreeCullCheck	measure only (Cull hidden distant trees: every N-th frame one 
 D3D	TreeCullLogSec	measure only (TreeCull's line period; default 10)
 D3D	EmptyItemSkipMove	Leave out empty terrain items: metres around each recorded camera its proof holds for (25-2000; default 250 ships, notes/empty-items.md)
 D3D	EmptyItemSkipLogSec	measure only (EmptyItemSkip's line period; default 10)
+D3D	EmptyItemSkipFlight	EmptyItemSkip in flight, not flown yet: default 0 ships; set by the rig flight test (fly-r12-eifflight.ps1), no app option until it passes
+D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; default 15 ships)
 D3D	ComputeCull	measure only (compute cull of the periphery terrain, step one: the observer, compute_cull_observe.h, nothing drawn differently, live); default 0 ships
 D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
