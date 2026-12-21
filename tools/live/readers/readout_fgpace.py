@@ -8,23 +8,28 @@ Writes <round>\readout-fgpace.md / .json. Exit 0 for any verdict, 2 on bad argum
 PRE-REGISTERED (written 2026-12-21, before any flight of this item). Every part is cut out by the layer's own records of the key writes (live_settings: 228 the
 mode, 1257 triple_depth_keep, 257 cold_busy_wait_us), so no clock of the rig is matched with the log for a verdict.
 
-1. pacing: `[ofxr] triple_depth_keep` (0257), fixed 3X (triple_frame_gen=1, adaptive_frame_gen=0) with the Smoothness buffer. 10 min at 0, a mission restart, 10 min at 1;
-   judged: the last 180 s before the record that ends each part. MEASUREMENTS.md #q-new-dev-ofxr-pacing.
+AMENDED 2026-12-22, before any flight: shorter parts. pacing 6 min each, the last 120 s judged: four late wakes use the depth up, and the log behind the question had two in 50 s.
+stutter 6 min each, judged on refused frames and over2x, about 5 a minute in the soaks of 12-14 and 12-17 (209 and 724 refused frames); a stall comes 0.06-0.16 times a minute
+there, so stalls and waits are reported and are no condition any more.
+
+1. pacing: `[ofxr] triple_depth_keep` (0257), fixed 3X (triple_frame_gen=1, adaptive_frame_gen=0) with the Smoothness buffer. 6 min at 0, a mission restart, 6 min at 1;
+   judged: the last 120 s before the record that ends each part. MEASUREMENTS.md #q-new-dev-ofxr-pacing.
      late  first synthetics handed over late per second (submission_timing result=1, b bits 16-31)
      real  the application's frames per second (the same record, a bits 0-15)
    GO: late >= 5 at 0 and <= 1 at 1, real at 1 no more than 0.3 below 0. IDLE: late at 0 under 1 (the fault did not come; nothing is resolved).
    NO-GO: late >= 5 at 0 and still >= 5 at 1, or late as in GO but real lower by more than 0.3. Else NOT RESOLVED.
-   INVALID: under 170 seconds of a window have a record, the layer was not at fixed 3X (latency_status result=3) in 95 % of them, or real at 0 under 28 (no scene of 30 fps).
+   INVALID: under 113 seconds of a window have a record, the layer was not at fixed 3X (latency_status result=3) in 95 % of them, or real at 0 under 28 (no scene of 30 fps).
    Pimax Service's own Missed and Discard per 30 s are reported beside it (its clock is matched by the mark behind each write, 1 s), they decide nothing.
-2. stutter: `[ofxr] cold_busy_wait_us` and `prime_busy_wait_us` (0256), both 10000 in leg 1, both 0 in leg 2, 15 min each, a mission restart between them, Auto. The entry in
+2. stutter: `[ofxr] cold_busy_wait_us` and `prime_busy_wait_us` (0256), both 10000 in leg 1, both 0 in leg 2, 6 min each, a mission restart between them, Auto. The entry in
    MEASUREMENTS.md (#q-new-dev-ofxr-stutters) had the second key at 0 throughout; both together is the order of the night of 2026-12-21, the pass lines are that entry's.
    Left out: from 1 s before each scene change to 20 s after it. Leg 2 begins behind the restart.
      wait     synthesis_busy with flag 16 (a runtime swapchain would be made again): result=2 the wait kept the frame, 1 it ran out
      refused  application frames that passed through (generation_prepare result=19 inside their xrEndFrame), a minute
      stall    an xrEndFrame of 100 ms or more in which a refused frame's runtime swapchain is made again (d3d11_bridge result=9)
      over2x   intervals between xrEndFrame entries over twice the median of the 60 around them, a minute
-   PASS: leg 1 has 2 waits or more, 90 % of them kept, and no stall, while leg 2 has a stall; refused in leg 1 at most a fifth of leg 2; over2x in leg 1 not above leg 2.
-   NOT RESOLVED: fewer than 2 waits in leg 1, or no stall in leg 2. INVALID: a leg under 10 min. Else FAIL.
+   PASS: refused in leg 1 at most a fifth of leg 2's, and over2x lower in leg 1: with the counts n1, n2 (the shorter leg's scaled to the longer's time) n2 - n1 at least
+   1.645 x sqrt(n1 + n2). FAIL: refused over that fifth, or over2x higher in leg 1 by the same measure. NOT RESOLVED: under 10 refused frames in leg 2 (nothing to stop), or
+   over2x not told apart. INVALID: a leg under 5 min.
 One bad exit of DCS is named and changes neither: both keys are judged on what the log holds before it.
 """
 import argparse, bisect, datetime as dt, glob, json, os, re, statistics, sys
@@ -35,8 +40,8 @@ import bgrule  # noqa: E402,F401  (no timing verdict on a background flight)
 import readout_fgoffset as fo  # noqa: E402
 
 ITEM = 'fgpace'
-WINDOW, FIXED3 = 180.0, 1               # s; live_settings 228's a: 1 triple_frame_gen, 2 adaptive_frame_gen, 4 native_frame_gen
-STALL_MS, MIN_LEG = 100.0, 10.0
+WINDOW, FIXED3 = 120.0, 1               # s; live_settings 228's a: 1 triple_frame_gen, 2 adaptive_frame_gen, 4 native_frame_gen
+STALL_MS, MIN_LEG = 100.0, 5.0
 OPS = ('live_settings', 'submission_timing', 'latency_status', 'scene_change', 'synthesis_busy', 'generation_prepare', 'd3d11_bridge', 'app_end_frame')
 WANT = re.compile(r' op=(?:%s) ' % '|'.join(OPS))
 
@@ -80,9 +85,9 @@ def pacing(ev):
     a, b = w
     why = 'late %s a second at 0, %s at 1; real frames %s and %s a second' % tuple('-' if x is None else '%.2f' % x for x in (a['late'], b['late'], a['real'], b['real']))
     if began[0] > a['t0']:
-        return 'INVALID', 'fixed 3X began less than 3 min before the write of 1', w
+        return 'INVALID', 'fixed 3X began less than 2 min before the write of 1', w
     for x, n in zip(w, '01'):
-        if x['seconds'] < 170 or x['fixed3'] < 0.95:
+        if x['seconds'] < 113 or x['fixed3'] < 0.95:
             return 'INVALID', 'part %s: %d s with a record, fixed 3X in %.0f %% of them; %s' % (n, x['seconds'], 100 * x['fixed3'], why), w
     if a['real'] < 28:
         return 'INVALID', 'the scene does not hold 30 fps; ' + why, w
@@ -135,10 +140,14 @@ def stutter(ev):
     why = 'per minute: at 10000 %s; at 0 %s' % (f(a), f(b))
     if min(a['minutes'], b['minutes']) < MIN_LEG:
         return 'INVALID', 'legs of %.1f and %.1f min; %s' % (a['minutes'], b['minutes'], why), [a, b]
-    if a['waits'] < 2 or not b['stalls']:
-        return 'NOT RESOLVED', ('fewer than 2 waits at 10000; ' if a['waits'] < 2 else 'no stall at 0; ') + why, [a, b]
-    good = a['kept'] >= 0.9 * a['waits'] and not a['stalls'] and a['refused'] <= b['refused'] / 5 and a['over2x'] <= b['over2x']
-    return ('PASS' if good else 'FAIL'), why, [a, b]
+    if b['refusedFrames'] < 10:
+        return 'NOT RESOLVED', 'under 10 refused frames at 0; ' + why, [a, b]
+    m = max(a['minutes'], b['minutes'])
+    n1, n2 = a['over2x'] * m, b['over2x'] * m
+    line = 1.645 * (n1 + n2) ** 0.5
+    if a['refused'] > b['refused'] / 5 or (n1 > n2 and n1 - n2 >= line):
+        return 'FAIL', why, [a, b]
+    return ('PASS' if n2 > n1 and n2 - n1 >= line else 'NOT RESOLVED'), why, [a, b]
 
 
 SRV = re.compile(r'\[(\d\d-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)\].*?fps:\(a:([\d.]+).*?Missed:\(a:(\d+).*?Discard:\(a:(\d+)')

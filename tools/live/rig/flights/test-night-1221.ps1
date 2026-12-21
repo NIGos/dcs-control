@@ -80,6 +80,25 @@ def run(save, said):
         t = re.sub(r'water skip: \[Water\] SkipHiddenWater=(\d) .*', lambda m: 'config: ini reloaded at 00:00:00.000, keys changed: Water.SkipHiddenWater %s->%s (1 keys, 0 engine)' % ((0, 3) if m[1] == '3' else (3, 0)) if said else 'x', t)
         open(f, 'w').write(t); tl = rb.timed(arm, rb.lines(f)); tm = [(a, l) for a, l in tl if 'perf: ' in l or 'small exact2' in l]
         g = rl.read_lever(arm, tl, tm, rb.marks(arm), dict(name='ws', off={'Water/SkipHiddenWater': '0'}, on={'Water/SkipHiddenWater': '3'})); return g['verdict'], g['rt']['n'], g['rt']['mean']
+def cull(gb, cut, noise=0.0):
+    with tempfile.TemporaryDirectory() as d:
+        arm = tn.write(d, ws=0.0, noise=0.03); f = os.path.join(arm, 'DcsQvCull.log'); out, on, i = [], True, 0
+        for l in open(f).read().splitlines():
+            m = re.search(r'water skip: \[Water\] SkipHiddenWater=(\d) ', l)
+            if m:
+                on = m[1] == '3'; out.append(l[:13] + 'config: ini reloaded at 00:00:00.000, keys changed: D3D.ComputeCull %s->%s (1 keys, 0 engine)' % ((0, 3) if on else (3, 0)))
+            elif 'water skip' not in l:
+                out.append(l)
+            if ' perf: ' in l:
+                if not out[-1].startswith('x') and i == 0:
+                    out.insert(0, l[:13] + 'config: ini reloaded at 00:00:00.000, keys changed: D3D.ComputeCull 3->0 (1 keys, 0 engine)'); on = False
+                i += 1; out.append(l[:13] + 'vb spread: 2.0 s block=0 stride=0 passes=0x5 timing=1 | x | gpu frames=90 (dropped 0) gbuffer_ms=%.4f (6.00 passes/f)' % (4 + gb * on + noise * (-1) ** (i // 9)))
+                if on:
+                    out.append(l[:13] + 'compute cull lever window: v=1 mode=3 sec=2.0 frames=100 seen_tris=1 offered_tris=1 culled_list_tris=1 replaced_draws=%.1f replaced_tris=1' % cut)
+        open(f, 'w').write('\n'.join(out) + '\n'); tl = rb.timed(arm, rb.lines(f)); tm = [(a, l) for a, l in tl if 'perf: ' in l or 'small exact2' in l]
+        g = rl.read_lever(arm, tl, tm, rb.marks(arm), dict(name='ws', judge='gbuffer', at={'D3D/ComputeCull': '3'}, off={'D3D/ComputeCull': '0'}, on={'D3D/ComputeCull': '3'})); return g['verdict'], g['gb']['n'], g['why']
+for n, a, want in (('cull saves GPU', (-0.3, 140), ('GO', 8)), ('cull saves too little', (-0.02, 140), ('NO-GO', 8)), ('cull in the noise', (-0.15, 140, 0.8), ('OPEN', 8)), ('cull never drew', (-0.3, 0), ('OPEN', 0))):
+    v = cull(*a); print('ok' if v[:2] == want else 'BAD', n, v)
 for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), ('NO-GO', 8)), ('never taken', (-0.4, False), ('OPEN', 0))):
     v = run(*a); print('ok' if v[:2] == want else 'BAD', n, v)
 '@)
@@ -91,6 +110,21 @@ for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), 
   $x = @(Read-Levers $f $pay); Ok 'list: every entry comes back' ($x.Count -eq 6); Ok 'list: a good entry flies' (-not $x[0].why -and $x[0].cycles -eq 3)
   Ok 'list: scene, keys, unknown key, no difference, twice are named' ($x[1].why -match 'scene' -and $x[2].why -match 'same keys' -and $x[3].why -match 'does not know' -and $x[4].why -match 'the same.*minutes' -and $x[5].why -match 'twice')
   Ok 'list: missing or broken is an entry with a reason' ((Read-Levers (Join-Path $T 'no.json')).why -match 'not there' -and $(Set-Content $f '{'; (Read-Levers $f).why) -match 'cannot be read')
+
+  # tonight's own list as steps: every block finds its own keys at its value and all others at rest, and the cull is on when DCS starts
+  $own = @(Read-Levers (Join-Path $here 'night-1221-levers.json')); Ok 'own list: entries, cycles' ((($own | ForEach-Object { "$($_.scene)/$($_.name)/$($_.cycles)" }) -join ' ') -eq 'heavy/all/3 heavy/itemsview/4 heavy/lateruns/8 ramp/cascadenear/4 low/ccull/6' -and -not @($own.why -ne '').Count)
+  $walk = {
+    param($Levers)
+    function Step($T, $H) { @{ type = $T } + $H }; function Mark($L, $S) { @{ type = 'mark'; label = $L }; @{ type = 'wait'; seconds = $S } }; function KeyStep($S, $H) { @{ type = 'keys'; sec = $S; set = $H } }; function Lead { }; $Item = 'x'
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $here 'fly-r12-levers.ps1'), [ref]$null, [ref]$null); foreach ($n0 in 'Get-Set', 'Get-Rest', 'New-Plan') { . ([scriptblock]::Create($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $n0 }, $true).Extent.Text)) }
+    $now = Get-Rest $Levers -AtStart; $rest = Get-Rest $Levers; $out = @("start $($now.'D3D/ComputeCull')"); $sec = 0
+    foreach ($x in New-Plan $Levers) {
+      if ($x.type -eq 'keys') { foreach ($k in $x.set.Keys) { $now["$($x.sec)/$k"] = $x.set[$k] } } elseif ($x.type -eq 'wait') { $sec += $x.seconds }
+      elseif ($x.type -eq 'mark' -and $x.label -match '^(\w+) \d+ (on|off)$') { $l = $Levers | Where-Object name -eq $Matches[1]; $w = $l.($Matches[2]); foreach ($k in $now.Keys) { $v = $(if ($null -ne $w.$k) { $w.$k } else { $rest[$k] }); if ($now[$k] -ne $v) { $out += "$($x.label): $k is $($now[$k])" } } }
+    }
+    "$($out -join '; '); $sec s"
+  }
+  $h = & $walk @($own | Where-Object scene -eq 'heavy'); $lo = & $walk @($own | Where-Object scene -eq 'low'); Ok "own list: every block has its keys (heavy: $h; low: $lo)" ($h -match '^start ; \d+ s$' -and $lo -match '^start 3; \d+ s$')
 
   # the queue, with flights that only write what a flight writes
   $q = Join-Path $T 'q'; $lane = Join-Path $q 'lane'; $runs = Join-Path $q 'runs'; $trial = Join-Path $q 'pkg'; foreach ($d in $lane, $runs, (Join-Path $trial 'files\components\dcsqvcull')) { [void](New-Item -ItemType Directory $d) }
@@ -129,10 +163,10 @@ exit $(if ($how -eq 'crash') { 5 } else { 0 })
     $o = & pwsh -NoProfile -File $script:queue -Trial $trial -Commit abc123 -Live (Join-Path $q 'live') -Lane $lane -Runs $runs -Repo $q -List (Join-Path $q 'levers.json') -TestReady $rf -TestEvents (Join-Path $q 'events.txt') -DcsName 'Night1221Dcs' -WaitClearSec 1 @More *>&1 | Out-String; $c = $LASTEXITCODE
     @{ out = $o; code = $c; flown = @(Get-Content (Join-Path $q 'flown.txt') -ErrorAction SilentlyContinue); sum = [string](Get-ChildItem (Join-Path $q 'live\night-1221-*.md') | Select-Object -Last 1 | Get-Content -Raw) }
   }
-  $r = Run-Queue @{}; Ok 'queue: the order, the census key' (($r.flown -join '|') -eq 'eifflight |nightgains TerrainHold/WithSkip=1|ah64hud |gpumap |fgoffset |levers-heavy-6cores |fgpace |fgring first')
+  $r = Run-Queue @{}; Ok 'queue: the order, the census key' (($r.flown -join '|') -eq 'eifflight |ah64hud |nightgains TerrainHold/WithSkip=1|fgpace |gpumap |fgoffset |levers-heavy-6cores |fgring first' -and $r.out -match '(?s)fgpace [^\n]*\n[^\n]*the core ends here: \d+ min[^\n]*\n[^\n]*gpumap .*sps ')
   Ok 'six cores: held, the cost, the placement line' ($r.sum -match 'DCS held to 0xFFF from start to close' -and $r.sum -match 'they COST fps; frame interval on minus off \+0\.42 ms \(\+0\.21 to \+0\.63, 10 pairs\)' -and $r.sum -match 'placement there: .*0x0fcf'); Ok 'glass cockpit: its trace is named' ($r.sum -match 'CPU trace \(gpumap\): kept')
   $r2 = Run-Queue @{ 'levers-heavy-6cores' = 'lost' } @('-Only', 'sixcores'); Ok 'six cores: a lost affinity is said' ($r2.sum -match 'NOT HELD')
-  Ok 'queue: no bench file, so ccull is named and not flown' ($r.sum -match 'bench \| no .*NOT RUN' -and $r.sum -match 'ccull-low \| no .*NOT FLOWN: the bench could not run' -and $r.code -eq 1 -and (Test-Path (Join-Path $q 'live\skip-ccull.flag'))); Ok 'queue: an empty lever list is said' ($r.sum -match 'lever slots: the list .* is empty')
+  Ok 'queue: no bench file, so ccull is named and not flown' ($r.sum -match 'bench \| no .*NOT RUN' -and $r.sum -match 'ccull-lever \| no .*NOT FLOWN: the bench could not run' -and $r.code -eq 1 -and (Test-Path (Join-Path $q 'live\skip-ccull.flag'))); Ok 'queue: an empty lever list is said' ($r.sum -match 'lever slots: the list .* is empty')
   Ok 'riders: the trees per view, frame-weighted, too few frames named' ($r.sum -match 'shadows F1: flat_billboard_ms 0\.220 \(400 timed frames, 56\.0 draws a frame, 50\.0 packed\), the line is 0\.26: under it; frame generation paused' -and $r.sum -match 'shadows F2: NO DATA \(200 timed frames\)')
   Ok 'riders: the trace is named with its path' ($r.sum -match 'CPU trace \(nightgains\): kept, not read, 30 s, 1197.* MB, .*etw-cpu\\trace\.etl')
   $r = Run-Queue @{ nightgains = 'notrace'; fgoffset = 'fgon' } @('-Only', 'nightgains,fgoffset'); Ok 'riders: no trace and frame generation on are said, the queue goes on' ($r.flown.Count -eq 2 -and $r.code -eq 0 -and $r.sum -match 'CPU trace \(nightgains\): NOT CAPTURED' -and $r.sum -match 'NOT confirmed as paused')
@@ -140,39 +174,32 @@ exit $(if ($how -eq 'crash') { 5 } else { 0 })
   $r = Run-Queue @{ eifflight = 'late' } @('-Only', 'eifflight,gpumap'); Ok 'queue: a start without cockpit flies once more' ($r.flown.Count -eq 3 -and $r.sum -match 'eifflight \| yes .*PASS' -and $r.code -eq 0)
   $r = Run-Queue @{ eifflight = 'nocockpit' } @('-Only', 'eifflight,gpumap'); Ok 'queue: twice without cockpit is named, then on' ($r.flown.Count -eq 3 -and $r.sum -match 'did not reach the cockpit twice .*headset not awake')
   $r = Run-Queue @{ eifflight = 'refused' } @('-Only', 'eifflight,gpumap'); Ok 'queue: refused by its pre-flight: named, no second try' ($r.flown.Count -eq 2 -and $r.sum -match 'eifflight \| no .*FAIL payload')
-  $r = Run-Queue @{ nightgains = 'notback' }; Ok 'queue: the PC not put back stops it' ($r.flown.Count -eq 2 -and $r.code -eq 2 -and $r.sum -match 'did not put the PC back' -and $r.sum -match 'gpumap .*the night was stopped')
-  $r = Run-Queue @{ nightgains = 'bluescreen' }; Ok 'queue: a driver event stops it for good' ($r.flown.Count -eq 2 -and $r.code -eq 2 -and $r.sum -match 'STOPPED: 1 new driver event')
+  $r = Run-Queue @{ nightgains = 'notback' }; Ok 'queue: the PC not put back stops it' ($r.flown.Count -eq 3 -and $r.code -eq 2 -and $r.sum -match 'did not put the PC back' -and $r.sum -match 'gpumap .*the night was stopped')
+  $r = Run-Queue @{ nightgains = 'bluescreen' }; Ok 'queue: a driver event stops it for good' ($r.flown.Count -eq 3 -and $r.code -eq 2 -and $r.sum -match 'STOPPED: 1 new driver event')
   $r = Run-Queue @{} @() 'UnrealEditor is running: Unreal is open'; Ok 'queue: a program in the way: no start, named' ($r.flown.Count -eq 0 -and $r.code -eq 3 -and $r.sum -match 'UnrealEditor')
   $r = Run-Queue @{} @('-StopAt', (Get-Date).AddMinutes(15).ToString('HH:mm'), '-Only', 'eifflight,ah64hud'); Ok 'queue: -StopAt leaves out what would end later, named' (($r.flown -join '|') -eq 'ah64hud ' -and $r.sum -match 'after -StopAt')
   # the bench's word opens and closes the ccull flights; the flag is back behind them
   $bd = Join-Path $q 'native\dcsqvcull\tools\compute_cull_bench'; [void](New-Item -ItemType Directory $bd); $te = Join-Path $q 'artifacts\native\dcsqvcull\test'; [void](New-Item -ItemType Directory $te); Set-Content (Join-Path $te 'test_main.exe') 'x'
-  foreach ($w in @(@(0.70, 2), @(0.80, 0))) {
-    Set-Content (Join-Path $bd 'run-observer-perf.ps1') "param(`$Exe, `$Log, `$WaitSec) foreach (`$t in 'cold', 'warm') { foreach (`$n in 1..3) { `"ccull perf: DCS mix, split filter, 9 model draws first, as flown 12-16 `$t run `${n}: own clock 0.0400 ms a frame (worst`"; `"ccull perf: DCS mix, split filter, 9 model draws first, small-draw skip `$t run `${n}: own clock $((0.04 * $w[0]).ToString('0.0000', [Globalization.CultureInfo]::InvariantCulture)) ms a frame (worst`" } }; exit 0"
-    $r = Run-Queue @{} @('-Only', 'bench,ccull-low,ccull-heavy,ccull-lever'); Ok "queue: bench ratio $($w[0]): $($w[1]) ccull flights, the flag is back" ($r.flown.Count -eq $w[1] -and (Test-Path (Join-Path $q 'live\skip-ccull.flag')) -and -not (Test-Path (Join-Path $q 'live\skip-ccull.flag.night-1221')))
-  }
-  Set-Content (Join-Path $bd 'run-observer-perf.ps1') ((Get-Content (Join-Path $bd 'run-observer-perf.ps1') -Raw) -replace 'own clock 0\.0320', 'own clock 0.0280')
-  $r = Run-Queue @{ 'ccull-heavy' = 'fail' } @('-Only', 'bench,ccull-low,ccull-heavy,ccull-lever'); Ok 'queue: the lever flies only behind two PASSes of its observer' ($r.flown.Count -eq 2 -and $r.sum -match 'ccull-lever \| no .*both must PASS')
-  # the bench block: limits, gates, the plan's cut
   $exe2 = Join-Path $q 'tm.cmd'; $tm = { param($Hw) Set-Content $exe2 "@echo off`r`nif defined QV_DLSS_VALIDATE_ONLY (echo   dlss rig: hardware device x& echo   d3d11 on a compute UAV bind: the OM target unbound in 3 of 4 x& exit /b 0)`r`nif not defined QV_CCULL_HW exit /b 9`r`necho      200 views: $Hw differ`r`nif not $Hw==0 (echo FAIL images& echo 1 failure^(s^), 0 skipped& exit /b 1)`r`necho 0 failure^(s^), 0 skipped" }
-  Set-Content (Join-Path $bd 'run-observer-perf.ps1') ((Get-Content (Join-Path $bd 'run-observer-perf.ps1') -Raw))
-  foreach ($w in @(@(0, 3), @(2, 2))) { & $tm $w[0]; $r = Run-Queue @{} @('-TestExe', $exe2, '-Only', 'bench,cullhw,w10,ccull-low,ccull-heavy,ccull-lever'); Ok "queue: $($w[0]) views differ on this GPU: $($w[1]) ccull flights" ($r.flown.Count -eq $w[1] -and $r.sum -match 'w10 \| bench .*unbound in 3 of 4 on the real GPU; no check failed' -and ($w[0] -eq 0 -or $r.sum -match 'ccull-lever \| no .*image test on this GPU failed \(FAIL images')) }
-  $r = Run-Queue @{} @('-TestExe', $exe2, '-Only', 'bench,ccull-low,ccull-heavy,ccull-lever'); Ok 'queue: without the image test the lever does not fly' ($r.flown.Count -eq 2 -and $r.sum -match 'image test on this GPU has not run')
+  [IO.File]::WriteAllBytes((Join-Path $trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'), [Text.Encoding]::Unicode.GetBytes("KeyA`0ComputeCull`0"))
+  $script:levers = '{"levers":[{"name":"a1","scene":"low","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4},{"name":"cc","scene":"low","off":{"D3D/ComputeCull":"0"},"on":{"D3D/ComputeCull":"3"},"minutes":4,"start":{"D3D/ComputeCull":"3"}}]}'
+  foreach ($w in @(@(0.70, 0, 'ccull-lever-low |levers a1+cc', ''), @(0.80, 0, 'levers a1', 'ratio is 0\.800, above 0\.75'), @(0.70, 2, 'levers a1', 'image test on this GPU failed \(FAIL images'), @(0.70, -1, 'levers a1', 'image test on this GPU has not run'))) {
+    Set-Content (Join-Path $bd 'run-observer-perf.ps1') "param(`$Exe, `$Log, `$WaitSec) foreach (`$t in 'cold', 'warm') { foreach (`$n in 1..3) { `"ccull perf: DCS mix, split filter, 9 model draws first, as flown 12-16 `$t run `${n}: own clock 0.0400 ms a frame (worst`"; `"ccull perf: DCS mix, split filter, 9 model draws first, small-draw skip `$t run `${n}: own clock $((0.04 * $w[0]).ToString('0.0000', [Globalization.CultureInfo]::InvariantCulture)) ms a frame (worst`" } }; exit 0"
+    & $tm $w[1]; $r = Run-Queue @{} @('-TestExe', $exe2, '-Only', "bench,$(if ($w[1] -ge 0) { 'cullhw,' })w10,ccull-lever,levers-low")
+    Ok "queue: bench ratio $($w[0]), $($w[1]) views differ (-1: not run): $($w[2]); the flag is back" (($r.flown -join '|') -eq $w[2] -and $r.sum -match 'w10 \| bench .*unbound in 3 of 4 on the real GPU; no check failed' -and (-not $w[3] -or ($r.sum -match "ccull-lever \| no .*$($w[3])" -and $r.sum -match "LEVER NOT FLOWN cc: .*$($w[3])")) -and (Test-Path (Join-Path $q 'live\skip-ccull.flag')) -and -not (Test-Path (Join-Path $q 'live\skip-ccull.flag.night-1221')))
+  }
+  $script:levers = '{"levers":[]}'
   $sd = Join-Path $q 'native\dcsqvcull\tools\sps_bench'; $sx = Join-Path $q 'sps-bench'; [void](New-Item -ItemType Directory $sd, $sx); foreach ($x in 'sps_bench.exe', 'low_f2.sps', 'low_f1.sps', 'ramp_f2.sps', 'ramp_f1.sps') { Set-Content (Join-Path $sx $x) 'x' }
   $sps = { param($Save, $Code) Set-Content (Join-Path $sd 'run.ps1') "param(`$Dir, `$Scenes, `$WaitSec) foreach (`$p in 'lr', 'pf') { foreach (`$x in `$Scenes -split ',') { `"== `$x, pair `$p, offset 1`"; 'X      2.0000   2.1000   +$Save [+0.0000, +0.9000]     0.1000'; 'X0     2.0000   2.1000   +0.0100 [+0.0000, +0.9000]     0.1000' } }; exit $Code" }
-  $script:levers = '{"levers":[{"name":"a1","scene":"low","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4},{"name":"stereo","scene":"low","off":{"D3D/StereoTerrain":"0"},"on":{"D3D/StereoTerrain":"1"},"minutes":4,"start":{"D3D/StereoTerrainArm":"1"}}]}'
-  [IO.File]::WriteAllBytes((Join-Path $trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'), [Text.Encoding]::Unicode.GetBytes("KeyA`0StereoTerrain`0StereoTerrainArm`0ComputeCull`0"))
-  & $sps '0.0100' 0; $r = Run-Queue @{} @('-Only', 'sps,levers-low'); Ok 'queue: a sound sps_bench lets stereo fly; far from the line the ramp scenes are left out' (($r.flown -join '|') -eq 'levers a1+stereo' -and $r.sum -match 'ramp scenes left out')
-  $st = { param($Mean, $Up, $Merged) $d = Join-Path $q 'st'; [void](New-Item -ItemType Directory (Join-Path $d 'rig\a') -Force); Set-Content (Join-Path $d 'readout-levers.json') "{`"levers`":[{`"name`":`"stereo`",`"gpu`":{`"mean`":$Mean,`"dn`":-0.9,`"up`":$Up}}]}"; Set-Content (Join-Path $d 'rig\a\DcsQvCull.log') "x stereo terrain: TIMING ONLY, the right eye is wrong. frames=1000 merged=$Merged laid=1 per frame: drawn=1.0 skipped=1.0 stock_right=0.0; rebound=0 replaced=0 dead=0 stood aside:"; $notes = [Collections.Generic.List[string]]::new(); Add-Extra 'levers-low' @(Get-Item $d) @(); "$notes" }
-  $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $here 'night-1221.ps1'), [ref]$null, [ref]$null); . ([scriptblock]::Create($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Add-Extra' }, $true).Extent.Text))
-  Ok 'stereo note: GO, OPEN, NO-GO, and no word when it merged too little' ((& $st -0.3 -0.2 1000) -match ': GO;' -and (& $st -0.3 -0.05 1000) -match ': OPEN;' -and (& $st -0.05 0.1 1000) -match ': NO-GO;' -and (& $st -0.3 -0.2 900) -match 'DOES NOT COUNT, merged in 900 of 1000')
+  & $sps '0.0100' 0; $r = Run-Queue @{} @('-Only', 'sps'); Ok 'queue: sps_bench far from the line: the ramp scenes are left out' ($r.sum -match 'ramp scenes left out' -and $r.code -eq 0)
   & $sps '0.2500' 0; $r = Run-Queue @{} @('-Only', 'sps'); Ok 'queue: near the line the ramp scenes run too' ($r.sum -match 'the ramp scenes too')
-  & $sps '0.0100' 7; $r = Run-Queue @{} @('-Only', 'sps,levers-low'); Ok 'queue: a crashed sps_bench: stereo is left out and named, the other lever flies' (($r.flown -join '|') -eq 'levers a1' -and $r.sum -match 'LEVER NOT FLOWN stereo: sps_bench did not end soundly \(exit 7')
-  Set-Content (Join-Path $sd 'run.ps1') "Add-Content '$(Join-Path $q 'events.txt')' `"`$((Get-Date).ToString('o')) driver event, nvlddmkm 153`"; exit 0"; $r = Run-Queue @{} @('-Only', 'sps,levers-low,gpumap'); Ok 'queue: a driver event in a bench is named, stereo stays out, the queue goes on' (($r.flown -join '|') -eq 'levers a1|gpumap ' -and $r.sum -match 'LEVER NOT FLOWN stereo: sps_bench: \d new driver event')
+  & $sps '0.0100' 7; $r = Run-Queue @{} @('-Only', 'sps'); Ok 'queue: a crashed sps_bench is named' ($r.sum -match 'NOT SOUND: exit 7')
+  Set-Content (Join-Path $sd 'run.ps1') "Add-Content '$(Join-Path $q 'events.txt')' `"`$((Get-Date).ToString('o')) driver event, nvlddmkm 153`"; exit 0"; Set-Content (Join-Path $q 'native\dcsqvcull\tools\compute_cull_bench\run-observer-perf.ps1') (Get-Content (Join-Path $sd 'run.ps1')); $r = Run-Queue @{} @('-Only', 'bench,gpumap'); Ok 'queue: a driver event in a bench is named, the queue goes on' (($r.flown -join '|') -eq 'gpumap ' -and $r.sum -match 'ATTENTION: \d new driver event')
   Set-Content (Join-Path $sd 'run.ps1') 'Start-Process ping.exe "-n 61 127.0.0.77" -NoNewWindow -Wait'; $nq = (Get-Content (Join-Path $here 'night-1221.ps1') -Raw) -replace "(sps = @\{[^}]*limit = )15", '${1}0.05'; $np = Join-Path $here 'night-1221-limit-test.ps1'; [IO.File]::WriteAllText($np, $nq)
-  try { $script:queue = $np; $r = Run-Queue @{} @('-Only', 'sps,gpumap') } finally { $script:queue = Join-Path $here 'night-1221.ps1'; Remove-Item $np }
+  try { $script:queue = $np; $r = Run-Queue @{} @('-Only', 'gpumap,sps') } finally { $script:queue = Join-Path $here 'night-1221.ps1'; Remove-Item $np }
   Ok 'queue: a bench that hangs is ended at its limit with what it started, the queue goes on' ($r.sum -match 'ENDED after its limit' -and $r.flown.Count -eq 1 -and -not @(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -match '127\.0\.0\.77' }).Count)
   $script:levers = '{"levers":[]}'; $script:ring = 2; $r = Run-Queue @{} @('-Only', 'fgoffset,fgring'); Ok 'queue: an fgoffset start that cannot stand for the 0: fgring flies both, said' (($r.flown -join '|') -eq 'fgoffset |fgring ' -and $r.sum -match 'both are flown'); $script:ring = 1
-  $r = Run-Queue @{} @('-StopAt', (Get-Date).AddMinutes(45).ToString('HH:mm'), '-Only', 'eifflight,fgpace,fgring'); Ok 'queue: the plan shows the cut; behind it only what fits' ($r.out -match '(?s)over at.*eifflight.*-StopAt \d\d:\d\d cuts here.*fgpace .*cut' -and ($r.flown -join '|') -eq 'eifflight |fgpace pacing|fgring ' -and $r.sum -match 'pacing alone')
+  $r = Run-Queue @{} @('-StopAt', (Get-Date).AddMinutes(34).ToString('HH:mm'), '-Only', 'eifflight,fgpace,fgring'); Ok 'queue: the plan shows the cut; behind it only what fits' ($r.out -match '(?s)over at.*eifflight.*-StopAt \d\d:\d\d cuts here.*fgpace .*cut' -and ($r.flown -join '|') -eq 'eifflight |fgpace pacing|fgring ' -and $r.sum -match 'pacing alone')
   Set-Content $f '{"levers":[{"name":"st","scene":"low","off":{"D3D/StereoTerrain":"0"},"on":{"D3D/StereoTerrain":"1"},"minutes":4},{"name":"cc","scene":"low","off":{"D3D/ComputeCull":"0"},"on":{"D3D/ComputeCull":"3"},"minutes":4},{"name":"cd","scene":"heavy","off":{"D3D/ComputeCull":"1"},"on":{"D3D/ComputeCull":"3"},"start":{"D3D/ComputeCull":"1"},"minutes":4}]}'
   $x = @(Read-Levers $f); Ok 'list: the compute cull must be on at the start and never shares one with stereo' ($x[0].why -match 'stands aside' -and $x[1].why -match 'when DCS starts' -and -not $x[2].why)
   $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $here 'night-1221.ps1'), [ref]$null, [ref]$null); foreach ($n0 in 'Read-FlowScore', 'Get-FlowVerdict') { . ([scriptblock]::Create($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $n0 }, $true).Extent.Text)) }

@@ -3,6 +3,8 @@
 # frame generation and DLSS 5 off, uncapped, the view still, HoldPose, the start keys of fly-r12-nightgains.ps1; each lever alone in 20 s blocks off on on off,
 # all the others at their off. Read by readout_levers.py with the block readers' own helpers. It measures time only: that the picture is the same is the lever's own proof.
 # A lever that cannot fly (its entry, a key the package does not know, a mix of censuses) is named 'LEVER NOT FLOWN' and the others fly.
+# 2026-12-22: before each lever its own off keys are written, all others go to their rest (the first entry's off value); so a key may be off for one lever and on in both
+# sides of the next (EmptyItemSkip), and one that must be there when DCS starts (ComputeCull=3: the terrain's shaders are recorded) is at 0 before its first block.
 # -Cores 6 (2026-12-21, DCS-FRAME-MAP.md lead 5; its list is night-1221-sixcores.json): DCS.exe alone is held to the first six physical cores, 12 threads, from its start. What
 # that shows: DCS and our worker placement read the process, so they see 12; the recorders' threads are a fixed number and the app writes 3 shadow helpers above 8 threads, as on
 # a real six-core processor. Not as there: the counts read from the whole PC (shader compile threads, perhaps the driver's), this processor's large cache and clock, and two
@@ -24,7 +26,7 @@ function Get-Pre($Levers) {
   $cum = Get-Content -LiteralPath (Join-Path $Live 'block5\cum_heavy.json') -Raw | ConvertFrom-Json
   $d3d = [ordered]@{}; foreach ($p in $cum.engineIniPre.D3D.PSObject.Properties) { $d3d[$p.Name] = [string]$p.Value }
   foreach ($n in 'TreesByLimit', 'TerrainPrefetch', 'TerrainPrefetchSpanSec', 'TreeCull', 'ComputeCull', 'EmptyItemSkip', 'EmptyItemSkipFlight') { $d3d[$n] = '0' }
-  $d3d['SmallExactLogSec'] = '2'; $d3d['ShaderFast'] = '3'; $d3d['ChainFast'] = '7'
+  $d3d['SmallExactLogSec'] = '2'; $d3d['EmptyItemSkipLogSec'] = '5'; $d3d['ShaderFast'] = '3'; $d3d['ChainFast'] = '7'
   $rtm = [ordered]@{}; foreach ($p in $cum.engineIniPre.RtMeasure.PSObject.Properties) { $rtm[$p.Name] = [string]$p.Value }
   foreach ($n in 'EmptyOracle', 'EmptyOracleDump', 'EmptyItemsCount', 'EmptyItemsSkip', 'EmptySkip', 'EmptySkip2') { $rtm[$n] = '0' }
   $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10'; StatsIntervalSec = '10'; RecorderDetail = '0' }
@@ -32,13 +34,23 @@ function Get-Pre($Levers) {
     Suite = [ordered]@{ HoldPose = '1'; PoseRotateDps = '0'; BenchParallelUpload = '0'; BenchDirectUpload = '0'; DirectUploadVerify = '0'; DirectUploadCount = '0'; CbShareCount = '0' }
     Governor = [ordered]@{ Enabled = '0' }; Water = [ordered]@{ SkipHiddenWater = '0' }; D3D = $d3d; RtMeasure = $rtm
     Diag = [ordered]@{ TerrainItems = '0'; TerrainItemsScope = '0'; ShaderCatalog = '0' }; TerrainHold = [ordered]@{ On = '0'; WithSkip = '0' }; OwnCensus = [ordered]@{ On = '0' } }
-  foreach ($set in @($Levers | ForEach-Object start) + @($Levers | ForEach-Object off)) { foreach ($p in $set.PSObject.Properties) { $sec, $key = $p.Name -split '/'; if (-not $pre.Contains($sec)) { $pre[$sec] = [ordered]@{} }; $pre[$sec][$key] = [string]$p.Value } }
+  $r = Get-Rest $Levers -AtStart; foreach ($n in $r.Keys) { $sec, $key = $n -split '/'; if (-not $pre.Contains($sec)) { $pre[$sec] = [ordered]@{} }; $pre[$sec][$key] = $r[$n] }
   $pre
 }
+# Every key of the list -> its value outside its lever's turn (the first off that names it, else its start value), and -> its value when DCS starts.
+function Get-Rest($Levers, [switch]$AtStart) {
+  $r = [ordered]@{}; foreach ($set in @($Levers | ForEach-Object off) + @($Levers | ForEach-Object start)) { foreach ($p in $set.PSObject.Properties) { if (-not $r.Contains($p.Name)) { $r[$p.Name] = [string]$p.Value } } }
+  if ($AtStart) { foreach ($set in @($Levers | ForEach-Object start)) { foreach ($p in $set.PSObject.Properties) { $r[$p.Name] = [string]$p.Value } } }
+  $r
+}
 function New-Plan($Levers) {
+  $cur = Get-Rest $Levers -AtStart
   $st = @(Lead) + @(Mark 'settle' 25) + @(Step 'watchdog' @{ item = $Item; reader = '@@LIVE@@\early_generic.py' })
   foreach ($l in $Levers) {
-    $st += Mark "$($l.name) start" 8; $k = 0
+    $to = Get-Rest $Levers; $own = $false; foreach ($p in $l.off.PSObject.Properties) { $to[$p.Name] = [string]$p.Value }
+    $x = [ordered]@{}; foreach ($n in $to.Keys) { if ($cur[$n] -ne $to[$n]) { $x[$n] = $to[$n]; if ($n -in $l.off.PSObject.Properties.Name) { $own = $true } } }; $cur = $to
+    $st += Step 'mark' @{ label = "$($l.name) start" }; if ($x.Count) { $st += @(Get-Set ([pscustomobject]$x)) }
+    $st += Step 'wait' @{ seconds = $(if ($own) { [Math]::Max(8, $l.warmSec + 10) } else { 8 }) }; $k = 0
     for ($c = 0; $c -lt $l.cycles; $c++) {
       $st += Mark "$($l.name) $((++$k)) off" 20; $st += @(Get-Set $l.on); if ($l.warmSec) { $st += Mark "$($l.name) warm" $l.warmSec }
       $st += Mark "$($l.name) $((++$k)) on" 20; $st += Mark "$($l.name) $((++$k)) on" 20; $st += @(Get-Set $l.off); $st += Mark "$($l.name) $((++$k)) off" 20
@@ -60,11 +72,13 @@ Test-Machine $soft
 $t = Test-Trial $Trial @()
 # each lever alone through mix.ps1 first, so that one wrong entry does not ground the others
 foreach ($l in $all | Where-Object { -not $_.why }) { $m = @(Test-Mix (New-Flight @($l) | ConvertTo-Json -Depth 20 | ConvertFrom-Json) | ForEach-Object { $_ }); if ($m.Count) { $l.why = $m -join '; ' } }
-# its start and off keys belong to the whole start: two levers that want another value there cannot share it
+# its start keys belong to the whole start: two levers that want another value there, or a start key that is another lever's off with another value, cannot share it
 $put = @{}; foreach ($l in $all | Where-Object { -not $_.why }) {
-  $mine = @(@($l.start.PSObject.Properties) + @($l.off.PSObject.Properties) | Where-Object { $_ })
-  foreach ($p in $mine) { if ($put.ContainsKey($p.Name) -and $put[$p.Name].v -ne [string]$p.Value) { $l.why = "$($p.Name)=$($p.Value) at the start, but $($put[$p.Name].n) wants $($put[$p.Name].v)" } }
-  if (-not $l.why) { foreach ($p in $mine) { $put[$p.Name] = @{ v = [string]$p.Value; n = $l.name } } }
+  foreach ($p in @($l.start.PSObject.Properties | Where-Object { $_ })) {
+    if ($put.ContainsKey($p.Name) -and $put[$p.Name].v -ne [string]$p.Value) { $l.why = "$($p.Name)=$($p.Value) at the start, but $($put[$p.Name].n) wants $($put[$p.Name].v)" }
+    $o = @($all | Where-Object { -not $_.why -and $_.name -ne $l.name -and $null -ne $_.off.($p.Name) -and [string]$_.off.($p.Name) -ne [string]$p.Value }); if ($o.Count) { $l.why = "$($p.Name)=$($p.Value) at the start, but $($o[0].name) wants $($o[0].off.($p.Name))" }
+  }
+  if (-not $l.why) { foreach ($p in @($l.start.PSObject.Properties | Where-Object { $_ })) { $put[$p.Name] = @{ v = [string]$p.Value; n = $l.name } } }
 }
 foreach ($l in $all | Where-Object why) { Write-Host "LEVER NOT FLOWN $($l.name): $($l.why)" }
 $fly = @($all | Where-Object { -not $_.why })
@@ -77,7 +91,7 @@ if ($Mask) {
 }
 if (-not $fly.Count) { Write-Preflight $Item $Out $Trial; exit 2 }
 $s = New-Flight $fly
-$plan = Join-Path $Out 'levers-plan.json'; [IO.File]::WriteAllText($plan, (ConvertTo-Json @($fly | Select-Object name, off, on, minutes, warmSec) -Depth 6), $Utf8)
+$plan = Join-Path $Out 'levers-plan.json'; [IO.File]::WriteAllText($plan, (ConvertTo-Json @($fly | Select-Object name, off, on, minutes, warmSec, judge, @{ n = 'at'; e = { $l = $_; $r = Get-Rest $fly -AtStart; $h = [ordered]@{}; foreach ($n in $l.off.PSObject.Properties.Name) { $h[$n] = $r[$n] }; $h } }) -Depth 6), $Utf8)
 $pl = Write-Filled $Item $s $Out $t.Payload -PreflightOnly:$PreflightOnly
 Write-Preflight $Item $Out $Trial
 if ($PreflightOnly) { exit $(if ($script:fails) { 2 } else { 0 }) }

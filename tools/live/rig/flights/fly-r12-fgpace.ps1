@@ -1,8 +1,8 @@
 #Requires -Version 7
 # fly-r12-fgpace.ps1 (2026-12-21, written before any flight): two OFXR questions in ONE start, F-16C on autopilot, the pilot's profile (Auto, foveated, DLSS 5) with the
 # Smoothness buffer on, read by readout_fgpace.py (its header has the pass lines; everything is cut out by the layer's own records of the key writes).
-#   pacing   fixed 3X (triple_frame_gen=1, adaptive_frame_gen=0, live), 10 min with triple_depth_keep=0, mission restart, 10 min with 1; the last 3 min of each count
-#   stutter  Auto again, mission restart, 15 min with cold_busy_wait_us and prime_busy_wait_us at 10000, mission restart, 15 min with both at 0
+#   pacing   fixed 3X (triple_frame_gen=1, adaptive_frame_gen=0, live), 6 min with triple_depth_keep=0, mission restart, 6 min with 1; the last 2 min of each count
+#   stutter  Auto again, mission restart, 6 min with cold_busy_wait_us and prime_busy_wait_us at 10000, mission restart, 6 min with both at 0
 # One start serves both: every key is live, the scene holds 90 frames a second by itself (so 30 at 3X), a mission restart starts the layer's pacing over (scene change), and
 # triple_depth_keep is back at 0 before the second question. pacing flies first, so an early end costs the second question only. -Part flies one alone.
 # A round has at most 3 mission restarts (the rig's limit): the two together need exactly 3.
@@ -23,11 +23,11 @@ $st = @(Lead) + @(StartCheck 'rampfg')
 if ($Part -ne 'stutter') {
   $st += Step 'mark' @{ label = 'pacing 0' }
   $st += Ofxr ([ordered]@{ triple_depth_keep = '0'; triple_frame_gen = '1'; adaptive_frame_gen = '0' })
-  if ($Part -eq 'pacing') { $st += Step 'wait' @{ seconds = 60 }; $st += Step 'watchdog' @{ item = $Item; reader = '@@LIVE@@\readout_fgpace.py' }; $st += Step 'wait' @{ seconds = 540 } } else { $st += Step 'wait' @{ seconds = 600 } }
+  if ($Part -eq 'pacing') { $st += Step 'wait' @{ seconds = 60 }; $st += Step 'watchdog' @{ item = $Item; reader = '@@LIVE@@\readout_fgpace.py' }; $st += Step 'wait' @{ seconds = 300 } } else { $st += Step 'wait' @{ seconds = 360 } }
   $st += Ofxr ([ordered]@{ triple_depth_keep = '1' })            # its record ends the part at 0; the restart behind it is the scene reload
   $st += Mark 'keep 1' 3
   $st += Again 'pacing 1'
-  $st += Mark 'pacing 1' 600
+  $st += Mark 'pacing 1' 360
   $st += Ofxr ([ordered]@{ triple_depth_keep = '0'; triple_frame_gen = '0'; adaptive_frame_gen = '1' })
   $st += Mark 'auto again' 3
 }
@@ -35,11 +35,11 @@ if ($Part -ne 'pacing') {
   if ($Part -eq 'both') { $st += Again 'stutter 1' }
   $st += Mark 'stutter 1' 20
   $st += Ofxr ([ordered]@{ cold_busy_wait_us = '10000'; prime_busy_wait_us = '10000' })
-  $st += Step 'wait' @{ seconds = 900 }
+  $st += Step 'wait' @{ seconds = 360 }
   $st += Ofxr ([ordered]@{ cold_busy_wait_us = '0'; prime_busy_wait_us = '0' })
   $st += Step 'wait' @{ seconds = 3 }                             # the layer looks at the file about once a second
   $st += Again 'stutter 2'
-  $st += Mark 'stutter 2' 920
+  $st += Mark 'stutter 2' 390
   $st += Ofxr ([ordered]@{ cold_busy_wait_us = '1' })             # one microsecond: only its record, the end mark of the last leg
   $st += Step 'wait' @{ seconds = 3 }
   $st += Ofxr ([ordered]@{ cold_busy_wait_us = '0' })
