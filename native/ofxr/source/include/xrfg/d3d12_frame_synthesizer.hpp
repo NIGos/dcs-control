@@ -1156,6 +1156,15 @@ public:
         std::uint32_t synthetic_destination_index,
         std::uint32_t current_destination_index,
         std::optional<std::uint32_t> extra_synthetic_destination_index) noexcept;
+    // DCS Control (0255): the same for submit_prime (the current destination,
+    // then the work slots).
+    [[nodiscard]] PairBusy prime_busy(std::uint32_t current_destination_index) noexcept;
+    // DCS Control (0255): tests only. The GPU is `hold_us` late with the work
+    // on this current destination: the synthesis queue waits for a fence a
+    // thread signals after that long, and the destination's fence value comes
+    // behind it. False: nothing was held.
+    [[nodiscard]] bool test_hold_current(
+        std::uint32_t current_destination_index, std::uint32_t hold_us) noexcept;
 
     [[nodiscard]] bool initialized() const noexcept;
 

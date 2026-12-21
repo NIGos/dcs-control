@@ -1971,6 +1971,13 @@ struct SessionState {
     // busy before its synthesis, as submit_pair refuses one, and the event is
     // reset. Never closed: a test process's one handle.
     HANDLE test_pair_busy{};
+    // DCS Control (0255): tests only (XRFG_TEST_PRIME_BUSY=<us> set when the
+    // session is created): the event XRFG_TEST_PRIME_BUSY_<pid>, as above. Set
+    // by the test, the next frame primes (as at 1X) while the GPU still owes
+    // each swapchain's current destination its earlier work for that long.
+    HANDLE test_prime_busy{};
+    std::uint32_t test_prime_busy_us{};
+    bool test_prime_busy_now{}; // the application's thread only
     // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
     // set when the session is created; -1, unset, the product's): every
     // application frame's work as adaptive cadence is given it is these
@@ -8334,6 +8341,17 @@ XrResult layer_create_session_impl(
     if (GetEnvironmentVariableW(L"XRFG_TEST_PAIR_BUSY", nullptr, 0) != 0) {
         state->test_pair_busy = CreateEventW(nullptr, TRUE, FALSE,
             (L"XRFG_TEST_PAIR_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+    }
+    {
+        // DCS Control (0255): see SessionState::test_prime_busy.
+        wchar_t hold[16]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"XRFG_TEST_PRIME_BUSY", hold, static_cast<DWORD>(std::size(hold)));
+        if (length != 0 && length < std::size(hold)) {
+            state->test_prime_busy_us = static_cast<std::uint32_t>(std::wcstoul(hold, nullptr, 10));
+            state->test_prime_busy = CreateEventW(nullptr, TRUE, FALSE,
+                (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+        }
     }
     {
         // DCS Control (0134): see SessionState::test_cadence_cpu.
@@ -18060,6 +18078,16 @@ void fetch_output_fence(
     return true;
 }
 
+// DCS Control (0255): see SessionState::test_prime_busy (tests only).
+[[nodiscard]] bool take_test_prime_busy(SessionState& session) noexcept {
+    session.test_prime_busy_now = session.test_prime_busy != nullptr &&
+        WaitForSingleObject(session.test_prime_busy, 0) == WAIT_OBJECT_0;
+    if (session.test_prime_busy_now) {
+        ResetEvent(session.test_prime_busy);
+    }
+    return session.test_prime_busy_now;
+}
+
 [[nodiscard]] PreparedGeneration prepare_frame_generation(
     XrSwapchain application_swapchain,
     bool request_pair,
@@ -18280,7 +18308,21 @@ void fetch_output_fence(
         const std::uint64_t busy_flags =
             (state->session->foveated_layers && foveated_focus ? 1U : 0U) |
             (earlier_swapchain_paired ? 2U : 0U) |
-            (request_extra ? 4U : 0U);
+            (request_extra ? 4U : 0U) |
+            (request_pair ? 0U : 8U); // DCS Control (0255)
+        // DCS Control (0255): tests only, the GPU late with this destination.
+        if (!request_pair && state->session->test_prime_busy_now) {
+            std::scoped_lock gpu_lock(state->session->gpu_mutex);
+            static_cast<void>(generation->synthesizer->test_hold_current(
+                current_destination_index, state->session->test_prime_busy_us));
+        }
+        // DCS Control (0255): the checks of the submission this frame makes.
+        const auto ask_busy = [&]() noexcept {
+            return request_pair
+                ? generation->synthesizer->pair_busy(
+                      synthetic_destination_index, current_destination_index, busy_extra)
+                : generation->synthesizer->prime_busy(current_destination_index);
+        };
         xrfg::PairBusy busy_first{};
         std::chrono::nanoseconds busy_waited{};
         if (busy_budget_us != 0) {
@@ -18290,8 +18332,7 @@ void fetch_output_fence(
                 xrfg::PairBusy busy{};
                 {
                     std::scoped_lock gpu_lock(state->session->gpu_mutex);
-                    busy = generation->synthesizer->pair_busy(
-                        synthetic_destination_index, current_destination_index, busy_extra);
+                    busy = ask_busy();
                 }
                 if (busy.check == xrfg::PairBusyCheck::none) {
                     break;
@@ -18607,17 +18648,16 @@ void fetch_output_fence(
         }
 
         // DCS Control (0145): synthesis_busy (bridge_flight_logger.hpp).
-        if (request_pair &&
-            (busy_first.check != xrfg::PairBusyCheck::none ||
-             classify_synthesis_failure(submit_result) ==
-                 GenerationPrepareReason::synthesis_busy)) {
+        // DCS Control (0255): a refused prime's too.
+        if (busy_first.check != xrfg::PairBusyCheck::none ||
+            classify_synthesis_failure(submit_result) ==
+                GenerationPrepareReason::synthesis_busy) {
             const auto waited_us = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(busy_waited).count());
             xrfg::PairBusy refused = busy_first;
             if (FAILED(submit_result)) {
                 std::scoped_lock gpu_lock(state->session->gpu_mutex);
-                const xrfg::PairBusy now = generation->synthesizer->pair_busy(
-                    synthetic_destination_index, current_destination_index, busy_extra);
+                const xrfg::PairBusy now = ask_busy();
                 if (now.check != xrfg::PairBusyCheck::none) {
                     refused = now;
                 }
@@ -22927,10 +22967,12 @@ XrResult layer_end_frame_impl(
             *previous_snapshot,
             current_snapshot,
             !state->deep_pipeline);
+    const bool test_primes = take_test_prime_busy(*state); // DCS Control (0255): tests only
     // DCS Control (0032): never at adaptive cadence's 1X.
     const bool metadata_pairable =
         latest_application_frame && previous_snapshot && snapshots_compatible &&
-        (!cadence_one || slot_one); // DCS Control (0210)
+        (!cadence_one || slot_one) && // DCS Control (0210)
+        !test_primes; // DCS Control (0255)
     if (previous_snapshot && !snapshots_compatible) {
         if (!projection_resource_layout_compatible(
                 *previous_snapshot,

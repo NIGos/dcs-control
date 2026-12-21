@@ -9400,6 +9400,52 @@ struct D3D12FrameSynthesizer::Impl {
             std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
     }
 
+    // DCS Control (0255): see D3D12FrameSynthesizer::prime_busy: submit_prime's
+    // checks, in its order.
+    [[nodiscard]] PairBusy prime_busy(std::uint32_t current_destination_index) noexcept {
+        if (!synthesis_enabled || fence == nullptr ||
+            current_destination_index >= current_destinations.size()) {
+            return {};
+        }
+        static_cast<void>(flush_pending_copy());
+        std::array<std::uint64_t, kWorkSlotCount> slot_values{};
+        for (std::size_t index = 0; index < work_slots.size(); ++index) {
+            slot_values[index] = work_slots[index].fence_value;
+        }
+        return classify_pair_busy(
+            fence->GetCompletedValue(),
+            current_destinations[current_destination_index].fence_value,
+            0, // a prime writes no synthetic
+            std::nullopt,
+            std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
+    }
+
+    // DCS Control (0255): tests only, see D3D12FrameSynthesizer.
+    [[nodiscard]] bool test_hold_current(
+        std::uint32_t current_destination_index, std::uint32_t hold_us) {
+        if (!synthesis_enabled || queue == nullptr || fence == nullptr ||
+            current_destination_index >= current_destinations.size()) {
+            return false;
+        }
+        static_cast<void>(flush_pending_copy());
+        ComPtr<ID3D12Fence> gate;
+        if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gate.GetAddressOf())))) {
+            return false;
+        }
+        // The thread first: a queue never waits for a fence nobody signals.
+        std::thread([gate, hold_us]() noexcept {
+            std::this_thread::sleep_for(std::chrono::microseconds(hold_us));
+            static_cast<void>(gate->Signal(1));
+        }).detach();
+        if (FAILED(queue->Wait(gate.Get(), 1)) || FAILED(queue->Signal(fence.Get(), next_fence_value))) {
+            return false;
+        }
+        current_destinations[current_destination_index].fence_value = next_fence_value;
+        last_submitted_fence_value = next_fence_value;
+        ++next_fence_value;
+        return true;
+    }
+
     [[nodiscard]] HRESULT acquire_work_slot(std::uint32_t* output_index) noexcept {
         if (output_index == nullptr) {
             return E_POINTER;
@@ -12837,6 +12883,25 @@ PairBusy D3D12FrameSynthesizer::pair_busy(
                   extra_synthetic_destination_index);
     } catch (...) {
         return {};
+    }
+}
+
+PairBusy D3D12FrameSynthesizer::prime_busy(std::uint32_t current_destination_index) noexcept { // DCS Control (0255)
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? PairBusy{} : impl_->prime_busy(current_destination_index);
+    } catch (...) {
+        return {};
+    }
+}
+
+bool D3D12FrameSynthesizer::test_hold_current(
+    std::uint32_t current_destination_index, std::uint32_t hold_us) noexcept { // DCS Control (0255)
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ != nullptr && impl_->test_hold_current(current_destination_index, hold_us);
+    } catch (...) {
+        return false;
     }
 }
 
