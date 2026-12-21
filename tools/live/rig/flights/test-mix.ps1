@@ -19,6 +19,8 @@ foreach ($a in $one) {
   foreach ($n in $MixNever) { if ((Test-Mix (Scn @($a, "$n=0"))).Count) { Check $false "$a with $n=0 may fly" } }
 }
 Check ((Test-Mix (Scn @('D3D/TreeCull=1', 'D3D/TreesByLimit=3'))).Count -eq 1) 'TreeCull with TreesByLimit is refused'
+Check ((Test-Mix (Scn @('D3D/TreeCull=2', 'D3D/TreesByLimit=3', 'D3D/BillboardPack=272'))).Count -eq 0) 'the tree cull lever beside TreesByLimit=3, as the app writes it, may fly'
+Check ((Test-Mix (Scn @('D3D/TreeCull=2', 'D3D/TreesByLimit=3', 'OwnCensus/On=1'))).Count -eq 1) 'the lever is still one census at a time'
 Check ((Test-Mix (Scn @('D3D/ComputeCull=1', 'D3D/TreesByLimit=3', 'RtMeasure/EmptySkip2=1', 'D3D/BillboardPack=272'))).Count -eq 0) 'the shipped levers are nobody''s business here'
 Check ((Test-Mix (Scn @('Suite/GpuPassTiming=1', 'D3D/FxApplySkip=1'))).Count -eq 0) 'nor is a flight without a census'
 Check ((Test-Mix (Scn @('TerrainHold/On=0') @((Set-Key 'TerrainHold/On=1'), (Set-Key 'TerrainHold/On=0'), (Set-Key 'Suite/CbShareCount=1')))).Count -eq 0) 'one after the other may fly (Q67 then Q62)'

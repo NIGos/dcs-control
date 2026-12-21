@@ -21,7 +21,9 @@ function Test-Mix($S) {   # the filled scenario; the reasons, none when it may f
       if ($now.Count -gt 1) { $why += "$($now -join ' + ') at once" }
       if ($now.Count) {
         $x = @($MixNever | Where-Object { & $on $_ }); if ($x.Count) { $why += "$($now -join ' + ') with $($x -join ', ')" }
-        if ('TreeCull' -in $now -and (& $on 'D3D/TreesByLimit')) { $why += "TreeCull with D3D/TreesByLimit=$($k['D3D/TreesByLimit']): it can take the tree draws away" }
+        # The observer (TreeCull=1) sees only the spread's draws, which TreesByLimit takes away; the lever (2, 3: 2026-12-21) is what
+        # the app writes beside TreesByLimit=3 (ConfigurationWriters), and while the packing steps aside it culls nothing.
+        if ('TreeCull' -in $now -and $k['D3D/TreeCull'] -eq '1' -and (& $on 'D3D/TreesByLimit')) { $why += "TreeCull with D3D/TreesByLimit=$($k['D3D/TreesByLimit']): it can take the tree draws away" }
       }
       foreach ($w in $why) { $t = "$($a.name), ${when}: $w"; if ($t -notin $bad) { $bad.Add($t) } }
     }

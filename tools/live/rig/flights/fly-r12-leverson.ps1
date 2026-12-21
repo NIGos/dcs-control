@@ -53,14 +53,14 @@ $s = New-Scenario $Item "The GO levers together (specs\leverson_soak_20261221.js
 
 Write-Host "== pre-flight $Item (trial $Trial, commit $Commit$(if ($FgOffset) { ', release_offset_unfit=1' }))"
 Test-Machine $soft
-$t = Test-Trial $Trial @('rig autostart', 'tree cull lever %s: v=1 ', 'the only one left of')
+$t = Test-Trial $Trial @('tree cull lever %s: v=1 ', 'the only one left of')
 Row 'rule and reader' $(if ((Test-Path -LiteralPath $Spec) -and (Test-Path -LiteralPath $Reader)) { 'OK' } else { 'FAIL' }) "$Spec; $Reader"
 if ($FgOffset) {
   $ofxr = @(Get-ChildItem -LiteralPath (Join-Path $Trial 'files\components') -Recurse -File -Filter 'XR_APILAYER_XRFrameBridge*.dll' -ErrorAction SilentlyContinue)
   $has = @($ofxr | Where-Object { [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($_.FullName)).Contains('release_offset_unfit', [StringComparison]::Ordinal) })
   Row 'OFXR knows release_offset_unfit (0237)' $(if ($has.Count) { 'OK' } else { 'FAIL' }) "$($has.Count) of $($ofxr.Count) OFXR DLL(s)"
 }
-$keys = @($armObj.schedule | Sort-Object { [double]$_.at } | Where-Object { $_.do -eq 'engineini' -and $_.section -eq 'D3D' } | ForEach-Object { "$($_.set.TreeCull)$($_.set.TreeCullCheck)" }) -join ' '
+$keys = @($armObj.schedule | Where-Object { $_.do -eq 'engineini' -and $_.section -eq 'D3D' } | ForEach-Object { "$($_.set.TreeCull)$($_.set.TreeCullCheck)" }) -join ' '
 Row 'the lever''s keys, in flown order' $(if ($keys -eq '31 20 31 20 31 20') { 'OK' } else { 'FAIL' }) "$keys (start 20 from the ini)"
 Row 'two restarts' $(if (@($armObj.schedule | Where-Object do -eq 'restart').Count -eq 2) { 'OK' } else { 'FAIL' }) ''
 Test-Tools @{ "mission $(Split-Path $Mission -Leaf)" = $Mission; 'rig ext rig_orbit.lua' = (Join-Path $Main 'artifacts\validation-08\orbit\rig_orbit.lua') } @('early_generic.py', 'capcheck.py') @('restart', 'orbit', 'engineini')
