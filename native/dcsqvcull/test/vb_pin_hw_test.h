@@ -9,11 +9,12 @@
 // Each VB is timed with the index data in kIbs = 3 places (1 KB blocks next to each other) and counts with its best one.
 // Why (2026-12-17, 160 VBs on fast addresses x 16 places, one layout timed twice, artifacts/bsod-2026-12-16/half-fast): with a given place
 // 3-10 % of the VBs on a fast address take 0.67-0.72 ms instead of 0.45, other ones for every place, the same ones each
-// time, and each reaches 0.45 with most places; a VB on a slow address never goes below 0.81. So one place says where the
-// index data lies as much as where the VB does, and (3) below failed on it in 6 of the 7 recorded runs (four of the six with
-// the same addresses; recorded-*.txt / .log in that folder). The seventh had
+// time, and each reaches 0.45 with most places; a VB on a slow address never goes below 0.81. Which ones changes with
+// the place of the index data within a process, and between processes with something else not found (the bench and the ten
+// runs have the index data and 58 of these VBs at the same addresses; 8 of the 58 differ). So (3) below failed with one place
+// in 6 of the 7 recorded runs (all seven with the same VB addresses; recorded-*.txt / .log in that folder). The seventh had
 // four such VBs too and passed only because one VB at 0.999 ms had moved the midpoint between the classes to 0.722.
-// Likely the two share a cache slice; DCS's own index buffers were not timed.
+// DCS's own index buffers were not timed.
 // PASS when (1) the stock set shows the lottery: slow - fast timed median >= 0.2 ms with both classes present (if
 // every stock VB is fast the lottery is absent on this adapter: reported, (1) fails), (2) the address class agrees with
 // the timed class in >= 95 % of the 128 VBs, (3) >= 95 % of the pinned VBs are timed fast, in both rounds, and every
