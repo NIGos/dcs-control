@@ -15,7 +15,7 @@ CHECK = ('empty items skip: check phase=1 round=0 call=2 pass=c0 nth=0 depth=0:3
          'diff=%d order=0 blind=0 targets=1 size=4096x4096 bytes=3 rows_other=0 targets_blind=0 end_fixed=0 end_slots=0 end=- other=60 refused=217/0/0/0/0/0/3 first=-')
 
 
-def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3', fault=None, turn_guard=True, noise=0.05):
+def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3', fault=None, turn_guard=True, noise=0.05, legs=(('ws', 4), ('wt', 3), ('es', 3))):
     rnd, marks, log, t = random.Random(7), [], [], 0.0
     state = dict(water=0, empties=0)
     n = dict(tested=0, skipped=0, guard=0)
@@ -25,7 +25,7 @@ def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3'
         log.append((at, text))
     marks.append((0.0, 'settle'))
     t = 25.0
-    for leg, cycles in (('ws', 4), ('wt', 3), ('es', 3)):
+    for leg, cycles in legs:
         marks.append((t, leg + ' start'))
         t += 8
         k = 0
@@ -134,6 +134,12 @@ class T(unittest.TestCase):
     def test_fault_in_its_leg(self):
         v = self.read(fault='wt 3 on')['verdicts']
         self.assertEqual((v['hidden water'][0], v['empty items'][0]), ('NO-GO', 'GO'))
+
+    def test_one_turning_cycle_is_counted(self):
+        one = (('wt', 1),)
+        self.assertEqual({k: v[0] for k, v in self.read(legs=one)['verdicts'].items()}, {'hidden water, turning': 'COUNTED'})
+        self.assertIn('75 % skipped', self.read(legs=one, turn_guard=False)['verdicts']['hidden water, turning'][1])
+        self.assertEqual(self.read(legs=one, water_on='3', fault='wt 3 on')['verdicts']['hidden water, turning'][0], 'NO-GO')
 
     def test_no_data(self):
         with tempfile.TemporaryDirectory() as d:

@@ -23,7 +23,8 @@ function Read-Levers([string]$List, [string]$Payload = '') {
     }
     $min = 0.0; if (-not [double]::TryParse([string]$e.minutes, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$min) -or $min -lt 1 -or $min -gt 12) { $why += "minutes '$($e.minutes)' is not 1 to 12" }
     $warm = 0; if ($null -ne $e.warmSec -and (-not [int]::TryParse([string]$e.warmSec, [ref]$warm) -or $warm -lt 0 -or $warm -gt 90)) { $why += "warmSec '$($e.warmSec)' is not 0 to 90" }
-    [pscustomobject]@{ name = $name; scene = $(if ($e.scene -in 'heavy', 'ramp', 'low') { [string]$e.scene } else { '' }); off = $e.off; on = $e.on; start = $(if ($e.start) { $e.start } else { [pscustomobject]@{} })
+    if ($e.judge -and ($e.judge -ne 'gbuffer' -or -not (([int]($e.start.'D3D/BillboardVbSpreadTiming')) -band 1))) { $why += "judge '$($e.judge)' is not gbuffer with D3D/BillboardVbSpreadTiming 1 at the start" }
+    [pscustomobject]@{ name = $name; judge = [string]$e.judge; scene = $(if ($e.scene -in 'heavy', 'ramp', 'low') { [string]$e.scene } else { '' }); off = $e.off; on = $e.on; start = $(if ($e.start) { $e.start } else { [pscustomobject]@{} })
       minutes = $min; warmSec = $warm; cycles = [Math]::Max(2, [int][Math]::Floor($min * 60 / (80 + $warm))); why = (@($why | Select-Object -Unique) -join '; ') }
   }
 }

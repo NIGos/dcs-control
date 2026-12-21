@@ -15,7 +15,8 @@ Window: from 60 s after the frame generation key came to 2x (adaptive_switch 228
   refused  pairs and primes refused as busy, a minute (synthesis_busy result=1)
   late     share of the submissions over 2 ms late, % (submission_timing result=1: real and first synthetic)
   gpu      GPU time of a pair's synthesis, ms (synthesis_gpu_span), means of 20 s; the difference with its 95 % interval (Welch)
-INVALID: a side under 150 s of window or 6 summaries, not at 2x, or no foveated_mode 7 at 1 (the key did nothing).
+2026-12-22, before any flight: the start at 1 is 3 min at 2X, so a window of 110 s is enough (150 before).
+INVALID: a side under 110 s of window or 6 summaries, not at 2x, or no foveated_mode 7 at 1 (the key did nothing).
 NO-GO: refused more than 1.5 times the start at 0 plus 1 a minute; late more than 1 point above it; or a foveated_mode 8 or 9 (a copy, or a frame that could not be
 copied) later than 10 s after the first 7, outside 10 s around a scene change.
 GO: counted 200 MB or more lower and the interval of gpu reaches 0 or lies below it. Else NOT RESOLVED. Two starts, one each: the memory is a count and repeats, the
@@ -50,7 +51,7 @@ def numbers(ev):
     if not two or two[-1][4] != 3 or not unfit:
         return dict(why='the frame generation key did not come to 2x' if not two or two[-1][4] != 3 else 'no write that ends the part')
     t0, t1 = two[-1][0] + 60000.0, unfit[-1][0]
-    if t1 - t0 < 150000:
+    if t1 - t0 < 110000:
         return dict(why='only %.0f s at 2x behind the first minute' % max(0.0, (t1 - t0) / 1000))
     def zero(t):                                     # inside, release_offset_unfit at 0 for 4 s or more
         last = [x for x in unfit if x[0] <= t]

@@ -13,6 +13,8 @@ Reading (a guide, the numbers stand beside it): loop and interval ON - OFF, mean
          water also when turning costs time (a lower bound above 0).
   GO     the loop's mean saves USEFUL ms or more and its upper bound is below 0, and the interval does not say the opposite. es: a check compared left-out
          items without a difference. Water: that with the view still, and turning no loss above HARM ms (upper bound of the loop).
+  2026-12-22, before any flight: the start has only one cycle of wt now. Without es and ws the reading is COUNTED (what the lever did with the views while the head
+         turned) or NO DATA, never a time verdict; NO-GO only at a fault.
   OPEN   anything else, with what is missing. Few pairs widen the bounds; they void nothing."""
 import argparse
 import datetime as dt
@@ -195,6 +197,14 @@ def gain(g):
 
 def verdicts(r):
     out, g = {}, r['legs']
+    if not g['es']['rows'] and not g['ws']['rows']:
+        w, n = r['evidence']['wt'], 'hidden water, turning'
+        if r['faults']['wt']:
+            return {n: ('NO-GO', 'fault: ' + r['faults']['wt'][0])}
+        if not w['views']:
+            return {n: ('NO DATA', 'no counters in the ON blocks')}
+        return {n: ('COUNTED', '%d views: %.0f %% skipped, %.0f %% drawn by the direction guard, %.0f %% drawn because water was seen; %d switches to stock' % (
+            w['views'], 100 * w['skipped'] / w['views'], 100 * w['guard'] / w['views'], 100 * w['stock'] / w['views'], w['switches']))}
     e = r['evidence']['es']
     own = [k for k in e['kills'] if not OUTSIDE.search(k)]
     v, why = gain(g['es'])
@@ -236,7 +246,7 @@ def read(arm):
     r['evidence'] = dict(es=es_evidence(ev, r['legs']['es']), **{k: water_evidence(ev, r['legs'][k]) for k in ('ws', 'wt')})
     # a fault belongs to the leg it falls in ("<leg> start" to the next leg's); outside: reported
     r['faults'] = {k: [] for k in list(LEGS) + ['other']}
-    st = [(t, lab.split()[0]) for t, lab in mk if re.match(r'(es|ws|wt|census) start$', lab) or lab in ('thold census', 'end')]
+    st = [(t, lab.split()[0]) for t, lab in mk if re.match(r'(es|ws|wt|census) start$', lab) or lab in ('still', 'thold census', 'end')]
     dlog = rb.first(os.path.join(arm, 'dcs.log'), os.path.join(arm, 'live-logs', 'dcs.log'))
     dl = []
     for l in rb.lines(dlog) if dlog else []:

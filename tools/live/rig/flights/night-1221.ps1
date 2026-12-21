@@ -1,10 +1,13 @@
 #Requires -Version 7
 # night-1221.ps1 (2026-12-21): tonight's session, unattended, from ONE package, most valuable first; modelled on night-1216.ps1 and fly-chain-1216.ps1.
-#   First the benches, DCS closed: dynsrv, cube (cockpit cube filter), sps (single-pass stereo), bench (compute cull observer), cullhw (the cull's images on this GPU), w10, flowin (OFXR 0260 / 0261 on captures). Each
-#   has a time limit; one that fails or hangs is named and never stops the queue. Then eifflight, nightgains (with the TerrainHold census), ah64hud (GitHub #64), one start per
-#   scene of night-1221-levers.json (stereo only behind a sound sps), gpumap (the F-16C glass cockpit: CPU trace and GPU map), fgoffset, ccull-low, ccull-heavy (behind bench's
-#   ratio), ccull-lever (behind a PASS of both and cullhw without a difference), sixcores (the recorders with DCS held to six cores), fgpace (OFXR pacing, then stutters, one
-#   start), and last fgring (OFXR private_ring_textures; the start at 0 is fgoffset's). fgoffset also carries the blocks of presenter_priority. The whole plan is printed first, with the line at which -StopAt cuts.
+#   Benches with DCS closed: dynsrv, cube (cockpit cube filter), bench (compute cull observer), cullhw (the cull's images on this GPU), w10, flowin (OFXR 0260 / 0261 on
+#   captures). Each has a time limit; one that fails or hangs is named and never stops the queue. Then eifflight, levers-heavy (night-1221-levers.json, one start per scene),
+#   ah64hud (GitHub #64), ccull-lever and levers-low (the compute cull: exactness, then time; both only behind bench's ratio and cullhw), nightgains (the water lever's counts,
+#   TerrainHold census, CPU trace), fgpace (OFXR pacing, then stutters): the core. Behind it levers-ramp, gpumap (the F-16C glass cockpit), fgoffset (with the blocks of
+#   presenter_priority), sixcores (the recorders with DCS held to six cores), fgring (OFXR private_ring_textures; the start at 0 is fgoffset's), and sps (single-pass stereo:
+#   a bench, answer only). The whole plan is printed first, with the core's end and the line at which -StopAt cuts.
+#   2026-12-22, before any flight: rebuilt against the noise measured on 12-16 (0.30-0.36 ms sd per 20 s pair, so 6 pairs see 0.26 ms, 16 see 0.13). Out: the observer's own
+#   two flights (ccull-lever measures its price too), the stereo lever, leansmall and lateruns_low (less than their pairs could see).
 # It does not start, and says why, while DCS, DCS Control, Unreal, a game, Tobii GameHub or a TeamViewer session runs, the pilot's flag is there, the screen is locked or a driver
 # event or blue screen is new (-Acknowledge: looked at). It never closes a program of the pilot. Between the parts it looks again: something of that kind for 5 minutes ends it.
 # A failed flight does not stop it; a new driver event or blue screen, DCS that does not close or a round that did not put the PC back does. A part flies a second time only
@@ -41,6 +44,7 @@ if (-not $TestExe) { $TestExe = Join-Path $Repo 'artifacts\native\dcsqvcull\test
 $Art = Split-Path -Parent $Lane   # <main checkout>\artifacts: where the benches' exes and scenes are
 $Stop = Get-StopTime $StopAt; $Pay = Join-Path $Trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'
 
+$PacingMin = 20; $RingBoth = 20   # fgpace's first question alone; fgring with its own start at 0
 # --- the parts. min: the pre-flight's own estimate (their playlists); item: the receipt's name
 $Parts = [ordered]@{
   dynsrv = @{ file = ''; item = ''; min = 3; limit = 8; more = @() }
@@ -50,17 +54,15 @@ $Parts = [ordered]@{
   w10 = @{ file = ''; item = ''; min = 1; limit = 5; more = @() }
   flowin = @{ file = ''; item = ''; min = 4; limit = 5; more = @() }
   eifflight = @{ file = 'fly-r12-eifflight.ps1'; item = 'eifflight'; min = 31.8; more = @('-Repo', $Repo) }
-  nightgains = @{ file = 'fly-r12-nightgains.ps1'; item = 'nightgains'; min = 27; more = @('-Census', 'TerrainHold/WithSkip=1') }
+  nightgains = @{ file = 'fly-r12-nightgains.ps1'; item = 'nightgains'; min = 13; more = @('-Census', 'TerrainHold/WithSkip=1') }
   ah64hud = @{ file = 'fly-r12-ah64hud.ps1'; item = 'ah64hud'; min = 11; more = @() }
   fgoffset = @{ file = 'fly-r12-fgoffset.ps1'; item = 'fgoffset'; min = 21; more = @('-Starts', 'fgn') }
   bench = @{ file = ''; item = ''; min = 7; limit = 12; more = @() }
-  'ccull-low' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-low'; min = 10; more = @('-Mission', 'low', '-Repo', $Repo) }
-  'ccull-heavy' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-heavy'; min = 10; more = @('-Mission', 'heavy', '-Repo', $Repo) }
   'ccull-lever' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-lever-low'; min = 10; more = @('-Mission', 'low', '-Lever', '-Repo', $Repo) }
-  fgpace = @{ file = 'fly-r12-fgpace.ps1'; item = 'fgpace'; min = 61; more = @() }
-  fgring = @{ file = 'fly-r12-fgring.ps1'; item = 'fgring'; min = 12; more = @() }
+  fgpace = @{ file = 'fly-r12-fgpace.ps1'; item = 'fgpace'; min = 35; more = @() }
+  fgring = @{ file = 'fly-r12-fgring.ps1'; item = 'fgring'; min = 10; more = @() }
   gpumap = @{ file = 'fly-r12-gpumap.ps1'; item = 'gpumap'; min = 14; more = @('-Mission', 'glass') }
-  sixcores = @{ file = 'fly-r12-levers.ps1'; item = 'levers-heavy-6cores'; min = 16; more = @('-Scene', 'heavy', '-List', (Join-Path $PSScriptRoot 'night-1221-sixcores.json'), '-Cores', '6') }
+  sixcores = @{ file = 'fly-r12-levers.ps1'; item = 'levers-heavy-6cores'; min = 13; more = @('-Scene', 'heavy', '-List', (Join-Path $PSScriptRoot 'night-1221-sixcores.json'), '-Cores', '6') }
 }
 $lev = @(Read-Levers $List $Pay)
 foreach ($l in $lev | Where-Object { $_.why }) { $notes.Add("LEVER NOT FLOWN $($l.name): $($l.why)"); Say $notes[-1] }
@@ -70,12 +72,12 @@ foreach ($s in 'heavy', 'ramp', 'low') {
   $sec = ($x | ForEach-Object { 8 + $_.cycles * (80 + $_.warmSec) } | Measure-Object -Sum).Sum
   $Parts["levers-$s"] = @{ file = 'fly-r12-levers.ps1'; item = "levers-$s"; min = [Math]::Round(($sec + 380) / 60, 1); more = @('-Scene', $s, '-List', $List) }
 }
-# the benches first; then by value: what decides a lever or a bug first; the compute cull, the question about other PCs and the three OFXR questions last
-$q = [ordered]@{}; foreach ($p in 'dynsrv', 'cube', 'sps', 'bench', 'cullhw', 'w10', 'flowin', 'eifflight', 'nightgains', 'ah64hud', 'levers-heavy', 'levers-ramp', 'levers-low', 'gpumap', 'fgoffset', 'ccull-low', 'ccull-heavy', 'ccull-lever', 'sixcores', 'fgpace', 'fgring') { if ($Parts.Contains($p)) { $q[$p] = $Parts[$p] } }
+# by value: what decides a lever, a bug or a bench-gated flight first; behind fgpace what can wait
+$q = [ordered]@{}; foreach ($p in 'dynsrv', 'cube', 'bench', 'cullhw', 'w10', 'flowin', 'eifflight', 'levers-heavy', 'ah64hud', 'ccull-lever', 'levers-low', 'nightgains', 'fgpace', 'levers-ramp', 'gpumap', 'fgoffset', 'sixcores', 'fgring', 'sps') { if ($Parts.Contains($p)) { $q[$p] = $Parts[$p] } }
 $Parts = $q
 $want = @($Parts.Keys); if ($Only) { $want = @($Only -split ',' | ForEach-Object Trim | Where-Object { $_ }) }
 $bad = @($want | Where-Object { $_ -notin $Parts.Keys }); if ($bad.Count) { Say "not started: no part $($bad -join ', ') (there are $($Parts.Keys -join ', '))"; exit 3 }
-if ('fgoffset' -notin $want -and 'fgring' -in $want) { $Parts['fgring'].min = 23 }   # no start of tonight to stand for its 0: both are flown
+if ('fgoffset' -notin $want -and 'fgring' -in $want) { $Parts['fgring'].min = $RingBoth }   # no start of tonight to stand for its 0: both are flown
 foreach ($p in $Parts.Keys) { $rows[$p] = @{ flown = 'no'; min = '-'; plan = $Parts[$p].min; text = $(if ($p -in $want) { 'NOT FLOWN: not reached' } else { 'NOT FLOWN: left out by -Only' }); done = $false } }
 
 # The plan: minutes per part and added up; with -StopAt the line behind which a part would end too late (a shorter one below it still flies when it fits).
@@ -85,7 +87,8 @@ function Show-Plan([string]$Head) {
     $m = [double]$rows[$p].plan; $fits = -not $Stop -or $t.AddMinutes($m) -le $Stop; $all += $m
     if (-not $fits -and -not $cut) { $cut = $true; Say "  ------------- -StopAt $($Stop.ToString('HH:mm')) cuts here" }
     if ($fits) { $t = $t.AddMinutes($m) }
-    Say ('  {0,-13} {1,6:0.0} {2,8:0}  {3}' -f $p, $m, $all, $(if (-not $fits) { "cut$(if ($p -eq 'fgpace') { ' (pacing alone, 28 min, if that fits)' })" } elseif ($cut) { "$($t.ToString('HH:mm')), still fits" } else { $t.ToString('HH:mm') }))
+    Say ('  {0,-13} {1,6:0.0} {2,8:0}  {3}' -f $p, $m, $all, $(if (-not $fits) { "cut$(if ($p -eq 'fgpace') { ' (pacing alone, $PacingMin min, if that fits)' })" } elseif ($cut) { "$($t.ToString('HH:mm')), still fits" } else { $t.ToString('HH:mm') }))
+    if ($p -eq 'fgpace' -and $p -ne $want[-1]) { Say "  ------------- the core ends here: $([Math]::Round($all)) min" }
   }
   Say "  $([Math]::Round($all)) min in all ($([int][Math]::Floor($all / 60)) h $([int]($all % 60)) min), without second tries$(if (-not $Stop) { '; no -StopAt: nothing is cut' })"
 }
@@ -131,16 +134,6 @@ function Add-Extra([string]$P, $Rounds, $Lines) {
     else { $notes.Add("TerrainHold beside the skip: NO DATA$(if ($c.Count) { ", last line: $(([string]$c[-1]).Substring(0, [Math]::Min(180, ([string]$c[-1]).Length)))" } else { ', no line in the log' })") }
     foreach ($r in $Rounds) { foreach ($l in @(Get-Content -LiteralPath (Join-Path $r.FullName 'readout-nightgains.md') -ErrorAction SilentlyContinue | Where-Object { $_ -match '^- \*\*' })) { $notes.Add(($l -replace '^- ', '')) } }
   }
-  if ($P -like 'levers-*') {   # the stereo prototype is judged by DCS's GPU time (line set before the flight), and only when it merged what it was to merge
-    $inv = [Globalization.CultureInfo]::InvariantCulture; $g = $null
-    foreach ($r in $Rounds) { $x = $(try { @((Get-Content -LiteralPath (Join-Path $r.FullName 'readout-levers.json') -Raw -ErrorAction Stop | ConvertFrom-Json).levers | Where-Object name -eq 'stereo')[0] } catch { $null }); if ($x) { $g = $x.gpu } }
-    if ($g) {
-      $fr = 0.0; $me = 0.0; $dead = 0
-      foreach ($l in @($logs | ForEach-Object { Get-Content -LiteralPath $_.FullName })) { if ($l -match 'stereo terrain: TIMING ONLY.* frames=(\d+) merged=(\d+) .*dead=(\d+)') { $fr += [double]$Matches[1]; $me += [double]$Matches[2]; $dead = [Math]::Max($dead, [int]$Matches[3]) } }
-      $w = $(if (-not $fr -or $me -lt 0.95 * $fr -or $dead) { "DOES NOT COUNT, merged in $me of $fr frames, dead=$dead" } elseif ($null -eq $g.mean -or $null -eq $g.up) { 'NO DATA' } elseif ($g.mean -le -0.25 -and $g.up -lt -0.10) { 'GO' } elseif ($g.mean -ge -0.10) { 'NO-GO' } else { 'OPEN' })
-      $notes.Add([string]::Format($inv, 'stereo (timing only, DCS GPU rough, on minus off): {0}; {1:+0.00;-0.00} ms ({2:+0.00;-0.00} to {3:+0.00;-0.00}); GO at -0.25 or less with the upper end below -0.10, NO-GO at -0.10 or more', $w, $g.mean, $g.dn, $g.up))
-    }
-  }
   if ($P -in 'nightgains', 'gpumap') {
     foreach ($r in $Rounds) { foreach ($d in @(Get-ChildItem -Path (Join-Path $r.FullName 'rig\*') -Directory -ErrorAction SilentlyContinue)) {
       $e = Join-Path $d.FullName 'etw-cpu'; $j = $(try { Get-Content -LiteralPath (Join-Path $e 'status.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null }); $f = Join-Path $e 'trace.etl'
@@ -184,7 +177,7 @@ function Get-CcullRatio([string[]]$Lines) {
   $q = @(foreach ($t in 'cold', 'warm') { foreach ($n in 1..3) { $a = $v["$t$n/as flown 12-16"]; $b = $v["$t$n/small-draw skip"]; if ($a -and $null -ne $b) { $b / $a } } }) | Sort-Object
   if (@($q).Count -ne 6) { return $null }; ($q[2] + $q[3]) / 2
 }
-$script:ccull = 'the bench has not run'; $script:stereo = 'sps_bench has not run'; $script:hw = 'the image test on this GPU has not run'; $script:low = ''; $script:heavy = ''; $script:over = ''; $flownRound = @{}
+$script:ccull = 'the bench has not run'; $script:hw = 'the image test on this GPU has not run'; $script:over = ''; $flownRound = @{}
 # One program with a time limit; behind it its own processes (this child and what it started) are ended. Returns its lines, exit code, late.
 function Invoke-Tool([string]$Name, [string]$Exe, [string[]]$A, [double]$Limit, [hashtable]$Env = @{}) {
   $f = Join-Path $Live "night-1221-$stamp-$Name"; $was = @{}; $late = $false; $c = -1
@@ -233,7 +226,7 @@ function Invoke-Bench([string]$P, $Row) {
   $need = @(switch ($P) { 'cube' { Join-Path $Art 'cockpit-cube-bench\cockpit_cube_bench.exe' } 'sps' { foreach ($x in 'sps_bench.exe', 'low_f2.sps', 'low_f1.sps', 'ramp_f2.sps', 'ramp_f1.sps') { Join-Path $Art "sps-bench\$x" } } { $_ -in 'bench', 'cullhw', 'w10' } { $TestExe } 'flowin' { $FlowExe; foreach ($x in $FlowCap.Values) { $x } } })
   $no = @(@($(if ($P -notin 'cullhw', 'w10') { $s })) + $need | Where-Object { $_ -and -not (Test-Path -LiteralPath $_) })
   if ($P -eq 'cube' -and -not $DcsDir) { $no += 'the DCS folder (draft.json names none)' }
-  if ($no.Count) { $Row.text = "NOT RUN: $($no -join ', ') is not there"; if ($P -eq 'bench') { $script:ccull = 'the bench could not run' }; if ($P -eq 'sps') { $script:stereo = 'sps_bench could not run' }; if ($P -eq 'cullhw') { $script:hw = 'the image test on this GPU could not run' }; return }
+  if ($no.Count) { $Row.text = "NOT RUN: $($no -join ', ') is not there"; if ($P -eq 'bench') { $script:ccull = 'the bench could not run' }; if ($P -eq 'cullhw') { $script:hw = 'the image test on this GPU could not run' }; return }
   if ($Dry) { $Row.text = 'files there; runs on the GPU only in the night'; $Row.done = $true; return }
   $Row.flown = 'bench'
   switch ($P) {
@@ -252,9 +245,8 @@ function Invoke-Bench([string]$P, $Row) {
       $t = Get-Date; $a = $head + @($s, '-Dir', (Join-Path $Art 'sps-bench'), '-WaitSec', '60', '-Scenes')
       $r = Invoke-Tool $P $pw ($a + 'low_f2,low_f1') $limit; if (-not $r.bad -and -not @($r.lines -match '^X\s+[\d.]').Count) { $r.bad = 'no table'; $r.code = -1 }; $ramp = 'the ramp scenes left out: no arm comes near its line in both low scenes, so they decide nothing'
       if (-not $r.bad -and (Test-SpsRamp $r.lines)) { $r2 = Invoke-Tool "$P-ramp" $pw ($a + 'ramp_f2,ramp_f1') ([Math]::Max(1, $limit - ((Get-Date) - $t).TotalMinutes)); $ramp = $(if ($r2.bad) { "the ramp scenes: $($r2.bad)" } else { 'the ramp scenes too' }); if ($r2.bad) { $r.bad = "ramp: $($r2.bad)"; $r.code = $r2.code; $r.late = $r2.late } }
-      # 10: an arm's picture differs, 9: too many disjoint clocks: no crash; anything else (a refusal, a lost device, a crash, the limit) is no word for the lever
-      $script:stereo = $(if ($r.late -or $r.code -notin 0, 9, 10) { "sps_bench did not end soundly ($($r.bad))" } else { '' }); $Row.done = -not $r.bad
-      $Row.text = "$(if ($r.bad) { "NOT SOUND: $($r.bad)" } else { "ran, no crash, no lost device; read against its README.md" }); $ramp; tables in $($r.log); the lever stereo $(if ($script:stereo) { 'does not fly' } else { 'may fly' })"
+      # 10: an arm's picture differs, 9: too many disjoint clocks: no crash
+      $Row.done = -not $r.bad; $Row.text = "$(if ($r.bad) { "NOT SOUND: $($r.bad)" } else { "ran, no crash, no lost device; read against its README.md" }); $ramp; tables in $($r.log)"
     }
     'bench' {
       $r = Invoke-Tool $P $pw ($head + @($s, '-Exe', $TestExe, '-Log', (Join-Path $Live "night-1221-$stamp-bench-exe.log"), '-WaitSec', '60')) $limit; $q = $(if ($r.bad) { $null } else { Get-CcullRatio $r.lines })
@@ -267,7 +259,7 @@ function Invoke-Bench([string]$P, $Row) {
       $d = @($r.lines | Where-Object { $_ -match ' differ' } | ForEach-Object { ([string]$_).Trim() }); $f = @($r.lines | Where-Object { $_ -match '^FAIL ' })
       $sound = -not $r.bad -and -not $f.Count -and @($r.lines | Where-Object { $_ -match '^0 failure\(s\)' }).Count
       $script:hw = $(if ($sound) { '' } else { "the cull's image test on this GPU failed ($(if ($f.Count) { $f[0] } elseif ($r.bad) { $r.bad } else { 'no summary line' }))" })
-      $Row.done = [bool]$sound; $Row.text = "$(if ($sound) { 'PASS, the same bits on this GPU' } else { "FAIL: $($script:hw); ccull-lever does not fly" })$(if ($d.Count) { ": $(@($d | Select-Object -First 3) -join '; ')" })"
+      $Row.done = [bool]$sound; $Row.text = "$(if ($sound) { 'PASS, the same bits on this GPU' } else { "FAIL: $($script:hw); ccull-lever and the lever ccull do not fly" })$(if ($d.Count) { ": $(@($d | Select-Object -First 3) -join '; ')" })"
     }
     'flowin' {
       $end = (Get-Date).AddMinutes($limit); $w = Join-Path $Live "night-1221-$stamp-flowin"; $py = (Get-Command py).Source; $say = @(); $Row.done = $true
@@ -299,28 +291,26 @@ function Invoke-Bench([string]$P, $Row) {
 function Invoke-Part([string]$P, [int]$Try = 1) {
   $q = $Parts[$P]; $r = $rows[$P]
   # -StopAt before the end of fgpace: its first question alone, when that fits
-  if ($P -eq 'fgpace' -and $Stop -and (Get-Date).AddMinutes($q.min) -gt $Stop -and (Get-Date).AddMinutes(28) -le $Stop) { $q = @{ file = $q.file; item = $q.item; min = 28; more = @('-Part', 'pacing') }; $notes.Add('fgpace: pacing alone; stutter NOT FLOWN, it would end after -StopAt'); Say $notes[-1] }
+  if ($P -eq 'fgpace' -and $Stop -and (Get-Date).AddMinutes($q.min) -gt $Stop -and (Get-Date).AddMinutes($PacingMin) -le $Stop) { $q = @{ file = $q.file; item = $q.item; min = $PacingMin; more = @('-Part', 'pacing') }; $notes.Add('fgpace: pacing alone; stutter NOT FLOWN, it would end after -StopAt'); Say $notes[-1] }
   if ($P -eq 'fgring') {   # tonight's fgoffset stands for its start at 0 when it held 2x and the registry wrote
     $z = $flownRound['fgoffset']; $use = $Dry -and 'fgoffset' -in $want
     if ($z) { $o = @(& py -3 -I (Join-Path $Live 'readout_fgring.py') --usable --run $z 2>&1 | ForEach-Object { "$_" }); $use = -not $LASTEXITCODE; if (-not $use) { $notes.Add("fgring: the fgoffset start cannot stand for its 0 ($($o | Select-Object -Last 1)): both are flown") } }
-    $q = @{ file = $q.file; item = $q.item; min = $(if ($use) { 12 } else { 23 }); more = $(if ($use) { @('-First', $(if ($z) { $z } else { '(tonight)' })) } else { @() }) }
+    $q = @{ file = $q.file; item = $q.item; min = $(if ($use) { $q.min } else { $RingBoth }); more = $(if ($use) { @('-First', $(if ($z) { $z } else { '(tonight)' })) } else { @() }) }
   }
-  if ($P -like 'levers-*' -and $script:stereo -and -not $Dry) {   # the single-pass prototype only behind a sound bench: a list without it
-    $j = Get-Content -LiteralPath $List -Raw | ConvertFrom-Json; $has = { param($e) @(@($e.on.PSObject.Properties.Name) -like 'D3D/StereoTerrain*').Count }; $out = @($j.levers | Where-Object { $_.scene -eq $P.Substring(7) -and (& $has $_) })
+  $cull = $(if ($script:ccull) { $script:ccull } else { $script:hw })   # '' = both benches gave their word
+  if ($P -like 'levers-*' -and $cull -and -not $Dry) {   # without it: a list without the compute cull
+    $j = Get-Content -LiteralPath $List -Raw | ConvertFrom-Json; $has = { param($e) @(@($e.on.PSObject.Properties.Name) -like 'D3D/ComputeCull*').Count }; $out = @($j.levers | Where-Object { $_.scene -eq $P.Substring(7) -and (& $has $_) })
     if ($out.Count) {
-      $notes.Add("LEVER NOT FLOWN $($out.name -join ', '): $($script:stereo)"); Say "    $($notes[-1])"; $f = Join-Path $Live "night-1221-$stamp-$P-list.json"
+      $notes.Add("LEVER NOT FLOWN $($out.name -join ', '): $cull"); Say "    $($notes[-1])"; $f = Join-Path $Live "night-1221-$stamp-$P-list.json"
       $j.levers = @($j.levers | Where-Object { -not (& $has $_) }); [IO.File]::WriteAllText($f, ($j | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
-      $x = @(Read-Levers $f $Pay | Where-Object { -not $_.why -and $_.scene -eq $P.Substring(7) }); if (-not $x.Count) { $r.text = "NOT FLOWN: no lever left for this scene ($($script:stereo))"; Say "=== $P $($r.text)"; return }
+      $x = @(Read-Levers $f $Pay | Where-Object { -not $_.why -and $_.scene -eq $P.Substring(7) }); if (-not $x.Count) { $r.text = "NOT FLOWN: no lever left for this scene ($cull)"; Say "=== $P $($r.text)"; return }
       $q = @{ file = $q.file; item = $q.item; min = [Math]::Round((($x | ForEach-Object { 8 + $_.cycles * (80 + $_.warmSec) } | Measure-Object -Sum).Sum + 380) / 60, 1); more = @('-Scene', $P.Substring(7), '-List', $f) }
     }
   }
   $file = $(if ($q.file) { Join-Path $Live $q.file } else { '' })
   if ($Stop -and (Get-Date).AddMinutes($q.min) -gt $Stop) { $r.text = "NOT FLOWN: over at $((Get-Date).AddMinutes($q.min).ToString('HH:mm')), after -StopAt $($Stop.ToString('HH:mm'))"; Say "=== $P $($r.text)"; return }
   if ($file -and -not (Test-Path -LiteralPath $file)) { $r.text = "NOT FLOWN: $file is not there"; Say "=== $P $($r.text)"; return }
-  if ($P -like 'ccull-*' -and -not $Dry) {
-    $no = $(if ($script:ccull) { $script:ccull } elseif ($P -eq 'ccull-heavy' -and $script:low -match '^FAIL') { "the low start said '$($script:low)' and both must pass" } elseif ($P -eq 'ccull-lever' -and ($script:low -notmatch '^PASS' -or $script:heavy -notmatch '^PASS')) { "the observer's starts said '$($script:low)' (low) and '$($script:heavy)' (heavy): both must PASS before the lever flies" } elseif ($P -eq 'ccull-lever' -and $script:hw) { $script:hw } else { '' })
-    if ($no) { $r.text = "NOT FLOWN: $no"; Say "=== $P $($r.text)"; return }
-  }
+  if ($P -like 'ccull-*' -and $cull -and -not $Dry) { $r.text = "NOT FLOWN: $cull"; Say "=== $P $($r.text)"; return }
   $t0 = Get-Date; Say "=== $P $(if ($Dry) { 'dry' } else { "START, over at about $($t0.AddMinutes($q.min).ToString('HH:mm'))" })$(if ($Try -gt 1) { ', second and last try' })"
   if ($q.limit) {
     try { Invoke-Bench $P $r } catch { $r.text = "NOT SOUND: $($_.Exception.Message)" }
@@ -328,7 +318,7 @@ function Invoke-Part([string]$P, [int]$Try = 1) {
       $r.min = [Math]::Round(((Get-Date) - $t0).TotalMinutes, 1); $x = Get-PcStop "after the bench $P"
       if ($x -match 'driver event') {   # named, and the queue goes on: a bench never stops it (a blue screen would have ended this script)
         $notes.Add("${P}: $x"); $r.text += "; ATTENTION: $x"; $r.done = $false; $script:since = Get-Date; Set-EventLook $Live $script:since
-        if ($P -eq 'sps') { $script:stereo = "sps_bench: $x"; $r.text = $r.text -replace 'the lever stereo may fly', 'the lever stereo does not fly' }; if ($P -eq 'cullhw') { $script:hw = "the image test: $x" }
+        if ($P -eq 'cullhw') { $script:hw = "the image test: $x" }
       } elseif ($x) { $script:over = $x }
     }
     Say "    $($r.text)"; return
@@ -348,7 +338,6 @@ function Invoke-Part([string]$P, [int]$Try = 1) {
   $j = Get-Receipt $Live $q.item $t0 (Get-Candidate $Trial); $v = [string]$j.verdict; $in = Test-Cockpit $rounds
   $r.flown = $(if ($in) { 'yes' } else { 'no' }); $r.done = $in -and -not $c -and $v -and $v -notmatch '^(NO DATA|NO READ-OUT|INVALID)'
   $r.text = $(if ($in) { "$(if ($v) { $v } else { 'NO VERDICT' })$(if ($c) { " (exit ${c}: $(Get-Why $rounds $lines))" })" } else { "NOT FLOWN: the start did not reach the cockpit$(if ($Try -gt 1) { ' twice' }) (exit ${c}): $(Get-Why $rounds $lines)" }) + $(if ($rounds.Count) { "; round $($rounds[-1].Name)" })
-  if ($P -eq 'ccull-low') { $script:low = $v }; if ($P -eq 'ccull-heavy') { $script:heavy = $v }
   if ($in) { try { Add-Extra $P $rounds $lines } catch { $notes.Add("${P}: its extra lines could not be read ($($_.Exception.Message))") } }
   elseif ($P -eq 'ah64hud') { foreach ($l in @($lines -match '^AUTOEXEC')) { $notes.Add("${P}: $l") } }
   Say "    $($r.text)"
