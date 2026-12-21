@@ -25,7 +25,7 @@ struct VI { uint vid : SV_VertexID; uint iid : SV_InstanceID; float3 p : TEXCOOR
             float2 uv : TEXCOORD3; float4 pv : TEXCOORD4; float t : TEXCOORD5; float3 tg : TEXCOORD6; int id : TEXCOORD7; };
 Buffer<uint> lst : register(t0);
 StructuredBuffer<float4> inst : register(t1);
-Buffer<uint> counts : register(t2);
+Buffer<uint> instancer2_countsBuffer : register(t2);
 struct VO { float4 pos : SV_Position; nointerpolation uint4 h : H; };
 VO main(VI i) {
   VO o;
@@ -35,7 +35,7 @@ VO main(VI i) {
   o.pos = float4(i.p.xy * d.z + d.xy, 0.5, 1);
   o.h = uint4(asuint(i.n.x) ^ (asuint(i.pv.x) * 3u) ^ k, asuint(i.n.y) ^ asuint(i.tg.y) ^ (asuint(i.f) * 7u),
               asuint(i.uv.x) ^ (asuint(i.id) * 7u) ^ asuint(d.w), (id * 2654435761u) ^ asuint(i.t) ^ SALT);
-  if (id >= counts[0]) o.pos = float4(0, 0, 0, 0);
+  if (id >= instancer2_countsBuffer[0]) o.pos = float4(0, 0, 0, 0);
   return o;
 })";
 const char kPs[] = R"(
@@ -47,7 +47,7 @@ const char kVsHouse[] = R"(
 struct VI { uint vid : SV_VertexID; uint iid : SV_InstanceID; };
 Buffer<uint> lst : register(t0);
 StructuredBuffer<float4> inst : register(t1);
-Buffer<uint> counts : register(t2);
+Buffer<uint> instancer2_countsBuffer : register(t2);
 struct VO { float4 pos : SV_Position; nointerpolation uint4 h : H; };
 VO main(VI i) {
   VO o;
@@ -55,7 +55,7 @@ VO main(VI i) {
   float2 c = float2((i.vid & 1u) ? 0.1 : -0.1, (i.vid & 2u) ? 0.1 : -0.1);
   o.pos = float4(d.xy + c, 0.5, 1);
   o.h = uint4(i.vid, i.iid, asuint(d.z), 77u);
-  if (i.iid >= counts[0]) o.pos = float4(0, 0, 0, 0);
+  if (i.iid >= instancer2_countsBuffer[0]) o.pos = float4(0, 0, 0, 0);
   return o;
 })";
 // No SV_VertexID in the input: the patch must refuse it.
@@ -797,7 +797,7 @@ void WarpTests() {
     // ... and DCS's list count view when the fault hits a replay with the raised count bound in its place
     r.Bind(r.right);
     r.srv[2]->AddRef();  // the reference BindFillCounts holds
-    g_probeRestore = {true, r.right, r.vb, 72, 0, r.ib, DXGI_FORMAT_R32_UINT, 0, 2, r.srv[2]};
+    g_probeRestore = {true, r.right, r.vb, 72, 0, r.ib, DXGI_FORMAT_R32_UINT, 0, 2, r.srv[2], true};
     ID3D11ShaderResourceView* swapped = r.srv[0];
     r.w.c->VSSetShaderResources(2, 1, &swapped);
     vbsp::DrawAbort(r.w.c);
@@ -847,7 +847,7 @@ void TieTests() {
   const size_t at = twinSrc.find("^ SALT)");
   // (live instances only, as DCS's variants with and without the sway in the motion vectors: a collapsed instance has
   // no record data in DCS's shader)
-  twinSrc.replace(at, 7, "^ SALT ^ (d.w > 100 && id < counts[0] ? 1u : 0u))");
+  twinSrc.replace(at, 7, "^ SALT ^ (d.w > 100 && id < instancer2_countsBuffer[0] ? 1u : 0u))");
   const std::vector<uint8_t> twin = Compile(twinSrc.c_str(), "vs_5_0", "0x1234u"), old = Compile(kVsFmt, "vs_4_1", "0x1234u");
   if (twin.empty() || !r.Make()) {
     QvSkip("bbpk: WARP or the compiler not available: tie tests\n");
@@ -1012,22 +1012,43 @@ void TieTests() {
     const uint64_t none = run(r.right, all, 0, 120, &equal);
     const int i = FindVs(r.right);
     const VsEntry v = i >= 0 ? g_vs[i] : VsEntry{};
-    printf("  bbpk tie (12-17 case): state %d cand %d, %d rounds, %d proofs (%d raised of %d raised rounds), draws %d with "
-           "instances, %d empty\n", v.state, v.cand, v.rounds, v.proofs, v.fillProofs, v.fillRounds, v.liveDraws, v.emptyDraws);
-    Check(ok && i >= 0 && v.state == 2 && v.cand == 1 && v.fillProofs >= kProofs && !v.liveDraws && equal,
-          "bbpk tie: 12-17 case: compared on DCS's own list with the count raised, DCS's own shader taken while its draws "
-          "stay empty (then packed, empty as DCS's)");
-    (void)none;
-    const uint64_t packed = run(r.right, all, 64, 20, &equal);
-    Check(packed == 20 && equal, "bbpk tie: 12-17 case: then trees in DCS's draws: packed, picture equal");
+    printf("  bbpk tie (12-17 case): state %d, %d rounds, %d proofs, %d raised rounds (%d with trees), draws %d with "
+           "instances, %d empty, next round's candidates %zu\n", v.state, v.rounds, v.proofs, v.fillRounds, v.fillProofs,
+           v.liveDraws, v.emptyDraws, v.todo.size());
+    const bool twinOut = std::find(v.todo.begin(), v.todo.end(), 0) == v.todo.end() && !v.todo.empty();
+    Check(ok && i >= 0 && !none && v.state != 2 && v.fillProofs >= 1 && !v.proofs && twinOut && !v.liveDraws && equal,
+          "bbpk tie: 12-17 case: the raised count drops the other variant while DCS's draws stay empty; nothing taken on "
+          "it (no proof from a raised round)");
+    const uint64_t packed = run(r.right, all, 64, 60, &equal);
+    int cand = -2;
+    const int st1 = VsState(r.right, &cand);
+    Check(packed > 0 && st1 == 2 && cand == 1 && equal,
+          "bbpk tie: 12-17 case: then trees in DCS's draws: DCS's own taken after three of them, packed, picture equal");
     ok = reset({r.vsRight, twin});
     equal = true;
-    run(twinVs, all, 0, 120, &equal);
-    int cand = -2;
+    const uint64_t none2 = run(twinVs, all, 0, 120, &equal);
+    const int st0 = VsState(twinVs, nullptr);
+    const uint64_t packed2 = run(twinVs, all, 64, 60, &equal);
     const int st = VsState(twinVs, &cand);
-    const uint64_t packed2 = run(twinVs, all, 64, 20, &equal);
-    Check(ok && st == 2 && cand == 1 && packed2 == 20 && equal,
+    Check(ok && !none2 && st0 != 2 && st == 2 && cand == 1 && packed2 > 0 && equal,
           "bbpk tie: 12-17 case, the other variant DCS's: that one taken, never the first in the list; picture equal");
+  }
+  {  // review 2026-12-21: DCS's own shader not among the candidates, a near one equal on every raised round: never taken
+     // on them; the first of DCS's draws with trees proves it wrong, picture stock throughout
+    bool ok = reset({twin}), equal = true;
+    const uint64_t none = run(r.right, near_, 0, 120, &equal);
+    const int st0 = VsState(r.right, nullptr);
+    const uint64_t later = run(r.right, all, 64, 60, &equal);
+    const int st = VsState(r.right, nullptr);
+    Check(ok && !none && st0 != 2 && !later && st == 3 && equal,
+          "bbpk tie: DCS's own not a candidate, a near one equal on raised rounds: not taken; DCS's trees prove it wrong");
+  }
+  {  // both variants, raised rounds that never tell them apart (list records 0-63): neither taken
+    bool ok = reset({twin, r.vsRight}), equal = true;
+    const uint64_t none = run(r.right, near_, 0, 120, &equal);
+    int cand = -2;
+    const int st = VsState(r.right, &cand);
+    Check(ok && !none && st != 2 && cand == -1 && equal, "bbpk tie: both variants equal on every raised round: neither taken");
   }
   {  // the raised count is bound for the replay only: DCS's own count view is back at its slot after each probe
     bool ok = reset({twin, r.vsRight});
@@ -1056,10 +1077,24 @@ void TieTests() {
   }
   {  // where DCS's count is: the candidate's resource names
     const std::vector<uint8_t> house = Compile(kVsHouse, "vs_5_0"), noVid = Compile(kVsNoVid, "vs_5_0");
+    // another name with "counts", the name on a float buffer, the name on a structured buffer: not DCS's list count
+    const char* const others[] = {
+        "Buffer<uint> lodCounts : register(t5); Buffer<uint> instanceLimit : register(t7);\n"
+        "float4 main(uint i : SV_InstanceID, uint v : SV_VertexID) : SV_Position { return lodCounts[i] + instanceLimit[i] + v; }",
+        "Buffer<float> instancer2_countsBuffer : register(t7);\n"
+        "float4 main(uint i : SV_InstanceID) : SV_Position { return instancer2_countsBuffer[i]; }",
+        "StructuredBuffer<uint> instancer2_countsBuffer : register(t7);\n"
+        "float4 main(uint i : SV_InstanceID) : SV_Position { return instancer2_countsBuffer[i]; }"};
+    bool refused = true;
+    for (const char* src : others) {
+      const std::vector<uint8_t> b = Compile(src, "vs_5_0");
+      refused = refused && !b.empty() && CountsSlot(b.data(), b.size()) == -1;
+    }
     Check(CountsSlot(r.vsRight.data(), r.vsRight.size()) == 2 && CountsSlot(old.data(), old.size()) == 2 &&
               CountsSlot(house.data(), house.size()) == 2 && CountsSlot(noVid.data(), noVid.size()) == -1 &&
-              CountsSlot(noVid.data(), 16) == -1,
-          "bbpk tie: DCS's count slot read from the shader's resources (vs_4_1 and vs_5_0); none, or no RDEF: -1");
+              CountsSlot(noVid.data(), 16) == -1 && refused,
+          "bbpk tie: DCS's count slot: instancer2_countsBuffer, a Buffer<uint> (vs_4_1 and vs_5_0); another name, type or "
+          "dimension, none, or no RDEF: -1");
   }
   {  // the draws to compare on
     VsEntry v;
@@ -1173,10 +1208,40 @@ void RealCacheTest() {
   Check(r.ok,
         "bbpk: this PC's DCS cache: speedtree candidates found, every one patched and created for K 16 with its "
         "stream-output GS; no speedtree PS reads SV_PrimitiveID");
-  int withCount = 0;
-  for (int i = 0; i < r.cands; ++i) withCount += g_cands[i]->cntSlot >= 0;
-  printf("  bbpk: real cache: %d of %d candidates name DCS's list count (the raised count can be bound)\n", withCount, r.cands);
-  Check(r.cands > 0 && withCount == r.cands, "bbpk: this PC's DCS cache: every candidate has one count view by name (CountsSlot)");
+  // every candidate: CountsSlot's slot is the buffer its code compares SV_InstanceID with (a load from it, then uge
+  // against v1.x); the Iraq grass shader with motion: t7
+  int withCount = 0, iraq = -1;
+  for (int i = 0; i < r.cands; ++i) {
+    const Cand& cd = *g_cands[i];
+    const std::string a = Disasm(cd.blob);
+    std::vector<std::string> ln;
+    for (size_t q = 0, e; q < a.size(); q = e + 1) {
+      e = a.find('\n', q);
+      if (e == std::string::npos) e = a.size();
+      const size_t t = a.find_first_not_of(' ', q);
+      ln.push_back(t < e ? a.substr(t, e - t) : std::string());
+    }
+    const std::string from = ", t" + std::to_string(cd.cntSlot) + ".";
+    size_t at = std::string::npos;
+    for (size_t k = 0; cd.cntSlot >= 0 && k < ln.size() && at == std::string::npos; ++k) {
+      if (ln[k].compare(0, 2, "ld") || ln[k].find(from) == std::string::npos) continue;
+      const size_t rp = ln[k].find(" r");
+      if (rp == std::string::npos) continue;
+      const std::string reg = ln[k].substr(rp + 1, ln[k].find(',', rp) - rp - 1);  // "r1.x"
+      for (size_t j = k + 1; j < ln.size() && j <= k + 8; ++j)
+        if ((!ln[j].compare(0, 4, "uge ") || !ln[j].compare(0, 4, "ult ")) && ln[j].find("v1.x") != std::string::npos &&
+            ln[j].find(reg) != std::string::npos)
+          at = k;
+    }
+    withCount += at != std::string::npos;
+    if (cd.where.size() >= 46 && cd.where.compare(cd.where.size() - 46, 46, "8c810fbeb8292b22a9b13c7ac01018b6.meta2 @237995") == 0)
+      iraq = cd.cntSlot;
+  }
+  printf("  bbpk: real cache: %d of %d candidates: the count slot read by name is the buffer compared with SV_InstanceID; "
+         "Iraq grass @237995: t%d\n", withCount, r.cands, iraq);
+  Check(r.cands > 0 && withCount == r.cands && (iraq == 7 || iraq == -1),
+        "bbpk: this PC's DCS cache: every candidate's count slot (CountsSlot) is the list count its code compares the "
+        "instance id with; Iraq's grass shader: t7");
   // k16flat: the flat set on the same cache (the speedtree shadow files), as the payload reads it with BillboardPack + 256
   const RealScan f = ScanReal(w.d, true);
   PrintWorkerLines(true);
