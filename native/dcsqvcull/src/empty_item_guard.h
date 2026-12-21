@@ -70,7 +70,7 @@ constexpr int32_t kUnknownType = INT32_MIN;
 SRWLOCK g_lock = SRWLOCK_INIT;
 std::atomic<bool> g_live{false};            // between Begin and the end of the hooks
 std::atomic<uint32_t> g_req{0}, g_gen{0};   // asked for by the worker; begun by the render thread
-std::atomic<int> g_inHook{0};
+qvbusy::InFlight g_inHook;                  // busy_lanes.h: two locked adds per call, or with [D3D] PayloadLean (kPlGuard) this thread's lane
 std::atomic<uint64_t> g_passes{0};          // calls of the three hooks (a lost count under two threads does not matter)
 std::atomic<bool> g_hooked{false};
 // under g_lock
@@ -223,9 +223,10 @@ void Wrote(ID3D11Buffer* b, uint32_t off, const void* data, int32_t size) {
 // ---------------------------------------------------------------------------
 // The hooks (vtable slots; DCS's function is always called)
 // ---------------------------------------------------------------------------
+// Both who wait on the count write first what a hook reads after it counted itself in (busy_lanes.h's order): Uninstall g_live, Adopt the keys.
 struct InHook {
-  InHook() { g_inHook.fetch_add(1), g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
-  ~InHook() { g_inHook.fetch_sub(1); }
+  qvbusy::Scope in;
+  InHook() : in(g_inHook, PayloadLean(kPlGuard)) { g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 };
 thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynamic buffer's maps itself, and both end in D3D's
 struct InUpdate {
@@ -333,7 +334,7 @@ bool Uninstall(int waitMs) {  // false: a call is still inside
   g_hooked = false, g_live = false;
   for (SlotHook& s : g_slots)
     if (s.slot && s.orig) UnhookSlot(s.slot, s.orig), s.slot = nullptr;
-  for (int i = 0; g_inHook.load(); ++i) {
+  for (int i = 0; g_inHook.Count(); ++i) {
     if (i >= waitMs) return false;
     Sleep(1);
   }
@@ -525,7 +526,7 @@ void Adopt(Role r, ID3D11Buffer* b) {
   g_seen += std::string(g_seen.empty() ? "" : ", ") + kRoleNames[r] + is;
   if (r == kInst) g_bad.assign((static_cast<size_t>(d.ByteWidth / 4096) + 63) / 32, 0);
   Keys();
-  if (g_inHook.load()) Break("an upload of another thread ran while a buffer was taken");  // it may not have seen the new key
+  if (g_inHook.Count()) Break("an upload of another thread ran while a buffer was taken");  // it may not have seen the new key
 }
 void Learn(Up& u, ID3D11Buffer* b) {
   if (u.buf == b) return;

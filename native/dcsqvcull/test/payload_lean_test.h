@@ -9,8 +9,10 @@
 //   8 kPlEvents: an event whose reset was skipped is unset (random sequences against the event itself, a SetEvent still
 //     under way at the reset); no wake-up lost over many armed, started and timed jobs while the key changes; the
 //     helpers' events are set for queued helpers; the pool's Wait never returns early on a done event left set.
+//  32 kPlGuard: the empty items guard's hooks (an upload of DCS's parked in one): its uninstall does not pass the thread.
+//     What the watch does with a thread inside while it takes a buffer: empty_item_skip_test.h ChainBesideHook.
 // QV_PLEAN_ONLY=1: only these. QV_PLEAN_PERF=1: ns per call, old and new.
-// QV_PAYLOAD_LEAN=1 (test_main.cpp): the whole suite on the PayloadLean=1 paths.
+// QV_PAYLOAD_LEAN=n (test_main.cpp): the whole suite on the PayloadLean=n paths.
 #pragma once
 
 namespace pleantest {
@@ -483,6 +485,40 @@ void PoolWaitTests() {
             "the jobs before (3000 rounds of 3 workers)");
 }
 
+// ==== 32: the empty items guard's hooks ================================================================================
+Parked* g_parkIn = nullptr;
+bool __fastcall ParkedUpdate(void*, uint32_t, const void*, int32_t) {  // DCS's function, called inside the hook
+  if (g_parkIn) {
+    g_parkIn->inside.fetch_add(1);
+    while (!g_parkIn->go.load()) Sleep(0);
+  }
+  return true;
+}
+void GuardParkedTests() {
+  const auto sb = eiguard::g_sbUpdate;
+  const uint32_t lean0 = g_payloadLean.load();
+  eiguard::g_sbUpdate = &ParkedUpdate;
+  bool held = true, left = true, lane = true;
+  for (int mode = 0; mode < 4; ++mode) {
+    SetPayloadLean(mode & 1 ? kPlGuard : 0);
+    Parked p;
+    g_parkIn = &p;
+    alignas(16) static uint8_t obj[256] = {};
+    p.th.emplace_back([] { eiguard::SbUpdate(obj, 0, obj, 4); });
+    p.WaitInside(1);
+    lane = lane && eiguard::g_inHook.shared.load() == (mode & 1 ? 0 : 1);
+    if (mode & 2) SetPayloadLean(mode & 1 ? 0 : kPlGuard);
+    held = held && !eiguard::Uninstall(5);
+    p.Release();
+    left = left && eiguard::Uninstall(200);
+  }
+  g_parkIn = nullptr;
+  eiguard::g_sbUpdate = sb;
+  g_payloadLean = lean0;
+  Check(held && left && lane, "payload lean (guard): the empty items guard's uninstall does not pass a thread inside an upload and passes once it left, key "
+                              "off, on and changed meanwhile");
+}
+
 // ==== costs ==========================================================================================================
 double NsPer(uint64_t ticks, uint64_t n) {
   const double hz = ::fixdepth::ckipd::TscPerSec();
@@ -568,6 +604,20 @@ void PerfEvents() {
   shrec::FreeJob(s);
 }
 
+void PerfGuard() {
+  const auto sb = eiguard::g_sbUpdate;
+  eiguard::g_sbUpdate = &ParkedUpdate;
+  alignas(16) static uint8_t obj[256] = {};
+  PerfLine("empty items guard: an update of a buffer nobody watches, the whole hook", [](bool lean) {
+    SetPayloadLean(lean ? kPlGuard : 0);
+    constexpr int kN = 3000000;
+    const uint64_t t0 = __rdtsc();
+    for (int i = 0; i < kN; ++i) eiguard::SbUpdate(obj, 0, obj, 4);
+    return NsPer(__rdtsc() - t0, kN);
+  });
+  eiguard::g_sbUpdate = sb;
+}
+
 void Perf() {
   printf("-- payload lean: costs (medians of 21 interleaved rounds, quartiles in brackets) --\n");
   const uint32_t lean0 = g_payloadLean.load();
@@ -575,7 +625,14 @@ void Perf() {
   PerfPrefetch();
   PerfObserver();
   PerfEvents();
+  PerfGuard();
   g_payloadLean = lean0;
+}
+
+void KeyTests() {
+  Check(PayloadLeanBits(0) == 0 && PayloadLeanBits(1) == kPlAll && PayloadLeanBits(2) == (kPlAll | kPlOneCheck) && PayloadLeanBits(3) == kPlSet3 &&
+            PayloadLeanBits(255) == kPlSet3 && PayloadLeanBits(256) == 0 && PayloadLeanBits(256 + kPlGuard) == kPlGuard && PayloadLeanBits(256 + kPlSet3) == kPlSet3,
+        "payload lean: the key's values and the parts they stand for");
 }
 
 void Run() {
@@ -583,12 +640,13 @@ void Run() {
   // The test threads take lanes from the first on, whatever earlier groups used: no other thread is inside a hook now,
   // and the test threads leave their lanes balanced.
   const int lanes0 = qvbusy::g_laneNext.load();
-  for (auto* t : {&BusyUninstallTests, &BusyStressTests, &BusyParkedTests}) {
+  for (auto* t : {&BusyUninstallTests, &BusyStressTests, &BusyParkedTests, &GuardParkedTests}) {
     qvbusy::g_laneNext = 0;
     t();
   }
   qvbusy::g_laneNext = lanes0;
   const uint32_t lean0 = g_payloadLean.load();
+  KeyTests();
   MatPrefetchTests();
   ObserverLeanTests();
   EventMarkTests();
