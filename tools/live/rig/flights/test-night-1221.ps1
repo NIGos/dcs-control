@@ -1,0 +1,141 @@
+#Requires -Version 7
+# test-night-1221.ps1 (2026-12-21): the restore of autoexec.cfg on copies in a temporary folder, the lever list, the bench's ratio and the queue with made-up flights.
+# No DCS, no rig, no file of the pilot's. pwsh -NoProfile -File test-night-1221.ps1
+$ErrorActionPreference = 'Stop'; $here = $PSScriptRoot
+. (Join-Path $here 'autoexec-line.ps1'); . (Join-Path $here 'levers-list.ps1')
+$T = Join-Path ([IO.Path]::GetTempPath()) ('night1221-' + [guid]::NewGuid().ToString('N')); [void](New-Item -ItemType Directory $T); $script:n = 0; $script:bad = 0
+function Ok([string]$What, $Cond) { $script:n++; if (-not $Cond) { $script:bad++; Write-Host "FAIL $What" -ForegroundColor Red } else { Write-Host "ok   $What" } }
+$L1 = [Text.Encoding]::Latin1
+$body = "HUD_MFD_after_DLSS = true`n-- BEGIN MOD SAFETY`ndo`r`n    local ready = false`r`n    -- HUD_MFD_after_DLSS = true in a comment`r`n    local s = `"$([char]0xE9)`"`nend`r`n-- END MOD SAFETY"
+$k = 0
+function New-Case([string]$Text = $body) { $script:k++; $d = Join-Path $T "c$script:k"; [void](New-Item -ItemType Directory $d); $f = Join-Path $d 'autoexec.cfg'; [IO.File]::WriteAllBytes($f, $L1.GetBytes($Text)); [IO.File]::SetLastWriteTimeUtc($f, [datetime]'2026-12-17T18:35:44Z'); @{ f = $f; r = (Join-Path $d 'rec.json'); b = (Join-Path $d 'run'); s = (Get-AxSha $f); d = $d } }
+try {
+  $c = New-Case; $h = Set-AxOff $c.f $c.r $c.b; $now = $L1.GetString([IO.File]::ReadAllBytes($c.f))
+  Ok 'off: only the one line is changed' ($now -ceq ($AxMark + $body)); Ok 'off: the hash returned is the file''s' ((Get-AxSha $c.f) -eq $h -and $h -ne $c.s)
+  Ok 'off: record and backup are there' ((Test-Path $c.r) -and (Get-AxSha (Join-Path $c.b 'autoexec.cfg.before')) -eq $c.s)
+  $threw = $false; try { [void](Set-AxOff $c.f $c.r $c.b) } catch { $threw = $true }; Ok 'off twice is refused, the file stays' ($threw -and (Get-AxSha $c.f) -eq $h)
+  $x = Restore-Ax $c.r; Ok 'back: byte for byte, verified, record gone' ($x.ok -and $x.text -match 'verified' -and (Get-AxSha $c.f) -eq $c.s -and -not (Test-Path $c.r))
+  Ok 'back: the file keeps its time' ([IO.File]::GetLastWriteTimeUtc($c.f) -eq ([datetime]'2026-12-17T18:35:44Z').ToUniversalTime())
+  $x = Restore-Ax $c.r; Ok 'back twice does nothing' ($x.ok -and (Get-AxSha $c.f) -eq $c.s)
+  $c = New-Case; [void](Set-AxOff $c.f $c.r $c.b); [IO.File]::WriteAllBytes($c.f, $L1.GetBytes($body)); $x = Restore-Ax $c.r; Ok 'crash between record and change: nothing written, record gone' ($x.ok -and (Get-AxSha $c.f) -eq $c.s -and -not (Test-Path $c.r))
+  $c = New-Case; [void](Set-AxOff $c.f $c.r $c.b); [IO.File]::WriteAllText("$($c.f).night-1221.tmp", 'half'); $x = Restore-Ax $c.r; Ok 'a half written file beside it is cleaned up' ($x.ok -and (Get-AxSha $c.f) -eq $c.s -and -not (Test-Path "$($c.f).night-1221.tmp"))
+  $c = New-Case; [void](Set-AxOff $c.f $c.r $c.b); [IO.File]::AppendAllText($c.f, "`nmax_fps = 60"); $x = Restore-Ax $c.r
+  Ok 'edited meanwhile: his edit stays, our mark goes' ($x.ok -and $x.text -match 'EDITED' -and $L1.GetString([IO.File]::ReadAllBytes($c.f)) -ceq ($body + "`nmax_fps = 60") -and -not (Test-Path $c.r) -and (Test-Path (Join-Path $c.b 'autoexec.cfg.before')))
+  $c = New-Case; [void](Set-AxOff $c.f $c.r $c.b); [IO.File]::WriteAllText($c.f, 'something else'); $s = Get-AxSha $c.f; $x = Restore-Ax $c.r; Ok 'another file altogether: not touched, said so, record stays' (-not $x.ok -and (Get-AxSha $c.f) -eq $s -and (Test-Path $c.r))
+  $c = New-Case; [void](Set-AxOff $c.f $c.r $c.b); [IO.File]::WriteAllText((Join-Path $c.b 'autoexec.cfg.before'), 'spoilt'); $s = Get-AxSha $c.f; $x = Restore-Ax $c.r; Ok 'a spoilt backup is never written back' (-not $x.ok -and (Get-AxSha $c.f) -eq $s -and (Test-Path $c.r))
+  $c = New-Case; [void](Set-AxOff $c.f $c.r $c.b); Remove-Item $c.f; $x = Restore-Ax $c.r; Ok 'the file gone: said so' (-not $x.ok -and -not (Test-Path $c.f))
+  $c = New-Case; [IO.File]::WriteAllText($c.r, '{'); $x = Restore-Ax $c.r; Ok 'an unreadable record: said so, file untouched' (-not $x.ok -and (Get-AxSha $c.f) -eq $c.s)
+  foreach ($b in @(@('no such line', "a = 1`n"), @('the line twice', "HUD_MFD_after_DLSS = true`nHUD_MFD_after_DLSS = true`n"), @('the line at false', "HUD_MFD_after_DLSS = false`n"), @('only in a comment', "-- HUD_MFD_after_DLSS = true`n"))) {
+    $c = New-Case $b[1]; $threw = $false; try { [void](Set-AxOff $c.f $c.r $c.b) } catch { $threw = $true }; Ok "off refused: $($b[0])" ($threw -and (Get-AxSha $c.f) -eq $c.s -and -not (Test-Path $c.r)) }
+  $c = New-Case; [void](Set-AxOff $c.f $c.r $c.b); $lk = [IO.File]::Open($c.f, 'Open', 'Read', 'Read'); $j = Start-ThreadJob -ArgumentList $lk { param($x) Start-Sleep 1; $x.Dispose() }; $x = Restore-Ax $c.r; [void]($j | Wait-Job); Ok 'a file held for a second is waited for' ($x.ok -and (Get-AxSha $c.f) -eq $c.s)
+
+  # the watcher around a made-up round: 'DCS' is a pwsh copy that only sleeps
+  $exe = Join-Path $T 'Night1221Dcs.exe'; Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') $exe
+  function Test-Round([string]$How) {
+    $c = New-Case; $runs = Join-Path $c.d 'runs'; $rd = Join-Path $runs '20261221-2300'; [void](New-Item -ItemType Directory (Join-Path $rd 'rig\ah64hud_x')); $sl = Join-Path $rd 'steps-agent.log'; $log = Join-Path $c.d 'ax.tsv'; $end = Join-Path $c.d 'end'
+    [IO.File]::WriteAllText($sl, "round folder: x (playlist $($c.d)\mine\playlist.json)`n")
+    $j = Start-ThreadJob -ArgumentList (Join-Path $here 'autoexec-line.ps1'), $c.f, $c.r, $c.b, $runs, "$($c.d)\mine\", $log, $end { param($Lib, $a, $b, $d, $e, $f, $g, $h) . $Lib; Watch-AxRound $a $b $d $e $f $g $h -Dcs 'Night1221Dcs' -SettleSec 1 }
+    Start-Sleep 1; $r = @{ early = (Get-AxSha $c.f) -eq $c.s }; [IO.File]::AppendAllText($sl, "deploy hashes: 694 files written to x`n"); Start-Sleep 1.5; $r.off = (Get-AxSha $c.f) -ne $c.s
+    $p = Start-Process $exe '-n 60 127.0.0.1' -PassThru -WindowStyle Hidden; Start-Sleep 1.5; $r.loading = (Get-AxSha $c.f) -ne $c.s
+    if ($How -eq 'retry') { $p | Stop-Process -Force; Start-Sleep 1.5; $r.between = (Get-AxSha $c.f) -ne $c.s; $p = Start-Process $exe '-n 60 127.0.0.1' -PassThru -WindowStyle Hidden; Start-Sleep 1.5 }
+    if ($How -in 'good', 'retry') { [IO.File]::WriteAllText((Join-Path $rd 'rig\ah64hud_x\marks.tsv'), "time`tqpc`tlabel`nx`t1`torbit`n") } else { $p | Stop-Process -Force; [IO.File]::AppendAllText($sl, "item 1/1 runner exit 1`n") }
+    Start-Sleep 3.5; $r.back = (Get-AxSha $c.f) -eq $c.s -and -not (Test-Path $c.r); $p | Stop-Process -Force -ErrorAction SilentlyContinue; [IO.File]::WriteAllText($end, ''); [void]($j | Wait-Job -Timeout 5); $j | Remove-Job -Force
+    $env:NIGHT_AX = $log; $r.why = (& py -3 -I -c "import sys,os; sys.path.insert(0, r'$here'); import readout_ah64hud as h; print(h.autoexec(os.environ['NIGHT_AX']))" | Out-String).Trim(); $r
+  }
+  $r = Test-Round 'good'; Ok 'watcher: untouched before the rig''s copies, off while DCS loads, back in the cockpit' ($r.early -and $r.off -and $r.loading -and $r.back); Ok 'reader: DCS read the changed file' ($r.why -eq '')
+  $r = Test-Round 'crash'; Ok 'watcher: DCS gone while loading, back when the runner ends' ($r.off -and $r.back); Ok 'reader: no cockpit is no evidence' ($r.why -match 'cockpit')
+  $r = Test-Round 'retry'; Ok 'watcher: the rig''s own second start still finds the line off' ($r.between -and $r.back -and $r.why -eq '')
+
+  # the reader of the AH-64D's log
+  $py = Join-Path $T 'sym.py'; [IO.File]::WriteAllText($py, @'
+import datetime as dt, os, sys
+sys.path.insert(0, sys.argv[1])
+import readout_ah64hud as h
+root = sys.argv[2]; T0 = dt.datetime(2026, 12, 21, 23, 0, 0); at = lambda s: T0 + dt.timedelta(seconds=s)
+def run(name, share=(1, 1), mult=(3, 2), start='aa', win=60):
+    d = os.path.join(root, name); arm = os.path.join(d, 'rig', 'ah64hud_x'); os.makedirs(arm)
+    open(os.path.join(arm, 'marks.tsv'), 'w').write('time\tqpc\tlabel\n' + ''.join('%s\t0\t%s\n' % (at(s).isoformat(), l) for s, l in ((0, 'settle'), (40, '3X'), (140, '2X'), (240, 'end'))))
+    p = w = 0; out = []
+    for s in range(0, 241, 30):
+        w += win * 30; p += win * 30 * share[0 if s <= 140 else 1]
+        out.append('%s symbology: 1 commits, views present %d (window %d, overflow 0), alpha valid 1 / not 0; not evaluated: pre-DLSS HUD 0; no render point 0\n' % (at(s).strftime('%H:%M:%S.000'), p, w))
+    open(os.path.join(arm, 'DcsQvCull.log'), 'w').write(''.join(out))
+    h.rb._PE_CACHE[arm] = [(at(s / 10), o) for s in range(0, 2400) for o in ['app_begin_frame'] + ['presenter_submission'] * mult[s >= 1400]]
+    ax = os.path.join(d, 'autoexec.tsv'); open(ax, 'w').write('x\toff aa\nx\tdcs-start %s\nx\tcockpit aa\nx\tback (DCS stands in the cockpit) y\n' % start)
+    return h.read(arm, ax)['verdict']
+for n, kw, want in (('good', {}, 'PASS'), ('zero', dict(share=(0, 0)), 'FAIL'), ('only3', dict(share=(0, 1)), 'FAIL'), ('never2x', dict(mult=(3, 3)), 'NOT RESOLVED'), ('lineon', dict(start='bb'), 'INVALID'), ('empty', dict(win=0), 'NO DATA')):
+    v = run(n, **kw); print('ok' if v.startswith(want) else 'BAD', n, v)
+'@)
+  foreach ($l in @(& py -3 -I $py $here (Join-Path $T 'sym'))) { Ok "ah64hud reader: $l" ($l -match '^ok') }
+  Ok 'ah64hud reader ran' ($LASTEXITCODE -eq 0)
+
+  # the reader of the lever slots, on the made-up start of test_readout_nightgains.py
+  $py = Join-Path $T 'lev.py'; [IO.File]::WriteAllText($py, @'
+import os, re, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import test_readout_nightgains as tn, readout_levers as rl, readout_block1 as rb
+def run(save, said):
+    with tempfile.TemporaryDirectory() as d:
+        arm = tn.write(d, ws=save, noise=0.03); f = os.path.join(arm, 'DcsQvCull.log'); t = open(f).read()
+        t = re.sub(r'water skip: \[Water\] SkipHiddenWater=(\d) .*', lambda m: 'config: ini reloaded at 00:00:00.000, keys changed: Water.SkipHiddenWater %s->%s (1 keys, 0 engine)' % ((0, 3) if m[1] == '3' else (3, 0)) if said else 'x', t)
+        open(f, 'w').write(t); tl = rb.timed(arm, rb.lines(f)); tm = [(a, l) for a, l in tl if 'perf: ' in l or 'small exact2' in l]
+        g = rl.read_lever(arm, tl, tm, rb.marks(arm), dict(name='ws', off={'Water/SkipHiddenWater': '0'}, on={'Water/SkipHiddenWater': '3'})); return g['verdict'], g['rt']['n'], g['rt']['mean']
+for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), ('NO-GO', 8)), ('never taken', (-0.4, False), ('OPEN', 0))):
+    v = run(*a); print('ok' if v[:2] == want else 'BAD', n, v)
+'@)
+  $rd = Join-Path $here 'test_readout_nightgains.py'; if (Test-Path $rd) { foreach ($l in @(& py -3 -I $py $here)) { Ok "levers reader: $l" ($l -match '^ok') }; Ok 'levers reader ran' ($LASTEXITCODE -eq 0) }
+
+  # the list
+  $f = Join-Path $T 'l.json'; $pay = Join-Path $T 'pay.dll'; [IO.File]::WriteAllBytes($pay, [Text.Encoding]::Unicode.GetBytes("xx`0KeyA`0KeyB`0"))
+  [IO.File]::WriteAllText($f, '{"levers":[{"name":"a","scene":"heavy","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4},{"name":"b","scene":"moon","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4},{"name":"c","scene":"ramp","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyB":"1"},"minutes":4},{"name":"d","scene":"ramp","off":{"D3D/KeyC":"0"},"on":{"D3D/KeyC":"1"},"minutes":4},{"name":"e","scene":"low","off":{"D3D/KeyB":"0"},"on":{"D3D/KeyB":"0"},"minutes":99},{"name":"a","scene":"heavy","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4}]}')
+  $x = @(Read-Levers $f $pay); Ok 'list: every entry comes back' ($x.Count -eq 6); Ok 'list: a good entry flies' (-not $x[0].why -and $x[0].cycles -eq 3)
+  Ok 'list: scene, keys, unknown key, no difference, twice are named' ($x[1].why -match 'scene' -and $x[2].why -match 'same keys' -and $x[3].why -match 'does not know' -and $x[4].why -match 'the same.*minutes' -and $x[5].why -match 'twice')
+  Ok 'list: missing or broken is an entry with a reason' ((Read-Levers (Join-Path $T 'no.json')).why -match 'not there' -and $(Set-Content $f '{'; (Read-Levers $f).why) -match 'cannot be read')
+
+  # the queue, with flights that only write what a flight writes
+  $q = Join-Path $T 'q'; $lane = Join-Path $q 'lane'; $runs = Join-Path $q 'runs'; $trial = Join-Path $q 'pkg'; foreach ($d in $lane, $runs, (Join-Path $trial 'files\components\dcsqvcull')) { [void](New-Item -ItemType Directory $d) }
+  [IO.File]::WriteAllText((Join-Path $trial 'release-manifest.json'), '{"commit":"abc123"}'); [IO.File]::WriteAllText((Join-Path $trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'), 'p')
+  $fake = @'
+param([string]$Trial, [string]$Commit, [string]$Repo, [string]$Census, [string]$Starts, [string]$Mission, [string]$Scene, [string]$List, [switch]$PreflightOnly, [switch]$DryRun)
+$item = (Split-Path $PSCommandPath -Leaf) -replace '^fly-r12-|\.ps1$'; if ($Mission -and $item -eq 'ccull') { $item = "ccull-$Mission" }
+$r = Join-Path $PSScriptRoot '..'; Add-Content (Join-Path $r 'flown.txt') "$item $Census"
+$how = $(try { (Get-Content (Join-Path $r 'how.json') -Raw | ConvertFrom-Json).$item } catch { '' }); $k = 1; while (Test-Path (Join-Path $r "runs\20261221-23$($k.ToString('00'))")) { $k++ }
+if ($how -eq 'refused') { 'FAIL payload holds x'; exit 2 }
+if ($item -like 'ccull*' -and (Test-Path (Join-Path $PSScriptRoot 'skip-ccull.flag'))) { 'ccull put off'; exit 1 }
+$rd = Join-Path $r "runs\20261221-23$($k.ToString('00'))"; $arm = Join-Path $rd "rig\$($item)_x"; [void](New-Item -ItemType Directory $arm -Force); Set-Content (Join-Path $rd 'as-found.json') '{}'
+$tried = @(Get-Content (Join-Path $r 'flown.txt') | Where-Object { $_ -like "$item *" }).Count
+if ($how -eq 'nocockpit' -or ($how -eq 'late' -and $tried -eq 1)) { Set-Content (Join-Path $rd 'steps-agent.log') 'FINISH DONE'; Set-Content (Join-Path $arm 'run.json') '{"error":"headset not awake"}'; exit 5 }
+Set-Content (Join-Path $arm 'marks.tsv') "time`tqpc`tlabel`nx`t1`torbit"; Set-Content (Join-Path $rd 'steps-agent.log') $(if ($how -eq 'notback') { 'x' } else { 'FINISH DONE' })
+if ($how -eq 'bluescreen') { Add-Content (Join-Path $r 'events.txt') "$((Get-Date).ToString('o')) driver event, nvlddmkm 153" }
+. (Join-Path $env:NIGHT_HERE 'candidate.ps1'); Write-Last (Join-Path $PSScriptRoot "$item\last-$item.json") $item $rd $(if ($how -eq 'fail') { 'FAIL' } else { 'PASS' }) $Trial ''
+exit $(if ($how -eq 'crash') { 5 } else { 0 })
+'@
+  $env:NIGHT_HERE = $here; $script:qi = 0
+  function Run-Queue($How, [string[]]$More = @(), [string]$Ready = '') {
+    $script:qi++; Remove-Item (Join-Path $q 'live'), $runs, (Join-Path $q 'flown.txt'), (Join-Path $q 'events.txt') -Recurse -Force -ErrorAction SilentlyContinue; [void](New-Item -ItemType Directory (Join-Path $q 'live'), $runs)
+    foreach ($s in 'eifflight', 'nightgains', 'ah64hud', 'fgoffset', 'ccull', 'gpumap', 'levers') { Set-Content (Join-Path $q "live\fly-r12-$s.ps1") $fake }
+    Set-Content (Join-Path $q 'live\skip-ccull.flag') 'x'; Set-Content (Join-Path $q 'events.txt') ''; Set-Content (Join-Path $q 'how.json') ($How | ConvertTo-Json); $rf = Join-Path $q 'ready.txt'; Set-Content $rf $Ready; Set-Content (Join-Path $q 'levers.json') '{"levers":[]}'
+    $o = & pwsh -NoProfile -File (Join-Path $here 'night-1221.ps1') -Trial $trial -Commit abc123 -Live (Join-Path $q 'live') -Lane $lane -Runs $runs -Repo $q -List (Join-Path $q 'levers.json') -TestReady $rf -TestEvents (Join-Path $q 'events.txt') -DcsName 'Night1221Dcs' -WaitClearSec 1 @More *>&1 | Out-String; $c = $LASTEXITCODE
+    @{ out = $o; code = $c; flown = @(Get-Content (Join-Path $q 'flown.txt') -ErrorAction SilentlyContinue); sum = [string](Get-ChildItem (Join-Path $q 'live\night-1221-*.md') | Select-Object -Last 1 | Get-Content -Raw) }
+  }
+  $r = Run-Queue @{}; Ok 'queue: the order, the census key' (($r.flown -join '|') -eq 'eifflight |nightgains TerrainHold/WithSkip=1|ah64hud |fgoffset |gpumap ')
+  Ok 'queue: no bench file, so ccull is named and not flown' ($r.sum -match 'bench \| no .*NOT RUN' -and $r.sum -match 'ccull-low \| no .*NOT FLOWN: the bench could not run' -and $r.code -eq 1 -and (Test-Path (Join-Path $q 'live\skip-ccull.flag'))); Ok 'queue: an empty lever list is said' ($r.sum -match 'lever slots: the list .* is empty')
+  $r = Run-Queue @{ eifflight = 'fail'; nightgains = 'crash' } @('-Only', 'eifflight,nightgains,gpumap'); Ok 'queue: a failed flight and a crash in the mission do not stop it and do not fly again' ($r.flown.Count -eq 3 -and $r.sum -match 'eifflight \| yes .*FAIL')
+  $r = Run-Queue @{ eifflight = 'late' } @('-Only', 'eifflight,gpumap'); Ok 'queue: a start without cockpit flies once more' ($r.flown.Count -eq 3 -and $r.sum -match 'eifflight \| yes .*PASS' -and $r.code -eq 0)
+  $r = Run-Queue @{ eifflight = 'nocockpit' } @('-Only', 'eifflight,gpumap'); Ok 'queue: twice without cockpit is named, then on' ($r.flown.Count -eq 3 -and $r.sum -match 'did not reach the cockpit twice .*headset not awake')
+  $r = Run-Queue @{ eifflight = 'refused' } @('-Only', 'eifflight,gpumap'); Ok 'queue: refused by its pre-flight: named, no second try' ($r.flown.Count -eq 2 -and $r.sum -match 'eifflight \| no .*FAIL payload')
+  $r = Run-Queue @{ nightgains = 'notback' }; Ok 'queue: the PC not put back stops it' ($r.flown.Count -eq 2 -and $r.code -eq 2 -and $r.sum -match 'did not put the PC back' -and $r.sum -match 'gpumap .*the night was stopped')
+  $r = Run-Queue @{ nightgains = 'bluescreen' }; Ok 'queue: a driver event stops it for good' ($r.flown.Count -eq 2 -and $r.code -eq 2 -and $r.sum -match 'STOPPED: 1 new driver event')
+  $r = Run-Queue @{} @() 'UnrealEditor is running: Unreal is open'; Ok 'queue: a program in the way: no start, named' ($r.flown.Count -eq 0 -and $r.code -eq 3 -and $r.sum -match 'UnrealEditor')
+  $r = Run-Queue @{} @('-StopAt', (Get-Date).AddMinutes(15).ToString('HH:mm'), '-Only', 'eifflight,ah64hud'); Ok 'queue: -StopAt leaves out what would end later, named' (($r.flown -join '|') -eq 'ah64hud ' -and $r.sum -match 'after -StopAt')
+  # the bench's word opens and closes the ccull flights; the flag is back behind them
+  $bd = Join-Path $q 'native\dcsqvcull\tools\compute_cull_bench'; [void](New-Item -ItemType Directory $bd); $te = Join-Path $q 'artifacts\native\dcsqvcull\test'; [void](New-Item -ItemType Directory $te); Set-Content (Join-Path $te 'test_main.exe') 'x'
+  foreach ($w in @(@(0.70, 2), @(0.80, 0))) {
+    Set-Content (Join-Path $bd 'run-observer-perf.ps1') "param(`$Exe, `$Log, `$WaitSec) foreach (`$t in 'cold', 'warm') { foreach (`$n in 1..3) { `"ccull perf: DCS mix, split filter, 9 model draws first, as flown 12-16 `$t run `${n}: own clock 0.0400 ms a frame (worst`"; `"ccull perf: DCS mix, split filter, 9 model draws first, small-draw skip `$t run `${n}: own clock $((0.04 * $w[0]).ToString('0.0000', [Globalization.CultureInfo]::InvariantCulture)) ms a frame (worst`" } }; exit 0"
+    $r = Run-Queue @{} @('-Only', 'bench,ccull-low,ccull-heavy'); Ok "queue: bench ratio $($w[0]): $($w[1]) ccull flights, the flag is back" ($r.flown.Count -eq $w[1] -and (Test-Path (Join-Path $q 'live\skip-ccull.flag')) -and -not (Test-Path (Join-Path $q 'live\skip-ccull.flag.night-1221')))
+  }
+  # what a crash left
+  $c = New-Case; $lv = Join-Path $q 'live'; [void](Set-AxOff $c.f (Join-Path $lv 'autoexec-night.json') $c.b); Move-Item (Join-Path $lv 'skip-ccull.flag') (Join-Path $lv 'skip-ccull.flag.night-1221')
+  & pwsh -NoProfile -File (Join-Path $here 'night-1221.ps1') -RestoreOnly -Live $lv *>&1 | Out-Null; Ok 'the next start puts autoexec.cfg and the flag back first' ($LASTEXITCODE -eq 0 -and (Get-AxSha $c.f) -eq $c.s -and (Test-Path (Join-Path $lv 'skip-ccull.flag')))
+} finally { Get-Process Night1221Dcs -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 300; Remove-Item -LiteralPath $T -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Host "$($script:n) checks, $($script:bad) failed"; exit $(if ($script:bad) { 1 } else { 0 })
