@@ -281,7 +281,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0246; 0237 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0247; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -305,6 +305,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Leader lead | [ofxr] leader_lead | 1 | Moves the release earlier when the runtime waits for an unwritten first synthetic (0078, 0082, 0083). | independent | yes | [default on 2026-11-15 (2.9.31): issue 23 fix](MEASUREMENTS.md#leader-lead) | shipped (kill switch) |
 | Leader lead at fixed 2X | [ofxr] leader_lead_fixed | app 0 (profile field, no control) | Arms the lead at fixed 2X with Auto and the buffer off (0131, 0133). | independent | yes | [flown 2026-11-28: arms, no gain](MEASUREMENTS.md#leader-lead-at-fixed-2x) | dev-only |
 | 2X release offset guard | [ofxr] release_offset_guard | 1 | Refuses release-offset raises that do not help (0081, 0084). | independent | yes | [flown: offset 2.3-3.6 ms steady](MEASUREMENTS.md#2x-release-offset-guard) | shipped (kill switch) |
+| No 2X release offset below 45 fps | [ofxr] release_offset_unfit | 0 | Does not sleep the release offset, and stops its steps, while a 2X frame does not fit two refreshes by itself (0237, file 0247). Live. | off with release_offset_guard=0 | yes | [flown once, INVALID; queued](MEASUREMENTS.md#q-new-dev-fg-wait) | branch dev/fg-offset-078 |
 | Steady 2X presenter deadline | [ofxr] steady_2x_deadline | 1 | A steady 2X slot with nothing queued re-presents the last real frame (0138). Flown: its 412 transition appears in every FG start, and in the start-up stall dumps as a victim, not the trigger. | independent | yes | [r12 start-up stall 2026-12-11 (2.9.33): OFXR a victim of the lock](MEASUREMENTS.md#r12-startup-stall) | shipped (kill switch) |
 | Busy pair bounded wait | [ofxr] busy_wait_us | 0 | A pair refused as busy waits up to the bound (0-2000 us) instead of passing through (0145, 0217). | independent | yes | [rig A/B 2026-12-06: 0 busy events, no verdict](MEASUREMENTS.md#w-21-ofxr-busy-refusal-fixes) | dev-only |
 | Busy frame primed on private swapchains | [ofxr] reset_prime_private | 0 | A busy-refused frame becomes a prime on the private swapchains (0146). | independent | yes | [as busy_wait_us](MEASUREMENTS.md#w-21-ofxr-busy-refusal-fixes) | dev-only |
