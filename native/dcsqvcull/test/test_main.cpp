@@ -9,6 +9,7 @@ static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo, OneCheck
 #include <cassert>
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <random>

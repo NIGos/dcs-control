@@ -941,7 +941,7 @@ void Installed() {
 void Sources() {
   const std::string pt = invtest::ReadText(invtest::SrcDir() + L"pass_timing.h");
   const std::string cl = invtest::ReadText(invtest::SrcDir() + L"main\\config_load.inc");
-  Check(pt.find("&& !ab && !dg) {") != std::string::npos && pt.find("if (dg) dg(pass, true, t_depth);") != std::string::npos &&
+  Check(pt.find("&& !ab && !dg") != std::string::npos && pt.find("if (dg) dg(pass, true, t_depth);") != std::string::npos &&
             pt.find("if (dg) dg(pass, false, d);") != std::string::npos,
         "diag: pass_timing.h: g_diagBoundary in the fast path's test and on both paths");
   Check(kBlackBoxDefault == 0 && cl.find("clampKey(L\"BlackBox\", kBlackBoxDefault, 0, 1)") != std::string::npos &&

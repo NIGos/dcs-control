@@ -470,17 +470,23 @@ void Pure() {
 
 // The image mapped as data, copied to executable memory, base relocations applied.
 uint8_t* CopyImage(const std::wstring& path, size_t& size) {
-  HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
-  if (!m) return nullptr;
-  const uint8_t* src = sigscan::ImageBase(m);
-  auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(src + reinterpret_cast<const IMAGE_DOS_HEADER*>(src)->e_lfanew);
+  // Laid out from the file, not from a mapping: a module this process has loaded already comes back as that one, with the slots
+  // an earlier group patched in it (NGModel's, in the shadow-tex block of main()).
+  std::ifstream in(std::filesystem::path(path), std::ios::binary);
+  const std::vector<char> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(file.data());
+  if (file.size() < 4096 || dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(file.data() + dos->e_lfanew);
   size = nt->OptionalHeader.SizeOfImage;
   auto* img = static_cast<uint8_t*>(VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-  if (!img) {
-    FreeLibrary(m);
-    return nullptr;
+  if (!img) return nullptr;
+  memcpy(img, file.data(), nt->OptionalHeader.SizeOfHeaders);
+  const auto* sec = IMAGE_FIRST_SECTION(nt);
+  for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+    const size_t n = (std::min)(sec[i].SizeOfRawData, sec[i].Misc.VirtualSize);
+    if (sec[i].PointerToRawData + n <= file.size() && sec[i].VirtualAddress + n <= size)
+      memcpy(img + sec[i].VirtualAddress, file.data() + sec[i].PointerToRawData, n);
   }
-  memcpy(img, src, size);
   const uint64_t delta = reinterpret_cast<uint64_t>(img) - nt->OptionalHeader.ImageBase;
   const IMAGE_DATA_DIRECTORY& rd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
   for (uint32_t at = 0; at + sizeof(IMAGE_BASE_RELOCATION) <= rd.Size;) {
@@ -509,7 +515,6 @@ uint8_t* CopyImage(const std::wstring& path, size_t& size) {
       slots[i] = reinterpret_cast<uint64_t>(fn);
     }
   }
-  FreeLibrary(m);
   FlushInstructionCache(GetCurrentProcess(), img, size);
   return img;
 }

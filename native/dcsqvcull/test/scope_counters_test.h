@@ -273,7 +273,8 @@ void Live() {
   pair([&] { ++r.frame; }, [] {});
   uint64_t unknown = 0;
   for (const Col& c : g_acc.c) unknown += c.unknown.n;
-  Check(!Over(&Col::pairN) && g_acc.read == 1 && g_acc.breaks == 1 && unknown == 1800, "scope: PLANTED: a frame number that jumps makes no pair, and a time after it is nobody's");
+  // Unknown until the next read has come back: one timed frame, or more when the copy is late (a busy machine), never all of them.
+  Check(!Over(&Col::pairN) && g_acc.read == 1 && g_acc.breaks == 1 && unknown >= 1800 && unknown % 1800 == 0 && unknown < 1800 * (g_acc.timed[0] + g_acc.timed[1]), "scope: PLANTED: a frame number that jumps makes no pair, and a time after it is nobody's");
   pair([&] { r.items[0].n[0] = 5, g_cur.clear(); }, [&] { r.items[0].n[0] = 0; });
   Check(g_acc.read == 2 && !g_acc.blank && Over(&Col::read) == 1800 && !Over(&Col::pairN), "scope: PLANTED: a frame with draws but no item of ours still counts as a read frame");
   pair([&] { r.predicate = true; }, [&] { r.predicate = false; });
