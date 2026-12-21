@@ -1,0 +1,197 @@
+{
+ "name": "leverson_soak_20261221",
+ "item": "The GO levers of the 2026-12-21 battery on together: smoke and 20 min soak (fly-r12-leverson.ps1), report-only / safety",
+ "written": "2026-12-21, before any flight of integ/levers-079; no gain is claimed",
+ "description": "One rig start of fly-r12-leverson.ps1: qvbench_i23_f16_ap_map.miz (the mission opens and closes the F10 map in every leg), the pilot profile, three legs of about 6.5 min joined by two mission restarts, F2 / F1 in every leg. The app's real combination throughout: [D3D] TreeCull=2 with TreesByLimit=3 (ConfigurationWriters TreeCullOn / TreesByLimitOn), BillboardPack 272, BillboardVbSpread 256; in every leg one window of 30 s with TreeCull=3 and TreeCullCheck=1, so that culled batches are compared bit for bit with the packed ones; with -FgOffset also OFXR release_offset_unfit=1. PASS: the start flew; no exception or access violation in DCS's log or the module's; DCS closed cleanly; both restarts flew and the schedule reached its end (the F10 visits are inside the legs); the tree cull lever was ready and never latched off or faulted; no identity check or control differed (no DIFFER line, check_bad and control_bad 0 in every lever line); packing and the VB spread never went off for this session. NO DATA when no identity check ran (the cull never compared). Strings from native/dcsqvcull/src/tree_cull.h, main/diag.inc, bb_pack.h, vb_spread.h at integ/levers-079.",
+ "arms": {
+  "pattern": "^leverson_soak_"
+ },
+ "logs": {
+  "module": {
+   "paths": [
+    "DcsQvCull.log",
+    "live-logs/DcsQvCull.log"
+   ],
+   "pick": "first"
+  },
+  "dcs": {
+   "paths": [
+    "dcs.log",
+    "live-logs/dcs.log"
+   ],
+   "pick": "first"
+  },
+  "marks": {
+   "paths": [
+    "marks.tsv"
+   ],
+   "pick": "first"
+  }
+ },
+ "preconditions": [
+  {
+   "id": "flying",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "a start that never flew is NO DATA"
+  },
+  {
+   "id": "lever_on",
+   "log": "module",
+   "kind": "present",
+   "regex": "tree cull: lever on \\(",
+   "why": "the module took TreeCull=2 (else this is no flight of the levers)"
+  }
+ ],
+ "assertions": [
+  {
+   "id": "no_exception_module",
+   "log": "module",
+   "kind": "absent",
+   "flags": "i",
+   "regex": "EXCEPTION|access violation",
+   "why": "no crash or caught fault in the module (readout_rcsmoke's FAULT_RX)"
+  },
+  {
+   "id": "no_exception_dcs",
+   "log": "dcs",
+   "kind": "absent",
+   "flags": "i",
+   "regex": "EXCEPTION|access violation",
+   "why": "no crash in DCS (readout_rcsmoke's FAULT_RX)"
+  },
+  {
+   "id": "clean_exit",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "^=== Log closed\\.",
+   "why": "DCS closed and wrote its last line"
+  },
+  {
+   "id": "restart_1",
+   "log": "marks",
+   "kind": "present",
+   "regex": "FLY \\(r1\\)",
+   "why": "the first mission restart flew again"
+  },
+  {
+   "id": "restart_2",
+   "log": "marks",
+   "kind": "present",
+   "regex": "FLY \\(r2\\)",
+   "why": "the second mission restart flew again"
+  },
+  {
+   "id": "schedule_end",
+   "log": "marks",
+   "kind": "present",
+   "regex": "\\tend$",
+   "why": "the schedule reached its end: three legs with their F10 visits survived"
+  },
+  {
+   "id": "lever_ready",
+   "log": "module",
+   "kind": "present",
+   "regex": "tree cull lever: ready after \\d+ ms",
+   "why": "the lever's objects were made"
+  },
+  {
+   "id": "lever_could_run",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull lever: cannot run|tree cull: not started",
+   "why": "the lever could run"
+  },
+  {
+   "id": "no_tree_latch",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: OFF for this session",
+   "why": "no fault latch of the cull"
+  },
+  {
+   "id": "no_tree_fault",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: a fault",
+   "why": "no fault in the cull"
+  },
+  {
+   "id": "no_differ",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: identity check.*DIFFER",
+   "why": "no differing pixel, depth or stencil sample in any identity check or control"
+  },
+  {
+   "id": "check_bad_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever (?:window|total): .* check_bad=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every lever line: no culled batch differed"
+  },
+  {
+   "id": "control_bad_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever (?:window|total): .* control_bad=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every lever line: no control (the packed draw twice) differed"
+  },
+  {
+   "id": "identity_checks_ran",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever total: .*checks_[lr]=(?P<v>[1-9]\\d*) ",
+   "value": {
+    "agg": "count",
+    "ge": 1
+   },
+   "if_none": "NO DATA",
+   "why": "culled batches were compared at all (else the identity part says nothing: NO DATA)"
+  },
+  {
+   "id": "packing_stayed_on",
+   "log": "module",
+   "kind": "absent",
+   "regex": "bb pack: OFF for this session",
+   "why": "packing never latched off"
+  },
+  {
+   "id": "spread_stayed_on",
+   "log": "module",
+   "kind": "absent",
+   "regex": "off \\(safety: a fault in its draw hook",
+   "why": "the VB spread never latched off"
+  },
+  {
+   "id": "gate_opened",
+   "log": "module",
+   "kind": "present",
+   "min": 1,
+   "regex": "tree cull gate: open",
+   "report": true,
+   "why": "REPORT: the GPU gate of TreeCull=2 opened at least once in this scene"
+  },
+  {
+   "id": "cut_frames",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever total: .* cut_frames=(?P<v>\\d+) ",
+   "value": {
+    "agg": "max",
+    "ge": 1
+   },
+   "report": true,
+   "why": "REPORT: frames with a culled batch"
+  }
+ ]
+}
