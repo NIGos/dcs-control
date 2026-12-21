@@ -1,0 +1,1033 @@
+The 2X release offset is not slept where the frame does not fit its slots by itself (DCS Control, 2026-12-15).
+
+The release offset (the fork's own, guarded by 0081 and 0084) sleeps the application at each 2X release so that its
+completion lands a quarter period after the presenter's pop instead of on it, where small changes would flip the slot
+its frame is shown in. That needs an application that makes its cadence. One that does not drifts through the whole
+cycle: nothing is kept in place, and the sleep is simply added to every frame. The guard left that regime alone
+("neither acts on a frame that does not fit its slots by itself"), and every step of the steering is let through there.
+
+Measured (flight of 2026-12-15, DCS on the ground, fixed 2X at 90 Hz, frames of 23 ms): 1.4-1.7 ms slept in every
+frame, 38.2 frames a second, 35 % of the real images a refresh or more late; after the guard happened to drop it, with
+the same frames, 40.4 and 23 %, the time from xrWaitFrame to the image the same within its scatter (79.2 / 79.8 ms at
+the median). Eighteen seconds later eight phases agreed by chance and one step put 4.9 ms there: 33 frames a second for
+three seconds. In a flight of 2026-12-09 near the limit: 335 steps and 223 drops in 15626 releases.
+
+xrfg::latency::ReleaseOffsetUnfit: after eight of the last 64 releases behind their count with a frame longer than its
+slots (the sleep left out) the offset is kept but not slept, and the steering takes no step. 128 releases with at most
+two such (one in 64 where more are asked for, and two in the last 64) sleep it again as it was; twice as many each time it closes again soon after, at most 1024, so it does not hunt
+at the limit. A change of cadence, 1X, fixed 3X, the lead of 0078 and a new presenter start it over. An application that
+makes its cadence is not behind, so nothing changes for it; SteamVR has no offset. Records presenter_transition 806 (no
+longer slept) and 807 (slept again).
+
+Off by default: only with `[ofxr] release_offset_unfit=1`, and off with `release_offset_guard=0`. The key is taken in live
+(live_settings 237), and switching it off sleeps the offset again, so that one flight can compare. Not flown yet; the
+default changes only after a flight says so.
+
+The price, in the model: where the frames are near the limit and now make their slots, a pair that is not late waits for
+its slot, so its real image can be up to 3 ms older at the mean (22 ms +-1: late 12.4 -> 4.4 %, 39.4 -> 42.4 ms). Clearly
+past the limit the age does not move.
+
+Tests: the rule alone (threshold, frames that fit, one stall in twenty, the way back and its doubling, a rare long frame
+on it, the change of cadence, the restart) and a closed loop of presenter, offset, guard and rule over 441 combinations
+of frame time, spread and offset: not one release or slot differs where the frame fits, never slower and never more late
+frames elsewhere, the image's age bounded, at most 16 changes of mind in 6000 releases, and after a burst the offset and
+the age are those of before. The layer's own, on its call chain with an offset of 3 ms learnt first: a burst of 24 ms in 20
+(806, no step after it), the same with the key off (as before), and the return from it (807 with the same offset, a
+clean tail); the suite's other 2X, 3X and adaptive scenarios see no 806. By hand, the burst's tail: 34.2 frames a second with
+the rule, 27.6 without. 0081's `lasting` (17 ms and its xrEndFrame in 20) is such a frame
+too: with the key its offset goes, without it the test is as it was. The live
+switch in a running session is not among them (the export is tested): the flight's reader requires it.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5702d78..b5b70da 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1404,7 +1404,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         #   (the stuck regime it leaves is printed, not required).
+         #   light: the offset raised by steps on light frames alone, which
+         #   the guard lets through; it is dropped (804) at the return.
+-        #   lasting: a burst that stays: nothing is dropped.
++        #   lasting: a burst that stays and fits its two slots: nothing is
++        #   dropped.
++        #   unfit (0237): a burst that stays and does not fit its slots by
++        #   itself (24 ms in 20): its offset is slept for good; with
++        #   `release_offset_unfit=1` it is not slept (806) and not stepped.
++        #   unfit_off: the same without the key: as before 0237.
++        #   unfit_back: the burst ends: open again (807), the tail clean.
+         #   shallow: return with the Smoothness buffer off.
+         # And the guard dropping nothing where the offset works as it is, on
+         # the suite's own scenarios (tests/layer_release_offset_quiet.cmake):
+@@ -1418,6 +1424,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+             "return_off|${release_offset_return}|off|adaptive_frame_gen=0,release_offset_guard=0"
+             "light|12000:300/7000:100/3000:300/12000:600|dropped|adaptive_frame_gen=0"
+             "lasting|12000:300/17000:600|stays|adaptive_frame_gen=0"
++            "unfit|12000:300/7000:100/24000:600|unfit|adaptive_frame_gen=0,release_offset_unfit=1"
++            "unfit_off|12000:300/7000:100/24000:600|stays_armed|adaptive_frame_gen=0"
++            "unfit_back|12000:300/7000:100/24000:200/12000:600|reopened|adaptive_frame_gen=0,release_offset_unfit=1"
+             "shallow|${release_offset_return}|fixed|adaptive_frame_gen=0,deep_pipeline=0,pipelined_deep_hold=0")
+         foreach(release_offset_case IN LISTS release_offset_cases)
+             string(REPLACE "|" ";" release_offset_fields "${release_offset_case}")
+@@ -1440,10 +1449,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 PROPERTIES TIMEOUT 180)
+         endforeach()
+         set(release_offset_quiet_cases
+-            "hold|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-"
+-            "triple|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1|-"
+-            "cadence|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|-|-"
+-            "held|dcs-cadence-held|ofxr_bridge_adaptive_cadence_shallow.ini|-|3")
++            "hold|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|release_offset_unfit=1|-"
++            "triple|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,release_offset_unfit=1|-"
++            "cadence|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|release_offset_unfit=1|-"
++            "held|dcs-cadence-held|ofxr_bridge_adaptive_cadence_shallow.ini|release_offset_unfit=1|3")
+         foreach(release_offset_case IN LISTS release_offset_quiet_cases)
+             string(REPLACE "|" ";" release_offset_fields "${release_offset_case}")
+             list(GET release_offset_fields 0 release_offset_name)
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 6d89c3a..b81c0e6 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -159,6 +159,15 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // second): a their number, b the longest own time of the last eight
+     // frames, c the offset the last of them would have set, in
+     // microseconds. `[ofxr] release_offset_guard=0` turns both off.
++    // DCS Control (0237): 806, the application does not make its cadence even
++    // without the release offset: it is kept, not slept, and takes no step
++    // (xrfg::latency::ReleaseOffsetUnfit). a that offset (us, 0 = none was in
++    // force), b the releases of the last 64 that were behind with a frame
++    // over its slots, c the application's own time before this one (us).
++    // 807, slept again: a the offset (us), b 1 the releases it asks for went
++    // by, 0 the cadence changed or the lead took over, 2 the key was switched
++    // live. None is written when a new presenter starts (open then).
++    // Only with `[ofxr] release_offset_unfit=1`.
+     // DCS Control (0042): 960, the presenter thread started: a its OS thread
+     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
+     // finds the thread by this id).
+@@ -959,6 +968,10 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //   result=4 (0099), `[ofxr] foveated_single_layer` changed and taken in
+     //     live: a= the new value (0 or 1), b= the old. Each session's presenter
+     //     follows it from its next fresh submission.
++    //   result=237 (DCS Control 0237), `[ofxr] release_offset_unfit` changed
++    //     and taken in live: a= the new value (0 or 1), b= the old. Each
++    //     session follows it at its next 2X release; switched off, the
++    //     offset it kept is slept again (presenter_transition 807, b 2).
+     //   result=5 (DCS Control 0123), what one synthesizer composes with, each
+     //     time that is set: a= the quality keys it holds (bits 0-7,
+     //     kFgQuality*), why (16-23: 1 made, 2 a quality key set live without
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+index d6924ef..288342f 100644
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -114,6 +114,11 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+ [[nodiscard]] int live_reset_prime_private() noexcept;
+ int exchange_live_reset_prime_private(int value) noexcept;
+ 
++// DCS Control (0237): `[ofxr] release_offset_unfit` as the live watcher last
++// read it (0 without the key); -1 before any read. Each session
++// follows it at its next 2X release.
++[[nodiscard]] int live_release_offset_unfit() noexcept;
++
+ // DCS Control (0220): `[ofxr] free_cadence` (bit 0) and `free_cadence_slots`
+ // (bit 1) as the live watcher last read them (each 1 only when the key reads
+ // non-zero, as the session's start read them; the slots bit as written, the
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 86cfa00..5f6897d 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -270,6 +270,16 @@ struct ConfiguredNvidiaOptions {
+ [[nodiscard]] bool read_release_offset_guard(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0237). `[ofxr] release_offset_unfit`: at 2X off SteamVR, the
++// release offset is not slept, and not stepped, while the application does
++// not make its cadence even without it (xrfg::latency::ReleaseOffsetUnfit).
++// Off unless set to 1; off with `release_offset_guard=0`. Nothing changes for
++// an application that holds its cadence. Taken in live
++// (embedded::live_release_offset_unfit); off there, the offset is
++// slept again as the steering had it.
++[[nodiscard]] bool read_release_offset_unfit(
++    const std::filesystem::path& module_directory) noexcept;
++
+ // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
+ // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
+ // session.
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index 6825dc3..c267a25 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -2814,8 +2814,9 @@ struct ReleaseRephase {
+ //    steering then learns it again from frames released without it, as at a
+ //    session's start).
+ // Neither acts on a frame that does not fit its slots by itself: there the
+-// offset and its steering are as they were. A hold that waited (no surplus)
+-// charges nothing, so an offset that fits is never dropped.
++// offset and its steering are as they were (until 0237, ReleaseOffsetUnfit
++// below). A hold that waited (no surplus) charges nothing, so an offset that
++// fits is never dropped.
+ //
+ // A known limit (review of 2026-11-15, flights of that day, not lifted):
+ // the "own time" the layer gives `note` runs from the release to the next
+@@ -2900,4 +2901,110 @@ struct ReleaseOffsetGuard {
+     }
+ };
+ 
++// DCS Control (0237): the 2X release offset beside a frame that does not
++// fit its slots at all.
++//
++// The offset keeps the completion of an application that HOLDS its cadence
++// off the pop boundary. An application that does not make its cadence drifts
++// through the whole cycle whatever is slept, so there is nothing left to keep
++// in place: every release is late already, and the sleep is added to each
++// frame. Measured (2026-12-15, F-4E ramp, fixed 2X at 90 Hz): 1.4-1.7 ms of
++// every 25-27 ms frame, for as long as the scene lasted, and one step of 4.9
++// ms taken from eight phases that agreed by chance (33 frames a second for 3
++// s).
++// ReleaseOffsetGuard leaves that regime alone by its rule.
++//
++// Judged on releases that found the application behind its count (the hold
++// did not wait) with a frame longer than its slots by itself, the sleep left
++// out. An application that holds its cadence is not behind, so nothing here
++// changes for it, whatever the waits inside its own time add up to.
++//  - closed: kUnfit of the last kWindow releases were such. The offset is
++//    not slept and the steering takes no step. Its value is kept.
++//  - open again: `back` releases with at most one such in kRare, and at
++//    most two in the last kWindow (not on a burst that begins). The offset
++//    is slept again as it was, so an application that recovers is where it
++//    would have been. `back` is kBack, and twice the last one where it
++//    closes again within kSoon times the releases it took to open: at the
++//    limit of the cadence it then stays closed instead of opening and
++//    closing in turn.
++// A change of the slots (the cadence changed) starts the count over and
++// opens at once: the frame may well fit the new ones. The layer starts it
++// over too (`restart`) with a new presenter and at a release that is not
++// 2X's own: 1X, fixed 3X, the lead of 0078.
++struct ReleaseOffsetUnfit {
++    static constexpr std::uint32_t kWindow = 64;
++    static constexpr std::uint32_t kUnfit = 8;
++    static constexpr std::uint32_t kBack = 128;
++    static constexpr std::uint32_t kMaxBack = 1024;
++    static constexpr std::uint32_t kSoon = 8;
++    static constexpr std::uint32_t kRare = 64;
++    enum class Step : std::uint32_t { none, closed, opened };
++
++    std::uint64_t history{}; // bit 0: the last release
++    Nanoseconds budget{};
++    bool closed{};
++    std::uint32_t back{kBack};
++    std::uint32_t clean{};       // releases of the run that opens it
++    std::uint32_t missed{};      // and those of them behind with a long frame
++    std::uint32_t since_open{};  // releases since it opened (saturates)
++    std::uint32_t closings{};
++
++    [[nodiscard]] constexpr std::uint32_t count() const noexcept {
++        std::uint32_t result = 0;
++        for (std::uint64_t bits = history; bits != 0; bits &= bits - 1) {
++            ++result;
++        }
++        return result;
++    }
++    // Everything from zero. True: it was closed.
++    constexpr bool restart() noexcept {
++        const bool was = closed;
++        *this = {};
++        return was;
++    }
++    // One release: `behind` and `own_time` as for ReleaseOffsetGuard,
++    // `slots` the time of the cadence's slots.
++    [[nodiscard]] constexpr Step observe(
++        bool behind, Nanoseconds own_time, Nanoseconds slots) noexcept {
++        if (slots != budget) {
++            const bool was = restart();
++            budget = slots;
++            if (was) {
++                return Step::opened;
++            }
++        }
++        const bool unfit = behind && own_time > slots;
++        history = (history << 1U) | (unfit ? 1U : 0U);
++        if (closed) {
++            ++clean;
++            missed += unfit ? 1U : 0U;
++            if (missed > back / kRare) {
++                clean = 0;
++                missed = 0;
++            }
++            if (clean < back || count() > 2) {
++                return Step::none;
++            }
++            closed = false;
++            history = 0;
++            since_open = 0;
++            return Step::opened;
++        }
++        if (since_open < kSoon * kMaxBack) {
++            ++since_open;
++        }
++        if (count() < kUnfit) {
++            return Step::none;
++        }
++        back = closings != 0 && since_open < kSoon * back
++            ? (back * 2 > kMaxBack ? kMaxBack : back * 2)
++            : kBack;
++        closed = true;
++        clean = 0;
++        missed = 0;
++        ++closings;
++        return Step::closed;
++    }
++};
++
+ } // namespace xrfg::latency
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index 53d6a7c..dde2636 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -212,6 +212,8 @@ std::atomic<int> g_live_foveated_single_layer{-1};
+ }
+ 
+ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
++std::atomic<int> g_live_release_offset_unfit{-1}; // DCS Control (0237)
++int live_release_offset_unfit() noexcept { return g_live_release_offset_unfit.load(std::memory_order_acquire); } // 0237
+ int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
+ int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
+ int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
+@@ -497,6 +499,20 @@ struct LiveIniWatcher::Impl {
+                         static_cast<std::uint64_t>(free_bits), static_cast<std::uint64_t>(free_bits_before), 0);
+                 }
+             }
++            // DCS Control (0237): release_offset_unfit, 1 only when it reads so
++            // (a missing key: off). live_settings result=237: a= the new value,
++            // b= the old; none for the first read. Each session takes it in
++            // at its next release (wait_for_presenter_pair).
++            {
++                const int unfit =
++                    GetPrivateProfileIntW(L"ofxr", L"release_offset_unfit", 0, ini.c_str()) != 0 ? 1 : 0;
++                const int unfit_before =
++                    g_live_release_offset_unfit.exchange(unfit, std::memory_order_acq_rel);
++                if (unfit_before >= 0 && unfit_before != unfit) {
++                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 237,
++                        static_cast<std::uint64_t>(unfit), static_cast<std::uint64_t>(unfit_before), 0);
++                }
++            }
+             if (!baseline_known) {
+                 baseline = values.start_only;
+                 baseline_known = true;
+@@ -580,6 +596,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
+     return xrfg::embedded::live_submission_trace();
+ }
+ 
++// DCS Control (0237): private, for the live-ini test: release_offset_unfit as
++// the live watcher last read it (-1 none, 0 off, 1 on).
++extern "C" __declspec(dllexport) int OFXR_LiveReleaseOffsetUnfitV1() noexcept {
++    return xrfg::embedded::live_release_offset_unfit();
++}
++
+ // DCS Control (0220): private, for the live-ini test: the free cadence bits as
+ // the live watcher last read them (-1 none; bit 0 free_cadence, bit 1
+ // free_cadence_slots).
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index 23447ad..4a4860a 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -424,6 +424,12 @@ bool read_release_offset_guard(
+     return read_ofxr_switch(module_directory, L"release_offset_guard", true);
+ }
+ 
++// DCS Control (0237).
++bool read_release_offset_unfit(
++    const std::filesystem::path& module_directory) noexcept {
++    return read_ofxr_switch(module_directory, L"release_offset_unfit", false);
++}
++
+ bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
+     return read_ofxr_switch(module_directory, L"diag_vram", false);
+ }
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index d366b5e..58ef2b0 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -2012,6 +2012,12 @@ struct SessionState {
+     // presenter_mutex. `release_offset_refused_*`: for record 805.
+     bool release_offset_guard_enabled{};
+     xrfg::latency::ReleaseOffsetGuard release_offset_guard;
++    // DCS Control (0237): and where the frame does not fit its slots by
++    // itself (xrfg::latency::ReleaseOffsetUnfit). `[ofxr]
++    // release_offset_unfit`, read with it and followed live; off with it.
++    // While it is closed application_release_offset is kept and not slept.
++    bool release_offset_unfit_enabled{};
++    xrfg::latency::ReleaseOffsetUnfit release_offset_unfit;
+     std::uint32_t release_offset_refused_logged{};
+     std::chrono::steady_clock::time_point release_offset_refused_at{};
+     struct LeaderHandOver {
+@@ -8317,6 +8323,9 @@ XrResult layer_create_session_impl(
+     // DCS Control (0081): see SessionState::release_offset_guard_enabled.
+     state->release_offset_guard_enabled = !dispatch->steamvr_runtime &&
+         xrfg::implicit_layer::read_release_offset_guard(current_layer_directory());
++    // DCS Control (0237): see SessionState::release_offset_unfit_enabled.
++    state->release_offset_unfit_enabled = state->release_offset_guard_enabled &&
++        xrfg::implicit_layer::read_release_offset_unfit(current_layer_directory());
+     // DCS Control (0079): see SessionState::cadence_accountable_enabled and
+     // test_leader_unwritten.
+     state->test_leader_unwritten =
+@@ -16074,6 +16083,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
+         state->presenter_frame_serial = 0;
+         state->application_served_serial = 0;
+         state->release_rephase_anchor = false; // DCS Control (0079)
++        state->release_offset_unfit = {}; // DCS Control (0237)
+         // DCS Control (0090): the run of first synthetics handed over late
+         // starts again too. It ended only on one handed over on time or on
+         // a re-phase that used it, so late ones of the presenter before
+@@ -16430,14 +16440,31 @@ void stop_continuous_presenter(
+         std::uint32_t guard_refused = 0;
+         std::int64_t guard_refused_offset_us = 0;
+         std::int64_t guard_longest_us = 0;
++        // DCS Control (0237): see xrfg::latency::ReleaseOffsetUnfit.
++        auto unfit_step = xrfg::latency::ReleaseOffsetUnfit::Step::none;
++        std::int64_t unfit_offset_us = 0;
++        std::uint64_t unfit_count = 0;
++        std::uint64_t unfit_why = 0;
++        std::int64_t unfit_own_us = 0;
++        // Off its ground (1X, fixed 3X, the lead): from zero, open.
++        const auto unfit_restart = [&](std::uint64_t why) noexcept {
++            if (state->release_offset_unfit.restart()) {
++                unfit_step = xrfg::latency::ReleaseOffsetUnfit::Step::opened;
++                unfit_offset_us = state->application_release_offset.count() / 1000;
++                unfit_why = why;
++                state->application_completion_samples = 0;
++            }
++        };
+         if (kPresenterFramesPerPair == 1) {
+             // DCS Control (0032): adaptive cadence's 1X. The application
+             // has one period for its frame; any delay is taken from it.
++            unfit_restart(0);
+         } else if (state->frames_per_application_frame > 2) {
+             // 3X is steered on synthesis readiness instead, on every
+             // runtime: see triple_release.
+             release_offset =
+                 std::chrono::nanoseconds(state->triple_release.delay);
++            unfit_restart(0);
+         } else if (!state->dispatch->steamvr_runtime &&
+             state->presenter_display_period > 0) {
+             const auto period = std::chrono::nanoseconds(
+@@ -16459,7 +16486,10 @@ void stop_continuous_presenter(
+                 if (own > 0) {
+                     state->release_offset_guard.note(own);
+                 }
+-                const auto offset_before = state->application_release_offset;
++                // DCS Control (0237): zero while it is not slept.
++                const auto offset_before = state->release_offset_unfit.closed
++                    ? std::chrono::nanoseconds::zero()
++                    : state->application_release_offset;
+                 if (state->release_offset_guard.observe(
+                         surplus != 0, offset_before.count(), own, guard_budget)) {
+                     state->application_release_offset =
+@@ -16470,6 +16500,37 @@ void stop_continuous_presenter(
+                     guard_own_us = own / 1000;
+                     guard_budget_us = guard_budget / 1000;
+                 }
++                // DCS Control (0237): after the guard, so an offset it
++                // dropped reads 0 in 806.
++                if (const int live = xrfg::embedded::live_release_offset_unfit();
++                    live >= 0 &&
++                    (live != 0) != state->release_offset_unfit_enabled) {
++                    state->release_offset_unfit_enabled = live != 0;
++                    unfit_restart(2);
++                }
++                if (state->release_offset_unfit_enabled) {
++                    auto& unfit = state->release_offset_unfit;
++                    unfit_step = unfit.observe(surplus != 0, own, guard_budget);
++                    if (unfit_step ==
++                        xrfg::latency::ReleaseOffsetUnfit::Step::closed) {
++                        unfit_offset_us =
++                            state->application_release_offset.count() / 1000;
++                        unfit_count = unfit.count();
++                        unfit_own_us = own / 1000;
++                    } else if (unfit_step ==
++                        xrfg::latency::ReleaseOffsetUnfit::Step::opened) {
++                        unfit_offset_us =
++                            state->application_release_offset.count() / 1000;
++                        unfit_why = unfit.clean != 0 ? 1U : 0U;
++                    }
++                }
++                // Closed: no step. Opened: only phases from here on.
++                if (state->release_offset_unfit.closed || unfit_step !=
++                        xrfg::latency::ReleaseOffsetUnfit::Step::none) {
++                    state->application_completion_samples = 0;
++                }
++            } else {
++                unfit_restart(0);
+             }
+             // DCS Control (0078): not while the lead is in force. The
+             // application then completes with the real frame before its own
+@@ -16540,7 +16601,10 @@ void stop_continuous_presenter(
+                     }
+                 }
+             }
+-            release_offset = state->application_release_offset;
++            // DCS Control (0237): closed, it is kept and not slept.
++            release_offset = state->release_offset_unfit.closed
++                ? std::chrono::nanoseconds::zero()
++                : state->application_release_offset;
+             // DCS Control (0078): what is left of it under the lead.
+             if (lead_active) {
+                 release_offset = std::chrono::nanoseconds(lead.delay);
+@@ -16607,6 +16671,18 @@ void stop_continuous_presenter(
+                 static_cast<std::uint64_t>(guard_longest_us),
+                 static_cast<std::uint64_t>(guard_refused_offset_us));
+         }
++        // DCS Control (0237): result=806, the offset no longer slept and its
++        // steering stopped; result=807, slept again.
++        if (unfit_step != xrfg::latency::ReleaseOffsetUnfit::Step::none) {
++            const bool closed =
++                unfit_step == xrfg::latency::ReleaseOffsetUnfit::Step::closed;
++            xrfg::bridge_flight_logger().event(
++                xrfg::BridgeFlightOperation::presenter_transition,
++                closed ? 806 : 807,
++                static_cast<std::uint64_t>(unfit_offset_us),
++                closed ? unfit_count : unfit_why,
++                closed ? static_cast<std::uint64_t>(unfit_own_us) : 0U);
++        }
+         // DCS Control (0079): result=802: this hold waited one presenter
+         // frame less (ReleaseRephase). a the first synthetics handed over
+         // late in a row before it, b the frame's cadence, c the release
+diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
+index a6d499d..09e13f4 100644
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -10,6 +10,8 @@
+ #include <cmath>
+ #include <condition_variable>
+ #include <cstdint>
++#include <cstdio>
++#include <cstdlib>
+ #include <deque>
+ #include <iostream>
+ #include <mutex>
+@@ -5420,6 +5422,329 @@ void release_offset_guard_tests() {
+     }
+ }
+ 
++// DCS Control (0237): ReleaseOffsetUnfit.
++void release_offset_unfit_tests() {
++    using Step = ReleaseOffsetUnfit::Step;
++    constexpr Nanoseconds kMs = 1'000'000;
++    constexpr Nanoseconds kPeriod90 = 11'111'111;
++    constexpr Nanoseconds kBudget = 2 * kPeriod90;
++    // An application that holds its cadence is never behind, whatever its
++    // own time adds up to with the waits inside it; one late because it
++    // completed on the boundary has a frame that fits; a stall now and then
++    // is one release in twenty. None of them closes it.
++    {
++        ReleaseOffsetUnfit unfit;
++        for (int index = 0; index < 2000; ++index) {
++            require(unfit.observe(false, 24 * kMs, kBudget) == Step::none,
++                "unfit: not behind is never counted");
++            require(unfit.observe(true, 21 * kMs, kBudget) == Step::none,
++                "unfit: a frame that fits its slots is never counted");
++            require(unfit.observe(true, kBudget, kBudget) == Step::none,
++                "unfit: a frame of exactly its slots fits");
++        }
++        ReleaseOffsetUnfit stalls;
++        for (int index = 0; index < 2000; ++index) {
++            const bool stall = index % 20 == 0;
++            require(stalls.observe(stall, stall ? 60 * kMs : 12 * kMs, kBudget) ==
++                    Step::none,
++                "unfit: one stall in twenty releases does not close");
++        }
++        require(unfit.closings == 0 && stalls.closings == 0, "unfit: never closed");
++    }
++    // The flight: 25 ms frames, one release in three behind. Closed at the
++    // eighth; closed it stays while they go on; open after kBack without one,
++    // and one more restarts the count.
++    {
++        ReleaseOffsetUnfit unfit;
++        int closed_at = -1;
++        for (int index = 0; index < 64 && closed_at < 0; ++index) {
++            if (unfit.observe(index % 3 == 2, 25 * kMs, kBudget) == Step::closed) {
++                closed_at = index;
++            }
++        }
++        require(closed_at == 23 && unfit.closed && unfit.count() == 8,
++            "unfit: closed at the eighth release behind its count");
++        for (int index = 0; index < 900; ++index) {
++            require(unfit.observe(index % 40 == 39, 25 * kMs, kBudget) == Step::none &&
++                    unfit.closed,
++                "unfit: one in forty keeps it closed, once and silently");
++        }
++        // A third one in a run starts the run over, from that release on.
++        while (unfit.clean != 0) {
++            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
++        }
++        for (std::uint32_t index = 1; index < ReleaseOffsetUnfit::kBack; ++index) {
++            require(unfit.observe(index == 20 || index == 110, 25 * kMs, kBudget) == Step::none,
++                "unfit: not open before kBack");
++        }
++        require(unfit.observe(true, 20 * kMs, kBudget) == Step::opened &&
++                !unfit.closed && unfit.count() == 0,
++            "unfit: open at kBack with two of them in it, the count from zero");
++    }
++    // One in a hundred for good, after a burst: open again (it holds its
++    // cadence), and it stays open.
++    {
++        ReleaseOffsetUnfit unfit;
++        for (int index = 0; index < 8; ++index) {
++            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
++        }
++        require(unfit.closed, "unfit: the burst closes it");
++        int opened = 0;
++        for (int index = 0; index < 2000; ++index) {
++            opened += unfit.observe(index % 100 == 50, 25 * kMs, kBudget) == Step::opened ? 1 : 0;
++        }
++        require(opened == 1 && !unfit.closed && unfit.closings == 1,
++            "unfit: a rare long frame does not keep it closed");
++        // The allowance of a long way back is not spent on a new burst: 504
++        // without one, then eight in a row.
++        ReleaseOffsetUnfit late;
++        late.back = 512;
++        late.closed = true;
++        late.budget = kBudget;
++        for (int index = 0; index < 504; ++index) {
++            require(late.observe(false, 20 * kMs, kBudget) == Step::none, "unfit: 504 of 512");
++        }
++        for (int index = 0; index < 40; ++index) {
++            require(late.observe(true, 25 * kMs, kBudget) == Step::none && late.closed,
++                "unfit: not opened by a burst at the end of the way back");
++        }
++        require(!unfit.restart() && unfit.closings == 0 && unfit.budget == 0,
++            "unfit: restart of an open one says so");
++        for (int index = 0; index < 8; ++index) {
++            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
++        }
++        require(unfit.closed && unfit.restart() && !unfit.closed && unfit.count() == 0 &&
++                unfit.back == ReleaseOffsetUnfit::kBack,
++            "unfit: restart of a closed one, all from zero");
++    }
++    // At the limit: closing again soon doubles the way back, up to the most;
++    // a long hold in between starts it over.
++    {
++        ReleaseOffsetUnfit unfit;
++        const auto close = [&] {
++            for (int index = 0; index < 8; ++index) {
++                const Step step = unfit.observe(true, 25 * kMs, kBudget);
++                require((step == Step::closed) == (index == 7), "unfit: eight in a row close");
++            }
++        };
++        const auto reopen = [&] {
++            std::uint32_t releases = 1;
++            while (unfit.observe(false, 20 * kMs, kBudget) != Step::opened) {
++                ++releases;
++            }
++            return releases;
++        };
++        std::uint32_t expected = ReleaseOffsetUnfit::kBack;
++        for (int round = 0; round < 8; ++round) {
++            close();
++            require(reopen() == expected, "unfit: the way back doubles, to the most");
++            expected = expected * 2 > ReleaseOffsetUnfit::kMaxBack
++                ? ReleaseOffsetUnfit::kMaxBack : expected * 2;
++        }
++        for (std::uint32_t index = 0; index < ReleaseOffsetUnfit::kSoon * ReleaseOffsetUnfit::kMaxBack; ++index) {
++            static_cast<void>(unfit.observe(false, 20 * kMs, kBudget));
++        }
++        close();
++        require(reopen() == ReleaseOffsetUnfit::kBack,
++            "unfit: a long hold starts the way back over");
++    }
++    // Another cadence: judged afresh, open at once.
++    {
++        ReleaseOffsetUnfit unfit;
++        for (int index = 0; index < 8; ++index) {
++            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
++        }
++        require(unfit.closed, "unfit: closed at 2");
++        require(unfit.observe(true, 25 * kMs, 3 * kPeriod90) == Step::opened &&
++                !unfit.closed && unfit.count() == 0,
++            "unfit: 25 ms fit three slots, open with the change");
++        for (int index = 0; index < 500; ++index) {
++            require(unfit.observe(true, 25 * kMs, 3 * kPeriod90) == Step::none,
++                "unfit: and stays open");
++        }
++        ReleaseOffsetUnfit counting;
++        for (int index = 0; index < 7; ++index) {
++            static_cast<void>(counting.observe(true, 40 * kMs, kBudget));
++        }
++        require(counting.observe(true, 40 * kMs, 3 * kPeriod90) == Step::none &&
++                counting.count() == 1,
++            "unfit: the count does not cross a change of cadence");
++    }
++}
++
++// The deeper pipeline at 2 (90 Hz) with the release offset, its steering and
++// its guards as wait_for_presenter_pair has them, in closed loop: what the
++// offset costs an application near or past the limit, and that 0237 changes
++// nothing where it holds. `work` is the frame with its xrEndFrame, `jitter`
++// the spread either way.
++struct OffsetModelResult {
++    double frame_ms{};
++    double late_share{};      // real frames not two slots after the last
++    double offset_ms{};       // slept per release
++    double latency_ms{};      // release to the slot of its real frame, mean
++    double tail_latency_ms{}; // of the last quarter
++    double tail_offset_ms{};  // and the offset slept there
++    std::uint32_t steps{};
++    std::uint32_t changes{};  // 806 and 807
++    std::uint64_t trace{1469598103934665603ULL}; // of every release and slot
++};
++
++OffsetModelResult run_offset_model(
++    bool with_unfit, Nanoseconds work, Nanoseconds jitter,
++    Nanoseconds offset_at_start, int frames = 6000,
++    Nanoseconds (*frame_of)(int) = nullptr) {
++    constexpr Nanoseconds kT = 11'111'111;
++    constexpr Nanoseconds kBand = 2'500'000;
++    OffsetModelResult result{};
++    ReleaseOffsetGuard guard;
++    ReleaseOffsetUnfit unfit;
++    std::array<Nanoseconds, 8> ring{};
++    std::uint32_t samples = 0;
++    std::uint32_t random = 12345;
++    Nanoseconds offset = offset_at_start;
++    Nanoseconds released = 0;
++    std::int64_t served = 0;
++    std::int64_t slot = 2; // of the last real frame
++    std::int64_t late = 0;
++    Nanoseconds slept = 0;
++    Nanoseconds latency = 0;
++    Nanoseconds tail_latency = 0;
++    Nanoseconds tail_slept = 0;
++    const auto mix = [&](std::int64_t value) {
++        result.trace = (result.trace ^ static_cast<std::uint64_t>(value)) *
++            1099511628211ULL;
++    };
++    for (int index = 0; index < frames; ++index) {
++        random = random * 1664525U + 1013904223U;
++        const Nanoseconds spread = jitter == 0 ? 0
++            : static_cast<Nanoseconds>((random >> 8) % (2U * static_cast<std::uint32_t>(jitter / 1000) + 1U)) * 1000 - jitter;
++        const Nanoseconds completed = released +
++            (frame_of != nullptr ? frame_of(index) : work) + spread;
++        ring[samples % ring.size()] = completed % kT;
++        ++samples;
++        // Its pair goes out from the next free slot, its real frame after
++        // the synthetic; the queue takes it once the pair before it has only
++        // its real frame left.
++        const std::int64_t ready = completed / kT + 1;
++        const std::int64_t real = std::max(slot + 2, ready + 1);
++        const Nanoseconds room = (slot) * kT;
++        late += real != slot + 2 ? 1 : 0;
++        slot = real;
++        const Nanoseconds shown = real * kT - released;
++        latency += shown;
++        tail_latency += index >= frames - frames / 4 ? shown : 0;
++        const Nanoseconds entered = std::max(completed, room);
++        const Nanoseconds release = std::max(entered, (served + 2) * kT);
++        const std::int64_t serial = release / kT;
++        const bool behind = serial > served + 2;
++        served = serial;
++        const Nanoseconds own = entered - released;
++        guard.note(own);
++        if (guard.observe(behind, unfit.closed ? 0 : offset, own, 2 * kT)) {
++            offset = 0;
++            samples = 0;
++        }
++        if (with_unfit) {
++            const auto step = unfit.observe(behind, own, 2 * kT);
++            result.changes += step != ReleaseOffsetUnfit::Step::none ? 1U : 0U;
++            if (unfit.closed || step != ReleaseOffsetUnfit::Step::none) {
++                samples = 0;
++            }
++        }
++        if (samples >= ring.size()) {
++            auto sorted = ring;
++            std::sort(sorted.begin(), sorted.end());
++            const Nanoseconds median = sorted[sorted.size() / 2];
++            Nanoseconds widest = 0;
++            for (const Nanoseconds sample : sorted) {
++                Nanoseconds away = sample - median;
++                away += away > kT / 2 ? -kT : away < -(kT / 2) ? kT : 0;
++                widest = std::max(widest, away < 0 ? -away : away);
++            }
++            if (widest < kT / 4 && (median < kBand || median > kT - kBand)) {
++                const Nanoseconds step = (kT / 4 - median + kT) % kT;
++                const Nanoseconds stepped = (offset + step) % kT;
++                if (guard.fits(stepped, 2 * kT)) {
++                    offset = stepped;
++                    samples = 0;
++                    ++result.steps;
++                }
++            }
++        }
++        const Nanoseconds sleep = unfit.closed ? 0 : offset;
++        released = release + sleep;
++        slept += sleep;
++        tail_slept += index >= frames - frames / 4 ? sleep : 0;
++        mix(released);
++        mix(real);
++    }
++    result.frame_ms = static_cast<double>(released) / frames / 1e6;
++    result.late_share = static_cast<double>(late) / frames;
++    result.offset_ms = static_cast<double>(slept) / frames / 1e6;
++    result.latency_ms = static_cast<double>(latency) / frames / 1e6;
++    result.tail_latency_ms = static_cast<double>(tail_latency) / (frames / 4) / 1e6;
++    result.tail_offset_ms = static_cast<double>(tail_slept) / (frames / 4) / 1e6;
++    return result;
++}
++
++void release_offset_unfit_model_tests() {
++    constexpr Nanoseconds kUs = 1'000;
++    const bool print = std::getenv("XRFG_TEST_PRINT_OFFSET_MODEL") != nullptr;
++    for (const Nanoseconds jitter : {0 * kUs, 1'000 * kUs, 2'500 * kUs}) {
++        for (Nanoseconds work = 6'000 * kUs; work <= 30'000 * kUs; work += 500 * kUs) {
++            for (const Nanoseconds start : {0 * kUs, 1'600 * kUs, 5'000 * kUs}) {
++                const auto before = run_offset_model(false, work, jitter, start);
++                const auto after = run_offset_model(true, work, jitter, start);
++                if (print) {
++                    std::printf("%5.1f +-%.1f start %.1f | before %6.2f ms late %4.1f%% offset %5.2f steps %3u shown %5.1f"
++                                " | 0237 %6.2f ms late %4.1f%% offset %5.2f steps %3u shown %5.1f changes %u%s\n",
++                        static_cast<double>(work) / 1e6, static_cast<double>(jitter) / 1e6,
++                        static_cast<double>(start) / 1e6, before.frame_ms, 100 * before.late_share,
++                        before.offset_ms, before.steps, before.latency_ms, after.frame_ms, 100 * after.late_share,
++                        after.offset_ms, after.steps, after.latency_ms, after.changes,
++                        before.trace == after.trace ? " same" : "");
++                }
++                // Where no frame can be over its slots, every release and
++                // every slot is the same.
++                if (work + jitter <= 2 * 11'111 * kUs) {
++                    require(before.trace == after.trace && after.changes == 0,
++                        "unfit model: an application that fits is not touched");
++                }
++                require(after.frame_ms <= before.frame_ms + 0.02 &&
++                        after.late_share <= before.late_share + 0.005,
++                    "unfit model: never slower, never more late frames");
++                // What it costs: a pair that is not late waits for its
++                // slot, at most half a refresh more on the mean.
++                require(after.latency_ms <= before.latency_ms + 5.6,
++                    "unfit model: the real frame within half a refresh of where it was");
++                // 6000 releases: at most a handful of changes of mind.
++                require(after.changes <= 16, "unfit model: no hunting at the limit");
++                // Clearly past its slots nothing is slept any more.
++                if (work - jitter > 23'000 * kUs) {
++                    require(after.offset_ms < 0.06, "unfit model: nothing slept past the limit");
++                }
++            }
++        }
++    }
++    // A burst past the slots, then frames that fit: the tail is the one it
++    // was without the rule, the offset and the latency with it.
++    {
++        const auto burst = [](int index) -> Nanoseconds {
++            return index < 24 ? 26'000'000 : 12'000'000;
++        };
++        const auto before = run_offset_model(false, 0, 0, 1'600 * kUs, 6000, burst);
++        const auto after = run_offset_model(true, 0, 0, 1'600 * kUs, 6000, burst);
++        if (print) {
++            std::printf("burst: before tail offset %.2f shown %.2f | 0237 %.2f %.2f changes %u\n",
++                before.tail_offset_ms, before.tail_latency_ms,
++                after.tail_offset_ms, after.tail_latency_ms, after.changes);
++        }
++        require(after.changes == 2 && after.tail_offset_ms == before.tail_offset_ms &&
++                after.tail_latency_ms == before.tail_latency_ms && before.tail_offset_ms > 1.5,
++            "unfit model: after a burst the offset and the latency are those of before");
++    }
++}
++
+ void release_rephase_tests() {
+     // The rule: eight late in a row, then not again for 5 s, and for twice
+     // the wait each time it is needed again within twice that wait.
+@@ -5646,6 +5971,8 @@ int main() {
+         release_rephase_tests(); // DCS Control (0079)
+         release_offset_guard_tests(); // DCS Control (0081)
+         cadence_deep_panel_tests(); // DCS Control (0241)
++        release_offset_unfit_tests(); // DCS Control (0237)
++        release_offset_unfit_model_tests(); // DCS Control (0237)
+         std::cout << "Latency control tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {
+diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
+index 35dc3c6..75fa67b 100644
+--- a/tests/layer_manual_disarm_tests.cpp
++++ b/tests/layer_manual_disarm_tests.cpp
+@@ -456,6 +456,28 @@ int main(int argc, char** argv) {
+                     replace(live_ini_written);
+                     require(fg_reads(0), "live ini: back as it was (0228)");
+                 }
++                // DCS Control (0237): release_offset_unfit, off without the
++                // key, on with 1, off again with it gone.
++                {
++                    using LiveUnfit = int (*)();
++                    const auto live_unfit = reinterpret_cast<LiveUnfit>(
++                        GetProcAddress(module, "OFXR_LiveReleaseOffsetUnfitV1"));
++                    require(live_unfit != nullptr, "release_offset_unfit export (0237)");
++                    const auto unfit_reads = [&](int expected) {
++                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
++                        while (live_unfit() != expected && std::chrono::steady_clock::now() < until) {
++                            Sleep(20);
++                        }
++                        return live_unfit() == expected;
++                    };
++                    require(unfit_reads(0), "live ini: release_offset_unfit is off without the key (0237)");
++                    std::string with_unfit = live_ini_written;
++                    with_unfit.insert(with_unfit.find("[ofxr]\n") + 7, "release_offset_unfit=1\n");
++                    replace(with_unfit);
++                    require(unfit_reads(1), "live ini: release_offset_unfit=1 reads on (0237)");
++                    replace(live_ini_written);
++                    require(unfit_reads(0), "live ini: the key gone, off again (0237)");
++                }
+                 // DCS Control (0216): the submission trace's switch is the
+                 // watcher's too: off with this file, on with the ini key,
+                 // back off, on with the flag file next to the layer, back
+diff --git a/tests/layer_release_offset.cmake b/tests/layer_release_offset.cmake
+index e713035..a4a34e4 100644
+--- a/tests/layer_release_offset.cmake
++++ b/tests/layer_release_offset.cmake
+@@ -19,6 +19,17 @@
+ #     burst's completion.
+ #   EXPECT=stuck: off, with that regime required (for runs by hand).
+ #   EXPECT=stays: the guard does not act: no 804 anywhere.
++#     Nor the 0237 rule (no 806).
++#   EXPECT=unfit (0237): the last phase does not fit its slots by itself: an
++#     806 in it, no step (800) after it, and the rule still closed at the end;
++#     the 806 took an offset of 1 ms or more away (the 7 ms phase teaches it
++#     one; else "NOT ARMED").
++#   EXPECT=reopened (0237): fixed, with an 806 before the return and an 807
++#     in it by its releases (b 1), and the rule open at the end; the 806
++#     took 1 ms or more ("NOT ARMED") and the 807 gave the same back.
++#   EXPECT=stays_armed (0237 off): stays, with 1 ms or more in force at the
++#     return ("NOT ARMED").
++# In every case an 806 and an 807 name the offset that is in force or kept.
+ #   EXPECT=report: nothing required (the counts are printed).
+ # TWO=1 (foveated frame generation's two-layer shape, where the tree has it):
+ # the scenario as "two:dcs-release-offset" with `foveated_layers=1`.
+@@ -116,6 +127,16 @@ set(drops_return 0)
+ set(drop_text "")
+ set(step_text "")
+ set(refused 0)
++set(closed_now 0)       # 0237: between an 806 and its 807
++set(closes_before 0)
++set(closes_return 0)
++set(opens_return 0)
++set(steps_closed 0)
++set(opens_clean 0)      # 807 with b 1
++set(offset_kept 0)      # what an 806 no longer sleeps
++set(offset_wrong 0)
++set(taken_before 0)     # the longest offset an 806 took away before the return
++set(taken 0)            # and in it
+ set(releases 0)
+ set(surplus 0)
+ set(held 0)
+@@ -144,6 +165,9 @@ foreach(line IN LISTS lines)
+     elseif(op STREQUAL "presenter_transition")
+         if(result EQUAL 800)
+             set(offset_now ${b})
++            if(closed_now)
++                math(EXPR steps_closed "${steps_closed} + 1")
++            endif()
+             string(APPEND step_text " ${a}>${b}")
+             if(offset_now GREATER offset_highest)
+                 set(offset_highest ${offset_now})
+@@ -161,6 +185,38 @@ foreach(line IN LISTS lines)
+                 math(EXPR drops_return "${drops_return} + 1")
+                 string(APPEND drop_text " [release ${releases}: offset ${a} us, frame ${b} us of ${c}]")
+             endif()
++        elseif(result EQUAL 806)
++            if(NOT a EQUAL offset_now)
++                math(EXPR offset_wrong "${offset_wrong} + 1")
++            endif()
++            set(offset_kept ${offset_now})
++            set(offset_now 0)
++            set(closed_now 1)
++            string(APPEND step_text " 806(${a} us, ${b} of 64, own ${c})")
++            if(phase EQUAL 0)
++                math(EXPR closes_before "${closes_before} + 1")
++                if(a GREATER taken_before)
++                    set(taken_before ${a})
++                endif()
++            elseif(phase EQUAL 1)
++                math(EXPR closes_return "${closes_return} + 1")
++                if(a GREATER taken)
++                    set(taken ${a})
++                endif()
++            endif()
++        elseif(result EQUAL 807)
++            if(NOT closed_now OR NOT a EQUAL offset_kept)
++                math(EXPR offset_wrong "${offset_wrong} + 1")
++            endif()
++            set(offset_now ${offset_kept})
++            set(closed_now 0)
++            string(APPEND step_text " 807(${a} us, ${b})")
++            if(phase EQUAL 1)
++                math(EXPR opens_return "${opens_return} + 1")
++                if(b EQUAL 1)
++                    math(EXPR opens_clean "${opens_clean} + 1")
++                endif()
++            endif()
+         elseif(result EQUAL 805)
+             math(EXPR refused "${refused} + ${a}")
+         elseif(result EQUAL 406 AND phase EQUAL 1)
+@@ -204,6 +260,9 @@ message(STATUS "${summary}")
+ if(phase EQUAL 0 OR releases EQUAL 0)
+     message(FATAL_ERROR "The return phase was not found in the flight log. ${summary}")
+ endif()
++if(NOT offset_wrong EQUAL 0)
++    message(FATAL_ERROR "An 806 or 807 does not name the offset in force (${offset_wrong}). ${summary}")
++endif()
+ math(EXPR drops_total "${drops_before} + ${drops_return}")
+ math(EXPR tenth "${tail_releases} / 10")
+ math(EXPR fiftieth "${tail_releases} / 50")
+@@ -226,19 +285,40 @@ if(EXPECT STREQUAL "stuck" OR EXPECT STREQUAL "off")
+     if(EXPECT STREQUAL "stuck" AND NOT regime STREQUAL "STUCK")
+         message(FATAL_ERROR "Expected the stuck regime (one release in ten behind). ${summary}")
+     endif()
+-elseif(EXPECT STREQUAL "fixed" OR EXPECT STREQUAL "dropped")
++elseif(EXPECT STREQUAL "fixed" OR EXPECT STREQUAL "dropped" OR EXPECT STREQUAL "reopened")
+     if(tail_surplus GREATER fiftieth OR tail_held GREATER fiftieth)
+         message(FATAL_ERROR
+             "Expected a clean tail (at most ${fiftieth} releases behind and "
+             "${fiftieth} x 406). ${summary}")
+     endif()
++    if(EXPECT STREQUAL "reopened" AND taken_before LESS 1000)
++        message(FATAL_ERROR "NOT ARMED: the 806 before the return took ${taken_before} us, under 1000. ${summary}")
++    endif()
++    if(EXPECT STREQUAL "reopened" AND (closes_before LESS 1 OR opens_clean LESS 1 OR closed_now))
++        message(FATAL_ERROR "Expected an 806 before the return, an 807 by its releases in it and the rule open at the end. ${summary}")
++    endif()
+     if(EXPECT STREQUAL "dropped" AND drops_return LESS 1)
+         message(FATAL_ERROR "Expected the offset dropped (804) in the return. ${summary}")
+     endif()
+-elseif(EXPECT STREQUAL "stays")
++elseif(EXPECT STREQUAL "stays" OR EXPECT STREQUAL "stays_armed")
++    if(EXPECT STREQUAL "stays_armed" AND offset_at_return LESS 1000)
++        message(FATAL_ERROR "NOT ARMED: ${offset_at_return} us in force at the return, under 1000. ${summary}")
++    endif()
+     if(NOT drops_total EQUAL 0)
+         message(FATAL_ERROR "Expected no 804. ${summary}")
+     endif()
++    if(closes_before GREATER 0 OR closes_return GREATER 0)
++        message(FATAL_ERROR "Expected no 806. ${summary}")
++    endif()
++elseif(EXPECT STREQUAL "unfit")
++    if(closes_return LESS 1 OR NOT steps_closed EQUAL 0 OR NOT closed_now)
++        message(FATAL_ERROR
++            "Expected an 806 in the last phase, no step after it and the rule closed at the end "
++            "(closed ${closed_now}, steps while closed ${steps_closed}). ${summary}")
++    endif()
++    if(taken LESS 1000)
++        message(FATAL_ERROR "NOT ARMED: the 806 took ${taken} us, under 1000. ${summary}")
++    endif()
+ elseif(NOT EXPECT STREQUAL "report")
+     message(FATAL_ERROR "Unknown EXPECT=${EXPECT}")
+ endif()
+diff --git a/tests/layer_release_offset_quiet.cmake b/tests/layer_release_offset_quiet.cmake
+index eff3a8a..18878f0 100644
+--- a/tests/layer_release_offset_quiet.cmake
++++ b/tests/layer_release_offset_quiet.cmake
+@@ -55,6 +55,11 @@ list(GET flight_logs 0 flight_log)
+ file(STRINGS "${flight_log}" step_lines REGEX " op=presenter_transition result=800 ")
+ file(STRINGS "${flight_log}" drop_lines REGEX " op=presenter_transition result=804 ")
+ file(STRINGS "${flight_log}" refused_lines REGEX " op=presenter_transition result=805 ")
++# DCS Control (0237): nor the offset's other rule (806).
++file(STRINGS "${flight_log}" closed_lines REGEX " op=presenter_transition result=806 ")
++if(NOT closed_lines STREQUAL "")
++    message(FATAL_ERROR "The release offset was dropped where it works (806): ${closed_lines}")
++endif()
+ list(LENGTH step_lines steps)
+ list(LENGTH drop_lines drops)
+ list(LENGTH refused_lines refused)

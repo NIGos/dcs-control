@@ -104,6 +104,17 @@ was made to end, with no gain in any flight, so the guard stays as flown.
 Evidence: `artifacts\overnight\2026-11-15\_registro.md`, entries 03:42 and 05:35;
 `patches/ofxr-djules75/0084-*.patch`; commit 97bf2c6.
 
+**Where the frame does not fit two refreshes by itself (0237, file 0247, 2026-12-15).** The guard left this regime alone, so the
+offset was slept in every frame and bought nothing: a frame that misses its slots lands anywhere in the cycle. Flight
+`20261215-1600` (F-4E ramp, fixed 2X, DLSS 5 off): 1.4-1.7 ms a frame, 38.2 fps, 35 % of the real images late; after the
+guard happened to drop it, with the same own time, 40.4 fps and 23 %; later one step put 4.9 ms there and the rate fell to
+33 fps for 3 s. 0237 (`release_offset_unfit=1`, off by default) keeps it but does not sleep it once eight of the last 64 releases were late with a frame over its
+slots, and sleeps it again after 128 releases with at most two such (up to 1024 when it closes again soon). Where 2X
+holds nothing changes: in the replay of 159 flight logs one of 38586 blocks of 64 holding releases was touched. Near the
+limit, where fewer frames are then late, the model has the real image up to 3 ms older at the mean (it waits for its
+slot). Gain in flight: not measured; its one flight (`20261216-1055`) was INVALID by pairs refused as busy, not by the
+lever, [queued](MEASUREMENTS.md#q-new-dev-fg-wait).
+
 ## 4. Review findings kept as designed
 
 From the review of 0077..0081 (`artifacts\overnight\2026-11-15\ofxr-review-0077-0081.md`); the decisions are in
@@ -171,6 +182,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `leader_lead` | 0078 | 1 | kill switch |
 | `cadence_accountable` | 0079, 0241 | 1 | kill switch; since 0241 also with the Smoothness buffer on while another program's panel is on every frame |
 | `release_offset_guard` | 0081 | 1 | kill switch |
+| `release_offset_unfit` | 0237 (file 0247) | 0 | off until flown, live: with 1, at 2X the release offset is not slept, and takes no step, while DCS does not make 45 frames a second even without it (section 3). Records `presenter_transition` 806 (no longer slept) and 807 (slept again), `live_settings` 237. Off with `release_offset_guard=0`. Not flown to a verdict |
 | `steady_2x_deadline` | 0138 | 1 | kill switch: a steady 2X slot with nothing queued 3/4 of a period after its wait re-presents the last real frame (412). Flown: its 412 transition appears in every FG start, and in the 2026-12-11 start-up stall dumps as a victim of the lock, not its trigger ([MEASUREMENTS.md](MEASUREMENTS.md#r12-startup-stall)) |
 | `cadence_3x_exit` | 0098, 0102 | 1 | kill switch: adaptive cadence leaves 3X on the work it would cost at 2X (the learned 2X-to-3X excess is taken off before the 0.85-of-two-periods rule; 0.90 until measured). Balanced and Prefer refresh only. Made for the flight of 2026-11-23 (95 % of the mission at 3X). `0` keeps the older rule |
 | `hud_helmet_head_lock` | 0230 | 1 | kill switch (GitHub #64): with `hud_symbology=1`, a generated frame's helmet symbols (class 2) are re-added to cancel the predicted reprojection of the synthetic alone (the eyes' orientation located at that time; the time is the real frame's plus the offset the runtime showed synthetics planned as many refreshes before their real frame at, median of the last 8, so a 2X/3X switch or a late-skip frame reads the right slot; before 3 samples the plan, refreshes of the presenter's period). The history starts over after a stall (200 ms), a refresh rate change, a session state change or a recentre. A 3X frame whose second synthetic gets no pose keeps the first's. `0`: at the same pixel, as in 0.7.5, and no new record. Not under free cadence's slots. Records (key on only): `cockpit_mask` result=26 (views head-locked, mean and largest correction), `pose_drift` result=10 (frames planned, not frames paired; offsets used, frames posed in part, restarts) |
