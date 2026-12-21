@@ -129,11 +129,13 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   OFXR also keeps the outcome of its last run: with `-LocalOnly`, a run that failed (the known environmental
   `xrfg_layer_two_layers_deep_hold_arming_single`) is reused and stamped local-only again; without it the tests run.
   `DCSC_FORCE_TESTS=1` runs every suite.
-- `build-release.ps1` builds and tests DcsQvCull, dcs-cpu-opt and the functional part of pupil shift side by side, in
-  processes of their own, while it publishes the app; then pupil shift's timing tests, then BinauralCore, each alone.
-  Their output goes to `artifacts\native\<name>-release.log` (`pupil-shift-functional` and `pupil-shift`) and is printed
-  when they end. The second pupil shift call leaves the functional tests out only when the first passed them under the
-  same run id with the same inputs. With `-Sign` they always run their tests (`DCSC_FORCE_TESTS=1`); without it a suite
+- `build-release.ps1` builds and runs the functional tests of DcsQvCull and pupil shift, and builds and tests
+  dcs-cpu-opt, side by side, in processes of their own, while it publishes the app; once they have all ended, DcsQvCull's
+  timing tests, then pupil shift's timing tests, then BinauralCore, each alone. Their output goes to
+  `artifacts\native\<name>-release.log` (`dcsqvcull-functional` and `dcsqvcull`, `pupil-shift-functional` and
+  `pupil-shift`) and is printed when they end. The second DcsQvCull or pupil shift call leaves the functional tests out
+  only when the first passed them under the same run id with the same inputs (for DcsQvCull, with its GPU groups run).
+  With `-Sign` they always run their tests (`DCSC_FORCE_TESTS=1`); without it a suite
   whose inputs are unchanged is skipped as above.
 - Run the component builds (Cheeky, OFXR, Quad Views) one after another, not side by side: OFXR's second test phase
   needs the machine to itself, Cheeky's build resets `external\cheeky`, whose OpenXR headers the pupil shift build
