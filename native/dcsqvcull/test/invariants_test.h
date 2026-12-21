@@ -98,7 +98,7 @@ const NotParts kNotParts[] = {
      "treeCull"},
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
-     "emptyItemSkip emptyItemSkipMove emptyItemSkipLogSec"},
+     "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipMove emptyItemSkipLogSec"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
