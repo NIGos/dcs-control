@@ -1,3 +1,11 @@
+# 0.7.9 preview
+
+## Fixed
+
+- DCS no longer closes right after starting with DLSS 5 or Foveated SR on some PCs, where another program reacts to DCS
+  loading Windows' graphics files (GitHub #80). The DLSS 5 loader now waits for them instead, and writes what it did,
+  with its version, to `CheekyFoveatedDLSS-Loader.log` in DCS's `bin` folder.
+
 # 0.7.8 preview.2
 
 ## New

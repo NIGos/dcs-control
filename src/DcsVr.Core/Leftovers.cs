@@ -45,11 +45,18 @@ public static class Leftovers
             var fields = line.Trim().Split(' ', 3);
             if (fields.Length < 2 || fields[0].Length != 64 || !fields[0].All(Uri.IsHexDigit)) continue;
             var hash = fields[0].ToLowerInvariant(); hashes.Add(hash);
-            if (IsUpstreamComponent(fields[1])) upstream.Add(hash);
+            if (IsUpstreamEntry(fields[1], hash)) upstream.Add(hash);
         }
         return (hashes, upstream);
     }
-    /// <summary>A components/ path whose file is Cheeky's own release binary, shipped unmodified.</summary>
+    /// <summary>The dxgi.dll of Cheeky's public 0.5.4 archive, DCS Control's DLSS 5 loader up to 0.7.8. Later loaders are
+    /// DCS Control's own build of it (GitHub #80): bytes no Cheeky release has, so not upstream.</summary>
+    public const string UpstreamLoaderSha256 = "d9401877c6609106bd0d121eed5c29ecc5261e2c99378b1321ee16ad19ad3b0c";
+    /// <summary>A line of KnownComponents.txt whose bytes are also in Cheeky's public release.</summary>
+    public static bool IsUpstreamEntry(string component, string sha256) => IsUpstreamComponent(component)
+        && (!component.EndsWith("/dxgi.dll", StringComparison.OrdinalIgnoreCase) || sha256.Equals(UpstreamLoaderSha256, StringComparison.OrdinalIgnoreCase));
+    /// <summary>A components/ path whose file is Cheeky's own release binary, shipped unmodified (for dxgi.dll only the
+    /// archive's own, <see cref="UpstreamLoaderSha256"/>).</summary>
     public static bool IsUpstreamComponent(string component) =>
         component.StartsWith("cheeky/", StringComparison.OrdinalIgnoreCase)
         || component.Equals("cheeky-focus/dxgi.dll", StringComparison.OrdinalIgnoreCase) || component.Equals("cheeky-focus/version.dll", StringComparison.OrdinalIgnoreCase);

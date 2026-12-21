@@ -22,7 +22,9 @@ $BuildStampOutputs = @{
     quadviews = @('external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll')
     ofxr      = @('artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll')
     cheeky    = @('artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll', 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll',
-        'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll')
+        'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
+        # The DLSS 5 loader DCS loads as bin\dxgi.dll: DCS Control's build of Cheeky's (GitHub #80, patches/cheeky/dcs_dxgi_proxy.cpp).
+        'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll')
     dcsqvcull = @('artifacts/native/dcsqvcull/DcsQvCull.dll', 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll')
 }
 function Get-StampFileSha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }

@@ -1977,11 +1977,11 @@ replace('bootstrap/loader.cpp', '''void cheeky_bootstrap_start(CheekyBootstrapHo
     }
     if (InterlockedCompareExchange(&g_state, 1, 0) != 0) return;
 ''')
-replace('bootstrap/dxgi_proxy.cpp', '''            OutputDebugStringW(line);
-            wcscpy_s(filename + 1, remaining, L"CheekyFoveatedDLSS-Loader.log");''', '''            OutputDebugStringW(line);
-            // DCS Control: a Chromium child or another program beside DCS.exe never rewrites the game's loader log.
-            if (cheeky_bootstrap_helper_process()) { g_loading_chain = false; return TRUE; }
-            wcscpy_s(filename + 1, remaining, L"CheekyFoveatedDLSS-Loader.log");''')
+# The DXGI proxy itself is DCS Control's own build of upstream's file (patches/cheeky/dcs_dxgi_proxy.cpp, GitHub #80):
+# Windows' dxgi.dll is loaded by whichever call needs it first, also from inside that load (no fail-fast for a call a
+# hooked-in program makes during it), every failure is logged before anything else, and the log starts with the loader's
+# version when it attaches. It keeps the rule above: a helper process never writes the loader log.
+shutil.copyfile(root / 'patches/cheeky/dcs_dxgi_proxy.cpp', source / 'bootstrap/dxgi_proxy.cpp')
 # The test: the dxgi proxy loaded by a process with "--type=gpu-process" on its command line forwards DXGI, never
 # starts the host and writes no loader log.
 replace('bootstrap/tests.cpp', '''        require(argc == 5 || argc == 6, "Usage''', '''        const bool chromium_child = std::wstring(argv[1]) == L"chromium-child";
@@ -2025,6 +2025,48 @@ add_test(NAME CheekyBootstrap-chromium-child COMMAND CheekyBootstrapTests chromi
     $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost> --type=gpu-process)
 add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign-image
     $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)''')
+
+# GitHub #80: the loader's own tests (patches/cheeky/dcs_loader_tests.cpp), on the shipping loader and on a test build
+# of it whose "system" dxgi.dll is redirected by CHEEKY_TEST_SYSTEM_DXGI (CHEEKY_DCSC_LOADER_TEST_HOOKS, never shipped).
+for name in ('dcs_loader_tests.cpp', 'dcs_loader_fake_system.cpp', 'dcs_loader_early.cpp'):
+    shutil.copyfile(root / 'patches/cheeky' / name, source / 'bootstrap' / name)
+replace('cmake/Standalone.cmake', '''add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign-image
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)''', '''add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign-image
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)
+# DCS Control (GitHub #80): the loader's start-up robustness tests.
+add_library(CheekyStandaloneProxyTestHooks MODULE bootstrap/loader.cpp bootstrap/dxgi_proxy.cpp
+    bootstrap/dxgi_exports.asm bootstrap/dxgi.def)
+target_compile_definitions(CheekyStandaloneProxyTestHooks PRIVATE CHEEKY_DCSC_LOADER_TEST_HOOKS)
+add_executable(CheekyLoaderTests bootstrap/dcs_loader_tests.cpp)
+add_library(CheekyLoaderFakeSystemDxgi MODULE bootstrap/dcs_loader_fake_system.cpp)
+add_library(CheekyLoaderEarly MODULE bootstrap/dcs_loader_early.cpp)
+foreach(target CheekyStandaloneProxyTestHooks CheekyLoaderTests CheekyLoaderFakeSystemDxgi CheekyLoaderEarly)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF PREFIX ""
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+endforeach()
+# Away from the test executables, like the shipping loader (a dxgi.dll beside them would load before main()).
+set_target_properties(CheekyStandaloneProxyTestHooks PROPERTIES OUTPUT_NAME dxgi
+    ARCHIVE_OUTPUT_NAME CheekyStandaloneProxyTestHooks PDB_NAME CheekyStandaloneProxyTestHooks
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/standalone-loader-test"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/standalone-loader-test")
+add_dependencies(CheekyLoaderTests CheekyStandaloneProxy CheekyStandaloneProxyTestHooks CheekyBootstrapFakeHost
+    CheekyLoaderFakeSystemDxgi CheekyLoaderEarly)
+foreach(mode race early)
+    add_test(NAME CheekyLoader-${mode} COMMAND CheekyLoaderTests ${mode}
+        $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderEarly>)
+endforeach()
+foreach(mode reentrant private-first missing missing-export)
+    add_test(NAME CheekyLoader-${mode} COMMAND CheekyLoaderTests ${mode}
+        $<TARGET_FILE:CheekyStandaloneProxyTestHooks> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderFakeSystemDxgi>)
+endforeach()
+foreach(mode race early reentrant private-first missing missing-export)
+    set_tests_properties(CheekyLoader-${mode} PROPERTIES TIMEOUT 120)
+endforeach()''')
 
 # DLSS 5 brightness match (DCS Control 0.7, NrBrightnessMatch, default 0). DLSS 5 runs on the Quad Views focus views
 # only, and its model output is a little darker than its input (the decode keeps the model's luminance: UpgradeToneMap

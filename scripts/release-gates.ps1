@@ -93,7 +93,7 @@ function Get-SuiteSkipProblems($Suite, [object[]]$Allow) {
 # The component files that can land in DCS's folders and are built here (KnownComponents.txt; build-release.ps1's
 # $recordedComponents, less the pinned Cheeky archive's): name in the list, path in the checkout, sources that make it.
 $RecordedComponentFiles = @(
-    @{ Name = 'cheeky-focus/dxgi.dll'; Path = '.cache/packages/cheeky/dxgi.dll' }
+    @{ Name = 'cheeky-focus/dxgi.dll'; Path = 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll' }
     @{ Name = 'dcsqvcull/DcsQvCull.lua'; Path = 'native/dcsqvcull/lua/DcsQvCull.lua' }

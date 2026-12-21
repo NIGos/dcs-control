@@ -8,7 +8,7 @@ send stereo to OFXR. It was introduced in the 0.2 preview and has been flown sin
 
 ## Contracts
 
-The manager deploys source-built Cheeky host/runtime binaries and their matching OpenXR layer. Original standalone loader binaries remain unchanged. Each local component has a SHA-256 sidecar checked before deployment. The combined preset requires the bundled Quad-Views-Foveated provider and rejects an alternative provider path.
+The manager deploys source-built Cheeky host/runtime binaries and their matching OpenXR layer. The standalone loader (`dxgi.dll`) is DCS Control's build of Cheeky's (`patches/cheeky/dcs_dxgi_proxy.cpp`, GitHub #80) for both Cheeky routes. Each local component has a SHA-256 sidecar checked before deployment. The combined preset requires the bundled Quad-Views-Foveated provider and rejects an alternative provider path.
 
 `DCSVR_QUAD_FOCUS=1` is set only for a combined profile's child process. When absent or zero, upstream stereo selection and guards remain active. `XR_ENABLE_API_LAYERS` orders the adapted Cheeky layer, Quad Views compositor, and OFXR. Pimax and SteamVR runtime manifests are selected privately through `XR_RUNTIME_JSON`.
 
