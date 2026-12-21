@@ -696,6 +696,7 @@ def build(bin_dir):
     build_s7c(ims, deps, dep, uses, levers, sigs, sig_of)  # S7c: terrain counters, empty skip, motion probes
     build_s7d(ims, deps, dep, uses, levers, sigs, sig_of)  # S7d: g-buffer batching build check, ModelDesc
     build_s7u(ims, deps, dep, uses, levers, sigs, sig_of)  # S7u: own terrain renderer census, events and binder classes
+    build_late_runs(ims, deps, dep, levers, sigs)  # late_runs.h: GlassMaterialMT's draw and its route
     zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
@@ -3142,6 +3143,33 @@ def build_s7d(ims, deps_ref, dep, uses, levers, sigs, sig_of):
                      "kSig_DX_gbbSetResource, kSig_MD_prop<k>Eval, kSig_MD_prop<0..2>Keys.")
     levers.append(("GBufferBatch", "g-buffer batching", ng_deps + dx_deps + md_deps))
 
+
+# late_runs.h ([D3D] LateDrawRuns): everything an item of the transparent passes runs between two FX Applies, by content:
+# both materials' draw (vt[4]), their default routes, the submit both end in and the two callees of the head.
+NG_GLASS_DRAW, NG_GLASS_ROUTE = 0x13330, 0x12D60  # 2.9.33: starting points and test oracles only
+
+
+def build_late_runs(ims, deps_ref, dep, levers, sigs):
+    ng = ims["NGModel.dll"]
+    NGM = MODULES.index("NGModel.dll")
+    have = {d["enum"]: i for i, d in enumerate(deps_ref)}
+    if ng.ptr_rva(deps_ref[have["NG_glassVtbl"]]["hint"] + 4 * 8) != NG_GLASS_DRAW:
+        sys.exit("GlassMaterialMT vt[4] moved")
+    submit = deps_ref[have["NG_submit"]]["hint"]
+    if not any(i.bytes[0] in (0xE8, 0xE9) and i.size == 5 and ng.rel32(i.address) == submit
+               for i in insns(ng, NG_GLASS_ROUTE)):
+        sys.exit("the glass route does not end in the submit")
+    sigs["NG_glassDraw"] = sig_ext(ng, NG_GLASS_DRAW)  # its pass switch's table is masked: only passes past it are taken
+    sigs["NG_glassRoute"] = sig_ext(ng, NG_GLASS_ROUTE)
+    d_draw = dep(id="ng.glassMaterialMT.draw", enum="NG_glassDraw", kind="FunctionBySlot", module=NGM,
+                 parent=have["NG_glassVtbl"], at=4, sig="NG_glassDraw", flags="0",
+                 hint=NG_GLASS_DRAW)
+    d_route = dep(id="ng.glassMaterialMT.drawRoute", enum="NG_glassRoute", kind="FunctionByCall", module=NGM,
+                  parent=d_draw, at=call_at(ng, NG_GLASS_DRAW, NG_GLASS_ROUTE),
+                  sig="NG_glassRoute", flags="0", hint=NG_GLASS_ROUTE)
+    levers.append(("LateRuns", "late draw runs (NGModel)",
+                   [have[e] for e in ("NG_matVtbl", "NG_draw", "NG_route", "NG_submit", "NG_srVtbl", "NG_srRender",
+                                      "NG_gbbEvalAnim", "NG_gbbTexLoop", "NG_glassVtbl")] + [d_draw, d_route]))
 
 # The vehicle positions' import (edterrain4's getVehiclePos; all its callers lie in a range the resolver refuses): never
 # hooked, --zone-selftest's case.

@@ -904,6 +904,25 @@ inline constexpr Mask kMasks_MS_shaderTeardown[] = {
     {0x1c0, 4, 1, 0}, {0x1df, 4, 1, 0}, {0x1eb, 4, 1, 0},
 };
 inline constexpr FnSig kSig_MS_shaderTeardown = {0x207u, 0xf436f75a3f3c08c0ull, kMasks_MS_shaderTeardown, 21};
+inline constexpr Mask kMasks_NG_glassDraw[] = {
+    {0x3f, 4, 0, 0}, {0x48, 4, 1, 0}, {0x75, 4, 1, 0}, {0xa1, 4, 1, 0}, {0xb4, 4, 0, 0}, {0xbd, 4, 2, 0},
+    {0xe9, 4, 1, 0}, {0x107, 4, 1, 0}, {0x125, 4, 1, 0}, {0x1b5, 4, 0, 0}, {0x1d0, 4, 1, 0}, {0x230, 4, 1, 0},
+    {0x265, 4, 0, 0}, {0x273, 4, 0, 0}, {0x2d8, 4, 1, 0}, {0x306, 4, 1, 0}, {0x332, 4, 1, 0}, {0x358, 4, 2, 0},
+    {0x35c, 4, 2, 0}, {0x360, 4, 2, 0}, {0x364, 4, 2, 0}, {0x368, 4, 2, 0}, {0x36c, 4, 2, 0}, {0x370, 4, 2, 0},
+    {0x374, 4, 2, 0}, {0x378, 4, 2, 0}, {0x37c, 4, 2, 0},
+};
+inline constexpr FnSig kSig_NG_glassDraw = {0x380u, 0x01dbe44a27d1a190ull, kMasks_NG_glassDraw, 27};
+inline constexpr Mask kMasks_NG_glassRoute[] = {
+    {0xd3, 4, 0, 0}, {0x121, 4, 0, 0}, {0x143, 4, 0, 0}, {0x1a5, 4, 0, 0}, {0x334, 4, 0, 0}, {0x33b, 4, 2, 0},
+    {0x379, 4, 0, 0}, {0x380, 4, 2, 0}, {0x3e8, 4, 2, 0}, {0x3ec, 4, 2, 0}, {0x3f0, 4, 2, 0}, {0x3f4, 4, 2, 0},
+    {0x3f8, 4, 2, 0}, {0x3fc, 4, 2, 0}, {0x400, 4, 2, 0}, {0x404, 4, 2, 0}, {0x408, 4, 2, 0}, {0x40c, 4, 2, 0},
+    {0x410, 4, 2, 0}, {0x414, 4, 2, 0}, {0x418, 4, 2, 0}, {0x41c, 4, 2, 0}, {0x420, 4, 2, 0}, {0x424, 4, 2, 0},
+    {0x428, 4, 2, 0}, {0x42c, 4, 2, 0}, {0x430, 4, 2, 0}, {0x434, 4, 2, 0}, {0x438, 4, 2, 0}, {0x43c, 4, 2, 0},
+    {0x440, 4, 2, 0}, {0x444, 4, 2, 0}, {0x448, 4, 2, 0}, {0x44c, 4, 2, 0}, {0x450, 4, 2, 0}, {0x454, 4, 2, 0},
+    {0x458, 4, 2, 0}, {0x45c, 4, 2, 0}, {0x460, 4, 2, 0}, {0x464, 4, 2, 0}, {0x468, 4, 2, 0}, {0x46c, 4, 2, 0},
+    {0x470, 4, 2, 0}, {0x474, 4, 2, 0}, {0x478, 4, 2, 0}, {0x47c, 4, 2, 0}, {0x480, 4, 2, 0},
+};
+inline constexpr FnSig kSig_NG_glassRoute = {0x484u, 0xb2889ecedc197e47ull, kMasks_NG_glassRoute, 47};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -1313,7 +1332,9 @@ enum DepId : uint16_t {
   ETG_materialBinderVtbl = 404,
   ETG_paramsArrayBinderVtbl = 405,
   MS_staticBinderVtbl = 406,
-  kDepCount = 407
+  NG_glassDraw = 407,
+  NG_glassRoute = 408,
+  kDepCount = 409
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -2015,6 +2036,8 @@ inline constexpr Dep kDeps[] = {
     VtableByRtti("etg.materialBinder.vtable", 3, ".?AVMaterialBinder@@", 0x0, 6, 0, 0x1532c0u),
     VtableByRtti("etg.materialParamsArrayBinder.vtable", 3, ".?AVMaterialParamsArrayBinder@@", 0x0, 6, 0, 0x1533e0u),
     VtableByRtti("ms.staticBinder.vtable", 5, ".?AVStaticBinder@@", 0x0, 6, 0, 0xdc420u),
+    FunctionBySlot("ng.glassMaterialMT.draw", 4, NG_glassVtbl, 4, kSig_NG_glassDraw, 0, 0x13330u),
+    FunctionByCall("ng.glassMaterialMT.drawRoute", 4, NG_glassDraw, 0x331, kSig_NG_glassRoute, 0, 0x12d60u),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -2087,7 +2110,8 @@ enum LeverId : uint16_t {
   kLeverMotionDrain = 65,
   kLeverGBufferBatch = 66,
   kLeverOwnCensus = 67,
-  kLeverCount = 68
+  kLeverLateRuns = 68,
+  kLeverCount = 69
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -2157,6 +2181,7 @@ inline constexpr uint16_t kLeverDeps_MotionMip[] = {DX_mipFinalizeVtbl, DX_mipFi
 inline constexpr uint16_t kLeverDeps_MotionDrain[] = {VIS_taskDrainVtbl, VIS_taskDrainCall, VIS_taskDrainSlot, VIS_impRtTasks};
 inline constexpr uint16_t kLeverDeps_GBufferBatch[] = {NG_matVtbl, NG_draw, NG_route, NG_submit, NG_srVtbl, NG_srRender, NG_srLock, NG_globals, NG_sbLeaf, NG_gbbSbCall, NG_gbbEvalAnim, NG_gbbTexLoop, DX_shaderVtbl, DX_gbbShaderSb, DX_gbbApiRef, DX_gbbApiImport, DX_gbbSrvVarVtbl, DX_gbbSetResource, DX_rendererVtbl, DX_rendererFbGetter, DX_rendererVpGetter, DX_rendererFlags, DX_rendererDbg, DX_drawIndirect, MD_prop0Vtbl, MD_prop0Eval, MD_prop0Keys, MD_prop1Vtbl, MD_prop1Eval, MD_prop1Keys, MD_prop2Vtbl, MD_prop2Eval, MD_prop2Keys, MD_prop3Vtbl, MD_prop3Eval, MD_prop3Keys, MD_prop4Vtbl, MD_prop4Eval};
 inline constexpr uint16_t kLeverDeps_OwnCensus[] = {ETG_matItemVtbl, ETG_matItemDtor, ETG_instItemVtbl, ETG_instItemDtor, ETG_geoAsynchVtbl, ETG_geoAsynchLoad, ETG_geoAsynchUnload, ETG_geoStructAsynchVtbl, ETG_geoStructAsynchLoad, ETG_geoStructAsynchUnload, MS_vtbl, MS_shaderLoad, MS_shaderTeardown, ETG_geometryBinderVtbl, ETG_subGeometryBinderVtbl, ETG_materialBinderVtbl, ETG_paramsArrayBinderVtbl, MS_staticBinderVtbl, ETG_metaMaterialVtbl, ETG_instancerVtbl, DX_textureVtbl};
+inline constexpr uint16_t kLeverDeps_LateRuns[] = {NG_matVtbl, NG_draw, NG_route, NG_submit, NG_srVtbl, NG_srRender, NG_gbbEvalAnim, NG_gbbTexLoop, NG_glassVtbl, NG_glassDraw, NG_glassRoute};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -2226,6 +2251,7 @@ inline constexpr Lever kLevers[] = {
     {"motion probe frame-start task drain", kLeverDeps_MotionDrain, 4},
     {"g-buffer batching", kLeverDeps_GBufferBatch, 38},
     {"own terrain renderer census (item, geometry and shader events)", kLeverDeps_OwnCensus, 21},
+    {"late draw runs (NGModel)", kLeverDeps_LateRuns, 11},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -2300,7 +2326,7 @@ inline constexpr LeafBytes kLeaves[] = {
     {ETG_im2ArgsEntry, kLeaf_ETG_im2ArgsEntry, static_cast<uint8_t>(sizeof(kLeaf_ETG_im2ArgsEntry))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0xd3d79c809c50f89full;
+constexpr uint64_t kVersion = 0x830b77b88305af8dull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

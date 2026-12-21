@@ -364,6 +364,12 @@ struct Config {
   int emptyItemSkipAhead = 15;
   // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
   bool emptyItemSkipView = false;
+  // [D3D] LateDrawRuns (late_run.h, live): model and glass draws of the transparent passes without the state calls that
+  // repeat the last draw's (same image): 0 = nothing installed, 1 = on, 2 = count only. LateDrawRunsVerify: one short Apply
+  // in N compared with DCS's (0 = never, else 1-100000, 1024). LateDrawRunsLogSec (2-600, 10).
+  int lateDrawRuns = 0;
+  int lateDrawRunsVerify = 1024;
+  int lateDrawRunsLogSec = 10;
   // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;

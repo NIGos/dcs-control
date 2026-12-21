@@ -98,6 +98,9 @@ std::atomic<BoundaryFn> g_asubBoundary{nullptr};
 // marks and the terrain item timer. Called first at a pass start and last at an end, so every other callback's time counts
 // for the pass it serves. Measure only; nullptr unless a [Diag] instrument runs.
 std::atomic<BoundaryFn> g_diagBoundary{nullptr};
+// late_run.h ([D3D] LateDrawRuns): the HUD's and the displays' cost for its log line; nothing drawn differently. nullptr
+// while the key is 0.
+std::atomic<BoundaryFn> g_lateBoundary{nullptr};
 // R139: observer of the UpdateSubresource(1) calls on a context, called (before forwarding, with DCS's own bytes) by
 // whichever hook of ours holds the slot: gpu_pass_timing.h's while it measures, fixation_depth.h's in its in-pass
 // arms, vrs_probe.h's one-shot arm. nullptr unless the VRS probe runs.
@@ -225,9 +228,10 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   BoundaryFn eb = g_earlyBoundary.load(std::memory_order_relaxed);   // early_shaders.h
   BoundaryFn ab = g_asubBoundary.load(std::memory_order_relaxed);    // asub_grid.h
   BoundaryFn dg = g_diagBoundary.load(std::memory_order_relaxed);    // diag_kit.h
+  BoundaryFn lt = g_lateBoundary.load(std::memory_order_relaxed);    // late_run.h
   if (!g_recording.load(std::memory_order_relaxed)) {
     AfterTopFn after = g_afterTop.load(std::memory_order_relaxed);
-    if (!after && !each && !bnd && !fl && !vb && !db && !vr && !cs && !pc && !eb && !ab && !dg) {
+    if (!after && !each && !bnd && !fl && !vb && !db && !vr && !cs && !pc && !eb && !ab && !dg && !lt) {
       if (run_ == g_orig) return g_orig(pass, frame);
       ++t_depth;  // W1's replacement runs DCS executes itself: their nested passes stay nested
       run_(pass, frame);
@@ -247,9 +251,11 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (cs) cs(pass, true, t_depth);
     if (pc) pc(pass, true, t_depth);
     if (vr) vr(pass, true, t_depth);
+    if (lt) lt(pass, true, t_depth);
     ++t_depth;
     run_(pass, frame);
     const bool top = --t_depth == 0;
+    if (lt) lt(pass, false, t_depth);
     if (vr) vr(pass, false, t_depth);
     if (pc) pc(pass, false, t_depth);
     if (cs) cs(pass, false, t_depth);
@@ -279,6 +285,7 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   if (cs) cs(pass, true, t_depth);
   if (pc) pc(pass, true, t_depth);
   if (vr) vr(pass, true, t_depth);
+  if (lt) lt(pass, true, t_depth);
   int d = t_depth++;
   if (d < 64) t_childUs[d] = 0;
   LARGE_INTEGER a, b;
@@ -286,6 +293,7 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   run_(pass, frame);
   QueryPerformanceCounter(&b);
   t_depth--;
+  if (lt) lt(pass, false, t_depth);
   double us = (b.QuadPart - a.QuadPart) * g_qpcToUs;
   double excl = d < 64 ? us - t_childUs[d] : us;
   if (d > 0 && d - 1 < 64) t_childUs[d - 1] += us;
