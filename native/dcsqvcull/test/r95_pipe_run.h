@@ -935,6 +935,25 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     int present = 0;
     for (int v = 0; v < 4 && sl >= 0; ++v) present += csy::view_present(back.h, sl, v);
     Check(present == 4 && !sy::g_lp.tex, "late helmet: the next aircraft (helmet in OverlayHDRPass) as before, its texture released");
+    // GitHub #64: an OverlayHDRPassDLSS earlier in the view's frame, the AH-64D's helmet in OverlayHDRPass after it (0.7.8:
+    // every view refused, so frame generation never got the symbols). One after OverlayHDRPass still refuses the view.
+    for (const bool helmetOnly : {true, false}) {
+      cmask::ConfigureSymbology(true, true, false, helmetOnly);
+      sy::NoteMissionEvent();
+      p.dlssPass = 1;
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+      const auto refused0 = sy::g_preDlss.load();
+      const int before = views(0, nullptr);
+      const auto refused1 = sy::g_preDlss.load();
+      p.dlssPass = 2;
+      const int after = views(0, nullptr);
+      p.dlssPass = 0;
+      sprintf_s(what, "%s an OverlayHDRPassDLSS before the OverlayHDRPass (%s): %d views present, %llu refused; after it: %d present",
+                tag, helmetOnly ? "helmet symbols only" : "Sharp HUD on", before, static_cast<unsigned long long>(refused1 - refused0), after);
+      Check(before == (helmetOnly ? 2 : 4) && refused1 == refused0 && after == 0, what);
+    }
+    sy::NoteMissionEvent();
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
   }
   // Cost (this device): the export's render-thread time per frame and its GPU copies / dispatches.
   // Steady state: the averages reset after a warm-up; 120 frames of four views (HUD runs in all, helmet in 1 / 3).
