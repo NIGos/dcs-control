@@ -30,10 +30,12 @@ had 1.5 ms and none. The key-0 offset was 0.48 ms on the mean there, so a valid 
      belonged to round 20261216-1055 only, and so did [Governor] Enabled=0 (the module's keys are the package's own, in all
      blocks alike). 'fgf' as amended on 2026-12-16.
   2. Early stop (the rig's, not a verdict): after the 20 s settle at 2X with the key at 0 the rig runs this reader with --early on
-     the start so far. It ends the start (INVALID, nothing judged) when the key's last adaptive_switch 228 is not 2x, or when
-     under 95 % of the settle's frames (its first 4 s left out, at least 300) have a release. Why 95 and not the blocks' 90: the
-     settle of 20261216-1055 had 92.1 % and 9 of its 16 blocks then fell under 90 %; both fixed-2X starts of 2026-12-15 had 100 %.
-     The blocks are judged only by the rule above.
+     the start so far. With at least 300 frames after the key's last adaptive_switch 228 (its first 4 s left out) it ends the start
+     (INVALID, nothing judged) when that record is not 2x, or when under 95 % of those frames have a release; a snapshot that
+     cannot tell (no 228, fewer frames) stops nothing. Why 95 and not the blocks' 90: the settle of 20261216-1055 had 91.9 % and
+     9 of its 16 blocks then fell under 90 %; both fixed-2X starts of 2026-12-15 had 100 %. It is a forecast (the pilot's rule of
+     2026-12-16: a long flight only where its first minutes show it can give a result): it may end a start whose blocks would
+     have passed, which costs a start, never a verdict. The blocks are judged only by the rule above.
 
 The starts (fly-r12-fgoffset.ps1): F-4E on the ramp, the pilot profile at fixed 2X (the key pressed once from Auto), HoldPose.
   'fgn'  DLSS 5 on: the deciding start (2026-12-15: the frame's own time over two slots in 85 % of the releases)
@@ -338,23 +340,26 @@ EARLY_OPS = ('app_end_frame', 'presenter_pair_release', 'live_settings', 'adapti
 
 def settle(ev):
     """(problems, info) of the stretch at 2X before the blocks (amendment of 2026-12-21, 2): the key's last adaptive_switch 228
-    must be 2x, and at least SETTLE_COVER of the frames from 4 s after it to the first 237 record (or the log's end) a release."""
+    must be 2x, and at least SETTLE_COVER of the frames from 4 s after it to the first 237 record (or the log's end) a release.
+    A snapshot that cannot tell (no 228 record, under MIN_FRAMES frames after the last one: a copy that failed or was cut short)
+    stops nothing: the read-out decides."""
     sw = [e for e in ev if e[2] == 'adaptive_switch' and e[3] == 228]
     if not sw:
-        return ['no adaptive_switch 228: the frame generation key was never pressed'], []
-    if sw[-1][4] != 3:
-        return [f'the frame generation key is at {sw[-1][4]}, not 2x (3)'], []
+        return [], ['no adaptive_switch 228 in the snapshot: not judged here (the read-out decides)']
     a = sw[-1][0] + SKIP_MS
-    end = min([e[0] for e in ev if e[2] == 'live_settings' and e[3] == 237 and e[0] > sw[-1][0]], default=ev[-1][0] if ev else a)
-    frames = sum(1 for e in ev if e[2] == 'app_end_frame' and e[1] == 'B' and a <= e[0] < end)
-    rel = sum(1 for e in ev if e[2] == 'presenter_pair_release' and a <= e[0] < end)
-    busy = sum(1 for e in ev if e[2] == 'synthesis_busy' and e[3] == 1 and a <= e[0] < end)
-    info = [f'settle at 2x: {frames} frames, {rel} releases ({100 * rel / max(1, frames):.1f} %), {busy} pairs refused as busy, {(end - a) / 1000:.1f} s']
+    after = [e[0] for e in ev if e[2] == 'live_settings' and e[3] == 237 and e[0] > sw[-1][0]]
+    inside = (lambda t: a <= t < after[0]) if after else (lambda t: a <= t)      # no 237 yet: up to the snapshot's last record
+    frames = sum(1 for e in ev if e[2] == 'app_end_frame' and e[1] == 'B' and inside(e[0]))
+    rel = sum(1 for e in ev if e[2] == 'presenter_pair_release' and inside(e[0]))
+    busy = sum(1 for e in ev if e[2] == 'synthesis_busy' and e[3] == 1 and inside(e[0]))
+    info = [f'settle at 2x: {frames} frames, {rel} releases ({100 * rel / max(1, frames):.1f} %), {busy} pairs refused as busy']
     if frames < MIN_FRAMES:
-        return [], info + [f'under {MIN_FRAMES} frames: not judged here']
+        return [], info + [f'under {MIN_FRAMES} frames after the key\'s last record: not judged here']
+    if sw[-1][4] != 3:
+        return [f'the frame generation key is at {sw[-1][4]}, not 2x (3), {frames} frames after its last record'], info
     if rel < SETTLE_COVER * frames:
         return [f'{100 * rel / frames:.1f} % of the settle\'s frames have a release (under {100 * SETTLE_COVER:.0f} %; {busy} pairs refused '
-                f'as busy): the blocks would fall under the rule\'s 90 % (round 20261216-1055)'], info
+                f'as busy): blocks under the rule\'s 90 % are likely (round 20261216-1055: 91.9 % here, 9 of 16 blocks under)'], info
     return [], info
 
 

@@ -224,7 +224,7 @@ def settle_log(frames=800, refused_every=0, key=3, then_237=False, period=25.0):
 
 def test_settle_gate():
     probs, info = ro.settle(settle_log())
-    assert not probs and '641 frames, 640 releases' in info[0], (probs, info)    # the last release lies after the log's end
+    assert not probs and '641 frames, 641 releases' in info[0], (probs, info)
     probs, info = ro.settle(settle_log(refused_every=18))         # 5.6 % refused: 11 % of the frames without a release
     assert probs and 'busy' in probs[0], (probs, info)
     probs, _ = ro.settle(settle_log(refused_every=60))            # 1.7 % refused: 96.7 % with a release
@@ -235,7 +235,9 @@ def test_settle_gate():
     assert probs and 'not 2x' in probs[0], probs
     probs, info = ro.settle(settle_log(frames=200, refused_every=5))       # too short to tell: no stop
     assert not probs and 'not judged' in info[-1], (probs, info)
-    assert ro.settle([])[0]
+    assert not ro.settle([])[0]                                          # an empty snapshot stops nothing
+    probs, info = ro.settle(settle_log(frames=200, key=4))
+    assert not probs and 'not judged' in info[-1], (probs, info)        # nor one cut short after the key's record
 
 
 def test_early_exit_codes():
