@@ -180,6 +180,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     // (`[ofxr] presenter_priority`; never written at the default): a the key's
     // value, b the priority in force after it (0 normal, 1 above normal, 2
     // highest), c the error of a refused call, else 0.
+    // DCS Control (0263): 962, the runtime refused a submission for what was
+    // in it and the presenter goes on (before 0263 the session ended here): a
+    // the refused ones in a row so far, b what it was (0 a repeat, 1 a real
+    // frame, 2 a 3X's first synthetic, 3 any other synthetic), c the
+    // runtime's error code without its sign.
     presenter_transition,
     // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
     // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before

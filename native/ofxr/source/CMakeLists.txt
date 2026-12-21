@@ -1099,6 +1099,24 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>
                 "${CMAKE_CURRENT_BINARY_DIR}/xrfg-layer-presenter-swapchain-lifetime.log"
                 flight-destroy-swapchain)
+        # DCS Control (0263): the runtime refuses submissions as an invalid
+        # layer: single ones, three in a row (a synthetic and a real frame
+        # among them) and a held slot's repeat. The scenario runs to its end
+        # with its own checks, one record 962 for each; before 0263 the first
+        # ended the session.
+        add_test(
+            NAME xrfg_layer_pipelined_deep_hold_refused_frames
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/refused-frames"
+                "-DMODE=dcs-deep-hold"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=962 .* c=23$"
+                "-DEXPECT_FLIGHT_COUNT=7"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_pipelined_deep_hold_refused_frames PROPERTIES TIMEOUT 120
+            ENVIRONMENT "XRFG_TEST_REFUSE_SUBMISSIONS=100,101,150,151,152,300,repeat")
         # DCS Control (0262): [ofxr] presenter_priority=2: the presenter's
         # thread runs at the highest normal priority (961 a=2 b=2 c=0). The
         # scenario's own checks hold with it.

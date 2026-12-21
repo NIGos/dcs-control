@@ -2931,6 +2931,27 @@ struct ReleaseOffsetGuard {
     }
 };
 
+// DCS Control (0263). A submission the runtime refused for what was in it (an
+// invalid layer, pose or image rectangle, too many layers) is one frame not
+// shown: the frame loop itself is intact, and the presenter goes on with the
+// next one. Not without end: a runtime that takes nothing for kMostInARow
+// submissions in a row (over a second) ends generation as every other failure
+// does, so the application hears of it. Counted by the presenter's thread.
+struct RefusedSubmissions {
+    static constexpr std::uint32_t kMostInARow = 120;
+    std::uint32_t in_a_row{};
+    // One submission's end: true when the presenter goes on.
+    [[nodiscard]] constexpr bool goes_on(bool succeeded, bool content_refused) noexcept {
+        if (succeeded) {
+            in_a_row = 0;
+            return true;
+        }
+        if (!content_refused || in_a_row >= kMostInARow) return false;
+        ++in_a_row;
+        return true;
+    }
+};
+
 // DCS Control (0237): the 2X release offset beside a frame that does not
 // fit its slots at all.
 //

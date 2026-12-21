@@ -1832,6 +1832,35 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_begin_frame(XrSession, const XrFrameBeginInf
     return XR_SUCCESS;
 }
 
+// DCS Control (0263): XRFG_TEST_REFUSE_SUBMISSIONS="n,n,...[,repeat]": the
+// runtime refuses these of the presenter's submissions with a projection
+// (counted from 1) as an invalid layer, and with `repeat` the first real frame
+// submitted a second time after the 400th. The frame is over all the same.
+[[nodiscard]] bool refuse_submission(const EndFrameRecord& record) {
+    static const std::string plan = [] {
+        char text[256]{};
+        const DWORD length = GetEnvironmentVariableA("XRFG_TEST_REFUSE_SUBMISSIONS", text, sizeof(text));
+        return length != 0 && length < sizeof(text) ? "," + std::string(text) + "," : std::string();
+    }();
+    if (plan.empty() || record.target == SubmittedTarget::none ||
+        GetCurrentThreadId() == g_test_application_thread_id) {
+        return false;
+    }
+    // The presenter's thread alone from here.
+    static std::uint32_t count = 0;
+    static bool repeat_refused = false;
+    static std::optional<float> last_real;
+    ++count;
+    const bool repeat = record.target == SubmittedTarget::current && last_real == record.poses[0].position.x;
+    if (record.target == SubmittedTarget::current) last_real = record.poses[0].position.x;
+    if (plan.find("," + std::to_string(count) + ",") != std::string::npos) return true;
+    if (repeat && count > 400U && !repeat_refused && plan.find(",repeat,") != std::string::npos) {
+        repeat_refused = true;
+        return true;
+    }
+    return false;
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     XrSession,
     const XrFrameEndInfo* end_info) {
@@ -2011,6 +2040,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
             }
         }
     }
+    if (refuse_submission(record)) return XR_ERROR_LAYER_INVALID; // DCS Control (0263)
     {
         std::scoped_lock lock(g_end_records_mutex);
         g_end_records.push_back(record);

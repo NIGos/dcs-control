@@ -5591,6 +5591,19 @@ void release_offset_guard_tests() {
     }
 }
 
+// DCS Control (0263): RefusedSubmissions.
+void refused_submissions_tests() {
+    RefusedSubmissions refused;
+    require(refused.goes_on(true, false) && refused.goes_on(false, true) && refused.in_a_row == 1U,
+        "one refused frame does not end the presenter (0263)");
+    require(!RefusedSubmissions{}.goes_on(false, false), "any other failure ends it (0263)");
+    require(refused.goes_on(true, false) && refused.in_a_row == 0U, "a frame taken starts the count over (0263)");
+    for (std::uint32_t index = 0; index < RefusedSubmissions::kMostInARow; ++index) {
+        require(refused.goes_on(false, true), "refused in a row, still under the limit (0263)");
+    }
+    require(!refused.goes_on(false, true), "a runtime that takes nothing ends the presenter (0263)");
+}
+
 // DCS Control (0237): ReleaseOffsetUnfit.
 void release_offset_unfit_tests() {
     using Step = ReleaseOffsetUnfit::Step;
@@ -6138,6 +6151,7 @@ int main() {
         cadence_3x_exit_tests(); // DCS Control (0098)
         cadence_3x_exit_after_one_tests(); // DCS Control (0102)
         release_rephase_tests(); // DCS Control (0079)
+        refused_submissions_tests(); // DCS Control (0263)
         release_offset_guard_tests(); // DCS Control (0081)
         cadence_deep_panel_tests(); // DCS Control (0241)
         release_offset_unfit_tests(); // DCS Control (0237)

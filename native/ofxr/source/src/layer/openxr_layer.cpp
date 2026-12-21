@@ -13762,6 +13762,14 @@ void reclaim_lazy_runtimes(
     const std::shared_ptr<SessionState>& state,
     bool idle_application = false) noexcept;
 
+// DCS Control (0263): the runtime's answers to xrEndFrame that are about the
+// submitted content alone; the frame it belongs to is not shown, and the next
+// one stands on its own (xrBeginFrame discards the open one).
+[[nodiscard]] constexpr bool content_refused(XrResult result) noexcept {
+    return result == XR_ERROR_LAYER_INVALID || result == XR_ERROR_LAYER_LIMIT_EXCEEDED ||
+        result == XR_ERROR_SWAPCHAIN_RECT_INVALID || result == XR_ERROR_POSE_INVALID;
+}
+
 // DCS Control (0262): the calling thread's priority as `[ofxr]
 // presenter_priority` asks (0 normal, 1 above normal, 2 highest; never the
 // time-critical range, where it could hold up the compositor's own thread).
@@ -13785,6 +13793,7 @@ void continuous_presenter_main(
     int priority = xrfg::embedded::live_presenter_priority();
     if (priority < 0) priority = xrfg::implicit_layer::read_presenter_priority(current_layer_directory());
     if (priority != 0) set_presenter_priority(priority);
+    xrfg::latency::RefusedSubmissions refused; // DCS Control (0263)
     for (;;) {
         if (const int live = xrfg::embedded::live_presenter_priority(); // DCS Control (0262)
             live >= 0 && live != priority) {
@@ -16244,6 +16253,8 @@ void continuous_presenter_main(
                 .count());
         const bool submitted_late = slot_timed &&
             xrfg::latency::submission_late(wait_to_submit);
+        // DCS Control (0263): a refused frame is not the end of the presenter.
+        const bool goes_on = refused.goes_on(XR_SUCCEEDED(end_result), content_refused(end_result));
         xrfg::latency::LateSkipStep skip_step{};
         const bool skip_controlled = state->late_frame_skip_enabled &&
             !state->dispatch->steamvr_runtime;
@@ -16356,11 +16367,25 @@ void continuous_presenter_main(
                     state->triple_depth.observe_leader(true);
                 }
             }
-            if (XR_FAILED(end_result)) {
+            // DCS Control (0263): a refused repeat is not offered again; the
+            // slots are filled by the next fresh frame.
+            if (!request && content_refused(end_result)) {
+                state->presenter_last_frame.reset();
+                state->presenter_skip_repeat.reset();
+            }
+            if (!goes_on) { // DCS Control (0263)
                 fail_pending_presenter_submissions_locked(*state, end_result);
             }
         }
         state->presenter_condition.notify_all();
+        if (XR_FAILED(end_result) && goes_on) { // DCS Control (0263)
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition, 962, refused.in_a_row,
+                submission_kind == SubmissionKind::repeat ? 0U
+                    : submission_kind == SubmissionKind::real ? 1U
+                    : submission_kind == SubmissionKind::gen1 ? 2U : 3U,
+                static_cast<std::uint64_t>(-static_cast<std::int64_t>(end_result)));
+        }
         // Recorded and passed on outside presenter_mutex.
         if (slot_timed) {
             state->submission_tally.add(submission_kind, wait_to_submit);
@@ -16447,7 +16472,7 @@ void continuous_presenter_main(
                 static_cast<std::uint64_t>(skip_step.dwell / 1'000'000));
         }
         log_submission_timing(*state, downstream_end_started, skip_controlled);
-        if (XR_FAILED(end_result)) {
+        if (!goes_on) { // DCS Control (0263)
             break;
         }
     }
