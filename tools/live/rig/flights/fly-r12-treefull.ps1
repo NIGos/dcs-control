@@ -70,8 +70,12 @@ $sha = $(if ($have) { Sha $Payload } else { 'missing' })
 Row 'engine module of this flight: the package''s' $(if ($have) { 'OK' } else { 'FAIL' }) "$Payload, sha256 $sha"
 $s | Add-Member -NotePropertyName payloadBuild -NotePropertyValue ([pscustomobject]@{ sha256 = $sha; commit = $Commit; base = "package $Commit (its own engine module)" }) -Force
 $bytes = $(if ($have) { [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($Payload)) } else { '' })
-$c10 = $Commit.Substring(0, 10)
-Row 'its commit stamp' $(if ($bytes.Contains($c10) -and -not $bytes.Contains("$c10-dirty")) { 'OK' } else { 'FAIL' }) $c10
+# A package's module carries no commit stamp (DCSQV_STAMP_COMMIT is for measurement builds): it is bound to the commit by the
+# package's manifest, whose commit Test-Trial checks, and whose hash of this file must be the file's.
+$man = Join-Path $Trial 'release-manifest.json'
+$want = $(if (Test-Path -LiteralPath $man) { [string](@((Get-Content -LiteralPath $man -Raw | ConvertFrom-Json).files | Where-Object { $_.path -eq 'files\components\dcsqvcull\DcsQvCullPayload.dll' })[0].sha256) } else { '' })
+$mc = $(if (Test-Path -LiteralPath $man) { [string](Get-Content -LiteralPath $man -Raw | ConvertFrom-Json).commit } else { '' })
+Row 'its hash in the package''s manifest, of a clean commit' $(if ($want -and $want -eq $sha -and $mc -notmatch 'dirty') { 'OK' } else { 'FAIL' }) "manifest $want, commit '$mc'"
 foreach ($x in 'tree cull status: ', 'the only one left of', 'tree cull lever %s: v=1 ', 'the trees'' cull in it', 'identity check not possible', 'culled from now on', 'the packing has not settled') { Row "payload holds '$x'" $(if ($bytes.Contains($x, [StringComparison]::Ordinal)) { 'OK' } else { 'FAIL' }) '' }
 $n = @($armObj.schedule | Where-Object { $_.do -eq 'mark' -and $_.label -match ' block ' }).Count
 Row 'the plan' $(if ($n -eq 64) { 'OK' } else { 'FAIL' }) "$n blocks"
