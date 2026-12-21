@@ -174,7 +174,7 @@ public static partial class Diagnostics
 
     /// <summary>Writes the package to <paramref name="zipPath"/>: <paramref name="report"/> (the app's own report as
     /// JSON) plus logs and settings from the sources. Text only, each file cut to its last 8 MB, user and PC names removed.</summary>
-    public static IReadOnlyList<DiagnosticEntry> CreatePackage(DiagnosticSources sources, string report, string zipPath, HeadsetRuntimeInfo? headset = null, string? ranTable = null)
+    public static IReadOnlyList<DiagnosticEntry> CreatePackage(DiagnosticSources sources, string report, string zipPath, HeadsetRuntimeInfo? headset = null, string? ranTable = null, string? ofxrSession = null)
     {
         var entries = new List<DiagnosticEntry>();
         // Serial numbers are learnt from every file first, then removed everywhere: a serial is labelled in one log
@@ -258,7 +258,7 @@ public static partial class Diagnostics
                 ("DcsQvCull.log", savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.log")),
                 ("PupilShift.log", pupilLog),
                 ("Quad-Views-Foveated.log", quadViewsLog),
-            ]), ranTable));
+            ]), ranTable, ofxrSession));
 
             // The key logs first, so nothing else can push them out: DCS's, the engine module's, the app's, Pupil shift's,
             // the Quad Views layer's (whether it ran or stepped aside, "layer will be bypassed", GitHub #20) and the CPU
@@ -412,10 +412,11 @@ public static partial class Diagnostics
     }
 
     /// <summary>summary.txt: the headset software and the in-flight switches, so a reader starts there.</summary>
-    internal static string Summary(HeadsetRuntimeInfo? headset, IReadOnlyList<string> toggles, string? ranTable = null) =>
+    internal static string Summary(HeadsetRuntimeInfo? headset, IReadOnlyList<string> toggles, string? ranTable = null, string? ofxrSession = null) =>
         $"DCS Control {ProductInfo.VersionAndCommit} diagnostic summary\n"
         + (headset?.Line ?? "Headset/runtime: not read") + "\n\n"
         + (ranTable is null ? "" : "Configured vs ran (the applied profile against the logs of the last DCS start; !! = they disagree):\n" + ranTable + "\n")
+        + (ofxrSession is null ? "" : ofxrSession + "\n")
         + "In-flight switches (DcsQvCull.prev.log is the DCS session before DcsQvCull.log):\n"
         + (toggles.Count == 0 ? "  none in these logs\n" : string.Concat(toggles.Select(t => "  " + t + "\n")));
 
@@ -571,7 +572,7 @@ public static partial class Diagnostics
         $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now:yyyy-MM-dd HH:mm zzz}.\n"
         + "Logs and settings of DCS, DCS Control's components and the headset software, DCS's crash reports, Windows Error Reporting's reports of DCS.exe and the graphics driver's Windows events. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids and Steam IDs by <token>, <id> and <steam id>; the serial numbers of the headset and of SteamVR controllers, trackers and base stations by <serial>; network addresses (IPv4 and IPv6) and MAC addresses by <ip> and <mac>; Windows account SIDs by <sid>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
         + "Not replaced: a name that differs from your Windows user name (your full name, a company name in a OneDrive folder), other players' names in a multiplayer log, and passwords or keys another program wrote into its own log. Look the files over before you post the package.\n"
-        + "Start with summary.txt: the headset software, what the profile asks for against what ran, and the in-flight switches of these logs.\n"
+        + "Start with summary.txt: the headset software, what the profile asks for against what ran, frame generation in the last session, and the in-flight switches of these logs.\n"
         + "Large logs are cut to their last 8 MB (marked below). The key logs go in first; each other kind of file has its own share of the package, and files past it are listed only.\n\n"
         + string.Join("\n", entries.Select(e => string.Create(CultureInfo.InvariantCulture, $"{e.Name}  ({e.Bytes:N0} bytes{(e.Truncated ? ", last part" : "")})  from {e.Source}")));
 
