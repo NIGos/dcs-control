@@ -101,6 +101,7 @@ bool QuiesceForExit(DWORD timeoutMs) {
   town::Quiesce();  // own terrain census: its hooks only pass on from here (no-op unless [OwnCensus] On runs)
   tslots::Quiesce(), titem::g_on = false;  // the shared terrain hook and [Diag] TerrainItems: the same
   thold::Quiesce();  // terrain item census: its hooks only pass on from here (no-op unless [TerrainHold] On runs)
+  tride::Quiesce();   // the census beside the empty items lever: the same (no-op unless [TerrainHold] WithSkip runs)
   eiskip::Quiesce();  // EmptyItemsSkip: the same (no-op unless [RtMeasure] EmptyItemsSkip runs)
   Log("payload: DCS is shutting down; stopping the payload's threads (hooks stay in place)");
   dlssv::life::NoteNoMore("at DCS's shutdown");  // R132: no DLSS release from here on (the close set is never touched)
@@ -242,6 +243,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   srvspan::Shutdown();  // restores the ApplyShaderBlock call sites if a count was running
   srvtrim::Shutdown();  // the same two call sites back to stock if the trim was on
   thold::Shutdown();    // terrain item census: slots back (no-op unless [TerrainHold] On ran)
+  tride::Shutdown();    // [TerrainHold] WithSkip: the slot back to the lever's observer (no-op unless it ran)
   eilever::Shutdown();  // [D3D] EmptyItemSkip: its hooks out (no-op unless it ran)
   eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
   trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)

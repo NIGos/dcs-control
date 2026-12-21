@@ -359,6 +359,7 @@ void LoadConfig(bool initial) {
   c.trecBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"Block", 0, ini.c_str()));
   // Terrain items across the views of a frame, the census (terrain_hold.h): [TerrainHold], a section the app never writes; all live.
   c.tholdOn = GetPrivateProfileIntW(L"TerrainHold", L"On", 0, ini.c_str()) != 0;
+  c.tholdWithSkip = GetPrivateProfileIntW(L"TerrainHold", L"WithSkip", 0, ini.c_str()) == 1;
   c.tholdSample = (std::max)(16, (std::min)(4096, static_cast<int>(GetPrivateProfileIntW(L"TerrainHold", L"Sample", 64, ini.c_str()))));
   c.tholdLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainHold", L"LogSec", 10, ini.c_str()))));
   c.tholdBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainHold", L"Block", 0, ini.c_str()));

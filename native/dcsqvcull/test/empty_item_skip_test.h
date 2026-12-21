@@ -1633,6 +1633,7 @@ void Lever() {
   Check(freeQuiet && freeRec && !g_itemsFree.load() && !g_quiet.load(), "empty items lever: the oracle leaves the item slot to it from the first tick, and records only when it asks");
   LvEnd();
 }
+void Ride();  // terrain_hold_ride_test.h
 void Run() {
   ListTest();
   Check(rig::Create(), "empty items skip: WARP device for the test");
@@ -1659,7 +1660,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), Ride();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();

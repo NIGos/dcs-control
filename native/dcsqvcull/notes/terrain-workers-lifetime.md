@@ -276,3 +276,34 @@ So the judged flight of TerrainHold comes **after the verdict of the renderer's 
 | parked between the lines | flown next: Q64's own rule waits for this census then |
 
 The short ramp smoke depends on none of that and can ride in any research package: it only shows that the census reads.
+
+## Beside the empty items lever: `[TerrainHold] WithSkip` (2026-12-21, not flown)
+
+`[D3D] EmptyItemSkip` takes about 2,100 to 2,300 items a frame out of the terrain loops. What is TerrainHold still worth on what is left? The census above cannot
+run beside the lever: one observer holds the item slots, and the lever's own check uses the census's frame and its Apply and draw hooks. `src/terrain_hold_ride.h` can.
+
+**The order.** DCS's loop, the ride, the lever, the ride's timer, DCS's item call. The slot's one pointer names the ride's observer, which calls the lever's and gives it a timer
+in the place of DCS's function. The lever decides first and alone; an item it leaves out never reaches the timer, the late one does. Frames in which the lever checks, records or
+has no list are not counted and no item is read in them. Key off: the pointer is the lever's own observer, the path as before. The lever's end takes the ride out with it.
+Codex read it on 2026-12-21: nothing changes what the lever leaves out, checks or ends on. It found `most` no real bound (only the 12 longest runs of a call, losing ones charged, doubtful twins not given back), the
+lookup's price open to interrupts, and the read-back's copies in the loop time. All fixed, with tests.
+
+**What it does not do.** It compares the inputs of the item calls (key, item fields, heights, place), not the commands. That a partner has the same commands is taken from round
+20261215-1757 (Germany ramp, F-4E): 96.8 and 98.8 % of the patches, every instancer. No requests are counted, and nothing says where a constant comes from.
+
+**Why the code does not close it already** [arithmetic]. Round 20261221-1400, first check: the four G-buffer views have 1,258 / 1,265 / 961 / 990 items, 360 / 365 / 266 / 281 left out, so 900, 695
+and 709 stay in the later views. Right eye from left at 0.76-0.91 us an item and the prices of `readout_thold.py`: about 0.65 ms if all of it stood in one list a view and kind,
+nothing with the lists as counted on 12-15 (22 a frame with 64 % of the items, twins still paired the old way). The lengths of the runs decide, and items left out in one eye only cut more of them.
+Hence a count.
+
+**How it rides.** No flight of its own: on the FG-off parked start that compares EmptyItemSkip on and off, after the last judged block, lever on, `[TerrainHold] WithSkip=1` for about 2
+minutes, then 0. Never during the A/B's blocks: it costs time, and it is in the lever's own `loop_ms`. Read the last pair of lines; each counts from the start of the ride.
+
+- `left:` `loop_ms` is DCS's terrain loops with the lever on, by the lever's own clock, from the frames that are not judged; its `gbuffer` part is what the own terrain renderer (Q64) could still act on, against its line of
+  1.0 net. Then items and time by pass and kind. `census_ms` is the ride's own cost a frame, to be taken off; `loop beside it` is the loop in judged frames without the ride's own time, and shows by its
+  distance from `loop_ms` how much the timers disturb.
+- `repeat:` for each pair of views and kind: items / with a partner / of those with equal inputs / in runs of 30 or more (in every run that pays for its list, gaps of up to 8 allowed). `worth_ms least` charges the
+  dear prices and takes equal inputs only; `most` is a bound from above: cheap prices, no request, any partner, every run that pays, doubtful twins given back, the best choice of views for each kind. Under 100 judged frames, or with over 5 % dropped: `NOT ENOUGH FRAMES`.
+
+**The line.** TerrainHold is dropped when `most` is under 0.30 ms a frame on top of the skip: a parked A/B resolves about 0.2 ms, and what `most` leaves out takes the other 0.1: the requests alone
+about 0.07 ms if every one is a repeat, then putting differing words into recorded commands and the contention of the recording threads. At 0.30 or more nothing is decided but that a prototype may be looked at; the replay is not built.
