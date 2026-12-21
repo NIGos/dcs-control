@@ -4434,15 +4434,35 @@ int RedoReady(PassCtx& pc, uint32_t k) {
   return kSRedo;
 }
 
+// The re-recording part of PlanRedo alone: queued segments go to workers that are free now.
+void PumpQueued(PassCtx& pc) {
+  if (!g_redoOn.load(std::memory_order_relaxed) || g_disabled.load(std::memory_order_relaxed)) return;
+  PumpRedo(pc.slot, *pc.job);
+}
+
+// Segment k before its list: kSExecuted when its list (or its re-recorded one) may run now.
+// A segment's textures are looked at at the front, as the segment after the one that runs, at its own entry, and after the
+// streaming replay. Only the last look decides; the three before it ask the same question (EntryStaleRaw and SegTexCheckRaw
+// are one condition on the same entries) so that a worker can re-record in time. [D3D] PayloadLean kPlOneCheck leaves out
+// the second and the third: what they would have found, the last look finds, and DCS draws the segment itself, as it always
+// did when the last look found something. Not re-recorded there: the plan would do a due swap after the segment's
+// streaming requests, DCS asks and swaps texture by texture.
+int SegmentEntry(PassCtx& pc, uint32_t k) {
+  Job& j = *pc.job;
+  if (PayloadLean(kPlOneCheck)) PumpQueued(pc);
+  else PlanRedo(pc, k, k + 2);  // a texture swapped by a residual draw
+  int why = CheckExecEntry(j);
+  if (!why) why = RedoReady(pc, k);
+  if (!why) why = ReplayAndCheckGuarded(j, j.segs[k], &pc.replays);
+  return GBREC_FAULT(5) && why == kSTexture ? kSExecuted : why;
+}
+
 int ExecSegment(PassCtx& pc, int k) {
   Job& j = *pc.job;
   Slot& sl = g_slot[pc.slot];
   const int64_t t0 = defrec::Qpc();
-  PlanRedo(pc, static_cast<uint32_t>(k), static_cast<uint32_t>(k) + 2);  // a texture swapped by a residual draw
-  int why = CheckExecEntry(j);
-  if (!why) why = RedoReady(pc, static_cast<uint32_t>(k));
+  int why = SegmentEntry(pc, static_cast<uint32_t>(k));
   const bool redo = !why && j.redoState[k].load(std::memory_order_acquire) == kRedoOk;
-  if (!why) why = ReplayAndCheckGuarded(j, j.segs[k], &pc.replays);
   if (!why) {
     // DCS's b6-b8 as bound now, into ours (GPU timeline: right before the list).
     ID3D11Buffer* now[2][3] = {};
