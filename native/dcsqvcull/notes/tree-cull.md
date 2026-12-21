@@ -248,6 +248,28 @@ For the session, one log line, packing goes on: a differing bit, a fault, a fail
 end: all dropped. `[D3D] TreeCull`: 0 off, 1 observer, 2 cull behind the GPU gate, 3 cull always (for measuring); live; kill switch. `TreeCullCheck=N`: the identity
 check every N frames, 0 off. A fault puts back what was taken before DCS's draw runs.
 
+## Port onto 0.7.8 (dev/tree-cull-078, 2026-12-21; offline, not flown)
+
+Observer and lever from `dev/tree-cull-res5` (30f50c22) on top of `fix/q82-grass-settle` (cce6f641). The packing's
+`bb_pack.h` takes only the research hunks the cull reads (a candidate's vertex shader code and slots, the depth-output scan, the
+two cards' box, the draw's candidate); the Q82 rules stay as they are. **The cull acts only on a committed shader** (`VsEntry`
+state 2 with a candidate): a shader whose rounds are down to one candidate and wait for DCS's draws with trees is state 0, and
+its batches are DCS's own; a planted test (`tree_cull_test.h`) puts the packing back to that state, sees nothing culled and the
+image DCS's, then culled again, the same image, once DCS's draws commit it again. App: `engineTreeCull` (Engine page, GPU
+savings, off, shown with Developer options) writes `TreeCull=2` beside Packed distant trees' `TreesByLimit=3`.
+
+**Why the flight of 2026-12-17 12:45 (`20261217-1245`) culled nothing (2,129 batches "unknown shader"):** not the Q82 cause (a
+shader whose draws hold no tree never proving itself). The flown payload (built 12-17 09:33) knew one tree vertex shader code,
+`0xd5575920a720ecf4`. Its packing, before the tie fix, took the first of several equal candidates (DcsQvCull.log 12:51:58: candidate
+#40, `6814b23f...meta2 @105428`, "more than one candidate of the batch equal: the first taken"); that blob's vertex code is
+`0xc4160441786e0688`, not in the table (the one at `@219474`, #41, is `0xd557...`). So every large packed batch stopped at the
+observer's `if (!bbpk::g_rt.cullVs ...) return SayShader(), kShader;`: `unknown_shader` counted, `gpu_batches=0`, no frame culled.
+Fixed before this port by the packing's tie fix (main) and by the table of five codes keyed by candidate (f23eb733, 30f50c22).
+
+**DCS 2.9.34.31370:** the cull has no DCS address and no hook of its own, only the five vertex codes. All five are in the shipped
+map caches of 2026-12-17 (`0xd557...` 22 blobs, `0xc416...` 22, `0x0068...` 11, `0x661a...` 2, `0x037d...` 1); four other vertex codes of
+that cache file are not in the table: a batch drawn with one of them stays with the packing (status: unknown shader).
+
 ## Left for later
 
 The flat shadow pass draws the same lists, laid along the sun onto the height map. Ours are separate, so it stays DCS's; its cull needs bounds
