@@ -238,7 +238,33 @@ struct Found {
   int n = 0;
   uint32_t place[2];
   int places = 0;
+  bool view = false;  // one of them only because it is out of view
 };
+// [D3D] EmptyItemSkipView (empty_item_view.h), render thread: which places of the list's view part the frustum of the chain that has just run cannot
+// fill. Set at each chain's start, gone with the next one, with any producer the masks do not cover, and with the chain itself.
+std::atomic<bool> g_viewWanted{false};  // the key (worker)
+bool g_viewOn = false;                  // the masks hold for this chain
+bool g_viewCall = false;                // ... and may be used in the render call that runs
+bool g_viewLooked = false;              // ... and was asked there
+std::vector<uint8_t> g_viewOut;         // by number in eiview::View::places: hidden
+const char* g_viewNot = "";             // why not
+// Buffers a kernel wrote after the chain's last known producer. DCS's draws read their counts from an argument buffer that one of its kernels fills
+// from the chain's own counts: before that it still holds another view's, for which "out of view" means nothing.
+constexpr int kFilled = 32;
+const void* g_filled[kFilled] = {};
+int g_nFilled = 0;
+void Filled(const void* b) {
+  if (g_viewOn && b && g_nFilled < kFilled) g_filled[g_nFilled++] = b;  // no room: not known as filled, the view part stands aside
+}
+inline bool IsFilled(const void* b) { return std::find(g_filled, g_filled + g_nFilled, b) != g_filled + g_nFilled; }
+inline bool Hidden(const eilist::List& l, const void* args, uint32_t place) {
+  if (!g_viewCall || !g_viewOn) return false;
+  const uint32_t i = l.view.At(place);
+  if (!i || i > g_viewOut.size()) return false;
+  if (!IsFilled(args)) return g_viewNot = "the draws' arguments were not seen filled", false;
+  g_viewLooked = true;
+  return g_viewOut[i - 1] != 0;
+}
 std::vector<uint32_t> g_typeAt;  // by place / kStep: the type DCS's table had there at the first look + 1; the lever: learnt while its recordings were made, ~0 = two types
 bool g_leverRt = false;          // render thread's copy of the mode: the lever, not the measurement
 double g_chainD = 0;             // render thread: how far the chain's camera is from the path of the list camera that holds for it (a place is left out only up to its reach)
@@ -255,7 +281,10 @@ Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const u
     if (type >= 1u << 24) return kNumber;
     if (!(p.loaded[type >> 5] >> (type & 31) & 1)) continue;  // DCS does not draw this level
     const uint32_t place = Rd<uint32_t>(e, 12);
-    if (!l.ProvenAt(place, g_chainD)) return kPlace;
+    if (!l.ProvenAt(place, g_chainD)) {
+      if (!Hidden(l, p.args, place)) return kPlace;
+      f.view = true;
+    }
     uint32_t& was = g_typeAt[place / eilist::List::kStep];
     if (!was && !g_leverRt) was = type + 1;
     if (was != type + 1) return kNumber;  // DCS gave the place to something else; the copies judge the bucket one frame in 8 only. The lever: a place
@@ -342,7 +371,7 @@ std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsA
 inline unsigned long long U(uint64_t x) { return x; }
 
 struct Acc {
-  uint64_t frames = 0, loop = 0, watch = 0, items = 0, skipped = 0, why[kRefuses] = {}, reqs = 0, late = 0, other = 0, cut = 0, missed = 0, unchecked = 0, calls = 0, judged = 0, passes = 0, charged = 0, chains[eilist::kWhys] = {};
+  uint64_t frames = 0, loop = 0, watch = 0, items = 0, skipped = 0, why[kRefuses] = {}, reqs = 0, late = 0, other = 0, cut = 0, missed = 0, unchecked = 0, view = 0, viewOn = 0, viewOff = 0, calls = 0, judged = 0, passes = 0, charged = 0, chains[eilist::kWhys] = {};
   uint64_t t0 = 0, t1 = 0;  // of its frames
 };
 struct Seen {  // an item call of a checked render call
@@ -365,6 +394,7 @@ struct Call {
   void *mat = nullptr, *item = nullptr, *ctx = nullptr, *rend = nullptr;
   MatFn next = nullptr;
   uint32_t in[thold::kInWords] = {};
+  bool view = false;    // ... it was left out for being out of view
   uint64_t serial = 0;  // the lever: the chain the call began with; another one started or refused inside it, and nothing more is left out (Codex review 2026-12-21)
   bool learn = false;   // the lever records: the type at each place is noted
   int learnPass = 0;    // ... and the pass is read: 1, -1 not read
@@ -396,6 +426,7 @@ struct Site {
   int round = 0, tries = 0;  // of the check: the last one it is done for
   bool control = false;      // DCS's own call made twice was equal: without that a difference says nothing, and it is not checked
   bool compared = false;     // checked with items left out: only then may a block leave some out in it
+  bool comparedView = false;  // ... and with the list's view part in use: only then may that be used in it
   uint64_t zoom = 0;         // the lever: calls of it whose chain was refused for "zoom" (the log names them)
 };
 constexpr int kSites = 64;
@@ -565,6 +596,7 @@ void Item(MatFn next, int cls, void* mat, void* item, void* ctx, void* rend) {
     if (r == kGo && g_leverRt && g_readFault.load(std::memory_order_relaxed)) Kill("a read failed");
     if (r == kGo && !Ask(f)) Kill("a texture request failed");  // and this item is DCS's, as every one after it (Codex review 2026-12-21)
     else if (r == kGo) {
+      c->view = f.view, g_acc.view += f.view;
       ++g_acc.items, ++g_acc.skipped, g_acc.reqs += static_cast<uint64_t>(f.n);
       if (c->places) c->places->insert(c->places->end(), f.place, f.place + f.places);
       if (c->seen) c->at = c->seen->size(), c->seen->push_back(Seen{mat, item, true, false, -1, f.places, {f.place[0], f.place[1]}}), thold::TakeInputs(ctx, c->in);
@@ -595,7 +627,7 @@ void Leaving(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, st
       uint32_t in[thold::kInWords] = {};
       moved = !thold::TakeInputs(c.ctx, in) || memcmp(in, c.in, sizeof(in));
     }
-    ++g_acc.late, --g_acc.skipped;
+    ++g_acc.late, --g_acc.skipped, g_acc.view -= c.view;
     Draw(c, late, c.mat, c.item, c.ctx, c.rend, moved);
     if (seen) (*seen)[c.at] = seen->back(), seen->pop_back();  // items that applied nothing may stand behind it
   }
@@ -955,7 +987,7 @@ void Retire(const eilist::List* l) {
   g_retired.push_back(l);
 }
 void ForgetSites() {
-  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = false, g_site[i].round = 0, g_site[i].tries = 0;  // the control (DCS's call made twice) stays the call's
+  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = g_site[i].comparedView = false, g_site[i].round = 0, g_site[i].tries = 0;  // the control (DCS's call made twice) stays the call's
 }
 void SayRun();
 // True: the phase was changed here.
@@ -1009,6 +1041,8 @@ void SayRun() {
         "refused=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f chains: %s; zoom by call: %s",
         U(a.frames), U(g_adopted.load()), a.loop / ms / f, (a.t1 - a.t0) / ms / f, a.calls / f, a.items / f, a.skipped / f, a.late / f, a.other / f, U(a.cut), a.reqs / f, U(a.missed), U(a.unchecked),
         a.why[kPlace] / f, a.why[kIdle] / f, a.why[kNumber] / f, a.why[kShader] / f, a.why[kTexture] / f, a.why[kSwap] / f, a.why[kBehind] / f, chains.empty() ? "-" : chains.c_str(), zoom.empty() ? "-" : zoom.c_str());
+    if (a.viewOn || a.viewOff)  // a line of its own: the run line's readers take all behind "zoom by call"
+      Say("view frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s", U(a.frames), U(g_adopted.load()), a.view / f, a.viewOn / f, a.viewOff / f, *g_viewNot ? g_viewNot : "-");
   }
   g_acc = Acc{};
 }
@@ -1089,6 +1123,11 @@ struct InHook {
   ~InHook() { g_inHook.fetch_sub(1); }
 };
 bool ChainOpen() { return g_chainOk; }
+void ViewOff(const char* why) {
+  if (!g_viewOn) return;
+  g_viewOn = false, g_viewNot = why, ++g_acc.viewOff;
+  if (g_acc.viewOn) --g_acc.viewOn;
+}
 // A later producer of the chain (empty_live.h GuardProducer, GuardOther).
 void Producer(eilist::Why why) {
   if (why == eilist::kOk || !g_chainOk || !Live() || !OnRt()) return;
@@ -1101,11 +1140,31 @@ void Producer(eilist::Why why) {
 const eilist::List* ListNow() { return Live() && g_chainOk ? g_list.load() : nullptr; }
 void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb) {
   InHook in;  // the list is held
-  Producer(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow()));
+  bool view = true;
+  Producer(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow(), g_viewOn ? &view : nullptr));
+  g_nFilled = 0;
+  if (!view) ViewOff("another producer's objects");
 }
 void Sub(ID3D11Buffer* t1) {
   InHook in;
   Producer(eiguard::OnSub(t1, ListNow()));
+  g_nFilled = 0;
+}
+// A chain the list holds for: what of its view part is out of this frustum? The camera is what DCS uploaded for this very chain.
+void ViewStarts(const eilist::List& l, const eiguard::Chain& from, const eoracle::Cam& cam) {
+  if (!l.view.On() || cam.ortho || !g_viewWanted.load(std::memory_order_relaxed)) return;
+  const char* why = eiview::Holds(l.view, cam);
+  if (!why && !from.fits->empty())  // blocks that are in the list by the judgment of what DCS wrote: the view part has its own
+    for (size_t i = 0; i < from.n && !why; ++i) {
+      const uint32_t b = from.list[i], w = b >> 5, bit = 1u << (b & 31);
+      if (w < from.fits->size() && (*from.fits)[w] & bit && !(w < from.fitsView->size() && (*from.fitsView)[w] & bit)) why = "a new block";
+    }
+  if (why) return g_viewNot = why, ++g_acc.viewOff, void();
+  eiview::Mask see;
+  eiview::Touched(cam.planes, cam.lodZero, see);
+  g_viewOut.resize(l.view.places.size());
+  for (size_t i = 0; i < g_viewOut.size(); ++i) g_viewOut[i] = !l.view.mask[i].Meets(see);
+  g_viewOn = true, ++g_acc.viewOn;
 }
 // DCS starts a culling chain (empty_live.h GuardProducer): may its items be left out? layout: of the instances as its parser reads them, -1 not known.
 void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout) {
@@ -1115,6 +1174,7 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
   Step();
   ++g_starts, g_listsAt = eiguard::g_lists.load();
   g_ctx = c, g_chainOk = false, ++g_chainSerial;
+  g_viewOn = false, g_nFilled = 0;
   if (!g_on && !g_checkThis) return;
   eoracle::Cam cam;
   const eilist::List& l = *g_list.load();
@@ -1129,6 +1189,7 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
   }
   ++g_acc.chains[why];
   g_chainOk = why == eilist::kOk, g_whyNot = eilist::kWhyNames[why];
+  if (g_chainOk) ViewStarts(l, from, cam);
   if (g_leverRt && g_phase.load(std::memory_order_relaxed) == kLvRun) {  // the worker's question whether the camera has left the list's cells
     c_chainsAll.fetch_add(1, std::memory_order_relaxed);
     if (why == eilist::kOk) c_chainsOk.fetch_add(1, std::memory_order_relaxed);
@@ -1141,6 +1202,8 @@ void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags
   // the next call's, and says nothing of this one. Read after the call, it set the tries back each time and the call was never given up
   // (round 20261221-1318: no line after the control, the check ended at 45 s), and a call never compared counted as compared.
   const bool proven = g_chainOk;
+  g_viewCall = proven, g_viewLooked = false;
+  const uint64_t serial = g_chainSerial;
   bool done = true;
   if (!proven && g_checkRound >= 0) {  // the control needs no proof
     done = g_passIx.load(std::memory_order_relaxed) < 0 || ++at.tries >= kTries;  // given up once in a check, it is asked once in each later round
@@ -1155,7 +1218,7 @@ void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags
   g_checkThis = false, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
   if (done) at.round = g_roundNow;
   if (g_checkRound < 0) at.control = !g_dead.load();
-  else if (proven && g_chainOk) at.compared = !g_dead.load();
+  else if (proven && g_chainOk) at.compared = !g_dead.load(), at.comparedView = at.compared && g_viewOn && g_viewLooked && g_chainSerial == serial;
   if (proven && g_chainOk) at.tries = 0;
 }
 // One frame in 8, without a step that cascades drawn every 2nd, 4th or 8th frame could keep.
@@ -1178,14 +1241,16 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
   if (at) at->starts = g_starts;
   if (g_chainOk) {
     const Watch watch;
+    bool view = true;
     // a chain or a producer the hook did not see: fewer chains than usual, a block list uploaded since, objects nobody judged
     const char* no = !at                                      ? "no room for the call"
                      : g_starts < at->need.v                  ? "a chain's start was missed"
                      : eiguard::g_lists.load() != g_listsAt   ? "a block list without its chain"
-                     : eiguard::Unjudged(*g_list.load())      ? "objects without their dispatch"
+                     : eiguard::Unjudged(*g_list.load(), g_viewOn ? &view : nullptr) ? "objects without their dispatch"
                      : eiguard::g_brokeOff.load()             ? "the guard broke off after the chain started"
                                                               : nullptr;
     if (no) g_chainOk = false, g_whyNot = no, ++g_acc.missed;
+    if (!view) ViewOff("objects without their dispatch");
   }
   if (g_checkThis && at && Open(*at) && !dead) {
     CheckedCall(next, self, shading, ctx, flags, *at);
@@ -1194,6 +1259,7 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     const bool back = Sampled(g_frame);
     places.clear();
     Pass p;
+    g_viewCall = at->comparedView;
     const uint64_t t = __rdtsc();
     Leaving(next, self, shading, ctx, flags, nullptr, back ? &places : nullptr, &p);
     g_acc.loop += __rdtsc() - t;
@@ -1333,6 +1399,7 @@ void ResetState() {  // no hook is in
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
   g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;
   g_typeAt.clear();
+  g_viewWanted = false, g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;
   g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
   g_watchTicks = 0;
 }

@@ -11,6 +11,7 @@ static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo, OneCheck
 #include <d3d11shader.h>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <thread>
 
 namespace {
