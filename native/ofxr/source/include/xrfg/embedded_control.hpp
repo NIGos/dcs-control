@@ -93,6 +93,13 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // an earlier swapchain of the frame paired.
 [[nodiscard]] int live_busy_wait_us() noexcept;
 
+// DCS Control (0256): `[ofxr] prime_busy_wait_us` and
+// `[ofxr] cold_busy_wait_us` (0-10000 us), the same way; both 0, off, when
+// missing. The bounds of the waits for a refused prime, and for any refused
+// frame whose pass-through would have a runtime swapchain made again.
+[[nodiscard]] int live_prime_busy_wait_us() noexcept;
+[[nodiscard]] int live_cold_busy_wait_us() noexcept;
+
 // DCS Control (0216): whether the submission trace (0093) is switched on, as
 // the live watcher last looked: `[ofxr] dev_submission_trace` non-zero (read as
 // GetPrivateProfileIntW reads it) or a file ofxr_submission_trace.flag next to

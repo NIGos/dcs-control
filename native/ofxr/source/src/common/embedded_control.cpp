@@ -201,6 +201,8 @@ constexpr std::size_t kDiagVramIndex = diag_vram_index();
 static_assert(kDiagVramIndex < implicit_layer::kOfxrStartOnlyKeys.size(), "diag_vram is in kOfxrStartOnlyKeys");
 std::atomic<int> g_live_diag_vram{-1};
 std::atomic<int> g_live_busy_wait_us{-1}; // DCS Control (0145)
+std::atomic<int> g_live_prime_busy_wait_us{-1}; // DCS Control (0256)
+std::atomic<int> g_live_cold_busy_wait_us{-1}; // DCS Control (0256)
 std::atomic<int> g_live_submission_trace{-1}; // DCS Control (0216)
 // DCS Control (0099): foveated_single_layer, the last of kOfxrStartOnlyKeys.
 constexpr std::size_t kFoveatedSingleLayerIndex = implicit_layer::kOfxrStartOnlyKeys.size() - 1;
@@ -215,6 +217,8 @@ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_a
 std::atomic<int> g_live_release_offset_unfit{-1}; // DCS Control (0237)
 int live_release_offset_unfit() noexcept { return g_live_release_offset_unfit.load(std::memory_order_acquire); } // 0237
 int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
+int live_prime_busy_wait_us() noexcept { return g_live_prime_busy_wait_us.load(std::memory_order_acquire); } // 0256
+int live_cold_busy_wait_us() noexcept { return g_live_cold_busy_wait_us.load(std::memory_order_acquire); } // 0256
 int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
 int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
 // DCS Control (0220): see live_free_cadence.
@@ -459,6 +463,20 @@ struct LiveIniWatcher::Impl {
                     bridge_flight_logger().event(BridgeFlightOperation::live_settings, 145,
                         static_cast<std::uint64_t>(busy_wait), static_cast<std::uint64_t>(busy_wait_before), 0);
                 }
+            }
+            // DCS Control (0256): prime_busy_wait_us (live_settings result=256)
+            // and cold_busy_wait_us (result=257), read the same way.
+            {
+                const auto follow = [&](const wchar_t* key, std::atomic<int>& live, std::int64_t record) {
+                    const int now = static_cast<int>(GetPrivateProfileIntW(L"ofxr", key, 0, ini.c_str()));
+                    const int before = live.exchange(now, std::memory_order_acq_rel);
+                    if (before >= 0 && before != now) {
+                        bridge_flight_logger().event(BridgeFlightOperation::live_settings, record,
+                            static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(before), 0);
+                    }
+                };
+                follow(L"prime_busy_wait_us", g_live_prime_busy_wait_us, 256);
+                follow(L"cold_busy_wait_us", g_live_cold_busy_wait_us, 257);
             }
             // DCS Control (0099): foveated_single_layer, 1 unless it reads 0
             // (a missing key: on). live_settings result=4: a= the new value,

@@ -346,8 +346,25 @@ int fence_waits() {
 
 } // namespace
 
+// DCS Control (0256): the refused frame's bound; and a prime's checks: no
+// synthetic, the current destination before the work slots.
+void cold_budget_and_prime() {
+    check(xrfg::refused_wait_budget_us(-1) == 0 && xrfg::refused_wait_budget_us(0) == 0,
+        "cold budget: off unless set");
+    check(xrfg::refused_wait_budget_us(8000) == 8000 && xrfg::refused_wait_budget_us(99999) == 10000,
+        "cold budget: as set, 10 ms at most");
+    const std::array<std::uint64_t, 3> slots{5, 6, 7};
+    const auto late = xrfg::classify_pair_busy(5, 6, 0, std::nullopt, slots);
+    check(late.check == xrfg::PairBusyCheck::current_destination && late.fence_value == 6 && late.distance() == 1,
+        "prime: the current destination's earlier work");
+    const auto full = xrfg::classify_pair_busy(4, 3, 0, std::nullopt, slots);
+    check(full.check == xrfg::PairBusyCheck::work_slot && full.fence_value == 5, "prime: every work slot in flight");
+    check(xrfg::classify_pair_busy(5, 4, 0, std::nullopt, slots).check == xrfg::PairBusyCheck::none, "prime: free");
+}
+
 int main() {
     classify_sequences();
+    cold_budget_and_prime();
     budget_bounds();
     frame_budget();
     watch_rearm_rule();

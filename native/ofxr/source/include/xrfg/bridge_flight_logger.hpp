@@ -1035,7 +1035,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     // 0 none any more when asked again), flags in bits 8-15 (1 a focus
     // layer's swapchain under foveated_layers, 2 an earlier swapchain of the
     // same frame had paired, 4 the pair asked for 3X's second synthetic, 8 a
-    // prime: the real frame of adaptive cadence's 1X, or after a reset), the
+    // prime: the real frame of adaptive cadence's 1X, or after a reset; 0256:
+    // 16 a pass-through would have a runtime swapchain made again), the
     // frame's wait bound in us in bits 32-47 (one bound for all the frame's
     // swapchains); c= the fence distance (submissions
     // the GPU was short of the value that check waits for) when first seen.

@@ -2135,6 +2135,18 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/layer-busy-prime"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_busy_prime.cmake")
         set_tests_properties(xrfg_layer_busy_prime PROPERTIES TIMEOUT 120)
+        # DCS Control (0255, 0256): a prime refused because the GPU is late:
+        # said in the flight log, and kept by `[ofxr] cold_busy_wait_us` when
+        # the runtime swapchain was given back, or `prime_busy_wait_us`.
+        add_test(
+            NAME xrfg_layer_prime_busy
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_logging.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/layer-prime-busy"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_prime_busy.cmake")
+        set_tests_properties(xrfg_layer_prime_busy PROPERTIES TIMEOUT 300)
 
         # DCS VR Control (0008): lazy runtime swapchains are the default; the
         # bridge's own runtime swapchains (`lazy_runtime_swapchains=0`) keep

@@ -119,6 +119,17 @@ inline constexpr std::uint32_t kPairBusyWaitMaxUs = 2000;
         : static_cast<std::uint32_t>(std::min<int>(configured, static_cast<int>(kPairBusyWaitMaxUs)));
 }
 
+// DCS Control (0256): the bounds, 0 (off) to 10000 us, of `[ofxr]
+// prime_busy_wait_us` (a refused prime) and `[ofxr] cold_busy_wait_us` (any
+// refused frame whose pass-through would have a runtime swapchain made again
+// first: 180-200 ms inside the application's xrEndFrame, against the few ms
+// the GPU still needs).
+inline constexpr std::uint32_t kRefusedWaitMaxUs = 10000;
+[[nodiscard]] constexpr std::uint32_t refused_wait_budget_us(int configured) noexcept {
+    return configured <= 0 ? 0U
+        : static_cast<std::uint32_t>(std::min<int>(configured, static_cast<int>(kRefusedWaitMaxUs)));
+}
+
 struct FenceWaitResult {
     bool reached{};
     std::chrono::nanoseconds waited{};

@@ -18078,6 +18078,23 @@ void fetch_output_fence(
     return true;
 }
 
+// DCS Control (0256): one of the frame's swapchains is lazy and has no runtime
+// swapchain now (never made, or given back by reclaim_lazy_runtimes): a frame
+// passed through would have it made in the application's xrEndFrame.
+[[nodiscard]] bool names_missing_lazy_runtime(
+    std::span<const ProjectionResourceMapping> mappings) {
+    for (const ProjectionResourceMapping& mapping : mappings) {
+        const auto state = find_swapchain(mapping.application_swapchain);
+        if (state && state->lazy.active) {
+            std::scoped_lock lazy_lock(state->lazy_mutex);
+            if (state->lazy.runtime == XR_NULL_HANDLE) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // DCS Control (0255): see SessionState::test_prime_busy (tests only).
 [[nodiscard]] bool take_test_prime_busy(SessionState& session) noexcept {
     session.test_prime_busy_now = session.test_prime_busy != nullptr &&
@@ -18122,6 +18139,10 @@ void fetch_output_fence(
     // DCS Control (0145): the frame's one bound for those waits, shared by
     // all its swapchains (prepare_projection_frame); null: no wait.
     xrfg::PairBusyFrameBudget* busy_frame_budget = nullptr,
+    // DCS Control (0256): the frame's pass-through would have a runtime
+    // swapchain made again (names_missing_lazy_runtime): any swapchain of the
+    // frame may wait, not only one behind a paired one.
+    bool busy_cold = false,
     // DCS Control (0210): free cadence's slots (submit_pair's); none: as before.
     std::optional<xrfg::D3D12PairSlots> pair_slots = std::nullopt) noexcept {
     PreparedGeneration output{};
@@ -18302,14 +18323,16 @@ void fetch_output_fence(
             ? std::optional<std::uint32_t>(extra_synthetic->destination_index)
             : std::nullopt;
         const std::uint32_t busy_budget_us =
-            request_pair && earlier_swapchain_paired && busy_frame_budget != nullptr
+            busy_frame_budget != nullptr &&
+                (!request_pair || earlier_swapchain_paired || busy_cold) // DCS Control (0256)
             ? busy_frame_budget->budget_us()
             : 0U;
         const std::uint64_t busy_flags =
             (state->session->foveated_layers && foveated_focus ? 1U : 0U) |
             (earlier_swapchain_paired ? 2U : 0U) |
             (request_extra ? 4U : 0U) |
-            (request_pair ? 0U : 8U); // DCS Control (0255)
+            (request_pair ? 0U : 8U) | // DCS Control (0255)
+            (busy_cold ? 16U : 0U); // DCS Control (0256)
         // DCS Control (0255): tests only, the GPU late with this destination.
         if (!request_pair && state->session->test_prime_busy_now) {
             std::scoped_lock gpu_lock(state->session->gpu_mutex);
@@ -19315,9 +19338,17 @@ void note_foveated_mode(
         bool earlier_swapchain_paired = false; // DCS Control (0145)
         // DCS Control (0145): `[ofxr] busy_wait_us` read once per frame; the
         // frame's one bound for every swapchain's wait (REVIEW_R7 #1).
-        xrfg::PairBusyFrameBudget busy_frame_budget(request_pair
-            ? xrfg::pair_busy_wait_budget_us(xrfg::embedded::live_busy_wait_us())
-            : 0U);
+        // DCS Control (0256): a prime's by `[ofxr] prime_busy_wait_us`; and
+        // `[ofxr] cold_busy_wait_us` for a frame whose pass-through would have
+        // a runtime swapchain made again (nothing is asked with the key off).
+        const std::uint32_t busy_cold_us =
+            xrfg::refused_wait_budget_us(xrfg::embedded::live_cold_busy_wait_us());
+        const bool busy_cold = busy_cold_us != 0 && names_missing_lazy_runtime(mappings);
+        xrfg::PairBusyFrameBudget busy_frame_budget(std::max(
+            request_pair
+                ? xrfg::pair_busy_wait_budget_us(xrfg::embedded::live_busy_wait_us())
+                : xrfg::refused_wait_budget_us(xrfg::embedded::live_prime_busy_wait_us()),
+            busy_cold ? busy_cold_us : 0U));
         for (const ProjectionResourceMapping& mapping : mappings) {
             const auto reprojection_views =
                 build_reprojection_views(snapshot, mapping);
@@ -19343,6 +19374,7 @@ void note_foveated_mode(
                 foveated_premultiplied_layer(snapshot, mapping, periphery_layer), // 0092
                 earlier_swapchain_paired, // DCS Control (0145)
                 &busy_frame_budget,
+                busy_cold, // DCS Control (0256)
                 request_pair ? pair_slots : std::nullopt); // DCS Control (0210)
             earlier_swapchain_paired = earlier_swapchain_paired ||
                 (request_pair && generation.kind == PreparedGenerationKind::pair);

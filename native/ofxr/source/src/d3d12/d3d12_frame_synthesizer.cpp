@@ -9434,7 +9434,13 @@ struct D3D12FrameSynthesizer::Impl {
         }
         // The thread first: a queue never waits for a fence nobody signals.
         std::thread([gate, hold_us]() noexcept {
-            std::this_thread::sleep_for(std::chrono::microseconds(hold_us));
+            PairBusyWaitTimer timer; // high resolution: sleep_for's step can be 15 ms
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(std::max(1U, hold_us)) * 10;
+            if (const HANDLE handle = timer.acquire(); handle != nullptr &&
+                SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(handle, INFINITE);
+            }
             static_cast<void>(gate->Signal(1));
         }).detach();
         if (FAILED(queue->Wait(gate.Get(), 1)) || FAILED(queue->Signal(fence.Get(), next_fence_value))) {
