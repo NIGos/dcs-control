@@ -13762,13 +13762,35 @@ void reclaim_lazy_runtimes(
     const std::shared_ptr<SessionState>& state,
     bool idle_application = false) noexcept;
 
+// DCS Control (0262): the calling thread's priority as `[ofxr]
+// presenter_priority` asks (0 normal, 1 above normal, 2 highest; never the
+// time-critical range, where it could hold up the compositor's own thread).
+void set_presenter_priority(int priority) noexcept {
+    const HANDLE thread = GetCurrentThread();
+    const DWORD error = SetThreadPriority(thread, priority) ? 0U : GetLastError();
+    xrfg::bridge_flight_logger().event(
+        xrfg::BridgeFlightOperation::presenter_transition, 961,
+        static_cast<std::uint64_t>(priority),
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(GetThreadPriority(thread))), error);
+}
+
 void continuous_presenter_main(
     const std::shared_ptr<SessionState>& state) noexcept {
     // DCS Control (0042): the thread's OS id, for tooling that looks for it.
     xrfg::bridge_flight_logger().event(
         xrfg::BridgeFlightOperation::presenter_transition, 960,
         GetCurrentThreadId(), 0, 0);
+    // DCS Control (0262): the watcher's value, or the file's before its first
+    // read; 0 leaves the thread as it was created.
+    int priority = xrfg::embedded::live_presenter_priority();
+    if (priority < 0) priority = xrfg::implicit_layer::read_presenter_priority(current_layer_directory());
+    if (priority != 0) set_presenter_priority(priority);
     for (;;) {
+        if (const int live = xrfg::embedded::live_presenter_priority(); // DCS Control (0262)
+            live >= 0 && live != priority) {
+            priority = live;
+            set_presenter_priority(priority);
+        }
         // DCS Control (0061): a teardown that came while this thread was past
         // its slot's wait, at 1X: 408 c=2 (as after the wait below), recorded
         // after the lock.

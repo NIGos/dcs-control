@@ -176,6 +176,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
+    // DCS Control (0262): 961, that thread's Windows priority was set
+    // (`[ofxr] presenter_priority`; never written at the default): a the key's
+    // value, b the priority in force after it (0 normal, 1 above normal, 2
+    // highest), c the error of a refused call, else 0.
     presenter_transition,
     // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
     // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before
@@ -970,6 +974,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     new value (0 or 1), b= the old. Each session's panel shows or drops
     //     its VRAM line, and its sampler reads memory or stops, from its next
     //     xrEndFrame (apply_live_diag_vram).
+    //   result=262 (DCS Control 0262), `[ofxr] presenter_priority` changed and
+    //     taken in live: a= the new value (0-2), b= the old. The presenter's
+    //     thread follows it at its next slot (presenter_transition 961).
     //   result=4 (0099), `[ofxr] foveated_single_layer` changed and taken in
     //     live: a= the new value (0 or 1), b= the old. Each session's presenter
     //     follows it from its next fresh submission.

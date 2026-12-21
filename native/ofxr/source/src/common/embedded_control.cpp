@@ -228,6 +228,8 @@ namespace {
 std::atomic<int> g_live_free_cadence{-1};
 }
 int live_free_cadence() noexcept { return g_live_free_cadence.load(std::memory_order_acquire); }
+std::atomic<int> g_live_presenter_priority{-1}; // DCS Control (0262)
+int live_presenter_priority() noexcept { return g_live_presenter_priority.load(std::memory_order_acquire); } // 0262
 
 // DCS Control (0149): the overlay's ini values as the newest watcher read them;
 // see live_overlay_ini. `watchers` counts the watchers alive: with none left
@@ -519,6 +521,17 @@ struct LiveIniWatcher::Impl {
                         static_cast<std::uint64_t>(free_bits), static_cast<std::uint64_t>(free_bits_before), 0);
                 }
             }
+            // DCS Control (0262): presenter_priority. live_settings result=262:
+            // a= the new value, b= the old; none for the first read.
+            {
+                const int priority = implicit_layer::read_presenter_priority(ini.parent_path());
+                const int priority_before =
+                    g_live_presenter_priority.exchange(priority, std::memory_order_acq_rel);
+                if (priority_before >= 0 && priority_before != priority) {
+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 262,
+                        static_cast<std::uint64_t>(priority), static_cast<std::uint64_t>(priority_before), 0);
+                }
+            }
             // DCS Control (0237): release_offset_unfit, 1 only when it reads so
             // (a missing key: off). live_settings result=237: a= the new value,
             // b= the old; none for the first read. Each session takes it in
@@ -626,6 +639,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
 // switch as the live watcher last published it: -1 none, 0 off, 1 on.
 extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
     return xrfg::embedded::live_submission_trace();
+}
+
+// DCS Control (0262): private, for the live-ini test: presenter_priority as
+// the live watcher last read it (-1 none).
+extern "C" __declspec(dllexport) int OFXR_LivePresenterPriorityV1() noexcept {
+    return xrfg::embedded::live_presenter_priority();
 }
 
 // DCS Control (0237): private, for the live-ini test: release_offset_unfit as

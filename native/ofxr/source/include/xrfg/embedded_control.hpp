@@ -113,6 +113,11 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // read. Each session's presenter follows it from its next fresh submission.
 [[nodiscard]] int live_foveated_single_layer() noexcept;
 
+// DCS Control (0262): `[ofxr] presenter_priority` as the live watcher last
+// read it (0, 1 or 2); -1 before any read. The presenter's thread follows it
+// at its next slot.
+[[nodiscard]] int live_presenter_priority() noexcept;
+
 // DCS Control (0146): `[ofxr] reset_prime_private` as the live watcher last
 // read it (0 when the key is missing or 0, 1 otherwise); -1 before any read.
 // On: a frame whose pair a swapchain refused as busy goes down as a prime on

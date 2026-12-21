@@ -456,6 +456,30 @@ int main(int argc, char** argv) {
                     replace(live_ini_written);
                     require(fg_reads(0), "live ini: back as it was (0228)");
                 }
+                // DCS Control (0262): presenter_priority, 0 without the key
+                // and for a value it does not know.
+                {
+                    const auto live_priority = reinterpret_cast<int (*)()>(
+                        GetProcAddress(module, "OFXR_LivePresenterPriorityV1"));
+                    require(live_priority != nullptr, "presenter_priority export (0262)");
+                    const auto priority_reads = [&](const char* value, int expected) {
+                        std::string text = live_ini_written;
+                        if (value != nullptr) {
+                            text.insert(text.find("[ofxr]\n") + 7, std::string("presenter_priority=") + value + "\n");
+                        }
+                        replace(text);
+                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                        while (live_priority() != expected && std::chrono::steady_clock::now() < until) {
+                            Sleep(20);
+                        }
+                        return live_priority() == expected;
+                    };
+                    require(priority_reads(nullptr, 0), "live ini: presenter_priority is 0 without the key (0262)");
+                    require(priority_reads("2", 2), "live ini: presenter_priority=2 (0262)");
+                    require(priority_reads("15", 0), "live ini: a presenter_priority it does not know is 0 (0262)");
+                    require(priority_reads("1", 1), "live ini: presenter_priority=1 (0262)");
+                    require(priority_reads(nullptr, 0), "live ini: the key gone, 0 again (0262)");
+                }
                 // DCS Control (0237): release_offset_unfit, off without the
                 // key, on with 1, off again with it gone.
                 {

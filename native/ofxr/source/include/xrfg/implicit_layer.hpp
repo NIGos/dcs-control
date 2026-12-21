@@ -270,6 +270,13 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_release_offset_guard(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0262). `[ofxr] presenter_priority`: the Windows priority of the
+// presenter's thread, which hands every frame to the runtime: 0 (default, and
+// anything else) as created, 1 above normal, 2 highest. Taken in live
+// (embedded::live_presenter_priority).
+[[nodiscard]] int read_presenter_priority(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS Control (0237). `[ofxr] release_offset_unfit`: at 2X off SteamVR, the
 // release offset is not slept, and not stepped, while the application does
 // not make its cadence even without it (xrfg::latency::ReleaseOffsetUnfit).

@@ -1099,6 +1099,23 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>
                 "${CMAKE_CURRENT_BINARY_DIR}/xrfg-layer-presenter-swapchain-lifetime.log"
                 flight-destroy-swapchain)
+        # DCS Control (0262): [ofxr] presenter_priority=2: the presenter's
+        # thread runs at the highest normal priority (961 a=2 b=2 c=0). The
+        # scenario's own checks hold with it.
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_scenes_triple.ini" presenter_priority_ini)
+        string(REPLACE "[ofxr]" "[ofxr]\npresenter_priority=2" presenter_priority_ini "${presenter_priority_ini}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_presenter_priority.ini" "${presenter_priority_ini}")
+        add_test(
+            NAME xrfg_layer_presenter_priority
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_presenter_priority.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/presenter-priority"
+                "-DMODE=dcs"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=961 dur_us=0 a=2 b=2 c=0"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_presenter_priority PROPERTIES TIMEOUT 120)
         add_test(
             NAME xrfg_layer_presenter_space_lifetime
             COMMAND xrfg_layer_call_chain

@@ -424,6 +424,18 @@ bool read_release_offset_guard(
     return read_ofxr_switch(module_directory, L"release_offset_guard", true);
 }
 
+// DCS Control (0262).
+int read_presenter_priority(const std::filesystem::path& module_directory) noexcept {
+    try {
+        if (module_directory.empty()) return 0;
+        const auto ini_path = module_directory / L"ofxr_bridge.ini";
+        const UINT value = GetPrivateProfileIntW(L"ofxr", L"presenter_priority", 0, ini_path.c_str());
+        return value <= 2U ? static_cast<int>(value) : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 // DCS Control (0237).
 bool read_release_offset_unfit(
     const std::filesystem::path& module_directory) noexcept {
