@@ -6518,7 +6518,9 @@ bool Shutdown() {
   // A pass still inside after the wait may be in TakeList/Wait on the pool:
   // stopping it then (Teardown releases lists and contexts) raced the render
   // thread (double Release). Leave everything alive instead.
-  const bool stopped = g_inside.load() == 0 && g_pool.Stop();
+  // The same for a sort call (DCS's pool thread) that may still hold a Job* (OnSortedBody).
+  const bool busy = g_inside.load() != 0 || shrec::g_sortInside.load() != 0;
+  const bool stopped = !busy && g_pool.Stop();
   defrec::CloseRetire();  // small RT 2: no more hand-overs (a pass still inside releases its own), the queue released
   if (g_ownSort && shrec::g_state.load() != 1) {
     if (!shrec::PatchSortSites(false)) Log("gbuffer recorder: WARNING could not restore Scene's sort call sites");
@@ -6535,8 +6537,8 @@ bool Shutdown() {
     shadowbatch::g_renderSlot2 = nullptr;
   }
   g_ownRenderHook = false;
-  if (!stopped || g_inside.load() != 0) {
-    Log("gbuffer recorder: a pass or a worker was still running at unload; its objects are left alive");
+  if (!stopped || g_inside.load() != 0 || shrec::g_sortInside.load() != 0) {
+    Log("gbuffer recorder: a pass, a worker or a sort call was still running at unload; its objects are left alive");
     return false;
   }
   for (auto& p : g_jobPub) p.store(nullptr);

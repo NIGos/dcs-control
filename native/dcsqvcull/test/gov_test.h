@@ -432,6 +432,7 @@ struct RecSave {
   uint32_t split = shrec::g_split.load(), gbHelpers = gbrec::g_helpers.load();
   bool onGb = shadowinst::g_onGb.load(), gbInst = shadowinst::g_gbInstalled.load();
   bool collectGb = shadowinst::g_collectGb.load();
+  bool onRec = shadowinst::g_onRec.load(), collect = shadowinst::g_collect.load();
   int stage = g_govStage.load();
   bool engineOff = g_engineOff.load();
   int heapState = frameheap::g_state.load();
@@ -447,6 +448,8 @@ struct RecSave {
     shadowinst::g_onGb = onGb;
     shadowinst::g_gbInstalled = gbInst;
     shadowinst::g_collectGb = collectGb;
+    shadowinst::g_onRec = onRec;
+    shadowinst::g_collect = collect;
     g_govStage = stage;
     g_engineOff = engineOff;
   }
@@ -510,6 +513,14 @@ void ApplyPath() {
   ApplyGBufferRecorder();
   Check(shrec::g_split.load() == 0 && gbrec::g_helpers.load() == 0 && shrec::g_on.load(),
         "governor apply: re-applying the ini keeps the governor's stage");
+  // Faster shadow drawing off: both recorders stay on, and their keys are still collected.
+  g_cfg.shadowInst = false;
+  ApplyGBufferBatch();
+  ApplyShadowRecorder();
+  ApplyGBufferRecorder();
+  Check(shrec::g_on.load() && gbrec::g_on.load() && GbKeysWanted() && shadowinst::g_onRec.load(),
+        "recorders: on, with their keys wanted, when shadow instancing is off");
+  g_cfg.shadowInst = true;
   // A latched recorder is not governed (UsableStages from what can run).
   shrec::g_disabled = true;
   const bool shGov = perfmon::ShadowRecGovernable();

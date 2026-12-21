@@ -6,6 +6,7 @@
 // for the offline equivalence proof (tools\shader_exact, `pair`). Without an install those checks SKIP.
 // QV_EARLY_ONLY=1 runs only these tests.
 #pragma once
+#include <thread>
 
 namespace estest {
 using namespace eshd;
@@ -156,11 +157,16 @@ void HintTests() {
 }
 
 // --- WARP: identification by output and the draw-time swap -----------------
+bool g_hardware = false;  // set around Make by the timing runs only (tree_cull_perf_test.h)
 struct Warp {
   ID3D11Device* d = nullptr;
   ID3D11DeviceContext* c = nullptr;
   bool Make() {
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (g_hardware) {
+      fl = D3D_FEATURE_LEVEL_11_1;
+      return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d, nullptr, &c));
+    }
     return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &d, nullptr, &c));
   }
   ~Warp() {
@@ -665,6 +671,61 @@ void OwnerTests(Warp& w) {
 // bugfix-07: on a WARP context, a HotAirPass whose draw entries are armed only in part (DrawIndexed held by another
 // hook) is not watched: a heat draw through the refused slot would not be counted and the frame would read idle.
 // And a fault inside a draw hook mid-pass: the pass end still takes the arms out.
+// The stop waits for a pass boundary under way, not only for draws, and releases nothing under one that does not end.
+// Called by ArmTests with g_ctx / g_dev = w's; leaves both as they were.
+void StopTests(Warp& w) {
+  g_stopping = false;
+  Check(!g_inBoundary.load() && Drained(), "early: stop: nothing under way: goes on at once");
+  g_inBoundary = true;
+  const ULONGLONG t0 = GetTickCount64();
+  std::thread leaves([] { Sleep(150), g_inBoundary = false; });
+  Check(Drained() && GetTickCount64() - t0 >= 100, "early: stop: a boundary under way is waited for");
+  leaves.join();
+  // a fault inside a boundary (its first step reads a job that is not one): contained, the mark gone
+  int passObj = 0;
+  g_fault = false;
+  g_ssao.job = reinterpret_cast<FpJob*>(8);
+  OnBoundary(&passObj, true, 0);
+  const bool faulted = g_fault.exchange(false);
+  vbsp::g_disabled = false;
+  Check(faulted && !g_inBoundary.load(), "early: stop: a fault inside a boundary does not leave it marked");
+  // stopping: a boundary that gets in late does nothing (the same call would fault)
+  g_stopping = true;
+  OnBoundary(&passObj, true, 0);
+  g_ssao.job = nullptr;
+  Check(!g_fault.load() && !g_inBoundary.load(), "early: stop: a boundary that starts after the stop does nothing");
+  Check(!eshd::Install() && !g_installed.load() && ptiming::g_earlyBoundary.load() != &OnBoundary, "early: stop: a worker that outlived the stop cannot install again");
+  // a boundary under way at the stop arms the table before it leaves: the table is d3d11's again afterwards
+  {
+    void** vt = *reinterpret_cast<void***>(w.c);
+    Normalize();
+    void* const was = vt[g_slot[kDIdxInd]];
+    w.c->AddRef(), w.d->AddRef();
+    g_installed = false;  // also when the install was not done yet
+    g_inBoundary = true;
+    bool armed = false;
+    std::thread late([&] { Sleep(200), armed = Arm(kDIdxInd, kDIdxInd + 1), Sleep(20), g_inBoundary = false; });
+    const uint32_t m = g_mask.load();
+    Shutdown();
+    late.join();
+    Check(armed && was != kHooks[kDIdxInd] && vt[g_slot[kDIdxInd]] != kHooks[kDIdxInd] && !AnyArmed(),
+          "early: stop: a boundary that arms the table while the stop waits: our hook is out again");
+    g_ctx = w.c, g_dev = w.d, g_mask = m;
+  }
+  // the whole stop, with a boundary that never ends, then without one
+  const uint32_t mask = g_mask.load();
+  w.c->AddRef(), w.d->AddRef();
+  g_inBoundary = true;
+  Shutdown();
+  Check(g_ctx == w.c && g_dev == w.d, "early: stop: a boundary that never ends: our device and context stay");
+  g_inBoundary = false;
+  Shutdown();
+  Check(!g_ctx && !g_dev, "early: stop: nothing under way: our device and context are let go");
+  g_ctx = w.c, g_dev = w.d;
+  g_stopping = false;
+  g_mask = mask;
+}
+
 void ArmTests() {
   Warp w;
   if (!w.Make()) {
@@ -707,6 +768,7 @@ void ArmTests() {
   Check(armed && out, "early: a fault in a draw hook mid-pass: the pass end takes the arms out of DCS's table");
   g_heatKind.erase(pass), g_passLabel.erase(pass), g_passSsao.erase(pass);
   OwnerTests(w);
+  StopTests(w);
   if (g_tiny) g_tiny->Release(), g_tiny = nullptr;
   g_mask = savedMask;
   ptiming::g_topTid = savedTop;

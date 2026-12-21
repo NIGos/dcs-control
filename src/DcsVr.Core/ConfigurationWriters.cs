@@ -14,8 +14,15 @@ public static class ConfigurationWriters
     /// <summary>[D3D] TreesByLimit written for Packed distant trees: 3 = the packing steps aside while the render thread
     /// limits and the GPU has room, only while every tree buffer is pinned ([D3D] BillboardPinAtCreation=1).</summary>
     public const int TreesByLimitOn = 3;
+    /// <summary>[D3D] TreeCull written for Cull hidden distant trees: 2 = the cull only while the GPU limits the frame (3, always, is for
+    /// measuring only). It sits on Packed distant trees, so it is always written next to <see cref="TreesByLimitOn"/>.</summary>
+    public const int TreeCullOn = 2;
     internal const string CpuOptIni = "DcsCpuOpt.ini";
     internal const string CpuOptLog = "DcsCpuOpt.log";
+    /// <summary>The empty menu scene that development builds of Unload menu hangar (removed before 0.7.8) wrote next to the
+    /// engine module, and how it starts: one found without a record is removed as DCS Control's (<see cref="Leftovers"/>).</summary>
+    internal const string EmptyMenuScene = "empty-menu-scene.lua";
+    internal const string EmptyMenuSceneMark = "-- Written by DCS Control (Unload menu hangar in flight)";
     internal const string CpuOptDirectory = "cpu-opt";
 
     internal static string CpuOpt(VrProfile profile) =>
@@ -412,7 +419,7 @@ public static class ConfigurationWriters
 
         [Timing]
         ShaderTimeCache={(p.EngineShaderTimeCache ? 1 : 0)}
-        TaskQueueClock={(p.EngineTaskQueueClock && p.EngineShaderTimeCache ? 1 : 0)}
+        TaskQueueClock={(p.EngineTaskQueueClock ? 1 : 0)}
         CacheUs={Int(Math.Clamp(p.EngineTimerRefreshUs, VrProfile.EngineTimerRefreshMin, VrProfile.EngineTimerRefreshMax))}
 
         [Hotkeys]
@@ -430,7 +437,7 @@ public static class ConfigurationWriters
         BillboardPrefilterCache={(p.UsesBillboardSpread ? 1 : 0)}
         BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}
         BillboardPinAtCreation={(p.UsesBillboardPack ? 1 : 0)}
-        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
+        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.UsesTreeCull ? "\nTreeCull=" + TreeCullOn : "")}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}
@@ -533,6 +540,14 @@ public static class ConfigurationWriters
     internal static Dictionary<string, string> FineTuneValues(VrProfile p, bool runs) =>
         FineTuneKeys.ToDictionary(k => k.Key, k => NvidiaOption(p, runs && k.Get(p)).ToString(CultureInfo.InvariantCulture), StringComparer.OrdinalIgnoreCase);
 
+    // Both keys default to zero in OFXR. Omit them in Off for the exact 0.7.7 file, including its line endings.
+    private static string HelmetOptions(VrProfile p) => !p.UsesSymbologyLayer ? "" : p.FrameGenHelmetSymbols switch
+    {
+        HelmetSymbols.Best => "\nhud_helmet_whole=1\nhud_helmet_pair_relative=1",
+        HelmetSymbols.Faster => "\nhud_helmet_whole=0\nhud_helmet_pair_relative=1",
+        _ => ""
+    };
+
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),
     /// where the smooth cursor finds the cursor images if the running game has not loaded them.</summary>
     public static string Ofxr(VrProfile p, string? cursorTemplates = null) => $"""
@@ -571,7 +586,7 @@ public static class ConfigurationWriters
         cockpit_mask=1
         ; The engine module's HUD symbols: taken out before frame generation and put back on the generated frames
         ; (without Sharp HUD the helmet's symbols only, GitHub #64).
-        hud_symbology={(p.UsesSymbologyLayer ? 1 : 0)}
+        hud_symbology={(p.UsesSymbologyLayer ? 1 : 0)}{HelmetOptions(p)}
         ; With the engine module's cockpit depth too, the cockpit is reprojected exactly when the head moves (no block: no cost).
         cockpit_depth=1
         ; DCS's own motion vectors for terrain, aircraft, water and sky, checked against the colours (NVIDIA path only).

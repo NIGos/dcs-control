@@ -44,15 +44,15 @@ static class EngineKeysTests
         // Individual optimizations.
         Bool("engineGBufferRecorder", (p, v) => p with { EngineGBufferRecorder = v }, [("Model.GBufferRecorder", "1")], [("Model.GBufferRecorder", "0")]),
         Bool("engineModelAllocator", (p, v) => p with { EngineModelAllocator = v }, [("Model.AllocSlabs", "1")], [("Model.AllocSlabs", "0")]),
-        // The task-queue clock needs the streaming timer cache: both 0 with the cache off.
+        // The task-queue clock does not need the streaming timer cache: the module keeps the cached time for either.
         Bool("engineShaderTimeCache", (p, v) => p with { EngineShaderTimeCache = v },
             [("Timing.ShaderTimeCache", "1"), ("Timing.TaskQueueClock", "1"), ("Timing.CacheUs", "1000")],
-            [("Timing.ShaderTimeCache", "0"), ("Timing.TaskQueueClock", "0"), ("Timing.CacheUs", "1000")]),
+            [("Timing.ShaderTimeCache", "0"), ("Timing.TaskQueueClock", "1"), ("Timing.CacheUs", "1000")]),
         new("engineTaskQueueClock", IniKind.DcsQvCull,
         [
             S("on", p => p with { EngineTaskQueueClock = true }, ("Timing.TaskQueueClock", "1"), ("Timing.ShaderTimeCache", "1")),
             S("off", p => p with { EngineTaskQueueClock = false }, ("Timing.TaskQueueClock", "0"), ("Timing.ShaderTimeCache", "1")),
-            S("on, streaming timer cache off", p => p with { EngineTaskQueueClock = true, EngineShaderTimeCache = false }, ("Timing.TaskQueueClock", "0"), ("Timing.ShaderTimeCache", "0")),
+            S("on, streaming timer cache off", p => p with { EngineTaskQueueClock = true, EngineShaderTimeCache = false }, ("Timing.TaskQueueClock", "1"), ("Timing.ShaderTimeCache", "0")),
         ]),
         new("boostPrefetch", IniKind.DcsQvCull,
         [
@@ -98,6 +98,16 @@ static class EngineKeysTests
             S("off", p => p with { EngineBillboardPack = false }, ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.BillboardVbSpread", "256")),
             S("on, Faster distant trees off", p => p with { EngineBillboardPack = true, EngineBillboardSpread = false },
                 ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0")),
+        ]),
+        // Cull hidden distant trees rides on Packed distant trees and is written with its TreesByLimit=3; off writes nothing.
+        new("engineTreeCull", IniKind.DcsQvCull,
+        [
+            S("on", p => p with { EngineTreeCull = true }, ("D3D.TreeCull", "2"), ("D3D.TreesByLimit", "3"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1")),
+            S("off", p => p with { EngineTreeCull = false }, ("D3D.TreeCull", null), ("D3D.TreesByLimit", "3"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1")),
+            S("on, Packed distant trees off", p => p with { EngineTreeCull = true, EngineBillboardPack = false },
+                ("D3D.TreeCull", null), ("D3D.TreesByLimit", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1")),
+            S("on, Faster distant trees off", p => p with { EngineTreeCull = true, EngineBillboardSpread = false },
+                ("D3D.TreeCull", null), ("D3D.TreesByLimit", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0")),
         ]),
         Bool("engineAsubGpuGrid", (p, v) => p with { EngineAsubGpuGrid = v }, [("ChainFast.AsubGpuGrid", "1")], [("ChainFast.AsubGpuGrid", "0")]),
         Bool("engineIdleEffectSkip", (p, v) => p with { EngineIdleEffectSkip = v }, [("D3D.EarlyShaders", "3")], [("D3D.EarlyShaders", null)]),

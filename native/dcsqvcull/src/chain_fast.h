@@ -1384,9 +1384,7 @@ std::atomic<FpJob*> g_fpJob{nullptr};
 std::vector<FpJob*> g_fpDone;  // kept while the render thread may still look at them (Shutdown frees them)
 
 // Render thread (CSSetShader hook): execute the recorded test, then read it back without waiting.
-void FpOnSet(ID3D11DeviceContext* c) {
-  FpJob* j = g_fpJob.load(std::memory_order_acquire);
-  if (!j) return;
+void FpStep(ID3D11DeviceContext* c, FpJob* j) {
   const int st = j->state.load(std::memory_order_acquire);
   if (st == 1) {
     j->state.store(2, std::memory_order_release);  // first: the call below may re-enter this hook
@@ -1409,6 +1407,19 @@ void FpOnSet(ID3D11DeviceContext* c) {
     ++j->mapped;
   }
   j->state.store(3, std::memory_order_release);
+}
+
+std::atomic<bool> g_fpIn{false};  // the render thread is inside the job
+void FpOnSet(ID3D11DeviceContext* c) {
+  if (!g_fpJob.load(std::memory_order_relaxed)) return;
+  const bool outer = !g_fpIn.exchange(true);  // the mark, then the job: Shutdown takes the job, then reads the mark
+  if (FpJob* j = g_fpJob.load()) FpStep(c, j);
+  if (outer) g_fpIn.store(false, std::memory_order_release);
+}
+// The job already taken away (Shutdown, or given up after 20 s): false after a second, its objects then stay.
+bool FpLeft() {
+  for (int i = 0; i < 200 && g_fpIn.load(); ++i) Sleep(5);
+  return !g_fpIn.load();
 }
 
 // Worker: records DCS's shader object on the synthetic cases (deferred context of DCS's device).
@@ -1546,6 +1557,11 @@ void IdentTick(uint32_t mask) {
     if (st != 3 && st != -1 && now - j->t0 <= 20000) return;
     g_fpLive = false;
     g_fpJob = nullptr;
+    if (!FpLeft()) {  // given up while the render thread is inside it: what it uses stays
+      ++g_candTested, ++g_candRejected;
+      g_fpDone.push_back(j);
+      return;
+    }
     int cases = 0;
     const bool pass = st == 3 && FpEvaluate(*j, &cases);
     ++g_candTested;
@@ -2046,6 +2062,8 @@ void Shutdown() {
   }
   g_state = 0;
   Sleep(50);  // a CSSetShader already inside the hook finishes
+  FpJob* const job = g_fpJob.exchange(nullptr);
+  const bool fpLeft = FpLeft();  // before the lock: the job's command list may come back through the hook
   // Variants DCS's context may still hold stay alive through its reference;
   // the pinned stock objects are released (DCS owns them).
   std::lock_guard<std::mutex> lock(g_mu);
@@ -2059,13 +2077,15 @@ void Shutdown() {
     e.state = 0;
   }
   g_n = 0;
-  if (FpJob* j = g_fpJob.exchange(nullptr)) {
-    j->ReleaseGpu();
-    if (j->cand.cs) j->cand.cs->Release();
-    g_fpDone.push_back(j);
+  if (job) g_fpDone.push_back(job);
+  if (fpLeft) {
+    for (FpJob* j : g_fpDone) {  // one given up or stopped while in use still has its objects
+      j->ReleaseGpu();
+      if (j->cand.cs) j->cand.cs->Release();
+      delete j;
+    }
+    g_fpDone.clear();
   }
-  for (FpJob* j : g_fpDone) delete j;
-  g_fpDone.clear();
   {
     std::lock_guard<std::mutex> cl(g_candMu);
     for (Cand& c : g_cands) c.cs->Release();

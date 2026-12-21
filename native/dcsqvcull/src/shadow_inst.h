@@ -2056,8 +2056,14 @@ std::atomic<uint32_t> g_inboxCount{0};
 std::atomic<uint32_t> g_pendingCount{0};
 HANDLE g_workers[kMaxWorkers] = {};
 int g_busy = 0;  // workers inside a compile
-ID3D11Device* g_device = nullptr;
-bool g_deviceSingleThreaded = false;
+// Written under g_mutex, read without it by the worker and the render thread: atomic, the flag stored first.
+struct DevicePtr : std::atomic<ID3D11Device*> {
+  using std::atomic<ID3D11Device*>::atomic;
+  using std::atomic<ID3D11Device*>::operator=;
+  ID3D11Device* operator->() const { return load(); }
+};
+DevicePtr g_device{nullptr};
+std::atomic<bool> g_deviceSingleThreaded{false};
 std::atomic<bool> g_deviceChecked{false};
 std::atomic<uint32_t> g_seenShaders{0}, g_rejectedSnapshots{0}, g_keysDone{0}, g_keysOk{0}, g_vsCreated{0};
 std::atomic<uint32_t> g_seenGb{0}, g_rejectedGb{0}, g_keysDoneGb{0}, g_keysOkGb{0};  // G-buffer kind
@@ -2273,8 +2279,27 @@ void CheckDevice(const Snapshot& s) {
     return;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_device = dev;
+  if (g_device == dev) {  // AdoptDevice had it already
+    dev->Release();
+    return;
+  }
+  // (An adopted device this one replaces keeps its reference: a reader may be between the load and its AddRef.)
   g_deviceSingleThreaded = (flags & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
+  g_device = dev;
+}
+
+// DCS's device learnt elsewhere (perception_device.h) while neither shadow instancing nor the split filter finds it: the
+// other features take it from g_device and must not need either of them. Takes over the caller's reference. Worker.
+bool AdoptDevice(ID3D11Device* dev) {
+  if (!dev) return false;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_device || dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+    dev->Release();
+    return false;
+  }
+  g_deviceSingleThreaded = (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
+  g_device = dev;
+  return true;
 }
 
 // Creates the missing VS objects of one key on dev. R90 H2: a worker calls it without g_mutex for a key it is
@@ -2426,6 +2451,8 @@ TexEntry* g_texMap = nullptr;
 std::atomic<uint32_t> g_texMapUsed{0}, g_texForgotten{0};  // used: slots not empty (live and tombstones)
 std::atomic<bool> g_texMapCapLogged{false};
 std::atomic<bool> g_onTex{false};  // [Model] ShadowTextureSkip wants the shadow keys collected
+std::atomic<bool> g_onRec{false};  // [Model] ShadowRecorder wants them (it draws with the compiled keys)
+bool ShadowKeysWanted() { return g_on.load() || g_onTex.load() || g_onRec.load(); }
 Snapshot* g_compiling[kMaxWorkers] = {};  // under g_mutex: snapshots a worker is compiling
 
 inline size_t TexHash(const void* s, uint64_t tech) {
@@ -4897,7 +4924,7 @@ bool InstallGb() {
 void SetOn(bool on) {
   g_on = on;
   if (on && !Install()) return;
-  g_collect = on || g_onTex.load();
+  g_collect = ShadowKeysWanted();
 }
 
 // [Model] ShadowTextureSkip: the masks come from the compiled shadow keys, so
@@ -4905,7 +4932,15 @@ void SetOn(bool on) {
 bool SetOnTex(bool on) {
   g_onTex = on;
   if (on && !Install()) return false;
-  g_collect = on || g_on.load();
+  g_collect = ShadowKeysWanted();
+  return true;
+}
+
+// [Model] ShadowRecorder: the same for the recorder, with or without ShadowInstancing.
+bool SetOnRec(bool on) {
+  g_onRec = on;
+  if (on && !Install()) return false;
+  g_collect = ShadowKeysWanted();
   return true;
 }
 
@@ -4991,7 +5026,7 @@ void SuitePhase(int collectMs, const std::atomic<bool>& abort) {
   }
   g_collect = true;
   Sleep(collectMs);
-  g_collect = g_on.load() || g_onTex.load();
+  g_collect = ShadowKeysWanted();
   const double waitS = WaitCompiles(abort);
   const Totals t = Snap();
   {
@@ -5175,7 +5210,14 @@ void SuitePhaseGbTex(int warmMs, int countMs, const std::atomic<bool>& abort, co
 // left alive (the workers are still stopped). Before, they were released
 // while such a pass could still read them.
 void Shutdown(bool release = true) {
-  if (g_state.load() <= 0) return;
+  if (g_state.load() <= 0) {  // never installed: only an adopted device to give back
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_state.load() >= -1 && g_device && release) {
+      g_device->Release();
+      g_device = nullptr;
+    }
+    return;
+  }
   instcount::g_observer.store(nullptr);
   if (gbcount::g_observer.load() == &GbObserver) gbcount::g_observer.store(nullptr);
   g_texCountOn = false;

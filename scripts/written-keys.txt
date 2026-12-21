@@ -111,6 +111,7 @@ DcsQvCull	D3D	PeriphInstFilter
 DcsQvCull	D3D	ShaderFast
 DcsQvCull	D3D	SplitFilter
 DcsQvCull	D3D	SplitFilterOps
+DcsQvCull	D3D	TreeCull
 DcsQvCull	D3D	TreesByLimit
 DcsQvCull	DLSS	EdgeRepair
 DcsQvCull	DLSS	EdgeRepairGlass
@@ -384,6 +385,8 @@ Ofxr	ofxr	enabled
 Ofxr	ofxr	foveated_layers
 Ofxr	ofxr	foveated_periphery_flow_scale
 Ofxr	ofxr	foveated_uncovered_fill
+Ofxr	ofxr	hud_helmet_pair_relative
+Ofxr	ofxr	hud_helmet_whole
 Ofxr	ofxr	hud_symbology
 Ofxr	ofxr	lazy_runtime_reclaim_ms
 Ofxr	ofxr	leader_lead_fixed

@@ -315,6 +315,12 @@ struct Config {
   int diagTerrainItemsSec = 10;
   int diagTerrainItemsEmptyEvery = 8;
   int diagTerrainPhases = 0;
+  // [D3D] TreeCull (live), compute cull of the distant trees: 0 = nothing, 1 = the observer (tree_cull_observe.h, measure only),
+  // 2 = the cull while the GPU limits (tree_cull.h; same image), 3 = the cull always (for measuring). TreeCullCheck: 0 = off, N = every
+  // N-th frame one batch drawn both ways and compared bit for bit (for measuring: costs time). TreeCullLogSec (2-600, 10).
+  int treeCull = 0;
+  int treeCullCheck = 0;
+  int treeCullLogSec = 10;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
   // [Log] FrameBudget (0/1, default kFrameBudgetDefault; measure only): the "frame budget:" line after every perf line
@@ -684,9 +690,6 @@ std::atomic<bool> g_faulted{false};
 // off for the session (the kill switch, an ini engine key and the worker's ticks never turn it back on); the rest of
 // the payload keeps running (worker.inc).
 std::atomic<bool> g_collectMissing{false};
-// Set while an ini reload's Apply chain was skipped because a benchmark / suite ran (config_load.inc): applied once
-// by the worker's 1 s config tick after the benchmark ends.
-std::atomic<bool> g_applyPending{false};
 FILETIME g_iniTime{};
 std::atomic<bool> g_benchRunningFlag{false};
 std::atomic<bool> g_partitionBoost{false};  // see HookCollect

@@ -14,6 +14,7 @@ const pages = [
   ['audio','Audio','3D headphone audio for VR and monitor play. Off by default.','3D headphone audio','M4.5 14.5v-2a7.5 7.5 0 0 1 15 0v2 M4.5 14h3v6h-3Z M16.5 14h3v6h-3Z'],
   ['osd','Keys & headset panel','In-flight shortcuts and the VR overlay.','Keys & headset panel','M3 5h18v11H3Z M8 20h8 M12 16v4 M6 8.5h6 M6 11.5h9'],
   ['setup','DCS & headset','DCS installation, launcher and OpenXR runtime.','Paths & launcher','M3 9a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-4.2l-1.8-2.4h-2L9.2 17H5a2 2 0 0 1-2-2Z M9.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z M17.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z'],
+  ['addons','VR add-ons','Programs that add to VR in every game, such as kneeboards or head rotation.','Kneeboards, head rotation…','M8.5 3.5h7v4h-7Z M12 7.5v3 M4 10.5h16v4H4Z M6 14.5v6 M18 14.5v6 M12 14.5v6'],
   ['diagnostics','Checks','Preflight checks and files changed at launch.','Checks & files','M9 3.5h6v3H9Z M9 5H6.5A1.5 1.5 0 0 0 5 6.5v13A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 17.5 5H15 M8.5 13.5l2.5 2.5 4.5-5'],
   ['support','Help & support','Headset panel messages, a diagnostic package for your report, and app updates.','Problems, reports, updates','M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6 M12 16.4v.2'],
   ['recovery','Stock DCS','Restore the original DCS files and settings.','Undo every change','M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9 M4.5 4.5V9H9 M12 8.5v3.5l2.5 1.8']
@@ -40,12 +41,15 @@ const FEATURES = [
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
 // The Engine page's GPU savings (their own fold), in its order: Cache distant shadows and Skip hidden water (off by
 // default), then Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and
-// Skip unused effects (on by default).
-const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip'];
+// Skip unused effects (on by default); Cull hidden distant trees (off, Developer options) after Packed distant trees.
+const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineIdleEffectSkip'];
 // Cache distant shadows saves nothing in flight and costs 0.03 to 0.08 ms (MEASUREMENTS cascade-cache-exact): shown only
 // with Developer options, or while a profile still has it on so it can be turned off (options review, 0.7.6).
 const shadowCacheShown = p => !!(p.developerOptions || p.engineShadowCache);
-const gpuSavingsShown = p => GPU_SAVINGS.filter(k => k !== 'engineShadowCache' || shadowCacheShown(p));
+// Cull hidden distant trees ([D3D] TreeCull=2, Q66): its low-flight guard is still owed, so shown only with Developer options,
+// or while a profile has it on so it can be turned off.
+const treeCullShown = p => !!(p.developerOptions || p.engineTreeCull);
+const gpuSavingsShown = p => GPU_SAVINGS.filter(k => (k !== 'engineShadowCache' || shadowCacheShown(p)) && (k !== 'engineTreeCull' || treeCullShown(p)));
 // </uses-rules>
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
@@ -112,6 +116,7 @@ function sendChangedSoon(keep = false) {
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
   state.issues = r.issues; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
+  if ('addOns' in r) { state.addOns = r.addOns; renderAddOns(); }
   if ('engine' in r) { state.engine = r.engine; renderFeatures(); if (engineStatus) renderEngine(); }
   renderEdits(); updateControls();
 }
@@ -167,7 +172,7 @@ function setBusy(value) {
   document.querySelectorAll('#pages button, #pages input, #pages select, #pages textarea, .panel-top button, .panel-top input').forEach(el => { if (value) { el.dataset.wasDisabled = String(el.disabled); el.disabled = true; } else if (el.dataset.wasDisabled) { el.disabled = el.dataset.wasDisabled === 'true'; delete el.dataset.wasDisabled; } });
   ['importProfile','saveProfile'].forEach(id => $(id).disabled = value);
   // Controls whose state changed during the command (a reply, an update check) must not get the old one back.
-  if (!value && state) { $('openSboys').disabled = !state.sboysReady; renderOriginals(); renderUpdates(); }
+  if (!value && state) { $('openSboys').disabled = !state.sboysReady; renderOriginals(); renderUpdates(); renderAddOns(); }
   updateWorkflow();
   // A Live edit that came while a command ran goes now (unless the settings were replaced or Live went off meanwhile).
   if (!value && livePending) liveResume();
@@ -394,7 +399,7 @@ function engineSummary(p) {
 }
 /** The Home line of "Quad Views off": what the planner does (DeploymentPlanner.OwnQuadViewsOff, GitHub #65), from the backend's ownQuadViews facts. */
 function quadOffSummary(p) {
-  const own = state?.ownQuadViews; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
+  const own = state?.ownQuadViews; if (own?.vectorXr) return "VectorXR's Quadviews runs"; if (own?.off && own.turbo) return 'Normal stereo: Turbo is on in your own Quad Views (see Checks)'; return own?.off ? 'Normal stereo rendering' : own?.installed ? 'Your own Quad Views stays on' : p.runtime === 'Pimax' ? "Pimax's own Quad Views runs if it is on in Pimax Play" : own?.installed === false ? 'Normal stereo rendering' : 'Your own Quad Views, if installed, stays as it is';
 }
 // </uses-rules>
 function featureSummary(key, p) {
@@ -440,7 +445,7 @@ function featureNotes(p) {
   const notes = {engine:[],boost:[],quad:[],dlss:[],framegen:[]}, cheeky = p.neuralRendering || p.foveatedDlss;
   // Only when the provider the user picked (Pimax native) was replaced.
   if (p.quadViews === 'QuadViewsFoveated' && lastProvider === 'PimaxNative' && !nativeAllowed(p))
-    notes.quad.push(['info',cheeky ? "Pimax's own can't run with DLSS 5." : "Pimax's own needs the Pimax route."]);
+    notes.quad.push(['info',cheeky && p.runtime === 'Pimax' ? "Pimax's own can't run with DLSS 5." : "Pimax's own needs the Pimax route."]);
   if (p.quadViews === 'QuadViewsFoveated' && cheeky && p.quadViewsLayerDirectory) notes.quad.push(['needs','DLSS 5 needs the built-in Quad Views.','quadViewsLayerDirectory','Open']);
   if (pimaxSource(p) && state?.pimax && !state.pimax.found) notes.quad.push(['needs','Pimax Play values not found.','foveaSource','Open']);
   // The app keeps a verified copy of the runtime file, so it is asked for only when there is neither that copy nor a file of the profile's own.
@@ -451,7 +456,7 @@ function featureNotes(p) {
   // Short like every note here (the smoke keeps them within 40 characters); Checks says the rest.
   if (gb && p.neuralRendering) notes.dlss.push(['info',`${gb} GB card: DLSS 5 adds about 1.5 GB.`]);
   if (gb && p.frameGen !== 'Off') notes.framegen.push(foveatedFgCan(p) && !p.frameGenFoveated
-    ? ['info',`${gb} GB card: Foveated FG saves 4-5 GB.`,'frameGenFoveated','Open']
+    ? ['info',`${gb} GB card: Foveated FG can save VRAM.`,'frameGenFoveated','Open']
     : ['info',`${gb} GB card: may run short of memory.`]);
   // What is not in the flight of a DCS started without Launch DCS (the applied profile's parts).
   const missed = state?.launchNotice;
@@ -821,6 +826,8 @@ function captureHotkey(f) {
 // <uses-rules>
 /** quad: the bundled Quad Views (VrProfile.UsesBundledQuadViews); a blank layer folder is no folder. */
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
+// Mirrors VrProfile.UsesSymbologyLayer. The file-only override affects only the helmet-only export.
+const helmetSymbolsAvailable = p => !p.desktop && p.frameGen !== 'Off' && (p.frameGenHudSymbology || !p.frameGenHelmetSymbologyOff);
 /** Frame generation only when needed (VrProfile.UsesAdaptiveCadence): Auto only; a pinned 2× or 3× always generates. */
 const usesAdaptiveCadence = p => Boolean(p.frameGen !== 'Off' && !p.desktop && p.frameGenAdaptiveCadence && p.frameGenFactor === 0);
 /** Generated frames Native (VrProfile.StartsNative): set up but paused until switched in flight. */
@@ -875,7 +882,7 @@ function buildFields() {
   // its sharpness has its own card under the coverage preview.
   let c = card('foveationControls','Foveated rendering','Set the Quad Views provider and focus tracking.');
   segmented(field(c,'quadViews','Quad Views provider',['Bundled Quad Views supports all DCS Control features.', 'Pimax native uses Quad Views from Pimax Play and is available on the Pimax route with DLSS 5 off.'],'select',[['None','Off'],['QuadViewsFoveated','Bundled Quad Views (recommended)'],['PimaxNative','Pimax native Quad Views']]),{None:'Off',QuadViewsFoveated:'Bundled',PimaxNative:'Pimax native'});
-  segmented(field(c,'gaze','Focus movement','Eye tracked follows your gaze. Fixed keeps the focus area centered.','select',[['EyeTracked','Eye tracked'],['Fixed','Fixed (centered)']],p => p.quadViews !== 'None','',vdRoute),{EyeTracked:'Eye tracked',Fixed:'Fixed'});
+  segmented(field(c,'gaze','Focus movement','Eye tracked follows your gaze. Fixed keeps the focus area centered.','select',[['EyeTracked','Eye tracked'],['Fixed','Fixed (centered)']],p => p.quadViews !== 'None' || stereoCheeky(p),'',vdRoute),{EyeTracked:'Eye tracked',Fixed:'Fixed'});
   // The eye-tracking options (here, Eye-focus blur and G vision's Follow my eyes) are hidden on Quest 3 VD: no eye tracking.
   const tracked = p => quad(p) && p.gaze === 'EyeTracked';
   // The four eye-tracking refinements in one fold: greyed out with a fixed focus, gone on Quest 3 VD (data-hide), so a
@@ -950,7 +957,7 @@ function buildFields() {
   // (VrProfile.UsesFocusDlssPreset, on its own or with the periphery's). VR only.
   field(c,'focusDlssPreset','Focus DLSS preset','DLSS upscaling preset for the focus area. K, L and M offer more detail at higher GPU cost.','select',[[0,'Same as DCS · default'],[11,'K'],[12,'L'],[13,'M'],[5,'E']],p => ((nr(p) || p.foveatedDlss) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter) || dlssViewPresetsCan(p) || p.focusDlssPreset !== 0,'',p => p.desktop);
   // The engine module's per-view preset (VrProfile.UsesPeripheryDlssPreset); ProfileValidation says what it still needs.
-  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter (about 0.3 ms) and can add shimmer; M leaves fewer trails and costs more.', 'Requires the bundled Quad Views and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => dlssViewPresetsCan(p) || p.peripheryDlssPreset !== 'Off','',p => p.desktop);
+  field(c,'peripheryDlssPreset','Periphery DLSS preset',['Uses another DLSS preset outside the focus area. E or F is lighter and can add shimmer; M leaves fewer trails and costs more.', 'Requires the bundled Quad Views and DLSS upscaling in DCS. Changes made in flight apply at the next mission.'],'select',[['Off','Off · default'],['E','E (recommended)'],['F','F'],['M','M · fewer trails, heavier']],p => dlssViewPresetsCan(p) || p.peripheryDlssPreset !== 'Off','',p => p.desktop);
   // DLSS improvements (VrProfile.UsesDlssImprovements): one switch, in VR and on a monitor, with or without Engine
   // Optimizations; its parts in the fold below, each on its own (none needs another), greyed out while the switch is
   // off. Its value counts the parts on.
@@ -1010,7 +1017,7 @@ function buildFields() {
   field(c,'frameGenAdaptiveCadence','Only when needed',['Generates frames when DCS falls below the refresh rate.', 'Requires Auto (or Native, for Auto after you switch). If Frame limit is set to Keep, DCS Control sets it to the headset refresh rate.'],'toggle',null,p => p.frameGen !== 'Off' && (p.frameGenFactor === 0 || p.frameGenFactor === 1));
   // Right after Only when needed: it decides how much GPU the generated frames take. Greyed out until it can run, but
   // never while it is on (ProfileValidation's foveated-fg-needs says why), so it can be turned off.
-  field(c,'frameGenFoveated','<span class="tag">EXPERIMENTAL</span> Foveated frame generation',['Generates frames separately inside and outside the focus area. A small focus area can halve GPU time for generated frames and reduce VRAM use.', 'Requires bundled Quad Views and NVIDIA frame generation. A large focus area can cost more. Expect a brief pause on the loading screen.'],'toggle',null,p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
+  field(c,'frameGenFoveated','<span class="tag">EXPERIMENTAL</span> Foveated frame generation',['Generates frames separately inside and outside the focus area. A small focus area can save GPU time and VRAM.', 'Requires bundled Quad Views and NVIDIA frame generation. A large focus area can cost more. Expect a brief pause on the loading screen.'],'toggle',null,p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
   // When to stop generating and how frames are buffered: the defaults suit most pilots.
   more = disclosure(c,'Advanced','Frame buffering and when to skip generation.',p => p.frameGen === 'Off' ? 'Off' : [p.frameGenPassThrough !== 'Balanced' && 'Stop generating: '+shown('frameGenPassThrough'), !p.frameGenDeepPipeline && 'No smoothness buffer', p.frameGenAsyncArm && 'Prepare in the background', p.frameGenParallelEyes && 'Generate both eyes in parallel'].filter(Boolean).join(' · ') || 'Defaults');
   segmented(field(more,'frameGenPassThrough','Stop generating',['Sets how readily native DCS frames pass through at full refresh. Applies at the next DCS start.', 'Steady waits for spare capacity. Balanced tries when DCS can sustain the refresh rate. Prefer refresh rate tries sooner and resumes generation when frames arrive late.'],'select',[['Steady','Steady'],['Balanced','Balanced · default'],['PreferRefresh','Prefer refresh rate']],p => usesAdaptiveCadence(p) || (startsNative(p) && p.frameGenAdaptiveCadence)),{Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'});
@@ -1037,7 +1044,8 @@ function buildFields() {
   field(c,'headsetRefreshHz','Headset refresh rate','Refresh rate used for frame pacing.','number',[50,240,.5],p => !followsHeadset(p),'Hz');
   field(c,'disableDcsVSync','Disable desktop VSync','Prevents monitor VSync from limiting DCS. Headset sync is unchanged.','toggle');
   c = card('pacingControls','Image quality','Control artifacts in generated frames.');
-  field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps the HUD sharper during fast motion. Helmet symbols stay fixed to your head with frame generation even without it.', 'Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
+  segmented(field(c,'frameGenHelmetSymbols','Helmet symbols',['Reduces double images during head turns with Sharp HUD on or off.', 'Best covers the whole sharp area of Quad Views. Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. Off restores the 0.7.7 behavior.'],'select',[['Best','Best · default'],['Faster','Faster'],['Off','Off']],helmetSymbolsAvailable));
+  field(c,'frameGenHudSymbology','<span class="tag">EXPERIMENTAL</span> Sharp HUD',['Keeps the HUD sharper during fast motion.', 'Helmet symbols work independently. Updates symbols at DCS’s HUD rate, about 20 Hz. Uses about 0.15 ms of GPU time and 160 MB of VRAM.'],'toggle',null,p => p.frameGen !== 'Off');
   field(c,'smoothCursor','Smooth mouse cursor','Interpolates cursor position in generated frames. Click positions are unchanged.','toggle',null,p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only: Developer options only (data-dev). None showed a visible
   // gain in flight and DLSS improvements removes the trails they were for, so a pilot profile loads them off
@@ -1092,29 +1100,29 @@ function buildFields() {
     {prop:'flightDisplayMode',get:p => displayModeKey(p),set:(p,v) => { const [w,h,hz] = v.split(/[x@]/).map(Number); p.flightDisplayWidth = w; p.flightDisplayHeight = h; p.flightDisplayRefresh = hz; }});
   // Engine Optimizations page: the DcsQvCull module, installed in Saved Games with the profile.
   const engine = p => p.engineOptimizations;
-  c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In a heavy CPU-bound mission they cut the frame time from 28.8 to 20.0 ms, about 44% more frames.']);
+  c = card('engineControls','Engine Optimizations',['Reduce CPU overhead while preserving image quality.','In CPU-bound tests FPS rose by about 20% in a light scene and 35–44% in a heavy one. Expect little change when the graphics card or the refresh rate is the limit.']);
   field(c,'engineOptimizations','Enable Engine Optimizations',['Applies to every DCS launch, including Steam and desktop shortcuts.', 'The module runs from Saved Games. Back to stock DCS removes it. Each part finds the DCS code it needs and stays off if it can’t.'],'toggle');
   // [Model] RecordersEmulatedLists, automatic: on for AMD-only or Intel-only graphics, off elsewhere (untested on NVIDIA without lists) until the pilot turns it on.
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
-  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Runs Multi-threaded G-buffer and Multi-threaded shadows on graphics drivers without support for them, with a smaller gain.', 'On by default with AMD or Intel graphics. Tested on the Radeon RX 7900 XTX. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
+  field(c,'engineRecordersEmulatedLists','Multi-threading without driver support',['Runs Multi-threaded G-buffer and Multi-threaded shadows on graphics drivers without support for them, with a smaller expected gain.', 'On by default with AMD or Intel graphics. Applies at the next DCS start.'],'toggle',null,emulatedListsCan,'',emulatedListsHidden,{prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
   // The parts, biggest measured gain first, folded: all on is the tested set.
   // The fold counts like the Engine row on the Overview: the terrain prefetch fix is one more part when it skips repeats.
   more = disclosure(c,'Individual optimizations','Toggle each optimization separately for troubleshooting.',p => `${ENGINE_PARTS.filter(k => p[k]).length + (p.boostPrefetch === 'Skip' ? 1 : 0)} of ${ENGINE_PARTS.length + 1} on`);
   more = toggleList(more);
-  field(more,'engineGBufferRecorder','Multi-threaded G-buffer','Moves G-buffer recording to worker threads. About 22% more FPS in our test.','toggle',null,engine);
-  field(more,'engineModelAllocator','Model data allocator','Gives model threads separate memory pools, so they wait less on each other. About 6% more FPS in our test.','toggle',null,engine);
-  field(more,'engineShaderTimeCache','Streaming timer cache','Reads the clock less often during texture streaming. About 5% more FPS in our test.','toggle',null,engine);
-  field(more,'engineTaskQueueClock','Task queue clock cache','Reads the clock less often at the start of each frame. Requires Streaming timer cache.','toggle',null,p => engine(p) && p.engineShaderTimeCache);
+  field(more,'engineGBufferRecorder','Multi-threaded G-buffer','Moves G-buffer recording to worker threads. FPS rose 22–24% in external view on DCS 2.9.30 with driver command lists.','toggle',null,engine);
+  field(more,'engineModelAllocator','Model data allocator','Gives model threads separate memory pools, so they wait less on each other.','toggle',null,engine);
+  field(more,'engineShaderTimeCache','Streaming timer cache','Reads the clock less often during texture streaming.','toggle',null,engine);
+  field(more,'engineTaskQueueClock','Task queue clock cache','Reads the clock less often at the start of each frame.','toggle',null,engine);
   segmented(field(more,'boostPrefetch','Terrain prefetch fix','Skips repeated memory prefetch requests from terrain threads.','select',[['Off','Off'],['Observe','Observe · count only'],['Skip','Skip repeats · recommended']],engine),{Off:'Off',Observe:'Observe',Skip:'Skip'});
   field(more,'engineShadowRecorder','Multi-threaded shadows','Records shadows on worker threads. 3–5% more FPS in our test, with slightly higher total CPU use.','toggle',null,engine);
-  field(more,'engineShadowInstancing','Faster shadow drawing','Groups shadow drawing and skips repeated shadow work. About 3% more FPS in our test, after a 2½-minute warm-up.','toggle',null,engine);
-  field(more,'engineCostWeights','Balance culling by object cost','Distributes visibility checks based on estimated object cost. About 3% more FPS in our test.','toggle',null,engine);
-  field(more,'enginePartitionBoost','Culling partition boost','Splits visibility checks into more evenly sized batches. About 2% more FPS in our test.','toggle',null,engine);
-  field(more,'engineTextureDedupe','Skip duplicate texture requests','Skips repeated requests for the same texture. About 2% more FPS in our test.','toggle',null,engine);
+  field(more,'engineShadowInstancing','Faster shadow drawing','Groups shadow drawing and skips repeated shadow work.','toggle',null,engine);
+  field(more,'engineCostWeights','Balance culling by object cost','Distributes visibility checks based on estimated object cost.','toggle',null,engine);
+  field(more,'enginePartitionBoost','Culling partition boost','Splits visibility checks into more evenly sized batches.','toggle',null,engine);
+  field(more,'engineTextureDedupe','Skip duplicate texture requests','Skips repeated requests for the same texture.','toggle',null,engine);
   field(more,'engineEffectBufferSkip','Skip duplicate effect data','Skips effect data updates when the values are unchanged.','toggle',null,engine);
   field(more,'enginePlainCounter','Lock-free statistics counter','Reduces waits between model threads.','toggle',null,engine);
-  field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory. About 1.5% more FPS in our test.','toggle',null,engine);
+  field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory.','toggle',null,engine);
   field(more,'engineStateFilter','Redundant state filter','Skips duplicate graphics state changes. Turns itself off if a DCS update changes this code.','toggle',null,engine);
   field(more,'engineBeeps','In-flight toggle beeps','One beep when disabled, two when enabled.','toggle',null,engine);
   const cpuOpt = toggleList(disclosure(c,'CPU optimizations',
@@ -1152,6 +1160,7 @@ function buildFields() {
   // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
   field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
   field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees 16 at a time, and their shadows too on NVIDIA cards, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
+  field(gpuFold,'engineTreeCull','Cull hidden distant trees','Skips distant trees hidden behind hills or other trees while the GPU is the limit, with the same image.','toggle',null,p => engine(p) && p.engineBillboardSpread && p.engineBillboardPack,'',p => !treeCullShown(p));
   field(gpuFold,'engineAsubGpuGrid','Faster object culling','Speeds up DCS’s check of what is in view, with the same image.','toggle',null,engine);
   field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water and heat-haze work that changes nothing on screen.','toggle',null,engine);
   // Shader preparation ([Model] ShaderCachePrewarm / ShaderCompileWorkers): read when DCS starts, so not live.
@@ -1159,7 +1168,7 @@ function buildFields() {
   field(more,'engineShaderCachePrewarm','Prepare shaders in the main menu',['Prepares shaders in the main menu after a DCS or app update.', 'With this off, shader preparation runs during the first few minutes of flight.'],'toggle',null,engine);
   segmented(field(more,'engineShaderCompileWorkers','Shader compile threads','More threads can finish preparation sooner, leaving less CPU time for DCS.','select',[[0,'Auto · recommended'],[2,'2'],[4,'4'],[6,'6']],engine),{0:'Auto',2:'2',4:'4',6:'6'});
   more = disclosure(c,'Developer options','Override files and timing for module development.',p => p.engineDevMode ? 'Developer mode on' : 'Off'); more.dataset.dev = '1';
-  field(more,'engineTimerRefreshUs','Streaming timer refresh','Time between updates to the cached streaming clock.','number',[250,2000,50],p => engine(p) && p.engineShaderTimeCache,'µs');
+  field(more,'engineTimerRefreshUs','Streaming timer refresh','Time between updates to the cached streaming clock.','number',[250,2000,50],p => engine(p) && (p.engineShaderTimeCache || p.engineTaskQueueClock),'µs');
   field(more,'engineDevMode','Developer mode',['Reloads the selected module when its file changes.', 'Engine settings come from the selected INI file while Developer mode is on.'],'toggle',null,engine);
   field(more,'engineDevPayloadPath','Developer payload','Select a DcsQvCullPayload.dll to test. If it is missing, DCS uses the bundled module.','path',null,p => engine(p) && p.engineDevMode);
   field(more,'engineDevIniPath','Developer settings file','Select a DcsQvCull.ini to test. A run_suite.flag in the same folder starts the test suite.','path',null,p => engine(p) && p.engineDevMode);
@@ -1337,8 +1346,21 @@ function buildFields() {
   { const line = document.createElement('p'); line.className = 'headset-active'; line.id = 'headsetActive';
     // Another headset's OpenXR runtime (Varjo, Meta, Virtual Desktop…): one plain line on what works with it.
     const other = document.createElement('p'); other.className = 'fine'; other.id = 'otherRuntime'; other.hidden = true; c.append(line, other, $('sboysCard')); }
+  // VR add-ons, a page of its own: other programs' OpenXR layers (OtherLayers.AddOns), one line each, with Off for DCS
+  // where its manifest allows it (VrProfile.LayersOffForDcs). On every route: Optimizations only uses the same switches.
+  const headsetCard = c;
+  c = card('addOnControls','Programs on this PC',['Off for DCS turns one off when DCS starts from here. Other games keep it.','Only programs that allow this have the switch. For the others, use their own app. It applies at the next Launch DCS.']);
+  { const list = document.createElement('div'); list.id = 'addOnList'; list.className = 'addon-list'; c.append(list);
+    list.addEventListener('change', e => {
+      const name = e.target.dataset.off; if (!name) return;
+      const now = (profile.layersOffForDcs ?? []).filter(n => n.toLowerCase() !== name.toLowerCase()); if (e.target.checked) now.push(name);
+      // The page's profile has every setting (JsonData.ProfileNode): empty is the default, saved as nothing.
+      profile.layersOffForDcs = now;
+      change();
+    }); }
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
-  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Checks tells you if one is still on.'],'toggle',null,p => !p.desktop,'',p => p.desktop);
+  field(c,'keepVectorXrHeadRotation','Keep VectorXR head rotation',['Lets VectorXR’s Pivot turn your view further than your head.', 'Turn off VectorXR’s other modules for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'],'toggle',null,p => !p.desktop,'',p => p.desktop || (!p.keepVectorXrHeadRotation && !vectorXrFound()));
+  c = headsetCard;
   more = disclosure(c,'Runtime override','Use a runtime manifest outside the Windows OpenXR registry.',p => p.runtimeManifestPath ? p.runtimeManifestPath.split(/[\\/]/).pop() : 'Registered runtime');
   field(more,'runtimeManifestPath','OpenXR runtime file','Select an OpenXR runtime manifest. Leave blank to use the registered runtime. Ignored in Optimizations only.','path',null,p => !p.desktop);
   // Why a greyed-out setting waits (field()'s why), for the fields that do not set one: what to turn on or choose first.
@@ -1372,14 +1394,16 @@ function buildFields() {
   because(at('frameGenAdaptiveCadence'),p => fgOff(p) ? fgWhy : 'Set Generated frames to Auto to use this.');
   because(at('frameGenPassThrough'),p => fgOff(p) ? fgWhy : p.frameGenFactor !== 0 && p.frameGenFactor !== 1 ? 'Set Generated frames to Auto to use this.' : 'Turn on Only when needed to use this.');
   because(at('frameGenHudSymbology'),fgWhy);
+  because(at('frameGenHelmetSymbols'),p => p.desktop ? 'Available in VR.' : fgOff(p) ? fgWhy : 'This profile needs Sharp HUD on to correct helmet symbols.');
   because(at('diagnosticFrameRecords'),p => fgOff(p) ? fgWhy : 'Turn on Frame generation log to use this.');
   because(f => f.condition === flow,p => fgOff(p) ? fgWhy : 'NVIDIA Optical Flow only.');
   because(at('frameGenFoveated'),p => fgOff(p) ? fgWhy : p.frameGen !== 'Nvidia' ? 'NVIDIA frame generation only.' : ['Needs the bundled Quad Views (Quad Views page).','quadViews']);
   because(at('frameGenFactor','frameGenDeepPipeline','smoothCursor','frameGenParallelEyes','frameGenAsyncArm','showOverlay','diagnosticRecorder'),fgWhy);
   because(at('renderedFpsCap'),'Choose Custom limit in Frame limit to use this.');
-  because(at('engineTaskQueueClock','engineTimerRefreshUs'),p => !engine(p) ? engineWhy : 'Turn on Streaming timer cache to use this.');
+  because(at('engineTimerRefreshUs'),p => !engine(p) ? engineWhy : 'Turn on Streaming timer cache or Task queue clock cache to use this.');
   because(at('engineDevPayloadPath','engineDevIniPath'),p => !engine(p) ? engineWhy : 'Turn on Developer mode to use this.');
   because(at('engineBillboardPack'),p => !engine(p) ? engineWhy : 'Turn on Faster distant trees to use this.');
+  because(at('engineTreeCull'),p => !engine(p) ? engineWhy : 'Turn on Packed distant trees to use this.');
   because(f => f.condition === engine,engineWhy);
   because(at('boostMoveVrRuntime'),p => !boost(p) ? boostWhy : 'Requires the Pimax route.');
   because(at('boostBackgroundApps'),p => !boost(p) ? boostWhy : 'Turn on Move background apps to edit this list.');
@@ -1583,7 +1607,7 @@ function renderEngine() {
   const devNote = engineRuns(profile) && profile.engineDevMode ? '<p class="pimax-note warn">Developer mode is on: DCS loads the module and its settings from the developer paths, not the ones this release installs. Turn it off on the left for normal flying.</p>' : '';
   box.innerHTML = devNote + `<div class="engine-state ${escape(s.state)}"><b>${escape(ENGINE_STATE[s.state] || s.state)}</b><span>${escape(s.summary)}</span></div>${pending}${nothing}${perceptionOnly}`
     + s.warnings.map(w => `<p class="pimax-note warn">${escape(w)}</p>`).join('')
-    + (s.suiteRunning ? '<p class="pimax-note">The test suite is running in DCS. Keep the view still (in VR, keep the headset on); it takes about 7 minutes.</p>' : '')
+    + (s.suiteRunning ? '<p class="pimax-note">The test suite is running in DCS. Keep the view still (in VR, keep the headset on); it takes about 2 minutes.</p>' : '')
     + `<dl class="pimax-values">${cpuOpt}${report}</dl>` + shaderRows();
   $('engineSuite').disabled = busy || s.state !== 'loaded' || s.suiteRunning || !engineRuns(profile) || state?.appliedEngineRuns === false;
   $('engineReport').disabled = busy || !s.lastReport;
@@ -2075,6 +2099,10 @@ function updateControls() {
     view.style.aspectRatio = r?.width && r?.height ? `${r.width} / ${r.height}` : '1 / 1';
     view.style.setProperty('--cell', cell(e.periphery)); $('focusBox').style.setProperty('--cell', cell(e.focus));
     $('focusBox').classList.toggle('round', Boolean(profile.quadRoundFocus));
+    // No room above the area (a tall focus, as on the Quest 3): its label goes inside, below the periphery's.
+    { const top = 50 - e.offset*50 - e.h*50; $('focusBox').classList.toggle('tall', top < 20);
+      // An area that reaches past the view's top edge is clipped there: its label keeps to the visible part.
+      $('focusBox').style.setProperty('--label-top', top < 0 ? `calc(${num(-top/(e.h*100)*100)}% + 22px)` : '22px'); }
     $('coverageFocus').textContent = `Focus ${Math.round(e.w*100)}% × ${Math.round(e.h*100)}% · ${x(e.focus)}×`;
     $('coveragePeriphery').textContent = `Periphery · ${x(e.periphery)}×`;
     // The cross is where you look (or the center of the view); a vertical offset puts the focus area below or above it.
@@ -2123,13 +2151,14 @@ function updateControls() {
   // The Sboys driver is only needed on the Sboys route.
   $('sboysCard').hidden = profile.runtime !== 'SboysSteamVr' || Boolean(profile.desktop);
   $('headsetControls').hidden = Boolean(profile.desktop);
-  renderHeadsetSoftware(); renderSuiteNote();
+  renderHeadsetSoftware(); renderAddOns(); renderSuiteNote();
   renderCadence();
   // A fold whose settings are all greyed out shows its value greyed out too.
   foldValues.forEach(({box,value}) => { box.querySelector(':scope > summary > .fold-value').textContent = value(profile);
     const shownSettings = [...box.querySelectorAll('.setting')].filter(e => !e.hidden); box.classList.toggle('idle', shownSettings.length > 0 && shownSettings.every(e => e.classList.contains('inactive'))); });
   // A folded program list can be opened and read while its setting is greyed out, but not while a command runs.
   fields.forEach(f => { if (f.listSummary) f.listSummary.disabled = busy; });
+  document.querySelectorAll('#addOnList input').forEach(i => { i.disabled = busy; });
   updateWorkflow();
 }
 /** DCS & headset: the headset software of this profile (with Pimax Play's version) and what runs on this PC now. */
@@ -2141,6 +2170,22 @@ function renderHeadsetSoftware() {
   // The Quest 3 VD route runs on VDXR by design: the line is for headsets without a route of their own.
   otherLine.hidden = !other || vdRoute(profile);
   otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features are made for Pimax Play and SteamVR.` : '';
+}
+/** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation shows only then,
+ *  or while it is on, so it can be turned off. */
+const vectorXrFound = () => (state?.addOns ?? []).some(a => a.name.toUpperCase() === 'XR_APILAYER_DIENERTECH_VECTORXR');
+/** VR add-ons: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches; the rail shows how
+ *  many there are, marked when one needs a look. */
+function renderAddOns() {
+  const list = $('addOnList'); if (!list) return;
+  const items = state?.addOns ?? [], off = new Set((profile.layersOffForDcs ?? []).map(n => n.toLowerCase()));
+  const html = !items.length ? '<p class="fine">None found. Kneeboards, head rotation and similar programs show up here.</p>'
+    : items.map(a => `<div class="addon-row ${escape(a.state)}"><div class="addon-text"><b>${escape(a.title)}</b><span class="fine">${escape(a.note)}</span></div>`
+      + (a.canTurnOff ? `<label class="addon-off"><input type="checkbox" class="switch" role="switch" data-off="${escape(a.name)}"${off.has(a.name.toLowerCase()) ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="${escape(a.title)}: off for DCS"><span>Off for DCS</span></label>` : '') + '</div>').join('');
+  if (list.dataset.html !== html) { list.dataset.html = html; list.innerHTML = html; }
+  const tag = $('navState-addons'), warn = items.some(a => a.state === 'warn' && !off.has(a.name.toLowerCase()));
+  tag.hidden = !items.length; tag.textContent = String(items.length); tag.classList.toggle('warn',warn);
+  $('nav-addons').setAttribute('aria-label','VR add-ons'+(items.length ? `, ${items.length} found`+(warn ? ', one needs a look' : '') : ''));
 }
 /** The rail says at a glance what is on: ON or OFF next to each feature page (Perception and Visual realism are on when
  *  any of their features is). */
@@ -2375,8 +2420,12 @@ const CHECK_INFO = {
   'originals-damaged':['Original files',{page:'recovery',label:'Stock DCS'}], 'leftovers':['Original files',{page:'recovery',label:'Stock DCS'}],
   'vd-not-found':['Virtual Desktop',{page:'setup',label:'Open'}], 'vd-gaze':['Focus movement',{reveal:'gaze',label:'Open'}], 'vd-refresh':['Headset refresh rate',{reveal:'headsetRefreshHz',label:'Open'}],
   'depth-agl':['Depth boost',{reveal:'depthBoostMinAglM',label:'Open'}], 'framegen-pass-through':['Stop generating',{reveal:'frameGenPassThrough',label:'Open'}],
+  'framegen-helmet-symbols':['Helmet symbols',{reveal:'frameGenHelmetSymbols',label:'Open'}],
   'dcs-not-found':['DCS executable',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
-  'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
+  'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}],
+  // The other add-ons' lines open their card (Keep VectorXR head rotation sits in it; hidden, the card itself is shown).
+  'layers-off-for-dcs':['Turned off for DCS',{page:'addons',label:'Open'}], 'layer-openxr-toolkit':['OpenXR Toolkit',{page:'addons',label:'Open'}],
+  'implicit-layers':['Other VR add-ons',{page:'addons',label:'Open'}], 'layer-motion-compensation':['Motion compensation',{page:'addons',label:'Open'}], 'vectorxr-quad':['VectorXR Quadviews',{reveal:'quadViews',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
   'game':['DCS and Saved Games',{reveal:'dcs',label:'Open'}], 'dcs-launcher':['DCS launcher',{reveal:'keepDcsLauncher',label:'Open'}],
   'dcs-running':['DCS is running',null], 'closed':['DCS is closed',null],
   'neural-hotkey':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}], 'neural-hotkey-dcs':['DLSS 5 toggle key',{reveal:'neuralToggleKey',label:'Change'}],
@@ -2423,7 +2472,7 @@ const CHECK_INFO = {
 
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
-  'periphery-preset-dlss':['DLSS preset',null], 'dlss-improvements-dlss':['DLSS improvements',null], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
+  'periphery-preset-dlss':['DLSS preset',null], 'dlss-improvements-dlss':['DLSS improvements',null], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth convention',{reveal:'neuralDepth',label:'Open'}],
   'fovea-width':['Focus width',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Peripheral resolution',{reveal:'pimaxPeripheral',label:'Open'}],
   'foveated-sr-periphery':['Periphery resolution',{reveal:'foveatedDlssPeripheralScale',label:'Open'}], 'foveated-sr-center-preset':['Focus preset',{reveal:'foveatedDlssCenterPreset',label:'Open'}],
@@ -2735,7 +2784,7 @@ const GUIDE_SECTIONS = [
 const FEATURE_GUIDE = [
   {section:'every', page:'engine', name:'Engine Optimizations', impact:'More FPS', on:p => p.engineOptimizations,
    gives:'DCS needs less CPU time for every frame. The image stays exactly the same.',
-   expect:'The busier the scene, the bigger the gain: airfields, carriers and large missions run noticeably smoother. Little or no change when the graphics card is the limit.',
+   expect:'Busy airfields and large missions benefit most when the CPU limits FPS. When GPU-bound or capped at headset refresh, average FPS changes little. Check for fewer late frames.',
    cost:'Nothing visible. The first start prepares some data for a few minutes.',
    needs:'On NVIDIA, MFAA off for DCS (Checks tells you). On AMD Radeon, the multi-threaded parts run without driver support, with a smaller gain.',
    keyPath:'engineToggleKey', keyText:'off and on, to compare'},
@@ -2757,16 +2806,21 @@ const FEATURE_GUIDE = [
    gives:'Generated frames between the ones DCS renders, so the headset gets a frame at every refresh.',
    expect:'Smooth motion even when DCS can\'t keep up. With Auto and Only when needed (the default), DCS renders at the refresh rate and frames are generated only while it falls behind, so you get less latency whenever DCS keeps up.',
    cost:'A little latency while frames are generated (more in 3×); the mouse moves at DCS\'s own frame rate unless Smooth mouse cursor is on.',
-   needs:'An NVIDIA RTX card, or FidelityFX on other cards. Only when needed sets the DCS frame limit to the refresh rate unless you chose Custom or 300 FPS. Generated frames also use DCS\'s cockpit outline, depth and motion, and keep helmet symbols fixed to your head (not the A-10C\'s HMCS).'},
+   needs:'An NVIDIA RTX card, or FidelityFX on other cards. Only when needed sets the DCS frame limit to the refresh rate unless you chose Custom or 300 FPS. Generated frames also use DCS\'s cockpit outline, depth and motion.'},
+  {section:'vr', page:'framegen', name:'Helmet symbols', impact:'Clearer symbols', on:p => helmetSymbolsAvailable(p) && p.frameGenHelmetSymbols !== 'Off',
+   gives:'Fewer double images on helmet displays such as the Apache’s IHADSS.',
+   expect:'Best covers the whole sharp area of Quad Views. Off restores the 0.7.7 behavior.',
+   cost:'Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns.',
+   needs:'Frame generation with Sharp HUD on or off.'},
   {section:'vr', page:'framegen', name:'Sharp HUD', impact:'Sharper HUD', on:usesHudSymbology,
-   gives:'HUD symbols a little crisper in fast motion. Helmet symbols stay fixed to your head with frame generation alone.',
+   gives:'HUD symbols a little crisper in fast motion. Helmet symbols work independently.',
    expect:'A clean HUD while you turn. The symbols update at DCS\'s own HUD rate, about 20 times a second.',
    cost:'About 0.15 ms of GPU and 160 MB of video memory.',
    needs:'Frame generation.'},
   {section:'vr', page:'framegen', name:'Foveated frame generation', impact:'Less GPU and video memory', on:p => usesFoveatedFg(p),
    gives:'Generated frames are made for the focus area and for the rest of the view separately, instead of for the whole image.',
-   expect:'The same image and frame rate, with more GPU time and video memory left.',
-   cost:'Little or no gain with a very large focus area. One half-second pause on the loading screen.',
+   expect:'A small focus area frees up GPU time and video memory. FPS stays the same at the refresh cap.',
+   cost:'A very large focus area can cost more than it saves. One half-second pause on the loading screen.',
    needs:'NVIDIA frame generation and the bundled Quad Views.'},
   {section:'vr', page:'dlss', name:'DLSS 5', impact:'New look', vr:true, on:p => p.neuralRendering,
    gives:'NVIDIA\'s neural rendering reworks the image; with Quad Views, only where you look.',
@@ -2776,7 +2830,7 @@ const FEATURE_GUIDE = [
    keyPath:'neuralToggleKey', keyText:'off and on'},
   {section:'vr', page:'dlss', name:'Periphery DLSS preset', impact:'More FPS or fewer trails', vr:true, on:p => usesPeripheryDlssPreset(p),
    gives:'Another DLSS model outside the focus area; the focus area stays as sharp as before.',
-   expect:'E or F: about 0.3 ms faster per frame, a little more shimmer on head turns. M: fewer trails behind canopy frames.',
+   expect:'E or F: less GPU work, a little more shimmer on head turns. M: fewer trails behind canopy frames.',
    cost:'E or F: a little more shimmer at the edge of view. M: more GPU time.',
    needs:'The bundled Quad Views and DCS\'s Upscaling set to DLSS.'},
   {section:'vr', page:'osd', name:'Headset panel', impact:'Status', vr:true, on:usesHeadsetPanel,
@@ -2839,7 +2893,7 @@ const FEATURE_GUIDE = [
   {section:'safety', page:'recovery', name:'Back to stock DCS', impact:'Undo all', on:() => false,
    gives:'Puts back every file and setting DCS Control changed, in one step.',
    expect:'DCS exactly as it was before. Your profiles stay, so Launch DCS applies them again.',
-   needs:'Use it before joining a multiplayer server, updating or repairing DCS.'}
+   needs:'Use it before updating or repairing DCS, or if a multiplayer server refuses you.'}
 ];
 const GUIDE_START_DESKTOP = [
   ['1','Engine Optimizations','Turn it on first: more FPS where the CPU is the limit, same image.'],

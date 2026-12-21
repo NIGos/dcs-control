@@ -29,28 +29,20 @@ inline bool Hex16(const char* h, uint8_t out[16]) {
 struct DcsFlat {
   std::vector<uint8_t> vs, ps;
   std::string where;
+  shsrc::Source src;  // the source both came from
 };
-inline std::wstring CacheDir() {
-  wchar_t prof[MAX_PATH];
-  const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
-  return n && n < MAX_PATH ? std::wstring(prof) + L"\\Saved Games\\DCS\\metashaders2" : std::wstring();
-}
 inline bool LoadDcsFlat(DcsFlat& out) {
   uint8_t vsSum[16], psSum[16];
   const char* ev = getenv("QV_BBPK_FLAT_VS_SUM");
   const char* ep = getenv("QV_BBPK_FLAT_PS_SUM");
   if (!Hex16(ev ? ev : "a7697f1f84233aa1c4bce913abc060ac", vsSum) || !Hex16(ep ? ep : "92b45e18302cacf464656bf176e3c4c6", psSum))
     return false;
-  const std::wstring dir = CacheDir();
-  if (dir.empty()) return false;
-  WIN32_FIND_DATAW fd;
-  HANDLE h = FindFirstFileW((dir + L"\\*.meta2").c_str(), &fd);
-  if (h == INVALID_HANDLE_VALUE) return false;
-  do {
-    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-    std::vector<uint8_t> b;
-    if (!pep::ReadFileBytes(dir + L"\\" + fd.cFileName, b, 64ull << 20)) continue;
-    if (!SpeedtreeShadowKey(Meta2Key(b.data(), b.size()))) continue;
+  // both from one file of the first source that has them (shader_source_test.h)
+  const std::vector<shsrc::Source> all = shsrc::Sources();
+  std::string from;
+  shsrc::Find(all, [&](const std::wstring& path) {
+    std::vector<uint8_t> b, vs, ps;  // (taken only when this one file has both)
+    if (!pep::ReadFileBytes(path, b, 64ull << 20) || !SpeedtreeShadowKey(Meta2Key(b.data(), b.size()))) return false;
     for (size_t p = 0; p + 32 <= b.size();) {
       const uint8_t* d = static_cast<const uint8_t*>(memchr(b.data() + p, 'D', b.size() - p));
       if (!d) break;
@@ -60,18 +52,18 @@ inline bool LoadDcsFlat(DcsFlat& out) {
         p = o + 1;
         continue;
       }
-      if (out.vs.empty() && memcmp(d + 4, vsSum, 16) == 0) out.vs.assign(d, d + size);
-      if (out.ps.empty() && memcmp(d + 4, psSum, 16) == 0) out.ps.assign(d, d + size);
+      if (vs.empty() && memcmp(d + 4, vsSum, 16) == 0) vs.assign(d, d + size);
+      if (ps.empty() && memcmp(d + 4, psSum, 16) == 0) ps.assign(d, d + size);
       p = o + size;
     }
-    if (!out.vs.empty() && !out.ps.empty()) {
-      char nm[MAX_PATH];
-      WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, sizeof(nm), nullptr, nullptr);
-      out.where = nm;
-      break;
-    }
-  } while (FindNextFileW(h, &fd));
-  FindClose(h);
+    if (vs.empty() || ps.empty()) return false;
+    out.vs = std::move(vs), out.ps = std::move(ps);
+    const std::wstring nm = path.substr(path.rfind(L'\\') + 1);
+    out.where.assign(nm.begin(), nm.end());
+    return true;
+  }, &from);
+  for (const shsrc::Source& s : all)
+    if (s.name == from) out.src = s;
   return !out.vs.empty() && !out.ps.empty();
 }
 
@@ -629,7 +621,7 @@ inline int Compare(ID3D11Device* d, ID3D11DeviceContext* c, const DcsFlat& dcs, 
 }
 
 // --- WARP (the suite) ----------------------------------------------------------------------------------------------------
-// The module's own path with DCS's flat VS: a SimpleFlatShadowPass stand-in, this PC's cache read as the payload reads
+// The module's own path with DCS's flat VS: a SimpleFlatShadowPass stand-in, the cache its shaders came from read as the payload reads
 // it (both sets), the draw through early_shaders.h's arm.
 inline void HookPath(const DcsFlat& dcs) {
   estest::Warp w;
@@ -657,8 +649,8 @@ inline void HookPath(const DcsFlat& dcs) {
   vbsp::g_disabled = false, vbsp::g_resetReq = false;
   vbsp::ReleaseAll();
   vbsp::g_passes = 5, vbsp::g_timing = 0, vbsp::g_timePasses = 0;
-  // the payload's build on WARP: both sets from this PC's cache, K 16
-  g_metaDir = CacheDir();
+  // the payload's build on WARP: both sets from that cache, K 16
+  bbpktest::UseSource(&dcs.src);
   g_flatWanted = true;
   Scan(w.d);
   Scan(w.d, true);
@@ -762,7 +754,7 @@ inline void HookPath(const DcsFlat& dcs) {
   Check(steady && refs(s.vs) == r0vs && refs(s.vb) == r0vb && refs(s.ib) == r0ib && refs(s.args) == r0args &&
             refs(s.il) == r0il && refs(s.ps) == r0ps,
         "bbflat hook: reference counts steady across packed frames, DCS's own again after the release");
-  g_metaDir.clear();
+  g_metaDir.clear(), g_installRoot.clear();
   if (eshd::g_tiny) eshd::g_tiny->Release(), eshd::g_tiny = nullptr;
   eshd::g_passLabel.erase(fp), eshd::g_passSsao.erase(fp);
   eshd::g_ctx = savedCtx, eshd::g_dev = savedDev;

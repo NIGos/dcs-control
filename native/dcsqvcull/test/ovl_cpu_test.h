@@ -261,6 +261,8 @@ void RenderImpl(void* ro, uint32_t) {
 }
 void* g_renderIat[1] = {reinterpret_cast<void*>(&RenderImpl)};  // CockpitBase's import slot
 int g_badRoAt = -1;  // tests: the RenderObject of the record drawn at this index names the next record (once)
+void ToggleBehindOurBack();
+bool g_toggleHelmet = false, g_emptyHelmet = false;
 
 // ccMTHandlerImpl vtable slot 3 (CockpitBase 0x3c6570 + 0x3c6640 + 0x3c5bd0).
 void ReplayImpl(void* self, int view, void* ctx, void* filter) {
@@ -315,6 +317,10 @@ void ReplayImpl(void* self, int view, void* ctx, void* filter) {
       }
       ro.view = view;
       ro.rec = &r;
+      if (g_toggleHelmet && r.c9 == 2) {
+        ToggleBehindOurBack();
+        g_toggleHelmet = false;
+      }
       reinterpret_cast<RenderFnT>(g_renderIat[0])(&ro, 0);
     }
     if (r.kind != kState) ++g_drawnInReplay;
@@ -487,6 +493,7 @@ void DrawOne(int t, int id, int kind, const Mat& W, const Mat* dirRef) {
 
 void DrawRecord(int t, const Rec& r) {
   if (r.kind == kState) return;  // a state record: no MVP, no draw
+  if (g_emptyHelmet && r.c9 == 2) return;
   if (g_togglePlan == g_drawnInReplay) ToggleBehindOurBack();
   const Mat W = WorldOf(t, r);
   // GraphicsVista's indicator material: getCurrentContext(), world * ctx+0x1b4, setMatrix x2, Apply, Draw.
@@ -2382,6 +2389,75 @@ void TestReplica() {
           rLdr += r94::CountLines(tx, h);
         }
       }
+      // Text-only helmet evidence. This fixture deliberately includes c9=2 for
+      // a non-helmet instrument. A stable transform is not a classification.
+      const auto priorCaps = symtr::g_caps.size();
+      symtr::g_text.clear();
+      symtr::g_views = symtr::g_segs = 0;
+      symtr::g_on = true;
+      FrameOpts traceOptions;
+      traceOptions.nullFilter = true;
+      RunFrame(traceOptions);
+      symtr::g_on = false;
+      bool movedAll[4] = {true, true, true, true};
+      Analyse(tt, true, movedAll, 606);
+      int helmetRows = 0;
+      for (int t = 0; t < 4; ++t)
+        for (const Rec& r : g_list[t]) helmetRows += r.elem >= 0 && r.c9 == 2;
+      const int uploads = r94::CountLines(symtr::g_text, "M ");
+      Check(helmetRows > 0 && r94::CountLines(symtr::g_text, "H ") == helmetRows && uploads > 0 &&
+                symtr::g_caps.size() == priorCaps && !symtr::g_rep.observing,
+            "helmet evidence: text-only HDR type-2 draws and observed uploads, no captures or tag leak");
+      const int prevFx = g_fxMode;
+      g_fxMode = kFxDirty;
+      traceOptions.scale1 = true;
+      traceOptions.toggles = false;
+      bool every = true, schedule = true;
+      int64_t traceTotal = 0, textTotal = 0;
+      bool repaired = false;
+      int extra = 0;
+      for (int i = 0; i < 40; ++i) {
+        const bool traced = i < 30;
+        const bool learn = ck::OvlLearnFrameH0(ck::g_frame);
+        const auto before = oc::g_learn.samples;
+        symtr::g_on = traced;
+        symtr::g_text.clear();
+        symtr::g_traceTicks = symtr::g_lineTicks = 0;
+        g_toggleHelmet = i == 7;
+        ck::g_f.dormant = (i & 1) != 0;
+        RunFrame(traceOptions);
+        symtr::g_on = false;
+        schedule &= (oc::g_learn.samples > before) == learn && !oc::t_traceOnly;
+        if (!traced) {
+          every &= symtr::g_text.empty() && !symtr::g_traceTicks && !symtr::g_lineTicks;
+          continue;
+        }
+        extra += !learn;
+        int draws = r94::CountLines(symtr::g_text, "H ");
+        int matrices = r94::CountLines(symtr::g_text, "M ");
+        int worlds = r94::CountLines(symtr::g_text, "W ");
+        traceTotal += symtr::g_traceTicks;
+        textTotal += symtr::g_lineTicks;
+        if (i == 7) repaired = symtr::g_text.find(" 1 2 1 1 1\n") != std::string::npos;
+        every &= r94::CountLines(symtr::g_text, "J ") == draws && symtr::g_lineTicks > 0 &&
+                 symtr::g_lineTicks <= symtr::g_traceTicks && !g_toggleHelmet && !symtr::g_rep.inHelmet;
+        if (draws <= 0 || matrices != draws || worlds != draws || !symtr::g_traceTicks) {
+          printf("     trace frame %d learner %d H/M/W %d/%d/%d\n", i, learn, draws, matrices, worlds);
+          every = false;
+        }
+      }
+      printf("     helmet trace: text formatting + append %.1f%% of scoped QPC on WARP\n",
+             100.0 * textTotal / std::max<int64_t>(1, traceTotal));
+      Check(repaired, "helmet trace: observer repaired before render after forced table loss, one draw and buffer");
+      Check(every && extra > 15 && schedule, "helmet trace: every type-2 draw over 30 scale-1 frames, dormant and active, "
+            "unchanged learner schedule during burst and after disarm");
+      symtr::g_text.clear();
+      symtr::g_on = g_emptyHelmet = true;
+      RunFrame(traceOptions);
+      symtr::g_on = g_emptyHelmet = false;
+      Check(r94::CountLines(symtr::g_text, "J ") > 0 && !r94::CountLines(symtr::g_text, "M ") &&
+                symtr::g_text.find(" 1 1 1 0 0\n") != std::string::npos, "helmet trace: empty render, no invented transform");
+      g_fxMode = prevFx;
       size_t segs = 0;
       bool segTarget = true;
       for (const symtr::Cap& cp : symtr::g_caps) {

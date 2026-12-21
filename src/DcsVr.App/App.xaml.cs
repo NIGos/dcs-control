@@ -20,6 +20,8 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, args) => { if (args.ExceptionObject is Exception error) AppLog.Error(args.IsTerminating ? "Fatal" : "Unhandled", error); };
         if (e.Args.Length == 2 && e.Args[0] is "--web-smoke" or "--render-smoke")
         {
+            if (WebVerification.SoftwareOnly)
+                System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             _ = RunWebSmoke(e.Args[1]); return;
         }

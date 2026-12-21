@@ -1,3 +1,37 @@
+# 0.7.8 preview.2
+
+## New
+
+- Checks warns when frame generation runs on DCS's DLSS with DLSS improvements off: the trails DLSS leaves behind
+  canopy frames and aircraft can then turn into smearing when you turn. Its Open button goes to the switch (GitHub #79).
+
+# 0.7.8 preview
+
+## Compatibility
+
+- Verified with DCS World 2.9.34.31370.
+
+## New
+
+- The Helmet symbols setting under Frame generation works with Sharp HUD on or off.
+  Best (default) covers the whole sharp area of Quad Views. Faster uses less video memory.
+  Off restores the 0.7.7 behavior.
+- It now also covers the A-10C II's HMCS and the OH-58D's ODA.
+- VR add-ons, a new page under Setup, lists the programs that add to VR in every game,
+  such as OpenKneeboard or OpenXR Toolkit, and says whether each works with your settings.
+  Off for DCS turns one off for DCS only. Other games keep it.
+
+## Fixed
+
+- Double images on the AH-64D’s IHADSS during head turns with 2× frame generation
+  (Helmet symbols Best or Faster, GitHub #64).
+- Sharp HUD and Helmet symbols now also work without Quad Views when an eye's image is larger than 4096 pixels.
+- With Quad Views off, your own Quad Views (Quad-Views-Foveated) no longer runs its Turbo mode under frame generation.
+  While Turbo is on it is turned off for DCS, as before 0.7.7, and Checks says how to keep it.
+- VectorXR's Quadviews runs again next to its Pivot: with Keep VectorXR head rotation on and Quad Views off, DCS's quad
+  views option is turned on for it (#82).
+- The engine test suite runs on a monitor too, without waiting for a headset.
+
 # 0.7.7 preview
 
 ## Compatibility

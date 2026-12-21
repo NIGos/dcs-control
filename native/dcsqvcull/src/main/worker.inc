@@ -2,9 +2,15 @@
 // and ChainFastAtStart end ~1.4 s after it, after a start-up mission's load has begun): [D3D] BillboardPinAtCreation's
 // NVAPI bind and CreateBuffer hook (vb_pin.h AtStart), as early as it can be (a mission given at DCS's start loads already). Not in PerceptionOnly or
 // under the kill switch (as its Tick).
+// World frames as vb_pin.h counts them: Quad Views' own, else (stereo, a monitor: g_quadFrame never moves there, so a bind
+// after a load began was never made) every world frame of the governor.
+uint64_t WorldFrames() {
+  const uint64_t q = g_quadFrame.load();
+  return q ? q : perfgov::g_frames.load();
+}
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
-  vbpin::AtStart(g_cfg.billboardPinAtCreation, g_quadFrame.load(), g_cfg.submitThread != 0);
+  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames(), g_cfg.submitThread != 0);
 }
 
 // Worker start, after LoadConfig(true): [D3D] ChainFast's creation hook and the self tests' private device.
@@ -31,6 +37,24 @@ void ChainFastAtStart() {
 // engineOff: the kill switch, or [D3D] SmallExactOff (the small exact levers' A/B holds both of its bits off).
 inline uint32_t EarlyShadersMask(bool engineOff, uint32_t configured) { return engineOff ? 0u : configured; }
 
+// DCS's D3D11 device with the engine on. Shadow instancing or the split filter finds it on the way; with both off, or
+// neither having it after kDeviceWaitTicks seconds of flight (a part that did not install on this DCS), it is learnt from
+// DCS's own draw as in PerceptionOnly, so that fixation depth, the colours, the symbols and the other levers do not
+// depend on those two. Worker, once a second; nothing once the device is known.
+constexpr int kDeviceWaitTicks = 10;
+void TickDcsDevice() {
+  if (shadowinst::g_device || sfilt::g_ctx.load()) return;
+  static int waited = 0;
+  static uint64_t lastFrames = 0;
+  const uint64_t frames = perfgov::g_frames.load();
+  if (frames != lastFrames) ++waited;
+  lastFrames = frames;
+  if ((g_cfg.shadowInst || g_cfg.splitFilter) && !g_engineOff.load() && waited < kDeviceWaitTicks) return;
+  if (pdev::Install() && shadowinst::AdoptDevice(pdev::Device()))
+    Log("device: DCS's D3D11 device taken from its own draw (shadow instancing and the split filter are off or have not "
+        "found it)");
+}
+
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
@@ -40,7 +64,7 @@ void TickEngineParts() {
   if (g_shadowTexSkipOn.load() && (shadowtex::g_state.load() == 0 || shadowinst::g_state.load() == 0) &&
       !g_benchRunningFlag.load())
     ApplyShadowTexSkip();
-  if (g_cfg.bigPages && !g_engineOff.load() && bigpages::g_state.load() == 0 && allocslab::g_state.load() >= 1 &&
+  if (g_cfg.bigPages && !g_engineOff.load() && bigpages::g_state.load() == 0 && allocslab::g_state.load() >= 0 &&
       !g_benchRunningFlag.load())
     ApplyBigPages(true);
   else if ((!g_cfg.bigPages || g_engineOff.load()) && bigpages::g_state.load() == 0 &&
@@ -114,7 +138,7 @@ void TickEngineParts() {
   // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
-  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, g_quadFrame.load(), pinBypass,
+  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass,
               g_cfg.submitThread != 0);
   // r10 vbpin gate: N4 judges with the pinned cost set while every billboard VB is pinned (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
@@ -404,6 +428,7 @@ DWORD WINAPI WorkerThread(void*) {
     pdev::Install();
     PerceptionGlobalsTick();
   } else if (!g_collectMissing.load()) {
+    PerceptionGlobalsTick();  // before anything below patches NGModel
     if (g_cfg.diagnostics) InstallDiagnostics();
     if (g_cfg.allocSlabs) allocslab::Prepare();
     if (g_cfg.costWeights) partw::Install();
@@ -424,6 +449,7 @@ DWORD WINAPI WorkerThread(void*) {
   g_statusSink.Publish(StatusWordNow());  // hooks installed: running (PerceptionOnly: running + bit 38 only)
   while (!g_stop.load() && !qvexit::Exiting()) {
     Sleep(50);
+    fixdepth::cmask::sym::TickHelmet();  // native switch follows the key poll, not the one-second ini reload
     if (submitAtStart) {  // f7 [D3D] SubmitThread: capture retry, kill inputs, log
       if (d3dsubw::g_state.load() == 0 && g_cfg.submitThread) d3dsubw::Arm(po, g_cfg.d3dMeter);
       d3dsubw::Tick(g_cfg.submitThread != 0, g_engineOff.load(), g_cfg.submitThreadLogSec, g_tscHz, g_cfg.submitThreadPause != 0,
@@ -584,11 +610,6 @@ DWORD WINAPI WorkerThread(void*) {
       lastCfg = now;
       ftl::TaskScope ts(ftl::kTConfig);
       LoadConfig(false);
-      // An ini reload during a benchmark / suite held its Apply chain (config_load.inc): applied once now.
-      if (!po && !g_benchRunningFlag.load() && g_applyPending.exchange(false)) {
-        Log("config: applying the ini changes held while the benchmark ran");
-        ApplyLoadedConfig(g_cfg);
-      }
       {
         // 3D audio turned on Live while its control thread is not running (it starts only with [Audio] Binaural=1):
         // looked at only when the ini was reloaded, the thread started once.
@@ -611,6 +632,9 @@ DWORD WINAPI WorkerThread(void*) {
       if (po || g_collectMissing.load()) {  // PerceptionOnly / engine latched off: the perception prerequisites retried
         pdev::Install();
         PerceptionGlobalsTick();
+      } else {
+        PerceptionGlobalsTick();  // before TickEngineParts patches a NGModel that just loaded
+        TickDcsDevice();
       }
       // NGModel.dll may load after the payload: retry until the hook installs.
       if (!po) TickEngineParts();
@@ -818,7 +842,8 @@ DWORD WINAPI WorkerThread(void*) {
     if (now - lastXr >= 2000) {
       lastXr = now;
       ftl::TaskScope ts(ftl::kTXrState);
-      bool focused = XrSessionState() == "XR_SESSION_STATE_FOCUSED";
+      const std::string xrState = XrSessionState();
+      const bool focused = XrStateMeasurable(xrState);
       // The first poll only learns the state (g_xrFocused starts true): a session not focused yet at the start did
       // not leave FOCUSED and is no focus loss.
       static bool polled = false;

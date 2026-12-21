@@ -77,6 +77,16 @@ void TestContract() {
             d.x[3] == 1536,
         "R95 contract: the writer's packing is the contract's (v0 (0,0), v1 (0,512), v2 (512,0), v3 (1536,0), atlas "
         "2560 x 1024 without an unused texel); no two windows overlap for other capacities either");
+  // An eye without Quad Views is one large view (5424 x 5356 on a Crystal Super); the whole-view window stays at 4096.
+  {
+    using namespace cmask::sym;
+    Learn big[kViews] = {};
+    big[2].bw = 5424, big[2].bh = 5356, big[3].bw = 4000, big[3].bh = 3900;
+    const Wide w = Wanted(kWhole, 12, big, 1024);
+    Check(ViewFits(5424, 5356) && ViewFits(8192, 8192) && !ViewFits(8200, 4000) && !ViewFits(0, 10) &&
+              SigTiles(5424) == 704 && SigTiles(1928) == 256 && w.side == 4000 && w.eyes == 2,
+          "a large eye without Quad Views is covered by the scans; the whole-view window does not grow past 4096 px");
+  }
   // Seqlock and heartbeat on the block.
   Header w{}, r{};
   w.magic = block_magic, w.version = 1, w.generation = 77, w.slot[2].seq = 9, w.slot[2].view[3].winW = 123;
@@ -321,6 +331,15 @@ void TestPure() {
   Check(lok && (L.flags & csy::layout_flags::layout_valid) && !memcmp(L.eye[1].rectNorm, want, 16) &&
             std::fabs(L.eye[0].rectNorm[0] - (-0.3f + 1.2f) / 2.2f) < 1e-6 && !memcmp(L.eye[0].focusFovTan, tan[2], 16),
         "R95 pure: the focus layout per eye (rectNorm = focus_rect(eye, focus) in the published FOV source)");
+  // Two views (no Quad Views): usable, each focus rect outside its eye's image.
+  csy::FocusLayout L2;
+  const bool lok2 = MakeLayout2(tan, L2);
+  bool outsideRect = true;
+  for (int e = 0; e < 2; ++e)
+    for (int k = 0; k < 4; ++k)
+      outsideRect = outsideRect && std::fabs(L2.eye[e].rectNorm[k] - (k < 2 ? 2.0f : 3.0f)) < 1e-4f;
+  Check(lok2 && (L2.flags & csy::layout_flags::layout_valid) && outsideRect && !memcmp(L2.eye[1].eyeFovTan, tan[1], 16),
+        "R95 pure: two submitted views give a usable layout whose focus rects lie outside the images");
   // cockpit_time.h: every located view's orientation and FOV (XrView: orientation at 16, FOV at 44).
   alignas(8) uint8_t views[64 * 4] = {};
   for (int i = 0; i < 4; ++i) {

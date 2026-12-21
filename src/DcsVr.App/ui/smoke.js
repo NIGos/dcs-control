@@ -1,4 +1,62 @@
-window.runWebSmoke = async function() {
+// Called by the hidden host on a fresh page for each saved draft. The last
+// restart only verifies the previous edit. No native file picker is opened.
+window.checkHelmetProfile = async function({expected,choice,width,height,scale}) {
+  const check = (ok,message) => { if (!ok) throw new Error(message); };
+  for (let i=0; i<300 && !window.uiReady; i++) await new Promise(resolve => setTimeout(resolve,20));
+  check(window.uiReady,'Helmet page did not start');
+  const ui = window.dcsUi, $ = id => document.getElementById(id), path = 'frameGenHelmetSymbols';
+  const group = $('seg-'+path), row = $('setting-'+path), area = $('scrollArea'), buttons = [...group.querySelectorAll('button')];
+  const selected = value => ui.profile[path] === value && $('input-'+path).value === value &&
+    buttons.filter(b => b.getAttribute('aria-checked') === 'true').map(b => b.dataset.value).join() === value;
+  const pick = value => { buttons.find(b => b.dataset.value === value).click(); check(selected(value),'Could not choose '+value); };
+  ui.navigate('framegen');
+  check(selected(expected),'Wrong helmet choice on startup');
+  check(innerWidth === width && innerHeight === height && devicePixelRatio === scale,
+    'Wrong viewport '+innerWidth+' × '+innerHeight+' @ '+devicePixelRatio);
+  const toggle = row.querySelector('.more-toggle');
+  for (const expanded of [false,true]) {
+    if (expanded) toggle.click();
+    row.scrollIntoView({block:'center',behavior:'instant'});
+    const bounds = area.getBoundingClientRect();
+    check(!row.closest('[hidden]') && area.scrollWidth <= area.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+      'Frame generation overflows at '+scale);
+    for (const e of [row,group,toggle,...buttons,...(expanded ? [$('more-'+path)] : [])]) {
+      const rect = e.getBoundingClientRect();
+      check(rect.width > 0 && rect.height > 0 && rect.left >= bounds.left-1 && rect.right <= bounds.right+1 &&
+        rect.top >= bounds.top-1 && rect.bottom <= bounds.bottom+1 && e.scrollWidth <= e.clientWidth+1 && e.scrollHeight <= e.clientHeight+1,
+        'Clipped '+(e.id || e.textContent)+' at '+scale);
+    }
+  }
+  if (!choice) return true;
+  pick(choice);
+  const saved = () => ui.savedDraft === JSON.stringify(ui.draft()) && $('presetSaved').textContent === 'Saved';
+  for (let i=0; i<200 && !saved(); i++) await new Promise(resolve => setTimeout(resolve,20));
+  check(saved(),'Helmet edit did not autosave');
+  const click = async id => {
+    ui.navigate('presets');
+    const before = ui.commandsStarted; $(id).click();
+    check(ui.commandsStarted > before,id+' did not start');
+    await ui.commandDone;
+  };
+  await click('saveProfile');
+  ui.navigate('framegen'); pick(choice === 'Off' ? 'Best' : 'Off');
+  await click('importProfile');
+  check(selected(choice),'Import did not restore '+choice);
+  await flushDraft();
+  await ui.run('apply');
+  await flushDraft();
+  ui.navigate('framegen');
+  row.scrollIntoView({block:'center',behavior:'instant'});
+  check(selected(choice),'Apply lost the helmet choice');
+  // The text can paint over the status dot even when the header has no scrollbar.
+  const title = document.createRange(); title.selectNodeContents($('statusTitle'));
+  const text = title.getBoundingClientRect(), dot = $('statusDot').getBoundingClientRect();
+  check(text.width > 0 && text.right < dot.left && text.left > document.querySelector('.route-switch').getBoundingClientRect().right &&
+    dot.right < $('launch').getBoundingClientRect().left, 'Header overlaps at '+scale);
+  return true;
+};
+
+window.runWebSmoke = async function(userGuide) {
   const checks = [], ui = window.dcsUi, $ = id => document.getElementById(id);
   // webSmokeProgress: what the host names when the whole run takes too long.
   function check(name,value) { if (!value) throw new Error(name); checks.push(name); window.webSmokeProgress = {passed:checks.length,last:name}; }
@@ -12,12 +70,12 @@ window.runWebSmoke = async function() {
     'focusDlssPreset','peripheryDlssPreset','dlssImprovements','dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure','dlssEdgeRepairLight','foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
     'neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch','neuralDepth','neuralMotionScaleX','neuralMotionScaleY',
     'frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','frameGenPassThrough','frameGenDeepPipeline','frameGenParallelEyes','fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz','disableDcsVSync',
-    'frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
+    'frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
     'cpuBoost','boostDcsPriority','boostMoveVrRuntime','boostMoveBackgroundApps','boostBackgroundApps','boostElevated','freeVram','freeVramApps','freeVramReopen',
     'freeVramForce','pauseTobiiDesktop','smallDcsWindow','lowerMonitor','flightDisplayMode',
     'engineOptimizations','engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder',
     'engineShadowInstancing','engineCostWeights','enginePartitionBoost','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineFrameHeap',
-    'engineStateFilter','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineBeeps','engineShadowCache','engineWaterSkip','engineIdleEffectSkip','engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull','engineShaderCachePrewarm','engineShaderCompileWorkers','engineTimerRefreshUs','engineDevMode','engineDevPayloadPath','engineDevIniPath','engineDiagnosticHooks',
+    'engineStateFilter','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineBeeps','engineShadowCache','engineWaterSkip','engineIdleEffectSkip','engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull','engineShaderCachePrewarm','engineShaderCompileWorkers','engineTimerRefreshUs','engineDevMode','engineDevPayloadPath','engineDevIniPath','engineDiagnosticHooks',
     'dcs','options','keepDcsLauncher',
     'eyeDistance','eyeDistanceMm','pupilShift','pupilShiftEyeRadiusMm','pupilShiftVirtualImageM','peripheryStability','peripheryStabilityStrength','farDepth','farDepthPreset',
     'depthBoost','ownAircraftTrueDepth','depthBoostMode','depthBoostRealisticMax','depthBoostFarStartM','depthBoostFarFullM','depthBoostMax','depthBoostNearM','depthBoostMinAglM',
@@ -253,7 +311,7 @@ window.runWebSmoke = async function() {
       document.querySelector(`#routeSwitch [data-route="${before.runtime}"]`).click();
       check('Pimax or Sboys after Optimizations only brings the VR features back',ui.profile.desktop === false && ui.profile.runtime === before.runtime && ui.profile.quadViews === before.quadViews && ui.profile.frameGen === before.frameGen && ui.profile.neuralRendering === before.neural && !$('feature-quad').hidden && !$('nav-foveation').hidden); }
     check('Legacy defaults preserve the DCS frame limit and VSync',ui.profile.fpsLimit === 'Preserve' && !ui.profile.disableDcsVSync);
-    for(const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','osd','boost','engine','setup','diagnostics','support','recovery']) { ui.navigate(id); check('Navigate '+id,!$('page-'+id).hidden && $('nav-'+id).getAttribute('aria-current') === 'page'); }
+    for(const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','osd','boost','engine','setup','addons','diagnostics','support','recovery']) { ui.navigate(id); check('Navigate '+id,!$('page-'+id).hidden && $('nav-'+id).getAttribute('aria-current') === 'page'); }
     ui.navigate('overview'); document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',code:'Digit0',ctrlKey:true,bubbles:true,cancelable:true}));
     check('Ctrl+0 opens Keys & headset panel, and its rail button says so',!$('page-osd').hidden && $('nav-osd').title === 'Keys & headset panel (Ctrl 0)');
     document.dispatchEvent(new KeyboardEvent('keydown',{key:'C',code:'KeyC',ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));
@@ -375,7 +433,7 @@ window.runWebSmoke = async function() {
     check('Each feature is one card or row: a switch, and its name with a short state that wraps, opening its page',ui.FEATURES.every(([key]) => { const row = $('feature-'+key), summary = $('featureSummary-'+key), name = summary.closest('.home-name'); return row.querySelector('input.switch[data-feature]') && name?.dataset.openPage && getComputedStyle(summary).whiteSpace === 'normal' && getComputedStyle(row.querySelector('input')).appearance === 'none' && summary.title.startsWith(summary.textContent) && !/^(On|Off) · /.test(summary.textContent); }));
     check('Dependency notes are short and only where they apply',[...document.querySelectorAll('#featureList .feature-note span')].every(n => n.textContent.length <= 40) && $('featureNotes-framegen').textContent === '' && $('featureNotes-boost').textContent === '');
     // Compact settings: segmented choices, short help with More, fold values, folded program lists, toggle lists, density.
-    { const SEGMENTED_S1 = ['quadViews','gaze','foveaSource','frameGen','frameGenFactor','frameGenPassThrough','fpsLimit','nvidiaFlowScale','flowPreset','boostDcsPriority'];
+    { const SEGMENTED_S1 = ['quadViews','gaze','foveaSource','frameGen','frameGenFactor','frameGenPassThrough','fpsLimit','frameGenHelmetSymbols','nvidiaFlowScale','flowPreset','boostDcsPriority'];
       const SEGMENTED = [...SEGMENTED_S1,'neuralStyle','dlssEdgeRepairLight','neuralDepth','boostPrefetch','eyeDistance','depthBoostMode','farDepthPreset','colorMode','panelGamut','gVisionMode','engineShaderCompileWorkers','cockpitSpace'];
       const radios = p => [...$('seg-'+p).querySelectorAll('[role=radio]')], segDiff = listDiff(SEGMENTED,ui.fields.filter(f => f.segments).map(f => f.path));
       check('Short choices are segmented buttons over their select, one per option in the same order'+segDiff,!segDiff && SEGMENTED.every(p => { const f = ui.fields.find(x => x.path === p), g = $('seg-'+p);
@@ -407,6 +465,62 @@ window.runWebSmoke = async function() {
         && (bg => radios('frameGenFactor').every(b => (b.getAttribute('aria-checked') === 'true') === (getComputedStyle(b).backgroundColor !== bg)))(getComputedStyle(radios('frameGenFactor').find(b => b.getAttribute('aria-checked') !== 'true')).backgroundColor));
       $('seg-frameGen').querySelector('[data-value=Nvidia]').click();
       check('Clicking a segment sets the profile and the select',ui.profile.frameGen === 'Nvidia' && $('input-frameGen').value === 'Nvidia' && radios('frameGen').filter(b => b.getAttribute('aria-checked') === 'true').map(b => b.dataset.value).join() === 'Nvidia');
+      { const path = 'frameGenHelmetSymbols', original = ui.profile[path], buttons = radios(path), hud = ui.profile.frameGenHudSymbology;
+        const row = $('setting-'+path), group = $('seg-'+path), card = row.closest('.card'), label = $('label-'+path);
+        const more = $('more-'+path), toggle = row.querySelector('.more-toggle'), reason = $('why-'+path);
+        const cost = 'Faster saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns.';
+        check('Helmet symbols is in Frame generation → Image quality',row.closest('.page') === $('page-framegen') &&
+          card.querySelector('.card-heading h2').textContent === 'Image quality' && !row.closest('details') && row.getClientRects().length && label.textContent === 'Helmet symbols');
+        const dot = getComputedStyle(buttons[0],'::after');
+        check('Helmet symbols labels, tooltips and visible Best default dot',buttons.map(b => b.textContent).join() === 'Best,Faster,Off' &&
+          buttons.map(b => b.title).join() === 'Best · default,Faster,Off' && group.querySelectorAll('.is-default').length === 1 &&
+          buttons[0].classList.contains('is-default') && dot.content !== 'none' && parseFloat(dot.width) > 0 && parseFloat(dot.opacity) > 0);
+        check('Helmet group has one name, three radios and readable help',group.getAttribute('role') === 'radiogroup' &&
+          group.getAttribute('aria-labelledby') === label.id && buttons.length === 3 && buttons.every(b => b.getAttribute('role') === 'radio') &&
+          ['help-','more-','why-'].every(prefix => group.getAttribute('aria-describedby').split(' ').includes(prefix+path)) &&
+          $('input-'+path).getAttribute('aria-hidden') === 'true' && $('input-'+path).tabIndex === -1);
+        toggle.click();
+        check('Helmet symbols More explains coverage, memory and Off',toggle.getAttribute('aria-expanded') === 'true' && !more.hidden &&
+          $('help-'+path).textContent === 'Reduces double images during head turns with Sharp HUD on or off.' &&
+          more.textContent === 'Best covers the whole sharp area of Quad Views. '+cost+' Off restores the 0.7.7 behavior.');
+        toggle.click();
+        buttons[0].click(); buttons[0].focus();
+        for (const [key,index] of [['ArrowLeft',2],['Home',0],['ArrowRight',1],['End',2]]) {
+          document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+          check('Helmet keyboard '+key+' moves focus, checked state and the single Tab stop',document.activeElement === buttons[index] &&
+            ui.profile[path] === buttons[index].dataset.value && buttons.every((b,i) => b.tabIndex === (i===index ? 0 : -1) && b.getAttribute('aria-checked') === String(i===index)));
+        }
+        buttons[1].click(); ui.navigate('guide');
+        const guide = [...$('featureGuide').querySelectorAll('article')].filter(a => a.querySelector('h3')?.textContent === 'Helmet symbols');
+        check('Helmet guide matches the setting and mentions both Sharp HUD states',guide.length === 1 && guide[0].classList.contains('on') &&
+          guide[0].querySelector('.guide-lead').textContent === 'Fewer double images on helmet displays such as the Apache’s IHADSS.' &&
+          guide[0].querySelector('.guide-expect').textContent === 'Best covers the whole sharp area of Quad Views. Off restores the 0.7.7 behavior.' &&
+          [...guide[0].querySelectorAll('.guide-meta p')].map(p => p.textContent).join('|') === cost+'|Frame generation with Sharp HUD on or off.');
+        const paragraph = userGuide.replaceAll('**','').split(/\r?\n\s*\r?\n|\r?\n- /).find(p => p.includes('The Helmet symbols setting reduces double images'));
+        check('Packaged user guide agrees with Helmet symbols and More',paragraph?.includes('Sharp HUD on or off') &&
+          paragraph.includes('Best (default)') && paragraph.replace(' (default)','').replace(/\s+/g,' ').includes(more.textContent) &&
+          !paragraph.includes('not covered'));
+        guide[0].querySelector('[data-guide-page]').click();
+        check('Helmet guide opens the correct page',!$('page-framegen').hidden && row.getClientRects().length);
+        for (const sharp of [true,false]) {
+          const before = ui.profile[path]; edit('frameGenHudSymbology',sharp);
+          check('Sharp HUD '+(sharp?'on':'off')+' keeps Helmet symbols available and unchanged',buttons.every(b => !b.disabled) && ui.profile[path] === before);
+          for (const b of buttons) { b.click(); check('Helmet symbols selects '+b.dataset.value+' with Sharp HUD '+(sharp?'on':'off'),ui.profile[path] === b.dataset.value && ui.profile.frameGenHudSymbology === sharp); }
+        }
+        const available = ui.fields.find(f => f.path === path).condition;
+        const override = {...ui.profile,frameGenHelmetSymbologyOff:true};
+        check('The profile override only disables helmet correction without Sharp HUD',!available(override) && available({...override,frameGenHudSymbology:true}));
+        edit('frameGenHudSymbology',hud);
+        const disabled = () => buttons.every(b => b.disabled && b.tabIndex === -1) && group.getAttribute('aria-disabled') === 'true';
+        edit('frameGen','Off'); buttons[0].click();
+        check('Helmet choice waits with a reason while frame generation is off',disabled() && ui.profile[path] === 'Off' &&
+          [...card.querySelectorAll('.why')].some(w => w.getClientRects().length && w.textContent === 'Choose a Frame generation method to change these.'));
+        edit('frameGen','FidelityFx'); check('FidelityFX keeps the choice',ui.profile[path] === 'Off' && buttons.every(b => !b.disabled));
+        ui.profile.desktop = true; ui.invalidate(); ui.navigate('framegen');
+        check('Desktop hides VR pages and the disabled helmet control explains why',disabled() && $('page-framegen').hidden && $('nav-framegen').hidden &&
+          !reason.hidden && reason.textContent === 'Available in VR.');
+        ui.profile.desktop = false; ui.invalidate(); ui.navigate('framegen');
+        edit('frameGen','Nvidia'); edit(path,original); }
       { const group = radios('frameGenFactor'), from = group.find(b => b.getAttribute('aria-checked') === 'true'), next = group[(group.indexOf(from)+1) % group.length];
         from.focus(); from.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
         check('Arrow keys move a segmented choice and its focus, with one Tab stop in the group',String(ui.profile.frameGenFactor) === next.dataset.value && document.activeElement === next && group.filter(b => b.tabIndex === 0).length === 1 && next.tabIndex === 0); }
@@ -448,7 +562,7 @@ window.runWebSmoke = async function() {
         check('A folded program list cannot be opened while a command runs',locked && !sum.disabled && !$('listsum-freeVramApps').disabled && $('input-boostBackgroundApps').hidden); }
       { const list = p => $('setting-'+p).parentElement;
         check('Runs of simple switches share one compact toggle list',list('quadSaccadeLead').classList.contains('toggle-list') && ['quadSaccadeTail','quadGazeStabilize','quadLostGazeEase'].every(p => list(p) === list('quadSaccadeLead')) && list('quadSaccadeLead').parentElement === $('setting-quadSaccadeLead').closest('details') && !$('setting-quadTurbo').closest('details')
-          && list('engineWaterSkip').classList.contains('toggle-list') && ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineIdleEffectSkip'].every(p => list(p) === list('engineWaterSkip')) && list('engineWaterSkip').parentElement === $('setting-engineWaterSkip').closest('details')
+          && list('engineWaterSkip').classList.contains('toggle-list') && ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineShadowCache','engineIdleEffectSkip'].every(p => list(p) === list('engineWaterSkip')) && list('engineWaterSkip').parentElement === $('setting-engineWaterSkip').closest('details')
           && list('showOverlay').classList.contains('toggle-list') && ['diagnosticRecorder','diagnosticFrameRecords'].every(p => list(p) === list('showOverlay')) && list('showOverlay').parentElement === $('setting-showOverlay').closest('details'));
         const parts = [...ui.ENGINE_PARTS,'boostPrefetch','engineBeeps'];
         check('The individual engine optimizations share one toggle list inside their fold',list('engineGBufferRecorder').classList.contains('toggle-list') && parts.every(p => list(p) === list('engineGBufferRecorder')) && list('engineGBufferRecorder').parentElement === $('setting-engineGBufferRecorder').closest('details')); }
@@ -460,9 +574,9 @@ window.runWebSmoke = async function() {
         const onParts = ui.ENGINE_PARTS.filter(k => ui.profile[k]).length + (ui.profile.boostPrefetch === 'Skip' ? 1 : 0);
         check('The DLSS 5 corrections fold counts the settings away from their defaults, and the engine fold its parts',/^(All at defaults|\d+ changed)$/.test(nv) && nv2 !== nv && /^(All at defaults|\d+ changed)$/.test(nv2)
           && $('neuralAdvanced').querySelector(':scope > summary > .fold-value').textContent === nv && engineFold.textContent === `${onParts} of ${ui.ENGINE_PARTS.length + 1} on`); }
-      { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, gpu = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'].filter(k => ui.profile[k]).length;
+      { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, gpu = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'].filter(k => ui.profile[k]).length;
         const tracked = ui.profile.quadViews === 'QuadViewsFoveated' && !ui.profile.quadViewsLayerDirectory && ui.profile.gaze === 'EyeTracked', gaze = ['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase'].filter(k => ui.profile[k]).length;
-        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of ${ui.profile.developerOptions || ui.profile.engineShadowCache ? 7 : 6} on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
+        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of ${6 + (ui.profile.developerOptions || ui.profile.engineShadowCache ? 1 : 0) + (ui.profile.developerOptions || ui.profile.engineTreeCull ? 1 : 0)} on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
       { const keys = ['engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull'];
         const fold = $('setting-engineCpuOptInflate').closest('details'), value = fold.querySelector('.fold-value');
         const before = {engine:ui.profile.engineOptimizations, audio:ui.profile.binauralAudio, inflate:ui.profile.engineCpuOptInflate, cull:ui.profile.engineCpuOptSoundCull};
@@ -539,9 +653,9 @@ window.runWebSmoke = async function() {
       // GPU savings: the two that change the image (off by default) first, then the exact ones, each saying so in its
       // visible line.
       { const fold = $('setting-engineShadowCache').closest('details'), order = [...fold.querySelectorAll('.setting')].map(e => e.id.slice(8));
-        const exact = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid'];
+        const exact = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid'];
         check('GPU savings: Cache distant shadows and Skip hidden water first, the exact ones after, each saying it keeps the same image',
-          order.join() === 'engineShadowCache,engineWaterSkip,engineFastShaderPaths,engineBillboardSpread,engineBillboardPack,engineAsubGpuGrid,engineIdleEffectSkip'
+          order.join() === 'engineShadowCache,engineWaterSkip,engineFastShaderPaths,engineBillboardSpread,engineBillboardPack,engineTreeCull,engineAsubGpuGrid,engineIdleEffectSkip'
           && exact.every(k => $('help-'+k).textContent.includes('with the same image')) && $('help-engineIdleEffectSkip').textContent.includes('changes nothing on screen')
           && $('help-engineBillboardSpread').textContent.includes('shadows')); }
       { const cards = ['engineControls','pupilControls','stabilityControls','farDepthControls','panelControls','packageCard','updatesCard','dlssFocusCard'];
@@ -704,7 +818,7 @@ window.runWebSmoke = async function() {
       sw().click(); const flipped = Boolean(ui.profile.binauralAudio) === !audioWas && $('input-binauralAudio').checked === !audioWas && sw().checked === !audioWas;
       sw().click(); check('Audio\'s switch on Home changes the same setting as its page, both ways',flipped && Boolean(ui.profile.binauralAudio) === audioWas && $('input-binauralAudio').checked === audioWas); }
     { const rail = [...$('navigation').children].map(e => e.classList.contains('rail-group') ? '|'+e.textContent : e.id.replace('nav-','')).join(' ');
-      check('The rail has Home\'s groups in Home\'s order'+' ('+rail+')',rail === 'overview presets guide |Performance engine boost |Image foveation dlss framegen |In the headset pupil visual audio osd |Setup setup diagnostics |Help support recovery' && $('nav-overview').textContent.startsWith('Home')); }
+      check('The rail has Home\'s groups in Home\'s order'+' ('+rail+')',rail === 'overview presets guide |Performance engine boost |Image foveation dlss framegen |In the headset pupil visual audio osd |Setup setup addons diagnostics |Help support recovery' && $('nav-overview').textContent.startsWith('Home')); }
     { // Under the Image steps: what reaches the headset (round 8 review 4, 5), in known states.
       const out = $('homeOutput'), saved = JSON.stringify(ui.profile), savedInventory = ui.state.inventory, savedRunning = ui.state.dcsRunning, savedApplied = ui.state.appliedDraft, savedRefresh = ui.state.headsetRefresh;
       const base = {...JSON.parse(saved), desktop:false, refreshFromHeadset:false, headsetRefreshHz:90, fpsLimit:'Custom', renderedFpsCap:45, frameGen:'Nvidia', frameGenFactor:2, frameGenAdaptiveCadence:false};
@@ -764,6 +878,14 @@ window.runWebSmoke = async function() {
       check('The Coverage preview and Home name the preset and its focus size',$('coverageDetail').textContent === 'Pimax preset Balanced · focus 31% × 32% of the view' && $('coverageFocus').textContent.startsWith('Focus 31% × 32%') && $('featureSummary-quad').textContent.endsWith('Pimax Balanced · focus 31% × 32%'));
       ui.profile.gaze = 'Fixed'; show();
       check('With a fixed focus the preset has its larger size, the one measured without eye tracking',ui.effectiveFovea(ui.profile).w === .4573 && ui.effectiveFovea(ui.profile).h === .4546 && $('pimaxFocusSize').textContent === 'Focus area: 46% × 45% of the view, with a fixed focus.' && $('coverageDetail').textContent === 'Pimax preset Balanced · focus 46% × 45% of the view');
+      // The Quest 3's tall focus area on a narrow view, and taller ones: the focus and periphery labels never touch.
+      { const conv = ui.state.pimax.converted, at = [conv.fixedWidth,conv.fixedHeight];
+        ui.navigate('foveation');
+        const touching = [.45,.6,.75,.9,1].filter(h => { Object.assign(conv,{fixedWidth:.55,fixedHeight:h}); show();
+          const a = $('coverageFocus').getBoundingClientRect(), b = $('coveragePeriphery').getBoundingClientRect();
+          return !a.width || !b.width || (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); });
+        check('The Coverage preview\u2019s labels do not overlap at any focus height',touching.length === 0,touching.join(', '));
+        [conv.fixedWidth,conv.fixedHeight] = at; show(); }
       ui.profile.gaze = gazeBefore;
       Object.assign(ui.state.pimax,{preset:true,presetName:'Off',level:-1,quadViewsOff:true,short:'Quad View Off',presetNote:'Off: own values.',converted:saved.converted}); show();
       check('Quad View Off in Pimax still uses this profile\u2019s own values',!ui.effectiveFovea(ui.profile).pimax && !$('pimaxFocusSize') && box.textContent.includes('Off: own values.'));
@@ -1105,14 +1227,41 @@ window.runWebSmoke = async function() {
       await set({engineOptimizations:false,engineBillboardSpread:true}); const needsEngine = String(why()).includes('Turn on Engine Optimizations');
       check('Packed distant trees needs Faster distant trees and Engine Optimizations, and says which',usable && needsSpread && needsEngine);
       await set(before); }
-    // VectorXR head rotation: off by default, on the DCS & headset page with the headset software; kept on, its Checks
-    // lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
-    { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation');
-      check('Keep VectorXR head rotation starts off, on the DCS & headset page',!ui.profile.keepVectorXrHeadRotation && f.page === 'setup' && Boolean($('headsetControls').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
+    // VectorXR head rotation: off by default, on the VR add-ons page, shown only with VectorXR found (or while it is on);
+    // kept on, its Checks lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
+    { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation'), addOnsBefore = ui.state.addOns;
+      ui.state.addOns = []; ui.invalidate();
+      check('Keep VectorXR head rotation is hidden without VectorXR',f.hide(ui.profile) && f.element.hidden && f.hide({...ui.profile,keepVectorXrHeadRotation:false}) && !f.hide({...ui.profile,keepVectorXrHeadRotation:true}));
+      ui.state.addOns = [{name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}]; ui.invalidate();
+      check('and shown when VectorXR is found',!f.hide(ui.profile) && !f.element.hidden);
+      check('Keep VectorXR head rotation starts off, on the VR add-ons page',!ui.profile.keepVectorXrHeadRotation && f.page === 'addons' && Boolean($('page-addons').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
       edit('keepVectorXrHeadRotation',true); await ui.run('refresh');
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
-      edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation); }
+      edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation);
+      ui.state.addOns = addOnsBefore; ui.invalidate(); }
+    // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in
+    // layersOffForDcs by layer name, empty again when the last one is turned back on.
+    { const was = ui.state.addOns, before = ui.profile.layersOffForDcs;
+      ui.state.addOns = []; ui.invalidate();
+      check('VR add-ons: none found says so, with no number in the rail',$('addOnList').textContent.includes('None found') && $('navState-addons').hidden);
+      ui.state.addOns = [{name:'XR_APILAYER_FREDEMMOTT_OpenKneeboard',title:'OpenKneeboard',note:'Works alongside these settings.',state:'ok',canTurnOff:true},
+        {name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Does not work with Quad Views.',state:'warn',canTurnOff:true},
+        {name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}];
+      ui.profile.layersOffForDcs = []; ui.invalidate();
+      const rows = [...$('addOnList').querySelectorAll('.addon-row')], box = name => $('addOnList').querySelector(`input[data-off="${name}"]`);
+      check('Other VR add-ons: a line each, a switch only where it can be turned off',rows.length === 3 && rows[1].classList.contains('warn') && Boolean(box('XR_APILAYER_MBUCCHIA_toolkit')) && !box('XR_APILAYER_DIENERTECH_VECTORXR') && !box('XR_APILAYER_MBUCCHIA_toolkit').checked);
+      check('The rail counts them and marks the one that needs a look',!$('navState-addons').hidden && $('navState-addons').textContent === '3' && $('navState-addons').classList.contains('warn'));
+      const toolkit = box('XR_APILAYER_MBUCCHIA_toolkit'); toolkit.checked = true; toolkit.dispatchEvent(new Event('change',{bubbles:true}));
+      check('Off for DCS goes into the profile by layer name',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
+      let again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-addons').classList.contains('warn'));
+      // Through the app and back: the draft keeps the choice (the backend's list replaces the injected one).
+      await ui.run('refresh'); check('The choice survives a round trip through the app',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
+      ui.state.addOns = [{name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Off for DCS. Other games keep it.',state:'info',canTurnOff:true}]; ui.invalidate();
+      again = box('XR_APILAYER_MBUCCHIA_toolkit'); again.checked = false; again.dispatchEvent(new Event('change',{bubbles:true}));
+      check('Back on: the list is empty again, as a new profile has it',Array.isArray(ui.profile.layersOffForDcs) && ui.profile.layersOffForDcs.length === 0);
+      check('A new profile has the empty list',Array.isArray(before));
+      ui.profile.layersOffForDcs = before; ui.state.addOns = was; ui.invalidate(); await ui.run('refresh'); }
     // Foveated frame generation: greyed out with its reason where it cannot run; left on there, the switch stays usable
     // and Checks says that it does not run.
     { const before = JSON.parse(JSON.stringify(ui.profile)), f = ui.fields.find(x => x.path === 'frameGenFoveated');
@@ -1334,7 +1483,7 @@ window.runWebSmoke = async function() {
       check('The status card reads the module\'s log (no module in this fixture: not installed)',ui.audioStatus && $('audioStatus').querySelector('.engine-state b').textContent.length > 0 && $('audioToggleNow').disabled);
       check('Checks list no audio problem for the generic ears',!ui.state.issues.some(i => i.code.startsWith('audio-') && i.severity === 'Error')); }
     // The page area never scrolls sideways (the document itself cannot: the area clips it, so it is measured here).
-    { const wide = []; for (const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','audio','osd','boost','engine','setup','diagnostics','support','recovery']) { ui.navigate(id); await sleep(40); const area = $('scrollArea'), limit = area.getBoundingClientRect().right;
+    { const wide = []; for (const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','audio','osd','boost','engine','setup','addons','diagnostics','support','recovery']) { ui.navigate(id); await sleep(40); const area = $('scrollArea'), limit = area.getBoundingClientRect().right;
         if (area.scrollWidth > area.clientWidth) wide.push(id+' +'+(area.scrollWidth - area.clientWidth)+' '+[...area.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > limit + 1).slice(0,2).map(e => e.tagName+'#'+e.id).join(',')); }
       check('No page scrolls sideways'+(wide.length ? ' ('+wide.join('; ')+')' : ''),!wide.length); }
     ui.navigate('overview'); check('No fixture change remains',ui.state.originals.count === 0 && !ui.state.launchReady);

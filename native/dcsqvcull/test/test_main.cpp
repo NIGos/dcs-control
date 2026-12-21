@@ -8,6 +8,8 @@ static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo
 #include <cassert>
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
+#include <fstream>
+#include <iterator>
 #include <thread>
 
 namespace {
@@ -641,6 +643,7 @@ struct NgBuildPin {
 #include "empty_skip_test.h"  // empty terrain buckets: region proof soundness, Inside(), skip gate, live dumps (SKIP when absent)
 #include "empty_skip_live_test.h"  // [RtMeasure] EmptySkip glue: hook decision on a fake manager, learning, arming, verify latches, DCS build check
 #include "empty_skip2_test.h"  // [RtMeasure] EmptySkip2: caller gate, exact locations, signatures, write watch (WARP), read-back latches, R33
+#include "shader_source_test.h"  // DCS's own compiled shaders for the tests: live cache, QV_META2_DIR, the shipped map caches
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
 #include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
 #include "empty_oracle_test.h"  // empty indirect draws (L2 step 1): the proof on DCS's Parse kernels, the read-only live check
@@ -657,6 +660,9 @@ struct NgBuildPin {
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "cb_share_test.h"  // [Suite] CbShareCount: constant uploads repeated in a frame, their price (QV_CBSHARE_ONLY=1)
+#include "tree_cull_observe_test.h"  // [D3D] TreeCull: the observer of the distant trees' compute cull (QV_TCULL_ONLY=1: only these)
+#include "tree_cull_test.h"  // ... and the lever on it (QV_TCULL_ONLY=1; QV_TCULL_GPU=1: on the GPU)
+#include "tree_cull_perf_test.h"  // the price of its checks on the GPU's driver (QV_TCULL_PERF=1, under the exclusive quiet lock)
 #include "frame_budget_test.h"  // [Log] FrameBudget: buckets, residual, line, guard (QV_DIAG_ONLY=1; QV_BUDGET_PERF=1 cost)
 #include "contract_test.h"  // [Contract] frame contract: views, passes, content time, events, block (QV_CONTRACT_ONLY=1; QV_CONTRACT_PERF=1 cost)
 #include "payload_hygiene_test.h"  // payload hygiene: RtLeanOff 16384 / 32768, recorder pool, log writer, audio ini, module scan (QV_PHYG_ONLY=1: only these)
@@ -957,6 +963,26 @@ int main(int argc, char** argv) {
   if (getenv("QV_DIAG_ONLY") || getenv("QV_BBOX_PERF") || getenv("QV_BUDGET_PERF")) {  // [Diag] field instruments and [Log] FrameBudget (QV_BBOX_PERF / QV_BUDGET_PERF: also their cost)
     diagtest::Run();
     fbtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TCULL_PERF")) {
+    tcullperf::Run();
+    return 0;
+  }
+  if (const char* real = getenv("QV_TCULL_REAL")) {
+    tculltest::RunLeverReal(real, getenv("QV_TCULL_REAL_WARP") != nullptr);
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TCULL_GPU")) {
+    tculltest::RunLeverGpu();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TCULL_ONLY")) {  // [D3D] TreeCull: the observer and the lever
+    tculltest::Run();
+    tculltest::RunLever();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2179,6 +2205,28 @@ int main(int argc, char** argv) {
         const bool reread = g_iniReloads.load() == r7 + 1 && g_colorCfg.mode == 2;
         Check(lk != INVALID_HANDLE_VALUE && before && kept && reread,
               "D3: an unreadable ini at a reload keeps the last settings; read again at the next tick");
+        // 8. The same at the start: no engine optimization by the keys' defaults.
+        const int tries = g_iniStartTries;
+        g_iniStartTries = 2;
+        lk = CreateFileW(iniPath, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        LoadConfig(true);
+        const bool engineStaysOut = g_perceptionOnly.load() && !g_cfg.shadowInst;
+        if (lk != INVALID_HANDLE_VALUE) CloseHandle(lk);
+        LoadConfig(true);
+        g_iniStartTries = tries;
+        Check(lk != INVALID_HANDLE_VALUE && engineStaysOut && !g_perceptionOnly.load() && g_cfg.shadowInst,
+              "an ini that cannot be read at the start: the engine's optimizations stay out; read as usual otherwise");
+        // 9. During a benchmark nothing of the configuration moves; the change is read when it has ended.
+        writeIni("[Prefetch]\nMode=off\n[Model]\nShadowInstancing=0\n");
+        bumpIni();
+        const uint64_t r9 = g_iniReloads.load();
+        g_benchRunningFlag = true;
+        LoadConfig(false);
+        const bool held = g_cfg.shadowInst && g_iniReloads.load() == r9;
+        g_benchRunningFlag = false;
+        LoadConfig(false);
+        Check(held && !g_cfg.shadowInst && g_iniReloads.load() == r9 + 1,
+              "an ini change during a benchmark is read after it, the configuration unchanged until then");
       }
       // Dev mode: [Dev] IniPath replaces the deployed ini, and is watched too.
       {
@@ -2838,6 +2886,7 @@ int main(int argc, char** argv) {
     diagtest::Run();
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
+  if (QvGroup("tculltest")) tculltest::Run(), tculltest::RunLever();   // [D3D] TreeCull: the distant trees' compute cull, observer and lever
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)

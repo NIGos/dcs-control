@@ -53,6 +53,7 @@ LaunchSafety.CurrentJob = () => default; // never the job object the test runner
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
 DcsProcess.InstancesProvider = () => []; // nor the stuck watch's list of judged DCS processes (review 07 tests set the real reader over a fake list)
 DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (HardwareTests set fake ones)
+OwnQuadTurbo.UserSettingsProvider = () => Path.Combine(root, "no-quad-views/settings.cfg"); // nor its Quad Views settings
 VectorXr.ConfigPathProvider = () => Path.Combine(root, "no-vectorxr/settings.json"); // never the build machine's VectorXR settings
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
 Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
@@ -224,6 +225,59 @@ Test("Panel color correction is written only with a color mode and only when set
     Require(!ConfigurationWriters.DcsQvCull(new VrProfile { PanelGamut = 1 }).Contains("PanelGamut"), "no color mode: nothing to correct");
     Require(ProfileValidation.Validate(fix with { PanelGamut = 3 }).Any(i => i.Severity == IssueSeverity.Error), "out of range");
 });
+Test("Helmet symbols: migration, export, headset choices and byte-identical Off", () =>
+{
+    var service = new ControlService(root, Path.Combine(root, "helmet/state"));
+    var file = Make("helmet/flight.json", """{"schemaVersion":1,"id":"old","name":"Old","frameGen":"Nvidia"}""");
+    var old = service.LoadProfile(file, imported: true);
+    Require(old.FrameGenHelmetSymbols == HelmetSymbols.Best && JsonData.ProfileNode(old)["frameGenHelmetSymbols"]!.GetValue<string>() == "Best");
+    Require(ProfilePresets.All.All(p => p.FrameGenHelmetSymbols == HelmetSymbols.Best));
+    Require(ProfileValidation.Validate(old with { FrameGenHelmetSymbols = (HelmetSymbols)99 }).Any(i => i.Code == "framegen-helmet-symbols"));
+    static string Hash(string ini) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(ini)));
+    foreach (var choice in Enum.GetValues<HelmetSymbols>())
+    {
+        var saved = old with { FrameGenHelmetSymbols = choice };
+        service.SaveProfile(saved, file);
+        var plan = PacingFixture("helmet-" + choice, saved).Plan;
+        var json = Encoding.UTF8.GetString(plan.Files.Single(x => x.Path.EndsWith("profile.json")).Content);
+        // 0.7.7 refuses a key it does not know: the applied profile and an export name the choice only when it is not the default.
+        Require(json == File.ReadAllText(file) && json.Contains("frameGenHelmetSymbols") == (choice != HelmetSymbols.Best) &&
+            JsonData.Deserialize<VrProfile>(json) == saved, "Export and reproducible profile keep the choice, and 0.7.7 opens them with Best");
+        Require(!plan.LaunchEnvironment.ContainsKey("DCSVR_HELMET_HOTKEY"));
+        Require(service.LoadProfile(file, keepDeveloper: false, imported: true, current: old with { FrameGenHelmetSymbols = HelmetSymbols.Off }).FrameGenHelmetSymbols == choice);
+        Require(JsonData.Deserialize<VrProfile>($"{{\"frameGenHelmetSymbols\":\"{choice}\"}}").FrameGenHelmetSymbols == choice);
+        foreach (var method in new[] { FrameGeneration.Nvidia, FrameGeneration.FidelityFx })
+        foreach (var hud in new[] { false, true })
+        {
+            var p = new VrProfile { FrameGen = method, FrameGenHelmetSymbols = choice, FrameGenHudSymbology = hud };
+            var text = ConfigurationWriters.Ofxr(p);
+            var ini = IniFile.Parse(text);
+            var engineText = ConfigurationWriters.DcsQvCull(p);
+            var engine = IniFile.Parse(engineText);
+            Require(engine["Perception.SymbologyExport"] == "1");
+            Require(engine.GetValueOrDefault("Perception.SymbologyHelmetOnly") == (hud ? null : "1"));
+            Require(ini["ofxr.hud_symbology"] == "1");
+            Require(ini.GetValueOrDefault("ofxr.hud_helmet_whole") == (choice == HelmetSymbols.Off ? null : choice == HelmetSymbols.Best ? "1" : "0"));
+            Require(ini.GetValueOrDefault("ofxr.hud_helmet_pair_relative") == (choice == HelmetSymbols.Off ? null : "1"));
+            if (choice != HelmetSymbols.Off) continue;
+            // UTF-8 bytes from the unmodified 9c0dced3 writers, before the profile setting.
+            Require(Hash(text) == (method == FrameGeneration.Nvidia
+                ? "710FBA9518556B29C3486D95BAC36D5E78E9941CF56222F9D2C6D5B929E23AAB"
+                : "42238739A53B5A05C36820EA50BCC2439207F2F633C6252983D1FCBF01108C3D"));
+            // 0.7.7 chooses one or three ShadowRecorderHelpers according to the CPU count.
+            var expectedEngine = (Environment.ProcessorCount <= 8, hud) switch
+            {
+                (true, true) => "CAA1A3358336BE3199F5A95F818EB2286C71A0A1624E54A0C93A5E085B554DDE",
+                (true, false) => "2F9FCFE65CF325C29830C9974FAB2D578669FDA763AF718DC87FBE04C0E246FD",
+                (false, true) => "FD9EA7B16466D02A8A218B7CAF9972E4293361FE715DCD4E0C4D09A3293E891A",
+                (false, false) => "BA74F8770FFB85DF83F8E88A3F465D7E317BCADACBBF79728B6E01B101AAAEE3"
+            };
+            Require(Hash(engineText) == expectedEngine, "Off must keep the original engine INI bytes");
+        }
+    }
+    foreach (var p in new[] { new VrProfile(), old with { Desktop = true }, old with { FrameGenHelmetSymbologyOff = true } })
+        Require(!ConfigurationWriters.Ofxr(p).Contains("hud_helmet_"));
+});
 Test("OFXR per-frame records only on request, with a larger log", () =>
 {
     var off = ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia });
@@ -327,9 +381,9 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
     string[] newSince070 = ["binauralAudio", "binauralHrtf", "headCircumferenceCm", "binauralLateHeadTracking", "binauralNearField", "binauralMaxObjects",
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
-        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff",
+        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols",
         "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
-        "frameGenModeKey"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
+        "frameGenModeKey", "layersOffForDcs"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
     var strict070 = new System.Text.Json.JsonSerializerOptions
     {
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -353,7 +407,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
         DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
         QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true,
-        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, FrameGenModeKey = "120:0" };
+        DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, FrameGenModeKey = "120:0", LayersOffForDcs = ["XR_APILAYER_MBUCCHIA_toolkit"] };
     var written = JsonData.Serialize(changed);
     var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
     Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(8).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
@@ -544,6 +598,16 @@ Test("Leftovers: DCS Control's files without a record go, the pilot's chained dx
     var module = Path.Combine(f.SavedGames, "Scripts/DcsQvCull");
     Require(File.Exists(Path.Combine(module, "report_1.txt")) && !Directory.Exists(Path.Combine(module, "payload")) && !File.Exists(Path.Combine(module, "DcsQvCull.ini")), "An unknown file keeps its folder; the emptied payload folder goes");
     Require(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Count == 0, "A second pass finds nothing");
+});
+Test("Leftovers: the empty menu scene of a development build of Unload menu hangar goes too; a scene of the pilot's stays", () =>
+{
+    var f = LeftoverFixture("menu-scene");
+    var scene = Path.Combine(f.SavedGames, "Scripts", "DcsQvCull", ConfigurationWriters.EmptyMenuScene);
+    AtomicFile.WriteText(scene, "-- my own scene");
+    Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Any(l => l.Path == scene), "not ours");
+    AtomicFile.WriteText(scene, ConfigurationWriters.EmptyMenuSceneMark + ": the VR menu's scene while a mission runs, without models.\n");
+    Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [scene]).Any(l => l.Path == scene), "recorded: the record's");
+    Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []), _ => { }).Count == 0 && !File.Exists(scene), "removed");
 });
 Test("Leftovers: a Cheeky, ReShade or file the pilot installed, and anything the record lists, is never a leftover", () =>
 {
@@ -3163,8 +3227,8 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     Require(Files(none).SequenceEqual(Files(none with { EngineOptimizations = false })) && Ini(none) is null && !Files(none).Any(f => f.StartsWith(hook + "|", StringComparison.Ordinal)),
         "no hook, loader, payload or ini: " + string.Join(", ", Files(none)));
     // Each part alone needs the module, with the optimizations running (PerceptionOnly=0); so do the prefetch fix, both modes.
-    // Two parts do something only with another (round 7 M2): written 0 alone, so alone they are nothing to run.
-    var needs = new Dictionary<string, string> { [nameof(VrProfile.EngineBillboardPack)] = nameof(VrProfile.EngineBillboardSpread), [nameof(VrProfile.EngineTaskQueueClock)] = nameof(VrProfile.EngineShaderTimeCache) };
+    // One part does something only with another (round 7 M2): written 0 alone, so alone it is nothing to run.
+    var needs = new Dictionary<string, string> { [nameof(VrProfile.EngineBillboardPack)] = nameof(VrProfile.EngineBillboardSpread) };
     foreach (var (part, partner) in needs)
     {
         var alone = With(none, typeof(VrProfile).GetProperty(part));
@@ -3326,6 +3390,39 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
     var withVxr = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(issue with { KeepVectorXrHeadRotation = true },
         inventory with { Layers = [new("HKLM", vxrManifest, true, VectorXr.LayerName, Path.Combine(Path.GetDirectoryName(vxrManifest)!, "layer.dll"), true)] }, Path.Combine(root, "own-qv/managed-vxr"));
     Require(Chain(withVxr) == VectorXr.LayerName && withVxr.LaunchEnvironment[OwnQv] == "1", "VectorXR kept: " + Chain(withVxr));
+
+    // VectorXR's own Quadviews, on for DCS in its app (GitHub #82): DCS's option on, and the pilot's own install off, so one provider runs.
+    var vxrDll = Path.Combine(Path.GetDirectoryName(vxrManifest)!, "layer.dll");
+    var ownQvDll = Make("own-qv/installed/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "the pilot's own build");
+    var ownQvManifest = Make("own-qv/installed/openxr-api-layer.json", File.ReadAllText(vxrManifest).Replace(VectorXr.LayerName, DeploymentPlanner.QuadViewsLayerName).Replace("layer.dll", "XR_APILAYER_MBUCCHIA_quad_views_foveated.dll"));
+    var bothInventory = inventory with { Layers = [new("HKLM", ownQvManifest, true, DeploymentPlanner.QuadViewsLayerName, ownQvDll, true), new("HKLM", vxrManifest, true, VectorXr.LayerName, vxrDll, true)] };
+    var vxrProfile = issue with { KeepVectorXrHeadRotation = true };
+    var noConfig = VectorXr.ConfigPathProvider;
+    static string VxrSettings(bool quad) => "{\"version\":3,\"applications\":[{\"id\":\"dcs\",\"match\":{\"exe\":\"DCS.exe\"}}],\"modules\":{\"pivotxr\":{\"enabled\":true},\"quadviews\":{\"enabled\":" + (quad ? "true" : "false") + "}}}";
+    try
+    {
+        foreach (var quad in new[] { true, false })
+        {
+            var config = Make($"own-qv/vxr/settings-{quad}.json", VxrSettings(quad)); VectorXr.ConfigPathProvider = () => config;
+            Require(VectorXr.RunsQuadViews(vxrProfile, bothInventory) == quad, "VectorXR Quadviews " + quad);
+            var built = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(vxrProfile, bothInventory, Path.Combine(root, "own-qv/managed-vxrquad" + quad));
+            Require(Chain(built).Contains(VectorXr.LayerName) && Chain(built).Contains(DeploymentPlanner.QuadViewsLayerName) == !quad, $"one provider with VectorXR Quadviews {quad}: " + Chain(built));
+            Require(built.LaunchEnvironment.GetValueOrDefault(OwnQv) == "1", "the registered own Quad Views off");
+            Require(!built.Files.SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "false"), "DCS's option is never turned off under a provider");
+            var checks = VectorXr.Checks(vxrProfile, bothInventory).ToArray();
+            Require(checks.Any(c => c.Id == "vectorxr-quad" && c.State == CheckState.Pass) == quad && !checks.Any(c => c.Id == "vectorxr-modules"), "Checks says who does quad views");
+        }
+        var on = Make("own-qv/vxr/settings-on.json", VxrSettings(true)); VectorXr.ConfigPathProvider = () => on;
+        var offOptions = Make("own-qv/vxr/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = false,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
+        var turnedOn = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(vxrProfile, bothInventory with { OptionsPath = offOptions }, Path.Combine(root, "own-qv/managed-vxrquad-option"));
+        Require(turnedOn.Files.SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "true"), "an option left off by 0.7.6 or 0.7.7 is turned on");
+        // Where it would stack, or DLSS needs stereo: as before, with the warning.
+        foreach (var other in new[] { vxrProfile with { QuadViews = QuadProvider.QuadViewsFoveated }, vxrProfile with { FoveatedDlss = true } })
+            Require(!VectorXr.RunsQuadViews(other, bothInventory) && VectorXr.Checks(other, bothInventory).Any(c => c.Id == "vectorxr-modules" && c.Detail.Contains("Quadviews")), "stacking is still warned about");
+        Require(!VectorXr.RunsQuadViews(issue, bothInventory) && !VectorXr.RunsQuadViews(vxrProfile with { Desktop = true }, bothInventory), "VectorXR not kept, Optimizations only");
+        Require(VectorXr.Checks(vxrProfile with { FrameGen = FrameGeneration.Nvidia }, bothInventory).Any(c => c.Id == "vectorxr-quad" && c.State == CheckState.Manual), "with frame generation a note");
+    }
+    finally { VectorXr.ConfigPathProvider = noConfig; }
     // A Quad Views provider picked in the profile runs alone: bundled (it sets the variable itself) and Pimax's own, also
     // with none of our layers.
     var pimaxNative = Build(issue with { QuadViews = QuadProvider.PimaxNative });
@@ -3370,7 +3467,7 @@ Test("GitHub #65: with Quad Views off, the pilot's own registered Quad Views is 
     string QvManifest(bool canDisable) => "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_quad_views_foveated\",\"library_path\":\".\\\\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\""
         + (canDisable ? ",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated\"" : "") + "}}";
     var qvManifest = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/openxr-api-layer.json", QvManifest(true));
-    var settings = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/settings.cfg", "peripheral_multiplier=0.4\n");
+    var settings = Make("own-qv-chain/Program Files/OpenXR-Quad-Views-Foveated/settings.cfg", "turbo_mode=0\nperipheral_multiplier=0.4\n");
     var settingsBefore = File.ReadAllText(settings);
     LayerFact Registered(string manifest, bool enabled = true) => new("HKLM", manifest, enabled, DeploymentPlanner.QuadViewsLayerName, qvDll, true);
     var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime, Layers = [Registered(qvManifest)] };
@@ -3463,6 +3560,67 @@ Test("GitHub #65: with Quad Views off, the pilot's own registered Quad Views is 
     var service = new ControlService(Path.Combine(root, "own-qv-chain/distribution"), Path.Combine(root, "own-qv-chain/state"));
     Require(service.OwnQuadViews(pilot with { FrameGen = FrameGeneration.Nvidia }, inventory) == (false, true), "the page: your own Quad Views stays on");
 });
+Test("The pilot's own Quad Views with its Turbo mode on is turned off with frame generation, and Checks says how to keep it", () =>
+{
+    // settings.cfg as upstream ships it (the lines that matter): Turbo on, off on Varjo and SteamVR.
+    const string shipped = "# Common settings\nturbo_mode=1\n\n[Oculus]\nperipheral_multiplier=0.4\n\n[Varjo]\nturbo_mode=0\n\n[SteamVR]\n# Turbo Mode causes unexplained errors with SteamVR.\nturbo_mode=0\n";
+    foreach (var (text, runtime, expected) in new[] {
+        (shipped, "Pimax OpenXR", true), (shipped, "VirtualDesktopXR", true), (shipped, "SteamVR/OpenXR", false),
+        ("", "Pimax OpenXR", true), ("turbo_mode=0\r\n", "Pimax OpenXR", false), ("#turbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=off\n", "Pimax OpenXR", true),
+        ("[exe:DCS]\nturbo_mode=0\n", "Pimax OpenXR", false), ("[exe:Other]\nturbo_mode=0\n", "Pimax OpenXR", true), ("[app:DCS World]\nturbo_mode= 0\n", "Pimax OpenXR", false),
+        ("turbo_mode=0\n[Varjo]\nturbo_mode=1\n", "Pimax OpenXR", false),
+        // A headset's name: not known here, so it can only turn Turbo on.
+        ("[Pimax Crystal]\nturbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=0\n[Pimax Crystal]\nturbo_mode=1\n", "Pimax OpenXR", true) })
+        Require(OwnQuadTurbo.Apply(text, runtime, true) == expected, runtime + ": " + text);
+
+    var exe = Make("own-qv-turbo/bin/DCS.exe", "fixture");
+    var options = Make("own-qv-turbo/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = true,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
+    var runtimeJson = Make("own-qv-turbo/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("own-qv-turbo/runtime.dll", "fixture");
+    var ofxrDll = Make("own-qv-turbo/components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "fixture ofxr");
+    var pupilDll = Make("own-qv-turbo/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "fixture pupil shift");
+    var qvDll = Make("own-qv-turbo/qv/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "the pilot's own build");
+    var qvManifest = Make("own-qv-turbo/qv/openxr-api-layer.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_quad_views_foveated\",\"library_path\":\".\\\\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated\"}}");
+    Make("own-qv-turbo/qv/settings.cfg", shipped);
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtimeJson, SteamVrRuntime = runtimeJson,
+        Layers = [new("HKLM", qvManifest, true, DeploymentPlanner.QuadViewsLayerName, qvDll, true)] };
+    var planner = new DeploymentPlanner(new(null, null, null, OfxrLayerDll: ofxrDll, PupilShiftDll: pupilDll));
+    var n = 0;
+    ApplyPlan Build(VrProfile p) => planner.Build(p, inventory, Path.Combine(root, "own-qv-turbo/managed" + n++));
+    static string Chain(ApplyPlan plan) => plan.LaunchEnvironment.GetValueOrDefault("XR_ENABLE_API_LAYERS") ?? "(unset)";
+    const string Off = "XR_APILAYER_XRFrameBridge_diagnostic", Kept = "XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic";
+    var pilot = ProfileValidation.ResolveFeatures(new VrProfile { Runtime = RuntimeKind.Pimax, QuadViews = QuadProvider.None, FrameGen = FrameGeneration.Nvidia,
+        NeuralRendering = false, FoveatedDlss = false, PupilShift = false, DepthBoost = false, EngineOptimizations = false });
+
+    // Turbo on: off for this DCS, normal stereo, and said.
+    var built = Build(pilot);
+    Require(Chain(built) == Off && built.LaunchEnvironment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] == "1"
+        && built.Files.Where(f => f.Path == options).SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "false"), "Turbo with frame generation: " + Chain(built));
+    // An install that names another variable, next to a registration with no path at all.
+    var otherManifest = Make("own-qv-turbo/other/openxr-api-layer.json", File.ReadAllText(qvManifest).Replace("DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated", "DISABLE_MY_QUAD_VIEWS"));
+    var other = planner.Build(pilot, inventory with { Layers = [new("HKLM", "", true, null, null, false), new("HKLM", otherManifest, true, DeploymentPlanner.QuadViewsLayerName, qvDll, true)] }, Path.Combine(root, "own-qv-turbo/managed-other"));
+    Require(Chain(other) == Off && other.LaunchEnvironment.GetValueOrDefault("DISABLE_MY_QUAD_VIEWS") == "1", "turned off by its own variable");
+    Require(DeploymentPlanner.OwnQuadViewsOff(pilot, inventory, true) && !DeploymentPlanner.RegisteredLayersLoaded(pilot.ForLaunch(), inventory, true).Contains(DeploymentPlanner.QuadViewsLayerName), "the page and the cheap check agree");
+    Require(OwnQuadTurbo.Check(pilot, inventory) is { State: CheckState.Warning } said && said.Detail.Contains("turbo_mode=0", StringComparison.Ordinal), "Checks says how to keep it");
+    Require(OwnQuadTurbo.Check(pilot, inventory with { DcsSettings = new Dictionary<string, string> { ["VR.openxr_quadView"] = "false" } }) is { State: CheckState.Manual }, "only a note when DCS does not ask for quad views");
+
+    // Nothing changes without frame generation, on SteamVR (off there as shipped), with Optimizations only, or without an install.
+    var blur = pilot with { PupilShift = true, FrameGen = FrameGeneration.Off };
+    Require(Chain(Build(blur)) == "XR_APILAYER_DCSVR_pupil_shift;XR_APILAYER_MBUCCHIA_quad_views_foveated" && OwnQuadTurbo.Check(blur, inventory) is null, "Turbo without frame generation: " + Chain(Build(blur)));
+    var steam = pilot with { Runtime = RuntimeKind.SboysSteamVr };
+    Require(Chain(Build(steam)) == Kept && OwnQuadTurbo.Check(steam, inventory) is null, "SteamVR");
+    Require(OwnQuadTurbo.Check(pilot with { Desktop = true }, inventory) is null && OwnQuadTurbo.Check(pilot, inventory with { Layers = [] }) is null, "Optimizations only; none installed");
+
+    // An alternative provider folder is the pilot's explicit choice: used, and only said.
+    var folder = pilot with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = Path.GetDirectoryName(qvDll) };
+    Require(OwnQuadTurbo.Check(folder, inventory) is { State: CheckState.Warning } && OwnQuadTurbo.Check(folder with { QuadViewsLayerDirectory = null }, inventory) is null, "alternative folder; bundled");
+
+    // The pilot turns Turbo off in the file they edit: kept again.
+    var none = OwnQuadTurbo.UserSettingsProvider;
+    var user = Make("own-qv-turbo/local/Quad-Views-Foveated/settings.cfg", "turbo_mode=0\n");
+    OwnQuadTurbo.UserSettingsProvider = () => user;
+    try { Require(Chain(Build(pilot)) == Kept && OwnQuadTurbo.Check(pilot, inventory) is null && OwnQuadTurbo.Check(folder, inventory) is null, "turned off in the pilot's settings.cfg"); }
+    finally { OwnQuadTurbo.UserSettingsProvider = none; }
+});
 Test("Quad Views off: the page's summary says what the planner does (normal stereo, the pilot's own, Pimax's own) (Node)", () =>
 {
     // app.js's rule (quadOffSummary, in a <uses-rules> region, used by featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
@@ -3473,7 +3631,9 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         + " for (const [off, installed, runtime] of [[true,false,'Pimax'],[true,true,'SteamVR'],[false,true,'Pimax'],[false,false,'Pimax'],[false,false,'SteamVR']]) {"
         + " state = {ownQuadViews:{off, installed}}; out.push(summary({quadViews:'None', runtime})); }"
         // Not known yet (before the first scan): the hedged line.
-        + " state = {}; out.push(summary({quadViews:'None', runtime:'SteamVR'})); process.stdout.write(JSON.stringify(out));";
+        + " state = {}; out.push(summary({quadViews:'None', runtime:'SteamVR'}));"
+        + " state = {ownQuadViews:{off:true, installed:true, turbo:true}}; out.push(summary({quadViews:'None', runtime:'Pimax'}));"
+        + " state = {ownQuadViews:{off:true, installed:true, turbo:false, vectorXr:true}}; out.push(summary({quadViews:'None', runtime:'Pimax'})); process.stdout.write(JSON.stringify(out));";
     ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     start.ArgumentList.Add("-e"); start.ArgumentList.Add(script);
     Process node;
@@ -3487,7 +3647,7 @@ Test("Quad Views off: the page's summary says what the planner does (normal ster
         var texts = System.Text.Json.JsonDocument.Parse(output.Result).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
         // Home shows the switch off next to it, so the line says only what happens instead.
         string[] expected = ["Normal stereo rendering", "Normal stereo rendering", "Your own Quad Views stays on",
-            "Pimax's own Quad Views runs if it is on in Pimax Play", "Normal stereo rendering", "Your own Quad Views, if installed, stays as it is"];
+            "Pimax's own Quad Views runs if it is on in Pimax Play", "Normal stereo rendering", "Your own Quad Views, if installed, stays as it is", "Normal stereo: Turbo is on in your own Quad Views (see Checks)", "VectorXR's Quadviews runs"];
         Require(texts.SequenceEqual(expected), string.Join(" / ", texts));
     }
 });
@@ -4778,6 +4938,14 @@ Test("Visual realism: the pupil shift layer publishes the gaze for eye-focus blu
     Require((withPupil.Files.Single(f => f.Path.EndsWith("options.lua")).LuaChanges ?? []).Any(c => c.Path == "VR.custom_IPD_enable" && c.InstalledRaw == "false"), "with Pupil shift the layer still takes over DCS's IPD");
     Require(!planner.Build(vr with { GVision = true, GVisionUseGaze = false }, inventory, Path.Combine(root, "publish/managed-g")).Files.Any(f => f.Path.Contains("pupilshift")), "G vision straight ahead needs no layer");
 });
+Test("Unload menu hangar of the 0.7.8 development builds is gone: a profile with it loads without it", () =>
+{
+    foreach (var json in new[] { "{\"unloadMenuHangar\":true}", "{\"UnloadMenuHangar\":false,\"keepVectorXrHeadRotation\":true}" })
+    {
+        var loaded = JsonData.Deserialize<VrProfile>(json);
+        Require(!JsonData.Serialize(loaded).Contains("MenuHangar", StringComparison.OrdinalIgnoreCase) && loaded.KeepVectorXrHeadRotation == json.Contains("keepVectorXr"), json);
+    }
+});
 Test("The occlusion fill of the 0.7.1 development builds is gone: a profile with it (a mode, a bool, frameGenOcclusionFillOverHud) loads without it", () =>
 {
     foreach (var json in new[] { "{\"frameGenOcclusionFill\":true}", "{\"frameGenOcclusionFill\":true,\"frameGenOcclusionFillOverHud\":true}",
@@ -5127,6 +5295,15 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
     Require(new[] { fixes, fixes with { EngineOptimizations = false }, fixes with { EngineOptimizations = false, Desktop = true }, vapourOnly with { EngineOptimizations = false } }.All(x => x.UsesDlssImprovements
             && !ProfileValidation.Validate(x).Any(i => i.Code.StartsWith("dlss-improvements") || i.Code is "edge-trails-needs" or "dlss-auto-exposure-needs"))
         && Has(vapourOnly, "dlss-improvements-dlss", With("\"TAA\"")), "DLSS improvements need neither Engine Optimizations nor VR (no 'needs' check any more); no part needs another");
+    // GitHub #79: frame generation on DCS's DLSS image without DLSS improvements warns of smearing; not with any part on,
+    // without frame generation, on a monitor, or while DCS's Upscaling is not DLSS or unknown.
+    var fgPlain = on with { PeripheryDlssPreset = PeripheryDlssPreset.Off, FrameGen = FrameGeneration.Nvidia, DlssImprovements = false };
+    Require(Has(fgPlain, "fg-dlss-improvements-off", With("\"DLSS\"")) && Has(fgPlain with { FrameGen = FrameGeneration.FidelityFx }, "fg-dlss-improvements-off", With("\"DLSS\""))
+        && !Has(fgPlain with { DlssImprovements = true }, "fg-dlss-improvements-off", With("\"DLSS\"")) && !Has(fgPlain with { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairGlass = false, DlssAutoExposure = false }, "fg-dlss-improvements-off", With("\"DLSS\""))
+        && !Has(fgPlain with { FrameGen = FrameGeneration.Off }, "fg-dlss-improvements-off", With("\"DLSS\"")) && !Has(fgPlain with { Desktop = true }, "fg-dlss-improvements-off", With("\"DLSS\""))
+        && !Has(fgPlain, "fg-dlss-improvements-off", With("\"TAA\"")) && !Has(fgPlain, "fg-dlss-improvements-off", With(null)),
+        "frame generation with DCS's DLSS and DLSS improvements off: warned (GitHub #79)");
+    Require(ProfileValidation.Validate(fgPlain, With("\"DLSS\"")).Single(i => i.Code == "fg-dlss-improvements-off").Severity == IssueSeverity.Warning, "the #79 check is a warning");
     // The Checks note through the seam: a forced preset, DLSS in use, VR.
     var previous = NvidiaSettings.DlssPresetForDcs;
     try
@@ -5420,7 +5597,7 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
         && (on with { Desktop = true }).ForLaunch().UsesPrefetchFix);
     var trimmed = ConfigurationWriters.DcsQvCull(on with { EngineModelAllocator = false, EngineTextureDedupe = false, EngineEffectBufferSkip = false, EnginePlainCounter = false, EngineCostWeights = false, EngineBeeps = false, EngineFrameHeap = false, EngineShadowInstancing = false, EngineStateFilter = false, EngineShadowRecorder = false, EngineGBufferRecorder = false });
     Require(trimmed.Contains("SplitFilter=0") && trimmed.Contains("ShadowRecorder=0") && trimmed.Contains("GBufferRecorder=0") && !trimmed.Contains("\nAllocSlabs=1") && trimmed.Contains("PlainTriangleCounter=0") && trimmed.Contains("StreamDedupe=0") && trimmed.Contains("SkipSameConstantBuffer=0") && trimmed.Contains("CostWeights=0") && trimmed.Contains("Beeps=0") && trimmed.Contains("FrameHeapSlabs=0") && trimmed.Contains("BigModelPages=0") && trimmed.Contains("ShadowInstancing=0") && trimmed.Contains("ShadowBatching=0") && trimmed.Contains("ShadowPlanAsync=0") && trimmed.Contains("ShadowTextureSkip=0")
-        && ConfigurationWriters.DcsQvCull(on with { EngineShaderTimeCache = false }).Contains("TaskQueueClock=0"));
+        && ConfigurationWriters.DcsQvCull(on with { EngineShaderTimeCache = false }).Contains("TaskQueueClock=1"));
     // GitHub #28: Faster terrain and shader paths ([D3D] ChainFast / ShaderFast, module defaults 7 / 3): on (default)
     // writes nothing, so the ini is unchanged; off writes both keys 0 under [D3D]. Live like its siblings.
     var fastOff = ConfigurationWriters.DcsQvCull(on with { EngineFastShaderPaths = false }).ReplaceLineEndings("\n");
@@ -9308,6 +9485,8 @@ Test("Release notes: the section of the running version, from its heading to the
     var notes = "# 0.5.7 preview\r\n\r\n**New** in 0.5.7.\r\n- one\r\n\r\n# 0.5.6 preview\n\nSix.\n- a\n  - b\n\n# 0.5.5 preview\n\nFive.\n";
     Require(Updates.ReleaseNotesSection(notes, "0.5.7-preview") == "**New** in 0.5.7.\n- one" && Updates.ReleaseNotesSection(notes, "0.5.6-preview") == "Six.\n- a\n  - b");
     Require(Updates.ReleaseNotesSection(notes, "0.5.5-preview") == "Five." && Updates.ReleaseNotesSection(notes, "0.5.4-preview") is null && Updates.ReleaseNotesSection(notes, "garbage") is null);
+    Require(Updates.ReleaseNotesSection("# 0.7.8 preview.2\n\nHot.\n\n# 0.7.8 preview\n\nOld.", "0.7.8-preview.2") == "Hot." && Updates.ReleaseNotesSection("# 0.7.8 preview 2\n\nHot.", "0.7.8-preview.2") == "Hot."
+        && Updates.ReleaseNotesSection("# 0.7.8 preview.2\n\nHot.\n\n# 0.7.8 preview\n\nOld.", "0.7.8-preview") == "Old.", "a dotted suffix written with its dot (as the preflight asks) or with a space");
     Require(Updates.ReleaseNotesSection("# 1.0.0\n\nFinal.", "1.0.0") == "Final." && Updates.ReleaseNotesSection("# 0.5.6 preview\n\n# 0.5.5 preview\nx", "0.5.6-preview") is null);
     var shipped = File.ReadAllText(Path.Combine(workspace, "docs/RELEASE_NOTES.md"));
     Require(Updates.ReleaseNotesSection(shipped, ProductInfo.Version) is { Length: > 100 }, "docs/RELEASE_NOTES.md has a section for " + ProductInfo.Version);
@@ -9701,6 +9880,24 @@ Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written
     Require(!perceptionOnly.Contains("SkipHiddenWater") && !perceptionOnly.Contains("EarlyShaders"), "Engine parts: not with the engine off");
     Require(LiveSettings.Find("engineThreeViews") is null && LiveSettings.Find("engineWaterSkip") is not null && LiveSettings.Find("engineIdleEffectSkip") is not null
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Water.SkipHiddenWater", null, "3") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EarlyShaders", "3", null), "Live like the other engine parts");
+});
+Test("Cull hidden distant trees (Q66): off by default, saved only when on, TreeCull=2 only on Packed distant trees with its TreesByLimit=3, live", () =>
+{
+    Require(!new VrProfile().EngineTreeCull && !new VrProfile { EngineOptimizations = true }.UsesTreeCull, "Off by default");
+    Require(!ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).Contains("TreeCull"), "A new profile writes no TreeCull (the module's default is off)");
+    var engine = new VrProfile { EngineOptimizations = true, EngineTreeCull = true };
+    var on = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
+    var d3d = on[on.IndexOf("[D3D]\n", StringComparison.Ordinal)..on.IndexOf("[ChainFast]", StringComparison.Ordinal)];
+    Require(d3d.Contains("\nTreeCull=2\n") && d3d.Contains("\nTreesByLimit=3\n") && d3d.Contains("\nBillboardPack=272\n") && on.Split('\n').Count(l => l.StartsWith("TreeCull=", StringComparison.Ordinal)) == 1,
+        "On: mode 2 (behind the GPU gate) in [D3D], next to Packed distant trees' TreesByLimit=3, once");
+    foreach (var (label, p) in new[] { ("Packed distant trees off", engine with { EngineBillboardPack = false }), ("Faster distant trees off", engine with { EngineBillboardSpread = false }),
+                 ("Engine Optimizations off", engine with { EngineOptimizations = false }) })
+        Require(!p.UsesTreeCull && !ConfigurationWriters.DcsQvCull(p).Contains("TreeCull"), label + ": not written (no packed trees, nothing to cull)");
+    var saved = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(new VrProfile()))!.AsObject();
+    Require(!saved.ContainsKey("engineTreeCull") && !saved.ContainsKey("usesTreeCull"), "Saved only when changed; the derived value never (earlier versions refuse unknown keys)");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine)) is { EngineTreeCull: true }, "On is saved and read back");
+    Require(LiveSettings.Find("engineTreeCull") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", null, "2") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", "2", null),
+        "Live like the other tree levers");
 });
 Test("Small exact levers 2: PassInfoCache and Census=0 always, CheckBoundCache with a tone-map user; live; the census back with Diagnostics", () =>
 {
@@ -10604,14 +10801,48 @@ Test("E2E: Ultraleap turned on or off in Windows after a launch is a change Laun
     Require(f.Service.SyncApplied(profile, With(false)).Kind == LaunchSyncKind.Unchanged);
     Require(f.Service.RestoreOriginals().Complete);
 });
+Test("E2E: VectorXR's Quadviews turned on or off after a launch changes DCS's quad views option at the next one, with the same layers (GitHub #82)", () =>
+{
+    var f = E2e("vxr-quad");
+    AtomicFile.WriteText(f.Options, E2eLua.Contains("openxr_quadView") ? new LuaOptions(E2eLua).SetLiteral(["VR", "openxr_quadView"], "false") : throw new InvalidOperationException("the fixture's options.lua names no quad views option"));
+    var dll = Make("e2e/vxr-quad/vxr/layer.dll", "fixture");
+    var manifest = Make("e2e/vxr-quad/vxr/vectorxr.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"" + VectorXr.LayerName + "\",\"library_path\":\".\\\\layer.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"x\",\"disable_environment\":\"" + VectorXr.DisableVariable + "\"}}");
+    var config = Path.Combine(root, "e2e/vxr-quad/settings.json"); var reads = 0;
+    void Quad(bool on) => AtomicFile.WriteText(config, "{\"version\":3,\"applications\":[{\"id\":\"dcs\",\"match\":{\"exe\":\"DCS.exe\"}}],\"modules\":{\"pivotxr\":{\"enabled\":true},\"quadviews\":{\"enabled\":" + (on ? "true" : "false") + "}}}");
+    InventorySnapshot Now() => E2eInventory(f) with { Layers = [new("HKLM", manifest, true, VectorXr.LayerName, dll, true)] };
+    string? Option() => new LuaOptions(File.ReadAllText(f.Options)).Get("VR", "openxr_quadView");
+    var noConfig = VectorXr.ConfigPathProvider; VectorXr.ConfigPathProvider = () => { reads++; return config; };
+    try
+    {
+        var profile = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-vxr", Name = "VectorXR", QuadViews = QuadProvider.None, KeepVectorXrHeadRotation = true, RefreshFromHeadset = false });
+        Quad(false);
+        Require(f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Applied && f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Unchanged, "applied once");
+        Require(Option() == "false", "Quadviews off: the option as it was: " + Option());
+        reads = 0; f.Service.Preview(profile, Now());
+        Require(reads == 1, "one plan reads VectorXR's settings once: " + reads);
+        Quad(true);
+        var on = f.Service.SyncApplied(profile, Now());
+        Require(on.Kind == LaunchSyncKind.Applied && on.Message.Contains("quad views option") && Option() == "true", on.Message + " " + Option());
+        Require(f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Unchanged, "once");
+        Quad(false);
+        Require(f.Service.SyncApplied(profile, Now()).Kind == LaunchSyncKind.Applied && Option() == "false", "off again: " + Option());
+        Require(f.Service.RestoreOriginals().Complete);
+    }
+    finally { VectorXr.ConfigPathProvider = noConfig; }
+});
 Test("Launch DCS's layer comparison: same layers unchanged, a moved order or another disabled registration is a change", () =>
 {
     Dictionary<string, string> Env(string layers, params string[] disabled) { var e = new Dictionary<string, string> { ["XR_ENABLE_API_LAYERS"] = layers, ["XR_API_LAYER_PATH"] = "x", ["DCSVR_QUAD_FOCUS"] = "0" }; foreach (var d in disabled) e[d] = "1"; return e; }
     Require(ControlService.LayerChange(Env("a;b", "DISABLE_A"), Env("a;b", "DISABLE_A")) is null);
     var focus = Env("a;b"); focus["DCSVR_QUAD_FOCUS"] = "1";
     Require(ControlService.LayerChange(Env("a;b"), focus) is null, "other variables are not layers");
+    // A manifest may name its disable variable as it likes (VR add-ons, Off for DCS): counted when the caller names it.
+    var toolkitOff = Env("a;b"); toolkitOff["TOOLKIT_OFF"] = "1";
+    Require(ControlService.LayerChange(Env("a;b"), toolkitOff) is null && ControlService.LayerChange(Env("a;b"), toolkitOff, ["TOOLKIT_OFF"]) is not null
+        && ControlService.LayerChange(toolkitOff, Env("a;b"), ["toolkit_off"]) is not null, "a named disable variable counts both ways");
     Require(ControlService.LayerChange(Env("q;o;XR_APILAYER_ULTRALEAP_hand_tracking"), Env("q;XR_APILAYER_ULTRALEAP_hand_tracking;o")) == "the OpenXR layers registered in Windows changed", "0.7.0's order");
     Require(ControlService.LayerChange(Env("q"), Env("q", "DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking")) is not null, "a registration now turned off for DCS");
+    Require(ControlService.LayerChange(Env("q"), Env("q", "QV_OFF")) is null && ControlService.LayerChange(Env("q"), Env("q", "QV_OFF"), ["QV_OFF"]) is not null, "a disable variable the manifest named its own way");
     Require(ControlService.LayerChange(null, Env("q")) is not null, "no record");
 });
 Test("E2E: the CLI's apply, launch-check and restore write exactly what the app writes", () =>
@@ -11124,7 +11355,7 @@ Test("DLSS card Live: the four settings are live with a payload that reads them;
     var monitor = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-dlssfix-live", Name = "DLSS live", Desktop = true, EngineOptimizations = true, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
     Require(f.Service.SyncApplied(monitor, E2eInventory(f)).Kind == LaunchSyncKind.Applied);
     var journal = f.Service.Originals.ReadCurrent()!;
-    string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
+    string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssEdgeRepairLight", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
     var fields = LiveSettings.AvailableFields(f.Service.ReadAppliedProfile()!.Profile, journal);
     Require(LiveSettings.DlssFixesInstalled(journal) && dlss.All(fields.Contains), "offered live: " + string.Join(",", fields.Where(x => x.StartsWith("dlss", StringComparison.Ordinal))));
     var oldPayload = Path.Combine(root, "e2e-dlssfix-old", "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, [.. PayloadFixture(), .. Encoding.Unicode.GetBytes("EdgeRepairGlass")]);
@@ -11861,7 +12092,7 @@ Test("Live: the live table names real profile settings, each a field of the inte
     }
     Require(LiveSettings.Fields.Select(f => f.Name).Distinct().Count() == LiveSettings.Fields.Count, "listed twice");
     // Read only at start, or carried by Quad Views, OFXR, Cheeky or options.lua: never live.
-    foreach (var name in new[] { "engineOptimizations", "engineDevMode", "foveaWidth", "frameGenAdaptiveCadence", "frameGenPassThrough", "frameGen", "farDepth", "frameGenHudSymbology", "fpsLimit", "eyeDistance",
+    foreach (var name in new[] { "engineOptimizations", "engineDevMode", "foveaWidth", "frameGenAdaptiveCadence", "frameGenPassThrough", "frameGen", "farDepth", "frameGenHudSymbology", "frameGenHelmetSymbols", "fpsLimit", "eyeDistance",
         "quadRoundFocus", "quadTurbo", "quadFocusScale", "peripheralScale", "neuralFocusArea", "neuralWorkingScale", "neuralBeforeUpscaling", "quadNeuralEdgeFade", "flowPreset",
         "smoothCursor", "diagnosticOverlayKey", "gaze", "headsetPanel" })
         Require(LiveSettings.Find(name) is null, "must wait for the next launch: " + name);
@@ -13000,6 +13231,13 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     var delays = 0;
     Require(f.Service.RecheckLiveAsync(second.Rechecks, _ => { delays++; return Task.CompletedTask; }).GetAwaiter().GetResult().SequenceEqual([LiveRecheckOutcome.Rewritten]) && delays == 2
         && IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.NrIntensity"] == "0.5" && IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.EyeCalibrationLearnedYaw"] == "0.0123", "written once more");
+    // Dropped, and the file now holds a byte that is not UTF-8: it stays byte for byte, the value counts as lost.
+    var ansi = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NeuralIntensity = 0.55, NeuralStyle = NeuralStyle.Cinematic, NeuralPaperWhiteScale = 1.1 }, inventory));
+    var readable = File.ReadAllText(ini).Replace("NrIntensity=0.55", "NrIntensity=0.5");
+    byte[] ansiBytes = [.. Encoding.UTF8.GetBytes(readable), (byte)';', 0xE9, (byte)'\n'];
+    File.WriteAllBytes(ini, ansiBytes);
+    Require(f.Service.RecheckLiveAsync(ansi.Rechecks, _ => Task.CompletedTask).GetAwaiter().GetResult().SequenceEqual([LiveRecheckOutcome.Lost]) && File.ReadAllBytes(ini).SequenceEqual(ansiBytes), "a file in a code page is not rewritten");
+    File.WriteAllText(ini, readable, new UTF8Encoding(false));
     // Dropped again after the rewrite: left to the next launch, never a loop; the record follows the file.
     var third = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NeuralIntensity = 0.6, NeuralStyle = NeuralStyle.Cinematic, NeuralPaperWhiteScale = 1.1 }, inventory));
     var rounds = 0;

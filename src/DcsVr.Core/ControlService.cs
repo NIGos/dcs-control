@@ -725,7 +725,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // An OpenXR layer registered in Windows (Ultraleap hand tracking, the eye-tracker bridge) was turned on or off
             // since the last launch: the layers DCS loads, and their order, follow it only when the profile is applied
             // again (GitHub #35: turned on afterwards, Ultraleap loaded above Quad Views as in #20).
-            else if (preview is not null && LayerChange(InstalledEnvironment(applied.Journal), preview.LaunchEnvironment) is { } layers) { planned = preview; reason = layers; }
+            else if (preview is not null && LayerChange(InstalledEnvironment(applied.Journal), preview.LaunchEnvironment, [.. OwnQuadViewsVariables(inventory), .. OtherLayers.AllDisableVariables(inventory)]) is { } layers) { planned = preview; reason = layers; }
+            // Who gives DCS its quad views changed outside the app (VectorXR's Quadviews module turned on or off, GitHub
+            // #82): the layers can stay the same, and only DCS's own option differs.
+            else if (preview is not null && QuadViewOption(preview.Files.Select(f => f.LuaChanges)) != QuadViewOption(applied.Journal.Entries.Select(e => e.LuaChanges)))
+            { planned = preview; reason = "DCS's quad views option follows your Quad Views layers"; }
             else if (FrameCapOutOfDate(draft, applied.Journal, inventory) is { } cap) reason = cap;
             else
             {
@@ -1333,20 +1337,28 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
 
     /// <summary>
     /// Why the OpenXR layers DCS would load differ from the applied launch: which layers, their order, and which registered
-    /// layers are turned off for DCS (XR_ENABLE_API_LAYERS, XR_API_LAYER_PATH and every DISABLE_ variable). Null when they
-    /// are the same. A registered layer turned on or off in Windows is named; anything else reads as a changed layer list.
+    /// layers are turned off for DCS (XR_ENABLE_API_LAYERS, XR_API_LAYER_PATH, every DISABLE_ variable and those in
+    /// <paramref name="disableVariables"/>, which a manifest may name as it likes). Null when they are the same. A
+    /// registered layer turned on or off in Windows is named; anything else reads as a changed layer list.
     /// </summary>
-    internal static string? LayerChange(IReadOnlyDictionary<string, string>? installed, IReadOnlyDictionary<string, string> wanted)
+    internal static string? LayerChange(IReadOnlyDictionary<string, string>? installed, IReadOnlyDictionary<string, string> wanted, IReadOnlyCollection<string>? disableVariables = null)
     {
         static string Value(IReadOnlyDictionary<string, string>? environment, string key) => environment?.GetValueOrDefault(key) ?? "";
         var keys = (installed?.Keys ?? []).Concat(wanted.Keys)
-            .Where(k => k.Equals("XR_ENABLE_API_LAYERS", StringComparison.OrdinalIgnoreCase) || k.Equals("XR_API_LAYER_PATH", StringComparison.OrdinalIgnoreCase) || k.StartsWith("DISABLE_", StringComparison.OrdinalIgnoreCase))
+            .Where(k => k.Equals("XR_ENABLE_API_LAYERS", StringComparison.OrdinalIgnoreCase) || k.Equals("XR_API_LAYER_PATH", StringComparison.OrdinalIgnoreCase) || k.StartsWith("DISABLE_", StringComparison.OrdinalIgnoreCase)
+                || disableVariables?.Contains(k, StringComparer.OrdinalIgnoreCase) == true)
             .Distinct(StringComparer.OrdinalIgnoreCase);
         if (keys.All(k => Value(installed, k) == Value(wanted, k))) return null;
         var before = LayerList(installed); var after = LayerList(wanted);
         return DescribeRegisteredChange(after.Except(before, StringComparer.OrdinalIgnoreCase), before.Except(after, StringComparer.OrdinalIgnoreCase))
             ?? "the OpenXR layers registered in Windows changed";
     }
+
+    /// <summary>The variables that turn off the registered Quad-Views-Foveated installs, as their manifests name them.</summary>
+    private static string[] OwnQuadViewsVariables(InventorySnapshot inventory) => [.. inventory.Layers.Select(DeploymentPlanner.OwnQuadViewsDisable).OfType<string>()];
+    /// <summary>The value a plan or a record writes into DCS's quad views option; null when it leaves the option alone.</summary>
+    private static string? QuadViewOption(IEnumerable<IReadOnlyList<LuaValueChange>?> changes) =>
+        changes.SelectMany(c => c ?? []).LastOrDefault(c => c.Path == "VR.openxr_quadView")?.InstalledRaw.Trim();
 
     /// <summary>"Ultraleap hand tracking was turned on in Windows" for the registered layers among <paramref name="on"/> and
     /// <paramref name="off"/> (<see cref="DeploymentPlanner.RegisteredLayerTitle"/>); null when none is one.</summary>

@@ -51,7 +51,7 @@ std::string XrStateOfLine(const std::string& st) {
 struct XrStateTail {
   long long offset = 0;
   std::string partial;  // the last line read, not finished yet
-  std::string state = "unknown";
+  std::string state = "unread";  // until dcs.log was read once; "unknown": read, and it names no session state
   std::string Poll(const std::wstring& path) {
     FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO);
     if (!f) return state;
@@ -62,6 +62,7 @@ struct XrStateTail {
         partial.clear();
         state = "unknown";
       }
+      if (state == "unread") state = "unknown";
     }
     _fseeki64(f, offset, SEEK_SET);
     static const char kMarker[] = "XrEventDataSessionStateChanged";
@@ -86,6 +87,11 @@ struct XrStateTail {
     return state;
   }
 };
+
+// Whether the test suite may measure in this session state. "unknown": DCS logged no OpenXR session state at all, as on a
+// monitor without a headset (every VR session logs its changes), so there is no headset to wait for. "unread" (dcs.log
+// could not be opened) says nothing about the headset: the suite waits, as for one that is not worn.
+bool XrStateMeasurable(const std::string& state) { return state == "XR_SESSION_STATE_FOCUSED" || state == "unknown"; }
 
 std::string XrSessionState() {
   static std::mutex m;  // the worker and the suite's report both ask
@@ -191,8 +197,9 @@ void CheckConfiguration() {
   // screen turns off, the session drops to VISIBLE and DCS slows down.
   {
     std::string state = XrSessionState();
-    bool focused = state == "XR_SESSION_STATE_FOCUSED";
-    Log("  OpenXR session state: %s%s", state.c_str(), focused ? "" : "   <-- not FOCUSED: DCS throttles, results invalid");
+    bool focused = XrStateMeasurable(state);
+    Log("  OpenXR session state: %s%s", state.c_str(),
+        state == "unknown" ? "   (none in dcs.log: DCS on a monitor)" : state == "unread" ? "   <-- dcs.log could not be read" : focused ? "" : "   <-- not FOCUSED: DCS throttles, results invalid");
     wchar_t lad[MAX_PATH];
     if (GetEnvironmentVariableW(L"LOCALAPPDATA", lad, MAX_PATH)) {
       std::wstring dir = std::wstring(lad) + L"\\Pimax\\runtime\\";

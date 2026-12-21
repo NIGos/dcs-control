@@ -68,12 +68,12 @@ public static class LiveSettings
         E("engineTaskQueueClock"), E("boostPrefetch"), E("engineShadowRecorder"), E("engineShadowInstancing"), E("engineCostWeights"),
         E("enginePartitionBoost"), E("engineTextureDedupe"), E("engineEffectBufferSkip"), E("enginePlainCounter"), E("engineFrameHeap"),
         E("engineStateFilter"), E("engineBeeps"), E("engineTimerRefreshUs"), E("engineDevPayloadPath"), E("engineDevIniPath"), E("engineToggleKey"),
-        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineBillboardPack"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
+        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineBillboardPack"), E("engineTreeCull"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
         // Not engine parts since 0.7.4 (Kind.Dlss): live without Engine Optimizations too, with a payload that runs them so.
-        D("peripheryDlssPreset"), D("focusDlssPreset"), D("dlssImprovements"), .. DlssParts.All.Select(part => D(part.Json)),
+        D("peripheryDlssPreset"), D("focusDlssPreset"), D("dlssImprovements"), D("dlssEdgeRepairLight"), .. DlssParts.All.Select(part => D(part.Json)),
         V("colorMode"), V("panelGamut"), V("colorModeKey"),
         V("colorFixExposureEv"), V("colorFixNightEv"), V("colorFixSaturation"), V("colorFixWarmth"), V("colorFixAdaptBright"), V("colorFixAdaptDark"),
         V("colorEnhancedExposureEv"), V("colorEnhancedNightEv"), V("colorEnhancedSaturation"), V("colorEnhancedWarmth"), V("colorEnhancedAdaptBright"), V("colorEnhancedAdaptDark"),
@@ -127,7 +127,7 @@ public static class LiveSettings
     /// <summary>The DLSS card's settings, live only with an engine payload that reads them (<see cref="DlssFixesInstalled"/>):
     /// an earlier one ignores [DLSS] EdgeRepair* or runs the effects and glass only with EdgeRepair, so the page must say
     /// they wait for the next launch.</summary>
-    private static readonly HashSet<string> DlssFixFields = new(DlssParts.All.Select(part => part.Json).Append("dlssImprovements"), StringComparer.Ordinal);
+    private static readonly HashSet<string> DlssFixFields = new(DlssParts.All.Select(part => part.Json).Append("dlssImprovements").Append("dlssEdgeRepairLight"), StringComparer.Ordinal);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> DlssFixCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly byte[] DlssFixMarker = System.Text.Encoding.Unicode.GetBytes("EdgeRepairLightMotion");
     /// <summary>The engine payload the applied profile installed reads the DLSS card's keys: [DLSS] EdgeRepairLightMotion, the
@@ -440,6 +440,9 @@ public static class LiveSettings
         // [D3D] BillboardPinAtCreation and TreesByLimit (written with Packed distant trees): the rule follows the key within a
         // second; the pin acts on the buffers DCS creates from then on, and the rule waits until every one is pinned.
         "D3D.BillboardPinAtCreation", "D3D.TreesByLimit",
+        // [D3D] TreeCull (Cull hidden distant trees, written with Packed distant trees): the module's diagnostics tick starts or stops
+        // the cull within a second (diag.inc TreeTick); off puts DCS's lists back at the next draw.
+        "D3D.TreeCull",
         // [ChainFast] AsubGpuGrid (Faster object culling): applied by the worker within a second; off puts DCS's own grid
         // back at the next dispatch; on identifies the kernel at its next dispatches if it was not yet.
         "ChainFast.AsubGpuGrid",

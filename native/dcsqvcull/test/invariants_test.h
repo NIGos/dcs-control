@@ -90,6 +90,9 @@ const NotParts kNotParts[] = {
      "payloadLean"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
      "cockpitIpdLearnSparse"},
+    {"cull of the distant trees (tree_cull.h): 1 only counts; 2 and 3 drop trees that cannot be seen, exact; the kill switch stops it "
+     "(diag.inc TreeTick); off by default",
+     "treeCull"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
@@ -129,7 +132,7 @@ const NotParts kNotParts[] = {
      "rtmLogSec rtmBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
-     "frameBudget frameBudgetMaxUs"},
+     "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
      "fixationDepth altitudeExport sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "

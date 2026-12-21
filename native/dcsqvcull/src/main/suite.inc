@@ -181,6 +181,7 @@ bool ShadowRecPhase(bool verify) {
     Log("  shadow recorder: off while [Model] GBufferBatching=1");
     return false;
   }
+  if (!RecycleGuardForPhase("shadow recorder")) return false;
   for (int i = 0; i < 20 && shrec::g_state.load() == 0 && !shrec::Install(); ++i) Sleep(250);
   if (!shrec::Ready()) {
     Log("  shadow recorder not available (state %d%s; needs [Model] ShadowInstancing=1 and shadow batching's hooks, "
@@ -230,10 +231,7 @@ bool GBufferRecPhase(bool verify) {
     Log("  gbuffer recorder: off while [Model] GBufferBatching=1");
     return false;
   }
-  if (!g_cfg.shadowInst) {
-    Log("  gbuffer recorder: needs [Model] ShadowInstancing=1 (the G-buffer key compiles)");
-    return false;
-  }
+  if (!RecycleGuardForPhase("gbuffer recorder")) return false;
   const bool wasCollecting = shadowinst::g_onGb.load();
   shadowinst::SetOnGb(true);
   for (int i = 0; i < 20 && gbrec::g_state.load() == 0 && !gbrec::Install(); ++i) Sleep(250);

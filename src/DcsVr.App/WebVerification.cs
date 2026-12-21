@@ -11,6 +11,9 @@ namespace DcsVr.App;
 /// <summary>Real WebView2 Chromium + .NET bridge, hosted in an HWND that is never shown.</summary>
 internal static class WebVerification
 {
+    // Opt in only on the hidden fixture host. Some restricted runners cannot start
+    // Chromium's separate compositor/renderer processes even with acceleration off.
+    internal static bool SoftwareOnly => Environment.GetEnvironmentVariable("DCSVR_SMOKE_SOFTWARE") == "1";
     /// <summary>Logs of one flight in the formats DCS Control reads (see LastFlight): 2× most of the time, 3× for a
     /// stretch, DLSS 5 on, CPU Boost restored with one service it could not move, the engine optimizations' prefetch fix
     /// skipping repeats (in <paramref name="savedGames"/>\Scripts\DcsQvCull).</summary>
@@ -239,6 +242,104 @@ internal static class WebVerification
         if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The video fixture was not restored.");
     }
 
+    /// <summary>The presentation film's app pictures: 3840 × 2160, the states before and after each click, and next to each
+    /// picture a JSON list of where every control sits (in picture pixels), so a drawn cursor lands exactly on it.</summary>
+    private static async Task PresentationViews(CoreWebView2 core, CoreWebView2Controller controller, ControlService service, string output, string? neural, Action<string> log)
+    {
+        var folder = Path.GetDirectoryName(output)!;
+        neural = Environment.GetEnvironmentVariable("DCSVR_VIDEO_NEURAL_PATH") ?? neural;
+        async Task Step(string script)
+        {
+            await core.ExecuteScriptAsync("window.docStep='pending';Promise.resolve().then(()=>"+script+").then(()=>window.docStep='done',e=>window.docStep='error:'+e.message)");
+            for (var wait = 0; wait < 1000 && await core.ExecuteScriptAsync("window.docStep") == "\"pending\""; wait++) await Task.Delay(20);
+            var result = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("window.docStep"));
+            if (result != "done") throw new IOException("Presentation step failed: " + script + " → " + result);
+        }
+        async Task Shot(string name, string? page, string prepare = "document.getElementById('scrollArea').scrollTop=0;")
+        {
+            if (page is not null) await core.ExecuteScriptAsync("window.dcsUi.navigate("+JsonSerializer.Serialize(page)+");");
+            await core.ExecuteScriptAsync("document.getElementById('toast').hidden=true;" + prepare);
+            await Task.Delay(350);
+            var view = JsonSerializer.Deserialize<double[]>(await core.ExecuteScriptAsync("[innerWidth,innerHeight,devicePixelRatio]"))!;
+            var shot = await core.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", JsonSerializer.Serialize(new { format = "png", clip = new { x = 0, y = 0, width = view[0], height = view[0] * 9 / 16, scale = 3840 / (view[0] * view[2]) } }));
+            await File.WriteAllBytesAsync(Path.Combine(folder, name + ".png"), Convert.FromBase64String(JsonDocument.Parse(shot).RootElement.GetProperty("data").GetString()!));
+            var places = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("(()=>{const k=3840/innerWidth,out=[];for(const e of document.querySelectorAll('button,summary,[id^=setting-],[id^=input-],[id^=featureCheck],h1,h2,.card')){const r=e.getBoundingClientRect();if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight)continue;out.push({tag:e.tagName.toLowerCase(),id:e.id||undefined,text:(e.innerText||'').trim().replace(/\\s+/g,' ').slice(0,60)||undefined,x:Math.round(r.x*k),y:Math.round(r.y*k),w:Math.round(r.width*k),h:Math.round(r.height*k)});}return JSON.stringify(out);})()"))!;
+            await File.WriteAllTextAsync(Path.Combine(folder, name + ".json"), places);
+            log($"Presentation view: {name} ({view[0]} × {view[1]} CSS px at {view[2]})");
+        }
+        Task Edits(string calls) => Step("(()=>{" + EditField + calls + "})()");
+        Task Features(string route, string features) => Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile { RefreshFromHeadset = false, HeadsetRefreshHz = 90 }).ToJsonString()+",{route:'"+route+"',features:{"+features+"}})});return ui.run('refresh',ui.draft());})()");
+        GpuInfo.Adapters = () => [new(DemoGpu, "NVIDIA", "32.0.15.0")];
+        controller.Bounds = new System.Drawing.Rectangle(0, 0, 3840, 2160);
+        var scaled = controller as CoreWebView2Controller; scaled.RasterizationScale = 2.88; scaled.ShouldDetectMonitorScaleChanges = false;
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown);
+        if (neural is not null) await Step("window.dcsUi.saveRuntime("+JsonSerializer.Serialize(neural)+")");
+        await Features("Pimax", "");
+        await core.ExecuteScriptAsync("window.dcsUi.navigate('overview');");
+        // The side cards hold this fixture's own placeholder texts: closed with their × as a user would.
+        foreach (var card in new[] { "news", "video", "tip" }) await core.ExecuteScriptAsync("document.querySelector('[data-hide-card=" + card + "]')?.click();");
+        await Shot("p-home-0-off", "overview");
+        string[] order = ["engine:true", "boost:true", "quad:true", "dlss:true", "framegen:true"];
+        string[] names = ["engine", "boost", "quad", "dlss5", "framegen"];
+        for (var step = 0; step < order.Length; step++) { await Features("Pimax", string.Join(",", order[..(step + 1)])); await Shot($"p-home-{step + 1}-{names[step]}", "overview"); }
+        await Features("Desktop", "engine:true,boost:true"); await Shot("p-home-only", "overview");
+        await Features("Pimax", string.Join(",", order));
+        await Shot("p-engine", "engine");
+        await Shot("p-engine-parts", "engine", CloseFolds("engine") + "(d=>{if(d)d.open=true;})([...document.querySelectorAll('#page-engine details')].find(x=>x.querySelector('summary')?.textContent.includes('Individual optimizations')));");
+        await Shot("p-engine-gpu", "engine", CloseFolds("engine") + OpenFoldOf("engineAsubGpuGrid"));
+        await Step("window.dcsUi.refreshBoostPlan ? window.dcsUi.refreshBoostPlan() : null"); await Shot("p-boost-plan", "boost", "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyes", "foveation", CloseFolds("foveation") + "document.getElementById('scrollArea').scrollTop=0;");
+        await Edits("edit('gaze','Fixed');"); await Shot("p-quad-fixed", "foveation");
+        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyetracking", "foveation", OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-gaze", "start"));
+        await core.ExecuteScriptAsync("{const b=document.querySelector('.saved-runtime-head b'),s=document.querySelector('.saved-runtime-head small');if(b)b.textContent=b.textContent.replace(/ · from .*/,'');if(s)s.textContent=s.textContent.replace(/^Kept at .*? · /,'');}"); await Shot("p-dlss", "dlss");
+        await Edits("edit('dlssImprovements',false);"); await Shot("p-improve-off", "dlss", CloseFolds("dlss") + ScrollTo("setting-dlssImprovements"));
+        await Edits("edit('dlssImprovements',true);"); await Shot("p-improve-on", null, OpenFoldOf("dlssEdgeRepairLight") + ScrollTo("setting-dlssImprovements"));
+        await Edits("edit('dlssImprovements',false);");
+        foreach (var (factor, value) in new[] { ("Auto", 0), ("X2", 2), ("X3", 3), ("Native", 1) })
+            { await Edits("edit('frameGenFactor'," + value + ");"); await Shot("p-framegen-" + factor.ToLowerInvariant(), "framegen"); }
+        await Edits("edit('frameGenFactor',0);"); await Shot("p-framegen-image", "framegen", CloseFolds("framegen") + "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('frameGenHelmetSymbols','Off');"); await Shot("p-helmet-off", null, ""); await Edits("edit('frameGenHelmetSymbols','Best');"); await Shot("p-helmet-best", null, "");
+        foreach (var mode in new[] { "Off", "Fix", "Enhanced" }) { await Edits("edit('colorMode','" + mode + "');"); await Shot("p-color-" + mode.ToLowerInvariant(), "visual"); }
+        await Shot("p-tune-a", "visual", OpenFoldOf("colorEnhancedSaturation") + ScrollTo("setting-colorEnhancedNightEv"));
+        await Edits("edit('colorEnhancedNightEv',0.5);"); await Shot("p-tune-b", null, "");
+        await Edits("edit('colorEnhancedSaturation',1.05);"); await Shot("p-tune-c", null, "");
+        await Edits("edit('colorEnhancedWarmth',0.6);"); await Shot("p-tune-d", null, "");
+        await Edits("edit('colorEnhancedNightEv',0);edit('colorEnhancedSaturation',1.15);edit('colorEnhancedWarmth',0.35);");
+        await Edits("edit('gVision',true);"); await Shot("p-gvision", "visual"); await Edits("edit('gVision',false);edit('colorMode','Off');");
+        await Shot("p-depth-off", "pupil");
+        await Edits("edit('farDepth',true);"); await Shot("p-depth-far", "pupil", "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('depthBoost',true);"); await Shot("p-depth-boost", "pupil", ScrollTo("depthControls", "start"));
+        await Edits("edit('depthBoost',false);edit('farDepth',false);");
+        await Shot("p-audio-off", "audio"); await Edits("edit('binauralAudio',true);"); await Shot("p-audio-on", "audio"); await Edits("edit('binauralAudio',false);");
+        await Shot("p-keys", "osd");
+        await Step("(()=>{const ui=window.dcsUi,d=ui.draft();ui.adoptDraft({profile:{...(d.profile??d),frameGenModeKey:'joy:1234:5678:5'}});})()"); await Shot("p-keys-stick", "osd"); await Features("Pimax", string.Join(",", order));
+        await Edits("edit('freeVram',true);edit('freeVramApps','browser\\nmusic player\\nscreen recorder');"); await Shot("p-boost", "boost");
+        await Edits("edit('freeVram',false);");
+        // As while DCS flies: the test suite's buttons available (no DCS runs here).
+        await Shot("p-engine-suite", "engine", "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
+        await Features("VirtualDesktop", "engine:true,boost:true,quad:true,framegen:true"); await Shot("p-quest-home", "overview"); await Shot("p-quest-quad", "foveation", CloseFolds("foveation") + "document.getElementById('scrollArea').scrollTop=0;");
+        await Features("Pimax", string.Join(",", order));
+        await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Desktop',features:{boost:true}});"); await Shot("p-guided-monitor", null);
+        Readiness.ActiveRouteProvider = () => new(RuntimeKind.VirtualDesktop, "Virtual Desktop is running and VDXR is the active OpenXR runtime.", TrackingKind.Unknown); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
+        await core.ExecuteScriptAsync("window.setupWizard.choose({route:'VirtualDesktop',features:{quad:true,framegen:true,boost:true}});"); await Shot("p-guided-quest", null);
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
+        await Features("Pimax", string.Join(",", order));
+        await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});"); await Shot("p-guided-1", null);
+        await core.ExecuteScriptAsync("window.setupWizard.choose({features:{dlss:false}})"); await Step("window.setupWizard.next()"); await Shot("p-guided-2", null); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
+        await Step("window.dcsUi.run('checkReadiness')"); await Shot("p-checks", "diagnostics");
+        foreach (var preset in new[] { "Heavy mission", "Day", "Night" }) await Step("window.dcsUi.run('presetSave',{name:'" + preset + "',replace:true})");
+        await Shot("p-presets", "presets");
+        await Step("window.dcsUi.run('presetLoad',{name:'Heavy mission'})"); await Shot("p-presets-heavy", "presets"); await Step("window.dcsUi.run('presetLoad',{name:'Night'})");
+        await Step("window.dcsUi.run('launch')"); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
+        await Shot("p-home-applied", "overview"); await Shot("p-last-flight", "overview", ScrollTo("flightCard", "start"));
+        await Shot("p-engine-ready", "engine", CloseFolds("engine")); await Shot("p-engine-ready-parts", "engine", CloseFolds("engine") + "(d=>{if(d)d.open=true;})([...document.querySelectorAll('#page-engine details')].find(x=>x.querySelector('summary')?.textContent.includes('Individual optimizations')));");
+        await Shot("p-engine-ready-suite", "engine", CloseFolds("engine") + "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
+        await Shot("p-support", "support");
+        await Shot("p-stock", "recovery", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
+        await Step("window.dcsUi.run('restore')"); await Shot("p-stock-done", "recovery");
+        if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The presentation fixture was not restored.");
+    }
+
     /// <summary>The demo PC's graphics card in the documentation and video views: an RTX 50, where NVIDIA's original DLSS 5
     /// runtime runs (the smoke itself keeps the verified pipeline's RTX 4090).</summary>
     private const string DemoGpu = "NVIDIA GeForce RTX 5080";
@@ -264,7 +365,7 @@ internal static class WebVerification
         await shot("v075-quad-hoffset", "foveation", CloseFolds("foveation") + ScrollTo("setting-pimaxHorizontalOffset"));
         await Edits("edit('pimaxHorizontalOffset',0);edit('foveaSource','PimaxPlay');edit('gaze','EyeTracked');");
         await Edits("edit('keepVectorXrHeadRotation',true);");
-        await shot("v075-vectorxr", "setup", ScrollTo("setting-keepVectorXrHeadRotation"));
+        await shot("v075-vectorxr", "addons", ScrollTo("setting-keepVectorXrHeadRotation"));
         await Edits("edit('keepVectorXrHeadRotation',false);");
     }
 
@@ -428,6 +529,134 @@ internal static class WebVerification
             scrolled = x.GetProperty("scrolled").GetBoolean(), file = Path.GetFileName(x.GetProperty("path").GetString())
         })];
     }
+    // Listen before navigation, including during app startup. Never write console arguments
+    // (which can contain profile data) into the published verification results.
+    private static async Task<Action> WatchErrors(CoreWebView2 core)
+    {
+        var errors = new List<string>();
+        var console = core.GetDevToolsProtocolEventReceiver("Runtime.consoleAPICalled");
+        var exceptions = core.GetDevToolsProtocolEventReceiver("Runtime.exceptionThrown");
+        var browser = core.GetDevToolsProtocolEventReceiver("Log.entryAdded");
+        browser.DevToolsProtocolEventReceived += (_, e) =>
+        {
+            using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
+            var entry = json.RootElement.GetProperty("entry");
+            if (entry.GetProperty("level").GetString() == "error") errors.Add("browser error from " + entry.GetProperty("source").GetString());
+        };
+        console.DevToolsProtocolEventReceived += (_, e) =>
+        {
+            using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
+            if (json.RootElement.GetProperty("type").GetString() is "error" or "assert") errors.Add("console error");
+        };
+        exceptions.DevToolsProtocolEventReceived += (_, e) =>
+        {
+            using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
+            var detail = json.RootElement.GetProperty("exceptionDetails");
+            errors.Add("uncaught exception at line " + (detail.GetProperty("lineNumber").GetInt32() + 1));
+        };
+        await core.CallDevToolsProtocolMethodAsync("Log.enable", "{}");
+        await core.CallDevToolsProtocolMethodAsync("Runtime.enable", "{}");
+        return () =>
+        {
+            GC.KeepAlive(console); GC.KeepAlive(exceptions); GC.KeepAlive(browser);
+            if (errors.Count != 0) throw new IOException("Web interface errors: " + string.Join(", ", errors.Take(5)));
+        };
+    }
+
+    private static async Task HelmetAccessibility(CoreWebView2 core, string selected)
+    {
+        // Check the names, help and checked state Chromium actually exposes to assistive technology.
+        using var tree = JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Accessibility.getFullAXTree", "{}"));
+        var nodes = tree.RootElement.GetProperty("nodes").EnumerateArray().Where(n => !n.GetProperty("ignored").GetBoolean());
+        static string? Text(JsonElement node, string key) =>
+            node.TryGetProperty(key, out var item) && item.TryGetProperty("value", out var value) ? value.ToString() : null;
+        var groups = nodes.Where(n => Text(n, "role") == "radiogroup" && Text(n, "name") == "Helmet symbols").ToArray();
+        if (groups.Length != 1 || Text(groups[0], "description")?.Contains("Faster saves video memory") != true)
+            throw new IOException("Helmet group name or help missing in the accessibility tree.");
+        var radios = nodes.Where(n => Text(n, "role") == "radio" && n.GetProperty("parentId").GetString() == groups[0].GetProperty("nodeId").GetString()).ToArray();
+        if (!radios.Select(r => Text(r, "name")).SequenceEqual(["Best", "Faster", "Off"]) ||
+            !radios.All(r => r.GetProperty("properties").EnumerateArray().Any(p => p.GetProperty("name").GetString() == "checked" &&
+                Text(p, "value") == (Text(r, "name") == selected ? "true" : "false"))))
+            throw new IOException("Helmet radio labels or checked state missing in the accessibility tree.");
+    }
+
+    // A fresh WebView, bridge and service per start. Only the on-disk fixture carries
+    // the selection across starts. A deliberately different selection precedes each import.
+    private static async Task HelmetProfiles(CoreWebView2Environment env, IntPtr parent, string root,
+        InventorySnapshot inventory, FlightSources flight, string links, Action<string> log)
+    {
+        var state = Path.Combine(root, "state");
+        // Apply/restore may clean up the module's logs. Keep the main flight fixture intact.
+        var bin = Directory.CreateDirectory(Path.Combine(root, "game", "bin")).FullName;
+        var config = Directory.CreateDirectory(Path.Combine(root, "saved", "Config")).FullName;
+        inventory = inventory with { DcsExecutable = Path.Combine(bin, "DCS.exe"), OptionsPath = Path.Combine(config, "options.lua") };
+        File.WriteAllText(inventory.DcsExecutable, "Offline placeholder. Never executed.");
+        File.WriteAllText(inventory.OptionsPath, "options={graphics={Upscaling=\"DLSS\"},VR={enable=false}}");
+        var update = UpdateFixture(Path.Combine(root, "updates"), state);
+        new AppSettingsStore(state).Save(new(false, ProductInfo.Version));
+        var notices = NoticesFixture(state, serve: false);
+        var drafts = new DraftStore(state);
+        drafts.Save(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.None }, inventory.DcsExecutable, inventory.OptionsPath);
+        using (var old = JsonDocument.Parse(File.ReadAllText(drafts.Path)))
+            if (old.RootElement.GetProperty("profile").TryGetProperty("frameGenHelmetSymbols", out _))
+                throw new IOException("The legacy draft should have no helmet field.");
+        var script = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ui/smoke.js"));
+        string expected = "Best";
+        foreach (var choice in new string?[] { "Off", "Faster", "Best", null })
+        {
+            var service = new ControlService(AppContext.BaseDirectory, state) { AssumeGenericHrtf = true };
+            var bridge = new WebBridge(service, capture: (_,_) => inventory, offline: true, flightSources: (_,_) => flight,
+                updates: update.Updates, releaseNotesPath: update.NotesPath, linksPath: links, notices: notices.Notices);
+            var view = await env.CreateCoreWebView2ControllerAsync(parent).WaitAsync(TimeSpan.FromSeconds(30));
+            try
+            {
+                view.ShouldDetectMonitorScaleChanges = false;
+                var scale = expected == "Off" || expected == "Faster" ? 1.5 : 1;
+                view.RasterizationScale = scale;
+                view.Bounds = new(0, 0, (int)(WebWindow.MinimumWidth * scale), (int)(WebWindow.MinimumHeight * scale));
+                view.IsVisible = true;
+                var core = view.CoreWebView2;
+                var checkErrors = await WatchErrors(core);
+                await WebHost.ConfigureAsync(core, bridge);
+                await core.AddScriptToExecuteOnDocumentCreatedAsync("window.offlineFixture={};");
+                var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                core.NavigationCompleted += (_, e) => ready.TrySetResult(e.IsSuccess);
+                core.Navigate(WebHost.Address);
+                if (!await ready.Task.WaitAsync(TimeSpan.FromSeconds(15))) throw new IOException("Helmet page navigation failed.");
+                await core.ExecuteScriptAsync(script);
+                var args = new { expected, choice, scale, width = WebWindow.MinimumWidth, height = WebWindow.MinimumHeight };
+                var result = await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", JsonSerializer.Serialize(new
+                {
+                    expression = "window.checkHelmetProfile(" + JsonSerializer.Serialize(args) + ")", awaitPromise = true, returnByValue = true
+                })).WaitAsync(TimeSpan.FromSeconds(20));
+                using var reply = JsonDocument.Parse(result);
+                if (!reply.RootElement.GetProperty("result").TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.True)
+                    throw new IOException("Helmet verification on restart with " + expected + " failed: " + result);
+                await HelmetAccessibility(core, choice ?? expected);
+                if (choice is "Off" or "Faster")
+                {
+                    await using var image = File.Create(Path.Combine(root, $"helmet-{(int)(scale * 100)}.png"));
+                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, image);
+                }
+                checkErrors();
+                log($"Helmet restart {expected}, minimum window at {scale:P0} passed");
+                if (choice is null) break;
+                var applied = service.ReadAppliedProfile() ?? throw new IOException("No reproducible helmet profile.");
+                foreach (var path in new[] { Path.Combine(state, "offline-profile.json"), applied.ProfilePath })
+                {
+                    using var file = JsonDocument.Parse(File.ReadAllText(path));
+                    // Best is the default and is left out: 0.7.7 refuses a key it does not know.
+                    if ((file.RootElement.TryGetProperty("frameGenHelmetSymbols", out var written) ? written.GetString() : "Best") != choice)
+                        throw new IOException("Wrong helmet choice in " + Path.GetFileName(path));
+                }
+                if (drafts.Load()?.Profile.FrameGenHelmetSymbols.ToString() != choice) throw new IOException("Wrong helmet draft.");
+                service.RestoreOriginals(inventory.DcsExecutable, inventory.OptionsPath);
+                expected = choice;
+            }
+            finally { view.Close(); }
+        }
+    }
+
     public static async Task Run(string output)
     {
         output = Path.GetFullPath(output); Directory.CreateDirectory(Path.GetDirectoryName(output)!);
@@ -503,9 +732,16 @@ internal static class WebVerification
             tips = new[] { "Ctrl+K finds any setting.", "Presets keep whole setups: one for day, one for night, one for a heavy mission." } }));
         var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter(),linksPath:links,notices:noticeFixture.Notices);
         using var source = new HwndSource(new HwndSourceParameters("DCS Control offline web verification") { Width = 1320, Height = 920, WindowStyle = unchecked((int)0x80000000), PositionX = -32000, PositionY = -32000 });
-        var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,"browser"),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
-        Log("Environment ready");
-        var controller = await env.CreateCoreWebView2ControllerAsync(source.Handle);
+        var software = SoftwareOnly ? " --disable-gpu --disable-webgl --in-process-gpu --single-process --disable-sync --host-resolver-rules=\"MAP * ~NOTFOUND\"" : "";
+        var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,"browser"),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + software + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
+        Log("Environment ready, creating hidden controller (software fixture: " + SoftwareOnly + ")");
+        CoreWebView2Controller controller;
+        try { controller = await env.CreateCoreWebView2ControllerAsync(source.Handle).WaitAsync(TimeSpan.FromSeconds(30)); }
+        catch (TimeoutException ex)
+        {
+            throw new IOException("WebView2 controller creation timed out. Check the fixture browser crash reports." +
+                (SoftwareOnly ? "" : " For a restricted offline runner try DCSVR_SMOKE_SOFTWARE=1."), ex);
+        }
         try
         {
             // Keep the initial CSS viewport deterministic, independent of the desktop's display scaling.
@@ -513,6 +749,8 @@ internal static class WebVerification
             controller.RasterizationScale = 1;
             controller.Bounds = new System.Drawing.Rectangle(0,0,1320,920); controller.IsVisible = true;
             var core = controller.CoreWebView2;
+            await HelmetProfiles(env, source.Handle, Path.Combine(fixture, "helmet"), inventory, flight, links, Log);
+            var checkErrors = await WatchErrors(core);
             // Every reply to the page is walked: a whole number past 2^53 arrives rounded in JavaScript (End DCS's start
             // ticks did, 0.7.6), so it must travel as a string. The first one found fails the verification, by name.
             var rounded = new TaskCompletionSource<JsonElement>();
@@ -544,7 +782,8 @@ internal static class WebVerification
             var completed = new TaskCompletionSource<JsonElement>();
             core.WebMessageReceived += (_,e) => { using var doc = JsonDocument.Parse(e.WebMessageAsJson); if (doc.RootElement.TryGetProperty("smokeResult",out var result)) completed.TrySetResult(result.Clone()); };
             Log("Smoke injection: "+await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"ui/smoke.js"))));
-            Log("Smoke run: "+await core.ExecuteScriptAsync("window.runWebSmoke()"));
+            var guide = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "docs", "USER_GUIDE.md"));
+            Log("Smoke run: "+await core.ExecuteScriptAsync("window.runWebSmoke(" + JsonSerializer.Serialize(guide) + ")"));
             Task<JsonElement> finished;
             try { finished = await Task.WhenAny(completed.Task,rounded.Task).WaitAsync(TimeSpan.FromSeconds(100)); }
             catch (TimeoutException)
@@ -559,6 +798,7 @@ internal static class WebVerification
             if (rounded.Task.IsFaulted) await rounded.Task;
             File.WriteAllText(output+"-checks.json",checks.GetRawText());
             if (!checks.GetProperty("passed").GetBoolean()) throw new IOException("Web interface verification failed: "+checks.GetRawText());
+            checkErrors();
             if (new DraftStore(service.StateRoot).Load() is null) throw new IOException("The draft was not kept for the next start.");
             if (Directory.Exists(staleSetup) || !Directory.Exists(setupTemp)) throw new IOException("The update check did not remove the folder a setup left behind: " + staleSetup);
             // The update: the altered first download was deleted, the second kept with its signature; nothing else was fetched.
@@ -577,12 +817,14 @@ internal static class WebVerification
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_DOC_VIEWS") == "1") { await DocumentationViews(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_VIDEO_VIEWS=1: full-HD stills of the real interface for the feature video (artifacts/video).
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "1") { await VideoViews(core, controller, service, output, neural, Log); return; }
+            // DCSVR_SMOKE_VIDEO_VIEWS=2: the presentation film's app pictures (p-*), 3840 pixels wide, each with the place of every control.
+            if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "2") { await PresentationViews(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_FOCUS=<file.json>: close-ups of single settings for a UI text review, instead of the page matrix.
             if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_FOCUS") is { Length: > 0 } focusList) { await FocusViews(core, controller, output, focusList, Log); return; }
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to app.js without being
             // listed here fails the run, so no page goes without screenshots.
-            string[] shotPages = ["overview","presets","guide","foveation","dlss","framegen","boost","engine","setup","diagnostics","recovery","pupil","visual","osd","support","audio"];
+            string[] shotPages = ["overview","presets","guide","foveation","dlss","framegen","boost","engine","setup","diagnostics","recovery","pupil","visual","osd","support","audio","addons"];
             var railPages = JsonSerializer.Deserialize<string[]>(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("JSON.stringify([...document.querySelectorAll('#pages > section.page')].map(s => s.id.slice(5)))"))!)!;
             if (railPages.Except(shotPages).ToArray() is { Length: > 0 } unlisted) throw new IOException("Pages without screenshots: " + string.Join(", ", unlisted));
             await core.ExecuteScriptAsync("window.screenshotDraft=window.dcsUi.draft();");
@@ -721,6 +963,7 @@ internal static class WebVerification
             if (await DcsNow("{simulate:true,stuck:null}") is var running && !running.StartsWith("DCS is running|", StringComparison.Ordinal)) throw new IOException("Home does not show DCS running: " + running);
             await Capture("home-dcs-running");
             await DcsNow("{simulate:false,stuck:null}");
+            checkErrors();
             File.WriteAllText(output+"-renders.json",JsonData.Serialize(screenshots));
             // The same list, short, next to the checks: which screenshot file shows which page, at which size, scrolled or not.
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output))!,"screenshots.json"),JsonData.Serialize(ShotList(JsonData.Serialize(screenshots))));

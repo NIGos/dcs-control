@@ -20,6 +20,9 @@ void Run() {
                            "XrEventDataSessionStateChanged: state XR_SESSION_STATE_READY->";
   append("2026-10-17 09:59:59.000 INFO    EDCORE (Main): start\n", L"wb");
   append(line + "XR_SESSION_STATE_SYNCHRONIZED session=1 time=1\n" + line + "XR_SESSION_STATE_FOCUSED\r\n");
+  XrStateTail none;
+  Check(none.Poll(path + L".missing") == "unread" && !XrStateMeasurable("unread"),
+        "xr state: a log that cannot be opened is not a monitor: the suite waits");
   XrStateTail t;
   const std::string s0 = t.Poll(path);
   // A long, log-heavy session: 5 MB more without a state change.
@@ -47,6 +50,12 @@ void Run() {
             XrStateOfLine("x A->XR_SESSION_STATE_FOCUSED\r") == "XR_SESSION_STATE_FOCUSED" &&
             XrStateOfLine("x A->XR_SESSION_STATE_FOCUSED session=1") == "XR_SESSION_STATE_FOCUSED",
         "R59 xr state: FOCUSED stays FOCUSED after 5 MB of log with no state change; reads only the new bytes");
+  // On a monitor dcs.log names no session state: the test suite must run and not wait for a headset. A headset that is
+  // not worn still makes it wait.
+  Check(XrStateMeasurable("unknown") && XrStateMeasurable("XR_SESSION_STATE_FOCUSED") &&
+            !XrStateMeasurable("XR_SESSION_STATE_VISIBLE") && !XrStateMeasurable("XR_SESSION_STATE_SYNCHRONIZED") &&
+            !XrStateMeasurable("XR_SESSION_STATE_IDLE"),
+        "xr state: the suite measures without any session state (monitor) and in FOCUSED only");
 }
 
 }  // namespace r59xr

@@ -38,7 +38,7 @@ local function isFile(p)
 end
 local cpuOptTick
 local cpuOptDll = lfs.writedir() .. [[Scripts\DcsQvCull\cpu-opt\dcs_cpu_opt.dll]]
-if ok and isFile(cpuOptDll) then
+if isFile(cpuOptDll) then  -- its own DLL: also when the module above did not load
   local standalone = lfs.writedir() .. [[Scripts\Hooks\DcsCpuOpt.lua]]
   if isFile(standalone) then
     log.write('DcsQvCull', log.WARNING, 'Experimental CPU optimizations skipped because the standalone DCS CPU Opt hook is installed.')
@@ -241,6 +241,18 @@ if ok then
     end
     pcall(DCS.setUserCallbacks, cb)
   end
+end
+
+-- The CPU optimizations' tick when the module did not load (with it, the callbacks above carry the tick).
+if not ok and cpuOptTick and DCS and type(DCS.setUserCallbacks) == 'function' then
+  local clock, lastTick = os.clock, nil
+  pcall(DCS.setUserCallbacks, {onSimulationFrame = function()
+    local now = clock()
+    if not lastTick or now < lastTick or now - lastTick >= 1 then
+      lastTick = now
+      pcall(cpuOptTick)
+    end
+  end})
 end
 
 -- Test rig only: start a single-player mission past its briefing without a click, in DCS's own GUI state (the FLY

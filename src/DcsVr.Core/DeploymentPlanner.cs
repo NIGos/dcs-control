@@ -41,6 +41,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     {
         // Optimizations only: none of the VR settings the profile keeps for later is deployed.
         profile = profile.ForLaunch();
+        // VectorXR's and the pilot's own Quad Views settings are read once for the whole plan: their app may save them
+        // while it is built, and DCS's option and the layer chain must follow the same values.
+        using var pilotSettings = PilotSettings.Once();
         var issues = ProfileValidation.Validate(profile, inventory);
         var errors = issues.Where(i => i.Severity == IssueSeverity.Error).ToArray();
         if (errors.Length > 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors.Select(i => i.Message)));
@@ -134,7 +137,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // stereo there, and with the option on the Pimax runtime would still give DCS its own quad views. With none of our
         // layers, or with the pilot's own Quad Views moved into our chain, it is left alone, so the pilot's own Quad Views
         // (Quad-Views-Foveated, or Pimax's) runs as on any other day (GitHub #65).
-        if (profile.QuadViews != QuadProvider.None) Require("VR.openxr_quadView", true);
+        // VectorXR's Quadviews, kept on for DCS, needs the option on as our own provider does (GitHub #82).
+        if (profile.QuadViews != QuadProvider.None || VectorXr.RunsQuadViews(profile, inventory)) Require("VR.openxr_quadView", true);
         else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, perceptionPresent))
                  && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
         // Cheeky and DLSS 5 work on DCS's DLSS Super Resolution.
@@ -453,7 +457,16 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 layerNames.Insert(VectorXr.InsertAt(layerNames), vector.Name!);
             }
         }
-        if (OwnQuadViewsOff(profile, layerNames)) environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
+        // Other programs' layers the pilot turned off for DCS (VR add-ons page): each by its own
+        // disable_environment, so other games keep it. Also in Optimizations only: those are the pilot's choice.
+        foreach (var off in OtherLayers.LaunchDisables(profile, inventory)) environment[off] = "1";
+        if (OwnQuadViewsOff(profile, layerNames))
+        {
+            environment["DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated"] = "1";
+            // A registered install whose manifest names another variable is turned off by that one.
+            foreach (var layer in inventory.Layers)
+                if (OwnQuadViewsDisable(layer) is { } ownOff) environment[ownOff] = "1";
+        }
         if (layerNames.Count > 0)
         {
             environment["XR_API_LAYER_PATH"] = layersRoot;
@@ -573,26 +586,32 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     /// DLSS presets, 3D audio's head tracking, VectorXR head rotation) would otherwise turn it off. In the chain it runs
     /// where the bundled Quad Views would (below Pupil shift, above OFXR, Ultraleap and the eye-tracker bridge), from its
     /// own folder with its own settings.cfg. Not with DLSS 5 or Foveated Super Resolution in stereo (Cheeky needs stereo),
+    /// not with frame generation while its Turbo mode is on (frames stall, <see cref="OwnQuadTurbo"/>), not while VectorXR
+    /// gives DCS its quad views (<see cref="VectorXr.RunsQuadViews"/>),
     /// and only for an install registered and on in Windows whose manifest names its disable_environment (so the registered
     /// copy can be turned off for this DCS).</summary>
     public static string? OwnQuadViewsInChain(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent)
     {
         profile = profile.ForLaunch();
         return !profile.Desktop && profile.QuadViews == QuadProvider.None && !profile.UsesCheeky && LoadsOwnLayers(profile, inventory, perceptionLayerPresent)
+            && !OwnQuadTurbo.TurnsOwnQuadViewsOff(profile, inventory) && !VectorXr.RunsQuadViews(profile, inventory)
             ? OwnQuadViewsInstall(inventory) : null;
     }
 
     /// <summary>The manifest of a Quad-Views-Foveated install registered and on in Windows that can be turned off for one
     /// process (its manifest names a disable_environment); null when there is none.</summary>
-    public static string? OwnQuadViewsInstall(InventorySnapshot inventory)
+    public static string? OwnQuadViewsInstall(InventorySnapshot inventory) => OwnQuadViewsLayer(inventory) is { } layer ? Path.GetFullPath(layer.ManifestPath) : null;
+
+    /// <summary>The registration <see cref="OwnQuadViewsInstall"/> takes.</summary>
+    internal static LayerFact? OwnQuadViewsLayer(InventorySnapshot inventory) => inventory.Layers.FirstOrDefault(l => OwnQuadViewsDisable(l) is not null);
+
+    /// <summary>The variable that turns off this Quad-Views-Foveated registration for one process; null for any other
+    /// layer, one off in Windows, or one that names none.</summary>
+    internal static string? OwnQuadViewsDisable(LayerFact layer)
     {
-        foreach (var layer in inventory.Layers)
-        {
-            if (!layer.Enabled || !layer.LibraryExists || !string.Equals(layer.Name, QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)) continue;
-            try { if (File.Exists(layer.ManifestPath) && GazeBridge.DisableVariable(File.ReadAllText(layer.ManifestPath)) is not null) return Path.GetFullPath(layer.ManifestPath); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
-        }
-        return null;
+        if (!layer.Enabled || !layer.LibraryExists || !string.Equals(layer.Name, QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)) return null;
+        try { return File.Exists(layer.ManifestPath) ? GazeBridge.DisableVariable(File.ReadAllText(layer.ManifestPath)) : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 
     /// <summary>Build enables at least one OpenXR layer for this launch profile: the conditions of its layer blocks, in their

@@ -157,7 +157,7 @@ static class OldDcsQvCullTemplate
 
         [Timing]
         ShaderTimeCache={(p.EngineShaderTimeCache ? 1 : 0)}
-        TaskQueueClock={(p.EngineTaskQueueClock && p.EngineShaderTimeCache ? 1 : 0)}
+        TaskQueueClock={(p.EngineTaskQueueClock ? 1 : 0)}
         CacheUs={Int(Math.Clamp(p.EngineTimerRefreshUs, VrProfile.EngineTimerRefreshMin, VrProfile.EngineTimerRefreshMax))}
 
         [Hotkeys]

@@ -14,11 +14,12 @@ namespace DcsVr.App;
 
 internal sealed class WebWindow : Window
 {
+    internal const int MinimumWidth = 850, MinimumHeight = 620;
     private readonly WebView2 _view = new();
     private WebBridge? _bridge;
     public WebWindow()
     {
-        Title = "DCS Control"; Width = 1320; Height = 920; MinWidth = 850; MinHeight = 620;
+        Title = "DCS Control"; Width = 1320; Height = 920; MinWidth = MinimumWidth; MinHeight = MinimumHeight;
         Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/app-icon.ico", UriKind.Absolute));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Width = Math.Min(Width, SystemParameters.WorkArea.Width - 40); Height = Math.Min(Height, SystemParameters.WorkArea.Height - 40);

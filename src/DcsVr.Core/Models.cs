@@ -10,6 +10,8 @@ public enum QuadProvider { None, PimaxNative, QuadViewsFoveated }
 /// <summary>The corner of the view the in-headset panel is drawn in.</summary>
 public enum PanelPosition { UpperRight, UpperLeft, LowerRight, LowerLeft }
 public enum FrameGeneration { Off, Nvidia, FidelityFx }
+/// <summary>Helmet correction during frame generation. Off keeps 0.7.7's head lock.</summary>
+public enum HelmetSymbols { Best, Faster, Off }
 public enum GazeMode { Fixed, EyeTracked }
 public enum TrackingKind { Unknown, Slam, Lighthouse }
 public enum NeuralDepthMode { Game, Normal, Reversed }
@@ -194,6 +196,8 @@ public sealed record VrProfile
     /// they stop smearing. 0.7: no longer needs Depth boost; without its dual camera the engine module hooks the overlay
     /// render point on its own, passing DCS's records through. "Sharp HUD" on the Framegen page, experimental, off by default.</summary>
     public bool FrameGenHudSymbology { get; init; }
+    /// <summary>Best covers the full sharp area. Faster keeps the smaller window. Independent of Sharp HUD.</summary>
+    [WrittenWhenChanged] public HelmetSymbols FrameGenHelmetSymbols { get; init; } = HelmetSymbols.Best;
     public bool UsesHudSymbology => FrameGenHudSymbology && FrameGen != FrameGeneration.Off && !Desktop;
     /// <summary>GitHub #64: with frame generation in VR and Sharp HUD off, the helmet's symbols alone (IHADSS, JHMCS,
     /// HMCS: DCS's HELMET indicators) still go through the same layer ([Perception] SymbologyExport=1 with
@@ -594,6 +598,11 @@ public sealed record VrProfile
     [WrittenWhenChanged] public bool KeepVectorXrHeadRotation { get; init; }
     /// <summary>VectorXR is loaded for this launch (<see cref="KeepVectorXrHeadRotation"/> in a VR profile).</summary>
     [JsonIgnore] public bool KeepsVectorXr => KeepVectorXrHeadRotation && !Desktop;
+    /// <summary>Other programs' OpenXR layers (registered in Windows) turned off for DCS started from the app, by layer
+    /// name: each gets its own disable_environment variable at launch, so other games keep it (<see cref="OtherLayers"/>).
+    /// Only a layer whose manifest names such a variable can be turned off this way. Written only when set.</summary>
+    [WrittenWhenChanged] public IReadOnlyList<string> LayersOffForDcs { get => _layersOffForDcs; init => _layersOffForDcs = new(value); }
+    private readonly NameList _layersOffForDcs = new([]);
     public string? NeuralRuntimePath { get; init; }
     public string? RuntimeManifestPath { get; init; }
     public string? QuadViewsLayerDirectory { get; init; }
@@ -676,7 +685,7 @@ public sealed record VrProfile
     /// falling back to the original near the end of the heap. Measured +1.5 % FPS, culling −9 %.</summary>
     public bool EngineFrameHeap { get; init; } = true;
     /// <summary>[Timing] TaskQueueClock: the frame-start drain of DCS's task queue (unlimited budget only) reads the
-    /// cached clock; needs <see cref="EngineShaderTimeCache"/>. Helps while the camera moves (render-thread drain
+    /// cached clock. Works with or without <see cref="EngineShaderTimeCache"/>: the module keeps the cached time for either. Helps while the camera moves (render-thread drain
     /// 2.9 → 1.6 ms per frame in a fast synthetic flight).</summary>
     public bool EngineTaskQueueClock { get; init; } = true;
     /// <summary>[Texture] StreamDedupe: a texture-streaming request repeated for the same texture and size within the
@@ -723,6 +732,17 @@ public sealed record VrProfile
     /// (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardPack { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardPack => EngineBillboardPack && UsesBillboardSpread;
+    /// <summary>[D3D] TreeCull=2 (Cull hidden distant trees, Q66): on top of Packed distant trees, right before a large batch of
+    /// packed distant trees in a periphery view a compute shader leaves out the trees that cover no sample or lie behind
+    /// the depth already drawn; the same image, bit for bit (native/dcsqvcull/notes/tree-cull.md). 2 = only while the GPU
+    /// limits the frame (the module's own gate). Only with a tree shader the packing has committed to and the cull knows,
+    /// and each new pixel shader and input layout proves itself first. Ramp 2026-12-17 (2.9.33): −0.34 ms of GPU in F1,
+    /// −0.20 in F2; the low-flight guard is still owed, so off by default and shown with Developer options (or while on).
+    /// Needs Packed distant trees, so it goes with TreesByLimit=3 as that writes it (the trees' hook steps aside while
+    /// the render thread limits: no cull then). Off writes nothing. Re-read every second. Written to the profile only
+    /// when changed (0.7.8 rejects unknown keys).</summary>
+    [WrittenWhenChanged] public bool EngineTreeCull { get; init; }
+    [JsonIgnore] public bool UsesTreeCull => EngineTreeCull && UsesBillboardPack;
     /// <summary>[ChainFast] AsubGpuGrid=1 (Faster object culling): DCS's addsubobjects culling kernel (about 9 dispatches
     /// a frame, each launched over its whole 60,000-parent buffer) is launched with a grid the GPU sizes to the parents
     /// actually present (DispatchIndirect, DCS's own shader and bindings); the groups no longer launched are the ones
@@ -1122,12 +1142,11 @@ public sealed record VrProfile
     [JsonIgnore] public bool EngineNothingToRun => EngineOptimizations && !EnginePartsOn;
     /// <summary>A part of Engine Optimizations that only the module runs with PerceptionOnly=0 is on and does something: the CPU
     /// parts, the GPU savings, the terrain prefetch fix (Skip or Observe), Diagnostic hooks or Developer mode. Packed distant
-    /// trees counts only with Faster distant trees and the task-queue clock only with the streaming timer cache (each is
-    /// written 0 without the other). Beeps, the in-flight key, the timer refresh and the shader cache settings only tune
+    /// trees counts only with Faster distant trees (it is written 0 without). Beeps, the in-flight key, the timer refresh and the shader cache settings only tune
     /// those parts; the CPU optimizations, 3D audio, the DLSS options and the VR features run without Engine Optimizations
     /// (Perception-only).</summary>
     [JsonIgnore] public bool EnginePartsOn =>
-        EngineShaderTimeCache || EnginePartitionBoost || EngineCostWeights || EngineShadowInstancing || EngineModelAllocator || EngineFrameHeap
+        EngineShaderTimeCache || EngineTaskQueueClock || EnginePartitionBoost || EngineCostWeights || EngineShadowInstancing || EngineModelAllocator || EngineFrameHeap
         || EngineTextureDedupe || EngineEffectBufferSkip || EngineStateFilter || EngineFastShaderPaths || EngineBillboardSpread
         || EngineAsubGpuGrid || EngineShadowCache || EngineWaterSkip || EngineIdleEffectSkip || EngineShadowRecorder
         || EngineGBufferRecorder || EnginePlainCounter || BoostPrefetch != PrefetchFix.Off || EngineDiagnosticHooks || EngineDevMode;
@@ -1385,13 +1404,14 @@ public static class JsonData
     /// "frameGenOcclusionFill" (Fill around moving aircraft, OFXR dcs_motion_occlusion_fill: in the 0.7.1 development
     /// builds only, removed before release: in flight it never fired in the cockpit view and made the external view's
     /// halo worse by day; saved as Off / WithSharpHud / Always,
-    /// earlier as a bool) and "frameGenOcclusionFillOverHud" (its second bool in the first dev builds).
+    /// earlier as a bool), "frameGenOcclusionFillOverHud" (its second bool in the first dev builds) and "unloadMenuHangar"
+    /// (Unload menu hangar, in development builds before 0.7.8).
     /// Dropped when a profile loads, in any casing.</summary>
     private static readonly HashSet<string> ObsoleteProfileKeys = new(["externalLimiter", "externalLimiterFps", "runtimeReprojection",
         "experimentalAcknowledged", "sboysDriverDirectory", "depthBoostTransition", "depthBoostTransitionKey", "tracking",
         "usesThreeViews", "usesQuadSaccadeTail", "usesQuadLostGazeEase", "usesWaterSkip", "usesIdleEffectSkip", "engineModuleRequired",
         "usesLayerOwnGaze", "usesLayerGaze", "quadSaccadeHoldMs", "quadSaccadeMaxExtend", "frameGenFocusLayer",
-        "engineReleaseIdleDlss", "usesReleaseIdleDlss", "frameGenOcclusionFill", "frameGenOcclusionFillOverHud"], StringComparer.OrdinalIgnoreCase);
+        "engineReleaseIdleDlss", "usesReleaseIdleDlss", "frameGenOcclusionFill", "frameGenOcclusionFillOverHud", "unloadMenuHangar"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Reads a profile with the plain options, without the <see cref="ObsoleteProfileKeys"/> (unknown keys are
     /// refused), then marks a profile saved without "foveaSource" (written before the setting existed) as using its own

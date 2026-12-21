@@ -1,0 +1,55 @@
+Helmet symbols, Best without enough video memory: the fallback frees the wide
+atlas. A failed backup pair kept the engine's reserve request, and a failed
+copy of the enlarged atlas never reached the fallback, so the symbols could
+stay missing while the copy was tried again every frame.
+
+diff --git a/include/xrfg/helmet_head_lock.hpp b/include/xrfg/helmet_head_lock.hpp
+--- a/include/xrfg/helmet_head_lock.hpp
++++ b/include/xrfg/helmet_head_lock.hpp
+@@ -278,6 +278,8 @@ struct Trial {
+         const unsigned focus = seen & 12u;
+         if ((flags & whole) && !(flags & armed)) flags |= reserve;
+         if (!focus || failed.load() || (ready.load() & focus) != focus) flags &= ~whole;
++        // 0246: after a failure the engine gives its wide atlas back too.
++        if (failed.load() && !(flags & armed)) flags &= ~reserve;
+         return reply | flags;
+     }
+     bool confirmed(unsigned mode, std::uint64_t time) const noexcept {
+diff --git a/src/d3d12/cockpit_mask.cpp b/src/d3d12/cockpit_mask.cpp
+--- a/src/d3d12/cockpit_mask.cpp
++++ b/src/d3d12/cockpit_mask.cpp
+@@ -46,6 +46,7 @@
+ #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
+ #include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
+ #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
++#include "xrfg/helmet_head_lock.hpp" // DCS Control (0246): the wide atlas given up
+ #include "xrfg/hud_symbology.hpp" // DCS Control (0054): the allocation record
+ #include "xrfg/pair_busy.hpp" // DCS Control (0226): wait_fence_event
+ 
+@@ -2289,6 +2290,9 @@ struct CockpitMaskConsumer::Impl {
+         if (hud.result == CockpitHudLookup::paired &&
+             !ensure_hud_textures(*entry->frame, hud_opened->atlas_width, hud_opened->atlas_height)) {
+             hud.result = CockpitHudLookup::no_texture;
++            // DCS Control (0246): no memory for the copies: Best falls back to
++            // Faster until the next mission, so the engine's atlas gets small again.
++            helmet_head_lock::trial.failed.store(true);
+         }
+         const bool with_hud = hud.result == CockpitHudLookup::paired;
+         // DCS Control (0054): an entry taken over without symbology while no
+diff --git a/tests/pose_drift_tests.cpp b/tests/pose_drift_tests.cpp
+--- a/tests/pose_drift_tests.cpp
++++ b/tests/pose_drift_tests.cpp
+@@ -242,6 +242,13 @@ int main() {
+             "wide failure changed pair mode");
+         test.poll(hl::query,all);
+         require(!test.views && !test.ready && !test.failed && !test.drew[3], "mission reset");
++        const auto best = hl::relative | hl::whole;
++        require(test.poll(hl::query|10,best)==(hl::reply|hl::relative|hl::reserve), "Best reserves before the backups");
++        test.failed = true;
++        require(test.poll(hl::query|10,best)==(hl::reply|hl::relative), "a failed Best keeps the wide atlas");
++        require(test.poll(hl::query|10,hl::relative)==(hl::reply|hl::relative), "Faster reserves");
++        test.poll(hl::query,best);
++        require(test.poll(hl::query|10,best)==(hl::reply|hl::relative|hl::reserve), "the next mission tries Best again");
+         angle_tests();
+         speed_tests();
+         series_tests();

@@ -335,7 +335,7 @@ public static class EngineOptimizations
         var module = ModuleDirectory(optionsPath);
         if (!File.Exists(Path.Combine(module, "DcsQvCull.dll"))) throw new InvalidOperationException("Engine Optimizations are not installed yet. Turn them on and start DCS with Launch DCS first.");
         File.WriteAllBytes(Path.Combine(module, SuiteFlag), []);
-        return "Test started. It takes about 7 minutes. Keep the headset on and still, in a busy scene. The report appears here when it is done.";
+        return "Test started. It takes about 2 minutes. Stay in a busy scene and keep the view still; in VR, keep the headset on. The report appears here when it is done.";
     }
 
     /// <summary>The module's log says DCS's device has no driver command lists: its GPU line or a recorder's line with

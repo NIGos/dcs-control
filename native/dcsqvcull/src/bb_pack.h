@@ -63,7 +63,13 @@
 //      compared again on other draws, and DCS draws itself until one is left (2026-12-17; until 0.7.6 the first equal
 //      candidate in list order was taken). Builds of one source whose instructions are the same (CodeKey: vs_4_1 and
 //      vs_5_0) are one candidate here. A candidate that lacks an output DCS's shader is seen to write is out as well:
-//      the streams hold a candidate's own outputs only. A draw whose trees are all collapsed proves nothing.
+//      the streams hold a candidate's own outputs only. A draw whose trees are all collapsed proves nothing. DCS draws
+//      some lists empty for minutes (its count 0: Iraq's second grass shader on the ramp, 2026-12-17, never had a tree
+//      in 64 rounds and stayed DCS's): after a round without a tree the next one is replayed with DCS's count view
+//      swapped, for the replay only, for one of DCS's format and size holding kProbeM, so DCS's shader and the
+//      candidate both read the first kProbeM entries of DCS's own list (CountsSlot finds the view from the candidate's
+//      resource names); then a plain round again. A raised round only drops candidates: the one left is taken after
+//      three of DCS's own draws with trees, as before.
 //  (d) the draw: DCS's VS, IB and slot-0 VB swapped for ours, DCS's argument buffer / offset replaced by our slot
 //      (early_shaders.h E_DrawIdxInd), everything of DCS's put back right after the draw.
 //
@@ -336,6 +342,14 @@ inline bool PsReadsPrimitiveId(const uint8_t* b, size_t n) {
     if (e.sysval == 7 && e.rw) return true;
   return false;
 }
+// A pixel shader with a depth output of any kind (or an output signature that cannot be read).
+inline bool PsWritesDepth(const uint8_t* b, size_t n) {
+  std::vector<SigElem> out;
+  if (!ReadSig(b, n, FourCC('O', 'S', 'G', 'N'), out)) return true;
+  for (const SigElem& e : out)
+    if (!_strnicmp(e.name.c_str(), "SV_Depth", 8)) return true;
+  return false;
+}
 // Whether a streamed triangle list has a tree that is there: a triangle of three different, finite positions with w not
 // 0. The instances past DCS's count are collapsed (w 0, or all on one point) whatever the shader does for a tree.
 inline bool AnyTree(const uint32_t* x, size_t words, size_t perV, int posAt) {
@@ -351,6 +365,32 @@ inline bool AnyTree(const uint32_t* x, size_t words, size_t perV, int posAt) {
     if (ok && memcmp(p[0], p[1], 16) && memcmp(p[1], p[2], 16) && memcmp(p[0], p[2], 16)) return true;
   }
   return false;
+}
+// The VS slot of DCS's list count: the resource named instancer2_countsBuffer, a Buffer<uint> bound once (speedtree5.1
+// t5 to t8 by variant, t7 in the Iraq grass shaders; the shader compares SV_InstanceID with it). -1: none, another
+// layout, or the name twice. Pure.
+inline int CountsSlot(const uint8_t* b, size_t n) {
+  uint32_t o = 0, s = 0;
+  if (!FindChunk(b, n, FourCC('R', 'D', 'E', 'F'), &o, &s) || s < 28) return -1;
+  const uint8_t* d = b + o;
+  const uint32_t count = pep::Rd32(d + 8), at = pep::Rd32(d + 12), ver = pep::Rd32(d + 16);
+  uint32_t size = ((ver >> 8) & 0xff) > 5 || (((ver >> 8) & 0xff) == 5 && (ver & 0xff) >= 1) ? 40 : 32;
+  if (s >= 60 && pep::Rd32(d + 28) == FourCC('R', 'D', '1', '1') && pep::Rd32(d + 40)) size = pep::Rd32(d + 40);
+  int slot = -1;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint64_t p = at + static_cast<uint64_t>(size) * i;
+    if (size < 32 || p + 32 > s) return -1;
+    const uint32_t nameOff = pep::Rd32(d + p);
+    if (nameOff >= s) return -1;
+    const std::string nm(reinterpret_cast<const char*>(d + nameOff), strnlen(reinterpret_cast<const char*>(d + nameOff), s - nameOff));
+    if (_stricmp(nm.c_str(), "instancer2_countsBuffer") != 0) continue;
+    // D3D_SIT_TEXTURE, D3D_RETURN_TYPE_UINT, D3D_SRV_DIMENSION_BUFFER, one binding
+    if (slot >= 0 || pep::Rd32(d + p + 4) != 2 || pep::Rd32(d + p + 8) != 4 || pep::Rd32(d + p + 12) != 1 ||
+        pep::Rd32(d + p + 24) != 1)
+      return -1;
+    slot = static_cast<int>(pep::Rd32(d + p + 20));
+  }
+  return slot;
 }
 // The written output components of a shader, bit register * 4 + component.
 using OutMask = std::bitset<128>;
@@ -649,7 +689,7 @@ inline bool SpeedtreeGBufferKey(const std::string& key) { return SpeedtreeKind(k
 inline bool SpeedtreeShadowKey(const std::string& key) { return SpeedtreeKind(key) == 2; }
 struct ScanStats {
   uint32_t files = 0, unreadable = 0, speedtree = 0, blobs = 0, vs = 0, duplicates = 0, patched = 0, refused = 0, ps = 0,
-           psPrimId = 0;
+           psPrimId = 0, psDepth = 0;  // psDepth: pixel shaders that write depth (tree_cull.h wants none)
   uint32_t longHead = 0;  // files whose key was not in the first kKeyHead bytes (read again with kKeyHeadMax)
   // per source (bb_pack.h CacheSrc: Saved Games metashaders2, maps' shipped caches, Saved Games map mods): folders read,
   // cache files, speedtree files of the wanted kind, patchable vertex shaders first met there (new candidates)
@@ -678,6 +718,7 @@ inline void ScanBytes(const uint8_t* b, size_t n, const std::string& where, std:
     if (type == 0) {
       ++st.ps;
       if (PsReadsPrimitiveId(d, size)) ++st.psPrimId;
+      if (PsWritesDepth(d, size)) ++st.psDepth;
     } else if (type == 1) {
       ++st.vs;
       std::array<uint8_t, 16> sum;
@@ -722,10 +763,13 @@ struct Cand {
   std::vector<SigElem> osgn;
   ID3D11GeometryShader* so = nullptr;  // pass-through GS with stream output of the candidate's outputs
   UINT soStride = 0;
+  uint64_t vsCode = 0; // tree_cull.h VsCode
+  tcull::VsSlots cull;  // tree_cull.h: set if the compute cull has bounds for what it does with a tree
   int posAt = -1;             // the dword of a streamed vertex where SV_Position starts (4 components); -1: not found
   OutMask outs;               // OutputsOf
   std::vector<uint8_t> code;  // CodeKey
   int same = 0;               // the first candidate of the set with the same code (itself: none before it)
+  int cntSlot = -1;           // CountsSlot: the VS slot of DCS's list count in this shader (-1: not known)
   std::atomic<ID3D11VertexShader*> vs[kKs] = {};  // patched per K
 };
 std::vector<std::unique_ptr<Cand>> g_cands;  // filled before g_nCands is published, never resized after
@@ -738,6 +782,9 @@ std::atomic<UINT> g_maxSoStride{0};
 std::atomic<ID3D11ComputeShader*> g_cs[kKs] = {};
 std::atomic<bool> g_kReady[kKs] = {};  // patched VS + CS of that K built (some candidates may have failed)
 ScanStats g_scan;
+// g_scan.psDepth published for other threads (the diagnostics worker's tree cull status, the render thread's cull): g_scan is
+// assigned whole by the worker's scan, also again at a mission event's rescan.
+std::atomic<unsigned> g_psDepth{0};
 // The flat set (k16flat, BillboardPack + 256): the speedtree shadow files' VS, read and built only while the bit is
 // wanted; same rules as the G-buffer set (filled before g_nFCands is published, never resized after).
 std::vector<std::unique_ptr<Cand>> g_fcands;
@@ -794,6 +841,7 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
   std::unique_ptr<Cand> c(new Cand);
   c->blob = std::move(blob);
   c->where = std::move(where);
+  c->vsCode = tcull::VsCode(c->blob.data(), c->blob.size()), c->cull = tcull::SlotsOfVs(c->vsCode);
   if (!ReadSig(c->blob.data(), c->blob.size(), FourCC('O', 'S', 'G', 'N'), c->osgn)) return *why = "no output signature", false;
   std::vector<D3D11_SO_DECLARATION_ENTRY> decl;
   HRESULT hr = E_FAIL;
@@ -828,6 +876,7 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
   }
   std::vector<std::unique_ptr<Cand>>& set = Cands(flat);
   c->outs = OutputsOf(c->osgn);
+  c->cntSlot = CountsSlot(c->blob.data(), c->blob.size());
   c->code = CodeKey(c->blob);
   c->same = static_cast<int>(set.size());
   for (size_t i = 0; i < set.size() && !c->code.empty(); ++i)
@@ -888,7 +937,7 @@ void BuildK(ID3D11Device* d, int K) {
     if (e) e->Release();
   }
   if (!g_ringReady.load()) {
-    D3D11_BUFFER_DESC bd{kSlots * 20, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
+    D3D11_BUFFER_DESC bd{kSlots * 20, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0,  // read by tree_cull.h
                          D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 0};
     bool ok = SUCCEEDED(d->CreateBuffer(&bd, nullptr, &g_argsOut));
     D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
@@ -1102,6 +1151,7 @@ void Scan(ID3D11Device* d, bool flat = false) {
     else ++soWhy[why];
   }
   g_scan = st;
+  g_psDepth.store(st.psDepth);
   g_nCands.store(static_cast<int>(g_cands.size()));
   g_scanned = true;
   WLine("bb pack: shader cache scan (%llu ms): %u cache files (%u unreadable), %u speedtree G-buffer files, %u shader "
@@ -1194,6 +1244,18 @@ struct VsEntry {
   OutMask writes;      // the outputs DCS's shader was seen to write: a candidate without one of them is not it
   std::vector<std::pair<const void*, UINT>> used;  // the draws compared so far (DCS's argument record)
   uint64_t again = 0;                              // from this frame on a draw may be used again (the view has moved)
+  // A round without a tree (DCS's draws of it held no instance: Iraq's second grass shader, 2026-12-17, never had one
+  // in 64 rounds) is followed by one compared on DCS's own list with its count raised to kProbeM (the probe only: the
+  // same raised count for DCS's shader and the candidate, nothing drawn), then by a plain one again. Such a round only
+  // drops candidates: the kProofs that commit to packing come from DCS's own draws with trees (review 2026-12-21: with
+  // DCS's shader not in the cache, raised rounds alone could have taken a near one on no draw of DCS's).
+  bool fill = false;       // this round is to be such a one
+  bool filled = false;     // a batch of this round was compared so
+  bool fillNoted = false;  // its note logged
+  bool oneNoted = false;   // "one left, waiting for DCS's draws" logged
+  int fillRounds = 0, fillProofs = 0;  // rounds compared so, of them with a tree (not proofs)
+  int emptyDraws = 0, liveDraws = 0;   // draws compared whose instance count in DCS's indirect arguments was 0 / not 0
+  int cntSlot = -1;                    // the count slot its raised rounds used: every later one must use the same
   // diagnostics of the probes (a VS no candidate reproduces): how the candidates failed
   int linked = 0, unlinkedRef = 0, unlinkedCand = 0;  // both streamed 6 x kProbeM triangles / DCS's VS did not / the candidate did not
   int best = -1;                                      // linked candidate with the fewest differing dwords
@@ -1213,6 +1275,8 @@ struct Mesh {
   ID3D11Buffer *pvb = nullptr, *pib = nullptr;
   ID3D11Buffer *stIb = nullptr, *stVb = nullptr, *stPvb = nullptr;
   int state = 0;  // 0 read-back pending, 1 ready, 2 off
+  int cards = -1;  // tree_cull.h BoxOfMesh of DCS's bytes; -1 not read yet
+  float box[12] = {};  // its bounds (cards 1)
   int tries = 0;
   uint64_t lastCopy = ~0ull;
 };
@@ -1236,8 +1300,11 @@ struct Probe {
   int n = 0;
   int cand[kProbeBatch] = {};
   int tries = 0;
+  bool fill = false;  // compared with DCS's list count raised (VsEntry::fill)
+  bool args = false;  // DCS's argument record copied (g_probeArgsSt)
 };
 Probe g_probe;
+std::atomic<bool> g_fillOn{true};  // the raised count of VsEntry::fill (tests turn it off: the 2026-12-17 case)
 // The table is full (64): the entry unused longest, if unused for 600 frames, not probing and not the probe's, is
 // released and its slot reused (DCS may create its shaders again per mission: without this, packing stopped after
 // ~10 loads). -1: none can go. An evicted VS met again is simply probed again.
@@ -1264,7 +1331,14 @@ ID3D11Buffer* g_stCand[kProbeBatch] = {};
 ID3D11Query* g_qRef[kProbeBatch] = {};
 ID3D11Query* g_qCand[kProbeBatch] = {};
 UINT g_soBytes = 0;
-// DCS's state during a replay (no references taken: DCS's own bindings are alive for the draw)
+ID3D11Buffer* g_probeArgsSt = nullptr;  // DCS's 20-byte argument record at the probed draw (its instance count)
+// The raised list count (VsEntry::fill): a typed buffer of kProbeM in every element, as large as DCS's count view.
+ID3D11Buffer* g_fillBuf = nullptr;
+ID3D11ShaderResourceView* g_fillSrv = nullptr;
+UINT g_fillElems = 0;
+DXGI_FORMAT g_fillFmt = DXGI_FORMAT_UNKNOWN;
+// DCS's state during a replay (no references taken: DCS's own bindings are alive for the draw; cntSrv: DCS's count view
+// at cntSlot while the raised one is bound, one reference held until it is bound again)
 struct ProbeRestore {
   bool active;
   ID3D11VertexShader* vs;
@@ -1273,8 +1347,17 @@ struct ProbeRestore {
   ID3D11Buffer* ib;
   DXGI_FORMAT fmt;
   UINT ibOff;
+  int cntSlot = -1;
+  ID3D11ShaderResourceView* cntSrv = nullptr;  // owned from VSGetShaderResources on (released by RestoreCounts)
+  bool cntBound = false;                       // the raised view is bound at cntSlot
 };
 ProbeRestore g_probeRestore{};
+// DCS's count view back at its slot if ours is bound (after the replay, or Abort's), its reference released.
+void RestoreCounts(Ctx* c, ProbeRestore& r) {
+  if (r.cntBound && r.cntSlot >= 0 && c) c->VSSetShaderResources(static_cast<UINT>(r.cntSlot), 1, &r.cntSrv);
+  if (r.cntSrv) r.cntSrv->Release();
+  r.cntSrv = nullptr, r.cntSlot = -1, r.cntBound = false;
+}
 
 // --- the one-time argument check ---
 struct ArgsCheck {
@@ -1336,6 +1419,8 @@ struct Rt {
   DXGI_FORMAT ibFmt = DXGI_FORMAT_UNKNOWN;
   UINT ibOff = 0;
   bool vsSwapped = false, ibSwapped = false;
+  tcull::VsSlots cullVs;  // the packed draw's candidate: Cand::cull
+  int cand = -1;          // ... and which it is
 };
 Rt g_rt;
 
@@ -1354,6 +1439,18 @@ void CopyPacked(Ctx* c, Mesh& m) {
     const D3D11_BOX box{b.src0, 0, 0, b.src0 + kVBytes, 1, 1};
     c->CopySubresourceRegion(m.pvb, 0, b.dst, 0, 0, m.vb, 0, &box);
   }
+}
+// Whether the tree mesh in DCS's vertex buffer is one the compute cull has bounds for (-1: not read yet).
+int MeshCards(const void* vb) {
+  for (const Mesh& m : g_meshes_)
+    if (m.vb == vb) return m.usage == D3D11_USAGE_IMMUTABLE ? m.cards : 0;
+  return -1;
+}
+// Its bounds (tree_cull.h Box), null: none.
+const float* MeshBox(const void* vb) {
+  for (const Mesh& m : g_meshes_)
+    if (m.vb == vb && m.usage == D3D11_USAGE_IMMUTABLE && m.cards == 1) return m.box;
+  return nullptr;
 }
 // The mesh of this draw (made on first sight; its IB read back before it is used). Null: not ready / off.
 Mesh* GetMesh(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, ID3D11Buffer* ib, int K, UINT stride, uint64_t frame) {
@@ -1428,6 +1525,7 @@ void PollMeshes(Ctx* c, ID3D11Device* d) {
     UINT bad = ~0u;
     const bool vOk = PackedLayoutEqual(static_cast<const uint8_t*>(mv.pData), static_cast<const uint8_t*>(mp.pData),
                                        PackedVbBytes(m.stride, static_cast<UINT>(m.K)), m.stride, static_cast<UINT>(m.K), &bad);
+    m.cards = tcull::BoxOfMesh(static_cast<const uint8_t*>(mv.pData), m.box) ? 1 : 0;
     c->Unmap(m.stPvb, 0);
     c->Unmap(m.stVb, 0);
     c->Unmap(m.stIb, 0);
@@ -1465,11 +1563,15 @@ void ReleaseProbeBuffers() {
     RelP(g_qRef[i]), RelP(g_qCand[i]);
   }
   g_soBytes = 0;
+  RelP(g_probeArgsSt), RelP(g_fillSrv), RelP(g_fillBuf);
+  g_fillElems = 0, g_fillFmt = DXGI_FORMAT_UNKNOWN;
 }
 bool ProbeBuffers(ID3D11Device* d) {
   const UINT bytes = kProbeM * kIdx * (std::max)(g_maxSoStride.load(std::memory_order_acquire), 16u);
   if (g_soBytes >= bytes) return true;
   if (g_soBytes) ReleaseProbeBuffers();
+  D3D11_BUFFER_DESC ad{20, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  if (!g_probeArgsSt && FAILED(d->CreateBuffer(&ad, nullptr, &g_probeArgsSt))) g_probeArgsSt = nullptr;  // optional
   for (int i = 0; i < kProbeBatch; ++i) {
     D3D11_BUFFER_DESC bd{bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_STREAM_OUTPUT, 0, 0, 0};
     D3D11_BUFFER_DESC sd{bytes, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
@@ -1556,9 +1658,13 @@ void EndRound(VsEntry& v) {
     for (size_t k = 0; k < i; ++k) seen = seen || cands[v.left[k]]->same == cands[v.left[i]]->same;
     codes += !seen;
   }
-  v.proofs += v.proven;
+  v.proofs += v.proven && !v.filled;  // the three that commit come from DCS's own draws with trees only
+  v.fillRounds += v.filled;
+  v.fillProofs += v.filled && v.proven;
   if (codes == 1 && v.dropped) {
     v.state = 3;
+    g_vsNoMatch.fetch_add(1, std::memory_order_relaxed);
+    if (v.flat) g_vsNoMatchFlat.fetch_add(1, std::memory_order_relaxed);
     vbsp::Note("bb pack%s: DCS VS %p: candidate #%d is the only one left, but another has no patched shader and was not "
                "compared: its draws stay unpacked", v.flat ? " flat" : "", static_cast<void*>(v.dcs), v.left[0]);
     return;
@@ -1567,31 +1673,79 @@ void EndRound(VsEntry& v) {
     v.cand = v.left[0];
     v.state = 2;
     (v.flat ? g_vsIdentFlat : g_vsIdent).fetch_add(1, std::memory_order_relaxed);
-    char more[96] = "";
+    char more[256] = "";
     if (v.left.size() > 1) snprintf(more, sizeof(more), "; %zu builds of the same code", v.left.size());
+    if (v.fillRounds)
+      snprintf(more + strlen(more), sizeof(more) - strlen(more),
+               "; %d round(s) on its own list with the count raised to %u, %d with trees (its draws compared: %d with an "
+               "instance count, %d with 0, in DCS's indirect arguments)", v.fillRounds, kProbeM, v.fillProofs, v.liveDraws,
+               v.emptyDraws);
     vbsp::Note("bb pack%s: DCS VS %p identified by output: candidate #%d (%s, %u-byte outputs) streams the same %u "
                "triangles x 3 vertices stock and packed, the only one left of %d after %d round(s)%s", v.flat ? " flat" : "",
                static_cast<void*>(v.dcs), v.cand, cands[v.cand]->where.c_str(), cands[v.cand]->soStride, 6 * kProbeM, n,
                v.rounds, more);
     return;
   }
+  if (codes == 1 && v.fillRounds && !v.oneNoted) {
+    v.oneNoted = true;
+    vbsp::Note("bb pack%s: DCS VS %p: candidate #%d is the only one left after %d round(s) with the count raised; taken "
+               "after %d of DCS's own draws with trees (%d so far)", v.flat ? " flat" : "", static_cast<void*>(v.dcs),
+               v.left[0], v.fillRounds, kProofs, v.proofs);
+  }
   if ((codes > 1 && v.rounds == 1) || v.rounds == kTieRounds) {
     std::string list;
     for (size_t i = 0; i < v.left.size() && i < 8; ++i) list += (i ? " #" : "#") + std::to_string(v.left[i]);
     vbsp::Note("bb pack%s: DCS VS %p: %d candidates of different code (%s%s)%s after %d round(s): DCS draws these trees itself, "
-               "compared again on other draws", v.flat ? " flat" : "", static_cast<void*>(v.dcs), codes, list.c_str(),
+               "compared again on other draws (its draws compared: %d with an instance count, %d with 0, in DCS's indirect "
+               "arguments; %d round(s) with the count raised)", v.flat ? " flat" : "", static_cast<void*>(v.dcs), codes, list.c_str(),
                v.left.size() > 8 ? " ..." : "", v.proven ? " still equal" : " not settled, a draw without trees or not read,",
-               v.rounds);
+               v.rounds, v.liveDraws, v.emptyDraws, v.fillRounds);
   }
   v.todo.swap(v.left);
   v.left.clear();
+  // a plain round without a tree: the next one on DCS's own list with the count raised; after such a one, a plain one
+  v.fill = !v.filled && !v.proven;
+  v.filled = false;
   v.proven = true;
   v.state = 0;
 }
+// The raised list count bound at DCS's count slot for one replay (VsEntry::fill): our view has DCS's element count and
+// format (a typed 32-bit uint buffer) and kProbeM in every element, so DCS's shader and the candidate read the first
+// kProbeM entries of DCS's own list for this draw (its instance records, DCS's VB, constants and textures as bound).
+// DCS's view is put back by RestoreCounts. False, nothing changed: another view, or our buffer not made.
+bool BindFillCounts(Ctx* c, ID3D11Device* d, int slot) {
+  if (slot < 0 || slot >= D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) return false;
+  ProbeRestore& r = g_probeRestore;
+  r.cntSlot = slot;
+  c->VSGetShaderResources(static_cast<UINT>(slot), 1, &r.cntSrv);  // owned here: a fault from now on releases it
+  if (!r.cntSrv) return RestoreCounts(c, r), false;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+  r.cntSrv->GetDesc(&sd);
+  const UINT elems = sd.ViewDimension == D3D11_SRV_DIMENSION_BUFFER ? sd.Buffer.NumElements : 0;
+  if (sd.Format != DXGI_FORMAT_R32_UINT || !elems || elems > (1u << 20)) return RestoreCounts(c, r), false;
+  if (!g_fillSrv || g_fillElems != elems || g_fillFmt != sd.Format) {
+    RelP(g_fillSrv), RelP(g_fillBuf);
+    g_fillElems = 0;
+    const std::vector<uint32_t> fill(elems, kProbeM);
+    D3D11_BUFFER_DESC bd{elems * 4, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0, 0};
+    D3D11_SUBRESOURCE_DATA init{fill.data(), 0, 0};
+    D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
+    vd.Format = sd.Format, vd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, vd.Buffer.FirstElement = 0, vd.Buffer.NumElements = elems;
+    if (FAILED(d->CreateBuffer(&bd, &init, &g_fillBuf)) || FAILED(d->CreateShaderResourceView(g_fillBuf, &vd, &g_fillSrv))) {
+      RelP(g_fillSrv), RelP(g_fillBuf);
+      return RestoreCounts(c, r), false;
+    }
+    g_fillElems = elems, g_fillFmt = sd.Format;
+  }
+  r.cntBound = true;
+  c->VSSetShaderResources(static_cast<UINT>(slot), 1, &g_fillSrv);
+  return true;
+}
 // One batch of candidates replayed on this draw's state into stream output (nothing rasterized); DCS's binding back.
-// vb / stride / off: DCS's slot-0 binding; ib / fmt / ibOff: DCS's index buffer.
+// vb / stride / off: DCS's slot-0 binding; ib / fmt / ibOff: DCS's index buffer; args / argsOff: DCS's argument record
+// (its instance count is read back with the batch, a diagnostic).
 void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffer* vb, UINT stride, UINT off,
-                ID3D11Buffer* ib, DXGI_FORMAT fmt, UINT ibOff) {
+                ID3D11Buffer* ib, DXGI_FORMAT fmt, UINT ibOff, ID3D11Buffer* args, UINT argsOff) {
   VsEntry& v = g_vs[vsIdx];
   std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
   const int n = NCands(v.flat);
@@ -1661,7 +1815,23 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
   const UINT zero = 0, K = static_cast<UINT>(m.K);
   // what Abort puts back should a fault hit between here and the end of the replay (DCS had no GS / SO bound: the
   // pass execution's check before this)
-  g_probeRestore = {true, v.dcs, vb, stride, off, ib, fmt, ibOff};
+  g_probeRestore = {true, v.dcs, vb, stride, off, ib, fmt, ibOff, -1, nullptr};
+  // VsEntry::fill: every candidate of the batch has DCS's count at the same slot (a candidate with another layout is
+  // not DCS's shader: it stays plain then, and is told apart on DCS's draws)
+  if (v.fill && g_fillOn.load(std::memory_order_relaxed)) {
+    const int slot = cands[p.cand[0]]->cntSlot;
+    bool same = slot >= 0 && (v.cntSlot < 0 || v.cntSlot == slot);
+    for (int i = 1; i < p.n && same; ++i) same = cands[p.cand[i]]->cntSlot == slot;
+    p.fill = same && BindFillCounts(c, d, slot);
+    if (p.fill) v.cntSlot = slot;
+    if (p.fill && !v.fillNoted) {
+      v.fillNoted = true;
+      vbsp::Note("bb pack%s: DCS VS %p: no tree on its draws compared so far (%d with an instance count, %d with 0, in "
+                 "DCS's indirect arguments): compared on its own list with the count raised to %u every other round (the "
+                 "probe only, nothing drawn; it can only drop candidates)",
+                 v.flat ? " flat" : "", static_cast<void*>(v.dcs), v.liveDraws, v.emptyDraws, kProbeM);
+    }
+  }
   for (int i = 0; i < p.n; ++i) {
     Cand& cd = *cands[p.cand[i]];
     c->GSSetShader(cd.so, nullptr, 0);
@@ -1683,10 +1853,20 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
   }
   c->SOSetTargets(0, nullptr, nullptr);
   c->GSSetShader(nullptr, nullptr, 0);
+  RestoreCounts(c, g_probeRestore);
   g_probeRestore.active = false;
   for (int i = 0; i < p.n; ++i) {
     c->CopyResource(g_stRef[i], g_soRef[i]);
     c->CopyResource(g_stCand[i], g_soCand[i]);
+  }
+  if (g_probeArgsSt && args) {
+    D3D11_BUFFER_DESC ad{};
+    args->GetDesc(&ad);
+    if (argsOff + 20 <= ad.ByteWidth) {
+      const D3D11_BOX box{argsOff, 0, 0, argsOff + 20, 1, 1};
+      c->CopySubresourceRegion(g_probeArgsSt, 0, 0, 0, 0, args, 0, &box);
+      p.args = true;
+    }
   }
   p.live = true;
   c_probes.fetch_add(1, std::memory_order_relaxed);
@@ -1716,6 +1896,17 @@ void PollProbe(Ctx* c) {
     if (SUCCEEDED(hb)) c->Unmap(g_stCand[i], 0);
     if ((ha == DXGI_ERROR_WAS_STILL_DRAWING || hb == DXGI_ERROR_WAS_STILL_DRAWING) && ++p.tries < 2000) return;
   }
+  if (p.args && g_probeArgsSt) {  // DCS's instance count at the probed draw (copied after the batch: in when the batch is)
+    D3D11_MAPPED_SUBRESOURCE a{};
+    const HRESULT h = c->Map(g_probeArgsSt, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &a);
+    if (h == DXGI_ERROR_WAS_STILL_DRAWING && ++p.tries < 2000) return;
+    if (SUCCEEDED(h)) {
+      const uint32_t inst = static_cast<const uint32_t*>(a.pData)[1];
+      c->Unmap(g_probeArgsSt, 0);
+      ++(inst ? v.liveDraws : v.emptyDraws);
+    }
+  }
+  v.filled = v.filled || p.fill;
   for (int i = 0; i < p.n; ++i) {
     Cand& cd = *cands[p.cand[i]];
     const bool refOk = qr[i].NumPrimitivesWritten == want, candOk = qc[i].NumPrimitivesWritten == want;
@@ -2061,7 +2252,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
     return false;
   }
   if (v.state == 0 && !g_probe.live && FreshDraw(v, args, argsOff, frame))
-    IssueProbe(c, d, vi, ki, *m, vb, vbStride, vbOff, ib, ibFmt, ibOff);
+    IssueProbe(c, d, vi, ki, *m, vb, vbStride, vbOff, ib, ibFmt, ibOff, args, argsOff);
   ID3D11VertexShader* ours = v.state == 2 && v.cand >= 0 ? Cands(v.flat)[v.cand]->vs[ki].load() : nullptr;
   if (!ours) {
     vs->Release();
@@ -2102,6 +2293,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   g_rt.dcsVs = vs;  // the reference VSGetShader took
   ib->AddRef();
   g_rt.dcsIb = ib, g_rt.ibFmt = ibFmt, g_rt.ibOff = ibOff;
+  g_rt.cullVs = Cands(v.flat)[v.cand]->cull, g_rt.cand = v.cand;
   g_rt.active = true;
   c->VSSetShader(ours, nullptr, 0);
   g_rt.vsSwapped = true;
@@ -2117,10 +2309,11 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
 // After DCS's draw (vb_spread.h DrawPost, before it puts the VB back).
 void DrawPost(Ctx* c) {
   if (!g_rt.active) return;
-  g_rt.active = false;
+  // active cleared only after both are back: a fault in between (vb_spread.h PostAbort -> Abort) puts them back again
   if (g_rt.vsSwapped) c->VSSetShader(g_rt.dcsVs, nullptr, 0);
   if (g_rt.ibSwapped) c->IASetIndexBuffer(g_rt.dcsIb, g_rt.ibFmt, g_rt.ibOff);
   g_rt.vsSwapped = g_rt.ibSwapped = false;
+  g_rt.active = false;
   RelP(g_rt.dcsVs), RelP(g_rt.dcsIb);
 }
 // A fault inside DrawPre (early_shaders.h Pre's handler, its own SEH frame, before DCS's draw): DCS's state back so
@@ -2135,6 +2328,7 @@ void Abort(Ctx* c) {
     c->VSSetShader(r.vs, nullptr, 0);
     c->IASetVertexBuffers(0, 1, &r.vb, &r.stride, &r.off);
     c->IASetIndexBuffer(r.ib, r.fmt, r.ibOff);
+    RestoreCounts(c, g_probeRestore);
     g_probeRestore.active = false;
   }
   DrawPost(c);
@@ -2186,6 +2380,8 @@ void ReleaseAll() {
   g_probe = Probe();
   if (g_rt.active) g_rt.active = false;
   RelP(g_rt.dcsVs), RelP(g_rt.dcsIb);
+  g_rt.cullVs = {}, g_rt.cand = -1;  // the candidates go: no draw's slots of them stay
+  g_psDepth = 0;
   g_nCands = 0;
   for (std::unique_ptr<Cand>& c : g_cands) {
     for (auto& v : c->vs)
@@ -2228,6 +2424,7 @@ void ReleaseAll() {
   g_ringNext = 0;
   g_vsSeen = 0, g_vsIdent = 0, g_vsNoMatch = 0, g_vsRefused = 0, g_argsOk = 0, g_argsFail = 0, g_anomalies = 0;
   g_vsIdentFlat = 0, g_vsNoMatchFlat = 0, g_argsOkFlat = 0, g_argsFailFlat = 0;
+  RestoreCounts(nullptr, g_probeRestore);  // a reference a fault left (nothing to bind: DCS's state is not ours here)
   g_probeRestore = ProbeRestore{};
   g_rescan = false;
   g_off = kOffNone;  // Shutdown: the session's latch ends with it

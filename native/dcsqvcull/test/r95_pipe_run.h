@@ -29,6 +29,7 @@ bool Contains(const csy::EmissionView& m, const cmask::sym::Box& b) {
 
 void Test(D3D_DRIVER_TYPE drv, bool hw) {
   Pipe p;
+  const auto lateRuns0 = cmask::sym::g_lateRuns.load();  // (a second run, on the GPU, starts from the first one's count)
   if (!MakeRig(p.r, drv)) {
     Check(false, "R95 pipeline: device, HDR / LDR targets, DCS's tone map and symbol shaders, our colour objects");
     p.r.Release();
@@ -283,6 +284,7 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
                     "an extra margin %d (the HUD and helmet learnt before: %d)",
               tag, oldCol, oldHel, oldExtra, before);
     Check(before && oldCol == 0 && oldHel == 0 && oldExtra == 0, what);
+    Check(!sy::g_helmetViews, "empty helmet runs do not activate the trial");
     p.hudOn = p.helmetOn = true;
     for (int f = 0; f < 10; ++f) Frame(p, dt++);
     // R115 (S6): a timed frame's disjoint query begun (TsBegin) and an uninstall's HoldRes before its FrameEnd: the
@@ -404,6 +406,26 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
           "R95 Quad Views settings: read from its files in its order with its section rules (the profile file through "
           "DCSVR_QUAD_SETTINGS), published in the header (qv_settings), settingsGen counts changes; no file read -> "
           "qv_settings clear (the reader applies QV's defaults 0.2 / 0)");
+  }
+  // Two submitted views (no Quad Views): both eyes usable by the reader (layout_usable, the eye present), no focus view.
+  {
+    p.twoViews = true;
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    const int64_t d = dt;
+    Frame(p, dt++);
+    p.twoViews = false;
+    const SymRec s = ReadSym(p);
+    const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+    Check(sl >= 0 && csy::layout_usable(s.h, sl) && csy::view_present(s.h, sl, 0) && csy::view_present(s.h, sl, 1) &&
+              s.h.slot[sl].view[0].capW == csy::default_capacity_focus && s.h.slot[sl].view[1].capW == csy::default_capacity_focus &&
+              !csy::view_present(s.h, sl, 2) && !csy::view_present(s.h, sl, 3) && s.h.slot[sl].focus.eye[0].rectNorm[0] > 1.5f &&
+              s.h.slot[sl].focus.eye[1].rectNorm[1] > 1.5f,
+          "two submitted views: the eyes' symbols are present in the larger windows with a usable layout, its focus rects outside the images");
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    const SymRec q = ReadSym(p);
+    const int sq = q.ok ? csy::find_slot(q.h, dt - 1) : -1;
+    Check(sq >= 0 && csy::view_present(q.h, sq, 0) && csy::view_present(q.h, sq, 2) && q.h.slot[sq].view[0].capW == csy::default_capacity_periphery,
+          "four views again: each in its own window");
   }
   // A frame committed without DCS's poses (late, or unreadable): the last focus layout again (0049 skips a slot
   // without one).
@@ -669,6 +691,44 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     Check(moveFrames == 8 && movePresent == 16 && moveWinChanges > 0 && moveTex > 100 && moveBad == 0 && moveZero == 0 &&
               moveCls == 0,
           what);
+    // Same right-eye fixture, now the full focus including its outer columns.
+    Check(cmask::sym::PrepareSamples(), "diagnostic count shaders compile");
+    helmetFrames(A, B, dA);
+    const auto standardBytes = A.F[3];
+    // Fail the optional upgrade while a working standard set is live.
+    cmask::g_testFailAtlas = true;
+    cmask::sym::g_helmetFlags = cmask::sym::kArmed;
+    for (int f = 0; f < 32 && !cmask::sym::g_wideFailed; ++f) Frame(p, dt++);
+    cmask::g_testFailAtlas = false;
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    Check(cmask::sym::g_wideFailed && !cmask::g_r.wide.eyes && sl >= 0 &&
+              s.h.slot[sl].view[3].winW == 40 && standardBytes == A.F[3],
+          "failed whole atlas keeps standard extraction and real bytes");
+    cmask::sym::NoteMissionEvent();
+    cmask::sym::g_helmetFlags = cmask::sym::kWhole | cmask::sym::kDiag;
+    for (int f = 0; f < 32; ++f) Frame(p, dt++);
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    bool complete = sl >= 0 && ReadAtlas(p, s.h, sl, a);
+    if (complete) {
+      const auto& m = s.h.slot[sl].view[3];
+      const auto k = CheckView(m, a, A, B, 3);
+      complete = m.winW == m.outW && m.winH == m.outH && k.symTex > 0 && !k.outside &&
+                 !k.idBad && !k.zeroBad && !k.clsBad && (hw || !k.nearOne);
+    }
+    Check(complete, "whole helmet: every focus texel extracted, correct classes and subtraction");
+    Check(cmask::sym::g_b.diagSrv && cmask::sym::g_b.diagH <= (cmask::sym::g_l[3].bh + 15) / 16 && standardBytes == A.F[3] && !standardBytes.empty(),
+          "whole and diagnostics keep real focus bytes");
+    cmask::sym::g_helmetFlags = cmask::sym::kArmed;
+    helmetFrames(A, B, dA);
+    s = ReadSym(p);
+    sl = s.ok ? csy::find_slot(s.h, dA) : -1;
+    Check(sl >= 0 && s.h.slot[sl].view[3].winW == 40 && standardBytes == A.F[3],
+          "switching back restores the standard cut and identical real image without reallocating");
+    cmask::sym::g_helmetFlags = 0;
     cmask::sym::g_capPeri = csy::default_capacity_periphery, cmask::sym::g_capFocus = csy::default_capacity_focus;
     cmask::ConfigureSymbology(true, true, false, false);
     for (int f = 0; f < 12; ++f) Frame(p, dt++);
@@ -682,6 +742,200 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
               (back.h.emissionFlags & csy::emission_flags::class_collimated),
           what);
   }
+  // Helmet displays DCS draws after the tone map (A-10C II HMCS, OH-58D ODA: OverlayLDRPass).
+  {
+    namespace sy = cmask::sym;
+    char what[500];
+    Check(sy::g_lateRuns.load() == lateRuns0 && !sy::g_lp.tex,
+          "late helmet: none of the earlier cases (helmets in OverlayHDRPass) took a run or made its texture");
+    struct Case {
+      const char* name;
+      bool helmetOnly, preDlss, whole;
+      int move;
+    };
+    const Case cases[] = {{"Sharp HUD on (HUD and helmet)", false, false, false, 0},
+                          {"helmet symbols only", true, false, false, 0},
+                          {"helmet symbols only, HUD before DLSS", true, true, false, 0},
+                          {"helmet symbols only, whole view (Best)", true, false, true, 0},
+                          {"helmet symbols only, head turn and moving symbols", true, false, false, 3}};
+    for (const Case& k : cases) {
+      cmask::ConfigureSymbology(true, true, false, k.helmetOnly);
+      p.lateHelmet = true, p.preDlss = k.preDlss, p.lateScene = k.helmetOnly, p.lateLost = 0;
+      p.hudOn = p.helmetOn = true;
+      sy::NoteMissionEvent();
+      if (k.whole) sy::g_capFocus = 160, sy::g_helmetFlags = sy::kWhole;
+      for (int f = 0; f < (k.whole ? 32 : 14); ++f) Frame(p, dt++);
+      int present = 0, extra = 0, tex = 0, bad = 0, zero = 0, cls = 0, out = 0, reads = 0, alpha = 0, notWhole = 0, lit = 0, oneOff = 0;
+      double worst = 0;
+      const int steps = k.move ? 6 : 1;
+      for (int n = 0; n < steps; ++n) {
+        g_helDx = -k.move * n, p.yaw = k.move * n;
+        if (k.move) Frame(p, dt++);
+        p.readback = true;
+        const int64_t d = dt;
+        const FrameOut A = Frame(p, dt++);
+        const SymRec s = ReadSym(p);
+        const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+        Atl a;
+        const bool read = sl >= 0 && ReadAtlas(p, s.h, sl, a);
+        p.helmetOn = false;
+        if (!k.helmetOnly) p.hudOn = false;
+        const FrameOut B = Frame(p, dt++);
+        p.helmetOn = p.hudOn = true;
+        p.readback = false;
+        if (!read) continue;
+        ++reads;
+        alpha += (s.h.emissionFlags & csy::emission_flags::alpha_valid) != 0;
+        for (int v = 0; v < 4; ++v) {
+          const csy::EmissionView& m = s.h.slot[sl].view[v];
+          if (!csy::view_present(s.h, sl, v)) continue;
+          if (k.helmetOnly && !(v & 1)) ++extra;
+          ++present;
+          if (k.whole && v == 3) notWhole += m.winW != kOW[v] || m.winH != kOH[v];
+          const ViewCheck c = CheckLateView(m, a, A, B, v, hw);
+          for (size_t i = 0; i < B.F[v].size(); i += 4) lit += B.F[v][i + 1] > 8;
+          tex += c.symTex, bad += c.idBad, zero += c.zeroBad, cls += c.clsBad, out += c.outside, oneOff += c.nearOne;
+          worst = std::max(worst, c.worst);
+        }
+      }
+      g_helDx = 0, p.yaw = 0;
+      if (k.whole) sy::g_capFocus = csy::default_capacity_focus, sy::g_helmetFlags = 0;
+      sprintf_s(what,
+                "%s late helmet, %s: %d / %d frames read, %d views present; image bytes - E == the frame without the "
+                "symbols at %d texels (%d wrong, %d a code off by fp16, worst %.1e), %d not 0 elsewhere (COMMON panels of the pass included), "
+                "%d class wrong, %d texels outside the window, alpha flag %d, whole-view misses %d; DCS's target lost %d; %d lit texels",
+                tag, k.name, reads, steps, present, tex, bad, oneOff, worst, zero, cls, out, alpha, notWhole, p.lateLost, lit);
+      Check(reads == steps && present == steps * (k.helmetOnly ? 2 : 4) && !extra && tex > 150 * steps && bad == 0 && zero == 0 &&
+                cls == 0 && (k.move || out == 0) && alpha == 0 && notWhole == 0 && p.lateLost == 0,
+            what);
+    }
+    // The HUD out of the left focus view in a head turn, the late helmet still in the right one: the left view stays
+    // published, as a window of zeros, in every slot (frame generation would leave both eyes uncleaned otherwise).
+    {
+      cmask::ConfigureSymbology(true, true, false, false);
+      p.lateHelmet = true, p.preDlss = p.lateScene = false, p.hudOn = p.helmetOn = true;
+      sy::NoteMissionEvent();
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+      const auto still = sy::g_viewsEmpty.load();
+      for (int f = 0; f < 3; ++f) Frame(p, dt++);
+      const bool none = sy::g_viewsEmpty.load() == still;
+      p.yaw = 45;
+      const UINT marks[4] = {9, 9, 9, 9};
+      const float ones[4] = {1, 1, 1, 1};
+      for (int i = 0; i < 3; ++i) {
+        p.r.c->ClearUnorderedAccessViewFloat(cmask::g_r.suav[i], ones);
+        p.r.c->ClearUnorderedAccessViewUint(cmask::g_r.scuav[i], marks);
+      }
+      int kept = 0, zeros = 0, right = 0, partial = 0;
+      bool outOfView = true;
+      for (int f = 0; f < 6; ++f) {
+        const int64_t d = dt;
+        const FrameOut o = Frame(p, dt++);
+        outOfView = outOfView && !o.hud[2].ok && !o.hud[3].ok;
+        const SymRec s = ReadSym(p);
+        const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+        Atl a;
+        if (sl < 0 || !ReadAtlas(p, s.h, sl, a)) continue;
+        const csy::EmissionView& m = s.h.slot[sl].view[2];
+        kept += csy::view_present(s.h, sl, 2) && m.winW == sy::kEmptySide && m.winH == sy::kEmptySide;
+        right += csy::view_present(s.h, sl, 3);
+        partial += (s.h.slot[sl].flags & csy::slot_flags::partial) != 0;
+        bool z = true;
+        for (uint32_t y = 0; y < sy::kEmptySide; ++y)
+          for (uint32_t x = 0; x < sy::kEmptySide; ++x) {
+            const size_t at = size_t(m.y + y) * a.W + m.x + x;
+            for (int c = 0; c < 4; ++c) z = z && a.E[at * 4 + c] == 0;
+            z = z && a.cls[at] == 0;
+          }
+        zeros += z;
+      }
+      printf("     (HUD out of the focus views %d: left kept %d / 6, zero %d, right %d, partial %d; none added before %d)\n", outOfView,
+             kept, zeros, right, partial, none);
+      Check(none && outOfView && kept == 6 && zeros == 6 && right == 6 && !partial,
+            "late helmet: the HUD out of the left focus view: the view published as zeros beside the right eye's symbols");
+      // No symbols in either eye, and a HUD too large for the window: nothing is published for them.
+      p.lateHelmet = p.hasHelmet = false;
+      sy::NoteMissionEvent(), p.yaw = 0;  // (a learnt helmet keeps its window: learn the HUD alone)
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+      p.yaw = 45;
+      for (int f = 0; f < 4; ++f) Frame(p, dt++);  // (the HUD may still show in one periphery view)
+      const SymRec s0 = ReadSym(p);
+      const int sl0 = s0.ok ? csy::find_slot(s0.h, dt - 1) : -1;
+      const bool both = sl0 >= 0 && !csy::view_present(s0.h, sl0, 2) && !csy::view_present(s0.h, sl0, 3);
+      p.lateHelmet = p.hasHelmet = true, p.yaw = 0;
+      sy::g_capFocus = 40;
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+      const int64_t d = dt;
+      Frame(p, dt++);
+      const SymRec s = ReadSym(p);
+      const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+      printf("     (no symbols %d (slot %d, views 2 / 3 flags %x / %x); HUD above the capacity: slot %d, flags %x)\n", both, sl0,
+             sl0 >= 0 ? s0.h.slot[sl0].view[2].flags : 0, sl0 >= 0 ? s0.h.slot[sl0].view[3].flags : 0, sl, sl >= 0 ? s.h.slot[sl].view[2].flags : 0);
+      Check(both && sl >= 0 && !csy::view_present(s.h, sl, 2) && (s.h.slot[sl].view[2].flags & csy::view_flags::overflow),
+            "no symbols in either focus view, or a HUD above the capacity: never published as empty");
+      sy::g_capFocus = csy::default_capacity_focus;
+      sy::NoteMissionEvent();
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    }
+    // Best's larger texture refused: back to the standard capacity, the symbols still taken, asked for once per mission.
+    {
+      cmask::ConfigureSymbology(true, true, false, true);
+      sy::NoteMissionEvent();
+      sy::g_capPeri = sy::g_capFocus = 160, sy::g_helmetFlags = sy::kWhole, sy::g_lateMemTest = 200;
+      for (int f = 0; f < 40; ++f) Frame(p, dt++);
+      const bool back = sy::g_wideFailed && !cmask::g_r.wide.eyes;
+      const auto taken = sy::g_lateRuns.load();
+      for (int f = 0; f < 3; ++f) Frame(p, dt++);
+      const bool still = sy::g_lateRuns.load() > taken;
+      printf("     (refused side %u, wide eyes %u, capacity %u)\n", sy::g_lp.failed, cmask::g_r.wide.eyes, cmask::g_r.sCap[1]);
+      sy::g_capPeri = csy::default_capacity_periphery, sy::g_capFocus = csy::default_capacity_focus, sy::g_helmetFlags = 0, sy::g_lateMemTest = ~0u;
+      Check(back && still, "late helmet: no memory for Best's texture: the standard capacity, its symbols still taken");
+      sy::NoteMissionEvent();
+      for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    }
+    // A target box that is not the view's: nothing taken, the image DCS's.
+    p.lateCut = 4;
+    const auto runs = sy::g_lateRuns.load(), refused = sy::g_lateBad.load();
+    for (int f = 0; f < 3; ++f) Frame(p, dt++);
+    Check(sy::g_lateRuns.load() == runs && sy::g_lateBad.load() > refused, "late helmet: another viewport than the view's: no run taken, counted");
+    // The same without an OverlayHDRPass (another resolution after the HUD-before-DLSS switch): the box is learnt anew.
+    auto views = [&](uint32_t w, bool* part) {
+      const int64_t d = dt;
+      Frame(p, dt++);
+      const SymRec s = ReadSym(p);
+      const int sl = s.ok ? csy::find_slot(s.h, d) : -1;
+      int n = 0;
+      for (int v = 0; v < 4 && sl >= 0; ++v) n += csy::view_present(s.h, sl, v) && s.h.slot[sl].view[v].outW == kOW[v] - w;
+      if (part) *part = sl >= 0 && (s.h.slot[sl].flags & csy::slot_flags::partial);
+      return n;
+    };
+    p.preDlss = true;
+    sy::NoteMissionEvent();
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    Check(views(4, nullptr) == 2 && sy::g_l[1].boxOk && !sy::g_l[1].tex,
+          "late helmet: another box with no OverlayHDRPass: learnt anew, both views present in its size");
+    p.lateCut = 0, p.preDlss = false;
+    // An HDR HUD whose tone map left no E (an unknown pass between) next to a late helmet: present, marked partial.
+    cmask::ConfigureSymbology(true, true, false, false);
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    bool part0 = true, part1 = false;
+    const int all = views(0, &part0);
+    p.nvgPass = true, p.nvgView = 3;  // a view the late helmet is drawn in
+    const int kept = views(0, &part1);
+    p.nvgPass = false, p.nvgView = 2;
+    printf("     (late helmet with a HUD: %d views, partial %d; a pass before the tone map of view 3: %d views, partial %d)\n", all, part0, kept, part1);
+    Check(all == 4 && !part0, "late helmet with the HUD's E: four views, not partial");
+    Check(kept == 4 && part1, "late helmet where the HUD's E is missing: the helmet's view stays present, the slot partial");
+    p.lateHelmet = p.preDlss = p.lateScene = false;
+    cmask::ConfigureSymbology(true, true, false, false);
+    sy::NoteMissionEvent();
+    for (int f = 0; f < 14; ++f) Frame(p, dt++);
+    const SymRec back = ReadSym(p);
+    const int sl = back.ok ? csy::find_slot(back.h, dt - 1) : -1;
+    int present = 0;
+    for (int v = 0; v < 4 && sl >= 0; ++v) present += csy::view_present(back.h, sl, v);
+    Check(present == 4 && !sy::g_lp.tex, "late helmet: the next aircraft (helmet in OverlayHDRPass) as before, its texture released");
+  }
   // Cost (this device): the export's render-thread time per frame and its GPU copies / dispatches.
   // Steady state: the averages reset after a warm-up; 120 frames of four views (HUD runs in all, helmet in 1 / 3).
   {
@@ -693,6 +947,28 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     const std::string st = cmask::sym::StatsText(&cost);
     printf("     (%s steady state, 120 frames (%llu scans): %s)\n     (%s)\n", tag,
            static_cast<unsigned long long>(cmask::sym::g_scans.load() - scans0), st.c_str(), cost.c_str());
+  }
+  // Enter a fixed-HUD aircraft after the wide trial. Keep this after the
+  // learning/overflow fixtures so their scan schedule is unchanged.
+  {
+    namespace sy = cmask::sym;
+    p.helmetOn = false;
+    sy::NoteMissionEvent();
+    const auto creates = cmask::g_texCreates.load(), builds = cmask::g_buildN.load();
+    p.hasHelmet = false;
+    p.hudOn = true;
+    for (int f = 0; f < 20; ++f) Frame(p, dt++);
+    const auto runs = sy::g_runs.load();
+    for (int f = 0; f < 4; ++f) Frame(p, dt++);
+    const auto& res = cmask::g_r;
+    const auto base = sy::MakePack(res.sCap[0], res.sCap[1]);
+    Check(!sy::g_helmetViews && !sy::g_helmetFlags && !res.wide.eyes && !sy::g_wanted.eyes &&
+              !sy::g_b.diag && res.sW == base.W && res.sH == base.H && cmask::g_texCreates == creates &&
+              cmask::g_buildN == builds && sy::g_runs - runs == 16,
+          "fixed HUD and keys off: four runs per frame, no builds, new textures, wide or diagnostic VRAM");
+    p.hasHelmet = true;
+    p.helmetOn = true;
+    sy::NoteMissionEvent();
   }
   // ---- Lifecycle (the R85 / R86 / R88 / R91 rules, as the other companions) ----
   p.flight = true;

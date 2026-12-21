@@ -1,6 +1,7 @@
 // R142 (docs/research/R142_live_reload.md): the ini's keys at the last reload (ini_diff.h), what the last reload
 // changed, and the frame-time captures armed by reloads ([Log] ReloadFrameTimes, default 0).
 inidiff::Snapshot g_iniSnap;
+int g_iniStartTries = 30;  // of 100 ms: an ini that cannot be read at the start (tests: fewer)
 int g_iniSnapFails = 0;  // consecutive unreadable snapshots (a forced re-read each, at most 3 in a row)
 std::vector<inidiff::Change> g_lastIniChanges;
 bool g_lastIniEngineChange = false;
@@ -18,6 +19,9 @@ std::string LocalTimeText() {
 }
 
 void LoadConfig(bool initial) {
+  // A benchmark / suite reads g_cfg and switches the kill switch on its own thread: the file is read when it has ended
+  // (its time still differs then), so nothing of a change made meanwhile is lost.
+  if (!initial && g_benchRunningFlag.load()) return;
   std::wstring ini = g_dir + L"DcsQvCull.ini";
   const std::wstring deployedIni = ini;  // R97: [Dev] keys may live only in the deployed ini (dev mirrors drop [Dev])
   WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -67,10 +71,17 @@ void LoadConfig(bool initial) {
   }
   // R142: what this reload changed, key by key (the effective ini; under dev mode plus the deployed ini's [Dev]
   // keys the dev ini lacks). The kill switch below resets only on an engine key's change (ini_diff.h).
-  bool engineKeyChanged = false, reloadChanged = false;
+  bool engineKeyChanged = false, reloadChanged = false, initialUnreadable = false;
   const std::string reloadWhen = LocalTimeText();
   {
     inidiff::Snapshot snap = inidiff::ReadFile(ini.c_str());
+    // At the start a writer or a scanner may hold it for a moment: up to 3 s. Read as it is, every key would take its
+    // default, and the engine's optimizations would start although the profile has them off.
+    for (int i = 0; initial && !snap.ok && i < g_iniStartTries; ++i) {
+      Sleep(100);
+      snap = inidiff::ReadFile(ini.c_str());
+    }
+    initialUnreadable = initial && !snap.ok;
     if (snap.ok && dev) {
       const inidiff::Snapshot dep = inidiff::ReadFile(deployedIni.c_str());
       if (dep.ok) inidiff::MergeSection(snap, dep, L"Dev");
@@ -283,7 +294,7 @@ void LoadConfig(bool initial) {
   c.billboardVbSpread = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpread", 0, ini.c_str()));
   c.billboardVbSpreadPasses = qvini::Mask(L"D3D", L"BillboardVbSpreadPasses", 5, 0x7, ini.c_str());
   c.billboardVbSpreadTimePasses = qvini::Mask(L"D3D", L"BillboardVbSpreadTimePasses", 0, 0x7, ini.c_str());
-  c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x1F, ini.c_str());  // bits 2-4: IA prefilter A/B, DrawPre CPU cost, size cache A/B (vb_spread.h)
+  c.billboardVbSpreadTiming = qvini::Mask(L"D3D", L"BillboardVbSpreadTiming", 0, 0x3F, ini.c_str());  // bits 2-4: IA prefilter A/B, DrawPre CPU cost, size cache A/B; bit 5: the trees' cull inside bit 1's time (vb_spread.h)
   c.billboardVbSpreadBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadBlock", 0, ini.c_str()));
   c.billboardVbSpreadLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardVbSpreadLogSec", 60, ini.c_str()))));
   // billboard packing (bb_pack.h, "Packed distant trees"; acts only with the spread on); live
@@ -521,6 +532,10 @@ void LoadConfig(bool initial) {
     c.frameAbPassMs = GetPrivateProfileIntW(L"Bench", L"FrameAbPassMs", 1, ini.c_str()) != 0;
     c.frameAbLogSec = std::max(2, std::min(600, static_cast<int>(GetPrivateProfileIntW(L"Bench", L"FrameAbLogSec", 10, ini.c_str()))));
   }
+  c.treeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TreeCull", 0, ini.c_str()));  // tree_cull_observe.h, tree_cull.h
+  if (c.treeCull < 0 || c.treeCull > 3) c.treeCull = 0;
+  c.treeCullCheck = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TreeCullCheck", 0, ini.c_str()))));
+  c.treeCullLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TreeCullLogSec", 10, ini.c_str()))));
   {  // Field instruments of the Fable audit (main/diag.inc): measure only.
     auto clampKey = [&](const wchar_t* k, int def, int lo, int hi) {
       return std::max(lo, std::min(hi, static_cast<int>(GetPrivateProfileIntW(L"Diag", k, def, ini.c_str()))));
@@ -806,11 +821,14 @@ void LoadConfig(bool initial) {
   {
     // [General] PerceptionOnly: latched by the initial read (the hooks it
     // leaves out are never installed; nothing installed is taken out later).
-    const bool po = GetPrivateProfileIntW(L"General", L"PerceptionOnly", 0, ini.c_str()) != 0;
+    const bool po = initialUnreadable || GetPrivateProfileIntW(L"General", L"PerceptionOnly", 0, ini.c_str()) != 0;
     static bool poChangeLogged = false;
     if (initial) {
       g_perceptionOnly = po;
       poChangeLogged = false;
+      if (initialUnreadable)
+        Log("config: %ls could not be read at the start: no engine optimization in this DCS session; the other settings "
+            "as soon as it can be read", ini.c_str());
       if (po)
         Log("config: perception only ([General] PerceptionOnly=1): fixation depth, far depth export, the DLSS parts and the cockpit "
             "ipd options only; no engine optimization, recorder, benchmark, suite, governor action or engine key; "
@@ -915,18 +933,11 @@ void LoadConfig(bool initial) {
   } else if (!initial && reloadChanged && g_engineOff.load()) {
     Log("hotkey: engine optimizations stay OFF (the ini reload changed no engine key)");
   }
-  // The benchmark owns the toggle while it runs: the Apply chain is held and run once by the worker's config tick
-  // after the benchmark ends (g_applyPending), so a change made during a suite is not lost.
-  if (g_benchRunningFlag.load()) {
-    g_applyPending = true;
-    return;
-  }
-  g_applyPending = false;
   ApplyLoadedConfig(c);
 }
 
 // The Apply chain of an ini (re)load outside PerceptionOnly: every engine flag and Apply* from the configuration and
-// the kill switch. LoadConfig's tail, and the worker's held apply after a benchmark (g_applyPending).
+// the kill switch.
 void ApplyLoadedConfig(const Config& c) {
   ApplyDiagnostics(c.diagnostics);  // R144: a live 0 -> 1 installs the measurement hooks (not an engine key)
   g_enabled = c.enabled;
