@@ -31,7 +31,9 @@ The module's signatures (`native/dcsqvcull/src/audio_sigs.h`) are for 2.9.33.310
   leaves the feature off with one log line (`audio: <id> not found (<why>)`) and DCS audio exactly as stock.
 - Add `ed_sound.dll` to `tools/hooks_curated.py` / `hooks_manifest.json` (module entry with the timestamp and size
   above), regenerate `src/hook_sigs.h` with `tools/gen_hook_sigs.py`, and extend `tools/dcs_patch_check.py` so a DCS
-  update reports the audio locations like the others.
+  update reports the audio locations like the others. (Not done this way: ed_sound got its own table,
+  `src/audio_sigs.h` from `tools/gen_audio_sigs.py`, see [§9](#9-as-implemented-nativedcsqvcull); `hook_sigs.h` and
+  `gen_hook_sigs.py` were deleted in r12, see [ROBUSTNESS](ROBUSTNESS.md#6-scene-layout-and-overlay-camera-sites-r12-robusts6-layout-52cb60f3).)
 
 ### Why no WorldGeneral hook (change from the design)
 

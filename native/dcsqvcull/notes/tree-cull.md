@@ -2,7 +2,7 @@
 
 The observer is built and passed on the ramp (`src/tree_cull_observe.h`). The lever is built (`src/tree_cull.h`, `src/tree_cull_hlsl.h`), off by
 default and not flown; the rule below was written before its code. Bench: `tools/compute_cull_bench/tree_cull_bench.cpp`, arm `full`;
-[ledger](../../../docs/MEASUREMENTS.md#compute-cull-beyond-the-periphery-terrain); rule: queue row `q-new-dev-tree-cull`.
+[ledger](../../../docs/MEASUREMENTS.md#q66); rule: queue row `q-new-dev-tree-cull`.
 
 ## What it does
 
@@ -62,7 +62,7 @@ The recorded frames give DCS's trees, lists, cameras, meshes and terrain (of tow
 Planted faults (wrong count, other camera, list outside its buffer, no room, unknown shader, depth-writing pixel shader, a fault at four places,
 visible trees dropped) are all found.
 
-**Price and gain with the real hook** ([result](../tools/compute_cull_bench/result-2026-12-16-tree-hook-price-rtx5090.txt), 2026-12-16 21:29, exclusive lock,
+**Price and gain with the real hook** (result `result-2026-12-16-tree-hook-price-rtx5090.txt`, not committed, 2026-12-16 21:29, exclusive lock,
 recorded terrain, 600 warm and 200 cold pairs, medians):
 
 | Ramp | GPU saved, warm / cold | Price warm | Price cold, upper bound | A fifth of the gain, cap 0.06 | |
@@ -79,7 +79,7 @@ size; what it saves goes by the tree. At the price estimated for DCS, 0.005 ms a
 83,000 at F2's. In F2 that leaves the batch of 54,000 to the packing; F1 keeps both (257,000 and 77,000). Judged by the limits above, unchanged: GPU
 saved = warm median, its lower bound at least 0.10 ms; price, cold upper bound, at most a fifth of it and 0.06 ms; both views.
 
-**Timed again, 21:58** ([result](../tools/compute_cull_bench/result-2026-12-16b-tree-hook-price-rtx5090.txt)): **holds in both views.**
+**Timed again, 21:58** (result `result-2026-12-16b-tree-hook-price-rtx5090.txt`, not committed): **holds in both views.**
 
 | Ramp | GPU saved (of) | Price warm | Price cold, upper bound | A fifth of the gain, cap 0.06 |
 |---|---|---|---|---|

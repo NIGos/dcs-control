@@ -78,7 +78,7 @@ For the full combination, the chosen implementation preserves peripheral SR and 
 
 The adapter keeps Cheeky's two-view ABI for the two focus slots and preserves original NGX feature ownership. Peripheral, missing or ambiguous outputs retain DCS native processing. Mapping loss releases transport and resets temporal state on transition. Quad Views owns gaze and coverage, while adapted Cheeky processes the full focus region. This avoids nested moving crops but may expose neural/non-neural appearance differences at the focus boundary. [Implementation contracts](../QUAD_FOCUS_ADAPTER.md).
 
-Four-view NR, post-composition NR, alternative compositors, generic injectors, native DLSS FG and engine-specific VR bridges were compared. The selected path minimizes new data capture and compositor work; it is not a measured performance winner. [Approach comparison and reasons](../APPROACHES.md).
+Four-view NR, post-composition NR, alternative compositors, generic injectors, native DLSS FG and engine-specific VR bridges were compared. The selected path minimizes new data capture and compositor work; it is not a measured performance winner. [Approach comparison and reasons](APPROACHES.md).
 
 ## Development gates
 

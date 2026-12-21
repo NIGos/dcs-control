@@ -2,8 +2,8 @@
 
 > **Historical record.** The comparison of 2 October 2026 for the 0.2 preview, kept as it was written (note added
 > 2026-12-10). The chosen route (Cheeky focus adapter, bundled Quad Views, OFXR) still holds, but the details have
-> changed since. For the current state see the [user guide](USER_GUIDE.md), [LEVERS.md](LEVERS.md) and the
-> [Quad Views focus adapter](QUAD_FOCUS_ADAPTER.md).
+> changed since. For the current state see the [user guide](../USER_GUIDE.md), [LEVERS.md](../LEVERS.md) and the
+> [Quad Views focus adapter](../QUAD_FOCUS_ADAPTER.md).
 
 Research and implementation review: 2 October 2026. This comparison covers the relevant integration families found in primary project documentation and the pinned source code. It cannot certify every unpublished mod or predict which configuration will be fastest in a headset.
 
@@ -58,7 +58,7 @@ Primary sources: [Cheeky 0.5.4](https://github.com/ClarkCheekyKent/CheekyFoveate
 - The Cheeky layer avoids a premature downstream extension query that crashed the full software-compositor layer chain. DCS-requested extensions remain forwarded.
 - Runtime, layer order and provider settings are scoped to the launched process. Both runtime routes have isolated deployment and restoration tests.
 
-See [adapter details](QUAD_FOCUS_ADAPTER.md) and [validation evidence](VALIDATION.md) for what was actually exercised.
+See [adapter details](../QUAD_FOCUS_ADAPTER.md) and [validation evidence](VALIDATION.md) for what was actually exercised.
 
 ## How to choose the best configuration
 
