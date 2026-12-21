@@ -1254,6 +1254,49 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
       Check(d1 == d0 + 1 && d2 == d1 && eolive::c_dups.load() == d2, "empty items guard: the same dispatch made again after an upload is looked at again");
       eolive::g_on = on;
     }
+    // [D3D] EmptyItemSkip (empty_item_lever.h): the same frames recorded into memory make the chain the files hold, and the same proof
+    if (open && w0.empty()) {
+      eiguard::g_install = []() -> std::string { return eiguard::g_hooked = true, ""; };
+      const std::string why = eolive::LeverRecord(1);
+      eiguard::g_install = &eiguard::Install;
+      eolive::WorkerRun(1e9);
+      ID3D11Buffer* bLong2 = D.Structured(32, kLong, longList.data(), false);
+      ID3D11ShaderResourceView* const short2 = s125[0];
+      s125[0] = D.Srv(bLong2, kLong);
+      for (uint64_t k = 0; k < 4; ++k) {
+        const uint64_t base = eolive::g_total.jobs, f = 9700 + k * 3;
+        eolive::g_frameChains = k == 1 ? 2 : 1;
+        if (k == 2) eiguard::g_objs.push_back({nullptr, {7, 3, 7}, 3, true, 0, true});
+        if (k == 3) eiguard::g_objs.erase(std::find_if(eiguard::g_objs.begin(), eiguard::g_objs.end(), [](const eiguard::Objs& o) { return !o.buf; }));
+        eolive::FrameStep(D.c, f);
+        chain(false, true, true);
+        for (UINT i = 0; i < nDraws; i += 3) {
+          g_fiLo = i, g_fiHi = (std::min)(i + 3, nDraws);
+          eolive::ItemHook(nullptr, nullptr, nullptr, nullptr);
+        }
+        eolive::FrameStep(D.c, f + 1);
+        drain(f + 1, base + 1);
+        eolive::FrameStep(D.c, f + 2);
+      }
+      eolive::g_frameChains = 9;
+      if (s125[0]) s125[0]->Release();
+      if (bLong2) bLong2->Release();
+      s125[0] = short2;
+      eolive::LeverRec rec = std::move(eolive::g_leverRec);
+      eolive::LeverRecord(0);
+      bool same = why.empty() && rec.ch.size() == 1 && rec.ch[0]->open == C.open && rec.ch[0]->draws.size() == C.draws.size() && rec.ch[0]->aux.size() == C.aux.size() &&
+                  rec.ch[0]->near3.size() == C.near3.size() && rec.ch[0]->num("frame") == 9706;
+      for (const eitems::Use& u : {up, noGround, all}) {
+        if (!same) break;
+        const eitems::Count x = eitems::CountOf(*rec.ch[0], eitems::Prove(rec.s, *rec.ch[0], u)), y = eitems::CountOf(C, eitems::Prove(S, C, u));
+        for (int pi = 0; pi < eitems::kPasses; ++pi)
+          same = same && x.p[pi].items == y.p[pi].items && x.p[pi].draws == y.p[pi].draws && x.p[pi].emptyItems == y.p[pi].emptyItems && x.p[pi].provenItems == y.p[pi].provenItems &&
+                 x.p[pi].provenDraws == y.p[pi].provenDraws && x.p[pi].wrong == y.p[pi].wrong;
+        same = same && x.all == y.all && x.badCount == y.badCount;
+      }
+      Check(same, "empty items lever: the chain recorded into memory is the one the files hold, and proves the same, count for count");
+      if (!same) printf("   why=%s chains=%zu failed=%llu nolayout=%llu\n", why.c_str(), rec.ch.size(), (unsigned long long)rec.failed, (unsigned long long)rec.noLayout);
+    }
     eiguard::Begin(0), eiguard::g_hooked = false, eiguard::g_req = 0, eiguard::g_gen = 0;
     eolive::CountKey(0, L"");
     if (!keep) std::filesystem::remove_all(root, ec);

@@ -21,7 +21,7 @@ constexpr uint32_t kMagic = 0x4B534945, kVersion = 4, kHead = 8;
 constexpr uint32_t kSubSeen = 1, kGroundSeen = 2;  // the recordings had such a producer, so its tables are in the proof
 constexpr uint32_t kMaxPlaces = 1u << 20, kMaxCams = 256, kMaxBlockWords = 1u << 16, kMaxTypes = 1u << 24;
 constexpr uint32_t kMaxTabWords = 16u << 20;
-constexpr float kMove = 25;  // metres from the recorded camera
+constexpr float kMove = 25;  // metres from the recorded camera: the measurement's lists (the file has no radius); the lever's ([D3D] EmptyItemSkipMove) carry their own
 struct CamKey {
   float lodZero[3] = {};
   uint32_t rtLights = 0;  // only zero or not is used (the cascades' word is not initialised)
@@ -43,6 +43,8 @@ struct List {
   std::vector<uint32_t> tab[3];    // DCS's objects, levels, sub-objects, as the recordings had them
   std::vector<uint32_t> buckets;   // of the proven places
   uint32_t places = 0, proven = 0, gen = 0, types = 0, roles = 0;
+  float move = kMove;  // the proof holds this far from a recorded camera; the same radius made it (tools/empty_items, empty_item_proof.h MakeList)
+  uint64_t id = 0;     // the lever's: which proof the guard's judgments of rewritten blocks belong to (empty_item_guard.h Judge)
   static constexpr uint32_t kStep = 8;  // the words of one draw's arguments
   bool Proven(uint32_t place) const { return (place >> 5) < bits.size() && (bits[place >> 5] >> (place & 31) & 1); }
   bool Harmless(uint32_t type) const { return type < types && (harmless[type >> 5] >> (type & 31) & 1); }
@@ -109,8 +111,8 @@ inline const char* Read(const std::vector<uint32_t>& w, List& l) {
   for (int i = 0; i < 3; at += nw[i++]) l.tab[i].assign(w.begin() + static_cast<ptrdiff_t>(at), w.begin() + static_cast<ptrdiff_t>(at + nw[i]));
   return nullptr;
 }
-// May a block with this entry and these instances (8 words each) stand in DCS's list and the proof still hold, for every recorded camera and 25 m around
-// it? The proof's own test of a block (tools/empty_items/count.h FromBlocks, CloseChildren). Fewer instances than the entry counts: no.
+// May a block with this entry and these instances (8 words each) stand in DCS's list and the proof still hold, for every recorded camera and l.move metres
+// around it? The proof's own test of a block (tools/empty_items/count.h FromBlocks, CloseChildren). Fewer instances than the entry counts: no.
 inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
   const size_t n = blk.count < 128 ? blk.count : 128;
   if (!n) return true;  // an empty block
@@ -132,7 +134,7 @@ inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, si
     cam.rtLights = c.k.rtLights, cam.ortho = c.k.ortho, cam.orthoDist = c.k.orthoDist, cam.factor = c.k.factor;
     eoracle::BuildBlockW(c.layout == 1 ? eoracle::kPacked : eoracle::kSimple, w, blk, recs);
     eoracle::Result r;
-    for (const eoracle::Rec& x : recs) eregion::EvalRecRegion(t, cam, eregion::Region{kMove, 0, 0}, blk, x, r, band);
+    for (const eoracle::Rec& x : recs) eregion::EvalRecRegion(t, cam, eregion::Region{l.move, 0, 0}, blk, x, r, band);
     eoracle::CloseChildren(t, r);
     for (uint32_t b : l.buckets)
       if (r.Possible(b)) return false;
@@ -159,7 +161,7 @@ inline Why Usable(const List& l, const CamKey& k, int layout, const uint32_t* bl
     }
     double d2 = 0;
     for (int i = 0; i < 3; ++i) d2 += (static_cast<double>(c.k.lodZero[i]) - k.lodZero[i]) * (static_cast<double>(c.k.lodZero[i]) - k.lodZero[i]);
-    if (!(d2 <= static_cast<double>(kMove) * kMove)) {  // also when it is no number
+    if (!(d2 <= static_cast<double>(l.move) * l.move)) {  // also when it is no number
       up(kCell);
       continue;
     }

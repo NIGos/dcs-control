@@ -1,0 +1,214 @@
+// [D3D] EmptyItemSkip=1 (default 0, live; notes/empty-items.md, "The lever"): DCS's terrain item calls whose draws a proof shows empty are left out,
+// with the same image. The measurement [RtMeasure] EmptyItemsSkip (empty_item_skip.h) saved 0.9-1.2 ms of render thread a frame parked (round
+// 20261221-1400, 0 differences); it needed a list recorded in the same start and the oracle's developer keys. The lever makes its own list:
+//
+//   record   the oracle's captures (empty_live.h, its hooks in, its lines silent) of every culling chain of a frame, one chain a frame, into memory
+//            (empty_count.h LeverJob: the same bytes EmptyItemsCount writes into files), under a new write watch (empty_item_guard.h Begin). Meanwhile
+//            the render thread notes the type DCS's table has at each place of the items it sees (a place not seen so is never left out).
+//   prove    on this thread, by the code the offline tool uses (empty_item_proof.h MakeList), for [D3D] EmptyItemSkipMove metres around each recorded
+//            camera (default 250: 2,100 of the 2,435 items a frame of 25 m on the recordings of round 20261216-2201, 0 wrong draws).
+//   check    the render thread takes the list at a frame's start; the first list of a session is checked as the measurement checks (DCS's call made twice,
+//            then 4 rounds with items left out, equal to the bit); every later list once more in one round. A call never compared leaves nothing out.
+//   run      every frame, as the measurement's blocks with items left out; every left-out place read back one frame in 8.
+//   again    recorded anew when most chains are refused because the camera left the cells (or blocks the proof did not know came) and the camera has
+//            stood still for 3 s, at most every 20 s; after a mission event (F10, restart) and after the guard's end, once the scene has stood 20 s.
+//            "zoom" refusals stand aside and are named in the log by call (pass, shading), not recorded again.
+// Ended for the session (KILLED in the log): a count other than 0 or another bucket read back, a read-back lost, a check difference (also other slots
+// or a moved late item at a call's end), an unseen class applied behind an item left out (cut), a read fault, a texture request failure, StreamDedupe
+// off, a vtable slot taken by another part.
+// Not started (one line, asked again every 60 s): a measurement key of the empty items on, StreamDedupe off, ShaderFast or ChainFast off (the oracle
+// sees the chains through ShaderFast's Dispatch entry), [Model] PeripheralLodScale on (it writes the level tables the guard watches), TerrainHold,
+// another observer of the terrain item slots (the terrain census, the own terrain renderer: they are refused while this holds the slots).
+// Worker thread. Included once from main.cpp (main/features.inc) after empty_item_skip.h, inside its anonymous namespace.
+#pragma once
+
+namespace eilever {
+
+struct Keys {
+  bool on = false;
+  float move = 250;
+  int logSec = 10;
+  std::string refuse;  // a prerequisite that is missing (worker.inc)
+};
+constexpr double kStillSec = 3, kAgainSec = 20, kSettleSec = 20, kRecordSec = 40, kBeginSec = 10, kRetrySec = 60;
+constexpr int kMovedTicks = 3;
+
+bool g_started = false, g_rec = false, g_hooks = false, g_checkedOnce = false;
+std::string g_saidRefuse;
+double g_retryAt = 0, g_nextRecAt = 0, g_recT0 = 0, g_lastRec = -1e9, g_backoff = 30;
+uint64_t g_ids = 0, g_lastFrames = 0, g_recFrame0 = 0;
+int g_movedTicks = 0;
+struct Pos {
+  double t, p[3];
+};
+std::vector<Pos> g_pos;  // the camera at the last ticks
+
+inline double Now() { return static_cast<double>(GetTickCount64()) / 1000.0; }
+void Off(const char* why) {
+  if (g_rec) eolive::LeverRecord(0), g_rec = false;
+  eiskip::g_leverWantsRec = false, eiskip::g_learn = false;
+  if (g_started) {
+    eiskip::Stop(2000);
+    thold::Unhook();
+    eiguard::Uninstall(200);
+    Log("empty items lever: off%s%s", why ? ": " : "", why ? why : "");
+  }
+  g_started = g_hooks = g_checkedOnce = false;
+  g_pos.clear(), g_movedTicks = 0;
+}
+// From now on recordings into memory, under a new watch; the list in use goes at the next frame.
+void Record(double now) {
+  eiskip::g_dropReq = true;
+  if (const std::string why = eolive::LeverRecord(1); !why.empty()) {
+    Log("empty items lever: no recordings: %s", why.c_str());
+    g_nextRecAt = now + (g_backoff = (std::min)(g_backoff * 2, 300.0));
+    return;
+  }
+  eiskip::g_leverWantsRec = true, eiskip::g_learn = true;
+  g_rec = true, g_recT0 = now, g_lastRec = now, g_recFrame0 = perfgov::g_frames.load();
+}
+// Every chain of the last frame has a recording, or drew nothing since the watch began.
+bool Complete() {
+  const int chains = eolive::g_chainsLast;
+  if (chains <= 0) return false;
+  for (int i = 0; i < chains && i < eolive::kCountChains; ++i) {
+    auto it = eolive::g_countDone.find(i);
+    if ((it == eolive::g_countDone.end() || it->second < 1) && !eolive::g_countNoDraw[i].load()) return false;
+  }
+  return true;
+}
+void Prove(const Keys& k, double now) {
+  eiskip::g_leverWantsRec = false, eiskip::g_learn = false;
+  eolive::LeverRec rec = std::move(eolive::g_leverRec);
+  const uint32_t watch = eolive::g_countWatch;
+  eolive::LeverRecord(0);  // the watch stands; only the recordings end
+  g_rec = false;
+  const auto t0 = std::chrono::steady_clock::now();
+  eitems::Made m;
+  std::string why = rec.ch.empty() ? "no recording" : eitems::MakeList(rec.s, rec.ch, m, k.move);
+  auto l = std::make_unique<eilist::List>();
+  if (why.empty())
+    if (const char* w = eitems::ListOf(m, *l)) why = w;
+  if (why.empty() && (l->gen != watch || eiguard::g_gen.load() != watch)) why = "another watch began meanwhile";
+  if (why.empty() && !eiguard::Broken().empty()) why = "the guard ended: " + eiguard::Broken();
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  if (!why.empty()) {
+    Log("empty items lever: no list from %zu recordings (failed %llu, no layout %llu): %s", rec.ch.size(), static_cast<unsigned long long>(rec.failed),
+        static_cast<unsigned long long>(rec.noLayout), why.c_str());
+    g_nextRecAt = now + g_backoff, g_backoff = (std::min)(g_backoff * 2, 300.0);
+    return;
+  }
+  l->id = ++g_ids;
+  std::string chains;
+  for (const auto& c : rec.ch) chains += (chains.empty() ? "" : ",") + std::to_string(c->chain);
+  Log("empty items lever: list %llu made in %.0f ms: places=%u proven=%u cams=%zu move=%.0f recordings=%zu (chains %s) failed=%llu", static_cast<unsigned long long>(l->id), ms, l->places,
+      l->proven, l->cams.size(), l->move, rec.ch.size(), chains.c_str(), static_cast<unsigned long long>(rec.failed));
+  delete eiskip::g_next.exchange(l.release());
+  g_backoff = 30;
+}
+// Has the camera left the list's cells while it stands still now? Then a new list holds.
+bool Moved(const Keys& k, double now) {
+  const uint64_t all = eiskip::c_chainsAll.exchange(0), moved = eiskip::c_chainsMoved.exchange(0);
+  eiskip::c_chainsOk.exchange(0);
+  g_movedTicks = all && moved * 2 > all ? g_movedTicks + 1 : 0;
+  eoracle::Cam c;
+  if (eiguard::CamNow(c)) {
+    Pos p{now, {}};
+    for (int i = 0; i < 3; ++i) p.p[i] = static_cast<double>(c.origin[i]) + c.lodZero[i];
+    g_pos.push_back(p);
+  }
+  while (!g_pos.empty() && now - g_pos.front().t > kStillSec + 1.5) g_pos.erase(g_pos.begin());
+  if (g_movedTicks < kMovedTicks || g_pos.size() < 3 || now - g_pos.front().t < kStillSec || now - g_lastRec < kAgainSec) return false;
+  double most = 0;
+  for (const Pos& p : g_pos) {
+    double d = 0;
+    for (int i = 0; i < 3; ++i) d += (p.p[i] - g_pos.back().p[i]) * (p.p[i] - g_pos.back().p[i]);
+    most = (std::max)(most, std::sqrt(d));
+  }
+  return most < k.move / 4;  // the next cells hold for a while
+}
+void Tick(const Keys& k, double tscHz) {
+  const double now = Now();
+  if (!k.on || !k.refuse.empty()) {
+    if (g_started || g_rec) Off(k.on ? k.refuse.c_str() : nullptr);
+    if (k.on && k.refuse != g_saidRefuse) Log("empty items lever: not started: %s", k.refuse.c_str());
+    g_saidRefuse = k.on ? k.refuse : "";
+    return;
+  }
+  g_saidRefuse.clear();
+  eiskip::g_leverLogSec = k.logSec;
+  if (eiskip::g_dead.load()) {
+    eiskip::Print();
+    if (g_started) Off("ended for this session (the line KILLED says why)");
+    return;
+  }
+  if (!g_started) {
+    if (now < g_retryAt) return;
+    const std::string why = eiskip::StartLever(tscHz);
+    if (!why.empty()) {
+      eiskip::Stop(2000);
+      g_retryAt = now + kRetrySec;
+      Log("empty items lever: not started: %s", why.c_str());
+      return;
+    }
+    g_started = true, g_nextRecAt = now + 5, g_backoff = 30;
+    Log("empty items lever: on, move=%.0f m build=%s", k.move, DCSQV_COMMIT);
+  }
+  eiskip::Print();
+  if (eiskip::g_inHook.load() == 0) eiskip::FreeRetired();  // taken out of use at a frame's start: no hook holds them now
+  using namespace eiskip;
+  const int ph = g_phase.load();
+  if (ph != kLvWait && !thold::HeldOwn()) return Kill("a vtable slot was taken by another part: DCS's Apply or draws");
+  if (tslots::Installed() && !tslots::Held()) return Kill("a vtable slot was taken by another part: the terrain item calls");
+  if (ph == kWaitCheck) {  // a list was taken: the check's hooks in, then the check
+    const std::string why = g_checkHooks();
+    if (!why.empty()) return Kill(("the check could not be hooked: " + why).c_str());
+    g_hooks = true, g_checkRounds = g_checkedOnce ? 1 : kRounds;
+    Go(kWaitCheck, g_checkedOnce ? kCheck2 : kCheck);
+  } else if (ph == kLvToRun) {  // the check is through: the draws' hooks go out, Apply's stays (late items, cut)
+    g_checkedOnce = true;
+    thold::Unhook(1);
+    Sleep(20);
+    Go(kLvToRun, kLvRun);
+  } else if (ph == kLvWait && g_hooks && g_inHook.load() == 0) {
+    thold::Unhook(), g_hooks = false;
+  }
+  const bool mission = g_leverMission.exchange(false);
+  if (mission) {
+    if (g_rec) eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false;
+    g_nextRecAt = now + kSettleSec, g_pos.clear(), g_movedTicks = 0;
+    Log("empty items lever: a mission event: the list goes, recordings again in %.0f s", kSettleSec);
+  }
+  const bool frames = perfgov::g_frames.load() != g_lastFrames && eolive::g_chainsLast > 0;
+  g_lastFrames = perfgov::g_frames.load();
+  if (g_rec) {
+    if (!eolive::LeverBegun()) {
+      if (now - g_recT0 > kBeginSec) eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false, g_nextRecAt = now + g_backoff;
+      return;
+    }
+    if (!eiguard::Broken().empty()) {
+      Log("empty items lever: recordings ended: the guard ended: %s", eiguard::Broken().c_str());
+      eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false, g_nextRecAt = now + kSettleSec;
+      return;
+    }
+    if ((Complete() && perfgov::g_frames.load() > g_recFrame0 + 60) || (now - g_recT0 > kRecordSec && !eolive::g_leverRec.ch.empty())) Prove(k, now);
+    else if (now - g_recT0 > kRecordSec) {
+      Log("empty items lever: no recording in %.0f s (failed %llu, no layout %llu)", kRecordSec, static_cast<unsigned long long>(eolive::g_leverRec.failed), static_cast<unsigned long long>(eolive::g_leverRec.noLayout));
+      eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false, g_nextRecAt = now + g_backoff, g_backoff = (std::min)(g_backoff * 2, 300.0);
+    }
+    return;
+  }
+  const eilist::List* inUse = g_list.load();
+  if (inUse) eiguard::Judge(*inUse);
+  const bool listed = inUse || g_next.load();
+  if (listed && !eiguard::Broken().empty()) {  // what the proof read may have changed unseen: the list goes, the scene is recorded again
+    Log("empty items lever: the list goes: the guard ended: %s", eiguard::Broken().c_str());
+    g_dropReq = true, g_nextRecAt = now + kSettleSec;
+    return;
+  }
+  if (!frames || mission) return;
+  if ((!listed && now >= g_nextRecAt) || (inUse && ph == kLvRun && Moved(k, now))) Record(now);
+}
+void Shutdown() { Off(nullptr); }
+
+}  // namespace eilever

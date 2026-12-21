@@ -352,6 +352,9 @@ struct Keys {
   int emptyItemsCount = 0;  // [RtMeasure] EmptyItemsCount (empty_count.h), with EmptyOracle=1
   bool emptySkip = false;   // [RtMeasure] EmptySkip (empty_skip_live.h): runs the oracle's capture too
   bool emptySkip2 = false;  // [RtMeasure] EmptySkip2 (v2; takes v1's place when both are set)
+  // [D3D] EmptyItemSkip (empty_item_lever.h): the oracle's hooks and captures serve the lever. Its own lines only; the oracle says nothing,
+  // records into memory only while the lever asks (eiskip::g_quiet false), and leaves MetaMaterial_Instancer2's slot to terrain_slots.h.
+  bool lever = false;
   // Audit 2026-12-08 I3: the engine kill switch (g_engineOff) or a running benchmark. EmptySkip / EmptySkip2 change what
   // DCS draws (an engine part, parts.inc), so either holds them off whatever their keys say; the oracle (measure only)
   // keeps its own key.
@@ -362,7 +365,8 @@ inline bool SkipOn(const Keys& k) { return (k.emptySkip || k.emptySkip2) && !k.e
 inline bool Skip2On(const Keys& k) { return k.emptySkip2 && !k.engineOff; }
 
 void TickOracle(const Keys& k, bool due, double sec, int block) {
-  const bool on = k.emptyOracle || SkipOn(k);  // EmptySkip needs the CPU inputs, the proofs and the verify of the oracle
+  const bool on = k.emptyOracle || SkipOn(k) || k.lever;  // EmptySkip needs the CPU inputs, the proofs and the verify of the oracle
+  const bool talk = k.emptyOracle || SkipOn(k);           // the lever has its own lines
   if (on) {
     sfast::g_obsOnSet = &eolive::ObsOnSet;
     sfast::g_obsDispatch = &eolive::ObsDispatch;
@@ -371,7 +375,7 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
     asubg::g_obsSetter = &eolive::ObsSetter;
     asubg::g_obsUpload = &eolive::ObsUpload;
     eolive::FastStart();
-    if (eiskip::g_quiet.load()) eolive::ItemsUninstall();  // the slot goes to terrain_slots.h for EmptyItemsSkip
+    if (eiskip::g_quiet.load() || eiskip::g_itemsFree.load()) eolive::ItemsUninstall();  // the slot goes to terrain_slots.h for EmptyItemsSkip and the lever
     else eolive::ItemsInstall();  // E9: per-item cost (once; logged)
   } else if (sfast::g_obsLive.load()) {
     asubg::g_obsUpload = nullptr;
@@ -393,14 +397,15 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
       if (lastDump > 0) eolive::DumpRequest(lastDump, g_dir + L"empty_oracle_dump\\");
     }
   }
-  eolive::g_every = (std::max)(1, k.emptyOracleEvery);
-  eolive::CountKey(k.emptyOracle ? k.emptyItemsCount : 0, k.emptyItemsCountDir.empty() ? g_dir + L"empty_items_count\\" : k.emptyItemsCountDir + L"\\");
+  eolive::g_every = k.lever && !k.emptyOracle ? 1 : (std::max)(1, k.emptyOracleEvery);  // the lever's recordings: one chain a frame, while it asks
+  if (!eolive::g_leverCount.load())  // the lever's recordings are its own (empty_count.h LeverRecord)
+    eolive::CountKey(k.emptyOracle ? k.emptyItemsCount : 0, k.emptyItemsCountDir.empty() ? g_dir + L"empty_items_count\\" : k.emptyItemsCountDir + L"\\");
   eolive::g_on = on;
   eiguard::Tick();
-  if (!k.emptyOracle && eiguard::g_in.load() && !eiskip::g_quiet.load()) eiguard::Uninstall(200);  // else the next tick
+  if (!k.emptyOracle && !k.lever && eiguard::g_in.load() && !eiskip::g_quiet.load()) eiguard::Uninstall(200);  // else the next tick
   eskiplive::Tick(SkipOn(k), Skip2On(k), due);
   eolive::WorkerRun(g_tscHz);
-  if (due && (on || eolive::c_caps.exchange(0))) {  // several log lines (each under the log's 2048-character cut)
+  if (due && (talk || (!k.lever && eolive::c_caps.exchange(0)))) {  // several log lines (each under the log's 2048-character cut)
     const std::string all = eolive::Line(sec, block, kPassName);
     for (size_t a = 0; a < all.size();) {
       const size_t e = all.find('\n', a);

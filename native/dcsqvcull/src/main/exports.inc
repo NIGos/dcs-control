@@ -242,6 +242,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   srvspan::Shutdown();  // restores the ApplyShaderBlock call sites if a count was running
   srvtrim::Shutdown();  // the same two call sites back to stock if the trim was on
   thold::Shutdown();    // terrain item census: slots back (no-op unless [TerrainHold] On ran)
+  eilever::Shutdown();  // [D3D] EmptyItemSkip: its hooks out (no-op unless it ran)
   eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
   trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)
   tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)

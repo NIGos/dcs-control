@@ -351,6 +351,11 @@ struct Config {
   int treeCull = 0;
   int treeCullCheck = 0;
   int treeCullLogSec = 10;
+  // [D3D] EmptyItemSkip (live), the terrain items a proof shows empty left out (empty_item_lever.h; same image): 0 = nothing, 1 = on.
+  // EmptyItemSkipMove: metres around each recorded camera the proof holds for (25-2000, 250). EmptyItemSkipLogSec (2-600, 10).
+  bool emptyItemSkip = false;
+  int emptyItemSkipMove = 250;
+  int emptyItemSkipLogSec = 10;
   // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;

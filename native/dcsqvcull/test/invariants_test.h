@@ -96,6 +96,9 @@ const NotParts kNotParts[] = {
     {"cull of the distant trees (tree_cull.h): 1 only counts; 2 and 3 drop trees that cannot be seen, exact; the kill switch stops it "
      "(diag.inc TreeTick); off by default",
      "treeCull"},
+    {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
+     "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
+     "emptyItemSkip emptyItemSkipMove emptyItemSkipLogSec"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
@@ -608,9 +611,11 @@ void KillSwitch(const std::string& onIni) {
                        w.find("if (!po) {\n          k.lightDiag") != std::string::npos;
     Check(a != std::string::npos && b != std::string::npos && b - a < 200 && poOff,
           "invariants: the worker ticks [RtMeasure] in both modes, the skip keys held off by the kill switch or a benchmark");
-    const size_t on = w.find("sk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.rtmEmptyItemsSkip;"), ask = w.find("eiskip::Ask(sk.on);"),
+    const size_t on = w.find("sk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.rtmEmptyItemsSkip;"), ask = w.find("eiskip::Ask(sk.on || k.lever, k.lever);"),
                  tick = w.find("eiskip::Tick(sk, g_tscHz);");
-    Check(on < ask && ask < b && b < tick && tick != std::string::npos, "invariants: EmptyItemsSkip off with PerceptionOnly, the kill switch or a benchmark, asked for before [RtMeasure] ticks");
+    const size_t lon = w.find("lk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.emptyItemSkip;");
+    Check(on < ask && lon < ask && ask < b && b < tick && tick != std::string::npos,
+          "invariants: EmptyItemsSkip and the lever EmptyItemSkip off with PerceptionOnly, the kill switch or a benchmark, asked for before [RtMeasure] ticks");
     eskiplive::g_v2UninstallReq = false;
   }
   // The DLSS parts are not engine parts (0.7.4): TickEngineParts no longer ticks them; the worker's loop calls
@@ -681,6 +686,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"BillboardPinAtCreation", kNum, L"0", IV(g_cfg.billboardPinAtCreation)},  // the app writes 1 with Packed distant trees
     {L"D3D", L"TreesByLimit", kNum, L"0", IV(g_cfg.treesByLimit)},  // the app writes 3 with Packed distant trees
     {L"D3D", L"TreeCull", kNum, L"0", IV(g_cfg.treeCull)},  // the app writes 2 with Cull hidden distant trees (on Packed distant trees)
+    {L"D3D", L"EmptyItemSkip", kNum, L"0", IV(g_cfg.emptyItemSkip)},  // the app writes 1 with Leave out empty terrain items (with StreamDedupe and the fast paths)
     {L"D3D", L"TerrainPrefetch", kNum, L"0", IV(g_cfg.terrainPrefetch)},  // no app key (terrain item list read ahead)
     {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // no app key (small payload savings, one set)
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
