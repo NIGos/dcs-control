@@ -288,7 +288,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0257; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0258; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -334,6 +334,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Generate both eyes in parallel | [ofxr] parallel_eye_synthesis | app 0 | Each eye on its own queue (0038, 0068). | independent | yes | [flown 2026-12-05 (2.9.32): 0 overlapping pairs in 11,120; cost +0.09-0.29 ms per pair; across launches (weak, Q25)](MEASUREMENTS.md#w-22-parallel-eye-synthesis-x6) | dev-only |
 | Foveated frame generation | [ofxr] foveated_layers, foveated_periphery_flow_scale, foveated_uncovered_fill, warm_private_images | app 0; 100; 2 (1 with bidirectional); follows foveated | One generator per Quad Views layer; needs `dcsvr_two_layers=2` (0080-0094). | independent | yes | [stages a-d GO 2026-11-15; pair 3.76 vs 9.75 ms, 3 GB less VRAM](MEASUREMENTS.md#foveated-frame-generation) | shipped (option, off) |
 | Foveated single layer | [ofxr] foveated_single_layer, foveated_single_layer_scale | 1; 100 | Composes the two layers into one image per eye before the runtime (0099-0103). | independent | yes | [built for the 2026-11-22/23 flights](MEASUREMENTS.md#foveated-frame-generation) | shipped (kill switch) |
+| One texture per ring slot | [ofxr] private_ring_textures | 0 | Under the foveated single layer, a private ring slot is one texture of the layer's instead of a runtime swapchain of three images (0258). Read per session. | needs foveated_single_layer=1 | yes | [built, not flown; queued](MEASUREMENTS.md#q-new-dev-ofxr-native-vram) | branch dev/ofxr-native-vram |
 | Foveated uncovered alpha and exact | [ofxr] foveated_uncovered_alpha, foveated_uncovered_exact | 0, 0 | Other fills for the strip uncovered after a fast eye move (0080). | independent | yes | - | dev-only |
 | Generated-frame Fine-tune | [ofxr] dcs_motion_sky_occlusion, nvidia_edge_choice, dcs_motion_mask_band, dcs_motion_hud_guard | app 0 (forced 0 while the edge repair runs) | Sky occlusion, best-agreeing edge vector, vectors in the mask band, HUD guard over sky (0104, 0105, 0123, 0125). | independent (engine module motion export) | yes | [round 08: no visible gain in the cockpit](MEASUREMENTS.md#fg-low-light-variants-ofxr-0140-nvidia-low-light) | dev-only |
 | Keep distant aircraft whole | [ofxr] dcs_motion_cover | app 0 | Spreads a distant aircraft's motion over its edge (0130). | independent (engine module motion export) | yes | [NO-GO as default 2026-11-26](MEASUREMENTS.md#fg-aircraft-cover-focus-mv) | dev-only |
