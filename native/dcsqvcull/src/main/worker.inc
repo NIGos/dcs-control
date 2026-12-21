@@ -712,6 +712,7 @@ DWORD WINAPI WorkerThread(void*) {
         rtm::Tick(k);
         eiskip::Tick(sk, g_tscHz);
         if (k.lever) eilever::Tick(lk, g_tscHz);
+        tride::Tick(k.lever && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)

@@ -19,6 +19,7 @@
 // Not started (one line, asked again every 60 s): a measurement key of the empty items on, StreamDedupe off, ShaderFast or ChainFast off (the oracle
 // sees the chains through ShaderFast's Dispatch entry), [Model] PeripheralLodScale on (it writes the level tables the guard watches), TerrainHold,
 // another observer of the terrain item slots (the terrain census, the own terrain renderer: they are refused while this holds the slots).
+// [TerrainHold] WithSkip (terrain_hold_ride.h) is no other observer: it stands around this one's and counts the items left to DCS.
 // [D3D] EmptyItemSkipFlight=1 (default 0, live; notes/empty-items-flight.md): the lever for an aircraft that moves. The recordings stay in memory; every
 //            few seconds the list is made again from them for the way ahead (a path from the camera of now along its speed for EmptyItemSkipAhead seconds),
 //            each place with the largest radius around that path (25 m to 1 km) up to which the proof holds, and a chain's place is left out only up to it.

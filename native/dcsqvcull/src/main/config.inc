@@ -200,6 +200,7 @@ struct Config {
   int trecBlock = 0;                     // [TerrainRec] Block: the runner's block tag (a change starts a new window)
   // Terrain items across the views of a frame, the census (terrain_hold.h; measure only, developer ini, live; default 0)
   bool tholdOn = false;                  // [TerrainHold] On: what share of the later views' commands repeats an earlier view's, in runs
+  bool tholdWithSkip = false;            // [TerrainHold] WithSkip: what repeats across the views of the items [D3D] EmptyItemSkip leaves to DCS (terrain_hold_ride.h)
   int tholdSample = 64;                  // [TerrainHold] Sample: one frame in N is captured whole (16..4096)
   int tholdLogSec = 10;                  // [TerrainHold] LogSec: seconds per report (2..3600)
   int tholdBlock = 0;                    // [TerrainHold] Block: the runner's block tag (a change closes the window)

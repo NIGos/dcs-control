@@ -315,14 +315,14 @@ struct Run {
 // The runs of one later view: items that follow each other there and, with at most `gap` left out, in one call of the earlier view. At most
 // kMaxRuns lists of a call: kAny both classes together, kPair each for itself (its lever replays patches alone).
 template <typename F>
-void Runs(const Frame& f, int mode, int view, uint32_t gap, F good, std::vector<Run> (&out)[kCls]) {
+void Runs(const Frame& f, int mode, int view, uint32_t gap, F good, std::vector<Run> (&out)[kCls], uint32_t least = kMinRun, int lists = kMaxRuns) {
   std::vector<std::pair<int, Run>> got;
   Run now;
   int32_t last = -1;
   int cls = 0;
   uint32_t call = 0;
   auto close = [&] {
-    if (now.n >= static_cast<uint32_t>(kMinRun)) got.push_back({cls, now});
+    if (now.n >= least) got.push_back({cls, now});
     now = Run{};
   };
   auto endCall = [&] {
@@ -330,7 +330,7 @@ void Runs(const Frame& f, int mode, int view, uint32_t gap, F good, std::vector<
     std::sort(got.begin(), got.end(), [](const auto& a, const auto& b) { return a.second.n > b.second.n; });
     int n[kCls] = {};
     for (const auto& q : got)
-      if (n[mode == kAny ? 0 : q.first]++ < kMaxRuns) out[q.first].push_back(q.second);
+      if (n[mode == kAny ? 0 : q.first]++ < lists) out[q.first].push_back(q.second);
     got.clear();
   };
   for (size_t i = 0; i < f.rec.size(); ++i) {
@@ -943,8 +943,7 @@ uint64_t __fastcall IndHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_
 }
 
 // The bound depth texture and its width: an identity only, DCS holds its targets.
-const void* DepthNow(uint32_t* width) {
-  ID3D11DeviceContext* c = g_ctx.load();
+const void* DepthOf(ID3D11DeviceContext* c, uint32_t* width) {
   if (!c) return nullptr;  // before the first draw: the frame does not count
   ID3D11DepthStencilView* d = nullptr;
   c->OMGetRenderTargets(0, nullptr, &d);
@@ -961,6 +960,7 @@ const void* DepthNow(uint32_t* width) {
   r->Release();
   return r;
 }
+const void* DepthNow(uint32_t* width) { return DepthOf(g_ctx.load(), width); }
 const void* (*g_depthNow)(uint32_t*) = &DepthNow;  // the tests put their own in
 
 // The view of this G-buffer call; notes the texture for the map and the order in which the views come. kViews: not one of the four.

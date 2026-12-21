@@ -10,7 +10,8 @@
 //                                  for TerrainPrefetch 0 as well: both sides of an A/B then pay the hook and the clock. What the
 //                                  hook costs is measured at install (hook_ns) and charged by the reader.
 //   observer                       one at a time, wrapped around the same two calls: terrain_items.h, and the terrain census
-//                                  (terrain_hold.h on dev/terrain-workers). SetObserver refuses a second one.
+//                                  (terrain_hold.h on dev/terrain-workers). SetObserver refuses a second one. A read-only census may stand in for
+//                                  the one that is in and call it (Observer::over, Swap): still one pointer, and the same path once it is back.
 // With both keys 0 and no observer nothing is installed. A fault while reading ahead turns it off for the session.
 //
 // Order: the observer is outside, the read-ahead just before DCS's own call; an item's read-ahead is made before the observer
@@ -31,6 +32,7 @@ struct Observer {
   const char* name;
   void (*render)(TerrFn next, void* self, int shading, void* ctx, uint32_t flags);
   void (*item)(MatFn next, int cls, void* mat, void* item, void* ctx, void* renderable);
+  const Observer* over = nullptr;  // the observer this one calls and stands in for (terrain_hold_ride.h): what takes that one out takes this one out
 };
 
 TerrFn g_terrOrig = nullptr;
@@ -300,8 +302,9 @@ std::string SetObserver(const Observer* o) {
   if (why.empty()) g_obs = o;
   return why;
 }
+bool Swap(const Observer* from, const Observer* to) { return g_obs.compare_exchange_strong(from, to); }  // a call already inside goes on with either
 bool RemoveObserver(const Observer* o, int waitMs = 500) {
-  if (g_obs.load() == o) g_obs = nullptr;
+  if (const Observer* now = g_obs.load(); now && (now == o || now->over == o)) g_obs = nullptr;
   if (!Installed()) return !g_inHook.load() || Drain(waitMs);  // a Tick may have taken the hooks out while a call was still in
   const bool out = Drain(waitMs);
   if (out) ReleaseIfIdle();

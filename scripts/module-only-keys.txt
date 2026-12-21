@@ -200,7 +200,7 @@ Suite	VrsProbeViews	R138 VRS study (closed), research builds only (vrs_probe.h u
 Suite	WaterSkipTiming	measure only (suite, dev ini)
 Suite	WaterSkipTimingFrames	measure only (suite, dev ini)
 TerrainCensus	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): what the terrain binders read (terrain_census.h), developer ini
-TerrainHold	*	measure only: what share of the later views' terrain commands repeats an earlier view's (terrain_hold.h), developer ini, default 0
+TerrainHold	*	measure only: what share of the later views' terrain commands repeats an earlier view's (terrain_hold.h; WithSkip: of the items EmptyItemSkip leaves to DCS, terrain_hold_ride.h), developer ini, default 0
 TerrainRec	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): the archived terrain item recorder (terrain_rec.h), developer ini
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
