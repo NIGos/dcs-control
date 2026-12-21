@@ -30,8 +30,56 @@ struct Region {
   double move = 0;    // metres: lodZeroPos and plane offsets
   double rot = 0;     // radians: plane normals
   double sunEps = 0;  // sun direction, euclidean
+  double seg[3] = {0, 0, 0};  // a path (notes/empty-items-flight.md): lodZeroPos anywhere within `move` of the segment lodZero .. lodZero + seg. Not with the frustum test
+  double originSlack = 0;     // metres: the frame's TerrainContext_Origin may differ from the proof's by this much on each axis (DCS moves it in 64 m steps with the
+                              // camera). Positions relative to the origin then differ by exactly the origin's change, which cancels in every distance; what does
+                              // not cancel is the GPU's rounding, bounded by padP of the largest magnitude, so the slack is added there
   double NormalEps() const { return 2.0 * std::sin(rot * 0.5); }
+  bool Path() const { return seg[0] != 0 || seg[1] != 0 || seg[2] != 0; }
 };
+
+// The least distance from a point of the segment a + t d (t in [0, 1]) to the box [lo, hi]. Exact: the square is a quadratic in t between the at most
+// six places where an axis enters or leaves the box's slab, and each piece's least value is found in closed form; a non-finite input gives 0.
+inline double SegBoxMin(const double a[3], const double d[3], const double lo[3], const double hi[3]) {
+  double cut[8] = {0, 1};
+  int n = 2;
+  for (int k = 0; k < 3; ++k) {
+    if (!std::isfinite(a[k]) || !std::isfinite(d[k]) || !std::isfinite(lo[k]) || !std::isfinite(hi[k])) return 0;
+    if (d[k] == 0) continue;
+    for (const double b : {lo[k], hi[k]}) {
+      const double t = (b - a[k]) / d[k];
+      if (t > 0 && t < 1) cut[n++] = t;
+    }
+  }
+  std::sort(cut, cut + n);
+  auto at = [&](double t) {
+    double s = 0;
+    for (int k = 0; k < 3; ++k) {
+      const double z = a[k] + t * d[k];
+      const double e = z < lo[k] ? lo[k] - z : (z > hi[k] ? z - hi[k] : 0.0);
+      s += e * e;
+    }
+    return s;
+  };
+  double best = (std::min)(at(0), at(1));
+  for (int i = 0; i + 1 < n; ++i) {
+    const double t0 = cut[i], t1 = cut[i + 1];
+    if (!(t1 > t0)) continue;
+    const double m = 0.5 * (t0 + t1);  // which side of each slab the piece lies on
+    double A = 0, B = 0;                // the square is sum (c + t d)^2 over the axes outside: A t^2 + 2 B t + C
+    for (int k = 0; k < 3; ++k) {
+      const double z = a[k] + m * d[k];
+      if (z < lo[k]) A += d[k] * d[k], B += (a[k] - lo[k]) * d[k];
+      else if (z > hi[k]) A += d[k] * d[k], B += (a[k] - hi[k]) * d[k];
+    }
+    best = (std::min)(best, (std::min)(at(t0), at(t1)));
+    if (A > 0) {
+      const double t = -B / A;
+      if (t > t0 && t < t1) best = (std::min)(best, at(t));
+    }
+  }
+  return std::sqrt((std::max)(best, 0.0));
+}
 
 // Which tests may prove a bucket impossible (the ablations of the offline study; the live proof uses all).
 struct Tests {
@@ -61,7 +109,7 @@ inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const 
     lo[k] = r.pMin[k] + rel, hi[k] = r.pMax[k] + rel;
     mag = (std::max)(mag, std::fabs(static_cast<double>(blk.pos[k])) + std::fabs(c.origin[k]) +
                               (std::max)(std::fabs(static_cast<double>(r.pMin[k])), std::fabs(static_cast<double>(r.pMax[k]))) +
-                              std::fabs(c.lodZero[k]) + g.move);
+                              std::fabs(c.lodZero[k]) + std::fabs(g.seg[k]) + g.move + 2 * g.originSlack);
   }
   const double padP = mag * 4e-7 + 1e-4;
   for (int k = 0; k < 3; ++k) lo[k] -= padP, hi[k] += padP;
@@ -77,6 +125,18 @@ inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const 
       n2 += dn * dn, f2 += df * df;
     }
     dMin = std::sqrt(n2), dMax = std::sqrt(f2);
+    if (g.Path()) {  // the path: the least distance over the segment; the farthest is at one of its ends (the distance to a far corner is convex)
+      const double a[3] = {c.lodZero[0], c.lodZero[1], c.lodZero[2]};
+      dMin = (std::min)(dMin, SegBoxMin(a, g.seg, lo, hi));
+      double e2 = 0;
+      for (int k = 0; k < 3; ++k) {
+        const double z = c.lodZero[k] + g.seg[k];
+        const double df = (std::max)(std::fabs(z - lo[k]), std::fabs(z - hi[k]));
+        e2 += df * df;
+      }
+      dMax = (std::max)(dMax, std::sqrt(e2));
+      if (!std::isfinite(dMin) || !std::isfinite(dMax)) dMin = 0, dMax = HUGE_VAL;
+    }
     // region: lodZeroPos moves by at most `move` (triangle inequality)
     dMin = (std::max)(dMin - g.move, 0.0), dMax += g.move;
   }
@@ -108,7 +168,7 @@ inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const 
   }
   const double rMax = (std::max)(sHi * R, sLo * R);
   const double rho = std::fabs(o.bs[0]) * sHi + std::fabs(o.bs[1]) * sHi + std::fabs(o.bs[2]) * r.zMax;
-  if (use.frustum && std::isfinite(rMax) && std::isfinite(rho)) {
+  if (use.frustum && !g.Path() && std::isfinite(rMax) && std::isfinite(rho)) {  // a path proves nothing by the view
     const double e = g.NormalEps();
     for (int i = 0; i < 6; ++i) {
       const float* P = c.planes[i];

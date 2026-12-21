@@ -204,6 +204,9 @@ set_tests_properties(DcsQvBinauralCoreAvx2Object PROPERTIES PASS_REGULAR_EXPRESS
 # offline tool (notes/empty-items.md step 0), built on request only
 add_executable(EmptyItemsCount EXCLUDE_FROM_ALL tools/empty_items/empty_items_count.cpp)
 target_compile_options(EmptyItemsCount PRIVATE /W4 /O2 /EHsc)
+# its flight study (notes/empty-items-flight.md), the same
+add_executable(EmptyItemsFlight EXCLUDE_FROM_ALL tools/empty_items/empty_items_flight.cpp)
+target_compile_options(EmptyItemsFlight PRIVATE /W4 /O2 /EHsc)
 
 # Motion contract revision 4 (docs/FOCUS_MOTION.md): the vendored header compiles on its own, keeps the revision 3
 # layout for older readers, and its reader helpers (focus views, depth plane, previous slot) behave as documented.

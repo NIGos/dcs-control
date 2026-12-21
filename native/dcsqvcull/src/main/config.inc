@@ -356,6 +356,10 @@ struct Config {
   bool emptyItemSkip = false;
   int emptyItemSkipMove = 250;
   int emptyItemSkipLogSec = 10;
+  // EmptyItemSkipFlight (live, default 0): lists made again along the way ahead from the recordings in memory, each place with its own radius
+  // (notes/empty-items-flight.md). EmptyItemSkipAhead: seconds of the way ahead a list is proven for (3-60, 15).
+  bool emptyItemSkipFlight = false;
+  int emptyItemSkipAhead = 15;
   // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;

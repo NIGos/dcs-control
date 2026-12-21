@@ -471,3 +471,6 @@ beside it. Then a parked A/B of the frame time with the lever against without (t
 **Later, not done: the tree cull (`tree_cull.h`) and this proof.** The tree cull dispatches its compute cull before large batches of packed
 distant trees; those are billboard draws (`bb_pack.h`), not the terrain instancer items this proof covers, so the proof says nothing about them
 today. Sharing would need the proof extended to the billboard path; left for later.
+
+**In flight: `notes/empty-items-flight.md`.** Lists along a predicted path (list v5: a reach per place, a path and an origin slack per
+camera), `[D3D] EmptyItemSkipFlight=1`, default off; offline 88-92 % of the parked count kept on the path at 500 kt low, not flown yet.

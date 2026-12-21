@@ -75,6 +75,7 @@ struct Chain {
   std::unordered_map<uint32_t, uint32_t> recs;  // bucket -> records of all producers
   std::unordered_set<uint32_t> auxB, childB;    // buckets the producers without blocks / the children wrote
   std::vector<Aux> aux;
+  bool sane = false;  // MakeList asked its own proof about its own draws once: a list along a path made again from it asks no more
 };
 struct Session {
   std::string dir;
@@ -200,15 +201,19 @@ inline void MarkType(const Tables& t, int32_t type, Result& r) {
     r.parent[type] = 1;
   }
 }
-// What the blocks of chain c can fill, children not yet closed.
-inline void FromBlocks(Session& s, const Chain& c, const Tables& t, const Block* t8, size_t n8, const Use& u, Result& r) {
+// What the blocks of chain c can fill, children not yet closed. cam / path: another camera than the recorded one, the region a path around it
+// (notes/empty-items-flight.md: the lever's lists for an aircraft in flight are proven along its way, from the same recordings).
+inline void FromBlocks(Session& s, const Chain& c, const Tables& t, const Block* t8, size_t n8, const Use& u, Result& r, const Cam* cam = nullptr, const double* path = nullptr,
+                       const std::vector<std::pair<uint32_t, uint64_t>>* blocks = nullptr) {
   eregion::Tests band;
   band.frustum = false;
-  const eregion::Region g{u.move, 0, 0};
+  eregion::Region g{u.move, 0, 0};
+  if (path) g.seg[0] = path[0], g.seg[1] = path[1], g.seg[2] = path[2], g.originSlack = eilist::kOriginSlack;
+  const Cam& at = cam ? *cam : c.cam;
   std::unordered_set<uint32_t> listed(c.t9.begin(), c.t9.end());
   size_t seen = 0, want = 0;
   for (uint32_t b : listed) want += b < n8 && t8[b].count;
-  for (const auto& e : c.near3) {
+  for (const auto& e : blocks ? *blocks : c.near3) {
     if (!u.around && !listed.count(e.first)) continue;
     if (e.first >= n8) continue;
     const std::vector<Rec>* recs = s.Recs(c.layout, e.second, t8[e.first]);
@@ -217,12 +222,12 @@ inline void FromBlocks(Session& s, const Chain& c, const Tables& t, const Block*
       return;
     }
     seen += listed.count(e.first);
-    for (const Rec& rec : *recs) eregion::EvalRecRegion(t, c.cam, g, t8[e.first], rec, r, band);
+    for (const Rec& rec : *recs) eregion::EvalRecRegion(t, at, g, t8[e.first], rec, r, band);
   }
-  if (seen != want) r.all = true;  // a listed block was not recorded
+  if (!blocks && seen != want) r.all = true;  // a listed block was not recorded (along a path the frame's own list is asked live: eilist::Usable)
 }
-// What the producers without blocks of chain c can fill, for a camera near `cam`.
-inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& u, Result& r) {
+// What the producers without blocks of chain c can fill, for a camera near `cam` (or near its path).
+inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& u, Result& r, const double* path = nullptr) {
   eregion::Tests band;
   band.frustum = false;
   for (const Aux& a : c.aux) {
@@ -252,7 +257,9 @@ inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& 
         if (!std::isfinite(s) || !std::isfinite(f[0]) || !std::isfinite(f[1]) || !std::isfinite(f[2])) rec.bad = true;
         Block blk{};  // its places are already relative to the origin
         memcpy(blk.pos, cam.origin, 12);
-        eregion::EvalRecRegion(t, cam, eregion::Region{u.move, 0, 0}, blk, rec, r, band);
+        eregion::Region g{u.move, 0, 0};
+        if (path) g.seg[0] = path[0], g.seg[1] = path[1], g.seg[2] = path[2], g.originSlack = eilist::kOriginSlack;
+        eregion::EvalRecRegion(t, cam, g, blk, rec, r, band);
       }
     } else if (a.stride == 32 && !u.ground) {
       continue;
@@ -326,7 +333,8 @@ inline Count CountOf(const Chain& c, const Result& r) {
   }
   return o;
 }
-inline Result Prove(Session& s, const Chain& c, const Use& u) {
+// cam / path: as FromBlocks; nullptr = the recorded camera, a point.
+inline Result Prove(Session& s, const Chain& c, const Use& u, const Cam* cam = nullptr, const double* path = nullptr) {
   Result r;
   Tables t;
   const Block* t8 = nullptr;
@@ -336,8 +344,8 @@ inline Result Prove(Session& s, const Chain& c, const Use& u) {
     return r;
   }
   if (u.aux && c.num("foreign")) r.all = true;  // a producer nobody knows wrote into this chain
-  FromBlocks(s, c, t, t8, n8, u, r);
-  if (u.aux) FromAux(c, c.cam, t, u, r);
+  FromBlocks(s, c, t, t8, n8, u, r, cam, path);
+  if (u.aux) FromAux(c, cam ? *cam : c.cam, t, u, r, path);
   if (!r.all) CloseChildren(t, r);
   return r;
 }
@@ -407,14 +415,69 @@ inline eilist::Cam CamOf(const Chain& c) {
   return k;
 }
 inline uint32_t WatchOf(const Chain& c) { return static_cast<uint32_t>((std::max)(0ll, c.num("watch"))); }
-// move: metres from each recorded camera the proof must hold for (the measurement's lists: 25, eilist::kMove).
-inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove) {
+// A list for an aircraft in flight (notes/empty-items-flight.md): proven not around the recorded cameras but along a path from a camera of now, with the
+// zoom, layout and blocks of each recording, in tiers: each place carries the largest of `tiers` (metres around the path, ascending) at which the proof
+// of every recording calls its bucket empty, and that of every smaller tier too.
+struct Path {
+  float origin[3] = {}, lodZero[3] = {};  // TerrainContext_Origin and SharedParams_lodZeroPos of now
+  double seg[3] = {};                     // the way ahead: the proof holds for lodZeroPos within a tier of lodZero .. lodZero + seg
+  std::vector<double> tiers;
+};
+// move: metres from each recorded camera the proof must hold for (the measurement's lists: 25, eilist::kMove). path: the list is made for it instead
+// (each recording is still asked first whether its own proof, at its own camera, is right about its own draws).
+inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove, const Path* path = nullptr) {
   auto& places = m.places;
   auto& cams = m.cams;
   Use u;
   u.list52 = false, u.rest = true;
   if (!(move >= 0 && move <= 1e5)) return "a radius out of range";
   u.move = move, m.move = static_cast<float>(move);
+  if (path) {
+    if (path->tiers.empty() || path->tiers.size() > 16) return "no tiers";
+    for (size_t i = 0; i < path->tiers.size(); ++i)
+      if (!(path->tiers[i] > 0 && path->tiers[i] <= 1e5) || (i && !(path->tiers[i] > path->tiers[i - 1]))) return "tiers out of order";
+    double len = 0;
+    for (int k = 0; k < 3; ++k) {
+      if (!std::isfinite(path->seg[k]) || !std::isfinite(path->lodZero[k]) || !std::isfinite(path->origin[k])) return "a path that is no number";
+      len += path->seg[k] * path->seg[k];
+    }
+    if (std::sqrt(len) > 1e5) return "a path out of range";
+    m.move = static_cast<float>(path->tiers.back());
+  }
+  std::vector<std::vector<Result>> tiered;  // by recording: the proof at each tier of the path
+  std::map<std::string, std::vector<Result>> blockPart;
+  // Along a path every recording is proven over the blocks of all of them (a cascade's recording has only those of its 40 km; in flight it lists
+  // others soon): a block is taken when every recording's table has the same entry for it and every recording that read it read the same instances.
+  std::vector<std::pair<uint32_t, uint64_t>> uni;
+  if (path) {
+    std::map<uint32_t, uint64_t> pick;
+    std::unordered_set<uint32_t> bad;
+    const Block* ref = nullptr;
+    size_t nRef = 0;
+    for (const auto& c : ch) {
+      Tables t;
+      const Block* t8 = nullptr;
+      size_t n8 = 0;
+      if (!s.TabsOf(*c, t, t8, n8)) return c->name + ": the tables cannot be read";
+      if (!ref) ref = t8, nRef = n8;
+      for (const auto& e : c->near3) {
+        const auto [it, fresh] = pick.emplace(e.first, e.second);
+        if (fresh || it->second == e.second) continue;
+        const auto a = s.pool.find(it->second), b = s.pool.find(e.second);
+        if (a == s.pool.end() || b == s.pool.end() || a->second != b->second) bad.insert(e.first);
+      }
+    }
+    for (const auto& c : ch) {
+      Tables t;
+      const Block* t8 = nullptr;
+      size_t n8 = 0;
+      s.TabsOf(*c, t, t8, n8);
+      for (const auto& e : pick)
+        if (e.first >= n8 || e.first >= nRef || memcmp(&t8[e.first], &ref[e.first], sizeof(Block))) bad.insert(e.first);
+    }
+    for (const auto& e : pick)
+      if (!bad.count(e.first)) uni.push_back(e);
+  }
   std::map<uint32_t, uint32_t> at;  // place -> bucket
   std::vector<Result> r;
   for (const auto& c : ch) {
@@ -426,32 +489,82 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
       if (a.stride == 32) m.roles |= eilist::kGroundSeen;
     }
     if (c->meta.at("sub").find_first_not_of('0') != std::string::npos) m.roles |= eilist::kSubSeen;
-    r.push_back(Prove(s, *c, u));
-    if (r.back().all) return c->name + ": nothing can be proven";
-    const Count n = CountOf(*c, r.back());
-    if (n.badCount) return c->name + ": counts and records do not agree";
-    for (const PassCount& p : n.p)
-      if (p.wrong) return c->name + ": a draw its proof calls empty is not";
+    if (!path || !c->sane) {
+      r.push_back(Prove(s, *c, u));
+      if (r.back().all) return c->name + ": nothing can be proven";
+      const Count n = CountOf(*c, r.back());
+      if (n.badCount) return c->name + ": counts and records do not agree";
+      for (const PassCount& p : n.p)
+        if (p.wrong) return c->name + ": a draw its proof calls empty is not";
+      c->sane = true;
+    }
+    if (path) {
+      Cam at = c->cam;  // the recording's zoom, projection, lights and sun; the place of now
+      memcpy(at.origin, path->origin, 12), memcpy(at.lodZero, path->lodZero, 12);
+      Tables t;
+      const Block* t8 = nullptr;
+      size_t n8 = 0;
+      if (!s.TabsOf(*c, t, t8, n8)) return c->name + ": the tables cannot be read";
+      // the blocks' part is the same for recordings of one camera with the same blocks: made once (all that differs is the other producers)
+      // (what of the camera the proof reads without the view: the path's place, the zoom, the projection and the lights)
+      std::string sig(reinterpret_cast<const char*>(&at.factor), 4);
+      sig.append(reinterpret_cast<const char*>(&at.ortho), 4).append(reinterpret_cast<const char*>(&at.orthoDist), 4).append(reinterpret_cast<const char*>(&at.rtLights), 4);
+      sig.append(reinterpret_cast<const char*>(&c->layout), sizeof c->layout);
+      for (const char* k : {"t3", "t4", "t8", "sub"}) sig += "|" + c->meta.at(k);
+      std::vector<Result>& part = blockPart[sig];
+      Use v = u;
+      if (part.empty())
+        for (double tier : path->tiers) {
+          v.move = tier;
+          part.emplace_back();
+          FromBlocks(s, *c, t, t8, n8, v, part.back(), &at, path->seg, &uni);
+        }
+      tiered.emplace_back();
+      for (size_t i = 0; i < path->tiers.size(); ++i) {
+        Result x = part[i], a;
+        v.move = path->tiers[i];
+        if (c->num("foreign")) x.all = true;
+        if (!x.all) FromAux(*c, at, t, v, a, path->seg), Join(x, a);
+        if (!x.all) CloseChildren(t, x);
+        if (x.all) return c->name + ": nothing can be proven along the path";
+        tiered.back().push_back(std::move(x));
+      }
+    }
     for (const Draw& d : c->draws) {
       if (d.off % 32) return "a place that is no draw's";
       const uint32_t place = d.off / 4;  // DCS counts in words, the recording in bytes
       if (!at.emplace(place, d.bucket).second && at[place] != d.bucket) return "one place with two buckets";
     }
     eilist::Cam k = CamOf(*c);
-    for (const auto& b : c->near3) {
+    if (path) {
+      memcpy(k.k.lodZero, path->lodZero, 12), memcpy(k.k.origin, path->origin, 12);
+      for (int i = 0; i < 3; ++i) k.path[i] = static_cast<float>(path->seg[i]);
+      k.slack = eilist::kOriginSlack;
+    }
+    for (const auto& b : path ? uni : c->near3) {
       if (k.blocks.size() <= b.first >> 5) k.blocks.resize((b.first >> 5) + 1, 0);
       k.blocks[b.first >> 5] |= 1u << (b.first & 31);
     }
     bool have = false;
     for (const eilist::Cam& x : cams) have = have || (x.layout == k.layout && x.k.ortho == k.k.ortho && (x.k.rtLights != 0) == (k.k.rtLights != 0) && !memcmp(x.k.lodZero, k.k.lodZero, 12) &&
-                                                     !memcmp(x.k.origin, k.k.origin, 12) && !memcmp(&x.k.orthoDist, &k.k.orthoDist, 8) && x.blocks == k.blocks);
+                                                     !memcmp(x.k.origin, k.k.origin, 12) && !memcmp(&x.k.orthoDist, &k.k.orthoDist, 8) && !memcmp(x.path, k.path, 12) && x.slack == k.slack && x.blocks == k.blocks);
     if (!have) cams.push_back(std::move(k));
   }
   if (at.empty()) return "no recording";
   for (const auto& e : at) {
     bool ok = true;
     for (const Result& x : r) ok = ok && !x.Possible(e.second);
-    places.push_back({e.first, e.second, ok ? 1u : 0u});
+    float reach = 0;
+    if (path) {  // the largest tier up to which every recording's proof along the path calls it empty
+      for (size_t i = 0; i < path->tiers.size(); ++i) {
+        bool all = true;
+        for (const auto& x : tiered) all = all && !x[i].Possible(e.second);
+        if (!all) break;
+        reach = static_cast<float>(path->tiers[i]);
+      }
+      ok = reach > 0;
+    }
+    places.push_back({e.first, e.second, ok ? 1u : 0u, reach});
   }
   std::unordered_set<uint32_t> proven;
   for (const eilist::Place& p : places)
@@ -468,9 +581,7 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
 }
 // The list as the engine reads it (the file's words, so that the same checks of eilist::Read stand), with the radius it was proven for.
 inline const char* ListOf(const Made& m, eilist::List& l) {
-  const char* why = eilist::Read(eilist::Write(m.gen, m.places, m.cams, m.harmless, m.roles, m.tab), l);
-  if (!why) l.move = m.move;
-  return why;
+  return eilist::Read(eilist::Write(m.gen, m.places, m.cams, m.harmless, m.roles, m.tab, m.move), l);
 }
 // Does a list still hold for these recordings (made later in the same start)? Counts of its proven places that a recording's own proof does not call
 // empty (unproven), and of draws at them with a count (wrong). A chain the live guard would refuse for its camera, layout, blocks or other producers is counted for

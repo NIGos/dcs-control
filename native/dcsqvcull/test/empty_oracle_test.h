@@ -661,6 +661,177 @@ void MadeList() {
   const eitems::ListCheck o2 = eitems::CheckList(s, ch, l);
   Check(o2.otherBucket == 1 && !o2.wrong && !o2.unproven && !o2.bad, "empty items list: a place with another bucket is another table, not a wrong proof");
 }
+// notes/empty-items-flight.md: the proof along a path, its tiers and the origin's slack.
+void Flight() {
+  using namespace eoracle;
+  // the least distance from a segment to a box, against a fine walk along the segment
+  {
+    uint32_t seed = 12345;
+    auto rnd = [&](double a, double b) {
+      seed = seed * 1664525u + 1013904223u;
+      return a + (b - a) * ((seed >> 8) / 16777216.0);
+    };
+    bool ok = true;
+    for (int n = 0; n < 2000 && ok; ++n) {
+      double a[3], d[3], lo[3], hi[3];
+      for (int k = 0; k < 3; ++k) {
+        a[k] = rnd(-500, 500), d[k] = n % 7 == 0 && k == 1 ? 0 : rnd(-800, 800), lo[k] = rnd(-300, 300), hi[k] = lo[k] + rnd(0, 200);
+      }
+      if (n % 11 == 0) d[0] = d[1] = d[2] = 0;  // a point
+      const double got = eregion::SegBoxMin(a, d, lo, hi);
+      double walk = HUGE_VAL, len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+      for (int i = 0; i <= 4000; ++i) {
+        double s2 = 0;
+        for (int k = 0; k < 3; ++k) {
+          const double z = a[k] + d[k] * i / 4000.0, e = z < lo[k] ? lo[k] - z : (z > hi[k] ? z - hi[k] : 0.0);
+          s2 += e * e;
+        }
+        walk = (std::min)(walk, std::sqrt(s2));
+      }
+      ok = got <= walk + 1e-9 && got >= walk - len / 4000.0 - 1e-6;
+    }
+    const double nan[3] = {NAN, 0, 0}, z[3] = {0, 0, 0}, one[3] = {1, 1, 1};
+    Check(ok && eregion::SegBoxMin(nan, z, z, one) == 0, "empty items flight: the least distance from a path to a box is exact, and 0 for no number");
+  }
+  // one type, two levels: near (q 0-50, bucket 10) and far (50 on, bucket 11); scale 1, factor 1, so q is the distance
+  Obj ob[2] = {};
+  Lod ls[2] = {};
+  ob[0].lodCount = 2, ob[0].lodStart = 0, ob[0].lightIndex = -1, ob[0].lodsMaxFar = 1e6f;
+  ob[1].lodCount = 0, ob[1].lightIndex = -1;
+  ls[0].d[3] = 50, ls[0].mask = 2, ls[0].iFragment = 10;
+  ls[1].d[0] = 50, ls[1].d[3] = 1e9f, ls[1].mask = 2, ls[1].iFragment = 11;
+  Tables t;
+  t.obj = ob, t.nObj = 2, t.lod = ls, t.nLod = 2;
+  auto rec = [](float x, float y, float z) {
+    Rec r;
+    r.type = 0, r.sMin = r.sMax = 1, r.zMax = 1, r.anyNo8 = true;
+    r.pMin[0] = r.pMax[0] = x, r.pMin[1] = r.pMax[1] = y, r.pMin[2] = r.pMax[2] = z;
+    return r;
+  };
+  Cam cam;
+  cam.factor = 1, cam.origin[0] = 6400, cam.origin[2] = -128;  // lodZero (0 0 0) relative to it
+  const Block blk{{6400, 0, -128}, 1, 1};
+  eregion::Tests band;
+  band.frustum = false;
+  auto nearLevel = [&](const Rec& r, double move, double sx, double slack = 0) {
+    eregion::Region g{move, 0, 0};
+    g.seg[0] = sx, g.originSlack = slack;
+    Result o;
+    eregion::EvalRecRegion(t, cam, g, blk, r, o, band);
+    return o.Possible(10);
+  };
+  // an instance 310 m beside the middle of a 1 km path: its near level is empty from anywhere within 250 m of the path, not from 300 m
+  const Rec side = rec(500, 0, 310);
+  Check(!nearLevel(side, 0, 0) && !nearLevel(side, 250, 1000) && nearLevel(side, 265, 1000) && !nearLevel(rec(1600, 0, 0), 25, 1000) && nearLevel(rec(1060, 0, 0), 25, 1000),
+        "empty items flight: along a path the proof asks the least distance over all of it, and the most at its ends");
+  // soundness: every point within `move` of the path, as the GPU sees it, fills nothing the path's proof calls empty
+  {
+    bool sound = true;
+    uint32_t seed = 99;
+    auto rnd = [&](double a, double b) {
+      seed = seed * 1664525u + 1013904223u;
+      return a + (b - a) * ((seed >> 8) / 16777216.0);
+    };
+    for (int n = 0; n < 3000 && sound; ++n) {
+      const Rec r = rec(static_cast<float>(rnd(-200, 1300)), static_cast<float>(rnd(-50, 50)), static_cast<float>(rnd(-400, 400)));
+      const double move = rnd(0, 120), len = rnd(0, 1000);
+      const double tt = rnd(0, 1), ox = rnd(-move, move) * 0.57, oz = rnd(-move, move) * 0.57;
+      Cam at = cam;
+      at.lodZero[0] = static_cast<float>(tt * len + ox), at.lodZero[2] = static_cast<float>(oz);
+      at.origin[0] = cam.origin[0] + 64.0f * static_cast<float>(static_cast<int>(rnd(-3, 3)));  // another origin, the camera's place in the world kept
+      at.lodZero[0] -= at.origin[0] - cam.origin[0];
+      Result point, path;
+      EvalRec(t, at, blk, r, point);
+      eregion::Region g{move, 0, 0};
+      g.seg[0] = len, g.originSlack = 256;
+      eregion::EvalRecRegion(t, cam, g, blk, r, path, band);
+      for (uint32_t b : {10u, 11u}) sound = sound && (!point.Possible(b) || path.Possible(b));
+    }
+    Check(sound, "empty items flight: a camera anywhere within the radius of the path, under another origin within the slack, fills only what the proof allows");
+  }
+  // the list along a path: tiers, the blocks of all recordings, the origin's slack
+  eitems::Session s;
+  const Block blks[2] = {Block{{6400, 0, -128}, 1, 1}, Block{{6400, 0, -128}, 1, 1}};
+  auto tab = [&](const char* n, const void* p, size_t b) { s.tab[n].assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + b); };
+  SubObj none{};
+  tab("3", ob, sizeof(ob)), tab("4", ls, sizeof(ls)), tab("8", blks, sizeof(blks)), tab("s", &none, 0);
+  auto inst = [&](uint64_t fetch, float x, float z) {  // one instance, the simple layout: type, place, X axis (scale 1)
+    std::vector<uint32_t> w(8, 0);
+    w[0] = 0, memcpy(&w[1], &x, 4), memcpy(&w[3], &z, 4);
+    const float one = 1;
+    memcpy(&w[4], &one, 4);
+    s.pool[fetch] = w;
+  };
+  inst(1, 500, 310);  // block 0: beside the path
+  inst(2, 9000, 0);   // block 1: far ahead, known only to the second recording
+  std::vector<std::unique_ptr<eitems::Chain>> ch;
+  for (int k = 0; k < 2; ++k) {
+    auto c = std::make_unique<eitems::Chain>();
+    c->name = "c" + std::to_string(k), c->chain = k, c->layout = 0, c->cam = cam;
+    c->meta = {{"t3", "3"}, {"t4", "4"}, {"t8", "8"}, {"sub", "s"}, {"foreign", "0"}, {"watch", "7"}};
+    c->draws.push_back({0, 0, 10, 0}), c->draws.push_back({0, 0, 11, 32});
+    c->near3.push_back({0, 1});
+    if (k) c->near3.push_back({1, 2});
+    ch.push_back(std::move(c));
+  }
+  eitems::Path p;
+  memcpy(p.origin, cam.origin, 12);
+  p.seg[0] = 1000, p.tiers = {25, 50, 100, 250, 500};
+  eitems::Made m;
+  const std::string why = eitems::MakeList(s, ch, m, 250, &p);
+  eilist::List l;
+  const char* read = why.empty() ? eitems::ListOf(m, l) : "not made";
+  if (read) printf("   %s %s\n", why.c_str(), read);
+  Check(!read && l.Proven(0) && !l.Proven(8) && l.reach[0] == 250 && l.move == 250 && l.cams.size() == 1 && l.cams[0].path[0] == 1000 && l.cams[0].slack == eilist::kOriginSlack &&
+            (l.cams[0].blocks[0] & 3u) == 3u,
+        "empty items flight: a list along the way, each place with the largest tier its proof holds for, one camera for recordings of one zoom, with the blocks of all of them");
+  Check(l.ProvenAt(0, 250) && !l.ProvenAt(0, 251) && !l.ProvenAt(8, 0), "empty items flight: a place is left out only up to its reach");
+  // used: by the distance from the path, also under another origin
+  const uint32_t listed[] = {0, 1};
+  auto use = [&](float x, float z, float ox, double* d) {
+    eilist::CamKey k = eitems::CamOf(*ch[0]).k;
+    k.origin[0] = cam.origin[0] + ox, k.lodZero[0] = x - ox, k.lodZero[2] = z;
+    std::vector<uint32_t> bad(8, 0), fits;
+    return eilist::Usable(l, k, 0, listed, 2, bad, fits, d);
+  };
+  double d1 = -1, d2 = -1, d3 = -1;
+  const bool u1 = use(600, 100, 0, &d1) == eilist::kOk && std::fabs(d1 - 100) < 1e-3;
+  const bool u2 = use(600, 100, 128, &d2) == eilist::kOk && std::fabs(d2 - 100) < 1e-3;
+  const bool u3 = use(1200, 0, 0, &d3) == eilist::kOk && std::fabs(d3 - 200) < 1e-3;
+  Check(u1 && u2 && u3 && use(600, 300, 0, nullptr) == eilist::kCell && use(600, 0, 40000, nullptr) == eilist::kOrigin,
+        "empty items flight: a chain may use it by its distance from the path, under another origin within 20 km");
+  // a block written later, judged at each place's reach: one that fills the near level from 100 m of the path does not fit the place of reach 250
+  {
+    const eoracle::Block nb{{6400, 0, -128}, 1, 1};
+    auto fitsAt = [&](float x, float z) {
+      std::vector<uint32_t> w(8, 0);
+      const float one = 1;
+      memcpy(&w[1], &x, 4), memcpy(&w[3], &z, 4), memcpy(&w[4], &one, 4);
+      return eilist::Fits(l, nb, w.data(), w.size());
+    };
+    Check(fitsAt(500, 400) && !fitsAt(500, 280) && !fitsAt(-260, 0) && fitsAt(1400, 0), "empty items flight: a new block is judged at each proven place's own reach around the path");
+  }
+  // the recordings' own proofs are asked once; a list along another path from them again
+  p.seg[0] = 0, p.lodZero[0] = 500, p.lodZero[2] = 200;  // 110 m from the instance: its near level empty up to 60 m around
+  eitems::Made m2;
+  eilist::List l2;
+  const bool again = eitems::MakeList(s, ch, m2, 250, &p).empty() && !eitems::ListOf(m2, l2) && l2.Proven(0) && l2.reach[0] == 50 && !l2.cams[0].path[0];
+  Check(again && ch[0]->sane && ch[1]->sane, "empty items flight: the next list along the way comes from the same recordings");
+  // a version 4 list (the measurement's files) still reads, with the radius given
+  {
+    std::vector<uint32_t> w = {eilist::kMagic, 4, 7, 1, 1, 1, 1, 0, 0, 10, 1};
+    eilist::CamKey k{};
+    k.factor = 1;
+    uint32_t kw[10];
+    memcpy(kw, &k, 40);
+    w.insert(w.end(), kw, kw + 10);
+    w.push_back(0), w.push_back(1), w.push_back(0);  // layout, blocks, harmless
+    w.push_back(16), w.push_back(0), w.push_back(0);
+    w.insert(w.end(), 16, 0u);
+    eilist::List v4;
+    Check(!eilist::Read(w, v4, 25) && v4.Proven(0) && v4.reach[0] == 25 && v4.move == 25 && !v4.cams[0].slack, "empty items flight: a list of version 4 is read with its one radius");
+  }
+}
 constexpr uint32_t kBAux = 0xFFF00, kBChild = 0xFFF01;  // the aux kernel's and the children's buckets (not LOD buckets)
 }
 void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root);
@@ -1879,6 +2050,7 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
 
 void Run() {
   eolt::MadeList();
+  eolt::Flight();
   // pure parts
   {
     // A chain's block list whose copy failed (no staging buffer: x > 0, nothing copied) has no block to read again:

@@ -1494,6 +1494,20 @@ void Lever() {
   g_phase = kLvRun;
   const uint64_t run = LvFrame();
   Check(run == kN / 2 && Called(kN - 1) && !g_dead.load(), "empty items lever: after its check it leaves out what the measurement leaves out");
+  {  // in flight (notes/empty-items-flight.md) each place carries its own reach from the list camera's path
+    auto* l = const_cast<eilist::List*>(g_list.load());
+    float& r1 = l->reach[Place(1, 0) / eilist::List::kStep];
+    const float was = r1;
+    r1 = 5;
+    eilist::CamKey k = Key();
+    k.lodZero[0] += 10;
+    SetCam(k);
+    const uint64_t closeBy = LvFrame();
+    const bool gated = Called(1) && !Called(3) && closeBy < run && g_acc.why[kPlace] > 0;
+    SetCam(Key()), r1 = was;
+    const uint64_t back = LvFrame();
+    Check(gated && back == run && !Called(1) && !g_dead.load(), "empty items lever: a place is left out only up to its own reach from the list's path");
+  }
   // a second list: the first goes aside until no hook is in, the sites are compared again
   g_next = NewList(6);
   LvFrame();
@@ -1522,6 +1536,23 @@ void Lever() {
   for (int i = 11; i < kN; ++i) after = after && Called(i);
   Check(after && !Called(9) && !g_dead.load(), "empty items lever: a chain that starts inside a call ends what that call leaves out (Codex review 2026-12-21)");
   g_before = {};
+  // a list made before the list goes is not taken after it (Codex review of the flight mode)
+  {
+    g_next = NewList(30);
+    g_dropReq = true;
+    LvFrame();
+    bool aside;
+    {
+      std::lock_guard<std::mutex> lock(g_retireMu);
+      aside = std::any_of(g_retired.begin(), g_retired.end(), [](const eilist::List* x) { return x->id == 30; });
+    }
+    Check(aside && !g_next.load() && !g_list.load() && g_phase.load() == kLvWait, "empty items lever: when the list goes, one made before that goes too");
+    FreeRetired();
+    g_next = NewList(31);
+    LvFrame();
+    Checked();
+    g_phase = kLvRun;
+  }
   // a mission event: the list goes, the lever stays
   LvFrame();
   eiskip::NoteMission();
@@ -1558,6 +1589,28 @@ void Lever() {
     w[8 + 7] = 1234;
     Check(!Judge({8}, {1234}, w.data(), w.size()) && Judge({8}, {1235}, w.data(), w.size()) && Judge({8}, {}, w.data(), w.size()),
           "empty items lever: the copies are judged by the buckets of the list they were made with");
+  }
+  // flight: a list for the way ahead is due when the camera has left 50 m of the list's path (or its origin's slack), at most every 3 s
+  {
+    LvBuild();
+    const eilist::List* l = NewList(40);
+    eilever::g_mem = std::make_unique<eolive::LeverRec>();
+    eilever::g_lastPath = -1e9;
+    auto due = [&](float dx, float ox) {
+      eilist::CamKey k = Key();
+      k.lodZero[0] += dx - ox, k.origin[0] += ox;
+      SetCam(k), Chain();
+      return eilever::PathDue(l, 100);
+    };
+    const bool still = !due(0, 0) && !due(40, 0) && due(60, 0) && due(0, 64);
+    eilever::g_lastPath = 99;
+    const bool soon = !due(60, 0);
+    eilever::g_mem.reset();
+    const bool none = !due(60, 0);
+    SetCam(Key());
+    delete l;
+    Check(still && soon && none, "empty items lever: in flight a list for the way ahead is due once the camera has left 50 m of the path, at most every 3 s, and only with recordings in memory");
+    eilever::g_lastPath = -1e9;
   }
   // no start while the measurement runs, and its prerequisites refuse it
   LvEnd();
