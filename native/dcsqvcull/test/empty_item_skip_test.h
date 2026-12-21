@@ -1622,6 +1622,26 @@ void Lever() {
   k.on = true, k.refuse = "[Texture] StreamDedupe is off";
   eilever::Tick(k, 1e9);
   Check(!eilever::g_started && g_phase.load() == kOff, "empty items lever: a missing prerequisite keeps it off");
+  // switched off while a render call is inside: nothing is taken out from under it, and it is asked again
+  {
+    k.refuse.clear(), k.on = false;
+    const int hooked = thold::g_nHooked, wait = eilever::g_offWaitMs;
+    thold::g_nHooked = 0;
+    eilever::g_offWaitMs = 20;
+    eilever::g_started = eilever::g_hooks = true;
+    g_in = true, g_lever = true;
+    g_inHook = 1;
+    eilever::Tick(k, 1e9);
+    const bool stays = eilever::g_started && eilever::g_hooks && eilever::g_ending && g_in && g_phase.load() == kOff;
+    k.on = true;  // on again meanwhile: the end first
+    eilever::Tick(k, 1e9);
+    const bool still = eilever::g_ending && g_in;
+    k.on = false;
+    g_inHook = 0;
+    eilever::Tick(k, 1e9);
+    Check(stays && still && !eilever::g_started && !eilever::g_ending && !g_in, "empty items lever: switched off with a render call inside, its hooks stay until the call is out");
+    eilever::g_offWaitMs = wait, thold::g_nHooked = hooked;
+  }
   // the oracle: the item slot is the lever's from its first tick; captures only while the lever records
   eiskip::Ask(true, true);
   const bool freeQuiet = g_itemsFree.load() && g_quiet.load();

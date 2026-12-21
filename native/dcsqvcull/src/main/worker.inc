@@ -705,14 +705,15 @@ DWORD WINAPI WorkerThread(void*) {
           lk.refuse = "ShaderFast or ChainFast is off (the culling chains are seen through their hooks)";
         else if (g_cfg.peripheralLodScale)
           lk.refuse = "[Model] PeripheralLodScale is on (it writes the level tables the proof reads)";
-        k.lever = lk.on && lk.refuse.empty();
-        if (!k.lever) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them)
+        const bool lever = lk.on && lk.refuse.empty();
+        if (!lever) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them)
+        k.lever = lever || eilever::g_ending;  // still going off: the item slot is not free yet
         eiskip::Ask(sk.on || k.lever, k.lever);
         k.engineOff = g_engineOff.load() || g_benchRunningFlag.load();
         rtm::Tick(k);
         eiskip::Tick(sk, g_tscHz);
-        if (k.lever) eilever::Tick(lk, g_tscHz);
-        tride::Tick(k.lever && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
+        if (lever) eilever::Tick(lk, g_tscHz);
+        tride::Tick(lever && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)

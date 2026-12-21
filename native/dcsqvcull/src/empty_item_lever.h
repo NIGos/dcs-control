@@ -56,18 +56,26 @@ struct Pos {
 std::vector<Pos> g_pos;  // the camera at the last ticks
 
 inline double Now() { return static_cast<double>(GetTickCount64()) / 1000.0; }
-void Off(const char* why) {
+bool g_ending = false;  // a call was still inside at the last try: the hooks stay, asked again at the next tick
+int g_offWaitMs = 2000;
+// False: a render call that leaves items out is still inside. Apply's hook has to stay for it (it owes the call the state of the items left out).
+bool Off(const char* why) {
   g_mem.reset();
   if (g_rec) eolive::LeverRecord(0), g_rec = false;
   eiskip::g_leverWantsRec = false, eiskip::g_learn = false;
   if (g_started) {
-    eiskip::Stop(2000);
+    if (!eiskip::Stop(g_ending ? g_offWaitMs / 10 : g_offWaitMs)) {
+      if (!g_ending) Log("empty items lever: going off, a render call is still inside: its hooks stay until it is out");
+      g_ending = true;
+      return false;
+    }
     thold::Unhook();
     eiguard::Uninstall(200);
     Log("empty items lever: off%s%s", why ? ": " : "", why ? why : "");
   }
-  g_started = g_hooks = g_checkedOnce = false;
+  g_started = g_hooks = g_checkedOnce = g_ending = false;
   g_pos.clear(), g_movedTicks = 0, g_lastPath = -1e9, g_blockSince = -1;
+  return true;
 }
 // From now on recordings into memory, under a new watch; the list in use goes at the next frame.
 void Record(double now) {
@@ -219,6 +227,7 @@ bool Moved(const Keys& k, double now) {
 }
 void Tick(const Keys& k, double tscHz) {
   const double now = Now();
+  if (g_ending && !Off(nullptr)) return;
   if (!k.on || !k.refuse.empty()) {
     if (g_started || g_rec) Off(k.on ? k.refuse.c_str() : nullptr);
     if (k.on && k.refuse != g_saidRefuse) Log("empty items lever: not started: %s", k.refuse.c_str());
@@ -317,6 +326,8 @@ void Tick(const Keys& k, double tscHz) {
   }
   if ((!listed && now >= g_nextRecAt) || (inUse && ph == kLvRun && Moved(k, now))) Record(now);
 }
-void Shutdown() { Off(nullptr); }
+void Shutdown() {
+  for (int i = 0; i < 3 && !Off(nullptr); ++i) Sleep(100);
+}
 
 }  // namespace eilever
