@@ -9,8 +9,7 @@
 #include <iomanip>
 
 #include "nvidia_pack_flow_input_shader.hpp"
-
-namespace {
+#include "pack_flow_input_shader.hpp" // DCS Control (0261)
 
 namespace {
 
@@ -220,6 +219,86 @@ void test_flow_input_fill(D3D12WarpFixture& fixture) {
     }
 }
 
+// DCS Control (0261): [ofxr] flow_input_srgb. The pack of an sRGB swapchain:
+// with it the bytes the swapchain holds (within one code), without it their
+// linear light, as before; and how many codes of a night scene (4 to 24 in
+// the swapchain) are left in the engine's input. No composed image: on WARP
+// the FidelityFX flow is zero, even for a plain shift.
+void test_flow_input_srgb(D3D12WarpFixture& fixture) {
+    constexpr UINT kSize = 256;
+    const auto scene = [&](int shift) {
+        StereoPattern image;
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            image[eye].resize(std::size_t{kSize} * kSize * kBytesPerPixel);
+            for (UINT y = 0; y < kSize; ++y) {
+                for (UINT x = 0; x < kSize; ++x) {
+                    // Value noise of 8 and 24 pixel cells, moving as one.
+                    const auto noise = [&](int cell, std::uint32_t seed) {
+                        const float fx = static_cast<float>(static_cast<int>(x) + 4096 - shift) / static_cast<float>(cell);
+                        const float fy = static_cast<float>(y) / static_cast<float>(cell);
+                        const auto hash = [&](int i, int j) {
+                            std::uint32_t h = static_cast<std::uint32_t>(i) * 374761393U +
+                                static_cast<std::uint32_t>(j) * 668265263U + seed + eye * 977U;
+                            h = (h ^ (h >> 13U)) * 1274126177U;
+                            return static_cast<float>((h ^ (h >> 16U)) & 255U) / 255.0F;
+                        };
+                        const int i = static_cast<int>(fx), j = static_cast<int>(fy);
+                        const float u = fx - static_cast<float>(i), v = fy - static_cast<float>(j);
+                        return std::lerp(std::lerp(hash(i, j), hash(i + 1, j), u),
+                            std::lerp(hash(i, j + 1), hash(i + 1, j + 1), u), v);
+                    };
+                    const float value = 4.0F + 20.0F * (0.5F * noise(8, 1U) + 0.5F * noise(24, 2U));
+                    const std::size_t at = (std::size_t{y} * kSize + x) * kBytesPerPixel;
+                    for (UINT c = 0; c < 3; ++c) image[eye][at + c] = static_cast<std::uint8_t>(value + 0.5F);
+                    image[eye][at + 3] = 255U;
+                }
+            }
+        }
+        return image;
+    };
+    const StereoPattern a = scene(0), middle = scene(6), b = scene(12);
+
+    // The pack by itself.
+    const DXGI_FORMAT saved = g_test_texture_format;
+    g_test_texture_format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    const auto previous = create_source_texture(fixture, kSize, kSize);
+    const auto current = create_source_texture(fixture, kSize, kSize);
+    g_test_texture_format = saved;
+    upload_pattern(fixture, previous.Get(), a);
+    upload_pattern(fixture, current.Get(), b);
+    FlowPackConstants constants;
+    constants.words[0] = constants.words[1] = constants.words[3] = constants.words[5] = kSize;
+    constants.words[2] = kEyeCount;
+    constants.words[4] = kSize * kEyeCount;
+    const D3D12_SHADER_BYTECODE shader{g_xrfg_pack_flow_input_shader, sizeof(g_xrfg_pack_flow_input_shader)};
+    const auto pack = [&](UINT flags) {
+        constants.words[10] = flags;
+        return dispatch_flow_pack(fixture, shader, constants, previous.Get(), current.Get(),
+            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, kSize, kSize * kEyeCount, 0U);
+    };
+    const auto codes = [](const std::vector<std::uint8_t>& bytes) {
+        std::array<bool, 256> seen{};
+        for (std::size_t i = 0; i < bytes.size(); i += kBytesPerPixel) seen[bytes[i]] = true;
+        return std::count(seen.begin(), seen.end(), true);
+    };
+    const auto linear = pack(0U), encoded = pack(2U);
+    for (UINT eye = 0; eye < kEyeCount; ++eye) {
+        const std::size_t base = std::size_t{eye} * b[eye].size();
+        for (std::size_t i = 0; i < b[eye].size(); ++i) {
+            const int stored = b[eye][i];
+            require(std::abs(int(encoded[base + i]) - stored) <= 1, "flow input srgb: not the swapchain's own values");
+            if (i % kBytesPerPixel == 3U) continue;
+            const float s = static_cast<float>(stored) / 255.0F;
+            const float light = s <= 0.04045F ? s / 12.92F : std::pow((s + 0.055F) / 1.055F, 2.4F);
+            require(std::abs(static_cast<float>(linear[base + i]) - light * 255.0F) <= 1.0F,
+                "flow input srgb: off is not linear light as before");
+        }
+    }
+    std::cout << "flow input srgb: night scene, codes in the engine's input " << codes(linear) << " -> "
+              << codes(encoded) << '\n';
+    require(codes(linear) <= 4 && codes(encoded) >= 12, "flow input srgb: the input's contrast");
+}
+
 // The list file: composes each line's pair halfway and writes the
 // image. A line: backend (nvidia, fidelityfx-gpu, or fidelityfx on WARP, whose
 // flow is zero there: only for trying the tool), the fg_quality bits, width,
@@ -282,13 +361,12 @@ int run_fg_files(const char* list_path) {
 
 } // namespace
 
-} // namespace
-
 int main(int argc, char** argv) {
     try {
         if (argc > 1) return run_fg_files(argv[1]);
         D3D12WarpFixture fixture;
         test_flow_input_fill(fixture);
+        test_flow_input_srgb(fixture); // DCS Control (0261)
         std::cout << "D3D12 flow input tests passed\n";
         return 0;
     } catch (const std::exception& error) {

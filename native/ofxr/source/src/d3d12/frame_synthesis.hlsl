@@ -630,6 +630,12 @@ CameraSample final_current_target(float2 target_coordinate, uint slice, uint vie
 // DCS Control (0260): UseGameMotion in the packs' own constants (no MVs and no
 // quality bits there): what [ofxr] flow_input_fill asks of PackNvidiaFlowInput.
 static const uint kPackFillUncovered = 1u;
+// DCS Control (0261): and of PackFlowInput ([ofxr] flow_input_srgb), set only
+// where the frames are read through an sRGB view: the encoded values, not
+// linear light. The FidelityFX flow makes 8-bit luma of what it is given, with
+// no perceptual curve of its own on this path, so in linear light a dark scene
+// is a handful of codes.
+static const uint kPackEncodeSrgb = 2u;
 
 [numthreads(8, 8, 1)]
 void PackFlowInput(uint3 thread_id : SV_DispatchThreadID) {
@@ -658,6 +664,9 @@ void PackFlowInput(uint3 thread_id : SV_DispatchThreadID) {
     } else if (thread_id.x < Width && local_y < Height) {
         current_color = CurrentFrame.Load(
             int4(int2(thread_id.x, local_y), int(slice), 0));
+    }
+    if ((UseGameMotion & kPackEncodeSrgb) != 0u) {
+        current_color.rgb = quality_srgb_encode(current_color.rgb); // DCS Control (0261)
     }
     PackedColor[thread_id.xy] = saturate(current_color);
 }

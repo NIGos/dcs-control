@@ -733,8 +733,9 @@ constexpr UINT kSharpCompositionBit = 1U << 23U;
 // DCS Control (0260): the same field in a pack's constants
 // (frame_synthesis.hlsl, kPack*).
 constexpr UINT kPackFillUncoveredBit = 1U;
+constexpr UINT kPackEncodeSrgbBit = 2U; // DCS Control (0261)
 // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
-static_assert(implicit_layer::kFgQualityKeys.size() == 7U &&
+static_assert(implicit_layer::kFgQualityKeys.size() == 8U &&
     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
@@ -743,6 +744,8 @@ static_assert(implicit_layer::kFgQualityKeys.size() == 7U &&
     implicit_layer::kFgQualityKeys[5].bit == kFgQualitySharpComposition && // DCS Control (0141)
     implicit_layer::kFgQualityKeys[6].bit == kFgQualityFlowInputFill && // DCS Control (0260)
     (kFgQualityFlowInputFill & kFgQualityAll) == 0U &&
+    implicit_layer::kFgQualityKeys[7].bit == kFgQualityFlowInputSrgb && // DCS Control (0261)
+    (kFgQualityFlowInputSrgb & kFgQualityAll) == 0U &&
     (kFgQualitySharpComposition & kFgQualityAll) == 0U &&
     (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
         kFgQualityAll);
@@ -10121,6 +10124,7 @@ struct D3D12FrameSynthesizer::Impl {
         parameters.flow_width = flow_width;
         parameters.flow_height = flow_height;
         parameters.flow_block_size = flow_block_size;
+        parameters.use_game_motion |= fidelityfx_pack_bits(); // DCS Control (0261)
         for (UINT view_index = 0; view_index < source.view_count;
              ++view_index) {
             parameters.previous_mappings[view_index] = make_camera_mapping(
@@ -10182,6 +10186,14 @@ struct D3D12FrameSynthesizer::Impl {
         copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(destination)); // 0156
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX prime complete");
         return S_OK;
+    }
+
+    // DCS Control (0261): PackFlowInput's part of the pack constants, for the
+    // prime and the pair alike (the engine keeps the frame it was last given,
+    // so the first pair after a live change compares the two encodings).
+    [[nodiscard]] UINT fidelityfx_pack_bits() const noexcept {
+        return (nvidia_options.fg_quality & kFgQualityFlowInputSrgb) != 0U && srgb_view_format(view_format)
+            ? kPackEncodeSrgbBit : 0U;
     }
 
     [[nodiscard]] HRESULT dispatch_fidelityfx(
@@ -10924,6 +10936,7 @@ struct D3D12FrameSynthesizer::Impl {
         parameters.flow_width = flow_width;
         parameters.flow_height = flow_height;
         parameters.flow_block_size = flow_block_size;
+        parameters.use_game_motion |= fidelityfx_pack_bits(); // DCS Control (0261)
         parameters.slice = 0;
         for (UINT view_index = 0;
              view_index < static_cast<UINT>(target_views.size());

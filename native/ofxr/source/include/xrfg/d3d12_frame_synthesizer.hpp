@@ -421,6 +421,11 @@ inline constexpr std::uint32_t kFgQualitySharpComposition = 32U;
 // for the previous one instead of black (no rim to match in a head turn). A
 // bit of the pack alone, not one of kFgQualityAll: no composition changes.
 inline constexpr std::uint32_t kFgQualityFlowInputFill = 64U;
+// DCS Control (0261): `[ofxr] flow_input_srgb`: the FidelityFX flow (AMD,
+// Intel) gets the encoded values of an sRGB swapchain instead of linear light
+// (dark scenes keep their contrast in its 8-bit luma). The pack alone, as
+// above; nothing on a UNORM view, nothing on the NVIDIA backend.
+inline constexpr std::uint32_t kFgQualityFlowInputSrgb = 128U;
 
 
 // Foveated layers: the Waits a command queue already has queued, by fence.

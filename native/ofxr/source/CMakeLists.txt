@@ -2568,7 +2568,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_foveated_focus_tests_fast COMMAND xrfg_vertical_fov_tests fast foveated)
         set_tests_properties(xrfg_foveated_focus_tests_fast PROPERTIES
             LABELS foveated TIMEOUT 600 SKIP_RETURN_CODE 77)
-        # DCS Control (0260): the flow engines' input ([ofxr] flow_input_fill),
+        # DCS Control (0260): the flow engines' input ([ofxr] flow_input_fill,
+        # 0261: flow_input_srgb with a night pair on the FidelityFX flow),
         # the pack shaders by themselves on WARP; with a list file it composes
         # pairs of captured images (DCS Control's tools/bench/fg_flow_input.py).
         add_executable(xrfg_flow_input_tests tests/flow_input_tests.cpp)
