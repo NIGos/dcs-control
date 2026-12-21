@@ -1,0 +1,258 @@
+A prime refused as busy is said in the flight log (DCS Control, 2026-12-21). Diagnostic: nothing changes without logging.
+
+submit_prime refuses (ERROR_BUSY) when the GPU still owes its current destination, or every work slot, earlier work.
+Only pairs were logged (0145), but in two soaks at adaptive cadence's 1X 98 % of the refusals were primes. synthesis_busy
+now covers them: flag 8, which check (1 the destination, 4 the work slots), how far behind (c), and result=3, when the
+fence came after all. How old the owed work was: from the last synthesis_prime on the same destination (its c, low half).
+Tests only: XRFG_TEST_PRIME_BUSY=<us> makes a prime meet a GPU that is really that late (a Wait on the synthesis queue).
+
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index b81c0e6..2158b93 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1025,7 +1025,8 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //   result=6 (0099), every 900 compositions: a= how many so far, b= the
+     //     mean GPU time of the last ones in microseconds, c= the largest.
+     foveated_mode,
+-    // DCS Control (0145): a pair synthesis refused as busy (ERROR_BUSY from
++    // DCS Control (0145): a pair synthesis (0255: or a prime, flag 8, with
++    // checks 1 and 4 only) refused as busy (ERROR_BUSY from
+     // submit_pair's nonblocking checks; generation_prepare result=19 follows
+     // for the frame), and `[ofxr] busy_wait_us`, the bounded wait on that
+     // one fence. a= the application's swapchain; b= the check in bits 0-7
+@@ -1033,7 +1034,8 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // destination, 3 3X's second synthetic destination, 4 every work slot;
+     // 0 none any more when asked again), flags in bits 8-15 (1 a focus
+     // layer's swapchain under foveated_layers, 2 an earlier swapchain of the
+-    // same frame had paired, 4 the pair asked for 3X's second synthetic), the
++    // same frame had paired, 4 the pair asked for 3X's second synthetic, 8 a
++    // prime: the real frame of adaptive cadence's 1X, or after a reset), the
+     // frame's wait bound in us in bits 32-47 (one bound for all the frame's
+     // swapchains); c= the fence distance (submissions
+     // the GPU was short of the value that check waits for) when first seen.
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index 1c4416b..7ffc5eb 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -1156,6 +1156,15 @@ public:
+         std::uint32_t synthetic_destination_index,
+         std::uint32_t current_destination_index,
+         std::optional<std::uint32_t> extra_synthetic_destination_index) noexcept;
++    // DCS Control (0255): the same for submit_prime (the current destination,
++    // then the work slots).
++    [[nodiscard]] PairBusy prime_busy(std::uint32_t current_destination_index) noexcept;
++    // DCS Control (0255): tests only. The GPU is `hold_us` late with the work
++    // on this current destination: the synthesis queue waits for a fence a
++    // thread signals after that long, and the destination's fence value comes
++    // behind it. False: nothing was held.
++    [[nodiscard]] bool test_hold_current(
++        std::uint32_t current_destination_index, std::uint32_t hold_us) noexcept;
+ 
+     [[nodiscard]] bool initialized() const noexcept;
+ 
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index da16c24..34d917b 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -9400,6 +9400,52 @@ struct D3D12FrameSynthesizer::Impl {
+             std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
+     }
+ 
++    // DCS Control (0255): see D3D12FrameSynthesizer::prime_busy: submit_prime's
++    // checks, in its order.
++    [[nodiscard]] PairBusy prime_busy(std::uint32_t current_destination_index) noexcept {
++        if (!synthesis_enabled || fence == nullptr ||
++            current_destination_index >= current_destinations.size()) {
++            return {};
++        }
++        static_cast<void>(flush_pending_copy());
++        std::array<std::uint64_t, kWorkSlotCount> slot_values{};
++        for (std::size_t index = 0; index < work_slots.size(); ++index) {
++            slot_values[index] = work_slots[index].fence_value;
++        }
++        return classify_pair_busy(
++            fence->GetCompletedValue(),
++            current_destinations[current_destination_index].fence_value,
++            0, // a prime writes no synthetic
++            std::nullopt,
++            std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
++    }
++
++    // DCS Control (0255): tests only, see D3D12FrameSynthesizer.
++    [[nodiscard]] bool test_hold_current(
++        std::uint32_t current_destination_index, std::uint32_t hold_us) {
++        if (!synthesis_enabled || queue == nullptr || fence == nullptr ||
++            current_destination_index >= current_destinations.size()) {
++            return false;
++        }
++        static_cast<void>(flush_pending_copy());
++        ComPtr<ID3D12Fence> gate;
++        if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gate.GetAddressOf())))) {
++            return false;
++        }
++        // The thread first: a queue never waits for a fence nobody signals.
++        std::thread([gate, hold_us]() noexcept {
++            std::this_thread::sleep_for(std::chrono::microseconds(hold_us));
++            static_cast<void>(gate->Signal(1));
++        }).detach();
++        if (FAILED(queue->Wait(gate.Get(), 1)) || FAILED(queue->Signal(fence.Get(), next_fence_value))) {
++            return false;
++        }
++        current_destinations[current_destination_index].fence_value = next_fence_value;
++        last_submitted_fence_value = next_fence_value;
++        ++next_fence_value;
++        return true;
++    }
++
+     [[nodiscard]] HRESULT acquire_work_slot(std::uint32_t* output_index) noexcept {
+         if (output_index == nullptr) {
+             return E_POINTER;
+@@ -12840,6 +12886,25 @@ PairBusy D3D12FrameSynthesizer::pair_busy(
+     }
+ }
+ 
++PairBusy D3D12FrameSynthesizer::prime_busy(std::uint32_t current_destination_index) noexcept { // DCS Control (0255)
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ == nullptr ? PairBusy{} : impl_->prime_busy(current_destination_index);
++    } catch (...) {
++        return {};
++    }
++}
++
++bool D3D12FrameSynthesizer::test_hold_current(
++    std::uint32_t current_destination_index, std::uint32_t hold_us) noexcept { // DCS Control (0255)
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ != nullptr && impl_->test_hold_current(current_destination_index, hold_us);
++    } catch (...) {
++        return false;
++    }
++}
++
+ bool D3D12FrameSynthesizer::initialized() const noexcept {
+     try {
+         std::scoped_lock lock(mutex_);
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 58ef2b0..fa4fc08 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1971,6 +1971,13 @@ struct SessionState {
+     // busy before its synthesis, as submit_pair refuses one, and the event is
+     // reset. Never closed: a test process's one handle.
+     HANDLE test_pair_busy{};
++    // DCS Control (0255): tests only (XRFG_TEST_PRIME_BUSY=<us> set when the
++    // session is created): the event XRFG_TEST_PRIME_BUSY_<pid>, as above. Set
++    // by the test, the next frame primes (as at 1X) while the GPU still owes
++    // each swapchain's current destination its earlier work for that long.
++    HANDLE test_prime_busy{};
++    std::uint32_t test_prime_busy_us{};
++    bool test_prime_busy_now{}; // the application's thread only
+     // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
+     // set when the session is created; -1, unset, the product's): every
+     // application frame's work as adaptive cadence is given it is these
+@@ -8335,6 +8342,17 @@ XrResult layer_create_session_impl(
+         state->test_pair_busy = CreateEventW(nullptr, TRUE, FALSE,
+             (L"XRFG_TEST_PAIR_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+     }
++    {
++        // DCS Control (0255): see SessionState::test_prime_busy.
++        wchar_t hold[16]{};
++        const DWORD length = GetEnvironmentVariableW(
++            L"XRFG_TEST_PRIME_BUSY", hold, static_cast<DWORD>(std::size(hold)));
++        if (length != 0 && length < std::size(hold)) {
++            state->test_prime_busy_us = static_cast<std::uint32_t>(std::wcstoul(hold, nullptr, 10));
++            state->test_prime_busy = CreateEventW(nullptr, TRUE, FALSE,
++                (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
++        }
++    }
+     {
+         // DCS Control (0134): see SessionState::test_cadence_cpu.
+         wchar_t work[32]{};
+@@ -18060,6 +18078,16 @@ void fetch_output_fence(
+     return true;
+ }
+ 
++// DCS Control (0255): see SessionState::test_prime_busy (tests only).
++[[nodiscard]] bool take_test_prime_busy(SessionState& session) noexcept {
++    session.test_prime_busy_now = session.test_prime_busy != nullptr &&
++        WaitForSingleObject(session.test_prime_busy, 0) == WAIT_OBJECT_0;
++    if (session.test_prime_busy_now) {
++        ResetEvent(session.test_prime_busy);
++    }
++    return session.test_prime_busy_now;
++}
++
+ [[nodiscard]] PreparedGeneration prepare_frame_generation(
+     XrSwapchain application_swapchain,
+     bool request_pair,
+@@ -18280,7 +18308,21 @@ void fetch_output_fence(
+         const std::uint64_t busy_flags =
+             (state->session->foveated_layers && foveated_focus ? 1U : 0U) |
+             (earlier_swapchain_paired ? 2U : 0U) |
+-            (request_extra ? 4U : 0U);
++            (request_extra ? 4U : 0U) |
++            (request_pair ? 0U : 8U); // DCS Control (0255)
++        // DCS Control (0255): tests only, the GPU late with this destination.
++        if (!request_pair && state->session->test_prime_busy_now) {
++            std::scoped_lock gpu_lock(state->session->gpu_mutex);
++            static_cast<void>(generation->synthesizer->test_hold_current(
++                current_destination_index, state->session->test_prime_busy_us));
++        }
++        // DCS Control (0255): the checks of the submission this frame makes.
++        const auto ask_busy = [&]() noexcept {
++            return request_pair
++                ? generation->synthesizer->pair_busy(
++                      synthetic_destination_index, current_destination_index, busy_extra)
++                : generation->synthesizer->prime_busy(current_destination_index);
++        };
+         xrfg::PairBusy busy_first{};
+         std::chrono::nanoseconds busy_waited{};
+         if (busy_budget_us != 0) {
+@@ -18290,8 +18332,7 @@ void fetch_output_fence(
+                 xrfg::PairBusy busy{};
+                 {
+                     std::scoped_lock gpu_lock(state->session->gpu_mutex);
+-                    busy = generation->synthesizer->pair_busy(
+-                        synthetic_destination_index, current_destination_index, busy_extra);
++                    busy = ask_busy();
+                 }
+                 if (busy.check == xrfg::PairBusyCheck::none) {
+                     break;
+@@ -18607,17 +18648,16 @@ void fetch_output_fence(
+         }
+ 
+         // DCS Control (0145): synthesis_busy (bridge_flight_logger.hpp).
+-        if (request_pair &&
+-            (busy_first.check != xrfg::PairBusyCheck::none ||
+-             classify_synthesis_failure(submit_result) ==
+-                 GenerationPrepareReason::synthesis_busy)) {
++        // DCS Control (0255): a refused prime's too.
++        if (busy_first.check != xrfg::PairBusyCheck::none ||
++            classify_synthesis_failure(submit_result) ==
++                GenerationPrepareReason::synthesis_busy) {
+             const auto waited_us = static_cast<std::uint64_t>(
+                 std::chrono::duration_cast<std::chrono::microseconds>(busy_waited).count());
+             xrfg::PairBusy refused = busy_first;
+             if (FAILED(submit_result)) {
+                 std::scoped_lock gpu_lock(state->session->gpu_mutex);
+-                const xrfg::PairBusy now = generation->synthesizer->pair_busy(
+-                    synthetic_destination_index, current_destination_index, busy_extra);
++                const xrfg::PairBusy now = ask_busy();
+                 if (now.check != xrfg::PairBusyCheck::none) {
+                     refused = now;
+                 }
+@@ -22927,10 +22967,12 @@ XrResult layer_end_frame_impl(
+             *previous_snapshot,
+             current_snapshot,
+             !state->deep_pipeline);
++    const bool test_primes = take_test_prime_busy(*state); // DCS Control (0255): tests only
+     // DCS Control (0032): never at adaptive cadence's 1X.
+     const bool metadata_pairable =
+         latest_application_frame && previous_snapshot && snapshots_compatible &&
+-        (!cadence_one || slot_one); // DCS Control (0210)
++        (!cadence_one || slot_one) && // DCS Control (0210)
++        !test_primes; // DCS Control (0255)
+     if (previous_snapshot && !snapshots_compatible) {
+         if (!projection_resource_layout_compatible(
+                 *previous_snapshot,
