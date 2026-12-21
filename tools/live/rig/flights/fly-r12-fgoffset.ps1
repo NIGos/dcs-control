@@ -67,6 +67,8 @@ function New-Schedule {
   $s
 }
 $arms = @(foreach ($n in $Starts) { New-Arm $n $Ramp (New-Schedule) @{ frameGenModeKey = $FgKey; neuralRendering = ($n -eq 'fgn'); diagnosticRecorder = $true; diagnosticFrameRecords = $true } 30 })
+# 2026-12-21: OFXR's memory registry runs with it, so that this start is also the one at 0 of fly-r12-fgring.ps1 (OFXR 0258); one line per category every 10 s, the same in every block
+foreach ($a in $arms) { $a | Add-Member -NotePropertyName diagnostics -NotePropertyValue ([pscustomobject]@{ vram_registry = '1' }) -Force }
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' }; Suite = [ordered]@{ HoldPose = '1' } }
 $sc = New-Scenario $Item 'fgoffset: OFXR 0237 release_offset_unfit 0 / 1, fixed 2X, F-4E ramp; readout_fgoffset.py (frame interval, offset, late and uneven images, latency, from the OFXR flight log).' `
   'How it looks; a scene that makes 45 frames a second (the rule does nothing there: replay and tests).' @($arms) $pre `

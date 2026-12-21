@@ -37,6 +37,9 @@ had 1.5 ms and none. The key-0 offset was 0.48 ms on the mean there, so a valid 
      2026-12-16: a long flight only where its first minutes show it can give a result): it may end a start whose blocks would
      have passed, which costs a start, never a verdict. The blocks are judged only by the rule above.
 
+AMENDMENT 2026-12-21, second (before the next flight; no limit or rule changes): the start runs with `[diagnostics] vram_registry=1` and stands for the 0 side of
+readout_fgring.py (OFXR 0258). The registry writes about ten lines every 10 s and wraps the making of runtime swapchains, the same in the blocks of both values.
+
 The starts (fly-r12-fgoffset.ps1): F-4E on the ramp, the pilot profile at fixed 2X (the key pressed once from Auto), HoldPose.
   'fgn'  DLSS 5 on: the deciding start (2026-12-15: the frame's own time over two slots in 85 % of the releases)
   'fgf'  DLSS 5 off: the same table, judged for harm only. Its frames are near the limit, where the old guard may drop the
