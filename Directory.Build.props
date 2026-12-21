@@ -7,7 +7,7 @@
     <Deterministic>true</Deterministic>
     <!-- Single source for the product version. Scripts read VersionPrefix/VersionSuffix from this file. -->
     <VersionPrefix>0.7.8</VersionPrefix>
-    <VersionSuffix>preview.2</VersionSuffix>
+    <VersionSuffix>preview.2.dev.levers079</VersionSuffix>
     <!-- The commit goes into the informational version ("0.7.2-preview+<commit>", from the SDK's source control
          information): diagnostic reports and the About line say which build ran. ProductInfo.Version stays the version
          alone; ProductInfo.Commit is the commit. A build without git (the sources ZIP) has none. -->
