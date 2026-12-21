@@ -3227,14 +3227,16 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     Require(Files(none).SequenceEqual(Files(none with { EngineOptimizations = false })) && Ini(none) is null && !Files(none).Any(f => f.StartsWith(hook + "|", StringComparison.Ordinal)),
         "no hook, loader, payload or ini: " + string.Join(", ", Files(none)));
     // Each part alone needs the module, with the optimizations running (PerceptionOnly=0); so do the prefetch fix, both modes.
-    // One part does something only with another (round 7 M2): written 0 alone, so alone it is nothing to run.
-    var needs = new Dictionary<string, string> { [nameof(VrProfile.EngineBillboardPack)] = nameof(VrProfile.EngineBillboardSpread) };
-    foreach (var (part, partner) in needs)
+    // One part does something only with others (round 7 M2): written 0 alone, so alone it is nothing to run. Cull hidden
+    // distant trees sits on Packed distant trees, which sits on the spread (UsesTreeCull).
+    var needs = new Dictionary<string, string[]> { [nameof(VrProfile.EngineBillboardPack)] = [nameof(VrProfile.EngineBillboardSpread)],
+        [nameof(VrProfile.EngineTreeCull)] = [nameof(VrProfile.EngineBillboardSpread), nameof(VrProfile.EngineBillboardPack)] };
+    foreach (var (part, partners) in needs)
     {
         var alone = With(none, typeof(VrProfile).GetProperty(part));
         Require(alone.EngineNothingToRun && !alone.EngineRuns && Ini(alone) is null, part + " alone: nothing to run");
-        var both = alone; typeof(VrProfile).GetProperty(partner)!.SetValue(both, true);
-        Require(both.EngineRuns && Ini(both) is { } bothIni && bothIni.Contains("\nPerceptionOnly=0\n"), part + " with " + partner);
+        var both = alone; foreach (var partner in partners) typeof(VrProfile).GetProperty(partner)!.SetValue(both, true);
+        Require(both.EngineRuns && Ini(both) is { } bothIni && bothIni.Contains("\nPerceptionOnly=0\n"), part + " with " + string.Join(" and ", partners));
     }
     foreach (var part in parts.Where(x => !needs.ContainsKey(x.Name)))
     {
