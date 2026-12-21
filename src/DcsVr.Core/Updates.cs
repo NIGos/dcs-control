@@ -453,13 +453,15 @@ public sealed partial class Updates
     }
 
     /// <summary>The section of RELEASE_NOTES.md for <paramref name="version"/>: from its "# 0.5.6 preview" heading to the
-    /// next "# " heading, trimmed; null when there is none.</summary>
+    /// next "# " heading, trimmed; null when there is none. A dotted suffix is found written either way, "# 0.7.8 preview.2"
+    /// (what the release preflight asks for) or "# 0.7.8 preview 2".</summary>
     public static string? ReleaseNotesSection(string markdown, string version)
     {
         if (ReleaseVersion.Parse(version) is not { } v) return null;
-        var heading = "# " + v.Short + (v.Suffix.Length > 0 ? " " + v.Suffix.Replace('.', ' ') : "");
+        var heading = "# " + v.Short + (v.Suffix.Length > 0 ? " " + v.Suffix : "");
+        var spaced = "# " + v.Short + (v.Suffix.Length > 0 ? " " + v.Suffix.Replace('.', ' ') : "");
         var lines = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var start = Array.FindIndex(lines, l => l.TrimEnd().Equals(heading, StringComparison.OrdinalIgnoreCase));
+        var start = Array.FindIndex(lines, l => l.TrimEnd().Equals(heading, StringComparison.OrdinalIgnoreCase) || l.TrimEnd().Equals(spaced, StringComparison.OrdinalIgnoreCase));
         if (start < 0) return null;
         var end = Array.FindIndex(lines, start + 1, l => l.StartsWith("# ", StringComparison.Ordinal));
         var text = string.Join("\n", lines[(start + 1)..(end < 0 ? lines.Length : end)]).Trim();

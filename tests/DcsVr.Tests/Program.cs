@@ -9485,6 +9485,8 @@ Test("Release notes: the section of the running version, from its heading to the
     var notes = "# 0.5.7 preview\r\n\r\n**New** in 0.5.7.\r\n- one\r\n\r\n# 0.5.6 preview\n\nSix.\n- a\n  - b\n\n# 0.5.5 preview\n\nFive.\n";
     Require(Updates.ReleaseNotesSection(notes, "0.5.7-preview") == "**New** in 0.5.7.\n- one" && Updates.ReleaseNotesSection(notes, "0.5.6-preview") == "Six.\n- a\n  - b");
     Require(Updates.ReleaseNotesSection(notes, "0.5.5-preview") == "Five." && Updates.ReleaseNotesSection(notes, "0.5.4-preview") is null && Updates.ReleaseNotesSection(notes, "garbage") is null);
+    Require(Updates.ReleaseNotesSection("# 0.7.8 preview.2\n\nHot.\n\n# 0.7.8 preview\n\nOld.", "0.7.8-preview.2") == "Hot." && Updates.ReleaseNotesSection("# 0.7.8 preview 2\n\nHot.", "0.7.8-preview.2") == "Hot."
+        && Updates.ReleaseNotesSection("# 0.7.8 preview.2\n\nHot.\n\n# 0.7.8 preview\n\nOld.", "0.7.8-preview") == "Old.", "a dotted suffix written with its dot (as the preflight asks) or with a space");
     Require(Updates.ReleaseNotesSection("# 1.0.0\n\nFinal.", "1.0.0") == "Final." && Updates.ReleaseNotesSection("# 0.5.6 preview\n\n# 0.5.5 preview\nx", "0.5.6-preview") is null);
     var shipped = File.ReadAllText(Path.Combine(workspace, "docs/RELEASE_NOTES.md"));
     Require(Updates.ReleaseNotesSection(shipped, ProductInfo.Version) is { Length: > 100 }, "docs/RELEASE_NOTES.md has a section for " + ProductInfo.Version);
