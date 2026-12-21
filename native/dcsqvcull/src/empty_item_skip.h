@@ -243,6 +243,7 @@ struct Found {
 // [D3D] EmptyItemSkipView (empty_item_view.h), render thread: which places of the list's view part the frustum of the chain that has just run cannot
 // fill. Set at each chain's start, gone with the next one, with any producer the masks do not cover, and with the chain itself.
 std::atomic<bool> g_viewWanted{false};  // the key (worker)
+bool g_viewAsked = false;              // the key is on and the list in use was checked with its masks, or that check was asked for
 bool g_viewOn = false;                  // the masks hold for this chain
 bool g_viewCall = false;                // ... and may be used in the render call that runs
 bool g_viewLooked = false;              // ... and was asked there
@@ -989,6 +990,16 @@ void Retire(const eilist::List* l) {
 void ForgetSites() {
   for (int i = 0; i < g_nSites; ++i) g_site[i].compared = g_site[i].comparedView = false, g_site[i].round = 0, g_site[i].tries = 0;  // the control (DCS's call made twice) stays the call's
 }
+// The view part was switched on after the list in use had its check: that check did not use the masks, and no call may until one has. Asked once each time it goes on.
+bool ViewUnchecked(int ph) {
+  if (!g_viewWanted.load(std::memory_order_relaxed)) return g_viewAsked = false;
+  const eilist::List* const l = g_list.load();
+  if (ph != kLvRun || g_viewAsked || !l || !l->view.On()) return false;
+  g_viewAsked = true;
+  for (int i = 0; i < g_nSites; ++i)
+    if (g_site[i].comparedView) return false;
+  return true;
+}
 void SayRun();
 // True: the phase was changed here.
 bool LeverFrame(int ph, uint64_t now) {
@@ -999,21 +1010,24 @@ bool LeverFrame(int ph, uint64_t now) {
     std::fill(g_typeLearn.begin(), g_typeLearn.end(), 0u);  // learnt again with the next recordings
     g_chainOk = false, g_on = false, g_checkThis = false, g_started = false;
     ForgetSites();
-    if (ph != kLvWait) g_phase = kLvWait;
+    if (ph != kLvWait) Go(ph, kLvWait);  // not when Stop has ended the phase meanwhile
     return true;
   }
   if (ph != kLvWait && ph != kLvRun) return false;
   const eilist::List* l = g_next.exchange(nullptr);
-  if (!l) return false;
-  eiguard::Adopted(l->id);  // the guard's judgments of rewritten blocks were of the list before
-  Retire(g_list.exchange(l));
-  g_typeAt = g_typeLearn;
-  g_adopted = l->id;
+  if (l) {
+    eiguard::Adopted(l->id);  // the guard's judgments of rewritten blocks were of the list before
+    Retire(g_list.exchange(l));
+    g_typeAt = g_typeLearn;
+    g_adopted = l->id;
+  } else if (!ViewUnchecked(ph)) {
+    return false;
+  }
   g_chainOk = false, g_on = false, g_checkThis = false, g_started = false;
   ForgetSites();
   if (ph == kLvRun) SayRun();
   g_leverT0 = now;
-  g_phase = kWaitCheck;  // the worker puts the check's hooks in and asks for it
+  Go(ph, kWaitCheck);  // the worker puts the check's hooks in and asks for it; nothing when Stop has ended the phase meanwhile
   return true;
 }
 void LeverRun(uint64_t now) {
@@ -1399,7 +1413,7 @@ void ResetState() {  // no hook is in
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
   g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;
   g_typeAt.clear();
-  g_viewWanted = false, g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;
+  g_viewWanted = false, g_viewAsked = g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;
   g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
   g_watchTicks = 0;
 }

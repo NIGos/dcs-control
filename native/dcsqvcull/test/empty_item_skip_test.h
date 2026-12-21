@@ -1806,6 +1806,46 @@ void View() {
     if (ok != 30 || raw || judged != kN / 2 || fine != 30) printf("   %llu %llu %llu %llu (%s, %s)\n", eiskip::U(ok), eiskip::U(raw), eiskip::U(judged), eiskip::U(fine), g_whyNot, g_viewNot);
     Check(ok == 30 && !raw && judged == kN / 2 && fine == 30, "empty items view: a rewritten block that keeps the distance's proof but not the masks takes the view part only");
   }
+  // the key goes on after the list had its check without the masks: that check is made again, once, and then they are used
+  {
+    const auto rounds = [] {
+      g_checkEvery = 1, g_started = false, g_phase = kCheck;
+      for (int i = 0; i < 400 && g_phase.load() == kCheck && !g_dead.load(); ++i) LvFrame();
+      return g_phase.load() == kLvToRun && !g_dead.load();
+    };
+    LvBuild();
+    g_viewWanted = false;
+    g_learn = true, LvFrame(), g_learn = false;
+    g_mid = [] { Others(), Fill(g_argsU); };
+    ViewCam(0), Args();
+    g_next = ViewListOf(60);
+    LvFrame();
+    const bool first = rounds();
+    g_phase = kLvRun;
+    LvFrame();
+    const uint64_t before = LvFrame();
+    g_viewWanted = true;
+    LvFrame();
+    const bool asked = g_phase.load() == kWaitCheck && !g_next.load();
+    const bool second = rounds();
+    g_phase = kLvRun;
+    LvFrame();
+    const uint64_t after = LvFrame();
+    g_viewWanted = false, LvFrame(), g_viewWanted = true, LvFrame();
+    const bool once = g_phase.load() == kLvRun;
+    if (!first || before != kN / 2 || !asked || !second || after != 30 || !once) printf("   %d %llu %d %d %llu %d, phase %d dead %d (%s, %s)\n", first, eiskip::U(before), asked, second, eiskip::U(after), once, g_phase.load(), g_dead.load() ? 1 : 0, g_whyNot, g_viewNot);
+    Check(first && before == kN / 2 && asked && second && after == 30 && once, "empty items view: switched on after the list's check, the check is made again once and the masks are used");
+    g_next = ViewListOf(61);
+    g_phase = kOff;  // Stop's first line, between the frame's look at the phase and the lever's change of it
+    LeverFrame(kLvRun, __rdtsc());
+    Check(g_phase.load() == kOff, "empty items lever: a stop in the middle of a frame's start stays a stop");
+    LvEnd();
+  }
+  {
+    eiview::Masks m;
+    m.cur.All(), m.Mark(-1);
+    Check(m.all && m.bucket.empty(), "empty items view: a level without a bucket hides nothing and takes no memory");
+  }
   // four views a frame, the head turning fast, balls of all sizes at every edge; every left-out place is read back
   {
     std::mt19937 g(7);

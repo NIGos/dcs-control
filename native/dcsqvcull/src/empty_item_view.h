@@ -126,6 +126,7 @@ inline void Touched(const float planes[6][4], const float lodZero[3], Mask& m) {
 }
 
 // What EvalRecRegion and MarkAllLods write into: every mark carries the mask of the record that is looked at.
+constexpr size_t kBuckets = 1 << 18;  // far above any recording (20,740)
 struct Masks {
   std::vector<Mask> bucket, parent;  // by bucket, by type
   Mask cur;
@@ -133,6 +134,7 @@ struct Masks {
   uint64_t recs = 0, recsPassed = 0, lodTests = 0;
   void Mark(int32_t f) {
     const size_t b = static_cast<uint32_t>(f) & 0xffffffu;
+    if (b >= kBuckets) return void(all = true);  // not a bucket (a level without one is negative): nothing is hidden, and no gigabytes are asked for
     if (b >= bucket.size()) bucket.resize(b + 1);
     bucket[b].Or(cur);
   }
