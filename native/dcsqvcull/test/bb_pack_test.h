@@ -794,6 +794,19 @@ void WarpTests() {
           "bbpk: a fault's abort puts DCS's VS, VB and IB back, drops our argument slot, latches packing off");
     Rel(nv), Rel(b), Rel(i);
     g_off = kOffNone;
+    // ... and DCS's list count view when the fault hits a replay with the raised count bound in its place
+    r.Bind(r.right);
+    r.srv[2]->AddRef();  // the reference BindFillCounts holds
+    g_probeRestore = {true, r.right, r.vb, 72, 0, r.ib, DXGI_FORMAT_R32_UINT, 0, 2, r.srv[2]};
+    ID3D11ShaderResourceView* swapped = r.srv[0];
+    r.w.c->VSSetShaderResources(2, 1, &swapped);
+    vbsp::DrawAbort(r.w.c);
+    ID3D11ShaderResourceView* sv = nullptr;
+    r.w.c->VSGetShaderResources(2, 1, &sv);
+    Check(sv == r.srv[2] && g_probeRestore.cntSlot == -1 && !g_probeRestore.cntSrv && g_off.load() == kOffFault,
+          "bbpk: a fault's abort during a replay with the raised count puts DCS's count view back");
+    Rel(sv);
+    g_off = kOffNone;
   }
   // the summary tail
   {
@@ -832,7 +845,9 @@ void TieTests() {
   Rig r;
   std::string twinSrc = kVsFmt;
   const size_t at = twinSrc.find("^ SALT)");
-  twinSrc.replace(at, 7, "^ SALT ^ (d.w > 100 ? 1u : 0u))");
+  // (live instances only, as DCS's variants with and without the sway in the motion vectors: a collapsed instance has
+  // no record data in DCS's shader)
+  twinSrc.replace(at, 7, "^ SALT ^ (d.w > 100 && id < counts[0] ? 1u : 0u))");
   const std::vector<uint8_t> twin = Compile(twinSrc.c_str(), "vs_5_0", "0x1234u"), old = Compile(kVsFmt, "vs_4_1", "0x1234u");
   if (twin.empty() || !r.Make()) {
     QvSkip("bbpk: WARP or the compiler not available: tie tests\n");
@@ -958,13 +973,93 @@ void TieTests() {
     const uint64_t none = run(r.right, near_, 64, 60, &equal);
     Check(ok && !none && VsState(r.right, nullptr) == 3 && equal, "bbpk tie: a candidate that could not be compared: the other one is not taken");
   }
-  {  // a draw without trees proves nothing
+  {  // a draw without trees proves nothing (the raised count off: the plain rounds alone)
+    g_fillOn = false;
     bool ok = reset({twin}), equal = true;
     const uint64_t none = run(r.right, near_, 0, 60, &equal);
     const int before = VsState(r.right, nullptr);
     run(r.right, all, 64, 60, &equal);
+    g_fillOn = true;
     Check(ok && !none && (before == 0 || before == 1) && VsState(r.right, nullptr) == 3 && equal,
           "bbpk tie: one candidate, draws without trees: not taken on them; the first trees prove it wrong");
+  }
+  {  // the same with the raised count: proven wrong on DCS's own list while DCS's draws stay empty
+    bool ok = reset({twin}), equal = true;
+    const uint64_t none = run(r.right, all, 0, 60, &equal);
+    const int st = VsState(r.right, nullptr);
+    const uint64_t later = run(r.right, all, 64, 20, &equal);
+    Check(ok && !none && !later && st == 3 && equal,
+          "bbpk tie: one candidate, draws without trees: the raised count proves it wrong before any tree is drawn");
+  }
+  // Iraq 2026-12-17 (Q82): DCS's grass shader's draws all empty (its count 0) on the ramp, its two variants equal on
+  // collapsed instances: 64 rounds without a tree, never settled. Fixture: the twin differs from DCS's on records 100+
+  // only, which DCS's list holds; DCS's count 0 on every draw.
+  {
+    g_fillOn = false;
+    bool ok = !old.empty() && reset({twin, r.vsRight, old}), equal = true;
+    const uint64_t none = run(r.right, all, 0, 760, &equal);
+    const int i = FindVs(r.right);
+    const VsEntry v = i >= 0 ? g_vs[i] : VsEntry{};
+    g_fillOn = true;
+    printf("  bbpk tie (12-17 case, raised count off): state %d, %d rounds, %d proofs, draws %d with instances, %d empty\n",
+           v.state, v.rounds, v.proofs, v.liveDraws, v.emptyDraws);
+    Check(ok && i >= 0 && !none && v.state != 2 && v.cand == -1 && v.rounds >= kTieRounds && !v.proofs && !v.liveDraws &&
+              v.emptyDraws >= kTieRounds && equal,
+          "bbpk tie: 12-17 case reproduced: DCS's draws all empty, 64 rounds and more, never settled, DCS draws itself");
+  }
+  {
+    bool ok = !old.empty() && reset({twin, r.vsRight, old}), equal = true;
+    const uint64_t none = run(r.right, all, 0, 120, &equal);
+    const int i = FindVs(r.right);
+    const VsEntry v = i >= 0 ? g_vs[i] : VsEntry{};
+    printf("  bbpk tie (12-17 case): state %d cand %d, %d rounds, %d proofs (%d raised of %d raised rounds), draws %d with "
+           "instances, %d empty\n", v.state, v.cand, v.rounds, v.proofs, v.fillProofs, v.fillRounds, v.liveDraws, v.emptyDraws);
+    Check(ok && i >= 0 && v.state == 2 && v.cand == 1 && v.fillProofs >= kProofs && !v.liveDraws && equal,
+          "bbpk tie: 12-17 case: compared on DCS's own list with the count raised, DCS's own shader taken while its draws "
+          "stay empty (then packed, empty as DCS's)");
+    (void)none;
+    const uint64_t packed = run(r.right, all, 64, 20, &equal);
+    Check(packed == 20 && equal, "bbpk tie: 12-17 case: then trees in DCS's draws: packed, picture equal");
+    ok = reset({r.vsRight, twin});
+    equal = true;
+    run(twinVs, all, 0, 120, &equal);
+    int cand = -2;
+    const int st = VsState(twinVs, &cand);
+    const uint64_t packed2 = run(twinVs, all, 64, 20, &equal);
+    Check(ok && st == 2 && cand == 1 && packed2 == 20 && equal,
+          "bbpk tie: 12-17 case, the other variant DCS's: that one taken, never the first in the list; picture equal");
+  }
+  {  // the raised count is bound for the replay only: DCS's own count view is back at its slot after each probe
+    bool ok = reset({twin, r.vsRight});
+    r.SetN(0);
+    r.w.c->UpdateSubresource(r.lst, 0, nullptr, all, 0, 0);
+    vbsp::g_stride = 256, vbsp::g_packK = 16;
+    bool back = true;
+    int raised = 0;
+    for (int f = 0; f < 40; ++f) {
+      ptiming::g_execFrame = frame++;
+      r.Bind(r.right);
+      eshd::OnBoundaryBody(pass, true, 0);
+      r.w.c->DrawIndexedInstancedIndirect(r.args, 0);
+      raised += g_probe.live && g_probe.fill;
+      ID3D11ShaderResourceView* sr[3] = {};
+      r.w.c->VSGetShaderResources(0, 3, sr);
+      back = back && sr[0] == r.srv[0] && sr[1] == r.srv[1] && sr[2] == r.srv[2] && g_probeRestore.cntSlot == -1 &&
+             !g_probeRestore.cntSrv;
+      for (ID3D11ShaderResourceView* x : sr) Rel(x);
+      eshd::OnBoundaryBody(pass, false, 0);
+      r.Read();
+      r.w.c->Flush();
+      vbsp::FrameStep(r.w.c, r.w.d, frame * 10 + 1);
+    }
+    Check(ok && back && raised > 0, "bbpk tie: DCS's count view bound again after each replay with the raised count");
+  }
+  {  // where DCS's count is: the candidate's resource names
+    const std::vector<uint8_t> house = Compile(kVsHouse, "vs_5_0"), noVid = Compile(kVsNoVid, "vs_5_0");
+    Check(CountsSlot(r.vsRight.data(), r.vsRight.size()) == 2 && CountsSlot(old.data(), old.size()) == 2 &&
+              CountsSlot(house.data(), house.size()) == 2 && CountsSlot(noVid.data(), noVid.size()) == -1 &&
+              CountsSlot(noVid.data(), 16) == -1,
+          "bbpk tie: DCS's count slot read from the shader's resources (vs_4_1 and vs_5_0); none, or no RDEF: -1");
   }
   {  // the draws to compare on
     VsEntry v;
@@ -1078,6 +1173,10 @@ void RealCacheTest() {
   Check(r.ok,
         "bbpk: this PC's DCS cache: speedtree candidates found, every one patched and created for K 16 with its "
         "stream-output GS; no speedtree PS reads SV_PrimitiveID");
+  int withCount = 0;
+  for (int i = 0; i < r.cands; ++i) withCount += g_cands[i]->cntSlot >= 0;
+  printf("  bbpk: real cache: %d of %d candidates name DCS's list count (the raised count can be bound)\n", withCount, r.cands);
+  Check(r.cands > 0 && withCount == r.cands, "bbpk: this PC's DCS cache: every candidate has one count view by name (CountsSlot)");
   // k16flat: the flat set on the same cache (the speedtree shadow files), as the payload reads it with BillboardPack + 256
   const RealScan f = ScanReal(w.d, true);
   PrintWorkerLines(true);
