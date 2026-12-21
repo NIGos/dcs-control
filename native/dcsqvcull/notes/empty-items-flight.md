@@ -160,33 +160,52 @@ What was left for the flight:
 
 All of these pass with 0 failures, and the existing checks pass unchanged.
 
-## 8. Flight test draft (fly later, PC free)
+## 8. Flight test (unattended; fly later, PC free)
 
-The settings are:
-- `[D3D] EmptyItemSkip=1`, `EmptyItemSkipFlight=1`, `EmptyItemSkipAhead=15`;
-- the tree cull off for the first flight.
+Nobody flies it. `tools/live/rig/flights/fly-r12-eifflight.ps1` flies one start of about 30 min on `eif_flight_senaki.miz`. The
+mission is made by `tools/live/rig/missions/make_eif_miz.py` from `qvbench_i23_f16_ap_nomap.miz`, and
+`test_make_eif_miz.py` loads it as Lua and checks the route.
+- **The aircraft.** An AI F-16 `EIF-1` is invisible, immortal and on weapons hold. Its own script starts it at 60 s.
+- **The route.**
+  - parked 60 s at Senaki, then taxi and take-off;
+  - a low pass at 120 m above ground (RADIO) and 257 m/s, east to Kutaisi;
+  - a climb to 6,000 m, then back west;
+  - a descent, and a 360° turn at 600 m on a circle of 2,400 m at 200 m/s (1.97 g);
+  - a second low pass at 257 m/s with a 90° turn.
+- **The camera.** It rides at the aircraft's cockpit: `rig_orbit.lua` mode `follow`, F11 view, `Export.LoSetCameraPosition` every
+  frame, the aircraft found with `LoGetWorldObjects`.
+- **The views.** Then the rig shows F10 (command 15) for 20 s and F2 for 20 s, restarts the mission once, and rides 90 s with the
+  parked aircraft.
 
-The flight, Caucasus, a jet (F/A-18 or F-16), one start:
+The keys are `EmptyItemSkip=1`, `EmptyItemSkipFlight=1`, `EmptyItemSkipAhead=15`, and `TreeCull=0` for the first flight.
 
-| step | what to fly |
-|---|---|
-| 1 | 60 s parked: the first list and check |
-| 2 | taxi and take-off |
-| 3 | a low pass at 100-150 m AGL, 450-500 kt, 3 min straight |
-| 4 | a climb to 6,000 m |
-| 5 | a 2 g 360° turn at 600 m |
-| 6 | a second low pass with a 90° turn |
-| 7 | F10 for 20 s, then the external view for 20 s |
-| 8 | a mission restart and 60 s parked |
+**Phases.** The mission's script writes `EIFPHASE <phase>` in dcs.log: parked, taxi, takeoff, lowpass1, climb, high, descent,
+turn360, lowpass2, lowpass2_90, recover, land, or lost. Every 5 s it also writes `EIFAP` with the height above ground, speed,
+bank and turn rate. The rig's marks `view f10` / `view f2` / `view follow` bound the view steps.
 
-About 15 min.
+**Rule.** `tools/live/readers/specs/emptyskip_flight_20261221.json`, read by `readout_logcheck.py`.
+- PASS needs all of these:
+  - the route was flown;
+  - the lever was on in flight mode (`... flight=1 ahead=15 s` on its "on" line);
+  - no KILLED line, and no check or control with diff, order, rows_other, blind or targets_blind above 0;
+  - at least 5 lists along the way;
+  - items were left out;
+  - a list again after the restart.
+- It is NO DATA when the lever was not in flight mode or the route was not flown.
 
-**Readout (to add to `readout_emptyskip.py`).** From the log:
-- **KILLED: none**, and every check diff 0. This is the gate: any FAIL ends the flight as a NO-GO for exactness.
-- lists along the way: count, ms, speed, path and by-reach counts;
-- items left out per frame in each phase;
-- refusals: chains `ok/cell/origin/block/written/zoom`, and `unchecked`;
-- the time in check rounds, the guard's `block_fits` and judged blocks a second;
-- re-recordings caused by blocks.
+**Per-phase numbers.** `readout_emptyskip_flight.py` gives for each phase:
+- lists made (along the way, with speed, path and ms) and the seconds from a list to its check done;
+- items and items left out a frame;
+- refusals a frame, chains by reason, unchecked calls;
+- the AI's height above ground, speed and bank.
 
-Frame time: p50/p99 against a flight without the key, same route. That needs a second flight; first comes exactness.
+It also applies the same FAIL gates.
+
+**Only the first start can check:**
+- the AI's taxi time at Senaki and its route over the real terrain;
+- `LoGetWorldObjects` and `LoSetCameraPosition` from the GUI state at 257 m/s;
+- the sign of the follow camera's bank;
+- F10 by command 15 sent from the extension;
+- the follow again after a restart.
+
+The time a frame takes (with against without the keys) needs a second flight; exactness comes first.
