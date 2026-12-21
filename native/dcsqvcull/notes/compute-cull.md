@@ -4,7 +4,7 @@
 offline first: skip draws under 1,024 triangles by index count (half; estimate 0.027).
 **2026-12-21**: the skip is built ([below](#small-draw-skip-2026-12-21-devccull-078-on-078--dcs-2934)); it saves less than the 0.027 estimate assumed (that took all four calls of a small draw away; the skip removes only part of the draw's note). Expected 0.033-0.034: a GPU bench decides whether it flies.
 
-[Reviewed by Codex](#review). Only the observer is built. Bench:
+[Reviewed by Codex](#review). Only the observer runs; the lever's GPU core is built and tested but [not wired](#the-levers-core-2026-12-21-devcompute-cull-lever-built-and-tested-not-wired). Bench:
 `tools/compute_cull_bench`, [ledger](../../../docs/MEASUREMENTS.md#w-9-compute-cull-in-the-periphery-a7).
 
 ## What the recorded frames say
@@ -131,6 +131,59 @@ the draws of a window are under 1,024 triangles (81 of 177, 0.4 % of the triangl
 
 What would bring it under 0.032 is not the draw note but the calls: four notes per draw, about 31 ns each in DCS. Not
 noting the setters of small draws needs to know a draw is small before it is drawn; no exact way is known.
+
+## The lever's core (2026-12-21, dev/compute-cull-lever): built and tested, NOT wired
+
+`src/compute_cull.h`, `compute_cull_hlsl.h`, `test/compute_cull_test.h` (in `QV_CCULL_ONLY=1`). Not in the payload; `[D3D]
+ComputeCull=2` still reads as 0. **It must not fly**: the list below is open.
+
+What it does: `Build` makes packed indices and boxes of a patch on the GPU from DCS's own buffers at its draw and answers
+frames later without waiting; `Cull` culls one view into indirect arguments and an index buffer; `DrawOne` replaces one draw.
+b11 is bound as it is. The compute stage comes back whole (class instances, constant ranges, append counters).
+
+- Memory: fixed when it is made, `SizesFor(cap)`. 192 MB: pool 9.3 M triangles, a view 9.2 M (dense F1: 8.8). 96 and 48 MB scale.
+- Refuses: an index or next index out of range, a position or offset that is not finite, not the whole index buffer, no room, too
+  many draws, any predicate. Refused means that the draw stays DCS's.
+- **Box codes.** The bench rounded them on the CPU and decoded them on the GPU; a driver that fuses the multiply-add may decode a
+  corner inside the triangle. Now codes 0 and 255 are the group's corners exactly, the corners have a margin, and each code is
+  decoded again when it is made. Test: 3.2 million bounds, 1 cm to 1,000 km, rounded and fused: all hold.
+- The observer's `TakeMats` now also wants no vertex offset (row 6.x) and 0 0 0 1 in row 10: the shader reads both. All 890
+  recorded draws have them. A new next-surface offset gives the patch a new serial.
+
+WARP results: see [W-9](../../../docs/MEASUREMENTS.md#w-9-compute-cull-in-the-periphery-a7). Five planted faults (another place,
+another camera, rewritten vertices, boxes a tenth too small, a pixel shader that reads the triangle's number) are each seen by the
+same comparison, though not in every view: a single compared frame proves little.
+
+The three strongest objections, and what answers them:
+
+1. **A vertex buffer written after its boxes were made cuts holes, and nothing sees it in time.** The observer's re-read finds one
+   patch every two seconds, takes a write before its first reading as the original, and misses a write that is undone. Zero changes in
+   14 readings and the static reading of the loader make it unlikely, not impossible. Answer: a watch on every write to a pooled buffer
+   (UpdateSubresource and 1, CopyResource, CopySubresourceRegion and 1, CopyStructureCount, unknown lists) for as long as
+   the pool lives; a gap drops the pool. Not built. Estimate 4-10 us a frame at about 8,000 uploads: it must fit the price.
+2. **The shaders are recognised by behaviour, not by identity.** Equal output on sampled vertices does not prove the vertex shader on
+   another level of detail or camera; a pixel shader with SV_PrimitiveID changes its image (planted: seen in 12 of 12 views).
+   Answer: the exact bytecode at creation (`early_shaders.h` sees creations; shaders made before it loads stay stock) for the
+   vertex shader, and for each pixel shader no SV_PrimitiveID, no UAV. Not built.
+3. **The price may eat the rule's margin.** Observer 0.033-0.034 ms expected, the bench's swap up to 0.039 ms cold (the two overlap),
+   plus the watch of 1; the rule allows 0.033 on ramp F2 and 0.06 at most. Answer: only a measurement of the whole on the PC's GPU,
+   after the observer's own gate (`run-observer-perf.ps1`, ratio 0.75 or less), and a floor of about 11.3 M triangles. If the
+   observer's gate fails, the lever is dead whatever its exactness.
+
+Also open before a flight: hooks in the window for viewport, targets, geometry shader and VSSetConstantBuffers1 (or a read at every
+replaced draw); a live check that copies targets and depth as `tree_cull.h` does (a depth-only or occlusion-query check can pass a wrong
+colour); no replaced draw inside an occlusion, stream-output or statistics query of DCS's; the raw d3d11 entries for our index bind
+and indirect draw (`Core::setIb`, `drawInd`: the billboard spread takes indirect draws for its own); the gate on the GPU's limit;
+key, log line, release on switch-off, device change and low memory; the proof on the PC's GPU. The observer's `Audit` reads the
+view of a patch it holds no reference on (drawn in the last frame): to be held before the lever relies on it.
+
+Beside others: TreeCull runs later in the pass and restores the same stage: compatible. The recorder's lists come before the surface:
+compatible as long as they write no pooled buffer. Refuse with SubmitThread, the D3D proxy, the GapAttrib / VRS probes and
+FocusTwin (it replays terrain inside this window).
+
+Commands owed, on the PC's GPU (nothing else running), from the build's `test` folder:
+`$env:QV_CCULL_ONLY=1; $env:QV_CCULL_HW=1; $env:QV_CCULL_CAMS=200; .\test_main.exe`
+and the same with `QV_CCULL_SCENE=<scene.ccr>` and `QV_CCULL_SCENE_VS=<surface vs.dxbc>`.
 
 ## Review
 

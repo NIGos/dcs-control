@@ -128,8 +128,9 @@ struct Mats {
   float f[6];
   bool operator==(const Mats& o) const { return !memcmp(f, o.f, sizeof(f)); }
 };
-constexpr uint32_t kRowN = 16, kRowW = 112;  // bytes
-// False: rotated, scaled or not finite: not the surface's.
+constexpr uint32_t kRowN = 16, kRowW = 112, kVertexAdd = 96, kRowLast = 160;  // bytes
+// False: rotated, scaled or not finite: not the surface's; or a vertex offset (row 6.x, added to SV_VertexID) or a last row
+// (10) other than 0 0 0 1, which the boxes know nothing of (2026-12-21; all 890 draws of the four recorded frames have neither).
 inline bool TakeMats(const void* cb, Mats& m) {
   alignas(16) static const float kI[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
   const __m128 xyz = _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0)), mag = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
@@ -142,7 +143,11 @@ inline bool TakeMats(const void* cb, Mats& m) {
       ok = _mm_and_ps(ok, _mm_and_ps(_mm_cmpeq_ps(_mm_and_ps(v, xyz), _mm_load_ps(kI[r])), _mm_cmplt_ps(_mm_and_ps(v, mag), inf)));
       m.f[k * 3 + r] = row[3];
     }
-  return _mm_movemask_ps(ok) == 15;
+  uint32_t add;
+  memcpy(&add, static_cast<const uint8_t*>(cb) + kVertexAdd, 4);
+  const __m128 last = _mm_loadu_ps(reinterpret_cast<const float*>(static_cast<const uint8_t*>(cb) + kRowLast));
+  ok = _mm_and_ps(ok, _mm_cmpeq_ps(last, _mm_setr_ps(0, 0, 0, 1)));
+  return _mm_movemask_ps(ok) == 15 && !add;
 }
 inline uint64_t PoolBytes(uint32_t tris) { return tris * 8ull + ((tris + 255) / 256) * 240ull; }
 
@@ -334,7 +339,7 @@ inline Reason Judge(Pool& p, uint32_t i, const Mats& m, int view, uint64_t frame
   } else if (next) {
     r = kNext;
     if (x.state == Entry::kReady) p.bytes -= PoolBytes(x.tris);
-    x.state = Entry::kWaiting, x.frames = 0, x.hash[0] = x.hash[1] = 0;
+    x.state = Entry::kWaiting, x.frames = 0, x.hash[0] = x.hash[1] = 0, x.serial = ++p.serial;  // other boxes: another patch
     memcpy(x.n, m.f, sizeof(x.n));
   } else if (x.state == Entry::kRefused) {
     r = kCap;

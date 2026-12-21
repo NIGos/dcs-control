@@ -670,6 +670,7 @@ struct NgBuildPin {
 #include "terrain_slots_test.h"  // [D3D] TerrainPrefetch and the one hook on the terrain item slots (QV_TSLOTS_ONLY=1)
 #include "terrain_own_test.h"  // [OwnCensus] On: what our own terrain renderer would need, with planted changes (QV_TOWN_ONLY=1)
 #include "compute_cull_observe_test.h"  // [D3D] ComputeCull: the observer (QV_CCULL_ONLY=1: only these)
+#include "compute_cull_test.h"  // ... and the GPU core of its lever, not wired to a key yet (QV_CCULL_ONLY=1)
 #include "cb_share_test.h"  // [Suite] CbShareCount: constant uploads repeated in a frame, their price (QV_CBSHARE_ONLY=1)
 #include "tree_cull_observe_test.h"  // [D3D] TreeCull: the observer of the distant trees' compute cull (QV_TCULL_ONLY=1: only these)
 #include "tree_cull_test.h"  // ... and the lever on it (QV_TCULL_ONLY=1; QV_TCULL_GPU=1: on the GPU)
@@ -981,6 +982,7 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_CCULL_ONLY") || getenv("QV_CCULL_PERF")) {  // [D3D] ComputeCull: the observer (QV_CCULL_PERF: its cost, the PC's GPU)
     cculltest::Run();
+    if (!getenv("QV_CCULL_PERF")) ccoretest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2938,6 +2940,7 @@ int main(int argc, char** argv) {
   if (QvGroup("cculltest")) {
     subvar::NoWrap noWrap;  // as diagtest: d3d11's own table is checked
     cculltest::Run();       // [D3D] ComputeCull: the compute cull's observer
+    ccoretest::Run();       // ... and its lever's GPU core
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("tculltest")) tculltest::Run(), tculltest::RunLever();   // [D3D] TreeCull: the distant trees' compute cull, observer and lever
