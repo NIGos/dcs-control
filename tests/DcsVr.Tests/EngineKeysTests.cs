@@ -99,6 +99,16 @@ static class EngineKeysTests
             S("on, Faster distant trees off", p => p with { EngineBillboardPack = true, EngineBillboardSpread = false },
                 ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0")),
         ]),
+        // Cull hidden distant trees rides on Packed distant trees and is written with its TreesByLimit=3; off writes nothing.
+        new("engineTreeCull", IniKind.DcsQvCull,
+        [
+            S("on", p => p with { EngineTreeCull = true }, ("D3D.TreeCull", "2"), ("D3D.TreesByLimit", "3"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1")),
+            S("off", p => p with { EngineTreeCull = false }, ("D3D.TreeCull", null), ("D3D.TreesByLimit", "3"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1")),
+            S("on, Packed distant trees off", p => p with { EngineTreeCull = true, EngineBillboardPack = false },
+                ("D3D.TreeCull", null), ("D3D.TreesByLimit", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1")),
+            S("on, Faster distant trees off", p => p with { EngineTreeCull = true, EngineBillboardSpread = false },
+                ("D3D.TreeCull", null), ("D3D.TreesByLimit", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0")),
+        ]),
         Bool("engineAsubGpuGrid", (p, v) => p with { EngineAsubGpuGrid = v }, [("ChainFast.AsubGpuGrid", "1")], [("ChainFast.AsubGpuGrid", "0")]),
         Bool("engineIdleEffectSkip", (p, v) => p with { EngineIdleEffectSkip = v }, [("D3D.EarlyShaders", "3")], [("D3D.EarlyShaders", null)]),
         // Advanced: written only when they differ from the module's defaults (1 and 0 = automatic).

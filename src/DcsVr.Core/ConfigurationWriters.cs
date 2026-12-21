@@ -14,6 +14,9 @@ public static class ConfigurationWriters
     /// <summary>[D3D] TreesByLimit written for Packed distant trees: 3 = the packing steps aside while the render thread
     /// limits and the GPU has room, only while every tree buffer is pinned ([D3D] BillboardPinAtCreation=1).</summary>
     public const int TreesByLimitOn = 3;
+    /// <summary>[D3D] TreeCull written for Cull hidden distant trees: 2 = the cull only while the GPU limits the frame (3, always, is for
+    /// measuring only). It sits on Packed distant trees, so it is always written next to <see cref="TreesByLimitOn"/>.</summary>
+    public const int TreeCullOn = 2;
     internal const string CpuOptIni = "DcsCpuOpt.ini";
     internal const string CpuOptLog = "DcsCpuOpt.log";
     /// <summary>The empty menu scene that development builds of Unload menu hangar (removed before 0.7.8) wrote next to the
@@ -434,7 +437,7 @@ public static class ConfigurationWriters
         BillboardPrefilterCache={(p.UsesBillboardSpread ? 1 : 0)}
         BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}
         BillboardPinAtCreation={(p.UsesBillboardPack ? 1 : 0)}
-        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
+        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.UsesTreeCull ? "\nTreeCull=" + TreeCullOn : "")}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}

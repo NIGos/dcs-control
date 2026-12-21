@@ -54,7 +54,7 @@ struct Gate {
   }
 };
 
-// The tree vertex shaders that are culled, by the hash of their code: those of speedtree5.1.fx (DCS 2.9.33) with which the culled
+// The tree vertex shaders that are culled, by the hash of their code: those of speedtree5.1.fx (DCS 2.9.33; the same five in 2.9.34's shipped map caches of 2026-12-17) with which the culled
 // draw was compared with the packed one on the GPU, every target bit for bit (2026-12-17). Three techniques; two of them are in the
 // cache as vs_4_1 and as vs_5_0 with the same instructions. They use the instance number only to look up the list and to compare it
 // with the list's count. Which one draws is the packing's choice (bb_pack.h EndRound), and the cull asks for that one's. Any other: not culled.

@@ -41,12 +41,15 @@ const FEATURES = [
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
 // The Engine page's GPU savings (their own fold), in its order: Cache distant shadows and Skip hidden water (off by
 // default), then Faster terrain and shader paths, Faster distant trees, Packed distant trees, Faster object culling and
-// Skip unused effects (on by default).
-const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip'];
+// Skip unused effects (on by default); Cull hidden distant trees (off, Developer options) after Packed distant trees.
+const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineIdleEffectSkip'];
 // Cache distant shadows saves nothing in flight and costs 0.03 to 0.08 ms (MEASUREMENTS cascade-cache-exact): shown only
 // with Developer options, or while a profile still has it on so it can be turned off (options review, 0.7.6).
 const shadowCacheShown = p => !!(p.developerOptions || p.engineShadowCache);
-const gpuSavingsShown = p => GPU_SAVINGS.filter(k => k !== 'engineShadowCache' || shadowCacheShown(p));
+// Cull hidden distant trees ([D3D] TreeCull=2, Q66): its low-flight guard is still owed, so shown only with Developer options,
+// or while a profile has it on so it can be turned off.
+const treeCullShown = p => !!(p.developerOptions || p.engineTreeCull);
+const gpuSavingsShown = p => GPU_SAVINGS.filter(k => (k !== 'engineShadowCache' || shadowCacheShown(p)) && (k !== 'engineTreeCull' || treeCullShown(p)));
 // </uses-rules>
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
@@ -1157,6 +1160,7 @@ function buildFields() {
   // Faster distant trees covers the trees' flat shadows too ([D3D] BillboardVbSpread).
   field(gpuFold,'engineBillboardSpread','Faster distant trees','Draws distant trees and their shadows faster, with the same image.','toggle',null,engine);
   field(gpuFold,'engineBillboardPack','Packed distant trees',['Draws distant trees 16 at a time, and their shadows too on NVIDIA cards, with the same image.', 'It checks itself against DCS’s own drawing and turns itself off if anything differs.'],'toggle',null,p => engine(p) && p.engineBillboardSpread);
+  field(gpuFold,'engineTreeCull','Cull hidden distant trees','Skips distant trees hidden behind hills or other trees while the GPU is the limit, with the same image.','toggle',null,p => engine(p) && p.engineBillboardSpread && p.engineBillboardPack,'',p => !treeCullShown(p));
   field(gpuFold,'engineAsubGpuGrid','Faster object culling','Speeds up DCS’s check of what is in view, with the same image.','toggle',null,engine);
   field(gpuFold,'engineIdleEffectSkip','Skip unused effects','Skips water and heat-haze work that changes nothing on screen.','toggle',null,engine);
   // Shader preparation ([Model] ShaderCachePrewarm / ShaderCompileWorkers): read when DCS starts, so not live.
@@ -1399,6 +1403,7 @@ function buildFields() {
   because(at('engineTimerRefreshUs'),p => !engine(p) ? engineWhy : 'Turn on Streaming timer cache or Task queue clock cache to use this.');
   because(at('engineDevPayloadPath','engineDevIniPath'),p => !engine(p) ? engineWhy : 'Turn on Developer mode to use this.');
   because(at('engineBillboardPack'),p => !engine(p) ? engineWhy : 'Turn on Faster distant trees to use this.');
+  because(at('engineTreeCull'),p => !engine(p) ? engineWhy : 'Turn on Packed distant trees to use this.');
   because(f => f.condition === engine,engineWhy);
   because(at('boostMoveVrRuntime'),p => !boost(p) ? boostWhy : 'Requires the Pimax route.');
   because(at('boostBackgroundApps'),p => !boost(p) ? boostWhy : 'Turn on Move background apps to edit this list.');

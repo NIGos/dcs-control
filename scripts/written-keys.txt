@@ -111,6 +111,7 @@ DcsQvCull	D3D	PeriphInstFilter
 DcsQvCull	D3D	ShaderFast
 DcsQvCull	D3D	SplitFilter
 DcsQvCull	D3D	SplitFilterOps
+DcsQvCull	D3D	TreeCull
 DcsQvCull	D3D	TreesByLimit
 DcsQvCull	DLSS	EdgeRepair
 DcsQvCull	DLSS	EdgeRepairGlass

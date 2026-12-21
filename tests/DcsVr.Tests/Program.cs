@@ -9881,6 +9881,24 @@ Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written
     Require(LiveSettings.Find("engineThreeViews") is null && LiveSettings.Find("engineWaterSkip") is not null && LiveSettings.Find("engineIdleEffectSkip") is not null
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Water.SkipHiddenWater", null, "3") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EarlyShaders", "3", null), "Live like the other engine parts");
 });
+Test("Cull hidden distant trees (Q66): off by default, saved only when on, TreeCull=2 only on Packed distant trees with its TreesByLimit=3, live", () =>
+{
+    Require(!new VrProfile().EngineTreeCull && !new VrProfile { EngineOptimizations = true }.UsesTreeCull, "Off by default");
+    Require(!ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).Contains("TreeCull"), "A new profile writes no TreeCull (the module's default is off)");
+    var engine = new VrProfile { EngineOptimizations = true, EngineTreeCull = true };
+    var on = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
+    var d3d = on[on.IndexOf("[D3D]\n", StringComparison.Ordinal)..on.IndexOf("[ChainFast]", StringComparison.Ordinal)];
+    Require(d3d.Contains("\nTreeCull=2\n") && d3d.Contains("\nTreesByLimit=3\n") && d3d.Contains("\nBillboardPack=272\n") && on.Split('\n').Count(l => l.StartsWith("TreeCull=", StringComparison.Ordinal)) == 1,
+        "On: mode 2 (behind the GPU gate) in [D3D], next to Packed distant trees' TreesByLimit=3, once");
+    foreach (var (label, p) in new[] { ("Packed distant trees off", engine with { EngineBillboardPack = false }), ("Faster distant trees off", engine with { EngineBillboardSpread = false }),
+                 ("Engine Optimizations off", engine with { EngineOptimizations = false }) })
+        Require(!p.UsesTreeCull && !ConfigurationWriters.DcsQvCull(p).Contains("TreeCull"), label + ": not written (no packed trees, nothing to cull)");
+    var saved = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(new VrProfile()))!.AsObject();
+    Require(!saved.ContainsKey("engineTreeCull") && !saved.ContainsKey("usesTreeCull"), "Saved only when changed; the derived value never (earlier versions refuse unknown keys)");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine)) is { EngineTreeCull: true }, "On is saved and read back");
+    Require(LiveSettings.Find("engineTreeCull") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", null, "2") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", "2", null),
+        "Live like the other tree levers");
+});
 Test("Small exact levers 2: PassInfoCache and Census=0 always, CheckBoundCache with a tone-map user; live; the census back with Diagnostics", () =>
 {
     // SMALL_EXACT2.md: exact render-thread savings, on by default through the app's ini (module defaults: 0, 0, Census 0 since 2026-12-08).

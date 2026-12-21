@@ -75,7 +75,7 @@ window.runWebSmoke = async function(userGuide) {
     'freeVramForce','pauseTobiiDesktop','smallDcsWindow','lowerMonitor','flightDisplayMode',
     'engineOptimizations','engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder',
     'engineShadowInstancing','engineCostWeights','enginePartitionBoost','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineFrameHeap',
-    'engineStateFilter','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineBeeps','engineShadowCache','engineWaterSkip','engineIdleEffectSkip','engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull','engineShaderCachePrewarm','engineShaderCompileWorkers','engineTimerRefreshUs','engineDevMode','engineDevPayloadPath','engineDevIniPath','engineDiagnosticHooks',
+    'engineStateFilter','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineBeeps','engineShadowCache','engineWaterSkip','engineIdleEffectSkip','engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull','engineShaderCachePrewarm','engineShaderCompileWorkers','engineTimerRefreshUs','engineDevMode','engineDevPayloadPath','engineDevIniPath','engineDiagnosticHooks',
     'dcs','options','keepDcsLauncher',
     'eyeDistance','eyeDistanceMm','pupilShift','pupilShiftEyeRadiusMm','pupilShiftVirtualImageM','peripheryStability','peripheryStabilityStrength','farDepth','farDepthPreset',
     'depthBoost','ownAircraftTrueDepth','depthBoostMode','depthBoostRealisticMax','depthBoostFarStartM','depthBoostFarFullM','depthBoostMax','depthBoostNearM','depthBoostMinAglM',
@@ -562,7 +562,7 @@ window.runWebSmoke = async function(userGuide) {
         check('A folded program list cannot be opened while a command runs',locked && !sum.disabled && !$('listsum-freeVramApps').disabled && $('input-boostBackgroundApps').hidden); }
       { const list = p => $('setting-'+p).parentElement;
         check('Runs of simple switches share one compact toggle list',list('quadSaccadeLead').classList.contains('toggle-list') && ['quadSaccadeTail','quadGazeStabilize','quadLostGazeEase'].every(p => list(p) === list('quadSaccadeLead')) && list('quadSaccadeLead').parentElement === $('setting-quadSaccadeLead').closest('details') && !$('setting-quadTurbo').closest('details')
-          && list('engineWaterSkip').classList.contains('toggle-list') && ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineIdleEffectSkip'].every(p => list(p) === list('engineWaterSkip')) && list('engineWaterSkip').parentElement === $('setting-engineWaterSkip').closest('details')
+          && list('engineWaterSkip').classList.contains('toggle-list') && ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineShadowCache','engineIdleEffectSkip'].every(p => list(p) === list('engineWaterSkip')) && list('engineWaterSkip').parentElement === $('setting-engineWaterSkip').closest('details')
           && list('showOverlay').classList.contains('toggle-list') && ['diagnosticRecorder','diagnosticFrameRecords'].every(p => list(p) === list('showOverlay')) && list('showOverlay').parentElement === $('setting-showOverlay').closest('details'));
         const parts = [...ui.ENGINE_PARTS,'boostPrefetch','engineBeeps'];
         check('The individual engine optimizations share one toggle list inside their fold',list('engineGBufferRecorder').classList.contains('toggle-list') && parts.every(p => list(p) === list('engineGBufferRecorder')) && list('engineGBufferRecorder').parentElement === $('setting-engineGBufferRecorder').closest('details')); }
@@ -574,9 +574,9 @@ window.runWebSmoke = async function(userGuide) {
         const onParts = ui.ENGINE_PARTS.filter(k => ui.profile[k]).length + (ui.profile.boostPrefetch === 'Skip' ? 1 : 0);
         check('The DLSS 5 corrections fold counts the settings away from their defaults, and the engine fold its parts',/^(All at defaults|\d+ changed)$/.test(nv) && nv2 !== nv && /^(All at defaults|\d+ changed)$/.test(nv2)
           && $('neuralAdvanced').querySelector(':scope > summary > .fold-value').textContent === nv && engineFold.textContent === `${onParts} of ${ui.ENGINE_PARTS.length + 1} on`); }
-      { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, gpu = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'].filter(k => ui.profile[k]).length;
+      { const value = p => $('setting-'+p).closest('details').querySelector(':scope > summary > .fold-value').textContent, gpu = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineShadowCache','engineWaterSkip','engineIdleEffectSkip'].filter(k => ui.profile[k]).length;
         const tracked = ui.profile.quadViews === 'QuadViewsFoveated' && !ui.profile.quadViewsLayerDirectory && ui.profile.gaze === 'EyeTracked', gaze = ['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase'].filter(k => ui.profile[k]).length;
-        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of ${ui.profile.developerOptions || ui.profile.engineShadowCache ? 7 : 6} on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
+        check('The GPU savings fold counts its switches; the eye-tracking fold counts its own, or says it needs eye tracking',value('engineWaterSkip') === `${gpu} of ${6 + (ui.profile.developerOptions || ui.profile.engineShadowCache ? 1 : 0) + (ui.profile.developerOptions || ui.profile.engineTreeCull ? 1 : 0)} on` && $('setting-engineFastShaderPaths').closest('details') === $('setting-engineWaterSkip').closest('details') && value('quadSaccadeLead') === (tracked ? `${gaze} of 4 on` : 'Eye tracked only')); }
       { const keys = ['engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull'];
         const fold = $('setting-engineCpuOptInflate').closest('details'), value = fold.querySelector('.fold-value');
         const before = {engine:ui.profile.engineOptimizations, audio:ui.profile.binauralAudio, inflate:ui.profile.engineCpuOptInflate, cull:ui.profile.engineCpuOptSoundCull};
@@ -653,9 +653,9 @@ window.runWebSmoke = async function(userGuide) {
       // GPU savings: the two that change the image (off by default) first, then the exact ones, each saying so in its
       // visible line.
       { const fold = $('setting-engineShadowCache').closest('details'), order = [...fold.querySelectorAll('.setting')].map(e => e.id.slice(8));
-        const exact = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid'];
+        const exact = ['engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid'];
         check('GPU savings: Cache distant shadows and Skip hidden water first, the exact ones after, each saying it keeps the same image',
-          order.join() === 'engineShadowCache,engineWaterSkip,engineFastShaderPaths,engineBillboardSpread,engineBillboardPack,engineAsubGpuGrid,engineIdleEffectSkip'
+          order.join() === 'engineShadowCache,engineWaterSkip,engineFastShaderPaths,engineBillboardSpread,engineBillboardPack,engineTreeCull,engineAsubGpuGrid,engineIdleEffectSkip'
           && exact.every(k => $('help-'+k).textContent.includes('with the same image')) && $('help-engineIdleEffectSkip').textContent.includes('changes nothing on screen')
           && $('help-engineBillboardSpread').textContent.includes('shadows')); }
       { const cards = ['engineControls','pupilControls','stabilityControls','farDepthControls','panelControls','packageCard','updatesCard','dlssFocusCard'];

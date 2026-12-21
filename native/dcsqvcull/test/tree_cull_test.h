@@ -1025,6 +1025,20 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
     see(g_acc.v[0].why[kShader] == 2 * big && g_acc.v[0].cut == 0 && same, k ? "planted: a tree pixel shader that writes depth: not culled" : "planted: a vertex shader it does not know: not culled");
     bbpk::g_scan.psDepth = 0, cand.cull = {4, 7};
   }
+  {  // planted: the packing back to "one left, waiting for DCS's draws" (bb_pack.h EndRound, Q82): not committed, so no packed
+     // draw and nothing culled, even with the candidate's place still noted; the cull follows again once the packing commits
+    bbpk::VsEntry& v = bbpk::g_vs[0];
+    const int c = v.cand;
+    v.state = 0, v.todo = {c}, v.left.clear(), v.begun = false, v.proofs = 0, v.proven = true, v.used.clear();
+    g_acc = Acc{};
+    const uint64_t cuts = f.Cuts();
+    const bool same = Differ(f.Run(1), ref) == 0;
+    see(f.Cuts() == cuts && g_acc.v[0].cut + g_acc.v[1].cut == 0 && g_acc.v[0].why[kOk] == 0 && same,
+        "planted: the packing not committed (one candidate left, waiting): nothing culled, the image DCS's");
+    for (int i = 0; i < 200 && bbpk::g_vs[0].state != 2; ++i) f.Run(1);
+    see(bbpk::g_vs[0].state == 2 && bbpk::g_vs[0].cand == c && f.Serve() && Differ(f.Run(1), ref) == 0,
+        "... committed again on DCS's draws with trees: culled again, the same image");
+  }
   g_mode = 2, g_gateOpen = false;
   f.Run(1);
   g_acc = Acc{};

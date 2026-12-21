@@ -732,6 +732,17 @@ public sealed record VrProfile
     /// (0.7.4 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineBillboardPack { get; init; } = true;
     [JsonIgnore] public bool UsesBillboardPack => EngineBillboardPack && UsesBillboardSpread;
+    /// <summary>[D3D] TreeCull=2 (Cull hidden distant trees, Q66): on top of Packed distant trees, right before a large batch of
+    /// packed distant trees in a periphery view a compute shader leaves out the trees that cover no sample or lie behind
+    /// the depth already drawn; the same image, bit for bit (native/dcsqvcull/notes/tree-cull.md). 2 = only while the GPU
+    /// limits the frame (the module's own gate). Only with a tree shader the packing has committed to and the cull knows,
+    /// and each new pixel shader and input layout proves itself first. Ramp 2026-12-17 (2.9.33): −0.34 ms of GPU in F1,
+    /// −0.20 in F2; the low-flight guard is still owed, so off by default and shown with Developer options (or while on).
+    /// Needs Packed distant trees, so it goes with TreesByLimit=3 as that writes it (the trees' hook steps aside while
+    /// the render thread limits: no cull then). Off writes nothing. Re-read every second. Written to the profile only
+    /// when changed (0.7.8 rejects unknown keys).</summary>
+    [WrittenWhenChanged] public bool EngineTreeCull { get; init; }
+    [JsonIgnore] public bool UsesTreeCull => EngineTreeCull && UsesBillboardPack;
     /// <summary>[ChainFast] AsubGpuGrid=1 (Faster object culling): DCS's addsubobjects culling kernel (about 9 dispatches
     /// a frame, each launched over its whole 60,000-parent buffer) is launched with a grid the GPU sizes to the parents
     /// actually present (DispatchIndirect, DCS's own shader and bindings); the groups no longer launched are the ones
