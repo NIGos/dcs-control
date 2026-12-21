@@ -154,14 +154,15 @@ void ConfigurePerception() {
   // (a part inside a lever the switch turns off stops with that lever). Logged when it changes.
   {
     static int logged = 0;
-    SetPayloadLean(g_cfg.payloadLean == 2 ? kPlAll | kPlOneCheck : g_cfg.payloadLean ? kPlAll : 0);
+    SetPayloadLean(PayloadLeanBits(g_cfg.payloadLean));
     if (logged != g_cfg.payloadLean) {
       logged = g_cfg.payloadLean;
       const uint32_t b = g_payloadLean.load(std::memory_order_relaxed);
       Log("payload lean: PayloadLean=%d (hook counts per thread %s, material check prefetch %s, G-buffer observer early leave %s, "
-          "recorder event calls %s, one texture check per segment %s)",
+          "recorder event calls %s, one texture check per segment %s, buffer guard counts per thread %s)",
           g_cfg.payloadLean, (b & kPlBusy) ? "on" : "off", (b & kPlPrefetch) ? "on" : "off",
-          (b & kPlObserver) ? "on" : "off", (b & kPlEvents) ? "on" : "off", (b & kPlOneCheck) ? "on" : "off");
+          (b & kPlObserver) ? "on" : "off", (b & kPlEvents) ? "on" : "off", (b & kPlOneCheck) ? "on" : "off",
+          (b & kPlGuard) ? "on" : "off");
     }
   }
 }

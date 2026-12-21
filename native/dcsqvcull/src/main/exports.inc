@@ -248,6 +248,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
   trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)
   tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)
+  laterun::Shutdown();  // [D3D] LateDrawRuns: both slots back, a pass in it waited for (no-op unless it ran)
   fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
   plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)
   rtm::Shutdown();      // rt-audit measurement round: the counters' hooks to pass-through

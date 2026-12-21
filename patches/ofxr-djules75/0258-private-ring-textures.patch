@@ -26,21 +26,29 @@ copied: 1 no swapchain, 2 no image, 3 the copy) and 10 (a runtime swapchain give
 session, a developer key. Not flown: the memory given back, the driver's price of the reuse and the give-back's
 effect on pacing are only seen there.
 
+With the waits for a refused frame (0255, 0256): a texture is never refused for its destination, so prime_busy asks the
+work slots alone, as submit_prime does, and those are what `cold_busy_wait_us` and `prime_busy_wait_us` wait for. The wait
+runs with the slots held and after synchronize_producer_queue. With triple_depth_keep (0257): it moves the application's
+release only, no slot. Tests only: XRFG_TEST_PRIME_BUSY holds the work slots too for textures, and
+XRFG_TEST_BUSY_COLD=1 makes every frame count as one whose runtime swapchain is gone (the two-layer scenarios run on
+D3D12, where no swapchain is lazy). Not covered with textures: such a frame really passed through on the D3D11 bridge.
+
 Tests: xrfg_layer_private_ring_textures_*: every application frame's focus image has a red of its own, and each image
 the presenter hands the runtime is judged by its frame's (the real image exactly, a generated one between the frame
 before and its own, no older frame again after a newer one): 2X, 3X, adaptive, the shallow depth, Native / 2X / 3X / 2X /
-Native / 2X by the key, and refused compositions after the give-back; the off_ cases run the same judge with the key
+Native / 2X by the key, and refused compositions after the give-back, 3X with 0257 and late releases, and
+every 60th frame a prime the GPU is late for (passed through, kept by the wait, given up at its bound); the off_ cases run the same judge with the key
 off. They judge images, not time, so they carry no label.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index b5b70da..ccbc065 100644
+index 1ce39b9..d821549 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1680,6 +1680,52 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1680,6 +1680,59 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
              set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
          endforeach()
-+        # DCS Control (0250): `[ofxr] private_ring_textures`: every image shown
++        # DCS Control (0258): `[ofxr] private_ring_textures`: every image shown
 +        # has its own frame's colour, with the key off (the judge itself) and
 +        # on: 2X, 3X, adaptive (1X to 3X and back), the shallow depth, and
 +        # refused compositions whose runtime swapchains had gone back. Judged on
@@ -56,7 +64,14 @@ index b5b70da..ccbc065 100644
 +            "auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DFALLBACK_IDLE_MS=1"
 +            "off_modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-DMODES=1"
 +            "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DMODES=1,-DFALLBACK_IDLE_MS=1"
-+            "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1")
++            "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1"
++            # 0258: with a refused prime every 60th frame, passed through or kept by cold_busy_wait_us (0256).
++            "off_late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|cold_busy_wait_us=10000|-DREFUSE_US=2000,-DEXPECT_KEPT=1"
++            "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
++            "late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=2000,-DEXPECT_KEPT=1,-DFALLBACK_IDLE_MS=1"
++            "late_bound|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
++            # And with triple_depth_keep (0257), every 40th release a slot late.
++            "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1")
 +        foreach(two_layer_case IN LISTS two_layer_tint_cases)
 +            string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
 +            list(GET two_layer_fields 0 two_layer_name)
@@ -90,14 +105,14 @@ index b5b70da..ccbc065 100644
          # in the two-layer shape, where the tree has that patch: the flight
          # that showed the stale offset was a two-layer one.
 diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
-index b81c0e6..e5cc9bd 100644
+index 450f20d..1663940 100644
 --- a/include/xrfg/bridge_flight_logger.hpp
 +++ b/include/xrfg/bridge_flight_logger.hpp
-@@ -1024,6 +1024,15 @@ enum class BridgeFlightOperation : std::uint32_t {
+@@ -1032,6 +1032,15 @@ enum class BridgeFlightOperation : std::uint32_t {
      //     b= the runtime's result).
      //   result=6 (0099), every 900 compositions: a= how many so far, b= the
      //     mean GPU time of the last ones in microseconds, c= the largest.
-+    //   results 7-10 (DCS Control 0250), `[ofxr] private_ring_textures`:
++    //   results 7-10 (DCS Control 0258), `[ofxr] private_ring_textures`:
 +    //     result=7 a ring slot is a texture of the layer's: a= the swapchain,
 +    //     b= its bytes, c= the images of the runtime swapchain beside it;
 +    //     result=8 a texture copied to a runtime swapchain for a frame that
@@ -107,17 +122,17 @@ index b81c0e6..e5cc9bd 100644
 +    //     runtime swapchain given back, unused for 3 s: a= it, b= its images,
 +    //     c= copies so far.
      foveated_mode,
-     // DCS Control (0145): a pair synthesis refused as busy (ERROR_BUSY from
-     // submit_pair's nonblocking checks; generation_prepare result=19 follows
+     // DCS Control (0145): a pair synthesis (0255: or a prime, flag 8, with
+     // checks 1 and 4 only) refused as busy (ERROR_BUSY from
 diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
-index 1c4416b..98934da 100644
+index 7ffc5eb..8efc377 100644
 --- a/include/xrfg/d3d12_frame_synthesizer.hpp
 +++ b/include/xrfg/d3d12_frame_synthesizer.hpp
 @@ -1099,6 +1099,13 @@ public:
      void set_foveated_link(std::shared_ptr<D3D12FoveatedLink> link, bool two_layers,
          std::uint64_t frame_token) noexcept;
  
-+    // DCS Control (0250): the destinations are reused in queue order: whoever
++    // DCS Control (0258): the destinations are reused in queue order: whoever
 +    // reads one has queued its read, and synchronize_producer_queue was called
 +    // for that queue, before a submission that writes it again. A destination
 +    // whose last write is still on the GPU then refuses nothing (the work
@@ -128,14 +143,14 @@ index 1c4416b..98934da 100644
      // initialize took (a second synthetic slot made when it is first needed):
      // they take the next flat indices, in the order given. The same checks
 diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
-index 5f6897d..56d448a 100644
+index 9e1157f..ee32052 100644
 --- a/include/xrfg/implicit_layer.hpp
 +++ b/include/xrfg/implicit_layer.hpp
-@@ -497,6 +497,13 @@ inline constexpr std::array<FgQualityKey, 6> kFgQualityKeys{{
+@@ -504,6 +504,13 @@ inline constexpr std::array<FgQualityKey, 6> kFgQualityKeys{{
  [[nodiscard]] bool read_history_in_place(
      const std::filesystem::path& module_directory) noexcept;
  
-+// DCS Control (0250). `[ofxr] private_ring_textures`: under the foveated single
++// DCS Control (0258). `[ofxr] private_ring_textures`: under the foveated single
 +// layer, the private rings' outputs are one texture of the layer's per slot
 +// instead of a runtime swapchain of three images (PrivateTexture in
 +// openxr_layer.cpp). Off unless set to 1. Read once per session.
@@ -146,10 +161,10 @@ index 5f6897d..56d448a 100644
  // final draw skips what the runtime's visibility mask (XR_KHR_visibility_mask)
  // says the lens never shows. On unless set to 0. Read once per instance.
 diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
-index 4a4860a..93f4b97 100644
+index 6bbe873..19f2608 100644
 --- a/src/common/implicit_layer.cpp
 +++ b/src/common/implicit_layer.cpp
-@@ -661,6 +661,10 @@ bool read_history_in_place(const std::filesystem::path& module_directory) noexce
+@@ -667,6 +667,10 @@ bool read_history_in_place(const std::filesystem::path& module_directory) noexce
      return read_ofxr_switch(module_directory, L"history_in_place", true);
  }
  
@@ -161,14 +176,14 @@ index 4a4860a..93f4b97 100644
      return read_ofxr_switch(module_directory, L"visibility_mask", true);
  }
 diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
-index da16c24..f43ffb4 100644
+index f580e9f..de3ecbe 100644
 --- a/src/d3d12/d3d12_frame_synthesizer.cpp
 +++ b/src/d3d12/d3d12_frame_synthesizer.cpp
 @@ -1850,6 +1850,8 @@ struct D3D12FrameSynthesizer::Impl {
      std::shared_ptr<D3D12SwapchainHistory> history;
      std::vector<Destination> current_destinations;
      std::vector<Destination> synthetic_destinations;
-+    // DCS Control (0250): see set_queue_ordered_destinations.
++    // DCS Control (0258): see set_queue_ordered_destinations.
 +    bool queue_ordered_destinations{};
      std::array<WorkSlot, kWorkSlotCount> work_slots;
      ComPtr<ID3D12DescriptorHeap> rtv_heap;
@@ -177,7 +192,7 @@ index da16c24..f43ffb4 100644
  
      [[nodiscard]] HRESULT destination_available(
          const Destination& destination) noexcept {
-+        if (queue_ordered_destinations) { // DCS Control (0250)
++        if (queue_ordered_destinations) { // DCS Control (0258)
 +            return S_OK;
 +        }
          const HRESULT status = fence_status(fence.Get(), destination.fence_value);
@@ -187,14 +202,37 @@ index da16c24..f43ffb4 100644
          for (std::size_t index = 0; index < work_slots.size(); ++index) {
              slot_values[index] = work_slots[index].fence_value;
          }
-+        if (queue_ordered_destinations) { // DCS Control (0250): the work slots alone
++        if (queue_ordered_destinations) { // DCS Control (0258): the work slots alone
 +            return classify_pair_busy(fence->GetCompletedValue(), 0, 0, std::nullopt,
 +                std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
 +        }
          return classify_pair_busy(
              fence->GetCompletedValue(),
              current_destinations[current_destination_index].fence_value,
-@@ -12303,6 +12312,16 @@ HRESULT D3D12FrameSynthesizer::initialize(
+@@ -9412,6 +9421,10 @@ struct D3D12FrameSynthesizer::Impl {
+         for (std::size_t index = 0; index < work_slots.size(); ++index) {
+             slot_values[index] = work_slots[index].fence_value;
+         }
++        if (queue_ordered_destinations) { // DCS Control (0258): the work slots alone, as submit_prime
++            return classify_pair_busy(fence->GetCompletedValue(), 0, 0, std::nullopt,
++                std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
++        }
+         return classify_pair_busy(
+             fence->GetCompletedValue(),
+             current_destinations[current_destination_index].fence_value,
+@@ -9447,6 +9460,11 @@ struct D3D12FrameSynthesizer::Impl {
+             return false;
+         }
+         current_destinations[current_destination_index].fence_value = next_fence_value;
++        if (queue_ordered_destinations) { // DCS Control (0258): only the work slots refuse then
++            for (auto& slot : work_slots) {
++                slot.fence_value = next_fence_value;
++            }
++        }
+         last_submitted_fence_value = next_fence_value;
+         ++next_fence_value;
+         return true;
+@@ -12355,6 +12373,16 @@ HRESULT D3D12FrameSynthesizer::initialize(
      }
  }
  
@@ -211,23 +249,23 @@ index da16c24..f43ffb4 100644
  HRESULT D3D12FrameSynthesizer::add_synthetic_destinations(
      std::span<ID3D12Resource* const> synthetic_destination_images) noexcept {
      try {
-@@ -12331,6 +12350,7 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
+@@ -12383,6 +12411,7 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
              impl_->history, current, synthetic, impl_->view_format, impl_->release_state,
              backend, options, impl_->nvidia_gpu_timing_enabled);
          if (FAILED(result)) return result;
-+        candidate->queue_ordered_destinations = impl_->queue_ordered_destinations; // 0250
++        candidate->queue_ordered_destinations = impl_->queue_ordered_destinations; // 0258
          // DCS Control (0059): the old Impl goes with consumer_mutex_ held,
          // so no join is still using its fence or queue.
          std::scoped_lock consumer_lock(consumer_mutex_);
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index 58ef2b0..c10e4d1 100644
+index cd7594c..2964459 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
 @@ -557,6 +557,7 @@ struct Dispatch {
  
  struct GeneratedFrameEndInfo;
  struct SwapchainState; // DCS VR Control (0008)
-+struct PrivateTexture; // DCS Control (0250)
++struct PrivateTexture; // DCS Control (0258)
  
  struct PresenterSubmission {
      std::uint64_t sequence{};
@@ -235,7 +273,7 @@ index 58ef2b0..c10e4d1 100644
      std::atomic<std::uint32_t> test_resident_failures{0};
      // DCS Control (0182): `[ofxr] residency_priority`.
      bool residency_priority{};
-+    // DCS Control (0250): `[ofxr] private_ring_textures` (see PrivateTexture),
++    // DCS Control (0258): `[ofxr] private_ring_textures` (see PrivateTexture),
 +    // fixed for the session: every texture made (for the give-back of the
 +    // runtime swapchains beside them), whether there may be such a runtime
 +    // swapchain, when a frame last needed one (steady clock, ms) and the copies made.
@@ -251,16 +289,27 @@ index 58ef2b0..c10e4d1 100644
      // DCS VR Control (0008): the runtime's visibility mask per view of
      // view_configuration (the session's primary one), as tangent triangle
      // lists with the layer's margin (refresh_visibility_masks), and the
-@@ -3408,6 +3422,77 @@ struct PrivateSwapchainState {
+@@ -1978,6 +1992,10 @@ struct SessionState {
+     HANDLE test_prime_busy{};
+     std::uint32_t test_prime_busy_us{};
+     bool test_prime_busy_now{}; // the application's thread only
++    // DCS Control (0258): tests only (XRFG_TEST_BUSY_COLD=1): every frame counts
++    // as one whose pass-through would have a runtime swapchain made again
++    // (cold_busy_wait_us), also where no swapchain is lazy.
++    bool test_busy_cold{};
+     // DCS Control (0134): tests only (XRFG_TEST_CADENCE_WORK_US=<cpu>,<gpu>
+     // set when the session is created; -1, unset, the product's): every
+     // application frame's work as adaptive cadence is given it is these
+@@ -3429,6 +3447,77 @@ struct PrivateSwapchainState {
      // Start-up stall (round 5): how many of its images
      // add_private_warm_layers has shown the runtime.
      std::uint32_t warmed{};
-+    // DCS Control (0250): the slot is a texture of the layer's; `handle` is
++    // DCS Control (0258): the slot is a texture of the layer's; `handle` is
 +    // then the layer's own and must never reach the runtime.
 +    std::shared_ptr<PrivateTexture> texture;
 +};
 +
-+// DCS Control (0250): `[ofxr] private_ring_textures`: one image per slot.
++// DCS Control (0258): `[ofxr] private_ring_textures`: one image per slot.
 +//
 +// Under the foveated single layer the presenter draws both layers' private
 +// images into the composed swapchain right before a frame goes down, and the
@@ -329,21 +378,21 @@ index 58ef2b0..c10e4d1 100644
  };
  
  // Start-up stall (round 5), logging only (`logging_enabled`): which image of
-@@ -4246,6 +4331,9 @@ struct SwapchainState {
+@@ -4267,6 +4356,9 @@ struct SwapchainState {
      // and kept: it picks the optical flow's input scale the synthesizer is
      // made with (swapchain_nvidia_options).
      std::atomic<bool> foveated_periphery{false};
-+    // DCS Control (0250): armed by a frame whose two layers the presenter
++    // DCS Control (0258): armed by a frame whose two layers the presenter
 +    // composes into one: its rings may be textures (PrivateTexture).
 +    std::atomic<bool> private_textures_wanted{false};
      // DCS Control (0089): the role last written to the flight log for this
      // swapchain (0 none, 1 periphery, 2 focus); under `mutex`.
      std::uint32_t foveated_role_logged{};
-@@ -4612,6 +4700,11 @@ void drain_swapchain_gpu(const std::shared_ptr<SwapchainState>& state) noexcept
+@@ -4633,6 +4725,11 @@ void drain_swapchain_gpu(const std::shared_ptr<SwapchainState>& state) noexcept
      const std::shared_ptr<Dispatch>& dispatch,
      PrivateSwapchainState& image) noexcept {
      try {
-+        if (image.texture) { // DCS Control (0250): no runtime image behind it
++        if (image.texture) { // DCS Control (0258): no runtime image behind it
 +            // What read it is queued: seen by the thread that takes it next.
 +            std::atomic_ref(image.phase).store(PrivateOwnershipPhase::idle, std::memory_order_release);
 +            return true;
@@ -351,11 +400,11 @@ index 58ef2b0..c10e4d1 100644
          if (image.handle == XR_NULL_HANDLE || image.phase == PrivateOwnershipPhase::idle) {
              return true;
          }
-@@ -4669,6 +4762,12 @@ void drain_swapchain_gpu(const std::shared_ptr<SwapchainState>& state) noexcept
+@@ -4690,6 +4787,12 @@ void drain_swapchain_gpu(const std::shared_ptr<SwapchainState>& state) noexcept
      }
  }
  
-+// DCS Control (0250): gives a private slot back: its runtime swapchain, or its
++// DCS Control (0258): gives a private slot back: its runtime swapchain, or its
 +// texture and the runtime swapchain beside it. The caller has drained what
 +// writes it; the texture waits for the runtime's queue itself.
 +void destroy_private_image(
@@ -364,17 +413,17 @@ index 58ef2b0..c10e4d1 100644
  // DCS Control (0034): waits for a second synthetic slot's creation to end
  // and destroys what it made if the ring never took it. Defined below.
  void retire_lazy_synthetic_slot(
-@@ -4719,8 +4818,7 @@ void destroy_frame_generation_swapchains(
+@@ -4740,8 +4843,7 @@ void destroy_frame_generation_swapchains(
              if (image->handle == XR_NULL_HANDLE) {
                  continue;
              }
 -            static_cast<void>(dispatch->destroy_swapchain(image->handle));
 -            image->handle = XR_NULL_HANDLE;
-+            destroy_private_image(dispatch, *image); // DCS Control (0250)
++            destroy_private_image(dispatch, *image); // DCS Control (0258)
          }
      } catch (...) {
      }
-@@ -4862,6 +4960,126 @@ struct CreatedPrivateSwapchain {
+@@ -4883,6 +4985,126 @@ struct CreatedPrivateSwapchain {
      return true;
  }
  
@@ -411,7 +460,7 @@ index 58ef2b0..c10e4d1 100644
 +
 +[[nodiscard]] bool foveated_single_layer_enabled(const SessionState& session) noexcept;
 +
-+// DCS Control (0250): whether this swapchain's rings are textures of the
++// DCS Control (0258): whether this swapchain's rings are textures of the
 +// layer's. Only where the synthesis has a queue of its own (the reuse is
 +// ordered between it and the runtime's queue).
 +[[nodiscard]] bool private_textures_apply(const SwapchainState& state) noexcept {
@@ -422,7 +471,7 @@ index 58ef2b0..c10e4d1 100644
 +        state.private_textures_wanted.load(std::memory_order_relaxed);
 +}
 +
-+// DCS Control (0250): turns a runtime swapchain just made for a slot into the
++// DCS Control (0258): turns a runtime swapchain just made for a slot into the
 +// slot's texture with that swapchain beside it. False: the slot stays the
 +// runtime swapchain it is.
 +[[nodiscard]] bool make_private_texture(
@@ -501,30 +550,30 @@ index 58ef2b0..c10e4d1 100644
  // DCS Control (0034): the second synthetic slot of a ring made with one,
  // created on a thread of its own so that no application thread ever waits on
  // a swapchain creation (a full-size image set takes the runtime tens of
-@@ -4914,7 +5132,7 @@ void retire_lazy_synthetic_slot(
+@@ -4935,7 +5157,7 @@ void retire_lazy_synthetic_slot(
          if (slot.done && slot.succeeded && !slot.adopted &&
              slot.created.state.handle != XR_NULL_HANDLE && dispatch &&
              dispatch->destroy_swapchain != nullptr) {
 -            static_cast<void>(dispatch->destroy_swapchain(slot.created.state.handle));
-+            destroy_private_image(dispatch, slot.created.state); // DCS Control (0250)
++            destroy_private_image(dispatch, slot.created.state); // DCS Control (0258)
          }
          slot.created.state.handle = XR_NULL_HANDLE;
          slot.adopted = true;
-@@ -4943,8 +5161,7 @@ void destroy_private_ring(
+@@ -4964,8 +5186,7 @@ void destroy_private_ring(
          if (created.state.handle == XR_NULL_HANDLE) {
              continue;
          }
 -        static_cast<void>(dispatch->destroy_swapchain(created.state.handle));
 -        created.state.handle = XR_NULL_HANDLE;
-+        destroy_private_image(dispatch, created.state); // DCS Control (0250)
++        destroy_private_image(dispatch, created.state); // DCS Control (0258)
      }
  }
  
-@@ -5005,6 +5222,32 @@ void destroy_private_ring(
+@@ -5026,6 +5247,32 @@ void destroy_private_ring(
              created.vulkan_resources.begin(),
              created.vulkan_resources.end());
      }
-+    // DCS Control (0250): every slot of the ring a texture, or none.
++    // DCS Control (0258): every slot of the ring a texture, or none.
 +    if (private_textures_apply(*state)) {
 +        const xrfg::vram::Scope vram_scope(category,
 +            state->foveated_periphery.load(std::memory_order_relaxed) ? 1U : 2U);
@@ -553,57 +602,57 @@ index 58ef2b0..c10e4d1 100644
      return true;
  }
  
-@@ -5014,7 +5257,7 @@ void adopt_current_ring(
+@@ -5035,7 +5282,7 @@ void adopt_current_ring(
      CreatedPrivateRing& ring) noexcept {
      for (std::size_t slot = 0; slot < ring.slot_count; ++slot) {
          generation->current[slot] = ring.slots[slot].state;
 -        ring.slots[slot].state.handle = XR_NULL_HANDLE;
-+        ring.slots[slot].state = {}; // DCS Control (0250): with its texture
++        ring.slots[slot].state = {}; // DCS Control (0258): with its texture
      }
      generation->current_images_per_slot = ring.images_per_slot;
      generation->current_slot = 0;
-@@ -5025,7 +5268,7 @@ void adopt_synthetic_ring(
+@@ -5046,7 +5293,7 @@ void adopt_synthetic_ring(
      CreatedPrivateRing& ring) noexcept {
      for (std::size_t slot = 0; slot < ring.slot_count; ++slot) {
          generation->synthetic[slot] = ring.slots[slot].state;
 -        ring.slots[slot].state.handle = XR_NULL_HANDLE;
-+        ring.slots[slot].state = {}; // DCS Control (0250): with its texture
++        ring.slots[slot].state = {}; // DCS Control (0258): with its texture
      }
      generation->synthetic_images_per_slot = ring.images_per_slot;
      generation->synthetic_slot_count = ring.slot_count;
-@@ -5574,6 +5817,10 @@ create_d3d12_frame_generation_swapchains(
+@@ -5595,6 +5842,10 @@ create_d3d12_frame_generation_swapchains(
          adopt_current_ring(generation, current);
          adopt_synthetic_ring(generation, synthetic);
          generation->private_info = private_info; // DCS Control (0034)
-+        // DCS Control (0250): one image per slot, reused in queue order.
++        // DCS Control (0258): one image per slot, reused in queue order.
 +        if (generation->current[0].texture && generation->synthetic[0].texture) {
 +            synthesizer->set_queue_ordered_destinations();
 +        }
          // DCS Control (0050): with `async`, set when the generation is taken
          // in. DCS Control (0057): 0038's optical-flow order (level 2) is gone.
          if (async == nullptr && state && state->session) {
-@@ -6337,14 +6584,12 @@ void discard_async_generation(
+@@ -6358,14 +6609,12 @@ void discard_async_generation(
          }
          for (PrivateSwapchainState& image : generation->synthetic) {
              if (image.handle != XR_NULL_HANDLE) {
 -                static_cast<void>(session->dispatch->destroy_swapchain(image.handle));
 -                image.handle = XR_NULL_HANDLE;
-+                destroy_private_image(session->dispatch, image); // DCS Control (0250)
++                destroy_private_image(session->dispatch, image); // DCS Control (0258)
              }
          }
          for (PrivateSwapchainState& image : generation->current) {
              if (image.handle != XR_NULL_HANDLE) {
 -                static_cast<void>(session->dispatch->destroy_swapchain(image.handle));
 -                image.handle = XR_NULL_HANDLE;
-+                destroy_private_image(session->dispatch, image); // DCS Control (0250)
++                destroy_private_image(session->dispatch, image); // DCS Control (0258)
              }
          }
          generation->synthesizer.reset();
-@@ -6718,6 +6963,12 @@ void note_foveated_periphery_swapchains(
+@@ -6739,6 +6988,12 @@ void note_foveated_periphery_swapchains(
              if (!swapchain->frame_generation && !swapchain->async_arm) {
                  const bool periphery = mapping.views.front().projection_index == periphery_layer;
                  swapchain->foveated_periphery.store(periphery, std::memory_order_relaxed);
-+                // DCS Control (0250): two layers the presenter composes.
++                // DCS Control (0258): two layers the presenter composes.
 +                swapchain->private_textures_wanted.store(
 +                    snapshot.layers.size() == 2 && swapchain->session &&
 +                        !swapchain->session->foveated_composer_failed &&
@@ -612,56 +661,64 @@ index 58ef2b0..c10e4d1 100644
                  // DCS Control (0089): the role this swapchain is about to be
                  // armed with, once per swapchain and role (foveated_mode
                  // result=3: a= the swapchain, b= 1 the periphery layer's, 0
-@@ -8247,6 +8498,8 @@ XrResult layer_create_session_impl(
+@@ -8268,6 +8523,8 @@ XrResult layer_create_session_impl(
          install_vram_registry(*state, *dispatch);
          state->residency_priority =
              xrfg::vram::read_residency_priority(current_layer_directory());
-+        state->private_ring_textures = // DCS Control (0250)
++        state->private_ring_textures = // DCS Control (0258)
 +            xrfg::implicit_layer::read_private_ring_textures(current_layer_directory());
      }
      // Decided here, once the binding is final: a D3D11 session the bridge
      // took over is a D3D12 one by now. One left on the D3D11 interop stays
-@@ -8370,6 +8623,9 @@ XrResult layer_create_session_impl(
+@@ -8374,6 +8631,7 @@ XrResult layer_create_session_impl(
+         const DWORD length = GetEnvironmentVariableW(
+             L"XRFG_TEST_PRIME_BUSY", hold, static_cast<DWORD>(std::size(hold)));
+         if (length != 0 && length < std::size(hold)) {
++            state->test_busy_cold = GetEnvironmentVariableW(L"XRFG_TEST_BUSY_COLD", nullptr, 0) != 0; // 0258
+             state->test_prime_busy_us = static_cast<std::uint32_t>(std::wcstoul(hold, nullptr, 10));
+             state->test_prime_busy = CreateEventW(nullptr, TRUE, FALSE,
+                 (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+@@ -8414,6 +8672,9 @@ XrResult layer_create_session_impl(
          if (GetEnvironmentVariableW(L"XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, 16) != 0) {
              state->test_compose_refusals = static_cast<std::uint32_t>(std::max(0, _wtoi(refusals)));
          }
-+        if (GetEnvironmentVariableW(L"XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS", refusals, 16) != 0) { // 0250
++        if (GetEnvironmentVariableW(L"XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS", refusals, 16) != 0) { // 0258
 +            state->private_fallback_idle_ms = std::max(0, _wtoi(refusals));
 +        }
      }
      state->cadence_accountable_enabled = !dispatch->steamvr_runtime &&
          xrfg::implicit_layer::read_cadence_accountable(current_layer_directory());
-@@ -11609,6 +11865,9 @@ struct GeneratedFrameEndInfo {
+@@ -11653,6 +11914,9 @@ struct GeneratedFrameEndInfo {
      // cadence slot frame, a prime), which is not recorded.
      std::uint32_t helmet_periods_before{};
      unsigned helmet_trace{}; // low 8 bits mode, bit 8 relative, bit 9 a 2x pair
-+    // DCS Control (0250): the frame whose layers this one shows, when its own
++    // DCS Control (0258): the frame whose layers this one shows, when its own
 +    // images could not be copied to the runtime (publish_frame_textures).
 +    std::shared_ptr<GeneratedFrameEndInfo> shown_instead;
      // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
      // two projection layers: which of `projections` is the periphery
      // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
-@@ -11893,6 +12152,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+@@ -11937,6 +12201,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
              return nullptr;
          };
          std::array<xrfg::D3D12FoveatedComposeView, 2> views{};
-+        bool textures_alone = true; // DCS Control (0250): every source rests in COMMON
++        bool textures_alone = true; // DCS Control (0258): every source rests in COMMON
          std::int64_t format = 0;
          const auto tangents = [](const XrFovf& fov) {
              return std::array<float, 4>{std::tan(fov.angleLeft), std::tan(fov.angleRight), std::tan(fov.angleUp),
-@@ -11904,7 +12164,10 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+@@ -11948,7 +12213,10 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
              if (pending == nullptr) {
                  return false;
              }
 -            out->resource = d3d12_swapchain_image(session, view.subImage.swapchain, pending->image->acquired_index);
 +            textures_alone = textures_alone && pending->image->texture != nullptr;
-+            out->resource = pending->image->texture // DCS Control (0250)
++            out->resource = pending->image->texture // DCS Control (0258)
 +                ? pending->image->texture->texture.Get()
 +                : d3d12_swapchain_image(session, view.subImage.swapchain, pending->image->acquired_index);
              if (out->resource == nullptr) {
                  return false;
              }
-@@ -12000,7 +12263,8 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+@@ -12044,7 +12312,8 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
              ? HRESULT_FROM_WIN32(WAIT_TIMEOUT) // DCS Control (0101): tests only
              : session.foveated_composer->compose(queue,
                    {session.composed_images[index], session.composed_width, session.composed_height},
@@ -671,7 +728,7 @@ index 58ef2b0..c10e4d1 100644
          XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
          const XrResult released = with_runtime_entry(&session, [&] {
              return dispatch->release_swapchain_image(composed, &release_info);
-@@ -12076,6 +12340,253 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+@@ -12120,6 +12389,253 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
      }
  }
  
@@ -680,7 +737,7 @@ index 58ef2b0..c10e4d1 100644
 +    const std::shared_ptr<Dispatch>& dispatch,
 +    PrivateSwapchainState& image) noexcept;
 +
-+// DCS Control (0250): copies a slot's texture (held by the caller, its
++// DCS Control (0258): copies a slot's texture (held by the caller, its
 +// synthesis already waited for on the runtime's queue) into the runtime
 +// swapchain beside it, on the runtime's queue, and returns that swapchain; made
 +// again when it had been given back. XR_NULL_HANDLE: it could not be.
@@ -795,7 +852,7 @@ index 58ef2b0..c10e4d1 100644
 +    }
 +}
 +
-+// DCS Control (0250): a frame that goes down as it was built: every texture
++// DCS Control (0258): a frame that goes down as it was built: every texture
 +// slot it names is copied to its runtime swapchain, and the frame names that.
 +// When one cannot be, the frame shows what the presenter showed last (nothing,
 +// if there is nothing). Presenter thread.
@@ -866,7 +923,7 @@ index 58ef2b0..c10e4d1 100644
 +
 +[[nodiscard]] bool presenter_names_swapchain(SessionState& state, XrSwapchain handle);
 +
-+// DCS Control (0250): frames are composed: a runtime swapchain beside a slot's
++// DCS Control (0258): frames are composed: a runtime swapchain beside a slot's
 +// texture that no frame has needed for private_fallback_idle_ms goes back to the
 +// runtime, one a frame. The presenter's thread, before its hand-over: nothing
 +// of the presenter's is inside the runtime.
@@ -925,7 +982,7 @@ index 58ef2b0..c10e4d1 100644
  // Whatever was deferred for a frame and did not end up in a frame the
  // presenter took is released when the frame call returns, on the application
  // thread - which is exactly what every frame did before the handoff moved.
-@@ -14639,9 +15150,17 @@ void continuous_presenter_main(
+@@ -14683,9 +15199,17 @@ void continuous_presenter_main(
              if (request && request->owned_frame) {
                  // DCS Control (0099): the foveated single layer, while the
                  // frame's images are still the layer's.
@@ -936,7 +993,7 @@ index 58ef2b0..c10e4d1 100644
 +                    composed = compose_foveated_single_layer(
 +                        *state, *request->owned_frame, request->owned_frame->pending_releases);
 +                }
-+                // DCS Control (0250): never a texture slot's own handle to
++                // DCS Control (0258): never a texture slot's own handle to
 +                // the runtime.
 +                if (!composed) {
 +                    publish_frame_textures(*state, *request->owned_frame);
@@ -945,11 +1002,11 @@ index 58ef2b0..c10e4d1 100644
                  }
                  const bool joined =
                      !request->owned_frame->pending_releases.empty() &&
-@@ -17612,6 +18131,22 @@ struct ProjectionResourceDestination {
+@@ -17721,6 +18245,22 @@ struct ProjectionResourceDestination {
              dispatch->release_swapchain_image == nullptr) {
              return false;
          }
-+        // DCS Control (0250): the slot's one texture. Still held by a frame
++        // DCS Control (0258): the slot's one texture. Still held by a frame
 +        // the presenter has not handed over: not taken (a runtime swapchain
 +        // gave another image here), the frame passes through. Held with
 +        // nothing outstanding, its frame was dropped (a presenter failure).
@@ -968,14 +1025,14 @@ index 58ef2b0..c10e4d1 100644
          if (image.phase != PrivateOwnershipPhase::idle &&
              !release_private_image(session, dispatch, image)) {
              return false;
-@@ -17762,14 +18297,23 @@ struct PrivateWarmFrame {
+@@ -17871,14 +18411,23 @@ struct PrivateWarmFrame {
                          (!current && slot >= generation->synthetic_slot_count)) {
                          break;
                      }
 -                    PrivateSwapchainState& image =
 +                    PrivateSwapchainState& output =
                          current ? generation->current[slot] : generation->synthetic[slot];
-+                    // DCS Control (0250): of a texture slot, the runtime
++                    // DCS Control (0258): of a texture slot, the runtime
 +                    // swapchain its first frames are copied into.
 +                    std::unique_lock<std::mutex> texture_lock;
 +                    if (output.texture) {
@@ -994,7 +1051,17 @@ index 58ef2b0..c10e4d1 100644
                              ? generation->current_images_per_slot
                              : generation->synthetic_images_per_slot;
                          if (image.phase != PrivateOwnershipPhase::idle ||
-@@ -18208,9 +18752,26 @@ void fetch_output_fence(
+@@ -18176,6 +18725,9 @@ void fetch_output_fence(
+     std::span<const ProjectionResourceMapping> mappings) {
+     for (const ProjectionResourceMapping& mapping : mappings) {
+         const auto state = find_swapchain(mapping.application_swapchain);
++        if (state && state->session && state->session->test_busy_cold) { // DCS Control (0258)
++            return true;
++        }
+         if (state && state->lazy.active) {
+             std::scoped_lock lazy_lock(state->lazy_mutex);
+             if (state->lazy.runtime == XR_NULL_HANDLE) {
+@@ -18348,9 +18900,26 @@ void fetch_output_fence(
          // synthesis is queued.
          if (state->session->d3d12_synthesis_queue) {
              std::scoped_lock gpu_lock(state->session->gpu_mutex);
@@ -1003,7 +1070,7 @@ index 58ef2b0..c10e4d1 100644
                  generation->synthesizer->synchronize_producer_queue(
 -                    runtime_queue(*state->session)));
 +                    runtime_queue(*state->session));
-+            // DCS Control (0250): a texture slot is written again on this
++            // DCS Control (0258): a texture slot is written again on this
 +            // order alone; without it nothing is.
 +            if (FAILED(ordered) && (current_image.texture || synthetic_image.texture)) {
 +                static_cast<void>(release_private_image(
@@ -1023,11 +1090,11 @@ index 58ef2b0..c10e4d1 100644
          }
  
          const std::uint32_t current_destination_index =
-@@ -18250,8 +18811,13 @@ void fetch_output_fence(
+@@ -18390,8 +18959,13 @@ void fetch_output_fence(
          // then have to cross a queue boundary to reach the runtime. Submitted
          // inline both halves are written and signalled together, and the
          // consumer-queue join for the current image is not needed at all.
-+        // DCS Control (0250): nor for a texture slot shown by the inline path,
++        // DCS Control (0258): nor for a texture slot shown by the inline path,
 +        // whose copy to the runtime (below) reads the current image now.
 +        const bool publish_textures = !release_at_handover_requested &&
 +            (current_image.texture || (request_pair && synthetic_image.texture) ||
@@ -1038,22 +1105,22 @@ index 58ef2b0..c10e4d1 100644
          // DCS Control (0031): this frame's cockpit mask (a copy queued on a
          // queue of its own; the synthesis waits for it on the GPU).
          std::shared_ptr<xrfg::D3D12CockpitMaskFrame> cockpit_mask =
-@@ -18569,6 +19135,10 @@ void fetch_output_fence(
+@@ -18724,6 +19298,10 @@ void fetch_output_fence(
              SUCCEEDED(submit_result);
          bool synthetic_released = true;
          bool current_released = true;
-+        bool published = true; // DCS Control (0250)
++        bool published = true; // DCS Control (0258)
 +        XrSwapchain published_current = XR_NULL_HANDLE;
 +        XrSwapchain published_synthetic = XR_NULL_HANDLE;
 +        XrSwapchain published_extra = XR_NULL_HANDLE;
          if (!release_at_handover) {
              if (state->session->d3d12_synthesis_queue &&
                  SUCCEEDED(submit_result)) {
-@@ -18577,6 +19147,19 @@ void fetch_output_fence(
+@@ -18732,6 +19310,19 @@ void fetch_output_fence(
                          runtime_queue(*state->session),
                          ticket));
              }
-+            // DCS Control (0250): copied to the runtime swapchains this frame
++            // DCS Control (0258): copied to the runtime swapchains this frame
 +            // names, the wait above ahead of the copies.
 +            if (publish_textures && SUCCEEDED(submit_result)) {
 +                const auto shown = [&](PrivateSwapchainState& image) {
@@ -1069,12 +1136,12 @@ index 58ef2b0..c10e4d1 100644
              if (request_pair) {
                  synthetic_released = release_private_image(
                      state->session.get(),
-@@ -18658,7 +19241,16 @@ void fetch_output_fence(
+@@ -18812,7 +19403,16 @@ void fetch_output_fence(
          if (request_extra) {
              output.extra_synthetic_handle = extra_image.handle;
          }
 -        if (current_released && synthetic_released) {
-+        if (publish_textures) { // DCS Control (0250)
++        if (publish_textures) { // DCS Control (0258)
 +            output.current_handle = published_current;
 +            if (request_pair) {
 +                output.synthetic_handle = published_synthetic;
@@ -1087,11 +1154,11 @@ index 58ef2b0..c10e4d1 100644
              // Hand the next frame the other slot, so it can release its output
              // while this one is still un-retired behind the presenter.
              generation->current_slot =
-@@ -20895,14 +21487,18 @@ void start_second_synthetic(
+@@ -21058,14 +21658,18 @@ void start_second_synthetic(
          slot->started = true;
          slot->started_at = std::chrono::steady_clock::now();
          const XrSwapchainCreateInfo info = generation.private_info;
-+        const bool textures = generation.synthetic[0].texture != nullptr; // DCS Control (0250)
++        const bool textures = generation.synthetic[0].texture != nullptr; // DCS Control (0258)
          try {
 -            slot->worker = std::thread([swapchain, slot, info]() noexcept {
 +            slot->worker = std::thread([swapchain, slot, info, textures]() noexcept {
@@ -1101,32 +1168,32 @@ index 58ef2b0..c10e4d1 100644
                  try {
                      const xrfg::vram::Scope vram_scope(xrfg::vram::Category::ring_synthetic); // 0180
                      succeeded = create_private_swapchain(swapchain, info, &created, &refusal);
-+                    if (succeeded && textures) { // DCS Control (0250): as the first slot
++                    if (succeeded && textures) { // DCS Control (0258): as the first slot
 +                        static_cast<void>(make_private_texture(*swapchain, info, created));
 +                    }
                  } catch (...) {
                      succeeded = false;
                  }
-@@ -20959,7 +21555,7 @@ void start_second_synthetic(
+@@ -21122,7 +21726,7 @@ void start_second_synthetic(
          const auto fail = [&](std::uint64_t detail, std::uint64_t which) {
              if (slot->created.state.handle != XR_NULL_HANDLE && session && session->dispatch &&
                  session->dispatch->destroy_swapchain != nullptr) {
 -                static_cast<void>(session->dispatch->destroy_swapchain(slot->created.state.handle));
-+                destroy_private_image(session->dispatch, slot->created.state); // DCS Control (0250)
++                destroy_private_image(session->dispatch, slot->created.state); // DCS Control (0258)
              }
              slot->created.state.handle = XR_NULL_HANDLE;
              slot->adopted = true;
-@@ -20992,7 +21588,7 @@ void start_second_synthetic(
+@@ -21155,7 +21759,7 @@ void start_second_synthetic(
              return fail(static_cast<std::uint32_t>(result), 3);
          }
          generation.synthetic[kSyntheticSlotCountShallow] = slot->created.state;
 -        slot->created.state.handle = XR_NULL_HANDLE;
-+        slot->created.state = {}; // DCS Control (0250): with its texture
++        slot->created.state = {}; // DCS Control (0258): with its texture
          slot->adopted = true;
          generation.synthetic_slot_count = kSyntheticSlotCountDeep;
          const auto took = std::chrono::duration_cast<std::chrono::microseconds>(
 diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
-index 2e624a1..74751e7 100644
+index 99cb5ab..75e80c6 100644
 --- a/tests/layer_call_chain.cpp
 +++ b/tests/layer_call_chain.cpp
 @@ -33,6 +33,7 @@
@@ -1137,11 +1204,11 @@ index 2e624a1..74751e7 100644
  #include <vector>
  
  namespace {
-@@ -201,6 +202,48 @@ bool g_two_layer_opaque_focus = false;
+@@ -201,6 +202,63 @@ bool g_two_layer_opaque_focus = false;
  // layers on private swapchains once composition has begun is counted
  // (g_composed_two_layer_private) and fails the run.
  bool g_two_layer_composed = false;
-+// DCS Control (0250): XRFG_TEST_TWO_LAYER_TINT=1 (with COMPOSED): the
++// DCS Control (0258): XRFG_TEST_TWO_LAYER_TINT=1 (with COMPOSED): the
 +// application fills the focus image of every frame with a red of its own
 +// (two_layer_focus_alpha, alpha 255), and the red at the middle of the focus
 +// area of every image that reaches the runtime, composed or not, is kept with
@@ -1166,6 +1233,21 @@ index 2e624a1..74751e7 100644
 +        ++g_two_layer_mode_presses;
 +    }
 +}
++// DCS Control (0258): XRFG_TEST_TWO_LAYER_REFUSE=1 (with XRFG_TEST_PRIME_BUSY):
++// every 60 application frames one is a prime the GPU is late for.
++bool g_two_layer_refuse = false;
++int g_two_layer_refuse_frames = 0;
++void two_layer_press_refuse() {
++    if (!g_two_layer_refuse || ++g_two_layer_refuse_frames % 60 != 0) {
++        return;
++    }
++    if (HANDLE busy = CreateEventW(nullptr, TRUE, FALSE,
++            (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
++        busy != nullptr) {
++        SetEvent(busy);
++        CloseHandle(busy);
++    }
++}
 +struct TwoLayerTint {
 +    float pose{};
 +    int expected{};
@@ -1186,14 +1268,14 @@ index 2e624a1..74751e7 100644
  std::atomic<int> g_two_layer_creating{0};
  std::atomic<std::uint32_t> g_two_layer_single_submitted{0};
  std::atomic<std::uint32_t> g_two_layer_single_seen{0};
-@@ -220,8 +263,12 @@ std::array<std::atomic<int>, 2> g_two_layer_side_creating{};
+@@ -220,8 +278,12 @@ std::array<std::atomic<int>, 2> g_two_layer_side_creating{};
          48U + static_cast<std::uint32_t>(std::abs(pose.orientation.y) * 8192.0F) % 160U);
  }
  [[nodiscard]] bool d3d12_image_first_alpha(
 -    ID3D12Resource* image, std::uint8_t* alpha, bool application_queue = false);
 -[[nodiscard]] bool d3d12_fill_image(ID3D12Resource* image, std::uint8_t alpha);
 +    ID3D12Resource* image, std::uint8_t* alpha, bool application_queue = false,
-+    std::uint32_t x = 0, std::uint32_t y = 0, std::uint8_t* red = nullptr); // 0250
++    std::uint32_t x = 0, std::uint32_t y = 0, std::uint8_t* red = nullptr); // 0258
 +[[nodiscard]] bool d3d12_fill_image(
 +    ID3D12Resource* image, std::uint8_t alpha, std::uint8_t red = 64);
 +void two_layer_note_tint(
@@ -1201,30 +1283,30 @@ index 2e624a1..74751e7 100644
  void two_layer_check(const XrFrameEndInfo* end_info);
  // Whether the layer under test runs the deeper pipeline. Read from the same
  // ofxr_bridge.ini the layer reads, beside the layer DLL, so the fake runtime
-@@ -2501,12 +2548,14 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
+@@ -2505,12 +2567,14 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
          const std::uint32_t call =
              g_current_acquire_calls.fetch_add(1, std::memory_order_relaxed);
          *index = call % static_cast<std::uint32_t>(g_current_swapchain_images.size());
-+        two_layer_note_handle(swapchain, static_cast<int>(*index)); // DCS Control (0250)
++        two_layer_note_handle(swapchain, static_cast<int>(*index)); // DCS Control (0258)
          return XR_SUCCESS;
      }
      if (is_synthetic_swapchain(swapchain)) {
          const std::uint32_t call =
              g_synthetic_acquire_calls.fetch_add(1, std::memory_order_relaxed);
          *index = call % static_cast<std::uint32_t>(g_synthetic_swapchain_images.size());
-+        two_layer_note_handle(swapchain, static_cast<int>(*index)); // DCS Control (0250)
++        two_layer_note_handle(swapchain, static_cast<int>(*index)); // DCS Control (0258)
          if (swapchain == g_synthetic_swapchain_right) {
              g_two_layer_synthetic_acquired[0].store(static_cast<int>(*index), std::memory_order_release);
          } else if (swapchain == g_synthetic_swapchain_right_b) {
-@@ -2561,6 +2610,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
+@@ -2565,6 +2629,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
      }
      if (is_current_swapchain(swapchain) || is_synthetic_swapchain(swapchain)) {
          const bool synthetic = is_synthetic_swapchain(swapchain);
-+        two_layer_note_handle(swapchain, -1); // DCS Control (0250)
++        two_layer_note_handle(swapchain, -1); // DCS Control (0258)
          // DCS Control (0099): the periphery image released last (4 wide).
          if (swapchain == g_current_swapchain || swapchain == g_current_swapchain_b ||
              swapchain == g_synthetic_swapchain || swapchain == g_synthetic_swapchain_b) {
-@@ -3472,7 +3522,7 @@ template <typename Record>
+@@ -3476,7 +3541,7 @@ template <typename Record>
  
  // Two layers: one frame's alpha into every slice of the application's focus
  // image (a clear, waited for), and the alpha of an image's first pixel.
@@ -1233,7 +1315,7 @@ index 2e624a1..74751e7 100644
      if (image == nullptr || !g_device || !g_queue) {
          return false;
      }
-@@ -3499,7 +3549,8 @@ template <typename Record>
+@@ -3503,7 +3568,8 @@ template <typename Record>
      view.Texture2DArray.ArraySize = description.DepthOrArraySize;
      const D3D12_CPU_DESCRIPTOR_HANDLE target = heap->GetCPUDescriptorHandleForHeapStart();
      g_device->CreateRenderTargetView(image, &view, target);
@@ -1243,7 +1325,7 @@ index 2e624a1..74751e7 100644
      list->ClearRenderTargetView(target, colour, 0, nullptr);
      if (FAILED(list->Close())) {
          return false;
-@@ -3526,7 +3577,8 @@ template <typename Record>
+@@ -3530,7 +3596,8 @@ template <typename Record>
  // own (what the check did before the bugfix round; kept for the diagnostic
  // that tells the two apart).
  [[nodiscard]] bool d3d12_image_first_alpha(
@@ -1253,11 +1335,11 @@ index 2e624a1..74751e7 100644
      if (image == nullptr || alpha == nullptr || !g_device || !g_queue) {
          return false;
      }
-@@ -3606,11 +3658,93 @@ template <typename Record>
+@@ -3610,11 +3677,93 @@ template <typename Record>
          return false;
      }
      *alpha = static_cast<const std::uint8_t*>(mapped)[3];
-+    if (red != nullptr && x < description.Width && y < description.Height) { // DCS Control (0250)
++    if (red != nullptr && x < description.Width && y < description.Height) { // DCS Control (0258)
 +        *red = static_cast<const std::uint8_t*>(mapped)[
 +            static_cast<std::size_t>(y) * footprint.Footprint.RowPitch + static_cast<std::size_t>(x) * 4U];
 +    }
@@ -1266,7 +1348,7 @@ index 2e624a1..74751e7 100644
      return true;
  }
  
-+// DCS Control (0250): the red at the middle of the focus area, of a composed
++// DCS Control (0258): the red at the middle of the focus area, of a composed
 +// image (at the periphery view's field of view) or of a focus image.
 +void two_layer_note_tint(
 +    ID3D12Resource* image, const XrCompositionLayerProjectionView& eye, bool focus_image, std::uint8_t* alpha) {
@@ -1296,7 +1378,7 @@ index 2e624a1..74751e7 100644
 +    g_two_layer_tints.push_back({eye.pose.orientation.y, two_layer_focus_alpha(eye.pose), red});
 +}
 +
-+// DCS Control (0250): the images with one pose are one application frame's:
++// DCS Control (0258): the images with one pose are one application frame's:
 +// the last of two or more is its real image and has its red exactly; every
 +// other one lies between the red of the frame before and its own.
 +[[nodiscard]] bool two_layer_judge_tint() {
@@ -1347,12 +1429,12 @@ index 2e624a1..74751e7 100644
  // Two layers: what every xrEndFrame that reaches the runtime must be. A
  // frame with projection layers has exactly two, in the application's order:
  // the periphery layer first with no flags, on the periphery swapchains, then
-@@ -3658,7 +3792,12 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
+@@ -3662,7 +3811,12 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
              g_composed_shape_wrong.fetch_add(1, std::memory_order_relaxed);
              g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
          }
 -        if (is_synthetic_swapchain(g_last_released_periphery.load(std::memory_order_acquire))) {
-+        // DCS Control (0250): see g_two_layer_textures.
++        // DCS Control (0258): see g_two_layer_textures.
 +        static std::atomic<float> composed_pose{1000.0F};
 +        const float pose = layers[0]->views[0].pose.orientation.y;
 +        const bool pose_again = composed_pose.exchange(pose) == pose;
@@ -1361,23 +1443,23 @@ index 2e624a1..74751e7 100644
              g_composed_synthetics.fetch_add(1, std::memory_order_relaxed);
              g_two_layer_synthetics.fetch_add(1, std::memory_order_relaxed);
          }
-@@ -3666,6 +3805,11 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
+@@ -3670,6 +3824,11 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
          // (through the runtime's queue, which the composition was put on).
          const int index = g_composed_released.load(std::memory_order_acquire);
          std::uint8_t alpha = 0;
 +        if (g_two_layer_tint && index >= 0 && index < 3 &&
-+            GetCurrentThreadId() != g_test_application_thread_id) { // DCS Control (0250)
++            GetCurrentThreadId() != g_test_application_thread_id) { // DCS Control (0258)
 +            two_layer_note_tint(
 +                g_composed_images[static_cast<std::size_t>(index)].Get(), layers[0]->views[0], false, &alpha);
 +        }
          if (index >= 0 && index < 3 && GetCurrentThreadId() != g_test_application_thread_id &&
              d3d12_image_first_alpha(g_composed_images[static_cast<std::size_t>(index)].Get(), &alpha)) {
              g_composed_alpha_checked.fetch_add(1, std::memory_order_relaxed);
-@@ -3725,6 +3869,23 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
+@@ -3729,6 +3888,23 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
          g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
          return;
      }
-+    // DCS Control (0250): and the two layers' focus image, on the presenter's thread.
++    // DCS Control (0258): and the two layers' focus image, on the presenter's thread.
 +    if (g_two_layer_tint && focus_kind > 0 && GetCurrentThreadId() != g_test_application_thread_id) {
 +        const std::array<const std::array<ComPtr<ID3D12Resource>, 3>*, 5> images{nullptr,
 +            &g_current_swapchain_right_images, &g_current_swapchain_right_b_images,
@@ -1397,22 +1479,23 @@ index 2e624a1..74751e7 100644
      // DCS Control (0099): the two layers on private swapchains, not composed.
      if (g_two_layer_composed && periphery_kind > 0) {
          (g_composed_frames.load(std::memory_order_relaxed) != 0 ? g_composed_two_layer_private
-@@ -4039,6 +4200,9 @@ int main(int argc, char** argv) {
+@@ -4043,6 +4219,10 @@ int main(int argc, char** argv) {
              GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS", nullptr, 0) != 0; // 0094
          g_two_layer_composed =
              GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_COMPOSED", nullptr, 0) != 0; // 0099
-+        g_two_layer_tint = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TINT", nullptr, 0) != 0; // 0250
-+        g_two_layer_textures = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TEXTURES", nullptr, 0) != 0; // 0250
++        g_two_layer_tint = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TINT", nullptr, 0) != 0; // 0258
++        g_two_layer_textures = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TEXTURES", nullptr, 0) != 0; // 0258
 +        g_two_layer_alpha = g_two_layer_alpha && !g_two_layer_tint;
++        g_two_layer_refuse = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REFUSE", nullptr, 0) != 0; // 0258
          {
              char refusals[16]{};
              if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
-@@ -4097,7 +4261,12 @@ int main(int argc, char** argv) {
+@@ -4101,7 +4281,12 @@ int main(int argc, char** argv) {
                    << "composed frame " << g_composed_two_layer_before.load() << ", after it "
                    << g_composed_two_layer_private.load() << "; refusals asked " << g_composed_refusals_expected
                    << ", composed frames after a two-layer one " << g_composed_after_two_layer.load() << '\n';
 -        if (result != EXIT_SUCCESS) {
-+        // DCS Control (0250): the tint cases are judged on the images alone; the
++        // DCS Control (0258): the tint cases are judged on the images alone; the
 +        // scenario's own verdict is one of pacing.
 +        if (g_two_layer_tint && result != EXIT_SUCCESS) {
 +            std::cout << "two layers: the scenario's own verdict " << result << " (pacing, not judged here)\n";
@@ -1421,18 +1504,18 @@ index 2e624a1..74751e7 100644
              return result;
          }
          // DCS Control (0101): with refusals, their frames (and repeats of them)
-@@ -4114,6 +4283,10 @@ int main(int argc, char** argv) {
+@@ -4118,6 +4303,10 @@ int main(int argc, char** argv) {
              std::cerr << "two layers composed: validation failed\n";
              return EXIT_FAILURE;
          }
-+        if (g_two_layer_tint && !two_layer_judge_tint()) { // DCS Control (0250)
++        if (g_two_layer_tint && !two_layer_judge_tint()) { // DCS Control (0258)
 +            std::cerr << "two layers composed: an image that is not its frame's\n";
 +            return EXIT_FAILURE;
 +        }
          return EXIT_SUCCESS;
      }
      if (g_two_layer_single && g_two_layer_single_submitted.load() == 0) {
-@@ -4485,6 +4658,14 @@ int call_chain_main(int argc, char** argv) {
+@@ -4490,6 +4679,14 @@ int call_chain_main(int argc, char** argv) {
          std::cerr << "LoadLibrary failed: " << GetLastError() << '\n';
          return EXIT_FAILURE;
      }
@@ -1447,41 +1530,42 @@ index 2e624a1..74751e7 100644
  
      const auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderApiLayerInterface>(
          GetProcAddress(module, "xrNegotiateLoaderApiLayerInterface"));
-@@ -5338,6 +5519,7 @@ int call_chain_main(int argc, char** argv) {
+@@ -5343,6 +5540,8 @@ int call_chain_main(int argc, char** argv) {
                          kTwoLayerUnfilledAngle, -kTwoLayerUnfilledAngle};
                  }
              }
-+            two_layer_press_mode(); // 0250
++            two_layer_press_mode(); // 0258
++            two_layer_press_refuse(); // 0258
              std::uint32_t focus_index = 0;
              const auto focus_started = std::chrono::steady_clock::now();
              if (XR_FAILED(acquire_image(two_layer_focus, &acquire_info, &focus_index)) ||
-@@ -5345,6 +5527,9 @@ int call_chain_main(int argc, char** argv) {
+@@ -5350,6 +5549,9 @@ int call_chain_main(int argc, char** argv) {
                  (g_two_layer_alpha && focus_index < g_application_swapchain_right_images.size() &&
                      !d3d12_fill_image(g_application_swapchain_right_images[focus_index].Get(),
                          two_layer_focus_alpha(projection_views[0].pose))) ||
-+                (g_two_layer_tint && focus_index < g_application_swapchain_right_images.size() && // 0250
++                (g_two_layer_tint && focus_index < g_application_swapchain_right_images.size() && // 0258
 +                    !d3d12_fill_image(g_application_swapchain_right_images[focus_index].Get(), 255,
 +                        two_layer_focus_alpha(projection_views[0].pose))) ||
                  XR_FAILED(release_image(two_layer_focus, &release_info))) {
                  std::cerr << "two layers: the focus image could not be handed over\n";
                  return false;
 diff --git a/tests/layer_two_layers.cmake b/tests/layer_two_layers.cmake
-index d9552d0..9ff118d 100644
+index d9552d0..357d0b3 100644
 --- a/tests/layer_two_layers.cmake
 +++ b/tests/layer_two_layers.cmake
 @@ -50,6 +50,7 @@ if(TWO)
      endif()
  endif()
  if(DEFINED EXTRA_KEYS)
-+    string(REPLACE "," ";" EXTRA_KEYS "${EXTRA_KEYS}") # or separated by commas (0250)
++    string(REPLACE "," ";" EXTRA_KEYS "${EXTRA_KEYS}") # or separated by commas (0258)
      foreach(extra_key IN LISTS EXTRA_KEYS)
          string(APPEND added "${extra_key}\n")
      endforeach()
-@@ -77,6 +78,23 @@ endif()
+@@ -77,6 +78,33 @@ endif()
  if(DEFINED REFUSALS)
      set(ENV{XRFG_TEST_FOVEATED_COMPOSE_REFUSALS} "${REFUSALS}")
  endif()
-+# DCS Control (0250): TINT=1, every frame's focus image has a colour of its
++# DCS Control (0258): TINT=1, every frame's focus image has a colour of its
 +# own and every image shown is judged by it. TEXTURES=1, with
 +# `private_ring_textures=1` in EXTRA_KEYS: the rings are the layer's textures
 +# (judged on the foveated_mode results 7-10 below). FALLBACK_IDLE_MS: how soon
@@ -1498,10 +1582,20 @@ index d9552d0..9ff118d 100644
 +if(DEFINED FALLBACK_IDLE_MS)
 +    set(ENV{XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS} "${FALLBACK_IDLE_MS}")
 +endif()
++# DCS Control (0258): REFUSE_US=<us>, every 60th application frame is a prime
++# the GPU is that late for, and cold_busy_wait_us (0256) takes every frame.
++if(DEFINED REFUSE_US)
++    set(ENV{XRFG_TEST_TWO_LAYER_REFUSE} "1")
++    set(ENV{XRFG_TEST_PRIME_BUSY} "${REFUSE_US}")
++    set(ENV{XRFG_TEST_BUSY_COLD} "1")
++endif()
++if(DEFINED HOLD_WAKE_LATE)
++    set(ENV{XRFG_TEST_HOLD_WAKE_LATE} "${HOLD_WAKE_LATE}") # triple_depth_keep (0257)
++endif()
  if(DEFINED SINGLE_SLOW_MS)
      set(ENV{XRFG_TEST_TWO_LAYER_SINGLE} "1")
      set(ENV{XRFG_TEST_SLOW_PRIVATE_CREATE_MS} "${SINGLE_SLOW_MS}")
-@@ -111,6 +129,10 @@ set(single_off 0)
+@@ -111,6 +139,10 @@ set(single_off 0)
  set(single_refused 0)
  set(single_made 0)
  set(single_passing 0)
@@ -1512,12 +1606,12 @@ index d9552d0..9ff118d 100644
  foreach(line IN LISTS mode_lines)
      if(line MATCHES " op=foveated_mode result=1 ")
          math(EXPR active "${active} + 1")
-@@ -137,6 +159,14 @@ foreach(line IN LISTS mode_lines)
+@@ -137,6 +169,14 @@ foreach(line IN LISTS mode_lines)
          else()
              math(EXPR single_refused "${single_refused} + 1")
          endif()
 +    elseif(line MATCHES " op=foveated_mode result=7 ")
-+        math(EXPR textures_made "${textures_made} + 1") # 0250
++        math(EXPR textures_made "${textures_made} + 1") # 0258
 +    elseif(line MATCHES " op=foveated_mode result=8 .* b=([01]) ")
 +        math(EXPR textures_again "${textures_again} + ${CMAKE_MATCH_1}")
 +    elseif(line MATCHES " op=foveated_mode result=9 ")
@@ -1527,11 +1621,11 @@ index d9552d0..9ff118d 100644
      elseif(line MATCHES " op=foveated_mode result=6 ")
          # 0099: the composition's GPU time.
      else()
-@@ -176,6 +206,21 @@ elseif(NOT single_on EQUAL 0 OR NOT single_made EQUAL 0)
+@@ -176,6 +216,56 @@ elseif(NOT single_on EQUAL 0 OR NOT single_made EQUAL 0)
  endif()
  message(STATUS "Two layers '${scenario}': single layer on ${single_on}, off ${single_off}, made ${single_made}")
  
-+# DCS Control (0250): two swapchains of three slots at least, none refused;
++# DCS Control (0258): two swapchains of three slots at least, none refused;
 +# with FALLBACK_IDLE_MS every runtime swapchain beside them given back, and
 +# made again where a composition was refused after that (REFUSALS).
 +message(STATUS "Two layers '${scenario}': textures ${textures_made}, runtime swapchains given back "
@@ -1544,6 +1638,41 @@ index d9552d0..9ff118d 100644
 +    endif()
 +elseif(NOT textures_made EQUAL 0 OR NOT textures_back EQUAL 0)
 +    message(FATAL_ERROR "private ring textures without the key: ${mode_lines}")
++endif()
++
++# DCS Control (0258): the primes refused (synthesis_busy result=1, flag 8) or
++# kept by the wait (2, flags 8 and 16), and by which check: 1 the destination, 4
++# the work slots, the only one for a texture.
++if(DEFINED REFUSE_US)
++    file(STRINGS "${flight_log}" busy_lines REGEX " op=synthesis_busy result=[12] ")
++    set(primes_refused 0)
++    set(primes_kept 0)
++    set(primes_by_destination 0)
++    foreach(line IN LISTS busy_lines)
++        if(line MATCHES " result=([12]) .* b=([0-9]+)")
++            set(busy_result ${CMAKE_MATCH_1})
++            math(EXPR busy_check "${CMAKE_MATCH_2} & 255")
++            math(EXPR busy_prime "(${CMAKE_MATCH_2} >> 8) & 8")
++            if(busy_prime)
++                if(busy_result EQUAL 1)
++                    math(EXPR primes_refused "${primes_refused} + 1")
++                else()
++                    math(EXPR primes_kept "${primes_kept} + 1")
++                endif()
++                if(busy_check EQUAL 1)
++                    math(EXPR primes_by_destination "${primes_by_destination} + 1")
++                endif()
++            endif()
++        endif()
++    endforeach()
++    message(STATUS "Two layers '${scenario}': primes refused ${primes_refused}, kept by the wait ${primes_kept}, "
++        "by the destination ${primes_by_destination}")
++    if((DEFINED EXPECT_KEPT AND primes_kept LESS 4) OR
++       (NOT DEFINED EXPECT_KEPT AND (primes_refused LESS 4 OR
++        (NOT primes_kept EQUAL 0 AND NOT "${EXTRA_KEYS}" MATCHES "cold_busy_wait_us"))) OR
++       (DEFINED TEXTURES AND NOT primes_by_destination EQUAL 0))
++        message(FATAL_ERROR "refused primes: ${busy_lines}")
++    endif()
 +endif()
 +
  if(DEFINED ROLES)

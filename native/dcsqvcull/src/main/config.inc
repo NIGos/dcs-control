@@ -141,6 +141,7 @@ struct Config {
   int cascadeCacheMaxAge = 4;            // [Shadows] CascadeCacheMaxAge: frames one capture may serve (1 = refresh every frame)
   int cascadeCacheMarginPct = 3;         // [Shadows] CascadeCacheMarginPct: window margin per side, percent of DCS's cascade extent
   int cascadeCacheVerify = 0;            // [Shadows] CascadeCacheVerify: compare every Nth reuse with a full redraw (test only; 0 = off)
+  bool cascadeCacheNear = false;         // [Shadows] CascadeCacheNear (live; acts only with CascadeCache=1): reuse while the sun moved less than 1/256 shadow texel since the capture. NOT exact: tree sway and turning / swinging scenery parts in far shadows can be up to MaxAge frames old
   bool suiteCascadeCacheTiming = false;  // [Suite] CascadeCacheTiming (cascade_cache.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
   uint32_t chainFast = 7;                // [D3D] ChainFast (chain_fast.h, R34: shorter culling chains; bit 0 calcoffsets, bit 1 calccounters, bit 2 airflow offsets; default 7; 0 = off, nothing installed)
   bool suiteChainFastTiming = false;     // [Suite] ChainFastTiming (chain_fast.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
@@ -361,6 +362,14 @@ struct Config {
   // (notes/empty-items-flight.md). EmptyItemSkipAhead: seconds of the way ahead a list is proven for (3-60, 15).
   bool emptyItemSkipFlight = false;
   int emptyItemSkipAhead = 15;
+  // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
+  bool emptyItemSkipView = false;
+  // [D3D] LateDrawRuns (late_run.h, live): model and glass draws of the transparent passes without the state calls that
+  // repeat the last draw's (same image): 0 = nothing installed, 1 = on, 2 = count only. LateDrawRunsVerify: one short Apply
+  // in N compared with DCS's (0 = never, else 1-100000, 1024). LateDrawRunsLogSec (2-600, 10).
+  int lateDrawRuns = 0;
+  int lateDrawRunsVerify = 1024;
+  int lateDrawRunsLogSec = 10;
   // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;
@@ -641,9 +650,10 @@ std::atomic<uint32_t> g_smallRtOff{kRtLeanOffDefault & kSr2All};  // until the f
 inline bool SmallRt(uint32_t bit) { return (g_smallRtOff.load(std::memory_order_relaxed) & bit) == 0; }
 inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | kSr2All | kSr3All | kSr4All), std::memory_order_relaxed); }
 // Small payload savings (2026-12-14, artifacts\fable-audit-2026-12-07\audit-2026-12-14\PAYLOAD-BY-PASS.md): one key for
-// the set, [D3D] PayloadLean (0 = the old code, the default; 1 = every part in kPlAll, 2 = those and kPlOneCheck; live). No part changes a D3D11
+// the set, [D3D] PayloadLean (0 = the old code, the default; 1 = every part in kPlAll, 2 = those and kPlOneCheck, 3 = every
+// part below; 256 + bits = just these parts, to find one that misbehaves; live). No part changes a D3D11
 // call or a value a decision reads, and each may be switched while its code runs (test/payload_lean_test.h runs each
-// against the old code). The bits are not a key: the tests and benches set them one by one, and a part whose bench costs
+// against the old code). The tests and benches set the bits one by one, and a part whose bench costs
 // more than it saves leaves kPlAll.
 //   1 kPlBusy      fixation_depth.h HookBusy: the threads inside the upload / draw / map / state hooks counted on
 //                  per-thread lanes (busy_lanes.h) instead of two locked adds per call
@@ -655,10 +665,15 @@ inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | k
 //  16 kPlOneCheck  gb_rec.h SegmentEntry: a recorded segment's textures are checked once before its list instead of three
 //                  times (the last check, the one that decides, stays; what it finds DCS draws). Not in kPlAll: PayloadLean=2 is kPlAll with it,
 //                  so a flight of 1 measures what it always did
-enum : uint32_t { kPlBusy = 1, kPlPrefetch = 2, kPlObserver = 4, kPlEvents = 8, kPlAll = 15, kPlOneCheck = 16 };
+//  32 kPlGuard     empty_item_guard.h InHook: the threads inside the hooks of DCS's buffer classes counted on per-thread lanes, as kPlBusy
+enum : uint32_t { kPlBusy = 1, kPlPrefetch = 2, kPlObserver = 4, kPlEvents = 8, kPlAll = 15, kPlOneCheck = 16, kPlGuard = 32, kPlSet3 = 63 };
 std::atomic<uint32_t> g_payloadLean{0};
 inline bool PayloadLean(uint32_t bit) { return (g_payloadLean.load(std::memory_order_relaxed) & bit) != 0; }
-inline void SetPayloadLean(uint32_t bits) { g_payloadLean.store(bits & (kPlAll | kPlOneCheck), std::memory_order_relaxed); }
+inline void SetPayloadLean(uint32_t bits) { g_payloadLean.store(bits & kPlSet3, std::memory_order_relaxed); }
+// The key's value -> the parts.
+constexpr uint32_t PayloadLeanBits(int key) {
+  return key >= 256 ? static_cast<uint32_t>(key) & kPlSet3 : key >= 3 ? kPlSet3 : key == 2 ? kPlAll | kPlOneCheck : key == 1 ? kPlAll : 0u;
+}
 // Small RT 2's scope timers ([D3D] SmallRt2Timing). Render-thread scopes: one writer, a plain load and store (Bump).
 namespace srt2 {
 std::atomic<bool> g_timing{false};

@@ -6690,6 +6690,7 @@ void MaskReplayEndSeh() {
     MaskReplayEnd();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_mkBroken = true;
+    d3ds::OmTouched();  // what is bound now is not known: nothing kept across it (late_run.h)
     MaskFailLog("off for the session: a fault while putting DCS's state back after a mask replay");
     MaskSavedDropSeh();  // what the restore did not reach: released, not leaked
   }

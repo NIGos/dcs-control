@@ -282,6 +282,7 @@ void LoadConfig(bool initial) {
   c.cascadeCacheMaxAge = (std::max)(1, (std::min)(64, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheMaxAge", 4, ini.c_str()))));
   c.cascadeCacheMarginPct = (std::max)(0, (std::min)(25, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheMarginPct", 3, ini.c_str()))));
   c.cascadeCacheVerify = (std::max)(0, (std::min)(10000, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheVerify", 0, ini.c_str()))));
+  c.cascadeCacheNear = GetPrivateProfileIntW(L"Shadows", L"CascadeCacheNear", 0, ini.c_str()) != 0;
   c.suiteCascadeCacheTiming = GetPrivateProfileIntW(L"Suite", L"CascadeCacheTiming", 0, ini.c_str()) != 0;
   c.chainFast = qvini::Mask(L"D3D", L"ChainFast", 7, 0x7, ini.c_str());  // decimal or 0x hex
   c.suiteChainFastTiming = GetPrivateProfileIntW(L"Suite", L"ChainFastTiming", 0, ini.c_str()) != 0;
@@ -576,6 +577,11 @@ void LoadConfig(bool initial) {
   c.emptyItemSkipLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipLogSec", 10, ini.c_str()))));
   c.emptyItemSkipFlight = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipFlight", 0, ini.c_str()) == 1;  // notes/empty-items-flight.md
   c.emptyItemSkipAhead = (std::max)(3, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipAhead", 15, ini.c_str()))));
+  c.emptyItemSkipView = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipView", 0, ini.c_str()) == 1;  // notes/empty-items-view.md
+  c.lateDrawRuns = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRuns", 0, ini.c_str()));  // late_run.h
+  if (c.lateDrawRuns < 0 || c.lateDrawRuns > 2) c.lateDrawRuns = 0;
+  c.lateDrawRunsVerify = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRunsVerify", 1024, ini.c_str()))));
+  c.lateDrawRunsLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRunsLogSec", 10, ini.c_str()))));
   c.computeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCull", 0, ini.c_str())) == 1 ? 1 : 0;  // the observer (compute_cull_observe.h)
   c.computeCullLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullLogSec", 10, ini.c_str()))));
   {  // Field instruments of the Fable audit (main/diag.inc): measure only.
@@ -726,7 +732,7 @@ void LoadConfig(bool initial) {
     c.treesByLimitPinnedMarginMs = (std::max)(0.0, (std::min)(20.0, ReadDouble(L"D3D", L"TreesByLimitPinnedMarginMs", 0.5, ini)));
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
     c.billboardFastReject = clampInt(L"D3D", L"BillboardFastReject", 1, 0, 1);  // audit 2026-12-14 O2 (vb_spread.h)
-    c.payloadLean = clampInt(L"D3D", L"PayloadLean", 0, 0, 2);  // small payload savings, one set (config.inc kPl*)
+    c.payloadLean = clampInt(L"D3D", L"PayloadLean", 0, 0, 256 + kPlSet3);  // small payload savings, one set (config.inc kPl*)
     // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there
     c.billboardPinAtCreation = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPinAtCreation", 0, ini.c_str()));
     c.cockpitIpdLearnSparse = clampInt(L"D3D", L"CockpitIpdLearnSparse", 0, 0, 1) != 0;  // extended IPD dormancy

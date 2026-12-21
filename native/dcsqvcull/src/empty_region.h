@@ -88,7 +88,8 @@ struct Tests {
 };
 
 // empty_oracle.h EvalRec with the region's slack. Same structure, comment per difference.
-inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const Block& blk, const Rec& r, Result& out,
+template <class Out>
+inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const Block& blk, const Rec& r, Out& out,
                           Tests use = {}) {
   ++out.recs;
   if (r.type < 0 || static_cast<size_t>(r.type) >= t.nObj) return;
@@ -97,10 +98,7 @@ inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const 
   if (r.bad || !std::isfinite(c.factor) || c.factor <= 0) {
     ++out.recsPassed;
     eoracle::MarkAllLods(t, r.type, out);
-    if (o.subCount > 0) {
-      if (out.parent.size() <= static_cast<size_t>(r.type)) out.parent.resize(r.type + 1, 0);
-      out.parent[r.type] = 1;
-    }
+    if (o.subCount > 0) out.MarkParent(r.type);
     return;
   }
   double lo[3], hi[3], mag = 0;
@@ -209,10 +207,7 @@ inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const 
     const double rq = static_cast<double>(o.objRadius) / cLo;
     const double rqMin = static_cast<double>(o.objRadius) / cHi;
     const double qq = qMin - (std::max)(rq, rqMin);
-    if (!std::isfinite(qq) || !(qq - std::fabs(qq) * eoracle::kRel - eoracle::kAbs >= o.subMaxDist)) {
-      if (out.parent.size() <= static_cast<size_t>(r.type)) out.parent.resize(r.type + 1, 0);
-      out.parent[r.type] = 1;
-    }
+    if (!std::isfinite(qq) || !(qq - std::fabs(qq) * eoracle::kRel - eoracle::kAbs >= o.subMaxDist)) out.MarkParent(r.type);
   }
 }
 

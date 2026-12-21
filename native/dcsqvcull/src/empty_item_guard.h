@@ -70,7 +70,7 @@ constexpr int32_t kUnknownType = INT32_MIN;
 SRWLOCK g_lock = SRWLOCK_INIT;
 std::atomic<bool> g_live{false};            // between Begin and the end of the hooks
 std::atomic<uint32_t> g_req{0}, g_gen{0};   // asked for by the worker; begun by the render thread
-std::atomic<int> g_inHook{0};
+qvbusy::InFlight g_inHook;                  // busy_lanes.h: two locked adds per call, or with [D3D] PayloadLean (kPlGuard) this thread's lane
 std::atomic<uint64_t> g_passes{0};          // calls of the three hooks (a lost count under two threads does not matter)
 std::atomic<bool> g_hooked{false};
 // under g_lock
@@ -87,6 +87,7 @@ std::unordered_map<uint32_t, New> g_new;
 constexpr size_t kNewMax = 4096, kJudgeMost = 64;  // of them judged at once
 uint64_t g_newSeq = 0;
 std::vector<uint32_t> g_fits;               // a bit for each block of them that the proof covers
+std::vector<uint32_t> g_fitsView;           // ... and that the list's view part covers too (empty_item_view.h); cleared wherever g_fits is
 std::atomic<uint64_t> g_listId{0};          // the list in use ([D3D] EmptyItemSkip's own id; 0 for the measurement's one list): g_fits belongs to it
 std::atomic<bool> g_adoptReq{false};        // another list was taken: g_fits and the judgments go (TakeAdopted, under the lock)
 std::string g_broken;
@@ -161,6 +162,7 @@ void MarkBlocks(uint64_t a, uint64_t b) {  // [a, b)
     if (i >> 5 >= g_bad.size()) return Break("a write past the blocks");
     g_bad[i >> 5] |= 1u << (i & 31);
     if (i >> 5 < g_fits.size()) g_fits[i >> 5] &= ~(1u << (i & 31));
+    if (i >> 5 < g_fitsView.size()) g_fitsView[i >> 5] &= ~(1u << (i & 31));
   }
   c_blocks.fetch_add(b - a, std::memory_order_relaxed);
 }
@@ -223,9 +225,10 @@ void Wrote(ID3D11Buffer* b, uint32_t off, const void* data, int32_t size) {
 // ---------------------------------------------------------------------------
 // The hooks (vtable slots; DCS's function is always called)
 // ---------------------------------------------------------------------------
+// Both who wait on the count write first what a hook reads after it counted itself in (busy_lanes.h's order): Uninstall g_live, Adopt the keys.
 struct InHook {
-  InHook() { g_inHook.fetch_add(1), g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
-  ~InHook() { g_inHook.fetch_sub(1); }
+  qvbusy::Scope in;
+  InHook() : in(g_inHook, PayloadLean(kPlGuard)) { g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 };
 thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynamic buffer's maps itself, and both end in D3D's
 struct InUpdate {
@@ -333,7 +336,7 @@ bool Uninstall(int waitMs) {  // false: a call is still inside
   g_hooked = false, g_live = false;
   for (SlotHook& s : g_slots)
     if (s.slot && s.orig) UnhookSlot(s.slot, s.orig), s.slot = nullptr;
-  for (int i = 0; g_inHook.load(); ++i) {
+  for (int i = 0; g_inHook.Count(); ++i) {
     if (i >= waitMs) return false;
     Sleep(1);
   }
@@ -425,7 +428,7 @@ void Clear() {  // under g_lock
   for (ID3D11Buffer*& b : g_old) Drop(b);
   for (Up* u : {&g_list, &g_cb10, &g_cb11}) Drop(u->buf), *u = Up{};
   for (Objs& o : g_objs) Drop(o.buf);
-  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_fits.clear();
+  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_fits.clear(), g_fitsView.clear();
   g_haveCam = false, g_main = nullptr, g_listSeen = 0;
 }
 std::atomic<uint64_t> g_before{0};  // blocks and tables written to under the watch that ended with the last Begin; one more when that had broken off
@@ -463,7 +466,7 @@ void Adopted(uint64_t id) {
 }
 void TakeAdopted() {  // under the lock
   if (!g_adoptReq.exchange(false)) return;
-  g_fits.clear();
+  g_fits.clear(), g_fitsView.clear();
   for (auto& e : g_new) e.second.judged = 0;
 }
 void Judge(const eilist::List& l) {
@@ -477,6 +480,7 @@ void Judge(const eilist::List& l) {
   }
   for (const auto& e : todo) {
     const bool ok = eilist::Fits(l, e.second.blk, e.second.w.data(), e.second.w.size());
+    const bool view = ok && eilist::FitsView(l, e.second.blk, e.second.w.data(), e.second.w.size());
     Lock lock;
     const auto it = g_new.find(e.first);
     if (it == g_new.end() || it->second.ver != e.second.ver || l.gen != g_gen.load() || l.id != g_listId.load()) continue;
@@ -484,6 +488,9 @@ void Judge(const eilist::List& l) {
     if (!ok) continue;
     if (g_fits.size() <= e.first >> 5) g_fits.resize((e.first >> 5) + 1, 0);
     g_fits[e.first >> 5] |= 1u << (e.first & 31);
+    if (!view) continue;
+    if (g_fitsView.size() <= e.first >> 5) g_fitsView.resize((e.first >> 5) + 1, 0);
+    g_fitsView[e.first >> 5] |= 1u << (e.first & 31);
   }
 }
 void Mission() {  // DCS's objects are released: so are these
@@ -525,7 +532,7 @@ void Adopt(Role r, ID3D11Buffer* b) {
   g_seen += std::string(g_seen.empty() ? "" : ", ") + kRoleNames[r] + is;
   if (r == kInst) g_bad.assign((static_cast<size_t>(d.ByteWidth / 4096) + 63) / 32, 0);
   Keys();
-  if (g_inHook.load()) Break("an upload of another thread ran while a buffer was taken");  // it may not have seen the new key
+  if (g_inHook.Count()) Break("an upload of another thread ran while a buffer was taken");  // it may not have seen the new key
 }
 void Learn(Up& u, ID3D11Buffer* b) {
   if (u.buf == b) return;
@@ -545,7 +552,7 @@ struct Chain {  // what a chain starts from, as DCS uploaded it
   const uint32_t* list = nullptr;
   size_t n = 0;
   const std::vector<uint8_t>*cb10 = nullptr, *cb11 = nullptr;
-  const std::vector<uint32_t>*bad = nullptr, *fits = nullptr;
+  const std::vector<uint32_t>*bad = nullptr, *fits = nullptr, *fitsView = nullptr;
 };
 // The Parse is about to run over x blocks. cb: b10, b11. use(Chain) is called with the lock held: an upload of another thread waits.
 template <class F>
@@ -559,7 +566,7 @@ void OnParse(uint64_t frame, uint32_t x, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3
   g_frame = frame;
   Adopt(kInst, t7), Adopt(kObj, t3), Adopt(kLod, t4), Adopt(kBlk, t8);
   Learn(g_list, t9), Learn(g_cb10, cb[0]), Learn(g_cb11, cb[1]);
-  c.gen = g_gen.load(), c.cb10 = &g_cb10.bytes, c.cb11 = &g_cb11.bytes, c.bad = &g_bad, c.fits = &g_fits;
+  c.gen = g_gen.load(), c.cb10 = &g_cb10.bytes, c.cb11 = &g_cb11.bytes, c.bad = &g_bad, c.fits = &g_fits, c.fitsView = &g_fitsView;
   const bool fresh = g_list.ok && g_list.seq > g_listSeen && g_list.bytes.size() >= static_cast<size_t>(x) * 4;
   g_listSeen = g_seq;
   g_haveCam = g_cb10.ok && g_cb11.ok && eoracle::CamFrom(g_cb10.bytes.data(), g_cb10.bytes.size(), g_cb11.bytes.data(), g_cb11.bytes.size(), g_cam);
@@ -572,7 +579,8 @@ inline bool SameCam(const eoracle::Cam& a, const eoracle::Cam& b) {
          a.rtLights == b.rtLights;
 }
 // Another producer of the same chain: its groups of 128 objects, stride and first element of its list (t7). l: null while only recordings are made.
-eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l) {
+// view: set to false when one of its objects could fill a place of the list's view part.
+eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l, bool* view = nullptr) {
   if (!g_live.load()) return eilist::kTables;
   Lock lock;
   if (!g_live.load() || !g_broken.empty()) return eilist::kTables;
@@ -595,8 +603,10 @@ eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3,
     o->used = g_frame, o->fresh = false;
     if (!o->ok || x > (o->n + 127) / 128) return eilist::kProducer;  // its content was not seen yet, or it reads past the last upload
     if (l)
-      for (int32_t t : o->types)
+      for (int32_t t : o->types) {
         if (t == kUnknownType || (t >= 0 && !l->Harmless(static_cast<uint32_t>(t)))) return eilist::kProducer;
+        if (view && t >= 0 && !l->view.Harmless(static_cast<uint32_t>(t))) *view = false;
+      }
   } else if (stride != 32) return eilist::kProducer;  // a shape nobody has read
   else if (l && !(l->roles & eilist::kGroundSeen)) return eilist::kProducer;  // the recordings had none: nothing is proven of it
   if (first) return eilist::kProducer;
@@ -607,12 +617,15 @@ eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3,
   return g_broken.empty() ? eilist::kOk : eilist::kTables;
 }
 // Objects uploaded whose dispatch was not seen, and which the list does not know as harmless: that dispatch may have gone past the hook.
-bool Unjudged(const eilist::List& l) {
+bool Unjudged(const eilist::List& l, bool* view = nullptr) {  // view: as OnAux
   Lock lock;
+  const auto look = [&](int32_t t) { if (view && t >= 0 && !l.view.Harmless(static_cast<uint32_t>(t))) *view = false; };
   const auto harm = [&](int32_t t) { return t == kUnknownType || (t >= 0 && !l.Harmless(static_cast<uint32_t>(t))); };
   if (std::any_of(g_past.begin(), g_past.end(), harm)) return true;
+  std::for_each(g_past.begin(), g_past.end(), look);
   for (const Objs& o : g_objs) {
     if (!o.fresh) continue;
+    std::for_each(o.types.begin(), o.types.end(), look);
     if (!o.ok || std::any_of(o.types.begin(), o.types.end(), harm)) return true;
   }
   return false;

@@ -1,0 +1,6 @@
+{
+  "how": "The one lever of the six-core start (fly-r12-levers.ps1 -Cores 6): both recorders off against on, as the app has them. Form: night-1221-levers.json.",
+  "levers": [
+    { "name": "recorders", "scene": "heavy", "off": { "Model/ShadowRecorder": "0", "Model/GBufferRecorder": "0" }, "on": { "Model/ShadowRecorder": "1", "Model/GBufferRecorder": "1" }, "minutes": 9, "warmSec": 10 }
+  ]
+}

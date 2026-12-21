@@ -1,0 +1,461 @@
+A refused frame waits a few ms instead of a 190 ms stall (DCS Control, 2026-12-21). Live keys, both 0 (off).
+
+A frame refused as busy goes down as the application's own. When its lazy runtime swapchains were given back
+(lazy_runtime_reclaim_ms) they are made again inside the application's xrEndFrame: 187-193 ms in all 15 cases of two
+soaks, each time with the GPU 21-23.4 ms into work it ends after 20-25 ms.
+
+1. cold_busy_wait_us (0-10000): while a swapchain the frame names has no runtime swapchain, a refused prime or pair
+   waits for that fence up to the bound, one budget per frame (0145's wait, timer and budget). No VRAM, whatever the
+   reclaim time. Out of time: the old way.
+2. prime_busy_wait_us (0-10000): the same for a refused prime at any time.
+synthesis_busy flag 16: the first case. live_settings result=256 and 257. With both 0 nothing is asked or waited for.
+Tests: pair_busy_tests; xrfg_layer_prime_busy (WARP): given back and made again without the key, kept with it, given up
+at the bound with a GPU too late.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b5b70da..0532a08 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2135,6 +2135,18 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/layer-busy-prime"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_busy_prime.cmake")
+         set_tests_properties(xrfg_layer_busy_prime PROPERTIES TIMEOUT 120)
++        # DCS Control (0255, 0256): a prime refused because the GPU is late:
++        # said in the flight log, and kept by `[ofxr] cold_busy_wait_us` when
++        # the runtime swapchain was given back, or `prime_busy_wait_us`.
++        add_test(
++            NAME xrfg_layer_prime_busy
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge_logging.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/layer-prime-busy"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_prime_busy.cmake")
++        set_tests_properties(xrfg_layer_prime_busy PROPERTIES TIMEOUT 300)
+ 
+         # DCS VR Control (0008): lazy runtime swapchains are the default; the
+         # bridge's own runtime swapchains (`lazy_runtime_swapchains=0`) keep
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 2158b93..404fea9 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1035,7 +1035,8 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // 0 none any more when asked again), flags in bits 8-15 (1 a focus
+     // layer's swapchain under foveated_layers, 2 an earlier swapchain of the
+     // same frame had paired, 4 the pair asked for 3X's second synthetic, 8 a
+-    // prime: the real frame of adaptive cadence's 1X, or after a reset), the
++    // prime: the real frame of adaptive cadence's 1X, or after a reset; 0256:
++    // 16 a pass-through would have a runtime swapchain made again), the
+     // frame's wait bound in us in bits 32-47 (one bound for all the frame's
+     // swapchains); c= the fence distance (submissions
+     // the GPU was short of the value that check waits for) when first seen.
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+index 288342f..1e49ef9 100644
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -93,6 +93,13 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+ // an earlier swapchain of the frame paired.
+ [[nodiscard]] int live_busy_wait_us() noexcept;
+ 
++// DCS Control (0256): `[ofxr] prime_busy_wait_us` and
++// `[ofxr] cold_busy_wait_us` (0-10000 us), the same way; both 0, off, when
++// missing. The bounds of the waits for a refused prime, and for any refused
++// frame whose pass-through would have a runtime swapchain made again.
++[[nodiscard]] int live_prime_busy_wait_us() noexcept;
++[[nodiscard]] int live_cold_busy_wait_us() noexcept;
++
+ // DCS Control (0216): whether the submission trace (0093) is switched on, as
+ // the live watcher last looked: `[ofxr] dev_submission_trace` non-zero (read as
+ // GetPrivateProfileIntW reads it) or a file ofxr_submission_trace.flag next to
+diff --git a/include/xrfg/pair_busy.hpp b/include/xrfg/pair_busy.hpp
+index 1840d88..c3d84e1 100644
+--- a/include/xrfg/pair_busy.hpp
++++ b/include/xrfg/pair_busy.hpp
+@@ -119,6 +119,17 @@ inline constexpr std::uint32_t kPairBusyWaitMaxUs = 2000;
+         : static_cast<std::uint32_t>(std::min<int>(configured, static_cast<int>(kPairBusyWaitMaxUs)));
+ }
+ 
++// DCS Control (0256): the bounds, 0 (off) to 10000 us, of `[ofxr]
++// prime_busy_wait_us` (a refused prime) and `[ofxr] cold_busy_wait_us` (any
++// refused frame whose pass-through would have a runtime swapchain made again
++// first: 180-200 ms inside the application's xrEndFrame, against the few ms
++// the GPU still needs).
++inline constexpr std::uint32_t kRefusedWaitMaxUs = 10000;
++[[nodiscard]] constexpr std::uint32_t refused_wait_budget_us(int configured) noexcept {
++    return configured <= 0 ? 0U
++        : static_cast<std::uint32_t>(std::min<int>(configured, static_cast<int>(kRefusedWaitMaxUs)));
++}
++
+ struct FenceWaitResult {
+     bool reached{};
+     std::chrono::nanoseconds waited{};
+diff --git a/layer/ofxr_bridge.ini b/layer/ofxr_bridge.ini
+index ef2cde3..ce95919 100644
+--- a/layer/ofxr_bridge.ini
++++ b/layer/ofxr_bridge.ini
+@@ -134,6 +134,16 @@ diag_vram=0
+ ; default). The bound is per frame: all the frame's swapchains together wait
+ ; at most this long. Read live.
+ busy_wait_us=0
++; The same wait for a frame shown without generated ones (adaptive cadence's
++; full-rate frames): up to this many microseconds (0 to 10000; 0 off, the
++; default) for the GPU, so that it stays on frame generation's own images.
++; Read live.
++prime_busy_wait_us=0
++; The same wait, for any frame, while a game's own runtime swapchain has been
++; given back (lazy_runtime_reclaim_ms): showing the frame through it would
++; have it made again first, a stall of about 190 ms. Up to this many
++; microseconds (0 to 10000; 0 off, the default). Read live.
++cold_busy_wait_us=0
+ ; A bridged D3D11 game's colour swapchains hold no runtime images while frame
+ ; generation shows its frames: a runtime swapchain is made only for frames
+ ; that name the game's own swapchain (and given back after 5 s without one).
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index dde2636..654751d 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -201,6 +201,8 @@ constexpr std::size_t kDiagVramIndex = diag_vram_index();
+ static_assert(kDiagVramIndex < implicit_layer::kOfxrStartOnlyKeys.size(), "diag_vram is in kOfxrStartOnlyKeys");
+ std::atomic<int> g_live_diag_vram{-1};
+ std::atomic<int> g_live_busy_wait_us{-1}; // DCS Control (0145)
++std::atomic<int> g_live_prime_busy_wait_us{-1}; // DCS Control (0256)
++std::atomic<int> g_live_cold_busy_wait_us{-1}; // DCS Control (0256)
+ std::atomic<int> g_live_submission_trace{-1}; // DCS Control (0216)
+ // DCS Control (0099): foveated_single_layer, the last of kOfxrStartOnlyKeys.
+ constexpr std::size_t kFoveatedSingleLayerIndex = implicit_layer::kOfxrStartOnlyKeys.size() - 1;
+@@ -215,6 +217,8 @@ int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_a
+ std::atomic<int> g_live_release_offset_unfit{-1}; // DCS Control (0237)
+ int live_release_offset_unfit() noexcept { return g_live_release_offset_unfit.load(std::memory_order_acquire); } // 0237
+ int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
++int live_prime_busy_wait_us() noexcept { return g_live_prime_busy_wait_us.load(std::memory_order_acquire); } // 0256
++int live_cold_busy_wait_us() noexcept { return g_live_cold_busy_wait_us.load(std::memory_order_acquire); } // 0256
+ int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
+ int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
+ // DCS Control (0220): see live_free_cadence.
+@@ -460,6 +464,20 @@ struct LiveIniWatcher::Impl {
+                         static_cast<std::uint64_t>(busy_wait), static_cast<std::uint64_t>(busy_wait_before), 0);
+                 }
+             }
++            // DCS Control (0256): prime_busy_wait_us (live_settings result=256)
++            // and cold_busy_wait_us (result=257), read the same way.
++            {
++                const auto follow = [&](const wchar_t* key, std::atomic<int>& live, std::int64_t record) {
++                    const int now = static_cast<int>(GetPrivateProfileIntW(L"ofxr", key, 0, ini.c_str()));
++                    const int before = live.exchange(now, std::memory_order_acq_rel);
++                    if (before >= 0 && before != now) {
++                        bridge_flight_logger().event(BridgeFlightOperation::live_settings, record,
++                            static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(before), 0);
++                    }
++                };
++                follow(L"prime_busy_wait_us", g_live_prime_busy_wait_us, 256);
++                follow(L"cold_busy_wait_us", g_live_cold_busy_wait_us, 257);
++            }
+             // DCS Control (0099): foveated_single_layer, 1 unless it reads 0
+             // (a missing key: on). live_settings result=4: a= the new value,
+             // b= the old; none for the first read.
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 34d917b..f580e9f 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -9434,7 +9434,13 @@ struct D3D12FrameSynthesizer::Impl {
+         }
+         // The thread first: a queue never waits for a fence nobody signals.
+         std::thread([gate, hold_us]() noexcept {
+-            std::this_thread::sleep_for(std::chrono::microseconds(hold_us));
++            PairBusyWaitTimer timer; // high resolution: sleep_for's step can be 15 ms
++            LARGE_INTEGER due{};
++            due.QuadPart = -static_cast<LONGLONG>(std::max(1U, hold_us)) * 10;
++            if (const HANDLE handle = timer.acquire(); handle != nullptr &&
++                SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE)) {
++                WaitForSingleObject(handle, INFINITE);
++            }
+             static_cast<void>(gate->Signal(1));
+         }).detach();
+         if (FAILED(queue->Wait(gate.Get(), 1)) || FAILED(queue->Signal(fence.Get(), next_fence_value))) {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index fa4fc08..f56d2b6 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -18078,6 +18078,23 @@ void fetch_output_fence(
+     return true;
+ }
+ 
++// DCS Control (0256): one of the frame's swapchains is lazy and has no runtime
++// swapchain now (never made, or given back by reclaim_lazy_runtimes): a frame
++// passed through would have it made in the application's xrEndFrame.
++[[nodiscard]] bool names_missing_lazy_runtime(
++    std::span<const ProjectionResourceMapping> mappings) {
++    for (const ProjectionResourceMapping& mapping : mappings) {
++        const auto state = find_swapchain(mapping.application_swapchain);
++        if (state && state->lazy.active) {
++            std::scoped_lock lazy_lock(state->lazy_mutex);
++            if (state->lazy.runtime == XR_NULL_HANDLE) {
++                return true;
++            }
++        }
++    }
++    return false;
++}
++
+ // DCS Control (0255): see SessionState::test_prime_busy (tests only).
+ [[nodiscard]] bool take_test_prime_busy(SessionState& session) noexcept {
+     session.test_prime_busy_now = session.test_prime_busy != nullptr &&
+@@ -18122,6 +18139,10 @@ void fetch_output_fence(
+     // DCS Control (0145): the frame's one bound for those waits, shared by
+     // all its swapchains (prepare_projection_frame); null: no wait.
+     xrfg::PairBusyFrameBudget* busy_frame_budget = nullptr,
++    // DCS Control (0256): the frame's pass-through would have a runtime
++    // swapchain made again (names_missing_lazy_runtime): any swapchain of the
++    // frame may wait, not only one behind a paired one.
++    bool busy_cold = false,
+     // DCS Control (0210): free cadence's slots (submit_pair's); none: as before.
+     std::optional<xrfg::D3D12PairSlots> pair_slots = std::nullopt) noexcept {
+     PreparedGeneration output{};
+@@ -18302,14 +18323,16 @@ void fetch_output_fence(
+             ? std::optional<std::uint32_t>(extra_synthetic->destination_index)
+             : std::nullopt;
+         const std::uint32_t busy_budget_us =
+-            request_pair && earlier_swapchain_paired && busy_frame_budget != nullptr
++            busy_frame_budget != nullptr &&
++                (!request_pair || earlier_swapchain_paired || busy_cold) // DCS Control (0256)
+             ? busy_frame_budget->budget_us()
+             : 0U;
+         const std::uint64_t busy_flags =
+             (state->session->foveated_layers && foveated_focus ? 1U : 0U) |
+             (earlier_swapchain_paired ? 2U : 0U) |
+             (request_extra ? 4U : 0U) |
+-            (request_pair ? 0U : 8U); // DCS Control (0255)
++            (request_pair ? 0U : 8U) | // DCS Control (0255)
++            (busy_cold ? 16U : 0U); // DCS Control (0256)
+         // DCS Control (0255): tests only, the GPU late with this destination.
+         if (!request_pair && state->session->test_prime_busy_now) {
+             std::scoped_lock gpu_lock(state->session->gpu_mutex);
+@@ -19315,9 +19338,17 @@ void note_foveated_mode(
+         bool earlier_swapchain_paired = false; // DCS Control (0145)
+         // DCS Control (0145): `[ofxr] busy_wait_us` read once per frame; the
+         // frame's one bound for every swapchain's wait (REVIEW_R7 #1).
+-        xrfg::PairBusyFrameBudget busy_frame_budget(request_pair
+-            ? xrfg::pair_busy_wait_budget_us(xrfg::embedded::live_busy_wait_us())
+-            : 0U);
++        // DCS Control (0256): a prime's by `[ofxr] prime_busy_wait_us`; and
++        // `[ofxr] cold_busy_wait_us` for a frame whose pass-through would have
++        // a runtime swapchain made again (nothing is asked with the key off).
++        const std::uint32_t busy_cold_us =
++            xrfg::refused_wait_budget_us(xrfg::embedded::live_cold_busy_wait_us());
++        const bool busy_cold = busy_cold_us != 0 && names_missing_lazy_runtime(mappings);
++        xrfg::PairBusyFrameBudget busy_frame_budget(std::max(
++            request_pair
++                ? xrfg::pair_busy_wait_budget_us(xrfg::embedded::live_busy_wait_us())
++                : xrfg::refused_wait_budget_us(xrfg::embedded::live_prime_busy_wait_us()),
++            busy_cold ? busy_cold_us : 0U));
+         for (const ProjectionResourceMapping& mapping : mappings) {
+             const auto reprojection_views =
+                 build_reprojection_views(snapshot, mapping);
+@@ -19343,6 +19374,7 @@ void note_foveated_mode(
+                 foveated_premultiplied_layer(snapshot, mapping, periphery_layer), // 0092
+                 earlier_swapchain_paired, // DCS Control (0145)
+                 &busy_frame_budget,
++                busy_cold, // DCS Control (0256)
+                 request_pair ? pair_slots : std::nullopt); // DCS Control (0210)
+             earlier_swapchain_paired = earlier_swapchain_paired ||
+                 (request_pair && generation.kind == PreparedGenerationKind::pair);
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 2e624a1..28aaf66 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -302,6 +302,10 @@ bool g_bridge_fallback_mode = false;
+ // the runtime swapchain again (tests/layer_busy_prime.cmake tells the two
+ // apart in the flight log).
+ bool g_bridge_busy_mode = false;
++// DCS Control (0255): the same mode with XRFG_TEST_PRIME_BUSY=<us> in the
++// environment: that frame is a prime, refused because the GPU really is that
++// late with its earlier work (tests/layer_prime_busy.cmake).
++bool g_bridge_prime_busy = false;
+ // DCS Control (0123): an application swapchain no projection layer ever names
+ // (DCS makes several before its first frame), 6 wide and outside the call
+ // numbering, as g_application_unused_swapchain in d3d11-bridge-fallback
+@@ -4174,6 +4178,7 @@ int call_chain_main(int argc, char** argv) {
+     g_bridge_busy_mode =
+         argc == 4 && std::strcmp(argv[3], "d3d11-bridge-busy") == 0;
+     if (g_bridge_busy_mode) {
++        g_bridge_prime_busy = GetEnvironmentVariableA("XRFG_TEST_PRIME_BUSY", nullptr, 0) != 0; // 0255
+         SetEnvironmentVariableA("XRFG_TEST_PAIR_BUSY", "1");
+     }
+     g_d3d11_bridge_mode = g_acquire_ahead_mode || g_unsubmitted_mode ||
+@@ -5770,7 +5775,8 @@ int call_chain_main(int argc, char** argv) {
+             if (g_bridge_busy_mode && index == 8) {
+                 std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                 if (HANDLE busy = CreateEventW(nullptr, TRUE, FALSE,
+-                        (L"XRFG_TEST_PAIR_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
++                        ((g_bridge_prime_busy ? L"XRFG_TEST_PRIME_BUSY_" : L"XRFG_TEST_PAIR_BUSY_") +
++                         std::to_wstring(GetCurrentProcessId())).c_str());
+                     busy != nullptr) {
+                     SetEvent(busy);
+                     CloseHandle(busy);
+diff --git a/tests/layer_prime_busy.cmake b/tests/layer_prime_busy.cmake
+new file mode 100644
+index 0000000..7e172bf
+--- /dev/null
++++ b/tests/layer_prime_busy.cmake
+@@ -0,0 +1,131 @@
++# DCS Control (0255, 0256): a prime (a frame shown without generated ones)
++# refused because the GPU still owes its destination earlier work. The call
++# chain's d3d11-bridge-busy mode with XRFG_TEST_PRIME_BUSY=<us>: the layer
++# holds its synthesis queue for that long, so the fences are really late. The
++# call chain checks every frame's real pixels in each run.
++#
++#   off      given back, both keys 0: refused, said (check 1, flags prime), the
++#            runtime swapchain is made again, the continuity reset.
++#   kept     given back, cold_busy_wait_us=10000, the GPU 1 ms late: the wait
++#            keeps the frame: nothing made again, no reset.
++#   late     the same, the GPU 80 ms late: the wait ends at its bound and the
++#            frame takes the old way.
++#   warm     not given back, prime_busy_wait_us=2000, the GPU
++#            80 ms late: ends at 2 ms; cold_busy_wait_us=10000 is not used.
++foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN PIPELINE_INI WORK_DIR)
++    if(NOT DEFINED ${required_variable})
++        message(FATAL_ERROR "${required_variable} was not provided")
++    endif()
++endforeach()
++file(READ "${PIPELINE_INI}" base_ini)
++if(NOT base_ini MATCHES "lazy_runtime_reclaim_ms=200")
++    message(FATAL_ERROR "${PIPELINE_INI} has no lazy_runtime_reclaim_ms=200")
++endif()
++get_filename_component(layer_name "${LAYER_DLL}" NAME)
++
++function(run_arm arm hold_us keys out_contents)
++    set(arm_dir "${WORK_DIR}/${arm}")
++    file(REMOVE_RECURSE "${arm_dir}")
++    file(MAKE_DIRECTORY "${arm_dir}")
++    file(COPY "${LAYER_DLL}" DESTINATION "${arm_dir}")
++    string(REPLACE "lazy_runtime_reclaim_ms=200" "${keys}" arm_ini "${base_ini}")
++    file(WRITE "${arm_dir}/ofxr_bridge.ini" "${arm_ini}")
++    execute_process(
++        COMMAND "${CMAKE_COMMAND}" -E env "XRFG_TEST_PRIME_BUSY=${hold_us}"
++            "${CALL_CHAIN}" "${arm_dir}/${layer_name}" "${arm_dir}/fake-runtime.log" d3d11-bridge-busy
++        RESULT_VARIABLE result
++        OUTPUT_VARIABLE output
++        ERROR_VARIABLE error)
++    if(NOT result EQUAL 0)
++        message(FATAL_ERROR "prime busy (${arm}): call chain failed (${result}):\n${output}\n${error}")
++    endif()
++    file(GLOB flight_logs "${arm_dir}/ofxr-bridge-flight-*.log")
++    list(LENGTH flight_logs flight_log_count)
++    if(NOT flight_log_count EQUAL 1)
++        message(FATAL_ERROR "prime busy (${arm}): expected one flight log, found ${flight_log_count}")
++    endif()
++    file(READ "${flight_logs}" contents)
++    set(${out_contents} "${contents}" PARENT_SCOPE)
++endfunction()
++
++function(count_matches contents pattern out_count)
++    string(REGEX MATCHALL "${pattern}" matches "${contents}")
++    list(LENGTH matches count)
++    set(${out_count} ${count} PARENT_SCOPE)
++endfunction()
++
++# The one synthesis_busy record of a kind: how long it waited (us), and b.
++function(busy_record contents result arm out_us out_b)
++    if(NOT "${contents}" MATCHES "op=synthesis_busy result=${result} dur_us=([0-9]+) a=[0-9]+ b=([0-9]+)")
++        message(FATAL_ERROR "prime busy (${arm}): no synthesis_busy result=${result}")
++    endif()
++    set(${out_us} ${CMAKE_MATCH_1} PARENT_SCOPE)
++    set(${out_b} ${CMAKE_MATCH_2} PARENT_SCOPE)
++endfunction()
++
++# After the hold: runtime swapchains made, continuity resets.
++function(expect_after contents arm made resets)
++    string(FIND "${contents}" "op=synthesis_busy" at)
++    string(SUBSTRING "${contents}" ${at} -1 after)
++    count_matches("${after}" "op=d3d11_bridge result=9 " made_now)
++    count_matches("${after}" "op=continuity_reset result=0 " resets_now)
++    if(NOT made_now EQUAL made OR NOT resets_now EQUAL resets)
++        message(FATAL_ERROR "prime busy (${arm}): ${made_now} runtime swapchains made again (expected ${made}), "
++            "${resets_now} continuity resets (expected ${resets})")
++    endif()
++endfunction()
++
++function(expect_given_back contents arm expected)
++    count_matches("${contents}" "op=d3d11_bridge result=10 " back)
++    if((expected AND back EQUAL 0) OR (NOT expected AND NOT back EQUAL 0))
++        message(FATAL_ERROR "prime busy (${arm}): ${back} runtime swapchains given back")
++    endif()
++endfunction()
++
++set(prime 8)
++set(cold 16)
++
++run_arm(off 80000 "lazy_runtime_reclaim_ms=200" off)
++expect_given_back("${off}" off TRUE)
++busy_record("${off}" 1 off waited b)
++math(EXPR expected "1 | (${prime} << 8)")
++if(NOT waited EQUAL 0 OR NOT b EQUAL expected)
++    message(FATAL_ERROR "prime busy (off): waited ${waited} us, b=${b} (expected 0, ${expected})")
++endif()
++expect_after("${off}" off 1 1)
++
++# A loaded machine can be later than the bound by itself: run again then.
++foreach(attempt RANGE 1 4)
++    run_arm(kept 1000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" kept)
++    if(kept MATCHES "op=synthesis_busy result=2 ")
++        break()
++    endif()
++endforeach()
++expect_given_back("${kept}" kept TRUE)
++busy_record("${kept}" 2 kept waited b)
++math(EXPR expected "1 | ((${prime} | ${cold}) << 8) | (10000 << 32)")
++if(waited EQUAL 0 OR NOT b EQUAL expected)
++    message(FATAL_ERROR "prime busy (kept): waited ${waited} us, b=${b} (expected more than 0, ${expected})")
++endif()
++expect_after("${kept}" kept 0 0)
++set(kept_us ${waited})
++
++run_arm(late 80000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" late)
++expect_given_back("${late}" late TRUE)
++busy_record("${late}" 1 late waited b)
++if(waited LESS 9900 OR NOT b EQUAL expected)
++    message(FATAL_ERROR "prime busy (late): waited ${waited} us, b=${b} (expected 10000, ${expected})")
++endif()
++expect_after("${late}" late 1 1)
++set(late_us ${waited})
++
++run_arm(warm 80000 "lazy_runtime_reclaim_ms=600000\nprime_busy_wait_us=2000\ncold_busy_wait_us=10000" warm)
++expect_given_back("${warm}" warm FALSE)
++busy_record("${warm}" 1 warm waited b)
++math(EXPR expected "1 | (${prime} << 8) | (2000 << 32)")
++if(waited LESS 1900 OR NOT b EQUAL expected)
++    message(FATAL_ERROR "prime busy (warm): waited ${waited} us, b=${b} (expected 2000, ${expected})")
++endif()
++expect_after("${warm}" warm 0 1)
++
++message(STATUS "refused prime: off made 1 again; kept after ${kept_us} us, none made; late gave up after ${late_us} us; warm after ${waited} us")
+diff --git a/tests/pair_busy_tests.cpp b/tests/pair_busy_tests.cpp
+index 9360469..c3420d0 100644
+--- a/tests/pair_busy_tests.cpp
++++ b/tests/pair_busy_tests.cpp
+@@ -346,8 +346,25 @@ int fence_waits() {
+ 
+ } // namespace
+ 
++// DCS Control (0256): the refused frame's bound; and a prime's checks: no
++// synthetic, the current destination before the work slots.
++void cold_budget_and_prime() {
++    check(xrfg::refused_wait_budget_us(-1) == 0 && xrfg::refused_wait_budget_us(0) == 0,
++        "cold budget: off unless set");
++    check(xrfg::refused_wait_budget_us(8000) == 8000 && xrfg::refused_wait_budget_us(99999) == 10000,
++        "cold budget: as set, 10 ms at most");
++    const std::array<std::uint64_t, 3> slots{5, 6, 7};
++    const auto late = xrfg::classify_pair_busy(5, 6, 0, std::nullopt, slots);
++    check(late.check == xrfg::PairBusyCheck::current_destination && late.fence_value == 6 && late.distance() == 1,
++        "prime: the current destination's earlier work");
++    const auto full = xrfg::classify_pair_busy(4, 3, 0, std::nullopt, slots);
++    check(full.check == xrfg::PairBusyCheck::work_slot && full.fence_value == 5, "prime: every work slot in flight");
++    check(xrfg::classify_pair_busy(5, 4, 0, std::nullopt, slots).check == xrfg::PairBusyCheck::none, "prime: free");
++}
++
+ int main() {
+     classify_sequences();
++    cold_budget_and_prime();
+     budget_bounds();
+     frame_budget();
+     watch_rearm_rule();

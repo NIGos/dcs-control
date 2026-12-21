@@ -11,6 +11,7 @@ static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo, OneCheck
 #include <d3d11shader.h>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <thread>
 
 namespace {
@@ -545,6 +546,7 @@ struct NgBuildPin {
 #include "empty_item_skip_test.h"  // [RtMeasure] EmptyItemsSkip: the list, each guard, the check and the read-back
 #include "terrain_hold_ride_test.h"  // [TerrainHold] WithSkip: the census beside [D3D] EmptyItemSkip (in QV_EMPTYSKIP_ONLY)
 #include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
+#include "late_run_test.h"  // [D3D] LateDrawRuns: real dx11backend Apply vs the short one, WARP images with planted leaks
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
 #include "periph_lod_test.h"
@@ -775,7 +777,7 @@ int main(int argc, char** argv) {
   g_qpcToUs = 1e6 / static_cast<double>(qpf.QuadPart);
   g_dir = L"./";
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
-  if (getenv("QV_PAYLOAD_LEAN")) g_cfg.payloadLean = 1, SetPayloadLean(kPlAll);  // every group on the [D3D] PayloadLean=1 paths
+  if (const char* v = getenv("QV_PAYLOAD_LEAN")) g_cfg.payloadLean = atoi(v), SetPayloadLean(PayloadLeanBits(g_cfg.payloadLean));  // every group on the paths of that [D3D] PayloadLean
   cpass::g_idAssumeForTests = true;  // update-robust F3: the colour rigs' stand-in DCS shader is not a tone map
   resolve::cache::g_disabled = true;  // update-robust: no resolver cache in the user's folder from the tests
   if (getenv("QV_RESOLVE_ONLY")) {  // only the resolver's mutation suites (wave 0, streams S1-S5) and the safety fixes
@@ -1195,6 +1197,12 @@ int main(int argc, char** argv) {
   // QV_FXSKIP_ONLY=1: only the FX Apply repeat / lean Apply tests (A3).
   if (getenv("QV_FXSKIP_ONLY")) {
     fxstest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  // QV_LATERUN_ONLY=1: only the late draw run tests ([D3D] LateDrawRuns).
+  if (getenv("QV_LATERUN_ONLY")) {
+    lrtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2844,6 +2852,8 @@ int main(int argc, char** argv) {
 #endif
   // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
   if (QvGroup("fxstest")) fxstest::Run();
+  // Late draw runs: DCS's Apply vs the short one, WARP images.
+  if (QvGpuGroup("lrtest")) lrtest::Run();
   // DcsQvCull_Status word (status_word.h): bit layout, feature counting, loader/payload handover.
   if (QvGroup("swtest")) swtest::Run();
   // Terrain prefetch fix: modes, window, spin guard, unload/reload safety, old dxgi2 fix take-over, log line.
