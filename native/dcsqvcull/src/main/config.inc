@@ -367,6 +367,11 @@ struct Config {
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;
   int computeCullLogSec = 10;
+  // [D3D] StereoTerrain (sps_terrain.h, live): 1 = both periphery views' terrain surface in one pass, TIMING ONLY: the right eye's
+  // picture is wrong while it runs. Never for flying. StereoTerrainArm (read at the start of DCS): 1 = keep the bytes of the
+  // terrain's shaders as DCS creates them; without it StereoTerrain does nothing.
+  int stereoTerrain = 0;
+  bool stereoTerrainArm = false;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
   // [Log] FrameBudget (0/1, default kFrameBudgetDefault; measure only): the "frame budget:" line after every perf line

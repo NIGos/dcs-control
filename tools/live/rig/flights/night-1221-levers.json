@@ -2,6 +2,7 @@
   "how": "One entry per lever, flown by fly-r12-levers.ps1 with frame generation and DLSS 5 off, 20 s blocks off on on off, all levers of a scene in ONE start. scene: heavy (F-4E, limited by the CPU), ramp (Germany ramp), low (F-16C at 450 m). off / on: the same keys, Section/Key: value. minutes: 1 to 12 of blocks (80 s a cycle, at least 2 cycles). warmSec: wait after each switch to on, before its blocks. start: more keys at the start of that scene's flight (optional). An entry that cannot fly is named with its reason, never left out silently.",
   "example": { "name": "water", "scene": "heavy", "off": { "Water/SkipHiddenWater": "0" }, "on": { "Water/SkipHiddenWater": "3" }, "minutes": 4, "warmSec": 0, "start": {} },
   "levers": [
-    { "name": "itemsview", "scene": "heavy", "off": { "D3D/EmptyItemSkipView": "0" }, "on": { "D3D/EmptyItemSkipView": "1" }, "minutes": 8, "warmSec": 40, "start": { "D3D/EmptyItemSkip": "1" } }
+    { "name": "itemsview", "scene": "heavy", "off": { "D3D/EmptyItemSkipView": "0" }, "on": { "D3D/EmptyItemSkipView": "1" }, "minutes": 8, "warmSec": 40, "start": { "D3D/EmptyItemSkip": "1" } },
+    { "name": "stereo", "scene": "low", "off": { "D3D/StereoTerrain": "0" }, "on": { "D3D/StereoTerrain": "1" }, "minutes": 8, "warmSec": 10, "start": { "D3D/StereoTerrainArm": "1" } }
   ]
 }

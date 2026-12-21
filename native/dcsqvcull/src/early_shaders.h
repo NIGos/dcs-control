@@ -508,6 +508,8 @@ std::unordered_map<void*, std::array<uint8_t, 16>> g_created;  // shader object 
 std::atomic<bool> g_createHooked{false};
 // shcat_capture.h ([Diag] ShaderCatalog, measure only): told of every PS / VS / GS DCS creates; nullptr unless that key is on.
 std::atomic<void (*)(const void*, SIZE_T)> g_createObs{nullptr};
+// sps_terrain.h ([D3D] StereoTerrainArm): the same with the object; nullptr unless that key was on at payload start.
+std::atomic<void (*)(void*, const void*, SIZE_T)> g_createObjObs{nullptr};
 using CreatePsFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
 using CreateVsFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11VertexShader**);
 using CreateGsFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11GeometryShader**);
@@ -517,6 +519,7 @@ CreateGsFn g_createGs = nullptr;
 void** g_createSlot[3] = {};
 void NoteCreated(void* obj, const void* code, SIZE_T n) {
   if (auto f = g_createObs.load(std::memory_order_relaxed)) f(code, n);
+  if (auto f = g_createObjObs.load(std::memory_order_relaxed)) f(obj, code, n);
   if (!obj || !code || n < 20 || memcmp(code, "DXBC", 4) != 0) return;
   std::array<uint8_t, 16> h;
   memcpy(h.data(), static_cast<const uint8_t*>(code) + 4, 16);

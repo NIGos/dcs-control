@@ -578,6 +578,8 @@ void LoadConfig(bool initial) {
   c.emptyItemSkipAhead = (std::max)(3, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipAhead", 15, ini.c_str()))));
   c.emptyItemSkipView = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipView", 0, ini.c_str()) == 1;  // notes/empty-items-view.md
   c.computeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCull", 0, ini.c_str())) == 1 ? 1 : 0;  // the observer (compute_cull_observe.h)
+  c.stereoTerrain = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"StereoTerrain", 0, ini.c_str())) == 1 ? 1 : 0;  // TIMING ONLY: a wrong right eye (sps_terrain.h)
+  c.stereoTerrainArm = GetPrivateProfileIntW(L"D3D", L"StereoTerrainArm", 0, ini.c_str()) == 1;
   c.computeCullLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullLogSec", 10, ini.c_str()))));
   {  // Field instruments of the Fable audit (main/diag.inc): measure only.
     auto clampKey = [&](const wchar_t* k, int def, int lo, int hi) {

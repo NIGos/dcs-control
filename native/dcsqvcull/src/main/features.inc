@@ -95,6 +95,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "empty_item_lever.h"  // [D3D] EmptyItemSkip (default 0, live): the same, as a lever that makes its own list
 #include "terrain_hold_ride.h"  // [TerrainHold] WithSkip (measure only, default 0): the terrain census beside that lever, of the items it leaves to DCS
 #include "compute_cull_observe.h"  // compute cull of the periphery terrain, step one: the observer ([D3D] ComputeCull, measure only, default 0)
+#include "sps_terrain.h"  // stereo terrain, stage 1: a timing-only prototype, the right eye is WRONG while it runs ([D3D] StereoTerrain, default 0)
 #include "cb_share_count.h"  // [Suite] CbShareCount (measure only, default 0): same-frame repeats and price of DCS's constant uploads (Q62)
 #include "tree_cull_observe.h"  // compute cull of the distant trees: the observer ([D3D] TreeCull=1, measure only, default 0)
 #include "tree_cull.h"  // ... and the lever ([D3D] TreeCull=2 or 3, default 0)

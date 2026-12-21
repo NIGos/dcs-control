@@ -973,6 +973,7 @@ struct PsPatchOpts {
   const PsViewBuffer* bufs = kPsTerrainContext;
   uint32_t nBufs = 1;
   uint32_t preferSlot = 13;
+  uint32_t viewStep = 1;  // the slice view 1 is drawn to (the RT index offset): its row i is then 2 * i + viewStep
   const char* indexName = "SV_RenderTargetArrayIndex";
 };
 struct PsPatchResult {
@@ -1096,7 +1097,7 @@ inline PsPatchResult PatchPsViewSelect(const uint8_t* blob, size_t size, const P
     const Ins& i = c.ins[k];
     if (k == c.firstCode) {
       const uint32_t dcl[] = {
-          0x04000859, 0x00208e46, r.slot, 2 * nRows,  // dcl_constantbuffer cb<slot>[2 n], dynamicIndexed
+          0x04000859, 0x00208e46, r.slot, 2 * nRows + opts.viewStep - 1,  // dcl_constantbuffer cb<slot>[2 n], dynamicIndexed
           0x04000864, 0x00101012, r.indexReg, 4,      // dcl_input_ps_siv constant v<reg>.x, rendertarget_array_index
       };
       out.insert(out.end(), dcl, dcl + sizeof(dcl) / sizeof(dcl[0]));

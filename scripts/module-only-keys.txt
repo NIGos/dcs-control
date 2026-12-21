@@ -38,6 +38,8 @@ D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; 
 D3D	EmptyItemSkipView	EmptyItemSkip also for items out of the view, not flown yet: default 0 ships; no app option until its A/B passes (notes/empty-items-view.md)
 D3D	ComputeCull	measure only (compute cull of the periphery terrain, step one: the observer, compute_cull_observe.h, nothing drawn differently, live); default 0 ships
 D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
+D3D	StereoTerrain	TIMING ONLY prototype, the right eye's picture is WRONG while it runs (stereo terrain, sps_terrain.h; dev ini, one rig A/B); default 0 ships, never an app option in this form
+D3D	StereoTerrainArm	StereoTerrain's preparation at the start of DCS (keeps the terrain shaders' bytes); default 0 ships, dev ini
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
 D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
