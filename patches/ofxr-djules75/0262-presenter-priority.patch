@@ -1,0 +1,243 @@
+Priority of the presenter thread (DCS Control, 2026-12-21).
+
+The thread that hands the frames to the runtime ran at normal priority, below the engine module's own workers (above
+normal and highest). When DCS fills the processor it can be left waiting past its slot.
+
+`[ofxr] presenter_priority`: 0 as created (default), 1 above normal, 2 highest; live. Never time-critical: with DCS's
+normal class, 2 is base priority 10, under the real-time range a compositor uses. The thread waits on timers and events
+and does not spin; its calls into the runtime took 0.36 to 0.44 ms at the median in one flight log, so it takes a few
+percent of one core. Records live_settings 262, and presenter_transition 961 (a the key, b the priority in force, c the
+error).
+
+The idea is upstream's (fe79e2c9); none of its text is used. Tests: xrfg_layer_presenter_priority, and the live key in
+xrfg_layer_manual_disarm_tests. Not flown.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1a91c92..a450dbf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1099,6 +1099,23 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>
+                 "${CMAKE_CURRENT_BINARY_DIR}/xrfg-layer-presenter-swapchain-lifetime.log"
+                 flight-destroy-swapchain)
++        # DCS Control (0262): [ofxr] presenter_priority=2: the presenter's
++        # thread runs at the highest normal priority (961 a=2 b=2 c=0). The
++        # scenario's own checks hold with it.
++        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_scenes_triple.ini" presenter_priority_ini)
++        string(REPLACE "[ofxr]" "[ofxr]\npresenter_priority=2" presenter_priority_ini "${presenter_priority_ini}")
++        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_presenter_priority.ini" "${presenter_priority_ini}")
++        add_test(
++            NAME xrfg_layer_presenter_priority
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DPIPELINE_INI=${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_presenter_priority.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/presenter-priority"
++                "-DMODE=dcs"
++                "-DEXPECT_FLIGHT=op=presenter_transition result=961 dur_us=0 a=2 b=2 c=0"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
++        set_tests_properties(xrfg_layer_presenter_priority PROPERTIES TIMEOUT 120)
+         add_test(
+             NAME xrfg_layer_presenter_space_lifetime
+             COMMAND xrfg_layer_call_chain
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 1663940..2c68bcf 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -176,6 +176,10 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // DCS Control (0042): 960, the presenter thread started: a its OS thread
+     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
+     // finds the thread by this id).
++    // DCS Control (0262): 961, that thread's Windows priority was set
++    // (`[ofxr] presenter_priority`; never written at the default): a the key's
++    // value, b the priority in force after it (0 normal, 1 above normal, 2
++    // highest), c the error of a refused call, else 0.
+     presenter_transition,
+     // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
+     // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before
+@@ -970,6 +974,9 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //     new value (0 or 1), b= the old. Each session's panel shows or drops
+     //     its VRAM line, and its sampler reads memory or stops, from its next
+     //     xrEndFrame (apply_live_diag_vram).
++    //   result=262 (DCS Control 0262), `[ofxr] presenter_priority` changed and
++    //     taken in live: a= the new value (0-2), b= the old. The presenter's
++    //     thread follows it at its next slot (presenter_transition 961).
+     //   result=4 (0099), `[ofxr] foveated_single_layer` changed and taken in
+     //     live: a= the new value (0 or 1), b= the old. Each session's presenter
+     //     follows it from its next fresh submission.
+diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
+index d99c935..4558b8b 100644
+--- a/include/xrfg/embedded_control.hpp
++++ b/include/xrfg/embedded_control.hpp
+@@ -113,6 +113,11 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
+ // read. Each session's presenter follows it from its next fresh submission.
+ [[nodiscard]] int live_foveated_single_layer() noexcept;
+ 
++// DCS Control (0262): `[ofxr] presenter_priority` as the live watcher last
++// read it (0, 1 or 2); -1 before any read. The presenter's thread follows it
++// at its next slot.
++[[nodiscard]] int live_presenter_priority() noexcept;
++
+ // DCS Control (0146): `[ofxr] reset_prime_private` as the live watcher last
+ // read it (0 when the key is missing or 0, 1 otherwise); -1 before any read.
+ // On: a frame whose pair a swapchain refused as busy goes down as a prime on
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 939fe86..390bf07 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -270,6 +270,13 @@ struct ConfiguredNvidiaOptions {
+ [[nodiscard]] bool read_release_offset_guard(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0262). `[ofxr] presenter_priority`: the Windows priority of the
++// presenter's thread, which hands every frame to the runtime: 0 (default, and
++// anything else) as created, 1 above normal, 2 highest. Taken in live
++// (embedded::live_presenter_priority).
++[[nodiscard]] int read_presenter_priority(
++    const std::filesystem::path& module_directory) noexcept;
++
+ // DCS Control (0237). `[ofxr] release_offset_unfit`: at 2X off SteamVR, the
+ // release offset is not slept, and not stepped, while the application does
+ // not make its cadence even without it (xrfg::latency::ReleaseOffsetUnfit).
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index bfedc2a..ac90b27 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -228,6 +228,8 @@ namespace {
+ std::atomic<int> g_live_free_cadence{-1};
+ }
+ int live_free_cadence() noexcept { return g_live_free_cadence.load(std::memory_order_acquire); }
++std::atomic<int> g_live_presenter_priority{-1}; // DCS Control (0262)
++int live_presenter_priority() noexcept { return g_live_presenter_priority.load(std::memory_order_acquire); } // 0262
+ 
+ // DCS Control (0149): the overlay's ini values as the newest watcher read them;
+ // see live_overlay_ini. `watchers` counts the watchers alive: with none left
+@@ -519,6 +521,17 @@ struct LiveIniWatcher::Impl {
+                         static_cast<std::uint64_t>(free_bits), static_cast<std::uint64_t>(free_bits_before), 0);
+                 }
+             }
++            // DCS Control (0262): presenter_priority. live_settings result=262:
++            // a= the new value, b= the old; none for the first read.
++            {
++                const int priority = implicit_layer::read_presenter_priority(ini.parent_path());
++                const int priority_before =
++                    g_live_presenter_priority.exchange(priority, std::memory_order_acq_rel);
++                if (priority_before >= 0 && priority_before != priority) {
++                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 262,
++                        static_cast<std::uint64_t>(priority), static_cast<std::uint64_t>(priority_before), 0);
++                }
++            }
+             // DCS Control (0237): release_offset_unfit, 1 only when it reads so
+             // (a missing key: off). live_settings result=237: a= the new value,
+             // b= the old; none for the first read. Each session takes it in
+@@ -628,6 +641,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
+     return xrfg::embedded::live_submission_trace();
+ }
+ 
++// DCS Control (0262): private, for the live-ini test: presenter_priority as
++// the live watcher last read it (-1 none).
++extern "C" __declspec(dllexport) int OFXR_LivePresenterPriorityV1() noexcept {
++    return xrfg::embedded::live_presenter_priority();
++}
++
+ // DCS Control (0237): private, for the live-ini test: release_offset_unfit as
+ // the live watcher last read it (-1 none, 0 off, 1 on).
+ extern "C" __declspec(dllexport) int OFXR_LiveReleaseOffsetUnfitV1() noexcept {
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index 19f2608..f3721de 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -424,6 +424,18 @@ bool read_release_offset_guard(
+     return read_ofxr_switch(module_directory, L"release_offset_guard", true);
+ }
+ 
++// DCS Control (0262).
++int read_presenter_priority(const std::filesystem::path& module_directory) noexcept {
++    try {
++        if (module_directory.empty()) return 0;
++        const auto ini_path = module_directory / L"ofxr_bridge.ini";
++        const UINT value = GetPrivateProfileIntW(L"ofxr", L"presenter_priority", 0, ini_path.c_str());
++        return value <= 2U ? static_cast<int>(value) : 0;
++    } catch (...) {
++        return 0;
++    }
++}
++
+ // DCS Control (0237).
+ bool read_release_offset_unfit(
+     const std::filesystem::path& module_directory) noexcept {
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 2964459..5181286 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -13762,13 +13762,35 @@ void reclaim_lazy_runtimes(
+     const std::shared_ptr<SessionState>& state,
+     bool idle_application = false) noexcept;
+ 
++// DCS Control (0262): the calling thread's priority as `[ofxr]
++// presenter_priority` asks (0 normal, 1 above normal, 2 highest; never the
++// time-critical range, where it could hold up the compositor's own thread).
++void set_presenter_priority(int priority) noexcept {
++    const HANDLE thread = GetCurrentThread();
++    const DWORD error = SetThreadPriority(thread, priority) ? 0U : GetLastError();
++    xrfg::bridge_flight_logger().event(
++        xrfg::BridgeFlightOperation::presenter_transition, 961,
++        static_cast<std::uint64_t>(priority),
++        static_cast<std::uint64_t>(static_cast<std::int64_t>(GetThreadPriority(thread))), error);
++}
++
+ void continuous_presenter_main(
+     const std::shared_ptr<SessionState>& state) noexcept {
+     // DCS Control (0042): the thread's OS id, for tooling that looks for it.
+     xrfg::bridge_flight_logger().event(
+         xrfg::BridgeFlightOperation::presenter_transition, 960,
+         GetCurrentThreadId(), 0, 0);
++    // DCS Control (0262): the watcher's value, or the file's before its first
++    // read; 0 leaves the thread as it was created.
++    int priority = xrfg::embedded::live_presenter_priority();
++    if (priority < 0) priority = xrfg::implicit_layer::read_presenter_priority(current_layer_directory());
++    if (priority != 0) set_presenter_priority(priority);
+     for (;;) {
++        if (const int live = xrfg::embedded::live_presenter_priority(); // DCS Control (0262)
++            live >= 0 && live != priority) {
++            priority = live;
++            set_presenter_priority(priority);
++        }
+         // DCS Control (0061): a teardown that came while this thread was past
+         // its slot's wait, at 1X: 408 c=2 (as after the wait below), recorded
+         // after the lock.
+diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
+index afefb74..bf8bf40 100644
+--- a/tests/layer_manual_disarm_tests.cpp
++++ b/tests/layer_manual_disarm_tests.cpp
+@@ -456,6 +456,30 @@ int main(int argc, char** argv) {
+                     replace(live_ini_written);
+                     require(fg_reads(0), "live ini: back as it was (0228)");
+                 }
++                // DCS Control (0262): presenter_priority, 0 without the key
++                // and for a value it does not know.
++                {
++                    const auto live_priority = reinterpret_cast<int (*)()>(
++                        GetProcAddress(module, "OFXR_LivePresenterPriorityV1"));
++                    require(live_priority != nullptr, "presenter_priority export (0262)");
++                    const auto priority_reads = [&](const char* value, int expected) {
++                        std::string text = live_ini_written;
++                        if (value != nullptr) {
++                            text.insert(text.find("[ofxr]\n") + 7, std::string("presenter_priority=") + value + "\n");
++                        }
++                        replace(text);
++                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
++                        while (live_priority() != expected && std::chrono::steady_clock::now() < until) {
++                            Sleep(20);
++                        }
++                        return live_priority() == expected;
++                    };
++                    require(priority_reads(nullptr, 0), "live ini: presenter_priority is 0 without the key (0262)");
++                    require(priority_reads("2", 2), "live ini: presenter_priority=2 (0262)");
++                    require(priority_reads("15", 0), "live ini: a presenter_priority it does not know is 0 (0262)");
++                    require(priority_reads("1", 1), "live ini: presenter_priority=1 (0262)");
++                    require(priority_reads(nullptr, 0), "live ini: the key gone, 0 again (0262)");
++                }
+                 // DCS Control (0237): release_offset_unfit, off without the
+                 // key, on with 1, off again with it gone.
+                 {

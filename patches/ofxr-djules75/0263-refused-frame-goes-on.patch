@@ -1,0 +1,244 @@
+A frame the runtime refuses for its contents no longer ends the session (DCS Control, 2026-12-21).
+
+Any failed xrEndFrame of the presenter ended its thread, and every later frame call of the application failed: a black
+headset until the restart. For a refusal that concerns the frame alone (layer invalid, too many layers, rectangle
+invalid, pose invalid) the frame is now dropped, its images go back as after any frame, and the next one is submitted. A
+refused repeat also drops the kept frame, or it would be sent again and refused again. After 120 refused in a row the
+session ends as before; every other error ends it at once, as before. No key: the path is only reached where the session
+ended until now. Records presenter_transition 962 (a in a row, b 0 repeat, 1 real, 2 first generated, 3 other generated,
+c the error without its sign).
+
+The idea is upstream's (djules75/OFXR-Bridge df029629, LGPL-3.0-or-later); none of its text is used.
+
+Tests: xrfg_latency_control_tests, and xrfg_layer_pipelined_deep_hold_refused_frames with a fake runtime that refuses
+seven frames, one of them a repeat.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a450dbf..3b5b886 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1099,6 +1099,24 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>
+                 "${CMAKE_CURRENT_BINARY_DIR}/xrfg-layer-presenter-swapchain-lifetime.log"
+                 flight-destroy-swapchain)
++        # DCS Control (0263): the runtime refuses submissions as an invalid
++        # layer: single ones, three in a row (a synthetic and a real frame
++        # among them) and a held slot's repeat. The scenario runs to its end
++        # with its own checks, one record 962 for each; before 0263 the first
++        # ended the session.
++        add_test(
++            NAME xrfg_layer_pipelined_deep_hold_refused_frames
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/refused-frames"
++                "-DMODE=dcs-deep-hold"
++                "-DEXPECT_FLIGHT=op=presenter_transition result=962 .* c=23$"
++                "-DEXPECT_FLIGHT_COUNT=7"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
++        set_tests_properties(xrfg_layer_pipelined_deep_hold_refused_frames PROPERTIES TIMEOUT 120
++            ENVIRONMENT "XRFG_TEST_REFUSE_SUBMISSIONS=100,101,150,151,152,300,repeat")
+         # DCS Control (0262): [ofxr] presenter_priority=2: the presenter's
+         # thread runs at the highest normal priority (961 a=2 b=2 c=0). The
+         # scenario's own checks hold with it.
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 2c68bcf..307fe4c 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -180,6 +180,11 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // (`[ofxr] presenter_priority`; never written at the default): a the key's
+     // value, b the priority in force after it (0 normal, 1 above normal, 2
+     // highest), c the error of a refused call, else 0.
++    // DCS Control (0263): 962, the runtime refused a submission for what was
++    // in it and the presenter goes on (before 0263 the session ended here): a
++    // the refused ones in a row so far, b what it was (0 a repeat, 1 a real
++    // frame, 2 a 3X's first synthetic, 3 any other synthetic), c the
++    // runtime's error code without its sign.
+     presenter_transition,
+     // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
+     // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index 074718f..cd6bcb5 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -2931,6 +2931,27 @@ struct ReleaseOffsetGuard {
+     }
+ };
+ 
++// DCS Control (0263). A submission the runtime refused for what was in it (an
++// invalid layer, pose or image rectangle, too many layers) is one frame not
++// shown: the frame loop itself is intact, and the presenter goes on with the
++// next one. Not without end: a runtime that takes nothing for kMostInARow
++// submissions in a row (over a second) ends generation as every other failure
++// does, so the application hears of it. Counted by the presenter's thread.
++struct RefusedSubmissions {
++    static constexpr std::uint32_t kMostInARow = 120;
++    std::uint32_t in_a_row{};
++    // One submission's end: true when the presenter goes on.
++    [[nodiscard]] constexpr bool goes_on(bool succeeded, bool content_refused) noexcept {
++        if (succeeded) {
++            in_a_row = 0;
++            return true;
++        }
++        if (!content_refused || in_a_row >= kMostInARow) return false;
++        ++in_a_row;
++        return true;
++    }
++};
++
+ // DCS Control (0237): the 2X release offset beside a frame that does not
+ // fit its slots at all.
+ //
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 5181286..35f559e 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -13762,6 +13762,14 @@ void reclaim_lazy_runtimes(
+     const std::shared_ptr<SessionState>& state,
+     bool idle_application = false) noexcept;
+ 
++// DCS Control (0263): the runtime's answers to xrEndFrame that are about the
++// submitted content alone; the frame it belongs to is not shown, and the next
++// one stands on its own (xrBeginFrame discards the open one).
++[[nodiscard]] constexpr bool content_refused(XrResult result) noexcept {
++    return result == XR_ERROR_LAYER_INVALID || result == XR_ERROR_LAYER_LIMIT_EXCEEDED ||
++        result == XR_ERROR_SWAPCHAIN_RECT_INVALID || result == XR_ERROR_POSE_INVALID;
++}
++
+ // DCS Control (0262): the calling thread's priority as `[ofxr]
+ // presenter_priority` asks (0 normal, 1 above normal, 2 highest; never the
+ // time-critical range, where it could hold up the compositor's own thread).
+@@ -13785,6 +13793,7 @@ void continuous_presenter_main(
+     int priority = xrfg::embedded::live_presenter_priority();
+     if (priority < 0) priority = xrfg::implicit_layer::read_presenter_priority(current_layer_directory());
+     if (priority != 0) set_presenter_priority(priority);
++    xrfg::latency::RefusedSubmissions refused; // DCS Control (0263)
+     for (;;) {
+         if (const int live = xrfg::embedded::live_presenter_priority(); // DCS Control (0262)
+             live >= 0 && live != priority) {
+@@ -16244,6 +16253,8 @@ void continuous_presenter_main(
+                 .count());
+         const bool submitted_late = slot_timed &&
+             xrfg::latency::submission_late(wait_to_submit);
++        // DCS Control (0263): a refused frame is not the end of the presenter.
++        const bool goes_on = refused.goes_on(XR_SUCCEEDED(end_result), content_refused(end_result));
+         xrfg::latency::LateSkipStep skip_step{};
+         const bool skip_controlled = state->late_frame_skip_enabled &&
+             !state->dispatch->steamvr_runtime;
+@@ -16356,11 +16367,25 @@ void continuous_presenter_main(
+                     state->triple_depth.observe_leader(true);
+                 }
+             }
+-            if (XR_FAILED(end_result)) {
++            // DCS Control (0263): a refused repeat is not offered again; the
++            // slots are filled by the next fresh frame.
++            if (!request && content_refused(end_result)) {
++                state->presenter_last_frame.reset();
++                state->presenter_skip_repeat.reset();
++            }
++            if (!goes_on) { // DCS Control (0263)
+                 fail_pending_presenter_submissions_locked(*state, end_result);
+             }
+         }
+         state->presenter_condition.notify_all();
++        if (XR_FAILED(end_result) && goes_on) { // DCS Control (0263)
++            xrfg::bridge_flight_logger().event(
++                xrfg::BridgeFlightOperation::presenter_transition, 962, refused.in_a_row,
++                submission_kind == SubmissionKind::repeat ? 0U
++                    : submission_kind == SubmissionKind::real ? 1U
++                    : submission_kind == SubmissionKind::gen1 ? 2U : 3U,
++                static_cast<std::uint64_t>(-static_cast<std::int64_t>(end_result)));
++        }
+         // Recorded and passed on outside presenter_mutex.
+         if (slot_timed) {
+             state->submission_tally.add(submission_kind, wait_to_submit);
+@@ -16447,7 +16472,7 @@ void continuous_presenter_main(
+                 static_cast<std::uint64_t>(skip_step.dwell / 1'000'000));
+         }
+         log_submission_timing(*state, downstream_end_started, skip_controlled);
+-        if (XR_FAILED(end_result)) {
++        if (!goes_on) { // DCS Control (0263)
+             break;
+         }
+     }
+diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
+index 118d959..676ea03 100644
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -5591,6 +5591,19 @@ void release_offset_guard_tests() {
+     }
+ }
+ 
++// DCS Control (0263): RefusedSubmissions.
++void refused_submissions_tests() {
++    RefusedSubmissions refused;
++    require(refused.goes_on(true, false) && refused.goes_on(false, true) && refused.in_a_row == 1U,
++        "one refused frame does not end the presenter (0263)");
++    require(!RefusedSubmissions{}.goes_on(false, false), "any other failure ends it (0263)");
++    require(refused.goes_on(true, false) && refused.in_a_row == 0U, "a frame taken starts the count over (0263)");
++    for (std::uint32_t index = 0; index < RefusedSubmissions::kMostInARow; ++index) {
++        require(refused.goes_on(false, true), "refused in a row, still under the limit (0263)");
++    }
++    require(!refused.goes_on(false, true), "a runtime that takes nothing ends the presenter (0263)");
++}
++
+ // DCS Control (0237): ReleaseOffsetUnfit.
+ void release_offset_unfit_tests() {
+     using Step = ReleaseOffsetUnfit::Step;
+@@ -6138,6 +6151,7 @@ int main() {
+         cadence_3x_exit_tests(); // DCS Control (0098)
+         cadence_3x_exit_after_one_tests(); // DCS Control (0102)
+         release_rephase_tests(); // DCS Control (0079)
++        refused_submissions_tests(); // DCS Control (0263)
+         release_offset_guard_tests(); // DCS Control (0081)
+         cadence_deep_panel_tests(); // DCS Control (0241)
+         release_offset_unfit_tests(); // DCS Control (0237)
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 75e80c6..8f2baf9 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -1832,6 +1832,35 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_begin_frame(XrSession, const XrFrameBeginInf
+     return XR_SUCCESS;
+ }
+ 
++// DCS Control (0263): XRFG_TEST_REFUSE_SUBMISSIONS="n,n,...[,repeat]": the
++// runtime refuses these of the presenter's submissions with a projection
++// (counted from 1) as an invalid layer, and with `repeat` the first real frame
++// submitted a second time after the 400th. The frame is over all the same.
++[[nodiscard]] bool refuse_submission(const EndFrameRecord& record) {
++    static const std::string plan = [] {
++        char text[256]{};
++        const DWORD length = GetEnvironmentVariableA("XRFG_TEST_REFUSE_SUBMISSIONS", text, sizeof(text));
++        return length != 0 && length < sizeof(text) ? "," + std::string(text) + "," : std::string();
++    }();
++    if (plan.empty() || record.target == SubmittedTarget::none ||
++        GetCurrentThreadId() == g_test_application_thread_id) {
++        return false;
++    }
++    // The presenter's thread alone from here.
++    static std::uint32_t count = 0;
++    static bool repeat_refused = false;
++    static std::optional<float> last_real;
++    ++count;
++    const bool repeat = record.target == SubmittedTarget::current && last_real == record.poses[0].position.x;
++    if (record.target == SubmittedTarget::current) last_real = record.poses[0].position.x;
++    if (plan.find("," + std::to_string(count) + ",") != std::string::npos) return true;
++    if (repeat && count > 400U && !repeat_refused && plan.find(",repeat,") != std::string::npos) {
++        repeat_refused = true;
++        return true;
++    }
++    return false;
++}
++
+ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
+     XrSession,
+     const XrFrameEndInfo* end_info) {
+@@ -2011,6 +2040,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
+             }
+         }
+     }
++    if (refuse_submission(record)) return XR_ERROR_LAYER_INVALID; // DCS Control (0263)
+     {
+         std::scoped_lock lock(g_end_records_mutex);
+         g_end_records.push_back(record);
