@@ -7,10 +7,12 @@
 # [D3D] TreeCull=2 with TreesByLimit=3 (ConfigurationWriters TreeCullOn / TreesByLimitOn), BillboardPack 272, BillboardVbSpread 256.
 # In every leg one window of 30 s with TreeCull=3 and TreeCullCheck=1 (culled batches compared bit for bit), then back to 2 / 0.
 # -FgOffset: OFXR 0237 release_offset_unfit=1 in the flown copy's ofxr_bridge.ini for the whole start (only once Q69 has its GO).
-# Measure-only keys (EmptyItemsSkip, OwnCensus, ComputeCull) stay 0: they are no levers. An outside sampler (reads only) writes the DCS
+# Measure-only keys (EmptyItemsSkip, OwnCensus, ComputeCull) stay 0: they are no levers. -EmptyItems (2026-12-21, dev/empty-items-lever): the
+# lever [D3D] EmptyItemSkip=1 on for the whole start too, read by its own rule specs\leverson_soak_emptyitems_20261221.json (the registered
+# leverson_soak_20261221.json, without it, is unchanged). An outside sampler (reads only) writes the DCS
 # process handle count and private bytes every 30 s to <out>\soak-proc.tsv (a report beside the rule).
 #   pwsh -NoProfile -File fly-r12-leverson.ps1 -Trial <package> -Commit <sha prefix> [-Repo <checkout>] [-FgOffset] [-PreflightOnly] [-DryRun] [-Force]
-param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [string]$Repo = '', [switch]$FgOffset,
+param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [string]$Repo = '', [switch]$FgOffset, [switch]$EmptyItems,
   [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 $R12Commit = $Commit
@@ -18,7 +20,8 @@ if (-not $Repo) { $Repo = Join-Path $Main '.claude\worktrees\integ-levers' }
 $Item = 'leverson'; $Arm = 'soak'
 $Mission = Join-Path $Main 'artifacts\release-matrix\missions\qvbench_i23_f16_ap_map.miz'
 $Reader = Join-Path $Repo 'tools\live\readers\readout_logcheck.py'
-$Spec = Join-Path $Repo 'tools\live\readers\specs\leverson_soak_20261221.json'
+$SpecName = $(if ($EmptyItems) { 'leverson_soak_emptyitems_20261221' } else { 'leverson_soak_20261221' })
+$Spec = Join-Path $Repo "tools\live\readers\specs\$SpecName.json"
 $Out = New-OutDir $Item -Pre:$PreflightOnly -Dry:$DryRun
 $soft = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
 
@@ -47,13 +50,14 @@ if ($FgOffset) { $st = @(Step 'copyini' @{ file = 'ofxr\ofxr_bridge.ini'; sectio
 $armObj = New-Arm $Arm $Mission $st @{ neuralRendering = $true } 180     # + 2 mission loads
 $d3d = [ordered]@{ TreeCull = '2'; TreeCullCheck = '0'; TreeCullLogSec = '10'; TreesByLimit = '3'; BillboardPack = '272'; BillboardVbSpread = '256'; BillboardVbSpreadLogSec = '10'
   ComputeCull = '0'; TerrainPrefetch = '0' }
+if ($EmptyItems) { $d3d.EmptyItemSkip = '1'; $d3d.EmptyItemSkipLogSec = '10' }
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' }; D3D = $d3d }
-$s = New-Scenario $Item "The GO levers together (specs\leverson_soak_20261221.json, report-only / safety): TreeCull=2 with TreesByLimit=3, identity windows, F10 in every leg, 2 restarts$(if ($FgOffset) { ', release_offset_unfit=1' })." `
+$s = New-Scenario $Item "The GO levers together (specs\$SpecName.json, report-only / safety): TreeCull=2 with TreesByLimit=3, identity windows, F10 in every leg, 2 restarts$(if ($EmptyItems) { ', EmptyItemSkip=1' })$(if ($FgOffset) { ', release_offset_unfit=1' })." `
   'Any gain; frame times; image quality beyond the identity checks.' @($armObj) $pre @('1 DCS start of ~26 min, 2 mission restarts', 'pilot profile copy (freeVram off, lowerMonitor off)', 'keys rewritten live in the developer ini', 'outside sampler of the DCS process handle count / private bytes (reads only)')
 
 Write-Host "== pre-flight $Item (trial $Trial, commit $Commit$(if ($FgOffset) { ', release_offset_unfit=1' }))"
 Test-Machine $soft
-$t = Test-Trial $Trial @('tree cull lever %s: v=1 ', 'the only one left of')
+$t = Test-Trial $Trial @(@('tree cull lever %s: v=1 ', 'the only one left of') + $(if ($EmptyItems) { @('empty items lever: on, move=') } else { @() }))
 Row 'rule and reader' $(if ((Test-Path -LiteralPath $Spec) -and (Test-Path -LiteralPath $Reader)) { 'OK' } else { 'FAIL' }) "$Spec; $Reader"
 if ($FgOffset) {
   $ofxr = @(Get-ChildItem -LiteralPath (Join-Path $Trial 'files\components') -Recurse -File -Filter 'XR_APILAYER_XRFrameBridge*.dll' -ErrorAction SilentlyContinue)
@@ -85,7 +89,7 @@ if (-not $DryRun) {
   }
 }
 try {
-  $rc = Invoke-Flight $Item $t.Cli $pl $Out @($Reader, '--spec', $Spec, '--run', '@@ROUND@@') 'readout-logcheck-leverson_soak_20261221.json' -DryRun:$DryRun -AfterRig { param($Round) if (Test-Path -LiteralPath $procTsv) { Copy-Item -LiteralPath $procTsv -Destination $Round -Force } }
+  $rc = Invoke-Flight $Item $t.Cli $pl $Out @($Reader, '--spec', $Spec, '--run', '@@ROUND@@') "readout-logcheck-$SpecName.json" -DryRun:$DryRun -AfterRig { param($Round) if (Test-Path -LiteralPath $procTsv) { Copy-Item -LiteralPath $procTsv -Destination $Round -Force } }
 } finally {
   New-Item -ItemType File -Force $stop | Out-Null
   if ($job) { $job | Wait-Job -Timeout 60 | Out-Null; $job | Remove-Job -Force }
