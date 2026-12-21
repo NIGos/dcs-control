@@ -241,6 +241,7 @@ struct Found {
 };
 std::vector<uint32_t> g_typeAt;  // by place / kStep: the type DCS's table had there at the first look + 1; the lever: learnt while its recordings were made, ~0 = two types
 bool g_leverRt = false;          // render thread's copy of the mode: the lever, not the measurement
+double g_chainD = 0;             // render thread: how far the chain's camera is from the path of the list camera that holds for it (a place is left out only up to its reach)
 // May DCS's call for this item be left out? All reads; nothing is done yet.
 Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const uint8_t* item, const void* ctx, Walk& w, Found& f) {
   if (Rd<const void*>(mat, 0) != g_env.vtInst) return kShader;
@@ -254,7 +255,7 @@ Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const u
     if (type >= 1u << 24) return kNumber;
     if (!(p.loaded[type >> 5] >> (type & 31) & 1)) continue;  // DCS does not draw this level
     const uint32_t place = Rd<uint32_t>(e, 12);
-    if (!l.Proven(place)) return kPlace;
+    if (!l.ProvenAt(place, g_chainD)) return kPlace;
     uint32_t& was = g_typeAt[place / eilist::List::kStep];
     if (!was && !g_leverRt) was = type + 1;
     if (was != type + 1) return kNumber;  // DCS gave the place to something else; the copies judge the bucket one frame in 8 only. The lever: a place
@@ -334,9 +335,10 @@ std::mutex g_retireMu;
 std::vector<const eilist::List*> g_retired;        // lists put aside by the render thread; the worker frees them when no hook is in
 uint64_t g_chainSerial = 0;                        // render thread: a chain started or was refused
 int g_checkRounds = 4;                             // rounds of the check: the lever's later lists ask for one (control kept per call)
+std::atomic<int> g_checkEvery{kCheckEvery};         // frames between two checked calls: the lever in flight asks for 2 with its later lists (notes/empty-items-flight.md)
 uint64_t g_leverT0 = 0;                            // the lever's log window began (TSC)
 std::atomic<int> g_leverLogSec{10};
-std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
+std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0}, c_chainsBlock{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
 inline unsigned long long U(uint64_t x) { return x; }
 
 struct Acc {
@@ -935,7 +937,7 @@ inline bool Open(const Site& s) { return s.round != g_roundNow && (g_checkRound 
 bool RoundOver() {
   g_checkCalls = 0;
   for (int i = 0; i < g_nSites; ++i) g_checkCalls += g_site[i].round == g_roundNow;
-  ++g_roundNow, g_checkFrame = g_frame + kCheckEvery;
+  ++g_roundNow, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
   if (++g_checkRound < (g_leverRt ? g_checkRounds : kRounds)) return false;
   Say("check done phase=%d calls=%d rounds=%d made=%llu left_out=%llu", g_phase.load(), g_checkCalls, g_checkRound, U(g_checkMade), U(g_checkLeft));
   if ((!g_checkLeft || !g_checkTokens) && !g_leverRt) Kill("the check compared nothing");  // the lever: a call never compared leaves nothing out
@@ -961,6 +963,7 @@ bool LeverFrame(int ph, uint64_t now) {
   if (g_call) return false;
   if (g_dropReq.exchange(false)) {
     Retire(g_list.exchange(nullptr)), g_adopted = 0;
+    Retire(g_next.exchange(nullptr));  // one made before the reason the list goes (Codex review of the flight mode)
     std::fill(g_typeLearn.begin(), g_typeLearn.end(), 0u);  // learnt again with the next recordings
     g_chainOk = false, g_on = false, g_checkThis = false, g_started = false;
     ForgetSites();
@@ -1122,7 +1125,7 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
     eilist::CamKey k;
     memcpy(k.lodZero, cam.lodZero, 12), memcpy(k.origin, cam.origin, 12);
     k.rtLights = cam.rtLights, k.ortho = cam.ortho, k.orthoDist = cam.orthoDist, k.factor = cam.factor;
-    why = eilist::Usable(l, k, layout, from.list, from.n, *from.bad, *from.fits);
+    why = eilist::Usable(l, k, layout, from.list, from.n, *from.bad, *from.fits, &g_chainD);
   }
   ++g_acc.chains[why];
   g_chainOk = why == eilist::kOk, g_whyNot = eilist::kWhyNames[why];
@@ -1130,6 +1133,7 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
     c_chainsAll.fetch_add(1, std::memory_order_relaxed);
     if (why == eilist::kOk) c_chainsOk.fetch_add(1, std::memory_order_relaxed);
     else if (why == eilist::kCell || why == eilist::kOrigin || why == eilist::kBlock || why == eilist::kWritten) c_chainsMoved.fetch_add(1, std::memory_order_relaxed);
+    if (why == eilist::kBlock || why == eilist::kWritten) c_chainsBlock.fetch_add(1, std::memory_order_relaxed);
   }
 }
 void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
@@ -1148,7 +1152,7 @@ void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags
     Kill("the check could not be made: targets");
     next(self, shading, ctx, flags);
   }
-  g_checkThis = false, g_checkFrame = g_frame + kCheckEvery;
+  g_checkThis = false, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
   if (done) at.round = g_roundNow;
   if (g_checkRound < 0) at.control = !g_dead.load();
   else if (proven && g_chainOk) at.compared = !g_dead.load();
@@ -1319,7 +1323,7 @@ void ResetState() {  // no hook is in
   delete g_list.exchange(nullptr);
   delete g_next.exchange(nullptr);
   FreeRetired();
-  g_typeLearn.clear(), g_dropReq = false, g_learn = false, g_adopted = 0, g_readFault = false, g_chainSerial = 0, g_checkRounds = kRounds;
+  g_typeLearn.clear(), g_dropReq = false, g_learn = false, g_adopted = 0, g_readFault = false, g_chainSerial = 0, g_checkRounds = kRounds, g_checkEvery = kCheckEvery;
   for (Back& b : g_back) {
     if (b.st) b.st->Release();
     b = Back{};
@@ -1401,7 +1405,7 @@ std::string StartLever(double tscHz) {
   g_tscUs = tscHz / 1e6;
   g_typeAt.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
   g_typeLearn.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
-  g_lever = true, g_leverRt = true, g_checkRounds = kRounds;
+  g_lever = true, g_leverRt = true, g_checkRounds = kRounds, g_checkEvery = kCheckEvery;
   g_in = true;
   if (std::string why = tslots::SetObserver(&kObserver); !why.empty()) return why;
   g_phase = kLvWait;

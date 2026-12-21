@@ -573,6 +573,8 @@ void LoadConfig(bool initial) {
   c.emptyItemSkip = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkip", 0, ini.c_str()) == 1;  // empty_item_lever.h
   c.emptyItemSkipMove = (std::max)(25, (std::min)(2000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipMove", 250, ini.c_str()))));
   c.emptyItemSkipLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipLogSec", 10, ini.c_str()))));
+  c.emptyItemSkipFlight = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipFlight", 0, ini.c_str()) == 1;  // notes/empty-items-flight.md
+  c.emptyItemSkipAhead = (std::max)(3, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipAhead", 15, ini.c_str()))));
   c.computeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCull", 0, ini.c_str())) == 1 ? 1 : 0;  // the observer (compute_cull_observe.h)
   c.computeCullLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullLogSec", 10, ini.c_str()))));
   {  // Field instruments of the Fable audit (main/diag.inc): measure only.
