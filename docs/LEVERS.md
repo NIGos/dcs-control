@@ -287,7 +287,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0256; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0257; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -312,6 +312,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Leader lead at fixed 2X | [ofxr] leader_lead_fixed | app 0 (profile field, no control) | Arms the lead at fixed 2X with Auto and the buffer off (0131, 0133). | independent | yes | [flown 2026-11-28: arms, no gain](MEASUREMENTS.md#leader-lead-at-fixed-2x) | dev-only |
 | 2X release offset guard | [ofxr] release_offset_guard | 1 | Refuses release-offset raises that do not help (0081, 0084). | independent | yes | [flown: offset 2.3-3.6 ms steady](MEASUREMENTS.md#2x-release-offset-guard) | shipped (kill switch) |
 | No 2X release offset below 45 fps | [ofxr] release_offset_unfit | 0 | Does not sleep the release offset, and stops its steps, while a 2X frame does not fit two refreshes by itself (0237, file 0247). Live. | off with release_offset_guard=0 | yes | [flown once, INVALID; queued](MEASUREMENTS.md#q-new-dev-fg-wait) | branch dev/fg-offset-078 |
+| 3X keeps its Smoothness buffer | [ofxr] triple_depth_keep | 0 | Fixed 3X with deep_pipeline=1: a release that came a slot late no longer costs a slot of the depth for good (0257). Live. | fixed 3X with deep_pipeline=1, off SteamVR | yes | [not flown; queued](MEASUREMENTS.md#q-new-dev-ofxr-pacing) | branch dev/ofxr-pacing-3 |
 | Steady 2X presenter deadline | [ofxr] steady_2x_deadline | 1 | A steady 2X slot with nothing queued re-presents the last real frame (0138). Flown: its 412 transition appears in every FG start, and in the start-up stall dumps as a victim, not the trigger. | independent | yes | [r12 start-up stall 2026-12-11 (2.9.33): OFXR a victim of the lock](MEASUREMENTS.md#r12-startup-stall) | shipped (kill switch) |
 | Busy pair bounded wait | [ofxr] busy_wait_us | 0 | A pair refused as busy waits up to the bound (0-2000 us) instead of passing through (0145, 0217). | independent | yes | [rig A/B 2026-12-06: 0 busy events, no verdict](MEASUREMENTS.md#w-21-ofxr-busy-refusal-fixes) | dev-only |
 | Refused 1X frame waits | [ofxr] prime_busy_wait_us | 0 | A frame shown without generated ones and refused as busy waits up to the bound (0-10000 us) instead of passing through (0255, 0256). Estimated from two soaks: 2000 us keeps about 18 % of them. | independent | yes | [not flown](MEASUREMENTS.md#q-new-dev-ofxr-stutters) | dev-only |
