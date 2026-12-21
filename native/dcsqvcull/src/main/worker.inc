@@ -27,6 +27,8 @@ void ChainFastAtStart() {
   eshd::AtStart(g_cfg.suiteEarlyShaderCensus);
   // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates from now on, written once.
   shcat::AtStart(g_cfg.diagShaderCatalog, g_cfg.diagShaderCatalogDir, g_dir);
+  // Stereo terrain, timing only ([D3D] StereoTerrainArm, dev ini only, default 0): the terrain shaders' bytes as DCS creates them.
+  if (g_cfg.stereoTerrainArm) Log("stereo terrain: armed at payload start: shader creation record %s", spst::Arm() ? "in" : "NOT installed (it cannot run)");
   // GPU map ([GapDev] Enable, dev ini only, default 0): the same creation record, for classes.csv's shader ids.
   if (g_cfg.gapDev && !eshd::g_createHooked.load())
     Log("gap: [GapDev] Enable=1 at payload start: shader creation record %s",

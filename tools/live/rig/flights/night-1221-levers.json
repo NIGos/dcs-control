@@ -6,6 +6,7 @@
     { "name": "leansmall", "scene": "heavy", "off": { "D3D/PayloadLean": "0" }, "on": { "D3D/PayloadLean": "3" }, "minutes": 4, "warmSec": 0, "start": {} },
     { "name": "lateruns", "scene": "heavy", "off": { "D3D/LateDrawRuns": "0" }, "on": { "D3D/LateDrawRuns": "1" }, "minutes": 8, "warmSec": 40, "start": {} },
     { "name": "lateruns-low", "scene": "low", "off": { "D3D/LateDrawRuns": "0" }, "on": { "D3D/LateDrawRuns": "1" }, "minutes": 6, "warmSec": 40, "start": {} },
-    { "name": "cascadenear", "scene": "ramp", "off": { "Shadows/CascadeCache": "0", "Shadows/CascadeCacheNear": "0" }, "on": { "Shadows/CascadeCache": "1", "Shadows/CascadeCacheNear": "1" }, "minutes": 6, "warmSec": 5, "start": {} }
+    { "name": "cascadenear", "scene": "ramp", "off": { "Shadows/CascadeCache": "0", "Shadows/CascadeCacheNear": "0" }, "on": { "Shadows/CascadeCache": "1", "Shadows/CascadeCacheNear": "1" }, "minutes": 6, "warmSec": 5, "start": {} },
+    { "name": "stereo", "scene": "low", "off": { "D3D/StereoTerrain": "0" }, "on": { "D3D/StereoTerrain": "1" }, "minutes": 8, "warmSec": 10, "start": { "D3D/StereoTerrainArm": "1" } }
   ]
 }
