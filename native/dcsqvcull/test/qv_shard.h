@@ -48,7 +48,7 @@ const Cost kCosts[] = {
     {"potest", 99}, {"cctest", 26}, {"cdtest", 4}, {"asubtest", 2300},
     {"nttest", 1}, {"cgtest", 0}, {"r122test", 60}, {"r130test", 3}, {"r132test", 13}, {"dlsspartstest", 0},
     {"dlssbench", 6500}, {"drqtest", 3400}, {"dlsscosttest", 3500}, {"dlsslifetest", 4000}, {"dlssval", 2740},
-    {"rtlean", 348}, {"srt2test", 361}, {"pleantest", 1000}, {"treestest", 1}, {"ipdsparsetest", 0}, {"diagtest", 148}, {"fbtest", 0},
+    {"rtlean", 348}, {"srt2test", 361}, {"pleantest", 1000}, {"treestest", 1}, {"ipdsparsetest", 0}, {"diagtest", 148}, {"cculltest", 900}, {"fbtest", 0},
     {"contracttest", 1107}, {"dlssperf", 18000}, {"r133test", 28}, {"peptest", 86}, {"shelvedtest", 4},
     {"vfxtest", 2002}, {"tptest", 480}, {"ftltest", 227}, {"r59stop", 0}, {"r59map", 129}, {"r59helmet", 0},
     {"r59tls", 0}, {"r59xr", 217}, {"r59pflog", 2}, {"r62dev", 6}, {"r62log", 0}, {"r62gbl", 0}, {"r62fx", 20},
@@ -65,7 +65,7 @@ const char* const kOnce[] = {
     // the shards
     "frame heap", "iktest", "audiotest", "audiotest stress", "benchmark", "sitest 1", "sitest cache", "sitest prewarm",
     "sttest", "dutest", "ctxguardtest", "d2933test", "rs1test", "rs2test", "s3test", "rs45test", "rw1btest", "rw2test",
-    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "sctest", "cktest", "potest", "diagtest",
+    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "sctest", "cktest", "potest", "diagtest", "cculltest",
     "contracttest", "tptest", "r59map", "r59xr", "r77", "r101test", "estest", "eskiptest", "eotest", "invtest", "suite",
     // the sources and GPU groups (their device only creates shaders, or they check d3d11's own tables)
     "sitest model", "gbtest sources", "r146test",

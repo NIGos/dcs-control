@@ -1389,6 +1389,19 @@ int g_rpSlot[kRpCount] = {-1, -1, -1, -1};
 void* volatile g_rpOrig[kRpCount] = {};
 bool g_rpArmed[kRpCount] = {};
 std::atomic<uint64_t> g_rpRefused{0}, g_rpRearms{0}, g_rpHeld{0};
+// Notes for the compute cull's observer (compute_cull_observe.h) while its window is open and these hooks hold the entries:
+// called before forwarding. Render thread only; null outside a window. With the first one set, the SRV point stays in
+// its entry when the others are parked; SetSetterNotes(null) takes it out if they still are.
+using SrvNoteFn = void (*)(UINT, UINT, ID3D11ShaderResourceView* const*);
+using IbNoteFn = void (*)(ID3D11Buffer*, DXGI_FORMAT, UINT);
+SrvNoteFn g_noteVsSrv = nullptr;
+IbNoteFn g_noteIaIb = nullptr;
+void SetSetterNotes(SrvNoteFn srv, IbNoteFn ib) {
+  const bool was = g_noteVsSrv != nullptr;
+  g_noteVsSrv = srv, g_noteIaIb = ib;
+  if (was && !srv && vbsp::g_rt.parked && g_vt && g_rpArmed[kRpVsSrv] && g_vt[g_rpSlot[kRpVsSrv]] == kRpHooks[kRpVsSrv])
+    d3ds::WriteTablePointer(&g_vt[g_rpSlot[kRpVsSrv]], g_rpOrig[kRpVsSrv]);
+}
 // BillboardFastReject (vb_spread.h g_fastReject): our hook out of the DrawIndexedInstancedIndirect slot, d3d11's entry
 // it forwards to (g_orig) back in it, while the noted IA state is one the prefilter rejects. Only our own hook is taken
 // out: a slot d3d11 rewrote since (a toggle) already bypasses ours, and its entry is the one the hook goes over next. The
@@ -1410,7 +1423,7 @@ void ParkIndirect() {
   }
   g_indParked = true;
   for (int k : {kRpVsSrv, kRpPsSrv})
-    if (g_rpArmed[k] && g_vt[g_rpSlot[k]] == kRpHooks[k]) d3ds::WriteTablePointer(&g_vt[g_rpSlot[k]], g_rpOrig[k]);
+    if (g_rpArmed[k] && !(k == kRpVsSrv && g_noteVsSrv) && g_vt[g_rpSlot[k]] == kRpHooks[k]) d3ds::WriteTablePointer(&g_vt[g_rpSlot[k]], g_rpOrig[k]);
   vbsp::g_rt.parked = true;
 }
 // The state is a candidate's again: the SRV re-arm points back over d3d11's own entries, before the indirect hook. One
@@ -1468,6 +1481,7 @@ void RearmIndirectSeh(Ctx* c) {
   }
 }
 void STDMETHODCALLTYPE R_VsSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
+  if (g_noteVsSrv && c == g_ctx && !t_inHook) g_noteVsSrv(s, n, v);
   reinterpret_cast<SrvFn>(g_rpOrig[kRpVsSrv])(c, s, n, v);
   RearmIndirectSeh(c);
 }
@@ -1487,6 +1501,7 @@ void STDMETHODCALLTYPE R_IaVb(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b, co
   RearmIndirectSeh(c);
 }
 void STDMETHODCALLTYPE R_IaIb(Ctx* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
+  if (g_noteIaIb && c == g_ctx && !t_inHook) g_noteIaIb(b, f, o);
   reinterpret_cast<IaIbFn>(g_rpOrig[kRpIaIb])(c, b, f, o);
   if (c == g_ctx && !t_inHook) {
     vbsp::NoteIb(b, f, o);  // the IA prefilter (vb_spread.h, final audit A2)

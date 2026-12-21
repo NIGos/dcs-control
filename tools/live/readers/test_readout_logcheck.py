@@ -291,7 +291,7 @@ DCS_FLY = '2026-12-11 18:20:51.875 INFO    DcsQvCull (Main): rig autostart: flyi
 class ShippedSpecsTest(Case):
     def test_specs_load(self):
         for name in sorted(os.listdir(SPECS)):
-            if name.endswith('.json'):
+            if name.endswith('.json') and name != 'ccull_observer.json':  # its own reader: test_readout_ccull.py
                 spec = lc.load_spec(os.path.join(SPECS, name))
                 self.assertEqual(spec['name'] + '.json', name.replace('-', '_'))
 

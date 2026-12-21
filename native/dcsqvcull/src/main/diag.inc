@@ -23,6 +23,11 @@ struct State {
   bool items = false;
   std::string itemsWhy;
   ULONGLONG itemsLast = 0, itemsRetry = 0;
+  // the compute cull's observer
+  bool cull = false;
+  std::string cullWhy;
+  ULONGLONG cullLast = 0, cullStart = 0, cullRetry = 0;
+  ccull::Acc cullTotal;
   // G6 (also the frame budget's terrain update read)
   bool phases = false;
   bool phasesLines = false;  // the "terrain phases:" lines are wanted (else the hook serves the frame budget only)
@@ -193,6 +198,59 @@ void ItemsTick(bool want) {
     s.itemsLast = now;
   } else if (!titem::g_swapReq.load() && now - s.itemsLast >= static_cast<ULONGLONG>(g_cfg.diagTerrainItemsSec) * 1000) {
     titem::g_swapReq.store(true, std::memory_order_release);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The compute cull's observer ([D3D] ComputeCull=1)
+// ---------------------------------------------------------------------------
+void CullLog(const ccull::Acc& a, const char* what, double sec) {
+  for (const std::string& l : ccull::Format(a, what, sec, g_tscHz)) Log("%s", l.c_str());
+}
+void CullTick(bool want) {
+  State& s = g_s;
+  const ULONGLONG now = GetTickCount64();
+  if (want && s.cull && ccull::g_fault.load()) {
+    Log("compute cull: a fault in the observer: off for this session");
+    ccull::Uninstall();
+    s.cull = false;
+  }
+  if (!want) {
+    if (s.cull) {
+      ccull::Uninstall();
+      s.cull = false;
+      Log("compute cull: observer off");
+    }
+    s.cullWhy.clear();
+    return;
+  }
+  if (!s.cull) {
+    if (now < s.cullRetry) return;
+    const std::string why = ccull::Install();
+    if (!why.empty()) {
+      if (why != s.cullWhy) Log("compute cull: observer not installed: %s (retried every 10 s)", why.c_str());
+      s.cullWhy = why;
+      s.cullRetry = now + 10000;
+      return;
+    }
+    s.cull = true;
+    s.cullLast = s.cullStart = now;
+    s.cullTotal = ccull::Acc{};
+    Log("compute cull: observer on (lines every %d s; nothing is drawn differently; timer floor %.1f ns, forwarded call %.1f "
+        "ns; pool cap %.0f MB)", g_cfg.computeCullLogSec, g_tscHz > 0 ? ccull::g_floorTicks * 1e9 / g_tscHz : 0.0,
+        g_tscHz > 0 ? ccull::g_callTicks * 1e9 / g_tscHz : 0.0, ccull::kCapBytes / 1048576.0);
+    return;
+  }
+  ccull::WorkerHash();
+  if (ccull::g_swapDone.load(std::memory_order_acquire)) {
+    ccull::Merge(s.cullTotal, ccull::g_taken);
+    CullLog(ccull::g_taken, "window", (now - s.cullLast) / 1000.0);
+    CullLog(s.cullTotal, "total", (now - s.cullStart) / 1000.0);
+    ccull::g_swapReq.store(false, std::memory_order_release);
+    ccull::g_swapDone.store(false, std::memory_order_release);
+    s.cullLast = now;
+  } else if (!ccull::g_swapReq.load() && now - s.cullLast >= static_cast<ULONGLONG>(g_cfg.computeCullLogSec) * 1000) {
+    ccull::g_swapReq.store(true, std::memory_order_release);
   }
 }
 
@@ -450,6 +508,7 @@ void TickDiag(bool po) {
   BudgetTick(wantBudget);  // its line comes with the perf line (BudgetPerfTail)
   if (s.hooked || !wantMarks) MarksTick(s.hooked ? wantMarks : 0);
   ItemsTick(wantItems && s.hooked);
+  CullTick(ready && g_cfg.computeCull != 0 && !g_engineOff.load());
   PhasesTick(wantPhases, s.budget);
   if (!s.box && !s.items && !s.marks && !s.contract && !s.budget && s.hooked) Hook(false);
 }
@@ -462,6 +521,7 @@ void ShutdownDiag() {
   fmark::g_mode = 0;
   Hook(false);
   if (s.items) titem::Uninstall(), s.items = false;
+  if (s.cull) ccull::Uninstall(), s.cull = false;
   if (s.phases) tphase::Uninstall(), s.phases = false;
   BoxStop("payload stop", true);
   BudgetStop("payload stop", true);

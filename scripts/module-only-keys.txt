@@ -29,6 +29,8 @@ D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); def
 D3D	BillboardVbSpreadTimePasses	measure only (Faster distant trees A/B: passes timed without the spread, dev ini)
 D3D	BillboardVbSpreadTiming	measure only (Faster distant trees A/B GPU timing, dev ini)
 D3D	CockpitIpdLearnSparse	off by default until a live A/B (fable audit 2026-12-07 A5; dev ini)
+D3D	ComputeCull	measure only (compute cull of the periphery terrain, step one: the observer, compute_cull_observe.h, nothing drawn differently, live); default 0 ships
+D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
 D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)

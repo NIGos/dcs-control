@@ -25,8 +25,11 @@ RWStructuredBuffer<float2> scr : register(u6);
 #define GBYTES (48+LEAVES*6)
 
 float o3(float3 a, float3 b) { precise float x=a.x*b.x; precise float y=x+a.y*b.y; precise float z=y+a.z*b.z; return z; }
+static const float EPS=1.0/1048576;   // 16 times the largest relative rounding error of one float operation
 bool side(float4 a, float3 c, float3 e, float org, float sc, float pos, float sgn) {
-  precise float4 n = sc*a-(pos-org)*Wr; precise float m=o3(n.xyz,c)+n.w; precise float r=o3(abs(n.xyz),e);
+  precise float4 n = sc*a-(pos-org)*Wr; precise float m=o3(n.xyz,c)+n.w;
+  float4 s=abs(sc*a)+abs((pos-org)*Wr);   // the sizes before they cancel: the rounding of DCS's own dot products
+  precise float r=o3(abs(n.xyz),e)+EPS*(o3(s.xyz,abs(c)+e)+s.w);
   return isfinite(m) && isfinite(r) && sgn*m>r;
 }
 // the whole box lies between two neighbouring lines of sample centres, or past the first or last one
@@ -37,18 +40,20 @@ bool gap(float4 a, float3 c, float3 e, float wc, float org, float sc, float size
   if (m>size-.5) return side(a,c,e,org,sc,size-.5+pad,1);
   float l=floor(m-.5)+.5; return side(a,c,e,org,sc,l+pad,1) && side(a,c,e,org,sc,l+1-pad,-1);
 }
-// lo, hi: box in the patch's space. The vertex shader rounds at the size of its coordinates: the box grows by 2^-20 of them.
-bool reject(float3 lo, float3 hi, float3 T) {
+// lo, hi: box in the patch's space. The vertex shader rounds at the size of its terms: each axis grows by EPS of their sum.
+bool reject(float3 lo, float3 hi, float3 T, float3 N) {
   float3 l=(lo+hi)*.5, e=(hi-lo)*.5, c=l+T;
   if (any(e<0) || !all(isfinite(e))) return false;
-  float big=max(max(max(abs(l.x),abs(l.z)),max(abs(T.x),abs(T.z))),max(abs(c.x),abs(c.z)))+abs(l.y)+max(max(e.x,e.y),e.z)+1000;
-  e+=big*(1.0/1048576);
-  float wc=o3(Wr.xyz,c)+Wr.w, wr=o3(abs(Wr.xyz),e);
+  e+=EPS*(2*(abs(l)+e)+2*abs(N)+abs(T));
+  float wc=o3(Wr.xyz,c)+Wr.w, wr=o3(abs(Wr.xyz),e)+EPS*(o3(abs(Wr.xyz),abs(c)+e)+abs(Wr.w));
   if (!isfinite(wc)) return false;
   if (wc+wr<0) return true;       // behind the camera
   if (wc-wr<=.1) return false;
   return gap(X,c,e,wc,312,312,624) || gap(Y,c,e,wc,308,-308,616);
 }
+struct FuzzBox { float3 lo, hi, T, N; };
+StructuredBuffer<FuzzBox> fuzz : register(t3);
+[numthreads(64,1,1)] void csFuzz(uint3 i:SV_DispatchThreadID) { FuzzBox b=fuzz[i.x]; mask[i.x]=reject(b.lo,b.hi,b.T,b.N); }
 void child(uint at, float3 lo, float3 st, out float3 a, out float3 b) {   // 6 bytes: 3 low corners, 3 high corners
   uint s=at&2; uint2 d=boxes.Load2(at&~3u); uint x=s?((d.x>>16)|(d.y<<16)):d.x, y=s?(d.y>>16):(d.y&0xffff);
   a=lo+st*float3(x&255,(x>>8)&255,(x>>16)&255); b=lo+st*float3(x>>24,y&255,y>>8);
@@ -58,14 +63,14 @@ void child(uint at, float3 lo, float3 st, out float3 a, out float3 b) {   // 6 b
   uint n=min(256u,d.tris-lg*256), g=d.first+lg, at=(d.grp0+lg)*GBYTES, k;
   uint m[2]={0,0};
   float3 lo=asfloat(boxes.Load3(at)), hi=asfloat(boxes.Load3(at+12)), st=(hi-lo)/255; uint cnt=0;
-  [branch] if (!reject(lo,hi,d.T)) {
+  [branch] if (!reject(lo,hi,d.T,d.N.xyz)) {
     [loop] for (uint j=0;j<4 && j*64<n;++j) {
       float3 a,b; child(at+24+j*6,lo,st,a,b);
-      [branch] if (!reject(a,b,d.T)) {
+      [branch] if (!reject(a,b,d.T,d.N.xyz)) {
         [loop] for (uint i=0;i<64/LEAF;++i) {
           k=j*(64/LEAF)+i; if (k*LEAF>=n) break;
           child(at+48+k*6,lo,st,a,b);
-          if (!reject(a,b,d.T)) { if (k<32) m[0]|=1u<<k; else m[1]|=1u<<(k-32); cnt+=min((uint)LEAF,n-k*LEAF); }
+          if (!reject(a,b,d.T,d.N.xyz)) { if (k<32) m[0]|=1u<<k; else m[1]|=1u<<(k-32); cnt+=min((uint)LEAF,n-k*LEAF); }
         }
       }
     }
