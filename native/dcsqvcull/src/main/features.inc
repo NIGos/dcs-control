@@ -94,10 +94,11 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "empty_item_skip.h"  // [RtMeasure] EmptyItemsSkip (measure only, default 0): what leaving out the proven empty terrain items saves
 #include "empty_item_lever.h"  // [D3D] EmptyItemSkip (default 0, live): the same, as a lever that makes its own list
 #include "terrain_hold_ride.h"  // [TerrainHold] WithSkip (measure only, default 0): the terrain census beside that lever, of the items it leaves to DCS
-#include "compute_cull_observe.h"  // compute cull of the periphery terrain, step one: the observer ([D3D] ComputeCull, measure only, default 0)
+#include "compute_cull_observe.h"  // compute cull of the periphery terrain, step one: the observer ([D3D] ComputeCull=1, measure only, default 0)
 #include "cb_share_count.h"  // [Suite] CbShareCount (measure only, default 0): same-frame repeats and price of DCS's constant uploads (Q62)
 #include "tree_cull_observe.h"  // compute cull of the distant trees: the observer ([D3D] TreeCull=1, measure only, default 0)
 #include "tree_cull.h"  // ... and the lever ([D3D] TreeCull=2 or 3, default 0)
+#include "compute_cull_lever.h"  // compute cull of the periphery terrain: the lever ([D3D] ComputeCull=2 or 3, default 0)
 #include "terrain_phases.h"  // Fable audit G6 ([Diag] TerrainPhases, measure only, default 0): DCS's own terrain update phase timers
 #include "raw_model_time.h"  // frame contract revision 2: DCS's raw model time ([Contract] RawModelTime, Visualizer's stored sample or World.dll's export)
 #include "contract_frame.h"  // frame contract ([Contract] Enable, passive): views, passes, content time, HUD range, events

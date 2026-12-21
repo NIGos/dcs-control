@@ -4,7 +4,7 @@
 offline first: skip draws under 1,024 triangles by index count (half; estimate 0.027).
 **2026-12-21**: the skip is built ([below](#small-draw-skip-2026-12-21-devccull-078-on-078--dcs-2934)); it saves less than the 0.027 estimate assumed (that took all four calls of a small draw away; the skip removes only part of the draw's note). Expected 0.033-0.034: a GPU bench decides whether it flies.
 
-[Reviewed by Codex](#review). Only the observer runs; the lever's GPU core is built and tested but [not wired](#the-levers-core-2026-12-21-devcompute-cull-lever-built-and-tested-not-wired). Bench:
+[Reviewed by Codex](#review). The lever is [built and wired](#the-lever-live-2026-12-21-devcompute-cull-lever), default off, never flown. Bench:
 `tools/compute_cull_bench`, [ledger](../../../docs/MEASUREMENTS.md#w-9-compute-cull-in-the-periphery-a7).
 
 ## What the recorded frames say
@@ -68,7 +68,7 @@ Memory: 120-180 MB in dense scenes, hard cap 192; unused patches go after 600 fr
 
 ## Switches
 
-`[D3D] ComputeCull`: 0 off, 1 observer, later 2; live. Kill switch, fault, failed creation, identity or verify:
+`[D3D] ComputeCull`: 0 off, 1 observer, 2 the lever while the GPU limits, 3 always; live, but the lever knows only shaders made after the key was set. Kill switch, fault, failed creation, identity or verify:
 stock for the session.
 
 ## Proof in DCS
@@ -132,10 +132,9 @@ the draws of a window are under 1,024 triangles (81 of 177, 0.4 % of the triangl
 What would bring it under 0.032 is not the draw note but the calls: four notes per draw, about 31 ns each in DCS. Not
 noting the setters of small draws needs to know a draw is small before it is drawn; no exact way is known.
 
-## The lever's core (2026-12-21, dev/compute-cull-lever): built and tested, NOT wired
+## The lever's core (2026-12-21, dev/compute-cull-lever)
 
-`src/compute_cull.h`, `compute_cull_hlsl.h`, `test/compute_cull_test.h` (in `QV_CCULL_ONLY=1`). Not in the payload; `[D3D]
-ComputeCull=2` still reads as 0. **It must not fly**: the list below is open.
+`src/compute_cull.h`, `compute_cull_hlsl.h`, `test/compute_cull_test.h` (in `QV_CCULL_ONLY=1`).
 
 What it does: `Build` makes packed indices and boxes of a patch on the GPU from DCS's own buffers at its draw and answers
 frames later without waiting; `Cull` culls one view into indirect arguments and an index buffer; `DrawOne` replaces one draw.
@@ -154,36 +153,69 @@ WARP results: see [W-9](../../../docs/MEASUREMENTS.md#w-9-compute-cull-in-the-pe
 another camera, rewritten vertices, boxes a tenth too small, a pixel shader that reads the triangle's number) are each seen by the
 same comparison, though not in every view: a single compared frame proves little.
 
-The three strongest objections, and what answers them:
+## The lever, live (2026-12-21, dev/compute-cull-lever)
 
-1. **A vertex buffer written after its boxes were made cuts holes, and nothing sees it in time.** The observer's re-read finds one
-   patch every two seconds, takes a write before its first reading as the original, and misses a write that is undone. Zero changes in
-   14 readings and the static reading of the loader make it unlikely, not impossible. Answer: a watch on every write to a pooled buffer
-   (UpdateSubresource and 1, CopyResource, CopySubresourceRegion and 1, CopyStructureCount, unknown lists) for as long as
-   the pool lives; a gap drops the pool. Not built. Estimate 4-10 us a frame at about 8,000 uploads: it must fit the price.
-2. **The shaders are recognised by behaviour, not by identity.** Equal output on sampled vertices does not prove the vertex shader on
-   another level of detail or camera; a pixel shader with SV_PrimitiveID changes its image (planted: seen in 12 of 12 views).
-   Answer: the exact bytecode at creation (`early_shaders.h` sees creations; shaders made before it loads stay stock) for the
-   vertex shader, and for each pixel shader no SV_PrimitiveID, no UAV. Not built.
-3. **The price may eat the rule's margin.** Observer 0.033-0.034 ms expected, the bench's swap up to 0.039 ms cold (the two overlap),
-   plus the watch of 1; the rule allows 0.033 on ramp F2 and 0.06 at most. Answer: only a measurement of the whole on the PC's GPU,
-   after the observer's own gate (`run-observer-perf.ps1`, ratio 0.75 or less), and a floor of about 11.3 M triangles. If the
-   observer's gate fails, the lever is dead whatever its exactness.
+`src/compute_cull_lever.h`, `main/diag.inc` `CullTick`, `test/compute_cull_lever_test.h`. `[D3D] ComputeCull=2` (while the GPU
+limits) or `3` (always, to measure); default 0; never flown. `ComputeCullFloor` (thousand triangles in one view's list, 5600: half
+of the 11.3 M the price asks for), `ComputeCullCheck=N`.
 
-Also open before a flight: hooks in the window for viewport, targets, geometry shader and VSSetConstantBuffers1 (or a read at every
-replaced draw); a live check that copies targets and depth as `tree_cull.h` does (a depth-only or occlusion-query check can pass a wrong
-colour); no replaced draw inside an occlusion, stream-output or statistics query of DCS's; the raw d3d11 entries for our index bind
-and indirect draw (`Core::setIb`, `drawInd`: the billboard spread takes indirect draws for its own); the gate on the GPU's limit;
-key, log line, release on switch-off, device change and low memory; the proof on the PC's GPU. The observer's `Audit` reads the
-view of a patch it holds no reference on (drawn in the last frame): to be held before the lever relies on it.
+**Set the key before DCS starts.** The terrain's shaders are known by a tag (DXBC checksum, what the code declares) that is put on
+the object when DCS creates it. A shader older than the record has no tag, and the lever stands aside and says so. The tag lives and
+dies with the object, so a new shader at an old address has its own.
 
-Beside others: TreeCull runs later in the pass and restores the same stage: compatible. The recorder's lists come before the surface:
-compatible as long as they write no pooled buffer. Refuse with SubmitThread, the D3D proxy, the GapAttrib / VRS probes and
-FocusTwin (it replays terrain inside this window).
+The vertex shader must be `77c7e37c...`, in every recorded flight on both maps (2.9.33) the only one of the surface in the G-buffer.
+The core was first tested with `60e6233d...`, the height map pass's shader; the position code of the two is the same instruction for
+instruction, 77c7 adds the previous frame's position. A DCS update or a map with another one: stands aside, `shader_refused`.
 
-Commands owed, on the PC's GPU (nothing else running), from the build's `test` folder:
+The objections of the core's stage, and what answers them now:
+
+1. **A vertex buffer written after its boxes were made.** `empty_skip_watch.h` (15 context entries, thunks, repair at every d3d11
+   table rewrite) tells the lever of each write: Map, UpdateSubresource and 1, CopyResource, CopySubresourceRegion and 1,
+   CopyStructureCount, DiscardResource, DiscardView and 1. The patches of that buffer lose their boxes before the next draw. What it could
+   not see is a gap and drops all boxes: an entry lost, another context table, a command list that is not the recorders' (deferred
+   contexts end there), a write from another thread. Writes that no such call makes are refused by the buffer's flags: UAV, stream
+   output, render target, CPU access, shared, tiled, the recorders' own. Release: the observer's death notices, a serial per patch.
+   A patch rewritten more than 3 times stays DCS's. The observer's re-read still runs and now takes the buffer at a draw, with a
+   reference; a change it finds that the watch did not is KILLED.
+2. **The shaders by behaviour.** By bytecode, above; a pixel shader that reads SV_PrimitiveID, declares any UAV or does not read
+   to its end is refused.
+3. **The price.** Still open: only the PC's GPU and a flight can say. On normal frames a replaced draw now also compares 26 table
+   entries and the noted state. The rule stays: the whole at most 0.06 ms and a fifth of the gain.
+
+**The check** (`ComputeCullCheck=N`): in every Nth frame up to 4 draws are made twice, culled into copies of DCS's targets and as
+DCS makes them into its own; colour, depth and stencil are compared on the GPU and read frames later. Every fourth is a control (DCS's
+draw twice). In the checked draws the picture is DCS's. KILLED, for the session: a difference, a write unseen, notes that are not what
+d3d11 has, a fault, the watch gave up (10 s without cover).
+
+**Three objections to the live lever, against myself:**
+
+1. *The check samples; a wrong pixel between samples flies.* True. It guards against a rule that is wrong, not a rare event. Rare events
+   are the watch's part, and that is proven per call, not by sampling. The first flight has no floor and N=61.
+2. *The write watch sees DCS's context only.* A second immediate context does not exist in D3D11; deferred ones end in
+   ExecuteCommandList. What stays: a driver or overlay that writes through its own d3d11 entry points past the table. It would have to
+   write DCS's terrain buffers.
+3. *Gaps may be so frequent that nothing is ever culled.* Run 20261210-0810 had one gap (the install) in 206,656 checks, but the
+   observer's flights of 12-16 had 411 table repairs in 3,527 windows. Those inside our own window are repaired without a gap (nothing
+   was missed). `gaps=` and `dropped=` in the line show it; more than a few make the lever useless, not wrong.
+
+Beside others: TreeCull and the G-buffer recorder run with it (the stage and the targets come back; the recorder's lists write only
+tagged buffers, which are refused). Refused, with the reason in the log: SubmitThread, a D3D proxy, the GapAttrib / VRS probe, GapDev,
+the D3D meter, FocusTwin, EmptySkip2 (one write watch, one user). Under 1.5 GB of free video memory everything is given back, from
+2 GB on it returns. Switch-off, another device, a removed device, payload stop: released; if a pass did not leave the hooks in a
+second, the objects are left alone rather than freed under it.
+
+Tests on WARP, through the pass observer as in DCS: 30 cameras, both eyes, 16 draws a frame replaced, 20 % of the triangles left:
+colour, depth and stencil the same bits. Each write path between two draws of a culled view, each refusal, low video memory, a fault,
+the stop. Planted for the check: vertices written unseen, boxes a tenth too small: both KILLED. The four recorded scenes with
+77c7: 56 views, 0 differ (12-34 % left). Not tested: the creation hook on DCS's device, a real driver, DCS's own overlay of levers.
+
+Not covered: a pipeline-statistics query of DCS's would count fewer primitives (occlusion queries count the same samples).
+
+Commands owed, on the PC's GPU (nothing else running), from the build's `test` folder (WARP rounds its own way, NVIDIA fuses):
 `$env:QV_CCULL_ONLY=1; $env:QV_CCULL_HW=1; $env:QV_CCULL_CAMS=200; .\test_main.exe`
-and the same with `QV_CCULL_SCENE=<scene.ccr>` and `QV_CCULL_SCENE_VS=<surface vs.dxbc>`.
+and the same with `QV_CCULL_SCENE=<scene.ccr>` and `QV_CCULL_SCENE_VS=<77c7e37c....dxbc>`. Then `fly-r12-ccull.ps1 -Lever`, rule
+`ccull_lever_20261221.json`. In the flights of 12-16 a view had 2.7-2.8 M triangles: with the default floor the lever would have
+stood aside there.
 
 ## Review
 

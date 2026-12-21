@@ -1,5 +1,6 @@
 // Compute cull of the periphery terrain, step one: the observer ([D3D] ComputeCull=1, default 0, live; measure only).
-// Design: notes/compute-cull.md. Nothing DCS draws changes: every call is forwarded as it came.
+// Design: notes/compute-cull.md. Nothing DCS draws changes: every call is forwarded as it came, unless the lever
+// (compute_cull_lever.h, ComputeCull=2 or 3) hangs on it (g_ops): it uses the window, the pool and the verdicts, and may draw in DCS's place.
 //
 // What it does. Around DCS's GBufferPass (gb_batch.h g_obs3) a window opens on DCS's context table. Four calls are
 // noted: UpdateSubresource, VSSetShaderResources, IASetIndexBuffer, DrawIndexed. The first draw tells the view by its
@@ -368,7 +369,19 @@ struct ViewAcc {
   uint64_t mainOk = 0, mainTris = 0;  // of them (deepTris) with the surface shader that draws most (the one the lever identifies)
   uint64_t fastMain = 0, fastMainTris = 0, fastOther = 0;  // small draws not looked up (normal frames): in the main run, not
 };
+// What the lever did (compute_cull_lever.h). Why: a draw it could have replaced and left to DCS.
+enum Why : int { kWKilled, kWNotReady, kWVerdict, kWState, kWShaderNew, kWShaderNo, kWTable, kWWatch, kWBoxes, kWList, kWhys };
+inline const char* const kWhyNames[kWhys] = {"killed", "not_ready", "verdict", "state", "shader_unknown", "shader_refused", "table", "watch", "boxes", "not_in_list"};
+struct LevAcc {
+  uint64_t offered = 0, offeredTris = 0, cut = 0, cutTris = 0, culls = 0, cullTris = 0;
+  uint64_t floor = 0, coreNo = 0;         // windows: under the floor; refused by the core
+  uint64_t why[kWhys] = {};
+  uint64_t builds = 0, buildTris = 0, badPatch = 0, noRoom = 0, dropped = 0, writes = 0, gaps = 0, watched = 0;
+  uint64_t sampledTris = 0, sampledLeft = 0;                         // read back from some culls: triangles before, after
+  uint64_t checks = 0, controls = 0, controlBad = 0, unable = 0;
+};
 struct Acc {
+  LevAcc lev;
   uint64_t frames = 0, qvFrames = 0, heavyFrames = 0;
   uint64_t windows = 0, notView = 0, taken = 0, lost = 0, stale = 0, standDown = 0, repairs = 0;
   uint64_t skipped = 0, retakes = 0, byList = 0, b0Reads = 0;  // executions known without surface; lists passed; ended by one; b0 asked
@@ -401,6 +414,8 @@ inline void Merge(Acc& a, const Acc& b) {
                         b.filled, b.fillTris, b.died, b.evicted, b.refused, b.owner[0], b.owner[1], b.owner[2], b.owner[3],
                         b.takenSlot[0], b.takenSlot[1], b.takenSlot[2], b.takenSlot[3], b.smallOdd, b.smallMiss, b.badVs};
   static_assert(std::size(x) == std::size(y), "Merge");
+  static_assert(sizeof(LevAcc) % sizeof(uint64_t) == 0, "only counts");
+  for (size_t i = 0; i < sizeof(LevAcc) / sizeof(uint64_t); ++i) reinterpret_cast<uint64_t*>(&a.lev)[i] += reinterpret_cast<const uint64_t*>(&b.lev)[i];
   for (size_t i = 0; i < std::size(x); ++i) *x[i] += y[i];
   a.ticks += b.ticks, a.ticksHeavy += b.ticksHeavy, a.maxTicks = std::max(a.maxTicks, b.maxTicks);
   a.stReads += b.stReads, a.stMoved += b.stMoved, a.camMap += b.camMap;
@@ -613,7 +628,24 @@ struct Window {
   bool gap = false;             // a command list after which the entries could not be taken again
   uint32_t forget = 0;          // sfilt::g_forgetGen when the bindings were last known (a ClearState or swap since: asked again)
   size_t cursor = 0;
+  // for the lever: the draw that comes, when it is a large one of the main run
+  int entry = -1;               // its patch, -1: not such a draw
+  Reason reason = kShape;
+  Mats m{};
 } g_w;
+// The lever's part in the window. All on the render thread. frame: a new frame, outside any window. draw: true = it has drawn.
+// after: behind a draw that went to DCS's targets as it came. pre / post: around each forwarded call.
+struct LeverOps {
+  void (*frame)();
+  bool (*draw)(UINT n);
+  void (*after)();
+  void (*close)();
+  bool (*pre)();
+  void (*post)(bool pre);
+};
+std::atomic<const LeverOps*> g_ops{nullptr};
+bool g_ours = false;            // the lever's own calls: not noted
+const void* (*g_underUpd)() = nullptr;  // the write watch's entry over UpdateSubresource: taken like d3d11's own
 constexpr uint32_t kCbs = 64;
 Cb g_cb[kCbs];                  // open addressing by the buffer's address
 Cb* g_cbLast = nullptr;         // the last one found (an upload and its draw ask for the same)
@@ -638,6 +670,9 @@ ID3D11Buffer* g_auStage = nullptr;
 const void* g_auPtr = nullptr;
 uint32_t g_auBytes = 0, g_auEntry = 0, g_auSerial = 0, g_auNext = 0, g_auVb = 0;
 uint32_t g_auTurn = 0;
+bool g_auPick = false;                   // chosen: its buffer is taken at its next draw, where it is bound and so alive
+ID3D11Resource* g_auRes = nullptr;       // that buffer, a reference
+void (*g_onChanged)() = nullptr;         // the lever: content that changed and no write was seen
 uint64_t g_auHash = 0;
 ULONGLONG g_auTick = 0;
 
@@ -649,6 +684,7 @@ inline uint64_t HashBytes(const void* p, size_t n) {
 }
 
 inline bool OwnEntry(const void* p) { return fixdepth::InD3d11(p) && !d3dsub::IsBase(p) && !d3ds::InPayload(p); }
+inline bool FreeEntry(int k, const void* p) { return OwnEntry(p) || (k == kUpd && p && g_underUpd && p == g_underUpd()); }
 
 void DrainDeaths() {
   const uint32_t n = g_deathN.load(std::memory_order_acquire);
@@ -919,27 +955,28 @@ inline void MissedUploads() {
 // driver: 2 % of the windows of 180 draws). The two setters' entries are not among them. So ours are put back right after
 // each forwarded call, and at the setters for a rewrite in somebody else's call; there an upload may have been missed, and
 // the constants are unknown until the next one, the camera for the rest of the window. Fixation depth's upload entry goes back through its own re-arm.
-inline void KeepEntries(bool afterOurs) {
-  if (!g_w.open) return;
+inline bool KeepEntries(bool afterOurs) {  // true: something was put back
+  if (!g_w.open) return false;
   void** const vt = g_w.vt;
   void* const upd = vt[g_slot[kUpd]];
   if (upd != (g_w.mine[kUpd] ? kHooks[kUpd] : reinterpret_cast<void*>(&fixdepth::UsHook))) {
     if (!afterOurs) MissedUploads();
   } else if (vt[g_slot[kDraw]] == kHooks[kDraw]) {
-    return;
+    return false;
   }
   ++g_acc.repairs;
   if (g_w.owner[kUpd] && OwnEntry(upd)) fixdepth::UsRearm();
   for (int k : {int(kUpd), int(kDraw)}) {
     void* const cur = vt[g_slot[k]];
     if (!g_w.mine[k] || cur == kHooks[k]) continue;
-    if (!OwnEntry(cur)) {  // somebody else's now: the rest of the pass is not seen
+    if (!FreeEntry(k, cur)) {  // somebody else's now: the rest of the pass is not seen
       g_w.gap = true;
       continue;
     }
     g_orig[k] = cur;
     d3ds::WriteTablePointer(&vt[g_slot[k]], kHooks[k]);
   }
+  return true;
 }
 inline void NoteSrv(UINT s, UINT n, Srv* const* v) {
   KeepEntries(false);
@@ -997,7 +1034,12 @@ Reason NoteSurface(UINT n, UINT start, INT base, bool* surface) {
   }
   *surface = true;
   if (n != g_pool.e[i].tris * 3 || start || base || g_w.off || (!m && !(m = ConstantsNow()))) return kShape;
+  if (g_auPick && static_cast<uint32_t>(i) == g_auEntry) {
+    g_auPick = false;
+    if (g_pool.e[i].serial == g_auSerial) g_w.t[g_auVb]->GetResource(&g_auRes);
+  }
   const Reason r = Judge(g_pool, static_cast<uint32_t>(i), *m, g_w.view, g_seq, last, g_w.cursor);
+  g_w.entry = i, g_w.reason = r, g_w.m = *m;
   g_rows[g_w.view][g_seq & 1].push_back(Row{k, *m, static_cast<uint32_t>(i), g_pool.e[i].serial});
   return r;
 }
@@ -1112,13 +1154,16 @@ void NoteDraw(UINT n, UINT start, INT base) {
   const bool main = surface && (!g_mainCb || g_w.b0 == g_mainCb);
   if (cls == 1 && !main) ++g_acc.smallOdd;   // the skip would take it as the run's: the state is not read again behind it
   if (cls == 0 && main) ++g_acc.smallMiss;   // the skip would count it as another draw: the window may end sooner
+  if (!main || isSmall) g_w.entry = -1;
   if (main) {
     // A small one is read where the skip would not look only behind the run's first draw: the state must not move over it.
     if (!isSmall || g_w.st0Set) JudgeState(check || g_w.deep);
     if (g_w.stBad && r == kOk) r = kState;
   } else {
     g_w.stKnown = false;
-  }  if (g_w.deep) {
+  }
+  g_w.reason = r;
+  if (g_w.deep) {
     ID3D11VertexShader* vs = nullptr;
     g_ctx->VSGetShader(&vs, nullptr, nullptr);
     int k = 0;
@@ -1168,22 +1213,23 @@ inline void Timed(F&& f) {
   }
   if (timed) g_frameTicks += static_cast<double>(__rdtsc() - t0) - g_floorTicks + g_callTicks, ++g_frameCalls;
 }
-inline bool Mine(Ctx* c) { return g_w.open && c == g_ctx && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed); }
+inline bool Mine(Ctx* c) { return g_w.open && !g_ours && c == g_ctx && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed); }
 
 // After a forwarded call of ours (same context, same thread), in the cost like the notes.
-inline void KeepAfter() {
+inline void KeepAfter(const LeverOps* l = nullptr, bool pre = false) {
   if (!g_w.open) return;
-  if (!g_w.timed) return KeepEntries(true);
-  const uint64_t t0 = __rdtsc();
-  KeepEntries(true);
-  g_frameTicks += static_cast<double>(__rdtsc() - t0) - g_floorTicks;
+  const uint64_t t0 = g_w.timed ? __rdtsc() : 0;
+  if (KeepEntries(true) && l) l->post(pre);
+  if (g_w.timed) g_frameTicks += static_cast<double>(__rdtsc() - t0) - g_floorTicks;
 }
 
 void STDMETHODCALLTYPE H_Upd(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
   const bool m = Mine(c);
-  if (m) Timed([&] { NoteUpd(r, s, b, p); });
+  const LeverOps* const l = m ? g_ops.load(std::memory_order_acquire) : nullptr;
+  bool pre = false;
+  if (m) Timed([&] { NoteUpd(r, s, b, p), pre = l && l->pre(); });
   reinterpret_cast<UpdFn>(g_orig[kUpd])(c, r, s, b, p, rp, dp);
-  if (m) KeepAfter();
+  if (m) KeepAfter(l, pre);
 }
 void STDMETHODCALLTYPE H_Srv(Ctx* c, UINT s, UINT n, Srv* const* v) {
   if (Mine(c)) Timed([&] { NoteSrv(s, n, v); });
@@ -1195,9 +1241,16 @@ void STDMETHODCALLTYPE H_Ib(Ctx* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
 }
 void STDMETHODCALLTYPE H_Draw(Ctx* c, UINT n, UINT s, INT b) {
   const bool m = Mine(c);
-  if (m) Timed([&] { NoteDraw(n, s, b); });
-  reinterpret_cast<DrawFn>(g_orig[kDraw])(c, n, s, b);
-  if (m) KeepAfter();
+  const LeverOps* const l = m ? g_ops.load(std::memory_order_acquire) : nullptr;
+  bool pre = false, done = false;
+  if (m) Timed([&] {
+    g_w.entry = -1;
+    NoteDraw(n, s, b);
+    if (l && g_w.open) done = l->draw(n), pre = l->pre();
+  });
+  if (!done) reinterpret_cast<DrawFn>(g_orig[kDraw])(c, n, s, b);
+  if (m) KeepAfter(l, pre);
+  if (l && g_w.open) Timed([&] { l->after(); });
 }
 extern void* const kHooks[kSlots] = {reinterpret_cast<void*>(&H_Upd), reinterpret_cast<void*>(&H_Srv),
                                      reinterpret_cast<void*>(&H_Ib), reinterpret_cast<void*>(&H_Draw)};
@@ -1217,9 +1270,12 @@ void O_Ib(ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
 // ---------------------------------------------------------------------------
 // The table in d3d11's normal state (fixation_depth.h, early_shaders.h Normalize).
 void Settle() {
+  const LeverOps* const l = g_ops.load(std::memory_order_acquire);
+  const bool pre = l && l->pre();
   fixdepth::RevalidateTable(g_ctx);
   static const uint32_t zero[4] = {};
   if (g_tiny) g_ctx->UpdateSubresource(g_tiny, 0, nullptr, zero, 0, 0);
+  if (l) l->post(pre);  // rewritten in here: put back, nothing was missed
 }
 void* Owners(int k) {  // the hook of another lever that may hold this entry and tells us
   return k == kUpd ? reinterpret_cast<void*>(&fixdepth::UsHook) : k == kSrv ? eshd::kRpHooks[eshd::kRpVsSrv] : k == kIb ? eshd::kRpHooks[eshd::kRpIaIb] : nullptr;
@@ -1236,7 +1292,7 @@ bool Take(bool again = false) {
       mine[k] = true;
     } else if (k != kDraw && cur == Owners(k)) {
       owner[k] = true;
-    } else if (OwnEntry(cur)) {
+    } else if (FreeEntry(k, cur)) {
       mine[k] = true;
     } else {
       if (!again) ++g_acc.takenSlot[k];
@@ -1265,6 +1321,7 @@ bool Take(bool again = false) {
 // after a command list, which rewrote some of them: nothing was missed.
 void GiveBack(bool byList) {
   if (!g_w.open) return;
+  if (const LeverOps* const l = g_ops.load(std::memory_order_acquire)) l->close();
   g_w.open = false;
   bool lost = g_w.gap || *reinterpret_cast<void***>(g_ctx) != g_w.vt;
   for (int k = 0; k < kSlots; ++k)
@@ -1328,10 +1385,30 @@ void Audit() {
       Entry& x = g_pool.e[g_auEntry];
       if (x.serial == g_auSerial && x.state != Entry::kFree) {
         ++g_acc.audits;
-        if (x.hash[g_auVb] && x.hash[g_auVb] != g_auHash) ++g_acc.auditChanged;
+        if (x.hash[g_auVb] && x.hash[g_auVb] != g_auHash) {
+          ++g_acc.auditChanged;
+          if (g_onChanged) g_onChanged();
+        }
         x.hash[g_auVb] = g_auHash;
       }
     }
+  } else if (st == 0 && g_auRes) {
+    ID3D11Resource* const r = g_auRes;
+    g_auRes = nullptr;
+    const ULONGLONG now = GetTickCount64();
+    D3D11_BUFFER_DESC d{};
+    static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
+    if (d.Usage != D3D11_USAGE_DEFAULT) ++g_acc.auditNotDefault;
+    if (d.ByteWidth > kAuditMaxBytes) {
+      ++g_acc.auditBig;
+    } else if (g_auSerial) {
+      const D3D11_BOX box{0, 0, 0, d.ByteWidth, 1, 1};
+      g_ctx->CopySubresourceRegion(g_auStage, 0, 0, 0, 0, r, 0, &box);
+      g_auBytes = d.ByteWidth;
+      g_auState.store(1, std::memory_order_relaxed);
+    }
+    g_auTick = now;
+    r->Release();
   } else if (st == 0 && !g_pool.e.empty()) {
     const ULONGLONG now = GetTickCount64();
     if (now - g_auTick < kAuditMs) return;
@@ -1342,23 +1419,8 @@ void Audit() {
       const Entry& x = g_pool.e[i];
       if (x.state != Entry::kReady || x.seen + 1 < g_seq) continue;  // drawn in the last frame: alive
       if ((g_acc.audits & 3) && !x.hash[1] && k + 1 < g_pool.e.size()) continue;
-      ID3D11Resource* r = nullptr;
       g_auVb = !x.hash[0] ? 0 : !x.hash[1] ? 1 : ++g_auTurn & 1;  // both are read by the boxes
-      static_cast<Srv*>(const_cast<void*>(g_auVb ? x.key.t1 : x.key.t0))->GetResource(&r);
-      if (!r) return;
-      D3D11_BUFFER_DESC d{};
-      static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
-      if (d.Usage != D3D11_USAGE_DEFAULT) ++g_acc.auditNotDefault;
-      if (d.ByteWidth > kAuditMaxBytes) {
-        ++g_acc.auditBig;
-      } else {
-        const D3D11_BOX box{0, 0, 0, d.ByteWidth, 1, 1};
-        g_ctx->CopySubresourceRegion(g_auStage, 0, 0, 0, 0, r, 0, &box);
-        g_auBytes = d.ByteWidth, g_auEntry = i, g_auSerial = x.serial;
-        g_auState.store(1, std::memory_order_relaxed);
-      }
-      g_auTick = now;
-      r->Release();
+      g_auEntry = i, g_auSerial = x.serial, g_auPick = true;
       return;
     }
   }
@@ -1426,6 +1488,7 @@ void NewFrame(uint64_t fc) {
   g_frameTris = 0, g_frameTicks = 0, g_frameCalls = 0;
   g_nf = 0;
   DrainDeaths();
+  if (const LeverOps* const l = g_ops.load(std::memory_order_acquire)) l->frame();
 }
 
 void OpenBody() {
@@ -1637,7 +1700,7 @@ std::string Install(ID3D11Device* dev = nullptr, bool hookPass = true) {
   g_exec = 0, g_whole = true, g_relearn = false;
   g_w = Window{};
   g_acc = Acc{};
-  g_auState = 0, g_auTick = GetTickCount64(), g_auNext = 0;
+  g_auState = 0, g_auTick = GetTickCount64(), g_auNext = 0, g_auPick = false;
   g_swapReq = g_swapDone = false;
   g_on.store(true, std::memory_order_release);
   return "";
@@ -1648,13 +1711,12 @@ void WorkerHash() {
   g_auHash = HashBytes(g_auPtr, g_auBytes);
   g_auState.store(3, std::memory_order_release);
 }
+bool g_drained = true;  // the last stop: no pass was left inside our hooks
 void Uninstall() {
   if (!g_on.exchange(false)) return;
   // The pass that is running gives the entries back at its end (OnPass); after it nothing of ours is in the table.
-  for (int i = 0; i < 200; ++i) {
-    Sleep(5);
-    if (!g_busy.load() && !g_w.open) break;
-  }
+  g_drained = false;
+  for (int i = 0; i < 200 && !g_drained; ++i) Sleep(5), g_drained = !g_busy.load() && !g_w.open;
   gbpass::ObsFn me = &OnPass;
   gbpass::g_obs3.compare_exchange_strong(me, nullptr);
   void (*probe)(void*) = &AfterEcl;
@@ -1666,6 +1728,7 @@ void Uninstall() {
   g_pool.Clear();
   DropCbs();
   DropRs();
+  if (g_auRes) g_auRes->Release(), g_auRes = nullptr;
   // A staging buffer still mapped is released as it is: d3d11 unmaps it with the buffer.
   if (g_auStage) g_auStage->Release(), g_auStage = nullptr;
   if (g_tiny) g_tiny->Release(), g_tiny = nullptr;

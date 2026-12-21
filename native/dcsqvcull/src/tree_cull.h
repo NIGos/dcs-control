@@ -417,8 +417,9 @@ int Kind(DXGI_FORMAT f) {
 }
 // One of DCS's targets (at: its slot, 8 the depth) copied as it is now, with the views the draw and the comparison need. DCS's
 // G-buffer targets are slices of one array texture; the copy is a plain texture of that slice's size.
-bool MakeTwin(Ctx* c, ID3D11Device* d, int at, ID3D11RenderTargetView* r, ID3D11DepthStencilView* z) {
-  Twin& w = g_ck.w[at];
+// into: another cull's copies (compute_cull_lever.h, who: its name for the line).
+bool MakeTwin(Ctx* c, ID3D11Device* d, int at, ID3D11RenderTargetView* r, ID3D11DepthStencilView* z, Twin* into = nullptr, const char* who = "tree cull") {
+  Twin& w = into ? *into : g_ck.w[at];
   D3D11_RENDER_TARGET_VIEW_DESC rd{};
   D3D11_DEPTH_STENCIL_VIEW_DESC zd{};
   if (r) r->GetDesc(&rd);
@@ -461,7 +462,7 @@ bool MakeTwin(Ctx* c, ID3D11Device* d, int at, ID3D11RenderTargetView* r, ID3D11
   ok = ok && ViewOf(d, t, read, &w.dcs, mip, slice) && (!w.mineSt || ViewOf(d, t, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT, &w.dcsSt, mip, slice));
   if (ok) c->CopySubresourceRegion(w.t, 0, 0, 0, 0, t, D3D11CalcSubresource(mip, slice, was.MipLevels), nullptr);
   else if (!g_unableSaid.exchange(true))
-    vbsp::Note("tree cull: identity check not possible: target %d (8 = depth): view dimension %u, format %d, mip %u, slice %u; texture %ux%u, format %d, %u mips, %u slices, %u samples, bind 0x%x", at, dim,
+    vbsp::Note("%s: identity check not possible: target %d (8 = depth): view dimension %u, format %d, mip %u, slice %u; texture %ux%u, format %d, %u mips, %u slices, %u samples, bind 0x%x", who, at, dim,
                static_cast<int>(f), mip, slice, was.Width, was.Height, static_cast<int>(was.Format), was.MipLevels, was.ArraySize, was.SampleDesc.Count, was.BindFlags);
   Rel(t);
   return w.used = ok;

@@ -36,7 +36,9 @@ D3D	EmptyItemSkipLogSec	measure only (EmptyItemSkip's line period; default 10)
 D3D	EmptyItemSkipFlight	EmptyItemSkip in flight, not flown yet: default 0 ships; set by the rig flight test (fly-r12-eifflight.ps1), no app option until it passes
 D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; default 15 ships)
 D3D	EmptyItemSkipView	EmptyItemSkip also for items out of the view, not flown yet: default 0 ships; no app option until its A/B passes (notes/empty-items-view.md)
-D3D	ComputeCull	measure only (compute cull of the periphery terrain, step one: the observer, compute_cull_observe.h, nothing drawn differently, live); default 0 ships
+D3D	ComputeCull	prototype (compute cull of the periphery terrain: 1 the observer, compute_cull_observe.h, nothing drawn differently; 2 / 3 the lever, compute_cull_lever.h, never flown; live); default 0 ships
+D3D	ComputeCullFloor	tuning of ComputeCull=2 / 3 (thousand triangles in one view's list, under it the lever steps aside); default 5600
+D3D	ComputeCullCheck	measure only (ComputeCull=2 / 3: every N-th frame some culled draws compared with DCS's own bit for bit; costs time); default 0 ships
 D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
 D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)

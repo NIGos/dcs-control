@@ -1,6 +1,5 @@
-// The compute cull's GPU side: pool, box builder, cull of a view, the replaced draw. NOT WIRED to a key and not part of the
-// payload: [D3D] ComputeCull=2 does nothing. What is missing before it may fly: notes/compute-cull.md, "The lever's core".
-// Render thread only. Proven by test/compute_cull_test.h (QV_CCULL_ONLY=1).
+// The compute cull's GPU side: pool, box builder, cull of a view, the replaced draw. Used by compute_cull_lever.h.
+// Render thread only (Init, Release: the worker). Proven by test/compute_cull_test.h (QV_CCULL_ONLY=1).
 //
 // The caller's part, not checked here: the draw is the known surface shader's on DCS's whole index buffer (Key, TakeMats of
 // compute_cull_observe.h), the pixel shader reads no SV_PrimitiveID, the vertex buffers have not been written since Build,
@@ -286,6 +285,7 @@ class Core {
     return ok;
   }
 
+ public:  // the lever's check compares through them too
   // What is bound where we bind: the shader with its class instances, b0-b1 with their ranges, t0-t3, u0-u5.
   bool Begin(ID3D11DeviceContext* c) {
     if (was_.on || FAILED(c->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&was_.c1)))) return false;
@@ -324,6 +324,7 @@ class Core {
     was_.on = false;
   }
 
+ private:
   struct Was {
     bool on = false;
     ID3D11DeviceContext1* c1 = nullptr;

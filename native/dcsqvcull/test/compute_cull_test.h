@@ -4,13 +4,7 @@
 //   QV_CCULL_SCENE=<x.ccr> QV_CCULL_SCENE_VS=<vs.dxbc>  a recorded scene with DCS's own vertex shader (both stay off the repository)
 //   QV_CCULL_CAMS=<n>  cameras; QV_CCULL_HW=1  the PC's GPU instead of WARP (the proof WARP cannot give: its driver may round otherwise)
 #pragma once
-#define DCSQV_TESTS_SAY 1
 #include <wrl/client.h>
-
-namespace {  // as main/features.inc includes the module's headers
-#include "../src/compute_cull.h"
-}  // namespace
-#undef DCSQV_TESTS_SAY
 
 namespace ccoretest {
 using namespace ccull;

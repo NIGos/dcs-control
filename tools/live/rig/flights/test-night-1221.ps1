@@ -96,8 +96,8 @@ for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), 
   $q = Join-Path $T 'q'; $lane = Join-Path $q 'lane'; $runs = Join-Path $q 'runs'; $trial = Join-Path $q 'pkg'; foreach ($d in $lane, $runs, (Join-Path $trial 'files\components\dcsqvcull')) { [void](New-Item -ItemType Directory $d) }
   [IO.File]::WriteAllText((Join-Path $trial 'release-manifest.json'), '{"commit":"abc123"}'); [IO.File]::WriteAllText((Join-Path $trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'), 'p')
   $fake = @'
-param([string]$Trial, [string]$Commit, [string]$Repo, [string]$Census, [string]$Starts, [string]$Mission, [string]$Scene, [string]$List, [string]$Cores, [switch]$PreflightOnly, [switch]$DryRun)
-$item = (Split-Path $PSCommandPath -Leaf) -replace '^fly-r12-|\.ps1$'; if ($Mission -and $item -eq 'ccull') { $item = "ccull-$Mission" }; if ($Cores) { $item = "levers-$Scene-${Cores}cores" }
+param([string]$Trial, [string]$Commit, [string]$Repo, [string]$Census, [string]$Starts, [string]$Mission, [string]$Scene, [string]$List, [string]$Cores, [switch]$Lever, [switch]$PreflightOnly, [switch]$DryRun)
+$item = (Split-Path $PSCommandPath -Leaf) -replace '^fly-r12-|\.ps1$'; if ($Mission -and $item -eq 'ccull') { $item = "ccull-$(if ($Lever) { 'lever-' })$Mission" }; if ($Cores) { $item = "levers-$Scene-${Cores}cores" }
 $r = Join-Path $PSScriptRoot '..'; Add-Content (Join-Path $r 'flown.txt') "$item $Census"
 $how = $(try { (Get-Content (Join-Path $r 'how.json') -Raw | ConvertFrom-Json).$item } catch { '' }); $k = 1; while (Test-Path (Join-Path $r "runs\20261221-23$($k.ToString('00'))")) { $k++ }
 if ($how -eq 'refused') { 'FAIL payload holds x'; exit 2 }
@@ -146,10 +146,12 @@ exit $(if ($how -eq 'crash') { 5 } else { 0 })
   $r = Run-Queue @{} @('-StopAt', (Get-Date).AddMinutes(15).ToString('HH:mm'), '-Only', 'eifflight,ah64hud'); Ok 'queue: -StopAt leaves out what would end later, named' (($r.flown -join '|') -eq 'ah64hud ' -and $r.sum -match 'after -StopAt')
   # the bench's word opens and closes the ccull flights; the flag is back behind them
   $bd = Join-Path $q 'native\dcsqvcull\tools\compute_cull_bench'; [void](New-Item -ItemType Directory $bd); $te = Join-Path $q 'artifacts\native\dcsqvcull\test'; [void](New-Item -ItemType Directory $te); Set-Content (Join-Path $te 'test_main.exe') 'x'
-  foreach ($w in @(@(0.70, 2), @(0.80, 0))) {
+  foreach ($w in @(@(0.70, 3), @(0.80, 0))) {
     Set-Content (Join-Path $bd 'run-observer-perf.ps1') "param(`$Exe, `$Log, `$WaitSec) foreach (`$t in 'cold', 'warm') { foreach (`$n in 1..3) { `"ccull perf: DCS mix, split filter, 9 model draws first, as flown 12-16 `$t run `${n}: own clock 0.0400 ms a frame (worst`"; `"ccull perf: DCS mix, split filter, 9 model draws first, small-draw skip `$t run `${n}: own clock $((0.04 * $w[0]).ToString('0.0000', [Globalization.CultureInfo]::InvariantCulture)) ms a frame (worst`" } }; exit 0"
-    $r = Run-Queue @{} @('-Only', 'bench,ccull-low,ccull-heavy'); Ok "queue: bench ratio $($w[0]): $($w[1]) ccull flights, the flag is back" ($r.flown.Count -eq $w[1] -and (Test-Path (Join-Path $q 'live\skip-ccull.flag')) -and -not (Test-Path (Join-Path $q 'live\skip-ccull.flag.night-1221')))
+    $r = Run-Queue @{} @('-Only', 'bench,ccull-low,ccull-heavy,ccull-lever'); Ok "queue: bench ratio $($w[0]): $($w[1]) ccull flights, the flag is back" ($r.flown.Count -eq $w[1] -and (Test-Path (Join-Path $q 'live\skip-ccull.flag')) -and -not (Test-Path (Join-Path $q 'live\skip-ccull.flag.night-1221')))
   }
+  Set-Content (Join-Path $bd 'run-observer-perf.ps1') ((Get-Content (Join-Path $bd 'run-observer-perf.ps1') -Raw) -replace 'own clock 0\.0320', 'own clock 0.0280')
+  $r = Run-Queue @{ 'ccull-heavy' = 'fail' } @('-Only', 'bench,ccull-low,ccull-heavy,ccull-lever'); Ok 'queue: the lever flies only behind two PASSes of its observer' ($r.flown.Count -eq 2 -and $r.sum -match 'ccull-lever \| no .*both must PASS')
   # what a crash left
   $c = New-Case; $lv = Join-Path $q 'live'; [void](Set-AxOff $c.f (Join-Path $lv 'autoexec-night.json') $c.b); Move-Item (Join-Path $lv 'skip-ccull.flag') (Join-Path $lv 'skip-ccull.flag.night-1221')
   & pwsh -NoProfile -File (Join-Path $here 'night-1221.ps1') -RestoreOnly -Live $lv *>&1 | Out-Null; Ok 'the next start puts autoexec.cfg and the flag back first' ($LASTEXITCODE -eq 0 -and (Get-AxSha $c.f) -eq $c.s -and (Test-Path (Join-Path $lv 'skip-ccull.flag')))

@@ -39,6 +39,12 @@ struct State {
   std::string cullWhy;
   ULONGLONG cullLast = 0, cullStart = 0, cullRetry = 0;
   ccull::Acc cullTotal;
+  int cullMode = 0;                // as started: 1 observer, 2 / 3 lever
+  bool cullLever = false, cullLow = false, cullKilled = false, cullTotals = false, cullRecord = false;
+  tcull::Gate cullGate;
+  uint32_t cullGapSeen = 0, cullMission = 0;
+  ULONGLONG cullRest = 0;          // under its floor: out until then
+  std::string cullStatus, cullNo;  // the last ones logged
   // G6 (also the frame budget's terrain update read)
   bool phases = false;
   bool phasesLines = false;  // the "terrain phases:" lines are wanted (else the hook serves the frame budget only)
@@ -316,27 +322,115 @@ void TreeTick(bool want) {
 }
 
 // ---------------------------------------------------------------------------
-// The compute cull's observer ([D3D] ComputeCull=1)
+// The compute cull of the periphery terrain ([D3D] ComputeCull: 1 observer, 2 lever while the GPU limits, 3 lever always)
 // ---------------------------------------------------------------------------
+constexpr uint64_t kCullFreeLow = 1536ull << 20, kCullFreeOk = 2048ull << 20;  // free video memory: under it out, over it in
+constexpr ULONGLONG kCullRestMs = 60000;
 void CullLog(const ccull::Acc& a, const char* what, double sec) {
   for (const std::string& l : ccull::Format(a, what, sec, g_tscHz)) Log("%s", l.c_str());
+  if (g_s.cullMode >= 2) Log("%s", ccull::LeverLine(a, what, g_s.cullMode, sec, g_tscHz).c_str());
+}
+// What the lever cannot run beside. SubmitThread, a D3D proxy, the command-list probe (GapAttrib, the VRS probe): Install refuses them.
+const char* CullRefused(const Config& c) {
+  if (c.submitThread) return "[D3D] SubmitThread is set";
+  if (c.focusTwin) return "[Model] FocusTwin is set";
+  if (c.rtmEmptySkip2) return "[RtMeasure] EmptySkip2 is set (one write watch, one user)";
+  if (c.gapDev) return "[GapDev] Enable is set";
+  if (c.d3dMeter) return "[D3D] Meter is set";
+  return nullptr;
+}
+// Free video memory as DXGI's budget sees it; ~0 = not known.
+uint64_t CullFree() {
+  if (!perfmon::g_ad.a3 && !perfmon::OpenDcsAdapter()) return ~0ull;
+  const perfmon::Vram v = perfmon::ReadVram();
+  return !v.ok ? ~0ull : v.budget > v.usage ? v.budget - v.usage : 0;
+}
+uint64_t (*g_cullFree)() = &CullFree;  // the tests put theirs in
+void CullStop(const char* why) {
+  State& s = g_s;
+  if (!s.cull) return;
+  if (s.cullMode >= 2) ccull::LetGo();
+  ccull::Uninstall();
+  if (s.cullMode >= 2) ccull::StopLever();
+  s.cull = s.cullLever = false;
+  Log("compute cull: %s off%s%s", s.cullMode >= 2 ? "lever" : "observer", *why ? ": " : "", why);
+}
+// The GPU gate (tree_cull.h Gate), stepped also while the lever is out.
+void CullGateTick() {
+  State& s = g_s;
+  const uint32_t ev = perfmon::g_missionEvents.load(std::memory_order_acquire), seq = perfmon::g_gapSeq.load(std::memory_order_acquire);
+  if (ev != s.cullMission) {
+    s.cullMission = ev;
+    if (s.cullGate.on) Log("compute cull gate: closed (mission event)");
+    s.cullGate = tcull::Gate{}, s.cullRest = 0;
+  }
+  if (seq == s.cullGapSeen) return;
+  s.cullGapSeen = seq;
+  if (s.cullGate.Step(perfmon::g_gapMs.load()))
+    Log("compute cull gate: %s (GPU minus render thread %.2f ms, mean of %d s)", s.cullGate.on ? "open" : "closed", s.cullGate.mean, tcull::Gate::kWindow);
+}
+// The lever's own objects, video memory and device, once a second while the observer is in.
+void CullLeverTick() {
+  State& s = g_s;
+  if (FAILED(ccull::g_dev->GetDeviceRemovedReason())) return CullStop("the device was removed");
+  if (ID3D11Device* const d = perfmon::DcsDevice()) {
+    const bool other = d != ccull::g_dev;
+    d->Release();
+    if (other) return CullStop("DCS has another device");
+  }
+  ccull::g_floorTris = static_cast<uint32_t>(g_cfg.computeCullFloor) * 1000u;
+  ccull::g_checkEvery = g_cfg.computeCullCheck;
+  const uint64_t freeNow = g_cullFree();
+  const bool low = freeNow == ~0ull || freeNow < (s.cullLow || !s.cullLever ? kCullFreeOk : kCullFreeLow);
+  if (low) {
+    if (s.cullLever && !ccull::PauseLever()) return;  // the render thread lets go at its next frame
+    if (!s.cullLow) Log("compute cull lever: %s: its memory is given back", freeNow == ~0ull ? "free video memory not known" : "little video memory free");
+    s.cullLow = true, s.cullLever = false;
+    return;
+  }
+  s.cullLow = false;
+  if (s.cullLever) return;
+  const ULONGLONG t0 = GetTickCount64();
+  const char* const why = ccull::StartLever();
+  if (!why) {
+    s.cullLever = true;
+    Log("compute cull lever: ready after %llu ms (%.0f MB of video memory at most)", static_cast<unsigned long long>(GetTickCount64() - t0), ccull::kCapBytes / 1048576.0);
+  } else if (s.cullNo != why) {
+    s.cullNo = why;
+    Log("compute cull lever: cannot run: %s", why);
+  }
 }
 void CullTick(bool want) {
   State& s = g_s;
   const ULONGLONG now = GetTickCount64();
+  const int mode = g_cfg.computeCull;
   if (want && s.cull && ccull::g_fault.load()) {
     Log("compute cull: a fault in the observer: off for this session");
-    ccull::Uninstall();
-    s.cull = false;
+    CullStop("");
+  }
+  if (ccull::g_dead.load(std::memory_order_acquire) && !s.cullKilled) {
+    s.cullKilled = true;
+    Log("compute cull: KILLED: %s; DCS's own draws for the rest of this session", ccull::g_deadWhy);
+    if (s.cullMode >= 2) CullStop("");
   }
   if (!want) {
-    if (s.cull) {
-      ccull::Uninstall();
-      s.cull = false;
-      Log("compute cull: observer off");
-    }
-    s.cullWhy.clear();
+    CullStop("");
+    s.cullWhy.clear(), s.cullNo.clear(), s.cullStatus.clear();
+    s.cullGate = tcull::Gate{}, s.cullRest = 0, s.cullTotals = s.cullLow = false;
     return;
+  }
+  if (s.cull && s.cullMode != mode) CullStop("another ComputeCull"), s.cullTotals = false;
+  if (mode >= 2) {
+    if (!s.cullRecord && (s.cullRecord = ccull::RecordShaders())) Log("compute cull: shader record in (shaders DCS made before this are not known)");
+    CullGateTick();
+    const char* no = ccull::g_dead.load() ? "killed in this session" : CullRefused(g_cfg);
+    if (no) {
+      if (s.cullNo != no) s.cullNo = no, Log("compute cull lever: refused: %s", no);
+      return CullStop(no);
+    }
+    // Out altogether while it could gain nothing: the notes and the write watch cost render-thread time too.
+    if (mode == 2 && !s.cullGate.on) return CullStop("the GPU does not limit");
+    if (now < s.cullRest) return;
   }
   if (!s.cull) {
     if (now < s.cullRetry) return;
@@ -348,21 +442,34 @@ void CullTick(bool want) {
       return;
     }
     s.cull = true;
-    s.cullLast = s.cullStart = now;
-    s.cullTotal = ccull::Acc{};
-    Log("compute cull: observer on (lines every %d s; nothing is drawn differently; timer floor %.1f ns, forwarded call %.1f "
-        "ns; pool cap %.0f MB)", g_cfg.computeCullLogSec, g_tscHz > 0 ? ccull::g_floorTicks * 1e9 / g_tscHz : 0.0,
+    s.cullMode = mode;
+    s.cullLast = now;
+    if (!s.cullTotals) s.cullStart = now, s.cullTotal = ccull::Acc{}, s.cullTotals = true;
+    Log("compute cull: observer on (lines every %d s; %s; timer floor %.1f ns, forwarded call %.1f "
+        "ns; pool cap %.0f MB)", g_cfg.computeCullLogSec, mode >= 2 ? "the lever hangs on it" : "nothing is drawn differently", g_tscHz > 0 ? ccull::g_floorTicks * 1e9 / g_tscHz : 0.0,
         g_tscHz > 0 ? ccull::g_callTicks * 1e9 / g_tscHz : 0.0, ccull::kCapBytes / 1048576.0);
+    if (mode >= 2) CullLeverTick();
     return;
+  }
+  if (mode >= 2) {
+    CullLeverTick();
+    if (!s.cull) return;
   }
   ccull::WorkerHash();
   if (ccull::g_swapDone.load(std::memory_order_acquire)) {
     ccull::Merge(s.cullTotal, ccull::g_taken);
     CullLog(ccull::g_taken, "window", (now - s.cullLast) / 1000.0);
     CullLog(s.cullTotal, "total", (now - s.cullStart) / 1000.0);
+    bool rest = false;
+    if (mode >= 2 && s.cullLever) {
+      const std::string st = ccull::LeverStatus(ccull::g_taken);
+      if (st != s.cullStatus) Log("compute cull status: %s", st.empty() ? "culling" : st.c_str()), s.cullStatus = st;
+      rest = mode == 2 && ccull::g_taken.lev.floor && !ccull::g_taken.lev.culls;
+    }
     ccull::g_swapReq.store(false, std::memory_order_release);
     ccull::g_swapDone.store(false, std::memory_order_release);
     s.cullLast = now;
+    if (rest) s.cullRest = now + kCullRestMs, CullStop("under ComputeCullFloor: looked at again in 60 s");
   } else if (!ccull::g_swapReq.load() && now - s.cullLast >= static_cast<ULONGLONG>(g_cfg.computeCullLogSec) * 1000) {
     ccull::g_swapReq.store(true, std::memory_order_release);
   }
@@ -648,7 +755,7 @@ void ShutdownDiag() {
   if ((s.items || titem::g_leaving) && !titem::Uninstall(2000)) Log("terrain items: a hook did not leave; its state is kept");
   s.items = false;
   if (s.tree) tcull::Stop(), s.tree = false;
-  if (s.cull) ccull::Uninstall(), s.cull = false;
+  diagw::CullStop("payload stop");
   if (s.phases) tphase::Uninstall(), s.phases = false;
   BoxStop("payload stop", true);
   BudgetStop("payload stop", true);
