@@ -33,10 +33,10 @@ Native / 2X by the key, and refused compositions after the give-back; the off_ c
 off. They judge images, not time, so they carry no label.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index b5b70da..f9ab485 100644
+index b5b70da..ccbc065 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1680,6 +1680,51 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -1680,6 +1680,52 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
              set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
          endforeach()
@@ -83,7 +83,8 @@ index b5b70da..f9ab485 100644
 +                    ${two_layer_define}
 +                    "-DEXTRA_KEYS=${two_layer_extra}"
 +                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
-+            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
++            # The scenarios wait up to 120 s for each other (a machine-wide mutex).
++            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
 +        endforeach()
          # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
          # in the two-layer shape, where the tree has that patch: the flight
