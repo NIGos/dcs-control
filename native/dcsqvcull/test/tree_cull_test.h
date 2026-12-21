@@ -1049,17 +1049,19 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   g_mode = 3, g_gateOpen = false;
 
   // the live A/B's clock ([D3D] BillboardVbSpreadTiming bits 1 and 5): the cull's own dispatches and second draw in the trees' time, or not
-  double ms[2] = {};
-  for (int k = 0; k < 2; ++k) {
+  // WARP's time is CPU time: the two settings in turn, the quickest round of each, so that work beside the test does not decide it.
+  double ms[2] = {1e9, 1e9};
+  for (int r = 0; r < 10; ++r) {
+    const int k = r & 1;
     vbsp::g_timing = k ? 34 : 2;
     f.Run(8);  // those of the other setting read back
     vbsp::c_drawNs = 0, vbsp::c_drawN = 0, vbsp::c_gpuFrames = 0;
-    for (int i = 0; i < 60 && vbsp::c_gpuFrames < 12; ++i) f.Run(1), Sleep(2);
-    ms[k] = vbsp::c_gpuFrames ? static_cast<double>(vbsp::c_drawNs) / 1e6 / static_cast<double>(vbsp::c_gpuFrames) : -1;
+    for (int i = 0; i < 20 && vbsp::c_gpuFrames < 3; ++i) f.Run(1), Sleep(2);
+    if (vbsp::c_gpuFrames) ms[k] = (std::min)(ms[k], static_cast<double>(vbsp::c_drawNs) / 1e6 / static_cast<double>(vbsp::c_gpuFrames));
   }
   vbsp::g_timing = 0;
   printf("  the trees' GPU time a frame, culled: the draws %.4f ms, with the cull around them %.4f ms\n", ms[0], ms[1]);
-  see(ms[0] > 0 && ms[1] > ms[0] * 1.02 && f.stateKept, "the A/B's clock takes in what the cull itself costs");
+  see(ms[0] > 0 && ms[1] < 1e9 && ms[1] > ms[0] * 1.02 && f.stateKept, "the A/B's clock takes in what the cull itself costs");
 
   Reset();  // a mission's
   see(g_boxes.empty() && f.Serve() && Differ(f.Run(1), ref) == 0, "a mission's reset: everything of the old scene dropped, then it culls again");
