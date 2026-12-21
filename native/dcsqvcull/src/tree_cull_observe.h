@@ -817,7 +817,7 @@ int Decide(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, int me, ViewAcc& v, bool c
   if (g_viewTrees[g_p.view] < g_floorTrees) return kThin;
   if (r.cards < 0 || r.vb != vb) r.vb = vb, r.cards = bbpk::MeshCards(vb);
   if (r.cards != 1) return kCards;
-  if (!bbpk::g_rt.cullVs || bbpk::g_scan.psDepth) return SayShader(), kShader;
+  if (!bbpk::g_rt.cullVs || bbpk::g_psDepth.load(std::memory_order_relaxed)) return SayShader(), kShader;
   const uint32_t bad = StateOfDraw(c, d, cull);
   for (int k = 0; bad && k < kStates; ++k)
     if (bad & (1u << k)) ++v.state[k];

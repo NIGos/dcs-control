@@ -782,6 +782,9 @@ std::atomic<UINT> g_maxSoStride{0};
 std::atomic<ID3D11ComputeShader*> g_cs[kKs] = {};
 std::atomic<bool> g_kReady[kKs] = {};  // patched VS + CS of that K built (some candidates may have failed)
 ScanStats g_scan;
+// g_scan.psDepth published for other threads (the diagnostics worker's tree cull status, the render thread's cull): g_scan is
+// assigned whole by the worker's scan, also again at a mission event's rescan.
+std::atomic<unsigned> g_psDepth{0};
 // The flat set (k16flat, BillboardPack + 256): the speedtree shadow files' VS, read and built only while the bit is
 // wanted; same rules as the G-buffer set (filled before g_nFCands is published, never resized after).
 std::vector<std::unique_ptr<Cand>> g_fcands;
@@ -1148,6 +1151,7 @@ void Scan(ID3D11Device* d, bool flat = false) {
     else ++soWhy[why];
   }
   g_scan = st;
+  g_psDepth.store(st.psDepth);
   g_nCands.store(static_cast<int>(g_cands.size()));
   g_scanned = true;
   WLine("bb pack: shader cache scan (%llu ms): %u cache files (%u unreadable), %u speedtree G-buffer files, %u shader "
@@ -2305,10 +2309,11 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
 // After DCS's draw (vb_spread.h DrawPost, before it puts the VB back).
 void DrawPost(Ctx* c) {
   if (!g_rt.active) return;
-  g_rt.active = false;
+  // active cleared only after both are back: a fault in between (vb_spread.h PostAbort -> Abort) puts them back again
   if (g_rt.vsSwapped) c->VSSetShader(g_rt.dcsVs, nullptr, 0);
   if (g_rt.ibSwapped) c->IASetIndexBuffer(g_rt.dcsIb, g_rt.ibFmt, g_rt.ibOff);
   g_rt.vsSwapped = g_rt.ibSwapped = false;
+  g_rt.active = false;
   RelP(g_rt.dcsVs), RelP(g_rt.dcsIb);
 }
 // A fault inside DrawPre (early_shaders.h Pre's handler, its own SEH frame, before DCS's draw): DCS's state back so
@@ -2375,6 +2380,8 @@ void ReleaseAll() {
   g_probe = Probe();
   if (g_rt.active) g_rt.active = false;
   RelP(g_rt.dcsVs), RelP(g_rt.dcsIb);
+  g_rt.cullVs = {}, g_rt.cand = -1;  // the candidates go: no draw's slots of them stay
+  g_psDepth = 0;
   g_nCands = 0;
   for (std::unique_ptr<Cand>& c : g_cands) {
     for (auto& v : c->vs)

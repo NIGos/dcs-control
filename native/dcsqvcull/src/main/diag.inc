@@ -281,7 +281,7 @@ void TreeTick(bool want) {
     lines(tcull::g_taken, "window", s.treeLast, s.treeFrames0);
     lines(s.treeTotal, "total", s.treeStart, s.treeFramesStart);
     if (lever) {
-      const std::string st = s.treeNoLever ? "OFF: the lever cannot run (see above)" : tcull::LeverStatus(tcull::g_taken, tcull::g_latch.load(), bbpk::g_scan.psDepth, tcull::g_pairsProven.load(), tcull::g_pairsGiven.load());
+      const std::string st = s.treeNoLever ? "OFF: the lever cannot run (see above)" : tcull::LeverStatus(tcull::g_taken, tcull::g_latch.load(), bbpk::g_psDepth.load() != 0, tcull::g_pairsProven.load(), tcull::g_pairsGiven.load());
       if (st != s.treeStatus) Log("tree cull status: %s", st.c_str()), s.treeStatus = st;
     }
     tcull::g_swapReq.store(false, std::memory_order_release);

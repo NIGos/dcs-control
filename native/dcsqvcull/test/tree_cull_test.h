@@ -1018,12 +1018,12 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   // not for this draw
   for (int k = 0; k < 2; ++k) {
     auto& cand = *bbpk::g_cands[bbpk::g_vs[0].cand];
-    if (k) bbpk::g_scan.psDepth = 1; else cand.cull = {};
+    if (k) bbpk::g_scan.psDepth = 1, bbpk::g_psDepth = 1; else cand.cull = {};
     f.Run(2);
     g_acc = Acc{};
     const bool same = Differ(f.Run(2), ref) == 0;
     see(g_acc.v[0].why[kShader] == 2 * big && g_acc.v[0].cut == 0 && same, k ? "planted: a tree pixel shader that writes depth: not culled" : "planted: a vertex shader it does not know: not culled");
-    bbpk::g_scan.psDepth = 0, cand.cull = {4, 7};
+    bbpk::g_scan.psDepth = 0, bbpk::g_psDepth = 0, cand.cull = {4, 7};
   }
   {  // planted: the packing back to "one left, waiting for DCS's draws" (bb_pack.h EndRound, Q82): not committed, so no packed
      // draw and nothing culled, even with the candidate's place still noted; the cull follows again once the packing commits
