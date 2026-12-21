@@ -1,7 +1,7 @@
 #Requires -Version 7
 # night-1221.ps1 (2026-12-21): tonight's session, unattended, from ONE package, most valuable first; modelled on night-1216.ps1 and fly-chain-1216.ps1.
-#   eifflight, nightgains (with the TerrainHold census), ah64hud (GitHub #64), fgoffset, bench (compute cull observer), ccull-low, ccull-heavy, gpumap, then one start per
-#   scene of night-1221-levers.json.
+#   eifflight, nightgains (with the TerrainHold census), ah64hud (GitHub #64), one start per scene of night-1221-levers.json, gpumap (the F-16C glass cockpit: CPU trace and GPU
+#   map), fgoffset, bench (compute cull observer), ccull-low, ccull-heavy, and last sixcores (the recorders with DCS held to six cores).
 # It does not start, and says why, while DCS, DCS Control, Unreal, a game, Tobii GameHub or a TeamViewer session runs, the pilot's flag is there, the screen is locked or a driver
 # event or blue screen is new (-Acknowledge: looked at). It never closes a program of the pilot. Between the parts it looks again: something of that kind for 5 minutes ends it.
 # A failed flight does not stop it; a new driver event or blue screen, DCS that does not close or a round that did not put the PC back does. A part flies a second time only
@@ -46,7 +46,8 @@ $Parts = [ordered]@{
   bench = @{ file = ''; item = ''; min = 7; more = @() }
   'ccull-low' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-low'; min = 10; more = @('-Mission', 'low', '-Repo', $Repo) }
   'ccull-heavy' = @{ file = 'fly-r12-ccull.ps1'; item = 'ccull-heavy'; min = 10; more = @('-Mission', 'heavy', '-Repo', $Repo) }
-  gpumap = @{ file = 'fly-r12-gpumap.ps1'; item = 'gpumap'; min = 14; more = @() }
+  gpumap = @{ file = 'fly-r12-gpumap.ps1'; item = 'gpumap'; min = 14; more = @('-Mission', 'glass') }
+  sixcores = @{ file = 'fly-r12-levers.ps1'; item = 'levers-heavy-6cores'; min = 16; more = @('-Scene', 'heavy', '-List', (Join-Path $PSScriptRoot 'night-1221-sixcores.json'), '-Cores', '6') }
 }
 $lev = @(Read-Levers $List $Pay)
 foreach ($l in $lev | Where-Object { $_.why }) { $notes.Add("LEVER NOT FLOWN $($l.name): $($l.why)"); Say $notes[-1] }
@@ -56,6 +57,9 @@ foreach ($s in 'heavy', 'ramp', 'low') {
   $sec = ($x | ForEach-Object { 8 + $_.cycles * (80 + $_.warmSec) } | Measure-Object -Sum).Sum
   $Parts["levers-$s"] = @{ file = 'fly-r12-levers.ps1'; item = "levers-$s"; min = [Math]::Round(($sec + 380) / 60, 1); more = @('-Scene', $s, '-List', $List) }
 }
+# by value: what decides a lever or a bug first; the parked compute cull and the question about other PCs last
+$q = [ordered]@{}; foreach ($p in 'eifflight', 'nightgains', 'ah64hud', 'levers-heavy', 'levers-ramp', 'levers-low', 'gpumap', 'fgoffset', 'bench', 'ccull-low', 'ccull-heavy', 'sixcores') { if ($Parts.Contains($p)) { $q[$p] = $Parts[$p] } }
+$Parts = $q
 $want = @($Parts.Keys); if ($Only) { $want = @($Only -split ',' | ForEach-Object Trim | Where-Object { $_ }) }
 $bad = @($want | Where-Object { $_ -notin $Parts.Keys }); if ($bad.Count) { Say "not started: no part $($bad -join ', ') (there are $($Parts.Keys -join ', '))"; exit 3 }
 foreach ($p in $Parts.Keys) { $rows[$p] = @{ flown = 'no'; min = '-'; plan = $Parts[$p].min; text = $(if ($p -in $want) { 'NOT FLOWN: not reached' } else { 'NOT FLOWN: left out by -Only' }); done = $false } }
@@ -101,10 +105,27 @@ function Add-Extra([string]$P, $Rounds, $Lines) {
     if ($b -match 'worth_ms least=([\d.-]+) most=([\d.-]+).*line=([\d.]+) (.*)$') { $w = $Matches[1..4]; $notes.Add("TerrainHold beside the skip: worth $($w[0]) to $($w[1]) ms a frame, line $($w[2]): $($w[3])$(if ($a -match 'judged=(\d+)') { ", $($Matches[1]) frames judged" })$(if ($a -match 'loop_ms=([\d.]+)') { ", terrain loop left $($Matches[1]) ms" })") }
     else { $notes.Add("TerrainHold beside the skip: NO DATA$(if ($c.Count) { ", last line: $(([string]$c[-1]).Substring(0, [Math]::Min(180, ([string]$c[-1]).Length)))" } else { ', no line in the log' })") }
     foreach ($r in $Rounds) { foreach ($l in @(Get-Content -LiteralPath (Join-Path $r.FullName 'readout-nightgains.md') -ErrorAction SilentlyContinue | Where-Object { $_ -match '^- \*\*' })) { $notes.Add(($l -replace '^- ', '')) } }
+  }
+  if ($P -in 'nightgains', 'gpumap') {
     foreach ($r in $Rounds) { foreach ($d in @(Get-ChildItem -Path (Join-Path $r.FullName 'rig\*') -Directory -ErrorAction SilentlyContinue)) {
       $e = Join-Path $d.FullName 'etw-cpu'; $j = $(try { Get-Content -LiteralPath (Join-Path $e 'status.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null }); $f = Join-Path $e 'trace.etl'
-      $notes.Add($(if ($j.ok -and (Test-Path -LiteralPath $f)) { "CPU trace: kept, not read, $($j.seconds) s, $($j.sizeMb) MB, $f" } else { "CPU trace: NOT CAPTURED, $(if ($j.why) { $j.why } elseif ($j) { 'no trace.etl' } else { 'the tool left no status.json (not started, or the flight ended before it)' })" }))
+      $notes.Add($(if ($j.ok -and (Test-Path -LiteralPath $f)) { "CPU trace ($P): kept, not read, $($j.seconds) s, $($j.sizeMb) MB, $f; to be read only with tools\etw and the symbol maps, which leave out the functions of protected.json" } else { "CPU trace ($P): NOT CAPTURED, $(if ($j.why) { $j.why } elseif ($j) { 'no trace.etl' } else { 'the tool left no status.json (not started, or the flight ended before it)' })" }))
     } }
+  }
+  if ($P -eq 'gpumap') { foreach ($r in $Rounds) { foreach ($l in @(Get-Content -LiteralPath (Join-Path $r.FullName 'readout-gpumap.md') -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\*\*Map: ' })) { $notes.Add("F-16C low, frame generation off: $l") } } }
+  if ($P -eq 'sixcores') {
+    $inv = [Globalization.CultureInfo]::InvariantCulture; $g = $null; $held = $null
+    foreach ($r in $Rounds) {
+      $g = $(try { @((Get-Content -LiteralPath (Join-Path $r.FullName 'readout-levers.json') -Raw -ErrorAction Stop | ConvertFrom-Json).levers)[0] } catch { $null })
+      $held = $(try { (Get-Content -LiteralPath @(Get-ChildItem -Path (Join-Path $r.FullName 'rig\*\run.json') -File)[0].FullName -Raw | ConvertFrom-Json).dcsAffinity } catch { $null })
+    }
+    $ok = $held -and $held.asked -and $held.atMission -eq $held.asked -and $held.atClose -eq $held.asked
+    $notes.Add("six cores: $(if ($ok) { "DCS held to $($held.asked) from start to close" } else { "NOT HELD ($($held | ConvertTo-Json -Compress)): what follows says nothing about six cores" })")
+    $f = $g.ft
+    $notes.Add($(if (-not $f -or $null -eq $f.dn -or $null -eq $f.up) { "recorders on six cores: NO DATA$(if ($g.why) { ", $($g.why)" })" } else {
+      [string]::Format($inv, 'recorders on six cores: {0}; frame interval on minus off {1:+0.00;-0.00} ms ({2:+0.00;-0.00} to {3:+0.00;-0.00}, {4} pairs){5}', $(if ($f.dn -gt 0) { 'they COST fps' } elseif ($f.up -lt 0) { 'they gain fps; no proof for a real six-core processor (large cache, two free cores for the rest)' } else { 'not resolved' }), [double]$f.mean, [double]$f.dn, [double]$f.up, $f.n, $(if (@($g.faults).Count) { "; FAULT: $(@($g.faults)[0])" } else { '' })) }))
+    $c = @($logs | ForEach-Object { Get-Content -LiteralPath $_.FullName } | Where-Object { $_ -match 'threads: worker placement' } | Select-Object -First 1)
+    $notes.Add("our worker placement there: $(if ($c.Count) { ([string]$c[0]).Substring(0, [Math]::Min(230, ([string]$c[0]).Length)) } else { 'no line in the log' })")
   }
   if ($P -eq 'fgoffset') {
     # the trees' rider behind the blocks: block tag 911 = F1, 912 = F2, the mean over the timed frames

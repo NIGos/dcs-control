@@ -831,6 +831,20 @@ function Clear-MenuStart([string]$RunDir) {
   if ($w) { Note "WARNING: menu start: $w"; $Script:Failed.Add("menu plugin: $w") } else { Note "menu start: the menu plugin is out of $SavedGamesDcs" }
   if ($RunDir) { foreach ($m in @(Repair-MenuOptions (Join-Path $SavedGamesDcs 'Config\options.lua') (Join-Path $RunDir 'options-before.lua'))) { Note "menu start: $m" } }
 }
+# dcsAffinity (arm key, 2026-12-21; none: as before): DCS.exe alone is held to these logical processors, e.g. 0xFFF, from just after its process exists. DCS.exe is started
+# here, not by Steam, so nothing else is touched; what DCS starts inherits it; it ends with DCS. Kept in run.json: what stood at the set, with the mission loaded and at the close.
+function Set-DcsAffinity($Proc, [string]$Mask, $Rec) {
+  if (-not $Mask) { return }
+  $want = [Convert]::ToInt64($Mask, 16); $Proc.ProcessorAffinity = [IntPtr]$want; $Proc.Refresh(); $got = [long]$Proc.ProcessorAffinity
+  $Rec['dcsAffinity'] = [ordered]@{ asked = $Mask; set = ('0x{0:X}' -f $got); atMission = $null; atClose = $null }
+  if ($got -ne $want) { throw "dcsAffinity: asked $Mask, DCS has 0x$($got.ToString('X'))" }
+  Note "$($Rec.run) DCS pid $($Proc.Id) held to processors $Mask"
+}
+function Read-DcsAffinity($Proc, [string]$When, $Rec) {
+  if (-not $Rec['dcsAffinity']) { return }
+  try { $Proc.Refresh(); $Rec['dcsAffinity'][$When] = '0x{0:X}' -f [long]$Proc.ProcessorAffinity } catch { $Rec['dcsAffinity'][$When] = "not read: $($_.Exception.Message)" }
+  Note "$($Rec.run) DCS affinity ${When}: $($Rec['dcsAffinity'][$When])"
+}
 function Start-RigFlight([string]$RunDir, [string]$LaunchJson, [string]$Mission, $Rec) {
   if (Get-Process DCS -ErrorAction SilentlyContinue) { throw 'DCS already running' }
   if (Get-Process probe_run -ErrorAction SilentlyContinue) { throw 'probe_run is running (other session)' }
@@ -857,7 +871,7 @@ function Start-RigFlight([string]$RunDir, [string]$LaunchJson, [string]$Mission,
     $no = @(Test-Room $Rec.background.need (Get-RoomNow)); if ($no.Count) { throw "background: no room for DCS: $($no -join '; ')" }
   }
   $Rec.started = (Get-Date).ToString('o')
-  $proc = [Diagnostics.Process]::Start($psi); $Rec.pid = $proc.Id; Start-StallWatch $RunDir $proc.Id
+  $proc = [Diagnostics.Process]::Start($psi); $Rec.pid = $proc.Id; Set-DcsAffinity $proc ([string]$Rec['dcsAffinityAsked']) $Rec; Start-StallWatch $RunDir $proc.Id
   $bg = $null
   if ($Background) {
     $Script:Mute = [hashtable]::Synchronized(@{ back = $false; done = $false; said = 'no word from the helper yet'; found = 0; bad = 0 }); $Rec.background.mute = $Script:Mute
@@ -901,6 +915,7 @@ function Start-RigFlight([string]$RunDir, [string]$LaunchJson, [string]$Mission,
     Start-Sleep 3
   }
   if (-not $passed) { throw 'mission did not load within 400 s' }
+  Read-DcsAffinity $proc 'atMission' $Rec
   $Rec.briefing = (Get-Date).ToString('o'); Note "$($Rec.run) mission loaded (briefing)"
   if ($Script:D3D12End) { throw $Script:D3D12End }        # a start with --mission: a window close in the middle of the load is not a clean exit
   $tapLog = Read-Shared (Join-Path $RunDir 'tap\rigtap.log')
@@ -1799,6 +1814,7 @@ function Stop-RigFlight([string]$RunDir, $Rec, [string]$CopyDir) {
   $t0 = [datetime]$Rec.started
   $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($p) { try { $null = $p.Handle } catch {} }   # 2026-12-09: open the handle before the exit, else ExitCode is empty
+  if ($p) { Read-DcsAffinity $p 'atClose' $Rec }
   if ($p) { $Rec['closeStarted'] = (Get-Date).ToString('o'); Note "$($Rec.run) closing DCS (rig close starts)" }   # 2026-12-09 (review 1, item 3): exitrule measures the hang from here, not from the last mark
   if ($p) { Request-DcsClose $p; if (-not $p.WaitForExit(90000)) { Note "$($Rec.run) DCS did not close in 90 s: killed"; $Rec['exitKilled'] = $true; $p | Stop-Process -Force -Confirm:$false; try { $p.WaitForExit(15000) | Out-Null } catch { } } else { $Rec['exitKilled'] = $false; Note "$($Rec.run) DCS closed normally" }
   Stop-StallWatch   # only now: it also covers DCS's end
@@ -1882,6 +1898,7 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
   $rec = [ordered]@{ run = $RunName; scenario = $Sc.name; arm = $ArmDef.name; option = $Option; composedWidth = 5424; hudInView = $null; poseAtBriefing = $null; flyButtonSeen = $null; ofxrInstalledSha256 = $null; ofxrFlownSha256 = $null; ofxrFlownFrom = $null; stretches = @(); pid = $null; started = $null; layers = $null; briefing = $null; fly = $null; flyConfirmed = $false; window = $null; captures = @(); applied = $null }
   $rec.scOfxr = $Sc.ofxr; $rec.scDiag = $Sc.diagnostics; $rec.scQuad = $Sc.quadviews   # final-flights: liveapply re-applies them in the copy
   $rec.simGaze = [bool]$Sc.simGaze   # fv
+  $rec['dcsAffinityAsked'] = [string]$ArmDef.dcsAffinity
   # validation-08 round 2: per arm, the foreground sampler for the whole flight and the one allowed foreground request
   $Script:KeepFg = [bool]$ArmDef.keepForegroundSampler; $Script:AllowFocusArm = [bool]$ArmDef.allowFocus
   $rec.keepForegroundSampler = $Script:KeepFg; $rec.allowFocus = $Script:AllowFocusArm
