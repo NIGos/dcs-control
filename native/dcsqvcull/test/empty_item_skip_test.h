@@ -718,6 +718,24 @@ void Ends() {
   Check(OnFrame1() == kN / 2 && from == 1, "empty items skip: an item call of another thread only passes on");
 }
 
+// [D3D] PayloadLean kPlGuard: the watch takes its buffers (a chain after Begin) while another thread is inside one of the hooks, or has just left it.
+void ChainBesideHook(bool inside) {
+  const uint32_t lean = g_payloadLean.load();
+  SetPayloadLean(kPlGuard);
+  std::atomic<bool> in{false}, go{false};
+  std::thread t([&] {
+    {
+      eiguard::InHook h;
+      if (inside) in = true;
+      while (inside && !go) Sleep(0);
+    }
+    in = true;
+  });
+  while (!in) Sleep(0);
+  eiguard::Begin(kGen), Chain();
+  go = true, t.join();
+  g_payloadLean = lean;
+}
 // The proof still holds only while DCS wrote to nothing it read and no producer brings in what it does not know (empty_item_guard.h).
 void Guard() {
   static const uint32_t zeros[2048] = {};
@@ -766,7 +784,9 @@ void Guard() {
       {"empty items guard: DCS copies out of a table", [] { eiguard::Copy(nullptr, g_bo[bBlk], g_bo[bOther]), eiguard::CopyPart(nullptr, g_bo[bBlk], g_bo[bOther], 1, 2, 3), eiguard::CountTo(g_bo[bBlk], g_bo[bOther], 12); }, eilist::kOk},
       {"empty items guard: the block list mapped by another thread", [] { std::thread([] { eiguard::SbMap(g_bo[bList], 0); }).join(); }, eilist::kTables},
       {"empty items guard: a camera written by another thread", [] { std::thread([] { UpCam(); }).join(); }, eilist::kTables},
-      {"empty items guard: an upload runs on another thread while a buffer is taken", [] { eiguard::Begin(kGen), eiguard::g_inHook = 1, Chain(), eiguard::g_inHook = 0; }, eilist::kTables},
+      {"empty items guard: an upload runs on another thread while a buffer is taken", [] { eiguard::Begin(kGen), eiguard::g_inHook.shared = 1, Chain(), eiguard::g_inHook.shared = 0; }, eilist::kTables},
+      {"empty items guard: ... on that thread's lane (PayloadLean)", [] { ChainBesideHook(true); }, eilist::kTables},
+      {"empty items guard: ... and one that has left its lane does not matter", [] { ChainBesideHook(false); }, eilist::kOk},
       {"empty items guard: a buffer whose writes throw the rest away", [] { eiguard::g_list.dyn = true, Up(bList, 0, g_blocks.data(), 4), Up(bList, 4, g_blocks.data() + 1, 8), g_send = false; }, eilist::kNoInput},
       {"empty items guard: new recordings have begun", [] { eiguard::Begin(kGen + 1), Chain(); }, eilist::kTables},
       {"empty items guard: another hook over the slots", [] { eiguard::Tick(); }, eilist::kTables},

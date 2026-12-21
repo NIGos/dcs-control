@@ -25,7 +25,8 @@
 //      no repair / injection / mask resource, no 'dlss' log line (as 0.7.3's code), fixation depth not configured for
 //      the masks; 0.7.3's all-on [DLSS] section (presets only) installs the CreateFeature hook as 0.7.3 did and nothing of
 //      the repair.
-// QV_DLSS_VALIDATE_ONLY=1: only these.
+// QV_DLSS_VALIDATE_ONLY=1: only these. QV_DLSS_VALIDATE_HW=1 (Q26, opt-in): the rig's device on the hardware adapter
+// instead of WARP (dlss_rig.h), to read the replay round's "OM target unbound in N of M" once on the real GPU, DCS closed.
 #pragma once
 
 namespace dlssval {
@@ -657,8 +658,12 @@ struct ParkedDraw {
 };
 
 void ReplayHarness() {
-  printf("-- DLSS masks: replay harness through the real draw hooks (fixation_depth.h, WARP) --\n");
+  printf("-- DLSS masks: replay harness through the real draw hooks (fixation_depth.h, %s) --\n", RigDeviceName());
   if (!OpenWarp()) {
+    if (RigHardware()) {
+      Check(false, "DLSS replay harness: a hardware device (QV_DLSS_VALIDATE_HW=1)");
+      return;
+    }
     QvSkip("DLSS replay harness: no WARP device\n");
     return;
   }
@@ -1200,9 +1205,9 @@ void ReplayHarness() {
                     "as without the masks), DCS's state and references after every draw, the same replays, and "
                     "ReplayVerify checks every reused blend and glass shader with no difference");
       }
-      printf("  d3d11 (WARP) on a compute UAV bind of the bound render target's texture: the OM target unbound in %d of %d "
+      printf("  d3d11 (%s) on a compute UAV bind of the bound render target's texture: the OM target unbound in %d of %d "
              "(no OM call: the reason RtLeanOff 8192 keeps reading DCS's targets, E1 not done)\n",
-             hazards, hazardRuns);
+             RigDeviceName(), hazards, hazardRuns);
       // ReplayVerify catches what changes: a blend bound between MaskDraw's read and the replay, a pixel shader bound
       // inside the glass replay. Each is counted once and the fresh value is the one DCS gets back.
       {

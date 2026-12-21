@@ -776,7 +776,7 @@ int main(int argc, char** argv) {
   g_qpcToUs = 1e6 / static_cast<double>(qpf.QuadPart);
   g_dir = L"./";
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
-  if (getenv("QV_PAYLOAD_LEAN")) g_cfg.payloadLean = 1, SetPayloadLean(kPlAll);  // every group on the [D3D] PayloadLean=1 paths
+  if (const char* v = getenv("QV_PAYLOAD_LEAN")) g_cfg.payloadLean = atoi(v), SetPayloadLean(PayloadLeanBits(g_cfg.payloadLean));  // every group on the paths of that [D3D] PayloadLean
   cpass::g_idAssumeForTests = true;  // update-robust F3: the colour rigs' stand-in DCS shader is not a tone map
   resolve::cache::g_disabled = true;  // update-robust: no resolver cache in the user's folder from the tests
   if (getenv("QV_RESOLVE_ONLY")) {  // only the resolver's mutation suites (wave 0, streams S1-S5) and the safety fixes
