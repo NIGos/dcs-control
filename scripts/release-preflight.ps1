@@ -205,15 +205,15 @@ if ($forBuild) {
         if (-not $stale) { Pass 'Quad Views, OFXR and Cheeky were built from the sources and patches here; their stamps name the DLLs there now; OFXR pacing retries: none, or accepted above' }
     }
     Check 'pins' {
-        $archive = Join-Path $root '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'; $loader = Join-Path $root '.cache/packages/cheeky/dxgi.dll'
+        # The loader is no longer the archive's dxgi.dll but the one built here (GitHub #80), pinned by the Cheeky build
+        # stamp (the 'stamps' check): only the archive the host and runtime come from is pinned here.
+        $archive = Join-Path $root '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'
         $bad = 0
         if (-not (Test-Path -LiteralPath $archive)) { $bad++; Fail '.cache/packages lacks the pinned Cheeky archive (scripts/fetch-integrations.ps1)' }
         elseif ((Get-Sha256 $archive) -ne 'd119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c') { $bad++; Fail 'the Cheeky archive in .cache/packages is not the pinned one (digest mismatch)' }
-        if (-not (Test-Path -LiteralPath $loader)) { $bad++; Fail '.cache/packages/cheeky/dxgi.dll is missing (scripts/fetch-integrations.ps1)' }
-        elseif ((Get-Sha256 $loader) -ne 'd9401877c6609106bd0d121eed5c29ecc5261e2c99378b1321ee16ad19ad3b0c') { $bad++; Fail '.cache/packages/cheeky/dxgi.dll is not the pinned one' }
         $pureHdf = ([xml](Read-Text 'src/DcsVr.Core/DcsVr.Core.csproj')).SelectSingleNode("//PackageReference[@Include='PureHDF']").Version
         if ($pureHdf -ne '[2.2.0]') { $bad++; Fail "DcsVr.Core.csproj references PureHDF $pureHdf; the licence texts shipped are those of 2.2.0" }
-        if (-not $bad) { Pass 'Cheeky archive, its dxgi.dll and the PureHDF version are the pinned ones' }
+        if (-not $bad) { Pass 'Cheeky archive and the PureHDF version are the pinned ones' }
     }
     Check 'inputs' {
         # Every file build-release.ps1 copies as it is (components built earlier, licence texts): a missing one stops the
@@ -221,7 +221,8 @@ if ($forBuild) {
         $webView2 = ([xml](Read-Text 'src/DcsVr.App/DcsVr.App.csproj')).SelectSingleNode("//PackageReference[@Include='Microsoft.Web.WebView2']").Version
         $inputs = @(
             'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll', 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
-            'artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll', 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll',
+            'artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll', 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll',
+            'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll',
             'external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll', 'external/quadviews/bin/x64/Release/openxr-api-layer.json', 'external/quadviews/bin/x64/Release/settings.cfg',
             'native/dcs-cpu-opt/THIRD_PARTY_NOTICES.txt', 'LICENSE', 'distribution-policy.json',
             ".cache/nuget/microsoft.web.webview2/$webView2/LICENSE.txt", ".cache/nuget/microsoft.web.webview2/$webView2/NOTICE.txt",
