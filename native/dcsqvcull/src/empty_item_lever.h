@@ -241,7 +241,7 @@ void Tick(const Keys& k, double tscHz) {
       return;
     }
     g_started = true, g_nextRecAt = now + 5, g_backoff = 30;
-    Log("empty items lever: on, move=%.0f m build=%s", k.move, DCSQV_COMMIT);
+    Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
   }
   eiskip::Print();
   if (eiskip::g_inHook.load() == 0) eiskip::FreeRetired();  // taken out of use at a frame's start: no hook holds them now

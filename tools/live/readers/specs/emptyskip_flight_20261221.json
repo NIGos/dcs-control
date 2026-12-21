@@ -1,0 +1,333 @@
+{
+ "name": "emptyskip_flight_20261221",
+ "item": "[D3D] EmptyItemSkip=1 with EmptyItemSkipFlight=1 (Leave out empty terrain items, in flight): one unattended start (fly-r12-eifflight.ps1), safety / exactness, report-only for gains",
+ "written": "2026-12-21, on dev/empty-items-flight-readout before any flight of the flight mode; no gain is claimed. Per-phase numbers: readout_emptyskip_flight.py",
+ "description": "One rig start of fly-r12-eifflight.ps1 on eif_flight_senaki.miz (tools/live/rig/missions/make_eif_miz.py): an AI F-16 parked 60 s at Senaki, taxi, take-off, a low pass at 120 m above ground and 257 m/s, a climb to 6,000 m, a descent, a 360 deg turn at 600 m (2 g), a second low pass with a 90 deg turn; the rig's camera rides at its cockpit (rig_orbit.lua mode follow, F11); then F10 and F2 by the rig, a mission restart and 90 s parked again. PASS: the start flew the route (EIFPHASE lines of the mission's script, dcs.log); no exception, DCS closed cleanly; the lever was on in flight mode, never ended (no KILLED line, no slot taken), and every check and control of every list found no difference; lists were made along the way and items were left out; after the restart a list was made again. NO DATA when the lever was not in flight mode or the route was not flown. Strings from native/dcsqvcull/src/empty_item_lever.h and empty_item_skip.h at dev/empty-items-flight-readout.",
+ "arms": {
+  "pattern": "^eifflight_"
+ },
+ "logs": {
+  "module": {
+   "paths": [
+    "DcsQvCull.log",
+    "live-logs/DcsQvCull.log"
+   ],
+   "pick": "first"
+  },
+  "dcs": {
+   "paths": [
+    "dcs.log",
+    "live-logs/dcs.log"
+   ],
+   "pick": "first"
+  },
+  "marks": {
+   "paths": [
+    "marks.tsv"
+   ],
+   "pick": "first"
+  }
+ },
+ "preconditions": [
+  {
+   "id": "flying",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "a start that never flew is NO DATA"
+  },
+  {
+   "id": "flight_mode_on",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: on, move=\\d+ m flight=1 ahead=\\d+ s",
+   "why": "the module took EmptyItemSkip=1 with EmptyItemSkipFlight=1 (else this is no flight of the flight mode)"
+  },
+  {
+   "id": "route_flown",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE lowpass2_90 ",
+   "why": "the AI aircraft reached the second low pass's 90 deg turn (the route was flown; else NO DATA)"
+  }
+ ],
+ "assertions": [
+  {
+   "id": "no_exception_module",
+   "log": "module",
+   "kind": "absent",
+   "regex": "EXCEPTION|access violation",
+   "flags": "i",
+   "why": "no crash or caught fault in the module"
+  },
+  {
+   "id": "no_exception_dcs",
+   "log": "dcs",
+   "kind": "absent",
+   "regex": "EXCEPTION|access violation",
+   "flags": "i",
+   "why": "no crash in DCS"
+  },
+  {
+   "id": "clean_exit",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "^=== Log closed\\.",
+   "why": "DCS closed and wrote its last line"
+  },
+  {
+   "id": "restart_flew",
+   "log": "marks",
+   "kind": "present",
+   "regex": "FLY \\(r1\\)",
+   "why": "the mission restart flew again"
+  },
+  {
+   "id": "schedule_end",
+   "log": "marks",
+   "kind": "present",
+   "regex": "\\tend$",
+   "why": "the schedule reached its end"
+  },
+  {
+   "id": "aircraft_not_lost",
+   "log": "dcs",
+   "kind": "absent",
+   "regex": "EIFPHASE lost ",
+   "why": "the AI aircraft was never lost (immortal by its script; a loss ends the route early)"
+  },
+  {
+   "id": "phase_parked",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE parked ",
+   "why": "the route's phase parked was flown"
+  },
+  {
+   "id": "phase_takeoff",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE takeoff ",
+   "why": "the route's phase takeoff was flown"
+  },
+  {
+   "id": "phase_lowpass1",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE lowpass1 ",
+   "why": "the route's phase lowpass1 was flown"
+  },
+  {
+   "id": "phase_climb",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE climb ",
+   "why": "the route's phase climb was flown"
+  },
+  {
+   "id": "phase_high",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE high ",
+   "why": "the route's phase high was flown"
+  },
+  {
+   "id": "phase_descent",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE descent ",
+   "why": "the route's phase descent was flown"
+  },
+  {
+   "id": "phase_turn360",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE turn360 ",
+   "why": "the route's phase turn360 was flown"
+  },
+  {
+   "id": "phase_lowpass2",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "EIFPHASE lowpass2 ",
+   "why": "the route's phase lowpass2 was flown"
+  },
+  {
+   "id": "empty_not_refused",
+   "log": "module",
+   "kind": "absent",
+   "regex": "empty items lever: not started: ",
+   "why": "no prerequisite of the lever was missing"
+  },
+  {
+   "id": "empty_no_kill",
+   "log": "module",
+   "kind": "absent",
+   "regex": "empty items skip: KILLED",
+   "why": "the lever was never ended for the session"
+  },
+  {
+   "id": "empty_no_slot_taken",
+   "log": "module",
+   "kind": "absent",
+   "regex": "a vtable slot was taken",
+   "why": "no other part took a slot of the lever's hooks"
+  },
+  {
+   "id": "empty_cannot_judge",
+   "log": "module",
+   "kind": "absent",
+   "regex": "the check cannot judge",
+   "why": "no control (DCS's own call made twice) differed"
+  },
+  {
+   "id": "empty_check_diff_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: (?:control|check) phase=.* diff=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every check and control of every list: diff 0"
+  },
+  {
+   "id": "empty_check_order_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: (?:control|check) phase=.* order=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every check and control of every list: order 0"
+  },
+  {
+   "id": "empty_check_rows_other_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: (?:control|check) phase=.* rows_other=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every check and control of every list: rows_other 0"
+  },
+  {
+   "id": "empty_check_blind_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: (?:control|check) phase=.* blind=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every check and control of every list: blind 0"
+  },
+  {
+   "id": "empty_check_targets_blind_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: (?:control|check) phase=.* targets_blind=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every check and control of every list: targets_blind 0"
+  },
+  {
+   "id": "empty_check_done",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items skip: check done ",
+   "min": 3,
+   "why": "lists were checked through"
+  },
+  {
+   "id": "empty_lists_along",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: list \\d+ along the way made",
+   "min": 5,
+   "why": "lists along the way were made in flight (at least 5 over the route)"
+  },
+  {
+   "id": "empty_left_out",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: run frames=[1-9]\\d* list=[1-9]\\d* .* left_out=(?P<v>[0-9.]+) ",
+   "value": {
+    "agg": "max",
+    "ge": 1
+   },
+   "why": "items were left out at all"
+  },
+  {
+   "id": "empty_cut_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: run frames=.* cut=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "if_none": "NO DATA",
+   "why": "no unseen class applied behind an item left out"
+  },
+  {
+   "id": "empty_list_after_restart",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: list \\d+ (?:along the way )?made",
+   "after": [
+    "empty items lever: a mission event",
+    "empty items lever: list \\d+ (?:along the way )?made",
+    "empty items lever: a mission event"
+   ],
+   "min": 1,
+   "why": "a list after the start's mission load and again after the restart's (the list is made again, not killed)"
+  },
+  {
+   "id": "report_lists",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: list \\d+ (?:along the way )?made in",
+   "report": true,
+   "why": "REPORT: lists made"
+  },
+  {
+   "id": "report_no_list",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: no list along the way",
+   "report": true,
+   "min": 1,
+   "why": "REPORT: no list along the way (why)"
+  },
+  {
+   "id": "report_rerecord",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: most chains list blocks the recordings did not have",
+   "report": true,
+   "min": 1,
+   "why": "REPORT: recorded again for blocks"
+  },
+  {
+   "id": "report_guard",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items skip: guard: block_fits=",
+   "report": true,
+   "why": "REPORT: the guard's judged blocks"
+  },
+  {
+   "id": "report_follow",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "orbit: follow EIF-1 found",
+   "report": true,
+   "why": "REPORT: the camera rode with the aircraft"
+  }
+ ]
+}
