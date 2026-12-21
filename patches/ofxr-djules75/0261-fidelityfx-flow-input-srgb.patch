@@ -1,0 +1,283 @@
+The FidelityFX flow is given the encoded bytes it is told it gets (DCS Control, 2026-12-21).
+
+DCS's swapchains are sRGB, so the pack reads linear light and wrote that into the engine's 8-bit input, while the
+dispatch names the sRGB transfer function. FidelityFX applies no curve on that path: it stores the luma it is given in 8
+bits. In linear light a dark scene has a handful of codes there: of eight night frames, 64 % of the 8x8 blocks with
+content reached the block match with one single value; encoded it is 1 %.
+
+With `[ofxr] flow_input_srgb=1` (fg_quality bit 128) the pack encodes on an sRGB view. FidelityFX only, prime and pair
+alike. The engine keeps the frame it was last given, so the first pair after a live change compares two encodings: one
+generated frame. Real frames are untouched. Off by default, live, a developer key.
+
+The idea is upstream's (tig3rmast3r/OFXR-Bridge 08bcfc40); none of its text is used.
+
+Tests: xrfg_flow_input_tests, the packed bytes with and without the key. Not measured: the generated image. On WARP the
+FidelityFX flow is zero even for a plain shift of 4, 8 or 24 pixels, so a composed image proves nothing there.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7489cc9..1a91c92 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2568,7 +2568,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         add_test(NAME xrfg_foveated_focus_tests_fast COMMAND xrfg_vertical_fov_tests fast foveated)
+         set_tests_properties(xrfg_foveated_focus_tests_fast PROPERTIES
+             LABELS foveated TIMEOUT 600 SKIP_RETURN_CODE 77)
+-        # DCS Control (0260): the flow engines' input ([ofxr] flow_input_fill),
++        # DCS Control (0260): the flow engines' input ([ofxr] flow_input_fill,
++        # 0261: flow_input_srgb with a night pair on the FidelityFX flow),
+         # the pack shaders by themselves on WARP; with a list file it composes
+         # pairs of captured images (DCS Control's tools/bench/fg_flow_input.py).
+         add_executable(xrfg_flow_input_tests tests/flow_input_tests.cpp)
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index e6d9faa..c3571ab 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -421,6 +421,11 @@ inline constexpr std::uint32_t kFgQualitySharpComposition = 32U;
+ // for the previous one instead of black (no rim to match in a head turn). A
+ // bit of the pack alone, not one of kFgQualityAll: no composition changes.
+ inline constexpr std::uint32_t kFgQualityFlowInputFill = 64U;
++// DCS Control (0261): `[ofxr] flow_input_srgb`: the FidelityFX flow (AMD,
++// Intel) gets the encoded values of an sRGB swapchain instead of linear light
++// (dark scenes keep their contrast in its 8-bit luma). The pack alone, as
++// above; nothing on a UNORM view, nothing on the NVIDIA backend.
++inline constexpr std::uint32_t kFgQualityFlowInputSrgb = 128U;
+ 
+ 
+ // Foveated layers: the Waits a command queue already has queued, by fence.
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 54bd352..939fe86 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -416,7 +416,7 @@ struct FgQualityKey {
+     const wchar_t* name;
+     std::uint32_t bit;
+ };
+-inline constexpr std::array<FgQualityKey, 7> kFgQualityKeys{{
++inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
+     {L"dcs_motion_sky_occlusion", 1U},
+     {L"nvidia_edge_choice", 2U},
+     {L"dcs_motion_mask_band", 4U},
+@@ -424,6 +424,7 @@ inline constexpr std::array<FgQualityKey, 7> kFgQualityKeys{{
+     {L"dcs_motion_cover", 16U}, // DCS Control (0130)
+     {L"sharp_composition", 32U}, // DCS Control (0141): with foveated_layers only
+     {L"flow_input_fill", 64U}, // DCS Control (0260): NVIDIA's flow input
++    {L"flow_input_srgb", 128U}, // DCS Control (0261): FidelityFX's flow input
+ }};
+ [[nodiscard]] std::uint32_t read_fg_quality(
+     const std::filesystem::path& module_directory) noexcept;
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 18293e6..46df536 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -733,8 +733,9 @@ constexpr UINT kSharpCompositionBit = 1U << 23U;
+ // DCS Control (0260): the same field in a pack's constants
+ // (frame_synthesis.hlsl, kPack*).
+ constexpr UINT kPackFillUncoveredBit = 1U;
++constexpr UINT kPackEncodeSrgbBit = 2U; // DCS Control (0261)
+ // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
+-static_assert(implicit_layer::kFgQualityKeys.size() == 7U &&
++static_assert(implicit_layer::kFgQualityKeys.size() == 8U &&
+     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
+     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
+     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
+@@ -743,6 +744,8 @@ static_assert(implicit_layer::kFgQualityKeys.size() == 7U &&
+     implicit_layer::kFgQualityKeys[5].bit == kFgQualitySharpComposition && // DCS Control (0141)
+     implicit_layer::kFgQualityKeys[6].bit == kFgQualityFlowInputFill && // DCS Control (0260)
+     (kFgQualityFlowInputFill & kFgQualityAll) == 0U &&
++    implicit_layer::kFgQualityKeys[7].bit == kFgQualityFlowInputSrgb && // DCS Control (0261)
++    (kFgQualityFlowInputSrgb & kFgQualityAll) == 0U &&
+     (kFgQualitySharpComposition & kFgQualityAll) == 0U &&
+     (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
+         kFgQualityAll);
+@@ -10121,6 +10124,7 @@ struct D3D12FrameSynthesizer::Impl {
+         parameters.flow_width = flow_width;
+         parameters.flow_height = flow_height;
+         parameters.flow_block_size = flow_block_size;
++        parameters.use_game_motion |= fidelityfx_pack_bits(); // DCS Control (0261)
+         for (UINT view_index = 0; view_index < source.view_count;
+              ++view_index) {
+             parameters.previous_mappings[view_index] = make_camera_mapping(
+@@ -10184,6 +10188,14 @@ struct D3D12FrameSynthesizer::Impl {
+         return S_OK;
+     }
+ 
++    // DCS Control (0261): PackFlowInput's part of the pack constants, for the
++    // prime and the pair alike (the engine keeps the frame it was last given,
++    // so the first pair after a live change compares the two encodings).
++    [[nodiscard]] UINT fidelityfx_pack_bits() const noexcept {
++        return (nvidia_options.fg_quality & kFgQualityFlowInputSrgb) != 0U && srgb_view_format(view_format)
++            ? kPackEncodeSrgbBit : 0U;
++    }
++
+     [[nodiscard]] HRESULT dispatch_fidelityfx(
+         ID3D12GraphicsCommandList* command_list,
+         FfxResourceStates output_state) noexcept {
+@@ -10924,6 +10936,7 @@ struct D3D12FrameSynthesizer::Impl {
+         parameters.flow_width = flow_width;
+         parameters.flow_height = flow_height;
+         parameters.flow_block_size = flow_block_size;
++        parameters.use_game_motion |= fidelityfx_pack_bits(); // DCS Control (0261)
+         parameters.slice = 0;
+         for (UINT view_index = 0;
+              view_index < static_cast<UINT>(target_views.size());
+diff --git a/src/d3d12/frame_synthesis.hlsl b/src/d3d12/frame_synthesis.hlsl
+index 62c88ef..7a427f4 100644
+--- a/src/d3d12/frame_synthesis.hlsl
++++ b/src/d3d12/frame_synthesis.hlsl
+@@ -630,6 +630,12 @@ CameraSample final_current_target(float2 target_coordinate, uint slice, uint vie
+ // DCS Control (0260): UseGameMotion in the packs' own constants (no MVs and no
+ // quality bits there): what [ofxr] flow_input_fill asks of PackNvidiaFlowInput.
+ static const uint kPackFillUncovered = 1u;
++// DCS Control (0261): and of PackFlowInput ([ofxr] flow_input_srgb), set only
++// where the frames are read through an sRGB view: the encoded values, not
++// linear light. The FidelityFX flow makes 8-bit luma of what it is given, with
++// no perceptual curve of its own on this path, so in linear light a dark scene
++// is a handful of codes.
++static const uint kPackEncodeSrgb = 2u;
+ 
+ [numthreads(8, 8, 1)]
+ void PackFlowInput(uint3 thread_id : SV_DispatchThreadID) {
+@@ -659,6 +665,9 @@ void PackFlowInput(uint3 thread_id : SV_DispatchThreadID) {
+         current_color = CurrentFrame.Load(
+             int4(int2(thread_id.x, local_y), int(slice), 0));
+     }
++    if ((UseGameMotion & kPackEncodeSrgb) != 0u) {
++        current_color.rgb = quality_srgb_encode(current_color.rgb); // DCS Control (0261)
++    }
+     PackedColor[thread_id.xy] = saturate(current_color);
+ }
+ 
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index f6ce9d5..e72ac61 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -2748,6 +2748,13 @@ void test_live_ini_section() {
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+             (xrfg::kFgQualityFlowInputFill & xrfg::kFgQualityAll) == 0U,
+         "live ini: flow_input_fill's bit");
++    // DCS Control (0261): flow_input_srgb, likewise.
++    write("[ofxr]\nflow_input_srgb=1\nflow_input_fill=0\n");
++    section = same_as_readers("live ini: as the readers (flow_input_srgb)");
++    require(section.fg_quality == xrfg::kFgQualityFlowInputSrgb &&
++            xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
++            (xrfg::kFgQualityFlowInputSrgb & xrfg::kFgQualityAll) == 0U,
++        "live ini: flow_input_srgb's bit");
+     // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
+     // file that cannot be read, an empty one or one without [ofxr] gives
+     // found=false, which the poll skips instead of taking 2X, adaptive off.
+diff --git a/tests/flow_input_tests.cpp b/tests/flow_input_tests.cpp
+index 5abc75f..96e7d74 100644
+--- a/tests/flow_input_tests.cpp
++++ b/tests/flow_input_tests.cpp
+@@ -9,8 +9,7 @@
+ #include <iomanip>
+ 
+ #include "nvidia_pack_flow_input_shader.hpp"
+-
+-namespace {
++#include "pack_flow_input_shader.hpp" // DCS Control (0261)
+ 
+ namespace {
+ 
+@@ -220,6 +219,86 @@ void test_flow_input_fill(D3D12WarpFixture& fixture) {
+     }
+ }
+ 
++// DCS Control (0261): [ofxr] flow_input_srgb. The pack of an sRGB swapchain:
++// with it the bytes the swapchain holds (within one code), without it their
++// linear light, as before; and how many codes of a night scene (4 to 24 in
++// the swapchain) are left in the engine's input. No composed image: on WARP
++// the FidelityFX flow is zero, even for a plain shift.
++void test_flow_input_srgb(D3D12WarpFixture& fixture) {
++    constexpr UINT kSize = 256;
++    const auto scene = [&](int shift) {
++        StereoPattern image;
++        for (UINT eye = 0; eye < kEyeCount; ++eye) {
++            image[eye].resize(std::size_t{kSize} * kSize * kBytesPerPixel);
++            for (UINT y = 0; y < kSize; ++y) {
++                for (UINT x = 0; x < kSize; ++x) {
++                    // Value noise of 8 and 24 pixel cells, moving as one.
++                    const auto noise = [&](int cell, std::uint32_t seed) {
++                        const float fx = static_cast<float>(static_cast<int>(x) + 4096 - shift) / static_cast<float>(cell);
++                        const float fy = static_cast<float>(y) / static_cast<float>(cell);
++                        const auto hash = [&](int i, int j) {
++                            std::uint32_t h = static_cast<std::uint32_t>(i) * 374761393U +
++                                static_cast<std::uint32_t>(j) * 668265263U + seed + eye * 977U;
++                            h = (h ^ (h >> 13U)) * 1274126177U;
++                            return static_cast<float>((h ^ (h >> 16U)) & 255U) / 255.0F;
++                        };
++                        const int i = static_cast<int>(fx), j = static_cast<int>(fy);
++                        const float u = fx - static_cast<float>(i), v = fy - static_cast<float>(j);
++                        return std::lerp(std::lerp(hash(i, j), hash(i + 1, j), u),
++                            std::lerp(hash(i, j + 1), hash(i + 1, j + 1), u), v);
++                    };
++                    const float value = 4.0F + 20.0F * (0.5F * noise(8, 1U) + 0.5F * noise(24, 2U));
++                    const std::size_t at = (std::size_t{y} * kSize + x) * kBytesPerPixel;
++                    for (UINT c = 0; c < 3; ++c) image[eye][at + c] = static_cast<std::uint8_t>(value + 0.5F);
++                    image[eye][at + 3] = 255U;
++                }
++            }
++        }
++        return image;
++    };
++    const StereoPattern a = scene(0), middle = scene(6), b = scene(12);
++
++    // The pack by itself.
++    const DXGI_FORMAT saved = g_test_texture_format;
++    g_test_texture_format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
++    const auto previous = create_source_texture(fixture, kSize, kSize);
++    const auto current = create_source_texture(fixture, kSize, kSize);
++    g_test_texture_format = saved;
++    upload_pattern(fixture, previous.Get(), a);
++    upload_pattern(fixture, current.Get(), b);
++    FlowPackConstants constants;
++    constants.words[0] = constants.words[1] = constants.words[3] = constants.words[5] = kSize;
++    constants.words[2] = kEyeCount;
++    constants.words[4] = kSize * kEyeCount;
++    const D3D12_SHADER_BYTECODE shader{g_xrfg_pack_flow_input_shader, sizeof(g_xrfg_pack_flow_input_shader)};
++    const auto pack = [&](UINT flags) {
++        constants.words[10] = flags;
++        return dispatch_flow_pack(fixture, shader, constants, previous.Get(), current.Get(),
++            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, kSize, kSize * kEyeCount, 0U);
++    };
++    const auto codes = [](const std::vector<std::uint8_t>& bytes) {
++        std::array<bool, 256> seen{};
++        for (std::size_t i = 0; i < bytes.size(); i += kBytesPerPixel) seen[bytes[i]] = true;
++        return std::count(seen.begin(), seen.end(), true);
++    };
++    const auto linear = pack(0U), encoded = pack(2U);
++    for (UINT eye = 0; eye < kEyeCount; ++eye) {
++        const std::size_t base = std::size_t{eye} * b[eye].size();
++        for (std::size_t i = 0; i < b[eye].size(); ++i) {
++            const int stored = b[eye][i];
++            require(std::abs(int(encoded[base + i]) - stored) <= 1, "flow input srgb: not the swapchain's own values");
++            if (i % kBytesPerPixel == 3U) continue;
++            const float s = static_cast<float>(stored) / 255.0F;
++            const float light = s <= 0.04045F ? s / 12.92F : std::pow((s + 0.055F) / 1.055F, 2.4F);
++            require(std::abs(static_cast<float>(linear[base + i]) - light * 255.0F) <= 1.0F,
++                "flow input srgb: off is not linear light as before");
++        }
++    }
++    std::cout << "flow input srgb: night scene, codes in the engine's input " << codes(linear) << " -> "
++              << codes(encoded) << '\n';
++    require(codes(linear) <= 4 && codes(encoded) >= 12, "flow input srgb: the input's contrast");
++}
++
+ // The list file: composes each line's pair halfway and writes the
+ // image. A line: backend (nvidia, fidelityfx-gpu, or fidelityfx on WARP, whose
+ // flow is zero there: only for trying the tool), the fg_quality bits, width,
+@@ -282,13 +361,12 @@ int run_fg_files(const char* list_path) {
+ 
+ } // namespace
+ 
+-} // namespace
+-
+ int main(int argc, char** argv) {
+     try {
+         if (argc > 1) return run_fg_files(argv[1]);
+         D3D12WarpFixture fixture;
+         test_flow_input_fill(fixture);
++        test_flow_input_srgb(fixture); // DCS Control (0261)
+         std::cout << "D3D12 flow input tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {

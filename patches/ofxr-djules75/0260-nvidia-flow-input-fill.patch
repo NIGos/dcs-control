@@ -1,0 +1,483 @@
+No black rim in the NVIDIA flow input on head turns (DCS Control, 2026-12-21).
+
+The pack for the NVIDIA flow turns the previous frame into the current camera. Where that frame does not reach (a strip
+at the leading edge in every head turn) it wrote black, so the engine compared black with the picture and gave the
+blocks on that border vectors of its own making, which the smoothing carries inwards.
+
+With `[ofxr] flow_input_fill=1` (fg_quality bit 64) the current frame's pixel stands there: both inputs are the same, and
+the engine finds no motion. Only the flow's input changes. The real frames and everything the previous frame covers are
+the same bytes. Off by default, live, a developer key; FidelityFX does not turn its input and has no such rim.
+
+The idea is upstream's (tig3rmast3r/OFXR-Bridge 8ebd017e, GPL-3.0); none of its text is used.
+
+Tests: xrfg_flow_input_tests dispatches the pack on WARP: off, the rim is black as before; on, it holds the current frame
+and every other byte is the same. With a list file as argument it composes pairs of captured images
+(tools/bench/fg_flow_input.py). Not measured: the effect on the image, which needs a card with the NVIDIA flow.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d821549..7489cc9 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2568,6 +2568,21 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+         add_test(NAME xrfg_foveated_focus_tests_fast COMMAND xrfg_vertical_fov_tests fast foveated)
+         set_tests_properties(xrfg_foveated_focus_tests_fast PROPERTIES
+             LABELS foveated TIMEOUT 600 SKIP_RETURN_CODE 77)
++        # DCS Control (0260): the flow engines' input ([ofxr] flow_input_fill),
++        # the pack shaders by themselves on WARP; with a list file it composes
++        # pairs of captured images (DCS Control's tools/bench/fg_flow_input.py).
++        add_executable(xrfg_flow_input_tests tests/flow_input_tests.cpp)
++        set_source_files_properties(tests/flow_input_tests.cpp PROPERTIES
++            OBJECT_DEPENDS "${XRFG_NVIDIA_PACK_INPUT_HEADER}")
++        target_include_directories(xrfg_flow_input_tests PRIVATE include "${XRFG_GENERATED_SHADER_DIR}")
++        target_link_libraries(xrfg_flow_input_tests PRIVATE xrfg_d3d12_history d3d12 dxgi)
++        target_compile_features(xrfg_flow_input_tests PRIVATE cxx_std_20)
++        if(MSVC)
++            target_compile_options(xrfg_flow_input_tests PRIVATE /W4 /permissive- /EHsc)
++            target_compile_definitions(xrfg_flow_input_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++        endif()
++        add_test(NAME xrfg_flow_input_tests COMMAND xrfg_flow_input_tests)
++        set_tests_properties(xrfg_flow_input_tests PROPERTIES TIMEOUT 300)
+         add_executable(xrfg_synthetic_marker_tests tests/synthetic_marker_tests.cpp)
+         target_include_directories(xrfg_synthetic_marker_tests PRIVATE include)
+         target_link_libraries(xrfg_synthetic_marker_tests PRIVATE xrfg_d3d12_history d3d12 dxgi)
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index 8efc377..e6d9faa 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -416,6 +416,11 @@ inline constexpr std::uint32_t kFgQualityAll = 31U;
+ // Without foveated layers it does nothing: a composed swapchain stays
+ // bilinear (at 5424 px the taps cost about 0.4 ms a pair).
+ inline constexpr std::uint32_t kFgQualitySharpComposition = 32U;
++// DCS Control (0260): `[ofxr] flow_input_fill`: where the current camera sees
++// beyond the previous frame, NVIDIA's flow gets the current frame's own pixel
++// for the previous one instead of black (no rim to match in a head turn). A
++// bit of the pack alone, not one of kFgQualityAll: no composition changes.
++inline constexpr std::uint32_t kFgQualityFlowInputFill = 64U;
+ 
+ 
+ // Foveated layers: the Waits a command queue already has queued, by fence.
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index ee32052..54bd352 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -416,13 +416,14 @@ struct FgQualityKey {
+     const wchar_t* name;
+     std::uint32_t bit;
+ };
+-inline constexpr std::array<FgQualityKey, 6> kFgQualityKeys{{
++inline constexpr std::array<FgQualityKey, 7> kFgQualityKeys{{
+     {L"dcs_motion_sky_occlusion", 1U},
+     {L"nvidia_edge_choice", 2U},
+     {L"dcs_motion_mask_band", 4U},
+     {L"dcs_motion_hud_guard", 8U},
+     {L"dcs_motion_cover", 16U}, // DCS Control (0130)
+     {L"sharp_composition", 32U}, // DCS Control (0141): with foveated_layers only
++    {L"flow_input_fill", 64U}, // DCS Control (0260): NVIDIA's flow input
+ }};
+ [[nodiscard]] std::uint32_t read_fg_quality(
+     const std::filesystem::path& module_directory) noexcept;
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index de3ecbe..18293e6 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -730,14 +730,19 @@ constexpr UINT kQualityShaderBits = 0x3FU << 16U;
+ // composition (apply_quality), never in a pack (their constants are their
+ // own, use_game_motion 0).
+ constexpr UINT kSharpCompositionBit = 1U << 23U;
++// DCS Control (0260): the same field in a pack's constants
++// (frame_synthesis.hlsl, kPack*).
++constexpr UINT kPackFillUncoveredBit = 1U;
+ // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
+-static_assert(implicit_layer::kFgQualityKeys.size() == 6U &&
++static_assert(implicit_layer::kFgQualityKeys.size() == 7U &&
+     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
+     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
+     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
+     implicit_layer::kFgQualityKeys[3].bit == kFgQualityHudGuard &&
+     implicit_layer::kFgQualityKeys[4].bit == kFgQualityCover &&
+     implicit_layer::kFgQualityKeys[5].bit == kFgQualitySharpComposition && // DCS Control (0141)
++    implicit_layer::kFgQualityKeys[6].bit == kFgQualityFlowInputFill && // DCS Control (0260)
++    (kFgQualityFlowInputFill & kFgQualityAll) == 0U &&
+     (kFgQualitySharpComposition & kFgQualityAll) == 0U &&
+     (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
+         kFgQualityAll);
+@@ -10291,6 +10296,9 @@ struct D3D12FrameSynthesizer::Impl {
+         parameters.flow_width = flow_width;
+         parameters.flow_height = flow_height;
+         parameters.flow_block_size = flow_block_size;
++        if ((nvidia_options.fg_quality & kFgQualityFlowInputFill) != 0U) {
++            parameters.use_game_motion |= kPackFillUncoveredBit; // DCS Control (0260)
++        }
+         for (UINT view_index = 0;
+              view_index < static_cast<UINT>(target_views.size());
+              ++view_index) {
+diff --git a/src/d3d12/frame_synthesis.hlsl b/src/d3d12/frame_synthesis.hlsl
+index 58f780c..62c88ef 100644
+--- a/src/d3d12/frame_synthesis.hlsl
++++ b/src/d3d12/frame_synthesis.hlsl
+@@ -627,6 +627,10 @@ CameraSample final_current_target(float2 target_coordinate, uint slice, uint vie
+ #define final_current_target sample_current_target
+ #endif
+ 
++// DCS Control (0260): UseGameMotion in the packs' own constants (no MVs and no
++// quality bits there): what [ofxr] flow_input_fill asks of PackNvidiaFlowInput.
++static const uint kPackFillUncovered = 1u;
++
+ [numthreads(8, 8, 1)]
+ void PackFlowInput(uint3 thread_id : SV_DispatchThreadID) {
+     if (thread_id.x >= PackedWidth || thread_id.y >= PackedHeight) {
+@@ -699,6 +703,10 @@ void PackNvidiaFlowInput(uint3 thread_id : SV_DispatchThreadID) {
+     // the two agree by construction. Where this camera sees beyond the
+     // previous frame the input is black; the composition already treats
+     // those pixels as uncovered.
++    // DCS Control (0260): or, with kPackFillUncovered, the current frame's
++    // own pixel: a black rim is an edge of the image that is not in the world,
++    // and the engine's blocks on it, whose vectors the composition reads up to
++    // a block inside the covered part, match that edge instead of the scene.
+     if (slice < ArraySize) {
+         float2 target_coordinate = downscaled
+             ? (float2(thread_id.xy) + 0.5) / flow_input_scale() - 0.5
+@@ -706,9 +714,11 @@ void PackNvidiaFlowInput(uint3 thread_id : SV_DispatchThreadID) {
+         if (target_coordinate.x < float(Width) &&
+             target_coordinate.y < float(Height)) {
+             uint view_index = pack_view_for_pixel(target_coordinate, slice);
++            bool uncovered = false; // DCS Control (0260)
+             if (view_index < 2u) {
+                 CameraSample previous = sample_previous_target(
+                     target_coordinate, slice, view_index);
++                uncovered = previous.valid < 0.5;
+                 if (previous.valid >= 0.5) {
+                     previous_color = previous.color;
+                 }
+@@ -719,6 +729,9 @@ void PackNvidiaFlowInput(uint3 thread_id : SV_DispatchThreadID) {
+             current_color = downscaled
+                 ? bilinear_current_source(target_coordinate, slice)
+                 : CurrentFrame.Load(int4(int2(thread_id.xy), int(slice), 0));
++            if ((UseGameMotion & kPackFillUncovered) != 0u && uncovered) {
++                previous_color = current_color; // DCS Control (0260)
++            }
+         }
+     }
+ #ifdef XRFG_NVIDIA_LUMA_INPUT
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index 1f86512..f6ce9d5 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -2741,6 +2741,13 @@ void test_live_ini_section() {
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+             (xrfg::kFgQualitySharpComposition & xrfg::kFgQualityAll) == 0U,
+         "live ini: sharp_composition's bit");
++    // DCS Control (0260): flow_input_fill, likewise.
++    write("[ofxr]\nflow_input_fill=1\n");
++    section = same_as_readers("live ini: as the readers (flow_input_fill)");
++    require(section.fg_quality == xrfg::kFgQualityFlowInputFill &&
++            xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
++            (xrfg::kFgQualityFlowInputFill & xrfg::kFgQualityAll) == 0U,
++        "live ini: flow_input_fill's bit");
+     // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
+     // file that cannot be read, an empty one or one without [ofxr] gives
+     // found=false, which the poll skips instead of taking 2X, adaptive off.
+diff --git a/tests/flow_input_tests.cpp b/tests/flow_input_tests.cpp
+new file mode 100644
+index 0000000..5abc75f
+--- /dev/null
++++ b/tests/flow_input_tests.cpp
+@@ -0,0 +1,298 @@
++// DCS Control (0260): what the flow engines are given (frame_synthesis.hlsl's
++// packs), dispatched by themselves on WARP; and with a list file as argument
++// the image pairs it names, composed, for the measurements on real captures
++// (DCS Control's tools/bench/fg_flow_input.py).
++
++#define main xrfg_history_test_main
++#include "d3d12_history_tests.cpp"
++#undef main
++#include <iomanip>
++
++#include "nvidia_pack_flow_input_shader.hpp"
++
++namespace {
++
++namespace {
++
++// SynthesisParameters (d3d12_frame_synthesizer.cpp) as 62 words.
++struct FlowPackConstants {
++    std::array<std::uint32_t, 62> words{};
++    void set(std::size_t index, float value) { std::memcpy(&words[index], &value, sizeof(value)); }
++    // The view's mapping: the rotation target -> source, both FOVs' tangents
++    // (left, right, up, down) and the whole image as both rectangles.
++    void mapping(UINT view, const std::array<float, 4>& rotation, const std::array<float, 4>& tangents, UINT width,
++        UINT height) {
++        const std::size_t base = 20U + std::size_t{view} * 20U;
++        const std::array<float, 4> rect{0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height)};
++        for (std::size_t i = 0; i < 4; ++i) {
++            set(base + i, rotation[i]);
++            set(base + 4U + i, tangents[i]);
++            set(base + 8U + i, tangents[i]);
++            set(base + 12U + i, rect[i]);
++            set(base + 16U + i, rect[i]);
++        }
++    }
++};
++
++// One pack dispatch over the frames (t0 the previous, t1 the current one, read
++// through `view_format`): the RGBA8 texture bound at u<`output`>, as bytes.
++std::vector<std::uint8_t> dispatch_flow_pack(D3D12WarpFixture& fixture, D3D12_SHADER_BYTECODE shader,
++    const FlowPackConstants& constants, ID3D12Resource* previous, ID3D12Resource* current, DXGI_FORMAT view_format,
++    UINT packed_width, UINT packed_height, UINT output) {
++    constexpr UINT kSrvs = 11;
++    constexpr UINT kUavs = 3;
++    std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges{};
++    ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
++    ranges[0].NumDescriptors = kSrvs;
++    ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
++    ranges[1].NumDescriptors = kUavs;
++    std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
++    for (UINT i = 0; i < 2; ++i) {
++        parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
++        parameters[i].DescriptorTable = {1, &ranges[i]};
++    }
++    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++    parameters[2].Constants.Num32BitValues = static_cast<UINT>(constants.words.size());
++    D3D12_STATIC_SAMPLER_DESC sampler{};
++    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
++    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
++    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
++    const D3D12_ROOT_SIGNATURE_DESC root_description{3, parameters.data(), 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
++    ComPtr<ID3DBlob> blob;
++    ComPtr<ID3D12RootSignature> root;
++    require_hresult(D3D12SerializeRootSignature(&root_description, D3D_ROOT_SIGNATURE_VERSION_1, blob.GetAddressOf(),
++        nullptr), "flow pack: root signature blob");
++    require_hresult(fixture.device()->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
++        IID_PPV_ARGS(root.GetAddressOf())), "flow pack: root signature");
++    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_description{};
++    pipeline_description.pRootSignature = root.Get();
++    pipeline_description.CS = shader;
++    ComPtr<ID3D12PipelineState> pipeline;
++    require_hresult(fixture.device()->CreateComputePipelineState(&pipeline_description,
++        IID_PPV_ARGS(pipeline.GetAddressOf())), "flow pack: pipeline");
++
++    D3D12_RESOURCE_DESC packed{};
++    packed.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++    packed.Width = packed_width;
++    packed.Height = packed_height;
++    packed.DepthOrArraySize = 1;
++    packed.MipLevels = 1;
++    packed.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    packed.SampleDesc.Count = 1;
++    packed.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
++    const D3D12_HEAP_PROPERTIES heap = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
++    std::array<ComPtr<ID3D12Resource>, kUavs> targets;
++    for (auto& target : targets) {
++        require_hresult(fixture.device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &packed,
++            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(target.GetAddressOf())),
++            "flow pack: target");
++    }
++    D3D12_DESCRIPTOR_HEAP_DESC heap_description{};
++    heap_description.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
++    heap_description.NumDescriptors = kSrvs + kUavs;
++    heap_description.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
++    ComPtr<ID3D12DescriptorHeap> descriptors;
++    require_hresult(fixture.device()->CreateDescriptorHeap(&heap_description,
++        IID_PPV_ARGS(descriptors.GetAddressOf())), "flow pack: descriptors");
++    const UINT step = fixture.device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++    D3D12_CPU_DESCRIPTOR_HANDLE cpu = descriptors->GetCPUDescriptorHandleForHeapStart();
++    for (UINT i = 0; i < kSrvs; ++i, cpu.ptr += step) {
++        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
++        view.Format = i < 2 ? view_format : DXGI_FORMAT_R8G8B8A8_UNORM;
++        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
++        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++        view.Texture2DArray.MipLevels = 1;
++        view.Texture2DArray.ArraySize = kEyeCount;
++        fixture.device()->CreateShaderResourceView(i == 0 ? previous : i == 1 ? current : nullptr, &view, cpu);
++    }
++    for (UINT i = 0; i < kUavs; ++i, cpu.ptr += step) {
++        fixture.device()->CreateUnorderedAccessView(targets[i].Get(), nullptr, nullptr, cpu);
++    }
++    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
++    UINT64 total = 0;
++    fixture.device()->GetCopyableFootprints(&packed, 0, 1, 0, &layout, nullptr, nullptr, &total);
++    const auto readback = create_buffer(fixture, D3D12_HEAP_TYPE_READBACK, total, D3D12_RESOURCE_STATE_COPY_DEST);
++    fixture.execute_and_wait([&](ID3D12GraphicsCommandList* list) {
++        const std::array<D3D12_RESOURCE_BARRIER, 2> before{
++            transition_barrier(previous, D3D12_RESOURCE_STATE_RENDER_TARGET,
++                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
++            transition_barrier(current, D3D12_RESOURCE_STATE_RENDER_TARGET,
++                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)};
++        list->ResourceBarrier(2, before.data());
++        ID3D12DescriptorHeap* heaps[] = {descriptors.Get()};
++        list->SetDescriptorHeaps(1, heaps);
++        list->SetComputeRootSignature(root.Get());
++        list->SetPipelineState(pipeline.Get());
++        D3D12_GPU_DESCRIPTOR_HANDLE gpu = descriptors->GetGPUDescriptorHandleForHeapStart();
++        list->SetComputeRootDescriptorTable(0, gpu);
++        gpu.ptr += UINT64{step} * kSrvs;
++        list->SetComputeRootDescriptorTable(1, gpu);
++        list->SetComputeRoot32BitConstants(2, static_cast<UINT>(constants.words.size()), constants.words.data(), 0);
++        list->Dispatch((packed_width + 7U) / 8U, (packed_height + 7U) / 8U, 1);
++        const std::array<D3D12_RESOURCE_BARRIER, 3> after{
++            transition_barrier(targets[output].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
++                D3D12_RESOURCE_STATE_COPY_SOURCE),
++            transition_barrier(previous, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
++                D3D12_RESOURCE_STATE_RENDER_TARGET),
++            transition_barrier(current, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
++                D3D12_RESOURCE_STATE_RENDER_TARGET)};
++        list->ResourceBarrier(3, after.data());
++        D3D12_TEXTURE_COPY_LOCATION from{};
++        from.pResource = targets[output].Get();
++        D3D12_TEXTURE_COPY_LOCATION to{};
++        to.pResource = readback.Get();
++        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++        to.PlacedFootprint = layout;
++        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
++    });
++    fixture.require_no_debug_errors();
++    std::vector<std::uint8_t> bytes(std::size_t{packed_width} * packed_height * kBytesPerPixel);
++    void* mapped = nullptr;
++    const D3D12_RANGE all{0, static_cast<SIZE_T>(total)};
++    require_hresult(readback->Map(0, &all, &mapped), "flow pack: map");
++    for (UINT y = 0; y < packed_height; ++y) {
++        std::memcpy(bytes.data() + std::size_t{y} * packed_width * kBytesPerPixel,
++            static_cast<const std::uint8_t*>(mapped) + layout.Offset + std::size_t{y} * layout.Footprint.RowPitch,
++            std::size_t{packed_width} * kBytesPerPixel);
++    }
++    const D3D12_RANGE nothing{0, 0};
++    readback->Unmap(0, &nothing);
++    return bytes;
++}
++
++// [ofxr] flow_input_fill: a head turn of 4 degrees over an 80 degree image,
++// at the full and at half the input scale. Off: the strip the previous frame
++// does not cover is black, as before; on: it is the current frame's pixel, and
++// every other pixel, and the whole current input, is byte for byte the same.
++void test_flow_input_fill(D3D12WarpFixture& fixture) {
++    constexpr UINT kSize = 160;
++    StereoPattern a, b;
++    for (UINT eye = 0; eye < kEyeCount; ++eye) {
++        a[eye].resize(std::size_t{kSize} * kSize * kBytesPerPixel);
++        b[eye].resize(a[eye].size());
++        for (std::size_t i = 0; i < a[eye].size(); ++i) {
++            a[eye][i] = i % 4U == 3U ? 255U : static_cast<std::uint8_t>(40U + (i * 7U + eye * 31U) % 160U);
++            b[eye][i] = i % 4U == 3U ? 255U : static_cast<std::uint8_t>(60U + (i * 5U + eye * 17U) % 160U);
++        }
++    }
++    const auto previous = create_source_texture(fixture, kSize, kSize);
++    const auto current = create_source_texture(fixture, kSize, kSize);
++    upload_pattern(fixture, previous.Get(), a);
++    upload_pattern(fixture, current.Get(), b);
++    const D3D12_SHADER_BYTECODE shader{g_xrfg_nvidia_pack_flow_input_shader,
++        sizeof(g_xrfg_nvidia_pack_flow_input_shader)};
++    const float tangent = std::tan(0.6981317F);
++    for (const UINT packed : {kSize, kSize / 2U}) {
++        for (UINT eye = 0; eye < kEyeCount; ++eye) {
++            FlowPackConstants constants;
++            constants.words[0] = constants.words[1] = kSize;
++            constants.words[2] = kEyeCount;
++            constants.words[3] = constants.words[4] = constants.words[5] = packed;
++            constants.words[60] = eye;
++            const std::array<float, 4> turn{0.0F, std::sin(0.0349066F), 0.0F, std::cos(0.0349066F)};
++            for (UINT view = 0; view < kEyeCount; ++view) {
++                constants.mapping(view, turn, {-tangent, tangent, tangent, -tangent}, kSize, kSize);
++            }
++            const auto run = [&](UINT flags, UINT output) {
++                constants.words[10] = flags;
++                return dispatch_flow_pack(fixture, shader, constants, previous.Get(), current.Get(), kFormat, packed,
++                    packed, output);
++            };
++            const auto off = run(0U, 1U);
++            const auto on = run(1U, 1U);
++            const auto current_off = run(0U, 2U);
++            require(current_off == run(1U, 2U), "flow input fill: the current input changed");
++            std::size_t rim = 0;
++            for (std::size_t i = 0; i < off.size(); i += kBytesPerPixel) {
++                const bool black = off[i] == 0 && off[i + 1] == 0 && off[i + 2] == 0; // the frames have none
++                rim += black ? 1U : 0U;
++                const auto& expected = black ? current_off : off;
++                require(std::equal(on.begin() + static_cast<std::ptrdiff_t>(i),
++                            on.begin() + static_cast<std::ptrdiff_t>(i + kBytesPerPixel),
++                            expected.begin() + static_cast<std::ptrdiff_t>(i)),
++                    "flow input fill: a pixel is neither the previous frame's nor, in the rim, the current one's");
++            }
++            const std::size_t pixels = off.size() / kBytesPerPixel;
++            std::cout << "flow input fill: eye " << eye << " input " << packed << ": rim " << rim << " of " << pixels
++                      << " pixels, filled\n";
++            require(rim > pixels / 50U && rim < pixels / 5U, "flow input fill: the turn's rim is not there");
++        }
++    }
++}
++
++// The list file: composes each line's pair halfway and writes the
++// image. A line: backend (nvidia, fidelityfx-gpu, or fidelityfx on WARP, whose
++// flow is zero there: only for trying the tool), the fg_quality bits, width,
++// height, view (srgb or unorm), the current frame's four tangents (left,
++// right, up, down) and quaternion, the previous frame's, then, each in
++// quotes, the previous and the current frame's and the output's RGBA8 files.
++// The positions are left out (rotation is all the synthesis maps).
++int run_fg_files(const char* list_path) {
++    std::ifstream list(list_path);
++    require(static_cast<bool>(list), "fg files: the list cannot be read");
++    std::map<bool, std::unique_ptr<D3D12WarpFixture>> fixtures;
++    std::string line;
++    int done = 0;
++    while (std::getline(list, line)) {
++        if (line.empty() || line[0] == '#') continue;
++        std::istringstream in(line);
++        std::string engine, view;
++        std::uint32_t quality = 0;
++        UINT width = 0, height = 0;
++        std::array<std::array<float, 8>, 2> cameras{}; // current, previous
++        in >> engine >> quality >> width >> height >> view;
++        for (auto& camera : cameras) {
++            for (float& value : camera) in >> value;
++        }
++        std::array<std::string, 3> files;
++        for (auto& file : files) in >> std::quoted(file);
++        require(static_cast<bool>(in) && width != 0 && height != 0, "fg files: a bad line: " + line);
++        const bool nvidia = engine == "nvidia";
++        std::array<StereoPattern, 2> images;
++        for (std::size_t i = 0; i < 2; ++i) {
++            std::vector<std::uint8_t> bytes;
++            require(fc_read_file(files[i], bytes) && bytes.size() == std::size_t{width} * height * kBytesPerPixel,
++                "fg files: " + files[i]);
++            images[i] = {bytes, bytes};
++        }
++        std::array<ReprojectionViews, 2> views{};
++        for (std::size_t i = 0; i < 2; ++i) {
++            for (auto& eye : views[i]) {
++                const auto& c = cameras[i];
++                eye.fov = {std::atan(c[0]), std::atan(c[1]), std::atan(c[2]), std::atan(c[3])};
++                eye.pose.orientation = {c[4], c[5], c[6], c[7]};
++            }
++        }
++        const bool hardware = engine != "fidelityfx";
++        auto& fixture = fixtures[hardware];
++        if (!fixture) fixture = std::make_unique<D3D12WarpFixture>(hardware);
++        xrfg::D3D12NvidiaOpticalFlowOptions options{};
++        options.fg_quality = quality;
++        const StereoPattern image = synthesize_nvidia_pair(*fixture, images[0], images[1], width, height, options, {},
++            nvidia ? xrfg::D3D12OpticalFlowBackend::nvidia : xrfg::D3D12OpticalFlowBackend::fidelity_fx, false,
++            &views[1], &views[0], view == "srgb" ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : kFormat);
++        std::ofstream out(files[2], std::ios::binary);
++        out.write(reinterpret_cast<const char*>(image[0].data()), static_cast<std::streamsize>(image[0].size()));
++        require(static_cast<bool>(out), "fg files: cannot write " + files[2]);
++        ++done;
++    }
++    std::cout << "fg files: " << done << " pairs composed\n";
++    return 0;
++}
++
++} // namespace
++
++} // namespace
++
++int main(int argc, char** argv) {
++    try {
++        if (argc > 1) return run_fg_files(argv[1]);
++        D3D12WarpFixture fixture;
++        test_flow_input_fill(fixture);
++        std::cout << "D3D12 flow input tests passed\n";
++        return 0;
++    } catch (const std::exception& error) {
++        std::cerr << error.what() << '\n';
++        return 1;
++    }
++}
