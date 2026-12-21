@@ -16,7 +16,8 @@ developer's local evidence folder, which git ignores.
 ## Merged into integ/levers-079
 
 `integ/levers-079` starts at `main` (bc45c1d3) and holds the 0.7.8-preview.2 release (`v0.7.8-preview.2`). The rows below
-left the unmerged table when their branch was merged there.
+left the unmerged table when their branch was merged there; the branches themselves are now archive tags
+([Cleanup 2026-12-21](#cleanup-2026-12-21)).
 
 | Branch | Head | Merged as |
 |---|---|---|
@@ -132,6 +133,24 @@ its own got a tag too (`archive/2026-12-13/*`), so git keeps all of them.
 Left: `main` (the main checkout), `r12/integ`, `perf/f9-vram-keys`, `diag/rt-measure`, `research/fable-2026-12-13`,
 `codex/building-packets`, `hermes/workspace`.
 
+### Cleanup 2026-12-21
+
+Housekeeping round (`chore/housekeeping-1221`). Every branch below was fully merged into `integ/levers-079`; each got an
+annotated tag `archive/2026-12-21/<branch with - for />` at its tip before `git branch -D`. Heads before the round:
+`artifacts/worktree-reports/branches-before-2026-12-21.txt`.
+- With their worktrees (clean, no directory links inside, idle for more than two hours; only git-ignored build output
+  was lost): `dev/empty-skip-078`, `dev/fg-offset-078`, `dev/tree-cull-078`, `dev/ccull-078`, `fix/q82-grass-settle`
+  (the five `agent-*` worktrees), `feat/diag-ofxr-summary`, `docs/hygiene-1221`, `fix/emptyskip-check-stall`,
+  `fix/flaky-timing-tests`, `docs/levers-079-records`, `fix/recover-archived`.
+- Without a worktree: `fix/cadence-deep-panels` and the five `worktree-agent-*` branches (all at the 0.7.8-preview.2
+  tip).
+- Left on purpose: the research line (`integ/research-2026-12-20`, `dev/terrain-d3d12`, `dev/tree-cull-res5`,
+  `dev/empty-skip-measure`) and `research/dlss-cost` (unmerged, see the table above); `feat/late-helmet-symbols` (its
+  worktree `fix-ihadss-trail` holds directory links); `dev/empty-items-lever`, `dev/empty-items-flight`,
+  `dev/empty-items-flight-readout` (merged, but the empty-items flight is queued and their worktrees were in use that
+  afternoon); `feat/video-ui` (merged; its worktree serves the presentation film work); `r12/cand-r12p` (`tools/live`
+  points at its worktree `r12-integ`); `codex/building-packets`, `hermes/workspace`, `research/fable-2026-12-13`.
+
 ## Planned, not built
 
 Features and studies that were planned and never built, so they live on no branch. Each has its source and the next
@@ -146,7 +165,7 @@ step; measurement ideas that need only a flight are in MEASUREMENTS ([Never meas
 | Mirrors under FG (GitHub #55) | Cockpit mirrors that stay right in generated frames | `artifacts/mirrors-study/STUDY.md` | Study only | A checks line, then mirror-aware FG, then an opt-in |
 | Pimax prediction-horizon probe | Reads how far ahead the Pimax runtime predicts, to size the lead told to DCS | `artifacts/fg-ideas-2026-12-03/IDEAS.md` idea 2; `artifacts/fg-ideas-2026-12-03/predprobe/` | Built, never run | Run it with the headset worn ([Q30](MEASUREMENTS.md#q30)) |
 | Avionics HMD as a separate layer | Quad Views' `allow_avionics_HMD_as_separate_layer` with our layers | `artifacts/audit-2026-12-08/live-ready/RUNNER_PLAN.md` §5 | Never flown | One start ([Q38](MEASUREMENTS.md#q38)) |
-| VRAM X2 / X3 / X4 | Resource census, texture GC at FLY, lazy evict under pressure | RUNNER_PLAN §5; `perf/f9-vram-keys` (2.9.32 only) | Census keys on a parked branch; never flown | Port, then fly ([Q34](MEASUREMENTS.md#q34)) |
+| VRAM X2 / X3 / X4 | Resource census, texture GC at FLY, lazy evict under pressure | RUNNER_PLAN §5; tags `archive/2026-12-20/perf-f9-vram-keys` (2.9.32), `archive/2026-12-20/prep-q34` (2.9.33 port) | Census keys on archive tags; never flown | Build with the port, then fly ([Q34](MEASUREMENTS.md#q34)) |
 | A2 presenter variant "f" | Another free-cadence presenter design | `artifacts/fable-audit-2026-12-07/PLAN.md` "a2-judder" | Design only; OFXR 0200 dropped (the pilot wants the best implementation only) | None until OFXR 0222 has flown ([Q6](MEASUREMENTS.md#q6)) |
 | Visual / Realism GUI group | Switches for the colour, night, glare, depth-of-field and G-vision options | dev notes, Visual / Realism group (10-16, 10-20) | Built: Color mode, Fine-tune, Night vision, Light glare, Eye-focus blur and G-force vision are app options (LEVERS, Colour and visual realism). Not built: a control for `[Night] NightTone` (research R37, dev-only) | None unless the pilot wants Night tone in the app |
 | Options review leftovers | Seven EXPERIMENTAL labels and options without a measured value | dev notes, option review (12-02); `artifacts/options-review-2026-12-02/TODO.md` | Parked by the pilot until after 0.7.4; part applied in 0.7.5 | Offer the list again before the release ([Q39](MEASUREMENTS.md#q39)) |

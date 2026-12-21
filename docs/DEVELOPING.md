@@ -6,8 +6,9 @@ release is built from. Building and testing themselves are in the [README](../RE
 ## Branches
 
 - `main` is what is published. Every release is a commit on it, tagged `v<version>-preview`.
-- Work runs in rounds, each on one integration branch: `integ/<round>` and now `r<N>/integ` (`r10/integ` to
-  `r12/integ`; a closed round's branch is deleted once merged, see PARKED). A round's integration branch starts from the previous one (or from `main` after a release), so it
+- Work runs in rounds, each on one integration branch: `integ/<round>` or `r<N>/integ` (`r10/integ` to
+  `r12/integ`, then `integ/levers-079` after 0.7.8; the current one is in the State line of [LEVERS](LEVERS.md); a
+  closed round's branch is deleted or archived once merged, see PARKED). A round's integration branch starts from the previous one (or from `main` after a release), so it
   holds everything not yet published.
 - Topic branches are cut from the current integration branch and merged back into it by a merge commit that names
   the topic and its head (`Merge fix/dcs-2933-rest (9eda0252) into r10/integ: ...`). Prefixes say what a topic is:
@@ -63,7 +64,9 @@ instead leaves `external\` patched for the other line, and the next build starts
   `tools\live\sync-from-artifacts.ps1` and commit `tools\live` (it checks the copies for personal data): the commit
   dates the rule. Closed work becomes an archive tag (`archive/<date>/<branch>`), not a parked branch;
   `scripts/prune-worktrees.ps1` removes what the integration branch holds. `artifacts\INDEX.md` (local) lists which
-  artifact folders the docs cite as evidence; regenerate it when a cleanup touches them.
+  artifact folders the docs cite as evidence; regenerate it when a cleanup touches them. `scripts/prune-artifacts.ps1`
+  (run by hand; lists by default, `-Apply` acts) trims old releases, vendoring snapshots and interface renders under
+  `artifacts\` and keeps the release checks' fixtures.
 
 ## The quiet lock
 

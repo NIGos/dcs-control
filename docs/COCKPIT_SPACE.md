@@ -11,9 +11,11 @@ the seat, and a short diffuse tail, fixed to the aircraft so they stay put when 
 small parametric model per aircraft family, with no per-aircraft simulation. The user gets one control: **Cockpit
 space: Off / Subtle / Normal / Strong** (default Subtle), Live.
 
-Status: CORE, MODULE and APP built and merged on `feat/cspace` (from `dev/next`), tested offline end to end: the
-module on the fake ed_sound image with the real Room (section 13.2). Not heard in DCS yet: the live checks and the
-pilot's listening test are in section 10.1. Where the implementation differs from the first draft of this document, the
+Status: shipped (default Subtle; its row and verdict are in [LEVERS.md](LEVERS.md) and
+[MEASUREMENTS.md](MEASUREMENTS.md#cockpit-space)). CORE, MODULE and APP were built on `feat/cspace` (from `dev/next`,
+both since merged and deleted) and tested offline end to end: the module on the fake ed_sound image with the real Room
+(section 13.2). The live rounds 4-5 passed on 2026-11-26 (section 10.1); the pilot's listening test (section 11) has
+not run. Where the implementation differs from the first draft of this document, the
 text below says what was built and why (marked "Built:").
 Labels as in the hook spec: **[V]** read in the disassembly or the files at the address or line given, **[A]**
 inferred, with what settles it.

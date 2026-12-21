@@ -4,10 +4,11 @@ What the frame-generation layer (the patched OFXR Bridge fork, `patches/ofxr-dju
 limits below were first measured in the bug-fix round of 2026-11-15/16 (0.6.6 and the 0.6.7 builds); later rows carry
 their own dates. Each limit has its numbers and the file they come from.
 
-State: `r12/integ` (550dc3b3), 2026-12-11, series 0001-0236. Open on this date: OFXR 0219 (free cadence planner v2)
-flew LOCKED at 3X (fps 30.17, 3X share 0.99, 0 fall-backs) on the clean 11:06 start of 2026-12-11; the cause (the planner pairs each frame's end with the wait before its own)
-is fixed by patch 0222 on `fix/ofxr-0219-lock` (cdabc2ab), merged into r12 2026-12-11, not flown ([MEASUREMENTS.md, OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence),
-[Q6](MEASUREMENTS.md#q6)). The 0220 / 0221 pacing suite passed in the cand-r12d build on 2026-12-12 (OFXR 97 + 95 tests).
+State: `integ/levers-079` (55196c73), 2026-12-21, series 0001-0247 (0237 went in as 0247; the series and each patch's
+keys are in [LEVERS.md](LEVERS.md)). Free cadence: OFXR 0219 (planner v2) flew LOCKED at 3X on 2026-12-11; with 0222 /
+0223 it engages at 2X (2026-12-12), and the A/B against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain
+([MEASUREMENTS.md, OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence), [Q6](MEASUREMENTS.md#q6)). The 0220 / 0221
+pacing suite passed in the cand-r12d build on 2026-12-12 (OFXR 97 + 95 tests).
 
 The evidence files are flight notes and logs in the developer's `artifacts\` folder. That folder is not in the
 repository; the names are given so a number can be traced to its flight. Patch numbers are files in

@@ -2,7 +2,7 @@
 
 **Parked 2026-12-16**: the observer costs about 0.040 ms in DCS (limit 0.032). Reopen only for dense scenes limited by the GPU,
 offline first: skip draws under 1,024 triangles by index count (half; estimate 0.027).
-**2026-12-21**: the skip is built ([below](#small-draw-skip-2026-12-21-dev-ccull-078-on-078--dcs-2934)); it saves less than the 0.027 estimate assumed (that took all four calls of a small draw away; the skip removes only part of the draw's note). Expected 0.033-0.034: a GPU bench decides whether it flies.
+**2026-12-21**: the skip is built ([below](#small-draw-skip-2026-12-21-devccull-078-on-078--dcs-2934)); it saves less than the 0.027 estimate assumed (that took all four calls of a small draw away; the skip removes only part of the draw's note). Expected 0.033-0.034: a GPU bench decides whether it flies.
 
 [Reviewed by Codex](#review). Only the observer is built. Bench:
 `tools/compute_cull_bench`, [ledger](../../../docs/MEASUREMENTS.md#w-9-compute-cull-in-the-periphery-a7).

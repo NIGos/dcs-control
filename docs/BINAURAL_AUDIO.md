@@ -502,8 +502,8 @@ others only append.
   - wiring in the payload (`main.cpp`, `src/main/*.inc`): start/stop, hot reload restore, `qvexit::g_exiting`
     pass-through, worker polling of `toggle_audio.flag`, hotkey;
   - status bit in the status word, `audio:` log lines.
-- **Hooks:** exactly per [BINAURAL_AUDIO_HOOKS.md](BINAURAL_AUDIO_HOOKS.md). Add ed_sound to `tools/hooks_curated.py`
-  and the manifest, regenerate `src/hook_sigs.h`, and extend `dcs_patch_check.py`.
+- **Hooks:** exactly per [BINAURAL_AUDIO_HOOKS.md](BINAURAL_AUDIO_HOOKS.md). As built, ed_sound has its own table
+  (`src/audio_sigs.h`, `tools/gen_audio_sigs.py`); the shared `hook_sigs.h` was deleted in r12.
 - **Default HRTF:** embed `native/binaural/data/sadie2_ku100.dcshrtf` as RCDATA `HRTF_DEFAULT` in the payload (an
   `.rc` file in the payload target). Personal sets come from `Scripts\DcsQvCull\hrtf\<Hrtf>.dcshrtf`.
 - **Link:** BinauralCore from `native/binaural` (CMake `add_subdirectory` or the sources). Until A is merged, the

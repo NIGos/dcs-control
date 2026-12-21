@@ -29,8 +29,8 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 - [COCKPIT_SPACE.md](COCKPIT_SPACE.md): cockpit space, out-of-head 3D audio for every aircraft.
 - [INTERFACE.md](INTERFACE.md): the web interface: pages, layout rules, colours and the WebView2 host.
 - [APP_ICON.md](APP_ICON.md): the application icon and its files.
-- [APPROACHES.md](APPROACHES.md): the October 2026 comparison of ways to combine DLSS, Quad Views and frame generation,
-  and the approach chosen (a historical record).
+- [IHADSS.md](IHADSS.md): the Helmet symbols setting under frame generation (the AH-64D IHADSS double image in head
+  turns): its choices, ofxr keys and trace procedure.
 
 ## Performance
 
@@ -84,9 +84,8 @@ Rules for keeping it current:
 - [DEVELOPING.md](DEVELOPING.md): branches, worktrees, the quiet lock, build speed, releases, parked features, keeping
   track of levers.
 - [PARKED.md](PARKED.md): work that lives only on branches outside the integration branch, and branches to delete.
-- [VALIDATION.md](VALIDATION.md): offline validation evidence of the 0.2-0.4 releases (a historical record).
-- [history/PLAN_DCS_VR.md](history/PLAN_DCS_VR.md): the feasibility and development plan of October 2026 for the
-  0.2-0.4 previews (a historical record).
+- [archive/](archive/README.md): historical records kept as written (the October 2026 plan and approach comparison, the
+  0.2-0.4 validation evidence); not current.
 - [THIRD_PARTY.md](THIRD_PARTY.md): pinned third-party components, their revisions, licences and local changes.
 - [../README.md#for-developers](../README.md#for-developers): how the pieces fit, build and test commands, the command
   line, documentation screenshots.
@@ -161,6 +160,6 @@ When a document falls behind the app, list it here with what to change. Open on 
   edition is made, update both links.
 
 Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
-VALIDATION.md, APPROACHES.md, history/PLAN_DCS_VR.md and tools/rig/RIG.md carry their historical-record notes; the State
+the files in [archive/](archive/README.md) and tools/rig/RIG.md carry their historical-record notes; the State
 lines of LEVERS, MEASUREMENTS, PARKED and ROBUSTNESS (integ/levers-079) and the DCS version-by-date map (2.9.34 from
 12-17).
