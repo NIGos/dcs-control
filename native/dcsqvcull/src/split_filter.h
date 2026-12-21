@@ -420,11 +420,14 @@ inline void AfterTableCall(Ctx* c) {
 
 // The shadow is forgotten before and after: d3d11 may rewrite the table
 // inside the call, and the state after it is not tracked.
+// Bumped where the shadow is forgotten for a reset of the context (ClearState, a state swap): bindings that other parts
+// note by themselves (compute_cull_observe.h: views, index buffer) are not what they were either. Command lists: NotifyEcl.
+std::atomic<uint32_t> g_forgetGen{0};
 void STDMETHODCALLTYPE H_ClearState(Ctx* c) {
   Reset(c);
   Orig<decltype(&H_ClearState)>(kHClearState)(c);
   d3ds::OmTouched();
-  if (Mine(c)) g_sh.ForgetAll();
+  if (Mine(c)) g_sh.ForgetAll(), g_forgetGen.fetch_add(1, std::memory_order_relaxed);
   AfterTableCall(c);
 }
 // Command lists executed on DCS's immediate context through this hook (early_shaders.h hot-air skip: a heat pass
@@ -454,7 +457,7 @@ void STDMETHODCALLTYPE H_SwapDeviceContextState(Ctx* c, ID3DDeviceContextState* 
   Reset(c);
   Orig<decltype(&H_SwapDeviceContextState)>(kHSwap)(c, s, p);
   d3ds::OmTouched();
-  if (Mine(c)) g_sh.ForgetAll();
+  if (Mine(c)) g_sh.ForgetAll(), g_forgetGen.fetch_add(1, std::memory_order_relaxed);
   void** vt = *reinterpret_cast<void***>(c);
   if (vt == g_table && vt[g_slot[kHClearState]] != reinterpret_cast<void*>(&H_ClearState)) {
     D3D11_PRIMITIVE_TOPOLOGY t;

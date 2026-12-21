@@ -375,7 +375,7 @@ struct Acc {
   uint64_t stReads = 0, stMoved = 0, stBad[kStateBits] = {};  // state reads; changed unseen; reads with each fault
   uint64_t camMap = 0;                                       // windows whose camera constants are in mappable buffers
   PipeState st{};                                            // the last one read
-  uint64_t checks = 0, badB0 = 0, badSrv = 0, badIb = 0;
+  uint64_t checks = 0, badB0 = 0, badSrv = 0, badIb = 0, badVs = 0;  // badVs: the split filter's note of the vertex shader (the skip reads it)
   uint64_t noticeFail = 0, audits = 0, auditChanged = 0, auditBig = 0, auditNotDefault = 0;
   uint64_t made = 0, filled = 0, fillTris = 0, died = 0, evicted = 0, refused = 0;
   uint64_t live = 0, bytes = 0, outBytes = 0, maxBytes = 0;  // levels
@@ -389,12 +389,12 @@ inline void Merge(Acc& a, const Acc& b) {
                          &a.checks, &a.badB0, &a.badSrv, &a.badIb, &a.noticeFail, &a.audits, &a.auditChanged, &a.auditBig,
                          &a.auditNotDefault, &a.made, &a.filled, &a.fillTris, &a.died, &a.evicted, &a.refused, &a.owner[0],
                          &a.owner[1], &a.owner[2], &a.owner[3], &a.takenSlot[0], &a.takenSlot[1],
-                         &a.takenSlot[2], &a.takenSlot[3], &a.smallOdd, &a.smallMiss};
+                         &a.takenSlot[2], &a.takenSlot[3], &a.smallOdd, &a.smallMiss, &a.badVs};
   const uint64_t y[] = {b.frames, b.qvFrames, b.heavyFrames, b.windows, b.notView, b.taken, b.lost, b.stale, b.standDown, b.repairs,
                         b.timedFrames, b.timedHeavy, b.calls, b.deepFrames, b.deepLost, b.skipped, b.retakes, b.byList, b.b0Reads, b.checks, b.badB0,
                         b.badSrv, b.badIb, b.noticeFail, b.audits, b.auditChanged, b.auditBig, b.auditNotDefault, b.made,
                         b.filled, b.fillTris, b.died, b.evicted, b.refused, b.owner[0], b.owner[1], b.owner[2], b.owner[3],
-                        b.takenSlot[0], b.takenSlot[1], b.takenSlot[2], b.takenSlot[3], b.smallOdd, b.smallMiss};
+                        b.takenSlot[0], b.takenSlot[1], b.takenSlot[2], b.takenSlot[3], b.smallOdd, b.smallMiss, b.badVs};
   static_assert(std::size(x) == std::size(y), "Merge");
   for (size_t i = 0; i < std::size(x); ++i) *x[i] += y[i];
   a.ticks += b.ticks, a.ticksHeavy += b.ticksHeavy, a.maxTicks = std::max(a.maxTicks, b.maxTicks);
@@ -447,14 +447,14 @@ inline std::vector<std::string> Format(const Acc& a, const char* what, double se
            "compute cull %s: v=1 sec=%.1f frames=%llu qv_frames=%llu heavy_frames=%llu timed_heavy=%llu cost_heavy_ms=%.4f "
            "cost_ms=%.4f cost_max_ms=%.4f calls=%.0f coverage_pct=%.2f deep_windows=%llu deep_lost=%llu windows=%llu "
            "other_pass=%llu taken=%llu taken_by=%llu/%llu/%llu/%llu lost=%llu repairs=%llu stale=%llu stand_down=%llu unseen_pct=%.2f deep_lost_pct=%.2f owners=%llu/%llu/%llu checks=%llu bad_b0=%llu "
-           "bad_srv=%llu bad_ib=%llu main_pct=%.2f main_share_pct=%.2f skipped=%llu retakes=%llu by_list=%llu b0_reads=%llu small_odd=%llu small_miss=%llu",
+           "bad_srv=%llu bad_ib=%llu main_pct=%.2f main_share_pct=%.2f skipped=%llu retakes=%llu by_list=%llu b0_reads=%llu small_odd=%llu small_miss=%llu bad_vs=%llu",
            what, sec, U(a.frames), U(a.qvFrames), U(a.heavyFrames), U(a.timedHeavy), CostMs(a, true, tscHz),
            CostMs(a, false, tscHz), tscHz > 0 ? a.maxTicks * 1000.0 / tscHz : -1.0, a.calls / tf, Coverage(a), U(a.deepFrames),
            U(a.deepLost), U(a.windows), U(a.notView), U(a.taken), U(a.takenSlot[0]), U(a.takenSlot[1]),
            U(a.takenSlot[2]), U(a.takenSlot[3]), U(a.lost), U(a.repairs), U(a.stale), U(a.standDown), Unseen(a),
            a.deepFrames ? 100.0 * static_cast<double>(a.deepLost) / static_cast<double>(a.deepFrames) : -1.0, U(a.owner[0]),
            U(a.owner[1]), U(a.owner[2]), U(a.checks), U(a.badB0), U(a.badSrv), U(a.badIb), MainCoverage(a), MainShare(a), U(a.skipped),
-           U(a.retakes), U(a.byList), U(a.b0Reads), U(a.smallOdd), U(a.smallMiss));
+           U(a.retakes), U(a.byList), U(a.b0Reads), U(a.smallOdd), U(a.smallMiss), U(a.badVs));
   out.push_back(b);
   for (int v = 0; v < 2; ++v) {
     const ViewAcc& x = a.v[v];
@@ -606,6 +606,7 @@ struct Window {
   uint32_t draws = 0, checkAt = 0;
   uint64_t deepOk = 0, deepTris = 0, deepRefused = 0, deepLate = 0, mainOk = 0, mainTris = 0;  // counted when the window ends whole
   bool gap = false;             // a command list after which the entries could not be taken again
+  uint32_t forget = 0;          // sfilt::g_forgetGen when the bindings were last known (a ClearState or swap since: asked again)
   size_t cursor = 0;
 } g_w;
 constexpr uint32_t kCbs = 64;
@@ -954,6 +955,12 @@ void CheckShadow() {
   if (b != noted) ++g_acc.badB0;
   if (t[0] != g_w.t[0] || t[1] != g_w.t[1]) ++g_acc.badSrv, g_w.t[0] = t[0], g_w.t[1] = t[1];
   if (ib != g_w.ib || f != g_w.fmt || o != g_w.off) ++g_acc.badIb, g_w.ib = ib, g_w.fmt = f, g_w.off = o;
+  if (Noted(sfilt::kVS) && sfilt::g_sh.vs != sfilt::kUnknown) {
+    ID3D11VertexShader* vs = nullptr;
+    g_ctx->VSGetShader(&vs, nullptr, nullptr);
+    if (vs != sfilt::g_sh.vs) ++g_acc.badVs;
+    if (vs) vs->Release();
+  }
   for (IUnknown* p : {static_cast<IUnknown*>(b), static_cast<IUnknown*>(ib), static_cast<IUnknown*>(t[0]), static_cast<IUnknown*>(t[1])})
     if (p) p->Release();
 }
@@ -995,9 +1002,8 @@ Reason NoteSurface(UINT n, UINT start, INT base, bool* surface) {
 // IMMUTABLE R32 index buffer from 0): a partial draw with the run's buffers bound is another draw there too.
 int SmallClass(UINT n, UINT start, INT base) {
   if (g_w.ask || !g_mainVs || !Noted(sfilt::kVS) || sfilt::g_sh.vs == sfilt::kUnknown) return -1;
-  g_w.b0 = BoundB0();
-  if (sfilt::g_sh.vs != g_mainVs || g_w.b0 != g_mainCb || g_w.fmt != DXGI_FORMAT_R32_UINT || g_w.off || !g_w.ib || !g_w.t[0] ||
-      !g_w.t[1] || !n || n % 3 || start || base)
+  if (sfilt::g_sh.vs != g_mainVs || g_w.fmt != DXGI_FORMAT_R32_UINT || g_w.off || !g_w.ib || !g_w.t[0] || !g_w.t[1] || !n || n % 3 ||
+      start || base || (g_w.b0 = BoundB0()) != g_mainCb)
     return 0;
   D3D11_BUFFER_DESC d{};
   g_w.ib->GetDesc(&d);
@@ -1018,6 +1024,7 @@ Reason SmallSurface(UINT n, UINT start, INT base, bool* surface) {
 
 void GiveBack(bool byList = false);
 void Waste();
+void AfterEcl(void* c);
 // The end of a normal window (a deep one only remembers the point).
 void EndRun() {
   if (g_w.deep) {
@@ -1043,6 +1050,10 @@ void NoteDraw(UINT n, UINT start, INT base) {
     g_w.checkAt = 2 + g_checkSeq++ % 128;
   }
   ViewAcc& v = g_acc.v[g_w.view];
+  if (const uint32_t fg = sfilt::g_forgetGen.load(std::memory_order_relaxed); fg != g_w.forget) {  // the context was reset
+    g_w.forget = fg, g_w.ask = true, g_w.stKnown = false;
+    MissedUploads();
+  }
   const bool check = g_w.draws == g_w.checkAt;
   // A small draw (2026-12-21): under kMinTris triangles by its index count it stays DCS's whatever it is, so on normal frames
   // nothing of it is looked up. Only whether it is the main run's is told, from what is noted anyway: the split filter's vertex
@@ -1064,6 +1075,10 @@ void NoteDraw(UINT n, UINT start, INT base) {
     }
     ++v.fastOther;  // as any draw that is not the main run's
     g_w.stKnown = false;
+    if (g_w.fmt == DXGI_FORMAT_R32_UINT && !g_w.off && g_w.t[0] && g_w.t[1]) {  // likely another surface shader's: its triangles count
+      ++v.surf, v.surfTris += tris, ++v.n[kSmall], v.tris[kSmall] += tris;  // towards a heavy frame as the whole reading counts them
+      g_frameTris += tris;
+    }
     if (!g_w.surf) return;
     if (++g_w.foreign >= kForeignClose) return EndRun();
     v.maxForeignRun = std::max<uint64_t>(v.maxForeignRun, g_w.foreign);
@@ -1431,7 +1446,8 @@ void OpenBody() {
   g_w.timed = g_seq % kTimeEvery == 0;
   g_w.deep = g_seq % kDeepEvery == kDeepEvery / 2 + 3;
   if (gpt::g_opsHooked.load(std::memory_order_relaxed) || d3ds::g_vtblCount.load(std::memory_order_relaxed) > 0 ||
-      fixdepth::g_cycleLatched.load(std::memory_order_relaxed)) {
+      fixdepth::g_cycleLatched.load(std::memory_order_relaxed) ||
+      sfilt::g_afterEclProbe.load(std::memory_order_relaxed) != &AfterEcl) {  // lists would go unseen: the notes could be stale
     ++g_acc.standDown;
     return;
   }
@@ -1441,6 +1457,7 @@ void OpenBody() {
     return;
   }
   g_w.ask = true;
+  g_w.forget = sfilt::g_forgetGen.load(std::memory_order_relaxed);
   ++g_acc.windows;
   g_w.open = true;
   if (g_w.timed) g_frameTicks += static_cast<double>(__rdtsc() - t1) + carried;
@@ -1584,7 +1601,18 @@ std::string Install(ID3D11Device* dev = nullptr, bool hookPass = true) {
     return why;
   }
   void (*noProbe)(void*) = nullptr;
-  sfilt::g_afterEclProbe.compare_exchange_strong(noProbe, &AfterEcl);  // taken: deep windows end at the first command list
+  if (!sfilt::g_afterEclProbe.compare_exchange_strong(noProbe, &AfterEcl) && noProbe != &AfterEcl) {  // lists unseen: stale notes
+    gbpass::ObsFn me = &OnPass;
+    gbpass::g_obs3.compare_exchange_strong(me, nullptr);
+    if (g_ownGbHook && !gbpass::g_obs.load() && !gbpass::g_obs2.load()) gbpass::Uninstall();
+    g_ownGbHook = false;
+    if (g_tiny) g_tiny->Release(), g_tiny = nullptr;
+    if (g_auStage) g_auStage->Release(), g_auStage = nullptr;
+    if (g_ctx1) g_ctx1->Release(), g_ctx1 = nullptr;
+    g_ctx->Release(), g_ctx = nullptr;
+    g_dev->Release(), g_dev = nullptr;
+    return "the command-list probe is taken (GapAttrib or the VRS probe)";
+  }
   g_callTicks = CallTicks();
   g_pool.Clear();
   {

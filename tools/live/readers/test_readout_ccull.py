@@ -135,5 +135,62 @@ class Spec(Case):
             self.assertEqual(rc.main(['--spec', p, '--run', self.root]), 2)
 
 
+SPEC2 = os.path.join(HERE, 'specs', 'ccull_observer_20261221.json')
+
+
+class SkipRule(Case):
+    """The rule of 2026-12-21 (observer with the small-draw skip): the old rule unchanged, plus the skip's own checks."""
+
+    def start2(self, run, cost='0.0180', fast='38.5', odd=0, vs=0, view=True, **k):
+        d = self.start(run, cost=cost, **k)
+        p = os.path.join(d, 'rig', 'ccull_1216-1000', 'DcsQvCull.log')
+        with open(p, encoding='utf-8') as fh:
+            text = fh.read()
+        # the new fields at the end of the 'total' line, and the view line with the skip's counts
+        text = text.replace(' skipped=48000\n', ' skipped=48000 retakes=0 by_list=0 b0_reads=0 small_odd=%d small_miss=0 bad_vs=%d\n' % (odd, vs))
+        if view:
+            text += ('10:09:00.003 compute cull total view: view=0 windows=3000 surf=177.1 surf_tris=2826199 foreign=0.8 '
+                     'foreign_run=3 waste_tris=0 deep_unmatched_tris_pct=27.56 late_tris_pct=26.33 fast_main=%s '
+                     'fast_main_tris=5500 fast_other=0.3 ok=77.2 ok_tris=2732497 small=80.6 small_tris=11654\n' % fast)
+        write(p, text)
+        return d
+
+    def read2(self, run, spec=SPEC2, first=''):
+        self.assertEqual(rc.main(['--spec', spec, '--run', run] + (['--first', first] if first else [])), 0)
+        name = os.path.splitext(os.path.basename(spec))[0]
+        with open(os.path.join(run, 'readout-logcheck-%s.json' % name), encoding='utf-8') as fh:
+            return json.load(fh)
+
+    def test_same_limits_and_band_as_the_old_rule(self):
+        old, band = rc.load(SPEC)
+        new, band2 = rc.load(SPEC2)
+        self.assertEqual((new['name'], band2), ('ccull_observer_20261221', band))
+        o = {a['id']: (a.get('regex'), a.get('value'), a.get('report', False)) for a in old['assertions'] + old['preconditions']}
+        n = {a['id']: (a.get('regex'), a.get('value'), a.get('report', False)) for a in new['assertions'] + new['preconditions']}
+        self.assertEqual({i: n[i] for i in o}, o)
+        self.assertEqual(sorted(set(n) - set(o)), ['shadow_vs', 'skip_engaged', 'small_miss', 'small_odd', 'small_skipped'])
+
+    def test_band_reads_as_before(self):
+        for cost, want in (('0.0180', 'PASS'), ('0.0300', 'UNDECIDED'), ('0.0401', 'FAIL')):
+            self.assertEqual(self.read2(self.start2('a' + cost, cost=cost))['verdict'], want, cost)
+
+    def test_the_skip_must_have_run_and_match(self):
+        for k in ({'fast': '0.0'}, {'view': False}, {'odd': 1}):
+            self.assertEqual(self.read2(self.start2('n%d' % len(os.listdir(self.root)), **k))['verdict'], 'NO DATA', k)
+
+    def test_a_wrong_shader_note_fails(self):
+        doc = self.read2(self.start2('v', vs=1))
+        self.assertEqual((doc['verdict'], self.state(doc, 'shadow_vs')), ('FAIL', 'FAIL'))
+
+    def test_the_old_rule_reads_the_new_lines(self):
+        self.assertEqual(self.read2(self.start2('o'), spec=SPEC)['verdict'], 'PASS')
+
+    def test_two_undecided_starts(self):
+        a = self.start2('a2', cost='0.0300')
+        b = self.start2('b2', cost='0.0340')
+        doc = self.read2(b, first=a)
+        self.assertEqual((doc['verdict'], doc['readings']), ('PASS', [0.03, 0.034]))
+
+
 if __name__ == '__main__':
     unittest.main()

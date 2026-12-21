@@ -540,6 +540,8 @@ void SmallSkip(Rig& r) {
   }
   const Acc &a = got[0], &b = got[1];
   bool same = a.v[0].windows == b.v[0].windows && a.v[1].windows == b.v[1].windows && a.deepFrames == b.deepFrames &&
+              a.v[0].surfTris == b.v[0].surfTris && a.v[1].surfTris == b.v[1].surfTris && a.heavyFrames == b.heavyFrames &&
+              a.deepLost == b.deepLost && a.checks == b.checks &&
               Coverage(a) == Coverage(b) && MainCoverage(a) == MainCoverage(b) && MainShare(a) == MainShare(b) && a.stMoved == b.stMoved &&
               a.lost == b.lost && a.badB0 == b.badB0 && a.badSrv == b.badSrv && a.badIb == b.badIb && a.notView == b.notView;
   for (int v = 0; v < 2; ++v)
@@ -548,7 +550,7 @@ void SmallSkip(Rig& r) {
   for (int k = 0; k < kStateBits; ++k) same = same && a.stBad[k] == b.stBad[k];
   See(same && a.v[0].n[kOk] == 6 * a.frames && !a.lost && !a.badB0 && !a.badSrv && !a.badIb, b,
       "ccull small: the skip counts what the whole reading counts (ok, state, coverage, main share, shadow, windows)");
-  See(!a.v[0].fastMain && b.v[0].fastMain >= 5 * (b.frames - b.deepFrames) - b.checks && b.v[1].fastMain > 0 && !b.smallOdd && !b.smallMiss &&
+  See(!a.v[0].fastMain && b.v[0].fastMain >= 5 * (b.frames - b.deepFrames) - b.checks && b.v[1].fastMain > 0 && !b.smallOdd && !b.smallMiss && b.checks && !b.badVs &&
           b.stReads <= a.stReads, b,
       "ccull small: on normal frames the small draws of the run are not looked up; deep frames find nothing the skip takes wrongly");
   // state moved right before a small draw of the run, no other draw between: the deep frames count it, with the skip as without
@@ -563,6 +565,26 @@ void SmallSkip(Rig& r) {
     See(c.stMoved > 0 && c.stBad[kSFill] > 0, c,
         fast ? "ccull small: a state change hidden behind a small draw of the run is counted (skip)"
              : "ccull small: a state change hidden behind a small draw of the run is counted (whole reading)");
+  }
+  // a small draw with the run's shader, b0 and index buffer whose views are not the surface's kind: the deep frames tell
+  g_smallFast = true;
+  {
+    Patch& p = r.smalls[1];
+    for (int k = 0; k < 2; ++k) {
+      p.srv[k]->Release(), p.vb[k]->Release();
+      std::vector<float> z(64 * 9, 0.25f);
+      D3D11_BUFFER_DESC bd{64 * 36, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE};
+      D3D11_SUBRESOURCE_DATA sd{z.data()};
+      r.d->CreateBuffer(&bd, &sd, &p.vb[k]);
+      D3D11_SHADER_RESOURCE_VIEW_DESC vd{DXGI_FORMAT_R32_FLOAT, D3D11_SRV_DIMENSION_BUFFER};
+      vd.Buffer.NumElements = 64 * 9;
+      r.d->CreateShaderResourceView(p.vb[k], &vd, &p.srv[k]);
+    }
+    for (int i = 0; i < 3; ++i) r.Frame();
+    r.Take();
+    for (int i = 0; i < 70; ++i) r.Frame();
+    const Acc c = r.Take();
+    See(p.srv[0] && p.srv[1] && c.smallOdd > 0 && !c.smallMiss, c, "ccull small: a small draw the skip takes as the run's that is not a surface draw is counted (small_odd)");
   }
   g_smallFast = was;
   Filter(r.c, false);
@@ -928,6 +950,20 @@ void Parts(Rig& r, double hz) {
   time("views noted", [&] { NoteSrv(0, 2, r.patches[0].srv); });
   time("index buffer noted", [&] { NoteIb(r.patches[0].ib, DXGI_FORMAT_R32_UINT, 0); });
   time("draw noted", [&] { g_rows[0][g_seq & 1].clear(), NoteDraw(r.patches[0].n, 0, 0); });
+  if (!r.smalls.empty() && g_mainCb && g_mainVs) {  // 2026-12-21: a small draw of the run, as the whole reading and as the skip
+    r.c->VSSetShader(static_cast<ID3D11VertexShader*>(const_cast<void*>(g_mainVs)), nullptr, 0);
+    r.SetB0(static_cast<ID3D11Buffer*>(const_cast<void*>(g_mainCb)));
+    r.DrawPatch(r.smalls[0], static_cast<ID3D11Buffer*>(const_cast<void*>(g_mainCb)));
+    const bool was = g_smallFast;
+    for (int fast = 0; fast < 2; ++fast) {
+      g_smallFast = fast != 0;
+      const uint64_t m0 = g_acc.v[0].fastMain;
+      time(fast ? "small draw noted, skipped" : "small draw noted, whole", [&] { g_rows[0][g_seq & 1].clear(), g_w.foreign = 0, NoteDraw(r.smalls[0].n, 0, 0); });
+      printf("ccull part: (the skip took it: %s)\n", g_acc.v[0].fastMain > m0 ? "yes" : "no");
+    }
+    g_smallFast = was;
+  }
+  time("a note's clock on a timed frame, empty", [&] { g_w.timed = true, Timed([] {}), g_w.timed = false; });
   time("b0 bound (filter's notes or d3d11)", [&] { BoundB0(); });
   time("b0 from d3d11", [&] {
     ID3D11Buffer* b = nullptr;
@@ -976,7 +1012,7 @@ void Perf() {
   const bool wasFast = g_smallFast;
   printf("ccull perf: %s\n", r.hw ? "the PC's GPU" : "WARP (calling thread only)");
   for (int shape = getenv("QV_CCULL_PERF_MIX") ? 4 : 0; shape < 5; ++shape)
-  for (int cold = 0; cold < 2; ++cold)
+  for (int cold = 0; cold < (getenv("QV_CCULL_PERF_WARM") ? 1 : 2); ++cold)
     for (int rep = 0; rep < 3; ++rep)
     for (int fast = shape < 4 ? 1 : 0; fast < 2; ++fast) {  // the mix: without and with the skip in turns, the same rep
       const bool isMix = shape >= 4;
@@ -1004,7 +1040,7 @@ void Perf() {
       g_swapReq = true;
       frame(true);
       g_swapReq = g_swapDone = false;
-      for (int i = 0; i < 800; ++i) {
+      for (int i = 0; i < (getenv("QV_CCULL_PARTS") ? 100 : getenv("QV_CCULL_PERF_PAIRS") ? atoi(getenv("QV_CCULL_PERF_PAIRS")) : 800); ++i) {
         const double a = frame(true), b = frame(false);
         if (g_seq % kDeepEvery == kDeepEvery / 2 + 3 || g_seq % kTimeEvery == 0) continue;
         on += a, off += b, ++n;
@@ -1020,13 +1056,21 @@ void Perf() {
              a.v[0].windows ? double(a.v[0].n[kOk]) / a.v[0].windows : 0.0, a.v[0].windows ? double(a.v[0].fastMain) / a.v[0].windows : 0.0);
       if (!cold && !rep)
         for (const std::string& l : Format(a, "perf", 1, hz)) printf("  %s\n", l.c_str());
-      if (!cold && !rep && (shape == 0 || shape == 2)) Parts(r, hz);
+      if (!cold && !rep && (shape == 0 || shape == 2 || (isMix && fast))) Parts(r, hz);
+      if (getenv("QV_CCULL_PARTS") && isMix && fast) {  // the parts alone (WARP is fine: they are the calling thread's)
+        gbpass::g_obs3 = &OnPass;
+        Uninstall();
+        if (filter) Filter(r.c, false);
+        r.patches.swap(mix), r.smalls.swap(mixSmall);
+        goto done;
+      }
       gbpass::g_obs3 = &OnPass;
       Uninstall();
       if (filter) Filter(r.c, false);
       r.patches.swap(isMix ? mix : dense);
       if (isMix) r.smalls.swap(mixSmall);
     }
+done:
   g_smallFast = wasFast;
   for (auto* v : {&dense, &mix, &mixSmall})
     for (Patch& p : *v) p.Drop();

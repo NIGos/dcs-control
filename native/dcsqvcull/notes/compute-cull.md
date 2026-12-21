@@ -2,6 +2,7 @@
 
 **Parked 2026-12-16**: the observer costs about 0.040 ms in DCS (limit 0.032). Reopen only for dense scenes limited by the GPU,
 offline first: skip draws under 1,024 triangles by index count (half; estimate 0.027).
+**2026-12-21**: the skip is built ([below](#small-draw-skip-2026-12-21-dev-ccull-078-on-078--dcs-2934)); it saves less than the 0.027 estimate assumed (that took all four calls of a small draw away; the skip removes only part of the draw's note). Expected 0.033-0.034: a GPU bench decides whether it flies.
 
 [Reviewed by Codex](#review). Only the observer is built. Bench:
 `tools/compute_cull_bench`, [ledger](../../../docs/MEASUREMENTS.md#w-9-compute-cull-in-the-periphery-a7).
@@ -97,6 +98,39 @@ Low / central / high (12-16; wall, wall, worst run of the own clock): observer 0
 - Dense F2 and F1 (limit 0.06): pass, even high.
 - Ramp F2 (limit 0.033): low passes, central is at the limit. Ramp F1: loss.
 - Floor: about 11.3 million triangles (0.285 ms, five times 0.057).
+
+## Small-draw skip (2026-12-21, dev/ccull-078 on 0.7.8 / DCS 2.9.34)
+
+The 12-16 smoke (run 20261216-1002, ramp) read 0.054 ms raw, about 0.040 after the clock's own cost, against 0.032. Half
+the draws of a window are under 1,024 triangles (81 of 177, 0.4 % of the triangles); they are never pooled.
+
+- `[D3D] ComputeCull` stays default 0. On normal frames a draw under 1,024 triangles is classed from the split filter's
+  notes (vertex shader, b0) and the noted index buffer: the main run's (same shader and b0, R32 from 0, both views, an
+  immutable index buffer of exactly that many indices) or not. Deep frames and the checked draw still read it whole.
+- Exact: nothing is drawn differently either way. The window, its coverage, the shadow checks and the state reads are the
+  same as without the skip in the WARP tests (`ccull small:` checks). Deep frames count where the skip would be wrong:
+  `small_odd` (taken as the run's, but not), `small_miss` (the reverse); the checked draw compares the noted shader with
+  d3d11 (`bad_vs`).
+- A ClearState or a state swap since the last note (split filter `g_forgetGen`) asks d3d11 again. The observer refuses to
+  start when the command-list probe is someone else's (GapAttrib, the VRS probe), and stands down if it is taken later.
+- Cost (WARP, the calling thread; the parts at 2,000 x 20): a small draw's note 20.2 ns whole, 13.0 ns skipped; a large
+  draw's 21.3 ns; the setter notes 1.3-3.4 ns; an empty clock pair on a timed frame 15.4 ns. The skip saves about 7 ns of
+  the four calls of each small draw: about 1.2 µs a frame for both views. Expected in DCS: **0.035-0.039 ms** (0.040 less
+  12 % if the cost goes with the work in the notes, less 0.001 if it goes with the calls). Over 0.032; most of 0.035-0.039
+  is inside the undecided band.
+- The DCS mix on WARP (77 large + 18 mutable + 81 small, split filter, 9 model draws and 12 lists first), own clock per timed
+  frame, as flown / skip, in turns: 0.1134 / 0.0934, 0.1036 / 0.0735, 0.0917 / 0.0879 (20 timed frames each), 0.1408 / 0.1104
+  (6), 0.1310 / 0.1338 (50). Ratio 0.71-1.02, median 0.82, mean 0.86: 0.040 x 0.82-0.86 = **0.033-0.034 ms** expected in DCS
+  (0.028-0.041 over the five pairs). Over 0.032 at the centre, inside the undecided band.
+- Gate before any flight (2026-12-21, before the bench): `tools/compute_cull_bench/run-observer-perf.ps1` on the PC's GPU.
+  Fly only if its median skip / as-flown ratio over the cold and warm pairs is at most **0.75** (0.040 x 0.75 = 0.030, room
+  for the band's noise). Otherwise parked again: the skip alone cannot reach 0.032.
+- Rule: `specs/ccull_observer_20261221.json`, written before any flight. Every limit and assertion of
+  `ccull_observer.json` unchanged; plus `fast_main` >= 1 and `small_odd` = 0 as preconditions (NO DATA otherwise),
+  `bad_vs` = 0 (FAIL), `small_miss` and the skipped count as reports. `fly-r12-ccull.ps1 -Rule 20261221` (default).
+
+What would bring it under 0.032 is not the draw note but the calls: four notes per draw, about 31 ns each in DCS. Not
+noting the setters of small draws needs to know a draw is small before it is drawn; no exact way is known.
 
 ## Review
 
