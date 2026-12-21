@@ -695,7 +695,7 @@ DWORD WINAPI WorkerThread(void*) {
         eilever::Keys lk;  // [D3D] EmptyItemSkip, the lever: the same parts off as an engine part; it needs the oracle's hooks, so none of the measurement's keys
         lk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.emptyItemSkip;
         lk.move = static_cast<float>(g_cfg.emptyItemSkipMove), lk.logSec = g_cfg.emptyItemSkipLogSec;
-        lk.flight = g_cfg.emptyItemSkipFlight, lk.ahead = static_cast<float>(g_cfg.emptyItemSkipAhead);
+        lk.flight = g_cfg.emptyItemSkipFlight, lk.ahead = static_cast<float>(g_cfg.emptyItemSkipAhead), lk.view = g_cfg.emptyItemSkipView;
         if (!lk.on) {
         } else if (g_cfg.rtmEmptyOracle || g_cfg.rtmEmptyItemsSkip || g_cfg.rtmEmptyItemsCount || g_cfg.rtmEmptySkip || g_cfg.rtmEmptySkip2 || g_cfg.rtmEmptyOracleDump)
           lk.refuse = "a measurement key of the empty items is on ([RtMeasure] EmptyOracle, EmptyItemsSkip, EmptyItemsCount, EmptySkip, EmptySkip2, EmptyOracleDump)";

@@ -247,10 +247,15 @@ struct Result {
     if (b >= bucket.size()) bucket.resize(b + 1, 0);
     bucket[b] = 1;
   }
+  void MarkParent(int32_t type) {
+    if (parent.size() <= static_cast<size_t>(type)) parent.resize(type + 1, 0);
+    parent[type] = 1;
+  }
   bool Possible(uint32_t b) const { return all || (b < bucket.size() && bucket[b]); }
 };
 
-inline void MarkAllLods(const Tables& t, int32_t type, Result& out) {
+template <class R>  // Result, or what else keeps marks (empty_item_view.h)
+inline void MarkAllLods(const Tables& t, int32_t type, R& out) {
   if (type < 0 || static_cast<size_t>(type) >= t.nObj) return;
   const Obj& o = t.obj[type];
   const int n = (std::min)(o.lodCount, kMaxLods);
