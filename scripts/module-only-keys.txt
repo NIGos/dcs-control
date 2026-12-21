@@ -137,6 +137,7 @@ Shadow	MarginMin	tuning of TightCasters (research, off)
 Shadows	CascadeCacheMarginPct	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMask	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMaxAge	tuning of CascadeCache, default ships
+Shadows	CascadeCacheNear	not exact, not flown, open defect (moving scenery casts old shadows); for measuring only, default 0 ships
 Shadows	CascadeCacheVerify	test only (CascadeCache verify), default 0
 Suite	BenchFxApplySkip	measure only (suite / bench, dev ini)
 Suite	BenchGBufferRecorderCockpit	measure only (suite / bench, dev ini)

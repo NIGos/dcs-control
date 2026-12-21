@@ -282,6 +282,7 @@ void LoadConfig(bool initial) {
   c.cascadeCacheMaxAge = (std::max)(1, (std::min)(64, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheMaxAge", 4, ini.c_str()))));
   c.cascadeCacheMarginPct = (std::max)(0, (std::min)(25, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheMarginPct", 3, ini.c_str()))));
   c.cascadeCacheVerify = (std::max)(0, (std::min)(10000, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheVerify", 0, ini.c_str()))));
+  c.cascadeCacheNear = GetPrivateProfileIntW(L"Shadows", L"CascadeCacheNear", 0, ini.c_str()) != 0;
   c.suiteCascadeCacheTiming = GetPrivateProfileIntW(L"Suite", L"CascadeCacheTiming", 0, ini.c_str()) != 0;
   c.chainFast = qvini::Mask(L"D3D", L"ChainFast", 7, 0x7, ini.c_str());  // decimal or 0x hex
   c.suiteChainFastTiming = GetPrivateProfileIntW(L"Suite", L"ChainFastTiming", 0, ini.c_str()) != 0;

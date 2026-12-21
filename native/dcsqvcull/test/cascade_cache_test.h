@@ -143,6 +143,112 @@ void DecideTests() {
               "refreshes");
 }
 
+// The near form (CascadeCacheNear) on the census cascades: c3 as recorded, c2 as its box (512 x 1098 x 1260 m, the same
+// V). Noise is the worst case of a size: every rotation element moved by it, each sign combination of rows.
+void NearDecideTests() {
+  float V[16], P[16];
+  Load(kV, V);
+  Load(kP, P);
+  Box c3;
+  BoxFromOrtho(P, &c3);
+  const Box c2{{-256, -549, -630}, {256, 549, 630}};
+  Params p;
+  p.nearSun = true;
+  Reason why;
+  auto tag = [&](const Box& f) {
+    Tag t;
+    t.valid = true, t.gen = 1, t.frame = 10, t.size = 4096;
+    memcpy(t.V, V, sizeof(V));
+    t.win = Expand(f, p.margin, p.zMargin);
+    OrthoFromBox(t.win, t.P);
+    return t;
+  };
+  auto moved = [&](double e, int signs, float* out) {
+    memcpy(out, V, sizeof(V));
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c) out[r * 4 + c] = float(double(V[r * 4 + c]) + ((signs >> r) & 1 ? e : -e));
+  };
+  bool noise = true, off = true, step = true, corner = true;
+  double worst = 0;
+  for (const Box& f : {c3, c2}) {
+    const Tag t = tag(f);
+    for (int s = 0; s < 8; ++s) {
+      float W[16];
+      moved(1e-7, s, W);
+      In in{W, f, true, f, 4096, 11, false, false};
+      SunMove sm;
+      noise = noise && Decide(t, in, p, &why, &sm) == kReuse && sm.texels > 0;
+      worst = (std::max)(worst, sm.texels);
+      Params exact = p;
+      exact.nearSun = false;
+      off = off && Decide(t, in, exact, &why) == kRefresh && why == kRLight;
+      moved(3.2e-4, s, W);  // the smallest sun step of round 20261206-0909
+      in.V = W;
+      step = step && Decide(t, in, p, &why, &sm) == kRefresh && why == kRLight && sm.texels > 100 * kSunTexels;
+      // SunShift against a brute force over the box: never below the largest move found.
+      double most = 0;
+      for (int k = 0; k < 125; ++k) {
+        const double q[3] = {(k % 5) / 4.0, (k / 5 % 5) / 4.0, (k / 25) / 4.0};
+        double l[3], w[3], n0 = 0, n1 = 0;
+        for (int c = 0; c < 3; ++c) l[c] = t.win.lo[c] + q[c] * Extent(t.win, c);
+        for (int r = 0; r < 3; ++r) w[r] = l[0] * V[r * 4] + l[1] * V[r * 4 + 1] + l[2] * V[r * 4 + 2];
+        for (int r = 0; r < 3; ++r) n0 += w[r] * (double(W[r * 4]) - V[r * 4]), n1 += w[r] * (double(W[r * 4 + 1]) - V[r * 4 + 1]);
+        most = (std::max)({most, std::fabs(n0) * 4096 / Extent(t.win, 0), std::fabs(n1) * 4096 / Extent(t.win, 1)});
+      }
+      corner = corner && most <= sm.texels * (1 + 1e-9) && most >= sm.texels * 0.999;
+    }
+  }
+  printf("     (near form: noise of 1e-7 on every element moves a far corner by up to %.5f texel, limit %.5f)\n", worst, kSunTexels);
+  Check(noise && off, "cascade cache near: float noise of the light view reuses (the exact form refuses the same frames)");
+  Check(step, "cascade cache near: a real sun step refuses");
+  Check(corner, "cascade cache near: the shift is the largest over the window (brute force inside it finds no more)");
+  // Slow drift: each frame moves by less than the limit, the capture's sun decides; so it refuses before the limit is passed.
+  {
+    const Tag t = tag(c3);
+    p.maxAge = 1000000;
+    float prev[16], W[16];
+    memcpy(prev, V, sizeof(V));
+    int at = -1;
+    bool tiny = true, within = true;
+    for (int k = 1; k < 1000 && at < 0; ++k) {
+      memcpy(W, V, sizeof(V));
+      W[1] = float(double(V[1]) + 4e-8 * k), W[9] = float(double(V[9]) + 4e-8 * k);
+      In in{W, c3, true, c3, 4096, 10u + k, false, false};
+      SunMove sm;
+      tiny = tiny && SunShift(prev, W, t.win, 4096).Below();
+      if (Decide(t, in, p, &why, &sm) == kReuse) within = within && SunShift(V, W, t.win, 4096).texels <= kSunTexels;
+      else at = k;
+      memcpy(prev, W, sizeof(W));
+    }
+    printf("     (near form: drift of 4e-8 a frame refused at frame %d)\n", at);
+    Check(at > 1 && at < 100 && why == kRLight && tiny && within,
+          "cascade cache near: slow drift, every step below the limit, refuses once the sum against the capture passes it");
+    p.maxAge = 4;
+  }
+  // Everything else refuses as in the exact form, with noise on the light view; a broken view refuses.
+  {
+    const Tag t = tag(c3);
+    float W[16];
+    moved(1e-7, 5, W);
+    const In in{W, c3, true, c3, 4096, 11, false, false};
+    auto is = [&](In x, Reason want) { return Decide(t, x, p, &why) == kRefresh && why == want; };
+    In a = in, b = in, c = in, d = in, e = in, f = in;
+    a.forced = true;
+    b.tight.lo[0] += 0.04 * Extent(c3, 0), b.tight.hi[0] += 0.04 * Extent(c3, 0);
+    c.size = 2048;
+    d.frame = 14;
+    float N[16], T[16];
+    memcpy(N, V, sizeof(V)), N[4] = std::numeric_limits<float>::quiet_NaN();
+    memcpy(T, V, sizeof(V)), T[12] = 1.0f;  // 2 texels sideways
+    e.V = N, f.V = T;
+    In g = in;  // DCS's box exactly at the window's edge: the sun's shift counts against the margin
+    g.tight.hi[0] = t.win.hi[0];
+    Check(is(a, kRForced) && is(b, kROutside) && is(c, kRSize) && is(d, kRAge) && is(e, kRLight) && is(f, kRLight) && is(g, kROutside),
+          "cascade cache near: restart, moved cascade, map size, age, a NaN and a shifted light view refuse; the shift counts "
+          "against the window");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Fake items for the list tests and the WARP replica
 // ---------------------------------------------------------------------------
@@ -775,6 +881,51 @@ void ReplicaTests() {
     Check(g_st.reason[3][kRSize].load() == s0 + 1, "cascade cache: refresh on a map size change");
     g_size = kRes;
   }
+  // Near form on the replica: noise on the light view every frame, model casters moving every frame.
+  {
+    const uint64_t miss0 = g_st.noPlan.load() + g_st.reuseMiss.load() + g_st.restoreFallback.load();
+    g_near = true;
+    g_camX = 0, g_missionGen.fetch_add(1);
+    int64_t bad = 0;
+    bool oneSun = true, smSame = true;
+    uint64_t re0 = 0, held0 = 0;
+    for (int f = 0; f < 4; ++f) {
+      g_V[1] = f ? 3e-8f * f : 0.0f, g_V[4] = -g_V[1];
+      g_dynOffset = 0.5f * f;
+      r = Frame();
+      if (!f) re0 = g_st.planReuse[3].load(), held0 = g_st.sunHeld[3].load();
+      for (int d = 0; d < kCasc; ++d) bad = (std::max)(bad, r.bad[d] < 0 ? int64_t(1) << 30 : r.bad[d]);
+      for (int i : {2, 3}) {  // the pass and the receivers use the capture's sun
+        const uint8_t* c = g_pass[kCasc - 1 - i] + kPassData + kDataCtx;
+        float want[16];
+        ShadowMatrixOf(reinterpret_cast<const float*>(c + kCtxView), reinterpret_cast<const float*>(c + kCtxProj), want);
+        smSame = smSame && memcmp(g_impl + kImplSM + 64 * i, want, 64) == 0;
+        oneSun = oneSun && reinterpret_cast<const float*>(c + kCtxView)[1] == 0.0f;
+      }
+      for (int i : {0, 1})  // the cascades left to DCS keep this frame's
+        oneSun = oneSun && reinterpret_cast<const float*>(g_pass[kCasc - 1 - i] + kPassData + kDataCtx + kCtxView)[1] == g_V[1];
+    }
+    Check(g_st.planReuse[3].load() - re0 == 3 && g_st.sunHeld[3].load() - held0 == 3 && bad == 0 && oneSun && smSame &&
+              g_st.noPlan.load() + g_st.reuseMiss.load() + g_st.restoreFallback.load() == miss0,
+          "cascade cache near: WARP, 3 reuses under light noise, model casters that move every frame are never stale (texel-"
+          "identical to a full redraw), one sun for pass and receivers");
+    const uint64_t l1 = g_st.reason[3][kRLight].load();
+    g_V[1] = 3.2e-4f, g_V[4] = -3.2e-4f;
+    r = Frame();
+    Check(g_st.reason[3][kRLight].load() == l1 + 1 && r.bad[0] == 0 && r.bad[1] == 0 &&
+              reinterpret_cast<const float*>(g_pass[0] + kPassData + kDataCtx + kCtxView)[1] == g_V[1],
+          "cascade cache near: WARP, a sun step redraws the cascade with the new sun");
+    // The open defect, pinned: a caster inside the terrain item that moves by itself is not seen, its shadow is old until the age refresh.
+    r = Frame(true);
+    const bool stale = r.bad[0] > 0;
+    int frames = 1;
+    while (frames < 10 && r.bad[0] > 0) r = Frame(true), ++frames;
+    Check(stale && frames <= 5, "cascade cache near: KNOWN DEFECT pinned, a moving part of the terrain item casts an old shadow, at most "
+                                "until the age refresh");
+    g_near = false;
+    g_V[1] = g_V[4] = 0;
+    g_dynOffset = 0;
+  }
   // OM state after our steps: DCS's framebuffer is bound again.
   {
     g_camX = 0;
@@ -825,6 +976,7 @@ void Run() {
   }
   MathTests();
   DecideTests();
+  NearDecideTests();
   ListTests();
   ReplicaTests();
 }
