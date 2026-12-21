@@ -495,15 +495,15 @@ void Draw(Call& c, MatFn next, void* mat, void* item, void* ctx, void* rend, boo
 void Item(MatFn next, int cls, void* mat, void* item, void* ctx, void* rend) {
   Call* c = OnRt() ? g_call : nullptr;
   if (!c) return next(mat, item, ctx, rend);
-  if (c->leave && cls == 1 && !g_dead.load(std::memory_order_relaxed)) {
+  if (c->leave && cls == 1 && !g_dead.load(std::memory_order_relaxed) && !eiguard::g_brokeOff.load(std::memory_order_relaxed)) {
     if (c->leave == 1) c->leave = PassRaw(ctx, c->p) ? 2 : 0, c->walk.view = static_cast<const uint8_t*>(rend);
     else if (rend != c->walk.view) c->walk.view = nullptr;  // another view in one loop: nothing is known of the next item
     Found f;
     const int r = c->leave ? LookFault(c->p, *g_list.load(std::memory_order_relaxed), mat, item, ctx, c->walk, f) : kNumber;
     ++g_acc.why[r];
     if (r == kFault) Kill("a read failed");
-    if (r == kGo) {
-      if (!Ask(f)) Kill("a texture request failed");
+    if (r == kGo && !Ask(f)) Kill("a texture request failed");  // and this item is DCS's, as every one after it (Codex review 2026-12-21)
+    else if (r == kGo) {
       ++g_acc.items, ++g_acc.skipped, g_acc.reqs += static_cast<uint64_t>(f.n);
       if (c->places) c->places->insert(c->places->end(), f.place, f.place + f.places);
       if (c->seen) c->at = c->seen->size(), c->seen->push_back(Seen{mat, item, true, false, -1, f.places, {f.place[0], f.place[1]}}), thold::TakeInputs(ctx, c->in);
@@ -626,13 +626,20 @@ std::string EndNames(const End& a, const End& b) {
   return s.empty() ? "-" : more ? s + ",+" + std::to_string(more) : s;
 }
 // The places the item's draws read, in order: DCS's own call against what it was judged by. The renderer's offset is the table's word +0xc.
-bool SamePlaces(const thold::Frame& f, const thold::Shot& s, const Seen& left) {
+// Each of them an indirect draw from the pass's own argument buffer, the one the places are offsets in (Codex review 2026-12-21: an offset alone could be one of another buffer).
+bool SamePlaces(const thold::Frame& f, const thold::Shot& s, const Seen& left, const void* args) {
   int n = 0;
-  for (uint32_t k = 0; k < s.nTok; ++k)
-    if (const thold::Tok& t = f.tok[s.tok + k]; t.tag == thold::Tag(thold::kTArg, 0, 4)) {
-      if (n >= left.places || t.v != left.place[n]) return false;
+  bool ind = false;
+  uint64_t buf = 0;
+  for (uint32_t k = 0; k < s.nTok; ++k) {
+    const thold::Tok& t = f.tok[s.tok + k];
+    if (t.tag == thold::Tag(thold::kTDraw)) ind = t.v != 0, buf = 0;
+    else if (t.tag == thold::Tag(thold::kTArg, 0, 3)) buf = t.v;
+    else if (t.tag == thold::Tag(thold::kTArg, 0, 4)) {
+      if (n >= left.places || t.v != left.place[n] || !ind || !args || buf != reinterpret_cast<uintptr_t>(args)) return false;
       ++n;
     }
+  }
   return n == left.places;
 }
 struct Diff {
@@ -643,7 +650,7 @@ struct Diff {
   }
 };
 // `a`: as DCS does it, `b`: with items left out. Every item drawn in both has the same commands; the others are the ones left out.
-Diff CompareCalls(const thold::Frame& fa, const std::vector<Seen>& a, const thold::Frame& fb, const std::vector<Seen>& b) {
+Diff CompareCalls(const thold::Frame& fa, const std::vector<Seen>& a, const thold::Frame& fb, const std::vector<Seen>& b, const void* args) {
   Diff d;
   if (a.size() != b.size()) ++d.order, d.Note("another number of items");
   for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
@@ -655,7 +662,7 @@ Diff CompareCalls(const thold::Frame& fa, const std::vector<Seen>& a, const thol
       ++d.left;
       const thold::Shot& x = fa.shot[a[i].shot];
       if (!x.Whole()) ++d.blind, d.Note("an item left out");
-      else if (!SamePlaces(fa, x, b[i])) ++d.diff, d.Note("the places of an item left out");
+      else if (!SamePlaces(fa, x, b[i], args)) ++d.diff, d.Note("the places of an item left out");
       continue;
     }
     ++d.both;
@@ -814,7 +821,7 @@ bool Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, cons
   for (Target& t : tg) c->CopySubresourceRegion(t.st[1], 0, 0, 0, 0, t.res, t.sub, nullptr);
   const uint64_t nPlaces = places.size();
   if (pass.args) CopyBack(c, pass.args, places);
-  Diff d = CompareCalls(thold::g_f, sa, fb, sb);
+  Diff d = CompareCalls(thold::g_f, sa, fb, sb, pass.args);
   if (other != did.other) ++d.order, d.Note("another number of passes by items of other classes");
   uint64_t rows = 0, bytes = 0, blind = 0, slots = 0;
   for (const Target& t : tg) {
@@ -920,7 +927,10 @@ void NewFrame(uint64_t fc) {
       return;
     }
   }
-  if (!g_acc.t0 && static_cast<double>(now - g_blockT0) >= kSettleSec * per) g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now;
+  if (!g_acc.t0 && static_cast<double>(now - g_blockT0) >= kSettleSec * per) {  // the time starts here; cut= stays the block's whole (Codex review 2026-12-21)
+    const uint64_t cut = g_acc.cut;
+    g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now, g_acc.cut = cut;
+  }
   g_watch = g_on = BlockOn(g_block);
 }
 inline bool Live() {
@@ -1015,6 +1025,7 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
                      : g_starts < at->need.v                  ? "a chain's start was missed"
                      : eiguard::g_lists.load() != g_listsAt   ? "a block list without its chain"
                      : eiguard::Unjudged(*g_list.load())      ? "objects without their dispatch"
+                     : eiguard::g_brokeOff.load()             ? "the guard broke off after the chain started"
                                                               : nullptr;
     if (no) g_chainOk = false, g_whyNot = no, ++g_acc.missed;
   }
@@ -1232,7 +1243,9 @@ void Tick(const Keys& k, double tscHz) {
     else if (!k.oracle || k.levers) Kill("the proof does not stand any more: EmptyOracle is off or a lever beside it is on");
   }
   const int ph = g_phase.load();
-  if (Live() && !thold::HeldOwn()) Kill("another part took the hook of DCS's Apply or draws");
+  // A cause from outside: the reader's INVALID ("a vtable slot", readout_emptyskip.py OUTSIDE), as the rule has it (Codex review 2026-12-21: the shared item slots were not looked at, and the old words read as KILL)
+  if (Live() && !thold::HeldOwn()) Kill("a vtable slot was taken by another part: DCS's Apply or draws");
+  else if (Live() && tslots::Installed() && !tslots::Held()) Kill("a vtable slot was taken by another part: the terrain item calls");
   if (ph == kWaitBlocks && !g_dead.load()) {  // the first check is through: the draws' hooks go out, then the blocks; Apply's tells what is owed
     thold::Unhook(1);
     Sleep(20);

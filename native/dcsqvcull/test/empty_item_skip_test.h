@@ -43,6 +43,8 @@ alignas(16) uint8_t g_self[0x820], g_groups[3 * tahead::kGroupSize], g_recs[kN +
 void* g_vtOther[2];
 int g_perCall = kN, g_dispatches = 0, g_nothing = -1;  // the item DCS's call does nothing for
 int g_elsewhere = -1;  // the item whose second draw reads another place; 100 more: whose second draw is not made
+int g_otherBuf = -1;   // the item whose draws read the same places of another argument buffer
+alignas(16) uint8_t g_argsOther[0x40];
 bool g_inst[kN];                // DCS draws something for it
 std::vector<uint32_t> g_blocks;
 std::vector<uint8_t> g_cb10, g_cb11;
@@ -52,6 +54,7 @@ int __fastcall Tech(const void*) { return g_tech; }
 void* __fastcall Mgr(const void*) { return g_mgr; }
 void* Dispatch() { return ++g_dispatches, g_dispObj; }
 uint64_t __fastcall AskTex(void* t, uint64_t size) { return g_asked.push_back(size ? nullptr : t), 0; }
+uint64_t __fastcall AskThrows(void*, uint64_t) { RaiseException(0xE0000ED1u, 0, 0, nullptr); return 0; }
 int Of(const void* item) { return static_cast<int>(reinterpret_cast<const Fake*>(static_cast<const uint8_t*>(item) - offsetof(Fake, item)) - g_it); }
 uint32_t Place(int i, int lod) { return static_cast<uint32_t>(i * 2 + lod) * 8; }
 
@@ -67,7 +70,7 @@ void __fastcall DcsItem(void*, void* item, void*, void*) {
   eiskip::ApplyHook(tholdtest::g_pass, 0, nullptr, 0);
   for (int l = 0; l < 2; ++l)
     if (const uint32_t* e = g_table + i * 12 + l * 4; !(l && g_elsewhere == 100 + i) && e[0] < 256 && g_bits[e[0] >> 5] >> (e[0] & 31) & 1)
-      eiskip::IndHook(rig::g_renderer.data(), 0, reinterpret_cast<uint64_t>(&tholdtest::g_shader), 4, reinterpret_cast<uint64_t>(g_argsObj), e[3] + tholdtest::g_drawArg + (i == g_elsewhere && l), 0, 0);
+      eiskip::IndHook(rig::g_renderer.data(), 0, reinterpret_cast<uint64_t>(&tholdtest::g_shader), 4, reinterpret_cast<uint64_t>(i == g_otherBuf ? g_argsOther : g_argsObj), e[3] + tholdtest::g_drawArg + (i == g_elsewhere && l), 0, 0);
   if (!g_inst[i]) return;
   const D3D11_BOX box{static_cast<UINT>(i), 0, 0, static_cast<UINT>(i) + 1, 1, 1};
   const uint32_t px = 0xff000000u + static_cast<uint32_t>(i);
@@ -247,7 +250,8 @@ void Build() {
   g_typeAt.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
   memset(g_passOther, 0, sizeof(g_passOther)), P(g_passOther + 0xc0, g_passOther), g_tech = 2, g_tail = {}, g_behind = bRejected, g_unseenAt = kN, g_overHow = {}, memset(g_view, 0, sizeof(g_view)), g_viewAt5 = nullptr, memset(g_kindsOff, 0, sizeof(g_kindsOff)), g_vtKin[1] = nullptr, memset(g_self, 0, sizeof(g_self)), memset(g_itOther, 0, sizeof(g_itOther)), memset(g_itSeen, 0, sizeof(g_itSeen));
   Checked();
-  g_before = {}, g_inside = {}, g_perCall = kN, g_dispatches = 0, g_nothing = -1, g_elsewhere = -1, g_asked.clear(), g_calls.clear();
+  g_before = {}, g_inside = {}, g_perCall = kN, g_dispatches = 0, g_nothing = -1, g_elsewhere = -1, g_otherBuf = -1, g_asked.clear(), g_calls.clear();
+  P(g_argsOther + 0x20, g_argsOther);  // a buffer that is not the pass's
   g_blocks = {3, 7, 32};
   SetCam(Key()), Args();
   const float zero[4] = {};
@@ -498,6 +502,21 @@ void Items() {
   none.next = &DcsItem;
   Applied(none, reinterpret_cast<const uint8_t*>(8));
   Check(g_dead.load() && Say1("a read failed"), "empty items skip: a pass that cannot be read ends it");
+  // Codex review 2026-12-21
+  Build();
+  g_texVt[23] = reinterpret_cast<void*>(&AskThrows);
+  Check(OnFrame1() == 0 && g_dead.load() && Say1("a texture request failed") && g_calls.size() == kN && Called(1), "empty items skip: an item whose texture request fails is DCS's, and so is every one after it");
+  Build();
+  g_mid = [] { eiguard::Break("a test"); };
+  Check(OnFrame1() == 0 && g_calls.size() == kN && g_acc.missed == 1 && !g_dead.load(), "empty items skip: the guard breaks off after the chain was taken: nothing of it is left out");
+  Build();
+  g_before = [](int i) { if (i == 20) eiguard::Break("a test"); };
+  const uint64_t half = OnFrame1();
+  Check(half == 10 && !Called(19) && Called(21) && Called(39), "empty items skip: ... and in the middle of the loop, nothing from there on");
+  Build();
+  g_phase = kBlocksRun, g_started = true, g_block = kNoise, g_acc = Acc{}, g_acc.cut = 3, g_blockT0 = __rdtsc() - static_cast<uint64_t>(0.6 * g_tscUs * 1e6);
+  NextFrame(), Step();
+  Check(g_acc.t0 && g_acc.cut == 3 && !g_acc.frames, "empty items skip: the time of a block starts after half a second, its cut= counts from its start");
   // every technique DCS has: the cascades are number 20
   for (const int tech : {20, 36, 37}) {
     Build();
@@ -1092,6 +1111,7 @@ void Twice() {
        [] { g_inside = [](int i) { if (i == 6) tholdtest::g_drawArg = g_calls.size(); }; }},
       {"empty items skip: an item left out whose draw reads another place than it was judged by", "first=the places of an item left out", [] { g_elsewhere = 7; }},
       {"empty items skip: an item left out of whose draws one is not seen", "first=the places of an item left out", [] { g_elsewhere = 100 + 7; }},
+      {"empty items skip: an item left out whose draws read its places in another argument buffer", "first=the places of an item left out", [] { g_otherBuf = 7; }},
       {"empty items skip: another number of passes of items that are not seen", "first=another number of passes by items of other classes",
        [] { g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10); }, g_tail = [] { Unseen(9); if (g_calls.size() < kN) Unseen(9); }; }},
       {"empty items skip: another list the second time", "another command, binding or constant",

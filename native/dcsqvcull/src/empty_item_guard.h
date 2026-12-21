@@ -88,7 +88,8 @@ constexpr size_t kNewMax = 4096, kJudgeMost = 64;  // of them judged at once
 uint64_t g_newSeq = 0;
 std::vector<uint32_t> g_fits;               // a bit for each block of them that the proof covers
 std::string g_broken;
-std::string g_seen;                         // the buffers taken, for the log
+std::atomic<bool> g_brokeOff{false};       // g_broken is set: read without the lock by the skip, which then leaves nothing more out of the chain it took before (Codex review 2026-12-21)
+std::string g_seen;                        // the buffers taken, for the log
 Up g_list, g_cb10, g_cb11;
 std::vector<Objs> g_objs;
 std::vector<int32_t> g_past;                // types uploaded in this chain and replaced before any dispatch of them was seen
@@ -142,6 +143,7 @@ inline bool Watched(const void* b) {
 }
 void Break(const std::string& why) {
   if (g_broken.empty()) g_broken = why;
+  g_brokeOff.store(true);
 }
 void Put(Up& u, uint32_t off, const void* data, size_t n, bool whole) {
   if (!off) u.bytes.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + n), u.ok = true;
@@ -420,7 +422,7 @@ void Clear() {  // under g_lock
   for (ID3D11Buffer*& b : g_old) Drop(b);
   for (Up* u : {&g_list, &g_cb10, &g_cb11}) Drop(u->buf), *u = Up{};
   for (Objs& o : g_objs) Drop(o.buf);
-  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_seen.clear(), g_new.clear(), g_fits.clear();
+  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_fits.clear();
   g_haveCam = false, g_main = nullptr, g_listSeen = 0;
 }
 std::atomic<uint64_t> g_before{0};  // blocks and tables written to under the watch that ended with the last Begin; one more when that had broken off
