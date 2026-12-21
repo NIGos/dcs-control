@@ -6,8 +6,15 @@
 # is in every build since 2026-12-13: it shipped on by default with State filter (97c5d53f) but the release payload
 # still had the stand-in (review of 4c7af9b9..7e02de74). -SrvTrim is kept as a no-op for old command lines.
 # -BuildOnly: the two DLLs only, no tests and no stamp (build-release.ps1 -Sign reads their hashes before the long tests).
-param([switch]$Research, [switch]$SrvTrim, [switch]$BuildOnly)
+# -FunctionalOnly -RunId <id>, then -RunId <id>: the same work in two calls, as build-pupil-shift.ps1 (build-release.ps1
+# runs the first beside its other builds and the app's publish, the second once they have all ended): the first builds
+# and runs the functional tests; the second leaves them out only when the first passed them under the same id with the
+# same inputs (the GPU groups included), else it runs everything; only the second runs the timing tests (label alone)
+# and records a pass. The exclusive quiet lock keeps other builds' tests away from the timing run, but not work outside
+# the lane (the app's publish, cargo): the timing verdicts failed with those beside them (2026-12-20/21).
+param([switch]$Research, [switch]$SrvTrim, [switch]$BuildOnly, [switch]$FunctionalOnly, [string]$RunId)
 $ErrorActionPreference = 'Stop'
+if ($FunctionalOnly -and -not $RunId) { throw '-FunctionalOnly needs -RunId: the second call names the same one.' }
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
 $wrapper = Join-Path $PSScriptRoot 'msvc.cmd'
@@ -94,8 +101,14 @@ try {
     foreach ($name in @($testEnvironment.Keys)) { if ($name -ne 'DCS_BIN' -and [Environment]::GetEnvironmentVariable($name)) { $testSources += [Environment]::GetEnvironmentVariable($name) } }  # DCS's DLLs: hashed by the fingerprint itself
     $testFingerprint = Get-NativeTestFingerprint $build $testSources
     if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
+        # -RunId: the first call's pass of the functional tests (its run id and the inputs they ran).
+        $functionalStamp = Join-Path $build 'functional-passed.stamp'
+        $functionalRun = "$RunId $testFingerprint"
+        $functionalPassed = $RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun
+        Remove-Item -LiteralPath $functionalStamp -Force -ErrorAction SilentlyContinue
         $testRun = Join-Path $build 'test-run'
-        if (Test-Path -LiteralPath $testRun) { Get-ChildItem -LiteralPath $testRun -Force | Remove-Item -Recurse -Force }
+        # The second call keeps the folder as the first left it: the timing run starts from the state it has in one call.
+        if (-not $functionalPassed -and (Test-Path -LiteralPath $testRun)) { Get-ChildItem -LiteralPath $testRun -Force | Remove-Item -Recurse -Force }
         # The whole run is kept next to the build, so an intermittent failure can be read afterwards.
         $testLog = Join-Path $build 'ctest-last.log'
         # Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the
@@ -111,19 +124,37 @@ try {
         # SKIPs in it (scripts/release-gates.ps1).
         $lastTest = Join-Path $build 'Testing/Temporary/LastTest.log'
         $skipList = Join-Path $build 'test-skips.txt'
-        Remove-Item -LiteralPath $skipList -Force -ErrorAction SilentlyContinue
         $skips = [Collections.Generic.List[string]]::new()
+        # The second call's list starts with the first call's SKIPs (its functional run's).
+        if ($functionalPassed) { foreach ($line in @(Get-Content -LiteralPath $skipList -ErrorAction SilentlyContinue | Where-Object { $_ })) { $skips.Add($line) } }
+        Remove-Item -LiteralPath $skipList -Force -ErrorAction SilentlyContinue
         $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP |: no device, .*skipped$' })) { $skips.Add($line.Trim()) } }
         Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
         # Side by side (at most 8 programs, one of them on the GPU): the DcsQvCullTests
         # shards (test/qv_shard.h) and the small programs; LastTest.log still holds every test's whole output, one after the other.
         # While the pilot uses the PC nothing runs on the real GPU either (a driver reset then is his screen): the tests named
         # *_gpu are left out with the timing ones, and the build passes unrecorded.
-        $gpuSkip = @(if ($timingSkip -match '^pilot-busy') { '-E', '_gpu$' })
-        if ($gpuSkip) { Write-Warning 'DcsQvCull GPU TESTS NOT RUN (pilot-busy.flag): DcsQvCullTests_gpu, DcsQvCullTestsSubmit_gpu. They are owed.' }
-        & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone @gpuSkip --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
-        $testExit = $LASTEXITCODE
-        & $readSkips
+        if ($functionalPassed) {
+            Write-Host "DcsQvCull functional tests passed in this run's first call ($RunId): the timing tests follow."
+            $testExit = 0
+        } else {
+            $gpuSkip = @(if ($timingSkip -match '^pilot-busy') { '-E', '_gpu$' })
+            if ($gpuSkip) { Write-Warning 'DcsQvCull GPU TESTS NOT RUN (pilot-busy.flag): DcsQvCullTests_gpu, DcsQvCullTestsSubmit_gpu. They are owed.' }
+            & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone @gpuSkip --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
+            $testExit = $LASTEXITCODE
+            & $readSkips
+            # Only a pass with the GPU groups lets the second call leave the functional tests out.
+            if ($testExit -eq 0 -and $RunId -and -not $gpuSkip) { Set-Content -LiteralPath $functionalStamp -Value $functionalRun -Encoding ascii }
+        }
+        if ($FunctionalOnly) {
+            if ($testExit -ne 0) {
+                Copy-Item -LiteralPath $testLog -Destination (Join-Path $build ('ctest-failed-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')) -Force
+                throw "DcsQvCull tests failed (full output: $testLog)."
+            }
+            Set-Content -LiteralPath $skipList -Value @($skips | Select-Object -Unique) -Encoding utf8
+            Write-Host "DcsQvCull functional tests passed ($RunId); the timing tests are the second call's."
+            return
+        }
         if ($testExit -eq 0 -and -not $timingSkip) {
             $timingPriority = Enter-TimingPriority  # Normal priority for the timing run, also in a BelowNormal build
             try {
