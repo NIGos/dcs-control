@@ -1,5 +1,5 @@
 // W-9: compute cull of the periphery terrain, on REAL data (docs/MEASUREMENTS.md, row W-9).
-//   compute_cull_bench.exe SCENE.ccr SURF_VS.dxbc [--reps N] [--cpu-reps N] [--min-tris N] [--cams N] [--verify-only] [--warp]
+//   compute_cull_bench.exe SCENE.ccr SURF_VS.dxbc [--reps N] [--cpu-reps N] [--min-tris N] [--cams N] [--verify-only] [--fuzz N] [--warp]
 // SCENE.ccr (make_scene.py): the surface5.0 draws of both periphery views of a recorded DCS frame, in order, with the
 // recorded per-draw $Globals and per-view SharedParams / TerrainContext; vertices, next-LOD vertices and indices come
 // from the installed terrain file. SURF_VS.dxbc: DCS's own G-buffer vertex shader from the local shader cache.
@@ -10,11 +10,19 @@
 //                   scattered (DispatchIndirect). Boxes hold the current and the next-LOD position of every vertex, so
 //                   every morph factor stays inside. 8-bit child boxes; indices packed as 3 x 21 bits (on
 //                   real patches 1-5 % of the groups span more than 65535 vertices: 16-bit deltas do not fit).
+//   swap lazy kept  c8 without deferral, as designed in notes/compute-cull.md: real hooks in the context's table, the cull
+//                   for the patches of the last frame is dispatched at the first draw, every draw is then changed at its own
+//                   place. swap: DCS's index buffer is bound, then ours, then DCS's again. lazy: DCS's bind is held back
+//                   while ours stays. kept: lazy, and the draw records of an unchanged patch set are not uploaded again.
 // Charged in every cull arm: per-frame uploads, save/restore of the compute stage, compaction, one indirect draw per
 // stock draw (draws under --min-tris stay stock). Calling-thread part: the recording hook included.
 // Rule, written before the first timed run: KILL if the upper bound of the net GPU saving is <= 0.05 ms, or any colour or
 // depth value differs, or the calling thread pays more than 0.03 ms; GO to a prototype if the cautious net (lower bound)
 // is >= 0.10 ms. Net = stock minus the whole cull arm, both views.
+// Second rule (2026-12-15, the cheapest kill named by the Codex review; written before the first timed run of the in-place
+// arms): the lever stops here, before any observer, if in a heavy scene (low_f2, low_f1) none of swap / lazy / kept keeps
+// the upper bound of its added calling-thread time, cold caches, at or under 0.03 ms in both runs. The arm that passes is
+// the design; its GPU saving, with the wider margin of the boxes, must still meet the first rule.
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11_1.h>
@@ -22,6 +30,7 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -209,16 +218,112 @@ __declspec(noinline) static void HDraw(UINT n, UINT s, INT b) {
   auto it = pool.find(cur.ib); recP[nRec] = it == pool.end() ? nullptr : it->second; rec[nRec++] = cur;
 }
 
+// ---- in place (swap, lazy, kept): hooks in the context's own table, the draws expected from the last frame
+struct alignas(64) Exp { ID3D11Buffer* ib; ID3D11ShaderResourceView* t[2]; int32_t slot; uint32_t count; float m[24]; DrawRec r; };
+struct ExpView { std::vector<Exp> e; std::vector<uint32_t> chunks; uint32_t groups = 0, nChunk = 0, recs = 0; bool uploaded = false; };
+static ExpView ev2[2];
+using FUpd = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, const D3D11_BOX*, const void*, UINT, UINT);
+using FSrv = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, ID3D11ShaderResourceView* const*);
+using FIb = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Buffer*, DXGI_FORMAT, UINT);
+using FDraw = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, INT);
+static FUpd oUpd; static FSrv oSrv; static FIb oIb; static FDraw oDraw;
+static struct Win {
+  ExpView* v = nullptr; std::function<void()>* dispatch = nullptr; ID3D11Buffer *ours = nullptr, *args = nullptr, *cb = nullptr;
+  bool lazy = false, done = false, oursBound = false, held = false; uint32_t at = 0, swapped = 0, stock = 0;
+  ID3D11Buffer* ib = nullptr; DXGI_FORMAT f{}; UINT off = 0; ID3D11ShaderResourceView* t[2] = {}; const void* data = nullptr; float m[24] = {};
+} W;
+static void STDMETHODCALLTYPE KUpd(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
+  if (r == W.cb && !b) { memcpy(W.m, (const char*)p + 16, 48); memcpy(W.m + 12, (const char*)p + 112, 48); }
+  oUpd(c, r, s, b, p, rp, dp);
+}
+static void STDMETHODCALLTYPE KSrv(ID3D11DeviceContext* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
+  for (UINT i = s; i < s + n && i < 2; ++i) W.t[i] = v[i - s];
+  oSrv(c, s, n, v);
+}
+static void STDMETHODCALLTYPE KIb(ID3D11DeviceContext* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
+  W.ib = b; W.f = f; W.off = o;
+  if (W.oursBound) { W.held = true; return; }
+  oIb(c, b, f, o);
+}
+static void STDMETHODCALLTYPE KDraw(ID3D11DeviceContext* c, UINT n, UINT s, INT b) {
+  if (!W.done) { W.done = true; (*W.dispatch)(); }
+  auto& e = W.v->e; const uint32_t N = (uint32_t)e.size(); Exp* x = nullptr;
+  for (uint32_t k = 0; k < N; ++k) { uint32_t i = W.at + k; if (i >= N) i -= N; if (e[i].ib == W.ib) { x = &e[i]; W.at = i + 1 == N ? 0 : i + 1; break; } }
+  if (x && x->slot >= 0 && x->count == n && !s && !b && !W.off && W.f == DXGI_FORMAT_R32_UINT && x->t[0] == W.t[0] && x->t[1] == W.t[1] && !memcmp(x->m, W.m, 96)) {
+    ++W.swapped;
+    if (!W.oursBound) oIb(c, W.ours, DXGI_FORMAT_R32_UINT, 0);
+    c->DrawIndexedInstancedIndirect(W.args, 16 + 20 * (UINT)x->slot);
+    if (W.lazy) W.oursBound = true; else oIb(c, W.ib, W.f, W.off);
+    return;
+  }
+  ++W.stock;
+  if (W.oursBound) { oIb(c, W.ib, W.f, W.off); W.oursBound = W.held = false; }
+  oDraw(c, n, s, b);
+}
+
+// --fuzz N: the box test of the shader itself on N x 65536 random small patches (far worlds, steep cancellation) against
+// the positions DCS's vertex shader computes in single precision, snapped to 1/256 pixel as the rasteriser does. A box
+// that was rejected although its points span a sample line on both axes is a hole in the image.
+static int fuzzTest(int batches) {
+  struct Box { float lo[3], hi[3], T[3], N[3]; }; struct Pt { float P[3], Q[3], f; }; const uint32_t n = 65536, K = 5;
+  std::mt19937_64 r(11); auto u = [&](double a, double b) { return a + (b - a) * (double)(r() >> 11) / 9007199254740992.0; };
+  auto lg = [&](double a, double b) { return std::exp(u(std::log(a), std::log(b))); }; auto sg = [&] { return (r() & 1) ? 1. : -1.; };
+  auto bb = buf((size_t)n * sizeof(Box), SR, nullptr, ST, sizeof(Box)), bm = buf((size_t)n * 4, UA, nullptr, ST, 4), bc = buf(sizeof(FrameCB), CBB, nullptr);
+  auto sb = srvS(bb.Get()); auto um = uavS(bm.Get()); auto sh = cs("csFuzz", 8);
+  std::vector<Box> B(n); std::vector<Pt> P((size_t)n * K); uint64_t rej = 0, hole = 0, visible = 0;
+  for (int b = 0; b < batches; ++b) {
+    const double far_ = lg(10, 400000); double E[3] = {sg() * lg(1, far_), sg() * lg(1, far_), sg() * lg(1, far_)};
+    double ya = u(0, 6.2831853), pi = u(-1.4, 1.4), fx = u(.8, 4), fy = u(.8, 4); FrameCB f{};
+    double F3[3] = {std::cos(pi) * std::sin(ya), std::sin(pi), std::cos(pi) * std::cos(ya)}, R3[3] = {std::cos(ya), 0, -std::sin(ya)};
+    double U3[3] = {F3[1] * R3[2] - F3[2] * R3[1], F3[2] * R3[0] - F3[0] * R3[2], F3[0] * R3[1] - F3[1] * R3[0]}; double wx = 0, wy = 0, ww = 0;
+    for (int k = 0; k < 3; ++k) { f.X[k] = (float)(fx * R3[k]); f.Y[k] = (float)(fy * U3[k]); f.W[k] = (float)F3[k]; wx -= f.X[k] * E[k]; wy -= f.Y[k] * E[k]; ww -= f.W[k] * E[k]; }
+    f.X[3] = (float)wx; f.Y[3] = (float)wy; f.W[3] = (float)ww;
+    for (uint32_t i = 0; i < n; ++i) {
+      const double z = lg(.2, 60000), x = u(-1.05, 1.05) * z / fx, y = u(-1.05, 1.05) * z / fy, px = lg(1e-4, 3) * z / (fx * 312); Box& o = B[i];
+      for (int k = 0; k < 3; ++k) {
+        const double c = E[k] + F3[k] * z + R3[k] * x + U3[k] * y; o.T[k] = (float)(r() % 4 ? std::floor((c + u(-2000, 2000)) / 256) * 256 : sg() * lg(1, 500000)); o.N[k] = (float)(r() % 3 ? u(-2000, 2000) : 0);
+        o.lo[k] = 1e30f; o.hi[k] = -1e30f; const double ext = (r() % 3) ? px : px * .01;
+        for (uint32_t j = 0; j < K; ++j) {
+          Pt& p = P[(size_t)i * K + j]; p.f = (r() & 1) ? (float)u(0, 1) : (float)(r() & 1); p.P[k] = (float)(c - o.T[k] + ext * u(-.5, .5)); p.Q[k] = (float)(c - o.T[k] - o.N[k] + ext * u(-.5, .5));
+          volatile float m = p.Q[k] + o.N[k]; o.lo[k] = std::min({o.lo[k], p.P[k], (float)m}); o.hi[k] = std::max({o.hi[k], p.P[k], (float)m});
+        }
+      }
+      for (uint32_t j = 1; j < K; ++j) P[(size_t)i * K + j].f = P[(size_t)i * K].f;
+    }
+    ctx->UpdateSubresource(bb.Get(), 0, nullptr, B.data(), 0, 0); ctx->UpdateSubresource(bc.Get(), 0, nullptr, &f, 0, 0);
+    ctx->CSSetShader(sh.Get(), nullptr, 0); ctx->CSSetConstantBuffers(0, 1, bc.GetAddressOf()); ctx->CSSetShaderResources(3, 1, sb.GetAddressOf()); ctx->CSSetUnorderedAccessViews(0, 1, um.GetAddressOf(), nullptr); ctx->Dispatch(n / 64, 1, 1);
+    auto m = readBuf(bm.Get());
+    for (uint32_t i = 0; i < n; ++i) {
+      double mn[2] = {1e300, 1e300}, mx[2] = {-1e300, -1e300}; int front = 0;
+      for (uint32_t j = 0; j < K; ++j) {
+        const Pt& p = P[(size_t)i * K + j]; volatile float w[3], a, d[3];
+        for (int k = 0; k < 3; ++k) { volatile float nl = p.Q[k] + B[i].N[k]; a = p.P[k] - nl; a = p.f * a; a = a + nl; w[k] = a + B[i].T[k]; }
+        const float* rows[3] = {f.X, f.Y, f.W};
+        for (int k = 0; k < 3; ++k) { a = w[0] * rows[k][0]; volatile float q = w[1] * rows[k][1]; a = a + q; q = w[2] * rows[k][2]; a = a + q; d[k] = a + rows[k][3]; }
+        if (d[2] <= 0) continue;
+        ++front; const double s[2] = {std::round((312 + 312 * (double)d[0] / d[2]) * 256) / 256, std::round((308 - 308 * (double)d[1] / d[2]) * 256) / 256};
+        for (int k = 0; k < 2; ++k) { mn[k] = std::min(mn[k], s[k]); mx[k] = std::max(mx[k], s[k]); }
+      }
+      const double size[2] = {624, 616}; bool line = front > 0;
+      for (int k = 0; k < 2; ++k) line = line && std::max(0., std::ceil(mn[k] - .5)) <= std::min(size[k] - 1, std::floor(mx[k] - .5));
+      visible += line; rej += m[i] != 0; hole += m[i] && line;
+    }
+  }
+  printf("fuzz: %llu boxes, %llu span a sample line on both axes, %llu rejected, %llu HOLES\n", (unsigned long long)n * batches, (unsigned long long)visible, (unsigned long long)rej, (unsigned long long)hole);
+  return hole ? 11 : 0;
+}
+
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 3) { printf("usage: compute_cull_bench SCENE.ccr SURF_VS.dxbc [--reps N] [--cpu-reps N] [--min-tris N] [--verify-only] [--warp]\n"); return 1; }
-  int reps = 300, cpuReps = 400; uint32_t minTris = 1024; bool verifyOnly = false, warp = false; int cams = 40;
+  int reps = 300, cpuReps = 400; uint32_t minTris = 1024; bool verifyOnly = false, warp = false; int cams = 40, fz = 0;
   for (int i = 3; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--reps") reps = atoi(argv[++i]);
     else if (a == "--cpu-reps") cpuReps = atoi(argv[++i]);
     else if (a == "--min-tris") minTris = (uint32_t)atoi(argv[++i]);
     else if (a == "--cams") cams = atoi(argv[++i]);
+    else if (a == "--fuzz") fz = atoi(argv[++i]);
     else if (a == "--verify-only") verifyOnly = true;
     else if (a == "--warp") warp = true;
   }
@@ -234,6 +339,8 @@ int main(int argc, char** argv) {
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
   HR(D3D11CreateDevice(ad.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx));
   printf("scene %s, adapter %ls\n", argv[1], dd.Description);
+
+  if (fz) return fuzzTest(fz);
 
   // ---- stock resources; the pool holds the patches drawn with at least --min-tris triangles
   for (auto& q : patches) {
@@ -362,6 +469,67 @@ int main(int argc, char** argv) {
     }
     if (ours) ctx->IASetIndexBuffer(rec[nRec - 1].ib, R32, 0);
   };
+  // ---- in place: what the engine would know from the last frame, then one view
+  for (int v = 0; v < 2; ++v) {
+    auto& x = ev2[v];
+    for (uint32_t i : list[v]) {
+      const Draw& d = draws[i]; const Patch& q = patches[d.patch]; const uint32_t t = d.count / 3, gr = (t + 255) / 256; Exp e{};
+      e.ib = q.ib.Get(); e.t[0] = q.srv.Get(); e.t[1] = patches[d.next].srv.Get(); e.count = d.count; e.slot = -1;
+      memcpy(e.m, d.cb0 + 16, 48); memcpy(e.m + 12, d.cb0 + 112, 48);
+      if (t >= minTris) {
+        e.slot = (int)x.recs; for (int k = 0; k < 3; ++k) { e.r.T[k] = F(d.cb0, 7 + k, 3); e.r.N[k] = q.N[k]; }
+        e.r.tris = t; e.r.tri0 = q.tri0; e.r.grp0 = q.grp0; e.r.first = x.groups; e.r.slot = x.recs; e.r.vb = q.vbOff; e.r.vbNext = patches[q.next].vbOff; e.r.verts = (uint32_t)q.v.size(); memcpy(&e.r.lod, d.cb0, 4);
+        for (uint32_t k = 0; k < gr; k += 64, ++x.nChunk) { x.chunks.push_back(x.recs); x.chunks.push_back(k); }
+        x.groups += gr; ++x.recs;
+      }
+      x.e.push_back(e);
+    }
+  }
+  ComPtr<ID3D11Buffer> kRec[2], kChunk[2]; ComPtr<ID3D11ShaderResourceView> kRecS[2], kChunkS[2];
+  for (int v = 0; v < 2; ++v) { kRec[v] = buf(1024 * 64, SR, nullptr, ST, 64, DYN); kChunk[v] = buf(((size_t)maxG + 1024) * 8, SR, nullptr, ST, 8, DYN); kRecS[v] = srvS(kRec[v].Get()); kChunkS[v] = srvS(kChunk[v].Get()); }
+  const int kS[4] = {48, 25, 19, 12};   // UpdateSubresource, VSSetShaderResources, IASetIndexBuffer, DrawIndexed (d3d11.h order)
+  void* const kH[4] = {(void*)&KUpd, (void*)&KSrv, (void*)&KIb, (void*)&KDraw};
+  size_t lost = 0, swapped = 0, notSwapped = 0;
+  auto inPlace = [&](int v, bool lazy, bool kept) {
+    const Method& m = M[2]; ExpView& x = ev2[v];
+    std::function<void()> dispatch = [&] {
+      D3D11_MAPPED_SUBRESOURCE mr;
+      if (!kept || !x.uploaded) {
+        HR(ctx->Map(kRec[v].Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)); auto* R = (DrawRec*)mr.pData;
+        for (auto& e : x.e) if (e.slot >= 0) R[e.slot] = e.r;
+        ctx->Unmap(kRec[v].Get(), 0);
+        HR(ctx->Map(kChunk[v].Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)); memcpy(mr.pData, x.chunks.data(), x.chunks.size() * 4); ctx->Unmap(kChunk[v].Get(), 0);
+        x.uploaded = true;
+      }
+      FrameCB f{}; memcpy(f.X, cb11[v] + 320, 16); memcpy(f.Y, cb11[v] + 336, 16); memcpy(f.W, cb11[v] + 368, 16); memcpy(f.lodZero, cb10[v] + 144, 16); memcpy(f.sl, cb11[v] + 720, 64); f.G = x.groups; f.nDraws = x.recs;
+      HR(ctx->Map(fcb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)); memcpy(mr.pData, &f, sizeof f); ctx->Unmap(fcb.Get(), 0);
+      ComPtr<ID3D11ComputeShader> oS; ID3D11ShaderResourceView* oR[7]; ID3D11UnorderedAccessView* oU[7]; ID3D11Buffer* oB;
+      ctx->CSGetShader(&oS, nullptr, nullptr); ctx->CSGetShaderResources(0, 7, oR); ctx->CSGetUnorderedAccessViews(0, 7, oU); ctx->CSGetConstantBuffers(0, 1, &oB);
+      const UINT ini[4] = {0, 1, 1, 0}; const D3D11_BOX bx{0, 0, 0, 16, 1, 1}; oUpd(ctx.Get(), bArgs.Get(), 0, &bx, ini, 0, 0);
+      ID3D11ShaderResourceView* sr[7] = {kRecS[v].Get(), kChunkS[v].Get(), m.idx.Get(), nullptr, m.box.Get(), nullptr, nullptr};
+      ID3D11UnorderedAccessView* ua[7]; for (int k = 0; k < 7; ++k) ua[k] = k < 6 ? U[k].Get() : nullptr;
+      ctx->CSSetShaderResources(0, 7, sr); ctx->CSSetUnorderedAccessViews(0, 7, ua, nullptr); ctx->CSSetConstantBuffers(0, 1, fcb.GetAddressOf());
+      ctx->CSSetShader(m.a.Get(), nullptr, 0); ctx->Dispatch(x.nChunk, 1, 1); ctx->CSSetShader(m.scan.Get(), nullptr, 0); ctx->Dispatch(1, 1, 1);
+      ID3D11UnorderedAccessView* none = nullptr; ctx->CSSetUnorderedAccessViews(3, 1, &none, nullptr);
+      ctx->CSSetShader(m.scat.Get(), nullptr, 0); ctx->DispatchIndirect(bArgs.Get(), 0);
+      ctx->CSSetUnorderedAccessViews(0, 7, oU, nullptr); ctx->CSSetShaderResources(0, 7, oR); ctx->CSSetConstantBuffers(0, 1, &oB); ctx->CSSetShader(oS.Get(), nullptr, 0);
+      for (auto* p : oR) if (p) p->Release();
+      for (auto* p : oU) if (p) p->Release();
+      if (oB) oB->Release();
+    };
+    W = Win{}; W.v = &x; W.dispatch = &dispatch; W.ours = bOut.Get(); W.args = bArgs.Get(); W.cb = b0.Get(); W.lazy = lazy;
+    D3D11_PRIMITIVE_TOPOLOGY tp; ctx->IAGetPrimitiveTopology(&tp);      // the table settled, as every arm of the engine does
+    const uint32_t zero[44] = {}; ctx->UpdateSubresource(b0.Get(), 0, nullptr, zero, 0, 0);
+    void** vt = *(void***)ctx.Get(); void* old[4];
+    for (int k = 0; k < 4; ++k) old[k] = vt[kS[k]];
+    oUpd = (FUpd)old[0]; oSrv = (FSrv)old[1]; oIb = (FIb)old[2]; oDraw = (FDraw)old[3];
+    for (int k = 0; k < 4; ++k) vt[kS[k]] = kH[k];
+    stockView(v);
+    vt = *(void***)ctx.Get();
+    for (int k = 0; k < 4; ++k) { if (vt[kS[k]] == kH[k]) vt[kS[k]] = old[k]; else ++lost; }
+    if (W.oursBound) oIb(ctx.Get(), W.ib, W.f, W.off);
+    swapped += W.swapped; notSwapped += W.stock;
+  };
   auto clear = [&] { const float z[4] = {}; for (auto& t : tg) { ctx->ClearRenderTargetView(t.rtv.Get(), z); ctx->ClearDepthStencilView(t.dsv.Get(), D3D11_CLEAR_DEPTH, 0, 0); } };
 
   // ---- identity, every arm against stock
@@ -382,18 +550,34 @@ int main(int argc, char** argv) {
     }
     printf("; survivors %.2f %%; pool %.1f MB, survivor indices %.1f MB (worst case %.1f MB)\n", 100 * sv / pooledTris, m.poolMB, m.outMB, maxT * 12.0 / 1048576);
   }
+  const char* inN[3] = {"swap", "lazy", "kept"};
+  for (int a = 0; a < 3; ++a) {
+    clear(); printf("%-4s", inN[a]); swapped = notSwapped = 0;
+    for (int v = 0; v < 2; ++v) {
+      inPlace(v, a > 0, a > 1);
+      auto c = readTex(tg[v].c.Get(), tg[v].cs.Get()), d = readTex(tg[v].d.Get(), tg[v].ds.Get()); size_t dc = 0, dz = 0;
+      for (size_t i = 0; i < c.size(); ++i) { dc += c[i] != rc[v][i]; dz += d[i] != rd[v][i]; }
+      same = same && !dc && !dz; printf("  view %d: colour %zu, depth %zu px differ", v, dc, dz);
+    }
+    printf("; draws changed in place %zu, left stock %zu, hooks lost %zu\n", swapped, notSwapped, lost);
+  }
   printf("identity: %s\npool: %u triangles in %u groups, up to %u groups a view; %.2f M vertices with the next LOD\n", same ? "bit-identical in every arm" : "DIFFERENT", nt, ng, maxG, nv / 1e6);
   // the same check from other cameras: moved, shifted by fractions of a pixel, zoomed, with another morph centre
   uint8_t k10[2][224], k11[2][784]; memcpy(k10, cb10, sizeof k10); memcpy(k11, cb11, sizeof k11);
   std::mt19937 cr(5); auto rnd = [&](float a, float b) { return a + (b - a) * (float)(cr() % 100001) / 100000.f; };
   auto upload = [&] { for (int v = 0; v < 2; ++v) { ctx->UpdateSubresource(b10[v].Get(), 0, nullptr, cb10[v], 0, 0); ctx->UpdateSubresource(b11[v].Get(), 0, nullptr, cb11[v], 0, 0); } };
+  std::vector<std::array<float, 3>> kT(draws.size()); for (size_t i = 0; i < draws.size(); ++i) for (int k = 0; k < 3; ++k) kT[i][k] = F(draws[i].cb0, 7 + k, 3);
   size_t bad = 0, imgs = 0; double cover = 0;
   for (int c = 0; c < cams; ++c) {
     const float mv3[3] = {rnd(-400, 400), rnd(-20, 400), rnd(-400, 400)}, sx = rnd(-200, 200) * 2 / VW, sy = rnd(-200, 200) * 2 / VH, zm = rnd(.5f, 3), lx = rnd(-3000, 3000), lz = rnd(-3000, 3000);
+    // every other camera: the same view of a world moved far away, up too (the coordinates round more coarsely)
+    const float S[3] = {c & 1 ? 65536.f * (float)(cr() % 9) - 262144.f : 0, c & 1 ? 8192.f * (float)(1 << (cr() % 6)) : 0, c & 1 ? 65536.f * (float)(cr() % 9) - 262144.f : 0};
+    for (size_t i = 0; i < draws.size(); ++i) for (int k = 0; k < 3; ++k) { float t = kT[i][k] + S[k]; memcpy(draws[i].cb0 + (7 + k) * 16 + 12, &t, 4); }
     memcpy(cb10, k10, sizeof k10); memcpy(cb11, k11, sizeof k11);
     for (int v = 0; v < 2; ++v) {
       float* m = (float*)(cb11[v] + 320); float* z = (float*)(cb10[v] + 144);   // rows X, Y, Z, W; morph centre
-      for (int i = 0; i < 4; ++i) for (int k = 0; k < 3; ++k) m[i * 4 + 3] -= m[i * 4 + k] * mv3[k];
+      for (int i = 0; i < 4; ++i) for (int k = 0; k < 3; ++k) m[i * 4 + 3] -= m[i * 4 + k] * (mv3[k] + S[k]);
+      for (int k = 0; k < 3; ++k) z[k] += S[k];
       for (int k = 0; k < 4; ++k) { m[k] = m[k] * zm + sx * m[12 + k]; m[4 + k] = m[4 + k] * zm + sy * m[12 + k]; }
       z[0] += lx; z[2] += lz;
     }
@@ -402,7 +586,8 @@ int main(int argc, char** argv) {
     for (auto& m : M) { clear(); for (int v = 0; v < 2; ++v) { cullView(m, v, true); ++imgs; bad += readTex(tg[v].c.Get(), tg[v].cs.Get()) != rc[v] || readTex(tg[v].d.Get(), tg[v].ds.Get()) != rd[v]; } }
   }
   memcpy(cb10, k10, sizeof k10); memcpy(cb11, k11, sizeof k11); upload();
-  if (cams) printf("other cameras: %d, %zu images compared, %zu differ; mean terrain cover %.0f %%\n", cams, imgs, bad, 50 * cover / cams);
+  for (size_t i = 0; i < draws.size(); ++i) for (int k = 0; k < 3; ++k) memcpy(draws[i].cb0 + (7 + k) * 16 + 12, &kT[i][k], 4);
+  if (cams) printf("other cameras: %d, %zu images compared, %zu differ (every other camera in a world moved by up to 262 km); mean terrain cover %.0f %%\n", cams, imgs, bad, 50 * cover / cams);
   if (!same || bad) return 10;
   if (verifyOnly) return 0;
 
@@ -411,6 +596,7 @@ int main(int argc, char** argv) {
   std::vector<Arm> A; auto st = [&] { stockView(0); stockView(1); };
   A.push_back({"stock", st}); A.push_back({"stockB", st});
   for (auto& m : M) A.push_back({m.name, [&, p = &m] { cullView(*p, 0, true); cullView(*p, 1, true); }});
+  for (int a = 0; a < 3; ++a) A.push_back({inN[a], [&, a] { inPlace(0, a > 0, a > 1); inPlace(1, a > 0, a > 1); }});
   for (auto& m : M) A.push_back({m.name + "-cs", [&, p = &m] { cullView(*p, 0, false); cullView(*p, 1, false); }});
   ComPtr<ID3D11Query> dj, ev; D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}; HR(dev->CreateQuery(&qd, &dj));
   qd.Query = D3D11_QUERY_EVENT; HR(dev->CreateQuery(&qd, &ev)); qd.Query = D3D11_QUERY_TIMESTAMP;
@@ -434,7 +620,7 @@ int main(int argc, char** argv) {
   // twice: caches warm, and after 256 MB of other memory was walked (DCS does much other work between its two views' passes)
   std::vector<uint64_t> junk(32u << 20, 1); uint64_t sink = 0;
   for (int cold = 0; cold < 2; ++cold) {
-    std::vector<std::vector<double>> cp(6); std::vector<size_t> co(6); std::iota(co.begin(), co.end(), (size_t)0); const int n = cold ? cpuReps / 2 : cpuReps;
+    const size_t nc = 9; std::vector<std::vector<double>> cp(nc); std::vector<size_t> co(nc); std::iota(co.begin(), co.end(), (size_t)0); const int n = cold ? cpuReps / 2 : cpuReps;
     for (int r = -50; r < n; ++r) {
       std::shuffle(co.begin(), co.end(), rng);
       for (size_t i : co) {
@@ -444,8 +630,9 @@ int main(int argc, char** argv) {
       }
     }
     printf("calling thread, both views (recording, uploads, dispatches, replay), %s caches, %d rounds\n", cold ? "cold" : "warm", n);
-    for (size_t i = 0; i < 6; ++i) { double m, l, h; paired(cp[i], cp[0], m, l, h); printf("%-8s %8.4f %8.4f %8.4f   added %+.4f [%+.4f, %+.4f] ms\n", A[i].n.c_str(), pct(cp[i], .5), pct(cp[i], .1), pct(cp[i], .9), m, l, h); }
+    for (size_t i = 0; i < nc; ++i) { double m, l, h; paired(cp[i], cp[0], m, l, h); printf("%-8s %8.4f %8.4f %8.4f   added %+.4f [%+.4f, %+.4f] ms\n", A[i].n.c_str(), pct(cp[i], .5), pct(cp[i], .1), pct(cp[i], .9), m, l, h); }
   }
+  if (lost) printf("hooks lost %zu times\n", lost);
   if (sink == 42) printf(" ");
   return 0;
 }

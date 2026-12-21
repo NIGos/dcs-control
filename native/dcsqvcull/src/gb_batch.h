@@ -121,6 +121,8 @@ std::atomic<ObsFn> g_obs{nullptr};
 // R123 (focus_twin.h, [Model] FocusTwin): a second observer around the whole execution, outermost; nullptr unless
 // the focus twin is installed (then Hook is exactly as before plus this call before and after).
 std::atomic<ObsFn> g_obs2{nullptr};
+// The compute cull's observer (compute_cull_observe.h, [D3D] ComputeCull): outside the other two; nullptr unless it is on.
+std::atomic<ObsFn> g_obs3{nullptr};
 
 void __fastcall HookBody(void* pass, void* ctx) {
   const ObsFn obs = g_obs.load(std::memory_order_acquire);
@@ -136,12 +138,19 @@ void __fastcall HookBody(void* pass, void* ctx) {
     g_orig(pass, ctx);
   obs(pass, ctx, false);
 }
-void __fastcall Hook(void* pass, void* ctx) {
+void __fastcall HookTwin(void* pass, void* ctx) {
   const ObsFn obs2 = g_obs2.load(std::memory_order_acquire);
   if (!obs2) return HookBody(pass, ctx);
   obs2(pass, ctx, true);
   HookBody(pass, ctx);
   obs2(pass, ctx, false);
+}
+void __fastcall Hook(void* pass, void* ctx) {
+  const ObsFn obs3 = g_obs3.load(std::memory_order_acquire);
+  if (!obs3) return HookTwin(pass, ctx);
+  obs3(pass, ctx, true);
+  HookTwin(pass, ctx);
+  obs3(pass, ctx, false);
 }
 
 // The pass's item vector {begin, end, cap}, or nullptr (empty static vector).

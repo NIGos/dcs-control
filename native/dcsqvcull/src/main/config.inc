@@ -351,6 +351,10 @@ struct Config {
   int treeCull = 0;
   int treeCullCheck = 0;
   int treeCullLogSec = 10;
+  // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
+  // installed; ComputeCullLogSec (2-600, 10).
+  int computeCull = 0;
+  int computeCullLogSec = 10;
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
   // [Log] FrameBudget (0/1, default kFrameBudgetDefault; measure only): the "frame budget:" line after every perf line
