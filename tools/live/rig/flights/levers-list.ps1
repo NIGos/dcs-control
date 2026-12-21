@@ -5,7 +5,8 @@ function Read-Levers([string]$List, [string]$Payload = '') {
   if (-not (Test-Path -LiteralPath $List)) { return [pscustomobject]@{ name = '(the list)'; scene = ''; why = "$List is not there" } }
   try { $j = Get-Content -LiteralPath $List -Raw | ConvertFrom-Json } catch { return [pscustomobject]@{ name = '(the list)'; scene = ''; why = "$List cannot be read: $($_.Exception.Message)" } }
   $hay = $(if ($Payload -and (Test-Path -LiteralPath $Payload)) { [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($Payload)) } else { '' })
-  $seen = @{}; $n = 0
+  $seen = @{}; $n = 0; $culls = @{}   # scenes with an entry on the compute cull
+  foreach ($e in @($j.levers)) { if (@(@($e.on.PSObject.Properties.Name) + @($e.start.PSObject.Properties.Name)) -contains 'D3D/ComputeCull') { $culls[[string]$e.scene] = $true } }
   foreach ($e in @($j.levers)) {
     $n++; $why = @(); $name = [string]$e.name
     if ($name -notmatch '^[A-Za-z]\w{0,30}$') { $why += "'$name' is no name (letters, digits, _)"; $name = "entry $n" }
@@ -14,6 +15,8 @@ function Read-Levers([string]$List, [string]$Payload = '') {
     $off = @($e.off.PSObject.Properties | Where-Object { $_ }); $on = @($e.on.PSObject.Properties | Where-Object { $_ }); $start = @($e.start.PSObject.Properties | Where-Object { $_ })
     if (-not $on.Count -or (@($off.Name | Sort-Object) -join ' ') -ne (@($on.Name | Sort-Object) -join ' ')) { $why += 'off and on must name the same keys' }
     elseif (-not @($on | Where-Object { [string]$_.Value -ne [string]$e.off.($_.Name) }).Count) { $why += 'off and on are the same' }
+    if (@($on.Name) -contains 'D3D/ComputeCull' -and -not ([string]$e.start.'D3D/ComputeCull' -match '^[123]$')) { $why += 'D3D/ComputeCull must be on when DCS starts (start: 1, 2 or 3): the terrain shaders are known only then' }
+    if (@(@($on.Name) + @($start.Name)) -like 'D3D/StereoTerrain*' -and $culls[[string]$e.scene]) { $why += 'the compute cull is in the same start: the stereo prototype stands aside for it' }
     foreach ($p in $off + $on + $start) {
       if ($p.Name -notmatch '^\w+/\w+$') { $why += "'$($p.Name)' is not Section/Key" } elseif ([string]$p.Value -notmatch '^[\w.+-]+$') { $why += "$($p.Name): value '$($p.Value)'" }
       elseif ($hay -and -not $hay.Contains((@(($p.Name -split '/')[1].ToCharArray()) -join "`0") + "`0", [StringComparison]::Ordinal)) { $why += "the package does not know the key $($p.Name)" }
