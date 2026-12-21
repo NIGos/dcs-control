@@ -39,6 +39,7 @@ had 1.5 ms and none. The key-0 offset was 0.48 ms on the mean there, so a valid 
 
 AMENDMENT 2026-12-21, second (before the next flight; no limit or rule changes): the start runs with `[diagnostics] vram_registry=1` and stands for the 0 side of
 readout_fgring.py (OFXR 0258). The registry writes about ten lines every 10 s and wraps the making of runtime swapchains, the same in the blocks of both values.
+Behind the last block (this reader does not look there) lie the blocks of `presenter_priority` (0262, readout_fgprio.py) and the trees' rider.
 
 The starts (fly-r12-fgoffset.ps1): F-4E on the ramp, the pilot profile at fixed 2X (the key pressed once from Auto), HoldPose.
   'fgn'  DLSS 5 on: the deciding start (2026-12-15: the frame's own time over two slots in 85 % of the releases)
