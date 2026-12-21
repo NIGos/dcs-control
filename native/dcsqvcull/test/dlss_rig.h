@@ -20,9 +20,31 @@ struct Rig {
   ID3D11DeviceContext* c = nullptr;
 };
 inline Rig g_rig;
+// QV_DLSS_VALIDATE_HW=1 (Q26, opt-in; unset or 0 = WARP, as always): the rig's device on the default hardware adapter
+// instead, so a result the tests read on WARP (dlss_validate_test.h's "OM target unbound in N of M") can be read once
+// on the real GPU. Run it with DCS closed and nothing else heavy on the GPU (QV_DLSS_VALIDATE_ONLY=1 keeps it short).
+// No fallback: when no hardware device can be made the open fails, so the run never reads WARP under a hardware label.
+inline bool RigHardware() {
+  const char* v = getenv("QV_DLSS_VALIDATE_HW");
+  return v && *v && *v != '0';
+}
+inline const char* RigDeviceName() { return RigHardware() ? "hardware" : "WARP"; }
 inline bool OpenWarp() {
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr, &g_rig.c));
+  const bool hw = RigHardware();
+  if (FAILED(D3D11CreateDevice(nullptr, hw ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1,
+                               D3D11_SDK_VERSION, &g_rig.dev, nullptr, &g_rig.c)))
+    return false;
+  if (hw) {  // which GPU the run read (once per open)
+    IDXGIDevice* xd = nullptr;
+    IDXGIAdapter* ad = nullptr;
+    DXGI_ADAPTER_DESC desc{};
+    if (SUCCEEDED(g_rig.dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&xd))) &&
+        SUCCEEDED(xd->GetAdapter(&ad)) && SUCCEEDED(ad->GetDesc(&desc)))
+      printf("  dlss rig: hardware device (QV_DLSS_VALIDATE_HW): %ls, vendor 0x%04x\n", desc.Description, desc.VendorId);
+    Rel(ad), Rel(xd);
+  }
+  return true;
 }
 inline void CloseWarp() { Rel(g_rig.c), Rel(g_rig.dev); }
 

@@ -14,21 +14,21 @@ hold is counted from that much earlier. The told time is counted from the slot t
 (triple_owed_anchor). What is owed is dropped with the slot it belongs to: given back, a scene change, a new presenter,
 a live 2X/3X switch, the key switched off. An application that cannot make it up waits for nothing, as before.
 
-Off by default: only with `[ofxr] triple_depth_keep=1`, live (live_settings 250), off SteamVR. Records
+Off by default: only with `[ofxr] triple_depth_keep=1`, live (live_settings 1257), off SteamVR. Records
 presenter_transition 808. Not flown.
 
 Tests: the rules alone; five minutes of 3X on logged frames through TripleDepth itself, with and without the key; the
 live key; on WARP the steady 3X case with the key, and with every 40th hold waking late with the key and without it.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index b5b70da..c60a6a9 100644
+index 0532a08..1ce39b9 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2202,6 +2202,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+@@ -2214,6 +2214,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_deep.cmake")
              set_tests_properties(xrfg_layer_triple_deep_${deep_case} PROPERTIES TIMEOUT 120)
          endforeach()
-+        # DCS Control (0250): the steady case with `triple_depth_keep=1`, and
++        # DCS Control (0257): the steady case with `triple_depth_keep=1`, and
 +        # with every 40th hold waking a slot late (XRFG_TEST_HOLD_WAKE_LATE)
 +        # with the key and without it: with it the depth holds.
 +        foreach(keep_case plain late late_off)
@@ -47,7 +47,7 @@ index b5b70da..c60a6a9 100644
          # DCS VR Control (0009): light -> heavy -> a mission load -> light, as
          # the live flight of 2026-10-05 23:22: in 3X with the deeper pipeline
          # (every slot fresh in each phase, a third slot for the heavy one,
-@@ -2637,6 +2653,9 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
+@@ -2649,6 +2665,9 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
          xrfg_layer_triple_deep_steady
          xrfg_layer_triple_deep_jitter
          xrfg_layer_triple_deep_quad
@@ -58,14 +58,14 @@ index b5b70da..c60a6a9 100644
          xrfg_layer_late_skip_on
          xrfg_layer_late_skip_off
 diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
-index b81c0e6..8f9d19d 100644
+index 404fea9..450f20d 100644
 --- a/include/xrfg/bridge_flight_logger.hpp
 +++ b/include/xrfg/bridge_flight_logger.hpp
 @@ -168,6 +168,11 @@ enum class BridgeFlightOperation : std::uint32_t {
      // by, 0 the cadence changed or the lead took over, 2 the key was switched
      // live. None is written when a new presenter starts (open then).
      // Only with `[ofxr] release_offset_unfit=1`.
-+    // DCS Control (0250): 808, a fixed 3X release came late and the slots it
++    // DCS Control (0257): 808, a fixed 3X release came late and the slots it
 +    // came late by stay owed (xrfg::latency::triple_hold_owed), at most one
 +    // record a second: a the slots owed, b the slots of depth taken, c the
 +    // releases with any owed since the last record. Only with `[ofxr]
@@ -77,21 +77,21 @@ index b81c0e6..8f9d19d 100644
      //     and taken in live: a= the new value (0 or 1), b= the old. Each
      //     session follows it at its next 2X release; switched off, the
      //     offset it kept is slept again (presenter_transition 807, b 2).
-+    //   result=250 (DCS Control 0250), `[ofxr] triple_depth_keep` changed and
++    //   result=1257 (DCS Control 0257), `[ofxr] triple_depth_keep` changed and
 +    //     taken in live: a= the new value (0 or 1), b= the old. Each session
 +    //     follows it at its next release.
      //   result=5 (DCS Control 0123), what one synthesizer composes with, each
      //     time that is set: a= the quality keys it holds (bits 0-7,
      //     kFgQuality*), why (16-23: 1 made, 2 a quality key set live without
 diff --git a/include/xrfg/embedded_control.hpp b/include/xrfg/embedded_control.hpp
-index 288342f..23be431 100644
+index 1e49ef9..d99c935 100644
 --- a/include/xrfg/embedded_control.hpp
 +++ b/include/xrfg/embedded_control.hpp
-@@ -119,6 +119,10 @@ int exchange_live_reset_prime_private(int value) noexcept;
+@@ -126,6 +126,10 @@ int exchange_live_reset_prime_private(int value) noexcept;
  // follows it at its next 2X release.
  [[nodiscard]] int live_release_offset_unfit() noexcept;
  
-+// DCS Control (0250): `[ofxr] triple_depth_keep`, the same way. Each session
++// DCS Control (0257): `[ofxr] triple_depth_keep`, the same way. Each session
 +// follows it at its next release.
 +[[nodiscard]] int live_triple_depth_keep() noexcept;
 +
@@ -99,14 +99,14 @@ index 288342f..23be431 100644
  // (bit 1) as the live watcher last read them (each 1 only when the key reads
  // non-zero, as the session's start read them; the slots bit as written, the
 diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
-index 5f6897d..f0b10fd 100644
+index 5f6897d..9e1157f 100644
 --- a/include/xrfg/implicit_layer.hpp
 +++ b/include/xrfg/implicit_layer.hpp
 @@ -280,6 +280,13 @@ struct ConfiguredNvidiaOptions {
  [[nodiscard]] bool read_release_offset_unfit(
      const std::filesystem::path& module_directory) noexcept;
  
-+// DCS Control (0250). `[ofxr] triple_depth_keep`: in fixed 3X with the deeper
++// DCS Control (0257). `[ofxr] triple_depth_keep`: in fixed 3X with the deeper
 +// pipeline, off SteamVR, a release that came a slot late does not cost a slot
 +// of the depth for good (xrfg::latency::triple_hold_owed). Off unless set to
 +// 1. Taken in live (embedded::live_triple_depth_keep).
@@ -117,14 +117,14 @@ index 5f6897d..f0b10fd 100644
  // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
  // session.
 diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
-index c267a25..dd23443 100644
+index c267a25..074718f 100644
 --- a/include/xrfg/latency_control.hpp
 +++ b/include/xrfg/latency_control.hpp
 @@ -1129,6 +1129,36 @@ struct TripleDepth {
      }
  };
  
-+// DCS Control (0250): the once-per-frame hold of fixed 3X with the deeper
++// DCS Control (0257): the once-per-frame hold of fixed 3X with the deeper
 +// pipeline, and the depth TripleDepth took.
 +//
 +// The hold ends when the presenter has counted the frame's own slots since
@@ -158,43 +158,43 @@ index c267a25..dd23443 100644
  // DCS VR Control (0009): a scene change.
  //
 diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
-index dde2636..46ebf39 100644
+index 654751d..bfedc2a 100644
 --- a/src/common/embedded_control.cpp
 +++ b/src/common/embedded_control.cpp
-@@ -213,7 +213,9 @@ std::atomic<int> g_live_foveated_single_layer{-1};
+@@ -215,7 +215,9 @@ std::atomic<int> g_live_foveated_single_layer{-1};
  
  int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
  std::atomic<int> g_live_release_offset_unfit{-1}; // DCS Control (0237)
-+std::atomic<int> g_live_triple_depth_keep{-1}; // DCS Control (0250)
++std::atomic<int> g_live_triple_depth_keep{-1}; // DCS Control (0257)
  int live_release_offset_unfit() noexcept { return g_live_release_offset_unfit.load(std::memory_order_acquire); } // 0237
-+int live_triple_depth_keep() noexcept { return g_live_triple_depth_keep.load(std::memory_order_acquire); } // 0250
++int live_triple_depth_keep() noexcept { return g_live_triple_depth_keep.load(std::memory_order_acquire); } // 0257
  int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
- int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
- int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
-@@ -513,6 +515,18 @@ struct LiveIniWatcher::Impl {
+ int live_prime_busy_wait_us() noexcept { return g_live_prime_busy_wait_us.load(std::memory_order_acquire); } // 0256
+ int live_cold_busy_wait_us() noexcept { return g_live_cold_busy_wait_us.load(std::memory_order_acquire); } // 0256
+@@ -531,6 +533,18 @@ struct LiveIniWatcher::Impl {
                          static_cast<std::uint64_t>(unfit), static_cast<std::uint64_t>(unfit_before), 0);
                  }
              }
-+            // DCS Control (0250): triple_depth_keep, the same way:
-+            // live_settings result=250.
++            // DCS Control (0257): triple_depth_keep, the same way:
++            // live_settings result=1257.
 +            {
 +                const int keep =
 +                    GetPrivateProfileIntW(L"ofxr", L"triple_depth_keep", 0, ini.c_str()) != 0 ? 1 : 0;
 +                const int keep_before =
 +                    g_live_triple_depth_keep.exchange(keep, std::memory_order_acq_rel);
 +                if (keep_before >= 0 && keep_before != keep) {
-+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 250,
++                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 1257,
 +                        static_cast<std::uint64_t>(keep), static_cast<std::uint64_t>(keep_before), 0);
 +                }
 +            }
              if (!baseline_known) {
                  baseline = values.start_only;
                  baseline_known = true;
-@@ -602,6 +616,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveReleaseOffsetUnfitV1() noexcept {
+@@ -620,6 +634,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveReleaseOffsetUnfitV1() noexcept {
      return xrfg::embedded::live_release_offset_unfit();
  }
  
-+// DCS Control (0250): private, for the live-ini test: triple_depth_keep, the
++// DCS Control (0257): private, for the live-ini test: triple_depth_keep, the
 +// same way.
 +extern "C" __declspec(dllexport) int OFXR_LiveTripleDepthKeepV1() noexcept {
 +    return xrfg::embedded::live_triple_depth_keep();
@@ -204,14 +204,14 @@ index dde2636..46ebf39 100644
  // the live watcher last read them (-1 none; bit 0 free_cadence, bit 1
  // free_cadence_slots).
 diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
-index 4a4860a..9264e81 100644
+index 4a4860a..6bbe873 100644
 --- a/src/common/implicit_layer.cpp
 +++ b/src/common/implicit_layer.cpp
 @@ -430,6 +430,12 @@ bool read_release_offset_unfit(
      return read_ofxr_switch(module_directory, L"release_offset_unfit", false);
  }
  
-+// DCS Control (0250).
++// DCS Control (0257).
 +bool read_triple_depth_keep(
 +    const std::filesystem::path& module_directory) noexcept {
 +    return read_ofxr_switch(module_directory, L"triple_depth_keep", false);
@@ -221,14 +221,14 @@ index 4a4860a..9264e81 100644
      return read_ofxr_switch(module_directory, L"diag_vram", false);
  }
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index 58ef2b0..1e9e3b7 100644
+index f56d2b6..cd7594c 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
-@@ -2018,6 +2018,20 @@ struct SessionState {
+@@ -2025,6 +2025,20 @@ struct SessionState {
      // While it is closed application_release_offset is kept and not slept.
      bool release_offset_unfit_enabled{};
      xrfg::latency::ReleaseOffsetUnfit release_offset_unfit;
-+    // DCS Control (0250): `[ofxr] triple_depth_keep`, read at the session's
++    // DCS Control (0257): `[ofxr] triple_depth_keep`, read at the session's
 +    // creation and followed live; guarded by presenter_mutex. The rest: for
 +    // record 808. `test_hold_wake_late`: tests only
 +    // (XRFG_TEST_HOLD_WAKE_LATE=<n> set when the session is created): every
@@ -245,11 +245,11 @@ index 58ef2b0..1e9e3b7 100644
      std::uint32_t release_offset_refused_logged{};
      std::chrono::steady_clock::time_point release_offset_refused_at{};
      struct LeaderHandOver {
-@@ -8326,6 +8340,18 @@ XrResult layer_create_session_impl(
+@@ -8333,6 +8347,18 @@ XrResult layer_create_session_impl(
      // DCS Control (0237): see SessionState::release_offset_unfit_enabled.
      state->release_offset_unfit_enabled = state->release_offset_guard_enabled &&
          xrfg::implicit_layer::read_release_offset_unfit(current_layer_directory());
-+    // DCS Control (0250): see SessionState::triple_depth_keep_enabled.
++    // DCS Control (0257): see SessionState::triple_depth_keep_enabled.
 +    state->triple_depth_keep_enabled = !dispatch->steamvr_runtime &&
 +        xrfg::implicit_layer::read_triple_depth_keep(current_layer_directory());
 +    {
@@ -264,19 +264,19 @@ index 58ef2b0..1e9e3b7 100644
      // DCS Control (0079): see SessionState::cadence_accountable_enabled and
      // test_leader_unwritten.
      state->test_leader_unwritten =
-@@ -16082,6 +16108,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
+@@ -16100,6 +16126,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
          // wait of this one straight away or never.
          state->presenter_frame_serial = 0;
          state->application_served_serial = 0;
-+        state->triple_owed = 0; // DCS Control (0250)
++        state->triple_owed = 0; // DCS Control (0257)
          state->release_rephase_anchor = false; // DCS Control (0079)
          state->release_offset_unfit = {}; // DCS Control (0237)
          // DCS Control (0090): the run of first synthetics handed over late
-@@ -16324,6 +16351,29 @@ void stop_continuous_presenter(
+@@ -16342,6 +16369,29 @@ void stop_continuous_presenter(
                  rephase_turn = 1;
              }
          }
-+        // DCS Control (0250): the key as it is now, and what earlier releases
++        // DCS Control (0257): the key as it is now, and what earlier releases
 +        // left owed, no more than the depth still holds: nothing with the key
 +        // switched off, after a slot was given back that slot less.
 +        if (const int live = xrfg::embedded::live_triple_depth_keep();
@@ -293,7 +293,7 @@ index 58ef2b0..1e9e3b7 100644
 +            state->application_served_serial += state->triple_owed - allowed;
 +            state->triple_owed = allowed;
 +        }
-+        // DCS Control (0250): tests only; see test_hold_wake_late.
++        // DCS Control (0257): tests only; see test_hold_wake_late.
 +        const bool test_wake_late = state->test_hold_wake_late != 0 &&
 +            state->triple_depth.active &&
 +            state->presenter_frame_serial <
@@ -302,11 +302,11 @@ index 58ef2b0..1e9e3b7 100644
          // DCS Control (0029): bounded; past the bound the application goes
          // on (see xrfg::latency::GenerationStall).
          bool stall_tripped = false;
-@@ -16367,6 +16417,17 @@ void stop_continuous_presenter(
+@@ -16385,6 +16435,17 @@ void stop_continuous_presenter(
              state->presenter_stop_requested) {
              return false;
          }
-+        if (test_wake_late) { // DCS Control (0250)
++        if (test_wake_late) { // DCS Control (0257)
 +            const std::uint64_t woken = state->presenter_frame_serial;
 +            bool late_tripped = false;
 +            static_cast<void>(wait_presenter_bounded(*state, lock, [&] {
@@ -320,12 +320,12 @@ index 58ef2b0..1e9e3b7 100644
          // DCS Control (0079): the re-phase is used, and the run of late
          // first synthetics starts over on the frames that feel it. It moved
          // the release only where the hold ended exactly one presenter frame
-@@ -16399,7 +16460,22 @@ void stop_continuous_presenter(
+@@ -16417,7 +16478,22 @@ void stop_continuous_presenter(
              reached > served + kPresenterFramesPerPair
              ? reached - served - kPresenterFramesPerPair
              : 0;
 -        state->application_served_serial = reached;
-+        // DCS Control (0250): the slots this release came late by stay owed,
++        // DCS Control (0257): the slots this release came late by stay owed,
 +        // up to the depth taken (xrfg::latency::triple_hold_owed); zero
 +        // without `[ofxr] triple_depth_keep`, and everything as before.
 +        const std::uint64_t owed = xrfg::latency::triple_hold_owed(
@@ -344,11 +344,11 @@ index 58ef2b0..1e9e3b7 100644
          if (state->presenter_frame_state_valid) {
              // DCS Control (0078): the frame lands where it would have
              // without the lead (the queue is first in, first out), which is
-@@ -16422,6 +16498,16 @@ void stop_continuous_presenter(
+@@ -16440,6 +16516,16 @@ void stop_continuous_presenter(
                      state->application_release_display_time,
                      state->presenter_display_period);
              }
-+            // DCS Control (0250): the frame lands in the slots it would have
++            // DCS Control (0257): the frame lands in the slots it would have
 +            // had the release come in time, so its told time is counted from
 +            // there.
 +            if (owed != 0) {
@@ -361,11 +361,11 @@ index 58ef2b0..1e9e3b7 100644
              state->application_release_serial = state->presenter_frame_serial;
              // DCS Control (0032): and how long this hold lasts.
              state->application_release_frames =
-@@ -16683,6 +16769,11 @@ void stop_continuous_presenter(
+@@ -16701,6 +16787,11 @@ void stop_continuous_presenter(
                  closed ? unfit_count : unfit_why,
                  closed ? static_cast<std::uint64_t>(unfit_own_us) : 0U);
          }
-+        if (owed_releases != 0) { // DCS Control (0250)
++        if (owed_releases != 0) { // DCS Control (0257)
 +            xrfg::bridge_flight_logger().event(
 +                xrfg::BridgeFlightOperation::presenter_transition,
 +                808, owed, owed_of, owed_releases);
@@ -373,33 +373,33 @@ index 58ef2b0..1e9e3b7 100644
          // DCS Control (0079): result=802: this hold waited one presenter
          // frame less (ReleaseRephase). a the first synthetics handed over
          // late in a row before it, b the frame's cadence, c the release
-@@ -21243,6 +21334,9 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
+@@ -21315,6 +21406,9 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
              std::scoped_lock lock(state->presenter_mutex);
              multiplier = state->frames_per_application_frame;
              slots_before = state->triple_depth.slots;
-+            // DCS Control (0250): the old scene's depth is gone, and with it
++            // DCS Control (0257): the old scene's depth is gone, and with it
 +            // what was owed of it.
 +            state->application_served_serial += std::exchange(state->triple_owed, 0U);
              skip_was_on = state->late_skip.active();
              state->triple_depth.arm(state->deep_pipeline, multiplier);
              reset_triple_state_locked(*state);
-@@ -21815,6 +21909,7 @@ void apply_live_frame_multiplier(
+@@ -21887,6 +21981,7 @@ void apply_live_frame_multiplier(
                  display_period);
              // The once-per-frame hold counts from here in the new shape.
              state->application_served_serial = state->presenter_frame_serial;
-+            state->triple_owed = 0; // DCS Control (0250)
++            state->triple_owed = 0; // DCS Control (0257)
              state->release_rephase_anchor = false; // DCS Control (0079)
              state->application_release_display_time = 0;
              // DCS Control (0032): and adaptive cadence's told time.
 diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
-index 09e13f4..308bfe2 100644
+index 09e13f4..118d959 100644
 --- a/tests/latency_control_tests.cpp
 +++ b/tests/latency_control_tests.cpp
 @@ -2036,6 +2036,175 @@ struct DepthFeed {
      }
  };
  
-+// DCS Control (0250): triple_hold_owed.
++// DCS Control (0257): triple_hold_owed.
 +void triple_hold_owed_tests() {
 +    using xrfg::latency::triple_hold_owed;
 +    require(triple_hold_owed(true, 2, 0) == 0, "owed: nothing late, nothing owed");
@@ -415,7 +415,7 @@ index 09e13f4..308bfe2 100644
 +    require(triple_hold_owed(false, 4, 3) == 0, "owed: nothing outside fixed 3X's deeper pipeline");
 +}
 +
-+// DCS Control (0250): fixed 3X at 90 Hz on logged frames: a rig run of
++// DCS Control (0257): fixed 3X at 90 Hz on logged frames: a rig run of
 +// 2026-12-09 (96 frames in a row, tenths of a millisecond: the application's
 +// own time from its release to its hand-over, and from there to the written
 +// output). The presenter's slots, its queue, the hold's count and the depth
@@ -575,20 +575,20 @@ index 09e13f4..308bfe2 100644
          cadence_deep_panel_tests(); // DCS Control (0241)
          release_offset_unfit_tests(); // DCS Control (0237)
          release_offset_unfit_model_tests(); // DCS Control (0237)
-+        triple_hold_owed_tests(); // DCS Control (0250)
-+        triple_hold_model_tests(); // DCS Control (0250)
++        triple_hold_owed_tests(); // DCS Control (0257)
++        triple_hold_model_tests(); // DCS Control (0257)
          std::cout << "Latency control tests passed\n";
          return 0;
      } catch (const std::exception& error) {
 diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
-index 2e624a1..2397718 100644
+index 28aaf66..99cb5ab 100644
 --- a/tests/layer_call_chain.cpp
 +++ b/tests/layer_call_chain.cpp
-@@ -8311,6 +8311,44 @@ int call_chain_main(int argc, char** argv) {
+@@ -8317,6 +8317,44 @@ int call_chain_main(int argc, char** argv) {
                  empty_mid <= 1 && repeats_steady == 0 && real_steady >= 200 &&
                  synthetic_steady + 2 >= 2 * real_steady &&
                  g_waited_display_times.empty() && !g_begun_display_time;
-+            // DCS Control (0250): the told times of the steady real frames
++            // DCS Control (0257): the told times of the steady real frames
 +            // step by the frame's three slots, a late release or not. The
 +            // runtime's own prediction may jitter by less than half a slot.
 +            std::size_t told_steps = 0;
@@ -620,7 +620,7 @@ index 2e624a1..2397718 100644
 +                valid = valid && told_steps >= 200 && told_uneven * 50 <= told_steps;
 +            }
 +            if (GetEnvironmentVariableW(L"XRFG_TEST_TRIPLE_DEEP_REPORT", nullptr, 0) != 0) {
-+                // DCS Control (0250): the depth is lost on purpose; the
++                // DCS Control (0257): the depth is lost on purpose; the
 +                // flight log is what is judged.
 +                valid = sequence_succeeded && teardown_succeeded &&
 +                    presenter_seen && violations == 0 && unordered == 0 &&
@@ -630,19 +630,19 @@ index 2e624a1..2397718 100644
                  // 0008: no depth can be taken, so the shallow pipeline's late
                  // first synthetics are expected; what is checked is that it
 diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
-index 75fa67b..147d7fd 100644
+index 75fa67b..afefb74 100644
 --- a/tests/layer_manual_disarm_tests.cpp
 +++ b/tests/layer_manual_disarm_tests.cpp
 @@ -478,6 +478,27 @@ int main(int argc, char** argv) {
                      replace(live_ini_written);
                      require(unfit_reads(0), "live ini: the key gone, off again (0237)");
                  }
-+                // DCS Control (0250): triple_depth_keep, the same way.
++                // DCS Control (0257): triple_depth_keep, the same way.
 +                {
 +                    using LiveKeep = int (*)();
 +                    const auto live_keep = reinterpret_cast<LiveKeep>(
 +                        GetProcAddress(module, "OFXR_LiveTripleDepthKeepV1"));
-+                    require(live_keep != nullptr, "triple_depth_keep export (0250)");
++                    require(live_keep != nullptr, "triple_depth_keep export (0257)");
 +                    const auto keep_reads = [&](int expected) {
 +                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 +                        while (live_keep() != expected && std::chrono::steady_clock::now() < until) {
@@ -650,26 +650,26 @@ index 75fa67b..147d7fd 100644
 +                        }
 +                        return live_keep() == expected;
 +                    };
-+                    require(keep_reads(0), "live ini: triple_depth_keep is off without the key (0250)");
++                    require(keep_reads(0), "live ini: triple_depth_keep is off without the key (0257)");
 +                    std::string with_keep = live_ini_written;
 +                    with_keep.insert(with_keep.find("[ofxr]\n") + 7, "triple_depth_keep=1\n");
 +                    replace(with_keep);
-+                    require(keep_reads(1), "live ini: triple_depth_keep=1 reads on (0250)");
++                    require(keep_reads(1), "live ini: triple_depth_keep=1 reads on (0257)");
 +                    replace(live_ini_written);
-+                    require(keep_reads(0), "live ini: the key gone, off again (0250)");
++                    require(keep_reads(0), "live ini: the key gone, off again (0257)");
 +                }
                  // DCS Control (0216): the submission trace's switch is the
                  // watcher's too: off with this file, on with the ini key,
                  // back off, on with the flag file next to the layer, back
 diff --git a/tests/layer_triple_deep.cmake b/tests/layer_triple_deep.cmake
-index f742baa..10a9e03 100644
+index f742baa..00b1aac 100644
 --- a/tests/layer_triple_deep.cmake
 +++ b/tests/layer_triple_deep.cmake
 @@ -39,6 +39,22 @@ file(COPY "${LAYER_DLL}" DESTINATION "${WORK_DIR}")
  file(COPY "${TRIPLE_DEEP_INI}" DESTINATION "${WORK_DIR}")
  get_filename_component(triple_deep_ini_name "${TRIPLE_DEEP_INI}" NAME)
  file(RENAME "${WORK_DIR}/${triple_deep_ini_name}" "${WORK_DIR}/ofxr_bridge.ini")
-+# DCS Control (0250): KEEP_CASE plain or late: triple_depth_keep=1; late and
++# DCS Control (0257): KEEP_CASE plain or late: triple_depth_keep=1; late and
 +# late_off: every 40th hold wakes a slot late.
 +if(NOT DEFINED KEEP_CASE)
 +    set(KEEP_CASE "")
@@ -692,7 +692,7 @@ index f742baa..10a9e03 100644
  list(GET flight_logs 0 flight_log)
  file(READ "${flight_log}" contents)
  
-+# DCS Control (0250)
++# DCS Control (0257)
 +string(REGEX MATCHALL "op=presenter_transition result=808 dur_us=0 a=[0-9]+ b=[0-9]+ c=[0-9]+" owed "${contents}")
 +list(LENGTH owed owed_count)
 +if(KEEP_CASE STREQUAL "late" AND owed_count LESS 5)

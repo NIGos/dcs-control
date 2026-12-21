@@ -66,7 +66,7 @@ const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
      "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs "
-     "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify "
+     "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify cascadeCacheNear "
      "threeViewsStripNdc threeViewsIsolate threeViewsKeyVk threeViewsKeyMods splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
      "shadowRecorderNest smallGpuBundle recordersEmulatedLists focusTwinInstancer suiteFocusTwinTapBaseline "
@@ -98,7 +98,7 @@ const NotParts kNotParts[] = {
      "treeCull"},
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
-     "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipMove emptyItemSkipLogSec"},
+     "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipMove emptyItemSkipLogSec"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
@@ -691,6 +691,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // no app key (small payload savings, one set)
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
+    {L"Shadows", L"CascadeCacheNear", kNum, L"0", IV(g_cfg.cascadeCacheNear)},  // no app key (not exact, for measuring)
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},
     {L"Model", L"PlainTriangleCounter", kNum, L"0", IV(g_cfg.triPlain)},
     {L"Model", L"FrameHeapSlabs", kNum, L"0", IV(g_cfg.frameHeapSlabs)},

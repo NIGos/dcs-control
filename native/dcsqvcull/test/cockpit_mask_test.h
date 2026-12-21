@@ -3423,13 +3423,13 @@ void TestPipeline() {
         const Rec d2 = rec();
         // Requested and not wanted any more before it was made (the set's own layout again): discarded.
         const uint64_t dsc0 = cmask::g_buildsDiscarded.load();
-        cmask::g_testBuildDelayMs = 300;
+        cmask::g_testBuildDelayMs = 1500;  // the two frames must fit in: 300 did not always on a loaded PC
         vpCut = 0;
         run(1);  // requested
         vpCut = 4;
         run(1);  // the set's own layout again
         cmask::g_testBuildDelayMs = 0;
-        Sleep(500);
+        Sleep(1900);
         run(2);
         const Rec e = rec();
         Check(cmask::g_buildsDiscarded.load() == dsc0 + 1 && !cmask::g_bPending && sameSet(d2, e, 0) && act(e, 0),

@@ -46,6 +46,20 @@
 // (the later cascade defers its age refresh by one frame when another one
 // refreshed this frame, so the refresh cost is spread).
 //
+// Near form ([Shadows] CascadeCacheNear=1, default 0): with a free head DCS computes the light view a hair differently
+// every frame (round 20261206-0909: 3,393 of 3,434 refusals at most 2e-7 per rotation element, 12 real sun steps of
+// 3e-4), so the bitwise test above refuses nearly every reuse. The near form asks instead how far a point of the held
+// window moves on the map between the light view of the CAPTURE (never the last frame's, so drift adds up) and this
+// frame's (SunShift, exact at the window's corners). It reuses up to 1/256 texel and one D16 step: the grid the
+// rasterizer snaps vertices to and the comparison sampler its positions, so no finer shift can be told apart. On a
+// reuse DCS gets the capture's light view as well as its projection: held and fresh casters and the receivers' matrix
+// all use one and the same sun.
+// NOT EXACT, in either form, and not because of the sun: the terrain item holds casters that MOVE. DCS's cascade
+// vertex shaders animate trees (wind), parts of buildings (varyhouselod5.1: material bit 64 turns, bit 128 swings,
+// by TerrainContext_time) and blendanimation.fx objects. On a reuse their shadows are up to MaxAge - 1 frames old
+// (3 by default; 4 with the frame of grace). The flags are per vertex material, so no draw can be sorted out by its
+// shader. An open defect: this form is for measuring and looking, not for a release.
+//
 // Safety: unknown item classes are drawn every frame (dynamic); a pass whose
 // stored proj is not one of our recent plans, a missing cache or a failed
 // copy draws every caster (DCS's list) with that pass's own P', which is the
@@ -191,6 +205,7 @@ struct Params {
   double zMargin = 0.05;   // the same in z
   double scaleTol = 0.15;  // held texel may be (1 + 2 margin)(1 + scaleTol) times DCS's fresh one
   uint32_t maxAge = 4;     // frames a capture may serve, the capture frame included
+  bool nearSun = false;    // [Shadows] CascadeCacheNear: the light view may differ by less than the map can show
 };
 
 // What a capture holds (render thread writes after a snap; the parse reads).
@@ -216,17 +231,61 @@ struct In {
   bool otherRefreshed;  // an earlier cascade refreshed in this frame
 };
 
-Mode Decide(const Tag& t, const In& in, const Params& p, Reason* why) {
+// The near form's bounds (header): one step of the 8 bits below the texel that D3D11 rasterizers and samplers keep, and
+// one step of DCS's D16 map.
+constexpr double kSunTexels = 1.0 / 256.0, kSunDepthSteps = 1.0;
+struct SunMove {
+  double m[3] = {};                 // largest move of a point of the window along each light axis (m)
+  double texels = 0, depthSteps = 0;
+  bool Below() const { return texels <= kSunTexels && depthSteps <= kSunDepthSteps; }  // false for NaN
+};
+// How far the points of `win` (light space of Vc) move on the map when the light view becomes Vn. Row vectors,
+// l = p R + t with R a rotation: the move p (Rn - Rc) + (tn - tc) is linear in l, so its largest value over the box is
+// at a corner. R's own rounding (1e-7) only shifts p, not the difference.
+SunMove SunShift(const float* Vc, const float* Vn, const Box& win, int size) {
+  SunMove s;
+  const double inf = std::numeric_limits<double>::infinity();
+  for (int r = 0; r < 4; ++r)
+    if (Vc[r * 4 + 3] != Vn[r * 4 + 3]) s.texels = inf;  // no light view of DCS's form
+  if (size <= 0) s.texels = inf;
+  if (s.texels != 0) return s;
+  for (int k = 0; k < 8; ++k) {
+    double l[3], p[3];
+    for (int c = 0; c < 3; ++c) l[c] = ((k >> c) & 1 ? win.hi[c] : win.lo[c]) - Vc[12 + c];
+    for (int r = 0; r < 3; ++r) p[r] = l[0] * Vc[r * 4] + l[1] * Vc[r * 4 + 1] + l[2] * Vc[r * 4 + 2];
+    for (int c = 0; c < 3; ++c) {
+      double d = double(Vn[12 + c]) - Vc[12 + c];
+      for (int r = 0; r < 3; ++r) d += p[r] * (double(Vn[r * 4 + c]) - Vc[r * 4 + c]);
+      d = std::fabs(d);
+      if (!(d <= s.m[c])) s.m[c] = d;  // a NaN stays
+    }
+  }
+  const double tx = s.m[0] * size / Extent(win, 0), ty = s.m[1] * size / Extent(win, 1);
+  s.texels = tx >= ty ? tx : ty;
+  if (std::isnan(tx) || std::isnan(ty)) s.texels = inf;
+  s.depthSteps = s.m[2] * 65535.0 / Extent(win, 2);
+  return s;
+}
+
+Mode Decide(const Tag& t, const In& in, const Params& p, Reason* why, SunMove* sun = nullptr) {
   auto refresh = [&](Reason r) {
     *why = r;
     return kRefresh;
   };
   if (in.forced) return refresh(kRForced);
   if (!t.valid) return refresh(kRNoCache);
-  if (memcmp(t.V, in.V, sizeof(t.V)) != 0) return refresh(kRLight);
+  Box tight = in.tight;
+  if (memcmp(t.V, in.V, sizeof(t.V)) != 0) {
+    if (!p.nearSun) return refresh(kRLight);
+    const SunMove s = SunShift(t.V, in.V, t.win, t.size);
+    if (sun) *sun = s;
+    if (!s.Below()) return refresh(kRLight);
+    // DCS's box is in this frame's light space, the window in the capture's.
+    for (int a = 0; a < 3; ++a) tight.lo[a] -= s.m[a], tight.hi[a] += s.m[a];
+  }
   if (t.size != in.size) return refresh(kRSize);
   if (!in.tightValid) return refresh(kRNoTight);
-  if (!Inside(t.win, in.tight)) return refresh(kROutside);
+  if (!Inside(t.win, tight)) return refresh(kROutside);
   const double k = (1.0 + 2.0 * p.margin) * (1.0 + p.scaleTol);
   for (int a = 0; a < 2; ++a)
     if (Extent(t.win, a) > Extent(in.fresh, a) * k) return refresh(kRScale);
@@ -420,6 +479,7 @@ std::atomic<bool> g_disabled{false};// latched off after a fault
 std::atomic<uint32_t> g_mask{0xc};  // cascades by CascadeShadowPass number (bit k)
 std::atomic<uint32_t> g_maxAge{4};
 std::atomic<uint32_t> g_marginPm{30}, g_zMarginPm{50}, g_scaleTolPm{150};
+std::atomic<bool> g_near{false};     // [Shadows] CascadeCacheNear (live)
 std::atomic<uint32_t> g_verifyEvery{0};  // compare every Nth reuse against a full redraw (0 = never)
 std::atomic<uint32_t> g_missionGen{0};
 std::atomic<int> g_insideParse{0}, g_insideExec{0};
@@ -477,7 +537,8 @@ int64_t g_moduleQpc = 0;
 // Counters.
 struct Stats {
   std::atomic<uint64_t> parses{0}, frames{0}, planRefresh[4]{}, planReuse[4]{}, reason[4][kReasons]{}, badProj{0},
-      readFault{0}, smWrite{0};
+      readFault{0}, smWrite{0}, sunHeld[4]{};
+  std::atomic<double> sunMaxTexels{0};  // the largest shift a near reuse accepted (parse thread writes)
   std::atomic<uint64_t> passes{0}, noPlan{0}, noVec{0}, captured{0}, restored{0}, restoreFallback{0}, reuseMiss{0},
       snapFail{0}, staticItems{0}, dynamicItems{0}, smrItems{0}, otherItems{0}, noStaticPasses{0};
   std::atomic<uint64_t> verifyPasses{0}, verifyTexels{0}, verifyBad{0}, verifyErrors{0}, verifySkipped{0},
@@ -501,6 +562,7 @@ Params CurParams() {
   p.zMargin = g_zMarginPm.load() / 1000.0;
   p.scaleTol = g_scaleTolPm.load() / 1000.0;
   p.maxAge = (std::max)(1u, g_maxAge.load());
+  p.nearSun = g_near.load(std::memory_order_relaxed);
   return p;
 }
 
@@ -567,8 +629,10 @@ bool WriteSM(uint8_t* impl, int i, const float* sm) {
   }
 }
 
-// The plan for one cascade; returns the proj to hand DCS (proj or `sub`).
-const float* PlanCascade(void* self, int idx, const float* view, const float* proj, float* sub) {
+// The plan for one cascade; returns the proj to hand DCS (proj or `sub`). *useView: the light view to hand DCS, `view` or
+// (a near reuse) the capture's, in subV.
+const float* PlanCascade(void* self, int idx, const float* view, const float* proj, float* sub, const float** useView,
+                         float* subV) {
   Raw r;
   if (!ReadRaw(self, view, proj, &r)) {
     g_st.readFault++;
@@ -635,11 +699,13 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
   In in{r.V, fresh, fs.tightValid[i], fs.tight[i], r.size, fs.frame, fs.forced, fs.refreshed};
   Plan plan;
   Reason why;
+  SunMove sun;
+  bool sunHeld = false;
   const bool diag = g_lightDiag.load(std::memory_order_relaxed);
   float diagV[16] = {}, diagA[3] = {};
   {
     std::lock_guard<std::mutex> lock(g_lock);
-    const Mode m = Decide(sl.tag, in, p, &why);
+    const Mode m = Decide(sl.tag, in, p, &why, &sun);
     if (diag && why == kRLight) {
       memcpy(diagV, sl.tag.V, sizeof(diagV));
       memcpy(diagA, sl.tag.anchor, sizeof(diagA));
@@ -652,6 +718,8 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
     memcpy(plan.anchor, r.anchor, sizeof(plan.anchor));
     if (m == kReuse) {
       plan.gen = sl.tag.gen;
+      sunHeld = memcmp(plan.V, sl.tag.V, sizeof(plan.V)) != 0;
+      memcpy(plan.V, sl.tag.V, sizeof(plan.V));
       memcpy(plan.P, sl.tag.P, sizeof(plan.P));
       plan.win = sl.tag.win;
     } else {
@@ -677,7 +745,7 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
     if (why == kRLight) g_diag[i].Add(CompareLight(diagV, r.V, diagA, r.anchor));
   }
   float sm[16];
-  ShadowMatrixOf(r.V, plan.P, sm);
+  ShadowMatrixOf(plan.V, plan.P, sm);
   if (!WriteSM(r.impl, i, sm)) {
     g_st.readFault++;
     Disable("ShadowMatrix could not be written");
@@ -687,6 +755,12 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
     return proj;
   }
   g_st.smWrite++;
+  if (sunHeld) {
+    g_st.sunHeld[i]++;
+    if (sun.texels > g_st.sunMaxTexels.load(std::memory_order_relaxed)) g_st.sunMaxTexels = sun.texels;
+    memcpy(subV, plan.V, sizeof(plan.V));
+    *useView = subV;
+  }
   memcpy(sub, plan.P, sizeof(plan.P));
   return sub;
 }
@@ -694,10 +768,11 @@ const float* PlanCascade(void* self, int idx, const float* view, const float* pr
 void __fastcall ParseHook(void* self, int idx, const float* view, const float* proj) {
   g_insideParse.fetch_add(1);
   const float* use = proj;
-  float sub[16];
+  const float* useView = view;
+  float sub[16], subV[16];
   if (g_on.load(std::memory_order_relaxed) && !g_disabled.load(std::memory_order_relaxed) && !qvexit::Exiting())
-    use = PlanCascade(self, idx, view, proj, sub);
-  g_parseOrig(self, idx, view, use);
+    use = PlanCascade(self, idx, view, proj, sub, &useView, subV);
+  g_parseOrig(self, idx, useView, use);
   g_insideParse.fetch_sub(1);
 }
 
@@ -1395,6 +1470,14 @@ bool Apply(bool on, uint32_t mask, uint32_t maxAge, uint32_t marginPct, uint32_t
   return true;
 }
 
+// [Shadows] CascadeCacheNear, live: read at every decision, so a switch needs no new capture.
+void SetNear(bool on) {
+  if (g_near.exchange(on) != on)
+    Log("cascade cache: near form %s", on ? "on (not exact: shadows of trees in the wind and of turning or swinging parts of the "
+                                            "scenery can be up to MaxAge frames old)"
+                                          : "off (the light view must be bitwise equal)");
+}
+
 void OnMissionEvent() { g_missionGen.fetch_add(1); }
 
 // The light-view diagnostic's line (worker, every [RtMeasure] LogSec while LightDiag is on), one per cascade with
@@ -1516,6 +1599,10 @@ void LogCounters(const char* when) {
         n += snprintf(why + n, sizeof(why) - n, "%s%s %llu", n ? ", " : "", kReasonName[r], (unsigned long long)v);
     Log("  CascadeShadowPass%d: %llu reuse, %llu refresh (%.1f %% reused; refresh reasons: %s)", k,
         (unsigned long long)ru, (unsigned long long)rf, 100.0 * ru / double(ru + rf), n ? why : "-");
+    if (const uint64_t h = g_st.sunHeld[k].load())
+      Log("  near form, CascadeShadowPass%d: %llu of the reuses kept the capture's sun (largest shift so far %.5f texel, limit "
+          "%.5f)",
+          k, (unsigned long long)h, g_st.sunMaxTexels.load(), kSunTexels);
   }
   Log("  passes %llu: captured %llu, restored %llu, restore fallback %llu, reuse without capture %llu, no plan %llu, no "
       "vector %llu, snap failures %llu",

@@ -913,6 +913,7 @@ std::atomic<bool> g_passFlushPhase{false};  // bench mode 30 running: its xrBegi
 // GraphicsCore or the terrain module are not loaded). Counters every 60 s.
 void ApplyCascadeCache() {
   const bool on = g_cfg.cascadeCache && !g_engineOff.load();
+  cascache::SetNear(g_cfg.cascadeCacheNear);
   cascache::Apply(on, g_cfg.cascadeCacheMask, static_cast<uint32_t>(g_cfg.cascadeCacheMaxAge),
                   static_cast<uint32_t>(g_cfg.cascadeCacheMarginPct), static_cast<uint32_t>(g_cfg.cascadeCacheVerify));
   static ULONGLONG last = 0;

@@ -35,6 +35,7 @@ D3D	EmptyItemSkipMove	Leave out empty terrain items: metres around each recorded
 D3D	EmptyItemSkipLogSec	measure only (EmptyItemSkip's line period; default 10)
 D3D	EmptyItemSkipFlight	EmptyItemSkip in flight, not flown yet: default 0 ships; set by the rig flight test (fly-r12-eifflight.ps1), no app option until it passes
 D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; default 15 ships)
+D3D	EmptyItemSkipView	EmptyItemSkip also for items out of the view, not flown yet: default 0 ships; no app option until its A/B passes (notes/empty-items-view.md)
 D3D	ComputeCull	measure only (compute cull of the periphery terrain, step one: the observer, compute_cull_observe.h, nothing drawn differently, live); default 0 ships
 D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
 D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
@@ -42,7 +43,7 @@ D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
 D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
 D3D	FxApplySkipVerifyEvery	tuning of FxApplySkip (test only)
 D3D	MtLockBench	measure only (live, needs SubmitThread=1 and the window closed: the render thread times d3d11 context Enter+Leave pairs at its frame boundary, "d3d submit: mtlock probe:" line; default 0, dev ini)
-D3D	PayloadLean	small payload savings as one exact set (per-thread hook counts, material check prefetch, observer early leave, fewer event calls), live; default 0 until a paired flight; dev ini
+D3D	PayloadLean	small payload savings as one exact set (per-thread hook counts, material check prefetch, observer early leave, fewer event calls; 2: with one texture check per segment, 3: with the buffer guard's counts, 256 + bits: single parts), live; default 0 until a paired flight; dev ini
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
 D3D	RtLeanOff	measure only (render-thread efficiency levers A/B: a set bit holds one off, 1..16 first round, 32 mask replay save, 64 texture-check prefetch, 128 pass record cache, 256 pass name compare, 512 recorder lists released off the render thread, 1024 observer lanes, 2048 DrawPre counters, 4096 texture-bind one flag load, 8192 mask replay reuse, 16384 log writer kick, 32768 prefilter size cache; default 512 ships (bit 512 held off), dev ini)
 D3D	SmallExact2Off	measure only (small exact 2 A/B master: 1 holds PassInfoCache / CheckBoundCache off and the census on; default 0 ships, dev ini)
@@ -136,6 +137,7 @@ Shadow	MarginMin	tuning of TightCasters (research, off)
 Shadows	CascadeCacheMarginPct	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMask	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMaxAge	tuning of CascadeCache, default ships
+Shadows	CascadeCacheNear	not exact, not flown, open defect (moving scenery casts old shadows); for measuring only, default 0 ships
 Shadows	CascadeCacheVerify	test only (CascadeCache verify), default 0
 Suite	BenchFxApplySkip	measure only (suite / bench, dev ini)
 Suite	BenchGBufferRecorderCockpit	measure only (suite / bench, dev ini)
