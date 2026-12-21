@@ -3,6 +3,7 @@ broken copy per check (each must FAIL its own row and the verdict), the --early 
   py -3 -I test_readout_verify2933.py"""
 import contextlib, datetime as dt, io, json, os, shutil, sys, tempfile
 
+os.environ['DCSC_DCS_VERSION'] = '2.9.33.31054'  # the fixtures are of 2.9.33
 os.environ['DCSC_EXIT_SYSTEM'] = '0'      # exitrule: no machine-wide CrashDumps / WER reads in the synthetic tests
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

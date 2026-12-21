@@ -292,9 +292,13 @@ DCS_FLY = '2026-12-11 18:20:51.875 INFO    DcsQvCull (Main): rig autostart: flyi
 class ShippedSpecsTest(Case):
     def test_specs_load(self):
         for name in sorted(os.listdir(SPECS)):
-            if name.endswith('.json') and not name.startswith('ccull_observer'):  # its own reader: test_readout_ccull.py
-                spec = lc.load_spec(os.path.join(SPECS, name))
-                self.assertEqual(spec['name'] + '.json', name.replace('-', '_'))
+            if not name.endswith('.json') or name.startswith('ccull_observer'):  # its own reader: test_readout_ccull.py
+                continue
+            with open(os.path.join(SPECS, name), encoding='utf-8') as f:
+                if '"logs"' not in f.read():  # rule files of other readers (treefull, emptyskip, ...)
+                    continue
+            spec = lc.load_spec(os.path.join(SPECS, name))
+            self.assertEqual(spec['name'] + '.json', name.replace('-', '_'))
 
     def q41(self, mod, dcs=DCS_FLY):
         self.arm('bbp_1212-1000_on', {'DcsQvCull.log': mod, 'dcs.log': dcs})

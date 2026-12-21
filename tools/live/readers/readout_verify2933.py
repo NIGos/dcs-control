@@ -106,8 +106,10 @@ REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r10-integ
 MISSION = 'census_f4_germany_f2.miz'
 PROOF_MISSION = 'census_f4_germany_f2_terrproof.miz'
 SCENERY_ACTIONS = ('a_scenery_destruction_zone(', 'a_remove_scene_objects(')
-DCS_VERSION = 'APP (Main): DCS/2.9.33.31054'
-ED_SOUND = 'audio: hooks in (ed_sound.dll 0x6b127b3f'
+# 2026-12-17, before any flight on 2.9.34: the DCS build wanted. A round flown on an older one: DCSC_DCS_VERSION=2.9.33.31054 first.
+DCS_BUILD = os.environ.get('DCSC_DCS_VERSION', '2.9.34.31370')
+DCS_VERSION = f'APP (Main): DCS/{DCS_BUILD}'
+ED_SOUND = 'audio: hooks in (ed_sound.dll ' + {'2.9.33.31054': '0x6b127b3f', '2.9.34.31370': '0x6b1c53d8'}[DCS_BUILD]
 TERRAIN = 'flat_hash@0x15870(ins=0x105f0,by=content)'
 ROUTE = 'fast_route@0xa1600(by=content)'
 
@@ -476,7 +478,7 @@ def main(argv=None):
         if older:
             notes.append('older arm folders not read: ' + ', '.join(os.path.basename(x) for x in older))
         notes.append(rb.arm_info(arm) + ' (whole arm)')
-    md = [f'# Read-out verify DCS 2.9.33{" (terrain proof)" if proof else ""}: {os.path.basename(os.path.normpath(a.run))}', '',
+    md = [f'# Read-out verify DCS {DCS_BUILD}{" (terrain proof)" if proof else ""}: {os.path.basename(os.path.normpath(a.run))}', '',
           f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_verify2933.py (criteria pre-registered in its docstring; '
           'cpu_terr_calls amended post hoc on 2026-12-10, see AMENDMENT).', '',
           f'**Verdict: {st}**' + (f' (failing: {", ".join(bad)})' if bad else ''), '',
