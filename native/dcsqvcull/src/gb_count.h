@@ -34,6 +34,9 @@ std::atomic<ObserverFn> g_observer{nullptr};
 // counter below is then skipped); nullptr when unused.
 using OverrideFn = bool (*)(void* self, void* ctx, uint64_t* ret);
 std::atomic<OverrideFn> g_override{nullptr};
+// Asked before both (late_run.h, [D3D] LateDrawRuns): set only while one of the transparent passes runs, whose model
+// items neither of the two above has work for; true when it drew the item. nullptr at any other time.
+std::atomic<OverrideFn> g_early{nullptr};
 void* g_modelMatVtbl = nullptr;
 DWORD g_thread = 0;
 
@@ -155,6 +158,10 @@ void NoteGuarded(void* self, void* ctx) {
 }
 
 uint64_t __fastcall Hook(void* self, void* ctx) {
+  if (OverrideFn e = g_early.load(std::memory_order_relaxed)) {
+    uint64_t ret;
+    if (e(self, ctx, &ret)) return ret;
+  }
   if (ObserverFn ob = g_observer.load(std::memory_order_relaxed)) ob(self, ctx);
   if (OverrideFn ov = g_override.load(std::memory_order_relaxed)) {
     uint64_t ret;

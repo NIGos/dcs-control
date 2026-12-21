@@ -715,6 +715,16 @@ DWORD WINAPI WorkerThread(void*) {
         if (lever) eilever::Tick(lk, g_tscHz);
         tride::Tick(lever && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
       }
+      {  // [D3D] LateDrawRuns: off like an engine part, and beside every other user of its two slots
+        laterun::Keys rk;
+        rk.mode = po || g_engineOff.load() ? 0 : g_cfg.lateDrawRuns;
+        rk.verifyEvery = g_cfg.lateDrawRunsVerify, rk.logSec = g_cfg.lateDrawRunsLogSec;
+        if (g_benchRunningFlag.load()) rk.refuse = "a benchmark or suite runs";
+        else if (g_cfg.fxApplySkip) rk.refuse = "[D3D] FxApplySkip is on";
+        else if (g_cfg.suiteForwardSplit || g_cfg.suiteForwardRecCount || g_cfg.suiteFxApplyCount || g_cfg.suiteCbShareCount)
+          rk.refuse = "a [Suite] counter of the same calls is on (ForwardSplit, ForwardRecCount, FxApplyCount, CbShareCount)";
+        laterun::Tick(rk, now, g_quadFrame.load(), g_tscHz);
+      }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
       if (!po) {  // [Suite] GBufferRecVerifyLive (test only): the recorder's same-frame verify while flying, logged when off
