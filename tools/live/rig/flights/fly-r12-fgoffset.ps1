@@ -11,6 +11,8 @@
 # 2026-12-21, a rider behind the last block (the queue night-1221.ps1 reads it; readout_fgoffset.py does not look there): the distant trees in the
 # flat shadow pass. native_frame_gen=1 pauses frame generation (DLSS 5 stays as the start has it), [D3D] BillboardVbSpreadTiming=35 with a line
 # every 5 s, 60 s in F1 (BillboardVbSpreadBlock 911) and 60 s in F2 (912), then the keys back to the defaults 0, 60, 0. About 3 min.
+# 2026-12-22, in front of that rider, 'fgn' only: [ofxr] presenter_priority 2 0 0 2 0 2 2 0 2 0 0 2 in blocks of 20 s (0262), read by readout_fgprio.py. It begins
+# behind the last write of release_offset_unfit, where readout_fgoffset.py's blocks and readout_fgring.py's window end: neither sees it. About 4.5 min.
 #   pwsh -NoProfile -File fly-r12-fgoffset.ps1 -Trial <package> -Commit <sha prefix> [-Starts fgn | -Starts fgf -First <round of the other start>] [-PreflightOnly] [-DryRun] [-Force]
 param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [string[]]$Starts = @('fgn'), [string]$First = '',
   [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
@@ -28,7 +30,10 @@ function Unfit([int]$V) { Step 'copyini' @{ file = 'ofxr\ofxr_bridge.ini'; secti
 
 function Native([int]$V) { Step 'copyini' @{ file = 'ofxr\ofxr_bridge.ini'; section = 'ofxr'; set = [ordered]@{ native_frame_gen = "$V" } } }
 
-function New-Schedule {
+function Prio([int]$V) { Step 'copyini' @{ file = 'ofxr\ofxr_bridge.ini'; section = 'ofxr'; set = [ordered]@{ presenter_priority = "$V" } } }
+$PrioPlan = @(2, 0, 0, 2, 0, 2, 2, 0, 2, 0, 0, 2)                # readout_fgprio.py PLAN
+
+function New-Schedule([bool]$WithPrio) {
   # The key is 0 from Auto on, so that the offset is as before 0237 when the blocks start. It is written only where it changes: the layer
   # records changes, and the reader halves a stretch of two blocks. After the last block, a 0, a write of 1
   # ends it and a last 0 leaves the key as it is by default.
@@ -50,6 +55,15 @@ function New-Schedule {
   $s += Mark 'end' 3
   $s += Unfit 0
   $s += Mark 'back to 0' 2
+  if ($WithPrio) {
+    $s += KeyStep 'D3D' @{ SmallExactLogSec = '2' }                 # the module's line with the render thread's own time
+    $s += Mark 'prio settle' 5
+    $k = 0; $prev = 0
+    foreach ($v in $PrioPlan) { $k++; if ($v -ne $prev) { $s += Prio $v }; $s += Mark "prio $k $(if ($v) { 'on' } else { 'off' })" 20; $prev = $v }
+    $s += Prio 0
+    $s += Mark 'prio end' 3
+    $s += KeyStep 'D3D' @{ SmallExactLogSec = '0' }
+  }
   $s += Native 1
   $s += KeyStep 'D3D' @{ BillboardVbSpreadTiming = '35'; BillboardVbSpreadLogSec = '5' }
   $s += Mark 'trees settle' 15
@@ -66,13 +80,13 @@ function New-Schedule {
   $s += Mark 'trees end' 5
   $s
 }
-$arms = @(foreach ($n in $Starts) { New-Arm $n $Ramp (New-Schedule) @{ frameGenModeKey = $FgKey; neuralRendering = ($n -eq 'fgn'); diagnosticRecorder = $true; diagnosticFrameRecords = $true } 30 })
+$arms = @(foreach ($n in $Starts) { New-Arm $n $Ramp (New-Schedule ($n -eq 'fgn')) @{ frameGenModeKey = $FgKey; neuralRendering = ($n -eq 'fgn'); diagnosticRecorder = $true; diagnosticFrameRecords = $true } 30 })
 # 2026-12-21: OFXR's memory registry runs with it, so that this start is also the one at 0 of fly-r12-fgring.ps1 (OFXR 0258); one line per category every 10 s, the same in every block
 foreach ($a in $arms) { $a | Add-Member -NotePropertyName diagnostics -NotePropertyValue ([pscustomobject]@{ vram_registry = '1' }) -Force }
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' }; Suite = [ordered]@{ HoldPose = '1' } }
 $sc = New-Scenario $Item 'fgoffset: OFXR 0237 release_offset_unfit 0 / 1, fixed 2X, F-4E ramp; readout_fgoffset.py (frame interval, offset, late and uneven images, latency, from the OFXR flight log).' `
   'How it looks; a scene that makes 45 frames a second (the rule does nothing there: replay and tests).' @($arms) $pre `
-  @("$($arms.Count) DCS start(s), F-4E ramp", 'Ctrl+Alt+Shift+Home pressed once per start into DCS (kept in front)', 'the flown copy''s ofxr_bridge.ini release_offset_unfit written live', 'behind the blocks: native_frame_gen and the trees'' GPU clock ([D3D] BillboardVbSpreadTiming) for 3 min, F1 and F2') 'pilot'
+  @("$($arms.Count) DCS start(s), F-4E ramp", 'Ctrl+Alt+Shift+Home pressed once per start into DCS (kept in front)', 'the flown copy''s ofxr_bridge.ini release_offset_unfit written live, behind its blocks presenter_priority', 'behind the blocks: native_frame_gen and the trees'' GPU clock ([D3D] BillboardVbSpreadTiming) for 3 min, F1 and F2') 'pilot'
 
 Write-Host "== pre-flight $Item (trial $Trial, commit $Commit)"
 Test-Machine $soft
@@ -80,6 +94,8 @@ $t = Test-Trial $Trial @()
 $ofxr = @(Get-ChildItem -LiteralPath (Join-Path $Trial 'files\components') -Recurse -File -Filter 'XR_APILAYER_XRFrameBridge*.dll' -ErrorAction SilentlyContinue)
 $has = @($ofxr | Where-Object { [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($_.FullName)).Contains('OFXR_LiveReleaseOffsetUnfitV1', [StringComparison]::Ordinal) })
 Row 'OFXR takes release_offset_unfit live (0237)' $(if ($has.Count) { 'OK' } else { 'FAIL' }) $(if ($has.Count) { ($has | ForEach-Object Name) -join ', ' } else { "PACKAGE TOO OLD: no OFXR_LiveReleaseOffsetUnfitV1 in $($ofxr.Count) OFXR DLL(s)" })
+$k = (@('presenter_priority'.ToCharArray()) -join "`0") + "`0"; $has = @($ofxr | Where-Object { [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($_.FullName)).Contains($k, [StringComparison]::Ordinal) }).Count
+Row 'OFXR knows presenter_priority (0262, rider)' $(if ($has) { 'OK' } else { 'WARN' }) "$has of $($ofxr.Count) DLL(s); without it the blocks of release_offset_unfit still count"
 Test-Tools @{ 'census mission' = $Ramp; 'readout_fgoffset.py' = $Reader } @('readout_fgoffset.py', 'start_check.py', 'readout_verify2933.py') @('startcheck', 'key', 'copyini', 'orbit', 'engineini')
 Row 'payload has the trees'' clock (rider)' $(if ((Test-Path -LiteralPath $t.Payload) -and [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($t.Payload)).Contains('flat_billboard_ms=', [StringComparison]::Ordinal)) { 'OK' } else { 'WARN' }) 'flat_billboard_ms; without it the blocks still count'
 $App = Join-Path $env:LOCALAPPDATA 'DcsControl'
