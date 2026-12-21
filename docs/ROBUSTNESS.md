@@ -6,7 +6,7 @@ the builds it knows. This file explains each way the levers find DCS and lists e
 address or a stamp, with a plan for each. Every lever's method is in its row of [LEVERS.md](LEVERS.md) (column
 "Finds DCS").
 
-State: `r12/integ` (6cc08d96), 2026-12-13, DCS 2.9.33.31054. S7 is merged (48387e98). Since S7 no engine-module lever or
+State: `integ/levers-079` (55196c73), 2026-12-21, DCS 2.9.34.31370. S7 is merged (48387e98). Since S7 no engine-module lever or
 counter finds DCS by a fixed address or a PE stamp; the open list below is empty. Outside the engine module, dcs-cpu-opt
 still also accepts 2.9.32 builds by PE identity as a fast path (section 5); on any other build its content checks decide.
 On 2.9.33 the S7 resolution rests on the offline resolver tests: the only live resolve log on 2.9.33 (verify r12) was
