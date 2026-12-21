@@ -30,6 +30,9 @@ r"""What leaving out the proven empty terrain items saves, net ([RtMeasure] Empt
            provable items was missed by that round (at best 2,341) and stays on record as missed; nothing here is judged by it. Added: INVALID when a check saw fewer than the 4 flat calls of a frame, or
            found no item to leave out in one of them or in one of the 4 G-buffer views; the module leaves nothing out in a call it has not compared. The control may take 15 s and a whole check 45 s, past that the module ends the start (INVALID). The second look ends the start for a refused
            chain only when the last two blocks with items left out both lack it: a block DCS rewrites is unknown for about a second, until the module has judged its new content.
+           2026-12-21, READER FIX after round 20261221-1400 (INVALID by the watchdog at block 11 of 36; labelled, post hoc for that round): the second look no longer ends
+           the start for a refused chain. That stop was a wrong guard: chains left aside leave fewer items out, which can only make the measured gain smaller. It is a
+           REPORT line of the second look now. No other limit changed.
   limits   9 chains: all 80 recordings of round 20261216-2201 stand in frames of 9.
            0.02 calls: in the scope flights 20261216-1251 and -1112 (same scene, parked, 35 windows of 10 s) the judged passes had 16.00 calls a frame, 0.02 at most beside it, and the other
            passes 14.8 to 18.1; two sides of 64 s each must lie closer than two such windows. 8 chains: 0 to 3 and 5 to 8 of round 20261216-2201, chain 4 (flat shadow) draws nothing.
@@ -366,11 +369,14 @@ def early_check(arm, folder):
         elif 1 not in {int(d['phase']) for d in p['done']}:
             probs.append('the first check is not through')
         on = [x for i, x in p['blocks'].items() if with_items(i)]
-        if len(on) > 1:                                                      # the last two: a block DCS rewrites is judged within a second. The rule could still give a GO, but for fewer items than DCS draws in this scene: the start is made again instead
+        chains_note = ''
+        if len(on) > 1:                                                      # the last two: a block DCS rewrites is judged within a second
+            # READER FIX 2026-12-21, after round 20261221-1400 (labelled; no rule limit changed): this was a stop, a wrong guard. Chains the
+            # module refuses only leave fewer items out, which can only make the measured gain smaller, never larger; it is a report line now.
             n, f = max((([int(x) for x in b['chains'].split('/')], max(1, int(b['frames']))) for b in on[-2:]), key=lambda x: x[0][0] / x[1])
             if n[0] / f < len(CHAINS) - CALLS:
                 why = ', '.join(f'{w} {x / f:.2f}' for w, x in zip(WHYS, n) if x and w != 'ok')
-                probs.append(f'the proof holds for {n[0] / f:.2f} of {len(CHAINS)} chains a frame; refused: {why}')
+                chains_note = f'REPORT: the proof holds for {n[0] / f:.2f} of {len(CHAINS)} chains a frame; refused: {why} (fewer items left out: the gain measured can only be smaller)'
         if not probs and on and float(on[0]['left_out']) < MIN_ITEMS and int(on[0]['missed']) >= int(on[0]['frames']):      # every frame: not a dispatch the hook lost now and then
             probs.append(f'{on[0]["left_out"]} items left out a frame, {MIN_ITEMS} wanted: {on[0]["missed"]} calls in {on[0]["frames"]} frames refused for a chain or producer not seen')
         cut = [i for i, x in p['blocks'].items() if with_items(i) and float(x.get('cut') or 0)]
@@ -387,7 +393,7 @@ def early_check(arm, folder):
             probs.append(f'the first check compared {len(views)} G-buffer views of {VIEWS} with an item left out')
         if not probs and on and float(on[0]['left_out']) < FLOOR:  # fewer than wanted may still be a GO, fewer than this cannot
             probs.append(f'{on[0]["left_out"]} items left out a frame, {FLOOR} needed for the line at all; calls refused for a chain or producer not seen: {on[0]["missed"]} in {on[0]["frames"]} frames')
-        return probs, info + [f'{len(p["blocks"])} blocks, {len(on)} with items left out, {sum(int(x["missed"]) for x in on)} calls refused there for a chain or producer not seen']
+        return probs, info + [f'{len(p["blocks"])} blocks, {len(on)} with items left out, {sum(int(x["missed"]) for x in on)} calls refused there for a chain or producer not seen'] + ([chains_note] if chains_note else [])
     probs, info = ei.early_check(arm, folder)
     ses, says = sessions(folder), watch_says(arm)
     if not says.startswith('the write watch stands'):

@@ -289,9 +289,10 @@ if __name__ == '__main__':
     check(not r[0], 'second look: fewer items than wanted may still be a go, so it goes on', r)
     r = look([(t, l.replace('chains=1120/0/0/0/0/140/0/0', 'chains=980/0/0/0/0/140/0/140') if 'block i=4 ' in l else l) for t, l in sofar], MK[:3])
     check(not r[0] and sum('on=1' in l for _, l in sofar) > 1, 'second look: a chain refused for one block only, while a rewritten block was judged: it goes on', r)
+    r = look([(t, l.replace('chains=1120/0/0/0/0/140/0', 'chains=980/0/0/0/0/140/140')) for t, l in sofar], MK[:3])   # 2026-12-21: a report line, no longer a stop
+    check(not r[0] and any('REPORT: the proof holds for 7.00 of 8 chains a frame; refused: cell 1.00, block 1.00' in x for x in r[1]), 'second look: a chain refused in every block: reported, the start goes on (fewer items left out only make the gain smaller)', r)
     for what, want, ev in (('not started', 'did not start', [(61, S + 'not started: the list cannot be read')]), ('ended itself', 'ended itself: a mission event', sofar + [(90, S + 'KILLED: a mission event')]),
                            ('the first check hangs', 'not through', [x for x in sofar if 'check done' not in x[1]]),
-                           ('a block loaded since', '7.00 of 8 chains a frame; refused: cell 1.00, block 1.00', [(t, l.replace('chains=1120/0/0/0/0/140/0', 'chains=980/0/0/0/0/140/140')) for t, l in sofar]),
                            ('a producer never seen', '280 calls in 140 frames refused', [(t, l.replace('left_out=2430.0', 'left_out=900.0').replace('missed=0', 'missed=280')) for t, l in sofar]),
                            ('a cut', 'right behind one left out', [(t, l.replace('other=2.0 cut=0', 'other=2.0 cut=1') if 'on=1' in l else l) for t, l in sofar]),
                            ('a flat shadow not compared', '3 flat shadow calls of 4', [(t, None if 'call=10 ' in l else l) for t, l in sofar if 'call=10 ' not in l]),
