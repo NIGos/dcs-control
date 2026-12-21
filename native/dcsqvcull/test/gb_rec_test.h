@@ -2127,6 +2127,145 @@ void ResetDcsState(World& w) {
     for (FakeVar& v : row) v.value = nullptr;
 }
 
+// [D3D] PayloadLean kPlOneCheck: SegmentEntry itself, with the recorder's own pool, real lists and DCS's drawing as the
+// reference. Texture 0's view changes at one moment of the pass; the images must be those of stock drawing with the view
+// changed at that segment's first item. With one check a change after the front sends the segment to DCS; kGone: the texture
+// cannot be rebuilt either.
+enum When { kNever, kFront, kBetween, kReplay, kGone, kWhens };
+std::function<void()> g_onReplay;  // run once, by the next streaming request
+uint64_t __fastcall ChangingVt23(void* tex, uint64_t size) {
+  if (g_onReplay) std::exchange(g_onReplay, nullptr)();
+  return FakeVt23(tex, size);
+}
+template <class Setup>
+void OneCheck(Dev& d, World& w, Job& j, defrec::Pool& pool, TexTable& tt, std::vector<ID3D11CommandList*>& cls, const Setup& setup) {
+  defrec::PoolConfig pc;
+  pc.workers = 3;
+  pc.cb.mode = srtest::TestCbMode(d.dev);
+  pc.name = "gbuffer rec one check";
+  const int slots = std::exchange(g_poolSlots, 1), threads = std::exchange(g_threads, 3);
+  ID3D11DeviceContext* const ctx = std::exchange(g_ctx, d.imm);
+  static uint8_t renderer[0x2200] = {};
+  auto* const rend = std::exchange(shadowbatch::g_rendererObj, reinterpret_cast<std::remove_reference_t<decltype(shadowbatch::g_rendererObj)>>(renderer));
+  const uint32_t lean = g_payloadLean.load();
+  w.texVt[23] = reinterpret_cast<void*>(&ChangingVt23);
+  const bool started = g_pool.Start(d.dev, pc);
+  Check(started, "gbuffer rec one check: the recorder's own pool starts");
+  TexTable live;
+  struct Out {
+    std::vector<uint8_t> img;
+    uint32_t lists = 0, redone = 0, stock = 0;
+    uint64_t streamed = 0;
+    bool ok = false;
+  };
+  uint32_t seg = 1;  // the segment in question: the second one that shows texture 0
+  auto change = [&](When when) {
+    w.SetView(0, d.texSrv[1]);
+    if (when == kGone) *reinterpret_cast<void**>(w.tex[0] + 0x678) = renderer;  // TexBuildRaw: kTw678
+  };
+  auto run = [&](bool one, When when) {
+    Out o;
+    setup(0);
+    j.splitMin = 16;
+    ResetDcsState(w);
+    o.ok = RecordOnPool(pool, j, cls, false) && j.segCount > 2;
+    if (!o.ok) return o;
+    SetPayloadLean(one ? kPlOneCheck : 0);
+    PassCtx p;
+    p.slot = 0, p.job = &j;
+    g_vt23.clear();
+    ResetDcsState(w);
+    PassSetup(d);
+    if (when == kFront) change(when);
+    PlanRedo(p, 0, j.segCount);
+    for (uint32_t e = 1; e < j.swapCount; ++e) {
+      uint32_t k = 0;
+      while (k < j.segCount && j.swapList[e] != j.execObj[k]) ++k;
+      if (k == j.segCount) {
+        int i = 0;
+        while (i < kN && w.rend[i] != j.swapList[e]) ++i;
+        if (i < kN) DrawItem(d, w, i, live);
+        continue;
+      }
+      if (k == seg && (when == kBetween || when == kGone)) change(when);
+      if (k == seg && when == kReplay) g_onReplay = [&] { change(when); };
+      const int why = SegmentEntry(p, k);
+      g_onReplay = nullptr;
+      if (why) {
+        ++o.stock;
+        for (uint32_t c = j.segs[k].candFirst; c < j.segs[k].candEnd; ++c)
+          for (int i = 0; j.cands[c].alive && i < kN; ++i)
+            if (w.rend[i] == j.snap[j.cands[c].item]) DrawItem(d, w, i, live);
+        continue;
+      }
+      ID3D11Buffer* now[2][3] = {};
+      d.imm->VSGetConstantBuffers(6, 3, now[0]), d.imm->PSGetConstantBuffers(6, 3, now[1]);
+      for (int s = 0; s < 2; ++s)
+        for (int q = 0; q < 3; ++q) {
+          if (j.ctxBuf[s][q] && now[s][q]) d.imm->CopyResource(j.ctxBuf[s][q], now[s][q]);
+          Rel(now[s][q]);
+        }
+      if (j.redoState[k].load() == kRedoOk && j.redoCl[k]) ++o.redone, d.imm->ExecuteCommandList(j.redoCl[k], TRUE);
+      else
+        for (uint32_t q = j.segs[k].pieceFirst; q < j.segs[k].pieceEnd; ++q) d.imm->ExecuteCommandList(cls[q], TRUE);
+      ++o.lists;
+    }
+    o.img = ReadTargets(d);
+    for (const auto& x : g_vt23) o.streamed += static_cast<uint64_t>(x.second);
+    g_pool.Wait(60000);
+    *reinterpret_cast<void**>(w.tex[0] + 0x678) = nullptr;
+    w.SetView(0, d.texSrv[0]);
+    for (auto*& l : cls) Rel(l);
+    ReleaseSegLists(j);
+    ReleaseRedo(j);
+    for (auto& st : j.redoState) st.store(kRedoNone);
+    FillTex(tt, w);
+    return o;
+  };
+  auto stock = [&](When when) {
+    const int at = when == kNever ? -1 : when == kFront ? 0 : seg < j.segCount ? static_cast<int>(j.cands[j.segs[seg].candFirst].item) : -1;
+    ResetDcsState(w);
+    PassSetup(d);
+    for (int i = 0; i < kN; ++i) {
+      if (i == at) w.SetView(0, d.texSrv[1]);
+      DrawItem(d, w, i, live);
+    }
+    w.SetView(0, d.texSrv[0]);
+    return ReadTargets(d);
+  };
+  if (started) {
+    const Out first = run(false, kNever);
+    const std::vector<uint8_t> still = stock(kNever);
+    Check(first.ok && first.stock == 0 && first.img == still, "gbuffer rec one check: nothing changes: every segment from its list, as stock");
+    const char* const name[kWhens] = {"nothing changes", "before the front", "between two segments", "during the segment's replay", "between two segments, not to be rebuilt"};
+    for (int at = 0; at < kWhens; ++at) {
+      const When when = static_cast<When>(at);
+      const std::vector<uint8_t> ref = stock(when);
+      // A worker may miss the wait (2 us a draw): that segment is drawn stock. The picture must be right every time, and one run
+      // must have had its lists in time.
+      const Out a = run(false, when);
+      Out b = run(true, when);
+      for (int t = 0; t < 30 && when == kFront && b.stock && b.ok && b.img == ref; ++t) b = run(true, when);
+      printf("     one check, %s: lists %u / %u, re-recorded %u / %u, stock %u / %u, streaming requests %llu / %llu\n", name[at], a.lists, b.lists, a.redone, b.redone,
+             a.stock, b.stock, a.streamed, b.streamed);
+      const bool seen = when == kNever ? ref == still : ref != still;
+      const bool path = when == kNever || when == kFront ? b.stock == 0 : b.stock > 0 && b.redone == 0;
+      Check(a.ok && b.ok && seen && a.img == ref && b.img == ref && path, (std::string("gbuffer rec one check: a texture changes: ") + name[at] + ": both ways as stock").c_str());
+    }
+    for (const When when : {kBetween, kReplay}) {  // planted: the only check left is ignored
+      const std::vector<uint8_t> ref = stock(when);
+      g_gbrecPlant = 5;
+      const Out b = run(true, when);
+      g_gbrecPlant = 0;
+      Check(b.ok && !b.img.empty() && b.img != ref, (std::string("gbuffer rec one check: (planted) its only check ignored, ") + name[when] + ": another picture").c_str());
+    }
+    g_pool.Stop();
+  }
+  SetPayloadLean(lean);
+  w.texVt[23] = reinterpret_cast<void*>(&FakeVt23);
+  shadowbatch::g_rendererObj = rend, g_ctx = ctx, g_poolSlots = slots, g_threads = threads;
+}
+
 // Two ways a re-record could leave the pass with another texture than stock. GBREC_FAULT(1) and (2) are the code before the
 // fix.
 //   1. Between a job and its pass another view's upkeep (MaintainTex itself) wipes the texture table and one of its own
@@ -2663,6 +2802,8 @@ void DeviceTests(srtest::Compiler& comp) {
     FillTex(tt, *w);  // the table's entry rebuilt (the re-record marked it for that)
     for (auto*& l : cls) Rel(l);
     StaleRedo(d, *w, *j, pool, tt, cls, setup);
+    cls.clear();
+    OneCheck(d, *w, *j, pool, tt, cls, setup);
     // Control: lists recorded without the pass's sampler pool differ (the PS reads s5).
     setup(0);
     for (auto& row : j->pool)

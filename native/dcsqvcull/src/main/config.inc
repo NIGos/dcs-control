@@ -469,7 +469,7 @@ struct Config {
   // d3d11 without the spread's draw hook (the entry parked between DCS's IA setters and its draw). Exact (one-way, the
   // prefilter's own verdict); live; default 1 (flown GO 2026-12-14 with ReplayLean: -0.41 ms); no app key, 0 in the dev ini.
   int billboardFastReject = 1;
-  // Small payload savings as one set (2026-12-14, kPl* below): [D3D] PayloadLean 1 = all on. Exact; live; default 0.
+  // Small payload savings as one set (2026-12-14, kPl* below): [D3D] PayloadLean 1 = all on, 2 = with kPlOneCheck too. Exact; live; default 0.
   int payloadLean = 0;
   // VB pinned at creation (fable audit 2026-12-07 REVIEW-2 §1.2, vb_pin.h): [D3D] BillboardPinAtCreation 0 off (default:
   // nothing installed), 1 = DCS's 720-byte IMMUTABLE VBs get a fast GPU address at CreateBuffer (exact: DCS's bytes,
@@ -631,7 +631,7 @@ std::atomic<uint32_t> g_smallRtOff{kRtLeanOffDefault & kSr2All};  // until the f
 inline bool SmallRt(uint32_t bit) { return (g_smallRtOff.load(std::memory_order_relaxed) & bit) == 0; }
 inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | kSr2All | kSr3All | kSr4All), std::memory_order_relaxed); }
 // Small payload savings (2026-12-14, artifacts\fable-audit-2026-12-07\audit-2026-12-14\PAYLOAD-BY-PASS.md): one key for
-// the set, [D3D] PayloadLean (0 = the old code, the default; 1 = every part in kPlAll; live). No part changes a D3D11
+// the set, [D3D] PayloadLean (0 = the old code, the default; 1 = every part in kPlAll, 2 = those and kPlOneCheck; live). No part changes a D3D11
 // call or a value a decision reads, and each may be switched while its code runs (test/payload_lean_test.h runs each
 // against the old code). The bits are not a key: the tests and benches set them one by one, and a part whose bench costs
 // more than it saves leaves kPlAll.
@@ -642,10 +642,13 @@ inline void SetSmallRtOff(uint32_t bits) { g_smallRtOff.store(bits & (kSrAll | k
 //                  counted only while [Suite] GBufferInstCompile measures them
 //   8 kPlEvents    deferred_rec.h, shadow_rec.h, gb_rec.h: no ResetEvent on an event known to be unset, no SetEvent on
 //                  an event nobody can wait on
-enum : uint32_t { kPlBusy = 1, kPlPrefetch = 2, kPlObserver = 4, kPlEvents = 8, kPlAll = 15 };
+//  16 kPlOneCheck  gb_rec.h SegmentEntry: a recorded segment's textures are checked once before its list instead of three
+//                  times (the last check, the one that decides, stays; what it finds DCS draws). Not in kPlAll: PayloadLean=2 is kPlAll with it,
+//                  so a flight of 1 measures what it always did
+enum : uint32_t { kPlBusy = 1, kPlPrefetch = 2, kPlObserver = 4, kPlEvents = 8, kPlAll = 15, kPlOneCheck = 16 };
 std::atomic<uint32_t> g_payloadLean{0};
 inline bool PayloadLean(uint32_t bit) { return (g_payloadLean.load(std::memory_order_relaxed) & bit) != 0; }
-inline void SetPayloadLean(uint32_t bits) { g_payloadLean.store(bits & kPlAll, std::memory_order_relaxed); }
+inline void SetPayloadLean(uint32_t bits) { g_payloadLean.store(bits & (kPlAll | kPlOneCheck), std::memory_order_relaxed); }
 // Small RT 2's scope timers ([D3D] SmallRt2Timing). Render-thread scopes: one writer, a plain load and store (Bump).
 namespace srt2 {
 std::atomic<bool> g_timing{false};

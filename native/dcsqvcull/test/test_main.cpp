@@ -1,5 +1,5 @@
 // Offline checks: frustum decoding, exclusion building, Scene.dll export lookup.
-static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo
+static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo, OneCheck
 #define GBREC_FAULT(k) (g_gbrecPlant == (k))
 #include "../src/main.cpp"
 #include "gpu_lock.h"  // one test process on the real GPU at a time (global scope)
