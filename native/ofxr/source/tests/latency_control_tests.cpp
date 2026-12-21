@@ -10,6 +10,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <iostream>
 #include <mutex>
@@ -5420,6 +5422,329 @@ void release_offset_guard_tests() {
     }
 }
 
+// DCS Control (0237): ReleaseOffsetUnfit.
+void release_offset_unfit_tests() {
+    using Step = ReleaseOffsetUnfit::Step;
+    constexpr Nanoseconds kMs = 1'000'000;
+    constexpr Nanoseconds kPeriod90 = 11'111'111;
+    constexpr Nanoseconds kBudget = 2 * kPeriod90;
+    // An application that holds its cadence is never behind, whatever its
+    // own time adds up to with the waits inside it; one late because it
+    // completed on the boundary has a frame that fits; a stall now and then
+    // is one release in twenty. None of them closes it.
+    {
+        ReleaseOffsetUnfit unfit;
+        for (int index = 0; index < 2000; ++index) {
+            require(unfit.observe(false, 24 * kMs, kBudget) == Step::none,
+                "unfit: not behind is never counted");
+            require(unfit.observe(true, 21 * kMs, kBudget) == Step::none,
+                "unfit: a frame that fits its slots is never counted");
+            require(unfit.observe(true, kBudget, kBudget) == Step::none,
+                "unfit: a frame of exactly its slots fits");
+        }
+        ReleaseOffsetUnfit stalls;
+        for (int index = 0; index < 2000; ++index) {
+            const bool stall = index % 20 == 0;
+            require(stalls.observe(stall, stall ? 60 * kMs : 12 * kMs, kBudget) ==
+                    Step::none,
+                "unfit: one stall in twenty releases does not close");
+        }
+        require(unfit.closings == 0 && stalls.closings == 0, "unfit: never closed");
+    }
+    // The flight: 25 ms frames, one release in three behind. Closed at the
+    // eighth; closed it stays while they go on; open after kBack without one,
+    // and one more restarts the count.
+    {
+        ReleaseOffsetUnfit unfit;
+        int closed_at = -1;
+        for (int index = 0; index < 64 && closed_at < 0; ++index) {
+            if (unfit.observe(index % 3 == 2, 25 * kMs, kBudget) == Step::closed) {
+                closed_at = index;
+            }
+        }
+        require(closed_at == 23 && unfit.closed && unfit.count() == 8,
+            "unfit: closed at the eighth release behind its count");
+        for (int index = 0; index < 900; ++index) {
+            require(unfit.observe(index % 40 == 39, 25 * kMs, kBudget) == Step::none &&
+                    unfit.closed,
+                "unfit: one in forty keeps it closed, once and silently");
+        }
+        // A third one in a run starts the run over, from that release on.
+        while (unfit.clean != 0) {
+            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
+        }
+        for (std::uint32_t index = 1; index < ReleaseOffsetUnfit::kBack; ++index) {
+            require(unfit.observe(index == 20 || index == 110, 25 * kMs, kBudget) == Step::none,
+                "unfit: not open before kBack");
+        }
+        require(unfit.observe(true, 20 * kMs, kBudget) == Step::opened &&
+                !unfit.closed && unfit.count() == 0,
+            "unfit: open at kBack with two of them in it, the count from zero");
+    }
+    // One in a hundred for good, after a burst: open again (it holds its
+    // cadence), and it stays open.
+    {
+        ReleaseOffsetUnfit unfit;
+        for (int index = 0; index < 8; ++index) {
+            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
+        }
+        require(unfit.closed, "unfit: the burst closes it");
+        int opened = 0;
+        for (int index = 0; index < 2000; ++index) {
+            opened += unfit.observe(index % 100 == 50, 25 * kMs, kBudget) == Step::opened ? 1 : 0;
+        }
+        require(opened == 1 && !unfit.closed && unfit.closings == 1,
+            "unfit: a rare long frame does not keep it closed");
+        // The allowance of a long way back is not spent on a new burst: 504
+        // without one, then eight in a row.
+        ReleaseOffsetUnfit late;
+        late.back = 512;
+        late.closed = true;
+        late.budget = kBudget;
+        for (int index = 0; index < 504; ++index) {
+            require(late.observe(false, 20 * kMs, kBudget) == Step::none, "unfit: 504 of 512");
+        }
+        for (int index = 0; index < 40; ++index) {
+            require(late.observe(true, 25 * kMs, kBudget) == Step::none && late.closed,
+                "unfit: not opened by a burst at the end of the way back");
+        }
+        require(!unfit.restart() && unfit.closings == 0 && unfit.budget == 0,
+            "unfit: restart of an open one says so");
+        for (int index = 0; index < 8; ++index) {
+            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
+        }
+        require(unfit.closed && unfit.restart() && !unfit.closed && unfit.count() == 0 &&
+                unfit.back == ReleaseOffsetUnfit::kBack,
+            "unfit: restart of a closed one, all from zero");
+    }
+    // At the limit: closing again soon doubles the way back, up to the most;
+    // a long hold in between starts it over.
+    {
+        ReleaseOffsetUnfit unfit;
+        const auto close = [&] {
+            for (int index = 0; index < 8; ++index) {
+                const Step step = unfit.observe(true, 25 * kMs, kBudget);
+                require((step == Step::closed) == (index == 7), "unfit: eight in a row close");
+            }
+        };
+        const auto reopen = [&] {
+            std::uint32_t releases = 1;
+            while (unfit.observe(false, 20 * kMs, kBudget) != Step::opened) {
+                ++releases;
+            }
+            return releases;
+        };
+        std::uint32_t expected = ReleaseOffsetUnfit::kBack;
+        for (int round = 0; round < 8; ++round) {
+            close();
+            require(reopen() == expected, "unfit: the way back doubles, to the most");
+            expected = expected * 2 > ReleaseOffsetUnfit::kMaxBack
+                ? ReleaseOffsetUnfit::kMaxBack : expected * 2;
+        }
+        for (std::uint32_t index = 0; index < ReleaseOffsetUnfit::kSoon * ReleaseOffsetUnfit::kMaxBack; ++index) {
+            static_cast<void>(unfit.observe(false, 20 * kMs, kBudget));
+        }
+        close();
+        require(reopen() == ReleaseOffsetUnfit::kBack,
+            "unfit: a long hold starts the way back over");
+    }
+    // Another cadence: judged afresh, open at once.
+    {
+        ReleaseOffsetUnfit unfit;
+        for (int index = 0; index < 8; ++index) {
+            static_cast<void>(unfit.observe(true, 25 * kMs, kBudget));
+        }
+        require(unfit.closed, "unfit: closed at 2");
+        require(unfit.observe(true, 25 * kMs, 3 * kPeriod90) == Step::opened &&
+                !unfit.closed && unfit.count() == 0,
+            "unfit: 25 ms fit three slots, open with the change");
+        for (int index = 0; index < 500; ++index) {
+            require(unfit.observe(true, 25 * kMs, 3 * kPeriod90) == Step::none,
+                "unfit: and stays open");
+        }
+        ReleaseOffsetUnfit counting;
+        for (int index = 0; index < 7; ++index) {
+            static_cast<void>(counting.observe(true, 40 * kMs, kBudget));
+        }
+        require(counting.observe(true, 40 * kMs, 3 * kPeriod90) == Step::none &&
+                counting.count() == 1,
+            "unfit: the count does not cross a change of cadence");
+    }
+}
+
+// The deeper pipeline at 2 (90 Hz) with the release offset, its steering and
+// its guards as wait_for_presenter_pair has them, in closed loop: what the
+// offset costs an application near or past the limit, and that 0237 changes
+// nothing where it holds. `work` is the frame with its xrEndFrame, `jitter`
+// the spread either way.
+struct OffsetModelResult {
+    double frame_ms{};
+    double late_share{};      // real frames not two slots after the last
+    double offset_ms{};       // slept per release
+    double latency_ms{};      // release to the slot of its real frame, mean
+    double tail_latency_ms{}; // of the last quarter
+    double tail_offset_ms{};  // and the offset slept there
+    std::uint32_t steps{};
+    std::uint32_t changes{};  // 806 and 807
+    std::uint64_t trace{1469598103934665603ULL}; // of every release and slot
+};
+
+OffsetModelResult run_offset_model(
+    bool with_unfit, Nanoseconds work, Nanoseconds jitter,
+    Nanoseconds offset_at_start, int frames = 6000,
+    Nanoseconds (*frame_of)(int) = nullptr) {
+    constexpr Nanoseconds kT = 11'111'111;
+    constexpr Nanoseconds kBand = 2'500'000;
+    OffsetModelResult result{};
+    ReleaseOffsetGuard guard;
+    ReleaseOffsetUnfit unfit;
+    std::array<Nanoseconds, 8> ring{};
+    std::uint32_t samples = 0;
+    std::uint32_t random = 12345;
+    Nanoseconds offset = offset_at_start;
+    Nanoseconds released = 0;
+    std::int64_t served = 0;
+    std::int64_t slot = 2; // of the last real frame
+    std::int64_t late = 0;
+    Nanoseconds slept = 0;
+    Nanoseconds latency = 0;
+    Nanoseconds tail_latency = 0;
+    Nanoseconds tail_slept = 0;
+    const auto mix = [&](std::int64_t value) {
+        result.trace = (result.trace ^ static_cast<std::uint64_t>(value)) *
+            1099511628211ULL;
+    };
+    for (int index = 0; index < frames; ++index) {
+        random = random * 1664525U + 1013904223U;
+        const Nanoseconds spread = jitter == 0 ? 0
+            : static_cast<Nanoseconds>((random >> 8) % (2U * static_cast<std::uint32_t>(jitter / 1000) + 1U)) * 1000 - jitter;
+        const Nanoseconds completed = released +
+            (frame_of != nullptr ? frame_of(index) : work) + spread;
+        ring[samples % ring.size()] = completed % kT;
+        ++samples;
+        // Its pair goes out from the next free slot, its real frame after
+        // the synthetic; the queue takes it once the pair before it has only
+        // its real frame left.
+        const std::int64_t ready = completed / kT + 1;
+        const std::int64_t real = std::max(slot + 2, ready + 1);
+        const Nanoseconds room = (slot) * kT;
+        late += real != slot + 2 ? 1 : 0;
+        slot = real;
+        const Nanoseconds shown = real * kT - released;
+        latency += shown;
+        tail_latency += index >= frames - frames / 4 ? shown : 0;
+        const Nanoseconds entered = std::max(completed, room);
+        const Nanoseconds release = std::max(entered, (served + 2) * kT);
+        const std::int64_t serial = release / kT;
+        const bool behind = serial > served + 2;
+        served = serial;
+        const Nanoseconds own = entered - released;
+        guard.note(own);
+        if (guard.observe(behind, unfit.closed ? 0 : offset, own, 2 * kT)) {
+            offset = 0;
+            samples = 0;
+        }
+        if (with_unfit) {
+            const auto step = unfit.observe(behind, own, 2 * kT);
+            result.changes += step != ReleaseOffsetUnfit::Step::none ? 1U : 0U;
+            if (unfit.closed || step != ReleaseOffsetUnfit::Step::none) {
+                samples = 0;
+            }
+        }
+        if (samples >= ring.size()) {
+            auto sorted = ring;
+            std::sort(sorted.begin(), sorted.end());
+            const Nanoseconds median = sorted[sorted.size() / 2];
+            Nanoseconds widest = 0;
+            for (const Nanoseconds sample : sorted) {
+                Nanoseconds away = sample - median;
+                away += away > kT / 2 ? -kT : away < -(kT / 2) ? kT : 0;
+                widest = std::max(widest, away < 0 ? -away : away);
+            }
+            if (widest < kT / 4 && (median < kBand || median > kT - kBand)) {
+                const Nanoseconds step = (kT / 4 - median + kT) % kT;
+                const Nanoseconds stepped = (offset + step) % kT;
+                if (guard.fits(stepped, 2 * kT)) {
+                    offset = stepped;
+                    samples = 0;
+                    ++result.steps;
+                }
+            }
+        }
+        const Nanoseconds sleep = unfit.closed ? 0 : offset;
+        released = release + sleep;
+        slept += sleep;
+        tail_slept += index >= frames - frames / 4 ? sleep : 0;
+        mix(released);
+        mix(real);
+    }
+    result.frame_ms = static_cast<double>(released) / frames / 1e6;
+    result.late_share = static_cast<double>(late) / frames;
+    result.offset_ms = static_cast<double>(slept) / frames / 1e6;
+    result.latency_ms = static_cast<double>(latency) / frames / 1e6;
+    result.tail_latency_ms = static_cast<double>(tail_latency) / (frames / 4) / 1e6;
+    result.tail_offset_ms = static_cast<double>(tail_slept) / (frames / 4) / 1e6;
+    return result;
+}
+
+void release_offset_unfit_model_tests() {
+    constexpr Nanoseconds kUs = 1'000;
+    const bool print = std::getenv("XRFG_TEST_PRINT_OFFSET_MODEL") != nullptr;
+    for (const Nanoseconds jitter : {0 * kUs, 1'000 * kUs, 2'500 * kUs}) {
+        for (Nanoseconds work = 6'000 * kUs; work <= 30'000 * kUs; work += 500 * kUs) {
+            for (const Nanoseconds start : {0 * kUs, 1'600 * kUs, 5'000 * kUs}) {
+                const auto before = run_offset_model(false, work, jitter, start);
+                const auto after = run_offset_model(true, work, jitter, start);
+                if (print) {
+                    std::printf("%5.1f +-%.1f start %.1f | before %6.2f ms late %4.1f%% offset %5.2f steps %3u shown %5.1f"
+                                " | 0237 %6.2f ms late %4.1f%% offset %5.2f steps %3u shown %5.1f changes %u%s\n",
+                        static_cast<double>(work) / 1e6, static_cast<double>(jitter) / 1e6,
+                        static_cast<double>(start) / 1e6, before.frame_ms, 100 * before.late_share,
+                        before.offset_ms, before.steps, before.latency_ms, after.frame_ms, 100 * after.late_share,
+                        after.offset_ms, after.steps, after.latency_ms, after.changes,
+                        before.trace == after.trace ? " same" : "");
+                }
+                // Where no frame can be over its slots, every release and
+                // every slot is the same.
+                if (work + jitter <= 2 * 11'111 * kUs) {
+                    require(before.trace == after.trace && after.changes == 0,
+                        "unfit model: an application that fits is not touched");
+                }
+                require(after.frame_ms <= before.frame_ms + 0.02 &&
+                        after.late_share <= before.late_share + 0.005,
+                    "unfit model: never slower, never more late frames");
+                // What it costs: a pair that is not late waits for its
+                // slot, at most half a refresh more on the mean.
+                require(after.latency_ms <= before.latency_ms + 5.6,
+                    "unfit model: the real frame within half a refresh of where it was");
+                // 6000 releases: at most a handful of changes of mind.
+                require(after.changes <= 16, "unfit model: no hunting at the limit");
+                // Clearly past its slots nothing is slept any more.
+                if (work - jitter > 23'000 * kUs) {
+                    require(after.offset_ms < 0.06, "unfit model: nothing slept past the limit");
+                }
+            }
+        }
+    }
+    // A burst past the slots, then frames that fit: the tail is the one it
+    // was without the rule, the offset and the latency with it.
+    {
+        const auto burst = [](int index) -> Nanoseconds {
+            return index < 24 ? 26'000'000 : 12'000'000;
+        };
+        const auto before = run_offset_model(false, 0, 0, 1'600 * kUs, 6000, burst);
+        const auto after = run_offset_model(true, 0, 0, 1'600 * kUs, 6000, burst);
+        if (print) {
+            std::printf("burst: before tail offset %.2f shown %.2f | 0237 %.2f %.2f changes %u\n",
+                before.tail_offset_ms, before.tail_latency_ms,
+                after.tail_offset_ms, after.tail_latency_ms, after.changes);
+        }
+        require(after.changes == 2 && after.tail_offset_ms == before.tail_offset_ms &&
+                after.tail_latency_ms == before.tail_latency_ms && before.tail_offset_ms > 1.5,
+            "unfit model: after a burst the offset and the latency are those of before");
+    }
+}
+
 void release_rephase_tests() {
     // The rule: eight late in a row, then not again for 5 s, and for twice
     // the wait each time it is needed again within twice that wait.
@@ -5646,6 +5971,8 @@ int main() {
         release_rephase_tests(); // DCS Control (0079)
         release_offset_guard_tests(); // DCS Control (0081)
         cadence_deep_panel_tests(); // DCS Control (0241)
+        release_offset_unfit_tests(); // DCS Control (0237)
+        release_offset_unfit_model_tests(); // DCS Control (0237)
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -1404,7 +1404,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         #   (the stuck regime it leaves is printed, not required).
         #   light: the offset raised by steps on light frames alone, which
         #   the guard lets through; it is dropped (804) at the return.
-        #   lasting: a burst that stays: nothing is dropped.
+        #   lasting: a burst that stays and fits its two slots: nothing is
+        #   dropped.
+        #   unfit (0237): a burst that stays and does not fit its slots by
+        #   itself (24 ms in 20): its offset is slept for good; with
+        #   `release_offset_unfit=1` it is not slept (806) and not stepped.
+        #   unfit_off: the same without the key: as before 0237.
+        #   unfit_back: the burst ends: open again (807), the tail clean.
         #   shallow: return with the Smoothness buffer off.
         # And the guard dropping nothing where the offset works as it is, on
         # the suite's own scenarios (tests/layer_release_offset_quiet.cmake):
@@ -1418,6 +1424,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "return_off|${release_offset_return}|off|adaptive_frame_gen=0,release_offset_guard=0"
             "light|12000:300/7000:100/3000:300/12000:600|dropped|adaptive_frame_gen=0"
             "lasting|12000:300/17000:600|stays|adaptive_frame_gen=0"
+            "unfit|12000:300/7000:100/24000:600|unfit|adaptive_frame_gen=0,release_offset_unfit=1"
+            "unfit_off|12000:300/7000:100/24000:600|stays_armed|adaptive_frame_gen=0"
+            "unfit_back|12000:300/7000:100/24000:200/12000:600|reopened|adaptive_frame_gen=0,release_offset_unfit=1"
             "shallow|${release_offset_return}|fixed|adaptive_frame_gen=0,deep_pipeline=0,pipelined_deep_hold=0")
         foreach(release_offset_case IN LISTS release_offset_cases)
             string(REPLACE "|" ";" release_offset_fields "${release_offset_case}")
@@ -1440,10 +1449,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 PROPERTIES TIMEOUT 180)
         endforeach()
         set(release_offset_quiet_cases
-            "hold|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-"
-            "triple|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1|-"
-            "cadence|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|-|-"
-            "held|dcs-cadence-held|ofxr_bridge_adaptive_cadence_shallow.ini|-|3")
+            "hold|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|release_offset_unfit=1|-"
+            "triple|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,release_offset_unfit=1|-"
+            "cadence|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|release_offset_unfit=1|-"
+            "held|dcs-cadence-held|ofxr_bridge_adaptive_cadence_shallow.ini|release_offset_unfit=1|3")
         foreach(release_offset_case IN LISTS release_offset_quiet_cases)
             string(REPLACE "|" ";" release_offset_fields "${release_offset_case}")
             list(GET release_offset_fields 0 release_offset_name)

@@ -19,6 +19,17 @@
 #     burst's completion.
 #   EXPECT=stuck: off, with that regime required (for runs by hand).
 #   EXPECT=stays: the guard does not act: no 804 anywhere.
+#     Nor the 0237 rule (no 806).
+#   EXPECT=unfit (0237): the last phase does not fit its slots by itself: an
+#     806 in it, no step (800) after it, and the rule still closed at the end;
+#     the 806 took an offset of 1 ms or more away (the 7 ms phase teaches it
+#     one; else "NOT ARMED").
+#   EXPECT=reopened (0237): fixed, with an 806 before the return and an 807
+#     in it by its releases (b 1), and the rule open at the end; the 806
+#     took 1 ms or more ("NOT ARMED") and the 807 gave the same back.
+#   EXPECT=stays_armed (0237 off): stays, with 1 ms or more in force at the
+#     return ("NOT ARMED").
+# In every case an 806 and an 807 name the offset that is in force or kept.
 #   EXPECT=report: nothing required (the counts are printed).
 # TWO=1 (foveated frame generation's two-layer shape, where the tree has it):
 # the scenario as "two:dcs-release-offset" with `foveated_layers=1`.
@@ -116,6 +127,16 @@ set(drops_return 0)
 set(drop_text "")
 set(step_text "")
 set(refused 0)
+set(closed_now 0)       # 0237: between an 806 and its 807
+set(closes_before 0)
+set(closes_return 0)
+set(opens_return 0)
+set(steps_closed 0)
+set(opens_clean 0)      # 807 with b 1
+set(offset_kept 0)      # what an 806 no longer sleeps
+set(offset_wrong 0)
+set(taken_before 0)     # the longest offset an 806 took away before the return
+set(taken 0)            # and in it
 set(releases 0)
 set(surplus 0)
 set(held 0)
@@ -144,6 +165,9 @@ foreach(line IN LISTS lines)
     elseif(op STREQUAL "presenter_transition")
         if(result EQUAL 800)
             set(offset_now ${b})
+            if(closed_now)
+                math(EXPR steps_closed "${steps_closed} + 1")
+            endif()
             string(APPEND step_text " ${a}>${b}")
             if(offset_now GREATER offset_highest)
                 set(offset_highest ${offset_now})
@@ -160,6 +184,38 @@ foreach(line IN LISTS lines)
             elseif(phase EQUAL 1)
                 math(EXPR drops_return "${drops_return} + 1")
                 string(APPEND drop_text " [release ${releases}: offset ${a} us, frame ${b} us of ${c}]")
+            endif()
+        elseif(result EQUAL 806)
+            if(NOT a EQUAL offset_now)
+                math(EXPR offset_wrong "${offset_wrong} + 1")
+            endif()
+            set(offset_kept ${offset_now})
+            set(offset_now 0)
+            set(closed_now 1)
+            string(APPEND step_text " 806(${a} us, ${b} of 64, own ${c})")
+            if(phase EQUAL 0)
+                math(EXPR closes_before "${closes_before} + 1")
+                if(a GREATER taken_before)
+                    set(taken_before ${a})
+                endif()
+            elseif(phase EQUAL 1)
+                math(EXPR closes_return "${closes_return} + 1")
+                if(a GREATER taken)
+                    set(taken ${a})
+                endif()
+            endif()
+        elseif(result EQUAL 807)
+            if(NOT closed_now OR NOT a EQUAL offset_kept)
+                math(EXPR offset_wrong "${offset_wrong} + 1")
+            endif()
+            set(offset_now ${offset_kept})
+            set(closed_now 0)
+            string(APPEND step_text " 807(${a} us, ${b})")
+            if(phase EQUAL 1)
+                math(EXPR opens_return "${opens_return} + 1")
+                if(b EQUAL 1)
+                    math(EXPR opens_clean "${opens_clean} + 1")
+                endif()
             endif()
         elseif(result EQUAL 805)
             math(EXPR refused "${refused} + ${a}")
@@ -204,6 +260,9 @@ message(STATUS "${summary}")
 if(phase EQUAL 0 OR releases EQUAL 0)
     message(FATAL_ERROR "The return phase was not found in the flight log. ${summary}")
 endif()
+if(NOT offset_wrong EQUAL 0)
+    message(FATAL_ERROR "An 806 or 807 does not name the offset in force (${offset_wrong}). ${summary}")
+endif()
 math(EXPR drops_total "${drops_before} + ${drops_return}")
 math(EXPR tenth "${tail_releases} / 10")
 math(EXPR fiftieth "${tail_releases} / 50")
@@ -226,18 +285,39 @@ if(EXPECT STREQUAL "stuck" OR EXPECT STREQUAL "off")
     if(EXPECT STREQUAL "stuck" AND NOT regime STREQUAL "STUCK")
         message(FATAL_ERROR "Expected the stuck regime (one release in ten behind). ${summary}")
     endif()
-elseif(EXPECT STREQUAL "fixed" OR EXPECT STREQUAL "dropped")
+elseif(EXPECT STREQUAL "fixed" OR EXPECT STREQUAL "dropped" OR EXPECT STREQUAL "reopened")
     if(tail_surplus GREATER fiftieth OR tail_held GREATER fiftieth)
         message(FATAL_ERROR
             "Expected a clean tail (at most ${fiftieth} releases behind and "
             "${fiftieth} x 406). ${summary}")
     endif()
+    if(EXPECT STREQUAL "reopened" AND taken_before LESS 1000)
+        message(FATAL_ERROR "NOT ARMED: the 806 before the return took ${taken_before} us, under 1000. ${summary}")
+    endif()
+    if(EXPECT STREQUAL "reopened" AND (closes_before LESS 1 OR opens_clean LESS 1 OR closed_now))
+        message(FATAL_ERROR "Expected an 806 before the return, an 807 by its releases in it and the rule open at the end. ${summary}")
+    endif()
     if(EXPECT STREQUAL "dropped" AND drops_return LESS 1)
         message(FATAL_ERROR "Expected the offset dropped (804) in the return. ${summary}")
     endif()
-elseif(EXPECT STREQUAL "stays")
+elseif(EXPECT STREQUAL "stays" OR EXPECT STREQUAL "stays_armed")
+    if(EXPECT STREQUAL "stays_armed" AND offset_at_return LESS 1000)
+        message(FATAL_ERROR "NOT ARMED: ${offset_at_return} us in force at the return, under 1000. ${summary}")
+    endif()
     if(NOT drops_total EQUAL 0)
         message(FATAL_ERROR "Expected no 804. ${summary}")
+    endif()
+    if(closes_before GREATER 0 OR closes_return GREATER 0)
+        message(FATAL_ERROR "Expected no 806. ${summary}")
+    endif()
+elseif(EXPECT STREQUAL "unfit")
+    if(closes_return LESS 1 OR NOT steps_closed EQUAL 0 OR NOT closed_now)
+        message(FATAL_ERROR
+            "Expected an 806 in the last phase, no step after it and the rule closed at the end "
+            "(closed ${closed_now}, steps while closed ${steps_closed}). ${summary}")
+    endif()
+    if(taken LESS 1000)
+        message(FATAL_ERROR "NOT ARMED: the 806 took ${taken} us, under 1000. ${summary}")
     endif()
 elseif(NOT EXPECT STREQUAL "report")
     message(FATAL_ERROR "Unknown EXPECT=${EXPECT}")

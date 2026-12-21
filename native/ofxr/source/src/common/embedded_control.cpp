@@ -212,6 +212,8 @@ std::atomic<int> g_live_foveated_single_layer{-1};
 }
 
 int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
+std::atomic<int> g_live_release_offset_unfit{-1}; // DCS Control (0237)
+int live_release_offset_unfit() noexcept { return g_live_release_offset_unfit.load(std::memory_order_acquire); } // 0237
 int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
 int live_submission_trace() noexcept { return g_live_submission_trace.load(std::memory_order_acquire); } // 0216
 int live_foveated_single_layer() noexcept { return g_live_foveated_single_layer.load(std::memory_order_acquire); }
@@ -497,6 +499,20 @@ struct LiveIniWatcher::Impl {
                         static_cast<std::uint64_t>(free_bits), static_cast<std::uint64_t>(free_bits_before), 0);
                 }
             }
+            // DCS Control (0237): release_offset_unfit, 1 only when it reads so
+            // (a missing key: off). live_settings result=237: a= the new value,
+            // b= the old; none for the first read. Each session takes it in
+            // at its next release (wait_for_presenter_pair).
+            {
+                const int unfit =
+                    GetPrivateProfileIntW(L"ofxr", L"release_offset_unfit", 0, ini.c_str()) != 0 ? 1 : 0;
+                const int unfit_before =
+                    g_live_release_offset_unfit.exchange(unfit, std::memory_order_acq_rel);
+                if (unfit_before >= 0 && unfit_before != unfit) {
+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 237,
+                        static_cast<std::uint64_t>(unfit), static_cast<std::uint64_t>(unfit_before), 0);
+                }
+            }
             if (!baseline_known) {
                 baseline = values.start_only;
                 baseline_known = true;
@@ -578,6 +594,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveDiagVramV1() noexcept {
 // switch as the live watcher last published it: -1 none, 0 off, 1 on.
 extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
     return xrfg::embedded::live_submission_trace();
+}
+
+// DCS Control (0237): private, for the live-ini test: release_offset_unfit as
+// the live watcher last read it (-1 none, 0 off, 1 on).
+extern "C" __declspec(dllexport) int OFXR_LiveReleaseOffsetUnfitV1() noexcept {
+    return xrfg::embedded::live_release_offset_unfit();
 }
 
 // DCS Control (0220): private, for the live-ini test: the free cadence bits as

@@ -456,6 +456,28 @@ int main(int argc, char** argv) {
                     replace(live_ini_written);
                     require(fg_reads(0), "live ini: back as it was (0228)");
                 }
+                // DCS Control (0237): release_offset_unfit, off without the
+                // key, on with 1, off again with it gone.
+                {
+                    using LiveUnfit = int (*)();
+                    const auto live_unfit = reinterpret_cast<LiveUnfit>(
+                        GetProcAddress(module, "OFXR_LiveReleaseOffsetUnfitV1"));
+                    require(live_unfit != nullptr, "release_offset_unfit export (0237)");
+                    const auto unfit_reads = [&](int expected) {
+                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                        while (live_unfit() != expected && std::chrono::steady_clock::now() < until) {
+                            Sleep(20);
+                        }
+                        return live_unfit() == expected;
+                    };
+                    require(unfit_reads(0), "live ini: release_offset_unfit is off without the key (0237)");
+                    std::string with_unfit = live_ini_written;
+                    with_unfit.insert(with_unfit.find("[ofxr]\n") + 7, "release_offset_unfit=1\n");
+                    replace(with_unfit);
+                    require(unfit_reads(1), "live ini: release_offset_unfit=1 reads on (0237)");
+                    replace(live_ini_written);
+                    require(unfit_reads(0), "live ini: the key gone, off again (0237)");
+                }
                 // DCS Control (0216): the submission trace's switch is the
                 // watcher's too: off with this file, on with the ini key,
                 // back off, on with the flag file next to the layer, back

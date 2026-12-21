@@ -114,6 +114,11 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 [[nodiscard]] int live_reset_prime_private() noexcept;
 int exchange_live_reset_prime_private(int value) noexcept;
 
+// DCS Control (0237): `[ofxr] release_offset_unfit` as the live watcher last
+// read it (0 without the key); -1 before any read. Each session
+// follows it at its next 2X release.
+[[nodiscard]] int live_release_offset_unfit() noexcept;
+
 // DCS Control (0220): `[ofxr] free_cadence` (bit 0) and `free_cadence_slots`
 // (bit 1) as the live watcher last read them (each 1 only when the key reads
 // non-zero, as the session's start read them; the slots bit as written, the

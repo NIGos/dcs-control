@@ -159,6 +159,15 @@ enum class BridgeFlightOperation : std::uint32_t {
     // second): a their number, b the longest own time of the last eight
     // frames, c the offset the last of them would have set, in
     // microseconds. `[ofxr] release_offset_guard=0` turns both off.
+    // DCS Control (0237): 806, the application does not make its cadence even
+    // without the release offset: it is kept, not slept, and takes no step
+    // (xrfg::latency::ReleaseOffsetUnfit). a that offset (us, 0 = none was in
+    // force), b the releases of the last 64 that were behind with a frame
+    // over its slots, c the application's own time before this one (us).
+    // 807, slept again: a the offset (us), b 1 the releases it asks for went
+    // by, 0 the cadence changed or the lead took over, 2 the key was switched
+    // live. None is written when a new presenter starts (open then).
+    // Only with `[ofxr] release_offset_unfit=1`.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -959,6 +968,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=4 (0099), `[ofxr] foveated_single_layer` changed and taken in
     //     live: a= the new value (0 or 1), b= the old. Each session's presenter
     //     follows it from its next fresh submission.
+    //   result=237 (DCS Control 0237), `[ofxr] release_offset_unfit` changed
+    //     and taken in live: a= the new value (0 or 1), b= the old. Each
+    //     session follows it at its next 2X release; switched off, the
+    //     offset it kept is slept again (presenter_transition 807, b 2).
     //   result=5 (DCS Control 0123), what one synthesizer composes with, each
     //     time that is set: a= the quality keys it holds (bits 0-7,
     //     kFgQuality*), why (16-23: 1 made, 2 a quality key set live without

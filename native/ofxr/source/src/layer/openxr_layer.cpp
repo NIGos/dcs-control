@@ -2012,6 +2012,12 @@ struct SessionState {
     // presenter_mutex. `release_offset_refused_*`: for record 805.
     bool release_offset_guard_enabled{};
     xrfg::latency::ReleaseOffsetGuard release_offset_guard;
+    // DCS Control (0237): and where the frame does not fit its slots by
+    // itself (xrfg::latency::ReleaseOffsetUnfit). `[ofxr]
+    // release_offset_unfit`, read with it and followed live; off with it.
+    // While it is closed application_release_offset is kept and not slept.
+    bool release_offset_unfit_enabled{};
+    xrfg::latency::ReleaseOffsetUnfit release_offset_unfit;
     std::uint32_t release_offset_refused_logged{};
     std::chrono::steady_clock::time_point release_offset_refused_at{};
     struct LeaderHandOver {
@@ -8317,6 +8323,9 @@ XrResult layer_create_session_impl(
     // DCS Control (0081): see SessionState::release_offset_guard_enabled.
     state->release_offset_guard_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_release_offset_guard(current_layer_directory());
+    // DCS Control (0237): see SessionState::release_offset_unfit_enabled.
+    state->release_offset_unfit_enabled = state->release_offset_guard_enabled &&
+        xrfg::implicit_layer::read_release_offset_unfit(current_layer_directory());
     // DCS Control (0079): see SessionState::cadence_accountable_enabled and
     // test_leader_unwritten.
     state->test_leader_unwritten =
@@ -16074,6 +16083,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
         state->presenter_frame_serial = 0;
         state->application_served_serial = 0;
         state->release_rephase_anchor = false; // DCS Control (0079)
+        state->release_offset_unfit = {}; // DCS Control (0237)
         // DCS Control (0090): the run of first synthetics handed over late
         // starts again too. It ended only on one handed over on time or on
         // a re-phase that used it, so late ones of the presenter before
@@ -16430,14 +16440,31 @@ void stop_continuous_presenter(
         std::uint32_t guard_refused = 0;
         std::int64_t guard_refused_offset_us = 0;
         std::int64_t guard_longest_us = 0;
+        // DCS Control (0237): see xrfg::latency::ReleaseOffsetUnfit.
+        auto unfit_step = xrfg::latency::ReleaseOffsetUnfit::Step::none;
+        std::int64_t unfit_offset_us = 0;
+        std::uint64_t unfit_count = 0;
+        std::uint64_t unfit_why = 0;
+        std::int64_t unfit_own_us = 0;
+        // Off its ground (1X, fixed 3X, the lead): from zero, open.
+        const auto unfit_restart = [&](std::uint64_t why) noexcept {
+            if (state->release_offset_unfit.restart()) {
+                unfit_step = xrfg::latency::ReleaseOffsetUnfit::Step::opened;
+                unfit_offset_us = state->application_release_offset.count() / 1000;
+                unfit_why = why;
+                state->application_completion_samples = 0;
+            }
+        };
         if (kPresenterFramesPerPair == 1) {
             // DCS Control (0032): adaptive cadence's 1X. The application
             // has one period for its frame; any delay is taken from it.
+            unfit_restart(0);
         } else if (state->frames_per_application_frame > 2) {
             // 3X is steered on synthesis readiness instead, on every
             // runtime: see triple_release.
             release_offset =
                 std::chrono::nanoseconds(state->triple_release.delay);
+            unfit_restart(0);
         } else if (!state->dispatch->steamvr_runtime &&
             state->presenter_display_period > 0) {
             const auto period = std::chrono::nanoseconds(
@@ -16459,7 +16486,10 @@ void stop_continuous_presenter(
                 if (own > 0) {
                     state->release_offset_guard.note(own);
                 }
-                const auto offset_before = state->application_release_offset;
+                // DCS Control (0237): zero while it is not slept.
+                const auto offset_before = state->release_offset_unfit.closed
+                    ? std::chrono::nanoseconds::zero()
+                    : state->application_release_offset;
                 if (state->release_offset_guard.observe(
                         surplus != 0, offset_before.count(), own, guard_budget)) {
                     state->application_release_offset =
@@ -16470,6 +16500,37 @@ void stop_continuous_presenter(
                     guard_own_us = own / 1000;
                     guard_budget_us = guard_budget / 1000;
                 }
+                // DCS Control (0237): after the guard, so an offset it
+                // dropped reads 0 in 806.
+                if (const int live = xrfg::embedded::live_release_offset_unfit();
+                    live >= 0 &&
+                    (live != 0) != state->release_offset_unfit_enabled) {
+                    state->release_offset_unfit_enabled = live != 0;
+                    unfit_restart(2);
+                }
+                if (state->release_offset_unfit_enabled) {
+                    auto& unfit = state->release_offset_unfit;
+                    unfit_step = unfit.observe(surplus != 0, own, guard_budget);
+                    if (unfit_step ==
+                        xrfg::latency::ReleaseOffsetUnfit::Step::closed) {
+                        unfit_offset_us =
+                            state->application_release_offset.count() / 1000;
+                        unfit_count = unfit.count();
+                        unfit_own_us = own / 1000;
+                    } else if (unfit_step ==
+                        xrfg::latency::ReleaseOffsetUnfit::Step::opened) {
+                        unfit_offset_us =
+                            state->application_release_offset.count() / 1000;
+                        unfit_why = unfit.clean != 0 ? 1U : 0U;
+                    }
+                }
+                // Closed: no step. Opened: only phases from here on.
+                if (state->release_offset_unfit.closed || unfit_step !=
+                        xrfg::latency::ReleaseOffsetUnfit::Step::none) {
+                    state->application_completion_samples = 0;
+                }
+            } else {
+                unfit_restart(0);
             }
             // DCS Control (0078): not while the lead is in force. The
             // application then completes with the real frame before its own
@@ -16540,7 +16601,10 @@ void stop_continuous_presenter(
                     }
                 }
             }
-            release_offset = state->application_release_offset;
+            // DCS Control (0237): closed, it is kept and not slept.
+            release_offset = state->release_offset_unfit.closed
+                ? std::chrono::nanoseconds::zero()
+                : state->application_release_offset;
             // DCS Control (0078): what is left of it under the lead.
             if (lead_active) {
                 release_offset = std::chrono::nanoseconds(lead.delay);
@@ -16606,6 +16670,18 @@ void stop_continuous_presenter(
                 guard_refused,
                 static_cast<std::uint64_t>(guard_longest_us),
                 static_cast<std::uint64_t>(guard_refused_offset_us));
+        }
+        // DCS Control (0237): result=806, the offset no longer slept and its
+        // steering stopped; result=807, slept again.
+        if (unfit_step != xrfg::latency::ReleaseOffsetUnfit::Step::none) {
+            const bool closed =
+                unfit_step == xrfg::latency::ReleaseOffsetUnfit::Step::closed;
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                closed ? 806 : 807,
+                static_cast<std::uint64_t>(unfit_offset_us),
+                closed ? unfit_count : unfit_why,
+                closed ? static_cast<std::uint64_t>(unfit_own_us) : 0U);
         }
         // DCS Control (0079): result=802: this hold waited one presenter
         // frame less (ReleaseRephase). a the first synthetics handed over

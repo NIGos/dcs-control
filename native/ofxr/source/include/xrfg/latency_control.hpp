@@ -2814,8 +2814,9 @@ struct ReleaseRephase {
 //    steering then learns it again from frames released without it, as at a
 //    session's start).
 // Neither acts on a frame that does not fit its slots by itself: there the
-// offset and its steering are as they were. A hold that waited (no surplus)
-// charges nothing, so an offset that fits is never dropped.
+// offset and its steering are as they were (until 0237, ReleaseOffsetUnfit
+// below). A hold that waited (no surplus) charges nothing, so an offset that
+// fits is never dropped.
 //
 // A known limit (review of 2026-11-15, flights of that day, not lifted):
 // the "own time" the layer gives `note` runs from the release to the next
@@ -2897,6 +2898,112 @@ struct ReleaseOffsetGuard {
             charged = 0;
         }
         return false;
+    }
+};
+
+// DCS Control (0237): the 2X release offset beside a frame that does not
+// fit its slots at all.
+//
+// The offset keeps the completion of an application that HOLDS its cadence
+// off the pop boundary. An application that does not make its cadence drifts
+// through the whole cycle whatever is slept, so there is nothing left to keep
+// in place: every release is late already, and the sleep is added to each
+// frame. Measured (2026-12-15, F-4E ramp, fixed 2X at 90 Hz): 1.4-1.7 ms of
+// every 25-27 ms frame, for as long as the scene lasted, and one step of 4.9
+// ms taken from eight phases that agreed by chance (33 frames a second for 3
+// s).
+// ReleaseOffsetGuard leaves that regime alone by its rule.
+//
+// Judged on releases that found the application behind its count (the hold
+// did not wait) with a frame longer than its slots by itself, the sleep left
+// out. An application that holds its cadence is not behind, so nothing here
+// changes for it, whatever the waits inside its own time add up to.
+//  - closed: kUnfit of the last kWindow releases were such. The offset is
+//    not slept and the steering takes no step. Its value is kept.
+//  - open again: `back` releases with at most one such in kRare, and at
+//    most two in the last kWindow (not on a burst that begins). The offset
+//    is slept again as it was, so an application that recovers is where it
+//    would have been. `back` is kBack, and twice the last one where it
+//    closes again within kSoon times the releases it took to open: at the
+//    limit of the cadence it then stays closed instead of opening and
+//    closing in turn.
+// A change of the slots (the cadence changed) starts the count over and
+// opens at once: the frame may well fit the new ones. The layer starts it
+// over too (`restart`) with a new presenter and at a release that is not
+// 2X's own: 1X, fixed 3X, the lead of 0078.
+struct ReleaseOffsetUnfit {
+    static constexpr std::uint32_t kWindow = 64;
+    static constexpr std::uint32_t kUnfit = 8;
+    static constexpr std::uint32_t kBack = 128;
+    static constexpr std::uint32_t kMaxBack = 1024;
+    static constexpr std::uint32_t kSoon = 8;
+    static constexpr std::uint32_t kRare = 64;
+    enum class Step : std::uint32_t { none, closed, opened };
+
+    std::uint64_t history{}; // bit 0: the last release
+    Nanoseconds budget{};
+    bool closed{};
+    std::uint32_t back{kBack};
+    std::uint32_t clean{};       // releases of the run that opens it
+    std::uint32_t missed{};      // and those of them behind with a long frame
+    std::uint32_t since_open{};  // releases since it opened (saturates)
+    std::uint32_t closings{};
+
+    [[nodiscard]] constexpr std::uint32_t count() const noexcept {
+        std::uint32_t result = 0;
+        for (std::uint64_t bits = history; bits != 0; bits &= bits - 1) {
+            ++result;
+        }
+        return result;
+    }
+    // Everything from zero. True: it was closed.
+    constexpr bool restart() noexcept {
+        const bool was = closed;
+        *this = {};
+        return was;
+    }
+    // One release: `behind` and `own_time` as for ReleaseOffsetGuard,
+    // `slots` the time of the cadence's slots.
+    [[nodiscard]] constexpr Step observe(
+        bool behind, Nanoseconds own_time, Nanoseconds slots) noexcept {
+        if (slots != budget) {
+            const bool was = restart();
+            budget = slots;
+            if (was) {
+                return Step::opened;
+            }
+        }
+        const bool unfit = behind && own_time > slots;
+        history = (history << 1U) | (unfit ? 1U : 0U);
+        if (closed) {
+            ++clean;
+            missed += unfit ? 1U : 0U;
+            if (missed > back / kRare) {
+                clean = 0;
+                missed = 0;
+            }
+            if (clean < back || count() > 2) {
+                return Step::none;
+            }
+            closed = false;
+            history = 0;
+            since_open = 0;
+            return Step::opened;
+        }
+        if (since_open < kSoon * kMaxBack) {
+            ++since_open;
+        }
+        if (count() < kUnfit) {
+            return Step::none;
+        }
+        back = closings != 0 && since_open < kSoon * back
+            ? (back * 2 > kMaxBack ? kMaxBack : back * 2)
+            : kBack;
+        closed = true;
+        clean = 0;
+        missed = 0;
+        ++closings;
+        return Step::closed;
     }
 };
 

@@ -270,6 +270,16 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_release_offset_guard(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0237). `[ofxr] release_offset_unfit`: at 2X off SteamVR, the
+// release offset is not slept, and not stepped, while the application does
+// not make its cadence even without it (xrfg::latency::ReleaseOffsetUnfit).
+// Off unless set to 1; off with `release_offset_guard=0`. Nothing changes for
+// an application that holds its cadence. Taken in live
+// (embedded::live_release_offset_unfit); off there, the offset is
+// slept again as the steering had it.
+[[nodiscard]] bool read_release_offset_unfit(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
 // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
 // session.
