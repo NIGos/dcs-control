@@ -2,7 +2,7 @@
 
 Every live or bench verdict on a performance lever or idea, in one place: what shipped, what was closed and on what
 evidence, what can be reopened, what was never measured, and (in the [Retest queue](#retest-queue)) every run still
-owed. State: 2026-12-13, integration branch `r12/integ` (6cc08d96).
+owed. State: 2026-12-21, integration branch `integ/levers-079` (55196c73).
 
 What each key does and its default are in [LEVERS.md](LEVERS.md). Branches that hold unmerged lever code are in
 [PARKED.md](PARKED.md). Known limits of the frame-generation layer are in [OFXR_LIMITS.md](OFXR_LIMITS.md).
@@ -44,8 +44,10 @@ session notes, which are not in the repository either. Flight runs live in `arti
 
 Notation: RT = render-thread ms per frame, FI = frame interval (ms), GPU = GPU ms. ON−OFF or B−A: negative is faster.
 CI = one-sided 95 % unless stated. DCS version by date: until 10-27 = 2.9.30; 10-28 to 11-26 = 2.9.31 (2.9.31.29434
-in the 11-24 release-matrix run and the 11-26 flight runs); from 11-29 to 12-09 = 2.9.32 (2.9.32.30490 in the 11-29
-release-matrix runs and the 11-30 flight runs); from 12-09 evening = 2.9.33 (2.9.33.31054). 11-27 and 11-28 are not
+in the 11-24 release-matrix run and the 11-26 flight runs); 11-29 to 12-09 = 2.9.32 (2.9.32.30490 in the 11-29
+release-matrix runs and the 11-30 flight runs); 12-09 evening to 12-17 = 2.9.33 (2.9.33.31054, up to the 0.7.7 release
+matrix at 11:55 on 12-17); from 12-17 afternoon = 2.9.34 (2.9.34.31370, the build 0.7.7 and 0.7.8 are verified with,
+first flown 17:26 on 12-17). 11-27 and 11-28 are not
 confirmed: no run of those days names the build (a 2.9.32 pre-flight folder is dated 11-26 evening), so rows of those
 two days keep "n.s.". "~" = version inferred from the date. "n.s." = not stated in the source. The ATMOSX mod is
 installed for every flight from 11-13. Dates are 2026.
@@ -85,7 +87,7 @@ and it never replaces a CPU-bound read. Q10's rule is unchanged.
 ## Retest queue
 
 The one list of everything owed: every run, read or check that still has to happen before a row below can carry a
-verdict. State: 2026-12-13, `r12/integ` (cand-r12e 99d8c97d), DCS 2.9.33.31054.
+verdict. State: 2026-12-21, `integ/levers-079` (55196c73), DCS 2.9.34.31370.
 
 - Every row below that is NOT RESOLVED, INVALID, NO DATA, OPEN, PILOT CHECK, INCOMPLETE, never flown, weak (W-n) or
   never measured, and every shipped lever whose verdict predates 2.9.33 on a code path changed since (r12 S6 / S7),

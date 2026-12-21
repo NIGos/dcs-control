@@ -1,16 +1,29 @@
 # Parked work
 
-Work that exists only outside the integration branch: local branches with commits that `r12/integ` does not hold, the
-tooling that lives on them, and features that were planned but never built. State: `r12/integ` 93e9b705, 2026-12-13
-(branch rows of 2026-12-11, updated where a flight closed them).
+Work that exists only outside the integration branch: local branches with commits that `integ/levers-079` does not hold,
+the tooling that lives on them, and features that were planned but never built. State: `integ/levers-079` 55196c73,
+2026-12-21; the unmerged table was regenerated from git against it that day. The merged table below is the record of
+the archived `r12/integ`.
 
-How it was checked: `git rev-list r12/integ..<branch>` plus `git cherry r12/integ <branch>` (a patch-equivalent or
-rebased copy counts as merged), then a search of the `r12/integ` tree and log for each lever's keys. `main`,
-`v0.7.5-preview` and `r11/integ` are ancestors of `r12/integ`: nothing shipped in 0.7.5 is missing from it.
+How it was checked: `git rev-list integ/levers-079..<branch>` plus `git cherry integ/levers-079 <branch>` (a
+patch-equivalent or rebased copy counts as merged), then a search of the tree and log for each lever's keys. `main`,
+`v0.7.8-preview` and `v0.7.8-preview.2` are ancestors of `integ/levers-079`: nothing shipped in 0.7.8 is missing from it.
 
 The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md) (what is still owed: its
 [Retest queue](MEASUREMENTS.md#retest-queue)); the keys in [LEVERS.md](LEVERS.md). Paths under `artifacts/` are in the
 developer's local evidence folder, which git ignores.
+
+## Merged into integ/levers-079
+
+`integ/levers-079` starts at `main` (bc45c1d3) and holds the 0.7.8-preview.2 release (`v0.7.8-preview.2`). The rows below
+left the unmerged table when their branch was merged there.
+
+| Branch | Head | Merged as |
+|---|---|---|
+| `docs/levers-079-records` | 06c4577f | merged 2026-12-21 (659c080a): the ledger of the 12-21 battery and its reader fixes |
+| `fix/flaky-timing-tests` | 0c69517c | merged 2026-12-21 (6c42b6c0): DcsQvCull's timing tests run alone after the parallel builds; audio slow-core check waits for the back-off |
+| `feat/diag-ofxr-summary` | c39714c3 | merged 2026-12-21 (f6dc2e49): the diagnostic package and "Copy text" name the session's FG mode, late frames, busy refusals, release offset and the #79 smearing risk |
+| `fix/recover-archived` | 0beae0dd | merged 2026-12-21 (55196c73): VB pin GPU test comment, shadow slab-mask ledger rows, DEVELOPING build order, PayloadLean=2 (Q72) ported from the research line |
 
 ## Merged into r12/integ
 
@@ -60,11 +73,8 @@ there.
 | `dev/empty-skip-measure` | e734932d | 193 | Research line: measures what leaving out the proven empty terrain items saves (`[RtMeasure]`); on top of `integ/research-2026-12-20` | Measure only | Its record is kept | Keep as the record of the renderer / census work; tag before any deletion |
 | `dev/terrain-d3d12` | 7a8e906d | 176 | Research line: own terrain renderer through D3D12 (Q64), on top of `integ/research-2026-12-20` | Parked 12-21 (net 1.49 / 1.39 ms, needed 1.5) | Reopen only after the empty-items lever ships | Keep as the record; tag before any deletion |
 | `dev/tree-cull-res5` | 64373644 | 201 | Research line: tree cull, fifth research round, on top of `integ/research-2026-12-20` | Research | The lever itself is `dev/tree-cull-078` | Keep as the record; tag before any deletion |
-| `docs/levers-079-records` | 06c4577f | 5 | Ledger of the 12-21 battery and reader fixes | Done | Merge with `integ/levers-079` | Merge |
-| `feat/diag-ofxr-summary` | c39714c3 | 1 | The diagnostic package and "Copy text" name the session's FG mode, late frames, busy refusals, release offset and the #79 smearing risk | Done | Merge into the next version | Merge |
-| `fix/flaky-timing-tests` | 0c69517c | 1 | Release build: DcsQvCull's timing tests run alone after the parallel builds; audio slow-core check waits for the back-off | Done | Confirm with the full package build | Merge after that build |
-| `fix/recover-archived` | 44236bf8 | 3 | Recovered from archive tags: VB pin GPU test comment, shadow slab-mask ledger rows; DEVELOPING build order; this table | Done (Head moves with its own commits) | - | Merge |
 | `integ/research-2026-12-20` | 5d44ffd7 | 254 | Research line of 12-20 (own renderer, censuses, tree cull, empty items, Q72 `PayloadLean=2`) | Research | Its finished parts are ported one by one | Keep as the record; tag before any deletion |
+| `research/dlss-cost` | 2b3424af | 2 | Research 12-21: why DLSS went from 0.8 to 2.3-2.7 ms per focus view (DLSS 5 on, its own cost, not a regression); the Cheeky interop study found no exact win of 0.2 ms or more | Closed 12-21: explained | Nothing | Keep as the record; tag before any deletion |
 
 ## Archive tags (closed work)
 
