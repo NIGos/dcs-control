@@ -675,7 +675,7 @@ void Ends() {
   D3D11_BUFFER_DESC sd{kN * 64, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
   if (g_back[0].st) g_back[0].st->Release();
   rig::g.dev->CreateBuffer(&sd, nullptr, &g_back[0].st);
-  g_back[0].bytes = sd.ByteWidth, g_back[0].places = {Place(7, 0)}, g_inst[7] = true, Args();
+  g_back[0].bytes = sd.ByteWidth, g_back[0].places = {Place(7, 0)}, g_back[0].buckets = {g_list.load()->Bucket(Place(7, 0))}, g_inst[7] = true, Args();
   rig::g.ctx->CopyResource(g_back[0].st, g_argsBuf);
   g_phase = kDrain;
   for (int i = 0; i < 300 && g_phase.load() == kDrain && !g_dead.load(); ++i) NextFrame(), Chain(), Terr(), rig::g.ctx->Flush(), Sleep(1);
@@ -1443,6 +1443,143 @@ void OnDcs() {
   }
 }
 
+// [D3D] EmptyItemSkip (empty_item_lever.h): the same hooks fed lists the engine makes; what the lever does that the measurement does not.
+uint64_t LvFrame() {
+  const uint64_t was = g_acc.skipped + g_acc.late;
+  g_asked.clear(), g_calls.clear();
+  NextFrame(), Chain(), Terr();
+  return g_acc.skipped + g_acc.late - was;
+}
+const eilist::List* NewList(uint64_t id) {
+  auto l = std::make_unique<eilist::List>();
+  eilist::Read(File(), *l);
+  l->id = id;
+  return l.release();
+}
+void LvBuild() {
+  Build();
+  g_lever = true, g_leverRt = true, g_checkRounds = kRounds;
+  g_typeLearn.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
+  delete g_list.exchange(nullptr);  // the lever begins without a list
+  g_phase = kLvWait, g_started = false, g_acc = Acc{};
+}
+void LvEnd() {
+  g_lever = false, g_leverRt = false, g_learn = false, g_dropReq = false, g_leverMission = false;
+  FreeRetired();
+}
+void Lever() {
+  // while recordings are made: nothing left out, the type at each place noted
+  LvBuild();
+  g_learn = true;
+  // ... and the oracle's capture groups their draws into items, as its own slot hook would (the slot is the lever's)
+  const bool on = eolive::g_on.exchange(true);
+  const DWORD rt = eolive::itemt::g_rtTid;
+  const int cur = eolive::g_cur;
+  eolive::itemt::g_rtTid = GetCurrentThreadId(), eolive::g_cur = 0, eolive::g_cap[0].state = 1, eolive::g_cap[0].items.clear();
+  LvFrame();
+  const size_t grouped = eolive::g_cap[0].items.size();
+  eolive::g_cap[0].state = 0, eolive::g_cap[0].items.clear(), eolive::g_cur = cur, eolive::itemt::g_rtTid = rt, eolive::g_on = on;
+  Check(grouped == kN, "empty items lever: while it records, the oracle's capture sees every item call of the lever's slot");
+  bool learnt = g_calls.size() == kN;
+  for (int i = 0; i < kN; ++i)
+    for (int l = 0; l < 2; ++l) learnt = learnt && g_typeLearn[Place(i, l) / eilist::List::kStep] == static_cast<uint32_t>(i * 2 + l) + 1;
+  Check(learnt && !g_acc.skipped && !g_dead.load(), "empty items lever: while it records, every item is DCS's and the type at each place is noted");
+  g_learn = false;
+  // a list is taken only at a frame's start: the check comes first, then items are left out
+  g_next = NewList(5);
+  LvFrame();
+  const bool took = g_list.load() && g_list.load()->id == 5 && g_adopted.load() == 5 && eiguard::g_listId.load() == 5 && g_phase.load() == kWaitCheck && g_calls.size() == kN;
+  Check(took && g_typeAt == g_typeLearn, "empty items lever: a new list is taken at a frame's start, the guard's judgments go with the old one, and nothing is left out before its check");
+  Checked();
+  g_phase = kLvRun;
+  const uint64_t run = LvFrame();
+  Check(run == kN / 2 && Called(kN - 1) && !g_dead.load(), "empty items lever: after its check it leaves out what the measurement leaves out");
+  // a second list: the first goes aside until no hook is in, the sites are compared again
+  g_next = NewList(6);
+  LvFrame();
+  bool aside;
+  {
+    std::lock_guard<std::mutex> lock(g_retireMu);
+    aside = g_retired.size() == 1 && g_retired[0]->id == 5;
+  }
+  Check(aside && g_list.load()->id == 6 && g_phase.load() == kWaitCheck && std::none_of(g_site, g_site + g_nSites, [](const Site& s) { return s.compared; }),
+        "empty items lever: the list before is put aside, and every call is checked again with the new one");
+  FreeRetired();
+  Checked();
+  g_phase = kLvRun;
+  // a place whose type was not seen while recording is DCS's
+  g_typeAt[Place(7, 0) / eilist::List::kStep] = 0, g_typeAt[Place(7, 1) / eilist::List::kStep] = 0;
+  g_typeAt[Place(9, 0) / eilist::List::kStep] = ~0u;
+  LvFrame();
+  Check(Called(7) && Called(9) && !Called(11) && g_acc.why[kNumber] >= 2 && !g_dead.load(), "empty items lever: a place not seen while recording, or seen with two types, is DCS's");
+  g_typeAt = g_typeLearn;
+  // another chain inside a call: nothing more is left out in it
+  g_before = [](int i) {
+    if (i == 10) Chain();
+  };
+  LvFrame();
+  bool after = true;
+  for (int i = 11; i < kN; ++i) after = after && Called(i);
+  Check(after && !Called(9) && !g_dead.load(), "empty items lever: a chain that starts inside a call ends what that call leaves out (Codex review 2026-12-21)");
+  g_before = {};
+  // a mission event: the list goes, the lever stays
+  LvFrame();
+  eiskip::NoteMission();
+  LvFrame();
+  Check(!g_dead.load() && !g_list.load() && g_phase.load() == kLvWait && g_calls.size() == kN && !Say1("KILLED") && g_leverMission.exchange(false),
+        "empty items lever: a mission event takes its list, not the lever");
+  FreeRetired();
+  Check(std::all_of(g_typeLearn.begin(), g_typeLearn.end(), [](uint32_t t) { return t == 0; }), "empty items lever: ... and the types are learnt again with the next recordings");
+  // an unseen class applied behind an item left out: the end for the session
+  g_learn = true;
+  LvFrame();
+  g_learn = false;
+  g_next = NewList(7);
+  LvFrame();
+  Checked();
+  g_phase = kLvRun;
+  g_tail = [] { Unseen(9); };
+  LvFrame();
+  Check(g_dead.load() && Say1("KILLED") && Say1("(cut)"), "empty items lever: cut ends it (the measurement only counts it)");
+  g_tail = {};
+  // a read fault ends it
+  LvBuild();
+  g_typeAt = g_typeLearn;
+  g_next = NewList(8);
+  LvFrame();
+  Checked();
+  g_phase = kLvRun;
+  g_readFault = true;
+  LvFrame();
+  Check(g_dead.load() && Say1("a read failed"), "empty items lever: a read that faulted ends it");
+  // the read-back judges by the buckets the list had when it was copied
+  {
+    std::vector<uint32_t> w(32, 0);
+    w[8 + 7] = 1234;
+    Check(!Judge({8}, {1234}, w.data(), w.size()) && Judge({8}, {1235}, w.data(), w.size()) && Judge({8}, {}, w.data(), w.size()),
+          "empty items lever: the copies are judged by the buckets of the list they were made with");
+  }
+  // no start while the measurement runs, and its prerequisites refuse it
+  LvEnd();
+  Build();
+  g_in = true;
+  Check(StartLever(1e9) == "the measurement EmptyItemsSkip runs", "empty items lever: not while the measurement runs");
+  g_in = false;
+  eilever::Keys k;
+  k.on = true, k.refuse = "[Texture] StreamDedupe is off";
+  eilever::Tick(k, 1e9);
+  Check(!eilever::g_started && g_phase.load() == kOff, "empty items lever: a missing prerequisite keeps it off");
+  // the oracle: the item slot is the lever's from its first tick; captures only while the lever records
+  eiskip::Ask(true, true);
+  const bool freeQuiet = g_itemsFree.load() && g_quiet.load();
+  g_leverWantsRec = true;
+  eiskip::Ask(true, true);
+  const bool freeRec = g_itemsFree.load() && !g_quiet.load();
+  g_leverWantsRec = false;
+  eiskip::Ask(false, false);
+  Check(freeQuiet && freeRec && !g_itemsFree.load() && !g_quiet.load(), "empty items lever: the oracle leaves the item slot to it from the first tick, and records only when it asks");
+  LvEnd();
+}
 void Run() {
   ListTest();
   Check(rig::Create(), "empty items skip: WARP device for the test");
@@ -1469,7 +1606,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();

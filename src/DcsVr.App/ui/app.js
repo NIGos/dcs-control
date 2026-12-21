@@ -49,6 +49,11 @@ const shadowCacheShown = p => !!(p.developerOptions || p.engineShadowCache);
 // Cull hidden distant trees ([D3D] TreeCull=2, Q66): its low-flight guard is still owed, so shown only with Developer options,
 // or while a profile has it on so it can be turned off.
 const treeCullShown = p => !!(p.developerOptions || p.engineTreeCull);
+// Leave out empty terrain items ([D3D] EmptyItemSkip=1): its flights through mission changes and restarts are still owed, so
+// shown only with Developer options, or while a profile has it on so it can be turned off.
+// Not counted in the fold's "N of M on" (a developer part, like the ones under Developer options): DEV_PARTS.
+const DEV_PARTS = ['engineEmptyItemSkip'];
+const emptyItemSkipShown = p => !!(p.developerOptions || p.engineEmptyItemSkip);
 const gpuSavingsShown = p => GPU_SAVINGS.filter(k => (k !== 'engineShadowCache' || shadowCacheShown(p)) && (k !== 'engineTreeCull' || treeCullShown(p)));
 // </uses-rules>
 let state, profile, dcs = '', options = '', page = 'overview', busy = false, plan = null;
@@ -1124,6 +1129,9 @@ function buildFields() {
   field(more,'enginePlainCounter','Lock-free statistics counter','Reduces waits between model threads.','toggle',null,engine);
   field(more,'engineFrameHeap','Frame memory per thread','Gives each thread its own temporary frame memory.','toggle',null,engine);
   field(more,'engineStateFilter','Redundant state filter','Skips duplicate graphics state changes. Turns itself off if a DCS update changes this code.','toggle',null,engine);
+  // [D3D] EmptyItemSkip=1 (VrProfile.UsesEmptyItemSkip): needs Skip duplicate texture requests and Faster terrain and shader paths.
+  field(more,'engineEmptyItemSkip','Leave out empty terrain items',['Skips terrain objects that DCS would draw with nothing in view, with the same image. Checks itself against DCS’s own drawing and turns itself off if anything differs.', 'Needs Skip duplicate texture requests and Faster terrain and shader paths.'],
+    'toggle',null,p => engine(p) && p.engineTextureDedupe && p.engineFastShaderPaths,'',p => !emptyItemSkipShown(p));
   field(more,'engineBeeps','In-flight toggle beeps','One beep when disabled, two when enabled.','toggle',null,engine);
   const cpuOpt = toggleList(disclosure(c,'CPU optimizations',
     'Optional settings for loading, simulation, frame pacing and audio. Off by default. Apply at the next DCS start.',
@@ -1404,6 +1412,7 @@ function buildFields() {
   because(at('engineDevPayloadPath','engineDevIniPath'),p => !engine(p) ? engineWhy : 'Turn on Developer mode to use this.');
   because(at('engineBillboardPack'),p => !engine(p) ? engineWhy : 'Turn on Faster distant trees to use this.');
   because(at('engineTreeCull'),p => !engine(p) ? engineWhy : 'Turn on Packed distant trees to use this.');
+  because(at('engineEmptyItemSkip'),p => !engine(p) ? engineWhy : !p.engineTextureDedupe ? 'Turn on Skip duplicate texture requests to use this.' : 'Turn on Faster terrain and shader paths to use this.');
   because(f => f.condition === engine,engineWhy);
   because(at('boostMoveVrRuntime'),p => !boost(p) ? boostWhy : 'Requires the Pimax route.');
   because(at('boostBackgroundApps'),p => !boost(p) ? boostWhy : 'Turn on Move background apps to edit this list.');

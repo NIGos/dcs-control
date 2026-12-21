@@ -92,6 +92,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "terrain_own.h"     // [OwnCensus] On (measure only, default 0): could our own code draw the terrain items from kept records (Q64)
 #include "terrain_hold.h"  // [TerrainHold] On (measure only, default 0): what share of the later views' terrain commands repeats an earlier view's of the same frame
 #include "empty_item_skip.h"  // [RtMeasure] EmptyItemsSkip (measure only, default 0): what leaving out the proven empty terrain items saves
+#include "empty_item_lever.h"  // [D3D] EmptyItemSkip (default 0, live): the same, as a lever that makes its own list
 #include "compute_cull_observe.h"  // compute cull of the periphery terrain, step one: the observer ([D3D] ComputeCull, measure only, default 0)
 #include "cb_share_count.h"  // [Suite] CbShareCount (measure only, default 0): same-frame repeats and price of DCS's constant uploads (Q62)
 #include "tree_cull_observe.h"  // compute cull of the distant trees: the observer ([D3D] TreeCull=1, measure only, default 0)

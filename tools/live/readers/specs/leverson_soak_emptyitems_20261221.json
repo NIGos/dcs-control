@@ -1,0 +1,322 @@
+{
+ "name": "leverson_soak_emptyitems_20261221",
+ "item": "The GO levers of the 2026-12-21 battery on together with [D3D] EmptyItemSkip=1 (Leave out empty terrain items): smoke and 20 min soak (fly-r12-leverson.ps1 -EmptyItems), report-only / safety",
+ "written": "2026-12-21, on dev/empty-items-lever before any flight of the lever; no gain is claimed. The registered leverson_soak_20261221.json is unchanged: this is its extension",
+ "description": "One rig start of fly-r12-leverson.ps1: qvbench_i23_f16_ap_map.miz (the mission opens and closes the F10 map in every leg), the pilot profile, three legs of about 6.5 min joined by two mission restarts, F2 / F1 in every leg. The app's real combination throughout: [D3D] TreeCull=2 with TreesByLimit=3 (ConfigurationWriters TreeCullOn / TreesByLimitOn), BillboardPack 272, BillboardVbSpread 256; in every leg one window of 30 s with TreeCull=3 and TreeCullCheck=1, so that culled batches are compared bit for bit with the packed ones; with -FgOffset also OFXR release_offset_unfit=1. PASS: the start flew; no exception or access violation in DCS's log or the module's; DCS closed cleanly; both restarts flew and the schedule reached its end (the F10 visits are inside the legs); the tree cull lever was ready and never latched off or faulted; no identity check or control differed (no DIFFER line, check_bad and control_bad 0 in every lever line); packing and the VB spread never went off for this session. NO DATA when no identity check ran (the cull never compared). Strings from native/dcsqvcull/src/tree_cull.h, main/diag.inc, bb_pack.h, vb_spread.h at integ/levers-079. Extension: [D3D] EmptyItemSkip=1 throughout (native/dcsqvcull/src/empty_item_lever.h; it needs StreamDedupe and ShaderFast/ChainFast, which the pilot profile has). Further PASS conditions: the lever started and made a list; it was never ended (no KILLED line, no vtable slot taken); every check of a list, the control (DCS's call made twice) included, found no difference; after each of the three mission loads (start, r1, r2) a new list was made and items were left out with it (the list survives the F10 visits and both restarts by being made again, never by being killed); tree cull identity checks ran while the lever had a list. Strings from empty_item_lever.h and empty_item_skip.h at dev/empty-items-lever.",
+ "arms": {
+  "pattern": "^leverson_soak_"
+ },
+ "logs": {
+  "module": {
+   "paths": [
+    "DcsQvCull.log",
+    "live-logs/DcsQvCull.log"
+   ],
+   "pick": "first"
+  },
+  "dcs": {
+   "paths": [
+    "dcs.log",
+    "live-logs/dcs.log"
+   ],
+   "pick": "first"
+  },
+  "marks": {
+   "paths": [
+    "marks.tsv"
+   ],
+   "pick": "first"
+  }
+ },
+ "preconditions": [
+  {
+   "id": "flying",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "DcsQvCull \\(Main\\): rig autostart: flying",
+   "why": "a start that never flew is NO DATA"
+  },
+  {
+   "id": "lever_on",
+   "log": "module",
+   "kind": "present",
+   "regex": "tree cull: lever on \\(",
+   "why": "the module took TreeCull=2 (else this is no flight of the levers)"
+  },
+  {
+   "id": "empty_lever_on",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: on, move=",
+   "why": "the module took EmptyItemSkip=1 (else this is no flight of the lever)"
+  }
+ ],
+ "assertions": [
+  {
+   "id": "no_exception_module",
+   "log": "module",
+   "kind": "absent",
+   "flags": "i",
+   "regex": "EXCEPTION|access violation",
+   "why": "no crash or caught fault in the module (readout_rcsmoke's FAULT_RX)"
+  },
+  {
+   "id": "no_exception_dcs",
+   "log": "dcs",
+   "kind": "absent",
+   "flags": "i",
+   "regex": "EXCEPTION|access violation",
+   "why": "no crash in DCS (readout_rcsmoke's FAULT_RX)"
+  },
+  {
+   "id": "clean_exit",
+   "log": "dcs",
+   "kind": "present",
+   "regex": "^=== Log closed\\.",
+   "why": "DCS closed and wrote its last line"
+  },
+  {
+   "id": "restart_1",
+   "log": "marks",
+   "kind": "present",
+   "regex": "FLY \\(r1\\)",
+   "why": "the first mission restart flew again"
+  },
+  {
+   "id": "restart_2",
+   "log": "marks",
+   "kind": "present",
+   "regex": "FLY \\(r2\\)",
+   "why": "the second mission restart flew again"
+  },
+  {
+   "id": "schedule_end",
+   "log": "marks",
+   "kind": "present",
+   "regex": "\\tend$",
+   "why": "the schedule reached its end: three legs with their F10 visits survived"
+  },
+  {
+   "id": "lever_ready",
+   "log": "module",
+   "kind": "present",
+   "regex": "tree cull lever: ready after \\d+ ms",
+   "why": "the lever's objects were made"
+  },
+  {
+   "id": "lever_could_run",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull lever: cannot run|tree cull: not started",
+   "why": "the lever could run"
+  },
+  {
+   "id": "no_tree_latch",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: OFF for this session",
+   "why": "no fault latch of the cull"
+  },
+  {
+   "id": "no_tree_fault",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: a fault",
+   "why": "no fault in the cull"
+  },
+  {
+   "id": "no_differ",
+   "log": "module",
+   "kind": "absent",
+   "regex": "tree cull: identity check.*DIFFER",
+   "why": "no differing pixel, depth or stencil sample in any identity check or control"
+  },
+  {
+   "id": "check_bad_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever (?:window|total): .* check_bad=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every lever line: no culled batch differed"
+  },
+  {
+   "id": "control_bad_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever (?:window|total): .* control_bad=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every lever line: no control (the packed draw twice) differed"
+  },
+  {
+   "id": "identity_checks_ran",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever total: .*checks_[lr]=(?P<v>[1-9]\\d*) ",
+   "value": {
+    "agg": "count",
+    "ge": 1
+   },
+   "if_none": "NO DATA",
+   "why": "culled batches were compared at all (else the identity part says nothing: NO DATA)"
+  },
+  {
+   "id": "packing_stayed_on",
+   "log": "module",
+   "kind": "absent",
+   "regex": "bb pack: OFF for this session",
+   "why": "packing never latched off"
+  },
+  {
+   "id": "spread_stayed_on",
+   "log": "module",
+   "kind": "absent",
+   "regex": "off \\(safety: a fault in its draw hook",
+   "why": "the VB spread never latched off"
+  },
+  {
+   "id": "gate_opened",
+   "log": "module",
+   "kind": "present",
+   "min": 1,
+   "regex": "tree cull gate: open",
+   "report": true,
+   "why": "REPORT: the GPU gate of TreeCull=2 opened at least once in this scene"
+  },
+  {
+   "id": "cut_frames",
+   "log": "module",
+   "kind": "value",
+   "regex": "tree cull lever total: .* cut_frames=(?P<v>\\d+) ",
+   "value": {
+    "agg": "max",
+    "ge": 1
+   },
+   "report": true,
+   "why": "REPORT: frames with a culled batch"
+  },
+  {
+   "id": "empty_not_refused",
+   "log": "module",
+   "kind": "absent",
+   "regex": "empty items lever: not started: (?:a measurement key|\\[Texture\\] StreamDedupe|ShaderFast|\\[Model\\] PeripheralLodScale|TerrainHold)",
+   "why": "no prerequisite of the lever was missing (the flown keys are the app's)"
+  },
+  {
+   "id": "empty_no_kill",
+   "log": "module",
+   "kind": "absent",
+   "regex": "empty items skip: KILLED",
+   "why": "the lever was never ended for the session (any read-back, check, cut, read fault, texture request or slot)"
+  },
+  {
+   "id": "empty_no_slot_taken",
+   "log": "module",
+   "kind": "absent",
+   "regex": "a vtable slot was taken",
+   "why": "no other part took a slot of the lever's hooks"
+  },
+  {
+   "id": "empty_check_diff_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: (?:control|check) phase=.* diff=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every check and control of every list: no differing command, binding or constant"
+  },
+  {
+   "id": "empty_check_rows_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: (?:control|check) phase=.* rows_other=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "why": "every check and control: no other pixel row in the targets"
+  },
+  {
+   "id": "empty_check_done",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items skip: check done ",
+   "why": "a list was checked through"
+  },
+  {
+   "id": "empty_list_each_load",
+   "log": "module",
+   "kind": "present",
+   "min": 1,
+   "after": [
+    "empty items lever: a mission event",
+    "empty items lever: list \\d+ made",
+    "empty items lever: a mission event",
+    "empty items lever: list \\d+ made",
+    "empty items lever: a mission event",
+    "empty items lever: list \\d+ made"
+   ],
+   "regex": "empty items skip: run frames=[1-9]\\d* list=[1-9]\\d* .* left_out=(?:[1-9]|0\\.[0-9]*[1-9])",
+   "why": "after the start's mission load and each of the two restarts a new list was made, and after the last one items were left out (the list is made again, not killed, across the F10 visits and restarts)"
+  },
+  {
+   "id": "empty_left_out",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: run frames=[1-9]\\d* list=[1-9]\\d* .* left_out=(?P<v>[0-9.]+) ",
+   "value": {
+    "agg": "max",
+    "ge": 1
+   },
+   "why": "items were left out at all"
+  },
+  {
+   "id": "empty_cut_zero",
+   "log": "module",
+   "kind": "value",
+   "regex": "empty items skip: run frames=.* cut=(?P<v>\\d+) ",
+   "value": {
+    "agg": "all",
+    "eq": 0
+   },
+   "if_none": "NO DATA",
+   "why": "no unseen class applied behind an item left out (the lever ends itself on it too)"
+  },
+  {
+   "id": "tree_checks_with_lever",
+   "log": "module",
+   "kind": "present",
+   "min": 1,
+   "after": [
+    "empty items lever: list \\d+ made"
+   ],
+   "regex": "tree cull lever (?:window|total): .*checks_[lr]=[1-9]\\d* ",
+   "why": "tree cull identity checks ran while the lever had a list (they coexist)"
+  },
+  {
+   "id": "empty_lists",
+   "log": "module",
+   "kind": "present",
+   "min": 1,
+   "regex": "empty items lever: list \\d+ made",
+   "report": true,
+   "why": "REPORT: lists made (count, time to make each)"
+  },
+  {
+   "id": "empty_zoom",
+   "log": "module",
+   "kind": "present",
+   "min": 1,
+   "regex": "empty items skip: run .*zoom by call: (?!-)",
+   "report": true,
+   "why": "REPORT: calls that stood aside for zoom, by pass and shading"
+  }
+ ]
+}

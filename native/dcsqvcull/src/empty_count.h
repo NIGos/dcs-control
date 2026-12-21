@@ -54,8 +54,9 @@ void CountKey(int n, const std::wstring& base) {
   }
   g_countOn = true;
 }
+std::atomic<bool> g_leverCount{false};       // the recordings go to the lever's memory (LeverJob), not to files: [D3D] EmptyItemSkip
 void CountTick() {
-  if (g_countN.load() <= 0) return;
+  if (g_countN.load() <= 0 || g_leverCount.load()) return;
   if (g_countWatch && eiguard::g_gen.load() == g_countWatch)
     if (const std::string s = eiguard::Says(); !s.empty() && s != g_countSays) Log("empty items count: the write watch %s", s.c_str()), g_countSays = s;
   if (!g_countDir.empty()) {
@@ -132,8 +133,8 @@ inline bool AppendBin(const std::wstring& p, const std::vector<uint32_t>& v) {
   const bool ok = v.empty() || fwrite(v.data(), 4, v.size(), f) == v.size();
   return !fclose(f) && ok;
 }
-// A table by its content: its name, or 0 when it could not be written.
-uint64_t CountTable(const void* p, size_t n) {
+// A table's name by its content; 0 for none.
+uint64_t TableHash(const void* p, size_t n) {
   if (!p || !n) return 0;
   uint64_t h = 1469598103934665603ull ^ n;
   for (size_t i = 0; i + 4 <= n; i += 4) {
@@ -141,7 +142,12 @@ uint64_t CountTable(const void* p, size_t n) {
     memcpy(&w, static_cast<const uint8_t*>(p) + i, 4);
     h = (h ^ w) * 1099511628211ull;
   }
-  h |= 1;  // never 0
+  return h | 1;  // never 0
+}
+// A table by its content: its name, or 0 when it could not be written.
+uint64_t CountTable(const void* p, size_t n) {
+  if (!p || !n) return 0;
+  const uint64_t h = TableHash(p, n);
   if (g_countTabs.count(h)) return h;
   wchar_t name[40];
   swprintf_s(name, L"t_%016llx.bin", static_cast<unsigned long long>(h));
@@ -235,3 +241,115 @@ void CountJob(const Job& j, int parV) {
     Log("empty items count: written=%llu chains_seen=%zu chain=%d n=%d no_layout=%llu failed=%llu", static_cast<unsigned long long>(g_countWritten),
         g_countDone.size(), j.chainIx, g_countDone[j.chainIx], static_cast<unsigned long long>(g_countNoLayout), static_cast<unsigned long long>(g_countFailed));
 }
+
+// ---------------------------------------------------------------------------
+// [D3D] EmptyItemSkip (empty_item_lever.h): the same recordings, kept in memory. What CountJob writes into a folder is put here into an
+// eitems::Session and its Chains, field by field, so that the list is made by the same code (empty_item_proof.h MakeList) from the same bytes
+// (test/empty_oracle_test.h holds a recording read back from its files against the one made here). Worker thread.
+// ---------------------------------------------------------------------------
+struct LeverRec {
+  eitems::Session s;
+  std::vector<std::unique_ptr<eitems::Chain>> ch;
+  uint64_t written = 0, failed = 0, noLayout = 0;
+};
+LeverRec g_leverRec;  // worker
+inline std::string Hex(uint64_t h) {
+  char b[20];
+  snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(h));
+  return b;
+}
+// The chain of a job as CountJob records it. False: no recording (the reasons as CountJob's: not wanted, an odd frame, older than the watch, inputs missing).
+bool ChainOfJob(const Job& j, int parV, eitems::Session& s, eitems::Chain& c, uint64_t& noLayout) {
+  if (!CountWants(j.chainIx) || j.odd || j.prods.empty() || !j.nearDone || (g_countWatch && j.frame <= g_countFrom.load())) return false;
+  const JProd& q = j.prods[0];
+  const JProd* asub = nullptr;
+  for (const JProd& p : j.prods)
+    if (p.kind == kAsub && p.mSub && p.mSub->ready.load()) asub = &p;
+  size_t n8 = 0;
+  const eoracle::Block* t8 = T8(q, n8);
+  if (parV < 0 || !q.m3 || !q.m4 || !t8 || !q.bc || q.t9.empty()) {
+    ++noLayout;
+    return false;
+  }
+  for (uint32_t b : j.nearB) {
+    auto it = q.bc->blocks.find(b);
+    auto id = q.bc->fetchId.find(b);
+    if (it == q.bc->blocks.end() || id == q.bc->fetchId.end() || !Cached(q.bc, b, t8[b])) return false;  // fetched again with another content since
+    c.near3.push_back({b, id->second});
+    if (!s.pool.count(id->second)) s.pool[id->second] = it->second;
+  }
+  const uint64_t h3 = TableHash(q.m3->bytes.data(), q.m3->bytes.size()), h4 = TableHash(q.m4->bytes.data(), q.m4->bytes.size());
+  const uint64_t h8 = TableHash(t8, n8 * 20), hs = asub ? TableHash(asub->mSub->bytes.data(), asub->mSub->bytes.size()) : 0;
+  if (!h3 || !h4 || !h8 || !hs) return false;
+  const auto tab = [&](uint64_t h, const void* p, size_t n) {
+    std::vector<uint8_t>& t = s.tab[Hex(h)];
+    if (t.empty()) t.assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n);
+  };
+  tab(h3, q.m3->bytes.data(), q.m3->bytes.size()), tab(h4, q.m4->bytes.data(), q.m4->bytes.size()), tab(h8, t8, n8 * 20), tab(hs, asub->mSub->bytes.data(), asub->mSub->bytes.size());
+  for (const ItemRec& it : j.items) c.items.push_back({it.draw0, it.n, it.ticks});
+  for (size_t k = 0; k < j.draws.size() && k * 8 + 7 < j.args.size(); ++k) c.draws.push_back({j.draws[k].pass, j.args[k * 8 + 1], j.args[k * 8 + 7] & 0xffffff, j.draws[k].off});
+  c.t9 = q.t9;
+  c.open.assign(j.open.begin(), j.open.end());
+  if (!eoracle::CamFrom(q.cb10.data(), q.cb10.size(), q.cb11.data(), q.cb11.size(), c.cam)) return false;
+  uint32_t snapAsub = j.end;
+  for (size_t i = 1; i < j.prods.size(); ++i) {
+    const JProd& p = j.prods[i];
+    if (p.kind == kAsub) snapAsub = (std::min)(snapAsub, p.snap);
+    if (p.kind != kParseAux) continue;
+    eitems::Aux a;
+    a.x = p.x, a.snap = p.snap, a.stride = p.a7stride;
+    eoracle::Cam ca;  // a producer with another camera than the Parse's: no proof is made from it (stride 0), as CountJob writes it
+    if (!eoracle::CamFrom(p.cb10.data(), p.cb10.size(), p.cb11.data(), p.cb11.size(), ca) || memcmp(ca.origin, c.cam.origin, 12) || memcmp(ca.lodZero, c.cam.lodZero, 12) ||
+        memcmp(&ca.factor, &c.cam.factor, 4) || ca.ortho != c.cam.ortho || memcmp(&ca.orthoDist, &c.cam.orthoDist, 4) || ca.rtLights != c.cam.rtLights)
+      a.stride = 0;
+    a.cb0 = p.acb0, a.list = p.a7;
+    c.aux.push_back(std::move(a));
+  }
+  const uint32_t parse = (std::min)(j.prods.size() > 1 ? j.prods[1].snap : j.end, j.end);
+  for (uint32_t r = 0; r < j.end; ++r) {
+    const uint32_t b = j.main[static_cast<size_t>(r) * 16] & 0xffffff;
+    ++c.recs[b];
+    if (r >= parse) (r >= snapAsub ? c.childB : c.auxB).insert(b);
+  }
+  c.name = "c" + std::to_string(j.chainIx) + "_" + std::to_string(g_countDone[j.chainIx]);
+  c.chain = j.chainIx, c.layout = parV;
+  c.meta = {{"v", "1"}, {"watch", std::to_string(g_countWatch)}, {"chain", std::to_string(j.chainIx)}, {"chains", std::to_string(j.chains)}, {"frame", std::to_string(j.frame)},
+            {"layout", std::to_string(parV)}, {"parse", std::to_string(parse)}, {"asub", std::to_string(snapAsub)}, {"aux", std::to_string(c.aux.size())},
+            {"foreign", j.foreign ? "1" : "0"}, {"open", std::to_string(c.open.size())}, {"near", std::to_string(j.nearB.size())}, {"near_all", std::to_string(j.nearAll)},
+            {"t3", Hex(h3)}, {"t4", Hex(h4)}, {"t8", Hex(h8)}, {"sub", Hex(hs)}};
+  return true;
+}
+// One more recording for the lever.
+void LeverJob(const Job& j, int parV) {
+  auto c = std::make_unique<eitems::Chain>();
+  if (!ChainOfJob(j, parV, g_leverRec.s, *c, g_leverRec.noLayout)) {
+    if (CountWants(j.chainIx) && !j.odd && j.nearDone && !(g_countWatch && j.frame <= g_countFrom.load()) && !j.prods.empty()) ++g_leverRec.failed;
+    return;
+  }
+  ++g_countDone[j.chainIx], ++g_leverRec.written;
+  g_leverRec.ch.push_back(std::move(c));
+}
+// The lever's recordings: n of every chain from now on (a new watch, so a new list); 0 stops. "" or why they cannot be made.
+std::string LeverRecord(int n) {
+  g_countN = n, g_countDone.clear(), g_countPool.clear(), g_countTabs.clear();
+  g_countNoLayout = g_countFailed = g_countWritten = 0;
+  for (auto& x : g_countNoDraw) x = 0;
+  g_leverRec = LeverRec{};
+  if (n <= 0) {
+    g_countOn = false, g_leverCount = false, g_countWatch = 0;
+    return "";
+  }
+  if (const std::string why = eiguard::g_install(); !why.empty()) {
+    g_countN = 0, g_countOn = false, g_leverCount = false, g_countWatch = 0;
+    return "the write watch could not be hooked: " + why;
+  }
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  g_countWatch = static_cast<uint32_t>(t.QuadPart >> 10) | 1u;
+  if (g_countWatch == eiguard::g_gen.load()) g_countWatch += 2;  // another one than the watch that stands
+  g_leverCount = true, g_countOn = true;
+  eiguard::g_req.store(g_countWatch, std::memory_order_release);
+  return "";
+}
+// Has the render thread begun the watch of these recordings?
+inline bool LeverBegun() { return g_countWatch && eiguard::g_gen.load() == g_countWatch; }

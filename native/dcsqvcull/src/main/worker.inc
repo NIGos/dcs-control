@@ -692,10 +692,25 @@ DWORD WINAPI WorkerThread(void*) {
         eiskip::Keys sk;  // EmptyItemsSkip: off with everything that turns the engine parts off; asked for before rtm::Tick, which then gives it the slot
         sk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.rtmEmptyItemsSkip;
         sk.oracle = k.emptyOracle, sk.levers = k.emptySkip || k.emptySkip2, sk.list = g_cfg.rtmEmptyItemsSkipList;
-        eiskip::Ask(sk.on);
+        eilever::Keys lk;  // [D3D] EmptyItemSkip, the lever: the same parts off as an engine part; it needs the oracle's hooks, so none of the measurement's keys
+        lk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.emptyItemSkip;
+        lk.move = static_cast<float>(g_cfg.emptyItemSkipMove), lk.logSec = g_cfg.emptyItemSkipLogSec;
+        if (!lk.on) {
+        } else if (g_cfg.rtmEmptyOracle || g_cfg.rtmEmptyItemsSkip || g_cfg.rtmEmptyItemsCount || g_cfg.rtmEmptySkip || g_cfg.rtmEmptySkip2 || g_cfg.rtmEmptyOracleDump)
+          lk.refuse = "a measurement key of the empty items is on ([RtMeasure] EmptyOracle, EmptyItemsSkip, EmptyItemsCount, EmptySkip, EmptySkip2, EmptyOracleDump)";
+        else if (!g_cfg.texDedupe)
+          lk.refuse = "[Texture] StreamDedupe is off (the texture requests of the items left out go through it)";
+        else if (!g_cfg.shaderFast || !g_cfg.chainFast)
+          lk.refuse = "ShaderFast or ChainFast is off (the culling chains are seen through their hooks)";
+        else if (g_cfg.peripheralLodScale)
+          lk.refuse = "[Model] PeripheralLodScale is on (it writes the level tables the proof reads)";
+        k.lever = lk.on && lk.refuse.empty();
+        if (!k.lever) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them)
+        eiskip::Ask(sk.on || k.lever, k.lever);
         k.engineOff = g_engineOff.load() || g_benchRunningFlag.load();
         rtm::Tick(k);
         eiskip::Tick(sk, g_tscHz);
+        if (k.lever) eilever::Tick(lk, g_tscHz);
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)

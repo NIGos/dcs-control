@@ -420,3 +420,54 @@ into the own renderer if that is built.
 Step 0 is flown, parked and turning (GO ON, 2026-12-17). Next: "The saving, measured", one start, about 14 minutes; with a GO, step 1.
 
 **Round `20261221-1318` (2.9.34): INVALID**, "the check took too long", 0 blocks of 36. The control went through (30 calls, 13:24:44-48, all equal); then no line for 40 s. Cause, in the module: DCS starts a cascade's chain inside its first call (shading 15), and the check read the chain after the call, so that call's tries went back to 0 each time; as the first call of every frame it took every check slot and the round never ended. The call could also count as compared without a comparison. Fixed on `fix/emptyskip-check-stall`: the chain as it stood when the call began decides (test "a call inside which DCS starts its chain ..."). Nothing of the rule or the reader moved.
+
+## The lever: `[D3D] EmptyItemSkip` (2026-12-21, `dev/empty-items-lever`, not flown)
+
+Round `20261221-1400` (F-4E, 2.9.34) saved 0.9-1.2 ms of render thread a frame parked with 0 differences, but the measurement needs a list
+made by `EmptyItemsCount.exe` from recordings of the same start and the oracle's developer keys. The lever (`src/empty_item_lever.h`, default 0,
+live) makes its own list and runs the measurement's hooks without end. App: "Leave out empty terrain items" (Individual optimizations,
+shown with Developer options or while on); written only with Skip duplicate texture requests and Faster terrain and shader paths.
+
+**How.** (1) Record: the oracle captures every culling chain, one a frame, into memory (`empty_count.h LeverJob`: the bytes the files would
+hold) under a new write watch; meanwhile the render thread notes the type DCS's table has at each place of the items it sees. (2) Prove on
+the worker with the offline tool's code (`src/empty_item_proof.h MakeList`, moved there from `tools/empty_items/count.h`, which now
+includes it) for `EmptyItemSkipMove` metres (default 250) around each recorded camera. (3) The render thread takes the list at a frame's
+start, outside any call; the first list of a session gets the full check (control plus 4 rounds), every later one 1 round. (4) Run: every
+frame; each left-out place is read back one frame in 8. (5) Again: a new recording when more than half the chains are refused for
+cell/origin/block/written for 3 s while the camera has stood still for 3 s (at most every 20 s); after a mission event (a load or restart:
+the list goes, never the lever) and after the guard's end, once the scene has run 20 s. Zoom refusals stand aside and are named per call
+(pass/shading/nth) in the run line.
+
+**Ended for the session** (`KILLED`): a count other than 0 or another bucket read back (by the buckets of the list the copy was made with),
+a read-back lost or not made, any check difference, other slots at a call's end or a moved late item (the measurement only counts both; 0
+in every check flown), cut > 0, a read fault, a texture request failure, StreamDedupe off, a vtable slot taken. **Not started**: a measurement
+key of the empty items, StreamDedupe off, ShaderFast or ChainFast off, `[Model] PeripheralLodScale` on, TerrainHold, another observer of the
+item slots (the terrain census, the own terrain renderer).
+
+**Codex review (2026-12-21, read-only) and what was done.** Items kept the chain's permission after a chain started inside the call: the call
+now holds the chain serial and stops leaving out on any change. Place types learnt at first use: learnt only while recording, unknown or
+two-typed places are DCS's. End-slot differences and moved late calls only logged: latches in the lever. Read faults collapsed into refusals:
+a fault flag ends it. Judgments of rewritten blocks belonged to no list: keyed by the list's id, cleared at adoption (lock-free request, taken
+at the guard's next locked step). Read-backs judged against the list in use: each copy keeps its buckets. The radius is carried through
+`MakeList`/`Fits`/`Usable`.
+
+**Found while building it.** The oracle groups each chain's draws into items in its own hook of the Instancer2 item slot; the lever holds that
+slot (`terrain_slots.h` has one observer), so while it records its observer does the same grouping (`empty_live.h ItemAround`), and the
+oracle leaves the slot alone from the lever's first tick (`eiskip::Ask(on, lever)`). The list is taken inside a chain's callback, where the
+guard's lock is held: adoption only asks, and the guard clears its judgments at its next locked step (a test deadlocked on the first version).
+
+**Radius, on the 32 parked recordings of round 20261216-2201 (CPU only, 0 wrong draws at every radius):** 25 m 2,435 items a frame, 100 m 2,334,
+250 m 2,100, 500 m 1,906, 1,000 m 1,541, 2,000 m 1,170. 250 m keeps 86 % of the items and lets a taxiing or hovering aircraft keep its list
+longer; a fast aircraft leaves the cells and the lever stands aside (v1 is a parked/taxi/hover lever).
+
+**Cost (expected, to be measured).** Running: the guard's hooks (0.32 ms watch in round 1400 against 0.045 ms without) and a 1-in-8
+read-back; recording bursts of 3-8 s with the oracle's captures and about 66 MB of block reads; the proof ~0.5 s of one worker core, ~130 MB
+while it runs. The proof runs on the module's worker thread: its other ticks wait that long (once per recording).
+
+**What a flight must show.** `fly-r12-leverson.ps1 -EmptyItems` (rule `specs/leverson_soak_emptyitems_20261221.json`; about 26 min, one start):
+no KILLED, no slot taken, every check diff 0, a new list after each mission load and items left out after the last, tree cull identity checks
+beside it. Then a parked A/B of the frame time with the lever against without (the measurement's net time is the reference).
+
+**Later, not done: the tree cull (`tree_cull.h`) and this proof.** The tree cull dispatches its compute cull before large batches of packed
+distant trees; those are billboard draws (`bb_pack.h`), not the terrain instancer items this proof covers, so the proof says nothing about them
+today. Sharing would need the proof extended to the billboard path; left for later.

@@ -87,6 +87,8 @@ std::unordered_map<uint32_t, New> g_new;
 constexpr size_t kNewMax = 4096, kJudgeMost = 64;  // of them judged at once
 uint64_t g_newSeq = 0;
 std::vector<uint32_t> g_fits;               // a bit for each block of them that the proof covers
+std::atomic<uint64_t> g_listId{0};          // the list in use ([D3D] EmptyItemSkip's own id; 0 for the measurement's one list): g_fits belongs to it
+std::atomic<bool> g_adoptReq{false};        // another list was taken: g_fits and the judgments go (TakeAdopted, under the lock)
 std::string g_broken;
 std::atomic<bool> g_brokeOff{false};       // g_broken is set: read without the lock by the skip, which then leaves nothing more out of the chain it took before (Codex review 2026-12-21)
 std::string g_seen;                        // the buffers taken, for the log
@@ -153,6 +155,7 @@ void Put(Up& u, uint32_t off, const void* data, size_t n, bool whole) {
   } else u.ok = false;
   u.seq = ++g_seq;
 }
+void TakeAdopted();
 void MarkBlocks(uint64_t a, uint64_t b) {  // [a, b)
   for (uint64_t i = a; i < b; ++i) {
     if (i >> 5 >= g_bad.size()) return Break("a write past the blocks");
@@ -452,11 +455,23 @@ void Tick() {  // worker, each second: every write is still seen
   Break("another hook is over the buffer classes' slots");
 }
 // Worker: the blocks written to since the last call, by the proof's own test. One written to meanwhile is judged the next time.
+// The render thread takes another list (empty_item_skip.h LeverFrame): what was judged for the one before says nothing of it (Codex review 2026-12-21).
+// Without the lock: LeverFrame may run inside OnParse's callback. The judgments go at the next locked step (TakeAdopted), before any is used again.
+void Adopted(uint64_t id) {
+  g_listId = id;
+  g_adoptReq = true;
+}
+void TakeAdopted() {  // under the lock
+  if (!g_adoptReq.exchange(false)) return;
+  g_fits.clear();
+  for (auto& e : g_new) e.second.judged = 0;
+}
 void Judge(const eilist::List& l) {
   std::vector<std::pair<uint32_t, New>> todo;
   {
     Lock lock;
-    if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load()) return;
+    TakeAdopted();
+    if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load() || l.id != g_listId.load()) return;
     for (auto& e : g_new)
       if (todo.size() < kJudgeMost && e.second.entry && e.second.judged != e.second.ver) e.second.judged = e.second.ver, todo.push_back(e);
   }
@@ -464,7 +479,7 @@ void Judge(const eilist::List& l) {
     const bool ok = eilist::Fits(l, e.second.blk, e.second.w.data(), e.second.w.size());
     Lock lock;
     const auto it = g_new.find(e.first);
-    if (it == g_new.end() || it->second.ver != e.second.ver || l.gen != g_gen.load()) continue;
+    if (it == g_new.end() || it->second.ver != e.second.ver || l.gen != g_gen.load() || l.id != g_listId.load()) continue;
     (ok ? c_fits : c_fitsNot).fetch_add(1, std::memory_order_relaxed);
     if (!ok) continue;
     if (g_fits.size() <= e.first >> 5) g_fits.resize((e.first >> 5) + 1, 0);
@@ -475,6 +490,13 @@ void Mission() {  // DCS's objects are released: so are these
   if (!g_live.load()) return;
   Lock lock;
   Clear(), Keys(), Break("a mission event");
+}
+// The camera of the last chain (the lever's worker: has the aircraft stopped moving?). False: none known.
+bool CamNow(eoracle::Cam& c) {
+  Lock lock;
+  if (!g_live.load() || !g_haveCam) return false;
+  c = g_cam;
+  return true;
 }
 // For the log while recordings are made: "" = nothing to say yet.
 std::string Says() {
@@ -531,6 +553,7 @@ void OnParse(uint64_t frame, uint32_t x, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3
   Chain c;
   if (!g_live.load()) return use(c);
   Lock lock;
+  TakeAdopted();
   g_main = main, g_haveCam = false, g_past.clear();
   if (!g_live.load() || !g_broken.empty()) return c.why = eilist::kTables, use(c);
   g_frame = frame;

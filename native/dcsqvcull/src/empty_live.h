@@ -40,6 +40,7 @@
 // Included from rt_measure.h (uses sfast, asubg, chainfast, eoracle, Log).
 #pragma once
 #include "empty_oracle.h"
+#include "empty_item_proof.h"  // the proof and list of [D3D] EmptyItemSkip, made from the recordings in memory (empty_count.h LeverJob)
 #include "empty_skip_live.h"  // [RtMeasure] EmptySkip: the skip's glue (state, hook, verify); called from here
 #if defined(DCSQV_HAVE_COMMIT_STAMP)
 #include "dcsqv_commit.h"
@@ -50,6 +51,7 @@
 // What [RtMeasure] EmptyItemsSkip (empty_item_skip.h, included later) needs of these hooks.
 namespace eiskip {
 std::atomic<bool> g_quiet{false};  // no captures, no proof jobs, MetaMaterial_Instancer2's slot given free
+std::atomic<bool> g_itemsFree{false};  // [D3D] EmptyItemSkip holds MetaMaterial_Instancer2's slot (terrain_slots.h), also while it records
 std::atomic<bool> g_watch{false};  // price what these hooks do at an upload and a dispatch
 std::atomic<uint64_t> g_watchTicks{0};
 std::atomic<uint64_t> g_watchOut{0};  // ticks inside a watched hook that are the measurement's own: a frame's end, the read-backs
@@ -1090,12 +1092,15 @@ uint32_t g_seq = 0;
 std::atomic<uint64_t> c_calls{0}, c_otherThread{0};
 }  // namespace itemt
 
-uint64_t __fastcall ItemHook(void* mat, void* item, void* ctx, void* x) {
+// One item call with the captures' bookkeeping around it: from this slot's hook, or from the terrain item slots' observer while
+// [D3D] EmptyItemSkip holds the slot and records (empty_item_skip.h Item: the same grouping of draws into items as here).
+template <class F>
+uint64_t ItemAround(F&& call) {
   using namespace itemt;
   c_calls.fetch_add(1, std::memory_order_relaxed);
   if (!On() || GetCurrentThreadId() != g_rtTid) {
     if (On()) c_otherThread.fetch_add(1, std::memory_order_relaxed);
-    return g_orig(mat, item, ctx, x);
+    return call();
   }
   const uint32_t prev = g_item;
   g_item = ++g_seq;
@@ -1106,7 +1111,7 @@ uint64_t __fastcall ItemHook(void* mat, void* item, void* ctx, void* x) {
   const bool v2 = eskiplive::g_v2.load(std::memory_order_relaxed);
   if (v2) eskiplive::BeforeItem();
   const uint64_t t0 = __rdtsc();
-  const uint64_t r = g_orig(mat, item, ctx, x);
+  const uint64_t r = call();
   const uint64_t dt = __rdtsc() - t0;
   if (v2) eskiplive::AfterItem();
   g_item = prev;
@@ -1120,6 +1125,9 @@ uint64_t __fastcall ItemHook(void* mat, void* item, void* ctx, void* x) {
     if (e.items.size() < 65536) e.items.push_back(ir);
   }
   return r;
+}
+uint64_t __fastcall ItemHook(void* mat, void* item, void* ctx, void* x) {
+  return ItemAround([&] { return itemt::g_orig(mat, item, ctx, x); });
 }
 // The slot in engine `e` (production: the payload's; tests: a private one). nullptr when found, else why not.
 const char* ItemsResolveIn(resolve::Engine& e, const uint8_t* etg, slotres::Slot* out) {
@@ -2446,7 +2454,7 @@ void WorkerRun(double tscHz) {
       const auto t0 = std::chrono::steady_clock::now();
       Evaluate(j, tscHz, a);
       DumpJob(j, j.evPass, j.evVariant, j.evAux);
-      if (g_countOn.load(std::memory_order_relaxed)) CountJob(j, j.evVariant);
+      if (g_countOn.load(std::memory_order_relaxed)) g_leverCount.load() ? LeverJob(j, j.evVariant) : CountJob(j, j.evVariant);
       a.evalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       ++done;
     }

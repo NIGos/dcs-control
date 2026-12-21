@@ -68,7 +68,7 @@ public static class LiveSettings
         E("engineTaskQueueClock"), E("boostPrefetch"), E("engineShadowRecorder"), E("engineShadowInstancing"), E("engineCostWeights"),
         E("enginePartitionBoost"), E("engineTextureDedupe"), E("engineEffectBufferSkip"), E("enginePlainCounter"), E("engineFrameHeap"),
         E("engineStateFilter"), E("engineBeeps"), E("engineTimerRefreshUs"), E("engineDevPayloadPath"), E("engineDevIniPath"), E("engineToggleKey"),
-        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineBillboardPack"), E("engineTreeCull"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
+        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineBillboardPack"), E("engineTreeCull"), E("engineEmptyItemSkip"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
@@ -443,6 +443,9 @@ public static class LiveSettings
         // [D3D] TreeCull (Cull hidden distant trees, written with Packed distant trees): the module's diagnostics tick starts or stops
         // the cull within a second (diag.inc TreeTick); off puts DCS's lists back at the next draw.
         "D3D.TreeCull",
+        // [D3D] EmptyItemSkip (Leave out empty terrain items): the module's worker starts it or takes its hooks out within a
+        // second (empty_item_lever.h); on, it records for a few seconds before it leaves anything out.
+        "D3D.EmptyItemSkip",
         // [ChainFast] AsubGpuGrid (Faster object culling): applied by the worker within a second; off puts DCS's own grid
         // back at the next dispatch; on identifies the kernel at its next dispatches if it was not yet.
         "ChainFast.AsubGpuGrid",

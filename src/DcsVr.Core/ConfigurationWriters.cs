@@ -437,7 +437,7 @@ public static class ConfigurationWriters
         BillboardPrefilterCache={(p.UsesBillboardSpread ? 1 : 0)}
         BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}
         BillboardPinAtCreation={(p.UsesBillboardPack ? 1 : 0)}
-        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.UsesTreeCull ? "\nTreeCull=" + TreeCullOn : "")}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
+        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.UsesTreeCull ? "\nTreeCull=" + TreeCullOn : "")}{(p.UsesEmptyItemSkip ? "\nEmptyItemSkip=1" : "")}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}
