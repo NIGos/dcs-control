@@ -1241,6 +1241,25 @@ void Twice() {
   }
   g_passIx = pass;
   Check(g_phase.load() == kWaitBlocks && !g_dead.load() && Say1("rounds=4 made=4") && !Say1("not made"), "empty items skip: a call the list may not be used for yet is asked again in the same round");
+  // round 20261221-1318: DCS starts a cascade's chain inside its first call (shading 15); the chain is the next call's. That call is given up
+  // after its tries, as any other whose chain did not hold when it began, and is not counted as compared; the round goes on.
+  {
+    Build(), Unchecked();
+    g_perCall = kN / 2, g_phase = kCheck;
+    const int was = g_passIx.exchange(0);
+    tslots::g_terrOrig = [](void* a, int b, void* c, uint32_t d) {
+      if (b == 15) Chain();
+      DcsTerr(a, b, c, d);
+    };
+    int frames = 0;
+    for (; frames < 900 && g_phase.load() == kCheck && !g_dead.load(); ++frames) NextFrame(), tslots::TerrHook(g_self, 15, nullptr, 0), tslots::TerrHook(g_self, 20, nullptr, 0);
+    g_passIx = was;
+    bool firstCompared = false;
+    for (int i = 0; i < g_nSites; ++i) firstCompared = firstCompared || (g_site[i].shading == 15 && g_site[i].compared);
+    const bool ok = g_phase.load() == kWaitBlocks && !g_dead.load() && Say1("shading=15 not made") && Say1("rounds=4 made=4") && !firstCompared;
+    Check(ok, "empty items skip: a call inside which DCS starts its chain is given up after its tries and not counted as compared");
+    if (!ok) printf("   %d frames, phase %d, dead %d, %s\n", frames, g_phase.load(), g_dead.load() ? 1 : 0, g_lines.empty() ? "" : g_lines.back().c_str());
+  }
   // the time a check may take
   for (int second = 0; second < 2; ++second) {
     Build();

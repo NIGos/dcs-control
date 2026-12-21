@@ -991,8 +991,12 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
   g_chainOk = why == eilist::kOk, g_whyNot = eilist::kWhyNames[why];
 }
 void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
+  // The chain as it stood when the call began. DCS starts a cascade's chain inside its first call (shading 15): after that call the chain is
+  // the next call's, and says nothing of this one. Read after the call, it set the tries back each time and the call was never given up
+  // (round 20261221-1318: no line after the control, the check ended at 45 s), and a call never compared counted as compared.
+  const bool proven = g_chainOk;
   bool done = true;
-  if (!g_chainOk && g_checkRound >= 0) {  // the control needs no proof
+  if (!proven && g_checkRound >= 0) {  // the control needs no proof
     done = g_passIx.load(std::memory_order_relaxed) < 0 || ++at.tries >= kTries;  // given up once in a check, it is asked once in each later round
     if (done)
       Say("check phase=%d round=%d call=%d pass=%s nth=%d shading=%d not made: the proof does not hold for this chain (%s)", g_phase.load(), g_checkRound,
@@ -1005,8 +1009,8 @@ void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags
   g_checkThis = false, g_checkFrame = g_frame + kCheckEvery;
   if (done) at.round = g_roundNow;
   if (g_checkRound < 0) at.control = !g_dead.load();
-  else if (g_chainOk) at.compared = !g_dead.load();
-  if (g_chainOk) at.tries = 0;
+  else if (proven && g_chainOk) at.compared = !g_dead.load();
+  if (proven && g_chainOk) at.tries = 0;
 }
 // One frame in 8, without a step that cascades drawn every 2nd, 4th or 8th frame could keep.
 inline bool Sampled(uint64_t frame) { return (frame * 0x9E3779B97F4A7C15ull) >> 61 == 0; }

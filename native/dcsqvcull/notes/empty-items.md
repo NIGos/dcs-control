@@ -418,3 +418,5 @@ into the own renderer if that is built.
 ## What is asked for
 
 Step 0 is flown, parked and turning (GO ON, 2026-12-17). Next: "The saving, measured", one start, about 14 minutes; with a GO, step 1.
+
+**Round `20261221-1318` (2.9.34): INVALID**, "the check took too long", 0 blocks of 36. The control went through (30 calls, 13:24:44-48, all equal); then no line for 40 s. Cause, in the module: DCS starts a cascade's chain inside its first call (shading 15), and the check read the chain after the call, so that call's tries went back to 0 each time; as the first call of every frame it took every check slot and the round never ended. The call could also count as compared without a comparison. Fixed on `fix/emptyskip-check-stall`: the chain as it stood when the call began decides (test "a call inside which DCS starts its chain ..."). Nothing of the rule or the reader moved.
