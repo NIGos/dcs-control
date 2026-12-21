@@ -351,6 +351,27 @@ try {
     Check 'build-release.ps1: both pupil shift calls, one new run id, the second after the first has ended' (([regex]::Matches($rel, 'RunId = \$pupilRun')).Count -eq 2 -and $rel.Contains('$pupilRun = [guid]::NewGuid()') -and
         $rel.IndexOf("'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = `$true") -lt $rel.IndexOf("'pupil-shift' 'build-pupil-shift.ps1' @{ RunId"))
 
+    # DcsQvCull in two calls as well (build-release.ps1): its timing run only after the publish and cargo beside the first
+    # have ended (they hold no part of the lane, so the exclusive lock does not keep them away)
+    $dq = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-dcsqvcull.ps1') -Raw).Replace("`r`n", "`n")
+    $r = & pwsh -NoProfile -Command "try { & '$(Join-Path $PSScriptRoot 'build-dcsqvcull.ps1')' -FunctionalOnly; 'NOTHROW' } catch { `$_.Exception.Message }"
+    Check 'build-dcsqvcull.ps1: -FunctionalOnly without -RunId stops before building' (($r | Select-Object -Last 1) -match '-FunctionalOnly needs -RunId')
+    Check 'build-dcsqvcull.ps1: the functional stamp holds the run id and the inputs, is cleared before a run and written only with the GPU groups run' ($dq.Contains('$functionalRun = "$RunId $testFingerprint"') -and
+        $dq.Contains('$functionalPassed = $RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun') -and
+        $dq.IndexOf('Remove-Item -LiteralPath $functionalStamp') -gt 0 -and $dq.IndexOf('Remove-Item -LiteralPath $functionalStamp') -lt $dq.IndexOf('-LE alone @gpuSkip') -and
+        $dq.Contains('if ($testExit -eq 0 -and $RunId -and -not $gpuSkip) { Set-Content -LiteralPath $functionalStamp'))
+    $dqReturn = $dq.IndexOf('Write-Host "DcsQvCull functional tests passed ($RunId); the timing tests are the second call''s."')
+    Check 'build-dcsqvcull.ps1: the functional call returns before the timing run and the record of a pass' ($dqReturn -gt 0 -and
+        $dqReturn -lt $dq.IndexOf('--no-tests=error -L alone') -and $dqReturn -lt $dq.IndexOf('Save-NativeTestsPassed') -and $dqReturn -lt $dq.IndexOf("Save-BuildStamp 'dcsqvcull'"))
+    $relN = $rel.Replace("`r`n", "`n")
+    $dqFirst = $relN.IndexOf("Start-NativeBuild 'dcsqvcull-functional' 'build-dcsqvcull.ps1' @{ FunctionalOnly = `$true; RunId = `$dcsqvRun }")
+    $dqSecond = $relN.IndexOf("Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1' @{ RunId = `$dcsqvRun }")
+    $dqWait = if ($dqFirst -ge 0) { $relN.IndexOf('Wait-NativeBuilds $nativeBuilds', $dqFirst) } else { -1 }
+    Check 'build-release.ps1: both DcsQvCull calls, one new run id, the second alone after the first and its neighbours have ended' (([regex]::Matches($relN, 'RunId = \$dcsqvRun')).Count -eq 2 -and
+        $relN.Contains('$dcsqvRun = [guid]::NewGuid()') -and $dqFirst -gt 0 -and $dqWait -gt $dqFirst -and $dqSecond -gt $dqWait -and
+        $relN.IndexOf('Wait-NativeBuilds $nativeBuilds', $dqSecond) -lt $relN.IndexOf("'pupil-shift' 'build-pupil-shift.ps1' @{ RunId", $dqSecond) -and
+        -not $relN.Contains("Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1')"))
+
     # build-jobs.ps1: Get-BuildJobs waits once for a foreign lock, then counts as usual
     Set-Lock 'bench-runner, x'
     $env:DCSC_QUIET_WAIT_SEC = '0'

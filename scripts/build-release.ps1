@@ -97,8 +97,9 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
 $env:NUGET_PACKAGES=Join-Path $workspaceRoot '.cache/nuget'
-# DcsQvCull, dcs-cpu-opt, pupil shift and BinauralCore are built and tested by every release (the first two side by side,
-# the others after them, alone), each in a PowerShell process of its own
+# DcsQvCull, dcs-cpu-opt, pupil shift and BinauralCore are built and tested by every release (DcsQvCull's and pupil
+# shift's functional tests and dcs-cpu-opt side by side; then DcsQvCull's and pupil shift's timing tests and BinauralCore,
+# one after the other, alone), each in a PowerShell process of its own
 # (they set and read environment variables, so not two threads of this one), while the app is published here. Their
 # outputs, build folders and checks are separate; each one's whole output goes to artifacts/native/<name>-release.log and
 # is printed below once both have ended, one after the other. Either failing fails the release.
@@ -231,9 +232,13 @@ if ($Sign) {
     $buildStep = 'KnownComponents.txt'
     Add-KnownComponents @(foreach ($file in $RecordedComponentFiles) { @{ Name = $file.Name; Hash = (Get-FileHash -LiteralPath (Join-Path $workspaceRoot $file.Path) -Algorithm SHA256).Hash.ToLowerInvariant() } })
 }
-# Pupil shift's build and functional tests run beside DcsQvCull's; its timing tests come later, under the same run id.
+# DcsQvCull's and pupil shift's builds and functional tests run side by side; their timing tests come later, each under
+# its first call's run id. The exclusive quiet lock DcsQvCull's timing run takes waits for other builds' tests, not for
+# this script's publish or dcs-cpu-opt's cargo, which hold no part of the lane: its timing verdicts failed with them
+# beside it (the room's p99, the slow-core back-off; 2026-12-20/21) and passed again alone.
+$dcsqvRun = [guid]::NewGuid().ToString('N')
 $pupilRun = [guid]::NewGuid().ToString('N')
-$nativeBuilds = @((Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1'), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'),
+$nativeBuilds = @((Start-NativeBuild 'dcsqvcull-functional' 'build-dcsqvcull.ps1' @{ FunctionalOnly = $true; RunId = $dcsqvRun }), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'),
     (Start-NativeBuild 'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = $true; RunId = $pupilRun }))
 # A release that stops before collecting them stops them too (the trap at the top of the script).
 # The launcher at the top of the release folder (starts files\DcsControl.exe); the interface render below uses it too.
@@ -301,9 +306,12 @@ New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/ofxr') -F
 $deferredOfxr = Join-Path $payloadRoot 'components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll'
 Copy-StampedOutput 'ofxr' 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll' $deferredOfxr
 Write-Sha256Sidecar $deferredOfxr
-# DcsQvCull, dcs-cpu-opt and pupil shift's functional part, started at the top; then pupil shift alone (its timing tests;
-# the functional ones again only if the first call did not pass them), then BinauralCore alone: their timing tests
-# (ctest label alone: the harness's head_pose_cost p99 < 20 us, A12 real time) on a PC this release no longer loads.
+# DcsQvCull's and pupil shift's functional parts and dcs-cpu-opt, started at the top; then DcsQvCull alone, pupil shift
+# alone (their timing tests; the functional ones again only if the first call did not pass them), then BinauralCore
+# alone: their timing tests (ctest label alone: DcsQvCull's timing groups and audio clock, the harness's head_pose_cost
+# p99 < 20 us, A12 real time) on a PC this release no longer loads.
+Wait-NativeBuilds $nativeBuilds
+$nativeBuilds = @(Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1' @{ RunId = $dcsqvRun })
 Wait-NativeBuilds $nativeBuilds
 $nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1' @{ RunId = $pupilRun })
 Wait-NativeBuilds $nativeBuilds
