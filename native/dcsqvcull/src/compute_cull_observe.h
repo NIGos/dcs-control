@@ -597,6 +597,7 @@ struct Window {
   uint64_t ecl = 0;             // sfilt::g_eclCount at the last list taken in
   ID3D11DepthStencilView* dsv = nullptr;  // st0's, a reference while the window is open: its size is asked once
   bool surf = false;            // a draw of the main surface shader was seen
+  bool run = false;             // the draw noted last is one of the main run, whole
   const void* b0 = nullptr;     // of the last surface draw
   PipeState st0{}, st{};        // at the run's first draw, at the last read
   bool st0Set = false, stKnown = false;  // stKnown: nothing but draws of the run since the last read
@@ -1066,6 +1067,7 @@ void NoteDraw(UINT n, UINT start, INT base) {
   const int cls = isSmall ? SmallClass(n, start, base) : -1;
   if (cls >= 0 && !g_w.deep && !check) {
     if (cls) {  // inside the run: no read, the run goes on
+      g_w.run = g_w.stKnown;
       ++v.fastMain, v.fastMainTris += tris;
       ++v.surf, v.surfTris += tris, ++v.n[kSmall], v.tris[kSmall] += tris;
       g_frameTris += tris;
@@ -1134,6 +1136,7 @@ void NoteDraw(UINT n, UINT start, INT base) {
     }
   }
   if (main) {
+    g_w.run = r != kShape && g_mainCb && g_w.st0Set;
     g_w.surf = true, g_w.lists = g_w.foreign = 0;
     if (g_w.exec < kMaxExec) g_sawSurf[g_w.exec] = true;
   }
@@ -1163,6 +1166,11 @@ inline void Timed(F&& f) {
   }
   if (timed) g_frameTicks += static_cast<double>(__rdtsc() - t0) - g_floorTicks + g_callTicks, ++g_frameCalls;
 }
+// The stereo terrain prototype (sps_terrain.h, [D3D] StereoTerrain); null unless it is on. g_drawAsk, before a draw goes on:
+// main = one of the main run whose state is vouched for, on a normal frame; answers 0 as it came, 1 not at all, 2 then g_endAsk.
+// g_endAsk also at the window's end. It leaves DCS's bindings and this observer's entries as they were.
+std::atomic<int (*)(Ctx*, UINT, bool)> g_drawAsk{nullptr};
+std::atomic<void (*)(Ctx*)> g_endAsk{nullptr};
 inline bool Mine(Ctx* c) { return g_w.open && c == g_ctx && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed); }
 
 // After a forwarded call of ours (same context, same thread), in the cost like the notes.
@@ -1190,8 +1198,15 @@ void STDMETHODCALLTYPE H_Ib(Ctx* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
 }
 void STDMETHODCALLTYPE H_Draw(Ctx* c, UINT n, UINT s, INT b) {
   const bool m = Mine(c);
-  if (m) Timed([&] { NoteDraw(n, s, b); });
-  reinterpret_cast<DrawFn>(g_orig[kDraw])(c, n, s, b);
+  int ask = 0;
+  if (m) {
+    g_w.run = false;
+    Timed([&] { NoteDraw(n, s, b); });
+    if (auto f = g_drawAsk.load(std::memory_order_relaxed)) ask = f(c, n, g_w.open && g_w.run && !g_w.stBad && !g_w.deep);
+  }
+  if (ask != 1) reinterpret_cast<DrawFn>(g_orig[kDraw])(c, n, s, b);
+  if (ask == 2)
+    if (auto f = g_endAsk.load(std::memory_order_relaxed)) f(c);
   if (m) KeepAfter();
 }
 extern void* const kHooks[kSlots] = {reinterpret_cast<void*>(&H_Upd), reinterpret_cast<void*>(&H_Srv),
@@ -1260,6 +1275,7 @@ bool Take(bool again = false) {
 // after a command list, which rewrote some of them: nothing was missed.
 void GiveBack(bool byList) {
   if (!g_w.open) return;
+  if (auto f = g_endAsk.load(std::memory_order_acquire)) f(g_ctx);
   g_w.open = false;
   bool lost = g_w.gap || *reinterpret_cast<void***>(g_ctx) != g_w.vt;
   for (int k = 0; k < kSlots; ++k)

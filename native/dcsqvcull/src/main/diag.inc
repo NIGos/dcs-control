@@ -39,6 +39,9 @@ struct State {
   std::string cullWhy;
   ULONGLONG cullLast = 0, cullStart = 0, cullRetry = 0;
   ccull::Acc cullTotal;
+  ULONGLONG stereoLast = 0;
+  uint64_t stereoFrames = 0;
+  std::string stereoWhy;
   // G6 (also the frame budget's terrain update read)
   bool phases = false;
   bool phasesLines = false;  // the "terrain phases:" lines are wanted (else the hook serves the frame budget only)
@@ -321,11 +324,13 @@ void TreeTick(bool want) {
 void CullLog(const ccull::Acc& a, const char* what, double sec) {
   for (const std::string& l : ccull::Format(a, what, sec, g_tscHz)) Log("%s", l.c_str());
 }
+void StereoStop(const char* why);  // below: rides on the observer
 void CullTick(bool want) {
   State& s = g_s;
   const ULONGLONG now = GetTickCount64();
   if (want && s.cull && ccull::g_fault.load()) {
     Log("compute cull: a fault in the observer: off for this session");
+    StereoStop("the observer faulted");
     ccull::Uninstall();
     s.cull = false;
   }
@@ -366,6 +371,41 @@ void CullTick(bool want) {
   } else if (!ccull::g_swapReq.load() && now - s.cullLast >= static_cast<ULONGLONG>(g_cfg.computeCullLogSec) * 1000) {
     ccull::g_swapReq.store(true, std::memory_order_release);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Stereo terrain, timing only ([D3D] StereoTerrain=1, sps_terrain.h): rides on the observer above
+// ---------------------------------------------------------------------------
+void StereoStop(const char* why) {
+  if (!spst::g_on.load()) return;
+  spst::Stop();
+  Log("%s", spst::Line(static_cast<double>(perfgov::g_frames.load() - g_s.stereoFrames)).c_str());
+  Log("stereo terrain: off (%s): DCS draws both eyes itself", why);
+}
+void StereoTick(bool want) {
+  State& s = g_s;
+  const ULONGLONG now = GetTickCount64();
+  if (!want || !s.cull) {
+    StereoStop(want ? "the observer is not in" : "key");
+    if (!want) s.stereoWhy.clear();
+    return;
+  }
+  if (spst::g_on.load()) {
+    if (spst::g_dead.load()) return StereoStop("a fault or a refused vendor call: off for this session");
+    if (now - s.stereoLast < 10000) return;
+    const uint64_t f = perfgov::g_frames.load();
+    Log("%s", spst::Line(static_cast<double>(f - s.stereoFrames)).c_str());
+    s.stereoLast = now, s.stereoFrames = f;
+    return;
+  }
+  const std::string why = g_cfg.focusTwin || g_cfg.threeViews ? "FocusTwin or ThreeViews changes the periphery views" : spst::Start(ccull::g_dev);
+  if (!why.empty()) {
+    if (why != s.stereoWhy) Log("stereo terrain: NOT running: %s", why.c_str());
+    s.stereoWhy = why;
+    return;
+  }
+  s.stereoLast = now, s.stereoFrames = perfgov::g_frames.load(), s.stereoWhy.clear();
+  Log("stereo terrain: ON, TIMING ONLY: the right eye's picture is WRONG while it runs ([D3D] StereoTerrain=0 ends it)");
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +665,10 @@ void TickDiag(bool po) {
   if (s.hooked || !wantMarks) MarksTick(s.hooked ? wantMarks : 0);
   ItemsTick(wantItems && s.hooked);
   TreeTick(ready && g_cfg.treeCull != 0 && !g_engineOff.load());
-  CullTick(ready && g_cfg.computeCull != 0 && !g_engineOff.load());
+  const bool stereo = ready && g_cfg.stereoTerrain != 0 && !g_engineOff.load();
+  if (!stereo) StereoTick(false);  // before the observer it rides on goes
+  CullTick(ready && (g_cfg.computeCull != 0 || stereo) && !g_engineOff.load());
+  if (stereo) StereoTick(true);
   PhasesTick(wantPhases, s.budget);
   town::Keys ok;
   ok.on = wantOwn && !s.items;
@@ -648,6 +691,7 @@ void ShutdownDiag() {
   if ((s.items || titem::g_leaving) && !titem::Uninstall(2000)) Log("terrain items: a hook did not leave; its state is kept");
   s.items = false;
   if (s.tree) tcull::Stop(), s.tree = false;
+  StereoStop("payload stop");
   if (s.cull) ccull::Uninstall(), s.cull = false;
   if (s.phases) tphase::Uninstall(), s.phases = false;
   BoxStop("payload stop", true);

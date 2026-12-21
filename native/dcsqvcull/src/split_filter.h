@@ -214,6 +214,8 @@ std::atomic<Ctx*> g_ctx{nullptr};    // DCS's immediate context once captured
 std::atomic<void (*)(void* ctx)> g_afterEcl{nullptr};
 // R139: a second listener (vrs_probe.h binds its shading-rate state again); nullptr unless its suite phase runs.
 std::atomic<void (*)(void* ctx)> g_afterEclProbe{nullptr};
+// Before one, while DCS's targets may be bound away (sps_terrain.h); nullptr unless [D3D] StereoTerrain is on.
+std::atomic<void (*)(void* ctx)> g_beforeEcl{nullptr};
 inline void NotifyEcl(void* ctx) {
   if (auto f = g_afterEcl.load(std::memory_order_acquire)) f(ctx);
   if (auto f = g_afterEclProbe.load(std::memory_order_acquire)) f(ctx);
@@ -439,6 +441,7 @@ std::atomic<uint64_t> g_eclCount{0};
 thread_local const void* t_eclCaller = nullptr;
 void STDMETHODCALLTYPE H_ExecuteCommandList(Ctx* c, ID3D11CommandList* l, BOOL restore) {
   g_eclCount.fetch_add(1, std::memory_order_relaxed);
+  if (auto f = g_beforeEcl.load(std::memory_order_acquire)) f(c);
   Reset(c);
   const void* const outer = t_eclCaller;
   t_eclCaller = _ReturnAddress();
