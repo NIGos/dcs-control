@@ -1035,8 +1035,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     }) });
                 case "configuredVsRan":
                     // Read-only: the applied profile against the logs of the last DCS start, with the table as text to copy.
+                    // The text adds frame generation in the last session, from the whole OFXR log (numbers and times only).
                     var ranRows = await Task.Run(ConfiguredVsRanNow);
-                    return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: configured vs ran at the last DCS start (!! = they disagree)\n" + Diagnostics.FormatRanTable(ranRows) });
+                    var ranOfxr = await Task.Run(OfxrSessionNow);
+                    return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: configured vs ran at the last DCS start (!! = they disagree)\n" + Diagnostics.FormatRanTable(ranRows) + "\n" + ranOfxr });
                 case "diagnosticPackage":
                     EnsureInteractive();
                     var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
@@ -1060,7 +1062,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         lastFlight = await Task.Run(() => { try { return LastFlight.Read(FlightSourcesNow()); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } }),
                         dlssFocus = packageFocus, headsetRefresh = packageRefresh, originals = service.Originals.Status(), leftovers = Leftovers(), packages = PackageCatalog.All,
                         build = packageBuild, configuredVsRan = packageRan });
-                    var packaged = await Task.Run(() => Diagnostics.CreatePackage(packageSources, packageReport, packageDialog.FileName, packageHeadset, Diagnostics.FormatRanTable(packageRan)));
+                    var packageOfxr = await Task.Run(OfxrSessionNow);
+                    var packaged = await Task.Run(() => Diagnostics.CreatePackage(packageSources, packageReport, packageDialog.FileName, packageHeadset, Diagnostics.FormatRanTable(packageRan), packageOfxr));
                     _status = Diagnostics.PackageStatus(Path.GetFileName(packageDialog.FileName), packaged.Count, new FileInfo(packageDialog.FileName).Length);
                     using (var process = FlightPriority.App.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", packageDialog.FileName }, UseShellExecute = false })) { }
                     break;
@@ -1637,6 +1640,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // DCS running is the #72 case itself (started from its own shortcut after the update): not gated on it here.
         var olderInstall = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = false }) ? applied?.Journal.AppVersion : null;
         return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, olderInstall);
+    }
+    /// <summary>Frame generation in the last session for the Copy text and summary.txt: the applied profile's settings
+    /// (with the smearing warning of Checks, GitHub #79) and its newest OFXR flight log read in full. Read-only.</summary>
+    private string OfxrSessionNow()
+    {
+        var applied = service.ReadAppliedProfile();
+        var dlss = applied is null ? null : ProfileValidation.DcsUsesDlss(applied.Profile.ForLaunch(), CurrentInventory);
+        return Diagnostics.FormatOfxrSession(Diagnostics.ReadOfxrSession(applied?.Folder), applied?.Profile, dlss);
     }
     /// <summary>Saved Games\DCS\Logs\dcs.log next to the selected options.lua (Saved Games\DCS\Config\options.lua).</summary>
     private static string DcsLogPath(string? options) =>
