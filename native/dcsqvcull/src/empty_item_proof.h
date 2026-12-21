@@ -384,6 +384,8 @@ struct Made {
   std::vector<uint8_t> harmless;  // by type
   std::vector<uint32_t> tab[3];   // the tables
   uint32_t gen = 0, roles = 0;
+  eiview::View view;    // MakeView; empty: none
+  std::string noView;   // ... and why
 };
 // The types none of whose levels, nor any of their children's, fills a proven bucket.
 inline std::vector<uint8_t> Harmless(const Tables& t, const std::unordered_set<uint32_t>& proven) {
@@ -414,6 +416,93 @@ inline eilist::Cam CamOf(const Chain& c) {
   k.k.rtLights = c.cam.rtLights, k.k.ortho = c.cam.ortho, k.k.orthoDist = c.cam.orthoDist, k.k.factor = c.cam.factor, k.layout = c.layout;
   return k;
 }
+// The view part of a list (empty_item_view.h): the places the distance does not prove as far as eiview::kMove, with the directions something could fill them
+// from. For the chains with a perspective only, around P0: the first such recording's lodZeroPos, or `at` (origin, lodZero) for a list along a path, whose
+// blocks are `uni`. Every input that is not whole ends it: then the list has no view part. m.places is made.
+inline void MakeView(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, const float* origin = nullptr, const float* lodZero = nullptr,
+                     const std::vector<std::pair<uint32_t, uint64_t>>* uni = nullptr) {
+  m.view = eiview::View{}, m.noView.clear();
+  eiview::View v;
+  eiview::Masks all;
+  std::vector<const Chain*> per;
+  for (const auto& c : ch)
+    if (!c->cam.ortho) per.push_back(c.get());
+  const auto no = [&](const std::string& why) { m.noView = why; };
+  if (per.empty()) return no("no view was recorded");
+  Cam p0 = per[0]->cam;
+  if (origin) memcpy(p0.origin, origin, 12), memcpy(p0.lodZero, lodZero, 12), v.slack = eilist::kOriginSlack;
+  for (const Chain* c : per) v.sunLen = (std::max)(v.sunLen, eiview::SunLen(c->cam.sun));
+  v.sunLen = v.sunLen * 1.1 + 0.05;  // the sun may go on for some minutes
+  if (!std::isfinite(v.sunLen)) return no("a sun that is no number");
+  std::vector<std::unordered_set<uint64_t>> did;  // by camera of v.cams: the blocks' contents it has (a fetch is one block's instances)
+  Use u;
+  u.list52 = false, u.rest = true;
+  for (const Chain* c : per) {
+    Tables t;
+    const Block* t8 = nullptr;
+    size_t n8 = 0;
+    if (c->num("foreign") || !s.TabsOf(*c, t, t8, n8)) return no(c->name + ": a producer or a table nobody can read");
+    if (!uni && memcmp(c->cam.origin, p0.origin, 12)) return no(c->name + ": another origin");
+    Cam at = p0;
+    at.factor = c->cam.factor, at.rtLights = c->cam.rtLights, at.ortho = c->cam.ortho, at.orthoDist = c->cam.orthoDist;
+    size_t k = 0;
+    while (k < v.cams.size() && !(v.layouts[k] == c->layout && !memcmp(&v.cams[k].factor, &at.factor, 4) && (v.cams[k].rtLights != 0) == (at.rtLights != 0))) ++k;
+    if (k == v.cams.size()) v.cams.push_back(at), v.layouts.push_back(c->layout), did.emplace_back();
+
+    for (const auto& e : uni ? *uni : c->near3) {
+      if (e.first >= n8) return no(c->name + ": a block outside the table");
+      uint64_t key = e.second * 0x9E3779B97F4A7C15ull ^ e.first;  // with the entry it is read by
+      for (uint32_t w = 0, x; w < 5; ++w) memcpy(&x, reinterpret_cast<const uint8_t*>(&t8[e.first]) + w * 4, 4), key = (key ^ x) * 0x100000001b3ull;
+      if (!did[k].insert(key).second) continue;
+      const auto p = s.pool.find(e.second);
+      const size_t n = (std::min)(t8[e.first].count, 128u);
+      if (n && (p == s.pool.end() || p->second.size() < n * 8)) return no(c->name + ": a block whose instances are not whole");
+      if (n) eiview::AddBlock(t, v.cams[k], c->layout, v.sunLen, v.slack, t8[e.first], p->second.data(), all);
+    }
+    Result a;
+    FromAux(*c, at, t, u, a);  // the CPU's objects may move, the ground details' places are not bounded: anywhere
+    if (a.all) return no(c->name + ": nothing can be proven of another producer");
+    all.cur.All();
+    for (size_t i = 0; i < a.bucket.size(); ++i)
+      if (a.bucket[i]) all.Mark(static_cast<int32_t>(i));
+    for (size_t i = 0; i < a.parent.size(); ++i)
+      if (a.parent[i]) all.MarkParent(static_cast<int32_t>(i));
+  }
+  Tables t;
+  const Block* t8 = nullptr;
+  size_t n8 = 0;
+  if (!s.TabsOf(*per[0], t, t8, n8)) return no("the tables cannot be read");
+  v.p0 = p0;
+  eiview::Children(t, all);
+  if (all.all) return no("a parent without its children");
+  std::unordered_map<uint32_t, size_t> of;  // bucket -> its place here
+  std::unordered_set<uint32_t> buckets;
+  for (const eilist::Place& p : m.places) {
+    if (p.proven && (p.reach > 0 ? p.reach : m.move) >= eiview::kMove) continue;
+    const eiview::Mask mask = p.bucket < all.bucket.size() ? all.bucket[p.bucket] : eiview::Mask{};
+    if (mask.Whole()) continue;
+    if (v.index.size() <= p.place / 8) v.index.resize(p.place / 8 + 1, 0);
+    of[p.bucket] = v.places.size();
+    v.places.push_back({p.place, p.bucket}), v.mask.push_back(mask), buckets.insert(p.bucket);
+    v.index[p.place / 8] = static_cast<uint32_t>(v.places.size());
+  }
+  // each recording is asked first: no draw it has may be called hidden for its own view
+  for (const Chain* c : per) {
+    eiview::Mask see;
+    double d2 = 0;
+    for (int i = 0; i < 3; ++i) d2 += std::pow(static_cast<double>(c->cam.lodZero[i]) + c->cam.origin[i] - p0.lodZero[i] - p0.origin[i], 2);
+    if (!(d2 <= eiview::kMove * eiview::kMove)) continue;  // it was made elsewhere
+    eiview::Touched(c->cam.planes, c->cam.lodZero, see);
+    for (const Draw& d : c->draws) {
+      const auto i = of.find(d.bucket);
+      if (d.count && i != of.end() && !v.mask[i->second].Meets(see)) return no(c->name + ": a draw out of its view is not empty");
+    }
+  }
+  const std::vector<uint8_t> ok = Harmless(t, buckets);
+  v.harmless.assign((ok.size() + 31) / 32, 0);
+  for (size_t i = 0; i < ok.size(); ++i) v.harmless[i >> 5] |= static_cast<uint32_t>(ok[i] != 0) << (i & 31);
+  m.view = std::move(v);
+}
 inline uint32_t WatchOf(const Chain& c) { return static_cast<uint32_t>((std::max)(0ll, c.num("watch"))); }
 // A list for an aircraft in flight (notes/empty-items-flight.md): proven not around the recorded cameras but along a path from a camera of now, with the
 // zoom, layout and blocks of each recording, in tiers: each place carries the largest of `tiers` (metres around the path, ascending) at which the proof
@@ -425,7 +514,7 @@ struct Path {
 };
 // move: metres from each recorded camera the proof must hold for (the measurement's lists: 25, eilist::kMove). path: the list is made for it instead
 // (each recording is still asked first whether its own proof, at its own camera, is right about its own draws).
-inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove, const Path* path = nullptr) {
+inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove, const Path* path = nullptr, bool view = false) {
   auto& places = m.places;
   auto& cams = m.cams;
   Use u;
@@ -577,11 +666,19 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
   const char* const names[3] = {"t3", "t4", "sub"};
   const size_t each[3] = {16, 12, 19};
   for (int i = 0; i < 3; ++i) m.tab[i] = Words(*s.Tab(ch[0]->meta.at(names[i]))), m.tab[i].resize(m.tab[i].size() / each[i] * each[i]);
+  if (view) {
+    const double len = path ? std::sqrt(path->seg[0] * path->seg[0] + path->seg[1] * path->seg[1] + path->seg[2] * path->seg[2]) : 0;
+    if (!path) MakeView(s, ch, m);
+    else if (len <= eiview::kMove) MakeView(s, ch, m, path->origin, path->lodZero, &uni);
+    else m.noView = "too fast: the way ahead is longer than the masks hold";
+  }
   return "";
 }
 // The list as the engine reads it (the file's words, so that the same checks of eilist::Read stand), with the radius it was proven for.
 inline const char* ListOf(const Made& m, eilist::List& l) {
-  return eilist::Read(eilist::Write(m.gen, m.places, m.cams, m.harmless, m.roles, m.tab, m.move), l);
+  const char* why = eilist::Read(eilist::Write(m.gen, m.places, m.cams, m.harmless, m.roles, m.tab, m.move), l);
+  if (!why) l.view = m.view;
+  return why;
 }
 // Does a list still hold for these recordings (made later in the same start)? Counts of its proven places that a recording's own proof does not call
 // empty (unproven), and of draws at them with a count (wrong). A chain the live guard would refuse for its camera, layout, blocks or other producers is counted for

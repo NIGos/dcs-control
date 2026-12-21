@@ -361,6 +361,8 @@ struct Config {
   // (notes/empty-items-flight.md). EmptyItemSkipAhead: seconds of the way ahead a list is proven for (3-60, 15).
   bool emptyItemSkipFlight = false;
   int emptyItemSkipAhead = 15;
+  // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
+  bool emptyItemSkipView = false;
   // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;

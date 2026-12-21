@@ -72,6 +72,7 @@ void Producer(eilist::Why why);    // of a later producer of the chain: not kOk 
 void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb);
 void Sub(ID3D11Buffer* t1);
 bool ChainOpen();                  // from a chain's start to the frame's last terrain call, while its items may be left out: every kernel is looked at
+void Filled(const void* b);  // a kernel after the chain's producers writes this buffer
 }  // namespace eiskip
 
 namespace eolive {
@@ -1205,6 +1206,7 @@ void GuardOther(Ctx* c) {
   for (auto* v : uu) {
     ID3D11Buffer* b = BufOf(v);
     hit = hit || (b && b == eiguard::g_main);
+    eiskip::Filled(b);  // the arguments of the draws are filled so
     Rel(b), Rel(v);
   }
   if (hit) eiskip::Producer(eilist::kProducer);

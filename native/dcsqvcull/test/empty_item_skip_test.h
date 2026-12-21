@@ -1653,6 +1653,201 @@ void Lever() {
   Check(freeQuiet && freeRec && !g_itemsFree.load() && !g_quiet.load(), "empty items lever: the oracle leaves the item slot to it from the first tick, and records only when it asks");
   LvEnd();
 }
+void Look(float planes[6][4], const double f[3], double roll, double half, const float at[3]) {  // a frustum of 2 * half radians each way, looking along f
+  const double l = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), F[3] = {f[0] / l, f[1] / l, f[2] / l};
+  const double h0[3] = {std::fabs(F[1]) > 0.9 ? 1.0 : 0.0, std::fabs(F[1]) > 0.9 ? 0.0 : 1.0, 0};
+  double R[3] = {F[1] * h0[2] - F[2] * h0[1], F[2] * h0[0] - F[0] * h0[2], F[0] * h0[1] - F[1] * h0[0]};
+  const double rl = std::sqrt(R[0] * R[0] + R[1] * R[1] + R[2] * R[2]);
+  for (double& x : R) x /= rl;
+  const double Up[3] = {R[1] * F[2] - R[2] * F[1], R[2] * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]};
+  for (int i = 0; i < 6; ++i) {
+    double n[3];
+    for (int k = 0; k < 3; ++k) {
+      const double a = std::cos(roll) * R[k] + std::sin(roll) * Up[k], b = std::cos(roll) * Up[k] - std::sin(roll) * R[k];
+      n[k] = i == 0 ? F[k] : i == 1 ? -F[k] : std::sin(half) * F[k] + std::cos(half) * (i == 2 ? a : i == 3 ? -a : i == 4 ? b : -b);
+    }
+    double d = i == 0 ? -0.1 : i == 1 ? 60000 : 0;
+    for (int k = 0; k < 3; ++k) planes[i][k] = static_cast<float>(n[k]), d -= n[k] * at[k];
+    planes[i][3] = static_cast<float>(d);
+  }
+}
+// [D3D] EmptyItemSkipView (notes/empty-items-view.md): the even items are not proven, each has one ball in one direction (g_ball), DCS draws those its
+// frustum keeps. Four views a frame, ten items each.
+ID3D11UnorderedAccessView* g_argsU = nullptr;
+struct Ball {
+  double az = 0, r = 30;
+} g_ball[kN];
+constexpr double kBallFar = 3000;
+void ViewCam(double az, const eilist::CamKey& k = Key()) {
+  SetCam(k);
+  float pl[6][4];
+  const double f[3] = {std::cos(az), 0, std::sin(az)};
+  Look(pl, f, 0.1, 0.6, k.lodZero);
+  memcpy(&g_cb11[448], pl, 96);
+  const eilist::CamKey at = Key();  // where the balls are seen from
+  for (int i = 0; i < kN; i += 2) {
+    const double c[3] = {at.lodZero[0] + kBallFar * std::cos(g_ball[i].az), at.lodZero[1], at.lodZero[2] + kBallFar * std::sin(g_ball[i].az)};
+    g_inst[i] = true;
+    for (int p = 0; p < 6; ++p) g_inst[i] = g_inst[i] && pl[p][0] * c[0] + pl[p][1] * c[1] + pl[p][2] * c[2] + pl[p][3] >= -g_ball[i].r;
+  }
+}
+void Fill(ID3D11UnorderedAccessView* u) {  // DCS's kernel that fills the arguments
+  rig::g.ctx->CSSetUnorderedAccessViews(0, 1, &u, nullptr);
+  if (eiskip::ChainOpen()) eolive::GuardOther(rig::g.ctx);
+  ID3D11UnorderedAccessView* none = nullptr;
+  rig::g.ctx->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+}
+const eilist::List* ViewListOf(uint64_t id) {
+  auto* l = const_cast<eilist::List*>(NewList(id));
+  l->move = 250;
+  for (float& r : l->reach) r = r > 0 ? 250.0f : 0.0f;
+  eiview::View& v = l->view;
+  v.p0 = eoracle::Cam{};
+  const eilist::CamKey k = Key();
+  memcpy(v.p0.lodZero, k.lodZero, 12), memcpy(v.p0.origin, k.origin, 12);
+  v.p0.factor = k.factor, v.p0.rtLights = k.rtLights;
+  v.cams = {v.p0}, v.layouts = {1}, v.sunLen = 0.05;
+  v.harmless.assign(4, ~0u), v.harmless[48 >> 5] &= ~(1u << (48 & 31));
+  v.index.assign(kN * 2, 0);
+  for (int i = 0; i < kN; i += 2)
+    for (int lod = 0; lod < 2; ++lod) {
+      eiview::Mask m;
+      const double d[3] = {kBallFar * std::cos(g_ball[i].az), 0, kBallFar * std::sin(g_ball[i].az)};
+      eiview::Add(d, eiview::kLen * (g_ball[i].r + eiview::kMove) + eiview::kSigma + 0.1, m);
+      v.places.push_back({Place(i, lod), static_cast<uint32_t>(1000 + i * 2 + lod)}), v.mask.push_back(m);
+      v.index[Place(i, lod) / 8] = static_cast<uint32_t>(v.places.size());
+    }
+  return l;
+}
+void ViewChecked() {
+  Checked();
+  for (int i = 0; i < g_nSites; ++i) g_site[i].comparedView = true;
+}
+void View() {
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC ud{DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_BUFFER, {{0, 64}}};
+  if (!g_argsU) Check(SUCCEEDED(rig::g.dev->CreateUnorderedAccessView(g_argsBuf, &ud, &g_argsU)), "empty items view: a view to fill the arguments through");
+  for (int i = 0; i < kN; i += 2) g_ball[i] = Ball{i % 4 ? eiview::kPi : 0.0, 30};
+  const auto start = [&] {
+    LvBuild();
+    g_viewWanted = true;
+    g_learn = true, LvFrame(), g_learn = false;
+    g_next = ViewListOf(50);
+    LvFrame();
+    ViewChecked();
+    g_phase = kLvRun;
+    g_mid = [] { Others(), Fill(g_argsU); };
+  };
+  const auto look = [&](double az, const eilist::CamKey& k = Key()) {
+    ViewCam(az, k), Args();
+    return LvFrame();
+  };
+  start();
+  const uint64_t east = look(0);
+  bool right = true;
+  for (int i = 0; i < kN; ++i) right = right && Called(i) == (i % 4 == 0 || i == kN - 1);  // the last one left out is made after the loop
+  const uint64_t shown = g_acc.view, west = look(eiview::kPi);
+  for (int i = 0; i < kN; ++i) right = right && Called(i) == (i % 4 == 2 || i == kN - 1);
+  if (east != 30 || shown != 10 || west != 30) printf("   %llu %llu %llu\n", eiskip::U(east), eiskip::U(shown), eiskip::U(west));
+  Check(east == 30 && shown == 10 && west == 30 && right && !g_dead.load(), "empty items view: an item out of the view is left out, and after a head turn at once the others");
+  // everything that takes the view part away takes nothing else
+  const auto only = [&](const std::function<void()>& set, const std::function<void()>& back) {
+    set();
+    ViewCam(0), Args();
+    const uint64_t n = LvFrame();
+    back();
+    const uint64_t again = look(0);
+    if (n != kN / 2 || again != 30 || g_dead.load()) printf("   %llu then %llu, dead %d, %s\n", eiskip::U(n), eiskip::U(again), g_dead.load() ? 1 : 0, g_viewNot);
+    return n == kN / 2 && again == 30 && !g_dead.load();
+  };
+  const auto mid = [&](std::function<void()> f) { return only([&] { g_mid = f; }, [] { g_mid = [] { Others(), Fill(g_argsU); }, UpObjs({3, 49}), Others(); }); };
+  Check(only([] { g_viewWanted = false; }, [] { g_viewWanted = true; }), "empty items view: switched off, only the distance's items are left out");
+  Check(mid([] { Others(); }), "empty items view: ... and while the draws' arguments were not seen filled since the chain began");
+  Check(mid([] { Others(), Fill(g_otherU); }), "empty items view: ... or only another buffer was");
+  Check(mid([] { Fill(g_argsU), Others(); }), "empty items view: ... or they were filled before the chain's last producer");
+  Check(mid([] { UpObjs({3, 48}), Others(), Fill(g_argsU); }), "empty items view: ... or another producer brings a type that could fill a hidden place");
+  UpObjs({3, 49}), Others();
+  Check(mid([] { Others(), UpObjs({3, 48}), Fill(g_argsU); }), "empty items view: ... also one whose dispatch was not seen");
+  UpObjs({3, 49}), Others();
+  Check(only([] { for (int i = 0; i < g_nSites; ++i) g_site[i].comparedView = false; }, [] { ViewChecked(); }), "empty items view: ... or in a call whose check had not used the masks");
+  {
+    eilist::CamKey k = Key();
+    k.lodZero[0] += 90;
+    const uint64_t in = look(0, k);
+    k.lodZero[0] += 30;
+    const uint64_t out = look(0, k);
+    ViewCam(0), Args();
+    const float sun[3] = {1, 1, 0};
+    memcpy(&g_cb10[704], sun, 12);
+    const uint64_t low = LvFrame();
+    const uint64_t home = look(0);
+    if (in != 30 || out != kN / 2 || low != kN / 2 || home != 30) printf("   %llu %llu %llu %llu (%s, %s)\n", eiskip::U(in), eiskip::U(out), eiskip::U(low), eiskip::U(home), g_whyNot, g_viewNot);
+    Check(in == 30 && out == kN / 2 && low == kN / 2 && home == 30, "empty items view: ... 100 m from the list's camera, or under a lower sun");
+    k = Key(), k.ortho = 2;
+    look(0, k);
+    Check(g_calls.size() == kN && !g_dead.load(), "empty items view: ... and a cascade is no view");
+  }
+  // blocks written to: judged for the distance and for the view apart
+  {
+    const auto put = [&](uint32_t type, float x) {
+      eoracle::Block b{{}, 0, 1};
+      b.pos[0] = 96;
+      float w[8] = {x, 0, 0};
+      memcpy(&w[3], &type, 4);
+      Up(bBlk, 7 * 20, &b, 20), Up(bInst, 7 * 4096, w, 32);
+    };
+    const uint64_t ok = look(0);
+    put(49, 0);  // type 49 fills item 0's bucket, whose ball is in the east; here it stands around the camera
+    const uint64_t raw = look(0);
+    eiguard::Judge(*g_list.load());
+    const uint64_t judged = look(0);
+    put(3, 0);  // a type without levels
+    eiguard::Judge(*g_list.load());
+    const uint64_t fine = look(0);
+    if (ok != 30 || raw || judged != kN / 2 || fine != 30) printf("   %llu %llu %llu %llu (%s, %s)\n", eiskip::U(ok), eiskip::U(raw), eiskip::U(judged), eiskip::U(fine), g_whyNot, g_viewNot);
+    Check(ok == 30 && !raw && judged == kN / 2 && fine == 30, "empty items view: a rewritten block that keeps the distance's proof but not the masks takes the view part only");
+  }
+  // four views a frame, the head turning fast, balls of all sizes at every edge; every left-out place is read back
+  {
+    std::mt19937 g(7);
+    std::uniform_real_distribution<double> u(0, 1);
+    for (int i = 0; i < kN; i += 2) g_ball[i] = Ball{u(g) * 2 * eiview::kPi, i % 8 ? 5 + 100 * u(g) : 1500};
+    start();
+    g_perCall = 10;
+    double az = 0;
+    uint64_t left = 0, held = 0, wrong = 0, edge = 0;
+    for (int f = 0; f < 400 && !g_dead.load(); ++f) {
+      az += (u(g) - 0.5) * 2.5;
+      NextFrame();
+      for (int v = 0; v < 4; ++v) {
+        const double a = f % 2 ? az + v * 0.2 : g_ball[(f / 2 * 2 + v * 10) % kN].az + (v & 1 ? 0.6 : -0.6) + (u(g) - 0.5) * 0.05;  // at an edge of the frustum
+        ViewCam(a), Args();
+        g_calls.clear();
+        const uint64_t was = g_acc.view;
+        Chain(), Terr();
+        for (int i = v * 10; i < v * 10 + 10; i += 2) wrong += g_inst[i] && !Called(i), held += g_inst[i], edge += g_inst[i] && std::fabs(std::fabs(std::remainder(a - g_ball[i].az, 2 * eiview::kPi)) - 0.6) < 0.05;
+        left += g_acc.view - was;
+      }
+      if (f % 4 == 3) rig::g.ctx->Flush();
+    }
+    NextFrame(), Chain();
+    for (int i = 0; i < 200 && c_read.load() == 0; ++i) Sleep(1), NextFrame(), Chain();
+    if (wrong || left <= 1500 || held <= 1000 || edge <= 100 || g_dead.load() || !c_read.load()) printf("   left %llu held %llu edge %llu wrong %llu read %llu dead %d\n", eiskip::U(left), eiskip::U(held), eiskip::U(edge), eiskip::U(wrong), eiskip::U(c_read.load()), g_dead.load() ? 1 : 0), Say1("KILLED");
+    Check(!wrong && left > 1500 && held > 1000 && edge > 100 && !g_dead.load() && c_read.load(), "empty items view: four views a frame and a fast head: every item with something in the view is drawn, and the counts read back agree");
+    // the read-back sees masks that are wrong
+    auto* l = const_cast<eilist::List*>(g_list.load());
+    for (auto& m : l->view.mask) m = eiview::Mask{};
+    for (int f = 0; f < 200 && !g_dead.load(); ++f) {
+      NextFrame();
+      ViewCam(g_ball[0].az), Args(), Chain(), Terr();
+      Sleep(1);
+    }
+    Check(g_dead.load() && Say1("a count other than 0"), "empty items view: masks that are wrong end the lever for the session");
+  }
+  g_perCall = kN, g_mid = {};
+  LvEnd();
+  g_viewWanted = false;
+  g_argsU->Release(), g_argsU = nullptr;
+}
 void Ride();  // terrain_hold_ride_test.h
 void Run() {
   ListTest();
@@ -1663,7 +1858,7 @@ void Run() {
   }
   P(rig::g_renderer.data() + 0x30, rig::g.ctx);
   D3D11_BUFFER_DESC bd{kN * 64, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0, 0};
-  bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+  bd.BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_UNORDERED_ACCESS;  // a kernel fills it (View)
   D3D11_TEXTURE2D_DESC td{};
   td.Width = rig::kW, td.Height = rig::kH, td.MipLevels = td.ArraySize = 1, td.Format = DXGI_FORMAT_R32G8X24_TYPELESS, td.SampleDesc.Count = 1, td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
   D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
@@ -1680,7 +1875,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), Ride();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), View(), Ride();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();

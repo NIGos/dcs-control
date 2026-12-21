@@ -313,6 +313,7 @@ static Scene Make(std::mt19937& g, Variant v, bool ortho, int edge) {
 
 struct Stats {
   uint64_t cases = 0, falseEmpty = 0, falseParent = 0, actualBuckets = 0, emptyCand = 0, caught = 0;
+  uint64_t vCases = 0, vFalse = 0, vHid = 0;  // the masks of directions (empty_item_view.h), perspective scenes
   uint64_t tCases = 0, tFalseEmpty = 0, tFalseParent = 0, tCaught = 0, tEmpty = 0;  // tables-only proof (ortho)
 };
 
@@ -404,6 +405,32 @@ static bool Run(Dev& D, ID3D11ComputeShader* cs, Variant v, const Scene& s, Stat
       ++st.emptyCand;
       if (!r.Possible(b)) ++st.caught;
     }
+  // the masks of directions, made up to 90 m beside the camera and asked with its frustum: no bucket written and no parent appended may be hidden
+  if (!s.cam.ortho) {
+    std::mt19937 g(static_cast<uint32_t>(st.vCases) * 7919u + 5u);
+    Cam p0 = s.cam;
+    for (int k = 0; k < 3; ++k) p0.lodZero[k] += U(g, -50, 50);
+    eiview::Masks m;
+    const double sun = eiview::SunLen(s.cam.sun);
+    for (uint32_t b : s.list)
+      if (b < s.blocks.size() && s.blocks[b].count) eiview::AddBlock(t, p0, v == kPacked ? 1 : 0, sun, 0, s.blocks[b], s.t7.data() + static_cast<size_t>(b) * 1024, m);
+    std::vector<eiview::Mask> own = m.parent;  // before the children: what the kernel appends itself
+    eiview::Children(t, m);
+    eiview::Mask see;
+    eiview::Touched(s.cam.planes, s.cam.lodZero, see);
+    ++st.vCases;
+    for (uint32_t b : actual)
+      if (!m.all && (b >= m.bucket.size() || !m.bucket[b].Meets(see))) {
+        ++st.vFalse, ok = false;
+        if (verbose) printf("    VIEW FALSE EMPTY bucket %u\n", b);
+      }
+    for (uint32_t ty : actualPar)
+      if (ty >= own.size() || !own[ty].Meets(see)) {
+        ++st.vFalse, ok = false;
+        if (verbose) printf("    VIEW FALSE PARENT type %u\n", ty);
+      }
+    for (const auto& x : m.bucket) st.vHid += !m.all && !x.None() && !x.Meets(see);
+  }
   // tables-only proof (ortho cameras): no instance data; must still cover every bucket written and every parent
   if (s.cam.ortho == 1) {
     Result rt;
@@ -513,6 +540,11 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
     Check(st.tFalseEmpty == 0 && st.tFalseParent == 0 && st.tCases == ((mode & 1) ? static_cast<uint64_t>(perMode) : 0u),
           "empty oracle: tables-only proof (ortho cameras, no instance data) on DCS's Parse kernel: every bucket written "
           "and every parent appended is possible (0 false empty)");
+    if (!(mode & 1)) {
+      printf("  empty items view: same scenes: %llu buckets hidden by direction, %llu wrong\n", (unsigned long long)st.vHid, (unsigned long long)st.vFalse);
+      Check(st.vCases == static_cast<uint64_t>(perMode) && !st.vFalse && st.vHid,
+            "empty items view: on DCS's Parse kernel no bucket it writes and no parent it appends is hidden by the masks of directions, and some are");
+    }
     Check(KernelOk(st, static_cast<uint64_t>(perMode)),
           "empty oracle: DCS's Parse kernel on the test device (WARP, or the adapter with QV_EOR_HW=1): every bucket it writes and every parent it appends is possible "
           "(0 false empty), and some empty buckets are proven");
@@ -660,6 +692,170 @@ void MadeList() {
   ch[1]->draws[0].bucket = 15, ch[1]->recs.erase(10), ch[1]->recs[15] = 1;
   const eitems::ListCheck o2 = eitems::CheckList(s, ch, l);
   Check(o2.otherBucket == 1 && !o2.wrong && !o2.unproven && !o2.bad, "empty items list: a place with another bucket is another table, not a wrong proof");
+}
+// notes/empty-items-view.md: the cells of directions against the kernel's own test of a ball and six planes, and the view part of a made list.
+using eiskiptest::Look;
+void ViewCells() {
+  std::mt19937 g(99);
+  uint64_t kept = 0, wrong = 0, dropped = 0, hidden = 0, edge = 0, far1 = 0, farHid = 0;
+  const auto ask = [&](const float pl[6][4], const float at[3], const double c[3], double r, const float p0[3]) {
+    bool in = true;
+    double least = HUGE_VAL;
+    for (int i = 0; i < 6; ++i) {
+      const double x = pl[i][0] * c[0] + pl[i][1] * c[1] + pl[i][2] * c[2] + pl[i][3] + r;
+      in = in && x >= 0, least = (std::min)(least, x);
+    }
+    eiview::Mask m, see;
+    const double v[3] = {c[0] - p0[0], c[1] - p0[1], c[2] - p0[2]};
+    eiview::Add(v, eiview::kLen * (r + eiview::kMove) + eiview::kSigma + 0.1, m);
+    eiview::Touched(pl, at, see);
+    const bool hid = !m.Meets(see);
+    in ? ++kept : ++dropped;
+    edge += in && least < 0.02 * r + 1, wrong += in && hid, hidden += !in && hid;
+    if (!in && v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 1e8 && r < 100) ++far1, farHid += hid;
+    return hid;
+  };
+  for (int n = 0; n < 60000; ++n) {
+    float at[3], p0[3], pl[6][4];
+    for (int k = 0; k < 3; ++k) at[k] = U(g, -3000, 3000), p0[k] = at[k] + U(g, -57, 57);
+    const double f[3] = {U(g, -1, 1), U(g, -1, 1) * (n % 3 ? 0.3 : 1), U(g, -1, 1) + 1e-3};
+    Look(pl, f, U(g, -3.2f, 3.2f), U(g, 0.1f, 1.2f), at);
+    double c[3], D = std::pow(10.0, U(g, 1.5f, 4.7f));
+    const double d[3] = {U(g, -1, 1), U(g, -1, 1) * (n % 2 ? 0.1 : 1), U(g, -1, 1)}, dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-9, r = n % 4 ? U(g, 0.5f, 60) : D * U(g, 0, 0.9f);
+    for (int k = 0; k < 3; ++k) c[k] = at[k] + D * d[k] / dl;
+    if (n % 2) {  // planted: the ball just reaches into one plane, or just does not
+      const int i = I(g, 2, 5);
+      const double x = pl[i][0] * c[0] + pl[i][1] * c[1] + pl[i][2] * c[2] + pl[i][3] + r - (n % 4 == 1 ? 0.01 : -0.01) * r;
+      for (int k = 0; k < 3; ++k) c[k] -= x * pl[i][k];
+    }
+    ask(pl, at, c, r, p0);
+  }
+  printf("  empty items view: %llu balls kept by the kernel's test (%llu at an edge), %llu wrongly hidden; %llu dropped, %llu hidden; of %llu far and small %llu\n", (unsigned long long)kept,
+         (unsigned long long)edge, (unsigned long long)wrong, (unsigned long long)dropped, (unsigned long long)hidden, (unsigned long long)far1, (unsigned long long)farHid);
+  Check(!wrong && kept > 5000 && edge > 1000 && farHid * 10 > far1 * 7, "empty items view: no ball the kernel's test keeps is hidden, planted at the frustum's edge too, and most small far ones it drops are");
+  // Codex's case against the first form: two planes of a rolled frustum each cut off a part of the ball, none all of it
+  {
+    const float at[3] = {};
+    const double ahead[3] = {0, 0, 1}, c[3] = {4000, 0, 0};
+    float pl[6][4];
+    int cut = 0;
+    bool any = false;
+    for (int k = 0; k < 64; ++k) {
+      Look(pl, ahead, k * eiview::kPi / 32, eiview::kPi / 4, at);
+      double least = HUGE_VAL;
+      for (int i = 0; i < 6; ++i) least = (std::min)(least, pl[i][0] * c[0] + pl[i][3]);
+      const double r = -least + 1;  // just kept
+      cut += r > 1500, any = any || ask(pl, at, c, r, at);
+    }
+    Check(cut == 64 && !any, "empty items view: a ball that two planes cut from two sides, and none drops, is not hidden (Codex review 2026-12-21)");
+  }
+  // no number, no unit normal, a plane behind the camera: nothing is hidden by it
+  {
+    const float at[3] = {};
+    const double f[3] = {1, 0, 0};
+    float ok[6][4], none[6][4] = {}, nan[6][4], behind[6][4], longer[6][4];
+    Look(ok, f, 0, 0.6, at), memcpy(nan, ok, 96), memcpy(behind, ok, 96), memcpy(longer, ok, 96);
+    for (int i = 0; i < 6; ++i) nan[i][i % 4] = NAN, behind[i][3] = 3, longer[i][0] *= 1.1f, longer[i][1] *= 1.1f, longer[i][2] *= 1.1f;
+    eiview::Mask a, b, c, d, e, n;
+    eiview::Touched(ok, at, a), eiview::Touched(none, at, b), eiview::Touched(nan, at, c), eiview::Touched(behind, at, d), eiview::Touched(longer, at, e);
+    const double v[3] = {NAN, 1, 1};
+    eiview::Add(v, 5, n);
+    Check(!a.Whole() && b.Whole() && c.Whole() && d.Whole() && e.Whole() && n.Whole(), "empty items view: planes without numbers, of another length or behind the camera hide nothing, nor does an object without a place");
+  }
+}
+void ViewList() {
+  using namespace eoracle;
+  Obj ob[5] = {};
+  Lod ls[5] = {};
+  for (int i = 0; i < 5; ++i) {
+    ob[i].lodCount = 1, ob[i].lodStart = i, ob[i].lightIndex = -1, ob[i].lodsMaxFar = 1e6f, ob[i].bs[3] = 10, ob[i].maxY = 5;
+    ls[i].iFragment = 10 + i, ls[i].d[2] = ls[i].d[3] = 1e6f, ls[i].mask = 0xffff, ls[i].last = 1;
+  }
+  SubObj sub[1] = {};
+  ob[1].subCount = 1, ob[1].subMaxDist = 1e6f, sub[0].subobject = 3, sub[0].farDist = 1e6f;  // the one in the west has a child
+  const Block blk[2] = {Block{{}, 0, 3}, Block{{}, 0, 1}};
+  eitems::Session s;
+  auto tab = [&](const char* n, const void* p, size_t b) { s.tab[n].assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + b); };
+  tab("3", ob, sizeof(ob)), tab("4", ls, sizeof(ls)), tab("8", blk, sizeof(blk)), tab("s", sub, sizeof(sub));
+  const auto inst = [](std::vector<uint32_t>& w, float x, uint32_t type) {
+    const size_t at = w.size();
+    w.resize(at + 8, 0), memcpy(&w[at], &x, 4), w[at + 3] = type;
+  };
+  inst(s.pool[1], 5000, 0), inst(s.pool[1], -5000, 1), inst(s.pool[1], 5000, 4);
+  const float zero[3] = {};
+  const double east[3] = {1, 0, 0}, west[3] = {-1, 0, 0};
+  const auto chains = [&] {
+    std::vector<std::unique_ptr<eitems::Chain>> ch;
+    for (int k = 0; k < 2; ++k) {  // looking east, and west
+      auto c = std::make_unique<eitems::Chain>();
+      c->name = "c", c->chain = 5 + k, c->layout = 1, c->cam.factor = 1, c->cam.sun[1] = 1;
+      Look(c->cam.planes, k ? west : east, 0, 0.7, zero);
+      c->meta = {{"t3", "3"}, {"t4", "4"}, {"t8", "8"}, {"sub", "s"}, {"foreign", "0"}, {"watch", "7"}};
+      for (uint32_t b = 10; b < 15; ++b) {
+        const uint32_t n = b == 12 || (b == 10 || b == 14) == !k;
+        c->draws.push_back({0, n, b, (b - 10) * 32});
+        if (n) c->recs[b] = n;
+      }
+      eitems::Aux a;
+      a.x = 1, a.stride = 32, a.cb0.assign(64, 0), a.list.assign(32, 0), a.cb0[48] = 1, a.list[24] = 2;  // type 2: ground details, anywhere
+      c->aux.push_back(a);
+      c->near3.push_back({0, 1});
+      ch.push_back(std::move(c));
+    }
+    return ch;
+  };
+  auto ch = chains();
+  eitems::Made m, off;
+  const std::string why = eitems::MakeList(s, ch, m, 250, nullptr, true);
+  eilist::List l;
+  const bool made = why.empty() && !eitems::ListOf(m, l) && eitems::MakeList(s, ch, off, 250).empty() && !off.view.On();
+  if (!made || !m.noView.empty()) printf("   %s | %s\n", why.c_str(), m.noView.c_str());
+  eiview::Mask e, w;
+  eiview::Touched(ch[0]->cam.planes, zero, e), eiview::Touched(ch[1]->cam.planes, zero, w);
+  const auto hid = [&](uint32_t place, const eiview::Mask& see) { return l.view.At(place) && !l.view.mask[l.view.At(place) - 1].Meets(see); };
+  Check(made && !l.proven && l.view.places.size() == 4 && !l.view.At(16) && !hid(0, e) && hid(0, w) && hid(8, e) && !hid(8, w) && hid(24, e) && !hid(24, w),
+        "empty items view: a list's places are hidden from the side they are on, a child from its parent's, and the ground details' never");
+  Check(made && !l.view.Harmless(0) && !l.view.Harmless(1) && l.view.Harmless(2) && !l.view.Harmless(3) && !l.view.Harmless(5), "empty items view: ... with its own list of the types another producer may bring");
+  ch[0]->draws[1].count = 1, ch[0]->recs[11] = 1;  // the west's draw has a count while the view looks east
+  eitems::Made bad;
+  const bool still = eitems::MakeList(s, ch, bad, 250, nullptr, true).empty();
+  Check(still && !bad.view.On() && bad.noView.find("not empty") != std::string::npos, "empty items view: a recording that contradicts the masks leaves the list without them");
+  ch = chains(), ch[1]->near3.push_back({1, 9});  // its instances are not in the recordings
+  eitems::Made part;
+  const std::string p = eitems::MakeList(s, ch, part, 250, nullptr, true);
+  Check(!part.view.On(), "empty items view: ... and so does a block that was not read whole");
+  // the way ahead: standing and slow, yes; fast, no
+  ch = chains();
+  eitems::Path path;
+  path.tiers = {25, 250};
+  eitems::Made slow, fast;
+  path.seg[0] = 60;
+  const bool ps = eitems::MakeList(s, ch, slow, 250, &path, true).empty();
+  path.seg[0] = 3000;
+  const bool pf = eitems::MakeList(s, ch, fast, 250, &path, true).empty();
+  Check(ps && slow.view.On() && pf && !fast.view.On(), "empty items view: along a path only while that is no longer than the masks hold");
+  // a chain's camera, and a block that comes later
+  Cam c = ch[0]->cam;
+  const bool here = !eiview::Holds(l.view, c);
+  c.lodZero[0] = 99;
+  const bool near1 = !eiview::Holds(l.view, c);
+  c.lodZero[0] = 101;
+  const bool gone = eiview::Holds(l.view, c) != nullptr;
+  c = ch[0]->cam, c.sun[0] = 1;
+  const bool sun = eiview::Holds(l.view, c) != nullptr;
+  c = ch[0]->cam, c.ortho = 2;
+  const bool cascade = eiview::Holds(l.view, c) != nullptr;
+  c = ch[0]->cam, c.origin[2] = 1;
+  const bool moved = eiview::Holds(l.view, c) != nullptr;
+  c = ch[0]->cam, c.lodZero[1] = NAN;
+  Check(here && near1 && gone && sun && cascade && moved && eiview::Holds(l.view, c), "empty items view: the masks hold within 100 m of their camera, not for a longer shadow, a cascade or another origin");
+  const auto fits = [&](float x, uint32_t type, size_t words = 8) {
+    std::vector<uint32_t> i;
+    inst(i, x, type);
+    return eilist::FitsView(l, blk[1], i.data(), words);
+  };
+  Check(fits(5000, 0) && !fits(-5000, 0) && fits(-5000, 1) && !fits(5000, 1) && !fits(5000, 3) && fits(-5000, 2) && !fits(5000, 0, 4),
+        "empty items view: a block DCS writes later keeps them only if its objects lie where the masks have them");
 }
 // notes/empty-items-flight.md: the proof along a path, its tiers and the origin's slack.
 void Flight() {
@@ -2050,6 +2246,8 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
 
 void Run() {
   eolt::MadeList();
+  eolt::ViewCells();
+  eolt::ViewList();
   eolt::Flight();
   // pure parts
   {

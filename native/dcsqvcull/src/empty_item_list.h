@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "empty_region.h"
+#include "empty_item_view.h"
 
 namespace eilist {
 
@@ -78,6 +79,7 @@ struct List {
   std::vector<std::pair<uint32_t, float>> bucketReach;  // of the proven places: bucket, reach
   uint32_t places = 0, proven = 0, gen = 0, types = 0, roles = 0;
   float move = kMove;  // the proof holds this far from a recorded camera's path, for the places of the largest reach; the same radius made it (tools/empty_items, empty_item_proof.h MakeList)
+  eiview::View view;   // the lever's with [D3D] EmptyItemSkipView: places that are empty only where the view does not reach (not in the file); empty: none
   uint64_t id = 0;     // the lever's: which proof the guard's judgments of rewritten blocks belong to (empty_item_guard.h Judge)
   static constexpr uint32_t kStep = 8;  // the words of one draw's arguments
   bool Proven(uint32_t place) const { return (place >> 5) < bits.size() && (bits[place >> 5] >> (place & 31) & 1); }
@@ -176,14 +178,18 @@ inline const char* Read(const std::vector<uint32_t>& w, List& l, float move = kM
 // May a block with this entry and these instances (8 words each) stand in DCS's list and the proof still hold, for every recorded camera's path and each
 // proven place's reach around it? The proof's own test of a block (empty_item_proof.h FromBlocks, CloseChildren), once for each reach the list has: a
 // place is used only up to its reach (ProvenAt), so the block must not fill it from there. Fewer instances than the entry counts: no.
-inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
-  const size_t n = blk.count < 128 ? blk.count : 128;
-  if (!n) return true;  // an empty block
-  if (!w || words < n * 8 || l.tab[0].empty()) return false;
+inline eoracle::Tables TablesOf(const List& l) {
   eoracle::Tables t;
   t.obj = reinterpret_cast<const eoracle::Obj*>(l.tab[0].data()), t.nObj = l.tab[0].size() / 16;
   t.lod = reinterpret_cast<const eoracle::Lod*>(l.tab[1].data()), t.nLod = l.tab[1].size() / 12;
   if (!l.tab[2].empty()) t.sub = reinterpret_cast<const eoracle::SubObj*>(l.tab[2].data()), t.nSub = l.tab[2].size() / 19;
+  return t;
+}
+inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
+  const size_t n = blk.count < 128 ? blk.count : 128;
+  if (!n) return true;  // an empty block
+  if (!w || words < n * 8 || l.tab[0].empty()) return false;
+  const eoracle::Tables t = TablesOf(l);
   eregion::Tests band;
   band.frustum = false;
   std::vector<eoracle::Rec> recs;
@@ -213,6 +219,11 @@ inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, si
     }
   }
   return true;
+}
+
+// ... and may the view part of the list (empty_item_view.h) still be used with it?
+inline bool FitsView(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
+  return l.view.On() && !l.tab[0].empty() && eiview::Fits(l.view, TablesOf(l), blk, w, words);
 }
 
 // kWritten: a block written to since the recordings began. kTables: the guard does not stand (a table written to or exchanged, another recording).
