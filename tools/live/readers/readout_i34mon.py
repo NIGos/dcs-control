@@ -61,6 +61,8 @@ import os
 import re
 import statistics
 import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no timing verdict on a background flight)
 
 SETTLE_S = 40.0
 KILL_SETTLE_S = 10.0

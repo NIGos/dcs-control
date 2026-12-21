@@ -7,6 +7,8 @@
 // - The live path end to end on WARP: the observer and the draw hook capture a chain run by DCS's kernel, the worker
 //   identifies the layout by output, proves the empty buckets, checks the counts; keys off = nothing installed.
 #pragma once
+#include <filesystem>
+#include "../tools/empty_items/count.h"
 
 namespace eotest {
 using namespace eoracle;
@@ -543,6 +545,122 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
 // appended by a dispatch the hook does not see (S18, a DispatchIndirect), then the pass draws. Observer + draw hook +
 // read-back + block fetch + worker, as in DCS.
 namespace eolt {
+
+// EmptyItemsCount.exe --list: which places and which object types the live guard may rely on. Seven types, one level each.
+void MadeList() {
+  using namespace eoracle;
+  Obj ob[7] = {};
+  Lod ls[7] = {};
+  for (int i = 0; i < 7; ++i) ob[i].lodCount = 1, ob[i].lodStart = i, ob[i].lightIndex = -1, ls[i].iFragment = i >= 5 ? 11 : 10 + i;
+  SubObj sub[3] = {};
+  ob[2].subCount = 1, ob[2].subStart = 0, sub[0].subobject = 3;
+  ob[5].subCount = 1, ob[5].subStart = 1, sub[1].subobject = 6;  // 5 has 6, and 6 has 2: found in the second pass over the types
+  ob[6].subCount = 1, ob[6].subStart = 2, sub[2].subobject = 2;
+  const Block blk{};
+  eitems::Session s;
+  auto tab = [&](const char* n, const void* p, size_t b) { s.tab[n].assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + b); };
+  tab("3", ob, sizeof(ob)), tab("4", ls, sizeof(ls)), tab("8", &blk, sizeof(blk)), tab("s", sub, sizeof(sub));
+  auto chains = [&] {
+    std::vector<std::unique_ptr<eitems::Chain>> ch;
+    for (int k = 0; k < 2; ++k) {
+      auto c = std::make_unique<eitems::Chain>();
+      c->name = "c", c->chain = k, c->layout = 1, c->cam.factor = 1;
+      c->meta = {{"t3", "3"}, {"t4", "4"}, {"t8", "8"}, {"sub", "s"}, {"foreign", "0"}, {"watch", "7"}};
+      for (uint32_t b = 10; b < 15; ++b) c->draws.push_back({0, 0, b, (b - 10) * 32});
+      eitems::Aux a;
+      a.x = 1, a.stride = 32, a.cb0.assign(64, 0), a.list.assign(64, 0);
+      a.cb0[48] = 1;                    // one entry in use: type 1; the other one holds type 4
+      a.list[24] = 1, a.list[56] = 4;
+      c->aux.push_back(a);
+      c->near3.push_back({0, 1});
+      s.pool[1].assign(8, 0);
+      ch.push_back(std::move(c));
+    }
+    return ch;
+  };
+  eitems::Made m;
+  auto ch = chains();
+  const std::string why = eitems::MakeList(s, ch, m);
+  eilist::List l;
+  const char* read = why.empty() ? eilist::Read(eilist::Write(m.gen, m.places, m.cams, m.harmless, m.roles, m.tab), l) : "not made";
+  const bool places = !read && l.places == 5 && l.Proven(0) && !l.Proven(8) && l.Proven(16) && l.Proven(24) && !l.Proven(32);
+  Check(places && l.gen == 7 && m.cams.size() == 1 && l.cams[0].layout == 1, "empty items list: every entry of the ground details counts, the ones not in use too");
+  Check(!read && l.types == 7 && !l.Harmless(0) && l.Harmless(1) && !l.Harmless(2) && !l.Harmless(3) && l.Harmless(4) && !l.Harmless(5) && !l.Harmless(6),
+        "empty items list: a type is harmless only if nothing it has, down to its children's children, is called empty");
+  if (read) printf("   %s %s\n", why.c_str(), read);
+  auto bad = [&](auto set) {
+    auto x = chains();
+    set(x);
+    eitems::Made y;
+    return eitems::MakeList(s, x, y);
+  };
+  Check(bad([](auto& x) { x[1]->meta["watch"] = "8"; }) == "recordings of two watches" && bad([](auto& x) { x[1]->meta["t4"] = "3"; }) == "the tables changed between the recordings" &&
+            bad([](auto& x) { x[1]->aux[0].list.resize(eitems::kCut); }) == "the ground details' list is cut",
+        "empty items list: none from two watches, other tables or a list that may go on");
+  Check(m.roles == (eilist::kSubSeen | eilist::kGroundSeen) && l.roles == m.roles && bad([](auto& x) { x[1]->draws[3].count = 1, x[1]->recs[13] = 1; }) == "c: a draw its proof calls empty is not",
+        "empty items list: it names the producers it knows, and none is made from a proof that is wrong in its own recording");
+  eitems::Made two, none;
+  ch = chains(), ch[1]->layout = 0;
+  const bool both = eitems::MakeList(s, ch, two).empty() && two.cams.size() == 2;
+  ch = chains();
+  for (auto& c : ch) c->meta.erase("watch");
+  Check(both && eitems::MakeList(s, ch, none).empty() && !none.gen, "empty items list: a camera for each layout; recordings without the watch say so");
+  ch = chains(), ch[1]->cam.factor = 3, ch[1]->chain = 5, ch[1]->aux[0].list[24] = 0;  // type 0 now, whose bucket the list calls empty
+  ch[1]->draws[0].count = 1, ch[1]->recs[10] = 1;
+  const eitems::ListCheck o = eitems::CheckList(s, ch, l);
+  Check(o.chains == 2 && o.why[eilist::kOk] == 1 && o.why[eilist::kZoom] == 1 && o.per.size() == 2 && o.per.count(5) && o.perUsable.at(0) == 1 && !o.perUsable.at(5) && !o.unproven && !o.wrong && o.refusedUnproven == 1 && o.refusedWrong == 1, "empty items list: a later check says which chains it saw and which may use the list");
+  ch[1]->cam.factor = 1;
+  {
+    eitems::Aux list;
+    list.stride = 52, list.list.assign(104, 0);
+    auto with = [&](int32_t type) {
+      memcpy(&list.list[88], &type, 4), memcpy(&list.list[36], "\1\0\0\0", 4);
+      ch[1]->aux.push_back(list);
+      const eitems::ListCheck q = eitems::CheckList(s, ch, l);
+      ch[1]->aux.pop_back();
+      return q;
+    };
+    const eitems::ListCheck fine = with(4), harm = with(0);
+    eilist::List noGround = l, noSub = l;
+    ch[1]->meta["foreign"] = "1";
+    const eitems::ListCheck other = eitems::CheckList(s, ch, l);
+    ch[1]->meta["foreign"] = "0";
+    const auto hidden = [&](int32_t t) {
+      ch[1]->open = {4, t};
+      const auto q = eitems::CheckList(s, ch, l);
+      ch[1]->open.clear();
+      return q.why[eilist::kProducer] == 1 && !q.wrong && q.refusedWrong == 1;
+    };
+    Check(hidden(0) && hidden(INT32_MIN) && !hidden(1) && !hidden(-1), "empty items list: ... nor one with objects that may have been dispatched unseen, unless harmless");
+    Check(other.why[eilist::kProducer] == 1 && !other.wrong && other.refusedWrong == 1, "empty items list: ... nor one an unknown kernel wrote into");
+    noGround.roles = eilist::kSubSeen, noSub.roles = eilist::kGroundSeen;
+    ++ch[1]->recs[11];  // a record more than the draw's count
+    const eitems::ListCheck mixed = eitems::CheckList(s, ch, l);
+    ch[1]->recs.erase(11);
+    Check(mixed.bad == 1 && mixed.chains == 1 && !mixed.wrong, "empty items list: a later recording whose counts and records do not agree is no evidence");
+    Check(eitems::CheckList(s, ch, noGround).why[eilist::kProducer] == 2 && eitems::CheckList(s, ch, noSub).why[eilist::kProducer] == 2, "empty items list: ... and one with a producer the list's recordings did not have");
+    Check(!fine.why[eilist::kProducer] && fine.wrong == 1 && harm.why[eilist::kProducer] == 1 && !harm.wrong && harm.refusedWrong == 1,
+          "empty items list: a later chain with a type the live guard refuses kills nothing");
+  }
+  {  // a block the list's recordings did not have: judged by its own content, as the live guard does
+    const Block two[2] = {blk, Block{{}, 0, 1}};
+    tab("9", two, sizeof(two));
+    const auto with = [&](uint32_t type, size_t words) {
+      ch[1]->meta["t8"] = "9", ch[1]->t9 = {1}, ch[1]->near3.push_back({1, 2});
+      s.pool[2].assign(words, 0);
+      if (words > 3) s.pool[2][3] = type;
+      const auto q = eitems::CheckList(s, ch, l);
+      ch[1]->meta["t8"] = "8", ch[1]->t9.clear(), ch[1]->near3.pop_back();
+      return q.why[eilist::kOk] == 2 ? 1 : q.why[eilist::kBlock] == 1 ? 0 : -1;
+    };
+    Check(with(4, 8) == 1 && with(2, 8) == 0 && with(4, 0) == 0, "empty items list: a new block with nothing for a proven place keeps the list usable; one with, or whose instances are not recorded, does not");
+  }
+  const eitems::ListCheck o1 = eitems::CheckList(s, ch, l);
+  Check(o1.unproven == 1 && o1.wrong == 1 && !o1.refusedWrong, "empty items list: where the list may be used, a draw with a count under it is wrong");
+  ch[1]->draws[0].bucket = 15, ch[1]->recs.erase(10), ch[1]->recs[15] = 1;
+  const eitems::ListCheck o2 = eitems::CheckList(s, ch, l);
+  Check(o2.otherBucket == 1 && !o2.wrong && !o2.unproven && !o2.bad, "empty items list: a place with another bucket is another table, not a wrong proof");
+}
 constexpr uint32_t kBAux = 0xFFF00, kBChild = 0xFFF01;  // the aux kernel's and the children's buckets (not LOD buckets)
 }
 void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root);
@@ -999,6 +1117,148 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
     Check(done && wrote, "empty oracle dump: a complete captured chain is written with every input of the Parse (E8)");
     if (wrote) FixtureTests(D, cs, kSimple, root.c_str());
     eolive::FrameStep(D.c, 9502);
+  }
+  // EmptyItemsCount (empty_count.h): a chain with its other producers recorded by whole items, counted by the offline tool
+  {
+    const auto savedOrig = eolive::itemt::g_orig;
+    const DWORD savedTid = eolive::itemt::g_rtTid;
+    eolive::itemt::g_orig = &FakeItem;
+    g_fiCtx = D.c, g_fiDev = D.d, g_fiArgs = argBuf;
+    eolive::ReleaseAll();
+    eolive::g_on = true, eolive::g_every = 1, eolive::g_chainsLast = 1, eolive::g_samples = 0;
+    char cwd[MAX_PATH] = {};
+    GetCurrentDirectoryA(MAX_PATH, cwd);
+    const char* keep = getenv("QV_EOR_KEEP");  // a folder to keep the recordings in, to run EmptyItemsCount.exe on
+    const std::string root = std::string(keep ? keep : cwd) + "\\eo_count_selftest";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    // the write watch (empty_item_guard.h) with no DCS to hook: as if its hooks were in
+    eiguard::g_install = []() -> std::string { return eiguard::g_hooked = true, ""; };
+    eolive::CountKey(2, std::wstring(root.begin(), root.end()) + L"\\");
+    eiguard::g_install = &eiguard::Install;
+    eolive::WorkerRun(1e9);
+    std::error_code e0;
+    const bool waits = std::filesystem::is_empty(root, e0) || e0;  // no folder before the render thread has begun
+    // the ground details' list as long as in flight 20261216-2105: 223,091 entries of 32 bytes
+    constexpr UINT kLong = 223091;
+    std::vector<uint32_t> longList(static_cast<size_t>(kLong) * 8);
+    for (size_t i = 0; i < longList.size(); ++i) longList[i] = static_cast<uint32_t>(i * 2654435761u);
+    ID3D11Buffer* bLong = D.Structured(32, kLong, longList.data(), false);
+    ID3D11ShaderResourceView* const shortList = s125[0];
+    s125[0] = D.Srv(bLong, kLong);
+    uint64_t nItems = 0;
+    for (uint64_t k = 0; k < 4; ++k) {  // the first is as old as the watch, the second in a frame that has not as many chains as it should
+      const uint64_t base = eolive::g_total.jobs, f = 9600 + k * 3;
+      eolive::g_frameChains = k == 1 ? 2 : 1;
+      if (k == 2) eiguard::g_objs.push_back({nullptr, {7, 3, 7}, 3, true, 0, true});  // objects uploaded, their dispatch not seen
+      if (k == 3) eiguard::g_objs.erase(std::find_if(eiguard::g_objs.begin(), eiguard::g_objs.end(), [](const eiguard::Objs& o) { return !o.buf; }));
+      eolive::FrameStep(D.c, f);
+      chain(false, true, true);
+      nItems = 0;
+      for (UINT i = 0; i < nDraws; i += 3, ++nItems) {
+        g_fiLo = i, g_fiHi = (std::min)(i + 3, nDraws);
+        eolive::ItemHook(nullptr, nullptr, nullptr, nullptr);
+      }
+      eolive::FrameStep(D.c, f + 1);
+      drain(f + 1, base + 1);
+      eolive::FrameStep(D.c, f + 2);
+    }
+    eolive::g_frameChains = 9;
+    if (s125[0]) s125[0]->Release();
+    if (bLong) bLong->Release();
+    s125[0] = shortList;
+    std::string ses;
+    for (const auto& e : std::filesystem::directory_iterator(root, ec)) ses = e.path().string();
+    eitems::Session S;
+    eitems::Chain C, C2, C3;
+    const bool open = !ses.empty() && S.Open(ses);
+    const bool adopted = eiguard::g_buf[eiguard::kObj] && eiguard::g_buf[eiguard::kLod] && eiguard::g_buf[eiguard::kBlk] && eiguard::g_buf[eiguard::kInst] && eiguard::g_buf[eiguard::kSub] &&
+                         eiguard::g_buf[eiguard::kGround];
+    Check(waits && adopted && eiguard::Broken().empty() && eolive::g_countFrom.load() == 9600, "empty items guard: it begins with the recordings, and every producer of a recorded chain has passed it");
+    if (!adopted || !eiguard::Broken().empty()) printf("   %d %d %s\n", waits, adopted, eiguard::Broken().c_str());
+    const std::string w0 = open ? eitems::Load(S, "c0_0", C) : "no session", w1 = open ? eitems::Load(S, "c0_1", C2) : "", w2 = open ? eitems::Load(S, "c0_2", C3) : "";
+    eitems::Use up, noGround, all;
+    up.around = false, up.aux = false, noGround.ground = false;
+    if (w0.empty() && w1.empty()) {
+      const eitems::Count a = eitems::CountOf(C, eitems::Prove(S, C, up)), b = eitems::CountOf(C, eitems::Prove(S, C, noGround)),
+                          d = eitems::CountOf(C, eitems::Prove(S, C, all));
+      const auto& p = a.p[rtm::kPGBuffer];
+      const auto& q = b.p[rtm::kPGBuffer];
+      printf("  empty items count: items %u (want %llu), empty %u, upper bound %u; around the camera %u; wrong %u (aux %u, child %u); "
+             "ground details unread: proven %u\n",
+             p.items, (unsigned long long)nItems, p.emptyItems, p.provenItems, q.provenItems, p.wrong, p.wrongAux, p.wrongChild, d.p[0].provenItems);
+      Check(eitems::WatchOf(C) && eitems::WatchOf(C) == eiguard::g_gen.load() && C.num("frame") == 9606, "empty items count: a recording names its watch, and none is older than it");
+      Check(C.open == std::vector<int32_t>{3, 7} && C2.open.empty(), "empty items count: a recording names the objects whose dispatch was not seen");
+      Check(p.items == nItems && p.draws == nDraws && p.emptyDraws == wantEmpty && a.badCount == 0 && p.provenItems > 0 && p.provenItems <= p.emptyItems,
+            "empty items count: every item with its draws, counts = records, whole items only");
+      Check(C.num("near") >= static_cast<long long>(s.list.size()) && q.provenItems <= p.provenItems,
+            "empty items count: the blocks around the camera are recorded and can only weaken the proof");
+      Check(p.wrong == 2 && p.wrongAux == 1 && p.wrongChild == 1 && q.wrong >= 1,
+            "empty items count: what another producer or a child wrote into a bucket called empty shows as wrong (planted)");
+      Check(d.all && !d.p[0].provenDraws && C.aux.size() == 2, "empty items count: a producer whose inputs are not whole proves nothing");
+      const bool whole = C.aux.size() == 2 && C.aux[1].stride == 32 && C.aux[1].list.size() == longList.size() * 4 && !memcmp(C.aux[1].list.data(), longList.data(), C.aux[1].list.size());
+      Check(whole, "empty items count: a producer's list of 7.1 MB is recorded whole, to the byte");
+      Check(!*eitems::Usable(S, C, C2, 25) && w2 == "no meta.txt", "empty items count: the same frame again may use the proof; no more recordings than asked for");
+      eitems::Chain m = C2;
+      m.cam.lodZero[0] += 26;
+      const bool cell = !strcmp(eitems::Usable(S, C, m, 25), "cell");
+      m = C2, m.cam.origin[0] += 64;
+      const bool orig = !strcmp(eitems::Usable(S, C, m, 25), "origin");
+      m = C2, m.cam.factor *= 2;
+      Check(cell && orig && !strcmp(eitems::Usable(S, C, m, 25), "zoom"), "empty items count: not used outside the cell, after an origin jump or a zoom");
+      m = C2, m.near3.clear();
+      Check(!strcmp(eitems::Usable(S, m, C2, 25), "block"), "empty items count: not used when a listed block is unknown to it");
+    } else Check(false, ("empty items count: not readable: " + w0 + " / " + w1).c_str());
+    // the CPU's list: one object, its level by distance / size, the drawn size of no account
+    {
+      Obj ob{};
+      ob.lodsMaxFar = 1e6f, ob.lodCount = 2, ob.lightIndex = -1;
+      Lod ls[2] = {{{0, 0, 100, 100}, 5, 0, 0, 0, 2, 0, 0, 0}, {{100, 100, 1000, 1000}, 6, 0, 0, 0, 2, 1, 0, 0}};
+      Tables tb;
+      tb.obj = &ob, tb.nObj = 1, tb.lod = ls, tb.nLod = 2;
+      eitems::Chain c;
+      c.cam.factor = 1, c.cam.origin[0] = 6400, c.cam.ortho = 2;
+      auto put = [&](float x, float size) {
+        eitems::Aux a;
+        a.x = 1, a.stride = 52, a.cb0.assign(16, 0), a.list.assign(52, 0);
+        const uint32_t one = 1;
+        memcpy(a.cb0.data() + 8, &one, 4);
+        memcpy(a.list.data(), &x, 4), memcpy(a.list.data() + 12, &size, 4);
+        c.aux.assign(1, a);
+        Result r;
+        eitems::Use u;
+        eitems::FromAux(c, c.cam, tb, u, r);
+        return (r.all ? 8 : 0) | (r.Possible(5) ? 1 : 0) | (r.Possible(6) ? 2 : 0);
+      };
+      const int nearO = put(50, 1), edge = put(80, 1), farO = put(500, 1), little = put(50, 0.2f);
+      c.aux[0].list.resize(40);
+      Result cut;
+      eitems::FromAux(c, c.cam, tb, {}, cut);
+      c.aux[0].stride = 20;
+      Result shape;
+      eitems::FromAux(c, c.cam, tb, {}, shape);
+      Check(nearO == 1 && edge == 3 && farO == 2 && little == 2 && cut.all && shape.all,
+            "empty items count: an object of the CPU's list fills only the levels its distance / size can reach within 25 m; a cut list or another shape: all");
+    }
+    {  // the same dispatch seen by two hooks is one; with an upload between them they are two
+      const bool on = eolive::g_on.exchange(true);
+      D.c->CSSetShader(otherCs, nullptr, 0);
+      const uint64_t d0 = eolive::c_dups.load();
+      eolive::ObsDispatch(D.c, otherCs, 3, 1, 1), eolive::ObsDispatch(D.c, otherCs, 3, 1, 1);
+      const uint64_t d1 = eolive::c_dups.load();
+      eiguard::Wrote(eiguard::g_buf[eiguard::kBlk], 0, nullptr, 0);
+      eolive::ObsDispatch(D.c, otherCs, 3, 1, 1);
+      const uint64_t d2 = eolive::c_dups.load();
+      eiguard::WroteCb(eiguard::g_cb10.buf, nullptr, 0);
+      eolive::ObsDispatch(D.c, otherCs, 3, 1, 1);
+      Check(d1 == d0 + 1 && d2 == d1 && eolive::c_dups.load() == d2, "empty items guard: the same dispatch made again after an upload is looked at again");
+      eolive::g_on = on;
+    }
+    eiguard::Begin(0), eiguard::g_hooked = false, eiguard::g_req = 0, eiguard::g_gen = 0;
+    eolive::CountKey(0, L"");
+    if (!keep) std::filesystem::remove_all(root, ec);
+    eolive::itemt::g_orig = savedOrig, eolive::itemt::g_rtTid = savedTid;
+    eolive::FrameStep(D.c, 9620);
   }
   // levers audit E3: a block whose instances are not known (no slice, or a slice shorter than its count) proves nothing
   {
@@ -1575,6 +1835,7 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
 }
 
 void Run() {
+  eolt::MadeList();
   // pure parts
   {
     // A chain's block list whose copy failed (no staging buffer: x > 0, nothing copied) has no block to read again:

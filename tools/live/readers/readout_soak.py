@@ -46,6 +46,7 @@ import readout_verify2933 as v33  # noqa: E402
 import readout_rcsmoke as rc      # noqa: E402
 
 ITEM, ARM = 'soak', 'soak'
+ROOM_MB = 1024   # background: DCS closer than this to its GPU budget may have been made to give memory back, which hides a leak
 VR_RX = re.compile(r'vram: DCS uses (\d+) of (\d+) MB')
 DROP_S = 180
 
@@ -196,12 +197,20 @@ def main(argv=None):
         rows['perf'] = ('FAIL', '; '.join(pbad)) if pbad else ('PASS', f'perf lines to the end of {len(lb)} legs')
         rows['worker'] = ('FAIL', '; '.join(wbad + ([f'failures {fails}'] if fails else []))) if wbad or fails else ('PASS', f'evaluations in {len(lb)} legs, failures 0')
         rows['vram_flat'] = ('FAIL', '; '.join(vbad)) if vbad else ('PASS', '; '.join(vn))
+        tight = [(int(m.group(2)) - int(m.group(1)), t) for t, x in qt for m in [VR_RX.search(x)] if m]
+        if rb.bgrule.record(arm):
+            notes.append(rb.bgrule.NOTE)
+            if tight:
+                notes.append(f'background: DCS stayed at least {min(tight)[0]} MB under its GPU budget (under {ROOM_MB} the memory row says nothing)')
+            if not vbad and (not tight or min(tight)[0] < ROOM_MB):
+                rows['vram_flat'] = ('NOT RESOLVED', "DCS came close to its GPU budget beside the pilot's programs: a leak could hide")
         rows['handles_flat'] = ('NOT RESOLVED', 'no soak-proc.tsv') if not proc else (('FAIL', '; '.join(hbad)) if hbad else ('PASS', '; '.join(hn)))
         rows['exit'], en = v33.exit_row(arm, a.run, a.dcs_logs)
         notes += en
         req = ['flying', 'legs', 'perf', 'no_refusal', 'no_fault', 'worker', 'exit', 'vram_flat', 'handles_flat']
-        bad = [k for k in req if rows[k][0] == 'FAIL' or (k != 'handles_flat' and rows[k][0] != 'PASS')]
-        verdict = 'SOAK FAIL' if bad else ('NOT RESOLVED (handles not read)' if rows['handles_flat'][0] != 'PASS' else 'SOAK PASS')
+        bad = [k for k in req if rows[k][0] == 'FAIL' or (k not in ('handles_flat', 'vram_flat') and rows[k][0] != 'PASS')]
+        verdict = ('SOAK FAIL' if bad else 'NOT RESOLVED (handles not read)' if rows['handles_flat'][0] != 'PASS' else
+                   'NOT RESOLVED (GPU memory too tight)' if rows['vram_flat'][0] != 'PASS' else 'SOAK PASS')
         verdict = v33.outcome(arm, verdict)
         notes.append(rb.arm_info(arm))
     md = [f'# Read-out soak: {os.path.basename(os.path.normpath(a.run))}', '', f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_soak.py (pre-registered).', '',

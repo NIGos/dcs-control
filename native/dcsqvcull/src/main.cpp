@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <bitset>
 #include <map>
 #include <memory>
 #include <chrono>

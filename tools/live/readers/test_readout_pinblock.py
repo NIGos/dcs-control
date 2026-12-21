@@ -67,7 +67,7 @@ def check(ok, what, detail=''):
 
 v, md, f, out = read(start('go')[0])
 check(v == 'GO' and f['hookOut'] == 6 and f['fast'] == f['seen'] == 171 and f['others'] == 80 and f['placesBeforeLoad'] is False, 'the planned start -> GO, 6 of 6 hook out, 171 of 171 fast, places not before the load', (v, f, md))
-check('intervals overlap' in md and out.count('REPORT PIN') == 7 and f['placesUsed'] == 3549, 'the seven pin rows and the old gain are printed', out)
+check('another PC state' in md and 'overlap' not in md and 'REPORT the old pin' in out and 'REPORT CPU share' in out and out.count('REPORT PIN') == 7 and f['placesUsed'] == 3549, 'the seven pin rows and the old gain are printed', out)
 v, md, f, _ = read(start('short', extra=[(T0 - 50, 'vb pin: this load starts short of places: at most 5000 of 8192 used and none prepared since (x)')])[0])
 check(v == 'GO' and f['shortLoads'] == 1 and 'started short of places' in md, 'a load short of places: said, no failure', v + md)
 check(read(start('menu', load_at=-90.0)[0])[2]['placesBeforeLoad'] is True, 'load after the preparation -> before the load: yes')
@@ -91,13 +91,15 @@ v, md, _, _ = read(start('worse', eff=0.6)[0]); check(v == 'KILL', 'slower with 
 v, md, f, _ = read(start('same', eff=0.0)[0]); check(v == 'PASS (non-inferior)', 'no gain -> PASS (non-inferior), not GO', v + md)
 v, md, f, _ = read(start('noengage', engage_at=None)[0]); check(f['hookOut'] == 0 and v != 'GO', 'the rule never acts -> hook out in 0 blocks, no GO', v + md)
 v, md, _, _ = read(start('aa', aa_shift=0.8)[0]); check(v == 'INVALID', 'A/A apart -> INVALID', v + md)
-v, md, _, _ = read(start('gpu', verdict='GPU')[0]); check(v == 'INVALID', 'not CPU-bound -> INVALID', v + md)
+v, md, f, _ = read(start('gpu', verdict='GPU')[0]); check(v == 'GO' and f['cpuShare'] < 0.6 and 'CPU share of the A/A' in md, 'GPU-bound, shorter frames -> GO, the share said', v + md)
+v, md, _, _ = read(start('gpu0', verdict='GPU', eff=0.0)[0]); check(v.startswith('NOT RESOLVED (gain not readable'), 'GPU-bound, no gain -> NOT RESOLVED, no PASS', v + md)
+v, md, _, _ = read(start('gpuworse', verdict='GPU', eff=0.6)[0]); check(v == 'KILL', 'GPU-bound, slower -> KILL', v + md)
 v, md, _, _ = read(start('noconf', confirm=False)[0]); check(v == 'INVALID', 'switches not confirmed -> INVALID', v + md)
 run, n = start('crash'); j = os.path.join(n, 'run.json'); r = json.load(open(j)); r['error'] = 'VRAM gate'; json.dump(r, open(j, 'w'))
 v, md, _, _ = read(run); check(v.startswith('NO DATA'), 'aborted by the rig -> NO DATA', v + md)
 v = read(T['new_run']('pb-empty')[0])[0]; check(v.startswith('NO DATA'), 'nothing flown -> NO DATA', v)
 E3 = T0 + 20 + 2 * T['AA'] + 2 * T['BS'] + 2
-for tag, kw, code, want in (('e-ok', {}, 0, ''), ('e-gap', dict(hook=HOOK + GAP), 3, 'coverage lost at start'), ('e-aa', dict(aa_shift=0.8), 3, 'A/A')):
+for tag, kw, code, want in (('e-ok', {}, 0, ''), ('e-gpu', dict(verdict='GPU'), 0, ''), ('e-gap', dict(hook=HOOK + GAP), 3, 'coverage lost at start'), ('e-aa', dict(aa_shift=0.8), 3, 'A/A')):
     _, n = start(tag, end_at=E3, **kw)
     with contextlib.redirect_stdout(io.StringIO()) as o:
         rc = pb.main(['--early', '--arm', n, '--item', 'pinblock', '--arm-name', 'pb'])

@@ -70,6 +70,11 @@ zones apply to it.
   and no `kWrite` dependency may be a function that reaches the check through direct calls (E8 / E9 chains): a hook or
   timer there would bracket it. The generator stops with the dependency's name. `--zone-selftest` checks the guard
   (a dependency on the visitor, the decoder, a hooked caller of the walk and a call site in the walk range are refused).
+- Since 2026-12-16 the guard refuses the same ranges as the resolver (`refused_ranges`). The walk has identical copies
+  elsewhere, so the span between the anchors is `0x24160..0x72f7f` in 2.9.33, far wider than the check. A live try of
+  four functions in there was refused in DCS after the generator had accepted them. The guard also refuses a hooked
+  import with a user in those ranges, and any fixed address in them that a test or bench takes (`dcsmod::`). The range
+  stays as wide as it is.
 - Virtual calls cannot be followed statically, so each terrain hook or timer site also carries a reasoned check (section
   7, "Zone-check evidence"). A timer found to bracket the check is dropped or narrowed, never kept.
 
@@ -214,6 +219,10 @@ virtual calls matter:
   none of the only entries into the check (surface5FileGraphics vt[2] / vt[10], Scene5fileGraphics vt[1], the
   buildObjects lambda, the stream callbacks 0x763d0 / 0x763f0, all found from the call graph and the vtables); their
   indirect calls are binder, FX and renderer slots.
+- **Pass-through only: DX11StructuredBuffer vt[2] / vt[3], DX11ConstantBuffer vt[2]** (dx11backend; `[RtMeasure] EmptyItemsCount` /
+  `EmptyItemsSkip`, developer only, default 0). Slots 2 were hooked before (`[Model] ParallelUpload`, `SkipSameConstantUpload`). DCS's function is always
+  called, once, with its own arguments, and never timed: the clock holds the module's own notes only. The known callers in edterrainGraphics41 were shown
+  by the disassembly helper, which refuses protected functions, their callers and callees; what protected code itself calls is not looked at.
 - **Kept: InstanceManager2 vt[30] / vt[33]**: leaves without calls.
 - **Kept: terrain build spatial** (0xe51b0): its closure (0xe5e80, 39 functions) holds no zone code; its pool task body
   is a 7-instruction state setter.

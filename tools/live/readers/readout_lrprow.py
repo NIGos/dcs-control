@@ -23,6 +23,8 @@ import json
 import os
 import re
 import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no timing verdict on a background flight)
 
 LINE_RX = re.compile(r'pep C5 lr rows: b(\d+), first (\d+) B, (\d+) left/right pairs \((\d+) of different sizes\): per-view rows(.*)$')
 ROW_RX = re.compile(r'\b(\d+):([0-9a-f])\b')

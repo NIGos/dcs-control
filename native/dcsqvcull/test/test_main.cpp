@@ -5,6 +5,7 @@ static int g_gbrecPlant = 0;  // gb_rec_test.h StaleRedo
 #include "gpu_lock.h"  // one test process on the real GPU at a time (global scope)
 #include "audio_fake_core.h"  // binaural audio: the stand-in core's controls (global scope: defined in audio_fake_core.cpp)
 
+#include <bitset>
 #include <cassert>
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
@@ -537,6 +538,11 @@ struct NgBuildPin {
 #if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
 #endif
+#include "terrain_census_test.h"  // terrain binder census: off = nothing, the analysis, hook bodies on fakes, DCS's setupParams
+#include "terrain_rec_test.h"  // terrain shadow recorder observe mode: off, item guard on fakes, comparison, the hook path
+#include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench
+#include "terrain_hold_test.h"  // [TerrainHold] On: the census of terrain item copies and its challenge tests
+#include "empty_item_skip_test.h"  // [RtMeasure] EmptyItemsSkip: the list, each guard, the check and the read-back
 #include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
@@ -659,6 +665,9 @@ struct NgBuildPin {
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
+#include "scope_counters_test.h"  // [Diag] TerrainItemsScope: empty items that fill again, trees, draw order (QV_SCOPE_ONLY=1)
+#include "terrain_slots_test.h"  // [D3D] TerrainPrefetch and the one hook on the terrain item slots (QV_TSLOTS_ONLY=1)
+#include "terrain_own_test.h"  // [OwnCensus] On: what our own terrain renderer would need, with planted changes (QV_TOWN_ONLY=1)
 #include "cb_share_test.h"  // [Suite] CbShareCount: constant uploads repeated in a frame, their price (QV_CBSHARE_ONLY=1)
 #include "tree_cull_observe_test.h"  // [D3D] TreeCull: the observer of the distant trees' compute cull (QV_TCULL_ONLY=1: only these)
 #include "tree_cull_test.h"  // ... and the lever on it (QV_TCULL_ONLY=1; QV_TCULL_GPU=1: on the GPU)
@@ -870,6 +879,14 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+  if (getenv("QV_TCEN_ONLY")) {  // only the terrain census and terrain recorder tests
+    tcentest::Run();
+    trectest::Run();
+    trecq23::Run();
+    tholdtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   if (getenv("QV_ESKIP_ONLY")) {  // only the empty terrain bucket tests
     eskiptest::Run();
     eskiplivetest::Run();
@@ -983,6 +1000,26 @@ int main(int argc, char** argv) {
   if (getenv("QV_TCULL_ONLY")) {  // [D3D] TreeCull: the observer and the lever
     tculltest::Run();
     tculltest::RunLever();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_SCOPE_ONLY")) {  // [Diag] TerrainItemsScope
+    scopetest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_EMPTYSKIP_ONLY")) {  // [RtMeasure] EmptyItemsSkip
+    eiskiptest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TSLOTS_ONLY")) {  // [D3D] TerrainPrefetch, the terrain item slots' one hook
+    tslotstest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_TOWN_ONLY")) {  // [OwnCensus]
+    towntest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2885,6 +2922,12 @@ int main(int argc, char** argv) {
     subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     diagtest::Run();
   }
+  if (QvGroup("scopetest")) {
+    subvar::NoWrap noWrap;  // as diagtest
+    scopetest::Run();  // [Diag] TerrainItemsScope
+  }
+  if (QvGroup("towntest")) towntest::Run();  // [OwnCensus]: the own terrain renderer census
+  if (QvGroup("tslotstest")) tslotstest::Run();  // [D3D] TerrainPrefetch: what it reads, one hook with several readers
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("tculltest")) tculltest::Run(), tculltest::RunLever();   // [D3D] TreeCull: the distant trees' compute cull, observer and lever
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
@@ -2971,6 +3014,11 @@ int main(int argc, char** argv) {
   }  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
   if (QvGroup("shcattest")) shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
   if (QvGroup("rtmtest")) rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
+  if (QvGroup("tcentest")) tcentest::Run();  // [TerrainCensus]: the terrain binder census
+  if (QvGroup("trectest")) trectest::Run();  // [TerrainRec]: the archived terrain shadow recorder
+  if (QvGroup("trecq23")) trecq23::Run();  // ... its two trims (Q23)
+  if (QvGroup("tholdtest")) tholdtest::Run();  // [TerrainHold] On: the census of terrain item copies
+  if (QvGroup("eiskiptest")) eiskiptest::Run();  // [RtMeasure] EmptyItemsSkip
   if (QvGroup("invtest")) invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
 
   // Suite: configuration check + short profile, report file written (after the invariants' config reload: in its process).

@@ -178,6 +178,68 @@ def t_msf_reject():
     check("pdb: non-MSF input rejected", ok)
 
 
+# ---------------------------------------------------------------- reachable.py on made-up code
+def t_reachable_clip():
+    try:
+        import capstone
+    except ImportError:
+        print("SKIP reachable: capstone not installed")
+        return
+    import reachable
+    real = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    real.detail = True
+    given = []
+
+    class Md:
+        def disasm(self, code, at, count=0):
+            given.append((at, at + len(code)))
+            return real.disasm(code, at, count)
+
+    class Im:
+        name, _md, imports, exports = "fake.dll", Md(), {}, {}
+        mem = bytearray(b"\x90" * 0x1000)
+
+        def in_code(self, t):
+            return 0 <= t < 0x1000
+
+        def func_of(self, b):
+            return None
+
+        def rip_target(self, i):
+            return None
+
+    def mod(code, roots, ranges, ex_roots=()):
+        x = reachable.Mod.__new__(reachable.Mod)
+        x.im = Im()
+        for at, b in code.items():
+            x.im.mem[at:at + len(b)] = b
+        x.name, x.iat, x.cache, x.stops = "fake.dll", {}, {}, None
+        x.fns = symlib.Funcs(list(roots.items()), {}, x.im)
+        x.ranges, x.ex_roots = sorted(ranges), set(ex_roots)
+        given.clear()
+        return x
+
+    def untouched(b, e):
+        return bool(given) and not any(x < e and y > b for x, y in given)
+
+    leaf = bytes.fromhex("b801000000c3")  # mov eax,1; ret
+    x = mod({0x100: leaf}, {}, [(0x106, 0x140)])
+    es = x.edges(0x100)[0]
+    check("reachable: a protected range right after a leaf is not handed to the decoder", untouched(0x106, 0x140), given)
+    check("reachable: that leaf keeps its extent and reaches nothing", x.parts(0x100) == [(0x100, 0x106)] and not es, es)
+    x = mod({0x100: leaf}, {0x106: 0x140}, [], {0x106})
+    es = x.edges(0x100)[0]
+    check("reachable: the same for a protected function known by its root only", untouched(0x106, 0x140) and not es, given)
+    x = mod({0x100: leaf[:5]}, {}, [(0x105, 0x140)])
+    es = x.edges(0x100)[0]
+    check("reachable: a leaf that runs on into it counts as reaching it, undecoded", untouched(0x105, 0x140) and
+          [e[0] for e in es] == ["runs into"] and x.excluded(es[0][2]), (given, es))
+    x = mod({}, {0x200: 0x280}, [(0x240, 0x260)])
+    es = x.edges(0x200)[0]
+    check("reachable: a function with a protected piece inside is cut before it and counts as reaching it",
+          untouched(0x240, 0x260) and [e[0] for e in es] == ["runs into"] and x.excluded(es[0][2]), (given, es))
+
+
 # ---------------------------------------------------------------- installed DCS (read-only)
 def t_installed():
     try:
@@ -235,6 +297,7 @@ def main():
     t_compare()
     t_msf_reject()
     t_pdb_selfcontained()
+    t_reachable_clip()
     if "--no-dcs" not in sys.argv:
         t_installed()
     print(f"{RES[0]} passed, {RES[1]} failed")

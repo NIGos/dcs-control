@@ -21,6 +21,10 @@ The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user te
 | `test_readout_logcheck.py` | Its tests, synthetic arm folders and the shipped specs: `py -3 -I test_readout_logcheck.py`. |
 | `readout_srvtrim.py` | W-18 `[Model] SrvTailTrim`: verify + ABBA rules pre-registered in its docstring (written here first, 2026-12-11; copy it next to `readout_refly.py` in the round's live folder, or pass `--engine-dir`). |
 | `test_readout_srvtrim.py` | Its own rules (verify, engagement, verdict) on synthetic lines; needs no engine: `py -3 -I test_readout_srvtrim.py`. |
+| `readout_thold.py` | [TerrainHold] (terrain items across the views of one frame, measure only): share, runs and net of two levers, still and in motion; strict / unknown words / at most; pre-registered in its docstring, INVALID when any row or count is missing. Rewritten 2026-12-15 after a review; its rig is `fly-r12-thold.ps1`. |
+| `test_readout_thold.py` | Its tests on synthetic lines; needs no engine: `py -3 -I test_readout_thold.py`. |
+| `readout_scope.py` | [Diag] TerrainItemsScope and the freed items of [OwnCensus], the long flight: empty items, distant trees, draw order, freed items; rules from `native/dcsqvcull/notes/scope-counters.md`, the rest fixed in its docstring before any flight. |
+| `test_readout_scope.py` | Its tests with planted faults; needs no engine: `py -3 -I test_readout_scope.py`. |
 | `test_proof_gates.py` | Negative cases of the readers in use: log missing, feature off, the reader's own defect; none may read PASS or GO (2026-12-14). |
 
 `run-reader-tests.ps1` runs every reader, fgpace and queue test.
@@ -40,15 +44,28 @@ file) shows here as a diff in the next sync commit, so the amendment has a date 
 | `rig/flights/fly-r12-*.ps1`, `fly-w18-*`, `fly-cand-*`, `fly-a2e-*` | One script per flight of the current round: fills the scenario from `fly-r12-lib.ps1`, runs the pre-flight, flies through `go-fgdiag.ps1` and calls its reader. `-PreflightOnly` and `-DryRun` start nothing. |
 | `rig/flights/` other scripts | Helpers of those flights: watchdog, hang dump, ETW symbols, session runner, deploy check, WPR readout, their tests. |
 | `rig/flights/candidate.ps1`, `test-queue.ps1` | Binds a flight result to its package (commit and payload hash) and decides when a queue part is done; its test with stub runners. |
+| `rig/flights/mix.ps1`, `test-mix.ps1` | Which research keys exclude each other ([table](../../docs/MEASUREMENTS.md#research-censuses)); every filled flight is checked against it. |
+| `rig/flights/fly-r12-smoke.ps1`, `readers/readout_keysmoke.py`, `test-smoke.ps1` | Does a research key install, read and uninstall in DCS? Before any long part with it: `fly-res1-queue.ps1` refuses a key without WORKS for the same payload |
+| `rig/flights/stop-round.ps1`, `test-stop-round.ps1` | The pilot takes the PC during a rig flight or a night of flights: one command closes the DCS that the rig's runner started, waits until the rig has put the PC back, and ends a rig that hangs (taking its deployment out itself). It does not touch a DCS that the runner did not start. After a crash or a restart: `-Open`, the one command that puts the PC back for the last open round and clears the lane and the flag; a night runs it at its start. |
+| `rig/flights/fly-night-1215.ps1`, `start-night.ps1`, `night-lib.ps1`, `test-night-1215.ps1` | One unattended night: the timings as one block, the research flights, the release block (`-Release last`, `first`, `after:<part>`, `none`), one second try each, under one quiet lock. Does not start while a game or full-screen program, TobiiGameHub or a TeamViewer session runs or within 10 minutes of user input; input during a flight ends it as INVALID. A start that fails its first three minutes, loses the view or comes up in 2D is flown once more at once. `-ListOnly` runs every pre-flight and gives the minutes. A new driver event or blue screen stops it; `-Acknowledge` once somebody has looked. |
+| `rig/flights/night-task.ps1`, `night-recover.ps1` | After a crash in a night: `start-night.ps1` registers one Windows task for that night only (this user's next sign-in, his own session, no password; gone with the night, at the latest after 12 hours). It saves the dump and the logs to `artifacts/bsod-<date>`, puts the PC back and lets the night go on once. Second crash, somebody at the PC, sign-in by hand, more than 60 minutes: it only cleans up. |
+| `rig/flights/headset-back.ps1` | The headset stays awake between the rounds of a night; this puts it back as it was, at the night's end and after a part that failed. |
+| `rig/flights/fly-r12-owncockpit.ps1`, `fly-r12-rampfg.ps1` | The own renderer's census in the cockpit only, with its bench before and after (`readout_owncockpit.py`); the tree cull observer and fgoffset in one ramp start. |
+| `rig/flights/list-waiting.ps1` | Who holds or waits for the lane, and which scripts of other agents run; exit 1 when there is one. Reads only. The rule (`Get-OurWork` in `night-lib.ps1`) is the one the night uses: our lane, compilers and our scripts count, the pilot's idle apps do not. |
+| `rig/flights/fly-r12-scope.ps1`, `test-scope.ps1` | The long flight of [Diag] TerrainItemsScope, read by `readout_scope.py`; its test runs the plan to the verdict with a made-up round. |
 | `rig/flights/archive/` | Flights and generators of earlier rounds (r9-r11, blocks 4-5, LR periphery, refly, vbgate): kept as the record of how their verdicts were taken; not maintained. |
 
 ## rig/ (from artifacts\motion-study\fg-diag and its tools\)
 
 | File | What it is |
 |---|---|
-| `go-fgdiag.ps1` | Round driver: quiet lock, backup, prep, one or more flight items or a playlist, finish. |
-| `run-scenario-fgdiag.ps1` | The flight runner: starts DCS, flies the scenario arms, captures, writes run.json. |
+| `go-fgdiag.ps1` | Round driver: quiet lock, backup, prep, one or more flight items or a playlist, finish. Since 2026-12-16 it waits at most two minutes for builds, a held lane or a locked screen, then ends and names the holder. |
+| `run-scenario-fgdiag.ps1` | The flight runner: starts DCS, flies the scenario arms, captures, writes run.json. Since 2026-12-15 nothing is measured before DCS was in front for 10 s without a break (60 s at most, then the start ends and names the window), and an empty ShellExperienceHost window that holds the front for 5 s is stopped, four tries a start at most. No other program is touched. Since 2026-12-16 a stand-still of DCS is waited for up to 60 s: it goes on = a hitch (kept in run.json and named beside the verdict), else the start ends as frozen. |
 | `swap-next.ps1` | Swaps the `.next` runner/driver in, keeping a dated backup. The `.next` copies live only under artifacts (dropped here 2026-12-14: they were byte-equal). |
+| `test-front.ps1` | Tests that front rule with planted windows (no DCS). Takes the desktop front for about 2 minutes: only with the pilot away. |
+| `test-hitch.ps1` | Tests that a stand-still and a hang are told apart (stand-in process, no DCS). |
+| `test-view.ps1`, `flights/test-arm.ps1` | The view is read back from the camera log after the mission's own view trigger, and a wrong one ends the arm; the length of a start with restarts (both without DCS). |
+| `readers/start_check.py` | The check of a start's first three minutes: view, programs, the log lines the flight's reader needs; a failure ends the start. |
 | `vramguard.ps1` | VRAM guard dot-sourced by the runner (closes DCS on VRAM exhaustion). |
 | `make_runner.py` | Built the first fg-diag runner from validation-08's `run-scenario-v8.ps1` (historical). |
 

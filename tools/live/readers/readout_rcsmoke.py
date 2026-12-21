@@ -316,6 +316,8 @@ def main(argv=None):
         bad = [k for k in REQ if rows.get(k, ('FAIL',))[0] != 'PASS']
         verdict = v33.outcome(arm, 'SMOKE PASS' if not bad else 'SMOKE FAIL')
         notes.append(rb.arm_info(arm) + ' (whole arm)')
+        if rb.bgrule.record(arm):
+            notes.insert(0, rb.bgrule.NOTE)
     md = [f'# Read-out rcsmoke (r12 RC robustness): {os.path.basename(os.path.normpath(a.run))}', '',
           f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_rcsmoke.py (criteria pre-registered in its docstring).', '',
           f'**Verdict: {verdict}**' + (f' (failing: {", ".join(bad)})' if bad else ''), '',

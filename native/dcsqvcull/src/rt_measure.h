@@ -59,7 +59,8 @@ namespace indempty {
 
 std::atomic<bool> g_on{false};
 std::atomic<int> g_every{8};
-inline bool On() { return g_on.load(std::memory_order_relaxed) || eolive::On(); }  // EmptyOracle arms the same hook
+// EmptyOracle arms the same hook, but not while EmptyItemsSkip measures: its part of every draw would be a cost that goes with the items left out.
+inline bool On() { return g_on.load(std::memory_order_relaxed) || (eolive::On() && !eiskip::g_quiet.load(std::memory_order_relaxed)); }
 
 // per draw of a sampled frame (render thread)
 struct Rec {
@@ -347,6 +348,8 @@ struct Keys {
   bool lightDiag = false, emptyIndirect = false, terrainRt = false, emptyOracle = false;
   int emptyOracleEvery = 30, emptyEvery = 8, logSec = 10, block = 0;
   int emptyOracleDump = 0;  // [RtMeasure] EmptyOracleDump (levers audit E8)
+  std::wstring emptyItemsCountDir;
+  int emptyItemsCount = 0;  // [RtMeasure] EmptyItemsCount (empty_count.h), with EmptyOracle=1
   bool emptySkip = false;   // [RtMeasure] EmptySkip (empty_skip_live.h): runs the oracle's capture too
   bool emptySkip2 = false;  // [RtMeasure] EmptySkip2 (v2; takes v1's place when both are set)
   // Audit 2026-12-08 I3: the engine kill switch (g_engineOff) or a running benchmark. EmptySkip / EmptySkip2 change what
@@ -368,7 +371,8 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
     asubg::g_obsSetter = &eolive::ObsSetter;
     asubg::g_obsUpload = &eolive::ObsUpload;
     eolive::FastStart();
-    eolive::ItemsInstall();  // E9: per-item cost (once; logged)
+    if (eiskip::g_quiet.load()) eolive::ItemsUninstall();  // the slot goes to terrain_slots.h for EmptyItemsSkip
+    else eolive::ItemsInstall();  // E9: per-item cost (once; logged)
   } else if (sfast::g_obsLive.load()) {
     asubg::g_obsUpload = nullptr;
     eolive::g_upWithdrawReq = true;  // the render thread takes the upload capture out at its next FrameStep
@@ -390,7 +394,10 @@ void TickOracle(const Keys& k, bool due, double sec, int block) {
     }
   }
   eolive::g_every = (std::max)(1, k.emptyOracleEvery);
+  eolive::CountKey(k.emptyOracle ? k.emptyItemsCount : 0, k.emptyItemsCountDir.empty() ? g_dir + L"empty_items_count\\" : k.emptyItemsCountDir + L"\\");
   eolive::g_on = on;
+  eiguard::Tick();
+  if (!k.emptyOracle && eiguard::g_in.load() && !eiskip::g_quiet.load()) eiguard::Uninstall(200);  // else the next tick
   eskiplive::Tick(SkipOn(k), Skip2On(k), due);
   eolive::WorkerRun(g_tscHz);
   if (due && (on || eolive::c_caps.exchange(0))) {  // several log lines (each under the log's 2048-character cut)
@@ -497,6 +504,7 @@ void Shutdown() {
   asubg::g_obsUpload = nullptr;
   eolive::FastStop();
   eolive::ItemsUninstall();
+  if (eiguard::g_in.load()) eiguard::Uninstall(2000);
   terrcount::g_liveOn = false;
 }
 

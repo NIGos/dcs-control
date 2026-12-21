@@ -163,12 +163,15 @@ void BoxDrain(int sec) {
 void ItemsTick(bool want) {
   State& s = g_s;
   const ULONGLONG now = GetTickCount64();
+  if (s.items && scopec::On() != g_cfg.diagTerrainItemsScope) want = false;  // TerrainItemsScope changed: out, and in again at the next tick
+  if (g_cfg.diagTerrainItemsScope) scopec::g_treesOut = vbsp::g_stride.load(std::memory_order_relaxed) <= 0 && !vbsp::g_timing.load(std::memory_order_relaxed);
   if (!want) {
     if (s.items) {
       dpass::g_users.fetch_and(~dpass::kUserItems);
-      titem::Uninstall();
+      Log(titem::Uninstall() ? "terrain items: off" : "terrain items: off; waiting for a hook to leave");
       s.items = false;
-      Log("terrain items: off");
+    } else if (titem::g_leaving) {
+      if (titem::Uninstall(200)) Log("terrain items: off");
     }
     s.itemsWhy.clear();
     return;
@@ -177,7 +180,7 @@ void ItemsTick(bool want) {
     if (now < s.itemsRetry) return;
     titem::g_emptyEvery = g_cfg.diagTerrainItemsEmptyEvery;
     dpass::g_users.fetch_or(dpass::kUserItems);
-    const std::string why = titem::Install(g_tscHz);
+    const std::string why = titem::Install(g_tscHz, g_cfg.diagTerrainItemsScope);
     if (!why.empty()) {
       dpass::g_users.fetch_and(~dpass::kUserItems);
       if (why != s.itemsWhy) Log("terrain items: not installed: %s (retried every 10 s)", why.c_str());
@@ -192,6 +195,14 @@ void ItemsTick(bool want) {
         g_cfg.diagTerrainItemsEmptyEvery, titem::g_indSlot ? "" : " (off: no D3D device yet)",
         g_tscHz > 0 ? titem::g_floorTicks * 1e9 / g_tscHz : 0.0,
         g_tscHz > 0 ? titem::g_itemOvhTicks * 1e9 / g_tscHz : 0.0);
+    if (scopec::On()) Log("terrain scope: on, measure only (2 frames in 64 read, 1 in 4 timed)");
+    return;
+  }
+  if (!titem::Held()) {  // another part's hook in a slot, or the terrain module gone: out, and in again once it can be
+    Log("terrain items: a slot was taken by another part: out, tried again");
+    dpass::g_users.fetch_and(~dpass::kUserItems);
+    titem::Uninstall();
+    s.items = false, s.itemsRetry = now + 10000;
     return;
   }
   if (titem::g_swapDone.load(std::memory_order_acquire)) {
@@ -199,6 +210,8 @@ void ItemsTick(bool want) {
     for (const std::string& l : titem::FormatLines(titem::g_taken, sec, g_tscHz, titem::g_floorTicks,
                                                          titem::g_itemOvhTicks))
       Log("%s", l.c_str());
+    if (scopec::On())
+      for (const std::string& l : scopec::Lines(scopec::g_taken, sec, g_tscHz, titem::g_floorTicks, &eshd::CreatedHash)) Log("%s", l.c_str());
     titem::g_swapReq.store(false, std::memory_order_release);
     titem::g_swapDone.store(false, std::memory_order_release);
     s.itemsLast = now;
@@ -543,7 +556,9 @@ void TickDiag(bool po) {
   const bool wantPhases = ready && g_cfg.diagTerrainPhases != 0;
   const int wantMarks = ready ? g_cfg.diagFrameMarks : 0;
   const bool wantBudget = ready && g_cfg.frameBudget != 0;
-  if ((wantBox || wantItems || wantMarks || (wantBudget && !s.budgetTripped)) && !s.hooked) Hook(true);
+  const bool wantOwn = ready && g_cfg.ownCensusOn && !g_engineOff.load() && !g_benchRunningFlag.load();  // [OwnCensus] On (terrain_own.h)
+  const bool wantHold = ready && g_cfg.tholdOn && !g_engineOff.load() && !g_benchRunningFlag.load();  // [TerrainHold] On (terrain_hold.h)
+  if ((wantBox || wantItems || wantMarks || wantOwn || wantHold || (wantBudget && !s.budgetTripped)) && !s.hooked) Hook(true);
   if (wantBox && !s.box && s.hooked) BoxStart(g_cfg.diagBlackBoxGpuEvery);
   if (s.box && (!wantBox || bbox::g_gpuEvery.load() != g_cfg.diagBlackBoxGpuEvery))
     BoxStop(wantBox ? "BlackBoxGpuEvery changed" : "BlackBox=0", false);
@@ -553,7 +568,15 @@ void TickDiag(bool po) {
   ItemsTick(wantItems && s.hooked);
   TreeTick(ready && g_cfg.treeCull != 0 && !g_engineOff.load());
   PhasesTick(wantPhases, s.budget);
-  if (!s.box && !s.items && !s.marks && !s.contract && !s.budget && s.hooked) Hook(false);
+  town::Keys ok;
+  ok.on = wantOwn && !s.items;
+  ok.logSec = g_cfg.ownCensusLogSec, ok.block = g_cfg.ownCensusBlock;
+  town::Tick(ok, s.hooked, g_tscHz);
+  thold::Keys hk;
+  hk.on = wantHold && !s.items;
+  hk.sample = g_cfg.tholdSample, hk.logSec = g_cfg.tholdLogSec, hk.block = g_cfg.tholdBlock;
+  thold::Tick(hk, s.hooked, g_tscHz);
+  if (!s.box && !s.items && !s.marks && !s.contract && !s.budget && !wantOwn && !town::Wanted() && !wantHold && !thold::Wanted() && s.hooked) Hook(false);
 }
 
 // Payload stop (exports.inc, before gpt::Shutdown): every [Diag] hook out, render thread drained, objects released.
@@ -563,7 +586,8 @@ void ShutdownDiag() {
   dpass::g_users = 0;
   fmark::g_mode = 0;
   Hook(false);
-  if (s.items) titem::Uninstall(), s.items = false;
+  if ((s.items || titem::g_leaving) && !titem::Uninstall(2000)) Log("terrain items: a hook did not leave; its state is kept");
+  s.items = false;
   if (s.tree) tcull::Stop(), s.tree = false;
   if (s.phases) tphase::Uninstall(), s.phases = false;
   BoxStop("payload stop", true);

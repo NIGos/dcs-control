@@ -30,6 +30,8 @@ Otherwise it is "invalid" and not counted (it read as a clean start). Invalid st
 --a2ebisect counts.
 """
 import argparse, datetime as dt, glob, json, math, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no timing verdict on a background flight)
 
 PIMAX = os.path.join(os.environ.get('USERPROFILE', ''), 'AppData', 'Local', 'Pimax', 'runtime')
 LIVE = os.path.dirname(os.path.abspath(__file__))

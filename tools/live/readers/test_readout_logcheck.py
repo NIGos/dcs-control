@@ -1,6 +1,7 @@
 """Synthetic tests of readout_logcheck.py (no flight needed): temporary arm folders with logs in the real line formats
 (DcsQvCull.log "HH:MM:SS.mmm text", OFXR's "seq= ms= tid= phase= op= result= ..." records), and the shipped specs.
   py -3 -I tools/live/readers/test_readout_logcheck.py"""
+import glob
 import json
 import os
 import sys
@@ -291,7 +292,7 @@ DCS_FLY = '2026-12-11 18:20:51.875 INFO    DcsQvCull (Main): rig autostart: flyi
 class ShippedSpecsTest(Case):
     def test_specs_load(self):
         for name in sorted(os.listdir(SPECS)):
-            if name.endswith('.json'):
+            if name.endswith('.json') and name != 'ccull_observer.json':  # its own reader: test_readout_ccull.py
                 spec = lc.load_spec(os.path.join(SPECS, name))
                 self.assertEqual(spec['name'] + '.json', name.replace('-', '_'))
 
@@ -321,6 +322,67 @@ class ShippedSpecsTest(Case):
 
     def test_q41_not_flown_is_no_data(self):
         self.assertEqual(self.q41(Q41_GOOD, dcs='menu\n')['verdict'], 'NO DATA')
+
+    TCULL_GOOD = {'timed': 400, 'cost': '0.012000', 'rec': '93.1000', 'off': '0.00000', 'served': '2.0000', 'trees': '240000.0', 'samples': 2000,
+                  'lost': '0.000', 'counted': '100.0000000', 'count': 0, 'args': 0, 'unc': 0}
+
+    def tcull(self, f1=None, f2=None, tail='', dcs=DCS_FLY, phases=2, spec='tcull_observer'):
+        # tree_cull_observe.h Format: each phase is read by its own last 'total' line
+        def line(what, kw):
+            d = {**self.TCULL_GOOD, **(kw or {})}
+            return ('10:00:00.000 tree cull %s: v=2 sec=100.0 dcs_frames=4500 frames=4500 tree_frames=4500 timed_frames=%s cost_ms=%s read_ms=0.000100 '
+                    'cost_max_ms=0.0400 timed_draws=8000 recognised_pct=%s state_off_pct=%s served_per_pass=%s trees_min=%s samples=%s lost_pct=%s '
+                    'counted_pct=%s bad_count=%s bad_args=%s bucket_changed=0 asks=90 full=0 other_pass=9000 no_target=0 ask_lost=0 uncompared=0 unverified=%s\n') % (
+                        what, *[d[k] for k in ('timed', 'cost', 'rec', 'off', 'served', 'trees', 'samples', 'lost', 'counted', 'count', 'args', 'unc')])
+        bad = {'cost': '0.090000', 'rec': '10.0000', 'off': '50.00000', 'served': '9.0000', 'trees': '5.0', 'count': 7, 'args': 7}
+        mod = ''
+        for kw in (f1, f2)[:phases]:
+            mod += ('10:00:00.000 tree cull: observer on (lines every 10 s; nothing is drawn differently; timer floor 12.0 ns)\n' + line('total', bad) +
+                    line('window', kw) + line('total', kw) + '10:00:00.000 tree cull total view: view=0 passes=4500 draws=45000 fewer=3 deep_passes=140\n'
+                    '10:00:00.000 tree cull: observer off\n')
+        self.arm('tcull_1217-1000', {'DcsQvCull.log': mod + tail, 'dcs.log': dcs})
+        return self.read(os.path.join(SPECS, spec + '.json'), os.path.join(self.root, 'run'))
+
+    def test_tcull_pass_reads_the_last_total_of_each_phase(self):
+        doc = self.tcull()
+        self.assertEqual(doc['verdict'], 'PASS', doc['assertions'])
+
+    def test_tcull_each_rule_fails_past_its_limit_in_either_phase(self):
+        for key, name, at, past in (('cost', 'cost', '0.015000', '0.015001'), ('cost', 'cost', '0.000001', '0.000000'), ('rec', 'recognised', '80.0000', '79.9999'),
+                                    ('off', 'state_off', '1.00000', '1.00001'), ('trees', 'trees_min', '100000.0', '99999.9'),
+                                    ('served', 'served', '2.5000', '2.5001'), ('count', 'bad_count', 0, 1), ('args', 'bad_args', 0, 1)):
+            for ph in ('f1', 'f2'):
+                self.assertEqual(self.tcull(**{ph: {key: at}})['verdict'], 'PASS', (ph, key))
+                doc = self.tcull(**{ph: {key: past}})
+                st = self.states(doc)
+                self.assertEqual((st[ph + '_' + name], doc['verdict']), ('FAIL', 'FAIL'), (ph, key))
+                self.assertEqual(st[{'f1': 'f2', 'f2': 'f1'}[ph] + '_' + name], 'PASS', (ph, key))
+
+    def test_tcull_nothing_measured_never_passes(self):
+        for key in ('cost', 'rec', 'off', 'trees', 'served', 'lost', 'counted'):
+            self.assertNotEqual(self.tcull(f2={key: '-1.0'})['verdict'], 'PASS', key)
+
+    def test_tcull_version_1_is_no_data(self):
+        # v1 (flight 2026-12-15) took draws without a bucket for losses and timed its own repeated questions: not comparable
+        good = self.tcull()
+        self.assertEqual(good['verdict'], 'PASS')
+        p = glob.glob(os.path.join(self.root, 'run', '**', 'DcsQvCull.log'), recursive=True)
+        self.assertEqual(len(p), 1)
+        with open(p[0], encoding='utf-8') as f:
+            t = f.read()
+        with open(p[0], 'w', encoding='utf-8') as f:
+            f.write(t.replace(': v=2 ', ': v=1 '))
+        self.assertEqual(self.read(os.path.join(SPECS, 'tcull_observer.json'), os.path.join(self.root, 'run'))['verdict'], 'NO DATA')
+
+    def test_tcull_fault_fails(self):
+        self.assertEqual(self.tcull(tail='10:05:00.000 tree cull: a fault in the observer: off for this session\n')['verdict'], 'FAIL')
+
+    def test_tcull_too_little_seen_is_no_data(self):
+        for kw in ({'f2': {'timed': 119}}, {'f1': {'samples': 399}}, {'f2': {'lost': '1.001'}}, {'f1': {'counted': '49.00'}}, {'f2': {'lost': '1.0004002'}}, {'f1': {'unc': 1}}, {'f2': {'unc': 64}}, {'dcs': 'menu\n'}, {'phases': 1}):
+            self.assertEqual(self.tcull(**kw)['verdict'], 'NO DATA', kw)
+
+    def test_tcull_low_flight_only_reports(self):
+        self.assertEqual(self.tcull(f1={'trees': '70000.0', 'cost': '0.030000'}, spec='tcull_low')['verdict'], 'PASS')
 
     def q40(self, ofxr):
         self.arm('fgl_1212-1000', {'ofxr-bridge-flight-20261212-100000-pid1.log': ofxr})

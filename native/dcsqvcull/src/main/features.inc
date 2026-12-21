@@ -24,6 +24,8 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "split_filter.h"
 #include "srv_tail_trim.h"
 #include "fx_skip.h"  // A3: FX pass Apply repeat counter and lean Apply ([D3D] FxApplySkip, default 0)
+#include "terrain_census.h"  // terrain recorder feasibility: binder / FX write / draw census ([TerrainCensus] On, measure only, default 0)
+#include "terrain_rec.h"  // terrain shadow recorder, step 1a: observe mode ([TerrainRec] Observe, measure only, default 0)
 #include "pass_flush.h"
 #include "gap_ablate.h"  // GPU map ([GapDev] Enable, development only, default 0): pass-level draw classes and their ablation
 #include "shadow_rec.h"
@@ -85,7 +87,11 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "audio_hooks.h"   // binaural audio: ed_sound's call sites found, validated and patched
 #include "audio_config.h"  // binaural audio: the [Audio] keys
 #include "diag_kit.h"        // Fable audit G3 / G8b ([Diag] BlackBox / FrameMarks, measure only): pass classifier, black box, frame marks
+#include "terrain_slots.h"   // the one hook on DCS's terrain item slots: [D3D] TerrainPrefetch (default 0), its span timer, one observer
 #include "terrain_items.h"   // Fable audit B1 ([Diag] TerrainItems, measure only, default 0): terrain item cost per class and view, empty items
+#include "terrain_own.h"     // [OwnCensus] On (measure only, default 0): could our own code draw the terrain items from kept records (Q64)
+#include "terrain_hold.h"  // [TerrainHold] On (measure only, default 0): what share of the later views' terrain commands repeats an earlier view's of the same frame
+#include "empty_item_skip.h"  // [RtMeasure] EmptyItemsSkip (measure only, default 0): what leaving out the proven empty terrain items saves
 #include "cb_share_count.h"  // [Suite] CbShareCount (measure only, default 0): same-frame repeats and price of DCS's constant uploads (Q62)
 #include "tree_cull_observe.h"  // compute cull of the distant trees: the observer ([D3D] TreeCull=1, measure only, default 0)
 #include "tree_cull.h"  // ... and the lever ([D3D] TreeCull=2 or 3, default 0)

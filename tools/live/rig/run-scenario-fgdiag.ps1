@@ -70,6 +70,8 @@ param([Parameter(Mandatory)][string]$Scenario, [string]$Arm, [switch]$Both, [swi
   [string]$QvDll,
   [switch]$ClickFly, [switch]$AllowInput,   # the rig never takes the focus or sends input unless asked (user, 2026-11-22)
   [switch]$KeepDcsFront,   # pilot 2026-12-08: keep DCS in front during the flight (also the scenario / arm key "keepDcsFront"); see Keep-DcsFront
+  [switch]$Background,     # 2026-12-16: the pilot works at the PC while this flies (background.ps1). Only go-fgdiag.ps1 -Background starts it, on the desktop of its own
+  [switch]$MenuStart,      # 2026-12-16: DCS starts without --mission and the first mission is loaded from its main menu, as a pilot does (also the scenario / arm key "menuStart"); see Start-FromMenu
   # Where things are on this machine (see the head of the file): parameter, else environment variable, else default.
   [string]$StateBackup = $env:DCSC_RIG_STATE_BACKUP, [string]$MissionDir = $env:DCSC_RIG_MISSIONS, [string]$RunsDir = $env:DCSC_RIG_RUNS,
   [string]$TapDir = $env:DCSC_RIG_TAP_DIR, [string]$SavedGamesDcs = $env:DCSC_SAVED_GAMES_DCS, [string]$PimaxCtl = $env:DCSC_PIMAX_CTL,
@@ -103,6 +105,10 @@ $OfxrDll = 'XR_APILAYER_XRFrameBridge_diagnostic.dll'
 $StateFiles = 'draft.json', 'live.json', 'settings.json', 'presets\active.txt', 'presets\Default.json'
 New-Item -ItemType Directory -Force $Runs | Out-Null
 $Steps = Join-Path $Runs 'steps.log'
+. (Join-Path $PSScriptRoot 'd3d12core.ps1')   # 2026-12-16: where D3D12Core.dll was loaded, and what follows
+$Script:D3D12End = ''; $Script:D3D12Used = $false; $Script:StartBefore = $null; $Script:CleanEnd = $true
+$MenuSrc = Join-Path $PSScriptRoot 'menu_start'; $MenuLib = Join-Path $MenuSrc 'menu-start.ps1'
+if (Test-Path -LiteralPath $MenuLib) { . $MenuLib }      # menuStart only; without it a scenario that asks for it is a PROBLEM below
 
 # ---- helpers (from a6.ps1 / a7.ps1 / win.ps1 / fly4.ps1) ----------------------------------------------------------
 function Note([string]$s) { $l = "{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $s; Add-Content -LiteralPath $Steps -Value $l; Write-Host $l }
@@ -253,13 +259,14 @@ Add-Type -Namespace Rig -Name S -MemberDefinition @"
 [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
 static uint lastSynth = 0, lastUser = 0; static bool init = false;
+public static bool Off = false;   // a background flight: no key, no mouse, whoever asks
 static uint LastInput() { LII l = new LII(); l.cbSize = 8; GetLastInputInfo(ref l); return l.dwTime; }
 public static void Sample() { uint li = LastInput(); if (!init || (int)(li - lastSynth) > 400) { lastUser = li; } init = true; }
 static void Done() { lastSynth = (uint)Environment.TickCount; }
 public static double UserIdleSec() { Sample(); return ((uint)Environment.TickCount - lastUser) / 1000.0; }
-public static void keybd_event(byte vk, byte scan, uint f, UIntPtr e) { Sample(); kb(vk, scan, f, e); Done(); }
-public static void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e) { Sample(); me(f, dx, dy, d, e); Done(); }
-public static bool SetCursorPos(int x, int y) { Sample(); bool r = scp(x, y); Done(); return r; }
+public static void keybd_event(byte vk, byte scan, uint f, UIntPtr e) { if (Off) return; Sample(); kb(vk, scan, f, e); Done(); }
+public static void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e) { if (Off) return; Sample(); me(f, dx, dy, d, e); Done(); }
+public static bool SetCursorPos(int x, int y) { if (Off) return false; Sample(); bool r = scp(x, y); Done(); return r; }
 public static string FullScreen(int ignorePid) {
   IntPtr h = GetForegroundWindow(); if (h == IntPtr.Zero) return "";
   uint pid; GetWindowThreadProcessId(h, out pid); if ((int)pid == ignorePid) return "";
@@ -273,13 +280,18 @@ public static string FullScreen(int ignorePid) {
 }
 $Script:IdleEnd = if ($IdleDeadline) { [datetime]::Parse($IdleDeadline) } else { (Get-Date).AddHours(3) }
 # live-07b idle gate: the user's own last input (synthetic input of this script excluded) >= 5 min, no full-screen app in front, not locked
+$Script:LockSec = 120   # TEST-METHOD #2: no longer wait inside a round
+if ($Background) { . (Join-Path $PSScriptRoot 'background.ps1'); if (-not $DryRun) { Assert-OwnDesktop }; [Rig.S]::Off = $true; $env:DCSC_RIG_VRAMSNAP_ELEVATE = '0' }
 function Wait-Idle([string]$What) {
+  if ($Background) { return }   # the pilot is there, and may lock the screen too
+  $tl = $null
   while ($true) {
     $dcsPid = [int]$(($p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1) | ForEach-Object { $_.Id }) 
     $idle = [Rig.S]::UserIdleSec(); $fs = [Rig.S]::FullScreen($dcsPid); $locked = [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
     if (-not $locked) { Note "gate ($What, round 3: idle and full-screen checks dropped at the user's word): user idle $([int]$idle) s, full screen '$fs', not locked: go"; return }
+    if ($locked) { if (-not $tl) { $tl = Get-Date }; if (((Get-Date) - $tl).TotalSeconds -ge $Script:LockSec) { throw "idle gate ($What): the screen is locked (LogonUI) for $Script:LockSec s: the round ends" } }
     if ((Get-Date) -gt $Script:IdleEnd) { throw "idle gate ($What): no idle window before $($Script:IdleEnd.ToString('HH:mm'))" }
-    $nap = [Math]::Max(15, [Math]::Min(120, 305 - $idle)); if ($fs -or $locked) { $nap = 120 }
+    $nap = [Math]::Min(15, $Script:LockSec)
     Note "idle gate ($What): waiting (user idle $([int]$idle) s; full screen '$fs'; locked $locked); next look in $([int]$nap) s"
     Start-Sleep ([int]$nap)
   }
@@ -349,7 +361,7 @@ $FgSampler = {
 # and load (nvidia-smi) plus the phase seen in the logs, and every 5 s a copy of dcs.log, DcsQvCull.log and rigtap.log,
 # all written through to disk (a bugcheck loses what sits in the file cache). Reads only.
 $SafetySampler = {
-  param([string]$RunDir, [string]$DcsLog, [string]$QvLog, [string]$StopFile, [string]$GuardLib, [string]$SnapFile)
+  param([string]$RunDir, [string]$DcsLog, [string]$QvLog, [string]$StopFile, [string]$GuardLib, [string]$SnapFile, $Bg)   # $Bg: a background flight, { lib, stop, mute }
   . $GuardLib   # vram-tools (2026-12-07): the guard's decision (vramguard.ps1, a copy of tools\rig\vramguard.ps1 of tool/f7-vram-tools)
   $dir = Join-Path $RunDir 'live-logs'; New-Item -ItemType Directory -Path $dir -Force | Out-Null
   $tsv = Join-Path $dir 'vram.tsv'
@@ -361,7 +373,27 @@ $SafetySampler = {
   WT $tsv ([Text.Encoding]::UTF8.GetBytes("time`tgpuMemUsedMiB`tgpuMemTotalMiB`tgpuUtil`tdcsPid`tphase`tdcsBudgetMiB`tdcsUsageMiB`tdcsHeadroomMiB`tguardSource`n")) $false
   $smi = Join-Path $env:WINDIR 'System32\nvidia-smi.exe'; $n = 0; $t0 = Get-Date; $guard = New-VramGuard; $guarded = $false
   $qvAge = 70   # the payload's vram line: [Log] VramIntervalSec (60 by default) + 10; re-read from the log's own spacing below
-  while (-not (Test-Path -LiteralPath $StopFile) -and ((Get-Date) - $t0).TotalMinutes -lt 45) {   # rig-next: 25 -> 45 min (flights with restarts)
+  $roomLow = @{}; if ($Bg) { . $Bg.lib }
+  $end = {   # DCS asked to leave, 15 s later ended
+    param($p)
+    if ($Bg) { Wait-MuteBack $Bg.mute }
+    $mf = Join-Path $RunDir 'menu.flag'   # a start from the menu: its plugin ends DCS, a window close would only bring up a question
+    try { if (Test-Path -LiteralPath $mf) { [IO.File]::WriteAllText("$mf.quit", "quit`n") } else { [void]$p.CloseMainWindow() } } catch { }
+    if (-not $p.WaitForExit(15000)) { try { $p.Kill() } catch { } }
+  }
+  while (-not (Test-Path -LiteralPath $StopFile) -and ((Get-Date) - $t0).TotalMinutes -lt $(if ($Bg) { 100 } else { 45 })) {   # rig-next: 25 -> 45 min (flights with restarts)
+    if ($Bg -and -not $guarded) {   # first, and without nvidia-smi: the pilot's stop and the memory of the PC
+      try {
+        $d = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
+        $room = Get-RoomNow -NoGpu:($n % 3 -ne 0)
+        $why = $(if (Test-Path -LiteralPath $Bg.stop) { 'stopped by the pilot' } else { Step-Room $roomLow $room })
+        if ($n % 5 -eq 0) { WT (Join-Path $dir 'background.tsv') ([Text.Encoding]::UTF8.GetBytes("$($(if (-not $n) { "time`tramFreeMb`tcommitFreeMb`tdcsPrivateMb`tdcsCores`n" }))$((Get-Date).ToString('o'))`t$($room.ramMb)`t$($room.commitMb)`t$(if ($d) { [int]($d.PrivateMemorySize64 / 1MB) })`t$(if ($d) { [int]$d.TotalProcessorTime.TotalSeconds })`n")) $true }
+        if ($why -and $d) {
+          $guarded = $true; WT (Join-Path $dir 'background-stop.txt') ([Text.Encoding]::UTF8.GetBytes("$((Get-Date).ToString('o')) $why`n")) $true
+          & $end $d; WT (Join-Path $dir 'background-stop.txt') ([Text.Encoding]::UTF8.GetBytes("$((Get-Date).ToString('o')) DCS gone: $($d.HasExited)`n")) $true
+        }
+      } catch { }
+    }
     try {
       $q = (& $smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -replace '\s', ''
       $d = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -391,8 +423,7 @@ $SafetySampler = {
       if ($gr.action -eq 'close' -and $d -and -not $guarded) {
         $guarded = $true
         WT (Join-Path $dir 'vram-guard.txt') ([Text.Encoding]::UTF8.GetBytes(("{0:o} VRAM guard: DCS pid {1}: window close, ended after 15 s if still running`n" -f (Get-Date), $d.Id))) $true
-        try { [void]$d.CloseMainWindow() } catch { }
-        if (-not $d.WaitForExit(15000)) { try { $d.Kill() } catch { } }
+        & $end $d
       }
       if ($n % 5 -eq 0) {
         if ($dl) { WT (Join-Path $dir 'dcs.log') $dl $false }
@@ -403,6 +434,57 @@ $SafetySampler = {
     $n++; Start-Sleep -Milliseconds 1000
   }
 }
+# What every program takes (2026-12-16: TobiiGameHub.exe used 1.1 cores in two flights, a TeamViewer session 2.3 in one, and nobody knew). Every 10 s:
+# <run>\load.tsv, each process above 0.05 cores; <run>\cpuperf.tsv, "% Processor Performance" per logical CPU. Measures only; about 0.1 s of one CPU a look.
+$LoadSampler = {
+  param([string]$RunDir, [string]$StopFile)
+  $tsv = Join-Path $RunDir 'load.tsv'; $perf = Join-Path $RunDir 'cpuperf.tsv'; $prev = @{}; $t0 = [Diagnostics.Stopwatch]::StartNew(); $last = 0.0
+  [IO.File]::WriteAllText($tsv, "time`tcores`tpid`tprocess`n"); $head = $false
+  $inv = [Globalization.CultureInfo]::InvariantCulture
+  while (-not (Test-Path -LiteralPath $StopFile) -and $t0.Elapsed.TotalMinutes -lt 90) {
+    try {
+      $now = $t0.Elapsed.TotalSeconds; $cur = @{}; $out = ''; $at = (Get-Date).ToString('o')
+      foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+        try { $c = $p.TotalProcessorTime.TotalSeconds; $k = "$($p.Id) $($p.ProcessName)"; $cur[$k] = $c; if ($last -and $prev.ContainsKey($k)) { $u = ($c - $prev[$k]) / ($now - $last); if ($u -ge 0.05) { $out += "$at`t$($u.ToString('0.00', $inv))`t$($p.Id)`t$($p.ProcessName)`n" } } } catch { } finally { $p.Dispose() }
+      }
+      $prev = $cur; $last = $now; if ($out) { [IO.File]::AppendAllText($tsv, $out) }
+      $s = @(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Property Name, PercentProcessorPerformance -ErrorAction Stop | Where-Object Name -match '^\d+,\d+$' | Sort-Object { [int]($_.Name -split ',')[1] })
+      if (-not $head) { $head = $true; [IO.File]::WriteAllText($perf, "time`t$(($s | ForEach-Object { "cpu$(($_.Name -split ',')[1])" }) -join "`t")`n") }
+      [IO.File]::AppendAllText($perf, "$at`t$(($s | ForEach-Object PercentProcessorPerformance) -join "`t")`n")
+    } catch { }
+    for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $StopFile); $i++) { Start-Sleep -Milliseconds 500 }
+  }
+}
+function Start-LoadSampler([string]$RunDir, $Rec) {
+  Stop-LoadSampler
+  try {
+    $o = Get-CimInstance Win32_OperatingSystem; $g = @(Get-CimInstance Win32_VideoController | Where-Object Name -match 'NVIDIA' | Select-Object -First 1)
+    $Rec['pc'] = [ordered]@{ boot = $o.LastBootUpTime.ToString('o'); windows = "$($o.Version).$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').UBR)"; driver = [string]$g.DriverVersion }
+  } catch { Note "$($Rec.run) boot time, Windows build, driver not read: $($_.Exception.Message)" }
+  $Script:LoadStop = Join-Path $RunDir 'load.stop'; Remove-Item -LiteralPath $Script:LoadStop -ErrorAction SilentlyContinue
+  $Script:LoadJob = Start-ThreadJob -ScriptBlock $LoadSampler -ArgumentList $RunDir, $Script:LoadStop
+}
+# At every watchdog of a start (the first comes within its first minutes): the programs that have to be closed in test flights, and work of our own.
+function Assert-PcFree {
+  $d = @(Get-Process @($(if ($env:DCSC_DISTURBERS) { $env:DCSC_DISTURBERS -split ',' } else { 'TobiiGameHub', 'TeamViewer_Desktop' })) -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Select-Object -Unique)
+  if ($d.Count -and $Background) { Note "$($d -join ', ') is running (the pilot's; a background flight times nothing)"; $d = @() }
+  if ($d.Count) { throw "watchdog ABORT (INVALID): start check: $($d -join ', ') is running: close it (no script does)" }
+  $b = @(Get-Process cl, link, ninja, cmake, ctest, MSBuild, cargo, rustc, test_main -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Select-Object -Unique)
+  if ($b.Count) { throw "watchdog ABORT (INVALID): start check: our own work is running: $($b -join ', ')" }
+}
+# 2026-12-16: the stall recorder beside every start: <run>\dpc.log, the longest driver stall (DPC) per CPU, written through to the disk (dpc_watch.cpp of
+# fix/vb-pin-safe c6bfb737, native\dcsqvcull\tools\vb_pin_stress). A report only: without it, or when it fails, the flight goes on. It ends with DCS.
+function Start-StallWatch([string]$RunDir, [int]$DcsPid) {
+  try {
+    $exe = $(if ($env:DCSC_RIG_DPCWATCH) { $env:DCSC_RIG_DPCWATCH } else { Join-Path $PSScriptRoot 'dpc_watch.exe' }); if (-not (Test-Path -LiteralPath $exe)) { Note "stall recorder: $exe is missing, the flight goes on without it"; return }
+    $Script:StallProc = Start-Process -FilePath $exe -ArgumentList '--out', "`"$(Join-Path $RunDir 'dpc.log')`"", '--pid', "$DcsPid", '--seconds', '14400' -WindowStyle Hidden -PassThru -ErrorAction Stop; [void]$Script:StallProc.Handle
+  } catch { Note "stall recorder: not started ($($_.Exception.Message)), the flight goes on without it" }
+}
+function Stop-StallWatch {
+  $p = $Script:StallProc; $Script:StallProc = $null; if (-not $p) { return }
+  try { if (-not $p.WaitForExit(3000)) { $p.Kill(); [void]$p.WaitForExit(3000) } } catch { }
+}
+function Stop-LoadSampler { if ($Script:LoadJob) { Set-Content -LiteralPath $Script:LoadStop -Value 'stop'; $Script:LoadJob | Wait-Job -Timeout 15 | Out-Null; $Script:LoadJob | Remove-Job -Force -ErrorAction SilentlyContinue; $Script:LoadJob = $null } }
 function Stop-SafetySampler { if ($Script:SafeJob) { Set-Content -LiteralPath $Script:SafeStop -Value 'stop'; $Script:SafeJob | Wait-Job -Timeout 10 | Out-Null; $Script:SafeJob | Remove-Job -Force -ErrorAction SilentlyContinue; $Script:SafeJob = $null } }
 # BSOD safe step 6: GPU memory other processes hold before DCS starts (PDH per-process dedicated usage). Over 6 GB the
 # start waits up to 2 min for it to drop, then goes on and says so (the validity gate judges the flight).
@@ -483,6 +565,7 @@ function Get-ForegroundInfo { $f = [Rig.W]::GetForegroundWindow(); $procId = 0; 
 # its window is not the foreground one (flown 2026-11-15 18:26: six clicks on the FLY button did nothing).
 # Returns the means that worked, or $null. $Script:FocusHow keeps it for the log.
 function Focus-Window([IntPtr]$h, [switch]$Soft) {
+  if ($Background) { return $null }
   # -Soft (validation-08 round 2, audiofocus): only the non-blocking calls (Alt tap + SetForegroundWindow, attached
   # input, SwitchToThisWindow); never minimise / restore DCS's window nor click its title bar
   if ($h -eq [IntPtr]::Zero) { return $null }
@@ -509,7 +592,7 @@ function Focus-Dcs { $how = Focus-Window (Get-DcsWin); $Script:FocusHow = $(if (
 # the rig never takes the focus unless asked); then the previous foreground window gets it back after the shot.
 # Otherwise the shot is taken as the screen shows it (fg=False in the result): the OpenXR captures are the primary evidence.
 # With keepDcsFront (pilot 2026-12-08) the shot only re-asserts that rule (Keep-DcsFront -Now): DCS stays in front, nothing given back.
-function Shot-Dcs([string]$Out) { $w = Get-DcsWin; $prev = [IntPtr]::Zero; $how = 'no focus taken'
+function Shot-Dcs([string]$Out) { if ($Background) { return 'no picture in a background flight (the screen is the pilot''s)' }; $w = Get-DcsWin; $prev = [IntPtr]::Zero; $how = 'no focus taken'
   if ($w -ne [IntPtr]::Zero -and [Rig.W]::GetForegroundWindow() -ne $w) {
     if ($Script:KeepFront) { Keep-DcsFront -Now; $how = 'keepDcsFront'; Start-Sleep -Milliseconds 400 }
     elseif ($AllowInput -or $ClickFly -or $Script:AllowFocusArm) { $prev = [Rig.W]::GetForegroundWindow(); $f = Focus-Window $w -Soft; $how = "focus $(if ($f) { "taken ($f)" } else { 'NOT taken' })"; Start-Sleep -Milliseconds 400 }
@@ -527,17 +610,49 @@ function Shot-Dcs([string]$Out) { $w = Get-DcsWin; $prev = [IntPtr]::Zero; $how 
 # schedule's waits: another window in front -> DCS brought back with Focus-Window -Soft (Alt tap + SetForegroundWindow,
 # attached input, SwitchToThisWindow; never a click, never minimise/restore) and "foreground restored from <process>".
 # No other input. The share of foreground.tsv samples with DCS in front after FLY goes to run.json fgShare.
+# 2026-12-15 (rounds 1647-1926, 0 % in front): an empty window of ShellExperienceHost ("New notification", left by a toast) holds the
+# front and refuses every call above. Held for 5 s: that one process is stopped (Windows starts it again when it needs it) and DCS
+# brought forward. Come back more than 3 times in a start: said once, not stopped again. No other process is ever stopped.
+$Script:ShellHostRoot = Join-Path $env:windir 'SystemApps\ShellExperienceHost_'   # only the one of Windows, whatever else has its name
+function Stop-ShellHost([Diagnostics.Process]$P) {   # $true: stopped
+  $path = $(try { [string]$P.Path } catch { '' })
+  if ($P.ProcessName -ne 'ShellExperienceHost' -or -not $path.StartsWith($Script:ShellHostRoot, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  try { $P | Stop-Process -Force -Confirm:$false -ErrorAction Stop; [void]$P.WaitForExit(2000); $P.HasExited } catch { Note "$($Script:CurRun) ShellExperienceHost (pid $($P.Id)) could not be stopped: $_"; $false }
+}
 function Keep-DcsFront([switch]$Now) {
   if (-not $Script:KeepFront) { return }
   if (-not $Now -and $Script:FrontCheckAt -and ((Get-Date) - $Script:FrontCheckAt).TotalSeconds -lt 5) { return }
   $Script:FrontCheckAt = Get-Date
   $w = Get-DcsWin; if ($w -eq [IntPtr]::Zero) { return }
-  $f = [Rig.W]::GetForegroundWindow(); if ($f -eq $w) { return }
+  $f = [Rig.W]::GetForegroundWindow(); if ($f -eq $w) { $Script:ShellAt = $null; return }
   $procId = 0; [Rig.W]::GetWindowThreadProcessId($f, [ref]$procId) | Out-Null; $fp = Get-Process -Id $procId -ErrorAction SilentlyContinue
   $sb = New-Object Text.StringBuilder 200; [Rig.W]::GetWindowTextW($f, $sb, 200) | Out-Null
   $who = "$(if ($fp) { $fp.ProcessName } else { "pid $procId" }) '$($sb.ToString())'"
+  if (-not $fp -or $fp.ProcessName -ne 'ShellExperienceHost') { $Script:ShellAt = $null }
+  elseif (-not $Script:ShellAt) { $Script:ShellAt = Get-Date }
+  elseif (((Get-Date) - $Script:ShellAt).TotalSeconds -ge 4.5) {   # looked at every 5 s: 4.5 so the second look counts
+    if ($Script:ShellStops -le 3) {   # the first time and three more
+      $ok = Stop-ShellHost $fp; $Script:ShellStops++; $Script:ShellAt = $null   # a try that fails counts too
+      $who += ", process $procId $(if ($ok) { 'stopped' } else { 'NOT stopped' }) (time $($Script:ShellStops) in this start)"; Start-Sleep -Milliseconds 500
+    } elseif (-not $Script:ShellSaid) { $Script:ShellSaid = $true; Note "$($Script:CurRun) ShellExperienceHost still takes the front after $($Script:ShellStops) tries: left alone for the rest of this start" }
+  }
   $how = Focus-Window $w -Soft; $Script:FrontRestores++
   Note "$($Script:CurRun) foreground restored from $who ($(if ($how) { "by $how" } else { 'FAILED: DCS still not in front' }))"
+}
+# The gate before the schedule (2026-12-15, keepDcsFront starts only): DCS in front for 10 s without a break, waited for up to 60 s.
+# '' = open, else why not, with the windows that held the front. A start without it costs its readers the windows one by one, minutes later.
+function Wait-DcsFront([double]$HoldSec = 10, [double]$MaxSec = 60) {
+  $all = [Diagnostics.Stopwatch]::StartNew(); $held = [Diagnostics.Stopwatch]::StartNew(); $by = @{}; $n = 0
+  while ($true) {
+    if (-not (Get-Process DCS -ErrorAction SilentlyContinue)) { throw 'DCS is gone while waiting for the foreground' }
+    $w = Get-DcsWin; $n++
+    if ($w -eq [IntPtr]::Zero -or [Rig.W]::GetForegroundWindow() -ne $w) { $who = Get-ForegroundInfo; $by[$who] = 1 + [int]$by[$who]; $held.Restart() }
+    if ($held.Elapsed.TotalSeconds -ge $HoldSec) { Note "$($Script:CurRun) front gate open after $([Math]::Round($all.Elapsed.TotalSeconds, 1)) s$(if ($by.Count) { "; before it: $($by.Keys -join ', ')" })"; return '' }
+    if ($all.Elapsed.TotalSeconds -ge $MaxSec) { break }
+    Keep-DcsFront; Start-Sleep -Milliseconds 250
+  }
+  $top = @($by.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Key) in $([Math]::Round(100.0 * $_.Value / $n)) % of the looks" }) -join ', '
+  "DCS not in front for $HoldSec s without a break within $MaxSec s: $top$(if ($Script:ShellStops) { "; tried to stop ShellExperienceHost $($Script:ShellStops) time(s)" })"
 }
 function Get-FgShare([string]$Tsv, [datetime]$After) {
   if (-not (Test-Path -LiteralPath $Tsv)) { return $null }
@@ -671,6 +786,51 @@ function New-RigCopy([string]$RunDir, $Sc, [string]$SwapDll, $Rec) {
   Note "copy of $($a.Id) ($n files) -> $dst; layers: $($launch.environment.XR_ENABLE_API_LAYERS); ofxr: $ini; quad views: $qv"
   $dst
 }
+# menuStart (2026-12-16): with --mission and a warm file cache DCS makes the trees before it has drawn anything (round 20261216-1031), and
+# NVAPI starts inside the load. A pilot's start draws the menu first. The menu's Lua is reached with a small plugin folder in Saved Games that
+# exists only while this DCS runs (menu_start\, its head has the rest). Here: wait until the menu stands free, then have it load the mission.
+function Start-FromMenu([string]$RunDir, $Rec, $Proc, [string]$Flag) {
+  try {
+    # the safe pin: the ini and the payload this DCS reads (the deployed ini names a developer payload, else the package's own)
+    $dep = Read-Shared (Join-Path $SavedGamesDcs 'Scripts\DcsQvCull\DcsQvCull.ini')
+    $pay = [regex]::Match($dep, '(?m)^PayloadPath=(.*)$').Groups[1].Value.Trim(); if (-not $pay) { $pay = Join-Path (Split-Path $Cli -Parent) 'components\dcsqvcull\DcsQvCullPayload.dll' }
+    $pin = Test-MenuPin $(if ($Script:EngineDevIni) { Read-Shared $Script:EngineDevIni } else { $dep }) $pay
+    $free = { Wait-Menu $Flag { $Proc.HasExited } { Keep-DcsFront } { Read-Shared $DcsLog } { param($m) Note "$($Rec.run) $m" } }
+    $s = & $free
+    $Rec.menuUp = (Get-Date).ToString('o'); $Rec.menuState = Format-MenuState $s
+    if ($Script:D3D12End) { throw $Script:D3D12End }      # only now: in the menu DCS can be asked to exit, nothing is loaded yet
+    if ($pin) {
+      $Rec.menuPin = Wait-MenuPin $Flag { if (Test-ModuleLog ([datetime]$Rec.started)) { Read-Shared $QvLog } else { '' } } { $Proc.HasExited } { Keep-DcsFront }
+      $s = & $free; $Rec.menuState = Format-MenuState $s      # still free after that wait: 'ready' returns at once
+    } else { $Rec.menuPin = 'not waited for: the safe pin is off or not in this payload' }
+    Note "$($Rec.run) menu start: $($Rec.menuPin)"
+    Keep-DcsFront -Now
+    $Rec.menuLoadSent = (Get-Date).ToString('o'); Send-MenuLoad $Flag { $Proc.HasExited }
+    Note "$($Rec.run) menu start: the main menu was up, the mission is asked for from there"
+  } catch {
+    try { if (-not $Script:D3D12End -and -not $Proc.HasExited) { Note "$($Rec.run) the menu as it stood: $(Shot-Dcs (Join-Path $RunDir 'menu-failed.png'))" } } catch { }
+    throw
+  }
+}
+# Asks DCS to end. The caller waits as ever (90 s, then a kill as the last resort) and the exit is judged by the same rule. With --mission a window
+# close ends DCS. A DCS that was started with its menu asks "are you sure" instead, unseen in the mission, and flies on (runs\20261216-1225): there the
+# menu plugin makes the call of the game menu's "exit to desktop". Only when it does not answer, the window close.
+function Request-DcsClose($Proc) {
+  if ($Background) { Wait-MuteBack $Script:Mute; Note "DCS's sound: $($Script:Mute.said)" }   # first: after DCS's end Windows keeps the mute whatever one says
+  $f = $Script:MenuFlag
+  if ($f -and (Test-Path -LiteralPath $f)) {
+    if (Send-MenuQuit $f { $Proc.HasExited }) { Note "menu start: DCS was asked to exit through its own menu call ($((Read-MenuState "$f.state").why))"; return }
+    Note "WARNING: menu start: the menu plugin did not take the exit ($(Format-MenuState (Read-MenuState "$f.state"))): window close instead"
+  }
+  $Proc.CloseMainWindow() | Out-Null
+}
+# After DCS has closed, whatever happened: our two files out of Saved Games, options.lua without our entry.
+function Clear-MenuStart([string]$RunDir) {
+  if (Get-Process DCS -ErrorAction SilentlyContinue) { Note 'menu start: DCS still runs, the menu plugin stays for now'; return }
+  $w = Remove-MenuPlugin $SavedGamesDcs
+  if ($w) { Note "WARNING: menu start: $w"; $Script:Failed.Add("menu plugin: $w") } else { Note "menu start: the menu plugin is out of $SavedGamesDcs" }
+  if ($RunDir) { foreach ($m in @(Repair-MenuOptions (Join-Path $SavedGamesDcs 'Config\options.lua') (Join-Path $RunDir 'options-before.lua'))) { Note "menu start: $m" } }
+}
 function Start-RigFlight([string]$RunDir, [string]$LaunchJson, [string]$Mission, $Rec) {
   if (Get-Process DCS -ErrorAction SilentlyContinue) { throw 'DCS already running' }
   if (Get-Process probe_run -ErrorAction SilentlyContinue) { throw 'probe_run is running (other session)' }
@@ -680,18 +840,35 @@ function Start-RigFlight([string]$RunDir, [string]$LaunchJson, [string]$Mission,
   Note (Pimax-Ready)
   $oldHead = Dcs-LogHead
   $psi = New-Object Diagnostics.ProcessStartInfo
-  $psi.FileName = $launch.executable; $psi.Arguments = "--mission `"$Mission`""; $psi.WorkingDirectory = Split-Path $launch.executable; $psi.UseShellExecute = $false
+  $psi.FileName = $launch.executable; $psi.Arguments = $(if ($Rec.menuStart) { '' } else { "--mission `"$Mission`"" }); $psi.WorkingDirectory = Split-Path $launch.executable; $psi.UseShellExecute = $false
   foreach ($p in $launch.environment.PSObject.Properties) { $psi.EnvironmentVariables[$p.Name] = [string]$p.Value }
   $Rec.autostartFlag = $null
   if (-not $ClickFly) { $flag = Join-Path $RunDir 'autostart.flag'; Set-Content -LiteralPath $flag -Value "rig run $($Rec.run)"; $psi.EnvironmentVariables['DCSC_RIG_AUTOSTART'] = $flag; $Rec.autostartFlag = $flag }   # rig autostart (dev/0.7-rigstart)
   Vram-Gate $Rec.run
   Snap-Census $RunDir
+  if ($Rec.menuStart) {
+    $menuFlag = Join-Path $RunDir 'menu.flag'; $psi.EnvironmentVariables['DCSC_RIG_MENU'] = $menuFlag
+    Copy-Item -LiteralPath (Join-Path $SavedGamesDcs 'Config\options.lua') -Destination (Join-Path $RunDir 'options-before.lua') -Force
+    $Script:MenuFlag = $menuFlag
+    Note "$($Rec.run) menu start: no --mission; the menu plugin is in $(Install-MenuPlugin $MenuSrc $SavedGamesDcs $menuFlag $Mission) until DCS has closed"
+  } else { $psi.EnvironmentVariables.Remove('DCSC_RIG_MENU') }
+  if ($Background) {
+    if (Test-Path -LiteralPath $BusyFlag) { throw 'background: stopped by the pilot before the start' }
+    $no = @(Test-Room $Rec.background.need (Get-RoomNow)); if ($no.Count) { throw "background: no room for DCS: $($no -join '; ')" }
+  }
   $Rec.started = (Get-Date).ToString('o')
-  $proc = [Diagnostics.Process]::Start($psi); $Rec.pid = $proc.Id
+  $proc = [Diagnostics.Process]::Start($psi); $Rec.pid = $proc.Id; Start-StallWatch $RunDir $proc.Id
+  $bg = $null
+  if ($Background) {
+    $Script:Mute = [hashtable]::Synchronized(@{ back = $false; done = $false; said = 'no word from the helper yet'; found = 0; bad = 0 }); $Rec.background.mute = $Script:Mute
+    $Script:MuteJob = Start-ThreadJob -ScriptBlock $MuteSampler -ArgumentList (Join-Path $PSScriptRoot 'background.ps1'), $Script:Mute, $proc.Id, (Join-Path (Split-Path $BusyFlag) 'background-mute-owed.txt')
+    $bg = @{ lib = (Join-Path $PSScriptRoot 'background.ps1'); stop = $BusyFlag; mute = $Script:Mute }
+  }
   $Script:SafeStop = Join-Path $RunDir 'safety.stop'; Remove-Item -LiteralPath $Script:SafeStop -ErrorAction SilentlyContinue
   $snapFile = Start-VramSnap $RunDir
-  $Script:SafeJob = Start-ThreadJob -ScriptBlock $SafetySampler -ArgumentList $RunDir, $DcsLog, $QvLog, $Script:SafeStop, (Join-Path $PSScriptRoot 'vramguard.ps1'), $snapFile
-  if ($Rec.autostartFlag) {   # the passive foreground record ($FgSampler)
+  Start-LoadSampler $RunDir $Rec
+  $Script:SafeJob = Start-ThreadJob -ScriptBlock $SafetySampler -ArgumentList $RunDir, $DcsLog, $QvLog, $Script:SafeStop, (Join-Path $PSScriptRoot 'vramguard.ps1'), $snapFile, $bg
+  if ($Rec.autostartFlag -and -not $Background) {   # the passive foreground record ($FgSampler); in the background it would look at the rig's own desktop: the one in front of the pilot is in background-front.tsv
     $Script:FgStop = Join-Path $RunDir 'foreground.stop'; Remove-Item -LiteralPath $Script:FgStop -ErrorAction SilentlyContinue
     $Script:FgJob = Start-ThreadJob -ScriptBlock $FgSampler -ArgumentList (Join-Path $RunDir 'foreground.tsv'), $Script:FgStop
   }
@@ -705,20 +882,27 @@ function Start-RigFlight([string]$RunDir, [string]$LaunchJson, [string]$Mission,
   $Rec.layers = $layers
   if ($layers -le 0) { throw "VR start failed (layers $layers)" }
   Note "$($Rec.run) OpenXR: $layers API layer(s) available"
+  $dc = Get-D3D12Verdict (Wait-D3D12Core (Join-Path (Split-Path $launch.executable) 'CheekyFoveatedDLSS\CheekyFoveatedDLSS-Standalone.log') ([datetime]$Rec.started) { $proc.HasExited }) { Get-D3D12Fix (Get-PackageCommit $Cli) $Repo }
+  $Rec.d3d12core = $dc.record; $Script:D3D12End = $dc.end
+  Note "$($Rec.run) $(if ($dc.record.outside) { 'WARNING: ' })D3D12Core.dll base: $(if ($dc.record.base) { "$($dc.record.base)$(if ($dc.record.outside) { ", OUTSIDE 7FF...; package $($dc.record.commit): fix $($dc.record.fix) ($($dc.record.why)); $($dc.record.action)" })" } else { $dc.record.note })"
   $f = (Applied).Folder; $ap = Get-Content -LiteralPath (Join-Path $f 'profile.json') -Raw | ConvertFrom-Json
   if ($ap.usesBoostHelper -or $ap.cpuBoost) {      # what the app's own launch does for this profile (a2.ps1 / a6.ps1)
     $bp = New-Object Diagnostics.ProcessStartInfo $Cli; $bp.WorkingDirectory = Split-Path $Cli; $bp.UseShellExecute = $false; $bp.CreateNoWindow = $true
     foreach ($x in @('boost', '--state', $State, '--profile', (Join-Path $f 'profile.json'), '--dcs-pid', "$($proc.Id)", '--dcs-exe', $launch.executable, '--dcs-log', $DcsLog)) { $bp.ArgumentList.Add($x) }
     $b = [Diagnostics.Process]::Start($bp); Note "$($Rec.run) boost helper pid $($b.Id) for DCS pid $($proc.Id)"
   }
-  $t0 = Get-Date; $passed = $false
+  if ($Rec.menuStart) { Start-FromMenu $RunDir $Rec $proc $menuFlag }
+  $t0 = Get-Date; $passed = $false      # from here: a menu start has just sent its mission, so the wait in the menu is not part of the 400 s
   while (((Get-Date) - $t0).TotalSeconds -lt 400) {
     if ($proc.HasExited) { throw 'DCS exited during the mission load' }
-    if ((Read-Shared $DcsLog) -match 'loadMission Done: Control passed to the player') { $passed = $true; break }
+    $dl = Read-Shared $DcsLog
+    if ($dl -match 'loadMission Done: Control passed to the player') { $passed = $true; break }
+    if ($Rec.menuStart) { $mw = Get-MenuLoadFailure $menuFlag $dl; if ($mw) { throw $mw }; Keep-DcsFront }
     Start-Sleep 3
   }
   if (-not $passed) { throw 'mission did not load within 400 s' }
   $Rec.briefing = (Get-Date).ToString('o'); Note "$($Rec.run) mission loaded (briefing)"
+  if ($Script:D3D12End) { throw $Script:D3D12End }        # a start with --mission: a window close in the middle of the load is not a clean exit
   $tapLog = Read-Shared (Join-Path $RunDir 'tap\rigtap.log')
   if ($tapLog -notmatch $(if (Test-Path -LiteralPath (Join-Path (Split-Path $LaunchJson) 'ofxr')) { 'graphics binding D3D12' } else { 'graphics binding D3D1[12]' })) { throw "the capture layer did not see a D3D12 session (rigtap.log: $(($tapLog -split "`n" | Select-Object -Last 2) -join ' | ')): no flight" }
   Note "$($Rec.run) capture layer loaded: $((($tapLog -split "`n") | Select-String 'graphics binding' | Select-Object -Last 1).Line)"
@@ -798,9 +982,93 @@ function Test-DcsFrozen {
   if ($age -gt $lim) { return "newest perf line $([int]$age) s old (more than 3 x PerfIntervalSec = $lim s)" }
   $null
 }
+# 2026-12-16: a stand-still of some seconds is no hang. Night round 20261216-0202: the USB sound card went away, DCS stood for 13.5 s and went
+# on; the arm had been aborted after 7 s. So the schedule now waits here: frames again = a hitch, kept in run.json (hitches) and
+# in steps.log; none for $Script:HangSec after the first look (a hang: the module's worker threads may go on writing, so a growing log proves
+# nothing), or DCS gone = as before.
 function Assert-NotFrozen($Rec) {
-  $why = Test-DcsFrozen
-  if ($why) { $Rec.awakeAbort = 'frozen'; $Rec.frozenWhy = $why; throw "DCS frozen ($why): arm aborted" }
+  $why = Test-DcsFrozen; if (-not $why) { return }
+  $t0 = Get-Date; $lim = $(if ($Script:HangSec) { $Script:HangSec } else { 60 }); $first = $why; $last = $why
+  Note "$($Rec.run) DCS stands still ($why): waiting up to $lim s for its next frames"
+  while ($why) {
+    if (((Get-Date) - $t0).TotalSeconds -ge $lim) { $Rec.awakeAbort = 'frozen'; $Rec.frozenWhy = $last; throw "DCS frozen ($last): arm aborted" }
+    Start-Sleep -Milliseconds 500
+    $Script:FrozenCheckAt = $null; $why = Test-DcsFrozen; if ($why) { $last = $why }
+  }
+  if (-not (Get-Process DCS -ErrorAction SilentlyContinue)) { throw "DCS is gone after it stood still ($last)" }
+  $sec = [Math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+  $Rec.hitches = @($Rec.hitches | Where-Object { $_ }) + @([ordered]@{ seen = $t0.ToString('o'); goesOnAfterSec = $sec; why = $first; longest = $last })
+  Note "$($Rec.run) HITCH: DCS goes on $sec s after it was seen to stand still ($last)"
+}
+# ---- the view (2026-12-16). Missions press a view key themselves (a_set_command in the .miz: heavy and the ramp missions F2 at 15 s of mission time, the
+# low F-16 one at 80 s), and after a restart that came after the rig's own F1: whole blocks flew outside. So the cockpit is asked for 5 s after
+# the mission's last view trigger, the answer is read from the camera log (<run>\orbit.tsv, rig_orbit.lua), asked once more when it is wrong, and
+# looked at again every 5 s and at every mark. Wrong for 5 s = the arm ends as INVALID. Camera to aircraft, 492 logs: cockpit 1-9 m, F2 24 m and more.
+# Not judged: F10 (2 km and more), a view the mission itself takes back later (qvbench_i23_f16_ap_map.miz), any other view, a start without the log.
+$Script:ViewWant = ''; $Script:ViewPlan = @(); $Script:ViewFile = ''; $Script:ViewLookAt = $null
+function Get-MissionViews([string]$Miz) {   # { at; view }, by time
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $z = [IO.Compression.ZipFile]::OpenRead($Miz); try { $r = [IO.StreamReader]::new($z.GetEntry('mission').Open()); $t = $r.ReadToEnd(); $r.Dispose() } finally { $z.Dispose() }
+  $act = @{}; $when = @{}; $names = @{ '7' = 'cockpit'; '8' = 'air' }
+  foreach ($m in [regex]::Matches($t, '\[(\d+)\] = "[^"\n]*a_set_command\((\d+)\)')) { $act[$m.Groups[1].Value] = $m.Groups[2].Value }
+  foreach ($m in [regex]::Matches($t, '\[(\d+)\] = "return\([^"\n]*c_time_after\((\d+)\)')) { $when[$m.Groups[1].Value] = [int]$m.Groups[2].Value }
+  @($act.Keys | Where-Object { $when.ContainsKey($_) } | ForEach-Object { [pscustomobject]@{ at = $when[$_]; view = [string]$(if ($names[$act[$_]]) { $names[$act[$_]] } else { "command $($act[$_])" }) } } | Sort-Object at)
+}
+# What the camera shows over the last $Sec s of mission time: { model; dist; view }, view 'cockpit', 'air', 'map', 'mixed'; $null = no rows.
+function Get-ViewSeen([double]$Sec = 5) {
+  if (-not $Script:ViewFile -or -not (Test-Path -LiteralPath $Script:ViewFile)) { return $null }
+  $fs = [IO.File]::Open($Script:ViewFile, 'Open', 'Read', 'ReadWrite,Delete')
+  try { [void]$fs.Seek([Math]::Max(0, $fs.Length - 262144), 'Begin'); $x = [IO.StreamReader]::new($fs).ReadToEnd() } finally { $fs.Dispose() }
+  $inv = [Globalization.CultureInfo]::InvariantCulture; $f = [Globalization.NumberStyles]::Float; $rows = [Collections.Generic.List[object]]::new()
+  $l = $x -split "`n"
+  for ($i = $l.Count - 2; $i -ge 1; $i--) {   # the last piece may be half a line
+    $c = $l[$i].TrimEnd("`r") -split "`t"; $m = 0.0; $d = 0.0
+    if ($c.Count -lt 8 -or -not [double]::TryParse($c[1], $f, $inv, [ref]$m) -or -not [double]::TryParse($c[7], $f, $inv, [ref]$d)) { continue }
+    if ($rows.Count -and ($rows[0].m - $m -gt $Sec -or $m -gt $rows[$rows.Count - 1].m)) { break }   # older, or of the mission before
+    $rows.Add([pscustomobject]@{ m = $m; d = $d })
+  }
+  if (-not $rows.Count) { return $null }
+  $v = @($rows | ForEach-Object { if ($_.d -lt 15) { 'cockpit' } elseif ($_.d -lt 2000) { 'air' } else { 'map' } } | Select-Object -Unique)
+  [pscustomobject]@{ model = $rows[0].m; dist = [Math]::Round($rows[0].d, 1); view = $(if ($v.Count -eq 1) { $v[0] } else { 'mixed' }); span = $rows[0].m - $rows[$rows.Count - 1].m }
+}
+function Test-ViewByMission([double]$Model) {   # the mission shows something else now and takes it back by itself
+  $now = @($Script:ViewPlan | Where-Object { $_.at -le $Model })[-1]
+  if ($now -and $now.view -eq $Script:ViewWant) { return $Model - $now.at -lt 8 }   # just taken back
+  [bool]($now -and @($Script:ViewPlan | Where-Object { $_.at -gt $now.at -and $_.view -eq $Script:ViewWant }).Count)
+}
+function Stop-ForView($Rec, $Seen, [string]$When) { $Rec['viewWrong'] = "$When`: $($Seen.dist) m"; throw "watchdog ABORT (INVALID): view: $($Script:ViewWant) was asked for, the camera is $($Seen.dist) m from the aircraft at $([int]$Seen.model) s of the mission ($When)" }
+function Assert-View($Rec, [switch]$Now) {
+  if (-not $Script:ViewWant -or (-not $Now -and $Script:ViewLookAt -and ((Get-Date) - $Script:ViewLookAt).TotalSeconds -lt 5)) { return }
+  $Script:ViewLookAt = Get-Date; $s = Get-ViewSeen 5
+  if (-not $s -or $s.span -lt 3 -or $s.view -in 'mixed', 'map', $Script:ViewWant -or (Test-ViewByMission $s.model)) { return }
+  Stop-ForView $Rec $s 'during the schedule'
+}
+# The view command of an 'orbit' action: not before the mission's own last one, then looked at. $Send writes the command.
+function Set-ViewChecked($Rec, $Cmd, [scriptblock]$Send) {
+  $v = [string]$Cmd.view; $other = [bool]($Cmd.restart -or [string]$Cmd.once -match 'View|Mission')
+  if ($v -notin 'cockpit', 'air' -or $other) { if ($other -or $v -notin '', 'none') { $Script:ViewWant = '' }; & $Send; return }
+  $last = $Script:ViewPlan | Select-Object -Last 1
+  if ($v -eq 'cockpit' -and $last -and $last.view -ne 'cockpit') {
+    $t = Get-Date; $said = $false
+    while ($true) {
+      $s = Get-ViewSeen 1; if (-not $s -and ((Get-Date) - $t).TotalSeconds -gt 8) { break }
+      if ($s -and $s.model -ge $last.at + 5) { break }
+      if (((Get-Date) - $t).TotalSeconds -gt $last.at + 60) { throw "view: the mission did not reach $($last.at + 5) s in $([int]((Get-Date) - $t).TotalSeconds) s" }
+      if (-not $said) { $said = $true; Note "$($Rec.run) the mission itself sets the view '$($last.view)' at $($last.at) s: the cockpit is asked for 5 s after it" }
+      if (-not (Get-Process DCS -ErrorAction SilentlyContinue)) { throw 'DCS is gone during a wait' }; Assert-NotFrozen $Rec; Start-Sleep -Milliseconds 500
+    }
+  }
+  $Script:ViewWant = $v; $s = $null
+  foreach ($try in 1, 2) {
+    & $Send; $t = Get-Date
+    do { Start-Sleep -Milliseconds 500; $s = Get-ViewSeen 1 } while (((Get-Date) - $t).TotalSeconds -lt 2 -or ((-not $s -or $s.view -ne $v) -and ((Get-Date) - $t).TotalSeconds -lt 7))
+    if (-not $s) { Note "$($Rec.run) view '$v' not checked: no camera log"; $Script:ViewWant = ''; return }
+    if ($s.view -eq $v -or (Test-ViewByMission $s.model)) { break }
+    Note "$($Rec.run) view '$v' asked for, the camera is $($s.dist) m from the aircraft (try $try)"
+  }
+  $Rec['views'] = @(@($Rec['views']).Where({ $_ })) + @([ordered]@{ leg = $Script:Leg; want = $v; model = [Math]::Round($s.model, 1); dist = $s.dist; tries = $try })
+  if ($s.view -notin $v, 'map' -and -not (Test-ViewByMission $s.model)) { Stop-ForView $Rec $s 'after two tries' }
+  $Script:ViewLookAt = Get-Date
 }
 # noqv3b (2026-12-09, issue34 r5 "no module" arm): a flight without the DcsQvCull module writes no "perf:" / "xr: session"
 # line. Test-ModuleLog: the module log was written since this DCS start. Without it the awake check reads the session state
@@ -855,7 +1123,10 @@ function Get-AwakeState([datetime]$DcsStart, [datetime]$Since, [int]$PerfLines =
     $fps = @(Get-TapFps $TapLog $DcsStart $Since | ForEach-Object { $_.fps })
   }
   $last = @($fps | Select-Object -Last $PerfLines)
-  $minFps = $(if ($Script:MinFps) { $Script:MinFps } else { 20 })   # scenario key minFps (2026-11-30: dark room, single-frame traces)
+  # In the background the frame rate says nothing about the headset: DCS's frame thread stands 20 ms after every xrEndFrame while its window is hidden (about 25 fps; 0.4 ms with the window shown, in front or not),
+  # and the 20 s the mission spends on the map pulled two 20 s means to 9.7 and 9.4 (round 20261216-1618, aborted as asleep with the display on and the
+  # session FOCUSED). There the display and the session decide; a DCS that stands still is Assert-NotFrozen's.
+  $minFps = $(if ($Background) { 0 } elseif ($Script:MinFps) { $Script:MinFps } else { 20 })   # scenario key minFps (2026-11-30: dark room, single-frame traces)
   $fpsOk = $last.Count -ge 1 -and @($last | Where-Object { $_ -ge $minFps }).Count -ge 1      # at least one of the last N lines >= minFps
   $why = @(); if ($scr -ne 1) { $why += "display m_screen_state $scr" }
   if (-not $foc) { $why += $(if ($module) { 'session left FOCUSED' } elseif ($null -eq $f) { 'no OpenXR session state line in dcs.log' } else { 'session not FOCUSED (dcs.log)' }) }
@@ -1335,13 +1606,15 @@ function Do-Action([string]$RunDir, $Rec, $A) {
     'orbit' {   # validation-08 orbit (2026-11-25): a command for the rig extension orbit\rig_orbit.lua (loaded by the engine hook,
       # DCSC_RIG_EXT): <run>\orbit_cmd.txt written whole (tmp + move), seq counted per flight; DCS reads it every 0.1 s and
       # drives its own camera (no input, no focus). { cmd: { view, mode, az0, rate, el, dist, axis, axisEl }, label }
-      $seq = 1 + [int]$(if ($Rec['orbitSeq']) { $Rec['orbitSeq'] } else { 0 }); $Rec['orbitSeq'] = $seq
-      $lines = @("seq=$seq") + @($A.cmd.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" })
-      $tmp = Join-Path $RunDir 'orbit_cmd.tmp'; [IO.File]::WriteAllText($tmp, ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
-      Move-Item -LiteralPath $tmp -Destination (Join-Path $RunDir 'orbit_cmd.txt') -Force
-      $f = Join-Path $RunDir 'marks.tsv'; if (-not (Test-Path -LiteralPath $f)) { [IO.File]::WriteAllText($f, "time`tqpc`tlabel`n") }
-      [IO.File]::AppendAllText($f, ("{0}`t{1}`t{2}`n" -f (Get-Date).ToString('o'), [Diagnostics.Stopwatch]::GetTimestamp(), "orbit seq $seq $($A.label)"))
-      Note "$($Rec.run) orbit seq ${seq}: $($lines[1..($lines.Count - 1)] -join ' ') ($($A.label))"
+      Set-ViewChecked $Rec $A.cmd {
+        $seq = 1 + [int]$(if ($Rec['orbitSeq']) { $Rec['orbitSeq'] } else { 0 }); $Rec['orbitSeq'] = $seq
+        $lines = @("seq=$seq") + @($A.cmd.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" })
+        $tmp = Join-Path $RunDir 'orbit_cmd.tmp'; [IO.File]::WriteAllText($tmp, ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
+        Move-Item -LiteralPath $tmp -Destination (Join-Path $RunDir 'orbit_cmd.txt') -Force
+        $f = Join-Path $RunDir 'marks.tsv'; if (-not (Test-Path -LiteralPath $f)) { [IO.File]::WriteAllText($f, "time`tqpc`tlabel`n") }
+        [IO.File]::AppendAllText($f, ("{0}`t{1}`t{2}`n" -f (Get-Date).ToString('o'), [Diagnostics.Stopwatch]::GetTimestamp(), "orbit seq $seq $($A.label)"))
+        Note "$($Rec.run) orbit seq ${seq}: $($lines[1..($lines.Count - 1)] -join ' ') ($($A.label))"
+      }
     }
     'restart' {   # rig-next (final audit H 1.4b, 2026-12-07): the mission restarts in the same DCS session and the next
       # "leg" begins. { label, timeoutSec (90), view ('cockpit'; 'none' = no view command), awakeSec (30) }
@@ -1383,7 +1656,7 @@ function Do-Action([string]$RunDir, $Rec, $A) {
     'wait' {   # ground (2026-12-03): { seconds } a pause inside a sequential schedule (block durations that survive a
       # suite running longer than planned: the next actions keep their spacing instead of firing at once)
       $tw = [Diagnostics.Stopwatch]::StartNew()
-      while ($tw.Elapsed.TotalSeconds -lt [double]$A.seconds) { if (-not (Get-Process DCS -ErrorAction SilentlyContinue)) { throw 'DCS is gone during a wait' }; Assert-NotFrozen $Rec; Keep-DcsFront; Start-Sleep -Milliseconds 500 }   # I3; keepDcsFront every 5 s
+      while ($tw.Elapsed.TotalSeconds -lt [double]$A.seconds) { if (-not (Get-Process DCS -ErrorAction SilentlyContinue)) { throw 'DCS is gone during a wait' }; Assert-NotFrozen $Rec; Assert-View $Rec; Keep-DcsFront; Start-Sleep -Milliseconds 500 }   # I3; keepDcsFront every 5 s
     }
     'sidescript' {   # ground (2026-12-03): a measure-only script in the background (pwsh, below normal, hidden), output in the
       # run folder: { script, name, seconds, args: { Key: value } } -> pwsh -File <script> -Out <run>\<name> -Seconds <s> -Key value
@@ -1396,9 +1669,16 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       Note "$($Rec.run) side script $($A.name) started pid $($sp.Id) for $($A.seconds) s: $($A.script) -> $out"
     }
     'mark' {   # fv: a line in <run>\marks.tsv with the local time and the QPC (the capture layer's clock)
+      Assert-View $Rec -Now   # no window starts on a wrong view
       $f = Join-Path $RunDir 'marks.tsv'; if (-not (Test-Path -LiteralPath $f)) { [IO.File]::WriteAllText($f, "time`tqpc`tlabel`n") }
       [IO.File]::AppendAllText($f, ("{0}`t{1}`t{2}`n" -f (Get-Date).ToString('o'), [Diagnostics.Stopwatch]::GetTimestamp(), [string]$A.label))
       Note "$($Rec.run) mark: $($A.label)"
+    }
+    'startcheck' {   # TEST-METHOD #5: { item } at the end of two marks of 20 s ('check 1', 'check 2'), 2-3 min into the start: nobody at the PC, none
+      # of our compilers or tests running, then the 'watchdog' with start_check.py (DCS in front, the regime, each instrument read, the A/A). Wrong =
+      # the arm ends here, INVALID; fly-night-1215.ps1 flies it once more, then the next question.
+      $ui = [Rig.S]::UserIdleSec(); if ($ui -lt 40) { throw "watchdog ABORT (INVALID): start check: user input $([int]$ui) s ago" }
+      Do-Action $RunDir $Rec ([pscustomobject]@{ do = 'watchdog'; item = $A.item; reader = $A.reader; minFps = $A.minFps })
     }
     'watchdog' {   # r9c (pilot 2026-12-09: no long flight that ends with no result): the item's reader in --early mode on a
       # snapshot of the start so far: { reader: <readout_*.py>, item: <name>, minFps: <n>, plan: <path>, exportEtw: <etwcap.ps1> }.
@@ -1406,6 +1686,7 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       # small files + a mark "early-now" (closes the running block). Reader exit 3 = ABORT: the arm stops here (the cleanup
       # closes DCS), run.json error "watchdog ABORT (INVALID): <reason>", the read-out says INVALID (watchdog: ...). Any other
       # exit (0 OK, 4 a reader error, a missing python) lets the start go on, with a note. Measurement-only: nothing switched.
+      Assert-PcFree
       $ed = Join-Path $RunDir 'early'
       if (Test-Path -LiteralPath $ed) { Remove-Item -LiteralPath $ed -Recurse -Force -ErrorAction SilentlyContinue }
       New-Item -ItemType Directory -Force $ed | Out-Null
@@ -1442,7 +1723,13 @@ function Do-Action([string]$RunDir, $Rec, $A) {
       Write-Utf8 (Join-Path $ed 'early.txt') "exit $code`n$o`n"
       $Rec['watchdog'] = [ordered]@{ at = (Get-Date).ToString('o'); exit = $code; out = $o.Substring(0, [Math]::Min(600, $o.Length)) }
       Note "$($Rec.run) watchdog ($($A.item)): exit $code $o"
-      if ($code -eq 3) { $why = ($o -replace '(?s)^.*?EARLY ABORT:\s*', '') -split "`n" | Select-Object -First 1; throw "watchdog ABORT (INVALID): $why" }
+      if ($code -eq 3) {
+        $why = [string](($o -replace '(?s)^.*?EARLY ABORT:\s*', '') -split "`n" | Select-Object -First 1)
+        # 2026-12-16 (starthold): "endOn" = how a reason begins that is an answer, not a fault: the schedule ends here and DCS is closed the normal
+        # way (Stop-RigFlight), so the exit can be judged; run.json endedBy = the reason, no error. Without endOn, or for any other reason, as before.
+        if ($A.endOn -and $why.StartsWith([string]$A.endOn, [StringComparison]::Ordinal)) { $Rec['endedBy'] = $why.Trim(); Note "$($Rec.run) the schedule ends here, as planned: $why" }
+        else { throw "watchdog ABORT (INVALID): $why" }
+      }
     }
     'devini' {   # short3: one key of the developer ini (outside Saved Games; the module hot-reloads it): { path, section, key, value }
       Edit-IniFile ([string]$A.path) ([string]$A.section) ([pscustomobject]@{ ([string]$A.key) = [string]$A.value })
@@ -1507,13 +1794,14 @@ function Save-CpuOptLog([string]$RunDir, $Rec, [string]$By) {
   [IO.File]::WriteAllText((Join-Path $RunDir 'DcsCpuOpt.copy.json'), ([pscustomobject]$cpuMeta | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 }
 function Stop-RigFlight([string]$RunDir, $Rec, [string]$CopyDir) {
-  Stop-FgSampler; Stop-SafetySampler
+  Stop-FgSampler; Stop-SafetySampler; Stop-LoadSampler
   if ($Rec.autostartFlag) { Remove-Item -LiteralPath $Rec.autostartFlag -Force -ErrorAction SilentlyContinue }
   $t0 = [datetime]$Rec.started
   $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($p) { try { $null = $p.Handle } catch {} }   # 2026-12-09: open the handle before the exit, else ExitCode is empty
   if ($p) { $Rec['closeStarted'] = (Get-Date).ToString('o'); Note "$($Rec.run) closing DCS (rig close starts)" }   # 2026-12-09 (review 1, item 3): exitrule measures the hang from here, not from the last mark
-  if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { Note "$($Rec.run) DCS did not close in 90 s: killed"; $Rec['exitKilled'] = $true; $p | Stop-Process -Force -Confirm:$false; try { $p.WaitForExit(15000) | Out-Null } catch { } } else { $Rec['exitKilled'] = $false; Note "$($Rec.run) DCS closed normally" }
+  if ($p) { Request-DcsClose $p; if (-not $p.WaitForExit(90000)) { Note "$($Rec.run) DCS did not close in 90 s: killed"; $Rec['exitKilled'] = $true; $p | Stop-Process -Force -Confirm:$false; try { $p.WaitForExit(15000) | Out-Null } catch { } } else { $Rec['exitKilled'] = $false; Note "$($Rec.run) DCS closed normally" }
+  Stop-StallWatch   # only now: it also covers DCS's end
     # block 3 (2026-12-08): the exit code and the "killed" flag in run.json (exitcheck reads them)
     try { $Rec['exitCode'] = $p.ExitCode; Note "$($Rec.run) DCS exit code $($p.ExitCode)$(if ($Rec['exitKilled']) { ' (killed by the rig)' })" } catch { $Rec['exitCode'] = $null; Note "$($Rec.run) DCS exit code not readable ($($_.Exception.Message))" }
   } else { Note "$($Rec.run) DCS was not running at stop"; $Rec['stopError'] = 'not running at stop' }   # rig audit M2
@@ -1599,10 +1887,17 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
   $rec.keepForegroundSampler = $Script:KeepFg; $rec.allowFocus = $Script:AllowFocusArm
   # keepDcsFront: arm key, else scenario key, else -KeepDcsFront
   $Script:KeepFront = [bool]$(if ($null -ne $ArmDef.keepDcsFront) { $ArmDef.keepDcsFront } elseif ($null -ne $Sc.keepDcsFront) { $Sc.keepDcsFront } else { $KeepDcsFront })
+  # menuStart: arm key, else scenario key, else -MenuStart. menuUp: the menu stood free; menuLoadSent: the mission asked for (early.py, menu_start, reads them)
+  $rec.menuStart = [bool]$(if ($null -ne $ArmDef.menuStart) { $ArmDef.menuStart } elseif ($null -ne $Sc.menuStart) { $Sc.menuStart } else { $MenuStart })
+  $Script:D3D12End = ''; $Script:CleanEnd = $true; $rec.d3d12core = $null; $rec.startBefore = $Script:StartBefore
+  $Script:MenuFlag = $null; $rec.menuUp = $null; $rec.menuState = $null; $rec.menuPin = $null; $rec.menuLoadSent = $null
   $Script:FrontRestores = 0; $Script:FrontCheckAt = $null; $Script:CurRun = $RunName
-  $rec.keepDcsFront = $Script:KeepFront; $rec.fgShare = $null; $rec.frontRestores = 0
+  $Script:ShellAt = $null; $Script:ShellStops = 0; $Script:ShellSaid = $false
+  $rec.keepDcsFront = $Script:KeepFront; $rec.fgShare = $null; $rec.frontRestores = 0; $rec.frontGate = $null; $rec.shellHostStops = 0
+  if ($Background) { $Script:KeepFront = $false; $rec.keepDcsFront = $false; $rec.background = [ordered]@{ desktop = [Rig.D]::DesktopName(); need = $Sc.background; mute = $null } }
   $rec.rigExt = [string]$(if ($Sc.tapEnv) { $Sc.tapEnv.DCSC_RIG_EXT })   # rig-next: the restart action asks it for the restart key
   $Script:Leg = 1; $Script:LegFly = $null
+  $Script:ViewWant = ''; $Script:ViewFile = Join-Path $run 'orbit.tsv'; $Script:ViewLookAt = $null
   $save = { Write-Utf8 (Join-Path $run 'run.json') ($rec | ConvertTo-Json -Depth 6) }
   try {
     # profile = the user's backup draft + scenario overrides + arm overrides + the option
@@ -1676,6 +1971,7 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     elseif ($fov -and [string]$prof.frameGen -eq 'Nvidia' -and (-not $two -or $two.Matches[0].Groups[1].Value -eq '0')) { throw 'the option is on in the profile but the applied settings.cfg has no dcsvr_two_layers: the installed app did not write the mode (wrong version?)' }
     if (-not [IO.Path]::IsPathRooted([string]$Sc.mission) -and -not $MissionDir) { throw "mission '$($Sc.mission)': no mission folder (-MissionDir or DCSC_RIG_MISSIONS)" }
     $mission = if ([IO.Path]::IsPathRooted([string]$Sc.mission)) { [string]$Sc.mission } else { Join-Path $MissionDir ([string]$Sc.mission) }
+    $Script:ViewPlan = @($(try { Get-MissionViews $mission } catch { Note "$RunName the mission's own view changes could not be read: $($_.Exception.Message)" }))
     if (-not (Test-Path -LiteralPath $mission)) { throw "mission not found: $mission" }
     # claims audit 2026-12-08: the DCS visibility preset the numbers belong to (Saved Games\DCS\Config\options.lua, read only)
     $ol = Join-Path $SavedGamesDcs 'Config\options.lua'
@@ -1707,6 +2003,10 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     $rec.awake = [ordered]@{ ok = $aw.ok; screen = $aw.screen; focused = $aw.focused; fps = $aw.fps; why = $aw.why; source = $aw.source; afterSec = [Math]::Round(((Get-Date) - $flyAt).TotalSeconds, 1) }; & $save
     if (-not $aw.ok) { throw "headset not awake / session not FOCUSED $([Math]::Round(((Get-Date) - $flyAt).TotalSeconds)) s after FLY ($($aw.why); source: $($aw.source)): arm aborted before its measurements" }
     Note "$RunName awake: display on, session FOCUSED, $($aw.fps) fps (FLY+$($rec.awake.afterSec) s; source: $($aw.source))"
+    if ($Script:KeepFront) {
+      $fw = Wait-DcsFront; $rec.frontGate = $(if ($fw) { $fw } else { 'open' }); & $save
+      if ($fw) { throw "${fw}: arm aborted before its measurements" }
+    }
     # rig-next (final audit H 1.4b): the schedule in order of leg (default 1), then "at"; "at" counts from the FLY of
     # the action's leg ($Script:LegFly, moved by each 'restart'). Without restarts this is the old order and timing.
     foreach ($act in @($Sc.schedule | Sort-Object { [int]$(if ($_.leg) { $_.leg } else { 1 }) }, { [double]$_.at })) {
@@ -1719,11 +2019,15 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
       $Script:FrozenCheckAt = $null; Assert-NotFrozen $rec   # I3: a frozen DCS writes no perf line, so the fps rule above never fires
       Keep-DcsFront
       Note "$RunName $(if ($Script:Leg -gt 1) { "leg $($Script:Leg) " })FLY+$([Math]::Round(((Get-Date) - $Script:LegFly).TotalSeconds, 1)) s: $($act.do) $(($act | ConvertTo-Json -Compress))"
-      $ui = [Rig.S]::UserIdleSec(); if ($ui -lt 120) { Note "$RunName note: the user was active $([int]$ui) s ago (the arm goes on)" }
+      $ui = $(if ($Background) { 1e9 } else { [Rig.S]::UserIdleSec() }); if ($ui -lt 120) { Note "$RunName note: the user was active $([int]$ui) s ago (the arm goes on)" }
       Do-Action $run $rec $act
+      if ($rec['endedBy']) { break }
     }
     # rig-next: "seconds" = the LAST leg's length (= the flight's without restarts). Rig audit I3: watched for a frozen or gone DCS.
-    while ([double]$Sc.seconds - ((Get-Date) - $Script:LegFly).TotalSeconds -gt 0) {
+    # tailSec (TEST-METHOD #3, 2026-12-16): the schedule waits by itself, so nothing is flown for after its last step but this; "seconds" still
+    # bounds it. Without it (older scenarios) as before: starts with a restart flew on for minutes.
+    $tEnd = Get-Date; $tail = $(if ($null -ne $ArmDef.tailSec) { [double]$ArmDef.tailSec } else { 1e9 })
+    while (-not $rec['endedBy'] -and [double]$Sc.seconds - ((Get-Date) - $Script:LegFly).TotalSeconds -gt 0 -and ((Get-Date) - $tEnd).TotalSeconds -lt $tail) {
       if (-not (Get-Process DCS -ErrorAction SilentlyContinue)) { break }   # Stop-RigFlight records 'not running at stop'
       Assert-NotFrozen $rec; Keep-DcsFront; Start-Sleep -Milliseconds 500
     }
@@ -1759,13 +2063,20 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
     if ($Script:EngineDevIni -and -not (Test-Path -LiteralPath (Join-Path $run 'engine-ini-end.ini'))) { Copy-Item -LiteralPath $Script:EngineDevIni -Destination (Join-Path $run 'engine-ini-end.ini') -Force -ErrorAction SilentlyContinue }
     $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($p -and -not $rec['closeStarted']) { $rec['closeStarted'] = (Get-Date).ToString('o') }   # rev11 (2026-12-10): the cleanup close start too (readers: rig_close_start), unless Stop-RigFlight stamped it
-    if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { $p | Stop-Process -Force -Confirm:$false; $rec['cleanupKilled'] = $true }; Start-Sleep 8; Note "$RunName DCS closed in the cleanup" }
+    if ($p) { Request-DcsClose $p; if (-not $p.WaitForExit(90000)) { $p | Stop-Process -Force -Confirm:$false; $rec['cleanupKilled'] = $true; $Script:CleanEnd = $false }; Start-Sleep 8; Note "$RunName DCS closed in the cleanup" }
     # rig audit M2: the safety sampler's VRAM guard closed DCS (live-logs\vram-guard.txt): an error field in run.json
     $vg = Join-Path $run 'live-logs\vram-guard.txt'
     if ((Test-Path -LiteralPath $vg) -and (Select-String -LiteralPath $vg -Pattern 'VRAM guard: DCS pid \d+: window close' -Quiet)) {
       $rec['stopError'] = 'vram guard closed'; Note "$RunName DCS was closed by the VRAM guard ($vg)"
       if (-not $rec['error']) { $rec['error'] = 'DCS closed by the VRAM guard'; $Script:Failed.Add("${RunName}: DCS closed by the VRAM guard") }
     }
+    $bs = Join-Path $run 'live-logs\background-stop.txt'
+    if ($Background -and (Test-Path -LiteralPath $bs)) {
+      $was = $rec['error']; $rec['error'] = "background: $((Get-Content -LiteralPath $bs -TotalCount 1) -replace '^\S+ ')"; $rec['stopError'] = $rec['error']; if ($was) { $rec['errorAfterStop'] = $was }
+      Note "$RunName $($rec['error']) ($bs)"; $Script:Failed.Add("${RunName}: $($rec['error'])")
+    }
+    if ($Background -and $Script:MuteJob) { $Script:MuteJob | Wait-Job -Timeout 10 | Out-Null; $Script:MuteJob | Remove-Job -Force -ErrorAction SilentlyContinue; $Script:MuteJob = $null; Note "$RunName DCS's sound: $($Script:Mute.said)" }
+    if ($rec.menuStart -and $rec.started) { try { Clear-MenuStart $run } catch { Note "${RunName} WARNING: menu start not cleared: $_"; $Script:Failed.Add("${RunName}: menu start not cleared: $_") } }   # before the next start and the restore
     # abort-log (2026-12-03): an aborted arm skips Stop-RigFlight, so its module log was never copied and the next
     # flight overwrote it. Kept here when this arm started DCS and the logs were written after that start.
     try {
@@ -1807,11 +2118,11 @@ function Flight([string]$RunName, $ScBase, $ArmDef, [bool]$Option) {
       try { [IO.File]::WriteAllBytes($Script:CheekyIniRestore[0], [byte[]]$Script:CheekyIniRestore[1]); Note "$RunName deployed Cheeky ini written back" } catch { Note "$RunName WARNING: deployed Cheeky ini not written back: $_ (the next apply rewrites it)" }
       $Script:CheekyIniRestore = $null
     }
-    [Rig.W]::ClipCursor([IntPtr]::Zero) | Out-Null
-    Stop-FgSampler; Stop-SafetySampler
+    if (-not $Background) { [Rig.W]::ClipCursor([IntPtr]::Zero) | Out-Null }
+    Stop-FgSampler; Stop-SafetySampler; Stop-LoadSampler; Stop-StallWatch
     # keepDcsFront / I4: the share of foreground samples after FLY with DCS in front (every arm, the option on or off)
     try { if ($rec.fly) { $rec.fgShare = Get-FgShare (Join-Path $run 'foreground.tsv') ([datetime]$rec.fly); Note "$RunName DCS in front for $(if ($null -ne $rec.fgShare) { "$([Math]::Round(100 * $rec.fgShare, 1)) %" } else { 'n/a' }) of the flight's foreground samples$(if ($Script:KeepFront) { "; foreground restored $($Script:FrontRestores) time(s)" })" } } catch { Note "$RunName fgShare not computed: $_" }
-    $rec.frontRestores = $Script:FrontRestores; $Script:KeepFront = $false
+    $rec.frontRestores = $Script:FrontRestores; $rec.shellHostStops = $Script:ShellStops; $Script:KeepFront = $false
     & $save
   }
 }
@@ -1878,6 +2189,20 @@ foreach ($ad in @($sc.arms | Where-Object { $_ -and (-not $FlyArms -or $_.name -
   elseif (-not (Select-String -LiteralPath $ext -Pattern "c.restart == '1'" -SimpleMatch -Quiet)) { Write-Host "arm $($ad.name): the rig extension $ext has no restart key: the restart goes through once=iCommandMissionRestart (use rig_orbit.next.lua for the cleared state and the leg column)" }
   Write-Host "arm $($ad.name): $($rs.Count) mission restart(s), $maxLeg legs; about +25 s per restart; 'seconds' = the last leg's length"
 }
+# menuStart: the arms that fly and start from the main menu
+$menuArms = @($(if (@($sc.arms | Where-Object { $_ }).Count) { $sc.arms | Where-Object { $_ -and $(if ($FlyArms) { $_.name -in $FlyArms } else { $_.name -eq $armDef.name }) } } else { $armDef }) | Where-Object { [bool]$(if ($null -ne $_.menuStart) { $_.menuStart } elseif ($null -ne $sc.menuStart) { $sc.menuStart } else { $MenuStart }) })
+if ($menuArms.Count) {
+  $miss = @($(if (Test-Path -LiteralPath $MenuLib) { Test-MenuFiles $MenuSrc } else { 'menu-start.ps1' }))
+  if ($miss.Count) { $problems += "menuStart: missing in ${MenuSrc}: $($miss -join ', ') (copy tools\live\rig\menu_start next to this runner)" }
+  if ($ClickFly) { $problems += 'menuStart needs the rig autostart, not -ClickFly' }
+  if (-not (Test-Path -LiteralPath (Join-Path $SavedGamesDcs 'Config\options.lua'))) { $problems += "menuStart: no Config\options.lua in $SavedGamesDcs" }
+  Write-Host "start from DCS's main menu (no --mission): arm $($menuArms.name -join ', '); about +1 min each; a small plugin folder in $SavedGamesDcs\Mods\tech while DCS runs"
+}
+if ($Background) {
+  foreach ($w in @(Get-BackgroundBar $sc $FlyArms $InputActions)) { $problems += "background: $w" }
+  if ($AllowInput -or $ClickFly -or $Prep) { $problems += 'background: not with -AllowInput, -ClickFly or -Prep' }
+  Write-Host "background flight: on the desktop $OwnDesktop, no key, no mouse, no picture; stop file $BusyFlag"
+}
 if ($problems.Count) { $problems | ForEach-Object { Write-Host "PROBLEM: $_" }; if (-not $DryRun) { throw 'not started' } }
 if ($DryRun) { Write-Host 'dry run: nothing applied, nothing started'; return }
 
@@ -1899,7 +2224,7 @@ try {
     Write-Host "a build or test is running ($(($bz | Sort-Object -Unique) -join ' ')): waiting"; Start-Sleep 20
   }
   [IO.Directory]::CreateDirectory((Split-Path $Lock -Parent)) | Out-Null      # a fresh clone or a worktree has no artifacts\.lane yet
-Set-Content -LiteralPath $Lock -Value "rig scenario $($sc.name) (live flight, run-scenario.ps1), started $(Get-Date -Format HH:mm), expected $([int](($options.Count * $(if ($FlyArms) { $FlyArms.Count } else { 1 }) * ([double]$sc.seconds + 150 + 25 * @($sc.schedule | Where-Object { $_.do -eq 'restart' }).Count) + 240) / 60) + 1) minutes"; $lockMine = $true
+Set-Content -LiteralPath $Lock -Value "rig scenario $($sc.name) (live flight, run-scenario.ps1), started $(Get-Date -Format HH:mm), expected $([int](($options.Count * $(if ($FlyArms) { $FlyArms.Count } else { 1 }) * ([double]$sc.seconds + 150 + 25 * @($sc.schedule | Where-Object { $_.do -eq 'restart' }).Count) + 240) / 60) + 1 + $menuArms.Count) minutes"; $lockMine = $true
   Note "==== scenario $($sc.name), arm $($armDef.name), flights $($options.Count); quiet lock held"
   foreach ($n in $StateFiles) { $to = Join-Path $snapshot $n; [IO.Directory]::CreateDirectory((Split-Path $to -Parent)) | Out-Null; Copy-Item -LiteralPath (Join-Path $State $n) -Destination $to -Force }
   foreach ($n in $StateFiles) { if ((Sha (Join-Path $State $n)) -ne (Sha (Join-Path $Backup $n))) { Note "note: $n already differs from user-state-backup before this run (the profile used is the BACKUP draft)" } }
@@ -1927,13 +2252,24 @@ Set-Content -LiteralPath $Lock -Value "rig scenario $($sc.name) (live flight, ru
     if (Test-Path -LiteralPath $BusyFlag) { Note "stopped: pilot busy ($BusyFlag) before arm $($ad.name)"; $Script:Failed.Add("pilot busy: arm $($ad.name) and later not flown"); break }
     $opts = @($(if ($null -ne $ad.options) { @($ad.options | ForEach-Object { [bool]$_ }) } else { $options }))
     $Script:OptionAB = [bool]$Both -or [bool]$Twin -or (($opts -contains $true) -and ($opts -contains $false))   # vram-tools: fgMode default 'option' only for an A/B of the option
-    foreach ($opt in $opts) { Flight ("{0}_{1}_{2}_{3}" -f $sc.name, $ad.name, $stamp, $(if ($opt) { 'on' } else { 'off' })) $sc $ad $opt } }
+    foreach ($opt in $opts) {
+      $nf = $Script:Failed.Count; $nm = "{0}_{1}_{2}_{3}" -f $sc.name, $ad.name, $stamp, $(if ($opt) { 'on' } else { 'off' }); Flight $nm $sc $ad $opt
+      if (Test-D3D12Again $Script:D3D12End $Script:D3D12Used $nf $Script:Failed ($Script:CleanEnd -and -not (Get-Process DCS -ErrorAction SilentlyContinue)) -and -not (Test-Path -LiteralPath $BusyFlag)) {
+        $Script:D3D12Used = $true; $Script:StartBefore = [ordered]@{ run = $nm; error = $Script:D3D12End }
+        $Script:Failed.RemoveAt($Script:Failed.Count - 1)
+        Note "START REPEATED (the one time this run may): $nm was an $($Script:D3D12End). Its folder stays as it is."
+        while ((Get-Date -Format 'MMdd-HHmm') -eq $stamp) { Start-Sleep 1 }      # a folder of its own, the newer one for the readers
+        Flight ("{0}_{1}_{2}_{3}" -f $sc.name, $ad.name, (Get-Date -Format 'MMdd-HHmm'), $(if ($opt) { 'on' } else { 'off' })) $sc $ad $opt
+        $Script:StartBefore = $null
+      }
+    } }
 } catch { Note "run FAILED: $_"; $Script:Failed.Add("run: $_") }
 finally {
   $p = Get-Process DCS -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($p) { try { $null = $p.Handle } catch {} }   # 2026-12-09: open the handle before the exit, else ExitCode is empty
-  if ($p) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(90000)) { $p | Stop-Process -Force -Confirm:$false }; Start-Sleep 8; Note 'DCS closed in the final cleanup' }
-  [Rig.W]::ClipCursor([IntPtr]::Zero) | Out-Null
+  if ($p) { Request-DcsClose $p; if (-not $p.WaitForExit(90000)) { $p | Stop-Process -Force -Confirm:$false }; Start-Sleep 8; Note 'DCS closed in the final cleanup' }
+  if (-not $Background) { [Rig.W]::ClipCursor([IntPtr]::Zero) | Out-Null }
+  if ((Get-Command Get-MenuDir -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath (Get-MenuDir $SavedGamesDcs))) { try { Clear-MenuStart '' } catch { Note "menu start not cleared: $_"; $Script:Failed.Add("menu start not cleared: $_") } }   # also one left by a run that was killed
   $t0 = Get-Date; while ((Get-Process DcsVr.Cli -ErrorAction SilentlyContinue) -and ((Get-Date) - $t0).TotalSeconds -lt 90) { Start-Sleep 2 }
   try { Restore-Stock } catch { Note "restore FAILED: $_ (open DCS Control and use Restore)"; $Script:Failed.Add("restore: $_") }
   # The screen-off key goes back to what it was before -Prep set it to 0 (not to a fixed value); a run that did not
@@ -1953,6 +2289,7 @@ finally {
   Note "installed: $instVer; baseline: $((Applied).State); processes: $((Get-Process DCS, PimaxClient, DcsVr.Cli -ErrorAction SilentlyContinue | ForEach-Object Name) -join ' ')"
   if ($lockMine -and (Test-Path -LiteralPath $Lock)) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false; Note 'quiet lock removed' }
 }
+if ($Script:D3D12Used) { Write-Host 'START REPEATED once in this run: D3D12Core.dll outside 7FF... (see steps.log)' }
 # A failed flight or run is not swallowed: everything above was still cleaned up, and the caller gets the result.
 if ($Script:Failed.Count) { Write-Host "RUN FAILED ($($Script:Failed.Count)):"; $Script:Failed | ForEach-Object { Write-Host "  $_" }; exit 1 }
 exit 0

@@ -47,6 +47,31 @@
 #define DCSQV_COMMIT "unstamped"
 #endif
 
+// What [RtMeasure] EmptyItemsSkip (empty_item_skip.h, included later) needs of these hooks.
+namespace eiskip {
+std::atomic<bool> g_quiet{false};  // no captures, no proof jobs, MetaMaterial_Instancer2's slot given free
+std::atomic<bool> g_watch{false};  // price what these hooks do at an upload and a dispatch
+std::atomic<uint64_t> g_watchTicks{0};
+std::atomic<uint64_t> g_watchOut{0};  // ticks inside a watched hook that are the measurement's own: a frame's end, the read-backs
+struct Watch {
+  const uint64_t t = g_watch.load(std::memory_order_relaxed) ? __rdtsc() : 0, out = g_watchOut.load(std::memory_order_relaxed);
+  ~Watch() {
+    if (!t) return;
+    const uint64_t all = __rdtsc() - t, own = g_watchOut.load(std::memory_order_relaxed) - out;
+    if (all > own) g_watchTicks.fetch_add(all - own, std::memory_order_relaxed);
+  }
+};
+}  // namespace eiskip
+#include "empty_item_guard.h"  // is what the proof read still what DCS's culling reads?
+namespace eiskip {
+void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& in, int layout);
+std::atomic<int> g_passIx{-1};     // rt_measure.h pass index of the pass that runs (vb_spread.h PassBegin), while g_quiet
+void Producer(eilist::Why why);    // of a later producer of the chain: not kOk = its items are DCS's
+void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb);
+void Sub(ID3D11Buffer* t1);
+bool ChainOpen();                  // from a chain's start to the frame's last terrain call, while its items may be left out: every kernel is looked at
+}  // namespace eiskip
+
 namespace eolive {
 
 using Ctx = ID3D11DeviceContext;
@@ -84,6 +109,9 @@ struct Copy {  // one staging copy
 };
 uint64_t g_staging = 0;  // staging bytes held (render thread)
 constexpr uint64_t kStagingBudget = 600ull << 20;
+// EmptyItemsCount: the list of a producer without blocks, whole up to here. The ground details' had 7,138,912 bytes (flight 20261216-2105); 1 MiB cut it.
+// A longer one is recorded cut, and the offline count then proves nothing for that chain.
+constexpr UINT kAuxListMax = 16u << 20;
 inline uint64_t StagingBytes() { return g_staging; }
 std::atomic<uint64_t> c_copyFail{0};
 
@@ -264,6 +292,8 @@ struct Prod {
   Copy t8a;                  // aux with 4-byte t8 / t9: its t8 (<= 4 MB)
   Copy x0, x1, x2, x6, xcb1;  // E8 dump only: the Parse's other inputs (t0, t1, t2, t6, cb1)
   Copy c8cap;                 // the Parse's t8 at its dispatch (blocks: position, count), whole
+  Copy a7, acb0;              // EmptyItemsCount only: an aux producer's own object list (t7, up to kAuxListMax) and cb0
+  UINT a7stride = 0;
   bool sameT7 = false;       // aux: its t7 is the chain's instance buffer (the Parse's)
   const void* obj = nullptr; // the dispatched object (Parse: the fast proof learns its layout from the oracle)
   MirP m3, m4, m8, mSub;     // its tables (addsubobjects: mSub)
@@ -286,7 +316,11 @@ struct Cap {
   Copy sumsFinal, mainBuf, args;
   std::vector<DrawRec> draws;
   UINT argsCap = 0;
-  int chainIx = -1;
+  int chainIx = -1, chains = 0;  // the chain's place in its frame, and the chains of the frame before
+  uint64_t frame = 0;
+  uint32_t dayMs = 0;    // local time of day, against the rig's marks
+  bool odd = true;       // its frame had not g_frameChains chains, or is not over
+  std::vector<int32_t> open;  // types of objects uploaded, but not seen dispatched, before its first draw (empty_item_guard.h Open)
   bool foreign = false;  // another kernel wrote the chain's mainBuffer before its first draw (levers audit E4)
   FastP fastJob;         // the chain's fast proof (E10): compared with the oracle's
   std::vector<ItemRec> items;  // E9: the chain's MetaMaterial_Instancer2 items
@@ -306,6 +340,11 @@ std::atomic<uint64_t> c_stale{0}, c_chains{0}, c_starts{0}, c_noDraws{0}, c_fetc
 std::atomic<uint64_t> c_seenAux{0}, c_seenAsub{0}, c_dups{0};  // seen by kind (Parse with blocks = c_chains); repeats
 std::atomic<uint64_t> c_argsOob{0}, c_missionResets{0}, c_otherInChain{0}, c_foreign{0};
 std::atomic<bool> g_missionReq{false};     // a mission event: the render thread lets go of DCS's objects (levers audit E11)
+constexpr int kCountChains = 64;
+int g_frameChains = 9;               // EmptyItemsCount: the culling chains of a whole frame (all 192 recordings of 2026-12-16 and 17); the tests have 1
+std::atomic<uint32_t> g_countNoDraw[kCountChains]{};  // EmptyItemsCount: captures of a chain that drew nothing, by its place in the frame
+std::atomic<uint64_t> g_countFrom{0};     // ... only captures of later frames are recorded
+std::atomic<bool> g_countOn{false};       // EmptyItemsCount: the aux producers' own inputs are copied too
 std::atomic<bool> g_dumpExtra{false};      // E8 dump: the render thread copies the Parse's other inputs too
 std::atomic<bool> g_upWithdrawReq{false};  // the oracle went off: the render thread takes the upload capture out
 // the previous observed dispatch: one D3D dispatch can reach the observer twice (chain_fast.h's identification probe hook
@@ -558,6 +597,7 @@ void EndCapture() {
     Cap& e = g_cap[g_cur];
     if (e.draws.empty()) {
       c_noDraws.fetch_add(1, std::memory_order_relaxed);
+      if (g_countOn.load(std::memory_order_relaxed) && e.chainIx >= 0 && e.chainIx < kCountChains) g_countNoDraw[e.chainIx].fetch_add(1, std::memory_order_relaxed);
       Discard(e);
     } else e.state = 2, e.waits = 0;
   }
@@ -608,6 +648,8 @@ double g_tscHz = 0;
 void ObsUpload(Ctx*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) {
   using namespace fastp;
   if (!On() || !r || !p) return;
+  const eiskip::Watch watch;
+  eiguard::Direct(r);
   if (eskiplive::g_v2.load(std::memory_order_relaxed)) return;  // v2: the write watch sees these (V2OnWrite)
   Shadow* s = r == g_list.buf ? &g_list : r == g_cb10.buf ? &g_cb10 : r == g_cb11.buf ? &g_cb11 : nullptr;
   if (!s) {  // levers audit E2: DCS writing a table we mirror, or the instance buffer
@@ -731,6 +773,7 @@ FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceV
   if (g_cb11.buf != cb[1]) g_cb11 = Shadow{}, g_cb11.buf = cb[1];
   const bool fresh = g_list.seq > g_parseSeq;
   g_parseSeq = g_upSeq;
+  const bool quiet = eiskip::g_quiet.load(std::memory_order_relaxed);
   // EmptySkip: arm this chain from its CPU inputs (a region proof of an earlier chain of the same cascade)
   const bool v2 = eskiplive::g_v2.load(std::memory_order_relaxed);
   bool v2In = false;  // v2: the list, b10, b11 shadows are DCS's current bytes
@@ -754,7 +797,7 @@ FastP FastOnParse(Ctx* c, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceV
   const int skipCascade = eskiplive::g_on.load(std::memory_order_relaxed)
                               ? eskiplive::Cascade(eskiplive::g_pass.load(std::memory_order_relaxed)) : -1;
   FastP j;
-  if (g_alive.load(std::memory_order_relaxed) && (captured || g_frame % kFastEvery == 0)) {
+  if (g_alive.load(std::memory_order_relaxed) && !quiet && (captured || g_frame % kFastEvery == 0)) {
     j = std::make_shared<FastJob>();
     j->id = ++g_jobIds;
     j->tDisp = __rdtsc();
@@ -1117,9 +1160,52 @@ void ItemsUninstall() {
   g_state = 0;
 }
 
+// EmptyItemsSkip's guard looks at each producer before it runs (empty_item_guard.h), also while the recordings are made.
+void GuardProducer(Ctx* c, uint8_t k, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceView* const* sr, ID3D11UnorderedAccessView* const* u) {
+  ID3D11Buffer *b[10] = {}, *cb[2] = {};
+  const auto first = [&](int i) -> UINT {
+    D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
+    if (sr[i]) sr[i]->GetDesc(&vd);
+    return vd.ViewDimension == D3D11_SRV_DIMENSION_BUFFER ? vd.Buffer.FirstElement : vd.ViewDimension == D3D11_SRV_DIMENSION_BUFFEREX ? vd.BufferEx.FirstElement : 0;
+  };
+  const auto whole = [&](int i) { return first(i) ? nullptr : BufOf(sr[i]); };  // a view that starts later reads other elements: taken as none
+  if (k == kAsub) b[1] = whole(1);
+  else {
+    for (int i : {3, 4, 7, 8, 9})
+      if (k == kParseBlocks || i != 8) b[i] = k == kParseAux && i == 7 ? BufOf(sr[i]) : whole(i);
+    c->CSGetConstantBuffers(10, 2, cb);
+  }
+  if (k == kAsub) eiskip::Sub(b[1]);
+  else if (k == kParseAux) eiskip::Aux(x, Stride(sr[7]), first(7), b[3], b[4], b[7], cb);
+  else {
+    int layout = -1;
+    AcquireSRWLockShared(&fastp::g_varLock);
+    if (auto it = fastp::g_varOf.find(cs); it != fastp::g_varOf.end()) layout = it->second;
+    ReleaseSRWLockShared(&fastp::g_varLock);
+    ID3D11Buffer* main = BufOf(u[1]);
+    eiguard::OnParse(g_frame, x, b[3], b[4], b[7], b[8], b[9], cb, main, [&](const eiguard::Chain& in) { eiskip::ChainStarts(c, in, layout); });
+    Rel(main);
+  }
+  for (ID3D11Buffer* p : b) Rel(p);
+  for (ID3D11Buffer* p : cb) Rel(p);
+}
+// A kernel of none of the known kinds, between a chain's start and the frame's last terrain call: does it write the chain's records?
+void GuardOther(Ctx* c) {
+  ID3D11UnorderedAccessView* uu[8] = {};
+  c->CSGetUnorderedAccessViews(0, 8, uu);
+  bool hit = false;
+  for (auto* v : uu) {
+    ID3D11Buffer* b = BufOf(v);
+    hit = hit || (b && b == eiguard::g_main);
+    Rel(b), Rel(v);
+  }
+  if (hit) eiskip::Producer(eilist::kProducer);
+}
+
 void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   (void)y, (void)z;  // addsubobjects is dispatched (n, 128, 1): no filter on Y / Z
   if (!On()) return;
+  const eiskip::Watch watch;
   // the object actually bound: chain_fast.h's CSSetShader hook can miss binds (d3d11's table toggles)
   ID3D11ComputeShader* cs = nullptr;
   c->CSGetShader(&cs, nullptr, nullptr);
@@ -1130,7 +1216,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
       if (trace::E* te = trace::Add(trace::kEvDisp)) te->hinted = hinted, te->x = x, te->y = y, te->z = z;
     return;
   }
-  const uint64_t epoch = g_bindEpoch + asubg::g_setterCalls.load(std::memory_order_relaxed);
+  const uint64_t epoch = g_bindEpoch + asubg::g_setterCalls.load(std::memory_order_relaxed) + eiguard::g_writes.load(std::memory_order_relaxed);
   trace::E* te = trace::Rec() ? trace::Add(trace::kEvDisp) : nullptr;
   if (te) {
     te->cs = cs, te->hinted = hinted, te->x = x, te->y = y, te->z = z;
@@ -1152,6 +1238,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   } else fam = it->second;
   if (te) te->fam = fam;
   if (fam != kParseFamily && fam != kAsub) {
+    if (eiskip::ChainOpen()) GuardOther(c);
     // levers audit E4: inside the captured chain (before its first draw) any other kernel the hook sees that binds the
     // chain's mainBuffer as a UAV writes into it: the chain is not of the known shape and proves nothing
     if (g_cur >= 0 && g_cap[g_cur].state == 1 && g_cap[g_cur].draws.empty() && g_mainUav) {
@@ -1180,6 +1267,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
   if (fam == kParseFamily) k = (Stride(sr[7]) == 32 && Stride(sr[8]) == 20 && Stride(sr[9]) == 4) ? kParseBlocks : kParseAux;
   if (k == kParseAux) c_seenAux.fetch_add(1, std::memory_order_relaxed), eskiplive::OnAux();
   if (k == kAsub) c_seenAsub.fetch_add(1, std::memory_order_relaxed), c_totAsub.fetch_add(1, std::memory_order_relaxed);
+  if (eiguard::g_live.load(std::memory_order_relaxed) || eiskip::g_quiet.load(std::memory_order_relaxed)) GuardProducer(c, k, cs, x, sr, u);
   if (k == kParseBlocks) {  // a new chain
     c_chains.fetch_add(1, std::memory_order_relaxed);
     c_totChains.fetch_add(1, std::memory_order_relaxed);
@@ -1192,15 +1280,23 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
           g_cur = i;
           break;
         }
-      if (g_cur < 0) c_lost.fetch_add(1, std::memory_order_relaxed);
+      if (g_cur < 0) {
+        c_lost.fetch_add(1, std::memory_order_relaxed);
+        // no free slot: the same chain again next time, or a steady loss would always hit the same chains
+        if (g_countOn.load(std::memory_order_relaxed) && g_samples) --g_samples;
+      }
       else {
         Cap& e = g_cap[g_cur];
         e.state = 1;
         e.n = 0;
         e.draws.clear();
         e.mainBuf.p = e.sumsFinal.p = e.args.p = nullptr;
-        e.chainIx = ix;
-        e.foreign = false;
+        e.chainIx = ix, e.chains = g_chainsLast, e.frame = g_frame;
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        e.dayMs = ((st.wHour * 60u + st.wMinute) * 60u + st.wSecond) * 1000u + st.wMilliseconds;
+        e.foreign = false, e.odd = true;
+        e.open.clear();
         e.items.clear();
       }
     }
@@ -1220,7 +1316,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
     if (e.n == e.prods.size()) e.prods.emplace_back();
     Prod& p = e.prods[e.n++];
     p.kind = k, p.x = x, p.obj = cs;
-    for (Copy* q : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap})
+    for (Copy* q : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap, &p.a7, &p.acb0})
       q->p = nullptr, q->used = false;
     p.m3 = p.m4 = p.m8 = p.mSub = nullptr;
     p.bc = nullptr;
@@ -1274,6 +1370,25 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
       ID3D11Buffer* b8 = BufOf(sr[8]);
       ID3D11Buffer* b9 = BufOf(sr[9]);
       p.sameT7 = b7 && g_bc && g_bc->buf == b7;
+      if (g_countOn.load(std::memory_order_relaxed)) {
+        ID3D11Buffer* c0 = nullptr;
+        c->CSGetConstantBuffers(0, 1, &c0);
+        p.a7stride = Stride(sr[7]);
+        // a list not read from its first element, or other tables than the Parse's: no proof is made from it (stride 0)
+        D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
+        if (sr[7]) sr[7]->GetDesc(&vd);
+        const UINT first = vd.ViewDimension == D3D11_SRV_DIMENSION_BUFFER ? vd.Buffer.FirstElement : vd.ViewDimension == D3D11_SRV_DIMENSION_BUFFEREX ? vd.BufferEx.FirstElement : 0;
+        ID3D11Buffer *a3 = BufOf(sr[3]), *a4 = BufOf(sr[4]);
+        const Prod& par = e.prods[0];
+        if (first || !par.m3 || !par.m4 || par.m3->buf != a3 || par.m4->buf != a4) p.a7stride = 0;
+        Rel(a3), Rel(a4);
+        ID3D11Buffer* kk[2] = {};
+        c->CSGetConstantBuffers(10, 2, kk);
+        CopyOut(c, d, kk[0], 0, p.cb10), CopyOut(c, d, kk[1], 0, p.cb11);
+        Rel(kk[0]), Rel(kk[1]);
+        CopyOut(c, d, b7, kAuxListMax, p.a7), CopyOut(c, d, c0, 0, p.acb0);
+        Rel(c0);
+      }
       if (Stride(sr[8]) == 4 && Stride(sr[9]) == 4) {
         ID3D11Buffer* cb[12] = {};
         c->CSGetConstantBuffers(0, 12, cb);
@@ -1298,6 +1413,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
 }
 bool ObsWants(ID3D11ComputeShader* cs) {
   if (!On() || !cs) return false;
+  if (eiskip::ChainOpen() || (g_countOn.load(std::memory_order_relaxed) && g_cur >= 0 && g_cap[g_cur].state == 1)) return true;  // also one known as none of the chain's: what does it write?
   auto it = g_kind.find(cs);
   return it == g_kind.end() || it->second != kOther;  // unseen objects: their first dispatch classifies them
 }
@@ -1363,6 +1479,7 @@ void OnDraw(Ctx* c, ID3D11Device* d, ID3D11Buffer* args, UINT off, int pass, uin
       g_cur = -1;
       return;
     }
+    if (g_countOn.load(std::memory_order_relaxed) && eiguard::g_live.load(std::memory_order_relaxed)) e.open = eiguard::Open();
     e.argsCap = cap, e.args.bytes = cap * 32, e.args.used = true;
   }
   if (e.draws.size() >= e.argsCap) {
@@ -1384,7 +1501,7 @@ template <class F>
 inline void ForCopies(Cap& e, F f) {
   for (size_t i = 0; i < e.n && i < e.prods.size(); ++i) {
     Prod& p = e.prods[i];
-    for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap})
+    for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap, &p.a7, &p.acb0})
       if (k->used) f(*k);
   }
   f(e.mainBuf), f(e.sumsFinal), f(e.args);
@@ -1465,11 +1582,26 @@ void IssueFetch(Ctx* c, ID3D11Device* d) {
   c_fetchBlocks.fetch_add(g_fetch.reqs.size(), std::memory_order_relaxed);
 }
 
+// EmptyItemsCount starts a folder (empty_count.h): from here on writes are seen, and all that is recorded comes from copies made after this.
+void WatchBegin(uint64_t frame, uint32_t gen) {
+  if (g_cur >= 0 && g_cap[g_cur].state == 1) Discard(g_cap[g_cur]);
+  g_cur = -1;
+  Rel(g_mainUav), g_mainUav = nullptr;
+  Rel(g_sumsBuf), g_sumsBuf = nullptr;
+  if (g_bc) Rel(g_bc->buf), g_bc->buf = nullptr, g_bc = nullptr;
+  for (auto& m : g_mirs) Rel(m->buf), m->buf = nullptr;
+  g_mirs.clear();
+  fastp::g_subMir = nullptr, fastp::g_chainJob = nullptr;
+  eskiplive::BumpData();
+  g_countFrom = frame;
+  eiguard::Begin(gen);
+}
 // Every top-level pass begin (vb_spread.h FrameStep, render thread).
 // A mission event (render thread, next FrameStep): every reference on DCS's objects goes (instance buffer, mirrored
 // tables, classified shader objects); the capture in progress is dropped. Jobs already with the worker keep their bytes.
 void MissionReset() {
   c_missionResets.fetch_add(1, std::memory_order_relaxed);
+  eiguard::Mission();
   eskiplive::BumpData(), eskiplive::ForgetMap();  // EmptySkip: new managers, new tables
   if (g_cur >= 0 && g_cap[g_cur].state == 1) Discard(g_cap[g_cur]);
   g_cur = -1;
@@ -1499,6 +1631,7 @@ inline void NoteMissionEvent() { g_missionReq.store(true, std::memory_order_rele
 void FrameStep(Ctx* c, uint64_t frame) {
   itemt::g_rtTid = GetCurrentThreadId();
   if (g_missionReq.exchange(false, std::memory_order_acq_rel)) MissionReset();
+  if (const uint32_t want = eiguard::g_req.load(std::memory_order_acquire); want && want != eiguard::g_gen.load(std::memory_order_relaxed)) WatchBegin(frame, want);
   // EmptySkip2: the write watch (in, checked), the read-backs judged, this frame's staging slot
   if (!eswatch::g_onWrite) eswatch::g_onWrite = &V2OnWrite, eswatch::g_onGap = &V2OnGap;
   eskiplive::FrameStepV2(c, frame != g_frame);
@@ -1508,11 +1641,15 @@ void FrameStep(Ctx* c, uint64_t frame) {
   if (trace::Rec())
     if (trace::E* te = trace::Add(trace::kEvPass)) te->x = static_cast<UINT>(frame);
   if (frame != g_frame) {
-    if (g_frame != ~0ull && g_chainInFrame > 0) g_chainsLast = g_chainInFrame;
+    if (g_frame != ~0ull && g_chainInFrame > 0) {
+      for (Cap& e : g_cap)  // one was not seen: the numbers behind it are another chain's
+        if ((e.state == 1 || e.state == 2) && e.frame == g_frame) e.chains = g_chainInFrame, e.odd = g_chainInFrame != g_frameChains;
+      g_chainsLast = g_chainInFrame;
+    }
     g_frame = frame;
     g_chainInFrame = 0;
     g_target = -1;
-    if (On()) {
+    if (On() && !eiskip::g_quiet.load(std::memory_order_relaxed)) {
       const int every = (std::max)(1, g_every.load(std::memory_order_relaxed));
       if (frame % static_cast<uint64_t>(every) == 0)
         g_target = static_cast<int>(g_samples++ % static_cast<uint64_t>((std::max)(1, g_chainsLast)));
@@ -1527,6 +1664,7 @@ void FrameStep(Ctx* c, uint64_t frame) {
       ForCopies(e, [&](Copy& k) { UnmapCopy(c, k); });
       e.state = 0;
     } else if (e.state == 2) {
+      if (e.frame == g_frame && g_countOn.load(std::memory_order_relaxed)) continue;  // its frame's number of chains is not known yet
       bool busy = false, ok = true;
       ForCopies(e, [&](Copy& k) {
         if (ok && !busy && !MapCopy(c, k, busy) && !busy) ok = false;
@@ -1621,6 +1759,8 @@ struct JProd {
   std::vector<uint8_t> cb0b, x0, x1, x2, x6, xcb1;  // E8 dump
   std::vector<uint8_t> t8cap;                       // the Parse's t8 at its dispatch
   std::vector<uint8_t> cb10, cb11;
+  std::vector<uint8_t> a7, acb0;  // EmptyItemsCount
+  uint32_t a7stride = 0;
   MirP m3, m4, m8, mSub;
   BcP bc;
 };
@@ -1633,10 +1773,19 @@ struct Job {
   int ticks = 0;
   bool rechecked = false;  // its rotating block re-reads asked for
   bool foreign = false;    // Cap::foreign
+  bool odd = false;        // Cap::odd
+  std::vector<int32_t> open;  // Cap::open
   mutable int evPass = -1, evVariant = -1;  // set by Evaluate (E8 dump)
   mutable bool evAux = false;
   FastP fastJob;
   std::vector<ItemRec> items;
+  int chainIx = -1, chains = 0;  // EmptyItemsCount
+  uint64_t frame = 0;
+  uint32_t dayMs = 0;
+  bool nearDone = false;         // the blocks around the camera are chosen
+  std::vector<uint32_t> nearB;   // they, the listed ones included
+  size_t nearAll = 0;            // how many there are; more than nearB: cut
+  double farListed = 0;
 };
 std::vector<Job> g_pend;  // worker only
 constexpr size_t kPendMax = 6;
@@ -1701,6 +1850,7 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
   j.fastJob = e.fastJob;
   e.fastJob = nullptr;
   j.items = e.items;
+  j.chainIx = e.chainIx, j.odd = e.odd, j.open = e.open, j.chains = e.chains, j.frame = e.frame, j.dayMs = e.dayMs;
   const auto* mw = reinterpret_cast<const uint32_t*>(e.mainBuf.p);
   j.main.assign(mw, mw + static_cast<size_t>(end) * 16);
   j.draws = e.draws;
@@ -1718,7 +1868,7 @@ bool MakeJob(Cap& e, Job& j, Agg& a) {
       q.xcb1 = BytesOf(p.xcb1);
       q.t8cap = BytesOf(p.c8cap);
     } else if (p.kind == kParseAux) {
-      q.sameT7 = p.sameT7;
+      q.sameT7 = p.sameT7, q.a7stride = p.a7stride, q.a7 = BytesOf(p.a7), q.acb0 = BytesOf(p.acb0);
       if (p.t9.p) q.t9.assign(reinterpret_cast<const uint32_t*>(p.t9.p), reinterpret_cast<const uint32_t*>(p.t9.p) + p.t9.bytes / 4);
       if (p.t8a.p)
         q.t8a.assign(reinterpret_cast<const uint32_t*>(p.t8a.p), reinterpret_cast<const uint32_t*>(p.t8a.p) + p.t8a.bytes / 4);
@@ -1760,6 +1910,10 @@ uint32_t g_recheckPos = 0;          // worker
 inline uint32_t RecheckSpan(uint32_t x, size_t listed) {
   return static_cast<uint32_t>((std::min<size_t>)(x, listed));
 }
+
+bool NearReady(Job& j);  // empty_count.h
+void CountJob(const Job& j, int parV);
+void CountTick();
 
 bool Ready(Job& j, bool& missingTable, Agg& a) {
   missingTable = false;
@@ -1816,7 +1970,7 @@ bool Ready(Job& j, bool& missingTable, Agg& a) {
       g_req.insert(g_req.end(), want.begin(), want.end());
     }
   }
-  return ok;
+  return ok && (!g_countOn.load(std::memory_order_relaxed) || NearReady(j));
 }
 
 // The fetched blocks into their cache (worker).
@@ -2254,9 +2408,12 @@ void DumpJob(const Job& j, int jobPass, int parV, bool hasAux) {
   if (ok) --g_dumpLeft[jobPass], c_dumped.fetch_add(1, std::memory_order_relaxed);
 }
 
+#include "empty_count.h"
+
 void WorkerRun(double tscHz) {
   Agg a;
   DumpTick();
+  CountTick();
   TakeFetch(a);
   std::vector<int> jobs;
   {
@@ -2276,7 +2433,7 @@ void WorkerRun(double tscHz) {
     Job& j = g_pend[i];
     bool missingTable = false;
     const bool ready = Ready(j, missingTable, a);
-    if (!ready && ++j.ticks <= kPendTicks) {
+    if (!ready && ++j.ticks <= (g_countOn.load(std::memory_order_relaxed) ? kPendTicks * 4 : kPendTicks)) {
       ++i;
       continue;
     }
@@ -2289,6 +2446,7 @@ void WorkerRun(double tscHz) {
       const auto t0 = std::chrono::steady_clock::now();
       Evaluate(j, tscHz, a);
       DumpJob(j, j.evPass, j.evVariant, j.evAux);
+      if (g_countOn.load(std::memory_order_relaxed)) CountJob(j, j.evVariant);
       a.evalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       ++done;
     }
@@ -2401,7 +2559,7 @@ void ReleaseAll() {
   for (Cap& e : g_cap) {
     if (e.state == 3) continue;  // the worker holds it (shutdown only: left to the process exit)
     for (Prod& p : e.prods)
-      for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap})
+      for (Copy* k : {&p.sums, &p.t9, &p.t8a, &p.cb0, &p.cb10, &p.cb11, &p.c3, &p.c4, &p.c8, &p.cSub, &p.x0, &p.x1, &p.x2, &p.x6, &p.xcb1, &p.c8cap, &p.a7, &p.acb0})
         Rel(k->st), k->st = nullptr;
     for (Copy* k : {&e.mainBuf, &e.sumsFinal, &e.args}) Rel(k->st), k->st = nullptr;
     e = Cap{};

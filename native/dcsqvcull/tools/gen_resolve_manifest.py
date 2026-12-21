@@ -20,6 +20,7 @@ Needs pefile and capstone (offline only; the payload never runs this).
 """
 
 import os
+import re
 import struct
 import sys
 
@@ -694,6 +695,7 @@ def build(bin_dir):
     build_s7b(ims, deps, dep, uses, levers, sigs, sig_of)  # S7b: FX pass Apply levers, forward pass counters
     build_s7c(ims, deps, dep, uses, levers, sigs, sig_of)  # S7c: terrain counters, empty skip, motion probes
     build_s7d(ims, deps, dep, uses, levers, sigs, sig_of)  # S7d: g-buffer batching build check, ModelDesc
+    build_s7u(ims, deps, dep, uses, levers, sigs, sig_of)  # S7u: own terrain renderer census, events and binder classes
     zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
@@ -738,12 +740,86 @@ def zone_extents(etg, deps, sigs, forbid):
     return zones, brackets
 
 
+def refused_ranges(etg, deps, sigs, forbid):
+    """The ranges in which forbid.h refuses every kWrite dependency at run time, built the same way: the hard ranges,
+    every function with an anchor's signature (identical copies of a template count too), their out-of-function
+    callees, and the span from the first copy of spanFrom to the end of the last copy of spanTo. The copies make the
+    span much wider than the check itself: 0x24160..0x72f7f in 2.9.33."""
+    zones = list(forbid["hard"])
+    places = {}
+    for a in forbid["anchors"]:
+        s = sigs[deps[a]["sig"]]
+        places[a] = []
+        for fb, fe in etg.fns.items():
+            if fe - fb != s["len"]:
+                continue
+            buf = bytearray(etg.img[fb:fe])
+            for at, ln, _, _ in s["masks"]:
+                buf[at:at + ln] = b"\0" * ln
+            if fnv(buf) != s["hash"]:
+                continue
+            places[a].append(fb)
+            zones.append((fb, fe))
+            for at, _, kind, _ in s["masks"]:
+                if kind == K_CALL:
+                    t = etg.rel32(fb + at - 1)
+                    zones.append(next(((b, e) for b, e in etg.fns.items() if b <= t < e), (t, t + 1)))
+        if not places[a]:
+            sys.exit("zone check: anchor %s not found" % deps[a]["id"])
+    zones.append((min(places[forbid["spanFrom"]]), max(etg.fns[r] for r in places[forbid["spanTo"]])))
+    return zones
+
+
+def import_users(im, slot):
+    """The functions that use an import's IAT slot (a RIP-relative operand ending the instruction)."""
+    out = set()
+    for cb, ce in im.code:
+        for i in range(cb, ce - 4):
+            if i + 4 + struct.unpack_from("<i", im.img, i)[0] == slot:
+                out.add(next((b for b, e in im.fns.items() if b <= i < e), i))
+    return sorted(out)
+
+
+# Where a test or a bench takes a function of the installed edterrainGraphics41 by its address
+# (a dcsmod:: helper of a bench), with no resolver in between.
+FIXED_ADDRESS = re.compile(r"dcsmod::(?:Fn<.*?>\(|g_base\)?\s*\+\s*)(0x[0-9a-fA-F]+)")
+
+
+def fixed_addresses(root):
+    """(file:line, RVA) of every such place in the sources."""
+    out = []
+    for top in ("src", "test", "tools"):
+        for d, _, names in os.walk(os.path.join(root, top)):
+            for n in sorted(names):
+                if not n.endswith((".h", ".inc", ".cpp")):
+                    continue
+                p = os.path.join(d, n)
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    for i, line in enumerate(f, 1):
+                        for m in FIXED_ADDRESS.finditer(line):
+                            out.append(("%s:%d" % (os.path.relpath(p, root).replace(os.sep, "/"), i), int(m.group(1), 16)))
+    return out
+
+
+def refused_calls(etg, ranges, places):
+    """The fixed addresses whose function overlaps a refused range."""
+    hits = []
+    for where, rva in places:
+        b, e = next(((b, e) for b, e in etg.fns.items() if b <= rva < e), (rva, rva + 1))
+        if any(b < ze and zb < e for zb, ze in ranges):
+            hits.append("%s takes 0x%x" % (where, rva))
+    return hits
+
+
 def zone_guard(etg, deps, sigs, forbid):
     """The zone-check rule at generation time (forbid.h applies it again at run time): no dependency of
-    edterrainGraphics41 other than the anchors may overlap the zone check's code, and no kWrite dependency (written,
-    hooked or timed) may be a function that calls into it (a timer there would time the check)."""
+    edterrainGraphics41 other than the anchors may overlap the zone check's code; no kWrite dependency (written,
+    hooked or timed) may lie in any range the resolver refuses (refused_ranges), nor be a function that calls into
+    the check (a timer there would time it). Every hit is named, not only the first."""
     M_ETG = MODULES.index("edterrainGraphics41.dll")
     zones, brackets = zone_extents(etg, deps, sigs, forbid)
+    ranges = refused_ranges(etg, deps, sigs, forbid)
+    bad = []
     for d in deps:
         if d["module"] != M_ETG or "kAnchor" in d["flags"]:
             continue
@@ -755,11 +831,18 @@ def zone_guard(etg, deps, sigs, forbid):
             ext = (hint, hint + max(1, len(d["pattern"].split()) - d["patOffset"])) if hint else None
         else:
             ext = None  # vtables, globals, fields, imports: data, never code of the check
+        if k == "ImportOf" and "kWrite" in d["flags"]:  # a hook there runs inside every function that calls the import
+            users = [u for u in import_users(etg, export_iat(etg, d["dll"], d["name"])) if any(zb <= u < ze for zb, ze in ranges)]
+            if users:
+                bad.append("%s is called from a range the resolver refuses (%s)" % (d["id"], ", ".join("0x%x" % u for u in users)))
         if ext and any(ext[0] < ze and zb < ext[1] for zb, ze in zones):
-            sys.exit("zone check: %s (0x%x..0x%x) overlaps the zone check's code" % (d["id"], ext[0], ext[1]))
-        if ext and "kWrite" in d["flags"] and k.startswith("Function") and hint in brackets:
-            sys.exit("zone check: %s (0x%x) calls into the zone check: a hook or timer there brackets it" %
-                     (d["id"], hint))
+            bad.append("%s (0x%x..0x%x) overlaps the zone check's code" % (d["id"], ext[0], ext[1]))
+        elif ext and "kWrite" in d["flags"] and any(ext[0] < ze and zb < ext[1] for zb, ze in ranges):
+            bad.append("%s (0x%x..0x%x) lies in a range the resolver refuses" % (d["id"], ext[0], ext[1]))
+        elif ext and "kWrite" in d["flags"] and k.startswith("Function") and hint in brackets:
+            bad.append("%s (0x%x) calls into the zone check: a hook or timer there brackets it" % (d["id"], hint))
+    if bad:
+        sys.exit("zone check: " + "\nzone check: ".join(bad))
 
 # ---------------------------------------------------------------------------------------------------------------
 # Update-robust S1: NGModel.dll (ng_build.h's content-derived layout, the model hooks), the shadow caster counter's
@@ -2857,6 +2940,69 @@ def build_s7c(ims, deps_ref, dep, uses, levers, sigs, sig_of):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Update-robust S7u: what [OwnCensus] On (terrain_own.h, measure only) uses besides S7c's terrain slots.
+#   OwnCensus          hooked (pass-through, they note that it happened): the deleting destructor of the two item classes that
+#                      MetaMaterial vt[8] and MetaMaterial_Instancer2 vt[8] draw; vt[17] (load) and vt[19] (unload) of the two
+#                      asynchronous geometry classes; MetaShaderImpl2 vt[3] (load) and vt[4] (teardown). Compared only: the
+#                      binder vtables. zone_guard refuses any of them should it lie in or call into the zone check.
+# ---------------------------------------------------------------------------------------------------------------
+
+OWN_ITEMS = [("ETG_matItem", "etg.metaMaterial.renderItem", 0x151840, ".?AURenderItem@MetaMaterial@edtg41@@", 0xB7E90),
+             ("ETG_instItem", "etg.metaMaterialInstancer2.renderItem", 0x1513E8,
+              ".?AURenderItem@MetaMaterial_Instancer2@edtg41@@", 0xB3B70)]
+OWN_GEOS = [("ETG_geoAsynch", "etg.geometry4asynch", 0x14E598, ".?AVGeometry4asynch@@", 0x81DE0, 0x82120),
+            ("ETG_geoStructAsynch", "etg.geometry4structuredAsynch", 0x14E850, ".?AVGeometry4structuredAsynch@@", 0x86AD0,
+             0x87220)]
+OWN_SHADER = [("MS_shaderLoad", "ms.metaShaderImpl2.load", 3, 0x71110),
+              ("MS_shaderTeardown", "ms.metaShaderImpl2.teardown", 4, 0x72160)]
+OWN_BINDERS = [("ETG_geometryBinderVtbl", "etg.geometryBinder.vtable", 0x152F80, ".?AVGeometryBinder@@"),
+               ("ETG_subGeometryBinderVtbl", "etg.subGeometryBinder.vtable", 0x153790, ".?AVSubGeometryBinder@@"),
+               ("ETG_materialBinderVtbl", "etg.materialBinder.vtable", 0x1532C0, ".?AVMaterialBinder@@"),
+               ("ETG_paramsArrayBinderVtbl", "etg.materialParamsArrayBinder.vtable", 0x1533E0,
+                ".?AVMaterialParamsArrayBinder@@")]
+MS_STATIC_BINDER_VT = 0xDC420
+
+
+def build_s7u(ims, deps_ref, dep, uses, levers, sigs, sig_of):
+    etg, ms = ims["edterrainGraphics41.dll"], ims["metaShader.dll"]
+    ETGM, MSM = MODULES.index("edterrainGraphics41.dll"), MODULES.index("metaShader.dll")
+
+    def by_enum(enum):
+        return next(i for i, d in enumerate(deps_ref) if d["enum"] == enum)
+
+    def vtable(im, module, enum, id_, rva, want):
+        name, col = im.col(rva)
+        if name != want:
+            sys.exit("%s: %s" % (id_, name))
+        return dep(id=id_, enum=enum, kind="VtableByRtti", module=module, rtti=name, colOffset=col,
+                   vtLen=im.vtable_len(rva), flags="0", hint=rva)
+
+    def slot(im, module, enum, id_, d_vt, at, want):
+        if im.ptr_rva(deps_ref[d_vt]["hint"] + 8 * at) != want:
+            sys.exit("%s: vt[%d] is not 0x%x" % (id_, at, want))
+        return dep(id=id_, enum=enum, kind="FunctionBySlot", module=module, parent=d_vt, at=at,
+                   sig=sig_of(im, enum, want), flags="kWrite", hint=want)
+
+    out = []
+    for enum, id_, vt, want, dtor in OWN_ITEMS:
+        d = vtable(etg, ETGM, enum + "Vtbl", id_ + ".vtable", vt, want)
+        out += [d, slot(etg, ETGM, enum + "Dtor", id_ + ".dtor", d, 0, dtor)]
+    for enum, id_, vt, want, load, unload in OWN_GEOS:
+        d = vtable(etg, ETGM, enum + "Vtbl", id_ + ".vtable", vt, want)
+        out += [d, slot(etg, ETGM, enum + "Load", id_ + ".load", d, 17, load),
+                slot(etg, ETGM, enum + "Unload", id_ + ".unload", d, 19, unload)]
+    d_ms = by_enum("MS_vtbl")
+    out.append(d_ms)
+    for enum, id_, at, want in OWN_SHADER:
+        out.append(slot(ms, MSM, enum, id_, d_ms, at, want))
+    for enum, id_, vt, want in OWN_BINDERS:
+        out.append(vtable(etg, ETGM, enum, id_, vt, want))
+    out.append(vtable(ms, MSM, "MS_staticBinderVtbl", "ms.staticBinder.vtable", MS_STATIC_BINDER_VT, ".?AVStaticBinder@@"))
+    out += [by_enum("ETG_metaMaterialVtbl"), by_enum("ETG_instancerVtbl"), by_enum("DX_textureVtbl")]
+    levers.append(("OwnCensus", "own terrain renderer census (item, geometry and shader events)", out))
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Update-robust S7d: G-buffer batching's build check and the G-buffer recorders' fixed addresses.
 #   GBufferBatch  gb_batch.h VerifyBuild / SetupEnv (also gb_rec.h's environment): NGModel's draw (vt[4]) callees the
 #                 batch replicates or calls (the page -> buffer slot helper through its call site, the animated
@@ -2995,6 +3141,12 @@ def build_s7d(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     S7D_FACTS.append("// S7d: the leaves GBufferBatch compares itself (no .pdata): kSig_DX_gbbShaderSb, "
                      "kSig_DX_gbbSetResource, kSig_MD_prop<k>Eval, kSig_MD_prop<0..2>Keys.")
     levers.append(("GBufferBatch", "g-buffer batching", ng_deps + dx_deps + md_deps))
+
+
+# The vehicle positions' import (edterrain4's getVehiclePos; all its callers lie in a range the resolver refuses): never
+# hooked, --zone-selftest's case.
+ED4_VEHICLE_POS = ("?getVehiclePos@lRoutesFile@landscape4@@QEAA_NPEBVITerrainContext@edterrain@@AEBUFragmentRef@12@N"
+                   "AEAVMatrixd@osg@@HPEAN@Z")
 
 
 def export_iat(im, dll, name):
@@ -3170,7 +3322,9 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
 
 def zone_selftest(built):
     """--zone-selftest: the guard refuses a dependency on the visitor, one on the decoder, a hooked caller of the walk
-    (0x72f80, the per-level walk call) and a call site inside the walk range; it passes a read-only vtable."""
+    (0x72f80, the per-level walk call), a call site inside the walk range, and a hooked function in the wide span only
+    the copies of the walk make (0x3b540, refused live on 2026-12-16); it passes the same function read only, a hooked
+    one outside and a vtable; it refuses getVehiclePos' import, hooked. The same for fixed addresses in tests and benches."""
     ims, deps, _, _, sigs, forbid = built[:6]
     etg = ims["edterrainGraphics41.dll"]
     M = MODULES.index("edterrainGraphics41.dll")
@@ -3179,6 +3333,11 @@ def zone_selftest(built):
              (dict(id="t.walkCaller", kind="FunctionByHash", module=M, sig=None, flags="kWrite", hint=0x72F80), True),
              (dict(id="t.walkSite", kind="CallSiteIn", module=M, pattern="E8 ?? ?? ?? ??", patOffset=0, flags="0",
                    hint=0x6EF30), True),
+             (dict(id="t.inSpan", kind="FunctionByHash", module=M, sig=None, flags="kWrite", hint=0x3B540), True),
+             (dict(id="t.inSpanRead", kind="FunctionByHash", module=M, sig=None, flags="0", hint=0x3B540), False),
+             (dict(id="t.outside", kind="FunctionByHash", module=M, sig=None, flags="kWrite", hint=0x9FBF0), False),
+             (dict(id="t.import", kind="ImportOf", module=M, dll="edterrain4.dll", name=ED4_VEHICLE_POS, flags="kWrite"), True),
+             (dict(id="t.importRead", kind="ImportOf", module=M, dll="edterrain4.dll", name=ED4_VEHICLE_POS, flags="0"), False),
              (dict(id="t.vtable", kind="VtableByRtti", module=M, flags="0", hint=0x6EAE0), False)]
     for d, refused in cases:
         try:
@@ -3188,7 +3347,13 @@ def zone_selftest(built):
             got = True
         if got != refused:
             sys.exit("zone selftest: %s %s" % (d["id"], "passed the guard" if refused else "was refused"))
-    print("zone selftest: %d cases ok" % len(cases))
+    ranges = refused_ranges(etg, deps, sigs, forbid)
+    lines = ("dcsmod::Fn<RefFn>(0x3b540)(a);", "x = dcsmod::g_base + 0x3b550;", "y(dcsmod::g_base) + 0x61050;",
+             "dcsmod::Fn<bool (*)(void*, int)>(0x3e6a0)", "dcsmod::Fn<VisFn>(0x9fbf0)")
+    places = [("line %d" % i, int(m.group(1), 16)) for i, s in enumerate(lines, 1) for m in FIXED_ADDRESS.finditer(s)]
+    if len(places) != 5 or len(refused_calls(etg, ranges, places)) != 4:
+        sys.exit("zone selftest: fixed addresses: %s" % refused_calls(etg, ranges, places))
+    print("zone selftest: %d dependencies and %d fixed addresses ok" % (len(cases), len(places)))
 
 
 def main():
@@ -3196,6 +3361,12 @@ def main():
     if "--zone-selftest" in sys.argv:
         zone_selftest(built)
         return
+    etg = built[0]["edterrainGraphics41.dll"]
+    places = fixed_addresses(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    hits = refused_calls(etg, refused_ranges(etg, built[1], built[4], built[5]), places)
+    if hits:
+        sys.exit("zone check: a test or bench calls into a range the resolver refuses:\n  " + "\n  ".join(hits))
+    print("zone check: no hooked dependency and none of %d fixed addresses in a refused range" % len(places))
     text = emit(*built)
     if "--check" in sys.argv:
         old = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""

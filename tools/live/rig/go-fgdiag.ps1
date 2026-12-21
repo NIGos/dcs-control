@@ -20,7 +20,8 @@
 # -DryRun: the runner's dry run of every item, nothing started. The newest earlier round without FINISH DONE stops the
 # start (exit 3; run its finish.ps1 by hand, or -IgnoreUnfinished). -RunnerPath: another runner file (e.g. the .next copy).
 param([Parameter(Mandatory)][string]$Cli, [string]$RestoreCli, [switch]$NoSteam, [switch]$DryRun, [string]$Scenario, [string]$Arms = 'fgdiag', [string]$TapDir, [string]$OfxrDll, [switch]$AllowInput,
-  [string]$Playlist, [int]$PauseSec = -1, [switch]$KeepGoing, [switch]$IgnoreUnfinished, [string]$RunnerPath, [switch]$KeepDcsFront)
+  [string]$Playlist, [int]$PauseSec = -1, [switch]$KeepGoing, [switch]$IgnoreUnfinished, [string]$RunnerPath, [switch]$KeepDcsFront,
+  [switch]$Background)   # 2026-12-16: while the pilot works at the PC (tools\background.ps1). It passes pilot-busy.flag, and only it; the pilot's stop file takes the flag's place
 # rig audit 2026-12-08: playlist "expectedMinutes" (round) and per-item "minutes" (the plan's estimates; the lock states the
 # larger of them and the rig formula, and is refreshed at each item: I2); "keepDcsFront" (round or item, or -KeepDcsFront:
 # the runner keeps DCS in front during the flight, pilot 2026-12-08). pilot-busy.flag is checked before each item and the
@@ -40,7 +41,11 @@ $Lock = 'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'
 $QuietLockPs1 = @($env:DCSC_QUIET_LOCK_SCRIPT, 'E:\Storage\Code Projects\DCSControl\scripts\quiet-lock.ps1', 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ\scripts\quiet-lock.ps1') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 # The lock's first line rewritten, its other lines (the holder line) kept.
 function Set-LockText([string]$First) { $rest = @(Get-Content -LiteralPath $Lock | Select-Object -Skip 1); Set-Content -LiteralPath $Lock -Value (@($First) + $rest) }
-$Busy = Join-Path (Split-Path $Lock) 'pilot-busy.flag'; if ((Test-Path -LiteralPath $Busy) -and -not $DryRun) { throw "pilot busy ($Busy): no flight now" }   # a dry run starts nothing (live-prep)
+$Busy = Join-Path (Split-Path $Lock) $(if ($Background) { 'background-stop.flag' } else { 'pilot-busy.flag' })
+# a fly script without the parameter swallows the word: that would be a normal flight in front of the pilot
+if (-not $Background -and (Get-Process -Id $PID).Parent.CommandLine -match ' -Background\b') { throw 'the script that asked for this round was given -Background and does not know it: not for the background, not flying' }
+if ($Background) { . (Join-Path $Me 'tools\background.ps1'); if (-not $DryRun) { Assert-OwnDesktop } }
+if ((Test-Path -LiteralPath $Busy) -and -not $DryRun) { throw "pilot busy ($Busy): no flight now" }   # a dry run starts nothing (live-prep)
 $SavedLogs = Join-Path $env:USERPROFILE 'Saved Games\DCS\Logs'
 
 # ---- the items -----------------------------------------------------------------------------------------------------
@@ -87,6 +92,7 @@ function Ensure-Steam([string]$Root) {
   $running = [bool](Get-Process steam -ErrorAction SilentlyContinue)
   N "Steam: running $running; needed $need (DCS folder '$dcsDir')"
   if (-not $need -or $running) { return $true }
+  if ($Background) { N 'Steam is not running: a background round does not start it (it would stand on a desktop the pilot never sees). Start Steam by hand'; return $false }
   $exe = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamExe
   if (-not $exe -or -not (Test-Path $exe)) { N 'Steam needed but steam.exe not found: start Steam by hand'; return $false }
   Start-Process $exe -ArgumentList '-silent' | Out-Null; $t1 = Get-Date
@@ -96,7 +102,7 @@ function Ensure-Steam([string]$Root) {
 function Runner-Args($it, [string]$RunsDir, [string]$StateBk) {
   $a = @('-NoProfile', '-File', $Runner, '-Scenario', $it.scenario, '-FlyArms', $it.arms, '-StateBackup', $StateBk, '-RunsDir', $RunsDir, '-TapDir', $it.tapDir, '-Cli', $Cli, '-RigTools', $RigTools, '-KeepPimax', '-QuietLock', (Join-Path $Root 'runner.lock'))
   if ($it.ofxrDll) { $a += @('-OfxrDll', $it.ofxrDll) }; if ($it.allowInput) { $a += '-AllowInput' }   # vram-fixes 2026-12-03: schedule 'key' actions (off unless asked); fg-ghosting: an OFXR build flown in the profile copy only
-  if ($it.keepDcsFront) { $a += '-KeepDcsFront' }; if ($it.clickFly) { $a += '-ClickFly' }; $a += @('-PilotBusyFlag', $Busy)   # live-ready 2026-12-08: per-item clickFly (issue34 arms without the engine hook have no rig autostart)
+  if ($Background) { $a += '-Background' } elseif ($it.keepDcsFront) { $a += '-KeepDcsFront' } if ($it.clickFly) { $a += '-ClickFly' }; $a += @('-PilotBusyFlag', $Busy)   # live-ready 2026-12-08: per-item clickFly (issue34 arms without the engine hook have no rig autostart)
   $a
 }
 function Scenario-Minutes($it) {
@@ -153,27 +159,46 @@ if ($DryRun) {
   if (Test-Path -LiteralPath $Busy) { N "pilot-busy.flag present: a real round would stop before item 1 (stopped: pilot busy)" }
   exit $worst
 }
-$names = 'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'
+# night queue 2026-12-15: the caller holds quiet.lock itself for several rounds (its token is in the environment): this round then flies inside
+# it and neither waits for it, rewrites it nor removes it. A finish that fails still replaces it, so the caller sees it is no longer its own.
+$Nested = [bool]($env:DCSC_QUIET_LOCK_TOKEN -and (Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -match "token $([regex]::Escape($env:DCSC_QUIET_LOCK_TOKEN))")
+# 2026-12-16 (TEST-METHOD.md #2): no waiting inside a round. Builds, a held lane or a locked screen end it within two minutes, before anything on the PC is touched, and
+# are named (waits of up to 90 minutes cost 68 minutes a day). Programs of the pilot that must be closed for a flight end it at once.
+$names = 'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'; $WaitSec = $(if ($env:DCSC_TEST_WAIT_SEC) { [int]$env:DCSC_TEST_WAIT_SEC } else { 120 })
+function Get-Disturbers { @(Get-Process @($(if ($env:DCSC_DISTURBERS) { $env:DCSC_DISTURBERS -split ',' } else { 'TobiiGameHub', 'TeamViewer_Desktop' })) -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Sort-Object -Unique) }
+$dis = @(Get-Disturbers); if ($dis.Count -and $Background) { N "$($dis -join ', ') is running: the pilot's, a background round times nothing" } elseif ($dis.Count) { N "$($dis -join ', ') is running: not flying. Close it (no script does)"; exit 3 }
+if ($Background -and (Test-PimaxSeen)) { N 'Pimax Play is open on the pilot''s desktop: it can put itself in front when the headset wakes. Close it; the round opens its own, unseen'; exit 3 }
 $t0 = Get-Date
 while ($true) {
   $busyProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $names -or $_.ProcessName -like 'xrfg*' } | ForEach-Object ProcessName | Sort-Object -Unique)
-  if (-not $busyProcs -and -not (Test-Path $Lock)) { break }
-  if (((Get-Date) - $t0).TotalMinutes -gt 90) { N "still busy after 90 min ($($busyProcs -join ' ') $(if (Test-Path $Lock) { 'lock: ' + (Get-Content $Lock -TotalCount 1) })): not flying"; exit 3 }
-  Start-Sleep 20
+  $held = -not $Nested -and (Test-Path -LiteralPath $Lock); $screen = -not $Background -and [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
+  if (-not $busyProcs -and -not $held -and -not $screen) { break }
+  if (((Get-Date) - $t0).TotalSeconds -ge $WaitSec) {
+    N "not flying: after $WaitSec s still $((@(if ($screen) { 'the screen is locked' }) + @(if ($held) { "the lane is held by: $(Get-Content -LiteralPath $Lock -TotalCount 1 -ErrorAction SilentlyContinue)" }) + @(if ($busyProcs) { "running: $($busyProcs -join ', ')" })) -join '; ')"; exit 3
+  }
+  Start-Sleep ([Math]::Min(5, $WaitSec))
 }
 if ((Test-Unfinished) -and -not $IgnoreUnfinished) { exit 3 }
 $roundStart = Get-Date -Format HH:mm
 if (-not $QuietLockPs1) { N 'scripts\quiet-lock.ps1 not found (DCSC_QUIET_LOCK_SCRIPT): not flying'; exit 3 }
 . $QuietLockPs1
-try { [void](Enter-QuietLock -What 'fg-diag round' -Owner 'fg-diag' -ExpectedMinutes 90 -TimeoutSec 1800 -PollSec 20 -LockPath $Lock) } catch { N "quiet lock not taken: $($_.Exception.Message)"; exit 3 }
-Set-LockText (Lock-Text 0 $roundStart)
+try { [void](Enter-QuietLock -What 'fg-diag round' -Owner 'fg-diag' -ExpectedMinutes 90 -TimeoutSec ([Math]::Max(0, $WaitSec - [int]((Get-Date) - $t0).TotalSeconds)) -PollSec 5 -LockPath $Lock) } catch { N "quiet lock not taken: $($_.Exception.Message)"; exit 3 }
+if (-not $Nested) { Set-LockText (Lock-Text 0 $roundStart) }
 $lockText = Get-Content -LiteralPath $Lock -Raw
-N "quiet: no build or test (waited $([int]((Get-Date) - $t0).TotalSeconds) s); quiet.lock taken for the round: $($lockText.Trim())"
+N "quiet: no build or test (waited $([int]((Get-Date) - $t0).TotalSeconds) s); quiet.lock $(if ($Nested) { 'is the caller''s' } else { 'taken for the round' }): $($lockText.Trim())"
 $free = (Get-PSDrive -Name 'E').Free / 1GB
 $results = @(); $stoppedBusy = $false
 try {
   if ($free -lt 30) { throw ("only {0:N0} GB free on E:" -f $free) }
   & (Join-Path $T 'backup.ps1') -RunRoot $Root
+  # 2026-12-16 (TEST-METHOD.md #4): in a night the headset stays awake between the rounds. The night names a file: the first round writes there how the headset really was,
+  # and finish.ps1 finds "awake and on" as its state to put back. headset-back.ps1 restores the real one, once, at the night's end or after a failure.
+  if ($env:DCSC_HEADSET_FILE) {
+    $af = Join-Path $Root 'as-found.json'; $f = Get-Content -LiteralPath $af -Raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $env:DCSC_HEADSET_FILE)) { [IO.File]::WriteAllText($env:DCSC_HEADSET_FILE, ([ordered]@{ round = $Root; screenSaverKey = [string]$f.screenSaverKey; piServiceLauncher = [string]$f.piServiceLauncher; pimaxClient = [bool]$f.pimaxClient } | ConvertTo-Json)) }
+    $f.screenSaverKey = '0'; $f.piServiceLauncher = 'Running'; $f.pimaxClient = $true
+    [IO.File]::WriteAllText($af, ($f | ConvertTo-Json), (New-Object Text.UTF8Encoding($false))); N "the headset stays awake after this round; how it was: $env:DCSC_HEADSET_FILE"
+  }
   if (-not $NoSteam -and -not (Ensure-Steam $Root)) { throw 'Steam needed and not running' }
   $ei = Join-Path $Me 'engine\DcsQvCull.ini'
   if (-not (Test-Path -LiteralPath $ei)) { New-Item -ItemType Directory -Force (Split-Path $ei -Parent) | Out-Null; Set-Content -LiteralPath $ei -Value "[Perception]`r`nCockpitMotionDump=0" }
@@ -203,8 +228,9 @@ try {
     }
     # rig audit I5: the pilot's flag before each item (the runner checks it again before each arm)
     if (Test-Path -LiteralPath $Busy) { N "stopped: pilot busy ($Busy) before $tag"; $stoppedBusy = $true; break }
+    $dis = @(Get-Disturbers); if ($dis.Count -and -not $Background) { throw "$($dis -join ', ') is running before $tag`: close it (no script does)" }
     # rig audit I2: the lock's time refreshed, its minutes = what is left of the round
-    if ((Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Set-LockText (Lock-Text $i $roundStart); $lockText = Get-Content -LiteralPath $Lock -Raw }
+    if (-not $Nested -and (Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Set-LockText (Lock-Text $i $roundStart); $lockText = Get-Content -LiteralPath $Lock -Raw }
     $since = Get-Date
     & pwsh -NoProfile -File (Join-Path $T 'prep.ps1') -RunRoot $Root @trackArgs; $pc = $LASTEXITCODE; N "$tag prep exit $pc"
     if ($pc -eq 1) { throw 'the Pimax runtime did not come up' }
@@ -241,7 +267,7 @@ finally {
     $Script:FinishFailed = $true
     N "finish.ps1 exit ${fc}: NOT restored (the pilot's profile, saver key, Pimax may be as the flight left them); quiet.lock kept: run validation-08\tools\finish.ps1 -RunRoot $Root"
   } else {
-    if ((Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false; N 'quiet.lock removed' }
+    if (-not $Nested -and (Test-Path -LiteralPath $Lock) -and (Get-Content -LiteralPath $Lock -Raw) -eq $lockText) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false; N 'quiet.lock removed' }
     N 'FLIGHT DONE: DCS can be used again'
   }
 }

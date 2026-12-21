@@ -209,6 +209,9 @@ void LoadConfig(bool initial) {
   c.suiteShadowInstCompile = GetPrivateProfileIntW(L"Suite", L"ShadowInstCompile", 0, ini.c_str()) != 0;
   c.suiteGBufferInstCompile = GetPrivateProfileIntW(L"Suite", L"GBufferInstCompile", 0, ini.c_str()) != 0;
   c.suiteGBufferTexCount = GetPrivateProfileIntW(L"Suite", L"GBufferTexCount", 0, ini.c_str()) != 0;
+  c.terrainPrefetch = GetPrivateProfileIntW(L"D3D", L"TerrainPrefetch", 0, ini.c_str()) != 0;
+  c.terrainPrefetchAhead = (std::max)(1, (std::min)(32, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TerrainPrefetchAhead", 16, ini.c_str()))));
+  c.terrainPrefetchSpanSec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TerrainPrefetchSpanSec", 0, ini.c_str()))));
   c.suiteCbShareCount = GetPrivateProfileIntW(L"Suite", L"CbShareCount", 0, ini.c_str()) != 0;
   c.suiteFxApplyCount = GetPrivateProfileIntW(L"Suite", L"FxApplyCount", 0, ini.c_str()) != 0;
   c.suitePerEyePassCensus = GetPrivateProfileIntW(L"Suite", L"PerEyePassCensus", 0, ini.c_str()) != 0;
@@ -337,10 +340,41 @@ void LoadConfig(bool initial) {
     c.smallExactLogSec = ls <= 0 ? 0 : (std::max)(2, (std::min)(3600, ls));
   }
   c.smallExactBlock = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactBlock", 0, ini.c_str()));
+  // Own terrain renderer, the census (terrain_own.h): [OwnCensus], a section the app never writes; all live.
+  c.ownCensusOn = GetPrivateProfileIntW(L"OwnCensus", L"On", 0, ini.c_str()) != 0;
+  c.ownCensusLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"OwnCensus", L"LogSec", 10, ini.c_str()))));
+  c.ownCensusBlock = static_cast<int>(GetPrivateProfileIntW(L"OwnCensus", L"Block", 0, ini.c_str()));
+  // Terrain binder census (terrain_census.h): [TerrainCensus], a section the app never writes; all live.
+  c.tcenOn = GetPrivateProfileIntW(L"TerrainCensus", L"On", 0, ini.c_str()) != 0;
+  c.tcenSec = (std::max)(5, (std::min)(300, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Sec", 30, ini.c_str()))));
+  c.tcenEvery = (std::max)(2, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Every", 30, ini.c_str()))));
+  c.tcenBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Block", 0, ini.c_str()));
+  // Terrain shadow recorder, observe mode (terrain_rec.h): [TerrainRec], a section the app never writes; all live.
+  c.trecObserve = GetPrivateProfileIntW(L"TerrainRec", L"Observe", 0, ini.c_str()) != 0;
+  c.trecReplay = GetPrivateProfileIntW(L"TerrainRec", L"Replay", 0, ini.c_str()) != 0;
+  c.trecVerify = GetPrivateProfileIntW(L"TerrainRec", L"Verify", 0, ini.c_str()) != 0;
+  c.trecVerifySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"VerifySec", 2, ini.c_str()))));
+  c.trecAlternate = GetPrivateProfileIntW(L"TerrainRec", L"Alternate", 0, ini.c_str()) != 0;
+  c.trecLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"LogSec", 10, ini.c_str()))));
+  c.trecBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"Block", 0, ini.c_str()));
+  // Terrain items across the views of a frame, the census (terrain_hold.h): [TerrainHold], a section the app never writes; all live.
+  c.tholdOn = GetPrivateProfileIntW(L"TerrainHold", L"On", 0, ini.c_str()) != 0;
+  c.tholdSample = (std::max)(16, (std::min)(4096, static_cast<int>(GetPrivateProfileIntW(L"TerrainHold", L"Sample", 64, ini.c_str()))));
+  c.tholdLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainHold", L"LogSec", 10, ini.c_str()))));
+  c.tholdBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainHold", L"Block", 0, ini.c_str()));
   // rt-audit 2026-12-05 measurement round (rt_measure.h): [RtMeasure], a section the app never writes; all live.
   c.rtmLightDiag = GetPrivateProfileIntW(L"RtMeasure", L"LightDiag", 0, ini.c_str()) != 0;
   c.rtmEmptyOracle = GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracle", 0, ini.c_str()) != 0;
   c.rtmEmptyOracleEvery = (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleEvery", 30, ini.c_str()))));
+  c.rtmEmptyItemsCount = (std::max)(0, (std::min)(50, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemsCount", 0, ini.c_str()))));
+  {
+    wchar_t dir[MAX_PATH] = {};
+    GetPrivateProfileStringW(L"RtMeasure", L"EmptyItemsCountDir", L"", dir, MAX_PATH, ini.c_str());
+    c.rtmEmptyItemsCountDir = dir;
+    c.rtmEmptyItemsSkip = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemsSkip", 0, ini.c_str()) != 0;
+    GetPrivateProfileStringW(L"RtMeasure", L"EmptyItemsSkipList", L"", dir, MAX_PATH, ini.c_str());
+    c.rtmEmptyItemsSkipList = dir;
+  }
   c.rtmEmptyOracleDump = (std::max)(0, (std::min)(20, static_cast<int>(GetPrivateProfileIntW(L"RtMeasure", L"EmptyOracleDump", 0, ini.c_str()))));
   {  // REVIEW-3 §4: EmptySkip is a research lever with known open defects (empty_skip_live.h TODO): it also needs
      // [Dev] EmptySkipResearch=1 in the same ini, so a stray EmptySkip=1 alone never turns it on.
@@ -546,6 +580,7 @@ void LoadConfig(bool initial) {
     c.diagTerrainItems = clampKey(L"TerrainItems", 0, 0, 1);
     c.diagTerrainItemsSec = clampKey(L"TerrainItemsSec", 10, 2, 600);
     c.diagTerrainItemsEmptyEvery = clampKey(L"TerrainItemsEmptyEvery", 8, 0, 1000);
+    c.diagTerrainItemsScope = clampKey(L"TerrainItemsScope", 0, 0, 1) != 0;
     c.diagTerrainPhases = clampKey(L"TerrainPhases", 0, 0, 1);
     c.diagTerrainPhasesSec = clampKey(L"TerrainPhasesSec", 10, 2, 600);
     c.diagFrameMarks = clampKey(L"FrameMarks", 0, 0, 2);

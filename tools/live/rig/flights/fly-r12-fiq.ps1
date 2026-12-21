@@ -11,12 +11,14 @@
 #                            [DLSS] Instrument 1 and [Log] FrameBudget 1 without its guard for the whole start (REPORT)
 #   -Item smallex            (2026-12-14, readout_smallex.py) [D3D] BillboardFastReject + [DLSS] ReplayLean 0 / 1 together, 48 blocks, no
 #                            instrument during them; after "end" the mask replays' verify and census phases (~38 min)
+#   -Item plean               (2026-12-15, readout_plean.py, queue Q63) [D3D] PayloadLean 0 / 1, 48 blocks; after "end" the two recorders' same-frame
+#                            verify with the key at 1, then at 0 (~40 min)
 # The package's own payload (cand-r12d or later) is deployed for the start through engineDevPayloadPath
 # (live\engine-<item>\payload\). ~24 min per start with load and exit.
 #   pwsh -NoProfile -File fly-r12-fiq.ps1 -Item rtfi|pboost|fastrej [-Arm set] -Trial <package> -Commit <sha prefix>
 #        [-PreflightOnly] [-DryRun] [-Force]
-param([Parameter(Mandatory)][ValidateSet('rtfi', 'pboost', 'fastrej', 'smallex')][string]$Item,
-  [ValidateSet('set', 'memo', 'lean', 'small', 'sr2', 'iapf', 'b3', 'pb', 'fr', 'sx')][string]$Arm = 'set',
+param([Parameter(Mandatory)][ValidateSet('rtfi', 'pboost', 'fastrej', 'smallex', 'plean')][string]$Item,
+  [ValidateSet('set', 'memo', 'lean', 'small', 'sr2', 'iapf', 'b3', 'pb', 'fr', 'sx', 'pl')][string]$Arm = 'set',
   [Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit,
   [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
@@ -31,7 +33,8 @@ $masks.set = 28 + 3 + 480 + 7168 + 32768
 if ($Item -eq 'pboost') { $Arm = 'pb' }
 if ($Item -eq 'fastrej') { $Arm = 'fr' }
 if ($Item -eq 'smallex') { $Arm = 'sx' }
-$reps = $(if ($Item -eq 'smallex') { 6 } else { 3 })     # x 8 blocks
+if ($Item -eq 'plean') { $Arm = 'pl' }
+$reps = $(if ($Item -in 'smallex', 'plean') { 6 } else { 3 })     # x 8 blocks
 $rtl = $Item -eq 'rtfi' -and $Arm -ne 'b3'
 $ck = $Item -eq 'rtfi' -and $Arm -in 'set', 'b3'
 $offRtl = $(if ($rtl) { [string](512 -bor $masks[$Arm]) } else { '512' })
@@ -42,6 +45,7 @@ function Keys([string]$W) {
   if ($Item -eq 'pboost') { $o += KeyStep 'Scene' @{ PartitionBoost = $(if ($W -eq 'on') { '1' } else { '0' }) } }
   if ($Item -eq 'fastrej') { $o += KeyStep 'D3D' @{ BillboardFastReject = $(if ($W -eq 'on') { '1' } else { '0' }) } }
   if ($Item -eq 'smallex') { $v = $(if ($W -eq 'on') { '1' } else { '0' }); $o += KeyStep 'D3D' @{ BillboardFastReject = $v }; $o += KeyStep 'DLSS' @{ ReplayLean = $v } }
+  if ($Item -eq 'plean') { $o += KeyStep 'D3D' @{ PayloadLean = $(if ($W -eq 'on') { '1' } else { '0' }) } }
   $o
 }
 $st = @(Lead)
@@ -79,6 +83,18 @@ if ($Item -eq 'smallex') {     # after "end": the mask replays' exactness (M1), 
   $st += @(Mark 'lean off' 60)
   $st += Step 'mark' @{ label = 'lean end' }
 }
+if ($Item -eq 'plean') {     # after "end": exactness of the recorders, whose code the set touches
+  $n = 0
+  foreach ($v in @(@('verify lean', '1'), @('verify stock', '0'))) {
+    $n++
+    $st += KeyStep 'D3D' @{ PayloadLean = $v[1] }
+    $st += KeyStep 'Suite' @{ BenchEngine = '0'; GBufferRecVerify = '1'; ShadowRecVerify = '1' }
+    $st += @(Mark $v[0] 5)
+    $st += Step 'suite' @{}
+    $st += Step 'waitsuite' @{ seconds = 150; count = $n }
+  }
+  $st += Step 'mark' @{ label = 'verify end' }
+}
 $armObj = New-Arm $Arm $Heavy $st @{ frameGen = 'Off'; neuralRendering = $false; foveatedDlss = $false } 60
 $cum = Get-Content -LiteralPath (Join-Path $Live 'block5\cum_heavy.json') -Raw | ConvertFrom-Json
 $d3d = [ordered]@{}; foreach ($p in $cum.engineIniPre.D3D.PSObject.Properties) { $d3d[$p.Name] = [string]$p.Value }
@@ -88,10 +104,12 @@ $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }
 if ($Item -eq 'rtfi') { $pre.D3D['RtLeanOff'] = $offRtl; $pre['Model'] = [ordered]@{ GBufferRecorderCockpit = '1' } }
 elseif ($Item -eq 'fastrej') { $pre.D3D['BillboardFastReject'] = '0'; $pre.Log['MaskReplayCensus'] = '1'; $pre.Log['FrameBudget'] = '1'; $pre.Log['FrameBudgetMaxUs'] = '0'; $pre['DLSS'] = [ordered]@{ Instrument = '1' } }
 elseif ($Item -eq 'smallex') { $pre.D3D['BillboardFastReject'] = '0'; $pre['DLSS'] = [ordered]@{ ReplayLean = '0'; ReplayVerify = '0'; Instrument = '0' }; $pre.Log['MaskReplayCensus'] = '0' }
+elseif ($Item -eq 'plean') { $pre.D3D['PayloadLean'] = '0'; foreach ($q in 'BenchEngine', 'GpuPassTiming', 'GapAttrib', 'FrameStartGap', 'SrvSpanCount', 'BenchSplitFilter', 'SplitFilterVerify') { $pre.Suite[$q] = '0' } }
 else { $pre['Scene'] = [ordered]@{ PartitionBoost = '0' } }
 $what = $(if ($Item -eq 'rtfi') { "Q11 rtfi arm $Arm (readout_rtfi.py): " + $(if ($rtl) { "[D3D] RtLeanOff 512 / $offRtl" } else { '' }) + $(if ($ck) { "$(if ($rtl) { ' + ' })[Model] GBufferRecorderCockpit 1 / 0" } else { '' }) }
   elseif ($Item -eq 'fastrej') { 'fastrej (readout_fastrej.py): [D3D] BillboardFastReject 0 / 1; MaskReplayCensus, DLSS Instrument, FrameBudget (no guard) on throughout' }
   elseif ($Item -eq 'smallex') { 'smallex (readout_smallex.py): [D3D] BillboardFastReject + [DLSS] ReplayLean 0 / 1 together; then the mask replay verify and census' }
+  elseif ($Item -eq 'plean') { 'Q63 plean (readout_plean.py): [D3D] PayloadLean 0 / 1; then the recorders'' verify with the key at 1 and at 0' }
   else { 'Q12 pboost (readout_pboost.py): [Scene] PartitionBoost 0 / 1' })
 $s = New-Scenario $Item "$what; heavy, FG off, DLSS 5 off, HoldPose, A/A 2 x 45 s in the OFF state + $(8 * $reps) x 40 s ABBA = $(4 * $reps) pairs; frame interval, pre-registered in the reader's docstring." `
   'The pilot regime (FG / DLSS 5); GPU-bound scenes; a per-lever share (rtfi set).' @($armObj) $pre @('1 DCS start (~24 min)', 'keys rewritten live in the developer ini', 'FG off, DLSS 5 off') 'normal'
@@ -101,8 +119,8 @@ $s.profileOverrides | Add-Member -NotePropertyName foveatedDlss -NotePropertyVal
 
 Write-Host "== pre-flight $Item arm $Arm (trial $Trial, commit $Commit)"
 Test-Machine $soft
-$t = Test-Trial $Trial $(if ($Item -eq 'rtfi') { @('rt lean: RtLeanOff', 'cockpit items') } elseif ($Item -eq 'fastrej') { @('vb spread fast reject:', 'dlss masks: replay census') } elseif ($Item -eq 'smallex') { @('vb spread fast reject:', 'kept targets checked') } else { @('partition boost', 'boost=') })
-Test-Tools @{ 'heavy mission' = $Heavy; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @(@($Reader, 'readout_refly.py') + $(if ($Item -eq 'smallex') { @('readout_fastrej.py') })) @('engineini')
+$t = Test-Trial $Trial $(if ($Item -eq 'rtfi') { @('rt lean: RtLeanOff', 'cockpit items') } elseif ($Item -eq 'fastrej') { @('vb spread fast reject:', 'dlss masks: replay census') } elseif ($Item -eq 'smallex') { @('vb spread fast reject:', 'kept targets checked') } elseif ($Item -eq 'plean') { @('payload lean: PayloadLean=', 'passes compared') } else { @('partition boost', 'boost=') })
+Test-Tools @{ 'heavy mission' = $Heavy; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @(@($Reader, 'readout_refly.py') + $(if ($Item -eq 'smallex') { @('readout_fastrej.py') } elseif ($Item -eq 'plean') { @('readout_pboost.py') })) @(@('engineini') + $(if ($Item -eq 'plean') { @('suite', 'waitsuite') }))
 Row 'start keys = cum_heavy D3D + RtMeasure' $(if ($cum.engineIniPre.D3D.BillboardPack -eq '272' -and $cum.engineIniPre.D3D.SubmitThread -eq '0' -and $cum.engineIniPre.D3D.TreesByLimit -eq '0' -and $cum.engineIniPre.RtMeasure.EmptySkip2 -eq '0') { 'OK' } else { 'FAIL' }) ($cum.engineIniPre.D3D | ConvertTo-Json -Compress)
 $nb = @($st | Where-Object { $_.do -eq 'mark' -and $_.label -match '^block \d+ (on|off)$' }).Count
 Row 'ABBA blocks' $(if ($nb -eq 8 * $reps) { 'OK' } else { 'FAIL' }) "$nb blocks of 40 s"

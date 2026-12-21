@@ -86,6 +86,9 @@ const NotParts kNotParts[] = {
     {"R2 prefilter size cache and the 2026-12-14 O2 fast reject (vb_spread.h): the prefilter's own table and where its "
      "rejects go, exact (one-way); off by default",
      "billboardPrefilterCache billboardFastReject"},
+    {"terrain item list read ahead (terrain_slots.h): prefetch instructions in DCS's own item loop, exact; the worker passes 0 "
+     "under the kill switch; off by default",
+     "terrainPrefetch terrainPrefetchAhead"},
     {"small payload savings as one set (config.inc kPl*): how our own hooks count, check and signal, exact; off by default",
      "payloadLean"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
@@ -104,7 +107,7 @@ const NotParts kNotParts[] = {
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
      "suiteBenchCbUpload suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
-     "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount suitePerEyePassCensus "
+     "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec suitePerEyePassCensus "
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
      "suiteGapAttribDump gapDev suitePeriphLodTiming "
@@ -119,7 +122,7 @@ const NotParts kNotParts[] = {
      "suiteSrvTailTrimVerify suiteSrvTailTrimVerifySec suiteBenchSrvTailTrim suiteBenchFxApplySkip "
      "suiteWaterSkipTiming suiteWaterSkipTimingFrames suiteBenchPrefetch benchPassMs frameAb frameAbLever frameAbMask "
      "frameAbFrames frameAbGuard frameAbPassMs frameAbLogSec diagBlackBox diagBlackBoxSec diagBlackBoxGpuEvery "
-     "diagTerrainItems diagTerrainItemsSec diagTerrainItemsEmptyEvery diagTerrainPhases diagTerrainPhasesSec "
+     "diagTerrainItems diagTerrainItemsSec diagTerrainItemsEmptyEvery diagTerrainItemsScope diagTerrainPhases diagTerrainPhasesSec "
      "diagFrameMarks contractEnable contractLogSec contractLuaCrossCheck contractRawModelTime diagShaderCatalog diagShaderCatalogDir suitePassTimelineSec "
      "suiteChainCensusSec suiteGpuBundleTiming suiteGpuBundlePairs suiteBenchPrefetchTableBits "
      "suiteBenchGBufferRecorderCockpit suiteLabel threadCensus threadCensusSec frameTimeline timelineSec poseProbe "
@@ -128,8 +131,9 @@ const NotParts kNotParts[] = {
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
-     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmTerrainRt "
-     "rtmLogSec rtmBlock "
+     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmTerrainRt "
+     "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
+      "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdSample tholdLogSec tholdBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
      "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck"},
@@ -604,6 +608,9 @@ void KillSwitch(const std::string& onIni) {
                        w.find("if (!po) {\n          k.lightDiag") != std::string::npos;
     Check(a != std::string::npos && b != std::string::npos && b - a < 200 && poOff,
           "invariants: the worker ticks [RtMeasure] in both modes, the skip keys held off by the kill switch or a benchmark");
+    const size_t on = w.find("sk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.rtmEmptyItemsSkip;"), ask = w.find("eiskip::Ask(sk.on);"),
+                 tick = w.find("eiskip::Tick(sk, g_tscHz);");
+    Check(on < ask && ask < b && b < tick && tick != std::string::npos, "invariants: EmptyItemsSkip off with PerceptionOnly, the kill switch or a benchmark, asked for before [RtMeasure] ticks");
     eskiplive::g_v2UninstallReq = false;
   }
   // The DLSS parts are not engine parts (0.7.4): TickEngineParts no longer ticks them; the worker's loop calls
@@ -673,6 +680,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"BillboardFastReject", kNum, L"1", IV(g_cfg.billboardFastReject)},  // no app key (audit 2026-12-14 O2)
     {L"D3D", L"BillboardPinAtCreation", kNum, L"0", IV(g_cfg.billboardPinAtCreation)},  // the app writes 1 with Packed distant trees
     {L"D3D", L"TreesByLimit", kNum, L"0", IV(g_cfg.treesByLimit)},  // the app writes 3 with Packed distant trees
+    {L"D3D", L"TerrainPrefetch", kNum, L"0", IV(g_cfg.terrainPrefetch)},  // no app key (terrain item list read ahead)
     {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // no app key (small payload savings, one set)
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},

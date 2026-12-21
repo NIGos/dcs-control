@@ -858,6 +858,52 @@ inline constexpr Mask kMasks_MD_prop3Keys[] = {
 };
 inline constexpr FnSig kSig_MD_prop3Keys = {0x18au, 0x342ea4ac26794e26ull, kMasks_MD_prop3Keys, 1};
 inline constexpr FnSig kSig_MD_prop4Eval = {0xdu, 0x03dca208683a958eull, nullptr, 0};
+inline constexpr Mask kMasks_ETG_matItemDtor[] = {
+    {0xd, 4, 0, 0}, {0x22, 4, 0, 0}, {0x2a, 4, 1, 0}, {0x3c, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_matItemDtor = {0x4eu, 0xccfe245f02e3e8c1ull, kMasks_ETG_matItemDtor, 4};
+inline constexpr Mask kMasks_ETG_instItemDtor[] = {
+    {0x10, 4, 1, 0}, {0x22, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_instItemDtor = {0x34u, 0x65ff5b8a54d0606bull, kMasks_ETG_instItemDtor, 2};
+inline constexpr Mask kMasks_ETG_geoAsynchLoad[] = {
+    {0x17, 4, 0, 0}, {0x1f, 4, 1, 0}, {0x27, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_geoAsynchLoad = {0x33u, 0x4330f5065e124eaeull, kMasks_ETG_geoAsynchLoad, 3};
+inline constexpr Mask kMasks_ETG_geoAsynchUnload[] = {
+    {0x135, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_geoAsynchUnload = {0x203u, 0x43497dd443a7cac0ull, kMasks_ETG_geoAsynchUnload, 1};
+inline constexpr Mask kMasks_ETG_geoStructAsynchLoad[] = {
+    {0x1c, 4, 0, 0}, {0x3d, 4, 0, 0}, {0x5b, 4, 0, 0}, {0x67, 4, 0, 0}, {0x73, 4, 0, 0}, {0x8b, 4, 0, 0},
+    {0xa1, 4, 0, 0}, {0xa9, 4, 0, 0}, {0x100, 4, 1, 0}, {0x110, 4, 0, 0}, {0x139, 4, 0, 0}, {0x14f, 4, 0, 0},
+    {0x157, 4, 0, 0}, {0x1ad, 4, 1, 0}, {0x1f2, 4, 0, 0}, {0x204, 4, 0, 0}, {0x2cf, 4, 1, 0}, {0x2de, 4, 1, 0},
+};
+inline constexpr Const kConsts_ETG_geoStructAsynchLoad[] = {{0x5b, 0, 16}, {0xa9, 0, 16}, {0x110, 0, 16}, {0x157, 0, 16}};
+inline constexpr FnSig kSig_ETG_geoStructAsynchLoad = {0x2feu, 0x03d6d2ce384b3af7ull, kMasks_ETG_geoStructAsynchLoad, 18, kConsts_ETG_geoStructAsynchLoad, 4, 0x0310f2e6dab1eaaeull};
+inline constexpr FnSig kSig_ETG_geoStructAsynchUnload = {0xfdu, 0x58f482ae1ade1234ull, nullptr, 0};
+inline constexpr Mask kMasks_MS_shaderLoad[] = {
+    {0x1f, 4, 0, 0}, {0x51, 4, 1, 0}, {0x5f, 4, 1, 0}, {0x6d, 4, 1, 0}, {0x7b, 4, 1, 0}, {0x8c, 4, 1, 0},
+    {0x9d, 4, 1, 0}, {0xae, 4, 1, 0}, {0xf9, 4, 1, 0}, {0x113, 4, 0, 0}, {0x137, 4, 1, 0}, {0x140, 4, 1, 0},
+    {0x14b, 4, 1, 0}, {0x17c, 4, 1, 0}, {0x185, 4, 1, 0}, {0x190, 4, 1, 0}, {0x1e3, 4, 1, 0}, {0x261, 4, 0, 0},
+    {0x274, 4, 0, 0}, {0x27a, 4, 0, 0}, {0x2a1, 4, 1, 0}, {0x2cc, 4, 1, 0}, {0x2e0, 4, 0, 0}, {0x361, 4, 1, 0},
+    {0x382, 4, 1, 0}, {0x397, 4, 1, 0}, {0x3ae, 4, 1, 0}, {0x3bd, 4, 1, 0}, {0x461, 4, 0, 0}, {0x474, 4, 0, 0},
+    {0x47a, 4, 0, 0}, {0x4a1, 4, 1, 0}, {0x4cc, 4, 1, 0}, {0x4e0, 4, 0, 0}, {0x57a, 4, 1, 0}, {0x5ba, 4, 0, 0},
+    {0x5c6, 4, 0, 0}, {0x5cb, 4, 1, 0}, {0x5e0, 4, 0, 0}, {0x5ec, 4, 0, 0}, {0x5f1, 4, 1, 0}, {0x606, 4, 0, 0},
+    {0x612, 4, 0, 0}, {0x617, 4, 1, 0}, {0x62e, 4, 0, 0}, {0x641, 4, 0, 0}, {0x661, 4, 0, 0}, {0x68e, 4, 1, 0},
+    {0x69b, 4, 0, 0}, {0x6bc, 4, 0, 0}, {0x6da, 4, 0, 0}, {0x6f5, 4, 0, 0}, {0x712, 4, 0, 0}, {0x71a, 4, 0, 0},
+    {0x734, 4, 0, 0}, {0x73c, 4, 0, 0}, {0x756, 4, 0, 0}, {0x75e, 4, 0, 0}, {0x778, 4, 0, 0}, {0x78a, 4, 1, 0},
+    {0x7a3, 4, 1, 0}, {0x7a9, 4, 1, 0},
+};
+inline constexpr Const kConsts_MS_shaderLoad[] = {{0x71a, 0, 16}, {0x73c, 0, 16}, {0x75e, 0, 16}};
+inline constexpr FnSig kSig_MS_shaderLoad = {0x7aeu, 0x61f4a7f050a20bc1ull, kMasks_MS_shaderLoad, 62, kConsts_MS_shaderLoad, 3, 0x93495550de90bacaull};
+inline constexpr Mask kMasks_MS_shaderTeardown[] = {
+    {0x1d, 4, 0, 0}, {0x39, 4, 1, 0}, {0x43, 4, 1, 0}, {0x54, 4, 1, 0}, {0x66, 4, 0, 0}, {0x8c, 4, 1, 0},
+    {0xa5, 4, 0, 0}, {0xc0, 4, 0, 0}, {0xd9, 4, 1, 0}, {0xe3, 4, 0, 0}, {0xf4, 4, 0, 0}, {0x115, 4, 0, 0},
+    {0x135, 4, 0, 0}, {0x151, 4, 1, 0}, {0x15c, 4, 0, 0}, {0x166, 4, 1, 0}, {0x184, 4, 1, 0}, {0x1a2, 4, 1, 0},
+    {0x1c0, 4, 1, 0}, {0x1df, 4, 1, 0}, {0x1eb, 4, 1, 0},
+};
+inline constexpr FnSig kSig_MS_shaderTeardown = {0x207u, 0xf436f75a3f3c08c0ull, kMasks_MS_shaderTeardown, 21};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -1250,7 +1296,24 @@ enum DepId : uint16_t {
   MD_prop3Keys = 387,
   MD_prop4Vtbl = 388,
   MD_prop4Eval = 389,
-  kDepCount = 390
+  ETG_matItemVtbl = 390,
+  ETG_matItemDtor = 391,
+  ETG_instItemVtbl = 392,
+  ETG_instItemDtor = 393,
+  ETG_geoAsynchVtbl = 394,
+  ETG_geoAsynchLoad = 395,
+  ETG_geoAsynchUnload = 396,
+  ETG_geoStructAsynchVtbl = 397,
+  ETG_geoStructAsynchLoad = 398,
+  ETG_geoStructAsynchUnload = 399,
+  MS_shaderLoad = 400,
+  MS_shaderTeardown = 401,
+  ETG_geometryBinderVtbl = 402,
+  ETG_subGeometryBinderVtbl = 403,
+  ETG_materialBinderVtbl = 404,
+  ETG_paramsArrayBinderVtbl = 405,
+  MS_staticBinderVtbl = 406,
+  kDepCount = 407
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -1935,6 +1998,23 @@ inline constexpr Dep kDeps[] = {
     FunctionByCall("md.prop3.keyframes", 11, MD_prop3Eval, 0x11, kSig_MD_prop3Keys, 0, 0xcf00u),
     VtableByRtti("md.prop4.vtable", 11, ".?AVArgumentProperty@model@@", 0x0, 12, 0, 0x440d0u),
     FunctionBySlot("md.prop4.evaluate", 11, MD_prop4Vtbl, 9, FnSig{}, 0, 0xafb0u),
+    VtableByRtti("etg.metaMaterial.renderItem.vtable", 3, ".?AURenderItem@MetaMaterial@edtg41@@", 0x0, 1, 0, 0x151840u),
+    FunctionBySlot("etg.metaMaterial.renderItem.dtor", 3, ETG_matItemVtbl, 0, kSig_ETG_matItemDtor, kWrite, 0xb7e90u),
+    VtableByRtti("etg.metaMaterialInstancer2.renderItem.vtable", 3, ".?AURenderItem@MetaMaterial_Instancer2@edtg41@@", 0x0, 1, 0, 0x1513e8u),
+    FunctionBySlot("etg.metaMaterialInstancer2.renderItem.dtor", 3, ETG_instItemVtbl, 0, kSig_ETG_instItemDtor, kWrite, 0xb3b70u),
+    VtableByRtti("etg.geometry4asynch.vtable", 3, ".?AVGeometry4asynch@@", 0x0, 20, 0, 0x14e598u),
+    FunctionBySlot("etg.geometry4asynch.load", 3, ETG_geoAsynchVtbl, 17, kSig_ETG_geoAsynchLoad, kWrite, 0x81de0u),
+    FunctionBySlot("etg.geometry4asynch.unload", 3, ETG_geoAsynchVtbl, 19, kSig_ETG_geoAsynchUnload, kWrite, 0x82120u),
+    VtableByRtti("etg.geometry4structuredAsynch.vtable", 3, ".?AVGeometry4structuredAsynch@@", 0x0, 20, 0, 0x14e850u),
+    FunctionBySlot("etg.geometry4structuredAsynch.load", 3, ETG_geoStructAsynchVtbl, 17, kSig_ETG_geoStructAsynchLoad, kWrite, 0x86ad0u),
+    FunctionBySlot("etg.geometry4structuredAsynch.unload", 3, ETG_geoStructAsynchVtbl, 19, kSig_ETG_geoStructAsynchUnload, kWrite, 0x87220u),
+    FunctionBySlot("ms.metaShaderImpl2.load", 5, MS_vtbl, 3, kSig_MS_shaderLoad, kWrite, 0x71110u),
+    FunctionBySlot("ms.metaShaderImpl2.teardown", 5, MS_vtbl, 4, kSig_MS_shaderTeardown, kWrite, 0x72160u),
+    VtableByRtti("etg.geometryBinder.vtable", 3, ".?AVGeometryBinder@@", 0x0, 6, 0, 0x152f80u),
+    VtableByRtti("etg.subGeometryBinder.vtable", 3, ".?AVSubGeometryBinder@@", 0x0, 6, 0, 0x153790u),
+    VtableByRtti("etg.materialBinder.vtable", 3, ".?AVMaterialBinder@@", 0x0, 6, 0, 0x1532c0u),
+    VtableByRtti("etg.materialParamsArrayBinder.vtable", 3, ".?AVMaterialParamsArrayBinder@@", 0x0, 6, 0, 0x1533e0u),
+    VtableByRtti("ms.staticBinder.vtable", 5, ".?AVStaticBinder@@", 0x0, 6, 0, 0xdc420u),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -2006,7 +2086,8 @@ enum LeverId : uint16_t {
   kLeverMotionMip = 64,
   kLeverMotionDrain = 65,
   kLeverGBufferBatch = 66,
-  kLeverCount = 67
+  kLeverOwnCensus = 67,
+  kLeverCount = 68
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -2075,6 +2156,7 @@ inline constexpr uint16_t kLeverDeps_MotionSpatial[] = {ETG_spatialVtbl, ETG_spa
 inline constexpr uint16_t kLeverDeps_MotionMip[] = {DX_mipFinalizeVtbl, DX_mipFinalizeCall};
 inline constexpr uint16_t kLeverDeps_MotionDrain[] = {VIS_taskDrainVtbl, VIS_taskDrainCall, VIS_taskDrainSlot, VIS_impRtTasks};
 inline constexpr uint16_t kLeverDeps_GBufferBatch[] = {NG_matVtbl, NG_draw, NG_route, NG_submit, NG_srVtbl, NG_srRender, NG_srLock, NG_globals, NG_sbLeaf, NG_gbbSbCall, NG_gbbEvalAnim, NG_gbbTexLoop, DX_shaderVtbl, DX_gbbShaderSb, DX_gbbApiRef, DX_gbbApiImport, DX_gbbSrvVarVtbl, DX_gbbSetResource, DX_rendererVtbl, DX_rendererFbGetter, DX_rendererVpGetter, DX_rendererFlags, DX_rendererDbg, DX_drawIndirect, MD_prop0Vtbl, MD_prop0Eval, MD_prop0Keys, MD_prop1Vtbl, MD_prop1Eval, MD_prop1Keys, MD_prop2Vtbl, MD_prop2Eval, MD_prop2Keys, MD_prop3Vtbl, MD_prop3Eval, MD_prop3Keys, MD_prop4Vtbl, MD_prop4Eval};
+inline constexpr uint16_t kLeverDeps_OwnCensus[] = {ETG_matItemVtbl, ETG_matItemDtor, ETG_instItemVtbl, ETG_instItemDtor, ETG_geoAsynchVtbl, ETG_geoAsynchLoad, ETG_geoAsynchUnload, ETG_geoStructAsynchVtbl, ETG_geoStructAsynchLoad, ETG_geoStructAsynchUnload, MS_vtbl, MS_shaderLoad, MS_shaderTeardown, ETG_geometryBinderVtbl, ETG_subGeometryBinderVtbl, ETG_materialBinderVtbl, ETG_paramsArrayBinderVtbl, MS_staticBinderVtbl, ETG_metaMaterialVtbl, ETG_instancerVtbl, DX_textureVtbl};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -2143,6 +2225,7 @@ inline constexpr Lever kLevers[] = {
     {"motion probe texture mip finalize", kLeverDeps_MotionMip, 2},
     {"motion probe frame-start task drain", kLeverDeps_MotionDrain, 4},
     {"g-buffer batching", kLeverDeps_GBufferBatch, 38},
+    {"own terrain renderer census (item, geometry and shader events)", kLeverDeps_OwnCensus, 21},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -2217,7 +2300,7 @@ inline constexpr LeafBytes kLeaves[] = {
     {ETG_im2ArgsEntry, kLeaf_ETG_im2ArgsEntry, static_cast<uint8_t>(sizeof(kLeaf_ETG_im2ArgsEntry))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x5cb2f25c2864168bull;
+constexpr uint64_t kVersion = 0xd3d79c809c50f89full;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

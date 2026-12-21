@@ -1,0 +1,32 @@
+warm: our replay 115 ns per item, an item drawn by the bench as DCS does 270
+  stock  5 %: E 10..13  L 7..11  I 21..26  P 35..47  QC 26..33  QV 39..53  QR 51..65  QI 97..116
+  stock 10 %: E 10..20  L 8..18  I 27..31  P 28..93  QC 38..39  QV 59..60  QR 67..80  QI 123..123
+  stock 20 %: E 20..33  L 13..25  I 31..34  P 93..152  QC 38..41  QV 60..62  QR 80..86  QI 121..122
+cold: our replay 197 ns per item, an item drawn by the bench as DCS does 594
+  stock  5 %: E 17..33  L 11..21  I 46..57  P 55..82  QC 93..126  QV 145..198  QR 158..216  QI 220..285
+  stock 10 %: E 12..47  L -0..35  I 45..62  P 41..144  QC 123..123  QV 195..197  QR 209..225  QI 276..292
+  stock 20 %: E 34..57  L 18..50  I 62..72  P 148..244  QC 131..133  QV 221..226  QR 238..261  QI 301..314
+warm, stock  5 %: replay 115 walk 6 live 21 requests 30 restore 12 rolling 0 = 184 ns an own item; net 3.59 ms
+warm, stock 10 %: replay 115 walk 6 live 21 requests 38 restore 15 rolling 0 = 196 ns an own item; net 3.30 ms
+warm, stock 20 %: replay 115 walk 6 live 21 requests 39 restore 27 rolling 0 = 208 ns an own item; net 2.79 ms
+cold, stock  5 %: replay 197 walk 46 live 74 requests 175 restore 26 rolling 15 = 532 ns an own item; net 1.77 ms
+cold, stock 10 %: replay 197 walk 46 live 74 requests 196 restore 29 rolling 15 = 556 ns an own item; net 1.49 ms
+cold, stock 20 %: replay 197 walk 46 live 74 requests 224 restore 45 rolling 15 = 600 ns an own item; net 0.99 ms
+LOW 3.73 (warm, 2 % stock)  CENTRAL 1.77 (cold, 5 %, full view check)  HIGH COST -0.20 (cold, 15 %, full view check, all bound again: 887 ns)
+central falls under 1.5 ms at 10 % of items left to DCS; at 5 % when stock is under 836 ns an item
+central falls under 1.0 ms at 20 % of items left to DCS; at 5 % when stock is under 739 ns an item
+with the archived recorder's flown 285 ns for restore and requests: net 1.33
+on top of a reuse that gains 0.8: instead of it 0.97, beside it (first view) 0.94, and up to 0.37 for the taking it no longer needs
+on top of a reuse that gains 1.3: instead of it 0.47, beside it (first view) 0.94, and up to 0.37 for the taking it no longer needs
+wide version:
+  (b) low: stock 10 % scattered, 134 ns a draw: a list pays from 62 items, 1 % of ours are in such runs, gain 0.00 ms; with no breaks 0.31
+  (b) central: stock  5 % scattered, 87 ns a draw: a list pays from 36 items, 46 % of ours are in such runs, gain 0.09 ms; with no breaks 0.57
+  (b) high: stock  5 % scattered, 69 ns a draw: a list pays from 31 items, 54 % of ours are in such runs, gain 0.14 ms; with no breaks 0.66
+  (b) worker time: 2.2-3.9 ms a frame for the G-buffer, 0.7-1.2 for the cascades
+  (a) low: stock 1.23 ms, 457 ns an own item: net 0.39 ms; played as lists +0.06
+  (a) central: stock 1.61 ms, 457 ns an own item: net 0.80 ms; played as lists +0.14
+  (a) high: stock 2.52 ms, 640 ns an own item: net 1.38 ms; played as lists +0.17
+  (a) net under 0.4 ms when stock is under 727 ns an item
+  (c) low: narrow -0.20 + cascades 0.39 + lists 0.06 = 0.26 ms
+  (c) central: narrow 1.77 + cascades 0.80 + lists 0.23 = 2.80 ms
+  (c) high: narrow 3.73 + cascades 1.38 + lists 0.30 = 5.41 ms
