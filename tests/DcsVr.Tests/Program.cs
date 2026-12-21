@@ -5295,6 +5295,15 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
     Require(new[] { fixes, fixes with { EngineOptimizations = false }, fixes with { EngineOptimizations = false, Desktop = true }, vapourOnly with { EngineOptimizations = false } }.All(x => x.UsesDlssImprovements
             && !ProfileValidation.Validate(x).Any(i => i.Code.StartsWith("dlss-improvements") || i.Code is "edge-trails-needs" or "dlss-auto-exposure-needs"))
         && Has(vapourOnly, "dlss-improvements-dlss", With("\"TAA\"")), "DLSS improvements need neither Engine Optimizations nor VR (no 'needs' check any more); no part needs another");
+    // GitHub #79: frame generation on DCS's DLSS image without DLSS improvements warns of smearing; not with any part on,
+    // without frame generation, on a monitor, or while DCS's Upscaling is not DLSS or unknown.
+    var fgPlain = on with { PeripheryDlssPreset = PeripheryDlssPreset.Off, FrameGen = FrameGeneration.Nvidia, DlssImprovements = false };
+    Require(Has(fgPlain, "fg-dlss-improvements-off", With("\"DLSS\"")) && Has(fgPlain with { FrameGen = FrameGeneration.FidelityFx }, "fg-dlss-improvements-off", With("\"DLSS\""))
+        && !Has(fgPlain with { DlssImprovements = true }, "fg-dlss-improvements-off", With("\"DLSS\"")) && !Has(fgPlain with { DlssImprovements = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairGlass = false, DlssAutoExposure = false }, "fg-dlss-improvements-off", With("\"DLSS\""))
+        && !Has(fgPlain with { FrameGen = FrameGeneration.Off }, "fg-dlss-improvements-off", With("\"DLSS\"")) && !Has(fgPlain with { Desktop = true }, "fg-dlss-improvements-off", With("\"DLSS\""))
+        && !Has(fgPlain, "fg-dlss-improvements-off", With("\"TAA\"")) && !Has(fgPlain, "fg-dlss-improvements-off", With(null)),
+        "frame generation with DCS's DLSS and DLSS improvements off: warned (GitHub #79)");
+    Require(ProfileValidation.Validate(fgPlain, With("\"DLSS\"")).Single(i => i.Code == "fg-dlss-improvements-off").Severity == IssueSeverity.Warning, "the #79 check is a warning");
     // The Checks note through the seam: a forced preset, DLSS in use, VR.
     var previous = NvidiaSettings.DlssPresetForDcs;
     try

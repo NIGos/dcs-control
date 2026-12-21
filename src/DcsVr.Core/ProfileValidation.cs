@@ -501,6 +501,10 @@ public static class ProfileValidation
                 issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
             if (profile.UsesAnyDlssImprovement && dlss == false)
                 issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements only work when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
+            // Frame generation builds its in-between frames from DCS's DLSS image: without DLSS improvements the trails DLSS
+            // leaves behind canopy frames and aircraft are stretched into smearing (GitHub #79).
+            if (!profile.Desktop && profile.FrameGen != FrameGeneration.Off && dlss == true && !profile.UsesAnyDlssImprovement)
+                issues.Add(new("fg-dlss-improvements-off", IssueSeverity.Warning, "DLSS improvements are off. With frame generation, the trails DLSS leaves behind canopy frames and aircraft can turn into smearing when you turn. Turn on DLSS improvements on the DLSS page."));
             // DCS's MSAA (GitHub #53): one warning for every part of this profile it stops or changes (MsaaWarning).
             if (DcsUsesMsaa(inventory) == true && MsaaWarning(profile) is { } msaa)
                 issues.Add(new("dcs-msaa", IssueSeverity.Warning, msaa));

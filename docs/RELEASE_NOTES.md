@@ -1,3 +1,10 @@
+# 0.7.8 preview.2
+
+## New
+
+- Checks warns when frame generation runs on DCS's DLSS with DLSS improvements off: the trails DLSS leaves behind
+  canopy frames and aircraft can then turn into smearing when you turn. Its Open button goes to the switch (GitHub #79).
+
 # 0.7.8 preview
 
 ## Compatibility
