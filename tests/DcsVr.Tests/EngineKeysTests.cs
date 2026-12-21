@@ -109,6 +109,14 @@ static class EngineKeysTests
             S("on, Faster distant trees off", p => p with { EngineTreeCull = true, EngineBillboardSpread = false },
                 ("D3D.TreeCull", null), ("D3D.TreesByLimit", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0")),
         ]),
+        // Leave out empty terrain items: written only with Skip duplicate texture requests and Faster terrain and shader paths; off writes nothing.
+        new("engineEmptyItemSkip", IniKind.DcsQvCull,
+        [
+            S("on", p => p with { EngineEmptyItemSkip = true }, ("D3D.EmptyItemSkip", "1"), ("Texture.StreamDedupe", "1"), ("D3D.ShaderFast", null)),
+            S("off", p => p with { EngineEmptyItemSkip = false }, ("D3D.EmptyItemSkip", null)),
+            S("on, Skip duplicate texture requests off", p => p with { EngineEmptyItemSkip = true, EngineTextureDedupe = false }, ("D3D.EmptyItemSkip", null), ("Texture.StreamDedupe", "0")),
+            S("on, Faster terrain and shader paths off", p => p with { EngineEmptyItemSkip = true, EngineFastShaderPaths = false }, ("D3D.EmptyItemSkip", null), ("D3D.ShaderFast", "0"), ("D3D.ChainFast", "0")),
+        ]),
         Bool("engineAsubGpuGrid", (p, v) => p with { EngineAsubGpuGrid = v }, [("ChainFast.AsubGpuGrid", "1")], [("ChainFast.AsubGpuGrid", "0")]),
         Bool("engineIdleEffectSkip", (p, v) => p with { EngineIdleEffectSkip = v }, [("D3D.EarlyShaders", "3")], [("D3D.EarlyShaders", null)]),
         // Advanced: written only when they differ from the module's defaults (1 and 0 = automatic).

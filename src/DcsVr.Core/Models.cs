@@ -743,6 +743,17 @@ public sealed record VrProfile
     /// when changed (0.7.8 rejects unknown keys).</summary>
     [WrittenWhenChanged] public bool EngineTreeCull { get; init; }
     [JsonIgnore] public bool UsesTreeCull => EngineTreeCull && UsesBillboardPack;
+    /// <summary>[D3D] EmptyItemSkip=1 (Leave out empty terrain items): the module records DCS's terrain culling a few seconds at
+    /// a time, proves which terrain item calls draw nothing within 250 m of where it recorded, checks DCS's call made twice
+    /// against the call with those items left out (equal to the bit), and from then on leaves them out; one frame in 8 it
+    /// reads back that their draw counts were 0 and ends itself for the session on any difference
+    /// (native/dcsqvcull/notes/empty-items.md, "The lever"). Measured 2026-12-21 (2.9.34, F-4E parked): 0.9-1.2 ms of render
+    /// thread a frame. Needs Skip duplicate texture requests (the items' texture requests go through it) and Faster terrain
+    /// and shader paths (the culling chains are seen through their hooks): written only with both. The flights that
+    /// show it holds through mission changes and restarts are still owed, so off by default and shown with Developer
+    /// options (or while on). Off writes nothing. Re-read every second. Written to the profile only when changed.</summary>
+    [WrittenWhenChanged] public bool EngineEmptyItemSkip { get; init; }
+    [JsonIgnore] public bool UsesEmptyItemSkip => EngineOptimizations && EngineEmptyItemSkip && EngineTextureDedupe && EngineFastShaderPaths;
     /// <summary>[ChainFast] AsubGpuGrid=1 (Faster object culling): DCS's addsubobjects culling kernel (about 9 dispatches
     /// a frame, each launched over its whole 60,000-parent buffer) is launched with a grid the GPU sizes to the parents
     /// actually present (DispatchIndirect, DCS's own shader and bindings); the groups no longer launched are the ones

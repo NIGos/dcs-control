@@ -3230,7 +3230,9 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     // One part does something only with others (round 7 M2): written 0 alone, so alone it is nothing to run. Cull hidden
     // distant trees sits on Packed distant trees, which sits on the spread (UsesTreeCull).
     var needs = new Dictionary<string, string[]> { [nameof(VrProfile.EngineBillboardPack)] = [nameof(VrProfile.EngineBillboardSpread)],
-        [nameof(VrProfile.EngineTreeCull)] = [nameof(VrProfile.EngineBillboardSpread), nameof(VrProfile.EngineBillboardPack)] };
+        [nameof(VrProfile.EngineTreeCull)] = [nameof(VrProfile.EngineBillboardSpread), nameof(VrProfile.EngineBillboardPack)],
+        // Leave out empty terrain items needs Skip duplicate texture requests and Faster terrain and shader paths (UsesEmptyItemSkip).
+        [nameof(VrProfile.EngineEmptyItemSkip)] = [nameof(VrProfile.EngineTextureDedupe), nameof(VrProfile.EngineFastShaderPaths)] };
     foreach (var (part, partners) in needs)
     {
         var alone = With(none, typeof(VrProfile).GetProperty(part));
@@ -3245,10 +3247,10 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     }
     foreach (var mode in new[] { PrefetchFix.Observe, PrefetchFix.Skip })
         Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
-    // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
+    // The page's lists (app.js ENGINE_PARTS, GPU_SAVINGS and DEV_PARTS) are the same parts, so its "nothing to run" agrees with the launch.
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var regions = UsesRulesRegions(app);
-    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
+    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS", "DEV_PARTS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
         System.Text.RegularExpressions.Regex.Match(regions, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
     var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
     Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
@@ -9900,6 +9902,27 @@ Test("Cull hidden distant trees (Q66): off by default, saved only when on, TreeC
     Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine)) is { EngineTreeCull: true }, "On is saved and read back");
     Require(LiveSettings.Find("engineTreeCull") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", null, "2") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", "2", null),
         "Live like the other tree levers");
+});
+Test("Leave out empty terrain items: off by default, saved only when on, EmptyItemSkip=1 only with its two partners, live, shown with Developer options", () =>
+{
+    Require(!new VrProfile().EngineEmptyItemSkip && !new VrProfile { EngineOptimizations = true }.UsesEmptyItemSkip, "Off by default");
+    Require(!ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).Contains("EmptyItemSkip"), "A new profile writes no EmptyItemSkip (the module's default is off)");
+    var engine = new VrProfile { EngineOptimizations = true, EngineEmptyItemSkip = true };
+    var on = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
+    var d3d = on[on.IndexOf("[D3D]\n", StringComparison.Ordinal)..on.IndexOf("[ChainFast]", StringComparison.Ordinal)];
+    Require(d3d.Contains("\nEmptyItemSkip=1\n") && on.Split('\n').Count(l => l.StartsWith("EmptyItemSkip", StringComparison.Ordinal)) == 1 && on.Contains("\nStreamDedupe=1\n") && !d3d.Contains("ShaderFast=0"),
+        "On: in [D3D], once, with StreamDedupe=1 and the fast paths on");
+    foreach (var (label, p) in new[] { ("Skip duplicate texture requests off", engine with { EngineTextureDedupe = false }), ("Faster terrain and shader paths off", engine with { EngineFastShaderPaths = false }),
+                 ("Engine Optimizations off", engine with { EngineOptimizations = false }) })
+        Require(!p.UsesEmptyItemSkip && !ConfigurationWriters.DcsQvCull(p).Contains("EmptyItemSkip"), label + ": not written (the module would refuse it)");
+    var saved = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(new VrProfile()))!.AsObject();
+    Require(!saved.ContainsKey("engineEmptyItemSkip") && !saved.ContainsKey("usesEmptyItemSkip"), "Saved only when changed; the derived value never (earlier versions refuse unknown keys)");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine)) is { EngineEmptyItemSkip: true }, "On is saved and read back");
+    Require(LiveSettings.Find("engineEmptyItemSkip") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EmptyItemSkip", null, "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EmptyItemSkip", "1", null),
+        "Live: the module's worker starts it or takes it out within a second");
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    Require(app.Contains("const emptyItemSkipShown = p => !!(p.developerOptions || p.engineEmptyItemSkip);", StringComparison.Ordinal) && app.Contains("p => !emptyItemSkipShown(p)", StringComparison.Ordinal),
+        "Shown only with Developer options, or while on");
 });
 Test("Small exact levers 2: PassInfoCache and Census=0 always, CheckBoundCache with a tone-map user; live; the census back with Diagnostics", () =>
 {

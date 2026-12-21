@@ -103,6 +103,7 @@ DcsQvCull	D3D	BillboardPrefilterCache
 DcsQvCull	D3D	BillboardVbSpread
 DcsQvCull	D3D	ChainFast
 DcsQvCull	D3D	EarlyShaders
+DcsQvCull	D3D	EmptyItemSkip
 DcsQvCull	D3D	Filter
 DcsQvCull	D3D	FocusBroadcast
 DcsQvCull	D3D	Meter
