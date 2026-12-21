@@ -44,8 +44,10 @@ session notes, which are not in the repository either. Flight runs live in `arti
 
 Notation: RT = render-thread ms per frame, FI = frame interval (ms), GPU = GPU ms. ON−OFF or B−A: negative is faster.
 CI = one-sided 95 % unless stated. DCS version by date: until 10-27 = 2.9.30; 10-28 to 11-26 = 2.9.31 (2.9.31.29434
-in the 11-24 release-matrix run and the 11-26 flight runs); from 11-29 to 12-09 = 2.9.32 (2.9.32.30490 in the 11-29
-release-matrix runs and the 11-30 flight runs); from 12-09 evening = 2.9.33 (2.9.33.31054). 11-27 and 11-28 are not
+in the 11-24 release-matrix run and the 11-26 flight runs); 11-29 to 12-09 = 2.9.32 (2.9.32.30490 in the 11-29
+release-matrix runs and the 11-30 flight runs); 12-09 evening to 12-17 = 2.9.33 (2.9.33.31054, up to the 0.7.7 release
+matrix at 11:55 on 12-17); from 12-17 afternoon = 2.9.34 (2.9.34.31370, the build 0.7.7 and 0.7.8 are verified with,
+first flown 17:26 on 12-17). 11-27 and 11-28 are not
 confirmed: no run of those days names the build (a 2.9.32 pre-flight folder is dated 11-26 evening), so rows of those
 two days keep "n.s.". "~" = version inferred from the date. "n.s." = not stated in the source. The ATMOSX mod is
 installed for every flight from 11-13. Dates are 2026.
