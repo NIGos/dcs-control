@@ -168,6 +168,9 @@ public static class Readiness
         else
         Add("headset", CheckState.Manual, "Headset and tracking", "Connect your headset. Before launching DCS, check the image, eye distance, tracking and resolution in Pimax Play (or SteamVR).", HeadsetRoute.HeadsetGuide(profile.Runtime));
         if (profile.Gaze == GazeMode.EyeTracked && profile.QuadViews != QuadProvider.None)
+            if (profile.Runtime == RuntimeKind.VirtualDesktop)
+            Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "On the Quest Pro, turn on and calibrate eye tracking. In Virtual Desktop's Streaming tab, turn on Forward tracking data to PC. Then check in the headset that the focus area follows your eyes.", "virtualdesktop");
+            else
             Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Turn on and calibrate eye tracking in " + (profile.Runtime == RuntimeKind.SboysSteamVr ? "the headset's software" : "Pimax Play") + ". Then check in the headset that the focus area follows your eyes.", "gaze");
         if (!profile.Desktop)
         Add("pipeline-live", CheckState.Manual, "Image quality in the headset", "In the first flight, check both eyes, cockpit text, the HUD, head motion, latency and the edge of the focus area. If something looks wrong, turn the features on one at a time to find which one causes it.");

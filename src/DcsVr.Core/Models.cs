@@ -269,6 +269,12 @@ public sealed record VrProfile
     /// stays bilinear. Off by default until flown; profile file only (no control). OFXR follows the key live.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenSharpComposition { get; init; }
     public GazeMode Gaze { get; init; } = GazeMode.EyeTracked;
+    /// <summary>The Virtual Desktop headset is a Meta Quest Pro, which has eye tracking (VDXR hands its gaze to
+    /// OpenXR when Virtual Desktop forwards the tracking data). Off: a Quest 3, held to a fixed focus. Not tried in the
+    /// headset yet. Only with <see cref="RuntimeKind.VirtualDesktop"/>; cleared on the other routes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool QuestPro { get; init; }
+    /// <summary>The route's headset has no eye tracking at all: a Quest 3 through Virtual Desktop.</summary>
+    [JsonIgnore] public bool HeadsetWithoutGaze => Runtime == RuntimeKind.VirtualDesktop && !QuestPro;
     /// <summary>Foveated Super Resolution (Cheeky's own foveated DLSS SR), for stereo without Quad Views only. With Quad Views
     /// it would make Cheeky redo DCS's DLSS of the focus views privately instead of building DLSS 5 on it, so it is ignored
     /// there (<see cref="UsesFoveatedDlss"/>) and cleared by <see cref="ProfileValidation.ResolveFeatures"/>.</summary>

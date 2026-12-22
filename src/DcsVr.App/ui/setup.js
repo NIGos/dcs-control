@@ -15,7 +15,7 @@
     const draft = ui().draft(); paths = {dcs:draft.dcs,options:draft.options,neuralRuntimePath:source.neuralRuntimePath || ''};
     const running = ui().state?.activeRoute?.route;
     // The same features as the checklist on Home, starting from the current draft.
-    choices = {route:source.desktop ? 'Desktop' : running || source.runtime,features:ui().featureState(source),gaze:source.gaze};
+    choices = {route:source.desktop ? 'Desktop' : source.questPro && (!running || running === 'VirtualDesktop') ? 'QuestPro' : running || source.runtime,features:ui().featureState(source),gaze:source.gaze};
     message(''); render(); el('setupDialog').showModal();
   }
   /** The candidate profile for the current choices; quality values are kept, the alternative Quad Views folder is cleared. */
@@ -50,7 +50,12 @@
       const live = ui().state?.activeRoute;
       body.innerHTML = `<p>Choose the headset and the features. Other settings stay as they are.</p><div class="setup-grid"><label>Headset<select id="setupRoute">${opts(ui().HEADSETS,choices.route)}</select><small class="setup-hint">${text(live?.summary || '')}</small></label><label id="setupGazeRow">Focus movement<select id="setupGaze">${opts([['EyeTracked','Eye tracked'],['Fixed','Fixed']],choices.gaze)}</select></label></div><div class="setup-features" id="setupFeatures" role="group" aria-label="Features"></div>`;
       renderChoose();
-      for (const [id,key] of [['setupRoute','route'],['setupGaze','gaze']]) el(id).addEventListener('change',e => { choices[key] = e.target.value; renderChoose(); });
+      for (const [id,key] of [['setupRoute','route'],['setupGaze','gaze']]) el(id).addEventListener('change',e => {
+        choices[key] = e.target.value;
+        // A Quest Pro starts with eye tracking, also after a Quest 3, whose focus is fixed.
+        if (key === 'route' && choices.route === 'QuestPro') { choices.gaze = 'EyeTracked'; el('setupGaze').value = choices.gaze; }
+        renderChoose();
+      });
       el('setupFeatures').addEventListener('change',e => { const key = e.target.dataset?.feature; if (!key) return; choices.features[key] = e.target.checked; renderChoose(); el('setupFeature-'+key).focus(); });
     } else if (step === 1) {
       const errors = report?.checks.filter(c => c.state === 'Error') || [], warnings = report?.checks.filter(c => c.state === 'Warning') || [], passed = report?.checks.filter(c => c.state === 'Pass') || [];

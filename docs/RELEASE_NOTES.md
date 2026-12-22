@@ -28,6 +28,8 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 - In flight, a new page, has the settings you can change while you fly and the keys for the headset. Each change can be
   put back on its own, or all of them with Back to take-off settings.
 - Presets can be compared side by side.
+- **Meta Quest Pro** is a new choice in the headset menu, through Virtual Desktop: the focus area follows your eyes. Turn on
+  Forward tracking data to PC in Virtual Desktop. We have no Quest Pro here, so feedback is welcome.
 - The search finds settings by everyday words, such as stutter or shimmer.
 - Set and ran, on Last flight (before: Configured vs ran), also describes frame generation in its copied text: the mode,
   the time at each rate, late frames and errors. The report ZIP has it too.

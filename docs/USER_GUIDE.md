@@ -139,7 +139,7 @@ Before the first flight on a DCS version that is new on your PC, one line says *
 
 ## First run
 
-Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** (streamed with Virtual Desktop) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
+Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** or **Meta Quest Pro** (streamed with Virtual Desktop) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
 
 ### Read settings from this PC
 
@@ -181,13 +181,23 @@ The app does not touch DCS's VR, frame limit or vertical sync options. Choosing 
 
 ### Quest 3 through Virtual Desktop
 
-**Meta Quest 3** is for a Quest 3 streamed by Virtual Desktop through its own OpenXR runtime, VDXR.
+**Meta Quest 3** is for a Quest 3 streamed by Virtual Desktop through its own OpenXR runtime, VDXR. With a Quest Pro, choose **Meta Quest Pro** ([below](#quest-pro-through-virtual-desktop)).
 
 - **Quad Views** runs with a fixed focus area in the center (the Quest 3 has no eye tracking), from its own starting values (see [Quad Views](#quad-views)).
 - **Frame generation**, **DLSS 5**, **Engine Optimizations** and **CPU Boost** work as with the other headsets. CPU Boost never moves Virtual Desktop's Streamer or Service.
 - **Off or hidden**: Focus movement, the eye-tracking settings, Pupil shift, Depth boost, Eye-focus blur, following your eyes in G vision, Read the refresh rate and the desktop Tobii pause.
 - **Refresh rate**: 72, 80, 90 or 120 Hz, the rates Virtual Desktop offers. Set the one you use in Virtual Desktop.
 - In the Virtual Desktop app, set the OpenXR runtime to **VDXR** and keep **Synchronous Spacewarp** off. If DCS runs at half the headset rate, check this first.
+
+### Quest Pro through Virtual Desktop
+
+**Meta Quest Pro** works like the Quest 3 above, with eye tracking: the focus area follows your eyes, and Pupil shift, Depth boost and Eye-focus blur are available.
+
+1. On the headset, turn on eye tracking and calibrate it.
+2. In Virtual Desktop, under **Streaming**, turn on **Forward tracking data to PC**.
+3. In DCS Control, choose **Meta Quest Pro** and set the refresh rate you use in Virtual Desktop: 72, 80 or 90 Hz.
+
+If your eyes reach the edge of the sharp area, make the focus area larger under Quad Views: the gaze arrives over the stream, a little later than with a cable. Without a gaze from the headset the focus area stays in the center, and Last flight says "no eye tracking". It has not been tried on a Quest Pro yet; feedback is welcome.
 
 ## The pages
 
@@ -637,7 +647,7 @@ Windows protects `Program Files`: a normal program cannot write there, whatever 
 - **"Virtual Desktop's OpenXR runtime (VDXR) was not found"**: install the Virtual Desktop Streamer, then press **Check this PC**.
 - **"Virtual Desktop is not streaming through VDXR"**: connect the Quest, and set the OpenXR runtime to VDXR in the Streamer app.
 - **Read settings from this PC picks no headset**: Virtual Desktop and Pimax Play are both running. Close the one you are not flying with and read again.
-- **The refresh rate is refused**: the Quest 3 takes 72, 80, 90 or 120 Hz. Pick the rate set in Virtual Desktop.
+- **The refresh rate is refused**: the Quest 3 takes 72, 80, 90 or 120 Hz, the Quest Pro 72, 80 or 90 Hz. Pick the rate set in Virtual Desktop.
 
 ### An earlier version does not open my profile or preset
 

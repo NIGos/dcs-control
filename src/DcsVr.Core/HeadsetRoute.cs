@@ -15,7 +15,7 @@ public static class HeadsetRoute
     public static string Describe(RuntimeKind route) => route switch
     {
         RuntimeKind.SboysSteamVr => "Pimax through SteamVR",
-        RuntimeKind.VirtualDesktop => "Meta Quest 3 (Virtual Desktop)",
+        RuntimeKind.VirtualDesktop => "Meta Quest (Virtual Desktop)",
         _ => "the Pimax runtime"
     };
 
@@ -46,6 +46,21 @@ public static class HeadsetRoute
         FoveaSource = FoveaSource.Profile, Gaze = GazeMode.Fixed,
         FoveaWidth = 0.55, FoveaHeight = 0.75, PeripheralScale = 0.40, QuadFocusScale = 1.0, QuadEdgeBlend = 0.2
     };
+
+    /// <summary>
+    /// Starting focus values for a Quest Pro on Virtual Desktop: the focus follows the eyes, 0.50 x 0.50 (Quad Views' own
+    /// values for Meta headsets, wider than Pimax's because the gaze arrives over the stream), the periphery and focus
+    /// resolution as on the Quest 3. Starting points only: not tried in the headset yet.
+    /// </summary>
+    public static VrProfile WithQuestProFocus(VrProfile profile) => profile with
+    {
+        QuestPro = true, FoveaSource = FoveaSource.Profile, Gaze = GazeMode.EyeTracked,
+        FoveaWidth = 0.50, FoveaHeight = 0.50, PeripheralScale = 0.40, QuadFocusScale = 1.0, QuadEdgeBlend = 0.2
+    };
+
+    /// <summary>The Quest Pro rate (72, 80, 90 Hz) nearest to <paramref name="hz"/>; the lower one on a tie.</summary>
+    public static double NearestQuestProRefreshHz(double hz) =>
+        ProfileValidation.QuestProRefreshHz.OrderBy(rate => Math.Abs(rate - hz)).ThenBy(rate => rate).First();
 
     /// <summary>The Quest 3 rate (72, 80, 90, 120 Hz) nearest to <paramref name="hz"/>; the lower one on a tie.</summary>
     public static double NearestQuest3RefreshHz(double hz) =>

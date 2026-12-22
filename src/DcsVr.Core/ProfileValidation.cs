@@ -4,6 +4,10 @@ public static class ProfileValidation
 {
     /// <summary>The refresh rates of the Virtual Desktop route (Quest 3), the only ones it accepts; app.js QUEST3_REFRESH.</summary>
     public static IReadOnlyList<double> Quest3RefreshHz { get; } = [72, 80, 90, 120];
+    /// <summary>The same for a Quest Pro, whose panel ends at 90 Hz; app.js QUESTPRO_REFRESH.</summary>
+    public static IReadOnlyList<double> QuestProRefreshHz { get; } = [72, 80, 90];
+    /// <summary>The rates the profile's Virtual Desktop headset accepts.</summary>
+    public static IReadOnlyList<double> QuestRefreshHz(VrProfile profile) => profile.QuestPro ? QuestProRefreshHz : Quest3RefreshHz;
     /// <summary>Processes that start DCS (Steam, Explorer, Epic, the DCS launcher and updater, this app and its CPU Boost
     /// helper), DCS itself, and core Windows processes: CPU Boost never moves or closes them, whatever pattern matches.</summary>
     public static IReadOnlySet<string> BoostProtectedProcesses { get; } = new HashSet<string>(
@@ -30,9 +34,10 @@ public static class ProfileValidation
         if (profile.FoveatedDlss && profile.QuadViews != QuadProvider.None) profile = profile with { FoveatedDlss = false };
         if (profile.QuadViews == QuadProvider.PimaxNative && (profile.Runtime != RuntimeKind.Pimax || profile.UsesCheeky))
             profile = profile with { QuadViews = QuadProvider.QuadViewsFoveated };
-        // Quest 3 has no eye tracking and no Pimax Play: the Virtual Desktop route always uses a fixed focus and the
-        // profile's own focus values.
-        if (profile.Runtime == RuntimeKind.VirtualDesktop && profile.Gaze != GazeMode.Fixed) profile = profile with { Gaze = GazeMode.Fixed };
+        // Virtual Desktop has no Pimax Play: its route always uses the profile's own focus values, and on a Quest 3 (no eye
+        // tracking) a fixed focus. A Quest Pro keeps the focus movement chosen.
+        if (profile.QuestPro && profile.Runtime != RuntimeKind.VirtualDesktop) profile = profile with { QuestPro = false };
+        if (profile.HeadsetWithoutGaze && profile.Gaze != GazeMode.Fixed) profile = profile with { Gaze = GazeMode.Fixed };
         if (profile.Runtime == RuntimeKind.VirtualDesktop && profile.FoveaSource != FoveaSource.Profile) profile = profile with { FoveaSource = FoveaSource.Profile };
         return profile with { QuadFocusAdapter = profile.UsesCheeky && profile.QuadViews == QuadProvider.QuadViewsFoveated };
     }
@@ -122,12 +127,12 @@ public static class ProfileValidation
         Range("rendered-fps-cap", profile.RenderedFpsCap, 30, 300);
         if (profile.Runtime != RuntimeKind.Pimax && profile.QuadViews == QuadProvider.PimaxNative)
             Error("quad-runtime", "Pimax native Quad Views works only with Pimax headset. Choose Bundled as the Quad Views provider, or Pimax headset under Headset.");
-        if (profile.Runtime == RuntimeKind.VirtualDesktop && profile.Gaze == GazeMode.EyeTracked)
-            Error("vd-gaze", "The Meta Quest 3 has no eye tracking. Choose Fixed under Focus movement.");
+        if (profile.HeadsetWithoutGaze && profile.Gaze == GazeMode.EyeTracked)
+            Error("vd-gaze", "The Meta Quest 3 has no eye tracking. Choose Fixed under Focus movement, or Meta Quest Pro under Headset.");
         // Quest 3 in Virtual Desktop runs at 72, 80, 90 or 120 Hz; a higher value (e.g. 144 from another headset) would
         // set DCS's frame limit above what the headset can show.
-        if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && !Quest3RefreshHz.Contains(profile.HeadsetRefreshHz))
-            Error("vd-refresh", "Quest 3 runs at 72, 80, 90 or 120 Hz. Pick the rate set in Virtual Desktop.");
+        if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && !QuestRefreshHz(profile).Contains(profile.HeadsetRefreshHz))
+            Error("vd-refresh", (profile.QuestPro ? "Quest Pro runs at 72, 80 or 90 Hz." : "Quest 3 runs at 72, 80, 90 or 120 Hz.") + " Pick the rate set in Virtual Desktop.");
         if (profile.UsesCheeky && profile.QuadViews != QuadProvider.None && !profile.UsesQuadFocus)
             Error("quad-cheeky", "DLSS 5 with Quad Views needs Bundled Quad Views as the Quad Views provider.");
         if (profile.UsesQuadFocus && !string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory))

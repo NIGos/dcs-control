@@ -30,6 +30,7 @@ static class SettingsMatrixTests
         ("Pimax without eye tracking", p => p with { Desktop = false, Runtime = RuntimeKind.Pimax, Gaze = GazeMode.Fixed }),
         ("Sboys", p => p with { Desktop = false, Runtime = RuntimeKind.SboysSteamVr, QuadViews = p.QuadViews == QuadProvider.None ? QuadProvider.None : QuadProvider.QuadViewsFoveated }),
         ("Quest 3 VD", p => HeadsetRoute.WithQuest3Focus(p with { Desktop = false, Runtime = RuntimeKind.VirtualDesktop, QuadViews = p.QuadViews == QuadProvider.None ? QuadProvider.None : QuadProvider.QuadViewsFoveated })),
+        ("Quest Pro VD", p => HeadsetRoute.WithQuestProFocus(p with { Desktop = false, Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 90, QuadViews = p.QuadViews == QuadProvider.None ? QuadProvider.None : QuadProvider.QuadViewsFoveated })),
         ("Optimizations only", p => p with { Desktop = true }),
     ];
 
@@ -486,7 +487,7 @@ static class SettingsMatrixTests
             if (manifests.Count > 0 || byName.ContainsKey("dxgi.dll")) problem($"{what}: Optimizations only installs OpenXR layers or Cheeky");
             foreach (var key in env.Keys.Where(k => k.StartsWith("XR_", StringComparison.Ordinal))) problem($"{what}: Optimizations only sets {key}");
         }
-        if (r.Runtime == RuntimeKind.VirtualDesktop && (r.Gaze != GazeMode.Fixed || r.FoveaSource != FoveaSource.Profile)) problem($"{what}: Quest 3 VD keeps an eye-tracked focus or Pimax Play's values");
+        if (r.Runtime == RuntimeKind.VirtualDesktop && (r.Gaze != GazeMode.Fixed && !r.QuestPro || r.FoveaSource != FoveaSource.Profile)) problem($"{what}: Quest 3 VD keeps an eye-tracked focus or Pimax Play's values");
         if (r.Runtime != RuntimeKind.Pimax && r.QuadViews == QuadProvider.PimaxNative) problem($"{what}: Pimax native Quad Views kept on another route");
         if (quad is not null)
         {

@@ -8411,6 +8411,19 @@ Test("Boost plan lists Pimax services, DCS and admin need, and excludes an ances
     // The prefetch fix is an engine optimization now, no longer part of what CPU Boost does.
     Require(plan.Notes.All(n => !n.Contains("refetch", StringComparison.Ordinal)));
 });
+Test("Quest Pro on Virtual Desktop: eye tracking is kept and written, 90 Hz at most, and the flag leaves with the route", () =>
+{
+    var pro = HeadsetRoute.WithQuestProFocus(new VrProfile { Id = "x", Name = "x", Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 90 });
+    Require(ProfileValidation.ResolveFeatures(pro) is { QuestPro: true, Gaze: GazeMode.EyeTracked, FoveaSource: FoveaSource.Profile } && pro.UsesEyeTrackedVr && !pro.HeadsetWithoutGaze, "settled with eye tracking");
+    Require(ProfileValidation.ResolveFeatures(pro with { Gaze = GazeMode.Fixed }).Gaze == GazeMode.Fixed, "a fixed focus can be chosen");
+    Require(ProfileValidation.ResolveFeatures(pro with { QuestPro = false }).Gaze == GazeMode.Fixed && !ProfileValidation.ResolveFeatures(pro with { Runtime = RuntimeKind.Pimax }).QuestPro, "a Quest 3 stays fixed; the flag is Virtual Desktop's only");
+    string[] Codes(VrProfile p) => [.. ProfileValidation.Validate(p).Select(i => i.Code)];
+    Require(!Codes(pro).Contains("vd-gaze") && !Codes(pro).Contains("vd-refresh") && Codes(pro with { HeadsetRefreshHz = 120 }).Contains("vd-refresh") && Codes(pro with { QuestPro = false }).Contains("vd-gaze"), "checks");
+    Require(HeadsetRoute.NearestQuestProRefreshHz(144) == 90 && HeadsetRoute.NearestQuestProRefreshHz(75) == 72, "nearest rate");
+    Require(ConfigurationWriters.QuadViews(pro).Contains("force_no_eye_tracking=0") && ConfigurationWriters.QuadViews(pro with { Gaze = GazeMode.Fixed }).Contains("force_no_eye_tracking=1"), "Quad Views reads the gaze");
+    // Saved only when set, so a profile without it stays readable by earlier versions.
+    Require(!JsonData.Serialize(new VrProfile()).Contains("questPro") && JsonData.Deserialize<VrProfile>(JsonData.Serialize(pro))!.QuestPro, "saved when set");
+});
 Test("Boost plan never moves Virtual Desktop's streamer or service on the Quest 3 VD route, even when listed", () =>
 {
     var fixture = BoostFixture() with { Processes = [.. BoostFixture().Processes, new(400, "VirtualDesktop.Streamer", 1, true), new(401, "VirtualDesktop.Service", 1, true)] };
@@ -11400,7 +11413,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
           offsetFromStored:PIMAX.offsetFromStored((v * 2 - 101) / 200), storedFromOffset:PIMAX.storedFromOffset(v * 2 - 101)}))`, {});
         // The constants the page keeps next to the rules: Quest 3 focus and refresh rates, Cheeky's floor, the focus fields' bounds.
         const constants = vm.runInNewContext(regions.join('\n') + `
-        ;({quest3Focus:QUEST3_FOCUS, quest3Refresh:QUEST3_REFRESH, cheekyMin:CHEEKY_MIN, ranges:FOCUS_RANGES, nearest:Array.from({length:121}, (_, i) => [40 + i, questRefresh(40 + i)]),
+        ;({quest3Focus:QUEST3_FOCUS, quest3Refresh:QUEST3_REFRESH, questProFocus:QUESTPRO_FOCUS, questProRefresh:QUESTPRO_REFRESH, cheekyMin:CHEEKY_MIN, ranges:FOCUS_RANGES, nearest:Array.from({length:121}, (_, i) => [40 + i, questRefresh(40 + i)]),
           // The rules other tests run in Node (the Engine page's Home line, Quad Views off, low-power pacing) are in the regions, so they evaluate here too.
           kinds:[typeof amdCpu, typeof lowPowerPacerEditable, typeof engineSummary, typeof quadOffSummary, typeof engineRuns, typeof ENGINE_PARTS, typeof GPU_SAVINGS]})`, {});
         process.stdout.write(JSON.stringify({result, pimax, constants}));
@@ -11493,6 +11506,10 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
     foreach (var key in csChanged.Where(k => quest[k]?.ToJsonString() != csDefault[k]?.ToJsonString()))
         if (!constants.GetProperty("quest3Focus").TryGetProperty(key, out _)) mismatches.Add($"QUEST3_FOCUS lacks {key}, which WithQuest3Focus sets");
     var uiRates = constants.GetProperty("quest3Refresh").EnumerateArray().Select(x => x.GetDouble()).ToArray();
+    var pro = JsonData.ProfileNode(HeadsetRoute.WithQuestProFocus(new VrProfile()));
+    foreach (var item in constants.GetProperty("questProFocus").EnumerateObject())
+        if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == pro[item.Name]?.ToString() : pro[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"QUESTPRO_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={pro[item.Name]}");
+    if (!constants.GetProperty("questProRefresh").EnumerateArray().Select(x => x.GetDouble()).SequenceEqual(ProfileValidation.QuestProRefreshHz)) mismatches.Add("QUESTPRO_REFRESH differs from ProfileValidation.QuestProRefreshHz");
     if (!uiRates.SequenceEqual(ProfileValidation.Quest3RefreshHz)) mismatches.Add($"QUEST3_REFRESH: UI={string.Join(",", uiRates)} C#={string.Join(",", ProfileValidation.Quest3RefreshHz)}");
     foreach (var pair in constants.GetProperty("nearest").EnumerateArray())
         if (pair[1].GetDouble() != HeadsetRoute.NearestQuest3RefreshHz(pair[0].GetDouble())) mismatches.Add($"questRefresh({pair[0]}): UI={pair[1]} C#={HeadsetRoute.NearestQuest3RefreshHz(pair[0].GetDouble())}");

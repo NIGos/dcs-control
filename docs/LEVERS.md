@@ -457,7 +457,7 @@ in `src/DcsVr.Core/Models.cs`.
 
 | Feature (UI name) | Profile field | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
 |---|---|---|---|---|---|---|---|
-| Headset route | runtime, desktop | Pimax, false | Pimax, Sboys, Quest 3 VD or Optimizations only. | independent | yes | - | shipped |
+| Headset route | runtime, questPro, desktop | Pimax, false, false | Pimax, Sboys, Quest 3 VD, Quest Pro VD (questPro: eye tracking, not flown) or Optimizations only. | independent | yes | - | shipped |
 | Engine Optimizations | engineOptimizations | off | Installs the engine module for every DCS launch (Perception-only when off and a perception feature needs it). | independent | yes | - | shipped |
 | Individual engine optimizations | engineGBufferRecorder, engineModelAllocator, engineShaderTimeCache, engineTaskQueueClock, boostPrefetch, engineShadowRecorder, engineShadowInstancing, engineCostWeights, enginePartitionBoost, engineTextureDedupe, engineEffectBufferSkip, enginePlainCounter, engineFrameHeap, engineStateFilter, engineBeeps | on (prefetch Skip) | Each drives the engine keys in its row above. | - | - | - | shipped |
 | GPU savings | engineShadowCache, engineWaterSkip, engineFastShaderPaths, engineBillboardSpread, engineBillboardPack, engineTreeCull, engineAsubGpuGrid, engineIdleEffectSkip | off, off, on, on, on, off, on, on | Each drives the engine keys in its row above. | - | - | - | shipped |

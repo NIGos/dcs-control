@@ -87,12 +87,12 @@ public static class SetupDetection
         const string none = "No running headset software was detected. Start Pimax Play, SteamVR (with the Sboys driver) or Virtual Desktop (VDXR), then press Read settings from this PC again.";
         var activeRuntime = sources.ActiveOpenXrRuntime();
         if (OpenXrRuntimeNames.Other(activeRuntime) is { } other && !WindowsInventory.IsVirtualDesktopRuntime(activeRuntime))
-            return new(null, none + " Your OpenXR runtime is " + other + ": if that is your headset, choose Optimizations only under Headset. Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 on Virtual Desktop.", TrackingKind.Unknown);
+            return new(null, none + " Your OpenXR runtime is " + other + ": if that is your headset, choose Optimizations only under Headset. Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 or Quest Pro on Virtual Desktop.", TrackingKind.Unknown);
         return new(null, none, TrackingKind.Unknown);
     }
 
     /// <summary>What a headset without a route of its own (Index, Varjo, Reverb, Quest on Link...) should pick.</summary>
-    public const string OtherHeadsetAdvice = "With this headset, choose Optimizations only under Headset: Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 on Virtual Desktop.";
+    public const string OtherHeadsetAdvice = "With this headset, choose Optimizations only under Headset: Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 or Quest Pro on Virtual Desktop.";
 
     /// <summary>The route as the interface names it.</summary>
     public static string RouteName(RuntimeKind route) => route switch
@@ -115,8 +115,8 @@ public static class SetupDetection
         {
             // A running Pimax or SteamVR route is what this PC flies with: it replaces Optimizations only, whose VR settings
             // were kept in the profile and come back with it.
-            profile = profile with { Desktop = false, Runtime = route, RuntimeManifestPath = route == profile.Runtime ? profile.RuntimeManifestPath : null };
-            Set("runtime", "Headset", RouteName(route) +(current.Desktop ? " (instead of Optimizations only)" : ""), active.Summary);
+            profile = profile with { Desktop = false, Runtime = route, QuestPro = profile.QuestPro && route == RuntimeKind.VirtualDesktop, RuntimeManifestPath = route == profile.Runtime ? profile.RuntimeManifestPath : null };
+            Set("runtime", "Headset", (profile.QuestPro ? "Meta Quest Pro" : RouteName(route)) +(current.Desktop ? " (instead of Optimizations only)" : ""), active.Summary);
         }
         else
         {
@@ -143,8 +143,10 @@ public static class SetupDetection
                     Set("foveaSource", "Focus area source", "Set here (Quest 3 starting values: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight)
                         + ", periphery " + Format(profile.PeripheralScale) + ")", "Quest 3 VD route (no Pimax Play to read)");
                 }
-                else profile = profile with { Gaze = GazeMode.Fixed, FoveaSource = FoveaSource.Profile };
-                Set("gaze", "Focus movement", "Fixed", "Quest 3 VD route (Quest 3 has no eye tracking)");
+                else profile = profile with { Gaze = profile.QuestPro ? profile.Gaze : GazeMode.Fixed, FoveaSource = FoveaSource.Profile };
+                // Virtual Desktop does not say which Quest is connected: a new profile starts as a Quest 3, a Quest Pro is chosen.
+                if (!profile.QuestPro) Set("gaze", "Focus movement", "Fixed", "Quest 3 VD route (Quest 3 has no eye tracking)");
+                if (!profile.QuestPro) notes.Add("With a Quest Pro, choose Meta Quest Pro under Headset: the focus area then follows your eyes.");
             }
             else if (profile.Runtime == RuntimeKind.SboysSteamVr && GazeBridge.RuntimeProvidesGaze(inventory))
             {
@@ -173,11 +175,11 @@ public static class SetupDetection
 
         // Quest 3 runs at 72, 80, 90 or 120 Hz (ProfileValidation's vd-refresh): a rate from another headset (144) is
         // moved to the nearest of them, so the detected profile validates. VD's own rate is not readable here.
-        if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && !ProfileValidation.Quest3RefreshHz.Contains(profile.HeadsetRefreshHz))
+        if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && !ProfileValidation.QuestRefreshHz(profile).Contains(profile.HeadsetRefreshHz))
         {
-            var snapped = HeadsetRoute.NearestQuest3RefreshHz(profile.HeadsetRefreshHz);
+            var snapped = profile.QuestPro ? HeadsetRoute.NearestQuestProRefreshHz(profile.HeadsetRefreshHz) : HeadsetRoute.NearestQuest3RefreshHz(profile.HeadsetRefreshHz);
             profile = profile with { HeadsetRefreshHz = snapped };
-            Set("headsetRefreshHz", "Headset refresh rate", snapped.ToString("0.#", CultureInfo.InvariantCulture) + " Hz", "Quest 3 VD route: the nearest Quest 3 rate (confirm it matches the rate set in Virtual Desktop)");
+            Set("headsetRefreshHz", "Headset refresh rate", snapped.ToString("0.#", CultureInfo.InvariantCulture) + " Hz", profile.QuestPro ? "The nearest Quest Pro rate (confirm it matches the rate set in Virtual Desktop)" : "Quest 3 VD route: the nearest Quest 3 rate (confirm it matches the rate set in Virtual Desktop)");
         }
 
         if (profile.Runtime == RuntimeKind.SboysSteamVr && ReadSteamVrRefresh(sources.SteamVrSettings) is { } refresh)
