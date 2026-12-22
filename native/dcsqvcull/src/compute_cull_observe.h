@@ -376,6 +376,7 @@ inline const char* const kWhyNames[kWhys] = {"killed", "not_ready", "verdict", "
 struct LevAcc {
   uint64_t offered = 0, offeredTris = 0, cut = 0, cutTris = 0, culls = 0, cullTris = 0;
   uint64_t floor = 0, coreNo = 0;         // windows: under the floor; refused by the core
+  uint64_t batches = 0;                   // culls behind a view's first one
   uint64_t why[kWhys] = {};
   uint64_t builds = 0, buildTris = 0, badPatch = 0, noRoom = 0, dropped = 0, writes = 0, gaps = 0, watched = 0;
   uint64_t sampledTris = 0, sampledLeft = 0;                         // read back from some culls: triangles before, after

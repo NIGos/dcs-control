@@ -58,6 +58,11 @@ void PureTests() {
         "vbpin: covered only in mode 1, installed, no gap, no fault, none slow, something pinned");
   Check(!Covers(1, true, false, false, 0, 64, 1, false) && Covers(1, true, false, false, 0, 64, 1, true),
         "vbpin: VBs waiting for their check hold the coverage back the first time, and do not end it later");
+  const auto lim = [](uint64_t slow, uint64_t fast) { return CoversForLimit(1, true, false, false, slow, fast, 0, false); };
+  Check(lim(0, 64) && lim(1, 99) && !lim(1, 98) && lim(1, 498) && !lim(46, 733) && !lim(0, 0) && !lim(1, 0) &&
+            !CoversForLimit(1, true, true, false, 1, 498, 0, true) && !CoversForLimit(2, true, false, false, 0, 64, 0, true) &&
+            !CoversForLimit(1, true, false, false, 1, 498, 1, false),
+        "vbpin: trees by limit takes up to 1 slow VB in 100, and nothing else that ends the coverage");
   Check(SpreadBypass(true, 256, 0) && !SpreadBypass(true, 256, 272) && !SpreadBypass(true, 256, 16) &&
             !SpreadBypass(false, 256, 0) && !SpreadBypass(true, 0, 0) && SpreadBypass(true, 256, 3),
         "vbpin: the spread's hook goes out only when covered, the spread is on and no valid packing key rides on it");
@@ -289,8 +294,8 @@ void WarpTests() {
   {
     char line[400];
     treelim::WaitingLine(line, sizeof(line), MissingNow());
-    Check(c_slow.load() == 1 && !CoversNow() && strstr(line, "1 of 341 billboard VBs have no fast address"),
-          "vbpin warp: one slow VB ends the coverage (the spread back as today); the waiting line counts it");
+    Check(c_slow.load() == 1 && !CoversNow() && CoversLimitNow() && strstr(line, "1 of 341 billboard VBs have no fast address"),
+          "vbpin warp: one slow VB ends the coverage (the spread back as today); the waiting line counts it; trees by limit goes on");
   }
 
   // refilled only after DCS's "simulation stopped": not in flight, not with the F10 map open (the world stands still and no
@@ -315,9 +320,9 @@ void WarpTests() {
   Check(g_prepares.load() == 1, "vbpin warp: stopped and loading again at once: no refill");
   Tick(1, 13, false), Tick(1, 14, false), Tick(1, 15, false);
   NoteMissionEvent(1);
-  c_slow = 1;
+  c_slow = 5;
   Tick(1, 15, false), drawAll();
-  Check(g_prepares.load() == 1 && !g_prepareWant.load(), "vbpin warp: after the stop, but a slow VB has ended the coverage: no refill");
+  Check(g_prepares.load() == 1 && !g_prepareWant.load(), "vbpin warp: after the stop, but slow VBs have ended the coverage: no refill");
   c_slow = 0;
   Tick(1, 15, false);
   const bool armedNow = Armed();

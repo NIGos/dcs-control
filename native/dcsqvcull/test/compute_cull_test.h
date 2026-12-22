@@ -298,9 +298,11 @@ void Pure() {
   r.Give(c, 20), r.Give(d, 80);
   Check(r.Free() == 100 && r.Pieces() == 1, "ccull core: all given back: whole again");
   bool under = true;
-  for (uint64_t mb : {48, 96, 192}) under = under && SizesFor(mb << 20).pool && SizesFor(mb << 20).Bytes() <= mb << 20 && SizesFor(mb << 20).Bytes() > (mb - 1) << 20;
-  Check(under && !SizesFor(4 << 20).pool, "ccull core: 48, 96, 192 MB hold everything it allocates; too little: nothing");
-  printf("     192 MB: pool %.1f M triangles, a view %.1f M\n", SizesFor(192ull << 20).pool * 256 / 1e6, SizesFor(192ull << 20).view * 256 / 1e6);
+  for (uint64_t mb : {48, 96, 156, 192}) under = under && SizesFor(mb << 20).pool && SizesFor(mb << 20).Bytes() <= mb << 20 && SizesFor(mb << 20).Bytes() > (mb - 1) << 20;
+  Check(under && !SizesFor(4 << 20).pool, "ccull core: 48, 96, 156, 192 MB hold everything it allocates; too little: nothing");
+  const Sizes z = SizesFor(kLeverBytes);
+  printf("     the lever: pool %.1f M triangles, a view %.1f M\n", z.pool * 256 / 1e6, z.view * 256 / 1e6);
+  Check(z.pool * 256ull >= 9300000 && z.view * 256ull >= 6000000, "ccull core: the lever's memory: a pool of 9.3 M triangles, 6 M a cull");
 }
 
 // Each leaf, 64 and group box against the triangles it stands for, decoded with a rounding and with a fused step.
@@ -562,7 +564,7 @@ void Images(Scene& s) {
 void Real(const char* path) {
   Scene s;
   std::vector<uint8_t> vs;
-  if (!s.Device() || !Recorded(s, path, vs) || !s.Pipeline(vs.data(), vs.size()) || s.core->Init(s.d.Get(), SizesFor(kCapBytes))) return Check(false, "ccull core: the recorded scene loads");
+  if (!s.Device() || !Recorded(s, path, vs) || !s.Pipeline(vs.data(), vs.size()) || s.core->Init(s.d.Get(), SizesFor(kLeverBytes))) return Check(false, "ccull core: the recorded scene loads");
   const int refused = s.Fill();
   const std::vector<SDraw> was = s.draws;
   uint8_t k10[2][224], k11[2][784];
@@ -603,6 +605,12 @@ void Run() {
   Check(!why, "ccull core: buffers and shaders");
   if (why) return;
   Boxes(s);
+  {
+    CullRec q[3] = {{{}, 5000}, {{}, s.core->Room().view * 256 - 20 * 256}, {{}, 1}};
+    const uint32_t all = s.core->Fit(q, 3), two = (q[1].tris -= 256, s.core->Fit(q, 3));
+    q[0].tris = s.core->Room().view * 256 + 1;
+    Check(all == 2 && two == 3 && !s.core->Fit(q, 3) && !s.core->Fit(q, 0), "ccull core: how much of a list one cull takes");
+  }
   Check(!s.Fill() && s.p[0].pooled && !s.p[16].pooled, "ccull core: the patches' boxes are made, the small one stays DCS's");
   Stage(s);
   Images(s);

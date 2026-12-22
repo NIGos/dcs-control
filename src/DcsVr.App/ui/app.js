@@ -834,7 +834,7 @@ const emulatedListsCan = p => Boolean(p.engineOptimizations && (p.engineShadowRe
  *  Intel-only graphics), falling back to AMD-only graphics when the bridge does not send it. */
 const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof state === 'object' && (state?.gpu?.autoEmulatedLists ?? state?.gpu?.amdOnly));
 /** Leave out tiny terrain triangles can run (VrProfile.UsesComputeCull), and is on: the pilot's choice, or, left automatic (null),
- *  on a card with room for its 192 MB (VramAdvice.HasRoomForComputeCull). */
+ *  on a card with room for its 156 MB (VramAdvice.HasRoomForComputeCull). */
 const computeCullCan = p => Boolean(p.engineOptimizations && p.engineStateFilter && !p.desktop && p.quadViews !== 'None');
 const computeCullOn = p => { const gb = typeof state === 'object' ? state?.gpu?.vramGb : null; return p.engineComputeCull ?? Boolean(gb > 16 || gb === 16 && p.frameGen === 'Off' && !p.neuralRendering); };
 const usesRecordersEmulatedLists = p => Boolean(emulatedListsOn(p) && emulatedListsCan(p));

@@ -400,7 +400,7 @@ void CullLeverTick() {
   const char* const why = ccull::StartLever();
   if (!why) {
     s.cullLever = true;
-    Log("compute cull lever: ready after %llu ms (%.0f MB of video memory at most)", static_cast<unsigned long long>(GetTickCount64() - t0), ccull::kCapBytes / 1048576.0);
+    Log("compute cull lever: ready after %llu ms (%.0f MB of video memory)", static_cast<unsigned long long>(GetTickCount64() - t0), ccull::kLeverBytes / 1048576.0);
   } else if (s.cullNo != why) {
     s.cullNo = why;
     Log("compute cull lever: cannot run: %s", why);
@@ -454,7 +454,7 @@ void CullTick(bool want) {
     if (!s.cullTotals) s.cullStart = now, s.cullTotal = ccull::Acc{}, s.cullTotals = true;
     Log("compute cull: observer on (lines every %d s; %s; timer floor %.1f ns, forwarded call %.1f "
         "ns; pool cap %.0f MB)", g_cfg.computeCullLogSec, mode >= 2 ? "the lever hangs on it" : "nothing is drawn differently", g_tscHz > 0 ? ccull::g_floorTicks * 1e9 / g_tscHz : 0.0,
-        g_tscHz > 0 ? ccull::g_callTicks * 1e9 / g_tscHz : 0.0, ccull::kCapBytes / 1048576.0);
+        g_tscHz > 0 ? ccull::g_callTicks * 1e9 / g_tscHz : 0.0, (mode >= 2 ? ccull::kLeverBytes : ccull::kCapBytes) / 1048576.0);
     if (mode >= 2) CullLeverTick();
     return;
   }

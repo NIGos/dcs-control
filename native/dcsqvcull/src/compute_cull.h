@@ -13,7 +13,10 @@ constexpr uint32_t kGroupView = 12 * 256 + 24;        // of a view's: survivor i
 constexpr uint32_t kMaxDraws = 1024, kMaxPatch = 1u << 19, kBuilds = 32, kMaxSide = 4096;
 constexpr uint32_t kFixedBytes = kMaxPatch * 12 + kMaxDraws * (48 + 20 + 8) + 4096;  // copy of one index buffer, lists
 
-// How a memory cap is split: pool and a view's survivors 3 : 4 (the worst case: every triangle survives).
+// The lever's memory. A view's share holds the worst case, every triangle of a cull surviving; a longer list is culled in
+// batches (Fit). 6.1 M triangles: the largest list of the 2.9.34 flights was 5.6 M, so a batch behind the first is rare.
+constexpr uint64_t kLeverBytes = 156ull << 20;
+// How a memory cap is split: pool and a view's survivors 8 : 7.
 struct Sizes {
   uint32_t pool = 0, view = 0;  // groups of 256 triangles
   uint64_t Bytes() const { return uint64_t(pool) * kGroupBytes + uint64_t(view) * kGroupView + kFixedBytes; }
@@ -22,7 +25,7 @@ inline Sizes SizesFor(uint64_t cap) {
   Sizes s;
   if (cap <= kFixedBytes + (1u << 20)) return s;
   const uint64_t room = cap - kFixedBytes;
-  s.pool = static_cast<uint32_t>(room * 3 / 7 / kGroupBytes), s.view = static_cast<uint32_t>(room * 4 / 7 / kGroupView);
+  s.pool = static_cast<uint32_t>(room * 8 / 15 / kGroupBytes), s.view = static_cast<uint32_t>(room * 7 / 15 / kGroupView);
   return s;
 }
 
@@ -162,7 +165,18 @@ class Core {
     return !w[0] && w[1] == b.groups && w[2] == b.number ? kGood : kBad;
   }
 
-  // One view: n patches of the pool (Poll said kGood), T and N from the b0 their draws will have, b11 DCS's camera buffer
+  // How many of the n patches at d one Cull takes: up to the first that has no room behind the others.
+  uint32_t Fit(const CullRec* d, uint32_t n) const {
+    const uint32_t room = std::min(size_.view, 65535u);  // D3D11's limit of a dispatch
+    uint32_t i = 0, g = 0;
+    for (; i < n && i < kMaxDraws; ++i) {
+      const uint32_t gr = (d[i].tris + 255) / 256;
+      if (gr > room - g) break;
+      g += gr;
+    }
+    return i;
+  }
+  // One view, or a batch of it: n patches of the pool (Poll said kGood), T and N from the b0 their draws will have, b11 DCS's camera buffer
   // from its start. False: nothing was done, every draw stays DCS's. Slot i of DrawOne is d[i], until the next Cull.
   bool Cull(ID3D11DeviceContext* c, const CullRec* d, uint32_t n, ID3D11Buffer* b11, uint32_t w, uint32_t h) {
     drawn_ = 0;

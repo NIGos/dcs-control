@@ -254,6 +254,46 @@ void Images(Rig& r) {
   See((cut == all || (OnGpu() && cut <= all && cut * 100 >= all * 97)) && g_acc.lev.sampledTris && g_acc.lev.sampledLeft * 2 < g_acc.lev.sampledTris, "ccull lever: in every frame all large draws of both views come from the cull, and most triangles are gone");
 }
 
+// A list longer than one cull has room for: it is culled in parts, in the draws' order. Same picture, every draw still replaced.
+void Batches(Rig& r) {
+  const std::vector<SDraw> was = r.draws;
+  Stop();
+  const std::string why = Install(r.d.Get(), false);
+  Check(why.empty() && !StartLever(11ull << 20), "ccull lever parts: a small memory is made");
+  const uint32_t one = (r.draws[0].count / 3 + 255) / 256, room = g_core.load() ? g_core.load()->Room().view : 0;
+  Check(room >= one && room < one * 8, "ccull lever parts: a view's eight patches do not fit one cull");
+  ccoretest::Rand u;
+  int bad = 0, part = 0;
+  uint64_t cut = 0;
+  Clean();
+  const int cams = 8;
+  for (int k = 0; k < cams; ++k) {
+    ccoretest::Aim(r, u, k, was);
+    r.Frames(8);
+    const LevAcc l = g_acc.lev;
+    uint64_t n = 0;
+    bad += r.Differ(&n) != 0, cut += n;
+    part += g_acc.lev.culls - l.culls == 4 && g_acc.lev.batches - l.batches == 2;
+  }
+  See(!bad && cut == uint64_t(cams) * 16 && part == cams && !g_acc.lev.coreNo && !g_dead.load(), "ccull lever parts: two culls a view, the same bits, no draw lost");
+  // The order changes from one frame to the next: a draw of the first part behind one of the second stays DCS's.
+  const std::vector<SDraw> now = r.draws;
+  std::swap(r.draws[1], r.draws[7]);
+  uint64_t n = 0, m = 0;
+  size_t diff = r.Differ(&n);
+  See(!diff && n > 0 && n < 16 && g_acc.lev.culls, "ccull lever parts: another order: the same bits, some draws DCS's own");
+  diff = r.Differ(&m);
+  See(!diff && m == 16, "ccull lever parts: ... and the next frame has the new order");
+  // The check compares draws of either part.
+  g_checkEvery = 1;
+  r.Frames(40);
+  g_checkEvery = 0;
+  r.Frames(6);
+  See(g_acc.lev.checks > 8 && !g_dead.load(), "ccull lever parts: the live check finds no difference");
+  r.draws = was;
+  Stop(), Start(r);
+}
+
 // A pooled vertex buffer written by every call that can, between two draws of a view that is culled already. The picture must
 // be the new content's; the patch is DCS's draw then.
 void Writes(Rig& r) {
@@ -661,7 +701,7 @@ void Worker(Rig& r) {
   Check(on && mid && !low && !still && s.cull && s.cullLow && !r.Differ(&n) && !n, "ccull lever worker: under 1.5 GB free its memory is given back, not taken again under 2 GB; the observer stays");
   bool back = ticks(4000);
   r.Frames(8);
-  back = back && g_floorTris.load() == 5600000 && !r.Differ(&n) && !n && g_acc.lev.floor;  // this scene is under the default floor
+  back = back && g_floorTris.load() == 3000000 && !r.Differ(&n) && !n && g_acc.lev.floor;  // this scene is under the default floor
   g_cfg.computeCullFloor = 0;
   back = back && ticks(4000);
   r.Frames(8);
@@ -703,6 +743,8 @@ void Run() {
     r.Frames(12);
     See(g_acc.lev.cut > 0, "ccull lever: draws are replaced");
     Images(r);
+    r.draws = was;
+    Batches(r);
     r.draws = was;
     ccoretest::Aim(r, u, 0, was);
     r.Frames(10);

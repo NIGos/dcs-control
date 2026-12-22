@@ -64,7 +64,7 @@ SRV trim: partial sets are merged. Three-view reuse: lists stay as recorded.
 Boxes are keyed by index buffer, both views and the next-LOD offset. Each object carries one destruction notice; if that
 fails, no entry. No reference is held. Device or mission end: drop all.
 
-Memory: 120-180 MB in dense scenes, hard cap 192; unused patches go after 600 frames. Under 1.5 GB of free VRAM everything is released.
+Memory: 120-180 MB in dense scenes, hard cap 192 (the lever: 156 since 2026-12-22); unused patches go after 600 frames. Under 1.5 GB of free VRAM everything is released.
 
 ## Switches
 
@@ -140,7 +140,11 @@ What it does: `Build` makes packed indices and boxes of a patch on the GPU from 
 frames later without waiting; `Cull` culls one view into indirect arguments and an index buffer; `DrawOne` replaces one draw.
 b11 is bound as it is. The compute stage comes back whole (class instances, constant ranges, append counters).
 
-- Memory: fixed when it is made, `SizesFor(cap)`. 192 MB: pool 9.3 M triangles, a view 9.2 M (dense F1: 8.8). 96 and 48 MB scale.
+- Memory: fixed when it is made, `SizesFor(cap)`. 156 MB: pool 9.4 M triangles, one cull 6.1 M. The survivors' share is the worst
+  case (every triangle), so a longer list is culled in parts, each when the draws reach it (`CullPart`): the draws come in the
+  last frame's order (parked, three recorded scenes: 0 of about 8,100 draws did not; in motion not checked), and one that comes back to a finished part is DCS's own. Before
+  2026-12-22 it was 192 MB with 9.2 M a view, and a longer list (10.2 M in one recorded scene) was refused whole. The largest
+  list of the 2.9.34 flights was 5.6 M. A second part costs a second cull; not measured on a graphics card.
 - Refuses: an index or next index out of range, a position or offset that is not finite, not the whole index buffer, no room, too
   many draws, any predicate. Refused means that the draw stays DCS's.
 - **Box codes.** The bench rounded them on the CPU and decoded them on the GPU; a driver that fuses the multiply-add may decode a
@@ -156,8 +160,8 @@ same comparison, though not in every view: a single compared frame proves little
 ## The lever, live (2026-12-21, dev/compute-cull-lever)
 
 `src/compute_cull_lever.h`, `main/diag.inc` `CullTick`, `test/compute_cull_lever_test.h`. `[D3D] ComputeCull=2` (while the GPU
-limits) or `3` (always, to measure); default 0; never flown. `ComputeCullFloor` (thousand triangles in one view's list, 5600: half
-of the 11.3 M the price asks for), `ComputeCullCheck=N`.
+limits) or `3` (always, to measure); default 0; never flown. `ComputeCullFloor` (thousand triangles in one view's list, 3000
+since 2026-12-22), `ComputeCullCheck=N`.
 
 **Set the key before DCS starts.** The terrain's shaders are known by a tag (DXBC checksum, what the code declares) that is put on
 the object when DCS creates it. A shader older than the record has no tag, and the lever stands aside and says so. The tag lives and
@@ -210,6 +214,12 @@ Tests on WARP, through the pass observer as in DCS: 30 cameras, both eyes, 16 dr
 colour, depth and stencil the same bits. Each write path between two draws of a culled view, each refusal, low video memory, a fault,
 the stop. Planted for the check: vertices written unseen, boxes a tenth too small: both KILLED. The four recorded scenes with
 77c7: 56 views, 0 differ (12-34 % left). Not tested: the creation hook on DCS's device, a real driver, DCS's own overlay of levers.
+
+**The floor.** It was 5600: half of the 11.3 M triangles at which the price is a fifth of the gain. The flights that gave the GO
+(2026-12-22, 0302, 0309, 0706) flew without one, and in their 508 windows with culls the largest list was 5.56 M: with the
+default floor the lever would never have run. 3000 keeps 99 % or more of the frames in those windows. The bench gains 0.17 ms for 4.1
+and 4.5 M a view and loses 0.01 for 1.1 M. The own cost, 0.08-0.10 ms, is over the price of 0.06; it is paid only while the
+GPU limits (mode 2), where the render thread has that time.
 
 Not covered: a pipeline-statistics query of DCS's would count fewer primitives (occlusion queries count the same samples).
 
