@@ -580,7 +580,7 @@ void LoadConfig(bool initial) {
   c.emptyItemSkipAhead = (std::max)(3, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipAhead", 15, ini.c_str()))));
   c.emptyItemSkipView = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipView", 0, ini.c_str()) == 1;  // notes/empty-items-view.md
   c.cubeOverlap = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"CubeOverlap", 0, ini.c_str()));  // cube_overlap.h
-  if (c.cubeOverlap < 0 || c.cubeOverlap > 2) c.cubeOverlap = 0;
+  if (c.cubeOverlap < 0 || c.cubeOverlap > 4) c.cubeOverlap = 0;
   c.cubeOverlapLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"CubeOverlapLogSec", 10, ini.c_str()))));
   c.lateDrawRuns = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRuns", 0, ini.c_str()));  // late_run.h
   if (c.lateDrawRuns < 0 || c.lateDrawRuns > 2) c.lateDrawRuns = 0;

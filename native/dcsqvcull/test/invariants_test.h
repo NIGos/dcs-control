@@ -102,7 +102,7 @@ const NotParts kNotParts[] = {
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
      "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipMove emptyItemSkipLogSec"},
-    {"cube overlap (cube_overlap.h): the same dispatches without waits nothing needs, exact, off for the session when a run breaks; the "
+    {"cube overlap (cube_overlap.h): the same dispatches without waits nothing needs, or one dispatch checked bit for bit on this GPU, exact, off for the session when runs break or the check differs; the "
      "worker passes 0 under the kill switch, SetEngineOff clears it at once; off by default",
      "cubeOverlap"},
     {"late draw runs (late_run.h): state calls of the transparent passes that repeat the last draw's left out, exact, checked and "

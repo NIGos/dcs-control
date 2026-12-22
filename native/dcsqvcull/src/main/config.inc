@@ -366,7 +366,8 @@ struct Config {
   // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
   bool emptyItemSkipView = false;
   // [D3D] CubeOverlap (cube_overlap.h, live): the cockpit reflection cube's seven filter passes without the waits between
-  // them (NVIDIA): 0 = nothing installed, 1 = on, 2 = measure (every second run DCS's way, both timed). CubeOverlapLogSec (2-600, 10).
+  // them (NVIDIA: NvAPI's overlap; other GPUs: one dispatch, checked on that GPU first): 0 = nothing installed, 1 = on, 2 = measure
+  // (every second run DCS's way, both timed), 3 / 4 = 1 / 2 with the one dispatch on NVIDIA too. CubeOverlapLogSec (2-600, 10).
   int cubeOverlap = 0;
   int cubeOverlapLogSec = 10;
   // [D3D] LateDrawRuns (late_run.h, live): model and glass draws of the transparent passes without the state calls that

@@ -3,11 +3,14 @@
 // the same texture, so none reads what another writes. D3D11 still waits between them (same resource as UAV).
 //   stock    DCS's own seven kernels, as DCS issues them (reference)
 //   overlap  the same kernels and bindings, NvAPI UAV overlap from after the first dispatch to after the last
-//   merged   one dispatch, seven UAVs, our kernel (a switch over the same loop with the same seven literal counts)
+//   merged   the engine's one dispatch (src/cube_merge.h itself: the seven passes held, their constants copied, run at the seventh)
+//   split    DCS's kernels, each into a texture of its own, copied into the cube behind the seventh: does the driver drop the waits
+//            by itself when no two passes share a resource?
 //   control  merged with one roughness 0.01 % off: must differ, or the compare proves nothing
+// Then the engine's own check, --checks rounds: DCS's kernels and ours into 32-bit float textures, every bit compared.
 // Each round: poison mips 1-7, draw a new mip 0, the filter, then a consumer that reads mips 1-7 at once (a missing
 // wait on either side shows in its output). Default device: WARP. The real GPU only with --gpu.
-//   cockpit_cube_bench --stock DIR [--gpu] [--rounds N] [--seconds S]
+//   cockpit_cube_bench --stock DIR [--gpu] [--rounds N] [--checks N] [--seconds S]
 // Exit: 0 pass, 1 bytes differ, 2 cannot run, 3 exact but below the pass line (0.1 ms). DIR: see run.ps1.
 #define NOMINMAX
 #include <d3d11.h>
@@ -23,6 +26,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "../../src/cube_merge.h"
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 using Microsoft::WRL::ComPtr;
@@ -34,66 +38,6 @@ static const char* kStock[7] = {"0b171506fc6acff21acaf12123407fec", "abd432248c7
 constexpr UINT kTexels = 131064;  // mips 1-7: 6 * (128^2 + ... + 2^2)
 static_assert(kTexels == 6u * (16384 + 4096 + 1024 + 256 + 64 + 16 + 4));
 constexpr double kPassMs = 0.100;
-
-static const char* kHlsl = R"(
-#define PI 3.141592653589793238462
-cbuffer M : register(b0) { float4 pass_[7]; float4 ambient; float4 surfaceN; }
-TextureCube cube : register(t0);
-SamplerState pointClamp : register(s8);
-RWTexture2DArray<float4> o1 : register(u0); RWTexture2DArray<float4> o2 : register(u1);
-RWTexture2DArray<float4> o3 : register(u2); RWTexture2DArray<float4> o4 : register(u3);
-RWTexture2DArray<float4> o5 : register(u4); RWTexture2DArray<float4> o6 : register(u5);
-RWTexture2DArray<float4> o7 : register(u6);
-static const float3 axisN[6] = {float3(1,0,0), float3(-1,0,0), float3(0,1,0), float3(0,-1,0), float3(0,0,1), float3(0,0,-1)};
-static const float3 axisB[6] = {float3(0,1,0), float3(0,1,0), float3(0,0,-1), float3(0,0,1), float3(0,1,0), float3(0,1,0)};
-float3 Filter(float rough, float3 N, uniform uint samples) {
-  float4 color = 0; float weight = 0; float3 V = N;
-  rough *= rough * rough * rough;
-  [loop] for (uint i = 0; i < samples; ++i) {
-    float den = reversebits(i) * 2.3283064365386963e-10;
-    float2 E = float2(float(i) / float(samples), den);
-    float phi = 2.0f * PI * E.x;
-    float cosT = sqrt((1 - E.y) / (1 + (rough - 1.0) * E.y));
-    float sinT = sqrt(1 - cosT * cosT);
-    float3 h = {sinT * cos(phi), sinT * sin(phi), cosT};
-    float3 up = abs(N.y) < 0.999 ? float3(0, 1, 0) : float3(1, 0, 0);
-    float3 tx = normalize(cross(up, N)); float3 ty = cross(N, tx);
-    float3 H = tx * h.x + ty * h.y + N * h.z;
-    float3 L = 2 * dot(V, H) * H - V;
-    float NoL = saturate(dot(N, L));
-    if (NoL > 0) { color += cube.SampleLevel(pointClamp, L, 0).rgba * NoL; weight += NoL; }
-  }
-  return color.rgb / max(weight, 0.001);
-}
-[numthreads(16, 16, 1)] void Merged(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
-  // the small mips (the longest loops) come first in group order
-  uint k, first, side;
-  if (g.x < 6)        { k = 6; first = 0;   side = 1; }
-  else if (g.x < 12)  { k = 5; first = 6;   side = 1; }
-  else if (g.x < 18)  { k = 4; first = 12;  side = 1; }
-  else if (g.x < 24)  { k = 3; first = 18;  side = 1; }
-  else if (g.x < 48)  { k = 2; first = 24;  side = 2; }
-  else if (g.x < 144) { k = 1; first = 48;  side = 4; }
-  else                { k = 0; first = 144; side = 8; }
-  uint r = g.x - first;
-  uint3 id = uint3(uint2(r % side, (r / side) % side) * 16 + t.xy, r / (side * side));
-  if (any(id.xy >= (128u >> k))) return;
-  float rough = pass_[k].y; float2 size = pass_[k].zw;
-  float2 uv = (float2(id.xy) + 0.5) / size; uv = uv * 2.0 - 1.0;
-  float3 n = axisN[id.z], b = axisB[id.z], tg = cross(n, b);
-  float3 N = normalize(n - uv.y * b - uv.x * tg);
-  float3 lo = ambient.rgb * ambient.a * (max(0.01, dot(surfaceN.xyz, N) * 0.7 + 0.01) * rough);
-  [branch] switch (k) {
-    case 0: o1[id] = float4(max(lo, Filter(rough, N, 42)), 1); break;
-    case 1: o2[id] = float4(max(lo, Filter(rough, N, 120)), 1); break;
-    case 2: o3[id] = float4(max(lo, Filter(rough, N, 220)), 1); break;
-    case 3: o4[id] = float4(max(lo, Filter(rough, N, 256)), 1); break;
-    case 4: o5[id] = float4(max(lo, Filter(rough, N, 200)), 1); break;
-    case 5: o6[id] = float4(max(lo, Filter(rough, N, 200)), 1); break;
-    default: o7[id] = float4(max(lo, Filter(rough, N, 300)), 1); break;
-  }
-}
-)";
 
 static const char* kAux = R"(
 cbuffer P : register(b0) { uint seed; uint face; uint2 pad; }
@@ -118,6 +62,8 @@ RWByteAddressBuffer dst : register(u0);
   dst.Store3(d.x * 12, asuint(src.Load(int4(i % w, (i / w) % w, i / (w * w), m)).rgb));
 }
 )";
+
+static void STDMETHODCALLTYPE Next(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) { c->Dispatch(x, y, z); }
 
 static bool Ok(HRESULT h, const char* what) {
   if (FAILED(h)) printf("FAILED %s 0x%08lx\n", what, static_cast<unsigned long>(h));
@@ -189,8 +135,9 @@ static bool OverlapProvable(ID3D11DeviceContext* c, UINT mip) {
   return ok;
 }
 
-enum Variant { kStockV, kOverlap, kMerged, kControl, kVariants };
-static const char* kNames[kVariants] = {"stock", "overlap", "merged", "control"};
+enum Variant { kStockV, kOverlap, kMerged, kSplit, kControl, kVariants };
+constexpr int kTimedV = kControl;  // all but the control
+static const char* kNames[kVariants] = {"stock", "overlap", "merged", "split", "control"};
 
 struct Bench {
   ComPtr<ID3D11Device> dev;
@@ -199,14 +146,16 @@ struct Bench {
   ComPtr<ID3D11RenderTargetView> rtv[6];
   ComPtr<ID3D11ShaderResourceView> mip0, all;
   ComPtr<ID3D11UnorderedAccessView> uav[8], outUav;
-  ComPtr<ID3D11Buffer> cb0, cb7, cbM, cbC, cbP, out, staging;
+  ComPtr<ID3D11Buffer> cb0, cb7, cbP, out, staging;
   ComPtr<ID3D11SamplerState> samp;
-  ComPtr<ID3D11ComputeShader> cs[7], merged, consume;
+  ComPtr<ID3D11ComputeShader> cs[7], consume;
+  ComPtr<ID3D11Texture2D> part[7];
+  ComPtr<ID3D11UnorderedAccessView> partUav[7];
   ComPtr<ID3D11VertexShader> vs;
   ComPtr<ID3D11PixelShader> ps;
   float pass[7][8] = {};
   Nv nv;
-  bool provable = true, nvOk = true;
+  bool provable = true, nvOk = true, held = true, nvidia = false;
 
   ComPtr<ID3D11Buffer> Cb(UINT bytes) {
     D3D11_BUFFER_DESC d{bytes, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
@@ -226,7 +175,8 @@ struct Bench {
     ComPtr<IDXGIDevice> dx; ComPtr<IDXGIAdapter> ad; DXGI_ADAPTER_DESC desc{};
     if (SUCCEEDED(dev.As(&dx)) && SUCCEEDED(dx->GetAdapter(&ad))) ad->GetDesc(&desc);
     printf("adapter: %ls\n", desc.Description);
-    if (gpu && desc.VendorId != 0x10de) { printf("not an NVIDIA adapter\n"); return false; }
+    nvidia = gpu && desc.VendorId == 0x10de;
+    if (gpu && desc.VendorId == 0x1414) { printf("no real GPU\n"); return false; }
     D3D11_TEXTURE2D_DESC t{256, 256, 8, 6, DXGI_FORMAT_R11G11B10_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                            D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_TEXTURECUBE};
     if (!Ok(dev->CreateTexture2D(&t, nullptr, &cube), "cube")) return false;
@@ -263,15 +213,19 @@ struct Bench {
     if (!Ok(dev->CreateBuffer(&bd, nullptr, &staging), "staging")) return false;
     D3D11_SAMPLER_DESC sd{D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 0, 1, D3D11_COMPARISON_NEVER, {}, 0, D3D11_FLOAT32_MAX};
     if (!Ok(dev->CreateSamplerState(&sd, &samp), "sampler")) return false;
-    cb0 = Cb(32); cb7 = Cb(102 * 16); cbM = Cb(9 * 16); cbC = Cb(9 * 16); cbP = Cb(16);
-    auto a = Compile(kHlsl, "Merged", "cs_5_0"), b = Compile(kAux, "Vs", "vs_5_0"), c = Compile(kAux, "Ps", "ps_5_0"), e = Compile(kAux, "Consume", "cs_5_0");
-    if (!a || !b || !c || !e) return false;
-    if (!Ok(dev->CreateComputeShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &merged), "merged") ||
-        !Ok(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs), "vs") ||
+    cb0 = Cb(32); cb7 = Cb(102 * 16); cbP = Cb(16);
+    auto b = Compile(kAux, "Vs", "vs_5_0"), c = Compile(kAux, "Ps", "ps_5_0"), e = Compile(kAux, "Consume", "cs_5_0");
+    if (!b || !c || !e) return false;
+    if (!Ok(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs), "vs") ||
         !Ok(dev->CreatePixelShader(c->GetBufferPointer(), c->GetBufferSize(), nullptr, &ps), "ps") ||
         !Ok(dev->CreateComputeShader(e->GetBufferPointer(), e->GetBufferSize(), nullptr, &consume), "consume")) return false;
-    if (gpu && !nv.Load()) { printf("NvAPI overlap entry points missing\n"); return false; }
-    return cb0 && cb7 && cbM && cbC && cbP;
+    if (const char* no = cubemerge::Prepare(dev.Get(), &D3DCompile)) { printf("the one dispatch: %s\n", no); return false; }
+    for (UINT m = 0; m < 7; ++m) {
+      D3D11_TEXTURE2D_DESC p{128u >> m, 128u >> m, 1, 6, t.Format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+      if (!Ok(dev->CreateTexture2D(&p, nullptr, &part[m]), "split texture") || !Ok(dev->CreateUnorderedAccessView(part[m].Get(), nullptr, &partUav[m]), "split uav")) return false;
+    }
+    if (nvidia && !nv.Load()) { printf("NvAPI overlap entry points missing\n"); return false; }
+    return cb0 && cb7 && cbP;
   }
 
   void Produce(UINT seed) {
@@ -279,14 +233,9 @@ struct Bench {
     for (int m = 1; m < 8; ++m) ctx->ClearUnorderedAccessViewFloat(uav[m].Get(), poison);
     float n[3] = {sinf(seed * 1.7f), 1.0f + cosf(seed * 0.9f), sinf(seed * 0.6f)};
     float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    float v7[102 * 4] = {}, vm[36] = {};
-    for (int i = 0; i < 3; ++i) v7[101 * 4 + i] = vm[32 + i] = n[i] / l;
-    for (int k = 0; k < 7; ++k) memcpy(vm + k * 4, pass[k], 16);
-    memcpy(vm + 28, pass[0] + 4, 16);
+    float v7[102 * 4] = {};
+    for (int i = 0; i < 3; ++i) v7[101 * 4 + i] = n[i] / l;
     Put(cb7.Get(), v7, sizeof v7);
-    Put(cbM.Get(), vm, sizeof vm);
-    vm[3 * 4 + 1] *= 1.0001f;
-    Put(cbC.Get(), vm, sizeof vm);
     D3D11_VIEWPORT vp{0, 0, 256, 256, 0, 1};
     ctx->RSSetViewports(1, &vp);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -305,29 +254,48 @@ struct Bench {
   }
 
   void Filter(Variant v) {
-    if (v == kMerged || v == kControl) {
-      ID3D11UnorderedAccessView* u[7];
-      for (int i = 0; i < 7; ++i) u[i] = uav[i + 1].Get();
-      ctx->CSSetShader(merged.Get(), nullptr, 0);
-      ctx->CSSetConstantBuffers(0, 1, v == kMerged ? cbM.GetAddressOf() : cbC.GetAddressOf());
-      ctx->CSSetUnorderedAccessViews(0, 7, u, nullptr);
-      ctx->Dispatch(528, 1, 1);
-    } else {
-      ctx->CSSetConstantBuffers(0, 1, cb0.GetAddressOf());
-      ctx->CSSetConstantBuffers(7, 1, cb7.GetAddressOf());
-      for (UINT m = 1; m < 8; ++m) {
-        Put(cb0.Get(), pass[m - 1], 32);
-        ctx->CSSetShader(cs[m - 1].Get(), nullptr, 0);
-        ctx->CSSetUnorderedAccessViews(0, 1, uav[m].GetAddressOf(), nullptr);
-        if (v == kOverlap) provable &= OverlapProvable(ctx.Get(), m);
-        UINT g = std::max(1u, (256u >> m) / 16u);
-        ctx->Dispatch(g, g, 6);
-        if (v == kOverlap && nv.begin && m == 1) nvOk &= nv.begin(ctx.Get()) == 0;  // the first keeps its wait on the draw
-      }
-      if (v == kOverlap && nv.end) nvOk &= nv.end(ctx.Get()) == 0;
+    const bool one = v == kMerged || v == kControl;
+    ctx->CSSetConstantBuffers(0, 1, cb0.GetAddressOf());
+    ctx->CSSetConstantBuffers(7, 1, cb7.GetAddressOf());
+    for (UINT m = 1; m < 8; ++m) {
+      float p[8];
+      memcpy(p, pass[m - 1], sizeof p);
+      if (v == kControl && m == 4) p[1] *= 1.0001f;
+      Put(cb0.Get(), p, 32);
+      ctx->CSSetShader(cs[m - 1].Get(), nullptr, 0);
+      ctx->CSSetUnorderedAccessViews(0, 1, (v == kSplit ? partUav[m - 1] : uav[m]).GetAddressOf(), nullptr);
+      if (v == kOverlap) provable &= OverlapProvable(ctx.Get(), m);
+      if (one) { held &= cubemerge::Hold(ctx.Get()); continue; }
+      UINT g = std::max(1u, (256u >> m) / 16u);
+      ctx->Dispatch(g, g, 6);
+      if (v == kOverlap && nv.begin && m == 1) nvOk &= nv.begin(ctx.Get()) == 0;  // the first keeps its wait on the draw
     }
+    if (one) cubemerge::Finish(ctx.Get(), &Next, false);
+    if (v == kOverlap && nv.end) nvOk &= nv.end(ctx.Get()) == 0;
     ID3D11UnorderedAccessView* none[7] = {};
     ctx->CSSetUnorderedAccessViews(0, 7, none, nullptr);
+    if (v == kSplit)
+      for (UINT m = 0; m < 7; ++m)
+        for (UINT f = 0; f < 6; ++f) ctx->CopySubresourceRegion(cube.Get(), m + 1 + f * 8, 0, 0, 0, part[m].Get(), f, nullptr);
+  }
+
+  // The engine's check: texels whose 32-bit results differ, or -1 without an answer.
+  long long Checked(UINT seed) {
+    Produce(seed);
+    ctx->CSSetConstantBuffers(0, 1, cb0.GetAddressOf());
+    ctx->CSSetConstantBuffers(7, 1, cb7.GetAddressOf());
+    for (UINT m = 1; m < 8; ++m) {
+      Put(cb0.Get(), pass[m - 1], 32);
+      ctx->CSSetShader(cs[m - 1].Get(), nullptr, 0);
+      ctx->CSSetUnorderedAccessViews(0, 1, uav[m].GetAddressOf(), nullptr);
+      if (!cubemerge::Hold(ctx.Get())) return -1;
+      cubemerge::ShadowPass(ctx.Get(), &Next, std::max(1u, (256u >> m) / 16u), seed);
+    }
+    cubemerge::EndCheck(ctx.Get(), &Next);
+    ID3D11UnorderedAccessView* none = nullptr;
+    ctx->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+    cubemerge::Answer a;
+    return cubemerge::Poll(ctx.Get(), a, true) && a.Sound() ? a.differ : -1;
   }
 
   void Consume() {
@@ -361,16 +329,18 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   std::string dir;
   bool gpu = false;
-  int rounds = 0, seconds = 420;
+  int rounds = 0, checks = 0, seconds = 420;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--gpu") gpu = true;
     else if (a == "--stock" && i + 1 < argc) dir = argv[++i];
     else if (a == "--rounds" && i + 1 < argc) rounds = atoi(argv[++i]);
+    else if (a == "--checks" && i + 1 < argc) checks = atoi(argv[++i]);
     else if (a == "--seconds" && i + 1 < argc) seconds = atoi(argv[++i]);
     else { printf("unknown argument %s\n", argv[i]); return 2; }
   }
   if (rounds <= 0) rounds = gpu ? 2000 : 10;
+  if (checks <= 0) checks = gpu ? 500 : 6;
   if (gpu && DcsRuns()) { printf("REFUSED: DCS.exe is running\n"); return 2; }
   Bench b;
   if (!b.Init(gpu, dir)) return 2;
@@ -392,10 +362,19 @@ int main(int argc, char** argv) {
   for (int v = 0; v < kVariants; ++v)
     printf("  %-8s %s %lld values in %lld rounds\n", kNames[v], v ? "differs from stock in" : "left unwritten:", bad[v], badRounds[v]);
   if (!gpu) printf("  (WARP: overlap ran without NvAPI, so it only shows the bindings check: provable=%d)\n", b.provable);
-  bool okO = !bad[kOverlap] && b.provable && b.nvOk, okM = !bad[kMerged], sound = !bad[kStockV] && bad[kControl];
-  if (gpu) printf("  overlap: bindings provable=%d, NvAPI accepted=%d\n", b.provable, b.nvOk);
+  long long bits = 0, bitRounds = 0, silent = 0;
+  for (int r = 0; r < checks; ++r) {
+    const long long n = b.Checked(r);
+    if (n < 0) ++silent;
+    else bits += n, bitRounds += n != 0;
+  }
+  printf("bits: the engine's check, %d rounds in 32-bit floats: %lld texels differ in %lld rounds, %lld rounds without an answer\n", checks, bits, bitRounds, silent);
+  const bool okBits = !bits && !silent && b.held;
+  bool okO = !bad[kOverlap] && b.provable && b.nvOk, okM = !bad[kMerged] && okBits, okS = !bad[kSplit], sound = !bad[kStockV] && bad[kControl];
+  const bool okV[kTimedV] = {true, okO && b.nvidia, okM, okS};
+  if (b.nvidia) printf("  overlap: bindings provable=%d, NvAPI accepted=%d\n", b.provable, b.nvOk);
   if (!sound) { printf("RESULT: the compare itself is not sound\n"); return 1; }
-  if (!gpu) { printf("RESULT: %s on WARP (no timing)\n", okO && okM ? "EXACT" : "DIFFERS"); return okO && okM ? 0 : 1; }
+  if (!gpu) { printf("RESULT: %s on WARP (no timing)\n", okO && okM && okS ? "EXACT" : "DIFFERS"); return okO && okM && okS ? 0 : 1; }
 
   // 2. time: draw, T0, filter, T1, consumer, T2; the verdict is T2 - T0 (a wait moved to the consumer counts)
   constexpr int kBlock = 60;
@@ -404,15 +383,15 @@ int main(int argc, char** argv) {
   if (!Ok(b.dev->CreateQuery(&qd, &dj), "query")) return 2;
   qd.Query = D3D11_QUERY_TIMESTAMP;
   for (auto& x : q) for (auto& y : x) if (!Ok(b.dev->CreateQuery(&qd, &y), "query")) return 2;
-  std::vector<double> chain[3], total[3], save[3];
+  std::vector<double> chain[kTimedV], total[kTimedV], save[kTimedV];
   ULONGLONG t0 = GetTickCount64();
   for (UINT blk = 0; GetTickCount64() - t0 < static_cast<ULONGLONG>(seconds) * 1000; ++blk) {
     if (blk % 64 == 0 && DcsRuns()) { printf("REFUSED: DCS.exe started\n"); return 2; }
     b.ctx->Begin(dj.Get());
     for (int i = 0; i < kBlock; ++i) {
-      b.Produce(blk * kBlock + i / 3);
+      b.Produce(blk * kBlock + i / kTimedV);
       b.ctx->End(q[i][0].Get());
-      b.Filter(static_cast<Variant>((i + i / 3 + blk) % 3));
+      b.Filter(static_cast<Variant>((i + i / kTimedV + blk) % kTimedV));
       b.ctx->End(q[i][1].Get());
       b.Consume();
       b.ctx->End(q[i][2].Get());
@@ -424,28 +403,29 @@ int main(int argc, char** argv) {
     while ((h = b.ctx->GetData(dj.Get(), &d, sizeof d, 0)) == S_FALSE) Sleep(0);
     if (!Ok(h, "timestamps")) return 2;
     if (d.Disjoint || GetTickCount64() - t0 < 5000) continue;  // clocks settle first
-    double tri[3] = {};
+    double tri[kTimedV] = {};
     for (int i = 0; i < kBlock; ++i) {
       UINT64 t[3] = {};
       for (int j = 0; j < 3; ++j)
         if (b.ctx->GetData(q[i][j].Get(), &t[j], sizeof t[j], 0) != S_OK) return 2;
-      int v = (i + i / 3 + blk) % 3;
+      int v = (i + i / kTimedV + blk) % kTimedV;
       double f = 1000.0 / static_cast<double>(d.Frequency);
       chain[v].push_back((t[1] - t[0]) * f);
       total[v].push_back(tri[v] = (t[2] - t[0]) * f);
-      if (i % 3 == 2) for (int k = 1; k < 3; ++k) save[k].push_back(tri[0] - tri[k]);
+      if (i % kTimedV == kTimedV - 1) for (int k = 1; k < kTimedV; ++k) save[k].push_back(tri[0] - tri[k]);
     }
   }
   bool pass = false;
   printf("time, ms GPU (median [p10 p90], n per variant %zu)\n", total[0].size());
-  for (int v = 0; v < 3; ++v)
-    printf("  %-8s filter %.4f  filter+consumer %.4f [%.4f %.4f]\n", kNames[v], Pct(chain[v], .5), Pct(total[v], .5), Pct(total[v], .1), Pct(total[v], .9));
-  for (int v = 1; v < 3; ++v) {
-    bool exact = v == kOverlap ? okO : okM;
+  for (int v = 0; v < kTimedV; ++v)
+    if (v != kOverlap || b.nvidia) printf("  %-8s filter %.4f  filter+consumer %.4f [%.4f %.4f]\n", kNames[v], Pct(chain[v], .5), Pct(total[v], .5), Pct(total[v], .1), Pct(total[v], .9));
+  for (int v = 1; v < kTimedV; ++v) {
+    if (v == kOverlap && !b.nvidia) continue;
+    bool exact = okV[v];
     double s = Pct(save[v], .5);
     bool p = exact && s >= kPassMs;
     pass |= p;
     printf("RESULT %-8s saving %.4f ms [%.4f %.4f] (line %.3f), %s: %s\n", kNames[v], s, Pct(save[v], .1), Pct(save[v], .9), kPassMs, exact ? "exact" : "NOT exact", p ? "PASS" : "FAIL");
   }
-  return pass ? 0 : (okO || okM) ? 3 : 1;
+  return pass ? 0 : (okO || okM || okS) ? 3 : 1;
 }
