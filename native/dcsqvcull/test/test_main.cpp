@@ -567,6 +567,7 @@ struct NgBuildPin {
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
 #include "cockpit_ipd_test.h"  // R31 option 3: cockpit at the true eye distance (patch, matcher, WARP pipeline, split)
 #include "exit_guard_test.h"  // field report 0.5.5: exit and mission-restart crashes
+#include "patch_writers_test.h"  // review 2026-12-22: code writers that suspend each other
 #include "perception_only_test.h"  // [General] PerceptionOnly: perception features only, no engine module
 #include "cascade_cache_test.h"  // R33: far shadow cascade cache (math on census matrices, decisions, WARP replica)
 #include "chain_fast_test.h"  // R34: shorter culling chains (variants, creation hook, substitution, live check)
@@ -772,6 +773,7 @@ int main(int argc, char** argv) {
   g_log = stdout;
   g_mute = true;
   UseTempOutputDir();
+  if (const int rc = writerstest::Child(argc, argv); rc >= 0) return rc;  // a process patch_writers_test.h started
   qvshard::Init(argc, argv);  // --shard / QV_SHARD (qv_shard.h), before the first switch that runs a part only
   if (qvshard::g_bad) {  // no valid shard, or a part's switch beside --shard: nothing runs
     printf("%d failure(s), nothing ran\n", g_fail);
@@ -2891,6 +2893,7 @@ int main(int argc, char** argv) {
   if (QvGroup("govtest")) govtest::Run();
   // Field report 0.5.5: DCS exit race (loader freed under the payload), mission restart during a recorder job.
   if (QvGroup("extest")) extest::Run();
+  if (QvGroup("writerstest")) writerstest::Run();
   // Depth boost: fixation depth (layout, seq guard, projection, window, summary, WARP pipeline, state restore).
   if (QvGroup("fdtest")) fdtest::Run();
   // Scene-cut reset for the bundled Quad Views (detector sequences, export seam).
