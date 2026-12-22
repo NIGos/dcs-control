@@ -274,7 +274,16 @@ void Tick(int mode, int logSec, ULONGLONG now) {
   static int was = 0;
   static ULONGLONG last = 0;
   static uint64_t runs = 0;
-  static bool saidDead = false;
+  static bool saidDead = false, asked = false;
+  // DCS's next render pass closes a run that stops: nothing starts before that hook is in (GraphicsCore.dll may load later).
+  if (mode && !ptiming::g_orig) {
+    if (!asked && GetModuleHandleW(L"GraphicsCore.dll")) {
+      asked = true;
+      ptiming::Install();
+      if (!ptiming::g_orig) Log("cube overlap: off: the hook on DCS's render passes is not available on this build");
+    }
+    if (!ptiming::g_orig) mode = 0;
+  }
   if (mode && !was) {
     if (const char* no = LoadNv()) {
       g_dead = true, g_why = no;
