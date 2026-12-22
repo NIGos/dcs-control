@@ -1,0 +1,665 @@
+The waits for a refused frame also wait for its history slot's last read (DCS Control, 2026-12-22).
+
+submit_pair and submit_prime refuse (ERROR_BUSY) for the current and synthetic destinations, for the work slots, and last
+when acquire_consumer finds the last read of the history slot they read from still on the GPU. pair_busy and prime_busy
+(0145, 0255) mirrored all but that last one, so busy_wait_us, prime_busy_wait_us and cold_busy_wait_us (0256) saw nothing
+to wait for and the frame was refused at once. With runtime swapchains a destination written in the same submission
+usually hid it; with private_ring_textures=1 (0258) no destination is asked and nothing does.
+
+source_busy asks it, behind the other checks as in the submission: check 5 of synthesis_busy, with the fence and value of
+that read. The wait is on that fence: an earlier synthesizer's, when that one made the read. pending_consumer (the history)
+only looks: nothing is acquired, cleared or harvested. Only the slot the submission will acquire is asked: a pair's other
+source is a lease held since the frame before, and a repeated capture is read through that lease. Same bound per frame,
+same timer, same locks (asked under the GPU lock, waited for without). With the three keys at 0 it is never asked and
+synthesis_busy says check 0 for such a refusal, as before.
+
+Where it comes from: a history read in place (the D3D11 bridge's lazy swapchains), whose capture does not look at the
+slot's last read, and a capture primed again. The copying history refuses the capture itself then, which no wait covers.
+
+Tests only: XRFG_TEST_SOURCE_BUSY (1 a prime, 2 a second swapchain's pair) puts XRFG_TEST_PRIME_BUSY's late work on that
+read alone. xrfg_layer_private_ring_textures_source*: refused with no key, kept with each of the three, given up at the
+bound; xrfg_layer_prime_busy: the same in place, with the runtime swapchain given back; xrfg_d3d12_history_tests and
+xrfg_pair_busy_tests: the question itself. The late read is made by the test, not by a real load. Not flown.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3b5b886..f3de3aa 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1737,6 +1737,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+             "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
+             "late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=2000,-DEXPECT_KEPT=1,-DFALLBACK_IDLE_MS=1"
+             "late_bound|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
++            # 0264: late with the last read of the history slot instead: refused without a key, kept or given
++            # up at the bound with one, a prime by either key and a second swapchain's pair by busy_wait_us.
++            "source|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=2000,-DSOURCE=prime,-DEXPECT=refused"
++            "source_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=2000,-DSOURCE=prime,-DEXPECT=kept"
++            "source_prime|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,prime_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=2000,-DSOURCE=prime,-DEXPECT=kept"
++            "source_bound|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=60000,-DSOURCE=prime,-DEXPECT=bound"
++            "source_pair|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=500,-DSOURCE=pair,-DEXPECT=refused"
++            "source_pair_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,busy_wait_us=2000|-DTEXTURES=1,-DREFUSE_US=500,-DSOURCE=pair,-DEXPECT=kept"
+             # And with triple_depth_keep (0257), every 40th release a slot late.
+             "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1")
+         foreach(two_layer_case IN LISTS two_layer_tint_cases)
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 307fe4c..8b83061 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1060,8 +1060,11 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // for the frame), and `[ofxr] busy_wait_us`, the bounded wait on that
+     // one fence. a= the application's swapchain; b= the check in bits 0-7
+     // (xrfg::PairBusyCheck: 1 the current destination, 2 the synthetic
+-    // destination, 3 3X's second synthetic destination, 4 every work slot;
+-    // 0 none any more when asked again), flags in bits 8-15 (1 a focus
++    // destination, 3 3X's second synthetic destination, 4 every work slot, 5
++    // (0264) the last read of the history slot the frame reads from, asked only
++    // while a wait bound applies to the frame and then with c on that read's
++    // fence; 0 none any more when asked again, or, with no bound, possibly
++    // that read), flags in bits 8-15 (1 a focus
+     // layer's swapchain under foveated_layers, 2 an earlier swapchain of the
+     // same frame had paired, 4 the pair asked for 3X's second synthetic, 8 a
+     // prime: the real frame of adaptive cadence's 1X, or after a reset; 0256:
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index c3571ab..25d9ce8 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -1176,6 +1176,19 @@ public:
+     // DCS Control (0255): the same for submit_prime (the current destination,
+     // then the work slots).
+     [[nodiscard]] PairBusy prime_busy(std::uint32_t current_destination_index) noexcept;
++    // DCS Control (0264): the last check of both: the history slot the
++    // submission would read `current` from still has its last read on the GPU
++    // (PairBusyCheck::source_read). *fence is the fence of that read, AddRef'd
++    // (null with none): the one to wait for, another than completion_fence()
++    // when an earlier synthesizer made the read. The pair's other source is a
++    // lease held since the frame before, and a repeated capture is read
++    // through that same lease: neither is acquired, so neither is asked.
++    [[nodiscard]] PairBusy source_busy(
++        const D3D12HistoryCaptureTicket& current, bool pair, ID3D12Fence** fence) noexcept;
++    // DCS Control (0264): tests only, as test_hold_current: the late work is
++    // the last read of `current`'s history slot, and nothing else.
++    [[nodiscard]] bool test_hold_source(
++        const D3D12HistoryCaptureTicket& current, std::uint32_t hold_us) noexcept;
+     // DCS Control (0255): tests only. The GPU is `hold_us` late with the work
+     // on this current destination: the synthesis queue waits for a fence a
+     // thread signals after that long, and the destination's fence value comes
+diff --git a/include/xrfg/d3d12_history.hpp b/include/xrfg/d3d12_history.hpp
+index fcde64d..aeafe43 100644
+--- a/include/xrfg/d3d12_history.hpp
++++ b/include/xrfg/d3d12_history.hpp
+@@ -106,6 +106,15 @@ public:
+         ID3D12Resource** resource,
+         ID3D12Fence** producer_fence) noexcept;
+ 
++    // DCS Control (0264): whether acquire_consumer would refuse this ticket only
++    // because its slot's last read is still on the GPU: S_FALSE, with that
++    // read's fence (AddRef'd) and value. S_OK: not for that reason (`fence`
++    // null). Changes nothing; the slot is cleared by acquire_consumer alone.
++    [[nodiscard]] HRESULT pending_consumer(
++        const D3D12HistoryCaptureTicket& ticket,
++        ID3D12Fence** fence,
++        std::uint64_t* value) const noexcept;
++
+     [[nodiscard]] HRESULT retire_consumer(
+         const D3D12HistoryConsumerLease& lease,
+         ID3D12Fence* completion_fence,
+diff --git a/include/xrfg/pair_busy.hpp b/include/xrfg/pair_busy.hpp
+index c3d84e1..bd2fb2a 100644
+--- a/include/xrfg/pair_busy.hpp
++++ b/include/xrfg/pair_busy.hpp
+@@ -48,6 +48,7 @@ enum class PairBusyCheck : std::uint32_t {
+     synthetic_destination = 2,
+     extra_synthetic_destination = 3, // 3X's second synthetic
+     work_slot = 4,                   // every work slot still in flight
++    source_read = 5,                 // DCS Control (0264): the history slot's last read
+ };
+ 
+ struct PairBusy {
+@@ -111,6 +112,21 @@ struct PairBusy {
+     return output;
+ }
+ 
++// DCS Control (0264): the check behind those: the history slot the submission
++// reads from still has its last read on the GPU (acquire_consumer refuses it).
++// The values are those of the fence that read completes on, not always the
++// synthesizer's.
++[[nodiscard]] constexpr PairBusy classify_source_busy(
++    std::uint64_t completed, std::uint64_t last_read) noexcept {
++    PairBusy output{};
++    output.completed = completed;
++    if (completed != std::numeric_limits<std::uint64_t>::max() && last_read != 0 && completed < last_read) {
++        output.check = PairBusyCheck::source_read;
++        output.fence_value = last_read;
++    }
++    return output;
++}
++
+ // `[ofxr] busy_wait_us`: the bound, 0 (off) to 2000 us; anything above is
+ // 2000, anything below 0 is 0.
+ inline constexpr std::uint32_t kPairBusyWaitMaxUs = 2000;
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 46df536..5128efd 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -9441,6 +9441,44 @@ struct D3D12FrameSynthesizer::Impl {
+             std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
+     }
+ 
++    // DCS Control (0264): see D3D12FrameSynthesizer::source_busy. Only what
++    // acquire_source will ask: submit_pair acquires `current` when it follows
++    // the source it holds, submit_prime when it holds none.
++    [[nodiscard]] PairBusy source_busy(
++        const D3D12HistoryCaptureTicket& current, bool pair, ID3D12Fence** output_fence) noexcept {
++        if (!synthesis_enabled || history == nullptr || previous.active() != pair ||
++            (pair && current.serial == previous.ticket.serial)) {
++            return {};
++        }
++        std::uint64_t value = 0;
++        if (history->pending_consumer(current, output_fence, &value) != S_FALSE) {
++            return {};
++        }
++        return classify_source_busy((*output_fence)->GetCompletedValue(), value);
++    }
++
++    // DCS Control (0264): tests only, see D3D12FrameSynthesizer.
++    [[nodiscard]] bool test_hold_source(
++        const D3D12HistoryCaptureTicket& current, std::uint32_t hold_us) {
++        if (!synthesis_enabled || queue == nullptr || fence == nullptr || history == nullptr) {
++            return false;
++        }
++        static_cast<void>(flush_pending_copy());
++        D3D12HistoryConsumerLease lease{};
++        ComPtr<ID3D12Resource> resource;
++        ComPtr<ID3D12Fence> producer;
++        if (FAILED(history->acquire_consumer(
++                current, &lease, resource.GetAddressOf(), producer.GetAddressOf()))) {
++            return false;
++        }
++        const std::uint64_t value = test_hold_queue(hold_us);
++        if (value == 0) {
++            history->cancel_consumer(lease);
++            return false;
++        }
++        return SUCCEEDED(history->retire_consumer(lease, fence.Get(), value));
++    }
++
+     // DCS Control (0255): tests only, see D3D12FrameSynthesizer.
+     [[nodiscard]] bool test_hold_current(
+         std::uint32_t current_destination_index, std::uint32_t hold_us) {
+@@ -9449,9 +9487,24 @@ struct D3D12FrameSynthesizer::Impl {
+             return false;
+         }
+         static_cast<void>(flush_pending_copy());
++        const std::uint64_t value = test_hold_queue(hold_us);
++        if (value == 0) {
++            return false;
++        }
++        current_destinations[current_destination_index].fence_value = value;
++        if (queue_ordered_destinations) { // DCS Control (0258): only the work slots refuse then
++            for (auto& slot : work_slots) {
++                slot.fence_value = value;
++            }
++        }
++        return true;
++    }
++
++    // Tests only: the queue held for `hold_us`; the fence value behind it, 0: nothing held.
++    [[nodiscard]] std::uint64_t test_hold_queue(std::uint32_t hold_us) {
+         ComPtr<ID3D12Fence> gate;
+         if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gate.GetAddressOf())))) {
+-            return false;
++            return 0;
+         }
+         // The thread first: a queue never waits for a fence nobody signals.
+         std::thread([gate, hold_us]() noexcept {
+@@ -9465,17 +9518,10 @@ struct D3D12FrameSynthesizer::Impl {
+             static_cast<void>(gate->Signal(1));
+         }).detach();
+         if (FAILED(queue->Wait(gate.Get(), 1)) || FAILED(queue->Signal(fence.Get(), next_fence_value))) {
+-            return false;
+-        }
+-        current_destinations[current_destination_index].fence_value = next_fence_value;
+-        if (queue_ordered_destinations) { // DCS Control (0258): only the work slots refuse then
+-            for (auto& slot : work_slots) {
+-                slot.fence_value = next_fence_value;
+-            }
++            return 0;
+         }
+         last_submitted_fence_value = next_fence_value;
+-        ++next_fence_value;
+-        return true;
++        return next_fence_value++;
+     }
+ 
+     [[nodiscard]] HRESULT acquire_work_slot(std::uint32_t* output_index) noexcept {
+@@ -12951,6 +12997,30 @@ PairBusy D3D12FrameSynthesizer::prime_busy(std::uint32_t current_destination_ind
+     }
+ }
+ 
++PairBusy D3D12FrameSynthesizer::source_busy( // DCS Control (0264)
++    const D3D12HistoryCaptureTicket& current, bool pair, ID3D12Fence** output_fence) noexcept {
++    if (output_fence == nullptr) {
++        return {};
++    }
++    *output_fence = nullptr;
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ == nullptr ? PairBusy{} : impl_->source_busy(current, pair, output_fence);
++    } catch (...) {
++        return {};
++    }
++}
++
++bool D3D12FrameSynthesizer::test_hold_source(
++    const D3D12HistoryCaptureTicket& current, std::uint32_t hold_us) noexcept { // DCS Control (0264)
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ != nullptr && impl_->test_hold_source(current, hold_us);
++    } catch (...) {
++        return false;
++    }
++}
++
+ bool D3D12FrameSynthesizer::test_hold_current(
+     std::uint32_t current_destination_index, std::uint32_t hold_us) noexcept { // DCS Control (0255)
+     try {
+diff --git a/src/d3d12/d3d12_history.cpp b/src/d3d12/d3d12_history.cpp
+index 7b0315f..55d5d0f 100644
+--- a/src/d3d12/d3d12_history.cpp
++++ b/src/d3d12/d3d12_history.cpp
+@@ -659,6 +659,27 @@ struct D3D12SwapchainHistory::Impl {
+         return S_OK;
+     }
+ 
++    // DCS Control (0264): see D3D12SwapchainHistory::pending_consumer.
++    // acquire_consumer's checks, in its order, with nothing cleared.
++    [[nodiscard]] HRESULT pending_consumer(
++        const D3D12HistoryCaptureTicket& requested_ticket,
++        ID3D12Fence** output_fence,
++        std::uint64_t* output_value) const noexcept {
++        if (requested_ticket.slot >= slots.size()) {
++            return S_OK;
++        }
++        const HistorySlot& slot = slots[requested_ticket.slot];
++        if (!slot.valid || !matching_ticket(slot.ticket, requested_ticket) ||
++            slot.active_lease_serial != 0 ||
++            fence_status(slot.consumer_fence.Get(), slot.consumer_fence_value) != S_FALSE) {
++            return S_OK;
++        }
++        *output_fence = slot.consumer_fence.Get();
++        (*output_fence)->AddRef();
++        *output_value = slot.consumer_fence_value;
++        return S_FALSE;
++    }
++
+     [[nodiscard]] HRESULT retire_consumer(
+         const D3D12HistoryConsumerLease& lease,
+         ID3D12Fence* completion_fence,
+@@ -964,6 +985,23 @@ HRESULT D3D12SwapchainHistory::acquire_consumer(
+     }
+ }
+ 
++HRESULT D3D12SwapchainHistory::pending_consumer( // DCS Control (0264)
++    const D3D12HistoryCaptureTicket& ticket,
++    ID3D12Fence** fence,
++    std::uint64_t* value) const noexcept {
++    if (fence == nullptr || value == nullptr) {
++        return E_POINTER;
++    }
++    *fence = nullptr;
++    *value = 0;
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ == nullptr ? S_OK : impl_->pending_consumer(ticket, fence, value);
++    } catch (...) {
++        return E_FAIL;
++    }
++}
++
+ HRESULT D3D12SwapchainHistory::retire_consumer(
+     const D3D12HistoryConsumerLease& lease,
+     ID3D12Fence* completion_fence,
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 35f559e..62d2f03 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1992,6 +1992,11 @@ struct SessionState {
+     HANDLE test_prime_busy{};
+     std::uint32_t test_prime_busy_us{};
+     bool test_prime_busy_now{}; // the application's thread only
++    // DCS Control (0264): tests only (XRFG_TEST_SOURCE_BUSY, with the above):
++    // the late work is the last read of the history slot the frame reads from:
++    // 1 each swapchain's prime, 2 the frame stays a pair and it is the
++    // swapchains' behind the first. 0: the destination, as above.
++    std::uint32_t test_source_busy{};
+     // DCS Control (0258): tests only (XRFG_TEST_BUSY_COLD=1): every frame counts
+     // as one whose pass-through would have a runtime swapchain made again
+     // (cold_busy_wait_us), also where no swapchain is lazy.
+@@ -8633,6 +8638,10 @@ XrResult layer_create_session_impl(
+         if (length != 0 && length < std::size(hold)) {
+             state->test_busy_cold = GetEnvironmentVariableW(L"XRFG_TEST_BUSY_COLD", nullptr, 0) != 0; // 0258
+             state->test_prime_busy_us = static_cast<std::uint32_t>(std::wcstoul(hold, nullptr, 10));
++            wchar_t source[4]{}; // DCS Control (0264)
++            if (GetEnvironmentVariableW(L"XRFG_TEST_SOURCE_BUSY", source, 4) == 1) {
++                state->test_source_busy = static_cast<std::uint32_t>(std::wcstoul(source, nullptr, 10));
++            }
+             state->test_prime_busy = CreateEventW(nullptr, TRUE, FALSE,
+                 (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+         }
+@@ -18792,7 +18801,7 @@ void fetch_output_fence(
+     if (session.test_prime_busy_now) {
+         ResetEvent(session.test_prime_busy);
+     }
+-    return session.test_prime_busy_now;
++    return session.test_prime_busy_now && session.test_source_busy != 2; // 0264: 2 stays a pair
+ }
+ 
+ [[nodiscard]] PreparedGeneration prepare_frame_generation(
+@@ -19046,19 +19055,38 @@ void fetch_output_fence(
+             (request_pair ? 0U : 8U) | // DCS Control (0255)
+             (busy_cold ? 16U : 0U); // DCS Control (0256)
+         // DCS Control (0255): tests only, the GPU late with this destination.
+-        if (!request_pair && state->session->test_prime_busy_now) {
++        if (state->session->test_prime_busy_now) {
++            const std::uint32_t source = state->session->test_source_busy; // DCS Control (0264)
+             std::scoped_lock gpu_lock(state->session->gpu_mutex);
+-            static_cast<void>(generation->synthesizer->test_hold_current(
+-                current_destination_index, state->session->test_prime_busy_us));
++            if (source == 2 ? request_pair && earlier_swapchain_paired : source == 1 && !request_pair) {
++                static_cast<void>(generation->synthesizer->test_hold_source(
++                    *capture, state->session->test_prime_busy_us));
++            } else if (source == 0 && !request_pair) {
++                static_cast<void>(generation->synthesizer->test_hold_current(
++                    current_destination_index, state->session->test_prime_busy_us));
++            }
+         }
+         // DCS Control (0255): the checks of the submission this frame makes.
++        // DCS Control (0264): behind them, as in the submission, the last read
++        // of the history slot it reads from, with that read's own fence
++        // (busy_source_fence, null for the other checks). Asked only for a
++        // frame one of the three wait keys gives a bound.
++        Microsoft::WRL::ComPtr<ID3D12Fence> busy_source_fence;
+         const auto ask_busy = [&]() noexcept {
+-            return request_pair
++            busy_source_fence.Reset();
++            xrfg::PairBusy busy = request_pair
+                 ? generation->synthesizer->pair_busy(
+                       synthetic_destination_index, current_destination_index, busy_extra)
+                 : generation->synthesizer->prime_busy(current_destination_index);
++            if (busy.check == xrfg::PairBusyCheck::none && busy_frame_budget != nullptr &&
++                busy_frame_budget->budget_us() != 0) {
++                busy = generation->synthesizer->source_busy(
++                    *capture, request_pair, busy_source_fence.GetAddressOf());
++            }
++            return busy;
+         };
+         xrfg::PairBusy busy_first{};
++        Microsoft::WRL::ComPtr<ID3D12Fence> busy_first_fence; // DCS Control (0264)
+         std::chrono::nanoseconds busy_waited{};
+         if (busy_budget_us != 0) {
+             const auto wait_started = std::chrono::steady_clock::now();
+@@ -19074,14 +19102,16 @@ void fetch_output_fence(
+                 }
+                 if (busy_first.check == xrfg::PairBusyCheck::none) {
+                     busy_first = busy;
++                    busy_first_fence = busy_source_fence; // 0264
+                 }
+                 const auto left = busy_frame_budget->remaining(std::chrono::steady_clock::now());
+                 if (left <= std::chrono::nanoseconds::zero() ||
+-                    (busy_fence == nullptr &&
++                    (busy_source_fence == nullptr && busy_fence == nullptr &&
+                      FAILED(generation->synthesizer->completion_fence(
+                          busy_fence.ReleaseAndGetAddressOf()))) ||
+                     !xrfg::wait_fence_bounded(
+-                         busy_fence.Get(), busy.fence_value, left,
++                         busy_source_fence ? busy_source_fence.Get() : busy_fence.Get(), // 0264
++                         busy.fence_value, left,
+                          state->session->busy_wait_timer)
+                          .reached) {
+                     break;
+@@ -19407,11 +19437,13 @@ void fetch_output_fence(
+             const auto waited_us = static_cast<std::uint64_t>(
+                 std::chrono::duration_cast<std::chrono::microseconds>(busy_waited).count());
+             xrfg::PairBusy refused = busy_first;
++            Microsoft::WRL::ComPtr<ID3D12Fence> refused_source_fence = busy_first_fence; // 0264
+             if (FAILED(submit_result)) {
+                 std::scoped_lock gpu_lock(state->session->gpu_mutex);
+                 const xrfg::PairBusy now = ask_busy();
+                 if (now.check != xrfg::PairBusyCheck::none) {
+                     refused = now;
++                    refused_source_fence = busy_source_fence; // 0264
+                 }
+             }
+             const std::uint64_t record_b = static_cast<std::uint64_t>(refused.check) |
+@@ -19427,7 +19459,10 @@ void fetch_output_fence(
+             if (FAILED(submit_result) && refused.check != xrfg::PairBusyCheck::none &&
+                 xrfg::bridge_flight_logger().enabled()) {
+                 Microsoft::WRL::ComPtr<ID3D12Fence> refused_fence;
+-                if (SUCCEEDED(generation->synthesizer->completion_fence(
++                if (refused.check == xrfg::PairBusyCheck::source_read) { // DCS Control (0264)
++                    refused_fence = refused_source_fence;
++                }
++                if (refused_fence || SUCCEEDED(generation->synthesizer->completion_fence(
+                         refused_fence.GetAddressOf()))) {
+                     state->session->busy_fence_watch.watch(
+                         refused_fence.Get(), refused.fence_value,
+diff --git a/tests/d3d12_history_tests.cpp b/tests/d3d12_history_tests.cpp
+index 5fc65ba..1fd6dc7 100644
+--- a/tests/d3d12_history_tests.cpp
++++ b/tests/d3d12_history_tests.cpp
+@@ -1924,6 +1924,54 @@ void test_capture_is_async_and_consumer_fence_blocks_reuse(D3D12WarpFixture& fix
+     require_source_is_render_target(fixture, sources[0].Get());
+ }
+ 
++// DCS Control (0264): pending_consumer names the slot's unfinished read by its
++// own fence, changes nothing, and answers S_OK whenever a wait would not help.
++void test_pending_consumer(D3D12WarpFixture& fixture) {
++    const ComPtr<ID3D12Resource> source = create_source_texture(fixture);
++    ID3D12Resource* const source_pointer = source.Get();
++    xrfg::D3D12SwapchainHistory history;
++    require(operation_succeeded(history.initialize(fixture.device(), fixture.queue(),
++            std::span<ID3D12Resource* const>(&source_pointer, 1), D3D12_RESOURCE_STATE_RENDER_TARGET)),
++        "pending read: history initialization failed");
++    xrfg::D3D12HistoryCaptureTicket ticket{};
++    require(operation_succeeded(history.capture(0, &ticket)) && operation_succeeded(history.commit(ticket)),
++        "pending read: capture failed");
++    const auto pending = [&history](const xrfg::D3D12HistoryCaptureTicket& asked, ID3D12Fence* expected,
++                             std::uint64_t expected_value) {
++        ComPtr<ID3D12Fence> fence;
++        std::uint64_t value = 0;
++        const HRESULT result = history.pending_consumer(asked, fence.GetAddressOf(), &value);
++        return result == (expected != nullptr ? S_FALSE : S_OK) && fence.Get() == expected &&
++            value == expected_value;
++    };
++    require(pending(ticket, nullptr, 0), "pending read: one before the first");
++    const CaptureResources held = acquire_capture_for_inspection(history, ticket);
++    require(pending(ticket, nullptr, 0), "pending read: a lease still out is not one");
++
++    ComPtr<ID3D12Fence> read;
++    require_hresult(fixture.device()->CreateFence(0, D3D12_FENCE_FLAG_NONE,
++        IID_PPV_ARGS(read.GetAddressOf())), "ID3D12Device::CreateFence(read)");
++    require(operation_succeeded(history.retire_consumer(held.lease, read.Get(), 7)),
++        "pending read: retirement failed");
++    require(pending(ticket, read.Get(), 7) && pending(ticket, read.Get(), 7),
++        "pending read: its fence and value, each time asked");
++    xrfg::D3D12HistoryCaptureTicket other = ticket;
++    ++other.serial;
++    require(pending(other, nullptr, 0), "pending read: said of another capture");
++    xrfg::D3D12HistoryConsumerLease lease{};
++    ComPtr<ID3D12Resource> resource;
++    ComPtr<ID3D12Fence> producer;
++    require(history.acquire_consumer(ticket, &lease, resource.GetAddressOf(), producer.GetAddressOf()) ==
++            HRESULT_FROM_WIN32(ERROR_BUSY),
++        "pending read: asking let the slot be acquired");
++
++    require_hresult(read->Signal(7), "ID3D12Fence::Signal(read)");
++    require(pending(ticket, nullptr, 0), "pending read: still said once finished");
++    const CaptureResources again = acquire_capture_for_inspection(history, ticket);
++    history.cancel_consumer(again.lease);
++    require(operation_succeeded(history.wait_for_idle()), "pending read: drain failed");
++}
++
+ void test_depth_capture_path(D3D12WarpFixture& fixture) {
+     std::array<ComPtr<ID3D12Resource>, 2> sources{
+         create_depth_source_texture(fixture),
+@@ -7132,6 +7180,7 @@ int main() {
+         D3D12WarpFixture fixture;
+         test_stereo_capture_ring(fixture);
+         test_capture_is_async_and_consumer_fence_blocks_reuse(fixture);
++        test_pending_consumer(fixture); // DCS Control (0264)
+         test_depth_capture_path(fixture);
+         test_depth_private_history_allows_shader_resource_views(fixture);
+         test_rolling_frame_synthesizer(fixture);
+diff --git a/tests/layer_prime_busy.cmake b/tests/layer_prime_busy.cmake
+index 7e172bf..ec73416 100644
+--- a/tests/layer_prime_busy.cmake
++++ b/tests/layer_prime_busy.cmake
+@@ -12,6 +12,9 @@
+ #            frame takes the old way.
+ #   warm     not given back, prime_busy_wait_us=2000, the GPU
+ #            80 ms late: ends at 2 ms; cold_busy_wait_us=10000 is not used.
++#   source_* (0264) off, kept and late again, the late work the last read of
++#            the history slot the prime reads from (here the application's own
++#            shared texture, read in place): check 5, or 0, unasked, with no key.
+ foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN PIPELINE_INI WORK_DIR)
+     if(NOT DEFINED ${required_variable})
+         message(FATAL_ERROR "${required_variable} was not provided")
+@@ -31,7 +34,7 @@ function(run_arm arm hold_us keys out_contents)
+     string(REPLACE "lazy_runtime_reclaim_ms=200" "${keys}" arm_ini "${base_ini}")
+     file(WRITE "${arm_dir}/ofxr_bridge.ini" "${arm_ini}")
+     execute_process(
+-        COMMAND "${CMAKE_COMMAND}" -E env "XRFG_TEST_PRIME_BUSY=${hold_us}"
++        COMMAND "${CMAKE_COMMAND}" -E env "XRFG_TEST_PRIME_BUSY=${hold_us}" ${ARGN}
+             "${CALL_CHAIN}" "${arm_dir}/${layer_name}" "${arm_dir}/fake-runtime.log" d3d11-bridge-busy
+         RESULT_VARIABLE result
+         OUTPUT_VARIABLE output
+@@ -128,4 +131,38 @@ if(waited LESS 1900 OR NOT b EQUAL expected)
+ endif()
+ expect_after("${warm}" warm 0 1)
+ 
++# DCS Control (0264): the history slot's last read.
++set(late_source "XRFG_TEST_SOURCE_BUSY=1")
++run_arm(source_off 80000 "lazy_runtime_reclaim_ms=200" source_off ${late_source})
++expect_given_back("${source_off}" source_off TRUE)
++busy_record("${source_off}" 1 source_off source_us b)
++math(EXPR expected "${prime} << 8")
++if(NOT source_us EQUAL 0 OR NOT b EQUAL expected)
++    message(FATAL_ERROR "prime busy (source_off): waited ${source_us} us, b=${b} (expected 0, ${expected})")
++endif()
++expect_after("${source_off}" source_off 1 1)
++
++foreach(attempt RANGE 1 4)
++    run_arm(source_kept 1000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" source_kept ${late_source})
++    if(source_kept MATCHES "op=synthesis_busy result=2 ")
++        break()
++    endif()
++endforeach()
++expect_given_back("${source_kept}" source_kept TRUE)
++busy_record("${source_kept}" 2 source_kept source_us b)
++math(EXPR expected "5 | ((${prime} | ${cold}) << 8) | (10000 << 32)")
++if(source_us EQUAL 0 OR NOT b EQUAL expected)
++    message(FATAL_ERROR "prime busy (source_kept): waited ${source_us} us, b=${b} (expected more than 0, ${expected})")
++endif()
++expect_after("${source_kept}" source_kept 0 0)
++
++run_arm(source_late 80000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" source_late ${late_source})
++expect_given_back("${source_late}" source_late TRUE)
++busy_record("${source_late}" 1 source_late source_late_us b)
++if(source_late_us LESS 9900 OR NOT b EQUAL expected)
++    message(FATAL_ERROR "prime busy (source_late): waited ${source_late_us} us, b=${b} (expected 10000, ${expected})")
++endif()
++expect_after("${source_late}" source_late 1 1)
++message(STATUS "the source's last read: kept after ${source_us} us; given up after ${source_late_us} us")
++
+ message(STATUS "refused prime: off made 1 again; kept after ${kept_us} us, none made; late gave up after ${late_us} us; warm after ${waited} us")
+diff --git a/tests/layer_two_layers.cmake b/tests/layer_two_layers.cmake
+index 357d0b3..549044e 100644
+--- a/tests/layer_two_layers.cmake
++++ b/tests/layer_two_layers.cmake
+@@ -102,6 +102,16 @@ if(DEFINED REFUSE_US)
+     set(ENV{XRFG_TEST_PRIME_BUSY} "${REFUSE_US}")
+     set(ENV{XRFG_TEST_BUSY_COLD} "1")
+ endif()
++# DCS Control (0264): SOURCE=prime|pair (with REFUSE_US): the late work is the
++# last read of the history slot each swapchain's prime reads from, or the
++# second swapchain's pair; judged below by EXPECT.
++if(DEFINED SOURCE)
++    if(SOURCE STREQUAL "pair")
++        set(ENV{XRFG_TEST_SOURCE_BUSY} "2")
++    else()
++        set(ENV{XRFG_TEST_SOURCE_BUSY} "1")
++    endif()
++endif()
+ if(DEFINED HOLD_WAKE_LATE)
+     set(ENV{XRFG_TEST_HOLD_WAKE_LATE} "${HOLD_WAKE_LATE}") # triple_depth_keep (0257)
+ endif()
+@@ -234,7 +244,44 @@ endif()
+ # DCS Control (0258): the primes refused (synthesis_busy result=1, flag 8) or
+ # kept by the wait (2, flags 8 and 16), and by which check: 1 the destination, 4
+ # the work slots, the only one for a texture.
+-if(DEFINED REFUSE_US)
++# DCS Control (0264): SOURCE, by check 5 (the slot's last read).
++#   EXPECT=refused  no key: nothing asked (check 0, bound 0), nothing waited.
++#   EXPECT=kept     result=2 after a wait; EXPECT=bound result=1 at the bound,
++#                   long before the read ends.
++if(DEFINED SOURCE)
++    file(STRINGS "${flight_log}" busy_lines REGEX " op=synthesis_busy result=[12] ")
++    set(source_refused 0)
++    set(source_kept 0)
++    set(source_bound 0)
++    set(source_said 0)
++    foreach(line IN LISTS busy_lines)
++        if(line MATCHES " result=([12]) dur_us=([0-9]+) a=[0-9]+ b=([0-9]+)")
++            set(busy_result ${CMAKE_MATCH_1})
++            set(busy_us ${CMAKE_MATCH_2})
++            math(EXPR busy_check "${CMAKE_MATCH_3} & 255")
++            math(EXPR busy_prime "(${CMAKE_MATCH_3} >> 8) & 8")
++            math(EXPR busy_bound "${CMAKE_MATCH_3} >> 32")
++            if((SOURCE STREQUAL "pair" AND busy_prime) OR (SOURCE STREQUAL "prime" AND NOT busy_prime))
++                continue()
++            endif()
++            if(busy_check EQUAL 5)
++                math(EXPR source_said "${source_said} + 1")
++            endif()
++            if(busy_check EQUAL 0 AND busy_result EQUAL 1 AND busy_us EQUAL 0 AND busy_bound EQUAL 0)
++                math(EXPR source_refused "${source_refused} + 1")
++            elseif(busy_check EQUAL 5 AND busy_result EQUAL 2 AND busy_us GREATER 0)
++                math(EXPR source_kept "${source_kept} + 1")
++            elseif(busy_check EQUAL 5 AND busy_result EQUAL 1 AND busy_us GREATER 9899 AND busy_us LESS 40000)
++                math(EXPR source_bound "${source_bound} + 1")
++            endif()
++        endif()
++    endforeach()
++    message(STATUS "Two layers '${scenario}': the source's last read late (${SOURCE}): refused unasked "
++        "${source_refused}, kept by the wait ${source_kept}, given up at the bound ${source_bound}")
++    if(source_${EXPECT} LESS 4 OR (EXPECT STREQUAL "refused" AND NOT source_said EQUAL 0))
++        message(FATAL_ERROR "the source's last read (${EXPECT} expected): ${busy_lines}")
++    endif()
++elseif(DEFINED REFUSE_US)
+     file(STRINGS "${flight_log}" busy_lines REGEX " op=synthesis_busy result=[12] ")
+     set(primes_refused 0)
+     set(primes_kept 0)
+diff --git a/tests/pair_busy_tests.cpp b/tests/pair_busy_tests.cpp
+index c3420d0..861df2e 100644
+--- a/tests/pair_busy_tests.cpp
++++ b/tests/pair_busy_tests.cpp
+@@ -362,9 +362,20 @@ void cold_budget_and_prime() {
+     check(xrfg::classify_pair_busy(5, 4, 0, std::nullopt, slots).check == xrfg::PairBusyCheck::none, "prime: free");
+ }
+ 
++// DCS Control (0264): the last read of the history slot, on its own fence.
++void source_read() {
++    const auto late = xrfg::classify_source_busy(5, 7);
++    check(late.check == xrfg::PairBusyCheck::source_read && late.fence_value == 7 && late.distance() == 2,
++        "source: its last read is on the GPU");
++    check(xrfg::classify_source_busy(7, 7).check == xrfg::PairBusyCheck::none, "source: read");
++    check(xrfg::classify_source_busy(0, 0).check == xrfg::PairBusyCheck::none, "source: never read");
++    check(xrfg::classify_source_busy(UINT64_MAX, 7).check == xrfg::PairBusyCheck::none, "source: device removed");
++}
++
+ int main() {
+     classify_sequences();
+     cold_budget_and_prime();
++    source_read();
+     budget_bounds();
+     frame_budget();
+     watch_rearm_rule();
