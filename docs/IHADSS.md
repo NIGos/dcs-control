@@ -1,6 +1,6 @@
 # IHADSS double during head turns
 
-## Frame generation → Image quality → Helmet symbols
+## Picture → Frame generation → Generated picture → Helmet symbols
 
 The app reads `frameGenHelmetSymbols` from the profile. A missing choice means Best.
 Sharp HUD is independent. The OFXR session reads both [ofxr] keys at startup.

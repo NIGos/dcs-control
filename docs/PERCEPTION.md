@@ -7,7 +7,7 @@ Features that work with how the eye sees rather than with how the image is rende
 
 `scripts/build-quadviews.ps1` copies both headers into the Quad Views source and builds it. `tests/perception` checks them offline.
 
-Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. In the app, Pupil shift, Depth boost and Far depth are on the **Perception** page; Periphery stability is on the **Quad Views** page.
+Pupil shift has its own document: [PUPIL_SHIFT.md](PUPIL_SHIFT.md). Depth boost lives in the same pupil shift OpenXR layer (`native/pupil_shift`) and shares its gaze input; Periphery stability and Far depth ([FAR_DEPTH.md](FAR_DEPTH.md)) live in the bundled Quad Views compositor. In the app, Far depth, Depth boost and Pupil shift each have a tab under **Depth**; Periphery stability is under **Picture**, **Quad Views**.
 
 ## Periphery stability
 
@@ -17,7 +17,7 @@ The periphery is rendered at about 15 to 20 % of the headset's resolution per ax
 
 Periphery stability blends each periphery frame with the previous result, outside the focus area only. It runs once per rendered frame inside the bundled Quad Views, so frame generation receives the steadier image without extra work.
 
-Off by default. The setting is on the Quad Views page, in the **Periphery stability** card: one switch and one **Strength** slider. It works with a fixed or an eye-tracked focus. It runs in the bundled Quad Views only. With Pimax's own quad views, or without Quad Views, it is not applied, and Checks and the page say so.
+Off by default. The setting is under Picture, Quad Views, **Periphery stability**: one switch and one slider, **Periphery stability strength**. It works with a fixed or an eye-tracked focus. It runs in the bundled Quad Views only. With Pimax's own quad views, or without Quad Views, it is not applied, and Checks and the page say so.
 
 ### Why there
 
@@ -167,7 +167,7 @@ Dense line patterns keep the history inside the neighbourhood's range, so there 
 ### Limits and open points
 
 - **The benefit in DCS is not measured yet.** DCS's DLSS may already remove most shimmer, and what is left may be aliasing that stays put rather than flicker. A flight A/B decides whether the feature stays. Look at an instrument and judge the canopy frame, power lines and horizon at 15 to 35°. Also check fast head turns, low-level rolls, a rotor in the periphery and night, at 2X, 3X and Auto.
-- **No in-flight key.** Its switch and strength are Live settings: with DCS running, the app writes them to Quad Views at once, so an A/B fits in one flight (toggle it on the page). There is no hotkey for it.
+- **No in-flight key.** Its switch and strength are Live settings: with DCS running, the app writes them to Quad Views at once, so an A/B fits in one flight (switch it under Picture, Quad Views or In flight). There is no hotkey for it.
 - **No motion vectors, and the reprojection is rotation only.** Translation and the view changes made by Pupil shift are left to the clamp. These are small, and they happen mostly during saccades, when the filter resets anyway.
 - **Not taken into account:** brightness, the headset's luminance (not measured; 100 cd/m² is assumed) and attention (Krajancich et al. 2023: peripheral sensitivity drops while the eye works on a task). The latter is why the default strength is moderate.
 
@@ -457,7 +457,7 @@ The pupil shift's `stats:` line ends with the gaze source both use: `gaze source
 xr N, focus N, simulated N, none N; qv invalid N, xr invalid N, saccade N)`. Pimax native Quad Views: `xr`, and `none`
 with `xr invalid` counting the frames whose OpenXR eye gaze was not valid and tracked (`focus` only without the OpenXR
 eye gaze). The bundled Quad Views: `qv`, and `none` with `qv invalid` counting the frames it had no real gaze.
-`PupilShiftStatus` reads it, and the older line, for the Perception page (`DepthBoostStatus`: working, probing,
+`PupilShiftStatus` reads it, and the older line, for Status in DCS under Depth (`DepthBoostStatus`: working, probing,
 no-depth, no-scene (Realistic without the scene depth), no-gaze, off).
 
 ### Offline validation
@@ -549,11 +549,11 @@ saccade step is taken then, and the return from ×1.4 takes 0.54 s more. A short
 
 ### In-headset test, in order
 
-1. Sources, in the first minute (Perception page, or the `depth:` line): `source=depth` means the engine module's
+1. Sources, in the first minute (Depth, Status in DCS, or the `depth:` line): `source=depth` means the engine module's
    scene depth arrives (the engine module is loaded); `vergence=vergence` means per-eye vergence arrives (on Pimax, through
    PVR: `pvr: the runtime's PVR session found`, `pvr valid=`). Compare the `pvr ... convergence` column with the
    estimated distance on a cockpit fixation. Realistic with neither scene depth nor a boost: the page says none arrived
-   and points to the Engine Optimizations page.
+   and points to Performance, Engine Optimizations.
 2. Phase 0 of the study, a fixed scale: with Depth boost off and Pupil shift on, set `Ipd=80`, then `Ipd=90` in the
    deployed `PupilShift.ini` while DCS runs (the app writes it again at the next launch) and compare a wingman at 50–150 m, a tanker at 50 m, terrain at 300 m. No benefit at 90 mm: stop.
 3. Depth boost on (Alt+Shift+F10 to compare): formation, rejoin, tanker; look in and out; watch the panel's scale.
