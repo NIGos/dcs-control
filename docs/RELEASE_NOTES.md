@@ -13,7 +13,7 @@ of processor and graphics card sets your frame rate, so not every saving shows a
   About 0.2 ms less graphics card time per frame, same image. Tested on NVIDIA cards only.
 - Quad Views: terrain triangles too small to show outside the sharp area are left out before they are drawn (Leave out
   tiny terrain triangles). About 0.2 ms less graphics card time per frame while the graphics card is the slower one. It
-  uses 192 MB of video memory and turns itself on where the card has room for it. Tested on NVIDIA cards only.
+  uses 156 MB of video memory and turns itself on where the card has room for it. Tested on NVIDIA cards only.
 - Fixed 2× frame generation no longer holds frames back when DCS can't reach half the headset's refresh rate. Up to about
   2 ms less per frame in a heavy scene, more the further DCS falls behind, and fewer frames arrive late.
 - Frame generation in busy moments: when the graphics card is still working as the next frame comes in, that frame waits a

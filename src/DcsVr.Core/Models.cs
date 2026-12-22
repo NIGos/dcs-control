@@ -769,7 +769,7 @@ public sealed record VrProfile
     /// <summary>[D3D] ComputeCull=2 (Leave out tiny terrain triangles, since 0.8): with Quad Views, the terrain's large draws in the
     /// periphery views are made without the triangles that touch no pixel, the same image
     /// (native/dcsqvcull/notes/compute-cull.md). 2 = only while the GPU limits the frame and 2 GB of video memory are
-    /// free (the module's own gates). GO 2026-12-22: −0.21 ms of GPU [−0.32, −0.10]. It takes 192 MB of video memory, so
+    /// free (the module's own gates). GO 2026-12-22: −0.21 ms of GPU [−0.32, −0.10]. It takes 156 MB of video memory, so
     /// null (the default, not saved) is automatic by the card's memory and what else the profile puts there
     /// (<see cref="VramAdvice.HasRoomForComputeCull"/>); true or false is the pilot's choice. The module must have it when
     /// DCS starts: only turning it off is live.</summary>

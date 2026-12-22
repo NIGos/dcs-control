@@ -237,7 +237,7 @@ The gains of single parts don't add up: the slower of processor and graphics car
   - **Leave out empty terrain items**: DCS sends the terrain to the graphics card in many small pieces. Those that are empty or out of view are left out. You gain most when parked, taxiing or flying slowly. It compares itself with DCS's own drawing and turns itself off if anything differs. It needs Skip duplicate texture requests and Faster terrain and shader paths.
   - **Skip hidden water**: leaves out water that is out of view. Water can appear a few frames late as it comes into view.
   - With DCS Control's own work getting lighter too, the two take about **0.7 ms per frame** off the processor in a heavy scene.
-  - **Leave out tiny terrain triangles**: with Quad Views, terrain triangles too small to show in the periphery are left out while the graphics card is the slower one. About **0.2 ms per frame** less graphics card time. It uses 192 MB of video memory, so it turns itself on only where the card has room. Tested on NVIDIA cards only.
+  - **Leave out tiny terrain triangles**: with Quad Views, terrain triangles too small to show in the periphery are left out while the graphics card is the slower one. About **0.2 ms per frame** less graphics card time. It uses 156 MB of video memory, so it turns itself on only where the card has room. Tested on NVIDIA cards only.
   - **Terrain prefetch fix**: leaves out repeated requests for terrain data.
   - **Faster terrain and shader paths**: shortcuts for the graphics card with the same picture. It also works on the blurred copies for the cockpit reflections at the same time, about **0.2 ms per frame** less graphics card time (tested on NVIDIA cards only).
 - **Trees and objects**
@@ -693,7 +693,7 @@ The first flights on a PC take longest. Later flights use what was prepared befo
 - On a card with 16 GB or less, Checks suggests what to turn off first: DLSS 5, then foveated frame generation or frame generation.
 - Turn on **Video memory** under Keys and panel to see it in the headset.
 - Under Performance, Flight helpers: **Free video memory**, **Smaller mirror window**, **Change the monitor mode**. **At launch on this PC** shows how much the listed programs hold now.
-- Foveated frame generation needs less video memory than normal frame generation. **Leave out tiny terrain triangles** uses 192 MB.
+- Foveated frame generation needs less video memory than normal frame generation. **Leave out tiny terrain triangles** uses 156 MB.
 - Frame generation reserves a fixed amount of memory, sized by the headset image it receives; it does not grow during a flight. DCS's own texture and terrain settings are the other big lever.
 
 ### VectorXR head rotation

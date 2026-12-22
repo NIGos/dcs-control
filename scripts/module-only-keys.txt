@@ -34,7 +34,7 @@ D3D	TreeCullLogSec	measure only (TreeCull's line period; default 10)
 D3D	EmptyItemSkipMove	Leave out empty terrain items: metres around each recorded camera its proof holds for (25-2000; default 250 ships, notes/empty-items.md)
 D3D	EmptyItemSkipLogSec	measure only (EmptyItemSkip's line period; default 10)
 D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; default 15 ships)
-D3D	ComputeCullFloor	tuning of ComputeCull=2 / 3 (thousand triangles in one view's list, under it the lever steps aside); default 5600
+D3D	ComputeCullFloor	tuning of ComputeCull=2 / 3 (thousand triangles in one view's list, under it the lever steps aside); default 3000
 D3D	ComputeCullCheck	measure only (ComputeCull=2 / 3: every N-th frame some culled draws compared with DCS's own bit for bit; costs time); default 0 ships
 D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
 D3D	CubeOverlapLogSec	measure only (CubeOverlap's line period; default 10)

@@ -128,6 +128,7 @@ uint32_t g_buildLeft = 0;
 bool g_evicted = false;
 uint64_t g_epochSeen = 0;
 std::vector<CullRec> g_list;
+uint32_t g_lo = 0, g_hi = 0;          // the part of g_list that is culled now; Boxed::slot counts in g_list
 ID3D11VertexShader* g_shVs = nullptr;  // the last pair looked at: references, so an address stays its own
 ID3D11PixelShader* g_shPs = nullptr;
 Why g_shWhy = kWShaderNew;
@@ -430,6 +431,7 @@ void CullView(Core* core) {
   g_list.clear();
   const uint64_t stamp = g_seq + 1;
   uint64_t tris = 0;
+  g_lo = g_hi = 0;
   ++g_cut;
   const auto add = [&](const Row& r) {
     if (r.entry >= g_box.size() || g_list.size() >= kMaxDraws) return;
@@ -448,12 +450,26 @@ void CullView(Core* core) {
   for (const Row& r : g_rows[g_w.view ^ 1][g_seq & 1]) add(r);
   if (g_list.empty()) return;
   if (tris < g_floorTris.load(std::memory_order_relaxed)) return (void)++g_acc.lev.floor;
-  if (!core->Cull(g_ctx, g_list.data(), static_cast<uint32_t>(g_list.size()), static_cast<ID3D11Buffer*>(const_cast<void*>(g_w.st0.b11)), g_w.st0.w, g_w.st0.h))
-    return (void)++g_acc.lev.coreNo;
   g_cutNow = g_cut;
+}
+// The part of the list that holds `slot`, which lies behind the part culled now: one Cull has room for only so much. DCS draws
+// in the last frame's order, so a part is done when the next one begins; a draw that comes back to it stays DCS's.
+void CullPart(Core* core, uint32_t slot) {
+  const uint32_t all = static_cast<uint32_t>(g_list.size());
+  const bool first = !g_hi;
+  while (g_hi <= slot) {
+    const uint32_t n = core->Fit(g_list.data() + g_hi, all - g_hi);
+    if (!n) return g_cutNow = 0, (void)++g_acc.lev.coreNo;
+    g_lo = g_hi, g_hi += n;
+  }
+  if (!core->Cull(g_ctx, g_list.data() + g_lo, g_hi - g_lo, static_cast<ID3D11Buffer*>(const_cast<void*>(g_w.st0.b11)), g_w.st0.w, g_w.st0.h))
+    return g_cutNow = 0, (void)++g_acc.lev.coreNo;
+  uint64_t tris = 0;
+  for (uint32_t i = g_lo; i < g_hi; ++i) tris += g_list[i].tris;
   ++g_acc.lev.culls, g_acc.lev.cullTris += tris;
+  if (!first) ++g_acc.lev.batches;
   if (!g_smp.asked && g_seq >= g_smp.frame + kSampleEvery) {
-    g_smp.n = static_cast<uint32_t>(g_list.size()), g_smp.tris = tris, g_smp.frame = g_seq, g_smp.asked = true;
+    g_smp.n = g_hi - g_lo, g_smp.tris = tris, g_smp.frame = g_seq, g_smp.asked = true;
     const D3D11_BOX box{16, 0, 0, 16 + g_smp.n * 20, 1, 1};
     g_ctx->CopySubresourceRegion(g_cg.argSt, 0, 0, 0, 0, core->Args(), 0, &box);
   }
@@ -533,15 +549,20 @@ bool DrawBody(UINT n) {
     CullView(core);
   }
   if (!g_cutNow || b.cut != g_cutNow || !(b.m == g_w.m) || b.tris != tris) return leave(kWList);
+  if (b.slot >= g_hi) {
+    Ours o;
+    CullPart(core, b.slot);
+  }
+  if (!g_cutNow || b.slot < g_lo) return leave(kWList);
   // What our own calls just now may have shown: a table that was not whole.
   if (!Usable(b, g_pool.e[i]) || !Intact()) return leave(kWWatch);
   Check1& k = g_chk;
   if (k.want && k.seen++ >= k.at && k.done < kChecks) {
     Ours o;
-    if (CheckDraw(core, b.slot, n)) return false;  // DCS's own draw follows, then After compares
+    if (CheckDraw(core, b.slot - g_lo, n)) return false;  // DCS's own draw follows, then After compares
   }
   Ours o;
-  if (!core->DrawOne(g_ctx, b.slot, g_w.ib, g_w.fmt, g_w.off)) return leave(kWList);
+  if (!core->DrawOne(g_ctx, b.slot - g_lo, g_w.ib, g_w.fmt, g_w.off)) return leave(kWList);
   g_issued = true;
   ++a.cut, a.cutTris += tris;
   return true;
@@ -694,7 +715,7 @@ void STDMETHODCALLTYPE RawIb(ID3D11DeviceContext* c, ID3D11Buffer* b, DXGI_FORMA
 void STDMETHODCALLTYPE RawDrawInd(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) { reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Buffer*, UINT)>(g_rawDrawInd)(c, b, o); }
 
 // The observer is in (Install) or about to be. Makes the GPU side; the render thread takes it at its next frame. Null: done.
-const char* StartLever(uint64_t cap = kCapBytes, const char* plant = nullptr) {
+const char* StartLever(uint64_t cap = kLeverBytes, const char* plant = nullptr) {
   if (g_dead.load()) return g_deadWhy;
   if (g_core.load()) return g_want = true, nullptr;
   if (!g_dev || !g_ctx) return "no device";
@@ -767,11 +788,11 @@ inline std::string LeverLine(const Acc& a, const char* what, int mode, double se
   const double f = a.qvFrames ? static_cast<double>(a.qvFrames) : 1;
   snprintf(b, sizeof(b),
            "compute cull lever %s: v=1 mode=%d sec=%.1f frames=%llu seen_tris=%.0f offered_tris=%.0f culled_list_tris=%.0f replaced_draws=%.1f replaced_tris=%.0f left_pct=%.1f "
-           "cost_ms=%.4f cost_max_ms=%.4f culls=%llu under_floor=%llu core_refused=%llu builds=%llu build_tris=%llu bad_patches=%llu no_room=%llu dropped=%llu "
+           "cost_ms=%.4f cost_max_ms=%.4f culls=%llu under_floor=%llu core_refused=%llu batches=%llu builds=%llu build_tris=%llu bad_patches=%llu no_room=%llu dropped=%llu "
            "writes=%llu gaps=%llu foreign_writes=%llu watched_calls=%.0f checks=%llu check_bad=%d controls=%llu control_bad=%llu check_unable=%llu left_to_dcs:",
            what, mode, sec, U(a.frames), static_cast<double>(a.v[0].surfTris + a.v[1].surfTris) / f, l.offeredTris / f, l.cullTris / f, l.cut / f, l.cutTris / f,
            l.sampledTris ? 100.0 * static_cast<double>(l.sampledLeft) / static_cast<double>(l.sampledTris) : -1.0, CostMs(a, false, tscHz), a.timedFrames && tscHz > 0 ? a.maxTicks * 1000 / tscHz : -1.0,
-           U(l.culls), U(l.floor), U(l.coreNo), U(l.builds), U(l.buildTris), U(l.badPatch), U(l.noRoom), U(l.dropped), U(l.writes), U(l.gaps), U(g_foreignAll.load()), l.watched / f, U(l.checks),
+           U(l.culls), U(l.floor), U(l.coreNo), U(l.batches), U(l.builds), U(l.buildTris), U(l.badPatch), U(l.noRoom), U(l.dropped), U(l.writes), U(l.gaps), U(g_foreignAll.load()), l.watched / f, U(l.checks),
            g_dead.load() ? 1 : 0, U(l.controls), U(l.controlBad), U(l.unable));
   std::string s = b;
   for (int k = 0; k < kWhys; ++k)
