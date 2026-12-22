@@ -4434,6 +4434,62 @@ Test("Launch in 2D starts DCS with the pilot's own window, frame cap and vertica
     service.PrepareMonitorStart();
     Require(service.RestoreOriginals().Complete && Get("graphics.width") == "2560" && Get("graphics.fullScreen") == "true" && Get("graphics.sync") == "true" && Get("VR.enable") == "false" && Get("miscellaneous.launcher") == "true", File.ReadAllText(options));
 });
+// Launch in 2D, then the pilot changes DCS's window, frame limit and V-sync there: the new values are the pilot's own.
+(ControlService Service, InventorySnapshot Inventory, string Options, Func<string, string?> Get, Action<string, string> Set) MonitorChanges(string name, string graphics)
+{
+    var prefix = "launch-2d-changes/" + name;
+    var exe = Make(prefix + "/bin/DCS.exe", "Never execute this fixture"); var options = Make(prefix + "/options.lua", "options = { VR = {enable=false}, graphics = { " + graphics + " Upscaling=\"DLSS\", }, miscellaneous = { launcher=true, }, }");
+    var runtime = Make(prefix + "/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make(prefix + "/runtime.dll", "Never load this fixture");
+    var service = new ControlService(root, Path.Combine(root, prefix, "state")); var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+    service.Apply(service.Preview(new VrProfile { SmallDcsWindow = true, DisableDcsVSync = true }, inventory));
+    return (service, inventory, options, key => new LuaOptions(File.ReadAllText(options)).Get(key.Split('.')), (key, raw) => AtomicFile.WriteText(options, new LuaOptions(File.ReadAllText(options)).SetLiteral(key.Split('.'), raw)));
+}
+const string MonitorGraphics = "width=2560, height=1440, fullScreen=true, aspect=1.7777777777778, sync=true, maxFPS=144,";
+Test("Launch in 2D: the window, frame limit and V-sync the pilot sets in DCS come back at the next Launch in 2D and with Back to stock DCS", () =>
+{
+    var (service, inventory, options, get, set) = MonitorChanges("kept", MonitorGraphics);
+    void PilotsValues(string when) => Require(get("graphics.width") == "1920" && get("graphics.height") == "1080" && get("graphics.maxFPS") == "100" && get("graphics.sync") == "false" && get("graphics.fullScreen") == "true", when + ": " + File.ReadAllText(options));
+    service.PrepareMonitorStart();
+    // V-sync off is also what the profile writes: it is the pilot's all the same, the 2D start had put it on.
+    set("graphics.width", "1920"); set("graphics.height", "1080"); set("graphics.maxFPS", "100"); set("graphics.sync", "false");
+    // A launch refused because DCS still runs changes nothing and forgets nothing.
+    var previous = DcsProcess.Provider; DcsProcess.Provider = () => [new(4242, inventory.DcsExecutable!)];
+    try { Throws<InvalidOperationException>(() => service.SyncApplied(null, inventory)); } finally { DcsProcess.Provider = previous; }
+    PilotsValues("DCS runs");
+    Require(service.SyncApplied(null, inventory).Kind == LaunchSyncKind.SettingsRealigned && get("graphics.width") == "1280" && get("graphics.sync") == "false", "the headset flight has the profile's values: " + File.ReadAllText(options));
+    Require(service.SyncApplied(null, inventory).Kind == LaunchSyncKind.Unchanged);
+    service.PrepareMonitorStart();
+    PilotsValues("the next Launch in 2D");
+    service.SyncApplied(null, inventory);
+    Require(service.RestoreOriginals().Complete, "restored"); PilotsValues("Back to stock DCS");
+    Require(get("VR.enable") == "false" && get("miscellaneous.launcher") == "true" && Directory.GetFiles(service.Originals.Directory, "*.flag").Length == 0, "the rest is stock: " + File.ReadAllText(options));
+});
+Test("Launch in 2D: the pilot's changes are also kept when the profile changed before the next launch, and by Back to stock DCS right after the flight", () =>
+{
+    var (service, inventory, options, get, set) = MonitorChanges("draft", MonitorGraphics);
+    service.PrepareMonitorStart(); set("graphics.width", "1920"); set("graphics.maxFPS", "100");
+    Require(service.SyncApplied(service.ReadAppliedProfile()!.Profile with { DepthBoost = false, DisableDcsVSync = false }, inventory).Kind == LaunchSyncKind.Applied && get("graphics.width") == "1280", File.ReadAllText(options));
+    service.PrepareMonitorStart();
+    Require(get("graphics.width") == "1920" && get("graphics.maxFPS") == "100" && get("graphics.sync") == "true", "the next Launch in 2D: " + File.ReadAllText(options));
+    // V-sync is not the profile's any more. Windowed is the profile's value too: chosen in 2D, it is the pilot's.
+    set("graphics.fullScreen", "false");
+    Require(service.RestoreOriginals().Complete && get("graphics.width") == "1920" && get("graphics.fullScreen") == "false", "Back to stock DCS: " + File.ReadAllText(options));
+    // A new profile after that: nothing of the old flight is left to be taken for the pilot's.
+    service.SyncApplied(new VrProfile { SmallDcsWindow = true, DisableDcsVSync = true }, inventory); service.SyncApplied(null, inventory);
+    Require(service.Originals.RecordedSettings(options)!["graphics.width"] == "1920", "the record");
+});
+Test("Launch in 2D: a change is kept also when the pilot's values were the profile's and nothing had to be set", () =>
+{
+    var (service, inventory, options, get, set) = MonitorChanges("same", MonitorGraphics);
+    var installed = ControlService.MonitorSettings.ToDictionary(k => k, get);
+    service.PrepareMonitorStart(); foreach (var (key, value) in installed) set(key, value!);
+    service.SyncApplied(null, inventory);
+    Require(service.PrepareMonitorStart().Count == 0, "nothing to set");
+    set("graphics.width", "1920"); set("graphics.height", "1080");
+    service.SyncApplied(null, inventory); Require(get("graphics.width") == "1280");
+    service.PrepareMonitorStart();
+    Require(get("graphics.width") == "1920" && get("graphics.height") == "1080", File.ReadAllText(options));
+});
 Test("Build identity: the commit is in the informational version, the package's record and its files are checked, the CPU optimizations' crate has the product version", () =>
 {
     Require(ProductInfo.CommitOf("0.7.2-preview+399c117aef7bc8c7f27cb98d6c4696c45727248e") == "399c117aef7bc8c7f27cb98d6c4696c45727248e" && ProductInfo.CommitOf("0.7.2-preview") is null && ProductInfo.CommitOf("0.7.2-preview+local") is null, "commit parse");

@@ -567,9 +567,12 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     /// Back to stock DCS finds the originals already there. Every other key and the file's formatting stay. Returns the
     /// "file: key" pairs written; a file that cannot be parsed is left alone.
     /// </summary>
-    public IReadOnlyList<string> SetOriginalsForMonitor(IReadOnlyCollection<string> keys)
+    /// <param name="own">Every "file: key" pair that holds the pilot's own value now, written by this call or not: for
+    /// <see cref="KeepMonitorChanges"/>.</param>
+    public IReadOnlyList<string> SetOriginalsForMonitor(IReadOnlyCollection<string> keys, out IReadOnlyList<string> own)
     {
         using var exclusive = Lock();
+        var holds = new List<string>(); own = holds;
         var baseline = LoadCore();
         if (baseline is not { State: "applied", Current: { } current }) return [];
         var written = new List<string>();
@@ -583,23 +586,63 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             {
                 var utf8 = StrictUtf8.Encoding;
                 var bytes = File.ReadAllBytes(entry.Path); var text = utf8.GetString(bytes);
-                var changed = new List<string>();
+                var changed = new List<string>(); var owned = new List<string>();
                 foreach (var change in entry.LuaChanges.Where(c => keys.Contains(c.Path) && settings.ContainsKey(c.Path)))
                 {
+                    owned.Add(System.IO.Path.GetFileName(entry.Path) + ": " + change.Path);
                     var before = text;
                     text = SetBack(text, change.Path, settings[change.Path]);
                     if (before != text) changed.Add(change.Path);
                 }
-                if (changed.Count == 0) continue;
+                if (changed.Count == 0) { holds.AddRange(owned); continue; }
                 _ = new LuaOptions(text);
                 if (Hashing.FileSha256(entry.Path) != Hashing.BytesSha256(bytes)) continue;
                 AtomicFile.Write(entry.Path, utf8.GetBytes(text));
+                holds.AddRange(owned);
                 written.AddRange(changed.Select(c => System.IO.Path.GetFileName(entry.Path) + ": " + c));
             }
             catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or ArgumentException) { }
         }
         if (written.Count > 0) Log("Launch in 2D: the pilot's own " + string.Join(", ", written) + " set for this start; the next Launch DCS sets the profile's values back.");
         return written;
+    }
+
+    /// <summary>
+    /// After a Launch in 2D: what the pilot changed among <paramref name="keys"/> in DCS during that flight becomes the
+    /// recorded original, so the next Launch in 2D and Back to stock DCS bring it back. <paramref name="own"/>: the pairs
+    /// that held the pilot's value when that flight started (<see cref="SetOriginalsForMonitor"/>); any other value there
+    /// now is the pilot's, also one equal to the profile's (V-sync off). Of the other keys only a value that is neither
+    /// the profile's nor the recorded one counts. Nothing in options.lua changes. False when options.lua cannot be parsed.
+    /// </summary>
+    public bool KeepMonitorChanges(IReadOnlyCollection<string> keys, IReadOnlyCollection<string> own)
+    {
+        using var exclusive = Lock();
+        var baseline = LoadCore();
+        if (baseline is not { State: "applied", Current: { } current }) return true;
+        var kept = new List<string>(); var read = true;
+        foreach (var entry in current.Entries)
+        {
+            if (entry.LuaChanges is not { Count: > 0 } || !File.Exists(entry.Path) || Find(baseline, entry.Path)?.Settings is not { } settings) continue;
+            try
+            {
+                byte[] bytes = [];
+                AtomicFile.Retry(() => bytes = File.ReadAllBytes(entry.Path));
+                var lua = new LuaOptions(StrictUtf8.Encoding.GetString(bytes));
+                foreach (var change in entry.LuaChanges.Where(c => keys.Contains(c.Path)))
+                {
+                    if (!settings.TryGetValue(change.Path, out var original) || lua.Get(change.Path.Split('.')) is not { } now || SameLiteral(now, original)) continue;
+                    var name = System.IO.Path.GetFileName(entry.Path) + ": " + change.Path;
+                    if (SameLiteral(now, change.InstalledRaw) && !own.Contains(name)) continue;
+                    settings[change.Path] = now;
+                    kept.Add($"{name} {original ?? "absent"} -> {now}");
+                }
+            }
+            catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or ArgumentException) { read = false; }
+        }
+        if (kept.Count == 0) return read;
+        Save(baseline);
+        Log("Changed in DCS during a Launch in 2D, now recorded as the pilot's own: " + string.Join(", ", kept) + ".");
+        return read;
     }
 
     private OriginalFile Capture(FileMutation file, string full, IReadOnlySet<string> own, OriginalsBaseline baseline)
@@ -737,7 +780,8 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     }
 
     /// <summary>The original options.lua bytes when the file now differs from them only in the owned settings (the
-    /// original with the owned settings set to their current values is exactly the current text); null otherwise.</summary>
+    /// original with the owned settings set to their current values is exactly the current text); null otherwise, and when the
+    /// recorded settings are no longer the backup's (<see cref="KeepMonitorChanges"/>).</summary>
     private byte[]? OnlyOwnedSettingsDiffer(OriginalFile original, string current)
     {
         if (original.BackupFile is null || original.Settings is null) return null;
@@ -746,7 +790,8 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             var bytes = File.ReadAllBytes(PathPolicy.UnderRoot(Directory, original.BackupFile));
             if (Hashing.BytesSha256(bytes) != original.OriginalSha256) return null;
             var probe = StrictUtf8.Encoding.GetString(bytes);
-            var now = new LuaOptions(current);
+            var now = new LuaOptions(current); var backup = new LuaOptions(probe);
+            if (original.Settings.Any(s => !SameLiteral(backup.Get(s.Key.Split('.')), s.Value))) return null;
             foreach (var key in original.Settings.Keys)
             {
                 var keys = key.Split('.'); var value = now.Get(keys); var lua = new LuaOptions(probe);
