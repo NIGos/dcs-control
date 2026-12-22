@@ -520,6 +520,20 @@ void ApplyPath() {
   ApplyGBufferRecorder();
   Check(shrec::g_on.load() && gbrec::g_on.load() && GbKeysWanted() && shadowinst::g_onRec.load(),
         "recorders: on, with their keys wanted, when shadow instancing is off");
+  // ... and governed: with the shadow recorder off too, the G-buffer recorder's helpers can still be stepped down.
+  {
+    const bool rec0 = g_cfg.shadowRecorder, batch0 = g_cfg.gbufferBatch;
+    g_cfg.shadowRecorder = false;
+    const uint32_t stages = UsableStages(perfmon::ShadowRecGovernable(), perfmon::GBufferRecGovernable(), 0xf, 2);
+    g_cfg.gbufferBatch = true;  // no batching without shadow instancing (GbBatchingOn): the recorder runs
+    const bool idleBatch = perfmon::GBufferRecGovernable();
+    g_cfg.shadowInst = true;  // batching: the recorder is off
+    const bool batching = perfmon::GBufferRecGovernable();
+    g_cfg.shadowInst = false;
+    g_cfg.shadowRecorder = rec0, g_cfg.gbufferBatch = batch0;
+    Check(stages == (1u | 4u | 8u) && idleBatch && !batching,
+          "governor: the G-buffer recorder alone has its stages with shadow instancing off, none while G-buffer batching runs");
+  }
   g_cfg.shadowInst = true;
   // A latched recorder is not governed (UsableStages from what can run).
   shrec::g_disabled = true;

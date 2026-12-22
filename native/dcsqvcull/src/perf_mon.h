@@ -758,7 +758,7 @@ bool ShadowRecGovernable() {
          shrec::g_state.load() >= 0;
 }
 bool GBufferRecGovernable() {
-  return g_cfg.gbufferRecorder && g_cfg.shadowInst && !g_cfg.gbufferBatch && !gbrec::g_disabled.load() &&
+  return g_cfg.gbufferRecorder && !(g_cfg.gbufferBatch && g_cfg.shadowInst) && !gbrec::g_disabled.load() &&
          gbrec::g_state.load() >= 0;
 }
 
