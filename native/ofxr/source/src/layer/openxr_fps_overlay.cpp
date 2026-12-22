@@ -490,7 +490,13 @@ struct OpenXrFpsOverlay::Impl {
                 if (!status_view) { CloseHandle(status_mapping); status_mapping = nullptr; }
             }
         }
-        if (!status_view) return;
+        if (!status_view) {
+            // DCS Control (0273): the profiles without the focus adapter run
+            // Cheeky's original build, which publishes no block.
+            inputs.dlss5_loaded = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") != nullptr &&
+                GetModuleHandleW(L"nvngx_dlssnr.dll") != nullptr;
+            return;
+        }
         inputs.cheeky_present = load_dcsvr_status(*status_view, inputs.cheeky);
         inputs.cheeky_fresh = inputs.cheeky_present && inputs.cheeky.publish_tick_ms <= tick &&
             tick - inputs.cheeky.publish_tick_ms <= kDcsVrStatusStaleMs;

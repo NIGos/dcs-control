@@ -287,6 +287,9 @@ struct DiagnosticInputs {
     bool cheeky_present{};     // the status block exists
     bool cheeky_fresh{};       // and was published within kDcsVrStatusStaleMs
     DcsVrStatusV1 cheeky{};
+    // DCS Control (0273): no status block, but DLSS 5's own library is in the
+    // game: Cheeky's original version runs it, and says nothing of it.
+    bool dlss5_loaded{};
     DiagnosticHotkey hotkey;   // shown as the hide hint when valid
     // DCS VR Control (0007): `[ofxr] diag_vram`.
     bool show_vram{};

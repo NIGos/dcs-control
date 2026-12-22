@@ -362,6 +362,11 @@ int main() {
         require(dlss(in, C::amber) == "DLSS 5: status not updating", "stale");
         in.cheeky_present = false;
         require(dlss(in, C::grey) == "DLSS 5: not loaded", "absent");
+        // DCS Control (0273): Cheeky's original build publishes no status.
+        in.dlss5_loaded = true;
+        require(dlss(in, C::grey) == "DLSS 5: loaded (no live status)", "loaded without a status block");
+        in.cheeky_present = in.cheeky_fresh = true; in.cheeky.flags |= dcsvr_nr_enabled;
+        require(dlss(in, C::green).starts_with("DLSS 5: ON ("), "the status block goes first");
 
         // Framegen line.
         in = inputs();

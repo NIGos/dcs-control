@@ -104,7 +104,10 @@ std::string whole(float value) { return fixed(value, 0); }
 
 std::string format_dlss_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& s = in.cheeky;
-    if (!in.cheeky_present) { color = DiagnosticColor::grey; return "DLSS 5: not loaded"; }
+    if (!in.cheeky_present) {
+        color = DiagnosticColor::grey;
+        return in.dlss5_loaded ? "DLSS 5: loaded (no live status)" : "DLSS 5: not loaded"; // DCS Control (0273)
+    }
     if (!in.cheeky_fresh) { color = DiagnosticColor::amber; return "DLSS 5: status not updating"; }
     if (!(s.flags & dcsvr_nr_enabled)) { color = DiagnosticColor::grey; return "DLSS 5: OFF"; }
     if (s.nr_evaluations_per_second == 0U) {
