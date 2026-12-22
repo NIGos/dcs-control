@@ -112,6 +112,11 @@ if(DEFINED SOURCE)
         set(ENV{XRFG_TEST_SOURCE_BUSY} "1")
     endif()
 endif()
+# DCS Control (0270): SECOND_TEXTURE_FAILS=<n>: the first n textures of a second
+# synthetic slot made while the session runs fail; judged below.
+if(DEFINED SECOND_TEXTURE_FAILS)
+    set(ENV{XRFG_TEST_SECOND_TEXTURE_FAILS} "${SECOND_TEXTURE_FAILS}")
+endif()
 if(DEFINED HOLD_WAKE_LATE)
     set(ENV{XRFG_TEST_HOLD_WAKE_LATE} "${HOLD_WAKE_LATE}") # triple_depth_keep (0257)
 endif()
@@ -239,6 +244,35 @@ if(DEFINED TEXTURES)
     endif()
 elseif(NOT textures_made EQUAL 0 OR NOT textures_back EQUAL 0)
     message(FATAL_ERROR "private ring textures without the key: ${mode_lines}")
+endif()
+
+# DCS Control (0270): each failure logged as one that is tried again (result=5),
+# none for good (3), both swapchains' slots taken in after them, then frames of
+# three (adaptive_throughput result=6, a= bits 32-47: those queued in a second).
+if(DEFINED SECOND_TEXTURE_FAILS)
+    file(STRINGS "${flight_log}" slot_lines REGEX " op=synthetic_slot result=[235] | op=adaptive_throughput result=6 ")
+    set(slot_again 0)
+    set(slot_failed 0)
+    set(slot_ready 0)
+    set(three_after 0)
+    foreach(line IN LISTS slot_lines)
+        if(line MATCHES " op=synthetic_slot result=5 ")
+            math(EXPR slot_again "${slot_again} + 1")
+        elseif(line MATCHES " op=synthetic_slot result=3 ")
+            math(EXPR slot_failed "${slot_failed} + 1")
+        elseif(line MATCHES " op=synthetic_slot result=2 ")
+            math(EXPR slot_ready "${slot_ready} + 1")
+        elseif(slot_ready EQUAL 2 AND line MATCHES " result=6 dur_us=0 a=([0-9]+) ")
+            math(EXPR three_after "${three_after} + ((${CMAKE_MATCH_1} >> 32) & 65535)")
+        endif()
+    endforeach()
+    if(NOT slot_again EQUAL SECOND_TEXTURE_FAILS OR NOT slot_failed EQUAL 0 OR NOT slot_ready EQUAL 2 OR
+       three_after LESS 1)
+        message(FATAL_ERROR
+            "second synthetic slot's texture: tried again ${slot_again}, failed for good ${slot_failed}, taken in "
+            "${slot_ready}, frames of three after that ${three_after} (${SECOND_TEXTURE_FAILS}, 0, 2, 1 or more "
+            "expected)")
+    endif()
 endif()
 
 # DCS Control (0258): the primes refused (synthesis_busy result=1, flag 8) or

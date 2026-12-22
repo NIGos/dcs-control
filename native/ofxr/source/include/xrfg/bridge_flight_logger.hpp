@@ -820,6 +820,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     slot's, 3 the synthesizer refused the images.
     //   result=4, a switch to 3X (or a frame of three) held at 2X for now:
     //     the slot is not ready yet; b= the target. Once per wait.
+    //   result=5 (DCS Control 0270), `[ofxr] private_ring_textures`: the
+    //     slot's texture could not be made (video memory full): given back,
+    //     the session stays at 2X shapes and tries again; b= failures so far,
+    //     c= the time to the next try in ms (5 s, doubling up to 60 s).
     synthetic_slot,
     // DCS Control (0039): where synthetics were placed in time, with `[ofxr]
     // slot_content_time`. DCS Control (0057): no longer written (the key is

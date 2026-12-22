@@ -1613,6 +1613,11 @@ struct SessionState {
     std::atomic<bool> second_synthetic_wanted{false};
     std::atomic<bool> second_synthetic_ready_all{false};
     std::atomic<bool> second_synthetic_failed{false};
+    // DCS Control (0270): tests only (XRFG_TEST_SECOND_TEXTURE_FAILS=<n> set
+    // when the session is created): the first n textures of a second synthetic
+    // slot fail, and the next try comes after 100 ms, doubling.
+    std::atomic<std::uint32_t> test_second_texture_failures{0};
+    bool test_second_texture_soon{};
     // The xrEndFrame thread: a held switch has been logged (once per wait).
     bool second_synthetic_hold_logged{};
     // The switch can be followed live: a binding 3X covers, and a ring it
@@ -4156,6 +4161,10 @@ struct FrameGenerationSwapchainState {
     // creation once started. Under the swapchain's call_mutex.
     XrSwapchainCreateInfo private_info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     std::shared_ptr<LazySyntheticSlot> lazy_slot;
+    // DCS Control (0270): that slot's texture could not be made this many
+    // times (0258): the next try not before `lazy_slot_retry_at`.
+    std::uint32_t lazy_texture_failures{};
+    std::chrono::steady_clock::time_point lazy_slot_retry_at{};
 };
 
 // DCS VR Control (0004): harvested whenever the synthesizer times (with
@@ -5125,6 +5134,7 @@ struct LazySyntheticSlot {
     bool succeeded{};
     bool adopted{};
     bool failure_logged{};
+    bool texture_failed{}; // DCS Control (0270): made, but not its texture
     XrResult refusal{XR_SUCCESS};
     CreatedPrivateSwapchain created;
     std::chrono::steady_clock::time_point started_at{};
@@ -8683,6 +8693,10 @@ XrResult layer_create_session_impl(
         }
         if (GetEnvironmentVariableW(L"XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS", refusals, 16) != 0) { // 0258
             state->private_fallback_idle_ms = std::max(0, _wtoi(refusals));
+        }
+        if (GetEnvironmentVariableW(L"XRFG_TEST_SECOND_TEXTURE_FAILS", refusals, 16) != 0) { // 0270
+            state->test_second_texture_failures = static_cast<std::uint32_t>(std::max(0, _wtoi(refusals)));
+            state->test_second_texture_soon = true;
         }
     }
     state->cadence_accountable_enabled = !dispatch->steamvr_runtime &&
@@ -21743,6 +21757,9 @@ void start_second_synthetic(
             return;
         }
         if (!generation.lazy_slot) {
+            if (std::chrono::steady_clock::now() < generation.lazy_slot_retry_at) { // DCS Control (0270)
+                return;
+            }
             generation.lazy_slot = std::make_shared<LazySyntheticSlot>();
         }
         const std::shared_ptr<LazySyntheticSlot> slot = generation.lazy_slot;
@@ -21759,11 +21776,18 @@ void start_second_synthetic(
                 CreatedPrivateSwapchain created;
                 XrResult refusal = XR_SUCCESS;
                 bool succeeded = false;
+                bool texture_failed = false; // DCS Control (0270)
                 try {
                     const xrfg::vram::Scope vram_scope(xrfg::vram::Category::ring_synthetic); // 0180
                     succeeded = create_private_swapchain(swapchain, info, &created, &refusal);
                     if (succeeded && textures) { // DCS Control (0258): as the first slot
-                        static_cast<void>(make_private_texture(*swapchain, info, created));
+                        std::atomic<std::uint32_t>& test_failures = swapchain->session->test_second_texture_failures;
+                        if (test_failures.load() != 0) {
+                            test_failures.fetch_sub(1);
+                            texture_failed = true;
+                        } else {
+                            texture_failed = !make_private_texture(*swapchain, info, created);
+                        }
                     }
                 } catch (...) {
                     succeeded = false;
@@ -21772,6 +21796,7 @@ void start_second_synthetic(
                     std::scoped_lock done_lock(slot->mutex);
                     slot->created = std::move(created);
                     slot->succeeded = succeeded && slot->created.state.handle != XR_NULL_HANDLE;
+                    slot->texture_failed = texture_failed;
                     slot->refusal = refusal;
                     slot->finished_at = std::chrono::steady_clock::now();
                     slot->done = true;
@@ -21838,6 +21863,24 @@ void start_second_synthetic(
         };
         if (!slot->succeeded || !session) {
             return fail(static_cast<std::uint64_t>(static_cast<std::int64_t>(slot->refusal)), 1);
+        }
+        if (slot->texture_failed) {
+            // DCS Control (0270): the memory may be there later, so not
+            // `fail`, which keeps 3X out until the session ends: the slot goes
+            // back and start_second_synthetic makes a new one after a while.
+            const std::uint32_t doublings = std::min(generation.lazy_texture_failures++, 4U);
+            const std::chrono::milliseconds base{session->test_second_texture_soon ? 100 : 5'000};
+            const std::chrono::milliseconds wait =
+                std::min<std::chrono::milliseconds>(base * (1U << doublings), std::chrono::seconds(60));
+            destroy_private_image(session->dispatch, slot->created.state);
+            slot->created.state.handle = XR_NULL_HANDLE;
+            slot->adopted = true;
+            generation.lazy_slot_retry_at = std::chrono::steady_clock::now() + wait;
+            generation.lazy_slot.reset();
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::synthetic_slot, 5, handle_value(swapchain->handle),
+                generation.lazy_texture_failures, static_cast<std::uint64_t>(wait.count()));
+            return false;
         }
         const std::vector<ID3D12Resource*>& resources = slot->created.d3d12_resources;
         if (resources.empty() || resources.size() != generation.synthetic_images_per_slot ||

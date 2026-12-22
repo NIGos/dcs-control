@@ -1745,6 +1745,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "source_bound|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=60000,-DSOURCE=prime,-DEXPECT=bound"
             "source_pair|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=500,-DSOURCE=pair,-DEXPECT=refused"
             "source_pair_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,busy_wait_us=2000|-DTEXTURES=1,-DREFUSE_US=500,-DSOURCE=pair,-DEXPECT=kept"
+            # 0270: the second synthetic slot's first two textures fail: tried again, and 3X comes later.
+            "second_slot|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|private_ring_textures=1|-DTEXTURES=1,-DSECOND_TEXTURE_FAILS=2"
             # And with triple_depth_keep (0257), every 40th release a slot late.
             "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1")
         foreach(two_layer_case IN LISTS two_layer_tint_cases)
