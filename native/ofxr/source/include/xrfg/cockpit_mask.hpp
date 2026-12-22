@@ -48,6 +48,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -305,23 +306,32 @@ public:
     // One eye's sampled pixels along its MVs and back to the flow, of the
     // pair `pair`. The window counts a pair once, when it first sees a newer
     // one than before.
-    void add(std::int64_t pair, std::uint64_t pixels, std::uint64_t fallbacks) noexcept {
+    // DCS Control (0272): the window that switched them off, once, when it
+    // closes; nothing otherwise.
+    struct Hold {
+        std::uint64_t pixels{};    // sampled pixels along their MVs
+        std::uint64_t fallbacks{}; // sampled pixels back to the flow
+    };
+    std::optional<Hold> add(std::int64_t pair, std::uint64_t pixels, std::uint64_t fallbacks) noexcept {
         std::scoped_lock lock(mutex_);
+        std::optional<Hold> hold;
         window_pixels_ += pixels;
         window_fallbacks_ += fallbacks;
         if (window_seen_ && pair <= window_last_pair_) {
-            return;
+            return hold;
         }
         window_seen_ = true;
         window_last_pair_ = pair;
         if (++window_pairs_ >= kWindowPairs) {
             if (window_fallbacks_ * 5U > window_pixels_ + window_fallbacks_) {
                 left_ = kBackoffPairs;
+                hold = Hold{window_pixels_, window_fallbacks_};
             }
             window_pixels_ = 0;
             window_fallbacks_ = 0;
             window_pairs_ = 0;
         }
+        return hold;
     }
     // The pairs it still holds the MVs off for.
     [[nodiscard]] std::uint64_t remaining() noexcept {

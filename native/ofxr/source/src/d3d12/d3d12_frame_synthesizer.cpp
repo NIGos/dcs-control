@@ -6566,7 +6566,14 @@ struct D3D12FrameSynthesizer::Impl {
                     if (slot.motion_sink) {
                         // DCS Control (0040): into the window every eye
                         // shares.
-                        slot.motion_sink->motion_backoff.add(slot.motion_pair, pixels, fallbacks);
+                        if (const auto hold = // DCS Control (0272): said when it begins
+                            slot.motion_sink->motion_backoff.add(slot.motion_pair, pixels, fallbacks)) {
+                            const std::uint64_t sampled = hold->pixels + hold->fallbacks;
+                            bridge_flight_logger().event(BridgeFlightOperation::cockpit_mask, 27,
+                                hold->pixels * kDcsMotionSampledPixels, hold->fallbacks * kDcsMotionSampledPixels,
+                                DcsMotionBackoff::kBackoffPairs | (DcsMotionBackoff::kWindowPairs << 16U) |
+                                    ((hold->fallbacks * 1000U / std::max<std::uint64_t>(sampled, 1U)) << 32U));
+                        }
                         slot.motion_sink->motion_pixels.fetch_add(
                             std::uint64_t(pixels) * kDcsMotionSampledPixels, std::memory_order_relaxed);
                         slot.motion_sink->motion_fallback_pixels.fetch_add(

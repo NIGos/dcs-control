@@ -804,6 +804,14 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     its maskSeq (255: never written), per slot (8 bits at 24 + 8i) its
     //     engineFrame minus the newest slot's (int8), the newest slot's
     //     commit age at the lookup in 0.1 ms (48-63).
+    //   result=27 (DCS Control 0272), DCS's motion vectors held off from here
+    //     on: over a fifth of the pixels of the last pairs had fallen back to
+    //     the flow, and the pairs to come take the flow for the whole image
+    //     (xrfg::DcsMotionBackoff). Once per hold, when it begins (result=12's
+    //     c 0-15 counts the eyes' pairs held). a= the window's pixels along
+    //     their vectors, b= those back to the flow; c= pairs held (0-15),
+    //     pairs judged (16-31), the share back to the flow in permille
+    //     (32-47).
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second

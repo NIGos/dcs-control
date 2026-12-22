@@ -1484,8 +1484,12 @@ void test_rects_and_motion_backoff() {
         }
         require(backoff.remaining() == 0, "backoff: a late result does not close the window");
         require(!backoff.backing_off(32), "backoff: the left eye decides pair 32");
-        backoff.add(32, 10, 10);
+        const auto hold = backoff.add(32, 10, 10);
         require(backoff.remaining() == xrfg::DcsMotionBackoff::kBackoffPairs, "backoff: the window closed");
+        // DCS Control (0272): the hold is reported as it begins, with the
+        // window's pixels (31 pairs of two eyes, 8 late ones and this).
+        require(hold && hold->pixels == 710U && hold->fallbacks == 710U && !backoff.add(32, 10, 10),
+            "backoff: said once, with the window's pixels");
         require(!backoff.backing_off(32), "backoff: the right eye gets the left eye's answer for pair 32");
         std::uint64_t held = 0;
         for (std::int64_t pair = 33; pair < 33 + 200; ++pair) {
@@ -1501,8 +1505,7 @@ void test_rects_and_motion_backoff() {
         xrfg::DcsMotionBackoff backoff;
         for (std::int64_t pair = 1; pair <= 64; ++pair) {
             require(!backoff.backing_off(pair), "healthy: no backoff");
-            backoff.add(pair, 100, 10);
-            backoff.add(pair, 100, 10);
+            require(!backoff.add(pair, 100, 10) && !backoff.add(pair, 100, 10), "healthy: no hold said");
         }
         require(backoff.remaining() == 0, "healthy: nothing held");
     }
