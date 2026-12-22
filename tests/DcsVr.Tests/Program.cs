@@ -786,6 +786,35 @@ TestAlone("Setup: a setup file without its package says it is damaged; only the 
     Refused("a directory inside its package, with no memory left for it", Packed("nomemory", 62L << 20, 60u << 20, 0, 48L << 20), true);
     Require(!Directory.Exists(Path.Combine(folder, "never")), "nothing was installed");
 });
+Test("Setup: after a failed install it says the version before is unchanged only when the rollback worked", () =>
+{
+    var stub = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
+    if (!File.Exists(stub) || File.GetLastWriteTimeUtc(stub) < File.GetLastWriteTimeUtc(Path.Combine(workspace, "native", "setup", "setup.cpp")))
+    { Skip("the setup is not built from this setup.cpp (scripts/build-setup.ps1)"); return; }
+    var folder = Path.Combine(root, "setup-rollback"); var temp = Path.Combine(folder, "temp"); Directory.CreateDirectory(temp); var log = Path.Combine(temp, "DcsControl-Setup.log");
+    const string Unchanged = "The installation was rolled back: the version you had, if any, is unchanged.", Mixed = "Files of two versions may be mixed now. Run the setup again to put that right.";
+    // The program's own words for a rollback that failed (their source lines), then one that worked.
+    var transactions = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/Transactions.cs")); var installer = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/ApplicationInstaller.cs"));
+    Require(transactions.Contains("and automatic rollback also failed (") && transactions.Contains("and rollback left files changed by another program.") && installer.Contains("The interrupted application update could not be rolled back"), "the program's words");
+    foreach (var (name, line, failed) in new[] { ("also", "Apply failed (disk) and automatic rollback also failed (locked). Restore transaction 0 from Recovery.", true),
+                 ("changed", "Apply failed (disk) and rollback left files changed by another program. Restore transaction 0 from Recovery.", true),
+                 ("earlier", "The interrupted application update could not be rolled back (app.bin). Close DCS Control and anything using its folder.", true), ("fine", "There is not enough space on the disk.", false) })
+    {
+        // A package whose installer script only fails with that line, behind the setup's own trailer.
+        var release = Path.Combine(folder, name, "DcsControl"); Directory.CreateDirectory(Path.Combine(release, "files", "scripts"));
+        File.WriteAllText(Path.Combine(release, "release-manifest.json"), "{}"); File.WriteAllText(Path.Combine(release, "files", "scripts", "installer.ps1"), "Write-Output '" + line + "'\r\nexit 1\r\n");
+        var zip = Path.Combine(folder, name + ".zip"); File.Delete(zip); System.IO.Compression.ZipFile.CreateFromDirectory(Path.Combine(folder, name), zip);
+        var package = File.ReadAllBytes(zip); var program = File.ReadAllBytes(stub); var exe = Path.Combine(folder, name + ".exe");
+        File.WriteAllBytes(exe, [.. program, .. package, .. System.Security.Cryptography.SHA256.HashData(package), .. BitConverter.GetBytes((ulong)program.Length), .. BitConverter.GetBytes((ulong)package.Length), .. Encoding.ASCII.GetBytes("DCSCSFX1")]);
+        File.Delete(log);
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true }; start.Environment["TMP"] = temp; start.Environment["TEMP"] = temp;
+        foreach (var argument in new[] { "--quiet", "--no-launch", "--skip-prerequisites", "--destination", Path.Combine(folder, "never"), "--start-menu", temp, "--desktop", temp, "--uninstall-key", @"HKCU:\Software\DcsControlTests\none" }) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!; if (!process.WaitForExit(120000)) { process.Kill(true); throw new Exception("the setup timed out"); }
+        var text = File.Exists(log) ? File.ReadAllText(log) : "no setup log";
+        if (!text.Contains(line) && text.Contains("run the setup again")) { Skip("DCS or DCS Control runs on this PC, so the setup stops first"); return; }
+        Require(process.ExitCode == 1 && text.Contains(line) && text.Contains(Unchanged) == !failed && text.Contains(Mixed) == failed, name + ": " + text);
+    }
+});
 Test("Setup: deleting the settings needs Back to stock first; DCS's updater and server matter only when DCS is restored", () =>
 {
     var setup = File.ReadAllText(Path.Combine(workspace, "native", "setup", "setup.cpp")).Replace("\r\n", "\n");
