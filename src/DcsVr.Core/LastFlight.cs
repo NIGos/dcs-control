@@ -604,7 +604,7 @@ public static partial class LastFlight
         return new(fatal ? "failed" : version is not null ? "ran" : "not-started", version, toggles, on, fatal ? error : null, fatal ? 0 : transient);
     }
     /// <summary>The DLSS-NR lines after which DLSS 5 does not run for the rest of the session.</summary>
-    private static bool IsNeuralFatal(string line) =>
+    internal static bool IsNeuralFatal(string line) =>
         !line.Contains("DLSS-NR rejected ", StringComparison.Ordinal) // its state= names the last failure, which is not repeated
         && (line.Contains("Init_Ext failed", StringComparison.Ordinal) || line.Contains("incomplete NGX export set", StringComparison.Ordinal)
             || line.Contains("identity import patch failed", StringComparison.Ordinal) || line.Contains("runtime initialization failed", StringComparison.Ordinal)

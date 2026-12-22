@@ -82,6 +82,12 @@ public sealed class FlightDisplay(IDisplayModes displays, string markerPath)
                 DeleteMarker();
                 return $"Windows refused {target} for {device}; the monitor is left as it is.";
             }
+            // What Windows reports from now on: a display with TV timings takes 60 Hz and reports 59. Restore compares with it.
+            if (displays.Current(device)?.Mode is { } shown && shown != target && (shown.Width, shown.Height) == (target.Width, target.Height))
+            {
+                target = shown;
+                WriteMarker(new DisplayMarker(device, current, target, DateTimeOffset.UtcNow, Environment.ProcessId));
+            }
             Device = device; Previous = current; Applied = target;
             return $"{device}: {current.Mode} -> {target} for the flight.";
         }

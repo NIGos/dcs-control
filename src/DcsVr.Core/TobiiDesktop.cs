@@ -48,18 +48,29 @@ public static class TobiiDesktop
     /// <summary>Stops the running desktop services; returns the ones it stopped (to start again) and what went wrong.</summary>
     public static (IReadOnlyList<string> Stopped, IReadOnlyList<string> Errors) Pause()
     {
-        var stopped = new List<string>(); var errors = new List<string>();
-        foreach (var service in InstalledServices())
-        {
-            if (State(service) != "RUNNING") continue;
-            var (ok, message) = Control("stop", service, "STOPPED");
-            if (ok) stopped.Add(service); else errors.Add($"Stop {service}: {message}");
-        }
+        var (stopped, errors) = Pause(InstalledServices(), State, Sc, ControlWait);
         // Tobii Experience's user-session processes end with its service; any left over would keep the device open.
         if (stopped.Any(s => s.Equals(ExperienceService, StringComparison.OrdinalIgnoreCase)))
             foreach (var name in new[] { "Tobii.EyeX.Engine", "Tobii.EyeX.Interaction" })
                 foreach (var process in ProcessList.ByName(name))
                     using (process) try { process.Kill(); process.WaitForExit(5000); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        return (stopped, errors);
+    }
+
+    /// <summary>The stop itself, over the service's state and sc.exe, so it is testable without a service.
+    /// One that accepted the stop counts as stopped, also when it takes longer than <paramref name="wait"/>: it stops a
+    /// moment later, and nothing else would start it again.</summary>
+    internal static (IReadOnlyList<string> Stopped, IReadOnlyList<string> Errors) Pause(IReadOnlyList<string> services, Func<string, string?> state,
+        Func<string, string, (int Exit, string Output)> sc, TimeSpan wait)
+    {
+        var stopped = new List<string>(); var errors = new List<string>();
+        foreach (var service in services)
+        {
+            if (state(service) != "RUNNING") continue;
+            var (ok, message, accepted) = Control("stop", service, "STOPPED", state, sc, wait);
+            if (accepted) stopped.Add(service);
+            if (!ok) errors.Add($"Stop {service}: {message}");
+        }
         return (stopped, errors);
     }
 
@@ -71,7 +82,7 @@ public static class TobiiDesktop
         foreach (var service in services)
         {
             if (State(service) == "RUNNING") continue;
-            var (ok, message) = Control("start", service, "RUNNING", wait);
+            var (ok, message, _) = Control("start", service, "RUNNING", State, Sc, wait ? ControlWait : null);
             if (!ok) errors.Add($"Start {service}: {message}");
         }
         return errors;
@@ -119,19 +130,22 @@ public static class TobiiDesktop
     [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool CloseServiceHandle(IntPtr handle);
 
-    private static (bool Ok, string Message) Control(string verb, string service, string target, bool wait = true)
+    private static readonly TimeSpan ControlWait = TimeSpan.FromSeconds(20);
+
+    private static (bool Ok, string Message, bool Accepted) Control(string verb, string service, string target, Func<string, string?> state,
+        Func<string, string, (int Exit, string Output)> sc, TimeSpan? wait)
     {
-        var (exit, output) = Sc(verb, service);
+        var (exit, output) = sc(verb, service);
         // 1062: not started (stop), 1056: already running (start).
-        if (exit != 0 && exit != 1062 && exit != 1056) return (false, output.Trim().Split('\n').LastOrDefault()?.Trim() ?? $"sc {verb} failed ({exit})");
-        if (!wait) return (true, "requested");
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        if (exit != 0 && exit != 1062 && exit != 1056) return (false, output.Trim().Split('\n').LastOrDefault()?.Trim() ?? $"sc {verb} failed ({exit})", false);
+        if (wait is not { } limit) return (true, "requested", true);
+        var deadline = DateTime.UtcNow + limit;
         while (DateTime.UtcNow < deadline)
         {
-            if (State(service) == target) return (true, target);
+            if (state(service) == target) return (true, target, true);
             Thread.Sleep(250);
         }
-        return (false, $"still not {target} after 20 s");
+        return (false, $"still not {target} after {limit.TotalSeconds:0} s", true);
     }
 
     private static (int Exit, string Output) Sc(string verb, string service)

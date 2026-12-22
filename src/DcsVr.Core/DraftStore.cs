@@ -42,6 +42,45 @@ public sealed class DraftStore(string stateRoot)
         return null;
     }
 
+    /// <summary>The draft the app opens with. When it cannot be used, the active preset stands in for it: it follows every
+    /// edit, so it holds what was on screen last (with <paramref name="dcs"/> and <paramref name="options"/>, the applied
+    /// profile's DCS files). Otherwise the next edit would write the applied profile over that preset. A preset that cannot
+    /// be read either is no longer active. <paramref name="fromPreset"/>: that preset's name; <paramref name="presetHeld"/>:
+    /// active.txt could not be removed, so no edit may go into a preset until the pilot picks one.</summary>
+    public SavedDraft? AtStart(PresetStore presets, string? dcs, string? options, Action<string>? log, out string? fromPreset, out bool presetHeld)
+    {
+        fromPreset = null; presetHeld = false;
+        if (Load(log) is { } draft) return draft;
+        var active = presets.Active;
+        if (active is not null)
+            try
+            {
+                var text = "";
+                AtomicFile.Retry(() => text = File.ReadAllText(presets.PathOf(active)));
+                if (JsonData.Deserialize<VrProfile>(text) is { SchemaVersion: 1 } preset)
+                {
+                    fromPreset = active;
+                    log?.Invoke($"The app starts with the active preset {active} instead of the draft.");
+                    return new(ProfileValidation.ResolveFeatures(preset), dcs, options, DateTimeOffset.UtcNow);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException or NotSupportedException or ArgumentException) { }
+        try { presets.SetActive(null); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { presetHeld = true; }
+        if (active is not null) log?.Invoke($"The active preset {active} could not be read either; it is left as it is and no longer active.");
+        return null;
+    }
+
+    /// <summary>One edit: saved as the draft and into the active preset, so a preset is never "unsaved". Returns that
+    /// preset; null when none is active or <paramref name="presetHeld"/> (<see cref="AtStart"/>).</summary>
+    public string? SaveEdit(PresetStore presets, bool presetHeld, VrProfile profile, string? dcs, string? options)
+    {
+        Save(profile, dcs, options);
+        var preset = presetHeld ? null : presets.Active;
+        if (preset is not null) AtomicFile.WriteText(presets.PathOf(preset), JsonData.Serialize(profile));
+        return preset;
+    }
+
     private void KeepUnreadable(byte[] bytes, Action<string>? log)
     {
         try

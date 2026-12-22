@@ -139,7 +139,7 @@ public static class OtherLayers
                     : "Off for DCS: DCS Control does its work. Other games keep it.", "ok", false));
             else if (string.Equals(name, DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))
                 lines.Add(new(name, "Your own Quad Views", "The Quad Views page decides whether DCS uses it.", "info", false));
-            else if (string.Equals(name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && layer.LibraryExists)
+            else if (string.Equals(name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop && (profile.QuadViews == QuadProvider.QuadViewsFoveated || VectorXr.RunsQuadViews(profile, inventory)) && layer.LibraryExists)
                 lines.Add(new(name, title, "Loaded below Quad Views, so DCS keeps its quad views.", "ok", false));
             else if (string.Equals(name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) && layer.LibraryExists)
                 lines.Add(new(name, title, "Loads as in other games.", "ok", false));

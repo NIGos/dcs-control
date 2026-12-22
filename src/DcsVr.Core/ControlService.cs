@@ -387,6 +387,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             LayerLocation.Prepare(LayerFolder);
             originals.AppendLog(LayerFolder.Note!);
         }
+        KeepMonitorChanges();
         var applied = originals.Apply(plan);
         // The engine module's shader cache moved to the state folder: entries an earlier version left in the module's
         // folder follow it, so this update does not start with an empty cache (DCS is closed here).
@@ -438,10 +439,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // Everything recorded and every leftover goes back or away: all of it is written.
         EnsureDcsClosed(recorded.Concat(leftoverPaths).Append(ManagedRoot), ManagedRoot, writes: () => recorded.Concat(leftoverPaths));
         if (damaged is not null) return RestoreWithDamagedRecord(originals, damaged, dcsExecutable, optionsPath);
+        // A file held now is reported by the restore below, which then stays incomplete; the flag stays with it.
+        try { KeepMonitorChanges(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { originals.AppendLog("Settings changed during a Launch in 2D could not be read: " + e.Message); }
         // The folders in use now: a recorded path whose own folder was renamed or moved since is looked for there.
         var config = string.IsNullOrWhiteSpace(optionsPath) ? null : Path.GetDirectoryName(Path.GetFullPath(optionsPath));
         var savedGames = config is null ? null : Path.GetDirectoryName(config);
         var result = originals.RestoreOriginals(new[] { string.IsNullOrWhiteSpace(dcsExecutable) ? null : Path.GetDirectoryName(Path.GetFullPath(dcsExecutable)), config, savedGames is null ? null : Path.Combine(savedGames, "Scripts") }.OfType<string>());
+        if (result.Complete) TryDelete(MonitorFlagPath);
         if (result.Complete && LeftoverFiles(dcsExecutable, optionsPath) is { Count: > 0 } leftovers)
         {
             RemoveInterruptedWrites(leftovers);
@@ -683,10 +688,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         using var hashes = Hashing.Scope();
         var originals = Originals;
         var baseline = originals.Read();
-        // Launch in 2D set the pilot's own window and frame settings for its start (SyncAndLaunch): whatever this sync does,
-        // the profile's values are what is installed afterwards.
-        var afterMonitor = File.Exists(MonitorFlagPath);
-        if (afterMonitor) TryDelete(MonitorFlagPath);
         var applied = baseline.State == "applied" ? ReadAppliedProfile() : null;
         draft ??= applied?.Profile ?? throw new InvalidOperationException("No profile is applied yet. Open DCS Control and launch from there once.");
         // Every file involved: everything DCS Control wrote, the selected DCS install and options, the managed folder.
@@ -695,6 +696,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // for it, and Apply below checks the files it really writes.
         EnsureDcsClosed(baseline.Files.Select(f => f.Path).Concat(leftovers.Select(f => f.Path)).Concat(new[] { inventory.DcsExecutable, inventory.OptionsPath, ManagedRoot }.OfType<string>()), ManagedRoot,
             writes: () => leftovers.Select(f => f.Path));
+        // Launch in 2D set the pilot's own window and frame settings for its start (SyncAndLaunch): whatever this sync does,
+        // the profile's values are what is installed afterwards. What the pilot changed in that flight is recorded first.
+        var afterMonitor = KeepMonitorChanges();
         // A lost record of originals: DCS Control's own unrecorded files go first (the pilot's dxgi.dll back from
         // dxgi2.dll), so this apply backs up what is really the pilot's instead of taking leftovers for originals.
         if (leftovers.Count > 0)
@@ -718,7 +722,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // limit, and that is not the headset's doing. The component settings never depend on the refresh rate.
             // Settings written live and then set back in the draft also differ from the recorded files: said as such, not
             // as an app update.
-            else if (WritersChanged(draft, inventory, applied.Journal, out planned, out var writers, out var preview))
+            else if (WritersChanged(draft, inventory, fovea is null ? applied.Journal : originals.ReadCurrent() ?? applied.Journal, out planned, out var writers, out var preview))
                 // A cockpit space listening test left on ([AudioTest] in DcsQvCull.ini) is not a profile setting: the
                 // re-apply ends it.
                 reason = ReadAudioTest() is not null ? "the listening test left on is ended"
@@ -793,8 +797,21 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// of these (<see cref="OriginalsStore.SetOriginalsForMonitor"/>).</summary>
     public static readonly IReadOnlySet<string> MonitorSettings = new HashSet<string>(StringComparer.Ordinal)
         { "graphics.width", "graphics.height", "graphics.fullScreen", "graphics.aspect", "graphics.maxFPS", "graphics.sync" };
-    /// <summary>Written by Launch in 2D when it set the pilot's own <see cref="MonitorSettings"/>; the next sync names it.</summary>
+    /// <summary>Written by every Launch in 2D whose profile owns one of <see cref="MonitorSettings"/>, with the ones that hold
+    /// the pilot's own value for that start.</summary>
     private string MonitorFlagPath => Path.Combine(Originals.Directory, "monitor-start.flag");
+    /// <summary>The first write after a Launch in 2D (DCS is closed): window and frame settings the pilot changed in that
+    /// flight become the recorded originals (<see cref="OriginalsStore.KeepMonitorChanges"/>), then the flag goes. It stays
+    /// when options.lua cannot be parsed, and when it cannot be deleted nothing else is written: a flag left behind would
+    /// take the profile's values for the pilot's. Returns whether there was a flag.</summary>
+    private bool KeepMonitorChanges()
+    {
+        if (!File.Exists(MonitorFlagPath)) return false;
+        string[] own = [];
+        AtomicFile.Retry(() => own = File.ReadAllLines(MonitorFlagPath));
+        if (Originals.KeepMonitorChanges(MonitorSettings, own)) AtomicFile.Retry(() => File.Delete(MonitorFlagPath));
+        return true;
+    }
     private static void TryDelete(string path)
     {
         try { File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -823,10 +840,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// values for these settings, like any other change DCS makes to them. Returns the "file: key" pairs written.</summary>
     internal IReadOnlyList<string> PrepareMonitorStart()
     {
-        var written = Originals.SetOriginalsForMonitor(MonitorSettings);
-        if (written.Count > 0)
-            try { AtomicFile.WriteText(MonitorFlagPath, string.Join("\n", written)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        var written = Originals.SetOriginalsForMonitor(MonitorSettings, out var own);
+        // Also when nothing had to be written (the pilot's values are the profile's): a change made in this flight counts.
+        if (own.Count > 0)
+            try { AtomicFile.WriteText(MonitorFlagPath, string.Join("\n", own)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Originals.AppendLog("Launch in 2D: settings changed in this flight will not be kept (" + e.Message + ")."); }
         return written;
     }
 
@@ -1228,9 +1246,19 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return set is null ? "the headset's refresh rate is known now" : "the headset's refresh rate changed";
     }
 
-    /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky and the
-    /// pupil shift layer.</summary>
-    private static readonly string[] GeneratedConfigs = ["ofxr_bridge.ini", "DcsQvCull.ini", "CheekyFoveatedDLSS.ini", "PupilShift.ini"];
+    /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky, the
+    /// pupil shift layer and Quad Views.</summary>
+    private static readonly string[] GeneratedConfigs = ["ofxr_bridge.ini", "DcsQvCull.ini", "CheekyFoveatedDLSS.ini", "PupilShift.ini", LiveSettings.QuadFile];
+    /// <summary>Quad Views' settings hold Pimax Play's focus and cannot be compared with the plan's: Pimax Play's values
+    /// cannot be read now (the plan then has the profile's own, and the applied ones stay), or they are newer than the
+    /// installed ones (<see cref="TryUpdatePimaxFovea"/> writes those at launch).</summary>
+    private static bool KeepsPimaxFocus(VrProfile draft, TransactionJournal journal)
+    {
+        if (!PimaxFovea.UsesPimaxPlay(draft)) return false;
+        if (PimaxFovea.Resolve(draft) is not { Pimax: not null } now) return true;
+        return journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase)) is { } profile
+            && PimaxFovea.ReadApplied(profile.Path) is { } written && !PimaxFovea.SameFovea(now.Profile, written);
+    }
 
     /// <summary>
     /// This version's writers would install other component settings for the applied draft than the applied record
@@ -1284,6 +1312,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             var wanted = next.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (wanted is null && installed is null) continue;
+            if (name == LiveSettings.QuadFile && KeepsPimaxFocus(draft, journal)) continue;
             // Cheeky rewrites its own INI (formatting, calibration): its owned values count there, not the bytes.
             var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
                 ? !IniFile.SameValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);

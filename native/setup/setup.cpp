@@ -43,6 +43,8 @@ constexpr wchar_t kUninstallerName[] = L"Uninstall DCS Control.exe";
 constexpr wchar_t kDefaultUninstallKey[] = L"HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DcsControl";
 constexpr char kMarker[8] = {'D', 'C', 'S', 'C', 'S', 'F', 'X', '1'};
 constexpr size_t kTrailer = 32 + 8 + 8 + 8;  // SHA-256, offset, length, marker
+// The program's words when its rollback failed (Transactions.cs Apply, ApplicationInstaller.cs Install).
+constexpr const char* kRollbackFailed[] = {"automatic rollback also failed", "rollback left files changed by another program", "could not be rolled back"};
 // Part of the line the program (DcsVr.Cli app-install) prints once the application files are in place; a test keeps
 // the two in step.
 constexpr char kPlacedLine[] = " application files. Recovery transaction: ";
@@ -590,8 +592,13 @@ void Install(const Options& options, Progress& progress) {
             const std::string ledger = ReadBytes(options.destination + L"\\installation.json", 1 << 20);
             const bool placed = ReadBytes(g_log, 1 << 16).find(kPlacedLine) != std::string::npos
                 && (ledger.find("\"" DCSC_VERSION_TEXT "\"") != std::string::npos || ledger.find("\"version\": \"" DCSC_VERSION_TEXT "\"") != std::string::npos);
+            const std::string said = ReadBytes(g_log, 1 << 16);
+            bool mixed = false;
+            for (const char* words : kRollbackFailed) mixed = mixed || said.find(words) != std::string::npos;
             error = L"The installer stopped" + (last.empty() ? std::wstring(L".") : L": " + last) + (placed
                 ? L"\n\nDCS Control " DCSC_VERSION_TEXT L" is installed, but its shortcuts or its Settings \u2192 Apps entry may be missing. Run the setup again to complete them."
+                : mixed
+                ? L"\n\nFiles of two versions may be mixed now. Run the setup again to put that right."
                 : L"\n\nThe installation was rolled back: the version you had, if any, is unchanged.");
         }
     }

@@ -48,17 +48,23 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             if (!_stateFrozen)
                 try { migratedApplied = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, AppLog.Info, _start.ReturnedDone).MigratedApplied; }
                 catch (Exception e) when (e is not OutOfMemoryException) { AppLog.Error("Profile update at start", e); }
-        if (StartProfile.Choose(applied?.Profile, applied?.Executable, applied?.OptionsPath, Drafts.Load(AppLog.Info), migratedApplied) is not { } start) return;
+        // A draft that cannot be used: the active preset instead, after the updates above and before the page can save.
+        SavedDraft? draft; string? fromPreset = null;
+        lock (_draftLock) draft = _stateFrozen ? Drafts.Load(AppLog.Info) : Drafts.AtStart(Presets, applied?.Executable, applied?.OptionsPath, AppLog.Info, out fromPreset, out _presetHeld);
+        if (StartProfile.Choose(applied?.Profile, applied?.Executable, applied?.OptionsPath, draft, migratedApplied) is not { } start) return;
         _profile = start.Profile;
         if (start.Dcs is { } dcs) _dcs = dcs;
         if (start.Options is { } options) _options = options;
-        _status = start.Status;
+        _status = fromPreset is not null && start.Status != StartProfile.AppliedStatus ? $"Your last draft could not be read, so your preset {fromPreset} is shown." : start.Status;
         if (start.SaveDraft) lock (_draftLock) if (!_stateFrozen) Drafts.Save(_profile, _dcs, _options);
     }
     private DraftStore Drafts => new(service.StateRoot);
     private PresetStore Presets => new(service.StateRoot);
+    /// <summary>At start neither the draft nor the active preset could be read, and the preset could not be deselected
+    /// (<see cref="DraftStore.AtStart"/>): edits stay out of it until the pilot picks or saves a preset.</summary>
+    private bool _presetHeld;
     /// <summary>The user's presets and the one edits are saved into (null: none).</summary>
-    private object PresetsView() { var presets = Presets; return new { items = presets.List(), active = presets.Active, details = presets.Details() }; }
+    private object PresetsView() { var presets = Presets; return new { items = presets.List(), active = _presetHeld ? null : presets.Active, details = presets.Details() }; }
     private readonly Lock _draftLock = new();
     /// <summary>The page saves the draft a moment after each edit, outside the command lock (a launch may hold it).</summary>
     private string? SaveDraftRequest(string json)
@@ -78,7 +84,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             // left as it was and no longer active, before the draft is saved (code review 2026-12-11, 05).
             var detach = data.TryGetProperty("detach", out var detachValue) && detachValue.ValueKind == JsonValueKind.True;
             // The active preset follows every edit, so a preset is never "unsaved".
-            lock (_draftLock) { if (_stateFrozen) return JsonData.Serialize(new { id, ok = false, error = "DCS Control is going back to the earlier version." }); var presets = Presets; if (detach) presets.SetActive(null); Drafts.Save(draft, Empty(data.GetProperty("dcs").GetString()), Empty(data.GetProperty("options").GetString())); preset = presets.Active; if (preset is not null) service.SaveProfile(draft, presets.PathOf(preset)); }
+            lock (_draftLock) { if (_stateFrozen) return JsonData.Serialize(new { id, ok = false, error = "DCS Control is going back to the earlier version." }); var presets = Presets; if (detach) presets.SetActive(null); preset = Drafts.SaveEdit(presets, _presetHeld, draft, Empty(data.GetProperty("dcs").GetString()), Empty(data.GetProperty("options").GetString())); }
             return Reply(id, new { saved = true, preset });
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -129,6 +135,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private Task<UpdateCheck>? _checking;
     private UpdateCheck? _lastCheck;
     private bool _installing, _cleaned, _handedOff, _rollingBack;
+    /// <summary>How long the started setup must stay running before the app closes for it (<see cref="Updates.StartSetup"/>).</summary>
+    private static readonly TimeSpan SetupWait = TimeSpan.FromSeconds(1.5);
     /// <summary>Set (under the update lock) once a going back is past the point where Cancel still stops it: DCS is
     /// about to be put back to stock. The page then shows "Going back…" instead of Cancel.</summary>
     private bool _committed;
@@ -469,8 +477,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             if (DcsRunning()) throw new InvalidOperationException("Close DCS before going back to the earlier version.");
             if (!await _commands.WaitAsync(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("Finish the current operation (Launch, Apply, Back to stock DCS...), then go back.");
             locked = true;
-            using var hold = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!_updates.VerifyFile(setup)) throw new InvalidDataException("The earlier version's setup changed after it was verified. Nothing changed.");
+            using var hold = _updates.HoldVerified(setup, "The earlier version's setup changed after it was verified. Nothing changed.");
             // The offline verification's fixture setup is not a program and carries no version.
             if (!offline && (ReleaseVersion.Parse(FileVersionInfo.GetVersionInfo(setup).ProductVersion ?? "") is not { } carried || ReleaseVersion.Parse(version) is not { } wanted || carried.CompareTo(wanted) != 0))
                 throw new InvalidDataException("The setup is not " + name + ". Nothing changed.");
@@ -512,7 +519,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 }
                 var start = new ProcessStartInfo(setup) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(setup)! };
                 foreach (var argument in new[] { "--update", "--wait-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--relaunch", "--destination", AppRoot, "--relaunch-path", Path.Combine(AppRoot, "DcsControl.exe") }) start.ArgumentList.Add(argument);
-                using (FlightPriority.App.Start(start)) { }
+                lock (_updateLock) _handedOff = true;
+                _updateMessage = "Going back to " + name + ". DCS Control closes now and starts again when it is done.";
+                await Updates.StartSetup(() => FlightPriority.App.Start(start), SetupWait);
             }
             catch (Exception failed)
             {
@@ -521,12 +530,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 if (LeftStock(failed) is { } wrapped && wrapped != failed) throw wrapped;
                 throw;
             }
-            lock (_updateLock) _handedOff = true;
-            _updateMessage = "Going back to " + name + ". DCS Control closes now and starts again when it is done.";
             AppLog.Info("Going back to " + version + " started: " + setup);
-            if (owner is not null) _ = Task.Delay(1500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
+            if (owner is not null) _ = Task.Delay(500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
         }
-        catch { _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
+        catch { lock (_updateLock) _handedOff = false; _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
         finally { lock (_updateLock) { _installing = false; _committed = false; if (!_handedOff) _rollingBack = false; _downloadCancel = null; } cancel.Dispose(); }
     }
     /// <summary>A folder as the update dialog names it; the offline verification's renders ship with the release, so there
@@ -568,8 +575,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             if (!await _commands.WaitAsync(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("Finish the current operation (Launch, Apply, Back to stock DCS...), then update.");
             locked = true;
             // Held open (no writing or deleting) from the second check until the setup runs: the file waited in %TEMP%.
-            using var hold = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!_updates.VerifyFile(setup)) throw new InvalidDataException("The downloaded update changed after it was verified. Nothing was installed.");
+            using var hold = _updates.HoldVerified(setup, "The downloaded update changed after it was verified. Nothing was installed.");
             // A signature covers the file, not the release it was offered as: the setup must be the version announced.
             if (ReleaseVersion.Parse(FileVersionInfo.GetVersionInfo(setup).ProductVersion ?? "") is not { } carried || ReleaseVersion.Parse(update.Version) is not { } offered || carried.CompareTo(offered) != 0)
                 throw new InvalidDataException("The downloaded setup is not DCS Control " + update.Short + ". Nothing was installed.");
@@ -577,14 +583,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             foreach (var argument in new[] { "--update", "--wait-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--relaunch", "--destination", UpdateFolder() }) start.ArgumentList.Add(argument);
             // A failed update starts this copy again (an unzipped one is not where the update installs).
             if (File.Exists(Path.Combine(AppRoot, "DcsControl.exe"))) { start.ArgumentList.Add("--relaunch-path"); start.ArgumentList.Add(Path.Combine(AppRoot, "DcsControl.exe")); }
-            using (FlightPriority.App.Start(start)) { }
             lock (_updateLock) _handedOff = true;
             _updateMessage = "Installing DCS Control " + update.Short + ". DCS Control closes now and starts again when it is done.";
+            await Updates.StartSetup(() => FlightPriority.App.Start(start), SetupWait);
             AppLog.Info("Update to " + update.Version + " started: " + setup);
             // Closed once the reply reached the page; the setup waits for this process to exit.
-            if (owner is not null) _ = Task.Delay(1500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
+            if (owner is not null) _ = Task.Delay(500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
         }
-        catch { _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
+        catch { lock (_updateLock) _handedOff = false; _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
         finally { lock (_updateLock) { _installing = false; _downloadCancel = null; } cancel.Dispose(); }
     }
     private FlightSources FlightSourcesNow()
@@ -1203,14 +1209,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());
                         var overwrite = data.TryGetProperty("replace", out var r) && r.ValueKind == JsonValueKind.True;
                         if (presets.Exists(name) && !overwrite) throw new InvalidDataException($"A preset named {name} already exists.");
-                        lock (_draftLock) { Directory.CreateDirectory(presets.Root); service.SaveProfile(_profile, presets.PathOf(name)); presets.SetActive(name); }
+                        lock (_draftLock) { Directory.CreateDirectory(presets.Root); service.SaveProfile(_profile, presets.PathOf(name)); presets.SetActive(name); _presetHeld = false; }
                         _status = $"Preset {name} saved. Your changes are saved into it as you make them."; break;
                     }
                 case "presetLoad":
                     {
                         var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());
                         if (!presets.Exists(name)) throw new InvalidDataException($"The preset {name} no longer exists.");
-                        lock (_draftLock) { _profile = service.LoadProfile(presets.PathOf(name), keepDeveloper: _profile.DeveloperOptions); presets.SetActive(name); Drafts.Save(_profile, _dcs, _options); }
+                        lock (_draftLock) { _profile = service.LoadProfile(presets.PathOf(name), keepDeveloper: _profile.DeveloperOptions); presets.SetActive(name); _presetHeld = false; Drafts.Save(_profile, _dcs, _options); }
                         Invalidate(); _status = $"Preset {name} loaded. Launch DCS applies it."; break;
                     }
                 case "presetRename":

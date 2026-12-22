@@ -62,12 +62,13 @@ public static partial class Diagnostics
         int accepted = 0, rejected = 0;
         var reasons = new Dictionary<string, int>();
         var dlssSizes = new Dictionary<string, int>();
-        string? focusSize = null, version = runtimeVersion, stoppedLine = null;
+        string? focusSize = null, version = runtimeVersion, stoppedLine = null, failedLine = null;
         Match? stopped = null;
         var evidence = new List<string>();
         foreach (var line in lines)
         {
             if (stopped is null && NeuralStoppedRegex().Match(line) is { Success: true } stop) { stopped = stop; stoppedLine = line.Trim(); }
+            if (failedLine is null && line.Contains("DLSS-NR", StringComparison.Ordinal) && LastFlight.IsNeuralFatal(line)) failedLine = line.Trim();
             if (line.Contains("DCS quad focus: mapped focus accepted", StringComparison.Ordinal)) { accepted++; if (evidence.Count < 12) evidence.Add(line.Trim()); continue; }
             if (FocusSizeRegex().Match(line) is { Success: true } f) focusSize = f.Groups["size"].Value;
             if (RejectRegex().Match(line) is not { Success: true } r) continue;
@@ -98,6 +99,10 @@ public static partial class Diagnostics
             return new("failed", headline, explanation, "dlss-nr-stopped", accepted, rejected, dlssSize, focusSize, version,
                 [stoppedLine!, .. evidence.Take(11)]);
         }
+        // DLSS 5 never started; Cheeky's latch above closes only after failed frames.
+        if (failedLine is not null)
+            return new("failed", "DLSS 5 failed to start.", "NVIDIA's runtime could not be started, so DCS's own DLSS image was shown. Send the diagnostic package.",
+                "dlss-nr-failed", accepted, rejected, dlssSize, focusSize, version, [failedLine, .. evidence.Take(11)]);
         if (accepted > 0)
             // Rejections of the peripheral views are normal: DLSS 5 works on the focus views only.
             return new("applied", $"Applied: DCS's DLSS on the focus views was identified{(version is null ? "" : $" (DLSS 5 runtime {version})")}.", rejected > 0 ? "The rejections in the log are DCS's DLSS on the peripheral views, which DLSS 5 leaves alone. That is expected." : null,

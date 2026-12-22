@@ -165,7 +165,9 @@ public sealed class TransactionStore(string stateDirectory)
         foreach (var file in plan.Files) VerifyExpected(file);
         if (plan.Files.Any(f => f.Delete && (f.ExpectedSha256 is null || f.Source.Length != 0 || f.LuaChanges is not null)))
             throw new InvalidDataException("Deletion requires a verified existing file and an empty payload.");
-        var journal = new TransactionJournal { Id = Guid.NewGuid().ToString("N"), ProfileId = plan.ProfileId };
+        // The journals are ordered by this time, so a clock that was set back never makes a new one older than the last.
+        var (now, newest) = (DateTimeOffset.UtcNow, List().Select(j => j.CreatedAt).DefaultIfEmpty().Max());
+        var journal = new TransactionJournal { Id = Guid.NewGuid().ToString("N"), ProfileId = plan.ProfileId, CreatedAt = newest >= now ? newest.AddTicks(1) : now };
         var root = PathPolicy.UnderRoot(StateDirectory, journal.Id);
         Directory.CreateDirectory(root);
         for (var index = 0; index < plan.Files.Count; index++)

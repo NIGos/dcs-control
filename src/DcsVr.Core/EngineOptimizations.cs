@@ -172,6 +172,8 @@ public static class EngineOptimizations
             if (value.StartsWith("off (unknown build", StringComparison.Ordinal)) Version($"{name} is off: it does not support this DCS version. DCS draws that part as usual.");
             else if (value.StartsWith("off", StringComparison.Ordinal)) warnings.Add($"{name} turned itself off: {RefusalReason(value) ?? SafetyChecksFailed}. DCS draws that part as usual.");
         }
+        if (TreeCullWarning(lines) is { } trees) warnings.Add(trees);
+        if (EmptyItemsWarning(lines) is { } items) warnings.Add(items);
         // Depth boost's dual camera finds the pilot's own aircraft through a table in NGModel.dll; a DCS build that moved it
         // leaves that matching off (the dual camera itself keeps running).
         if (Has("cockpit ipd: ownship matching off"))
@@ -203,6 +205,39 @@ public static class EngineOptimizations
         parts.Add(timerAvailable ? (timerActive || lastStats is null ? "streaming timer cache on" : "streaming timer cache off") : "streaming timer cache not available");
         parts.Add(scene ? "culling hook on" : "culling hook not seen yet");
         return new("loaded", string.Join(" · ", parts) + ".", warnings, timerAvailable, timerActive, scene, running, module, log, report, reportAt, lastStats, noLists, version, cpuOpt);
+    }
+
+    /// <summary>Cull hidden distant trees, from its last line that says on or off (tree_cull.h LeverStatus and Latch,
+    /// diag.inc TreeTick), or null when it runs, waits or was switched off.</summary>
+    private static string? TreeCullWarning(IReadOnlyList<string> lines)
+    {
+        const string name = "Cull hidden distant trees", rest = " DCS draws those trees as usual.";
+        static string? Value(string line) =>
+            line.IndexOf("tree cull status: ", StringComparison.Ordinal) is >= 0 and var status ? line[(status + 18)..]
+            : line.IndexOf("tree cull: ", StringComparison.Ordinal) is >= 0 and var at && line[(at + 11)..] is var said
+                && (said.StartsWith("OFF ", StringComparison.Ordinal) || said.StartsWith("a fault", StringComparison.Ordinal) || said.StartsWith("not started: ", StringComparison.Ordinal)
+                    || said.StartsWith("lever o", StringComparison.Ordinal)) ? said : null;
+        if (lines.Select(Value).LastOrDefault(v => v is not null) is not { } last) return null;
+        if (last.StartsWith("not started: ", StringComparison.Ordinal)) return $"{name} did not start: {SafetyChecksFailed}.{rest}";
+        if (last.StartsWith("OFF", StringComparison.Ordinal) || last.StartsWith("a fault", StringComparison.Ordinal))
+            return $"{name} turned itself off: {(last.Contains("fault", StringComparison.Ordinal) || last.Contains("another image", StringComparison.Ordinal) ? CaughtProblem : SafetyChecksFailed)}.{rest}";
+        // Said while it still settles, or of one stretch of the flight: the next line can be "culling".
+        if (!last.StartsWith("NOT CULLING: ", StringComparison.Ordinal) || last.Contains("has not settled", StringComparison.Ordinal) || last.Contains("though a pair is proven", StringComparison.Ordinal)) return null;
+        return $"{name} leaves nothing out: DCS draws the trees in a way it doesn't recognise.";
+    }
+
+    /// <summary>Leave out empty terrain items, from its last on, off or not-started line (empty_item_lever.h), or null when
+    /// it runs, was switched off, or waits for a mission: at DCS's menu the terrain is not loaded, and the module then
+    /// also says that DCS's classes are not where it knows them (empty_item_skip.h Classes).</summary>
+    private static string? EmptyItemsWarning(IReadOnlyList<string> lines)
+    {
+        const string name = "Leave out empty terrain items", prefix = "empty items lever: ", rest = " DCS draws them as usual.";
+        var last = lines.Select(l => l.IndexOf(prefix, StringComparison.Ordinal) is >= 0 and var at ? l[(at + prefix.Length)..].Trim() : "")
+            .LastOrDefault(v => v.StartsWith("on,", StringComparison.Ordinal) || v == "off" || v.StartsWith("off: ", StringComparison.Ordinal) || v.StartsWith("not started: ", StringComparison.Ordinal));
+        if (last is null || last == "off" || last.StartsWith("on,", StringComparison.Ordinal)) return null;
+        if (last.Contains("ended for this session", StringComparison.Ordinal) || last.Contains("ended in this session", StringComparison.Ordinal)) return $"{name} turned itself off: {CaughtProblem}.{rest}";
+        if (new[] { "unloaded", "not loaded", "being unloaded", "classes are not where", "DCS is closing" }.Any(w => last.Contains(w, StringComparison.Ordinal))) return null;
+        return $"{name} did not start: {(last.Contains(" is off (", StringComparison.Ordinal) || last.Contains(" is on", StringComparison.Ordinal) ? "another engine setting is in its way" : SafetyChecksFailed)}.{rest}";
     }
 
     /// <summary>The parts with a status line (chain_fast.h, shader_fast.h, early_shaders.h, w1_water.h, vb_spread.h, bb_pack.h, asub_grid.h Status), as the
@@ -273,6 +308,7 @@ public static class EngineOptimizations
 
     /// <summary>The reason said when the module's line names none (GitHub #67: the fallback).</summary>
     internal const string SafetyChecksFailed = "one of its safety checks failed";
+    private const string CaughtProblem = "it caught a problem while running and stopped";
 
     /// <summary>Why a part turned itself off, in plain words, from its refusal lines in the module log (GitHub #67): the
     /// last line that names a reason; else, when the module's relocation missed a location in a DLL that is not the
@@ -305,7 +341,7 @@ public static class EngineOptimizations
                 "build mismatch", "unknown build", "unverified", "another build", "not the proven one"))
             return BuildNotRecognised;
         if (Any("no memory", "out of memory", "could not allocate", "allocation failed")) return "there wasn't enough memory for it";
-        if (Word("access violation|faults?|faulted|exceptions?|latched|mismatch|mismatched|mismatches|differs|differed")) return "it caught a problem while running and stopped";
+        if (Word("access violation|faults?|faulted|exceptions?|latched|mismatch|mismatched|mismatches|differs|differed")) return CaughtProblem;
         if (Any("could not", "not hooked", "hook unavailable", "not found", "not matched", "not safe", "checks incomplete", "not granted"))
             return "a check on DCS's code failed";
         if (Any("not installed")) return "a part it needs is off";

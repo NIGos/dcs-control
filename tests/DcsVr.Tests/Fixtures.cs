@@ -38,6 +38,8 @@ sealed class FakeDisplays : IDisplayModes
 {
     public SavedDisplayMode Mode = new(3840, 2160, 144, 32, 0, 0);
     public bool Refuse, RefuseExact;
+    /// <summary>A display with TV timings: 60 Hz is accepted, and Windows then reports 59.</summary>
+    public bool Tv;
     public int Sets, Resets;
     private readonly SavedDisplayMode _saved = new(3840, 2160, 144, 32, 0, 0);
     public string? PrimaryDevice() => @"\\.\DISPLAY1";
@@ -47,7 +49,7 @@ sealed class FakeDisplays : IDisplayModes
     public bool Set(string device, SavedDisplayMode mode)
     {
         if (Refuse || RefuseExact && mode == _saved) return false;
-        Sets++; Mode = mode; return true;
+        Sets++; Mode = Tv && mode.Refresh == 60 ? mode with { Refresh = 59 } : mode; return true;
     }
     public bool Reset(string device) { if (Refuse) return false; Resets++; Mode = _saved; return true; }
 }

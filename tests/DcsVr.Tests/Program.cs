@@ -786,6 +786,35 @@ TestAlone("Setup: a setup file without its package says it is damaged; only the 
     Refused("a directory inside its package, with no memory left for it", Packed("nomemory", 62L << 20, 60u << 20, 0, 48L << 20), true);
     Require(!Directory.Exists(Path.Combine(folder, "never")), "nothing was installed");
 });
+Test("Setup: after a failed install it says the version before is unchanged only when the rollback worked", () =>
+{
+    var stub = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
+    if (!File.Exists(stub) || File.GetLastWriteTimeUtc(stub) < File.GetLastWriteTimeUtc(Path.Combine(workspace, "native", "setup", "setup.cpp")))
+    { Skip("the setup is not built from this setup.cpp (scripts/build-setup.ps1)"); return; }
+    var folder = Path.Combine(root, "setup-rollback"); var temp = Path.Combine(folder, "temp"); Directory.CreateDirectory(temp); var log = Path.Combine(temp, "DcsControl-Setup.log");
+    const string Unchanged = "The installation was rolled back: the version you had, if any, is unchanged.", Mixed = "Files of two versions may be mixed now. Run the setup again to put that right.";
+    // The program's own words for a rollback that failed (their source lines), then one that worked.
+    var transactions = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/Transactions.cs")); var installer = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/ApplicationInstaller.cs"));
+    Require(transactions.Contains("and automatic rollback also failed (") && transactions.Contains("and rollback left files changed by another program.") && installer.Contains("The interrupted application update could not be rolled back"), "the program's words");
+    foreach (var (name, line, failed) in new[] { ("also", "Apply failed (disk) and automatic rollback also failed (locked). Restore transaction 0 from Recovery.", true),
+                 ("changed", "Apply failed (disk) and rollback left files changed by another program. Restore transaction 0 from Recovery.", true),
+                 ("earlier", "The interrupted application update could not be rolled back (app.bin). Close DCS Control and anything using its folder.", true), ("fine", "There is not enough space on the disk.", false) })
+    {
+        // A package whose installer script only fails with that line, behind the setup's own trailer.
+        var release = Path.Combine(folder, name, "DcsControl"); Directory.CreateDirectory(Path.Combine(release, "files", "scripts"));
+        File.WriteAllText(Path.Combine(release, "release-manifest.json"), "{}"); File.WriteAllText(Path.Combine(release, "files", "scripts", "installer.ps1"), "Write-Output '" + line + "'\r\nexit 1\r\n");
+        var zip = Path.Combine(folder, name + ".zip"); File.Delete(zip); System.IO.Compression.ZipFile.CreateFromDirectory(Path.Combine(folder, name), zip);
+        var package = File.ReadAllBytes(zip); var program = File.ReadAllBytes(stub); var exe = Path.Combine(folder, name + ".exe");
+        File.WriteAllBytes(exe, [.. program, .. package, .. System.Security.Cryptography.SHA256.HashData(package), .. BitConverter.GetBytes((ulong)program.Length), .. BitConverter.GetBytes((ulong)package.Length), .. Encoding.ASCII.GetBytes("DCSCSFX1")]);
+        File.Delete(log);
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true }; start.Environment["TMP"] = temp; start.Environment["TEMP"] = temp;
+        foreach (var argument in new[] { "--quiet", "--no-launch", "--skip-prerequisites", "--destination", Path.Combine(folder, "never"), "--start-menu", temp, "--desktop", temp, "--uninstall-key", @"HKCU:\Software\DcsControlTests\none" }) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!; if (!process.WaitForExit(120000)) { process.Kill(true); throw new Exception("the setup timed out"); }
+        var text = File.Exists(log) ? File.ReadAllText(log) : "no setup log";
+        if (!text.Contains(line) && text.Contains("run the setup again")) { Skip("DCS or DCS Control runs on this PC, so the setup stops first"); return; }
+        Require(process.ExitCode == 1 && text.Contains(line) && text.Contains(Unchanged) == !failed && text.Contains(Mixed) == failed, name + ": " + text);
+    }
+});
 Test("Setup: deleting the settings needs Back to stock first; DCS's updater and server matter only when DCS is restored", () =>
 {
     var setup = File.ReadAllText(Path.Combine(workspace, "native", "setup", "setup.cpp")).Replace("\r\n", "\n");
@@ -3423,6 +3452,26 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
             Require(checks.Any(c => c.Id == "vectorxr-quad" && c.State == CheckState.Pass) == quad && !checks.Any(c => c.Id == "vectorxr-modules"), "Checks says who does quad views");
         }
         var on = Make("own-qv/vxr/settings-on.json", VxrSettings(true)); VectorXr.ConfigPathProvider = () => on;
+        // Ultraleap registered in Windows would load above VectorXR's Quadviews, as it did above Quad Views (GitHub #20): it goes
+        // directly below VectorXR, and stays above OFXR (#35).
+        const string Hands = "XR_APILAYER_ULTRALEAP_hand_tracking";
+        var handsDll = Make("own-qv/ultraleap/layer.dll", "fixture");
+        var handsManifest = Make("own-qv/ultraleap/hands.json", File.ReadAllText(vxrManifest).Replace(VectorXr.LayerName, Hands).Replace(VectorXr.DisableVariable, "DISABLE_" + Hands));
+        var handsInventory = bothInventory with { Layers = [.. bothInventory.Layers, new("HKLM", handsManifest, true, Hands, handsDll, true)] };
+        ApplyPlan WithHands(VrProfile p, string name) => planner.Build(p, handsInventory, Path.Combine(root, "own-qv/managed-vxrhands-" + name));
+        var hands = WithHands(vxrProfile, "plain");
+        Require(Chain(hands) == VectorXr.LayerName + ";" + Hands && hands.LaunchEnvironment.GetValueOrDefault("DISABLE_" + Hands) == "1", "below VectorXR: " + Chain(hands));
+        Require(hands.Files.Any(f => f.Path.EndsWith("hand-tracking.json")), "its manifest");
+        var handsFg = WithHands(vxrProfile with { FrameGen = FrameGeneration.Nvidia }, "fg");
+        Require(Chain(handsFg) == VectorXr.LayerName + ";" + Hands + ";XR_APILAYER_XRFrameBridge_diagnostic" && handsFg.LaunchEnvironment.GetValueOrDefault("DISABLE_" + Hands) == "1", "frame generation: above OFXR: " + Chain(handsFg));
+        Require(DeploymentPlanner.RegisteredLayersLoaded(vxrProfile, handsInventory).Contains(Hands), "turning it on or off in Windows applies the profile again");
+        Require(OtherLayers.AddOns(vxrProfile, handsInventory).Single(l => l.Name == Hands).Note.StartsWith("Loaded below Quad Views"), "VR add-ons page");
+        // VectorXR for its head rotation only: Ultraleap loads as before.
+        var offConfig = Make("own-qv/vxr/settings-hands-off.json", VxrSettings(false)); VectorXr.ConfigPathProvider = () => offConfig;
+        var noOwn = handsInventory with { Layers = [.. handsInventory.Layers.Where(l => l.Name != DeploymentPlanner.QuadViewsLayerName)] };
+        var rotation = planner.Build(vxrProfile, noOwn, Path.Combine(root, "own-qv/managed-vxrhands-rotation"));
+        Require(Chain(rotation) == VectorXr.LayerName && !rotation.LaunchEnvironment.ContainsKey("DISABLE_" + Hands), "head rotation only: " + Chain(rotation));
+        VectorXr.ConfigPathProvider = () => on;
         var offOptions = Make("own-qv/vxr/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = false,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
         var turnedOn = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(vxrProfile, bothInventory with { OptionsPath = offOptions }, Path.Combine(root, "own-qv/managed-vxrquad-option"));
         Require(turnedOn.Files.SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "true"), "an option left off by 0.7.6 or 0.7.7 is turned on");
@@ -3941,6 +3990,13 @@ Test("Diagnostics and Last flight report DLSS 5 stopped by NVIDIA's runtime, wit
     }
     // A stop in an earlier session does not count for the last one.
     Require(Diagnostics.DiagnoseDlssFocus([start, stopped, start, init, accepted]).State == "applied");
+    // DLSS 5 never started (Last flight says failed for the same lines): the focus views were found all the same.
+    foreach (var line in new[] { "22:29:31.000 [T1] DLSS-NR Init_Ext failed result=0xBAD00002", "22:29:31.000 [T1] DLSS-NR feature 18 creation failed result=0xBAD00005" })
+    {
+        var never = Diagnostics.DiagnoseDlssFocus([start, line, accepted]);
+        Require(never is { State: "failed", Reason: "dlss-nr-failed", Accepted: 1 } && !never.Summary.Contains("Applied") && never.Evidence[0] == line, never.State + ": " + never.Summary);
+        Require(Diagnostics.DiagnoseDlssFocus([start, line, start, init, accepted]).State == "applied", "an earlier session's failure does not count");
+    }
     var flight = LastFlight.ParseCheeky([start, init, failed, stopped], []);
     Require(flight is { State: "failed", Error: { } error } && error.StartsWith("DLSS-NR feature 18 evaluation failed") && error.Contains("The selected file is not the DLSS 5 runtime."), flight.Error ?? "");
     Require(LastFlight.ParseCheeky(["16:00:00.000 [T1] DLSS-NR feature creation failed error=-1160773628"], []).Error is { } plain && !plain.Contains("not the DLSS 5 runtime"), "Other failures keep their own text");
@@ -4433,6 +4489,62 @@ Test("Launch in 2D starts DCS with the pilot's own window, frame cap and vertica
     // A 2D start, then Back to stock DCS: the pilot's own values, VR.enable off again.
     service.PrepareMonitorStart();
     Require(service.RestoreOriginals().Complete && Get("graphics.width") == "2560" && Get("graphics.fullScreen") == "true" && Get("graphics.sync") == "true" && Get("VR.enable") == "false" && Get("miscellaneous.launcher") == "true", File.ReadAllText(options));
+});
+// Launch in 2D, then the pilot changes DCS's window, frame limit and V-sync there: the new values are the pilot's own.
+(ControlService Service, InventorySnapshot Inventory, string Options, Func<string, string?> Get, Action<string, string> Set) MonitorChanges(string name, string graphics)
+{
+    var prefix = "launch-2d-changes/" + name;
+    var exe = Make(prefix + "/bin/DCS.exe", "Never execute this fixture"); var options = Make(prefix + "/options.lua", "options = { VR = {enable=false}, graphics = { " + graphics + " Upscaling=\"DLSS\", }, miscellaneous = { launcher=true, }, }");
+    var runtime = Make(prefix + "/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make(prefix + "/runtime.dll", "Never load this fixture");
+    var service = new ControlService(root, Path.Combine(root, prefix, "state")); var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime };
+    service.Apply(service.Preview(new VrProfile { SmallDcsWindow = true, DisableDcsVSync = true }, inventory));
+    return (service, inventory, options, key => new LuaOptions(File.ReadAllText(options)).Get(key.Split('.')), (key, raw) => AtomicFile.WriteText(options, new LuaOptions(File.ReadAllText(options)).SetLiteral(key.Split('.'), raw)));
+}
+const string MonitorGraphics = "width=2560, height=1440, fullScreen=true, aspect=1.7777777777778, sync=true, maxFPS=144,";
+Test("Launch in 2D: the window, frame limit and V-sync the pilot sets in DCS come back at the next Launch in 2D and with Back to stock DCS", () =>
+{
+    var (service, inventory, options, get, set) = MonitorChanges("kept", MonitorGraphics);
+    void PilotsValues(string when) => Require(get("graphics.width") == "1920" && get("graphics.height") == "1080" && get("graphics.maxFPS") == "100" && get("graphics.sync") == "false" && get("graphics.fullScreen") == "true", when + ": " + File.ReadAllText(options));
+    service.PrepareMonitorStart();
+    // V-sync off is also what the profile writes: it is the pilot's all the same, the 2D start had put it on.
+    set("graphics.width", "1920"); set("graphics.height", "1080"); set("graphics.maxFPS", "100"); set("graphics.sync", "false");
+    // A launch refused because DCS still runs changes nothing and forgets nothing.
+    var previous = DcsProcess.Provider; DcsProcess.Provider = () => [new(4242, inventory.DcsExecutable!)];
+    try { Throws<InvalidOperationException>(() => service.SyncApplied(null, inventory)); } finally { DcsProcess.Provider = previous; }
+    PilotsValues("DCS runs");
+    Require(service.SyncApplied(null, inventory).Kind == LaunchSyncKind.SettingsRealigned && get("graphics.width") == "1280" && get("graphics.sync") == "false", "the headset flight has the profile's values: " + File.ReadAllText(options));
+    Require(service.SyncApplied(null, inventory).Kind == LaunchSyncKind.Unchanged);
+    service.PrepareMonitorStart();
+    PilotsValues("the next Launch in 2D");
+    service.SyncApplied(null, inventory);
+    Require(service.RestoreOriginals().Complete, "restored"); PilotsValues("Back to stock DCS");
+    Require(get("VR.enable") == "false" && get("miscellaneous.launcher") == "true" && Directory.GetFiles(service.Originals.Directory, "*.flag").Length == 0, "the rest is stock: " + File.ReadAllText(options));
+});
+Test("Launch in 2D: the pilot's changes are also kept when the profile changed before the next launch, and by Back to stock DCS right after the flight", () =>
+{
+    var (service, inventory, options, get, set) = MonitorChanges("draft", MonitorGraphics);
+    service.PrepareMonitorStart(); set("graphics.width", "1920"); set("graphics.maxFPS", "100");
+    Require(service.SyncApplied(service.ReadAppliedProfile()!.Profile with { DepthBoost = false, DisableDcsVSync = false }, inventory).Kind == LaunchSyncKind.Applied && get("graphics.width") == "1280", File.ReadAllText(options));
+    service.PrepareMonitorStart();
+    Require(get("graphics.width") == "1920" && get("graphics.maxFPS") == "100" && get("graphics.sync") == "true", "the next Launch in 2D: " + File.ReadAllText(options));
+    // V-sync is not the profile's any more. Windowed is the profile's value too: chosen in 2D, it is the pilot's.
+    set("graphics.fullScreen", "false");
+    Require(service.RestoreOriginals().Complete && get("graphics.width") == "1920" && get("graphics.fullScreen") == "false", "Back to stock DCS: " + File.ReadAllText(options));
+    // A new profile after that: nothing of the old flight is left to be taken for the pilot's.
+    service.SyncApplied(new VrProfile { SmallDcsWindow = true, DisableDcsVSync = true }, inventory); service.SyncApplied(null, inventory);
+    Require(service.Originals.RecordedSettings(options)!["graphics.width"] == "1920", "the record");
+});
+Test("Launch in 2D: a change is kept also when the pilot's values were the profile's and nothing had to be set", () =>
+{
+    var (service, inventory, options, get, set) = MonitorChanges("same", MonitorGraphics);
+    var installed = ControlService.MonitorSettings.ToDictionary(k => k, get);
+    service.PrepareMonitorStart(); foreach (var (key, value) in installed) set(key, value!);
+    service.SyncApplied(null, inventory);
+    Require(service.PrepareMonitorStart().Count == 0, "nothing to set");
+    set("graphics.width", "1920"); set("graphics.height", "1080");
+    service.SyncApplied(null, inventory); Require(get("graphics.width") == "1280");
+    service.PrepareMonitorStart();
+    Require(get("graphics.width") == "1920" && get("graphics.height") == "1080", File.ReadAllText(options));
 });
 Test("Build identity: the commit is in the informational version, the package's record and its files are checked, the CPU optimizations' crate has the product version", () =>
 {
@@ -6044,6 +6156,40 @@ Test("Start profile: the applied profile, the draft, and the one-time update of 
     Require(StartProfile.Choose(applied, exe, lua, Draft(applied), null) is { Status: StartProfile.AppliedStatus } s5 && s5.Profile == applied, "a draft equal to the applied profile: the applied one");
     Require(StartProfile.Choose(null, null, null, Draft(on, null), null) is { Dcs: null, Status: "Your last draft is back. Launch DCS applies it." }, "no applied profile: the draft");
 });
+Test("A start without a usable draft shows the active preset, and the first edit never writes the applied profile over it", () =>
+{
+    var applied = new VrProfile { QuadSharpening = 0.2 }; var night = new VrProfile { QuadSharpening = 0.7, ColorFixSaturation = 1.4 };
+    const string exe = @"C:\DCS\bin\DCS.exe", lua = @"C:\SG\Config\options.lua";
+    foreach (var (name, broken) in new[] { ("broken", true), ("missing", false) })
+    {
+        var state = Path.Combine(root, "start-draft", name); var drafts = new DraftStore(state); var presets = new PresetStore(state);
+        AtomicFile.WriteText(presets.PathOf("Night"), JsonData.Serialize(night)); presets.SetActive("Night");
+        if (broken) File.WriteAllText(drafts.Path, "{ \"profile\": { \"aSettingOfANewerVersion\": 1 } }");
+        var log = new List<string>();
+        var start = StartProfile.Choose(applied, exe, lua, drafts.AtStart(presets, exe, lua, log.Add, out var from, out var held), null)!;
+        // The pilot changes one setting of what is on screen.
+        Require(drafts.SaveEdit(presets, held, start.Profile with { QuadSharpening = 0.5 }, start.Dcs, start.Options) == "Night" && from == "Night", name + ": the preset is still the one edits go into");
+        var now = JsonData.Deserialize<VrProfile>(File.ReadAllText(presets.PathOf("Night")));
+        Require(ControlService.SameDraft(now, ProfileValidation.ResolveFeatures(night) with { QuadSharpening = 0.5 }), name + ": the preset with that one change: " + string.Join(", ", ControlService.ChangedSettings(now, night)));
+        Require(start.Dcs == exe && start.Options == lua && log.Any(l => l.Contains("Night")), string.Join(" / ", log));
+    }
+    // The preset cannot be read either: its file stays as it is, and it is no longer active.
+    foreach (var locked in new[] { false, true })
+    {
+        var state = Path.Combine(root, "start-draft", locked ? "locked" : "unreadable"); var drafts = new DraftStore(state); var presets = new PresetStore(state);
+        AtomicFile.WriteText(presets.PathOf("Night"), "{ \"aSettingOfANewerVersion\": 1 }"); presets.SetActive("Night");
+        bool held; SavedDraft? draft; string? from;
+        // Locked: active.txt cannot be removed now, so the preset stays named there; edits keep out of it in this session.
+        using (locked ? new FileStream(Path.Combine(presets.Root, "active.txt"), FileMode.Open, FileAccess.Read, FileShare.Read) : null) draft = drafts.AtStart(presets, exe, lua, null, out from, out held);
+        Require(draft is null && from is null && held == locked && (presets.Active is null) == !locked, "the start: " + locked);
+        Require(drafts.SaveEdit(presets, held, applied, exe, lua) is null && File.ReadAllText(presets.PathOf("Night")) == "{ \"aSettingOfANewerVersion\": 1 }", "the preset's bytes: " + locked);
+        Require(drafts.Load()!.Profile.QuadSharpening == 0.2, "the edit is the draft");
+    }
+    // A usable draft, or no preset at all: as before.
+    var plain = Path.Combine(root, "start-draft", "plain"); var store = new DraftStore(plain); var none = new PresetStore(plain);
+    Require(store.AtStart(none, exe, lua, null, out _, out var free) is null && !free && !Directory.Exists(none.Root), "nothing saved");
+    store.Save(night, exe, lua); Require(store.AtStart(none, null, null, null, out var no, out _)!.Dcs == exe && no is null, "the draft");
+});
 Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, the applied profile) get Skip unused effects on and both eyes in parallel off once; DLSS auto exposure keeps what they wrote", () =>
 {
     // DLSS auto exposure: on by default again (pilot, 2026-12-06); the trial's dlss-auto-exposure-off update is retired, so
@@ -6552,6 +6698,20 @@ Test("Journals older than the consolidated baseline (pruning cut short, or an in
         Entries = [.. second.Entries.Select(e => e with { PreviousSha256 = new string('0', 64), BackupFile = "0000.backup" })] };
     Directory.CreateDirectory(Path.Combine(store.StateDirectory, stale.Id)); AtomicFile.WriteText(Path.Combine(store.StateDirectory, stale.Id, "journal.json"), JsonData.Serialize(stale));
     Require(installer.Uninstall().Complete && !File.Exists(Path.Combine(target, "app.bin")) && !File.Exists(Path.Combine(target, "readme.txt")), "Uninstall ignores it and removes every file");
+});
+Test("A PC clock that was set back between two installs: the newer install counts, later updates and uninstall work", () =>
+{
+    var target = Path.Combine(root, "app-install/clock"); var installer = new ApplicationInstaller(target); var store = installer.Transactions;
+    var first = installer.Install(ReleaseFixture("clock-v1", "1", "first"));
+    store.Replace(first with { CreatedAt = DateTimeOffset.UtcNow.AddYears(1) }); // installed while the clock was a year ahead
+    installer.Install(ReleaseFixture("clock-v2", "2", "second"));
+    Require(store.List().Single() is { Consolidated: true } record && record.Id != first.Id, "the record is the second install's");
+    installer.Install(ReleaseFixture("clock-v3", "3", "third")); Require(File.ReadAllText(Path.Combine(target, "app.bin")) == "third", "a third version installs");
+    // An update cut short is still seen (the app's question at start), and the next one rolls it back first.
+    var cut = store.List().Single(); var unfinished = false;
+    installer.Install(ReleaseFixture("clock-v4", "4", "fourth"), i => { if (i == 0) unfinished = new ApplicationInstaller(target).Unfinished(); });
+    Require(unfinished && cut.CreatedAt > DateTimeOffset.UtcNow.AddDays(300), "an update under way is seen");
+    Require(installer.Uninstall().Complete && !File.Exists(Path.Combine(target, "app.bin")), "uninstall removes it");
 });
 Test("An update cut short after a consolidated baseline rolls back to that version", () =>
 {
@@ -7414,7 +7574,28 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("asub grid status: on", null, false),
         ("asub grid status: disabled", null, false),
         ("asub grid status: off (safety: a fault in its hooks; DCS's own grid from now on)", "Faster object culling turned itself off", false),
-        ("asub grid status: off (safety: an exactness check differed from DCS's own grid; DCS's own grid from now on)", "Faster object culling turned itself off", false)];
+        ("asub grid status: off (safety: an exactness check differed from DCS's own grid; DCS's own grid from now on)", "Faster object culling turned itself off", false),
+        // tree_cull.h LeverStatus and Latch, diag.inc TreeTick: Cull hidden distant trees.
+        ("tree cull status: culling", null, false),
+        ("tree cull status: waiting: the GPU does not limit", null, false),
+        ("tree cull status: NOT CULLING YET: no pair of pixel shader and input layout is proven", null, false),
+        ("tree cull status: NOT CULLING: the packing has not settled which shader DCS draws some trees with, DCS draws those itself", null, false),
+        ("tree cull: lever off", null, false),
+        ("tree cull: OFF for this session, the packed trees go on: a culled batch drew another image than the packed one", "Cull hidden distant trees turned itself off", false),
+        ("tree cull status: OFF for this session: a culled batch drew another image than the packed one", "Cull hidden distant trees turned itself off", false),
+        ("tree cull status: NOT CULLING: DCS draws the trees in a state that the cull does not expect", "Cull hidden distant trees leaves nothing out", false),
+        ("tree cull: a fault: off for this session", "Cull hidden distant trees turned itself off", false),
+        ("tree cull: not started: no shader compiler", "Cull hidden distant trees did not start", false),
+        // empty_item_lever.h Tick and Off: Leave out empty terrain items. At DCS's menu the terrain is not loaded: normal.
+        ("empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000", null, false),
+        ("empty items lever: off", null, false),
+        ("empty items lever: off: DCS unloaded the terrain (the mission was left); in again with the next one", null, false),
+        ("empty items lever: not started: edterrainGraphics41.dll not loaded", null, false),
+        ("empty items lever: off: ended for this session (the line KILLED says why)", "Leave out empty terrain items turned itself off", false),
+        ("empty items lever: not started: it was ended in this session", "Leave out empty terrain items turned itself off", false),
+        ("empty items lever: not started: a material is another class", "Leave out empty terrain items did not start", false),
+        // The last line counts.
+        ("empty items lever: not started: a material is another class\n17:05:01.000 empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000", null, false)];
     foreach (var (line, warning, version) in lines)
     {
         File.WriteAllText(log, fixture + "17:05:00.000 " + line + "\n");
@@ -8962,6 +9143,16 @@ Test("Free VRAM closes only listed programs, never DCS, its ancestors, launchers
     Require(!ProfileValidation.Validate(new VrProfile { FreeVramApps = ["steam"] }).Any(i => i.Code.StartsWith("boost")), "the list is checked only when the feature is on");
     Require(new VrProfile { FreeVram = true }.UsesBoostHelper && new VrProfile { LowerMonitor = true }.UsesBoostHelper && !new VrProfile { SmallDcsWindow = true }.UsesBoostHelper && !new VrProfile().UsesBoostHelper);
 });
+Test("Lower the monitor: a display that reports 59 Hz after 60 was set gets its mode back", () =>
+{
+    var displays = new FakeDisplays { Tv = true }; var original = displays.Mode; var marker = Path.Combine(root, "display-tv", "marker.json"); Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+    var session = new FlightDisplay(displays, marker);
+    session.Apply(new(1920, 1080, 60)); Require(displays.Mode.Refresh == 59 && displays.Mode != original);
+    var back = session.Restore(); Require(displays.Mode == original && !File.Exists(marker), "after the flight: " + back);
+    // The helper was ended: the next start puts it back from the marker.
+    new FlightDisplay(displays, marker).Apply(new(1920, 1080, 60));
+    back = FlightDisplay.RestoreLeftover(displays, marker); Require(displays.Mode == original && !File.Exists(marker), "from the marker: " + back);
+});
 Test("What Boost will do shows each program's approximate VRAM and the total it would free", () =>
 {
     var memory = new Dictionary<int, long> { [10] = 1200L << 20, [11] = 180L << 20, [20] = 120L << 20, [30] = 250L << 20, [100] = 9000L << 20, [60] = 4000L << 20 };
@@ -9377,6 +9568,54 @@ Test("Release signatures: ECDSA P-256 over SHA-256 in IEEE P1363 form, a changed
     Throws<InvalidDataException>(() => Updates.ParseSignature(Encoding.ASCII.GetBytes("not base64!")));
     Throws<InvalidDataException>(() => Updates.ParseSignature(Encoding.ASCII.GetBytes(Convert.ToBase64String(new byte[70]))));
 });
+Test("An update blocked on this PC (GitHub #83): what may have blocked it, where to get it, and the installed version stays", () =>
+{
+    using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    byte[] Sign(byte[] data) => Encoding.ASCII.GetBytes(Convert.ToBase64String(key.SignData(data, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
+    var setup = Encoding.UTF8.GetBytes("MZ setup fixture"); var update = Updates.Select(ReleaseList(GitHubRelease("v0.5.7-preview")), "0.5.6-preview")! with { SetupBytes = setup.Length };
+    var handler = new UrlFixtureHandler(new() { [update.SetupUrl!] = setup, [update.SignatureUrl!] = Sign(setup) }); var downloads = Path.Combine(root, "updates/blocked");
+    var updates = new Updates(Path.Combine(root, "updates/blocked-state"), handler, currentVersion: "0.5.6-preview", publicKeyPem: key.ExportSubjectPublicKeyInfoPem(), downloadRoot: downloads);
+    void Says(Exception e, string what) => Require(e is IOException && e.Message.Contains("antivirus") && e.Message.Contains("GitHub") && e.Message.Contains("installed version stays")
+        && !System.Text.RegularExpressions.Regex.IsMatch(e.Message, "turn off|disable|exclu", System.Text.RegularExpressions.RegexOptions.IgnoreCase), what + ": " + e.GetType().Name + ": " + e.Message);
+    Exception Error(Action action) { try { action(); } catch (Exception e) { return e is AggregateException { InnerException: { } inner } ? inner : e; } throw new Exception("no error"); }
+    // Downloaded, then the file cannot be put in place.
+    var target = Path.Combine(downloads, "0.5.7-preview", update.SetupName!); Directory.CreateDirectory(target);
+    Says(Error(() => updates.Download(update).Wait()), "after the download"); Directory.Delete(target);
+    var path = updates.Download(update).Result;
+    using (updates.HoldVerified(path, "changed")) { }
+    // Held by a scan: not a wrong signature. Gone: blocked too. Really changed: said as such.
+    using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) Says(Error(() => updates.HoldVerified(path, "changed").Dispose()), "unreadable");
+    File.WriteAllBytes(path, [.. setup, 0]); Require(Error(() => updates.HoldVerified(path, "changed").Dispose()) is InvalidDataException { Message: "changed" }, "changed");
+    File.Delete(path); Says(Error(() => updates.HoldVerified(path, "changed").Dispose()), "removed");
+    // The setup does not start, or ends at once instead of waiting for the app.
+    System.Diagnostics.Process? Run(string file, params string[] arguments) { var start = new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true }; foreach (var a in arguments) start.ArgumentList.Add(a); return System.Diagnostics.Process.Start(start); }
+    var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+    Says(Error(() => Updates.StartSetup(() => Run(path), TimeSpan.FromSeconds(1)).Wait()), "not started");
+    Says(Error(() => Updates.StartSetup(() => Run(cmd, "/c", "exit 5"), TimeSpan.FromSeconds(20)).Wait()), "ended at once");
+    System.Diagnostics.Process? waiting = null;
+    try { Updates.StartSetup(() => { waiting = Run(cmd, "/k"); return System.Diagnostics.Process.GetProcessById(waiting!.Id); }, TimeSpan.FromMilliseconds(300)).Wait(); Require(!waiting!.HasExited, "a setup that waits goes on"); }
+    finally { waiting?.Kill(); waiting?.Dispose(); }
+});
+Test("Installer script: a WebView2 key without its version value means not installed, and never stops the setup", () =>
+{
+    var script = File.ReadAllText(Path.Combine(workspace, "scripts", "installer.ps1")).Replace("\r\n", "\n");
+    var from = script.IndexOf("function Get-WebViewVersion {", StringComparison.Ordinal); var function = script[from..(script.IndexOf("\n}\n", from, StringComparison.Ordinal) + 3)];
+    // Never the PC's own WebView2 keys: folders stand in for them (an item without a "pv" value, and no item at all).
+    var empty = Path.Combine(root, "webview-key"); Directory.CreateDirectory(empty);
+    var keys = System.Text.RegularExpressions.Regex.Matches(function, "'HK(LM|CU):[^']+'"); Require(keys.Count == 2, "two keys");
+    var scratch = function.Replace(keys[0].Value, "'" + empty + "'").Replace(keys[1].Value, "'" + Path.Combine(root, "no-webview-key") + "'"); Require(!scratch.Contains("HKLM:") && !scratch.Contains("HKCU:"), "no registry key");
+    string Run(string before)
+    {
+        var file = Path.Combine(root, "webview.ps1"); File.WriteAllText(file, "$ErrorActionPreference = 'Stop'\n" + before + scratch + "$found = Get-WebViewVersion\nWrite-Output \"found:$found.\"\n");
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file }) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!; var error = process.StandardError.ReadToEndAsync(); var output = process.StandardOutput.ReadToEnd(); process.WaitForExit();
+        return (output + error.Result).Trim();
+    }
+    Require(Run("") == "found:.", Run(""));
+    // A version is still found.
+    Require(Run("function Get-ItemProperty { param($LiteralPath, $ErrorAction) [pscustomobject]@{ pv = '120.0.2210.91' } }\n") == "found:120.0.2210.91.", "the version");
+});
 Test("The embedded release key is an ECDSA P-256 public key (and no private key)", () =>
 {
     using var key = System.Security.Cryptography.ECDsa.Create(); key.ImportFromPem(Updates.PublicKeyPem);
@@ -9536,7 +9775,7 @@ Test("Code review 2026-12-11: Undo leaves the active preset, close saves the las
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var layer = File.ReadAllText(Path.Combine(workspace, "native/pupil_shift/pupil_shift_layer.cpp"));
     // 05: detach is applied under the draft lock, before the draft and the active preset are written.
-    var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); Drafts.Save(draft,", StringComparison.Ordinal);
+    var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); preset = Drafts.SaveEdit(presets, _presetHeld, draft,", StringComparison.Ordinal);
     Require(saveLock > 0 && bridge.LastIndexOf("lock (_draftLock)", saveLock, StringComparison.Ordinal) > bridge.LastIndexOf("private string? SaveDraftRequest", saveLock, StringComparison.Ordinal), "saveDraft detaches the active preset under _draftLock");
     Require(app.Contains("request('saveDraft', detach ? {...d, detach:true} : d)", StringComparison.Ordinal) && app.Contains("const preset = state.presets?.active; draftDetach = preset || null;", StringComparison.Ordinal), "Undo changes sends its save with detach (naming the preset it left)");
     // 02: the first close asks the page to save; the window can always close (the page's own close or the fallback).
@@ -10405,6 +10644,16 @@ Test("Programs Free VRAM closed are reopened once after a helper that was ended"
     Require(done is { Count: 1 } && !done[0].Contains("--minimized") && !File.Exists(path), "logged without arguments; the record is gone");
     Require(BoostRuntime.ReopenClosedFile(path, _ => throw new Exception("started twice")) is null, "once only");
     Require(BoostRuntime.ClosedPath(root) == Path.Combine(root, "boost", "closed.json"));
+});
+Test("Pause the desktop Tobii: a service that takes longer to stop is started again after the flight; one that refused is not", () =>
+{
+    // Fixture services only: "slow" stays STOP_PENDING past the wait, "refused" answers access denied, "off" did not run.
+    var states = new Dictionary<string, string> { ["quick"] = "RUNNING", ["slow"] = "RUNNING", ["refused"] = "RUNNING", ["off"] = "STOPPED" }; var asked = new List<string>();
+    (int, string) Sc(string verb, string service) { asked.Add(verb + " " + service); if (service == "refused") return (5, "Access is denied."); states[service] = service == "slow" ? "STOP_PENDING" : "STOPPED"; return (0, ""); }
+    var (stopped, errors) = TobiiDesktop.Pause([.. states.Keys], s => states[s], Sc, TimeSpan.FromMilliseconds(300));
+    Require(stopped.SequenceEqual(["quick", "slow"]), "started again after the flight: " + string.Join(", ", stopped));
+    Require(errors.Count == 2 && errors[0].StartsWith("Stop slow: still not STOPPED") && errors[1] == "Stop refused: Access is denied.", string.Join(" | ", errors));
+    Require(asked.SequenceEqual(["stop quick", "stop slow", "stop refused"]), string.Join(", ", asked));
 });
 Test("A desktop Tobii left stopped is offered to the pilot, with an elevated CLI resume", () =>
 {
@@ -12745,6 +12994,48 @@ Test("Live: refused without the applied profile; a draft set back is applied aga
     var restored = f.Service.RestoreOriginals();
     Require(restored.Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" }, string.Join("; ", restored.Conflicts));
     Require(E2eDiff(pristine, E2eTree(f, "game", "sg")) == "" && !Directory.Exists(Path.Combine(f.Base, "state/managed/profiles", draft.Id)), "Stock DCS again: " + E2eDiff(pristine, E2eTree(f, "game", "sg")));
+});
+Test("Live: a setting changed live and set back is applied again at launch, for every live file", () =>
+{
+    var quadViews = LiveDraft() with { FrameGen = FrameGeneration.Nvidia };
+    foreach (var (file, draft, live) in new (string, VrProfile, Func<VrProfile, VrProfile>)[]
+    {
+        (LiveSettings.EngineFile, quadViews, p => p with { ColorFixSaturation = 0.8 }), (LiveSettings.PupilFile, quadViews, p => p with { DepthBoostNearM = 1.3 }),
+        (LiveSettings.QuadFile, quadViews, p => p with { QuadSharpening = 0.55 }), (LiveSettings.FlowFile, quadViews, p => p with { ShowOverlay = !p.ShowOverlay }),
+        (LiveSettings.NeuralFile, LiveCheekyDraft(), p => p with { NeuralIntensity = 0.45 }),
+    })
+    {
+        var f = E2e("live-back-" + file.ToLowerInvariant().Replace('.', '-')); var inventory = E2eInventory(f);
+        f.Service.SyncApplied(draft, inventory);
+        var path = LiveEntry(f, file).Path; var launched = File.ReadAllBytes(path);
+        var written = WhileDcsRuns(f, () => f.Service.ApplyLive(live(draft), inventory));
+        Require(written.Written.Any(w => w.EndsWith(file)) && !File.ReadAllBytes(path).AsSpan().SequenceEqual(launched), file + " written live: " + written.Message);
+        var back = f.Service.SyncApplied(draft, inventory);
+        Require(back.Kind == LaunchSyncKind.Applied && back.Message.Contains("(settings changed live are set back)") && File.ReadAllBytes(path).AsSpan().SequenceEqual(launched), file + ": " + back.Message);
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, file + ": once");
+    }
+});
+Test("Pimax Play as the focus source: its new values are written in place, and its unreadable file never brings back the profile's own focus", () =>
+{
+    var f = E2e("live-back-pimax"); var inventory = E2eInventory(f); var pimax = Make("e2e/live-back-pimax/global.json", PimaxJson(1, .66, .20, .66, .66));
+    var draft = LiveDraft() with { FoveaSource = FoveaSource.PimaxPlay, FoveaWidth = .5, FoveaHeight = .5 };
+    var previous = PimaxFovea.SettingsPath; PimaxFovea.SettingsPath = pimax;
+    try
+    {
+        f.Service.SyncApplied(draft, inventory); var quad = LiveEntry(f, LiveSettings.QuadFile).Path;
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "nothing to do");
+        File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33));
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.FoveaUpdated && f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "new values: in place, once");
+        var pimaxs = File.ReadAllBytes(quad);
+        File.Delete(pimax);
+        var sync = f.Service.SyncApplied(draft, inventory);
+        Require(sync.Kind == LaunchSyncKind.Unchanged && File.ReadAllBytes(quad).AsSpan().SequenceEqual(pimaxs), "Pimax Play's file is gone, its values stay: " + sync.Message);
+        // Readable again: a setting changed live and set back is seen here too.
+        File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33));
+        Require(WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { QuadSharpening = 0.55 }, inventory)).Written.Count == 1);
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && File.ReadAllBytes(quad).AsSpan().SequenceEqual(pimaxs), "set back");
+    }
+    finally { PimaxFovea.SettingsPath = previous; }
 });
 // ---- Live mode phase 2: Quad Views' settings.cfg, OFXR's flow keys, Cheeky's DLSS 5 tuning; engine R144 ----------------
 // The applied profile as if an app before 0.6.2 (no app version in its record) had installed it.
