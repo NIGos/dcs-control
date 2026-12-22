@@ -12836,6 +12836,48 @@ Test("Live: refused without the applied profile; a draft set back is applied aga
     Require(restored.Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" }, string.Join("; ", restored.Conflicts));
     Require(E2eDiff(pristine, E2eTree(f, "game", "sg")) == "" && !Directory.Exists(Path.Combine(f.Base, "state/managed/profiles", draft.Id)), "Stock DCS again: " + E2eDiff(pristine, E2eTree(f, "game", "sg")));
 });
+Test("Live: a setting changed live and set back is applied again at launch, for every live file", () =>
+{
+    var quadViews = LiveDraft() with { FrameGen = FrameGeneration.Nvidia };
+    foreach (var (file, draft, live) in new (string, VrProfile, Func<VrProfile, VrProfile>)[]
+    {
+        (LiveSettings.EngineFile, quadViews, p => p with { ColorFixSaturation = 0.8 }), (LiveSettings.PupilFile, quadViews, p => p with { DepthBoostNearM = 1.3 }),
+        (LiveSettings.QuadFile, quadViews, p => p with { QuadSharpening = 0.55 }), (LiveSettings.FlowFile, quadViews, p => p with { ShowOverlay = !p.ShowOverlay }),
+        (LiveSettings.NeuralFile, LiveCheekyDraft(), p => p with { NeuralIntensity = 0.45 }),
+    })
+    {
+        var f = E2e("live-back-" + file.ToLowerInvariant().Replace('.', '-')); var inventory = E2eInventory(f);
+        f.Service.SyncApplied(draft, inventory);
+        var path = LiveEntry(f, file).Path; var launched = File.ReadAllBytes(path);
+        var written = WhileDcsRuns(f, () => f.Service.ApplyLive(live(draft), inventory));
+        Require(written.Written.Any(w => w.EndsWith(file)) && !File.ReadAllBytes(path).AsSpan().SequenceEqual(launched), file + " written live: " + written.Message);
+        var back = f.Service.SyncApplied(draft, inventory);
+        Require(back.Kind == LaunchSyncKind.Applied && back.Message.Contains("(settings changed live are set back)") && File.ReadAllBytes(path).AsSpan().SequenceEqual(launched), file + ": " + back.Message);
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, file + ": once");
+    }
+});
+Test("Pimax Play as the focus source: its new values are written in place, and its unreadable file never brings back the profile's own focus", () =>
+{
+    var f = E2e("live-back-pimax"); var inventory = E2eInventory(f); var pimax = Make("e2e/live-back-pimax/global.json", PimaxJson(1, .66, .20, .66, .66));
+    var draft = LiveDraft() with { FoveaSource = FoveaSource.PimaxPlay, FoveaWidth = .5, FoveaHeight = .5 };
+    var previous = PimaxFovea.SettingsPath; PimaxFovea.SettingsPath = pimax;
+    try
+    {
+        f.Service.SyncApplied(draft, inventory); var quad = LiveEntry(f, LiveSettings.QuadFile).Path;
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "nothing to do");
+        File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33));
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.FoveaUpdated && f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "new values: in place, once");
+        var pimaxs = File.ReadAllBytes(quad);
+        File.Delete(pimax);
+        var sync = f.Service.SyncApplied(draft, inventory);
+        Require(sync.Kind == LaunchSyncKind.Unchanged && File.ReadAllBytes(quad).AsSpan().SequenceEqual(pimaxs), "Pimax Play's file is gone, its values stay: " + sync.Message);
+        // Readable again: a setting changed live and set back is seen here too.
+        File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33));
+        Require(WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { QuadSharpening = 0.55 }, inventory)).Written.Count == 1);
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && File.ReadAllBytes(quad).AsSpan().SequenceEqual(pimaxs), "set back");
+    }
+    finally { PimaxFovea.SettingsPath = previous; }
+});
 // ---- Live mode phase 2: Quad Views' settings.cfg, OFXR's flow keys, Cheeky's DLSS 5 tuning; engine R144 ----------------
 // The applied profile as if an app before 0.6.2 (no app version in its record) had installed it.
 void LiveAsOldInstall(E2eFixture f)

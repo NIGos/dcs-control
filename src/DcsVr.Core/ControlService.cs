@@ -722,7 +722,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // limit, and that is not the headset's doing. The component settings never depend on the refresh rate.
             // Settings written live and then set back in the draft also differ from the recorded files: said as such, not
             // as an app update.
-            else if (WritersChanged(draft, inventory, applied.Journal, out planned, out var writers, out var preview))
+            else if (WritersChanged(draft, inventory, fovea is null ? applied.Journal : originals.ReadCurrent() ?? applied.Journal, out planned, out var writers, out var preview))
                 // A cockpit space listening test left on ([AudioTest] in DcsQvCull.ini) is not a profile setting: the
                 // re-apply ends it.
                 reason = ReadAudioTest() is not null ? "the listening test left on is ended"
@@ -1246,9 +1246,19 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return set is null ? "the headset's refresh rate is known now" : "the headset's refresh rate changed";
     }
 
-    /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky and the
-    /// pupil shift layer.</summary>
-    private static readonly string[] GeneratedConfigs = ["ofxr_bridge.ini", "DcsQvCull.ini", "CheekyFoveatedDLSS.ini", "PupilShift.ini"];
+    /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky, the
+    /// pupil shift layer and Quad Views.</summary>
+    private static readonly string[] GeneratedConfigs = ["ofxr_bridge.ini", "DcsQvCull.ini", "CheekyFoveatedDLSS.ini", "PupilShift.ini", LiveSettings.QuadFile];
+    /// <summary>Quad Views' settings hold Pimax Play's focus and cannot be compared with the plan's: Pimax Play's values
+    /// cannot be read now (the plan then has the profile's own, and the applied ones stay), or they are newer than the
+    /// installed ones (<see cref="TryUpdatePimaxFovea"/> writes those at launch).</summary>
+    private static bool KeepsPimaxFocus(VrProfile draft, TransactionJournal journal)
+    {
+        if (!PimaxFovea.UsesPimaxPlay(draft)) return false;
+        if (PimaxFovea.Resolve(draft) is not { Pimax: not null } now) return true;
+        return journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase)) is { } profile
+            && PimaxFovea.ReadApplied(profile.Path) is { } written && !PimaxFovea.SameFovea(now.Profile, written);
+    }
 
     /// <summary>
     /// This version's writers would install other component settings for the applied draft than the applied record
@@ -1302,6 +1312,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             var wanted = next.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (wanted is null && installed is null) continue;
+            if (name == LiveSettings.QuadFile && KeepsPimaxFocus(draft, journal)) continue;
             // Cheeky rewrites its own INI (formatting, calibration): its owned values count there, not the bytes.
             var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
                 ? !IniFile.SameValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);
