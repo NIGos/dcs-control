@@ -6643,6 +6643,20 @@ Test("Journals older than the consolidated baseline (pruning cut short, or an in
     Directory.CreateDirectory(Path.Combine(store.StateDirectory, stale.Id)); AtomicFile.WriteText(Path.Combine(store.StateDirectory, stale.Id, "journal.json"), JsonData.Serialize(stale));
     Require(installer.Uninstall().Complete && !File.Exists(Path.Combine(target, "app.bin")) && !File.Exists(Path.Combine(target, "readme.txt")), "Uninstall ignores it and removes every file");
 });
+Test("A PC clock that was set back between two installs: the newer install counts, later updates and uninstall work", () =>
+{
+    var target = Path.Combine(root, "app-install/clock"); var installer = new ApplicationInstaller(target); var store = installer.Transactions;
+    var first = installer.Install(ReleaseFixture("clock-v1", "1", "first"));
+    store.Replace(first with { CreatedAt = DateTimeOffset.UtcNow.AddYears(1) }); // installed while the clock was a year ahead
+    installer.Install(ReleaseFixture("clock-v2", "2", "second"));
+    Require(store.List().Single() is { Consolidated: true } record && record.Id != first.Id, "the record is the second install's");
+    installer.Install(ReleaseFixture("clock-v3", "3", "third")); Require(File.ReadAllText(Path.Combine(target, "app.bin")) == "third", "a third version installs");
+    // An update cut short is still seen (the app's question at start), and the next one rolls it back first.
+    var cut = store.List().Single(); var unfinished = false;
+    installer.Install(ReleaseFixture("clock-v4", "4", "fourth"), i => { if (i == 0) unfinished = new ApplicationInstaller(target).Unfinished(); });
+    Require(unfinished && cut.CreatedAt > DateTimeOffset.UtcNow.AddDays(300), "an update under way is seen");
+    Require(installer.Uninstall().Complete && !File.Exists(Path.Combine(target, "app.bin")), "uninstall removes it");
+});
 Test("An update cut short after a consolidated baseline rolls back to that version", () =>
 {
     var target = Path.Combine(root, "app-install/consolidated-failure"); var installer = new ApplicationInstaller(target);
