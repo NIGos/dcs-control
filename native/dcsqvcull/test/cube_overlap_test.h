@@ -134,7 +134,7 @@ struct Rig {
 
 void Reset() {
   co::g_dead = false, co::g_why = "", co::g_mode = 1;
-  co::g_runs = 0, co::g_overlapped = 0, co::g_broken = 0, co::g_refused = 0;
+  co::g_runs = 0, co::g_overlapped = 0, co::g_broken = 0, co::g_lost = 0, co::g_refused = 0;
   g_begins = g_ends = 0;
 }
 
@@ -206,9 +206,21 @@ void Run() {
   Check(co::g_runs == 1 && !g_openNow, "cube overlap: off: every pass is DCS's");
   co::g_mode = 1;
   r.Fill(5), r.Filter(true, -1, {}, 2), r.Set(r.foreign.Get(), true), r.Go(r.foreign.Get(), 1, 1, 1, true);
+  Check(!co::g_dead && co::g_broken == 3, "cube overlap: a few runs that do not finish: it stays on");
+  // the hooks gone in the middle (d3d11 rewrote its table): nothing of ours is called any more until DCS's next pass
+  r.Fill(5), r.Filter(true, -1, {}, 4);
+  Check(g_openNow == 1, "cube overlap: (four passes in, the hooks gone: open)");
+  std::thread([] { co::OnPass(); }).join();
+  Check(g_openNow == 1, "cube overlap: a pass of another thread: left alone");
+  co::OnPass();
+  Check(!g_openNow && co::g_lost == 1 && !co::g_run.at, "cube overlap: DCS's next pass ends it");
+  co::OnPass();
+  r.Fill(5), r.Filter(true);
+  Check(co::g_lost == 1 && co::g_broken == 3 && co::g_runs == 2 && !g_openNow, "cube overlap: the run after it is whole");
+  for (int i = 0; i < 16; ++i) r.Fill(5), r.Filter(true, -1, {}, 3), co::OnPass();
   const uint64_t n = co::g_runs;
   r.Fill(5), r.Filter(true);
-  Check(co::g_dead && co::g_runs == n && !g_openNow, "cube overlap: a third broken run: off for the session");
+  Check(co::g_dead && co::g_runs == n && !g_openNow, "cube overlap: a quarter of the runs or more do not finish: off for the session");
   // NvAPI says no
   Reset();
   co::g_begin = +[](IUnknown*) { return -1; };
