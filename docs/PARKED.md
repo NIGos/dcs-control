@@ -1,26 +1,27 @@
 # Parked work
 
-Work that exists only outside the integration branch: local branches with commits that `integ/levers-079` does not hold,
-the tooling that lives on them, and features that were planned but never built. State: `integ/levers-079` 55196c73,
-2026-12-21; the unmerged table was regenerated from git against it that day. The merged table below is the record of
+Work that exists only outside the integration branch: local branches with commits that `integ/0.8` does not hold,
+the tooling that lives on them, and features that were planned but never built. State: `integ/0.8` b9131b9c,
+2026-12-22; the unmerged table was regenerated from git against it that day. The merged table below is the record of
 the archived `r12/integ`.
 
-How it was checked: `git rev-list integ/levers-079..<branch>` plus `git cherry integ/levers-079 <branch>` (a
+How it was checked: `git rev-list integ/0.8..<branch>` plus `git cherry integ/0.8 <branch>` (a
 patch-equivalent or rebased copy counts as merged), then a search of the tree and log for each lever's keys. `main`,
-`v0.7.8-preview` and `v0.7.8-preview.2` are ancestors of `integ/levers-079`: nothing shipped in 0.7.8 is missing from it.
+`v0.7.8-preview` and `v0.7.8-preview.2` are ancestors of `integ/0.8`: nothing shipped in 0.7.8 is missing from it.
 
 The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md) (what is still owed: its
 [Retest queue](MEASUREMENTS.md#retest-queue)); the keys in [LEVERS.md](LEVERS.md). Paths under `artifacts/` are in the
 developer's local evidence folder, which git ignores.
 
-## Merged into integ/levers-079
+## Merged into integ/0.8
 
-`integ/levers-079` starts at `main` (bc45c1d3) and holds the 0.7.8-preview.2 release (`v0.7.8-preview.2`). The rows below
+`integ/0.8` contains `integ/levers-079` (571dd099), which starts at `main` (bc45c1d3) and holds the 0.7.8-preview.2 release (`v0.7.8-preview.2`). The rows below
 left the unmerged table when their branch was merged there; the branches themselves are now archive tags
 ([Cleanup 2026-12-21](#cleanup-2026-12-21)).
 
 | Branch | Head | Merged as |
 |---|---|---|
+| `fix/64-helmet-3x` | 6f6fe512 | helmet symbols and Sharp HUD taken again when DCS runs an OverlayHDRPassDLSS before the OverlayHDRPass (GitHub #64); live check: [Q84](MEASUREMENTS.md#q84) |
 | `docs/levers-079-records` | 06c4577f | merged 2026-12-21 (659c080a): the ledger of the 12-21 battery and its reader fixes |
 | `fix/flaky-timing-tests` | 0c69517c | merged 2026-12-21 (6c42b6c0): DcsQvCull's timing tests run alone after the parallel builds; audio slow-core check waits for the back-off |
 | `feat/diag-ofxr-summary` | c39714c3 | merged 2026-12-21 (f6dc2e49): the diagnostic package and "Copy text" name the session's FG mode, late frames, busy refusals, release offset and the #79 smearing risk |
@@ -65,11 +66,10 @@ there.
 
 ## Branches with unmerged work
 
-"Unique" counts the commits `git cherry` reports as not in `integ/levers-079`.
+"Unique" counts the commits `git cherry` reports as not in `integ/0.8`.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
-| `fix/64-helmet-3x` | (tip) | 1 | Helmet symbols and Sharp HUD taken again when DCS runs an OverlayHDRPassDLSS before the OverlayHDRPass (GitHub #64, fault in 0.7.8) | WARP pass 2026-12-21, unflown | [Q84](MEASUREMENTS.md#q84) | merge |
 | `codex/building-packets` | 8092cb41 | 1 | Codex's experiment in its own worktree (outside this repository folder), branched from 93e9b705 | In work | Its owner decides | **Not to touch** (see "In work elsewhere") |
 | `research/fable-2026-12-13` | c98d5dec | 1 | Another agent's research of 2026-12-12 / 13 (shadow order / retry, building, terrain and tree probes, water / SSAO, passive budgets; docs/DCS_*_2026-12-1*.md, scripts, patches against 686262a7) and the 2026-12-11 code review | No GO in any item | Nothing to merge | Keep as research; read there |
 | `dev/empty-skip-measure` | e734932d | 193 | Research line: measures what leaving out the proven empty terrain items saves (`[RtMeasure]`); on top of `integ/research-2026-12-20` | Measure only | Its record is kept | Keep as the record of the renderer / census work; tag before any deletion |
@@ -77,6 +77,9 @@ there.
 | `dev/tree-cull-res5` | 64373644 | 201 | Research line: tree cull, fifth research round, on top of `integ/research-2026-12-20` | Research | The lever itself is `dev/tree-cull-078` | Keep as the record; tag before any deletion |
 | `integ/research-2026-12-20` | 5d44ffd7 | 254 | Research line of 12-20 (own renderer, censuses, tree cull, empty items, Q72 `PayloadLean=2`) | Research | Its finished parts are ported one by one | Keep as the record; tag before any deletion |
 | `research/dlss-cost` | 2b3424af | 2 | Research 12-21: why DLSS went from 0.8 to 2.3-2.7 ms per focus view (DLSS 5 on, its own cost, not a regression); the Cheeky interop study found no exact win of 0.2 ms or more | Closed 12-21: explained | Nothing | Keep as the record; tag before any deletion |
+| `dev/focus-corners` | 448ce400 | 1 | `[D3D] FocusCorners`: DCS does not shade the corners that Quad Views cuts from a round focus view | Built, WARP/CPU tests pass, unflown. About 0.1-0.25 ms GPU estimated with a round focus shape, nothing with the rounded rectangle; near-exact (SSAO, reflections, bloom and DLSS reach past the margin); steps aside under Far depth, frame generation's cockpit exports, the colour mode's focus meter and DLSS 5 | One flight with a round focus shape, a GPU limit and those features off | keep parked |
+| `dev/ofxr-stutters` | 04e184ab | 1 | The app writes `cold_busy_wait_us=10000` with frame generation | Superseded by `feat/levers-080`, which writes it together with `prime_busy_wait_us` ([GO](MEASUREMENTS.md#ofxr-0256-cold-wait)) | nothing | archive |
+| `fix/ui-080-rest` | dd51c0d7 | 1 | 0.8 interface: plainer Set and ran texts, guide and pictures | in work | its own tests | merge |
 
 ## Archive tags (closed work)
 

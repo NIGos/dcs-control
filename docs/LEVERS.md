@@ -2,7 +2,7 @@
 
 One row per lever or feature of DCS Control and the components it ships: the engine module (DcsQvCull), dcs-cpu-opt,
 3D headphone audio, the OFXR frame generation layer, Cheeky (DLSS 5 / Foveated SR), the bundled Quad Views, the pupil
-shift layer and what the app does itself. State: integration branch `integ/levers-079` (55196c73), 2026-12-21.
+shift layer and what the app does itself. State: integration branch `integ/0.8` (b9131b9c), 2026-12-22.
 Everything still owed (flights, reads, pilot checks) is in one list: [MEASUREMENTS.md, Retest queue](MEASUREMENTS.md#retest-queue).
 
 ## How to use this file
@@ -510,7 +510,7 @@ Removed features whose keys a reader still recognises and ignores. Nothing here 
 
 ## Not in the integration branch
 
-Levers that exist only on branches or archive tags (`archive/<date>/...`, closed work) not merged into the integration branch (`integ/levers-079`).
+Levers that exist only on branches or archive tags (`archive/<date>/...`, closed work) not merged into the integration branch (`integ/0.8`).
 Details and what to do with each: [PARKED.md](PARKED.md).
 
 | Lever | Keys | Branch | State |
