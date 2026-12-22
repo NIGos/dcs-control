@@ -255,9 +255,9 @@ void Writes(Rig& r) {
     r.at = 5;
     uint64_t ep = 0, n = 0;
     r.inside = [&] { ep = eswatch::Epoch(), x.f(); };
-    const uint64_t before = eswatch::Epoch();
+    const uint64_t before = r.epoch;  // behind the last frame's passes
     const size_t diff = r.Differ(&n);
-    // A real driver may swap its entries in that very frame, before the write: a gap, and every draw is DCS's. Right too.
+    // A real driver may swap its entries since the last frame: a gap, and every draw is DCS's. Right too.
     const bool gapped = OnGpu() && r.epoch != before;
     const bool saw = gapped || (x.gap ? r.epoch != ep : g_acc.lev.writes >= 1);
     r.inside = nullptr;
