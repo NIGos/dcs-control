@@ -172,6 +172,18 @@ public static class VramCensusReader
 
     // --- Reading this PC (read only) ---
 
+    /// <summary>Video memory per process for the Free VRAM figure: exact where the process can be read, the performance
+    /// counter otherwise, never more than the card holds. The counter alone charges a surface shared between processes to
+    /// each of them, so its sum could exceed the card's memory. Null when neither can be read.</summary>
+    public static IReadOnlyDictionary<int, long>? PerProcess() => Take() is { } census ? PerProcess(census) : FreeVram.DedicatedVideoMemory();
+
+    internal static IReadOnlyDictionary<int, long> PerProcess(VramCensus census)
+    {
+        // A counter read is at most what the exact reads leave of the card's resident memory.
+        var left = Math.Max(0, census.ResidentBytes - census.Holders.Where(h => h.Exact).Sum(h => h.Bytes));
+        return census.Holders.ToDictionary(h => h.Pid, h => h.Exact ? h.Bytes : Math.Min(h.Bytes, left));
+    }
+
     /// <summary>One census of the card with the most memory of its own (the one DCS renders on, as <see cref="GpuInfo.DcsAdapter"/>).
     /// Null when no adapter can be read.</summary>
     public static VramCensus? Take()

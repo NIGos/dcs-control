@@ -498,7 +498,7 @@ public sealed class BoostRuntime
             Log($"Boost helper started (PID {Environment.ProcessId}). CPU Boost {(_profile.CpuBoost ? "on" : "off")}, Free VRAM {(_profile.FreeVram ? "on" : "off")}, desktop Tobii pause {(_profile.PauseTobiiDesktop ? "on" : "off")}, elevated {FreeVram.IsElevated()}, monitor mode {(_profile.UsesLowerMonitor ? FlightDisplay.Target(_profile).ToString() : "off")}. DCS hint PID {(_dcsPid?.ToString() ?? "none")}, executable {_dcsExecutable ?? "any"}, log {_dcsLog ?? "auto"}.");
             // Free VRAM's log line on what the closed programs held: the GPU memory counters are read here, as DCS has
             // only just been started, instead of at the close ~20 s later, while DCS creates its device and loads.
-            if (_profile.FreeVram) _vramAtLaunch = FreeVram.DedicatedVideoMemory();
+            if (_profile.FreeVram) _vramAtLaunch = VramCensusReader.PerProcess();
             if (_profile.UsesLowerMonitor) ApplyDisplay();
             // Before DCS creates its OpenXR session, so the headset's eye tracker is free when Quad Views asks for gaze.
             ResumeLeftoverTobii();
@@ -539,6 +539,10 @@ public sealed class BoostRuntime
                         _bgMask = Mask(_topology.BackgroundCores) & _allCpus;
                         Log($"DCS found (PID {dcs.Id}). {_topology.Description}." + (_topology.HasRanking ? "" : " No process is moved between cores; only DCS priority changes."));
                     }
+
+                    // The helper's own scan (every RescanInterval) keeps off the cores DCS renders on as well.
+                    if (first && CpuTopology.HelperCores(_topology) is { Count: > 0 } own && CpuTopology.PreferCoresForThisProcess(own))
+                        Log("This helper runs on logical CPUs " + string.Join(",", own) + ", not on DCS's render cores.");
 
                     if (_profile.CpuBoost) TuneDcs(dcs);
                     if (_profile.FreeVram && first) CloseForVram(dcs.Id);

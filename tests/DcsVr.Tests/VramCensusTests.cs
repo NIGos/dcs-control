@@ -51,6 +51,14 @@ static class VramCensusTests
             require(!new[] { "msedge", "Discord", "Spotify", "notepad", "dwm", "pi_server", "NVDisplay", "explorer" }.Any(n => summary.Contains(n, StringComparison.OrdinalIgnoreCase)), "no program named: " + summary);
         });
 
+        test("Free VRAM's figure never exceeds the card: exact reads as they are, a counter read capped at what they leave", () =>
+        {
+            // dwm's counter once said 74 GB on a 32 GB card (shared surfaces charged to every process holding them).
+            var per = VramCensusReader.PerProcess(Census(new() { [10] = 700 * MiB, [30] = 400 * MiB }, resident: 5 * GiB, counters: new() { [20] = 74 * GiB, [60] = 300 * MiB }, denied: [20, 60]));
+            require(per[10] == 700 * MiB && per[30] == 400 * MiB && per[60] == 300 * MiB, "exact reads and a small counter read stay");
+            require(per[20] == 5 * GiB - 1100 * MiB && !per.ContainsKey(80), "dwm capped at the rest; nothing for a process that holds nothing");
+        });
+
         test("Pre-flight VRAM line: nothing below 1.5 GB to close, nothing without a program to close, DCS never counted", () =>
         {
             require(VramCensusReader.Line(null) is null, "no census, no line");

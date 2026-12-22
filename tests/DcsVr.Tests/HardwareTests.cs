@@ -270,6 +270,15 @@ static class HardwareTests
                 Require(WithAdapters([new(name, "NVIDIA", "32.0")], () => GpuInfo.OnlyRtx20To40 && !GpuInfo.OnlyRtx50), name);
         });
 
+        test("The boost helper keeps itself off DCS's render cores, by CPU sets: its affinity mask, which reopened programs inherit, stays", () =>
+        {
+            int[] Range(int from, int count) => [.. Enumerable.Range(from, count)];
+            var single = CpuTopology.LimitToSystem(CpuTopology.ParseDcsLog(Ryzen9800X3DCpuInfo)!, 1, 0xFFFF, 16);
+            Require(CpuTopology.HelperCores(single).SequenceEqual(Range(0, 16).Except(single.RenderCores)) && CpuTopology.HelperCores(single).Count == 16 - single.RenderCores.Count, "9800X3D: " + string.Join(",", CpuTopology.HelperCores(single)));
+            var x3d = CpuTopology.LimitToSystem(CpuTopology.ParseDcsLog(DualCcdX3dCpuInfo)!, 1, 0xFFFFFFFF, 32);
+            Require(CpuTopology.HelperCores(x3d).SequenceEqual(Range(16, 16)), "dual-CCD X3D: the other chiplet");
+            Require(CpuTopology.HelperCores(CpuTopology.None("test")).Count == 0 && !CpuTopology.PreferCoresForThisProcess([]), "no ranking: nothing changes");
+        });
         test("CPU Boost background cores skip DCS's render cores: a dual-CCD X3D keeps a ranking, Intel hybrid and single-CCD as before", () =>
         {
             int[] Range(int from, int count) => [.. Enumerable.Range(from, count)];

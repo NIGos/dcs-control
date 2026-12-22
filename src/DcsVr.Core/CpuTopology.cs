@@ -196,6 +196,26 @@ public sealed partial record CpuTopology(
         return topology with { LogicalCount = count, AllCpusMask = systemMask, RenderCores = render, VrRuntimeCores = vr, BackgroundCores = background };
     }
 
+    /// <summary>The logical CPUs the boost helper itself runs on while DCS flies: every one outside DCS's render cores.
+    /// Empty without a ranking, or when nothing is left.</summary>
+    internal static IReadOnlyList<int> HelperCores(CpuTopology topology) =>
+        !topology.HasRanking || topology.AllCpusMask == 0 ? []
+        : Enumerable.Range(0, 64).Where(c => (topology.AllCpusMask & (1UL << c)) != 0 && !topology.RenderCores.Contains(c)).ToArray();
+
+    /// <summary>Keeps this process's threads on <paramref name="cores"/> through Windows' CPU sets. Not through the
+    /// affinity mask: programs this process starts inherit that one, and the helper reopens the user's programs after the
+    /// flight. False when Windows does not take it; nothing has changed then.</summary>
+    internal static bool PreferCoresForThisProcess(IReadOnlyList<int> cores)
+    {
+        if (cores.Count == 0) return false;
+        try
+        {
+            var ids = ReadCpuSets().Where(s => s.Group == 0 && cores.Contains(s.LogicalProcessor)).Select(s => s.Id).ToArray();
+            return ids.Length > 0 && SetProcessDefaultCpuSets(GetCurrentProcess(), ids, (uint)ids.Length);
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException) { return false; }
+    }
+
     static (int Groups, ulong Mask) ReadSystemAffinity()
     {
         var groups = 1;
@@ -241,7 +261,7 @@ public sealed partial record CpuTopology(
         }
     }
 
-    private readonly record struct CpuSet(int Group, int LogicalProcessor, int EfficiencyClass);
+    private readonly record struct CpuSet(int Group, int LogicalProcessor, int EfficiencyClass, uint Id);
 
     static IReadOnlyList<CpuSet> ReadCpuSets()
     {
@@ -262,7 +282,7 @@ public sealed partial record CpuTopology(
                 if (size <= 0 || offset + size > length) break;
                 var type = Marshal.ReadInt32(buffer, offset + 4);
                 if (type == 0 && size >= 19)
-                    result.Add(new CpuSet(Marshal.ReadInt16(buffer, offset + 12), Marshal.ReadByte(buffer, offset + 14), Marshal.ReadByte(buffer, offset + 18)));
+                    result.Add(new CpuSet(Marshal.ReadInt16(buffer, offset + 12), Marshal.ReadByte(buffer, offset + 14), Marshal.ReadByte(buffer, offset + 18), (uint)Marshal.ReadInt32(buffer, offset + 8)));
                 offset += size;
             }
             return result;
@@ -272,6 +292,8 @@ public sealed partial record CpuTopology(
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetSystemCpuSetInformation(IntPtr information, uint bufferLength, out uint returnedLength, IntPtr process, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessDefaultCpuSets(IntPtr process, uint[] cpuSetIds, uint count);
     [DllImport("kernel32.dll")] private static extern ushort GetActiveProcessorGroupCount();
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)]
