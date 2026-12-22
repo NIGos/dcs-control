@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "empty_region.h"
@@ -76,8 +77,13 @@ struct List {
   std::vector<uint32_t> harmless;  // by type
   std::vector<uint32_t> tab[3];    // DCS's objects, levels, sub-objects, as the recordings had them
   std::vector<uint32_t> buckets;   // of the proven places
-  std::vector<float> reach;        // by place / kStep: metres around the path the place is proven for (0 = not)
-  std::vector<std::pair<uint32_t, float>> bucketReach;  // of the proven places: bucket, reach
+  mutable std::vector<float> reach;  // by place / kStep: metres around the path the place is proven for (0 = not); Lower takes it down while the list is in use
+  mutable std::vector<std::pair<uint32_t, float>> bucketReach;  // of the proven places: bucket, reach (whoever judges blocks only)
+  std::vector<uint32_t> reachAt;   // ... and place / kStep of each
+  std::vector<float> tiers;        // a list along a way: the radii it was proven for, from the least up (Lower)
+  bool lower = false;              // ... and a new block takes down the reach of the places it could fill (Lower) instead of refusing its chain
+  std::shared_ptr<const std::vector<uint32_t>> newFits;  // a bit for each block DCS wrote to since the recordings and whose new content is in this proof
+  size_t markAt = 0;               // ... of the writes up to here (empty_item_guard.h Marked)
   uint32_t places = 0, proven = 0, gen = 0, types = 0, roles = 0;
   float move = kMove;  // the proof holds this far from a recorded camera's path, for the places of the largest reach; the same radius made it (tools/empty_items, empty_item_proof.h MakeList)
   eiview::View view;   // the lever's with [D3D] EmptyItemSkipView: places that are empty only where the view does not reach (not in the file); empty: none
@@ -85,7 +91,12 @@ struct List {
   static constexpr uint32_t kStep = 8;  // the words of one draw's arguments
   bool Proven(uint32_t place) const { return (place >> 5) < bits.size() && (bits[place >> 5] >> (place & 31) & 1); }
   // Proven for a camera d metres from the path of the list camera Usable chose (d <= move there).
-  bool ProvenAt(uint32_t place, double d) const { return Proven(place) && place / kStep < reach.size() && d <= reach[place / kStep]; }
+  // A reach of 0 is a place taken back (Lower): not proven on the path either.
+  bool ProvenAt(uint32_t place, double d) const {
+    if (!Proven(place) || place / kStep >= reach.size()) return false;
+    const float r = *static_cast<const volatile float*>(&reach[place / kStep]);
+    return r > 0 && d <= r;
+  }
   bool Harmless(uint32_t type) const { return type < types && (harmless[type >> 5] >> (type & 31) & 1); }
   uint32_t Bucket(uint32_t place) const { return place % kStep == 0 && place / kStep < bucket.size() ? bucket[place / kStep] - 1 : ~0u; }
 };
@@ -153,7 +164,7 @@ inline const char* Read(const std::vector<uint32_t>& w, List& l, float move = kM
     if (l.bucket[place / List::kStep]) return "a place twice";
     l.bucket[place / List::kStep] = b + 1;
     if (reach > 0)
-      l.bits[place >> 5] |= 1u << (place & 31), ++l.proven, l.buckets.push_back(b), l.bucketReach.push_back({b, reach}), l.reach[place / List::kStep] = reach, most = (std::max)(most, reach);
+      l.bits[place >> 5] |= 1u << (place & 31), ++l.proven, l.buckets.push_back(b), l.bucketReach.push_back({b, reach}), l.reachAt.push_back(place / List::kStep), l.reach[place / List::kStep] = reach, most = (std::max)(most, reach);
   }
   l.places = static_cast<uint32_t>(np), l.gen = w[2], l.roles = w[7], l.types = static_cast<uint32_t>(nt);
   l.move = v5 ? most : move;
@@ -186,7 +197,10 @@ inline eoracle::Tables TablesOf(const List& l) {
   if (!l.tab[2].empty()) t.sub = reinterpret_cast<const eoracle::SubObj*>(l.tab[2].data()), t.nSub = l.tab[2].size() / 19;
   return t;
 }
-inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
+// found(index into bucketReach, tier): a place the block could fill from within that tier; tiers from the least up. False from it ends the walk. The walk's
+// own result: false when the block's instances are not whole or nothing can be said of them.
+template <class F>
+inline bool WalkBlock(const List& l, const std::vector<float>& tiers, const eoracle::Block& blk, const uint32_t* w, size_t words, F found) {
   const size_t n = blk.count < 128 ? blk.count : 128;
   if (!n) return true;  // an empty block
   if (!w || words < n * 8 || l.tab[0].empty()) return false;
@@ -194,20 +208,22 @@ inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, si
   eregion::Tests band;
   band.frustum = false;
   std::vector<eoracle::Rec> recs;
+  int built = -1;
   for (size_t i = 0; i < l.cams.size(); ++i) {
     const Cam& c = l.cams[i];
-    bool had = false;  // recordings of one view differ in their blocks only
-    for (size_t k = 0; k < i && !had; ++k)
-      had = l.cams[k].layout == c.layout && !memcmp(&l.cams[k].k, &c.k, sizeof(CamKey)) && !memcmp(l.cams[k].path, c.path, sizeof c.path) && l.cams[k].slack == c.slack;
+    bool had = false;  // recordings of one view differ in their blocks only; and what a camera without lights lets through holds all another one does (EvalRecRegion)
+    for (size_t k = 0; k < l.cams.size() && !had; ++k) {
+      CamKey a = l.cams[k].k, b = c.k;
+      const bool dark = !a.rtLights && b.rtLights;
+      a.rtLights = b.rtLights = 0;
+      had = (dark || (k < i && (l.cams[k].k.rtLights != 0) == (c.k.rtLights != 0))) && l.cams[k].layout == c.layout && !memcmp(&a, &b, sizeof(CamKey)) &&
+            !memcmp(l.cams[k].path, c.path, sizeof c.path) && l.cams[k].slack == c.slack;
+    }
     if (had) continue;
     eoracle::Cam cam;
     memcpy(cam.lodZero, c.k.lodZero, 12), memcpy(cam.origin, c.k.origin, 12);
     cam.rtLights = c.k.rtLights, cam.ortho = c.k.ortho, cam.orthoDist = c.k.orthoDist, cam.factor = c.k.factor;
-    eoracle::BuildBlockW(c.layout == 1 ? eoracle::kPacked : eoracle::kSimple, w, blk, recs);
-    std::vector<float> tiers;
-    for (const auto& e : l.bucketReach) tiers.push_back(e.second);
-    std::sort(tiers.begin(), tiers.end());
-    tiers.erase(std::unique(tiers.begin(), tiers.end()), tiers.end());
+    if (built != (c.layout == 1)) eoracle::BuildBlockW(c.layout == 1 ? eoracle::kPacked : eoracle::kSimple, w, blk, recs), built = c.layout == 1;
     for (float tier : tiers) {
       eregion::Region g{tier, 0, 0};
       for (int k = 0; k < 3; ++k) g.seg[k] = c.path[k];
@@ -215,10 +231,38 @@ inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, si
       eoracle::Result r;
       for (const eoracle::Rec& x : recs) eregion::EvalRecRegion(t, cam, g, blk, x, r, band);
       eoracle::CloseChildren(t, r);
-      for (const auto& e : l.bucketReach)
-        if (e.second >= tier && r.Possible(e.first)) return false;
+      if (r.all) return false;
+      for (size_t e = 0; e < l.bucketReach.size(); ++e)
+        if (l.bucketReach[e].second >= tier && r.Possible(l.bucketReach[e].first) && !found(e, tier)) return false;
     }
   }
+  return true;
+}
+inline bool Fits(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
+  std::vector<float> tiers;  // those it has
+  for (const auto& e : l.bucketReach)
+    if (e.second > 0) tiers.push_back(e.second);
+  std::sort(tiers.begin(), tiers.end());
+  tiers.erase(std::unique(tiers.begin(), tiers.end()), tiers.end());
+  return WalkBlock(l, tiers, blk, w, words, [](size_t, float) { return false; });
+}
+// The block could fill places of the list from where they are used: each of them goes back to DCS from there on (its reach becomes the tier below, 0: never
+// left out again), and then the block fits. This is what a list made anew with the block would say of them; nothing is ever raised. False: nothing can be
+// said of the block, and it does not fit. One thread at a time; a render call reads the reaches beside it (ProvenAt), and a chain that lists the block is
+// used only after the caller has marked it as fitting.
+inline bool Lower(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
+  std::vector<std::pair<size_t, float>> down;
+  const bool said = WalkBlock(l, l.tiers, blk, w, words, [&](size_t e, float tier) {
+    const auto at = std::lower_bound(l.tiers.begin(), l.tiers.end(), tier);
+    down.push_back({e, at == l.tiers.begin() ? 0.0f : *(at - 1)});
+    return true;
+  });
+  if (!said || l.tiers.empty()) return false;
+  for (const auto& d : down)
+    if (d.second < l.bucketReach[d.first].second) {
+      l.bucketReach[d.first].second = d.second;
+      *static_cast<volatile float*>(&l.reach[l.reachAt[d.first]]) = d.second;
+    }
   return true;
 }
 

@@ -29,8 +29,14 @@
 //            each place with the largest radius around that path (25 m to 1 km) up to which the proof holds, and a chain's place is left out only up to it.
 //            The first list after a recording is made so at once (the camera is followed while it is recorded), not around the recorded cameras: at 250 m/s
 //            those lie kilometres behind (flight of 2026-12-22: every chain refused for "origin"). The first check asks every 4th frame.
-//            No standing still: a new recording only when there is none (start, mission event, the guard's end). Each new list is checked as before (one
-//            round, a checked call every 2nd frame instead of every 7th).
+//            No standing still: a new recording under a new watch only when there is none (start, mission event, the guard's end). Each new list is checked
+//            as before (one round, a checked call every 2nd frame instead of every 7th).
+//            DCS streams terrain in all the time at speed. Each list along the way takes over what DCS wrote into the blocks since the recordings
+//            (empty_item_guard.h Marked), and a block written while a list is in use is judged at once by a thread of its own (JudgeLoop): the places it could
+//            fill go back to DCS, no further than up to the reach they are still proven for, and its chain stays usable. When chains are refused for
+//            something the recordings do not know (a zoom, another producer's objects, a block nobody knows whole), every chain is recorded once more
+//            beside the list in use (More), and the next list along the way is made from those.
+//            While recordings are made and between a list and its check the worker looks every 50 ms (Fast), not once a second.
 // [D3D] EmptyItemSkipView=1 (default 0, live; notes/empty-items-view.md): each list also says from which directions its other places could be filled, and
 //            the render thread leaves out those the frustum of the chain that has just run does not reach (empty_item_view.h). A head turn needs no new
 //            list. The four perspective chains only, within 100 m of the list's camera; what does not hold turns off this part alone.
@@ -53,10 +59,15 @@ constexpr int kMovedTicks = 3;
 constexpr double kBackoff = 30, kBackoffMost = 300, kFlightBackoff = 10, kFlightBackoffMost = 60;  // after recordings without a list; in flight the next place may do
 constexpr double kGaveUpSec = 20, kGaveUpMost = 160;  // after a check that ran out of time
 constexpr int kFlightEvery = 4;                       // frames between two calls of a flight's first check: with 30 calls it is through within the 15 s ahead
+constexpr double kMoreAfterSec = 1, kMoreSec = 15, kMoreAgainSec = 5, kMoreAgainMost = 60;  // flight: refused so long, recordings beside the list; given up after; the next ones at the earliest (twice as long each time one did not help)
+constexpr double kEnoughSec = 8;  // flight: recordings of some chains only are used after so long; what is missing is recorded beside the list
+constexpr int kOffPath = 3;       // flight: a list along the way is made anew when the camera has left this tier of its path (250 m: 97-99 % of the items of 25 m on the recordings)
 constexpr double kPathEverySec = 3, kPathMost = 8000, kPathRest = 1;  // at most one list along the way a 3 s; the path at most 8 km; slower than 1 m/s: a point
 const std::vector<double> kTiers = {25, 50, 100, 250, 500, 1000};    // the radii around the path a place may be proven for
 std::unique_ptr<eolive::LeverRec> g_mem;  // flight: the recordings the lists along the way are made from
-double g_lastPath = -1e9, g_blockSince = -1;  // flight: since when most chains are refused for blocks the recordings did not have
+double g_lastPath = -1e9, g_refusedSince = -1;  // flight: since when chains are refused for something the recordings did not have
+bool g_more = false;            // flight: recordings are made beside the list in use
+double g_moreT0 = 0, g_moreNext = -1e9, g_moreWait = kMoreAgainSec, g_lastSays = 0;
 
 bool g_started = false, g_rec = false, g_hooks = false, g_checkedOnce = false;
 std::string g_saidRefuse;
@@ -82,14 +93,61 @@ void Later(const Keys& k, double now) {
   g_nextRecAt = now + (k.flight ? (std::min)(g_backoff, kFlightBackoffMost) : g_backoff);
   g_backoff = (std::min)(g_backoff * 2, k.flight ? kFlightBackoffMost : kBackoffMost);
 }
+// The judge: a block DCS writes is judged against the list in use before DCS's next chains list it, not at the worker's next look. The lists are freed under
+// the same lock (FreeLists), so the one it reads stays.
+std::mutex g_judgeMu;
+HANDLE g_judgeThread = nullptr;
+std::atomic<bool> g_judgeRun{false};
+std::atomic<uint64_t> g_judgeUs{0};
+DWORD WINAPI JudgeLoop(void*) {
+  const HANDLE ev = eiguard::g_judgeEv.load();
+  while (g_judgeRun.load()) {
+    WaitForSingleObject(ev, 200);
+    for (bool more = true; more && g_judgeRun.load();) {
+      LARGE_INTEGER a, b, f;
+      QueryPerformanceCounter(&a);
+      {
+        std::lock_guard<std::mutex> lock(g_judgeMu);
+        const eilist::List* const l = eiskip::g_list.load();
+        more = l && eiguard::Judge(*l, 16);  // a few at a time: a new list waits for this lock
+      }
+      QueryPerformanceCounter(&b), QueryPerformanceFrequency(&f);
+      g_judgeUs.fetch_add(static_cast<uint64_t>((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart), std::memory_order_relaxed);
+    }
+  }
+  return 0;
+}
+void JudgeStart() {
+  if (g_judgeThread) return;
+  if (!eiguard::g_judgeEv.load()) eiguard::g_judgeEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // kept: a hook may still set it
+  g_judgeRun = true;
+  if (eiguard::g_judgeEv.load()) g_judgeThread = CreateThread(nullptr, 0, &JudgeLoop, nullptr, 0, nullptr);
+  if (!g_judgeThread) g_judgeRun = false, Log("empty items lever: no judge thread: new blocks are judged by the worker");
+}
+void JudgeStop() {
+  g_judgeRun = false;
+  if (!g_judgeThread) return;
+  SetEvent(eiguard::g_judgeEv.load());
+  WaitForSingleObject(g_judgeThread, INFINITE);
+  CloseHandle(g_judgeThread), g_judgeThread = nullptr;
+}
+void FreeLists() {
+  std::lock_guard<std::mutex> lock(g_judgeMu);
+  if (eiskip::g_inHook.load() == 0) eiskip::FreeRetired();  // taken out of use at a frame's start: no hook holds them now
+}
+void EndRecording() {
+  eolive::LeverRecord(0), g_rec = g_more = false;
+  eiskip::g_leverWantsRec = false, eiskip::g_learn = false;
+}
 inline double FirstBackoff(const Keys& k) { return k.flight ? kFlightBackoff : kBackoff; }
 inline double Now() { return static_cast<double>(GetTickCount64()) / 1000.0; }
 bool g_ending = false;  // a call was still inside at the last try: the hooks stay, asked again at the next tick
 int g_offWaitMs = 2000;
 // False: a render call that leaves items out is still inside. Apply's hook has to stay for it (it owes the call the state of the items left out).
 bool Off(const char* why) {
+  JudgeStop();
   g_mem.reset();
-  if (g_rec) eolive::LeverRecord(0), g_rec = false;
+  if (g_rec || g_more) EndRecording();
   eiskip::g_leverWantsRec = false, eiskip::g_learn = false;
   if (g_started) {
     if (!eiskip::Stop(g_ending ? g_offWaitMs / 10 : g_offWaitMs)) {
@@ -102,38 +160,73 @@ bool Off(const char* why) {
     Log("empty items lever: off%s%s", why ? ": " : "", why ? why : "");
   }
   g_started = g_hooks = g_checkedOnce = g_ending = false;
-  g_pos.clear(), g_movedTicks = 0, g_lastPath = -1e9, g_blockSince = -1, g_notBefore = -1e9, g_gaveUpWait = kGaveUpSec;
+  g_pos.clear(), g_movedTicks = 0, g_lastPath = -1e9, g_refusedSince = -1, g_moreNext = -1e9, g_moreWait = kMoreAgainSec, g_notBefore = -1e9, g_gaveUpWait = kGaveUpSec;
   return true;
 }
 // From now on recordings into memory, under a new watch; the list in use goes at the next frame.
 void Record(const Keys& k, double now) {
   eiskip::g_dropReq = true;
-  g_mem.reset();
+  g_mem.reset(), g_more = false;
   if (const std::string why = eolive::LeverRecord(1); !why.empty()) {
     Log("empty items lever: no recordings: %s", why.c_str());
     return Later(k, now);
   }
-  eiskip::g_leverWantsRec = true, eiskip::g_learn = true;
+  eiskip::g_leverWantsRec = true, eiskip::g_learn = true, eiskip::g_quiet = false;
+  g_lastSays = now;
   g_rec = true, g_recT0 = now, g_lastRec = now, g_recFrame0 = perfgov::g_frames.load();
 }
 // Every chain of the last frame has a recording, or drew nothing since the watch began.
 bool Complete() {
   const int chains = eolive::g_chainsLast;
   if (chains <= 0) return false;
+  bool one = false;
   for (int i = 0; i < chains && i < eolive::kCountChains; ++i) {
     auto it = eolive::g_countDone.find(i);
-    if ((it == eolive::g_countDone.end() || it->second < 1) && !eolive::g_countNoDraw[i].load()) return false;
+    const bool have = it != eolive::g_countDone.end() && it->second > 0;
+    one = one || have;
+    if (!have && eolive::g_countNoDraw[i].load() < eolive::kNoDrawSure && eolive::g_noBlocks[i].load() < eolive::kNoBlocksSure) return false;
   }
-  return true;
+  return one;
+}
+// Flight: the recordings beside the list in use are there (or their time is over): the lists along the way are made from them from now on. Their chains were
+// drawn with items left out, so the places of the recordings before stay known; what those had of the blocks is DCS's again where it was not written to since.
+void MoreDone(double now, const char* how) {
+  auto rec = std::make_unique<eolive::LeverRec>(std::move(eolive::g_leverRec));
+  const std::string says = eolive::LeverSays();
+  const bool all = Complete();
+  EndRecording();
+  g_moreNext = now + g_moreWait, g_moreWait = (std::min)(g_moreWait * 2, kMoreAgainMost);
+  if (!g_mem || rec->ch.empty() || !all) return Log("empty items lever: recordings beside the list ended without a use (%s) after %.1f s: %s", how, now - g_moreT0, says.c_str());
+  rec->watch = g_mem->watch;
+  rec->places = std::move(g_mem->places);
+  for (const auto& c : g_mem->ch)
+    for (const eitems::Draw& d : c->draws)
+      if (d.off % 32 == 0) rec->places.emplace(d.off / 4, d.bucket);
+  {  // every block written to under this watch is news; one of which DCS's writes did not tell all is as these recordings have it, if not written to since
+    const size_t mark = eolive::g_moreMark.load();
+    std::unordered_map<uint32_t, eiguard::New> all, since;
+    eiguard::Marked(0, all), eiguard::Marked(mark, since);
+    for (const auto& e : all) {
+      const eiguard::New& x = e.second;
+      const bool whole = x.entry && (!x.blk.count || (x.w && x.w->size() >= (std::min)(x.blk.count, 128u) * 8ull));
+      const bool theirs = !whole && !since.count(e.first);
+      rec->news[e.first] = eitems::NewBlock{x.blk, x.w, x.entry, x.entryW && !theirs, x.instW && !theirs, x.ver};
+    }
+    rec->newsAt = mark;  // Along takes the writes behind that once more, with the later ones
+  }
+  g_mem = std::move(rec);
+  g_lastPath = -1e9;  // the next list at once
+  Log("empty items lever: recorded once more beside the list in %.1f s: %s", now - g_moreT0, says.c_str());
 }
 void Track(double now);
 bool Along(const Keys& k, double now);
 void Prove(const Keys& k, double now) {
   eiskip::g_leverWantsRec = false, eiskip::g_learn = false;
+  const std::string says = eolive::LeverSays();
   eolive::LeverRec rec = std::move(eolive::g_leverRec);
   const uint32_t watch = eolive::g_countWatch;
-  eolive::LeverRecord(0);  // the watch stands; only the recordings end
-  g_rec = false;
+  EndRecording();  // the watch stands; only the recordings end
+  Log("empty items lever: recorded in %.1f s: %s", now - g_recT0, says.c_str());
   rec.watch = watch;
   if (k.flight && !rec.ch.empty()) {  // the way ahead from here; the recorded cameras are behind
     g_mem = std::make_unique<eolive::LeverRec>(std::move(rec));
@@ -176,7 +269,7 @@ void Track(double now) {
   }
   while (!g_pos.empty() && now - g_pos.front().t > kStillSec + 1.5) g_pos.erase(g_pos.begin());
 }
-// Flight: is a list for the way ahead due? The one in use has a path from a camera of then; it is made again when the camera has left 50 m of it, has
+// Flight: is a list for the way ahead due? The one in use has a path from a camera of then; it is made again when the camera has left 250 m of it (kOffPath), has
 // gone half of it, or the origin moved, at most every kPathEverySec.
 bool PathDue(const eilist::List* inUse, double now) {
   if (!g_mem || now - g_lastPath < kPathEverySec) return false;
@@ -186,7 +279,7 @@ bool PathDue(const eilist::List* inUse, double now) {
   const eilist::Cam& a = inUse->cams[0];  // all cameras of a list along a path share it
   eilist::CamKey here;
   memcpy(here.lodZero, c.lodZero, 12), memcpy(here.origin, c.origin, 12);
-  if (!(eilist::CamDist(here, a) <= kTiers[1])) return true;  // also another origin than the list allows
+  if (!(eilist::CamDist(here, a) <= kTiers[kOffPath])) return true;  // also another origin than the list allows
   double dd = 0, pd = 0;
   for (int i = 0; i < 3; ++i)
     dd += static_cast<double>(a.path[i]) * a.path[i], pd += (static_cast<double>(c.lodZero[i]) + (static_cast<double>(c.origin[i]) - a.k.origin[i]) - a.k.lodZero[i]) * a.path[i];
@@ -222,6 +315,12 @@ bool Along(const Keys& k, double now) {
     for (double& x : p.seg) x *= kPathMost / len;
   p.tiers = kTiers;
   const uint32_t watch = g_mem->watch;
+  {  // what DCS wrote into the blocks since the last list
+    std::unordered_map<uint32_t, eiguard::New> marked;
+    g_mem->newsAt = eiguard::Marked(g_mem->newsAt, marked);
+    for (auto& e : marked) g_mem->news[e.first] = eitems::NewBlock{e.second.blk, e.second.w, e.second.entry, e.second.entryW, e.second.instW, e.second.ver};
+  }
+  p.news = &g_mem->news, p.places = &g_mem->places;
   const auto t0 = std::chrono::steady_clock::now();
   eitems::Made m;
   std::string why = eitems::MakeList(g_mem->s, g_mem->ch, m, k.move, &p, k.view);
@@ -237,6 +336,8 @@ bool Along(const Keys& k, double now) {
     if (!eiskip::g_list.load() && !eiskip::g_next.load()) g_mem.reset(), Later(k, now);  // the same recordings would say the same: new ones, from another place
     return false;
   }
+  l->lower = true, l->tiers.assign(kTiers.begin(), kTiers.end()), l->markAt = g_mem->newsAt;
+  if (!l->newFits) l->newFits = std::make_shared<const std::vector<uint32_t>>();
   g_backoff = kFlightBackoff, g_notYet.clear();
   uint32_t per[16] = {};
   for (const auto& e : l->bucketReach)
@@ -244,6 +345,7 @@ bool Along(const Keys& k, double now) {
   l->id = ++g_ids;
   Log("empty items lever: list %llu along the way made in %.0f ms: speed=%.0f m/s path=%.0f m proven=%u by reach 25/50/100/250/500/1000 m: %u/%u/%u/%u/%u/%u", static_cast<unsigned long long>(l->id), ms, speed, len,
       l->proven, per[0], per[1], per[2], per[3], per[4], per[5]);
+  Log("empty items lever: list %llu blocks=%zu written_since=%zu not_whole=%zu cams=%zu recordings=%zu judge_ms=%.1f", static_cast<unsigned long long>(l->id), m.blocks, m.newIn, m.newOut, l->cams.size(), m.used, g_judgeUs.exchange(0) / 1000.0);
   if (!std::exchange(g_mem->said, true)) SayLeft(m, l->id);
   SayView(k, m, l->id);
   delete eiskip::g_next.exchange(l.release());
@@ -270,8 +372,89 @@ bool Moved(const Keys& k, double now) {
   }
   return most < k.move / 4;  // the next cells hold for a while
 }
+// The steps between a list and its check, and between the check and the run. False: the lever has ended.
+bool Phases(const Keys& k) {
+  using namespace eiskip;
+  const int ph = g_phase.load();
+  if (ph != kLvWait && !thold::HeldOwn()) return Kill("a vtable slot was taken by another part: DCS's Apply or draws"), false;
+  if (tslots::Installed() && !tslots::Held()) return Kill("a vtable slot was taken by another part: the terrain item calls"), false;
+  if (ph == kWaitCheck) {  // a list was taken: the check's hooks in, then the check
+    const std::string why = g_checkHooks();
+    if (!why.empty()) return Kill(("the check could not be hooked: " + why).c_str()), false;
+    g_hooks = true, g_checkRounds = g_checkedOnce ? 1 : kRounds;
+    g_checkEvery = k.flight ? (g_checkedOnce ? 2 : kFlightEvery) : kCheckEvery;  // flight: lists come every few seconds
+    Go(kWaitCheck, g_checkedOnce ? kCheck2 : kCheck);
+  } else if (ph == kLvToRun) {  // the check is through: the draws' hooks go out, Apply's stays (late items, cut)
+    if (g_checkFull.load()) g_checkedOnce = true;  // the four rounds compared something each; else the next list has them all again
+    g_gaveUpWait = kGaveUpSec;
+    thold::Unhook(1);
+    Sleep(20);
+    Go(kLvToRun, kLvRun);
+  } else if (ph == kLvWait && g_hooks && g_inHook.load() == 0) {
+    thold::Unhook(), g_hooks = false;
+  }
+  return true;
+}
+// The recordings: are they there, or can they not be made? Only while g_rec.
+void Recording(const Keys& k, double now) {
+  if (k.flight) Track(now);  // the first list is for the way ahead: the speed is known when the recordings are
+  if (!eolive::LeverBegun()) {
+    if (now - g_recT0 > kBeginSec) {
+      Log("empty items lever: no recordings: no frame began the write watch in %.0f s", kBeginSec);
+      EndRecording(), g_nextRecAt = now + g_backoff;
+    }
+    return;
+  }
+  if (!eiguard::Broken().empty()) {
+    Log("empty items lever: recordings ended: the guard ended: %s; %s", eiguard::Broken().c_str(), eolive::LeverSays().c_str());
+    EndRecording(), g_nextRecAt = now + kSettleSec;
+    return;
+  }
+  const bool some = !eolive::g_leverRec.ch.empty();
+  if ((Complete() && perfgov::g_frames.load() > g_recFrame0 + 60) || (some && now - g_recT0 > (k.flight ? kEnoughSec : kRecordSec))) return Prove(k, now);
+  if (now - g_recT0 > kRecordSec) {
+    Log("empty items lever: no recording in %.0f s (failed %llu, no layout %llu): %s", kRecordSec, static_cast<unsigned long long>(eolive::g_leverRec.failed), static_cast<unsigned long long>(eolive::g_leverRec.noLayout),
+        eolive::LeverSays().c_str());
+    EndRecording(), Later(k, now);
+  } else if (now - g_lastSays >= k.logSec) {
+    g_lastSays = now;
+    Log("empty items lever: recording since %.0f s: %s", now - g_recT0, eolive::LeverSays().c_str());
+  }
+}
+// Flight: recordings beside the list in use (More).
+void MoreTick(double now) {
+  if (!eiguard::Broken().empty()) return EndRecording();  // Tick says it, and takes the list
+  if (eolive::LeverBegun() && Complete()) return MoreDone(now, "complete");
+  if (now - g_moreT0 > kMoreSec) MoreDone(now, "their time is over");
+}
+// Flight: are chains refused for something the recordings do not know? The height map's chain draws nothing, so no recording has its camera: about one
+// chain a frame stands aside for "zoom" for good. More than that for a second: every chain once more.
+void MoreAsked(double now) {
+  using namespace eiskip;
+  const uint64_t frames = c_runFrames.exchange(0), zoom = c_chainsZoom.exchange(0), block = c_chainsBlock.exchange(0), other = c_chainsOther.exchange(0);
+  c_chainsAll.exchange(0), c_chainsMoved.exchange(0), c_chainsOk.exchange(0);
+  if (!frames) return;
+  const bool refused = 2 * (zoom + block + other) > 3 * frames;
+  if (!refused) {
+    if (g_refusedSince < 0 && now > g_moreNext) g_moreWait = kMoreAgainSec;  // the last ones helped
+    g_refusedSince = -1;
+    return;
+  }
+  if (g_refusedSince < 0) g_refusedSince = now;
+  if (!g_mem || g_more || now - g_refusedSince < kMoreAfterSec || now < g_moreNext) return;
+  const double f = static_cast<double>(frames);
+  Log("empty items lever: %s: recorded again beside the list (chains refused a frame: zoom %.2f, block %.2f, producer %.2f)",
+      block >= zoom && block >= other ? "most chains list blocks the recordings did not have" : "chains are refused for what the recordings did not have", zoom / f, block / f, other / f);
+  g_refusedSince = -1, g_more = true, g_moreT0 = now;
+  eolive::LeverMore(g_mem->watch);
+  g_leverWantsRec = true, g_quiet = false;
+}
+// The worker's loop, every 50 ms (main/worker.inc), between the ticks: only what waits for nothing but the worker.
+void Fast(double tscHz);
+Keys g_keys;  // of the last tick
 void Tick(const Keys& k, double tscHz) {
   const double now = Now();
+  g_keys = k;
   if (g_ending && !Off(nullptr)) return;
   if (!k.on || !k.refuse.empty()) {
     if (g_started || g_rec) Off(k.on ? k.refuse.c_str() : nullptr);
@@ -295,12 +478,14 @@ void Tick(const Keys& k, double tscHz) {
       Log("empty items lever: not started: %s", why.c_str());
       return;
     }
+    if (k.flight) JudgeStart();
     g_started = true, g_nextRecAt = now + 5, g_backoff = FirstBackoff(k);
     Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s view=%d build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), k.view ? 1 : 0, DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
   }
   eiskip::g_viewWanted = k.view;
   eiskip::Print();
-  if (eiskip::g_inHook.load() == 0) eiskip::FreeRetired();  // taken out of use at a frame's start: no hook holds them now
+  FreeLists();
+  k.flight ? JudgeStart() : JudgeStop();
   using namespace eiskip;
   if (tslots::Gone() || thold::GoneOwn()) {  // not a defect: out, and in again when a mission has loaded the terrain (flight of 2026-12-22: it stayed off)
     Off("DCS unloaded the terrain (the mission was left); in again with the next one");
@@ -308,23 +493,7 @@ void Tick(const Keys& k, double tscHz) {
     return;
   }
   const int ph = g_phase.load();
-  if (ph != kLvWait && !thold::HeldOwn()) return Kill("a vtable slot was taken by another part: DCS's Apply or draws");
-  if (tslots::Installed() && !tslots::Held()) return Kill("a vtable slot was taken by another part: the terrain item calls");
-  if (ph == kWaitCheck) {  // a list was taken: the check's hooks in, then the check
-    const std::string why = g_checkHooks();
-    if (!why.empty()) return Kill(("the check could not be hooked: " + why).c_str());
-    g_hooks = true, g_checkRounds = g_checkedOnce ? 1 : kRounds;
-    g_checkEvery = k.flight ? (g_checkedOnce ? 2 : kFlightEvery) : kCheckEvery;  // flight: lists come every few seconds
-    Go(kWaitCheck, g_checkedOnce ? kCheck2 : kCheck);
-  } else if (ph == kLvToRun) {  // the check is through: the draws' hooks go out, Apply's stays (late items, cut)
-    if (g_checkFull.load()) g_checkedOnce = true;  // the four rounds compared something each; else the next list has them all again
-    g_gaveUpWait = kGaveUpSec;
-    thold::Unhook(1);
-    Sleep(20);
-    Go(kLvToRun, kLvRun);
-  } else if (ph == kLvWait && g_hooks && g_inHook.load() == 0) {
-    thold::Unhook(), g_hooks = false;
-  }
+  if (!Phases(k)) return;
   if (g_gaveUp.exchange(false)) {
     g_notBefore = now + g_gaveUpWait, g_nextRecAt = (std::max)(g_nextRecAt, g_notBefore);
     Log("empty items lever: the check of a list ran out of time (no difference was seen): the next list in %.0f s at the earliest", g_gaveUpWait);
@@ -333,35 +502,19 @@ void Tick(const Keys& k, double tscHz) {
   const bool mission = g_leverMission.exchange(false);
   if (mission) {
     g_mem.reset();
-    if (g_rec) eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false;
+    if (g_rec || g_more) EndRecording();
     g_nextRecAt = now + kSettleSec, g_pos.clear(), g_movedTicks = 0;
     Log("empty items lever: a mission event: the list goes, recordings again in %.0f s", kSettleSec);
   }
   const bool frames = perfgov::g_frames.load() != g_lastFrames && eolive::g_chainsLast > 0;
   g_lastFrames = perfgov::g_frames.load();
-  if (g_rec) {
-    if (k.flight) Track(now);  // the first list is for the way ahead: the speed is known when the recordings are
-    if (!eolive::LeverBegun()) {
-      if (now - g_recT0 > kBeginSec) eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false, g_nextRecAt = now + g_backoff;
-      return;
-    }
-    if (!eiguard::Broken().empty()) {
-      Log("empty items lever: recordings ended: the guard ended: %s", eiguard::Broken().c_str());
-      eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false, g_nextRecAt = now + kSettleSec;
-      return;
-    }
-    if ((Complete() && perfgov::g_frames.load() > g_recFrame0 + 60) || (now - g_recT0 > kRecordSec && !eolive::g_leverRec.ch.empty())) Prove(k, now);
-    else if (now - g_recT0 > kRecordSec) {
-      Log("empty items lever: no recording in %.0f s (failed %llu, no layout %llu)", kRecordSec, static_cast<unsigned long long>(eolive::g_leverRec.failed), static_cast<unsigned long long>(eolive::g_leverRec.noLayout));
-      eolive::LeverRecord(0), g_rec = false, g_leverWantsRec = false, g_learn = false, Later(k, now);
-    }
-    return;
-  }
+  if (g_rec) return Recording(k, now);
   const eilist::List* inUse = g_list.load();
-  if (inUse) eiguard::Judge(*inUse);
+  if (inUse && !g_judgeThread) eiguard::Judge(*inUse);
   const bool listed = inUse || g_next.load();
   if ((listed || g_mem) && !eiguard::Broken().empty()) {  // what the proof read may have changed unseen: the list goes, the scene is recorded again
     g_mem.reset();
+    if (g_more) EndRecording();
     Log("empty items lever: the list goes: the guard ended: %s", eiguard::Broken().c_str());
     g_dropReq = true, g_nextRecAt = now + kSettleSec;
     return;
@@ -371,15 +524,9 @@ void Tick(const Keys& k, double tscHz) {
   if (k.flight) {
     Track(now);
     if (wantView && g_mem) return static_cast<void>(Along(k, now));
-    // blocks the recordings did not have (or that DCS rewrote and the guard could not judge): most chains refused for 5 s, recorded again
-    const uint64_t all = eiskip::c_chainsAll.exchange(0), blk = eiskip::c_chainsBlock.exchange(0);
-    eiskip::c_chainsMoved.exchange(0), eiskip::c_chainsOk.exchange(0);
-    g_blockSince = all && blk * 2 > all ? (g_blockSince < 0 ? now : g_blockSince) : (all ? -1 : g_blockSince);
-    if (inUse && ph == kLvRun && g_blockSince >= 0 && now - g_blockSince >= 5 && now - g_lastRec >= kAgainSec) {
-      Log("empty items lever: most chains list blocks the recordings did not have: recorded again");
-      g_blockSince = -1;
-      return Record(k, now);
-    }
+    if (g_more) return MoreTick(now);  // no other list meanwhile: a check would draw each call twice into them
+    if (inUse && ph == kLvRun && !g_next.load()) MoreAsked(now);
+    if (g_more) return;
     if (now < g_notBefore) return;
     if (g_mem && (ph == kLvRun || ph == kLvWait) && !g_next.load() && PathDue(inUse, now)) return static_cast<void>(Along(k, now));
     if (!listed && !g_mem && now >= g_nextRecAt) Record(k, now);
@@ -387,6 +534,18 @@ void Tick(const Keys& k, double tscHz) {
   }
   if (wantView && now - g_lastRec >= kAgainSec) return Record(k, now);
   if ((!listed && now >= g_nextRecAt) || (inUse && ph == kLvRun && Moved(k, now))) Record(k, now);
+}
+void Fast(double tscHz) {
+  if (!g_started || g_ending || eiskip::g_dead.load() || eiskip::g_leverMission.load()) return;
+  const int ph = eiskip::g_phase.load();
+  if (ph == eiskip::kWaitCheck || ph == eiskip::kLvToRun) {
+    if (!Phases(g_keys)) return;
+  }
+  if (!g_rec && !g_more) return;
+  eolive::WorkerRun(tscHz);
+  const double now = Now();
+  if (g_rec) Recording(g_keys, now);
+  else MoreTick(now);
 }
 void Shutdown() {
   for (int i = 0; i < 3 && !Off(nullptr); ++i) Sleep(100);

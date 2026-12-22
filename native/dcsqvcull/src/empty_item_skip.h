@@ -370,8 +370,12 @@ int g_checkRounds = 4;                             // rounds of the check: the l
 std::atomic<int> g_checkEvery{kCheckEvery};         // frames between two checked calls: the lever in flight asks for 2 with its later lists (notes/empty-items-flight.md)
 uint64_t g_leverT0 = 0;                            // the lever's log window began (TSC)
 std::atomic<int> g_leverLogSec{10};
-std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0}, c_chainsBlock{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
+std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0}, c_chainsBlock{0}, c_chainsZoom{0}, c_chainsOther{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
 inline unsigned long long U(uint64_t x) { return x; }
+uint64_t g_noBlocks = 0;                    // render thread, of the lever's log window: chains without blocks (empty_live.h), DCS's
+constexpr int kMisses = 5;
+const char* const kMissNames[kMisses] = {"no room for the call", "a chain's start was missed", "a block list without its chain", "objects without their dispatch", "the guard broke off after the chain started"};
+uint64_t g_missed[kMisses] = {};            // ... and why a chain that was fine at its start was given up at the call
 // b0 of the compute pass DCS applied last, as FX Apply left it on the GPU: the effect's buffer (SConstantBuffer: +0x10 D3D's, +0x20 the bytes, +0x28 their
 // size, +0x5c flags; layout: fx_apply_count.h, verified by the resolver before the Apply hook goes in) is clean behind Apply, so its bytes are what D3D's
 // buffer holds. For the birds' producer, whose type stands there: the capture of D3D's UpdateSubresource misses some (empty_item_guard.h). Render thread
@@ -1047,7 +1051,7 @@ bool LeverFrame(int ph, uint64_t now) {
   if (ph != kLvWait && ph != kLvRun) return false;
   const eilist::List* l = g_next.exchange(nullptr);
   if (l) {
-    eiguard::Adopted(l->id);  // the guard's judgments of rewritten blocks were of the list before
+    eiguard::Adopted(l->id, l->newFits, l->markAt);  // the guard's judgments of rewritten blocks were of the list before
     Retire(g_list.exchange(l));
     g_typeAt = g_typeLearn;
     g_adopted = l->id;
@@ -1066,6 +1070,7 @@ void LeverRun(uint64_t now) {
   else g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now, g_leverT0 = now;
   c_runFrames.fetch_add(1, std::memory_order_relaxed);
   g_on = g_list.load() != nullptr;
+  g_watch = true;
   if (static_cast<double>(now - g_leverT0) >= g_leverLogSec.load() * g_tscUs * 1e6) SayRun(), g_leverT0 = now;
 }
 void SayRun() {
@@ -1089,6 +1094,15 @@ void SayRun() {
     if (a.viewOn || a.viewOff)  // a line of its own: the run line's readers take all behind "zoom by call"
       Say("view frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s", U(a.frames), U(g_adopted.load()), a.view / f, a.viewOn / f, a.viewOff / f, *g_viewNot ? g_viewNot : "-");
   }
+  if (a.frames) {  // the lever's own price beside loop_ms (what looks at the items is in there), what DCS wrote into the blocks, and what became of it
+    std::string miss;
+    for (int i = 0; i < kMisses; ++i)
+      if (g_missed[i]) miss += std::string(miss.empty() ? "" : ", ") + kMissNames[i] + "=" + std::to_string(g_missed[i]);
+    using namespace eiguard;
+    Say("own frames=%llu watch_ms=%.4f chains_without_blocks=%.2f blocks written=%llu fit=%llu places_given_back_for=%llu not=%llu not_whole=%llu no_room=%llu missed: %s", U(a.frames), a.watch / (g_tscUs * 1000) / static_cast<double>(a.frames),
+        g_noBlocks / static_cast<double>(a.frames), U(c_blocks.load()), U(c_fits.load()), U(c_lowered.load()), U(c_fitsNot.load()), U(c_unknown.load()), U(c_full.load()), miss.empty() ? "-" : miss.c_str());
+  }
+  g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   if (g_birds) Say("birds producers=%llu type_not_known=%llu chains_kept=%llu", U(g_birds), U(g_birdsBlind), U(g_birdsKept));
   g_birds = g_birdsBlind = g_birdsKept = 0;
   g_acc = Acc{};
@@ -1103,6 +1117,7 @@ void NewFrame(uint64_t fc) {
     g_acc.watch += static_cast<uint64_t>(static_cast<double>(g_acc.skipped - g_acc.charged) * kApplyUs * g_tscUs), g_acc.charged = g_acc.skipped;
     g_acc.passes += seen, ++g_acc.frames, g_acc.t1 = now;
   }
+  if (g_frame != ~0ull && ph == kLvRun && g_acc.t0) g_acc.watch += g_watchTicks.exchange(0) + static_cast<uint64_t>(static_cast<double>(seen) * kPassUs * g_tscUs);
   g_watchTicks = 0, g_watch = false;
   const uint64_t last = g_frame;
   const bool all = g_checkThis && g_ord && std::all_of(g_site, g_site + g_nSites, [&](const Site& s) { return !Open(s) || last - s.frame > kAbsent; });
@@ -1187,6 +1202,7 @@ void Producer(eilist::Why why) {
   g_chainOk = false, g_whyNot = eilist::kWhyNames[why], ++g_chainSerial;
   if (g_acc.chains[eilist::kOk]) --g_acc.chains[eilist::kOk];
   ++g_acc.chains[why];
+  if (why == eilist::kProducer && g_leverRt && g_phase.load(std::memory_order_relaxed) == kLvRun) c_chainsOther.fetch_add(1, std::memory_order_relaxed);
 }
 void NoteCs(const uint8_t* pass) {
   g_cs.buf = nullptr;
@@ -1272,8 +1288,20 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
     c_chainsAll.fetch_add(1, std::memory_order_relaxed);
     if (why == eilist::kOk) c_chainsOk.fetch_add(1, std::memory_order_relaxed);
     else if (why == eilist::kCell || why == eilist::kOrigin || why == eilist::kBlock || why == eilist::kWritten) c_chainsMoved.fetch_add(1, std::memory_order_relaxed);
+    if (why == eilist::kZoom) c_chainsZoom.fetch_add(1, std::memory_order_relaxed);
     if (why == eilist::kBlock || why == eilist::kWritten) c_chainsBlock.fetch_add(1, std::memory_order_relaxed);
   }
+}
+// A chain that begins without a Parse with blocks (empty_live.h ObsDispatch). It is counted as a start, so the calls behind it find as many chains before them
+// as in a frame where it has blocks; its items are DCS's: a proof is only ever asked for a chain whose Parse was seen, and a missed one looks the same.
+void ChainWithoutBlocks(ID3D11DeviceContext* c) {
+  if (!Live() || !OnRt()) return;
+  InHook in;
+  if (!Live()) return;
+  Step();
+  ++g_starts, g_listsAt = eiguard::g_lists.load();
+  g_ctx = c, g_chainOk = false, ++g_chainSerial, ++g_noBlocks, g_whyNot = "a chain without blocks";
+  g_viewOn = false, g_nFilled = 0;
 }
 void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
   // The chain as it stood when the call began. DCS starts a cascade's chain inside its first call (shading 15): after that call the chain is
@@ -1328,13 +1356,13 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     const Watch watch;
     bool view = true;
     // a chain or a producer the hook did not see: fewer chains than usual, a block list uploaded since, objects nobody judged
-    const char* no = !at                                      ? "no room for the call"
-                     : g_starts < at->need.v                  ? "a chain's start was missed"
-                     : eiguard::g_lists.load() != g_listsAt   ? "a block list without its chain"
-                     : eiguard::Unjudged(*g_list.load(), g_viewOn ? &view : nullptr) ? "objects without their dispatch"
-                     : eiguard::g_brokeOff.load()             ? "the guard broke off after the chain started"
-                                                              : nullptr;
-    if (no) g_chainOk = false, g_whyNot = no, ++g_acc.missed;
+    const int no = !at                                      ? 0
+                   : g_starts < at->need.v                  ? 1
+                   : eiguard::g_lists.load() != g_listsAt   ? 2
+                   : eiguard::Unjudged(*g_list.load(), g_viewOn ? &view : nullptr) ? 3
+                   : eiguard::g_brokeOff.load()             ? 4
+                                                            : -1;
+    if (no >= 0) g_chainOk = false, g_whyNot = kMissNames[no], ++g_acc.missed, ++g_missed[no];
     if (!view) ViewOff("objects without their dispatch");
   }
   if (g_checkThis && at && Open(*at) && !dead) {
@@ -1483,6 +1511,7 @@ void ResetState() {  // no hook is in
   g_plans.clear();
   g_ordsMost = g_starts = 0;
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
+  g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   g_cs = CsGlobals{}, g_birds = g_birdsBlind = g_birdsKept = 0;
   g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;
   g_typeAt.clear();
