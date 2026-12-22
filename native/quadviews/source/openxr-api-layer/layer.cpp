@@ -1357,6 +1357,22 @@ namespace openxr_api_layer {
                                                            views[xr::QuadView::FocusRight].fov));
                                         TraceLoggingWriteStop(local, "xrLocateViews_StoreFovForQuirk");
                                     }
+                                } else {
+                                    // DCSVR (0045): success without a valid view pose (tracking lost). The focus views
+                                    // are filled here too, never left as the caller's buffer held them: their eye's pose
+                                    // as the runtime gave it and the fixed focus area.
+                                    for (uint32_t i = xr::StereoView::Count; i < xr::QuadView::Count; i++) {
+                                        views[i].pose = views[i - xr::StereoView::Count].pose;
+                                        views[i].fov = m_cachedEyeFov[i];
+                                    }
+                                    // The same quirk for DCS World as above: this frame's focus FOV for xrEndFrame().
+                                    if (m_needFocusFovCorrectionQuirk) {
+                                        std::unique_lock lock(m_focusFovMutex);
+                                        m_focusFovForDisplayTime.insert_or_assign(
+                                            viewLocateInfo->displayTime,
+                                            std::make_pair(views[xr::QuadView::FocusLeft].fov,
+                                                           views[xr::QuadView::FocusRight].fov));
+                                    }
                                 }
                             }
                         } else {
