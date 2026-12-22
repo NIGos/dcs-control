@@ -387,10 +387,11 @@ void CullLeverTick() {
   ccull::g_checkEvery = g_cfg.computeCullCheck;
   const uint64_t freeNow = g_cullFree();
   const bool low = freeNow == ~0ull || freeNow < (s.cullLow || !s.cullLever ? kCullFreeOk : kCullFreeLow);
-  if (low) {
-    if (s.cullLever && !ccull::PauseLever()) return;  // the render thread lets go at its next frame
+  if (low || (s.cullLever && s.cullLow)) {  // a pause once begun is finished, whatever is free by now
     if (!s.cullLow) Log("compute cull lever: %s: its memory is given back", freeNow == ~0ull ? "free video memory not known" : "little video memory free");
-    s.cullLow = true, s.cullLever = false;
+    s.cullLow = true;
+    if (s.cullLever && !ccull::PauseLever()) return;  // the render thread lets go at its next frame
+    s.cullLever = false;
     return;
   }
   s.cullLow = false;

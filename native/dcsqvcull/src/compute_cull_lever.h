@@ -183,8 +183,11 @@ void Kill(const char* f, ...) {
   va_end(a);
   g_dead.store(true, std::memory_order_release);
 }
+// Only under a box made since: every write that was seen has dropped the box or begun a new epoch.
 void KillChanged() {
-  if (!g_plantSkip) Kill("a pooled vertex buffer changed and no write was seen");
+  if (g_plantSkip || g_auEntry >= g_box.size()) return;
+  const Boxed& b = g_box[g_auEntry];
+  if (b.held && b.serial == g_auSerial && b.epoch == g_epoch.load(std::memory_order_acquire)) Kill("a pooled vertex buffer changed and no write was seen");
 }
 
 // ---------------------------------------------------------------------------
@@ -485,10 +488,13 @@ void MakeBoxes(Core* core, uint32_t i, Boxed& b) {
     }
     const bool now = Foreign(vb[0]) || Foreign(vb[1]);  // being written: another frame
     b.ticket = now ? -1 : core->Build(g_ctx, g_w.ib, x.tris, g_w.t[0], g_w.t[1], g_w.m.f, b.grp0);
-    if (b.ticket < 0)
+    if (b.ticket < 0) {
       DropBox(i);  // no ticket free: another frame
-    else
+    } else {
       g_tickets.push_back({b.ticket, i, b.serial}), g_buildLeft -= std::min(g_buildLeft, x.tris), ++g_acc.lev.builds, g_acc.lev.buildTris += x.tris;
+      g_pool.e[i].hash[0] = g_pool.e[i].hash[1] = 0;  // read before the box: writes in between are none of its own
+      if (g_auEntry == i) g_auSerial = 0;
+    }
   }
   for (auto* p : vb)
     if (p) p->Release();

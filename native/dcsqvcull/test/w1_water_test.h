@@ -583,8 +583,9 @@ inline uint32_t MaskTag(uint32_t texel) { return texel & 0xffff; }  // M draws (
 bool Setup() {
   Rig& r = g_rig;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr,
-                               &r.ctx)) &&
+  if ((getenv("QV_W1_WARP") ||  // no hardware device: beside a user of the GPU
+       FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr,
+                                &r.ctx))) &&
       FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr,
                                &r.ctx)))
     return false;
@@ -841,6 +842,31 @@ void Device() {
                "submit the other three; the mask pass is never drawn");
   Check(m3wet, "W1 device no-submit: water appears: that frame is drawn without it (the guard is temporal), the next "
                "frame (read back) draws mask and water in every view");
+
+  // 8b. A cut, or another mode: a frame recorded before it and read back after it proves nothing; one recorded after it does.
+  {
+    const auto proofs = [] {
+      int n = 0;
+      for (const w1::Proofs& p : w1::g_proofs) n += p.n;
+      return n;
+    };
+    r.waterDepth = 0.3f;
+    w1::g_mode = 3;
+    Frame();
+    untilTested();
+    for (int i = 0; i < 4; ++i) Frame();
+    const int had = proofs();
+    scenecut::g_cuts.fetch_add(1);
+    Frame();
+    const int cut = proofs();
+    Frame();
+    const int after = proofs();
+    w1::g_mode = 4;
+    Frame();
+    const int mode = proofs();
+    printf("     no-submit: proofs %d, after a cut %d, a frame later %d, after a mode change %d\n", had, cut, after, mode);
+    Check(had > 0 && !cut && after == 4 && !mode, "W1 device no-submit: a dry frame from before a cut or a mode change is no proof after it, a dry frame behind it is");
+  }
 
   // 9. Verify of no-submit (mode 4): the stock picture; the frame water appears in is counted as mode 3's error.
   bool v9 = false;

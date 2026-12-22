@@ -682,6 +682,14 @@ void Warp() {
     lr::g_disabled = false;
   }
   Check(same, "late runs WARP: foreign items, other materials and model passes, context resets and a list that grows: on = off, 40 scenes");
+  // The check that goes on after the session's first ones, at its default distance.
+  {
+    lr::g_verifyEvery = 1024;
+    const uint64_t e0 = lr::g_c.eligible, v0 = lr::g_c.verified, m0 = lr::g_c.mismatches;
+    for (int i = 0; i < 200 && lr::g_c.eligible < e0 + 4096; ++i) Frame(g, scene(100), 1);
+    const uint64_t n = lr::g_c.verified - v0;
+    Check(v0 >= 64 && n >= 3 && n <= 5 && lr::g_c.mismatches == m0, "late runs WARP: one in 1024 is still checked later in the session");
+  }
 
   lr::g_origApply = nullptr, lr::g_origExec = nullptr, lr::g_renderer = nullptr, lr::g_srvSite = nullptr;
   lr::g_modelVt = lr::g_glassVt = nullptr;

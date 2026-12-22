@@ -2526,7 +2526,7 @@ void TakeWindow(vbsp::Window& w) {
 // that packs nothing (refused on this adapter or for a shadow PS, empty, no flat VS identified) is said in brackets
 // (REVIEW_R10 #5): "on (flat tree shadows not packed: ...)".
 PartStatus g_status{"billboard pack"};
-void WorkerStatus(int wantK, bool flatWant) {
+void WorkerStatus(int wantK, bool flatWant, bool wrapped) {
   WorkerLog();
   const int off = g_off.load();
   static int offLogged = kOffNone;
@@ -2546,6 +2546,7 @@ void WorkerStatus(int wantK, bool flatWant) {
                                        g_nFCands.load(), g_vsIdentFlat.load(), g_vsNoMatchFlat.load()))
       s = f;
   }
+  if (wrapped && strncmp(s, "on", 2) == 0) s = vbsp::kWrappedText;
   g_status.Set(s);
 }
 

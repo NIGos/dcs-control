@@ -417,6 +417,18 @@ void Warp() {
            ParseRun(u0, u3, u1, u2, kPreS2, sc.s.m0, o);
   };
   const uint64_t cand0 = g_candidates.load(), rej0 = g_rejected.load();
+  {  // DCS stands still for longer than the test's 20 seconds (a loading step): the shader is tested again
+    dispatchVia(stock, 700);
+    configure(1, 1, 0, 1);
+    FpJob* const j = g_fpJob.load();
+    const bool waits = g_status.last.rfind("waiting (", 0) == 0;
+    if (j) j->t0 -= 30000;
+    configure(1, 1, 0, 1);
+    configure(1, 1, 0, 1);
+    Check(j && j->cand.cs != stock && g_fpJob.load() && g_fpJob.load() != j && g_fpJob.load()->cand.cs == stock && g_rejected.load() == rej0,
+          "asub grid hook: a test not run in 20 s is no verdict: the shader is tested again");
+    Check(waits, "asub grid: the status does not say on while DCS's shader is not identified");
+  }
   for (int i = 0; i < 400 && (g_nObj.load() < 1 || g_rejected.load() - rej0 < 1); ++i) {
     dispatchVia(decoy, 700);
     dispatchVia(stock, 700);
@@ -436,6 +448,7 @@ void Warp() {
         what);
   configure(1, 1, 0, 2);
   Check(!g_identOpen.load(), "asub grid hook: identification closes once an object is known");
+  Check(g_status.last == "on", "asub grid: ... and says on once it is");
   asubg::g_on = false;  // the kill switch off (engine.inc SetEngineOff) and on again within one worker tick
   configure(1, 1, 0, 2);
   Check(asubg::g_on.load(), "asub grid: kill switch off and on within one worker tick: the grid is back on (REVIEW_R1 #11)");

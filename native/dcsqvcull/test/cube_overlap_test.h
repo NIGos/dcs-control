@@ -256,6 +256,20 @@ void Run() {
   if (co::g_freqQ) co::g_freqQ->Release(), co::g_freqQ = nullptr;
   co::g_freqState = 0, co::g_mode = 0, co::g_begin = nullptr, co::g_end = nullptr, co::g_learnt = false;
   Reset(), co::g_mode = 0;
+  // the worker's side: DCS's next render pass closes a run that stops, so nothing starts before that hook is in
+  const auto exec = ptiming::g_orig;
+  co::g_begin = &Begin, co::g_end = &End;
+  ptiming::g_orig = nullptr;
+  co::Tick(1, 10, GetTickCount64());
+  const bool waits = !co::g_mode;
+  ptiming::g_orig = +[](void*, uint64_t) {};
+  co::Tick(1, 10, GetTickCount64());
+  Check(waits && co::g_mode == 1 && !co::g_dead, "cube overlap: it waits for the render pass hook and starts once that is there");
+  co::Tick(0, 10, GetTickCount64());
+  co::Shutdown();
+  ptiming::g_orig = exec;
+  co::g_begin = nullptr, co::g_end = nullptr;
+  Reset(), co::g_mode = 0;
 }
 
 }  // namespace cubetest

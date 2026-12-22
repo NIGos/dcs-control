@@ -5616,6 +5616,8 @@ void MaskCostAdd(int64_t t0, bool replay) {
 uint64_t g_mkFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};
 uint64_t g_mkSizeFrame[4] = {~0ull, ~0ull, ~0ull, ~0ull};  // the frame whose replays set the view's mask size
 bool g_mkSizeLogged = false;
+UINT g_mkFirstW = 0, g_mkFirstH = 0;  // view 0's first replay target of a frame, as logged last
+int g_mkFirstLogs = 0;
 MaskSet g_lmMask;  // the emitter mask
 ID3D11PixelShader* g_lmPs = nullptr;
 ID3D11BlendState* g_lmBlend = nullptr;
@@ -6451,6 +6453,12 @@ bool MaskReplayBegin() {
   }
   if (ok) {
     ::dmask::ViewMasks& lm = ::dmask::g_viewMasks[v];
+    // Whether a camera's picture (a targeting pod's) comes before view 0's and takes its masks: the first target's size, at each change.
+    if (v == 0 && g_mkSizeFrame[v] != s.frame && (td.Width != g_mkFirstW || td.Height != g_mkFirstH) && g_mkFirstLogs < 8) {
+      ++g_mkFirstLogs;
+      Log("dlss repair: view 0's first mask target of the frame is %ux%u (before: %ux%u)", td.Width, td.Height, g_mkFirstW, g_mkFirstH);
+      g_mkFirstW = td.Width, g_mkFirstH = td.Height;
+    }
     g_mkSizeFrame[v] = s.frame;
     if (!g_lmMask.tex[v] || lm.w != td.Width || lm.h != td.Height) {
       lm.srv = lm.psrv = lm.gsrv = nullptr;  // the alpha / glass masks follow at their next draw, at the new size
