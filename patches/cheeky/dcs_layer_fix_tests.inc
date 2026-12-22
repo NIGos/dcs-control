@@ -220,6 +220,28 @@ void dcs_layer_create_retry(DcsLayerFixture& f, bool transport) {
     check(handle, "periphery D3D11");
     require(f.log_count("Periphery DLAA: private D3D11 feature not created", "result=0xBAD00009") == 1U, "The refused periphery create is logged once");
 }
+// layers #3: a DLSS 5 that did not start is logged once, then rarely, and always with its real error.
+void dcs_layer_nr_failed(DcsLayerFixture& f, bool initialization) {
+    wchar_t path[MAX_PATH]{};
+    require(GetModuleFileNameW(f.ngx, path, MAX_PATH) != 0U, "Fixture folder");
+    const auto nr = LoadLibraryW((std::filesystem::path(path).parent_path() / "nvngx_dlssnr.dll").c_str());
+    require(nr != nullptr, "DLSS-NR runtime fixture loaded");
+    proc<void(*)(bool)>(nr, initialization ? "CheekyFakeFailInitialization" : "CheekyFakeFailCreates")(true);
+    f.set("set", "Enabled=false\nNrEnabled=true\nNrFoveated=true\nPeripheralDlaa=false\nNrProcessingOrder=1\n"
+        "D3D11D3D12Transport=true\nAutoStereoAlignment=false\nDcsTransportWorker=false");
+    const auto handle = f.new_feature();
+    for (unsigned i = 0; i < 1000U; ++i) f.frame(handle, i % 50U == 0U);
+    const auto rejected = f.log_count("DLSS-NR rejected ");
+    const char* const code = initialization ? "result=0xBAD00002" : "result=0xBAD00009";
+    const char* const state = initialization ? "state=DLSS-NR runtime initialization failed" : "state=DLSS-NR feature 18 creation failed";
+    std::printf("1000 frames with a DLSS 5 that did not start: %u rejected lines, %u with the real error\n", rejected,
+        f.log_count("DLSS-NR rejected ", code));
+    require(rejected >= 1U && rejected <= 20U, "The rejected line becomes rare");
+    require(f.log_count("DLSS-NR rejected ", code) == rejected && f.log_count("DLSS-NR rejected ", state) == rejected,
+        "Every rejected line names the real error");
+    require(f.log_count(initialization ? "DLSS-NR Init_Ext failed result=0xBAD00002" : "DLSS-NR feature 18 creation failed view=") == 1U,
+        "The failure itself is logged once");
+}
 
 void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachment, ID3D11Device* device,
     ID3D11DeviceContext* context, HMODULE ngx, const std::filesystem::path& log_path, const std::filesystem::path& bin) {
@@ -229,5 +251,6 @@ void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachme
     if (name == "idle-motion") return dcs_layer_idle_motion(fixture);
     if (name == "held-reset" || name == "held-reset-worker") return dcs_layer_held_reset(fixture, name == "held-reset-worker");
     if (name == "create-retry" || name == "create-retry-transport") return dcs_layer_create_retry(fixture, name == "create-retry-transport");
+    if (name == "nr-init-failed" || name == "nr-create-failed") return dcs_layer_nr_failed(fixture, name == "nr-init-failed");
     throw std::runtime_error("Unknown layer fix fixture");
 }
