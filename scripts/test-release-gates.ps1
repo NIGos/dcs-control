@@ -271,14 +271,14 @@ Intro text | not a table.
     # ---- build-release.ps1: the gates are wired, each with its recorded override ---------------------------------------
     $release = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
     Check 'build-release: stamps need DLL hashes with -Sign' ($release.Contains('Assert-BuildStampCurrent $component -AllowLocalOnly:$LocalOnly -RequireOutputHashes:$Sign'))
-    Check 'build-release: every stamped DLL is copied through Copy-StampedOutput' (([regex]::Matches($release, 'Copy-StampedOutput ''(cheeky|ofxr|quadviews|dcsqvcull)''')).Count -eq 5)
+    Check 'build-release: every stamped DLL is copied through Copy-StampedOutput' (([regex]::Matches($release, 'Copy-StampedOutput ''(cheeky|ofxr|quadviews|dcsqvcull)''')).Count -eq 6)
     Check 'build-release: retries refused with -Sign unless -AcceptOfxrRetries, which is recorded' ($release.Contains("New-ReleaseWaiver 'ofxr-retries' `$AcceptOfxrRetries") -and $release.Contains('elseif ($Sign) { throw "$retryWhy'))
     Check 'build-release: skips refused with -Sign unless -AcceptDcsSkips, which is recorded' ($release.Contains("New-ReleaseWaiver 'dcs-skips' `$AcceptDcsSkips") -and $release.Contains('elseif ($Sign) { throw "$skipWhy'))
     Check 'build-release: the waivers go into the build record' ($release.Contains('waivers = @($releaseWaivers)'))
     $gateAt = $release.IndexOf('Get-NativeSkipProblems'); $waitAt = $release.LastIndexOf('Wait-NativeBuilds $nativeBuilds'); $zipAt = $release.IndexOf('[IO.Compression.ZipFile]::CreateFromDirectory')
     Check 'build-release: the skip gate runs after every native build and before packaging' ($gateAt -gt $waitAt -and $gateAt -lt $zipAt)
     # New component hashes are known before the long tests: compile only, compare, then the full native builds.
-    $compileAt = $release.IndexOf("'build-dcsqvcull.ps1' @{ BuildOnly = `$true }"); $knownAt = $release.IndexOf('Add-KnownComponents @(foreach ($file in $RecordedComponentFiles)'); $testsAt = $release.IndexOf("(Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1')")
+    $compileAt = $release.IndexOf("'build-dcsqvcull.ps1' @{ BuildOnly = `$true }"); $knownAt = $release.IndexOf('Add-KnownComponents @(foreach ($file in $RecordedComponentFiles)'); $testsAt = $release.IndexOf("(Start-NativeBuild 'dcsqvcull-functional' 'build-dcsqvcull.ps1'")
     Check 'build-release: -Sign reads the component hashes before the native tests' ($compileAt -gt 0 -and $knownAt -gt $compileAt -and $testsAt -gt $knownAt) "$compileAt $knownAt $testsAt"
     $releaseAst = [Management.Automation.Language.Parser]::ParseInput($release, [ref]$null, [ref]$null)
     . ([scriptblock]::Create(($releaseAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Add-KnownComponents' }, $true) | Select-Object -First 1).Extent.Text))
