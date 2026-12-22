@@ -38,7 +38,8 @@ internal static partial class WebVerification
                     case "pimax-custom": if (pimaxText is not null) File.WriteAllText(pimax, pimaxText); await Run("window.dcsUi.rereadPimax(false)"); break;
                     case var other: throw new IOException(name + ": unknown host step " + other);
                 }
-                await Run("cap.run(" + entry.GetRawText() + ")");
+                // A step's own script goes in as a function: the page's policy (script-src 'self') allows no eval.
+                await Run("cap.run(" + entry.GetRawText() + (entry.TryGetProperty("js", out var js) ? ",async()=>{" + js.GetString() + "}" : "") + ")");
                 if (entry.TryGetProperty("shot", out var shot) && !shot.GetBoolean()) continue;
                 places[name] = JsonDocument.Parse(await Run("cap.places(" + entry.GetRawText() + ")")).RootElement.Clone();
                 var picture = await core.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", "{\"format\":\"png\"}");

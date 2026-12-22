@@ -2185,7 +2185,8 @@ function checkItems() {
   const add = (id,group,title,text,guide) => { const key = id+'|'+text; if (seen.has(key)) return; seen.add(key); const info = id === 'hotkey-conflict' ? conflictInfo(text) : APP_LIST_CHECKS.includes(id) ? listInfo(text) : CHECK_INFO[id] ?? visualInfo(id); items.push({id,group,title:info?.[0] || title,text,action:info?.[1] || (guide && !['paths','recovery'].includes(guide) ? {guide,label:'Guide'} : null)}); };
   // Profile checks follow the draft; readiness repeats them under the generic "Settings" title (Setup.cs). Those copies
   // are skipped even when the issue is gone, since state.issues is always the fresher list (a stale "DCS is running").
-  for (const i of state?.issues || []) add(i.code, i.severity === 'Error' ? 'fix' : i.severity === 'Warning' ? 'check' : 'ok', 'Profile', i.message);
+  // A running DCS is a state, not a fault: the bar shows it, and the launch lock is the core's.
+  for (const i of state?.issues || []) if (i.code === 'dcs-running') add(i.code, 'ok', 'Profile', 'Settings that are not live apply at the next launch.'); else add(i.code, i.severity === 'Error' ? 'fix' : i.severity === 'Warning' ? 'check' : 'ok', 'Profile', i.message);
   for (const c of state?.readiness?.checks || []) if (c.title !== 'Settings')
     add(c.id, c.state === 'Error' ? 'fix' : c.state === 'Pass' ? 'ok' : 'check', c.title, c.detail, c.guide);
   return items;

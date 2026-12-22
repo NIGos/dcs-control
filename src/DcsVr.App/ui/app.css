@@ -153,11 +153,12 @@ body.live-mode .status-dot:not(.stuck):not(.error){background:var(--bl)}
 .tab-panel{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:0 36px;align-items:start;margin-top:14px}
 .tabs+.tab-panel,.tab-panel~.tab-panel{margin-top:0}
 .tab-body{grid-column:1;grid-row:1;min-width:0}
-.info{grid-column:2;grid-row:1;border-left:1px solid var(--ln);padding-left:20px;position:sticky;top:0}
-.info dt{color:var(--mu);font-size:12px;margin-top:12px}
-.info dt:first-child{margin-top:0}
-.info dd{color:var(--so);font-size:13px}
+aside.info{grid-column:2;grid-row:1;border-left:1px solid var(--ln);padding-left:20px;position:sticky;top:0}
+aside.info dt{color:var(--mu);font-size:12px;margin-top:12px}
+aside.info dt:first-child{margin-top:0}
+aside.info dd{color:var(--so);font-size:13px}
 .group+.group,.block{margin-top:30px}
+.block{scroll-margin-top:16px}
 .group-line{color:var(--so);margin-bottom:12px}
 .group>h2{margin-bottom:4px}
 .why{font-size:13px;color:var(--amh)}
@@ -518,10 +519,10 @@ dialog::backdrop{background:#000a}
 
   #scrollArea{padding:20px 20px 40px}
   .tab-panel{grid-template-columns:minmax(0,1fr)}
-  .info{grid-column:1;position:static;border:0;padding:0 0 14px}
+  aside.info{grid-column:1;position:static;border:0;padding:0 0 14px}
   .tab-body{grid-row:2}
-  .info dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px}
-  .info dt,.info dt:first-child{margin:0}
+  aside.info dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px}
+  aside.info dt,aside.info dt:first-child{margin:0}
   .home-columns{gap:0 24px}
   .fly{grid-template-columns:minmax(0,1fr) 220px;gap:22px}
   .fly input[type=range]{width:100px}
