@@ -265,6 +265,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   tslots::Uninstall();  // the terrain item slots back, after their observer (no-op unless used)
   gap::Stop();          // GPU map ([GapDev], development only): nothing ablated any more; its draw hooks leave with gpt's
   gpt::Shutdown();      // GPU pass timing's context-table hooks and xrEndFrame hook, if a phase was running
+  cubeov::Shutdown();    // [D3D] CubeOverlap: its callbacks on ShaderFast's hook out, after the run under way (no-op unless used)
   asubg::Shutdown();     // addsubobjects grid: its callbacks on ShaderFast's hook and its setter hooks out (no-op unless used)
   sfast::Shutdown();     // R36: Dispatch hook out, identified kernels and variants released (no-op unless used)
   nighttone::Shutdown(); // R37: tone mapper fields and exposure bias back, addToneMappingPass import back (no-op unless used)

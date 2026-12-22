@@ -102,8 +102,9 @@ void TickEngineParts() {
                      g_cfg.asubGpuGridLogSec, g_cfg.asubGpuGridBlock);
   }
   asubg::WorkerLog();
+  cubeov::Tick(g_engineOff.load() || g_benchRunningFlag.load() ? 0 : g_cfg.cubeOverlap, g_cfg.cubeOverlapLogSec, GetTickCount64());  // [D3D] CubeOverlap (default 0)
   if (!g_benchRunningFlag.load() &&
-      (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_live.load()))
+      (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_cubeLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
   if (!g_benchRunningFlag.load()) ApplyWaterSkip(g_engineOff.load());  // W1 (default 0: nothing installed)
   // F9 water merge / frustum instrument / logic wait (default 0: nothing installed): installs once Visualizer.dll is in,
@@ -329,6 +330,7 @@ void OnPayloadThreadFault(const void* body) {
   eshd::g_mask = 0;  // 0.7 early shaders
   vbsp::g_disabled = true;  // billboard VB spread: DCS's own VB binding from the next draw on
   bbpk::LatchOff(bbpk::kOffFault);  // billboard packing: DCS's own tree draws from the next draw on
+  cubeov::g_mode = 0;  // a run under way ends itself
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
   // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
   // VB pin, three views, focus twin.

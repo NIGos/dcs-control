@@ -179,6 +179,10 @@ using ObsDispFn = void (*)(ID3D11DeviceContext*, ID3D11ComputeShader*, UINT, UIN
 std::atomic<ObsDispFn> g_obsDispatch{nullptr};
 std::atomic<ExtSetFn> g_obsOnSet{nullptr};
 std::atomic<bool> g_obsLive{false};
+// cube_overlap.h ([D3D] CubeOverlap): the same pair, asked before the others; told of every bind also while g_live is off.
+std::atomic<ExtDispFn> g_cubeDispatch{nullptr};
+std::atomic<ExtSetFn> g_cubeOnSet{nullptr};
+std::atomic<bool> g_cubeLive{false};
 
 inline HMODULE SelfModule() {
   static HMODULE m = [] {
@@ -999,6 +1003,8 @@ bool TryDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z, DispFn next) {
   if (!g_live.load(std::memory_order_relaxed) || c != chainfast::g_ctx || t_inside) return false;
   ID3D11ComputeShader* cur = chainfast::g_curCs;
   if (ObsDispFn o = g_obsDispatch.load(std::memory_order_acquire)) o(c, cur, x, y, z);
+  if (ExtDispFn f = g_cubeDispatch.load(std::memory_order_acquire))
+    if (f(c, cur, x, y, z, next)) return true;
   if (ExtDispFn f = g_extDispatch.load(std::memory_order_acquire))
     if (f(c, cur, x, y, z, next)) return true;
   const int k = KindOf(cur);
@@ -1069,9 +1075,10 @@ void Rearm(ID3D11DeviceContext* c) {
 void OnSet(ID3D11DeviceContext* c, ID3D11ComputeShader* s) {
   if (g_fpLive.load(std::memory_order_relaxed)) FpOnRender(c);
   if (g_pending.load(std::memory_order_relaxed) > 0) ReadChecks(c);
-  if (!g_live.load(std::memory_order_relaxed)) return;
   bool ext = false;
-  if (ExtSetFn f = g_extOnSet.load(std::memory_order_acquire)) ext = f(c, s);
+  if (ExtSetFn f = g_cubeOnSet.load(std::memory_order_acquire)) ext = f(c, s);
+  if (!g_live.load(std::memory_order_relaxed)) return;
+  if (ExtSetFn f = g_extOnSet.load(std::memory_order_acquire)) ext = f(c, s) || ext;
   if (ExtSetFn f = g_obsOnSet.load(std::memory_order_acquire)) ext = f(c, s) || ext;
   if (ext || g_identOn.load(std::memory_order_relaxed) || KindOf(s) >= 0) Rearm(c);
 }
@@ -1118,7 +1125,7 @@ void Status(const char* text) { g_status.Set(text); }
 void Apply(uint32_t mask) {
   mask &= (1u << kKinds) - 1;
   g_mask = mask;
-  const bool ext = g_extLive.load() || g_obsLive.load();  // asub_grid.h / empty_live.h need the hook path with the mask at 0
+  const bool ext = g_extLive.load() || g_obsLive.load() || g_cubeLive.load();  // asub_grid.h / empty_live.h need the hook path with the mask at 0
   if (!mask && !ext) {
     g_live = false;
     sfilt::GuardDrop(sfilt::kGuardShaderFast);

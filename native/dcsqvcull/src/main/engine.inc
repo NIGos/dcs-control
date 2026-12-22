@@ -82,6 +82,7 @@ void SetEngineOff(bool off) {
   if (off) vbsp::g_stride = 0, vbsp::g_packK = 0;  // billboard VB spread / packing: at once (the worker's next Configure logs the change)
   if (off) vbpin::g_want = false, vbpin::g_mode = 0;  // VB pin: the CreateBuffer hook forwards at once (the worker's next Tick takes it out)
   if (off) eskiplive::Tick(false, false, false);  // EmptySkip / EmptySkip2: no draw skipped from now; the render thread takes the watch out (the worker's next tick keeps it off)
+  if (off) cubeov::g_mode = 0;  // cube overlap: DCS's own waits from the next frame
   if (off) asubg::g_on = false;  // addsubobjects grid (Faster object culling): DCS's own grid at once (the worker's next Configure logs it)
   ApplyPrefetch();
   // The texture hook only does work when dedupe is on: otherwise remove it.
