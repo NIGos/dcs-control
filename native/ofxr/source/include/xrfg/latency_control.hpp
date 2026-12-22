@@ -2940,10 +2940,13 @@ struct ReleaseOffsetGuard {
 struct RefusedSubmissions {
     static constexpr std::uint32_t kMostInARow = 120;
     std::uint32_t in_a_row{};
-    // One submission's end: true when the presenter goes on.
-    [[nodiscard]] constexpr bool goes_on(bool succeeded, bool content_refused) noexcept {
+    // One submission's end: true when the presenter goes on. DCS Control
+    // (0265): one without a layer (a slot left empty after a refusal) says
+    // nothing about what the runtime takes: it neither counts nor starts the
+    // count over.
+    [[nodiscard]] constexpr bool goes_on(bool succeeded, bool content_refused, bool with_layers = true) noexcept {
         if (succeeded) {
-            in_a_row = 0;
+            if (with_layers) in_a_row = 0;
             return true;
         }
         if (!content_refused || in_a_row >= kMostInARow) return false;

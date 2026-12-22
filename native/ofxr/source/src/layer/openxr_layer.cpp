@@ -16263,7 +16263,8 @@ void continuous_presenter_main(
         const bool submitted_late = slot_timed &&
             xrfg::latency::submission_late(wait_to_submit);
         // DCS Control (0263): a refused frame is not the end of the presenter.
-        const bool goes_on = refused.goes_on(XR_SUCCEEDED(end_result), content_refused(end_result));
+        const bool goes_on = refused.goes_on(
+            XR_SUCCEEDED(end_result), content_refused(end_result), submitted_layer_count != 0U); // 0265
         xrfg::latency::LateSkipStep skip_step{};
         const bool skip_controlled = state->late_frame_skip_enabled &&
             !state->dispatch->steamvr_runtime;

@@ -5602,6 +5602,25 @@ void refused_submissions_tests() {
         require(refused.goes_on(false, true), "refused in a row, still under the limit (0263)");
     }
     require(!refused.goes_on(false, true), "a runtime that takes nothing ends the presenter (0263)");
+    // DCS Control (0265): the same with every tenth slot left empty, which
+    // the runtime takes: those neither count nor start the count over.
+    RefusedSubmissions gaps;
+    std::uint32_t refusals = 0;
+    bool ended = false;
+    for (std::uint32_t slot = 1; slot <= 1000U && !ended; ++slot) {
+        if (slot % 10U == 0U) {
+            require(gaps.goes_on(true, false, false), "an empty slot goes on (0265)");
+        } else {
+            ended = !gaps.goes_on(false, true);
+            ++refusals;
+        }
+    }
+    require(ended && refusals == RefusedSubmissions::kMostInARow + 1U,
+        "every frame refused, some slots empty: the presenter ends all the same (0265)");
+    gaps = {};
+    static_cast<void>(gaps.goes_on(false, true));
+    require(gaps.goes_on(true, false, true) && gaps.in_a_row == 0U,
+        "a frame with layers taken starts the count over (0265)");
 }
 
 // DCS Control (0237): ReleaseOffsetUnfit.
