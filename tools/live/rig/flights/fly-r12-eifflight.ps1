@@ -19,7 +19,8 @@
 # GUI state at speed, the bank sign of the follow camera, F10 by command 15 from the extension, and the follow after a restart.
 #   pwsh -NoProfile -File fly-r12-eifflight.ps1 -Trial <package> -Commit <sha prefix> [-Repo <checkout>] [-PreflightOnly] [-DryRun] [-Force]
 param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [string]$Repo = '', [int]$RouteSec = 1200,
-  [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+  [switch]$Background, [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+$BackgroundNeed = @{ privateMb = 31500; gpuMb = 19200 }   # -Background (2026-12-22): the rule judges the lever's own compares and the exit, not milliseconds; the most seen: 30,720 and 18,827 MB
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 $R12Commit = $Commit
 if (-not $Repo) { $Repo = Join-Path $Main '.claude\worktrees\integ-levers' }
@@ -48,6 +49,8 @@ $st += @(Step 'orbit' @{ cmd = [ordered]@{ view = 'air'; mode = 'off' }; label =
 $st += @(Ride 'follow again') + @(Step 'wait' @{ seconds = 20 })
 $st += Step 'restart' @{ label = 'r1'; timeoutSec = 150; view = 'cockpit'; awakeSec = 40 }
 $st += @(Ride 'follow after restart') + @(Mark 'parked r1' 90)
+# the lever off and on again while DCS runs (round 20261222-1436: the judge's thread told to stop read as a fault)
+$st += @(KeyStep 'D3D' @{ EmptyItemSkip = '0' }) + @(Mark 'lever off' 15) + @(KeyStep 'D3D' @{ EmptyItemSkip = '1' }) + @(Mark 'lever on again' 60)
 $st += Step 'mark' @{ label = 'end' }
 $armObj = New-Arm $Arm $Mission $st @{ neuralRendering = $true } 120     # + 1 mission load
 $d3d = [ordered]@{ EmptyItemSkip = '1'; EmptyItemSkipFlight = '1'; EmptyItemSkipAhead = '15'; EmptyItemSkipLogSec = '10'; TreeCull = '0'; ComputeCull = '0'; TerrainPrefetch = '0' }
@@ -73,7 +76,7 @@ Row 'one restart' $(if (@($armObj.schedule | Where-Object do -eq 'restart').Coun
 Test-Tools @{ "mission $(Split-Path $Mission -Leaf)" = $Mission; 'rig ext rig_orbit.lua' = $Ext } @('early_generic.py') @('restart', 'orbit', 'engineini')
 $pl = Write-Filled $Item $s $Out $t.Payload -PreflightOnly:$PreflightOnly
 $min = [double](Get-Content -LiteralPath $pl -Raw | ConvertFrom-Json).items[0].minutes
-Row 'no longer than 32 min in all' $(if ($min -le 32) { 'OK' } else { 'FAIL' }) "$min min"
+Row 'no longer than 34 min in all' $(if ($min -le 34) { 'OK' } else { 'FAIL' }) "$min min"
 Write-Preflight $Item $Out $Trial
 if ($PreflightOnly) { exit $(if ($script:fails) { 2 } else { 0 }) }
 if ($script:fails -and -not $Force -and -not $DryRun) { Write-Host 'not flying (pre-flight FAIL)'; exit 2 }
