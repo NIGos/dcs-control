@@ -267,6 +267,19 @@ bool Waits() {
     if (s.busy) return true;
   return false;
 }
+// Counts asked for are read by the next FrameStep, never waited for. On a loaded PC WARP is slower than these empty frames and
+// a sample would still be out when the numbers are taken: wait for the device, not for a fixed time.
+void Settle(Rig& g) {
+  if (!Waits()) return;
+  D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+  ID3D11Query* q = nullptr;
+  if (FAILED(g.r.w.d->CreateQuery(&qd, &q))) return Sleep(4);
+  g.r.w.c->End(q);
+  g.r.w.c->Flush();
+  const ULONGLONG end = GetTickCount64() + 20000;
+  while (g.r.w.c->GetData(q, nullptr, 0, 0) == S_FALSE && GetTickCount64() < end) Sleep(1);
+  q->Release();
+}
 // Frames given to the observer directly: four passes, one tree draw each. n frames; plant: after the state of each view.
 void Frames(Rig& g, int n, const Plant& plant = {}, bool packed = true, ID3D11Buffer* vb = nullptr) {
   ID3D11DeviceContext* c = g.r.w.c;
@@ -280,7 +293,7 @@ void Frames(Rig& g, int n, const Plant& plant = {}, bool packed = true, ID3D11Bu
       c->SetPredication(nullptr, FALSE);
     }
     c->Flush();
-    if (Waits()) Sleep(4);  // on a loaded PC WARP is slower than these empty frames
+    Settle(g);
   }
 }
 // Clean frames until every count asked for has come back and the next deep frame is far; the numbers then start at 0.
@@ -376,7 +389,7 @@ void Direct() {
         for (int k = 0; k < 2; ++k) tcull::OnTree(g.r.w.c, g.r.w.d, g.vbOther, k ? g.args2 : g.r.args3, k ? 0 : 20, false);
       }
       g.r.w.c->Flush();
-      if (Waits()) Sleep(4);
+      Settle(g);
     }
     a = g_acc;
     const std::string l = Format(a, "test", 1, 0, 1e9)[0];
@@ -440,7 +453,7 @@ void Direct() {
         if (five) five->Release();
       }
       g.r.w.c->Flush();
-      if (Waits()) Sleep(4);
+      Settle(g);
     }
     a = g_acc;
     See(six && a.samples == 16 && a.counted == 16 && a.badCount == 8 && a.uncompared == 0, a, "tcull: planted: two buckets behind one record: both compared, the wrong one bad");
@@ -468,7 +481,7 @@ void Direct() {
       }
       if (g_deep) ++next;
       g.r.w.c->Flush();
-      if (Waits()) Sleep(4);
+      Settle(g);
     }
     a = g_acc;
     See(fresh && a.samples == 16 && a.counted == 16 && a.badCount == 8 && a.uncompared == 0 && a.lost == 0, a,
@@ -545,7 +558,7 @@ void Direct() {
         for (int k = 0; k < (g_deep && v < 2 ? 64 + v : 1); ++k) tcull::OnTree(g.r.w.c, g.r.w.d, g.vb5, k == 64 ? g.args2 : g.r.args, 0, true);
       }
       g.r.w.c->Flush();
-      if (Waits()) Sleep(4);
+      Settle(g);
     }
     See(g_acc.samples == 512 && g_acc.badCount == 0 && g_acc.full == 4 && g_acc.unverified == 4 && atof(LostText(g_acc).c_str()) < 1, g_acc,
         "tcull: planted: one draw too many in every deep frame: under 1 % lost, but told as never compared");
