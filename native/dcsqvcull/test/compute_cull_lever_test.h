@@ -369,11 +369,11 @@ void Rereads(Rig& r) {
       f(s->vb.Get(), v.data(), v.size() * 36);
     }
   };
-  // Every pooled buffer is read twice and more: with the count at 0 the patches take turns, read before or not.
+  // Every pooled buffer is read twice and more.
   const auto reread = [&] {
-    uint64_t done = 0;
-    for (int i = 0; i < 1200 && done < 96; ++i) g_auTick = 0, r.Frame(), r.Wait(), WorkerHash(), done += g_acc.audits, g_acc.audits = 0;
-    return done >= 96;
+    const uint64_t to = g_acc.audits + 96;
+    for (int i = 0; i < 1200 && g_acc.audits < to; ++i) g_auTick = 0, r.Frame(), r.Wait(), WorkerHash();
+    return g_acc.audits >= to;
   };
   const auto lives = [&](bool did, const char* what) {
     See(did && !g_dead.load(), what);
