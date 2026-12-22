@@ -33,6 +33,9 @@ struct D3D12FoveatedComposeSource {
     std::array<float, 4> tangents{};
     // x, y, z, w of the view's orientation (XrQuaternionf).
     std::array<float, 4> orientation{0.0F, 0.0F, 0.0F, 1.0F};
+    // DCS Control (0271): the state the resource is in before and after: one
+    // frame's sources need not rest alike.
+    D3D12_RESOURCE_STATES state{D3D12_RESOURCE_STATE_RENDER_TARGET};
 };
 
 enum class D3D12FoveatedFocusAlpha : std::uint32_t {
@@ -109,14 +112,13 @@ public:
     [[nodiscard]] HRESULT initialize(ID3D12Device* device) noexcept;
 
     // Records and executes the composition of `views` into `target` on
-    // `queue`. Every source is in `source_state` before and after (a runtime's
+    // `queue`. Every source is in its own `state` before and after (a runtime's
     // colour swapchain image: RENDER_TARGET), the target in RENDER_TARGET.
     // Nothing waits on the CPU unless every recording slot is still in flight.
     [[nodiscard]] HRESULT compose(
         ID3D12CommandQueue* queue,
         const D3D12FoveatedComposeTarget& target,
-        std::span<const D3D12FoveatedComposeView> views,
-        D3D12_RESOURCE_STATES source_state = D3D12_RESOURCE_STATE_RENDER_TARGET) noexcept;
+        std::span<const D3D12FoveatedComposeView> views) noexcept;
 
     // S_OK and a timing for each composition the queue has finished, in order;
     // S_FALSE when none is waiting.

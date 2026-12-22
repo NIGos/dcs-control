@@ -314,8 +314,7 @@ HRESULT D3D12FoveatedComposer::initialize(ID3D12Device* device) noexcept {
 HRESULT D3D12FoveatedComposer::compose(
     ID3D12CommandQueue* queue,
     const D3D12FoveatedComposeTarget& target,
-    std::span<const D3D12FoveatedComposeView> views,
-    D3D12_RESOURCE_STATES source_state) noexcept {
+    std::span<const D3D12FoveatedComposeView> views) noexcept {
     std::scoped_lock lock(mutex_);
     if (!impl_) {
         return E_NOT_VALID_STATE;
@@ -353,32 +352,31 @@ HRESULT D3D12FoveatedComposer::compose(
         if (timed) {
             list->EndQuery(impl.queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, index * 2);
         }
-        // Every distinct source to PIXEL_SHADER_RESOURCE and back.
-        std::array<ID3D12Resource*, kMaxViews * 2> sources{};
-        std::uint32_t source_count = 0;
+        // Every distinct source to PIXEL_SHADER_RESOURCE and back, each from
+        // and to its own state (DCS Control, 0271).
+        std::array<D3D12_RESOURCE_BARRIER, kMaxViews * 2> barriers{};
+        std::uint32_t barrier_count = 0;
         for (const auto& view : views) {
-            for (ID3D12Resource* resource : {view.periphery.resource, view.focus.resource}) {
-                if (resource == nullptr) {
+            for (const D3D12FoveatedComposeSource* source : {&view.periphery, &view.focus}) {
+                if (source->resource == nullptr) {
                     list->Close();
                     return E_INVALIDARG;
                 }
-                if (std::find(sources.begin(), sources.begin() + source_count, resource) ==
-                    sources.begin() + source_count) {
-                    sources[source_count++] = resource;
+                if ((source->state & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) != 0 ||
+                    std::any_of(barriers.begin(), barriers.begin() + barrier_count,
+                        [&](const auto& barrier) { return barrier.Transition.pResource == source->resource; })) {
+                    continue;
                 }
+                D3D12_RESOURCE_BARRIER& barrier = barriers[barrier_count++];
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                barrier.Transition.pResource = source->resource;
+                barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                barrier.Transition.StateBefore = source->state;
+                barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             }
         }
-        std::array<D3D12_RESOURCE_BARRIER, kMaxViews * 2> barriers{};
-        const bool transition = (source_state & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) == 0;
-        if (transition) {
-            for (std::uint32_t i = 0; i < source_count; ++i) {
-                barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                barriers[i].Transition.pResource = sources[i];
-                barriers[i].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                barriers[i].Transition.StateBefore = source_state;
-                barriers[i].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            }
-            list->ResourceBarrier(source_count, barriers.data());
+        if (barrier_count != 0) {
+            list->ResourceBarrier(barrier_count, barriers.data());
         }
         ID3D12DescriptorHeap* heaps[] = {impl.srv_heap.Get()};
         list->SetDescriptorHeaps(1, heaps);
@@ -431,11 +429,11 @@ HRESULT D3D12FoveatedComposer::compose(
             list->SetGraphicsRootDescriptorTable(1, table);
             list->DrawInstanced(3, 1, 0, 0);
         }
-        if (transition) {
-            for (std::uint32_t i = 0; i < source_count; ++i) {
+        if (barrier_count != 0) {
+            for (std::uint32_t i = 0; i < barrier_count; ++i) {
                 std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
             }
-            list->ResourceBarrier(source_count, barriers.data());
+            list->ResourceBarrier(barrier_count, barriers.data());
         }
         if (timed) {
             list->EndQuery(impl.queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, index * 2 + 1);

@@ -12224,7 +12224,6 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             return nullptr;
         };
         std::array<xrfg::D3D12FoveatedComposeView, 2> views{};
-        bool textures_alone = true; // DCS Control (0258): every source rests in COMMON
         std::int64_t format = 0;
         const auto tangents = [](const XrFovf& fov) {
             return std::array<float, 4>{std::tan(fov.angleLeft), std::tan(fov.angleRight), std::tan(fov.angleUp),
@@ -12236,7 +12235,12 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             if (pending == nullptr) {
                 return false;
             }
-            textures_alone = textures_alone && pending->image->texture != nullptr;
+            // DCS Control (0271): a texture of the layer's (0258) and, under a
+            // synthesis queue, a private swapchain's image rest in COMMON;
+            // one frame may hold both.
+            out->state = pending->image->texture ? pending->image->texture->resting_state
+                : session.d3d12_synthesis_queue ? D3D12_RESOURCE_STATE_COMMON
+                                                : D3D12_RESOURCE_STATE_RENDER_TARGET;
             out->resource = pending->image->texture // DCS Control (0258)
                 ? pending->image->texture->texture.Get()
                 : d3d12_swapchain_image(session, view.subImage.swapchain, pending->image->acquired_index);
@@ -12335,8 +12339,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             ? HRESULT_FROM_WIN32(WAIT_TIMEOUT) // DCS Control (0101): tests only
             : session.foveated_composer->compose(queue,
                   {session.composed_images[index], session.composed_width, session.composed_height},
-                  std::span<const xrfg::D3D12FoveatedComposeView>(views.data(), view_count),
-                  textures_alone ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_RENDER_TARGET);
+                  std::span<const xrfg::D3D12FoveatedComposeView>(views.data(), view_count));
         XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         const XrResult released = with_runtime_entry(&session, [&] {
             return dispatch->release_swapchain_image(composed, &release_info);

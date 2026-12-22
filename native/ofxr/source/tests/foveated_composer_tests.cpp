@@ -655,6 +655,62 @@ bool composed_size_checks() {
     return ok;
 }
 
+// DCS Control (0271): each source named in the state it is really in (a
+// periphery at rest in COMMON, as a texture of the layer's or a private
+// swapchain under a synthesis queue; a focus in RENDER_TARGET), two frames in a
+// row on a debug device: no state error. Last in this program: the debug layer
+// stays on for every device after it.
+bool source_state_checks() {
+    ComPtr<ID3D12Debug> debug;
+    if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(debug.GetAddressOf())))) {
+        std::printf("source states: not checked, the D3D12 debug layer is not installed\n");
+        return true;
+    }
+    debug->EnableDebugLayer();
+    Gpu gpu = make_gpu(false);
+    ComPtr<ID3D12InfoQueue> messages;
+    check(gpu.device.As(&messages), "info queue");
+    check(messages->SetMessageCountLimit(4096), "message limit");
+    constexpr std::uint32_t pw = 72, ph = 64, fw = 96, fh = 88, ow = 200, oh = 176;
+    auto periphery = make_texture(gpu, pw, ph, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+    auto focus = make_texture(gpu, fw, fh, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+    auto target = make_texture(gpu, ow, oh, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+    const Image periphery_image = make_content(pw, ph, 2, 1, false);
+    const Image focus_image = make_content(fw, fh, 2, 2, true);
+    upload(gpu, periphery.Get(), periphery_image);
+    upload(gpu, focus.Get(), focus_image);
+    gpu.begin();
+    barrier(gpu, periphery.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+    gpu.submit_and_wait();
+    xrfg::D3D12FoveatedComposer composer;
+    check(composer.initialize(gpu.device.Get()), "initialize");
+    const auto mode = xrfg::D3D12FoveatedFocusAlpha::unpremultiplied;
+    std::array<xrfg::D3D12FoveatedComposeView, 2> views{
+        make_view(periphery.Get(), focus.Get(), 0, pw, ph, fw, fh, mode),
+        make_view(periphery.Get(), focus.Get(), 1, pw, ph, fw, fh, mode)};
+    for (auto& view : views) view.periphery.state = D3D12_RESOURCE_STATE_COMMON;
+    messages->ClearStoredMessages();
+    for (int frame = 0; frame < 2; ++frame) {
+        check(composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, views), "compose, two states");
+    }
+    check(composer.wait_idle(), "wait");
+    bool ok = true;
+    for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
+        SIZE_T size = 0;
+        check(messages->GetMessage(i, nullptr, &size), "message size");
+        std::vector<std::byte> storage(size);
+        auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+        check(messages->GetMessage(i, message, &size), "message");
+        if (message->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
+        if (ok) std::printf("source states: %s\n", message->pDescription);
+        ok = false;
+    }
+    const Compared c = compare(read_back(gpu, target.Get()), periphery_image, focus_image, views, false, 1.5f);
+    ok = ok && c.differing == 0 && c.alpha_wrong == 0;
+    std::printf("sources in two states: worst %.2f codes -> %s\n", c.worst, ok ? "ok" : "FAILED");
+    return ok;
+}
+
 } // namespace
 
 int main() {
@@ -667,7 +723,8 @@ int main() {
         if (want_bench) return run_bench();
         const bool sizes = composed_size_checks();
         const int composition = run_tests();
-        return sizes ? composition : 1;
+        const bool states = source_state_checks(); // DCS Control (0271)
+        return sizes && states ? composition : 1;
     } catch (const std::exception& error) {
         std::printf("error: %s\n", error.what());
         return 2;
