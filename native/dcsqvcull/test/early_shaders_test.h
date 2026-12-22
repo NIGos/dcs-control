@@ -473,7 +473,7 @@ void HeatInterceptTests() {
   g_passLabel[key] = "HotAirModule:HotAirComposePass";
   g_passSsao[key] = false;
   auto arm = [] {  // this frame: one watched, empty heat pass seen, no compose yet
-    HeatFrame(ptiming::g_execFrame.load());
+    HeatFrame(HeatFrameId());
     g_heatSeen = 1, g_composeSeen = 0, g_heatAllIdle = true;
   };
   arm();
@@ -756,6 +756,43 @@ void ArmTests() {
   d3ds::WriteTablePointer(&vt[g_slot[kDIdx]], idx);
   Check(partial && !watched && !idle && !AnyArmed(),
         "early: hot air: a pass armed only in part (DrawIndexed held by another hook) is not watched; the frame is not idle");
+  // Without Quad Views the pass execute's argument never changes: DCS's next height map or cascade pass opens a frame.
+  {
+    struct Named {
+      uint8_t b[0x40] = {};
+      explicit Named(const char* name) {
+        const uint64_t n = strlen(name);
+        memcpy(b + 8, &n, 8);
+        memcpy(b + 0x10, name, n);
+      }
+    };
+    Named height("HeightMapPass"), gbuf("GBufferPass");
+    FakeHeatPass compose{&g_fakeVt[0], 17, "HotAirComposePass"};
+    for (void* p : {static_cast<void*>(height.b), static_cast<void*>(gbuf.b), static_cast<void*>(&compose)})
+      g_heatKind[p] = p == &compose ? 3 : 0, g_passLabel[p] = "x", g_passSsao[p] = false;
+    const uint64_t quad = g_quadFrame.load(), exec = ptiming::g_execFrame.load();
+    const mkit::FrameTrack track = g_vbTrack;
+    g_vbTrack = mkit::FrameTrack{};
+    g_quadFrame = 0;
+    ptiming::g_execFrame = 5;
+    const int ecl = DcsQv_ContextSlot("ExecuteCommandList");
+    void* const eclWas = vt[ecl];
+    d3ds::WriteTablePointer(&vt[ecl], reinterpret_cast<void*>(&sfilt::H_ExecuteCommandList));  // watched, as in DCS
+    const auto skipped = [&](bool drawn) {
+      for (void* p : {static_cast<void*>(height.b), static_cast<void*>(gbuf.b)}) OnBoundaryBody(p, true, 0), OnBoundaryBody(p, false, 0);
+      OnBoundaryBody(pass, true, 0);
+      if (drawn) w.c->Draw(3, 0);
+      OnBoundaryBody(pass, false, 0);
+      return HeatIntercept(&compose, 0) == &HeatNoExecute;
+    };
+    const bool first = skipped(false), hot = skipped(true), idleAgain = skipped(false), still = skipped(false);
+    Check(first && !hot && idleAgain && still, "early: hot air without Quad Views: one frame with heat drawn, and the next idle one is skipped again");
+    d3ds::WriteTablePointer(&vt[ecl], eclWas);
+    g_quadFrame = quad;
+    ptiming::g_execFrame = exec;
+    g_vbTrack = track;
+    for (void* p : {static_cast<void*>(height.b), static_cast<void*>(gbuf.b), static_cast<void*>(&compose)}) g_heatKind.erase(p), g_passLabel.erase(p), g_passSsao.erase(p);
+  }
   // fault mid-pass
   ptiming::g_topTid = GetCurrentThreadId();
   g_stopping = false;
