@@ -236,6 +236,14 @@ struct Req {
 };
 std::mutex g_reqMu;
 std::vector<Req> g_req;  // worker -> render thread
+// Each caller's own are put in order here, on its thread: the render thread takes them from the end and orders nothing. (It sorted and copied all that were
+// left, up to 23,000 of them, at every fetch: 1.4 ms of a frame while the lever recorded, round 20261222-1254; the copies themselves are 0.06 ms for 1,024 runs.)
+void AskBlocks(std::vector<Req>& want) {
+  if (want.empty()) return;
+  std::sort(want.begin(), want.end(), [](const Req& a, const Req& b) { return a.bc != b.bc ? a.bc.get() < b.bc.get() : a.block < b.block; });
+  std::lock_guard<std::mutex> lock(g_reqMu);
+  g_req.insert(g_req.end(), std::make_move_iterator(want.begin()), std::make_move_iterator(want.end()));
+}
 
 struct Fetch {
   AInt state;  // 0 free, 1 copied, 2 mapped (worker owns), 3 done (unmap)
@@ -680,8 +688,7 @@ double g_tscHz = 0;
 void ObsUpload(Ctx*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) {
   using namespace fastp;
   if (!On() || !r || !p) return;
-  const eiskip::Watch watch;
-  eiguard::Direct(r);
+  eiguard::Direct(r);  // no clock on it: two reads of it cost more than the look, thousands of times a frame. Its time is in what a guard's call is charged (kPassUs)
   if (eskiplive::g_v2.load(std::memory_order_relaxed)) return;  // v2: the write watch sees these (V2OnWrite)
   Shadow* s = r == g_list.buf ? &g_list : r == g_cb10.buf ? &g_cb10 : r == g_cb11.buf ? &g_cb11 : nullptr;
   if (!s) {  // levers audit E2: DCS writing a table we mirror, or the instance buffer
@@ -991,10 +998,7 @@ void FastRun(FastJob& j, std::unordered_map<uint32_t, Sum>& sums, const BlockCac
     eskiplive::PublishProof(j.cascade, tabs, j.gen, cam, list, bin, j.id);
   }
   ReleaseSRWLockShared(&g_dataLock);
-  if (!want.empty()) {
-    std::lock_guard<std::mutex> lock(g_reqMu);
-    g_req.insert(g_req.end(), want.begin(), want.end());
-  }
+  AskBlocks(want);
   if (j.missing) return fail(4);
   j.tDone = __rdtsc();
   j.status.store(1, std::memory_order_release);
@@ -1578,32 +1582,20 @@ void IssueFetch(Ctx* c, ID3D11Device* d) {
   std::vector<Req> take;
   BcP bc;
   {
-    std::lock_guard<std::mutex> lock(g_reqMu);
+    std::unique_lock<std::mutex> lock(g_reqMu, std::try_to_lock);
+    if (!lock) return;  // the worker is adding to it: the next frame
+    while (!g_req.empty() && !g_req.back().bc->buf) g_req.pop_back();  // its buffer is gone: the job times out
     if (g_req.empty()) return;
-    std::sort(g_req.begin(), g_req.end(),
-              [](const Req& a, const Req& b) { return a.bc != b.bc ? a.bc.get() < b.bc.get() : a.block < b.block; });
-    bc = g_req.front().bc;
-    std::vector<Req> rest;
+    bc = g_req.back().bc;
+    size_t from = g_req.size(), runs = 0;
     UINT bytes = 0;
-    size_t runs = 0;
-    uint32_t last = UINT32_MAX;
-    for (Req& r : g_req) {
-      if (!r.bc->buf) continue;  // its buffer is gone: the job times out
-      if (r.bc != bc) {
-        rest.push_back(r);
-        continue;
-      }
-      const bool joins = last != UINT32_MAX && r.block == last + 1;
-      if (bytes + 4096 > kFetchBytes || (!joins && runs >= kFetchRuns)) {
-        rest.push_back(r);
-        continue;
-      }
-      if (!joins) ++runs;
-      bytes += 4096;
-      last = r.block;
-      take.push_back(r);
+    for (; from > 0 && g_req[from - 1].bc == bc && bytes + 4096 <= kFetchBytes; --from, bytes += 4096) {
+      const bool joins = from < g_req.size() && g_req[from - 1].block + 1 == g_req[from].block;
+      if (!joins && runs >= kFetchRuns) break;
+      runs += !joins;
     }
-    g_req.swap(rest);
+    take.assign(std::make_move_iterator(g_req.begin() + static_cast<ptrdiff_t>(from)), std::make_move_iterator(g_req.end()));
+    g_req.resize(from);
   }
   if (take.empty() || !bc->buf) return;
   if (!EnsureStaging(d, g_fetch.st, kFetchBytes)) {
@@ -1712,7 +1704,18 @@ void MissionReset() {
 }
 inline void NoteMissionEvent() { g_missionReq.store(true, std::memory_order_release); }
 
+std::atomic<uint32_t> g_stepUsMost{0};  // the longest of these steps since the recordings began
 void FrameStep(Ctx* c, uint64_t frame) {
+  struct Most {
+    LARGE_INTEGER a;
+    Most() { QueryPerformanceCounter(&a); }
+    ~Most() {
+      LARGE_INTEGER b, f;
+      QueryPerformanceCounter(&b), QueryPerformanceFrequency(&f);
+      const auto us = static_cast<uint32_t>((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart);
+      if (us > g_stepUsMost.load(std::memory_order_relaxed)) g_stepUsMost.store(us, std::memory_order_relaxed);
+    }
+  } const most;
   itemt::g_rtTid = GetCurrentThreadId();
   if (g_missionReq.exchange(false, std::memory_order_acq_rel)) MissionReset();
   if (const uint32_t want = eiguard::g_req.load(std::memory_order_acquire); want && want != eiguard::g_gen.load(std::memory_order_relaxed)) WatchBegin(frame, want), g_moreReq = false;
@@ -2035,10 +2038,7 @@ bool Ready(Job& j, bool& missingTable, Agg& a) {
         ok = false;
         if (par->bc->asked.insert(b).second) want.push_back(Req{par->bc, b, blocks[b].count, blocks[b]});
       }
-      if (!want.empty()) {
-        std::lock_guard<std::mutex> lock(g_reqMu);
-        g_req.insert(g_req.end(), want.begin(), want.end());
-      }
+      AskBlocks(want);
       continue;
     }
     if (q.kind != kParseBlocks) continue;
@@ -2067,10 +2067,7 @@ bool Ready(Job& j, bool& missingTable, Agg& a) {
         if (b < n8 && blocks[b].count && q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, blocks[b].count, blocks[b]});
       }
     }
-    if (!want.empty()) {
-      std::lock_guard<std::mutex> lock(g_reqMu);
-      g_req.insert(g_req.end(), want.begin(), want.end());
-    }
+    AskBlocks(want);
   }
   return ok && (!g_countOn.load(std::memory_order_relaxed) || NearReady(j));
 }

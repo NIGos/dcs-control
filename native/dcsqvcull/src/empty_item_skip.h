@@ -39,7 +39,7 @@
 // drawn in both, all colour targets and the depth with stencil, and the state at the end (shaders, blend, depth, raster, input assembler). Of items of
 // classes not seen here: how many passes they applied, the images and the state at the end.
 // Not equal: the call is made three times more in the same frame, DCS's, with items left out, DCS's. Those of DCS equal and the one between them not: the end. Else no
-// verdict ("not judged" in the log, with what differed): again in a later frame, 16 times at most.
+// verdict ("not judged" in the log, with what differed): again in a later frame, 16 times at most. The lever's images come some frames later: one that differs alone is made so at its next turn.
 // Texture, constant and sampler slots that differ at the end are counted: a later pass binds all it reads. Not seen by it: what an item left out
 // in one call does to the next call; there the second making stands in, which starts from the first one's leftovers.
 //
@@ -51,6 +51,7 @@
 // Render thread but for Tick and what it calls. Included once from main.cpp (main/features.inc) after terrain_hold.h, inside its anonymous namespace.
 #pragma once
 
+#include "empty_item_image.h"
 #include "empty_item_list.h"
 
 namespace eiskip {
@@ -262,8 +263,9 @@ const char* g_viewNot = "";             // why not
 constexpr int kFilled = 32;
 const void* g_filled[kFilled] = {};
 int g_nFilled = 0;
+bool g_viewSide = false;  // ... or for the new list's
 void Filled(const void* b) {
-  if (g_viewOn && b && g_nFilled < kFilled) g_filled[g_nFilled++] = b;  // no room: not known as filled, the view part stands aside
+  if ((g_viewOn || g_viewSide) && b && g_nFilled < kFilled) g_filled[g_nFilled++] = b;  // no room: not known as filled, the view part stands aside
 }
 inline bool IsFilled(const void* b) { return std::find(g_filled, g_filled + g_nFilled, b) != g_filled + g_nFilled; }
 inline bool Hidden(const eilist::List& l, const void* args, uint32_t place) {
@@ -364,6 +366,7 @@ void Kill(const char* why) {
 }
 // [D3D] EmptyItemSkip (empty_item_lever.h): the same hooks, run without end and fed lists the engine makes itself.
 std::atomic<bool> g_lever{false};                  // the mode, set by the worker before Start
+std::atomic<const eilist::List*> g_cand{nullptr};  // a list that is checked while the one before (g_list) goes on: it takes its place when it is through (RoundOver)
 std::atomic<const eilist::List*> g_next{nullptr};  // a new list from the worker: taken by the render thread at a frame's start, outside any call
 std::atomic<bool> g_gaveUp{false};                 // a check ran out of time and took its list with it (the worker waits before the next one)
 std::atomic<bool> g_checkFull{false};              // the last check through had compared items left out in every round
@@ -441,9 +444,10 @@ int g_block = -1;
 uint64_t g_blockT0 = 0, g_frame = ~0ull;
 std::atomic<bool> g_chainOk{false};
 bool g_on = false;                     // this frame leaves items out
+bool g_running = false;                // the lever: the list in use was checked and is used, also while another one is
 uint64_t g_passes0 = 0;                // the guard's hook calls at the start of this frame
 constexpr double kApplyUs = 0.02;      // the Apply hook for the two levels of an item left out, rounded up
-constexpr double kPassUs = 0.02;       // ... what one costs where the buffer is not watched, rounded up (the test prints it)
+constexpr double kPassUs = 0.016;      // ... what one costs where the buffer is not watched, with the look at D3D's update inside it, rounded up (the test prints it)
 int g_ord = 0, g_ords = 0;             // the render call's place in its frame; how many the last frame had
 int g_ordsMost = 0;                    // ... and the most any frame had
 // How many chains start before a render call, learnt from all frames (the value most of them have). A call with fewer before it: the hook
@@ -463,6 +467,10 @@ struct Site {
   bool control = false;      // DCS's own call made twice was equal: without that a difference says nothing, and it is not checked
   bool compared = false;     // checked with items left out: only then may a block leave some out in it
   bool comparedView = false;  // ... and with the list's view part in use: only then may that be used in it
+  bool next = false, nextView = false;  // ... the same for the new list, while the one before is still used: they take the place of those two with it
+  bool pending = false;       // its images are on their way: no verdict yet
+  bool doubt = false;         // its image alone differed: it is made five times at its next turn
+  uint64_t usual = 0;         // ticks of its ordinary call, smoothed: what a frame has without the check
   int unsettled = 0;          // of this check, one after the other: makings that differed where DCS's own calls differed too, or that did not differ again (kUnsettled)
   uint64_t again = 0;         // ... it is not made again before this frame: the others are not kept waiting, and a burst of finished loads goes by
   bool out = false;           // this list is not used in it: it could not be judged
@@ -491,6 +499,32 @@ inline bool Open(const Site& s);       // the round has still to make it
 int g_starts = 0;
 uint64_t g_checkT0 = 0;
 const char* g_whyNot = "";             // why the list may not be used for this call
+// Each chain is asked for with the list in use, and in a frame that checks a call with the new list too. What is known of the chain with the one that is not
+// looked at now lies here; On(true) takes the new list's in hand. Render thread.
+struct Lane {
+  bool ok = false;
+  const char* whyNot = "";
+  double d = 0;
+  bool viewOn = false;
+  std::vector<uint8_t> viewOut;
+  const char* viewNot = "";
+};
+Lane g_side;
+bool g_onSide = false;
+void Flip() {
+  g_side.ok = g_chainOk.exchange(g_side.ok);
+  std::swap(g_side.whyNot, g_whyNot), std::swap(g_side.d, g_chainD), std::swap(g_side.viewOn, g_viewOn), std::swap(g_side.viewOut, g_viewOut), std::swap(g_side.viewNot, g_viewNot);
+  g_onSide = !g_onSide;
+}
+struct On {
+  const bool f;
+  explicit On(bool side) : f(side != g_onSide) { if (f) Flip(); }
+  ~On() { if (f) Flip(); }
+  On(const On&) = delete;
+  On& operator=(const On&) = delete;
+};
+inline const eilist::List* ListUsed() { return g_onSide ? g_cand.load(std::memory_order_relaxed) : g_list.load(std::memory_order_relaxed); }
+inline void NoChain() { g_chainOk = g_side.ok = false; }
 uint64_t g_listsAt = 0;                // the guard's count of block lists when the chain started
 int g_checkRound = 0, g_checkCalls = 0;
 uint64_t g_checkFrame = 0, g_checkLeft = 0, g_checkMade = 0, g_checkTokens = 0;
@@ -641,7 +675,7 @@ void Item(MatFn next, int cls, void* mat, void* item, void* ctx, void* rend) {
     if (c->leave == 1) c->leave = PassRaw(ctx, c->p) ? 2 : 0, c->walk.view = static_cast<const uint8_t*>(rend);
     else if (rend != c->walk.view) c->walk.view = nullptr;  // another view in one loop: nothing is known of the next item
     Found f;
-    const int r = c->leave ? LookFault(c->p, *g_list.load(std::memory_order_relaxed), mat, item, ctx, c->walk, f) : kNumber;
+    const int r = c->leave ? LookFault(c->p, *ListUsed(), mat, item, ctx, c->walk, f) : kNumber;
     ++g_acc.why[r];
     if (r == kFault) Kill("a read failed");
     if (r == kGo && g_leverRt && g_readFault.load(std::memory_order_relaxed)) Kill("a read failed");
@@ -853,17 +887,14 @@ struct Target {
   ID3D11Resource* res = nullptr;
   UINT sub = 0;
   D3D11_TEXTURE2D_DESC desc{}, seen{};  // seen: the texture as it is, before anything is refused
-  ID3D11Texture2D* before = nullptr;
-  ID3D11Texture2D* st[3] = {};  // 0 with items left out, 1 as DCS does it, 2 the same once more (made only when it is needed)
+  bool ok = false;
+  eiimg::Tex* copy[4] = {};  // of the pool; Check says what is in which
 };
 void Free(Target& t) {
-  if (t.before) t.before->Release();
-  for (auto* s : t.st)
-    if (s) s->Release();
   if (t.res) t.res->Release();
   t = Target{};
 }
-bool Make(ID3D11Device* dev, ID3D11View* view, bool depth, Target& t) {
+bool Make(ID3D11View* view, bool depth, Target& t) {
   view->GetResource(&t.res);
   ID3D11Texture2D* tex = nullptr;
   if (!t.res || FAILED(t.res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex)))) return false;
@@ -886,57 +917,26 @@ bool Make(ID3D11Device* dev, ID3D11View* view, bool depth, Target& t) {
     else return false;
   }
   if (td.SampleDesc.Count != 1 || !gbverify::TexelBytes(td.Format)) return false;
-  t.sub = D3D11CalcSubresource(mip, slice, td.MipLevels), t.desc = td;
-  t.desc.Width = (std::max)(1u, td.Width >> mip), t.desc.Height = (std::max)(1u, td.Height >> mip);
-  t.desc.MipLevels = t.desc.ArraySize = 1, t.desc.MiscFlags = t.desc.CPUAccessFlags = 0, t.desc.Usage = D3D11_USAGE_DEFAULT;
-  if (FAILED(dev->CreateTexture2D(&t.desc, nullptr, &t.before))) return false;
-  D3D11_TEXTURE2D_DESC sd = t.desc;
-  sd.Usage = D3D11_USAGE_STAGING, sd.BindFlags = 0, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  for (int i = 0; i < 2; ++i)
-    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &t.st[i]))) return false;
-  return true;
+  t.sub = D3D11CalcSubresource(mip, slice, td.MipLevels);
+  t.desc = eiimg::DescOf((std::max)(1u, td.Width >> mip), (std::max)(1u, td.Height >> mip), td.Format, false);
+  return t.ok = true;
 }
-bool MakeThird(ID3D11DeviceContext* c, std::vector<Target>& tg) {
+// The copies `from` to `to` of every target, where it has none yet. any: now, whatever it costs (the call was made already, or the measurement waits anyway). False: not all are there.
+bool TakeCopies(ID3D11DeviceContext* c, std::vector<Target>& tg, int from, int to, bool any) {
   ID3D11Device* dev = nullptr;
   c->GetDevice(&dev);
-  bool ok = dev != nullptr;
-  for (Target& t : tg) {
-    D3D11_TEXTURE2D_DESC sd{};
-    if (ok) t.st[0]->GetDesc(&sd), ok = SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &t.st[2]));
-  }
+  bool all = true;
+  for (Target& t : tg)
+    for (int i = from; i < to; ++i)
+      if (!t.copy[i]) all = (t.copy[i] = eiimg::Take(dev, t.desc, any)) != nullptr && all;
   if (dev) dev->Release();
-  return ok;
-}
-// Rows that differ; ~0: could not be read. The 24 unused bits beside a 32-bit depth with stencil do not count.
-uint64_t RowsOther(ID3D11DeviceContext* c, const Target& t, uint64_t* bytes, int with = 0) {  // st[with] against st[1]
-  const UINT texel = gbverify::TexelBytes(t.desc.Format);
-  const bool x24 = t.desc.Format >= DXGI_FORMAT_R32G8X24_TYPELESS && t.desc.Format <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
-  D3D11_MAPPED_SUBRESOURCE m[2] = {};
-  if (!texel || FAILED(c->Map(t.st[with], 0, D3D11_MAP_READ, 0, &m[0]))) return ~0ull;
-  if (FAILED(c->Map(t.st[1], 0, D3D11_MAP_READ, 0, &m[1]))) {
-    c->Unmap(t.st[with], 0);
-    return ~0ull;
-  }
-  const size_t row = static_cast<size_t>(t.desc.Width) * texel;
-  uint64_t n = 0;
-  for (UINT y = 0; y < t.desc.Height; ++y) {
-    const uint8_t* p = static_cast<const uint8_t*>(m[0].pData) + static_cast<size_t>(y) * m[0].RowPitch;
-    const uint8_t* q = static_cast<const uint8_t*>(m[1].pData) + static_cast<size_t>(y) * m[1].RowPitch;
-    bool other = memcmp(p, q, row) != 0;
-    if (other && x24) {
-      other = false;
-      for (size_t i = 0; i < row && !other; i += 8) other = (Rd<uint64_t>(p, i) ^ Rd<uint64_t>(q, i)) << 24 != 0;
-    }
-    n += other;
-  }
-  *bytes += row * t.desc.Height;
-  c->Unmap(t.st[with], 0), c->Unmap(t.st[1], 0);
-  return n;
+  return all;
 }
 inline const char* PassName() {
   const int p = g_passIx.load(std::memory_order_relaxed);
   return p >= 0 && p < rtm::kPassN ? rtm::kPassName[p] : "other";
 }
+inline const char* PassNameOf(int p) { return p >= 0 && p < rtm::kPassN ? rtm::kPassName[p] : "other"; }
 // The texture views bound while a checked call runs are held until it is judged: only so may they be looked at behind it (DCS lets go of a view when it
 // takes over a finished load), and no new view gets the address of an old one meanwhile. A view is taken from the context, right behind the Apply that bound it.
 std::unordered_set<ID3D11ShaderResourceView*> g_held;
@@ -987,31 +987,33 @@ struct Making {  // one making of a render call
   End end;
   uint64_t other = 0;  // passes by items of other classes
   Acc did;
+  void Clear() {  // its memory is kept: 38,000 commands of a G-buffer call, twice for each check
+    made = dcs = false, seen.clear(), other = 0, did = Acc{};
+    f.shot.clear(), f.tok.clear(), f.cb.clear(), f.blob.clear(), f.lastCb.clear();
+  }
 };
 // Two makings of a call against each other.
 struct Versus {
   Diff d;
-  uint64_t rows = 0, bytes = 0, blind = 0, slots = 0;
+  uint64_t rows = 0, bytes = 0, blind = 0, slots = 0;  // rows, bytes, blind: of the images, once they were read
   bool fixed = false;
+  std::string ends;
   bool Differs() const { return d.diff || d.order || rows || fixed || (g_leverRt && (slots || d.moved)); }  // slots, moved: the measurement only counts them
   bool Blind() const { return d.blind || blind; }
-  std::string Says(const Making& a, const Making& b) const {
+  std::string Says() const {
     char s[420];
-    snprintf(s, sizeof(s), "diff=%llu order=%llu blind=%llu rows_other=%llu moved=%llu end=%s first=%s", U(d.diff), U(d.order), U(d.blind + blind), U(rows), U(d.moved), EndNames(a.end, b.end).c_str(), d.first.empty() ? "-" : d.first.c_str());
+    snprintf(s, sizeof(s), "diff=%llu order=%llu blind=%llu rows_other=%llu moved=%llu end=%s first=%s", U(d.diff), U(d.order), U(d.blind + blind), U(rows), U(d.moved), ends.c_str(), d.first.empty() ? "-" : d.first.c_str());
     return s;
   }
+  void Image(const eiimg::Job& j, int set) { rows = j.rows[set], blind = j.blind[set], bytes = j.bytes; }
 };
-Versus Against(ID3D11DeviceContext* c, const Making& stock, const Making& x, const std::vector<Target>& tg, int image, const void* args) {
+Versus Against(const Making& stock, const Making& x, const void* args) {  // all but the images
   Versus v;
   v.d = CompareCalls(stock.f, stock.seen, x.f, x.seen, args);
   if (stock.other != x.other) ++v.d.order, v.d.Note("another number of passes by items of other classes");
-  for (const Target& t : tg) {
-    const uint64_t n = RowsOther(c, t, &v.bytes, image);
-    if (n == ~0ull) ++v.blind;
-    else v.rows += n;
-  }
   for (size_t i = 0; i < stock.end.slots.size(); ++i) v.slots += stock.end.slots[i] != x.end.slots[i];
   v.fixed = memcmp(stock.end.fixed, x.end.fixed, sizeof(x.end.fixed)) != 0;
+  v.ends = EndNames(stock.end, x.end);
   return v;
 }
 // What a making has at a place that differed in another two.
@@ -1037,7 +1039,7 @@ std::string ValueAt(const Making& m, const At& at, uint32_t tag, size_t word) {
   return b;
 }
 // The first places where `a` and `b` differ, with what each making of the call had there, in their order (Check).
-void SayPlaces(const Diff& d, const Making& a, const Making& b, const Making (&m)[5], const Site& at) {
+void SayPlaces(const Diff& d, const Making& a, const Making& b, Making (&m)[5], const Site& at) {
   for (const At& x : d.at) {
     const Seen& s = a.seen[x.item];
     const thold::Shot &p = a.f.shot[s.shot], &q = b.f.shot[b.seen[x.item].shot];
@@ -1062,7 +1064,118 @@ enum Made : int {
   kJudged,    // equal, or the lever has ended
   kMoved,     // it differed, but DCS's own two calls did too, or it did not differ again: no verdict, asked again
   kUnread,    // DCS's own call cannot be read
+  kDoubt,     // equal but for the image: asked again, made five times
+  kOnce,      // ... and then it was equal beside DCS's own two equal calls
+  kLost,      // a read-back of its images did not come
+  kWaits,     // equal but for the images, which are on their way (Settle has the last word)
+  kNoCopies,  // the textures for its images are not there yet: it was not made
 };
+// What a check costs the render thread, for the log (SayCost): the making beside DCS's own, the captures and copies, the comparing, the read-backs.
+struct Cost {
+  uint64_t frames = 0, ticks = 0, worst = 0, over = 0, now = 0;  // over: frames with more than kFrameMs of it; now: of the frame that runs
+  int worstCall = -1, nowCall = -1;
+  uint64_t made = 0, answers = 0, waits = 0, waitMost = 0, bytes = 0, left = 0, textures = 0;
+};
+Cost g_cost;
+constexpr double kFrameMs = 0.5;
+constexpr double kPaceMs = 0.25;  // a frame's share: a call that cost n of them is followed by n frames without another one
+constexpr uint64_t kPaceMost = 16;  // ... but no more: a call Windows took the thread away in (50 ms on a loaded PC) would hold the check up for 200 frames
+double g_paceMs = kPaceMs;          // the tests that count frames ask for none of it: their count is not to depend on the clock
+struct Paid {
+  const uint64_t t = __rdtsc();
+  ~Paid() { g_cost.now += __rdtsc() - t; }
+};
+// A checked call whose images are on their way. Nothing of it counts before they were read (Settle).
+struct Wait {
+  Site* at = nullptr;
+  eiimg::Job* job = nullptr;
+  bool control = false, full = false, doubt = false;  // full: made five times; doubt: because its image had differed before
+  bool proven = false, view = false;  // the chain held to its end; with the view part
+  uint64_t round = 0, frame = 0;
+  int phase = 0, checkRound = 0;
+  std::string pass, head, tail;       // of its line
+  Versus first, v, dcs;               // the first two makings; the ones that are judged; DCS's own two around them
+};
+std::vector<std::unique_ptr<Wait>> g_waits;
+constexpr size_t kWaitsMost = 2;  // one while a list is in use: nothing waits for the new one
+Making g_mk[5];
+void DropWaits() {  // their answers are of a list that goes: they never count
+  for (auto& w : g_waits) {
+    if (w->job) eiimg::Drop(w->job);
+    w->at->pending = false, ++g_cost.left;
+  }
+  g_waits.clear();
+}
+bool NotJudged(Site& at, Made made);
+// The verdict on a checked call, once everything that was asked for is known.
+Made Verdict(Wait& w) {
+  Site& at = *w.at;
+  if (w.job) (w.full ? w.v : w.first).Image(*w.job, 0), w.dcs.Image(*w.job, 1);
+  if (!w.full) w.v = w.first;
+  const Versus &v = w.v, &dcs = w.dcs;
+  Made made = kJudged;
+  const char* why = nullptr;
+  if (g_leverRt && w.job && w.job->Blind()) made = kLost, why = "a read-back of its images did not come";
+  else if (!w.full) {
+    if (w.control && (v.Differs() || v.Blind())) made = v.Differs() ? kMoved : kUnread, why = "DCS's own call made twice differs";
+    else if (v.rows) made = kDoubt, why = "its image alone differs: it is made five times at its next turn";
+  } else if (dcs.Differs()) made = kMoved, why = "DCS's own two calls differ";
+  else if (v.Differs()) made = kJudged;  // the end
+  else if (dcs.Blind()) made = kUnread;
+  else if (!v.Blind()) made = w.doubt ? kOnce : kMoved, why = "it did not differ again beside DCS's own two equal calls";
+  if (made == kUnread) why = "DCS's own call cannot be read whole";
+  if (made != kJudged) {
+    Say("not judged phase=%d round=%d call=%d pass=%s nth=%d shading=%d try=%d of %d: %s; left out against dcs: %s", w.phase, w.checkRound, static_cast<int>(&at - g_site), w.pass.c_str(), at.nth, at.shading, at.unsettled + 1, kUnsettled, why, w.first.Says().c_str());
+    if (w.full) Say("not judged call=%d dcs against dcs: %s; left out again against dcs: %s", static_cast<int>(&at - g_site), dcs.Says().c_str(), v.Says().c_str());
+    return made;
+  }
+  Say("%s bytes=%llu rows_other=%llu targets_blind=%llu %s", w.head.c_str(), U(v.bytes), U(v.rows), U(v.blind), w.tail.c_str());
+  if (w.control) return made;
+  g_checkLeft += v.d.left, g_checkTokens += v.d.tokens, ++g_checkMade;
+  if (v.d.diff || v.d.order) Kill("the check: another command, binding or constant");
+  if (v.rows) Kill("the check: another image");
+  if (v.fixed) Kill("the check: another state at the end of a call");
+  if (v.Blind()) Kill("the check could not read everything");
+  if (g_leverRt && v.slots) Kill("the check: other slots at the end of a call");       // counted only by the measurement; 0 in every check flown
+  if (g_leverRt && v.d.moved) Kill("the check: a late item whose inputs had moved");  // its constants are not compared
+  return made;
+}
+// ... and what follows from it for the call.
+void Settle(Wait& w) {
+  Site& at = *w.at;
+  at.pending = false;
+  const Made made = Verdict(w);
+  if (w.job) eiimg::Drop(w.job), w.job = nullptr;
+  if (made == kDoubt) at.doubt = true, at.compared = at.comparedView = false;  // nor is anything left out in it with the list before
+  if (made != kJudged && NotJudged(at, made)) return;
+  at.round = w.round;
+  if (at.out) return;
+  at.unsettled = 0, at.doubt = false;  // 16 in a row
+  if (w.checkRound < 0) at.control = !g_dead.load();
+  else if (w.proven) {
+    const bool good = !g_dead.load(), view = good && w.view;
+    if (g_cand.load()) at.next = good, at.nextView = view;
+    else at.compared = good, at.comparedView = view;
+    at.tries = 0;
+  }
+}
+// Each frame: the answers that have come.
+void PumpImages(uint64_t frame) {
+  if (g_waits.empty() && eiimg::g_jobs.empty()) return void(eiimg::g_madeNow = 0);
+  const Paid paid;
+  eiimg::Pump(g_ctx, frame, g_running ? eiimg::kStripBytes : 2 * eiimg::kStripBytes);  // no list in use: that one is waited for
+  for (size_t i = 0; i < g_waits.size();) {
+    if (g_waits[i]->job && !g_waits[i]->job->done) {
+      ++i;
+      continue;
+    }
+    const std::unique_ptr<Wait> w = std::move(g_waits[i]);
+    g_waits.erase(g_waits.begin() + static_cast<ptrdiff_t>(i));
+    ++g_cost.answers, g_cost.waits += frame - w->frame, g_cost.waitMost = (std::max)(g_cost.waitMost, frame - w->frame), g_cost.bytes += w->job ? 2 * w->job->bytes : 0;
+    Settle(*w);
+    if (g_dead.load()) return;
+  }
+}
 // One verdict on one render call. It is made with items left out, then as DCS does it: equal, and it is through. If they differ, it is made three times more in the
 // same frame: DCS's, with items left out, DCS's. Each of the first two starts from what a call of DCS's left behind (the very first of DCS's starts from what the
 // lever's left, which a fault of the lever changes), and the one with items left out stands between two of DCS's. DCS streams textures on threads of its own, and its view getter takes over a load that has
@@ -1070,134 +1183,183 @@ enum Made : int {
 // view of one item in 69 calls). So a difference is the lever's only when DCS's own two calls are equal in everything and the one between them is not. All else is no verdict.
 // The first making is the one that starts from what the frame really had before the call; a difference in that one alone never passes either.
 // The control: DCS's call twice; a difference there is asked again as well.
-Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
+//
+// Commands, constants, order, places and state are compared here, at once. The images are read back some frames later (empty_item_image.h; mapped at once they made the
+// render thread wait 7 ms for the GPU at every call: rounds 20261222-1215 and -1254), and only then is the call compared (Settle). An image that differs where all else is equal is
+// known too late to make the call again as it was: it is made five times at its next turn, nothing is left out in it until then, and a difference between DCS's own equal calls is
+// the end as before. If it does not differ again there, nothing is left out in that call with this list. The measurement waits for its images as before.
+Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at, bool proven) {
   ID3D11DeviceContext* c = g_ctx;
   if (!c) return kNotMade;
-  ID3D11Device* dev = nullptr;
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
-  c->GetDevice(&dev);
   c->OMGetRenderTargets(8, rtv, &dsv);
-  std::vector<Target> tg;
+  static std::vector<Target> tg;
+  tg.clear();
   const bool deep = dsv != nullptr;
-  bool ok = dev != nullptr;
-  if (dsv) tg.emplace_back(), ok = ok && Make(dev, dsv, true, tg.back());
+  bool ok = true;
+  if (dsv) tg.emplace_back(), ok = ok && Make(dsv, true, tg.back());
   for (auto* v : rtv)
-    if (v) tg.emplace_back(), ok = ok && Make(dev, v, false, tg.back());
+    if (v) tg.emplace_back(), ok = ok && Make(v, false, tg.back());
   for (auto* v : rtv)
     if (v) v->Release();
   if (dsv) dsv->Release();
-  if (dev) dev->Release();
-  const bool control = g_checkRound < 0;
+  const auto free = [] {
+    for (Target& t : tg) {
+      for (auto* x : t.copy) eiimg::Give(x);
+      Free(t);
+    }
+    tg.clear();
+  };
+  const bool control = g_checkRound < 0, sync = !g_leverRt;
   if (!ok || tg.empty()) {
     if (tg.empty()) Say("targets that cannot be compared: none bound");
     for (const Target& t : tg)
-      if (!t.st[1]) Say("targets that cannot be compared: depth=%d format=%d samples=%u size=%ux%u slices=%u", &t == &tg[0] && deep, t.seen.Format, t.seen.SampleDesc.Count, t.seen.Width, t.seen.Height, t.seen.ArraySize);
-    for (Target& t : tg) Free(t);
+      if (!t.ok) Say("targets that cannot be compared: depth=%d format=%d samples=%u size=%ux%u slices=%u", &t == &tg[0] && deep, t.seen.Format, t.seen.SampleDesc.Count, t.seen.Width, t.seen.Height, t.seen.ArraySize);
+    free();
     return kNotMade;
+  }
+  // 0: as it was before the call; the measurement's stays so, the lever's then takes DCS's image. 1: with items left out. 2: DCS's. 3: DCS's once more.
+  if (!TakeCopies(c, tg, 0, sync ? 3 : 2, sync)) {
+    free();
+    return kNoCopies;
   }
   const unsigned long long depthId = deep ? static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(tg[0].res)) : 0;  // which view or cascade this call fills
   const UINT depthSub = deep ? tg[0].sub : 0;
-  for (Target& t : tg) c->CopySubresourceRegion(t.before, 0, 0, 0, 0, t.res, t.sub, nullptr);
   auto keep = [&](int image) {
-    for (Target& t : tg) c->CopySubresourceRegion(t.st[image], 0, 0, 0, 0, t.res, t.sub, nullptr);
+    for (Target& t : tg) c->CopySubresourceRegion(t.copy[image]->t, 0, 0, 0, 0, t.res, t.sub, nullptr);
   };
   auto restore = [&] {
-    for (Target& t : tg) c->CopySubresourceRegion(t.res, t.sub, 0, 0, 0, t.before, 0, nullptr);
+    for (Target& t : tg) c->CopySubresourceRegion(t.res, t.sub, 0, 0, 0, t.copy[0]->t, 0, nullptr);
   };
-  Making m[5];
+  keep(0);
+  const Acc before = g_acc;
+  Making(&m)[5] = g_mk;
+  for (Making& x : m) x.Clear();
   Pass pass;
   uint64_t nPlaces = 0;
   auto left = [&](Making& x) {  // with items left out; the control: as DCS does it
     std::vector<uint32_t> places;
     Pass p;
-    g_acc = Acc{}, thold::g_f = thold::Frame{};
+    g_acc = Acc{}, std::swap(x.f, thold::g_f);
     Leaving(next, self, shading, ctx, flags, &x.seen, &places, &p, control);
     x.did = g_acc, x.other = g_acc.other, x.made = true, x.dcs = control;
     TakeEnd(c, x.end);
-    x.f = std::move(thold::g_f), thold::g_f = thold::Frame{};
-    keep(0);
+    std::swap(x.f, thold::g_f);
+    keep(1);
     if (p.args) pass = p;
     nPlaces = places.size();
     return places;
   };
-  auto stock = [&](Making& x, int image) {
+  auto stock = [&](Making& x) {
     Call k;
     k.seen = &x.seen;
-    g_acc.other = 0, thold::g_f = thold::Frame{};
+    g_acc.other = 0, std::swap(x.f, thold::g_f);
     g_call = &k;
     next(self, shading, ctx, flags);  // the last one is what the frame keeps
     g_call = nullptr;
     x.other = g_acc.other, x.made = x.dcs = true;
     TakeEnd(c, x.end);
-    x.f = std::move(thold::g_f), thold::g_f = thold::Frame{};
-    keep(image);
+    std::swap(x.f, thold::g_f);
   };
+  thold::g_f = thold::Frame{};
   g_holding = true;
   const uint64_t serial = g_chainSerial;
+  const eilist::List& list = *ListUsed();
   std::vector<uint32_t> places = left(m[0]);
-  restore(), stock(m[1], 1);
-  if (pass.args) CopyBack(c, pass.args, places, *g_list.load());
+  restore();
+  const uint64_t t1 = __rdtsc();
+  stock(m[1]);
+  const uint64_t once = __rdtsc() - t1;
+  if (pass.args) CopyBack(c, pass.args, places, list);
   const uint64_t firstPlaces = nPlaces;
-  Versus v = Against(c, m[1], m[0], tg, 0, pass.args);
+  auto w = std::make_unique<Wait>();
+  w->at = &at, w->control = control, w->doubt = at.doubt, w->round = g_roundNow, w->frame = g_frame, w->phase = g_phase.load(), w->checkRound = g_checkRound, w->pass = PassName();
+  w->first = Against(m[1], m[0], pass.args);
   const Making *judged = &m[0], *by = &m[1];
-  Made made = kJudged;
-  const char* why = nullptr;
-  if (v.Differs() || v.Blind()) {
-    const Versus first = v;
-    Versus dcs;
-    if (control) {
-      made = first.Differs() ? kMoved : kUnread, why = "DCS's own call made twice differs";
-    } else if (g_chainSerial != serial) {  // the proof the first making had is gone: it cannot be made again as it was
-      made = kMoved, why = "a chain started inside the call";
-    } else if (!MakeThird(c, tg)) {
-      made = kMoved, why = "no room for another copy of the targets";
+  Made made = kWaits;
+  const auto submit = [&](std::initializer_list<std::array<int, 3>> what) {  // {set, image, against}
+    std::vector<eiimg::Pair> pairs;
+    std::vector<eiimg::Tex*> held;
+    for (Target& t : tg) {
+      for (const auto& p : what) pairs.push_back({t.copy[p[1]], t.copy[p[2]], p[0], 0});
+      for (auto*& x : t.copy)
+        if (x && !(sync && &x == &t.copy[0])) held.push_back(x), x = nullptr;
+    }
+    w->job = eiimg::Submit(std::move(pairs), std::move(held), g_frame);
+    if (!sync) return;
+    eiimg::Pump(c, g_frame, 0, true);
+  };
+  bool five = w->first.Differs() || w->first.Blind() || at.doubt;
+  if (!five) {
+    if (sync) {
+      keep(2), submit({{0, 1, 2}});
+      five = w->job->rows[0] || w->job->Blind();
+      if (five && !control) w->first.Image(*w->job, 0), eiimg::Drop(w->job), w->job = nullptr;
     } else {
-      restore(), stock(m[2], 1);
-      restore(), places = left(m[3]);
-      restore(), stock(m[4], 2);
-      if (pass.args) CopyBack(c, pass.args, places, *g_list.load());
-      dcs = Against(c, m[2], m[4], tg, 2, pass.args);
-      v = Against(c, m[2], m[3], tg, 0, pass.args), judged = &m[3], by = &m[2];
-      if (dcs.Differs()) made = kMoved, why = "DCS's own two calls differ";
-      else if (v.Differs()) made = kJudged;  // the end
-      else if (dcs.Blind()) made = kUnread;
-      else if (!v.Blind()) made = kMoved, why = "it did not differ again beside DCS's own two equal calls";
+      keep(0), submit({{0, 1, 0}});
     }
-    if (made == kUnread) why = "DCS's own call cannot be read whole";
-    if (made != kJudged) {
-      Say("not judged phase=%d round=%d call=%d pass=%s nth=%d shading=%d try=%d of %d: %s; left out against dcs: %s", g_phase.load(), g_checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, shading, at.unsettled + 1, kUnsettled, why,
-          first.Says(m[1], m[0]).c_str());
-      if (m[4].made) Say("not judged call=%d dcs against dcs: %s; left out again against dcs: %s", static_cast<int>(&at - g_site), dcs.Says(m[2], m[4]).c_str(), v.Says(m[2], m[3]).c_str());
-    }
-    SayPlaces(first.d, m[1], m[0], m, at);
-    if (first.d.at.empty()) SayPlaces(dcs.d, m[2], m[4], m, at);
   }
-  if (made == kJudged)
-    Say("%s phase=%d round=%d call=%d pass=%s nth=%d depth=%llx:%u shading=%d items=%zu left_out=%llu late=%llu cut=%llu moved=%llu both=%llu places=%llu tokens=%llu cbytes=%llu diff=%llu order=%llu blind=%llu "
-        "targets=%zu size=%ux%u bytes=%llu rows_other=%llu targets_blind=%llu end_fixed=%d end_slots=%llu end=%s other=%llu refused=%llu/%llu/%llu/%llu/%llu/%llu/%llu first=%s",
-        control ? "control" : "check", g_phase.load(), g_checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, depthId, depthSub, shading, by->seen.size(), U(v.d.left), U(judged->did.late), U(judged->did.cut), U(v.d.moved), U(v.d.both),
-        U(judged == &m[0] ? firstPlaces : nPlaces), U(v.d.tokens), U(v.d.cbytes), U(v.d.diff), U(v.d.order), U(v.d.blind), tg.size(), tg[0].desc.Width, tg[0].desc.Height, U(v.bytes), U(v.rows), U(v.blind), v.fixed ? 1 : 0, U(v.slots),
-        EndNames(by->end, judged->end).c_str(), U(by->other), U(judged->did.why[kPlace]), U(judged->did.why[kIdle]), U(judged->did.why[kNumber]), U(judged->did.why[kShader]), U(judged->did.why[kTexture]), U(judged->did.why[kSwap]),
-        U(judged->did.why[kBehind]), v.d.first.empty() ? "-" : v.d.first.c_str());
-  if (made == kJudged && !control) {
-    g_checkLeft += v.d.left, g_checkTokens += v.d.tokens, ++g_checkMade;
-    if (v.d.diff || v.d.order) Kill("the check: another command, binding or constant");
-    if (v.rows) Kill("the check: another image");
-    if (v.fixed) Kill("the check: another state at the end of a call");
-    if (v.Blind()) Kill("the check could not read everything");
-    if (g_leverRt && v.slots) Kill("the check: other slots at the end of a call");       // counted only by the measurement; 0 in every check flown
-    if (g_leverRt && v.d.moved) Kill("the check: a late item whose inputs had moved");  // its constants are not compared
+  if (five && control) {
+    if (!w->job) made = w->first.Differs() ? kMoved : kUnread;  // known without the images
+  } else if (five) {
+    const char* why = nullptr;
+    if (g_chainSerial != serial) why = "a chain started inside the call";  // the proof the first making had is gone: it cannot be made again as it was
+    else if (!TakeCopies(c, tg, 0, 4, true)) why = "no room for another copy of the targets";
+    if (why) {
+      Say("not judged phase=%d round=%d call=%d pass=%s nth=%d shading=%d try=%d of %d: %s; left out against dcs: %s", w->phase, w->checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, shading, at.unsettled + 1, kUnsettled, why, w->first.Says().c_str());
+      made = kMoved;
+    } else {
+      restore(), stock(m[2]), keep(2);
+      restore(), places = left(m[3]);
+      restore(), stock(m[4]), keep(3);
+      if (pass.args) CopyBack(c, pass.args, places, list);
+      w->full = true, w->dcs = Against(m[2], m[4], pass.args), w->v = Against(m[2], m[3], pass.args), judged = &m[3], by = &m[2];
+      if (!w->dcs.Differs()) submit({{1, 3, 2}, {0, 1, 2}});  // else no image can say more
+    }
+  }
+  if (five) {
+    SayPlaces(w->first.d, m[1], m[0], m, at);
+    if (w->first.d.at.empty() && w->full) SayPlaces(w->dcs.d, m[2], m[4], m, at);
+  }
+  {
+    const Versus& v = w->full ? w->v : w->first;
+    char s[900];
+    snprintf(s, sizeof(s), "%s phase=%d round=%d call=%d pass=%s nth=%d depth=%llx:%u shading=%d items=%zu left_out=%llu late=%llu cut=%llu moved=%llu both=%llu places=%llu tokens=%llu cbytes=%llu diff=%llu order=%llu blind=%llu targets=%zu size=%ux%u",
+             control ? "control" : "check", g_phase.load(), g_checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, depthId, depthSub, shading, by->seen.size(), U(v.d.left), U(judged->did.late), U(judged->did.cut), U(v.d.moved), U(v.d.both),
+             U(judged == &m[0] ? firstPlaces : nPlaces), U(v.d.tokens), U(v.d.cbytes), U(v.d.diff), U(v.d.order), U(v.d.blind), tg.size(), tg[0].desc.Width, tg[0].desc.Height);
+    w->head = s;
+    snprintf(s, sizeof(s), "end_fixed=%d end_slots=%llu end=%s other=%llu refused=%llu/%llu/%llu/%llu/%llu/%llu/%llu first=%s", v.fixed ? 1 : 0, U(v.slots), v.ends.c_str(), U(by->other), U(judged->did.why[kPlace]), U(judged->did.why[kIdle]),
+             U(judged->did.why[kNumber]), U(judged->did.why[kShader]), U(judged->did.why[kTexture]), U(judged->did.why[kSwap]), U(judged->did.why[kBehind]), v.d.first.empty() ? "-" : v.d.first.c_str());
+    w->tail = s;
   }
   LetGo();
-  for (Target& t : tg) Free(t);
+  free();
   thold::g_f = thold::Frame{};
-  g_acc = Acc{};
+  g_acc = before;
+  if (g_leverRt) g_acc.loop += at.usual ? at.usual : once;  // the frame has DCS's one call; what is beside it is the check's
+  w->proven = proven && g_chainOk;
+  w->view = w->proven && g_viewOn && g_viewLooked && g_chainSerial == serial;
+  if (made != kWaits) {  // no verdict, and it was said above or is by Verdict: no image can change it
+    if (made == kMoved && !control) {
+      at.pending = false;
+      if (!NotJudged(at, made)) at.round = w->round;
+      return made;
+    }
+    Settle(*w);
+    return made;
+  }
+  if (sync || !w->job) {
+    Settle(*w);
+    return made;
+  }
+  at.pending = true;
+  g_waits.push_back(std::move(w));
   return made;
 }
 // A call without a verdict. True: it is asked again; false: it is done with, and nothing is left out in it with this list (the measurement ends).
 bool NotJudged(Site& at, Made made) {
-  if (made == kMoved) {
+  if (made == kMoved || made == kDoubt) {
     ++g_checkAgain;
     if (++at.unsettled < kUnsettled) {
       at.again = g_frame + 2 * static_cast<uint64_t>(g_checkEvery.load(std::memory_order_relaxed));
@@ -1208,11 +1370,28 @@ bool NotJudged(Site& at, Made made) {
   } else if (!g_leverRt) {
     Kill("the check could not read everything");
   }
-  at.out = true, at.compared = at.comparedView = false;
+  at.out = true, at.next = at.nextView = false, at.doubt = false;
+  if (!g_cand.load()) at.compared = at.comparedView = false;
   if (g_dead.load()) return false;
-  Say("call=%d pass=%s nth=%d shading=%d is not used with this list, all its items are DCS's: %s (tries %d)", static_cast<int>(&at - g_site), PassName(), at.nth, at.shading,
-      made == kMoved ? "it could not be judged, DCS did not stand still for it" : made == kUnread ? "DCS's own call cannot be read whole" : "its targets cannot be compared", at.unsettled);
+  Say("call=%d pass=%s nth=%d shading=%d is not used with this list, all its items are DCS's: %s (tries %d)", static_cast<int>(&at - g_site), PassNameOf(at.pass), at.nth, at.shading,
+      made == kMoved || made == kDoubt ? "it could not be judged, DCS did not stand still for it" : made == kUnread ? "DCS's own call cannot be read whole" : made == kOnce ? "its image differed, and then not again" : made == kLost ? "its images were not read back" : "its targets cannot be compared", at.unsettled);
   return false;
+}
+void SayCost(const char* how) {
+  Cost& k = g_cost;
+  const eilist::List* const l = g_cand.load() ? g_cand.load() : g_list.load();
+  const double ms = g_tscUs * 1000;
+  Say("check cost list=%llu %s beside_a_list=%d frames=%llu calls_made=%llu render_ms=%.2f worst_frame_ms=%.3f worst_call=%d frames_over_half_ms=%llu read_back_mb=%.0f waited_frames=%.1f most=%llu not_waited_for=%llu textures_made=%llu pool_mb=%.0f",
+      l ? U(l->id) : 0ull, how, g_cand.load() ? 1 : 0, U(k.frames), U(k.made), k.ticks / ms, k.worst / ms, k.worstCall, U(k.over), static_cast<double>(k.bytes) / 1048576, k.answers ? static_cast<double>(k.waits) / static_cast<double>(k.answers) : 0.0, U(k.waitMost), U(k.left),
+      U(eiimg::g_made - k.textures), static_cast<double>(eiimg::g_held) / 1048576);
+}
+// The end of a frame of the check.
+void CostFrame() {
+  Cost& k = g_cost;
+  const uint64_t n = std::exchange(k.now, 0);
+  ++k.frames, k.ticks += n;
+  if (n > k.worst) k.worst = n, k.worstCall = k.nowCall;
+  k.over += static_cast<double>(n) > kFrameMs * g_tscUs * 1000, k.nowCall = -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -1231,7 +1410,29 @@ void SayBlock() {
 }
 bool g_roundsFull = true;    // each round so far has compared a call
 uint64_t g_madeBefore = 0;  // g_checkMade when the round began
-inline bool Open(const Site& s) { return s.round != g_roundNow && !s.out && !s.barred && (g_checkRound < 0 || s.control || s.shaky); }
+inline bool Open(const Site& s) { return s.round != g_roundNow && !s.out && !s.barred && !s.pending && (g_checkRound < 0 || s.control || s.shaky); }
+void Retire(const eilist::List* l) {
+  if (!l) return;
+  std::lock_guard<std::mutex> lock(g_retireMu);
+  g_retired.push_back(l);
+}
+void SayRun();
+// The new list is through its check: it takes the place of the one that was used meanwhile. One that was compared nowhere does not.
+void Promote() {
+  const eilist::List* const l = g_cand.exchange(nullptr);
+  if (!l) return;
+  bool any = false;
+  for (int i = 0; i < g_nSites; ++i) any = any || g_site[i].next;
+  if (!any) return Say("list %llu was compared in no call: list %llu stays", U(l->id), U(g_adopted.load())), Retire(l);
+  SayRun(), g_leverT0 = __rdtsc();
+  Retire(g_list.exchange(l));
+  g_adopted = l->id;
+  for (int i = 0; i < g_nSites; ++i) {
+    Site& s = g_site[i];
+    s.compared = s.next && !s.barred, s.comparedView = s.compared && s.nextView, s.next = s.nextView = false;
+  }
+  NoChain();
+}
 // A round has asked for every call there is. True: the check is through.
 bool RoundOver() {
   g_checkCalls = 0;
@@ -1246,6 +1447,7 @@ bool RoundOver() {
   Say("check done phase=%d calls=%d rounds=%d made=%llu left_out=%llu not_judged=%llu calls_not_used=%d", g_phase.load(), g_checkCalls, g_checkRound, U(g_checkMade), U(g_checkLeft), U(g_checkAgain), out);
   if ((!g_checkLeft || !g_checkTokens) && !g_leverRt) Kill("the check compared nothing");  // the lever: a call never compared leaves nothing out
   g_started = false;
+  if (g_leverRt) SayCost("through"), Promote();
   if (g_leverRt) Go(kCheck, kLvToRun) || Go(kCheck2, kLvToRun);
   else if (!Go(kCheck, kWaitBlocks)) Go(kCheck2, kDrain);  // the worker goes on from here
   return true;
@@ -1253,13 +1455,14 @@ bool RoundOver() {
 // ---------------------------------------------------------------------------
 // The lever's frames ([D3D] EmptyItemSkip): a list taken or let go only here, at a frame's start and outside any call
 // ---------------------------------------------------------------------------
-void Retire(const eilist::List* l) {
-  if (!l) return;
-  std::lock_guard<std::mutex> lock(g_retireMu);
-  g_retired.push_back(l);
-}
-void ForgetSites() {
-  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = g_site[i].comparedView = false, g_site[i].out = false, g_site[i].unsettled = 0, g_site[i].again = 0, g_site[i].round = 0, g_site[i].tries = 0;  // the control (DCS's call made twice) stays the call's
+// beside: for a new list that is checked while the one before goes on: what was compared for that one stays.
+void ForgetSites(bool beside = false) {
+  DropWaits();
+  for (int i = 0; i < g_nSites; ++i) {  // the control (DCS's call made twice) stays the call's
+    Site& s = g_site[i];
+    if (!beside) s.compared = s.comparedView = false;
+    s.next = s.nextView = s.out = s.doubt = false, s.unsettled = 0, s.again = 0, s.round = 0, s.tries = 0;
+  }
 }
 // The view part was switched on after the list in use had its check: that check did not use the masks, and no call may until one has. Asked once each time it goes on.
 bool ViewUnchecked(int ph) {
@@ -1271,8 +1474,6 @@ bool ViewUnchecked(int ph) {
     if (g_site[i].comparedView) return false;
   return true;
 }
-void SayRun();
-// True: the phase was changed here.
 // The check of a list ran out of time (the calls it waited for did not come, a pause, few frames): no evidence of a wrong image, and none of a right one.
 // The list goes, nothing is left out, and the worker makes another one later (empty_item_lever.h). A difference has ended the session before this is asked.
 void GiveUp(int ph, double sec) {
@@ -1280,40 +1481,57 @@ void GiveUp(int ph, double sec) {
   for (int i = 0; i < g_nSites; ++i) open += Open(g_site[i]);
   Say("check given up after %.0f s: phase=%d round=%d calls=%d still_open=%d made=%llu left_out=%llu not_judged=%llu last_refused=%s: the list goes, another one later", sec, ph, g_checkRound, g_nSites, open, U(g_checkMade), U(g_checkLeft), U(g_checkAgain),
       *g_whyNot ? g_whyNot : "-");
-  Retire(g_list.exchange(nullptr)), g_adopted = 0;
+  SayCost("given up");
+  g_gaveUp = true, g_checkThis = false, g_started = false;
   Retire(g_next.exchange(nullptr));
-  g_chainOk = false, g_on = false, g_checkThis = false, g_started = false;
+  if (g_cand.load()) {  // the one before is still used
+    ForgetSites(true);
+    Retire(g_cand.exchange(nullptr));
+    NoChain();
+    Go(ph, kLvToRun);
+    return;
+  }
+  Retire(g_list.exchange(nullptr)), g_adopted = 0;
+  NoChain(), g_on = g_running = false;
   ForgetSites();
-  g_gaveUp = true;
   Go(ph, kLvWait);
 }
-bool LeverFrame(int ph, uint64_t now) {
-  if (g_call) return false;
+// Taken at a frame's start: a list that goes, a new one. One that comes while another is used is checked beside it: that one stays in use until the new one is through.
+void LeverFrame(int ph, uint64_t now) {
   if (g_dropReq.exchange(false)) {
-    Retire(g_list.exchange(nullptr)), g_adopted = 0;
+    ForgetSites();
+    Retire(g_cand.exchange(nullptr)), Retire(g_list.exchange(nullptr)), g_adopted = 0;
     Retire(g_next.exchange(nullptr));  // one made before the reason the list goes (Codex review of the flight mode)
     std::fill(g_typeLearn.begin(), g_typeLearn.end(), 0u);  // learnt again with the next recordings
-    g_chainOk = false, g_on = false, g_checkThis = false, g_started = false;
-    ForgetSites();
+    NoChain(), g_on = g_running = false, g_checkThis = false, g_started = false;
+    eiimg::Trim();
     if (ph != kLvWait) Go(ph, kLvWait);  // not when Stop has ended the phase meanwhile
-    return true;
+    return;
   }
-  if (ph != kLvWait && ph != kLvRun) return false;
+  if (ph != kLvWait && ph != kLvRun) return;
+  g_running = ph == kLvRun && g_list.load();
   const eilist::List* l = g_next.exchange(nullptr);
+  const eilist::List* const was = g_list.load();
+  const bool beside = l && g_running && l->gen == was->gen && std::any_of(g_site, g_site + g_nSites, [](const Site& s) { return s.compared; });
   if (l) {
-    eiguard::Adopted(l->id, l->newFits, l->markAt);  // the guard's judgments of rewritten blocks were of the list before
-    Retire(g_list.exchange(l));
-    g_typeAt = g_typeLearn;
-    g_adopted = l->id;
+    eiguard::Adopted(l->id, l->newFits, l->markAt, beside ? was->id : ~0ull);  // the guard's judgments of rewritten blocks are each list's own
+    if (beside) {
+      Retire(g_cand.exchange(l));  // the types at its places are those of the one in use: nothing is learnt while there is one
+    } else {
+      Retire(g_list.exchange(l));
+      g_typeAt = g_typeLearn;
+      g_adopted = l->id;
+    }
   } else if (!ViewUnchecked(ph)) {
-    return false;
+    return;
   }
-  g_chainOk = false, g_on = false, g_checkThis = false, g_started = false;
-  ForgetSites();
-  if (ph == kLvRun) SayRun();
-  g_leverT0 = now;
+  NoChain(), g_checkThis = false, g_started = false;
+  ForgetSites(beside);
+  if (!beside) {
+    if (ph == kLvRun) SayRun();
+    g_on = g_running = false, g_leverT0 = now;
+  }
   Go(ph, kWaitCheck);  // the worker puts the check's hooks in and asks for it; nothing when Stop has ended the phase meanwhile
-  return true;
 }
 void LeverRun(uint64_t now) {
   const bool split = g_splitKey.load(std::memory_order_relaxed);
@@ -1331,6 +1549,7 @@ void LeverRun(uint64_t now) {
   }
   g_watch = true;
   if (static_cast<double>(now - g_leverT0) >= g_leverLogSec.load() * g_tscUs * 1e6) SayRun(), g_leverT0 = now;
+  if (g_checkThis) g_split.arm = -1;  // one of its calls is the check's
   g_split.loop0 = g_acc.loop, g_split.left0 = g_acc.skipped;
 }
 void SayRun() {
@@ -1359,7 +1578,7 @@ void SayRun() {
     for (int i = 0; i < kMisses; ++i)
       if (g_missed[i]) miss += std::string(miss.empty() ? "" : ", ") + kMissNames[i] + "=" + std::to_string(g_missed[i]);
     using namespace eiguard;
-    Say("own frames=%llu watch_ms=%.4f chains_without_blocks=%.2f blocks written=%llu fit=%llu places_given_back_for=%llu not=%llu not_whole=%llu no_room=%llu missed: %s", U(a.frames), a.watch / (g_tscUs * 1000) / static_cast<double>(a.frames),
+    Say("own frames=%llu watch_ms=%.4f writes_seen=%.0f chains_without_blocks=%.2f blocks written=%llu fit=%llu places_given_back_for=%llu not=%llu not_whole=%llu no_room=%llu missed: %s", U(a.frames), a.watch / (g_tscUs * 1000) / static_cast<double>(a.frames), a.passes / static_cast<double>(a.frames),
         g_noBlocks / static_cast<double>(a.frames), U(c_blocks.load()), U(c_fits.load()), U(c_lowered.load()), U(c_fitsNot.load()), U(c_unknown.load()), U(c_full.load()), miss.empty() ? "-" : miss.c_str());
   }
   if (const Split& s = g_split; s.frames[0] && s.frames[1]) {
@@ -1373,6 +1592,23 @@ void SayRun() {
   g_birds = g_birdsBlind = g_birdsKept = 0;
   g_acc = Acc{};
 }
+void CheckFrame(int ph, uint64_t fc, uint64_t now, bool all) {
+  if (!g_started.exchange(true)) {
+    DropWaits();
+    g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, g_roundsFull = true, g_madeBefore = 0, g_checkAgain = 0;
+    std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0, s.tryAt = 0, s.unsettled = 0, s.again = 0, s.out = s.doubt = false; });
+    g_cost = Cost{}, g_cost.textures = eiimg::g_made;
+  } else if (all && RoundOver()) {
+    return;
+  }
+  const double sec = static_cast<double>(now - g_checkT0) / (g_tscUs * 1e6);
+  if (!g_call && (sec > kCheckSec || (g_checkRound < 0 && sec > kControlSec))) {
+    if (!g_leverRt) return Kill("the check took too long");
+    return GiveUp(ph, sec);
+  }
+  // Not while enough calls wait for their images, nor when there is none to ask for (an answer may ask for one again).
+  g_checkThis = g_ords && fc >= g_checkFrame && g_waits.size() < (g_running ? 1 : kWaitsMost) && (g_waits.empty() || std::any_of(g_site, g_site + g_nSites, [](const Site& s) { return Open(s); }));
+}
 void NewFrame(uint64_t fc) {
   const uint64_t now = __rdtsc();
   const int ph = g_phase.load(std::memory_order_acquire);
@@ -1383,10 +1619,10 @@ void NewFrame(uint64_t fc) {
     g_acc.watch += static_cast<uint64_t>(static_cast<double>(g_acc.skipped - g_acc.charged) * kApplyUs * g_tscUs), g_acc.charged = g_acc.skipped;
     g_acc.passes += seen, ++g_acc.frames, g_acc.t1 = now;
   }
-  if (g_frame != ~0ull && ph == kLvRun && g_acc.t0) g_acc.watch += g_watchTicks.exchange(0) + static_cast<uint64_t>(static_cast<double>(seen) * kPassUs * g_tscUs);
+  if (g_frame != ~0ull && g_running && g_acc.t0) g_acc.watch += g_watchTicks.exchange(0) + static_cast<uint64_t>(static_cast<double>(seen) * kPassUs * g_tscUs);
   g_watchTicks = 0, g_watch = false;
   const uint64_t last = g_frame;
-  const bool all = g_checkThis && g_ord && std::all_of(g_site, g_site + g_nSites, [&](const Site& s) { return !Open(s) || last - s.frame > kAbsent; });
+  const bool all = g_checkThis && g_ord && g_waits.empty() && !g_call && std::all_of(g_site, g_site + g_nSites, [&](const Site& s) { return !Open(s) || last - s.frame > kAbsent; });
   g_frame = fc;
   g_cs.buf = nullptr;
   for (int i = 0; i < g_nSites; ++i) {
@@ -1397,30 +1633,23 @@ void NewFrame(uint64_t fc) {
   }
   g_starts = 0;
   if (g_ord) g_ords = g_ord, g_ordsMost = (std::max)(g_ordsMost, g_ord);
-  g_ord = 0, g_chainOk = false, g_on = false, g_checkThis = false;
+  g_ord = 0, NoChain(), g_on = false, g_checkThis = false;
   if (g_ctx && !g_dead.load()) Poll(g_ctx);
+  if (g_leverRt && (ph == kCheck || ph == kCheck2)) CostFrame();  // of the frame that ran
+  if (g_ctx && !g_dead.load() && !g_call) PumpImages(fc);
   if (!g_dead.load(std::memory_order_relaxed) && (!texbind::g_attached.load() || !(HookFlagsWord() & kHfDedupe))) Kill("StreamDedupe is off");
   if (g_dead.load(std::memory_order_relaxed)) return;
-  if (g_leverRt && LeverFrame(ph, now)) return;
+  if (g_leverRt) {
+    if (!g_call) LeverFrame(ph, now);
+    if (const int at = g_phase.load(); at == ph && (at == kCheck || at == kCheck2)) CheckFrame(at, fc, now, all);
+    if (g_running) LeverRun(now);
+    return;
+  }
   if (ph == kDrain) {
     if (std::none_of(std::begin(g_back), std::end(g_back), [](const Back& b) { return b.used; })) Go(kDrain, kDone);
     return;
   }
-  if (ph == kCheck || ph == kCheck2) {
-    if (!g_started.exchange(true)) g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, g_roundsFull = true, g_madeBefore = 0, std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0, s.tryAt = 0, s.unsettled = 0, s.again = 0, s.out = false; }), g_checkAgain = 0;
-    else if (all && RoundOver()) return;
-    const double sec = static_cast<double>(now - g_checkT0) / (g_tscUs * 1e6);
-    if (sec > kCheckSec || (g_checkRound < 0 && sec > kControlSec)) {
-      if (!g_leverRt) return Kill("the check took too long");
-      return GiveUp(ph, sec);
-    }
-    g_checkThis = g_ords && fc >= g_checkFrame;
-    return;
-  }
-  if (g_leverRt) {
-    if (ph == kLvRun) LeverRun(now);
-    return;
-  }
+  if (ph == kCheck || ph == kCheck2) return CheckFrame(ph, fc, now, all);
   if (ph != kBlocksRun) return;
   const double per = g_tscUs * 1e6;
   if (!g_started.exchange(true)) g_block = 0, g_blockT0 = now, g_acc = Acc{};
@@ -1454,21 +1683,29 @@ struct InHook {
   InHook() { g_inHook.fetch_add(1); }
   ~InHook() { g_inHook.fetch_sub(1); }
 };
-bool ChainOpen() { return g_chainOk; }
+bool ChainOpen() { return g_chainOk || g_side.ok; }
 void ViewOff(const char* why) {
   if (!g_viewOn) return;
-  g_viewOn = false, g_viewNot = why, ++g_acc.viewOff;
+  g_viewOn = false, g_viewNot = why;
+  if (g_onSide) return;  // the counters are of the list in use
+  ++g_acc.viewOff;
   if (g_acc.viewOn) --g_acc.viewOn;
 }
-// A later producer of the chain (empty_live.h GuardProducer, GuardOther).
-void Producer(eilist::Why why) {
+void Refused(eilist::Why why) {  // of the list in hand
   if (why == eilist::kOk || !g_chainOk || !Live() || !OnRt()) return;
   InHook in;
   if (!Live()) return;
   g_chainOk = false, g_whyNot = eilist::kWhyNames[why], ++g_chainSerial;
+  if (g_onSide) return;
   if (g_acc.chains[eilist::kOk]) --g_acc.chains[eilist::kOk];
   ++g_acc.chains[why];
-  if (why == eilist::kProducer && g_leverRt && g_phase.load(std::memory_order_relaxed) == kLvRun) c_chainsOther.fetch_add(1, std::memory_order_relaxed);
+  if (why == eilist::kProducer && g_running) c_chainsOther.fetch_add(1, std::memory_order_relaxed);
+}
+// A later producer of the chain (empty_live.h GuardProducer, GuardOther).
+void Producer(eilist::Why why) {
+  if (!OnRt()) return;
+  { const On on(false); Refused(why); }
+  if (g_onSide ? g_chainOk.load() : g_side.ok) { const On on(true); Refused(why); }
 }
 void NoteCs(const uint8_t* pass) {
   g_cs.buf = nullptr;
@@ -1492,39 +1729,82 @@ void NoteCs(const uint8_t* pass) {
     g_cs.buf = nullptr;
   }
 }
-const eilist::List* ListNow() { return Live() && g_chainOk ? g_list.load() : nullptr; }
+const eilist::List* ListNow() { return Live() && g_chainOk ? ListUsed() : nullptr; }
 void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, ID3D11Buffer* b0) {
   InHook in;  // the list is held
   bool view = true;
   const bool known = b0 && g_cs.buf == b0;
   const int32_t bird = g_cs.word[2];  // parseInstance__object
   g_cs.buf = nullptr;                 // good for one dispatch: the next one has an Apply of its own
-  const bool open = g_chainOk;
-  Producer(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow(), g_viewOn ? &view : nullptr, known ? &bird : nullptr));
-  if (stride == eilist::kBirdStride && open && Live() && OnRt()) ++g_birds, g_birdsBlind += !known, g_birdsKept += g_chainOk;
+  if (!OnRt()) return void(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, nullptr));
+  const auto look = [&] {
+    view = true;
+    Refused(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow(), g_viewOn ? &view : nullptr, known ? &bird : nullptr));
+    if (!view) ViewOff("another producer's objects");
+  };
+  {
+    const On on(false);
+    const bool open = g_chainOk;
+    look();
+    if (stride == eilist::kBirdStride && open && Live()) ++g_birds, g_birdsBlind += !known, g_birdsKept += g_chainOk;
+  }
+  if (g_checkThis && g_cand.load()) {
+    const On on(true);
+    if (g_chainOk) look();
+  }
   g_nFilled = 0;
-  if (!view) ViewOff("another producer's objects");
 }
 void Sub(ID3D11Buffer* t1) {
   InHook in;
-  Producer(eiguard::OnSub(t1, ListNow()));
+  if (!OnRt()) return void(eiguard::OnSub(t1, nullptr));
+  {
+    const On on(false);
+    Refused(eiguard::OnSub(t1, ListNow()));
+  }
+  if (g_checkThis && g_cand.load()) {
+    const On on(true);
+    if (g_chainOk) Refused(eiguard::OnSub(t1, ListNow()));
+  }
   g_nFilled = 0;
 }
 // A chain the list holds for: what of its view part is out of this frustum? The camera is what DCS uploaded for this very chain.
-void ViewStarts(const eilist::List& l, const eiguard::Chain& from, const eoracle::Cam& cam) {
+void ViewStarts(const eilist::List& l, const eiguard::Chain& from, const eiguard::Judged& own, const eoracle::Cam& cam) {
   if (!l.view.On() || cam.ortho || !g_viewWanted.load(std::memory_order_relaxed)) return;
   const char* why = eiview::Holds(l.view, cam);
-  if (!why && !from.fits->empty())  // blocks that are in the list by the judgment of what DCS wrote: the view part has its own
+  if (!why && !own.fits.empty())  // blocks that are in the list by the judgment of what DCS wrote: the view part has its own
     for (size_t i = 0; i < from.n && !why; ++i) {
       const uint32_t b = from.list[i], w = b >> 5, bit = 1u << (b & 31);
-      if (w < from.fits->size() && (*from.fits)[w] & bit && !(w < from.fitsView->size() && (*from.fitsView)[w] & bit)) why = "a new block";
+      if (w < own.fits.size() && own.fits[w] & bit && !(w < own.fitsView.size() && own.fitsView[w] & bit)) why = "a new block";
     }
-  if (why) return g_viewNot = why, ++g_acc.viewOff, void();
+  if (why) return g_viewNot = why, g_acc.viewOff += !g_onSide, void();
   eiview::Mask see;
   eiview::Touched(cam.planes, cam.lodZero, see);
   g_viewOut.resize(l.view.places.size());
   for (size_t i = 0; i < g_viewOut.size(); ++i) g_viewOut[i] = !l.view.mask[i].Meets(see);
-  g_viewOn = true, ++g_acc.viewOn;
+  g_viewOn = true, g_acc.viewOn += !g_onSide;
+}
+void ChainFor(const eilist::List& l, const eiguard::Chain& from, int layout) {  // with the list in hand
+  eoracle::Cam cam;
+  const eiguard::Judged& own = eiguard::JudgedFor(l.id);
+  eilist::Why why = from.why;
+  if (why == eilist::kOk && (!l.gen || l.gen != from.gen)) why = eilist::kTables;  // the list of another recording
+  if (why == eilist::kOk && !eoracle::CamFrom(from.cb10->data(), from.cb10->size(), from.cb11->data(), from.cb11->size(), cam)) why = eilist::kNoInput;
+  if (why == eilist::kOk) {
+    eilist::CamKey k;
+    memcpy(k.lodZero, cam.lodZero, 12), memcpy(k.origin, cam.origin, 12);
+    k.rtLights = cam.rtLights, k.ortho = cam.ortho, k.orthoDist = cam.orthoDist, k.factor = cam.factor;
+    why = eilist::Usable(l, k, layout, from.list, from.n, *from.bad, own.fits, &g_chainD);
+  }
+  g_chainOk = why == eilist::kOk, g_whyNot = eilist::kWhyNames[why];
+  if (g_chainOk) ViewStarts(l, from, own, cam);
+  if (g_onSide) return;
+  ++g_acc.chains[why];
+  if (!g_running) return;  // the worker's question whether the camera has left the list's cells
+  c_chainsAll.fetch_add(1, std::memory_order_relaxed);
+  if (why == eilist::kOk) c_chainsOk.fetch_add(1, std::memory_order_relaxed);
+  else if (why == eilist::kCell || why == eilist::kOrigin || why == eilist::kBlock || why == eilist::kWritten) c_chainsMoved.fetch_add(1, std::memory_order_relaxed);
+  if (why == eilist::kZoom) c_chainsZoom.fetch_add(1, std::memory_order_relaxed);
+  if (why == eilist::kBlock || why == eilist::kWritten) c_chainsBlock.fetch_add(1, std::memory_order_relaxed);
 }
 // DCS starts a culling chain (empty_live.h GuardProducer): may its items be left out? layout: of the instances as its parser reads them, -1 not known.
 void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout) {
@@ -1533,30 +1813,18 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
   if (!Live()) return;
   Step();
   ++g_starts, g_listsAt = eiguard::g_lists.load();
-  g_ctx = c, g_chainOk = false, ++g_chainSerial;
-  g_viewOn = false, g_nFilled = 0;
-  if (!g_on && !g_checkThis) return;
-  eoracle::Cam cam;
-  const eilist::List& l = *g_list.load();
-  eilist::Why why = from.why;
-  if (why == eilist::kOk && (!l.gen || l.gen != from.gen)) why = eilist::kTables;  // the list of another recording
-  if (why == eilist::kOk && !eoracle::CamFrom(from.cb10->data(), from.cb10->size(), from.cb11->data(), from.cb11->size(), cam)) why = eilist::kNoInput;
-  if (why == eilist::kOk) {
-    eilist::CamKey k;
-    memcpy(k.lodZero, cam.lodZero, 12), memcpy(k.origin, cam.origin, 12);
-    k.rtLights = cam.rtLights, k.ortho = cam.ortho, k.orthoDist = cam.orthoDist, k.factor = cam.factor;
-    why = eilist::Usable(l, k, layout, from.list, from.n, *from.bad, *from.fits, &g_chainD);
+  g_ctx = c, NoChain(), ++g_chainSerial;
+  g_viewOn = g_side.viewOn = g_viewSide = false, g_nFilled = 0;
+  const bool beside = g_checkThis && g_cand.load();
+  if (g_on || (g_checkThis && !beside)) {
+    const On on(false);
+    ChainFor(*ListUsed(), from, layout);
   }
-  ++g_acc.chains[why];
-  g_chainOk = why == eilist::kOk, g_whyNot = eilist::kWhyNames[why];
-  if (g_chainOk) ViewStarts(l, from, cam);
-  if (g_leverRt && g_phase.load(std::memory_order_relaxed) == kLvRun) {  // the worker's question whether the camera has left the list's cells
-    c_chainsAll.fetch_add(1, std::memory_order_relaxed);
-    if (why == eilist::kOk) c_chainsOk.fetch_add(1, std::memory_order_relaxed);
-    else if (why == eilist::kCell || why == eilist::kOrigin || why == eilist::kBlock || why == eilist::kWritten) c_chainsMoved.fetch_add(1, std::memory_order_relaxed);
-    if (why == eilist::kZoom) c_chainsZoom.fetch_add(1, std::memory_order_relaxed);
-    if (why == eilist::kBlock || why == eilist::kWritten) c_chainsBlock.fetch_add(1, std::memory_order_relaxed);
-  }
+  if (!beside) return;
+  const Paid paid;
+  const On on(true);
+  ChainFor(*ListUsed(), from, layout);
+  g_viewSide = g_viewOn;
 }
 // A chain that begins without a Parse with blocks (empty_live.h ObsDispatch). It is counted as a start, so the calls behind it find as many chains before them
 // as in a frame where it has blocks; its items are DCS's: a proof is only ever asked for a chain whose Parse was seen, and a missed one looks the same.
@@ -1566,48 +1834,43 @@ void ChainWithoutBlocks(ID3D11DeviceContext* c) {
   if (!Live()) return;
   Step();
   ++g_starts, g_listsAt = eiguard::g_lists.load();
-  g_ctx = c, g_chainOk = false, ++g_chainSerial, ++g_noBlocks, g_whyNot = "a chain without blocks";
-  g_viewOn = false, g_nFilled = 0;
+  g_ctx = c, NoChain(), ++g_chainSerial, ++g_noBlocks, g_whyNot = g_side.whyNot = "a chain without blocks";
+  g_viewOn = g_side.viewOn = g_viewSide = false, g_nFilled = 0;
 }
-void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
+// False: the call was not made here.
+bool CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
   // The chain as it stood when the call began. DCS starts a cascade's chain inside its first call (shading 15): after that call the chain is
   // the next call's, and says nothing of this one. Read after the call, it set the tries back each time and the call was never given up
   // (round 20261221-1318: no line after the control, the check ended at 45 s), and a call never compared counted as compared.
   const bool proven = g_chainOk;
+  const uint64_t every = g_checkEvery.load(std::memory_order_relaxed);
   g_viewCall = proven, g_viewLooked = false;
-  const uint64_t serial = g_chainSerial;
-  bool done = true;
   if (!proven && g_checkRound >= 0) {  // the control needs no proof
     // The lever: a call that is not made costs nothing, so the others are not kept waiting for it: the frame stays the check's, and one try is counted in
     // each step of g_checkEvery frames (as long as before for the call itself; flight of 2026-12-22: 30 refused calls one after another took the 45 s).
-    if (!g_leverRt || at.tries >= kTries || !at.tryAt || g_frame - at.tryAt >= static_cast<uint64_t>(g_checkEvery.load(std::memory_order_relaxed))) ++at.tries, at.tryAt = g_frame;
-    done = g_passIx.load(std::memory_order_relaxed) < 0 || at.tries >= kTries;  // given up once in a check, it is asked once in each later round
+    if (!g_leverRt || at.tries >= kTries || !at.tryAt || g_frame - at.tryAt >= every) ++at.tries, at.tryAt = g_frame;
+    const bool done = g_passIx.load(std::memory_order_relaxed) < 0 || at.tries >= kTries;  // given up once in a check, it is asked once in each later round
     if (done)
       Say("check phase=%d round=%d call=%d pass=%s nth=%d shading=%d not made: the proof does not hold for this chain (%s)", g_phase.load(), g_checkRound,
           static_cast<int>(&at - g_site), PassName(), at.nth, shading, g_whyNot);
-    next(self, shading, ctx, flags);
-    if (g_leverRt) {
-      if (done) at.round = g_roundNow;
-      return;
-    }
-  } else {
-    const Made made = Check(next, self, shading, ctx, flags, at);
-    if (made == kNotMade) {
-      if (!g_leverRt) Kill("the check could not be made: targets");
-      next(self, shading, ctx, flags);
-    }
-    if (made != kJudged && NotJudged(at, made)) {
-      g_checkThis = false, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
-      return;
-    }
+    if (!g_leverRt) g_checkThis = false, g_checkFrame = g_frame + every;
+    if (done) at.round = g_roundNow;
+    return false;
   }
-  g_checkThis = false, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
-  if (done) at.round = g_roundNow;
-  if (at.out) return;
-  at.unsettled = 0;  // 16 in a row
-  if (g_checkRound < 0) at.control = !g_dead.load();
-  else if (proven && g_chainOk) at.compared = !g_dead.load(), at.comparedView = at.compared && g_viewOn && g_viewLooked && g_chainSerial == serial;
-  if (proven && g_chainOk) at.tries = 0;
+  const uint64_t t = __rdtsc();
+  const Made made = Check(next, self, shading, ctx, flags, at, proven);
+  g_checkThis = false, g_checkFrame = g_frame + (made == kNoCopies ? 1 : every);
+  if (made == kNoCopies) return g_cost.now += __rdtsc() - t, false;  // a few are made each frame: asked again in the next one
+  if (made == kNotMade) {
+    if (!g_leverRt) Kill("the check could not be made: targets");
+    if (!NotJudged(at, made)) at.round = g_roundNow;
+    return false;
+  }
+  // What it cost beside DCS's own call, and the frames until that is made up for: a G-buffer call with 900 items is followed by ten frames without another one.
+  const uint64_t all = __rdtsc() - t, beside = all - (std::min)(all, at.usual);
+  g_cost.now += beside, g_cost.nowCall = static_cast<int>(&at - g_site), ++g_cost.made;
+  if (g_leverRt) g_checkFrame = g_frame + (std::max)(every, (std::min)(kPaceMost, static_cast<uint64_t>(static_cast<double>(beside) / (g_tscUs * 1000 * g_paceMs))));
+  return true;
 }
 // One frame in 8, without a step that cascades drawn every 2nd, 4th or 8th frame could keep.
 inline bool Sampled(uint64_t frame) { return (frame * 0x9E3779B97F4A7C15ull) >> 61 == 0; }
@@ -1627,42 +1890,55 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
   const bool dead = g_dead.load(std::memory_order_relaxed);
   Site* const at = SiteOf(g_passIx.load(std::memory_order_relaxed), shading, g_frame);
   if (at) at->starts = g_starts;
-  if (g_chainOk) {
+  const bool beside = g_checkThis && g_cand.load();
+  for (int side = 0; side < (beside ? 2 : 1); ++side) {
+    const On on(side != 0);
+    if (!g_chainOk) continue;
     const Watch watch;
     bool view = true;
     // a chain or a producer the hook did not see: fewer chains than usual, a block list uploaded since, objects nobody judged
     const int no = !at                                      ? 0
                    : g_starts < at->need.v                  ? 1
                    : eiguard::g_lists.load() != g_listsAt   ? 2
-                   : eiguard::Unjudged(*g_list.load(), g_viewOn ? &view : nullptr) ? 3
+                   : eiguard::Unjudged(*ListUsed(), g_viewOn ? &view : nullptr) ? 3
                    : eiguard::g_brokeOff.load()             ? 4
                                                             : -1;
-    if (no >= 0) g_chainOk = false, g_whyNot = kMissNames[no], ++g_acc.missed, ++g_missed[no];
+    if (no >= 0) g_chainOk = false, g_whyNot = kMissNames[no];
+    if (no >= 0 && !side) ++g_acc.missed, ++g_missed[no];
     if (!view) ViewOff("objects without their dispatch");
   }
+  bool made = false;
   if (g_checkThis && at && Open(*at) && g_frame >= at->again && !dead) {
-    CheckedCall(next, self, shading, ctx, flags, *at);
-  } else if (g_on && g_chainOk && !dead && at->compared && !g_split.dcs) {
+    const On on(beside);
+    made = CheckedCall(next, self, shading, ctx, flags, *at);
+  }
+  const auto usual = [&](uint64_t ticks) {
+    g_acc.loop += ticks;
+    if (at) at->usual = at->usual ? (7 * at->usual + ticks) / 8 : ticks;
+  };
+  if (made) {
+  } else if (g_on && g_chainOk && !g_dead.load(std::memory_order_relaxed) && at->compared && !g_split.dcs) {
     static std::vector<uint32_t> places;
     const bool back = Sampled(g_frame);
+    const eilist::List& list = *g_list.load();
     places.clear();
     Pass p;
     g_viewCall = at->comparedView;
     const uint64_t t = __rdtsc();
     Leaving(next, self, shading, ctx, flags, nullptr, back ? &places : nullptr, &p);
     if (g_cutByDcs) g_cutByDcs = false, at->barred = true, at->compared = at->comparedView = false;
-    g_acc.loop += __rdtsc() - t;
-    if (back && p.args && g_ctx) CopyBack(g_ctx, p.args, places, *g_list.load());
+    usual(__rdtsc() - t);
+    if (back && p.args && g_ctx) CopyBack(g_ctx, p.args, places, list);
   } else {
     const uint64_t t = __rdtsc();
     next(self, shading, ctx, flags);
-    g_acc.loop += __rdtsc() - t;
+    usual(__rdtsc() - t);
   }
   g_acc.unchecked += g_on && g_chainOk && !at->compared;
   if (g_leverRt && g_on && at && !g_chainOk && !strcmp(g_whyNot, "zoom")) ++at->zoom;  // which call stands aside for "zoom" (one chain a frame in the scene of round 20261221-1400)
   ++g_acc.calls, ++g_ord;
   g_acc.judged += g_passIx.load(std::memory_order_relaxed) >= 0;
-  if (g_ord >= g_ordsMost && g_ordsMost) g_chainOk = false;  // as many calls as any frame had: from here no kernel is looked at, and one more call is DCS's
+  if (g_ord >= g_ordsMost && g_ordsMost) NoChain();  // as many calls as any frame had: from here no kernel is looked at, and one more call is DCS's
 }
 const tslots::Observer kObserver = {"empty items skip", &Render, &Item};
 
@@ -1768,8 +2044,16 @@ const char* Load(const std::wstring& path, eilist::List& l) {
   fclose(f);
   return eilist::Read(w, l);
 }
+thold::Slots g_checkSlots;  // worker: as they were found last
 std::string CheckHooks() {
-  thold::Unhook();  // of the blocks: nothing is left out now
+  if (thold::g_nHooked == 1 && thold::g_hookIn[0] == reinterpret_cast<void*>(&ApplyHook) && thold::HeldOwn() && !thold::GoneOwn()) {
+    // Apply's is in: items may be left out with the list before, and it owes those calls the state of the last one. Only the draws' come beside it.
+    const thold::Slots& s = g_checkSlots;
+    if (*s.draw.slot == s.draw.fn && *s.ind.slot == s.ind.fn && thold::HookOneSlot(s.draw, reinterpret_cast<void*>(&DrawHook)) && thold::HookOneSlot(s.ind, reinterpret_cast<void*>(&IndHook))) return "";
+    thold::Unhook(1);
+    return "a slot of the draws is another part's, or could not be written";
+  }
+  thold::Unhook();
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   if (!etg || !dx) return "a module is missing";
@@ -1781,6 +2065,7 @@ std::string CheckHooks() {
     const std::string why = thold::ResolveIn(resolve::payload::Get(), etg, dx, &s, &env);
     if (!why.empty()) return why;
   }
+  g_checkSlots = s;
   g_applyOrig = reinterpret_cast<thold::ApplyFn>(s.apply.fn);
   g_drawOrig = reinterpret_cast<thold::DrawFn>(s.draw.fn), g_indOrig = reinterpret_cast<thold::DrawFn>(s.ind.fn);
   if (thold::HookOneSlot(s.apply, reinterpret_cast<void*>(&ApplyHook)) && thold::HookOneSlot(s.draw, reinterpret_cast<void*>(&DrawHook)) &&
@@ -1798,7 +2083,11 @@ void FreeRetired() {
 void ResetState() {  // no hook is in
   delete g_list.exchange(nullptr);
   delete g_next.exchange(nullptr);
+  delete g_cand.exchange(nullptr);
   FreeRetired();
+  DropWaits(), eiimg::Clear();
+  g_side = Lane{}, g_onSide = g_running = g_viewSide = false, g_cost = Cost{};
+  for (Making& m : g_mk) m = Making{};
   g_typeLearn.clear(), g_dropReq = false, g_gaveUp = g_checkFull = false, g_learn = false, g_adopted = 0, g_readFault = false, g_chainSerial = 0, g_checkRounds = kRounds, g_checkEvery = kCheckEvery;
   for (Back& b : g_back) {
     if (b.st) b.st->Release();

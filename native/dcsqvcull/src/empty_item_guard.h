@@ -92,11 +92,22 @@ constexpr size_t kNewMax = 24576, kJudgeMost = 64;  // of them judged at once
 uint64_t g_newSeq = 0;
 std::deque<uint32_t> g_marks;               // every block written to since Begin, in order: a list says up to which of them it has the contents (List::markAt)
 constexpr size_t kMarksMost = 4u << 20;     // 16 MB: some hours of flight
-size_t g_judgeAt = 0;                       // ... and up to which the list in use has judged them
-std::vector<uint32_t> g_fits;               // a bit for each block of them that the proof covers
-std::vector<uint32_t> g_fitsView;           // ... and that the list's view part covers too (empty_item_view.h); cleared wherever g_fits is
-std::atomic<uint64_t> g_listId{0};          // the list in use ([D3D] EmptyItemSkip's own id; 0 for the measurement's one list): g_fits belongs to it
-std::atomic<bool> g_adoptReq{false};        // another list was taken: g_fits and the judgments go (TakeAdopted, under the lock)
+// What one list says of the blocks written to. Two: the lever checks a new list while the one before is still used, and each is asked with its own.
+struct Judged {
+  uint64_t id = ~0ull;                      // the list ([D3D] EmptyItemSkip's own id; 0 for the measurement's one list)
+  size_t at = 0;                            // up to which of g_marks it has judged them
+  std::vector<uint32_t> fits;               // a bit for each block of them that the proof covers
+  std::vector<uint32_t> fitsView;           // ... and that the list's view part covers too (empty_item_view.h); cleared wherever fits is
+};
+Judged g_judged[2] = {{0, 0, {}, {}}, {}};
+const Judged g_noneJudged;
+inline const Judged& JudgedFor(uint64_t id) {  // of a list that was not taken: nothing fits
+  for (const Judged& j : g_judged)
+    if (j.id == id) return j;
+  return g_noneJudged;
+}
+std::atomic<uint64_t> g_listId{0};          // the list taken last
+std::atomic<bool> g_adoptReq{false};        // another list was taken: its judgments begin (TakeAdopted, under the lock)
 std::string g_broken;
 std::atomic<bool> g_brokeOff{false};       // g_broken is set: read without the lock by the skip, which then leaves nothing more out of the chain it took before (Codex review 2026-12-21)
 std::string g_seen;                        // the buffers taken, for the log
@@ -170,8 +181,10 @@ void MarkBlocks(uint64_t a, uint64_t b) {  // [a, b)
   for (uint64_t i = a; i < b; ++i) {
     if (i >> 5 >= g_bad.size()) return Break("a write past the blocks");
     g_bad[i >> 5] |= 1u << (i & 31);
-    if (i >> 5 < g_fits.size()) g_fits[i >> 5] &= ~(1u << (i & 31));
-    if (i >> 5 < g_fitsView.size()) g_fitsView[i >> 5] &= ~(1u << (i & 31));
+    for (Judged& j : g_judged) {
+      if (i >> 5 < j.fits.size()) j.fits[i >> 5] &= ~(1u << (i & 31));
+      if (i >> 5 < j.fitsView.size()) j.fitsView[i >> 5] &= ~(1u << (i & 31));
+    }
     if (g_marks.size() >= kMarksMost) return Break("more writes into the blocks than are followed");
     g_marks.push_back(static_cast<uint32_t>(i));
   }
@@ -491,7 +504,8 @@ void Clear() {  // under g_lock
   for (ID3D11Buffer*& b : g_old) Drop(b);
   for (Up* u : {&g_list, &g_cb10, &g_cb11}) Drop(u->buf), *u = Up{};
   for (Objs& o : g_objs) Drop(o.buf);
-  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_fits.clear(), g_fitsView.clear(), g_marks.clear(), g_judgeAt = 0;
+  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_marks.clear();
+  for (Judged& j : g_judged) j.at = 0, j.fits.clear(), j.fitsView.clear();
   g_haveCam = false, g_main = nullptr, g_listSeen = 0;
 }
 std::atomic<uint64_t> g_before{0};  // blocks and tables written to under the watch that ended with the last Begin; one more when that had broken off
@@ -526,9 +540,11 @@ void Tick() {  // worker, each second: every write is still seen
 SRWLOCK g_adoptLock = SRWLOCK_INIT;  // of these two only
 std::shared_ptr<const std::vector<uint32_t>> g_adoptFits;
 size_t g_adoptMark = 0;
-void Adopted(uint64_t id, std::shared_ptr<const std::vector<uint32_t>> fits = nullptr, size_t markAt = 0) {
+uint64_t g_adoptKeep = ~0ull;
+// keep: the list that is still used beside it; its judgments stay.
+void Adopted(uint64_t id, std::shared_ptr<const std::vector<uint32_t>> fits = nullptr, size_t markAt = 0, uint64_t keep = ~0ull) {
   AcquireSRWLockExclusive(&g_adoptLock);
-  g_adoptFits = std::move(fits), g_adoptMark = markAt;
+  g_adoptFits = std::move(fits), g_adoptMark = markAt, g_adoptKeep = keep;
   g_listId = id;
   g_adoptReq = true;
   ReleaseSRWLockExclusive(&g_adoptLock);
@@ -539,33 +555,47 @@ void TakeAdopted() {  // under the lock
   g_adoptReq = false;
   const auto fits = std::move(g_adoptFits);
   const size_t at = g_adoptMark;
+  const uint64_t id = g_listId.load(), keep = g_adoptKeep;
   g_adoptFits.reset();
   ReleaseSRWLockExclusive(&g_adoptLock);
-  g_fits.clear(), g_fitsView.clear();
-  g_judgeAt = (std::min)(at, g_marks.size());
-  if (!fits || at > g_marks.size()) return void(g_judgeAt = 0);
-  g_fits = *fits;
-  for (size_t i = g_judgeAt; i < g_marks.size(); ++i)
-    if (const uint32_t b = g_marks[i]; b >> 5 < g_fits.size()) g_fits[b >> 5] &= ~(1u << (b & 31));
-  g_fitsView = g_fits;  // its view part was made over the same blocks
+  const bool second = g_judged[0].id == keep && keep != ~0ull;
+  Judged& j = g_judged[second];
+  if (!second && g_judged[1].id != keep) g_judged[1] = Judged{};
+  j.id = id, j.fits.clear(), j.fitsView.clear();
+  j.at = (std::min)(at, g_marks.size());
+  if (!fits || at > g_marks.size()) return void(j.at = 0);
+  j.fits = *fits;
+  for (size_t i = j.at; i < g_marks.size(); ++i)
+    if (const uint32_t b = g_marks[i]; b >> 5 < j.fits.size()) j.fits[b >> 5] &= ~(1u << (b & 31));
+  j.fitsView = j.fits;  // its view part was made over the same blocks
 }
 size_t MarksNow() {
   Lock lock;
   return g_marks.size();
 }
 // The blocks written to since `from`, each once, as DCS left them: for the list maker (worker). Their contents are shared, not copied. Returns where it is through.
+// In parts: an upload of DCS's waits for the lock, and there are thousands of them. A block written to again behind its part is marked again, further on.
 size_t Marked(size_t from, std::unordered_map<uint32_t, New>& out) {
-  Lock lock;
-  if (!g_live.load() || !g_broken.empty()) return from;
-  for (size_t i = from; i < g_marks.size(); ++i) {
-    const auto it = g_new.find(g_marks[i]);
-    out[g_marks[i]] = it == g_new.end() ? New{{}, nullptr, false, true, true, 0} : it->second;  // not kept: written to, and nothing known of it
+  constexpr size_t kPart = 128;
+  const uint32_t gen = g_gen.load();
+  for (size_t i = from;;) {
+    Lock lock;
+    if (!g_live.load() || !g_broken.empty() || g_gen.load() != gen) return from;
+    for (const size_t end = (std::min)(i + kPart, g_marks.size()); i < end; ++i) {
+      const auto it = g_new.find(g_marks[i]);
+      out[g_marks[i]] = it == g_new.end() ? New{{}, nullptr, false, true, true, 0} : it->second;  // not kept: written to, and nothing known of it
+    }
+    if (i >= g_marks.size()) return i;
   }
-  return g_marks.size();
 }
 // The blocks written to since the last call, by the proof's own test (the lever's judge thread, else the worker). One written to meanwhile is judged the next
 // time. A list along the way gives the places such a block could fill back to DCS, up to the distance they are still proven for (eilist::Lower), and the block
 // then fits: that is the reach a list made with this block would have. most: how many at once. Returns whether there are more.
+Judged* Mine(uint64_t id) {
+  for (Judged& j : g_judged)
+    if (j.id == id) return &j;
+  return nullptr;
+}
 bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
   struct Todo {
     uint32_t b;
@@ -576,10 +606,11 @@ bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
   {
     Lock lock;
     TakeAdopted();
-    if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load() || l.id != g_listId.load()) return false;
-    for (; g_judgeAt < g_marks.size() && todo.size() < most; ++g_judgeAt) {
-      const uint32_t b = g_marks[g_judgeAt];
-      if (b >> 5 < g_fits.size() && g_fits[b >> 5] >> (b & 31) & 1) continue;
+    Judged* const j = Mine(l.id);
+    if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load() || !j) return false;
+    for (; j->at < g_marks.size() && todo.size() < most; ++j->at) {
+      const uint32_t b = g_marks[j->at];
+      if (b >> 5 < j->fits.size() && j->fits[b >> 5] >> (b & 31) & 1) continue;
       const auto it = g_new.find(b);
       if (it == g_new.end()) continue;
       const New& x = it->second;
@@ -591,7 +622,7 @@ bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
       for (const Todo& t : todo) had = had || t.b == b;
       if (!had) todo.push_back({b, x});
     }
-    more = g_judgeAt < g_marks.size();
+    more = j->at < g_marks.size();
   }
   for (const Todo& t : todo) {
     const uint32_t* const w = t.x.w ? t.x.w->data() : nullptr;
@@ -602,15 +633,17 @@ bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
     const bool view = ok && eilist::FitsView(l, t.x.blk, w, n);
     Lock lock;
     const auto it = g_new.find(t.b);
-    if (it == g_new.end() || it->second.ver != t.x.ver || g_adoptReq.load() || l.gen != g_gen.load() || l.id != g_listId.load()) continue;
+    TakeAdopted();  // one for the other list takes nothing from this one
+    Judged* const j = Mine(l.id);
+    if (it == g_new.end() || it->second.ver != t.x.ver || l.gen != g_gen.load() || !j) continue;
     (ok ? c_fits : c_fitsNot).fetch_add(1, std::memory_order_relaxed);
     if (!ok) continue;
     if (lowered) c_lowered.fetch_add(1, std::memory_order_relaxed);
-    if (g_fits.size() <= t.b >> 5) g_fits.resize((t.b >> 5) + 1, 0);
-    g_fits[t.b >> 5] |= 1u << (t.b & 31);
+    if (j->fits.size() <= t.b >> 5) j->fits.resize((t.b >> 5) + 1, 0);
+    j->fits[t.b >> 5] |= 1u << (t.b & 31);
     if (!view) continue;
-    if (g_fitsView.size() <= t.b >> 5) g_fitsView.resize((t.b >> 5) + 1, 0);
-    g_fitsView[t.b >> 5] |= 1u << (t.b & 31);
+    if (j->fitsView.size() <= t.b >> 5) j->fitsView.resize((t.b >> 5) + 1, 0);
+    j->fitsView[t.b >> 5] |= 1u << (t.b & 31);
   }
   return more;
 }
@@ -678,7 +711,7 @@ struct Chain {  // what a chain starts from, as DCS uploaded it
   const uint32_t* list = nullptr;
   size_t n = 0;
   const std::vector<uint8_t>*cb10 = nullptr, *cb11 = nullptr;
-  const std::vector<uint32_t>*bad = nullptr, *fits = nullptr, *fitsView = nullptr;
+  const std::vector<uint32_t>*bad = nullptr;  // what a list says of those: JudgedFor, under the same lock
 };
 // The Parse is about to run over x blocks. cb: b10, b11. use(Chain) is called with the lock held: an upload of another thread waits.
 template <class F>
@@ -692,7 +725,7 @@ void OnParse(uint64_t frame, uint32_t x, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3
   g_frame = frame;
   Adopt(kInst, t7), Adopt(kObj, t3), Adopt(kLod, t4), Adopt(kBlk, t8);
   Learn(g_list, t9), Learn(g_cb10, cb[0]), Learn(g_cb11, cb[1]);
-  c.gen = g_gen.load(), c.cb10 = &g_cb10.bytes, c.cb11 = &g_cb11.bytes, c.bad = &g_bad, c.fits = &g_fits, c.fitsView = &g_fitsView;
+  c.gen = g_gen.load(), c.cb10 = &g_cb10.bytes, c.cb11 = &g_cb11.bytes, c.bad = &g_bad;
   const bool fresh = g_list.ok && g_list.seq > g_listSeen && g_list.bytes.size() >= static_cast<size_t>(x) * 4;
   g_listSeen = g_seq;
   g_haveCam = g_cb10.ok && g_cb11.ok && eoracle::CamFrom(g_cb10.bytes.data(), g_cb10.bytes.size(), g_cb11.bytes.data(), g_cb11.bytes.size(), g_cam);

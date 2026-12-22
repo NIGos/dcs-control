@@ -354,7 +354,7 @@ void LeverWants() {
 }
 void LeverStarts(uint32_t watch) {
   for (auto& x : c_lostWhy) x = 0;
-  g_oddTotal = 0, g_fetchUsMost = 0, g_nearHave = g_nearOf = g_nearCut = 0;
+  g_oddTotal = 0, g_fetchUsMost = 0, g_stepUsMost = 0, g_nearHave = g_nearOf = g_nearCut = 0;
   g_countWatch = watch;
   g_leverCount = true, g_countOn = true;
   g_want = ~0ull, g_wantOn = true;
@@ -407,5 +407,5 @@ std::string LeverSays() {
     if (const uint32_t c = c_lostWhy[i].load()) why += std::string(" ") + kLostNames[i] + "=" + std::to_string(c);
   if (g_oddTotal.load()) why += " (odd frame of " + std::to_string(g_oddTotal.load()) + " chains)";
   return "chains=" + std::to_string(n) + " recorded=" + (have.empty() ? "-" : have) + " without=" + (none.empty() ? "-" : none) + " waiting=" + std::to_string(g_pend.size()) + " blocks=" + std::to_string(g_nearHave) + "/" +
-         std::to_string(g_nearOf) + " cut=" + std::to_string(g_nearCut) + " fetch_us_most=" + std::to_string(g_fetchUsMost.load()) + " lost:" + (why.empty() ? " none" : why);
+         std::to_string(g_nearOf) + " cut=" + std::to_string(g_nearCut) + " fetch_us_most=" + std::to_string(g_fetchUsMost.load()) + " step_us_most=" + std::to_string(g_stepUsMost.load()) + " lost:" + (why.empty() ? " none" : why);
 }

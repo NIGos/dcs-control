@@ -359,3 +359,56 @@ view that changes and changes back within the makings would look like the lever'
 with "a read-back was lost". The test's frames had no Present, so on a loaded PC they ran more than 240 frames ahead of WARP. A frame of DCS ends in a Present and in the VR
 runtime's own frame, which wait when the GPU is a few frames behind; no log on disk has that end. The rule is unchanged, the tests' frames now wait as Present does, and the KILLED line
 says whether the GPU was late or the Map failed. `LostBack` holds a read-back back on purpose.
+
+## 12. The lost frames at each new list (rounds 20261222-1215 and -1254) and what was changed (2026-12-22)
+
+F-16C cockpit, 450 m, 300 m/s. No KILLED, over 2,600 calls compared, 2 not judged. Net saving 0.337 ms a frame [0.309, 0.365]. But after each new list (every 8.1 s) a window of 2 s
+ran at 85-87 fps instead of 90: 8 to 10 lost frames.
+
+**Cause, measured** (`QV_EIF_BENCH=1`, RTX 5090, 33 calls a frame, targets of the real sizes, 5.4 ms of GPU load; 231 checked calls, 1,883 ms):
+
+| part | ms in all |
+|---|---|
+| waiting for the GPU at the mapped copies, and comparing their rows | 1,703.5 (7.4 a call) |
+| textures made for the copies | 90.3 |
+| the making with items left out / DCS's | 40.0 / 39.1 |
+| freeing, commands and constants, copies | 5.3, 4.5, 0.6 |
+
+So each of the 33 checked calls was a frame 11 to 13 ms too long. And nothing was left out until the check was done.
+
+**Now:**
+
+- **No wait** (`empty_item_image.h`). Commands, constants, order, places and state are compared at once. The images are copied into textures of our own (a pool, 384 MB at most, kept from list to
+  list) and read back in strips of 2 MB a frame with `DO_NOT_WAIT`. The call counts as compared when every strip was read and equal. Late by more than 240 frames, a failed Map, or a list
+  that goes meanwhile: never compared.
+- **The way back is tried first.** D3D11 drops a copy it does not allow without a word; then two staging textures would be equal for ever. So per format two small textures that differ in the last texel go the
+  same way, and nothing of that format counts before the difference was found.
+- **A difference only in the image** is known too late to make the call again as it was. At its next turn the call is made five times (as in §11): the lever's making differs and DCS's two do not: the end.
+  DCS's differ: no verdict. Nothing differs any more: the call stays DCS's with this list (stricter than before: it was asked again). Until then nothing is left out in it, with the old list neither.
+- **Spread.** A checked call that cost n times 0.25 ms is followed by n frames without one (at most 16).
+- **The list before stays in use** while the new one is checked. Each has its own state of the chains and its own judgments of the blocks DCS writes. The new one takes over when its check is
+  through; if it was compared nowhere, or its check ran out of time, the old one stays. Every list is still checked before anything is left out with it.
+- **The recording:** the worker's block requests come in order now; the render thread sorted and copied all that were left (up to 23,000) at each step. 1.10 -> 0.14-0.18 ms a step (1.38 in flight).
+- **The watch** (0.149-0.159 ms a frame): a clock was read twice at each of DCS's buffer updates, for a look that costs 3 ns; and each update was charged 20 ns.
+  One update 25.1 -> 12.7 ns, charged 16. The test of a chain's list of blocks 3.1 -> 1.8 us (4,000 blocks). `writes_seen=` in the `own` line now says how many updates a frame there are; without it the flight's 0.15 ms cannot be split.
+
+| bench, render thread | before | after |
+|---|---|---|
+| a later list: worst frame over DCS's own | +11.5 to +12.9 ms | none from the check (its own worst: 0.93-0.95 ms, less than what is saved in the same frame) |
+| ... frames over by more than 3 ms | 33 of 104 | 0 of 249-259 |
+| ... in all | 232-235 ms | 20-21 ms |
+| ... frames with nothing left out | all | none |
+| first check: worst frame | +11.8 ms | +1.5 ms |
+| ... frames over by more than 3 ms; in all | 165; 1,162 ms | 0; 122 ms |
+| GPU, worst frame | +7.3 ms | +1.2 to +1.3 ms (first check +1.8) |
+
+The check of a later list takes 2.7-2.9 s at 90 fps instead of 1.2 (1.8 in flight). Four frames of it stay over 0.5 ms: the four G-buffer calls, each made once more in one frame. Making less of the call
+would prove less. Single frames of +0.6 and +1.3 ms were seen in the bench in which the check's own clock says 0.00; one like them (+0.9) came in a window without a check.
+
+**Lines to read:** `check cost list=N through|given up beside_a_list= frames= calls_made= render_ms= worst_frame_ms= worst_call= frames_over_half_ms= read_back_mb= waited_frames= most= not_waited_for= textures_made= pool_mb=`,
+one a list; `list N was compared in no call: list M stays`; `own ... writes_seen=`; `recorded in ... step_us_most=`.
+
+**Not covered:** the copies on the GPU (up to 752 MB a list). At a GPU less than 1.3 ms from its limit a big call may still cost a frame. A fault that only the image shows is found some frames later than before (6 on average, 20 at most in the bench) and confirmed at the next turn of its call; meanwhile nothing is left out in it with the new list.
+
+**Tests.** `empty_item_late_test.h`; on the code before, "maps no image that the render thread would wait for" and "items are left out with the one before" fail. 384 runs of `QV_EMPTYSKIP_ONLY`, 32 at once: no failure.
+The first such series found 97 of 384 failing: the pace counted the time Windows had taken the thread away, so one call could hold the check up for hundreds of frames. Hence the bound of 16.

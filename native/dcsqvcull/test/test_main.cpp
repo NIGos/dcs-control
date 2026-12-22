@@ -545,6 +545,8 @@ struct NgBuildPin {
 #include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench
 #include "terrain_hold_test.h"  // [TerrainHold] On: the census of terrain item copies and its challenge tests
 #include "empty_item_skip_test.h"  // [RtMeasure] EmptyItemsSkip: the list, each guard, the check and the read-back
+#include "empty_item_late_test.h"  // ... its images read back without a wait, and a new list checked beside the one in use
+#include "empty_item_skip_bench_test.h"  // QV_EIF_BENCH
 #include "terrain_hold_ride_test.h"  // [TerrainHold] WithSkip: the census beside [D3D] EmptyItemSkip (in QV_EMPTYSKIP_ONLY)
 #include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
 #include "cube_overlap_test.h"  // [D3D] CubeOverlap: the run, every refusal, the overlap never left open
@@ -1025,6 +1027,11 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_SCOPE_ONLY")) {  // [Diag] TerrainItemsScope
     scopetest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_EIF_BENCH")) {  // [D3D] EmptyItemSkip: what a check costs a frame, on the GPU
+    eiskiptest::perf::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }

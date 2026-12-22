@@ -275,6 +275,24 @@ inline bool FitsView(const List& l, const eoracle::Block& blk, const uint32_t* w
 // kProducer: another writer of the chain that the proof does not cover.
 enum Why : int { kOk = 0, kNoInput, kLayout, kZoom, kOrigin, kCell, kBlock, kWritten, kTables, kProducer, kWhys };
 const char* const kWhyNames[kWhys] = {"ok", "no input", "layout", "zoom", "origin", "cell", "block", "written", "tables", "producer"};
+// Is each of these blocks one the camera's proof knows and that was not written to since, or one whose new content fits? A word of 32 blocks at a time first,
+// then a look at each: no branch on what a block is.
+inline bool AllGood(const std::vector<uint32_t>& set, const std::vector<uint32_t>& bad, const std::vector<uint32_t>& fits, const uint32_t* blocks, size_t n) {
+  static thread_local std::vector<uint32_t> good;
+  const size_t both = (std::min)(set.size(), bad.size()), words = (std::max)(both, fits.size());
+  good.resize(words);
+  for (size_t w = 0; w < both; ++w) good[w] = set[w] & ~bad[w];
+  for (size_t w = both; w < words; ++w) good[w] = 0;
+  for (size_t w = 0; w < fits.size(); ++w) good[w] |= fits[w];
+  const uint32_t* const g = good.data();
+  uint32_t all = 1;
+  for (size_t i = 0; i < n; ++i) {
+    const uint32_t b = blocks[i];
+    if (b >> 5 >= words) return false;
+    all &= g[b >> 5] >> (b & 31);
+  }
+  return all & 1;
+}
 // May the list be used for a chain with this camera, this layout and this list of blocks? bad: a bit for each block written to; fits: for each whose new
 // content was judged since (Fits). dist: with kOk, how far the camera is from the path of the list camera that holds (the least of them); a place is used
 // only up to its reach (List::ProvenAt).
@@ -300,6 +318,12 @@ inline Why Usable(const List& l, const CamKey& k, int layout, const uint32_t* bl
       up(kCell);
       continue;
     }
+    if (AllGood(c.blocks, bad, fits, blocks, n)) {  // nearly always: a third of the time of the walk below, which finds the reason
+      if (!dist) return kOk;
+      why = kOk, best = (std::min)(best, d);
+      continue;
+    }
+    if (why == kOk) continue;  // another camera holds: no reason is asked for
     const size_t bits = c.blocks.size() * 32;
     const uint32_t* set = c.blocks.data();
     uint32_t known = 1, written = 0;
@@ -312,12 +336,7 @@ inline Why Usable(const List& l, const CamKey& k, int layout, const uint32_t* bl
       }
       known &= set[b >> 5] >> (b & 31), written |= bad[b >> 5] >> (b & 31);
     }
-    if (known & ~written & 1) {
-      if (!dist) return kOk;
-      why = kOk, best = (std::min)(best, d);
-      continue;
-    }
-    if (why != kOk) up(known & 1 ? kWritten : kBlock);
+    up(known & 1 && written & 1 ? kWritten : kBlock);
   }
   if (why == kOk && dist) *dist = best;
   return why;

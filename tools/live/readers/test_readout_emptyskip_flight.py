@@ -183,6 +183,18 @@ class ReaderTest(Case):
         r = self.reader(f)
         self.assertEqual((r['verdict'], r['bad_checks'][0]['bad']), ('FAIL', {'rows_other': '2'}))
 
+    def test_check_cost(self):  # the lines of 2026-12-22, later: no verdict in them
+        f = good()
+        f['DcsQvCull.log'] += '\n'.join([
+            mod_line(853, S + 'check cost list=9 through beside_a_list=1 frames=250 calls_made=33 render_ms=20.52 worst_frame_ms=0.943 worst_call=4 frames_over_half_ms=4 read_back_mb=752 waited_frames=6.4 most=18 not_waited_for=0 textures_made=0 pool_mb=380'),
+            mod_line(854, S + 'list 10 was compared in no call: list 9 stays')]) + '\n'
+        self.assertEqual(self.spec(f)['verdict'], 'PASS')
+        r = self.reader(f)
+        self.assertEqual((r['verdict'], r['events']['list_not_taken'], len(r['check_cost'])), ('PASS', 1, 1))
+        self.assertEqual([r['check_cost'][0][k] for k in ('list', 'end', 'worst_frame_ms', 'most')], [9, 'through', 0.943, 18.0])
+        with open(os.path.join(self._tmp.name, 'rout', 'readout-emptyskip-flight.md'), encoding='utf-8') as fh:
+            self.assertIn('| 9 | through | yes | 250 | 20.5 | 0.94 | 4 | 6.4 (18) | 752 |', fh.read())
+
     def test_not_judged_is_no_difference(self):  # the check's lines of 2026-12-22: DCS's own calls differed too, the call is asked again
         f = good()
         at = 'call=10 pass=gbuffer nth=0 shading=0'

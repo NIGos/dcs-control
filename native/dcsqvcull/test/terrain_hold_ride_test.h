@@ -114,11 +114,24 @@ void Ride() {
   // the lever's check with the census in: DCS's call made twice, equal; a planted difference still ends the lever
   g_passIx = -1;
   g_lever = g_leverRt = true;
+  // the lever's images are read back some frames on; the item calls of the frame that made the call twice
+  static const auto on = [](bool (*done)()) {
+    size_t calls = 0;
+    for (int n = 0; n < 200 && !done(); ++n) {
+      const float zero[4] = {};
+      rig::g.ctx->ClearRenderTargetView(rig::g.rtv[0], zero);
+      g_calls.clear(), NextFrame(), Chain(), Terr();
+      calls = (std::max)(calls, g_calls.size());
+    }
+    return calls;
+  };
   CheckOnce([] { RideIn(), Types(); });
-  Check(!g_dead.load() && g_checkMade == 1 && g_checkLeft == kN / 2 - 1 && g_calls.size() == kN / 2 + 1 + kN && Say1("diff=0 order=0 blind=0") && Say1("rows_other=0") && !tride::g_now.given && !tride::g_acc.judged,
+  const size_t twice = (std::max)(g_calls.size(), on([] { return g_checkMade == 1 || g_dead.load(); }));
+  Check(!g_dead.load() && g_checkMade == 1 && g_checkLeft == kN / 2 - 1 && twice == kN / 2 + 1 + kN && Say1("diff=0 order=0 blind=0") && Say1("rows_other=0") && !tride::g_now.given && !tride::g_acc.judged,
         "terrain hold ride: the lever's check runs as without it, and the census keeps out of it");
   RideOut();
   CheckOnce([] { RideIn(), Types(), g_inst[7] = true; });
+  on([] { return g_dead.load(); });
   Check(g_dead.load() && Say1("another image"), "terrain hold ride: a planted difference still ends the lever at its check");
   RideOut();
   RunLever();

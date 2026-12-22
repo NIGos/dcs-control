@@ -9,6 +9,9 @@
 //            camera (default 250: 2,100 of the 2,435 items a frame of 25 m on the recordings of round 20261216-2201, 0 wrong draws).
 //   check    the render thread takes the list at a frame's start; the first list of a session is checked as the measurement checks (DCS's call made twice,
 //            then 4 rounds with items left out, equal to the bit); every later list once more in one round. A call never compared leaves nothing out.
+//            The images are read back some frames later, without a wait (empty_item_image.h); a call counts as compared only when they were read.
+//            A later list is checked beside the one in use, which goes on leaving items out by its own proof, and takes its place when all calls were
+//            asked; one that was compared in no call, or whose check ran out of time, goes and the one before stays (one line "check cost" a list).
 //   run      every frame, as the measurement's blocks with items left out; every left-out place read back one frame in 8.
 //   again    recorded anew when most chains are refused because the camera left the cells (or blocks the proof did not know came) and the camera has
 //            stood still for 3 s, at most every 20 s; after a mission event (F10, restart) and after the guard's end, once the scene has stood 20 s.
@@ -18,8 +21,8 @@
 // off, a vtable slot taken by another part.
 // Not ended: a call that differs while DCS's own calls differ too (it streams textures all the time): asked again, 16 times at most, then DCS's for this list; one whose targets or
 //            commands cannot be read: the same at once. A cut because DCS unloaded the item in between: that call is DCS's for the session.
-// Not ended: a check that ran out of time (45 s, the control 15 s). It compared nothing that differed; its list goes, nothing is left out, and another
-//            one is made after 20 s, then 40, up to 160 s until a check comes through ("check given up" in the log).
+// Not ended: a check that ran out of time (45 s, the control 15 s). It compared nothing that differed; its list goes (without one before it nothing
+//            is left out), and another one is made after 20 s, then 40, up to 160 s until a check comes through ("check given up" in the log).
 // Recordings nothing can be proven from are left out of a list one by one and named with the reason (empty_item_proof.h MakeList); their chains are DCS's
 // wherever the guard sees what the proof could not read.
 // Not started (one line, asked again every 60 s): a measurement key of the empty items on, StreamDedupe off, ShaderFast or ChainFast off (the oracle
@@ -111,8 +114,8 @@ DWORD WINAPI JudgeLoop(void*) {
       QueryPerformanceCounter(&a);
       {
         std::lock_guard<std::mutex> lock(g_judgeMu);
-        const eilist::List* const l = eiskip::g_list.load();
-        more = l && eiguard::Judge(*l, 16);  // a few at a time: a new list waits for this lock
+        more = false;
+        for (const eilist::List* const l : {eiskip::g_list.load(), eiskip::g_cand.load()}) more = (l && eiguard::Judge(*l, 16)) || more;  // a few at a time: a new list waits for this lock
       }
       QueryPerformanceCounter(&b), QueryPerformanceFrequency(&f);
       g_judgeUs.fetch_add(static_cast<uint64_t>((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart), std::memory_order_relaxed);
@@ -389,7 +392,7 @@ bool Phases(const Keys& k) {
     Go(kWaitCheck, g_checkedOnce ? kCheck2 : kCheck);
   } else if (ph == kLvToRun) {  // the check is through: the draws' hooks go out, Apply's stays (late items, cut)
     if (g_checkFull.load()) g_checkedOnce = true;  // the four rounds compared something each; else the next list has them all again
-    g_gaveUpWait = kGaveUpSec;
+    if (!g_gaveUp.load()) g_gaveUpWait = kGaveUpSec;  // else the list before runs on, and the one checked was given up
     thold::Unhook(1);
     Sleep(20);
     Go(kLvToRun, kLvRun);
@@ -514,6 +517,7 @@ void Tick(const Keys& k, double tscHz) {
   if (g_rec) return Recording(k, now);
   const eilist::List* inUse = g_list.load();
   if (inUse && !g_judgeThread) eiguard::Judge(*inUse);
+  if (const eilist::List* const c = g_cand.load(); c && !g_judgeThread) eiguard::Judge(*c);
   const bool listed = inUse || g_next.load();
   if ((listed || g_mem) && !eiguard::Broken().empty()) {  // what the proof read may have changed unseen: the list goes, the scene is recorded again
     g_mem.reset();

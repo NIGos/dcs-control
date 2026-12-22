@@ -44,7 +44,9 @@ EVENTS = {'rerecord': re.compile(r'empty items lever: most chains list blocks th
           # since 2026-12-22: a checked call that differed while DCS's own calls beside it differed too is asked again, 16 times at most; no verdict, no difference of the lever's
           'not_judged': re.compile(r'empty items skip: not judged phase='),
           'call_not_used': re.compile(r'empty items skip: call=\d+ .* is not used with this list'),
-          'cut_by_dcs': re.compile(r'empty items skip: cut by DCS: ')}
+          'cut_by_dcs': re.compile(r'empty items skip: cut by DCS: '),
+          'list_not_taken': re.compile(r'empty items skip: list \d+ was compared in no call')}
+COST = re.compile(r'empty items skip: check cost list=(\d+) (through|given up) (.*)')
 DIFFERS = re.compile(r'empty items skip: (differs call=.*)')
 PHASE = re.compile(r'EIFPHASE (\S+) t=([\d.]+)')
 AP = re.compile(r'EIFAP t=([\d.]+) phase=(\S+) leg=\d+ alt=(-?\d+) agl=(-?\d+) spd=([\d.]+) vy=(-?[\d.]+) hdg=\d+ bank=(-?\d+) rate=(-?[\d.]+)')
@@ -161,7 +163,7 @@ def read(arm):
             t += dt.timedelta(days=1)
         return t
     r = {'on': None, 'kills': [], 'bad_checks': [], 'checks': 0, 'controls': 0, 'checks_done': 0, 'events': {k: 0 for k in EVENTS},
-         'phases': {}, 'no_list_why': {}, 'phase_order': [], 'differs': []}
+         'phases': {}, 'no_list_why': {}, 'phase_order': [], 'differs': [], 'check_cost': []}
     pending = []   # (time, phase) of lists not yet checked
     for l in mod:
         m = MOD_TS.match(l)
@@ -185,6 +187,8 @@ def read(arm):
             bad = {k: d[k] for k in BAD_KEYS if k in d and d[k].isdigit() and int(d[k]) > 0}
             if bad:
                 r['bad_checks'].append({'phase': ph, 'line': l[:200], 'bad': bad})
+        if (x := COST.search(l)):
+            r['check_cost'].append({'phase': ph, 'list': int(x.group(1)), 'end': x.group(2), **{k: float(v) for k, v in kv(x.group(3)).items()}})
         if DONE.search(l):
             r['checks_done'] += 1
             for t0, p0 in pending:
@@ -261,6 +265,10 @@ def markdown(r):
         o.append('| %s | %d | %s | %s | %d (%d) | %s | %s | %s | %d | %s | %s | %s |' % (
             ph, P['frames'], P['items_per_frame'], P['left_out_per_frame'], P['lists'], P['lists_along'], P['list_ms_median'], P['speed_median'],
             P['check_s_median'], P['unchecked'], ch or '-', rf or '-', '%s / %s / %s' % (ai['agl_median'], ai['speed_median'], ai['bank_max']) if ai else '-'))
+    if r['check_cost']:
+        o += ['', 'What the checks cost the render thread:', '', '| list | end | beside a list | frames | ms in all | worst frame ms | frames over 0.5 ms | waited frames (most) | MB read back |', '|---|---|---|---|---|---|---|---|---|']
+        o += ['| %d | %s | %s | %d | %.1f | %.2f | %d | %.1f (%d) | %.0f |' % (c['list'], c['end'], 'yes' if c.get('beside_a_list') else 'no', c.get('frames', 0), c.get('render_ms', 0), c.get('worst_frame_ms', 0),
+                                                                              c.get('frames_over_half_ms', 0), c.get('waited_frames', 0), c.get('most', 0), c.get('read_back_mb', 0)) for c in r['check_cost']]
     if r['no_list_why']:
         o += ['', 'No list along the way: ' + '; '.join('%s (%d)' % kv for kv in r['no_list_why'].items())]
     if r['bad_checks']:

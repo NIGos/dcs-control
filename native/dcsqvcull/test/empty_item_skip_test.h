@@ -203,7 +203,9 @@ void Args() {
 void Chain();
 void Others();
 void Unchecked() { g_nSites = 0; }  // no call was made by a check yet
-void Checked() {                    // ... and all of them were
+void Checked() {                    // ... and all of them were, a new list's too: it is the one in use now
+  for (int i = 0; i < g_nSites; ++i) g_site[i].next = true;
+  if (g_cand.load()) Promote();
   Unchecked();
   for (int i = 0; i < 4; ++i) {
     Site* const s = SiteOf(-1, 20, 1);
@@ -914,7 +916,7 @@ void Guard() {
     }
     Check(kept && !after() && eiguard::g_new.size() == eiguard::kNewMax && !eiguard::g_new.count(6), "empty items guard: ... with no room for more, the ones kept are still followed");
     blk(500, 4), type(49), eiguard::Begin(kGen + 1);
-    Check(eiguard::g_new.empty() && eiguard::g_fits.empty(), "empty items guard: ... and new recordings forget it");
+    Check(eiguard::g_new.empty() && eiguard::g_judged[0].fits.empty(), "empty items guard: ... and new recordings forget it");
   }
   // a chain whose start the hook missed: its calls are DCS's, and so are the later ones of that frame
   Build();
@@ -1500,11 +1502,13 @@ const eilist::List* NewList(uint64_t id) {
 void LvBuild() {
   Build();
   g_lever = true, g_leverRt = true, g_checkRounds = kRounds;
+  g_paceMs = 1e9;  // frames are counted here, whatever the clock says (late::Pace tests the pace)
   g_typeLearn.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
   delete g_list.exchange(nullptr);  // the lever begins without a list
   g_phase = kLvWait, g_started = false, g_acc = Acc{};
 }
 void LvEnd() {
+  g_paceMs = kPaceMs;
   g_lever = false, g_leverRt = false, g_learn = false, g_dropReq = false, g_leverMission = false;
   FreeRetired();
 }
@@ -1567,14 +1571,16 @@ void Lever() {
   }
   // a second list: the first goes aside until no hook is in, the sites are compared again
   g_next = NewList(6);
-  LvFrame();
+  const uint64_t beside = LvFrame();
+  const bool stays = g_list.load()->id == 5 && g_cand.load() && g_cand.load()->id == 6 && g_adopted.load() == 5 && g_phase.load() == kWaitCheck && g_retired.empty() && beside == run && g_site[0].compared && !g_site[0].next;
+  const bool goesOn = LvFrame() == run;
+  Checked();
   bool aside;
   {
     std::lock_guard<std::mutex> lock(g_retireMu);
     aside = g_retired.size() == 1 && g_retired[0]->id == 5;
   }
-  Check(aside && g_list.load()->id == 6 && g_phase.load() == kWaitCheck && std::none_of(g_site, g_site + g_nSites, [](const Site& s) { return s.compared; }),
-        "empty items lever: the list before is put aside, and every call is checked again with the new one");
+  Check(stays && goesOn && aside && g_list.load()->id == 6 && g_adopted.load() == 6 && !g_cand.load(), "empty items lever: a second list is checked beside the first, which goes on being used; then it takes its place, and the first is put aside");
   FreeRetired();
   Checked();
   g_phase = kLvRun;
@@ -2672,6 +2678,7 @@ void FlightRound() {
   BirdFree();
 }
 
+void Late();  // empty_item_late_test.h
 void Ride();  // terrain_hold_ride_test.h
 void Run() {
   ListTest();
@@ -2699,7 +2706,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), View(), Ride();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), Ride();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();
