@@ -221,8 +221,7 @@ static class EngineKeysTests
             Require(page.Count == page.Distinct().Count(), "an option twice on the page: " + string.Join(", ", page.GroupBy(o => o).Where(g => g.Count() > 1).Select(g => g.Key)));
             var rows = Rows.Select(r => r.Option).ToList();
             Require(rows.Count == rows.Distinct().Count(), "a row twice: " + string.Join(", ", rows.GroupBy(o => o).Where(g => g.Count() > 1).Select(g => g.Key)));
-            // engineComputeCull: written since 0.8; its switch comes with the 0.8 interface, and then this exception goes.
-            var missing = page.Except(rows).ToList(); var extra = rows.Except(page).Except(["engineComputeCull"]).ToList();
+            var missing = page.Except(rows).ToList(); var extra = rows.Except(page).ToList();
             Require(missing.Count == 0, "Engine page options without a row in EngineKeysTests: " + string.Join(", ", missing));
             Require(extra.Count == 0, "rows for options not on the Engine page: " + string.Join(", ", extra));
         });

@@ -552,7 +552,10 @@ internal static partial class WebVerification
         {
             using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
             var detail = json.RootElement.GetProperty("exceptionDetails");
-            errors.Add("uncaught exception at line " + (detail.GetProperty("lineNumber").GetInt32() + 1));
+            // The file, the line and the message's first line: a line number alone fits every script of the page.
+            var where = detail.TryGetProperty("url", out var url) ? (url.GetString() ?? "").Split('/')[^1] : "";
+            var what = detail.TryGetProperty("exception", out var thrown) && thrown.TryGetProperty("description", out var text) ? (text.GetString() ?? "").Split('\n')[0] : "";
+            errors.Add($"uncaught exception at {where} line {detail.GetProperty("lineNumber").GetInt32() + 1}: {what}");
         };
         await core.CallDevToolsProtocolMethodAsync("Log.enable", "{}");
         await core.CallDevToolsProtocolMethodAsync("Runtime.enable", "{}");
@@ -849,6 +852,9 @@ internal static partial class WebVerification
                     }
                     // The scrolled view stays on the page just shown (its content already loaded) and scrolls the content area to its end.
                     await core.ExecuteScriptAsync(scrolled ? "(s=>{s.scrollTop=s.scrollHeight;})(document.getElementById('scrollArea'));" : "window.dcsUi.navigate("+JsonSerializer.Serialize(page)+");");
+                    // Last flight's "Set and ran" is read from the logs: its picture waits for the table (or its "No launch" line).
+                    if (page == "flight" && !scrolled)
+                        for (var wait = 0; wait < 300 && await core.ExecuteScriptAsync("Boolean(document.querySelector('#ranTable table')) || /No launch/.test(document.getElementById('ranTable').textContent)") != "true"; wait++) await Task.Delay(20);
                     await Task.Delay(80);
                     var layout = await core.ExecuteScriptAsync("JSON.stringify({overflow:document.documentElement.scrollWidth>innerWidth,footerVisible:document.getElementById('launch').getBoundingClientRect().bottom<=innerHeight,headerVisible:document.querySelector('.top').getBoundingClientRect().top>=0,panelFits:(t=>t.scrollWidth<=t.clientWidth)(document.querySelector('.top')),viewport:[innerWidth,innerHeight],page:"+JsonSerializer.Serialize(page)+",shown:(e=>e.getClientRects().length>0)(document.getElementById('panel-'+"+JsonSerializer.Serialize(page)+")||document.getElementById('page-'+"+JsonSerializer.Serialize(page)+")),scrollable:(s=>s.scrollHeight>s.clientHeight+1)(document.getElementById('scrollArea')),atBottom:(s=>s.scrollTop+s.clientHeight>=s.scrollHeight-1)(document.getElementById('scrollArea'))})");
                     var parsed = JsonDocument.Parse(JsonSerializer.Deserialize<string>(layout)!);

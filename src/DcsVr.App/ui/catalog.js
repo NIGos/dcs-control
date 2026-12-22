@@ -7,11 +7,10 @@
  * A plain switch needs no code: give it `needs`, the switches it depends on ([] for none), and it gets its row, the
  *   reason line with its button, its place in the search, in Undo and in the preset comparison. `shown: 'dev'` keeps it
  *   under Developer options until it is on. Its `gain` and `for` (who gets it) stand under its name.
- *   (The profile property, its writer and LiveSettings are C#; an engine part also belongs in ENGINE_PARTS, GPU_SAVINGS
- *   or DEV_PARTS in app.js, and a test names it when it is missing there.)
+ *   (The profile property, its writer and LiveSettings are C#; an engine part also belongs in ENGINE_PARTS or
+ *   GPU_SAVINGS in app.js, and a test names it when it is missing there.)
  * A group lists its settings in page order: main on the page, adv behind Advanced, dev there with Developer options. */
 window.UI = (() => {
-  const EXPERIMENTAL = 'Experimental';
   const DLSS_PRESETS = [[0,'Same as DCS','','Default'],[11,'K','More detail, more GPU time.'],[12,'L','More detail, more GPU time.'],[13,'M','More detail, more GPU time.'],[5,'E','Lighter on the GPU.']];
 
   const sections = [
@@ -31,11 +30,11 @@ window.UI = (() => {
 
   const groups = {
     engine: {name:'Engine Optimizations', line:'Less processor work in DCS.', get:'About 20% more FPS in a light scene and 35–44% in a heavy one, when the processor is the limit.', cost:'Nothing visible.', picture:'Same', key:'engineToggleKey', feature:'engineOptimizations',
-      main:['engineOptimizations','engineWaterSkip'],
-      adv:['engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder','engineShadowInstancing','engineCostWeights','enginePartitionBoost','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineFrameHeap','engineStateFilter',
-        'engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip',
+      main:['engineOptimizations'],
+      adv:['engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder','engineShadowInstancing','engineCostWeights','enginePartitionBoost','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineFrameHeap','engineStateFilter','engineEmptyItemSkip',
+        'engineFastShaderPaths','engineWaterSkip','engineComputeCull','engineBillboardSpread','engineBillboardPack','engineAsubGpuGrid','engineIdleEffectSkip',
         'engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptSoundCull','engineShaderCachePrewarm','engineShaderCompileWorkers','engineBeeps'],
-      dev:['engineEmptyItemSkip','engineShadowCache','engineTreeCull','engineCpuOptLowPowerPacer','engineTimerRefreshUs','engineDevMode','engineDevPayloadPath','engineDevIniPath','engineDiagnosticHooks'],
+      dev:['engineShadowCache','engineTreeCull','engineCpuOptLowPowerPacer','engineTimerRefreshUs','engineDevMode','engineDevPayloadPath','engineDevIniPath','engineDiagnosticHooks'],
       heads:{engineRecordersEmulatedLists:'Processor', engineFastShaderPaths:'Graphics card', engineCpuOptInflate:'Loading, simulation and sound'}},
     boost: {name:'CPU Boost', line:'DCS goes first while you fly. Undone when DCS exits.', get:'Steadier frames when other programs compete.', cost:'Nothing visible.', picture:'Same', feature:'cpuBoost',
       main:['cpuBoost','boostDcsPriority'], adv:['boostMoveVrRuntime','boostMoveBackgroundApps','boostBackgroundApps','boostElevated'], dev:[]},
@@ -49,7 +48,7 @@ window.UI = (() => {
     stability: {name:'Periphery stability', line:'Less shimmer on thin lines in the periphery.', get:'Quieter lines on canopy frames, power lines and the horizon.', cost:'Faint trails at high strength.', picture:'Cleaner', needs:'Bundled Quad Views.', feature:'peripheryStability', vr:true,
       main:['peripheryStability','peripheryStabilityStrength'], adv:[], dev:[]},
     framegen: {name:'Frame generation', line:'Adds frames between those of DCS.', get:'Smooth motion when DCS cannot hold the refresh rate.', cost:'A little latency, more in 3×.', picture:'Slightly softer', key:'frameGenModeKey', feature:'frameGen', on:'Nvidia', vr:true,
-      main:['frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated'], adv:['frameGenPassThrough','frameGenDeepPipeline','frameGenAsyncArm','nvidiaFlowScale','flowPreset','showOverlay','diagnosticRecorder','diagnosticFrameRecords'], dev:['frameGenParallelEyes','bidirectionalFlow'],
+      main:['frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated'], adv:['frameGenPassThrough','frameGenDeepPipeline','frameGenTripleDepthKeep','frameGenAsyncArm','nvidiaFlowScale','flowPreset','showOverlay','diagnosticRecorder','diagnosticFrameRecords'], dev:['frameGenParallelEyes','bidirectionalFlow'],
       heads:{nvidiaFlowScale:'Motion analysis', showOverlay:'Diagnostics'}},
     fgimage: {name:'Generated picture', line:'Symbols and edges in generated frames.', vr:true,
       main:['frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor'], adv:[], dev:['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand']},
@@ -114,7 +113,7 @@ window.UI = (() => {
     enginePlainCounter: {name:'Lock-free statistics counter', lead:'Fewer waits between the model threads.', needs:ENGINE},
     engineFrameHeap: {name:'Frame memory per thread', needs:ENGINE},
     engineStateFilter: {name:'Redundant state filter', lead:'Skips repeated graphics state changes.', more:'Turns itself off if a DCS update changes this code.', needs:ENGINE},
-    engineFastShaderPaths: {name:'Faster terrain and shader paths', cost:'Same picture.', needs:ENGINE},
+    engineFastShaderPaths: {name:'Faster terrain and shader paths', lead:'Also filters the cockpit’s reflections faster.', cost:'Same picture.', needs:ENGINE},
     engineBillboardSpread: {name:'Faster distant trees', lead:'Includes their shadows.', cost:'Same picture.', needs:ENGINE},
     engineBillboardPack: {name:'Packed distant trees', lead:'Draws distant trees 16 at a time.', more:'On NVIDIA cards their shadows too. Compares itself with DCS’s own drawing and turns itself off if anything differs.', cost:'Same picture.', needs:['engineOptimizations','engineBillboardSpread']},
     engineAsubGpuGrid: {name:'Faster object culling', cost:'Same picture.', needs:ENGINE},
@@ -126,7 +125,8 @@ window.UI = (() => {
     engineShaderCachePrewarm: {name:'Prepare shaders in the main menu', lead:'After a DCS or app update.', more:'Off: shaders are prepared in the first minutes of the flight.', needs:ENGINE, words:'stutter shader cache'},
     engineShaderCompileWorkers: {name:'Shader compile threads', lead:'More threads finish sooner and leave less CPU time for DCS.', choices:[[0,'Auto','','Recommended'],[2,'2'],[4,'4'],[6,'6']]},
     engineBeeps: {name:'Key beeps', was:'In-flight toggle beeps', lead:'One beep for off, two for on.', needs:ENGINE},
-    engineEmptyItemSkip: {name:'Leave out empty terrain items', lead:'Skips terrain objects with nothing in view.', more:'Compares itself with DCS’s own drawing and turns itself off if anything differs.', cost:'Same picture.', needs:['engineOptimizations','engineTextureDedupe','engineFastShaderPaths'], shown:'dev'},
+    engineEmptyItemSkip: {name:'Leave out empty terrain items', lead:'Skips terrain pieces that are empty or out of view.', more:'Compares itself with DCS’s own drawing and turns itself off if anything differs.', cost:'Same picture.', needs:['engineOptimizations','engineTextureDedupe','engineFastShaderPaths'], words:'fps faster ground cpu'},
+    engineComputeCull: {name:'Leave out tiny terrain triangles', lead:'Skips triangles too small to show outside the focus area.', more:'On by default with more than 16 GB of video memory, and with 16 GB while frame generation and DLSS 5 are off. Turning it on applies at the next DCS start.', cost:'Same picture. Uses 192 MB of video memory.', words:'gpu fps faster ground vram'},
     engineShadowCache: {name:'Cache distant shadows', lead:'Only helps while the view stands still, for example paused.', more:'In flight it costs a little GPU time. Tree shadows from about 70 m to 1.5 km can move less smoothly.', needs:ENGINE, shown:'dev'},
     engineTreeCull: {name:'Cull hidden distant trees', lead:'Skips trees behind hills or other trees while the GPU is the limit.', cost:'Same picture.', needs:['engineOptimizations','engineBillboardSpread','engineBillboardPack'], shown:'dev'},
     engineCpuOptLowPowerPacer: {name:'Low-power frame pacing', was:'Low-power frame pacing (AMD)', lead:'AMD processors idle briefly while waiting for a frame.'},
@@ -190,8 +190,9 @@ window.UI = (() => {
     frameGen: {name:'Frame generation', was:'Method', choices:[['Off','Off','Only DCS’s own frames.'],['Nvidia','NVIDIA','For RTX cards.'],['FidelityFx','FidelityFX','For other graphics cards.']], words:'smooth fps stutter judder reprojection motion smoothing fg'},
     frameGenFactor: {name:'Generated frames', choices:[[0,'Auto','Switches between 2× and 3×.','Default'],[2,'2×','One generated frame for each frame of DCS.'],[3,'3×','Two generated frames. More latency and smear.'],[1,'Native','None until you switch in flight.']], more:'2× and 3× let DCS render at half or a third of the refresh rate. Native needs the frame limit at the refresh rate, so in flight it only follows a start with Match refresh or no lower limit.', words:'fps 2x 3x latency ghosting smear multiplier'},
     frameGenAdaptiveCadence: {name:'Only when needed', lead:'Pauses while DCS holds the refresh rate.', more:'Needs Auto, or Native until you switch. With the frame limit on Keep, DCS Control sets it to the refresh rate.'},
-    frameGenFoveated: {name:'Foveated frame generation', tag:EXPERIMENTAL, lead:'Generates the focus area and the periphery separately.', more:'A small focus area can save GPU time and video memory; a large one can cost more. The loading screen pauses for a moment.', words:'vram gpu'},
+    frameGenFoveated: {name:'Foveated frame generation', lead:'Generates the focus area and the periphery separately.', more:'A small focus area can save GPU time and video memory; a large one can cost more. The loading screen pauses for a moment.', words:'vram gpu'},
     frameGenPassThrough: {name:'Stop generating', choices:[['Steady','Steady','When DCS has time to spare.'],['Balanced','Balanced','When DCS can hold the refresh rate.','Default'],['PreferRefresh','Early','Sooner, and starts again when frames come late.']], more:'Applies at the next DCS start.'},
+    frameGenTripleDepthKeep: {name:'Keep the buffer in 3×', lead:'The Smoothness buffer stays full after a late frame.', words:'stutter smooth 3x'},
     frameGenDeepPipeline: {name:'Smoothness buffer', lead:'Keeps one more frame ready.', more:'In 3×, it starts when frames keep arriving late.', cost:'About 11 ms at 90 Hz while generating.', words:'stutter latency smooth'},
     frameGenAsyncArm: {name:'Faster return from the F10 map', was:'Prepare in the background', lead:'Also after other view changes.', words:'f10 map stutter'},
     frameGenParallelEyes: {name:'Generate both eyes in parallel', lead:'Slower in DCS.'},
@@ -202,7 +203,7 @@ window.UI = (() => {
     diagnosticRecorder: {name:'Frame generation log'},
     diagnosticFrameRecords: {name:'Log every frame', cost:'Up to 1 GB.'},
     frameGenHelmetSymbols: {name:'Helmet symbols', lead:'Less doubling in head turns.', choices:[['Best','Best','Covers the whole focus area.','Default'],['Faster','Faster','Saves video memory. Symbols can be cut off at the edge in fast head turns.'],['Off','Off','As in 0.7.7.']], words:'ihadss apache hmcs jhmcs double image ghosting'},
-    frameGenHudSymbology: {name:'Sharp HUD', tag:EXPERIMENTAL, lead:'A sharper HUD in fast motion.', more:'Symbols update at the HUD rate of DCS, about 20 Hz.', cost:'0.15 ms and 160 MB of video memory.', words:'hud blurry smear'},
+    frameGenHudSymbology: {name:'Sharp HUD', lead:'A sharper HUD in fast motion.', more:'Symbols update at the HUD rate of DCS, about 20 Hz.', cost:'0.15 ms and 160 MB of video memory.', words:'hud blurry smear'},
     smoothCursor: {name:'Smooth mouse cursor', lead:'Click positions do not change.'},
     frameGenSkyOcclusion: {name:'Fewer aircraft trails against the sky', was:'Reduce aircraft trails against the sky', lead:'Mostly at night.'},
     frameGenCover: {name:'Keep distant aircraft whole', lead:'Applies at the next DCS start.'},
@@ -298,7 +299,7 @@ window.UI = (() => {
     /* ---- Depth ---- */
     farDepth: {name:'Far depth', more:'With Depth boost on, it grows with the boosted eye distance too.', words:'3d distance stereo'},
     farDepthPreset: {name:'Far depth strength', choices:[['Subtle','Subtle'],['Default','Default','','Default'],['Strong','Strong']]},
-    depthBoost: {name:'Depth boost', tag:EXPERIMENTAL, lead:'Cockpit, lights and HUD do not change.', words:'3d stereo'},
+    depthBoost: {name:'Depth boost', lead:'Cockpit, lights and HUD do not change.', words:'3d stereo'},
     depthBoostMode: {name:'Depth boost mode', choices:[['Realistic','Realistic','More depth beyond 150 m.','Recommended'],['Enhanced','Enhanced','More depth from 3 m on. The world looks smaller.']]},
     depthBoostRealisticMax: {name:'Depth boost strength', was:'Strength', lead:'At long distances.'},
     depthBoostMax: {name:'Depth boost strength (Enhanced)', was:'Strength', lead:'From 50 m on.'},
@@ -309,16 +310,16 @@ window.UI = (() => {
     ownAircraftTrueDepth: {name:'Own aircraft at true depth', lead:'Other seats and crew stations keep their distance.', needs:['depthBoost']},
     eyeDistance: {name:'Eye distance', more:'Back to stock DCS restores the IPD setting of DCS.', choices:[['Headset','From the headset','','Recommended'],['DcsCustom','From DCS','The IPD set in DCS’s VR options.'],['Manual','Set here','The value below.']], words:'ipd scale world size'},
     eyeDistanceMm: {name:'Manual eye distance', words:'ipd'},
-    pupilShift: {name:'Pupil shift', tag:EXPERIMENTAL, more:'Turn it off if the cockpit moves more with it.', words:'ocular parallax'},
+    pupilShift: {name:'Pupil shift', more:'Turn it off if the cockpit moves more with it.', words:'ocular parallax'},
     pupilShiftEyeRadiusMm: {name:'Eye rotation radius', lead:'Usually 10–11 mm.'},
     pupilShiftVirtualImageM: {name:'Lens image distance', lead:'Usually 1–2 m.'},
 
     /* ---- Sound ---- */
-    binauralAudio: {name:'3D headphone audio', tag:EXPERIMENTAL, lead:'Radio and intercom do not change.', more:'Distance, Doppler and canopy effects stay DCS’s own.', needs:[], words:'sound headphones hrtf binaural'},
+    binauralAudio: {name:'3D headphone audio', lead:'Radio and intercom do not change.', more:'Distance, Doppler and canopy effects stay DCS’s own.', needs:[], words:'sound headphones hrtf binaural'},
     headCircumferenceCm: {name:'Head size', was:'Head circumference', lead:'Around the head, just above eyebrows and ears.', words:'circumference ears'},
     binauralHrtf: {name:'Ear profile', was:'HRTF profile', more:'An HRTF: how head and ears change sound from each direction. The generic one is the Neumann KU100 from SADIE II.', choices:[['default','Generic (KU100)','','Default']], words:'hrtf sofa'},
     binauralLateHeadTracking: {name:'Head tracking between frames', was:'Update head tracking between frames', lead:'Sounds stay in place in quick head turns.'},
-    cockpitSpace: {name:'Cockpit space', tag:EXPERIMENTAL, lead:'Reflections from canopy and panels.', more:'Fades in external views and follows the canopy.', choices:[['0','Off'],['1','Subtle','','Default'],['2','Normal'],['3','Strong']], words:'reverb'},
+    cockpitSpace: {name:'Cockpit space', lead:'Reflections from canopy and panels.', more:'Fades in external views and follows the canopy.', choices:[['0','Off'],['1','Subtle','','Default'],['2','Normal'],['3','Strong']], words:'reverb'},
     binauralNearField: {name:'Close sounds per ear', was:'Per-ear positioning for close sounds', lead:'For nearby switches and voices.'},
     cockpitSpaceFamily: {name:'Cockpit type', choices:[['auto','Auto','Fits your aircraft.','Default'],['bubble','Bubble canopy'],['framed','Framed canopy'],['helicopter','Helicopter cabin'],['warbird','Warbird'],['transport','Transport flight deck'],['generic','Generic']]},
     cockpitSpaceCanopy: {name:'Follow the canopy', was:'Adjust reflections with canopy position', lead:'Fewer reflections with the canopy open.'},
@@ -370,7 +371,7 @@ window.UI = (() => {
     enginestatus: {name:'Engine status', line:'Which optimizations ran.', at:'engine', words:'working running status'},
     shadercache: {name:'Clear the shader cache', at:'engine', words:'stutter'},
     suite: {name:'Test suite', line:'Measures the optimizations off and on in flight.', at:'engine', words:'benchmark compare fps gain'},
-    boostplan: {name:'CPU Boost at launch', line:'The programs and cores it would change.', at:'boost', words:'plan preview'},
+    boostplan: {name:'CPU Boost at launch', line:'The programs and cores it would change.', at:'boost', words:'what happens at launch plan preview'},
     pimaxread: {name:'Read Pimax Play again', at:'quad', words:'re-read focus'},
     coverage: {name:'Focus preview', line:'Focus area and periphery, to scale.', at:'quad', words:'coverage size'},
     cadence: {name:'Expected frame rate', at:'framegen', words:'fps cadence rate'},

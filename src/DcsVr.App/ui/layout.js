@@ -426,7 +426,7 @@ function renderDashboard() {
   const headline = stuck ? STUCK_WORDS[stuck][0] : {ready:'Ready to fly', running:'DCS is running', changes:state.appliedDraft ? 'Ready to launch' : 'Ready for the first launch', invalid:'Some values are out of range'}[mode];
   const applied = state.updateNotInstalled && matchesApplied() ? 'DCS Control was updated. Launch DCS installs the new files; until then DCS runs the old ones.' : state.appliedDraft ? 'Launch DCS applies your changes.' : 'Launch DCS first saves DCS’s original files, then applies these settings.';
   const sentence = {ready:state.foveaChanged || (runsWith(profile).endsWith('DCS as it is') ? 'No feature is on.' : 'DCS has your settings.'), running:stuck ? STUCK_WORDS[stuck][1] : [inDcs, liveMode() ? 'Settings marked Live change at once.' : ''].filter(Boolean).join(' '), changes:applied, invalid:'Correct the marked values before you launch.'}[mode];
-  const p = state.dcsRunning && state.appliedDraft ? state.appliedDraft : profile, out = homeOutput(p, state);
+  const p = state.dcsRunning && state.appliedDraft ? state.appliedDraft : profile, out = stuck ? null : homeOutput(p, state);
   const blocked = fix && (mode === 'ready' || mode === 'changes') ? items.find(c => c.group === 'fix') : null;
   if (page === 'home') $('pageTitle').textContent = blocked ? 'Not ready' : headline;
   $('dashStatus').className = 'dash-status '+mode; const vram = mode !== 'running' && state.vramLine ? `<p class="dash-vram">${escape(state.vramLine)}</p>` : '';

@@ -3287,10 +3287,10 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     }
     foreach (var mode in new[] { PrefetchFix.Observe, PrefetchFix.Skip })
         Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
-    // The page's lists (app.js ENGINE_PARTS, GPU_SAVINGS and DEV_PARTS) are the same parts, so its "nothing to run" agrees with the launch.
+    // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var regions = UsesRulesRegions(app);
-    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS", "DEV_PARTS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
+    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
         System.Text.RegularExpressions.Regex.Match(regions, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
     var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
     Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
@@ -11661,7 +11661,7 @@ Test("Cockpit space: Subtle, automatic and canopy by default, saved only when ch
     // The page's control, choices and rows (docs/COCKPIT_SPACE.md section 7).
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
-    Require(app.Contains("field('cockpitSpace',", StringComparison.Ordinal) && catalog.Contains("cockpitSpace: {name:'Cockpit space', tag:EXPERIMENTAL,", StringComparison.Ordinal)
+    Require(app.Contains("field('cockpitSpace',", StringComparison.Ordinal) && catalog.Contains("cockpitSpace: {name:'Cockpit space',", StringComparison.Ordinal)
         && catalog.Contains("[['0','Off'],['1','Subtle','','Default'],['2','Normal'],['3','Strong']]", StringComparison.Ordinal)
         && app.Contains("field('cockpitSpaceFamily',", StringComparison.Ordinal)
         && app.Contains("field('cockpitSpaceCanopy',", StringComparison.Ordinal), "the Sound page's control (P6; the UI smoke test clicks it)");
@@ -12480,7 +12480,6 @@ Test("Live: the live table names real profile settings, each a field of the inte
     foreach (var field in LiveSettings.Fields)
     {
         Require(json.ContainsKey(field.Name), "not a profile setting: " + field.Name);
-        if (field.Name == "engineComputeCull") continue; // its switch comes with the 0.8 interface, and then this line goes
         // DLSS improvements' parts: one field each, built from the catalog (DlssParts.All).
         Require(System.Text.RegularExpressions.Regex.IsMatch(app + catalog, @"field\('" + field.Name + "'|\\b" + field.Name + @": \{name:'[^\n]*needs:")
             || DlssParts.All.Any(x => x.Json == field.Name) && app.Contains("DLSS_PART_LIST.forEach(x => field(x.json, ", StringComparison.Ordinal), "no interface field: " + field.Name);

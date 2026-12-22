@@ -401,7 +401,7 @@ Pass: `0 failure(s)`.
    - Back to stock leaves no `[Audio]`, no `hrtf` folder, no `[HeadPose]`, and `options.lua` restored.
 2. **SOFA import:** the conversion report is shown; a rejected file deploys nothing; a duplicate name asks for a new
    one.
-3. **UI tests:** the Audio page at the four viewport/scaling combinations; the EXPERIMENTAL tag; disabled states
+3. **UI tests:** the Audio page at the four viewport/scaling combinations; disabled states
    (no stereo layout, layer off → "Follow the head" says it needs the pupil shift layer); Checks lines; text
    contrast.
 4. **Diagnostics package:** includes the `audio:` log lines (already in DcsQvCull.log), `[Audio]` and the converted
@@ -544,7 +544,7 @@ others only append.
   Optimizations only, because binaural audio also helps on a monitor with head tracking. Why not the Perception page:
   that page is about eye distance and depth (vision); page names must match their content, and the audio settings
   would be lost there.
-- **Card:** "3D headphone audio", EXPERIMENTAL tag, no consent gate:
+- **Card:** "3D headphone audio", no consent gate:
   - switch;
   - Head size slider in cm with Small/Medium/Large presets;
   - HRTF dropdown: "Generic (KU100)" plus imported files, with "Import SOFA…";

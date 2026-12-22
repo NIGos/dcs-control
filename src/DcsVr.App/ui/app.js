@@ -10,12 +10,10 @@ const FEATURES = [
 ];
 // <uses-rules>
 /** The engine optimizations a profile turns on (Engine Optimizations page). */
-const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineShadowRecorder','engineGBufferRecorder'];
-// The GPU savings among the engine's parts: Cache distant shadows, Skip hidden water and Cull hidden distant trees are off by default.
+const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineEmptyItemSkip','engineShadowRecorder','engineGBufferRecorder'];
+// The GPU savings among the engine's parts: Cache distant shadows and Cull hidden distant trees are off by default. Leave out tiny
+// terrain triangles is not one of them: it is a bool or null and always comes with State filter.
 const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineIdleEffectSkip'];
-// Leave out empty terrain items is shown with Developer options only (catalog.js, shown:'dev').
-// Not counted in the fold's "N of M on" (a developer part, like the ones under Developer options): DEV_PARTS.
-const DEV_PARTS = ['engineEmptyItemSkip'];
 // </uses-rules>
 let state, profile, dcs = '', options = '', page = '', busy = false, plan = null;
 let sequence = 0, toastTimer, searchResults = [], lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', savedDraftJson = null, draftTimer, flight = null;
@@ -111,14 +109,15 @@ function sendDraft(d, json) {
     presetSavedMark('Saved');
   // '' (not null, which sync() takes for "the first reply, already on disk"): the next sync or flush saves it again.
   }, error => { if (savedDraftJson === json) savedDraftJson = ''; presetSavedMark('Not saved'); throw error; });
-  draftSaving = sent; sent.catch(() => {}).finally(() => { if (draftSaving === sent) draftSaving = null; });
+  // The preset this save leaves: a flush while it is on its way does not send it again.
+  sent.detach = detach; draftSaving = sent; sent.catch(() => {}).finally(() => { if (draftSaving === sent) draftSaving = null; });
   return sent;
 }
 /** Saves a pending edit now (before a preset is switched, renamed or created: the edit belongs to the preset it was made in),
  *  and waits for a save already on its way. Throws when the edit could not be saved: the caller stops. */
 async function flushDraft() {
   clearTimeout(draftTimer);
-  if (profile && !invalid.size) { const d = draft(), json = JSON.stringify(d); if (json !== savedDraftJson || draftDetach) sendDraft(d, json).catch(() => {}); }
+  if (profile && !invalid.size) { const d = draft(), json = JSON.stringify(d); if (json !== savedDraftJson || draftDetach && draftSaving?.detach !== draftDetach) sendDraft(d, json).catch(() => {}); }
   if (!draftSaving) return;
   try { await draftSaving; }
   catch (error) { throw new Error('Your last change could not be saved, so this was stopped. '+error.message); }
@@ -566,7 +565,7 @@ function field(path,type,values = null,condition = null,unit = '',hide = null,ma
   element.className = `setting is-${type}`; element.id = 'setting-'+path;
   const id = 'input-'+path, facts = [info.gain, info.for && 'For '+info.for, info.cost].filter(Boolean).join(' · ');
   const described = 'help-'+path+(detail ? ' more-'+path : '')+(facts ? ' facts-'+path : '')+(choices ? ' mean-'+path : '')+' why-'+path;
-  const text = `<div class="setting-text"><div class="setting-title"><label class="setting-label" id="label-${path}" for="${id}">${title}</label>${info.tag ? `<span class="tag">${info.tag}</span>` : ''}<span class="live-tag" id="live-${path}" hidden></span>${detail && !lead ? moreButton('more-'+path) : ''}</div>`
+  const text = `<div class="setting-text"><div class="setting-title"><label class="setting-label" id="label-${path}" for="${id}">${title}</label><span class="live-tag" id="live-${path}" hidden></span>${detail && !lead ? moreButton('more-'+path) : ''}</div>`
     + `<div class="setting-help"${lead ? '' : ' hidden'}><p id="help-${path}">${lead}</p>${detail && lead ? moreButton('more-'+path) : ''}</div>${detail ? `<p class="setting-more" id="more-${path}" hidden>${detail}</p>` : ''}`
     + (choices ? `<p class="mean" id="mean-${path}" hidden></p>` : '')+(facts ? `<p class="facts" id="facts-${path}">${facts}</p>` : '')+`<span class="why" id="why-${path}" hidden></span><p class="was" id="was-${path}" hidden></p></div>`;
   const control = {
@@ -823,6 +822,10 @@ const emulatedListsCan = p => Boolean(p.engineOptimizations && (p.engineShadowRe
  *  automatic (null), the app's automatic answer (state.gpu.autoEmulatedLists, EmulatedListsAutoOn: AMD-only or
  *  Intel-only graphics), falling back to AMD-only graphics when the bridge does not send it. */
 const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof state === 'object' && (state?.gpu?.autoEmulatedLists ?? state?.gpu?.amdOnly));
+/** Leave out tiny terrain triangles can run (VrProfile.UsesComputeCull), and is on: the pilot's choice, or, left automatic (null),
+ *  on a card with room for its 192 MB (VramAdvice.HasRoomForComputeCull). */
+const computeCullCan = p => Boolean(p.engineOptimizations && p.engineStateFilter && !p.desktop && p.quadViews !== 'None');
+const computeCullOn = p => { const gb = typeof state === 'object' ? state?.gpu?.vramGb : null; return p.engineComputeCull ?? Boolean(gb > 16 || gb === 16 && p.frameGen === 'Off' && !p.neuralRendering); };
 const usesRecordersEmulatedLists = p => Boolean(emulatedListsOn(p) && emulatedListsCan(p));
 // </uses-rules>
 const coverageOwned = p => quad(p) || stereoCheeky(p);
@@ -925,6 +928,7 @@ function buildFields() {
   field('frameGenFoveated', 'toggle', null, p => p.frameGen !== 'Off' && (foveatedFgCan(p) || p.frameGenFoveated));
   field('frameGenPassThrough', 'select', null, p => usesAdaptiveCadence(p) || (startsNative(p) && p.frameGenAdaptiveCadence));
   field('frameGenDeepPipeline', 'toggle', null, p => p.frameGen !== 'Off');
+  field('frameGenTripleDepthKeep', 'toggle', null, p => p.frameGen !== 'Off' && p.frameGenFactor === 3 && p.frameGenDeepPipeline && p.runtime !== 'SboysSteamVr');
   // A pacing feature with a measured win (R92: leaving the F10 map 40.5 instead of 52.3 ms), so with the pacing settings, not
   // in Diagnostics (options review 2026-12-02). Off by default until a flight decides the default. After the Smoothness
   // buffer, which pilots change more often.
@@ -949,7 +953,7 @@ function buildFields() {
   field('smoothCursor', 'toggle', null, p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only, Developer options only: DLSS improvements removes the trails
   // they were for, so a pilot profile loads them off (VrProfile.ForPilots).
-  const nvidia = p => p.frameGen === 'Nvidia', fineTuneHidden = p => p.frameGen === 'FidelityFx';
+  const nvidia = p => p.frameGen === 'Nvidia', fineTuneHidden = p => devHidden(p) || p.frameGen === 'FidelityFx';
     field('frameGenSkyOcclusion', 'toggle', null, nvidia, '', fineTuneHidden);
     field('frameGenCover', 'toggle', null, nvidia, '', fineTuneHidden);
     field('frameGenHudGuard', 'toggle', null, nvidia, '', fineTuneHidden);
@@ -982,6 +986,7 @@ function buildFields() {
   // Shown only where it can matter (EngineOptimizations.ShowsEmulatedListsOption): an AMD-only PC or a module log with DriverCommandLists=0.
   // With driver command lists the module ignores it. Read when DCS starts, so not live.
   field('engineRecordersEmulatedLists', 'toggle', null, emulatedListsCan, '', emulatedListsHidden, {prop:'engineRecordersEmulatedLists',get:emulatedListsOn,set:(p,v) => p.engineRecordersEmulatedLists = v});
+  field('engineComputeCull', 'toggle', null, computeCullCan, '', p => p.desktop, {prop:'engineComputeCull',get:computeCullOn,set:(p,v) => p.engineComputeCull = v});
   // AMD CPUs only (MONITORX): greyed out on another CPU, where it does nothing (state.gpu.amdCpu false; null: unknown).
   // A profile that has it on there (made on an AMD PC) can still switch it off; once off it is greyed out.
   // R127 live: no change (the same MWAITX idea as DcsQvCull's pacer). Shown with Developer options, or while on so it can
@@ -1161,12 +1166,14 @@ function buildFields() {
   because(at('diagnosticFrameRecords'),p => on(fgOff(p) ? 'frameGen' : 'diagnosticRecorder'));
   because(f => f.condition === flow || f.condition === nvidia,p => fgOff(p) ? on('frameGen') : ['NVIDIA frame generation only.','frameGen']);
   because(at('frameGenFoveated'),p => fgOff(p) ? on('frameGen') : p.frameGen !== 'Nvidia' ? ['NVIDIA frame generation only.','frameGen'] : qvWhy(p));
+  because(at('frameGenTripleDepthKeep'),p => fgOff(p) ? on('frameGen') : p.runtime === 'SboysSteamVr' ? 'Not through SteamVR.' : p.frameGenFactor !== 3 ? ['Set Generated frames to 3× first.','frameGenFactor'] : on('frameGenDeepPipeline'));
   because(f => ['framegen','fgimage'].includes(f.group),on('frameGen'));
   because(at('renderedFpsCap'),['Set Frame limit to Custom first.','fpsLimit']);
   because(at('headsetRefreshHz'),['Read from the headset.','refreshFromHeadset']);
   because(at('engineTimerRefreshUs'),p => on(engine(p) ? 'engineShaderTimeCache' : 'engineOptimizations'));
   because(at('engineDevPayloadPath','engineDevIniPath'),p => on(engine(p) ? 'engineDevMode' : 'engineOptimizations'));
   because(at('engineRecordersEmulatedLists'),p => on(engine(p) ? 'engineGBufferRecorder' : 'engineOptimizations'));
+  because(at('engineComputeCull'),p => !engine(p) ? on('engineOptimizations') : p.quadViews === 'None' ? on('quadViews') : on('engineStateFilter'));
   because(f => f.condition === engine,on('engineOptimizations'));
   because(at('boostMoveVrRuntime'),p => !boost(p) ? on('cpuBoost') : 'With Pimax Play only.');
   because(at('boostBackgroundApps'),p => on(boost(p) ? 'boostMoveBackgroundApps' : 'cpuBoost'));
@@ -2245,7 +2252,7 @@ function loadFlight(delay = 0) {
     try { const result = await request('lastFlight'); if (mine === flightSequence) { flight = result; renderFlight(); renderFeatures(); } } catch { }
   }, delay);
 }
-/** A field title without its markup (the EXPERIMENTAL tag), for search. */
+/** A field title without its markup (a line break or a tag), for search. */
 const plainTitle = title => String(title).replace(/<[^>]+>/g,'').trim();
 const fmt = (v,d = 0) => Number(v).toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:d});
 const share = v => Math.round(v*100)+'%';
