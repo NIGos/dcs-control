@@ -7,9 +7,10 @@ $lane = Join-Path ([IO.Path]::GetTempPath()) ("dcsc-quietlock-test-" + [Guid]::N
 New-Item -ItemType Directory -Path $lane | Out-Null
 $saved = @{}
 foreach ($n in 'DCSC_QUIET_LOCK', 'DCSC_PILOT_BUSY', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC', 'DCSC_QUIET_LOCK_TOKEN', 'DCSC_QUIET_SHARED_TOKEN', 'DCSC_SHARED_MAX', 'DCSC_QUIET_MODE', 'DCSC_BUILD_JOBS') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+# The caller's own settings (its jobs, tokens, limits, mode) must not decide a check: all go for the test and come back at its end.
+foreach ($n in $saved.Keys) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
 $env:DCSC_QUIET_LOCK = Join-Path $lane 'quiet.lock'
 $env:DCSC_PILOT_BUSY = Join-Path $lane 'pilot-busy.flag'
-Remove-Item Env:DCSC_LOCK_OWNER -ErrorAction SilentlyContinue
 $script:fail = 0; $script:pass = 0
 function Check([string]$Name, [bool]$Ok) {
     if ($Ok) { $script:pass++ } else { $script:fail++; Write-Host "FAIL $Name" }
