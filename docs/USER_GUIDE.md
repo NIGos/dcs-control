@@ -163,7 +163,8 @@ Closing it before **Launch DCS** writes nothing.
 - **Page list**: Home, Performance, Picture, Color and vision, Depth, Sound, Keys and panel, then In flight, Last flight, Presets, Setup and Help. A page with several features has a tab for each. With Optimizations only, what needs a headset is hidden.
 - **Settings**: the main ones are on the page. The ones you rarely touch are under **Advanced**. A greyed-out setting says what it is waiting for.
 - **Undo**: when you change something, a bar names it, with **Undo** next to it. **Review** lists all changes, each with **Put back**. **Back to the last launch** brings back the settings DCS last started with.
-- **Search** (**Ctrl+K**) finds settings and actions, also by everyday words such as *stutter* or *shimmer*.
+- **Search** finds settings and actions, also by everyday words such as *stutter* or *shimmer*.
+- **Keyboard**: **Ctrl+K** opens the search, **Ctrl+1** to **Ctrl+0** open the first ten pages of the list, **Ctrl+Shift+C** opens Checks, **Ctrl+Z** undoes the last change, **Esc** closes a menu or a dialog.
 
 Everything you change is saved as you change it and kept when you close the app; there is no Save button. Nothing is written to DCS until you press **Launch DCS** or **Apply only**.
 
@@ -347,6 +348,7 @@ Adds frames between those of DCS. **Frame rate with these settings** shows what 
   - **Balanced** (default): when DCS can hold the refresh rate.
   - **Early**: sooner, and it starts again when frames come late. Least latency, with a repeated frame now and then.
 - **Smoothness buffer** (on) keeps one more frame ready to even out uneven frame times. It adds about 11 ms of latency at 90 Hz while frames are generated. Off means less latency and more stutter when frame times jump.
+- **Keep the buffer in 3×** (off): the Smoothness buffer stays full after a late frame. Only with Generated frames at 3× and Smoothness buffer on, and not through SteamVR.
 - **Foveated frame generation** (off by default) generates the focus area and the periphery separately. It can halve the graphics card time of frame generation with a small focus area, and saves video memory. A very large focus area can cost more. It needs the bundled Quad Views and an NVIDIA RTX card. The loading screen pauses for a moment.
 - **Faster return from the F10 map** (off): also after other view changes.
 - **Motion resolution** and **Motion quality** (NVIDIA): finer takes more graphics card time.
@@ -360,7 +362,6 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 - The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. **Off** restores the 0.7.7 behavior. Restart DCS after changing this setting.
 - **Sharp HUD** (off by default): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second.
 - **Smooth mouse cursor** (off): the cursor moves at the headset's rate. Where you click does not change.
-- **Fewer aircraft trails against the sky**, **Keep distant aircraft whole**, **Steady HUD against the sky**, **Sharper moving edges** and **Cleaner cockpit edges** each clear one kind of artifact. The defaults suit most pilots; **Reset image settings** puts them back.
 
 **DCS frame limit**
 
@@ -508,7 +509,7 @@ The panel shows the frame rate of DCS and of the headset, the frame generation m
 
 ### In flight
 
-The settings you can change while you fly, and the keys that work in the headset. **Changed in this flight** lists what you changed, each with its own way back; **Back to take-off settings** puts everything back as it was when DCS started. **Find another setting** opens the rest. Changes that need a new start of DCS are listed under **Waits for the next launch**. See [Live changes](#live-changes-while-dcs-runs).
+The settings you can change while you fly, and the keys that work in the headset. **Changed in this flight** lists what you changed, each with its own way back; **Back to take-off settings** puts everything back as it was when DCS started. **Find another setting** opens the rest. Changes that need a new start of DCS are listed under **Waits for the next launch**. When a part of Engine Optimizations does not support your DCS version, the top bar says so a few seconds after you switch it on. See [Live changes](#live-changes-while-dcs-runs).
 
 ### Last flight
 
@@ -519,7 +520,7 @@ After DCS exits, this page shows how the flight went, from the logs of that sess
 - what turned itself off, and what you changed while flying, with **Keep** or **Put back** for each change;
 - **Details**: DCS's frame times, DLSS 5, CPU Boost and each part of Engine Optimizations.
 
-**Set and ran** compares the settings of the last launch with what the logs say ran. **Copy** puts it on the clipboard for a report. Parts without a log are left out.
+**Set and ran** compares the settings of the last launch with what the logs say ran. **Copy** puts it on the clipboard for a report. A part without a log says so.
 
 ### Presets
 

@@ -144,9 +144,9 @@ When a document falls behind the app, list it here with what to change. Open on 
 release 0.7.8-preview.2, next 0.8.0-preview):
 
 - **0.8.0, new interface**: README, USER_GUIDE and the 0.8.0 release notes describe the interface of `feat/ui-080` and the
-  lever defaults of `feat/levers-080` before both are merged. When they are, compare the texts with the app and replace
-  every picture in `docs/screenshots`. The list is `artifacts/ui-revamp-2026-12-22/DOCS-TODO.md` (local).
-  [INTERFACE.md](INTERFACE.md) still describes the 0.7 interface, and [SETUP.md](SETUP.md) uses its page names.
+  lever defaults of `feat/levers-080` before both are merged. When they are, compare the texts with the app and update
+  what differs. The list is `artifacts/ui-revamp-2026-12-22/DOCS-TODO.md` (local). The pictures, INTERFACE and SETUP are
+  done.
 - **State lines** of LEVERS, MEASUREMENTS, PARKED and ROBUSTNESS still name `integ/levers-079`; the integration branch is
   `integ/0.8`. `tools/check_levers_doc.py --integ integ/0.8` fails on them (E1) until they are checked and moved.
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B

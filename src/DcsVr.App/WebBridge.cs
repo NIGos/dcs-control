@@ -1550,7 +1550,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // DCS running is read now: the scan's flag would keep "Close DCS" listed after DCS exits.
         var issues = ProfileValidation.Validate(service.ResolveNeuralRuntime(_profile), CurrentInventory with { DcsRunning = DcsRunning() }).ToList();
         if (!_profile.Desktop && activeRoute.Route is { } running && running != _profile.Runtime)
-            issues.Insert(0, new("route-mismatch", IssueSeverity.Warning, activeRoute.Summary + " This profile uses " + HeadsetRoute.Describe(_profile.Runtime) + ". Switch the route or use Read settings from this PC before applying."));
+            issues.Insert(0, new("route-mismatch", IssueSeverity.Warning, activeRoute.Summary + " This profile uses " + HeadsetRoute.Describe(_profile.Runtime) + ". Change the headset in the top bar or use Read settings from this PC before applying."));
         if (FoveaFact(_profile) is { } fact) issues.Add(fact);
         // The record of originals cannot be read: Launch and Apply refuse until Back to stock DCS starts a new one.
         if (service.Originals.Status() is { State: "damaged", Problem: { } damaged })

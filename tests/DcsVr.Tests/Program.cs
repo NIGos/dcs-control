@@ -8232,7 +8232,7 @@ Test("Virtual Desktop route: found only while the Streamer runs with VDXR as the
     var sources = new DetectionSources { SteamVrServerLog = Path.Combine(root, "missing.txt"), PimaxPlaySettings = Path.Combine(root, "missing.json"), NeuralRuntimeFolders = [],
         ProcessRunning = name => name == "VirtualDesktop.Streamer", ActiveOpenXrRuntime = () => Vdxr };
     var active = SetupDetection.DetectActiveRoute(sources);
-    Require(active.Route == RuntimeKind.VirtualDesktop && SetupDetection.RouteName(RuntimeKind.VirtualDesktop).StartsWith("Quest 3 VD"), "Streamer + VDXR");
+    Require(active.Route == RuntimeKind.VirtualDesktop && SetupDetection.RouteName(RuntimeKind.VirtualDesktop) == "Meta Quest 3", "Streamer + VDXR");
     Require(SetupDetection.DetectActiveRoute(sources with { ActiveOpenXrRuntime = () => @"C:\Program Files\Pimax\Runtime\PiOpenXR_64.json" }).Route is null, "Streamer with another runtime active");
     Require(SetupDetection.DetectActiveRoute(sources with { ActiveOpenXrRuntime = () => null }).Route is null, "no active runtime");
     Require(SetupDetection.DetectActiveRoute(sources with { ProcessRunning = _ => false }).Route is null, "VDXR active but the Streamer not running");
@@ -8410,7 +8410,7 @@ Test("Boost plan never moves Virtual Desktop's streamer or service on the Quest 
     var vd = HeadsetRoute.WithQuest3Focus(new VrProfile { CpuBoost = true, Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, BoostMoveBackgroundApps = true, BoostBackgroundApps = ["VirtualDesktop.*"] });
     var plan = BoostPlanner.Compose(vd, boostTopo, fixture);
     Require(!plan.Processes.Any(p => p.Name.StartsWith("VirtualDesktop", StringComparison.Ordinal) && p.Running) && !plan.Processes.Any(p => p.Category == "VR runtime"), "nothing of VD is moved");
-    Require(plan.Notes.Any(n => n.Contains("Quest 3 VD route")), "the plan says so");
+    Require(plan.Notes.Any(n => n.StartsWith("Meta Quest 3:")), "the plan says so");
     Require(BoostPlanner.IsProtectedName("VirtualDesktop.Streamer.exe", vd) && !BoostPlanner.IsProtectedName("VirtualDesktop.Streamer", vd with { Runtime = RuntimeKind.Pimax }), "protected on this route only");
     Require(ProfileValidation.Validate(vd).Any(i => i.Code == "boost-vd-stream" && i.Severity == IssueSeverity.Error), "validation refuses the listing");
     Require(!ProfileValidation.Validate(vd with { Runtime = RuntimeKind.Pimax }).Any(i => i.Code == "boost-vd-stream"), "other routes may list it");
