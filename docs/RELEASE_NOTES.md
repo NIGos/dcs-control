@@ -19,6 +19,8 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 - Frame generation in busy moments: when the graphics card is still working as the next frame comes in, that frame waits a
   few milliseconds and the picture keeps moving. Before, it could stop for a moment.
 - Foveated frame generation needs about 0.5 GB less video memory (Quad Views, NVIDIA RTX cards).
+- DLSS 5: several hundred MB less video memory after you restart or change the mission. The finished mission's memory is
+  given back at once.
 
 ## New interface
 
@@ -40,12 +42,14 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 
 - DCS no longer closes right after starting with DLSS 5 or Foveated Super Resolution on some PCs, for example where
   "Disable fullscreen optimizations" is ticked in the compatibility settings of DCS.exe (GitHub #80).
-- DLSS 5 that failed to start is shown as failed, no longer as applied.
+- DLSS 5 that failed to start is shown as failed, no longer as applied. The headset panel no longer calls a running DLSS 5
+  "not loaded".
 - DLSS 5 and Foveated Super Resolution follow motion correctly in more cases, and Foveated Super Resolution no longer
   mixes in an older image after a frame it left out.
 - The video memory of the last mission's motion images is given back, and a DLSS feature that can't start no longer slows
   every frame.
 - A Quad Views setting changed in flight and set back is applied at the next launch.
+- The focus area keeps its place while the headset has no tracking for a moment.
 
 **Frame generation:**
 
@@ -61,6 +65,7 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 **Engine Optimizations:**
 
 - DCS could hang when two parts of DCS Control changed its code at the same moment.
+- Packed distant trees no longer stays off for a whole flight because a few of its tree buffers are slow.
 - Packed distant trees finds the right shader for a kind of grass that has no plants in view when it is first checked, as
   can happen on Iraq. Before, that grass could stay unpacked for the whole flight.
 - Faster object culling is no longer given up for the whole flight when its check falls into a loading screen.
@@ -76,6 +81,7 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 - Updates and uninstall work after the PC's clock was set back.
 - The setup no longer stops on some PCs while it checks for Microsoft WebView2, and its failure page says when files of
   two versions were left.
+- Free video memory shows the right amount for the running programs.
 - The monitor returns to its own mode after the flight on displays that report 59 Hz.
 - A desktop Tobii service that is slow to stop is started again after the flight.
 - Ultraleap and VectorXR's Quadviews load in the right order for DCS.
