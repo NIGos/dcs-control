@@ -191,7 +191,7 @@ void Ride() {
   Check(c.rep == 1000 && c.same == 1000 && c.in[0] == 1000 && c.lists[0] == 1 && c.calls[0] == 1 && std::fabs(tride::Net(w, thold::kPair, 0, 2, 1, false, kUs) - least) < 1e-9 && std::fabs(tride::Net(w, thold::kPair, 0, 2, 1, true, kUs) - most) < 1e-9,
         "terrain hold ride: the price of a frame, term by term");
   const auto good = tride::Lines(w, 1, true, kUs);
-  Check(good.size() == 2 && good[1].find("NOT ENOUGH FRAMES") != std::string::npos, "terrain hold ride: too few frames give no answer");
+  Check(good.size() == 3 && good[1].find("NOT ENOUGH FRAMES") != std::string::npos, "terrain hold ride: too few frames give no answer");
   // other inputs in every 20th item: no run without a gap is long enough, the friendly reading takes them all
   thold::Frame g = Made(1000, 0, 1000, [](int v, int i, thold::Tell& t) { if (v & 1 && i % 20 == 0) t.w[7] = 5; });
   tride::Acc x;
@@ -222,6 +222,17 @@ void Ride() {
   Check(tride::Lines(z, 1, true, kUs)[1].find("line=0.30 not dropped") != std::string::npos, "terrain hold ride: long lists of dear items are not dropped");
   z.dropped = 6;
   Check(tride::Lines(z, 1, true, kUs)[1].find("NOT ENOUGH FRAMES") != std::string::npos, "terrain hold ride: more than one frame in 20 dropped gives no answer");
+  // one walk for the four views: every tenth item is missing in the first view, two change places in the third
+  thold::Frame o = Made(1000, 0, 1000, {}, [](int v, int i) { return !v && i % 10 == 9; });
+  tride::Acc p1;
+  p1.judged = 1, tride::Judge(o, p1, kUs);
+  const double bench = (900 + 2000 - 2900 * 0.134 - 1000 * 0.147 - 102 * 2.7) / 1000, dear = (2900 - 2900 * 0.40 - 1000 * 0.238 - 102 * 2.7) / 1000;
+  Check(p1.cuts[1] == 100 && p1.cuts[2] == 1 && p1.cuts[3] == 1 && !p1.back[1] && !p1.back[2] && !p1.back[3] && std::fabs(tride::OneWalk(p1, true, kUs) - bench) < 1e-9 && std::fabs(tride::OneWalk(p1, false, kUs) - dear) < 1e-9,
+        "terrain hold ride: one walk: runs, order and price, term by term");
+  std::swap(o.rec[1900 + 10], o.rec[1900 + 11]);
+  tride::Acc p2;
+  p2.judged = 1, tride::Judge(o, p2, kUs);
+  Check(p2.back[2] == 1 && !p2.back[1] && !p2.back[3], "terrain hold ride: one walk: an item out of order is seen");
   for (const std::string& l : tride::Lines(a, 1, true, kUs)) printf("     %s\n", l.c_str());
   thold::g_env = env, g_passIx = -1;
 }

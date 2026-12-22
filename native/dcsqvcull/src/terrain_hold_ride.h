@@ -26,6 +26,7 @@ using tslots::TerrFn;
 
 // us; tools/live/readers/readout_thold.py has where they come from. Streaming requests are not charged: what is left is a bound from above.
 constexpr double kReplayUs = 0.134, kTakeUs[2] = {0.238, 0.147}, kListUs = 12 + 2.7, kCallUs = 2.0, kLookLeastUs = 0.07;
+constexpr double kOwnUs = 0.40, kBackUs = 2.7;
 constexpr double kLineMs = 0.30;  // TerrainHold is dropped when `most` is under it (notes/terrain-workers-lifetime.md, "Beside the empty items lever")
 constexpr int kGroups = 4;        // G-buffer, cascades, flat shadow, other
 enum Part : int { kItemPart, kHeights, kPlace, kParts };  // of the words a call gets beside the key (thold::TellOf 1-5, 6-9, 10-15)
@@ -43,6 +44,7 @@ struct Acc {  // since the census came in
   uint64_t n[kGroups][kCls] = {}, ticks[kGroups][kCls] = {};
   uint64_t self = 0, look[kCls] = {}, lookN[kCls] = {}, part[kCls][kParts] = {};   // self: also the idle frames' share
   Cell c[thold::kModes][kCls][kViews];
+  uint64_t cuts[kViews] = {}, back[kViews] = {};  // one walk for the four views: runs of partners a view, and partners that stand before the last one
 };
 
 std::atomic<bool> g_on{false}, g_exit{false};
@@ -78,7 +80,26 @@ inline int Differs(const thold::Tell& a, const thold::Tell& b) {
     if (a.w[i] != b.w[i]) d |= 1 << (i < 6 ? kItemPart : i < 10 ? kHeights : kPlace);
   return d;
 }
+// One walk for the four views: DCS draws the first view, a later one draws at once, in its own order, what an earlier view has put down. Its items without a
+// partner stay DCS's, each run of partners ends with DCS's state put back. An item that comes earlier than in the view that put it down costs a search.
+void Walk(const thold::Frame& f, Acc& a) {
+  int32_t last[kViews] = {-1, -1, -1, -1};
+  uint32_t call = 0;
+  bool in = false;
+  for (const thold::Rec& r : f.rec) {
+    if (r.call != call) call = r.call, in = false, last[0] = last[1] = last[2] = last[3] = -1;
+    const int32_t at = r.ref[kAny];
+    if (at >= 0) {
+      a.cuts[r.view] += !in;
+      int32_t& l = last[f.rec[static_cast<size_t>(at)].view];
+      a.back[r.view] += at < l;
+      l = (std::max)(l, at);
+    }
+    in = at >= 0;
+  }
+}
 void Judge(const thold::Frame& f, Acc& a, double tscUs) {
+  Walk(f, a);
   for (int m = 0; m < thold::kModes; ++m) {
     std::vector<uint8_t> same(f.rec.size());
     for (size_t i = 0; i < f.rec.size(); ++i) {
@@ -244,6 +265,22 @@ double Best(const Acc& a, int cls, bool most, double tscUs) {
   const double pair = (std::max)(0.0, Net(a, kPair, cls, 2, 1, most, tscUs)) + (std::max)(0.0, Net(a, kPair, cls, 8, 4, most, tscUs));
   return (std::max)(pair, Net(a, kAny, cls, 14, 7, most, tscUs));
 }
+// The same in ms: the partners' time less their replay, what is put down for later views, and DCS's state behind each run. most: the bench's replay and
+// the lookup as measured; least: the own renderer's whole price of an item (0.40 us, lookup and live values in it) and the dear taking.
+double OneWalk(const Acc& a, bool most, double tscUs) {
+  if (!a.judged || tscUs <= 0) return 0;
+  double us = 0;
+  for (int k = 0; k < kCls; ++k) {
+    const double look = a.lookN[k] ? static_cast<double>(a.look[k]) / tscUs / static_cast<double>(a.lookN[k]) : 0;
+    for (int v = 0; v < kViews; ++v) {
+      const Cell& c = a.c[kAny][k][v];
+      us -= static_cast<double>(c.taken) * kTakeUs[most];
+      if (v) us += static_cast<double>(c.repTicks) / tscUs - static_cast<double>(c.rep) * (most ? kReplayUs : kOwnUs) - (most ? static_cast<double>(c.items) * look : 0);
+    }
+  }
+  for (int v = 1; v < kViews; ++v) us -= static_cast<double>(a.cuts[v]) * kBackUs;
+  return us / static_cast<double>(a.judged) / 1000;
+}
 std::vector<std::string> Lines(const Acc& a, double sec, bool last, double tscUs) {
   auto per = [](uint64_t x, uint64_t n) { return n ? static_cast<double>(x) / static_cast<double>(n) : 0.0; };
   auto ms = [&](uint64_t t, uint64_t n) { return per(t, n) / tscUs / 1000; };
@@ -280,6 +317,15 @@ std::vector<std::string> Lines(const Acc& a, double sec, bool last, double tscUs
            least[0], most[0], least[1], most[1], kLineMs,
            a.judged < 100 || a.dropped * 20 > a.judged ? "NOT ENOUGH FRAMES" : most[0] + most[1] < kLineMs ? "DROP" : "not dropped");
   out.push_back(s + b);
+  uint64_t rep[kViews] = {}, ticks = 0, taken = 0;
+  for (int k = 0; k < kCls; ++k)
+    for (int v = 0; v < kViews; ++v) rep[v] += a.c[kAny][k][v].rep, ticks += a.c[kAny][k][v].repTicks, taken += a.c[kAny][k][v].taken;
+  snprintf(b, sizeof(b),
+           "terrain hold beside the skip: one walk: put down %.0f; partners/runs/out of order: peripheryR %.0f/%.1f/%.1f focusL %.0f/%.1f/%.1f focusR %.0f/%.1f/%.1f; their items cost %.3f ms; net_ms least=%.3f most=%.3f "
+           "(requests and the third class's runs not charged)%s",
+           per(taken, a.judged), per(rep[1], a.judged), per(a.cuts[1], a.judged), per(a.back[1], a.judged), per(rep[2], a.judged), per(a.cuts[2], a.judged), per(a.back[2], a.judged), per(rep[3], a.judged),
+           per(a.cuts[3], a.judged), per(a.back[3], a.judged), ms(ticks, a.judged), OneWalk(a, false, tscUs), OneWalk(a, true, tscUs), a.judged < 100 || a.dropped * 20 > a.judged ? " NOT ENOUGH FRAMES" : "");
+  out.push_back(b);
   return out;
 }
 
