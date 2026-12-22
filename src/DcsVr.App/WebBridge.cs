@@ -116,8 +116,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 var sources = FlightSourcesNow();
                 var key = JsonData.Serialize(sources);
                 lock (_flightLock) if (_flightCache is { } hit && hit.Key == key && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(10)) return Reply(id, hit.Reply);
-                var flight = await Task.Run(() => LastFlight.Read(sources));
-                object reply = new { running = false, flight };
+                var (flight, ran) = await Task.Run(() =>
+                {
+                    var read = LastFlight.Read(sources);
+                    // What each feature did, for its switch: only what the logs of this flight say (FlightFeatures).
+                    return (read, read is null ? null : FlightFeatures.Read(read, Diagnostics.ReadQuadViewsLog(sources.QuadViewsLog),
+                        service.ReadAppliedProfile() is { } applied ? PupilShiftStatus.Read(applied.PupilShiftFolder, false) : null));
+                });
+                object reply = new { running = false, flight, ran };
                 lock (_flightLock) _flightCache = (key, DateTime.UtcNow, reply);
                 return Reply(id, reply);
             }
@@ -1209,15 +1215,29 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());
                         var overwrite = data.TryGetProperty("replace", out var r) && r.ValueKind == JsonValueKind.True;
                         if (presets.Exists(name) && !overwrite) throw new InvalidDataException($"A preset named {name} already exists.");
-                        lock (_draftLock) { Directory.CreateDirectory(presets.Root); service.SaveProfile(_profile, presets.PathOf(name)); presets.SetActive(name); _presetHeld = false; }
+                        lock (_draftLock) { Directory.CreateDirectory(presets.Root); service.SaveProfile(_profile, presets.PathOf(name)); presets.SetActive(name); presets.KeepOpened(name); _presetHeld = false; }
                         _status = $"Preset {name} saved. Your changes are saved into it as you make them."; break;
                     }
                 case "presetLoad":
                     {
                         var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());
                         if (!presets.Exists(name)) throw new InvalidDataException($"The preset {name} no longer exists.");
-                        lock (_draftLock) { _profile = service.LoadProfile(presets.PathOf(name), keepDeveloper: _profile.DeveloperOptions); presets.SetActive(name); _presetHeld = false; Drafts.Save(_profile, _dcs, _options); }
+                        lock (_draftLock) { _profile = service.LoadProfile(presets.PathOf(name), keepDeveloper: _profile.DeveloperOptions); presets.SetActive(name); presets.KeepOpened(name); _presetHeld = false; Drafts.Save(_profile, _dcs, _options); }
                         Invalidate(); _status = $"Preset {name} loaded. Launch DCS applies it."; break;
+                    }
+                case "presetContents":
+                    {
+                        // Read-only: what every preset holds, for the comparison, and the active one as it was when opened.
+                        var presets = Presets; var active = _presetHeld ? null : presets.Active; var keep = _profile.DeveloperOptions;
+                        return Reply(id, await Task.Run(() =>
+                        {
+                            object? Content(string? path)
+                            {
+                                try { return path is not null && File.Exists(path) ? JsonData.ProfileNode(service.LoadProfile(path, keepDeveloper: keep)) : null; }
+                                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or NotSupportedException or ArgumentException) { return null; }
+                            }
+                            return new { items = presets.List().Select(name => new { name, profile = Content(presets.PathOf(name)) }).ToArray(), opened = Content(active is null ? null : presets.OpenedPath(active)) };
+                        }));
                     }
                 case "presetRename":
                     {

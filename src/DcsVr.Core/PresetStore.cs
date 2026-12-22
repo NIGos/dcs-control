@@ -86,6 +86,25 @@ public sealed class PresetStore(string stateRoot)
         Directory.CreateDirectory(Root); AtomicFile.WriteText(ActivePath, Clean(name));
     }
 
+    /// <summary>The preset as it was when it was last chosen or saved as new (state root\presets\opened\&lt;name&gt;.json),
+    /// for "Put back as opened". Earlier versions do not read this folder.</summary>
+    public string OpenedPath(string name) => Path.Combine(Root, "opened", Clean(name) + ".json");
+    /// <summary>Keeps that copy. Never throws: without it there is only no way back to it.</summary>
+    public void KeepOpened(string name)
+    {
+        try { Directory.CreateDirectory(Path.Combine(Root, "opened")); File.Copy(PathOf(name), OpenedPath(name), true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+    private void MoveOpened(string from, string? to)
+    {
+        try
+        {
+            if (!File.Exists(OpenedPath(from))) return;
+            if (to is null) File.Delete(OpenedPath(from)); else File.Move(OpenedPath(from), OpenedPath(to), true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     public void Rename(string from, string to)
     {
         string source = PathOf(from), target = PathOf(to);
@@ -95,6 +114,7 @@ public sealed class PresetStore(string stateRoot)
         var wasActive = string.Equals(Active, Clean(from), StringComparison.OrdinalIgnoreCase);
         if (sameFile) lock (RenameGate) { var temporary = source + RenamingSuffix; File.Move(source, temporary, true); File.Move(temporary, target); }
         else File.Move(source, target);
+        MoveOpened(from, to);
         if (wasActive) SetActive(to);
     }
 
@@ -125,6 +145,7 @@ public sealed class PresetStore(string stateRoot)
     {
         var wasActive = string.Equals(Active, Clean(name), StringComparison.OrdinalIgnoreCase);
         var path = PathOf(name); if (File.Exists(path)) File.Delete(path);
+        MoveOpened(name, null);
         if (wasActive) SetActive(null);
     }
 }
