@@ -1,0 +1,371 @@
+One GPU time per generated pair, and the part 1X really frees (DCS Control, 2026-12-22, research J).
+
+A submission that writes no GPU marks of its own (a prime: every frame at 1X; a repeated capture; a DLSS-vector pair)
+left its slot marked as timed. The older pair's marks still in the read-back were read, logged and added to the
+layer's cost again, every frame: in four flight logs 7,300 to 11,500 spans each, 27-53 %, were such repeats.
+Only a submission that resolved its marks is read now.
+
+Adaptive cadence predicts 1X's GPU time as the frame's less the synthesis. On FidelityFX that took off the whole span,
+but a 1X frame there runs the pack and the optical flow again (record_prime keeps the engine's history), so 1X looked
+cheaper than it is. FidelityFX pairs now write the stage marks too (they were resolved unwritten), and only the
+composition is taken off (SynthesisGpuSplit::freed_at_one). NVIDIA's prediction is unchanged. No pixel changes.
+
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 9838e48..3b79f83 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -189,7 +189,9 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
+     // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before
+     // it b and c were the first and the second eye's wait: read b + c), all in
+-    // microseconds.
++    // microseconds. DCS Control (0275): with FidelityFX result= 0 and b= its
++    // optical flow, shader work on the queue (all 0 before); once per pair, no
++    // longer an older pair's again for every frame at 1X.
+     nvidia_gpu_stages,
+     nvidia_gpu_total,
+     // How long the presenter held itself back before starting a runtime frame
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index a352554..5f88706 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -95,6 +95,9 @@ struct D3D12NvidiaGpuTiming {
+     // DCS VR Control (0010): the smooth cursor's detection passes, when the
+     // pair ran them; 0 otherwise.
+     std::uint64_t cursor_microseconds{};
++    // DCS Control (0275): FidelityFX: the flow is shader work on the queue, not
++    // a wait for an engine, and a prime runs it (and the pack) again.
++    bool flow_on_queue{};
+ };
+ 
+ // DCS VR Control (0010): smooth mouse cursor. One cursor image the detection
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index c3f8784..8d6b5aa 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -291,18 +291,24 @@ private:
+ // work was about 1.5: 2.9 ms per eye was the graphics queue waiting for the
+ // engine, which takes nothing from the application's rendering. The shader
+ // part is the pack plus the composition; the waits are reported separately.
+-// Without the stage marks (the FidelityFX backend, whose optical flow is
+-// shader work on the queue), the span is all shader work.
++// Without the stage marks the span is all shader work.
++// DCS Control (0275): so it is with `flow_on_queue` (the FidelityFX backend,
++// whose optical flow is shader work on the queue). `freed_at_one` is the part
++// adaptive cadence's 1X does without, which its prediction of 1X takes off: all
++// of the shader work on NVIDIA; on FidelityFX not the pack nor the flow, which
++// every 1X frame runs too (record_prime keeps the engine's history).
+ struct SynthesisGpuSplit {
+     Nanoseconds shader{};
+     Nanoseconds optical_flow_wait{};
++    Nanoseconds freed_at_one{};
+ };
+ 
+ [[nodiscard]] SynthesisGpuSplit split_synthesis_gpu_time(
+     std::uint64_t pack_microseconds,
+     std::uint64_t optical_flow_microseconds,
+     std::uint64_t composition_microseconds,
+-    std::uint64_t total_microseconds) noexcept;
++    std::uint64_t total_microseconds,
++    bool flow_on_queue = false) noexcept;
+ 
+ // ---------------------------------------------------------------------------
+ // Display time correction.
+diff --git a/src/core/latency_control.cpp b/src/core/latency_control.cpp
+index 820a8a7..9766b5a 100644
+--- a/src/core/latency_control.cpp
++++ b/src/core/latency_control.cpp
+@@ -260,14 +260,20 @@ SynthesisGpuSplit split_synthesis_gpu_time(
+     std::uint64_t pack_microseconds,
+     std::uint64_t optical_flow_microseconds,
+     std::uint64_t composition_microseconds,
+-    std::uint64_t total_microseconds) noexcept {
++    std::uint64_t total_microseconds,
++    bool flow_on_queue) noexcept {
+     SynthesisGpuSplit split{};
+     const std::uint64_t staged = pack_microseconds + composition_microseconds;
+-    if (staged == 0 && optical_flow_microseconds == 0) {
++    if (flow_on_queue || (staged == 0 && optical_flow_microseconds == 0)) {
+         split.shader = static_cast<Nanoseconds>(total_microseconds) * 1000;
++        // DCS Control (0275): a prime's pack and flow stay at 1X.
++        const std::uint64_t kept = flow_on_queue
++            ? std::min(total_microseconds, pack_microseconds + optical_flow_microseconds) : 0U;
++        split.freed_at_one = static_cast<Nanoseconds>(total_microseconds - kept) * 1000;
+         return split;
+     }
+     split.shader = static_cast<Nanoseconds>(staged) * 1000;
++    split.freed_at_one = split.shader;
+     split.optical_flow_wait = static_cast<Nanoseconds>(optical_flow_microseconds) * 1000;
+     return split;
+ }
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 06e42db..7370585 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -1842,6 +1842,8 @@ struct D3D12FrameSynthesizer::Impl {
+         std::uint64_t fence_value{};
+         UINT timing_query_base{};
+         bool timing_pending{};
++        // DCS Control (0275): this submission's own list resolves the marks.
++        bool timing_resolved{};
+         bool timing_cached{};
+     };
+ 
+@@ -9184,11 +9186,8 @@ struct D3D12FrameSynthesizer::Impl {
+             cursor_stats.detection_microseconds += slot.cached_timing.cursor_microseconds;
+             slot.cursor_timed = false;
+         }
+-        if (backend != D3D12OpticalFlowBackend::nvidia) {
+-            slot.timing_pending = false;
+-            slot.timing_cached = true;
+-            return S_OK;
+-        }
++        // DCS Control (0275): FidelityFX writes the stage marks too.
++        slot.cached_timing.flow_on_queue = backend != D3D12OpticalFlowBackend::nvidia;
+         if (values[kNvidiaTimestampPackBegin] >
+                 values[kNvidiaTimestampPackEnd] ||
+             values[kNvidiaTimestampPackEnd] >
+@@ -9196,6 +9195,11 @@ struct D3D12FrameSynthesizer::Impl {
+             values[kNvidiaTimestampCompositionBegin] >
+                 values[kNvidiaTimestampCompositionEnd]) {
+             slot.timing_pending = false;
++            if (slot.cached_timing.flow_on_queue) {
++                // DCS Control (0275): the span alone, as before the stages.
++                slot.timing_cached = true;
++                return S_OK;
++            }
+             return E_FAIL;
+         }
+ 
+@@ -9209,9 +9213,11 @@ struct D3D12FrameSynthesizer::Impl {
+         slot.cached_timing.composition_microseconds = timestamp_microseconds(
+             values[kNvidiaTimestampCompositionBegin],
+             values[kNvidiaTimestampCompositionEnd]);
+-        slot.cached_timing.total_microseconds = timestamp_microseconds(
+-            values[kNvidiaTimestampPackBegin],
+-            values[kNvidiaTimestampCompositionEnd]);
++        if (!slot.cached_timing.flow_on_queue) { // else the span, as before 0275
++            slot.cached_timing.total_microseconds = timestamp_microseconds(
++                values[kNvidiaTimestampPackBegin],
++                values[kNvidiaTimestampCompositionEnd]);
++        }
+         slot.timing_pending = false;
+         slot.timing_cached = true;
+         return S_OK;
+@@ -10103,6 +10109,8 @@ struct D3D12FrameSynthesizer::Impl {
+ 
+     [[nodiscard]] HRESULT reset_work_slot(WorkSlot& slot) noexcept {
+         copy_times_drop(slot); // DCS Control (0156)
++        slot.timing_resolved = false; // DCS Control (0275)
++        slot.timing_metadata = {};
+         // DCS VR Control (0010).
+         slot.cursor_recorded = false;
+         slot.cursor_timed = false;
+@@ -10948,6 +10956,7 @@ struct D3D12FrameSynthesizer::Impl {
+                 D3D12_QUERY_TYPE_TIMESTAMP,
+                 slot.timing_query_base + kNvidiaTimestampCompositionEnd);
+             write_unused_cursor_marks(synthesis, slot); // 0010
++            slot.timing_resolved = true; // DCS Control (0275)
+             synthesis->ResolveQueryData(
+                 nvidia_timestamp_heap.Get(),
+                 D3D12_QUERY_TYPE_TIMESTAMP,
+@@ -11048,6 +11057,15 @@ struct D3D12FrameSynthesizer::Impl {
+                 kSrvDescriptorCount,
+                 descriptor_increment));
+         slot.command_list->SetPipelineState(pack_pipeline.Get());
++        // DCS Control (0275): the stage marks, as NVIDIA's: a prime runs the pack
++        // and the flow again, so 1X does not free them (see split_synthesis_gpu_time).
++        const auto stage_mark = [&](UINT index) {
++            if (nvidia_gpu_timing_enabled && nvidia_timestamp_heap) {
++                slot.command_list->EndQuery(nvidia_timestamp_heap.Get(),
++                    D3D12_QUERY_TYPE_TIMESTAMP, slot.timing_query_base + index);
++            }
++        };
++        stage_mark(kNvidiaTimestampPackBegin);
+ 
+         SynthesisParameters parameters{};
+         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
+@@ -11087,6 +11105,7 @@ struct D3D12FrameSynthesizer::Impl {
+             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+         slot.command_list->ResourceBarrier(1, &before_fidelityfx);
++        stage_mark(kNvidiaTimestampPackEnd); // DCS Control (0275)
+ 
+         const FfxResourceStates first_output_state = flow_output_consumed
+             ? FFX_RESOURCE_STATE_PIXEL_READ
+@@ -11097,6 +11116,7 @@ struct D3D12FrameSynthesizer::Impl {
+         if (FAILED(result)) {
+             return result;
+         }
++        stage_mark(kNvidiaTimestampCompositionBegin); // DCS Control (0275)
+         dred_marker(slot.command_list.Get(), "OFXR FidelityFX optical-flow complete");
+ 
+         if (!flow_output_consumed) {
+@@ -11216,6 +11236,7 @@ struct D3D12FrameSynthesizer::Impl {
+         // DCS Control (0053): the developer's HUD capture, now and then.
+         record_hud_capture(slot.command_list.Get(), previous_source, current_source, target_views,
+             synthetic_destination_index, current_cleaned);
++        stage_mark(kNvidiaTimestampCompositionEnd); // DCS Control (0275)
+         if (nvidia_gpu_timing_enabled && nvidia_timestamp_heap) {
+             // Last mark of the pair's synthesis, before the current copy
+             // that is submitted separately. The span therefore covers
+@@ -11228,6 +11249,7 @@ struct D3D12FrameSynthesizer::Impl {
+             // resolves on its synthesis list. Without one the span marks
+             // never reach the readback buffer at all.
+             write_unused_cursor_marks(slot.command_list.Get(), slot); // 0010
++            slot.timing_resolved = true; // DCS Control (0275)
+             slot.command_list->ResolveQueryData(
+                 nvidia_timestamp_heap.Get(),
+                 D3D12_QUERY_TYPE_TIMESTAMP,
+@@ -11562,7 +11584,11 @@ struct D3D12FrameSynthesizer::Impl {
+         copy_times_arm(slot, value); // DCS Control (0156)
+         // Both backends now write timestamps, so both must mark the slot as
+         // having a resolve waiting to be read back.
+-        slot.timing_pending = nvidia_gpu_timing_enabled;
++        // DCS Control (0275): only what this submission resolved. A prime (every
++        // frame at 1X), a repeated capture and a DLSS-vector pair resolve
++        // nothing: their slot still held an older pair's marks, which were read
++        // and charged again, every frame.
++        slot.timing_pending = nvidia_gpu_timing_enabled && slot.timing_resolved;
+         last_submitted_fence_value = value;
+         *output_fence_value = value;
+         return S_OK;
+@@ -11801,7 +11827,11 @@ struct D3D12FrameSynthesizer::Impl {
+         completion_unknown = false;
+         slot.fence_value = completion_value;
+         copy_times_arm(slot, completion_value); // DCS Control (0156)
+-        slot.timing_pending = nvidia_gpu_timing_enabled;
++        // DCS Control (0275): only what this submission resolved. A prime (every
++        // frame at 1X), a repeated capture and a DLSS-vector pair resolve
++        // nothing: their slot still held an older pair's marks, which were read
++        // and charged again, every frame.
++        slot.timing_pending = nvidia_gpu_timing_enabled && slot.timing_resolved;
+         last_submitted_fence_value = completion_value;
+         *output_fence_value = completion_value;
+         return S_OK;
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index c4cd203..60bd2ff 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -4182,7 +4182,8 @@ struct FrameGenerationSwapchainState {
+ // shader work - pushing adaptive control towards 3X. The waits go into
+ // layer_optical_flow_ns, logged beside it (adaptive_throughput result=3).
+ // DCS Control (0032): and into layer_synthesis_gpu_ns, where given, the same
+-// shader work again, kept apart from the D3D11 bridge's copies.
++// shader work again, kept apart from the D3D11 bridge's copies. DCS Control
++// (0275): only what 1X frees of it (SynthesisGpuSplit::freed_at_one).
+ void log_completed_nvidia_gpu_timings(
+     std::atomic<std::int64_t>* layer_gpu_ns,
+     std::atomic<std::int64_t>* layer_optical_flow_ns,
+@@ -4216,12 +4217,13 @@ void log_completed_nvidia_gpu_timings(
+             timing.pack_microseconds,
+             timing.optical_flow_microseconds,
+             timing.composition_microseconds,
+-            timing.total_microseconds);
++            timing.total_microseconds,
++            timing.flow_on_queue);
+         if (layer_gpu_ns != nullptr) {
+             layer_gpu_ns->fetch_add(split.shader);
+         }
+         if (layer_synthesis_gpu_ns != nullptr) {
+-            layer_synthesis_gpu_ns->fetch_add(split.shader);
++            layer_synthesis_gpu_ns->fetch_add(split.freed_at_one); // DCS Control (0275)
+         }
+         if (layer_optical_flow_ns != nullptr) {
+             layer_optical_flow_ns->fetch_add(split.optical_flow_wait);
+diff --git a/tests/flow_input_tests.cpp b/tests/flow_input_tests.cpp
+index 664b005..5c18848 100644
+--- a/tests/flow_input_tests.cpp
++++ b/tests/flow_input_tests.cpp
+@@ -376,7 +376,7 @@ struct FidelityFxRun {
+     std::uint32_t frame{};
+     D3D12_RESOURCE_STATES rest;
+ 
+-    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest) : rest(input_rest) {
++    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest, bool timed = false) : rest(input_rest) {
+         const D3D12_COMMAND_QUEUE_DESC description{D3D12_COMMAND_LIST_TYPE_DIRECT};
+         require_hresult(fixture.device()->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())),
+             "FidelityFX run: queue");
+@@ -398,7 +398,8 @@ struct FidelityFxRun {
+         require_hresult(history->initialize(fixture.device(), fixture.queue(), source_images,
+             D3D12_RESOURCE_STATE_RENDER_TARGET), "FidelityFX run: history");
+         require_hresult(synthesizer.initialize(fixture.device(), queue.Get(), history, current_images,
+-            synthetic_images, kFormat, rest), "FidelityFX run: synthesizer");
++            synthetic_images, kFormat, rest, xrfg::D3D12OpticalFlowBackend::fidelity_fx, {}, timed),
++            "FidelityFX run: synthesizer");
+     }
+     void capture() {
+         require_hresult(synthesizer.wait_for_previous_submission(10'000), "FidelityFX run: wait");
+@@ -558,6 +559,43 @@ void test_later_prime_states() {
+     std::cout << "FidelityFX primes: no state error after the first\n";
+ }
+ 
++// DCS Control (0275): one GPU time per pair that wrote one, with its stages;
++// none for a prime or a repeated capture, whose slot holds an older pair's.
++void test_gpu_time_once_per_pair() {
++    FidelityFxRun run(D3D12_RESOURCE_STATE_RENDER_TARGET, true);
++    const auto taken = [&] {
++        std::uint32_t count = 0;
++        xrfg::D3D12NvidiaGpuTiming timing{};
++        while (run.synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
++            ++count;
++            require(timing.flow_on_queue, "GPU time: not marked as FidelityFX's");
++            require(timing.optical_flow_microseconds > 0 && timing.composition_microseconds > 0,
++                "GPU time: a stage is empty");
++            require(timing.pack_microseconds + timing.optical_flow_microseconds + timing.composition_microseconds <=
++                    timing.total_microseconds + 3U, "GPU time: the stages exceed the span");
++        }
++        return count;
++    };
++    run.prime();
++    require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
++    require(taken() == 0U, "GPU time: a prime has none");
++    for (int i = 0; i < 4; ++i) {
++        run.pair();
++        require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
++        require(taken() == 1U, "GPU time: one per pair");
++    }
++    run.pair(true);
++    require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
++    require(taken() == 0U, "GPU time: a repeated capture read an older pair's");
++    for (int i = 0; i < 8; ++i) {
++        run.prime();
++        require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
++        require(taken() == 0U, "GPU time: a prime read an older pair's");
++    }
++    run.finish("GPU times");
++    std::cout << "GPU times: one per pair, none for a prime or a repeated capture\n";
++}
++
+ } // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -569,6 +607,7 @@ int main(int argc, char** argv) {
+         test_synthetic_draw_states(); // DCS Control (0266)
+         test_later_prime_states(); // DCS Control (0268)
+         test_fidelityfx_seed(); // DCS Control (0267)
++        test_gpu_time_once_per_pair(); // DCS Control (0275)
+         std::cout << "D3D12 flow input tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {
+diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
+index 5b0d351..d90a2eb 100644
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -2001,6 +2001,16 @@ void gpu_split_tests() {
+         const auto split = split_synthesis_gpu_time(0, 0, 0, 4200);
+         require(split.shader == 4'200'000 && split.optical_flow_wait == 0, "span is shader");
+     }
++    {
++        // DCS Control (0275): FidelityFX with its stages: the span is shader
++        // work still, but 1X runs the pack and the flow too.
++        const auto split = split_synthesis_gpu_time(300, 1900, 2000, 4300, true);
++        require(split.shader == 4'300'000 && split.optical_flow_wait == 0, "FidelityFX: span is shader");
++        require(split.freed_at_one == 2'100'000, "FidelityFX: 1X keeps the pack and the flow");
++        require(split_synthesis_gpu_time(300, 1900, 2000, 2000, true).freed_at_one == 0, "never negative");
++        const auto nvidia = split_synthesis_gpu_time(600, 5850, 900, 7400);
++        require(nvidia.freed_at_one == nvidia.shader, "NVIDIA: 1X frees all of it");
++    }
+     {
+         // A single eye.
+         const auto split = split_synthesis_gpu_time(400, 2500, 500, 3500);
