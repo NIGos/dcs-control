@@ -112,7 +112,7 @@ for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), 
   Ok 'list: missing or broken is an entry with a reason' ((Read-Levers (Join-Path $T 'no.json')).why -match 'not there' -and $(Set-Content $f '{'; (Read-Levers $f).why) -match 'cannot be read')
 
   # tonight's own list as steps: every block finds its own keys at its value and all others at rest, and the cull is on when DCS starts
-  $own = @(Read-Levers (Join-Path $here 'night-1221-levers.json')); Ok 'own list: entries, cycles' ((($own | ForEach-Object { "$($_.scene)/$($_.name)/$($_.cycles)" }) -join ' ') -eq 'heavy/all/3 heavy/itemsview/4 heavy/lateruns/8 ramp/cascadenear/4 low/ccull/6' -and -not @($own.why -ne '').Count)
+  $own = @(Read-Levers (Join-Path $here 'night-1221-levers.json')); Ok 'own list: entries, cycles' ((($own | ForEach-Object { "$($_.scene)/$($_.name)/$($_.cycles)" }) -join ' ') -eq 'heavy/all/3 heavy/itemsview/4 ramp/cascadenear/4 low/ccull/6' -and -not @($own.why -ne '').Count)
   $walk = {
     param($Levers)
     function Step($T, $H) { @{ type = $T } + $H }; function Mark($L, $S) { @{ type = 'mark'; label = $L }; @{ type = 'wait'; seconds = $S } }; function KeyStep($S, $H) { @{ type = 'keys'; sec = $S; set = $H } }; function Lead { }; $Item = 'x'
