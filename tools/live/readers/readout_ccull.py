@@ -25,6 +25,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
 import readout_logcheck as lc  # noqa: E402
 
 MISSION_RX = re.compile(r'Dispatcher \(Main\): loadMission (?!Done)(.+?)\s*$')
