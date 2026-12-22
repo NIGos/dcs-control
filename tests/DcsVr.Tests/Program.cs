@@ -7632,9 +7632,9 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("empty items lever: not started: it was ended in this session", "Leave out empty terrain items turned itself off", false),
         ("empty items lever: not started: a material is another class", "Leave out empty terrain items did not start", false),
         // The module says "not there yet" while no mission is loaded; then the classes line means a DCS build it does not
-        // know. An earlier module wrote that line at DCS's menu too: alone it says nothing.
+        // know. An earlier module wrote that line at DCS's menu too: without a mission in the log it says nothing (below).
         ("empty items lever: not there yet: DCS's terrain is not loaded yet; looked for again every 5 s", null, false),
-        ("empty items lever: not started: DCS's classes are not where this build knows them", null, false),
+        ("empty items lever: not started: DCS's classes are not where this build knows them", "Leave out empty terrain items is off: it does not support this DCS version", true),
         ("empty items lever: not there yet: DCS's terrain is not loaded yet; looked for again every 5 s\n17:05:01.000 empty items lever: not started: DCS's classes are not where this build knows them", "Leave out empty terrain items is off: it does not support this DCS version", true),
         // The last line counts.
         ("empty items lever: not started: a material is another class\n17:05:01.000 empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000", null, false)];
@@ -7646,6 +7646,9 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         else Require(s.Warnings.Count == 1 && s.Warnings[0].StartsWith(warning, StringComparison.Ordinal) && s.VersionWarnings.Count == (version ? 1 : 0),
             line + ": " + string.Join(" | ", s.Warnings) + " / version " + string.Join(" | ", s.VersionWarnings));
     }
+    // The same line in a log without a mission (its scene line taken out).
+    File.WriteAllText(log, string.Join('\n', fixture.Split('\n').Where(l => !l.Contains("scene: DCSScene at", StringComparison.Ordinal))) + "17:05:00.000 empty items lever: not started: DCS's classes are not where this build knows them\n");
+    Require(fixture.Contains("scene: DCSScene at", StringComparison.Ordinal) && EngineOptimizations.Read(options, null, false).Warnings.Count == 0, "an unknown DCS build said at the menu: " + string.Join(" | ", EngineOptimizations.Read(options, null, false).Warnings));
     // DcsCpuOpt.log as dcs_cpu_opt.dll writes it (native/dcs-cpu-opt/src/lib.rs): the init lines of the module run against
     // DCS 2.9.32's own DLLs (every part on), a pilot's log where an overlay kept three parts from patching (GitHub #41),
     // and the deferred parts' later lines.
