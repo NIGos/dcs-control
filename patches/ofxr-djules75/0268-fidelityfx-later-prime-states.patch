@@ -1,0 +1,91 @@
+A later FidelityFX prime names its textures in the state they are in (DCS Control, 2026-12-22).
+
+From the second submission on the packed input rests in NON_PIXEL_SHADER_RESOURCE, and after the first pair the flow's two
+textures rest in PIXEL_SHADER_RESOURCE. The pair moved the first back before its pack and told FidelityFX the right state
+of the others; the prime did neither, so it wrote them in a state that does not allow it. It now does as the pair does.
+
+Tests: xrfg_flow_input_tests with the D3D12 debug layer: primes after a prime and after a pair; fails without the change
+(id 527).
+
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 4b5013d..2e6e286 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -2822,6 +2822,9 @@ struct D3D12FrameSynthesizer::Impl {
+     bool completion_unknown{};
+     bool ffx_context_created{};
+     bool flow_output_consumed{};
++    // DCS Control (0268): a prime has run, so packed_color rests in
++    // NON_PIXEL_SHADER_RESOURCE, not as it was created.
++    bool packed_color_read{};
+     // DCS Control (0267): what the FidelityFX context has seen; the runs
+     // recorded, for the tests.
+     FidelityFxSeed fidelityfx_seed;
+@@ -10201,6 +10204,13 @@ struct D3D12FrameSynthesizer::Impl {
+         slot.command_list->ResourceBarrier(
+             static_cast<UINT>(before_copy.size()),
+             before_copy.data());
++        if (packed_color_read) { // DCS Control (0268): as record_pair
++            const D3D12_RESOURCE_BARRIER before_pack = transition_barrier(
++                packed_color.Get(),
++                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
++                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
++            slot.command_list->ResourceBarrier(1, &before_pack);
++        }
+ 
+         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+         slot.command_list->SetDescriptorHeaps(1, heaps);
+@@ -10263,7 +10273,8 @@ struct D3D12FrameSynthesizer::Impl {
+         for (std::uint32_t seed_index = 0; seed_index < runs; ++seed_index) {
+             const HRESULT seed_result = dispatch_fidelityfx(
+                 slot.command_list.Get(),
+-                FFX_RESOURCE_STATE_UNORDERED_ACCESS);
++                flow_output_consumed ? FFX_RESOURCE_STATE_PIXEL_READ // DCS Control (0268): as record_pair
++                                     : FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+             if (FAILED(seed_result)) {
+                 return seed_result;
+             }
+@@ -11889,6 +11900,7 @@ struct D3D12FrameSynthesizer::Impl {
+         }
+         if (backend == D3D12OpticalFlowBackend::fidelity_fx) {
+             fidelityfx_seed.ran(current.serial, steady_now_ns()); // DCS Control (0267)
++            packed_color_read = true; // DCS Control (0268)
+         }
+         next.last_use_fence_value = fence_value;
+         previous = std::move(next);
+diff --git a/tests/flow_input_tests.cpp b/tests/flow_input_tests.cpp
+index ac388b7..664b005 100644
+--- a/tests/flow_input_tests.cpp
++++ b/tests/flow_input_tests.cpp
+@@ -541,6 +541,23 @@ void test_fidelityfx_seed() {
+     std::cout << "FidelityFX seed: ten primes in a row run the flow 15 times, six again after a break\n";
+ }
+ 
++// DCS Control (0268): the second and later primes find the packed input and
++// the flow's textures where the submission before left them.
++void test_later_prime_states() {
++    FidelityFxRun run(D3D12_RESOURCE_STATE_RENDER_TARGET);
++    run.prime();
++    run.prime();
++    run.finish("a prime after a prime");
++    run.prime();
++    run.pair();
++    run.prime();
++    run.prime();
++    run.pair();
++    run.pair();
++    run.finish("primes after a pair");
++    std::cout << "FidelityFX primes: no state error after the first\n";
++}
++
+ } // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -550,6 +567,7 @@ int main(int argc, char** argv) {
+         test_flow_input_fill(fixture);
+         test_flow_input_srgb(fixture); // DCS Control (0261)
+         test_synthetic_draw_states(); // DCS Control (0266)
++        test_later_prime_states(); // DCS Control (0268)
+         test_fidelityfx_seed(); // DCS Control (0267)
+         std::cout << "D3D12 flow input tests passed\n";
+         return 0;

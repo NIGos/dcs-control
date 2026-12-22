@@ -1,0 +1,235 @@
+With FidelityFX a frame at 1X runs the optical flow once, not six times (DCS Control, 2026-12-22).
+
+At adaptive cadence's 1X every frame is a prime, and a FidelityFX prime ran the whole flow six times on its frame, because
+the engine gives no flow for its first six frames. That is needed once per context. Six runs also flush the engine's
+scene-change history, so they stay after a break: a capture the engine never got, a cleared continuity (menu, load,
+recentre, mode change) and a pause of more than 250 ms. While captures follow each other one run leaves the frame as the
+next pair's previous image. The context counts as seeded only once the list with the runs has been submitted.
+
+Tests: xrfg_flow_input_tests on WARP: ten primes in a row run the flow 15 times (60 without the change), six again after a
+break and after a capture that was missed. WARP's FidelityFX flow is zero, so the flow of the first pair after a single
+run is not shown here. The GPU time won at 1X is not measured.
+
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index ac0b985..a352554 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -877,6 +877,29 @@ inline constexpr std::uint32_t kNvidiaVendorId = 0x10DEU;
+     return release_state == D3D12_RESOURCE_STATE_COMMON && vendor_id != 0U && vendor_id != kNvidiaVendorId;
+ }
+ 
++// DCS Control (0267): how often a prime runs the FidelityFX flow. The engine
++// gives no flow for its first six frames, and its scene-change history holds
++// a few frames: six runs of the same frame pass both. Needed for a new
++// context and after a break (captures it never saw, a cleared continuity, a
++// pause), not while captures follow each other, as at 1X, where every frame
++// is a prime: there one run leaves the frame as the next pair's previous one.
++struct FidelityFxSeed {
++    static constexpr std::uint32_t kRuns = 6;
++    static constexpr std::int64_t kPauseNs = 250'000'000;
++    std::uint64_t serial{}; // the last capture whose flow ran, 0 none
++    std::int64_t at_ns{};
++    [[nodiscard]] constexpr std::uint32_t runs(std::uint64_t capture, std::int64_t now_ns) const noexcept {
++        // The next capture, or the same one again.
++        return serial != 0U && (capture == serial || capture == serial + 1U) && now_ns - at_ns <= kPauseNs
++            ? 1U : kRuns;
++    }
++    constexpr void ran(std::uint64_t capture, std::int64_t now_ns) noexcept {
++        serial = capture;
++        at_ns = now_ns;
++    }
++    constexpr void broken() noexcept { serial = 0; }
++};
++
+ // DCS Control (0057): 0038's D3D12OpticalFlowChain (`[ofxr]
+ // parallel_eye_synthesis=2`, the eyes' optical-flow jobs in one order) is
+ // gone with that level.
+@@ -982,7 +1005,11 @@ public:
+ 
+     // Relinquishes the retained rolling source against its last GPU-use fence.
+     // This is nonblocking and is required before history invalidation.
+-    [[nodiscard]] HRESULT retire_previous() noexcept;
++    // DCS Control (0267): `continuity_broken`: the frames to come do not
++    // follow the ones before (FidelityFxSeed).
++    [[nodiscard]] HRESULT retire_previous(bool continuity_broken = false) noexcept;
++    // DCS Control (0267): FidelityFX flow runs recorded so far (tests).
++    [[nodiscard]] std::uint64_t fidelityfx_runs() const noexcept;
+     // DCS Control (0042): a fence and value that complete every GPU read of
+     // the history this synthesizer has submitted (a held-back current copy
+     // is submitted first, so the value is sure to be signalled). Nonblocking.
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 061560b..4b5013d 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -368,6 +368,12 @@ constexpr D3D12_RESOURCE_STATES kShaderReadState =
+            expected_luid.LowPart == actual_luid.LowPart;
+ }
+ 
++// DCS Control (0267): FidelityFxSeed's clock.
++[[nodiscard]] std::int64_t steady_now_ns() noexcept {
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
+ // DCS Control (0266): the vendor of the device's adapter, 0 when it cannot be
+ // told.
+ [[nodiscard]] UINT adapter_vendor(ID3D12Device* device) noexcept {
+@@ -2816,6 +2822,10 @@ struct D3D12FrameSynthesizer::Impl {
+     bool completion_unknown{};
+     bool ffx_context_created{};
+     bool flow_output_consumed{};
++    // DCS Control (0267): what the FidelityFX context has seen; the runs
++    // recorded, for the tests.
++    FidelityFxSeed fidelityfx_seed;
++    std::uint64_t fidelityfx_runs{};
+     bool nvidia_gpu_timing_enabled{};
+ 
+     // DCS VR Control (0010): the smooth cursor (smooth_cursor.hlsl). The
+@@ -10248,7 +10258,9 @@ struct D3D12FrameSynthesizer::Impl {
+         // FidelityFX suppresses optical flow through frame index five. Seed
+         // its temporal history with the prime frame so the first real A/B pair
+         // reaches the first usable B dispatch without presenting warm-up flow.
+-        for (UINT seed_index = 0; seed_index < 6U; ++seed_index) {
++        // DCS Control (0267): once per context and after a break; else one run.
++        const std::uint32_t runs = fidelityfx_seed.runs(source.ticket.serial, steady_now_ns());
++        for (std::uint32_t seed_index = 0; seed_index < runs; ++seed_index) {
+             const HRESULT seed_result = dispatch_fidelityfx(
+                 slot.command_list.Get(),
+                 FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+@@ -10314,6 +10326,7 @@ struct D3D12FrameSynthesizer::Impl {
+         dispatch.backbufferTransferFunction =
+             FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+         dispatch.minMaxLuminance = {0.0F, 1.0F};
++        ++fidelityfx_runs; // DCS Control (0267)
+         return ffx_result(ffxOpticalflowContextDispatch(
+             &ffx_context,
+             &dispatch));
+@@ -11874,6 +11887,9 @@ struct D3D12FrameSynthesizer::Impl {
+             }
+             return result;
+         }
++        if (backend == D3D12OpticalFlowBackend::fidelity_fx) {
++            fidelityfx_seed.ran(current.serial, steady_now_ns()); // DCS Control (0267)
++        }
+         next.last_use_fence_value = fence_value;
+         previous = std::move(next);
+         // DCS Control (0031): this capture's mask, for the pair that follows.
+@@ -12281,6 +12297,9 @@ struct D3D12FrameSynthesizer::Impl {
+             return result;
+         }
+         if (used_game_motion) report_dlss_motion_vector_use();
++        if (backend == D3D12OpticalFlowBackend::fidelity_fx && !used_game_motion) {
++            fidelityfx_seed.ran(current.serial, steady_now_ns()); // DCS Control (0267)
++        }
+ 
+         next.last_use_fence_value = fence_value;
+         result = history->retire_consumer(
+@@ -12334,7 +12353,8 @@ struct D3D12FrameSynthesizer::Impl {
+         return S_OK;
+     }
+ 
+-    [[nodiscard]] HRESULT retire_previous() noexcept {
++    [[nodiscard]] HRESULT retire_previous(bool continuity_broken = false) noexcept {
++        if (continuity_broken) fidelityfx_seed.broken(); // DCS Control (0267)
+         if (completion_unknown || untracked_source.active()) {
+             synthesis_enabled = false;
+             return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
+@@ -12694,10 +12714,20 @@ HRESULT D3D12FrameSynthesizer::flush_current_copy(
+     }
+ }
+ 
+-HRESULT D3D12FrameSynthesizer::retire_previous() noexcept {
++// DCS Control (0267)
++std::uint64_t D3D12FrameSynthesizer::fidelityfx_runs() const noexcept {
++    try {
++        std::scoped_lock lock(mutex_);
++        return impl_ == nullptr ? 0U : impl_->fidelityfx_runs;
++    } catch (...) {
++        return 0;
++    }
++}
++
++HRESULT D3D12FrameSynthesizer::retire_previous(bool continuity_broken) noexcept {
+     try {
+         std::scoped_lock lock(mutex_);
+-        return impl_ == nullptr ? S_OK : impl_->retire_previous();
++        return impl_ == nullptr ? S_OK : impl_->retire_previous(continuity_broken);
+     } catch (...) {
+         return E_FAIL;
+     }
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index b9ce9bc..488e1b0 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -20472,7 +20472,7 @@ void clear_generation_continuity(
+                 continue;
+             }
+             std::scoped_lock gpu_lock(state->gpu_mutex);
+-            static_cast<void>(generation->synthesizer->retire_previous());
++            static_cast<void>(generation->synthesizer->retire_previous(true)); // DCS Control (0267)
+         }
+     } catch (...) {
+     }
+diff --git a/tests/flow_input_tests.cpp b/tests/flow_input_tests.cpp
+index 1dce5e2..ac388b7 100644
+--- a/tests/flow_input_tests.cpp
++++ b/tests/flow_input_tests.cpp
+@@ -497,6 +497,50 @@ void test_synthetic_draw_states() {
+     std::cout << "synthetic images in COMMON: drawn into without a state error\n";
+ }
+ 
++// DCS Control (0267): FidelityFxSeed, and the runs a prime records with it.
++void test_fidelityfx_seed() {
++    using Seed = xrfg::FidelityFxSeed;
++    constexpr std::int64_t kMs = 1'000'000;
++    Seed seed;
++    require(seed.runs(1, 0) == 6U, "seed: a new context takes six");
++    seed.ran(1, 0);
++    require(seed.runs(2, 28 * kMs) == 1U, "seed: the next capture takes one");
++    require(seed.runs(1, 28 * kMs) == 1U, "seed: the same capture again takes one");
++    require(seed.runs(3, 28 * kMs) == 6U && seed.runs(0, 28 * kMs) == 6U, "seed: a capture it never saw is a break");
++    require(seed.runs(2, 1'000 * kMs) == 6U, "seed: a pause is a break");
++    seed.broken();
++    require(seed.runs(2, 28 * kMs) == 6U && seed.runs(1, 28 * kMs) == 6U, "seed: a cleared continuity is a break");
++
++    FidelityFxRun run(D3D12_RESOURCE_STATE_RENDER_TARGET);
++    const auto runs = [&] { return run.synthesizer.fidelityfx_runs(); };
++    // The GPU's (WARP's) own time between two frames is no pause here: the
++    // count is taken again if one of them took too long.
++    std::uint64_t ten = 0;
++    for (int attempt = 0; attempt < 5 && ten != 15U; ++attempt) {
++        require_hresult(run.synthesizer.retire_previous(true), "seed: break");
++        const std::uint64_t before = runs();
++        for (int i = 0; i < 10; ++i) run.prime();
++        ten = runs() - before;
++    }
++    require(ten == 15U, "seed: ten primes in a row ran the flow " + std::to_string(ten) + " times, not 15");
++    require_hresult(run.synthesizer.retire_previous(true), "seed: break");
++    std::uint64_t before = runs();
++    run.prime();
++    require(runs() - before == 6U, "seed: six after a break");
++    // A pair's own run counts as seen, a repeated capture runs none.
++    before = runs();
++    run.pair();
++    run.pair(true);
++    require(runs() - before == 1U, "seed: a pair runs the flow once");
++    // A capture the engine never got.
++    run.capture();
++    before = runs();
++    run.prime();
++    require(runs() - before == 6U, "seed: six after a missed capture");
++    require_hresult(run.synthesizer.wait_for_idle(), "seed: idle");
++    std::cout << "FidelityFX seed: ten primes in a row run the flow 15 times, six again after a break\n";
++}
++
+ } // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -506,6 +550,7 @@ int main(int argc, char** argv) {
+         test_flow_input_fill(fixture);
+         test_flow_input_srgb(fixture); // DCS Control (0261)
+         test_synthetic_draw_states(); // DCS Control (0266)
++        test_fidelityfx_seed(); // DCS Control (0267)
+         std::cout << "D3D12 flow input tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {
