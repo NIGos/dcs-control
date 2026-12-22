@@ -140,26 +140,25 @@ Rules for keeping it current:
 
 ## Needs update
 
-When a document falls behind the app, list it here with what to change. Open on 2026-12-21 (`integ/levers-079`,
-55196c73; last release 0.7.8-preview.2):
+When a document falls behind the app, list it here with what to change. Open on 2026-12-22 (`integ/0.8`; last
+release 0.7.8-preview.2, next 0.8.0-preview):
 
-- **RELEASE_NOTES, next version**: there is no "# Unreleased" section for what `integ/levers-079` adds. When it becomes
-  a release, the notes name what ships: the Cull hidden distant trees option (judged usable 12-21,
-  [Q66](MEASUREMENTS.md#q66)), the grass shader choice of packed distant trees ([Q82](MEASUREMENTS.md#q82)) and the
-  frame-generation summary in the diagnostic package. Measurement keys (EmptyItemsSkip) and levers still owed a flight
-  stay out: the release offset at 2X ([Q69](MEASUREMENTS.md#q69)), PayloadLean=2 (Q72) and the empty-items lever
-  (still on `dev/empty-items-lever`).
+- **0.8.0, new interface**: README, USER_GUIDE and the 0.8.0 release notes describe the interface of `feat/ui-080` and the
+  lever defaults of `feat/levers-080` before both are merged. When they are, compare the texts with the app and replace
+  every picture in `docs/screenshots`. The list is `artifacts/ui-revamp-2026-12-22/DOCS-TODO.md` (local).
+  [INTERFACE.md](INTERFACE.md) still describes the 0.7 interface, and [SETUP.md](SETUP.md) uses its page names.
+- **State lines** of LEVERS, MEASUREMENTS, PARKED and ROBUSTNESS still name `integ/levers-079`; the integration branch is
+  `integ/0.8`. `tools/check_levers_doc.py --integ integ/0.8` fails on them (E1) until they are checked and moved.
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
 - **MEASUREMENTS, 0.7.8 waivers**: 0.7.8-preview shipped on 12-21 with the pilot's waivers for the release matrix, Q48,
   Q81 and Q82. The Q82 row says so; the [Q48](MEASUREMENTS.md#q48) and [Q81](MEASUREMENTS.md#q81) rows do not yet.
 - **USER_GUIDE, PICO headsets**: "Optimizations only" is still the advice for a PICO. GitHub #80 reports frame
-  generation and Quad Views on a Pico 4 through the Quest 3 VD route with Runtime override set to PICO Connect's own
+  generation and Quad Views on a Pico 4 through the Meta Quest 3 choice with OpenXR runtime file set to PICO Connect's own
   OpenXR runtime. Update the guide when a PICO route exists or the setup is confirmed here.
-- **User manual**: README and USER_GUIDE link the 0.7.7 manual (the guide says it was made for 0.7.7). If a 0.7.8
+- **User manual**: README and USER_GUIDE link the 0.7.7 manual (the guide says it was made for 0.7.7). When a 0.8
   edition is made, update both links.
 
 Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
-the files in [archive/](archive/README.md) and tools/rig/RIG.md carry their historical-record notes; the State
-lines of LEVERS, MEASUREMENTS, PARKED and ROBUSTNESS (integ/levers-079) and the DCS version-by-date map (2.9.34 from
-12-17).
+the files in [archive/](archive/README.md) and tools/rig/RIG.md carry their historical-record notes; the DCS
+version-by-date map (2.9.34 from 12-17).
