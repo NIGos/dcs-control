@@ -109,6 +109,31 @@ void BusyUninstallTests() {
         "once it left, key off, on and changed meanwhile");
 }
 
+// The cockpit's eye distance: its stop waits for both counts, the uploads' (a lane or the shared count) and the other paths'.
+void BusyCockpitTests() {
+  namespace ck = ::fixdepth::ckipd;
+  const uint32_t lean0 = g_payloadLean.load();
+  const bool clear0 = ck::NoneInside();
+  bool held = true, left = true;
+  for (int mode = 0; mode < 4; ++mode) {
+    SetPayloadLean(mode & 1 ? kPlBusy : 0);
+    Parked p;
+    p.Add([&](auto park) { qvbusy::Scope s(ck::g_upBusy, PayloadLean(kPlBusy)); park(); });
+    p.WaitInside(1);
+    if (mode & 2) SetPayloadLean(mode & 1 ? 0 : kPlBusy);
+    held = held && !ck::NoneInside();
+    p.Release();
+    left = left && ck::NoneInside();
+  }
+  g_payloadLean = lean0;
+  ck::g_busy.fetch_add(1);
+  const bool other = !ck::NoneInside();
+  ck::g_busy.fetch_sub(1);
+  Check(clear0 && held && left && other && ck::NoneInside(),
+        "payload lean (busy): the cockpit eye distance's stop does not pass a thread inside an upload, key off, on and "
+        "changed meanwhile, nor one inside its other paths");
+}
+
 // Hooks as ours are built (count in, read the stop flag, use an object) against the drain (stop, wait for 0, take the
 // object away). Returns how many uses came after the object was taken.
 uint64_t BusyStress(bool lanes, bool flush, int rounds) {
@@ -640,7 +665,7 @@ void Run() {
   // The test threads take lanes from the first on, whatever earlier groups used: no other thread is inside a hook now,
   // and the test threads leave their lanes balanced.
   const int lanes0 = qvbusy::g_laneNext.load();
-  for (auto* t : {&BusyUninstallTests, &BusyStressTests, &BusyParkedTests, &GuardParkedTests}) {
+  for (auto* t : {&BusyUninstallTests, &BusyCockpitTests, &BusyStressTests, &BusyParkedTests, &GuardParkedTests}) {
     qvbusy::g_laneNext = 0;
     t();
   }
