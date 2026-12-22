@@ -9116,6 +9116,16 @@ Test("Free VRAM closes only listed programs, never DCS, its ancestors, launchers
     Require(!ProfileValidation.Validate(new VrProfile { FreeVramApps = ["steam"] }).Any(i => i.Code.StartsWith("boost")), "the list is checked only when the feature is on");
     Require(new VrProfile { FreeVram = true }.UsesBoostHelper && new VrProfile { LowerMonitor = true }.UsesBoostHelper && !new VrProfile { SmallDcsWindow = true }.UsesBoostHelper && !new VrProfile().UsesBoostHelper);
 });
+Test("Lower the monitor: a display that reports 59 Hz after 60 was set gets its mode back", () =>
+{
+    var displays = new FakeDisplays { Tv = true }; var original = displays.Mode; var marker = Path.Combine(root, "display-tv", "marker.json"); Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+    var session = new FlightDisplay(displays, marker);
+    session.Apply(new(1920, 1080, 60)); Require(displays.Mode.Refresh == 59 && displays.Mode != original);
+    var back = session.Restore(); Require(displays.Mode == original && !File.Exists(marker), "after the flight: " + back);
+    // The helper was ended: the next start puts it back from the marker.
+    new FlightDisplay(displays, marker).Apply(new(1920, 1080, 60));
+    back = FlightDisplay.RestoreLeftover(displays, marker); Require(displays.Mode == original && !File.Exists(marker), "from the marker: " + back);
+});
 Test("What Boost will do shows each program's approximate VRAM and the total it would free", () =>
 {
     var memory = new Dictionary<int, long> { [10] = 1200L << 20, [11] = 180L << 20, [20] = 120L << 20, [30] = 250L << 20, [100] = 9000L << 20, [60] = 4000L << 20 };
