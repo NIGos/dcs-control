@@ -184,14 +184,14 @@ static class EngineKeysTests
     static string Write(IniKind file, VrProfile p, bool emulatedListsMatter) =>
         file == IniKind.CpuOpt ? ConfigurationWriters.CpuOpt(p) : ConfigurationWriters.DcsQvCull(p, null, emulatedListsMatter);
 
-    /// <summary>The options of the Engine page's card (engineControls) in the interface's own definition.</summary>
+    /// <summary>The options of the Engine Optimizations tab in the interface's catalogue (catalog.js, groups.engine).</summary>
     static List<string> PageOptions(string workspace)
     {
-        var js = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
-        var start = js.IndexOf("card('engineControls'", StringComparison.Ordinal);
-        var end = start < 0 ? -1 : js.IndexOf("c = card(", start + 1, StringComparison.Ordinal);
-        if (start < 0 || end < 0) throw new Exception("app.js: the engineControls card was not found");
-        return [.. System.Text.RegularExpressions.Regex.Matches(js[start..end], @"\bfield\(\s*\w+\s*,\s*'(\w+)'").Select(m => m.Groups[1].Value)];
+        var js = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
+        var start = js.IndexOf("    engine: {name:", StringComparison.Ordinal);
+        var end = start < 0 ? -1 : js.IndexOf("    boost: {name:", start + 1, StringComparison.Ordinal);
+        if (start < 0 || end < 0) throw new Exception("catalog.js: the engine group was not found");
+        return [.. System.Text.RegularExpressions.Regex.Matches(js[start..end], @"\b(?:main|adv|dev):\[([^\]]*)\]").SelectMany(m => System.Text.RegularExpressions.Regex.Matches(m.Groups[1].Value, @"'(\w+)'")).Select(m => m.Groups[1].Value)];
     }
 
     public static void Register(Action<string, Action> test, Action<bool, string> require, string workspace)

@@ -292,7 +292,7 @@ static class SettingsMatrixTests
     {
         var clock = Stopwatch.StartNew();
         var known = File.ReadAllLines(Path.Combine(workspace, "scripts/written-keys.txt")).Where(l => l.Length > 0 && l[0] != '#').ToHashSet(StringComparer.Ordinal);
-        var notes = new List<string>();
+        var notes = new List<string>(); var dump = Environment.GetEnvironmentVariable("DCSVR_WRITTEN_FILES"); List<string>? written = dump is null ? null : [];
         var variants = Variants(pc, notes);
         var presets = ProfilePresets.All.Select(p => p with { NeuralRuntimePath = p.NeuralRendering ? pc.NeuralDll : p.NeuralRuntimePath }).ToArray();
         var problems = new List<string>();
@@ -398,13 +398,37 @@ static class SettingsMatrixTests
                 catch (Exception e) { Problem($"{what}: Checks threw {e.GetType().Name}: {e.Message}"); }
             }
             CheckPlan(what, r, launch, plan, pc, managed, known, Problem);
+            written?.Add(what + "\t" + Written(plan, pc.Base));
         }
         clock.Stop();
+        if (written is not null) File.WriteAllLines(dump!, written);
         Console.WriteLine($"Settings matrix: {variants.Count} options x {presets.Length} presets x {Routes.Length} routes sampled to {combos.Count} combinations ({combos.Count(c => c.Second >= 0)} pairs): "
             + $"{planned} planned, {unplanned} checked without a plan, {refused} refused by validation, {warned} not-running warnings, {readiness} Checks runs, {clock.Elapsed.TotalSeconds:0.0} s");
         foreach (var note in notes) Console.WriteLine("Settings matrix: " + note);
         foreach (var late in lateRefusals) Console.WriteLine("Settings matrix: refused by the plan only (Checks shows it): " + late);
         require(problems.Count == 0, problems.Count + " problem(s), by kind:\n" + string.Join("\n", problems.GroupBy(x => x[(x.IndexOf(": ", StringComparison.Ordinal) + 2)..]).Select(g => $"[{g.Count()}x] {g.First()}").Take(80)));
+    }
+
+    /// <summary>One hash over everything a plan writes and sets (paths, bytes, environment), with the fixture's own folder left
+    /// out: two builds of the app write the same files when their lists (DCSVR_WRITTEN_FILES) are the same.</summary>
+    static int _plain;
+    static string Written(ApplyPlan plan, string home)
+    {
+        // The fixture's folder and the checkout it is in, however a file spells them (\\, \\\\ or /).
+        string Plain(string text)
+        {
+            foreach (var folder in new[] { home, Path.GetFullPath(Path.Combine(home, "..", "..", "..")), AppContext.BaseDirectory.TrimEnd('\\'), Environment.CurrentDirectory })
+                foreach (var spelled in new[] { folder.Replace("\\", "\\\\"), folder.Replace('\\', '/'), folder }) text = text.Replace(spelled, "~", StringComparison.OrdinalIgnoreCase);
+            return System.Text.RegularExpressions.Regex.Replace(text, @"~(\\{1,2}|/)[0-9a-f]{32}(?=[\\/])", "~");  // each run's own folder
+        }
+        // UTF-16 files (OFXR's settings) are read as such, or their paths would not be found; the byte count and BOM stay in the text.
+        static string Decoded(byte[] bytes) => bytes.Length > 3 && bytes[0] == 0xFF && bytes[1] == 0xFE || bytes.Length > 3 && bytes[1] == 0 && bytes[3] == 0
+            ? "utf-16:" + Encoding.Unicode.GetString(bytes) : Encoding.Latin1.GetString(bytes);
+        var all = new StringBuilder();
+        foreach (var file in plan.Files.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase)) all.Append(Plain(file.Path)).Append('\n').Append(Plain(Decoded(file.Content))).Append('\0');
+        foreach (var (name, value) in plan.LaunchEnvironment.OrderBy(e => e.Key, StringComparer.Ordinal)) all.Append(name).Append('=').Append(Plain(value ?? "")).Append('\n');
+        if (Environment.GetEnvironmentVariable("DCSVR_WRITTEN_PLAIN") is { Length: > 0 } plain && _plain++ % 400 == 0) File.WriteAllText($"{plain}-{_plain - 1}.txt", all.ToString());
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())));
     }
 
     static void CheckPlan(string what, VrProfile r, VrProfile launch, ApplyPlan plan, Pc pc, string managed, HashSet<string> known, Action<string> problem)

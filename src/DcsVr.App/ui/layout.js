@@ -29,7 +29,7 @@ const lastTab = {};
 const sectionOf = id => UI.sections.find(s => s.id === id || s.tabs.includes(id)) ?? null;
 /** The names earlier versions gave their pages, with the block they are now. */
 const PLACES = {overview:['home'], foveation:['quad'], visual:['color'], osd:['keys'], perception:['far'], diagnostics:['help','checksBlock'], checks:['help','checksBlock'], support:['help','packageCard'],
-  recovery:['help','originals'], stock:['help','originals'], guide:['help','guideBlock'], updates:['help','updatesCard']};
+  recovery:['help','stockBlock'], stock:['help','stockBlock'], guide:['help','guideBlock'], updates:['help','updatesCard']};
 const groupHidden = (id, p) => Boolean(p?.desktop && UI.groups[id].vr);
 const tabHidden = (tab, p) => UI.tabGroups(tab).every(g => groupHidden(g, p));
 const sectionHidden = (s, p) => s.tabs.length > 0 && s.tabs.every(t => tabHidden(t, p));
@@ -111,24 +111,24 @@ function renderNavigation() {
 /** Beside the settings: gain, cost, picture, needs, key and what the last flight's log says. */
 function renderInfo() {
   const tab = page, box = $('info-'+tab); if (!box || !profile) return;
-  const g = UI.groups[tab], ran = ranText(g.feature), key = g.key ? hotkeyText(profile[g.key], HOTKEYS[g.key].fallback) : '';
+  const g = UI.groups[tab], ran = featureRan(g.feature), key = g.key ? hotkeyText(profile[g.key], HOTKEYS[g.key].fallback) : '';
   const rows = [['You get',g.get],['It costs',g.cost],['Picture',g.picture],['Needs',g.needs],['Key in flight',key && escape(key)+` <button type="button" class="link-button" data-reveal="${g.key}">Change</button>`,true],['Last flight',ran && `<span class="${ran[1]}">${escape(ran[0])}</span>`,true]].filter(([,v]) => v);
   const html = rows.length > 1 ? `<dl>${rows.map(([k,v,raw]) => `<dt>${k}</dt><dd>${raw ? v : escape(v)}</dd>`).join('')}</dl>` : '';
   if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } box.hidden = !html;
 }
 /** What a feature did in the last flight, only from what its log says (FlightFeatures): [text, tone] or null. */
-function ranText(path) {
+function featureRan(path) {
   const r = path && !flight?.running && flight?.ran?.[path]; if (!r) return null;
   if (r.state === 'ran') return ['Ran last flight','good'];
   if (r.state === 'failed') return ['Did not start last flight','bad'];
-  return [path === 'engineOptimizations' || path === 'dlssImprovements' ? 'A part turned itself off last flight' : 'Turned itself off last flight','bad'];
+  return [path === 'engineOptimizations' || path === 'dlssImprovements' ? 'A part was off last flight' : 'Was off last flight','bad'];
 }
 /** Features that stopped or failed in the last flight: [{path, group, title, text}], until the pilot said it is fine. */
 function flightTrouble() {
   if (flight?.running || !flight?.ran) return [];
   let seen = null; try { seen = localStorage.getItem('flightTroubleSeen'); } catch { }
   if (seen && seen === flight.flight?.start) return [];
-  return Object.entries(flight.ran).filter(([,r]) => r.state !== 'ran').map(([path, r]) => ({path, group:UI.groupOf[path].group, title:r.state === 'failed' ? `${nameOf(path)} did not start` : path === 'binauralAudio' ? `${nameOf(path)} turned itself off` : `Part of ${nameOf(path)} turned itself off`, text:r.detail || ''}));
+  return Object.entries(flight.ran).filter(([,r]) => r.state !== 'ran').map(([path, r]) => ({path, group:UI.groupOf[path].group, title:r.state === 'failed' ? `${nameOf(path)} did not start` : ['engineOptimizations','dlssImprovements'].includes(path) ? `Part of ${nameOf(path)} was off` : `${nameOf(path)} was off`, text:r.detail || ''}));
 }
 
 // ---- Menus ---------------------------------------------------------------------------------------------------------
@@ -175,7 +175,7 @@ function picker(f) {
   b.addEventListener('click',() => {
     const menu = $('pickMenu'), lines = new Map(f.choices.map(c => [String(c[0]), c]));
     menu.setAttribute('aria-labelledby','label-'+path);
-    menu.innerHTML = [...select.options].map(o => { const c = lines.get(o.value), on = o.value === select.value;
+    menu.innerHTML = [...select.options].filter(o => !o.hidden || o.selected).map(o => { const c = lines.get(o.value), on = o.value === select.value;
       return `<button type="button" role="option" class="mi" data-value="${escape(o.value)}" aria-selected="${on}"${o.disabled ? ' disabled' : ''}>${on ? icon('check') : '<i></i>'}<span><b>${escape(o.textContent)}</b>${c?.[2] ? `<small>${escape(c[2])}</small>` : ''}</span>${c?.[3] ? `<em>${escape(c[3])}</em>` : ''}</button>`; }).join('');
     menu.onclick = e => { const item = e.target.closest('[data-value]'); if (!item) return; const value = item.dataset.value; closeMenu(true); if (select.value !== value) { select.value = value; select.dispatchEvent(new Event('change',{bubbles:true})); } };
     openMenu(b, menu);
@@ -339,8 +339,9 @@ const movedRows = new Map();
 function borrowRows(paths) {
   returnRows(); $('liveRows').replaceChildren();
   paths.forEach(path => { const e = $('setting-'+path); const mark = document.createComment(path); e.before(mark); movedRows.set(e, mark); $('liveRows').append(e); });
+  showReasons();
 }
-function returnRows() { movedRows.forEach((mark, e) => mark.replaceWith(e)); movedRows.clear(); }
+function returnRows() { if (!movedRows.size) return; movedRows.forEach((mark, e) => mark.replaceWith(e)); movedRows.clear(); showReasons(); }
 const LIVE_KEYS = ['diagnosticOverlayKey','colorModeKey','frameGenModeKey','engineToggleKey'];
 function renderLivePage() {
   if (page !== 'live' || !profile || !state) return;
@@ -405,7 +406,7 @@ function renderHomeRows() {
   if (profile.colorMode !== 'Off') lastColor = profile.colorMode;
   const notes = featureNotes(profile);
   HOME.flat().flatMap(([,ids]) => ids).forEach(id => {
-    const on = groupOn(id, profile), box = $('featureCheck-'+id), f = fieldOf(UI.groups[id].feature), need = on ? groupNeed(id, profile) : null, ran = on ? ranText(UI.groups[id].feature) : null;
+    const on = groupOn(id, profile), box = $('featureCheck-'+id), f = fieldOf(UI.groups[id].feature), need = on ? groupNeed(id, profile) : null, ran = on ? featureRan(UI.groups[id].feature) : null;
     const row = $('feature-'+id); row.hidden = groupHidden(id, profile); row.classList.toggle('on', on);
     box.checked = on; box.disabled = busy || (!on && Boolean(f?.condition && !f.condition(profile)));
     const summary = homeSummary(id, profile); $('featureSummary-'+id).textContent = summary; $('featureSummary-'+id).title = summary;
@@ -426,9 +427,10 @@ function renderDashboard() {
   const applied = state.updateNotInstalled && matchesApplied() ? 'DCS Control was updated. Launch DCS installs the new files; until then DCS runs the old ones.' : state.appliedDraft ? 'Launch DCS applies your changes.' : 'Launch DCS keeps the original files of DCS first, then applies these settings.';
   const sentence = {ready:state.foveaChanged || (runsWith(profile).endsWith('DCS as it is') ? 'No feature is on.' : 'DCS has your settings.'), running:stuck ? STUCK_WORDS[stuck][1] : [inDcs, liveMode() ? 'Settings marked Live change at once.' : ''].filter(Boolean).join(' '), changes:applied, invalid:'Correct the marked values before you launch.'}[mode];
   const p = state.dcsRunning && state.appliedDraft ? state.appliedDraft : profile, out = homeOutput(p, state);
-  if (page === 'home') $('pageTitle').textContent = headline;
+  const blocked = fix && (mode === 'ready' || mode === 'changes') ? items.find(c => c.group === 'fix') : null;
+  if (page === 'home') $('pageTitle').textContent = blocked ? 'Not ready' : headline;
   $('dashStatus').className = 'dash-status '+mode; const vram = mode !== 'running' && state.vramLine ? `<p class="dash-vram">${escape(state.vramLine)}</p>` : '';
-  const html = `<div class="dash-main"><p class="sub">${escape(sentence)}${out ? ` <span id="homeOutput">In the headset: up to ${out.fps} FPS at ${out.hz} Hz.</span>` : ''}</p>${vram}</div><div class="dash-side">`
+  const html = `<div class="dash-main"><p class="sub">${escape(blocked ? blocked.text ?? blocked.detail ?? sentence : sentence)}${out ? ` <span id="homeOutput">In the headset: up to ${out.fps} FPS at ${out.hz} Hz.</span>` : ''}</p>${vram}</div><div class="dash-side">`
     + (stuck ? `<button type="button" class="button secondary" data-end-dcs>${endDcsLabel()}</button>` : '')
     + (fix ? `<button type="button" class="link-button fix" data-open-page="checks">${fix} to fix</button>` : '') + (check ? `<button type="button" class="link-button check" data-open-page="checks">${check} to check</button>` : '')
     + (mode === 'running' && !stuck ? '<button type="button" class="link-button" data-open-page="live">Live settings</button>' : '')
@@ -448,7 +450,7 @@ const contentOf = name => name === state?.presets?.active ? profile : presetCont
 function renderPresetExtras() {
   const active = state?.presets?.active, opened = active && presetContents?.opened, changed = opened ? changesBetween(opened, profile) : [];
   $('presetSince').hidden = !changed.length;
-  $('presetSinceText').textContent = changed.length ? `${changed.length} changed since you opened it, saved in it: ${changed.map(c => c.name).join(', ')}` : '';
+  $('presetSinceText').textContent = changed.length ? `Changed since opened: ${changed.map(c => c.name).join(', ')}` : '';
   // Side by side: every setting in which the presets differ.
   const names = (state?.presets?.items ?? []).filter(contentOf); $('presetCompare').hidden = names.length < 2;
   if (names.length < 2) { $('presetTable').innerHTML = ''; return; }
@@ -510,7 +512,7 @@ const ACTIONS = {
   neuralreset:() => navigate('dlss5','resetNeural'), dlssfocus:() => navigate('dlss5','dlssFocusCard'), depthstatus:() => navigate('pupil','pupilBlock'), sofa:() => navigate('audio','setting-binauralHrtf'), audiostatus:() => navigate('audio','audioBlock'),
   detect:() => { navigate('dcs'); $('detectSetup').click(); }, sboys:() => navigate('dcs', $('sboysCard').hidden ? undefined : 'sboysCard'), addons:() => navigate('addons'), checks:() => { navigate('checks'); $('checkReadiness').click(); },
   detected:() => { navigate('help'); $('detectedCard').open = true; showBlock('detectedCard'); }, package:() => navigate('help','packageCard'), textreport:() => navigate('help','packageCard'), ran:() => navigate('flight','ranCard'), panelmsg:() => { $('messagesBlock').open = true; navigate('help','messagesBlock'); },
-  updates:() => navigate('help','updatesCard'), whatsnew:() => showWhatsNew(false), rollback:() => navigate('help','rollbackButton'), notices:() => navigate('help','updatesCard'), tour:() => openTour(), developer:() => navigate('help','developerToggle'), support:() => $('railSupport').click(), stock:() => navigate('stock')
+  updates:() => navigate('help','updatesCard'), whatsnew:() => showWhatsNew(false), rollback:() => navigate('help','rollbackButton'), notices:() => navigate('help','updatesCard'), tour:() => openTour(), developer:() => navigate('help','developerToggle'), support:() => $('railSupport').click(), stock:() => navigate('stock'), desktop:() => $('routeButton').click()
 };
 
 // ---- Help: every feature in one table --------------------------------------------------------------------------------

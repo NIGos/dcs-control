@@ -352,7 +352,8 @@ window.UI = (() => {
 
   /* What else can be done, for the search and the Help page. at: the place that holds it; run: its handler in app.js. */
   const actions = {
-    route: {name:'Headset', line:'What you fly with.', words:'headset route monitor sboys quest pimax steamvr virtual desktop optimizations only other headset varjo reverb bigscreen 2d'},
+    route: {name:'Headset', words:'route sboys quest pimax steamvr virtual desktop'},
+    desktop: {name:'Optimizations only', line:'Any headset or monitor. DCS keeps its own VR settings.', words:'monitor screen flat 2d desktop trackir other headset varjo reverb bigscreen vive index'},
     preset: {name:'Switch preset', words:'profile settings load'},
     launch: {name:'Launch DCS', line:'Applies the settings and starts DCS.', words:'start play fly'},
     apply: {name:'Apply only', line:'Writes the settings without starting DCS.', words:'apply without launching'},

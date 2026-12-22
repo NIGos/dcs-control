@@ -113,7 +113,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             try
             {
                 if (DcsRunning()) return Reply(id, new { running = true });
-                var sources = FlightSourcesNow();
+                var sources = FlightSourcesNow(); var engineOptions = _options ?? _inventory.OptionsPath;
                 var key = JsonData.Serialize(sources);
                 lock (_flightLock) if (_flightCache is { } hit && hit.Key == key && DateTime.UtcNow - hit.At < TimeSpan.FromSeconds(10)) return Reply(id, hit.Reply);
                 var (flight, ran) = await Task.Run(() =>
@@ -121,7 +121,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     var read = LastFlight.Read(sources);
                     // What each feature did, for its switch: only what the logs of this flight say (FlightFeatures).
                     return (read, read is null ? null : FlightFeatures.Read(read, Diagnostics.ReadQuadViewsLog(sources.QuadViewsLog),
-                        service.ReadAppliedProfile() is { } applied ? PupilShiftStatus.Read(applied.PupilShiftFolder, false) : null));
+                        service.ReadAppliedProfile() is { } applied ? PupilShiftStatus.Read(applied.PupilShiftFolder, false) : null,
+                        engineOptions is null ? null : EngineOptimizations.Read(engineOptions, null, false, EngineOptimizations.AppliedAt(service.Originals.ReadCurrent(), engineOptions))));
                 });
                 object reply = new { running = false, flight, ran };
                 lock (_flightLock) _flightCache = (key, DateTime.UtcNow, reply);
@@ -835,8 +836,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private ApplyPlan? _plan;
     private ReadinessReport? _readiness;
     private Dictionary<string, string>? _sboysHashes;
-    private string _status = "Ready. Launch DCS applies the profile shown here, then starts DCS.";
-    private string _report = "Review files lists what Launch DCS will write.";
+    private string _status = "Ready. Launch DCS applies these settings, then starts DCS.";
+    private string _report = "Files Launch DCS writes lists what Launch DCS will write.";
     public string StateRoot => service.StateRoot;
     public async Task<string> Handle(string json)
     {
@@ -1025,7 +1026,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // A damaged record: only DCS Control's own files went, and the page says what could not be put back.
                     if (damagedRecord) { _status = restored.Complete ? "Back to stock DCS: DCS Control's own files are removed. Check DCS's settings: the damaged record could not say what they were before." : "Back to stock DCS could not finish with the damaged record."; _report = string.Join("\n", restored.Conflicts); break; }
                     // Files left in place (changed since, or in a folder that is gone) are counted, not called restored (review 10).
-                    _status = !restored.Complete ? "Some original files could not be restored; they are still listed on the Stock DCS page."
+                    _status = !restored.Complete ? "Some original files could not be restored; they are still listed under Help."
                         : restored.LeftInPlace is { } leftInPlace ? "Back to stock DCS: " + leftInPlace + "."
                         : "Back to stock DCS: every file and setting DCS Control changed is back to its original. DCS runs as if the app had never been used.";
                     // A complete result can still say something (an OpenXR layer folder that could not be removed).
@@ -1228,12 +1229,12 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "presetContents":
                     {
                         // Read-only: what every preset holds, for the comparison, and the active one as it was when opened.
-                        var presets = Presets; var active = _presetHeld ? null : presets.Active; var keep = _profile.DeveloperOptions;
+                        var presets = Presets; var active = _presetHeld ? null : presets.Active; var developer = _profile.DeveloperOptions;
                         return Reply(id, await Task.Run(() =>
                         {
                             object? Content(string? path)
                             {
-                                try { return path is not null && File.Exists(path) ? JsonData.ProfileNode(service.LoadProfile(path, keepDeveloper: keep)) : null; }
+                                try { return path is not null && File.Exists(path) ? JsonData.ProfileNode(service.LoadProfile(path, keepDeveloper: developer)) : null; }
                                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or NotSupportedException or ArgumentException) { return null; }
                             }
                             return new { items = presets.List().Select(name => new { name, profile = Content(presets.PathOf(name)) }).ToArray(), opened = Content(active is null ? null : presets.OpenedPath(active)) };

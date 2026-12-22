@@ -200,7 +200,7 @@ public static class SetupDetection
             profile = profile with { FoveaSource = FoveaSource.Profile, FoveaWidth = current.FoveaWidth, FoveaHeight = current.FoveaHeight,
                 QuadFocusScale = current.QuadFocusScale, PeripheralScale = current.PeripheralScale, QuadEdgeBlend = current.QuadEdgeBlend };
             Set("foveaSource", "Focus area source", "Set here (kept: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight) + ")", sources.PimaxPlaySettings);
-            notes.Add("Pimax Play is set to Quad View " + kept.PresetName + ". This profile keeps the focus area set here; to follow Pimax Play, choose it as the focus area source on the Quad Views page.");
+            notes.Add("Pimax Play is set to Quad View " + kept.PresetName + ". This profile keeps the focus area set here; to follow Pimax Play, choose it as the focus area source under Quad Views.");
         }
         else if (profile.Runtime != RuntimeKind.VirtualDesktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { } quad)
         {
@@ -256,9 +256,9 @@ public static class SetupDetection
                 }
                 else notes.Add("DLSS 5 uses the saved copy of nvngx_dlssnr.dll (version " + saved.Version + ", from " + saved.OriginalPath + ").");
                 // A copy saved before the identity check (GitHub #56) is reported, not used silently.
-                if (NativeBinary.NeuralIdentityProblem(saved.Path) is { } identity) notes.Add("The saved DLSS 5 runtime cannot work. " + identity + " Select it on the DLSS page.");
+                if (NativeBinary.NeuralIdentityProblem(saved.Path) is { } identity) notes.Add("The saved DLSS 5 runtime cannot work. " + identity + " Select it under DLSS 5.");
             }
-            else notes.Add("No signed NVIDIA nvngx_dlssnr.dll 310.8 or 310.9 was found in Downloads, Documents or Desktop. Select it on the DLSS page; the app keeps a verified copy.");
+            else notes.Add("No signed NVIDIA nvngx_dlssnr.dll 310.8 or 310.9 was found in Downloads, Documents or Desktop. Select it under DLSS 5; the app keeps a verified copy.");
         }
 
         return new(profile, detected, notes, active);

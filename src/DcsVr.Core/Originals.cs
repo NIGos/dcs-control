@@ -83,7 +83,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     private string BaselinePath => System.IO.Path.Combine(Directory, "baseline.json");
     /// <summary>A copy of the record from its last good save: used when baseline.json is damaged or missing.</summary>
     private string PreviousPath => BaselinePath + ".prev";
-    public const string DamagedMessage = "DCS Control's record of the files it changed in DCS is damaged, so nothing was written. Press Back to stock DCS on the Stock DCS page: it removes DCS Control's own files and starts a new record.";
+    public const string DamagedMessage = "DCS Control's record of the files it changed in DCS is damaged, so nothing was written. Press Back to stock DCS under Help: it removes DCS Control's own files and starts a new record.";
     public const string NewerMessage = "DCS Control's record of the files it changed in DCS was written by a newer version. Install that version again to go back to stock DCS.";
     /// <summary>What conversions and restores did, appended (kept under 1 MB).</summary>
     public string LogPath => System.IO.Path.Combine(Directory, "originals.log");

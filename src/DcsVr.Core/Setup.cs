@@ -80,7 +80,7 @@ public static class Readiness
         if (profile.UsesBinauralAudio)
         {
             if (!profile.BinauralHrtf.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase) && Binaural.IsValidHrtfName(profile.BinauralHrtf) && !service.Hrtf.Contains(profile.BinauralHrtf))
-                Add("audio-hrtf-missing", CheckState.Warning, "3D headphone audio", $"Your HRTF profile \"{profile.BinauralHrtf}\" is missing, so the generic one is used. Import the SOFA file again on the Audio page, or choose Generic.");
+                Add("audio-hrtf-missing", CheckState.Warning, "3D headphone audio", $"Your ear profile \"{profile.BinauralHrtf}\" is missing, so the generic one is used. Import the SOFA file again under Sound, or choose Generic.");
             if (profile.UsesHeadPosePublish && !File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
                 Add("audio-head-pose", CheckState.Manual, "3D headphone audio", "Update head tracking between frames is not available in this version of DCS Control. Sounds follow DCS's own head position.");
             // Only about a DCS start that had it on (the applied profile's), never one from before it was turned on.
@@ -90,12 +90,12 @@ public static class Readiness
                 if (audio.State == "off" && audio.Reason is { } reason)
                     Add("audio-status", CheckState.Warning, "3D headphone audio", $"At the last DCS start it stayed off: {reason}. DCS's own sound played.");
                 if (audio.HrtfFallback is { } refused)
-                    Add("audio-hrtf-refused", CheckState.Warning, "3D headphone audio", $"At the last DCS start your HRTF profile{(refused == Binaural.ModulePersonalSet ? "" : $" \"{refused}\"")} could not be used ({audio.HrtfFallbackReason}), so the generic one played. Import the SOFA file again on the Audio page.");
+                    Add("audio-hrtf-refused", CheckState.Warning, "3D headphone audio", $"At the last DCS start your ear profile{(refused == Binaural.ModulePersonalSet ? "" : $" \"{refused}\"")} could not be used ({audio.HrtfFallbackReason}), so the generic one played. Import the SOFA file again under Sound.");
                 else if (audio.Backoffs > 0)
-                    Add("audio-backoff", CheckState.Manual, "3D headphone audio", $"At the last DCS start it rendered fewer sounds in 3D to stay within its CPU budget{(audio.MaxObjectsNow is { } n ? $" (down to {n})" : "")}. Raise CPU budget on the Audio page if your CPU has room, or lower Maximum 3D sounds.");
+                    Add("audio-backoff", CheckState.Manual, "3D headphone audio", $"At the last DCS start it rendered fewer sounds in 3D to stay within its CPU budget{(audio.MaxObjectsNow is { } n ? $" (down to {n})" : "")}. Raise CPU budget under Sound if your CPU has room, or lower Maximum 3D sounds.");
                 // Cockpit space's first CPU step: its early reflections went off (the tail stayed).
                 if (audio.CockpitSpace is { EarlyOffs: > 0 } space)
-                    Add("audio-space-early", CheckState.Manual, "Cockpit space", $"At the last DCS start Cockpit space left out its close reflections {(space.EarlyOffs == 1 ? "once" : space.EarlyOffs + " times")} to stay within the CPU budget. Raise CPU budget on the Audio page if your CPU has room, or choose Subtle.");
+                    Add("audio-space-early", CheckState.Manual, "Cockpit space", $"At the last DCS start Cockpit space left out its close reflections {(space.EarlyOffs == 1 ? "once" : space.EarlyOffs + " times")} to stay within the CPU budget. Raise CPU budget under Sound if your CPU has room, or choose Subtle.");
             }
         }
         // VectorXR: off for DCS, or kept for its head rotation with its settings read (VectorXr.Checks).
@@ -135,7 +135,7 @@ public static class Readiness
             missingVc.Length == 0 && currentVc ? "Required x64 C++ runtime libraries are present. Version: " + vcVersion : "Install Microsoft C++ x64 runtime 14.50 or newer. Missing libraries: " + string.Join(", ", missingVc), "vcredist");
         if (profile.FrameGen == FrameGeneration.Nvidia)
             Add("optical-flow-driver", NativeBinary.IsX64(Path.Combine(Environment.SystemDirectory, "nvofapi64.dll")) ? CheckState.Pass : CheckState.Error,
-                "NVIDIA optical-flow driver", "NVIDIA Optical Flow frame generation needs NVIDIA's optical-flow driver, part of the NVIDIA graphics driver for RTX cards. Update the NVIDIA driver, or choose FidelityFX on the Frame generation page: it runs on any graphics card.", "nvidia");
+                "NVIDIA optical-flow driver", "NVIDIA Optical Flow frame generation needs NVIDIA's optical-flow driver, part of the NVIDIA graphics driver for RTX cards. Update the NVIDIA driver, or choose FidelityFX under Frame generation: it runs on any graphics card.", "nvidia");
         // Frame generation and DLSS 5 on a card with 16 GB or less (VramAdvice): said plainly, with the lighter choice.
         if (VramAdvice.Check(profile, GpuInfo.DcsAdapter) is { } vram) checks.Add(vram);
         if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop)
@@ -205,7 +205,7 @@ public static class Readiness
         {
             var name = same && addon!.IsReShade ? GraphicsAddons.ReShade : dxgi.Name;
             var detail = profile.KeepOtherDxgi
-                ? $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {name} keeps working. If DCS misbehaves with both, turn off Keep existing dxgi.dll on the DLSS page."
+                ? $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {name} keeps working. If DCS misbehaves with both, turn off Keep existing dxgi.dll under DLSS 5."
                 : $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and sets it aside while this profile is applied: {name} is off in DCS until Back to stock DCS puts it back.";
             // Kept working, its effects may still cover only part of the image: the add-on's note, said once here.
             if (same && profile.KeepOtherDxgi) detail += " " + GraphicsAddons.EffectsNote;
