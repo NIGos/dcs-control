@@ -916,6 +916,36 @@ void Warp() {
   const uint64_t c2 = audit(32);
   Check(c2 >= 1, "ccull: and so is one that only the second view of the pair reads");
   Check(!c0 && c1 >= 1, "ccull: a vertex buffer rewritten in place is found, an unchanged one is not");
+  // Every patch in use has its turn: whichever buffer is written, it is found within the bound Audit states.
+  {
+    uint64_t used = 0;
+    for (Entry& x : g_pool.e) {
+      x.hash[0] = x.hash[1] = 0;
+      used += x.state == Entry::kReady && x.seen + 1 >= g_seq;
+    }
+    g_acc = Acc{};
+    const uint64_t bound = 2 * used + 1;  // re-reads; one may be under way at the write
+    const auto turns = [&] {  // how many until a change is found
+      const uint64_t n0 = g_acc.audits, c = g_acc.auditChanged;
+      for (int i = 0; i < 4000 && g_acc.audits < n0 + bound && g_acc.auditChanged == c; ++i) g_auTick = 0, r.Frame(), WorkerHash();
+      return g_acc.auditChanged != c ? g_acc.audits - n0 : ~0ull;
+    };
+    bool quiet = turns() == ~0ull && g_acc.audits >= bound;
+    uint64_t worst = 0;
+    int written = 0, missed = 0;
+    for (const Patch& p : r.patches)
+      for (int k = 0; k < 2; ++k) {
+        const auto it = std::find_if(g_pool.e.begin(), g_pool.e.end(), [&](const Entry& x) { return x.key == Key{p.ib, p.srv[0], p.srv[1]}; });
+        if (it == g_pool.e.end() || it->state != Entry::kReady || it->seen + 1 < g_seq) continue;
+        z[0] = static_cast<float>(100 + written++);
+        r.c->UpdateSubresource(p.vb[k], 0, &box, z, 0, 0);
+        const uint64_t n = turns();
+        n == ~0ull ? void(++missed) : void(worst = std::max(worst, n));
+      }
+    printf("     (%llu patches in use: %d writes, %d not found, the slowest after %llu re-reads of %llu)\n", static_cast<unsigned long long>(used), written, missed,
+           static_cast<unsigned long long>(worst), static_cast<unsigned long long>(bound));
+    Check(quiet && used >= 2 && written == static_cast<int>(2 * used) && !missed, "ccull: every patch in use has its turn: a write to any of their buffers is found within two rounds");
+  }
 
   Uninstall();
   r.tableClean = true;
