@@ -1128,19 +1128,19 @@ void Twice() {
       {"empty items skip: an item left out whose texture the next one uses: another binding", "another command, binding or constant",
        [] { g_inside = [](int i) { if (i == 7 || i == 9) tholdtest::g_srv[0] = &tholdtest::g_srv[i == 7 ? 1 : 2]; }; }},
       {"empty items skip: a drawn item with another argument", "another command, binding or constant",
-       [] { g_inside = [](int i) { if (i == 6) tholdtest::g_drawArg = g_calls.size(); }; }},
+       [] { g_inside = [](int i) { if (i == 6) tholdtest::g_drawArg = g_call->leave ? 1 : 2; }; }},
       {"empty items skip: an item left out whose draw reads another place than it was judged by", "first=the places of an item left out", [] { g_elsewhere = 7; }},
       {"empty items skip: an item left out of whose draws one is not seen", "first=the places of an item left out", [] { g_elsewhere = 100 + 7; }},
       {"empty items skip: an item left out whose draws read its places in another argument buffer", "first=the places of an item left out", [] { g_otherBuf = 7; }},
       {"empty items skip: another number of passes of items that are not seen", "first=another number of passes by items of other classes",
-       [] { g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10); }, g_tail = [] { Unseen(9); if (g_calls.size() < kN) Unseen(9); }; }},
+       [] { g_inside = [](int i) { rig::g.ctx->OMSetDepthStencilState(nullptr, static_cast<UINT>(i) + 10); }, g_tail = [] { Unseen(9); if (g_call->leave) Unseen(9); }; }},
       {"empty items skip: another list the second time", "another command, binding or constant",
-       [] { g_before = [](int i) { if (i == 0 && !g_calls.empty()) tslots::ItemHook<1>(g_it[1].mat, g_it[1].item, g_ctxObj, nullptr); }; }},
+       [] { g_before = [](int i) { if (i == 0 && !g_call->leave) tslots::ItemHook<1>(g_it[1].mat, g_it[1].item, g_ctxObj, nullptr); }; }},
       {"empty items skip: a pass the check cannot read", "could not read everything", [] { U(tholdtest::g_ps + 0x60, 1); }},
       {"empty items skip: another state at the end", "another state at the end",
        [] {
          g_perCall = kN - 1;  // no late call
-         tslots::g_terrOrig = [](void* a, int b, void* c, uint32_t d) { rig::g.ctx->OMSetDepthStencilState(nullptr, 0), DcsTerr(a, b, c, d), rig::g.ctx->OMSetDepthStencilState(nullptr, g_calls.size() < kN ? 1u : 2u); };
+         tslots::g_terrOrig = [](void* a, int b, void* c, uint32_t d) { rig::g.ctx->OMSetDepthStencilState(nullptr, 0), DcsTerr(a, b, c, d), rig::g.ctx->OMSetDepthStencilState(nullptr, g_call->leave ? 1u : 2u); };
        }},
   };
   for (const Case& c : cases) {
@@ -1190,8 +1190,6 @@ void Twice() {
   if (g_dead.load()) printf("   %s\n", g_lines.empty() ? "" : g_lines.back().c_str());
   CheckOnce([] { g_checkRound = -1, Up(bBlk, 3 * 20, g_blocks.data(), 20); });
   Check(!g_dead.load() && g_calls.size() == 2 * kN && Say1("control phase=1 round=-1") && !Say1("not made"), "empty items skip: the control needs no proof");
-  CheckOnce([] { g_checkRound = -1, g_inside = [](int i) { if (i == 6) tholdtest::g_drawArg = g_calls.size(); }; });
-  Check(g_dead.load() && Say1("KILLED: the check cannot judge") && !Say1("KILLED: the check: "), "empty items skip: a control that differs ends it without a verdict");
   // the depth alone differs: an item left out writes the stencil
   CheckOnce([] { g_inside = [](int i) { if (i == 7) rig::g.ctx->ClearDepthStencilView(g_dsv, D3D11_CLEAR_STENCIL, 1, 9); }; });
   Check(g_dead.load() && Say1("another image"), "empty items skip: the stencil is part of the image");
@@ -2152,6 +2150,194 @@ void OutOfTime() {
   Check(g_phase.load() == kLvToRun && g_checkFull.load() && !g_dead.load(), "empty items lever: a check that compared calls in all four rounds is a first check");
   LvEnd();
 }
+// DCS streams while a check runs (round 20261222-1052: one view of one of 925 items was another one in the second making, and the lever ended after 6 s).
+int g_making = 0;             // of the render call that runs, from 0
+int g_callNow = 0;            // of the frame
+std::function<void()> g_mk;   // before each making
+bool LeavesOut() { return g_call && g_call->leave; }
+void Moving() {
+  ID3D11Texture2D* tx[3] = {};
+  ID3D11ShaderResourceView* sv[3] = {};
+  bool ok = true;
+  for (int i = 0; i < 3; ++i) {
+    const D3D11_TEXTURE2D_DESC d{64u << 2 * i, 64u << 2 * i, 7u + 2 * i, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    ok = ok && SUCCEEDED(rig::g.dev->CreateTexture2D(&d, nullptr, &tx[i])) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(tx[i], nullptr, &sv[i]));
+  }
+  Check(ok, "empty items lever: textures for the test");
+  if (!ok) return;
+  int now = 0;           // which of the three item 6 (25 in the second call) has
+  float word = 0;        // a constant of it
+  bool fault = false;    // the lever's: with an item left out before it, item 8 is drawn with another constant
+  auto start = [&](int phase = kCheck) {
+    LvBuild();
+    UpObjs({3, 49}), LearnTypes();
+    g_perCall = kN / 2;
+    g_next = NewList(90);
+    LvFrame();
+    if (phase == kCheck) Unchecked();
+    g_phase = phase, g_started = false;
+    now = 0, word = 0, fault = false, g_mk = {}, g_making = -1;
+    g_inside = [&](int i) {
+      ID3D11ShaderResourceView* v = sv[i % 20 == 6 ? now : 0];
+      tholdtest::g_srv[0] = v, rig::g.ctx->PSSetShaderResources(3, 1, &v);
+      tholdtest::g_cbv[3] = i % 20 == 6 ? word : 0, tholdtest::g_cbv[5] = fault && i == 8 && LeavesOut() ? 1.0f : 0.0f;
+    };
+    tslots::g_terrOrig = [](void* a, int b, void* c, uint32_t d) {
+      ++g_making;
+      if (g_mk) g_mk();
+      DcsTerr(a, b, c, d);
+    };
+  };
+  auto frame = [&] {
+    const uint64_t was = g_acc.skipped + g_acc.late;
+    const float zero[4] = {};
+    rig::g.ctx->ClearRenderTargetView(rig::g.rtv[0], zero);
+    NextFrame();
+    for (g_callNow = 0; g_callNow < 2; ++g_callNow) g_making = -1, Chain(), Terr();
+    return g_acc.skipped + g_acc.late - was;
+  };
+  auto run = [&](int most = 1200) {
+    for (int n = 0; n < most && (g_phase.load() == kCheck || g_phase.load() == kCheck2) && !g_dead.load(); ++n) frame();
+    return g_phase.load() == kLvToRun && !g_dead.load();
+  };
+  auto used = [&] {  // items left out in a frame of the run
+    g_phase = kLvRun, g_mk = {}, g_acc = Acc{};
+    return frame();
+  };
+  auto lines = [](const char* part) { return static_cast<int>(std::count_if(g_lines.begin(), g_lines.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; })); };
+  auto show = [&](bool good) {
+    if (good) return;
+    printf("   phase %d round %d dead %d\n", g_phase.load(), g_checkRound, g_dead.load() ? 1 : 0);
+    for (size_t i = g_lines.size() > 14 ? g_lines.size() - 14 : 0; i < g_lines.size(); ++i) printf("   %s\n", g_lines[i].c_str());
+  };
+  auto verdict = [&](bool good, const char* what) { Check(good, what), show(good); };
+  start();
+  bool good = run() && !lines("not judged");
+  const uint64_t whole = used();
+  verdict(good && whole >= 18, "empty items lever: the stand-in with textures passes its check when nothing streams");
+  // a finished load taken over between the makings: once, wherever it falls, and it is asked again
+  for (int at = 1; at <= 4; ++at) {
+    start();
+    uint64_t in = 0;  // the frame of it
+    g_mk = [&] {
+      if (g_checkRound != 2 || g_callNow) return;
+      if (g_making == 1 && !in) now = (now + 1) % 3, in = g_frame;
+      else if (g_making == at && in == g_frame) now = 2;
+    };
+    good = run() && lines("not judged phase=1 round=2 call=0") == 1 && Say1("srv.PS.t3") && Say1("64x64 mips=7") && Say1("256x256 mips=9") && Say1("rounds=4 made=8 ") && Say1("not_judged=1 calls_not_used=0");
+    good = used() == whole && good;
+    verdict(good, at == 1 ? "empty items lever: a texture DCS's streaming exchanges between the two makings is no verdict: the call is asked again, and passes" : "empty items lever: ... wherever in the makings a second one falls");
+  }
+  {  // again and again, for 12 tries
+    start();
+    int n = 0;
+    g_mk = [&] { if (g_checkRound == 0 && g_callNow == 0 && g_making == 1 && n < 12) now = (now + 1) % 3, ++n; };
+    good = run() && lines("not judged phase=1 round=0 call=0") == 12 && Say1("not_judged=12 calls_not_used=0");
+    verdict(used() == whole && good, "empty items lever: ... 12 times one after the other as well");
+  }
+  {  // always: the bound
+    start();
+    g_mk = [&] { if (g_checkRound >= 0 && g_callNow == 0) now = (now + 1) % 3; };
+    good = run() && lines("not judged phase=1 round=0 call=0") == 16 && lines("is not used with this list") == 1 && Say1("made=4 ") && Say1("calls_not_used=1") && lines("check phase=1 round=0 call=0 ") == 0;
+    const uint64_t rest = used();
+    verdict(good && rest && rest < whole && g_acc.unchecked == 1, "empty items lever: a call for which DCS never stands still is given up after 16 tries, does not count as compared, and is DCS's; the other one is used");
+  }
+  {  // a constant
+    start();
+    bool done = false;
+    g_mk = [&] { if (!done && g_checkRound == 1 && g_making == 1) word = 5, done = true; };
+    good = run() && lines("not judged phase=1 round=1") == 1 && Say1("at=constants.VS.b0[3] in order: left_out 00000000; dcs 40a00000; dcs 40a00000; left_out 40a00000; dcs 40a00000");
+    verdict(used() == whole && good, "empty items lever: a constant DCS changes between the makings is no verdict, and the log has it from each making");
+  }
+  // the control
+  {
+    start();
+    bool done = false;
+    g_mk = [&] { if (!done && g_checkRound < 0 && g_making == 1) now = (now + 1) % 3, done = true; };
+    good = run() && lines("not judged phase=1 round=-1") == 1 && !Say1("KILLED") && Say1("made=8 ");
+    verdict(used() == whole && good, "empty items lever: DCS's own call made twice that differs once is made twice again");
+    start();
+    g_mk = [&] { if (g_checkRound < 0 && g_callNow == 0) now = (now + 1) % 3; };
+    good = run() && lines("not judged phase=1 round=-1") == 16 && !Say1("KILLED") && Say1("made=4 ") && Say1("calls_not_used=1");
+    const uint64_t rest = used();
+    g_next = NewList(91), LvFrame(), g_perCall = kN / 2;
+    g_checkRounds = 1, g_phase = kCheck2, g_started = false, g_lines.clear(), g_mk = {};
+    good = run() && good && Say1("check done phase=5 calls=2 rounds=1 made=2 ");
+    verdict(rest && rest < whole && used() == whole && good, "empty items lever: a control that always differs takes its call out of this list, not the lever; the next list asks it again, with DCS's own two calls beside it");
+  }
+  // the lever's own fault
+  {
+    start(), fault = true;
+    run();
+    verdict(g_dead.load() && Say1("KILLED: the check: another command, binding or constant") && lines("check phase=1") == 1 && !lines("not judged"), "empty items lever: a fault of the lever ends it at the first check");
+    start(), fault = true;
+    bool done = false;
+    g_mk = [&] { if (!done && g_checkRound == 0 && g_making == 3) now = (now + 1) % 3, done = true; };
+    run();
+    verdict(g_dead.load() && Say1("KILLED: the check: another command, binding or constant") && lines("not judged") == 2 && lines("check phase=1") >= 1, "empty items lever: ... and when a texture was exchanged beside it, with the next making");
+    start(), fault = true;
+    done = false;
+    g_mk = [&] { if (!done && g_checkRound == 0 && g_making == 1) now = (now + 1) % 3, done = true; };
+    run();
+    verdict(g_dead.load() && Say1("KILLED: the check: another command, binding or constant") && !lines("not judged"), "empty items lever: ... at once when DCS's own two calls around it are equal");
+    start(), fault = true;
+    g_mk = [&] { if (g_checkRound >= 0 && g_callNow == 0) now = (now + 1) % 3; };
+    good = run();
+    const uint64_t rest = used();
+    verdict(good && rest && rest < whole && Say1("is not used with this list"), "empty items lever: ... and where DCS never stands still it stays out of the picture: nothing is left out there");
+    // an item called empty that draws: another image, with a texture exchanged in the same makings
+    start();
+    done = false;
+    g_mk = [&] { if (!done && g_checkRound == 0 && g_making == 1) now = (now + 1) % 3, done = true; };
+    g_inst[1] = true;
+    run();
+    g_inst[1] = false;
+    verdict(g_dead.load() && Say1("KILLED: the check: another image"), "empty items lever: ... another image as well");
+  }
+  // targets that cannot be compared: a call the list is not used in
+  {
+    start();
+    g_mk = {};
+    for (int n = 0; n < 1200 && g_phase.load() == kCheck && !g_dead.load(); ++n) {
+      NextFrame();
+      rig::g.ctx->OMSetRenderTargets(0, nullptr, nullptr), g_callNow = 0, Chain(), Terr();
+      rig::g.ctx->OMSetRenderTargets(1, &rig::g.rtv[0], g_dsv), g_callNow = 1, Chain(), Terr();
+    }
+    good = g_phase.load() == kLvToRun && !g_dead.load() && Say1("its targets cannot be compared") && Say1("made=4 ");
+    const uint64_t rest = used();
+    verdict(good && rest && rest < whole, "empty items lever: a call whose targets cannot be compared is DCS's; the lever stays");
+  }
+  // DCS passes over the item that was read as drawn for certain, because it was unloaded in between
+  for (const bool byDcs : {true, false}) {
+    start();
+    run();
+    g_phase = kLvRun, g_mk = {}, g_acc = Acc{};
+    static bool unload;
+    unload = byDcs;
+    g_tail = [] {
+      if (g_callNow) return;
+      if (unload) g_itSeen[0xa0] = 0;
+      Unseen(9);
+    };
+    frame();
+    const bool cut = g_acc.cut == 1;
+    g_tail = {}, g_acc = Acc{};
+    const uint64_t rest = frame();
+    verdict(cut && (byDcs ? !g_dead.load() && Say1("cut by DCS") && rest && rest < whole : g_dead.load() && Say1("(cut)")),
+            byDcs ? "empty items lever: an item unloaded between its reading and DCS's test takes its call out for the session, not the lever" : "empty items lever: ... and one that DCS passes over without that is the end, as before");
+  }
+  // the measurement ends when the bound is reached
+  LvEnd();
+  CheckOnce([] { g_checkRound = -1, g_inside = [](int i) { if (i == 6) tholdtest::g_drawArg = g_calls.size(); }; });
+  const bool alive = !g_dead.load() && Say1("not judged phase=1 round=-1");
+  for (int i = 0; i < 600 && !g_dead.load(); ++i) g_calls.clear(), NextFrame(), Chain(), Terr();
+  verdict(alive && g_dead.load() && lines("not judged phase=1 round=-1") == 16 && Say1("KILLED: the check cannot judge") && !Say1("KILLED: the check: "), "empty items skip: a control that differs every time ends the measurement without a verdict");
+  LvEnd();
+  ID3D11ShaderResourceView* none = nullptr;
+  rig::g.ctx->PSSetShaderResources(3, 1, &none);
+  for (int i = 0; i < 3; ++i) sv[i]->Release(), tx[i]->Release();
+  g_mk = {}, g_inside = {}, tslots::g_terrOrig = &DcsTerr;
+}
 void WayAhead() {
   LvBuild();
   UpObjs({0});
@@ -2416,7 +2602,7 @@ void FlightRound() {
   const bool ok = BirdBufs();
   Check(ok, "empty items guard: the birds' buffers for the test");
   if (ok) Birds();
-  Unprovable(), OutOfTime(), WayAhead(), Streams(), LowerIsAnew(), DarkWord();
+  Unprovable(), OutOfTime(), Moving(), WayAhead(), Streams(), LowerIsAnew(), DarkWord();
   BirdFree();
 }
 

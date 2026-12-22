@@ -13,9 +13,11 @@
 //   again    recorded anew when most chains are refused because the camera left the cells (or blocks the proof did not know came) and the camera has
 //            stood still for 3 s, at most every 20 s; after a mission event (F10, restart) and after the guard's end, once the scene has stood 20 s.
 //            "zoom" refusals stand aside and are named in the log by call (pass, shading), not recorded again.
-// Ended for the session (KILLED in the log): a count other than 0 or another bucket read back, a read-back lost, a check difference (also other slots
-// or a moved late item at a call's end), an unseen class applied behind an item left out (cut), a read fault, a texture request failure, StreamDedupe
+// Ended for the session (KILLED in the log): a count other than 0 or another bucket read back, a read-back lost, a check difference while DCS's own
+// calls beside it are equal (also other slots or a moved late item at a call's end), an unseen class applied behind an item left out (cut) though all that the reading rested on still stands, a read fault, a texture request failure, StreamDedupe
 // off, a vtable slot taken by another part.
+// Not ended: a call that differs while DCS's own calls differ too (it streams textures all the time): asked again, 16 times at most, then DCS's for this list; one whose targets or
+//            commands cannot be read: the same at once. A cut because DCS unloaded the item in between: that call is DCS's for the session.
 // Not ended: a check that ran out of time (45 s, the control 15 s). It compared nothing that differed; its list goes, nothing is left out, and another
 //            one is made after 20 s, then 40, up to 160 s until a check comes through ("check given up" in the log).
 // Recordings nothing can be proven from are left out of a list one by one and named with the reason (empty_item_proof.h MakeList); their chains are DCS's

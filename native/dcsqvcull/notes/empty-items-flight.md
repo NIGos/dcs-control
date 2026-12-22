@@ -310,3 +310,47 @@ the next recordings (`no_room`).
 
 **Tests.** `QV_EOR_ONLY` 120 -> 126 checks, `QV_EMPTYSKIP_ONLY` 625 -> 637, `QV_ESKIP_ONLY` unchanged, 0 failures. The flying situation against the old code:
 no chain recorded in any of four frame patterns; items left out in 0 of 600 frames with a block streamed in each. Now: every chain with blocks, 600 of 600.
+
+## 11. The first check in a flown cockpit (round 20261222-1052) and what was changed (2026-12-22)
+
+**Seen:** recorded in 1.8 s, first list 7 s after the lever went on, at 297 m/s. 40 control calls and 69 checked calls had no difference but one: the call of the first
+G-buffer view, third round, 925 items, 312 left out. One item drawn in both makings had another view at PS t0; its commands were as many, the image, the
+order and the state at the end were equal. The same call had passed in both rounds before. The lever ended for the session.
+
+**Cause: DCS's texture streaming fits everything seen; the log does not prove it.** DCS's view getter (`0x47c60`) takes over a finished load of a texture
+when an item asks for the view (`0x49ca0`), and loads finish on threads of their own: whichever making comes first after that binds the new view.
+The lever writes to no texture. It refuses an item with a finished load, and asks for the textures of an item left out as DCS's own call does. A fault of the lever would come
+back with the same list, call and camera path; two rounds had passed. In flight the streaming ran in 34-42 windows of a second (`prefetch:` lines). The log had no address, size or mips; the new lines have.
+
+**The check now** (`Check` in `empty_item_skip.h`):
+
+- With items left out, then DCS's, as before. Equal in everything: through. So a call that passes, passes the same comparison as before, at the same price.
+- Not equal: three makings more in the same frame, DCS's, with items left out, DCS's. The first two each start from what a call of DCS's left behind. DCS's two equal and the
+  one between them not: the end, as before. Anything else is no verdict; the call is asked again two steps later, beside the others.
+- The very first making is kept because it alone starts from what the frame really had. Against DCS's, A B A by itself would not see an item that leans on
+  a state left from before the call.
+- The control's difference is asked again as well.
+- **16 tries.** One of 69 checked calls differed, one of about 9 of the G-buffer. If six in ten did, 16 in a row happen once in 3,500. A call that never stands still costs about 2 s at 60 frames/s.
+  Then nothing is left out in this call with this list, it does not count as compared (also not from earlier rounds), and the next list asks it again. The other calls are used: each has its own verdict.
+- The views bound in a check are held until it is judged, so none gets the address of an old one, and size and mips can be read.
+
+**Also looked at, for what else streaming could end:**
+
+- Targets that cannot be compared, or commands of DCS's own call that cannot be read: that call is DCS's for the list. They ended the session.
+- `cut`: the item behind the one left out is read as drawn for certain, and DCS passes over it. If what that reading rested on has changed since (an item or a type
+  unloaded), that call is DCS's for the session (`cut by DCS`); if not, it is the end as before. Whether DCS unloads during its loop is not known; no flight had a cut.
+- Unchanged, still the end: a count or another bucket read back under an item left out, a lost read-back, a read fault, a failed texture request. DCS's own code reads the same objects at the same place.
+- `TerrainHold` shares only the recorder, not the check; it judges nothing on its own there.
+
+**Lines to read:** `not judged ...` (two lines: what differed, and what DCS's own two calls and the second making with items left out say), `differs call= item= at=srv.PS.t0 in order: left_out <view>(texture <address> WxH mips= ...); dcs ...`,
+`call=N ... is not used with this list`, `check done ... not_judged= calls_not_used=`. **Streaming is confirmed** when `dcs against dcs` has diff > 0, or when the order is old, new, new, new, new with
+another size or number of mips. Against it speaks `left_out` always one view and `dcs` always another: that is the end, with the lines beside it.
+
+**Where the items of that flight stand** (both whole rounds of the check, 8 G-buffer calls, 6,015 items): 35 % left out, 19 % not proven (`kPlace`), 1.5 % in front of a class not seen, 45 % of classes the
+lever does not judge. Over all calls 1,630 of 4,490 items a round. Not cheap to gain: the not proven ones need the view part, which stops at 100 m of path (the path was 4,460 m). Chain 4 (three calls, "zoom" each time) draws nothing in the recordings, so
+its camera and places are in no list; it had 18 and 4 items when it was measured.
+
+**Not covered:** a difference that is only ever in the very first making never ends the lever; the call stays unused. In a call that DCS never lets stand still a fault of the lever is not found, and nothing is left out there. A
+view that changes and changes back within the makings would look like the lever's.
+
+**Tests.** `QV_EMPTYSKIP_ONLY` 637 -> 674 checks. On the code before, 15 of the new ones fail.

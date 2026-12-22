@@ -29,14 +29,17 @@
 // in the block table or in its instances, until the proof's own test of its new content says it can fill no proven place; a table written to or exchanged, another recording's list; another producer of the chain of a shape, a list or an
 // object type the proof does not cover. Then every item is DCS's.
 // Off at once, for the session: a mission event, StreamDedupe off, the guard's end, EmptyOracle off or a lever beside it, a fault, a count other than 0
-// read back under an item left out (every place, one frame in 8 without a fixed step), one difference in the check. A place whose type in DCS's table is
+// read back under an item left out (every place, one frame in 8 without a fixed step), one difference in the check while DCS's own calls beside it are equal (Check). A place whose type in DCS's table is
 // not the one of its first look is DCS's. Off with the key or the kill switch; the key starts it again from the first check.
 //
-// First the control: each terrain call there is (by pass, shading and number; one a frame) made twice as DCS does it. If those two differ, a difference says nothing: the end, and no verdict.
+// First the control: each terrain call there is (by pass, shading and number; one a frame) made twice as DCS does it. If those two differ, a difference says nothing: made again in a later
+// frame, 16 times at most (DCS streams textures meanwhile); then no verdict: the measurement ends, the lever leaves nothing out in that call.
 // The check, before the first block and after the last, at most 45 s: each terrain call there is, in 4 rounds, is made twice in its frame into the same targets, first with
 // items left out, then as DCS does it (the frame keeps the second). Equal to the bit: every command, binding, constant and argument of every item
 // drawn in both, all colour targets and the depth with stencil, and the state at the end (shaders, blend, depth, raster, input assembler). Of items of
 // classes not seen here: how many passes they applied, the images and the state at the end.
+// Not equal: the call is made three times more in the same frame, DCS's, with items left out, DCS's. Those of DCS equal and the one between them not: the end. Else no
+// verdict ("not judged" in the log, with what differed): again in a later frame, 16 times at most.
 // Texture, constant and sampler slots that differ at the end are counted: a later pass binds all it reads. Not seen by it: what an item left out
 // in one call does to the next call; there the second making stands in, which starts from the first one's leftovers.
 //
@@ -63,6 +66,10 @@ constexpr double kBlockSec = 4.0, kSettleSec = 0.5;
 constexpr int kRounds = 4, kCheckEvery = 7;  // each call in 4 rounds, one a frame, 7 frames apart: the cascades are not all drawn in every frame
 constexpr uint64_t kAbsent = 30;  // a call that no frame had for so long belongs to no round: the rare 30th of a frame
 constexpr int kTries = 10;  // a call of a judged pass whose chain the list may not be used for is asked again so often in a round (a block is judged within a second)
+// A call that differs is made again in a later frame while DCS's own calls differ too. How often: in round 20261222-1052 (300 m/s at 300 m) one of 69 calls
+// checked differed, one of 9 of the G-buffer, which binds the most textures. Even were it six in ten, 16 tries all fail once in 3,500 calls; a call that never stands
+// still costs 16 x 2 steps (2 s at 60 frames/s), beside the others.
+constexpr int kUnsettled = 16;
 constexpr double kControlSec = 15, kCheckSec = 45;  // a check that takes longer ends the start: the second look comes 70 s after the key
 inline bool BlockOn(int b) { return b >= kNoise && ((b - kNoise) % 4 == 0 || (b - kNoise) % 4 == 3); }
 
@@ -160,6 +167,7 @@ struct Walk {
   int shading = 0;
   uint32_t levels = 0;         // of the items this run of the loop draws, a bit each (item +0x24)
   size_t group = 0, next = 0;  // the first record not passed yet
+  const uint8_t* sure = nullptr;  // the item behind the one left out last that was read as drawn for certain
 };
 // DCS runs its loop once for each entry of the renderable's list of levels, with that level's bit, or once for all levels when there is none
 // (0x12e3e0; read as terrain_count.h does). False: several runs, which one walk of the list cannot follow, or not read.
@@ -227,7 +235,7 @@ bool SeenBehind(Walk& w, const void* item, const void* ctx, const Pass& p) {
         const Fate f = FateOf(static_cast<const uint8_t*>(it), mat, vt, w, p);
         if (f == kOver) continue;
         if (vt != g_env.vtInst && vt != g_env.vtMat) return false;
-        if (f == kDraws) return true;
+        if (f == kDraws) return w.sure = static_cast<const uint8_t*>(it), true;
       }
     }
   }
@@ -416,6 +424,7 @@ struct Call {
   int learnPass = 0;    // ... and the pass is read: 1, -1 not read
 };
 Call* g_call = nullptr;
+bool g_cutByDcs = false;  // the call that runs was cut by DCS (Applied)
 thold::Shot* g_shot = nullptr;
 Acc g_acc;
 int g_block = -1;
@@ -444,6 +453,11 @@ struct Site {
   bool control = false;      // DCS's own call made twice was equal: without that a difference says nothing, and it is not checked
   bool compared = false;     // checked with items left out: only then may a block leave some out in it
   bool comparedView = false;  // ... and with the list's view part in use: only then may that be used in it
+  int unsettled = 0;          // of this check, one after the other: makings that differed where DCS's own calls differed too, or that did not differ again (kUnsettled)
+  uint64_t again = 0;         // ... it is not made again before this frame: the others are not kept waiting, and a burst of finished loads goes by
+  bool out = false;           // this list is not used in it: it could not be judged
+  bool shaky = false;         // ... already in the control: a later check may judge it, each verdict has DCS's own call twice in its frame
+  bool barred = false;        // not used in it again in this session (Applied)
   uint64_t zoom = 0;         // the lever: calls of it whose chain was refused for "zoom" (the log names them)
 };
 constexpr int kSites = 64;
@@ -470,6 +484,7 @@ const char* g_whyNot = "";             // why the list may not be used for this 
 uint64_t g_listsAt = 0;                // the guard's count of block lists when the chain started
 int g_checkRound = 0, g_checkCalls = 0;
 uint64_t g_checkFrame = 0, g_checkLeft = 0, g_checkMade = 0, g_checkTokens = 0;
+uint64_t g_checkAgain = 0;             // of this check: makings that were not judged
 bool g_checkThis = false;
 ID3D11DeviceContext* g_ctx = nullptr;  // DCS's, seen at its last chain
 std::atomic<bool> g_started{false};    // the phase has begun on the render thread
@@ -757,9 +772,18 @@ bool SamePlaces(const thold::Frame& f, const thold::Shot& s, const Seen& left, c
   }
   return n == left.places;
 }
+struct At {  // where two makings of a call differ: the item, and its command or its constant buffer (by number in the item)
+  size_t item;
+  bool cb;
+  uint32_t k;
+};
 struct Diff {
   uint64_t both = 0, left = 0, moved = 0, tokens = 0, cbytes = 0, diff = 0, blind = 0, order = 0;
   std::string first;
+  std::vector<At> at;  // the first few
+  void Mark(size_t item, bool cb, uint32_t k) {
+    if (at.size() < 3) at.push_back({item, cb, k});
+  }
   void Note(const std::string& s) {
     if (first.empty()) first = s;
   }
@@ -793,14 +817,14 @@ Diff CompareCalls(const thold::Frame& fa, const std::vector<Seen>& a, const thol
     for (uint32_t k = 0; same && k < x.nTok; ++k) {
       const thold::Tok &p = fa.tok[x.tok + k], &q = fb.tok[y.tok + k];
       ++d.tokens;
-      if (p.tag != q.tag || p.v != q.v) same = false, d.Note(thold::TokName(p.tag));
+      if (p.tag != q.tag || p.v != q.v) same = false, d.Note(thold::TokName(p.tag)), d.Mark(i, false, k);
     }
     d.moved += b[i].moved;
     for (uint32_t k = 0; same && !b[i].moved && k < x.nCb; ++k) {
       const thold::CbShot &p = fa.cb[x.cb + k], &q = fb.cb[y.cb + k];
       d.cbytes += p.size;
       if (p.size != q.size || p.stage != q.stage || p.reg != q.reg || memcmp(&fa.blob[p.off], &fb.blob[q.off], p.size))
-        same = false, d.Note(thold::Where("constants", p.stage, p.reg, 'b'));
+        same = false, d.Note(thold::Where("constants", p.stage, p.reg, 'b')), d.Mark(i, true, k);
     }
     d.diff += !same;
   }
@@ -811,7 +835,7 @@ struct Target {
   UINT sub = 0;
   D3D11_TEXTURE2D_DESC desc{}, seen{};  // seen: the texture as it is, before anything is refused
   ID3D11Texture2D* before = nullptr;
-  ID3D11Texture2D* st[2] = {};  // 0 with items left out, 1 as DCS does it
+  ID3D11Texture2D* st[3] = {};  // 0 with items left out, 1 as DCS does it, 2 the same once more (made only when it is needed)
 };
 void Free(Target& t) {
   if (t.before) t.before->Release();
@@ -849,18 +873,29 @@ bool Make(ID3D11Device* dev, ID3D11View* view, bool depth, Target& t) {
   if (FAILED(dev->CreateTexture2D(&t.desc, nullptr, &t.before))) return false;
   D3D11_TEXTURE2D_DESC sd = t.desc;
   sd.Usage = D3D11_USAGE_STAGING, sd.BindFlags = 0, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  for (auto*& s : t.st)
-    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &s))) return false;
+  for (int i = 0; i < 2; ++i)
+    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &t.st[i]))) return false;
   return true;
 }
+bool MakeThird(ID3D11DeviceContext* c, std::vector<Target>& tg) {
+  ID3D11Device* dev = nullptr;
+  c->GetDevice(&dev);
+  bool ok = dev != nullptr;
+  for (Target& t : tg) {
+    D3D11_TEXTURE2D_DESC sd{};
+    if (ok) t.st[0]->GetDesc(&sd), ok = SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &t.st[2]));
+  }
+  if (dev) dev->Release();
+  return ok;
+}
 // Rows that differ; ~0: could not be read. The 24 unused bits beside a 32-bit depth with stencil do not count.
-uint64_t RowsOther(ID3D11DeviceContext* c, const Target& t, uint64_t* bytes) {
+uint64_t RowsOther(ID3D11DeviceContext* c, const Target& t, uint64_t* bytes, int with = 0) {  // st[with] against st[1]
   const UINT texel = gbverify::TexelBytes(t.desc.Format);
   const bool x24 = t.desc.Format >= DXGI_FORMAT_R32G8X24_TYPELESS && t.desc.Format <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
   D3D11_MAPPED_SUBRESOURCE m[2] = {};
-  if (!texel || FAILED(c->Map(t.st[0], 0, D3D11_MAP_READ, 0, &m[0]))) return ~0ull;
+  if (!texel || FAILED(c->Map(t.st[with], 0, D3D11_MAP_READ, 0, &m[0]))) return ~0ull;
   if (FAILED(c->Map(t.st[1], 0, D3D11_MAP_READ, 0, &m[1]))) {
-    c->Unmap(t.st[0], 0);
+    c->Unmap(t.st[with], 0);
     return ~0ull;
   }
   const size_t row = static_cast<size_t>(t.desc.Width) * texel;
@@ -876,17 +911,149 @@ uint64_t RowsOther(ID3D11DeviceContext* c, const Target& t, uint64_t* bytes) {
     n += other;
   }
   *bytes += row * t.desc.Height;
-  c->Unmap(t.st[0], 0), c->Unmap(t.st[1], 0);
+  c->Unmap(t.st[with], 0), c->Unmap(t.st[1], 0);
   return n;
 }
 inline const char* PassName() {
   const int p = g_passIx.load(std::memory_order_relaxed);
   return p >= 0 && p < rtm::kPassN ? rtm::kPassName[p] : "other";
 }
-// False: it could not be made; the call was not made either.
-bool Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, const Site& at) {
+// The texture views bound while a checked call runs are held until it is judged: only so may they be looked at behind it (DCS lets go of a view when it
+// takes over a finished load), and no new view gets the address of an old one meanwhile. A view is taken from the context, right behind the Apply that bound it.
+std::unordered_set<ID3D11ShaderResourceView*> g_held;
+bool g_holding = false;
+void HoldViews(size_t from) {
+  if (!g_holding || !g_ctx) return;
+  using C = ID3D11DeviceContext;
+  static constexpr decltype(&C::PSGetShaderResources) kGet[] = {&C::VSGetShaderResources, &C::GSGetShaderResources, &C::HSGetShaderResources, &C::DSGetShaderResources, &C::PSGetShaderResources, &C::CSGetShaderResources};
+  static_assert(std::size(kGet) == fxapply::kStages);  // in the order of the tags
+  for (size_t i = from; i < thold::g_f.tok.size(); ++i) {
+    const thold::Tok& t = thold::g_f.tok[i];
+    if (t.tag >> 24 != thold::kTSrv || !t.v || g_held.count(reinterpret_cast<ID3D11ShaderResourceView*>(t.v))) continue;
+    ID3D11ShaderResourceView* v = nullptr;
+    (g_ctx->*kGet[t.tag >> 16 & 0xff])(t.tag & 0xffff, 1, &v);
+    if (v && !g_held.insert(v).second) v->Release();
+  }
+}
+void LetGo() {
+  for (auto* v : g_held) v->Release();
+  g_held.clear(), g_holding = false;
+}
+std::string ViewSays(uint64_t p) {
+  char b[160];
+  auto* v = reinterpret_cast<ID3D11ShaderResourceView*>(p);
+  if (!p || !g_held.count(v)) return snprintf(b, sizeof(b), "%llx", U(p)), b;
+  D3D11_SHADER_RESOURCE_VIEW_DESC d;
+  v->GetDesc(&d);
+  ID3D11Resource* r = nullptr;
+  ID3D11Texture2D* t = nullptr;
+  v->GetResource(&r);
+  if (r) r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t));
+  if (t) {
+    D3D11_TEXTURE2D_DESC x;
+    t->GetDesc(&x);
+    const bool one = d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D;
+    snprintf(b, sizeof(b), "%llx(texture %p %ux%u mips=%u format=%d view from mip %d)", U(p), static_cast<void*>(r), x.Width, x.Height, x.MipLevels, static_cast<int>(x.Format), one ? static_cast<int>(d.Texture2D.MostDetailedMip) : -1);
+    t->Release();
+  } else {
+    snprintf(b, sizeof(b), "%llx(dimension %d)", U(p), static_cast<int>(d.ViewDimension));
+  }
+  if (r) r->Release();
+  return b;
+}
+struct Making {  // one making of a render call
+  bool made = false, dcs = false;  // dcs: nothing left out
+  thold::Frame f;
+  std::vector<Seen> seen;
+  End end;
+  uint64_t other = 0;  // passes by items of other classes
+  Acc did;
+};
+// Two makings of a call against each other.
+struct Versus {
+  Diff d;
+  uint64_t rows = 0, bytes = 0, blind = 0, slots = 0;
+  bool fixed = false;
+  bool Differs() const { return d.diff || d.order || rows || fixed || (g_leverRt && (slots || d.moved)); }  // slots, moved: the measurement only counts them
+  bool Blind() const { return d.blind || blind; }
+  std::string Says(const Making& a, const Making& b) const {
+    char s[420];
+    snprintf(s, sizeof(s), "diff=%llu order=%llu blind=%llu rows_other=%llu moved=%llu end=%s first=%s", U(d.diff), U(d.order), U(d.blind + blind), U(rows), U(d.moved), EndNames(a.end, b.end).c_str(), d.first.empty() ? "-" : d.first.c_str());
+    return s;
+  }
+};
+Versus Against(ID3D11DeviceContext* c, const Making& stock, const Making& x, const std::vector<Target>& tg, int image, const void* args) {
+  Versus v;
+  v.d = CompareCalls(stock.f, stock.seen, x.f, x.seen, args);
+  if (stock.other != x.other) ++v.d.order, v.d.Note("another number of passes by items of other classes");
+  for (const Target& t : tg) {
+    const uint64_t n = RowsOther(c, t, &v.bytes, image);
+    if (n == ~0ull) ++v.blind;
+    else v.rows += n;
+  }
+  for (size_t i = 0; i < stock.end.slots.size(); ++i) v.slots += stock.end.slots[i] != x.end.slots[i];
+  v.fixed = memcmp(stock.end.fixed, x.end.fixed, sizeof(x.end.fixed)) != 0;
+  return v;
+}
+// What a making has at a place that differed in another two.
+std::string ValueAt(const Making& m, const At& at, uint32_t tag, size_t word) {
+  if (!m.made) return "not made";
+  if (at.item >= m.seen.size()) return "no item";
+  if (m.seen[at.item].left) return "left out";
+  const thold::Shot& s = m.f.shot[m.seen[at.item].shot];
+  char b[40] = "-";
+  if (at.cb) {
+    if (at.k >= s.nCb) return b;
+    const thold::CbShot& q = m.f.cb[s.cb + at.k];
+    uint32_t w = 0;
+    if (word * 4 + 4 > q.size) return b;
+    memcpy(&w, &m.f.blob[q.off + word * 4], 4);
+    snprintf(b, sizeof(b), "%08x", w);
+    return b;
+  }
+  if (at.k >= s.nTok || m.f.tok[s.tok + at.k].tag != tag) return b;
+  const uint64_t v = m.f.tok[s.tok + at.k].v;
+  if (tag >> 24 == thold::kTSrv) return ViewSays(v);
+  snprintf(b, sizeof(b), "%llx", U(v));
+  return b;
+}
+// The first places where `a` and `b` differ, with what each making of the call had there, in their order (Check).
+void SayPlaces(const Diff& d, const Making& a, const Making& b, const Making (&m)[5], const Site& at) {
+  for (const At& x : d.at) {
+    const Seen& s = a.seen[x.item];
+    const thold::Shot &p = a.f.shot[s.shot], &q = b.f.shot[b.seen[x.item].shot];
+    uint32_t tag = 0;
+    size_t word = 0;
+    std::string what;
+    if (x.cb) {
+      const thold::CbShot &u = a.f.cb[p.cb + x.k], &v = b.f.cb[q.cb + x.k];
+      while (word * 4 + 4 <= (std::min)(u.size, v.size) && !memcmp(&a.f.blob[u.off + word * 4], &b.f.blob[v.off + word * 4], 4)) ++word;
+      what = thold::Where("constants", u.stage, u.reg, 'b') + "[" + std::to_string(word) + "]";
+    } else {
+      tag = a.f.tok[p.tok + x.k].tag, what = thold::TokName(tag);
+    }
+    std::string all;
+    for (const Making& y : m)
+      if (y.made) all += (all.empty() ? "" : "; ") + std::string(y.dcs ? "dcs " : "left_out ") + ValueAt(y, x, tag, word);
+    Say("differs call=%d item=%zu material=%p object=%p at=%s in order: %s", static_cast<int>(&at - g_site), x.item, s.mat, s.item, what.c_str(), all.c_str());
+  }
+}
+enum Made : int {
+  kNotMade,   // the targets cannot be compared: the call was not made
+  kJudged,    // equal, or the lever has ended
+  kMoved,     // it differed, but DCS's own two calls did too, or it did not differ again: no verdict, asked again
+  kUnread,    // DCS's own call cannot be read
+};
+// One verdict on one render call. It is made with items left out, then as DCS does it: equal, and it is through. If they differ, it is made three times more in the
+// same frame: DCS's, with items left out, DCS's. Each of the first two starts from what a call of DCS's left behind (the very first of DCS's starts from what the
+// lever's left, which a fault of the lever changes), and the one with items left out stands between two of DCS's. DCS streams textures on threads of its own, and its view getter takes over a load that has
+// finished whenever an item is drawn (0x49ca0): the same call made twice then binds another view the second time, with nothing left out too (round 20261222-1052: one
+// view of one item in 69 calls). So a difference is the lever's only when DCS's own two calls are equal in everything and the one between them is not. All else is no verdict.
+// The first making is the one that starts from what the frame really had before the call; a difference in that one alone never passes either.
+// The control: DCS's call twice; a difference there is asked again as well.
+Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site& at) {
   ID3D11DeviceContext* c = g_ctx;
-  if (!c) return false;
+  if (!c) return kNotMade;
   ID3D11Device* dev = nullptr;
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
@@ -908,63 +1075,125 @@ bool Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, cons
     for (const Target& t : tg)
       if (!t.st[1]) Say("targets that cannot be compared: depth=%d format=%d samples=%u size=%ux%u slices=%u", &t == &tg[0] && deep, t.seen.Format, t.seen.SampleDesc.Count, t.seen.Width, t.seen.Height, t.seen.ArraySize);
     for (Target& t : tg) Free(t);
-    return false;
+    return kNotMade;
   }
   const unsigned long long depthId = deep ? static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(tg[0].res)) : 0;  // which view or cascade this call fills
   const UINT depthSub = deep ? tg[0].sub : 0;
   for (Target& t : tg) c->CopySubresourceRegion(t.before, 0, 0, 0, 0, t.res, t.sub, nullptr);
-  std::vector<Seen> sb, sa;
-  std::vector<uint32_t> places;
+  auto keep = [&](int image) {
+    for (Target& t : tg) c->CopySubresourceRegion(t.st[image], 0, 0, 0, 0, t.res, t.sub, nullptr);
+  };
+  auto restore = [&] {
+    for (Target& t : tg) c->CopySubresourceRegion(t.res, t.sub, 0, 0, 0, t.before, 0, nullptr);
+  };
+  Making m[5];
   Pass pass;
-  End eb, ea;
-  g_acc = Acc{};
-  thold::g_f = thold::Frame{};
-  Leaving(next, self, shading, ctx, flags, &sb, &places, &pass, control);
-  const Acc did = g_acc;
-  TakeEnd(c, eb);
-  const thold::Frame fb = std::move(thold::g_f);
-  thold::g_f = thold::Frame{};
-  for (Target& t : tg) c->CopySubresourceRegion(t.st[0], 0, 0, 0, 0, t.res, t.sub, nullptr), c->CopySubresourceRegion(t.res, t.sub, 0, 0, 0, t.before, 0, nullptr);
-  Call stock;
-  stock.seen = &sa;
-  g_call = &stock;
-  g_acc.other = 0;
-  next(self, shading, ctx, flags);  // what the frame keeps
-  const uint64_t other = g_acc.other;
-  g_call = nullptr;
-  TakeEnd(c, ea);
-  for (Target& t : tg) c->CopySubresourceRegion(t.st[1], 0, 0, 0, 0, t.res, t.sub, nullptr);
-  const uint64_t nPlaces = places.size();
+  uint64_t nPlaces = 0;
+  auto left = [&](Making& x) {  // with items left out; the control: as DCS does it
+    std::vector<uint32_t> places;
+    Pass p;
+    g_acc = Acc{}, thold::g_f = thold::Frame{};
+    Leaving(next, self, shading, ctx, flags, &x.seen, &places, &p, control);
+    x.did = g_acc, x.other = g_acc.other, x.made = true, x.dcs = control;
+    TakeEnd(c, x.end);
+    x.f = std::move(thold::g_f), thold::g_f = thold::Frame{};
+    keep(0);
+    if (p.args) pass = p;
+    nPlaces = places.size();
+    return places;
+  };
+  auto stock = [&](Making& x, int image) {
+    Call k;
+    k.seen = &x.seen;
+    g_acc.other = 0, thold::g_f = thold::Frame{};
+    g_call = &k;
+    next(self, shading, ctx, flags);  // the last one is what the frame keeps
+    g_call = nullptr;
+    x.other = g_acc.other, x.made = x.dcs = true;
+    TakeEnd(c, x.end);
+    x.f = std::move(thold::g_f), thold::g_f = thold::Frame{};
+    keep(image);
+  };
+  g_holding = true;
+  const uint64_t serial = g_chainSerial;
+  std::vector<uint32_t> places = left(m[0]);
+  restore(), stock(m[1], 1);
   if (pass.args) CopyBack(c, pass.args, places, *g_list.load());
-  Diff d = CompareCalls(thold::g_f, sa, fb, sb, pass.args);
-  if (other != did.other) ++d.order, d.Note("another number of passes by items of other classes");
-  uint64_t rows = 0, bytes = 0, blind = 0, slots = 0;
-  for (const Target& t : tg) {
-    const uint64_t n = RowsOther(c, t, &bytes);
-    if (n == ~0ull) ++blind;
-    else rows += n;
+  const uint64_t firstPlaces = nPlaces;
+  Versus v = Against(c, m[1], m[0], tg, 0, pass.args);
+  const Making *judged = &m[0], *by = &m[1];
+  Made made = kJudged;
+  const char* why = nullptr;
+  if (v.Differs() || v.Blind()) {
+    const Versus first = v;
+    Versus dcs;
+    if (control) {
+      made = first.Differs() ? kMoved : kUnread, why = "DCS's own call made twice differs";
+    } else if (g_chainSerial != serial) {  // the proof the first making had is gone: it cannot be made again as it was
+      made = kMoved, why = "a chain started inside the call";
+    } else if (!MakeThird(c, tg)) {
+      made = kMoved, why = "no room for another copy of the targets";
+    } else {
+      restore(), stock(m[2], 1);
+      restore(), places = left(m[3]);
+      restore(), stock(m[4], 2);
+      if (pass.args) CopyBack(c, pass.args, places, *g_list.load());
+      dcs = Against(c, m[2], m[4], tg, 2, pass.args);
+      v = Against(c, m[2], m[3], tg, 0, pass.args), judged = &m[3], by = &m[2];
+      if (dcs.Differs()) made = kMoved, why = "DCS's own two calls differ";
+      else if (v.Differs()) made = kJudged;  // the end
+      else if (dcs.Blind()) made = kUnread;
+      else if (!v.Blind()) made = kMoved, why = "it did not differ again beside DCS's own two equal calls";
+    }
+    if (made == kUnread) why = "DCS's own call cannot be read whole";
+    if (made != kJudged) {
+      Say("not judged phase=%d round=%d call=%d pass=%s nth=%d shading=%d try=%d of %d: %s; left out against dcs: %s", g_phase.load(), g_checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, shading, at.unsettled + 1, kUnsettled, why,
+          first.Says(m[1], m[0]).c_str());
+      if (m[4].made) Say("not judged call=%d dcs against dcs: %s; left out again against dcs: %s", static_cast<int>(&at - g_site), dcs.Says(m[2], m[4]).c_str(), v.Says(m[2], m[3]).c_str());
+    }
+    SayPlaces(first.d, m[1], m[0], m, at);
+    if (first.d.at.empty()) SayPlaces(dcs.d, m[2], m[4], m, at);
   }
-  for (size_t i = 0; i < ea.slots.size(); ++i) slots += ea.slots[i] != eb.slots[i];
-  const bool fixed = memcmp(ea.fixed, eb.fixed, sizeof(ea.fixed)) != 0;
-  Say("%s phase=%d round=%d call=%d pass=%s nth=%d depth=%llx:%u shading=%d items=%zu left_out=%llu late=%llu cut=%llu moved=%llu both=%llu places=%llu tokens=%llu cbytes=%llu diff=%llu order=%llu blind=%llu "
-      "targets=%zu size=%ux%u bytes=%llu rows_other=%llu targets_blind=%llu end_fixed=%d end_slots=%llu end=%s other=%llu refused=%llu/%llu/%llu/%llu/%llu/%llu/%llu first=%s",
-      control ? "control" : "check", g_phase.load(), g_checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, depthId, depthSub, shading, sa.size(), U(d.left), U(did.late), U(did.cut), U(d.moved), U(d.both), U(nPlaces), U(d.tokens), U(d.cbytes), U(d.diff), U(d.order), U(d.blind),
-      tg.size(), tg[0].desc.Width, tg[0].desc.Height, U(bytes), U(rows), U(blind), fixed ? 1 : 0, U(slots), EndNames(ea, eb).c_str(), U(other), U(did.why[kPlace]), U(did.why[kIdle]), U(did.why[kNumber]), U(did.why[kShader]),
-      U(did.why[kTexture]), U(did.why[kSwap]), U(did.why[kBehind]), d.first.empty() ? "-" : d.first.c_str());
-  if (control) {
-    if (d.diff || d.order || rows || fixed) Kill("the check cannot judge: DCS's own call made twice differs");
-  } else g_checkLeft += d.left, g_checkTokens += d.tokens, ++g_checkMade;
-  if (control) {
-  } else if (d.diff || d.order) Kill("the check: another command, binding or constant");
-  if (rows && !control) Kill("the check: another image");
-  if (fixed && !control) Kill("the check: another state at the end of a call");
-  if (d.blind || blind) Kill("the check could not read everything");
-  if (g_leverRt && !control && slots) Kill("the check: other slots at the end of a call");    // counted only by the measurement; 0 in every check flown
-  if (g_leverRt && !control && d.moved) Kill("the check: a late item whose inputs had moved");  // its constants are not compared
+  if (made == kJudged)
+    Say("%s phase=%d round=%d call=%d pass=%s nth=%d depth=%llx:%u shading=%d items=%zu left_out=%llu late=%llu cut=%llu moved=%llu both=%llu places=%llu tokens=%llu cbytes=%llu diff=%llu order=%llu blind=%llu "
+        "targets=%zu size=%ux%u bytes=%llu rows_other=%llu targets_blind=%llu end_fixed=%d end_slots=%llu end=%s other=%llu refused=%llu/%llu/%llu/%llu/%llu/%llu/%llu first=%s",
+        control ? "control" : "check", g_phase.load(), g_checkRound, static_cast<int>(&at - g_site), PassName(), at.nth, depthId, depthSub, shading, by->seen.size(), U(v.d.left), U(judged->did.late), U(judged->did.cut), U(v.d.moved), U(v.d.both),
+        U(judged == &m[0] ? firstPlaces : nPlaces), U(v.d.tokens), U(v.d.cbytes), U(v.d.diff), U(v.d.order), U(v.d.blind), tg.size(), tg[0].desc.Width, tg[0].desc.Height, U(v.bytes), U(v.rows), U(v.blind), v.fixed ? 1 : 0, U(v.slots),
+        EndNames(by->end, judged->end).c_str(), U(by->other), U(judged->did.why[kPlace]), U(judged->did.why[kIdle]), U(judged->did.why[kNumber]), U(judged->did.why[kShader]), U(judged->did.why[kTexture]), U(judged->did.why[kSwap]),
+        U(judged->did.why[kBehind]), v.d.first.empty() ? "-" : v.d.first.c_str());
+  if (made == kJudged && !control) {
+    g_checkLeft += v.d.left, g_checkTokens += v.d.tokens, ++g_checkMade;
+    if (v.d.diff || v.d.order) Kill("the check: another command, binding or constant");
+    if (v.rows) Kill("the check: another image");
+    if (v.fixed) Kill("the check: another state at the end of a call");
+    if (v.Blind()) Kill("the check could not read everything");
+    if (g_leverRt && v.slots) Kill("the check: other slots at the end of a call");       // counted only by the measurement; 0 in every check flown
+    if (g_leverRt && v.d.moved) Kill("the check: a late item whose inputs had moved");  // its constants are not compared
+  }
+  LetGo();
   for (Target& t : tg) Free(t);
   thold::g_f = thold::Frame{};
   g_acc = Acc{};
-  return true;
+  return made;
+}
+// A call without a verdict. True: it is asked again; false: it is done with, and nothing is left out in it with this list (the measurement ends).
+bool NotJudged(Site& at, Made made) {
+  if (made == kMoved) {
+    ++g_checkAgain;
+    if (++at.unsettled < kUnsettled) {
+      at.again = g_frame + 2 * static_cast<uint64_t>(g_checkEvery.load(std::memory_order_relaxed));
+      return true;
+    }
+    if (!g_leverRt) Kill("the check cannot judge: DCS's own call made twice differs");
+    at.shaky = at.shaky || g_checkRound < 0;
+  } else if (!g_leverRt) {
+    Kill("the check could not read everything");
+  }
+  at.out = true, at.compared = at.comparedView = false;
+  if (g_dead.load()) return false;
+  Say("call=%d pass=%s nth=%d shading=%d is not used with this list, all its items are DCS's: %s (tries %d)", static_cast<int>(&at - g_site), PassName(), at.nth, at.shading,
+      made == kMoved ? "it could not be judged, DCS did not stand still for it" : made == kUnread ? "DCS's own call cannot be read whole" : "its targets cannot be compared", at.unsettled);
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -983,7 +1212,7 @@ void SayBlock() {
 }
 bool g_roundsFull = true;    // each round so far has compared a call
 uint64_t g_madeBefore = 0;  // g_checkMade when the round began
-inline bool Open(const Site& s) { return s.round != g_roundNow && (g_checkRound < 0 || s.control); }
+inline bool Open(const Site& s) { return s.round != g_roundNow && !s.out && !s.barred && (g_checkRound < 0 || s.control || s.shaky); }
 // A round has asked for every call there is. True: the check is through.
 bool RoundOver() {
   g_checkCalls = 0;
@@ -993,7 +1222,9 @@ bool RoundOver() {
   g_madeBefore = g_checkMade;
   if (++g_checkRound < (g_leverRt ? g_checkRounds : kRounds)) return false;
   g_checkFull = g_roundsFull && g_checkLeft && g_checkTokens;
-  Say("check done phase=%d calls=%d rounds=%d made=%llu left_out=%llu", g_phase.load(), g_checkCalls, g_checkRound, U(g_checkMade), U(g_checkLeft));
+  int out = 0;
+  for (int i = 0; i < g_nSites; ++i) out += g_site[i].out;
+  Say("check done phase=%d calls=%d rounds=%d made=%llu left_out=%llu not_judged=%llu calls_not_used=%d", g_phase.load(), g_checkCalls, g_checkRound, U(g_checkMade), U(g_checkLeft), U(g_checkAgain), out);
   if ((!g_checkLeft || !g_checkTokens) && !g_leverRt) Kill("the check compared nothing");  // the lever: a call never compared leaves nothing out
   g_started = false;
   if (g_leverRt) Go(kCheck, kLvToRun) || Go(kCheck2, kLvToRun);
@@ -1009,7 +1240,7 @@ void Retire(const eilist::List* l) {
   g_retired.push_back(l);
 }
 void ForgetSites() {
-  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = g_site[i].comparedView = false, g_site[i].round = 0, g_site[i].tries = 0;  // the control (DCS's call made twice) stays the call's
+  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = g_site[i].comparedView = false, g_site[i].out = false, g_site[i].unsettled = 0, g_site[i].again = 0, g_site[i].round = 0, g_site[i].tries = 0;  // the control (DCS's call made twice) stays the call's
 }
 // The view part was switched on after the list in use had its check: that check did not use the masks, and no call may until one has. Asked once each time it goes on.
 bool ViewUnchecked(int ph) {
@@ -1028,7 +1259,7 @@ void SayRun();
 void GiveUp(int ph, double sec) {
   int open = 0;
   for (int i = 0; i < g_nSites; ++i) open += Open(g_site[i]);
-  Say("check given up after %.0f s: phase=%d round=%d calls=%d still_open=%d made=%llu left_out=%llu last_refused=%s: the list goes, another one later", sec, ph, g_checkRound, g_nSites, open, U(g_checkMade), U(g_checkLeft),
+  Say("check given up after %.0f s: phase=%d round=%d calls=%d still_open=%d made=%llu left_out=%llu not_judged=%llu last_refused=%s: the list goes, another one later", sec, ph, g_checkRound, g_nSites, open, U(g_checkMade), U(g_checkLeft), U(g_checkAgain),
       *g_whyNot ? g_whyNot : "-");
   Retire(g_list.exchange(nullptr)), g_adopted = 0;
   Retire(g_next.exchange(nullptr));
@@ -1141,7 +1372,7 @@ void NewFrame(uint64_t fc) {
     return;
   }
   if (ph == kCheck || ph == kCheck2) {
-    if (!g_started.exchange(true)) g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, g_roundsFull = true, g_madeBefore = 0, std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0, s.tryAt = 0; });
+    if (!g_started.exchange(true)) g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, g_roundsFull = true, g_madeBefore = 0, std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0, s.tryAt = 0, s.unsettled = 0, s.again = 0, s.out = false; }), g_checkAgain = 0;
     else if (all && RoundOver()) return;
     const double sec = static_cast<double>(now - g_checkT0) / (g_tscUs * 1e6);
     if (sec > kCheckSec || (g_checkRound < 0 && sec > kControlSec)) {
@@ -1324,12 +1555,21 @@ void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags
       if (done) at.round = g_roundNow;
       return;
     }
-  } else if (!Check(next, self, shading, ctx, flags, at)) {
-    Kill("the check could not be made: targets");
-    next(self, shading, ctx, flags);
+  } else {
+    const Made made = Check(next, self, shading, ctx, flags, at);
+    if (made == kNotMade) {
+      if (!g_leverRt) Kill("the check could not be made: targets");
+      next(self, shading, ctx, flags);
+    }
+    if (made != kJudged && NotJudged(at, made)) {
+      g_checkThis = false, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
+      return;
+    }
   }
   g_checkThis = false, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
   if (done) at.round = g_roundNow;
+  if (at.out) return;
+  at.unsettled = 0;  // 16 in a row
   if (g_checkRound < 0) at.control = !g_dead.load();
   else if (proven && g_chainOk) at.compared = !g_dead.load(), at.comparedView = at.compared && g_viewOn && g_viewLooked && g_chainSerial == serial;
   if (proven && g_chainOk) at.tries = 0;
@@ -1365,7 +1605,7 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     if (no >= 0) g_chainOk = false, g_whyNot = kMissNames[no], ++g_acc.missed, ++g_missed[no];
     if (!view) ViewOff("objects without their dispatch");
   }
-  if (g_checkThis && at && Open(*at) && !dead) {
+  if (g_checkThis && at && Open(*at) && g_frame >= at->again && !dead) {
     CheckedCall(next, self, shading, ctx, flags, *at);
   } else if (g_on && g_chainOk && !dead && at->compared) {
     static std::vector<uint32_t> places;
@@ -1375,6 +1615,7 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     g_viewCall = at->comparedView;
     const uint64_t t = __rdtsc();
     Leaving(next, self, shading, ctx, flags, nullptr, back ? &places : nullptr, &p);
+    if (g_cutByDcs) g_cutByDcs = false, at->barred = true, at->compared = at->comparedView = false;
     g_acc.loop += __rdtsc() - t;
     if (back && p.args && g_ctx) CopyBack(g_ctx, p.args, places, *g_list.load());
   } else {
@@ -1398,6 +1639,15 @@ int Draws(const uint8_t* pass) {
     return -1;
   }
 }
+bool StillSure(const Call& c) {
+  __try {
+    const auto* it = c.walk.sure;
+    const auto* mat = it ? Rd<const uint8_t*>(it, tahead::kItemMat) : nullptr;
+    return !mat || FateOf(it, mat, Rd<const void*>(mat, 0), c.walk, c.p) == kDraws;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return true;  // the end, as before
+  }
+}
 // A pass applied behind an item left out: the state of that one is gone in DCS too.
 __declspec(noinline) void Applied(Call& c, const uint8_t* pass) {
   const int d = Draws(pass);
@@ -1405,6 +1655,13 @@ __declspec(noinline) void Applied(Call& c, const uint8_t* pass) {
   if (!d) return;
   c.next = nullptr;
   g_acc.cut += !c.inItem;  // what it left to an unseen item is an earlier item's here
+  if (!c.inItem && g_leverRt && !StillSure(c)) {
+    if (c.seen) return;  // the check compares what it left
+    // The item behind the one left out was read as drawn for certain, and DCS's loop passed over it: what the loop tests (its type or itself loaded, a
+    // technique, a level) was written to in between. No fault in how it is read here; this call is DCS's for the rest of the session, the others stay.
+    c.leave = 0, g_cutByDcs = true;
+    return Say("cut by DCS: pass=%s shading=%d: the item behind the one left out was passed over: what its test reads was written to after it was read here; nothing is left out in this call any more", PassName(), c.walk.shading);
+  }
   if (!c.inItem && g_leverRt) Kill("an item of a class not seen here was applied behind one left out (cut)");  // its state may be an earlier item's (Codex review 2026-12-21)
 }
 // Apply: in from the first check to the end of the blocks and in the last check. The draws: in only while a check runs.
@@ -1418,7 +1675,11 @@ uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t
     g_acc.other += !c->inItem;
     if (c->next) Applied(*c, pass);
   }
-  if (thold::Shot* s = g_shot) thold::OnApply(*s, pass, static_cast<uint32_t>(rs));
+  if (thold::Shot* s = g_shot) {
+    const size_t from = thold::g_f.tok.size();
+    thold::OnApply(*s, pass, static_cast<uint32_t>(rs));
+    HoldViews(from);
+  }
   return r;
 }
 uint64_t __fastcall DrawHook(void* r, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g) {

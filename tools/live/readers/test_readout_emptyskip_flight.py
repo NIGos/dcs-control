@@ -183,6 +183,22 @@ class ReaderTest(Case):
         r = self.reader(f)
         self.assertEqual((r['verdict'], r['bad_checks'][0]['bad']), ('FAIL', {'rows_other': '2'}))
 
+    def test_not_judged_is_no_difference(self):  # the check's lines of 2026-12-22: DCS's own calls differed too, the call is asked again
+        f = good()
+        at = 'call=10 pass=gbuffer nth=0 shading=0'
+        cmp1 = 'diff=1 order=0 blind=0 rows_other=0 moved=0 end=- first=srv.PS.t0'
+        f['DcsQvCull.log'] += '\n'.join([
+            mod_line(853, S + 'not judged phase=1 round=2 %s try=1 of 16: DCS\'s own two calls differ; left out against dcs: %s' % (at, cmp1)),
+            mod_line(853, S + 'not judged call=10 dcs against dcs: %s; left out again against dcs: %s' % (cmp1, cmp1)),
+            mod_line(853, S + 'differs call=10 item=6 material=1 object=2 at=srv.PS.t0 in order: left_out 1a(texture 1b 64x64 mips=7 format=71 view from mip 0); dcs 2a(texture 2b 256x256 mips=9 format=71 view from mip 0)'),
+            mod_line(860, S + '%s is not used with this list, all its items are DCS\'s: it could not be judged, DCS did not stand still for it (tries 16)' % at),
+            mod_line(861, S + 'cut by DCS: pass=gbuffer shading=0: the item behind the one left out was passed over')]) + '\n'
+        self.assertEqual(self.spec(f)['verdict'], 'PASS')
+        r = self.reader(f)
+        self.assertEqual(r['verdict'], 'PASS', r['why'])
+        self.assertEqual([r['events'][k] for k in ('not_judged', 'call_not_used', 'cut_by_dcs')], [1, 1, 1])
+        self.assertIn('256x256 mips=9', r['differs'][0]['line'])
+
     def test_no_data(self):
         f = good()
         f['DcsQvCull.log'] = f['DcsQvCull.log'].replace('flight=1 ahead', 'flight=0 ahead')

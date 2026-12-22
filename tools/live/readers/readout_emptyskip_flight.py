@@ -40,7 +40,12 @@ EVENTS = {'rerecord': re.compile(r'empty items lever: most chains list blocks th
           'mission_event': re.compile(r'empty items lever: a mission event'),
           'guard_ended': re.compile(r'empty items lever: (?:the list goes|recordings ended): the guard ended'),
           'no_recording': re.compile(r'empty items lever: no recording in'),
-          'cannot_judge': re.compile(r'the check cannot judge')}
+          'cannot_judge': re.compile(r'the check cannot judge'),
+          # since 2026-12-22: a checked call that differed while DCS's own calls beside it differed too is asked again, 16 times at most; no verdict, no difference of the lever's
+          'not_judged': re.compile(r'empty items skip: not judged phase='),
+          'call_not_used': re.compile(r'empty items skip: call=\d+ .* is not used with this list'),
+          'cut_by_dcs': re.compile(r'empty items skip: cut by DCS: ')}
+DIFFERS = re.compile(r'empty items skip: (differs call=.*)')
 PHASE = re.compile(r'EIFPHASE (\S+) t=([\d.]+)')
 AP = re.compile(r'EIFAP t=([\d.]+) phase=(\S+) leg=\d+ alt=(-?\d+) agl=(-?\d+) spd=([\d.]+) vy=(-?[\d.]+) hdg=\d+ bank=(-?\d+) rate=(-?[\d.]+)')
 LOAD = re.compile(r'rig autostart: flying')
@@ -156,7 +161,7 @@ def read(arm):
             t += dt.timedelta(days=1)
         return t
     r = {'on': None, 'kills': [], 'bad_checks': [], 'checks': 0, 'controls': 0, 'checks_done': 0, 'events': {k: 0 for k in EVENTS},
-         'phases': {}, 'no_list_why': {}, 'phase_order': []}
+         'phases': {}, 'no_list_why': {}, 'phase_order': [], 'differs': []}
     pending = []   # (time, phase) of lists not yet checked
     for l in mod:
         m = MOD_TS.match(l)
@@ -172,6 +177,8 @@ def read(arm):
             r['on'] = {'move': int(x.group(1)), 'flight': int(x.group(2)), 'ahead': int(x.group(3))}
         if (x := KILL.search(l)):
             r['kills'].append(x.group(1))
+        if (x := DIFFERS.search(l)) and len(r['differs']) < 40:
+            r['differs'].append({'phase': ph, 'line': x.group(1)})
         if CHECK.search(l):
             d = kv(l.split('phase=', 1)[1])
             r['checks' if ' check phase=' in l else 'controls'] += 1
@@ -258,6 +265,8 @@ def markdown(r):
         o += ['', 'No list along the way: ' + '; '.join('%s (%d)' % kv for kv in r['no_list_why'].items())]
     if r['bad_checks']:
         o += ['', 'Differences:'] + ['- %s: %s' % (x['phase'], x['bad']) for x in r['bad_checks'][:20]]
+    if r['differs']:
+        o += ['', 'What differed between the makings of a call:'] + ['- %s: %s' % (x['phase'], x['line']) for x in r['differs']]
     return '\n'.join(o) + '\n'
 
 
