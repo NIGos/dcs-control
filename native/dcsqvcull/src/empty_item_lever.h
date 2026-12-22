@@ -136,14 +136,16 @@ void Died() {
   if (g_judgeMuBy.load() == GetCurrentThreadId()) g_judgeMuBy = 0, g_judgeMu.unlock();
 }
 DWORD WINAPI JudgeBody(void* p) {
+  DWORD r = 1;
   __try {
-    return JudgeLoop(p);
+    r = JudgeLoop(p);  // no return in here: AbnormalTermination() is true for one, and each stop read as a fault (round 20261222-1436)
   } __finally {
     if (AbnormalTermination()) {
       if (!eiskip::g_dead.load()) eiskip::Kill("the thread that judges DCS's new blocks died (the exception is in the log)");
       Died();
     }
   }
+  return r;
 }
 // The engine's worker died (worker.inc OnPayloadThreadFault, on that thread): no list is made, judged or freed any more, and nobody prints the lever's lines.
 // Flags, and the locks it held; the hooks stay in and pass on, as when DCS closes.

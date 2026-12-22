@@ -2609,6 +2609,7 @@ void Streams() {
   for (; ms < 2000 && !(by = LvFrame()); ++ms) Sleep(1);
   eilever::JudgeStop();
   Check(by == kHalf - 2 && !eilever::g_judgeThread, "empty items lever: a thread of its own judges a new block at once");
+  Check(!g_dead.load() && !Say1("KILLED"), "empty items lever: the judge's thread told to stop (the lever off, F10, a restart) is no fault: the lever goes on");
   printf("  empty items lever: the judge took %d ms at most\n", ms + 1);
   // a fault in it: outside the guard's lock (a block's contents), inside it (what the list in use has judged), and the worker's own under both locks
   for (int way = 0; way < 3; ++way) {
