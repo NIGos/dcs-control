@@ -359,6 +359,144 @@ int run_fg_files(const char* list_path) {
     return 0;
 }
 
+// DCS Control (0266): a FidelityFX synthesizer on a queue of its own over
+// three sources, its images resting in `rest`; every step checked by the
+// debug layer when `finish` is called.
+struct FidelityFxRun {
+    static constexpr UINT kSize = 256;
+    D3D12WarpFixture fixture;
+    std::array<ComPtr<ID3D12Resource>, 3> sources;
+    std::array<ComPtr<ID3D12Resource>, 2> currents;
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics;
+    ComPtr<ID3D12CommandQueue> queue;
+    std::shared_ptr<xrfg::D3D12SwapchainHistory> history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    xrfg::D3D12FrameSynthesizer synthesizer;
+    ReprojectionViews views = make_reprojection_views();
+    xrfg::D3D12HistoryCaptureTicket last{};
+    std::uint32_t frame{};
+    D3D12_RESOURCE_STATES rest;
+
+    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest) : rest(input_rest) {
+        const D3D12_COMMAND_QUEUE_DESC description{D3D12_COMMAND_LIST_TYPE_DIRECT};
+        require_hresult(fixture.device()->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())),
+            "FidelityFX run: queue");
+        std::array<ID3D12Resource*, 3> source_images{};
+        std::array<ID3D12Resource*, 2> current_images{};
+        std::array<ID3D12Resource*, 2> synthetic_images{};
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            sources[i] = create_source_texture(fixture, kSize, kSize);
+            upload_pattern(fixture, sources[i].Get(),
+                translated_motion_pattern(kSize, kSize, {static_cast<int>(i) * 4, static_cast<int>(i) * -4}));
+            source_images[i] = sources[i].Get();
+        }
+        for (std::size_t i = 0; i < currents.size(); ++i) {
+            currents[i] = create_source_texture(fixture, kSize, kSize, rest);
+            synthetics[i] = create_source_texture(fixture, kSize, kSize, rest);
+            current_images[i] = currents[i].Get();
+            synthetic_images[i] = synthetics[i].Get();
+        }
+        require_hresult(history->initialize(fixture.device(), fixture.queue(), source_images,
+            D3D12_RESOURCE_STATE_RENDER_TARGET), "FidelityFX run: history");
+        require_hresult(synthesizer.initialize(fixture.device(), queue.Get(), history, current_images,
+            synthetic_images, kFormat, rest), "FidelityFX run: synthesizer");
+    }
+    void capture() {
+        require_hresult(synthesizer.wait_for_previous_submission(10'000), "FidelityFX run: wait");
+        ++frame;
+        require_hresult(history->capture(frame % 3U, &last), "FidelityFX run: capture");
+        require_hresult(history->commit(last), "FidelityFX run: commit");
+    }
+    // As the layer at 1X: what the last frame left is let go of first.
+    void prime(std::shared_ptr<const xrfg::DlssMotionVectorSet> motion = {}) {
+        capture();
+        require_hresult(synthesizer.retire_previous(), "FidelityFX run: retire");
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        require_hresult(synthesizer.submit_prime(last, views, frame % 2U, &ticket, std::move(motion)),
+            "FidelityFX run: prime");
+    }
+    void pair(bool repeated = false, std::shared_ptr<const xrfg::DlssMotionVectorSet> motion = {},
+        std::optional<xrfg::D3D12PairSlots> slots = std::nullopt) {
+        if (repeated) {
+            require_hresult(synthesizer.wait_for_previous_submission(10'000), "FidelityFX run: wait");
+        } else {
+            capture();
+        }
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        require_hresult(synthesizer.submit_pair(last, views, views, 0, repeated ? (frame + 1U) % 2U : frame % 2U,
+            &ticket, std::nullopt, std::move(motion), false, 1.0F / 3.0F, xrfg::D3D12ExtraSynthetic{1U, 2.0F / 3.0F},
+            slots), "FidelityFX run: pair");
+    }
+    void finish(const char* what) {
+        require_hresult(synthesizer.wait_for_idle(), "FidelityFX run: idle");
+        try {
+            fixture.require_no_debug_errors();
+        } catch (const std::exception& error) {
+            throw std::runtime_error(std::string(what) + ": " + error.what());
+        }
+    }
+};
+
+// DCS Control (0266): the draws into the synthetic images are legal D3D12
+// where they rest in COMMON: the FidelityFX pair (two synthetics; and with the
+// current output drawn), the repeated capture and the DLSS-vector pair.
+void test_synthetic_draw_states() {
+    using xrfg::synthetic_draws_need_barriers;
+    require(!synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_COMMON, xrfg::kNvidiaVendorId),
+        "draw states: nothing changes on NVIDIA");
+    require(!synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_COMMON, 0U), "draw states: nor on an unknown adapter");
+    require(!synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_RENDER_TARGET, 0x1002U),
+        "draw states: nor where the images rest in RENDER_TARGET");
+    require(synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_COMMON, 0x1002U), "draw states: AMD, in COMMON");
+    {
+        FidelityFxRun run(D3D12_RESOURCE_STATE_COMMON);
+        run.prime();
+        run.pair();
+        run.finish("a FidelityFX pair into images in COMMON");
+    }
+    {
+        FidelityFxRun run(D3D12_RESOURCE_STATE_COMMON);
+        run.prime();
+        run.pair();
+        run.pair(true);
+        run.pair(false, {}, xrfg::D3D12PairSlots{1.0F});
+        run.finish("a repeated and a three-output pair into images in COMMON");
+        // What was drawn is there.
+        const StereoPattern drawn = readback_pattern(run.fixture, run.synthetics[0].Get(), D3D12_RESOURCE_STATE_COMMON);
+        require(std::any_of(drawn[0].begin(), drawn[0].end(), [](std::uint8_t byte) { return byte != 0 && byte != 255; }),
+            "draw states: the synthetic is empty");
+    }
+    {
+        FidelityFxRun run(D3D12_RESOURCE_STATE_COMMON);
+        const ComPtr<ID3D12Resource> vectors = create_and_upload_game_motion(
+            run.fixture, FidelityFxRun::kSize / 2U, FidelityFxRun::kSize / 2U, {-2.0F, 2.0F});
+        const auto set = [&](std::uint64_t serial) {
+            auto output = std::make_shared<xrfg::DlssMotionVectorSet>();
+            output->eye_count = kEyeCount;
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                auto one = std::make_shared<xrfg::DlssMotionVectorFrame>();
+                one->stream = 17;
+                one->epoch = 3;
+                one->serial = serial;
+                one->previous_serial = serial - 1U;
+                one->motion_vectors = vectors;
+                one->motion_slice = eye;
+                one->producer_queue = run.fixture.queue();
+                one->output_width = one->output_height = FidelityFxRun::kSize;
+                one->motion_width = one->motion_height = FidelityFxRun::kSize / 2U;
+                one->resource_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                output->eyes[eye] = one;
+            }
+            return output;
+        };
+        const auto before = xrfg::dlss_motion_vector_statistics().used;
+        run.prime(set(1));
+        run.pair(false, set(2));
+        require(xrfg::dlss_motion_vector_statistics().used == before + 1U, "draw states: not the DLSS-vector pair");
+        run.finish("a DLSS-vector pair into images in COMMON");
+    }
+    std::cout << "synthetic images in COMMON: drawn into without a state error\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -367,6 +505,7 @@ int main(int argc, char** argv) {
         D3D12WarpFixture fixture;
         test_flow_input_fill(fixture);
         test_flow_input_srgb(fixture); // DCS Control (0261)
+        test_synthetic_draw_states(); // DCS Control (0266)
         std::cout << "D3D12 flow input tests passed\n";
         return 0;
     } catch (const std::exception& error) {

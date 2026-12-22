@@ -368,6 +368,20 @@ constexpr D3D12_RESOURCE_STATES kShaderReadState =
            expected_luid.LowPart == actual_luid.LowPart;
 }
 
+// DCS Control (0266): the vendor of the device's adapter, 0 when it cannot be
+// told.
+[[nodiscard]] UINT adapter_vendor(ID3D12Device* device) noexcept {
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 description{};
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf()))) ||
+        FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(adapter.GetAddressOf()))) ||
+        FAILED(adapter->GetDesc1(&description))) {
+        return 0;
+    }
+    return description.VendorId;
+}
+
 [[nodiscard]] bool copy_compatible(
     const D3D12_RESOURCE_DESC& left,
     const D3D12_RESOURCE_DESC& right) noexcept {
@@ -1920,6 +1934,7 @@ struct D3D12FrameSynthesizer::Impl {
     D3D12_RESOURCE_DESC image_description{};
     DXGI_FORMAT view_format{DXGI_FORMAT_UNKNOWN};
     D3D12_RESOURCE_STATES release_state{};
+    bool barrier_synthetic_draws{}; // DCS Control (0266): synthetic_draws_need_barriers
     UINT descriptor_increment{};
     UINT rtv_increment{};
     UINT packed_width{};
@@ -8934,6 +8949,8 @@ struct D3D12FrameSynthesizer::Impl {
         image_description = description;
         view_format = input_view_format;
         release_state = input_release_state;
+        barrier_synthetic_draws = release_state == D3D12_RESOURCE_STATE_COMMON && // DCS Control (0266)
+            synthetic_draws_need_barriers(release_state, adapter_vendor(device.Get()));
         backend = input_backend;
         nvidia_options = input_nvidia_options;
         // Timing is no longer NVIDIA only: the span marks below are written by
@@ -9689,14 +9706,41 @@ struct D3D12FrameSynthesizer::Impl {
     // against the other queue that gives back the overlap the private queue
     // exists to win.
     //
-    // So the draws are left as they are. This is undefined behaviour that
-    // NVIDIA tolerates, and the whole dedicated-queue path is NVIDIA-only by
-    // decision, but it is undefined behaviour and it is written down here
-    // rather than discovered again. The way out is not a cheaper barrier: it
+    // So on NVIDIA the draws are left as they are. This is undefined behaviour
+    // that NVIDIA tolerates, but it is undefined behaviour and it is written
+    // down here rather than discovered again. DCS Control (0266): the
+    // dedicated queue is made on every adapter, so on any other than NVIDIA's
+    // the draws get the pair (synthetic_draw_barriers), whatever it costs
+    // there: that is not measured. The way out is not a cheaper barrier: it
     // is to stop writing runtime-owned images from the private queue at all,
     // compositing into layer-owned intermediates that can carry
     // ALLOW_SIMULTANEOUS_ACCESS and copying across on the application's
     // queue - which is what the D3D11 interop path already does.
+
+    // DCS Control (0266): the images a pair draws into, from COMMON to
+    // RENDER_TARGET before its draws (`begin`) and back after the last of
+    // them. `current_drawn`: with the current output among them
+    // (current_output_fraction). An image open to several queues at once is
+    // promoted by itself. Nothing recorded on NVIDIA.
+    void synthetic_draw_barriers(ID3D12GraphicsCommandList* list, std::uint32_t synthetic_destination_index,
+        bool begin, bool current_drawn) const noexcept {
+        if (!barrier_synthetic_draws) return;
+        std::array<D3D12_RESOURCE_BARRIER, 3> barriers{};
+        UINT count = 0;
+        const auto add = [&](ID3D12Resource* image) {
+            if (image == nullptr ||
+                (image->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0) {
+                return;
+            }
+            barriers[count++] = begin
+                ? transition_barrier(image, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET)
+                : transition_barrier(image, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        };
+        add(synthetic_destinations[synthetic_destination_index].resource.Get());
+        if (extra_synthetic_destination) add(synthetic_destinations[*extra_synthetic_destination].resource.Get());
+        if (current_drawn) add(current_destinations[current_output_destination].resource.Get());
+        if (count != 0) list->ResourceBarrier(count, barriers.data());
+    }
 
     [[nodiscard]] bool valid_game_motion_pair(
         const RollingSource& previous_source,
@@ -9872,6 +9916,8 @@ struct D3D12FrameSynthesizer::Impl {
         const auto rtv_start = rtv_heap->GetCPUDescriptorHandleForHeapStart();
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
+        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, true,
+            current_output_fraction.has_value()); // 0266
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
@@ -9932,6 +9978,8 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
 
+        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, false,
+            current_output_fraction.has_value()); // 0266
         std::array<D3D12_RESOURCE_BARRIER, 5> after{};
         UINT after_count = 0;
         // DCS Control (0210): with the current output drawn above, no copy:
@@ -11064,6 +11112,8 @@ struct D3D12FrameSynthesizer::Impl {
             rtv_heap->GetCPUDescriptorHandleForHeapStart();
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
+        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, true,
+            current_output_fraction.has_value()); // 0266
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
@@ -11107,6 +11157,8 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0049): the nearest frame's HUD symbology back.
         record_hud_readd(slot.command_list.Get(), slot, previous_source, current_source, target_views,
             synthetic_destination_index);
+        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, false,
+            current_output_fraction.has_value()); // 0266
 
         finish_cockpit_mask(slot.command_list.Get()); // DCS Control (0031)
         const std::array<D3D12_RESOURCE_BARRIER, 2> before_current_copy{
@@ -11336,6 +11388,7 @@ struct D3D12FrameSynthesizer::Impl {
             rtv_heap->GetCPUDescriptorHandleForHeapStart();
         // DCS VR Control (0008): each target view's visibility mask.
         const auto view_masks = write_view_masks(slot, target_views);
+        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, true, false); // 0266
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
                 packed_synthesis_fraction(synthetic_output_fraction(output));
@@ -11391,6 +11444,7 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
 
+        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, false, false); // 0266
         const D3D12_RESOURCE_BARRIER after_synthesis = transition_barrier(
             source,
             kShaderReadState,

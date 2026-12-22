@@ -866,6 +866,17 @@ struct D3D12PairSlots {
     std::optional<float> current_fraction;
 };
 
+// DCS Control (0266): whether the synthetic outputs are moved from COMMON,
+// where the private images rest under a synthesis queue, to RENDER_TARGET
+// around the draws into them. D3D12 asks for it; NVIDIA's driver does without
+// and the pair costs it dearly (see the note in d3d12_frame_synthesizer.cpp),
+// so nothing changes there, nor with an adapter that cannot be told (0).
+inline constexpr std::uint32_t kNvidiaVendorId = 0x10DEU;
+[[nodiscard]] constexpr bool synthetic_draws_need_barriers(
+    D3D12_RESOURCE_STATES release_state, std::uint32_t vendor_id) noexcept {
+    return release_state == D3D12_RESOURCE_STATE_COMMON && vendor_id != 0U && vendor_id != kNvidiaVendorId;
+}
+
 // DCS Control (0057): 0038's D3D12OpticalFlowChain (`[ofxr]
 // parallel_eye_synthesis=2`, the eyes' optical-flow jobs in one order) is
 // gone with that level.
