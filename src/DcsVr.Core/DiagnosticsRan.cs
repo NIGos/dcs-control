@@ -36,7 +36,17 @@ public sealed record LaunchEvidence(string State, DateTimeOffset? LaunchedAt, Da
 /// <summary>One line of the "configured vs ran" table: what the applied profile asks for and what the logs of the
 /// last DCS start say actually ran.</summary>
 /// <param name="Mismatch">The two disagree (on in the profile, not running; or the other way round).</param>
-public sealed record RanRow(string Part, string Configured, string Ran, bool Mismatch);
+public sealed record RanRow(string Part, string Configured, string Ran, bool Mismatch)
+{
+    /// <summary>The page's words where they differ from the report's: the part's name, what was set, what the logs say.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? Name { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? Set { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? Said { get; init; }
+
+    /// <summary>The row as Last flight shows and copies it: plain words, no log names. The report ZIP keeps the row itself.</summary>
+    public RanRow Shown() => new(Name ?? Part, Sentence(Set ?? Configured), Sentence(Said ?? Ran), Mismatch);
+    private static string Sentence(string text) => text.Length == 0 ? "Off" : char.ToUpperInvariant(text[0]) + text[1..];
+}
 
 /// <summary>An OpenXR API layer registered on this PC, read from its manifest.</summary>
 public sealed record LayerManifest(string Hive, string Kind, bool Enabled, string ManifestPath, string? Name, string? Version, string? ImplementationVersion,
@@ -202,19 +212,27 @@ public static partial class Diagnostics
         var p = applied?.ForLaunch();
         string OnOff(bool on) => on ? "on" : "off";
         var noProfile = "no profile applied";
+        // The page's words (RanRow.Shown); what the report ZIP says stays as the logs name it.
+        const string noLog = "No log from this flight";
+        static string Say(string state, string summary) => state == "not-installed" ? "Not installed" : summary;
+        static string Span(double seconds) => string.Create(CultureInfo.InvariantCulture, $"{(seconds < 60 ? seconds : seconds / 60):0} {(seconds < 60 ? "s" : "min")}");
         // Launch in 2D: DCS ran on the monitor and opened no OpenXR session, so the VR layers (Quad Views, pupil shift and
         // Depth boost, OFXR, Cheeky) had nothing to do. Their rows say so instead of a mismatch; their logs, if any, are
         // from an earlier VR flight. Engine Optimizations, the CPU optimizations and 3D audio run on the monitor too.
         var in2D = launch is { State: "launch-dcs", In2D: true };
-        void AddVr(string part, string configured, string ran, bool mismatch) =>
-            rows.Add(in2D ? new(part, configured, NotExpectedIn2D, false) : new(part, configured, ran, mismatch));
+        void AddVr(string part, string configured, string ran, bool mismatch, string? said = null, string? name = null, string? set = null) =>
+            rows.Add((in2D ? new RanRow(part, configured, NotExpectedIn2D, false) : new RanRow(part, configured, ran, mismatch)) with { Name = name, Set = set, Said = in2D ? "Not used: DCS ran in 2D" : said });
         rows.Add(new("DCS start", "Launch DCS (gives DCS the profile's OpenXR settings)", launch?.State switch
         {
             "launch-dcs" when in2D => $"Launch in 2D at {launch.LaunchedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm} (DCS on the monitor)",
             "launch-dcs" => $"Launch DCS at {launch.LaunchedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm}",
             "other" => $"not with Launch DCS (DCS started {launch.SessionStart!.Value.ToLocalTime():yyyy-MM-dd HH:mm}{(launch.LaunchedAt is { } before ? $", last Launch DCS {before.ToLocalTime():yyyy-MM-dd HH:mm}" : "")})",
             _ => "no DCS session in dcs.log",
-        }, launch?.State == "other" && p is not null));
+        }, launch?.State == "other" && p is not null)
+        {
+            Set = "With Launch DCS",
+            Said = launch?.State switch { "launch-dcs" => null, "other" => $"Without Launch DCS, {launch.SessionStart!.Value.ToLocalTime():yyyy-MM-dd HH:mm}{(launch.LaunchedAt is { } last ? $" (last Launch DCS: {last.ToLocalTime():yyyy-MM-dd HH:mm})" : "")}", _ => "No DCS start found" },
+        });
         // The files Launch DCS installed: by this version, or by an earlier one whose engine and layers a DCS started any
         // other way still runs (GitHub #72: updated, then DCS started from its own shortcut a minute later).
         if (p is not null && appliedAppVersion is not null && appliedAppVersion != ProductInfo.Version)
@@ -226,11 +244,15 @@ public static partial class Diagnostics
             ? $"{e.On} of {e.Configured} on" + (e.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", e.TurnedOff) : "") + (e.NotStarted.Count > 0 ? "; never started: " + string.Join(", ", e.NotStarted) : "")
                 + (e.OffAtExit ? "; off with the in-flight key at the end" : "")
             : engine is not null ? $"{engine.State}: {engine.Summary}" : "no module log";
+        var engineSaid = flight?.Engine is { } es
+            ? $"{es.On} of {es.Configured} parts on" + (es.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", es.TurnedOff) : "") + (es.NotStarted.Count > 0 ? "; not started: " + string.Join(", ", es.NotStarted) : "")
+                + (es.OffAtExit ? "; off with the key at the end" : "")
+            : engine is not null ? Say(engine.State, engine.Summary) : noLog;
         // On with no part on (GitHub #34): launched as with them off, so a module not loaded for them is no mismatch.
         if (applied?.EngineNothingToRun == true)
-            rows.Add(new("Engine Optimizations", "on, no part on", "nothing to run (installed as with them off)", false));
+            rows.Add(new("Engine Optimizations", "on, no part on", "nothing to run (installed as with them off)", false) { Said = "Nothing to run" });
         else rows.Add(new("Engine Optimizations", engineOn is null ? noProfile : OnOff(engineOn.Value), engineRan,
-            engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting")));
+            engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting")) { Said = engineSaid });
 
         // CPU optimizations (DcsCpuOpt.log).
         var cpuWanted = p is null ? null : new[] { (p.EngineCpuOptInflate, "Faster asset decompression"), (p.EngineCpuOptTerrain, "Alternative terrain lookup"),
@@ -238,7 +260,12 @@ public static partial class Diagnostics
         var cpuParts = engine?.CpuOpt ?? [];
         rows.Add(new("CPU optimizations", cpuWanted is null ? noProfile : cpuWanted.Count == 0 ? "off" : string.Join(", ", cpuWanted),
             cpuParts.Count == 0 ? "no DcsCpuOpt.log since install" : string.Join("; ", cpuParts.Select(c => c.Name + ": " + c.State + (c.Reason is null ? "" : " (" + c.Reason + ")"))),
-            cpuWanted is { Count: > 0 } && cpuParts.Count > 0 && cpuParts.All(c => c.State != "on")));
+            cpuWanted is { Count: > 0 } && cpuParts.Count > 0 && cpuParts.All(c => c.State != "on")) 
+        {
+            Set = cpuWanted is null ? null : string.Join(", ", cpuWanted.Select(PageName)),
+            Said = cpuParts.Count == 0 ? "No log since the install" : string.Join("; ", cpuParts.Select(c => PageName(c.Name) + ": " + c.State + (c.Reason is null ? "" : " (" + c.Reason + ")"))),
+        });
+        static string PageName(string name) => name switch { "ground routes" => "Faster ground vehicle routes", "low-power pacer" => "Low-power frame pacing (AMD)", "sound culling" or "Reduce sound update frequency" => "Fewer sound updates", _ => name };
 
         // Quad Views: the bundled layer's own log; another provider has no log here.
         var quadWanted = p is null ? noProfile : p.QuadViews switch
@@ -261,7 +288,15 @@ public static partial class Diagnostics
             && quadViews?.LogTime is { } written && launch?.SessionStart is { } session && written >= session.LocalDateTime.AddMinutes(-1))
             quadRan = "your own Quad Views: " + quadRan;
         AddVr("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log" or "other-app"
-            || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false);
+            || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false,
+            (quadRan.StartsWith("your own", StringComparison.Ordinal) ? "Your own Quad Views: " : "") + quadViews?.State switch
+            {
+                "ran" => "Ran" + (quadViews.Runtime is { } runtime ? " on " + runtime : "") + (quadViews.EyeTracking is { } eyes ? eyes ? ", eye tracking available" : ", no eye tracking" : ""),
+                "bypassed" => "Not used: DCS did not ask for Quad Views",
+                "started" => "Loaded, nothing more recorded",
+                "other-app" => "No DCS start recorded (last used by " + quadViews.Application + ")",
+                _ => noLog,
+            } + (quadViews?.LogTime is { } seen ? $" ({seen:yyyy-MM-dd HH:mm})" : ""));
 
         // Far depth: only when the layer said it cannot run on this headset.
         if (p?.UsesFarDepth == true && quadViews is { FarDepthRefused: true })
@@ -270,20 +305,25 @@ public static partial class Diagnostics
         // Pupil shift and Depth boost: the pupil shift layer's log.
         var pupilWanted = p?.UsesPupilShift;
         AddVr("Pupil shift", pupilWanted is null ? noProfile : OnOff(pupilWanted.Value), pupil is null ? "no layer log" : $"{pupil.State}: {pupil.Summary}",
-            pupilWanted == true && pupil?.State is not ("working" or "waiting") || pupilWanted == false && pupil?.State == "working");
+            pupilWanted == true && pupil?.State is not ("working" or "waiting") || pupilWanted == false && pupil?.State == "working", pupil is null ? noLog : Say(pupil.State, pupil.Summary));
         var depthWanted = p?.UsesDepthBoost;
         AddVr("Depth boost", depthWanted is null ? noProfile : OnOff(depthWanted.Value), pupil?.Depth is { } d ? $"{d.State}: {d.Summary}" : "no depth line in the layer log",
-            depthWanted == true && pupil?.Depth is null or { State: "off" or "no-gaze" or "no-engine" or "engine-stopped" });
+            depthWanted == true && pupil?.Depth is null or { State: "off" or "no-gaze" or "no-engine" or "engine-stopped" }, pupil?.Depth is { } depth ? Say(depth.State, depth.Summary) : noLog);
 
         // Frame generation (OFXR flight log of the session).
         var fgWanted = p is null ? noProfile : p.FrameGen == FrameGeneration.Off ? "off" : p.FrameGen + (p.FrameGenFactor == VrProfile.FrameGenAuto ? ", Auto" : p.FrameGenFactor == VrProfile.FrameGenNative ? ", Native" : $", {p.FrameGenFactor}x");
         var fgRan = flight?.Framegen is { } fg ? $"1x {fg.Seconds1x} s, 2x {fg.Seconds2x} s, 3x {fg.Seconds3x} s, {fg.Switches} switches" + (fg.Cadence ? ", only when needed" : "") : "no OFXR flight log for this session";
-        AddVr("Frame generation (OFXR)", fgWanted, fgRan, p is not null && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null);
+        AddVr("Frame generation (OFXR)", fgWanted, fgRan, p is not null && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null,
+            flight?.Framegen is { } g ? $"1× {Span(g.Seconds1x)}, 2× {Span(g.Seconds2x)}, 3× {Span(g.Seconds3x)}, changed {g.Switches} {(g.Switches == 1 ? "time" : "times")}" + (g.Cadence ? ", only when needed" : "") : noLog,
+            "Frame generation", fgWanted.Replace("Nvidia", "NVIDIA", StringComparison.Ordinal).Replace("2x", "2×", StringComparison.Ordinal).Replace("3x", "3×", StringComparison.Ordinal));
 
         // DLSS 5 / Foveated SR (Cheeky).
         var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : "off";
         var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.Rejected > 0 ? ", some frames skipped" : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
-        AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran");
+        AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran",
+            flight?.Dlss5 is null ? noLog : cheekyRan.Replace("not-started", "not started", StringComparison.Ordinal),
+            p?.NeuralRendering == true ? "DLSS 5" : p?.UsesFoveatedDlss == true ? "Foveated Super Resolution" : "DLSS 5 and Foveated Super Resolution",
+            p?.NeuralRendering != true && p?.UsesFoveatedDlss == true ? "on" : p?.NeuralRendering == true ? p.UsesQuadFocus ? "on, focus area" : "on" : null);
 
         // DLSS improvements: both columns name the parts by the page's labels (Configured in the page's order); Ran comes
         // from the module's "dlss repair: summary" lines, auto exposure from its DLSS creation lines (the flags DLSS was
@@ -307,12 +347,13 @@ public static partial class Diagnostics
                 : c.CreatedWithAutoExposure == c.Created ? "on" : c.CreatedWithAutoExposure == 0 ? "not applied"
                 : string.Create(CultureInfo.InvariantCulture, $"on in {c.CreatedWithAutoExposure} of {c.Created} DLSS creations"));
         AddVr("DLSS improvements", dlssOn is null ? noProfile : dlssOn.Count == 0 ? "off" : string.Join(", ", dlssOn.Select(x => x.Label)), dlssRan,
-            exposureMissing || summarized > 0 && flight is not null && (noSummary ? flight.Engine is not null : dr!.Worked.Count == 0 || dr.Faults is not null));
+            exposureMissing || summarized > 0 && flight is not null && (noSummary ? flight.Engine is not null : dr!.Worked.Count == 0 || dr.Faults is not null),
+            dlssRan.Replace("no DLSS summary in the module log", noLog, StringComparison.Ordinal));
 
         // 3D audio (the module's audio lines).
         var audioWanted = p?.UsesBinauralAudio;
         rows.Add(new("3D audio", audioWanted is null ? noProfile : OnOff(audioWanted.Value), flight?.Audio is { } a ? $"{a.State}: {a.Summary}" : "no audio line in the module log",
-            audioWanted == true && flight is not null && flight.Audio?.State != "running" || audioWanted == false && flight?.Audio?.State == "running"));
+            audioWanted == true && flight is not null && flight.Audio?.State != "running" || audioWanted == false && flight?.Audio?.State == "running") { Said = flight?.Audio is { } heard ? Say(heard.State, heard.Summary) : noLog });
         return rows;
     }
 
@@ -320,12 +361,12 @@ public static partial class Diagnostics
     public const string NotExpectedIn2D = "not expected to run: DCS was started in 2D";
 
     /// <summary>The table as text (summary.txt, the Copy button): one aligned line per part, "!!" before a mismatch.</summary>
-    public static string FormatRanTable(IReadOnlyList<RanRow> rows)
+    public static string FormatRanTable(IReadOnlyList<RanRow> rows, string set = "Configured", string ran = "Ran at the last DCS start")
     {
         var part = Math.Max(4, rows.Count == 0 ? 0 : rows.Max(r => r.Part.Length));
-        var configured = Math.Min(40, Math.Max(10, rows.Count == 0 ? 0 : rows.Max(r => r.Configured.Length)));
+        var configured = Math.Min(40, Math.Max(set.Length, rows.Count == 0 ? 0 : rows.Max(r => r.Configured.Length)));
         var text = new StringBuilder();
-        text.Append("   ").Append("Part".PadRight(part)).Append("  ").Append("Configured".PadRight(configured)).Append("  Ran at the last DCS start\n");
+        text.Append("   ").Append("Part".PadRight(part)).Append("  ").Append(set.PadRight(configured)).Append("  ").Append(ran).Append('\n');
         foreach (var r in rows) text.Append(r.Mismatch ? "!! " : "   ").Append(r.Part.PadRight(part)).Append("  ").Append(r.Configured.PadRight(configured)).Append("  ").Append(r.Ran).Append('\n');
         return text.ToString();
     }

@@ -1049,9 +1049,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "configuredVsRan":
                     // Read-only: the applied profile against the logs of the last DCS start, with the table as text to copy.
                     // The text adds frame generation in the last session, from the whole OFXR log (numbers and times only).
-                    var ranRows = await Task.Run(ConfiguredVsRanNow);
+                    var ranRows = (await Task.Run(ConfiguredVsRanNow)).Select(r => r.Shown()).ToList();
                     var ranOfxr = await Task.Run(OfxrSessionNow);
-                    return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: configured vs ran at the last DCS start (!! = they disagree)\n" + Diagnostics.FormatRanTable(ranRows) + "\n" + ranOfxr });
+                    return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: set and ran at the last DCS start (!! = check)\n" + Diagnostics.FormatRanTable(ranRows, "Set", "Last DCS start") + "\n" + ranOfxr });
                 case "diagnosticPackage":
                     EnsureInteractive();
                     var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };

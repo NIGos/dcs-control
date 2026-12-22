@@ -2022,6 +2022,18 @@ function liveSoon() {
   liveStatus = 'Applying live…'; if (!busy && !$('statusDot').classList.contains('error')) $('status').textContent = liveStatus;
   clearTimeout(liveTimer); liveTimer = setTimeout(() => { liveTimer = null; applyLive(); }, 400);
 }
+/** What the module's log says against engine parts just switched on, first sentence each. */
+const engineRefusals = (paths, warnings) => { const names = paths.map(p => nameOf(p).toLowerCase());
+  return (warnings ?? []).filter(w => / is off: | did not start: | turned itself off: /.test(w) && names.some(n => w.toLowerCase().startsWith(n))).map(w => w.split('. ')[0].replace(/\.$/,'')+'.'); };
+/** The module takes a live switch a moment later and says in its log when it refuses it (an unknown DCS version). */
+function watchEngineLive(applied, said) {
+  const on = applied.filter(p => UI.groupOf[p]?.group === 'engine' && profile[p]); if (!on.length) return;
+  for (const wait of [3000, 9000]) setTimeout(async () => {
+    if (!state?.dcsRunning || liveStatus !== said) return;
+    try { const refused = engineRefusals(on, (await request('engineStatus')).status?.warnings);
+      if (refused.length && liveStatus === said) { liveStatus = refused.join(' '); updateWorkflow(); } } catch { /* the next poll or the Engine page says it */ }
+  }, wait);
+}
 /** Sends the draft to the live path now (a pending debounce is flushed); one request at a time, the last edit wins. */
 async function applyLive() {
   if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
@@ -2049,6 +2061,7 @@ async function applyLive() {
       // ChainFast / ShaderFast switched on in flight: the shaders DCS made before are found by their output over about three minutes of flight.
       if (applied.includes('engineFastShaderPaths') && profile.engineFastShaderPaths) parts.push('Faster terrain and shader paths reach their full gain within a few minutes of flight.');
       liveStatus = parts.join(' ') || (r.written.length ? 'Applied live.' : '');
+      watchEngineLive(applied, liveStatus);
     } catch (error) {
       liveStatus = (edited.length ? 'Waits for the next launch: '+liveNames(edited)+'. ' : '')+error.message;
     } finally { liveBusy = null; }
@@ -2799,7 +2812,7 @@ function adoptDraft(next) {
   showProfile(); change(); boostChanged();
 }
 // Test hooks exercise the same controls and command bridge; the fixture host never starts DCS or opens dialogs.
-window.dcsUi = {loadNotices,showLaunchNotice,refreshDlssFocus,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,openSearch,searchFor,renderSearch,renderChanges,undoLast,putBack,changesBetween,waitingChanges,groupOn,get page(){return page;},get undoSteps(){return undoSteps;},get flightLog(){return flightLog;},set flightLog(v){flightLog = v;},get presetContents(){return presetContents;},draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,HEADSETS,UI,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
+window.dcsUi = {engineRefusals,loadNotices,showLaunchNotice,refreshDlssFocus,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,openSearch,searchFor,renderSearch,renderChanges,undoLast,putBack,changesBetween,waitingChanges,groupOn,get page(){return page;},get undoSteps(){return undoSteps;},get flightLog(){return flightLog;},set flightLog(v){flightLog = v;},get presetContents(){return presetContents;},draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,HEADSETS,UI,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
 // More / Less: shows or hides a setting's (or a card's) detail text; every page load starts with it folded.
 document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;

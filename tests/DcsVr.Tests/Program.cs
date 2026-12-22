@@ -4355,6 +4355,12 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     Require(older is { Mismatch: true } && older.Ran == "installed by DCS Control 0.7.5-preview" && older.Configured.Contains(ProductInfo.Version, StringComparison.Ordinal), older?.ToString() ?? "no Installed files row");
     Require(!rows.Any(r => r.Part == "Installed files") && !Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, null, ProductInfo.Version).Any(r => r.Part == "Installed files")
         && !Diagnostics.ConfiguredVsRan(null, null, null, null, null, null, "0.7.5-preview").Any(r => r.Part == "Installed files"), "no row for this version, an unknown one or no profile");
+    // The page and its Copy button say the same in plain words; the report ZIP keeps the rows above.
+    var pupilOff = new PupilShiftStatus("not-installed", "Launch DCS installs it with a profile that uses it.", false, null, null, null, null, null, 0, 0, 0, null, null, []);
+    var shown = Diagnostics.ConfiguredVsRan(profile, flight, null, pupilOff, bypassed, new LaunchEvidence("other", null, start)).Concat(none).Select(r => r.Shown()).ToList();
+    Require(shown.All(r => !System.Text.RegularExpressions.Regex.IsMatch(r.Part + r.Configured + r.Ran, @"\.log|OFXR|Cheeky|not-installed|no-gaze|module log|bypassed") && char.IsUpper(r.Configured[0]) && !char.IsLower(r.Ran[0])), string.Join(" | ", shown));
+    Require(shown.First(r => r.Part == "Pupil shift").Ran == "Not installed" && shown.First(r => r.Part == "Quad Views").Ran == "Not used: DCS did not ask for Quad Views" && shown.First(r => r.Part == "Frame generation").Ran == "No log from this flight"
+        && shown.First(r => r.Part == "Engine Optimizations").Ran == "15 of 17 parts on; turned off for safety: Shadow recorder", string.Join(" | ", shown));
     var text = Diagnostics.FormatRanTable(rows);
     Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
 });
@@ -7508,6 +7514,9 @@ Test("What each feature did in the last flight comes only from the logs of that 
     Require(Ran(yet, end) is { Count: 1 } fine && fine["engineOptimizations"] == new FeatureRan("ran"), "all on; a menu without a mission is no fault");
     Require(Ran(classes, end)["engineOptimizations"].State == "ran", "the classes line of a module that does not say 'not there yet' may be DCS's menu: nothing is said");
     Require(Ran(yet + classes, end)["engineOptimizations"] is { State: "stopped" } unknown && unknown.Detail!.StartsWith("Leave out empty terrain items is off: it does not support this DCS version.", StringComparison.Ordinal), "an unknown DCS build");
+    const string scene = "21:08:00.000 scene: DCSScene at 00000251BBD1B8C0\n", ran = "21:08:30.000 empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000\n";
+    Require(Ran(scene + classes, end)["engineOptimizations"].State == "stopped", "switched on in a flying mission: no 'not there yet' line, and still an unknown DCS build");
+    Require(Ran(classes + scene, end)["engineOptimizations"].State == "ran" && Ran(scene + ran + classes, end)["engineOptimizations"].State == "ran", "said before the mission, or by a part that ran before: nothing is said");
     Require(Ran(yet + classes, end.AddHours(-2))["engineOptimizations"].State == "ran", "a log of an earlier DCS start says nothing about this flight");
     Require(Ran("21:09:00.000 cockpit ipd: build mismatch\n", end) is var depth && depth["depthBoost"].State == "stopped" && depth["engineOptimizations"].State == "ran", "Depth boost's line belongs to Depth boost");
     Require(Ran("", end, flight with { Engine = new EngineFlight(16, 17, ["multi-threaded shadows"], [], false, 0, 1800, false, 0, null, false) })["engineOptimizations"] == new FeatureRan("stopped", "multi-threaded shadows"), "the summary line alone");
