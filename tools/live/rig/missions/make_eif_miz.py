@@ -161,6 +161,9 @@ def add_trigger(m, cond, action, once=True):
         mm, n2 = body(sec)
         assert n2 == n, (sec, n2, n)
         trig = trig[:mm.end(2)] + '\t\t\t[%d] = %s,\n' % (k, q(text)) + trig[mm.end(2):]
+    mm, n2 = body('flag')    # DCS runs a trigger only with its flag: without it the flight of 2026-12-22 stayed parked
+    assert n2 == n, ('flag', n2, n)
+    trig = trig[:mm.end(2)] + '\t\t\t[%d] = true,\n' % k + trig[mm.end(2):]
     return head + trig + tail
 
 
