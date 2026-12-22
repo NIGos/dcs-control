@@ -28,6 +28,7 @@
     // The worker reports a skipped DLSS 5 and breaks the input history itself when it fails.
     nr_attempt.attempted = true;
     input_completion.complete = true;
+    sr_history.evaluated = true;
     // Warm-start gate (dcs_transport_worker.hpp): the worker takes this view's frames only once its private SR and DLSS 5
     // features exist and it ran its warm-up inline (review H2's first frames are part of it). Every other frame runs
     // inline below, where the private queue's Signal(done) is submitted before DCS's Wait(done).

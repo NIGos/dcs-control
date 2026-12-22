@@ -121,6 +121,49 @@ void dcs_layer_idle_motion(DcsLayerFixture& f) {
     std::printf("motion texture references: before %lu, in use %lu, after the idle release %lu\n", before, used, references());
     require(references() == before, "Nothing keeps the finished mission's motion texture");
 }
+// #5: the private SR history restarts after a frame the transport rejected.
+int dcs_layer_reset{-1};
+unsigned dcs_layer_evaluations{};
+void dcs_layer_held_reset(DcsLayerFixture& f, bool worker) {
+    f.set("set", "Enabled=false\nNrEnabled=true\nNrFoveated=true\nPeripheralDlaa=false\nNrProcessingOrder=1\n"
+        "D3D11D3D12Transport=true\nAutoStereoAlignment=false");
+    f.set("set", worker ? "DcsTransportWorker=true" : "DcsTransportWorker=false");
+    if (worker) f.set("set_session", "NrEnabled=0"); // the private SR alone
+    f.parameters.Set("Reset", 0);
+    const auto handle = f.new_feature();
+    proc<void(*)(void(*)(const cheeky::foveated_dlss::NgxParameters*))>(f.ngx, "CheekyFakeObserve")(
+        [](const cheeky::foveated_dlss::NgxParameters* seen) { ++dcs_layer_evaluations; seen->Get("Reset", &dcs_layer_reset); });
+    if (worker) {
+        // DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT=8: the ninth job never evaluates.
+        while (f.log_count("DCS transport worker", "queue wait or command list reset failed") == 0U && dcs_layer_evaluations < 40U)
+            f.frame(handle);
+        require(f.log_count("DCS transport worker", "queue wait or command list reset failed") == 1U && dcs_layer_evaluations == 8U,
+            "The ninth frame's private work failed on the worker");
+        f.frame(handle);
+        require(dcs_layer_evaluations == 9U && dcs_layer_reset == 1, "The first SR evaluation after the lost frame resets its history");
+        f.frame(handle);
+        require(dcs_layer_reset == 0, "The next one keeps it");
+        return;
+    }
+    for (unsigned i = 0; i < 6U; ++i) f.frame(handle);
+    require(dcs_layer_evaluations == 6U && dcs_layer_reset == 0, "Steady frames keep the SR history");
+    ComPtr<ID3D11Texture2D> cut_depth; // smaller than the render size: the transport rejects the frame
+    D3D11_TEXTURE2D_DESC desc{};
+    f.textures[1]->GetDesc(&desc);
+    desc.Width = desc.Height = 32U;
+    require(SUCCEEDED(f.device->CreateTexture2D(&desc, nullptr, &cut_depth)), "Small depth");
+    for (unsigned held : {1U, 3U}) {
+        const auto evaluated = dcs_layer_evaluations;
+        f.parameters.Set("Depth", static_cast<ID3D11Resource*>(cut_depth.Get()));
+        for (unsigned i = 0; i < held; ++i) f.frame(handle);
+        require(dcs_layer_evaluations == evaluated, "A held frame never evaluates the private SR");
+        f.parameters.Set("Depth", static_cast<ID3D11Resource*>(f.textures[1].Get()));
+        f.frame(handle);
+        require(dcs_layer_evaluations == evaluated + 1U && dcs_layer_reset == 1, "The first SR evaluation after held frames resets its history");
+        f.frame(handle);
+        require(dcs_layer_reset == 0, "The next one keeps it");
+    }
+}
 
 void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachment, ID3D11Device* device,
     ID3D11DeviceContext* context, HMODULE ngx, const std::filesystem::path& log_path, const std::filesystem::path& bin) {
@@ -128,5 +171,6 @@ void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachme
     fixture.start(bin);
     const std::string name = dcs_layer_fix_scenario;
     if (name == "idle-motion") return dcs_layer_idle_motion(fixture);
+    if (name == "held-reset" || name == "held-reset-worker") return dcs_layer_held_reset(fixture, name == "held-reset-worker");
     throw std::runtime_error("Unknown layer fix fixture");
 }
