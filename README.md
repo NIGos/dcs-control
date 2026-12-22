@@ -55,11 +55,11 @@ The gains of single parts overlap. Don’t add them together.
 
 **New in 0.7.2:** five optional CPU optimizations from Rolln-dev, clearer settings, and fixes for 3D audio and moved installations. [Release notes](docs/RELEASE_NOTES.md#072-preview).
 
-**New in 0.7.1:** compatibility with **DCS World 2.9.32.30490**, experimental **3D headphone audio** with cockpit acoustics, new NVIDIA frame generation controls, automatic selection of emulated command lists on AMD, and a startup fix for the Ultraleap OpenXR layer. [Release notes](docs/RELEASE_NOTES.md#071-preview).
+**New in 0.7.1:** compatibility with **DCS World 2.9.32.30490**, **3D headphone audio** with cockpit acoustics, new NVIDIA frame generation controls, automatic selection of emulated command lists on AMD, and a startup fix for the Ultraleap OpenXR layer. [Release notes](docs/RELEASE_NOTES.md#071-preview).
 
 **New in 0.7.0:** 0.6.7 was never released, so coming from 0.6.6 all of this is new. Full list: [release notes](docs/RELEASE_NOTES.md).
 
-- **Foveated frame generation** (experimental, off by default) generates frames separately inside and outside the focus area. In [DCS 2.9.31 tests](docs/USER_GUIDE.md#frame-generation), GPU time fell by **48–61%** depending on whether we timed synthesis alone or the whole frame pair. Video memory use also fell. A small focus area helps most. A very large one can cost more than it saves.
+- **Foveated frame generation** (off by default) generates frames separately inside and outside the focus area. In [DCS 2.9.31 tests](docs/USER_GUIDE.md#frame-generation), GPU time fell by **48–61%** depending on whether we timed synthesis alone or the whole frame pair. Video memory use also fell. A small focus area helps most. A very large one can cost more than it saves.
 - **Quest 3 VD**: a new route for a Meta Quest 3 through Virtual Desktop (VDXR), contributed by @Mav87th in GitHub PR #29.
 - **Hide the focus edge** (on by default): the short flash at the edge of the focus area when you look somewhere else is much smaller.
 - **Eye-tracking options** from @Heartbreak-1 (GitHub PR #26): **Soft focus edge**, **Anticipate the end of a glance** and **Smooth return to center**.
@@ -81,17 +81,17 @@ The gains of single parts overlap. Don’t add them together.
 - **CPU Boost:** gives DCS priority and its fastest cores while it runs.
 - **Flight helpers:** close memory-hungry apps before the flight and reopen them after, a smaller DCS window, a lower monitor mode while you fly.
 - **DLSS improvements:** far fewer trails behind canopy frames, aircraft and lights when DCS upscales with DLSS, mostly at dusk and at night.
-- **3D headphone audio** (experimental): sounds come from their direction in stereo headphones, with optional cockpit reflections and your own SOFA measurement.
+- **3D headphone audio**: sounds come from their direction in stereo headphones, with optional cockpit reflections and your own SOFA measurement.
 
 Another headset, or none? Choose **Optimizations only**: DCS runs exactly as you set it up and the app adds only these.
 
 **For Pimax headsets (Pimax Play, or SteamVR with the Sboys driver), and a Quest 3 through Virtual Desktop**
 
 - **Quad Views (foveated rendering):** sharp where you look, lighter in the periphery, eye-tracked. It uses the focus area you set in Pimax Play. Keep Quad Views on there: the bundled Quad Views takes over from it for DCS.
-- **Frame generation (OFXR):** DCS's own frames pass straight through while DCS keeps up with the headset. When it falls behind, the app picks 2× or 3×. **Sharp HUD** (experimental) keeps HUD symbols from smearing; **Foveated frame generation** (experimental) frees graphics card time and video memory with a small focus area.
+- **Frame generation (OFXR):** DCS's own frames pass straight through while DCS keeps up with the headset. When it falls behind, the app picks 2× or 3×. **Sharp HUD** keeps HUD symbols from smearing; **Foveated frame generation** frees graphics card time and video memory with a small focus area.
 - **DLSS 5 (neural rendering)** on the focus area, or just its central part to save time, with a key in flight to compare. **DLSS presets** choose the DLSS model for the focus area and for the periphery.
 - **Color and vision** (off by default): color fixes for DCS in VR, a correction for the Crystal Super's wide-gamut panels, night vision, light glare, eye-focus blur and G vision.
-- **Depth** (off by default): Far depth, Depth boost and Pupil shift (the last two experimental), for more natural depth.
+- **Depth** (off by default): Far depth, Depth boost and Pupil shift, for more natural depth.
 - **On the Quest 3** the focus area stays in the center, because the headset has no eye tracking.
 - **Headset panel:** frame rate, frame generation mode, DLSS 5 state and video memory, shown in the headset.
 

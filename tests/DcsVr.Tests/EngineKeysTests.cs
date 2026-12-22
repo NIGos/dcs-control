@@ -199,14 +199,14 @@ static class EngineKeysTests
     static string Write(IniKind file, VrProfile p, bool emulatedListsMatter) =>
         file == IniKind.CpuOpt ? ConfigurationWriters.CpuOpt(p) : ConfigurationWriters.DcsQvCull(p, null, emulatedListsMatter);
 
-    /// <summary>The options of the Engine page's card (engineControls) in the interface's own definition.</summary>
+    /// <summary>The options of the Engine Optimizations tab in the interface's catalogue (catalog.js, groups.engine).</summary>
     static List<string> PageOptions(string workspace)
     {
-        var js = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
-        var start = js.IndexOf("card('engineControls'", StringComparison.Ordinal);
-        var end = start < 0 ? -1 : js.IndexOf("c = card(", start + 1, StringComparison.Ordinal);
-        if (start < 0 || end < 0) throw new Exception("app.js: the engineControls card was not found");
-        return [.. System.Text.RegularExpressions.Regex.Matches(js[start..end], @"\bfield\(\s*\w+\s*,\s*'(\w+)'").Select(m => m.Groups[1].Value)];
+        var js = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
+        var start = js.IndexOf("    engine: {name:", StringComparison.Ordinal);
+        var end = start < 0 ? -1 : js.IndexOf("    boost: {name:", start + 1, StringComparison.Ordinal);
+        if (start < 0 || end < 0) throw new Exception("catalog.js: the engine group was not found");
+        return [.. System.Text.RegularExpressions.Regex.Matches(js[start..end], @"\b(?:main|adv|dev):\[([^\]]*)\]").SelectMany(m => System.Text.RegularExpressions.Regex.Matches(m.Groups[1].Value, @"'(\w+)'")).Select(m => m.Groups[1].Value)];
     }
 
     public static void Register(Action<string, Action> test, Action<bool, string> require, string workspace)
@@ -221,8 +221,7 @@ static class EngineKeysTests
             Require(page.Count == page.Distinct().Count(), "an option twice on the page: " + string.Join(", ", page.GroupBy(o => o).Where(g => g.Count() > 1).Select(g => g.Key)));
             var rows = Rows.Select(r => r.Option).ToList();
             Require(rows.Count == rows.Distinct().Count(), "a row twice: " + string.Join(", ", rows.GroupBy(o => o).Where(g => g.Count() > 1).Select(g => g.Key)));
-            // engineComputeCull: written since 0.8; its switch comes with the 0.8 interface, and then this exception goes.
-            var missing = page.Except(rows).ToList(); var extra = rows.Except(page).Except(["engineComputeCull"]).ToList();
+            var missing = page.Except(rows).ToList(); var extra = rows.Except(page).ToList();
             Require(missing.Count == 0, "Engine page options without a row in EngineKeysTests: " + string.Join(", ", missing));
             Require(extra.Count == 0, "rows for options not on the Engine page: " + string.Join(", ", extra));
         });

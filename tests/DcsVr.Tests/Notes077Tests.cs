@@ -41,19 +41,19 @@ static class Notes077Tests
         test("Home (#72): after an update with the same settings it says the new version's files are not installed yet, with nothing to undo (Node)", () =>
         {
             var app = App();
+            var layout = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/layout.js")).Replace("\r\n", "\n");
             // The page's own rule and texts; the state as WebBridge sends it (updateNotInstalled, checked below).
             var script = "const invalid = new Set(), canonical = x => x, samePath = (a, b) => a === b, onNow = ''; let state, profile, dcs = 'd', options = 'o';\n"
                 + Function(app, "matchesApplied") + Function(app, "launchState")
                 + "const home = (set, extra) => { profile = set; state = {launchReady:true, appliedDraft:{a:1}, appliedDcs:'d', appliedOptions:'o', ...extra}; const mode = launchState();\n"
-                + Between(app, "  const details = {running:''", "    invalid:'Correct the marked values") + "\n" + Between(app, "  const reset = state.appliedDraft", "  const reset = state.appliedDraft")
-                + "\nreturn [mode, details[mode], reset]; };\n"
+                + Between(layout, "  const applied = state.updateNotInstalled", "  const applied = state.updateNotInstalled") + "\nreturn [mode, applied]; };\n"
                 + "process.stdout.write(JSON.stringify([home({a:1},{updateNotInstalled:true}), home({a:1},{updateNotInstalled:false}), home({a:2},{updateNotInstalled:true}), home({a:1},{updateNotInstalled:true,dcsRunning:true})]));";
             if (Node(script) is not { } output) return;
             string[] At(int i) => [.. output[i].EnumerateArray().Select(e => e.GetString()!)];
-            Require(At(0)[0] == "changes" && At(0)[1].StartsWith("DCS Control was updated. Launch DCS (or Apply) installs the new version's files", StringComparison.Ordinal) && At(0)[1].Contains("still runs the old ones", StringComparison.Ordinal) && At(0)[2] == "",
+            Require(At(0)[0] == "changes" && At(0)[1].StartsWith("DCS Control was updated. Launch DCS installs the new files", StringComparison.Ordinal) && At(0)[1].Contains("DCS runs the old ones", StringComparison.Ordinal),
                 "updated, same settings: " + string.Join(" / ", At(0)));
             Require(At(1)[0] == "ready", "this version's files installed: " + string.Join(" / ", At(1)));
-            Require(At(2)[0] == "changes" && At(2)[1].StartsWith("You changed settings", StringComparison.Ordinal) && At(2)[2].Contains("Undo changes", StringComparison.Ordinal), "changed settings keep their own line and Undo: " + string.Join(" / ", At(2)));
+            Require(At(2)[0] == "changes" && At(2)[1] == "Launch DCS applies your changes.", "changed settings keep their own line: " + string.Join(" / ", At(2)));
             Require(At(3)[0] == "running", "while DCS runs: " + string.Join(" / ", At(3)));
             Require(File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs")).Contains("updateNotInstalled = service.UpdateNotInstalled(applied,", StringComparison.Ordinal), "the page gets ControlService.UpdateNotInstalled (tested on its own)");
         });

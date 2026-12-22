@@ -1344,7 +1344,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (wantedSets.Any(w => journal.Entries.FirstOrDefault(e => !e.Deleted && Path.GetFullPath(e.Path).Equals(Path.GetFullPath(w.Path), StringComparison.OrdinalIgnoreCase)) is not { } set || set.InstalledSha256 != w.Source.Sha256)
             || journal.Entries.Any(e => !e.Deleted && IsHrtf(e.Path) && !wantedSets.Any(w => Path.GetFullPath(w.Path).Equals(Path.GetFullPath(e.Path), StringComparison.OrdinalIgnoreCase))))
         {
-            plan = next; reason = "your HRTF profiles changed";
+            plan = next; reason = "your ear profiles changed";
             return true;
         }
         return false;

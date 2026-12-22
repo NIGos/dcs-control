@@ -159,6 +159,6 @@ release 0.7.8-preview.2, next 0.8.0-preview):
 - **User manual**: README and USER_GUIDE link the 0.7.7 manual (the guide says it was made for 0.7.7). When a 0.8
   edition is made, update both links.
 
-Checked and still accurate: PUPIL_SHIFT.md's "(experimental)" title (the app still tags Pupil shift EXPERIMENTAL);
+Checked and still accurate:
 the files in [archive/](archive/README.md) and tools/rig/RIG.md carry their historical-record notes; the DCS
 version-by-date map (2.9.34 from 12-17).

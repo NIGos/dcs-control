@@ -190,7 +190,7 @@ The app does not touch DCS's VR, frame limit or vertical sync options. Choosing 
 
 ## The pages
 
-While DCS runs, settings marked **Live** change in DCS at once ([Live changes](#live-changes-while-dcs-runs)). Features marked **Experimental** are new: try them one at a time.
+While DCS runs, settings marked **Live** change in DCS at once ([Live changes](#live-changes-while-dcs-runs)).
 
 ### Home
 
@@ -347,7 +347,7 @@ Adds frames between those of DCS. **Frame rate with these settings** shows what 
   - **Balanced** (default): when DCS can hold the refresh rate.
   - **Early**: sooner, and it starts again when frames come late. Least latency, with a repeated frame now and then.
 - **Smoothness buffer** (on) keeps one more frame ready to even out uneven frame times. It adds about 11 ms of latency at 90 Hz while frames are generated. Off means less latency and more stutter when frame times jump.
-- **Foveated frame generation** (experimental, off) generates the focus area and the periphery separately. It can halve the graphics card time of frame generation with a small focus area, and saves video memory. A very large focus area can cost more. It needs the bundled Quad Views and an NVIDIA RTX card. The loading screen pauses for a moment.
+- **Foveated frame generation** (off by default) generates the focus area and the periphery separately. It can halve the graphics card time of frame generation with a small focus area, and saves video memory. A very large focus area can cost more. It needs the bundled Quad Views and an NVIDIA RTX card. The loading screen pauses for a moment.
 - **Faster return from the F10 map** (off): also after other view changes.
 - **Motion resolution** and **Motion quality** (NVIDIA): finer takes more graphics card time.
 
@@ -358,7 +358,7 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 ![Generated picture](screenshots/framegen-image-quality.png)
 
 - The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. **Off** restores the 0.7.7 behavior. Restart DCS after changing this setting.
-- **Sharp HUD** (experimental, off): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second.
+- **Sharp HUD** (off by default): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second.
 - **Smooth mouse cursor** (off): the cursor moves at the headset's rate. Where you click does not change.
 - **Fewer aircraft trails against the sky**, **Keep distant aircraft whole**, **Steady HUD against the sky**, **Sharper moving edges** and **Cleaner cockpit edges** each clear one kind of artifact. The defaults suit most pilots; **Reset image settings** puts them back.
 
@@ -448,7 +448,7 @@ More depth on distant aircraft, ships and terrain, from about 50 m to 2 km. The 
 
 ### Depth boost
 
-Experimental. More depth outside the cockpit, following where you look. The cockpit, lights and HUD do not change. It needs Quad Views with an eye-tracked focus area.
+More depth outside the cockpit, following where you look. The cockpit, lights and HUD do not change. It needs Quad Views with an eye-tracked focus area.
 
 - **Depth boost mode**: **Realistic** (default) adds depth beyond 150 m. **Enhanced** starts at 3 m, and the world looks smaller.
 - **Depth boost strength**, **Start distance** and **Full-strength distance**.
@@ -462,16 +462,16 @@ The size and depth of the world. **From the headset** (default) gives the world 
 
 ### Pupil shift
 
-Experimental. When your eyes turn, your pupils move by a few millimeters. Pupil shift lets the picture follow, so the cockpit stays still when only your eyes move. It needs eye tracking and no graphics card time. Turn it off if the cockpit moves more with it. The defaults for **Eye rotation radius** and **Lens image distance** suit most people. Key: **Ctrl+Shift+F10**.
+When your eyes turn, your pupils move by a few millimeters. Pupil shift lets the picture follow, so the cockpit stays still when only your eyes move. It needs eye tracking and no graphics card time. Turn it off if the cockpit moves more with it. The defaults for **Eye rotation radius** and **Lens image distance** suit most people. Key: **Ctrl+Shift+F10**.
 
 ### 3D headphone audio
 
-Experimental, off by default. Sounds come from their direction, in VR and on a monitor: aircraft and switches above, behind or beside you. Distance, Doppler and canopy effects stay DCS's own, and radio and intercom do not change. Use stereo headphones.
+Off by default. Sounds come from their direction, in VR and on a monitor: aircraft and switches above, behind or beside you. Distance, Doppler and canopy effects stay DCS's own, and radio and intercom do not change. Use stereo headphones.
 
 - **Head size**: measure around your head, just above eyebrows and ears. **Small** is 54 cm, **Medium** 57 cm (default), **Large** 60 cm.
 - **Ear profile**: how head and ears change a sound from each direction. **Generic** suits most people. **Import SOFA…** adds your own measurement.
 - **Head tracking between frames** (on): sounds stay in place in quick head turns.
-- **Cockpit space** (experimental; Subtle by default): reflections from canopy and panels. They fade in external views. **Cockpit type** fits your aircraft by itself, and **Follow the canopy** gives fewer reflections with the canopy open.
+- **Cockpit space** (Subtle by default): reflections from canopy and panels. They fade in external views. **Cockpit type** fits your aircraft by itself, and **Follow the canopy** gives fewer reflections with the canopy open.
 - **Close sounds per ear**, **Maximum 3D sounds**, **3D sound level** and **CPU budget** are under Advanced. A lower budget can mean fewer 3D sounds.
 - **Status in DCS** says whether it runs and in which cockpit. Key: **Alt+Shift+F6**.
 

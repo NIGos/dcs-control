@@ -526,7 +526,7 @@ the direction. The kept side of a wide voice gets `d` too, so a wide voice's mid
 
 UI (Audio page, under "3D headphone audio", disabled while it is off):
 
-- **Cockpit space** — segmented Off / Subtle / Normal / Strong, tag EXPERIMENTAL.
+- **Cockpit space** — segmented Off / Subtle / Normal / Strong.
   Description: "Puts cockpit sounds around you instead of inside your head."
 - Advanced: **Cockpit type** — Automatic / Bubble canopy / Framed canopy / Helicopter cabin / Warbird / Transport
   flight deck / Generic. Description: "Automatic picks it from the aircraft you fly."

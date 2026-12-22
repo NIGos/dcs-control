@@ -9,7 +9,7 @@ using Microsoft.Web.WebView2.Core;
 namespace DcsVr.App;
 
 /// <summary>Real WebView2 Chromium + .NET bridge, hosted in an HWND that is never shown.</summary>
-internal static class WebVerification
+internal static partial class WebVerification
 {
     // Opt in only on the hidden fixture host. Some restricted runners cannot start
     // Chromium's separate compositor/renderer processes even with acceleration off.
@@ -106,17 +106,17 @@ internal static class WebVerification
         await Step("window.dcsUi.run('presetSave',{name:'Day flying',replace:true})");
         await Step("window.dcsUi.run('presetSave',{name:'Night flying',replace:true})");
         await Shot("presets", "presets");
-        await Shot("overview-changes-apply", "overview");
-        await Shot("quad-views-pimax-play", "foveation", "(b=>{if(b)b.scrollIntoView({block:'center'});})(document.getElementById('pimaxFovea'));");
-        await Shot("dlss5-runtime-file", "dlss");
+        await Shot("overview-changes-apply", "home");
+        await Shot("quad-views-pimax-play", "quad", "(b=>{if(b)b.scrollIntoView({block:'center'});})(document.getElementById('pimaxFovea'));");
+        await Shot("dlss5-runtime-file", "dlss5");
         await Shot("framegen-auto-2x-3x", "framegen");
         // The lower Frame generation page: Image quality, with the Advanced fold open beside it.
-        await Shot("framegen-image-quality", "framegen", CloseFolds("framegen") + OpenFoldOf("frameGenParallelEyes") + "(s=>{s.scrollTop=s.scrollHeight;})(document.getElementById('scrollArea'));");
+        await Shot("framegen-image-quality", "framegen", CloseFolds() + OpenFoldOf("frameGenParallelEyes") + "(s=>{s.scrollTop=s.scrollHeight;})(document.getElementById('scrollArea'));");
         // Quad Views' folds open: Eye-tracking options at the top, then Hide the focus edge's Fine-tune with Shape and edge.
-        await Shot("quad-views-eye-tracking", "foveation", CloseFolds("foveation") + OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-gaze", "start"));
-        await Shot("quad-views-hide-edge", "foveation", CloseFolds("foveation") + OpenFoldOf("quadGazeGlideMs") + OpenFoldOf("quadRoundFocus") + ScrollTo("setting-quadHideFocusEdge", "start"));
+        await Shot("quad-views-eye-tracking", "quad", CloseFolds() + OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-gaze", "start"));
+        await Shot("quad-views-hide-edge", "quad", CloseFolds() + OpenFoldOf("quadGazeGlideMs") + OpenFoldOf("quadRoundFocus") + ScrollTo("setting-quadHideFocusEdge", "start"));
         await Shot("perception", "pupil", "");
-        await Shot("visual-realism", "visual", "");
+        await Shot("visual-realism", "color", "");
         await Shot("engine-optimizations", "engine");
         await Shot("cpu-boost-plan", "boost");
         // The Audio page with 3D headphone audio on (default ears, Cockpit space Subtle) before launch; then off again.
@@ -124,8 +124,8 @@ internal static class WebVerification
         await Shot("audio-on", "audio", "document.getElementById('scrollArea').scrollTop=0;");
         await Step("(()=>{" + EditField + "edit('binauralAudio',false);})()");
         await Step("window.dcsUi.run('checkReadiness')");
-        await Shot("checks", "diagnostics");
-        await Shot("framegen-hotkey-capture", "osd", "(()=>{const key=document.getElementById('input-diagnosticOverlayKey');key.click();window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:17,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));document.getElementById('setting-diagnosticOverlayKey').scrollIntoView({block:'center'});})()");
+        await Shot("checks", "checks");
+        await Shot("framegen-hotkey-capture", "keys", "(()=>{const key=document.getElementById('input-diagnosticOverlayKey');key.click();window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:17,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));document.getElementById('setting-diagnosticOverlayKey').scrollIntoView({block:'center'});})()");
         await core.ExecuteScriptAsync("window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:27,bubbles:true,cancelable:true}));");
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
         await Shot("guided-setup-choose", null);
@@ -135,11 +135,11 @@ internal static class WebVerification
         // Launch DCS (the offline host stops after the launch contract check), then the applied state.
         await Step("window.dcsUi.run('launch')");
         await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
-        await Shot("overview-last-flight", "overview");
+        await Shot("overview-last-flight", "home");
         // The Last flight card at the top of the Overview's scroll area (the Sound row pushes it below the fold).
-        await Shot("overview-last-flight-card", "overview", ScrollTo("flightCard", "start"));
+        await Shot("overview-last-flight-card", "flight");
         await core.ExecuteScriptAsync("document.getElementById('scrollArea').scrollTop=0;");
-        await Shot("recovery-original-files", "recovery", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
+        await Shot("recovery-original-files", "stock", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
         await Step("window.dcsUi.run('restore')");
         if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The documentation fixture was not restored.");
     }
@@ -178,7 +178,7 @@ internal static class WebVerification
         if (neural is not null) await Step("window.dcsUi.saveRuntime("+JsonSerializer.Serialize(neural)+")");
         // Stock first: a new profile with nothing on, as at the first start.
         await Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile()).ToJsonString()+",{route:'Pimax',features:{}})});return ui.run('refresh',ui.draft());})()");
-        await Shot("v-overview-stock", "overview");
+        await Shot("v-overview-stock", "home");
         // The features ticked one at a time in the right panel, for the video's click-through.
         var steps = new[] { "engine:true", "engine:true,boost:true", "engine:true,boost:true,quad:true", "engine:true,boost:true,quad:true,dlss:true", "engine:true,boost:true,quad:true,dlss:true,framegen:true" };
         for (var step = 0; step < steps.Length; step++)
@@ -187,43 +187,43 @@ internal static class WebVerification
             await Shot($"v-step{step + 1}", "overview");
         }
         // Depth boost off, then on, on the Perception page.
-        await Shot("v-depth-off", "pupil", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('depthControls'));");
+        await Shot("v-depth-off", "depthboost", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('group-depthboost'));");
         // Then every feature, Depth boost and Far depth included.
         await Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile()).ToJsonString()+",{route:'Pimax',features:{engine:true,boost:true,quad:true,dlss:true,framegen:true}})});return ui.run('refresh',ui.draft());})()");
         await Step("(()=>{"+Edit+"edit('depthBoost',true);edit('farDepth',true);edit('peripheryStability',true);})()");
         await Step("window.dcsUi.refreshBoostPlan ? window.dcsUi.refreshBoostPlan() : null");
-        await Shot("v-overview", "overview");
+        await Shot("v-overview", "home");
         await Shot("v-guide", "guide");
-        await Shot("v-guide-perception", "guide", "(s=>{if(s)s.scrollIntoView({block:'start'});})([...document.querySelectorAll('.guide-section')][2]);");
+        await Shot("v-guide-perception", "guide", "(s=>{if(s)s.scrollIntoView({block:'start'});})(document.getElementById('featureGuide'));");
         await Shot("v-engine", "engine");
         await Shot("v-boost", "boost");
-        await Shot("v-foveation", "foveation");
+        await Shot("v-foveation", "quad");
         await Shot("v-framegen", "framegen");
-        await Shot("v-dlss", "dlss");
+        await Shot("v-dlss", "dlss5");
         await Shot("v-perception", "pupil");
-        await Shot("v-perception-depth", "pupil", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('depthControls'));");
-        await Shot("v-osd", "osd");
+        await Shot("v-perception-depth", "depthboost", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('group-depthboost'));");
+        await Shot("v-osd", "keys");
         await Step("window.dcsUi.run('checkReadiness')");
-        await Shot("v-checks", "diagnostics");
+        await Shot("v-checks", "checks");
         // The 0.6 update video (v06-*): the reworked pages, Visual realism off (reasons shown), then on; put back after.
         // Frame limit left on Keep (the default): with Only when needed it is set to the refresh rate (0.6.2).
         await Shot("v06-framegen", "framegen");
         await Shot("v06-framegen-hud", "framegen", "(s=>{if(s)s.scrollIntoView({block:'center'});})(document.getElementById('setting-frameGenHudSymbology'));");
         await Shot("v06-engine", "engine");
-        await Shot("v06-quad", "foveation");
-        await Shot("v06-inflight", "osd");
+        await Shot("v06-quad", "quad");
+        await Shot("v06-inflight", "keys");
         await Shot("v06-support", "support");
-        await Shot("v06-visual-off", "visual");
+        await Shot("v06-visual-off", "color");
         await Step("(()=>{"+Edit+"edit('colorMode','Fix');})()");
-        await Shot("v06-visual-fix", "visual");
+        await Shot("v06-visual-fix", "color");
         await Step("(()=>{"+Edit+"edit('colorMode','Enhanced');edit('panelGamut',1);edit('gVision',true);edit('peripheryDlssPreset','E');})()");
-        await Shot("v06-visual", "visual");
-        await Shot("v06-dlss-periphery", "dlss", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('dlssPresets'));");
+        await Shot("v06-visual", "color");
+        await Shot("v06-dlss-periphery", "dlss", "(c=>{if(c)c.scrollIntoView({block:'start'});})(document.getElementById('setting-focusDlssPreset'));");
         await Step("(()=>{"+Edit+"edit('colorMode','Off');edit('panelGamut',0);edit('gVision',false);edit('peripheryDlssPreset','Off');edit('fpsLimit','Preserve');})()");
         await Video07(Step, Shot, Edit);
         await Video075(Step, Shot, Edit);
         // The tutorial video (vt-*): DCS & headset with Read settings from this PC, and Guided setup's first step.
-        await Shot("vt-setup", "setup");
+        await Shot("vt-setup", "dcs");
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
         await Shot("vt-guided", null);
         await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
@@ -234,11 +234,11 @@ internal static class WebVerification
         await Shot("vt-presets", "presets");
         await Step("window.dcsUi.run('launch')");
         await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
-        await Shot("v-overview-applied", "overview");
-        await Shot("v-recovery", "recovery", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
+        await Shot("v-overview-applied", "home");
+        await Shot("v-recovery", "stock", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
         await Video07Applied(Step, Shot, log);
         await Step("window.dcsUi.run('restore')");
-        await Shot("v-recovery-restored", "recovery");
+        await Shot("v-recovery-restored", "stock");
         if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The video fixture was not restored.");
     }
 
@@ -263,7 +263,7 @@ internal static class WebVerification
             var view = JsonSerializer.Deserialize<double[]>(await core.ExecuteScriptAsync("[innerWidth,innerHeight,devicePixelRatio]"))!;
             var shot = await core.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", JsonSerializer.Serialize(new { format = "png", clip = new { x = 0, y = 0, width = view[0], height = view[0] * 9 / 16, scale = 3840 / (view[0] * view[2]) } }));
             await File.WriteAllBytesAsync(Path.Combine(folder, name + ".png"), Convert.FromBase64String(JsonDocument.Parse(shot).RootElement.GetProperty("data").GetString()!));
-            var places = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("(()=>{const k=3840/innerWidth,out=[];for(const e of document.querySelectorAll('button,summary,[id^=setting-],[id^=input-],[id^=featureCheck],h1,h2,.card')){const r=e.getBoundingClientRect();if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight)continue;out.push({tag:e.tagName.toLowerCase(),id:e.id||undefined,text:(e.innerText||'').trim().replace(/\\s+/g,' ').slice(0,60)||undefined,x:Math.round(r.x*k),y:Math.round(r.y*k),w:Math.round(r.width*k),h:Math.round(r.height*k)});}return JSON.stringify(out);})()"))!;
+            var places = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("(()=>{const k=3840/innerWidth,out=[];for(const e of document.querySelectorAll('button,summary,[id^=setting-],[id^=input-],[id^=featureCheck],h1,h2,.block,.feature')){const r=e.getBoundingClientRect();if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight)continue;out.push({tag:e.tagName.toLowerCase(),id:e.id||undefined,text:(e.innerText||'').trim().replace(/\\s+/g,' ').slice(0,60)||undefined,x:Math.round(r.x*k),y:Math.round(r.y*k),w:Math.round(r.width*k),h:Math.round(r.height*k)});}return JSON.stringify(out);})()"))!;
             await File.WriteAllTextAsync(Path.Combine(folder, name + ".json"), places);
             log($"Presentation view: {name} ({view[0]} × {view[1]} CSS px at {view[2]})");
         }
@@ -275,49 +275,49 @@ internal static class WebVerification
         Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown);
         if (neural is not null) await Step("window.dcsUi.saveRuntime("+JsonSerializer.Serialize(neural)+")");
         await Features("Pimax", "");
-        await core.ExecuteScriptAsync("window.dcsUi.navigate('overview');");
+        await core.ExecuteScriptAsync("window.dcsUi.navigate('home');");
         // The side cards hold this fixture's own placeholder texts: closed with their × as a user would.
         foreach (var card in new[] { "news", "video", "tip" }) await core.ExecuteScriptAsync("document.querySelector('[data-hide-card=" + card + "]')?.click();");
-        await Shot("p-home-0-off", "overview");
+        await Shot("p-home-0-off", "home");
         string[] order = ["engine:true", "boost:true", "quad:true", "dlss:true", "framegen:true"];
         string[] names = ["engine", "boost", "quad", "dlss5", "framegen"];
         for (var step = 0; step < order.Length; step++) { await Features("Pimax", string.Join(",", order[..(step + 1)])); await Shot($"p-home-{step + 1}-{names[step]}", "overview"); }
-        await Features("Desktop", "engine:true,boost:true"); await Shot("p-home-only", "overview");
+        await Features("Desktop", "engine:true,boost:true"); await Shot("p-home-only", "home");
         await Features("Pimax", string.Join(",", order));
         await Shot("p-engine", "engine");
-        await Shot("p-engine-parts", "engine", CloseFolds("engine") + "(d=>{if(d)d.open=true;})([...document.querySelectorAll('#page-engine details')].find(x=>x.querySelector('summary')?.textContent.includes('Individual optimizations')));");
-        await Shot("p-engine-gpu", "engine", CloseFolds("engine") + OpenFoldOf("engineAsubGpuGrid"));
+        await Shot("p-engine-parts", "engine", CloseFolds() + OpenFoldOf("engineGBufferRecorder"));
+        await Shot("p-engine-gpu", "engine", CloseFolds() + OpenFoldOf("engineAsubGpuGrid"));
         await Step("window.dcsUi.refreshBoostPlan ? window.dcsUi.refreshBoostPlan() : null"); await Shot("p-boost-plan", "boost", "document.getElementById('scrollArea').scrollTop=99999;");
-        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyes", "foveation", CloseFolds("foveation") + "document.getElementById('scrollArea').scrollTop=0;");
-        await Edits("edit('gaze','Fixed');"); await Shot("p-quad-fixed", "foveation");
-        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyetracking", "foveation", OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-gaze", "start"));
-        await core.ExecuteScriptAsync("{const b=document.querySelector('.saved-runtime-head b'),s=document.querySelector('.saved-runtime-head small');if(b)b.textContent=b.textContent.replace(/ · from .*/,'');if(s)s.textContent=s.textContent.replace(/^Kept at .*? · /,'');}"); await Shot("p-dlss", "dlss");
-        await Edits("edit('dlssImprovements',false);"); await Shot("p-improve-off", "dlss", CloseFolds("dlss") + ScrollTo("setting-dlssImprovements"));
+        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyes", "quad", CloseFolds() + "document.getElementById('scrollArea').scrollTop=0;");
+        await Edits("edit('gaze','Fixed');"); await Shot("p-quad-fixed", "quad");
+        await Edits("edit('gaze','EyeTracked');"); await Shot("p-quad-eyetracking", "quad", OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-gaze", "start"));
+        await core.ExecuteScriptAsync("{const b=document.querySelector('.saved-runtime-head b'),s=document.querySelector('.saved-runtime-head small');if(b)b.textContent=b.textContent.replace(/ · from .*/,'');if(s)s.textContent=s.textContent.replace(/^Kept at .*? · /,'');}"); await Shot("p-dlss", "dlss5");
+        await Edits("edit('dlssImprovements',false);"); await Shot("p-improve-off", "dlss", CloseFolds() + ScrollTo("setting-dlssImprovements"));
         await Edits("edit('dlssImprovements',true);"); await Shot("p-improve-on", null, OpenFoldOf("dlssEdgeRepairLight") + ScrollTo("setting-dlssImprovements"));
         await Edits("edit('dlssImprovements',false);");
         foreach (var (factor, value) in new[] { ("Auto", 0), ("X2", 2), ("X3", 3), ("Native", 1) })
             { await Edits("edit('frameGenFactor'," + value + ");"); await Shot("p-framegen-" + factor.ToLowerInvariant(), "framegen"); }
-        await Edits("edit('frameGenFactor',0);"); await Shot("p-framegen-image", "framegen", CloseFolds("framegen") + "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('frameGenFactor',0);"); await Shot("p-framegen-image", "framegen", CloseFolds() + "document.getElementById('scrollArea').scrollTop=99999;");
         await Edits("edit('frameGenHelmetSymbols','Off');"); await Shot("p-helmet-off", null, ""); await Edits("edit('frameGenHelmetSymbols','Best');"); await Shot("p-helmet-best", null, "");
         foreach (var mode in new[] { "Off", "Fix", "Enhanced" }) { await Edits("edit('colorMode','" + mode + "');"); await Shot("p-color-" + mode.ToLowerInvariant(), "visual"); }
-        await Shot("p-tune-a", "visual", OpenFoldOf("colorEnhancedSaturation") + ScrollTo("setting-colorEnhancedNightEv"));
+        await Shot("p-tune-a", "color", OpenFoldOf("colorEnhancedSaturation") + ScrollTo("setting-colorEnhancedNightEv"));
         await Edits("edit('colorEnhancedNightEv',0.5);"); await Shot("p-tune-b", null, "");
         await Edits("edit('colorEnhancedSaturation',1.05);"); await Shot("p-tune-c", null, "");
         await Edits("edit('colorEnhancedWarmth',0.6);"); await Shot("p-tune-d", null, "");
         await Edits("edit('colorEnhancedNightEv',0);edit('colorEnhancedSaturation',1.15);edit('colorEnhancedWarmth',0.35);");
-        await Edits("edit('gVision',true);"); await Shot("p-gvision", "visual"); await Edits("edit('gVision',false);edit('colorMode','Off');");
+        await Edits("edit('gVision',true);"); await Shot("p-gvision", "gvision"); await Edits("edit('gVision',false);edit('colorMode','Off');");
         await Shot("p-depth-off", "pupil");
-        await Edits("edit('farDepth',true);"); await Shot("p-depth-far", "pupil", "document.getElementById('scrollArea').scrollTop=99999;");
-        await Edits("edit('depthBoost',true);"); await Shot("p-depth-boost", "pupil", ScrollTo("depthControls", "start"));
+        await Edits("edit('farDepth',true);"); await Shot("p-depth-far", "far", "document.getElementById('scrollArea').scrollTop=99999;");
+        await Edits("edit('depthBoost',true);"); await Shot("p-depth-boost", "depthboost", ScrollTo("group-depthboost", "start"));
         await Edits("edit('depthBoost',false);edit('farDepth',false);");
         await Shot("p-audio-off", "audio"); await Edits("edit('binauralAudio',true);"); await Shot("p-audio-on", "audio"); await Edits("edit('binauralAudio',false);");
-        await Shot("p-keys", "osd");
-        await Step("(()=>{const ui=window.dcsUi,d=ui.draft();ui.adoptDraft({profile:{...(d.profile??d),frameGenModeKey:'joy:1234:5678:5'}});})()"); await Shot("p-keys-stick", "osd"); await Features("Pimax", string.Join(",", order));
+        await Shot("p-keys", "keys");
+        await Step("(()=>{const ui=window.dcsUi,d=ui.draft();ui.adoptDraft({profile:{...(d.profile??d),frameGenModeKey:'joy:1234:5678:5'}});})()"); await Shot("p-keys-stick", "keys"); await Features("Pimax", string.Join(",", order));
         await Edits("edit('freeVram',true);edit('freeVramApps','browser\\nmusic player\\nscreen recorder');"); await Shot("p-boost", "boost");
         await Edits("edit('freeVram',false);");
         // As while DCS flies: the test suite's buttons available (no DCS runs here).
         await Shot("p-engine-suite", "engine", "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
-        await Features("VirtualDesktop", "engine:true,boost:true,quad:true,framegen:true"); await Shot("p-quest-home", "overview"); await Shot("p-quest-quad", "foveation", CloseFolds("foveation") + "document.getElementById('scrollArea').scrollTop=0;");
+        await Features("VirtualDesktop", "engine:true,boost:true,quad:true,framegen:true"); await Shot("p-quest-home", "home"); await Shot("p-quest-quad", "quad", CloseFolds() + "document.getElementById('scrollArea').scrollTop=0;");
         await Features("Pimax", string.Join(",", order));
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Desktop',features:{boost:true}});"); await Shot("p-guided-monitor", null);
         Readiness.ActiveRouteProvider = () => new(RuntimeKind.VirtualDesktop, "Virtual Desktop is running and VDXR is the active OpenXR runtime.", TrackingKind.Unknown); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
@@ -326,17 +326,17 @@ internal static class WebVerification
         await Features("Pimax", string.Join(",", order));
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});"); await Shot("p-guided-1", null);
         await core.ExecuteScriptAsync("window.setupWizard.choose({features:{dlss:false}})"); await Step("window.setupWizard.next()"); await Shot("p-guided-2", null); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
-        await Step("window.dcsUi.run('checkReadiness')"); await Shot("p-checks", "diagnostics");
+        await Step("window.dcsUi.run('checkReadiness')"); await Shot("p-checks", "checks");
         foreach (var preset in new[] { "Heavy mission", "Day", "Night" }) await Step("window.dcsUi.run('presetSave',{name:'" + preset + "',replace:true})");
         await Shot("p-presets", "presets");
         await Step("window.dcsUi.run('presetLoad',{name:'Heavy mission'})"); await Shot("p-presets-heavy", "presets"); await Step("window.dcsUi.run('presetLoad',{name:'Night'})");
         await Step("window.dcsUi.run('launch')"); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
-        await Shot("p-home-applied", "overview"); await Shot("p-last-flight", "overview", ScrollTo("flightCard", "start"));
-        await Shot("p-engine-ready", "engine", CloseFolds("engine")); await Shot("p-engine-ready-parts", "engine", CloseFolds("engine") + "(d=>{if(d)d.open=true;})([...document.querySelectorAll('#page-engine details')].find(x=>x.querySelector('summary')?.textContent.includes('Individual optimizations')));");
-        await Shot("p-engine-ready-suite", "engine", CloseFolds("engine") + "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
+        await Shot("p-home-applied", "home"); await Shot("p-last-flight", "flight");
+        await Shot("p-engine-ready", "engine", CloseFolds()); await Shot("p-engine-ready-parts", "engine", CloseFolds() + OpenFoldOf("engineGBufferRecorder"));
+        await Shot("p-engine-ready-suite", "engine", CloseFolds() + "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
         await Shot("p-support", "support");
-        await Shot("p-stock", "recovery", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
-        await Step("window.dcsUi.run('restore')"); await Shot("p-stock-done", "recovery");
+        await Shot("p-stock", "stock", "(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));");
+        await Step("window.dcsUi.run('restore')"); await Shot("p-stock-done", "stock");
         if (service.Originals.Status() is not { Count: 0, Current: null }) throw new IOException("The presentation fixture was not restored.");
     }
 
@@ -350,7 +350,7 @@ internal static class WebVerification
     /// <summary>JavaScript: <c>edit(path, value)</c> sets a setting's input as a click or typing would.</summary>
     private const string EditField = "const edit=(path,value)=>{const f=window.dcsUi.fields.find(x=>x.path===path);if(f.type==='toggle')f.input.checked=value;else f.input.value=value;f.input.dispatchEvent(new Event(f.type==='toggle'||f.type==='select'?'change':'input',{bubbles:true}));};";
     /// <summary>JavaScript: close every fold of a page.</summary>
-    private static string CloseFolds(string page) => "document.querySelectorAll('#page-"+page+" details').forEach(d=>d.open=false);";
+    private static string CloseFolds() => "document.querySelectorAll('#pages details').forEach(d=>d.open=false);";
 
     /// <summary>The 0.7.5 release video's stills (v075-*): the new GPU savings, Low light only, Horizontal offset and
     /// Keep VectorXR head rotation; every edit put back.</summary>
@@ -360,9 +360,9 @@ internal static class WebVerification
         await step("(()=>{window.dcsUi.navigate('engine');return new Promise(r=>setTimeout(r,900));})()");
         await shot("v075-engine-gpusavings", null, "setTimeout(()=>{" + OpenFoldOf("engineAsubGpuGrid") + "window.dcsUi.fields.find(x=>x.path==='engineBillboardSpread').element.scrollIntoView({block:'start'});},120);");
         await Edits("edit('dlssImprovements',true);edit('dlssEdgeRepair',true);");
-        await shot("v075-dlss-lowlight", "dlss", CloseFolds("dlss") + OpenFoldOf("dlssEdgeRepairLight") + ScrollTo("setting-dlssEdgeRepairLight"));
+        await shot("v075-dlss-lowlight", "dlss", CloseFolds() + OpenFoldOf("dlssEdgeRepairLight") + ScrollTo("setting-dlssEdgeRepairLight"));
         await Edits("edit('gaze','Fixed');edit('foveaSource','Profile');edit('pimaxHorizontalOffset',-20);");
-        await shot("v075-quad-hoffset", "foveation", CloseFolds("foveation") + ScrollTo("setting-pimaxHorizontalOffset"));
+        await shot("v075-quad-hoffset", "quad", CloseFolds() + ScrollTo("setting-pimaxHorizontalOffset"));
         await Edits("edit('pimaxHorizontalOffset',0);edit('foveaSource','PimaxPlay');edit('gaze','EyeTracked');");
         await Edits("edit('keepVectorXrHeadRotation',true);");
         await shot("v075-vectorxr", "addons", ScrollTo("setting-keepVectorXrHeadRotation"));
@@ -376,30 +376,30 @@ internal static class WebVerification
         Task Edits(string calls) => step("(()=>{"+edit+calls+"})()");
         // Foveated frame generation right under Only when needed, the page scrolled so Method is the first row.
         await Edits("edit('frameGen','Nvidia');edit('frameGenFactor','Auto');edit('frameGenAdaptiveCadence',true);edit('frameGenFoveated',true);");
-        await shot("v07-framegen-foveated", "framegen", CloseFolds("framegen") + ScrollTo("setting-frameGen", "start"));
+        await shot("v07-framegen-foveated", "framegen", CloseFolds() + ScrollTo("setting-frameGen", "start"));
         // Its Advanced fold: Stop generating, Smoothness buffer, Both eyes at once.
-        await shot("v07-framegen-advanced", "framegen", CloseFolds("framegen") + OpenFoldOf("frameGenParallelEyes") + ScrollTo("setting-frameGenParallelEyes"));
+        await shot("v07-framegen-advanced", "framegen", CloseFolds() + OpenFoldOf("frameGenParallelEyes") + ScrollTo("setting-frameGenParallelEyes"));
         await Edits("edit('smoothCursor',true);");
-        await shot("v07-framegen-cursor", "framegen", CloseFolds("framegen") + ScrollTo("setting-smoothCursor"));
+        await shot("v07-framegen-cursor", "framegen", CloseFolds() + ScrollTo("setting-smoothCursor"));
         await Edits("edit('smoothCursor',false);");
         // Quad Views, eye tracked: Hide the focus edge with its Fine-tune fold closed, then open, then Eye-tracking options.
         await Edits("edit('gaze','EyeTracked');edit('quadHideFocusEdge',true);edit('peripheryStability',true);");
-        await shot("v07-quad-hide-edge", "foveation", CloseFolds("foveation") + ScrollTo("setting-quadHideFocusEdge"));
-        await shot("v07-quad-finetune", "foveation", CloseFolds("foveation") + OpenFoldOf("quadGazeGlideMs") + ScrollTo("setting-quadEdgeMatch"));
-        await shot("v07-quad-eyetracking", "foveation", CloseFolds("foveation") + OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-quadSaccadeTail"));
+        await shot("v07-quad-hide-edge", "quad", CloseFolds() + ScrollTo("setting-quadHideFocusEdge"));
+        await shot("v07-quad-finetune", "quad", CloseFolds() + OpenFoldOf("quadGazeGlideMs") + ScrollTo("setting-quadEdgeMatch"));
+        await shot("v07-quad-eyetracking", "quad", CloseFolds() + OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-quadSaccadeTail"));
         // The Engine page renders again once its status is read: open the fold after that.
         await step("(()=>{window.dcsUi.navigate('engine');return new Promise(r=>setTimeout(r,900));})()");
         await shot("v07-engine-gpusavings", null, "setTimeout(()=>{" + OpenFoldOf("engineWaterSkip") + "window.dcsUi.fields.find(x=>x.path==='engineWaterSkip').element.closest('details').scrollIntoView({block:'center'});},120);");
         await Edits("edit('neuralBrightnessMatch',true);");
-        await shot("v07-dlss-match", "dlss", "(d=>{if(d)d.open=true;})(document.getElementById('neuralAdvanced'));" + ScrollTo("setting-neuralBrightnessMatch"));
+        await shot("v07-dlss-match", "dlss5", OpenFoldOf("neuralBrightnessMatch") + ScrollTo("setting-neuralBrightnessMatch"));
         await Edits("edit('neuralBrightnessMatch',false);edit('foveaSource','Profile');edit('pimaxVerticalOffset',-20);");
-        await shot("v07-quad-vertical-offset", "foveation", CloseFolds("foveation") + ScrollTo("setting-pimaxVerticalOffset"));
+        await shot("v07-quad-vertical-offset", "quad", CloseFolds() + ScrollTo("setting-pimaxVerticalOffset"));
         await Edits("edit('pimaxVerticalOffset',0);edit('foveaSource','PimaxPlay');");
         // Pimax Play on its Balanced preset (runtime_quadviews_rendering_level 1) for one shot, then the fixture's Custom values again.
         var pimax = PimaxFovea.SettingsPath; var saved = File.ReadAllText(pimax);
         File.WriteAllText(pimax, saved.Replace("\"piplay_quadviews_fine_type\":", "\"runtime_quadviews_rendering_level\":1,\"piplay_quadviews_fine_type\":"));
         await step("window.dcsUi.rereadPimax(false)");
-        await shot("v07-quad-pimax-preset", "foveation", CloseFolds("foveation") + ScrollTo("pimaxFovea"));
+        await shot("v07-quad-pimax-preset", "quad", CloseFolds() + ScrollTo("pimaxFovea"));
         File.WriteAllText(pimax, saved);
         await step("window.dcsUi.rereadPimax(false)");
         // Go back as after an update from 0.6.6 (0.6.7 was never published), without the fixture's newer release.
@@ -407,12 +407,12 @@ internal static class WebVerification
         await shot("v07-support-goback", "support", "window.dcsUi.renderUpdates();");
         // A DCS stuck in the background, in the top bar of another page.
         await step("(async()=>{const ui=window.dcsUi;await ui.request('dcsStatus',{simulate:true,stuck:'NoWindow'});await ui.pollDcs();})()");
-        await shot("v07-topbar-end-dcs", "framegen", CloseFolds("framegen"));
+        await shot("v07-topbar-end-dcs", "framegen", CloseFolds());
         await step("(async()=>{const ui=window.dcsUi;await ui.request('dcsStatus',{simulate:false});await ui.request('dcsStatus',{stuck:null});await ui.pollDcs();ui.state.dcsRunning=false;ui.refreshWorkflow();})()");
         // Quest 3 through Virtual Desktop: the route in the top bar, its fixed focus with Hide the focus edge.
         await step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile()).ToJsonString()+",{route:'VirtualDesktop',features:{engine:true,boost:true,quad:true,framegen:true}})});return ui.run('refresh',ui.draft());})()");
-        await shot("v07-vd-overview", "overview", "");
-        await shot("v07-vd-quad", "foveation", CloseFolds("foveation") + ScrollTo("setting-pimaxHorizontalFov"));
+        await shot("v07-vd-overview", "home", "");
+        await shot("v07-vd-quad", "quad", CloseFolds() + ScrollTo("setting-pimaxHorizontalFov"));
         // Back to the Pimax profile with every feature, as before, for the shots that follow.
         await step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile()).ToJsonString()+",{route:'Pimax',features:{engine:true,boost:true,quad:true,dlss:true,framegen:true}})});return ui.run('refresh',ui.draft());})()");
         await Edits("edit('depthBoost',true);edit('farDepth',true);edit('peripheryStability',true);edit('fpsLimit','Preserve');");
@@ -423,7 +423,7 @@ internal static class WebVerification
     private static async Task Video07Applied(Func<string, Task> step, Func<string, string?, string, Task> shot, Action<string> log)
     {
         await step("(async()=>{const ui=window.dcsUi;await ui.request('dcsStatus',{simulate:true});await ui.pollDcs();await ui.run('refresh',ui.draft());ui.refreshWorkflow();})()");
-        await shot("v07-pages-folds", "foveation", CloseFolds("foveation") + ScrollTo("setting-quadHideFocusEdge"));
+        await shot("v07-pages-folds", "quad", CloseFolds() + ScrollTo("setting-quadHideFocusEdge"));
         await step("(async()=>{const ui=window.dcsUi;await ui.request('dcsStatus',{simulate:false});await ui.pollDcs();ui.state.dcsRunning=false;ui.refreshWorkflow();})()");
         if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_DEMO_ROOT") is not { Length: > 0 } demo) return;
         var module = EngineOptimizations.ModuleDirectory(Path.Combine(Path.GetFullPath(demo), @"Saved Games\DCS\Config\options.lua"));
@@ -433,7 +433,7 @@ internal static class WebVerification
         var before = File.Exists(moduleLog) ? File.ReadAllBytes(moduleLog) : null;
         File.WriteAllLines(moduleLog,["[14:30:02.101] loader: starting payload", "[14:30:02.380] frame start: DCS 2.9.99.1 is not an analysed build; off"]);
         await step("window.dcsUi.run('checkReadiness')");
-        await shot("v07-checks-dcs-version", "diagnostics", "(e=>{const r=[...document.querySelectorAll('#page-diagnostics *')].find(x=>x.children.length===0&&x.textContent.trim()==='DCS version');if(r)r.scrollIntoView({block:'center'});})();");
+        await shot("v07-checks-dcs-version", "checks", "(e=>{const r=[...document.querySelectorAll('#checkGroups *')].find(x=>x.children.length===0&&x.textContent.trim()==='DCS version');if(r)r.scrollIntoView({block:'center'});})();");
         if (before is null) File.Delete(moduleLog); else File.WriteAllBytes(moduleLog, before);
     }
 
@@ -507,7 +507,7 @@ internal static class WebVerification
             var name = entry.GetProperty("name").GetString()!; var target = JsonSerializer.Serialize(entry.GetProperty("target").GetString());
             var prepare = entry.TryGetProperty("prepare", out var p) ? p.GetString() : "";
             await core.ExecuteScriptAsync("(()=>{const ui=window.dcsUi;" + prepare + ";ui.invalidate();ui.showProfile();})()");
-            var found = await core.ExecuteScriptAsync("(()=>{const e=document.getElementById(" + target + ");if(!e)return false;window.dcsUi.navigate(e.closest('.page').id.slice(5));"
+            var found = await core.ExecuteScriptAsync("(()=>{const e=document.getElementById(" + target + ");if(!e)return false;window.dcsUi.navigate((e.closest('.tab-panel')||e.closest('.page')).id.replace(/^(panel|page)-/,''));"
                 + "for(let d=e.closest('details');d;d=d.parentElement.closest('details'))d.open=true;document.getElementById('toast').hidden=true;return true;})()");
             if (found != "true") throw new IOException("Focus view target not found: " + target);
             await Task.Delay(150);
@@ -552,7 +552,10 @@ internal static class WebVerification
         {
             using var json = JsonDocument.Parse(e.ParameterObjectAsJson);
             var detail = json.RootElement.GetProperty("exceptionDetails");
-            errors.Add("uncaught exception at line " + (detail.GetProperty("lineNumber").GetInt32() + 1));
+            // The file, the line and the message's first line: a line number alone fits every script of the page.
+            var where = detail.TryGetProperty("url", out var url) ? (url.GetString() ?? "").Split('/')[^1] : "";
+            var what = detail.TryGetProperty("exception", out var thrown) && thrown.TryGetProperty("description", out var text) ? (text.GetString() ?? "").Split('\n')[0] : "";
+            errors.Add($"uncaught exception at {where} line {detail.GetProperty("lineNumber").GetInt32() + 1}: {what}");
         };
         await core.CallDevToolsProtocolMethodAsync("Log.enable", "{}");
         await core.CallDevToolsProtocolMethodAsync("Runtime.enable", "{}");
@@ -571,7 +574,7 @@ internal static class WebVerification
         static string? Text(JsonElement node, string key) =>
             node.TryGetProperty(key, out var item) && item.TryGetProperty("value", out var value) ? value.ToString() : null;
         var groups = nodes.Where(n => Text(n, "role") == "radiogroup" && Text(n, "name") == "Helmet symbols").ToArray();
-        if (groups.Length != 1 || Text(groups[0], "description")?.Contains("Faster saves video memory") != true)
+        if (groups.Length != 1 || Text(groups[0], "description") is not { } help || !help.Contains("Less doubling in head turns.") || !help.Contains(selected + ":"))
             throw new IOException("Helmet group name or help missing in the accessibility tree.");
         var radios = nodes.Where(n => Text(n, "role") == "radio" && n.GetProperty("parentId").GetString() == groups[0].GetProperty("nodeId").GetString()).ToArray();
         if (!radios.Select(r => Text(r, "name")).SequenceEqual(["Best", "Faster", "Off"]) ||
@@ -819,13 +822,15 @@ internal static class WebVerification
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "1") { await VideoViews(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_VIDEO_VIEWS=2: the presentation film's app pictures (p-*), 3840 pixels wide, each with the place of every control.
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "2") { await PresentationViews(core, controller, service, output, neural, Log); return; }
+            // DCSVR_SMOKE_VIDEO_VIEWS=3: the pictures a list names (CaptureList.cs).
+            if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "3") { await CaptureList(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_FOCUS=<file.json>: close-ups of single settings for a UI text review, instead of the page matrix.
             if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_FOCUS") is { Length: > 0 } focusList) { await FocusViews(core, controller, output, focusList, Log); return; }
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to app.js without being
             // listed here fails the run, so no page goes without screenshots.
-            string[] shotPages = ["overview","presets","guide","foveation","dlss","framegen","boost","engine","setup","diagnostics","recovery","pupil","visual","osd","support","audio","addons"];
-            var railPages = JsonSerializer.Deserialize<string[]>(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("JSON.stringify([...document.querySelectorAll('#pages > section.page')].map(s => s.id.slice(5)))"))!)!;
+            string[] shotPages = ["home","engine","boost","helpers","quad","framegen","dlss","dlss5","fsr","color","night","gvision","dof","far","depthboost","eyedist","pupil","audio","keys","panel","live","flight","presets","dcs","addons","help"];
+            var railPages = JsonSerializer.Deserialize<string[]>(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("JSON.stringify(window.UI.sections.flatMap(s => s.tabs.length ? s.tabs : [s.id]))"))!)!;
             if (railPages.Except(shotPages).ToArray() is { Length: > 0 } unlisted) throw new IOException("Pages without screenshots: " + string.Join(", ", unlisted));
             await core.ExecuteScriptAsync("window.screenshotDraft=window.dcsUi.draft();");
             foreach (var (width,height,scale) in new[] { (1320,920,1d),(940,660,1d),(1320,920,1.5),(1700,1240,2d) })
@@ -839,7 +844,7 @@ internal static class WebVerification
                 var scrolledToo = (width,height,scale) == (1320,920,1d);
                 foreach (var (page,scrolled) in shotPages.SelectMany(p => scrolledToo ? new[] { (p,false),(p,true) } : new[] { (p,false) }))
                 {
-                    if (page == "diagnostics" && !scrolled)
+                    if (page == "help" && !scrolled)
                     {
                         // Checks as after Check this PC: Must fix, Check yourself and the folded OK group.
                         await core.ExecuteScriptAsync("window.renderRefreshPending=true;window.dcsUi.run('checkReadiness').finally(()=>window.renderRefreshPending=false)");
@@ -847,15 +852,18 @@ internal static class WebVerification
                     }
                     // The scrolled view stays on the page just shown (its content already loaded) and scrolls the content area to its end.
                     await core.ExecuteScriptAsync(scrolled ? "(s=>{s.scrollTop=s.scrollHeight;})(document.getElementById('scrollArea'));" : "window.dcsUi.navigate("+JsonSerializer.Serialize(page)+");");
+                    // Last flight's "Set and ran" is read from the logs: its picture waits for the table (or its "No launch" line).
+                    if (page == "flight" && !scrolled)
+                        for (var wait = 0; wait < 300 && await core.ExecuteScriptAsync("Boolean(document.querySelector('#ranTable table')) || /No launch/.test(document.getElementById('ranTable').textContent)") != "true"; wait++) await Task.Delay(20);
                     await Task.Delay(80);
-                    var layout = await core.ExecuteScriptAsync("JSON.stringify({overflow:document.documentElement.scrollWidth>innerWidth,footerVisible:document.getElementById('launch').getBoundingClientRect().bottom<=innerHeight,headerVisible:document.getElementById('pageTitle').getBoundingClientRect().top>=0,panelFits:(t=>t.scrollHeight<=t.clientHeight)(document.querySelector('.panel-top')),viewport:[innerWidth,innerHeight],page:"+JsonSerializer.Serialize(page)+",shown:!document.getElementById('page-'+"+JsonSerializer.Serialize(page)+").hidden,scrollable:(s=>s.scrollHeight>s.clientHeight+1)(document.getElementById('scrollArea')),atBottom:(s=>s.scrollTop+s.clientHeight>=s.scrollHeight-1)(document.getElementById('scrollArea'))})");
+                    var layout = await core.ExecuteScriptAsync("JSON.stringify({overflow:document.documentElement.scrollWidth>innerWidth,footerVisible:document.getElementById('launch').getBoundingClientRect().bottom<=innerHeight,headerVisible:document.querySelector('.top').getBoundingClientRect().top>=0,panelFits:(t=>t.scrollWidth<=t.clientWidth)(document.querySelector('.top')),viewport:[innerWidth,innerHeight],page:"+JsonSerializer.Serialize(page)+",shown:(e=>e.getClientRects().length>0)(document.getElementById('panel-'+"+JsonSerializer.Serialize(page)+")||document.getElementById('page-'+"+JsonSerializer.Serialize(page)+")),scrollable:(s=>s.scrollHeight>s.clientHeight+1)(document.getElementById('scrollArea')),atBottom:(s=>s.scrollTop+s.clientHeight>=s.scrollHeight-1)(document.getElementById('scrollArea'))})");
                     var parsed = JsonDocument.Parse(JsonSerializer.Deserialize<string>(layout)!);
                     if (!parsed.RootElement.GetProperty("shown").GetBoolean()) throw new IOException("Web page not shown: "+page);
                     if (scrolled && !parsed.RootElement.GetProperty("atBottom").GetBoolean()) throw new IOException("Web page did not scroll to its end: "+page);
                     if (parsed.RootElement.GetProperty("overflow").GetBoolean()) throw new IOException("Web page overflows: "+page+(scrolled ? " (scrolled)" : ""));
                     if (!parsed.RootElement.GetProperty("footerVisible").GetBoolean() || !parsed.RootElement.GetProperty("headerVisible").GetBoolean()) throw new IOException("Web workflow leaves the viewport: "+page+(scrolled ? " (scrolled)" : ""));
-                    // At the default window size the whole right panel (checklist, profile name, setup buttons) fits without scrolling.
-                    if ((width,height,scale) == (1320,920,1d) && !parsed.RootElement.GetProperty("panelFits").GetBoolean()) throw new IOException("The right panel scrolls at 1320 × 920: "+page);
+                    // At the default window size everything in the top bar has its place.
+                    if ((width,height,scale) == (1320,920,1d) && !parsed.RootElement.GetProperty("panelFits").GetBoolean()) throw new IOException("The top bar does not fit at 1320 × 920: "+page);
                     var shot = index++; var path = output+$"-{shot}.png"; await using var stream = File.Create(path);
                     await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream);
                     screenshots.Add(new { index=shot,page,width,height,scale,scrolled,path,layout=parsed.RootElement.Clone() });
@@ -863,9 +871,9 @@ internal static class WebVerification
                 await core.ExecuteScriptAsync("document.getElementById('scrollArea').scrollTop=0;");
                 {
                     // The diagnostic panel key recording, with Ctrl+Shift held.
-                    await core.ExecuteScriptAsync("(()=>{const ui=window.dcsUi;ui.navigate('osd');const key=document.getElementById('input-diagnosticOverlayKey');key.click();window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:17,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));document.getElementById('setting-diagnosticOverlayKey').scrollIntoView({block:'center'});})()");
+                    await core.ExecuteScriptAsync("(()=>{const ui=window.dcsUi;ui.navigate('keys');const key=document.getElementById('input-diagnosticOverlayKey');key.click();window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:17,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));document.getElementById('setting-diagnosticOverlayKey').scrollIntoView({block:'center'});})()");
                     await Task.Delay(80);
-                    var raw = await core.ExecuteScriptAsync("JSON.stringify({overflow:document.documentElement.scrollWidth>innerWidth,footerVisible:document.getElementById('launch').getBoundingClientRect().bottom<=innerHeight,headerVisible:document.getElementById('pageTitle').getBoundingClientRect().top>=0,capturing:document.getElementById('input-diagnosticOverlayKey').classList.contains('capturing'),viewport:[innerWidth,innerHeight]})");
+                    var raw = await core.ExecuteScriptAsync("JSON.stringify({overflow:document.documentElement.scrollWidth>innerWidth,footerVisible:document.getElementById('launch').getBoundingClientRect().bottom<=innerHeight,headerVisible:document.querySelector('.top').getBoundingClientRect().top>=0,capturing:document.getElementById('input-diagnosticOverlayKey').classList.contains('capturing'),viewport:[innerWidth,innerHeight]})");
                     using var parsed = JsonDocument.Parse(JsonSerializer.Deserialize<string>(raw)!);
                     if (parsed.RootElement.GetProperty("overflow").GetBoolean() || !parsed.RootElement.GetProperty("capturing").GetBoolean() || !parsed.RootElement.GetProperty("footerVisible").GetBoolean()) throw new IOException("Key capture layout failed.");
                     var shot = index++; var path = output+$"-{shot}.png"; await using (var stream = File.Create(path)) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream);
@@ -898,13 +906,13 @@ internal static class WebVerification
                 return JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("window.verifyStep"))!;
             }
             async Task<string> Text(string script) => JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(script))!;
-            async Task Capture(string name, string page = "overview")
+            async Task Capture(string name, string page = "home")
             {
                 controller.Bounds = new System.Drawing.Rectangle(0,0,1320,920); ((CoreWebView2Controller)controller).RasterizationScale = 1;
                 await core.ExecuteScriptAsync("window.dcsUi.navigate("+JsonSerializer.Serialize(page)+");document.getElementById('toast').hidden=true;(f=>{if(f)f.open=true;})(document.getElementById('originalFiles'));"); await Task.Delay(120);
-                var layout = await core.ExecuteScriptAsync("JSON.stringify({overflow:document.documentElement.scrollWidth>innerWidth,footerVisible:document.getElementById('launch').getBoundingClientRect().bottom<=innerHeight,headerVisible:document.getElementById('pageTitle').getBoundingClientRect().top>=0,panelFits:(t=>t.scrollHeight<=t.clientHeight)(document.querySelector('.panel-top')),viewport:[innerWidth,innerHeight],page:"+JsonSerializer.Serialize(name)+"})");
+                var layout = await core.ExecuteScriptAsync("JSON.stringify({overflow:document.documentElement.scrollWidth>innerWidth,footerVisible:document.getElementById('launch').getBoundingClientRect().bottom<=innerHeight,headerVisible:document.querySelector('.top').getBoundingClientRect().top>=0,panelFits:(t=>t.scrollWidth<=t.clientWidth)(document.querySelector('.top')),viewport:[innerWidth,innerHeight],page:"+JsonSerializer.Serialize(name)+"})");
                 var parsed = JsonDocument.Parse(JsonSerializer.Deserialize<string>(layout)!).RootElement.Clone();
-                if (parsed.GetProperty("overflow").GetBoolean() || !parsed.GetProperty("footerVisible").GetBoolean() || !parsed.GetProperty("panelFits").GetBoolean()) throw new IOException("Right panel layout failed: " + name);
+                if (parsed.GetProperty("overflow").GetBoolean() || !parsed.GetProperty("footerVisible").GetBoolean() || !parsed.GetProperty("panelFits").GetBoolean()) throw new IOException("Top bar layout failed: " + name);
                 var shot = index++; var path = output+$"-{shot}.png"; await using (var stream = File.Create(path)) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream);
                 screenshots.Add(new { index=shot,page=name,width=1320,height=920,scale=1d,scrolled=false,path,layout=parsed });
             }
@@ -917,7 +925,7 @@ internal static class WebVerification
             await Capture("ready-to-fly");
             // Recovery with a profile applied: one Original files card, its file list open.
             if (!(await Text("document.getElementById('originals').textContent")).Contains("files changed by DCS Control", StringComparison.Ordinal)) throw new IOException("Recovery does not list the original files.");
-            await Capture("recovery-applied", "recovery");
+            await Capture("recovery-applied", "stock");
             File.WriteAllText(pimax, pimaxBefore.Replace("\"runtime_quadviews_gaze_resolution_scale\":0.25", "\"runtime_quadviews_gaze_resolution_scale\":0.5"));
             try
             {
@@ -956,7 +964,7 @@ internal static class WebVerification
             if (await DcsNow("{simulate:false,stuck:null}") is var freeBar && (freeBar.StartsWith("DCS ", StringComparison.Ordinal) || !freeBar.EndsWith("|true", StringComparison.Ordinal))) throw new IOException("The top bar still shows a stuck DCS: " + freeBar);
             // Home: the side column's Support card, the rail's Support menu, and DCS running (the side column folded away).
             await core.ExecuteScriptAsync("window.dcsUi.supportPrompt=true;");
-            await Capture("home-support-card");
+            await Capture("support-card", "help");
             await core.ExecuteScriptAsync("window.dcsUi.supportPrompt=false;setTimeout(()=>document.getElementById('railSupport').click(),0);"); await Task.Delay(60);
             await Capture("support-menu");
             await core.ExecuteScriptAsync("document.body.click();");

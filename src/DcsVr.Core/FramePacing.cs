@@ -97,7 +97,7 @@ public static class FramePacing
         var sync = inventory.DcsSettings.GetValueOrDefault("graphics.sync");
         checks.Add(new("dcs-vsync", !profile.DisableDcsVSync && sync == "true" ? CheckState.Warning : CheckState.Pass, "DCS desktop VSync",
             profile.DisableDcsVSync ? "Desktop VSync is turned off at launch; your original value is backed up. The headset keeps its own sync."
-            : "Left as it is: " + (sync == "true" ? "on" : sync == "false" ? "off" : "not found") + ". VSync of the DCS window on the monitor can hold back the frame rate. Disable desktop VSync on the Frame generation page turns it off."));
+            : "Left as it is: " + (sync == "true" ? "on" : sync == "false" ? "off" : "not found") + ". VSync of the DCS window on the monitor can hold back the frame rate. Turn off VSync under Frame generation changes that."));
         // Other limiters cannot be read or verified here, so they are always a check the user does (an old profile's
         // self-reported values are dropped when it loads). Runtime motion smoothing too, except Pimax Play's Smart
         // Smoothing on the Pimax route, which is read from its settings (GitHub #37: the reminder read like a finding).
@@ -125,7 +125,7 @@ public static class FramePacing
         // 45 FPS for 73 % of a flight, buffer off 30 FPS with OFXR patch 0078 and down to 22.5 without it).
         if (plan.FrameGeneration && profile.QuadViews == QuadProvider.PimaxNative && !profile.FrameGenDeepPipeline)
             checks.Add(new("native-quad-buffer", CheckState.Warning, "Smoothness buffer with Pimax native Quad Views",
-                string.Create(CultureInfo.InvariantCulture, $"With Pimax native Quad Views, frame generation holds a higher frame rate with Smoothness buffer on (Frame generation page). With it off, DCS renders {profile.HeadsetRefreshHz / 3:0.#} FPS or less in scenes where it could hold {profile.HeadsetRefreshHz / 2:0.#}.")));
+                string.Create(CultureInfo.InvariantCulture, $"With Pimax native Quad Views, frame generation holds a higher frame rate with Smoothness buffer on (under Frame generation). With it off, DCS renders {profile.HeadsetRefreshHz / 3:0.#} FPS or less in scenes where it could hold {profile.HeadsetRefreshHz / 2:0.#}.")));
         return checks;
     }
 

@@ -33,7 +33,7 @@ public static class OwnQuadTurbo
         if (TurnsOwnQuadViewsOff(profile, inventory))
             // DCS asks for quad views only with its option on: with it off, nothing the pilot sees changes.
             return new("own-quad-turbo", inventory.DcsSettings.GetValueOrDefault("VR.openxr_quadView") == "false" ? CheckState.Manual : CheckState.Warning, "Your own Quad Views",
-                $"Turbo mode is on in your own Quad Views (Quad-Views-Foveated). {why}, so Launch DCS turns your Quad Views off and DCS renders normal stereo. To keep it on, {fix}. Or choose Bundled Quad Views on the Quad Views page.");
+                $"Turbo mode is on in your own Quad Views (Quad-Views-Foveated). {why}, so Launch DCS turns your Quad Views off and DCS renders normal stereo. To keep it on, {fix}. Or choose Bundled Quad Views under Quad Views.");
         // A folder the pilot picked is used as it is: only said.
         if (!profile.Desktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && profile.FrameGen != FrameGeneration.Off
             && !string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && IsOn(profile.QuadViewsLayerDirectory, profile))

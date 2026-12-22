@@ -10,7 +10,7 @@
   const activeProfile = () => ui().state?.appliedName || ui().state?.appliedProfile;
   function open() {
     if (!ui()?.profile || document.body.classList.contains('busy')) return;
-    if (ui().invalid.size) { el('status').textContent = 'Correct the marked numeric values before opening guided setup.'; return; }
+    if (ui().invalid.size) { el('status').textContent = 'Correct the marked values first.'; return; }
     step = 0; source = structuredClone(ui().profile); candidate = null; report = null;
     const draft = ui().draft(); paths = {dcs:draft.dcs,options:draft.options,neuralRuntimePath:source.neuralRuntimePath || ''};
     const running = ui().state?.activeRoute?.route;
@@ -36,19 +36,19 @@
     for (const [key] of ui().FEATURES) if (!['engine','boost'].includes(key)) el('setupFeature-'+key).closest('.setup-feature').hidden = choices.route === 'Desktop';
   }
   function checkItem(c) {
-    return `<article class="readiness-item ${text(c.state)}"><span class="check-mark">${c.state === 'Pass' ? '✓' : c.state === 'Error' ? '!' : '?'}</span><div><b>${text(c.title)}</b><p>${text(c.detail)}</p>${c.guide && !['paths','recovery'].includes(c.guide) ? `<button class="guide-link" data-guide="${text(c.guide)}">Official setup guide ↗</button>` : ''}</div></article>`;
+    return `<article class="readiness-item ${text(c.state)}"><span class="check-mark">${c.state === 'Pass' ? '✓' : c.state === 'Error' ? '!' : '?'}</span><div><b>${text(c.title)}</b><p>${text(c.detail)}</p>${c.guide && !['paths','recovery'].includes(c.guide) ? `<button class="guide-link" data-guide="${text(c.guide)}">Official setup guide</button>` : ''}</div></article>`;
   }
   function render() {
-    el('setupSteps').innerHTML = labels.map((label,i) => `<li class="${i === step ? 'current' : i < step ? 'complete' : ''}" ${i === step ? 'aria-current="step"' : ''}><span>${i < step ? '✓' : '0'+(i+1)}</span><b>${label}</b></li>`).join('');
+    el('setupSteps').innerHTML = labels.map((label,i) => `<li class="${i === step ? 'current' : i < step ? 'complete' : ''}" ${i === step ? 'aria-current="step"' : ''}>${label}${i < step ? ' <span aria-hidden="true">✓</span><span class="sr"> done</span>' : ''}</li>`).join('');
     el('setupProgress').textContent = `Step ${step+1} of ${labels.length}`;
     el('setupBack').disabled = checking || step === 0;
     el('setupClose').disabled = checking;
     el('setupNext').disabled = checking || (step === 1 && !report?.canPrepare);
-    el('setupNext').textContent = step === 0 ? 'Check →' : step === 1 ? 'Continue →' : 'Launch DCS ↗';
+    el('setupNext').textContent = step === 2 ? 'Launch DCS' : 'Continue';
     const body = el('setupBody');
     if (step === 0) {
       const live = ui().state?.activeRoute;
-      body.innerHTML = `<h3>What do you want to fly with?</h3><p>Your quality settings stay as they are. Only the route and the active features change.</p><div class="setup-grid"><label>How you fly<select id="setupRoute">${opts([['Pimax','Pimax (Pimax Play)'],['SboysSteamVr','Sboys (SteamVR)'],['VirtualDesktop','Quest 3 VD (Virtual Desktop, VDXR)'],['Desktop','Optimizations only (monitor or any other headset)']],choices.route)}</select><small class="setup-hint">${text(live?.summary || '')}</small></label><label id="setupGazeRow">Focus movement<select id="setupGaze">${opts([['EyeTracked','Eye tracked'],['Fixed','Fixed (centered)']],choices.gaze)}</select></label></div><div class="setup-features" id="setupFeatures" role="group" aria-label="Features"></div>`;
+      body.innerHTML = `<p>Choose the headset and the features. Other settings stay as they are.</p><div class="setup-grid"><label>Headset<select id="setupRoute">${opts(ui().HEADSETS,choices.route)}</select><small class="setup-hint">${text(live?.summary || '')}</small></label><label id="setupGazeRow">Focus movement<select id="setupGaze">${opts([['EyeTracked','Eye tracked'],['Fixed','Fixed']],choices.gaze)}</select></label></div><div class="setup-features" id="setupFeatures" role="group" aria-label="Features"></div>`;
       renderChoose();
       for (const [id,key] of [['setupRoute','route'],['setupGaze','gaze']]) el(id).addEventListener('change',e => { choices[key] = e.target.value; renderChoose(); });
       el('setupFeatures').addEventListener('change',e => { const key = e.target.dataset?.feature; if (!key) return; choices.features[key] = e.target.checked; renderChoose(); el('setupFeature-'+key).focus(); });
@@ -57,12 +57,12 @@
       const pathTrouble = errors.some(c => ['game','deployment','neural-runtime','neural-runtime-identity'].includes(c.id));
       const sboysTrouble = choices.route === 'SboysSteamVr' && errors.some(c => /sboys/.test(c.id));
       const current = activeProfile(), saved = ui().state?.savedRuntime;
-      body.innerHTML = `<h3>${checking ? 'Checking…' : !report ? 'Ready to check' : report.canPrepare ? 'All set' : 'Must fix first'}</h3>`
+      body.innerHTML = `<h3>${checking ? 'Checking…' : !report ? 'Not checked yet' : report.canPrepare ? 'Ready' : 'To fix first'}</h3>`
         + (current && report?.canPrepare ? `<p>Profile <b>${text(current)}</b> is applied now. Launch DCS writes the new one over it; the original files stay backed up.</p>` : '')
-        + `<div id="setupChecks">${errors.length ? '<h4 class="setup-group fix">Must fix</h4>'+errors.map(checkItem).join('') : ''}${warnings.length ? '<h4 class="setup-group check">Check yourself</h4>'+warnings.map(checkItem).join('') : ''}</div>`
+        + `<div id="setupChecks">${errors.length ? '<h4 class="setup-group fix">To fix</h4>'+errors.map(checkItem).join('') : ''}${warnings.length ? '<h4 class="setup-group check">To check</h4>'+warnings.map(checkItem).join('') : ''}</div>`
         + (passed.length ? `<details class="setup-passed"><summary>${passed.length} checks passed</summary>${passed.map(checkItem).join('')}</details>` : '')
-        + (sboysTrouble ? `<div class="inline-actions"><button id="setupSboys" class="button secondary">Download / verify Sboys</button><button id="setupImportSboys" class="button quiet">Import official ZIP</button></div>` : '')
-        + `<details class="setup-files" ${pathTrouble ? 'open' : ''}><summary>DCS files</summary>` + [['dcs','DCS executable','DCS.exe'],['options','DCS settings file','options.lua in Saved Games\\DCS\\Config'],...(candidate?.neuralRendering ? [['neuralRuntimePath','NVIDIA DLSS 5 runtime',saved ? `Saved copy · version ${saved.version || 'unknown'} · from ${saved.originalPath}` : 'nvngx_dlssnr.dll']] : [])].map(([key,label,hint]) => `<label class="setup-path">${label}<div><input id="setupPath-${key}" value="${text(paths[key])}" placeholder="${text(hint)}"><button class="button secondary" data-browse="${key}">Browse…</button></div></label>`).join('') + `</details>`
+        + (sboysTrouble ? `<div class="inline-actions"><button id="setupSboys" class="button secondary">Download Sboys</button><button id="setupImportSboys" class="button quiet">Import ZIP</button></div>` : '')
+        + `<details class="setup-files" ${pathTrouble ? 'open' : ''}><summary>DCS files</summary>` + [['dcs','DCS program','DCS.exe'],['options','DCS settings file','options.lua in Saved Games\\DCS\\Config'],...(candidate?.neuralRendering ? [['neuralRuntimePath','DLSS 5 file',saved ? `Saved copy · version ${saved.version || 'unknown'} · from ${saved.originalPath}` : 'nvngx_dlssnr.dll']] : [])].map(([key,label,hint]) => `<label class="setup-path">${label}<div><input id="setupPath-${key}" value="${text(paths[key])}" placeholder="${text(hint)}"><button class="button secondary" data-browse="${key}">Browse…</button></div></label>`).join('') + `</details>`
         + `<div class="inline-actions"><button id="setupCheck" class="button quiet" ${checking ? 'disabled' : ''}>Check again</button></div>`;
       el('setupCheck').addEventListener('click',check);
       for (const [id,action] of [['setupSboys','prepareSboys'],['setupImportSboys','importSboys']]) el(id)?.addEventListener('click',async () => {
@@ -86,7 +86,7 @@
       if (checking) body.querySelectorAll('button,input').forEach(control => control.disabled = true);
     } else {
       const manual = report?.checks.filter(c => c.state === 'Manual') || [], current = activeProfile();
-      body.innerHTML = `<h3>Ready to fly</h3><p>${candidate.desktop ? 'Press' : 'Start your headset software, then press'} <b>Launch DCS</b>. It ${current ? `writes over <b>${text(current)}</b>, ` : 'backs up the original files, then '}applies <b>${text(candidate.name)}</b> and starts DCS. <b>Back to stock DCS</b> on the Stock DCS page puts everything back at any time.</p><ol class="flight-checklist">${manual.map(c => `<li><b>${text(c.title)}</b><p>${text(c.detail)}</p></li>`).join('')}</ol><div class="inline-actions"><button id="setupUseDraft" class="button quiet">Keep these settings, don't launch</button></div>`;
+      body.innerHTML = `<h3>Ready to fly</h3><p>${candidate.desktop ? 'Press' : 'Start your headset software, then press'} <b>Launch DCS</b>. It ${current ? `writes over <b>${text(current)}</b>, ` : 'backs up the original files, then '}applies <b>${text(candidate.name)}</b> and starts DCS. <b>Back to stock DCS</b> under Help puts everything back.</p><ol class="flight-checklist">${manual.map(c => `<li><b>${text(c.title)}</b><p>${text(c.detail)}</p></li>`).join('')}</ol><div class="inline-actions"><button id="setupUseDraft" class="button quiet">Keep these settings, don't launch</button></div>`;
       el('setupUseDraft').addEventListener('click',() => { if (checking) return; adopt(); el('setupDialog').close(); });
       if (checking) body.querySelectorAll('button').forEach(control => control.disabled = true);
     }

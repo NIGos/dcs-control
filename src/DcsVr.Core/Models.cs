@@ -199,7 +199,7 @@ public sealed record VrProfile
     /// <summary>HUD symbology for frame generation (engine module R95, OFXR fork patch 0049): the HUD and helmet symbols
     /// are taken out of the real frames, the generated frames are made from the world alone and the symbols put back, so
     /// they stop smearing. 0.7: no longer needs Depth boost; without its dual camera the engine module hooks the overlay
-    /// render point on its own, passing DCS's records through. "Sharp HUD" on the Framegen page, experimental, off by default.</summary>
+    /// render point on its own, passing DCS's records through. "Sharp HUD" on the Framegen page, off by default.</summary>
     public bool FrameGenHudSymbology { get; init; }
     /// <summary>Best covers the full sharp area. Faster keeps the smaller window. Independent of Sharp HUD.</summary>
     [WrittenWhenChanged] public HelmetSymbols FrameGenHelmetSymbols { get; init; } = HelmetSymbols.Best;
@@ -225,7 +225,7 @@ public sealed record VrProfile
     /// memory. Probed and flown on the Pimax runtime with NVIDIA Optical Flow only; also offered on Quest 3 VD and on the
     /// Sboys route (VDXR and SteamVR take projection layers like any OpenXR runtime, and nothing in the two halves depends
     /// on the runtime), not yet flown there. The Smoothness buffer keeps the pilot's choice (fork patch 0080 tests it with
-    /// the buffer at fixed 2x, 3x and Auto between them). Experimental, off by default.</summary>
+    /// the buffer at fixed 2x, 3x and Auto between them). Off by default.</summary>
     public bool FrameGenFoveated { get; init; }
     /// <summary>The two halves (Quad Views and OFXR) are written together or not at all: two layers without OFXR's rule
     /// give a wrong image on generated frames. Every route (Pimax, Sboys, Quest 3 VD).</summary>

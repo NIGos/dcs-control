@@ -121,7 +121,7 @@ public sealed partial record PupilShiftStatus(string State, string Summary, bool
     public static PupilShiftStatus Read(string? folder, bool dcsRunning)
     {
         if (folder is null || !File.Exists(Path.Combine(folder, LayerDll)))
-            return new("not-installed", "Not installed. Launch DCS installs it with a profile that uses it.", false, null, null, null, null, null, 0, 0, 0, null, null, []);
+            return new("not-installed", "Launch DCS installs it with a profile that uses it.", false, null, null, null, null, null, 0, 0, 0, null, null, []);
         var log = LogFile(folder);
         if (!File.Exists(log))
             return new("waiting", dcsRunning ? "Installed. DCS has not started VR yet." : "Installed. It reports here once DCS starts VR.", false, null, null, null, null, null, 0, 0, 0, null, null, []);

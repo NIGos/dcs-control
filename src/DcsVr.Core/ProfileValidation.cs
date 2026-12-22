@@ -404,7 +404,7 @@ public static class ProfileValidation
         {
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             if (!Binaural.IsValidHrtfName(profile.BinauralHrtf))
-                Error("audio-hrtf", "Choose an HRTF profile for 3D headphone audio on the Audio page.");
+                Error("audio-hrtf", "Choose an ear profile for 3D headphone audio under Sound.");
             if (!(profile.HeadCircumferenceCm is >= Binaural.HeadCircumferenceMin and <= Binaural.HeadCircumferenceMax))
                 Error("audio-head-size", string.Format(inv, "Head size must be between {0} and {1} cm.", Binaural.HeadCircumferenceMin, Binaural.HeadCircumferenceMax));
             if (profile.BinauralMaxObjects is < Binaural.MaxObjectsMin or > Binaural.MaxObjectsMax)
@@ -417,7 +417,7 @@ public static class ProfileValidation
                 Error("audio-cockpit-space", "Cockpit space must be Off, Subtle, Normal or Strong (0 to 3).");
             // An unknown cockpit type (a newer or a hand-edited profile) does not block Launch: Automatic is written.
             if (!Binaural.IsCockpitFamily(profile.CockpitSpaceFamily))
-                issues.Add(new("audio-cockpit-type", IssueSeverity.Warning, $"Cockpit type \"{profile.CockpitSpaceFamily}\" is unknown, so Auto is used. Choose one on the Audio page."));
+                issues.Add(new("audio-cockpit-type", IssueSeverity.Warning, $"Cockpit type \"{profile.CockpitSpaceFamily}\" is unknown, so Auto is used. Choose one under Sound."));
             if (!Binaural.TryParseExcludeContexts(profile.BinauralExcludeContexts, out _))
                 Error("audio-contexts", "Excluded sounds: enter numbers from 0 to 7, separated by commas.");
             Key(profile.AudioToggleKey, NeuralHotkeys.AudioDefault, profile.UsesAudioToggleKey, "audio-hotkey", "3D audio switch");
@@ -448,9 +448,9 @@ public static class ProfileValidation
         if (!profile.Desktop && !GpuInfo.Unknown && !GpuInfo.HasNvidiaRtx)
         {
             if (profile.UsesCheeky)
-                Error("dlss-gpu", $"DLSS 5 and Foveated Super Resolution need an NVIDIA RTX graphics card; this PC has {GpuInfo.Names}. Turn them off on the DLSS page.");
+                Error("dlss-gpu", $"DLSS 5 and Foveated Super Resolution need an NVIDIA RTX graphics card; this PC has {GpuInfo.Names}. Turn them off under Picture.");
             if (profile.FrameGen == FrameGeneration.Nvidia)
-                Error("framegen-gpu", $"NVIDIA optical-flow frame generation needs an NVIDIA RTX graphics card; this PC has {GpuInfo.Names}. Choose FidelityFX on the Frame generation page: it runs on any graphics card.");
+                Error("framegen-gpu", $"NVIDIA optical-flow frame generation needs an NVIDIA RTX graphics card; this PC has {GpuInfo.Names}. Choose FidelityFX under Frame generation: it runs on any graphics card.");
         }
         // NVIDIA's Threaded optimization is not checked here: Off did not remove the driver's command lists in a live test
         // (RTX 5090, driver 32.0.16.2114: the module logged DriverCommandLists=1). The diagnostic package still records it.
@@ -462,13 +462,13 @@ public static class ProfileValidation
         if (!profile.Desktop && profile.EyeDistance == EyeDistanceSource.Manual && !(profile.EyeDistanceMm is >= VrProfile.EyeDistanceMin and <= VrProfile.EyeDistanceMax))
             Error("eye-distance", $"Eye distance must be between {VrProfile.EyeDistanceMin:0} and {VrProfile.EyeDistanceMax:0} mm.");
         if (profile.NeuralRendering && string.IsNullOrWhiteSpace(profile.NeuralRuntimePath))
-            Error("neural-runtime", "DLSS 5 needs NVIDIA's runtime file, nvngx_dlssnr.dll. Select it on the DLSS page: DCS Control keeps a verified copy, so you select it only once.");
+            Error("neural-runtime", "DLSS 5 needs NVIDIA's runtime file, nvngx_dlssnr.dll. Select it under DLSS 5: DCS Control keeps a verified copy, so you select it only once.");
         // A selected or saved copy that is another NVIDIA DLL renamed (GitHub #56; one saved before this check too): reported
         // here instead of NVIDIA's runtime rejecting every frame in flight. Only a file that exists is read.
         // Only a local path is read (a remote one is never opened from here); loading a preset or an import skips the
         // check (checkRuntimeIdentity false), since it may stream the whole file.
         else if (profile.NeuralRendering && checkRuntimeIdentity && !IsRemotePath(profile.NeuralRuntimePath!.Trim()) && NativeBinary.NeuralIdentityProblem(profile.NeuralRuntimePath!) is { } identity)
-            Error("neural-runtime-identity", identity + " Select it on the DLSS page.");
+            Error("neural-runtime-identity", identity + " Select it under DLSS 5.");
         if (inventory is not null)
         {
             if (inventory.DcsRunning) Error("dcs-running", "Close DCS before applying or restoring a profile.");
@@ -504,7 +504,7 @@ public static class ProfileValidation
             // Frame generation builds its in-between frames from DCS's DLSS image: without DLSS improvements the trails DLSS
             // leaves behind canopy frames and aircraft are stretched into smearing (GitHub #79).
             if (Diagnostics.FrameGenSmearRisk(profile, dlss))
-                issues.Add(new("fg-dlss-improvements-off", IssueSeverity.Warning, "DLSS improvements are off. With frame generation, the trails DLSS leaves behind canopy frames and aircraft can turn into smearing when you turn. Turn on DLSS improvements on the DLSS page."));
+                issues.Add(new("fg-dlss-improvements-off", IssueSeverity.Warning, "DLSS improvements are off. With frame generation, the trails DLSS leaves behind canopy frames and aircraft can turn into smearing when you turn. Turn on DLSS improvements under DLSS."));
             // DCS's MSAA (GitHub #53): one warning for every part of this profile it stops or changes (MsaaWarning).
             if (DcsUsesMsaa(inventory) == true && MsaaWarning(profile) is { } msaa)
                 issues.Add(new("dcs-msaa", IssueSeverity.Warning, msaa));

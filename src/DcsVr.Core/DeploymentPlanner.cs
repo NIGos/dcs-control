@@ -228,7 +228,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 var neural = Path.GetFullPath(profile.NeuralRuntimePath!);
                 if (!Path.GetFileName(neural).Equals("nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The DLSS 5 runtime must be named nvngx_dlssnr.dll.");
                 // Moved or deleted since it was chosen (and no saved copy to fall back on): refused like a missing component.
-                if (!File.Exists(neural)) throw new InvalidDataException("The DLSS 5 runtime file is gone (" + neural + "). Select nvngx_dlssnr.dll again on the DLSS page.");
+                if (!File.Exists(neural)) throw new InvalidDataException("The DLSS 5 runtime file is gone (" + neural + "). Select nvngx_dlssnr.dll again under DLSS 5.");
                 // Live mode never writes the runtime: the saved copy (checked against its record's length when it was read,
                 // SavedRuntime.Read) is planned with its recorded hash, without reading its 266 MB; a file of the pilot's own
                 // with its hash only (no private copy, no signature pass). Launch verifies either before writing it.
@@ -282,7 +282,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             {
                 foreach (var set in hrtfSets ?? [])
                     if (Binaural.IsValidHrtfName(set.Name) && !set.Name.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase))
-                        Add(Path.Combine(module, Binaural.HrtfFolder, set.Name + Binaural.HrtfExtension), set.Content, "3D headphone audio: one of your HRTF profiles");  // the name is in the path only (records, previews)
+                        Add(Path.Combine(module, Binaural.HrtfFolder, set.Name + Binaural.HrtfExtension), set.Content, "3D headphone audio: one of your ear profiles");  // the name is in the path only (records, previews)
                 if (!profile.BinauralHrtf.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase) && !(hrtfSets ?? []).Any(s => s.Name.Equals(profile.BinauralHrtf, StringComparison.OrdinalIgnoreCase)))
                     hrtf = Binaural.DefaultHrtf;
             }

@@ -566,8 +566,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(?m)(\bHrtf\s*=\s*)([^\r\n;=]*?)(?=\s+HeadCircumferenceCm=|\s*;|\s*\r?$)")] private static partial Regex HrtfIniNameRegex();
     // A profile's JSON: "binauralHrtf": "My ears".
     [GeneratedRegex(@"(""binauralHrtf""\s*:\s*"")((?:[^""\\]|\\.)*)""")] private static partial Regex HrtfJsonNameRegex();
-    // Checks and messages: HRTF profile "My ears" (HRTF set "My ears" in earlier builds; also JSON-escaped: HRTF profile \"My ears\").
-    [GeneratedRegex(@"(\bHRTF (?:set |profile )?(?:\\)?"")([^""\\]*)((?:\\)?"")")] private static partial Regex HrtfQuotedNameRegex();
+    // Checks and messages: ear profile "My ears" (HRTF set and HRTF profile in earlier builds; also JSON-escaped: ear profile \"My ears\").
+    [GeneratedRegex(@"((?:\bHRTF (?:set |profile )?|\bear profile )(?:\\)?"")([^""\\]*)((?:\\)?"")")] private static partial Regex HrtfQuotedNameRegex();
     // app.log of earlier builds: "HRTF imported: My ears (2562 directions, 48000 Hz)".
     [GeneratedRegex(@"(\bHRTF imported: )([^\r\n(]+?)(?= \(\d+ directions)")] private static partial Regex HrtfImportedRegex();
     // A set's file, in the library or next to the module: hrtf\My ears.dcshrtf (also / and JSON's \\).

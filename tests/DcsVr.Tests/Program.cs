@@ -2568,7 +2568,7 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
         "seq=4 ms=300 tid=1 phase=I op=adaptive_switch result=16 dur_us=0 a=2 b=1 c=0", "seq=5 ms=400 tid=1 phase=I op=adaptive_switch result=2 dur_us=0 a=2 b=3 c=0"])!;
     Require(moves.Share is { Switches: 1, Seconds1x: 0, Cadence: true }, "Offset and blocked moves are not counted as switches; they show cadence ran");
     // Audit 2026-12-12: the pilot's own mode change in flight is not a switch of adaptive control. A flight on Auto with
-    // Only when needed, resting at 1X; the pilot picks 3X on the Frame generation page: OFXR turns adaptive control off
+    // Only when needed, resting at 1X; the pilot picks 3X under Frame generation: OFXR turns adaptive control off
     // (5), stops cadence (12: 1X left, nothing decided; then 13 off) and switches by hand (4, a=2 b=3). Back to Auto
     // later (5 on, 13 on), then two switches adaptive control made itself (8 into 1X, 2 up to 3X).
     var liveSwitch = LastFlight.ParseOfxr([
@@ -3137,8 +3137,7 @@ Test("Low-power frame pacing greyed out on another CPU can still be switched off
     // app.js's rule (the Engine page's field condition, in a <uses-rules> region), run with the page's inputs: AMD CPU or not, on or off.
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var regions = UsesRulesRegions(app);
-    Require(regions.Contains("const amdCpu = ", StringComparison.Ordinal) && regions.Contains("const lowPowerPacerEditable = ", StringComparison.Ordinal) && app.Contains("field(cpuOpt,'engineCpuOptLowPowerPacer',", StringComparison.Ordinal)
-        && System.Text.RegularExpressions.Regex.IsMatch(app, @"field\(cpuOpt,'engineCpuOptLowPowerPacer',[^\n]*\n\s*'toggle',null,lowPowerPacerEditable,"), "the field uses the rule");
+    Require(regions.Contains("const amdCpu = ", StringComparison.Ordinal) && regions.Contains("const lowPowerPacerEditable = ", StringComparison.Ordinal) && app.Contains("field('engineCpuOptLowPowerPacer', 'toggle', null, lowPowerPacerEditable,", StringComparison.Ordinal), "the field uses the rule");
     var script = "const engine = p => p.engineOptimizations; let state, profile;\n" + regions + "\n"
         + "const out = []; for (const cpu of [true, false, null]) for (const on of [false, true]) for (const eng of [false, true]) { state = {gpu:{amdCpu:cpu}};"
         + " out.push([cpu, on, eng, lowPowerPacerEditable({engineOptimizations:eng, engineCpuOptLowPowerPacer:on})]); } process.stdout.write(JSON.stringify(out));";
@@ -3288,10 +3287,10 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     }
     foreach (var mode in new[] { PrefetchFix.Observe, PrefetchFix.Skip })
         Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
-    // The page's lists (app.js ENGINE_PARTS, GPU_SAVINGS and DEV_PARTS) are the same parts, so its "nothing to run" agrees with the launch.
+    // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var regions = UsesRulesRegions(app);
-    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS", "DEV_PARTS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
+    var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
         System.Text.RegularExpressions.Regex.Match(regions, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
     var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
     Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
@@ -4438,8 +4437,8 @@ Test("The CLI's launch records its DCS launch line in app.log as the app does; t
     Require(Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said").EndsWith("{\"binauralHrtf\": \"personal set\"} Giulia said", StringComparison.Ordinal), Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\"} Giulia said"));
     // The set deleted (audit 2026-12-08 I1): no set of the pilot's own left, yet the profile and the check's message name it.
     var deleted = Path.Combine(root, "cli-launch-record-deleted"); Directory.CreateDirectory(deleted);
-    var missingSet = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\", \"issues\": [\"Your HRTF profile \\\"Giulia\\\" is missing\"]}", deleted);
-    Require(!Diagnostics.HasPersonalSets(deleted, null) && !missingSet.Contains("Giulia") && missingSet.Contains("Your HRTF profile \\\"personal set\\\" is missing"), missingSet);
+    var missingSet = Diagnostics.ReportText("{\"binauralHrtf\": \"Giulia\", \"issues\": [\"Your ear profile \\\"Giulia\\\" is missing\"]}", deleted);
+    Require(!Diagnostics.HasPersonalSets(deleted, null) && !missingSet.Contains("Giulia") && missingSet.Contains("Your ear profile \\\"personal set\\\" is missing"), missingSet);
 });
 Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
 {
@@ -7493,6 +7492,27 @@ Test("The Engine page shows each CPU optimization as DcsCpuOpt.log started it, a
     File.SetLastWriteTimeUtc(cpuLog, DateTime.UtcNow.AddMinutes(-10));
     Require(EngineOptimizations.Read(options, null, false).CpuOpt.Count == 0, "a log from before the install is not this one's");
 });
+Test("What each feature did in the last flight comes only from the logs of that flight, with the parts that turned off or do not know the DCS version", () =>
+{
+    var options = Make("flight-features/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("flight-features/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("flight-features/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddHours(-3));
+    const string start = "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n", yet = "21:07:05.000 empty items lever: not there yet: DCS's terrain is not loaded yet; looked for again every 5 s\n",
+        classes = "21:09:00.000 empty items lever: not started: DCS's classes are not where this build knows them\n";
+    var end = DateTimeOffset.Now.AddMinutes(-1); var flight = new FlightSummary(end.AddMinutes(-30), end, true, 1, null, null, null, null, null, null, Engine: new EngineFlight(17, 17, [], [], false, 0, 1800, false, 0, null, false));
+    IReadOnlyDictionary<string, FeatureRan> Ran(string log, DateTimeOffset written, FlightSummary? of = null)
+    {
+        File.SetLastWriteTimeUtc(Make("flight-features/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", start + log), written.UtcDateTime);
+        return FlightFeatures.Read(of ?? flight, engineStatus: EngineOptimizations.Read(options, null, false));
+    }
+    Require(Ran(yet, end) is { Count: 1 } fine && fine["engineOptimizations"] == new FeatureRan("ran"), "all on; a menu without a mission is no fault");
+    Require(Ran(classes, end)["engineOptimizations"].State == "ran", "the classes line of a module that does not say 'not there yet' may be DCS's menu: nothing is said");
+    Require(Ran(yet + classes, end)["engineOptimizations"] is { State: "stopped" } unknown && unknown.Detail!.StartsWith("Leave out empty terrain items is off: it does not support this DCS version.", StringComparison.Ordinal), "an unknown DCS build");
+    Require(Ran(yet + classes, end.AddHours(-2))["engineOptimizations"].State == "ran", "a log of an earlier DCS start says nothing about this flight");
+    Require(Ran("21:09:00.000 cockpit ipd: build mismatch\n", end) is var depth && depth["depthBoost"].State == "stopped" && depth["engineOptimizations"].State == "ran", "Depth boost's line belongs to Depth boost");
+    Require(Ran("", end, flight with { Engine = new EngineFlight(16, 17, ["multi-threaded shadows"], [], false, 0, 1800, false, 0, null, false) })["engineOptimizations"] == new FeatureRan("stopped", "multi-threaded shadows"), "the summary line alone");
+    Require(Ran("", end, flight with { Engine = null }).Count == 0, "no log of its own: nothing is said");
+});
 Test("The Engine page reads the cascade cache's build check and the status lines of the shader-identifying parts and the water skip", () =>
 {
     var options = Make("engine-status-lines/sg/DCS/Config/options.lua", Lua);
@@ -7602,6 +7622,11 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("empty items lever: off: ended for this session (the line KILLED says why)", "Leave out empty terrain items turned itself off", false),
         ("empty items lever: not started: it was ended in this session", "Leave out empty terrain items turned itself off", false),
         ("empty items lever: not started: a material is another class", "Leave out empty terrain items did not start", false),
+        // The module says "not there yet" while no mission is loaded; then the classes line means a DCS build it does not
+        // know. An earlier module wrote that line at DCS's menu too: alone it says nothing.
+        ("empty items lever: not there yet: DCS's terrain is not loaded yet; looked for again every 5 s", null, false),
+        ("empty items lever: not started: DCS's classes are not where this build knows them", null, false),
+        ("empty items lever: not there yet: DCS's terrain is not loaded yet; looked for again every 5 s\n17:05:01.000 empty items lever: not started: DCS's classes are not where this build knows them", "Leave out empty terrain items is off: it does not support this DCS version", true),
         // The last line counts.
         ("empty items lever: not started: a material is another class\n17:05:01.000 empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000", null, false)];
     foreach (var (line, warning, version) in lines)
@@ -11590,7 +11615,7 @@ Test("3D audio: the app's keys, defaults and ranges are binaural_config.h's (the
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     foreach (var (path, key) in new[] { ("headCircumferenceCm", "HeadCircumferenceCm"), ("binauralMaxObjects", "MaxObjects"), ("binauralLevelTrimDb", "LevelTrimDb"), ("binauralCpuBudgetPercent", "CpuBudgetPercent") })
     {
-        var m = System.Text.RegularExpressions.Regex.Match(app, @"field\([^,()]+,'" + path + @"',.*?'number',\[([-\d.]+),([-\d.]+),");
+        var m = System.Text.RegularExpressions.Regex.Match(app, @"field\('" + path + @"', 'number', \[([-\d.]+),([-\d.]+),");
         Require(m.Success && double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) == keys[key].Min && double.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) == keys[key].Max, "slider range of " + path);
     }
     // The module and the app derive the same head radius (binaural_config.h HeadRadiusFromCircumferenceCm).
@@ -11635,10 +11660,11 @@ Test("Cockpit space: Subtle, automatic and canopy by default, saved only when ch
     }
     // The page's control, choices and rows (docs/COCKPIT_SPACE.md section 7).
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
-    Require(app.Contains("field(c,'cockpitSpace','<span class=\"tag\">EXPERIMENTAL</span> Cockpit space',", StringComparison.Ordinal)
-        && app.Contains("[['0','Off'],['1','Subtle · default'],['2','Normal'],['3','Strong']]", StringComparison.Ordinal)
-        && app.Contains("field(more,'cockpitSpaceFamily',", StringComparison.Ordinal)
-        && app.Contains("field(more,'cockpitSpaceCanopy',", StringComparison.Ordinal), "the Audio page's control (P6; the UI smoke test clicks it)");
+    var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
+    Require(app.Contains("field('cockpitSpace',", StringComparison.Ordinal) && catalog.Contains("cockpitSpace: {name:'Cockpit space',", StringComparison.Ordinal)
+        && catalog.Contains("[['0','Off'],['1','Subtle','','Default'],['2','Normal'],['3','Strong']]", StringComparison.Ordinal)
+        && app.Contains("field('cockpitSpaceFamily',", StringComparison.Ordinal)
+        && app.Contains("field('cockpitSpaceCanopy',", StringComparison.Ordinal), "the Sound page's control (P6; the UI smoke test clicks it)");
 });
 Test("Checks: every issue code ProfileValidation and the bridge emit has a title and a way to its fix in app.js", () =>
 {
@@ -12161,10 +12187,10 @@ Test("3D audio: Launch DCS installs [Audio], the HRTF sets, the head pose and St
     // DCS brings the sets next to the module up to date each time.
     f.Service.Hrtf.Delete("Spare");
     var spareGone = f.Service.SyncApplied(profile, E2eInventory(f));
-    Require(spareGone.Kind == LaunchSyncKind.Applied && spareGone.Message.Contains("(your HRTF profiles changed)") && !File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "a deleted set goes: " + spareGone.Message);
+    Require(spareGone.Kind == LaunchSyncKind.Applied && spareGone.Message.Contains("(your ear profiles changed)") && !File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "a deleted set goes: " + spareGone.Message);
     f.Service.Hrtf.Import(sofa, "Spare", new FixtureHrtfConverter());
     var spareBack = f.Service.SyncApplied(profile, E2eInventory(f));
-    Require(spareBack.Kind == LaunchSyncKind.Applied && spareBack.Message.Contains("(your HRTF profiles changed)") && File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "an imported set comes: " + spareBack.Message);
+    Require(spareBack.Kind == LaunchSyncKind.Applied && spareBack.Message.Contains("(your ear profiles changed)") && File.Exists(Path.Combine(module, "hrtf", "Spare.dcshrtf")), "an imported set comes: " + spareBack.Message);
     Require(f.Service.SyncApplied(profile, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "then nothing changes");
     // The set is gone from the library: the next launch installs the generic one, and the removed set goes from DCS too.
     f.Service.Hrtf.Delete("My ears");
@@ -12283,8 +12309,8 @@ Test("3D audio: the diagnostic package lists the HRTF sets and the module's audi
         && !text.Contains("ears", StringComparison.OrdinalIgnoreCase) && !text.Contains("Ann Lee") && !text.Contains("Jo", StringComparison.Ordinal), text);
     var redact = Diagnostics.HrtfNameRedactor(state, sg);
     // The message's wording since "HRTF profile" (and "HRTF set" of earlier builds below): the name goes either way.
-    Require(redact("{\"x\": \"Your HRTF profile \\\"Ann-Sophie Müller\\\" is missing, so the generic one is used.\"}") == "{\"x\": \"Your HRTF profile \\\"personal set\\\" is missing, so the generic one is used.\"}"
-        && redact("At the last DCS start your HRTF profile \"Ann-Sophie Müller\" could not be used") == "At the last DCS start your HRTF profile \"personal set\" could not be used", redact("Your HRTF profile \"Ann-Sophie Müller\" is missing"));
+    Require(redact("{\"x\": \"Your ear profile \\\"Ann-Sophie Müller\\\" is missing, so the generic one is used.\"}") == "{\"x\": \"Your ear profile \\\"personal set\\\" is missing, so the generic one is used.\"}"
+        && redact("At the last DCS start your ear profile \"Ann-Sophie Müller\" could not be used") == "At the last DCS start your ear profile \"personal set\" could not be used", redact("Your ear profile \"Ann-Sophie Müller\" is missing"));
     Require(redact("{\"binauralHrtf\": \"ears\", \"x\": \"Your HRTF set \\\"Ann Lee\\\" is missing\"}") == "{\"binauralHrtf\": \"personal set 1\", \"x\": \"Your HRTF set \\\"personal set\\\" is missing\"}"
         && redact("Hrtf=default\r\n") == "Hrtf=default\r\n" && redact("both years") == "both years", redact("{\"binauralHrtf\": \"ears\", \"x\": \"Your HRTF set \\\"Ann Lee\\\" is missing\"}"));
     var options = Make("audio-diag/Saved Games/DCS/Config/options.lua", "options = {}");
@@ -12450,14 +12476,13 @@ JournalEntry LiveEntry(E2eFixture f, string name) => f.Service.Originals.ReadCur
 Test("Live: the live table names real profile settings, each a field of the interface", () =>
 {
     var json = JsonData.ProfileNode(new VrProfile());
-    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js")); var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
     foreach (var field in LiveSettings.Fields)
     {
         Require(json.ContainsKey(field.Name), "not a profile setting: " + field.Name);
-        if (field.Name == "engineComputeCull") continue; // its switch comes with the 0.8 interface, and then this line goes
         // DLSS improvements' parts: one field each, built from the catalog (DlssParts.All).
-        Require(System.Text.RegularExpressions.Regex.IsMatch(app, @"field\([^,()]+,'" + field.Name + "'")
-            || DlssParts.All.Any(x => x.Json == field.Name) && app.Contains("const dlssPart = x => field(toggles,x.json,", StringComparison.Ordinal), "no interface field: " + field.Name);
+        Require(System.Text.RegularExpressions.Regex.IsMatch(app + catalog, @"field\('" + field.Name + "'|\\b" + field.Name + @": \{name:'[^\n]*needs:")
+            || DlssParts.All.Any(x => x.Json == field.Name) && app.Contains("DLSS_PART_LIST.forEach(x => field(x.json, ", StringComparison.Ordinal), "no interface field: " + field.Name);
         Require(field.In.Length > 0 && field.In.All(LiveSettings.Files.Contains), field.Name);
     }
     Require(LiveSettings.Fields.Select(f => f.Name).Distinct().Count() == LiveSettings.Fields.Count, "listed twice");
@@ -13000,9 +13025,9 @@ string PupilLogSample(int seconds, int seed)
 }
 Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
 {
-    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+    var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
     Require(File.ReadAllText(Path.Combine(workspace, "docs/FAR_DEPTH.md")).Contains("rendered IPD, Depth boost included", StringComparison.Ordinal)
-        && System.Text.RegularExpressions.Regex.IsMatch(app, @"field\(c,'farDepth','Far depth',\[[^\]]*'With Depth boost on, it grows with the boosted eye distance too\.'\],'toggle'\)"), "the Far depth field's help");
+        && System.Text.RegularExpressions.Regex.IsMatch(catalog, @"farDepth: \{name:'Far depth',[^\n]*'With Depth boost on, it grows with the boosted eye distance too\.'"), "the Far depth field's help");
 });
 Test("Live: Off near the ground is written live to the layer's MinAglM and the engine's height export together", () =>
 {
