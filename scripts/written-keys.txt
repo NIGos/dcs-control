@@ -408,6 +408,7 @@ Ofxr	ofxr	nvidia_occlusion_aware
 Ofxr	ofxr	nvidia_preset
 Ofxr	ofxr	parallel_eye_synthesis
 Ofxr	ofxr	pipelined_deep_hold
+Ofxr	ofxr	prime_busy_wait_us
 Ofxr	ofxr	private_ring_textures
 Ofxr	ofxr	release_offset_unfit
 Ofxr	ofxr	sharp_composition
