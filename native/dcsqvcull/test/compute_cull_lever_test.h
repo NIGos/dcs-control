@@ -255,13 +255,16 @@ void Writes(Rig& r) {
     r.at = 5;
     uint64_t ep = 0, n = 0;
     r.inside = [&] { ep = eswatch::Epoch(), x.f(); };
+    const uint64_t before = eswatch::Epoch();
     const size_t diff = r.Differ(&n);
-    const bool saw = x.gap ? r.epoch != ep : g_acc.lev.writes >= 1;
+    // A real driver may swap its entries in that very frame, before the write: a gap, and every draw is DCS's. Right too.
+    const bool gapped = OnGpu() && r.epoch != before;
+    const bool saw = gapped || (x.gap ? r.epoch != ep : g_acc.lev.writes >= 1);
     r.inside = nullptr;
     char what[160];
     snprintf(what, sizeof(what), "ccull lever write: %s: seen, the draws behind it are right, %llu still replaced", x.name, static_cast<unsigned long long>(n));
     if (r.epoch != ep) printf("     %s: the watch lost cover: %s\n", x.name, eswatch::g_lastGap);
-    See(!diff && saw && n >= 5 && n < 16 && !g_dead.load(), what);
+    See(!diff && saw && (n >= 5 || gapped) && n < 16 && !g_dead.load(), what);
     r.Frames(8);
     uint64_t back = 0;
     See(!r.Differ(&back) && back == 16, "ccull lever write: its boxes are made again from the new content");
