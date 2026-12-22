@@ -199,10 +199,16 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
             context->Flush();
             return runs;
         };
+        // Waits until the GPU has finished every view (WARP under load needs longer for one frame than the census window
+        // of 250 ms): the frames that follow are only recorded, so they lie close together however slow the drawing is.
+        const auto drain = [&] {
+            for (auto& view : views) (void)dcs_read_pixel(device, context, view.textures[3].Get(), 0U, 0U);
+        };
         const auto settle = [&](const std::array<NgxHandle*, 4>& handles, const std::array<unsigned, 4>& order, const char* what) {
             bool both{};
             const auto started = GetTickCount64();
-            while (!both && GetTickCount64() - started < 20000U) {
+            while (!both && GetTickCount64() - started < 60000U) {
+                drain();
                 run_frame(handles, order);
                 both = nr_per_focus_view(handles) == std::array<unsigned, 2>{1U, 1U};
             }
@@ -224,13 +230,22 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
         const auto steady = allocations();
         const auto steady_private = counter(ngx, "CheekyFakeCreates");
         const auto steady_nr = counter(GetModuleHandleW(L"nvngx_dlssnr.dll"), "CheekyFakeCreates");
-        bool unheld{}; // a busy PC can make one round longer than the census window: ten frames in a row, in some attempt
-        for (unsigned attempt = 0; attempt < 10U && !unheld; ++attempt) {
+        // The proof needs all four views inside the census window. Two frames in a row, the second one judged: it counts
+        // when both together took less than the window, and then no view may be held, in either order.
+        constexpr std::uint64_t census_window_ms = 250U, tick_ms = 32U;
+        std::array<unsigned, 2> judged{};
+        const auto steady_started = GetTickCount64();
+        for (unsigned i = 0; (judged[0] < 5U || judged[1] < 5U) && GetTickCount64() - steady_started < 60000U; ++i) {
+            drain();
+            const auto burst = GetTickCount64();
+            run_frame(handles, i % 2U ? left_first : right_first);
             const auto held = log_count("DCS quad focus: holding focus");
-            for (unsigned i = 0; i < 10U; ++i) run_frame(handles, i % 2U ? right_first : left_first);
-            unheld = log_count("DCS quad focus: holding focus") == held;
+            run_frame(handles, i % 2U ? right_first : left_first);
+            if (GetTickCount64() - burst > census_window_ms - tick_ms) continue;
+            require(log_count("DCS quad focus: holding focus") == held, "Steady frames have their own proof, none is held");
+            ++judged[i % 2U];
         }
-        require(unheld, "Steady frames have their own proof, none is held");
+        require(judged[0] >= 5U && judged[1] >= 5U, "Steady frames inside the census window, in both eye orders");
         require(allocations() == steady && counter(ngx, "CheekyFakeCreates") == steady_private &&
             counter(GetModuleHandleW(L"nvngx_dlssnr.dll"), "CheekyFakeCreates") == steady_nr,
             "Alternating sizes make no texture and no feature again");
