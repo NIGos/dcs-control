@@ -391,7 +391,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // this profile stays applied, it would otherwise load above Quad Views (#20) next to, or instead of, the copy below.
         // Launch DCS sees that change and applies the profile again (ControlService.RegisteredLayerChange). The same below the
         // pilot's own Quad Views moved into the chain.
-        if (layerNames.Contains(QuadViewsLayerName, StringComparer.OrdinalIgnoreCase))
+        if (layerNames.Contains(QuadViewsLayerName, StringComparer.OrdinalIgnoreCase)) LoadHandsBelow("XR_APILAYER_MBUCCHIA_quad_views_foveated");
+        void LoadHandsBelow(string provider)
         {
             var handsPlan = HandTrackingLayer.Plan(inventory);
             foreach (var off in handsPlan.DisableVariables) environment[off] = "1";
@@ -406,7 +407,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                     dependencies[handsDll] = Hashing.FileSha256Cached(handsDll);
                 }
                 dependencies[Path.GetFullPath(hands.ManifestPath)] = Hashing.FileSha256Cached(hands.ManifestPath);
-                layerNames.Insert(layerNames.IndexOf("XR_APILAYER_MBUCCHIA_quad_views_foveated") + 1, hands.Name!);
+                layerNames.Insert(layerNames.IndexOf(provider) + 1, hands.Name!);
             }
         }
         // Pupil shift is the first of the layers enabled here, the nearest to DCS among them. Layers registered in Windows
@@ -455,6 +456,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 }
                 dependencies[Path.GetFullPath(vector.ManifestPath)] = Hashing.FileSha256Cached(vector.ManifestPath);
                 layerNames.Insert(VectorXr.InsertAt(layerNames), vector.Name!);
+                // VectorXR's own Quadviews gives DCS its quad views (GitHub #82): the same for Ultraleap, below VectorXR.
+                if (VectorXr.RunsQuadViews(profile, inventory)) LoadHandsBelow(vector.Name!);
             }
         }
         // Other programs' layers the pilot turned off for DCS (VR add-ons page): each by its own
@@ -538,7 +541,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             try { if (GazeBridge.DisableVariable(File.ReadAllText(bridge.ManifestPath)) is not null) names.Add(gaze); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
         }
-        if ((profile.QuadViews == QuadProvider.QuadViewsFoveated || own) && HandTrackingLayer.Plan(inventory).Load is { Name: { } hands }) names.Add(hands);
+        if ((profile.QuadViews == QuadProvider.QuadViewsFoveated || own || VectorXr.RunsQuadViews(profile, inventory)) && HandTrackingLayer.Plan(inventory).Load is { Name: { } hands }) names.Add(hands);
         if (profile.KeepsVectorXr && HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName).Load is { Name: { } vector }) names.Add(vector);
         // The pilot's own Quad-Views-Foveated moved into the chain: turning it on or off in Windows is named as such
         // (review 2026-12-13). The bundled copy, under the same name, is no registered layer.

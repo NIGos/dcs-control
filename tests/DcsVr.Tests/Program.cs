@@ -3452,6 +3452,26 @@ Test("GitHub #65: a VR profile with Quad Views off and none of our OpenXR layers
             Require(checks.Any(c => c.Id == "vectorxr-quad" && c.State == CheckState.Pass) == quad && !checks.Any(c => c.Id == "vectorxr-modules"), "Checks says who does quad views");
         }
         var on = Make("own-qv/vxr/settings-on.json", VxrSettings(true)); VectorXr.ConfigPathProvider = () => on;
+        // Ultraleap registered in Windows would load above VectorXR's Quadviews, as it did above Quad Views (GitHub #20): it goes
+        // directly below VectorXR, and stays above OFXR (#35).
+        const string Hands = "XR_APILAYER_ULTRALEAP_hand_tracking";
+        var handsDll = Make("own-qv/ultraleap/layer.dll", "fixture");
+        var handsManifest = Make("own-qv/ultraleap/hands.json", File.ReadAllText(vxrManifest).Replace(VectorXr.LayerName, Hands).Replace(VectorXr.DisableVariable, "DISABLE_" + Hands));
+        var handsInventory = bothInventory with { Layers = [.. bothInventory.Layers, new("HKLM", handsManifest, true, Hands, handsDll, true)] };
+        ApplyPlan WithHands(VrProfile p, string name) => planner.Build(p, handsInventory, Path.Combine(root, "own-qv/managed-vxrhands-" + name));
+        var hands = WithHands(vxrProfile, "plain");
+        Require(Chain(hands) == VectorXr.LayerName + ";" + Hands && hands.LaunchEnvironment.GetValueOrDefault("DISABLE_" + Hands) == "1", "below VectorXR: " + Chain(hands));
+        Require(hands.Files.Any(f => f.Path.EndsWith("hand-tracking.json")), "its manifest");
+        var handsFg = WithHands(vxrProfile with { FrameGen = FrameGeneration.Nvidia }, "fg");
+        Require(Chain(handsFg) == VectorXr.LayerName + ";" + Hands + ";XR_APILAYER_XRFrameBridge_diagnostic" && handsFg.LaunchEnvironment.GetValueOrDefault("DISABLE_" + Hands) == "1", "frame generation: above OFXR: " + Chain(handsFg));
+        Require(DeploymentPlanner.RegisteredLayersLoaded(vxrProfile, handsInventory).Contains(Hands), "turning it on or off in Windows applies the profile again");
+        Require(OtherLayers.AddOns(vxrProfile, handsInventory).Single(l => l.Name == Hands).Note.StartsWith("Loaded below Quad Views"), "VR add-ons page");
+        // VectorXR for its head rotation only: Ultraleap loads as before.
+        var offConfig = Make("own-qv/vxr/settings-hands-off.json", VxrSettings(false)); VectorXr.ConfigPathProvider = () => offConfig;
+        var noOwn = handsInventory with { Layers = [.. handsInventory.Layers.Where(l => l.Name != DeploymentPlanner.QuadViewsLayerName)] };
+        var rotation = planner.Build(vxrProfile, noOwn, Path.Combine(root, "own-qv/managed-vxrhands-rotation"));
+        Require(Chain(rotation) == VectorXr.LayerName && !rotation.LaunchEnvironment.ContainsKey("DISABLE_" + Hands), "head rotation only: " + Chain(rotation));
+        VectorXr.ConfigPathProvider = () => on;
         var offOptions = Make("own-qv/vxr/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t\t[\"openxr_quadView\"] = false,\n\t},\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 90,\n\t\t[\"sync\"] = true,\n\t},\n}\n");
         var turnedOn = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(vxrProfile, bothInventory with { OptionsPath = offOptions }, Path.Combine(root, "own-qv/managed-vxrquad-option"));
         Require(turnedOn.Files.SelectMany(f => f.LuaChanges ?? []).Any(c => c.Path == "VR.openxr_quadView" && c.InstalledRaw == "true"), "an option left off by 0.7.6 or 0.7.7 is turned on");
@@ -9755,7 +9775,7 @@ Test("Code review 2026-12-11: Undo leaves the active preset, close saves the las
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var layer = File.ReadAllText(Path.Combine(workspace, "native/pupil_shift/pupil_shift_layer.cpp"));
     // 05: detach is applied under the draft lock, before the draft and the active preset are written.
-    var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); Drafts.Save(draft,", StringComparison.Ordinal);
+    var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); preset = Drafts.SaveEdit(presets, _presetHeld, draft,", StringComparison.Ordinal);
     Require(saveLock > 0 && bridge.LastIndexOf("lock (_draftLock)", saveLock, StringComparison.Ordinal) > bridge.LastIndexOf("private string? SaveDraftRequest", saveLock, StringComparison.Ordinal), "saveDraft detaches the active preset under _draftLock");
     Require(app.Contains("request('saveDraft', detach ? {...d, detach:true} : d)", StringComparison.Ordinal) && app.Contains("const preset = state.presets?.active; draftDetach = preset || null;", StringComparison.Ordinal), "Undo changes sends its save with detach (naming the preset it left)");
     // 02: the first close asks the page to save; the window can always close (the page's own close or the fallback).
