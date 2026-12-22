@@ -49,12 +49,13 @@ fn refusal_text(kind: u32, thread: u32, error: u32) -> String {
         6 => "instruction pointer inside patch",
         7 => "expected bytes changed",
         8 => "page protection change failed",
+        9 => "another code write did not end in time",
         _ => "reason unavailable",
     };
     match kind {
         1..=5 => format!("{reason}, thread_id={thread}, status=0x{error:08x}"),
         6 => format!("{reason}, thread_id={thread}"),
-        8 => format!("{reason}, status=0x{error:08x}"),
+        8 | 9 => format!("{reason}, status=0x{error:08x}"),
         _ => reason.to_string(),
     }
 }
@@ -3212,7 +3213,45 @@ mod tests {
         assert_eq!(super::refusal_text(6, 77, 0), "instruction pointer inside patch, thread_id=77");
         assert_eq!(super::refusal_text(7, 0, 0), "expected bytes changed");
         assert_eq!(super::refusal_text(8, 0, 0x57), "page protection change failed, status=0x00000057");
+        assert_eq!(super::refusal_text(9, 0, 0x102), "another code write did not end in time, status=0x00000102");
         assert_eq!(super::refusal_text(99, 1, 2), "reason unavailable");
+    }
+
+    // Review 2026-12-22: the engine and this DLL both suspend every other thread to write code. Two that suspend each
+    // other never run again, so both take the process's one lock (patch_threads.h WriterLock) first.
+    #[test]
+    fn a_guarded_patch_waits_for_the_engines_code_write() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateMutexW(attributes: *const c_void, owner: i32, name: *const u16) -> *mut c_void;
+            fn ReleaseMutex(mutex: *mut c_void) -> i32;
+            fn WaitForSingleObject(object: *mut c_void, ms: u32) -> u32;
+            fn CloseHandle(object: *mut c_void) -> i32;
+        }
+        let (held, is_held) = channel();
+        let engine = std::thread::spawn(move || unsafe {
+            let name: Vec<u16> = format!("Local\\DcsControl.CodeWriter.{}\0", std::process::id()).encode_utf16().collect();
+            let mutex = CreateMutexW(ptr::null(), 0, name.as_ptr());
+            assert!(!mutex.is_null());
+            assert_eq!(WaitForSingleObject(mutex, 10_000), 0);
+            held.send(Instant::now()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            ReleaseMutex(mutex);
+            CloseHandle(mutex);
+        });
+        let since = is_held.recv().unwrap();
+        let mut code = [0u8; 16];
+        let expected = [0u8; 2];
+        let mut failure = super::GuardFailure::default();
+        let done = unsafe {
+            super::DcsCpuOpt_WriteGuardedPatch(code.as_mut_ptr(), [0x90u8, 0x90].as_ptr(), 2, code.as_ptr(), expected.as_ptr(), 2, &mut failure)
+        };
+        let waited = since.elapsed();
+        engine.join().unwrap();
+        assert_eq!((done, code[0]), (1, 0x90), "kind {}", failure.kind);
+        assert!(waited >= Duration::from_millis(250), "the patch was written after {waited:?}, inside the engine's write");
     }
 
     use super::*;

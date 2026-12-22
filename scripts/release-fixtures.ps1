@@ -5,9 +5,18 @@
 # one line to change: its version and GitHub's SHA-256 digest of its ZIP asset, read (not downloaded) with
 #   gh release view v<version> --repo <owner>/<name> --json assets --jq '.assets[] | select(.name | endswith("win-x64.zip")) | .digest'
 # scripts/release-preflight.ps1 compares both with the tags and with GitHub.
-$LatestPublishedRelease = @{ Version = '0.7.8-preview'; ZipSha256 = '7c09b836f28874d0c458a909425738d826a3e3270d14b7f8619754a6410f67e3' }
+$LatestPublishedRelease = @{ Version = '0.7.8-preview.2'; ZipSha256 = 'c4ae6fdfa591a4649e6f67dbf4cb0b2a613503c9d817b12d5f23a3a39acc7a0f' }
 # The first release with an installer, kept as the oldest upgrade: its unpacked folder.
 $OldestUpgradeFixture = 'DcsVrControl-0.3.0-preview-win-x64'
+
+# Throws when a v* tag of this checkout is newer than the fixture and older than $Version: the update most pilots make
+# would go untested.
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+function Assert-LatestPublishedFixture([string]$WorkspaceRoot, [string]$Version) {
+    $fixture = $LatestPublishedRelease.Version
+    $newer = @(& git -C $WorkspaceRoot tag --list 'v*' | ForEach-Object { "$_".Trim() -replace '^v', '' } | Where-Object { (ConvertTo-ReleaseVersion $_) -and (Compare-ReleaseVersion $_ $Version) -lt 0 -and (Compare-ReleaseVersion $_ $fixture) -gt 0 })
+    if ($newer.Count) { throw "The release test updates from $fixture, but v$($newer -join ', v') is newer: change the one line in scripts/release-fixtures.ps1 (version and ZIP digest)." }
+}
 
 # The folders searched, first hit wins: -FixtureRoot / DCSC_RELEASE_FIXTURES, this checkout's artifacts/release, the main
 # checkout's artifacts/release (each worktree has its own artifacts folder, and the fixtures are read-only inputs).

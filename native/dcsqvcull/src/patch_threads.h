@@ -35,9 +35,14 @@
 //
 // Nothing between the first SuspendThread and the last ResumeThread allocates, logs or takes a lock a
 // suspended thread may hold (fixed arrays; VirtualProtect and FlushInstructionCache are system calls).
+// One writer at a time (review 2026-12-22): two threads that each suspend the other stay suspended for good, with every
+// thread they hold. Whoever suspends a thread of this process holds WriterLock from before the first SuspendThread to
+// after the last ResumeThread: both writers below, pacer.h, profiler.h, and dcs-cpu-opt's copy of this file in the other
+// DLL. Hooks other programs install (MinHook suspends too) are not covered.
 // Included once from main.cpp after exit_guard.h.
 #pragma once
 
+#include <cstdio>
 #include <cstring>
 #include <tlhelp32.h>
 
@@ -104,9 +109,50 @@ struct Site {
 };
 
 enum FailureKind : uint32_t { kNoFailure, kThreadWalk, kThreadCapacity, kThreadId, kSuspend, kContext,
-                             kInstructionPointer, kExpectedBytes, kProtect };
+                             kInstructionPointer, kExpectedBytes, kProtect, kWriterBusy };
 struct Failure {
   uint32_t kind = kNoFailure, thread = 0, error = 0;
+};
+
+// The wait for another writer. It holds the lock for milliseconds, and a refused write costs a lever its session: a time
+// that only a writer that will never end can use up.
+std::atomic<uint32_t> g_writerWaitMs{10000};
+
+// The process's one lock for threads that suspend others (above): a mutex named after the process id, so the two DLLs
+// share it. Made before anything is suspended; Take and Give are system calls only. A thread that ended while it held it
+// has given it back (WAIT_ABANDONED).
+class WriterLock {
+ public:
+  WriterLock() {
+    wchar_t name[64];
+    swprintf_s(name, L"Local\\DcsControl.CodeWriter.%lu", GetCurrentProcessId());
+    m_ = CreateMutexW(nullptr, FALSE, name);
+    if (!m_) error_ = GetLastError();
+  }
+  ~WriterLock() {
+    Give();
+    if (m_) CloseHandle(m_);
+  }
+  WriterLock(const WriterLock&) = delete;
+  WriterLock& operator=(const WriterLock&) = delete;
+  // False: not free in time, or no mutex (Error); nothing may be suspended then.
+  bool Take() {
+    if (!m_) return false;
+    const DWORD r = WaitForSingleObject(m_, g_writerWaitMs.load(std::memory_order_relaxed));
+    held_ = r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;
+    if (!held_) error_ = r == WAIT_FAILED ? GetLastError() : r;
+    return held_;
+  }
+  void Give() {
+    if (held_) ReleaseMutex(m_);
+    held_ = false;
+  }
+  uint32_t Error() const { return error_; }
+
+ private:
+  HANDLE m_ = nullptr;
+  bool held_ = false;
+  uint32_t error_ = 0;
 };
 
 inline uint64_t NowUs() {
@@ -166,7 +212,9 @@ constexpr int kMaxHeld = 2048;  // as before (DCS runs ~220 threads)
 // PatchMode=0: the pre-R90 path (system-wide Toolhelp snapshot, open by id, suspend and read the context
 // one thread at a time), as split_filter.h / shadow_rec.h / pose_sweep.h had it.
 inline bool WriteSuspendedToolhelp(const Site* s, int n, int attempts) {
+  WriterLock writer;
   for (int attempt = 0; attempt < attempts; ++attempt) {
+    if (!writer.Take()) return false;
     const uint64_t t0 = NowUs();
     HANDLE held[kMaxHeld];  // on the stack: no allocation while threads are suspended
     int nHeld = 0;
@@ -196,6 +244,7 @@ inline bool WriteSuspendedToolhelp(const Site* s, int n, int attempts) {
       ResumeThread(held[k]);
       CloseHandle(held[k]);
     }
+    writer.Give();
     const uint64_t t2 = NowUs();
     if (clear) {
       NoteWrite(firstSuspend ? t2 - firstSuspend : 0, t1 - t0, static_cast<uint32_t>(nHeld),
@@ -241,7 +290,12 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
                                   Failure* failure = nullptr, bool walkFallback = false) {
   const DWORD self = GetCurrentThreadId();
   const LastNtStatusFn lastNt = LastNtStatus();
+  WriterLock writer;
   for (int attempt = 0; attempt < attempts; ++attempt) {
+    if (!writer.Take()) {
+      if (failure) *failure = {kWriterBusy, 0, writer.Error()};
+      return false;
+    }
     HANDLE held[kMaxHeld];  // on the stack: no allocation while threads are suspended
     int nHeld = 0;
     bool overflow = false;
@@ -300,6 +354,7 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
       ResumeThread(held[k]);
       CloseHandle(held[k]);
     }
+    writer.Give();
     const uint64_t t2 = NowUs();
     // No NtGetNextThread, a failed walk (R115 P5: threads may have been missed; nothing was written and every
     // thread held above is resumed) or too many threads: the Toolhelp path.
@@ -317,8 +372,8 @@ inline bool WriteSuspendedProcess(const Site* s, int n, int attempts, bool failC
 }
 
 // Writes every site with all other threads of the process suspended and none inside a site, retrying
-// (2 ms apart) while one is. False when no clear moment came within `attempts` or a page could not be
-// unprotected. R5: PatchMode=1 fails closed (a live thread that could not be held or read refuses the write;
+// (2 ms apart) while one is. False when no clear moment came within `attempts`, a page could not be
+// unprotected or another writer did not end (WriterLock). R5: PatchMode=1 fails closed (a live thread that could not be held or read refuses the write;
 // ThreadGone lets exited threads through); the callers leave their lever off and log it.
 inline bool WriteSuspended(const Site* s, int n, int attempts = 50) {
   if (n <= 0) return true;

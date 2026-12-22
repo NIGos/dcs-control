@@ -12,7 +12,7 @@ void Run() {
   tculltest::Rig g;
   const bool made = g.Make();
   estest::g_hardware = false;
-  if (!made) return (void)printf("tcull perf: no hardware device\n");
+  if (!made) return QvSkip("tcull perf: no hardware device\n");
   vbsp::ReleaseAll();
   ID3D11DeviceContext* c = g.r.w.c;
   ID3D11Device* d = g.r.w.d;

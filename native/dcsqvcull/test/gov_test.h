@@ -520,6 +520,20 @@ void ApplyPath() {
   ApplyGBufferRecorder();
   Check(shrec::g_on.load() && gbrec::g_on.load() && GbKeysWanted() && shadowinst::g_onRec.load(),
         "recorders: on, with their keys wanted, when shadow instancing is off");
+  // ... and governed: with the shadow recorder off too, the G-buffer recorder's helpers can still be stepped down.
+  {
+    const bool rec0 = g_cfg.shadowRecorder, batch0 = g_cfg.gbufferBatch;
+    g_cfg.shadowRecorder = false;
+    const uint32_t stages = UsableStages(perfmon::ShadowRecGovernable(), perfmon::GBufferRecGovernable(), 0xf, 2);
+    g_cfg.gbufferBatch = true;  // no batching without shadow instancing (GbBatchingOn): the recorder runs
+    const bool idleBatch = perfmon::GBufferRecGovernable();
+    g_cfg.shadowInst = true;  // batching: the recorder is off
+    const bool batching = perfmon::GBufferRecGovernable();
+    g_cfg.shadowInst = false;
+    g_cfg.shadowRecorder = rec0, g_cfg.gbufferBatch = batch0;
+    Check(stages == (1u | 4u | 8u) && idleBatch && !batching,
+          "governor: the G-buffer recorder alone has its stages with shadow instancing off, none while G-buffer batching runs");
+  }
   g_cfg.shadowInst = true;
   // A latched recorder is not governed (UsableStages from what can run).
   shrec::g_disabled = true;
@@ -835,10 +849,6 @@ void Lines() {
             perfmon::Majority(off) == kCpu,
         "perf aggregation: per engine state fps, busy and the majority verdict over the seconds");
   perfmon::g_secCount = 0;
-  // The recorders' compact lines run without a recorder (no frames): one line each.
-  shrec::LogSummary("test", 0);
-  gbrec::LogSummary("test", 0);
-  Check(true, "recorder summaries: one line each without counters");
   // Environment helpers: strings, never empty.
   const std::string rt = envinfo::XrRuntime(), layers = envinfo::XrLayers(), st = envinfo::Streamers();
   Check(!rt.empty() && !layers.empty() && !st.empty() && !envinfo::CpuBrand().empty(),

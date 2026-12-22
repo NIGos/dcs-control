@@ -1161,6 +1161,12 @@ void HeatFrame(uint64_t f) {
   g_heatSeen = g_composeSeen = 0;
   g_heatAllIdle = true;
 }
+// The billboard levers' frames by pass structure (VbFrame), and the hot air's: fed once per top-level pass, by VbFrame.
+mkit::FrameTrack g_vbTrack;  // render thread
+inline uint64_t HeatFrameId() {
+  const uint64_t f = ptiming::g_execFrame.load(std::memory_order_relaxed);
+  return g_quadFrame.load(std::memory_order_relaxed) ? f : f + g_vbTrack.serial;
+}
 void __fastcall HeatNoExecute(void*, uint64_t) {}
 const std::string& LabelOf(void* pass);
 // pass_timing.h second intercept (render thread, top-level passes, before any boundary callback).
@@ -1190,7 +1196,7 @@ ptiming::ExecFn HeatIntercept(void* pass, uint64_t) {
       g_memoPass = pass, g_memoRec = pr;  // this execute's boundary (eb, the next callback but asub's) takes it
     }
     if (k == 2 || k == 3) {
-      HeatFrame(ptiming::g_execFrame.load(std::memory_order_relaxed));
+      HeatFrame(HeatFrameId());
       if (k == 3) ++g_composeSeen;
       if (HeatSkipOk(k, g_heatSeen, g_composeSeen, g_heatAllIdle)) {
         r = &HeatNoExecute;
@@ -1756,7 +1762,6 @@ inline BeginView BeginViewOf(void* pass, uint32_t mask) {
 // Quad Views it is the pass execute's argument, constant live, and packing never saw a new frame (its per-pass records
 // never turned over). Then frames by pass structure are added (mkit::FrameTrack, as per_eye_live.h); with Quad Views
 // the id is g_execFrame as before (the track is not even fed).
-mkit::FrameTrack g_vbTrack;  // render thread
 inline uint64_t VbFrame(void* pass) {
   const uint64_t f = ptiming::g_execFrame.load(std::memory_order_relaxed);
   if (g_quadFrame.load(std::memory_order_relaxed)) return f;
@@ -1797,7 +1802,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
       if (ssao) g_ssaoPasses.fetch_add(1, std::memory_order_relaxed);
       const bool heat = bv.heat;
       if (heat) {
-        HeatFrame(ptiming::g_execFrame.load(std::memory_order_relaxed));
+        HeatFrame(HeatFrameId());
         ++g_heatSeen;
         g_heatDraws = 0;
         static const int eclSlot = DcsQv_ContextSlot("ExecuteCommandList");

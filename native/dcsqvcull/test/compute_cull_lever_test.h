@@ -357,6 +357,65 @@ void Writes(Rig& r) {
   r.Frames(8);
 }
 
+// The observer reads pooled buffers back, one every two seconds, and a changed one ends the lever: only when no write was seen.
+void Rereads(Rig& r) {
+  ccoretest::SPatch* const q[2] = {&r.p[r.draws[5].patch], &r.p[r.draws[5].next]};  // a re-read takes one of the two
+  float by = 0;
+  const auto write = [&](auto&& f) {
+    ++by;
+    for (ccoretest::SPatch* s : q) {
+      std::vector<ccoretest::Vtx> v = s->v;
+      for (auto& x : v) x.P[1] += by;
+      f(s->vb.Get(), v.data(), v.size() * 36);
+    }
+  };
+  // Every pooled buffer is read twice and more.
+  const auto reread = [&] {
+    const uint64_t to = g_acc.audits + 96;
+    for (int i = 0; i < 1200 && g_acc.audits < to; ++i) g_auTick = 0, r.Frame(), r.Wait(), WorkerHash();
+    return g_acc.audits >= to;
+  };
+  const auto lives = [&](bool did, const char* what) {
+    See(did && !g_dead.load(), what);
+    Alive();
+  };
+  for (Boxed& b : g_box) b.rewrites = 0;
+  r.Frames(8);
+  Clean();
+  lives(reread() && !g_acc.auditChanged, "ccull lever re-read: nothing written: nothing changed");
+  std::thread([&] { write(Put); }).join();
+  lives(reread(), "ccull lever re-read: a write on another thread was seen: it goes on");
+  bool gone = false;
+  for (int i = 0; i < 5 && !(gone = PauseLever()); ++i) r.Frame();
+  write(Put);
+  lives(gone && reread(), "ccull lever re-read: a write while its memory is given back: no reason to end");
+  write(Put);
+  const bool again = !StartLever(48ull << 20);
+  r.Frames(8);
+  lives(again && reread(), "ccull lever re-read: ... nor after its return");
+  bool all = true;
+  for (int i = 0; i < 6; ++i) {
+    write(Put);
+    r.Frames(6);
+    all = reread() && all;
+  }
+  uint64_t n = 0;
+  const size_t diff = r.Differ(&n);
+  lives(all && !diff && n == 14, "ccull lever re-read: a patch rewritten again and again is DCS's draw, the others stay culled");
+  // The control: the writes above reach a box, this one is not told to anybody.
+  for (Boxed& b : g_box) b.rewrites = 0;
+  r.Frames(8);
+  const bool before = reread() && !g_dead.load();
+  write([&](ID3D11Buffer* b, const void* p, size_t) { r.c->UpdateSubresource(b, 0, nullptr, p, 0, 0); });
+  reread();
+  See(before && g_dead.load() && strstr(g_deadWhy, "no write was seen"), "ccull lever re-read: a write nobody saw, under a box in use: KILLED");
+  r.Frame();
+  Alive(), Clean();
+  by = -1, write(Put);
+  for (Boxed& b : g_box) b.rewrites = 0;
+  r.Frames(8);
+}
+
 void Refusals(Rig& r) {
   const auto ask = [&](Why w, const char* what) {
     Clean();
@@ -607,6 +666,15 @@ void Worker(Rig& r) {
   back = back && ticks(4000);
   r.Frames(8);
   Check(back && !r.Differ(&n) && n == 16, "ccull lever worker: memory again: it stands aside under the default floor, and culls without one");
+  const auto tick = [&](uint64_t mb) { freeMb = mb, diagw::CullTick(true), r.Frame(); };
+  tick(1400), tick(1800), tick(1800);
+  Check(!g_core.load() && s.cullLow && !s.cullLever, "ccull lever worker: a dip of one second: the pause it began is finished");
+  ticks(4000);
+  r.Frames(8);
+  back = !r.Differ(&n) && n == 16;
+  tick(1400), tick(2100), tick(2100);
+  r.Frames(10);
+  Check(back && !r.Differ(&n) && n == 16, "ccull lever worker: a dip and enough memory the next second: it culls again");
   Check(!ticks(~0ull) && s.cull, "ccull lever worker: free video memory not known: counts as too little");
   diagw::g_cullFree = real;
   diagw::CullTick(false);
@@ -639,6 +707,7 @@ void Run() {
     ccoretest::Aim(r, u, 0, was);
     r.Frames(10);
     Writes(r);
+    Rereads(r);
     Refusals(r);
     Checks(r);
     Life(r);

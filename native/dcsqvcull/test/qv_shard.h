@@ -43,7 +43,7 @@ const Cost kCosts[] = {
     {"d2933test", 41}, {"rstest", 1000}, {"rs1test", 357}, {"rs2test", 568}, {"s3test", 64}, {"rs45test", 130},
     {"rw1btest", 134}, {"rw2test", 187}, {"rwmtest", 425}, {"rs6test", 578}, {"rs7test", 1225}, {"rreport", 34},
     {"frctest", 0}, {"fstest", 0}, {"fxstest", 51}, {"swtest", 8},
-    {"plodtest", 3}, {"rbtest", 3360}, {"govtest", 549}, {"extest", 52}, {"fdtest", 650}, {"sctest", 96},
+    {"plodtest", 3}, {"rbtest", 3360}, {"govtest", 549}, {"extest", 52}, {"writerstest", 12500}, {"fdtest", 650}, {"sctest", 96},
     {"fartest", 614}, {"tvtest", 1279}, {"mask65test", 7000}, {"cktest::r128t", 1547},
     {"potest", 99}, {"cctest", 26}, {"cdtest", 4}, {"asubtest", 2300},
     {"nttest", 1}, {"cgtest", 0}, {"r122test", 60}, {"r130test", 3}, {"r132test", 13}, {"dlsspartstest", 0},
@@ -65,7 +65,7 @@ const char* const kOnce[] = {
     // the shards
     "frame heap", "iktest", "audiotest", "audiotest stress", "benchmark", "sitest 1", "sitest cache", "sitest prewarm",
     "sttest", "dutest", "ctxguardtest", "d2933test", "rs1test", "rs2test", "s3test", "rs45test", "rw1btest", "rw2test",
-    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "sctest", "cktest", "potest", "diagtest", "cculltest", "spsttest",
+    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "writerstest", "grtex", "sctest", "cktest", "potest", "diagtest", "cculltest", "spsttest",
     "contracttest", "tptest", "r59map", "r59xr", "r77", "r101test", "estest", "eskiptest", "eotest", "invtest", "suite",
     // the sources and GPU groups (their device only creates shaders, or they check d3d11's own tables)
     "sitest model", "gbtest sources", "r146test",

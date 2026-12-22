@@ -88,7 +88,7 @@ void FrameStep(ID3D11DeviceContext* c, ID3D11Device* d, uint64_t frame);
 void ReleaseMeshes();
 void ReleaseAll();
 void OnConfigure(int K, bool flat);
-void WorkerStatus(int wantK, bool flatWant);
+void WorkerStatus(int wantK, bool flatWant, bool wrapped = false);
 bool FlatAllowed();
 void TakeWindow(vbsp::Window& w);
 void PassBegin(void* pass, uint64_t frame);
@@ -1602,11 +1602,13 @@ void Configure(int strideKey, uint32_t passes, int timing, int logSec, int block
         settingMoved ? "" : " (same setting, new block)");
   }
 }
+constexpr char kWrappedText[] = "partial (another program wraps DCS's graphics; trees draw as usual)";
 // The status line DCS Control's Engine page reads ("billboard spread status: ..."; EngineOptimizations.StatusParts),
 // written when it changes. Pure (the tests' reference): stride as applied, the fault latch, read-back FAILs so far.
-inline const char* StatusText(int stride, bool disabled, uint64_t verifyFail) {
+inline const char* StatusText(int stride, bool disabled, uint64_t verifyFail, bool wrapped = false) {
   if (disabled) return "off (safety: a fault in its draw hook; DCS draws the trees as usual)";
   if (stride <= 0) return "disabled";
+  if (wrapped) return kWrappedText;
   if (verifyFail) return "partial (a copy differed from DCS's buffer and is not used; those trees draw as usual)";
   return "on";
 }
@@ -1614,8 +1616,9 @@ PartStatus g_status{"billboard spread"};
 // The render thread's notes and, every [D3D] BillboardVbSpreadLogSec seconds, the window's line (worker, inside
 // early_shaders.h Tick).
 void WorkerLog() {
-  g_status.Set(StatusText(g_w.stride, g_disabled.load(), g_verifyFail.load()));
-  bbpk::WorkerStatus(g_w.packWant, g_w.packFlatWant);  // the pack build thread's lines, its latch and status line
+  static bool wrapped = false;  // the last window with passes: every one refused (a D3D wrapper's context, ReShade)
+  g_status.Set(StatusText(g_w.stride, g_disabled.load(), g_verifyFail.load(), wrapped));
+  bbpk::WorkerStatus(g_w.packWant, g_w.packFlatWant, wrapped);  // the pack build thread's lines, its latch and status line
   {
     std::vector<std::string> notes;
     {
@@ -1647,6 +1650,7 @@ void WorkerLog() {
   if (now - g_w.windowStart >= static_cast<ULONGLONG>(g_w.logSec) * 1000) {
     const Window w = TakeWindow((now - g_w.windowStart) / 1000.0, false, lost);
     g_w.windowStart = now;
+    if (w.passesArmed || w.passesRefused) wrapped = !w.passesArmed;
     if (w.frames || w.drawsSeen) Log("%s", SummaryLine(w).c_str()), LogPrefilter(w.frames, w.block);
   }
 }

@@ -1449,6 +1449,28 @@ inline void GpuTests() {
     Check(flipped && ok == 4 && cpass::g_rejects[cpass::kRjSize].load() == rs && cpass::g_missTotal.load() == m0,
           "colour pass R46: a view whose learnt size flipped (view 0 taught a focus size) is still swapped, no miss");
   }
+  // A camera's or a display's own tone map before the frame's first view: it comes with view 0's number and draws into another format.
+  {
+    cpass::g_mode = 1;
+    const auto tone = [&](int v, DXGI_FORMAT f) {
+      cpass::TonePassBegin(v);
+      cpass::TonePassArmed(true);
+      const int a = DrawView(r, v, f);
+      cpass::TonePassEnd();
+      return a;
+    };
+    for (int v = 0; v < 4; ++v) tone(v, DXGI_FORMAT_UNKNOWN);
+    const uint64_t m0 = cpass::g_missTotal.load(), rt = cpass::g_rejects[cpass::kRjTarget].load();
+    const uint32_t f0 = cpass::g_rt.frame;
+    int ok = 0, other = 0;
+    for (int k = 0; k < 3; ++k) {
+      other += tone(0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+      for (int v = 0; v < 4; ++v) ok += tone(v, DXGI_FORMAT_UNKNOWN) == 1;
+    }
+    printf("     (a fifth tone map: %d swapped, frames +%u, missed +%llu)\n", ok, cpass::g_rt.frame - f0, static_cast<unsigned long long>(cpass::g_missTotal.load() - m0));
+    Check(ok == 12 && !other && cpass::g_missTotal.load() == m0 && cpass::g_rt.frame - f0 == 3 && cpass::g_rejects[cpass::kRjTarget].load() == rt + 3,
+          "colour pass: a tone map into another format is DCS's own: counted as such, no missed view and no frame of its own");
+  }
   // R46: the unknown view (first partial frame after fixation depth installs): swapped, no per-view extras.
   {
     cpass::g_mode = 2;
@@ -1488,7 +1510,9 @@ inline void GpuTests() {
     for (auto& m : cpass::g_miss) m = 0;
     const uint64_t t0 = cpass::g_missTotal.load();
     cpass::TonePassBegin(2);
-    const int a = DrawView(r, 2, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);  // rejected: DCS's draw
+    std::swap(r.hdrSrv, r.lumSrv);
+    const int a = DrawView(r, 2);  // an HMD view's target, its inputs not DCS's: rejected, DCS's draw
+    std::swap(r.hdrSrv, r.lumSrv);
     cpass::TonePassEnd();
     cpass::TonePassBegin(1);  // arm refused: no ToneDrawPre at all
     cpass::TonePassEnd();
@@ -1510,7 +1534,9 @@ inline void GpuTests() {
       const uint64_t t1 = cpass::g_missTotal.load();
       cpass::TonePassBegin(2);  // armed, ToneDrawPre ran, rejected
       cpass::TonePassArmed(true);
-      DrawView(r, 2, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+      std::swap(r.hdrSrv, r.lumSrv);
+      DrawView(r, 2);
+      std::swap(r.hdrSrv, r.lumSrv);
       cpass::TonePassEnd();
       cpass::TonePassBegin(1);  // arm refused
       cpass::TonePassArmed(false);

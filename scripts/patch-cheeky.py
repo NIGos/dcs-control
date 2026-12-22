@@ -4271,6 +4271,350 @@ replace('cmake/Standalone.cmake', '''            $<TARGET_FILE:CheekyFoveatedDLS
     set_tests_properties(DcsLowNgx PROPERTIES SKIP_RETURN_CODE 77) # Windows mapped the DLL as usual
 ''')
 
+# Review 2026-12-22 (tests/dcs_layer_fix_tests.inc, one scenario a process).
+shutil.copyfile(root / 'patches/cheeky/dcs_layer_fix_tests.inc', source / 'tests/dcs_layer_fix_tests.inc')
+replace('tests/runtime_host_tests.cpp', '#include "dcs_feature_reuse_tests.inc"\n',
+    '#include "dcs_feature_reuse_tests.inc"\n#include "dcs_layer_fix_tests.inc"\n')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg.starts_with("--transport-dcs-reuse")) {''',
+'''            else if (arg.starts_with("--transport-dcs-layer-")) { // DCS Control: dcs_layer_fix_tests.inc
+                transport = dx11 = dcs_deferred_mode = true;
+                dcs_layer_fix_scenario = argv[i] + 22;
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                if (arg.ends_with("held-reset-worker")) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
+            }
+            else if (arg.starts_with("--transport-dcs-reuse")) {''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_reuse_scenario >= 0) { // DCS Control (F): dcs_feature_reuse_tests.inc
+''', '''        if (dcs_layer_fix_scenario) { // DCS Control: dcs_layer_fix_tests.inc
+            verify_dcs_layer_fix(command, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin);
+            detach(attachment);
+            printf("PASS: DCS layer fix: %s\\n", dcs_layer_fix_scenario);
+            return 0;
+        }
+        if (dcs_reuse_scenario >= 0) { // DCS Control (F): dcs_feature_reuse_tests.inc
+''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
+    foreach(name idle-motion held-reset held-reset-worker create-retry create-retry-transport nr-init-failed nr-create-failed)
+        add_test(NAME DcsLayerFix-${name} COMMAND CheekyRuntimeHostTests --transport-dcs-layer-${name})
+    endforeach()
+''')
+# A create that fails on demand (0xBAD00009), and every create asked for.
+replace('tests/fake_ngx.cpp', '''bool require_feature_path{};
+''', '''bool require_feature_path{};
+bool fail_creates{}; std::atomic<unsigned> create_attempts{}; // DCS Control
+''')
+replace('tests/fake_ngx.cpp', '''EXPORT unsigned CheekyFakeInitializations()''', '''EXPORT void CheekyFakeFailCreates(bool fail) { fail_creates = fail; }
+EXPORT unsigned CheekyFakeCreateAttempts() { return create_attempts.load(); }
+EXPORT unsigned CheekyFakeInitializations()''')
+for signature in ('NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext* context,', 'NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* list,'):
+    replace('tests/fake_ngx.cpp', signature + ''' unsigned feature, NgxParameters* params, NgxHandle** out) {
+''', signature + ''' unsigned feature, NgxParameters* params, NgxHandle** out) {
+    ++create_attempts;
+    if (fail_creates) return 0xBAD00009U;
+''')
+# Motion pass caches and bindings (WARP).
+motion_tests = 'tests/motion_resample_tests.cpp'
+replace('CMakeLists.txt', 'add_test(NAME DcsTraceRingTests COMMAND CheekyTests --dcs-trace-ring)\n',
+    'add_test(NAME DcsTraceRingTests COMMAND CheekyTests --dcs-trace-ring)\n'
+    'add_test(NAME DcsMotionResampleTests COMMAND CheekyTests --motion-resample)\n')
+replace(motion_tests, '''} // namespace
+int run_motion_resample_tests() {''', '''// DCS Control: more finished sources than the pool holds, then the one in use still gets its pass back each frame.
+void run_reuse12() {
+    ComPtr<IDXGIFactory4> factory; check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    ComPtr<IDXGIAdapter> adapter; check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)));
+    ComPtr<ID3D12Device> device; check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)));
+    ComPtr<ID3D12CommandQueue> queue;
+    D3D12_COMMAND_QUEUE_DESC q{}; check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
+    ComPtr<ID3D12Fence> fence; check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+    UINT64 value{};
+    const auto frame = [&](ID3D12Resource* source) {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
+        ComPtr<ID3D12GraphicsCommandList> list;
+        check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
+        ComPtr<ID3D12Resource> output = prepare_crop_motion12(list.Get(), source, base_x, base_y, crop_width, crop_height,
+            CropMotionOffset{1, 1}, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, crop_width, crop_height);
+        require(output != nullptr, "DX12 vector pass creation failed");
+        check(list->Close());
+        ID3D12CommandList* lists[]{list.Get()}; queue->ExecuteCommandLists(1, lists);
+        crop_motion12_submitted(queue.Get(), 1, lists); collect_crop_motion12();
+        check(queue->Signal(fence.Get(), ++value)); check(fence->SetEventOnCompletion(value, nullptr));
+        collect_crop_motion12();
+        return output;
+    };
+    std::vector<ComPtr<ID3D12Resource>> outputs; // held: an address never comes back for another texture
+    unsigned made{};
+    for (unsigned index = 0; index < 21U; ++index) {
+        D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width; desc.Height = height; desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R32G32_FLOAT;
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        ComPtr<ID3D12Resource> source;
+        check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&source)));
+        for (unsigned repeat = 0; repeat < (index == 20U ? 10U : 1U); ++repeat) {
+            auto output = frame(source.Get());
+            bool known{};
+            for (const auto& earlier : outputs) known |= earlier == output;
+            if (!known) { outputs.push_back(output); if (index == 20U) ++made; }
+        }
+    }
+    release_crop_motion12();
+    std::cout << "DX12 motion pass: 10 frames of the 21st source made " << made << " pass(es)\\n";
+    require(made == 1U, "The source in use rebuilds its DX12 motion pass every frame");
+}
+} // namespace
+int run_motion_resample_tests() {''')
+replace(motion_tests, 'run_depth_crop12(); run11(); run12();', 'run_depth_crop12(); run11(); run12(); run_reuse12();')
+replace(motion_tests, '''ComPtr<ID3D12Resource> buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type) {''', '''// DCS Control: a source the game still has bound for writing is read all the same, and its bindings come back.
+void run_bound11() {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+        D3D11_SDK_VERSION, &device, nullptr, &context));
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width; desc.Height = height; desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32G32_FLOAT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+    const auto data = source_data();
+    const D3D11_SUBRESOURCE_DATA initial{data.data(), width * sizeof(Vector), 0};
+    ComPtr<ID3D11Texture2D> source;
+    check(device->CreateTexture2D(&desc, &initial, &source));
+    ComPtr<ID3D11RenderTargetView> target; check(device->CreateRenderTargetView(source.Get(), nullptr, &target));
+    ComPtr<ID3D11UnorderedAccessView> uav; check(device->CreateUnorderedAccessView(source.Get(), nullptr, &uav));
+    for (const int slot : {-1, 0, 3}) { // render target, compute UAV 0 (the pass's own slot) and 3
+        if (slot < 0) context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+        else context->CSSetUnorderedAccessViews(static_cast<UINT>(slot), 1, uav.GetAddressOf(), nullptr);
+        auto pass = create_crop_motion11(context.Get(), source.Get(), base_x, base_y,
+            crop_width, crop_height, CropMotionOffset{-4, -8}, crop_width, crop_height);
+        require(bool(pass), "DX11 vector pass creation failed");
+        if (slot < 0) {
+            ComPtr<ID3D11RenderTargetView> bound;
+            context->OMGetRenderTargets(1, &bound, nullptr);
+            require(bound == target, "The game's render target is not bound any more");
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+        } else {
+            ComPtr<ID3D11UnorderedAccessView> bound;
+            context->CSGetUnorderedAccessViews(static_cast<UINT>(slot), 1, &bound);
+            require(bound == uav, "The game's compute UAV is not bound any more");
+            ID3D11UnorderedAccessView* none{};
+            context->CSSetUnorderedAccessViews(static_cast<UINT>(slot), 1, &none, nullptr);
+        }
+        auto staging_desc = desc;
+        staging_desc.Width = crop_width; staging_desc.Height = crop_height;
+        staging_desc.BindFlags = 0; staging_desc.Usage = D3D11_USAGE_STAGING; staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        check(device->CreateTexture2D(&staging_desc, nullptr, &staging));
+        context->CopyResource(staging.Get(), crop_motion_resource(pass));
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        verify(mapped.pData, mapped.RowPitch, crop_width, crop_height, CropMotionOffset{-4, -8});
+        context->Unmap(staging.Get(), 0);
+    }
+    release_crop_motion11();
+}
+ComPtr<ID3D12Resource> buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type) {''')
+replace(motion_tests, 'run11(); run12();', 'run11(); run_bound11(); run12();')
+
+# The crop-motion caches (layers-cheeky #1, #2): a full D3D12 pool drops its oldest finished pass, so the source in use
+# keeps its pass; an idle release gives back every finished pass and the finished mission's motion textures with it.
+replace('src/crop_motion.cpp', '''        if (available12.size() < 16) available12.push_back(pass);
+''', '''        if (available12.size() >= 16) available12.pop_front(); // DCS Control: the newest stay, not the first 16 ever
+        available12.push_back(pass);
+''')
+# The D3D11 crop-motion pass reads its source even when the game still has it bound for writing (layers-cheeky #4).
+replace('src/crop_motion.cpp', '#include "crop_motion.hpp"\n', '#include "crop_motion.hpp"\n#include "d3d11_write_bindings.hpp"\n')
+replace('src/crop_motion.cpp', '''    ComPtr<ID3D11ComputeShader> old_shader;
+''', '''    // DCS Control: D3D11 binds NULL for an SRV whose resource is still bound for writing. The pass's own save and restore
+    // below run inside this scope.
+    D3D11WriteBindingsScope write_bindings{context};
+    ComPtr<ID3D11ComputeShader> old_shader;
+''')
+# The private SR history restarts after a frame the transport did not evaluate (layers-cheeky #5), as DLSS 5's does.
+replace(transport, '''    // DCS VR Control: SR only (the caller holds NR off and has reset its history).
+''', '''    // DCS Control: whichever way this frame ends without a submitted private SR evaluation, the next one resets.
+    struct SrHistoryGuard {
+        DlssViewId view_id;
+        bool evaluated{};
+        ~SrHistoryGuard() {
+            if (evaluated) return;
+            skip_d3d12_history(view_id);
+            skip_d3d12_history(peripheral_dlaa_view_id(view_id));
+        }
+    } sr_history{view_id};
+    // DCS VR Control: SR only (the caller holds NR off and has reset its history).
+''')
+replace(transport, '''        view->unordered = true;
+        release(context4);
+        return reject_transport(D3D11TransportStatus::synchronization_failed);
+    }
+    if (!ngx_succeeded(result)) {
+''', '''        view->unordered = true;
+        release(context4);
+        return reject_transport(D3D11TransportStatus::synchronization_failed);
+    }
+    sr_history.evaluated = true;
+    if (!ngx_succeeded(result)) {
+''')
+# A private feature that cannot be created waits before the next try (layers-cheeky #6, dcs_create_retry.hpp).
+shutil.copyfile(root / 'patches/cheeky/dcs_create_retry.hpp', source / 'src/dcs_create_retry.hpp')
+replace('src/d3d12_backend.cpp', '#include "dcs_feature_reuse.hpp"\n', '#include "dcs_feature_reuse.hpp"\n#include "dcs_create_retry.hpp"\n')
+replace('src/d3d12_backend.cpp', '''    const void* dcs_device{}; // DCS Control (F): the private feature's device (identity only)
+};
+''', '''    const void* dcs_device{}; // DCS Control (F): the private feature's device (identity only)
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: of failed_key's create
+    CanonicalFeatureKey failed_key{};
+};
+''')
+replace('src/d3d12_backend.cpp', '''        if (view->private_handle == nullptr) {
+            NgxHandle* created{};
+''', '''        if (view->private_handle == nullptr && view->failed_key == key && view->create_retry.waits(GetTickCount64())) {
+            result = view->create_retry.result; // DCS Control
+        } else if (view->private_handle == nullptr) {
+            NgxHandle* created{};
+''')
+replace('src/d3d12_backend.cpp', '''            } else if (ngx_succeeded(result)) {
+                result = 0xBAD00005U;
+            }
+        }
+
+        if (view->private_handle != nullptr) {
+''', '''            } else if (ngx_succeeded(result)) {
+                result = 0xBAD00005U;
+            }
+            // DCS Control: every try is logged above.
+            if (view->private_handle != nullptr || !(view->failed_key == key)) view->create_retry = {};
+            view->failed_key = key;
+            if (view->private_handle == nullptr) static_cast<void>(view->create_retry.failed(GetTickCount64(), result));
+        }
+
+        if (view->private_handle != nullptr) {
+''')
+replace('src/d3d11_backend.cpp', '#include "d3d11_write_bindings.hpp"\n', '#include "d3d11_write_bindings.hpp"\n#include "dcs_create_retry.hpp"\n')
+replace('src/d3d11_backend.cpp', '''    CropGeometry history_crop{};
+    bool has_history_crop{};
+};
+''', '''    CropGeometry history_crop{};
+    bool has_history_crop{};
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: of failed_key's create
+    PrivateFeatureKey failed_key{};
+};
+''')
+replace('src/d3d11_backend.cpp', '''        // Detach the old private handle while holding the state lock, but never
+''', '''        // DCS Control
+        if (same_private_key(state->failed_key, key) && state->create_retry.waits(GetTickCount64())) return false;
+
+        // Detach the old private handle while holding the state lock, but never
+''')
+replace('src/d3d11_backend.cpp', '''    restore_create_parameters(mutable_parameters, saved);
+
+    if (!ngx_succeeded(result) || created == nullptr) {
+        return false;
+''', '''    restore_create_parameters(mutable_parameters, saved);
+
+    if (!ngx_succeeded(result) || created == nullptr) {
+        bool fresh{}; // DCS Control
+        {
+            std::lock_guard lock(features_mutex);
+            if (auto* const state = find_feature_state_locked(game_handle)) {
+                if (!same_private_key(state->failed_key, key)) state->create_retry = {};
+                state->failed_key = key;
+                fresh = state->create_retry.failed(GetTickCount64(), result);
+            }
+        }
+        if (fresh) trace_event("Foveated SR: private D3D11 feature not created view=%p input=%ux%u output=%ux%u "
+            "result=0x%08X; tried again after a wait", static_cast<const void*>(game_handle), crop.input_width,
+            crop.input_height, crop.output_width, crop.output_height, result);
+        return false;
+''')
+replace('src/d3d11_backend.cpp', '''            state->private_key = key;
+            state->has_private_key = true;
+''', '''            state->private_key = key;
+            state->has_private_key = true;
+            state->create_retry = {}; // DCS Control
+''')
+replace('src/d3d11_peripheral_dlaa.cpp', '#include "d3d11_write_bindings.hpp"\n', '#include "d3d11_write_bindings.hpp"\n#include "dcs_create_retry.hpp"\n#include "runtime.hpp"\n')
+replace('src/d3d11_peripheral_dlaa.cpp', '''    NgxHandle* private_handle{};
+
+    ID3D11Texture2D* color{};
+''', '''    NgxHandle* private_handle{};
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: another size or preset is another state
+
+    ID3D11Texture2D* color{};
+''')
+replace('src/d3d11_peripheral_dlaa.cpp', '''    if (state.private_handle != nullptr) return true;
+    configure_dlaa_parameters(
+''', '''    if (state.private_handle != nullptr) return true;
+    if (state.create_retry.waits(GetTickCount64())) return false; // DCS Control
+    configure_dlaa_parameters(
+''')
+replace('src/d3d11_peripheral_dlaa.cpp', '''    if (!ngx_succeeded(result) || created == nullptr) return false;
+    state.private_handle = created;
+''', '''    if (!ngx_succeeded(result) || created == nullptr) {
+        if (state.create_retry.failed(GetTickCount64(), result)) // DCS Control
+            trace_event("Periphery DLAA: private D3D11 feature not created view=%p size=%ux%u result=0x%08X; tried again "
+                "after a wait", static_cast<const void*>(state.game_handle), state.working_width, state.working_height, result);
+        return false;
+    }
+    state.create_retry = {};
+    state.private_handle = created;
+''')
+# A DLSS 5 that did not start (layers #3): every later frame counts as a failed call, so its line becomes rare, and the
+# line keeps naming the first, real error.
+nr_source = 'src/dlss_nr.cpp'
+replace(nr_source, '''    // 0 not attempted, 1 ready, 2 missing DLL, 3 failed.
+    std::uint32_t state{};
+''', '''    // 0 not attempted, 1 ready, 2 missing DLL, 3 failed.
+    std::uint32_t state{};
+    std::uint32_t failed_result{}; // DCS Control: why, for states 2 and 3
+''')
+replace(nr_source, '''    if (runtime.state == 2U || runtime.state == 3U || device == nullptr) {
+        return false;
+    }
+''', '''    if (runtime.state == 2U || runtime.state == 3U || device == nullptr) {
+        if (runtime.state != 0U) { // DCS Control
+            diagnostics.state = runtime.state == 2U ? DlssNrState::runtime_missing : DlssNrState::runtime_failed;
+            diagnostics.last_result = runtime.failed_result;
+            ++diagnostics.failed_calls;
+        }
+        return false;
+    }
+    runtime.failed_result = 0U; // DCS Control
+''')
+replace(nr_source, '''        diagnostics.last_result=module.error;
+''', '''        diagnostics.last_result=module.error;
+        runtime.failed_result=module.error; // DCS Control
+''')
+replace(nr_source, '''        diagnostics.state = DlssNrState::runtime_failed;
+        trace_event("DLSS-NR Init_Ext failed result=0x%08X", result);
+''', '''        diagnostics.state = DlssNrState::runtime_failed;
+        runtime.failed_result = result; // DCS Control
+        trace_event("DLSS-NR Init_Ext failed result=0x%08X", result);
+''')
+replace(nr_source, '''    bool feature_failed{};
+''', '''    bool feature_failed{};
+    std::uint32_t failed_result{}; // DCS Control: why
+    const char* failed_reason{};
+''')
+replace(nr_source, '''    if (view.feature_failed && view.has_key && view.key == key) return false;
+''', '''    if (view.feature_failed && view.has_key && view.key == key) {
+        diagnostics.state = DlssNrState::feature_failed; // DCS Control
+        diagnostics.last_result = view.failed_result;
+        diagnostics.skip_reason = view.failed_reason;
+        ++diagnostics.failed_calls;
+        return false;
+    }
+''')
+replace(nr_source, '''    if (!create_feature(view, frame, settings, working_width, working_height)) {
+''', '''    if (!create_feature(view, frame, settings, working_width, working_height)) {
+        if (diagnostics.state == DlssNrState::feature_failed) { // DCS Control
+            view.failed_result = diagnostics.last_result;
+            view.failed_reason = diagnostics.skip_reason;
+        }
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07

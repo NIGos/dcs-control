@@ -8,7 +8,7 @@ void LogNumbers() {
   _locale_t de = qvlog::CreateLogLocale("de-DE.UTF-8");
   _locale_t deAll = _create_locale(LC_ALL, "de-DE.UTF-8");
   if (!de || !deAll) {
-    printf("     (de-DE.UTF-8 locale not available: R62 log number check skipped)\n");
+    QvSkip("R62 log: de-DE.UTF-8 locale not available: log number check\n");
   } else {
     char a[128] = {}, b[128] = {};
 #pragma warning(push)

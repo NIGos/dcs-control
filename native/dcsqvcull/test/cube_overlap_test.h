@@ -2,6 +2,8 @@
 // The run opens the overlap behind its first pass and closes it behind the seventh; whatever does not fit closes it before
 // that dispatch runs; it is never left open. The image is the plain dispatches' one. WARP with counted stand-ins for NvAPI's
 // calls; QV_CUBE_HW=1: the PC's GPU with the real ones (the waits really gone).
+// The one dispatch (cube_merge.h), WARP: DCS's filter as seven shaders of their own, compiled one by one. ED's own bytecode is
+// compared by tools/cockpit_cube_bench.
 #pragma once
 
 #include <wrl/client.h>
@@ -133,10 +135,147 @@ struct Rig {
 };
 
 void Reset() {
+  co::g_way = co::kNvOverlap;
   co::g_dead = false, co::g_why = "", co::g_mode = 1;
   co::g_runs = 0, co::g_overlapped = 0, co::g_broken = 0, co::g_lost = 0, co::g_refused = 0, co::g_step = 0;
   std::fill(std::begin(co::g_stepTex), std::end(co::g_stepTex), nullptr);
   g_begins = g_ends = 0;
+}
+
+// The one dispatch. The seven passes as DCS issues them: b0 discarded and written before each, b7 and mip 0 throughout.
+struct One {
+  Rig& r;
+  ComPtr<ID3D11ComputeShader> cs[7], odd;
+  ComPtr<ID3D11Buffer> b0, b7;
+  explicit One(Rig& x) : r(x) {
+    std::string src = cubemerge::kHlsl;
+    src = src.substr(0, src.find("[numthreads")) +
+          "RWTexture2DArray<float4> o : register(u0);\n"
+          "[numthreads(16,16,1)] void main(uint3 id : SV_DispatchThreadID) { float rough = pass_[0].p.y; float2 uv = (float2(id.xy) + 0.5) / pass_[0].p.zw; uv = uv * 2.0 - 1.0;\n"
+          " float3 n = axisN[id.z], b = axisB[id.z], tg = cross(n, b); float3 N = normalize(n - uv.y * b - uv.x * tg);\n"
+          " float3 lo = pass_[0].ambient.rgb * pass_[0].ambient.a * (max(0.01, dot(view_[101].xyz, N) * 0.7 + 0.01) * rough);\n"
+          " o[id] = float4(max(lo, Filter(rough, N, PASS)) TAIL, 1); }";
+    const auto two = [&](const char* tail) { std::string t = src; return t.replace(t.find("TAIL"), 4, tail); };
+    const char* const n[7] = {"42", "120", "220", "256", "200", "200", "300"};
+    for (int i = 0; i < 7; ++i) cs[i] = r.Cs(two("").c_str(), n[i]);
+    odd = r.Cs(two("* 1.0000002").c_str(), n[3]);  // two last bits of a 32-bit float
+    const D3D11_BUFFER_DESC d{32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE};
+    r.d->CreateBuffer(&d, nullptr, &b0);
+    float v[102 * 4] = {};
+    v[101 * 4] = 0.6f, v[101 * 4 + 1] = 0.8f;
+    const D3D11_BUFFER_DESC e{sizeof(v), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA i{v};
+    r.d->CreateBuffer(&e, &i, &b7);
+  }
+  void Pass(int i, bool lever, ID3D11ComputeShader* s) {
+    const float z = static_cast<float>(128 >> i), v[8] = {0, exp2f((i + 1) / 7.f) - 1, z, z, .1f, .2f, .3f, .5f};
+    D3D11_MAPPED_SUBRESOURCE m{};
+    r.c->Map(b0.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    memcpy(m.pData, v, sizeof(v));
+    r.c->Unmap(b0.Get(), 0);
+    r.c->CSSetConstantBuffers(0, 1, b0.GetAddressOf()), r.c->CSSetConstantBuffers(7, 1, b7.GetAddressOf());
+    r.Set(s, lever);
+    r.c->CSSetUnorderedAccessViews(0, 1, r.uav[i + 1].GetAddressOf(), nullptr);
+    r.Go(s, co::kGroups[i], co::kGroups[i], 6, lever);
+  }
+  void Filter(bool lever, int last = 7, ID3D11ComputeShader* fourth = nullptr) {
+    for (int i = 0; i < last; ++i) Pass(i, lever, i == 3 && fourth ? fourth : cs[i].Get());
+  }
+  // The same cube both ways; true: the same bytes.
+  bool Same(UINT seed, ID3D11ComputeShader* fourth = nullptr) {
+    r.Fill(seed), Filter(false, 7, fourth);
+    const auto a = r.Read();
+    r.Fill(seed), Filter(true, 7, fourth);
+    r.c->Flush();
+    return !a.empty() && a == r.Read();
+  }
+  static void Fresh() {
+    Reset();
+    co::g_way = co::kOneDispatch, co::g_phase = co::kChecking, co::g_checks = 0, co::g_unsound = 0, co::g_differ = 0, co::g_tries = 0;
+    for (auto& t : co::g_timed) t.clear();
+  }
+  // Checks through, then the times as given.
+  bool Checked(ID3D11ComputeShader* fourth = nullptr) {
+    bool same = true;
+    for (int i = 0; i < 40 && co::g_phase == co::kChecking && !co::g_dead; ++i) same = Same(i, fourth) && same;
+    return same;
+  }
+  void Times(float dcs, float one) { co::g_timed[0].assign(co::kTimed, dcs), co::g_timed[1].assign(co::kTimed, one); }
+};
+
+void RunOne(Rig& r) {
+  One o(r);
+  Check(o.cs[6] && o.odd && o.b0 && o.b7 && !co::Decide(r.d.Get(), false) && co::g_way == co::kOneDispatch, "cube one dispatch: a device that is not NVIDIA's gets it");
+  if (!cubemerge::g_own.merged) return;
+  One::Fresh();
+  bool same = o.Checked();
+  printf("     cube one dispatch: %llu checks, %llu differ, %llu without an answer\n", static_cast<unsigned long long>(co::g_checks.load()), static_cast<unsigned long long>(co::g_differ.load()), static_cast<unsigned long long>(co::g_unsound.load()));
+  Check(same && !co::g_dead && co::g_phase == co::kTiming && co::g_checks == co::kChecksFirst && !co::g_unsound && !co::g_refused, "cube one dispatch: checked bit for bit in 32-bit floats before its first use");
+  // timing: in turns; then in use
+  const uint64_t before = co::g_overlapped;
+  for (int i = 0; i < 4; ++i) same = o.Same(100 + i) && same;
+  Check(same && co::g_overlapped == before + 2, "cube one dispatch: timed in turns with DCS's passes, the same bytes");
+  o.Times(286, 71);
+  r.ran = 0;
+  for (int i = 0; i < 4; ++i) same = o.Same(200 + i) && same;
+  Check(same && co::g_phase == co::kInUse && co::g_overlapped == before + 6 && !co::g_dead, "cube one dispatch: faster, so in use, the same bytes");
+  printf("     %s\n", co::Verdict().c_str());
+  Check(co::Verdict().find("passes 286.0 us, one dispatch 71.0 us") != std::string::npos, "cube one dispatch: both GPU times are in the log line");
+  // one dispatch, and DCS's bindings back behind it
+  r.Fill(9), r.ran = 0, o.Filter(true);
+  ComPtr<ID3D11ComputeShader> s;
+  ComPtr<ID3D11UnorderedAccessView> u[7];
+  ComPtr<ID3D11ShaderResourceView> t;
+  ComPtr<ID3D11Buffer> b[2];
+  ComPtr<ID3D11SamplerState> p;
+  r.c->CSGetShader(&s, nullptr, nullptr), r.c->CSGetShaderResources(0, 1, &t), r.c->CSGetConstantBuffers(0, 1, &b[0]), r.c->CSGetConstantBuffers(7, 1, &b[1]), r.c->CSGetSamplers(8, 1, &p);
+  bool back = s == o.cs[6] && t == r.mip0 && b[0] == o.b0 && b[1] == o.b7 && p == r.samp;
+  for (int i = 0; i < 7; ++i) r.c->CSGetUnorderedAccessViews(i, 1, &u[i]), back = back && u[i].Get() == (i ? nullptr : r.uav[7].Get());
+  Check(r.ran == 1 && back, "cube one dispatch: seven passes are one dispatch, DCS's bindings are back behind it");
+  // a run that stops: what came is there before DCS's next pass, the rest is untouched, and a cube bound to be drawn from stays bound
+  {
+    r.Fill(5), o.Filter(false, 3);
+    const auto want = r.Read();
+    r.Fill(5), o.Filter(true, 3);
+    ID3D11UnorderedAccessView* no = nullptr;
+    r.c->CSSetUnorderedAccessViews(0, 1, &no, nullptr);
+    r.c->PSSetShaderResources(4, 1, r.allMips.GetAddressOf());
+    co::OnPass();
+    ComPtr<ID3D11ShaderResourceView> ps;
+    r.c->PSGetShaderResources(4, 1, &ps);
+    ID3D11ShaderResourceView* none = nullptr;
+    r.c->PSSetShaderResources(4, 1, &none);
+    Check(want == r.Read() && ps == r.allMips && co::g_lost == 1 && !cubemerge::g_held.n, "cube one dispatch: a run that stops: the passes that came are run before DCS's next pass, nothing else");
+    r.Fill(5), o.Filter(true, 3);
+    r.c->CSSetUnorderedAccessViews(0, 1, r.otherUav2.GetAddressOf(), nullptr);
+    r.Set(r.foreign.Get(), true), r.Go(r.foreign.Get(), 1, 1, 1, true);
+    Check(want == r.Read() && co::g_broken == 1 && !cubemerge::g_held.n, "cube one dispatch: another dispatch in the middle: what is held runs before it");
+  }
+  // the check again while in use
+  co::g_tries = co::kRecheck - 1;
+  const uint64_t n = co::g_checks;
+  same = o.Same(300), same = o.Same(301) && same;
+  Check(same && co::g_checks == n + 1 && !co::g_dead, "cube one dispatch: checked again every so often");
+  co::g_tries = co::kRecheck - 1;
+  o.Same(302, o.odd.Get()), same = o.Same(303, o.odd.Get());
+  Check(same && co::g_dead && co::g_differ, "cube one dispatch: another filter of DCS's in mid-session: found at the next check, DCS's passes from there");
+  // two last bits in one pass: DCS's cube format hides it from most texels, the check does not
+  One::Fresh();
+  same = o.Checked(o.odd.Get());
+  printf("     %s\n", co::Verdict().c_str());
+  Check(same && co::g_dead && !co::g_overlapped && co::g_differ > 6 * 16 * 16 / 2, "cube one dispatch: the last bits differ in one pass: never used");
+  One::Fresh();
+  o.Checked(), o.Times(70, 71), same = o.Same(1);
+  Check(same && co::g_dead && !co::g_overlapped, "cube one dispatch: no faster on this GPU: DCS's passes");
+  // not DCS's constants
+  One::Fresh();
+  co::g_phase = co::kInUse;
+  r.Fill(1), r.c->CSSetConstantBuffers(7, 1, r.cb.GetAddressOf()), r.ran = 0, r.Filter(true);
+  Check(r.ran == 7 && co::g_refused && !co::g_overlapped && !cubemerge::g_held.n, "cube one dispatch: other constants than DCS's filter: its passes as they come");
+  One::Fresh();
+  co::g_mode = 0, co::g_way = co::kUndecided;
+  r.c->ClearState();
+  cubemerge::Release();
 }
 
 void Run() {
@@ -255,6 +394,29 @@ void Run() {
   }
   if (co::g_freqQ) co::g_freqQ->Release(), co::g_freqQ = nullptr;
   co::g_freqState = 0, co::g_mode = 0, co::g_begin = nullptr, co::g_end = nullptr, co::g_learnt = false;
+  RunOne(r);
+  for (co::Clock& k : co::g_clock) {
+    for (auto*& x : k.q)
+      if (x) x->Release(), x = nullptr;
+    k.busy = false;
+  }
+  if (co::g_freqQ) co::g_freqQ->Release(), co::g_freqQ = nullptr;
+  co::g_freqState = 0, co::g_learnt = false;
+  Reset(), co::g_mode = 0, co::g_way = co::kUndecided;
+  Reset(), co::g_mode = 0;
+  // the worker's side: DCS's next render pass closes a run that stops, so nothing starts before that hook is in
+  const auto exec = ptiming::g_orig;
+  co::g_begin = &Begin, co::g_end = &End;
+  ptiming::g_orig = nullptr;
+  co::Tick(1, 10, GetTickCount64());
+  const bool waits = !co::g_mode;
+  ptiming::g_orig = +[](void*, uint64_t) {};
+  co::Tick(1, 10, GetTickCount64());
+  Check(waits && co::g_mode == 1 && !co::g_dead, "cube overlap: it waits for the render pass hook and starts once that is there");
+  co::Tick(0, 10, GetTickCount64());
+  co::Shutdown();
+  ptiming::g_orig = exec;
+  co::g_begin = nullptr, co::g_end = nullptr;
   Reset(), co::g_mode = 0;
 }
 

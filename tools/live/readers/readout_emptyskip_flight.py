@@ -25,6 +25,9 @@ import re
 import statistics
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402  (its verdict is exactness: background flights are judged, their times are not)
+
 ARM_RX = re.compile(r'^eifflight_')
 MOD_TS = re.compile(r'^(\d\d):(\d\d):(\d\d(?:\.\d+)?) ')
 DCS_TS = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) ')
@@ -36,7 +39,10 @@ LIST = re.compile(r'empty items lever: list (\d+) made in ([\d.]+) ms')
 ALONG = re.compile(r'empty items lever: list (\d+) along the way made in ([\d.]+) ms: speed=([\d.]+) m/s path=([\d.]+) m proven=(\d+) by reach [\d/ m]+: ([\d/]+)')
 NOLIST = re.compile(r'empty items lever: no list along the way: (.*)')
 RUN = re.compile(r'empty items skip: run frames=(\d+) list=(\d+) .*? items=([\d.]+) left_out=([\d.]+) .*? unchecked=(\d+) refused=([\d./]+) chains: (.*?); zoom by call: (.*)$')
-EVENTS = {'rerecord': re.compile(r'empty items lever: most chains list blocks the recordings did not have'),
+EVENTS = {'rerecord': re.compile(r'empty items lever: (?:most chains list blocks|chains are refused for what) the recordings did not have'),
+          'new_list_refused': re.compile(r"empty items lever: the new list's own chains are refused"),
+          'quiet': re.compile(r'empty items lever: quiet: '),
+          'back': re.compile(r'empty items lever: back after '),
           'mission_event': re.compile(r'empty items lever: a mission event'),
           'guard_ended': re.compile(r'empty items lever: (?:the list goes|recordings ended): the guard ended'),
           'no_recording': re.compile(r'empty items lever: no recording in'),
@@ -47,6 +53,8 @@ EVENTS = {'rerecord': re.compile(r'empty items lever: most chains list blocks th
           'cut_by_dcs': re.compile(r'empty items skip: cut by DCS: '),
           'list_not_taken': re.compile(r'empty items skip: list \d+ was compared in no call')}
 COST = re.compile(r'empty items skip: check cost list=(\d+) (through|given up) (.*)')
+RESTS = re.compile(r'empty items lever: ((?:quiet: |back after ).*)')
+WHY = re.compile(r'empty items lever: (list \d+ places=\d+ of the recorded draws .*)')
 DIFFERS = re.compile(r'empty items skip: (differs call=.*)')
 PHASE = re.compile(r'EIFPHASE (\S+) t=([\d.]+)')
 AP = re.compile(r'EIFAP t=([\d.]+) phase=(\S+) leg=\d+ alt=(-?\d+) agl=(-?\d+) spd=([\d.]+) vy=(-?[\d.]+) hdg=\d+ bank=(-?\d+) rate=(-?[\d.]+)')
@@ -163,7 +171,7 @@ def read(arm):
             t += dt.timedelta(days=1)
         return t
     r = {'on': None, 'kills': [], 'bad_checks': [], 'checks': 0, 'controls': 0, 'checks_done': 0, 'events': {k: 0 for k in EVENTS},
-         'phases': {}, 'no_list_why': {}, 'phase_order': [], 'differs': [], 'check_cost': []}
+         'phases': {}, 'no_list_why': {}, 'phase_order': [], 'differs': [], 'check_cost': [], 'rests': [], 'draws': []}
     pending = []   # (time, phase) of lists not yet checked
     for l in mod:
         m = MOD_TS.match(l)
@@ -189,6 +197,10 @@ def read(arm):
                 r['bad_checks'].append({'phase': ph, 'line': l[:200], 'bad': bad})
         if (x := COST.search(l)):
             r['check_cost'].append({'phase': ph, 'list': int(x.group(1)), 'end': x.group(2), **{k: float(v) for k, v in kv(x.group(3)).items()}})
+        if (x := RESTS.search(l)):
+            r['rests'].append({'phase': ph, 'at': m.group(0).strip(), 'line': x.group(1)})
+        if (x := WHY.search(l)):
+            r['draws'].append({'phase': ph, 'line': x.group(1)})
         if DONE.search(l):
             r['checks_done'] += 1
             for t0, p0 in pending:
@@ -247,12 +259,12 @@ def read(arm):
         r['verdict'], r['why'] = 'NO DATA', 'the route was not flown: phases seen %s' % ', '.join(sorted(seen))
     else:
         r['verdict'], r['why'] = 'PASS', 'no kill, every check and control without a difference; the route flown'
-    r['arm'] = arm
+    r['arm'], r['background'] = arm, bool(bgrule.record(arm))
     return r
 
 
 def markdown(r):
-    o = ['# Empty items flight test: %s' % r['verdict'], '', r['why'], '',
+    o = ['# Empty items flight test: %s' % r['verdict'], '', r['why'], ''] + ([bgrule.NOTE, ''] if r.get('background') else []) + [
          'Lever: %s; checks %d, controls %d, checks done %d; events %s' % (r['on'], r['checks'], r['controls'], r['checks_done'],
                                                                         ', '.join('%s %d' % kv for kv in r['events'].items() if kv[1])), '',
          '| phase | frames | items/frame | left out/frame | lists (along) | list ms | speed m/s | check s | unchecked | chains | refused/frame | AI agl / speed / bank max |',
@@ -269,6 +281,10 @@ def markdown(r):
         o += ['', 'What the checks cost the render thread:', '', '| list | end | beside a list | frames | ms in all | worst frame ms | frames over 0.5 ms | waited frames (most) | MB read back |', '|---|---|---|---|---|---|---|---|---|']
         o += ['| %d | %s | %s | %d | %.1f | %.2f | %d | %.1f (%d) | %.0f |' % (c['list'], c['end'], 'yes' if c.get('beside_a_list') else 'no', c.get('frames', 0), c.get('render_ms', 0), c.get('worst_frame_ms', 0),
                                                                               c.get('frames_over_half_ms', 0), c.get('waited_frames', 0), c.get('most', 0), c.get('read_back_mb', 0)) for c in r['check_cost']]
+    if r['rests']:
+        o += ['', 'Quiet and back:'] + ['- %s %s: %s' % (x['at'], x['phase'], x['line']) for x in r['rests']]
+    if r['draws']:
+        o += ['', 'What keeps empty draws from being proven, by recording:'] + ['- %s: %s' % (x['phase'], x['line']) for x in r['draws']]
     if r['no_list_why']:
         o += ['', 'No list along the way: ' + '; '.join('%s (%d)' % kv for kv in r['no_list_why'].items())]
     if r['bad_checks']:

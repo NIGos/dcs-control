@@ -109,7 +109,7 @@ Check 'leversdoc' {
     else { FailRelease "tools/check_levers_doc.py failed (exit $code)$(if ($fails.Count) { ": $(($fails | Select-Object -First 4) -join ' | ')$(if ($fails.Count -gt 4) { " | ... ($($fails.Count) FAIL lines)" })" }): fix the docs, run py -3 -I tools/check_levers_doc.py" }
 }
 # The script and tool tests no build runs (release gates, flight matrix, flight readers, the rig): a release reads its
-# verdicts through them. They run once per commit (scripts/test-scripts.ps1 -Cached), about a minute.
+# verdicts through them. They run once per commit (scripts/test-scripts.ps1 -Cached), a few minutes.
 if ($forBuild -and -not $Developer) {
     Check 'scripttests' {
         $output = @(& pwsh -NoProfile -File (Join-Path $checkoutScripts 'test-scripts.ps1') -Cached 2>&1 | ForEach-Object { "$_" })

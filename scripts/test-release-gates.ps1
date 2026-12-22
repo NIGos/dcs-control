@@ -21,6 +21,20 @@ try {
         Check "$name parses" (-not $errors.Count) ($errors | Select-Object -First 1 | Out-String)
     }
 
+    # ---- The release test updates from the newest published version ----------------------------------------------------
+    . (Join-Path $PSScriptRoot 'release-fixtures.ps1')
+    $tagged = Join-Path $scratch 'tagged'
+    & git init -q $tagged; & git -C $tagged -c user.name=test -c user.email=test@localhost commit -q --allow-empty -m x
+    foreach ($tag in 'v1.2.0-preview', 'v1.2.0-preview.2', 'v1.3.0-preview', 'not-a-version') { & git -C $tagged tag $tag }
+    $real = $LatestPublishedRelease
+    $LatestPublishedRelease = @{ Version = '1.2.0-preview'; ZipSha256 = '' }
+    Check 'fixture older than the newest tag below the version: refused, the tag named' (Throws { Assert-LatestPublishedFixture $tagged '1.3.0-preview' } 'v1.2.0-preview.2')
+    $LatestPublishedRelease = @{ Version = '1.2.0-preview.2'; ZipSha256 = '' }
+    Check 'fixture of the newest tag below the version: taken' (-not (Throws { Assert-LatestPublishedFixture $tagged '1.3.0-preview' }))
+    $LatestPublishedRelease = $real
+    Check 'the real fixture is the newest tag below 0.7.9' (-not (Throws { Assert-LatestPublishedFixture $checkout '0.7.9-preview' }))
+    Check 'a missing fixture is named with its file' ((Get-ReleaseFixtureHelp @($scratch)).Contains("DcsControl-$($real.Version)-win-x64.zip"))
+
     # ---- Retest queue ---------------------------------------------------------------------------------------------
     $queue = Join-Path $scratch 'MEASUREMENTS.md'
     Write-File $queue @'
@@ -134,6 +148,11 @@ Intro text | not a table.
         $one = Get-StampSkipProblems ([ordered]@{ ofxr = 'none'; quadviews = 'none' })
         Check 'sign gate: one empty result has no problem, as the preflight and the upload add it up' ((@($one.Problems) + @($one.Missing | ForEach-Object { "not recorded: $_" })).Count -eq 0)
     }
+
+    # An engine test that leaves a check out says so with QvSkip (a SKIP line, which the gate reads), never in words of its own.
+    $quiet = @(Get-ChildItem -Path (Join-Path $checkout 'native/dcsqvcull/test/*') -Include '*.h', 'test_main.cpp' -File | Select-String -CaseSensitive -Pattern 'printf\("[^"]*(skipped|not checked|no [A-Za-z0-9 ]*device)\)?\\n"' |
+        Where-Object { $_.Line -cnotmatch 'SKIP|%[a-z]*[dux]' } | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
+    Check 'engine tests: every skipped check prints a SKIP line' (-not $quiet.Count) ($quiet -join ', ')
 
     # ---- test-cache.ps1: skips read from a test run, partial runs refused ----------------------------------------------
     & {
@@ -257,14 +276,14 @@ Intro text | not a table.
     # ---- build-release.ps1: the gates are wired, each with its recorded override ---------------------------------------
     $release = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
     Check 'build-release: stamps need DLL hashes with -Sign' ($release.Contains('Assert-BuildStampCurrent $component -AllowLocalOnly:$LocalOnly -RequireOutputHashes:$Sign'))
-    Check 'build-release: every stamped DLL is copied through Copy-StampedOutput' (([regex]::Matches($release, 'Copy-StampedOutput ''(cheeky|ofxr|quadviews|dcsqvcull)''')).Count -eq 5)
+    Check 'build-release: every stamped DLL is copied through Copy-StampedOutput' (([regex]::Matches($release, 'Copy-StampedOutput ''(cheeky|ofxr|quadviews|dcsqvcull)''')).Count -eq 6)
     Check 'build-release: retries refused with -Sign unless -AcceptOfxrRetries, which is recorded' ($release.Contains("New-ReleaseWaiver 'ofxr-retries' `$AcceptOfxrRetries") -and $release.Contains('elseif ($Sign) { throw "$retryWhy'))
     Check 'build-release: skips refused with -Sign unless -AcceptDcsSkips, which is recorded' ($release.Contains("New-ReleaseWaiver 'dcs-skips' `$AcceptDcsSkips") -and $release.Contains('elseif ($Sign) { throw "$skipWhy'))
     Check 'build-release: the waivers go into the build record' ($release.Contains('waivers = @($releaseWaivers)'))
     $gateAt = $release.IndexOf('Get-NativeSkipProblems'); $waitAt = $release.LastIndexOf('Wait-NativeBuilds $nativeBuilds'); $zipAt = $release.IndexOf('[IO.Compression.ZipFile]::CreateFromDirectory')
     Check 'build-release: the skip gate runs after every native build and before packaging' ($gateAt -gt $waitAt -and $gateAt -lt $zipAt)
     # New component hashes are known before the long tests: compile only, compare, then the full native builds.
-    $compileAt = $release.IndexOf("'build-dcsqvcull.ps1' @{ BuildOnly = `$true }"); $knownAt = $release.IndexOf('Add-KnownComponents @(foreach ($file in $RecordedComponentFiles)'); $testsAt = $release.IndexOf("(Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1')")
+    $compileAt = $release.IndexOf("'build-dcsqvcull.ps1' @{ BuildOnly = `$true }"); $knownAt = $release.IndexOf('Add-KnownComponents @(foreach ($file in $RecordedComponentFiles)'); $testsAt = $release.IndexOf("(Start-NativeBuild 'dcsqvcull-functional' 'build-dcsqvcull.ps1'")
     Check 'build-release: -Sign reads the component hashes before the native tests' ($compileAt -gt 0 -and $knownAt -gt $compileAt -and $testsAt -gt $knownAt) "$compileAt $knownAt $testsAt"
     $releaseAst = [Management.Automation.Language.Parser]::ParseInput($release, [ref]$null, [ref]$null)
     . ([scriptblock]::Create(($releaseAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Add-KnownComponents' }, $true) | Select-Object -First 1).Extent.Text))

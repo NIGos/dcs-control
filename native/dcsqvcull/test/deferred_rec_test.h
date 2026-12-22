@@ -588,7 +588,7 @@ void Run() {
                               {CbMode::kOffsets, true, "offsets batched"}};
   for (const Variant& var : variants) {
     if (var.mode == CbMode::kOffsets && !caps.cbOffsetting) {
-      printf("     (CB offsets not supported: '%s' skipped)\n", var.name);
+      QvSkip("deferred recording: CB offsets not supported: '%s'\n", var.name);
       continue;
     }
     Pool pool;
@@ -1063,7 +1063,7 @@ void Bench(int rounds) {
   const char* per = getenv("QV_DEFREC_BENCH_DRAWS");
   const int kPer = per && atoi(per) >= 100 ? atoi(per) : 5000, kDraws = 4 * kPer;
   if (!CreateDevice(s, &warp, forceWarp) || !Create(s, kDraws)) {
-    printf("bench: no device\n");
+    QvSkip("deferred recording bench: no device\n");
     return;
   }
   const Caps caps = QueryCaps(s.dev);

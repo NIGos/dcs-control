@@ -2,6 +2,7 @@
 # test-night-1221.ps1 (2026-12-21): the restore of autoexec.cfg on copies in a temporary folder, the lever list, the bench's ratio and the queue with made-up flights.
 # No DCS, no rig, no file of the pilot's. pwsh -NoProfile -File test-night-1221.ps1
 $ErrorActionPreference = 'Stop'; $here = $PSScriptRoot
+$readers = if (Test-Path (Join-Path $here 'readout_ah64hud.py')) { $here } else { (Resolve-Path (Join-Path $here '..\..\readers')).Path }  # beside this file in the live folder
 . (Join-Path $here 'autoexec-line.ps1'); . (Join-Path $here 'levers-list.ps1')
 $T = Join-Path ([IO.Path]::GetTempPath()) ('night1221-' + [guid]::NewGuid().ToString('N')); [void](New-Item -ItemType Directory $T); $script:n = 0; $script:bad = 0
 function Ok([string]$What, $Cond) { $script:n++; if (-not $Cond) { $script:bad++; Write-Host "FAIL $What" -ForegroundColor Red } else { Write-Host "ok   $What" } }
@@ -40,7 +41,7 @@ try {
     if ($How -eq 'retry') { $p | Stop-Process -Force; Start-Sleep 1.5; $r.between = (Get-AxSha $c.f) -ne $c.s; $p = Start-Process $exe '-n 60 127.0.0.1' -PassThru -WindowStyle Hidden; Start-Sleep 1.5 }
     if ($How -in 'good', 'retry') { [IO.File]::WriteAllText((Join-Path $rd 'rig\ah64hud_x\marks.tsv'), "time`tqpc`tlabel`nx`t1`torbit`n") } else { $p | Stop-Process -Force; [IO.File]::AppendAllText($sl, "item 1/1 runner exit 1`n") }
     Start-Sleep 3.5; $r.back = (Get-AxSha $c.f) -eq $c.s -and -not (Test-Path $c.r); $p | Stop-Process -Force -ErrorAction SilentlyContinue; [IO.File]::WriteAllText($end, ''); [void]($j | Wait-Job -Timeout 5); $j | Remove-Job -Force
-    $env:NIGHT_AX = $log; $r.why = (& py -3 -I -c "import sys,os; sys.path.insert(0, r'$here'); import readout_ah64hud as h; print(h.autoexec(os.environ['NIGHT_AX']))" | Out-String).Trim(); $r
+    $env:NIGHT_AX = $log; $r.why = (& py -3 -I -c "import sys,os; sys.path.insert(0, r'$readers'); import readout_ah64hud as h; print(h.autoexec(os.environ['NIGHT_AX']))" | Out-String).Trim(); $r
   }
   $r = Test-Round 'good'; Ok 'watcher: untouched before the rig''s copies, off while DCS loads, back in the cockpit' ($r.early -and $r.off -and $r.loading -and $r.back); Ok 'reader: DCS read the changed file' ($r.why -eq '')
   $r = Test-Round 'crash'; Ok 'watcher: DCS gone while loading, back when the runner ends' ($r.off -and $r.back); Ok 'reader: no cockpit is no evidence' ($r.why -match 'cockpit')
@@ -66,7 +67,7 @@ def run(name, share=(1, 1), mult=(3, 2), start='aa', win=60):
 for n, kw, want in (('good', {}, 'PASS'), ('zero', dict(share=(0, 0)), 'FAIL'), ('only3', dict(share=(0, 1)), 'FAIL'), ('never2x', dict(mult=(3, 3)), 'NOT RESOLVED'), ('lineon', dict(start='bb'), 'INVALID'), ('empty', dict(win=0), 'NO DATA')):
     v = run(n, **kw); print('ok' if v.startswith(want) else 'BAD', n, v)
 '@)
-  foreach ($l in @(& py -3 -I $py $here (Join-Path $T 'sym'))) { Ok "ah64hud reader: $l" ($l -match '^ok') }
+  foreach ($l in @(& py -3 -I $py $readers (Join-Path $T 'sym'))) { Ok "ah64hud reader: $l" ($l -match '^ok') }
   Ok 'ah64hud reader ran' ($LASTEXITCODE -eq 0)
 
   # the reader of the lever slots, on the made-up start of test_readout_nightgains.py
@@ -102,7 +103,7 @@ for n, a, want in (('cull saves GPU', (-0.3, 140), ('GO', 8)), ('cull saves too 
 for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), ('NO-GO', 8)), ('never taken', (-0.4, False), ('OPEN', 0))):
     v = run(*a); print('ok' if v[:2] == want else 'BAD', n, v)
 '@)
-  $rd = Join-Path $here 'test_readout_nightgains.py'; if (Test-Path $rd) { foreach ($l in @(& py -3 -I $py $here)) { Ok "levers reader: $l" ($l -match '^ok') }; Ok 'levers reader ran' ($LASTEXITCODE -eq 0) }
+  $rd = Join-Path $readers 'test_readout_nightgains.py'; if (Test-Path $rd) { foreach ($l in @(& py -3 -I $py $readers)) { Ok "levers reader: $l" ($l -match '^ok') }; Ok 'levers reader ran' ($LASTEXITCODE -eq 0) }
 
   # the list
   $f = Join-Path $T 'l.json'; $pay = Join-Path $T 'pay.dll'; [IO.File]::WriteAllBytes($pay, [Text.Encoding]::Unicode.GetBytes("xx`0KeyA`0KeyB`0"))

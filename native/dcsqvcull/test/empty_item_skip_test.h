@@ -907,14 +907,36 @@ void Guard() {
       Check(both && !after() && eiguard::g_new.size() == 2, "empty items guard: ... each block of a write for itself");
     }
     Build();
-    for (uint32_t i = 0; i < eiguard::kNewMax; ++i) eiguard::g_new[100000 + i];
-    eiguard::g_new.erase(100000), blk(500, 4), type(49);  // full: 7 is kept
+    eiguard::g_kept = eiguard::kNewMax - 1, blk(500, 4), type(49);  // room for one: 7 is kept
     const bool kept = after();
     {  // 6 finds no room; 7 behind it is written to as well
       const eoracle::Block two[2] = {entry(500, 1), entry(100, 1)};
-      Up(bBlk, 6 * 20, two, 40), type(50);
+      Up(bBlk, 6 * 20, two, 40), Up(bInst, 6 * 4096, inst.data(), 4096), type(50);
     }
-    Check(kept && !after() && eiguard::g_new.size() == eiguard::kNewMax && !eiguard::g_new.count(6), "empty items guard: ... with no room for more, the ones kept are still followed");
+    const auto& n6 = eiguard::g_new[6];
+    Check(kept && !after() && eiguard::g_kept == eiguard::kNewMax && !n6.w && n6.instW && n6.entry && eiguard::g_new[7].w, "empty items guard: ... with no room for more, the ones kept are still followed");
+    // what the lever has taken over goes, once the list in use has judged it; a later write to the entry alone does not bring the old instances back
+    Build();
+    blk(500, 4), type(49);
+    std::unordered_map<uint32_t, eiguard::New> out;
+    uint64_t seq = 0;
+    const uint64_t id = eiskip::g_list.load()->id;
+    const size_t at = eiguard::Marked(0, out, &seq);
+    eiguard::Release(at, seq, id, ~0ull);
+    const bool waits = eiguard::g_kept == 1;
+    const bool judged = after();
+    type(49);  // written to again since: this one is not handed out yet
+    eiguard::Judge(*eiskip::g_list.load());
+    eiguard::Release(at, seq, id, ~0ull);
+    const bool newer = eiguard::g_kept == 1;
+    out.clear();
+    const size_t on = eiguard::Marked(at, out, &seq);
+    eiguard::Release(on, seq, id, ~0ull);
+    const bool gone = eiguard::g_kept == 0 && out.count(7) && out[7].w && OnFrame1();
+    blk(500, 3);
+    const bool entryOnly = after();
+    type(49, 3);
+    Check(waits && judged && newer && gone && !entryOnly && after() && eiguard::g_kept == 1, "empty items guard: contents the lever has taken over make room, and nothing is said of a block by what went");
     blk(500, 4), type(49), eiguard::Begin(kGen + 1);
     Check(eiguard::g_new.empty() && eiguard::g_judged[0].fits.empty(), "empty items guard: ... and new recordings forget it");
   }
@@ -1666,6 +1688,10 @@ void Lever() {
       return eilever::PathDue(l, 100);
     };
     const bool still = !due(0, 0) && !due(240, 0) && due(260, 0) && due(0, 64);
+    eilever::g_newMem = true;
+    const bool fresh = due(0, 0);
+    eilever::g_newMem = false;
+    Check(fresh, "empty items lever: ... and for new recordings at once, though the aircraft stands");
     eilever::g_lastPath = 99;
     const bool soon = !due(260, 0);
     eilever::g_mem.reset();
@@ -1681,6 +1707,22 @@ void Lever() {
   g_in = true;
   Check(StartLever(1e9) == "the measurement EmptyItemsSkip runs", "empty items lever: not while the measurement runs");
   g_in = false;
+  {  // no mission is loaded: not there yet, and looked for again soon; the terrain there with other classes is a refusal
+    eilever::Keys k;
+    k.on = true;
+    const auto there = g_terrainThere;
+    g_terrainThere = [] { return false; };
+    eilever::g_retryAt = 0, eilever::g_saidWait = false;
+    const bool yet = StartLever(1e9) == kNotThere;
+    const double t = eilever::Now();
+    eilever::Tick(k, 1e9);
+    const bool soon = eilever::g_saidWait && !eilever::g_started && eilever::g_retryAt - t < 10 && g_phase.load() == kOff;
+    g_terrainThere = [] { return true; };
+    eilever::g_retryAt = 0, eilever::g_saidWait = false;
+    eilever::Tick(k, 1e9);
+    Check(yet && soon && !eilever::g_saidWait && !eilever::g_started && eilever::g_retryAt - t >= eilever::kRetrySec - 1, "empty items lever: before DCS has loaded its terrain it is not there yet, not refused, and looked for every 5 s");
+    g_terrainThere = there, eilever::g_retryAt = 0;
+  }
   eilever::Keys k;
   k.on = true, k.refuse = "[Texture] StreamDedupe is off";
   eilever::Tick(k, 1e9);
@@ -2669,6 +2711,192 @@ void Streams() {
   eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear();
   LvEnd();
 }
+// 120 km at 250 m/s: DCS moves its origin 60 times and writes 34,000 blocks, more than the guard has room for (round 20261222-1504: from the 24,577th on no new
+// list was good for anything); the recordings are made again on the way, three times without the zoom that is flown with.
+void LongWay() {
+  LvBuild();
+  UpObjs({0});
+  LearnTypes();
+  eilever::Keys k;
+  k.on = k.flight = true;
+  const uint32_t count = eolive::g_countWatch;
+  const int last = eolive::g_chainsLast;
+  eolive::g_countWatch = 0, eolive::g_chainsLast = 1;
+  eilever::g_mem = Flying([](int) { return 100.0f; });
+  const auto where = [](double x) {
+    eilist::CamKey c = Key();
+    const float o = static_cast<float>(std::floor(x / 1984) * 1984);
+    c.origin[0] += o, c.lodZero[0] += static_cast<float>(x - o);
+    return c;
+  };
+  const auto fly = [&](double t, double x) {
+    SetCam(where(x)), Chain();
+    eilever::Pos a{t - 1, {}}, b{t, {}};
+    for (int i = 0; i < 3; ++i) a.p[i] = b.p[i] = static_cast<double>(where(x).origin[i]) + where(x).lodZero[i];
+    a.p[0] -= 250;
+    eilever::g_pos = {a, b};
+    return eilever::Along(k, t);
+  };
+  const auto adopt = [] { LvFrame(), Checked(), g_phase = kLvRun, g_started = false; };
+  const auto judge = [] { while (eiguard::Judge(*g_list.load())) {} };
+  const auto far1 = [&](double x) { return At(static_cast<float>(x) + 1500, 5000, 1); };
+  uint32_t next = 1000;
+  const std::vector<uint32_t> inst = Insts(2);
+  const auto behind = [&](double x) {  // blocks no chain lists yet, through the guard's own books
+    const eiguard::Lock lock;
+    for (int i = 0; i < 850; ++i, ++next) {
+      const eoracle::Block e = far1(x);
+      eiguard::KeepNew(true, next * 20ull, reinterpret_cast<const uint8_t*>(&e), 20, 20), eiguard::g_marks.push_back(next);
+      eiguard::KeepNew(false, next * 4096ull, reinterpret_cast<const uint8_t*>(inst.data()), 32, 4096), eiguard::g_marks.push_back(next);
+    }
+  };
+  const auto again = [&](double t, double x, bool zoomGone) {  // recorded once more beside the list, as MoreAsked would
+    eilever::g_more = true, eilever::g_moreT0 = t, eolive::LeverMore(kGen);
+    eolive::g_moreReq = false, eolive::g_moreMark = eiguard::MarksNow();
+    auto more = Flying([](int) { return 100.0f; });
+    if (zoomGone) more->ch[0]->cam.factor = 9;
+    auto* bl = reinterpret_cast<eoracle::Block*>(more->s.tab["8"].data());
+    for (const auto& e : eiguard::g_new)
+      if (e.first < 64) bl[e.first] = e.second.blk;
+    if (zoomGone) more->ch[0]->near3 = {{3, 1}, {7, 1}}, more->ch[0]->t9 = {3, 7};  // the third is past the bound of the nearest ones
+    eolive::g_leverRec = std::move(*more), eolive::g_countDone[0] = 1;
+    eilever::MoreTick(t + 1);
+  };
+  bool lists = fly(1000, 0);
+  adopt();
+  uint64_t frames = 0, used = 0, firstBad = 0;
+  constexpr int kLegs = 40;
+  double x = 0;
+  for (int leg = 0; leg < kLegs && !g_dead.load(); ++leg) {
+    const double t = 1010 + leg * 12;
+    behind(x);
+    const uint32_t b = 8 + leg + (leg >= 24);  // one never written to before, listed at once
+    Stream(b, far1(x), 2, 1), g_blocks.push_back(b);
+    judge();
+    for (int i = 0; i < 4; ++i, x += 750) {
+      SetCam(where(x));
+      const bool ok = LvFrame() == kHalf;
+      ++frames, used += ok;
+      if (!ok && !firstBad) firstBad = static_cast<uint64_t>(leg) + 1, printf("   leg %d at %.0f km: %s\n", leg, x / 1000, g_whyNot);
+    }
+    if (leg == 12 || leg == 27) again(t, x, true);
+    if (leg == 20) again(t, x, false);
+    if (leg == 33) again(t, x, true), eolive::g_leverRec = {}, eilever::g_mem->ch[0]->t9.push_back(9), eilever::g_mem->ch[0]->near3.pop_back();  // and one nothing can be proven from
+    lists = fly(t + 5, x) && lists;
+    adopt();
+  }
+  Check(lists && used == frames && frames == kLegs * 4 && x == 120000 && next - 1000 > eiguard::kNewMax && !g_dead.load(),
+        "empty items lever: 120 km of flight, 60 origins, 34,000 blocks written to and recordings without the zoom in between: items are left out in every frame");
+  if (used != frames || !lists) printf("   %llu of %llu frames, first in leg %llu\n", eiskip::U(used), eiskip::U(frames), eiskip::U(firstBad));
+  // what went from the guard is still told apart from what DCS writes now
+  SetCam(where(x));
+  const uint32_t b = 8 + kLegs;
+  const eoracle::Block close = At(static_cast<float>(x) + 1500, -50, 1);
+  Up(bBlk, b * 20, &close, 20), judge();
+  const uint64_t half = LvFrame();
+  const bool made = fly(2000, x);
+  adopt();
+  const uint64_t both = LvFrame();
+  std::vector<uint32_t> w = Insts(6);
+  Up(bInst, b * 4096 + 32, w.data(), 32);  // not from its beginning: what it holds is not known
+  judge();
+  const bool made2 = fly(2010, x);
+  adopt();
+  const uint64_t part = LvFrame();
+  Up(bInst, b * 4096, w.data(), 32), judge();
+  const uint64_t whole = LvFrame();
+  Check(!half && made && both == kHalf - 1 && Called(3) && made2 && !part && whole == kHalf - 1 && !g_dead.load(),
+        "empty items lever: ... of a block whose contents went from the guard, a new entry is put to them by the next list, and never to instances written since");
+  if (half || both != kHalf - 1 || part || whole != kHalf - 1) printf("   %llu %llu %llu %llu (%s)\n", eiskip::U(half), eiskip::U(both), eiskip::U(part), eiskip::U(whole), g_whyNot);
+  // a new list whose own chains are refused is reason enough, whatever the one in use is refused for
+  c_runFrames = 90, c_chainsZoom = c_chainsBlock = c_chainsOther = 0, eilever::g_moreNext = -1e9, eilever::g_refusedSince = -1;
+  eilever::g_more = false;
+  eilever::MoreAsked(3000);
+  const bool calm = !eilever::g_more;
+  c_runFrames = 90, c_sideFrames = 40, c_sideBlock = 40, g_sideDone = 2;
+  eilever::MoreAsked(3001);
+  Check(calm && eilever::g_more && g_list.load() && !g_dropReq.load(), "empty items lever: a new list that no call could be compared with, for what the recordings do not have, has every chain recorded again at once");
+  eilever::EndRecording();
+  // the way ahead grows with the time a check takes
+  g_checkTook = 9;
+  fly(3010, x);
+  const eilist::List* const l = g_next.load();
+  const bool far24 = l && std::abs(l->cams[0].path[0] - 250 * 24.5f) < 1;
+  g_checkTook = 0;
+  Check(far24, "empty items lever: a check that takes 9 s has a way ahead of 24 s to be through in");
+  SetCam(Key());
+  eolive::g_countWatch = count, eolive::g_chainsLast = last;
+  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear(), eilever::g_moreNext = -1e9, eilever::g_refusedSince = -1;
+  LvEnd();
+}
+// What is left out does not pay: no list, no recordings, no check, the guard follows the camera only; and back.
+void Account() {
+  LvBuild();
+  UpObjs({0});
+  LearnTypes();
+  eilever::Keys k;
+  k.on = k.flight = true;
+  const uint32_t count = eolive::g_countWatch;
+  eolive::g_countWatch = 0;
+  eilever::g_mem = Flying([](int) { return 100.0f; });
+  g_next = NewList(50), LvFrame(), Checked(), g_phase = kLvRun;
+  eilever::g_pay = eilever::Account{}, eilever::g_restWait = eilever::kQuietSec;
+  const auto window = [&](double t, uint64_t left, uint64_t lists, double sec) {  // 900 frames, the watch 0.12 ms a frame, 30 ms a list
+    eilever::g_pay = eilever::Account{}, eilever::Pays(k, t);
+    c_payFrames = 900, c_payLeft = 900 * left, c_payWatch = static_cast<uint64_t>(900 * 120 * g_tscUs), c_payCheck = static_cast<uint64_t>(lists * 30000 * g_tscUs), c_payLists = lists;
+    return eilever::Pays(k, t + sec);
+  };
+  const bool pays = window(100, 1400, 3, 25), early = window(200, 100, 3, 10), few = window(300, 100, 1, 25), stands = window(400, 162, 0, 61), poor = window(500, 162, 3, 25), none = window(600, 0, 0, 61);
+  k.split = true;
+  const bool half = window(700, 400, 3, 25);
+  k.split = false;
+  Check(pays && early && few && !stands && !poor && !none && half, "empty items lever: the account: 1,400 items a frame pay, 162 do not, and nothing is said before 3 lists or a minute");
+  const auto stand = [&](double t, double up, double x, double speed) {
+    eilever::Pos a{t - 1, {}}, b{t, {}};
+    a.p[0] = x, b.p[0] = x + speed, a.p[1] = b.p[1] = up;
+    eilever::g_pos = {a, b};
+  };
+  stand(1000, 100, 0, 200);
+  eilever::Rest(1000);
+  eiguard::Begin(eiguard::g_req.load());  // as the next frame does (empty_live.h FrameStep)
+  const uint64_t dcs = LvFrame() + LvFrame();
+  eoracle::Cam c;
+  Stream(9, At(9000, 5000, 4), 2, 4);
+  const bool quiet = !dcs && !g_list.load() && g_phase.load() == kLvWait && !eilever::g_mem && eilever::g_resting && !eolive::g_countOn.load() && !g_leverWantsRec.load() && eiguard::g_new.empty() && eiguard::g_marks.empty() && eiguard::CamNow(c) &&
+                     !memcmp(c.lodZero, Key().lodZero, 12) && eiguard::Broken().empty();
+  Check(quiet && !g_dead.load(), "empty items lever: quiet: no list, no recordings, nothing kept of DCS's blocks, and the camera is still known");
+  using eilever::Woken;
+  stand(1020, 5000, 0, 200);
+  const bool tooSoon = Woken(1020).empty();
+  stand(1031, 300, 9000, 230);
+  const bool same = Woken(1031).empty() && Woken(1119).empty();
+  const bool late = !Woken(1121).empty();
+  stand(1031, 700, 0, 200);
+  const bool height = !Woken(1031).empty();
+  stand(1031, 100, 21000, 200);
+  const bool place = !Woken(1031).empty();
+  stand(1031, 100, 0, 100);
+  const bool speed = !Woken(1031).empty();
+  Check(tooSoon && same && late && height && place && speed, "empty items lever: ... it comes back after 30 s when height, place or speed are others, else after 2 minutes");
+  double wait[5];
+  for (double& w : wait) w = eilever::g_restWait, eilever::g_resting = true, eilever::Wake(1200, "test");
+  const bool longer = wait[0] == 30 && wait[1] == 60 && wait[2] == 120 && wait[3] == 240 && wait[4] == 240 && !eilever::g_resting;
+  window(1300, 1400, 3, 25);
+  Check(longer && eilever::g_restWait == 30, "empty items lever: ... each time later, up to 4 minutes, until it pays again");
+  // the first strips of a check
+  g_running = false, g_checkT0 = __rdtsc();
+  const bool gentle = StripNow() == eiimg::kStripBytes;
+  g_checkT0 = __rdtsc() - static_cast<uint64_t>((kGentleSec + 1) * g_tscUs * 1e6);
+  const bool hurry = StripNow() == 2 * eiimg::kStripBytes;
+  g_leverRt = false, g_checkT0 = __rdtsc();
+  const bool measured = StripNow() == 2 * eiimg::kStripBytes;
+  g_leverRt = true;
+  Check(gentle && hurry && measured, "empty items lever: a first check reads back as little a frame as the later ones for 10 s, then twice that");
+  eiguard::g_lightReq = false, eiguard::Begin(kGen);
+  eolive::g_countWatch = count;
+  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_pay = eilever::Account{}, eilever::g_restWait = eilever::kQuietSec;
+  LvEnd();
+}
 // A place given back for a new block (eilist::Lower) keeps the reach it has in a list made anew with that block: neither more nor less.
 void LowerIsAnew() {
   uint32_t seed = 7;
@@ -2690,7 +2918,7 @@ void LowerIsAnew() {
       x.blk = At(static_cast<float>(rnd(6000)) - 1000, static_cast<float>(rnd(3000)) - 1500, 1 + rnd(128));
       auto w = Insts(0);
       for (int q = 0; q < 128; ++q) w[q * 8 + 3] = rnd(20) * 4 + 2;
-      x.w = std::make_shared<const std::vector<uint32_t>>(w), x.entry = x.entryW = x.instW = true, x.ver = 100 + j;
+      x.w = std::make_shared<const std::vector<uint32_t>>(w), x.entry = x.entryW = x.instW = true, x.ver = x.instVer = 100 + j;
       news[40 + j] = x;
       eilist::Lower(la, x.blk, w.data(), w.size());
     }
@@ -2729,7 +2957,7 @@ void FlightRound() {
   const bool ok = BirdBufs();
   Check(ok, "empty items guard: the birds' buffers for the test");
   if (ok) Birds();
-  Unprovable(), OutOfTime(), Moving(), LostBack(), WayAhead(), Streams(), LowerIsAnew(), DarkWord();
+  Unprovable(), OutOfTime(), Moving(), LostBack(), WayAhead(), Streams(), LongWay(), Account(), LowerIsAnew(), DarkWord();
   BirdFree();
 }
 

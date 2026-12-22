@@ -147,7 +147,35 @@ class SpecTest(Case):
         self.assertEqual(self.states(self.spec(f))['empty_list_after_restart'], 'FAIL')
 
 
+    def test_before_the_terrain_is_no_refusal(self):  # round 20261222-1504
+        f = good()
+        first = f['DcsQvCull.log'].splitlines()[0]
+        f['DcsQvCull.log'] = mod_line(0, LV + "not there yet: DCS's terrain is not loaded yet; looked for again every 5 s") + '\n' + f['DcsQvCull.log']
+        self.assertEqual(self.states(self.spec(f))['empty_not_refused'], 'PASS')
+        f['DcsQvCull.log'] = f['DcsQvCull.log'].replace(first, first + '\n' + mod_line(1, LV + 'not started: [Texture] StreamDedupe is off'))
+        self.assertEqual(self.states(self.spec(f))['empty_not_refused'], 'FAIL')
+
+    def test_list_after_restart_without_the_starts_event_and_with_the_ends(self):  # round 20261222-1504: on after the load, a mission event at the very end
+        f = good()
+        log = [x for x in f['DcsQvCull.log'].splitlines() if 'a mission event' not in x or x.startswith(mod_line(945, '').strip())]
+        f['DcsQvCull.log'] = '\n'.join(log + [mod_line(1085, LV + 'a mission event: the list goes, recordings again in 20 s')]) + '\n'
+        self.assertEqual(self.states(self.spec(f))['empty_list_after_restart'], 'PASS')
+        f['DcsQvCull.log'] = f['DcsQvCull.log'].replace('list 20 made', 'list 20 not made')
+        self.assertEqual(self.states(self.spec(f))['empty_list_after_restart'], 'FAIL')
+
+
 class ReaderTest(Case):
+    def test_quiet_and_back(self):
+        f = good()
+        f['DcsQvCull.log'] += '\n'.join([
+            mod_line(640, LV + 'quiet: 160 items left out a frame are worth 0.064 ms, the watch costs 0.120 and the checks 0.030 (900 frames, 3 lists in 25 s): asked again in 30 s if the scene is another, in 120 s at the latest'),
+            mod_line(700, LV + 'back after 60 s: another height (-900 m)'),
+            mod_line(760, LV + 'chains are refused for what the recordings did not have: recorded again beside the list (chains refused a frame: zoom 2.00, block 0.00, producer 0.00)')]) + '\n'
+        r = self.reader(f)
+        self.assertEqual((r['events']['quiet'], r['events']['back'], r['events']['rerecord']), (1, 1, 1))
+        self.assertEqual([x['phase'] for x in r['rests']], ['turn360', 'lowpass2'])
+        self.assertEqual(r['verdict'], 'PASS', r['why'])
+
     def test_pass_and_phases(self):
         r = self.reader(good())
         self.assertEqual(r['verdict'], 'PASS', r['why'])

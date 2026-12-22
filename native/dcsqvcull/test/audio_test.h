@@ -2108,7 +2108,26 @@ void StereoLayoutChange() {
   Check(ch01 > 0.01 && ch2 <= 1e-10 * ch01 && audio::g_cnt.passBlocks.load() >= 1,
         "audio layout change: a multichannel output before DCS pans again plays the tag's mark on channel 2 at least "
         "200 dB under the voice (the block passes through)");
-  W<uint32_t>(r.w.Renderer(), 0x2274, 2);
+  // The control thread refuses it, and takes that back when DCS's stereo blocks are rendered again.
+  const auto off = [] { return !audio::g_offText.empty() && (audio::StatusBitsNow() & qvstatus::kAudioOff); };
+  const auto three = [&] {
+    W<uint32_t>(r.w.Renderer(), 0x2274, 3);
+    reinterpret_cast<DrvP5>(r.im.base + kDrvP5)(r.w.wasapi, o3.data(), 480);
+    Tick();
+    return off();
+  };
+  const auto stereo = [&] {
+    W<uint32_t>(r.w.Renderer(), 0x2274, 2);
+    for (int i = 0; i < 3; ++i) {
+      SimFrame(r);
+      Block(r, a.data(), b.data(), 480);
+    }
+    Tick();
+    return off();
+  };
+  const bool said = three(), stays = three(), over = !stereo(), again = three(), over2 = !stereo();
+  Check(said && stays && over && again && over2,
+        "audio layout change: off while the output is not stereo, on again with its next stereo blocks, and so every time");
   RigDown(r);
 }
 

@@ -1,10 +1,8 @@
 #Requires -Version 7
 # Runs every script test of the repository that no build runs, each in its own pwsh / Python process, a few at a time:
-#   - scripts: test-check-written-keys, test-check-personal-data, test-quiet-lock, test-release-gates, test-keep-failed-tests, test-adapter-patch
-#     (needs the pinned external\cheeky checkout and says so when it is not here);
-#   - the tools: tools\release-matrix\tests, tools\live\readers, tools\rig, tools\abtest and tools\fgpace, every
-#     test_* / test-* file there. A folder that yields none fails the run; a test that cannot run offline is in $excluded
-#     with its reason.
+# every test-* / test_* file (.ps1, .py) git knows, wherever it lies, except those in $excluded, each with its reason. So
+# a new test is run from the day it is added. A signed build runs them once per commit (the preflight); a build without
+# -Sign never does.
 # No DCS, no GPU. It takes a shared hold of the quiet lane (scripts/quiet-lock.ps1): it waits while a flight or a timing
 # run holds the machine.
 #   pwsh -NoProfile -File scripts\test-scripts.ps1 [-Cached] [-Only <wildcard>]
@@ -15,26 +13,36 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'python.ps1')
 . (Join-Path $PSScriptRoot 'quiet-lock.ps1')
-# Tests that cannot pass in a clean checkout today. Each line is one to repair, then delete here.
+# Not run here. The ones that cannot pass in a clean checkout today are each one to repair, then delete here.
 $moved = 'reads its flight specs next to the readers; git has them under tools/live/rig/blocks, or not at all'
+$live = 'needs the live folder with its templates or rounds (artifacts, outside git)'
 $excluded = [ordered]@{
+    'scripts/test-cache.ps1' = 'a library, no test'
+    'scripts/test-scripts.ps1' = 'this script'
+    'scripts/test-release.ps1' = 'the release test, a step of its own'
+    'scripts/test-combined-gpu.ps1' = 'uses the GPU'
+    'scripts/test-loader.ps1' = 'builds and runs the native loader tests'
+    'scripts/test-helmet-view.ps1' = 'needs the patched external sources and a compiler'
+    'native/dcsqvcull/tools/test_patch_check.py' = 'needs one of DCS''s DLLs'
     'tools/rig/test_runner_vram.ps1' = 'tests a runner kept outside git (artifacts\motion-study)'
     'tools/fgpace/test_callreplay_min_frames.py' = 'needs callreplay.exe built against the OFXR fork (argument 1)'
     'tools/fgpace/test_callreplay_own_wait.py' = 'needs callreplay.exe built against the OFXR fork (argument 1)'
-    'tools/live/readers/test_readout_logcheck.py' = 'specs/prep-q34-census.json calls itself prep_q34_census (1 of its 27 tests fails)'
+    'tools/vram/test_vramhog.ps1' = 'needs vramhog.exe and the GPU'
+    'tools/live/rig/test-background.ps1' = 'mutes a program in Windows'' sound mixer and opens a second desktop: by hand'
+    'tools/live/rig/flights/test-night-1215.ps1' = 'plays whole nights in real time, a quarter of an hour: by hand after a change to its script'
+    'tools/live/rig/flights/test-night-1221.ps1' = 'its queue needs the night-lib.ps1 the rig flies with; git''s is older: tools\live\sync-from-artifacts.ps1 brings it, then delete this line'
+    'tools/live/rig/flights/archive/test_preflight_cum2.ps1' = 'archived with its flight'
 }
 foreach ($name in 'a2v2', 'gen_cheekyini', 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'readout_water', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }
-$folders = @('tools/release-matrix/tests', 'tools/live/readers', 'tools/rig', 'tools/abtest', 'tools/fgpace')
-$tests = @('test-check-written-keys.ps1', 'test-check-personal-data.ps1', 'test-quiet-lock.ps1', 'test-release-gates.ps1', 'test-keep-failed-tests.ps1', 'test-adapter-patch.py' | ForEach-Object { "scripts/$_" })
-foreach ($folder in $folders) {
-    $here = @(Get-ChildItem -LiteralPath (Join-Path $root $folder) -File | Where-Object { $_.Name -match '^test[-_].*\.(py|ps1)$' } | ForEach-Object { "$folder/$($_.Name)" } | Sort-Object)
-    if (-not $here.Count) { Write-Host "FAILED: no test found in $folder"; exit 1 }
-    $tests += $here
+foreach ($name in 'test-d3d12core', 'flights/test-emptyitems', 'flights/test-emptyskip', 'flights/test-scope', 'flights/test-smoke', 'flights/test-watchdog-action') { $excluded["tools/live/rig/$name.ps1"] = $live }
+$arguments = @{
+    'tools/live/rig/flights/test-clickfly-passthrough.ps1' = @('-GoFgdiag', (Join-Path $root 'tools/live/rig/go-fgdiag.ps1'))
+    'tools/symbols/test_symbols.py' = @('--no-dcs')
 }
-foreach ($name in $excluded.Keys) {
-    if ($name -notin $tests) { Write-Host "FAILED: `$excluded names $name, which is not there"; exit 1 }
-    Write-Host "not run: $name ($($excluded[$name]))"
-}
+$tests = @(& git -C $root ls-files --cached --others --exclude-standard | Where-Object { $_ -match '(^|/)test[-_][^/]*\.(py|ps1)$' -and (Test-Path -LiteralPath (Join-Path $root $_)) } | Sort-Object -Unique)
+if (-not $tests.Count) { Write-Host 'FAILED: git names no test here'; exit 1 }
+foreach ($name in @($excluded.Keys) + @($arguments.Keys)) { if ($name -notin $tests) { Write-Host "FAILED: $name is named in this script, but is not there"; exit 1 } }
+foreach ($name in $excluded.Keys) { Write-Host "not run: $name ($($excluded[$name]))" }
 $tests = @($tests | Where-Object { -not $excluded.Contains($_) -and (-not $Only -or $_ -like $Only) })
 if (-not $tests.Count) { Write-Host "FAILED: no test matches '$Only'"; exit 1 }
 
@@ -55,6 +63,7 @@ try { $results = @(foreach ($group in @{ Tests = $alone; Jobs = 1 }, @{ Tests = 
     $command = if ($test -like '*.py') { @($using:python) + @('-I', $path) } else { @('pwsh', '-NoProfile', '-File', $path) }
     # A reader test that runs this repository's other tools is told which checkout (its default is a fixed folder).
     if ((Get-Content -LiteralPath $path -Raw).Contains("'--repo'")) { $command += @('--repo', $using:root) }
+    $more = ($using:arguments)[$test]; if ($more) { $command += $more }
     $output = @(& $command[0] @($command | Select-Object -Skip 1) 2>&1 | ForEach-Object { "$_" })
     $result = [pscustomobject]@{ Name = $test; Exit = $LASTEXITCODE; Seconds = $clock.Elapsed.TotalSeconds; Output = $output }
     Write-Host ('{0} {1} ({2:0.0} s)' -f $(if ($result.Exit -eq 0) { 'ok    ' } else { 'FAILED' }), $test, $result.Seconds)

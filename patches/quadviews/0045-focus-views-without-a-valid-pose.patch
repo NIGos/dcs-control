@@ -1,0 +1,33 @@
+Focus views without a valid view pose: filled, not left as they were.
+
+xrLocateViews for four views, on 0044. When the runtime answers success with neither the position nor the orientation
+valid (tracking lost), upstream skipped the block that fills the two focus views and still returned four views: the
+application read whatever its buffer held. They now get their eye's pose as the runtime gave it and the fixed focus
+area, recorded for this display time as every other frame's (the quirk for DCS World). A frame with a valid pose takes
+the same path as before. Test: tests/quadviews-locate.
+diff --git a/openxr-api-layer/layer.cpp b/openxr-api-layer/layer.cpp
+--- a/openxr-api-layer/layer.cpp
++++ b/openxr-api-layer/layer.cpp
+@@ -1357,6 +1357,22 @@
+                                                            views[xr::QuadView::FocusRight].fov));
+                                         TraceLoggingWriteStop(local, "xrLocateViews_StoreFovForQuirk");
+                                     }
++                                } else {
++                                    // DCSVR (0045): success without a valid view pose (tracking lost). The focus views
++                                    // are filled here too, never left as the caller's buffer held them: their eye's pose
++                                    // as the runtime gave it and the fixed focus area.
++                                    for (uint32_t i = xr::StereoView::Count; i < xr::QuadView::Count; i++) {
++                                        views[i].pose = views[i - xr::StereoView::Count].pose;
++                                        views[i].fov = m_cachedEyeFov[i];
++                                    }
++                                    // The same quirk for DCS World as above: this frame's focus FOV for xrEndFrame().
++                                    if (m_needFocusFovCorrectionQuirk) {
++                                        std::unique_lock lock(m_focusFovMutex);
++                                        m_focusFovForDisplayTime.insert_or_assign(
++                                            viewLocateInfo->displayTime,
++                                            std::make_pair(views[xr::QuadView::FocusLeft].fov,
++                                                           views[xr::QuadView::FocusRight].fov));
++                                    }
+                                 }
+                             }
+                         } else {

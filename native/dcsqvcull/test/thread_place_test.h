@@ -107,7 +107,7 @@ void Live() {
   Describe(reinterpret_cast<void*>(&GetTickCount64), where, sizeof(where));
   Check(_strnicmp(where, "kernel32.dll+0x", 15) == 0, "threads: start address described as module+RVA");
   if (n < 4 || Popcount(proc) < 8) {
-    printf("     (threads: fewer than 8 logical processors: placement round trip skipped)\n");
+    QvSkip("threads: fewer than 8 logical processors: placement round trip\n");
     return;
   }
 

@@ -189,6 +189,9 @@ void dcs_release_idle_views(const void* created) noexcept {
     // previous mission's targets and depth buffers (each keeps its resource alive).
     dcs_flush_composite_views();
     dcs_flush_transport_depth_views();
+    // So may the crop-motion passes (their pools hold 16 each). A view in use makes its pass again; work on the GPU keeps its own.
+    release_crop_motion11();
+    release_crop_motion12();
     struct Idle { const void* handle; double idle_s; std::uint64_t evaluations; };
     std::vector<Idle> idle;
     {

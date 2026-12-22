@@ -108,7 +108,7 @@ RunOut Sequence(bool rec, uint32_t seed) {
       const BeginView bv = BeginViewOf(pass, g_mask.load());
       s.label = *bv.label, s.ssao = bv.ssao, s.heat = bv.heat;
       if (bv.heat) {  // as OnBoundaryBody: a watched heat pass
-        HeatFrame(ptiming::g_execFrame.load());
+        HeatFrame(HeatFrameId());
         ++g_heatSeen;
         if (!idle) g_heatAllIdle = false;
       }

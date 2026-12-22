@@ -52,6 +52,14 @@ try {
   $r = Invoke-Checker $ok
   Check 'all declared: exit 0' ($r.Code -eq 0)
   Check 'all declared: tables and writes are not reads' ($r.Text -notmatch 'OldKey|Saved')
+  # 1b. A key written into another section than the reader names; a key whose reader gets the section as a variable.
+  $r = Invoke-Checker (New-Fixture 'wrongSection' @("Model`tWritten", "Engine`tWritten") @("Model`tTuning`ttuning (fixture)", "Model`tElsewhere`tdev (fixture)", "Diag`t*`tmeasure only (fixture)") $src)
+  Check 'wrong section: exit 1' ($r.Code -eq 1)
+  Check 'wrong section: named' ($r.Text -match '\[Engine\] Written is written by ConfigurationWriters.cs but never read')
+  $color = @{ 'main/config_load.inc' = $load; 'other.h' = $other; 'color_grade.h' = 'float Tint(const wchar_t* sec, const wchar_t* ini) { return Num(ini, sec, L"Tint"); }' }
+  $only = @("Model`tTuning`ttuning (fixture)", "Model`tElsewhere`tdev (fixture)", "Diag`t*`tmeasure only (fixture)")
+  Check 'section as a variable, listed: passes' ((Invoke-Checker (New-Fixture 'sectionVariable' @("Model`tWritten", "ColorFix`tTint") $only $color)).Code -eq 0)
+  Check 'section as a variable, not listed: exit 1' ((Invoke-Checker (New-Fixture 'sectionUnlisted' @("Model`tWritten", "Engine`tTint") $only $color)).Code -eq 1)
   # 2. A key read outside config_load.inc (src/**) and not declared: a problem.
   $r = Invoke-Checker (New-Fixture 'elsewhere' @("Model`tWritten") @("Model`tTuning`ttuning (fixture)", "Diag`t*`tmeasure only (fixture)") $src)
   Check 'key read outside config_load.inc: exit 1' ($r.Code -eq 1)

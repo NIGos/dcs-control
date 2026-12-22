@@ -1,0 +1,75 @@
+An empty slot does not start the count of refused frames over (DCS Control, 2026-12-22).
+
+0263 ends generation after 120 submissions refused in a row for their contents. After a refusal the pipelined presenter
+drops its last frame, so a slot with nothing new goes down without a layer, and the runtime takes that. Such a slot set
+the count back to 0: with one of them in every 120 slots a runtime that takes no image at all never ended generation, and
+the headset stayed black. A submission without a layer now neither counts nor starts the count over; one with layers that
+is taken starts it over as before. Not covered: a runtime that refuses the real frames alone and takes the generated ones.
+
+Tests: xrfg_latency_control_tests, every frame refused with every tenth slot empty; fails without the change.
+
+diff --git a/include/xrfg/latency_control.hpp b/include/xrfg/latency_control.hpp
+index cd6bcb5..c3f8784 100644
+--- a/include/xrfg/latency_control.hpp
++++ b/include/xrfg/latency_control.hpp
+@@ -2940,10 +2940,13 @@ struct ReleaseOffsetGuard {
+ struct RefusedSubmissions {
+     static constexpr std::uint32_t kMostInARow = 120;
+     std::uint32_t in_a_row{};
+-    // One submission's end: true when the presenter goes on.
+-    [[nodiscard]] constexpr bool goes_on(bool succeeded, bool content_refused) noexcept {
++    // One submission's end: true when the presenter goes on. DCS Control
++    // (0265): one without a layer (a slot left empty after a refusal) says
++    // nothing about what the runtime takes: it neither counts nor starts the
++    // count over.
++    [[nodiscard]] constexpr bool goes_on(bool succeeded, bool content_refused, bool with_layers = true) noexcept {
+         if (succeeded) {
+-            in_a_row = 0;
++            if (with_layers) in_a_row = 0;
+             return true;
+         }
+         if (!content_refused || in_a_row >= kMostInARow) return false;
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 62d2f03..b9ce9bc 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -16263,7 +16263,8 @@ void continuous_presenter_main(
+         const bool submitted_late = slot_timed &&
+             xrfg::latency::submission_late(wait_to_submit);
+         // DCS Control (0263): a refused frame is not the end of the presenter.
+-        const bool goes_on = refused.goes_on(XR_SUCCEEDED(end_result), content_refused(end_result));
++        const bool goes_on = refused.goes_on(
++            XR_SUCCEEDED(end_result), content_refused(end_result), submitted_layer_count != 0U); // 0265
+         xrfg::latency::LateSkipStep skip_step{};
+         const bool skip_controlled = state->late_frame_skip_enabled &&
+             !state->dispatch->steamvr_runtime;
+diff --git a/tests/latency_control_tests.cpp b/tests/latency_control_tests.cpp
+index 676ea03..5b0d351 100644
+--- a/tests/latency_control_tests.cpp
++++ b/tests/latency_control_tests.cpp
+@@ -5602,6 +5602,25 @@ void refused_submissions_tests() {
+         require(refused.goes_on(false, true), "refused in a row, still under the limit (0263)");
+     }
+     require(!refused.goes_on(false, true), "a runtime that takes nothing ends the presenter (0263)");
++    // DCS Control (0265): the same with every tenth slot left empty, which
++    // the runtime takes: those neither count nor start the count over.
++    RefusedSubmissions gaps;
++    std::uint32_t refusals = 0;
++    bool ended = false;
++    for (std::uint32_t slot = 1; slot <= 1000U && !ended; ++slot) {
++        if (slot % 10U == 0U) {
++            require(gaps.goes_on(true, false, false), "an empty slot goes on (0265)");
++        } else {
++            ended = !gaps.goes_on(false, true);
++            ++refusals;
++        }
++    }
++    require(ended && refusals == RefusedSubmissions::kMostInARow + 1U,
++        "every frame refused, some slots empty: the presenter ends all the same (0265)");
++    gaps = {};
++    static_cast<void>(gaps.goes_on(false, true));
++    require(gaps.goes_on(true, false, true) && gaps.in_a_row == 0U,
++        "a frame with layers taken starts the count over (0265)");
+ }
+ 
+ // DCS Control (0237): ReleaseOffsetUnfit.

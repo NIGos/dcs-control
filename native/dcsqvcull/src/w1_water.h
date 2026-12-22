@@ -428,6 +428,7 @@ enum Reason : uint8_t { kRsNone = 0, kRsUnknownDraw = 1, kRsHookTaken = 2, kRsPa
 struct FrameRec {
   uint64_t frame = 0;
   bool used = false;
+  bool noProof = false;  // recorded before the proofs were last cleared: a dry view of it proves nothing any more
   uint8_t state[kViews] = {};
   uint8_t reason[kViews] = {};
   uint8_t plan[kViews] = {};  // verify: what mode 1 would have done (ViewPlan)
@@ -785,6 +786,7 @@ std::atomic<uint64_t> g_cUncov[kViews], g_cRescued[kViews], g_cNoCam{0}, g_cProo
 bool g_noCamLogged = false;
 void ClearProofs() {
   for (Proofs& p : g_proofs) p.Clear();
+  for (FrameRec& f : g_ring) f.noProof = true;  // not read back yet
 }
 // What a view read back tells the guard: dry (its camera of that frame becomes a proof) only from counts mode 3 has.
 inline bool DryProof(uint8_t state, uint8_t plan, uint8_t reason, bool testOn, bool gtOn, uint64_t test, uint64_t real) {
@@ -1002,7 +1004,7 @@ void Poll() {
       const uint8_t s = f.state[v];
       if (!s) continue;
       const uint64_t test = oR[v] + oS[v], real = gR[v] + gS[v];
-      if (NoSubmit(g_rMode) && f.cam[v].ok &&
+      if (NoSubmit(g_rMode) && !f.noProof && f.cam[v].ok &&
           DryProof(s, f.plan[v], f.reason[v], f.testOn[v], f.gtOn[v], test, real)) {
         g_proofs[v].Add(f.frame, f.cam[v]);
         g_cProofs.fetch_add(1, std::memory_order_relaxed);
@@ -1084,7 +1086,7 @@ void NewFrame(uint64_t frame) {
   g_gate.BeginFrame();
   g_cur = (g_cur + 1) % kRing;
   FrameRec& f = g_ring[g_cur];
-  f.used = true, f.frame = frame;
+  f.used = true, f.noProof = false, f.frame = frame;
   memset(f.state, 0, sizeof(f.state)), memset(f.reason, 0, sizeof(f.reason)), memset(f.plan, 0, sizeof(f.plan));
   memset(f.testOn, 0, sizeof(f.testOn)), memset(f.gtOn, 0, sizeof(f.gtOn));
   // Modes 3 / 4: this frame's cameras (the collect hook ran just before the frame's first pass) and the proofs young

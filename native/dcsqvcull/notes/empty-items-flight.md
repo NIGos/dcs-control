@@ -2,15 +2,17 @@
 
 Branch `dev/empty-items-flight` (from `integ/levers-079`). Status: built and tested on WARP/CPU only, **default off**.
 Flown three times: 20261222-0325 (no list ever used, §9), 20261222-0638 (AI aircraft, camera in F11: lists used, most chains refused at speed) and
-20261222-0927 (cockpit: no list at all). Causes of the last two and the changes: §10. Those changes are not flown.
+20261222-0927 (cockpit: no list at all). Causes of the last two and the changes: §10. The rounds since: §11 to §13; the changes of §13 are not flown.
 The question: make `EmptyItemSkip` (notes/empty-items.md) useful in real flight, on any map, aircraft or view, with the same guarantee —
 the image is identical, and the lever turns itself off at the first difference.
 
 All numbers below come from the parked/taxi recordings already on disk. They are offline proofs on the CPU, with no DCS and no GPU:
-- rounds 20261216-2201: Caucasus, 32 recordings; sessions 220630 and 220807;
+- rounds 20261216-2201: 32 recordings; sessions 220630 and 220807;
 - 20261217-0219: 022333 parked, 022420 turning;
 - 20261217-1316;
 - 20261221-1400: DCS 2.9.34.
+
+All of them were flown with `heavy_germany_f4.miz`, so on the **Germany** map (corrected 2026-12-22; this list said Caucasus). No other map was ever recorded offline; what Senaki gives is in §13.
 
 The tool is `tools/empty_items/empty_items_flight.cpp`, target `EmptyItemsFlight`, built only on request. Its outputs are
 `artifacts/native/eif/study.jsonl` and `path.jsonl`. The tool reproduces the old note's numbers: 25 m gives 2,435 items, 250 m gives 2,100.
@@ -416,3 +418,43 @@ The first such series found 97 of 384 failing: the pace counted the time Windows
 **A fault of the judge's thread** (code review, same day) ended DCS: it was the one thread of the lever that did not run under `exit_guard.h`. Now it ends that thread only: `KILLED: the thread that judges DCS's new
 blocks died`, nothing is left out from then on, and the guard's and the judge's locks are given back (a fault skips the destructors, and DCS's render thread takes the guard's lock at each upload).
 The same when the engine's worker dies (`KILLED: the engine's worker thread died`): the lever stayed on before, while the log said all was off.
+
+## 13. The long route (round 20261222-1504, Senaki) and what was changed (2026-12-22)
+
+AI F-16, camera in F11, 25 minutes, 170 lists: 6,932 checks, 0 differences. But from the first height on nothing was left out for the rest of the flight, and before that 49 to 162 items a frame.
+
+**Why nothing was left out.** Not the distance from the recordings' origin: a list along the way is proven around the origin of the moment it is made, whatever the recordings' was. The `origin` and `cell`
+refusals in the `run` lines are those of list 54, which stayed in use while the aircraft flew away from it, because 173 newer lists were "compared in no call". Those were refused for `block` (3,416 lines), `zoom` (1,304),
+no blocks (587), origin (44), cell (24):
+
+| cause | change |
+|---|---|
+| The guard keeps the contents of 24,576 written blocks. Full at 15:18:40, after 13 minutes; every block written from then on was unknown for good (`no_room` 0 to 78,844) | The lever takes the contents over at each list (`TakeNews`) and the guard lets them go once the lists in use have judged them (`Release`). What was written of a block stays noted. The lever holds each block once, at most the whole table: 72,234 blocks, 290 MB; a recorded content goes when DCS overwrites it |
+| Only refusals of the list in use asked for new recordings | Those of the new list, counted in its check, ask as well, at once (`the new list's own chains are refused`) |
+| New recordings replaced the old ones whole. High up the near cascades have no blocks and are not recorded; coming down they were refused for `zoom` | Up to 8 chains of earlier recordings go on for zooms the new ones do not have (`kept of those before: zooms= blocks=`) |
+| `blocks=65536/65536 cut=6698`: only the nearest 65,536 blocks are recorded, those the chain lists first. The rest is unknown: a chain that lists one is DCS's, so it is safe | A block an earlier recording had, and DCS has not written to since, stays known |
+| Standing after the restart, five recordings were never made into a list: the next list waited for the camera to move | New recordings have a list made at once |
+| At 30 frames a second a check takes 9 to 11 s, the way ahead was 15 s, and the next list is due at half of it: gaps (`cell`) in take-off and the first low pass | The way ahead is at least 2.5 times the last check + 2 s (60 s and 8 km at most) |
+
+Sound because all of it is under one watch, which ends at any write into the tables. A block's instances carry the number of their last write; a new entry alone is put to the contents of that number, and
+contents of an earlier write are never used. Kept chains bring their camera and other producers only, never blocks.
+
+**The account.** On that route the lever cost more than it brought: 162 items are worth 0.065 ms (0.38 to 0.43 us an item, `split` lines of round 20261222-1436; 0.4 is used), the watch 0.12 to 0.18 ms, a check 26 to 35 ms.
+Now, over at least 3 lists and 20 s, or 60 s without lists: when the items left out are worth less than watch and checks together, it goes quiet. No list, no recordings, no checks; the guard follows the two camera constants only.
+It tries again after 30 s (then 60, 120, 240) if the height is another by 500 m, the place by 20 km or the speed by 60 m/s, and without that after four times as long. A window that pays sets it back to 30 s.
+Lines: `quiet: N items left out a frame are worth ...` and `back after N s: why`. What the rest itself costs a frame is not measured. In the measurement with `EmptyItemSkipSplit=1` the items count twice (half the frames are DCS's).
+
+**Why Senaki gives so little.** All earlier numbers are from Germany. In taxi all 8 chains with blocks were in order and no block was unknown to the lists (`not_whole=0`; the `own` line's counter of that name counts the first of a block's two
+writes), so it is neither F11, nor the near cascades, nor unknown blocks. The proof itself calls only 21 to 27 places empty (95 to 101 high up), in Germany 465 to 511. The same 20 places come back in each call: G-buffer 20 of 315 to 378 items
+(Germany 283 to 314 of 900), a cascade 20 of 98 to 100 (232 of 357). Whether the 213 to 843 items refused for `place` are empty at all cannot be told from these logs, so nothing was changed in the proof.
+Two new outputs tell it: for each set of recordings `of the recorded draws N, without an instance E, of those proven P, not proven for blocks= cpu_objects= ground= children= another_chain=`, and `not_listed= not_proven= too_far=` in the `own` line.
+If E is small, there is nothing to win on that map. If E is large, the largest of the five says where a sharper proof would pay; `ground` and `cpu_objects` count a type with all its levels, wherever it stands.
+
+**The first check.** One strip of 2 MB a frame like the later ones, for its first 10 s, then two (the 45 s limit stands; at 30 frames a second it would not be through otherwise). At most one texture over 8 MB is made in a frame, and
+no copies are put into the frame that made them. Not measured on a GPU yet.
+
+**Also:** `writes_seen=` was always 0 in flight. Before a mission is loaded the lever says `not there yet` once and looks every 5 s, not `not started` and 60 s. Open: single steps of 12.9 and 14.4 ms at 15:19:02 and 15:19:25 while
+recordings were made, inside the copy commands of one fetch; the log cannot say whether the driver or a preempted thread, and fewer recordings make them rarer, not impossible.
+
+**Tests.** `LongWay`: 120 km, 60 origins, 34,000 written blocks, four new sets of recordings, three of them without the zoom flown with, one of those with a chain nothing can be proven from; items are left out in every frame. `Account`: the account, quiet, back.
+Each fails when its change is taken out: room, kept zoom, recordings while standing, the new list's refusals, and the number of a block's last write.

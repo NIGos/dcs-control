@@ -1,0 +1,333 @@
+Generated frames are drawn into images in RENDER_TARGET on every adapter but NVIDIA's (DCS Control, 2026-12-22).
+
+Under a synthesis queue of its own the layer's private images rest in COMMON, and D3D12 does not promote an ordinary
+texture from there to RENDER_TARGET. The draws into them were left without a barrier because the pair cost about a third
+of the frame rate on NVIDIA, whose driver does without it, and because that queue was to be NVIDIA's only. It never was:
+AMD users have it too. The pair COMMON -> RENDER_TARGET -> COMMON now stands around the draws of the FidelityFX pair
+(with the HUD symbology put back), of the repeated capture and of the DLSS-vector pair, the current output included where
+it is drawn. Not on an NVIDIA adapter, nor on one that cannot be told, where nothing changes, and not where the images
+rest in RENDER_TARGET. Its cost on AMD is not measured.
+
+Tests: xrfg_flow_input_tests on WARP with the D3D12 debug layer: every one of those pairs into images in COMMON, two
+generated frames each; the debug layer reports the draw without the change (id 538).
+
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index 25d9ce8..ac0b985 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -866,6 +866,17 @@ struct D3D12PairSlots {
+     std::optional<float> current_fraction;
+ };
+ 
++// DCS Control (0266): whether the synthetic outputs are moved from COMMON,
++// where the private images rest under a synthesis queue, to RENDER_TARGET
++// around the draws into them. D3D12 asks for it; NVIDIA's driver does without
++// and the pair costs it dearly (see the note in d3d12_frame_synthesizer.cpp),
++// so nothing changes there, nor with an adapter that cannot be told (0).
++inline constexpr std::uint32_t kNvidiaVendorId = 0x10DEU;
++[[nodiscard]] constexpr bool synthetic_draws_need_barriers(
++    D3D12_RESOURCE_STATES release_state, std::uint32_t vendor_id) noexcept {
++    return release_state == D3D12_RESOURCE_STATE_COMMON && vendor_id != 0U && vendor_id != kNvidiaVendorId;
++}
++
+ // DCS Control (0057): 0038's D3D12OpticalFlowChain (`[ofxr]
+ // parallel_eye_synthesis=2`, the eyes' optical-flow jobs in one order) is
+ // gone with that level.
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 5128efd..061560b 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -368,6 +368,20 @@ constexpr D3D12_RESOURCE_STATES kShaderReadState =
+            expected_luid.LowPart == actual_luid.LowPart;
+ }
+ 
++// DCS Control (0266): the vendor of the device's adapter, 0 when it cannot be
++// told.
++[[nodiscard]] UINT adapter_vendor(ID3D12Device* device) noexcept {
++    ComPtr<IDXGIFactory4> factory;
++    ComPtr<IDXGIAdapter1> adapter;
++    DXGI_ADAPTER_DESC1 description{};
++    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf()))) ||
++        FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(adapter.GetAddressOf()))) ||
++        FAILED(adapter->GetDesc1(&description))) {
++        return 0;
++    }
++    return description.VendorId;
++}
++
+ [[nodiscard]] bool copy_compatible(
+     const D3D12_RESOURCE_DESC& left,
+     const D3D12_RESOURCE_DESC& right) noexcept {
+@@ -1920,6 +1934,7 @@ struct D3D12FrameSynthesizer::Impl {
+     D3D12_RESOURCE_DESC image_description{};
+     DXGI_FORMAT view_format{DXGI_FORMAT_UNKNOWN};
+     D3D12_RESOURCE_STATES release_state{};
++    bool barrier_synthetic_draws{}; // DCS Control (0266): synthetic_draws_need_barriers
+     UINT descriptor_increment{};
+     UINT rtv_increment{};
+     UINT packed_width{};
+@@ -8934,6 +8949,8 @@ struct D3D12FrameSynthesizer::Impl {
+         image_description = description;
+         view_format = input_view_format;
+         release_state = input_release_state;
++        barrier_synthetic_draws = release_state == D3D12_RESOURCE_STATE_COMMON && // DCS Control (0266)
++            synthetic_draws_need_barriers(release_state, adapter_vendor(device.Get()));
+         backend = input_backend;
+         nvidia_options = input_nvidia_options;
+         // Timing is no longer NVIDIA only: the span marks below are written by
+@@ -9689,15 +9706,42 @@ struct D3D12FrameSynthesizer::Impl {
+     // against the other queue that gives back the overlap the private queue
+     // exists to win.
+     //
+-    // So the draws are left as they are. This is undefined behaviour that
+-    // NVIDIA tolerates, and the whole dedicated-queue path is NVIDIA-only by
+-    // decision, but it is undefined behaviour and it is written down here
+-    // rather than discovered again. The way out is not a cheaper barrier: it
++    // So on NVIDIA the draws are left as they are. This is undefined behaviour
++    // that NVIDIA tolerates, but it is undefined behaviour and it is written
++    // down here rather than discovered again. DCS Control (0266): the
++    // dedicated queue is made on every adapter, so on any other than NVIDIA's
++    // the draws get the pair (synthetic_draw_barriers), whatever it costs
++    // there: that is not measured. The way out is not a cheaper barrier: it
+     // is to stop writing runtime-owned images from the private queue at all,
+     // compositing into layer-owned intermediates that can carry
+     // ALLOW_SIMULTANEOUS_ACCESS and copying across on the application's
+     // queue - which is what the D3D11 interop path already does.
+ 
++    // DCS Control (0266): the images a pair draws into, from COMMON to
++    // RENDER_TARGET before its draws (`begin`) and back after the last of
++    // them. `current_drawn`: with the current output among them
++    // (current_output_fraction). An image open to several queues at once is
++    // promoted by itself. Nothing recorded on NVIDIA.
++    void synthetic_draw_barriers(ID3D12GraphicsCommandList* list, std::uint32_t synthetic_destination_index,
++        bool begin, bool current_drawn) const noexcept {
++        if (!barrier_synthetic_draws) return;
++        std::array<D3D12_RESOURCE_BARRIER, 3> barriers{};
++        UINT count = 0;
++        const auto add = [&](ID3D12Resource* image) {
++            if (image == nullptr ||
++                (image->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0) {
++                return;
++            }
++            barriers[count++] = begin
++                ? transition_barrier(image, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET)
++                : transition_barrier(image, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
++        };
++        add(synthetic_destinations[synthetic_destination_index].resource.Get());
++        if (extra_synthetic_destination) add(synthetic_destinations[*extra_synthetic_destination].resource.Get());
++        if (current_drawn) add(current_destinations[current_output_destination].resource.Get());
++        if (count != 0) list->ResourceBarrier(count, barriers.data());
++    }
++
+     [[nodiscard]] bool valid_game_motion_pair(
+         const RollingSource& previous_source,
+         const RollingSource& current_source) const noexcept {
+@@ -9872,6 +9916,8 @@ struct D3D12FrameSynthesizer::Impl {
+         const auto rtv_start = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+         // DCS VR Control (0008): each target view's visibility mask.
+         const auto view_masks = write_view_masks(slot, target_views);
++        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, true,
++            current_output_fraction.has_value()); // 0266
+         for (UINT output = 0; output < synthetic_output_count(); ++output) {
+             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
+                 packed_synthesis_fraction(synthetic_output_fraction(output));
+@@ -9932,6 +9978,8 @@ struct D3D12FrameSynthesizer::Impl {
+             }
+         }
+ 
++        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, false,
++            current_output_fraction.has_value()); // 0266
+         std::array<D3D12_RESOURCE_BARRIER, 5> after{};
+         UINT after_count = 0;
+         // DCS Control (0210): with the current output drawn above, no copy:
+@@ -11064,6 +11112,8 @@ struct D3D12FrameSynthesizer::Impl {
+             rtv_heap->GetCPUDescriptorHandleForHeapStart();
+         // DCS VR Control (0008): each target view's visibility mask.
+         const auto view_masks = write_view_masks(slot, target_views);
++        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, true,
++            current_output_fraction.has_value()); // 0266
+         for (UINT output = 0; output < synthetic_output_count(); ++output) {
+             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
+                 packed_synthesis_fraction(synthetic_output_fraction(output));
+@@ -11107,6 +11157,8 @@ struct D3D12FrameSynthesizer::Impl {
+         // DCS Control (0049): the nearest frame's HUD symbology back.
+         record_hud_readd(slot.command_list.Get(), slot, previous_source, current_source, target_views,
+             synthetic_destination_index);
++        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, false,
++            current_output_fraction.has_value()); // 0266
+ 
+         finish_cockpit_mask(slot.command_list.Get()); // DCS Control (0031)
+         const std::array<D3D12_RESOURCE_BARRIER, 2> before_current_copy{
+@@ -11336,6 +11388,7 @@ struct D3D12FrameSynthesizer::Impl {
+             rtv_heap->GetCPUDescriptorHandleForHeapStart();
+         // DCS VR Control (0008): each target view's visibility mask.
+         const auto view_masks = write_view_masks(slot, target_views);
++        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, true, false); // 0266
+         for (UINT output = 0; output < synthetic_output_count(); ++output) {
+             parameters.synthesis_flags = (parameters.synthesis_flags & kSynthesisKeptBits) |
+                 packed_synthesis_fraction(synthetic_output_fraction(output));
+@@ -11391,6 +11444,7 @@ struct D3D12FrameSynthesizer::Impl {
+             }
+         }
+ 
++        synthetic_draw_barriers(slot.command_list.Get(), synthetic_destination_index, false, false); // 0266
+         const D3D12_RESOURCE_BARRIER after_synthesis = transition_barrier(
+             source,
+             kShaderReadState,
+diff --git a/tests/flow_input_tests.cpp b/tests/flow_input_tests.cpp
+index 96e7d74..1dce5e2 100644
+--- a/tests/flow_input_tests.cpp
++++ b/tests/flow_input_tests.cpp
+@@ -359,6 +359,144 @@ int run_fg_files(const char* list_path) {
+     return 0;
+ }
+ 
++// DCS Control (0266): a FidelityFX synthesizer on a queue of its own over
++// three sources, its images resting in `rest`; every step checked by the
++// debug layer when `finish` is called.
++struct FidelityFxRun {
++    static constexpr UINT kSize = 256;
++    D3D12WarpFixture fixture;
++    std::array<ComPtr<ID3D12Resource>, 3> sources;
++    std::array<ComPtr<ID3D12Resource>, 2> currents;
++    std::array<ComPtr<ID3D12Resource>, 2> synthetics;
++    ComPtr<ID3D12CommandQueue> queue;
++    std::shared_ptr<xrfg::D3D12SwapchainHistory> history = std::make_shared<xrfg::D3D12SwapchainHistory>();
++    xrfg::D3D12FrameSynthesizer synthesizer;
++    ReprojectionViews views = make_reprojection_views();
++    xrfg::D3D12HistoryCaptureTicket last{};
++    std::uint32_t frame{};
++    D3D12_RESOURCE_STATES rest;
++
++    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest) : rest(input_rest) {
++        const D3D12_COMMAND_QUEUE_DESC description{D3D12_COMMAND_LIST_TYPE_DIRECT};
++        require_hresult(fixture.device()->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())),
++            "FidelityFX run: queue");
++        std::array<ID3D12Resource*, 3> source_images{};
++        std::array<ID3D12Resource*, 2> current_images{};
++        std::array<ID3D12Resource*, 2> synthetic_images{};
++        for (std::size_t i = 0; i < sources.size(); ++i) {
++            sources[i] = create_source_texture(fixture, kSize, kSize);
++            upload_pattern(fixture, sources[i].Get(),
++                translated_motion_pattern(kSize, kSize, {static_cast<int>(i) * 4, static_cast<int>(i) * -4}));
++            source_images[i] = sources[i].Get();
++        }
++        for (std::size_t i = 0; i < currents.size(); ++i) {
++            currents[i] = create_source_texture(fixture, kSize, kSize, rest);
++            synthetics[i] = create_source_texture(fixture, kSize, kSize, rest);
++            current_images[i] = currents[i].Get();
++            synthetic_images[i] = synthetics[i].Get();
++        }
++        require_hresult(history->initialize(fixture.device(), fixture.queue(), source_images,
++            D3D12_RESOURCE_STATE_RENDER_TARGET), "FidelityFX run: history");
++        require_hresult(synthesizer.initialize(fixture.device(), queue.Get(), history, current_images,
++            synthetic_images, kFormat, rest), "FidelityFX run: synthesizer");
++    }
++    void capture() {
++        require_hresult(synthesizer.wait_for_previous_submission(10'000), "FidelityFX run: wait");
++        ++frame;
++        require_hresult(history->capture(frame % 3U, &last), "FidelityFX run: capture");
++        require_hresult(history->commit(last), "FidelityFX run: commit");
++    }
++    // As the layer at 1X: what the last frame left is let go of first.
++    void prime(std::shared_ptr<const xrfg::DlssMotionVectorSet> motion = {}) {
++        capture();
++        require_hresult(synthesizer.retire_previous(), "FidelityFX run: retire");
++        xrfg::D3D12FrameSynthesisTicket ticket{};
++        require_hresult(synthesizer.submit_prime(last, views, frame % 2U, &ticket, std::move(motion)),
++            "FidelityFX run: prime");
++    }
++    void pair(bool repeated = false, std::shared_ptr<const xrfg::DlssMotionVectorSet> motion = {},
++        std::optional<xrfg::D3D12PairSlots> slots = std::nullopt) {
++        if (repeated) {
++            require_hresult(synthesizer.wait_for_previous_submission(10'000), "FidelityFX run: wait");
++        } else {
++            capture();
++        }
++        xrfg::D3D12FrameSynthesisTicket ticket{};
++        require_hresult(synthesizer.submit_pair(last, views, views, 0, repeated ? (frame + 1U) % 2U : frame % 2U,
++            &ticket, std::nullopt, std::move(motion), false, 1.0F / 3.0F, xrfg::D3D12ExtraSynthetic{1U, 2.0F / 3.0F},
++            slots), "FidelityFX run: pair");
++    }
++    void finish(const char* what) {
++        require_hresult(synthesizer.wait_for_idle(), "FidelityFX run: idle");
++        try {
++            fixture.require_no_debug_errors();
++        } catch (const std::exception& error) {
++            throw std::runtime_error(std::string(what) + ": " + error.what());
++        }
++    }
++};
++
++// DCS Control (0266): the draws into the synthetic images are legal D3D12
++// where they rest in COMMON: the FidelityFX pair (two synthetics; and with the
++// current output drawn), the repeated capture and the DLSS-vector pair.
++void test_synthetic_draw_states() {
++    using xrfg::synthetic_draws_need_barriers;
++    require(!synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_COMMON, xrfg::kNvidiaVendorId),
++        "draw states: nothing changes on NVIDIA");
++    require(!synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_COMMON, 0U), "draw states: nor on an unknown adapter");
++    require(!synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_RENDER_TARGET, 0x1002U),
++        "draw states: nor where the images rest in RENDER_TARGET");
++    require(synthetic_draws_need_barriers(D3D12_RESOURCE_STATE_COMMON, 0x1002U), "draw states: AMD, in COMMON");
++    {
++        FidelityFxRun run(D3D12_RESOURCE_STATE_COMMON);
++        run.prime();
++        run.pair();
++        run.finish("a FidelityFX pair into images in COMMON");
++    }
++    {
++        FidelityFxRun run(D3D12_RESOURCE_STATE_COMMON);
++        run.prime();
++        run.pair();
++        run.pair(true);
++        run.pair(false, {}, xrfg::D3D12PairSlots{1.0F});
++        run.finish("a repeated and a three-output pair into images in COMMON");
++        // What was drawn is there.
++        const StereoPattern drawn = readback_pattern(run.fixture, run.synthetics[0].Get(), D3D12_RESOURCE_STATE_COMMON);
++        require(std::any_of(drawn[0].begin(), drawn[0].end(), [](std::uint8_t byte) { return byte != 0 && byte != 255; }),
++            "draw states: the synthetic is empty");
++    }
++    {
++        FidelityFxRun run(D3D12_RESOURCE_STATE_COMMON);
++        const ComPtr<ID3D12Resource> vectors = create_and_upload_game_motion(
++            run.fixture, FidelityFxRun::kSize / 2U, FidelityFxRun::kSize / 2U, {-2.0F, 2.0F});
++        const auto set = [&](std::uint64_t serial) {
++            auto output = std::make_shared<xrfg::DlssMotionVectorSet>();
++            output->eye_count = kEyeCount;
++            for (UINT eye = 0; eye < kEyeCount; ++eye) {
++                auto one = std::make_shared<xrfg::DlssMotionVectorFrame>();
++                one->stream = 17;
++                one->epoch = 3;
++                one->serial = serial;
++                one->previous_serial = serial - 1U;
++                one->motion_vectors = vectors;
++                one->motion_slice = eye;
++                one->producer_queue = run.fixture.queue();
++                one->output_width = one->output_height = FidelityFxRun::kSize;
++                one->motion_width = one->motion_height = FidelityFxRun::kSize / 2U;
++                one->resource_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
++                output->eyes[eye] = one;
++            }
++            return output;
++        };
++        const auto before = xrfg::dlss_motion_vector_statistics().used;
++        run.prime(set(1));
++        run.pair(false, set(2));
++        require(xrfg::dlss_motion_vector_statistics().used == before + 1U, "draw states: not the DLSS-vector pair");
++        run.finish("a DLSS-vector pair into images in COMMON");
++    }
++    std::cout << "synthetic images in COMMON: drawn into without a state error\n";
++}
++
+ } // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -367,6 +505,7 @@ int main(int argc, char** argv) {
+         D3D12WarpFixture fixture;
+         test_flow_input_fill(fixture);
+         test_flow_input_srgb(fixture); // DCS Control (0261)
++        test_synthetic_draw_states(); // DCS Control (0266)
+         std::cout << "D3D12 flow input tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {

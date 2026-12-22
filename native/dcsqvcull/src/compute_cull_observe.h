@@ -213,6 +213,7 @@ struct Entry {
   enum State : uint8_t { kFree, kWaiting, kReady, kRefused } state = kFree;
   uint32_t serial = 0;         // which patch holds this place (the audit's identity)
   uint64_t hash[2] = {};       // the content of its two vertex buffers (0 = not read yet)
+  uint8_t turn = 0;            // which of the two its next re-read takes
 };
 
 class Pool {
@@ -669,7 +670,6 @@ std::atomic<int> g_auState{0};
 ID3D11Buffer* g_auStage = nullptr;
 const void* g_auPtr = nullptr;
 uint32_t g_auBytes = 0, g_auEntry = 0, g_auSerial = 0, g_auNext = 0, g_auVb = 0;
-uint32_t g_auTurn = 0;
 bool g_auPick = false;                   // chosen: its buffer is taken at its next draw, where it is bound and so alive
 ID3D11Resource* g_auRes = nullptr;       // that buffer, a reference
 void (*g_onChanged)() = nullptr;         // the lever: content that changed and no write was seen
@@ -1411,6 +1411,7 @@ void Audit() {
   } else if (st == 0 && g_auRes) {
     ID3D11Resource* const r = g_auRes;
     g_auRes = nullptr;
+    if (g_auEntry < g_pool.e.size()) g_pool.e[g_auEntry].turn = static_cast<uint8_t>(g_auVb ^ 1);
     const ULONGLONG now = GetTickCount64();
     D3D11_BUFFER_DESC d{};
     static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
@@ -1429,13 +1430,15 @@ void Audit() {
     const ULONGLONG now = GetTickCount64();
     if (now - g_auTick < kAuditMs) return;
     g_auTick = now - kAuditMs + 100;  // nothing to read: again soon
-    // Three patches of every four re-reads are ones read before: a change needs two readings.
+    // In turn, whether read before or not, and each patch's two buffers in turn (the boxes read both). The bound: with N
+    // patches in use (drawn every frame) each has its turn every N re-reads and each buffer every 2 N, one re-read per
+    // kAuditMs (and the few frames it takes): a buffer is read first within 4 N seconds, a write behind that found within 4 N more.
     for (uint32_t k = 0; k < g_pool.e.size(); ++k) {
-      const uint32_t i = g_auNext++ % static_cast<uint32_t>(g_pool.e.size());
+      if (g_auNext >= g_pool.e.size()) g_auNext = 0;
+      const uint32_t i = g_auNext++;
       const Entry& x = g_pool.e[i];
       if (x.state != Entry::kReady || x.seen + 1 < g_seq) continue;  // drawn in the last frame: alive
-      if ((g_acc.audits & 3) && !x.hash[1] && k + 1 < g_pool.e.size()) continue;
-      g_auVb = !x.hash[0] ? 0 : !x.hash[1] ? 1 : ++g_auTurn & 1;  // both are read by the boxes
+      g_auVb = x.turn;
       g_auEntry = i, g_auSerial = x.serial, g_auPick = true;
       return;
     }

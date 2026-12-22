@@ -1,0 +1,97 @@
+A rebuilt synthesizer gets the smooth cursor and the visibility masks back (DCS Control, 2026-12-22).
+
+A live change of the flow settings builds the synthesizer's flow anew, and with it go the smooth cursor's set-up and the
+runtime's visibility masks. Neither came back until the session ended or the runtime changed a mask. Each swapchain now
+gets both right after its own rebuild, the fall-back to FidelityFX included; not after all of them, as a time-out on the
+second leaves the first one rebuilt. The flight log's visibility_mask result=4 says when masks are given.
+
+Tests: xrfg_live_flow_ini_inline and _flight: after a live rebuild the cursor is set up and the masks are given a second
+time; fails without the change. A time-out on a second swapchain is not tested.
+
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 8b83061..934d58f 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -562,6 +562,9 @@ enum class BridgeFlightOperation : std::uint32_t {
+     // view, b= the triangles of its visible mesh (0: none, the whole image
+     // is drawn), c= its area as a share of its bounding rectangle, in
+     // permille. result=3: the runtime said the mask changed (a= the view).
++    // DCS Control (0269): result=4, the masks given to one swapchain's
++    // synthesizer (a new or rebuilt one, or a changed mask): a= the
++    // application swapchain, b= the masks' version.
+     visibility_mask,
+     // DCS VR Control (0009). A scene change: the application's xrEndFrame
+     // calls were result milliseconds apart (a mission load), and every
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 488e1b0..618c1b8 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -19172,6 +19172,9 @@ void fetch_output_fence(
+                         view, masks[view]));
+                 }
+                 generation->visibility_mask_version = mask_version;
++                xrfg::bridge_flight_logger().event( // DCS Control (0269)
++                    xrfg::BridgeFlightOperation::visibility_mask, 4,
++                    handle_value(state->handle), mask_version);
+             }
+             // DCS VR Control (0010): the Windows cursor as this frame goes
+             // in (the layer runs in the game's process). DCS Control (0042):
+@@ -20936,6 +20939,15 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+                     result = synthesis->reconfigure(backend, chain_options);
+                 }
+             }
++            // DCS Control (0269): a rebuilt synthesizer has neither the smooth
++            // cursor nor the visibility masks: set up here as on arming, the
++            // masks sent with its next frame. Per swapchain, as a time-out on
++            // a later one leaves this one rebuilt.
++            if (SUCCEEDED(result) && changed) {
++                chain->frame_generation->visibility_mask_version = 0;
++                configure_smooth_cursor(*state, *synthesis,
++                    state->foveated_layers && chain->foveated_periphery.load(std::memory_order_relaxed));
++            }
+             // DCS Control (0123): what the synthesizer composes with now
+             // (live_settings result=5: 2 set live, 3 rebuilt).
+             if (SUCCEEDED(result) && (changed || quality_changed)) {
+diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
+index bf8bf40..fcf4377 100644
+--- a/tests/layer_manual_disarm_tests.cpp
++++ b/tests/layer_manual_disarm_tests.cpp
+@@ -78,7 +78,8 @@ int main(int argc, char** argv) {
+         for (const wchar_t c : control) ascii_control.push_back(static_cast<char>(c));
+         {
+             std::ofstream ini(root / L"ofxr_bridge.ini");
+-            ini << "[ofxr]\nbackend=fidelityfx\ncontrol_event=" << ascii_control
++            ini << "[ofxr]\nbackend=fidelityfx\n" << (live_ini ? "smooth_cursor=1\n" : "") // 0269
++                << "control_event=" << ascii_control
+                 << "\n[diagnostics]\nlogging_enabled=" << (marker_mode == "on" || marker_mode == "hidden" || live_ini ? 1 : 0)
+                 << "\n[overlay]\nposition=" << (!marker_mode.empty() && marker_mode != "hidden" ? "upper_right" : "off") << '\n';
+         }
+@@ -293,7 +294,7 @@ int main(int argc, char** argv) {
+                 "live ini: the start values (medium, 50, one-way, FidelityFX)");
+             {
+                 std::ostringstream text;
+-                text << "[ofxr]\nbackend=nvidia\ncontrol_event=" << ascii_control
++                text << "[ofxr]\nbackend=nvidia\nsmooth_cursor=1\ncontrol_event=" << ascii_control
+                      << "\nnvidia_preset=fast\nnvidia_input_scale=75\nnvidia_bidirectional=1\n"
+                         "nvidia_occlusion_aware=1\ndiag_vram=1\n[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n";
+                 live_ini_written = text.str();
+@@ -703,6 +704,19 @@ int main(int argc, char** argv) {
+             std::cerr << mode << ": live ini: the flight log lacks the live_settings records\n" << log << '\n';
+             result = 1;
+         }
++        // DCS Control (0269): the rebuilt synthesizer has the smooth cursor
++        // and the visibility masks again: each given once more, the masks
++        // with a frame after the rebuild's record.
++        const std::size_t rebuilt = log.find(" op=embedded_configuration result=0 dur_us=0 a=2 ");
++        if (result == 0 &&
++            (rebuilt == std::string::npos || count(" op=smooth_cursor result=2 ") != 2 ||
++             count(" op=visibility_mask result=4 ") != 2 ||
++             log.rfind(" op=visibility_mask result=4 ") < rebuilt)) {
++            std::cerr << mode << ": live ini: after the rebuild, smooth cursor set up "
++                      << count(" op=smooth_cursor result=2 ") << " times and visibility masks given "
++                      << count(" op=visibility_mask result=4 ") << " times in all, not 2 and 2 (0269)\n";
++            result = 1;
++        }
+     }
+     std::error_code ignored;
+     if (root.is_absolute() && root.filename().wstring().starts_with(L"ofxr-disarm-")) std::filesystem::remove_all(root, ignored);

@@ -354,6 +354,7 @@ void dcs_run_transport_job(DcsTransportJob& job, const bool take_lock) noexcept 
     const auto input_history_broken = [&]() noexcept {
         static_cast<void>(dlss_nr_input_history_reset(contract.view_id, settings.nr_processing_order, false,
             render_width, render_height));
+        skip_d3d12_history(contract.view_id); // no periphery on the worker (dcs_worker_route)
     };
     // As the render thread did when its preparation was rejected after DCS's signal (before DLSS 5 ran).
     const auto skipped = [&](const char* reason, const unsigned long long detail) noexcept {

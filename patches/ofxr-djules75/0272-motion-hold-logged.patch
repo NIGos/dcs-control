@@ -1,0 +1,123 @@
+The flight log says when DCS's motion vectors are held off (DCS Control, 2026-12-22).
+
+When over a fifth of the pixels of 32 pairs fell back to the flow, the next 96 pairs take the flow alone (0036). The log
+only had a count every 10 s. cockpit_mask result=27 now marks the moment a hold begins, with the pixels along their
+vectors, those back to the flow and the share. The rule itself is unchanged.
+
+Tests: xrfg_cockpit_mask_tests: said once, with the window's pixels, and never for a healthy window. The record's line in
+the layer is not run by a test: it needs vectors from the engine module on the NVIDIA flow.
+
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 647bf58..9838e48 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -804,6 +804,14 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //     its maskSeq (255: never written), per slot (8 bits at 24 + 8i) its
+     //     engineFrame minus the newest slot's (int8), the newest slot's
+     //     commit age at the lookup in 0.1 ms (48-63).
++    //   result=27 (DCS Control 0272), DCS's motion vectors held off from here
++    //     on: over a fifth of the pixels of the last pairs had fallen back to
++    //     the flow, and the pairs to come take the flow for the whole image
++    //     (xrfg::DcsMotionBackoff). Once per hold, when it begins (result=12's
++    //     c 0-15 counts the eyes' pairs held). a= the window's pixels along
++    //     their vectors, b= those back to the flow; c= pairs held (0-15),
++    //     pairs judged (16-31), the share back to the flow in permille
++    //     (32-47).
+     cockpit_mask,
+     // DCS Control (0034): the second synthetic slot of a session that made
+     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second
+diff --git a/include/xrfg/cockpit_mask.hpp b/include/xrfg/cockpit_mask.hpp
+index a5c1996..8a20de3 100644
+--- a/include/xrfg/cockpit_mask.hpp
++++ b/include/xrfg/cockpit_mask.hpp
+@@ -48,6 +48,7 @@
+ #include <limits>
+ #include <memory>
+ #include <mutex>
++#include <optional>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -305,23 +306,32 @@ public:
+     // One eye's sampled pixels along its MVs and back to the flow, of the
+     // pair `pair`. The window counts a pair once, when it first sees a newer
+     // one than before.
+-    void add(std::int64_t pair, std::uint64_t pixels, std::uint64_t fallbacks) noexcept {
++    // DCS Control (0272): the window that switched them off, once, when it
++    // closes; nothing otherwise.
++    struct Hold {
++        std::uint64_t pixels{};    // sampled pixels along their MVs
++        std::uint64_t fallbacks{}; // sampled pixels back to the flow
++    };
++    std::optional<Hold> add(std::int64_t pair, std::uint64_t pixels, std::uint64_t fallbacks) noexcept {
+         std::scoped_lock lock(mutex_);
++        std::optional<Hold> hold;
+         window_pixels_ += pixels;
+         window_fallbacks_ += fallbacks;
+         if (window_seen_ && pair <= window_last_pair_) {
+-            return;
++            return hold;
+         }
+         window_seen_ = true;
+         window_last_pair_ = pair;
+         if (++window_pairs_ >= kWindowPairs) {
+             if (window_fallbacks_ * 5U > window_pixels_ + window_fallbacks_) {
+                 left_ = kBackoffPairs;
++                hold = Hold{window_pixels_, window_fallbacks_};
+             }
+             window_pixels_ = 0;
+             window_fallbacks_ = 0;
+             window_pairs_ = 0;
+         }
++        return hold;
+     }
+     // The pairs it still holds the MVs off for.
+     [[nodiscard]] std::uint64_t remaining() noexcept {
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 2e6e286..06e42db 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -6566,7 +6566,14 @@ struct D3D12FrameSynthesizer::Impl {
+                     if (slot.motion_sink) {
+                         // DCS Control (0040): into the window every eye
+                         // shares.
+-                        slot.motion_sink->motion_backoff.add(slot.motion_pair, pixels, fallbacks);
++                        if (const auto hold = // DCS Control (0272): said when it begins
++                            slot.motion_sink->motion_backoff.add(slot.motion_pair, pixels, fallbacks)) {
++                            const std::uint64_t sampled = hold->pixels + hold->fallbacks;
++                            bridge_flight_logger().event(BridgeFlightOperation::cockpit_mask, 27,
++                                hold->pixels * kDcsMotionSampledPixels, hold->fallbacks * kDcsMotionSampledPixels,
++                                DcsMotionBackoff::kBackoffPairs | (DcsMotionBackoff::kWindowPairs << 16U) |
++                                    ((hold->fallbacks * 1000U / std::max<std::uint64_t>(sampled, 1U)) << 32U));
++                        }
+                         slot.motion_sink->motion_pixels.fetch_add(
+                             std::uint64_t(pixels) * kDcsMotionSampledPixels, std::memory_order_relaxed);
+                         slot.motion_sink->motion_fallback_pixels.fetch_add(
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index e72ac61..6c22f7c 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -1484,8 +1484,12 @@ void test_rects_and_motion_backoff() {
+         }
+         require(backoff.remaining() == 0, "backoff: a late result does not close the window");
+         require(!backoff.backing_off(32), "backoff: the left eye decides pair 32");
+-        backoff.add(32, 10, 10);
++        const auto hold = backoff.add(32, 10, 10);
+         require(backoff.remaining() == xrfg::DcsMotionBackoff::kBackoffPairs, "backoff: the window closed");
++        // DCS Control (0272): the hold is reported as it begins, with the
++        // window's pixels (31 pairs of two eyes, 8 late ones and this).
++        require(hold && hold->pixels == 710U && hold->fallbacks == 710U && !backoff.add(32, 10, 10),
++            "backoff: said once, with the window's pixels");
+         require(!backoff.backing_off(32), "backoff: the right eye gets the left eye's answer for pair 32");
+         std::uint64_t held = 0;
+         for (std::int64_t pair = 33; pair < 33 + 200; ++pair) {
+@@ -1501,8 +1505,7 @@ void test_rects_and_motion_backoff() {
+         xrfg::DcsMotionBackoff backoff;
+         for (std::int64_t pair = 1; pair <= 64; ++pair) {
+             require(!backoff.backing_off(pair), "healthy: no backoff");
+-            backoff.add(pair, 100, 10);
+-            backoff.add(pair, 100, 10);
++            require(!backoff.add(pair, 100, 10) && !backoff.add(pair, 100, 10), "healthy: no hold said");
+         }
+         require(backoff.remaining() == 0, "healthy: nothing held");
+     }

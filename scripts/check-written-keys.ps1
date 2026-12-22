@@ -3,12 +3,12 @@
 # lists them (writer, section, key), made by DcsVr.Tests from ConfigurationWriters.cs over profiles that turn on every
 # optional block; that test fails when the list is out of date. This script looks for each key in the component's
 # sources (and the added lines of its patches):
-#   DcsQvCull  DcsQvCull.ini     native/dcsqvcull/src: the L"<section>", L"<key>" pair, else L"<key>" ([Dev] included);
+#   DcsQvCull  DcsQvCull.ini     native/dcsqvcull/src: the L"<section>", L"<key>" pair (else $sectionElsewhere below);
 #                                [Audio] from native/binaural/include/binaural_config.h's key table
 #   PupilShift PupilShift.ini    native/pupil_shift: L"<key>" (ini_float/ini_int name the section after the key);
 #                                [HeadPose] Publish from binaural_config.h (kPosePublishSection, kPosePublishKey)
 #   Ofxr       ofxr_bridge.ini   external/ofxr-djules75/src and /include, patched (the build runs this after its patches):
-#                                the pair, else L"<key>". Patch lines do not count: a key an earlier patch added and a
+#                                the pair (else $sectionElsewhere below). Patch lines do not count: a key an earlier patch added and a
 #                                later one removed is not read by the shipped layer. Without -Require Ofxr, a checkout
 #                                not at the current patch set (its marker, scripts/build-stamp.ps1) is skipped.
 #   QuadViews  settings.cfg      external/quadviews/openxr-api-layer + patches/quadviews + native/quadviews: "<key>"
@@ -66,6 +66,15 @@ if ($null -ne $readers.Ofxr.Text -and $Require -notcontains 'Ofxr') {
   } catch { $null }
   if ($recordedSet -ne (Get-OfxrPatchSetHash)) { $readers.Ofxr.Text = $null; $staleOfxr = $true }
 }
+# Where the reader gives its helper the section some other way than right before the key: a section's own key table or
+# lambda, or one function per key. Only here is the key alone enough; anywhere else a key written into the wrong
+# section is not read. '<section>' or '<section>/<key>'.
+$sectionElsewhere = @{
+  DcsQvCull = @('Audio', 'Hotkeys/AudioToggle',      # native/binaural/include/binaural_config.h
+    'ColorFix', 'ColorEnhanced', 'VrFx',             # color_grade.h, vrfx.h
+    'Dev/IniPath', 'Dev/PayloadPath')                # ReadDevPath
+  Ofxr      = @('ofxr', 'diagnostics/frame_records') # read_ofxr_switch and the like
+}
 $problems = [Collections.Generic.List[string]]::new(); $counts = [ordered]@{}; $skipped = [Collections.Generic.HashSet[string]]::new()
 foreach ($line in [IO.File]::ReadAllLines($list)) {
   if (-not $line -or $line.StartsWith('#')) { continue }
@@ -75,9 +84,8 @@ foreach ($line in [IO.File]::ReadAllLines($list)) {
   if ($null -eq $reader.Text) { [void]$skipped.Add($writer); continue }
   $counts[$writer] = 1 + ($counts[$writer] ?? 0)
   $k = [regex]::Escape($key)
-  # The section and key pair where the reader names both; else the key as a wide literal (a helper given the section
-  # as a variable, such as color_grade.h's ColorFix / ColorEnhanced or OFXR's read_ofxr_switch).
-  $read = if ($reader.Pair -and $section) { $reader.Text -match ('L"' + [regex]::Escape($section) + '",\s*L"' + $k + '"') -or $reader.Text -match ('L"' + $k + '"') } else { $reader.Text -match ('"' + $k + '"') }
+  $alone = $sectionElsewhere[$writer] -contains $section -or $sectionElsewhere[$writer] -contains "$section/$key"
+  $read = if ($reader.Pair -and $section) { $reader.Text -match ('L"' + [regex]::Escape($section) + '",\s*L"' + $k + '"') -or ($alone -and $reader.Text -match ('L"' + $k + '"')) } else { $reader.Text -match ('"' + $k + '"') }
   if (-not $read) { $problems.Add("$writer [$section] $key is written by ConfigurationWriters.cs but never read by the component") }
 }
 # The other direction for the engine module: every key native/dcsqvcull/src/** reads (tests excluded, as above) is

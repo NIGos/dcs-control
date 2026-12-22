@@ -470,6 +470,11 @@ void WarpTests() {
   eshd::g_passSsao[pass] = false;
   vbsp::g_disabled = false, vbsp::g_resetReq = false;
   vbsp::ReleaseAll();  // also bbpk::ReleaseAll
+  {  // no worker drains the notes here: the ones earlier groups left would fill the queue and drop those read below
+    std::lock_guard<std::mutex> lock(vbsp::g_noteMu);
+    vbsp::g_notes.clear();
+    vbsp::g_notesQueued = 0;
+  }
   vbsp::g_passes = 1, vbsp::g_timing = 0;
 
   // candidates: the decoy first, then the right one (both patched for K 8 and 16, stream-output GS each)
