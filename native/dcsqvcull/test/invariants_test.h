@@ -696,8 +696,12 @@ const KeyRow kKeys[] = {
     {L"D3D", L"TreesByLimit", kNum, L"0", IV(g_cfg.treesByLimit)},  // the app writes 3 with Packed distant trees
     {L"D3D", L"TreeCull", kNum, L"0", IV(g_cfg.treeCull)},  // the app writes 2 with Cull hidden distant trees (on Packed distant trees)
     {L"D3D", L"EmptyItemSkip", kNum, L"0", IV(g_cfg.emptyItemSkip)},  // the app writes 1 with Leave out empty terrain items (with StreamDedupe and the fast paths)
+    {L"D3D", L"EmptyItemSkipView", kNum, L"0", IV(g_cfg.emptyItemSkipView)},  // the app writes 1 with Leave out empty terrain items
+    {L"D3D", L"EmptyItemSkipFlight", kNum, L"0", IV(g_cfg.emptyItemSkipFlight)},  // the app writes 0 with Leave out empty terrain items
+    {L"D3D", L"ComputeCull", kNum, L"0", IV(g_cfg.computeCull)},  // the app writes 2 with Leave out tiny terrain triangles
+    {L"D3D", L"CubeOverlap", kNum, L"0", IV(g_cfg.cubeOverlap)},  // the app writes 1 with Faster terrain and shader paths
     {L"D3D", L"TerrainPrefetch", kNum, L"0", IV(g_cfg.terrainPrefetch)},  // no app key (terrain item list read ahead)
-    {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // no app key (small payload savings, one set)
+    {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // small payload savings, one set; the app writes 3 with Multi-threaded G-buffer
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
     {L"Shadows", L"CascadeCacheNear", kNum, L"0", IV(g_cfg.cascadeCacheNear)},  // no app key (not exact, for measuring)
