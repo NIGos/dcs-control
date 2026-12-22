@@ -604,6 +604,8 @@ void LoadConfig(bool initial) {
     c.diagTerrainItemsSec = clampKey(L"TerrainItemsSec", 10, 2, 600);
     c.diagTerrainItemsEmptyEvery = clampKey(L"TerrainItemsEmptyEvery", 8, 0, 1000);
     c.diagTerrainItemsScope = clampKey(L"TerrainItemsScope", 0, 0, 1) != 0;
+    c.diagVertItems = clampKey(L"VertItems", 0, 0, 1) != 0;
+    c.diagVertItemsSec = clampKey(L"VertItemsSec", 10, 2, 600);
     c.diagTerrainPhases = clampKey(L"TerrainPhases", 0, 0, 1);
     c.diagTerrainPhasesSec = clampKey(L"TerrainPhasesSec", 10, 2, 600);
     c.diagFrameMarks = clampKey(L"FrameMarks", 0, 0, 2);

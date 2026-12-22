@@ -58,6 +58,7 @@ void OnMissionEvent(uint32_t event) {
   fixdepth::ckipd::HelmetOnMissionEvent();
   cascache::OnMissionEvent();  // R33: every held cascade is re-rendered at the next frame
   town::NoteMission();      // own terrain census: what it remembers is this mission's
+  vitem::NoteMission();     // [Diag] VertItems: the same
   scopec::NoteMission();    // [Diag] TerrainItemsScope: the same
   trec::NoteMissionEvent();  // terrain recorder: records, plans and caches name this mission's objects
   thold::NoteMission();      // terrain item census: the frame with the event in it does not count
@@ -99,7 +100,7 @@ void OnMissionEvent(uint32_t event) {
 bool QuiesceForExit(DWORD timeoutMs) {
   if (!qvexit::Begin()) return g_workerThread == nullptr;
   town::Quiesce();  // own terrain census: its hooks only pass on from here (no-op unless [OwnCensus] On runs)
-  tslots::Quiesce(), titem::g_on = false;  // the shared terrain hook and [Diag] TerrainItems: the same
+  tslots::Quiesce(), titem::g_on = false, vitem::g_on = false;  // the shared terrain hook and [Diag] TerrainItems: the same
   thold::Quiesce();  // terrain item census: its hooks only pass on from here (no-op unless [TerrainHold] On runs)
   tride::Quiesce();   // the census beside the empty items lever: the same (no-op unless [TerrainHold] WithSkip runs)
   eiskip::Quiesce();  // EmptyItemsSkip: the same (no-op unless [RtMeasure] EmptyItemsSkip runs)

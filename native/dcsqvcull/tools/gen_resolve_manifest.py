@@ -697,6 +697,7 @@ def build(bin_dir):
     build_s7d(ims, deps, dep, uses, levers, sigs, sig_of)  # S7d: g-buffer batching build check, ModelDesc
     build_s7u(ims, deps, dep, uses, levers, sigs, sig_of)  # S7u: own terrain renderer census, events and binder classes
     build_late_runs(ims, deps, dep, levers, sigs)  # late_runs.h: GlassMaterialMT's draw and its route
+    build_vert_items(ims, deps, dep, levers, sig_of)  # vert_slot.h: MetaMaterial_VertInstancer2's item call
     zone_guard(etg, deps, sigs, forbid)
     return ims, deps, uses, levers, sigs, forbid, n_all, slot
 
@@ -3170,6 +3171,36 @@ def build_late_runs(ims, deps_ref, dep, levers, sigs):
     levers.append(("LateRuns", "late draw runs (NGModel)",
                    [have[e] for e in ("NG_matVtbl", "NG_draw", "NG_route", "NG_submit", "NG_srVtbl", "NG_srRender",
                                       "NG_gbbEvalAnim", "NG_gbbTexLoop", "NG_glassVtbl")] + [d_draw, d_route]))
+
+# vert_slot.h ([Diag] VertItems): MetaMaterial_VertInstancer2 vt[8], the item call of DCS's third class of terrain items
+# (hooked), and the two getters of InstanceManager2 it asks: vt[31], is a level loaded, and vt[36], where its draw's
+# arguments are (called as DCS calls them). 2.9.33 = 2.9.34's code: starting points and test oracles only.
+ETG_VERT_VT, ETG_VERT_RENDER, ETG_IM2_VERT_LOADED, ETG_IM2_VERT_ARGS = 0x151168, 0xB2970, 0xA1DB0, 0xA0200
+
+
+def build_vert_items(ims, deps_ref, dep, levers, sig_of):
+    etg = ims["edterrainGraphics41.dll"]
+    ETGM = MODULES.index("edterrainGraphics41.dll")
+    name, col = etg.col(ETG_VERT_VT)
+    if name != ".?AVMetaMaterial_VertInstancer2@edtg41@@":
+        sys.exit("0x%x is %s" % (ETG_VERT_VT, name))
+    d_vt = dep(id="etg.metaMaterialVertInstancer2.vtable", enum="ETG_vertInstancerVtbl", kind="VtableByRtti", module=ETGM,
+               rtti=name, colOffset=col, vtLen=etg.vtable_len(ETG_VERT_VT), flags="0", hint=ETG_VERT_VT)
+    d_im = next(i for i, d in enumerate(deps_ref) if d["enum"] == "ETG_periphLodVtbl")  # InstanceManager2 (build_s7c)
+
+    def slot(enum, id_, d, vt, at, want, flags):
+        if etg.ptr_rva(vt + 8 * at) != want:
+            sys.exit("%s: vt[%d] is not 0x%x" % (id_, at, want))
+        return dep(id=id_, enum=enum, kind="FunctionBySlot", module=ETGM, parent=d, at=at, sig=sig_of(etg, enum, want),
+                   flags=flags, hint=want)
+
+    im_vt = deps_ref[d_im]["hint"]
+    levers.append(("VertItems", "terrain items of the third class (VertInstancer2)", [
+        d_vt, slot("ETG_vertInstancerRender", "etg.metaMaterialVertInstancer2.render", d_vt, ETG_VERT_VT, 8, ETG_VERT_RENDER,
+                   "kWrite"),
+        d_im, slot("ETG_im2VertLoaded", "etg.instanceManager2.vertLoaded", d_im, im_vt, 31, ETG_IM2_VERT_LOADED, "0"),
+        slot("ETG_im2VertArgs", "etg.instanceManager2.vertArgs", d_im, im_vt, 36, ETG_IM2_VERT_ARGS, "0")]))
+
 
 # The vehicle positions' import (edterrain4's getVehiclePos; all its callers lie in a range the resolver refuses): never
 # hooked, --zone-selftest's case.

@@ -775,6 +775,9 @@ void TickDiag(bool po) {
   BudgetTick(wantBudget);  // its line comes with the perf line (BudgetPerfTail)
   if (s.hooked || !wantMarks) MarksTick(s.hooked ? wantMarks : 0);
   ItemsTick(wantItems && s.hooked);
+  const bool wantVert = ready && g_cfg.diagVertItems && !g_engineOff.load();  // [Diag] VertItems (vert_items.h)
+  if (wantVert && !s.hooked) Hook(true);
+  vitem::Tick(wantVert && s.hooked, g_cfg.diagVertItemsSec, g_tscHz);
   TreeTick(ready && g_cfg.treeCull != 0 && !g_engineOff.load());
   const bool stereo = ready && g_cfg.stereoTerrain != 0 && !g_engineOff.load();
   if (!stereo) StereoTick(false);  // before the observer it rides on goes
@@ -789,7 +792,7 @@ void TickDiag(bool po) {
   hk.on = wantHold && !s.items;
   hk.sample = g_cfg.tholdSample, hk.logSec = g_cfg.tholdLogSec, hk.block = g_cfg.tholdBlock;
   thold::Tick(hk, s.hooked, g_tscHz);
-  if (!s.box && !s.items && !s.marks && !s.contract && !s.budget && !wantOwn && !town::Wanted() && !wantHold && !thold::Wanted() && s.hooked) Hook(false);
+  if (!s.box && !s.items && !s.marks && !s.contract && !s.budget && !wantOwn && !town::Wanted() && !wantHold && !thold::Wanted() && !wantVert && s.hooked) Hook(false);
 }
 
 // Payload stop (exports.inc, before gpt::Shutdown): every [Diag] hook out, render thread drained, objects released.
@@ -801,6 +804,8 @@ void ShutdownDiag() {
   Hook(false);
   if ((s.items || titem::g_leaving) && !titem::Uninstall(2000)) Log("terrain items: a hook did not leave; its state is kept");
   s.items = false;
+  vitem::Tick(false, 10, g_tscHz);
+  if (vitem::g_leaving && !vitem::Uninstall(2000)) Log("vert items: a hook did not leave; its state is kept");
   if (s.tree) tcull::Stop(), s.tree = false;
   StereoStop("payload stop");
   diagw::CullStop("payload stop");

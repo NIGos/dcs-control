@@ -134,6 +134,7 @@ const NotParts kNotParts[] = {
      "suiteSrvTailTrimVerify suiteSrvTailTrimVerifySec suiteBenchSrvTailTrim suiteBenchFxApplySkip "
      "suiteWaterSkipTiming suiteWaterSkipTimingFrames suiteBenchPrefetch benchPassMs frameAb frameAbLever frameAbMask "
      "frameAbFrames frameAbGuard frameAbPassMs frameAbLogSec diagBlackBox diagBlackBoxSec diagBlackBoxGpuEvery "
+     "diagVertItems diagVertItemsSec "
      "diagTerrainItems diagTerrainItemsSec diagTerrainItemsEmptyEvery diagTerrainItemsScope diagTerrainPhases diagTerrainPhasesSec "
      "diagFrameMarks contractEnable contractLogSec contractLuaCrossCheck contractRawModelTime diagShaderCatalog diagShaderCatalogDir suitePassTimelineSec "
      "suiteChainCensusSec suiteGpuBundleTiming suiteGpuBundlePairs suiteBenchPrefetchTableBits "

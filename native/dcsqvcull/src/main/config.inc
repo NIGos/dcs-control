@@ -347,6 +347,8 @@ struct Config {
   int diagTerrainItemsSec = 10;
   int diagTerrainItemsEmptyEvery = 8;
   bool diagTerrainItemsScope = false;    // [Diag] TerrainItemsScope: with TerrainItems, what an own renderer could leave out or reorder
+  bool diagVertItems = false;            // [Diag] VertItems (vert_items.h): the third class of terrain items: how many, how many empty, their price
+  int diagVertItemsSec = 10;             // ... a summary every N s
   int diagTerrainPhases = 0;
   // [D3D] TreeCull (live), compute cull of the distant trees: 0 = nothing, 1 = the observer (tree_cull_observe.h, measure only),
   // 2 = the cull while the GPU limits (tree_cull.h; same image), 3 = the cull always (for measuring). TreeCullCheck: 0 = off, N = every
