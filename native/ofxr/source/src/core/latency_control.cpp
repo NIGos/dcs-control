@@ -260,14 +260,20 @@ SynthesisGpuSplit split_synthesis_gpu_time(
     std::uint64_t pack_microseconds,
     std::uint64_t optical_flow_microseconds,
     std::uint64_t composition_microseconds,
-    std::uint64_t total_microseconds) noexcept {
+    std::uint64_t total_microseconds,
+    bool flow_on_queue) noexcept {
     SynthesisGpuSplit split{};
     const std::uint64_t staged = pack_microseconds + composition_microseconds;
-    if (staged == 0 && optical_flow_microseconds == 0) {
+    if (flow_on_queue || (staged == 0 && optical_flow_microseconds == 0)) {
         split.shader = static_cast<Nanoseconds>(total_microseconds) * 1000;
+        // DCS Control (0275): a prime's pack and flow stay at 1X.
+        const std::uint64_t kept = flow_on_queue
+            ? std::min(total_microseconds, pack_microseconds + optical_flow_microseconds) : 0U;
+        split.freed_at_one = static_cast<Nanoseconds>(total_microseconds - kept) * 1000;
         return split;
     }
     split.shader = static_cast<Nanoseconds>(staged) * 1000;
+    split.freed_at_one = split.shader;
     split.optical_flow_wait = static_cast<Nanoseconds>(optical_flow_microseconds) * 1000;
     return split;
 }

@@ -189,7 +189,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     // A finished pair's GPU stages, result= its eyes: a= pack, b= the queue's
     // wait for the optical flow of every eye, c= 0 (DCS Control 0235; before
     // it b and c were the first and the second eye's wait: read b + c), all in
-    // microseconds.
+    // microseconds. DCS Control (0275): with FidelityFX result= 0 and b= its
+    // optical flow, shader work on the queue (all 0 before); once per pair, no
+    // longer an older pair's again for every frame at 1X.
     nvidia_gpu_stages,
     nvidia_gpu_total,
     // How long the presenter held itself back before starting a runtime frame

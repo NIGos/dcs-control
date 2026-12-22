@@ -376,7 +376,7 @@ struct FidelityFxRun {
     std::uint32_t frame{};
     D3D12_RESOURCE_STATES rest;
 
-    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest) : rest(input_rest) {
+    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest, bool timed = false) : rest(input_rest) {
         const D3D12_COMMAND_QUEUE_DESC description{D3D12_COMMAND_LIST_TYPE_DIRECT};
         require_hresult(fixture.device()->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())),
             "FidelityFX run: queue");
@@ -398,7 +398,8 @@ struct FidelityFxRun {
         require_hresult(history->initialize(fixture.device(), fixture.queue(), source_images,
             D3D12_RESOURCE_STATE_RENDER_TARGET), "FidelityFX run: history");
         require_hresult(synthesizer.initialize(fixture.device(), queue.Get(), history, current_images,
-            synthetic_images, kFormat, rest), "FidelityFX run: synthesizer");
+            synthetic_images, kFormat, rest, xrfg::D3D12OpticalFlowBackend::fidelity_fx, {}, timed),
+            "FidelityFX run: synthesizer");
     }
     void capture() {
         require_hresult(synthesizer.wait_for_previous_submission(10'000), "FidelityFX run: wait");
@@ -558,6 +559,43 @@ void test_later_prime_states() {
     std::cout << "FidelityFX primes: no state error after the first\n";
 }
 
+// DCS Control (0275): one GPU time per pair that wrote one, with its stages;
+// none for a prime or a repeated capture, whose slot holds an older pair's.
+void test_gpu_time_once_per_pair() {
+    FidelityFxRun run(D3D12_RESOURCE_STATE_RENDER_TARGET, true);
+    const auto taken = [&] {
+        std::uint32_t count = 0;
+        xrfg::D3D12NvidiaGpuTiming timing{};
+        while (run.synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
+            ++count;
+            require(timing.flow_on_queue, "GPU time: not marked as FidelityFX's");
+            require(timing.optical_flow_microseconds > 0 && timing.composition_microseconds > 0,
+                "GPU time: a stage is empty");
+            require(timing.pack_microseconds + timing.optical_flow_microseconds + timing.composition_microseconds <=
+                    timing.total_microseconds + 3U, "GPU time: the stages exceed the span");
+        }
+        return count;
+    };
+    run.prime();
+    require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
+    require(taken() == 0U, "GPU time: a prime has none");
+    for (int i = 0; i < 4; ++i) {
+        run.pair();
+        require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
+        require(taken() == 1U, "GPU time: one per pair");
+    }
+    run.pair(true);
+    require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
+    require(taken() == 0U, "GPU time: a repeated capture read an older pair's");
+    for (int i = 0; i < 8; ++i) {
+        run.prime();
+        require_hresult(run.synthesizer.wait_for_previous_submission(10'000), "GPU time: wait");
+        require(taken() == 0U, "GPU time: a prime read an older pair's");
+    }
+    run.finish("GPU times");
+    std::cout << "GPU times: one per pair, none for a prime or a repeated capture\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -569,6 +607,7 @@ int main(int argc, char** argv) {
         test_synthetic_draw_states(); // DCS Control (0266)
         test_later_prime_states(); // DCS Control (0268)
         test_fidelityfx_seed(); // DCS Control (0267)
+        test_gpu_time_once_per_pair(); // DCS Control (0275)
         std::cout << "D3D12 flow input tests passed\n";
         return 0;
     } catch (const std::exception& error) {

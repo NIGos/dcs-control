@@ -1842,6 +1842,8 @@ struct D3D12FrameSynthesizer::Impl {
         std::uint64_t fence_value{};
         UINT timing_query_base{};
         bool timing_pending{};
+        // DCS Control (0275): this submission's own list resolves the marks.
+        bool timing_resolved{};
         bool timing_cached{};
     };
 
@@ -9186,11 +9188,8 @@ struct D3D12FrameSynthesizer::Impl {
             cursor_stats.detection_microseconds += slot.cached_timing.cursor_microseconds;
             slot.cursor_timed = false;
         }
-        if (backend != D3D12OpticalFlowBackend::nvidia) {
-            slot.timing_pending = false;
-            slot.timing_cached = true;
-            return S_OK;
-        }
+        // DCS Control (0275): FidelityFX writes the stage marks too.
+        slot.cached_timing.flow_on_queue = backend != D3D12OpticalFlowBackend::nvidia;
         if (values[kNvidiaTimestampPackBegin] >
                 values[kNvidiaTimestampPackEnd] ||
             values[kNvidiaTimestampPackEnd] >
@@ -9198,6 +9197,11 @@ struct D3D12FrameSynthesizer::Impl {
             values[kNvidiaTimestampCompositionBegin] >
                 values[kNvidiaTimestampCompositionEnd]) {
             slot.timing_pending = false;
+            if (slot.cached_timing.flow_on_queue) {
+                // DCS Control (0275): the span alone, as before the stages.
+                slot.timing_cached = true;
+                return S_OK;
+            }
             return E_FAIL;
         }
 
@@ -9211,9 +9215,11 @@ struct D3D12FrameSynthesizer::Impl {
         slot.cached_timing.composition_microseconds = timestamp_microseconds(
             values[kNvidiaTimestampCompositionBegin],
             values[kNvidiaTimestampCompositionEnd]);
-        slot.cached_timing.total_microseconds = timestamp_microseconds(
-            values[kNvidiaTimestampPackBegin],
-            values[kNvidiaTimestampCompositionEnd]);
+        if (!slot.cached_timing.flow_on_queue) { // else the span, as before 0275
+            slot.cached_timing.total_microseconds = timestamp_microseconds(
+                values[kNvidiaTimestampPackBegin],
+                values[kNvidiaTimestampCompositionEnd]);
+        }
         slot.timing_pending = false;
         slot.timing_cached = true;
         return S_OK;
@@ -10105,6 +10111,8 @@ struct D3D12FrameSynthesizer::Impl {
 
     [[nodiscard]] HRESULT reset_work_slot(WorkSlot& slot) noexcept {
         copy_times_drop(slot); // DCS Control (0156)
+        slot.timing_resolved = false; // DCS Control (0275)
+        slot.timing_metadata = {};
         // DCS VR Control (0010).
         slot.cursor_recorded = false;
         slot.cursor_timed = false;
@@ -10950,6 +10958,7 @@ struct D3D12FrameSynthesizer::Impl {
                 D3D12_QUERY_TYPE_TIMESTAMP,
                 slot.timing_query_base + kNvidiaTimestampCompositionEnd);
             write_unused_cursor_marks(synthesis, slot); // 0010
+            slot.timing_resolved = true; // DCS Control (0275)
             synthesis->ResolveQueryData(
                 nvidia_timestamp_heap.Get(),
                 D3D12_QUERY_TYPE_TIMESTAMP,
@@ -11050,6 +11059,15 @@ struct D3D12FrameSynthesizer::Impl {
                 kSrvDescriptorCount,
                 descriptor_increment));
         slot.command_list->SetPipelineState(pack_pipeline.Get());
+        // DCS Control (0275): the stage marks, as NVIDIA's: a prime runs the pack
+        // and the flow again, so 1X does not free them (see split_synthesis_gpu_time).
+        const auto stage_mark = [&](UINT index) {
+            if (nvidia_gpu_timing_enabled && nvidia_timestamp_heap) {
+                slot.command_list->EndQuery(nvidia_timestamp_heap.Get(),
+                    D3D12_QUERY_TYPE_TIMESTAMP, slot.timing_query_base + index);
+            }
+        };
+        stage_mark(kNvidiaTimestampPackBegin);
 
         SynthesisParameters parameters{};
         parameters.synthesis_flags = packed_synthesis_fraction(synthetic_fraction) |
@@ -11089,6 +11107,7 @@ struct D3D12FrameSynthesizer::Impl {
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         slot.command_list->ResourceBarrier(1, &before_fidelityfx);
+        stage_mark(kNvidiaTimestampPackEnd); // DCS Control (0275)
 
         const FfxResourceStates first_output_state = flow_output_consumed
             ? FFX_RESOURCE_STATE_PIXEL_READ
@@ -11099,6 +11118,7 @@ struct D3D12FrameSynthesizer::Impl {
         if (FAILED(result)) {
             return result;
         }
+        stage_mark(kNvidiaTimestampCompositionBegin); // DCS Control (0275)
         dred_marker(slot.command_list.Get(), "OFXR FidelityFX optical-flow complete");
 
         if (!flow_output_consumed) {
@@ -11218,6 +11238,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0053): the developer's HUD capture, now and then.
         record_hud_capture(slot.command_list.Get(), previous_source, current_source, target_views,
             synthetic_destination_index, current_cleaned);
+        stage_mark(kNvidiaTimestampCompositionEnd); // DCS Control (0275)
         if (nvidia_gpu_timing_enabled && nvidia_timestamp_heap) {
             // Last mark of the pair's synthesis, before the current copy
             // that is submitted separately. The span therefore covers
@@ -11230,6 +11251,7 @@ struct D3D12FrameSynthesizer::Impl {
             // resolves on its synthesis list. Without one the span marks
             // never reach the readback buffer at all.
             write_unused_cursor_marks(slot.command_list.Get(), slot); // 0010
+            slot.timing_resolved = true; // DCS Control (0275)
             slot.command_list->ResolveQueryData(
                 nvidia_timestamp_heap.Get(),
                 D3D12_QUERY_TYPE_TIMESTAMP,
@@ -11564,7 +11586,11 @@ struct D3D12FrameSynthesizer::Impl {
         copy_times_arm(slot, value); // DCS Control (0156)
         // Both backends now write timestamps, so both must mark the slot as
         // having a resolve waiting to be read back.
-        slot.timing_pending = nvidia_gpu_timing_enabled;
+        // DCS Control (0275): only what this submission resolved. A prime (every
+        // frame at 1X), a repeated capture and a DLSS-vector pair resolve
+        // nothing: their slot still held an older pair's marks, which were read
+        // and charged again, every frame.
+        slot.timing_pending = nvidia_gpu_timing_enabled && slot.timing_resolved;
         last_submitted_fence_value = value;
         *output_fence_value = value;
         return S_OK;
@@ -11803,7 +11829,11 @@ struct D3D12FrameSynthesizer::Impl {
         completion_unknown = false;
         slot.fence_value = completion_value;
         copy_times_arm(slot, completion_value); // DCS Control (0156)
-        slot.timing_pending = nvidia_gpu_timing_enabled;
+        // DCS Control (0275): only what this submission resolved. A prime (every
+        // frame at 1X), a repeated capture and a DLSS-vector pair resolve
+        // nothing: their slot still held an older pair's marks, which were read
+        // and charged again, every frame.
+        slot.timing_pending = nvidia_gpu_timing_enabled && slot.timing_resolved;
         last_submitted_fence_value = completion_value;
         *output_fence_value = completion_value;
         return S_OK;

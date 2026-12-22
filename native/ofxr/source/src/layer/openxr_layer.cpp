@@ -4189,7 +4189,8 @@ struct FrameGenerationSwapchainState {
 // shader work - pushing adaptive control towards 3X. The waits go into
 // layer_optical_flow_ns, logged beside it (adaptive_throughput result=3).
 // DCS Control (0032): and into layer_synthesis_gpu_ns, where given, the same
-// shader work again, kept apart from the D3D11 bridge's copies.
+// shader work again, kept apart from the D3D11 bridge's copies. DCS Control
+// (0275): only what 1X frees of it (SynthesisGpuSplit::freed_at_one).
 void log_completed_nvidia_gpu_timings(
     std::atomic<std::int64_t>* layer_gpu_ns,
     std::atomic<std::int64_t>* layer_optical_flow_ns,
@@ -4223,12 +4224,13 @@ void log_completed_nvidia_gpu_timings(
             timing.pack_microseconds,
             timing.optical_flow_microseconds,
             timing.composition_microseconds,
-            timing.total_microseconds);
+            timing.total_microseconds,
+            timing.flow_on_queue);
         if (layer_gpu_ns != nullptr) {
             layer_gpu_ns->fetch_add(split.shader);
         }
         if (layer_synthesis_gpu_ns != nullptr) {
-            layer_synthesis_gpu_ns->fetch_add(split.shader);
+            layer_synthesis_gpu_ns->fetch_add(split.freed_at_one); // DCS Control (0275)
         }
         if (layer_optical_flow_ns != nullptr) {
             layer_optical_flow_ns->fetch_add(split.optical_flow_wait);

@@ -95,6 +95,9 @@ struct D3D12NvidiaGpuTiming {
     // DCS VR Control (0010): the smooth cursor's detection passes, when the
     // pair ran them; 0 otherwise.
     std::uint64_t cursor_microseconds{};
+    // DCS Control (0275): FidelityFX: the flow is shader work on the queue, not
+    // a wait for an engine, and a prime runs it (and the pack) again.
+    bool flow_on_queue{};
 };
 
 // DCS VR Control (0010): smooth mouse cursor. One cursor image the detection

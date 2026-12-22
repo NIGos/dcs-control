@@ -291,18 +291,24 @@ private:
 // work was about 1.5: 2.9 ms per eye was the graphics queue waiting for the
 // engine, which takes nothing from the application's rendering. The shader
 // part is the pack plus the composition; the waits are reported separately.
-// Without the stage marks (the FidelityFX backend, whose optical flow is
-// shader work on the queue), the span is all shader work.
+// Without the stage marks the span is all shader work.
+// DCS Control (0275): so it is with `flow_on_queue` (the FidelityFX backend,
+// whose optical flow is shader work on the queue). `freed_at_one` is the part
+// adaptive cadence's 1X does without, which its prediction of 1X takes off: all
+// of the shader work on NVIDIA; on FidelityFX not the pack nor the flow, which
+// every 1X frame runs too (record_prime keeps the engine's history).
 struct SynthesisGpuSplit {
     Nanoseconds shader{};
     Nanoseconds optical_flow_wait{};
+    Nanoseconds freed_at_one{};
 };
 
 [[nodiscard]] SynthesisGpuSplit split_synthesis_gpu_time(
     std::uint64_t pack_microseconds,
     std::uint64_t optical_flow_microseconds,
     std::uint64_t composition_microseconds,
-    std::uint64_t total_microseconds) noexcept;
+    std::uint64_t total_microseconds,
+    bool flow_on_queue = false) noexcept;
 
 // ---------------------------------------------------------------------------
 // Display time correction.

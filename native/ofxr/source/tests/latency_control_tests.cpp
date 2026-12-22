@@ -2002,6 +2002,16 @@ void gpu_split_tests() {
         require(split.shader == 4'200'000 && split.optical_flow_wait == 0, "span is shader");
     }
     {
+        // DCS Control (0275): FidelityFX with its stages: the span is shader
+        // work still, but 1X runs the pack and the flow too.
+        const auto split = split_synthesis_gpu_time(300, 1900, 2000, 4300, true);
+        require(split.shader == 4'300'000 && split.optical_flow_wait == 0, "FidelityFX: span is shader");
+        require(split.freed_at_one == 2'100'000, "FidelityFX: 1X keeps the pack and the flow");
+        require(split_synthesis_gpu_time(300, 1900, 2000, 2000, true).freed_at_one == 0, "never negative");
+        const auto nvidia = split_synthesis_gpu_time(600, 5850, 900, 7400);
+        require(nvidia.freed_at_one == nvidia.shader, "NVIDIA: 1X frees all of it");
+    }
+    {
         // A single eye.
         const auto split = split_synthesis_gpu_time(400, 2500, 500, 3500);
         require(split.shader == 900'000 && split.optical_flow_wait == 2'500'000, "one eye");
