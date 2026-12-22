@@ -25,6 +25,9 @@ import re
 import statistics
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402  (its verdict is exactness: background flights are judged, their times are not)
+
 ARM_RX = re.compile(r'^eifflight_')
 MOD_TS = re.compile(r'^(\d\d):(\d\d):(\d\d(?:\.\d+)?) ')
 DCS_TS = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) ')
@@ -256,12 +259,12 @@ def read(arm):
         r['verdict'], r['why'] = 'NO DATA', 'the route was not flown: phases seen %s' % ', '.join(sorted(seen))
     else:
         r['verdict'], r['why'] = 'PASS', 'no kill, every check and control without a difference; the route flown'
-    r['arm'] = arm
+    r['arm'], r['background'] = arm, bool(bgrule.record(arm))
     return r
 
 
 def markdown(r):
-    o = ['# Empty items flight test: %s' % r['verdict'], '', r['why'], '',
+    o = ['# Empty items flight test: %s' % r['verdict'], '', r['why'], ''] + ([bgrule.NOTE, ''] if r.get('background') else []) + [
          'Lever: %s; checks %d, controls %d, checks done %d; events %s' % (r['on'], r['checks'], r['controls'], r['checks_done'],
                                                                         ', '.join('%s %d' % kv for kv in r['events'].items() if kv[1])), '',
          '| phase | frames | items/frame | left out/frame | lists (along) | list ms | speed m/s | check s | unchecked | chains | refused/frame | AI agl / speed / bank max |',

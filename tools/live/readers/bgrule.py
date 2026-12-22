@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-ALLOWED = {'readout_rcsmoke', 'readout_soak', 'readout_bgtrial', 'readout_logcheck', 'check_pinsafe'}
+ALLOWED = {'readout_rcsmoke', 'readout_soak', 'readout_bgtrial', 'readout_logcheck', 'readout_emptyskip_flight', 'check_pinsafe'}
 NOTE = 'BACKGROUND flight: the pilot worked at the PC. Frame rates, waits and GPU times below say nothing.'
 
 
