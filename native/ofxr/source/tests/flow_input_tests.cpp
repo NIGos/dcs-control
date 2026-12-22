@@ -541,6 +541,23 @@ void test_fidelityfx_seed() {
     std::cout << "FidelityFX seed: ten primes in a row run the flow 15 times, six again after a break\n";
 }
 
+// DCS Control (0268): the second and later primes find the packed input and
+// the flow's textures where the submission before left them.
+void test_later_prime_states() {
+    FidelityFxRun run(D3D12_RESOURCE_STATE_RENDER_TARGET);
+    run.prime();
+    run.prime();
+    run.finish("a prime after a prime");
+    run.prime();
+    run.pair();
+    run.prime();
+    run.prime();
+    run.pair();
+    run.pair();
+    run.finish("primes after a pair");
+    std::cout << "FidelityFX primes: no state error after the first\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -550,6 +567,7 @@ int main(int argc, char** argv) {
         test_flow_input_fill(fixture);
         test_flow_input_srgb(fixture); // DCS Control (0261)
         test_synthetic_draw_states(); // DCS Control (0266)
+        test_later_prime_states(); // DCS Control (0268)
         test_fidelityfx_seed(); // DCS Control (0267)
         std::cout << "D3D12 flow input tests passed\n";
         return 0;

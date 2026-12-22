@@ -2822,6 +2822,9 @@ struct D3D12FrameSynthesizer::Impl {
     bool completion_unknown{};
     bool ffx_context_created{};
     bool flow_output_consumed{};
+    // DCS Control (0268): a prime has run, so packed_color rests in
+    // NON_PIXEL_SHADER_RESOURCE, not as it was created.
+    bool packed_color_read{};
     // DCS Control (0267): what the FidelityFX context has seen; the runs
     // recorded, for the tests.
     FidelityFxSeed fidelityfx_seed;
@@ -10201,6 +10204,13 @@ struct D3D12FrameSynthesizer::Impl {
         slot.command_list->ResourceBarrier(
             static_cast<UINT>(before_copy.size()),
             before_copy.data());
+        if (packed_color_read) { // DCS Control (0268): as record_pair
+            const D3D12_RESOURCE_BARRIER before_pack = transition_barrier(
+                packed_color.Get(),
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            slot.command_list->ResourceBarrier(1, &before_pack);
+        }
 
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         slot.command_list->SetDescriptorHeaps(1, heaps);
@@ -10263,7 +10273,8 @@ struct D3D12FrameSynthesizer::Impl {
         for (std::uint32_t seed_index = 0; seed_index < runs; ++seed_index) {
             const HRESULT seed_result = dispatch_fidelityfx(
                 slot.command_list.Get(),
-                FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+                flow_output_consumed ? FFX_RESOURCE_STATE_PIXEL_READ // DCS Control (0268): as record_pair
+                                     : FFX_RESOURCE_STATE_UNORDERED_ACCESS);
             if (FAILED(seed_result)) {
                 return seed_result;
             }
@@ -11889,6 +11900,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         if (backend == D3D12OpticalFlowBackend::fidelity_fx) {
             fidelityfx_seed.ran(current.serial, steady_now_ns()); // DCS Control (0267)
+            packed_color_read = true; // DCS Control (0268)
         }
         next.last_use_fence_value = fence_value;
         previous = std::move(next);
