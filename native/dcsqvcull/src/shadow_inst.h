@@ -4066,8 +4066,6 @@ DWORD WINAPI Worker(void*) {
     ID3D11Device* dev = nullptr;
     {
       std::lock_guard<std::mutex> lock(g_mutex);
-      for (Snapshot*& c : g_compiling)
-        if (c == s) c = nullptr;
       if (!g_deviceSingleThreaded && g_device) {
         dev = g_device;
         dev->AddRef();
@@ -4084,6 +4082,8 @@ DWORD WINAPI Worker(void*) {
     bool idle;
     {
       std::lock_guard<std::mutex> lock(g_mutex);
+      for (Snapshot*& c : g_compiling)
+        if (c == s) c = nullptr;  // only here: a shader destroyed while its VS objects were created is marked dead too
       r->done = true;
       (r->kind == kKindGb ? g_keysDoneGb : g_keysDone).fetch_add(1);
       if (r->ok) (r->kind == kKindGb ? g_keysOkGb : g_keysOk).fetch_add(1);

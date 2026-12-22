@@ -131,7 +131,9 @@ bool PatchSite(const resolve::Grant& grant, const uint8_t* bytes) {
   HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, tid);
   if (!h) return false;
   bool done = false;
+  qvpatch::WriterLock writer;  // Main may be suspending us for a write of its own (patch_threads.h)
   for (int attempt = 0; attempt < 50 && !done; ++attempt) {
+    if (!writer.Take()) break;
     if (SuspendThread(h) == static_cast<DWORD>(-1)) break;
     CONTEXT ctx{};
     ctx.ContextFlags = CONTEXT_CONTROL;
@@ -149,6 +151,7 @@ bool PatchSite(const resolve::Grant& grant, const uint8_t* bytes) {
       }
     }
     ResumeThread(h);
+    writer.Give();
     if (!done) Sleep(1);
   }
   CloseHandle(h);

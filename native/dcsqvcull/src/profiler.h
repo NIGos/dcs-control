@@ -288,9 +288,14 @@ void RunBody(int seconds, int maxThreads, int periodMs, const char* label) {
   LARGE_INTEGER f, t0, t;
   QueryPerformanceFrequency(&f);
   QueryPerformanceCounter(&t0);
+  qvpatch::WriterLock writer;  // a sampled thread may be suspending us for a code write (patch_threads.h)
   do {
     for (size_t i = 0; i < threads.size() && ns < maxSamples; ++i) {
-      if (SuspendThread(threads[i].h) == static_cast<DWORD>(-1)) continue;
+      if (!writer.Take()) break;
+      if (SuspendThread(threads[i].h) == static_cast<DWORD>(-1)) {
+        writer.Give();
+        continue;
+      }
       CONTEXT ctx{};
       ctx.ContextFlags = CONTEXT_FULL;
       if (GetThreadContext(threads[i].h, &ctx)) {
@@ -300,6 +305,7 @@ void RunBody(int seconds, int maxThreads, int periodMs, const char* label) {
         if (s.depth) ++ns;
       }
       ResumeThread(threads[i].h);
+      writer.Give();
     }
     if (timer) {
       LARGE_INTEGER due;
