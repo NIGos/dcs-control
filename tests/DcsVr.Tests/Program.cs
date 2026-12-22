@@ -643,7 +643,7 @@ Test("Leftovers: files identical to Cheeky's public release are ours only with p
     Require(focus.Any(l => l.Path == dxgi) && focus.Any(l => l.Path == host), "A DCS Control-built runtime proves the loader is ours");
     Require(Leftovers.UpstreamHashes.Contains("d9401877c6609106bd0d121eed5c29ecc5261e2c99378b1321ee16ad19ad3b0c") && !Leftovers.UpstreamHashes.Contains(Leftovers.KnownComponentHashes.First(h => !Leftovers.UpstreamHashes.Contains(h))),
         "The pinned loader is upstream-identical; DCS Control's own builds are not");
-    // GitHub #80: from 0.7.9 the loader is DCS Control's own build, recorded under the same component names.
+    // GitHub #80: from 0.8.0 the loader is DCS Control's own build, recorded under the same component names.
     Require(Leftovers.IsUpstreamEntry("cheeky-focus/dxgi.dll", Leftovers.UpstreamLoaderSha256) && Leftovers.IsUpstreamEntry("cheeky/dxgi.dll", Leftovers.UpstreamLoaderSha256.ToUpperInvariant())
         && !Leftovers.IsUpstreamEntry("cheeky-focus/dxgi.dll", new string('a', 64)) && !Leftovers.IsUpstreamEntry("cheeky/dxgi.dll", new string('b', 64))
         && Leftovers.IsUpstreamEntry("cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", new string('c', 64)), "A built loader is DCS Control's own; the archive's loader and host stay upstream");

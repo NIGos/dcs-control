@@ -32,7 +32,7 @@ try {
     $LatestPublishedRelease = @{ Version = '1.2.0-preview.2'; ZipSha256 = '' }
     Check 'fixture of the newest tag below the version: taken' (-not (Throws { Assert-LatestPublishedFixture $tagged '1.3.0-preview' }))
     $LatestPublishedRelease = $real
-    Check 'the real fixture is the newest tag below 0.7.9' (-not (Throws { Assert-LatestPublishedFixture $checkout '0.7.9-preview' }))
+    Check 'the real fixture is the newest tag below 0.8.0' (-not (Throws { Assert-LatestPublishedFixture $checkout '0.8.0-preview' }))
     Check 'a missing fixture is named with its file' ((Get-ReleaseFixtureHelp @($scratch)).Contains("DcsControl-$($real.Version)-win-x64.zip"))
 
     # ---- Retest queue ---------------------------------------------------------------------------------------------
