@@ -9775,7 +9775,7 @@ Test("Code review 2026-12-11: Undo leaves the active preset, close saves the las
     var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
     var layer = File.ReadAllText(Path.Combine(workspace, "native/pupil_shift/pupil_shift_layer.cpp"));
     // 05: detach is applied under the draft lock, before the draft and the active preset are written.
-    var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); Drafts.Save(draft,", StringComparison.Ordinal);
+    var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); preset = Drafts.SaveEdit(presets, _presetHeld, draft,", StringComparison.Ordinal);
     Require(saveLock > 0 && bridge.LastIndexOf("lock (_draftLock)", saveLock, StringComparison.Ordinal) > bridge.LastIndexOf("private string? SaveDraftRequest", saveLock, StringComparison.Ordinal), "saveDraft detaches the active preset under _draftLock");
     Require(app.Contains("request('saveDraft', detach ? {...d, detach:true} : d)", StringComparison.Ordinal) && app.Contains("const preset = state.presets?.active; draftDetach = preset || null;", StringComparison.Ordinal), "Undo changes sends its save with detach (naming the preset it left)");
     // 02: the first close asks the page to save; the window can always close (the page's own close or the fallback).
