@@ -353,4 +353,9 @@ its camera and places are in no list; it had 18 and 4 items when it was measured
 **Not covered:** a difference that is only ever in the very first making never ends the lever; the call stays unused. In a call that DCS never lets stand still a fault of the lever is not found, and nothing is left out there. A
 view that changes and changes back within the makings would look like the lever's.
 
-**Tests.** `QV_EMPTYSKIP_ONLY` 637 -> 674 checks. On the code before, 15 of the new ones fail.
+**Tests.** `QV_EMPTYSKIP_ONLY` 637 -> 676 checks. On the code before, 15 of the new ones fail.
+
+**Five flight tests that failed together under load** (about 5 of 192 runs with 32 at once; 1 of 384 at d0196cbe, whose tests give the GPU less to do): the lever had ended
+with "a read-back was lost". The test's frames had no Present, so on a loaded PC they ran more than 240 frames ahead of WARP. A frame of DCS ends in a Present and in the VR
+runtime's own frame, which wait when the GPU is a few frames behind; no log on disk has that end. The rule is unchanged, the tests' frames now wait as Present does, and the KILLED line
+says whether the GPU was late or the Map failed. `LostBack` holds a read-back back on purpose.

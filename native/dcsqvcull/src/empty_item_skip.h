@@ -556,16 +556,25 @@ void CopyBack(ID3D11DeviceContext* c, ID3D11Buffer* args, std::vector<uint32_t>&
   for (uint32_t p : places) b->buckets.push_back(l.Bucket(p));
   b->places.swap(places), b->used = true, b->waits = 0;
 }
+// A copy that is not there after so many frames. DCS cannot get that far ahead of the GPU: each of its frames ends in a Present and in the VR runtime's own
+// frame, and both wait when the GPU is a few frames behind. (A test without such a wait did, on a loaded PC: 2026-12-22.)
+constexpr int kLostFrames = 240;
+HRESULT MapBack(ID3D11DeviceContext* c, ID3D11Buffer* b, D3D11_MAPPED_SUBRESOURCE* m) { return c->Map(b, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, m); }
+HRESULT (*g_mapBack)(ID3D11DeviceContext*, ID3D11Buffer*, D3D11_MAPPED_SUBRESOURCE*) = &MapBack;  // the tests put their own in
 void Poll(ID3D11DeviceContext* c) {
   for (Back& b : g_back) {
     if (!b.used) continue;
     D3D11_MAPPED_SUBRESOURCE m{};
-    const HRESULT hr = c->Map(b.st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
-    if (hr == DXGI_ERROR_WAS_STILL_DRAWING && ++b.waits < 240) continue;
+    const HRESULT hr = g_mapBack(c, b.st, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING && ++b.waits < kLostFrames) continue;
     b.used = false;
     if (FAILED(hr)) {
       c_lost.fetch_add(1);
-      if (g_leverRt) Kill("a read-back was lost");
+      if (g_leverRt) {
+        char why[120];
+        snprintf(why, sizeof(why), hr == DXGI_ERROR_WAS_STILL_DRAWING ? "a read-back was lost: the GPU had not made it after %d frames" : "a read-back was lost: Map failed after %d frames, %08lx", b.waits, static_cast<unsigned long>(hr));
+        Kill(why);
+      }
       continue;
     }
     if (const char* why = Judge(b.places, b.buckets, static_cast<const uint32_t*>(m.pData), b.bytes / 4)) Kill(why);

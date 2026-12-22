@@ -288,7 +288,23 @@ void Chain() {
   UpCam(), Parse();
   if (g_mid) g_mid();
 }
-void NextFrame() { perfgov::g_frames.fetch_add(1); }
+// The end of a frame as Present has it: the CPU waits when the GPU is more than three frames behind. Without it this file ran hundreds of frames ahead of a
+// WARP that had no core, and a read-back counted as lost (6 of 96 runs under load, 2026-12-22).
+constexpr uint64_t kAhead = 3;
+ID3D11Query* g_ends[kAhead] = {};
+uint64_t g_endN = 0;
+void Present() {
+  if (!rig::g.ctx) return;
+  ID3D11Query*& q = g_ends[g_endN++ % kAhead];
+  if (q) {
+    while (rig::g.ctx->GetData(q, nullptr, 0, 0) == S_FALSE) Sleep(0);
+  } else {
+    const D3D11_QUERY_DESC d{D3D11_QUERY_EVENT, 0};
+    if (FAILED(rig::g.dev->CreateQuery(&d, &q))) return;
+  }
+  rig::g.ctx->End(q), rig::g.ctx->Flush();
+}
+void NextFrame() { Present(), perfgov::g_frames.fetch_add(1); }
 void Terr() { tslots::TerrHook(g_self, 20, nullptr, 0); }
 // One frame in a block with items left out. Returns how many were.
 uint64_t OnFrame1() {
@@ -2338,6 +2354,40 @@ void Moving() {
   for (int i = 0; i < 3; ++i) sv[i]->Release(), tx[i]->Release();
   g_mk = {}, g_inside = {}, tslots::g_terrOrig = &DcsTerr;
 }
+// A read-back that does not come: the state in which five of the flight's tests failed together under load. The chain holds, no list helps, and the log says why.
+void LostBack() {
+  static int still;
+  for (const bool comes : {true, false}) {
+    LvBuild();
+    UpObjs({3, 49}), LearnTypes();
+    g_next = NewList(95);
+    LvFrame(), Checked(), g_phase = kLvRun;
+    still = 0;
+    g_mapBack = [](ID3D11DeviceContext*, ID3D11Buffer*, D3D11_MAPPED_SUBRESOURCE*) -> HRESULT { return ++still, DXGI_ERROR_WAS_STILL_DRAWING; };
+    const auto used = [] { return std::any_of(std::begin(g_back), std::end(g_back), [](const Back& b) { return b.used; }); };
+    int n = 0;
+    for (; n < 64 && !used(); ++n) LvFrame();
+    const bool copied = used();
+    for (n = 0; n < kLostFrames - 1; ++n) LvFrame();
+    const bool lives = !g_dead.load();
+    LvFrame();
+    if (comes) {
+      LvBuild();  // the copies go with the state; the next ones come at once
+      UpObjs({3, 49}), LearnTypes(), g_next = NewList(96), LvFrame(), Checked(), g_phase = kLvRun, g_mapBack = &MapBack;
+      uint64_t left = 0;
+      for (n = 0; n < 2 * kLostFrames; ++n) left += LvFrame();
+      Check(copied && !g_dead.load() && left == 2 * kLostFrames * (kN / 2) && c_read.load() > 10 && !c_lost.load(), "empty items lever: with the GPU a few frames behind every read-back comes, and nothing ends");
+      continue;
+    }
+    const uint64_t left = LvFrame();
+    const bool holds = !strcmp(g_whyNot, "ok");
+    g_next = NewList(97), LvFrame();
+    Check(copied && lives && g_dead.load() && !left && holds && !LvFrame() && Say1("KILLED: a read-back was lost: the GPU had not made it after 240 frames"),
+          "empty items lever: a read-back that is not there after 240 frames ends it, no list after that is used, and the log says so");
+  }
+  g_mapBack = &MapBack;
+  LvEnd();
+}
 void WayAhead() {
   LvBuild();
   UpObjs({0});
@@ -2458,7 +2508,7 @@ void Streams() {
     ++frames, used += LvFrame() >= kHalf - 1;
   }
   Check(used == frames && !g_dead.load(), "empty items lever: a block streamed in with every frame of a minute's flight, and items are left out in each of them");
-  if (used != frames) printf("   %llu of %llu frames (%s)\n", eiskip::U(used), eiskip::U(frames), g_whyNot);
+  if (used != frames) printf("   %llu of %llu frames (%s) %s\n", eiskip::U(used), eiskip::U(frames), g_whyNot, g_dead.load() && !g_lines.empty() ? g_lines.back().c_str() : "");
   {  // the render thread's price of a streamed block (entry and 128 instances), the list maker holding the old content or not
     const std::vector<uint32_t> w = Insts(2);
     const eoracle::Block e = At(9000, 5000, 128);
@@ -2602,7 +2652,7 @@ void FlightRound() {
   const bool ok = BirdBufs();
   Check(ok, "empty items guard: the birds' buffers for the test");
   if (ok) Birds();
-  Unprovable(), OutOfTime(), Moving(), WayAhead(), Streams(), LowerIsAnew(), DarkWord();
+  Unprovable(), OutOfTime(), Moving(), LostBack(), WayAhead(), Streams(), LowerIsAnew(), DarkWord();
   BirdFree();
 }
 
@@ -2640,6 +2690,8 @@ void Run() {
   eiguard::Begin(0), eiguard::g_hooked = false, eiguard::g_gen = 0;
   eolive::fastp::g_varOf = varOf;
   FreeBufs();
+  for (ID3D11Query*& q : g_ends)
+    if (q) q->Release(), q = nullptr;
   tslots::g_terrOrig = terr, tslots::g_matOrig[0] = mat[0], tslots::g_matOrig[1] = mat[1];
   ptiming::g_topTid = top;
   g_hookFlags.texDedupe = dedupe, texbind::g_attached = attached;
