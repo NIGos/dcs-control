@@ -401,13 +401,13 @@ void PerfD3D() {
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr,
                                &g_rig.c))) {
-    printf("  (no hardware device)\n");
+    QvSkip("rt lean perf: no hardware device\n");
     return;
   }
   ID3D11DeviceContext* c = g_rig.c;
   Scene sc;
   if (!sc.Make() || !drep::Compile()) {
-    printf("  (scene not made)\n");
+    QvSkip("rt lean perf: scene not made\n");
     sc.Free();
     CloseWarp();
     return;
@@ -1076,12 +1076,12 @@ void PrintOldNew(const char* what, const OldNew& r) {
 void PerfMaskSave() {
   using namespace dlssval;
   if (!OpenWarp()) {
-    printf("  (mask save: no WARP device)\n");
+    QvSkip("rt lean perf: mask save: no WARP device\n");
     return;
   }
   Scene sc;
   if (!sc.Make() || !drep::Compile()) {
-    printf("  (mask save: scene not made)\n");
+    QvSkip("rt lean perf: mask save: scene not made\n");
     sc.Free();
     CloseWarp();
     return;
@@ -1206,13 +1206,13 @@ void PerfReplayLean() {
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr,
                                &g_rig.c))) {
-    printf("  (no hardware device)\n");
+    QvSkip("rt lean perf: no hardware device\n");
     return;
   }
   ID3D11DeviceContext* c = g_rig.c;
   Scene sc;
   if (!sc.Make() || !drep::Compile()) {
-    printf("  (scene not made)\n");
+    QvSkip("rt lean perf: scene not made\n");
     sc.Free();
     CloseWarp();
     return;

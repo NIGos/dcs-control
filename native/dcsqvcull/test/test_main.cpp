@@ -1705,7 +1705,7 @@ int main(int argc, char** argv) {
     Check(woke < 50.0, "pacer stub returns after a write to the flags");
     Check(flags[12] == 0, "pacer stub leaves the flags untouched");
   } else {
-    printf("     pacer stub: CPU has no MONITORX, test skipped\n");
+    QvSkip("pacer stub: CPU has no MONITORX\n");
   }
   }
 

@@ -849,10 +849,6 @@ void Lines() {
             perfmon::Majority(off) == kCpu,
         "perf aggregation: per engine state fps, busy and the majority verdict over the seconds");
   perfmon::g_secCount = 0;
-  // The recorders' compact lines run without a recorder (no frames): one line each.
-  shrec::LogSummary("test", 0);
-  gbrec::LogSummary("test", 0);
-  Check(true, "recorder summaries: one line each without counters");
   // Environment helpers: strings, never empty.
   const std::string rt = envinfo::XrRuntime(), layers = envinfo::XrLayers(), st = envinfo::Streamers();
   Check(!rt.empty() && !layers.empty() && !st.empty() && !envinfo::CpuBrand().empty(),

@@ -23,8 +23,12 @@ use %, DCS GPU busy ms per frame (= DCS GPU use x frame interval: the GPU time D
 frame-time line: the perf "ft p50/p95" is the APPLICATION frame time, capped, and OFXR's nvidia_gpu_total is the FG synthesis
 span), ft p95 (missed slots), the capped share, and the OFXR adaptive-cadence share of 1X / 2X / 3X seconds (op=adaptive_throughput
 result=6, rb.cadence_seconds) when the cadence is adaptive.
+
+2026-12-22, for the readers that judge a lever by on / off blocks: at_cap() finds a scene at the headset's full refresh rate, which the
+module's own verdict does not call capped while the render thread is busy (1215: 90 fps at 90 Hz, 94 % busy, 0 % capped), and lost_frames()
+the 2 s windows in which the lever loses frames (1215: 4 % off, 23 % on, with the loop's mean unchanged).
 """
-import datetime as dt, os, re, statistics, sys
+import datetime as dt, math, os, re, statistics, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -40,6 +44,10 @@ PERF_RX = re.compile(r'perf: fps=([\d.]+) ft p50/p95=([\d.]+)/([\d.]+) ms')
 VERDICT_RX = re.compile(r'verdict=(\w+)(?: ([\d.]+) fps = (\d+)/(\d+))?(?: \((\d+) s GPU, (\d+) CPU, (\d+) capped, (\d+) mixed of (\d+)\))?')
 BUSY_RX = re.compile(r'render-thread busy=(\d+)%')
 UTIL_RX = re.compile(r'gpu util=(\d+)% \(dcs (\d+)%\)')
+HZ_RX = re.compile(r'perf: headset at ([\d.]+) Hz')
+AT_REFRESH = 0.98           # a median fps at or above this share of the refresh rate is the headset's frame cap
+DIP = 0.98                  # a window under this share of its block's median fps lost frames
+LOST_POINTS, LOST_P = 5.0, 0.05   # clearly more: this many points more windows with the lever on, and no chance find (Fisher, one-sided)
 
 
 def perf_lines(tl, s=None, e=None):
@@ -77,6 +85,41 @@ def cap_share(lines):
     caps = [x['cap'] for x in k if x['capped'] and x['cap']]
     top = max(set(caps), key=caps.count) if caps else ''
     return sum(1 for x in k if x['capped']) / len(k), len(k), top
+
+
+def at_cap(tl, spans):
+    """The text when these windows (the blocks without the lever) sit at a frame cap, else ''."""
+    p = spans_lines(tl, spans)
+    if not p:
+        return ''
+    fps = statistics.median(x['fps'] for x in p)
+    hz = [float(m.group(1)) for _, l in tl for m in [HZ_RX.search(l)] if m][-1:]
+    if not hz:      # not measured at launch: the rates the module's own cap lines name
+        hz = [float(m.group(3)) for _, l in tl for m in [VERDICT_RX.search(l)] if m and m.group(3)]
+    share, _, top = cap_share(p)
+    for h in sorted(set(hz)):
+        if AT_REFRESH * h <= fps <= h / AT_REFRESH:
+            return 'scene capped: %.1f fps at %.0f Hz' % (fps, h)
+    return 'scene capped: %s' % (top or '%.1f fps' % fps) if share is not None and share > CAP_SHARE_MAX else ''
+
+
+def lost_frames(tl, blocks):
+    """blocks [(on, start, end)] -> dict(on, off: share of the windows more than 2 % under their own block's median fps, or None;
+    n_on, n_off; p; clear: the lever loses clearly more frames than DCS alone; text)."""
+    n, k = {True: 0, False: 0}, {True: 0, False: 0}
+    for on, s, e in blocks:
+        v = [x['fps'] for x in perf_lines(tl, s, e)]
+        if v:
+            md = statistics.median(v)
+            n[on] += len(v)
+            k[on] += sum(x < DIP * md for x in v)
+    r = dict(n_on=n[True], n_off=n[False], on=k[True] / n[True] if n[True] else None, off=k[False] / n[False] if n[False] else None, p=None, clear=False, text='n/a')
+    if n[True] and n[False]:
+        a, m, t = k[True], k[True] + k[False], n[True] + n[False]
+        r['p'] = sum(math.comb(n[True], i) * math.comb(n[False], m - i) for i in range(a, min(m, n[True]) + 1) if m - i <= n[False]) / math.comb(t, m)
+        r['clear'] = 100 * (r['on'] - r['off']) >= LOST_POINTS and r['p'] < LOST_P
+        r['text'] = '%.0f %% on, %.0f %% off' % (100 * r['on'], 100 * r['off'])
+    return r
 
 
 def spans_lines(tl, spans):
