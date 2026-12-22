@@ -7547,7 +7547,28 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("asub grid status: on", null, false),
         ("asub grid status: disabled", null, false),
         ("asub grid status: off (safety: a fault in its hooks; DCS's own grid from now on)", "Faster object culling turned itself off", false),
-        ("asub grid status: off (safety: an exactness check differed from DCS's own grid; DCS's own grid from now on)", "Faster object culling turned itself off", false)];
+        ("asub grid status: off (safety: an exactness check differed from DCS's own grid; DCS's own grid from now on)", "Faster object culling turned itself off", false),
+        // tree_cull.h LeverStatus and Latch, diag.inc TreeTick: Cull hidden distant trees.
+        ("tree cull status: culling", null, false),
+        ("tree cull status: waiting: the GPU does not limit", null, false),
+        ("tree cull status: NOT CULLING YET: no pair of pixel shader and input layout is proven", null, false),
+        ("tree cull status: NOT CULLING: the packing has not settled which shader DCS draws some trees with, DCS draws those itself", null, false),
+        ("tree cull: lever off", null, false),
+        ("tree cull: OFF for this session, the packed trees go on: a culled batch drew another image than the packed one", "Cull hidden distant trees turned itself off", false),
+        ("tree cull status: OFF for this session: a culled batch drew another image than the packed one", "Cull hidden distant trees turned itself off", false),
+        ("tree cull status: NOT CULLING: DCS draws the trees in a state that the cull does not expect", "Cull hidden distant trees leaves nothing out", false),
+        ("tree cull: a fault: off for this session", "Cull hidden distant trees turned itself off", false),
+        ("tree cull: not started: no shader compiler", "Cull hidden distant trees did not start", false),
+        // empty_item_lever.h Tick and Off: Leave out empty terrain items. At DCS's menu the terrain is not loaded: normal.
+        ("empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000", null, false),
+        ("empty items lever: off", null, false),
+        ("empty items lever: off: DCS unloaded the terrain (the mission was left); in again with the next one", null, false),
+        ("empty items lever: not started: edterrainGraphics41.dll not loaded", null, false),
+        ("empty items lever: off: ended for this session (the line KILLED says why)", "Leave out empty terrain items turned itself off", false),
+        ("empty items lever: not started: it was ended in this session", "Leave out empty terrain items turned itself off", false),
+        ("empty items lever: not started: a material is another class", "Leave out empty terrain items did not start", false),
+        // The last line counts.
+        ("empty items lever: not started: a material is another class\n17:05:01.000 empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000", null, false)];
     foreach (var (line, warning, version) in lines)
     {
         File.WriteAllText(log, fixture + "17:05:00.000 " + line + "\n");
