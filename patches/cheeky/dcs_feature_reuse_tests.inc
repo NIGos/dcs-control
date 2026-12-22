@@ -15,6 +15,9 @@
 //   3 the key switched off after the park: the next view releases the parked features and creates its own;
 //   4 scenario 0 with the A1 transport worker on (the release drains the worker before parking);
 //   5 the key off: the old behaviour (released at the idle release, created again).
+// 10 a restart (reuse off, worker off; 11 worker on): DCS creates the next set less than 5 s after the last frame, so the
+//     create gives nothing back; the new view's first evaluation does, before it creates its own private features. A
+//     view still evaluated after the new one was created is kept.
 // DCS exit (2026-12-08 regression, every exit with Cheeky crashed in _nvngx under DCS's NGX shutdown):
 //   6 reuse on, worker off; 7 reuse on, worker on; 8 reuse off, worker off; 9 reuse off, worker on. Two loads as above,
 //     then what DCS does at exit, in its order: a last frame (no Flush, no wait), no ReleaseFeature (DCS never releases
@@ -50,8 +53,8 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         require(command(attachment, text.c_str()), body);
     };
     const bool dcs_exit = scenario >= 6 && scenario <= 9;
-    const bool key = scenario != 5 && scenario != 8 && scenario != 9;
-    const bool worker = scenario == 4 || scenario == 7 || scenario == 9;
+    const bool key = scenario != 5 && scenario < 8;
+    const bool worker = scenario == 4 || scenario == 7 || scenario == 9 || scenario == 11;
     set("set", "Enabled=false\nNrEnabled=true\nNrFoveated=true\nPeripheralDlaa=false\nNrProcessingOrder=1\n"
         "D3D11D3D12Transport=true\nAutoStereoAlignment=false");
     set("set", key ? "DcsReuseFeatures=true" : "DcsReuseFeatures=false");
@@ -163,6 +166,38 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
     require(sr_c0 >= 1U && nr_c0 >= 1U, "Load 1 created a private SR and a DLSS-NR feature");
     const auto first_resets = log_count("calls=1 resets=1");
     const auto first_nr_resets = log_count("reset=yes reason=explicit calls=1 moves=0 resets=1");
+
+    if (scenario >= 10) {
+        const auto released = [&] { return log_count("FEATURE_IDLE released private resources"); };
+        const auto idle0 = released();
+        NgxHandle* unused = new_feature(); // DCS makes two sets per load and evaluates the second
+        NgxHandle* second = new_feature();
+        require(released() == idle0 && sr_releases() == sr_r0, "A restart's creates come too early for the idle release");
+        Sleep(1200U);
+        frame(second, 0U);
+        require(released() == idle0 + 1U && sr_releases() == sr_r0 + 1U,
+            "The new view's first evaluation gives back the finished mission's view");
+        warm(second, true);
+        require(released() == idle0 + 1U && sr_creates() == sr_c0 + 1U && nr_creates() == nr_c0 + 1U &&
+            nr_releases() == nr_r0 + 1U, "One private SR and one DLSS-NR feature stay alive");
+        for (unsigned c = 0; c < 8U; ++c) require(frame(second, c) == reference[c], "Restart: same output");
+        // DCS's old handle evaluated again (never happens in DCS) builds its own features again.
+        warm(first, true);
+        for (unsigned c = 0; c < 8U; ++c) require(frame(first, c) == reference[c], "Old handle: same output");
+        // Both views still in use after a third one was created: nothing is given back.
+        frame(second, 0U);
+        NgxHandle* third = new_feature();
+        require(released() == idle0 + 1U, "The third create finds no view idle for 5 s");
+        frame(first, 0U);
+        frame(second, 0U);
+        Sleep(1200U);
+        frame(third, 0U);
+        require(released() == idle0 + 1U, "Views evaluated since the new one was created are kept");
+        require(counter(core, "CheekyFakeCreates") == core_creates0, "DCS's own feature never created");
+        for (auto* handle : {unused, second, third, first}) require(ngx_succeeded(release(handle)), "Release");
+        require(sr_creates() == sr_releases(), "Every private SR feature created was released");
+        return;
+    }
 
     // Changes before the next load.
     if (scenario == 1) {

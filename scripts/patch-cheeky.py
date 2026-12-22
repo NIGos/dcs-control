@@ -910,7 +910,10 @@ replace(hooks, '''    if (depth.outer && !is_d3d11_private_handle(handle))
         log_ngx_exposure<ID3D11Resource>(11, handle, parameters);
         // NGX allocates a feature's working set on its first evaluation, not at creation.
         dcs_first_evaluation = dcs_ledger_evaluated(handle);
-        if (dcs_first_evaluation) dcs_first_before = dcs_vram_sample(context);
+        if (dcs_first_evaluation) {
+            dcs_release_superseded_views(handle); // the finished mission's private features, before this view makes its own
+            dcs_first_before = dcs_vram_sample(context);
+        }
     }
     const auto result = invoke();
     if (dcs_first_evaluation) {
@@ -3694,7 +3697,8 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg.starts_with(
                 const auto mode = arg.substr(21);
                 dcs_reuse_scenario = mode.empty() ? 0 : mode == "-mismatch" ? 1 : mode == "-unclaimed" ? 2 : mode == "-key-off" ? 3
                     : mode == "-worker" ? 4 : mode == "-off" ? 5 : mode == "-exit" ? 6 : mode == "-exit-worker" ? 7
-                    : mode == "-exit-off" ? 8 : mode == "-exit-off-worker" ? 9 : -1;
+                    : mode == "-exit-off" ? 8 : mode == "-exit-off-worker" ? 9 : mode == "-superseded" ? 10
+                    : mode == "-superseded-worker" ? 11 : -1;
                 SetEnvironmentVariableW(L"DCSVR_REUSE_UNCLAIMED_MS", L"1500");
                 // Start-up stall: the worker scenarios keep the transport worker's first-frame rule (no warm-up).
                 SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
@@ -3713,6 +3717,7 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_worker_scenario >= 0)
                 : dcs_reuse_scenario == 2 ? "PASS: DCS feature reuse: features nobody claims are released after the window"
                 : dcs_reuse_scenario == 3 ? "PASS: DCS feature reuse: key off releases the parked features at the next view"
                 : dcs_reuse_scenario == 4 ? "PASS: DCS feature reuse with the transport worker: parked after the drain, adopted, same output"
+                : dcs_reuse_scenario >= 10 ? "PASS: DCS restart: the new view's first evaluation gives back the finished mission's private features"
                 : dcs_reuse_scenario >= 6 ? "PASS: DCS exit: the core's NGX D3D11 Shutdown1 gets DCS's status pointer, last frame completes, clean detach"
                 : "PASS: DCS feature reuse off: features released and created as before");
             return 0;
@@ -3727,6 +3732,8 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
     add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseKeyOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-key-off)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-worker)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsReuseOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-off)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsSuperseded COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-superseded)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsSupersededWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-superseded-worker)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExit COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExitWorker COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-worker)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExitReuseOff COMMAND CheekyRuntimeHostTests --transport-dcs-reuse-exit-off)

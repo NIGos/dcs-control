@@ -92,6 +92,7 @@ struct DcsFeatureRecord {
     unsigned route{};
     std::uint32_t feature{}, width{}, height{}, out_width{}, out_height{};
     std::uint64_t created_ms{}, evaluations{}, sequence{}, last_evaluated_ms{};
+    std::uint64_t creates_at_last_evaluation{}; // orders evaluations against creates; the tick count has 16 ms steps
     bool deferred{};
     // The view's private resources were released while it sat idle (see
     // dcs_release_idle_views); an evaluation clears it.
@@ -121,6 +122,7 @@ bool dcs_ledger_evaluated(const void* handle) noexcept {
     std::lock_guard lock(dcs_ledger_mutex);
     for (auto& record : dcs_ledger) if (record.handle == handle) {
         record.last_evaluated_ms = GetTickCount64();
+        record.creates_at_last_evaluation = dcs_ledger_sequence;
         record.idle_released = false;
         return ++record.evaluations == 1U;
     }
@@ -183,6 +185,14 @@ void dcs_trace_feature_create(unsigned route, std::uint32_t feature, const NgxPa
 // stays valid, and should it ever be evaluated again its view is rebuilt as
 // on its first evaluation (the bilinear hold releases a view the same way).
 constexpr std::uint64_t dcs_idle_view_ms = 5000;
+// A restart or mission change creates the new set 1 to 2 s after the old one's last frame: too early for
+// dcs_idle_view_ms, and no further create follows, so the finished mission's private SR and DLSS-NR stayed for the
+// whole next mission (logs of 2026-12-14 to 12-22: released only at the load after it, 395 to 926 s later). So the first
+// evaluation of a new view, before it makes its own private features, also gives back every view it supersedes:
+// created before it, not evaluated since it was created, and idle for this long.
+constexpr std::uint64_t dcs_superseded_view_ms = 1000;
+
+void dcs_release_views(const void* current, bool superseded) noexcept;
 
 void dcs_release_idle_views(const void* created) noexcept {
     // The composite's and the depth conversion's cached views may hold the
@@ -192,15 +202,25 @@ void dcs_release_idle_views(const void* created) noexcept {
     // So may the crop-motion passes (their pools hold 16 each). A view in use makes its pass again; work on the GPU keeps its own.
     release_crop_motion11();
     release_crop_motion12();
+    dcs_release_views(created, false);
+}
+
+void dcs_release_superseded_views(const void* first_evaluated) noexcept { dcs_release_views(first_evaluated, true); }
+
+void dcs_release_views(const void* const current, const bool superseded) noexcept {
     struct Idle { const void* handle; double idle_s; std::uint64_t evaluations; };
     std::vector<Idle> idle;
     {
         std::lock_guard lock(dcs_ledger_mutex);
         const auto now = GetTickCount64();
+        DcsFeatureRecord successor{};
+        for (const auto& record : dcs_ledger) if (record.handle == current) successor = record;
+        if (superseded && successor.handle == nullptr) return;
         for (auto& record : dcs_ledger) {
-            if (record.handle == created || record.idle_released || record.evaluations == 0U) continue;
+            if (record.handle == current || record.idle_released || record.evaluations == 0U) continue;
             const auto since = now - std::max(record.last_evaluated_ms, record.created_ms);
-            if (since < dcs_idle_view_ms) continue;
+            if (since < (superseded ? dcs_superseded_view_ms : dcs_idle_view_ms)) continue;
+            if (superseded && record.creates_at_last_evaluation >= successor.sequence) continue;
             record.idle_released = true;
             try { idle.push_back({record.handle, static_cast<double>(since) / 1000.0, record.evaluations}); }
             catch (...) { record.idle_released = false; }
@@ -216,7 +236,7 @@ void dcs_release_idle_views(const void* created) noexcept {
         const auto before = dcs_vram_sample();
         auto* const handle = static_cast<const NgxHandle*>(view.handle);
         // Bounded GPU wait on DCS's render thread: a view whose private work has not
-        // completed is kept and retried at the next create.
+        // completed is kept and retried at the next create or first evaluation.
         bool dcs_released{};
         {
             cheeky::dcsvr::DcsReuseParkingScope dcs_parking(dcs_park);
@@ -225,7 +245,7 @@ void dcs_release_idle_views(const void* created) noexcept {
         if (!dcs_released) {
             std::lock_guard lock(dcs_ledger_mutex);
             for (auto& record : dcs_ledger) if (record.handle == view.handle) record.idle_released = false;
-            trace_event("FEATURE_IDLE kept handle=%p: its private DX12 work is still running; retried at the next create",
+            trace_event("FEATURE_IDLE kept handle=%p: its private DX12 work is still running; retried at the next create or first evaluation",
                 view.handle);
             continue;
         }
