@@ -36,8 +36,8 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 
 **DLSS and Quad Views:**
 
-- DCS no longer closes right after starting with DLSS 5 or Foveated Super Resolution on some PCs, where another program
-  reacts to DCS loading Windows' graphics files (GitHub #80).
+- DCS no longer closes right after starting with DLSS 5 or Foveated Super Resolution on some PCs, for example where
+  "Disable fullscreen optimizations" is ticked in the compatibility settings of DCS.exe (GitHub #80).
 - DLSS 5 that failed to start is shown as failed, no longer as applied.
 - DLSS 5 and Foveated Super Resolution follow motion correctly in more cases, and Foveated Super Resolution no longer
   mixes in an older image after a frame it left out.

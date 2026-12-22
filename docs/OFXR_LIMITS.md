@@ -4,7 +4,7 @@ What the frame-generation layer (the patched OFXR Bridge fork, `patches/ofxr-dju
 limits below were first measured in the bug-fix round of 2026-11-15/16 (0.6.6 and the 0.6.7 builds); later rows carry
 their own dates. Each limit has its numbers and the file they come from.
 
-State: `integ/0.8` (b9131b9c), 2026-12-22, series 0001-0272 (0237 went in as 0247; the series and each patch's
+State: `integ/0.8` (b9131b9c), 2026-12-22, series 0001-0273 (0237 went in as 0247; the series and each patch's
 keys are in [LEVERS.md](LEVERS.md)). Free cadence: OFXR 0219 (planner v2) flew LOCKED at 3X on 2026-12-11; with 0222 /
 0223 it engages at 2X (2026-12-12), and the A/B against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain
 ([MEASUREMENTS.md, OFXR 0219](MEASUREMENTS.md#r12-ofxr-0219-free-cadence), [Q6](MEASUREMENTS.md#q6)). The 0220 / 0221

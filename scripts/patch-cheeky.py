@@ -2028,7 +2028,7 @@ add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign
 
 # GitHub #80: the loader's own tests (patches/cheeky/dcs_loader_tests.cpp), on the shipping loader and on a test build
 # of it whose "system" dxgi.dll is redirected by CHEEKY_TEST_SYSTEM_DXGI (CHEEKY_DCSC_LOADER_TEST_HOOKS, never shipped).
-for name in ('dcs_loader_tests.cpp', 'dcs_loader_fake_system.cpp', 'dcs_loader_early.cpp'):
+for name in ('dcs_loader_tests.cpp', 'dcs_loader_fake_system.cpp', 'dcs_loader_early.cpp', 'dcs_loader_import.cpp'):
     shutil.copyfile(root / 'patches/cheeky' / name, source / 'bootstrap' / name)
 replace('cmake/Standalone.cmake', '''add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign-image
     $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)''', '''add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign-image
@@ -2040,7 +2040,9 @@ target_compile_definitions(CheekyStandaloneProxyTestHooks PRIVATE CHEEKY_DCSC_LO
 add_executable(CheekyLoaderTests bootstrap/dcs_loader_tests.cpp)
 add_library(CheekyLoaderFakeSystemDxgi MODULE bootstrap/dcs_loader_fake_system.cpp)
 add_library(CheekyLoaderEarly MODULE bootstrap/dcs_loader_early.cpp)
-foreach(target CheekyStandaloneProxyTestHooks CheekyLoaderTests CheekyLoaderFakeSystemDxgi CheekyLoaderEarly)
+add_executable(CheekyLoaderImport WIN32 bootstrap/dcs_loader_import.cpp)
+target_link_libraries(CheekyLoaderImport PRIVATE dxgi)
+foreach(target CheekyStandaloneProxyTestHooks CheekyLoaderTests CheekyLoaderFakeSystemDxgi CheekyLoaderEarly CheekyLoaderImport)
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>)
@@ -2055,16 +2057,18 @@ set_target_properties(CheekyStandaloneProxyTestHooks PROPERTIES OUTPUT_NAME dxgi
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/standalone-loader-test"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/standalone-loader-test")
 add_dependencies(CheekyLoaderTests CheekyStandaloneProxy CheekyStandaloneProxyTestHooks CheekyBootstrapFakeHost
-    CheekyLoaderFakeSystemDxgi CheekyLoaderEarly)
+    CheekyLoaderFakeSystemDxgi CheekyLoaderEarly CheekyLoaderImport)
+add_test(NAME CheekyLoader-compat-layer COMMAND CheekyLoaderTests compat-layer
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderImport>)
 foreach(mode race early)
     add_test(NAME CheekyLoader-${mode} COMMAND CheekyLoaderTests ${mode}
         $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderEarly>)
 endforeach()
-foreach(mode reentrant private-first missing missing-export)
+foreach(mode reentrant private-first before-attach missing missing-export)
     add_test(NAME CheekyLoader-${mode} COMMAND CheekyLoaderTests ${mode}
         $<TARGET_FILE:CheekyStandaloneProxyTestHooks> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderFakeSystemDxgi>)
 endforeach()
-foreach(mode race early reentrant private-first missing missing-export)
+foreach(mode race early compat-layer reentrant private-first before-attach missing missing-export)
     set_tests_properties(CheekyLoader-${mode} PROPERTIES TIMEOUT 120)
 endforeach()''')
 

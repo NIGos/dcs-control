@@ -312,9 +312,11 @@ public static partial class Diagnostics
 
         // Frame generation (OFXR flight log of the session).
         var fgWanted = p is null ? noProfile : p.FrameGen == FrameGeneration.Off ? "off" : p.FrameGen + (p.FrameGenFactor == VrProfile.FrameGenAuto ? ", Auto" : p.FrameGenFactor == VrProfile.FrameGenNative ? ", Native" : $", {p.FrameGenFactor}x");
-        var fgRan = flight?.Framegen is { } fg ? $"1x {fg.Seconds1x} s, 2x {fg.Seconds2x} s, 3x {fg.Seconds3x} s, {fg.Switches} switches" + (fg.Cadence ? ", only when needed" : "") : "no OFXR flight log for this session";
-        AddVr("Frame generation (OFXR)", fgWanted, fgRan, p is not null && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null,
-            flight?.Framegen is { } g ? $"1× {Span(g.Seconds1x)}, 2× {Span(g.Seconds2x)}, 3× {Span(g.Seconds3x)}, changed {g.Switches} {(g.Switches == 1 ? "time" : "times")}" + (g.Cadence ? ", only when needed" : "") : noLog,
+        var fgLogOff = p is { DiagnosticRecorder: false } && p.FrameGen != FrameGeneration.Off;
+        var fgRan = flight?.Framegen is { } fg ? $"1x {fg.Seconds1x} s, 2x {fg.Seconds2x} s, 3x {fg.Seconds3x} s, {fg.Switches} switches" + (fg.Cadence ? ", only when needed" : "") : fgLogOff ? "not known: the frame generation log is off"
+            : "no OFXR flight log for this session";
+        AddVr("Frame generation (OFXR)", fgWanted, fgRan, p is { DiagnosticRecorder: true } && p.FrameGen != FrameGeneration.Off && flight is not null && flight.Framegen is null,
+            flight?.Framegen is { } g ? $"1× {Span(g.Seconds1x)}, 2× {Span(g.Seconds2x)}, 3× {Span(g.Seconds3x)}, changed {g.Switches} {(g.Switches == 1 ? "time" : "times")}" + (g.Cadence ? ", only when needed" : "") : fgLogOff ? "Not known: the frame generation log is off" : noLog,
             "Frame generation", fgWanted.Replace("Nvidia", "NVIDIA", StringComparison.Ordinal).Replace("2x", "2×", StringComparison.Ordinal).Replace("3x", "3×", StringComparison.Ordinal));
 
         // DLSS 5 / Foveated SR (Cheeky).

@@ -12,6 +12,10 @@
 //   DXGIGetDebugInterface1) then return an error to the game; the private exports keep upstream's fail-fast (their
 //   signatures are unknown, so no return value can be invented).
 // - The log is started when the loader attaches, with its version, so it exists whatever happens next.
+// - A call that comes before this DLL's own DllMain gets an answer. That was #80's cause: with "Disable fullscreen
+//   optimizations" ticked for DCS.exe, Windows' compatibility layer calls SetAppCompatStringPointer as soon as a module
+//   named dxgi.dll is mapped, when Windows' own cannot be loaded yet. It is answered with 0; Windows calls again when its
+//   own dxgi.dll loads, and that call is forwarded, so the setting still works.
 // - (Earlier DCS Control change, kept) a Chromium child or another program beside DCS.exe never writes the log.
 #include "loader.hpp"
 
@@ -20,11 +24,12 @@
 #include <cwchar>
 
 #ifndef CHEEKY_DCSC_LOADER_VERSION
-#define CHEEKY_DCSC_LOADER_VERSION L"0.5.4-dcsc.1"
+#define CHEEKY_DCSC_LOADER_VERSION L"0.5.4-dcsc.2"
 #endif
 
 // Read by the MASM thunks (defined below, after the export table).
 extern "C" __declspec(align(8)) void* cheeky_dxgi_targets[];
+extern "C" IMAGE_DOS_HEADER __ImageBase;  // this module, known before DllMain
 
 namespace {
 // Windows 10/11 x64 DXGI exports. Names are resolved independently so a private
@@ -41,6 +46,7 @@ constexpr const char* exports[] = {
 // Windows' dxgi.dll, published by the first load that returns (read and written with interlocked operations).
 PVOID volatile g_dxgi{};
 HMODULE g_proxy{}, g_chain{};
+bool g_prepared{}, g_attached{};  // written under the Windows loader's lock (prepare, DllMain)
 INIT_ONCE g_chain_once = INIT_ONCE_STATIC_INIT;
 thread_local bool g_loading_chain{};
 // A chained mod may hook these proxy exports and keep a trampoline back here.
@@ -48,8 +54,7 @@ thread_local bool g_loading_chain{};
 thread_local unsigned g_forward_depth{};
 // Loads of Windows' dxgi.dll this thread is inside (a call made by a hook during the load is one level deeper).
 thread_local unsigned g_system_loading{};
-// The log and Windows' dxgi.dll paths, set once when the loader attaches (later calls never ask the Windows loader for
-// a path: that could wait for the loader lock while another thread holds it and waits for the log).
+// The log and Windows' dxgi.dll paths, set once by prepare (later calls never ask the Windows loader for a path: that could wait for the loader lock while another thread holds it and waits for the log).
 bool g_log_enabled{};
 wchar_t g_log_path[32768]{};
 wchar_t g_system_path[MAX_PATH]{};
@@ -138,6 +143,23 @@ bool system_dxgi_path(wchar_t (&path)[MAX_PATH]) noexcept {
     return wcscat_s(path, suffix) == 0;
 }
 
+// The paths, once: from DllMain, or from a call that comes before it. Such a call runs on the thread that is loading this
+// DLL, so nothing else can be in here, and DllMain finds the work done. A Chromium child or another program beside DCS.exe
+// never writes the log.
+void prepare() noexcept {
+    if (g_prepared) return;
+    const DWORD entry_error = GetLastError();
+    g_proxy = reinterpret_cast<HMODULE>(&__ImageBase);
+    g_log_enabled = !cheeky_bootstrap_helper_process() &&
+        sibling_path(L"CheekyFoveatedDLSS-Loader.log", g_log_path, ARRAYSIZE(g_log_path));
+    if (!system_dxgi_path(g_system_path)) {
+        const DWORD error = GetLastError();
+        g_system_path_error = error ? error : ERROR_PATH_NOT_FOUND;
+    }
+    g_prepared = true;
+    SetLastError(entry_error);
+}
+
 HMODULE published_dxgi() noexcept {
     return static_cast<HMODULE>(InterlockedCompareExchangePointer(&g_dxgi, nullptr, nullptr));
 }
@@ -222,14 +244,24 @@ BOOL CALLBACK load_chain(PINIT_ONCE, PVOID, PVOID*) noexcept {
     __assume(0);
 }
 
+void log_early(unsigned index) noexcept {
+    loader_log(L"Cheeky loader: %hs was called before the loader had attached (Windows does that with a compatibility "
+        L"setting such as \"Disable fullscreen optimizations\" on DCS.exe).", exports[index]);
+}
+
 // The forwarding target of export `index`: dxgi2.dll's for the chainable public entry points, otherwise Windows'.
 // Null (logged, last error set) when Windows' dxgi.dll or the export cannot be had.
 FARPROC resolve(unsigned index) noexcept {
     if (index >= ARRAYSIZE(exports)) { SetLastError(ERROR_INVALID_INDEX); return nullptr; }
+    if (!g_attached) {
+        prepare();
+        log_early(index);
+    }
     const HMODULE system = system_dxgi();
     if (system == nullptr) return nullptr;
-    // Inside the chain's or Windows' DXGI load on this thread: System32 directly, nothing cached, no chain started.
-    const bool reentrant = g_loading_chain || g_system_loading != 0;
+    // Before DllMain, or inside the chain's or Windows' DXGI load on this thread: System32 directly, nothing cached, no
+    // chain started.
+    const bool reentrant = !g_attached || g_loading_chain || g_system_loading != 0;
     if (!reentrant) InitOnceExecuteOnce(&g_chain_once, load_chain, nullptr, nullptr);
     // Some proxies advertise private DXGI exports but leave their forwarding
     // pointers null when renamed. Only chain the supported public entry points;
@@ -249,6 +281,14 @@ FARPROC resolve(unsigned index) noexcept {
 }
 }
 
+namespace {
+// SetAppCompatStringPointer before DllMain: Windows' compatibility layer announces its settings to the module named
+// dxgi.dll. Windows' own cannot be loaded at that moment (the load fails with ERROR_NOT_FOUND). The answer is 0, which is
+// safe for any x64 function that returns an integer or nothing.
+constexpr unsigned kCompatString = 7;
+ULONG_PTR compat_string_before_attach() noexcept { return 0; }
+}
+
 extern "C" {
 // Read by the MASM thunks. Interlocked publication avoids torn/stale writes.
 __declspec(align(8)) void* cheeky_dxgi_targets[ARRAYSIZE(exports)]{};
@@ -256,6 +296,12 @@ __declspec(align(8)) void* cheeky_dxgi_targets[ARRAYSIZE(exports)]{};
 // The MASM thunks' resolver: their signatures are unknown, so a target that cannot be had ends the process (logged).
 FARPROC cheeky_dxgi_resolve(unsigned index) noexcept {
     const DWORD error = GetLastError();
+    if (!g_attached && index == kCompatString) {
+        prepare();
+        log_early(index);
+        SetLastError(error);
+        return reinterpret_cast<FARPROC>(&compat_string_before_attach);
+    }
     const FARPROC target = resolve(index);
     if (target == nullptr) missing_system_export(index);
     SetLastError(error);
@@ -370,18 +416,12 @@ HRESULT WINAPI cheeky_proxy_DXGIGetDebugInterface1(UINT flags, REFIID iid, void*
 
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
-        g_proxy = module;
-        // Paths once, here: a Chromium child or another program beside DCS.exe never writes the log.
-        g_log_enabled = !cheeky_bootstrap_helper_process() &&
-            sibling_path(L"CheekyFoveatedDLSS-Loader.log", g_log_path, ARRAYSIZE(g_log_path));
-        if (!system_dxgi_path(g_system_path)) {
-            const DWORD error = GetLastError();
-            g_system_path_error = error ? error : ERROR_PATH_NOT_FOUND;
-        }
+        prepare();
         // First line of the log, whatever happens next (GitHub #80: a crash left no log at all).
         loader_log(L"Cheeky loader %ls (DCS Control build of Cheeky's dxgi.dll) attached in process %lu.",
             CHEEKY_DCSC_LOADER_VERSION, GetCurrentProcessId());
         cheeky_bootstrap_attach(module);
+        g_attached = true;
         // Start early, but perform all DLL loading and graphics work on a worker.
         // In particular, never wait for that worker in this entry point.
         cheeky_bootstrap_start(CheekyBootstrapHost::standalone);
