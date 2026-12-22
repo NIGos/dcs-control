@@ -164,6 +164,62 @@ void dcs_layer_held_reset(DcsLayerFixture& f, bool worker) {
         require(dcs_layer_reset == 0, "The next one keeps it");
     }
 }
+// #6: a private feature whose create fails is not created again every frame, and comes back once it can be created.
+void dcs_layer_create_retry(DcsLayerFixture& f, bool transport) {
+    const auto attempts = proc<unsigned(*)()>(f.ngx, "CheekyFakeCreateAttempts");
+    const auto fail = proc<void(*)(bool)>(f.ngx, "CheekyFakeFailCreates");
+    // 100 frames while every create fails, then frames until one succeeds.
+    const auto check = [&](cheeky::foveated_dlss::NgxHandle* handle, const char* name) {
+        const auto attempts0 = attempts();
+        const auto started = GetTickCount64();
+        unsigned frames{};
+        for (; frames < 100U && GetTickCount64() - started < 1500U; ++frames) f.frame(handle, false);
+        const auto elapsed = GetTickCount64() - started;
+        const auto tried = attempts() - attempts0;
+        std::printf("%s: %u frames in %llu ms while the create fails: %u create calls\n", name, frames,
+            static_cast<unsigned long long>(elapsed), tried);
+        require(tried >= 1U && tried <= 1U + elapsed / 250U && tried <= 4U, "A failing create waits before it is tried again");
+        fail(false);
+        const auto until = GetTickCount64() + 1500U;
+        const auto failing = attempts();
+        while (attempts() == failing && GetTickCount64() < until) f.frame(handle, false);
+        require(attempts() == failing + 1U, "The create is tried again within the hold and succeeds");
+        for (unsigned i = 0; i < 5U; ++i) f.frame(handle);
+        require(attempts() == failing + 1U, "A created feature is never created again");
+    };
+    if (transport) {
+        f.set("set", "Enabled=false\nNrEnabled=true\nNrFoveated=true\nPeripheralDlaa=false\nNrProcessingOrder=1\n"
+            "D3D11D3D12Transport=true\nAutoStereoAlignment=false\nDcsTransportWorker=false");
+        const auto handle = f.new_feature();
+        fail(true);
+        check(handle, "private D3D12 SR");
+        require(f.log_count("DCS deferred DX11 DLSS materialized") == 0U, "DCS's own feature is never created for it");
+        require(f.log_count("D3D12 canonical create view=") <= 5U, "Only real creates are logged");
+        return;
+    }
+    f.set("set", "Enabled=true\nNrEnabled=false\nPeripheralDlaa=false\nD3D11D3D12Transport=false\n"
+        "AutoStereoAlignment=false\nCenterMode=0\nWidth=0.5\nHeight=0.5\nCenterSupersampling=1");
+    const auto handle = f.new_feature();
+    fail(true);
+    check(handle, "private D3D11 SR");
+    require(f.log_count("Foveated SR: private D3D11 feature not created", "result=0xBAD00009") == 1U, "The refused create is logged once");
+    // Another crop is another feature: tried at once.
+    fail(true);
+    const auto size = attempts();
+    f.set("set", "Width=0.6");
+    f.frame(handle);
+    require(attempts() == size + 1U, "A changed feature is created at once");
+    f.set("set", "Width=0.7");
+    f.frame(handle);
+    require(attempts() == size + 2U, "Another changed feature does not wait for the last one");
+    fail(false);
+    f.set("set", "Width=0.5");
+    f.frame(handle);
+    f.set("set", "PeripheralDlaa=true");
+    fail(true);
+    check(handle, "periphery D3D11");
+    require(f.log_count("Periphery DLAA: private D3D11 feature not created", "result=0xBAD00009") == 1U, "The refused periphery create is logged once");
+}
 
 void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachment, ID3D11Device* device,
     ID3D11DeviceContext* context, HMODULE ngx, const std::filesystem::path& log_path, const std::filesystem::path& bin) {
@@ -172,5 +228,6 @@ void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachme
     const std::string name = dcs_layer_fix_scenario;
     if (name == "idle-motion") return dcs_layer_idle_motion(fixture);
     if (name == "held-reset" || name == "held-reset-worker") return dcs_layer_held_reset(fixture, name == "held-reset-worker");
+    if (name == "create-retry" || name == "create-retry-transport") return dcs_layer_create_retry(fixture, name == "create-retry-transport");
     throw std::runtime_error("Unknown layer fix fixture");
 }

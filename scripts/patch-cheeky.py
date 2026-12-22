@@ -4296,9 +4296,23 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_reuse_scenario >= 0) 
 ''')
 replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
 ''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
-    foreach(name idle-motion held-reset held-reset-worker)
+    foreach(name idle-motion held-reset held-reset-worker create-retry create-retry-transport)
         add_test(NAME DcsLayerFix-${name} COMMAND CheekyRuntimeHostTests --transport-dcs-layer-${name})
     endforeach()
+''')
+# A create that fails on demand (0xBAD00009), and every create asked for.
+replace('tests/fake_ngx.cpp', '''bool require_feature_path{};
+''', '''bool require_feature_path{};
+bool fail_creates{}; std::atomic<unsigned> create_attempts{}; // DCS Control
+''')
+replace('tests/fake_ngx.cpp', '''EXPORT unsigned CheekyFakeInitializations()''', '''EXPORT void CheekyFakeFailCreates(bool fail) { fail_creates = fail; }
+EXPORT unsigned CheekyFakeCreateAttempts() { return create_attempts.load(); }
+EXPORT unsigned CheekyFakeInitializations()''')
+for signature in ('NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext* context,', 'NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* list,'):
+    replace('tests/fake_ngx.cpp', signature + ''' unsigned feature, NgxParameters* params, NgxHandle** out) {
+''', signature + ''' unsigned feature, NgxParameters* params, NgxHandle** out) {
+    ++create_attempts;
+    if (fail_creates) return 0xBAD00009U;
 ''')
 # Motion pass caches and bindings (WARP).
 motion_tests = 'tests/motion_resample_tests.cpp'
@@ -4443,6 +4457,109 @@ replace(transport, '''        view->unordered = true;
     }
     sr_history.evaluated = true;
     if (!ngx_succeeded(result)) {
+''')
+# A private feature that cannot be created waits before the next try (layers-cheeky #6, dcs_create_retry.hpp).
+shutil.copyfile(root / 'patches/cheeky/dcs_create_retry.hpp', source / 'src/dcs_create_retry.hpp')
+replace('src/d3d12_backend.cpp', '#include "dcs_feature_reuse.hpp"\n', '#include "dcs_feature_reuse.hpp"\n#include "dcs_create_retry.hpp"\n')
+replace('src/d3d12_backend.cpp', '''    const void* dcs_device{}; // DCS Control (F): the private feature's device (identity only)
+};
+''', '''    const void* dcs_device{}; // DCS Control (F): the private feature's device (identity only)
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: of failed_key's create
+    CanonicalFeatureKey failed_key{};
+};
+''')
+replace('src/d3d12_backend.cpp', '''        if (view->private_handle == nullptr) {
+            NgxHandle* created{};
+''', '''        if (view->private_handle == nullptr && view->failed_key == key && view->create_retry.waits(GetTickCount64())) {
+            result = view->create_retry.result; // DCS Control
+        } else if (view->private_handle == nullptr) {
+            NgxHandle* created{};
+''')
+replace('src/d3d12_backend.cpp', '''            } else if (ngx_succeeded(result)) {
+                result = 0xBAD00005U;
+            }
+        }
+
+        if (view->private_handle != nullptr) {
+''', '''            } else if (ngx_succeeded(result)) {
+                result = 0xBAD00005U;
+            }
+            // DCS Control: every try is logged above.
+            if (view->private_handle != nullptr || !(view->failed_key == key)) view->create_retry = {};
+            view->failed_key = key;
+            if (view->private_handle == nullptr) static_cast<void>(view->create_retry.failed(GetTickCount64(), result));
+        }
+
+        if (view->private_handle != nullptr) {
+''')
+replace('src/d3d11_backend.cpp', '#include "d3d11_write_bindings.hpp"\n', '#include "d3d11_write_bindings.hpp"\n#include "dcs_create_retry.hpp"\n')
+replace('src/d3d11_backend.cpp', '''    CropGeometry history_crop{};
+    bool has_history_crop{};
+};
+''', '''    CropGeometry history_crop{};
+    bool has_history_crop{};
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: of failed_key's create
+    PrivateFeatureKey failed_key{};
+};
+''')
+replace('src/d3d11_backend.cpp', '''        // Detach the old private handle while holding the state lock, but never
+''', '''        // DCS Control
+        if (same_private_key(state->failed_key, key) && state->create_retry.waits(GetTickCount64())) return false;
+
+        // Detach the old private handle while holding the state lock, but never
+''')
+replace('src/d3d11_backend.cpp', '''    restore_create_parameters(mutable_parameters, saved);
+
+    if (!ngx_succeeded(result) || created == nullptr) {
+        return false;
+''', '''    restore_create_parameters(mutable_parameters, saved);
+
+    if (!ngx_succeeded(result) || created == nullptr) {
+        bool fresh{}; // DCS Control
+        {
+            std::lock_guard lock(features_mutex);
+            if (auto* const state = find_feature_state_locked(game_handle)) {
+                if (!same_private_key(state->failed_key, key)) state->create_retry = {};
+                state->failed_key = key;
+                fresh = state->create_retry.failed(GetTickCount64(), result);
+            }
+        }
+        if (fresh) trace_event("Foveated SR: private D3D11 feature not created view=%p input=%ux%u output=%ux%u "
+            "result=0x%08X; tried again after a wait", static_cast<const void*>(game_handle), crop.input_width,
+            crop.input_height, crop.output_width, crop.output_height, result);
+        return false;
+''')
+replace('src/d3d11_backend.cpp', '''            state->private_key = key;
+            state->has_private_key = true;
+''', '''            state->private_key = key;
+            state->has_private_key = true;
+            state->create_retry = {}; // DCS Control
+''')
+replace('src/d3d11_peripheral_dlaa.cpp', '#include "d3d11_write_bindings.hpp"\n', '#include "d3d11_write_bindings.hpp"\n#include "dcs_create_retry.hpp"\n#include "runtime.hpp"\n')
+replace('src/d3d11_peripheral_dlaa.cpp', '''    NgxHandle* private_handle{};
+
+    ID3D11Texture2D* color{};
+''', '''    NgxHandle* private_handle{};
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: another size or preset is another state
+
+    ID3D11Texture2D* color{};
+''')
+replace('src/d3d11_peripheral_dlaa.cpp', '''    if (state.private_handle != nullptr) return true;
+    configure_dlaa_parameters(
+''', '''    if (state.private_handle != nullptr) return true;
+    if (state.create_retry.waits(GetTickCount64())) return false; // DCS Control
+    configure_dlaa_parameters(
+''')
+replace('src/d3d11_peripheral_dlaa.cpp', '''    if (!ngx_succeeded(result) || created == nullptr) return false;
+    state.private_handle = created;
+''', '''    if (!ngx_succeeded(result) || created == nullptr) {
+        if (state.create_retry.failed(GetTickCount64(), result)) // DCS Control
+            trace_event("Periphery DLAA: private D3D11 feature not created view=%p size=%ux%u result=0x%08X; tried again "
+                "after a wait", static_cast<const void*>(state.game_handle), state.working_width, state.working_height, result);
+        return false;
+    }
+    state.create_retry = {};
+    state.private_handle = created;
 ''')
 
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
