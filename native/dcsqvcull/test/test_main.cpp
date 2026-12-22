@@ -567,7 +567,7 @@ struct NgBuildPin {
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
 #include "cockpit_ipd_test.h"  // R31 option 3: cockpit at the true eye distance (patch, matcher, WARP pipeline, split)
 #include "exit_guard_test.h"  // field report 0.5.5: exit and mission-restart crashes
-#include "patch_writers_test.h"  // review 2026-12-22: code writers that suspend each other
+#include "patch_writers_test.h"  // review 2026-12-22: code writers that suspend each other; the levers after the worker's death
 #include "perception_only_test.h"  // [General] PerceptionOnly: perception features only, no engine module
 #include "cascade_cache_test.h"  // R33: far shadow cascade cache (math on census matrices, decisions, WARP replica)
 #include "chain_fast_test.h"  // R34: shorter culling chains (variants, creation hook, substitution, live check)

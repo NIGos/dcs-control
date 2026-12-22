@@ -1,8 +1,9 @@
-// Review 2026-12-22, engine-core #1, each in a process of its own (test_main.exe --child <what>, before any group
+// Review 2026-12-22, engine-core #1 and #2, each in a process of its own (test_main.exe --child <what>, before any group
 // runs): what is tested there can end in a process whose threads are all suspended, or latches the engine off for good.
 //   writers    two threads that write code sites with the other threads suspended, at the same time: patch_threads.h
 //              against itself (both PatchModes), the pacer's own suspension, the profiler's. Two of them that suspend each
 //              other never run again: the parent, another process, sees the child not end.
+//   workerdead the worker's thread dies (worker.inc OnPayloadThreadFault): every lever's own flag is off afterwards.
 #pragma once
 
 namespace writerstest {
@@ -70,6 +71,31 @@ int ChildWriters(int mode) {
   return g_sh.writes[0].load() && g_sh.writes[1].load() ? 0 : 3;
 }
 
+int ChildWorkerDead() {
+  laterun::g_mode = 1;
+  eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;
+  ccull::g_want = true;
+  tslots::g_want = 1;
+  const bool liveBefore = !spst::g_dead.load() && !d3dsub::g_killReq.load();
+  OnPayloadThreadFault(reinterpret_cast<const void*>(&WorkerThread));
+  const struct {
+    const char* name;
+    bool on;
+  } levers[] = {
+      {"LateDrawRuns", laterun::g_mode.load() != 0},
+      {"EmptySkip", eskiplive::g_on.load() || eskiplive::g_hookLive.load() || eskiplive::g_v2.load()},
+      {"ComputeCull", ccull::g_want.load()},
+      {"StereoTerrain", !spst::g_dead.load()},
+      {"TerrainPrefetch", tslots::g_want.load() != 0},
+      {"SubmitThread", !d3dsub::g_killReq.load()},
+  };
+  int left = 0;
+  for (const auto& l : levers)
+    if (l.on) ++left, printf("     still on after the worker died: %s\n", l.name);
+  fflush(stdout);
+  return !liveBefore ? 90 : !g_engineOff.load() ? 91 : left;
+}
+
 // The child's exit code; -1: it did not end within `ms` (ended here); -2: not started.
 int RunChild(const wchar_t* what, DWORD ms) {
   wchar_t exe[MAX_PATH] = {};
@@ -94,6 +120,7 @@ int RunChild(const wchar_t* what, DWORD ms) {
 // main() of a child; -1: this process is not one.
 int Child(int argc, char** argv) {
   if (argc < 3 || strcmp(argv[1], "--child") != 0) return -1;
+  if (!strcmp(argv[2], "workerdead")) return ChildWorkerDead();
   if (!strncmp(argv[2], "writers", 7) && argv[2][7] >= '0' && argv[2][7] < '0' + kModes) return ChildWriters(argv[2][7] - '0');
   return 99;
 }
@@ -147,6 +174,8 @@ void Run() {
              kModeNames[m], rc, rc == -1 ? ": the process hung" : "");
     Check(rc == 0, msg);
   }
+  Check(RunChild(L"workerdead", kHangMs) == 0, "worker's death: every lever's own flag is off (late draw runs, empty skip, compute "
+                                               "cull, stereo terrain, terrain prefetch, submission thread)");
 }
 
 }  // namespace writerstest
