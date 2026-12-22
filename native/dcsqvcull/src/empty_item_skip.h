@@ -378,6 +378,16 @@ int g_checkRounds = 4;                             // rounds of the check: the l
 std::atomic<int> g_checkEvery{kCheckEvery};         // frames between two checked calls: the lever in flight asks for 2 with its later lists (notes/empty-items-flight.md)
 uint64_t g_leverT0 = 0;                            // the lever's log window began (TSC)
 std::atomic<int> g_leverLogSec{10};
+// [RtMeasure] EmptyItemSkipSplit=1 (developer ini): while the lever runs, 32 frames with the items left out, 32 with DCS's whole calls (all else alike: the
+// watch, the chains' judging), and the time of the same calls of both: a gain a headset's frame cap hides. Render thread but for the key.
+std::atomic<bool> g_splitKey{false};
+struct Split {
+  uint64_t n = 0, frames[2] = {}, loop[2] = {}, left[2] = {}, loop0 = 0, left0 = 0;
+  int arm = -1;      // of the frame that ran: 1 left out, 0 DCS's; -1 none that counts
+  bool dcs = false;  // this frame's calls are DCS's; only Render asks: chains are counted and judged as ever, a guard rests on it
+};
+Split g_split;
+constexpr uint64_t kSplitFrames = 32, kSplitSettle = 2;
 std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0}, c_chainsBlock{0}, c_chainsZoom{0}, c_chainsOther{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
 inline unsigned long long U(uint64_t x) { return x; }
 uint64_t g_noBlocks = 0;                    // render thread, of the lever's log window: chains without blocks (empty_live.h), DCS's
@@ -1306,12 +1316,22 @@ bool LeverFrame(int ph, uint64_t now) {
   return true;
 }
 void LeverRun(uint64_t now) {
-  if (g_acc.t0) ++g_acc.frames, g_acc.t1 = now;
-  else g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now, g_leverT0 = now;
+  const bool split = g_splitKey.load(std::memory_order_relaxed);
+  if (g_acc.t0) {
+    ++g_acc.frames, g_acc.t1 = now;
+    if (Split& s = g_split; s.arm >= 0) ++s.frames[s.arm], s.loop[s.arm] += g_acc.loop - s.loop0, s.left[s.arm] += g_acc.skipped - s.left0;
+  } else g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now, g_leverT0 = now;
   c_runFrames.fetch_add(1, std::memory_order_relaxed);
   g_on = g_list.load() != nullptr;
+  g_split.arm = -1, g_split.dcs = false;
+  if (split && g_on) {
+    g_split.dcs = (g_split.n / kSplitFrames) % 2 != 0;
+    if (g_split.n % kSplitFrames >= kSplitSettle) g_split.arm = g_split.dcs ? 0 : 1;
+    ++g_split.n;
+  }
   g_watch = true;
   if (static_cast<double>(now - g_leverT0) >= g_leverLogSec.load() * g_tscUs * 1e6) SayRun(), g_leverT0 = now;
+  g_split.loop0 = g_acc.loop, g_split.left0 = g_acc.skipped;
 }
 void SayRun() {
   const Acc& a = g_acc;
@@ -1342,6 +1362,12 @@ void SayRun() {
     Say("own frames=%llu watch_ms=%.4f chains_without_blocks=%.2f blocks written=%llu fit=%llu places_given_back_for=%llu not=%llu not_whole=%llu no_room=%llu missed: %s", U(a.frames), a.watch / (g_tscUs * 1000) / static_cast<double>(a.frames),
         g_noBlocks / static_cast<double>(a.frames), U(c_blocks.load()), U(c_fits.load()), U(c_lowered.load()), U(c_fitsNot.load()), U(c_unknown.load()), U(c_full.load()), miss.empty() ? "-" : miss.c_str());
   }
+  if (const Split& s = g_split; s.frames[0] && s.frames[1]) {
+    const double ms = g_tscUs * 1000, on = s.loop[1] / ms / static_cast<double>(s.frames[1]), off = s.loop[0] / ms / static_cast<double>(s.frames[0]), own = a.frames ? a.watch / ms / static_cast<double>(a.frames) : 0;
+    Say("split frames=%llu/%llu loop_ms on=%.4f dcs=%.4f saved=%.4f watch_ms=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, off - on, own, off - on - own, s.left[1] / static_cast<double>(s.frames[1]),
+        s.left[0] / static_cast<double>(s.frames[0]));
+  }
+  g_split = Split{};
   g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   if (g_birds) Say("birds producers=%llu type_not_known=%llu chains_kept=%llu", U(g_birds), U(g_birdsBlind), U(g_birdsKept));
   g_birds = g_birdsBlind = g_birdsKept = 0;
@@ -1616,7 +1642,7 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
   }
   if (g_checkThis && at && Open(*at) && g_frame >= at->again && !dead) {
     CheckedCall(next, self, shading, ctx, flags, *at);
-  } else if (g_on && g_chainOk && !dead && at->compared) {
+  } else if (g_on && g_chainOk && !dead && at->compared && !g_split.dcs) {
     static std::vector<uint32_t> places;
     const bool back = Sampled(g_frame);
     places.clear();
@@ -1781,6 +1807,7 @@ void ResetState() {  // no hook is in
   g_plans.clear();
   g_ordsMost = g_starts = 0;
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
+  g_split = Split{};
   g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   g_cs = CsGlobals{}, g_birds = g_birdsBlind = g_birdsKept = 0;
   g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;

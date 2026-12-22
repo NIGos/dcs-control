@@ -54,6 +54,7 @@ struct Keys {
   bool view = false;    // [D3D] EmptyItemSkipView
   float move = 250;
   int logSec = 10;
+  bool split = false;   // [RtMeasure] EmptyItemSkipSplit
   std::string refuse;  // a prerequisite that is missing (worker.inc)
 };
 constexpr double kStillSec = 3, kAgainSec = 20, kSettleSec = 20, kRecordSec = 40, kBeginSec = 10, kRetrySec = 60;
@@ -465,7 +466,7 @@ void Tick(const Keys& k, double tscHz) {
     return;
   }
   g_saidRefuse.clear();
-  eiskip::g_leverLogSec = k.logSec;
+  eiskip::g_leverLogSec = k.logSec, eiskip::g_splitKey = k.split;
   if (eiskip::g_dead.load()) {
     eiskip::Print();
     if (g_started) Off("ended for this session (the line KILLED says why)");

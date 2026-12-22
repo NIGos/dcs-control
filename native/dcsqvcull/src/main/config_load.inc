@@ -373,6 +373,7 @@ void LoadConfig(bool initial) {
     wchar_t dir[MAX_PATH] = {};
     GetPrivateProfileStringW(L"RtMeasure", L"EmptyItemsCountDir", L"", dir, MAX_PATH, ini.c_str());
     c.rtmEmptyItemsCountDir = dir;
+    c.rtmEmptyItemSkipSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipSplit", 0, ini.c_str()) != 0;
     c.rtmEmptyItemsSkip = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemsSkip", 0, ini.c_str()) != 0;
     GetPrivateProfileStringW(L"RtMeasure", L"EmptyItemsSkipList", L"", dir, MAX_PATH, ini.c_str());
     c.rtmEmptyItemsSkipList = dir;

@@ -212,6 +212,7 @@ struct Config {
   int rtmEmptyItemsCount = 0;            // [RtMeasure] EmptyItemsCount: N recordings of each chain of a frame, whole items (empty_count.h)
   std::wstring rtmEmptyItemsCountDir;    // [RtMeasure] EmptyItemsCountDir (absolute folder; empty: <module dir>\empty_items_count\)
   bool rtmEmptyItemsSkip = false;        // [RtMeasure] EmptyItemsSkip: terrain items a proof calls empty left out in blocks, net time (empty_item_skip.h)
+  bool rtmEmptyItemSkipSplit = false;    // [RtMeasure] EmptyItemSkipSplit: the lever [D3D] EmptyItemSkip on for 32 frames, off for 32, the time of the same calls of both
   std::wstring rtmEmptyItemsSkipList;    // [RtMeasure] EmptyItemsSkipList: the proof's list (EmptyItemsCount.exe --list), made in this start
   int rtmEmptyOracleDump = 0;            // [RtMeasure] EmptyOracleDump: N complete chains per pass written for the offline tests
   bool rtmEmptySkip2 = false;            // [RtMeasure] EmptySkip2: v2 of EmptySkip, exact by construction + every skip read back (empty_skip_live.h); default 0

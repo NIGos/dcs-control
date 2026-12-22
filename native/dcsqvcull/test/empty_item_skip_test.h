@@ -1535,6 +1535,22 @@ void Lever() {
   g_phase = kLvRun;
   const uint64_t run = LvFrame();
   Check(run == kN / 2 && Called(kN - 1) && !g_dead.load(), "empty items lever: after its check it leaves out what the measurement leaves out");
+  {  // [RtMeasure] EmptyItemSkipSplit
+    g_splitKey = true, g_split = Split{};
+    uint64_t left[2] = {}, wrong = 0;
+    for (int f = 0; f < 4 * 32; ++f) {
+      const uint64_t n = LvFrame();
+      const int dcs = f / 32 % 2;
+      left[dcs] += n, wrong += n != (dcs ? 0 : run) || (dcs && g_calls.size() != kN);
+    }
+    LvFrame();
+    const Split s = g_split;
+    Check(!wrong && left[0] == 64 * run && !left[1] && s.frames[0] == 60 && s.frames[1] == 60 && s.left[1] == 60 * (run - 1) && !s.left[0] && s.loop[0] && s.loop[1] && g_site[0].need.v == 1 && !g_dead.load(),
+          "empty items lever: split: 32 frames with the items left out, 32 with DCS's whole calls, each counted for its own (one a frame is made late, not left out); the chains before a call are counted in both");
+    g_splitKey = false;
+    Check(LvFrame() == run && LvFrame() == run && !g_split.dcs, "empty items lever: ... and without the key every frame leaves them out");
+    g_split = Split{};
+  }
   {  // in flight (notes/empty-items-flight.md) each place carries its own reach from the list camera's path
     auto* l = const_cast<eilist::List*>(g_list.load());
     float& r1 = l->reach[Place(1, 0) / eilist::List::kStep];
