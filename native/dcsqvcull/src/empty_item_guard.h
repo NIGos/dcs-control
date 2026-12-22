@@ -231,6 +231,15 @@ struct InHook {
   InHook() : in(g_inHook, PayloadLean(kPlGuard)) { g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 };
 thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynamic buffer's maps itself, and both end in D3D's
+// A second listener ([D3D] ComputeCull, compute_cull_lever.h): told of every buffer these functions write to, before the write and (after) behind it,
+// on whatever thread. The hooks stay in while either needs them.
+std::atomic<void (*)(ID3D11Buffer* b, bool after)> g_also{nullptr};
+struct Also {
+  void (*const f)(ID3D11Buffer*, bool) = g_also.load(std::memory_order_acquire);
+  ID3D11Buffer* const b;
+  explicit Also(ID3D11Buffer* x) : b(x) { if (f) f(b, false); }
+  ~Also() { if (f) f(b, true); }
+};
 struct InUpdate {
   const bool was = t_inUpdate;
   InUpdate() { t_inUpdate = true; }
@@ -250,6 +259,7 @@ inline ID3D11Buffer* At(const void* self, size_t off) {
 bool __fastcall SbUpdate(void* self, uint32_t off, const void* data, int32_t size) {
   InHook in;
   const InUpdate up;
+  const Also also(At(self, kSbBuf));
   ID3D11Buffer* b = g_live.load(std::memory_order_relaxed) ? At(self, kSbBuf) : nullptr;
   if (!Watched(b)) b = nullptr;
   if (b) Foreign(), Wrote(b, off, data, size);
@@ -259,6 +269,7 @@ bool __fastcall SbUpdate(void* self, uint32_t off, const void* data, int32_t siz
 }
 void* __fastcall SbMap(void* self, int flags) {
   InHook in;
+  const Also also(At(self, kSbBuf));
   if (!t_inUpdate && g_live.load(std::memory_order_relaxed))
     if (ID3D11Buffer* b = At(self, kSbBuf); Watched(b)) Foreign(), Wrote(b, 0, nullptr, 0);
   return g_sbMap(self, flags);
@@ -276,6 +287,7 @@ void WroteCb(ID3D11Buffer* b, const void* data, int32_t size) {  // data null: n
 bool __fastcall CbUpdate(void* self, const void* data, int32_t size) {
   InHook in;
   const InUpdate up;
+  const Also also(At(self, kCbBuf));
   ID3D11Buffer* b = g_live.load(std::memory_order_relaxed) ? At(self, kCbBuf) : nullptr;
   if (!Watched(b)) b = nullptr;
   if (b) Foreign(), WroteCb(b, data, size);
@@ -285,6 +297,7 @@ bool __fastcall CbUpdate(void* self, const void* data, int32_t size) {
 }
 void* __fastcall CbMap(void* self, void* a, void* b, void* c) {
   InHook in;
+  const Also also(At(self, kCbBuf));
   if (!t_inUpdate && g_live.load(std::memory_order_relaxed))
     if (ID3D11Buffer* x = At(self, kCbBuf); Watched(x)) Foreign(), WroteCb(x, nullptr, 0);
   return g_cbMap(self, a, b, c);
@@ -296,18 +309,22 @@ void CopiedTo(const void* to) {
 }
 void __fastcall Copy(void* self, const void* from, const void* to) {
   InHook in;
+  const Also also(to ? At(to, kSbBuf) : nullptr);
   CopiedTo(to), g_copy(self, from, to);
 }
 void __fastcall CopyPart(void* self, const void* from, const void* to, int a, int b, int c) {
   InHook in;
+  const Also also(to ? At(to, kSbBuf) : nullptr);
   CopiedTo(to), g_copyPart(self, from, to, a, b, c);
 }
 bool __fastcall CountTo(void* self, const void* to, uint32_t at) {
   InHook in;
+  const Also also(to ? At(to, kSbBuf) : nullptr);
   return CopiedTo(to), g_countTo(self, to, at);
 }
 void __fastcall CopyCb(void* self, const void* from, const void* to) {
   InHook in;
+  const Also also(to ? At(to, kCbBuf) : nullptr);
   if (to && g_live.load(std::memory_order_relaxed))
     if (ID3D11Buffer* b = At(to, kCbBuf); Watched(b)) Foreign(), WroteCb(b, nullptr, 0);
   g_copyCb(self, from, to);
@@ -325,21 +342,30 @@ struct SlotHook {
 };
 SlotHook g_slots[16];
 int g_nSlots = 0;
-std::atomic<bool> g_in{false};  // worker
+std::atomic<bool> g_in{false};  // worker: the guard itself uses the hooks
+bool g_slotsIn = false;         // worker: they are in the slots (for it or for g_also)
 inline bool InSlots() {
   for (int i = 0; i < g_nSlots; ++i)
     if (!g_slots[i].slot || *g_slots[i].slot != g_slots[i].hook) return false;
   return g_nSlots > 0;
 }
 void Clear();
-bool Uninstall(int waitMs) {  // false: a call is still inside
-  g_hooked = false, g_live = false;
+void SlotsOut() {
   for (SlotHook& s : g_slots)
     if (s.slot && s.orig) UnhookSlot(s.slot, s.orig), s.slot = nullptr;
+  g_slotsIn = false;
+}
+bool Left(int waitMs) {  // false: a call is still inside
   for (int i = 0; g_inHook.Count(); ++i) {
     if (i >= waitMs) return false;
     Sleep(1);
   }
+  return true;
+}
+bool Uninstall(int waitMs) {  // false: a call is still inside
+  g_hooked = false, g_live = false;
+  if (!g_also.load()) SlotsOut();
+  if (!Left(waitMs)) return false;
   Lock lock;
   Clear(), Keys();
   g_in = false, g_req = 0, g_gen = 0;
@@ -353,8 +379,8 @@ bool Holds(const void* fn, std::initializer_list<std::string_view> all) {
   return std::all_of(all.begin(), all.end(), [&](std::string_view x) { return code.find(x) != code.npos; });
 }
 // Worker. "" when every write is seen from now on.
-std::string Install() {
-  if (g_in) return InSlots() ? "" : "another hook is over the buffer classes' slots";
+std::string SlotsPut() {
+  if (g_slotsIn) return InSlots() ? "" : "another hook is over the buffer classes' slots";
   auto* dx = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
   auto* ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!dx || !ng) return "a module is missing";
@@ -403,7 +429,7 @@ std::string Install() {
   g_cbMap = reinterpret_cast<CbMapFn>(cbMap), g_countTo = reinterpret_cast<CountFn>(count);
   g_copy = reinterpret_cast<CopyFn>(copy[0]), g_copyPart = reinterpret_cast<CopyPartFn>(copy[1]), g_copyCb = reinterpret_cast<CopyFn>(copy[2]);
   g_sbUpdate = reinterpret_cast<SbUpdateFn>(dx + sbUp), g_sbMap = reinterpret_cast<SbMapFn>(dx + r.map), g_cbUpdate = reinterpret_cast<CbUpdateFn>(dx + cbUp);
-  g_in = true;
+  g_slotsIn = true;
   g_nSlots = static_cast<int>(want.size());
   for (int i = 0; i < g_nSlots; ++i) {
     const resolve::Grant g = resolve::payload::GrantFor(want[i].dep, static_cast<size_t>(want[i].slot) * 8, 8);
@@ -411,12 +437,27 @@ std::string Install() {
     g_slots[i] = SlotHook{reinterpret_cast<void**>(dx + want[i].vt) + want[i].slot, want[i].fn, want[i].hook};
     if (!g.ok() || !resolve::ledger::HookSlot(g, want[i].hook, nullptr)) {
       g_slots[i].slot = nullptr;
-      Uninstall(1000);
+      SlotsOut(), Left(1000);
       return "a buffer class's slot could not be written";
     }
   }
-  g_hooked = true;
   return "";
+}
+std::string Install() {
+  const std::string why = SlotsPut();
+  if (why.empty()) g_in = true, g_hooked = true;
+  return why;
+}
+// Worker. The second listener in ("" or why not) and out (false: a call may still be in it).
+std::string AlsoStart(void (*f)(ID3D11Buffer*, bool)) {
+  const std::string why = SlotsPut();
+  if (why.empty()) g_also = f;
+  return why;
+}
+bool AlsoStop(int waitMs) {
+  g_also = nullptr;
+  if (!g_in) SlotsOut();
+  return Left(waitMs);
 }
 std::string (*g_install)() = &Install;  // the tests put their own in
 

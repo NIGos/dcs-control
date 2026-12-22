@@ -1141,6 +1141,11 @@ bool HeldOwn() {
   for (int i = 0; i < g_nHooked; ++i) all = all && tslots::Holds(g_hooked[i].slot, g_hookIn[i]);
   return all;
 }
+bool GoneOwn() {
+  for (int i = 0; i < g_nHooked; ++i)
+    if (tslots::Unloaded(g_hooked[i])) return true;
+  return false;
+}
 bool Held() { return tslots::Held() && HeldOwn(); }  // all six slots still have our hooks
 // Hooks out, then every hook of ours seen to have left, at most `waitMs` each for the shared one and ours. False: one is still in;
 // nothing may be reset yet.

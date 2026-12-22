@@ -14,6 +14,34 @@ const char kUavPs[] = "RWBuffer<uint> u : register(u1); float4 main(float4 c : C
 const char kTailVs[] = "float4 main(uint i : SV_VertexID) : SV_Position { return float4(i & 1 ? 0.99 : 0.98, i & 2 ? 0.99 : 0.98, 0.5, 1); }";
 const char kTailPs[] = "float4 main() : SV_Target { return 0.5; }";
 
+// DCS's buffer objects and the functions that write them, as empty_item_guard.h hooks them in DCS: its own hooks, over writes made here.
+ID3D11DeviceContext* g_dcs = nullptr;
+bool g_stands = true;
+struct DcsBuf {
+  uint8_t head[eiguard::kSbBuf] = {};
+  ID3D11Buffer* sb = nullptr;
+  ID3D11Buffer* cb = nullptr;
+  explicit DcsBuf(ID3D11Buffer* b) : sb(b), cb(b) {}
+};
+static_assert(offsetof(DcsBuf, sb) == eiguard::kSbBuf && offsetof(DcsBuf, cb) == eiguard::kCbBuf);
+ID3D11Buffer* Of(const void* o) { return static_cast<const DcsBuf*>(o)->sb; }
+void __fastcall DcsCopy(void*, const void* from, const void* to) { g_dcs->CopyResource(Of(to), Of(from)); }
+void SetDcs(ID3D11DeviceContext* c) {
+  g_dcs = c;
+  eiguard::g_sbUpdate = +[](void* o, uint32_t off, const void* p, int32_t n) -> bool {
+    const D3D11_BOX x{off, 0, 0, off + UINT(n), 1, 1};
+    return g_dcs->UpdateSubresource(Of(o), 0, &x, p, 0, 0), true;
+  };
+  eiguard::g_copy = eiguard::g_copyCb = &DcsCopy;
+  eiguard::g_copyPart = +[](void*, const void* from, const void* to, int, int, int) { g_dcs->CopySubresourceRegion(Of(to), 0, 0, 0, 0, Of(from), 0, nullptr); };
+  eiguard::g_countTo = +[](void* from, const void* to, uint32_t) -> bool { return g_dcs->CopyResource(Of(to), Of(from)), true; };
+}
+void Put(ID3D11Buffer* b, const void* p, size_t n) {
+  DcsBuf o(b);
+  eiguard::SbUpdate(&o, 0, p, static_cast<int32_t>(n));
+}
+const Source kTestSource = {[]() -> std::string { return eiguard::g_also = &Wrote, ""; }, [] { return eiguard::g_also = nullptr, true; }, [] { return g_stands; }};
+
 struct Rig : ccoretest::Scene {
   ComPtr<ID3D11Texture2D> rt[4], ds[4], rst, dst;
   ComPtr<ID3D11RenderTargetView> rv[4];
@@ -107,13 +135,25 @@ struct Rig : ccoretest::Scene {
       }
     return o;
   }
-  uint64_t epoch = 0;  // the watch's, behind the last observed frame's passes: reading back is this test's, not DCS's
   std::vector<uint32_t> Frame(bool observed = true, bool read = false) {
     if (observed) perfgov::g_frames.fetch_add(1);
-    for (int v = 0; v < 4; ++v) Pass(v, observed);
-    if (observed) epoch = eswatch::Epoch();
+    for (int v = 0; v < 4; ++v) {
+      Pass(v, observed);
+      if (v & 1) Submit();
+    }
     return read ? Read2() : std::vector<uint32_t>{};
   }
+  // What DCS and its frame do between the passes that makes d3d11 write its table anew (Present does it as well, and needs a window).
+  void Submit() {
+    if (!c4) {
+      ComPtr<ID3D11Device5> d5;
+      if (FAILED(d.As(&d5)) || FAILED(c.As(&c4)) || FAILED(d5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return c->Flush();
+    }
+    c4->Signal(fence.Get(), ++fenceAt);
+  }
+  ComPtr<ID3D11DeviceContext4> c4;
+  ComPtr<ID3D11Fence> fence;
+  UINT64 fenceAt = 0;
   void Wait() {  // the GPU is done: the answers the lever polls for are there
     if (!sync) sync = Buf(16, 0, nullptr, 0, 0, D3D11_USAGE_STAGING);
     D3D11_MAPPED_SUBRESOURCE m{};
@@ -137,10 +177,12 @@ struct Rig : ccoretest::Scene {
   }
 };
 
+// A real driver writes d3d11's table anew inside calls of its choice: an upload of constants can go unseen then, and that draw or view is
+// DCS's own in that frame (2026-12-22, RTX 5090: one of 200 frames). WARP does not.
 bool OnGpu() { return getenv("QV_CCULL_HW") != nullptr; }
 void See(bool ok, const char* what) {
   Check(ok, what);
-  if (!ok) printf("  %s\n  status: %s\n  last gap: %s; watch: %s\n", LeverLine(g_acc, "test", 3, 1, 1e9).c_str(), LeverStatus(g_acc).c_str(), eswatch::g_lastGap, eswatch::Line().c_str());
+  if (!ok) printf("  %s\n  status: %s\n  killed: %s\n", LeverLine(g_acc, "test", 3, 1, 1e9).c_str(), LeverStatus(g_acc).c_str(), g_deadWhy);
 }
 void Clean() { g_acc = Acc{}; }
 
@@ -208,10 +250,8 @@ void Images(Rig& r) {
   r.draws = was;
   printf("     lever: %d frames, %d differ; %.1f draws a frame replaced\n     %s\n", cams, bad, double(cut) / cams, LeverLine(g_acc, "test", 3, 1, 1e9).c_str());
   See(!bad && !g_dead.load(), "ccull lever: colour, depth and stencil are the same bits as without it, whatever the camera");
-  // On a real driver d3d11 swaps its own entries behind a flush: the watch calls that a gap and the boxes are made again, so a few
-  // frames are DCS's own (2026-12-22, RTX 5090: 4 gaps in 360 frames).
   const uint64_t all = uint64_t(cams) * 16;
-  See((OnGpu() ? cut <= all && cut * 10 >= all * 9 : cut == all) && g_acc.lev.sampledTris && g_acc.lev.sampledLeft * 2 < g_acc.lev.sampledTris, "ccull lever: in every frame all large draws of both views come from the cull, and most triangles are gone");
+  See((cut == all || (OnGpu() && cut <= all && cut * 100 >= all * 97)) && g_acc.lev.sampledTris && g_acc.lev.sampledLeft * 2 < g_acc.lev.sampledTris, "ccull lever: in every frame all large draws of both views come from the cull, and most triangles are gone");
 }
 
 // A pooled vertex buffer written by every call that can, between two draws of a view that is culled already. The picture must
@@ -225,58 +265,50 @@ void Writes(Rig& r) {
   };
   const auto src = [&](float by) { return r.Buf(q.v.size() * 36, D3D11_BIND_SHADER_RESOURCE, moved(by).data(), D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 36); };
   const auto bytes = static_cast<UINT>(q.v.size() * 36);
-  const D3D11_BOX box{0, 0, 0, bytes, 1, 1};
   std::vector<ccoretest::Vtx> content;
   ComPtr<ID3D11Buffer> from;
-  ComPtr<ID3D11CommandList> list;
   struct W {
     const char* name;
-    std::function<void()> f;
-    bool gap;
+    void (*f)(DcsBuf& from, DcsBuf& to, const void* p, int32_t n);
+    bool all;  // every box goes
   };
   const W ways[] = {
-      {"UpdateSubresource", [&] { r.c->UpdateSubresource(q.vb.Get(), 0, &box, content.data(), 0, 0); }, false},
-      {"UpdateSubresource1", [&] { r.c1->UpdateSubresource1(q.vb.Get(), 0, &box, content.data(), 0, 0, 0); }, false},
-      {"CopyResource", [&] { r.c->CopyResource(q.vb.Get(), from.Get()); }, false},
-      {"CopySubresourceRegion", [&] { r.c->CopySubresourceRegion(q.vb.Get(), 0, 0, 0, 0, from.Get(), 0, &box); }, false},
-      {"CopySubresourceRegion1", [&] { r.c1->CopySubresourceRegion1(q.vb.Get(), 0, 0, 0, 0, from.Get(), 0, &box, 0); }, false},
-      {"DiscardResource, then a copy", [&] { r.c1->DiscardResource(q.vb.Get()), r.c->CopyResource(q.vb.Get(), from.Get()); }, false},
-      {"a command list", [&] { r.c->ExecuteCommandList(list.Get(), TRUE), sfilt::NotifyEcl(r.c.Get()); }, true},
+      {"DCS's update", [](DcsBuf&, DcsBuf& to, const void* p, int32_t n) { eiguard::SbUpdate(&to, 0, p, n); }, false},
+      {"DCS's copy", [](DcsBuf& f, DcsBuf& to, const void*, int32_t) { eiguard::Copy(nullptr, &f, &to); }, false},
+      {"DCS's copy of a part", [](DcsBuf& f, DcsBuf& to, const void*, int32_t) { eiguard::CopyPart(nullptr, &f, &to, 0, 0, 0); }, false},
+      {"DCS's copy of a count", [](DcsBuf& f, DcsBuf& to, const void*, int32_t) { eiguard::CountTo(&f, &to, 0); }, false},
+      {"DCS's update on another thread", [](DcsBuf&, DcsBuf& to, const void* p, int32_t n) { std::thread([&] { eiguard::SbUpdate(&to, 0, p, n); }).join(); }, true},
   };
-  eswatch::g_eclAllForeign = true;
   float by = 30;
   for (const W& x : ways) {
     for (Boxed& b : g_box) b.rewrites = 0;
     r.Frames(8);
     Clean();
     by += 7, content = moved(by), from = src(by);
-    list.Reset();
-    r.other->CopyResource(q.vb.Get(), from.Get()), r.other->FinishCommandList(FALSE, &list);
     r.at = 5;
-    uint64_t ep = 0, n = 0;
-    r.inside = [&] { ep = eswatch::Epoch(), x.f(); };
-    const uint64_t before = r.epoch;  // behind the last frame's passes
+    uint64_t n = 0;
+    const uint64_t ep = g_epoch.load();
+    r.inside = [&] {
+      DcsBuf f(from.Get()), to(q.vb.Get());
+      x.f(f, to, content.data(), static_cast<int32_t>(bytes));
+    };
     const size_t diff = r.Differ(&n);
-    // A real driver may swap its entries since the last frame: a gap, and every draw is DCS's. Right too.
-    const bool gapped = OnGpu() && r.epoch != before;
-    const bool saw = gapped || (x.gap ? r.epoch != ep : g_acc.lev.writes >= 1);
     r.inside = nullptr;
+    const bool saw = x.all ? g_epoch.load() != ep : g_acc.lev.writes >= 1 && g_epoch.load() == ep;
     char what[160];
     snprintf(what, sizeof(what), "ccull lever write: %s: seen, the draws behind it are right, %llu still replaced", x.name, static_cast<unsigned long long>(n));
-    if (r.epoch != ep) printf("     %s: the watch lost cover: %s\n", x.name, eswatch::g_lastGap);
-    See(!diff && saw && (n >= 5 || gapped) && n < 16 && !g_dead.load(), what);
+    See(!diff && saw && n >= 5 && n < 16 && !g_dead.load(), what);
     r.Frames(8);
     uint64_t back = 0;
-    See(!r.Differ(&back) && back == 16, "ccull lever write: its boxes are made again from the new content");
+    See(!r.Differ(&back) && back <= 16 && back >= (OnGpu() ? 15u : 16u), "ccull lever write: its boxes are made again from the new content");
   }
-  eswatch::g_eclAllForeign = false;
 
   // Between two frames, outside any window.
   for (Boxed& b : g_box) b.rewrites = 0;
   r.Frames(8);
   Clean();
   content = moved(-40);
-  r.c->UpdateSubresource(q.vb.Get(), 0, nullptr, content.data(), 0, 0);
+  Put(q.vb.Get(), content.data(), bytes);
   uint64_t n = 0;
   size_t diff = r.Differ(&n);
   See(!diff && n == 14 && g_acc.lev.writes == 1, "ccull lever write: between the passes: seen as well");
@@ -287,17 +319,19 @@ void Writes(Rig& r) {
   std::vector<ccoretest::Vtx> v2 = nx.v;
   for (auto& v : v2) v.P[1] += 55;
   Clean();
-  r.c->UpdateSubresource(nx.vb.Get(), 0, nullptr, v2.data(), 0, 0);
+  Put(nx.vb.Get(), v2.data(), v2.size() * 36);
   diff = r.Differ(&n);
   See(!diff && n == 14 && g_acc.lev.writes == 1, "ccull lever write: the next surface's buffer: seen as well");
 
-  // Another thread: unknown when, so everything is of another time.
-  r.Frames(8);
+  // Another thread is still writing: nothing is made from the buffer until it is done.
   Clean();
-  const uint64_t ep = eswatch::Epoch();
-  std::thread([&] { Wrote(q.vb.Get(), eswatch::wUpdate); }).join();
+  std::thread([&] { Wrote(q.vb.Get(), false); }).join();
+  r.Frames(8);
   diff = r.Differ(&n);
-  See(!diff && !n && eswatch::Epoch() != ep, "ccull lever write: from another thread: all boxes go");
+  const bool held = !diff && n == 14 && g_acc.lev.gaps == 1;
+  std::thread([&] { Wrote(q.vb.Get(), true); }).join();
+  r.Frames(8);
+  See(held && !r.Differ(&n) && n == 16 && g_foreign.empty(), "ccull lever write: another thread writes: that patch is DCS's until it is done, the others come back");
 
   // A buffer released, and a new one, perhaps at its address.
   r.Frames(8);
@@ -313,12 +347,12 @@ void Writes(Rig& r) {
   // One DCS keeps rewriting is left to DCS.
   for (int i = 0; i < 6; ++i) {
     r.Frames(6);
-    r.c->UpdateSubresource(q.vb.Get(), 0, nullptr, content.data(), 0, 0);
+    Put(q.vb.Get(), content.data(), bytes);
   }
   r.Frames(6);
   diff = r.Differ(&n);
   See(!diff && n == 14, "ccull lever write: a patch rewritten again and again stays DCS's draw");
-  r.c->UpdateSubresource(q.vb.Get(), 0, nullptr, q.v.data(), 0, 0), r.c->UpdateSubresource(nx.vb.Get(), 0, nullptr, nx.v.data(), 0, 0);
+  Put(q.vb.Get(), q.v.data(), bytes), Put(nx.vb.Get(), nx.v.data(), nx.v.size() * 36);
   for (Boxed& b : g_box) b.rewrites = 0;
   r.Frames(8);
 }
@@ -380,6 +414,25 @@ void Refusals(Rig& r) {
   See(!ccoretest::Diff(a, b) && cut == 12 && g_acc.lev.why[kWState], "ccull lever refuses: the camera's constants written after the cull");
   r.Frames(8);
 
+  // ... by DCS's copy, which no entry of the context's table that the observer holds would tell
+  Clean();
+  ComPtr<ID3D11Buffer> camFrom;
+  r.inside = [&] {
+    memcpy(cam, r.k11[0], 784), At(cam, 20, 3) += 5;
+    camFrom = r.Buf(784, D3D11_BIND_CONSTANT_BUFFER, cam);
+    DcsBuf f(camFrom.Get()), to(r.b11.Get());
+    eiguard::CopyCb(nullptr, &f, &to);
+  };
+  const auto a2 = r.Frame(true, true);
+  n = g_acc.lev.cut;
+  g_want = false;
+  r.Frames(1);
+  const auto b2 = r.Frame(true, true);
+  g_want = true;
+  r.inside = nullptr;
+  See(!ccoretest::Diff(a2, b2) && n == 12 && g_acc.lev.why[kWState], "ccull lever refuses: the camera's constants copied over after the cull");
+  r.Frames(8);
+
   // Buffers that something else can write.
   D3D11_BUFFER_DESC d{64, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4};
   const auto fixed = [&](auto&& set) {
@@ -404,18 +457,13 @@ void Checks(Rig& r) {
   for (int i = 0; i < 60; ++i) r.Frames(4), bad += r.Differ() != 0;
   See(!bad && g_acc.lev.checks >= 12 && g_acc.lev.controls >= 4 && !g_acc.lev.controlBad && !g_acc.lev.unable && !g_dead.load(),
       "ccull lever check: draws compared, controls between them, none differs, and the picture stays DCS's");
-  if (OnGpu()) {  // a gap of the watch makes the boxes anew and with them the planted fault goes: WARP has that proof
-    printf("     written vertices that go unseen: planted on WARP only\n");
-    g_checkEvery = 0, Clean();
-    return;
-  }
   // written vertices that go unseen
-  r.Frames(8);  // the last read-back's gap is behind it: the boxes that stand are the old vertices'
+  r.Frames(8);
   g_plantSkip = true;
   for (SDraw& x : r.draws) {
     std::vector<ccoretest::Vtx> t = r.p[x.patch].v;
     for (auto& y : t) y.P[1] += 90;
-    r.c->UpdateSubresource(r.p[x.patch].vb.Get(), 0, nullptr, t.data(), 0, 0);
+    Put(r.p[x.patch].vb.Get(), t.data(), t.size() * 36);
   }
   ccoretest::Rand u;
   const std::vector<SDraw> was = r.draws;
@@ -429,8 +477,8 @@ void Checks(Rig& r) {
   Clean();
   uint64_t n = 0;
   r.Frame();
-  See(!r.Differ(&n) && !n && g_idle.load() && !eswatch::g_live.load(), "ccull lever: killed: DCS's own draws, the watch is out");
-  for (SDraw& x : r.draws) r.c->UpdateSubresource(r.p[x.patch].vb.Get(), 0, nullptr, r.p[x.patch].v.data(), 0, 0);
+  See(!r.Differ(&n) && !n && g_idle.load(), "ccull lever: killed: DCS's own draws");
+  for (SDraw& x : r.draws) Put(r.p[x.patch].vb.Get(), r.p[x.patch].v.data(), r.p[x.patch].v.size() * 36);
   Alive();
 }
 
@@ -450,6 +498,13 @@ void Life(Rig& r) {
   See(!r.Differ(&n) && !n && g_dead.load() && strstr(g_deadWhy, "notes"), "ccull lever: a note that is not what d3d11 has: KILLED");
   Alive(), Clean();
   r.Frames(10);
+  // somebody else in the slots of DCS's buffer classes
+  g_stands = false;
+  r.Frame();
+  See(!r.Differ(&n) && !n && g_dead.load() && strstr(g_deadWhy, "buffer classes"), "ccull lever: its writes are not seen any more: KILLED");
+  g_stands = true;
+  Alive(), Clean();
+  r.Frames(10);
   // a fault in the middle of a draw
   r.Frame();
   g_tripAt = 1;
@@ -461,8 +516,7 @@ void Life(Rig& r) {
   void** vt = *reinterpret_cast<void***>(r.c.Get());
   bool clean = true;
   for (int k = 0; k < kSlots; ++k) clean = clean && vt[DcsQv_ContextSlot(kSlotNames[k])] != kHooks[k];
-  for (int k = 0; k < eswatch::kSlots; ++k) clean = clean && vt[eswatch::g_slot[k]] != eswatch::g_thunk[k];
-  Check(clean && !g_core.load() && !eswatch::g_live.load() && g_box.empty() && !g_dev, "ccull lever: off: no entry of ours in the table, everything released");
+  Check(clean && !g_core.load() && !eiguard::g_also.load() && g_box.empty() && !g_dev, "ccull lever: off: no entry of ours in the table, everything released");
   Check(!r.Differ(&n) && !n, "ccull lever: off: DCS's draws");
   // boxes a tenth too small, from the shader itself
   Start(r, "#define PLANT(e) e*=.9;\n");
@@ -511,7 +565,7 @@ void Worker(Rig& r) {
   };
   const auto out = [&] {
     uint64_t n = 0;
-    return !s.cull && !g_core.load() && !g_dev && !eswatch::g_live.load() && !r.Differ(&n) && !n;
+    return !s.cull && !g_core.load() && !g_dev && !eiguard::g_also.load() && !r.Differ(&n) && !n;
   };
   bool on = running(2);
   s.cullGate.on = false;
@@ -574,6 +628,8 @@ void Run() {
     if (!cculltest::Filter(r.c.Get(), true)) return Check(false, "ccull lever: the split filter hooks the test context");
     Alive();
     g_floorTris = 0, g_checkEvery = 0;
+    SetDcs(r.c.Get());
+    g_source = &kTestSource;
     Start(r);
     ccoretest::Aim(r, u, 0, was);
     r.Frames(12);
@@ -589,6 +645,7 @@ void Run() {
     r.draws = was;
     ccoretest::Aim(r, u, 0, was);
     Worker(r);
+    g_source = &kSource;
     cculltest::Filter(r.c.Get(), false);
     memset(g_testVs, 0, 16);
   }

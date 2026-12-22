@@ -269,6 +269,11 @@ void Tick(const Keys& k, double tscHz) {
   eiskip::Print();
   if (eiskip::g_inHook.load() == 0) eiskip::FreeRetired();  // taken out of use at a frame's start: no hook holds them now
   using namespace eiskip;
+  if (tslots::Gone() || thold::GoneOwn()) {  // not a defect: out, and in again when a mission has loaded the terrain (flight of 2026-12-22: it stayed off)
+    Off("DCS unloaded the terrain (the mission was left); in again with the next one");
+    g_retryAt = now + kRetrySec;
+    return;
+  }
   const int ph = g_phase.load();
   if (ph != kLvWait && !thold::HeldOwn()) return Kill("a vtable slot was taken by another part: DCS's Apply or draws");
   if (tslots::Installed() && !tslots::Held()) return Kill("a vtable slot was taken by another part: the terrain item calls");

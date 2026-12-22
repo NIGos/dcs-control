@@ -165,6 +165,12 @@ bool Holds(void** slot, void* what) {
   void* now = nullptr;
   return slot && allocslab::ReadBytes(slot, &now, sizeof(now)) && now == what;
 }
+// The slot's module is no longer loaded, or loaded anew at the same place with DCS's function in the slot: DCS dropped the terrain on
+// leaving the mission. Nobody took the slot.
+bool Unloaded(const slotres::Slot& s) {
+  void* now = nullptr;
+  return s.slot && (!allocslab::ReadBytes(s.slot, &now, sizeof(now)) || now == s.fn);
+}
 // Free for this hook: as far as the registry knows nobody else is in it.
 inline bool Free(int i, void** slot) {
   void* now = nullptr;
@@ -223,6 +229,11 @@ bool Held() {  // every slot still has this hook
   for (int i = 0; i < 3; ++i)
     if (!Holds(g_slots[i].slot, kHooks[i])) return false;
   return true;
+}
+bool Gone() {
+  for (int i = 0; i < 3; ++i)
+    if (Unloaded(g_slots[i])) return true;
+  return false;
 }
 // Every render call through the hook has left. False: one is still in after waitMs.
 bool Drain(int waitMs) {

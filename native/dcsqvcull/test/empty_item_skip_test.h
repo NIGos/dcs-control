@@ -1451,6 +1451,13 @@ void OnDcs() {
   const bool out = in.empty() && eiguard::Uninstall(100) && *slot == reinterpret_cast<void*>(eiguard::g_sbUpdate) && !eiguard::g_hooked.load();
   Check(all && each && twice.empty() && out, "empty items guard: the eleven slots that write a buffer are found in DCS's dx11backend, taken and given back");
   if (!in.empty()) printf("   %s\n", in.c_str());
+  {  // a second listener ([D3D] ComputeCull) and the guard each keep the hooks in for themselves
+    const auto f = +[](ID3D11Buffer*, bool) {};
+    bool ok = slot && eiguard::AlsoStart(f).empty() && eiguard::InSlots() && !eiguard::g_hooked.load() && eiguard::Install().empty();
+    ok = ok && eiguard::Uninstall(100) && eiguard::InSlots() && eiguard::Install().empty() && eiguard::AlsoStop(100) && eiguard::InSlots() && eiguard::g_hooked.load();
+    ok = ok && eiguard::Uninstall(100) && !eiguard::InSlots() && eiguard::AlsoStart(f).empty() && eiguard::AlsoStop(100) && !eiguard::InSlots();
+    Check(ok && *slot == reinterpret_cast<void*>(eiguard::g_sbUpdate), "empty items guard: a second listener keeps the slots taken, and the last to go gives them back");
+  }
   if (slot) {
     void* const was = *slot;
     DWORD old;
@@ -1661,6 +1668,26 @@ void Lever() {
     eilever::Tick(k, 1e9);
     Check(stays && still && !eilever::g_started && !eilever::g_ending && !g_in, "empty items lever: switched off with a render call inside, its hooks stay until the call is out");
     eilever::g_offWaitMs = wait, thold::g_nHooked = hooked;
+  }
+  // DCS left the mission and dropped the terrain's module with the slots in it, or loaded it anew: out without a KILLED, and it may come back
+  for (const bool anew : {false, true}) {
+    const int hooked = thold::g_nHooked;
+    const slotres::Slot was = thold::g_hooked[0];
+    void* const wasIn = thold::g_hookIn[0];
+    auto** page = static_cast<void**>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    int dcs = 0, ours = 0;
+    page[0] = &dcs;
+    thold::g_nHooked = 1, thold::g_hooked[0] = {}, thold::g_hooked[0].slot = page, thold::g_hooked[0].fn = &dcs, thold::g_hookIn[0] = &ours;
+    if (!anew) VirtualFree(page, 0, MEM_RELEASE);
+    g_dead = false, g_inHook = 0;
+    k.on = true;
+    eilever::g_started = g_in = true, g_lever = true, g_phase = kLvRun;
+    eilever::Tick(k, 1e9);
+    Check(!eilever::g_started && !g_dead.load() && !g_in && !thold::g_nHooked && eilever::g_retryAt > eilever::Now() && eilever::g_retryAt < 1e17,
+          anew ? "empty items lever: the terrain's module loaded anew: out, not killed, tried again" : "empty items lever: the terrain's module unloaded: out, not killed, tried again");
+    if (anew) VirtualFree(page, 0, MEM_RELEASE);
+    eilever::g_retryAt = 0, k.on = false;
+    thold::g_nHooked = hooked, thold::g_hooked[0] = was, thold::g_hookIn[0] = wasIn;
   }
   // the oracle: the item slot is the lever's from its first tick; captures only while the lever records
   eiskip::Ask(true, true);

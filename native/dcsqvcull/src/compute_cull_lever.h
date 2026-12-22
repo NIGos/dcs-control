@@ -9,9 +9,11 @@
 //   shaders   the vertex shader is the terrain surface's, bit for bit (kSurfaceVs); the pixel shader reads no SV_PrimitiveID and
 //             has no UAV. Both read from a tag put on the object when DCS created it: a shader older than the record has none
 //             (the key must be set when DCS starts), a new one at an old address has its own.
-//   boxes     made from the buffers as they are: empty_skip_watch.h sees every D3D11 call that can write a buffer; a write to a
-//             pooled one drops its boxes; coverage lost, an unknown command list, a write from another thread drop them all.
-//             Buffers the GPU, the CPU or another process could write past those calls are refused by their flags.
+//   boxes     made from the buffers as they are: every write of DCS's is seen at its source, the functions of dx11backend's buffer
+//             classes (empty_item_guard.h), not in d3d11's table, which Present, Signal, a keyed mutex or a change of the multithread
+//             protection write anew (measured 2026-12-22; the first flight lost its table watch that way in 10 s). A write to a pooled
+//             buffer drops its boxes, one from another thread drops them all.
+//             Buffers the GPU, the CPU or another process could write past those functions are refused by their flags.
 //   life      a destroyed object takes its patch out before its address can be used again (the observer's notices).
 //   state     topology, stages, rasterizer, viewport, target, camera buffers and constants: as at the cull.
 //   order     the patch was culled in this window with the constants this draw has.
@@ -105,7 +107,7 @@ struct Boxed {  // beside the pool's entry of the same place
   int ticket = -1;
   bool held = false, good = false;
   uint8_t rewrites = 0;
-  uint64_t epoch = 0;                 // of the write watch, at the build
+  uint64_t epoch = 0;                 // g_epoch at the build
   const void* vb[2] = {};
   uint64_t cut = 0;                   // the cull it is in, its place there and the constants it was culled with
   uint32_t slot = 0;
@@ -150,9 +152,25 @@ struct Sample {
   uint32_t n = 0;
 } g_smp;
 
-// Every write since the last look was seen (a table that was away is Check's to judge).
-inline bool Watching() { return (!eswatch::g_away && eswatch::HeadsOkFast()) || eswatch::Check(g_ctx); }
-inline const void* UnderUpd() { return eswatch::g_live.load(std::memory_order_relaxed) ? eswatch::g_thunk[eswatch::wUpdate] : nullptr; }
+// Who tells of DCS's writes (worker: start, stop; render thread: stands = every one is still seen). The tests put theirs in.
+void Wrote(ID3D11Buffer* b, bool after);
+struct Source {
+  std::string (*start)();
+  bool (*stop)();
+  bool (*stands)();
+};
+constexpr Source kSource = {[]() -> std::string { return eiguard::AlsoStart(&Wrote); }, [] { return eiguard::AlsoStop(1000); }, [] { return eiguard::InSlots(); }};
+const Source* g_source = &kSource;
+std::atomic<uint64_t> g_epoch{1};  // a new one: boxes made before it say nothing any more
+// Buffers another thread is writing to right now. DCS's threads write through the one immediate context (only our recorders record lists,
+// and those write their own buffers: Fixed refuses them), so a write that is over lies before all that follows, and what is made then is right.
+std::mutex g_foreignMu;
+std::vector<const void*> g_foreign;
+std::atomic<uint64_t> g_foreignAll{0};  // such writes so far, for the line
+bool Foreign(const void* b) {
+  std::lock_guard<std::mutex> lock(g_foreignMu);
+  return std::find(g_foreign.begin(), g_foreign.end(), b) != g_foreign.end();
+}
 inline uint32_t MaybeSlot(const void* p) { return static_cast<uint32_t>((reinterpret_cast<uintptr_t>(p) >> 4) * 0x9E3779B97F4A7C15ull >> 50); }
 
 void Kill(const char* f, ...) {
@@ -195,19 +213,27 @@ void DropAll() {
   for (auto& x : g_maybe) x.store(0, std::memory_order_relaxed);
   g_cutNow = 0;
 }
-// empty_skip_watch.h: a call that writes r went through (any thread; behind the call).
-void Wrote(ID3D11Resource* r, int from) {
+// empty_item_guard.h: one of DCS's functions writes into b (any thread; before the write, and after it once more).
+void Wrote(ID3D11Buffer* r, bool after) {
   if (!r || g_plantSkip) return;
-  const bool pooled = g_maybe[MaybeSlot(r)].load(std::memory_order_relaxed) != 0;
   if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) {
-    if (pooled) eswatch::Gap("a pooled buffer was written on another thread");
+    {
+      std::lock_guard<std::mutex> lock(g_foreignMu);
+      if (!after)
+        g_foreign.push_back(r), g_foreignAll.fetch_add(1, std::memory_order_relaxed);
+      else if (auto it = std::find(g_foreign.begin(), g_foreign.end(), r); it != g_foreign.end())
+        g_foreign.erase(it);
+    }
+    // Behind the note above, as MakeBoxes marks the buffer first and looks for the note then: one of the two sees the other.
+    if (g_maybe[MaybeSlot(r)].load()) g_epoch.fetch_add(1, std::memory_order_acq_rel);
     return;
   }
+  if (after) return;
+  const bool pooled = g_maybe[MaybeSlot(r)].load(std::memory_order_relaxed) != 0;
   ++g_acc.lev.watched;
-  if (g_w.open && !g_ours) {
+  if (g_w.open && !g_ours) {  // a Map or a copy; an UpdateSubresource comes past the observer's own note next
     if (g_w.st0Set && (r == g_w.st0.b10 || r == g_w.st0.b11)) g_w.frameWritten = true, g_w.stKnown = false;
-    if (from != eswatch::wUpdate)  // the observer's own note has that one
-      if (Cb* const c = FindCb(r)) c->known = 0;
+    if (Cb* const c = FindCb(r)) c->known = 0;
   }
   if (!pooled) return;
   auto it = g_vbOf.find(r);
@@ -221,7 +247,7 @@ void Wrote(ID3D11Resource* r, int from) {
     if (g_box[i].rewrites < 255) ++g_box[i].rewrites;
   }
 }
-// Written only by calls the watch sees: no GPU or CPU access, nothing shared or tiled, not one of our recorders' own.
+// Written only by the functions that are watched: no GPU or CPU access, nothing shared or tiled, not one of our recorders' own.
 bool Fixed(ID3D11Buffer* b) {
   D3D11_BUFFER_DESC d{};
   b->GetDesc(&d);
@@ -232,12 +258,10 @@ bool Fixed(ID3D11Buffer* b) {
 
 // Our own calls: not noted; and what d3d11 rewrote inside them is put back, with nothing missed.
 struct Ours {
-  bool pre;
-  Ours() : pre(eswatch::Mine(g_ctx) && eswatch::HeadsOkFast()) { g_ours = true; }
+  Ours() { g_ours = true; }
   ~Ours() {
     g_ours = false;
     KeepEntries(true);
-    if (!eswatch::HeadsOkFast()) eswatch::ToggleAfter(g_ctx, pre);
   }
 };
 
@@ -395,7 +419,7 @@ Boxed& BoxOf(uint32_t i) {
   if (b.serial != g_pool.e[i].serial) DropBox(i), b.serial = g_pool.e[i].serial, b.rewrites = 0;
   return b;
 }
-inline bool Usable(const Boxed& b, const Entry& x) { return b.good && b.serial == x.serial && x.state == Entry::kReady && b.epoch == eswatch::Epoch(); }
+inline bool Usable(const Boxed& b, const Entry& x) { return b.good && b.serial == x.serial && x.state == Entry::kReady && b.epoch == g_epoch.load(std::memory_order_acquire); }
 
 // This view's list: what it drew in the last frame, with those constants (the draw that comes with its own), and what the
 // other eye drew in this one.
@@ -452,14 +476,15 @@ void MakeBoxes(Core* core, uint32_t i, Boxed& b) {
     if (!(ok = core->Take(x.tris, b.grp0))) ++g_acc.lev.noRoom;
   }
   if (ok) {
-    b.held = true, b.tris = x.tris, b.epoch = eswatch::Epoch();
+    b.held = true, b.tris = x.tris, b.epoch = g_epoch.load(std::memory_order_acquire);
     for (int k = 0; k < 2; ++k) {
       b.vb[k] = vb[k];
       auto& u = g_vbOf[vb[k]];
       if (std::find(u.begin(), u.end(), i) == u.end()) u.push_back(i);
-      g_maybe[MaybeSlot(vb[k])].store(1, std::memory_order_relaxed);
+      g_maybe[MaybeSlot(vb[k])].store(1);
     }
-    b.ticket = core->Build(g_ctx, g_w.ib, x.tris, g_w.t[0], g_w.t[1], g_w.m.f, b.grp0);
+    const bool now = Foreign(vb[0]) || Foreign(vb[1]);  // being written: another frame
+    b.ticket = now ? -1 : core->Build(g_ctx, g_w.ib, x.tris, g_w.t[0], g_w.t[1], g_w.m.f, b.grp0);
     if (b.ticket < 0)
       DropBox(i);  // no ticket free: another frame
     else
@@ -487,7 +512,6 @@ bool DrawBody(UINT n) {
   ReadState(s, g_w.draws == g_w.checkAt);
   if (StateBits(s, &g_w.st0) || g_w.frameWritten || s.w != g_w.st0.w || s.h != g_w.st0.h) return leave(kWState);
   if (!Intact() || g_w.ask) return leave(kWTable);
-  if (!Watching()) return leave(kWWatch);
   Boxed& b = BoxOf(i);
   if (!Usable(b, g_pool.e[i])) {
     if (b.held && b.ticket < 0) DropBox(i);  // of an older epoch
@@ -504,7 +528,7 @@ bool DrawBody(UINT n) {
   }
   if (!g_cutNow || b.cut != g_cutNow || !(b.m == g_w.m) || b.tris != tris) return leave(kWList);
   // What our own calls just now may have shown: a table that was not whole.
-  if (!Usable(b, g_pool.e[i]) || !Intact() || !Watching()) return leave(kWWatch);
+  if (!Usable(b, g_pool.e[i]) || !Intact()) return leave(kWWatch);
   Check1& k = g_chk;
   if (k.want && k.seen++ >= k.at && k.done < kChecks) {
     Ours o;
@@ -559,8 +583,8 @@ void LeverClose() {
   g_cutNow = 0, g_cutTried = false;
   if (g_chk.drawn) EndTwins();
 }
-bool LeverPre() { return eswatch::Mine(g_ctx) && eswatch::HeadsOkFast(); }
-void LeverPost(bool pre) { eswatch::ToggleAfter(g_ctx, pre); }
+bool LeverPre() { return false; }
+void LeverPost(bool) {}
 
 // A new frame, outside any window.
 void Idle() {
@@ -572,7 +596,6 @@ void Idle() {
   FreeTwins(), EndTwins();
   g_chk = Check1{};
   g_smp = Sample{};
-  if (eswatch::g_live.load()) eswatch::g_also = nullptr, eswatch::Uninstall();
 }
 void FrameBody() {
   const bool want = g_want.load(std::memory_order_acquire) && !g_dead.load(std::memory_order_acquire);
@@ -582,18 +605,12 @@ void FrameBody() {
   }
   Core* const core = g_core.load(std::memory_order_acquire);
   if (!core) return;
-  if (!eswatch::g_live.load(std::memory_order_relaxed) || eswatch::g_also.load(std::memory_order_relaxed) != &Wrote) {
-    eswatch::Uninstall();  // somebody else's (EmptySkip2: refused beside this): it does not know our hook
-    if (eswatch::g_gaveUp.load()) return Kill("the write watch gave up: %s", eswatch::g_gaveUpWhy);
-    if (!eswatch::Install(g_ctx) && !eswatch::g_live.load()) return Kill("the write watch does not install");
-    eswatch::g_also.store(&Wrote, std::memory_order_release);
-  }
+  if (!g_source->stands()) return Kill("another hook is over the slots of DCS's buffer classes: its writes are not seen");
   // The observer's checked draws: its notes against d3d11 itself. The lever stands on those notes.
   if (g_acc.badB0 || g_acc.badSrv || g_acc.badIb || g_acc.badVs || g_acc.stMoved) return Kill("the notes and d3d11 differ: b0 %llu, vertex buffers %llu, index buffer %llu, shader %llu, state %llu", static_cast<unsigned long long>(g_acc.badB0),
                                                                               static_cast<unsigned long long>(g_acc.badSrv), static_cast<unsigned long long>(g_acc.badIb), static_cast<unsigned long long>(g_acc.badVs), static_cast<unsigned long long>(g_acc.stMoved));
   g_idle.store(false, std::memory_order_release);
-  eswatch::Check(g_ctx);
-  if (const uint64_t ep = eswatch::Epoch(); ep != g_epochSeen) {  // something went unseen: every box is of another time
+  if (const uint64_t ep = g_epoch.load(std::memory_order_acquire); ep != g_epochSeen) {  // another thread wrote: every box is of another time
     g_epochSeen = ep;
     ++g_acc.lev.gaps;
     DropAll();
@@ -675,7 +692,6 @@ const char* StartLever(uint64_t cap = kCapBytes, const char* plant = nullptr) {
   if (g_dead.load()) return g_deadWhy;
   if (g_core.load()) return g_want = true, nullptr;
   if (!g_dev || !g_ctx) return "no device";
-  if (eswatch::g_gaveUp.load()) return "the write watch gave up in this session";
   // DCS's indirect draws may be the spread's: d3d11's own entry, from the slot or from under its hook.
   const int slot = DcsQv_ContextSlot("DrawIndexedInstancedIndirect");
   void* const head = slot < 0 ? nullptr : (*reinterpret_cast<void***>(g_ctx))[slot];
@@ -686,14 +702,15 @@ const char* StartLever(uint64_t cap = kCapBytes, const char* plant = nullptr) {
   if (const char* why = c->Init(g_dev, SizesFor(cap), plant)) return why;
   if (const char* why = MakeCheckGpu(g_dev)) return ReleaseCheckGpu(), why;
   c->setIb = &RawIb, c->drawInd = &RawDrawInd;
-  if (!eswatch::g_lateN) eswatch::g_late[eswatch::g_lateN++] = eswatch::Cotenant{eswatch::wUpdate, kHooks[kUpd], &g_orig[kUpd], nullptr};
-  g_underUpd = &UnderUpd, g_onChanged = &KillChanged;
+  static std::string srcWhy;  // the worker's
+  if (srcWhy = g_source->start(); !srcWhy.empty()) return ReleaseCheckGpu(), srcWhy.c_str();
+  g_onChanged = &KillChanged;
   g_core.store(c.release(), std::memory_order_release);
   g_want = true;
   g_ops.store(&kLeverOps, std::memory_order_release);
   return nullptr;
 }
-// Before a stop: the render thread takes the write watch out of the table itself, at its next frame. While DCS draws no frames
+// Before a stop: the render thread lets go of everything itself, at its next frame. While DCS draws no frames
 // (a loading screen) it does not come, and StopLever does it.
 void LetGo() {
   g_want = false;
@@ -708,6 +725,7 @@ bool PauseLever() {
   g_ops.store(nullptr, std::memory_order_release);
   for (int i = 0; i < 200 && (g_busy.load() || g_w.open); ++i) Sleep(1);
   if (g_busy.load() || g_w.open) return false;
+  g_source->stop();
   delete g_core.exchange(nullptr);
   ReleaseCheckGpu();
   return true;
@@ -716,8 +734,8 @@ bool PauseLever() {
 void StopLever() {
   g_want = false;
   g_ops.store(nullptr, std::memory_order_release);
-  if (eswatch::g_also.exchange(nullptr)) eswatch::UninstallNow(true);
-  g_underUpd = nullptr, g_onChanged = nullptr;
+  g_source->stop();
+  g_onChanged = nullptr;
   if (!g_drained) {  // a pass is still inside: what it may use is left alone
     g_core = nullptr, g_cg = CheckGpu{};
     g_box.clear(), g_vbOf.clear(), g_tickets.clear();
@@ -744,10 +762,10 @@ inline std::string LeverLine(const Acc& a, const char* what, int mode, double se
   snprintf(b, sizeof(b),
            "compute cull lever %s: v=1 mode=%d sec=%.1f frames=%llu seen_tris=%.0f offered_tris=%.0f culled_list_tris=%.0f replaced_draws=%.1f replaced_tris=%.0f left_pct=%.1f "
            "cost_ms=%.4f cost_max_ms=%.4f culls=%llu under_floor=%llu core_refused=%llu builds=%llu build_tris=%llu bad_patches=%llu no_room=%llu dropped=%llu "
-           "writes=%llu gaps=%llu watched_calls=%.0f checks=%llu check_bad=%d controls=%llu control_bad=%llu check_unable=%llu left_to_dcs:",
+           "writes=%llu gaps=%llu foreign_writes=%llu watched_calls=%.0f checks=%llu check_bad=%d controls=%llu control_bad=%llu check_unable=%llu left_to_dcs:",
            what, mode, sec, U(a.frames), static_cast<double>(a.v[0].surfTris + a.v[1].surfTris) / f, l.offeredTris / f, l.cullTris / f, l.cut / f, l.cutTris / f,
            l.sampledTris ? 100.0 * static_cast<double>(l.sampledLeft) / static_cast<double>(l.sampledTris) : -1.0, CostMs(a, false, tscHz), a.timedFrames && tscHz > 0 ? a.maxTicks * 1000 / tscHz : -1.0,
-           U(l.culls), U(l.floor), U(l.coreNo), U(l.builds), U(l.buildTris), U(l.badPatch), U(l.noRoom), U(l.dropped), U(l.writes), U(l.gaps), l.watched / f, U(l.checks),
+           U(l.culls), U(l.floor), U(l.coreNo), U(l.builds), U(l.buildTris), U(l.badPatch), U(l.noRoom), U(l.dropped), U(l.writes), U(l.gaps), U(g_foreignAll.load()), l.watched / f, U(l.checks),
            g_dead.load() ? 1 : 0, U(l.controls), U(l.controlBad), U(l.unable));
   std::string s = b;
   for (int k = 0; k < kWhys; ++k)
