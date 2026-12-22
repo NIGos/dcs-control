@@ -1189,6 +1189,7 @@ void test_hud_mask_overlay_dilation(Gpu& gpu) {
 struct HudSynthesisResult {
     std::vector<std::uint8_t> synthetic;
     std::vector<std::uint8_t> current;
+    std::vector<std::uint8_t> extra; // DCS Control (0274): 3X's second synthetic
 };
 
 constexpr UINT kHudSynthWidth = 128;
@@ -1303,6 +1304,9 @@ HudSynthesisResult hud_synthesize(Gpu& gpu, const std::vector<std::uint8_t>& a, 
     HudSynthesisResult result;
     result.synthetic = hud_readback(gpu, synthetic.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
     result.current = hud_readback(gpu, current.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (triple) {
+        result.extra = hud_readback(gpu, extra.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
     return result;
 }
 
@@ -3447,6 +3451,76 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
     const auto split = hud_synthesize(gpu, frame, frame, true, frames(), false, &relative);
     require(std::abs(centroid(split.synthetic) - at_locked) < .02 && split.current == frame,
         "pair-relative early/late sign or real bytes");
+    // DCS Control (0274): 3X in a steady 30 deg/s turn, as a pilot sees it: where the headset shows the bar in each
+    // of the three images once the compositor has turned each from the submitted pose to the head's at its display.
+    // The timing is GitHub #64's package of 2026-12-22 at 90 Hz: the frame's pose is 38 ms old when the symbols are
+    // placed, the real frame is shown 57 ms after that pose, the synthetics two and one refreshes before it. Run
+    // with a runtime that answers every locate with the pose of the call (Pimax's) and with one that predicts.
+    {
+        constexpr double kRate = 30.0;    // deg/s, to the left
+        constexpr double kPeriod = 100.0 / 9.0; // ms
+        constexpr double kCall = 38.0;    // the locates, ms after the submitted pose
+        constexpr double kReal = 57.0;    // the real frame shown
+        const auto yaw = [&](double ms) {
+            const double half = kRate * ms / 1000.0 * pi / 360.0;
+            return hl::Quat{0.0F, static_cast<float>(std::sin(half)), 0.0F, static_cast<float>(std::cos(half))};
+        };
+        const auto both = [](const hl::Quat& q) { return std::array<hl::Quat, 2>{q, q}; };
+        const auto run = [&](bool predicts, bool aligned, bool answers, hl::RealSource& source) {
+            const auto located = [&](double call, double shown) { return both(yaw(predicts ? shown : call)); };
+            hl::HeadTurn head;
+            hl::PairEyes pair{};
+            const std::array<std::uint32_t, 2> before{hl::periods_before(3, false, 0), hl::periods_before(3, false, 1)};
+            for (int step = -3; step <= 0; ++step) {
+                const double at = step * 3.0 * kPeriod;
+                pair = {};
+                pair.valid = {true, true};
+                pair.synthetic = {located(at + kCall, at + kReal - 2.0 * kPeriod), located(at + kCall, at + kReal - kPeriod)};
+                head.note(7, static_cast<std::int64_t>((at + 1000.0) * 1.0e6), pair.synthetic[0]);
+                const auto answer = located(at + kCall, at + kReal);
+                if (aligned) {
+                    head.align(pair, before, static_cast<std::int64_t>(kPeriod * 1.0e6), answers ? &answer : nullptr);
+                }
+            }
+            source = pair.source;
+            xrfg::D3D12HudDisplayPoses poses{};
+            poses.requested = true;
+            poses.valid = pair.valid;
+            poses.relative = pair.source != hl::RealSource::none;
+            for (std::size_t eye = 0; eye < 2; ++eye) {
+                for (std::size_t output = 0; output < 2; ++output) {
+                    const hl::Quat& q = pair.synthetic[output][eye];
+                    poses.eyes[output][eye] = {q.x, q.y, q.z, q.w};
+                }
+                poses.real[eye] = {pair.real[eye].x, pair.real[eye].y, pair.real[eye].z, pair.real[eye].w};
+            }
+            const auto images = hud_synthesize(gpu, frame, frame, true, frames(), true, &poses);
+            require(images.current == frame, "3X pair: the real frame's bytes changed");
+            const auto seen = [&](const std::vector<std::uint8_t>& image, double shown) {
+                const double x = centroid(image) / kHudSynthWidth * 2.0 - 1.0;
+                return -std::atan(x * std::tan(0.7)) * 180.0 / pi - kRate * shown / 1000.0;
+            };
+            const double real = seen(frame, kReal);
+            return std::array<double, 2>{seen(images.synthetic, kReal - 2.0 * kPeriod) - real,
+                seen(images.extra, kReal - kPeriod) - real};
+        };
+        for (const bool predicts : {false, true}) {
+            hl::RealSource source{};
+            const auto old = run(predicts, false, true, source);
+            require(source == hl::RealSource::none && std::abs(old[0]) > 1.0 && std::abs(old[1]) > 1.0,
+                "3X pair: 0230 alone no longer shows the double this test is about");
+            const auto now = run(predicts, hl::uses_head_turn(3, false), true, source);
+            std::cout << "helmet at 3X, 30 deg/s, runtime " << (predicts ? "predicts" : "answers with the current pose")
+                      << ": synthetics off their real frame by " << now[0] << " and " << now[1] << " deg (0230 "
+                      << old[0] << " and " << old[1] << ")\n";
+            require(std::abs(now[0]) < 0.1 && std::abs(now[1]) < 0.1,
+                "3X pair: a synthetic's helmet symbols are not where its real frame's are");
+            require(source == (predicts ? hl::RealSource::runtime : hl::RealSource::measured), "3X pair: the source");
+            const auto refused = run(predicts, true, false, source);
+            require(source == hl::RealSource::measured && std::abs(refused[0]) < 0.1 && std::abs(refused[1]) < 0.1,
+                "3X pair: no answer for the real frame's time must fall back to the measured turn");
+        }
+    }
     // Nothing moves but the bar: every pixel away from both places is the same.
     const double shift = expected - 61.5;
     int changed_elsewhere = 0;

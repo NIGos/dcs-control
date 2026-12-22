@@ -240,6 +240,188 @@ inline std::optional<Quat> lookup(Quat synthetic, Quat target, const Quat* real)
     return r ? target_to_display(*r, *s) : s;
 }
 
+// DCS Control (0274): the head's turn between a synthetic and its real frame, for the pair-relative lookup at 3X
+// (and at 2X with `[ofxr] hud_helmet_head_turn_2x`). lookup() needs only the turn from the synthetic's display to the
+// real frame's. Pimax's runtime answers xrLocateViews with nearly the same pose for both times (a pilot's flight of
+// 2026-12-18: 0.07-0.10 of the turn the head then made between the two), so the pair of locates 0242 makes cancels
+// little of it there. The head's turn rate is measured instead, from the poses located at successive frames, and
+// carried over the refreshes between the images. A runtime that does predict is told by its own answers and used.
+
+using Turn = std::array<double, 3>; // a rotation vector, radians, in the first pose's axes
+
+// The turn from pose `a` to pose `b`; nothing for a zero or non-finite pose.
+[[nodiscard]] inline std::optional<Turn> turn_between(const Quat& a, const Quat& b) noexcept {
+    const auto q = target_to_display(a, b); // conj(a) * b
+    if (!q) {
+        return std::nullopt;
+    }
+    const double v = std::sqrt(static_cast<double>(q->x) * q->x + static_cast<double>(q->y) * q->y +
+        static_cast<double>(q->z) * q->z);
+    const double scale = v > 1.0e-9 ? 2.0 * std::atan2(v, static_cast<double>(q->w)) / v : 2.0;
+    return Turn{q->x * scale, q->y * scale, q->z * scale};
+}
+
+// Pose `a` after `turn` times `factor`.
+[[nodiscard]] inline std::optional<Quat> turned(const Quat& a, const Turn& turn, double factor) noexcept {
+    const Turn r{turn[0] * factor, turn[1] * factor, turn[2] * factor};
+    const double angle = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+    const double scale = angle > 1.0e-9 ? std::sin(angle * 0.5) / angle : 0.5;
+    const Quat step{static_cast<float>(r[0] * scale), static_cast<float>(r[1] * scale),
+        static_cast<float>(r[2] * scale), static_cast<float>(std::cos(angle * 0.5))};
+    return target_to_display({-a.x, -a.y, -a.z, a.w}, step); // a * step
+}
+
+// Where a pair's real pose came from: none (0230's lookup stays), the runtime's own answer, the measured turn.
+enum class RealSource : std::uint32_t { none, runtime, measured };
+
+// A pair's eye orientations: per synthetic output and eye, and the real frame's per eye, all in one space.
+struct PairEyes {
+    std::array<bool, 2> valid{};
+    std::array<std::array<Quat, 2>, 2> synthetic{};
+    std::array<Quat, 2> real{};
+    RealSource source{};
+};
+
+// Whether a frame of `frames` refreshes takes its real pose from HeadTurn: 3X (its late-skip frames too), and 2X
+// only when asked. 2X otherwise keeps 0242's pair of locates.
+[[nodiscard]] constexpr bool uses_head_turn(std::uint32_t frames, bool at_2x) noexcept {
+    return frames == 3U || (frames == 2U && at_2x);
+}
+
+class HeadTurn {
+public:
+    // Poses located this far apart give a rate; a longer gap starts over.
+    static constexpr std::int64_t kMinGapNs = 4'000'000;
+    static constexpr std::int64_t kMaxGapNs = 100'000'000;
+    static constexpr double kMaxTurn = 0.5; // radians between two samples: a recentre, not a head
+    static constexpr double kKeep = 0.95;   // the runtime comparison's memory, per frame
+    static constexpr double kSeen = 7.6e-7; // radians squared (0.05 degrees): less motion says nothing
+
+    // A frame's located eyes, at the monotonic time `now` of the call. `space`: the space they are in.
+    void note(std::uint64_t space, std::int64_t now, const std::array<Quat, 2>& eyes) noexcept {
+        const std::int64_t gap = now - at_;
+        const bool follows = at_ > 0 && space == space_ && gap <= kMaxGapNs && gap > 0;
+        if (!follows) {
+            agreement_ = {};
+        }
+        rated_ = false;
+        if (follows && gap >= kMinGapNs) {
+            rated_ = true;
+            for (std::size_t eye = 0; eye < eyes.size(); ++eye) {
+                const auto turn = turn_between(eyes_[eye], eyes[eye]);
+                if (!turn || (*turn)[0] * (*turn)[0] + (*turn)[1] * (*turn)[1] + (*turn)[2] * (*turn)[2] >
+                        kMaxTurn * kMaxTurn) {
+                    rated_ = false;
+                    break;
+                }
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    rate_[eye][axis] = (*turn)[axis] / static_cast<double>(gap);
+                }
+            }
+        }
+        space_ = space;
+        at_ = now;
+        eyes_ = eyes;
+    }
+
+    // The output whose synthetic is shown nearest its real frame; outputs without a pose are passed over. 2: none.
+    [[nodiscard]] static std::uint32_t nearest(const std::array<bool, 2>& valid,
+        const std::array<std::uint32_t, 2>& before) noexcept {
+        std::uint32_t best = 2;
+        for (std::uint32_t output = 0; output < 2U; ++output) {
+            if (valid[output] && before[output] != 0 && (best == 2U || before[output] < before[best])) {
+                best = output;
+            }
+        }
+        return best;
+    }
+
+    // Gives every synthetic of the pair the same real frame to be placed against. `before`: periods_before per
+    // output; `runtime`: the runtime's answer for the real frame's display time, null when it gave none. With the
+    // measured turn both synthetics are set back from that one real pose. Without either the source is none.
+    void align(PairEyes& pair, const std::array<std::uint32_t, 2>& before, std::int64_t period,
+        const std::array<Quat, 2>* runtime) noexcept {
+        pair.source = RealSource::none;
+        const std::uint32_t base = nearest(pair.valid, before);
+        if (base == 2U || period <= 0) {
+            return;
+        }
+        const double ahead = static_cast<double>(before[base]) * static_cast<double>(period);
+        const std::array<Quat, 2> from = pair.synthetic[base];
+        std::array<Turn, 2> answered{};
+        for (std::size_t eye = 0; runtime != nullptr && eye < 2U; ++eye) {
+            const auto turn = turn_between(from[eye], (*runtime)[eye]);
+            if (!turn) {
+                runtime = nullptr;
+            } else {
+                answered[eye] = *turn;
+            }
+        }
+        if (runtime != nullptr && rated_) {
+            double along = 0.0;
+            double square = 0.0;
+            for (std::size_t eye = 0; eye < 2U; ++eye) {
+                for (std::size_t axis = 0; axis < 3U; ++axis) {
+                    const double expected = rate_[eye][axis] * ahead;
+                    along += answered[eye][axis] * expected;
+                    square += expected * expected;
+                }
+            }
+            agreement_[0] = agreement_[0] * kKeep + along;
+            agreement_[1] = agreement_[1] * kKeep + square;
+        }
+        if (rated_ && (runtime == nullptr || !predicts())) {
+            PairEyes measured = pair;
+            for (std::size_t eye = 0; eye < 2U; ++eye) {
+                const auto real = turned(from[eye], rate_[eye], ahead);
+                if (!real) {
+                    return;
+                }
+                measured.real[eye] = *real;
+                for (std::uint32_t output = 0; output < 2U; ++output) {
+                    if (output == base || !pair.valid[output]) {
+                        continue;
+                    }
+                    const double back = static_cast<double>(before[base]) - static_cast<double>(before[output]);
+                    const auto shown = turned(from[eye], rate_[eye], back * static_cast<double>(period));
+                    if (!shown) {
+                        return;
+                    }
+                    measured.synthetic[output][eye] = *shown;
+                }
+            }
+            pair = measured;
+            pair.source = RealSource::measured;
+        } else if (runtime != nullptr) {
+            pair.real = *runtime;
+            pair.source = RealSource::runtime;
+        }
+    }
+
+    // Whether the runtime's answers for later times turn with the head: at least half the measured turn over the
+    // last frames. True until enough motion was seen.
+    [[nodiscard]] bool predicts() const noexcept {
+        return agreement_[1] < kSeen || agreement_[0] >= agreement_[1] * 0.5;
+    }
+
+    // The share of the measured turn the runtime's answers held, for the records; 0 before motion was seen.
+    [[nodiscard]] double share() const noexcept {
+        return agreement_[1] < kSeen ? 0.0 : agreement_[0] / agreement_[1];
+    }
+
+    void reset() noexcept {
+        *this = {};
+    }
+
+private:
+    std::uint64_t space_{};
+    std::int64_t at_{};
+    std::array<Quat, 2> eyes_{};
+    std::array<Turn, 2> rate_{}; // radians per nanosecond
+    bool rated_{};
+    std::array<double, 2> agreement_{}; // the answers along the expected turn, the expected turn squared
+};
+
 inline std::uint64_t pack(Quat q) noexcept {
     const auto enc = [](float x) {
         return static_cast<std::uint64_t>(std::lround(x * 1000000.0)) & 0x1fffffULL;

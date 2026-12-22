@@ -1268,6 +1268,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DEXPECT_PRESENTER=ON"
                 "-DREQUIRE_SCENARIO_PASS=ON"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_frame_gen.cmake")
+        # DCS Control (0274): the same scenario with helmet symbols.
+        add_test(
+            NAME xrfg_layer_triple_helmet_real
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DTRIPLE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_triple_helmet.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/triple-helmet-real"
+                "-DMODE=steamvr-presenter"
+                "-DEXPECT_PRESENTER=ON"
+                "-DEXPECT_HELMET_REAL=ON"
+                "-DREQUIRE_SCENARIO_PASS=ON"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_frame_gen.cmake")
+        set_tests_properties(xrfg_layer_triple_helmet_real PROPERTIES TIMEOUT 60)
         # The presenter scenarios hold under 3X as they stand: the call chain
         # reads the multiplier from the same ini and expects the virtual
         # period to follow it.

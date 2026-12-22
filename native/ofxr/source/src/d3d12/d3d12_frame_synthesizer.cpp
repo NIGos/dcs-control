@@ -7788,7 +7788,7 @@ struct D3D12FrameSynthesizer::Impl {
                     srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
                     hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
                     clean, rotation, with_alpha, &helmet_rotated);
-                if (pair_hud_display.trial_time && eye < 2 && output == 0 && recorded && from_current) {
+                if (pair_hud_display.trial_time && eye < 2 && output < 2 && recorded && from_current) {
                     const unsigned mode = pair_hud_display.mode;
                     const bool correct = mode == 5 ? rotation.omit_helmet : mode == 4 ? !helmet_rotated :
                         helmet_rotated && (mode == 1 || pair_hud_display.relative);
@@ -7806,23 +7806,25 @@ struct D3D12FrameSynthesizer::Impl {
                         helmet_head_lock::trial.drew[v].store(pair_hud_display.trial_time);
                     }
                 }
-                if (pair_hud_display.trace_time && eye == 1 && output == 0 && recorded) {
+                if (pair_hud_display.trace_time && eye == 1 && output < 2 && !output_is_current(output) && recorded) {
                     // Baseline lookup also in mode 2/3, to score the same
                     // predicted 0230 split on these very pairs.
-                    if (pair_hud_display.valid[0]) {
-                        const auto& s = pair_hud_display.eyes[0][1];
+                    // DCS Control (0274): c bit 2: the pair's second synthetic.
+                    const std::uint64_t second = output == 1 ? 4U : 0U;
+                    if (pair_hud_display.valid[output]) {
+                        const auto& s = pair_hud_display.eyes[output][1];
                         const auto& t = target_views[index].pose.orientation;
                         if (const auto base = helmet_head_lock::target_to_display({s.x,s.y,s.z,s.w}, {t.x,t.y,t.z,t.w}))
                             bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
                                 foveated_focus_layer() ? 17 : 16, pair_hud_display.trace_time,
-                                helmet_head_lock::pack(*base), 0);
+                                helmet_head_lock::pack(*base), second);
                     }
                     const auto& q = rotation.helmet_to_source;
                     const auto actual = helmet_rotated ? helmet_head_lock::Quat{q[0], q[1], q[2], q[3]}
                                                        : helmet_head_lock::Quat{};
                     bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
                         foveated_focus_layer() ? 15 : 14, pair_hud_display.trace_time,
-                        helmet_head_lock::pack(actual), (helmet_rotated ? 1U : 0U) | (from_current ? 2U : 0U));
+                        helmet_head_lock::pack(actual), (helmet_rotated ? 1U : 0U) | (from_current ? 2U : 0U) | second);
                 }
                 if (recorded && current->counters) {
                     (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)

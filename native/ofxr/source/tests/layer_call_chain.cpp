@@ -5502,7 +5502,15 @@ int call_chain_main(int argc, char** argv) {
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&two_layer_projection),
     };
 
+    // DCS Control (0274): XRFG_TEST_HELMET_VIEWS: an engine that reports
+    // helmet symbols in the right eye's views before every frame.
+    const auto helmet_control = std::getenv("XRFG_TEST_HELMET_VIEWS") != nullptr
+        ? reinterpret_cast<unsigned (*)(unsigned) noexcept>(GetProcAddress(module, "OFXR_HelmetControlV2"))
+        : nullptr;
     auto submit_frame = [&](XrTime display_time) {
+        if (helmet_control != nullptr) {
+            helmet_control(0x4842000AU);
+        }
         const auto submit_started = std::chrono::steady_clock::now();
         XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
         locate_info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;

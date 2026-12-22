@@ -51,6 +51,11 @@ if(DEFINED QUEUE_LAYER_DLL)
     set(ENV{OFXR_TEST_EXPECT_QUEUE_LAYER} "1")
 endif()
 
+# DCS Control (0274): EXPECT_HELMET_REAL: with an engine that reports helmet symbols.
+if(EXPECT_HELMET_REAL)
+    set(ENV{XRFG_TEST_HELMET_VIEWS} "1")
+endif()
+
 get_filename_component(layer_name "${LAYER_DLL}" NAME)
 execute_process(
     COMMAND "${CALL_CHAIN}"
@@ -101,6 +106,28 @@ string(REGEX MATCHALL "phase=E op=synthesis_pair result=0" pairs "${contents}")
 list(LENGTH pairs pair_count)
 if(pair_count LESS 2)
     message(FATAL_ERROR "Expected at least two synthesised pairs, found ${pair_count}")
+endif()
+
+# DCS Control (0274): a pair with helmet symbols asks the runtime for both synthetics' display times and then for their
+# real frame's, one 10 ms refresh of the fake runtime apart. Before, 3X never asked for the real frame's.
+if(EXPECT_HELMET_REAL)
+    file(STRINGS "${WORK_DIR}/fake-runtime.log" locates REGEX "downstream locate views time=")
+    set(before_last 0)
+    set(last 0)
+    set(triples 0)
+    foreach(locate IN LISTS locates)
+        string(REGEX REPLACE ".*time=([0-9]+) .*" "\\1" time "${locate}")
+        math(EXPR first_step "${last} - ${before_last}")
+        math(EXPR second_step "${time} - ${last}")
+        if(first_step EQUAL 10000000 AND second_step EQUAL 10000000)
+            math(EXPR triples "${triples} + 1")
+        endif()
+        set(before_last ${last})
+        set(last ${time})
+    endforeach()
+    if(triples EQUAL 0)
+        message(FATAL_ERROR "No 3X pair located its real frame after its two synthetics: ${locates}")
+    endif()
 endif()
 
 if(EXPECT_PRESENTER)

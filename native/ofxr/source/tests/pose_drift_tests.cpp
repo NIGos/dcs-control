@@ -225,6 +225,89 @@ int main() {
         require(hl::next_mode(1)==2 && hl::next_mode(2)==4 && hl::next_mode(4)==5 &&
             hl::next_mode(5)==3 && hl::next_mode(3)==1 && hl::mode_flags(5)==hl::omit && hl::mode_flags(1)==0 && hl::mode_flags(2)==hl::relative &&
             hl::mode_flags(3)==(hl::relative|hl::whole) && hl::mode_flags(4)==hl::unlocked, "flight sequence");
+        // DCS Control (0274): where a pair's real pose comes from.
+        {
+            require(hl::uses_head_turn(3, false) && !hl::uses_head_turn(2, false) && hl::uses_head_turn(2, true) &&
+                !hl::uses_head_turn(1, true), "head turn: which frames");
+            constexpr std::int64_t ms = 1'000'000, period = 11 * ms;
+            const auto yaw = [](double degrees) {
+                const double half = degrees * 3.14159265358979 / 360.0;
+                const hl::Quat q{0, static_cast<float>(std::sin(half)), 0, static_cast<float>(std::cos(half))};
+                return std::array<hl::Quat, 2>{q, q};
+            };
+            const auto pair_at = [&](double first, double second, bool a = true, bool b = true) {
+                hl::PairEyes pair{};
+                pair.valid = {a, b};
+                pair.synthetic = {yaw(first), yaw(second)};
+                return pair;
+            };
+            const auto degrees = [](const hl::Quat& a, const hl::Quat& b) {
+                return (*hl::turn_between(a, b))[1] * 57.29577951308232;
+            };
+            const auto near_to = [](double a, double b) { return std::abs(a - b) < 0.003; };
+            const std::array<std::uint32_t, 2> triple{2, 1}, two{1, 0};
+            hl::HeadTurn head;
+            // No rate yet: the runtime's answer, and none without one.
+            head.note(1, 1000 * ms, yaw(0));
+            auto pair = pair_at(0, 0);
+            const auto still = yaw(0.05);
+            head.align(pair, triple, period, &still);
+            require(pair.source == hl::RealSource::runtime && near_to(degrees(yaw(0)[0], pair.real[0]), 0.05), "head turn: no rate");
+            pair = pair_at(0, 0);
+            head.align(pair, triple, period, nullptr);
+            require(pair.source == hl::RealSource::none, "head turn: neither rate nor answer keeps 0230");
+            // 2X frames 22 ms apart give the rate a following 3X frame needs: 1 deg in 22 ms, 0.5 per refresh.
+            head.note(1, 1022 * ms, yaw(1));
+            pair = pair_at(1, 1);
+            auto same = yaw(1);
+            head.align(pair, triple, period, &same);
+            require(pair.source == hl::RealSource::measured && !head.predicts() && near_to(head.share(), 0), "head turn: no prediction seen");
+            require(near_to(degrees(pair.synthetic[1][0], pair.real[0]), 0.5) &&
+                near_to(degrees(pair.synthetic[0][1], pair.real[1]), 1.0), "head turn: both synthetics against one real pose");
+            // One synthetic without a pose, either one; a late-skip frame; 2X.
+            pair = pair_at(1, 0, true, false);
+            head.align(pair, triple, period, &same);
+            require(near_to(degrees(yaw(1)[0], pair.real[0]), 1.0) && !pair.valid[1], "head turn: the first alone");
+            pair = pair_at(0, 1, false, true);
+            head.align(pair, triple, period, &same);
+            require(near_to(degrees(yaw(1)[0], pair.real[0]), 0.5) && !pair.valid[0], "head turn: the second alone");
+            pair = pair_at(1, 0, true, false);
+            head.align(pair, two, period, &same);
+            require(near_to(degrees(yaw(1)[0], pair.real[0]), 0.5), "head turn: one refresh");
+            pair = pair_at(1, 1, false, false);
+            head.align(pair, triple, period, &same);
+            require(pair.source == hl::RealSource::none, "head turn: no synthetic posed");
+            pair = pair_at(1, 1);
+            head.align(pair, triple, 0, &same);
+            require(pair.source == hl::RealSource::none, "head turn: no period");
+            // A bad answer counts as none.
+            const std::array<hl::Quat, 2> zero{bad, bad};
+            pair = pair_at(1, 1);
+            head.align(pair, triple, period, &zero);
+            require(pair.source == hl::RealSource::measured, "head turn: a zero answer");
+            // A stretch without pairs (1X, a pause), another space, a recentre: no stale rate.
+            for (int kind = 0; kind < 3; ++kind) {
+                hl::HeadTurn cut = head;
+                cut.note(kind == 1 ? 2 : 1, (kind == 0 ? 1322 : 1044) * ms, yaw(kind == 2 ? 90 : 2));
+                pair = pair_at(2, 2);
+                const auto answer = yaw(2);
+                cut.align(pair, triple, period, nullptr);
+                require(pair.source == hl::RealSource::none, "head turn: a cut keeps no rate");
+                cut.align(pair, triple, period, &answer);
+                require(pair.source == hl::RealSource::runtime, "head turn: a cut takes the runtime's answer");
+            }
+            // A runtime that predicts is used as it answers, also once the head has turned back.
+            hl::HeadTurn good;
+            for (int i = 0; i < 40; ++i) {
+                const double at = i < 20 ? i : 40 - i, rate = i < 20 ? 1.0 : -1.0;
+                good.note(1, (1000 + 33 * i) * ms, yaw(at));
+                pair = pair_at(at, at + rate / 3);
+                const auto answer = yaw(at + rate * 2 / 3);
+                good.align(pair, triple, period, &answer);
+                require(pair.source == hl::RealSource::runtime && near_to(degrees(pair.synthetic[0][0], yaw(at)[0]), 0),
+                    "head turn: a predicting runtime");
+            }
+        }
         hl::Trial test;
         const auto all = hl::armed | hl::relative | hl::whole;
         require(test.poll(10, all) == 0 && !test.views && !test.confirmed(2, 1), "V1 writer enabled trial");
