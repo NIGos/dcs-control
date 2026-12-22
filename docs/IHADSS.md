@@ -12,7 +12,7 @@ Sharp HUD is independent. The OFXR session reads both [ofxr] keys at startup.
 | Off | 0 (omitted) | 0 (omitted) | 1, 0.7.7 head lock |
 
 Both keys are omitted without a VR symbology layer. OFXR defaults missing keys to zero.
-Pair timing applies to eligible 2× pairs. Whole coverage needs a detected helmet
+Pair timing applies to 2× pairs (0242) and 3× pairs ([0274](#three-times-0274)). Whole coverage needs a detected helmet
 focus view and a matching engine. The developer-only `DCSVR_HELMET_HOTKEY`
 overrides the profile for a comparison session and starts at 1. Leave it unset
 to measure the app choices. Modes 4 and 5 are diagnostics.
@@ -26,6 +26,50 @@ difference between 2, 3 and 5. On the 04:24 rig run the right focus window
 cut 1,778/1,778 samples in 2 and 0/870 in 3. The switch preallocates both
 paths, so measure costs in separate launches. The original trial rules below
 remain the record of that experiment. The VIEW marker is a separate study.
+
+## Three times (0274)
+
+At 3× only 0230 ran until 0274. It turns the generated symbols back by the whole age of the submitted pose. The real
+frame's symbols keep that lag, so the images were apart by the pose's age plus the refreshes between them.
+
+**The runtime does not predict.** Read from the pilot's flight of 2026-12-18 (`pilot-ihadss-20261218-1548`, 2×, 90 Hz,
+`pose_drift=1`, 3,164 pairs with the head above 5°/s). Asked at the application's xrEndFrame for two display times 11.1 ms
+apart, Pimax's runtime gave 0.07-0.16 of the turn the head then made between them. The poses follow the time of the
+call: the handoff's were 29 ms of head motion further than xrEndFrame's, and the wall clock between the two was 29 ms.
+The submitted pose was 62-69 ms behind the real frame's at handoff (88 in one group), although the real frame was shown
+within about 1 ms of its render time.
+
+| Head motion between an image's symbols and the real frame's | 2×, S | 3×, S1 | 3×, S2 |
+|---|---:|---:|---:|
+| No correction | 11.1 ms | 22.2 ms | 11.1 ms |
+| 0230 alone (3× before 0274) | about 40 ms | about 60 ms | about 49 ms |
+| 0242 (2× today) | about 10 ms | - | - |
+| 0274, constant turn | 0 (with its 2× key) | 0 | 0 |
+
+The 3× column takes a pose 38 ms old at xrEndFrame. That is the 43.6 ms from the application's wait to its xrEndFrame in
+the GitHub #64 package of 2026-12-22, less the 5 ms seen on the pilot's PC.
+
+**What 0274 does.** Both synthetics are placed against the one real frame that follows them. The turn between the images
+is the head's measured rate, from the poses located at successive frames, times the refreshes between them. A runtime
+whose answers do turn with the head (at least half the measured turn over the last frames) is used as it answers.
+
+| Case | What the 3× pair takes |
+|---|---|
+| No rate yet: first frame, after more than 100 ms without a pair (1×, a pause), a recentre, another space | the runtime's answer for the real frame |
+| The real frame's locate fails | the measured turn |
+| Neither | 0230, as before |
+| One synthetic without a pose | the other keeps its step |
+| A 3× late-skip frame | its one synthetic, one refresh before the real frame |
+| Auto between 2× and 3× | each frame by its own cadence; the rate is kept through the change |
+| Free cadence's slots | no pose, as before |
+
+The rate is the head's of the last frame, so a turn that speeds up or reverses leaves a rest. Replayed on the pilot's
+real head motion, with an assumed 20 ms from handoff to the display: at 20-60°/s a median 0.29° of the first synthetic's
+0.71° step and 0.16° of the second's 0.36°. Below 20°/s the median rest is 0.19° and 0.10°, and around reversals the step can add more than it takes away.
+
+**2× is unchanged.** 0242 leaves about nine tenths of its 11.1 ms step on this runtime: 0.15° at 15°/s, 0.6° at 60°/s.
+`[ofxr] hud_helmet_head_turn_2x=1` (0274, absent = 0, not written by the app) takes the measured turn there too: median
+0.20° of 0.36° left at 20-60°/s in the same replay. It waits for the pilot's eye ([Q84](MEASUREMENTS.md#q84)).
 
 ## Real helmet evidence gate
 

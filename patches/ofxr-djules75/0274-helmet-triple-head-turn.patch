@@ -1,0 +1,737 @@
+0274: helmet symbols at 3X against their real frame, by the head's measured turn (DCS Control, GitHub #64, 2026-12-22).
+
+At 3X only 0230 ran. It turns the generated images' helmet symbols back by the whole age of the submitted pose, but not
+the real frame's, so the two were apart by about 50 to 60 ms of head motion: a clear double even in slow turns. 0242's
+pair-relative step, which places the generated symbols where the real frame's will be, was for 2X only.
+
+3X now takes that step too (its late-skip frames included): both synthetics of a pair against the one real frame that
+follows them. The step is the head's turn between the images, and Pimax's runtime does not give it: asked for two
+display times it answers with nearly the same pose. So the turn rate is measured from the poses located at successive
+frames (HeadTurn, helmet_head_lock.hpp) and carried over the refreshes between the images. A runtime whose answers do
+turn with the head is used as it answers. No rate yet: the runtime's answer. Neither: 0230 as before.
+
+2X is unchanged. `[ofxr] hud_helmet_head_turn_2x=1` (absent = 0, the app does not write it) takes the measured turn at
+2X as well. One xrLocateViews more per 3X pair with a helmet in view, no GPU work.
+
+pose_drift result=20, every 10 s with logging on: pairs by where their real pose came from (the runtime, the measured
+turn, none) and the share of the head's turn the runtime's answers held. 11 to 17 now also cover 3X; 14 to 17 say in c
+bit 2 which synthetic. The comparison key's modes are confirmed at 3X too.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4d15774..6096c6d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1268,6 +1268,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+                 "-DEXPECT_PRESENTER=ON"
+                 "-DREQUIRE_SCENARIO_PASS=ON"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_frame_gen.cmake")
++        # DCS Control (0274): the same scenario with helmet symbols.
++        add_test(
++            NAME xrfg_layer_triple_helmet_real
++            COMMAND "${CMAKE_COMMAND}"
++                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                "-DTRIPLE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_triple_helmet.ini"
++                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/triple-helmet-real"
++                "-DMODE=steamvr-presenter"
++                "-DEXPECT_PRESENTER=ON"
++                "-DEXPECT_HELMET_REAL=ON"
++                "-DREQUIRE_SCENARIO_PASS=ON"
++                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_frame_gen.cmake")
++        set_tests_properties(xrfg_layer_triple_helmet_real PROPERTIES TIMEOUT 60)
+         # The presenter scenarios hold under 3X as they stand: the call chain
+         # reads the multiplier from the same ini and expects the virtual
+         # period to follow it.
+diff --git a/include/xrfg/helmet_head_lock.hpp b/include/xrfg/helmet_head_lock.hpp
+index 2a01d40..2bcdc21 100644
+--- a/include/xrfg/helmet_head_lock.hpp
++++ b/include/xrfg/helmet_head_lock.hpp
+@@ -240,6 +240,188 @@ inline std::optional<Quat> lookup(Quat synthetic, Quat target, const Quat* real)
+     return r ? target_to_display(*r, *s) : s;
+ }
+ 
++// DCS Control (0274): the head's turn between a synthetic and its real frame, for the pair-relative lookup at 3X
++// (and at 2X with `[ofxr] hud_helmet_head_turn_2x`). lookup() needs only the turn from the synthetic's display to the
++// real frame's. Pimax's runtime answers xrLocateViews with nearly the same pose for both times (a pilot's flight of
++// 2026-12-18: 0.07-0.10 of the turn the head then made between the two), so the pair of locates 0242 makes cancels
++// little of it there. The head's turn rate is measured instead, from the poses located at successive frames, and
++// carried over the refreshes between the images. A runtime that does predict is told by its own answers and used.
++
++using Turn = std::array<double, 3>; // a rotation vector, radians, in the first pose's axes
++
++// The turn from pose `a` to pose `b`; nothing for a zero or non-finite pose.
++[[nodiscard]] inline std::optional<Turn> turn_between(const Quat& a, const Quat& b) noexcept {
++    const auto q = target_to_display(a, b); // conj(a) * b
++    if (!q) {
++        return std::nullopt;
++    }
++    const double v = std::sqrt(static_cast<double>(q->x) * q->x + static_cast<double>(q->y) * q->y +
++        static_cast<double>(q->z) * q->z);
++    const double scale = v > 1.0e-9 ? 2.0 * std::atan2(v, static_cast<double>(q->w)) / v : 2.0;
++    return Turn{q->x * scale, q->y * scale, q->z * scale};
++}
++
++// Pose `a` after `turn` times `factor`.
++[[nodiscard]] inline std::optional<Quat> turned(const Quat& a, const Turn& turn, double factor) noexcept {
++    const Turn r{turn[0] * factor, turn[1] * factor, turn[2] * factor};
++    const double angle = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
++    const double scale = angle > 1.0e-9 ? std::sin(angle * 0.5) / angle : 0.5;
++    const Quat step{static_cast<float>(r[0] * scale), static_cast<float>(r[1] * scale),
++        static_cast<float>(r[2] * scale), static_cast<float>(std::cos(angle * 0.5))};
++    return target_to_display({-a.x, -a.y, -a.z, a.w}, step); // a * step
++}
++
++// Where a pair's real pose came from: none (0230's lookup stays), the runtime's own answer, the measured turn.
++enum class RealSource : std::uint32_t { none, runtime, measured };
++
++// A pair's eye orientations: per synthetic output and eye, and the real frame's per eye, all in one space.
++struct PairEyes {
++    std::array<bool, 2> valid{};
++    std::array<std::array<Quat, 2>, 2> synthetic{};
++    std::array<Quat, 2> real{};
++    RealSource source{};
++};
++
++// Whether a frame of `frames` refreshes takes its real pose from HeadTurn: 3X (its late-skip frames too), and 2X
++// only when asked. 2X otherwise keeps 0242's pair of locates.
++[[nodiscard]] constexpr bool uses_head_turn(std::uint32_t frames, bool at_2x) noexcept {
++    return frames == 3U || (frames == 2U && at_2x);
++}
++
++class HeadTurn {
++public:
++    // Poses located this far apart give a rate; a longer gap starts over.
++    static constexpr std::int64_t kMinGapNs = 4'000'000;
++    static constexpr std::int64_t kMaxGapNs = 100'000'000;
++    static constexpr double kMaxTurn = 0.5; // radians between two samples: a recentre, not a head
++    static constexpr double kKeep = 0.95;   // the runtime comparison's memory, per frame
++    static constexpr double kSeen = 7.6e-7; // radians squared (0.05 degrees): less motion says nothing
++
++    // A frame's located eyes, at the monotonic time `now` of the call. `space`: the space they are in.
++    void note(std::uint64_t space, std::int64_t now, const std::array<Quat, 2>& eyes) noexcept {
++        const std::int64_t gap = now - at_;
++        const bool follows = at_ > 0 && space == space_ && gap <= kMaxGapNs && gap > 0;
++        if (!follows) {
++            agreement_ = {};
++        }
++        rated_ = false;
++        if (follows && gap >= kMinGapNs) {
++            rated_ = true;
++            for (std::size_t eye = 0; eye < eyes.size(); ++eye) {
++                const auto turn = turn_between(eyes_[eye], eyes[eye]);
++                if (!turn || (*turn)[0] * (*turn)[0] + (*turn)[1] * (*turn)[1] + (*turn)[2] * (*turn)[2] >
++                        kMaxTurn * kMaxTurn) {
++                    rated_ = false;
++                    break;
++                }
++                for (std::size_t axis = 0; axis < 3; ++axis) {
++                    rate_[eye][axis] = (*turn)[axis] / static_cast<double>(gap);
++                }
++            }
++        }
++        space_ = space;
++        at_ = now;
++        eyes_ = eyes;
++    }
++
++    // The output whose synthetic is shown nearest its real frame; outputs without a pose are passed over. 2: none.
++    [[nodiscard]] static std::uint32_t nearest(const std::array<bool, 2>& valid,
++        const std::array<std::uint32_t, 2>& before) noexcept {
++        std::uint32_t best = 2;
++        for (std::uint32_t output = 0; output < 2U; ++output) {
++            if (valid[output] && before[output] != 0 && (best == 2U || before[output] < before[best])) {
++                best = output;
++            }
++        }
++        return best;
++    }
++
++    // Gives every synthetic of the pair the same real frame to be placed against. `before`: periods_before per
++    // output; `runtime`: the runtime's answer for the real frame's display time, null when it gave none. With the
++    // measured turn both synthetics are set back from that one real pose. Without either the source is none.
++    void align(PairEyes& pair, const std::array<std::uint32_t, 2>& before, std::int64_t period,
++        const std::array<Quat, 2>* runtime) noexcept {
++        pair.source = RealSource::none;
++        const std::uint32_t base = nearest(pair.valid, before);
++        if (base == 2U || period <= 0) {
++            return;
++        }
++        const double ahead = static_cast<double>(before[base]) * static_cast<double>(period);
++        const std::array<Quat, 2> from = pair.synthetic[base];
++        std::array<Turn, 2> answered{};
++        for (std::size_t eye = 0; runtime != nullptr && eye < 2U; ++eye) {
++            const auto turn = turn_between(from[eye], (*runtime)[eye]);
++            if (!turn) {
++                runtime = nullptr;
++            } else {
++                answered[eye] = *turn;
++            }
++        }
++        if (runtime != nullptr && rated_) {
++            double along = 0.0;
++            double square = 0.0;
++            for (std::size_t eye = 0; eye < 2U; ++eye) {
++                for (std::size_t axis = 0; axis < 3U; ++axis) {
++                    const double expected = rate_[eye][axis] * ahead;
++                    along += answered[eye][axis] * expected;
++                    square += expected * expected;
++                }
++            }
++            agreement_[0] = agreement_[0] * kKeep + along;
++            agreement_[1] = agreement_[1] * kKeep + square;
++        }
++        if (rated_ && (runtime == nullptr || !predicts())) {
++            PairEyes measured = pair;
++            for (std::size_t eye = 0; eye < 2U; ++eye) {
++                const auto real = turned(from[eye], rate_[eye], ahead);
++                if (!real) {
++                    return;
++                }
++                measured.real[eye] = *real;
++                for (std::uint32_t output = 0; output < 2U; ++output) {
++                    if (output == base || !pair.valid[output]) {
++                        continue;
++                    }
++                    const double back = static_cast<double>(before[base]) - static_cast<double>(before[output]);
++                    const auto shown = turned(from[eye], rate_[eye], back * static_cast<double>(period));
++                    if (!shown) {
++                        return;
++                    }
++                    measured.synthetic[output][eye] = *shown;
++                }
++            }
++            pair = measured;
++            pair.source = RealSource::measured;
++        } else if (runtime != nullptr) {
++            pair.real = *runtime;
++            pair.source = RealSource::runtime;
++        }
++    }
++
++    // Whether the runtime's answers for later times turn with the head: at least half the measured turn over the
++    // last frames. True until enough motion was seen.
++    [[nodiscard]] bool predicts() const noexcept {
++        return agreement_[1] < kSeen || agreement_[0] >= agreement_[1] * 0.5;
++    }
++
++    // The share of the measured turn the runtime's answers held, for the records; 0 before motion was seen.
++    [[nodiscard]] double share() const noexcept {
++        return agreement_[1] < kSeen ? 0.0 : agreement_[0] / agreement_[1];
++    }
++
++    void reset() noexcept {
++        *this = {};
++    }
++
++private:
++    std::uint64_t space_{};
++    std::int64_t at_{};
++    std::array<Quat, 2> eyes_{};
++    std::array<Turn, 2> rate_{}; // radians per nanosecond
++    bool rated_{};
++    std::array<double, 2> agreement_{}; // the answers along the expected turn, the expected turn squared
++};
++
+ inline std::uint64_t pack(Quat q) noexcept {
+     const auto enc = [](float x) {
+         return static_cast<std::uint64_t>(std::lround(x * 1000000.0)) & 0x1fffffULL;
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 06e42db..3c2ab96 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -7788,7 +7788,7 @@ struct D3D12FrameSynthesizer::Impl {
+                     srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
+                     hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
+                     clean, rotation, with_alpha, &helmet_rotated);
+-                if (pair_hud_display.trial_time && eye < 2 && output == 0 && recorded && from_current) {
++                if (pair_hud_display.trial_time && eye < 2 && output < 2 && recorded && from_current) {
+                     const unsigned mode = pair_hud_display.mode;
+                     const bool correct = mode == 5 ? rotation.omit_helmet : mode == 4 ? !helmet_rotated :
+                         helmet_rotated && (mode == 1 || pair_hud_display.relative);
+@@ -7806,23 +7806,25 @@ struct D3D12FrameSynthesizer::Impl {
+                         helmet_head_lock::trial.drew[v].store(pair_hud_display.trial_time);
+                     }
+                 }
+-                if (pair_hud_display.trace_time && eye == 1 && output == 0 && recorded) {
++                if (pair_hud_display.trace_time && eye == 1 && output < 2 && !output_is_current(output) && recorded) {
+                     // Baseline lookup also in mode 2/3, to score the same
+                     // predicted 0230 split on these very pairs.
+-                    if (pair_hud_display.valid[0]) {
+-                        const auto& s = pair_hud_display.eyes[0][1];
++                    // DCS Control (0274): c bit 2: the pair's second synthetic.
++                    const std::uint64_t second = output == 1 ? 4U : 0U;
++                    if (pair_hud_display.valid[output]) {
++                        const auto& s = pair_hud_display.eyes[output][1];
+                         const auto& t = target_views[index].pose.orientation;
+                         if (const auto base = helmet_head_lock::target_to_display({s.x,s.y,s.z,s.w}, {t.x,t.y,t.z,t.w}))
+                             bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
+                                 foveated_focus_layer() ? 17 : 16, pair_hud_display.trace_time,
+-                                helmet_head_lock::pack(*base), 0);
++                                helmet_head_lock::pack(*base), second);
+                     }
+                     const auto& q = rotation.helmet_to_source;
+                     const auto actual = helmet_rotated ? helmet_head_lock::Quat{q[0], q[1], q[2], q[3]}
+                                                        : helmet_head_lock::Quat{};
+                     bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
+                         foveated_focus_layer() ? 15 : 14, pair_hud_display.trace_time,
+-                        helmet_head_lock::pack(actual), (helmet_rotated ? 1U : 0U) | (from_current ? 2U : 0U));
++                        helmet_head_lock::pack(actual), (helmet_rotated ? 1U : 0U) | (from_current ? 2U : 0U) | second);
+                 }
+                 if (recorded && current->counters) {
+                     (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index c4cd203..34f5c97 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1414,6 +1414,12 @@ struct SessionState {
+     unsigned helmet_options{};
+     std::mutex helmet_shown_mutex;
+     xrfg::helmet_head_lock::ShownOffsets helmet_shown;
++    // DCS Control (0274): the head's turn rate from the frames' located eyes
++    // (under helmet_shown_mutex), `[ofxr] hud_helmet_head_turn_2x`, and the
++    // 10 s record's counts of where the pairs' real pose came from.
++    xrfg::helmet_head_lock::HeadTurn helmet_turn;
++    bool helmet_turn_2x{};
++    std::array<std::uint64_t, 3> helmet_sources{};
+     XrTime helmet_display_time{};
+     xrfg::D3D12HudDisplayPoses helmet_display{};
+     std::uint64_t helmet_window_start_ms{};
+@@ -4101,6 +4107,7 @@ void reset_helmet_shown(SessionState& state) noexcept {
+     try {
+         std::scoped_lock lock(state.helmet_shown_mutex);
+         state.helmet_shown.reset();
++        state.helmet_turn.reset(); // DCS Control (0274)
+     } catch (...) {
+     }
+ }
+@@ -8272,6 +8279,8 @@ XrResult layer_create_session_impl(
+             (GetPrivateProfileIntW(L"ofxr", L"hud_helmet_whole", 0, ini.c_str()) ? hl0242::whole : 0u) |
+             (GetPrivateProfileIntW(L"ofxr", L"hud_helmet_pair_relative", 0, ini.c_str()) ? hl0242::relative : 0u) |
+             (xrfg::pose_drift::enabled() ? hl0242::diagnostics : 0u);
++        state->helmet_turn_2x = // DCS Control (0274)
++            GetPrivateProfileIntW(L"ofxr", L"hud_helmet_head_turn_2x", 0, ini.c_str()) != 0;
+         hl0242::trial.reset();
+         helmet_owner.store(state.get());
+         helmet_control.store(state->helmet_options);
+@@ -11936,7 +11945,7 @@ struct GeneratedFrameEndInfo {
+     // by (note_helmet_shown); 0 for everything else (the real frame, a free
+     // cadence slot frame, a prime), which is not recorded.
+     std::uint32_t helmet_periods_before{};
+-    unsigned helmet_trace{}; // low 8 bits mode, bit 8 relative, bit 9 a 2x pair
++    unsigned helmet_trace{}; // low 8 bits mode, bit 8 relative, bit 9 a 2x or 3x (0274) pair
+     // DCS Control (0258): the frame whose layers this one shows, when its own
+     // images could not be copied to the runtime (publish_frame_textures).
+     std::shared_ptr<GeneratedFrameEndInfo> shown_instead;
+@@ -19792,10 +19801,23 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
+                 offsets[output] = time - static_cast<std::int64_t>(snapshot.display_time);
+                 measured |= planned.measured & (1U << output);
+                 ++posed_outputs;
++                // DCS Control (0274): each frame's first located eyes, for the
++                // head's turn rate (at 2X too, so a change to 3X has it).
++                if (posed_outputs == 1U) {
++                    std::array<hl::Quat, 2> eyes{};
++                    for (std::uint32_t eye = 0; eye < 2U; ++eye) {
++                        const XrQuaternionf& q = views[eye].pose.orientation;
++                        eyes[eye] = {q.x, q.y, q.z, q.w};
++                    }
++                    const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                        std::chrono::steady_clock::now().time_since_epoch()).count();
++                    std::scoped_lock lock(state.helmet_shown_mutex);
++                    state.helmet_turn.note(handle_value(space), now, eyes);
++                }
+                 // At fixed/adaptive 2x the current follows its synthetic one
+                 // presenter period later. Predict both together. A failed
+                 // second locate leaves the already good absolute lookup.
+-                if (frames == 2 && !extra && !skip_led && period > 0 &&
++                if (frames == 2 && !hl::uses_head_turn(frames, state.helmet_turn_2x) && !extra && !skip_led && period > 0 &&
+                     time <= (std::numeric_limits<XrTime>::max)() - period &&
+                     hl::needs_real(state.helmet_flags, hl::trial.views.load())) {
+                     locate_info.displayTime = time + period;
+@@ -19816,6 +19838,66 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
+                     }
+                 }
+             }
++            // DCS Control (0274): 3X (and 2X with its key): every synthetic of
++            // the pair against the one real frame that follows them.
++            if (posed_outputs != 0U && hl::uses_head_turn(frames, state.helmet_turn_2x) &&
++                hl::needs_real(state.helmet_flags, hl::trial.views.load())) {
++                hl::PairEyes pair{};
++                std::array<std::uint32_t, 2> before{};
++                for (std::uint32_t output = 0; output < outputs; ++output) {
++                    before[output] = hl::periods_before(frames, skip_led, output);
++                    pair.valid[output] = state.helmet_display.valid[output];
++                    for (std::uint32_t eye = 0; eye < 2U; ++eye) {
++                        const auto& q = state.helmet_display.eyes[output][eye];
++                        pair.synthetic[output][eye] = {q.x, q.y, q.z, q.w};
++                    }
++                }
++                const std::uint32_t base = hl::HeadTurn::nearest(pair.valid, before);
++                std::array<hl::Quat, 2> answer{};
++                bool answered = false;
++                const std::int64_t ahead = base < 2U ? static_cast<std::int64_t>(before[base]) * period : 0;
++                if (ahead > 0 && planned.time[base] <= (std::numeric_limits<XrTime>::max)() - ahead) {
++                    XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
++                    locate_info.viewConfigurationType = state.view_configuration;
++                    locate_info.displayTime = static_cast<XrTime>(planned.time[base] + ahead);
++                    locate_info.space = space;
++                    XrViewState view_state{XR_TYPE_VIEW_STATE};
++                    std::array<XrView, 8> views{};
++                    for (XrView& view : views) {
++                        view.type = XR_TYPE_VIEW;
++                    }
++                    std::uint32_t located = 0;
++                    const XrResult result = state.dispatch->locate_views(state.handle, &locate_info, &view_state,
++                        static_cast<std::uint32_t>(views.size()), &located, views.data());
++                    answered = XR_SUCCEEDED(result) && located >= 2U &&
++                        (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0;
++                    for (std::uint32_t eye = 0; answered && eye < 2U; ++eye) {
++                        const XrQuaternionf& q = views[eye].pose.orientation;
++                        answer[eye] = {q.x, q.y, q.z, q.w};
++                    }
++                }
++                {
++                    std::scoped_lock lock(state.helmet_shown_mutex);
++                    state.helmet_turn.align(pair, before, period, answered ? &answer : nullptr);
++                }
++                if (pair.source != hl::RealSource::none) {
++                    const auto quaternion = [](const hl::Quat& q) {
++                        return xrfg::Quaternion{q.x, q.y, q.z, q.w};
++                    };
++                    for (std::uint32_t eye = 0; eye < 2U; ++eye) {
++                        for (std::uint32_t output = 0; output < outputs; ++output) {
++                            if (pair.valid[output]) {
++                                state.helmet_display.eyes[output][eye] = quaternion(pair.synthetic[output][eye]);
++                            }
++                        }
++                        state.helmet_display.real[eye] = quaternion(pair.real[eye]);
++                    }
++                    state.helmet_display.relative = true;
++                }
++                ++state.helmet_sources[static_cast<std::size_t>(pair.source)];
++            } else if (posed_outputs != 0U && hl::needs_real(state.helmet_flags, hl::trial.views.load())) {
++                ++state.helmet_sources[state.helmet_display.relative ? 1U : 0U];
++            }
+         }
+         if (posed_outputs != 0) {
+             state.helmet_display_time = snapshot.display_time;
+@@ -19858,6 +19940,23 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
+                 static_cast<std::uint64_t>(state.helmet_last_measured & 0x3U) |
+                     (std::min<std::uint64_t>(state.helmet_partial, 0xffffU) << 8U) |
+                     (static_cast<std::uint64_t>(std::min<std::uint32_t>(new_restarts, 0xffffU)) << 24U));
++            // DCS Control (0274): pose_drift result=20: the helmet frames
++            // whose real pose was the runtime's answer (bits 0-23) and the
++            // measured turn's (24-47), b = without one (0230's lookup), c =
++            // the share of the head's turn the runtime's answers held (1/1000,
++            // int32; 0 at 2X without its key, or with a still head).
++            if (state.helmet_sources[0] + state.helmet_sources[1] + state.helmet_sources[2] != 0) {
++                double share = 0.0;
++                {
++                    std::scoped_lock lock(state.helmet_shown_mutex);
++                    share = state.helmet_turn.share();
++                }
++                xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::pose_drift, 20,
++                    saturate24(state.helmet_sources[1]) | (saturate24(state.helmet_sources[2]) << 24U),
++                    state.helmet_sources[0],
++                    static_cast<std::uint32_t>(static_cast<std::int32_t>(std::clamp(share, -100.0, 100.0) * 1000.0)));
++                state.helmet_sources = {};
++            }
+             state.helmet_restarts_logged = restarts;
+             state.helmet_window_start_ms = now;
+             state.helmet_planned = 0;
+@@ -24255,11 +24354,11 @@ XrResult layer_end_frame_impl(
+     // by: the refreshes before the real frame each is planned at (free
+     // cadence's slots place theirs otherwise: not recorded).
+     if (state->hud_helmet_head_lock && !slots_plan) {
+-        if (pair_ready && frames_per_frame == 2 && (state->helmet_mode || xrfg::pose_drift::enabled()) &&
++        if (pair_ready && (frames_per_frame == 2 || frames_per_frame == 3) && (state->helmet_mode || xrfg::pose_drift::enabled()) &&
+             hl0242::trial.views.load()) {
+             const unsigned active = hl0242::trial.confirmed(state->helmet_mode, current_snapshot.display_time)
+                 ? state->helmet_mode : 0u;
+-            first_generated.helmet_trace = current_generated.helmet_trace =
++            first_generated.helmet_trace = current_generated.helmet_trace = extra_generated.helmet_trace =
+                 512U | active | (state->helmet_display.relative ? 256U : 0U);
+         }
+         first_generated.helmet_periods_before =
+diff --git a/tests/hud_symbology_tests.inc b/tests/hud_symbology_tests.inc
+index 5482073..08cf7a4 100644
+--- a/tests/hud_symbology_tests.inc
++++ b/tests/hud_symbology_tests.inc
+@@ -1189,6 +1189,7 @@ void test_hud_mask_overlay_dilation(Gpu& gpu) {
+ struct HudSynthesisResult {
+     std::vector<std::uint8_t> synthetic;
+     std::vector<std::uint8_t> current;
++    std::vector<std::uint8_t> extra; // DCS Control (0274): 3X's second synthetic
+ };
+ 
+ constexpr UINT kHudSynthWidth = 128;
+@@ -1303,6 +1304,9 @@ HudSynthesisResult hud_synthesize(Gpu& gpu, const std::vector<std::uint8_t>& a,
+     HudSynthesisResult result;
+     result.synthetic = hud_readback(gpu, synthetic.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
+     result.current = hud_readback(gpu, current.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
++    if (triple) {
++        result.extra = hud_readback(gpu, extra.Get(), kHudSynthWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
++    }
+     return result;
+ }
+ 
+@@ -3447,6 +3451,76 @@ void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
+     const auto split = hud_synthesize(gpu, frame, frame, true, frames(), false, &relative);
+     require(std::abs(centroid(split.synthetic) - at_locked) < .02 && split.current == frame,
+         "pair-relative early/late sign or real bytes");
++    // DCS Control (0274): 3X in a steady 30 deg/s turn, as a pilot sees it: where the headset shows the bar in each
++    // of the three images once the compositor has turned each from the submitted pose to the head's at its display.
++    // The timing is GitHub #64's package of 2026-12-22 at 90 Hz: the frame's pose is 38 ms old when the symbols are
++    // placed, the real frame is shown 57 ms after that pose, the synthetics two and one refreshes before it. Run
++    // with a runtime that answers every locate with the pose of the call (Pimax's) and with one that predicts.
++    {
++        constexpr double kRate = 30.0;    // deg/s, to the left
++        constexpr double kPeriod = 100.0 / 9.0; // ms
++        constexpr double kCall = 38.0;    // the locates, ms after the submitted pose
++        constexpr double kReal = 57.0;    // the real frame shown
++        const auto yaw = [&](double ms) {
++            const double half = kRate * ms / 1000.0 * pi / 360.0;
++            return hl::Quat{0.0F, static_cast<float>(std::sin(half)), 0.0F, static_cast<float>(std::cos(half))};
++        };
++        const auto both = [](const hl::Quat& q) { return std::array<hl::Quat, 2>{q, q}; };
++        const auto run = [&](bool predicts, bool aligned, bool answers, hl::RealSource& source) {
++            const auto located = [&](double call, double shown) { return both(yaw(predicts ? shown : call)); };
++            hl::HeadTurn head;
++            hl::PairEyes pair{};
++            const std::array<std::uint32_t, 2> before{hl::periods_before(3, false, 0), hl::periods_before(3, false, 1)};
++            for (int step = -3; step <= 0; ++step) {
++                const double at = step * 3.0 * kPeriod;
++                pair = {};
++                pair.valid = {true, true};
++                pair.synthetic = {located(at + kCall, at + kReal - 2.0 * kPeriod), located(at + kCall, at + kReal - kPeriod)};
++                head.note(7, static_cast<std::int64_t>((at + 1000.0) * 1.0e6), pair.synthetic[0]);
++                const auto answer = located(at + kCall, at + kReal);
++                if (aligned) {
++                    head.align(pair, before, static_cast<std::int64_t>(kPeriod * 1.0e6), answers ? &answer : nullptr);
++                }
++            }
++            source = pair.source;
++            xrfg::D3D12HudDisplayPoses poses{};
++            poses.requested = true;
++            poses.valid = pair.valid;
++            poses.relative = pair.source != hl::RealSource::none;
++            for (std::size_t eye = 0; eye < 2; ++eye) {
++                for (std::size_t output = 0; output < 2; ++output) {
++                    const hl::Quat& q = pair.synthetic[output][eye];
++                    poses.eyes[output][eye] = {q.x, q.y, q.z, q.w};
++                }
++                poses.real[eye] = {pair.real[eye].x, pair.real[eye].y, pair.real[eye].z, pair.real[eye].w};
++            }
++            const auto images = hud_synthesize(gpu, frame, frame, true, frames(), true, &poses);
++            require(images.current == frame, "3X pair: the real frame's bytes changed");
++            const auto seen = [&](const std::vector<std::uint8_t>& image, double shown) {
++                const double x = centroid(image) / kHudSynthWidth * 2.0 - 1.0;
++                return -std::atan(x * std::tan(0.7)) * 180.0 / pi - kRate * shown / 1000.0;
++            };
++            const double real = seen(frame, kReal);
++            return std::array<double, 2>{seen(images.synthetic, kReal - 2.0 * kPeriod) - real,
++                seen(images.extra, kReal - kPeriod) - real};
++        };
++        for (const bool predicts : {false, true}) {
++            hl::RealSource source{};
++            const auto old = run(predicts, false, true, source);
++            require(source == hl::RealSource::none && std::abs(old[0]) > 1.0 && std::abs(old[1]) > 1.0,
++                "3X pair: 0230 alone no longer shows the double this test is about");
++            const auto now = run(predicts, hl::uses_head_turn(3, false), true, source);
++            std::cout << "helmet at 3X, 30 deg/s, runtime " << (predicts ? "predicts" : "answers with the current pose")
++                      << ": synthetics off their real frame by " << now[0] << " and " << now[1] << " deg (0230 "
++                      << old[0] << " and " << old[1] << ")\n";
++            require(std::abs(now[0]) < 0.1 && std::abs(now[1]) < 0.1,
++                "3X pair: a synthetic's helmet symbols are not where its real frame's are");
++            require(source == (predicts ? hl::RealSource::runtime : hl::RealSource::measured), "3X pair: the source");
++            const auto refused = run(predicts, true, false, source);
++            require(source == hl::RealSource::measured && std::abs(refused[0]) < 0.1 && std::abs(refused[1]) < 0.1,
++                "3X pair: no answer for the real frame's time must fall back to the measured turn");
++        }
++    }
+     // Nothing moves but the bar: every pixel away from both places is the same.
+     const double shift = expected - 61.5;
+     int changed_elsewhere = 0;
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 8f2baf9..0b3d92a 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -5502,7 +5502,15 @@ int call_chain_main(int argc, char** argv) {
+         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&two_layer_projection),
+     };
+ 
++    // DCS Control (0274): XRFG_TEST_HELMET_VIEWS: an engine that reports
++    // helmet symbols in the right eye's views before every frame.
++    const auto helmet_control = std::getenv("XRFG_TEST_HELMET_VIEWS") != nullptr
++        ? reinterpret_cast<unsigned (*)(unsigned) noexcept>(GetProcAddress(module, "OFXR_HelmetControlV2"))
++        : nullptr;
+     auto submit_frame = [&](XrTime display_time) {
++        if (helmet_control != nullptr) {
++            helmet_control(0x4842000AU);
++        }
+         const auto submit_started = std::chrono::steady_clock::now();
+         XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
+         locate_info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+diff --git a/tests/layer_triple_frame_gen.cmake b/tests/layer_triple_frame_gen.cmake
+index f5ec9a2..9d5fd5a 100644
+--- a/tests/layer_triple_frame_gen.cmake
++++ b/tests/layer_triple_frame_gen.cmake
+@@ -51,6 +51,11 @@ if(DEFINED QUEUE_LAYER_DLL)
+     set(ENV{OFXR_TEST_EXPECT_QUEUE_LAYER} "1")
+ endif()
+ 
++# DCS Control (0274): EXPECT_HELMET_REAL: with an engine that reports helmet symbols.
++if(EXPECT_HELMET_REAL)
++    set(ENV{XRFG_TEST_HELMET_VIEWS} "1")
++endif()
++
+ get_filename_component(layer_name "${LAYER_DLL}" NAME)
+ execute_process(
+     COMMAND "${CALL_CHAIN}"
+@@ -103,6 +108,28 @@ if(pair_count LESS 2)
+     message(FATAL_ERROR "Expected at least two synthesised pairs, found ${pair_count}")
+ endif()
+ 
++# DCS Control (0274): a pair with helmet symbols asks the runtime for both synthetics' display times and then for their
++# real frame's, one 10 ms refresh of the fake runtime apart. Before, 3X never asked for the real frame's.
++if(EXPECT_HELMET_REAL)
++    file(STRINGS "${WORK_DIR}/fake-runtime.log" locates REGEX "downstream locate views time=")
++    set(before_last 0)
++    set(last 0)
++    set(triples 0)
++    foreach(locate IN LISTS locates)
++        string(REGEX REPLACE ".*time=([0-9]+) .*" "\\1" time "${locate}")
++        math(EXPR first_step "${last} - ${before_last}")
++        math(EXPR second_step "${time} - ${last}")
++        if(first_step EQUAL 10000000 AND second_step EQUAL 10000000)
++            math(EXPR triples "${triples} + 1")
++        endif()
++        set(before_last ${last})
++        set(last ${time})
++    endforeach()
++    if(triples EQUAL 0)
++        message(FATAL_ERROR "No 3X pair located its real frame after its two synthetics: ${locates}")
++    endif()
++endif()
++
+ if(EXPECT_PRESENTER)
+     # presenter_submission c: 2 a synthetic, 1 a real frame, 0 a repeat.
+     string(REGEX MATCHALL
+diff --git a/tests/ofxr_bridge_triple_helmet.ini b/tests/ofxr_bridge_triple_helmet.ini
+new file mode 100644
+index 0000000..155c323
+--- /dev/null
++++ b/tests/ofxr_bridge_triple_helmet.ini
+@@ -0,0 +1,19 @@
++[ofxr]
++enabled=1
++frame_generation=ofxr
++motion_vectors=off
++backend=fidelityfx
++nvidia_preset=medium
++nvidia_input_scale=50
++nvidia_bidirectional=0
++deep_pipeline=1
++triple_frame_gen=1
++cockpit_mask=1
++hud_symbology=1
++hud_helmet_pair_relative=1
++
++[diagnostics]
++logging_enabled=1
++
++[overlay]
++position=upper_right
+diff --git a/tests/pose_drift_tests.cpp b/tests/pose_drift_tests.cpp
+index f7f5168..e659121 100644
+--- a/tests/pose_drift_tests.cpp
++++ b/tests/pose_drift_tests.cpp
+@@ -225,6 +225,89 @@ int main() {
+         require(hl::next_mode(1)==2 && hl::next_mode(2)==4 && hl::next_mode(4)==5 &&
+             hl::next_mode(5)==3 && hl::next_mode(3)==1 && hl::mode_flags(5)==hl::omit && hl::mode_flags(1)==0 && hl::mode_flags(2)==hl::relative &&
+             hl::mode_flags(3)==(hl::relative|hl::whole) && hl::mode_flags(4)==hl::unlocked, "flight sequence");
++        // DCS Control (0274): where a pair's real pose comes from.
++        {
++            require(hl::uses_head_turn(3, false) && !hl::uses_head_turn(2, false) && hl::uses_head_turn(2, true) &&
++                !hl::uses_head_turn(1, true), "head turn: which frames");
++            constexpr std::int64_t ms = 1'000'000, period = 11 * ms;
++            const auto yaw = [](double degrees) {
++                const double half = degrees * 3.14159265358979 / 360.0;
++                const hl::Quat q{0, static_cast<float>(std::sin(half)), 0, static_cast<float>(std::cos(half))};
++                return std::array<hl::Quat, 2>{q, q};
++            };
++            const auto pair_at = [&](double first, double second, bool a = true, bool b = true) {
++                hl::PairEyes pair{};
++                pair.valid = {a, b};
++                pair.synthetic = {yaw(first), yaw(second)};
++                return pair;
++            };
++            const auto degrees = [](const hl::Quat& a, const hl::Quat& b) {
++                return (*hl::turn_between(a, b))[1] * 57.29577951308232;
++            };
++            const auto near_to = [](double a, double b) { return std::abs(a - b) < 0.003; };
++            const std::array<std::uint32_t, 2> triple{2, 1}, two{1, 0};
++            hl::HeadTurn head;
++            // No rate yet: the runtime's answer, and none without one.
++            head.note(1, 1000 * ms, yaw(0));
++            auto pair = pair_at(0, 0);
++            const auto still = yaw(0.05);
++            head.align(pair, triple, period, &still);
++            require(pair.source == hl::RealSource::runtime && near_to(degrees(yaw(0)[0], pair.real[0]), 0.05), "head turn: no rate");
++            pair = pair_at(0, 0);
++            head.align(pair, triple, period, nullptr);
++            require(pair.source == hl::RealSource::none, "head turn: neither rate nor answer keeps 0230");
++            // 2X frames 22 ms apart give the rate a following 3X frame needs: 1 deg in 22 ms, 0.5 per refresh.
++            head.note(1, 1022 * ms, yaw(1));
++            pair = pair_at(1, 1);
++            auto same = yaw(1);
++            head.align(pair, triple, period, &same);
++            require(pair.source == hl::RealSource::measured && !head.predicts() && near_to(head.share(), 0), "head turn: no prediction seen");
++            require(near_to(degrees(pair.synthetic[1][0], pair.real[0]), 0.5) &&
++                near_to(degrees(pair.synthetic[0][1], pair.real[1]), 1.0), "head turn: both synthetics against one real pose");
++            // One synthetic without a pose, either one; a late-skip frame; 2X.
++            pair = pair_at(1, 0, true, false);
++            head.align(pair, triple, period, &same);
++            require(near_to(degrees(yaw(1)[0], pair.real[0]), 1.0) && !pair.valid[1], "head turn: the first alone");
++            pair = pair_at(0, 1, false, true);
++            head.align(pair, triple, period, &same);
++            require(near_to(degrees(yaw(1)[0], pair.real[0]), 0.5) && !pair.valid[0], "head turn: the second alone");
++            pair = pair_at(1, 0, true, false);
++            head.align(pair, two, period, &same);
++            require(near_to(degrees(yaw(1)[0], pair.real[0]), 0.5), "head turn: one refresh");
++            pair = pair_at(1, 1, false, false);
++            head.align(pair, triple, period, &same);
++            require(pair.source == hl::RealSource::none, "head turn: no synthetic posed");
++            pair = pair_at(1, 1);
++            head.align(pair, triple, 0, &same);
++            require(pair.source == hl::RealSource::none, "head turn: no period");
++            // A bad answer counts as none.
++            const std::array<hl::Quat, 2> zero{bad, bad};
++            pair = pair_at(1, 1);
++            head.align(pair, triple, period, &zero);
++            require(pair.source == hl::RealSource::measured, "head turn: a zero answer");
++            // A stretch without pairs (1X, a pause), another space, a recentre: no stale rate.
++            for (int kind = 0; kind < 3; ++kind) {
++                hl::HeadTurn cut = head;
++                cut.note(kind == 1 ? 2 : 1, (kind == 0 ? 1322 : 1044) * ms, yaw(kind == 2 ? 90 : 2));
++                pair = pair_at(2, 2);
++                const auto answer = yaw(2);
++                cut.align(pair, triple, period, nullptr);
++                require(pair.source == hl::RealSource::none, "head turn: a cut keeps no rate");
++                cut.align(pair, triple, period, &answer);
++                require(pair.source == hl::RealSource::runtime, "head turn: a cut takes the runtime's answer");
++            }
++            // A runtime that predicts is used as it answers, also once the head has turned back.
++            hl::HeadTurn good;
++            for (int i = 0; i < 40; ++i) {
++                const double at = i < 20 ? i : 40 - i, rate = i < 20 ? 1.0 : -1.0;
++                good.note(1, (1000 + 33 * i) * ms, yaw(at));
++                pair = pair_at(at, at + rate / 3);
++                const auto answer = yaw(at + rate * 2 / 3);
++                good.align(pair, triple, period, &answer);
++                require(pair.source == hl::RealSource::runtime && near_to(degrees(pair.synthetic[0][0], yaw(at)[0]), 0),
++                    "head turn: a predicting runtime");
++            }
++        }
+         hl::Trial test;
+         const auto all = hl::armed | hl::relative | hl::whole;
+         require(test.poll(10, all) == 0 && !test.views && !test.confirmed(2, 1), "V1 writer enabled trial");
