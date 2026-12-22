@@ -467,6 +467,7 @@ void Stage(Scene& s) {
   s.core->Poll(s.c.Get(), t, true), s.core->Give(g, n);
   CullRec r{{0, 0, 0}, 5000, {0, 0, 0}, 0};
   const bool cull = s.core->Cull(s.c.Get(), &r, 1, s.b11.Get(), 624, 616) && same();
+  s.Start(s.ps.Get());  // a whole state: an indirect draw without a vertex shader hangs the RTX 5090 (DXGI_ERROR_DEVICE_HUNG, 2026-12-22)
   s.c->IASetIndexBuffer(s.p[2].ib.Get(), DXGI_FORMAT_R32_UINT, 0);
   s.core->DrawOne(s.c.Get(), 0, s.p[2].ib.Get(), DXGI_FORMAT_R32_UINT, 0);
   ID3D11Buffer* ib = nullptr;
