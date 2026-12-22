@@ -149,6 +149,11 @@ Intro text | not a table.
         Check 'sign gate: one empty result has no problem, as the preflight and the upload add it up' ((@($one.Problems) + @($one.Missing | ForEach-Object { "not recorded: $_" })).Count -eq 0)
     }
 
+    # An engine test that leaves a check out says so with QvSkip (a SKIP line, which the gate reads), never in words of its own.
+    $quiet = @(Get-ChildItem -Path (Join-Path $checkout 'native/dcsqvcull/test/*') -Include '*.h', 'test_main.cpp' -File | Select-String -CaseSensitive -Pattern 'printf\("[^"]*(skipped|not checked|no [A-Za-z0-9 ]*device)\)?\\n"' |
+        Where-Object { $_.Line -cnotmatch 'SKIP|%[a-z]*[dux]' } | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
+    Check 'engine tests: every skipped check prints a SKIP line' (-not $quiet.Count) ($quiet -join ', ')
+
     # ---- test-cache.ps1: skips read from a test run, partial runs refused ----------------------------------------------
     & {
         . (Join-Path $PSScriptRoot 'test-cache.ps1')

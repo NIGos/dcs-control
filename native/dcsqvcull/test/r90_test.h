@@ -132,7 +132,7 @@ void Patch() {
     }
     qvpatch::g_testNextThread = nullptr;
   } else {
-    printf("     (R115 P5: no NtGetNextThread: failing-walk checks skipped)\n");
+    QvSkip("R115 P5: no NtGetNextThread: failing-walk checks\n");
   }
   qvpatch::g_mode = mode0;
   bool p5Running = true;
@@ -275,7 +275,7 @@ void Placement() {
   uint64_t cores[64];
   const int nc = LoadCores(cores, 64);
   if (nc < 4 || Popcount(proc) < 8) {
-    printf("     (R90 F1: fewer than 8 logical processors: tracked placement round trip skipped)\n");
+    QvSkip("R90 F1: fewer than 8 logical processors: tracked placement round trip\n");
     return;
   }
   ResolveOurs();
@@ -557,7 +557,7 @@ void FastReadback() {
   ID3D11Device* d2 = nullptr;
   const bool again = chainfast::AcquirePrivate(&d2);
   if (!got) {
-    printf("     (R90 F4: no hardware D3D11 device: private-device reuse not checked)\n");
+    QvSkip("R90 F4: no hardware D3D11 device: private-device reuse\n");
   } else {
     ID3D11Device* d3 = nullptr;
     const uint32_t created1 = chainfast::g_privCreated.load();
@@ -843,12 +843,14 @@ void Prune() {
 
 void ShadowInstMutex() {
   using namespace shadowinst;
-  bool workers = false;
-  for (HANDLE h : g_workers) workers |= h != nullptr;
-  if (workers) {
-    printf("     (R90 H2: shadow inst compile workers running: inbox test skipped)\n");
-    return;
-  }
+  // Compile workers an earlier group left running would take the snapshots pushed below: stopped, never a reason to skip.
+  auto running = [] {
+    for (HANDLE h : g_workers)
+      if (h) return true;
+    return false;
+  };
+  if (running()) shadowinst::Shutdown();
+  if (running()) return Check(false, "R90 H2 shadow inst: the compile workers an earlier group left could not be stopped");
   std::atomic<bool> held{false}, release{false};
   std::thread holder([&] {
     std::lock_guard<std::mutex> lock(g_mutex);
