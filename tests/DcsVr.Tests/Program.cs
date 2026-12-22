@@ -10587,6 +10587,16 @@ Test("Programs Free VRAM closed are reopened once after a helper that was ended"
     Require(BoostRuntime.ReopenClosedFile(path, _ => throw new Exception("started twice")) is null, "once only");
     Require(BoostRuntime.ClosedPath(root) == Path.Combine(root, "boost", "closed.json"));
 });
+Test("Pause the desktop Tobii: a service that takes longer to stop is started again after the flight; one that refused is not", () =>
+{
+    // Fixture services only: "slow" stays STOP_PENDING past the wait, "refused" answers access denied, "off" did not run.
+    var states = new Dictionary<string, string> { ["quick"] = "RUNNING", ["slow"] = "RUNNING", ["refused"] = "RUNNING", ["off"] = "STOPPED" }; var asked = new List<string>();
+    (int, string) Sc(string verb, string service) { asked.Add(verb + " " + service); if (service == "refused") return (5, "Access is denied."); states[service] = service == "slow" ? "STOP_PENDING" : "STOPPED"; return (0, ""); }
+    var (stopped, errors) = TobiiDesktop.Pause([.. states.Keys], s => states[s], Sc, TimeSpan.FromMilliseconds(300));
+    Require(stopped.SequenceEqual(["quick", "slow"]), "started again after the flight: " + string.Join(", ", stopped));
+    Require(errors.Count == 2 && errors[0].StartsWith("Stop slow: still not STOPPED") && errors[1] == "Stop refused: Access is denied.", string.Join(" | ", errors));
+    Require(asked.SequenceEqual(["stop quick", "stop slow", "stop refused"]), string.Join(", ", asked));
+});
 Test("A desktop Tobii left stopped is offered to the pilot, with an elevated CLI resume", () =>
 {
     var state = Path.Combine(root, "tobii-left"); Make("tobii-left/boost/" + TobiiDesktop.MarkerFile, "[\"Fixture Tobii Absent\"]");
