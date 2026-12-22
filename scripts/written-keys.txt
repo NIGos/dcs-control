@@ -102,12 +102,17 @@ DcsQvCull	D3D	BillboardPinAtCreation
 DcsQvCull	D3D	BillboardPrefilterCache
 DcsQvCull	D3D	BillboardVbSpread
 DcsQvCull	D3D	ChainFast
+DcsQvCull	D3D	ComputeCull
+DcsQvCull	D3D	CubeOverlap
 DcsQvCull	D3D	EarlyShaders
 DcsQvCull	D3D	EmptyItemSkip
+DcsQvCull	D3D	EmptyItemSkipFlight
+DcsQvCull	D3D	EmptyItemSkipView
 DcsQvCull	D3D	Filter
 DcsQvCull	D3D	FocusBroadcast
 DcsQvCull	D3D	Meter
 DcsQvCull	D3D	PassInfoCache
+DcsQvCull	D3D	PayloadLean
 DcsQvCull	D3D	PeriphInstFilter
 DcsQvCull	D3D	ShaderFast
 DcsQvCull	D3D	SplitFilter
@@ -371,6 +376,7 @@ Ofxr	ofxr	backend
 Ofxr	ofxr	cadence_preference
 Ofxr	ofxr	cockpit_depth
 Ofxr	ofxr	cockpit_mask
+Ofxr	ofxr	cold_busy_wait_us
 Ofxr	ofxr	cursor_follow_mouse
 Ofxr	ofxr	cursor_templates
 Ofxr	ofxr	d3d11_bridge
@@ -383,6 +389,8 @@ Ofxr	ofxr	dcs_motion_sky_occlusion
 Ofxr	ofxr	deep_pipeline
 Ofxr	ofxr	diag_vram
 Ofxr	ofxr	enabled
+Ofxr	ofxr	flow_input_fill
+Ofxr	ofxr	flow_input_srgb
 Ofxr	ofxr	foveated_layers
 Ofxr	ofxr	foveated_periphery_flow_scale
 Ofxr	ofxr	foveated_uncovered_fill
@@ -400,8 +408,11 @@ Ofxr	ofxr	nvidia_occlusion_aware
 Ofxr	ofxr	nvidia_preset
 Ofxr	ofxr	parallel_eye_synthesis
 Ofxr	ofxr	pipelined_deep_hold
+Ofxr	ofxr	private_ring_textures
+Ofxr	ofxr	release_offset_unfit
 Ofxr	ofxr	sharp_composition
 Ofxr	ofxr	smooth_cursor
+Ofxr	ofxr	triple_depth_keep
 Ofxr	ofxr	triple_frame_gen
 Ofxr	ofxr	visibility_mask
 Ofxr	ofxr	warm_private_images

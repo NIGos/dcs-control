@@ -54,6 +54,12 @@ public static class ProfileMigrations
     /// (not 0.19) keeps what it ran: the new key gets that value, clamped to 0.2-1. Every other profile loads 0.75. 0.7.0-0.7.5
     /// refuse unknown keys, so only a value other than 0.75 is written, as the app itself does ([WrittenWhenChanged]).</summary>
     public const string FoveatedSrPeriphery = "foveated-sr-periphery";
+    /// <summary>Skip hidden water ([Water] SkipHiddenWater) is on by default since 0.8. 0.7.0-0.7.8 always wrote
+    /// "engineWaterSkip" (off by default then), so a false there is the old default or the pilot's own off, and nothing in
+    /// the file tells them apart: it becomes true once, as Skip unused effects did (<see cref="IdleEffectSkipOn"/>), and an
+    /// off chosen afterwards stays. One case can be told apart: a profile with every engine part off (GitHub #34) was
+    /// switched off by hand, so it is left alone (on would install the module for this alone).</summary>
+    public const string WaterSkipOn = "water-skip-on";
     public const string FileName = "migrations.json";
 
     /// <param name="Key">The profile key (JSON name; any casing, every occurrence in a hand-edited file).</param>
@@ -70,12 +76,14 @@ public static class ProfileMigrations
     /// has one was written by it, whatever its date, and is left alone.</param>
     /// <param name="Set">Instead of From/To: the number <see cref="Key"/> gets in this profile (its JSON object), or null to
     /// leave it alone; the key is added, or replaced when present.</param>
+    /// <param name="When">Only a profile this holds for is changed; null: every one.</param>
     private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect, DateTime Since,
-        Func<JsonElement, double?>? Set = null, string[]? NewKeys = null);
+        Func<JsonElement, double?>? Set = null, string[]? NewKeys = null, Func<VrProfile, bool>? When = null);
 
-    /// <summary>Release times (UTC, the tags v0.7.1-preview, v0.7.5-preview, v0.7.6-preview).</summary>
+    /// <summary>Release times (UTC, the tags v0.7.1-preview, v0.7.5-preview, v0.7.6-preview). 0.8's is not known yet: a time
+    /// after it, so no file of 0.7.8 is missed; set it to the tag's when 0.8 is released.</summary>
     private static readonly DateTime Released071 = new(2026, 11, 27, 0, 21, 39, DateTimeKind.Utc), Released075 = new(2026, 12, 7, 13, 42, 59, DateTimeKind.Utc),
-        Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc);
+        Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc), Released080 = new(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
     private static readonly Migration[] Migrations =
@@ -98,6 +106,11 @@ public static class ProfileMigrations
             Released076, StereoPeriphery,
             // New in 0.7.6 and written only when changed: 0.7.5 refuses them, so a file with one is 0.7.6's.
             ["foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset", "neuralTransportWorker", "frameGenSharpComposition"]),
+        new(WaterSkipOn, "engineWaterSkip", JsonValueKind.False, JsonValueKind.True, null,
+            "Skip hidden water is now on (the new default)",
+            "Skip hidden water is now on", p => p.UsesWaterSkip, Released080,
+            // New in 0.8 and written only when changed: 0.7.8 refuses them, so a file with one is 0.8's.
+            NewKeys: ["engineEmptyItemSkip", "engineTreeCull", "engineComputeCull", "frameGenTripleDepthKeep"], When: p => p.EnginePartsOn),
     ];
 
     /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super
@@ -105,13 +118,16 @@ public static class ProfileMigrations
     private static double? StereoPeriphery(JsonElement profile)
     {
         if (profile.EnumerateObject().Any(p => p.Name.Equals("foveatedDlssPeripheralScale", StringComparison.OrdinalIgnoreCase))) return null;
-        VrProfile read;
-        try { read = JsonData.Deserialize<VrProfile>(profile.GetRawText()); }
-        catch (Exception e) when (e is JsonException or InvalidDataException or NotSupportedException) { return null; }
+        if (Read(profile) is not { } read) return null;
         var defaults = new VrProfile();
         if (!read.FoveatedDlss || read.QuadViews != QuadProvider.None || !double.IsFinite(read.PeripheralScale) || read.PeripheralScale == defaults.PeripheralScale) return null;
         var scale = Math.Clamp(read.PeripheralScale, .2, 1);
         return scale == defaults.FoveatedDlssPeripheralScale ? null : scale;
+    }
+    private static VrProfile? Read(JsonElement profile)
+    {
+        try { return JsonData.Deserialize<VrProfile>(profile.GetRawText()); }
+        catch (Exception e) when (e is JsonException or InvalidDataException or NotSupportedException) { return null; }
     }
     /// <summary>Every migration's id, in the order they run.</summary>
     public static IReadOnlyList<string> All { get; } = [.. Migrations.Select(m => m.Id)];
@@ -342,6 +358,7 @@ public static class ProfileMigrations
             if (migration.Set is { } compute) { if ((set = compute(profile)) is null) return null; }
             else if (!profile.EnumerateObject().Any(p => Matches(p, migration))) return null;
             if (migration.Requires is { } required && !profile.EnumerateObject().Any(p => p.Name.Equals(required, StringComparison.OrdinalIgnoreCase))) return null;
+            if (migration.When is { } when && (Read(profile) is not { } read || !when(read))) return null;
             using var stream = new MemoryStream();
             using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
             {
