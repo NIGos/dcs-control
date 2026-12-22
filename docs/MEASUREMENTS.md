@@ -39,6 +39,8 @@ session notes, which are not in the repository either. Flight runs live in `arti
   never cached, patched, hooked, timed or fed different inputs, and its result is never reused, not even as an opt-in
   option. Reading it is allowed. Reducing terrain visits upstream through DCS's own paths is allowed. A lever that needs
   to change it is closed by rule, whatever it measured.
+  One exception, by the user's ruling of 2026-12-23: a research build may show in the right eye the terrain DCS chose
+  for the left eye in the same frame; the check itself runs as DCS runs it, and its code and inputs stay untouched.
 - **Render-thread levers are judged where the render thread limits** (Germany ramp, heavy cockpit). The F-14B
   Afghanistan ramp is GPU-bound.
 - **Lost frames stand beside every gain** (2026-12-22, after round 20261222-1215: loop +0.04 ms, yet hitches at each new
@@ -755,41 +757,34 @@ other. The present intervals read from the same captures do not use that model.
 ## Research round 2026-12-22
 
 What the round of ten areas (letters A to L) settled, so that no later session repeats it. Ids, figures and evidence:
-`artifacts/research-2026-12-22/REGISTER.md`, one report per letter beside it, corrected by `CRITIQUE.md` there. Gains are derived
+`artifacts/research-2026-12-22/REGISTER.md`, one report per letter beside it, corrected by `CRITIQUE.md` and `VERDICT-CHECK.md` there.
+A lead is only settled when its deciding number was taken; size alone closes nothing. Gains are derived
 or estimated unless the row says measured. L3, L4, J4 and J5 are finished work in 0.8, without a claimed gain.
 
 ### Settled
 
 | Leads | Outcome | Why |
 |---|---|---|
-| <a id="r1222-g2"></a>G2 | drop. no retest: settled | Screen passes beside the flat shadows in one D3D11 queue: 0.1-0.2 ms, measured along with G1 |
-| <a id="r1222-g3"></a>G3 | drop. no retest: settled | Next view's G-buffer beside the last view's screen passes: 0.3-0.5 ms derived, ramp only |
 | <a id="r1222-g4"></a>G4 | drop. no retest: settled | G-buffer pixel side (early-Z, sorting, half precision): at most 0.60 ms for all six terrain modules |
-| <a id="r1222-g5"></a>G5 | drop. no retest: settled | Tree cards with an opaque core: ceiling 0.7 ms, near-exact |
 | <a id="r1222-g6"></a>G6 | drop. no retest: settled | SSAO at 64 samples: 0.15-0.33 ms, visible, a DCS setting |
-| <a id="r1222-g7"></a>G7 | drop. no retest: settled | Compression, DiscardView, bandwidth: about 0 on the RTX 5090 |
-| <a id="r1222-e1"></a>E1, E2 | drop. no retest: settled | Terrain arrays and instance pool as tiled resources: under 0.3 GB on stock terrain; only ATMOSX has more (up to 0.9 and 1.1 GB) |
+| <a id="r1222-g7"></a>G7 | drop on the RTX 5090. no retest: settled | Compression, DiscardView, bandwidth: about 0 with 10 % memory traffic. Not known for mid-range cards |
 | <a id="r1222-e4"></a>E4 | drop from flights. no retest: settled | Unneeded top mips: the mip is not known before the draw, so it is not exact; counter on `research/r1222-E` |
-| <a id="r1222-e5"></a>E5, E6, E7, E8 | drop. no retest: settled | Other texture formats, one copy of equal textures, shared target memory, eviction priorities: not exact, not shown in memory, or 0 GB |
+| <a id="r1222-e5"></a>E5, E6, E8 | drop. no retest: settled | Other texture formats, one copy of equal textures: not exact, or on disk only. Eviction priorities (E8): only cards with 24 GB or more were seen |
 | <a id="r1222-e9"></a>E9 | setting, not a lever. no retest: settled | ATMOSX's terrain options hold 2.7 GB in Germany (paired flights 3.2 GB); visible |
-| <a id="r1222-f1"></a>F1, F2 | not built. no retest: settled | Far world drawn once for both eyes: 0.3-0.6 ms GPU, but it reuses the zone check's result ([rule](#measurement-rules)); only the pilot can rule on it |
-| <a id="r1222-f3"></a>F3, F4, F5, F6, F7, F8, F9, F10 | drop. no retest: settled | Far world kept or halved in time, hole under the focus, one march or screen pass for both eyes, shading atlas, fewer samples: visible, or under 0.3 ms |
-| <a id="r1222-c2"></a>C2 | hold behind C1. no retest: settled | Tree shadows only where seen: 0-0.7 ms GPU with a low sun, 0 in flight; glass and smoke read them without depth |
-| <a id="r1222-c3"></a>C3, C4, C5, C6 | drop. no retest: settled | Two-phase occlusion (under 0.15 ms), visibility buffer, D3D12 device beside DCS (four submissions cost 1.1 ms), kept cascades (1-7 % of frames reuse) |
-| <a id="r1222-c7"></a>C7 | after C1. no retest: settled | One call of ours for the whole cascade loop: about 0.4 ms on top of C1 |
-| <a id="r1222-c8"></a>C8 | dead. no retest: settled | Receiver proof per cascade item: 18-40 items a frame, 0.02-0.04 ms before its own cost |
+| <a id="r1222-f3"></a>F3, F4, F5, F6, F7, F8, F9, F10 | drop. no retest: settled | Far world kept or halved in time, hole under the focus, shading atlas, fewer samples: visible, or nothing left in flight. F8's SSAO and flat shadow parts are judged with F1 |
+| <a id="r1222-c4"></a>C4, C5, C6 | drop. no retest: settled | Visibility buffer (six targets do not fit one id), D3D12 device beside DCS (four submissions cost 1.1 ms), kept cascades (1-7 % of frames reuse) |
+| <a id="r1222-c8"></a>C8 | dead. no retest: settled | Receiver proof per cascade item: 18-40 items a frame, 0.02-0.04 ms before its own cost, two ramps with a low sun; about 0.10 at best |
 | <a id="r1222-a2"></a>A2 | drop. no retest: settled | Focus and periphery of one eye in one draw: slower by 0.09 ms GPU and 0.58 ms CPU, measured |
-| <a id="r1222-a3"></a>A3, A4 | drop alone. no retest: settled | Both eyes in one draw, instanced views: no gain or a loss outside our own renderer |
-| <a id="r1222-a5"></a>A5, A6 | drop. no retest: settled | One list run per view, targets as array slices: a list per view costs what TerrainHold costs; copies cost 0.19 ms |
+| <a id="r1222-a3"></a>A3, A4, A6 | drop alone. no retest: settled | Both eyes in one draw, instanced views, targets as array slices: no gain or a loss outside our own renderer; the copies cost 0.19 ms |
 | <a id="r1222-b2"></a>B2, B3, B4, B5, B6, B7, B8 | drop. no retest: settled | Terrain loop on several threads, views in parallel, work prepared ahead, a D3D consumer thread, DCS's own threading switches, large pages: 0, negative or not exact |
-| <a id="r1222-b11"></a>B11 | measured. no retest: settled | The 2.8 ms of the terrain loops without a lead, split: walk 0.72, third class 0.63, our skip's watch 0.56, calls 0.31, rest 0.5 |
-| <a id="r1222-d3"></a>D3, D4, D6 | drop. no retest: settled | Memory from LODs (all buffers under 0.5 GB), fewer parts, LODs for trees (99.5 % are cards already) |
-| <a id="r1222-l7"></a>L7, L8, L9 | drop. no retest: settled | A CPU limited from outside, maps read ahead, less log writing: rare, never the slow step, 0.02 % |
-| <a id="r1222-i5"></a>I5, I6, I7, I8 | drop. no retest: settled | Compute cull on the focus views, overlap for other dispatch chains, more packed meshes, smaller far-depth formats: at most 0.15 ms or 10 MB |
+| <a id="r1222-d3"></a>D3, D4, D6 | drop. no retest: settled | Memory from LODs (all buffers under 0.5 GB), fewer parts, LODs for trees (99.5 % are cards already; says nothing about G5) |
+| <a id="r1222-d2"></a>D2 | drop where the compute cull runs (NVIDIA). no retest: settled there | Terrain patches: the focus is 2.3 dB worse, measured; the periphery gains 0.05-0.07 ms over the compute cull, derived |
+| <a id="r1222-l7"></a>L7, L8, L9 | drop. no retest: settled | A CPU limited from outside, maps read ahead, less log writing: rare, never the slow step, 0.02 %. L8 was seen in warm loads only, not in the first load after a PC start |
+| <a id="r1222-i6"></a>I6, I7, I8 | drop. no retest: settled | Overlap for other dispatch chains, more packed meshes, smaller far-depth formats: under 0.1 ms or 10 MB |
 | <a id="r1222-i10"></a>I10 | method. no retest: settled | Rig flights started with `--mission` have no prepared tree places (49 of 90 did): use `-MenuStart` for tree and CPU-limited runs |
-| <a id="r1222-h7"></a>H7, H8, H9, H10 | drop. no retest: settled | Shadow recorder idle in fast flight, prefetch filter without locks, one upload observer, wider texture dedupe: at most 0.15 ms, or no render-thread time |
-| <a id="r1222-j7"></a>J7, J8, J10, J11 | drop. no retest: settled | Composer reading the history, FidelityFX 1X without flow, higher queue priority, smaller flow: under 0.03 ms, no room, not granted, visible |
-| <a id="r1222-k5"></a>K5, K6, K7, K8, K9, K10, K11, K12 | drop or fine. no retest: settled | DLSS 5 memory back at the key (hitch), private SR on D3D11, composite shortcuts, two layers, presets by card, DCS's doubled peripheral set, exposure pass: no gain or a visible price |
+| <a id="r1222-h7"></a>H7, H8, H10 | drop. no retest: settled | Shadow recorder idle in fast flight, prefetch filter without locks, wider texture dedupe: about 0, or no render-thread time. H8 only holds for CPUs with many cores |
+| <a id="r1222-k5"></a>K5, K6, K7, K8, K10, K11, K12 | drop or fine. no retest: settled | DLSS 5 memory back at the key (hitch), private SR on D3D11, composite shortcuts, presets by card, DCS's doubled peripheral set (32 GB card, DLSS 5 off), exposure pass: no gain or a visible price |
+| <a id="r1222-j8"></a>J8, J10, J11 | drop. no retest: settled | FidelityFX 1X without flow, higher queue priority (NVIDIA only, already set), smaller flow: no room, not granted, visible |
 
 ### Open
 
@@ -800,17 +795,28 @@ No verdict yet. All of it hangs on one queue entry: [Q85](#q85).
 | <a id="r1222-a1"></a>A1, A7 | One walk over the four views: 0.3-0.8 ms render thread; counter on `research/r1222-a`. It takes the same milliseconds as C1 and the own renderer, never add them. A8, the same between cascades, is not judged. Queue [Q85](#q85) |
 | <a id="r1222-b1"></a>B1, B10, L1, L2 | The render core's other half kept free, by placement first, then by a guard thread: at most 1.27 ms heavy, 0.48 ms F-16C, together. A guard dearer than 1.05 of idle is dead. Queue [Q85](#q85) |
 | <a id="r1222-c1"></a>C1 | Cascade draws merged from own buffers: 0.5-0.9 ms render thread for +0.3-0.7 GB; card bench first. Queue [Q85](#q85) |
-| <a id="r1222-d1"></a>D1, D2, D5 | Automatic LODs for models, terrain patches, buildings: 0.5-1.0 and 0.2-0.5 ms GPU; bounded, not exact. D2 replaces the compute cull. Queue [Q85](#q85) |
+| <a id="r1222-d1"></a>D1, D5 | Automatic LODs for models (being judged again), buildings and roads: 0.5-1.0 ms GPU and ceilings of 0.17-0.53 ms; bounded, not exact. Queue [Q85](#q85) |
 | <a id="r1222-e3"></a>E3 | Memory of textures no longer seen: expected 0. Queue [Q85](#q85) |
 | <a id="r1222-g1"></a>G1 | Cloud march with batched reads: 0.1-0.4 ms GPU, only with clouds; card bench first. Queue [Q85](#q85) |
-| <a id="r1222-h1"></a>H1 | Upload statistics without locks: in 0.8, exact, 0.15-0.25 ms expected, not flown. H2, the other locks, waits for it. Queue [Q85](#q85) |
+| <a id="r1222-h1"></a>H1, H2, H9 | Our upload hooks: statistics without locks (H1, in 0.8, exact), the other locks, one observer. No gain is claimed: alone they are too small to show. As a set 0.2-0.4 ms render thread heavy, derived. Settles it: one live key for the set, 15 min. Queue [Q85](#q85) |
 | <a id="r1222-h3"></a>H3, H4, H5, H6 | Do texture request dedupe and the state filter still pay (0.35 and 0.20 ms cost heavy); fast decompression on by default; the terrain lookup retired. Queue [Q85](#q85) |
-| <a id="r1222-i1"></a>I1, I2, I3 | Compute cull from 3 M triangles and in 156 MB, trees by limit with a few slow buffers: in 0.8. The new floor needs one paired flight. Queue [Q85](#q85) |
-| <a id="r1222-i4"></a>I4, I9 | Symbology textures only once a symbol comes (96 MB and more); the price of each colour option. Queue [Q85](#q85) |
+| <a id="r1222-i1"></a>I1, I2, I3 | In 0.8: compute cull from 3 M triangles and in 156 MB, trees by limit with a few slow buffers (a fix for 1 of 77 sessions, not a gain). The cull was flown without the floor only and its frame did not move measurably (−0.03 ms [−0.07, +0.01]). Settles it: one paired flight with the floor, 15 min. Queue [Q85](#q85) |
+| <a id="r1222-i4"></a>I4, I9 | Symbology textures only once a symbol comes: exact, 96 MB, 248-324 with the wide window; settles it: the hitch at the first symbol of each aircraft, 10 min; the price of each colour option. Queue [Q85](#q85) |
 | <a id="r1222-j1"></a>J1, J2, J3, J6, J9 | Frame generation: a flow fence per eye (OFXR 0276, off), one round for both layers, one texture per slot, submission off DCS's thread, FidelityFX with DCS motion vectors. Queue [Q85](#q85) |
-| <a id="r1222-k1"></a>K1 | The finished mission's private DLSS 5 memory given back at a restart: in 0.8, 0.73-0.85 GB expected, one restart owed. Queue [Q85](#q85) |
+| <a id="r1222-k1"></a>K1 | The finished mission's private DLSS 5 memory given back at a restart: in 0.8. Only with DLSS 5 on and from the second load: 727-846 MB, the difference between the creates of load 2 and load 3 in three sessions, not a measured fall of the total. Settles it: one restart, and no hitch there. Queue [Q85](#q85) |
 | <a id="r1222-k4"></a>K4 | One sharpened picture for both eyes: 37 MB, time it on the card first. Queue [Q85](#q85) |
 | <a id="r1222-l5"></a>L5, L6 | CPU Boost on Intel with efficiency cores and on CPUs with one core class: needs a tester. Queue [Q85](#q85) |
+| <a id="r1222-b11"></a>B11 | The 2.8 ms of the terrain loops without a lead: walk 0.72, third class 0.63, our skip's watch 0.56, calls 0.31, rest 0.5, measured. Two leads in it. The third class (`VertInstancer2`): 54-83 % of its 569-901 draws are empty in recorded frames of 2.9.31, 0.3-0.5 ms before own cost, exact. Settles it: the same count on 2.9.34, then the check and pairs. The watch: a trace split by step, 5 min. Queue [Q85](#q85) |
+| <a id="r1222-f1"></a>F1, F2 | Far world drawn once for both eyes: 0.3-0.6 ms GPU, 0.2-0.4 ms render thread, derived. Allowed when no difference can be seen. Settles it: a count in flight, then picture pairs, 15 min. F2 only after it. Queue [Q85](#q85) |
+| <a id="r1222-e1"></a>E1, E2 | Terrain arrays and instance pool as tiled resources: exact, 0.13-0.18 GB on stock terrain and 0.75-0.89 on ATMOSX (E1, simulated), 0-0.28 and 0-1.1 GB (E2, fill never counted). Settles it: a card bench for equal bytes and time per sample (WARP crashed on compressed ones), 10 min; the pool's highest used address in any flight. Queue [Q85](#q85) |
+| <a id="r1222-e7"></a>E7 | A 320 MB depth array, bound and never written in the recorded frames. Settles it: who creates, clears and reads it by day, night and rain, 20 min. Queue [Q85](#q85) |
+| <a id="r1222-g2"></a>G2, <a id="r1222-g3"></a>G3 | Screen passes beside the flat shadows (0.1-0.2 ms) or the next view's G-buffer (0.3-0.5, ramp), derived. The overlap was only seen between two D3D12 queues. Settles it: the march bench with `--host`, a G-buffer host added for G3, 5 min; no overlap ends both. Queue [Q85](#q85) |
+| <a id="r1222-g5"></a>G5 | Tree cards with an opaque core: ceiling 0.7 ms GPU in the ramp's cascades, 0 in low flight; exact only if the core is opaque in every mip. Settles it: the opaque share per mip, offline; under about a third it is dead. Queue [Q85](#q85) |
+| <a id="r1222-i5"></a>I5, <a id="r1222-c3"></a>C3 | Compute cull on the focus views (0-0.15 ms GPU) and two-phase occlusion on top (0.10-0.14), exact, estimated. Settles it: the cull bench with the four focus scenes and one more arm, 15 min. Queue [Q85](#q85) |
+| <a id="r1222-c2"></a>C2, <a id="r1222-c7"></a>C7 | After C1: tree shadows only where seen (0-0.7 ms GPU with a low sun, 0 in flight), one call of ours for the cascade loop (about 0.4 ms). Queue [Q85](#q85) |
+| <a id="r1222-a5"></a>A5 | One list run per view: exact, but it takes the same milliseconds as A1. The fallback if A1 fails. Queue [Q85](#q85) |
+| <a id="r1222-j7"></a>J7 | Composer reading the history: about 84 MB, derived, and 0.028 ms GPU, exact. Settles it: the memory total with and without, 5 min. Queue [Q85](#q85) |
+| <a id="r1222-k9"></a>K9 | Two layers without frame generation: visible on Pimax (red line, flicker). Never tried on another headset; about 0.55 GB. Needs a tester. Queue [Q85](#q85) |
 
 ## Resolved conflicts
 

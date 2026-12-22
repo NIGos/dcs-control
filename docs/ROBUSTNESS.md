@@ -45,6 +45,8 @@ edterrainGraphics41 contains a per-item zone check that is ED protection code (a
 that gates developer tools elsewhere, records loaded with `ITerrainSecurity`). We **never patch, hook, time, cache, skip,
 reuse the result of, or feed different inputs to** the zone check, in any build, not even as an opt-in option. **Reading
 it is allowed** (to understand the code around it).
+One exception, by the user's ruling of 2026-12-23: a research build may show in the right eye the terrain DCS chose
+for the left eye in the same frame; the check itself runs as DCS runs it, and its code and inputs stay untouched.
 
 How the code enforces it:
 
