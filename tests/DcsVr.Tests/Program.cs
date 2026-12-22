@@ -4337,6 +4337,10 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     Require(Row("Engine Optimizations") is { Configured: "on", Mismatch: false } e && e.Ran.StartsWith("15 of 17 on; turned off for safety: Shadow recorder", StringComparison.Ordinal), Row("Engine Optimizations").ToString());
     Require(Row("3D audio") is { Configured: "on", Mismatch: true } && Row("DCS start") is { Mismatch: true } s && s.Ran.StartsWith("not with Launch DCS", StringComparison.Ordinal), Row("DCS start").ToString());
     Require(Row("Frame generation (OFXR)") is { Configured: "off", Mismatch: false } && Row("DLSS 5 / Foveated SR (Cheeky)") is { Configured: "off", Mismatch: false }, "off and not running agree");
+    // GitHub #80: without its log nobody can say whether frame generation ran. The log switched off is no mismatch; a log
+    // that should be there and is not still is one.
+    RanRow Framegen(bool log) => Diagnostics.ConfiguredVsRan(profile with { FrameGen = FrameGeneration.Nvidia, DiagnosticRecorder = log }, flight, null, null, bypassed, new LaunchEvidence("launch-dcs", start, start)).Single(r => r.Part == "Frame generation (OFXR)");
+    Require(Framegen(false) is { Mismatch: false, Ran: "not known: the frame generation log is off" } && Framegen(true) is { Mismatch: true, Ran: "no OFXR flight log for this session" }, $"{Framegen(false)} / {Framegen(true)}");
     // GitHub #65: Quad Views off in the profile and the pilot's own install wrote its log for this DCS start: named as theirs,
     // not a mismatch. An older log (their install turned off for this start) is shown as it is.
     var ownRan = ran with { LogTime = start.LocalDateTime.AddSeconds(20) };
