@@ -1,6 +1,7 @@
 """Synthetic tests of readout_nightgains.py: one start written with the engine's own line formats. No flight, no DCS.
   py -3 -I test_readout_nightgains.py"""
 import datetime as dt
+import json
 import os
 import random
 import sys
@@ -15,7 +16,7 @@ CHECK = ('empty items skip: check phase=1 round=0 call=2 pass=c0 nth=0 depth=0:3
          'diff=%d order=0 blind=0 targets=1 size=4096x4096 bytes=3 rows_other=0 targets_blind=0 end_fixed=0 end_slots=0 end=- other=60 refused=217/0/0/0/0/0/3 first=-')
 
 
-def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3', fault=None, turn_guard=True, noise=0.05, legs=(('ws', 4), ('wt', 3), ('es', 3))):
+def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3', fault=None, turn_guard=True, noise=0.05, cap=None, dips='', late_kill='', error=None, legs=(('ws', 4), ('wt', 3), ('es', 3))):
     rnd, marks, log, t = random.Random(7), [], [], 0.0
     state = dict(water=0, empties=0)
     n = dict(tested=0, skipped=0, guard=0)
@@ -61,7 +62,10 @@ def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3'
         x = a + 2
         while x <= b:
             v = 20.0 + rnd.gauss(0, noise) + (ws if leg == 'ws' else wt) * bool(w) + es * bool(since and x > since)
-            put(x, 'perf: fps=%.1f ft p50/p95=%.1f/22.0 ms render-thread busy=97%% gpu util=80%% (dcs 78%%) verdict=CPU (0 s GPU, 2 CPU, 0 capped, 0 mixed of 2) engine=on governor=0' % (1000 / v, v))
+            f = 1000 / v if cap is None else cap - abs(rnd.gauss(0, 0.2))
+            if leg == dips and (w or e) and int(x) % 8 < 2:
+                f *= 0.94
+            put(x, 'perf: fps=%.1f ft p50/p95=%.1f/22.0 ms render-thread busy=97%% gpu util=80%% (dcs 78%%) verdict=CPU (0 s GPU, 2 CPU, 0 capped, 0 mixed of 2) engine=on governor=0' % (f, 1000 / f))
             put(x, 'small exact2: 2.0 s block=0 master=on (PassInfoCache on) | frames=100 rt_us/f=%.1f | pass records' % (v * 1000))
             if since and x - 5 >= since and int(x) % 5 < 2:
                 put(x, 'empty items skip: run frames=250 list=1 loop_ms=19.0 interval_ms=20.0000 calls=30.00 items=4400.0 left_out=2100.0 late=0.00 other=1.0 cut=0 reqs=1 missed=0')
@@ -76,6 +80,10 @@ def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3'
             x += 2
     if fault is not None:
         put(next(a for a, lab in marks if lab == fault) + 3, 'EXCEPTION caught in a hook')
+    if cap:
+        put(0.5, 'perf: headset at 90 Hz (measured by DCS Control at launch)')
+    if late_kill:
+        put(t - 1, 'empty items skip: KILLED: ' + late_kill)
     at = lambda s: T0 + dt.timedelta(seconds=s)  # noqa: E731
     arm = os.path.join(root, 'rig', 'nightgains_ng_1221-2350_off')
     os.makedirs(arm)
@@ -83,6 +91,9 @@ def write(root, ws=-0.4, wt=0.0, es=-1.0, diff=0, kill='', warm=38, water_on='3'
         fh.write('time\tqpc\tlabel\n' + ''.join('%s\t0\t%s\n' % (at(a).isoformat(), lab) for a, lab in sorted(marks, key=lambda x: x[0])))
     with open(os.path.join(arm, 'DcsQvCull.log'), 'w', encoding='utf-8') as fh:
         fh.write(''.join('%s %s\n' % (at(a).strftime('%H:%M:%S.%f')[:-3], l) for a, l in sorted(log, key=lambda x: x[0])))
+    if error:
+        with open(os.path.join(arm, 'run.json'), 'w', encoding='utf-8') as fh:
+            json.dump(dict(error=error), fh)
     return arm
 
 
@@ -140,6 +151,25 @@ class T(unittest.TestCase):
         self.assertEqual({k: v[0] for k, v in self.read(legs=one)['verdicts'].items()}, {'hidden water, turning': 'COUNTED'})
         self.assertIn('75 % skipped', self.read(legs=one, turn_guard=False)['verdicts']['hidden water, turning'][1])
         self.assertEqual(self.read(legs=one, water_on='3', fault='wt 3 on')['verdicts']['hidden water, turning'][0], 'NO-GO')
+
+    def test_at_the_cap_the_loop_decides_nothing(self):
+        for kw in ({}, dict(ws=0.0, es=0.0, noise=0.02)):
+            r = self.read(cap=90, **kw)
+            self.assertEqual([v[0] for v in r['verdicts'].values()], ['OPEN', 'OPEN'], r['verdicts'])
+            self.assertIn('scene capped: ', r['verdicts']['empty items'][1])
+
+    def test_lost_frames_are_no_go(self):
+        self.assertEqual({k: v[0] for k, v in self.read(dips='es')['verdicts'].items()}, {'empty items': 'NO-GO', 'hidden water': 'GO'})
+        for leg in ('ws', 'wt'):
+            v = self.read(dips=leg)['verdicts']
+            self.assertEqual((v['hidden water'][0], v['empty items'][0]), ('NO-GO', 'GO'), v)
+            self.assertIn('loses frames', v['hidden water'][1])
+
+    def test_no_go_beside_a_kill_or_an_error(self):
+        self.assertEqual(self.read(late_kill='a vtable slot was taken by another part')['verdicts']['empty items'][0], 'OPEN')
+        v = self.read(error='the view is wrong')['verdicts']
+        self.assertEqual([x[0] for x in v.values()], ['OPEN', 'OPEN'])
+        self.assertIn('the view is wrong', v['hidden water'][1])
 
     def test_no_data(self):
         with tempfile.TemporaryDirectory() as d:

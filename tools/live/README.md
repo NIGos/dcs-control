@@ -25,6 +25,7 @@ The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user te
 | `test_readout_thold.py` | Its tests on synthetic lines; needs no engine: `py -3 -I test_readout_thold.py`. |
 | `readout_scope.py` | [Diag] TerrainItemsScope and the freed items of [OwnCensus], the long flight: empty items, distant trees, draw order, freed items; rules from `native/dcsqvcull/notes/scope-counters.md`, the rest fixed in its docstring before any flight. |
 | `test_readout_scope.py` | Its tests with planted faults; needs no engine: `py -3 -I test_readout_scope.py`. |
+| `test_readout_levers.py` | Tests of `readout_levers.py` on synthetic starts: lost frames, the frame cap, a KILLED line, an error of the rig: `py -3 -I test_readout_levers.py`. |
 | `test_proof_gates.py` | Negative cases of the readers in use: log missing, feature off, the reader's own defect; none may read PASS or GO (2026-12-14). |
 
 `run-reader-tests.ps1` runs every reader, fgpace and queue test.

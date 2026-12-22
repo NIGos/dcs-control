@@ -15,7 +15,10 @@ Reading (a guide, the numbers stand beside it): loop and interval ON - OFF, mean
          items without a difference. Water: that with the view still, and turning no loss above HARM ms (upper bound of the loop).
   2026-12-22, before any flight: the start has only one cycle of wt now. Without es and ws the reading is COUNTED (what the lever did with the views while the head
          turned) or NO DATA, never a time verdict; NO-GO only at a fault.
-  OPEN   anything else, with what is missing. Few pairs widen the bounds; they void nothing."""
+  OPEN   anything else, with what is missing. Few pairs widen the bounds; they void nothing.
+2026-12-22, after the hitches of round 20261222-1215 (gate below; readout_levers.py uses it too). Lost frames stand beside the gain: the share of the 2 s perf windows more than
+2 % under their block's median fps, on and off. Clearly more with the lever on (capcheck.py: 5 points and p < 0.05) is a NO-GO whatever the loop says. Is the scene without
+the lever at the headset's frame cap, the loop holds the wait: neither a GO nor a "no useful saving" from it alone, OPEN. No GO beside a KILLED line or an error of the rig."""
 import argparse
 import datetime as dt
 import glob
@@ -103,8 +106,23 @@ def es_window(ev, rn, w, s, e):
     return s, ([] if cover >= 0.5 * (e - s).total_seconds() else ['the list ran in %.0f of %.0f s' % (cover, (e - s).total_seconds())])
 
 
+def outside(arm, tm, s, e, m):
+    """rb2.dirty without DCS's own stand-stills: those belong into the count of lost frames."""
+    own = rb2.stalls_in(arm, m, e)
+    return [x for x in rb2.dirty(tm, s, e, arm, m) if x not in own]
+
+
+def gate(v, why, g, loop_only=True):
+    """(verdict, why) after lost frames and the frame cap; g holds 'lost', 'cap' and 'ft'."""
+    if g['lost']['clear']:
+        return 'NO-GO', 'loses frames: slow 2 s windows %s; %s' % (g['lost']['text'], why)
+    if not g['cap'] or not loop_only or (v == 'GO' and g['ft']['up'] is not None and g['ft']['up'] < 0):
+        return v, why
+    return ('OPEN' if v in ('GO', 'NO-GO') else v), '%s, the loop time alone decides nothing; %s' % (g['cap'], why)
+
+
 def read_leg(arm, tl, ev, mk, leg):
-    rn, rows = runs(ev), {}
+    rn, rows, blocks = runs(ev), {}, []
     tm = [(t, l) for t, l in tl if 'perf: ' in l or 'small exact2' in l]
     for k, w, s, e, m in leg_blocks(mk, leg):
         if leg == 'es':
@@ -113,6 +131,10 @@ def read_leg(arm, tl, ev, mk, leg):
             x = state(ev, WMODE, s)
             got, want = x.group(1) if x else '0', '3' if w == 'on' else '0'
             why = [] if got == want else ['SkipHiddenWater is %s, wanted %s' % (got, want)]
+        # a lever that is on without a list in use still counts for the lost frames
+        x = state(ev, LEVER, s) if leg == 'es' and w == 'on' else None
+        if (not why or (x and x.group(1) != 'off')) and not outside(arm, tm, s, e, m):
+            blocks.append((w == 'on', s, e))
         why = why + list(rb2.dirty(tm, s, e, arm, m))
         p = [x for x in cc.perf_lines(tm, s + S(2), e) if x['ft']]
         rt, _ = rb2.rt_in(tm, s, e)
@@ -135,7 +157,7 @@ def read_leg(arm, tl, ev, mk, leg):
             cpu, n = cpu + int(m.group(6)), n + int(m.group(9))
     busy = [x['busy'] for s, e in spans for x in cc.perf_lines(tm, s, e) if x['busy'] is not None]
     ons = [r for r in rows.values() if r['w'] == 'on']
-    return dict(rows=rows, pairs=pairs, rt=stats([p['rt'] for p in pairs]), ft=stats([p['ft'] for p in pairs]), cpu=cpu / n if n else None,
+    return dict(lost=cc.lost_frames(tm, blocks), cap=cc.at_cap(tm, [(s, e) for on, s, e in blocks if not on]), rows=rows, pairs=pairs, rt=stats([p['rt'] for p in pairs]), ft=stats([p['ft'] for p in pairs]), cpu=cpu / n if n else None,
                 busy=statistics.fmean(busy) if busy else None, on_runs=[r for r in rn if any(o['s'] <= r[1] <= o['e'] for o in ons)] if leg == 'es' else [])
 
 
@@ -207,30 +229,33 @@ def verdicts(r):
             w['views'], 100 * w['skipped'] / w['views'], 100 * w['guard'] / w['views'], 100 * w['stock'] / w['views'], w['switches']))}
     e = r['evidence']['es']
     own = [k for k in e['kills'] if not OUTSIDE.search(k)]
-    v, why = gain(g['es'])
+    v, why = gate(*gain(g['es']), g['es'])
     if e['bad']:
         v, why = 'NO-GO', 'identity difference: ' + e['bad'][0]
     elif own:
         v, why = 'NO-GO', 'the lever ended itself: ' + own[0]
     elif r['faults']['es']:
         v, why = 'NO-GO', 'fault: ' + r['faults']['es'][0]
-    elif v == 'NO-GO' and not e['left_out']:
+    elif v == 'NO-GO' and not e['left_out'] and not g['es']['lost']['clear']:
         v, why = 'OPEN', 'no items were left out'
     elif v == 'GO' and not e['compared']:
         v, why = 'OPEN', why + ', but no check compared left-out items'
     if e['kills'] and not own:
+        v = 'OPEN' if v == 'GO' else v
         why += '; ended from outside: ' + e['kills'][0]
     out['empty items'] = (v, why)
-    v, why = gain(g['ws'])
-    t, tw = g['wt'], gain(g['wt'])[1]
+    v, why = gate(*gain(g['ws']), g['ws'])
+    t, tw = g['wt'], gate(*gain(g['wt']), g['wt'])[1]
     faults = r['faults']['ws'] + r['faults']['wt']
     if faults:
         v, why = 'NO-GO', 'fault: ' + faults[0]
-    elif t['rt']['dn'] is not None and (t['rt']['dn'] > 0 or t['ft']['dn'] > 0):
+    elif t['lost']['clear']:
+        v, why = 'NO-GO', 'while turning: ' + tw
+    elif t['rt']['dn'] is not None and ((t['rt']['dn'] > 0 and not t['cap']) or t['ft']['dn'] > 0):
         v, why = 'NO-GO', 'costs time while turning: loop %+.2f ms' % t['rt']['mean']
-    elif v == 'GO' and (t['rt']['up'] is None or t['rt']['up'] > HARM):
+    elif v == 'GO' and (t['rt']['up'] is None or t['rt']['up'] > HARM or t['cap']):
         v, why = 'OPEN', 'still: %s; turning a loss above %.2f ms is not excluded (%s)' % (why, HARM, tw)
-    elif v == 'NO-GO' and t['rt']['up'] is not None and t['rt']['up'] < 0:
+    elif v == 'NO-GO' and not g['ws']['lost']['clear'] and t['rt']['up'] is not None and t['rt']['up'] < 0:
         v, why = 'OPEN', 'still: %s; but turning: %s' % (why, tw)
     else:
         why = 'still: %s; turning: %s' % (why, tw)
@@ -257,6 +282,8 @@ def read(arm):
         now = [n for x, n in st if x <= t]
         r['faults'][now[-1] if now and now[-1] in LEGS else 'other'].append(l[:200])
     r['verdicts'] = verdicts(r)
+    if r['error']:
+        r['verdicts'] = {k: ('OPEN', 'the rig says: %s; %s' % (r['error'], why)) if v == 'GO' else (v, why) for k, (v, why) in r['verdicts'].items()}
     return r
 
 
@@ -269,11 +296,11 @@ def markdown(r):
     if r['error']:
         o.append('- the rig says: %s' % r['error'])
     o += ['', 'ON minus OFF, ms a frame; bounds are one-sided 95 %.', '',
-          '| leg | clean pairs | loop mean (lower, upper) | interval mean (lower, upper) | CPU-limited seconds | render thread busy |', '|---|---|---|---|---|---|']
+          '| leg | clean pairs | loop mean (lower, upper) | interval mean (lower, upper) | slow 2 s windows | CPU-limited seconds | render thread busy |', '|---|---|---|---|---|---|---|']
     for k, g in r['legs'].items():
-        o.append('| %s | %d of %d | %s (%s, %s) | %s (%s, %s) | %s | %s |' % (
+        o.append('| %s | %d of %d | %s (%s, %s) | %s (%s, %s) | %s%s | %s | %s |' % (
             LEGS[k], g['rt']['n'], len(g['pairs']), f(g['rt']['mean']), f(g['rt']['dn']), f(g['rt']['up']), f(g['ft']['mean']), f(g['ft']['dn']), f(g['ft']['up']),
-            'n/a' if g['cpu'] is None else '%.0f %%' % (100 * g['cpu']), 'n/a' if g['busy'] is None else '%.0f %%' % g['busy']))
+            g['lost']['text'], '; ' + g['cap'] if g['cap'] else '', 'n/a' if g['cpu'] is None else '%.0f %%' % (100 * g['cpu']), 'n/a' if g['busy'] is None else '%.0f %%' % g['busy']))
     e = r['evidence']['es']
     o += ['', 'Empty items: %s of %s items left out a frame; %d check lines, %d with a difference, %d left-out items compared; ended: %s.' % (
         'n/a' if e['left_out'] is None else '%.0f' % e['left_out'], 'n/a' if e['items'] is None else '%.0f' % e['items'], e['checks'], len(e['bad']), e['compared'], e['kills'] or 'no')]

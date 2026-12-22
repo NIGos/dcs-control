@@ -41,6 +41,12 @@ session notes, which are not in the repository either. Flight runs live in `arti
   to change it is closed by rule, whatever it measured.
 - **Render-thread levers are judged where the render thread limits** (Germany ramp, heavy cockpit). The F-14B
   Afghanistan ramp is GPU-bound.
+- **Lost frames stand beside every gain** (2026-12-22, after round 20261222-1215: loop +0.04 ms, yet hitches at each new
+  list). Counted as the share of the 2 s perf windows more than 2 % under their own block's median fps, lever on against
+  off. At least 5 points more with the lever on, and no chance find (Fisher, one-sided, p < 0.05), is a NO-GO whatever
+  the loop says. No GO beside a KILLED line of the lever or an error of the rig. When the scene without the lever sits at
+  the headset's frame cap, the loop time alone gives neither a GO nor a NO-GO: OPEN. `readout_levers.py` and
+  `readout_nightgains.py` apply this (`capcheck.py`: `lost_frames`, `at_cap`).
 
 Notation: RT = render-thread ms per frame, FI = frame interval (ms), GPU = GPU ms. ON−OFF or B−A: negative is faster.
 CI = one-sided 95 % unless stated. DCS version by date: until 10-27 = 2.9.30; 10-28 to 11-26 = 2.9.31 (2.9.31.29434
