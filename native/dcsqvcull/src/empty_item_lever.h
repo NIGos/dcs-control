@@ -19,6 +19,7 @@
 // Ended for the session (KILLED in the log): a count other than 0 or another bucket read back, a read-back lost, a check difference while DCS's own
 // calls beside it are equal (also other slots or a moved late item at a call's end), an unseen class applied behind an item left out (cut) though all that the reading rested on still stands, a read fault, a texture request failure, StreamDedupe
 // off, a vtable slot taken by another part.
+//            A fault of the judge's thread, or of the engine's worker: contained (exit_guard.h), the lever is off for the session.
 // Not ended: a call that differs while DCS's own calls differ too (it streams textures all the time): asked again, 16 times at most, then DCS's for this list; one whose targets or
 //            commands cannot be read: the same at once. A cut because DCS unloaded the item in between: that call is DCS's for the session.
 // Not ended: a check that ran out of time (45 s, the control 15 s). It compared nothing that differed; its list goes (without one before it nothing
@@ -102,6 +103,11 @@ void Later(const Keys& k, double now) {
 // The judge: a block DCS writes is judged against the list in use before DCS's next chains list it, not at the worker's next look. The lists are freed under
 // the same lock (FreeLists), so the one it reads stays.
 std::mutex g_judgeMu;
+std::atomic<DWORD> g_judgeMuBy{0};  // who holds it: a fault skips the destructors
+struct JudgeLock {
+  JudgeLock() { g_judgeMu.lock(), g_judgeMuBy = GetCurrentThreadId(); }
+  ~JudgeLock() { g_judgeMuBy = 0, g_judgeMu.unlock(); }
+};
 HANDLE g_judgeThread = nullptr;
 std::atomic<bool> g_judgeRun{false};
 std::atomic<uint64_t> g_judgeUs{0};
@@ -113,7 +119,7 @@ DWORD WINAPI JudgeLoop(void*) {
       LARGE_INTEGER a, b, f;
       QueryPerformanceCounter(&a);
       {
-        std::lock_guard<std::mutex> lock(g_judgeMu);
+        const JudgeLock lock;
         more = false;
         for (const eilist::List* const l : {eiskip::g_list.load(), eiskip::g_cand.load()}) more = (l && eiguard::Judge(*l, 16)) || more;  // a few at a time: a new list waits for this lock
       }
@@ -123,11 +129,36 @@ DWORD WINAPI JudgeLoop(void*) {
   }
   return 0;
 }
+// On the thread that a fault ends, before its line is logged: nothing is left out from here on, whatever it had judged or not, and its locks are given back.
+void Died() {
+  eiskip::g_dead = true;
+  eiguard::LetGo();
+  if (g_judgeMuBy.load() == GetCurrentThreadId()) g_judgeMuBy = 0, g_judgeMu.unlock();
+}
+DWORD WINAPI JudgeBody(void* p) {
+  __try {
+    return JudgeLoop(p);
+  } __finally {
+    if (AbnormalTermination()) {
+      if (!eiskip::g_dead.load()) eiskip::Kill("the thread that judges DCS's new blocks died (the exception is in the log)");
+      Died();
+    }
+  }
+}
+// The engine's worker died (worker.inc OnPayloadThreadFault, on that thread): no list is made, judged or freed any more, and nobody prints the lever's lines.
+// Flags, and the locks it held; the hooks stay in and pass on, as when DCS closes.
+void WorkerDied() {
+  const bool on = g_started && !eiskip::g_dead.load();
+  Died();
+  g_judgeRun = false;
+  eiskip::Quiesce();
+  if (on) Log("empty items skip: KILLED: the engine's worker thread died");
+}
 void JudgeStart() {
   if (g_judgeThread) return;
   if (!eiguard::g_judgeEv.load()) eiguard::g_judgeEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);  // kept: a hook may still set it
   g_judgeRun = true;
-  if (eiguard::g_judgeEv.load()) g_judgeThread = CreateThread(nullptr, 0, &JudgeLoop, nullptr, 0, nullptr);
+  if (eiguard::g_judgeEv.load()) g_judgeThread = CreateThread(nullptr, 0, qvexit::Thread<JudgeBody>, nullptr, 0, nullptr);
   if (!g_judgeThread) g_judgeRun = false, Log("empty items lever: no judge thread: new blocks are judged by the worker");
 }
 void JudgeStop() {
@@ -138,7 +169,7 @@ void JudgeStop() {
   CloseHandle(g_judgeThread), g_judgeThread = nullptr;
 }
 void FreeLists() {
-  std::lock_guard<std::mutex> lock(g_judgeMu);
+  const JudgeLock lock;
   if (eiskip::g_inHook.load() == 0) eiskip::FreeRetired();  // taken out of use at a frame's start: no hook holds them now
 }
 void EndRecording() {

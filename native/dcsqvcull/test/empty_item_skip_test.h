@@ -2610,6 +2610,60 @@ void Streams() {
   eilever::JudgeStop();
   Check(by == kHalf - 2 && !eilever::g_judgeThread, "empty items lever: a thread of its own judges a new block at once");
   printf("  empty items lever: the judge took %d ms at most\n", ms + 1);
+  // a fault in it: outside the guard's lock (a block's contents), inside it (what the list in use has judged), and the worker's own under both locks
+  for (int way = 0; way < 3; ++way) {
+    const uint32_t b = 12 + static_cast<uint32_t>(way);
+    g_dead = false, g_phase = kLvRun, eiguard::g_live = eiguard::g_hooked = true, eiguard::g_brokeOff = false, g_lines.clear();
+    g_blocks.pop_back();
+    const uint64_t before = LvFrame() + LvFrame();
+    Stream(b, At(9000, 5000, 4), 2, 4), g_blocks.push_back(b);
+    eiguard::New& x = eiguard::g_new[b];
+    const auto words = x.w;
+    auto& fits = eiguard::Mine(g_list.load()->id)->fits;
+    uint8_t was[sizeof(std::vector<uint32_t>)];
+    memcpy(was, static_cast<const void*>(&fits), sizeof(was));
+    if (way == 0) x.w = std::shared_ptr<std::vector<uint32_t>>(std::shared_ptr<void>(), reinterpret_cast<std::vector<uint32_t>*>(0x10));
+    if (way == 1) {
+      const uintptr_t bad[2] = {0x10, 0x100000};
+      memcpy(static_cast<void*>(&fits), bad, sizeof(bad));
+    }
+    DWORD code = 0;
+    if (way < 2) {
+      eilever::JudgeStart();
+      WaitForSingleObject(eilever::g_judgeThread, 5000), GetExitCodeThread(eilever::g_judgeThread, &code);
+      eilever::JudgeStop();
+    } else {
+      eilever::g_started = true;
+      const HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
+        return qvexit::Run([](void*) -> DWORD {
+          __try {
+            [] {
+              const eilever::JudgeLock a;
+              const eiguard::OwnLock c;
+              RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+            }();
+          } __finally {
+            eilever::WorkerDied();  // as worker.inc OnPayloadThreadFault, on the thread that died
+          }
+          return 0;
+        }, nullptr);
+      }, nullptr, 0, nullptr);
+      WaitForSingleObject(t, 5000), GetExitCodeThread(t, &code), CloseHandle(t);
+      eilever::g_started = false;
+    }
+    memcpy(static_cast<void*>(&fits), was, sizeof(was)), x.w = words;
+    const bool guard = TryAcquireSRWLockExclusive(&eiguard::g_lock), mu = guard && eilever::g_judgeMu.try_lock();  // free, or the next frame would hang
+    if (mu) eilever::g_judgeMu.unlock();
+    if (guard) ReleaseSRWLockExclusive(&eiguard::g_lock);
+    const bool fit = b >> 5 < fits.size() && fits[b >> 5] >> (b & 31) & 1;
+    const uint64_t after = guard && mu ? LvFrame() + LvFrame() : 1;
+    const bool good = before == 2 * (kHalf - 2) && code == qvexit::kFaultExit && g_dead.load() && guard && mu && !fit && !after && (way == 2 || Say1("KILLED: the thread that judges DCS's new blocks died"));
+    Check(good, way == 0   ? "empty items lever: a fault in the judge's thread ends the lever, not DCS: its locks are free, and the block it had in hand does not fit"
+                : way == 1 ? "empty items lever: ... under the guard's lock as well"
+                           : "empty items lever: when the engine's worker dies the lever is off, and its locks are free");
+    if (!good) printf("   before %llu code %lx dead %d locks %d %d fit %d after %llu\n", eiskip::U(before), code, g_dead.load() ? 1 : 0, guard, mu, fit, eiskip::U(after));
+    if (!guard || !mu) break;
+  }
   eolive::g_countWatch = count, eolive::g_chainsLast = last;
   eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear();
   LvEnd();

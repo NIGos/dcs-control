@@ -137,6 +137,13 @@ struct Lock {
   Lock() { AcquireSRWLockExclusive(&g_lock); }
   ~Lock() { ReleaseSRWLockExclusive(&g_lock); }
 };
+// The same for the payload's own threads. A fault that ends one of them skips the destructors (exit_guard.h), and DCS's render thread takes this lock at
+// each upload: so it is known who holds it, and LetGo gives it back.
+std::atomic<DWORD> g_lockBy{0}, g_adoptBy{0};
+struct OwnLock {
+  OwnLock() { AcquireSRWLockExclusive(&g_lock), g_lockBy = GetCurrentThreadId(); }
+  ~OwnLock() { g_lockBy = 0, ReleaseSRWLockExclusive(&g_lock); }
+};
 inline ID3D11Buffer* Keep(ID3D11Buffer* b) {  // held: its address cannot come back as another buffer
   if (b) b->AddRef();
   return b;
@@ -510,7 +517,7 @@ void Clear() {  // under g_lock
 }
 std::atomic<uint64_t> g_before{0};  // blocks and tables written to under the watch that ended with the last Begin; one more when that had broken off
 void Begin(uint32_t gen) {
-  Lock lock;
+  OwnLock lock;
   ID3D11Buffer* was[kRoles];
   for (int r = 0; r < kRoles; ++r) {  // held over the gap to the first chain of the new watch
     if (!g_buf[r]) std::swap(g_buf[r], g_old[r]);
@@ -531,7 +538,7 @@ void Begin(uint32_t gen) {
 }
 void Tick() {  // worker, each second: every write is still seen
   if (!g_live.load() || InSlots()) return;
-  Lock lock;
+  OwnLock lock;
   Break("another hook is over the buffer classes' slots");
 }
 // The render thread takes another list (empty_item_skip.h LeverFrame): what was judged for the one before says nothing of it (Codex review 2026-12-21).
@@ -543,21 +550,21 @@ size_t g_adoptMark = 0;
 uint64_t g_adoptKeep = ~0ull;
 // keep: the list that is still used beside it; its judgments stay.
 void Adopted(uint64_t id, std::shared_ptr<const std::vector<uint32_t>> fits = nullptr, size_t markAt = 0, uint64_t keep = ~0ull) {
-  AcquireSRWLockExclusive(&g_adoptLock);
+  AcquireSRWLockExclusive(&g_adoptLock), g_adoptBy = GetCurrentThreadId();
   g_adoptFits = std::move(fits), g_adoptMark = markAt, g_adoptKeep = keep;
   g_listId = id;
   g_adoptReq = true;
-  ReleaseSRWLockExclusive(&g_adoptLock);
+  g_adoptBy = 0, ReleaseSRWLockExclusive(&g_adoptLock);
 }
 void TakeAdopted() {  // under the lock
   if (!g_adoptReq.load(std::memory_order_relaxed)) return;
-  AcquireSRWLockExclusive(&g_adoptLock);
+  AcquireSRWLockExclusive(&g_adoptLock), g_adoptBy = GetCurrentThreadId();
   g_adoptReq = false;
   const auto fits = std::move(g_adoptFits);
   const size_t at = g_adoptMark;
   const uint64_t id = g_listId.load(), keep = g_adoptKeep;
   g_adoptFits.reset();
-  ReleaseSRWLockExclusive(&g_adoptLock);
+  g_adoptBy = 0, ReleaseSRWLockExclusive(&g_adoptLock);
   const bool second = g_judged[0].id == keep && keep != ~0ull;
   Judged& j = g_judged[second];
   if (!second && g_judged[1].id != keep) g_judged[1] = Judged{};
@@ -569,8 +576,15 @@ void TakeAdopted() {  // under the lock
     if (const uint32_t b = g_marks[i]; b >> 5 < j.fits.size()) j.fits[b >> 5] &= ~(1u << (b & 31));
   j.fitsView = j.fits;  // its view part was made over the same blocks
 }
+// The calling thread ends by a fault. Its half-made changes are not looked at any more: the hooks only pass on, and no chain is held for good.
+void LetGo() {
+  g_hooked = false, g_live = false, g_brokeOff = true;
+  const DWORD me = GetCurrentThreadId();
+  if (g_adoptBy.load() == me) g_adoptBy = 0, ReleaseSRWLockExclusive(&g_adoptLock);
+  if (g_lockBy.load() == me) g_lockBy = 0, ReleaseSRWLockExclusive(&g_lock);
+}
 size_t MarksNow() {
-  Lock lock;
+  OwnLock lock;
   return g_marks.size();
 }
 // The blocks written to since `from`, each once, as DCS left them: for the list maker (worker). Their contents are shared, not copied. Returns where it is through.
@@ -579,7 +593,7 @@ size_t Marked(size_t from, std::unordered_map<uint32_t, New>& out) {
   constexpr size_t kPart = 128;
   const uint32_t gen = g_gen.load();
   for (size_t i = from;;) {
-    Lock lock;
+    OwnLock lock;
     if (!g_live.load() || !g_broken.empty() || g_gen.load() != gen) return from;
     for (const size_t end = (std::min)(i + kPart, g_marks.size()); i < end; ++i) {
       const auto it = g_new.find(g_marks[i]);
@@ -604,7 +618,7 @@ bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
   std::vector<Todo> todo;
   bool more;
   {
-    Lock lock;
+    OwnLock lock;
     TakeAdopted();
     Judged* const j = Mine(l.id);
     if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load() || !j) return false;
@@ -631,7 +645,7 @@ bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
     const bool lowered = !ok && l.lower && eilist::Lower(l, t.x.blk, w, n);  // the reach goes down first: whoever sees the block as fitting sees that too
     ok = ok || lowered;
     const bool view = ok && eilist::FitsView(l, t.x.blk, w, n);
-    Lock lock;
+    OwnLock lock;
     const auto it = g_new.find(t.b);
     TakeAdopted();  // one for the other list takes nothing from this one
     Judged* const j = Mine(l.id);

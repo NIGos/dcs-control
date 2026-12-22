@@ -331,6 +331,7 @@ void OnPayloadThreadFault(const void* body) {
   vbsp::g_disabled = true;  // billboard VB spread: DCS's own VB binding from the next draw on
   bbpk::LatchOff(bbpk::kOffFault);  // billboard packing: DCS's own tree draws from the next draw on
   cubeov::g_mode = 0;  // a run under way ends itself
+  eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
   // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
   // VB pin, three views, focus twin.

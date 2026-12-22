@@ -412,3 +412,7 @@ one a list; `list N was compared in no call: list M stays`; `own ... writes_seen
 
 **Tests.** `empty_item_late_test.h`; on the code before, "maps no image that the render thread would wait for" and "items are left out with the one before" fail. 384 runs of `QV_EMPTYSKIP_ONLY`, 32 at once: no failure.
 The first such series found 97 of 384 failing: the pace counted the time Windows had taken the thread away, so one call could hold the check up for hundreds of frames. Hence the bound of 16.
+
+**A fault of the judge's thread** (code review, same day) ended DCS: it was the one thread of the lever that did not run under `exit_guard.h`. Now it ends that thread only: `KILLED: the thread that judges DCS's new
+blocks died`, nothing is left out from then on, and the guard's and the judge's locks are given back (a fault skips the destructors, and DCS's render thread takes the guard's lock at each upload).
+The same when the engine's worker dies (`KILLED: the engine's worker thread died`): the lever stayed on before, while the log said all was off.
