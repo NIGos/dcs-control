@@ -558,11 +558,11 @@ public static class ConfigurationWriters
     };
 
     /// <summary>OFXR's levers without a switch (GO 2026-12-22), with frame generation only: no release offset at 2X while DCS
-    /// does not make 45 (0247), a refused frame waits up to 10 ms instead of a 190 ms stall (0256), and the flow's input:
+    /// does not make 45 (0247), a refused frame waits up to 10 ms instead of a 190 ms stall (0255 and 0256: the two keys flew and got their GO as a pair), and the flow's input:
     /// no black rim (0260, NVIDIA), the swapchain's own bytes (0261, FidelityFX). Then the pilot's
     /// <see cref="VrProfile.FrameGenTripleDepthKeep"/>.</summary>
     private static string FrameGenConstants(VrProfile p) => p.FrameGen == FrameGeneration.Off ? "" :
-        "\nrelease_offset_unfit=1\ncold_busy_wait_us=10000" + (p.FrameGen == FrameGeneration.FidelityFx ? "\nflow_input_srgb=1" : "\nflow_input_fill=1")
+        "\nrelease_offset_unfit=1\ncold_busy_wait_us=10000\nprime_busy_wait_us=10000" + (p.FrameGen == FrameGeneration.FidelityFx ? "\nflow_input_srgb=1" : "\nflow_input_fill=1")
         + (p.FrameGenTripleDepthKeep ? "\ntriple_depth_keep=1" : "");
 
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),

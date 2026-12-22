@@ -263,7 +263,7 @@ Test("Helmet symbols: migration, export, headset choices and byte-identical Off"
             Require(ini.GetValueOrDefault("ofxr.hud_helmet_pair_relative") == (choice == HelmetSymbols.Off ? null : "1"));
             if (choice != HelmetSymbols.Off) continue;
             // UTF-8 bytes from the unmodified 9c0dced3 writers, before the profile setting (and without the keys 0.8 added).
-            foreach (var added in new[] { "release_offset_unfit=1", "cold_busy_wait_us=10000", method == FrameGeneration.Nvidia ? "flow_input_fill=1" : "flow_input_srgb=1" })
+            foreach (var added in new[] { "release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", method == FrameGeneration.Nvidia ? "flow_input_fill=1" : "flow_input_srgb=1" })
             {
                 Require(text.Contains("\n" + added));
                 text = text.Replace("\n" + added, "");
@@ -10217,17 +10217,17 @@ Test("The levers of 0.8 per kind of profile: optimizations only, 2D, Quad Views,
         Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, null, "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, "1", null), key + " is live");
 
     // OFXR's: with frame generation only, by backend; one texture per slot with Foveated frame generation; the option only when on.
-    string[] Fg(VrProfile p) => Of(ConfigurationWriters.Ofxr(p.ForLaunch()), "release_offset_unfit", "cold_busy_wait_us", "flow_input_fill", "flow_input_srgb", "private_ring_textures", "triple_depth_keep");
+    string[] Fg(VrProfile p) => Of(ConfigurationWriters.Ofxr(p.ForLaunch()), "release_offset_unfit", "cold_busy_wait_us", "prime_busy_wait_us", "flow_input_fill", "flow_input_srgb", "private_ring_textures", "triple_depth_keep");
     var fg = on with { FrameGen = FrameGeneration.Nvidia };
     var foveated = fg with { QuadViews = QuadProvider.QuadViewsFoveated, FrameGenFoveated = true };
     Require(foveated.UsesFoveatedFrameGen, "the foveated fixture");
     foreach (var (name, p, want) in new (string, VrProfile, string[])[]
     {
         ("no frame generation", on with { FrameGenTripleDepthKeep = true }, []), ("2D", foveated with { Desktop = true }, []),
-        ("NVIDIA", fg, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_fill=1"]),
-        ("FidelityFX", foveated with { FrameGen = FrameGeneration.FidelityFx }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_srgb=1"]),
-        ("foveated", foveated, ["private_ring_textures=1", "release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_fill=1"]),
-        ("the 3X option", fg with { FrameGenTripleDepthKeep = true }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_fill=1", "triple_depth_keep=1"]),
+        ("NVIDIA", fg, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_fill=1"]),
+        ("FidelityFX", foveated with { FrameGen = FrameGeneration.FidelityFx }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_srgb=1"]),
+        ("foveated", foveated, ["private_ring_textures=1", "release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_fill=1"]),
+        ("the 3X option", fg with { FrameGenTripleDepthKeep = true }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_fill=1", "triple_depth_keep=1"]),
     })
         Require(Fg(p).SequenceEqual(want), name + ": " + string.Join(" ", Fg(p)));
     // Changing 2X / 3X live changes no key of these, so it never waits for them.
