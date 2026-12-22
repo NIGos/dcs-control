@@ -631,6 +631,41 @@ void MadeList() {
         "empty items list: none from two watches, other tables or a list that may go on");
   Check(m.roles == (eilist::kSubSeen | eilist::kGroundSeen) && l.roles == m.roles && bad([](auto& x) { x[1]->draws[3].count = 1, x[1]->recs[13] = 1; }) == "c: a draw its proof calls empty is not",
         "empty items list: it names the producers it knows, and none is made from a proof that is wrong in its own recording");
+  {  // round 20261222-0325: a recording nothing can be proven from is left out with its places, camera and producers, and named
+    const auto with = [&](auto set, eitems::Made& y) {
+      auto x = chains();
+      set(x);
+      return eitems::MakeList(s, x, y);
+    };
+    eitems::Made a, b, d, e, f;
+    const auto shape = [](auto& x) { x[1]->aux[0].stride = 20, x[1]->cam.factor = 3, x[1]->draws.push_back({0, 5, 20, 320}); };
+    const bool one = with(shape, a).empty() && a.used == 1 && a.cams.size() == 1 && a.cams[0].k.factor == 1 && a.places.size() == 5 && a.left == "c: a producer of a shape nobody has read (producers 20x1)";
+    const bool foreign = with([](auto& x) { x[0]->meta["foreign"] = "1"; }, b).empty() && b.used == 1 && b.left.find("a kernel nobody knows wrote into it") != std::string::npos;
+    const Block one1{{}, 0, 1};  // a listed block with an instance, which the recording has not read
+    tab("b", &one1, sizeof(one1));
+    const bool block = with([](auto& x) { x[1]->meta["t8"] = "b", x[1]->t9 = {0}, x[1]->near3.clear(); }, d).empty() && d.used == 1 && d.left.find("a block of its list was not recorded") != std::string::npos;
+    Check(one && foreign && block, "empty items list: a recording nothing can be proven from is left out, with its places and camera, and named with the reason");
+    const std::string all = with([](auto& x) { x[0]->aux[0].stride = 20, x[1]->aux[0].stride = 0; }, e);
+    Check(all.find("nothing can be proven: c: a producer of a shape nobody has read") == 0 && all.find("; c: a producer with another camera") != std::string::npos, "empty items list: none when every recording is left out; each says why");
+    Check(with([](auto& x) { x[1]->aux[0].stride = 20, x[1]->draws[3].bucket = 10; }, f) == "one place with two buckets" &&
+              with([](auto& x) { x[1]->meta["foreign"] = "1", x[1]->aux[0].cb0[48] = 3; }, f) == "the ground details' list is cut",
+          "empty items list: ... a place it had with another bucket, or its cut ground details, still end the whole list");
+    // the birds: the one type in b0, all its levels and its children
+    const auto bird = [&](int32_t type, eitems::Made& y) {
+      return with([&](auto& x) {
+        eitems::Aux z;
+        z.x = 1, z.stride = 24, z.cb0.assign(96, 0), memcpy(&z.cb0[8], &type, 4);
+        x[1]->aux.push_back(z);
+      }, y);
+    };
+    const auto proven = [](const eitems::Made& y, uint32_t b) { return std::any_of(y.places.begin(), y.places.end(), [&](const eilist::Place& p) { return p.bucket == b && p.proven; }); };
+    eitems::Made none0, zero, two2, past;
+    const bool plain = with([](auto&) {}, none0).empty() && proven(none0, 10) && proven(none0, 12) && proven(none0, 13) && !proven(none0, 11);
+    const bool b0 = bird(0, zero).empty() && zero.used == 2 && !proven(zero, 10) && proven(zero, 12) && proven(zero, 13) && zero.harmless[0];
+    const bool b2 = bird(2, two2).empty() && two2.used == 2 && proven(two2, 10) && !proven(two2, 12) && !proven(two2, 13);
+    const bool bp = bird(7, past).empty() && past.used == 1 && past.left.find("the birds' type is not in the table") != std::string::npos;
+    Check(plain && b0 && b2 && bp, "empty items list: the birds fill every level of their one type and its children, nothing else; a type past the table proves nothing");
+  }
   eitems::Made two, none;
   ch = chains(), ch[1]->layout = 0;
   const bool both = eitems::MakeList(s, ch, two).empty() && two.cams.size() == 2;
@@ -823,7 +858,12 @@ void ViewList() {
   ch = chains(), ch[1]->near3.push_back({1, 9});  // its instances are not in the recordings
   eitems::Made part;
   const std::string p = eitems::MakeList(s, ch, part, 250, nullptr, true);
-  Check(!part.view.On(), "empty items view: ... and so does a block that was not read whole");
+  // Until 2026-12-22 the whole list failed here; now that recording is left out alone (MakeList), its blocks and camera with it, and the masks are the other's.
+  const bool other = p.empty() && part.used == 1 && part.left.find("a block whose instances are not whole") != std::string::npos && part.view.On() && part.view.cams.size() == 1;
+  ch = chains();
+  for (auto& c : ch) c->near3.push_back({1, 9});
+  eitems::Made whole;
+  Check(other && !eitems::MakeList(s, ch, whole, 250, nullptr, true).empty() && !whole.view.On(), "empty items view: ... a recording with a block that was not read whole is left out of the masks too; none when all are so");
   // the way ahead: standing and slow, yes; fast, no
   ch = chains();
   eitems::Path path;

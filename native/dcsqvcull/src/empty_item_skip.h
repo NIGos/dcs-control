@@ -357,6 +357,8 @@ void Kill(const char* why) {
 // [D3D] EmptyItemSkip (empty_item_lever.h): the same hooks, run without end and fed lists the engine makes itself.
 std::atomic<bool> g_lever{false};                  // the mode, set by the worker before Start
 std::atomic<const eilist::List*> g_next{nullptr};  // a new list from the worker: taken by the render thread at a frame's start, outside any call
+std::atomic<bool> g_gaveUp{false};                 // a check ran out of time and took its list with it (the worker waits before the next one)
+std::atomic<bool> g_checkFull{false};              // the last check through had compared items left out in every round
 std::atomic<bool> g_dropReq{false};                // the list goes (mission event, the guard's end, a new recording): taken the same way
 std::atomic<bool> g_learn{false};                  // the lever records: the render thread notes the type at each place of the items it sees
 std::atomic<uint64_t> g_adopted{0};                // the id of the list in use (worker reads)
@@ -370,6 +372,15 @@ uint64_t g_leverT0 = 0;                            // the lever's log window beg
 std::atomic<int> g_leverLogSec{10};
 std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0}, c_chainsBlock{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
 inline unsigned long long U(uint64_t x) { return x; }
+// b0 of the compute pass DCS applied last, as FX Apply left it on the GPU: the effect's buffer (SConstantBuffer: +0x10 D3D's, +0x20 the bytes, +0x28 their
+// size, +0x5c flags; layout: fx_apply_count.h, verified by the resolver before the Apply hook goes in) is clean behind Apply, so its bytes are what D3D's
+// buffer holds. For the birds' producer, whose type stands there: the capture of D3D's UpdateSubresource misses some (empty_item_guard.h). Render thread
+// only. Any other Apply, a new frame, one use, a dirty or user-managed buffer: not known, and the chain is refused.
+struct CsGlobals {
+  const void* buf = nullptr;  // a key only
+  int32_t word[4] = {};
+} g_cs;
+uint64_t g_birds = 0, g_birdsBlind = 0, g_birdsKept = 0;  // of the lever's log window: such producers behind a chain still open, their type not known, the chain kept
 
 struct Acc {
   uint64_t frames = 0, loop = 0, watch = 0, items = 0, skipped = 0, why[kRefuses] = {}, reqs = 0, late = 0, other = 0, cut = 0, missed = 0, unchecked = 0, view = 0, viewOn = 0, viewOff = 0, calls = 0, judged = 0, passes = 0, charged = 0, chains[eilist::kWhys] = {};
@@ -425,6 +436,7 @@ struct Site {
   int starts = 0;            // chains before it in this frame
   uint64_t frame = ~0ull;    // the last one it was in
   int round = 0, tries = 0;  // of the check: the last one it is done for
+  uint64_t tryAt = 0;        // the lever: the frame its last try was counted in
   bool control = false;      // DCS's own call made twice was equal: without that a difference says nothing, and it is not checked
   bool compared = false;     // checked with items left out: only then may a block leave some out in it
   bool comparedView = false;  // ... and with the list's view part in use: only then may that be used in it
@@ -965,13 +977,18 @@ void SayBlock() {
       g_block, BlockOn(g_block) ? 1 : 0, U(a.frames), a.loop / ms / f, a.watch / ms / f, (a.t1 - a.t0) / ms / f, a.calls / f, a.judged / f, a.passes / f, a.items / f, a.skipped / f, a.late / f, a.other / f, U(a.cut), a.reqs / f, U(a.missed), U(a.unchecked),
       a.why[kPlace] / f, a.why[kIdle] / f, a.why[kNumber] / f, a.why[kShader] / f, a.why[kTexture] / f, a.why[kSwap] / f, a.why[kBehind] / f, chains.c_str());
 }
+bool g_roundsFull = true;    // each round so far has compared a call
+uint64_t g_madeBefore = 0;  // g_checkMade when the round began
 inline bool Open(const Site& s) { return s.round != g_roundNow && (g_checkRound < 0 || s.control); }
 // A round has asked for every call there is. True: the check is through.
 bool RoundOver() {
   g_checkCalls = 0;
   for (int i = 0; i < g_nSites; ++i) g_checkCalls += g_site[i].round == g_roundNow;
   ++g_roundNow, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
+  if (g_checkRound >= 0) g_roundsFull = g_roundsFull && g_checkMade > g_madeBefore;
+  g_madeBefore = g_checkMade;
   if (++g_checkRound < (g_leverRt ? g_checkRounds : kRounds)) return false;
+  g_checkFull = g_roundsFull && g_checkLeft && g_checkTokens;
   Say("check done phase=%d calls=%d rounds=%d made=%llu left_out=%llu", g_phase.load(), g_checkCalls, g_checkRound, U(g_checkMade), U(g_checkLeft));
   if ((!g_checkLeft || !g_checkTokens) && !g_leverRt) Kill("the check compared nothing");  // the lever: a call never compared leaves nothing out
   g_started = false;
@@ -1002,6 +1019,20 @@ bool ViewUnchecked(int ph) {
 }
 void SayRun();
 // True: the phase was changed here.
+// The check of a list ran out of time (the calls it waited for did not come, a pause, few frames): no evidence of a wrong image, and none of a right one.
+// The list goes, nothing is left out, and the worker makes another one later (empty_item_lever.h). A difference has ended the session before this is asked.
+void GiveUp(int ph, double sec) {
+  int open = 0;
+  for (int i = 0; i < g_nSites; ++i) open += Open(g_site[i]);
+  Say("check given up after %.0f s: phase=%d round=%d calls=%d still_open=%d made=%llu left_out=%llu last_refused=%s: the list goes, another one later", sec, ph, g_checkRound, g_nSites, open, U(g_checkMade), U(g_checkLeft),
+      *g_whyNot ? g_whyNot : "-");
+  Retire(g_list.exchange(nullptr)), g_adopted = 0;
+  Retire(g_next.exchange(nullptr));
+  g_chainOk = false, g_on = false, g_checkThis = false, g_started = false;
+  ForgetSites();
+  g_gaveUp = true;
+  Go(ph, kLvWait);
+}
 bool LeverFrame(int ph, uint64_t now) {
   if (g_call) return false;
   if (g_dropReq.exchange(false)) {
@@ -1058,6 +1089,8 @@ void SayRun() {
     if (a.viewOn || a.viewOff)  // a line of its own: the run line's readers take all behind "zoom by call"
       Say("view frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s", U(a.frames), U(g_adopted.load()), a.view / f, a.viewOn / f, a.viewOff / f, *g_viewNot ? g_viewNot : "-");
   }
+  if (g_birds) Say("birds producers=%llu type_not_known=%llu chains_kept=%llu", U(g_birds), U(g_birdsBlind), U(g_birdsKept));
+  g_birds = g_birdsBlind = g_birdsKept = 0;
   g_acc = Acc{};
 }
 void NewFrame(uint64_t fc) {
@@ -1074,6 +1107,7 @@ void NewFrame(uint64_t fc) {
   const uint64_t last = g_frame;
   const bool all = g_checkThis && g_ord && std::all_of(g_site, g_site + g_nSites, [&](const Site& s) { return !Open(s) || last - s.frame > kAbsent; });
   g_frame = fc;
+  g_cs.buf = nullptr;
   for (int i = 0; i < g_nSites; ++i) {
     Site& s = g_site[i];
     if (s.frame != last) continue;
@@ -1092,10 +1126,13 @@ void NewFrame(uint64_t fc) {
     return;
   }
   if (ph == kCheck || ph == kCheck2) {
-    if (!g_started.exchange(true)) g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0; });
+    if (!g_started.exchange(true)) g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, g_roundsFull = true, g_madeBefore = 0, std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0, s.tryAt = 0; });
     else if (all && RoundOver()) return;
     const double sec = static_cast<double>(now - g_checkT0) / (g_tscUs * 1e6);
-    if (sec > kCheckSec || (g_checkRound < 0 && sec > kControlSec)) return Kill("the check took too long");
+    if (sec > kCheckSec || (g_checkRound < 0 && sec > kControlSec)) {
+      if (!g_leverRt) return Kill("the check took too long");
+      return GiveUp(ph, sec);
+    }
     g_checkThis = g_ords && fc >= g_checkFrame;
     return;
   }
@@ -1151,11 +1188,38 @@ void Producer(eilist::Why why) {
   if (g_acc.chains[eilist::kOk]) --g_acc.chains[eilist::kOk];
   ++g_acc.chains[why];
 }
+void NoteCs(const uint8_t* pass) {
+  g_cs.buf = nullptr;
+  __try {
+    auto* block = Rd<const uint8_t*>(pass, 0xd8);
+    if (!block) return;
+    const uint32_t n = Rd<uint32_t>(block, 0x20);
+    auto* deps = Rd<const uint8_t*>(block, 0x28);
+    for (uint32_t i = 0; deps && i < n && i < 16; ++i, deps += 0x20) {
+      if (Rd<uint32_t>(deps, 0) || !Rd<uint32_t>(deps, 4)) continue;  // not from register 0
+      auto* const* fx = Rd<const uint8_t* const*>(deps, 8);
+      const uint8_t* cb = fx ? *fx : nullptr;
+      if (!cb || Rd<uint8_t>(cb, 0x5c) & 0x81 || Rd<uint32_t>(cb, 0x28) < 16) return;
+      auto* bytes = Rd<const uint8_t*>(cb, 0x20);
+      if (!bytes) return;
+      memcpy(g_cs.word, bytes, 16);
+      g_cs.buf = Rd<const void*>(cb, 0x10);
+      return;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_cs.buf = nullptr;
+  }
+}
 const eilist::List* ListNow() { return Live() && g_chainOk ? g_list.load() : nullptr; }
-void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb) {
+void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, ID3D11Buffer* b0) {
   InHook in;  // the list is held
   bool view = true;
-  Producer(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow(), g_viewOn ? &view : nullptr));
+  const bool known = b0 && g_cs.buf == b0;
+  const int32_t bird = g_cs.word[2];  // parseInstance__object
+  g_cs.buf = nullptr;                 // good for one dispatch: the next one has an Apply of its own
+  const bool open = g_chainOk;
+  Producer(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow(), g_viewOn ? &view : nullptr, known ? &bird : nullptr));
+  if (stride == eilist::kBirdStride && open && Live() && OnRt()) ++g_birds, g_birdsBlind += !known, g_birdsKept += g_chainOk;
   g_nFilled = 0;
   if (!view) ViewOff("another producer's objects");
 }
@@ -1220,11 +1284,18 @@ void CheckedCall(TerrFn next, void* self, int shading, void* ctx, uint32_t flags
   const uint64_t serial = g_chainSerial;
   bool done = true;
   if (!proven && g_checkRound >= 0) {  // the control needs no proof
-    done = g_passIx.load(std::memory_order_relaxed) < 0 || ++at.tries >= kTries;  // given up once in a check, it is asked once in each later round
+    // The lever: a call that is not made costs nothing, so the others are not kept waiting for it: the frame stays the check's, and one try is counted in
+    // each step of g_checkEvery frames (as long as before for the call itself; flight of 2026-12-22: 30 refused calls one after another took the 45 s).
+    if (!g_leverRt || at.tries >= kTries || !at.tryAt || g_frame - at.tryAt >= static_cast<uint64_t>(g_checkEvery.load(std::memory_order_relaxed))) ++at.tries, at.tryAt = g_frame;
+    done = g_passIx.load(std::memory_order_relaxed) < 0 || at.tries >= kTries;  // given up once in a check, it is asked once in each later round
     if (done)
       Say("check phase=%d round=%d call=%d pass=%s nth=%d shading=%d not made: the proof does not hold for this chain (%s)", g_phase.load(), g_checkRound,
           static_cast<int>(&at - g_site), PassName(), at.nth, shading, g_whyNot);
     next(self, shading, ctx, flags);
+    if (g_leverRt) {
+      if (done) at.round = g_roundNow;
+      return;
+    }
   } else if (!Check(next, self, shading, ctx, flags, at)) {
     Kill("the check could not be made: targets");
     next(self, shading, ctx, flags);
@@ -1314,6 +1385,7 @@ thold::DrawFn g_drawOrig = nullptr, g_indOrig = nullptr;
 uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t rs) {
   const uint64_t r = g_applyOrig(pass, flags, ctx, rs);
   if (!OnRt()) return r;
+  NoteCs(pass);
   if (Call* c = g_call) {
     g_acc.other += !c->inItem;
     if (c->next) Applied(*c, pass);
@@ -1403,7 +1475,7 @@ void ResetState() {  // no hook is in
   delete g_list.exchange(nullptr);
   delete g_next.exchange(nullptr);
   FreeRetired();
-  g_typeLearn.clear(), g_dropReq = false, g_learn = false, g_adopted = 0, g_readFault = false, g_chainSerial = 0, g_checkRounds = kRounds, g_checkEvery = kCheckEvery;
+  g_typeLearn.clear(), g_dropReq = false, g_gaveUp = g_checkFull = false, g_learn = false, g_adopted = 0, g_readFault = false, g_chainSerial = 0, g_checkRounds = kRounds, g_checkEvery = kCheckEvery;
   for (Back& b : g_back) {
     if (b.st) b.st->Release();
     b = Back{};
@@ -1411,6 +1483,7 @@ void ResetState() {  // no hook is in
   g_plans.clear();
   g_ordsMost = g_starts = 0;
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
+  g_cs = CsGlobals{}, g_birds = g_birdsBlind = g_birdsKept = 0;
   g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;
   g_typeAt.clear();
   g_viewWanted = false, g_viewAsked = g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;

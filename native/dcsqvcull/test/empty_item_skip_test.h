@@ -1935,6 +1935,280 @@ void View() {
   g_viewWanted = false;
   g_argsU->Release(), g_argsU = nullptr;
 }
+// [D3D] EmptyItemSkipFlight after the flight round 20261222-0325 (notes/empty-items-flight.md, "The first flight"): the birds' producer, recordings nothing
+// can be proven from, a check that runs out of time, the list for the way ahead.
+ID3D11Buffer *g_birdB[2] = {}, *g_birdCb = nullptr;  // t7 of 24 bytes, t8 of 36; b0
+ID3D11ShaderResourceView* g_birdSv[2] = {};
+alignas(16) uint8_t g_csPass[0x100], g_csBlock[0x80], g_csDeps[2][0x20], g_csFx[0x60], g_csBytes[96];
+const void* g_csFxAt = g_csFx;
+bool BirdBufs() {
+  bool ok = true;
+  for (int i = 0; i < 2; ++i) {
+    const UINT stride = i ? eilist::kBirdRoute : eilist::kBirdStride;
+    D3D11_BUFFER_DESC d{stride * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, stride};
+    ok = ok && SUCCEEDED(rig::g.dev->CreateBuffer(&d, nullptr, &g_birdB[i])) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(g_birdB[i], nullptr, &g_birdSv[i]));
+  }
+  D3D11_BUFFER_DESC d{96, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  return ok && SUCCEEDED(rig::g.dev->CreateBuffer(&d, nullptr, &g_birdCb));
+}
+void BirdFree() {
+  for (int i = 0; i < 2; ++i) {
+    if (g_birdSv[i]) g_birdSv[i]->Release();
+    if (g_birdB[i]) g_birdB[i]->Release();
+    g_birdSv[i] = nullptr, g_birdB[i] = nullptr;
+  }
+  if (g_birdCb) g_birdCb->Release();
+  g_birdCb = nullptr;
+}
+// DCS applies the birds' pass: its $Globals (b0) stand behind a second dependency from another register.
+void BirdApply(int32_t type) {
+  memset(g_csPass, 0, sizeof(g_csPass)), memset(g_csBlock, 0, sizeof(g_csBlock)), memset(g_csDeps, 0, sizeof(g_csDeps)), memset(g_csFx, 0, sizeof(g_csFx)), memset(g_csBytes, 0, sizeof(g_csBytes));
+  P(g_csPass + 0xd8, g_csBlock), U(g_csBlock + 0x20, 2), P(g_csBlock + 0x28, g_csDeps[0]);
+  U(g_csDeps[0], 10), U(g_csDeps[0] + 4, 2), U(g_csDeps[1] + 4, 1), P(g_csDeps[1] + 8, &g_csFxAt);
+  P(g_csFx + 0x10, g_birdCb), P(g_csFx + 0x20, g_csBytes), U(g_csFx + 0x28, 96);
+  memcpy(g_csBytes + 8, &type, 4);
+}
+void BirdRun() { eiskip::ApplyHook(g_csPass, 0, nullptr, 0); }
+void BirdDispatch(ID3D11ShaderResourceView* route) {
+  rig::g.ctx->CSSetConstantBuffers(0, 1, &g_birdCb);
+  Produce(eolive::kParseAux, {{3, g_sv[bObj]}, {4, g_sv[bLod]}, {7, g_birdSv[0]}, {8, route}}, 1);
+}
+void Birds() {
+  const struct {
+    const char* what;
+    std::function<void()> mid;
+    bool kept;
+  } cases[] = {
+      {"of a harmless type, the chain is used", [] { BirdApply(4), BirdRun(), BirdDispatch(g_birdSv[1]); }, true},
+      {"two of them, each with its Apply, the same", [] { BirdApply(4), BirdRun(), BirdDispatch(g_birdSv[1]), BirdApply(5), BirdRun(), BirdDispatch(g_birdSv[1]); }, true},
+      {"of a type that fills a place called empty: DCS's", [] { BirdApply(50), BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"the second of such a type: DCS's", [] { BirdApply(4), BirdRun(), BirdDispatch(g_birdSv[1]), BirdApply(50), BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"no type: DCS's", [] { BirdApply(-1), BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"a type past the table: DCS's", [] { BirdApply(4000), BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"without an Apply seen: DCS's", [] { BirdDispatch(g_birdSv[1]); }, false},
+      {"a second dispatch on one Apply: DCS's", [] { BirdApply(4), BirdRun(), BirdDispatch(g_birdSv[1]), BirdDispatch(g_birdSv[1]); }, false},
+      {"another Apply before the dispatch: DCS's", [] { BirdApply(4), BirdRun(), eiskip::ApplyHook(g_passOther, 0, nullptr, 0), BirdDispatch(g_birdSv[1]); }, false},
+      {"constants still to be uploaded: DCS's", [] { BirdApply(4), g_csFx[0x5c] = 1, BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"constants DCS does not manage: DCS's", [] { BirdApply(4), g_csFx[0x5c] = 0x80, BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"another buffer bound than the one applied: DCS's", [] { BirdApply(4), P(g_csFx + 0x10, g_b[bCb10]), BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"a pass that cannot be read: DCS's", [] { BirdApply(4), P(g_csPass + 0xd8, reinterpret_cast<void*>(16)), BirdRun(), BirdDispatch(g_birdSv[1]); }, false},
+      {"24 bytes with another t8: a shape nobody has read, DCS's", [] { BirdApply(4), BirdRun(), BirdDispatch(g_sv[bBlk]); }, false},
+  };
+  for (const auto& c : cases) {
+    Build();
+    g_mid = c.mid;
+    const uint64_t left = OnFrame1();
+    Check(left == (c.kept ? static_cast<uint64_t>(kN / 2) : 0) && !g_dead.load(), (std::string("empty items guard: birds ") + c.what).c_str());
+  }
+  // the Apply of the frame before says nothing of this frame's dispatch
+  Build();
+  g_mid = {};
+  OnFrame1();
+  BirdApply(4), BirdRun();
+  g_mid = [] { BirdDispatch(g_birdSv[1]); };
+  Check(!OnFrame1() && !g_dead.load(), "empty items guard: birds with the Apply of an earlier frame: DCS's");
+  g_mid = {};
+}
+// Recordings as the oracle makes them, of the items of this file: the types at even items stand in the ground details' list, so every level of an odd item
+// is proven, as in File(). Chain 1 has another zoom, and a producer of a shape nobody has read.
+std::unique_ptr<eolive::LeverRec> Recorded(bool second, bool first = true) {
+  auto rec = std::make_unique<eolive::LeverRec>();
+  std::vector<eoracle::Obj> ob(100);
+  std::vector<eoracle::Lod> ls(100);
+  for (int i = 0; i < 100; ++i) ob[i] = {}, ls[i] = {}, ob[i].lodCount = 1, ob[i].lodStart = i, ob[i].lightIndex = -1, ls[i].mask = -1, ls[i].iFragment = 1000 + i;
+  std::vector<eoracle::Block> bl(64);
+  for (int b : {3, 7, 32}) bl[b].count = 1;  // one instance of type 0, an even item's
+  const eoracle::SubObj none{};
+  auto tab = [&](const char* n, const void* p, size_t b) { rec->s.tab[n].assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + b); };
+  tab("3", ob.data(), 6400), tab("4", ls.data(), 4800), tab("8", bl.data(), 1280), tab("5", &none, sizeof(none));
+  rec->s.pool[1].assign(8, 0);
+  rec->watch = kGen;
+  for (int k = 0; k < 2; ++k) {
+    if (!(k ? second : first)) continue;
+    auto c = std::make_unique<eitems::Chain>();
+    c->name = "c" + std::to_string(k), c->chain = k, c->layout = 1;
+    eilist::CamKey key = Key();
+    if (k) key.factor = 4;
+    memcpy(c->cam.origin, key.origin, 12), memcpy(c->cam.lodZero, key.lodZero, 12), c->cam.rtLights = key.rtLights, c->cam.factor = key.factor, c->cam.ortho = key.ortho, c->cam.orthoDist = key.orthoDist;
+    c->meta = {{"t3", "3"}, {"t4", "4"}, {"t8", "8"}, {"sub", "5"}, {"foreign", "0"}, {"watch", std::to_string(kGen)}};
+    for (uint32_t b : {3u, 7u, 32u}) c->near3.push_back({b, 1});
+    c->t9 = {3, 7, 32};
+    eitems::Aux a;
+    a.x = 1, a.stride = 32, a.cb0.assign(64, 0), a.list.assign(kN * 32, 0), a.cb0[48] = kN;
+    for (int i = 0, n = 0; i < kN; i += 2)
+      for (int l = 0; l < 2; ++l) a.list[n++ * 32 + 24] = static_cast<uint8_t>(i * 2 + l);
+    c->aux.push_back(a);
+    if (k) a.stride = 20, a.x = 2, c->aux.push_back(a);
+    for (int i = 0; i < kN; ++i)
+      for (int l = 0; l < 2; ++l) c->draws.push_back({0, 0, static_cast<uint32_t>(1000 + i * 2 + l), Place(i, l) * 4});
+    rec->ch.push_back(std::move(c));
+  }
+  return rec;
+}
+eilist::CamKey OtherZoom() {
+  eilist::CamKey k = Key();
+  k.factor = 4;
+  return k;
+}
+void LearnTypes() {
+  g_learn = true, LvFrame(), g_learn = false;
+}
+void Unprovable() {
+  LvBuild();
+  UpObjs({0});  // an even item's type
+  LearnTypes();
+  auto rec = Recorded(true);
+  eitems::Made m;
+  auto l = std::make_unique<eilist::List>();
+  const std::string why = eitems::MakeList(rec->s, rec->ch, m, 250);
+  const bool made = why.empty() && !eitems::ListOf(m, *l);
+  if (!made) printf("   %s\n", why.c_str());
+  Check(made && m.used == 1 && l->cams.size() == 1 && l->proven == kN && m.left.find("c1: a producer of a shape nobody has read (producers 32x1 20x2)") == 0,
+        "empty items lever: a recording nothing can be proven from is left out and named, the list stands on the others");
+  if (!made) return LvEnd();
+  l->id = 60, g_next = l.release();
+  LvFrame(), Checked(), g_phase = kLvRun;
+  const uint64_t kept = LvFrame();
+  SetCam(OtherZoom());
+  const uint64_t out = LvFrame();
+  const bool zoom = !strcmp(g_whyNot, "zoom") && g_calls.size() == kN;
+  SetCam(Key());
+  g_mid = [] { Aux1(g_sv[bOther], 2); };
+  const uint64_t shape = LvFrame();
+  const bool all = g_calls.size() == kN;
+  g_mid = {};
+  const uint64_t back = LvFrame();
+  Check(kept == kN / 2 && !out && zoom && !shape && all && back == kN / 2 && !g_dead.load(),
+        "empty items lever: ... nothing is left out in its chain, nor in one of a camera the list knows with the producer the proof could not read");
+  if (kept != kN / 2 || out || shape || back != kN / 2) printf("   %llu %llu %llu %llu (%s)\n", eiskip::U(kept), eiskip::U(out), eiskip::U(shape), eiskip::U(back), g_whyNot);
+  LvEnd();
+}
+void OutOfTime() {
+  auto start = [](int phase) {
+    LvBuild();
+    g_perCall = kN / 2;
+    UpObjs({3, 49});
+    LearnTypes();
+    g_next = NewList(70);
+    LvFrame();
+    Unchecked();
+    g_phase = phase, g_started = false;
+  };
+  auto run = [](int most, bool twice = true) {
+    int n = 0;
+    for (; n < most && (g_phase.load() == kCheck || g_phase.load() == kCheck2) && !g_dead.load(); ++n) {
+      const float zero[4] = {};
+      rig::g.ctx->ClearRenderTargetView(rig::g.rtv[0], zero);
+      NextFrame(), Chain(), Terr();
+      if (twice) Chain(), Terr();
+    }
+    return n;
+  };
+  for (const bool control : {true, false}) {
+    start(kCheck);
+    run(control ? 5 : 60);
+    const bool at = control == (g_checkRound < 0);
+    g_next = NewList(71);
+    g_checkT0 = __rdtsc() - static_cast<uint64_t>((control ? 16 : 46) * g_tscUs * 1e6);
+    g_calls.clear(), NextFrame(), Chain(), Terr();
+    const uint64_t left = LvFrame() + LvFrame();
+    Check(at && !g_dead.load() && !Say1("KILLED") && Say1("check given up after") && !g_list.load() && !g_next.load() && g_phase.load() == kLvWait && !left && g_gaveUp.exchange(false) &&
+              std::none_of(g_site, g_site + g_nSites, [](const Site& s) { return s.compared; }),
+          control ? "empty items lever: a control that runs out of time takes the list, not the lever, and nothing is left out"
+                  : "empty items lever: a check that runs out of time takes the list, not the lever, and nothing is left out");
+  }
+  // a difference is still the end, whatever the clock says
+  start(kCheck);
+  run(40);
+  g_inst[1] = true;  // an item the list calls empty draws a pixel
+  run(100);
+  Check(g_dead.load() && Say1("KILLED: the check: another image") && !Say1("given up"), "empty items lever: a difference in the check still ends it for the session");
+  if (!g_dead.load() || !Say1("another image")) printf("   phase %d, round %d, dead %d, %s\n", g_phase.load(), g_checkRound, g_dead.load() ? 1 : 0, g_lines.empty() ? "" : g_lines.back().c_str());
+  g_inst[1] = false;
+  // round 20261222-0325: every chain refused. The calls are asked side by side, not one after the other, and the check is through without a comparison.
+  const int pass = g_passIx.exchange(0);
+  start(kCheck);
+  g_perCall = kN / 4;
+  g_blocks.push_back(50);
+  int frames = 0;
+  for (; frames < 900 && g_phase.load() == kCheck && !g_dead.load(); ++frames) {
+    NextFrame();
+    for (int i = 0; i < 12; ++i) Chain(), Terr();
+  }
+  int compared = 0, sites = g_nSites;
+  for (int i = 0; i < g_nSites; ++i) compared += g_site[i].compared;
+  const bool through = g_phase.load() == kLvToRun && !g_dead.load() && !g_checkFull.load();
+  Checked();
+  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = false;
+  g_phase = kLvRun;
+  const uint64_t left = LvFrame();
+  Check(through && sites == 12 && !compared && frames < 30 + 12 * 7 + 10 * 7 + 60 && !left,
+        "empty items lever: refused calls are waited for side by side; a check that compared nothing leaves nothing out and is no first check");
+  if (!through || frames >= 244) printf("   %d frames, phase %d, sites %d, compared %d\n", frames, g_phase.load(), sites, compared);
+  g_passIx = pass;
+  // one that compared in every round is
+  start(kCheck);
+  run(400);
+  Check(g_phase.load() == kLvToRun && g_checkFull.load() && !g_dead.load(), "empty items lever: a check that compared calls in all four rounds is a first check");
+  LvEnd();
+}
+void WayAhead() {
+  LvBuild();
+  UpObjs({0});
+  LearnTypes();
+  eilever::Keys k;
+  k.on = k.flight = true;
+  const auto at = [](double t, double x) {
+    eilever::Pos p{t, {}};
+    for (int i = 0; i < 3; ++i) p.p[i] = static_cast<double>(Key().origin[i]) + Key().lodZero[i];
+    p.p[0] += x;
+    return p;
+  };
+  const uint32_t count = eolive::g_countWatch;
+  eolive::g_countWatch = 0;  // as when the recordings have ended
+  eilever::g_mem = Recorded(true);
+  eilever::g_pos.clear();
+  const bool early = eilever::Along(k, 100);
+  const bool soon = !early && !g_next.load() && eilever::g_mem && eilever::PathDue(nullptr, 101);
+  eilever::g_pos = {at(100, -250), at(101, 0)};
+  const bool made = eilever::Along(k, 101);
+  const eilist::List* l = g_next.load();
+  Check(soon && made && l && l->gen == kGen && l->cams.size() == 1 && l->cams[0].path[0] == 3750 && l->cams[0].slack == eilist::kOriginSlack && l->proven == kN,
+        "empty items lever: in flight the first list is for the way ahead, once the speed is known, without the recording nothing is proven from");
+  LvFrame(), Checked(), g_phase = kLvRun;
+  eilist::CamKey later = Key();
+  later.origin[0] += 1984, later.lodZero[0] += 500;  // 10 s on, DCS has moved the origin
+  const uint64_t here = LvFrame();
+  SetCam(later);
+  const uint64_t there = LvFrame();
+  later.factor = 4, SetCam(later);
+  const uint64_t zoom = LvFrame();
+  SetCam(Key());
+  Check(here == kN / 2 && there == kN / 2 && !zoom && !g_dead.load(), "empty items lever: ... it holds there under the origin of then, and its chain without a proof stays DCS's");
+  if (here != kN / 2 || there != kN / 2) printf("   %llu %llu %llu (%s)\n", eiskip::U(here), eiskip::U(there), eiskip::U(zoom), g_whyNot);
+  g_dropReq = true, LvFrame();
+  FreeRetired();
+  // recordings of another watch, and such that prove nothing at all: no list, they go, and others are made soon
+  Chain();
+  eilever::g_mem = Recorded(true), eilever::g_mem->watch = kGen + 2;
+  eilever::g_backoff = eilever::kFlightBackoff;
+  const bool other = !eilever::Along(k, 200) && !eilever::g_mem && !g_next.load() && eilever::g_nextRecAt == 210;
+  eilever::g_mem = Recorded(true, false);
+  const bool none = !eilever::Along(k, 300) && !eilever::g_mem && !g_next.load() && eilever::g_nextRecAt == 320;
+  for (int i = 0; i < 6; ++i) eilever::Later(k, 400);
+  Check(other && none && eilever::g_nextRecAt == 460, "empty items lever: ... recordings without a list go, and new ones are made after 10 s, at most 60 s, not after 5 minutes");
+  eolive::g_countWatch = count;
+  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear();
+  LvEnd();
+}
+void FlightRound() {
+  const bool ok = BirdBufs();
+  Check(ok, "empty items guard: the birds' buffers for the test");
+  if (ok) Birds();
+  Unprovable(), OutOfTime(), WayAhead();
+  BirdFree();
+}
+
 void Ride();  // terrain_hold_ride_test.h
 void Run() {
   ListTest();
@@ -1962,7 +2236,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), View(), Ride();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), View(), Ride();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();

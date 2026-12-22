@@ -22,6 +22,7 @@ namespace eilist {
 
 constexpr uint32_t kMagic = 0x4B534945, kVersion = 5, kHead = 8;
 constexpr uint32_t kSubSeen = 1, kGroundSeen = 2;  // the recordings had such a producer, so its tables are in the proof
+constexpr uint32_t kBirdStride = 24, kBirdRoute = 36;  // the birds' producer by its t7 and t8 (empty_item_proof.h FromAux; notes/empty-items-flight.md)
 constexpr uint32_t kMaxPlaces = 1u << 20, kMaxCams = 256, kMaxBlockWords = 1u << 16, kMaxTypes = 1u << 24;
 constexpr uint32_t kMaxTabWords = 16u << 20;
 constexpr float kOriginSlack = 20000;  // a list along a path (version 5, empty_item_proof.h Path): the frame's origin within 20 km of the list's on each axis
