@@ -365,10 +365,11 @@ inline void Stats3(std::vector<uint32_t> v, uint32_t* mn, uint32_t* med, uint32_
 
 // The status line DCS Control's Engine page reads ("asub grid status: ..."; EngineOptimizations.StatusParts). Pure
 // (the tests' reference): on as applied, the fault / FAIL latch and why.
-inline const char* StatusText(bool on, bool disabled, bool verifyFailed) {
+inline const char* StatusText(bool on, bool disabled, bool verifyFailed, bool known = true) {
   if (verifyFailed) return "off (safety: an exactness check differed from DCS's own grid; DCS's own grid from now on)";
   if (disabled) return "off (safety: a fault in its hooks; DCS's own grid from now on)";
   if (!on) return "disabled";
+  if (!known) return "waiting (DCS's shader not identified yet; DCS's own grid until then)";
   return "on";
 }
 
@@ -1301,11 +1302,16 @@ void IdentTick() {
       Log("asub grid: DCS's shader %p is addsubobjects: %d of %d synthetic cases with the stock integer facts, live grid "
           "(our arguments kernel + DispatchIndirect) equal to the stock grid as sets, on DCS's device",
           static_cast<void*>(j->cand.cs), kFpN, kFpN);
+    } else if (st != 3 && st != -1) {  // DCS drew nothing for so long (a loading step), or the key was off: no verdict
+      static int said = 0;
+      if (said++ < 3) Log("asub grid: candidate %p: not run in 20 s: tested again", static_cast<void*>(j->cand.cs));
+      std::lock_guard<std::mutex> lock(g_candMu);
+      g_cands.push_back(j->cand);  // with its reference
     } else {
       g_rejected.fetch_add(1);
       if (g_rejected.load() <= 10)
         Log("asub grid: candidate %p rejected (%s)", static_cast<void*>(j->cand.cs),
-            st == 3 ? why.c_str() : st == -1 ? "read back failed" : "not run in 20 s");
+            st == 3 ? why.c_str() : "read back failed");
       j->cand.cs->Release();
     }
     j->cand.cs = nullptr;
@@ -1924,7 +1930,7 @@ void Configure(int on, int timing, int verifySec, int logSec, int block) {
   if (g_disabled.load()) on = 0, timing = 0;
   if (!on && !timing) verifySec = 0;
   const bool wanted = on || timing;
-  g_status.Set(StatusText(on != 0, g_disabled.load(), g_verifyLatched.load()));
+  g_status.Set(StatusText(on != 0, g_disabled.load(), g_verifyLatched.load(), g_nObj.load() > 0));
   // drift: the kill switch turned g_on off directly (engine.inc SetEngineOff) and back on within one worker tick: the
   // keys as applied did not change, the live flag did; written again (REVIEW_R1 #11).
   const bool drift = g_w.configured && g_on.load() != (g_w.on != 0);
