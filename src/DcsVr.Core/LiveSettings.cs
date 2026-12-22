@@ -68,7 +68,7 @@ public static class LiveSettings
         E("engineTaskQueueClock"), E("boostPrefetch"), E("engineShadowRecorder"), E("engineShadowInstancing"), E("engineCostWeights"),
         E("enginePartitionBoost"), E("engineTextureDedupe"), E("engineEffectBufferSkip"), E("enginePlainCounter"), E("engineFrameHeap"),
         E("engineStateFilter"), E("engineBeeps"), E("engineTimerRefreshUs"), E("engineDevPayloadPath"), E("engineDevIniPath"), E("engineToggleKey"),
-        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineBillboardPack"), E("engineTreeCull"), E("engineEmptyItemSkip"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
+        E("engineDiagnosticHooks"), E("engineFastShaderPaths"), E("engineBillboardSpread"), E("engineBillboardPack"), E("engineTreeCull"), E("engineEmptyItemSkip"), E("engineComputeCull"), E("engineAsubGpuGrid"), E("engineWaterSkip"), E("engineIdleEffectSkip"),
         // R122 per-view DLSS presets: the module takes another letter at its next tick, and DCS's next mission load creates
         // its DLSS with it (DCS never recreates DLSS in a mission). Turning the preset on or off also changes the pupil shift
         // layer's [DlssPreset] (read at instance creation), and the focus preset also Cheeky's CenterPreset: those wait.
@@ -360,7 +360,8 @@ public static class LiveSettings
 
     /// <summary>The live settings for the applied profile: their components were installed with it (so they run in a DCS
     /// started from it) and reload their files, engine parts only with Engine Optimizations on, the image effects only in
-    /// VR. Diagnostic hooks only while the applied profile has them off (turning them off waits for the next launch).</summary>
+    /// VR. Diagnostic hooks only while the applied profile has them off (turning them off waits for the next launch), Leave
+    /// out tiny terrain triangles only while it has them on (turning it on waits).</summary>
     public static IReadOnlyList<string> AvailableFields(VrProfile? applied, TransactionJournal? journal)
     {
         if (applied is null || journal is null) return [];
@@ -384,7 +385,8 @@ public static class LiveSettings
         {
             Kind.Audio => audio && (f.Name != "binauralAudio" || !launch.UsesCpuOptSoundCull)
                 && (cockpitSpace || !CockpitSpaceFields.Contains(f.Name)),
-            Kind.Engine => launch.EngineOptimizations && (f.Name != "engineDiagnosticHooks" || Current(journal) && !launch.EngineDiagnosticHooks),
+            Kind.Engine => launch.EngineOptimizations && (f.Name != "engineDiagnosticHooks" || Current(journal) && !launch.EngineDiagnosticHooks)
+                && (f.Name != "engineComputeCull" || launch.UsesComputeCull),
             // The DLSS page: with Engine Optimizations as before, without them only with a payload that ticks the DLSS parts
             // in its Perception-only mode (0.7.4); in VR or on a monitor.
             Kind.Dlss => (launch.EngineOptimizations || DlssOutsideEngineInstalled(journal)) && (dlssFixes || !DlssFixFields.Contains(f.Name)),
@@ -444,8 +446,13 @@ public static class LiveSettings
         // the cull within a second (diag.inc TreeTick); off puts DCS's lists back at the next draw.
         "D3D.TreeCull",
         // [D3D] EmptyItemSkip (Leave out empty terrain items): the module's worker starts it or takes its hooks out within a
-        // second (empty_item_lever.h); on, it records for a few seconds before it leaves anything out.
-        "D3D.EmptyItemSkip",
+        // second (empty_item_lever.h); on, it records for a few seconds before it leaves anything out. Its two modes with it.
+        "D3D.EmptyItemSkip", "D3D.EmptyItemSkipView", "D3D.EmptyItemSkipFlight",
+        // [D3D] PayloadLean (written with Multi-threaded G-buffer) and CubeOverlap (with Faster terrain and shader paths):
+        // the worker takes both within a second.
+        "D3D.PayloadLean", "D3D.CubeOverlap",
+        // [D3D] ComputeCull (Leave out tiny terrain triangles): off within a second; on only when DCS started with it (IsLiveKey).
+        "D3D.ComputeCull",
         // [ChainFast] AsubGpuGrid (Faster object culling): applied by the worker within a second; off puts DCS's own grid
         // back at the next dispatch; on identifies the kernel at its next dispatches if it was not yet.
         "ChainFast.AsubGpuGrid",
@@ -562,6 +569,8 @@ public static class LiveSettings
         if (engine && key.Equals("General.Diagnostics", StringComparison.OrdinalIgnoreCase)) return current && value == "1";
         var section = key.Contains('.') ? key[..key.IndexOf('.')] : "";
         if (!keys.Contains(key) && !keys.Contains(section + ".*")) return false;
+        // The module must see DCS make its terrain shaders (compute_cull_lever.h RecordShaders), so it needs the key when DCS starts.
+        if (engine && key.Equals("D3D.ComputeCull", StringComparison.OrdinalIgnoreCase)) return value is null or "0" || atStart == value;
         // Before R144 the allocator was installed only when DCS started: off worked live, on only when DCS started with it on.
         if (engine && !current && key.Equals("Model.AllocSlabs", StringComparison.OrdinalIgnoreCase)) return value is null or "0" || atStart == "1";
         return true;

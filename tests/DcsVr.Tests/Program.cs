@@ -262,7 +262,12 @@ Test("Helmet symbols: migration, export, headset choices and byte-identical Off"
             Require(ini.GetValueOrDefault("ofxr.hud_helmet_whole") == (choice == HelmetSymbols.Off ? null : choice == HelmetSymbols.Best ? "1" : "0"));
             Require(ini.GetValueOrDefault("ofxr.hud_helmet_pair_relative") == (choice == HelmetSymbols.Off ? null : "1"));
             if (choice != HelmetSymbols.Off) continue;
-            // UTF-8 bytes from the unmodified 9c0dced3 writers, before the profile setting.
+            // UTF-8 bytes from the unmodified 9c0dced3 writers, before the profile setting (and without the keys 0.8 added).
+            foreach (var added in new[] { "release_offset_unfit=1", "cold_busy_wait_us=10000", method == FrameGeneration.Nvidia ? "flow_input_fill=1" : "flow_input_srgb=1" })
+            {
+                Require(text.Contains("\n" + added));
+                text = text.Replace("\n" + added, "");
+            }
             Require(Hash(text) == (method == FrameGeneration.Nvidia
                 ? "710FBA9518556B29C3486D95BAC36D5E78E9941CF56222F9D2C6D5B929E23AAB"
                 : "42238739A53B5A05C36820EA50BCC2439207F2F633C6252983D1FCBF01108C3D"));
@@ -384,6 +389,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
         "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols",
+        "engineTreeCull", "engineEmptyItemSkip", "engineComputeCull", "frameGenTripleDepthKeep", // new in 0.8: 0.7.8 refuses them too
         "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
         "frameGenModeKey", "layersOffForDcs"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
     var strict070 = new System.Text.Json.JsonSerializerOptions
@@ -1711,7 +1717,7 @@ Test("Foveated Super Resolution profiles saved by 0.7.4 load Cheeky's periphery 
     // A real 0.7.4 preset (fixtures/profiles-0.7.4, written by that tag's DcsVr.Core) switched to stereo Foveated Super
     // Resolution: it has no key of its own, so it loads the new defaults; Quad Views' value stays as it was for Quad Views.
     var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/profiles-0.7.4/presets/Daily.json")))!.AsObject();
-    node["foveatedDlss"] = true; node["quadViews"] = "None";
+    node["foveatedDlss"] = true; node["quadViews"] = "None"; node["engineWaterSkip"] = true; // 0.8's own update has nothing to do here
     var loaded = JsonData.Deserialize<VrProfile>(node.ToJsonString());
     Require(loaded.UsesFoveatedDlss && loaded.PeripheralScale == .19 && loaded.FoveatedDlssPeripheralScale == .75 && loaded.FoveatedDlssCenterPreset == 0 && loaded.FoveatedDlssPeripheryPreset == 5, "loaded defaults");
     var ini = ConfigurationWriters.Cheeky(loaded);
@@ -4905,7 +4911,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
         ("Perception", "CockpitTrueIpdOwnshipOneRead"), ("D3D", "EarlyShaders"), ("D3D", "PassInfoCache"), ("Color", "CheckBoundCache"), ("Log", "Census"),
         ("Perception", "SymbologyHelmetOnly"), ("D3D", "BillboardPrefilterCache"),
         // Packed distant trees by limiter (GO 2026-12-14, module defaults 0).
-        ("D3D", "BillboardPinAtCreation"), ("D3D", "TreesByLimit") };
+        ("D3D", "BillboardPinAtCreation"), ("D3D", "TreesByLimit"),
+        // On by default since 0.8 (GO 2026-12-22, module defaults 0).
+        ("D3D", "EmptyItemSkip"), ("D3D", "EmptyItemSkipView"), ("D3D", "EmptyItemSkipFlight"), ("D3D", "PayloadLean"), ("D3D", "CubeOverlap"), ("Water", "SkipHiddenWater") };
     // Constants whose module default changed on purpose after the trim (old template value, default now): [Model]
     // GBufferRecorderCockpit 0 -> 1 (2026-12-03, GROUND #1: cockpit G-buffer draws recorded, verified exact live).
     // Overhead audit 2026-12-08: [Log] StatsIntervalSec 2 -> 10 and DumpViews 1 -> 0 (the stats line every 10 s; no view dump formatted on the render thread).
@@ -6224,21 +6232,21 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.WaterSkipOn]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
             var path = Path.Combine(state, file); var inDraft = file == "draft.json";
             var old = before[file]; var now = Load(path, inDraft);
             var oldNode = System.Text.Json.Nodes.JsonNode.Parse(old.Text)!.AsObject(); var oldProfile = inDraft ? oldNode["profile"]!.AsObject() : oldNode;
-            // What the pilot decided: Skip unused effects off goes on, both eyes in parallel goes off; auto exposure as written.
-            var expected = old.Profile with { EngineIdleEffectSkip = true, FrameGenParallelEyes = false };
-            Require(ControlService.SameDraft(now, expected) && now.DlssAutoExposure == old.Profile.DlssAutoExposure, $"{version} {file}: only the two settings changed");
+            // What the pilot decided: Skip unused effects off goes on, both eyes in parallel goes off; auto exposure as written. 0.8: Skip hidden water on.
+            var expected = old.Profile with { EngineIdleEffectSkip = true, FrameGenParallelEyes = false, EngineWaterSkip = true };
+            Require(ControlService.SameDraft(now, expected) && now.DlssAutoExposure == old.Profile.DlssAutoExposure, $"{version} {file}: only the three settings changed");
             // The earlier version still reads it: the same keys in the same order, every other value as written.
             var nowNode = Node(path, inDraft);
             Require(nowNode.Select(p => p.Key).SequenceEqual(oldProfile.Select(p => p.Key)), $"{version} {file}: the same keys as {version} wrote");
             foreach (var (key, value) in oldProfile)
-                if (key is not ("engineIdleEffectSkip" or "frameGenParallelEyes"))
+                if (key is not ("engineIdleEffectSkip" or "frameGenParallelEyes" or "engineWaterSkip"))
                     Require(System.Text.Json.Nodes.JsonNode.DeepEquals(value, nowNode[key]), $"{version} {file}: {key} unchanged");
             if (inDraft)
             {
@@ -6249,7 +6257,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var daily = Load(Path.Combine(state, "presets", "Daily.json"), false);
         Require(daily.EngineIdleEffectSkip && daily.UsesIdleEffectSkip && daily.UsesDlssAutoExposure == is074 && daily.DlssImprovements == is074, version + ": the everyday preset: Skip unused effects runs, DLSS improvements and its auto exposure as they were");
         Require(Load(Path.Combine(state, "presets", "Defaults.json"), false).EngineIdleEffectSkip, version + ": the defaults preset: Skip unused effects on");
-        Require(File.ReadAllText(Path.Combine(state, "presets", "Skip on.json")) == before[Path.Combine("presets", "Skip on.json")].Text, version + ": Skip unused effects turned on by hand: untouched");
+        Require(ControlService.SameDraft(Load(Path.Combine(state, "presets", "Skip on.json"), false), before[Path.Combine("presets", "Skip on.json")].Profile with { EngineWaterSkip = true }), version + ": Skip unused effects turned on by hand: only 0.8's update");
         if (is074)
         {
             var switchOff = Load(Path.Combine(state, "presets", "Switch off.json"), false);
@@ -6267,8 +6275,8 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         // The applied profile as the editor shows it: with this start's updates; the migrated draft differs only by them.
         var applied = JsonData.Deserialize<VrProfile>(appliedText);
         var migratedApplied = ProfileMigrations.Applied(appliedText, ran)!;
-        Require(migratedApplied is not null && ControlService.SameDraft(migratedApplied, applied with { EngineIdleEffectSkip = true }) && migratedApplied.DlssAutoExposure == applied.DlssAutoExposure, version + ": the applied profile with the updates");
-        const string status = "Skip unused effects is now on; Launch DCS applies it.";
+        Require(migratedApplied is not null && ControlService.SameDraft(migratedApplied, applied with { EngineIdleEffectSkip = true, EngineWaterSkip = true }) && migratedApplied.DlssAutoExposure == applied.DlssAutoExposure, version + ": the applied profile with the updates");
+        const string status = "Skip unused effects is now on; Skip hidden water is now on; Launch DCS applies them.";
         var savedDraft = new DraftStore(state).Load();
         Require(StartProfile.Choose(applied, savedDraft!.Dcs, savedDraft.Options, savedDraft, migratedApplied) is { SaveDraft: false } withDraft && withDraft.Status == status, version + ": the migrated draft: what changed, not \"differs\": " + StartProfile.Choose(applied, savedDraft.Dcs, savedDraft.Options, savedDraft, migratedApplied)!.Status);
         Require(StartProfile.Choose(applied, savedDraft.Dcs, savedDraft.Options, null, migratedApplied) is { SaveDraft: true } noDraft && noDraft.Profile == migratedApplied && noDraft.Status == status, version + ": without a draft: the updated applied profile, kept as the draft");
@@ -6290,7 +6298,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
 });
 Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-exposure-off (retired) starts without error, nothing runs again, auto exposure stays as the pilot set it", () =>
 {
-    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]),
+    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.WaterSkipOn]),
         "retired: no longer in the list");
     var state = Path.GetFullPath(Path.Combine(root, "migration-trial-075")); if (Directory.Exists(state)) Directory.Delete(state, true);
     Directory.CreateDirectory(Path.Combine(state, "presets"));
@@ -6301,7 +6309,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     new DraftStore(state).Save(JsonData.Deserialize<VrProfile>(mineOn), @"C:\DCS\bin\DCS.exe", null);
     File.WriteAllText(Path.Combine(state, "presets", "Night.json"), leftOff);
     var draftText = File.ReadAllText(Path.Combine(state, "draft.json"));
-    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\"], \"pending\": {}, \"seen\": {}}";
+    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"water-skip-on\"], \"pending\": {}, \"seen\": {}}";
     File.WriteAllText(ProfileMigrations.MarkerPath(state), trialRecord);
     var log = new List<string>();
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && log.Count == 0, "nothing runs, nothing logged: " + string.Join(" | ", log));
@@ -6312,7 +6320,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     var started = ProfileMigrations.AtStart(state, null, log.Add);
     Require(started is { Ran.Count: 0, MigratedApplied: null }, "the app's and the CLI's start: nothing");
     // The trial left it pending (a locked file then): no error, and the retired update never runs on that file.
-    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"water-skip-on\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
     var day = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     File.WriteAllText(Path.Combine(state, "presets", "Day.json"), day);
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Day.json")) == day, "a retired update left pending: never run");
@@ -10077,6 +10085,7 @@ Test("The engine module's invariant fixtures are what the app writes for every E
             prop.SetValue(o, on);
         // The pilot's choice (null is automatic, off on the tests' NVIDIA card).
         typeof(VrProfile).GetProperty(nameof(VrProfile.EngineRecordersEmulatedLists))!.SetValue(o, on);
+        typeof(VrProfile).GetProperty(nameof(VrProfile.EngineComputeCull))!.SetValue(o, on);
         return (VrProfile)o;
     }
     // [Model] ShadowRecorderHelpers follows this PC's processor count: the fixture holds the value for more than 8. Written as on a PC
@@ -10139,10 +10148,10 @@ Test("Engine settings: Cache distant shadows is off by default and written expli
 });
 Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written only when on and usable; Three views never", () =>
 {
-    // Skip unused effects is on by default since the small exact levers round (2026-12-03); Skip hidden water stays off.
-    Require(new VrProfile().EngineIdleEffectSkip && !new VrProfile().EngineWaterSkip, "Skip unused effects on, Skip hidden water off by default");
-    Require(ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).ReplaceLineEndings("\n").Contains("\nEarlyShaders=3\n"), "A new profile writes EarlyShaders=3");
-    var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Off, QuadViews = QuadProvider.QuadViewsFoveated, EngineIdleEffectSkip = false };
+    // Skip unused effects is on by default since the small exact levers round (2026-12-03), Skip hidden water since 0.8.
+    Require(new VrProfile().EngineIdleEffectSkip && new VrProfile().EngineWaterSkip, "Both on by default");
+    Require(ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).ReplaceLineEndings("\n") is var fresh && fresh.Contains("\nEarlyShaders=3\n") && fresh.Contains("\nSkipHiddenWater=3\n"), "A new profile writes both");
+    var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Off, QuadViews = QuadProvider.QuadViewsFoveated, EngineIdleEffectSkip = false, EngineWaterSkip = false };
     var off = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
     Require(!off.Contains("ThreeViews") && !off.Contains("[Views]") && !off.Contains("SkipHiddenWater") && !off.Contains("[Water]") && !off.Contains("EarlyShaders"), "Off: the file is as before");
     var on = ConfigurationWriters.DcsQvCull(engine with { EngineWaterSkip = true, EngineIdleEffectSkip = true }).ReplaceLineEndings("\n");
@@ -10173,27 +10182,106 @@ Test("Cull hidden distant trees (Q66): off by default, saved only when on, TreeC
     Require(LiveSettings.Find("engineTreeCull") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", null, "2") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", "2", null),
         "Live like the other tree levers");
 });
-Test("Leave out empty terrain items: off by default, saved only when on, EmptyItemSkip=1 only with its two partners, live, shown with Developer options", () =>
+Test("Leave out empty terrain items: on by default since 0.8, saved only when off, its three keys only with its two partners, live", () =>
 {
-    Require(!new VrProfile().EngineEmptyItemSkip && !new VrProfile { EngineOptimizations = true }.UsesEmptyItemSkip, "Off by default");
-    Require(!ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).Contains("EmptyItemSkip"), "A new profile writes no EmptyItemSkip (the module's default is off)");
-    var engine = new VrProfile { EngineOptimizations = true, EngineEmptyItemSkip = true };
+    Require(new VrProfile().EngineEmptyItemSkip && new VrProfile { EngineOptimizations = true }.UsesEmptyItemSkip, "On by default");
+    var engine = new VrProfile { EngineOptimizations = true };
+    Require(!ConfigurationWriters.DcsQvCull(engine with { EngineEmptyItemSkip = false }).Contains("EmptyItemSkip"), "Off writes nothing (the module's default is off)");
     var on = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
     var d3d = on[on.IndexOf("[D3D]\n", StringComparison.Ordinal)..on.IndexOf("[ChainFast]", StringComparison.Ordinal)];
-    Require(d3d.Contains("\nEmptyItemSkip=1\n") && on.Split('\n').Count(l => l.StartsWith("EmptyItemSkip", StringComparison.Ordinal)) == 1 && on.Contains("\nStreamDedupe=1\n") && !d3d.Contains("ShaderFast=0"),
+    Require(d3d.Contains($"\nEmptyItemSkip=1\nEmptyItemSkipView=1\nEmptyItemSkipFlight={ConfigurationWriters.EmptyItemSkipFlight}\n") && on.Split('\n').Count(l => l.StartsWith("EmptyItemSkip", StringComparison.Ordinal)) == 3 && on.Contains("\nStreamDedupe=1\n") && !d3d.Contains("ShaderFast=0"),
         "On: in [D3D], once, with StreamDedupe=1 and the fast paths on");
     foreach (var (label, p) in new[] { ("Skip duplicate texture requests off", engine with { EngineTextureDedupe = false }), ("Faster terrain and shader paths off", engine with { EngineFastShaderPaths = false }),
                  ("Engine Optimizations off", engine with { EngineOptimizations = false }) })
         Require(!p.UsesEmptyItemSkip && !ConfigurationWriters.DcsQvCull(p).Contains("EmptyItemSkip"), label + ": not written (the module would refuse it)");
     var saved = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(new VrProfile()))!.AsObject();
     Require(!saved.ContainsKey("engineEmptyItemSkip") && !saved.ContainsKey("usesEmptyItemSkip"), "Saved only when changed; the derived value never (earlier versions refuse unknown keys)");
-    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine)) is { EngineEmptyItemSkip: true }, "On is saved and read back");
-    Require(LiveSettings.Find("engineEmptyItemSkip") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EmptyItemSkip", null, "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EmptyItemSkip", "1", null),
-        "Live: the module's worker starts it or takes it out within a second");
-    var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
-    var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
-    Require(System.Text.RegularExpressions.Regex.IsMatch(catalog, @"engineEmptyItemSkip: \{[^\n]*shown:'dev'") && app.Contains("o.shown === 'dev' ? p => devHidden(p) && !p[path]", StringComparison.Ordinal),
-        "Shown only with Developer options, or while on");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine with { EngineEmptyItemSkip = false })) is { EngineEmptyItemSkip: false }, "Off is saved and read back");
+    Require(LiveSettings.Find("engineEmptyItemSkip") is not null && new[] { "D3D.EmptyItemSkip", "D3D.EmptyItemSkipView", "D3D.EmptyItemSkipFlight" }.All(k =>
+        LiveSettings.IsLiveKey(LiveSettings.EngineFile, k, null, "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, k, "1", null)), "Live: the module's worker starts it or takes it out within a second");
+});
+Test("The levers of 0.8 per kind of profile: optimizations only, 2D, Quad Views, frame generation on NVIDIA and FidelityFX, Engine Optimizations off", () =>
+{
+    string[] Of(string ini, params string[] keys) => [.. ini.ReplaceLineEndings("\n").Split('\n').Where(l => keys.Any(k => l.StartsWith(k + "=", StringComparison.Ordinal)))];
+    string[] Engine(VrProfile p) => Of(ConfigurationWriters.DcsQvCull(p.ForLaunch()), "EmptyItemSkip", "PayloadLean", "CubeOverlap", "SkipHiddenWater", "ComputeCull");
+    string[] everywhere = ["EmptyItemSkip=1", "PayloadLean=3", "CubeOverlap=1", "SkipHiddenWater=3"];
+    var on = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.None };
+    var quad = on with { QuadViews = QuadProvider.QuadViewsFoveated, EngineComputeCull = true };
+    foreach (var (name, p, want) in new (string, VrProfile, string[])[]
+    {
+        ("optimizations only, VR", on, everywhere), ("2D", quad with { Desktop = true }, everywhere), ("Quad Views", quad, [everywhere[0], "ComputeCull=2", .. everywhere[1..]]),
+        ("Engine Optimizations off", quad with { EngineOptimizations = false }, []), ("stock", new VrProfile { EngineOptimizations = false }, []),
+    })
+        Require(Engine(p).SequenceEqual(want), name + ": " + string.Join(" ", Engine(p)));
+    foreach (var key in new[] { "D3D.PayloadLean", "D3D.CubeOverlap" })
+        Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, null, "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, "1", null), key + " is live");
+
+    // OFXR's: with frame generation only, by backend; one texture per slot with Foveated frame generation; the option only when on.
+    string[] Fg(VrProfile p) => Of(ConfigurationWriters.Ofxr(p.ForLaunch()), "release_offset_unfit", "cold_busy_wait_us", "flow_input_fill", "flow_input_srgb", "private_ring_textures", "triple_depth_keep");
+    var fg = on with { FrameGen = FrameGeneration.Nvidia };
+    var foveated = fg with { QuadViews = QuadProvider.QuadViewsFoveated, FrameGenFoveated = true };
+    Require(foveated.UsesFoveatedFrameGen, "the foveated fixture");
+    foreach (var (name, p, want) in new (string, VrProfile, string[])[]
+    {
+        ("no frame generation", on with { FrameGenTripleDepthKeep = true }, []), ("2D", foveated with { Desktop = true }, []),
+        ("NVIDIA", fg, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_fill=1"]),
+        ("FidelityFX", foveated with { FrameGen = FrameGeneration.FidelityFx }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_srgb=1"]),
+        ("foveated", foveated, ["private_ring_textures=1", "release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_fill=1"]),
+        ("the 3X option", fg with { FrameGenTripleDepthKeep = true }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "flow_input_fill=1", "triple_depth_keep=1"]),
+    })
+        Require(Fg(p).SequenceEqual(want), name + ": " + string.Join(" ", Fg(p)));
+    // Changing 2X / 3X live changes no key of these, so it never waits for them.
+    Require(Fg(fg with { FrameGenTripleDepthKeep = true, FrameGenFactor = 2 }).SequenceEqual(Fg(fg with { FrameGenTripleDepthKeep = true, FrameGenFactor = 3 })), "2X and 3X: the same keys");
+});
+Test("Leave out tiny terrain triangles: automatic by the card's memory and what the profile puts there, a choice wins and is saved, on only from DCS's start", () =>
+{
+    var adapters = GpuInfo.Adapters;
+    try
+    {
+        var quad = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.QuadViewsFoveated };
+        bool Written(VrProfile p) => ConfigurationWriters.DcsQvCull(p.ForLaunch()).Contains("ComputeCull=2", StringComparison.Ordinal);
+        foreach (var (gb, plain, heavy) in new (double?, bool, bool)[] { (null, false, false), (8, false, false), (12, false, false), (15.99, true, false), (16, true, false), (20, true, true), (24, true, true), (32, true, true) })
+        {
+            GpuInfo.Adapters = () => [new("Card", "AMD", null, gb is { } g ? (long)(g * 1024 * 1024 * 1024) : null)];
+            Require(Written(quad) == plain && Written(quad with { FrameGen = FrameGeneration.Nvidia }) == heavy && Written(quad with { NeuralRendering = true }) == heavy, $"automatic with {gb?.ToString() ?? "unknown"} GB");
+            Require(Written(quad with { EngineComputeCull = true, FrameGen = FrameGeneration.Nvidia }) && !Written(quad with { EngineComputeCull = false }), $"the choice wins with {gb} GB");
+        }
+        Require(!Written(quad with { QuadViews = QuadProvider.None }) && !Written(quad with { Desktop = true }) && !Written(quad with { EngineOptimizations = false }), "never without Quad Views, in 2D or without the engine");
+    }
+    finally { GpuInfo.Adapters = adapters; }
+    var saved = JsonData.Serialize(new VrProfile());
+    Require(!saved.Contains("omputeCull", StringComparison.Ordinal) && JsonData.Deserialize<VrProfile>(saved).EngineComputeCull is null, "automatic is not saved");
+    foreach (var choice in new[] { true, false })
+        Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(new VrProfile { EngineComputeCull = choice })).EngineComputeCull == choice, "the choice is saved");
+    bool Live(string? value, string? atStart) => LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.ComputeCull", value, atStart);
+    Require(Live(null, "2") && Live("2", "2") && !Live("2", null), "off is live, and back on; on for the first time waits for DCS's start");
+});
+Test("Profile migration (0.8): a 0.7.8 profile gets Skip hidden water once, a later off stays, every part off stays off; the other new defaults come by themselves", () =>
+{
+    // As 0.7.8 wrote it: engineWaterSkip always (off was the default), none of 0.8's keys.
+    static string By078(VrProfile p) { var n = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(p))!.AsObject(); foreach (var key in new[] { "engineEmptyItemSkip", "engineTreeCull", "engineComputeCull", "frameGenTripleDepthKeep" }) n.Remove(key); return n.ToJsonString(); }
+    var state = Path.GetFullPath(Path.Combine(root, "migration-080")); if (Directory.Exists(state)) Directory.Delete(state, true);
+    Directory.CreateDirectory(Path.Combine(state, "presets"));
+    string P(string name) => Path.Combine(state, "presets", name + ".json");
+    VrProfile Load(string name) => JsonData.Deserialize<VrProfile>(File.ReadAllText(P(name)));
+    object none = new VrProfile { EngineOptimizations = true, BoostPrefetch = PrefetchFix.Off };
+    foreach (var part in typeof(VrProfile).GetProperties().Where(x => x.PropertyType == typeof(bool) && x.CanWrite && x.Name.StartsWith("Engine", StringComparison.Ordinal) && x.Name != nameof(VrProfile.EngineOptimizations))) part.SetValue(none, false);
+    var allOff = By078((VrProfile)none);
+    File.WriteAllText(P("Daily"), By078(new VrProfile { EngineOptimizations = true, EngineWaterSkip = false })); File.WriteAllText(P("All off"), allOff);
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), JsonData.Serialize(new { done = ProfileMigrations.All.Where(id => id != ProfileMigrations.WaterSkipOn), pending = new { } }));
+    var log = new List<string>();
+    Require(ProfileMigrations.Run(state, log.Add).SequenceEqual([ProfileMigrations.WaterSkipOn]), "only 0.8's update runs");
+    Require(Load("Daily") is { UsesWaterSkip: true, UsesEmptyItemSkip: true, EngineComputeCull: null }, "the new defaults, once");
+    Require(File.ReadAllText(P("All off")) == allOff && Load("All off") is { EngineNothingToRun: true, EngineWaterSkip: false }, "every part off by hand: nothing to run, as before");
+    Require(log.Any(l => l.Contains("Skip hidden water is now on") && l.Contains("Daily.json") && !l.Contains("All off")), "app.log: " + string.Join(" | ", log));
+    var chosen = JsonData.Serialize(Load("Daily") with { EngineWaterSkip = false, EngineEmptyItemSkip = false }); File.WriteAllText(P("Daily"), chosen);
+    Require(ProfileMigrations.Run(state).Count == 0 && File.ReadAllText(P("Daily")) == chosen, "a later off stays");
+    // Import: a file with one of 0.8's keys was written by 0.8.
+    var before = new DateTime(2026, 12, 21, 0, 0, 0, DateTimeKind.Utc);
+    Require(JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(By078(new VrProfile { EngineWaterSkip = false }), before)).EngineWaterSkip
+        && ProfileMigrations.ForImport(chosen, before) == chosen, "an imported 0.7.8 file gets it, 0.8's own does not");
+    Require(ProfilePresets.All.All(p => p is { EngineWaterSkip: true, EngineEmptyItemSkip: true, EngineComputeCull: null }), "the built-in presets");
+    Directory.Delete(state, true);
 });
 Test("Small exact levers 2: PassInfoCache and Census=0 always, CheckBoundCache with a tone-map user; live; the census back with Diagnostics", () =>
 {
@@ -10250,7 +10338,7 @@ Test("Profiles from 0.6.7 load in 0.7: without the 0.7 settings (and with 0.6.7'
     var loaded = JsonData.Deserialize<VrProfile>(node.ToJsonString());
     var defaults = new VrProfile();
     Require(!loaded.FrameGenParallelEyes && !loaded.QuadEdgeMatch && !loaded.EngineThreeViews
-        && !loaded.EngineWaterSkip, "the off-by-default 0.7 settings are off");
+        && loaded.EngineWaterSkip == defaults.EngineWaterSkip, "the off-by-default 0.7 settings are off");
     Require(loaded.QuadSaccadeTail == defaults.QuadSaccadeTail && loaded.QuadLostGazeEase == defaults.QuadLostGazeEase
         && loaded.EngineFastShaderPaths == defaults.EngineFastShaderPaths && loaded.EngineIdleEffectSkip == defaults.EngineIdleEffectSkip,
         "the on-by-default 0.7 settings take the 0.7 defaults (Skip unused effects on since the small exact levers round)");
@@ -12392,6 +12480,7 @@ Test("Live: the live table names real profile settings, each a field of the inte
     foreach (var field in LiveSettings.Fields)
     {
         Require(json.ContainsKey(field.Name), "not a profile setting: " + field.Name);
+        if (field.Name == "engineComputeCull") continue; // its switch comes with the 0.8 interface, and then this line goes
         // DLSS improvements' parts: one field each, built from the catalog (DlssParts.All).
         Require(System.Text.RegularExpressions.Regex.IsMatch(app + catalog, @"field\('" + field.Name + "'|\\b" + field.Name + @": \{name:'[^\n]*needs:")
             || DlssParts.All.Any(x => x.Json == field.Name) && app.Contains("DLSS_PART_LIST.forEach(x => field(x.json, ", StringComparison.Ordinal), "no interface field: " + field.Name);
@@ -13216,6 +13305,26 @@ Test("Live phase 2: engine R144 switches the Model allocator on live and Diagnos
     var allocatorOff = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { EngineDiagnosticHooks = true }, inventory));
     Require(allocatorOff.Written.SequenceEqual([engine]) && allocatorOff.Applied.Order().SequenceEqual(new[] { "engineDiagnosticHooks", "engineModelAllocator" }) && allocatorOff.Waiting.Count == 0
         && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engine)))["Model.AllocSlabs"] == "0", allocatorOff.Message);
+});
+Test("Live: Leave out tiny terrain triangles goes off live and back on; turned on first in flight it waits and holds nothing back", () =>
+{
+    var f = E2e("live-cull"); var draft = LiveDraft() with { EngineComputeCull = true }; var inventory = E2eInventory(f);
+    string? Cull() => IniFile.Parse(IniFile.Decode(File.ReadAllBytes(LiveEntry(f, LiveSettings.EngineFile).Path))).GetValueOrDefault("D3D.ComputeCull");
+    f.Service.SyncApplied(draft, inventory);
+    Require(draft.UsesComputeCull && Cull() == "2", "started with it");
+    var off = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { EngineComputeCull = false }, inventory));
+    Require(off.Applied.SequenceEqual(["engineComputeCull"]) && off.Waiting.Count == 0 && Cull() is null, off.Message);
+    WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+    Require(Cull() == "2", "back on");
+    // DCS started without it (State filter off): State filter goes on live, the triangles wait for the next launch.
+    f.Service.SyncApplied(draft with { EngineStateFilter = false }, inventory);
+    Require(Cull() is null, "not without State filter");
+    var filter = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+    Require(filter.Applied.SequenceEqual(["engineStateFilter"]) && filter.Waiting.Count == 0 && Cull() == "0", filter.Message);
+    f.Service.SyncApplied(draft with { EngineComputeCull = false }, inventory);
+    var on = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { EngineBeeps = !draft.EngineBeeps }, inventory));
+    Require(on.Applied.SequenceEqual(["engineBeeps"]) && on.Waiting.SequenceEqual(["engineComputeCull"]) && Cull() == "0", on.Message);
+    Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && Cull() == "2", "the next launch has it");
 });
 Test("Live: applied and waiting are counted against what is installed now, not profile.json (R148 steps 15 and 16)", () =>
 {

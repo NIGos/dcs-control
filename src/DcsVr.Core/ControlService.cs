@@ -955,6 +955,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // (DCS started by an earlier app version) refuses 272 whole and would pack nothing; it gets 16 (REVIEW_R10 #7).
             if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && !LiveSettings.FlatPackInstalled(journal))
                 content = IniFile.Encode(LiveSettings.EngineIniForPayload(IniFile.Decode(content), false), content);
+            // [D3D] ComputeCull=2 counts only from DCS's start (LiveSettings.IsLiveKey): written now as 0, so it does not hold
+            // back the file (State filter turned on again would bring it along); the setting waits for the next launch.
+            if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && IniFile.Parse(IniFile.Decode(content)).TryGetValue("D3D.ComputeCull", out var cull)
+                && cull != atStart.GetValueOrDefault("D3D.ComputeCull"))
+                content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["D3D.ComputeCull"] = "0" }), content);
             Dictionary<string, string> before, after;
             if (selfWritten)
             {

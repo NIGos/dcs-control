@@ -16,6 +16,13 @@ public static class VramAdvice
     /// <summary>Whole gigabytes, as the card is sold: 12884901888 bytes is "12".</summary>
     public static int Gb(long bytes) => (int)Math.Round(bytes / (1024.0 * 1024 * 1024));
 
+    /// <summary>Room for the 192 MB of <see cref="VrProfile.EngineComputeCull"/> (automatic): more than 16 GB, or a 16 GB card
+    /// without frame generation and DLSS 5, which fill it. Not on smaller cards, nor when the memory is unknown: DCS alone
+    /// fills 12 GB in VR, and a card that runs out stutters for far more than the 0.2 ms it saves. While it runs the
+    /// module still gives the memory back when DCS gets short of it.</summary>
+    public static bool HasRoomForComputeCull(VrProfile profile, long? bytes) =>
+        bytes is { } b && Gb(b) is var gb && (gb > 16 || gb == 16 && profile.FrameGen == FrameGeneration.Off && !profile.NeuralRendering);
+
     /// <summary>The Checks entry for <paramref name="adapter"/> (the card DCS renders on): a warning when frame generation
     /// or DLSS 5 is on with 16 GB or less, with the lighter choice; null otherwise (more memory, nothing heavy on, or the
     /// memory is unknown).</summary>
