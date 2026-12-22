@@ -455,6 +455,7 @@ DWORD WINAPI WorkerThread(void*) {
   g_statusSink.Publish(StatusWordNow());  // hooks installed: running (PerceptionOnly: running + bit 38 only)
   while (!g_stop.load() && !qvexit::Exiting()) {
     Sleep(50);
+    eilever::Fast(g_tscHz);  // [D3D] EmptyItemSkip: its recordings and the steps around its checks do not wait for the second
     fixdepth::cmask::sym::TickHelmet();  // native switch follows the key poll, not the one-second ini reload
     if (submitAtStart) {  // f7 [D3D] SubmitThread: capture retry, kill inputs, log
       if (d3dsubw::g_state.load() == 0 && g_cfg.submitThread) d3dsubw::Arm(po, g_cfg.d3dMeter);

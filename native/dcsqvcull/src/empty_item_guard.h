@@ -77,15 +77,22 @@ std::atomic<bool> g_hooked{false};
 ID3D11Buffer* g_buf[kRoles] = {};
 ID3D11Buffer* g_old[kRoles] = {};           // of the watch before, until this one has seen its own: their writes still count
 std::vector<uint32_t> g_bad;                // a bit for each block written to
+using WordsP = std::shared_ptr<std::vector<uint32_t>>;
 struct New {                                // what DCS wrote into a block since Begin
   eoracle::Block blk{};
-  std::vector<uint32_t> w;                  // its instances from the first on
-  bool entry = false;
-  uint64_t ver = 0, judged = 0;
+  WordsP w;                                 // its instances from the first on; shared with a list maker's copy (Marked), never changed while it is
+  bool entry = false;                       // its entry is known
+  bool entryW = false, instW = false;       // its entry, its instances were written to (what was not is still the recorded one)
+  uint64_t ver = 0;
 };
 std::unordered_map<uint32_t, New> g_new;
-constexpr size_t kNewMax = 4096, kJudgeMost = 64;  // of them judged at once
+// Full blocks of 4 KB: at most 96 MB. A list along the way takes these contents over (empty_item_proof.h MakeList), so in flight they are what keeps the
+// recordings current. One more block than that stays unknown (c_full), and the chains that list it are DCS's until the next recordings.
+constexpr size_t kNewMax = 24576, kJudgeMost = 64;  // of them judged at once
 uint64_t g_newSeq = 0;
+std::deque<uint32_t> g_marks;               // every block written to since Begin, in order: a list says up to which of them it has the contents (List::markAt)
+constexpr size_t kMarksMost = 4u << 20;     // 16 MB: some hours of flight
+size_t g_judgeAt = 0;                       // ... and up to which the list in use has judged them
 std::vector<uint32_t> g_fits;               // a bit for each block of them that the proof covers
 std::vector<uint32_t> g_fitsView;           // ... and that the list's view part covers too (empty_item_view.h); cleared wherever g_fits is
 std::atomic<uint64_t> g_listId{0};          // the list in use ([D3D] EmptyItemSkip's own id; 0 for the measurement's one list): g_fits belongs to it
@@ -99,6 +106,8 @@ std::vector<int32_t> g_past;                // types uploaded in this chain and 
 uint64_t g_seq = 0, g_listSeen = 0, g_frame = 0;
 std::atomic<uint32_t> g_tid{0};             // the thread Begin ran on: DCS's context is its own
 std::atomic<uint64_t> c_fits{0}, c_fitsNot{0};  // blocks judged
+std::atomic<uint64_t> c_lowered{0}, c_unknown{0}, c_full{0};  // blocks that fit after places were given back to DCS; whose content is not known whole; no room to keep one
+std::atomic<HANDLE> g_judgeEv{nullptr};         // the lever's judge sleeps on it (empty_item_lever.h)
 std::atomic<uint64_t> c_blocks{0}, c_tables{0}, c_lists{0}, c_cbs{0};
 eoracle::Cam g_cam;                         // of the chain that runs
 bool g_haveCam = false;
@@ -163,6 +172,8 @@ void MarkBlocks(uint64_t a, uint64_t b) {  // [a, b)
     g_bad[i >> 5] |= 1u << (i & 31);
     if (i >> 5 < g_fits.size()) g_fits[i >> 5] &= ~(1u << (i & 31));
     if (i >> 5 < g_fitsView.size()) g_fitsView[i >> 5] &= ~(1u << (i & 31));
+    if (g_marks.size() >= kMarksMost) return Break("more writes into the blocks than are followed");
+    g_marks.push_back(static_cast<uint32_t>(i));
   }
   c_blocks.fetch_add(b - a, std::memory_order_relaxed);
 }
@@ -171,16 +182,26 @@ void KeepNew(bool entries, uint64_t off, const uint8_t* p, uint64_t n, uint64_t 
   for (uint64_t at = off; at < off + n;) {
     const uint64_t b = at / each, in = at - b * each, len = (std::min)(each - in, off + n - at);
     at += len;
-    if (g_new.size() >= kNewMax && !g_new.count(static_cast<uint32_t>(b))) continue;  // it stays unknown
+    if (g_new.size() >= kNewMax && !g_new.count(static_cast<uint32_t>(b))) {  // it stays unknown
+      c_full.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
     const uint8_t* const from = p + (at - len - off);
     New& x = g_new[static_cast<uint32_t>(b)];
     x.ver = ++g_newSeq;
     if (entries) {
+      x.entryW = true;
       if (x.entry = !in && len == each; x.entry) memcpy(&x.blk, from, sizeof(x.blk));
-    } else if (in % 4 || len % 4 || in / 4 > x.w.size()) x.w.clear();
+      continue;
+    }
+    x.instW = true;
+    const size_t had = x.w ? x.w->size() : 0;
+    if (in % 4 || len % 4 || in / 4 > had) x.w.reset();
     else {
-      if (x.w.size() < (in + len) / 4) x.w.resize((in + len) / 4);
-      memcpy(x.w.data() + in / 4, from, len);
+      if (!x.w || x.w.use_count() > 1) x.w = std::make_shared<std::vector<uint32_t>>(!in && len == each || !x.w ? std::vector<uint32_t>{} : *x.w);  // a list maker reads the old one
+      else std::atomic_thread_fence(std::memory_order_acquire);
+      if (x.w->size() < (in + len) / 4) x.w->resize((in + len) / 4);
+      memcpy(x.w->data() + in / 4, from, len);
     }
   }
 }
@@ -218,6 +239,7 @@ void Wrote(ID3D11Buffer* b, uint32_t off, const void* data, int32_t size) {
       const uint64_t each = r == kBlk ? sizeof(eoracle::Block) : 4096;
       MarkBlocks(off / each, (static_cast<uint64_t>(off) + static_cast<uint32_t>(size) + each - 1) / each);
       KeepNew(r == kBlk, off, static_cast<const uint8_t*>(data), static_cast<uint32_t>(size), each);
+      if (const HANDLE ev = g_judgeEv.load(std::memory_order_relaxed)) SetEvent(ev);
     } else c_tables.fetch_add(1, std::memory_order_relaxed), Break(std::string("the table of ") + kRoleNames[r] + " was written to");
   }
 }
@@ -469,7 +491,7 @@ void Clear() {  // under g_lock
   for (ID3D11Buffer*& b : g_old) Drop(b);
   for (Up* u : {&g_list, &g_cb10, &g_cb11}) Drop(u->buf), *u = Up{};
   for (Objs& o : g_objs) Drop(o.buf);
-  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_fits.clear(), g_fitsView.clear();
+  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_fits.clear(), g_fitsView.clear(), g_marks.clear(), g_judgeAt = 0;
   g_haveCam = false, g_main = nullptr, g_listSeen = 0;
 }
 std::atomic<uint64_t> g_before{0};  // blocks and tables written to under the watch that ended with the last Begin; one more when that had broken off
@@ -489,7 +511,7 @@ void Begin(uint32_t gen) {
   for (int r = 0; r < kRoles; ++r) live ? g_old[r] = was[r] : (Drop(was[r]), nullptr);
   Keys();
   g_before = c_blocks.exchange(0) + c_tables.exchange(0) + lost;
-  c_lists = c_cbs = c_fits = c_fitsNot = 0;
+  c_lists = c_cbs = c_fits = c_fitsNot = c_lowered = c_unknown = c_full = 0;
   g_tid = GetCurrentThreadId();
   g_gen = gen, g_live = live;
 }
@@ -498,41 +520,104 @@ void Tick() {  // worker, each second: every write is still seen
   Lock lock;
   Break("another hook is over the buffer classes' slots");
 }
-// Worker: the blocks written to since the last call, by the proof's own test. One written to meanwhile is judged the next time.
 // The render thread takes another list (empty_item_skip.h LeverFrame): what was judged for the one before says nothing of it (Codex review 2026-12-21).
 // Without the lock: LeverFrame may run inside OnParse's callback. The judgments go at the next locked step (TakeAdopted), before any is used again.
-void Adopted(uint64_t id) {
+// A list made from the contents of the blocks written to up to its markAt (Marked) brings its own: those are in its proof, unless written to again since.
+SRWLOCK g_adoptLock = SRWLOCK_INIT;  // of these two only
+std::shared_ptr<const std::vector<uint32_t>> g_adoptFits;
+size_t g_adoptMark = 0;
+void Adopted(uint64_t id, std::shared_ptr<const std::vector<uint32_t>> fits = nullptr, size_t markAt = 0) {
+  AcquireSRWLockExclusive(&g_adoptLock);
+  g_adoptFits = std::move(fits), g_adoptMark = markAt;
   g_listId = id;
   g_adoptReq = true;
+  ReleaseSRWLockExclusive(&g_adoptLock);
 }
 void TakeAdopted() {  // under the lock
-  if (!g_adoptReq.exchange(false)) return;
+  if (!g_adoptReq.load(std::memory_order_relaxed)) return;
+  AcquireSRWLockExclusive(&g_adoptLock);
+  g_adoptReq = false;
+  const auto fits = std::move(g_adoptFits);
+  const size_t at = g_adoptMark;
+  g_adoptFits.reset();
+  ReleaseSRWLockExclusive(&g_adoptLock);
   g_fits.clear(), g_fitsView.clear();
-  for (auto& e : g_new) e.second.judged = 0;
+  g_judgeAt = (std::min)(at, g_marks.size());
+  if (!fits || at > g_marks.size()) return void(g_judgeAt = 0);
+  g_fits = *fits;
+  for (size_t i = g_judgeAt; i < g_marks.size(); ++i)
+    if (const uint32_t b = g_marks[i]; b >> 5 < g_fits.size()) g_fits[b >> 5] &= ~(1u << (b & 31));
+  g_fitsView = g_fits;  // its view part was made over the same blocks
 }
-void Judge(const eilist::List& l) {
-  std::vector<std::pair<uint32_t, New>> todo;
+size_t MarksNow() {
+  Lock lock;
+  return g_marks.size();
+}
+// The blocks written to since `from`, each once, as DCS left them: for the list maker (worker). Their contents are shared, not copied. Returns where it is through.
+size_t Marked(size_t from, std::unordered_map<uint32_t, New>& out) {
+  Lock lock;
+  if (!g_live.load() || !g_broken.empty()) return from;
+  for (size_t i = from; i < g_marks.size(); ++i) {
+    const auto it = g_new.find(g_marks[i]);
+    out[g_marks[i]] = it == g_new.end() ? New{{}, nullptr, false, true, true, 0} : it->second;  // not kept: written to, and nothing known of it
+  }
+  return g_marks.size();
+}
+// The blocks written to since the last call, by the proof's own test (the lever's judge thread, else the worker). One written to meanwhile is judged the next
+// time. A list along the way gives the places such a block could fill back to DCS, up to the distance they are still proven for (eilist::Lower), and the block
+// then fits: that is the reach a list made with this block would have. most: how many at once. Returns whether there are more.
+bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
+  struct Todo {
+    uint32_t b;
+    New x;
+  };
+  std::vector<Todo> todo;
+  bool more;
   {
     Lock lock;
     TakeAdopted();
-    if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load() || l.id != g_listId.load()) return;
-    for (auto& e : g_new)
-      if (todo.size() < kJudgeMost && e.second.entry && e.second.judged != e.second.ver) e.second.judged = e.second.ver, todo.push_back(e);
+    if (!g_live.load() || !g_broken.empty() || l.gen != g_gen.load() || l.id != g_listId.load()) return false;
+    for (; g_judgeAt < g_marks.size() && todo.size() < most; ++g_judgeAt) {
+      const uint32_t b = g_marks[g_judgeAt];
+      if (b >> 5 < g_fits.size() && g_fits[b >> 5] >> (b & 31) & 1) continue;
+      const auto it = g_new.find(b);
+      if (it == g_new.end()) continue;
+      const New& x = it->second;
+      if (!x.entry || (x.blk.count && (!x.w || x.w->size() < (std::min)(x.blk.count, 128u) * 8ull))) {  // its other half may follow, and is marked too
+        c_unknown.fetch_add(1, std::memory_order_relaxed);
+        continue;
+      }
+      bool had = false;  // its entry and its instances are two writes
+      for (const Todo& t : todo) had = had || t.b == b;
+      if (!had) todo.push_back({b, x});
+    }
+    more = g_judgeAt < g_marks.size();
   }
-  for (const auto& e : todo) {
-    const bool ok = eilist::Fits(l, e.second.blk, e.second.w.data(), e.second.w.size());
-    const bool view = ok && eilist::FitsView(l, e.second.blk, e.second.w.data(), e.second.w.size());
+  for (const Todo& t : todo) {
+    const uint32_t* const w = t.x.w ? t.x.w->data() : nullptr;
+    const size_t n = t.x.w ? t.x.w->size() : 0;
+    bool ok = eilist::Fits(l, t.x.blk, w, n);
+    const bool lowered = !ok && l.lower && eilist::Lower(l, t.x.blk, w, n);  // the reach goes down first: whoever sees the block as fitting sees that too
+    ok = ok || lowered;
+    const bool view = ok && eilist::FitsView(l, t.x.blk, w, n);
     Lock lock;
-    const auto it = g_new.find(e.first);
-    if (it == g_new.end() || it->second.ver != e.second.ver || l.gen != g_gen.load() || l.id != g_listId.load()) continue;
+    const auto it = g_new.find(t.b);
+    if (it == g_new.end() || it->second.ver != t.x.ver || g_adoptReq.load() || l.gen != g_gen.load() || l.id != g_listId.load()) continue;
     (ok ? c_fits : c_fitsNot).fetch_add(1, std::memory_order_relaxed);
     if (!ok) continue;
-    if (g_fits.size() <= e.first >> 5) g_fits.resize((e.first >> 5) + 1, 0);
-    g_fits[e.first >> 5] |= 1u << (e.first & 31);
+    if (lowered) c_lowered.fetch_add(1, std::memory_order_relaxed);
+    if (g_fits.size() <= t.b >> 5) g_fits.resize((t.b >> 5) + 1, 0);
+    g_fits[t.b >> 5] |= 1u << (t.b & 31);
     if (!view) continue;
-    if (g_fitsView.size() <= e.first >> 5) g_fitsView.resize((e.first >> 5) + 1, 0);
-    g_fitsView[e.first >> 5] |= 1u << (e.first & 31);
+    if (g_fitsView.size() <= t.b >> 5) g_fitsView.resize((t.b >> 5) + 1, 0);
+    g_fitsView[t.b >> 5] |= 1u << (t.b & 31);
   }
+  return more;
+}
+// A chain whose Parse with blocks does not come (empty_live.h: the near cascades of an aircraft in flight): its records are not known to anyone here.
+void NoBlocks() {
+  Lock lock;
+  g_main = nullptr;
 }
 void Mission() {  // DCS's objects are released: so are these
   if (!g_live.load()) return;

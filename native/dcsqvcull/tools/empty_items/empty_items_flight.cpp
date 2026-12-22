@@ -6,10 +6,14 @@
 //   {"k":"capsule",...} items a frame proven along a straight path of length L (radius 50 m), from the recorded camera, two directions
 //   {"k":"path",...}    --path: the lever's own list along a path (empty_item_proof.h MakeList with a Path: tiers, blocks of all recordings, origin slack), items a
 //                       frame left out for a camera on the path and 50 / 100 / 250 m beside it, by speed (15 or 30 s ahead), height and direction
+//   {"k":"stream",...}  --stream: 300 kt; a part of the blocks nobody listed is taken out of the recordings and comes back while the list is in use, as DCS
+//                       streams them (eilist::Fits, Lower): places whose reach then differs from a list made with all of them (must be 0), items a frame
+//                       before and after, ms a block for the judge thread, us a chain for the render thread's question (eilist::Usable)
 // One recording per chain (the first); --all: every recording. The proof is empty_item_proof.h's (the CPU's object list refused, as MakeList).
 #define NOMINMAX
 #include <windows.h>
 #include <chrono>
+#include <set>
 #include "count.h"
 using namespace eitems;
 
@@ -185,7 +189,7 @@ std::vector<Result> ProveAll(Session& s, const std::vector<std::unique_ptr<Chain
 
 int main(int argc, char** argv) {
   SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-  bool all = false, quick = false, pathMode = false;
+  bool all = false, quick = false, pathMode = false, stream = false;
   for (int a = 1; a < argc; ++a) {
     if (!strcmp(argv[a], "--all")) {
       all = true;
@@ -193,6 +197,10 @@ int main(int argc, char** argv) {
     }
     if (!strcmp(argv[a], "--path")) {
       pathMode = true;
+      continue;
+    }
+    if (!strcmp(argv[a], "--stream")) {
+      stream = true;
       continue;
     }
     if (!strcmp(argv[a], "--quick")) {
@@ -207,6 +215,100 @@ int main(int argc, char** argv) {
     const auto ch = LoadAll(s, all);
     if (ch.empty()) continue;
     const std::string name = std::string(argv[a]).substr(std::string(argv[a]).find_last_of("\\/") + 1);
+    if (stream) {
+      using Clock = std::chrono::steady_clock;
+      const auto since = [](Clock::time_point t) { return std::chrono::duration<double, std::micro>(Clock::now() - t).count(); };
+      std::vector<std::unique_ptr<Chain>> every = LoadAll(s, true);
+      Path p;
+      memcpy(p.origin, every[0]->cam.origin, 12), memcpy(p.lodZero, every[0]->cam.lodZero, 12);
+      p.seg[0] = 300 * 0.514444 * 15, p.tiers = {25, 50, 100, 250, 500, 1000};
+      const auto make = [&](eilist::List& l) {
+        Made m;
+        std::string why = MakeList(s, every, m, 250, &p);
+        if (why.empty() && ListOf(m, l)) why = "no list";
+        l.lower = true, l.tiers.assign(p.tiers.begin(), p.tiers.end());
+        return why;
+      };
+      const auto items = [&](const eilist::List& l) {
+        std::map<int, int> per;
+        for (const auto& c : every) ++per[c->chain];
+        double n = 0;
+        for (const auto& c : every)
+          for (const Item& it : c->items) {
+            if (!it.n || static_cast<size_t>(it.draw0) + it.n > c->draws.size() || c->draws[it.draw0].pass >= kPasses) continue;
+            bool ok = true;
+            for (uint32_t k = it.draw0; k < it.draw0 + it.n; ++k) ok = ok && l.ProvenAt(c->draws[k].off / 4, 0);
+            n += ok ? 1.0 / per[c->chain] : 0.0;
+          }
+        return n;
+      };
+      eilist::List whole, part;
+      std::string why = make(whole);
+      if (!why.empty()) {
+        printf("{\"k\":\"stream\",\"session\":\"%s\",\"why\":\"%s\"}\n", name.c_str(), why.c_str());
+        continue;
+      }
+      std::set<uint32_t> listed, out;
+      for (const auto& c : every) listed.insert(c->t9.begin(), c->t9.end());
+      std::map<uint32_t, std::pair<uint64_t, Block>> gone;
+      size_t near0 = every[0]->near3.size();
+      for (auto& c : every) {
+        Tables t;
+        const Block* t8 = nullptr;
+        size_t n8 = 0;
+        if (!s.TabsOf(*c, t, t8, n8)) continue;
+        for (size_t i = 0; i < c->near3.size();) {
+          const auto e = c->near3[i];
+          if (listed.count(e.first) || (e.first * 2654435761u >> 24) >= 10 || e.first >= n8 || !s.pool.count(e.second)) {  // 4 % of them
+            ++i;
+            continue;
+          }
+          gone[e.first] = {e.second, t8[e.first]};
+          c->near3[i] = c->near3.back(), c->near3.pop_back();
+        }
+      }
+      why = make(part);
+      if (!why.empty()) {
+        printf("{\"k\":\"stream\",\"session\":\"%s\",\"why\":\"%s\"}\n", name.c_str(), why.c_str());
+        continue;
+      }
+      const double before = items(part);
+      double most = 0, sum = 0;
+      size_t lowered = 0, refused = 0;
+      for (const auto& e : gone) {
+        const std::vector<uint32_t>& w = s.pool[e.second.first];
+        const auto t0 = Clock::now();
+        if (!eilist::Fits(part, e.second.second, w.data(), w.size())) eilist::Lower(part, e.second.second, w.data(), w.size()) ? ++lowered : ++refused;
+        const double us = since(t0);
+        sum += us, most = (std::max)(most, us);
+      }
+      std::map<uint32_t, float> a, b;
+      for (size_t i = 0; i < part.reach.size(); ++i)
+        if (part.reach[i] > 0) a[static_cast<uint32_t>(i)] = part.reach[i];
+      for (size_t i = 0; i < whole.reach.size(); ++i)
+        if (whole.reach[i] > 0) b[static_cast<uint32_t>(i)] = whole.reach[i];
+      size_t more = 0, less = 0;
+      for (const auto& e : a) more += !b.count(e.first) || b[e.first] < e.second;
+      for (const auto& e : b) less += !a.count(e.first) || a[e.first] < e.second;
+      // the render thread's question at a chain's start: every block of its list written to and judged, the dearest case
+      double ask = 0;
+      size_t asked = 0, okays = 0, blocks = 0;
+      std::vector<uint32_t> bad(8192, ~0u), fits(8192, ~0u);
+      for (const auto& c : every) {
+        eilist::CamKey k;
+        memcpy(k.origin, c->cam.origin, 12), memcpy(k.lodZero, c->cam.lodZero, 12);
+        k.rtLights = c->cam.rtLights, k.ortho = c->cam.ortho, k.orthoDist = c->cam.orthoDist, k.factor = c->cam.factor;
+        double d = 0;
+        const auto t0 = Clock::now();
+        for (int i = 0; i < 100; ++i) okays += eilist::Usable(whole, k, c->layout, c->t9.data(), c->t9.size(), bad, fits, &d) == eilist::kOk;
+        ask += since(t0) / 100, ++asked, blocks += c->t9.size();
+      }
+      printf("{\"k\":\"stream\",\"session\":\"%s\",\"near\":%zu,\"streamed\":%zu,\"places\":%zu,\"more\":%zu,\"less\":%zu,\"lowered\":%zu,\"not\":%zu,\"items\":[%.1f,%.1f,%.1f],\"judge_us\":%.0f,\"judge_us_most\":%.0f,\"cams\":%zu,\"usable_us\":%.2f,\"list\":%zu,\"ok\":%.2f}\n",
+             name.c_str(), near0, gone.size(), b.size(), more, less, lowered, refused, before, items(part), items(whole), gone.empty() ? 0.0 : sum / gone.size(), most, whole.cams.size(), ask / asked, blocks / asked,
+             okays / 100.0 / asked);
+      fflush(stdout);
+      continue;
+    }
     if (pathMode) {
       std::vector<std::unique_ptr<Chain>> every = LoadAll(s, true);  // as the lever: every recording
       for (double h : {0.0, 150.0, 600.0, 3000.0})

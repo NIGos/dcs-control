@@ -27,6 +27,8 @@ std::unordered_set<uint64_t> g_countPool, g_countTabs;  // worker
 std::vector<uint32_t> g_countNoDrawSaid;      // worker: nodraws.bin as written last
 uint64_t g_countNoLayout = 0, g_countFailed = 0, g_countWritten = 0;
 constexpr size_t kNearMax = 48000;            // 192 MB of instances
+constexpr size_t kNearLever = 65536;          // the lever's, whose recordings are not files: as many full blocks as the cache holds (kBcMaxWords)
+size_t g_nearHave = 0, g_nearOf = 0, g_nearCut = 0;  // worker: the blocks around the camera of the last chain asked: fetched, wanted, left out for the cap
 
 // Worker. A change of N starts a new folder; 0 stops.
 void CountKey(int n, const std::wstring& base) {
@@ -110,13 +112,17 @@ bool NearReady(Job& j) {
     j.nearB.assign(listed.begin(), listed.end());
     j.nearAll = listed.size() + v.size();
     for (const auto& e : v)
-      if (j.nearB.size() < kNearMax) j.nearB.push_back(e.second);
+      if (j.nearB.size() < (g_leverCount.load() ? kNearLever : kNearMax)) j.nearB.push_back(e.second);
     j.nearDone = true;
   }
   std::vector<Req> want;
   bool all = true;
+  g_nearOf = j.nearB.size(), g_nearHave = 0, g_nearCut = j.nearAll - (std::min)(j.nearAll, j.nearB.size());
   for (uint32_t b : j.nearB) {
-    if (Cached(q.bc, b, t8[b])) continue;
+    if (Cached(q.bc, b, t8[b])) {
+      ++g_nearHave;
+      continue;
+    }
     all = false;
     if (q.bc->asked.insert(b).second) want.push_back(Req{q.bc, b, t8[b].count, t8[b]});
   }
@@ -249,6 +255,9 @@ void CountJob(const Job& j, int parV) {
 // ---------------------------------------------------------------------------
 struct LeverRec {
   eitems::Session s;
+  std::unordered_map<uint32_t, eitems::NewBlock> news;  // flight: what DCS wrote into the blocks since (empty_item_guard.h Marked), up to newsAt of the writes
+  size_t newsAt = 0;
+  std::map<uint32_t, uint32_t> places;                  // flight: place -> bucket of the recordings before these, made while no list was in use
   std::vector<std::unique_ptr<eitems::Chain>> ch;
   uint64_t written = 0, failed = 0, noLayout = 0;
   uint32_t watch = 0;  // the write watch they were made under: g_countWatch is 0 once the recordings end, the watch stands on
@@ -262,7 +271,10 @@ inline std::string Hex(uint64_t h) {
 }
 // The chain of a job as CountJob records it. False: no recording (the reasons as CountJob's: not wanted, an odd frame, older than the watch, inputs missing).
 bool ChainOfJob(const Job& j, int parV, eitems::Session& s, eitems::Chain& c, uint64_t& noLayout) {
-  if (!CountWants(j.chainIx) || j.odd || j.prods.empty() || !j.nearDone || (g_countWatch && j.frame <= g_countFrom.load())) return false;
+  if (!CountWants(j.chainIx)) return false;  // it has one
+  if (j.odd) return Lose(kLoOdd), false;
+  if (g_countWatch && j.frame <= g_countFrom.load()) return Lose(kLoOld), false;
+  if (j.prods.empty() || !j.nearDone) return Lose(kLoCamera), false;  // NearReady found no camera or no tables
   const JProd& q = j.prods[0];
   const JProd* asub = nullptr;
   for (const JProd& p : j.prods)
@@ -270,19 +282,19 @@ bool ChainOfJob(const Job& j, int parV, eitems::Session& s, eitems::Chain& c, ui
   size_t n8 = 0;
   const eoracle::Block* t8 = T8(q, n8);
   if (parV < 0 || !q.m3 || !q.m4 || !t8 || !q.bc || q.t9.empty()) {
-    ++noLayout;
+    ++noLayout, Lose(kLoLayout);
     return false;
   }
   for (uint32_t b : j.nearB) {
     auto it = q.bc->blocks.find(b);
     auto id = q.bc->fetchId.find(b);
-    if (it == q.bc->blocks.end() || id == q.bc->fetchId.end() || !Cached(q.bc, b, t8[b])) return false;  // fetched again with another content since
+    if (it == q.bc->blocks.end() || id == q.bc->fetchId.end() || !Cached(q.bc, b, t8[b])) return Lose(kLoAgain), false;  // fetched again with another content since
     c.near3.push_back({b, id->second});
     if (!s.pool.count(id->second)) s.pool[id->second] = it->second;
   }
   const uint64_t h3 = TableHash(q.m3->bytes.data(), q.m3->bytes.size()), h4 = TableHash(q.m4->bytes.data(), q.m4->bytes.size());
   const uint64_t h8 = TableHash(t8, n8 * 20), hs = asub ? TableHash(asub->mSub->bytes.data(), asub->mSub->bytes.size()) : 0;
-  if (!h3 || !h4 || !h8 || !hs) return false;
+  if (!h3 || !h4 || !h8 || !hs) return Lose(kLoTable), false;
   const auto tab = [&](uint64_t h, const void* p, size_t n) {
     std::vector<uint8_t>& t = s.tab[Hex(h)];
     if (t.empty()) t.assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n);
@@ -292,7 +304,7 @@ bool ChainOfJob(const Job& j, int parV, eitems::Session& s, eitems::Chain& c, ui
   for (size_t k = 0; k < j.draws.size() && k * 8 + 7 < j.args.size(); ++k) c.draws.push_back({j.draws[k].pass, j.args[k * 8 + 1], j.args[k * 8 + 7] & 0xffffff, j.draws[k].off});
   c.t9 = q.t9;
   c.open.assign(j.open.begin(), j.open.end());
-  if (!eoracle::CamFrom(q.cb10.data(), q.cb10.size(), q.cb11.data(), q.cb11.size(), c.cam)) return false;
+  if (!eoracle::CamFrom(q.cb10.data(), q.cb10.size(), q.cb11.data(), q.cb11.size(), c.cam)) return Lose(kLoCamera), false;
   uint32_t snapAsub = j.end;
   for (size_t i = 1; i < j.prods.size(); ++i) {
     const JProd& p = j.prods[i];
@@ -331,14 +343,33 @@ void LeverJob(const Job& j, int parV) {
   ++g_countDone[j.chainIx], ++g_leverRec.written;
   g_leverRec.ch.push_back(std::move(c));
 }
-// The lever's recordings: n of every chain from now on (a new watch, so a new list); 0 stops. "" or why they cannot be made.
-std::string LeverRecord(int n) {
+constexpr uint32_t kNoDrawSure = 2;  // a chain recorded so often without a draw has none (the height map's)
+// The chains that want a recording, for the render thread (NextWanted): those with none, and none on its way.
+void LeverWants() {
+  if (!g_leverCount.load()) return;
+  uint64_t want = 0;
+  for (int c = 0; c < kCountChains; ++c)
+    if (CountWants(c) && g_countNoDraw[c].load() < kNoDrawSure && std::none_of(g_pend.begin(), g_pend.end(), [&](const Job& j) { return j.chainIx == c && !j.odd && j.frame > g_countFrom.load(); })) want |= 1ull << c;
+  g_want.store(want, std::memory_order_release);
+}
+void LeverStarts(uint32_t watch) {
+  for (auto& x : c_lostWhy) x = 0;
+  g_oddTotal = 0, g_fetchUsMost = 0, g_nearHave = g_nearOf = g_nearCut = 0;
+  g_countWatch = watch;
+  g_leverCount = true, g_countOn = true;
+  g_want = ~0ull, g_wantOn = true;
+}
+void LeverForget(int n) {
   g_countN = n, g_countDone.clear(), g_countPool.clear(), g_countTabs.clear();
   g_countNoLayout = g_countFailed = g_countWritten = 0;
   for (auto& x : g_countNoDraw) x = 0;
   g_leverRec = LeverRec{};
+}
+// The lever's recordings: n of every chain from now on (a new watch, so a new list); 0 stops. "" or why they cannot be made.
+std::string LeverRecord(int n) {
+  LeverForget(n);
   if (n <= 0) {
-    g_countOn = false, g_leverCount = false, g_countWatch = 0;
+    g_countOn = false, g_leverCount = false, g_countWatch = 0, g_wantOn = false, g_want = 0, g_moreReq = false;
     return "";
   }
   if (const std::string why = eiguard::g_install(); !why.empty()) {
@@ -347,11 +378,34 @@ std::string LeverRecord(int n) {
   }
   LARGE_INTEGER t;
   QueryPerformanceCounter(&t);
-  g_countWatch = static_cast<uint32_t>(t.QuadPart >> 10) | 1u;
-  if (g_countWatch == eiguard::g_gen.load()) g_countWatch += 2;  // another one than the watch that stands
-  g_leverCount = true, g_countOn = true;
+  uint32_t watch = static_cast<uint32_t>(t.QuadPart >> 10) | 1u;
+  if (watch == eiguard::g_gen.load()) watch += 2;  // another one than the watch that stands
+  LeverStarts(watch);
   eiguard::g_req.store(g_countWatch, std::memory_order_release);
   return "";
 }
+// One more of every chain under the watch that stands (flight: a zoom or a producer the recordings do not know, blocks nobody knows whole). The list in use
+// stays. All of it from copies made after this, so a block not written to since is as recorded, whatever was known of it before.
+void LeverMore(uint32_t watch) {
+  LeverForget(1);
+  LeverStarts(watch);
+  g_moreReq.store(true, std::memory_order_release);
+}
 // Has the render thread begun the watch of these recordings?
-inline bool LeverBegun() { return g_countWatch && eiguard::g_gen.load() == g_countWatch; }
+inline bool LeverBegun() { return g_countWatch && eiguard::g_gen.load() == g_countWatch && !g_moreReq.load(std::memory_order_acquire); }
+// The state of the recordings, with every reason one was lost for.
+std::string LeverSays() {
+  std::string have, none, why;
+  const int n = static_cast<int>(g_chainsMost.load());
+  for (int i = 0; i < n && i < kCountChains; ++i) {
+    const auto it = g_countDone.find(i);
+    std::string& to = it != g_countDone.end() && it->second ? have : none;
+    to += (to.empty() ? "" : ",") + std::to_string(i);
+    if (&to == &none) to += g_noBlocks[i].load() >= kNoBlocksSure ? "(no blocks)" : g_countNoDraw[i].load() ? "(drew nothing)" : "";
+  }
+  for (int i = 0; i < kLosts; ++i)
+    if (const uint32_t c = c_lostWhy[i].load()) why += std::string(" ") + kLostNames[i] + "=" + std::to_string(c);
+  if (g_oddTotal.load()) why += " (odd frame of " + std::to_string(g_oddTotal.load()) + " chains)";
+  return "chains=" + std::to_string(n) + " recorded=" + (have.empty() ? "-" : have) + " without=" + (none.empty() ? "-" : none) + " waiting=" + std::to_string(g_pend.size()) + " blocks=" + std::to_string(g_nearHave) + "/" +
+         std::to_string(g_nearOf) + " cut=" + std::to_string(g_nearCut) + " fetch_us_most=" + std::to_string(g_fetchUsMost.load()) + " lost:" + (why.empty() ? " none" : why);
+}

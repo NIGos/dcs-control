@@ -1805,6 +1805,76 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
               line.find("never-c0") != std::string::npos,
           "empty oracle live: self-check FAILs a run without the sub-object table or without a cascade job");
   }
+  // [D3D] EmptyItemSkip in a flying cockpit (round 20261222-0927): 9 chains a frame, the two nearest cascades without a Parse with blocks ("a52 S | a52 S | B503
+  // a52 S | ..."). Every recording was thrown away as one of a frame with a chain missing.
+  {
+    const auto savedOrig = eolive::itemt::g_orig;
+    eolive::ReleaseAll();
+    eolive::g_on = true, eolive::g_every = 1, eolive::g_chainsLast = 9, eolive::g_samples = 0;
+    const auto bare = [&](bool aux) {  // a chain without blocks: another producer, or addsubobjects alone
+      const UINT zero4[4] = {0, 0, 0, 0};
+      D.c->ClearUnorderedAccessViewUint(uav[0], zero4);
+      D.c->CSSetShaderResources(0, 10, srv);
+      D.c->CSSetUnorderedAccessViews(0, 7, uav, nullptr);
+      D.c->CSSetConstantBuffers(0, 12, cbs);
+      if (aux) {
+        D.c->CSSetShader(auxCs, nullptr, 0);
+        D.c->CSSetShaderResources(7, 1, &aux52);
+        eolive::ObsOnSet(D.c, auxCs), eolive::ObsDispatch(D.c, auxCs, 1, 1, 1);
+        D.c->Dispatch(1, 1, 1);
+      }
+      D.c->CSSetShader(asubCs, nullptr, 0);
+      D.c->CSSetShaderResources(0, 5, asrv);
+      D.c->CSSetUnorderedAccessViews(0, 4, auav, nullptr);
+      eolive::ObsOnSet(D.c, asubCs), eolive::ObsDispatch(D.c, asubCs, 469, 128, 1);
+      D.c->Dispatch(1, 1, 1);
+    };
+    // chains: 'b' with blocks, 'a' another producer and no blocks, 's' addsubobjects alone; two dispatches are never the same one (DCS uploads between them)
+    const auto fly = [&](const std::vector<const char*>& kinds, int frames, int workerEvery, std::string& recorded) {
+      static uint64_t f = 50000;
+      eiguard::g_install = []() -> std::string { return eiguard::g_hooked = true, ""; };
+      const std::string why = eolive::LeverRecord(1);
+      eiguard::g_install = &eiguard::Install;
+      int n = 0;
+      for (; n < frames; ++n) {
+        eolive::FrameStep(D.c, ++f);
+        for (const char* p = kinds[n % kinds.size()]; *p; ++p) {
+          if (*p == 'b') chain(false, true);
+          else bare(*p == 'a');
+          eiguard::g_writes.fetch_add(1);
+          draws(rtm::kPGBuffer);
+        }
+        D.c->Flush();
+        if (n % workerEvery == 0) eolive::WorkerRun(1e9);
+        Sleep(1);
+      }
+      std::set<int> got;
+      for (const auto& c : eolive::g_leverRec.ch) got.insert(c->chain);
+      recorded = why;
+      for (int c : got) recorded += std::to_string(c);
+      return eolive::g_leverRec.ch.size();
+    };
+    std::string got;
+    const size_t n7 = fly({"asbbbbbbb"}, 150, 3, got);
+    const bool done = eilever::Complete();
+    const std::string says = eolive::LeverSays();
+    Check(n7 == 7 && got == "2345678", "empty items lever: in flight the near cascades have no blocks, and every chain that has some is recorded once");
+    printf("  empty items lever: flying frames: chains recorded %s\n", got.c_str());
+    printf("  empty items lever: %s\n", says.c_str());
+    Check(done && says.find("without=0(no blocks),1(no blocks)") != std::string::npos, "empty items lever: ... the others are waited for no longer, and named");
+    const size_t turn = fly({"asbbbbbbb", "bbbbbbbbb", "asbbbbbbb", "sbbbbbbbb"}, 200, 3, got);  // it rolls: the ground comes and goes in them
+    Check(turn == 9 && got == "012345678", "empty items lever: ... also when blocks come and go in them from frame to frame");
+    const size_t busy = fly({"asbbbbbbb"}, 400, 25, got);  // a worker that is late: all slots are taken for most frames
+    Check(busy == 7 && got == "2345678", "empty items lever: ... also when no slot is free in most frames");
+    const size_t pod = fly({"bbbbbbbbbbb"}, 200, 3, got);  // a view more, as with a mirror or a pod
+    Check(pod == 11, "empty items lever: ... also when every frame has more chains than nine");
+    const size_t mixed = fly({"bbbbbbbbb", "bbbbbbbbb", "bbbbbbbbb", "bbbbb"}, 1, 1, got);
+    Check(mixed == 0 && eolive::g_want.load() != 0, "empty items lever: ... and a chain that has none yet is asked for");
+    eolive::LeverRecord(0);
+    eiguard::Begin(0), eiguard::g_hooked = false, eiguard::g_req = 0, eiguard::g_gen = 0;
+    eolive::itemt::g_orig = savedOrig;
+    eolive::ReleaseAll();
+  }
   // The real hook path (ShaderFast's Dispatch hook, chain_fast.h's CSSetShader hook, asub_grid.h's setter hooks) on this
   // device, as rt_measure.h installs it for EmptyOracle. Oracle flight 20261206-0852: chains=0, because DCS's bind of
   // its Parse was hidden by d3d11's table toggle (chain_fast.h's pointer still named the previous, "other" kernel) and

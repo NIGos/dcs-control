@@ -1617,7 +1617,7 @@ void Lever() {
     Check(!Judge({8}, {1234}, w.data(), w.size()) && Judge({8}, {1235}, w.data(), w.size()) && Judge({8}, {}, w.data(), w.size()),
           "empty items lever: the copies are judged by the buckets of the list they were made with");
   }
-  // flight: a list for the way ahead is due when the camera has left 50 m of the list's path (or its origin's slack), at most every 3 s
+  // flight: a list for the way ahead is due when the camera has left 250 m of the list's path (up to there it keeps 97-99 % of its items) (or its origin's slack), at most every 3 s
   {
     LvBuild();
     const eilist::List* l = NewList(40);
@@ -1629,14 +1629,14 @@ void Lever() {
       SetCam(k), Chain();
       return eilever::PathDue(l, 100);
     };
-    const bool still = !due(0, 0) && !due(40, 0) && due(60, 0) && due(0, 64);
+    const bool still = !due(0, 0) && !due(240, 0) && due(260, 0) && due(0, 64);
     eilever::g_lastPath = 99;
-    const bool soon = !due(60, 0);
+    const bool soon = !due(260, 0);
     eilever::g_mem.reset();
-    const bool none = !due(60, 0);
+    const bool none = !due(260, 0);
     SetCam(Key());
     delete l;
-    Check(still && soon && none, "empty items lever: in flight a list for the way ahead is due once the camera has left 50 m of the path, at most every 3 s, and only with recordings in memory");
+    Check(still && soon && none, "empty items lever: in flight a list for the way ahead is due once the camera has left 250 m of the path, at most every 3 s, and only with recordings in memory");
     eilever::g_lastPath = -1e9;
   }
   // no start while the measurement runs, and its prerequisites refuse it
@@ -2201,11 +2201,222 @@ void WayAhead() {
   eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear();
   LvEnd();
 }
+// DCS's writes of a streamed block: its entry, then n instances of one type.
+eoracle::Block At(float x, float z, uint32_t n) { return {{x, 20, z}, 1, n}; }
+std::vector<uint32_t> Insts(uint32_t type) {
+  std::vector<uint32_t> w(1024, 0xffff);
+  for (int i = 0; i < 128; ++i) w[i * 8 + 3] = type;
+  return w;
+}
+void Stream(uint32_t b, const eoracle::Block& blk, uint32_t type, uint32_t send) {
+  const std::vector<uint32_t> w = Insts(type);
+  Up(bBlk, b * 20, &blk, 20), Up(bInst, b * 4096, w.data(), send * 32);
+}
+// Recordings with types whose level is chosen near by: type t < 80 with t % 4 == 2 (the first draw of an item that is proven) within reach of its level, which far(t) sets
+std::unique_ptr<eolive::LeverRec> Flying(const std::function<float(int)>& far) {
+  auto rec = Recorded(false);
+  auto* ob = reinterpret_cast<eoracle::Obj*>(rec->s.tab["3"].data());
+  auto* ls = reinterpret_cast<eoracle::Lod*>(rec->s.tab["4"].data());
+  for (int t = 2; t < 2 * kN; t += 4) ob[t].lodsMaxFar = ls[t].d[3] = far(t);
+  return rec;
+}
+constexpr uint64_t kHalf = kN / 2;
+// An aircraft at 250 m/s: DCS streams blocks in all the time, and lists them at once.
+void Streams() {
+  LvBuild();
+  UpObjs({0});
+  LearnTypes();
+  eilever::Keys k;
+  k.on = k.flight = true;
+  const uint32_t count = eolive::g_countWatch;
+  const int last = eolive::g_chainsLast;
+  eolive::g_countWatch = 0;
+  eilever::g_mem = Flying([](int) { return 100.0f; });
+  const auto fly = [&](double t) {
+    eilever::Pos a{t - 1, {}}, b{t, {}};
+    for (int i = 0; i < 3; ++i) a.p[i] = b.p[i] = static_cast<double>(Key().origin[i]) + Key().lodZero[i];
+    a.p[0] -= 250;
+    eilever::g_pos = {a, b};
+    return eilever::Along(k, t);
+  };
+  const auto adopt = [] { LvFrame(), Checked(), g_phase = kLvRun, g_started = false; };
+  const auto off = [](float z) {  // beside the way
+    eilist::CamKey c = Key();
+    c.lodZero[2] += z;
+    SetCam(c);
+    const uint64_t n = LvFrame();
+    SetCam(Key());
+    return n;
+  };
+  const bool made = fly(100);
+  adopt();
+  const uint64_t clear = LvFrame();
+  Stream(40, At(2000, 650, 4), 2, 4), g_blocks.push_back(40);  // 700 m beside the way: item 1 is not drawn within 500 m of it, but could be within 1000
+  const uint64_t fresh = LvFrame();
+  eiguard::Judge(*g_list.load());
+  const uint64_t far0 = off(0), far520 = off(520), far480 = off(480);
+  Check(made && clear == kHalf && !fresh && far0 == kHalf && !g_dead.load(), "empty items lever: a block streamed in beside the way of a fast aircraft leaves its chain usable once it is judged");
+  Stream(41, At(2500, -50, 4), 6, 4), g_blocks.push_back(41);  // on the way: item 3 is drawn there
+  eiguard::Judge(*g_list.load());
+  const uint64_t on = off(0);
+  Check(on == kHalf - 1 && Called(3) && !g_dead.load(), "empty items lever: ... and one on the way itself costs only the items it can fill");
+  if (!made || clear != kHalf || far0 != kHalf || on != kHalf - 1) printf("   made %d, %llu %llu %llu %llu (%s)\n", made ? 1 : 0, eiskip::U(clear), eiskip::U(fresh), eiskip::U(far0), eiskip::U(on), g_whyNot);
+  // 60 s of it: a block a frame, most of them far away, each listed in the frame it comes
+  uint64_t frames = 0, used = 0;
+  for (int f = 0; f < 600; ++f) {
+    const uint32_t b = 8 + f % 24;
+    Stream(b, At(f % 7 ? 9000.0f + f : 1500.0f + f, f % 7 ? 5000.0f : 900.0f, 128), static_cast<uint32_t>(f % 20) * 4 + 2, 128);
+    if (f < 24) g_blocks.push_back(b);
+    if (f % 100 == 50) fly(200 + f), adopt();
+    eiguard::Judge(*g_list.load());
+    ++frames, used += LvFrame() >= kHalf - 1;
+  }
+  Check(used == frames && !g_dead.load(), "empty items lever: a block streamed in with every frame of a minute's flight, and items are left out in each of them");
+  if (used != frames) printf("   %llu of %llu frames (%s)\n", eiskip::U(used), eiskip::U(frames), g_whyNot);
+  {  // the render thread's price of a streamed block (entry and 128 instances), the list maker holding the old content or not
+    const std::vector<uint32_t> w = Insts(2);
+    const eoracle::Block e = At(9000, 5000, 128);
+    std::unordered_map<uint32_t, eiguard::New> held;
+    double us[2] = {};
+    for (int h = 0; h < 2; ++h) {
+      LARGE_INTEGER a, b, f;
+      QueryPerformanceFrequency(&f), QueryPerformanceCounter(&a);
+      for (int i = 0; i < 2400; ++i) Up(bBlk, (8 + i % 24) * 20, &e, 20), Up(bInst, (8 + i % 24) * 4096, w.data(), 4096);
+      QueryPerformanceCounter(&b);
+      us[h] = static_cast<double>(b.QuadPart - a.QuadPart) * 1e6 / f.QuadPart / 2400;
+      eiguard::Marked(0, held);
+    }
+    printf("  empty items guard: %.2f us a streamed block on the render thread, %.2f with a list in the making\n", us[0], us[1]);
+    eiguard::Judge(*g_list.load());
+  }
+  Check(far520 == kHalf - 1 && far480 == kHalf, "empty items lever: ... its item is left out no farther from the way than it is still proven for");
+  if (far520 != kHalf - 1 || far480 != kHalf) printf("   %llu at 520 m, %llu at 480 m\n", eiskip::U(far520), eiskip::U(far480));
+  // the next list knows them without a judgment; one written to again after it was made is not
+  g_blocks = {3, 7, 32, 40, 41, 8};
+  Stream(8, At(9000, 5000, 4), 2, 4);
+  const bool second = fly(1000);
+  adopt();
+  const uint64_t known = LvFrame();
+  const bool third = fly(1010);
+  Stream(8, At(2500, -50, 4), 10, 4);
+  adopt();
+  const uint64_t since = LvFrame();
+  eiguard::Judge(*g_list.load());
+  const uint64_t judged = LvFrame();
+  Check(second && known == kHalf - 1 && third && !since && judged == kHalf - 2 && !g_dead.load(),
+        "empty items lever: a list along the way knows the blocks DCS wrote before it was made; one written to after that is asked again");
+  if (known != kHalf - 1 || since || judged != kHalf - 2) printf("   %llu %llu %llu (%s)\n", eiskip::U(known), eiskip::U(since), eiskip::U(judged), g_whyNot);
+  // only the entry of a recorded block: the next list puts it to the instances the recording had
+  const eoracle::Block same = At(0, 0, 1);
+  Up(bBlk, 3 * 20, &same, 20), eiguard::Judge(*g_list.load());
+  const uint64_t half = LvFrame();
+  fly(1020), adopt();
+  const uint64_t whole = LvFrame();
+  Check(!half && whole == kHalf - 2, "empty items lever: of a block of which DCS wrote one half anew the list takes the other from the recordings");
+  // one whose instances were not all seen: DCS's, until every chain was recorded once more beside the list
+  eolive::g_chainsLast = 1;
+  Stream(50, At(9000, 5000, 4), 2, 3), g_blocks.push_back(50);
+  fly(1030), adopt();
+  c_runFrames = c_chainsZoom = c_chainsBlock = c_chainsOther = 0, eilever::g_moreNext = -1e9, eilever::g_refusedSince = -1;
+  uint64_t none = 0;
+  for (int i = 0; i < 4; ++i) none += LvFrame() + off(0);
+  c_runFrames = c_chainsBlock.load() / 2;  // two chains a frame
+  eilever::MoreAsked(1040);
+  const bool waits = !eilever::g_more;
+  LvFrame(), LvFrame(), c_runFrames = 1;
+  eilever::MoreAsked(1041.5);
+  const bool asked = eilever::g_more && g_list.load() && !g_dropReq.load() && eolive::g_countWatch == kGen && eolive::g_moreReq.load() && !eolive::LeverBegun() && g_leverWantsRec.load();
+  Stream(10, At(9000, 5000, 4), 2, 4);
+  eolive::g_moreReq = false, eolive::g_moreMark = eiguard::MarksNow();  // as the next frame does
+  {
+    auto more = Flying([](int) { return 100.0f; });
+    auto* bl = reinterpret_cast<eoracle::Block*>(more->s.tab["8"].data());
+    for (uint32_t b : {40u, 41u, 8u, 50u}) bl[b] = b == 50 ? At(9000, 5000, 4) : b == 40 ? At(2000, 650, 4) : At(2500, -50, 4), more->ch[0]->near3.push_back({b, b});
+    for (uint32_t b : {40u, 41u, 8u, 50u}) more->s.pool[b] = Insts(b == 41 ? 6 : b == 8 ? 10 : 2);
+    more->ch[0]->draws.resize(10);  // drawn with items left out
+    eolive::g_leverRec = std::move(*more), eolive::g_countDone[0] = 1;
+  }
+  eilever::MoreTick(1042);
+  const bool took = !eilever::g_more && eilever::g_mem && eilever::g_mem->news.count(50) && !eilever::g_mem->news[50].instW && eilever::g_mem->news.count(8) && eilever::g_mem->places.size() == 2 * kN && !eolive::g_countOn.load() && !g_leverWantsRec.load();
+  fly(1043), adopt();
+  const uint64_t healed = LvFrame();
+  Check(!none && waits && asked && took && healed == kHalf - 2 && !g_dead.load(),
+        "empty items lever: chains refused for a block nobody knows whole are recorded once more beside the list, and the next list knows it and every place");
+  if (none || !waits || !asked || !took || healed != kHalf - 2) printf("   %llu %d %d %d %llu (%s)\n", eiskip::U(none), waits, asked, took, eiskip::U(healed), g_whyNot);
+  // the judge's own thread
+  eilever::JudgeStart();
+  Stream(11, At(9000, 5000, 4), 2, 4), g_blocks.push_back(11);
+  int ms = 0;
+  uint64_t by = 0;
+  for (; ms < 2000 && !(by = LvFrame()); ++ms) Sleep(1);
+  eilever::JudgeStop();
+  Check(by == kHalf - 2 && !eilever::g_judgeThread, "empty items lever: a thread of its own judges a new block at once");
+  printf("  empty items lever: the judge took %d ms at most\n", ms + 1);
+  eolive::g_countWatch = count, eolive::g_chainsLast = last;
+  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear();
+  LvEnd();
+}
+// A place given back for a new block (eilist::Lower) keeps the reach it has in a list made anew with that block: neither more nor less.
+void LowerIsAnew() {
+  uint32_t seed = 7;
+  const auto rnd = [&](uint32_t n) { return (seed = seed * 1664525u + 1013904223u) >> 8, (seed >> 8) % n; };
+  int same = 0, lowered = 0;
+  const int kTry = 200;
+  for (int i = 0; i < kTry; ++i) {
+    auto rec = Flying([&](int t) { return 20.0f + static_cast<float>(t * 5); });
+    eitems::Path p;
+    memcpy(p.origin, Key().origin, 12), memcpy(p.lodZero, Key().lodZero, 12);
+    p.seg[0] = rnd(4000), p.seg[2] = rnd(1000), p.tiers = eilever::kTiers;
+    std::unordered_map<uint32_t, eitems::NewBlock> news;
+    p.news = &news;
+    eitems::Made a, b;
+    eilist::List la, lb;
+    const bool before = eitems::MakeList(rec->s, rec->ch, a, 250, &p).empty() && !eitems::ListOf(a, la); la.tiers.assign(eilever::kTiers.begin(), eilever::kTiers.end());
+    for (int n = 1 + rnd(3), j = 0; j < n; ++j) {
+      eitems::NewBlock x;
+      x.blk = At(static_cast<float>(rnd(6000)) - 1000, static_cast<float>(rnd(3000)) - 1500, 1 + rnd(128));
+      auto w = Insts(0);
+      for (int q = 0; q < 128; ++q) w[q * 8 + 3] = rnd(20) * 4 + 2;
+      x.w = std::make_shared<const std::vector<uint32_t>>(w), x.entry = x.entryW = x.instW = true, x.ver = 100 + j;
+      news[40 + j] = x;
+      eilist::Lower(la, x.blk, w.data(), w.size());
+    }
+    const bool after = eitems::MakeList(rec->s, rec->ch, b, 250, &p).empty() && !eitems::ListOf(b, lb);
+    lb.reach.resize(la.reach.size(), 0.0f);
+    same += before && after && la.reach == lb.reach;
+    for (size_t q = 0; q < la.reach.size(); ++q) lowered += la.reach[q] < 1000 && la.reach[q] > 0;
+  }
+  Check(same == kTry && lowered > kTry, "empty items list: a block that takes places down leaves each the reach a list made anew with it has");
+  if (same != kTry) printf("   %d of %d the same, %d taken down part of the way\n", same, kTry, lowered);
+}
+// The cascades' word for the realtime lights is whatever stood in DCS's memory: 0 in one frame, a58fe768 in the next.
+void DarkWord() {
+  for (const uint32_t word : {0u, 0xa58fe768u}) {
+    auto rec = Flying([](int) { return 100.0f; });
+    reinterpret_cast<eoracle::Obj*>(rec->s.tab["3"].data())[2].lightIndex = 0;  // a light: the parser passes over it unless the word is 0
+    auto* bl = reinterpret_cast<eoracle::Block*>(rec->s.tab["8"].data());
+    bl[5] = At(100, -50, 4), rec->ch[0]->near3.push_back({5, 5}), rec->s.pool[5] = Insts(2);
+    rec->ch[0]->cam.ortho = 2, rec->ch[0]->cam.rtLights = word;
+    eitems::Made m;
+    eilist::List l;
+    const bool made = eitems::MakeList(rec->s, rec->ch, m, 250).empty() && !eitems::ListOf(m, l);
+    int ok = 0;
+    for (const uint32_t now : {0u, 7u, 0xa58fe768u}) {
+      eilist::CamKey c = Key();
+      c.ortho = 2, c.rtLights = now;
+      const uint32_t list[1] = {3};
+      ok += made && eilist::Usable(l, c, 1, list, 1, std::vector<uint32_t>(4, 0), {}) == eilist::kOk;
+    }
+    Check(ok == 3 && !l.Proven(Place(1, 0)) && l.Proven(Place(3, 0)),
+          word ? "empty items list: a cascade recorded with garbage in its lights' word holds for every such word, and for none" : "empty items list: ... and one recorded with a 0 there");
+    if (ok != 3) printf("   %d of 3\n", ok);
+  }
+}
 void FlightRound() {
   const bool ok = BirdBufs();
   Check(ok, "empty items guard: the birds' buffers for the test");
   if (ok) Birds();
-  Unprovable(), OutOfTime(), WayAhead();
+  Unprovable(), OutOfTime(), WayAhead(), Streams(), LowerIsAnew(), DarkWord();
   BirdFree();
 }
 

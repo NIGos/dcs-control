@@ -1,7 +1,8 @@
 # Empty terrain items in flight (`[D3D] EmptyItemSkipFlight`)
 
 Branch `dev/empty-items-flight` (from `integ/levers-079`). Status: built and tested on WARP/CPU only, **default off**.
-Flown once (round 20261222-0325): no list was ever used, and a slow check ended it. Causes and changes: §9. The changes are not flown.
+Flown three times: 20261222-0325 (no list ever used, §9), 20261222-0638 (AI aircraft, camera in F11: lists used, most chains refused at speed) and
+20261222-0927 (cockpit: no list at all). Causes of the last two and the changes: §10. Those changes are not flown.
 The question: make `EmptyItemSkip` (notes/empty-items.md) useful in real flight, on any map, aircraft or view, with the same guarantee —
 the image is identical, and the lever turns itself off at the first difference.
 
@@ -110,12 +111,12 @@ both ends and widening the parent and gate terms over both factors. This is not 
   - v4 files still read, with their one radius.
 - **Lists along the way** (`empty_item_lever.h`, `EmptyItemSkipFlight=1`):
   - The recordings stay in memory. The first list is already one for the way ahead (§9; until 2026-12-22 a list around the recorded cameras came first).
-  - Every time the camera leaves 50 m of the path or has flown half of it (no sooner than 3 s apart), the worker proves a new list for
+  - Every time the camera leaves 250 m of the path (50 m until §10) or has flown half of it (no sooner than 3 s apart), the worker proves a new list for
     the segment of velocity × `EmptyItemSkipAhead` (default 15 s, 3-60, at most 8 km). The blocks are those of all recordings that
     agree on table and instances.
   - The new list goes through the usual `g_next` exchange, with no stall on the render thread.
   - Every list is checked against DCS's own call twice, as before. The guard and the session-off on any difference are unchanged.
-  - If most chains are refused for blocks the recordings lack, for 5 s, it records again.
+  - If chains are refused for something the recordings lack, for 1 s, every chain is recorded once more beside the list in use (§10).
 - **Fixes found on the way:**
   - A list made before a mission event no longer survives it: `g_next` is retired on drop.
   - The check interval is a variable (`g_checkEvery`).
@@ -249,3 +250,63 @@ Changes:
 Open: a bird dispatch the Dispatch hook misses is not noticed (as any missed ground-detail dispatch before). A bird type that was recorded is
 harmless by construction; one that was not could then go unseen until the read-back (one frame in 8) or a check finds it.
 Kernels of 2.9.34 were not dumped; the shape is the same as in the trace.
+
+## 10. The cockpit flight (round 20261222-0927), the F11 flight (0638) and what was changed (2026-12-22)
+
+**Seen in the cockpit:** six tries, each "no recording in 40 s (failed 0, no layout 0)".
+
+1. **Every recording was thrown away as one of an odd frame.** DCS dispatches addsubobjects for 9 chains a frame, always. In flight the two nearest
+   cascades have no block in reach, and then their Parse with blocks does not come: 50,246 Parses to 64,597 addsubobjects in the first window, and
+   7 to 9 in all six. The trace of 09:33:50 shows `a52 S | a52 S | B503 a52 S | ...`. The capture counted Parses, found 7 chains instead of 9, and
+   dropped the recording without a counter. The parked round 0352 has 9 Parses.
+2. **The recordings were slow.** The worker looked once a second, with three capture slots and one 16 MB block copy a look. One window lost about
+   5,500 captures for want of a slot and copied 419,846 blocks: at 256 MB the whole block cache was thrown away, with blocks that waiting chains needed.
+
+**Seen in F11 at speed:**
+
+3. **"zoom".** One a frame is chain 4 (§3). The rest: a list made from recordings that lacked a chain (40 s were over), and the cascades' word for the
+   realtime lights, which is not initialised by DCS (0 in one frame, a58fe768 in the next). The guard compares whether it is 0.
+4. **"block".** The guard judged 64 blocks once a second and forgot its judgments with each new list, every 3-8 s. A block that could fill one
+   place anywhere refused its whole chain. After 5 s of that the list was dropped and everything recorded anew, 25-41 s without a list, 14 times.
+
+**Changes:**
+
+- **Chains without blocks are counted as chains.** A chain is `[Parse with blocks] (other producer)* addsubobjects`. One without the first is DCS's,
+  as is a chain whose Parse was missed. After 8 frames in a row the recordings wait for it no longer. When it has blocks again and its camera is
+  not in the list, it is refused for "zoom", and that starts new recordings (below). A frame's number of chains is learned while recording (seen in 4
+  of the last 16 frames), so a mirror or a pod does not stop them.
+- **Each chain is asked for once**, the next that has no recording. The worker looks every 50 ms while recording and between a list and its
+  check. The cache keeps what a waiting chain needs.
+- **The lights' word**: a camera with lights on lets through a subset of what one with lights off does (`EvalRecRegion` returns before any
+  mark). Cascades are proven for lights off, and the list then holds for both. The guard's comparison is unchanged.
+- **Blocks DCS wrote are in the next list.** The guard keeps their contents (up to 24,576 blocks, 96 MB) and in which order they came. A list along
+  the way takes over what was written before it was made; whatever is written later is judged, as before.
+- **A new block takes places back, not the chain** (`eilist::Lower`). Places it could fill go down to the reach they are still proven for, 0 being never.
+  That is the reach a list made anew with the block has, checked place by place: 200 random cases, and eight recorded sessions with 101-214 blocks taken
+  out and streamed back in (`EmptyItemsFlight --stream`): 0 places differ. Judged by a thread of its own as soon as it is written (12-17 us a block).
+- **Recordings beside the list.** When chains are refused for a zoom, a producer or a block nobody knows whole for 1 s, every chain is recorded once more
+  under the same watch while the list stays in use. At most every 5 s, up to 60 s when it does not help.
+- **A new list for leaving the path** only from 250 m on: up to there each place's own reach already decides, and 97-99 % of the items stay.
+- **No silent give-up.** Every way a recording can end without a result is counted, and the lines name it.
+
+**Lines to read after a flight** (`DcsQvCull.log`):
+
+- `empty items lever: recorded in ... s: chains=9 recorded=2,3,5,6,7,8 without=0(no blocks),1(no blocks),4(drew nothing) ... lost: ...`
+- `empty items lever: recording since ... s:` with the same state, every log window, while it is not done;
+- `empty items lever: list N blocks=... written_since=... not_whole=... cams=... judge_ms=...` for each list along the way;
+- `empty items skip: run ...` (unchanged) and after it `empty items skip: own ... watch_ms=... blocks written=... fit=... places_given_back_for=... not=... missed: ...`.
+
+**What to expect in the cockpit.** An estimate, not a measurement. 0927 has about 2,490 items a frame in the four views and cascades 2 and 3, about
+2,080 of them empty (oracle, by chain). Of the judged items a list left out 47 % offline (2201, 300 kt), 27 % live in 0352 (two cascades refused), 19 %
+in 0638 before take-off. That is 500-1,200 items a frame while a list is in use, and it is in use about 84 % of the time (§2). At 0.45-0.6 us an item:
+**0.2-0.6 ms a frame**.
+
+**Own price on the render thread:** 1.0-1.6 us a chain for the question at its start with every block of its list judged (2,500-3,900 blocks), 0.13 us
+a streamed block plus the wake of the judge. That is below 0.03 ms a frame. What looks at the items is in `loop_ms`, as before. `watch_ms` gives the live value.
+
+**Not covered:** the view part above 100 m of path (so what is empty only because it is out of view is drawn at speed); the items of chains without
+blocks (about 100 a cascade); a chain with a kernel nobody knows. More than 24,576 blocks written under one watch: the rest stay unknown until
+the next recordings (`no_room`).
+
+**Tests.** `QV_EOR_ONLY` 120 -> 126 checks, `QV_EMPTYSKIP_ONLY` 625 -> 637, `QV_ESKIP_ONLY` unchanged, 0 failures. The flying situation against the old code:
+no chain recorded in any of four frame patterns; items left out in 0 of 600 frames with a block streamed in each. Now: every chain with blocks, 600 of 600.
