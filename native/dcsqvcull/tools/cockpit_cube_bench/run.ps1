@@ -1,7 +1,7 @@
-# Runs the cockpit cube bench. Default: WARP, bytes only. -Gpu: the real card, under the quiet lock, about 9 minutes.
-#   .\run.ps1 -Dcs <DCS folder> [-Gpu] [-Seconds 420] [-Rounds N] [-WaitSec 0] [-Out <folder>]
+# Runs the cockpit cube bench. Default: WARP, bytes only. -Gpu: the real card (any vendor), under the quiet lock, about 10 minutes.
+#   .\run.ps1 -Dcs <DCS folder> [-Gpu] [-Seconds 420] [-Rounds N] [-Checks N] [-WaitSec 0] [-Out <folder>]
 # DCS's seven kernels are copied from its shader archive (read only) into the output folder, never into the tree.
-param([switch]$Gpu, [int]$Seconds = 420, [int]$Rounds = 0, [int]$WaitSec = 0,
+param([switch]$Gpu, [int]$Seconds = 420, [int]$Rounds = 0, [int]$Checks = 0, [int]$WaitSec = 0,
   [Parameter(Mandatory)][string]$Dcs, [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) 'dcsc-cockpit-cube-bench'))
 $ErrorActionPreference = 'Stop'
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
@@ -13,6 +13,7 @@ $md5 = '0b171506fc6acff21acaf12123407fec', 'abd432248c79cb842bf8c3097505ffce', '
 & py -3 -I (Join-Path $PSScriptRoot '..\extract_stock_dxbc.py') --fxo (Join-Path $Dcs 'Bazar\shaders\fxo\fxo.edcz') --out $stock --md5 @md5
 if ($LASTEXITCODE) { Write-Host 'REFUSED: DCS ships other kernels now, or the archive cannot be read.'; exit 2 }
 $a = @('--stock', "`"$stock`""); if ($Rounds) { $a += '--rounds', "$Rounds" }
+if ($Checks) { $a += '--checks', "$Checks" }
 $took = $false
 if ($Gpu) {
   $a += '--gpu', '--seconds', "$Seconds"
@@ -25,10 +26,11 @@ try {
   if ($Gpu) {
     if (Get-Process -Name DCS -ErrorAction SilentlyContinue) { Write-Host 'REFUSED: DCS.exe is running.'; exit 2 }
     $busy = 0
-    for ($i = 0; $i -lt 5; $i++) {
+    if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { Write-Host 'No nvidia-smi: nothing else may use the GPU now.' }
+    else { for ($i = 0; $i -lt 5; $i++) {
       $busy = [Math]::Max($busy, [int]((& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1).Trim()))
       Start-Sleep 1
-    }
+    } }
     if ($busy -gt 20) { Write-Host "REFUSED: GPU busy ($busy %)."; exit 2 }
   }
   $log = Join-Path $Out ('bench_{0}.txt' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))

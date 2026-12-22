@@ -40,7 +40,7 @@ D3D	ComputeCull	prototype (compute cull of the periphery terrain: 1 the observer
 D3D	ComputeCullFloor	tuning of ComputeCull=2 / 3 (thousand triangles in one view's list, under it the lever steps aside); default 5600
 D3D	ComputeCullCheck	measure only (ComputeCull=2 / 3: every N-th frame some culled draws compared with DCS's own bit for bit; costs time); default 0 ships
 D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
-D3D	CubeOverlap	the cockpit reflection cube's filter passes overlapped (cube_overlap.h, NVIDIA; 2 = measure), not flown yet: default 0 ships; no app option until its flight
+D3D	CubeOverlap	the cockpit reflection cube's filter passes overlapped (cube_overlap.h; 2 = measure; 3, 4 = the way for other GPUs also on NVIDIA): default 0 ships; no app option yet
 D3D	CubeOverlapLogSec	measure only (CubeOverlap's line period; default 10)
 D3D	LateDrawRuns	repeated state calls left out in the transparent passes (late_run.h), not flown yet: default 0 ships; no app option until its A/B passes
 D3D	LateDrawRunsVerify	tuning of LateDrawRuns (one short Apply in N compared with DCS's; default 1024)
