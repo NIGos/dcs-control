@@ -187,12 +187,12 @@ def angle(q):
 
 
 def helmet(lines, t0=None, t1=None):
-    """Right-eye geometric residual on adjacent, matched S/R submissions.
+    """Right-eye geometric residual on adjacent, matched S/R submissions (at 3X each synthetic with its real frame).
     A model check only. Neither sign nor runtime reprojection is observed."""
-    modes, pairs, syn, draws = [], [], None, {}
+    modes, pairs, syns, draws, sources = [], [], [], {}, []
     for line in lines:
         if 'op=presenter_submission ' in line and line.rstrip().endswith(' c=0'):
-            syn = None
+            syns = []
         if 'op=pose_drift ' not in line:
             continue
         m = RX.search(line)
@@ -205,18 +205,25 @@ def helmet(lines, t0=None, t1=None):
         if result in (START, 11):
             if result == 11:
                 modes.append(dict(ms=ms, mode=key, flags=value))
-            syn = None
+            syns = []
+        elif result == 20:  # 0274: where the real pose of the last 10 s of pairs came from
+            sources.append(dict(ms=ms, runtime=key & 0xffffff, measured=key >> 24 & 0xffffff, none=value,
+                                share=int32(tag) / 1000))
         elif result == 12:
-            syn = (key, unpack_quat(value), tag)
+            syns = [s for s in syns if s[0] == key][-1:] + [(key, unpack_quat(value), tag)]
         elif result in (14, 15, 16, 17):
             # Draw records precede handoff, sometimes by several log events.
             # Bound unmatched entries after dropped submissions.
-            draws.setdefault(key, {})[result] = (unpack_quat(value), tag)
+            # c bit 2: the pair's second synthetic (0274).
+            draws.setdefault(key, {})[result, tag >> 2 & 1] = (unpack_quat(value), tag)
             if len(draws) > 32:
                 del draws[next(iter(draws))]
         elif result == 13:
-            layers = draws.pop(key, {})
-            if syn and layers and key == syn[0] and (tag >> 32) == (syn[2] >> 32):
+            drawn = draws.pop(key, {})
+            for output, syn in enumerate(syns):
+                layers = {layer: v for (layer, second), v in drawn.items() if second == output}
+                if not layers or key != syn[0] or (tag >> 32) != (syn[2] >> 32):
+                    continue
                 ds, dr = syn[1], unpack_quat(value)
                 s, r = int32(syn[2]) / 1000, int32(tag) / 1000
                 miss = lambda q: angle(product(inv(dr), product(ds, q)))
@@ -229,17 +236,17 @@ def helmet(lines, t0=None, t1=None):
                         pairs.append(dict(ms=ms, mode=mode, source_time=key, sweep=len(modes),
                                           baseline=baseline, forecast_error=noise, omitted=mode == 5,
                                           relative=bool(syn[2] >> 40 & 1),
-                                          layer='focus' if layer == 15 else 'periphery/stereo',
+                                          output=output + 1, layer='focus' if layer == 15 else 'periphery/stereo',
                                           rotated=bool(flags & 1), current=bool(flags & 2),
                                           synthetic_ms=s, real_ms=r, uncorrected=angle(product(inv(dr), ds)),
                                           residual=None if mode == 5 else miss(inv(lookup)),
                                           opposite=None if mode == 5 else miss(lookup),
                                           real_drag=angle(dr), synthetic_drag=angle(ds)))
-            syn = None
+            syns = []
     summary = []
-    for mode, layer in sorted({(p['mode'], p['layer']) for p in pairs}):
-        rows = [p for p in pairs if p['mode'] == mode and p['layer'] == layer]
-        row = dict(mode=mode, layer=layer, pairs=len(rows), relative=sum(p['relative'] for p in rows),
+    for mode, layer, output in sorted({(p['mode'], p['layer'], p['output']) for p in pairs}):
+        rows = [p for p in pairs if (p['mode'], p['layer'], p['output']) == (mode, layer, output)]
+        row = dict(mode=mode, layer=layer, synthetic=output, pairs=len(rows), relative=sum(p['relative'] for p in rows),
                    rotated=sum(p['rotated'] for p in rows), current=sum(p['current'] for p in rows))
         for name in ('real_ms', 'synthetic_ms', 'real_drag', 'synthetic_drag', 'residual', 'uncorrected', 'opposite',
                      'baseline', 'forecast_error'):
@@ -248,7 +255,7 @@ def helmet(lines, t0=None, t1=None):
                 continue
             row[name] = dict(median=statistics.median(values), p90=values[math.ceil(.9*len(values))-1])
         summary.append(row)
-    return dict(switches=modes, summary=summary, pairs=pairs, timing=helmet_timing(pairs, modes))
+    return dict(switches=modes, sources=sources, summary=summary, pairs=pairs, timing=helmet_timing(pairs, modes))
 
 
 def helmet_timing(pairs, switches):
@@ -333,6 +340,8 @@ def main(argv=None):
         return 0
     for entry in right['switches']:
         print('Helmet switch', entry)
+    for entry in right['sources']:
+        print('Helmet real pose, 10 s (pairs from the runtime / measured turn / none; share the runtime predicted)', entry)
     for row in right['summary']:
         print('Right eye (ms, degrees)', row)
     if right['timing']['sweeps']:

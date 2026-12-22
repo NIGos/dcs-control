@@ -139,13 +139,24 @@ def rec(result, key, y, dt):
             f'b={(y & 0x1fffff) << 21} c={(dt & 0xffffffff) | (2 << 32)}\n')
 
 
-sample = [rec(12, 123, 4000, -7700), rec(14, 123, 6000, -7700), rec(13, 123, -2000, 3400)]
+sample = [rec(12, 123, 4000, -7700), rec(14, 123, 6000, 3), rec(13, 123, -2000, 3400)]
 expect('planning records never create Q42 windows', not pose_drift.parse(sample + [rec(10, 0, 0, 0)])[0])
 row = pose_drift.helmet(sample)['pairs'][0]
 expect('right pair signed residual and offsets', row['residual'] < .001 and row['opposite'] > 1
        and row['synthetic_ms'] == -7.7 and row['real_ms'] == 3.4 and row['mode'] == 2)
 expect('wrong real rejected', not pose_drift.helmet(sample[:2] + [rec(13, 124, 0, 0)])['pairs'])
 expect('repeat breaks a pair', not pose_drift.helmet(sample[:2] + ['op=presenter_submission c=0'] + sample[2:])['pairs'])
+# 3X (0274): both synthetics with the one real frame, each with its own lookup (c bit 2: the second).
+triple = [rec(14, 200, 13000, 0), rec(14, 200, 9000, 4), rec(12, 200, 5000, -22200), rec(12, 200, 9000, -11100),
+          rec(13, 200, 18000, 0)]
+rows = pose_drift.helmet(triple)['pairs']
+expect('3X: each synthetic against the same real frame', [(p['output'], p['synthetic_ms']) for p in rows]
+       == [(1, -22.2), (2, -11.1)] and all(p['opposite'] > 1 or p['residual'] > 1 for p in rows))
+triple = [rec(14, 200, -13000, 0), rec(14, 200, -9000, 4)] + triple[2:]
+expect('3X: own lookups cancel', all(p['residual'] < .001 for p in pose_drift.helmet(triple)['pairs']))
+source = 'seq=1 ms=9.0 tid=1 phase=I op=pose_drift result=20 dur_us=0 a=%d b=3 c=%d\n' % (7 | 290 << 24, 0xffffffff & -80)
+expect('real pose sources', pose_drift.helmet([source])['sources']
+       == [dict(ms=9.0, runtime=7, measured=290, none=3, share=-.08)])
 pixel = 'helmet sample frame=16 view=3 flags=25 cut=0 class1=2 outside1=0 class2=9 outside2=1'
 expect('per-view sampled pixels', pose_drift.helmet_pixels([pixel, pixel])[0]['class2'] == 18)
 

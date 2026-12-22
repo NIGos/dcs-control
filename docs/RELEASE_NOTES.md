@@ -51,6 +51,8 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 
 - Helmet symbols and Sharp HUD work again without `HUD_MFD_after_DLSS = true` in DCS's `autoexec.cfg`. In 0.7.8 they did
   nothing there, so the AH-64D's symbols could double in generated frames, most of all at 3× (GitHub #64).
+- Helmet symbols double far less at 3× when you turn your head. Both generated frames now place them where the next real
+  frame shows them. Until now only 2× did that (GitHub #64).
 - A single frame that the headset's software refuses no longer ends frame generation and leaves the headset black. That
   frame is dropped and the next one is shown.
 - The smooth mouse cursor and the cleaner cockpit edges stay on after you change a motion setting in flight.
