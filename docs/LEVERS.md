@@ -290,7 +290,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0274; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0276; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -336,6 +336,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Optical flow resolution, quality, bidirectional | [ofxr] nvidia_input_scale, nvidia_preset, nvidia_bidirectional | app 50, medium, 0 | NVIDIA flow settings; scale and direction live, preset at the next launch (0066). | independent | yes | [R148 flow settings](MEASUREMENTS.md#optical-flow-resolution-quality-bidirectional) | shipped |
 | Moving edges | [ofxr] nvidia_occlusion_aware | app 1 with Medium and one-way flow | Flow endpoint solved per pixel at moving edges (0030, 0057). | independent | yes | [better with Medium and one-way](MEASUREMENTS.md#occlusion-aware-level-2) | shipped |
 | Generate both eyes in parallel | [ofxr] parallel_eye_synthesis | app 0 | Each eye on its own queue (0038, 0068). | independent | yes | [flown 2026-12-05 (2.9.32): 0 overlapping pairs in 11,120; cost +0.09-0.29 ms per pair; across launches (weak, Q25)](MEASUREMENTS.md#w-22-parallel-eye-synthesis-x6) | dev-only |
+| A fence per eye for the optical flow | [ofxr] flow_fence_per_eye | 0 | The second eye's flow no longer waits for the first eye's, one turn less behind DCS on the 3D engine (0276). Read per session. | foveated frame generation, NVIDIA | yes | not run on a card yet; the trace of 20261215-1600 puts the turn at 2.4 ms (median) where DCS draws meanwhile | dev-only |
 | Foveated frame generation | [ofxr] foveated_layers, foveated_periphery_flow_scale, foveated_uncovered_fill, warm_private_images | app 0; 100; 2 (1 with bidirectional); follows foveated | One generator per Quad Views layer; needs `dcsvr_two_layers=2` (0080-0094). | independent | yes | [stages a-d GO 2026-11-15; pair 3.76 vs 9.75 ms, 3 GB less VRAM](MEASUREMENTS.md#foveated-frame-generation) | shipped (option, off) |
 | Foveated single layer | [ofxr] foveated_single_layer, foveated_single_layer_scale | 1; 100 | Composes the two layers into one image per eye before the runtime (0099-0103). | independent | yes | [built for the 2026-11-22/23 flights](MEASUREMENTS.md#foveated-frame-generation) | shipped (kill switch) |
 | One texture per ring slot | [ofxr] private_ring_textures | 0 (app 1 with Foveated frame generation) | Under the foveated single layer, a private ring slot is one texture of the layer's instead of a runtime swapchain of three images (0258). Read per session. | needs foveated_single_layer=1 | yes | [GO 2026-12-22 with room on the GPU: −480 MB](MEASUREMENTS.md#ofxr-0258-private-textures) | shipped |

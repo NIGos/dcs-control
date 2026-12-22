@@ -1,0 +1,228 @@
+Each eye's optical flow has a fence of its own (DCS Control, 2026-12-22, research J).
+
+New [ofxr] key flow_fence_per_eye, 0 (off), read once per session. NVIDIA, both eyes in one image (foveated frame
+generation). Not flown, and not run on a card: only compiled.
+
+The two eyes' flows share nothing: a context, inputs and outputs of their own. The second waited for the first only so
+that one fence is signalled in order. The flow's own packets on the 3D engine (two per eye) therefore came after the
+first flow, and with DCS's next frame already drawing they stood behind DCS's packets once more. In the GPU queue trace
+of the flight 20261215-1600 (fixed 2X, 39 fps) that turn takes 0.23 ms at the median, 2.6 ms at p90 and 2.4 ms at the
+median of the pairs DCS runs into. With the key the first eye signals nvidia_first_eye_fence and the second waits for the
+pack alone; the composition, the next pair's pack, both teardown paths and wait_for_idle wait for both fences.
+
+Test: bench STEREO_LAYERS (label bench, NVIDIA only) runs its byte hash with the key off and on and requires equal
+hashes at 2X and 3X, then prints both times.
+
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index 5f88706..9204cf1 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -328,6 +328,11 @@ struct D3D12NvidiaOpticalFlowOptions {
+     // layers, set_foveated_link: then both run on both layers).
+     // Without it everything is exactly as before.
+     bool foveated_layers{};
++    // DCS Control (0276): [ofxr] flow_fence_per_eye. With both eyes in one image
++    // each eye's optical flow signals a fence of its own and waits for the pack
++    // alone; the composition waits for both. The same pixels, fewer turns taken
++    // with the 3D engine. NVIDIA; nothing with one eye to an image.
++    bool flow_fence_per_eye{};
+     // Foveated layers: [ofxr] foveated_uncovered_alpha, a ramp width in
+     // pixels of the focus image (0 = off, at most 64). After a gaze move the
+     // previous focus image does not hold everything the current one shows,
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index 390bf07..afa243b 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -294,6 +294,12 @@ struct ConfiguredNvidiaOptions {
+ [[nodiscard]] bool read_triple_depth_keep(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0276). `[ofxr] flow_fence_per_eye`: see
++// D3D12NvidiaOpticalFlowOptions::flow_fence_per_eye. Off unless set to 1. Read
++// once per session.
++[[nodiscard]] bool read_flow_fence_per_eye(
++    const std::filesystem::path& module_directory) noexcept;
++
+ // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
+ // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
+ // session.
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index f3721de..34fd143 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -448,6 +448,12 @@ bool read_triple_depth_keep(
+     return read_ofxr_switch(module_directory, L"triple_depth_keep", false);
+ }
+ 
++// DCS Control (0276).
++bool read_flow_fence_per_eye(
++    const std::filesystem::path& module_directory) noexcept {
++    return read_ofxr_switch(module_directory, L"flow_fence_per_eye", false);
++}
++
+ bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
+     return read_ofxr_switch(module_directory, L"diag_vram", false);
+ }
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 2d0ca16..078380d 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -1916,6 +1916,11 @@ struct D3D12FrameSynthesizer::Impl {
+     ComPtr<ID3D12Fence> acquire_fence;
+     std::uint64_t next_acquire_fence_value{1};
+     ComPtr<ID3D12Fence> nvidia_fence;
++    // DCS Control (0276): [ofxr] flow_fence_per_eye with two eyes to an image:
++    // the first eye's flow signals this one, so the second eye's flow does not
++    // wait for it (null without the key: both signal nvidia_fence, in order).
++    ComPtr<ID3D12Fence> nvidia_first_eye_fence;
++    std::uint64_t last_nvidia_first_eye_value{};
+     ComPtr<ID3D12QueryHeap> nvidia_timestamp_heap;
+     // Maps GPU ticks onto QueryPerformanceCounter, sampled once when the
+     // heap is created. Without it a timestamp is only a duration; with it
+@@ -3093,6 +3098,10 @@ struct D3D12FrameSynthesizer::Impl {
+                 nvidia_fence.Get(),
+                 last_nvidia_fence_value));
+         }
++        if (nvidia_first_eye_fence != nullptr && last_nvidia_first_eye_value != 0) { // 0276
++            static_cast<void>(wait_for_fence(
++                nvidia_first_eye_fence.Get(), last_nvidia_first_eye_value));
++        }
+         if (nvidia_api.nvOFUnregisterResourceD3D12 != nullptr) {
+             for (WorkSlot& slot : work_slots) {
+                 for (NvidiaEyeResources& eye : slot.nvidia_eyes) {
+@@ -3821,6 +3830,13 @@ struct D3D12FrameSynthesizer::Impl {
+         if (FAILED(result)) {
+             return result;
+         }
++        if (nvidia_options.flow_fence_per_eye && image_description.DepthOrArraySize == 2U) { // 0276
++            result = device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
++                IID_PPV_ARGS(nvidia_first_eye_fence.GetAddressOf()));
++            if (FAILED(result)) {
++                return result;
++            }
++        }
+ 
+         flow_width =
+             (packed_width + kNvidiaFlowBlockSize - 1U) /
+@@ -11690,6 +11706,10 @@ struct D3D12FrameSynthesizer::Impl {
+         // the Wait at once; see d3d12_queue_wait_once (0151). No ledger here.
+         result = d3d12_queue_wait_once(
+             queue.Get(), nvidia_fence.Get(), last_nvidia_fence_value, nullptr);
++        if (SUCCEEDED(result) && nvidia_first_eye_fence != nullptr) { // 0276
++            result = d3d12_queue_wait_once(queue.Get(), nvidia_first_eye_fence.Get(),
++                last_nvidia_first_eye_value, nullptr);
++        }
+         if (FAILED(result)) {
+             synthesis_enabled = false;
+             return result;
+@@ -11754,9 +11774,15 @@ struct D3D12FrameSynthesizer::Impl {
+             input.numFencePoints = input_fence_count;
+             input.fencePoint = input_fence_points.data();
+ 
++            // DCS Control (0276): the eyes' flows share nothing (a context, the
++            // inputs and the outputs of its own each); the second waited for the
++            // first only so that one fence is signalled in order. Its packets on
++            // the 3D engine then stood behind the first flow, and with DCS's next
++            // frame running, behind DCS's packets too.
++            const bool first_eye_alone = nvidia_first_eye_fence != nullptr && eye_index == 0;
+             NV_OF_FENCE_POINT output_fence_point{};
+-            output_fence_point.fence = nvidia_fence.Get();
+-            output_fence_point.value = next_nvidia_fence_value;
++            output_fence_point.fence = first_eye_alone ? nvidia_first_eye_fence.Get() : nvidia_fence.Get();
++            output_fence_point.value = first_eye_alone ? last_nvidia_first_eye_value + 1U : next_nvidia_fence_value;
+             NV_OF_EXECUTE_OUTPUT_PARAMS_D3D12 output{};
+             output.outputBuffer = eye.flow_handle;
+             output.outputCostBuffer = eye.cost_handle;
+@@ -11774,11 +11800,18 @@ struct D3D12FrameSynthesizer::Impl {
+                 untracked_source = std::move(*newly_acquired);
+                 return result;
+             }
++            if (first_eye_alone) {
++                ++last_nvidia_first_eye_value;
++                continue;
++            }
+             preceding_eye_value = next_nvidia_fence_value;
+             last_nvidia_fence_value = next_nvidia_fence_value;
+             ++next_nvidia_fence_value;
+         }
+         result = queue->Wait(nvidia_fence.Get(), last_nvidia_fence_value);
++        if (SUCCEEDED(result) && nvidia_first_eye_fence != nullptr) { // 0276
++            result = queue->Wait(nvidia_first_eye_fence.Get(), last_nvidia_first_eye_value);
++        }
+         if (FAILED(result)) {
+             synthesis_enabled = false;
+             untracked_source = std::move(*newly_acquired);
+@@ -12474,6 +12507,9 @@ struct D3D12FrameSynthesizer::Impl {
+             result = wait_for_fence(
+                 nvidia_fence.Get(),
+                 last_nvidia_fence_value);
++            if (SUCCEEDED(result) && nvidia_first_eye_fence != nullptr) { // 0276
++                result = wait_for_fence(nvidia_first_eye_fence.Get(), last_nvidia_first_eye_value);
++            }
+             if (FAILED(result)) {
+                 disable(result);
+                 return result;
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index e417d66..77c80b3 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -8291,6 +8291,8 @@ XrResult layer_create_session_impl(
+     state->foveated_layers =
+         xrfg::implicit_layer::read_foveated_layers(current_layer_directory());
+     state->nvidia_options.foveated_layers = state->foveated_layers;
++    state->nvidia_options.flow_fence_per_eye = // DCS Control (0276)
++        xrfg::implicit_layer::read_flow_fence_per_eye(current_layer_directory());
+     if (state->foveated_layers) {
+         // Read by the focus layer's synthesizers alone (set_foveated_focus).
+         state->nvidia_options.foveated_uncovered_alpha =
+diff --git a/tests/stereo_layers_bench.inc b/tests/stereo_layers_bench.inc
+index 8bd2470..011f44f 100644
+--- a/tests/stereo_layers_bench.inc
++++ b/tests/stereo_layers_bench.inc
+@@ -6,7 +6,7 @@
+ // every run: two builds' lines must be equal), then the times: each synthesizer's own span, and from the periphery's
+ // pack to the focus's last copy. Sizes: XRFG_STEREO_LAYERS_PERIPHERY / _FOCUS = <width>x<height> (default: a Crystal
+ // Super's in the user's profile). XRFG_STEREO_LAYERS_PAIRS (default 300, the first 20 left out).
+-// Written so the same file builds against the patch set before 0235, for a like-for-like comparison.
++// DCS Control (0276): each part with `flow_fence_per_eye` off and on; the two hashes must be equal.
+ struct StereoLayer {
+     std::array<ComPtr<ID3D12Resource>, 3> sources{};
+     std::array<ComPtr<ID3D12Resource>, 2> currents{};
+@@ -24,7 +24,7 @@ struct StereoLayersRun {
+ };
+ 
+ StereoLayersRun run_stereo_layers(D3D12WarpFixture& fixture, const std::array<std::pair<UINT, UINT>, 2>& sizes,
+-    int pairs, int warm_up, bool triple, bool hash_outputs) {
++    int pairs, int warm_up, bool triple, bool hash_outputs, bool fence_per_eye) {
+     const ComPtr<ID3D12CommandQueue> shared = synthesis_queue(fixture);
+     std::array<StereoLayer, 2> layers{};
+     for (std::size_t index = 0; index < layers.size(); ++index) {
+@@ -67,6 +67,7 @@ StereoLayersRun run_stereo_layers(D3D12WarpFixture& fixture, const std::array<st
+         xrfg::D3D12NvidiaOpticalFlowOptions options{};
+         options.input_scale = index == 0 ? xrfg::D3D12NvidiaInputScale::full : xrfg::D3D12NvidiaInputScale::half;
+         options.foveated_layers = true;
++        options.flow_fence_per_eye = fence_per_eye;
+         layer.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
+         require(operation_succeeded(layer.synthesizer->initialize(fixture.device(), shared.Get(), layer.history,
+                     std::span<ID3D12Resource* const>(current_pointers),
+@@ -189,13 +190,16 @@ void bench_stereo_layers() {
+     };
+     for (const bool triple : {false, true}) {
+         const char* const mode = triple ? "3X" : "2X";
+-        const StereoLayersRun bytes = run_stereo_layers(fixture, sizes, 12, 0, triple, true);
++        const StereoLayersRun bytes = run_stereo_layers(fixture, sizes, 12, 0, triple, true, false);
++        const StereoLayersRun apart = run_stereo_layers(fixture, sizes, 12, 0, triple, true, true);
++        require(bytes.bytes == apart.bytes && bytes.hash == apart.hash,
++            std::string("stereo layers: a fence per eye changed the ") + mode + " output");
+         std::cout << "stereo layers bytes " << mode << " 12 pairs, " << bytes.bytes << " bytes, hash periphery "
+                   << std::hex << bytes.hash[0] << " focus " << bytes.hash[1] << std::dec << std::endl;
+     }
+-    for (const bool triple : {false, true}) {
+-        const StereoLayersRun run = run_stereo_layers(fixture, sizes, pairs, 20, triple, false);
+-        std::cout << "stereo layers times " << (triple ? "3X" : "2X") << " " << sizes[0].first << "x" << sizes[0].second
++    for (const bool fence_per_eye : {false, true}) for (const bool triple : {false, true}) {
++        const StereoLayersRun run = run_stereo_layers(fixture, sizes, pairs, 20, triple, false, fence_per_eye);
++        std::cout << "stereo layers times " << (triple ? "3X" : "2X") << (fence_per_eye ? " fence per eye" : "") << " " << sizes[0].first << "x" << sizes[0].second
+                   << " + " << sizes[1].first << "x" << sizes[1].second << ", p10/p50/p90 us";
+         print("periphery total", run.total_us[0]);
+         print("focus total", run.total_us[1]);
