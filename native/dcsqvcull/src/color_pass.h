@@ -2421,6 +2421,14 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
     g_rejects[kRjNoObjects]++;
     return 0;
   }
+  Bound b;
+  const int why = g_cbOn.load(std::memory_order_relaxed) ? CheckBoundCached(c, v, b) : CheckBound(c, v, b);
+  if (why == kRjTarget) {  // no HMD view's: a camera's or a display's tone map. No miss, and no frame begins with it
+    g_tp.modeOn = false;
+    g_rejects[why]++;
+    b.Release();
+    return 0;
+  }
   const bool known = v <= 3;
   const bool newFrame = known && v <= g_rt.lastView;
   if (known) g_rt.lastView = v;
@@ -2438,8 +2446,6 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
   // since the pass began) is DCS's own tone map by design, not a miss.
   const bool fxDue = vrfx::Wanted() && FxActive();
   if (g_tp.open) g_tp.modeOn = mode != 0 || fxDue, g_tp.mode = mode;
-  Bound b;
-  const int why = g_cbOn.load(std::memory_order_relaxed) ? CheckBoundCached(c, v, b) : CheckBound(c, v, b);
   if (why != kRjCount) {
     static bool lutHint = false;
     if (why == kRjLut && !lutHint && g_log) {
