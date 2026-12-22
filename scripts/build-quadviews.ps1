@@ -178,7 +178,7 @@ foreach ($builtText in @([Text.Encoding]::ASCII.GetString($builtBytes), [Text.En
 # build made, the tests' own sources and the scripts. DCSC_FORCE_TESTS=1 runs them. The record is kept next to the DLL,
 # so a full build (which deletes that folder) always runs them.
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
-$testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
+$testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
     'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
 $testSources += @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'))
 # OFXR's foveated single layer (patches/ofxr-djules75/0099): its composition of the two layers is checked against this
@@ -193,7 +193,7 @@ if ((Test-Path -LiteralPath $skipRecord) -and (Test-NativeTestsCurrent $quadOutp
     return
 }
 try {
-# Six independent programs, compiled side by side; then each runs as described below, the CPU-only ones together.
+# Seven independent programs, compiled side by side; then each runs as described below, the CPU-only ones together.
 $qvTest = Join-Path $workspaceRoot 'artifacts/native/qv-test'
 New-Item -ItemType Directory -Path $qvTest -Force | Out-Null
 $msvc = Join-Path $PSScriptRoot 'msvc.cmd'
@@ -204,7 +204,8 @@ $programs = @(
     @{ Name = 'qv_live_test'; Source = 'tests/quadviews-live'; Options = @('/std:c++17', '/W4', '/WX', $ownHeaders); Libraries = @() }
     @{ Name = 'qv_paths_test'; Source = 'tests/quadviews-paths'; Options = @('/std:c++17', '/W4', '/WX', $ownHeaders); Libraries = @() }
     @{ Name = 'perception_test'; Source = 'tests/perception'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib', 'd3dcompiler.lib', 'dxgi.lib') }
-    @{ Name = 'threeviews_test'; Source = 'tests/threeviews'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib') })
+    @{ Name = 'threeviews_test'; Source = 'tests/threeviews'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib') }
+    @{ Name = 'qv_locate_test'; Source = 'tests/quadviews-locate'; Options = @('/std:c++20', '/W4', "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') })
 $compiled = @($programs | ForEach-Object -ThrottleLimit ([Math]::Min(6, (Get-BuildJobs))) -Parallel {
     $p = $_; $out = $using:qvTest -replace '\\', '/'
     $text = & $using:msvc cl /nologo /EHsc /O2 @($p.Options) "/Fe:$out/$($p.Name).exe" "/Fo:$out/" (Join-Path $using:workspaceRoot "$($p.Source)/$($p.Name).cpp") @($p.Libraries) 2>&1 | Out-String
@@ -228,7 +229,10 @@ Invoke-QvTest 'qv_composition_test' @((Join-Path $quadRoot 'openxr-api-layer'), 
 # while the files' stamps stay, the non-blocking hand-over and the thread-pool poll (C++17, as the layer).
 # The layer's own log and folders by their wide paths (patch 0040): the log opens and is written under Polish and
 # CJK LOCALAPPDATA folders, paths reach the log as UTF-8 without throwing (C++17, as the layer).
-$cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) })
+# The built DLL before a pretend runtime (a WARP device, no loader): the focus views are filled with and without a valid
+# view pose (patch 0045).
+$cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) },
+    @{ Name = 'qv_locate_test'; Arguments = @($builtDll, (Join-Path $qvTest 'locate')) })
 $cpuResults = @($cpuOnly | ForEach-Object -ThrottleLimit 3 -Parallel {
     $arguments = @($_.Arguments | Where-Object { $_ })
     $lines = @(& (Join-Path $using:qvTest "$($_.Name).exe") @arguments 2>&1 | ForEach-Object { "$_" })
