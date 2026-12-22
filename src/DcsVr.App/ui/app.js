@@ -1314,17 +1314,19 @@ function renderEngine() {
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
   const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
     || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile)));
-  const pending = profile && moduleUsed !== (s.state !== 'not-installed') ? `<p class="fine">${moduleUsed ? 'Launch DCS installs it with this profile.' : 'Launch DCS removes it with this profile.'}</p>` : '';
+  const change = profile && moduleUsed !== (s.state !== 'not-installed');
   const frameGenOn = Boolean(profile && profile.frameGen !== 'Off' && !profile.desktop);
   // Every feature VrProfile.UsesEngineModule counts: frame generation takes the cockpit outline, depth and motion from it.
-  const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Visual realism' : null, usesFarDepth(profile) ? 'Far depth' : null,
+  const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Color and vision' : null, usesFarDepth(profile) ? 'Far depth' : null,
     frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null,
     usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null].filter(Boolean) : [];
   const users = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
   const nothing = engineFacts(profile)?.nothingToRun ? '<p class="fine">No part is on, so Engine Optimizations have nothing to run. Turn a part on to use them.</p>' : '';
-  const perceptionOnly = profile && !engineRuns(profile) && users ? `<p class="fine">Used by ${users} only: none of the optimizations run, and there is no test suite.</p>` : '';
+  // Other features need the module without Engine Optimizations: one line names them.
+  const others = profile && !engineRuns(profile) ? users : '';
+  const pending = change ? `<p class="fine">${moduleUsed ? 'Launch DCS installs it'+(others ? ' for '+others : '')+'.' : 'Launch DCS removes it.'}</p>` : others ? `<p class="fine">In use by ${others}.</p>` : '';
   const devNote = engineRuns(profile) && profile.engineDevMode ? '<p class="pimax-note warn">Developer mode is on: DCS loads the module and its settings from the developer paths, not the ones this release installs. Turn it off for normal flying.</p>' : '';
-  box.innerHTML = devNote + `<div class="engine-state ${escape(s.state)}"><b>${escape(ENGINE_STATE[s.state] || s.state)}</b><span>${escape(s.summary)}</span></div>${pending}${nothing}${perceptionOnly}`
+  box.innerHTML = devNote + `<div class="engine-state ${escape(s.state)}"><b>${escape(ENGINE_STATE[s.state] || s.state)}</b><span>${escape(s.summary)}</span></div>${pending}${nothing}`
     + s.warnings.map(w => `<p class="pimax-note warn">${escape(w)}</p>`).join('')
     + (s.suiteRunning ? '<p class="pimax-note">The test suite is running in DCS. Keep the view still (in VR, keep the headset on); it takes about 2 minutes.</p>' : '')
     + `<dl class="pimax-values">${cpuOpt}${report}</dl>` + shaderRows();
@@ -1665,11 +1667,11 @@ async function refreshDlssFocus() {
 let ranSequence = 0, ranCopy = '';
 /** The applied profile against the logs of the last DCS start, with a Copy button for reports. */
 async function refreshRan() {
-  const mine = ++ranSequence, box = $('ranTable'); if (!box) return;
+  const mine = ++ranSequence, box = $('ranTable'); if (!box) return; if (!box.firstChild) box.innerHTML = '<p class="fine">Reading the logs…</p>';
   try {
     const r = await request('configuredVsRan'); if (mine !== ranSequence) return;
     ranCopy = r.text || '';
-    box.innerHTML = `<table class="boost-table ran-table"><thead><tr><th>Feature</th><th>Set</th><th>Last DCS start</th></tr></thead><tbody>${(r.rows || []).map(row =>
+    box.innerHTML = !r.rows?.length ? '<p class="fine">No launch recorded yet.</p>' : `<table class="boost-table ran-table"><thead><tr><th>Feature</th><th>Set</th><th>Last DCS start</th></tr></thead><tbody>${(r.rows || []).map(row =>
       `<tr><td><b>${escape(row.part)}</b>${row.mismatch ? '<small class="warn">Check</small>' : ''}</td><td>${escape(row.configured)}</td><td>${escape(row.ran)}</td></tr>`).join('')}</tbody></table>`;
   } catch (error) { if (mine === ranSequence) box.innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
 }
@@ -1737,8 +1739,11 @@ function reasonOf(f) {
   const r = typeof f.why === 'function' ? f.why(profile) : f.why; return !r ? null : Array.isArray(r) ? r : [r];
 }
 function setReason(element, r) {
-  const key = r ? r.join('|') : ''; if (element.dataset.reason === key) return; element.dataset.reason = key; element.hidden = !r;
-  element.innerHTML = r ? escape(r[0]) + (r[1] ? ` <button type="button" class="link-button" data-reveal="${escape(r[1])}">Go there</button>` : '') : '';
+  // What it waits for is on the same tab: a switch gets a button that turns it on, a choice in sight needs no link.
+  const f = r?.[1] && fields.find(x => x.path === r[1]), here = f && element.closest('.tab-panel') && element.closest('.tab-panel') === f.element.closest('.tab-panel') && !f.element.hidden;
+  const act = !f ? '' : here && f.type === 'toggle' && !f.input.checked ? (f.condition && !f.condition(profile) ? '' : 'on') : here && (!f.element.closest('details') || f.element.closest('details').contains(element)) ? '' : 'go';
+  const key = r ? r.join('|')+'|'+act : ''; if (element.dataset.reason === key) return; element.dataset.reason = key; element.hidden = !r;
+  element.innerHTML = r ? escape(r[0]) + (act === 'on' ? ` <button type="button" class="link-button" data-turn-on="${escape(r[1])}" aria-label="Turn on ${escape(f.title)}">Turn on</button>` : act ? ` <button type="button" class="link-button" data-reveal="${escape(r[1])}">Go there</button>` : '') : '';
 }
 /** Says why settings are greyed out: once under the group's line when all its settings wait for the same thing, else under
  *  each greyed-out setting, once for a run of settings that wait for the same thing. */
@@ -2793,6 +2798,10 @@ document.addEventListener('click', e => {
   const open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded',String(open)); detail.hidden = !open; b.textContent = open ? 'Less' : 'More';
 });
 document.addEventListener('click', e => { const stage = e.target.closest('[data-open-page]'); if (stage && !busy) navigate(stage.dataset.openPage); });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-turn-on]'); if (!b || busy) return; const f = fields.find(x => x.path === b.dataset.turnOn); if (!f || f.input.disabled) return;
+  f.input.checked = true; f.input.dispatchEvent(new Event('change',{bubbles:true})); f.input.focus();
+});
 document.addEventListener('click', e => {
   const link = e.target.closest('[data-reveal]'); if (!link || busy) return;
   const f = fields.find(x => x.path === link.dataset.reveal); revealSetting(f);
