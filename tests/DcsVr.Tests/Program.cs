@@ -6100,6 +6100,40 @@ Test("Start profile: the applied profile, the draft, and the one-time update of 
     Require(StartProfile.Choose(applied, exe, lua, Draft(applied), null) is { Status: StartProfile.AppliedStatus } s5 && s5.Profile == applied, "a draft equal to the applied profile: the applied one");
     Require(StartProfile.Choose(null, null, null, Draft(on, null), null) is { Dcs: null, Status: "Your last draft is back. Launch DCS applies it." }, "no applied profile: the draft");
 });
+Test("A start without a usable draft shows the active preset, and the first edit never writes the applied profile over it", () =>
+{
+    var applied = new VrProfile { QuadSharpening = 0.2 }; var night = new VrProfile { QuadSharpening = 0.7, ColorFixSaturation = 1.4 };
+    const string exe = @"C:\DCS\bin\DCS.exe", lua = @"C:\SG\Config\options.lua";
+    foreach (var (name, broken) in new[] { ("broken", true), ("missing", false) })
+    {
+        var state = Path.Combine(root, "start-draft", name); var drafts = new DraftStore(state); var presets = new PresetStore(state);
+        AtomicFile.WriteText(presets.PathOf("Night"), JsonData.Serialize(night)); presets.SetActive("Night");
+        if (broken) File.WriteAllText(drafts.Path, "{ \"profile\": { \"aSettingOfANewerVersion\": 1 } }");
+        var log = new List<string>();
+        var start = StartProfile.Choose(applied, exe, lua, drafts.AtStart(presets, exe, lua, log.Add, out var from, out var held), null)!;
+        // The pilot changes one setting of what is on screen.
+        Require(drafts.SaveEdit(presets, held, start.Profile with { QuadSharpening = 0.5 }, start.Dcs, start.Options) == "Night" && from == "Night", name + ": the preset is still the one edits go into");
+        var now = JsonData.Deserialize<VrProfile>(File.ReadAllText(presets.PathOf("Night")));
+        Require(ControlService.SameDraft(now, ProfileValidation.ResolveFeatures(night) with { QuadSharpening = 0.5 }), name + ": the preset with that one change: " + string.Join(", ", ControlService.ChangedSettings(now, night)));
+        Require(start.Dcs == exe && start.Options == lua && log.Any(l => l.Contains("Night")), string.Join(" / ", log));
+    }
+    // The preset cannot be read either: its file stays as it is, and it is no longer active.
+    foreach (var locked in new[] { false, true })
+    {
+        var state = Path.Combine(root, "start-draft", locked ? "locked" : "unreadable"); var drafts = new DraftStore(state); var presets = new PresetStore(state);
+        AtomicFile.WriteText(presets.PathOf("Night"), "{ \"aSettingOfANewerVersion\": 1 }"); presets.SetActive("Night");
+        bool held; SavedDraft? draft; string? from;
+        // Locked: active.txt cannot be removed now, so the preset stays named there; edits keep out of it in this session.
+        using (locked ? new FileStream(Path.Combine(presets.Root, "active.txt"), FileMode.Open, FileAccess.Read, FileShare.Read) : null) draft = drafts.AtStart(presets, exe, lua, null, out from, out held);
+        Require(draft is null && from is null && held == locked && (presets.Active is null) == !locked, "the start: " + locked);
+        Require(drafts.SaveEdit(presets, held, applied, exe, lua) is null && File.ReadAllText(presets.PathOf("Night")) == "{ \"aSettingOfANewerVersion\": 1 }", "the preset's bytes: " + locked);
+        Require(drafts.Load()!.Profile.QuadSharpening == 0.2, "the edit is the draft");
+    }
+    // A usable draft, or no preset at all: as before.
+    var plain = Path.Combine(root, "start-draft", "plain"); var store = new DraftStore(plain); var none = new PresetStore(plain);
+    Require(store.AtStart(none, exe, lua, null, out _, out var free) is null && !free && !Directory.Exists(none.Root), "nothing saved");
+    store.Save(night, exe, lua); Require(store.AtStart(none, null, null, null, out var no, out _)!.Dcs == exe && no is null, "the draft");
+});
 Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, the applied profile) get Skip unused effects on and both eyes in parallel off once; DLSS auto exposure keeps what they wrote", () =>
 {
     // DLSS auto exposure: on by default again (pilot, 2026-12-06); the trial's dlss-auto-exposure-off update is retired, so
