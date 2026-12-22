@@ -279,6 +279,9 @@ std::atomic<int> g_prevLogLeft{0};  // [Perception] CockpitTrueIpdPrevLog: frame
 std::atomic<bool> g_on{false};     // started: the render-thread paths run
 std::atomic<bool> g_fault{false};  // SEH: off for this load
 std::atomic<int> g_busy{0};
+qvbusy::InFlight g_upBusy;  // OnUploadSeh's callers, the same for DCS's uploads: a lane each with [D3D] PayloadLean (kPlBusy), else two locked adds
+// None inside. The flag they read after they counted themselves in (g_on) is written before this is asked (busy_lanes.h).
+inline bool NoneInside() { return g_busy.load() == 0 && g_upBusy.Count() == 0; }
 // In-flight A/B ([Perception] CockpitTrueIpdToggle): true leaves the cockpit at
 // the layer's boosted eye (today's image) until pressed again.
 std::atomic<bool> g_userOff{false};
@@ -3055,12 +3058,11 @@ const void* OnUpload(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const vo
   return out;
 }
 
-// UsHook / Us1Hook. Counted in g_busy before g_on is read, so Stop (which
-// clears g_on, then drains g_busy) never releases or resets state under it.
+// UsHook / Us1Hook. Counted in g_upBusy before g_on is read, so Stop (which
+// clears g_on, then drains both counts) never releases or resets state under it.
 // After a fault (Active() false, g_on still set) only the restore bookkeeping
 // runs: the pass end, closed on the render thread, restores DCS's latest bytes.
-const void* OnUploadSeh(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* src, bool us1) {
-  g_busy.fetch_add(1);
+const void* OnUploadGuarded(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* src, bool us1) {
   const void* out = src;
   if (g_on.load()) {
     __try {
@@ -3073,8 +3075,11 @@ const void* OnUploadSeh(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const
       out = src;
     }
   }
-  g_busy.fetch_sub(1);
   return out;
+}
+const void* OnUploadSeh(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* src, bool us1) {
+  const qvbusy::Scope in(g_upBusy, PayloadLean(kPlBusy));
+  return OnUploadGuarded(r, sub, box, src, us1);
 }
 
 // DCS's bytes back into every buffer that took a patched upload in this pass
@@ -6966,8 +6971,8 @@ void DrainTick() {
 bool ObserverOut() {
   gbpass::ObsFn me = &Observer;
   gbpass::g_obs.compare_exchange_strong(me, nullptr);
-  for (int i = 0; i < 200 && g_busy.load(); ++i) Sleep(5);
-  return g_busy.load() == 0;
+  for (int i = 0; i < 200 && !NoneInside(); ++i) Sleep(5);
+  return NoneInside();
 }
 
 // Starts the render-thread paths (fixation_depth.h's Install, or Tick retries).

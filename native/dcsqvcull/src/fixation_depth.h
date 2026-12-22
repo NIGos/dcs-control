@@ -8742,7 +8742,7 @@ void LogFaultOnce() {
 // What an uninstall kept for a call still inside goes once that call has left. True: nothing is kept.
 bool FinishUninstall(bool keepExports) {
   if (!g_keptInside.load()) return true;
-  if (g_busy.load() || cmask::XrInside() || ckipd::g_busy.load() || !StopRearmsAndWait(0)) return false;
+  if (g_busy.load() || cmask::XrInside() || !ckipd::NoneInside() || !StopRearmsAndWait(0)) return false;
   // Again: the first one kept what the call may have been using, and its open pass.
   if (!ckipd::Stop(true)) return false;
   // A callback that was inside may have armed since (it had read the stop bit before it was set).

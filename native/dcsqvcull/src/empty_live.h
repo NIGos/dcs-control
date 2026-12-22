@@ -1078,6 +1078,12 @@ std::string FastLine(const char* const* passName) {
   ReleaseSRWLockExclusive(&g_statLock);
   const double p50 = Pct(proof, 0.5), p99 = Pct(proof, 0.99), pmax = proof.empty() ? 0.0 : proof.back();
   const double c50 = Pct(comp, 0.5), c99 = Pct(comp, 0.99);
+  static uint64_t arms0 = 0, refused0 = 0;  // read, never written here (asub_grid.h Bump)
+  const auto since = [](const std::atomic<uint64_t>& c, uint64_t& last) {
+    const uint64_t now = c.load(std::memory_order_relaxed), n = now - last;
+    last = now;
+    return n;
+  };
   char b[768];
   snprintf(b, sizeof(b),
            " | fast jobs=%llu dropped=%llu proof_us p50=%.0f p99=%.0f max=%.0f compute_us p50=%.0f p99=%.0f "
@@ -1092,7 +1098,7 @@ std::string FastLine(const char* const* passName) {
            (unsigned long long)c_cpuCbDiff.exchange(0), (unsigned long long)c_cpuCbMissing.exchange(0),
            (unsigned long long)c_fastSame.exchange(0),
            (unsigned long long)c_fastDiff.exchange(0), (unsigned long long)c_fastNotReady.exchange(0),
-           (unsigned long long)asubg::c_upArms.exchange(0), (unsigned long long)asubg::c_upRefused.exchange(0),
+           (unsigned long long)since(asubg::c_upArms, arms0), (unsigned long long)since(asubg::c_upRefused, refused0),
            (unsigned long long)c_tableWrites.exchange(0), (unsigned long long)c_t7Writes.exchange(0));
   std::string s = b;
   for (int i = 0; i < kPassN; ++i) {
