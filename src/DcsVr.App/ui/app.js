@@ -2353,7 +2353,7 @@ function renderDiagnostics() { renderInventory(); renderEdits(); }
 /** What an edit changes: the checks, the files Launch will write and Home. */
 function renderEdits() {
   renderChecks();
-  $('fileCount').textContent = plan ? plan.files.length+' files' : '';
+  $('fileCount').textContent = plan ? plan.files.length+(plan.files.length === 1 ? ' file' : ' files') : '';
   $('plannedFiles').innerHTML = plannedFilesHtml();
   $('report').textContent = state.report;
   renderDashboard();

@@ -1426,6 +1426,8 @@ window.runWebSmoke = async function(userGuide) {
     { const wide = []; for (const id of ['overview','presets','guide','foveation','dlss','framegen','pupil','visual','audio','osd','boost','engine','setup','addons','diagnostics','support','recovery']) { ui.navigate(id); await sleep(40); const area = $('scrollArea'), limit = area.getBoundingClientRect().right;
         if (area.scrollWidth > area.clientWidth) wide.push(id+' +'+(area.scrollWidth - area.clientWidth)+' '+[...area.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > limit + 1).slice(0,2).map(e => e.tagName+'#'+e.id).join(',')); }
       check('No page scrolls sideways'+(wide.length ? ' ('+wide.join('; ')+')' : ''),!wide.length); }
+    // The pictures that follow show what a pilot sees: no message of a test, no developer settings.
+    $('toast').hidden = true; delete ui.profile.developerOptions; ui.invalidate();
     ui.navigate('home'); check('No fixture change remains',ui.state.originals.count === 0 && !ui.state.launchReady);
     window.chrome.webview.postMessage({smokeResult:{passed:true,count:checks.length,checks,mode:'Hidden HWND; real WebView2 + real .NET bridge; isolated deployment fixtures; no DCS launch'}});
   } catch(error) { window.chrome.webview.postMessage({smokeResult:{passed:false,count:checks.length,checks,error:error.stack}}); }
