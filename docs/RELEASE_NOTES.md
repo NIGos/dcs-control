@@ -1,12 +1,21 @@
 # 0.7.9 preview
 
+## Improved
+
+- The Copy text of Configured vs ran, on Help & support, now also describes frame generation in your last session: its
+  mode, the time spent at each rate, late frames and errors. The diagnostic package has it too.
+
 ## Fixed
 
 - DCS no longer closes right after starting with DLSS 5 or Foveated SR on some PCs, where another program reacts to DCS
-  loading Windows' graphics files (GitHub #80). The DLSS 5 loader now waits for them instead, and writes what it did,
-  with its version, to `CheekyFoveatedDLSS-Loader.log` in DCS's `bin` folder.
+  loading Windows' graphics files (GitHub #80). The DLSS 5 loader now passes such calls on to Windows instead
+  of closing DCS, and writes what it did, with its version, to `CheekyFoveatedDLSS-Loader.log` in DCS's `bin` folder.
 - Helmet symbols and Sharp HUD work again without `HUD_MFD_after_DLSS = true` in DCS's `autoexec.cfg`. In 0.7.8 they
   did nothing there, so the AH-64D's symbols could double in generated frames, most of all at 3× (GitHub #64).
+- A single frame that the headset's software refuses no longer ends frame generation and leaves the headset black. That
+  frame is dropped and the next one is shown.
+- Packed distant trees finds the right shader for a kind of grass that has no plants in view when it is first checked, as
+  can happen on Iraq. Before, that grass could stay unpacked for the whole flight.
 
 # 0.7.8 preview.2
 
