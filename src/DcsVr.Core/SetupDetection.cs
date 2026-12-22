@@ -81,25 +81,25 @@ public static class SetupDetection
             return new(null, "SteamVR is running a headset through " + hmd.Split('.')[0] + ". " + OtherHeadsetAdvice, tracking);
         }
         if (sources.ProcessRunning("pi_server"))
-            return new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown);
+            return new(null, "Pimax Play is running and SteamVR is not. Choose Pimax headset, or start SteamVR for Pimax through SteamVR.", TrackingKind.Unknown);
         // Nothing of the three routes runs. Another headset's runtime being the active one (Varjo, Meta, Windows Mixed
         // Reality) may be that headset's or a leftover beside a Pimax whose Pimax Play is closed: both are said.
-        const string none = "No running headset software was detected. Start Pimax Play, SteamVR with Sboys, or Virtual Desktop (VDXR), then press Read settings from this PC again.";
+        const string none = "No running headset software was detected. Start Pimax Play, SteamVR (with the Sboys driver) or Virtual Desktop (VDXR), then press Read settings from this PC again.";
         var activeRuntime = sources.ActiveOpenXrRuntime();
         if (OpenXrRuntimeNames.Other(activeRuntime) is { } other && !WindowsInventory.IsVirtualDesktopRuntime(activeRuntime))
-            return new(null, none + " Your OpenXR runtime is " + other + ": if that is your headset, choose Optimizations only in How you fly. Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 on Virtual Desktop.", TrackingKind.Unknown);
+            return new(null, none + " Your OpenXR runtime is " + other + ": if that is your headset, choose Optimizations only under Headset. Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 on Virtual Desktop.", TrackingKind.Unknown);
         return new(null, none, TrackingKind.Unknown);
     }
 
     /// <summary>What a headset without a route of its own (Index, Varjo, Reverb, Quest on Link...) should pick.</summary>
-    public const string OtherHeadsetAdvice = "With this headset, choose Optimizations only in How you fly: Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 on Virtual Desktop.";
+    public const string OtherHeadsetAdvice = "With this headset, choose Optimizations only under Headset: Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 on Virtual Desktop.";
 
     /// <summary>The route as the interface names it.</summary>
     public static string RouteName(RuntimeKind route) => route switch
     {
-        RuntimeKind.SboysSteamVr => "Sboys · SteamVR OpenXR",
-        RuntimeKind.VirtualDesktop => "Quest 3 VD · VDXR OpenXR",
-        _ => "Pimax OpenXR"
+        RuntimeKind.SboysSteamVr => "Pimax through SteamVR",
+        RuntimeKind.VirtualDesktop => "Meta Quest 3",
+        _ => "Pimax headset"
     };
 
     public static SetupDetectionResult Detect(VrProfile current, InventorySnapshot inventory, DetectionSources? sources = null)
@@ -116,7 +116,7 @@ public static class SetupDetection
             // A running Pimax or SteamVR route is what this PC flies with: it replaces Optimizations only, whose VR settings
             // were kept in the profile and come back with it.
             profile = profile with { Desktop = false, Runtime = route, RuntimeManifestPath = route == profile.Runtime ? profile.RuntimeManifestPath : null };
-            Set("runtime", "How you fly", RouteName(route) +(current.Desktop ? " (instead of Optimizations only)" : ""), active.Summary);
+            Set("runtime", "Headset", RouteName(route) +(current.Desktop ? " (instead of Optimizations only)" : ""), active.Summary);
         }
         else
         {

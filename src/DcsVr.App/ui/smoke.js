@@ -738,7 +738,7 @@ window.runWebSmoke = async function(userGuide) {
     check('The DLSS 5 tab says what the last session did with DLSS 5 on the focus area',!$('dlssFocusCard').hidden && $('dlssFocusCard').closest('#panel-dlss5') && $('dlssFocus').textContent.includes('No session'));
     check('Help offers the diagnostic package and the text report',$('export').closest('#page-help') && $('diagnosticPackage').closest('#page-help') && $('diagnosticPackage').textContent.startsWith('Create diagnostic package'));
     ui.navigate('flight'); await until(() => $('ranTable').querySelector('table'));
-    check('Last flight shows the set and ran table of the last DCS start, with Copy',$('ranCard').closest('#page-flight') && $('ranTable').querySelector('table') && $('ranTable').textContent.includes('Quad Views') && $('ranTable').textContent.includes('DCS start') && $('copyRan').textContent === 'Copy');
+    check('Last flight shows the set and ran table of the last DCS start, with Copy',$('ranCard').closest('#page-flight') && $('ranTable').querySelector('table') && $('ranTable').textContent.includes('Quad Views') && $('ranTable').textContent.includes('DCS start') && !/not-installed|\.log|no-gaze|OFXR|Cheeky/.test($('ranTable').textContent) && $('copyRan').textContent === 'Copy');
     edit('neuralRendering',false); check('The DLSS 5 status goes while DLSS 5 is off',$('dlssFocusCard').hidden); edit('neuralRendering',nrWas);
     { const was = {quad:ui.profile.quadViews, nr:ui.profile.neuralRendering, sr:ui.profile.foveatedDlss}; edit('quadViews','None'); edit('neuralRendering',false); edit('foveatedDlss',false);
       check('The focus area without Quad Views says once why it is greyed out',$('setting-foveaWidth').classList.contains('inactive') && $('why-foveaWidth').textContent.startsWith('Turn on DLSS 5 or Foveated Super Resolution first.') && !$('why-foveaWidth').hidden && $('why-foveaHeight').hidden);
@@ -1035,6 +1035,7 @@ window.runWebSmoke = async function(userGuide) {
       edit('engineBeeps',!beeps); await ui.applyLive();
       check('Live: a live setting edited while DCS runs is applied live at once',ui.liveStatus === 'Applied live: '+title('engineBeeps')+'.' && $('status').textContent === ui.liveStatus && $('statusTitle').textContent === 'DCS is running');
       edit('quadSharpening',sharpening === .5 ? .4 : .5); await ui.applyLive();
+      check('Live: an engine part that does not know the DCS version says so after it is switched on in flight',ui.engineRefusals(['engineEmptyItemSkip'],['Leave out empty terrain items is off: it does not support this DCS version. DCS draws them as usual.','Skip hidden water is off: it does not support this DCS version.']).join('|') === 'Leave out empty terrain items is off: it does not support this DCS version.' && !ui.engineRefusals(['engineBeeps'],['Skip hidden water is off: it does not support this DCS version.']).length);
       check('Live: Quad Views sharpening is applied live',ui.liveStatus === 'Applied live: '+title('quadSharpening')+'.');
       // An edit made while a command runs is held, then applied once the app is free (code review 2026-12-11, 06).
       { ui.setBusy(true); edit('quadSharpening',.3); await sleep(500); const held = ui.liveStatus === 'Applying live…'; ui.setBusy(false);

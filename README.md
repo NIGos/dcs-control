@@ -216,10 +216,11 @@ The images in `docs/screenshots` are rendered by the app itself with a neutral d
 
 ```powershell
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-device-scale-factor=1'
-$env:DCSVR_SMOKE_DEMO_ROOT = 'C:\DcsVrDemo'
+$env:DCSVR_SMOKE_DEMO_ROOT = 'C:\DcsVrDemo\Demo'  # a folder that does not exist yet: a second run needs a new one
+$env:DCSVR_SMOKE_SOFTWARE = '1'  # draws without the graphics card
 $env:DCSVR_SMOKE_DOC_VIEWS = '1'
-$env:DCSVR_TEST_NEURAL_PATH = '<repo>\.cache\runtimes\nvngx_dlssnr.dll'  # your copy of NVIDIA's runtime, never committed
+$env:DCSVR_TEST_NEURAL_PATH = 'C:\DcsVrDemo\NVIDIA\nvngx_dlssnr.dll'  # your copy of NVIDIA's runtime, never committed; its path is in a picture
 ./DcsControl.exe --web-smoke <output-folder>\interface
 ```
 
-`overview-what-runs.png` is the `overview-changes-apply.png` view. The views show the top of each page at 1320×920.
+`overview-what-runs.png` is the `overview-changes-apply.png` view. The views are 1320×920.

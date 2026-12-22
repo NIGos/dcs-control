@@ -86,7 +86,7 @@ internal static partial class WebVerification
         {
             if (page is not null) await core.ExecuteScriptAsync("window.dcsUi.navigate("+JsonSerializer.Serialize(page)+");");
             await core.ExecuteScriptAsync("document.getElementById('toast').hidden=true;" + prepare);
-            await Task.Delay(250);
+            await Task.Delay(700);
             var overflow = await core.ExecuteScriptAsync("document.documentElement.scrollWidth>innerWidth");
             if (overflow != "false") throw new IOException("Documentation view overflows: " + name);
             var path = Path.Combine(folder, name + ".png"); await using (var stream = File.Create(path)) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
@@ -96,7 +96,7 @@ internal static partial class WebVerification
         // An RTX 50 card, so the DLSS page shows NVIDIA's original runtime as usable (not "will not apply").
         GpuInfo.Adapters = () => [new(DemoGpu, "NVIDIA", "32.0.15.0")];
         // Pimax Play running; a new profile's default values with every feature checked on the Pimax route (Engine Optimizations too).
-        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown);
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Choose Pimax headset, or start SteamVR for Pimax through SteamVR.", TrackingKind.Unknown);
         if (neural is not null) await Step("window.dcsUi.saveRuntime("+JsonSerializer.Serialize(neural)+")");
         await Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile()).ToJsonString()+",{route:'Pimax',features:{engine:true,quad:true,dlss:true,framegen:true,boost:true}})});"
             + "return ui.run('refresh',ui.draft());})()");
@@ -104,19 +104,23 @@ internal static partial class WebVerification
         // Two presets, the second one active: the Presets page, and the Preset button on Home.
         await Step("window.dcsUi.run('presetDelete',{name:'Heavy mission'})");
         await Step("window.dcsUi.run('presetSave',{name:'Day flying',replace:true})");
+        await Step("(()=>{" + EditField + "edit('colorMode','Enhanced');edit('nightVision',true);edit('glare',true);edit('frameGenFactor','2');})()");
         await Step("window.dcsUi.run('presetSave',{name:'Night flying',replace:true})");
         await Shot("presets", "presets");
+        await Step("window.dcsUi.run('presetLoad',{name:'Day flying'})");
         await Shot("overview-changes-apply", "home");
         await Shot("quad-views-pimax-play", "quad", "(b=>{if(b)b.scrollIntoView({block:'center'});})(document.getElementById('pimaxFovea'));");
         await Shot("dlss5-runtime-file", "dlss5");
         await Shot("framegen-auto-2x-3x", "framegen");
-        // The lower Frame generation page: Image quality, with the Advanced fold open beside it.
-        await Shot("framegen-image-quality", "framegen", CloseFolds() + OpenFoldOf("frameGenParallelEyes") + "(s=>{s.scrollTop=s.scrollHeight;})(document.getElementById('scrollArea'));");
-        // Quad Views' folds open: Eye-tracking options at the top, then Hide the focus edge's Fine-tune with Shape and edge.
-        await Shot("quad-views-eye-tracking", "quad", CloseFolds() + OpenFoldOf("quadLostGazeEase") + ScrollTo("setting-gaze", "start"));
-        await Shot("quad-views-hide-edge", "quad", CloseFolds() + OpenFoldOf("quadGazeGlideMs") + OpenFoldOf("quadRoundFocus") + ScrollTo("setting-quadHideFocusEdge", "start"));
-        await Shot("perception", "pupil", "");
+        // Generated picture and DCS frame limit, the lower Frame generation page.
+        await Shot("framegen-image-quality", "framegen", CloseFolds() + ScrollTo("group-fgimage", "start"));
+        // Quad Views' Advanced open: the eye-tracking settings, then the focus edge's.
+        await Shot("quad-views-eye-tracking", "quad", CloseFolds() + OpenFoldOf("quadLostGazeEase") + ScrollTo("more-quad", "start"));
+        await Shot("quad-views-hide-edge", "quad", CloseFolds() + OpenFoldOf("quadGazeGlideMs") + ScrollTo("setting-quadGazeGlideMs", "start"));
+        await Step("(()=>{" + CloseFolds() + EditField + "edit('farDepth',true);edit('colorMode','Enhanced');})()");
+        await Shot("perception", "far", "");
         await Shot("visual-realism", "color", "");
+        await Step("(()=>{" + EditField + "edit('farDepth',false);edit('colorMode','Off');})()");
         await Shot("engine-optimizations", "engine");
         await Shot("cpu-boost-plan", "boost");
         // The Audio page with 3D headphone audio on (default ears, Cockpit space Subtle) before launch; then off again.
@@ -127,7 +131,7 @@ internal static partial class WebVerification
         await Shot("checks", "checks");
         await Shot("framegen-hotkey-capture", "keys", "(()=>{const key=document.getElementById('input-diagnosticOverlayKey');key.click();window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:17,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));document.getElementById('setting-diagnosticOverlayKey').scrollIntoView({block:'center'});})()");
         await core.ExecuteScriptAsync("window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:27,bubbles:true,cancelable:true}));");
-        await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
+        await core.ExecuteScriptAsync("window.dcsUi.navigate('home');window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
         await Shot("guided-setup-choose", null);
         await Step("window.setupWizard.next()");
         await Shot("guided-setup-check", null);
@@ -174,7 +178,7 @@ internal static partial class WebVerification
         GpuInfo.Adapters = () => [new(DemoGpu, "NVIDIA", "32.0.15.0")];
         controller.Bounds = new System.Drawing.Rectangle(0, 0, 1600, 900);
         var scaled = controller as CoreWebView2Controller; scaled.RasterizationScale = 1.2; scaled.ShouldDetectMonitorScaleChanges = false;
-        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown);
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Choose Pimax headset, or start SteamVR for Pimax through SteamVR.", TrackingKind.Unknown);
         if (neural is not null) await Step("window.dcsUi.saveRuntime("+JsonSerializer.Serialize(neural)+")");
         // Stock first: a new profile with nothing on, as at the first start.
         await Step("(()=>{const ui=window.dcsUi;ui.adoptDraft({profile:ui.withFeatures("+JsonData.ProfileNode(new VrProfile()).ToJsonString()+",{route:'Pimax',features:{}})});return ui.run('refresh',ui.draft());})()");
@@ -224,7 +228,7 @@ internal static partial class WebVerification
         await Video075(Step, Shot, Edit);
         // The tutorial video (vt-*): DCS & headset with Read settings from this PC, and Guided setup's first step.
         await Shot("vt-setup", "dcs");
-        await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
+        await core.ExecuteScriptAsync("window.dcsUi.navigate('home');window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
         await Shot("vt-guided", null);
         await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
         // The manual's Presets page: two presets, the second one active (as in DocumentationViews).
@@ -272,7 +276,7 @@ internal static partial class WebVerification
         GpuInfo.Adapters = () => [new(DemoGpu, "NVIDIA", "32.0.15.0")];
         controller.Bounds = new System.Drawing.Rectangle(0, 0, 3840, 2160);
         var scaled = controller as CoreWebView2Controller; scaled.RasterizationScale = 2.88; scaled.ShouldDetectMonitorScaleChanges = false;
-        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown);
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Choose Pimax headset, or start SteamVR for Pimax through SteamVR.", TrackingKind.Unknown);
         if (neural is not null) await Step("window.dcsUi.saveRuntime("+JsonSerializer.Serialize(neural)+")");
         await Features("Pimax", "");
         await core.ExecuteScriptAsync("window.dcsUi.navigate('home');");
@@ -322,9 +326,9 @@ internal static partial class WebVerification
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Desktop',features:{boost:true}});"); await Shot("p-guided-monitor", null);
         Readiness.ActiveRouteProvider = () => new(RuntimeKind.VirtualDesktop, "Virtual Desktop is running and VDXR is the active OpenXR runtime.", TrackingKind.Unknown); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");
         await core.ExecuteScriptAsync("window.setupWizard.choose({route:'VirtualDesktop',features:{quad:true,framegen:true,boost:true}});"); await Shot("p-guided-quest", null);
-        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Use the Pimax route, or start SteamVR first for Sboys.", TrackingKind.Unknown); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
+        Readiness.ActiveRouteProvider = () => new(null, "Pimax Play is running and SteamVR is not. Choose Pimax headset, or start SteamVR for Pimax through SteamVR.", TrackingKind.Unknown); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
         await Features("Pimax", string.Join(",", order));
-        await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});"); await Shot("p-guided-1", null);
+        await core.ExecuteScriptAsync("window.dcsUi.navigate('home');window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});"); await Shot("p-guided-1", null);
         await core.ExecuteScriptAsync("window.setupWizard.choose({features:{dlss:false}})"); await Step("window.setupWizard.next()"); await Shot("p-guided-2", null); await core.ExecuteScriptAsync("document.getElementById('setupClose').click()");
         await Step("window.dcsUi.run('checkReadiness')"); await Shot("p-checks", "checks");
         foreach (var preset in new[] { "Heavy mission", "Day", "Night" }) await Step("window.dcsUi.run('presetSave',{name:'" + preset + "',replace:true})");

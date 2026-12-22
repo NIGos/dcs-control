@@ -118,7 +118,7 @@ public static partial class BoostPlanner
         if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop)
             notes.Add("SteamVR route: the OpenXR compositor (vrcompositor) and vrserver are left untouched. Confining them has not been shown to be safe and can stall presentation.");
         if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop)
-            notes.Add("Quest 3 VD route: Virtual Desktop's Streamer and Service are never moved; confining them can make the stream stutter.");
+            notes.Add("Meta Quest 3: Virtual Desktop's Streamer and Service are never moved; confining them can make the stream stutter.");
         if (profile.Desktop)
             notes.Add("Optimizations only: no VR runtime runs, so none is moved.");
         else if (!profile.BoostMoveVrRuntime)

@@ -144,9 +144,9 @@ When a document falls behind the app, list it here with what to change. Open on 
 release 0.7.8-preview.2, next 0.8.0-preview):
 
 - **0.8.0, new interface**: README, USER_GUIDE and the 0.8.0 release notes describe the interface of `feat/ui-080` and the
-  lever defaults of `feat/levers-080` before both are merged. When they are, compare the texts with the app and replace
-  every picture in `docs/screenshots`. The list is `artifacts/ui-revamp-2026-12-22/DOCS-TODO.md` (local).
-  [INTERFACE.md](INTERFACE.md) still describes the 0.7 interface, and [SETUP.md](SETUP.md) uses its page names.
+  lever defaults of `feat/levers-080`; both are merged. Before the release compare the texts with the app once more. The
+  list is `artifacts/ui-revamp-2026-12-22/DOCS-TODO.md` (local): FIRST_FLIGHT, PERCEPTION, PUPIL_SHIFT and IHADSS still use
+  old page names in places, and the PDF manual linked in the README is the one of 0.7.7.
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
 - **MEASUREMENTS, 0.7.8 waivers**: 0.7.8-preview shipped on 12-21 with the pilot's waivers for the release matrix, Q48,

@@ -121,9 +121,9 @@ public static class ProfileValidation
         Range("refresh-rate", profile.HeadsetRefreshHz, 50, 240);
         Range("rendered-fps-cap", profile.RenderedFpsCap, 30, 300);
         if (profile.Runtime != RuntimeKind.Pimax && profile.QuadViews == QuadProvider.PimaxNative)
-            Error("quad-runtime", "Pimax native Quad Views works only on the Pimax route. Select Bundled Quad Views as the Quad Views provider, or switch the route to Pimax.");
+            Error("quad-runtime", "Pimax native Quad Views works only with Pimax headset. Choose Bundled as the Quad Views provider, or Pimax headset under Headset.");
         if (profile.Runtime == RuntimeKind.VirtualDesktop && profile.Gaze == GazeMode.EyeTracked)
-            Error("vd-gaze", "Quest 3 VD route: Quest 3 has no eye tracking. Select Fixed focus.");
+            Error("vd-gaze", "The Meta Quest 3 has no eye tracking. Choose Fixed under Focus movement.");
         // Quest 3 in Virtual Desktop runs at 72, 80, 90 or 120 Hz; a higher value (e.g. 144 from another headset) would
         // set DCS's frame limit above what the headset can show.
         if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && !Quest3RefreshHz.Contains(profile.HeadsetRefreshHz))
@@ -177,7 +177,7 @@ public static class ProfileValidation
         if (profile.PupilShift && profile.PupilShiftVirtualImageM is < VrProfile.PupilShiftVirtualImageMin or > VrProfile.PupilShiftVirtualImageMax)
             Error("pupil-image", $"Lens image distance must be {VrProfile.PupilShiftVirtualImageMin}–{VrProfile.PupilShiftVirtualImageMax} m.");
         if (profile.PupilShift && !profile.Desktop && !profile.UsesPupilShift)
-            issues.Add(new("pupil-gaze", IssueSeverity.Warning, "Pupil shift needs your gaze: Quad Views with an eye-tracked focus area, or the headset's eye tracking on the Pimax or Sboys route. With these settings it does not run."));
+            issues.Add(new("pupil-gaze", IssueSeverity.Warning, "Pupil shift needs your gaze: Quad Views with an eye-tracked focus area, or the eye tracking of a Pimax headset. With these settings it does not run."));
         if (profile.PeripheryStability && !profile.Desktop && !profile.UsesPeripheryStability)
             issues.Add(new("periphery-stability-provider", IssueSeverity.Warning, "Periphery stability needs Bundled Quad Views. With these settings it does not run."));
         if (profile.FarDepth && !profile.Desktop && !profile.UsesFarDepth)
@@ -248,7 +248,7 @@ public static class ProfileValidation
         Visual(nameof(VrProfile.GVisionStrength), profile.GVisionStrength, 0, 1);
         Visual(nameof(VrProfile.GVisionTolerance), profile.GVisionTolerance, 4, 10, " G");
         if (profile.GazeDof && !profile.Desktop && !profile.UsesGazeDof)
-            issues.Add(new("visual-gaze", IssueSeverity.Warning, "Eye-focus blur needs your gaze: Quad Views with an eye-tracked focus area, or the headset's eye tracking on the Pimax or Sboys route. With these settings it does not run."));
+            issues.Add(new("visual-gaze", IssueSeverity.Warning, "Eye-focus blur needs your gaze: Quad Views with an eye-tracked focus area, or the eye tracking of a Pimax headset. With these settings it does not run."));
         if (profile.EngineOptimizations && !Enum.IsDefined(profile.BoostPrefetch)) Error("engine-prefetch", "Select a recognized terrain prefetch fix mode.");
         if (profile.EngineOptimizations && profile.EngineTimerRefreshUs is < VrProfile.EngineTimerRefreshMin or > VrProfile.EngineTimerRefreshMax)
             Error("engine-timer", $"Streaming timer refresh must be {VrProfile.EngineTimerRefreshMin}–{VrProfile.EngineTimerRefreshMax} µs.");
@@ -480,7 +480,7 @@ public static class ProfileValidation
                     : new("write-blocked", IssueSeverity.Error, $"DCS Control cannot write to {folder}. {LaunchSafety.BlockedAdvice}"));
             // Not blocking: without a bridge Quad Views reports no eye tracking and keeps a fixed focus region.
             if (GazeBridge.Required(profile) && GazeBridge.Find(inventory) is null && !GazeBridge.RuntimeProvidesGaze(inventory))
-                issues.Add(new("gaze-bridge-missing", IssueSeverity.Warning, "No eye-tracking bridge for SteamVR was found, so on the Sboys route the focus area stays fixed in the center. Install OpenXR-Eye-Trackers for an eye-tracked focus area."));
+                issues.Add(new("gaze-bridge-missing", IssueSeverity.Warning, "No eye-tracking bridge for SteamVR was found, so the focus area stays fixed in the center. Install OpenXR-Eye-Trackers for an eye-tracked focus area."));
             if (inventory.DcsExecutable is null) Error("dcs-not-found", "DCS was not found. Select DCS.exe in the bin folder of your DCS installation.");
             else if (profile.SmoothCursor && profile.FrameGen != FrameGeneration.Off &&
                      !File.Exists(Path.Combine(Path.GetDirectoryName(inventory.DcsExecutable) ?? "", "Visualizer.dll")))
@@ -491,7 +491,7 @@ public static class ProfileValidation
             else if (!IsSavedGamesOptions(inventory.OptionsPath))
                 issues.Add(new("options-location", IssueSeverity.Warning, @"The selected options.lua is not the one DCS reads. Select options.lua in Saved Games\DCS\Config."));
             if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop && inventory.SteamVrRuntime is null && profile.RuntimeManifestPath is null)
-                Error("steamvr-not-found", "SteamVR was not found on this PC, and the Sboys route needs it. Install SteamVR and start it once.");
+                Error("steamvr-not-found", "SteamVR was not found on this PC, and Pimax through SteamVR needs it. Install SteamVR and start it once.");
             if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && inventory.VirtualDesktopRuntime is null && profile.RuntimeManifestPath is null)
                 Error("vd-not-found", "Virtual Desktop's OpenXR runtime (VDXR) was not found. Install the Virtual Desktop Streamer.");
             // The Periphery DLSS preset changes DCS's own DLSS: with another upscaler it does nothing (DCS Control does not

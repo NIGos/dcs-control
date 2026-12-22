@@ -79,7 +79,6 @@ there.
 | `research/dlss-cost` | 2b3424af | 2 | Research 12-21: why DLSS went from 0.8 to 2.3-2.7 ms per focus view (DLSS 5 on, its own cost, not a regression); the Cheeky interop study found no exact win of 0.2 ms or more | Closed 12-21: explained | Nothing | Keep as the record; tag before any deletion |
 | `dev/focus-corners` | 448ce400 | 1 | `[D3D] FocusCorners`: DCS does not shade the corners that Quad Views cuts from a round focus view | Built, WARP/CPU tests pass, unflown. About 0.1-0.25 ms GPU estimated with a round focus shape, nothing with the rounded rectangle; near-exact (SSAO, reflections, bloom and DLSS reach past the margin); steps aside under Far depth, frame generation's cockpit exports, the colour mode's focus meter and DLSS 5 | One flight with a round focus shape, a GPU limit and those features off | keep parked |
 | `dev/ofxr-stutters` | 04e184ab | 1 | The app writes `cold_busy_wait_us=10000` with frame generation | Superseded by `feat/levers-080`, which writes it together with `prime_busy_wait_us` ([GO](MEASUREMENTS.md#ofxr-0256-cold-wait)) | nothing | archive |
-| `fix/ui-080-rest` | dd51c0d7 | 1 | 0.8 interface: plainer Set and ran texts, guide and pictures | in work | its own tests | merge |
 
 ## Archive tags (closed work)
 

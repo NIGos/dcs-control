@@ -14,8 +14,8 @@ public static class HeadsetRoute
     /// <summary>"This profile uses ..." in route messages.</summary>
     public static string Describe(RuntimeKind route) => route switch
     {
-        RuntimeKind.SboysSteamVr => "Sboys through SteamVR",
-        RuntimeKind.VirtualDesktop => "Quest 3 VD (Virtual Desktop, VDXR)",
+        RuntimeKind.SboysSteamVr => "Pimax through SteamVR",
+        RuntimeKind.VirtualDesktop => "Meta Quest 3 (Virtual Desktop)",
         _ => "the Pimax runtime"
     };
 
@@ -57,6 +57,6 @@ public static class HeadsetRoute
         RuntimeKind.VirtualDesktop => "Virtual Desktop's OpenXR runtime (VDXR) was not found. Install Virtual Desktop Streamer, then press Check this PC.",
         // Each route reads only its own runtime: SteamVR never provides the Pimax route's, nor Pimax Play the Sboys route's.
         RuntimeKind.SboysSteamVr => "SteamVR's OpenXR runtime was not found. Install SteamVR and start it once, then press Check this PC.",
-        _ => "Pimax's OpenXR runtime was not found. Start Pimax Play once, then press Check this PC. With another headset, choose Optimizations only in How you fly."
+        _ => "Pimax's OpenXR runtime was not found. Start Pimax Play once, then press Check this PC. With another headset, choose Optimizations only under Headset."
     };
 }

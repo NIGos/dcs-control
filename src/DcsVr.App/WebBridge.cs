@@ -1049,9 +1049,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "configuredVsRan":
                     // Read-only: the applied profile against the logs of the last DCS start, with the table as text to copy.
                     // The text adds frame generation in the last session, from the whole OFXR log (numbers and times only).
-                    var ranRows = await Task.Run(ConfiguredVsRanNow);
+                    var ranRows = (await Task.Run(ConfiguredVsRanNow)).Select(r => r.Shown()).ToList();
                     var ranOfxr = await Task.Run(OfxrSessionNow);
-                    return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: configured vs ran at the last DCS start (!! = they disagree)\n" + Diagnostics.FormatRanTable(ranRows) + "\n" + ranOfxr });
+                    return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: set and ran at the last DCS start (!! = check)\n" + Diagnostics.FormatRanTable(ranRows, "Set", "Last DCS start") + "\n" + ranOfxr });
                 case "diagnosticPackage":
                     EnsureInteractive();
                     var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
@@ -1550,7 +1550,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // DCS running is read now: the scan's flag would keep "Close DCS" listed after DCS exits.
         var issues = ProfileValidation.Validate(service.ResolveNeuralRuntime(_profile), CurrentInventory with { DcsRunning = DcsRunning() }).ToList();
         if (!_profile.Desktop && activeRoute.Route is { } running && running != _profile.Runtime)
-            issues.Insert(0, new("route-mismatch", IssueSeverity.Warning, activeRoute.Summary + " This profile uses " + HeadsetRoute.Describe(_profile.Runtime) + ". Switch the route or use Read settings from this PC before applying."));
+            issues.Insert(0, new("route-mismatch", IssueSeverity.Warning, activeRoute.Summary + " This profile uses " + HeadsetRoute.Describe(_profile.Runtime) + ". Change the headset in the top bar or use Read settings from this PC before applying."));
         if (FoveaFact(_profile) is { } fact) issues.Add(fact);
         // The record of originals cannot be read: Launch and Apply refuse until Back to stock DCS starts a new one.
         if (service.Originals.Status() is { State: "damaged", Problem: { } damaged })
