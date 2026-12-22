@@ -8291,6 +8291,8 @@ XrResult layer_create_session_impl(
     state->foveated_layers =
         xrfg::implicit_layer::read_foveated_layers(current_layer_directory());
     state->nvidia_options.foveated_layers = state->foveated_layers;
+    state->nvidia_options.flow_fence_per_eye = // DCS Control (0276)
+        xrfg::implicit_layer::read_flow_fence_per_eye(current_layer_directory());
     if (state->foveated_layers) {
         // Read by the focus layer's synthesizers alone (set_foveated_focus).
         state->nvidia_options.foveated_uncovered_alpha =

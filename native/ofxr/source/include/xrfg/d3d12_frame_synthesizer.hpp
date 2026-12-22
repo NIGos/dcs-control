@@ -328,6 +328,11 @@ struct D3D12NvidiaOpticalFlowOptions {
     // layers, set_foveated_link: then both run on both layers).
     // Without it everything is exactly as before.
     bool foveated_layers{};
+    // DCS Control (0276): [ofxr] flow_fence_per_eye. With both eyes in one image
+    // each eye's optical flow signals a fence of its own and waits for the pack
+    // alone; the composition waits for both. The same pixels, fewer turns taken
+    // with the 3D engine. NVIDIA; nothing with one eye to an image.
+    bool flow_fence_per_eye{};
     // Foveated layers: [ofxr] foveated_uncovered_alpha, a ramp width in
     // pixels of the focus image (0 = off, at most 64). After a gaze move the
     // previous focus image does not hold everything the current one shows,

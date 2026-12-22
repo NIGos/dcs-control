@@ -1916,6 +1916,11 @@ struct D3D12FrameSynthesizer::Impl {
     ComPtr<ID3D12Fence> acquire_fence;
     std::uint64_t next_acquire_fence_value{1};
     ComPtr<ID3D12Fence> nvidia_fence;
+    // DCS Control (0276): [ofxr] flow_fence_per_eye with two eyes to an image:
+    // the first eye's flow signals this one, so the second eye's flow does not
+    // wait for it (null without the key: both signal nvidia_fence, in order).
+    ComPtr<ID3D12Fence> nvidia_first_eye_fence;
+    std::uint64_t last_nvidia_first_eye_value{};
     ComPtr<ID3D12QueryHeap> nvidia_timestamp_heap;
     // Maps GPU ticks onto QueryPerformanceCounter, sampled once when the
     // heap is created. Without it a timestamp is only a duration; with it
@@ -3093,6 +3098,10 @@ struct D3D12FrameSynthesizer::Impl {
                 nvidia_fence.Get(),
                 last_nvidia_fence_value));
         }
+        if (nvidia_first_eye_fence != nullptr && last_nvidia_first_eye_value != 0) { // 0276
+            static_cast<void>(wait_for_fence(
+                nvidia_first_eye_fence.Get(), last_nvidia_first_eye_value));
+        }
         if (nvidia_api.nvOFUnregisterResourceD3D12 != nullptr) {
             for (WorkSlot& slot : work_slots) {
                 for (NvidiaEyeResources& eye : slot.nvidia_eyes) {
@@ -3820,6 +3829,13 @@ struct D3D12FrameSynthesizer::Impl {
             IID_PPV_ARGS(nvidia_fence.GetAddressOf()));
         if (FAILED(result)) {
             return result;
+        }
+        if (nvidia_options.flow_fence_per_eye && image_description.DepthOrArraySize == 2U) { // 0276
+            result = device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+                IID_PPV_ARGS(nvidia_first_eye_fence.GetAddressOf()));
+            if (FAILED(result)) {
+                return result;
+            }
         }
 
         flow_width =
@@ -11690,6 +11706,10 @@ struct D3D12FrameSynthesizer::Impl {
         // the Wait at once; see d3d12_queue_wait_once (0151). No ledger here.
         result = d3d12_queue_wait_once(
             queue.Get(), nvidia_fence.Get(), last_nvidia_fence_value, nullptr);
+        if (SUCCEEDED(result) && nvidia_first_eye_fence != nullptr) { // 0276
+            result = d3d12_queue_wait_once(queue.Get(), nvidia_first_eye_fence.Get(),
+                last_nvidia_first_eye_value, nullptr);
+        }
         if (FAILED(result)) {
             synthesis_enabled = false;
             return result;
@@ -11754,9 +11774,15 @@ struct D3D12FrameSynthesizer::Impl {
             input.numFencePoints = input_fence_count;
             input.fencePoint = input_fence_points.data();
 
+            // DCS Control (0276): the eyes' flows share nothing (a context, the
+            // inputs and the outputs of its own each); the second waited for the
+            // first only so that one fence is signalled in order. Its packets on
+            // the 3D engine then stood behind the first flow, and with DCS's next
+            // frame running, behind DCS's packets too.
+            const bool first_eye_alone = nvidia_first_eye_fence != nullptr && eye_index == 0;
             NV_OF_FENCE_POINT output_fence_point{};
-            output_fence_point.fence = nvidia_fence.Get();
-            output_fence_point.value = next_nvidia_fence_value;
+            output_fence_point.fence = first_eye_alone ? nvidia_first_eye_fence.Get() : nvidia_fence.Get();
+            output_fence_point.value = first_eye_alone ? last_nvidia_first_eye_value + 1U : next_nvidia_fence_value;
             NV_OF_EXECUTE_OUTPUT_PARAMS_D3D12 output{};
             output.outputBuffer = eye.flow_handle;
             output.outputCostBuffer = eye.cost_handle;
@@ -11774,11 +11800,18 @@ struct D3D12FrameSynthesizer::Impl {
                 untracked_source = std::move(*newly_acquired);
                 return result;
             }
+            if (first_eye_alone) {
+                ++last_nvidia_first_eye_value;
+                continue;
+            }
             preceding_eye_value = next_nvidia_fence_value;
             last_nvidia_fence_value = next_nvidia_fence_value;
             ++next_nvidia_fence_value;
         }
         result = queue->Wait(nvidia_fence.Get(), last_nvidia_fence_value);
+        if (SUCCEEDED(result) && nvidia_first_eye_fence != nullptr) { // 0276
+            result = queue->Wait(nvidia_first_eye_fence.Get(), last_nvidia_first_eye_value);
+        }
         if (FAILED(result)) {
             synthesis_enabled = false;
             untracked_source = std::move(*newly_acquired);
@@ -12474,6 +12507,9 @@ struct D3D12FrameSynthesizer::Impl {
             result = wait_for_fence(
                 nvidia_fence.Get(),
                 last_nvidia_fence_value);
+            if (SUCCEEDED(result) && nvidia_first_eye_fence != nullptr) { // 0276
+                result = wait_for_fence(nvidia_first_eye_fence.Get(), last_nvidia_first_eye_value);
+            }
             if (FAILED(result)) {
                 disable(result);
                 return result;

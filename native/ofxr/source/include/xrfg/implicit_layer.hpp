@@ -294,6 +294,12 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_triple_depth_keep(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0276). `[ofxr] flow_fence_per_eye`: see
+// D3D12NvidiaOpticalFlowOptions::flow_fence_per_eye. Off unless set to 1. Read
+// once per session.
+[[nodiscard]] bool read_flow_fence_per_eye(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
 // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
 // session.

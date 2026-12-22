@@ -6,7 +6,7 @@
 // every run: two builds' lines must be equal), then the times: each synthesizer's own span, and from the periphery's
 // pack to the focus's last copy. Sizes: XRFG_STEREO_LAYERS_PERIPHERY / _FOCUS = <width>x<height> (default: a Crystal
 // Super's in the user's profile). XRFG_STEREO_LAYERS_PAIRS (default 300, the first 20 left out).
-// Written so the same file builds against the patch set before 0235, for a like-for-like comparison.
+// DCS Control (0276): each part with `flow_fence_per_eye` off and on; the two hashes must be equal.
 struct StereoLayer {
     std::array<ComPtr<ID3D12Resource>, 3> sources{};
     std::array<ComPtr<ID3D12Resource>, 2> currents{};
@@ -24,7 +24,7 @@ struct StereoLayersRun {
 };
 
 StereoLayersRun run_stereo_layers(D3D12WarpFixture& fixture, const std::array<std::pair<UINT, UINT>, 2>& sizes,
-    int pairs, int warm_up, bool triple, bool hash_outputs) {
+    int pairs, int warm_up, bool triple, bool hash_outputs, bool fence_per_eye) {
     const ComPtr<ID3D12CommandQueue> shared = synthesis_queue(fixture);
     std::array<StereoLayer, 2> layers{};
     for (std::size_t index = 0; index < layers.size(); ++index) {
@@ -67,6 +67,7 @@ StereoLayersRun run_stereo_layers(D3D12WarpFixture& fixture, const std::array<st
         xrfg::D3D12NvidiaOpticalFlowOptions options{};
         options.input_scale = index == 0 ? xrfg::D3D12NvidiaInputScale::full : xrfg::D3D12NvidiaInputScale::half;
         options.foveated_layers = true;
+        options.flow_fence_per_eye = fence_per_eye;
         layer.synthesizer = std::make_unique<xrfg::D3D12FrameSynthesizer>();
         require(operation_succeeded(layer.synthesizer->initialize(fixture.device(), shared.Get(), layer.history,
                     std::span<ID3D12Resource* const>(current_pointers),
@@ -189,13 +190,16 @@ void bench_stereo_layers() {
     };
     for (const bool triple : {false, true}) {
         const char* const mode = triple ? "3X" : "2X";
-        const StereoLayersRun bytes = run_stereo_layers(fixture, sizes, 12, 0, triple, true);
+        const StereoLayersRun bytes = run_stereo_layers(fixture, sizes, 12, 0, triple, true, false);
+        const StereoLayersRun apart = run_stereo_layers(fixture, sizes, 12, 0, triple, true, true);
+        require(bytes.bytes == apart.bytes && bytes.hash == apart.hash,
+            std::string("stereo layers: a fence per eye changed the ") + mode + " output");
         std::cout << "stereo layers bytes " << mode << " 12 pairs, " << bytes.bytes << " bytes, hash periphery "
                   << std::hex << bytes.hash[0] << " focus " << bytes.hash[1] << std::dec << std::endl;
     }
-    for (const bool triple : {false, true}) {
-        const StereoLayersRun run = run_stereo_layers(fixture, sizes, pairs, 20, triple, false);
-        std::cout << "stereo layers times " << (triple ? "3X" : "2X") << " " << sizes[0].first << "x" << sizes[0].second
+    for (const bool fence_per_eye : {false, true}) for (const bool triple : {false, true}) {
+        const StereoLayersRun run = run_stereo_layers(fixture, sizes, pairs, 20, triple, false, fence_per_eye);
+        std::cout << "stereo layers times " << (triple ? "3X" : "2X") << (fence_per_eye ? " fence per eye" : "") << " " << sizes[0].first << "x" << sizes[0].second
                   << " + " << sizes[1].first << "x" << sizes[1].second << ", p10/p50/p90 us";
         print("periphery total", run.total_us[0]);
         print("focus total", run.total_us[1]);
