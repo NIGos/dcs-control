@@ -161,6 +161,11 @@ public sealed record VrProfile
     /// (Pimax's own quad views), the late-first-frame lead also arms. Off by default, which is 0.7.2's behaviour: the one
     /// flight with it showed no gain (docs/OFXR_LIMITS.md section 2). Profile file only (no control).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenLeaderLeadFixed { get; init; }
+    /// <summary>OFXR triple_depth_keep=1 (fork patch 0257): at a fixed 3X with the Smoothness buffer, a real image that came
+    /// a refresh late no longer costs a refresh of the buffer for good. Flown 2026-12-22: works, no gain claimed. Off by
+    /// default. Written whenever it is on with frame generation: OFXR itself acts only at a fixed 3X with the buffer and
+    /// not on SteamVR, so changing 2X / 3X live never waits for this key. Read when DCS starts. Saved only when on.</summary>
+    [WrittenWhenChanged] public bool FrameGenTripleDepthKeep { get; init; }
     /// <summary>OFXR async_arm (fork patch 0050): frame generation for a new swapchain (leaving the F10 map) is prepared on
     /// a worker thread; frames pass through meanwhile (R92: leaving the F10 map 40.5 instead of 52.3 ms). Off until a flight
     /// decides the default; "Prepare in the background" in the Framegen page's Advanced fold (moved there from Diagnostics
@@ -749,11 +754,25 @@ public sealed record VrProfile
     /// reads back that their draw counts were 0 and ends itself for the session on any difference
     /// (native/dcsqvcull/notes/empty-items.md, "The lever"). Measured 2026-12-21 (2.9.34, F-4E parked): 0.9-1.2 ms of render
     /// thread a frame. Needs Skip duplicate texture requests (the items' texture requests go through it) and Faster terrain
-    /// and shader paths (the culling chains are seen through their hooks): written only with both. The flights that
-    /// show it holds through mission changes and restarts are still owed, so off by default and shown with Developer
-    /// options (or while on). Off writes nothing. Re-read every second. Written to the profile only when changed.</summary>
-    [WrittenWhenChanged] public bool EngineEmptyItemSkip { get; init; }
+    /// and shader paths (the culling chains are seen through their hooks): written only with both. Also writes
+    /// EmptyItemSkipView=1 (items out of the view too: GO 2026-12-22, frame −0.53 ms [−0.71, −0.36]) and
+    /// EmptyItemSkipFlight (<see cref="ConfigurationWriters.EmptyItemSkipFlight"/>). On by default since 0.8; off writes
+    /// nothing. Re-read every second. Written to the profile only when changed (0.7.8 rejects unknown keys).</summary>
+    [WrittenWhenChanged] public bool EngineEmptyItemSkip { get; init; } = true;
     [JsonIgnore] public bool UsesEmptyItemSkip => EngineOptimizations && EngineEmptyItemSkip && EngineTextureDedupe && EngineFastShaderPaths;
+    /// <summary>[D3D] ComputeCull=2 (Leave out tiny terrain triangles, since 0.8): with Quad Views, the terrain's large draws in the
+    /// periphery views are made without the triangles that touch no pixel, the same image
+    /// (native/dcsqvcull/notes/compute-cull.md). 2 = only while the GPU limits the frame and 2 GB of video memory are
+    /// free (the module's own gates). GO 2026-12-22: −0.21 ms of GPU [−0.32, −0.10]. It takes 192 MB of video memory, so
+    /// null (the default, not saved) is automatic by the card's memory and what else the profile puts there
+    /// (<see cref="VramAdvice.HasRoomForComputeCull"/>); true or false is the pilot's choice. The module must have it when
+    /// DCS starts: only turning it off is live.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? EngineComputeCull { get; init; }
+    /// <summary>On: the pilot's choice, or automatic (<see cref="EngineComputeCull"/> null) on a card with room for it.</summary>
+    [JsonIgnore] public bool ComputeCullOn => EngineComputeCull ?? VramAdvice.HasRoomForComputeCull(this, GpuInfo.DcsAdapter?.MemoryBytes);
+    /// <summary>Written: in the headset with Quad Views (it acts on the periphery views only), and with State filter, whose
+    /// notes it reads and with which it was flown.</summary>
+    [JsonIgnore] public bool UsesComputeCull => EngineOptimizations && EngineStateFilter && !Desktop && QuadViews != QuadProvider.None && ComputeCullOn;
     /// <summary>[ChainFast] AsubGpuGrid=1 (Faster object culling): DCS's addsubobjects culling kernel (about 9 dispatches
     /// a frame, each launched over its whole 60,000-parent buffer) is launched with a grid the GPU sizes to the parents
     /// actually present (DispatchIndirect, DCS's own shader and bindings); the groups no longer launched are the ones
@@ -775,8 +794,9 @@ public sealed record VrProfile
     public bool EngineThreeViews { get; init; }
     /// <summary>[Water] SkipHiddenWater=3 (since 0.7, no-submit; the UI's experimental tag was removed in r12): DCS's water passes are not submitted for a view
     /// that earlier frames found dry (probed one frame in four). Not exact for a few frames when water comes into view.
-    /// Off by default.</summary>
-    public bool EngineWaterSkip { get; init; }
+    /// On by default since 0.8. 0.7.8 and earlier wrote the key always (off by default then); the one-time update of the
+    /// saved profiles at the first start turns it on there too (<see cref="ProfileMigrations.WaterSkipOn"/>).</summary>
+    public bool EngineWaterSkip { get; init; } = true;
     [JsonIgnore] public bool UsesWaterSkip => EngineWaterSkip && EngineOptimizations;
     /// <summary>[DcsCpuOpt] in cpu-opt\DcsCpuOpt.ini (native/dcs-cpu-opt, CPU optimizations): ZlibInflateOpt,
     /// TerrainLookupOpt, TransportRouteOpt, LowPowerPacer and SoundCull, each off by default. Written to the profile only

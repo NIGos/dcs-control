@@ -402,6 +402,15 @@ public static class ConfigurationWriters
         return text.ReplaceLineEndings(newline);
     }
 
+    /// <summary>[D3D] EmptyItemSkipFlight, written with Leave out empty terrain items: 1 = also in fast flight, with lists
+    /// made ahead along the way. 0 until its measuring flight has a verdict; this is the one place to change.</summary>
+    internal const int EmptyItemSkipFlight = 0;
+
+    // Two levers without a switch of their own (0.8), each written with the part it belongs to:
+    // [D3D] PayloadLean=3 with Multi-threaded G-buffer (exact savings in the module's own code, most of them in that
+    // recorder; GO 2026-12-22), and [D3D] CubeOverlap=1 with Faster terrain and shader paths (the cockpit's reflection
+    // cube filtered without DCS's waits: NvAPI on NVIDIA, elsewhere one dispatch that is compared bit for bit and timed
+    // on that GPU first, and leaves DCS's passes when it differs or gains nothing).
     private static string DcsQvCullTrimmed(VrProfile p, string? shaderCache, bool emulatedListsMatter, string? hrtf) => $"""
         ; Written by DCS Control for the applied profile; edits here are replaced the next time it is applied.
         ; DcsQvCull re-reads this file every second while DCS runs. Only the settings that follow the profile are
@@ -437,7 +446,7 @@ public static class ConfigurationWriters
         BillboardPrefilterCache={(p.UsesBillboardSpread ? 1 : 0)}
         BillboardPack={(p.UsesBillboardPack ? BillboardPackOn : 0)}
         BillboardPinAtCreation={(p.UsesBillboardPack ? 1 : 0)}
-        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.UsesTreeCull ? "\nTreeCull=" + TreeCullOn : "")}{(p.UsesEmptyItemSkip ? "\nEmptyItemSkip=1" : "")}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
+        TreesByLimit={(p.UsesBillboardPack ? TreesByLimitOn : 0)}{(p.UsesTreeCull ? "\nTreeCull=" + TreeCullOn : "")}{(p.UsesEmptyItemSkip ? "\nEmptyItemSkip=1\nEmptyItemSkipView=1\nEmptyItemSkipFlight=" + Int(EmptyItemSkipFlight) : "")}{(p.UsesComputeCull ? "\nComputeCull=2" : "")}{(p.EngineOptimizations && p.EngineGBufferRecorder ? "\nPayloadLean=3" : "")}{(p.EngineOptimizations && p.EngineFastShaderPaths ? "\nCubeOverlap=1" : "")}{(p.EngineFastShaderPaths ? "" : "\n; Faster terrain and shader paths off (Engine page).\nChainFast=0\nShaderFast=0")}{(p.UsesIdleEffectSkip ? "\nEarlyShaders=3" : "")}
 
         [ChainFast]
         AsubGpuGrid={(p.UsesAsubGpuGrid ? 1 : 0)}
@@ -548,6 +557,14 @@ public static class ConfigurationWriters
         _ => ""
     };
 
+    /// <summary>OFXR's levers without a switch (GO 2026-12-22), with frame generation only: no release offset at 2X while DCS
+    /// does not make 45 (0247), a refused frame waits up to 10 ms instead of a 190 ms stall (0255 and 0256: the two keys flew and got their GO as a pair), and the flow's input:
+    /// no black rim (0260, NVIDIA), the swapchain's own bytes (0261, FidelityFX). Then the pilot's
+    /// <see cref="VrProfile.FrameGenTripleDepthKeep"/>.</summary>
+    private static string FrameGenConstants(VrProfile p) => p.FrameGen == FrameGeneration.Off ? "" :
+        "\nrelease_offset_unfit=1\ncold_busy_wait_us=10000\nprime_busy_wait_us=10000" + (p.FrameGen == FrameGeneration.FidelityFx ? "\nflow_input_srgb=1" : "\nflow_input_fill=1")
+        + (p.FrameGenTripleDepthKeep ? "\ntriple_depth_keep=1" : "");
+
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),
     /// where the smooth cursor finds the cursor images if the running game has not loaded them.</summary>
     public static string Ofxr(VrProfile p, string? cursorTemplates = null) => $"""
@@ -571,9 +588,9 @@ public static class ConfigurationWriters
         foveated_layers={(p.UsesFoveatedFrameGen ? 1 : 0)}
         foveated_periphery_flow_scale=100
         foveated_uncovered_fill={(p.UsesFoveatedFrameGen ? p.BidirectionalFlow ? 1 : 2 : 0)}
-        warm_private_images={(p.UsesFoveatedFrameGen ? 1 : 0)}
+        warm_private_images={(p.UsesFoveatedFrameGen ? 1 : 0)}{(p.UsesFoveatedFrameGen ? "\n; One texture per slot of the ring instead of a runtime swapchain of three (patch 0258): about 0.5 GB less video memory.\nprivate_ring_textures=1" : "")}
         lazy_runtime_reclaim_ms={(p.UsesFoveatedFrameGen ? 60000 : 5000)}
-        d3d11_bridge={(p.FrameGen == FrameGeneration.Off ? 0 : 1)}
+        d3d11_bridge={(p.FrameGen == FrameGeneration.Off ? 0 : 1)}{FrameGenConstants(p)}
         backend={(p.FrameGen == FrameGeneration.FidelityFx ? "fidelityfx" : "nvidia")}
         nvidia_preset={p.FlowPreset.ToString().ToLowerInvariant()}
         nvidia_input_scale={Int(p.NvidiaFlowScale)}

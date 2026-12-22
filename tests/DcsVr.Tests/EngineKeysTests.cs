@@ -29,8 +29,8 @@ static class EngineKeysTests
     [
         // The master switch: off, the module runs Perception-only; the GPU savings that need it and the prefetch fix go to 0 / off.
         Bool("engineOptimizations", (p, v) => p with { EngineOptimizations = v },
-            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
-            [("General.PerceptionOnly", "1"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("ChainFast.AsubGpuGrid", "0"), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")]),
+            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.PayloadLean", "3"), ("D3D.CubeOverlap", "1"), ("Water.SkipHiddenWater", "3"), .. EmptyItems("1", "1", "0"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
+            [("General.PerceptionOnly", "1"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("ChainFast.AsubGpuGrid", "0"), ("D3D.PayloadLean", null), ("D3D.CubeOverlap", null), ("Water.SkipHiddenWater", null), .. EmptyItems(null, null, null), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")]),
         // Written only where it can matter (no driver command lists) and only with a recorder on; null = automatic, off on NVIDIA.
         new("engineRecordersEmulatedLists", IniKind.DcsQvCull,
         [
@@ -39,10 +39,10 @@ static class EngineKeysTests
             new("automatic on NVIDIA, emulated lists matter", p => p with { EngineRecordersEmulatedLists = null }, K(("Model.RecordersEmulatedLists", null)), true),
             new("on, driver command lists", p => p with { EngineRecordersEmulatedLists = true }, K(("Model.RecordersEmulatedLists", null))),
             new("on, both recorders off", p => p with { EngineRecordersEmulatedLists = true, EngineShadowRecorder = false, EngineGBufferRecorder = false },
-                K(("Model.RecordersEmulatedLists", null), ("Model.ShadowRecorder", "0"), ("Model.GBufferRecorder", "0")), true),
+                K(("Model.RecordersEmulatedLists", null), ("Model.ShadowRecorder", "0"), ("Model.GBufferRecorder", "0"), ("D3D.PayloadLean", null)), true),
         ]),
         // Individual optimizations.
-        Bool("engineGBufferRecorder", (p, v) => p with { EngineGBufferRecorder = v }, [("Model.GBufferRecorder", "1")], [("Model.GBufferRecorder", "0")]),
+        Bool("engineGBufferRecorder", (p, v) => p with { EngineGBufferRecorder = v }, [("Model.GBufferRecorder", "1"), ("D3D.PayloadLean", "3")], [("Model.GBufferRecorder", "0"), ("D3D.PayloadLean", null)]),
         Bool("engineModelAllocator", (p, v) => p with { EngineModelAllocator = v }, [("Model.AllocSlabs", "1")], [("Model.AllocSlabs", "0")]),
         // The task-queue clock does not need the streaming timer cache: the module keeps the cached time for either.
         Bool("engineShaderTimeCache", (p, v) => p with { EngineShaderTimeCache = v },
@@ -66,7 +66,8 @@ static class EngineKeysTests
             [("Model.BigModelPages", "0"), ("Model.ShadowInstancing", "0"), ("Model.ShadowBatching", "0"), ("Model.ShadowPlanAsync", "0"), ("Model.ShadowTextureSkip", "0")]),
         Bool("engineCostWeights", (p, v) => p with { EngineCostWeights = v }, [("Scene.CostWeights", "1")], [("Scene.CostWeights", "0")]),
         Bool("enginePartitionBoost", (p, v) => p with { EnginePartitionBoost = v }, [("Scene.PartitionBoost", "1")], [("Scene.PartitionBoost", "0")]),
-        Bool("engineTextureDedupe", (p, v) => p with { EngineTextureDedupe = v }, [("Texture.StreamDedupe", "1")], [("Texture.StreamDedupe", "0")]),
+        Bool("engineTextureDedupe", (p, v) => p with { EngineTextureDedupe = v }, 
+            [("Texture.StreamDedupe", "1"), .. EmptyItems("1", "1", "0")], [("Texture.StreamDedupe", "0"), .. EmptyItems(null, null, null)]),
         Bool("engineEffectBufferSkip", (p, v) => p with { EngineEffectBufferSkip = v }, [("Effects.SkipSameConstantBuffer", "1")], [("Effects.SkipSameConstantBuffer", "0")]),
         Bool("enginePlainCounter", (p, v) => p with { EnginePlainCounter = v }, [("Model.PlainTriangleCounter", "1")], [("Model.PlainTriangleCounter", "0")]),
         Bool("engineFrameHeap", (p, v) => p with { EngineFrameHeap = v }, [("Model.FrameHeapSlabs", "1")], [("Model.FrameHeapSlabs", "0")]),
@@ -87,8 +88,11 @@ static class EngineKeysTests
         // GPU savings.
         Bool("engineShadowCache", (p, v) => p with { EngineShadowCache = v }, [("Shadows.CascadeCache", "1")], [("Shadows.CascadeCache", "0")]),
         Bool("engineWaterSkip", (p, v) => p with { EngineWaterSkip = v }, [("Water.SkipHiddenWater", "3")], [("Water.SkipHiddenWater", null)]),
-        // On (default) writes nothing: the module's defaults 7 / 3.
-        Bool("engineFastShaderPaths", (p, v) => p with { EngineFastShaderPaths = v }, [("D3D.ChainFast", null), ("D3D.ShaderFast", null)], [("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0")]),        // Packed distant trees rides on Faster distant trees.
+        // On (default) writes nothing for the paths themselves (the module's defaults 7 / 3), and Cockpit cube overlap; Leave
+        // out empty terrain items needs it.
+        Bool("engineFastShaderPaths", (p, v) => p with { EngineFastShaderPaths = v }, [("D3D.ChainFast", null), ("D3D.ShaderFast", null), ("D3D.CubeOverlap", "1"), .. EmptyItems("1", "1", "0")],
+            [("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0"), ("D3D.CubeOverlap", null), .. EmptyItems(null, null, null)]),
+        // Packed distant trees rides on Faster distant trees.
         Bool("engineBillboardSpread", (p, v) => p with { EngineBillboardSpread = v },
             [("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3")],
             [("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0")]),
@@ -112,10 +116,18 @@ static class EngineKeysTests
         // Leave out empty terrain items: written only with Skip duplicate texture requests and Faster terrain and shader paths; off writes nothing.
         new("engineEmptyItemSkip", IniKind.DcsQvCull,
         [
-            S("on", p => p with { EngineEmptyItemSkip = true }, ("D3D.EmptyItemSkip", "1"), ("Texture.StreamDedupe", "1"), ("D3D.ShaderFast", null)),
-            S("off", p => p with { EngineEmptyItemSkip = false }, ("D3D.EmptyItemSkip", null)),
-            S("on, Skip duplicate texture requests off", p => p with { EngineEmptyItemSkip = true, EngineTextureDedupe = false }, ("D3D.EmptyItemSkip", null), ("Texture.StreamDedupe", "0")),
-            S("on, Faster terrain and shader paths off", p => p with { EngineEmptyItemSkip = true, EngineFastShaderPaths = false }, ("D3D.EmptyItemSkip", null), ("D3D.ShaderFast", "0"), ("D3D.ChainFast", "0")),
+            S("on", p => p with { EngineEmptyItemSkip = true }, [.. EmptyItems("1", "1", "0"), ("Texture.StreamDedupe", "1"), ("D3D.ShaderFast", null)]),
+            S("off", p => p with { EngineEmptyItemSkip = false }, EmptyItems(null, null, null)),
+            S("on, Skip duplicate texture requests off", p => p with { EngineEmptyItemSkip = true, EngineTextureDedupe = false }, [.. EmptyItems(null, null, null), ("Texture.StreamDedupe", "0")]),
+            S("on, Faster terrain and shader paths off", p => p with { EngineEmptyItemSkip = true, EngineFastShaderPaths = false }, [.. EmptyItems(null, null, null), ("D3D.ShaderFast", "0"), ("D3D.ChainFast", "0"), ("D3D.CubeOverlap", null)]),
+        ]),
+        // Leave out tiny terrain triangles: with Quad Views in the headset and State filter. Automatic (null) by the card's memory: the
+        // test of the levers of 0.8 (Program.cs).
+        new("engineComputeCull", IniKind.DcsQvCull,
+        [
+            S("on", p => p with { QuadViews = QuadProvider.QuadViewsFoveated, EngineComputeCull = true }, ("D3D.ComputeCull", "2"), ("D3D.SplitFilter", "1"), ("Model.SrvTailTrim", "1")),
+            S("off", p => p with { QuadViews = QuadProvider.QuadViewsFoveated, EngineComputeCull = false }, ("D3D.ComputeCull", null)),
+            S("on, State filter off", p => p with { QuadViews = QuadProvider.QuadViewsFoveated, EngineComputeCull = true, EngineStateFilter = false }, ("D3D.ComputeCull", null), ("D3D.SplitFilter", "0")),
         ]),
         Bool("engineAsubGpuGrid", (p, v) => p with { EngineAsubGpuGrid = v }, [("ChainFast.AsubGpuGrid", "1")], [("ChainFast.AsubGpuGrid", "0")]),
         Bool("engineIdleEffectSkip", (p, v) => p with { EngineIdleEffectSkip = v }, [("D3D.EarlyShaders", "3")], [("D3D.EarlyShaders", null)]),
@@ -140,16 +152,16 @@ static class EngineKeysTests
         new("engineDevMode", IniKind.DcsQvCull,
         [
             S("on", p => p with { EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
-                ("Dev.PayloadPath", DevPayload), ("Dev.IniPath", DevIni), ("General.LowPowerPacer", "0"), ("Hotkeys.DeveloperKeys", "0"), ("Cull.Enabled", "0"),
-                ("D3D.ChainFast", "7"), ("D3D.ShaderFast", "3"), ("Governor.Enabled", "1"), ("Suite.Quick", "1")),
+                [("Dev.PayloadPath", DevPayload), ("Dev.IniPath", DevIni), ("General.LowPowerPacer", "0"), ("Hotkeys.DeveloperKeys", "0"), ("Cull.Enabled", "0"),
+                ("D3D.ChainFast", "7"), ("D3D.ShaderFast", "3"), ("D3D.CubeOverlap", "1"), .. EmptyItems("1", "1", "0"), ("Governor.Enabled", "1"), ("Suite.Quick", "1")]),
             // Faster terrain and shader paths off in developer mode: the profile's 0 is the only value (it was written after the constant).
             S("on, fast paths off", p => p with { EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni, EngineFastShaderPaths = false },
-                ("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0")),
+                [("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0"), ("D3D.CubeOverlap", null), .. EmptyItems(null, null, null)]),
             S("off, paths set", p => p with { EngineDevMode = false, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
                 ("Dev.PayloadPath", ""), ("Dev.IniPath", ""), ("General.LowPowerPacer", null), ("Hotkeys.DeveloperKeys", null), ("Cull.Enabled", null),
                 ("D3D.ChainFast", null), ("D3D.ShaderFast", null), ("Governor.Enabled", null), ("Suite.Quick", null)),
             S("on, Engine Optimizations off", p => p with { EngineOptimizations = false, EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
-                ("General.PerceptionOnly", "1"), ("Dev.PayloadPath", ""), ("Dev.IniPath", ""), ("Cull.Enabled", null), ("D3D.ChainFast", null),
+                ("General.PerceptionOnly", "1"), ("D3D.PayloadLean", null), ("Water.SkipHiddenWater", null), ("Dev.PayloadPath", ""), ("Dev.IniPath", ""), ("Cull.Enabled", null), ("D3D.ChainFast", null),
                 ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("ChainFast.AsubGpuGrid", "0"), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")),
         ], DevConstants: true),
         new("engineDevPayloadPath", IniKind.DcsQvCull,
@@ -164,6 +176,9 @@ static class EngineKeysTests
         ]),
         Bool("engineDiagnosticHooks", (p, v) => p with { EngineDiagnosticHooks = v }, [("General.Diagnostics", "1"), ("Log.Census", "1")], [("General.Diagnostics", "0"), ("Log.Census", "0")]),
     ];
+
+    /// <summary>The keys Leave out empty terrain items writes together.</summary>
+    static (string, string?)[] EmptyItems(string? on, string? view, string? flight) => [("D3D.EmptyItemSkip", on), ("D3D.EmptyItemSkipView", view), ("D3D.EmptyItemSkipFlight", flight)];
 
     /// <summary>The ini as GetPrivateProfile* reads it: keys "Section.Key". A section or a key written twice fails (the
     /// reader would take only the first, so the second would be silently ignored).</summary>
@@ -206,7 +221,8 @@ static class EngineKeysTests
             Require(page.Count == page.Distinct().Count(), "an option twice on the page: " + string.Join(", ", page.GroupBy(o => o).Where(g => g.Count() > 1).Select(g => g.Key)));
             var rows = Rows.Select(r => r.Option).ToList();
             Require(rows.Count == rows.Distinct().Count(), "a row twice: " + string.Join(", ", rows.GroupBy(o => o).Where(g => g.Count() > 1).Select(g => g.Key)));
-            var missing = page.Except(rows).ToList(); var extra = rows.Except(page).ToList();
+            // engineComputeCull: written since 0.8; its switch comes with the 0.8 interface, and then this exception goes.
+            var missing = page.Except(rows).ToList(); var extra = rows.Except(page).Except(["engineComputeCull"]).ToList();
             Require(missing.Count == 0, "Engine page options without a row in EngineKeysTests: " + string.Join(", ", missing));
             Require(extra.Count == 0, "rows for options not on the Engine page: " + string.Join(", ", extra));
         });
