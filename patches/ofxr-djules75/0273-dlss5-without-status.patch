@@ -1,0 +1,75 @@
+The headset panel no longer says "DLSS 5: not loaded" while DLSS 5 runs (DCS Control, GitHub #80, 2026-12-22).
+
+The panel reads DLSS 5's state from a block that only DCS Control's build of Cheeky publishes. The profiles without the
+Quad Views focus adapter run Cheeky's original build, which publishes none, so the panel took a running DLSS 5 for a
+missing one. Without the block it now looks whether Cheeky's runtime and DLSS 5's own library are in the game, and says
+"DLSS 5: loaded (no live status)". It claims no more: whether DLSS 5 is switched on is not known there.
+
+Tests: xrfg_diagnostic_overlay_tests: the new line, "not loaded" as before without the libraries, and the block's own
+status first when there is one. The look for the two libraries in the layer is not run by a test.
+
+diff --git a/include/xrfg/diagnostic_overlay_model.hpp b/include/xrfg/diagnostic_overlay_model.hpp
+index 84dec83..142fe04 100644
+--- a/include/xrfg/diagnostic_overlay_model.hpp
++++ b/include/xrfg/diagnostic_overlay_model.hpp
+@@ -287,6 +287,9 @@ struct DiagnosticInputs {
+     bool cheeky_present{};     // the status block exists
+     bool cheeky_fresh{};       // and was published within kDcsVrStatusStaleMs
+     DcsVrStatusV1 cheeky{};
++    // DCS Control (0273): no status block, but DLSS 5's own library is in the
++    // game: Cheeky's original version runs it, and says nothing of it.
++    bool dlss5_loaded{};
+     DiagnosticHotkey hotkey;   // shown as the hide hint when valid
+     // DCS VR Control (0007): `[ofxr] diag_vram`.
+     bool show_vram{};
+diff --git a/src/core/diagnostic_overlay_model.cpp b/src/core/diagnostic_overlay_model.cpp
+index 9466067..0a58c55 100644
+--- a/src/core/diagnostic_overlay_model.cpp
++++ b/src/core/diagnostic_overlay_model.cpp
+@@ -104,7 +104,10 @@ std::string whole(float value) { return fixed(value, 0); }
+ 
+ std::string format_dlss_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+     const auto& s = in.cheeky;
+-    if (!in.cheeky_present) { color = DiagnosticColor::grey; return "DLSS 5: not loaded"; }
++    if (!in.cheeky_present) {
++        color = DiagnosticColor::grey;
++        return in.dlss5_loaded ? "DLSS 5: loaded (no live status)" : "DLSS 5: not loaded"; // DCS Control (0273)
++    }
+     if (!in.cheeky_fresh) { color = DiagnosticColor::amber; return "DLSS 5: status not updating"; }
+     if (!(s.flags & dcsvr_nr_enabled)) { color = DiagnosticColor::grey; return "DLSS 5: OFF"; }
+     if (s.nr_evaluations_per_second == 0U) {
+diff --git a/src/layer/openxr_fps_overlay.cpp b/src/layer/openxr_fps_overlay.cpp
+index 6caeebb..ab86dd8 100644
+--- a/src/layer/openxr_fps_overlay.cpp
++++ b/src/layer/openxr_fps_overlay.cpp
+@@ -490,7 +490,13 @@ struct OpenXrFpsOverlay::Impl {
+                 if (!status_view) { CloseHandle(status_mapping); status_mapping = nullptr; }
+             }
+         }
+-        if (!status_view) return;
++        if (!status_view) {
++            // DCS Control (0273): the profiles without the focus adapter run
++            // Cheeky's original build, which publishes no block.
++            inputs.dlss5_loaded = GetModuleHandleW(L"CheekyFoveatedDLSSRuntime.dll") != nullptr &&
++                GetModuleHandleW(L"nvngx_dlssnr.dll") != nullptr;
++            return;
++        }
+         inputs.cheeky_present = load_dcsvr_status(*status_view, inputs.cheeky);
+         inputs.cheeky_fresh = inputs.cheeky_present && inputs.cheeky.publish_tick_ms <= tick &&
+             tick - inputs.cheeky.publish_tick_ms <= kDcsVrStatusStaleMs;
+diff --git a/tests/diagnostic_overlay_tests.cpp b/tests/diagnostic_overlay_tests.cpp
+index 948a432..0f06651 100644
+--- a/tests/diagnostic_overlay_tests.cpp
++++ b/tests/diagnostic_overlay_tests.cpp
+@@ -362,6 +362,11 @@ int main() {
+         require(dlss(in, C::amber) == "DLSS 5: status not updating", "stale");
+         in.cheeky_present = false;
+         require(dlss(in, C::grey) == "DLSS 5: not loaded", "absent");
++        // DCS Control (0273): Cheeky's original build publishes no status.
++        in.dlss5_loaded = true;
++        require(dlss(in, C::grey) == "DLSS 5: loaded (no live status)", "loaded without a status block");
++        in.cheeky_present = in.cheeky_fresh = true; in.cheeky.flags |= dcsvr_nr_enabled;
++        require(dlss(in, C::green).starts_with("DLSS 5: ON ("), "the status block goes first");
+ 
+         // Framegen line.
+         in = inputs();
