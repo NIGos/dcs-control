@@ -38,6 +38,7 @@ $fixtureRoots=Get-ReleaseFixtureRoots $workspaceRoot
 $publishedPrevious=Find-OldestUpgradeFixture $fixtureRoots
 if(-not $publishedPrevious){throw "The 0.3.0 upgrade fixture is missing. $(Get-ReleaseFixtureHelp $fixtureRoots)"}
 $latestPublished=$LatestPublishedRelease.Version; $latestPublishedZipSha256=$LatestPublishedRelease.ZipSha256  # GitHub's digest of the release asset
+if($Publish){Assert-LatestPublishedFixture $workspaceRoot $version}
 $latestFixture=Find-LatestPublishedFixture $fixtureRoots
 if(-not $latestFixture){throw "The upgrade fixture of $latestPublished is missing. $(Get-ReleaseFixtureHelp $fixtureRoots)"}
 if($latestFixture.Zip){

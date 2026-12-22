@@ -21,6 +21,20 @@ try {
         Check "$name parses" (-not $errors.Count) ($errors | Select-Object -First 1 | Out-String)
     }
 
+    # ---- The release test updates from the newest published version ----------------------------------------------------
+    . (Join-Path $PSScriptRoot 'release-fixtures.ps1')
+    $tagged = Join-Path $scratch 'tagged'
+    & git init -q $tagged; & git -C $tagged -c user.name=test -c user.email=test@localhost commit -q --allow-empty -m x
+    foreach ($tag in 'v1.2.0-preview', 'v1.2.0-preview.2', 'v1.3.0-preview', 'not-a-version') { & git -C $tagged tag $tag }
+    $real = $LatestPublishedRelease
+    $LatestPublishedRelease = @{ Version = '1.2.0-preview'; ZipSha256 = '' }
+    Check 'fixture older than the newest tag below the version: refused, the tag named' (Throws { Assert-LatestPublishedFixture $tagged '1.3.0-preview' } 'v1.2.0-preview.2')
+    $LatestPublishedRelease = @{ Version = '1.2.0-preview.2'; ZipSha256 = '' }
+    Check 'fixture of the newest tag below the version: taken' (-not (Throws { Assert-LatestPublishedFixture $tagged '1.3.0-preview' }))
+    $LatestPublishedRelease = $real
+    Check 'the real fixture is the newest tag below 0.7.9' (-not (Throws { Assert-LatestPublishedFixture $checkout '0.7.9-preview' }))
+    Check 'a missing fixture is named with its file' ((Get-ReleaseFixtureHelp @($scratch)).Contains("DcsControl-$($real.Version)-win-x64.zip"))
+
     # ---- Retest queue ---------------------------------------------------------------------------------------------
     $queue = Join-Path $scratch 'MEASUREMENTS.md'
     Write-File $queue @'
