@@ -9,9 +9,14 @@
 //                   chain start or host wait inside the load, the thunk passes five arguments and the last error
 //   missing         the system DXGI cannot be loaded: the typed calls return an error, the log says why; a private
 //                   export (child process) stops the process only after its log line
+//   before-attach   a program's load notification calls the loader's CreateDXGIFactory1 before the loader's own DllMain:
+//                   an answer, no end of the process, and later calls work
+//   compat-layer    a child process with Windows' "Disable fullscreen optimizations" compatibility layer (an environment
+//                   variable, for that process only): GitHub #80's crash. It calls a private export before DllMain
 //   missing-export  the system DXGI lacks CreateDXGIFactory2: an error and a log line naming the export
 #include <Windows.h>
 #include <dxgi1_2.h>
+#include <werapi.h>
 
 #include <atomic>
 #include <cstdio>
@@ -21,6 +26,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#pragma comment(lib, "wer.lib")
 
 namespace fs = std::filesystem;
 namespace {
@@ -32,6 +39,42 @@ using ValueFn = LONG (*)(unsigned);
 
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+// No error box on the user's screen, whatever a loader under test does. Every process here: no box from Windows, no
+// report window (this process only; the user's settings stay). A child that may end in a fail-fast before its own main()
+// also runs on a desktop nobody sees, in a job that ends it at an unhandled exception without asking.
+void no_error_boxes() noexcept {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);  // children inherit it
+    WerSetFlags(WER_FAULT_REPORTING_NO_UI);
+}
+
+DWORD run_hidden(std::wstring command, const wchar_t* folder = nullptr) {
+    const std::wstring name = L"CheekyLoaderTests-" + std::to_wstring(GetCurrentProcessId());
+    const HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    require(desktop != nullptr, "hidden desktop");
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    require(job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)), "job");
+    STARTUPINFOW startup{sizeof(startup)};
+    startup.lpDesktop = const_cast<wchar_t*>(name.c_str());
+    PROCESS_INFORMATION process{};
+    require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, folder,
+        &startup, &process), "child process");
+    const bool in_job = AssignProcessToJobObject(job, process.hProcess) != FALSE;
+    if (!in_job) TerminateProcess(process.hProcess, 1);
+    ResumeThread(process.hThread);
+    const DWORD waited = WaitForSingleObject(process.hProcess, 60000);
+    DWORD code{};
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    CloseHandle(job);  // ends a child that still runs
+    CloseDesktop(desktop);
+    require(in_job, "child process not in its job");
+    require(waited == WAIT_OBJECT_0, "child process did not end");
+    return code;
 }
 
 std::wstring read_log(const fs::path& path) {
@@ -243,14 +286,7 @@ int missing(const wchar_t* proxy, const wchar_t* host, const wchar_t* self_mode)
     wchar_t executable[32768]{};
     GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
     std::wstring command = L"\"" + std::wstring(executable) + L"\" " + self_mode + L" \"" + fixture.loader.wstring() + L"\"";
-    STARTUPINFOW startup{sizeof(startup)};
-    PROCESS_INFORMATION process{};
-    require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process), "child process");
-    require(WaitForSingleObject(process.hProcess, 60000) == WAIT_OBJECT_0, "child process did not end");
-    DWORD code{};
-    GetExitCodeProcess(process.hProcess, &code);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+    const DWORD code = run_hidden(command);
     require(code == 0xC0000602u, "the private export did not stop the process with the fail-fast status (exit " + std::to_string(code) + ")");
     log = read_log(fixture.log);
     require_line(log, L"Cheeky loader: could not load " + absent.wstring());
@@ -265,6 +301,82 @@ int missing_child(const wchar_t* loader_path) {
     require(loader != nullptr, "child: loader");
     proc<void (*)()>(loader, "CompatValue")();
     return 3; // not reached
+}
+
+struct LoadNotice { ULONG flags; const void* full_name; const void* base_name; void* base; ULONG size; };
+using NoticeFn = void (CALLBACK*)(ULONG, const LoadNotice*, void*);
+struct EarlyCall { bool made{}, factory{}; HRESULT result{E_PENDING}; };
+
+// Windows tells a program of each DLL as soon as it is mapped, before that DLL's DllMain.
+void CALLBACK on_load(ULONG reason, const LoadNotice* notice, void* context) {
+    auto& early = *static_cast<EarlyCall*>(context);
+    if (reason != 1 || early.made) return;
+    const auto module = static_cast<HMODULE>(notice->base);
+    if (!GetProcAddress(module, "CheekyBootstrap_Status")) return;
+    early.made = true;
+    void* factory{};
+    early.result = reinterpret_cast<FactoryFn>(GetProcAddress(module, "CreateDXGIFactory1"))(__uuidof(IDXGIFactory1), &factory);
+    early.factory = factory != nullptr;
+}
+
+int before_attach(const wchar_t* proxy, const wchar_t* fake_system) {
+    // The fixture stands in for Windows' DXGI: its exports answer during the load without DXGI work.
+    const auto fixture = make_fixture(proxy, nullptr, fake_system);
+    const auto fake_path = fixture.directory / fs::path(fake_system).filename();
+    SetEnvironmentVariableW(L"CHEEKY_TEST_SYSTEM_DXGI", fake_path.c_str());
+    EarlyCall early;
+    void* cookie{};
+    const auto subscribe = proc<LONG (NTAPI*)(ULONG, NoticeFn, void*, void**)>(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification");
+    require(subscribe(0, on_load, &early, &cookie) == 0, "load notification");
+    const HMODULE loader = load_loader(fixture);
+    require(early.made, "no call was made before the loader's DllMain");
+    // Windows loads no further DLL at that moment: an error is the right answer then, the end of the process is not.
+    require(SUCCEEDED(early.result) || !early.factory, "the call before DllMain failed and left a factory");
+    void* factory{};
+    require(SUCCEEDED(proc<FactoryFn>(loader, "CreateDXGIFactory1")(__uuidof(IDXGIFactory1), &factory)) && factory, "CreateDXGIFactory1 afterwards");
+    release(factory);
+    const auto log = read_log(fixture.log);
+    check_start_line(log);
+    require_line(log, L"CreateDXGIFactory1 was called before the loader had attached");
+    require(count(log, L"Windows' DXGI loaded from ") == 1, "Windows' DXGI was not published exactly once:\n" + narrow(log));
+    require(log.find(L"fail-fast") == std::wstring::npos, "fail-fast logged:\n" + narrow(log));
+    std::puts("PASS loader: a call before the loader's own DllMain gets an answer, later calls work");
+    return 0;
+}
+
+int compat_layer(const wchar_t* proxy, const wchar_t* importer) {
+    const auto fixture = make_fixture(proxy, nullptr, importer);
+    SetEnvironmentVariableW(L"__COMPAT_LAYER", L"DISABLEDXMAXIMIZEDWINDOWEDMODE");  // the children's environment; no registry
+    wchar_t executable[32768]{};
+    GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+    // Loaded by a running program, and imported by one, as DCS.exe does (then the loader is mapped before main()).
+    const std::wstring commands[] = {
+        L"\"" + std::wstring(executable) + L"\" compat-child \"" + fixture.loader.wstring() + L"\"",
+        L"\"" + (fixture.directory / fs::path(importer).filename()).wstring() + L"\"" };
+    for (const auto& command : commands) {
+        const DWORD code = run_hidden(command, fixture.directory.c_str());
+        if (code == 77) { std::puts("SKIP loader: this Windows does not load its compatibility layer from __COMPAT_LAYER"); return 0; }
+        char text[16]{};
+        sprintf_s(text, "0x%08lX", code);
+        const auto log = fs::exists(fixture.log) ? read_log(fixture.log) : std::wstring(L"(no loader log)");
+        std::printf("%s: %s\n%s\n", &command == commands ? "loaded" : "imported", text, narrow(log).c_str());
+        require(code == 0, std::string("the child with the compatibility layer ended with ") + text);
+        require_line(log, L"SetAppCompatStringPointer was called before the loader had attached");
+        require(log.find(L"could not load") == std::wstring::npos && log.find(L"fail-fast") == std::wstring::npos, "an error was logged");
+    }
+    std::puts("PASS loader: with \"Disable fullscreen optimizations\" the loader starts and forwards");
+    return 0;
+}
+
+// Child of "compat-layer": loads the loader already in the fixture and makes a factory.
+int compat_child(const wchar_t* loader_path) {
+    if (!GetModuleHandleW(L"AcGenral.dll") && !GetModuleHandleW(L"AcLayers.dll")) return 77;
+    const HMODULE loader = LoadLibraryExW(loader_path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    require(loader != nullptr, "child: loader");
+    void* factory{};
+    require(SUCCEEDED(proc<FactoryFn>(loader, "CreateDXGIFactory1")(__uuidof(IDXGIFactory1), &factory)) && factory, "child: factory");
+    release(factory);
+    return 0;
 }
 
 int missing_export(const wchar_t* proxy, const wchar_t* host) {
@@ -286,12 +398,15 @@ int missing_export(const wchar_t* proxy, const wchar_t* host) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    no_error_boxes();
     try {
-        require(argc >= 3, "Usage: loader-tests race|early|reentrant|missing|missing-export <proxy.dll> <fake-host.dll> [fixture.dll]");
+        require(argc >= 3, "Usage: loader-tests race|early|before-attach|compat-layer|reentrant|private-first|missing|missing-export <proxy.dll> <fake-host.dll> [fixture.dll]");
         const std::wstring mode = argv[1];
         if (mode == L"missing-child") return missing_child(argv[2]);
+        if (mode == L"compat-child") return compat_child(argv[2]);
         require(argc >= 4, "proxy and fake host required");
+        if (mode == L"before-attach") { require(argc == 5, "system DXGI fixture required"); return before_attach(argv[2], argv[4]); }
+        if (mode == L"compat-layer") { require(argc == 5, "importing program required"); return compat_layer(argv[2], argv[4]); }
         if (mode == L"race") return race(argv[2], argv[3]);
         if (mode == L"early") { require(argc == 5, "early fixture required"); return early(argv[2], argv[4]); }
         if (mode == L"reentrant") { require(argc == 5, "system DXGI fixture required"); return reentrant(argv[2], argv[4]); }
