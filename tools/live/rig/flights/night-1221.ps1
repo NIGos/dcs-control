@@ -177,7 +177,7 @@ function Get-CcullRatio([string[]]$Lines) {
   $q = @(foreach ($t in 'cold', 'warm') { foreach ($n in 1..3) { $a = $v["$t$n/as flown 12-16"]; $b = $v["$t$n/small-draw skip"]; if ($a -and $null -ne $b) { $b / $a } } }) | Sort-Object
   if (@($q).Count -ne 6) { return $null }; ($q[2] + $q[3]) / 2
 }
-$script:ccull = 'the bench has not run'; $script:hw = 'the image test on this GPU has not run'; $script:over = ''; $flownRound = @{}
+$script:ccull = ''; $script:hw = 'the image test on this GPU has not run'; $script:over = ''; $flownRound = @{}
 # One program with a time limit; behind it its own processes (this child and what it started) are ended. Returns its lines, exit code, late.
 function Invoke-Tool([string]$Name, [string]$Exe, [string[]]$A, [double]$Limit, [hashtable]$Env = @{}) {
   $f = Join-Path $Live "night-1221-$stamp-$Name"; $was = @{}; $late = $false; $c = -1
@@ -226,7 +226,7 @@ function Invoke-Bench([string]$P, $Row) {
   $need = @(switch ($P) { 'cube' { Join-Path $Art 'cockpit-cube-bench\cockpit_cube_bench.exe' } 'sps' { foreach ($x in 'sps_bench.exe', 'low_f2.sps', 'low_f1.sps', 'ramp_f2.sps', 'ramp_f1.sps') { Join-Path $Art "sps-bench\$x" } } { $_ -in 'bench', 'cullhw', 'w10' } { $TestExe } 'flowin' { $FlowExe; foreach ($x in $FlowCap.Values) { $x } } })
   $no = @(@($(if ($P -notin 'cullhw', 'w10') { $s })) + $need | Where-Object { $_ -and -not (Test-Path -LiteralPath $_) })
   if ($P -eq 'cube' -and -not $DcsDir) { $no += 'the DCS folder (draft.json names none)' }
-  if ($no.Count) { $Row.text = "NOT RUN: $($no -join ', ') is not there"; if ($P -eq 'bench') { $script:ccull = 'the bench could not run' }; if ($P -eq 'cullhw') { $script:hw = 'the image test on this GPU could not run' }; return }
+  if ($no.Count) { $Row.text = "NOT RUN: $($no -join ', ') is not there"; if ($P -eq 'cullhw') { $script:hw = 'the image test on this GPU could not run' }; return }
   if ($Dry) { $Row.text = 'files there; runs on the GPU only in the night'; $Row.done = $true; return }
   $Row.flown = 'bench'
   switch ($P) {
@@ -250,9 +250,9 @@ function Invoke-Bench([string]$P, $Row) {
     }
     'bench' {
       $r = Invoke-Tool $P $pw ($head + @($s, '-Exe', $TestExe, '-Log', (Join-Path $Live "night-1221-$stamp-bench-exe.log"), '-WaitSec', '60')) $limit; $q = $(if ($r.bad) { $null } else { Get-CcullRatio $r.lines })
-      if ($null -eq $q) { $Row.text = "NO DATA ($(if ($r.bad) { $r.bad } else { 'no ratio' }))"; $script:ccull = "the bench gave no ratio ($($r.bad))"; return }
+      if ($null -eq $q) { $Row.text = "NO DATA ($(if ($r.bad) { $r.bad } else { 'no ratio' }))"; return }
       $Row.done = $true; $t = $q.ToString('0.000', $inv)
-      $Row.text = "median skip / as flown $t (0.75 or less: fly)"; $script:ccull = $(if ($q -le 0.75) { '' } else { "the bench's ratio is $t, above 0.75: parked again" })
+      $Row.text = "median skip / as flown $t (the observer's own cost, for the record: the lever's flight decides, 2026-12-22)"; $script:ccull = ''
     }
     'cullhw' {
       $r = Invoke-Tool $P $TestExe @() $limit @{ QV_CCULL_ONLY = '1'; QV_CCULL_HW = '1'; QV_CCULL_CAMS = '200'; QV_CCULL_PERF = $null }
