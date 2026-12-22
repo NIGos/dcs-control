@@ -1326,6 +1326,27 @@ void StatusTests() {
   Check(strncmp(StatusText(256, true, 0), "off (safety:", 12) == 0 && strncmp(StatusText(0, true, 0), "off (safety:", 12) == 0,
         "vbsp: status off (safety: ...) once latched off");
   Check(strncmp(StatusText(256, false, 1), "partial (", 9) == 0, "vbsp: status partial after a read-back FAIL");
+  // Another program's wrapper around DCS's context (ReShade): every pass refused, not one tree draw seen.
+  {
+    const WorkerState w = g_w;
+    const bool scanned = bbpk::g_scanned.load();
+    const int cands = bbpk::g_nCands.load();
+    bbpk::g_scanned = true, bbpk::g_nCands = 1;
+    const auto window = [&](uint64_t armed, uint64_t refused) {
+      g_w = WorkerState{};
+      g_w.stride = 256, g_w.packWant = 16, g_w.logSec = 1, g_w.windowStart = GetTickCount64() - 5000;
+      c_passesArmed = armed, c_passesRefused = refused;
+      WorkerLog(), WorkerLog();
+      return g_status.last + "|" + bbpk::g_status.last;
+    };
+    const std::string fine = window(40, 3), none = window(0, 43), idle = window(0, 0), back = window(1, 42);
+    printf("     %s\n     %s\n", fine.c_str(), none.c_str());
+    const std::string text = "partial (another program wraps DCS's graphics; trees draw as usual)";
+    Check(fine == "on|on" && none == text + "|" + text && idle == none && back == fine, "vbsp: a window with every pass refused: neither the spread nor the packing says on, until a pass is taken again");
+    TakeWindow(0, false, 0);
+    g_w = w;
+    bbpk::g_scanned = scanned, bbpk::g_nCands = cands;
+  }
 }
 
 // R1: without Quad Views (g_quadFrame 0) the spread / packing frame id moves with the pass structure (a HeightMapPass
