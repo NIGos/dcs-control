@@ -503,7 +503,7 @@ uint64_t __fastcall ApplyHook(uint8_t* pass, uint64_t flags, void* ctx, uint64_t
     const bool act = g_mode.load(std::memory_order_relaxed) == 1 && !g_disabled.load(std::memory_order_relaxed);
     if (act && turn != 0) {
       const uint32_t every = g_verifyEvery.load(std::memory_order_relaxed);
-      const bool check = every && (c.eligible % every == 1 % every || c.verified + c.verifySkipped < kVerifyFirst);
+      const bool check = every && (c.eligible % every == 2 % every || c.verified + c.verifySkipped < kVerifyFirst);
       const bool done = check ? RunVerified(*s->last, pass, rs, ctx, r) : RunSeh(*s->last, ctx, r);
       if (done) {
         c.lean++;
