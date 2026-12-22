@@ -4271,6 +4271,97 @@ replace('cmake/Standalone.cmake', '''            $<TARGET_FILE:CheekyFoveatedDLS
     set_tests_properties(DcsLowNgx PROPERTIES SKIP_RETURN_CODE 77) # Windows mapped the DLL as usual
 ''')
 
+# Review 2026-12-22 (tests/dcs_layer_fix_tests.inc, one scenario a process).
+shutil.copyfile(root / 'patches/cheeky/dcs_layer_fix_tests.inc', source / 'tests/dcs_layer_fix_tests.inc')
+replace('tests/runtime_host_tests.cpp', '#include "dcs_feature_reuse_tests.inc"\n',
+    '#include "dcs_feature_reuse_tests.inc"\n#include "dcs_layer_fix_tests.inc"\n')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg.starts_with("--transport-dcs-reuse")) {''',
+'''            else if (arg.starts_with("--transport-dcs-layer-")) { // DCS Control: dcs_layer_fix_tests.inc
+                transport = dx11 = dcs_deferred_mode = true;
+                dcs_layer_fix_scenario = argv[i] + 22;
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                if (arg.ends_with("held-reset-worker")) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
+            }
+            else if (arg.starts_with("--transport-dcs-reuse")) {''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_reuse_scenario >= 0) { // DCS Control (F): dcs_feature_reuse_tests.inc
+''', '''        if (dcs_layer_fix_scenario) { // DCS Control: dcs_layer_fix_tests.inc
+            verify_dcs_layer_fix(command, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin);
+            detach(attachment);
+            printf("PASS: DCS layer fix: %s\\n", dcs_layer_fix_scenario);
+            return 0;
+        }
+        if (dcs_reuse_scenario >= 0) { // DCS Control (F): dcs_feature_reuse_tests.inc
+''')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
+    foreach(name idle-motion)
+        add_test(NAME DcsLayerFix-${name} COMMAND CheekyRuntimeHostTests --transport-dcs-layer-${name})
+    endforeach()
+''')
+# Motion pass caches and bindings (WARP).
+motion_tests = 'tests/motion_resample_tests.cpp'
+replace('CMakeLists.txt', 'add_test(NAME DcsTraceRingTests COMMAND CheekyTests --dcs-trace-ring)\n',
+    'add_test(NAME DcsTraceRingTests COMMAND CheekyTests --dcs-trace-ring)\n'
+    'add_test(NAME DcsMotionResampleTests COMMAND CheekyTests --motion-resample)\n')
+replace(motion_tests, '''} // namespace
+int run_motion_resample_tests() {''', '''// DCS Control: more finished sources than the pool holds, then the one in use still gets its pass back each frame.
+void run_reuse12() {
+    ComPtr<IDXGIFactory4> factory; check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    ComPtr<IDXGIAdapter> adapter; check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)));
+    ComPtr<ID3D12Device> device; check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)));
+    ComPtr<ID3D12CommandQueue> queue;
+    D3D12_COMMAND_QUEUE_DESC q{}; check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
+    ComPtr<ID3D12Fence> fence; check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+    UINT64 value{};
+    const auto frame = [&](ID3D12Resource* source) {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
+        ComPtr<ID3D12GraphicsCommandList> list;
+        check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
+        ComPtr<ID3D12Resource> output = prepare_crop_motion12(list.Get(), source, base_x, base_y, crop_width, crop_height,
+            CropMotionOffset{1, 1}, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, crop_width, crop_height);
+        require(output != nullptr, "DX12 vector pass creation failed");
+        check(list->Close());
+        ID3D12CommandList* lists[]{list.Get()}; queue->ExecuteCommandLists(1, lists);
+        crop_motion12_submitted(queue.Get(), 1, lists); collect_crop_motion12();
+        check(queue->Signal(fence.Get(), ++value)); check(fence->SetEventOnCompletion(value, nullptr));
+        collect_crop_motion12();
+        return output;
+    };
+    std::vector<ComPtr<ID3D12Resource>> outputs; // held: an address never comes back for another texture
+    unsigned made{};
+    for (unsigned index = 0; index < 21U; ++index) {
+        D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width; desc.Height = height; desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R32G32_FLOAT;
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        ComPtr<ID3D12Resource> source;
+        check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&source)));
+        for (unsigned repeat = 0; repeat < (index == 20U ? 10U : 1U); ++repeat) {
+            auto output = frame(source.Get());
+            bool known{};
+            for (const auto& earlier : outputs) known |= earlier == output;
+            if (!known) { outputs.push_back(output); if (index == 20U) ++made; }
+        }
+    }
+    release_crop_motion12();
+    std::cout << "DX12 motion pass: 10 frames of the 21st source made " << made << " pass(es)\\n";
+    require(made == 1U, "The source in use rebuilds its DX12 motion pass every frame");
+}
+} // namespace
+int run_motion_resample_tests() {''')
+replace(motion_tests, 'run_depth_crop12(); run11(); run12();', 'run_depth_crop12(); run11(); run12(); run_reuse12();')
+
+# The crop-motion caches (layers-cheeky #1, #2): a full D3D12 pool drops its oldest finished pass, so the source in use
+# keeps its pass; an idle release gives back every finished pass and the finished mission's motion textures with it.
+replace('src/crop_motion.cpp', '''        if (available12.size() < 16) available12.push_back(pass);
+''', '''        if (available12.size() >= 16) available12.pop_front(); // DCS Control: the newest stay, not the first 16 ever
+        available12.push_back(pass);
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07
