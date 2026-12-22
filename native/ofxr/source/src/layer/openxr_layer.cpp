@@ -19172,6 +19172,9 @@ void fetch_output_fence(
                         view, masks[view]));
                 }
                 generation->visibility_mask_version = mask_version;
+                xrfg::bridge_flight_logger().event( // DCS Control (0269)
+                    xrfg::BridgeFlightOperation::visibility_mask, 4,
+                    handle_value(state->handle), mask_version);
             }
             // DCS VR Control (0010): the Windows cursor as this frame goes
             // in (the layer runs in the game's process). DCS Control (0042):
@@ -20935,6 +20938,15 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
                     backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
                     result = synthesis->reconfigure(backend, chain_options);
                 }
+            }
+            // DCS Control (0269): a rebuilt synthesizer has neither the smooth
+            // cursor nor the visibility masks: set up here as on arming, the
+            // masks sent with its next frame. Per swapchain, as a time-out on
+            // a later one leaves this one rebuilt.
+            if (SUCCEEDED(result) && changed) {
+                chain->frame_generation->visibility_mask_version = 0;
+                configure_smooth_cursor(*state, *synthesis,
+                    state->foveated_layers && chain->foveated_periphery.load(std::memory_order_relaxed));
             }
             // DCS Control (0123): what the synthesizer composes with now
             // (live_settings result=5: 2 set live, 3 rebuilt).

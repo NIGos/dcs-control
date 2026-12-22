@@ -562,6 +562,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     // view, b= the triangles of its visible mesh (0: none, the whole image
     // is drawn), c= its area as a share of its bounding rectangle, in
     // permille. result=3: the runtime said the mask changed (a= the view).
+    // DCS Control (0269): result=4, the masks given to one swapchain's
+    // synthesizer (a new or rebuilt one, or a changed mask): a= the
+    // application swapchain, b= the masks' version.
     visibility_mask,
     // DCS VR Control (0009). A scene change: the application's xrEndFrame
     // calls were result milliseconds apart (a mission load), and every

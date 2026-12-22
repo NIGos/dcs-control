@@ -78,7 +78,8 @@ int main(int argc, char** argv) {
         for (const wchar_t c : control) ascii_control.push_back(static_cast<char>(c));
         {
             std::ofstream ini(root / L"ofxr_bridge.ini");
-            ini << "[ofxr]\nbackend=fidelityfx\ncontrol_event=" << ascii_control
+            ini << "[ofxr]\nbackend=fidelityfx\n" << (live_ini ? "smooth_cursor=1\n" : "") // 0269
+                << "control_event=" << ascii_control
                 << "\n[diagnostics]\nlogging_enabled=" << (marker_mode == "on" || marker_mode == "hidden" || live_ini ? 1 : 0)
                 << "\n[overlay]\nposition=" << (!marker_mode.empty() && marker_mode != "hidden" ? "upper_right" : "off") << '\n';
         }
@@ -293,7 +294,7 @@ int main(int argc, char** argv) {
                 "live ini: the start values (medium, 50, one-way, FidelityFX)");
             {
                 std::ostringstream text;
-                text << "[ofxr]\nbackend=nvidia\ncontrol_event=" << ascii_control
+                text << "[ofxr]\nbackend=nvidia\nsmooth_cursor=1\ncontrol_event=" << ascii_control
                      << "\nnvidia_preset=fast\nnvidia_input_scale=75\nnvidia_bidirectional=1\n"
                         "nvidia_occlusion_aware=1\ndiag_vram=1\n[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n";
                 live_ini_written = text.str();
@@ -701,6 +702,19 @@ int main(int argc, char** argv) {
             count(" op=swapchain_eligibility result=24 dur_us=0 a=" + unused_handle + " ") != 0 ||
             count(" op=live_settings result=5 ") < 2) {
             std::cerr << mode << ": live ini: the flight log lacks the live_settings records\n" << log << '\n';
+            result = 1;
+        }
+        // DCS Control (0269): the rebuilt synthesizer has the smooth cursor
+        // and the visibility masks again: each given once more, the masks
+        // with a frame after the rebuild's record.
+        const std::size_t rebuilt = log.find(" op=embedded_configuration result=0 dur_us=0 a=2 ");
+        if (result == 0 &&
+            (rebuilt == std::string::npos || count(" op=smooth_cursor result=2 ") != 2 ||
+             count(" op=visibility_mask result=4 ") != 2 ||
+             log.rfind(" op=visibility_mask result=4 ") < rebuilt)) {
+            std::cerr << mode << ": live ini: after the rebuild, smooth cursor set up "
+                      << count(" op=smooth_cursor result=2 ") << " times and visibility masks given "
+                      << count(" op=visibility_mask result=4 ") << " times in all, not 2 and 2 (0269)\n";
             result = 1;
         }
     }
