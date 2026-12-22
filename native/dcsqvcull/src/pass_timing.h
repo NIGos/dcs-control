@@ -188,7 +188,15 @@ __forceinline void HookBody(void* pass, uint64_t frame);
 // relaxed load per pass. Its own nesting flag: HookBody's fast path (no recording, no callback) calls DCS's execute
 // without counting t_depth, so a nested pass would look top-level there.
 thread_local bool t_abTop = false;
+// cube_overlap.h: whatever it left open is ended at the start and the end of every pass, before anything else; nullptr when unused.
+std::atomic<void (*)()> g_cubeEnd{nullptr};
+__forceinline void HookRun(void* pass, uint64_t frame);
 void __fastcall Hook(void* pass, uint64_t frame) {
+  if (auto f = g_cubeEnd.load(std::memory_order_acquire)) f();
+  HookRun(pass, frame);
+  if (auto f = g_cubeEnd.load(std::memory_order_acquire)) f();
+}
+__forceinline void HookRun(void* pass, uint64_t frame) {
   if (frameab::g_active.load(std::memory_order_relaxed) && !t_abTop) {
     t_abTop = true;
     frameab::OnTopPass(perfgov::g_frames.load(std::memory_order_relaxed));

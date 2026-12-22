@@ -8,8 +8,11 @@
 //
 // No shader is recognised: each dispatch is judged by what is bound (Look), and that is the whole proof. The written texture
 // is read through one-mip views of mip 0 only, the only UAV is u0 on the next mip of that same texture, and nothing else can
-// be written by a dispatch. Whatever does not fit ends the overlap before it runs; three broken runs: off for the session.
-// The overlap is never left open: another dispatch, a fifth shader bind behind the last pass, or the stop ends it.
+// be written by a dispatch. Whatever does not fit ends the overlap before it runs.
+// The overlap is never left open: another dispatch, a fifth shader bind behind the last pass, or the stop ends it. d3d11 can
+// take the context hooks away in the middle of a run (it rewrites its table when it submits work): they are put back behind
+// each of our calls, and the start or end of DCS's next render pass, whose hook is not in that table, ends whatever is open.
+// Such runs are counted (lost, broken) and prove nothing wrong; when they are a quarter of the runs: off for the session.
 //
 // Rides on shader_fast.h's Dispatch hook (g_cubeDispatch, g_cubeOnSet). NVIDIA only; elsewhere it stands aside.
 // CubeOverlap=1 on; 2 = measure: every second run DCS's way, each timed on the GPU, a line every CubeOverlapLogSec.
@@ -17,7 +20,8 @@
 
 namespace cubeov {
 
-constexpr int kMips = 7, kBindsAtMost = 4, kBrokenAtMost = 3;
+constexpr int kMips = 7, kBindsAtMost = 4;
+constexpr uint64_t kBrokenLeast = 20;  // fewer unfinished runs than this never end the session
 constexpr UINT kGroups[kMips] = {8, 4, 2, 1, 1, 1, 1};
 
 using NvFn = int (*)(IUnknown*);
@@ -26,12 +30,14 @@ std::atomic<int> g_mode{0};                          // what the worker asks for
 std::atomic<bool> g_dead{false};
 std::atomic<const char*> g_why{""};
 std::atomic<bool> g_relearn{false};
-std::atomic<uint64_t> g_runs{0}, g_overlapped{0}, g_broken{0}, g_refused{0};
+std::atomic<uint64_t> g_runs{0}, g_overlapped{0}, g_broken{0}, g_lost{0}, g_rearmed{0}, g_refused{0};
 
 // Render thread
 struct Run {
   int at = 0;                    // passes of this run already through
   const void* tex = nullptr;     // compared only
+  ID3D11DeviceContext* c = nullptr;
+  DWORD tid = 0;
   bool open = false, over = false, timed = false;
   int binds = 0;                 // shader binds since the last pass
 } g_run;
@@ -56,12 +62,32 @@ void Close(ID3D11DeviceContext* c) {
   g_run.open = false;
   if (const NvFn f = g_end.load(std::memory_order_acquire); !f || f(c)) g_dead = true, g_why = "EndUAVOverlap refused";
 }
+void TooMany() {
+  const uint64_t bad = g_broken.load(std::memory_order_relaxed) + g_lost.load(std::memory_order_relaxed);
+  if (bad >= kBrokenLeast && bad * 4 > g_overlapped.load(std::memory_order_relaxed) + bad) g_dead = true, g_why = "too many runs did not finish";
+}
 void Break(ID3D11DeviceContext* c) {
   if (!g_run.at) return;
   const bool open = g_run.open;
   Close(c);
   g_run = Run{};
-  if (open && g_broken.fetch_add(1) + 1 >= kBrokenAtMost) g_dead = true, g_why = "a run did not finish three times";
+  if (open) g_broken.fetch_add(1, std::memory_order_relaxed), TooMany();
+}
+// The start and the end of every render pass of DCS's (pass_timing.h, no hook of d3d11's table).
+void OnPass() {
+  if (!g_run.at || g_run.tid != GetCurrentThreadId()) return;
+  const bool open = g_run.open;
+  Close(g_run.c);
+  g_run = Run{};
+  if (open) g_lost.fetch_add(1, std::memory_order_relaxed), TooMany();
+}
+// Behind each call of ours: the bind and dispatch hooks, if d3d11 took them away while it ran.
+void KeepHooks(ID3D11DeviceContext* c) {
+  void* const set = chainfast::g_setSlot ? *chainfast::g_setSlot : nullptr;
+  const uint64_t n = sfast::g_rearms.load(std::memory_order_relaxed);
+  if (set && !d3ds::InPayload(set)) chainfast::RearmSet();
+  sfast::Rearm(c);
+  if ((chainfast::g_setSlot && *chainfast::g_setSlot != set) || sfast::g_rearms.load(std::memory_order_relaxed) != n) g_rearmed.fetch_add(1, std::memory_order_relaxed);
 }
 
 // Is this dispatch the pass that writes mip `mip`, and does it read nothing the others write? The texture, or null.
@@ -163,7 +189,7 @@ bool Dispatch(ID3D11DeviceContext* c, ID3D11ComputeShader* cur, UINT x, UINT y, 
     return false;
   }
   if (!g_run.at) {
-    g_run.tex = t;
+    g_run.tex = t, g_run.c = c, g_run.tid = GetCurrentThreadId();
     const uint64_t n = g_runs.load(std::memory_order_relaxed);
     g_run.over = mode == 1 || (n & 1);
     g_run.timed = mode == 2;
@@ -177,6 +203,7 @@ bool Dispatch(ID3D11DeviceContext* c, ID3D11ComputeShader* cur, UINT x, UINT y, 
     if (b && g_end.load(std::memory_order_acquire) && !b(c)) g_run.open = true;
     else g_dead = true, g_why = "BeginUAVOverlap refused";
   }
+  if (g_run.at < kMips) KeepHooks(c);
   if (g_run.at < kMips) return true;
   g_run.over = g_run.open;
   Close(c);
@@ -225,9 +252,9 @@ std::string Line(int mode) {
     for (int i = 0; i < 2; ++i) a[i].swap(g_us[i]);
   }
   char b[400];
-  snprintf(b, sizeof(b), "cube overlap: v=1 mode=%d runs=%llu overlapped=%llu broken=%llu refused=%llu dcs_us=%.1f overlap_us=%.1f dcs_n=%zu overlap_n=%zu%s%s", mode,
+  snprintf(b, sizeof(b), "cube overlap: v=1 mode=%d runs=%llu overlapped=%llu broken=%llu lost=%llu rearmed=%llu refused=%llu dcs_us=%.1f overlap_us=%.1f dcs_n=%zu overlap_n=%zu%s%s", mode,
            static_cast<unsigned long long>(g_runs.load()), static_cast<unsigned long long>(g_overlapped.load()), static_cast<unsigned long long>(g_broken.load()),
-           static_cast<unsigned long long>(g_refused.load()), Middle(a[0]), Middle(a[1]), a[0].size(), a[1].size(), g_dead.load() ? " OFF for the session: " : "", g_dead.load() ? g_why.load() : "");
+           static_cast<unsigned long long>(g_lost.load()), static_cast<unsigned long long>(g_rearmed.load()), static_cast<unsigned long long>(g_refused.load()), Middle(a[0]), Middle(a[1]), a[0].size(), a[1].size(), g_dead.load() ? " OFF for the session: " : "", g_dead.load() ? g_why.load() : "");
   return b;
 }
 // Every second, before sfast::Apply. mode 0 under the kill switch.
@@ -243,6 +270,7 @@ void Tick(int mode, int logSec, ULONGLONG now) {
     sfast::g_cubeLive = true;
     sfast::g_cubeDispatch = &Dispatch;
     sfast::g_cubeOnSet = &OnSet;
+    ptiming::g_cubeEnd = &OnPass;
   }
   g_mode = mode;  // the callbacks stay in: a run under way ends itself, and at 0 they let everything pass
   if (mode != was) {
@@ -266,6 +294,7 @@ void Shutdown() {
   sfast::g_cubeOnSet = nullptr;
   sfast::g_cubeLive = false;
   Sleep(20);
+  ptiming::g_cubeEnd = nullptr;
   for (Clock& k : g_clock) {
     for (auto*& x : k.q)
       if (x) x->Release(), x = nullptr;
