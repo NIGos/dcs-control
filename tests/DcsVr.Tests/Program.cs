@@ -9509,6 +9509,26 @@ Test("An update blocked on this PC (GitHub #83): what may have blocked it, where
     try { Updates.StartSetup(() => { waiting = Run(cmd, "/k"); return System.Diagnostics.Process.GetProcessById(waiting!.Id); }, TimeSpan.FromMilliseconds(300)).Wait(); Require(!waiting!.HasExited, "a setup that waits goes on"); }
     finally { waiting?.Kill(); waiting?.Dispose(); }
 });
+Test("Installer script: a WebView2 key without its version value means not installed, and never stops the setup", () =>
+{
+    var script = File.ReadAllText(Path.Combine(workspace, "scripts", "installer.ps1")).Replace("\r\n", "\n");
+    var from = script.IndexOf("function Get-WebViewVersion {", StringComparison.Ordinal); var function = script[from..(script.IndexOf("\n}\n", from, StringComparison.Ordinal) + 3)];
+    // Never the PC's own WebView2 keys: folders stand in for them (an item without a "pv" value, and no item at all).
+    var empty = Path.Combine(root, "webview-key"); Directory.CreateDirectory(empty);
+    var keys = System.Text.RegularExpressions.Regex.Matches(function, "'HK(LM|CU):[^']+'"); Require(keys.Count == 2, "two keys");
+    var scratch = function.Replace(keys[0].Value, "'" + empty + "'").Replace(keys[1].Value, "'" + Path.Combine(root, "no-webview-key") + "'"); Require(!scratch.Contains("HKLM:") && !scratch.Contains("HKCU:"), "no registry key");
+    string Run(string before)
+    {
+        var file = Path.Combine(root, "webview.ps1"); File.WriteAllText(file, "$ErrorActionPreference = 'Stop'\n" + before + scratch + "$found = Get-WebViewVersion\nWrite-Output \"found:$found.\"\n");
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file }) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!; var error = process.StandardError.ReadToEndAsync(); var output = process.StandardOutput.ReadToEnd(); process.WaitForExit();
+        return (output + error.Result).Trim();
+    }
+    Require(Run("") == "found:.", Run(""));
+    // A version is still found.
+    Require(Run("function Get-ItemProperty { param($LiteralPath, $ErrorAction) [pscustomobject]@{ pv = '120.0.2210.91' } }\n") == "found:120.0.2210.91.", "the version");
+});
 Test("The embedded release key is an ECDSA P-256 public key (and no private key)", () =>
 {
     using var key = System.Security.Cryptography.ECDsa.Create(); key.ImportFromPem(Updates.PublicKeyPem);
