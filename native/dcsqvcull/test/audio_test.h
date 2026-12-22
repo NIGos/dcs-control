@@ -2086,6 +2086,7 @@ void StereoReinstall() {
 void StereoLayoutChange() {
   Rig r;
   RigUp(r, kIniOn);
+  audio::g_worldRenderer = nullptr, audio::g_worldCandidate = nullptr, audio::g_worldSeconds = 0;  // an earlier rig's, on a slow run
   AddBoth(r, 0, true, 2, kNoise, 0.5f, 0, 1.0f, 3);
   PosBoth(r, 0, 3, 0, 4);
   Bind(r);
@@ -2125,8 +2126,12 @@ void StereoLayoutChange() {
     Tick();
     return off();
   };
-  const bool said = three(), stays = three(), over = !stereo(), again = three(), over2 = !stereo();
-  Check(said && stays && over && again && over2,
+  const bool said = three(), stays = three();
+  audio::g_worldRenderer = &r;
+  const bool elsewhere = stereo();  // DCS plays the world on another output: still off
+  audio::g_worldRenderer = nullptr;
+  const bool over = !stereo(), again = three(), over2 = !stereo();
+  Check(said && stays && elsewhere && over && again && over2,
         "audio layout change: off while the output is not stereo, on again with its next stereo blocks, and so every time");
   RigDown(r);
 }
