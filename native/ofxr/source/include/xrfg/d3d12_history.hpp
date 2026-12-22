@@ -106,6 +106,15 @@ public:
         ID3D12Resource** resource,
         ID3D12Fence** producer_fence) noexcept;
 
+    // DCS Control (0264): whether acquire_consumer would refuse this ticket only
+    // because its slot's last read is still on the GPU: S_FALSE, with that
+    // read's fence (AddRef'd) and value. S_OK: not for that reason (`fence`
+    // null). Changes nothing; the slot is cleared by acquire_consumer alone.
+    [[nodiscard]] HRESULT pending_consumer(
+        const D3D12HistoryCaptureTicket& ticket,
+        ID3D12Fence** fence,
+        std::uint64_t* value) const noexcept;
+
     [[nodiscard]] HRESULT retire_consumer(
         const D3D12HistoryConsumerLease& lease,
         ID3D12Fence* completion_fence,

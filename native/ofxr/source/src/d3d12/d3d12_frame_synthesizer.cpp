@@ -9441,6 +9441,44 @@ struct D3D12FrameSynthesizer::Impl {
             std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
     }
 
+    // DCS Control (0264): see D3D12FrameSynthesizer::source_busy. Only what
+    // acquire_source will ask: submit_pair acquires `current` when it follows
+    // the source it holds, submit_prime when it holds none.
+    [[nodiscard]] PairBusy source_busy(
+        const D3D12HistoryCaptureTicket& current, bool pair, ID3D12Fence** output_fence) noexcept {
+        if (!synthesis_enabled || history == nullptr || previous.active() != pair ||
+            (pair && current.serial == previous.ticket.serial)) {
+            return {};
+        }
+        std::uint64_t value = 0;
+        if (history->pending_consumer(current, output_fence, &value) != S_FALSE) {
+            return {};
+        }
+        return classify_source_busy((*output_fence)->GetCompletedValue(), value);
+    }
+
+    // DCS Control (0264): tests only, see D3D12FrameSynthesizer.
+    [[nodiscard]] bool test_hold_source(
+        const D3D12HistoryCaptureTicket& current, std::uint32_t hold_us) {
+        if (!synthesis_enabled || queue == nullptr || fence == nullptr || history == nullptr) {
+            return false;
+        }
+        static_cast<void>(flush_pending_copy());
+        D3D12HistoryConsumerLease lease{};
+        ComPtr<ID3D12Resource> resource;
+        ComPtr<ID3D12Fence> producer;
+        if (FAILED(history->acquire_consumer(
+                current, &lease, resource.GetAddressOf(), producer.GetAddressOf()))) {
+            return false;
+        }
+        const std::uint64_t value = test_hold_queue(hold_us);
+        if (value == 0) {
+            history->cancel_consumer(lease);
+            return false;
+        }
+        return SUCCEEDED(history->retire_consumer(lease, fence.Get(), value));
+    }
+
     // DCS Control (0255): tests only, see D3D12FrameSynthesizer.
     [[nodiscard]] bool test_hold_current(
         std::uint32_t current_destination_index, std::uint32_t hold_us) {
@@ -9449,9 +9487,24 @@ struct D3D12FrameSynthesizer::Impl {
             return false;
         }
         static_cast<void>(flush_pending_copy());
+        const std::uint64_t value = test_hold_queue(hold_us);
+        if (value == 0) {
+            return false;
+        }
+        current_destinations[current_destination_index].fence_value = value;
+        if (queue_ordered_destinations) { // DCS Control (0258): only the work slots refuse then
+            for (auto& slot : work_slots) {
+                slot.fence_value = value;
+            }
+        }
+        return true;
+    }
+
+    // Tests only: the queue held for `hold_us`; the fence value behind it, 0: nothing held.
+    [[nodiscard]] std::uint64_t test_hold_queue(std::uint32_t hold_us) {
         ComPtr<ID3D12Fence> gate;
         if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gate.GetAddressOf())))) {
-            return false;
+            return 0;
         }
         // The thread first: a queue never waits for a fence nobody signals.
         std::thread([gate, hold_us]() noexcept {
@@ -9465,17 +9518,10 @@ struct D3D12FrameSynthesizer::Impl {
             static_cast<void>(gate->Signal(1));
         }).detach();
         if (FAILED(queue->Wait(gate.Get(), 1)) || FAILED(queue->Signal(fence.Get(), next_fence_value))) {
-            return false;
-        }
-        current_destinations[current_destination_index].fence_value = next_fence_value;
-        if (queue_ordered_destinations) { // DCS Control (0258): only the work slots refuse then
-            for (auto& slot : work_slots) {
-                slot.fence_value = next_fence_value;
-            }
+            return 0;
         }
         last_submitted_fence_value = next_fence_value;
-        ++next_fence_value;
-        return true;
+        return next_fence_value++;
     }
 
     [[nodiscard]] HRESULT acquire_work_slot(std::uint32_t* output_index) noexcept {
@@ -12948,6 +12994,30 @@ PairBusy D3D12FrameSynthesizer::prime_busy(std::uint32_t current_destination_ind
         return impl_ == nullptr ? PairBusy{} : impl_->prime_busy(current_destination_index);
     } catch (...) {
         return {};
+    }
+}
+
+PairBusy D3D12FrameSynthesizer::source_busy( // DCS Control (0264)
+    const D3D12HistoryCaptureTicket& current, bool pair, ID3D12Fence** output_fence) noexcept {
+    if (output_fence == nullptr) {
+        return {};
+    }
+    *output_fence = nullptr;
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? PairBusy{} : impl_->source_busy(current, pair, output_fence);
+    } catch (...) {
+        return {};
+    }
+}
+
+bool D3D12FrameSynthesizer::test_hold_source(
+    const D3D12HistoryCaptureTicket& current, std::uint32_t hold_us) noexcept { // DCS Control (0264)
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ != nullptr && impl_->test_hold_source(current, hold_us);
+    } catch (...) {
+        return false;
     }
 }
 

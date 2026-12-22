@@ -48,6 +48,7 @@ enum class PairBusyCheck : std::uint32_t {
     synthetic_destination = 2,
     extra_synthetic_destination = 3, // 3X's second synthetic
     work_slot = 4,                   // every work slot still in flight
+    source_read = 5,                 // DCS Control (0264): the history slot's last read
 };
 
 struct PairBusy {
@@ -108,6 +109,21 @@ struct PairBusy {
     }
     output.check = PairBusyCheck::work_slot;
     output.fence_value = soonest;
+    return output;
+}
+
+// DCS Control (0264): the check behind those: the history slot the submission
+// reads from still has its last read on the GPU (acquire_consumer refuses it).
+// The values are those of the fence that read completes on, not always the
+// synthesizer's.
+[[nodiscard]] constexpr PairBusy classify_source_busy(
+    std::uint64_t completed, std::uint64_t last_read) noexcept {
+    PairBusy output{};
+    output.completed = completed;
+    if (completed != std::numeric_limits<std::uint64_t>::max() && last_read != 0 && completed < last_read) {
+        output.check = PairBusyCheck::source_read;
+        output.fence_value = last_read;
+    }
     return output;
 }
 

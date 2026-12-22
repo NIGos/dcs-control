@@ -1924,6 +1924,54 @@ void test_capture_is_async_and_consumer_fence_blocks_reuse(D3D12WarpFixture& fix
     require_source_is_render_target(fixture, sources[0].Get());
 }
 
+// DCS Control (0264): pending_consumer names the slot's unfinished read by its
+// own fence, changes nothing, and answers S_OK whenever a wait would not help.
+void test_pending_consumer(D3D12WarpFixture& fixture) {
+    const ComPtr<ID3D12Resource> source = create_source_texture(fixture);
+    ID3D12Resource* const source_pointer = source.Get();
+    xrfg::D3D12SwapchainHistory history;
+    require(operation_succeeded(history.initialize(fixture.device(), fixture.queue(),
+            std::span<ID3D12Resource* const>(&source_pointer, 1), D3D12_RESOURCE_STATE_RENDER_TARGET)),
+        "pending read: history initialization failed");
+    xrfg::D3D12HistoryCaptureTicket ticket{};
+    require(operation_succeeded(history.capture(0, &ticket)) && operation_succeeded(history.commit(ticket)),
+        "pending read: capture failed");
+    const auto pending = [&history](const xrfg::D3D12HistoryCaptureTicket& asked, ID3D12Fence* expected,
+                             std::uint64_t expected_value) {
+        ComPtr<ID3D12Fence> fence;
+        std::uint64_t value = 0;
+        const HRESULT result = history.pending_consumer(asked, fence.GetAddressOf(), &value);
+        return result == (expected != nullptr ? S_FALSE : S_OK) && fence.Get() == expected &&
+            value == expected_value;
+    };
+    require(pending(ticket, nullptr, 0), "pending read: one before the first");
+    const CaptureResources held = acquire_capture_for_inspection(history, ticket);
+    require(pending(ticket, nullptr, 0), "pending read: a lease still out is not one");
+
+    ComPtr<ID3D12Fence> read;
+    require_hresult(fixture.device()->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+        IID_PPV_ARGS(read.GetAddressOf())), "ID3D12Device::CreateFence(read)");
+    require(operation_succeeded(history.retire_consumer(held.lease, read.Get(), 7)),
+        "pending read: retirement failed");
+    require(pending(ticket, read.Get(), 7) && pending(ticket, read.Get(), 7),
+        "pending read: its fence and value, each time asked");
+    xrfg::D3D12HistoryCaptureTicket other = ticket;
+    ++other.serial;
+    require(pending(other, nullptr, 0), "pending read: said of another capture");
+    xrfg::D3D12HistoryConsumerLease lease{};
+    ComPtr<ID3D12Resource> resource;
+    ComPtr<ID3D12Fence> producer;
+    require(history.acquire_consumer(ticket, &lease, resource.GetAddressOf(), producer.GetAddressOf()) ==
+            HRESULT_FROM_WIN32(ERROR_BUSY),
+        "pending read: asking let the slot be acquired");
+
+    require_hresult(read->Signal(7), "ID3D12Fence::Signal(read)");
+    require(pending(ticket, nullptr, 0), "pending read: still said once finished");
+    const CaptureResources again = acquire_capture_for_inspection(history, ticket);
+    history.cancel_consumer(again.lease);
+    require(operation_succeeded(history.wait_for_idle()), "pending read: drain failed");
+}
+
 void test_depth_capture_path(D3D12WarpFixture& fixture) {
     std::array<ComPtr<ID3D12Resource>, 2> sources{
         create_depth_source_texture(fixture),
@@ -7132,6 +7180,7 @@ int main() {
         D3D12WarpFixture fixture;
         test_stereo_capture_ring(fixture);
         test_capture_is_async_and_consumer_fence_blocks_reuse(fixture);
+        test_pending_consumer(fixture); // DCS Control (0264)
         test_depth_capture_path(fixture);
         test_depth_private_history_allows_shader_resource_views(fixture);
         test_rolling_frame_synthesizer(fixture);

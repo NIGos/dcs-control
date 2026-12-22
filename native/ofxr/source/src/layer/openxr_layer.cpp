@@ -1992,6 +1992,11 @@ struct SessionState {
     HANDLE test_prime_busy{};
     std::uint32_t test_prime_busy_us{};
     bool test_prime_busy_now{}; // the application's thread only
+    // DCS Control (0264): tests only (XRFG_TEST_SOURCE_BUSY, with the above):
+    // the late work is the last read of the history slot the frame reads from:
+    // 1 each swapchain's prime, 2 the frame stays a pair and it is the
+    // swapchains' behind the first. 0: the destination, as above.
+    std::uint32_t test_source_busy{};
     // DCS Control (0258): tests only (XRFG_TEST_BUSY_COLD=1): every frame counts
     // as one whose pass-through would have a runtime swapchain made again
     // (cold_busy_wait_us), also where no swapchain is lazy.
@@ -8633,6 +8638,10 @@ XrResult layer_create_session_impl(
         if (length != 0 && length < std::size(hold)) {
             state->test_busy_cold = GetEnvironmentVariableW(L"XRFG_TEST_BUSY_COLD", nullptr, 0) != 0; // 0258
             state->test_prime_busy_us = static_cast<std::uint32_t>(std::wcstoul(hold, nullptr, 10));
+            wchar_t source[4]{}; // DCS Control (0264)
+            if (GetEnvironmentVariableW(L"XRFG_TEST_SOURCE_BUSY", source, 4) == 1) {
+                state->test_source_busy = static_cast<std::uint32_t>(std::wcstoul(source, nullptr, 10));
+            }
             state->test_prime_busy = CreateEventW(nullptr, TRUE, FALSE,
                 (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
         }
@@ -18792,7 +18801,7 @@ void fetch_output_fence(
     if (session.test_prime_busy_now) {
         ResetEvent(session.test_prime_busy);
     }
-    return session.test_prime_busy_now;
+    return session.test_prime_busy_now && session.test_source_busy != 2; // 0264: 2 stays a pair
 }
 
 [[nodiscard]] PreparedGeneration prepare_frame_generation(
@@ -19046,19 +19055,38 @@ void fetch_output_fence(
             (request_pair ? 0U : 8U) | // DCS Control (0255)
             (busy_cold ? 16U : 0U); // DCS Control (0256)
         // DCS Control (0255): tests only, the GPU late with this destination.
-        if (!request_pair && state->session->test_prime_busy_now) {
+        if (state->session->test_prime_busy_now) {
+            const std::uint32_t source = state->session->test_source_busy; // DCS Control (0264)
             std::scoped_lock gpu_lock(state->session->gpu_mutex);
-            static_cast<void>(generation->synthesizer->test_hold_current(
-                current_destination_index, state->session->test_prime_busy_us));
+            if (source == 2 ? request_pair && earlier_swapchain_paired : source == 1 && !request_pair) {
+                static_cast<void>(generation->synthesizer->test_hold_source(
+                    *capture, state->session->test_prime_busy_us));
+            } else if (source == 0 && !request_pair) {
+                static_cast<void>(generation->synthesizer->test_hold_current(
+                    current_destination_index, state->session->test_prime_busy_us));
+            }
         }
         // DCS Control (0255): the checks of the submission this frame makes.
+        // DCS Control (0264): behind them, as in the submission, the last read
+        // of the history slot it reads from, with that read's own fence
+        // (busy_source_fence, null for the other checks). Asked only for a
+        // frame one of the three wait keys gives a bound.
+        Microsoft::WRL::ComPtr<ID3D12Fence> busy_source_fence;
         const auto ask_busy = [&]() noexcept {
-            return request_pair
+            busy_source_fence.Reset();
+            xrfg::PairBusy busy = request_pair
                 ? generation->synthesizer->pair_busy(
                       synthetic_destination_index, current_destination_index, busy_extra)
                 : generation->synthesizer->prime_busy(current_destination_index);
+            if (busy.check == xrfg::PairBusyCheck::none && busy_frame_budget != nullptr &&
+                busy_frame_budget->budget_us() != 0) {
+                busy = generation->synthesizer->source_busy(
+                    *capture, request_pair, busy_source_fence.GetAddressOf());
+            }
+            return busy;
         };
         xrfg::PairBusy busy_first{};
+        Microsoft::WRL::ComPtr<ID3D12Fence> busy_first_fence; // DCS Control (0264)
         std::chrono::nanoseconds busy_waited{};
         if (busy_budget_us != 0) {
             const auto wait_started = std::chrono::steady_clock::now();
@@ -19074,14 +19102,16 @@ void fetch_output_fence(
                 }
                 if (busy_first.check == xrfg::PairBusyCheck::none) {
                     busy_first = busy;
+                    busy_first_fence = busy_source_fence; // 0264
                 }
                 const auto left = busy_frame_budget->remaining(std::chrono::steady_clock::now());
                 if (left <= std::chrono::nanoseconds::zero() ||
-                    (busy_fence == nullptr &&
+                    (busy_source_fence == nullptr && busy_fence == nullptr &&
                      FAILED(generation->synthesizer->completion_fence(
                          busy_fence.ReleaseAndGetAddressOf()))) ||
                     !xrfg::wait_fence_bounded(
-                         busy_fence.Get(), busy.fence_value, left,
+                         busy_source_fence ? busy_source_fence.Get() : busy_fence.Get(), // 0264
+                         busy.fence_value, left,
                          state->session->busy_wait_timer)
                          .reached) {
                     break;
@@ -19407,11 +19437,13 @@ void fetch_output_fence(
             const auto waited_us = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(busy_waited).count());
             xrfg::PairBusy refused = busy_first;
+            Microsoft::WRL::ComPtr<ID3D12Fence> refused_source_fence = busy_first_fence; // 0264
             if (FAILED(submit_result)) {
                 std::scoped_lock gpu_lock(state->session->gpu_mutex);
                 const xrfg::PairBusy now = ask_busy();
                 if (now.check != xrfg::PairBusyCheck::none) {
                     refused = now;
+                    refused_source_fence = busy_source_fence; // 0264
                 }
             }
             const std::uint64_t record_b = static_cast<std::uint64_t>(refused.check) |
@@ -19427,7 +19459,10 @@ void fetch_output_fence(
             if (FAILED(submit_result) && refused.check != xrfg::PairBusyCheck::none &&
                 xrfg::bridge_flight_logger().enabled()) {
                 Microsoft::WRL::ComPtr<ID3D12Fence> refused_fence;
-                if (SUCCEEDED(generation->synthesizer->completion_fence(
+                if (refused.check == xrfg::PairBusyCheck::source_read) { // DCS Control (0264)
+                    refused_fence = refused_source_fence;
+                }
+                if (refused_fence || SUCCEEDED(generation->synthesizer->completion_fence(
                         refused_fence.GetAddressOf()))) {
                     state->session->busy_fence_watch.watch(
                         refused_fence.Get(), refused.fence_value,

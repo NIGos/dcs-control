@@ -1060,8 +1060,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     // for the frame), and `[ofxr] busy_wait_us`, the bounded wait on that
     // one fence. a= the application's swapchain; b= the check in bits 0-7
     // (xrfg::PairBusyCheck: 1 the current destination, 2 the synthetic
-    // destination, 3 3X's second synthetic destination, 4 every work slot;
-    // 0 none any more when asked again), flags in bits 8-15 (1 a focus
+    // destination, 3 3X's second synthetic destination, 4 every work slot, 5
+    // (0264) the last read of the history slot the frame reads from, asked only
+    // while a wait bound applies to the frame and then with c on that read's
+    // fence; 0 none any more when asked again, or, with no bound, possibly
+    // that read), flags in bits 8-15 (1 a focus
     // layer's swapchain under foveated_layers, 2 an earlier swapchain of the
     // same frame had paired, 4 the pair asked for 3X's second synthetic, 8 a
     // prime: the real frame of adaptive cadence's 1X, or after a reset; 0256:

@@ -362,9 +362,20 @@ void cold_budget_and_prime() {
     check(xrfg::classify_pair_busy(5, 4, 0, std::nullopt, slots).check == xrfg::PairBusyCheck::none, "prime: free");
 }
 
+// DCS Control (0264): the last read of the history slot, on its own fence.
+void source_read() {
+    const auto late = xrfg::classify_source_busy(5, 7);
+    check(late.check == xrfg::PairBusyCheck::source_read && late.fence_value == 7 && late.distance() == 2,
+        "source: its last read is on the GPU");
+    check(xrfg::classify_source_busy(7, 7).check == xrfg::PairBusyCheck::none, "source: read");
+    check(xrfg::classify_source_busy(0, 0).check == xrfg::PairBusyCheck::none, "source: never read");
+    check(xrfg::classify_source_busy(UINT64_MAX, 7).check == xrfg::PairBusyCheck::none, "source: device removed");
+}
+
 int main() {
     classify_sequences();
     cold_budget_and_prime();
+    source_read();
     budget_bounds();
     frame_budget();
     watch_rearm_rule();

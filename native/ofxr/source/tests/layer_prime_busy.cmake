@@ -12,6 +12,9 @@
 #            frame takes the old way.
 #   warm     not given back, prime_busy_wait_us=2000, the GPU
 #            80 ms late: ends at 2 ms; cold_busy_wait_us=10000 is not used.
+#   source_* (0264) off, kept and late again, the late work the last read of
+#            the history slot the prime reads from (here the application's own
+#            shared texture, read in place): check 5, or 0, unasked, with no key.
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN PIPELINE_INI WORK_DIR)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -31,7 +34,7 @@ function(run_arm arm hold_us keys out_contents)
     string(REPLACE "lazy_runtime_reclaim_ms=200" "${keys}" arm_ini "${base_ini}")
     file(WRITE "${arm_dir}/ofxr_bridge.ini" "${arm_ini}")
     execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env "XRFG_TEST_PRIME_BUSY=${hold_us}"
+        COMMAND "${CMAKE_COMMAND}" -E env "XRFG_TEST_PRIME_BUSY=${hold_us}" ${ARGN}
             "${CALL_CHAIN}" "${arm_dir}/${layer_name}" "${arm_dir}/fake-runtime.log" d3d11-bridge-busy
         RESULT_VARIABLE result
         OUTPUT_VARIABLE output
@@ -127,5 +130,39 @@ if(waited LESS 1900 OR NOT b EQUAL expected)
     message(FATAL_ERROR "prime busy (warm): waited ${waited} us, b=${b} (expected 2000, ${expected})")
 endif()
 expect_after("${warm}" warm 0 1)
+
+# DCS Control (0264): the history slot's last read.
+set(late_source "XRFG_TEST_SOURCE_BUSY=1")
+run_arm(source_off 80000 "lazy_runtime_reclaim_ms=200" source_off ${late_source})
+expect_given_back("${source_off}" source_off TRUE)
+busy_record("${source_off}" 1 source_off source_us b)
+math(EXPR expected "${prime} << 8")
+if(NOT source_us EQUAL 0 OR NOT b EQUAL expected)
+    message(FATAL_ERROR "prime busy (source_off): waited ${source_us} us, b=${b} (expected 0, ${expected})")
+endif()
+expect_after("${source_off}" source_off 1 1)
+
+foreach(attempt RANGE 1 4)
+    run_arm(source_kept 1000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" source_kept ${late_source})
+    if(source_kept MATCHES "op=synthesis_busy result=2 ")
+        break()
+    endif()
+endforeach()
+expect_given_back("${source_kept}" source_kept TRUE)
+busy_record("${source_kept}" 2 source_kept source_us b)
+math(EXPR expected "5 | ((${prime} | ${cold}) << 8) | (10000 << 32)")
+if(source_us EQUAL 0 OR NOT b EQUAL expected)
+    message(FATAL_ERROR "prime busy (source_kept): waited ${source_us} us, b=${b} (expected more than 0, ${expected})")
+endif()
+expect_after("${source_kept}" source_kept 0 0)
+
+run_arm(source_late 80000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" source_late ${late_source})
+expect_given_back("${source_late}" source_late TRUE)
+busy_record("${source_late}" 1 source_late source_late_us b)
+if(source_late_us LESS 9900 OR NOT b EQUAL expected)
+    message(FATAL_ERROR "prime busy (source_late): waited ${source_late_us} us, b=${b} (expected 10000, ${expected})")
+endif()
+expect_after("${source_late}" source_late 1 1)
+message(STATUS "the source's last read: kept after ${source_us} us; given up after ${source_late_us} us")
 
 message(STATUS "refused prime: off made 1 again; kept after ${kept_us} us, none made; late gave up after ${late_us} us; warm after ${waited} us")

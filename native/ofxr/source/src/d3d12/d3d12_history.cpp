@@ -659,6 +659,27 @@ struct D3D12SwapchainHistory::Impl {
         return S_OK;
     }
 
+    // DCS Control (0264): see D3D12SwapchainHistory::pending_consumer.
+    // acquire_consumer's checks, in its order, with nothing cleared.
+    [[nodiscard]] HRESULT pending_consumer(
+        const D3D12HistoryCaptureTicket& requested_ticket,
+        ID3D12Fence** output_fence,
+        std::uint64_t* output_value) const noexcept {
+        if (requested_ticket.slot >= slots.size()) {
+            return S_OK;
+        }
+        const HistorySlot& slot = slots[requested_ticket.slot];
+        if (!slot.valid || !matching_ticket(slot.ticket, requested_ticket) ||
+            slot.active_lease_serial != 0 ||
+            fence_status(slot.consumer_fence.Get(), slot.consumer_fence_value) != S_FALSE) {
+            return S_OK;
+        }
+        *output_fence = slot.consumer_fence.Get();
+        (*output_fence)->AddRef();
+        *output_value = slot.consumer_fence_value;
+        return S_FALSE;
+    }
+
     [[nodiscard]] HRESULT retire_consumer(
         const D3D12HistoryConsumerLease& lease,
         ID3D12Fence* completion_fence,
@@ -960,6 +981,23 @@ HRESULT D3D12SwapchainHistory::acquire_consumer(
         if (producer_fence != nullptr) {
             *producer_fence = nullptr;
         }
+        return E_FAIL;
+    }
+}
+
+HRESULT D3D12SwapchainHistory::pending_consumer( // DCS Control (0264)
+    const D3D12HistoryCaptureTicket& ticket,
+    ID3D12Fence** fence,
+    std::uint64_t* value) const noexcept {
+    if (fence == nullptr || value == nullptr) {
+        return E_POINTER;
+    }
+    *fence = nullptr;
+    *value = 0;
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? S_OK : impl_->pending_consumer(ticket, fence, value);
+    } catch (...) {
         return E_FAIL;
     }
 }

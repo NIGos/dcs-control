@@ -1176,6 +1176,19 @@ public:
     // DCS Control (0255): the same for submit_prime (the current destination,
     // then the work slots).
     [[nodiscard]] PairBusy prime_busy(std::uint32_t current_destination_index) noexcept;
+    // DCS Control (0264): the last check of both: the history slot the
+    // submission would read `current` from still has its last read on the GPU
+    // (PairBusyCheck::source_read). *fence is the fence of that read, AddRef'd
+    // (null with none): the one to wait for, another than completion_fence()
+    // when an earlier synthesizer made the read. The pair's other source is a
+    // lease held since the frame before, and a repeated capture is read
+    // through that same lease: neither is acquired, so neither is asked.
+    [[nodiscard]] PairBusy source_busy(
+        const D3D12HistoryCaptureTicket& current, bool pair, ID3D12Fence** fence) noexcept;
+    // DCS Control (0264): tests only, as test_hold_current: the late work is
+    // the last read of `current`'s history slot, and nothing else.
+    [[nodiscard]] bool test_hold_source(
+        const D3D12HistoryCaptureTicket& current, std::uint32_t hold_us) noexcept;
     // DCS Control (0255): tests only. The GPU is `hold_us` late with the work
     // on this current destination: the synthesis queue waits for a fence a
     // thread signals after that long, and the destination's fence value comes
