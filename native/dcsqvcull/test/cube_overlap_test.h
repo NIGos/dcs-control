@@ -134,7 +134,8 @@ struct Rig {
 
 void Reset() {
   co::g_dead = false, co::g_why = "", co::g_mode = 1;
-  co::g_runs = 0, co::g_overlapped = 0, co::g_broken = 0, co::g_lost = 0, co::g_refused = 0;
+  co::g_runs = 0, co::g_overlapped = 0, co::g_broken = 0, co::g_lost = 0, co::g_refused = 0, co::g_step = 0;
+  std::fill(std::begin(co::g_stepTex), std::end(co::g_stepTex), nullptr);
   g_begins = g_ends = 0;
 }
 
@@ -221,6 +222,13 @@ void Run() {
   const uint64_t n = co::g_runs;
   r.Fill(5), r.Filter(true);
   Check(co::g_dead && co::g_runs == n && !g_openNow, "cube overlap: a quarter of the runs or more do not finish: off for the session");
+  // the environment cube: one pass a frame, DCS's next render pass behind each
+  Reset();
+  for (int i = 0; i < 50; ++i) r.Fill(i), r.Filter(true, -1, {}, 1), co::OnPass();
+  Check(!co::g_dead && co::g_step == 1 && g_begins == 1 && !g_openNow && !co::g_lost && !co::g_broken, "cube overlap: a cube filtered one pass a frame: left to DCS from the second time, no unfinished run");
+  co::g_relearn = true;
+  r.Fill(5), r.Filter(true);
+  Check(co::g_runs == 1 && co::g_overlapped == 1, "cube overlap: ... and forgotten when no run was seen for a while");
   // NvAPI says no
   Reset();
   co::g_begin = +[](IUnknown*) { return -1; };

@@ -13,6 +13,8 @@
 // take the context hooks away in the middle of a run (it rewrites its table when it submits work): they are put back behind
 // each of our calls, and the start or end of DCS's next render pass, whose hook is not in that table, ends whatever is open.
 // Such runs are counted (lost, broken) and prove nothing wrong; when they are a quarter of the runs: off for the session.
+// DCS's environment cube has the same shape and filter, but one pass a frame: its first pass stands alone (step=, flights of
+// 2026-12-22). Such a cube is remembered and left to DCS; it is no unfinished run.
 //
 // Rides on shader_fast.h's Dispatch hook (g_cubeDispatch, g_cubeOnSet). NVIDIA only; elsewhere it stands aside.
 // CubeOverlap=1 on; 2 = measure: every second run DCS's way, each timed on the GPU, a line every CubeOverlapLogSec.
@@ -30,7 +32,7 @@ std::atomic<int> g_mode{0};                          // what the worker asks for
 std::atomic<bool> g_dead{false};
 std::atomic<const char*> g_why{""};
 std::atomic<bool> g_relearn{false};
-std::atomic<uint64_t> g_runs{0}, g_overlapped{0}, g_broken{0}, g_lost{0}, g_rearmed{0}, g_refused{0};
+std::atomic<uint64_t> g_runs{0}, g_overlapped{0}, g_broken{0}, g_lost{0}, g_rearmed{0}, g_refused{0}, g_step{0};
 
 // Render thread
 struct Run {
@@ -43,6 +45,9 @@ struct Run {
 } g_run;
 const void* g_known[kMips] = {};  // the seven passes' shaders, compared only: the hook is put back at their binds
 bool g_learnt = false;
+constexpr int kSteps = 4;
+const void* g_stepTex[kSteps] = {};  // cubes filtered one pass a frame, compared only; forgotten when no run was seen for a while
+int g_stepAt = 0;
 
 struct Clock {
   ID3D11Query* q[2] = {};
@@ -78,6 +83,11 @@ void OnPass() {
   if (!g_run.at || g_run.tid != GetCurrentThreadId()) return;
   const bool open = g_run.open;
   Close(g_run.c);
+  if (g_run.at == 1) {
+    g_stepTex[g_stepAt++ % kSteps] = g_run.tex, g_step.fetch_add(1, std::memory_order_relaxed);
+    g_run = Run{};
+    return;
+  }
   g_run = Run{};
   if (open) g_lost.fetch_add(1, std::memory_order_relaxed), TooMany();
 }
@@ -189,6 +199,8 @@ bool Dispatch(ID3D11DeviceContext* c, ID3D11ComputeShader* cur, UINT x, UINT y, 
     return false;
   }
   if (!g_run.at) {
+    for (const void* k : g_stepTex)
+      if (k == t) return false;
     g_run.tex = t, g_run.c = c, g_run.tid = GetCurrentThreadId();
     const uint64_t n = g_runs.load(std::memory_order_relaxed);
     g_run.over = mode == 1 || (n & 1);
@@ -218,7 +230,7 @@ bool Dispatch(ID3D11DeviceContext* c, ID3D11ComputeShader* cur, UINT x, UINT y, 
 bool OnSet(ID3D11DeviceContext* c, ID3D11ComputeShader* s) {
   if (g_run.at && ++g_run.binds > kBindsAtMost) Break(c);
   if (!g_mode.load(std::memory_order_relaxed) || g_dead.load(std::memory_order_relaxed)) return g_run.at != 0;
-  if (g_relearn.exchange(false, std::memory_order_relaxed)) g_learnt = false;
+  if (g_relearn.exchange(false, std::memory_order_relaxed)) g_learnt = false, std::fill(std::begin(g_stepTex), std::end(g_stepTex), nullptr);
   if (g_run.at || !g_learnt) return true;
   for (const void* k : g_known)
     if (k == s) return true;
@@ -252,9 +264,9 @@ std::string Line(int mode) {
     for (int i = 0; i < 2; ++i) a[i].swap(g_us[i]);
   }
   char b[400];
-  snprintf(b, sizeof(b), "cube overlap: v=1 mode=%d runs=%llu overlapped=%llu broken=%llu lost=%llu rearmed=%llu refused=%llu dcs_us=%.1f overlap_us=%.1f dcs_n=%zu overlap_n=%zu%s%s", mode,
+  snprintf(b, sizeof(b), "cube overlap: v=1 mode=%d runs=%llu overlapped=%llu broken=%llu lost=%llu rearmed=%llu refused=%llu step=%llu dcs_us=%.1f overlap_us=%.1f dcs_n=%zu overlap_n=%zu%s%s", mode,
            static_cast<unsigned long long>(g_runs.load()), static_cast<unsigned long long>(g_overlapped.load()), static_cast<unsigned long long>(g_broken.load()),
-           static_cast<unsigned long long>(g_lost.load()), static_cast<unsigned long long>(g_rearmed.load()), static_cast<unsigned long long>(g_refused.load()), Middle(a[0]), Middle(a[1]), a[0].size(), a[1].size(), g_dead.load() ? " OFF for the session: " : "", g_dead.load() ? g_why.load() : "");
+           static_cast<unsigned long long>(g_lost.load()), static_cast<unsigned long long>(g_rearmed.load()), static_cast<unsigned long long>(g_refused.load()), static_cast<unsigned long long>(g_step.load()), Middle(a[0]), Middle(a[1]), a[0].size(), a[1].size(), g_dead.load() ? " OFF for the session: " : "", g_dead.load() ? g_why.load() : "");
   return b;
 }
 // Every second, before sfast::Apply. mode 0 under the kill switch.
