@@ -3970,6 +3970,13 @@ Test("Diagnostics and Last flight report DLSS 5 stopped by NVIDIA's runtime, wit
     }
     // A stop in an earlier session does not count for the last one.
     Require(Diagnostics.DiagnoseDlssFocus([start, stopped, start, init, accepted]).State == "applied");
+    // DLSS 5 never started (Last flight says failed for the same lines): the focus views were found all the same.
+    foreach (var line in new[] { "22:29:31.000 [T1] DLSS-NR Init_Ext failed result=0xBAD00002", "22:29:31.000 [T1] DLSS-NR feature 18 creation failed result=0xBAD00005" })
+    {
+        var never = Diagnostics.DiagnoseDlssFocus([start, line, accepted]);
+        Require(never is { State: "failed", Reason: "dlss-nr-failed", Accepted: 1 } && !never.Summary.Contains("Applied") && never.Evidence[0] == line, never.State + ": " + never.Summary);
+        Require(Diagnostics.DiagnoseDlssFocus([start, line, start, init, accepted]).State == "applied", "an earlier session's failure does not count");
+    }
     var flight = LastFlight.ParseCheeky([start, init, failed, stopped], []);
     Require(flight is { State: "failed", Error: { } error } && error.StartsWith("DLSS-NR feature 18 evaluation failed") && error.Contains("The selected file is not the DLSS 5 runtime."), flight.Error ?? "");
     Require(LastFlight.ParseCheeky(["16:00:00.000 [T1] DLSS-NR feature creation failed error=-1160773628"], []).Error is { } plain && !plain.Contains("not the DLSS 5 runtime"), "Other failures keep their own text");
