@@ -704,6 +704,8 @@ const wchar_t* LogSetName(const std::wstring& name) {
 std::wstring g_cfgIni;
 FILETIME g_cfgTime{}, g_cfgDevTime{};  // the effective ini's and the deployed ini's write times
 void* g_rejectedRenderer = nullptr;
+std::string g_rejectedText;     // what was logged at its refusal, and when
+int64_t g_rejectedQpc = 0;
 const binaural::HrtfSet* g_curSet = nullptr;   // the set the current binding's core was last given
 // The renderer choice (WorldTick): the busiest renderer of the world's 3D sounds, adopted after 2 s in a row.
 void* g_worldCandidate = nullptr;
@@ -868,14 +870,19 @@ bool AnySlotInUse() {
   return false;
 }
 
+void Reject(void* rend, const std::string& why) {
+  if (rend != g_rejectedRenderer) LogOff(why);
+  g_rejectedRenderer = rend;
+  g_rejectedText = why;
+  g_rejectedQpc = Qpc();
+}
 // The binding of `rend`. how: why this renderer (logged with its address, so two DCS outputs can be told apart).
 void Bind(void* rend, const char* how) {
   double rate = 0;
   char why[160];
   if (!CheckRenderer(rend, &rate, why, sizeof(why)) && !why[0]) return;  // unreadable: tried again later
   if (why[0]) {
-    if (rend != g_rejectedRenderer) LogOff(why);
-    g_rejectedRenderer = rend;
+    Reject(rend, why);
     return;
   }
   const binaural_config::AudioConfig& c = g_cfgRead.cfg;
@@ -883,8 +890,7 @@ void Bind(void* rend, const char* how) {
   std::wstring used;
   binaural::HrtfSet* set = SetFor(c.hrtf, static_cast<uint32_t>(rate), &w, &used);
   if (!set) {
-    if (rend != g_rejectedRenderer) LogOff("no HRTF set: " + w);
-    g_rejectedRenderer = rend;
+    Reject(rend, "no HRTF set: " + w);
     return;
   }
   binaural::Renderer* core = audr::CoreNew();
@@ -897,8 +903,7 @@ void Bind(void* rend, const char* how) {
   char err[160] = {};
   if (!core || !audr::CoreInit(core, cc, err, sizeof(err))) {
     audr::CoreDelete(core);
-    if (rend != g_rejectedRenderer) LogOff(std::string("the binaural renderer did not start: ") + err);
-    g_rejectedRenderer = rend;
+    Reject(rend, std::string("the binaural renderer did not start: ") + err);
     return;
   }
   audr::CoreSetHrtf(core, set);
@@ -1568,6 +1573,16 @@ void ControlTick() {
     } else if (pf == 0 && !L.passText.empty()) {
       if (g_offText == L.passText) LogOnAgain("DCS's audio blocks fit again");
       L.passText.clear();
+    }
+  }
+  // A refused output, and binaural renders the bound one's blocks since (DCS's stereo came back in place, or DCS never
+  // plays the world on the refused one): on again, and a later refusal is said again.
+  if (g_rejectedRenderer && g_passFrames.load() == 0) {
+    audr::Binding* cur = g_binding.load();
+    void* const world = g_worldRenderer.load();
+    if (cur && !cur->retired.load() && cur->lastUseQpc.load() > g_rejectedQpc && (!world || world == cur->renderer)) {
+      if (g_offText == g_rejectedText) LogOnAgain("binaural renders DCS's audio again");
+      g_rejectedRenderer = nullptr;
     }
   }
   // Retired bindings: freed 2 s after their last block; then every set no live binding holds is released (the old
