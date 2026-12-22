@@ -65,7 +65,7 @@ const char* const kOnce[] = {
     // the shards
     "frame heap", "iktest", "audiotest", "audiotest stress", "benchmark", "sitest 1", "sitest cache", "sitest prewarm",
     "sttest", "dutest", "ctxguardtest", "d2933test", "rs1test", "rs2test", "s3test", "rs45test", "rw1btest", "rw2test",
-    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "writerstest", "sctest", "cktest", "potest", "diagtest", "cculltest", "spsttest",
+    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "writerstest", "grtex", "sctest", "cktest", "potest", "diagtest", "cculltest", "spsttest",
     "contracttest", "tptest", "r59map", "r59xr", "r77", "r101test", "estest", "eskiptest", "eotest", "invtest", "suite",
     // the sources and GPU groups (their device only creates shaders, or they check d3d11's own tables)
     "sitest model", "gbtest sources", "r146test",

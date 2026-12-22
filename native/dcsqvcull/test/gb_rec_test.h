@@ -757,6 +757,88 @@ void FreedTexTests() {
   delete w;
 }
 
+// Review 2026-12-22, engine-recorders-shadow #1 and #2.
+void TexUpkeepTests() {
+  NgBuildPin pin;
+  World* w = new World;
+  w->Init();
+  FakeTex* ft = new FakeTex;
+  ft->Init(*w);
+  FakeView fv;
+  *reinterpret_cast<void**>(ft->t + 0x1b8) = &fv;
+  // An entry used by a job with a later number than the upkeep's (armed at the render entry; the G-buffer's entry + 1)
+  // is new, not 4 billion entries old. The same across the wrap of the number.
+  bool newer = true, inAge = true, old = true;
+  for (const uint32_t gen : {1000u, 0xffffffffu, 0u, 50u}) {
+    TexTable tt;
+    AllocTex(tt, 64);
+    bool fresh = false;
+    TexEntry* e = TexInsert(tt, ft->t, -1, kRecType, &fresh);
+    TexBuildRaw(w->env.tex, *e);
+    const uint32_t v0 = e->version.load();
+    e->lastUse.store(gen - 100);
+    TexEvict(tt, gen, 100, 64);
+    inAge = inAge && tt.live == 1 && e->version.load() == v0;
+    e->lastUse.store(gen - 101);
+    TexEvict(tt, gen, 100, 64);
+    old = old && tt.live == 0 && tt.evicted == 1 && fv.refs == 1;
+    e = TexInsert(tt, ft->t, -1, kRecType, &fresh);
+    TexBuildRaw(w->env.tex, *e);
+    const uint32_t v1 = e->version.load();
+    e->lastUse.store(gen + 1);
+    TexEvict(tt, gen, 100, 64);
+    newer = newer && tt.live == 1 && tt.evicted == 1 && e->version.load() == v1;
+    FreeTex(tt);
+  }
+  Check(newer, "rec texture table: an entry used by a job with a later number than the upkeep's stays");
+  Check(inAge && old, "rec texture table: an entry within its age stays, one past it goes, also across the number's wrap");
+
+  // A late job's request for an entry another job's upkeep has rebuilt since: nothing is left to do.
+  const shrec::TexTable keep = shrec::g_tex;
+  const auto envWas = shrec::g_env.tex;
+  shrec::g_tex = shrec::TexTable();
+  shrec::g_env.tex = w->env.tex;
+  shrec::g_pendStaleCount = shrec::g_pendMissCount = 0, shrec::g_pendEvict = false;
+  AllocTex(shrec::g_tex, 64);
+  bool fresh = false;
+  TexEntry* e = TexInsert(shrec::g_tex, ft->t, -1, kRecType, &fresh);
+  TexBuildRaw(w->env.tex, *e);
+  shrec::Job* sj = shrec::NewJob();
+  sj->refreshCount = 1, sj->refresh[0] = e, sj->refreshId[0] = e->id;
+  uint32_t v = e->version.load();
+  const auto upkeep = [&] {  // true: the entry was rebuilt
+    shrec::QueueMaint(*sj);
+    shrec::TryMaintain();
+    const bool redone = e->version.load() != v;
+    v = e->version.load();
+    return redone;
+  };
+  e->dirty.store(1);
+  const bool first = upkeep(), again = upkeep();
+  FakeTex::SetReady(ft->P, true);  // a mip swap is due: the entry no longer describes the texture
+  const bool swap = upkeep();
+  FakeTex::SetReady(ft->P, false);
+  const bool afterSwap = upkeep();  // the swap was done: the entry said "swap" and is built again
+  FakeView other;
+  *reinterpret_cast<void**>(ft->t + 0x1b8) = &other;
+  const bool changed = upkeep(), changedAgain = upkeep();
+  Check(first && swap && afterSwap && changed && e->usable && static_cast<void*>(e->views[0]) == &other,
+        "shadow rec upkeep: a request for an entry that is dirty, unusable or no longer fits its texture rebuilds it");
+  Check(!again && !changedAgain, "shadow rec upkeep: a late request for an entry that is good again leaves it (its version stays)");
+  shrec::FreeJob(sj);
+  FreeTex(shrec::g_tex);
+  shrec::g_tex = keep;
+  shrec::g_env.tex = envWas;
+  shrec::g_pendEvict = false;
+  delete ft;
+  delete w;
+}
+// The texture tables' upkeep, a group of its own: no device, so it also runs where the GPU groups are left out.
+void RunTexUpkeep() {
+  FreedTexTests();
+  TexUpkeepTests();
+}
+
 // ---------------------------------------------------------------------------
 // Reflection and key checks
 // ---------------------------------------------------------------------------
@@ -3472,7 +3554,6 @@ void Run() {
   PureTests();
   R129VerifyTests();
   TexTableTests();
-  FreedTexTests();
   srtest::Compiler c;
   if (!c.Load()) {
     Check(false, "gbuffer rec: d3dcompiler_47 for the reflection tests");

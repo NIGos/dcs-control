@@ -2843,6 +2843,7 @@ int main(int argc, char** argv) {
   // G-buffer recorder S0 counters (R18): segments, gates, item walk, guard masks, setup probe and Execute(TRUE).
   if (QvGpuGroup("grctest")) grctest::Run();
   // G-buffer recorder (R18 S1-S3): texture table, keys, jobs, restores, device segments vs stock.
+  if (QvGroup("grtex")) grtest::RunTexUpkeep();  // both recorders' texture table upkeep (no device)
   if (QvGpuGroup("grtest")) {
     grtest::Run();
     gbcktest::Run();  // cockpit and execution identity (R24)

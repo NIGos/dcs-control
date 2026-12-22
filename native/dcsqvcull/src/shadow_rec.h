@@ -1351,6 +1351,13 @@ bool TexCheckRaw(const gbbatch::TexEnv& env, const TexEntry& e) {
   return memcmp(e.gVb, e.views, static_cast<size_t>(e.nviews) * 8) == 0 &&
          memcmp(e.gTb, e.thr, static_cast<size_t>(e.nthr) * 4) == 0;
 }
+bool TexFitsGuarded(const gbbatch::TexEnv& env, const TexEntry& e) {
+  __try {
+    return TexCheckRaw(env, e);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
 
 // Small render-thread round, kSrTexPrefetch (config.inc): the texture checks walk scattered memory (our entries, then
 // DCS's texture objects: the profile's TexCheckRaw is load latency). A loop over entries prefetches, kTexPfEnt entries
@@ -1439,7 +1446,7 @@ void TexEvict(TexTable& t, uint32_t gen, uint32_t age, uint32_t count) {
     t.cursor = (t.cursor + 1) & (t.size - 1);
     if (e.slot.load(std::memory_order_relaxed) != kTeLive) continue;
     const uint32_t used = e.lastUse.load(std::memory_order_relaxed);
-    if (gen - used <= age) continue;
+    if (Young(gen, used, age)) continue;  // a job armed later may carry a higher number than this upkeep's
     TexReleaseViews(e);
     e.slot.store(kTeTomb, std::memory_order_relaxed);
     --t.live;
@@ -4066,6 +4073,7 @@ void TryMaintain() {
   for (uint32_t k = 0; k < g_pendStaleCount; ++k) {
     TexEntry& e = *const_cast<TexEntry*>(g_pendStale[k]);
     if (e.slot.load(std::memory_order_relaxed) != kTeLive || !TexSame(e, g_pendStaleId[k])) continue;
+    if (!e.dirty.load(std::memory_order_relaxed) && TexFitsGuarded(env, e)) continue;  // rebuilt since (a late job's request)
     const uint8_t why = TexBuildGuarded(env, e, &g_census);
     g_texWhy[why < kTwCount ? why : kTwFault]++;
     e.dirty.store(why == kTwOk ? 0 : 1, std::memory_order_relaxed);
