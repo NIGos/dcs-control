@@ -234,7 +234,7 @@ public sealed partial class Updates
         Directory.CreateDirectory(folder);
         var setup = Path.Combine(folder, update.SetupName!); var signaturePath = setup + ".sig"; var partial = setup + ".partial";
         using var client = Client(TimeSpan.FromMinutes(30));
-        byte[] signature;
+        byte[] signature; var written = false;
         using (var response = await Send(client, new Uri(update.SignatureUrl!), DownloadHosts, cancel))
             signature = ParseSignature(await ReadLimited(response, MaxSignatureBytes, cancel));
         try
@@ -260,6 +260,7 @@ public sealed partial class Updates
                 }
                 if (update.SetupBytes > 0 && done != update.SetupBytes) throw new IOException("The download was incomplete. Try again.");
             }
+            written = true;
             bool valid;
             await using (var stream = File.OpenRead(partial)) valid = Verify(stream, signature, _publicKeyPem);
             if (!valid) throw new InvalidDataException("The downloaded update's signature does not match DCS Control's release key. It was deleted; nothing was installed.");
@@ -267,9 +268,11 @@ public sealed partial class Updates
             File.WriteAllText(signaturePath, Convert.ToBase64String(signature), Encoding.ASCII);
             return setup;
         }
-        catch
+        catch (Exception failure)
         {
             foreach (var path in new[] { partial, setup, signaturePath }) try { File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            // Complete on disk and then not usable any more, or refused as infected while it was written.
+            if (failure is IOException or UnauthorizedAccessException && (written || IsVirusError(failure)) && !IsDiskFull(failure)) throw Blocked(failure);
             throw;
         }
     }
@@ -371,6 +374,54 @@ public sealed partial class Updates
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
     }
+
+    /// <summary>Opens a downloaded setup so nothing can write or delete it, and verifies it again. Throws with
+    /// <paramref name="changed"/> when its signature no longer matches, and with <see cref="Blocked"/> when it is gone or
+    /// cannot be read. Dispose the stream once the setup runs.</summary>
+    public FileStream HoldVerified(string setup, string changed)
+    {
+        FileStream? hold = null;
+        try
+        {
+            hold = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read);
+            switch (CheckKept(setup))
+            {
+                case KeptCheck.Valid: return hold;
+                case KeptCheck.Unreadable: throw Blocked(null);
+                default: throw new InvalidDataException(changed);
+            }
+        }
+        catch (Exception e)
+        {
+            hold?.Dispose();
+            if (hold is null && e is IOException or UnauthorizedAccessException) throw Blocked(e);
+            throw;
+        }
+    }
+
+    /// <summary>Starts the setup, which waits for this app to exit. Throws <see cref="Blocked"/> when it does not start, or
+    /// ends within <paramref name="wait"/>: closing the app would then only leave the pilot without it.</summary>
+    public static async Task StartSetup(Func<System.Diagnostics.Process?> start, TimeSpan wait)
+    {
+        System.Diagnostics.Process? setup;
+        try { setup = start(); }
+        catch (System.ComponentModel.Win32Exception e) { throw Blocked(e); }
+        if (setup is null) throw Blocked(null);
+        using (setup)
+        using (var limit = new CancellationTokenSource(wait))
+        {
+            try { await setup.WaitForExitAsync(limit.Token); }
+            catch (OperationCanceledException) { return; }
+            throw Blocked(null);
+        }
+    }
+
+    /// <summary>The downloaded setup is gone, cannot be read or does not run (GitHub #83).</summary>
+    private static IOException Blocked(Exception? cause) =>
+        new("Windows Security or another antivirus may have blocked the setup. Download it from its page on GitHub and run it yourself. Your installed version stays as it is.", cause);
+    // ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED; ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL.
+    private static bool IsVirusError(Exception e) => (e.HResult & 0xFFFF) is 225 or 226;
+    private static bool IsDiskFull(Exception e) => (e.HResult & 0xFFFF) is 39 or 112;
 
     private enum KeptCheck { Valid, Invalid, Unreadable }
 

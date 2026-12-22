@@ -9467,6 +9467,34 @@ Test("Release signatures: ECDSA P-256 over SHA-256 in IEEE P1363 form, a changed
     Throws<InvalidDataException>(() => Updates.ParseSignature(Encoding.ASCII.GetBytes("not base64!")));
     Throws<InvalidDataException>(() => Updates.ParseSignature(Encoding.ASCII.GetBytes(Convert.ToBase64String(new byte[70]))));
 });
+Test("An update blocked on this PC (GitHub #83): what may have blocked it, where to get it, and the installed version stays", () =>
+{
+    using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    byte[] Sign(byte[] data) => Encoding.ASCII.GetBytes(Convert.ToBase64String(key.SignData(data, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
+    var setup = Encoding.UTF8.GetBytes("MZ setup fixture"); var update = Updates.Select(ReleaseList(GitHubRelease("v0.5.7-preview")), "0.5.6-preview")! with { SetupBytes = setup.Length };
+    var handler = new UrlFixtureHandler(new() { [update.SetupUrl!] = setup, [update.SignatureUrl!] = Sign(setup) }); var downloads = Path.Combine(root, "updates/blocked");
+    var updates = new Updates(Path.Combine(root, "updates/blocked-state"), handler, currentVersion: "0.5.6-preview", publicKeyPem: key.ExportSubjectPublicKeyInfoPem(), downloadRoot: downloads);
+    void Says(Exception e, string what) => Require(e is IOException && e.Message.Contains("antivirus") && e.Message.Contains("GitHub") && e.Message.Contains("installed version stays")
+        && !System.Text.RegularExpressions.Regex.IsMatch(e.Message, "turn off|disable|exclu", System.Text.RegularExpressions.RegexOptions.IgnoreCase), what + ": " + e.GetType().Name + ": " + e.Message);
+    Exception Error(Action action) { try { action(); } catch (Exception e) { return e is AggregateException { InnerException: { } inner } ? inner : e; } throw new Exception("no error"); }
+    // Downloaded, then the file cannot be put in place.
+    var target = Path.Combine(downloads, "0.5.7-preview", update.SetupName!); Directory.CreateDirectory(target);
+    Says(Error(() => updates.Download(update).Wait()), "after the download"); Directory.Delete(target);
+    var path = updates.Download(update).Result;
+    using (updates.HoldVerified(path, "changed")) { }
+    // Held by a scan: not a wrong signature. Gone: blocked too. Really changed: said as such.
+    using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) Says(Error(() => updates.HoldVerified(path, "changed").Dispose()), "unreadable");
+    File.WriteAllBytes(path, [.. setup, 0]); Require(Error(() => updates.HoldVerified(path, "changed").Dispose()) is InvalidDataException { Message: "changed" }, "changed");
+    File.Delete(path); Says(Error(() => updates.HoldVerified(path, "changed").Dispose()), "removed");
+    // The setup does not start, or ends at once instead of waiting for the app.
+    System.Diagnostics.Process? Run(string file, params string[] arguments) { var start = new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true }; foreach (var a in arguments) start.ArgumentList.Add(a); return System.Diagnostics.Process.Start(start); }
+    var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+    Says(Error(() => Updates.StartSetup(() => Run(path), TimeSpan.FromSeconds(1)).Wait()), "not started");
+    Says(Error(() => Updates.StartSetup(() => Run(cmd, "/c", "exit 5"), TimeSpan.FromSeconds(20)).Wait()), "ended at once");
+    System.Diagnostics.Process? waiting = null;
+    try { Updates.StartSetup(() => { waiting = Run(cmd, "/k"); return System.Diagnostics.Process.GetProcessById(waiting!.Id); }, TimeSpan.FromMilliseconds(300)).Wait(); Require(!waiting!.HasExited, "a setup that waits goes on"); }
+    finally { waiting?.Kill(); waiting?.Dispose(); }
+});
 Test("The embedded release key is an ECDSA P-256 public key (and no private key)", () =>
 {
     using var key = System.Security.Cryptography.ECDsa.Create(); key.ImportFromPem(Updates.PublicKeyPem);

@@ -135,6 +135,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private Task<UpdateCheck>? _checking;
     private UpdateCheck? _lastCheck;
     private bool _installing, _cleaned, _handedOff, _rollingBack;
+    /// <summary>How long the started setup must stay running before the app closes for it (<see cref="Updates.StartSetup"/>).</summary>
+    private static readonly TimeSpan SetupWait = TimeSpan.FromSeconds(1.5);
     /// <summary>Set (under the update lock) once a going back is past the point where Cancel still stops it: DCS is
     /// about to be put back to stock. The page then shows "Going back…" instead of Cancel.</summary>
     private bool _committed;
@@ -475,8 +477,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             if (DcsRunning()) throw new InvalidOperationException("Close DCS before going back to the earlier version.");
             if (!await _commands.WaitAsync(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("Finish the current operation (Launch, Apply, Back to stock DCS...), then go back.");
             locked = true;
-            using var hold = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!_updates.VerifyFile(setup)) throw new InvalidDataException("The earlier version's setup changed after it was verified. Nothing changed.");
+            using var hold = _updates.HoldVerified(setup, "The earlier version's setup changed after it was verified. Nothing changed.");
             // The offline verification's fixture setup is not a program and carries no version.
             if (!offline && (ReleaseVersion.Parse(FileVersionInfo.GetVersionInfo(setup).ProductVersion ?? "") is not { } carried || ReleaseVersion.Parse(version) is not { } wanted || carried.CompareTo(wanted) != 0))
                 throw new InvalidDataException("The setup is not " + name + ". Nothing changed.");
@@ -518,7 +519,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 }
                 var start = new ProcessStartInfo(setup) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(setup)! };
                 foreach (var argument in new[] { "--update", "--wait-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--relaunch", "--destination", AppRoot, "--relaunch-path", Path.Combine(AppRoot, "DcsControl.exe") }) start.ArgumentList.Add(argument);
-                using (FlightPriority.App.Start(start)) { }
+                lock (_updateLock) _handedOff = true;
+                _updateMessage = "Going back to " + name + ". DCS Control closes now and starts again when it is done.";
+                await Updates.StartSetup(() => FlightPriority.App.Start(start), SetupWait);
             }
             catch (Exception failed)
             {
@@ -527,12 +530,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 if (LeftStock(failed) is { } wrapped && wrapped != failed) throw wrapped;
                 throw;
             }
-            lock (_updateLock) _handedOff = true;
-            _updateMessage = "Going back to " + name + ". DCS Control closes now and starts again when it is done.";
             AppLog.Info("Going back to " + version + " started: " + setup);
-            if (owner is not null) _ = Task.Delay(1500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
+            if (owner is not null) _ = Task.Delay(500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
         }
-        catch { _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
+        catch { lock (_updateLock) _handedOff = false; _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
         finally { lock (_updateLock) { _installing = false; _committed = false; if (!_handedOff) _rollingBack = false; _downloadCancel = null; } cancel.Dispose(); }
     }
     /// <summary>A folder as the update dialog names it; the offline verification's renders ship with the release, so there
@@ -574,8 +575,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             if (!await _commands.WaitAsync(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("Finish the current operation (Launch, Apply, Back to stock DCS...), then update.");
             locked = true;
             // Held open (no writing or deleting) from the second check until the setup runs: the file waited in %TEMP%.
-            using var hold = new FileStream(setup, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!_updates.VerifyFile(setup)) throw new InvalidDataException("The downloaded update changed after it was verified. Nothing was installed.");
+            using var hold = _updates.HoldVerified(setup, "The downloaded update changed after it was verified. Nothing was installed.");
             // A signature covers the file, not the release it was offered as: the setup must be the version announced.
             if (ReleaseVersion.Parse(FileVersionInfo.GetVersionInfo(setup).ProductVersion ?? "") is not { } carried || ReleaseVersion.Parse(update.Version) is not { } offered || carried.CompareTo(offered) != 0)
                 throw new InvalidDataException("The downloaded setup is not DCS Control " + update.Short + ". Nothing was installed.");
@@ -583,14 +583,14 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             foreach (var argument in new[] { "--update", "--wait-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--relaunch", "--destination", UpdateFolder() }) start.ArgumentList.Add(argument);
             // A failed update starts this copy again (an unzipped one is not where the update installs).
             if (File.Exists(Path.Combine(AppRoot, "DcsControl.exe"))) { start.ArgumentList.Add("--relaunch-path"); start.ArgumentList.Add(Path.Combine(AppRoot, "DcsControl.exe")); }
-            using (FlightPriority.App.Start(start)) { }
             lock (_updateLock) _handedOff = true;
             _updateMessage = "Installing DCS Control " + update.Short + ". DCS Control closes now and starts again when it is done.";
+            await Updates.StartSetup(() => FlightPriority.App.Start(start), SetupWait);
             AppLog.Info("Update to " + update.Version + " started: " + setup);
             // Closed once the reply reached the page; the setup waits for this process to exit.
-            if (owner is not null) _ = Task.Delay(1500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
+            if (owner is not null) _ = Task.Delay(500).ContinueWith(_ => owner.Dispatcher.BeginInvoke(owner.Close), TaskScheduler.Default);
         }
-        catch { _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
+        catch { lock (_updateLock) _handedOff = false; _downloaded = null; _updateMessage = null; if (locked) _commands.Release(); throw; }
         finally { lock (_updateLock) { _installing = false; _downloadCancel = null; } cancel.Dispose(); }
     }
     private FlightSources FlightSourcesNow()
