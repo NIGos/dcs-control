@@ -337,7 +337,7 @@ void CullLog(const ccull::Acc& a, const char* what, double sec) {
 const char* CullRefused(const Config& c) {
   if (c.submitThread) return "[D3D] SubmitThread is set";
   if (c.focusTwin) return "[Model] FocusTwin is set";
-  if (c.rtmEmptySkip2) return "[RtMeasure] EmptySkip2 is set (one write watch, one user)";
+  if (c.rtmEmptySkip2) return "[RtMeasure] EmptySkip2 is set";
   if (c.gapDev) return "[GapDev] Enable is set";
   if (c.d3dMeter) return "[D3D] Meter is set";
   return nullptr;

@@ -102,6 +102,9 @@ const NotParts kNotParts[] = {
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
      "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipMove emptyItemSkipLogSec"},
+    {"cube overlap (cube_overlap.h): the same dispatches without waits nothing needs, exact, off for the session when a run breaks; the "
+     "worker passes 0 under the kill switch, SetEngineOff clears it at once; off by default",
+     "cubeOverlap"},
     {"late draw runs (late_run.h): state calls of the transparent passes that repeat the last draw's left out, exact, checked and "
      "off for the session at a difference; the worker passes it off under the kill switch, SetEngineOff clears it at once; off by default",
      "lateDrawRuns lateDrawRunsVerify lateDrawRunsLogSec"},
@@ -110,7 +113,7 @@ const NotParts kNotParts[] = {
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
      "govCadenceRenderPct govCadenceReachPct"},
     {"measurement, test or log only: acts while a suite, benchmark, probe or dump runs (dev ini), or only logs",
-     "statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec benchThreadsB "
+     "cubeOverlapLogSec statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec benchThreadsB "
      "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
      "suiteBenchTimerRes diagnostics suiteBenchShadow suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "

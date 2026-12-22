@@ -169,14 +169,17 @@ instruction, 77c7 adds the previous frame's position. A DCS update or a map with
 
 The objections of the core's stage, and what answers them now:
 
-1. **A vertex buffer written after its boxes were made.** `empty_skip_watch.h` (15 context entries, thunks, repair at every d3d11
-   table rewrite) tells the lever of each write: Map, UpdateSubresource and 1, CopyResource, CopySubresourceRegion and 1,
-   CopyStructureCount, DiscardResource, DiscardView and 1. The patches of that buffer lose their boxes before the next draw. What it could
-   not see is a gap and drops all boxes: an entry lost, another context table, a command list that is not the recorders' (deferred
-   contexts end there), a write from another thread. Writes that no such call makes are refused by the buffer's flags: UAV, stream
-   output, render target, CPU access, shared, tiled, the recorders' own. Release: the observer's death notices, a serial per patch.
-   A patch rewritten more than 3 times stays DCS's. The observer's re-read still runs and now takes the buffer at a draw, with a
-   reference; a change it finds that the watch did not is KILLED.
+1. **A vertex buffer written after its boxes were made.** Each write is told at its source: the functions of dx11backend's buffer
+   classes that write a buffer (update, map, copy, copy of a part, copy of a count; `empty_item_guard.h`, the same hooks as
+   `EmptyItemSkip`'s guard, shared with it). The patches of that buffer lose their boxes before the write. A write on another thread
+   drops all boxes before and after it, and nothing is made from that buffer while it lasts; DCS's threads write through the one
+   immediate context, so a finished write lies before what follows. Writes that no such function makes are refused by the buffer's
+   flags: UAV, stream output, render target, CPU access, shared, tiled, the recorders' own. Release: the observer's death notices, a
+   serial per patch. A patch rewritten more than 3 times stays DCS's. The observer's re-read still runs and takes the buffer at a draw,
+   with a reference; a change it finds that was not told is KILLED, and so is another hook in those slots.
+   Until 2026-12-22 the watch sat in the context's table (`empty_skip_watch.h`). Its first flight ended it after 10 s: Present, Signal,
+   EnqueueSetEvent, a keyed mutex and SetMultithreadProtected write 24 to 130 entries of d3d11's table anew (measured on the RTX 5090),
+   so no frame of DCS's was ever wholly covered. No test did any of these between passes; now each frame signals a fence.
 2. **The shaders by behaviour.** By bytecode, above; a pixel shader that reads SV_PrimitiveID, declares any UAV or does not read
    to its end is refused.
 3. **The price.** Still open: only the PC's GPU and a flight can say. On normal frames a replaced draw now also compares 26 table
@@ -185,22 +188,21 @@ The objections of the core's stage, and what answers them now:
 **The check** (`ComputeCullCheck=N`): in every Nth frame up to 4 draws are made twice, culled into copies of DCS's targets and as
 DCS makes them into its own; colour, depth and stencil are compared on the GPU and read frames later. Every fourth is a control (DCS's
 draw twice). In the checked draws the picture is DCS's. KILLED, for the session: a difference, a write unseen, notes that are not what
-d3d11 has, a fault, the watch gave up (10 s without cover).
+d3d11 has, a fault, somebody else in the buffer classes' slots.
 
 **Three objections to the live lever, against myself:**
 
 1. *The check samples; a wrong pixel between samples flies.* True. It guards against a rule that is wrong, not a rare event. Rare events
    are the watch's part, and that is proven per call, not by sampling. The first flight has no floor and N=61.
-2. *The write watch sees DCS's context only.* A second immediate context does not exist in D3D11; deferred ones end in
-   ExecuteCommandList. What stays: a driver or overlay that writes through its own d3d11 entry points past the table. It would have to
-   write DCS's terrain buffers.
-3. *Gaps may be so frequent that nothing is ever culled.* Run 20261210-0810 had one gap (the install) in 206,656 checks, but the
-   observer's flights of 12-16 had 411 table repairs in 3,527 windows. Those inside our own window are repaired without a gap (nothing
-   was missed). `gaps=` and `dropped=` in the line show it; more than a few make the lever useless, not wrong.
+2. *The write watch sees DCS's buffer classes only.* That dx11backend alone writes DCS's structured buffers was read in its code, not
+   proven by a flight of this lever. What would write past them: a driver or overlay that knows DCS's terrain buffers. The re-read of
+   the buffers in flight is the check on it.
+3. *A table written anew inside a window can hide an upload of constants.* That draw, or that view, is DCS's own in that frame (one
+   frame in 200 on the RTX 5090), never a wrong one.
 
 Beside others: TreeCull and the G-buffer recorder run with it (the stage and the targets come back; the recorder's lists write only
 tagged buffers, which are refused). Refused, with the reason in the log: SubmitThread, a D3D proxy, the GapAttrib / VRS probe, GapDev,
-the D3D meter, FocusTwin, EmptySkip2 (one write watch, one user). Under 1.5 GB of free video memory everything is given back, from
+the D3D meter, FocusTwin, EmptySkip2. Under 1.5 GB of free video memory everything is given back, from
 2 GB on it returns. Switch-off, another device, a removed device, payload stop: released; if a pass did not leave the hooks in a
 second, the objects are left alone rather than freed under it.
 

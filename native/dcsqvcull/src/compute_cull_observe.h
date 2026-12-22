@@ -646,7 +646,6 @@ struct LeverOps {
 };
 std::atomic<const LeverOps*> g_ops{nullptr};
 bool g_ours = false;            // the lever's own calls: not noted
-const void* (*g_underUpd)() = nullptr;  // the write watch's entry over UpdateSubresource: taken like d3d11's own
 constexpr uint32_t kCbs = 64;
 Cb g_cb[kCbs];                  // open addressing by the buffer's address
 Cb* g_cbLast = nullptr;         // the last one found (an upload and its draw ask for the same)
@@ -685,7 +684,6 @@ inline uint64_t HashBytes(const void* p, size_t n) {
 }
 
 inline bool OwnEntry(const void* p) { return fixdepth::InD3d11(p) && !d3dsub::IsBase(p) && !d3ds::InPayload(p); }
-inline bool FreeEntry(int k, const void* p) { return OwnEntry(p) || (k == kUpd && p && g_underUpd && p == g_underUpd()); }
 
 void DrainDeaths() {
   const uint32_t n = g_deathN.load(std::memory_order_acquire);
@@ -781,7 +779,7 @@ Cb* LearnCb(ID3D11Buffer* b) {
   D3D11_BUFFER_DESC d{};
   b->GetDesc(&d);
   b->AddRef();
-  g_cb[i].p = b, g_cb[i].fits = d.ByteWidth == kCbBytes;
+  g_cb[i].p = b, g_cb[i].fits = d.ByteWidth == kCbBytes && !d.CPUAccessFlags;  // a Map would not be seen
   ++g_cbN;
   return &g_cb[i];
 }
@@ -970,7 +968,7 @@ inline bool KeepEntries(bool afterOurs) {  // true: something was put back
   for (int k : {int(kUpd), int(kDraw)}) {
     void* const cur = vt[g_slot[k]];
     if (!g_w.mine[k] || cur == kHooks[k]) continue;
-    if (!FreeEntry(k, cur)) {  // somebody else's now: the rest of the pass is not seen
+    if (!OwnEntry(cur)) {  // somebody else's now: the rest of the pass is not seen
       g_w.gap = true;
       continue;
     }
@@ -1309,7 +1307,7 @@ bool Take(bool again = false) {
       mine[k] = true;
     } else if (k != kDraw && cur == Owners(k)) {
       owner[k] = true;
-    } else if (FreeEntry(k, cur)) {
+    } else if (OwnEntry(cur)) {
       mine[k] = true;
     } else {
       if (!again) ++g_acc.takenSlot[k];
