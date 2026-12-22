@@ -240,6 +240,7 @@ struct Result {
   std::vector<uint8_t> bucket;  // 1 = possibly non-empty (index = iFragment)
   std::vector<uint8_t> parent;  // 1 = this type can be a parent (index = type)
   bool all = false;             // something unbounded: every bucket possible
+  const char* why = nullptr;    // ... what (empty_item_proof.h names its first; for the log)
   uint64_t recs = 0, recsPassed = 0, lodTests = 0;
   // mainBuffer.type = iFragment | 0xff000000; calccounters counts type & 0xffffff (below countsBufferSize)
   void Mark(int32_t f) {

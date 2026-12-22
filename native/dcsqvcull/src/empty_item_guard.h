@@ -620,8 +620,9 @@ inline bool SameCam(const eoracle::Cam& a, const eoracle::Cam& b) {
          a.rtLights == b.rtLights;
 }
 // Another producer of the same chain: its groups of 128 objects, stride and first element of its list (t7). l: null while only recordings are made.
-// view: set to false when one of its objects could fill a place of the list's view part.
-eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l, bool* view = nullptr) {
+// view: set to false when one of its objects could fill a place of the list's view part. bird: the type in b0 of the birds' producer (empty_item_skip.h
+// CsGlobals, as DCS's Apply uploaded it for this very dispatch); null: not known.
+eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l, bool* view = nullptr, const int32_t* bird = nullptr) {
   if (!g_live.load()) return eilist::kTables;
   Lock lock;
   if (!g_live.load() || !g_broken.empty()) return eilist::kTables;
@@ -648,6 +649,9 @@ eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3,
         if (t == kUnknownType || (t >= 0 && !l->Harmless(static_cast<uint32_t>(t)))) return eilist::kProducer;
         if (view && t >= 0 && !l->view.Harmless(static_cast<uint32_t>(t))) *view = false;
       }
+  } else if (stride == eilist::kBirdStride) {  // the proof's rule (empty_item_proof.h FromAux): all levels of its one type
+    if (l && (!bird || *bird < 0 || !l->Harmless(static_cast<uint32_t>(*bird)))) return eilist::kProducer;
+    if (l && view && !l->view.Harmless(static_cast<uint32_t>(*bird))) *view = false;
   } else if (stride != 32) return eilist::kProducer;  // a shape nobody has read
   else if (l && !(l->roles & eilist::kGroundSeen)) return eilist::kProducer;  // the recordings had none: nothing is proven of it
   if (first) return eilist::kProducer;

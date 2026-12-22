@@ -1,6 +1,7 @@
 # Empty terrain items in flight (`[D3D] EmptyItemSkipFlight`)
 
-Branch `dev/empty-items-flight` (from `integ/levers-079`). Status: built and tested on WARP/CPU only, **default off**, not flown.
+Branch `dev/empty-items-flight` (from `integ/levers-079`). Status: built and tested on WARP/CPU only, **default off**.
+Flown once (round 20261222-0325): no list was ever used, and a slow check ended it. Causes and changes: §9. The changes are not flown.
 The question: make `EmptyItemSkip` (notes/empty-items.md) useful in real flight, on any map, aircraft or view, with the same guarantee —
 the image is identical, and the lever turns itself off at the first difference.
 
@@ -108,7 +109,7 @@ both ends and widening the parent and gate terms over both factors. This is not 
   - `Fits` judges a new block at each reach tier around the path.
   - v4 files still read, with their one radius.
 - **Lists along the way** (`empty_item_lever.h`, `EmptyItemSkipFlight=1`):
-  - The first recording and proof are as before. Its records stay in memory.
+  - The recordings stay in memory. The first list is already one for the way ahead (§9; until 2026-12-22 a list around the recorded cameras came first).
   - Every time the camera leaves 50 m of the path or has flown half of it (no sooner than 3 s apart), the worker proves a new list for
     the segment of velocity × `EmptyItemSkipAhead` (default 15 s, 3-60, at most 8 km). The blocks are those of all recordings that
     agree on table and instances.
@@ -209,3 +210,42 @@ It also applies the same FAIL gates.
 - the follow again after a restart.
 
 The time a frame takes (with against without the keys) needs a second flight; exactness comes first.
+
+## 9. The first flight (round 20261222-0325) and what was changed (2026-12-22)
+
+Seen: 20 minutes of "nothing can be proven", then one list, then `KILLED: the check took too long`. No check round was completed and no
+difference was seen. Four causes:
+
+1. **The birds.** A producer with t7 of 24 bytes and t8 of 36 stood in all 6 chains of the traced frame (03:27:23). The proof took any shape
+   but 52 and 32 bytes as "everything possible", and one such recording ended the whole list. The old log line did not name the reason, so
+   that it was the birds every time is inferred from that one trace. It is `birdRoute`: 12 kernels in the 2.9.31 dump.
+2. **The first list was a point list.** It was made around the recorded cameras, with their exact origin. At 250 m/s nearly every chain was
+   refused for "origin". The list for the way ahead was not made: no camera positions are collected while recording.
+3. **No list for the way ahead could ever be made.** `Along` compared the list's watch with `g_countWatch`, which is 0 once the recordings
+   have ended, so each would have been refused with "another watch began meanwhile". No log on disk has a list along the way.
+4. **The check waited for refused calls one after the other**: 10 tries of 7 frames each, about 30 calls. That does not fit into 45 s, and
+   running out of time ended the lever for the session.
+
+Changes:
+
+- **Recordings are left out one by one** (`MakeList`), with the reason and the producers' shapes in the log. Sound because no part of a list
+  speaks of a chain by its number. The guard takes a chain only by what it reads: a kept recording's camera, blocks a kept recording had (or
+  that were judged since), the tables of the watch, and every other producer by shape and types. Ground details whose list is cut, a place
+  with two buckets, and a recording that contradicts its own proof still end the whole list.
+- **The birds are in the proof.** Their type is one word of b0 (`parseInstance__object`, byte 8) for the whole dispatch. In all 12 kernels every
+  record is a level of that type, and every parent is that type [S]. The proof takes all its levels and children, at any place.
+- **The birds are in the guard.** The type is read from the effect's constant buffer right behind DCS's Apply of the pass (the lever's own Apply
+  hook), when that buffer is clean, so its bytes are the uploaded ones. It is good for one dispatch, in the same frame, with that buffer bound,
+  and no other Apply between. Anything else, or a type that is not harmless, refuses the chain. That this holds in DCS (the pass goes through
+  this Apply, b0 is an effect buffer) is read from the code, not seen live. If it does not hold, `type_not_known` in the log's `birds` line
+  counts it and the chains stay DCS's.
+- **The first list is for the way ahead.** The camera is followed while recording. The list's watch is kept with the recordings.
+- **A check that runs out of time** drops its list (`check given up`); nothing is left out, and the next list comes after 20 s, up to 160 s. Any
+  difference still ends the session, and so does everything else that did. The measurement `EmptyItemsSkip` still ends itself.
+- **Refused calls are waited for side by side.** Each still has its 10 tries, one in 7 frames; the comparisons go on meanwhile. The first check in
+  flight asks every 4th frame. A first check counts as one only when it compared calls in all four rounds; else the next list has all four again.
+- **Waiting after recordings without a list**: 10 s, at most 60 s in flight (was 30 s to 5 min).
+
+Open: a bird dispatch the Dispatch hook misses is not noticed (as any missed ground-detail dispatch before). A bird type that was recorded is
+harmless by construction; one that was not could then go unseen until the read-back (one frame in 8) or a check finds it.
+Kernels of 2.9.34 were not dumped; the shape is the same as in the trace.

@@ -251,6 +251,8 @@ struct LeverRec {
   eitems::Session s;
   std::vector<std::unique_ptr<eitems::Chain>> ch;
   uint64_t written = 0, failed = 0, noLayout = 0;
+  uint32_t watch = 0;  // the write watch they were made under: g_countWatch is 0 once the recordings end, the watch stands on
+  bool said = false;   // the lever has named the recordings its lists stand without
 };
 LeverRec g_leverRec;  // worker
 inline std::string Hex(uint64_t h) {

@@ -7,6 +7,7 @@
 //   - every instance of every block around the camera (distance bands only: the view is not used, so the head may turn);
 //   - every object of the CPU's list (S15 / S71, 52 bytes), tested one by one;
 //   - every type of the ground detail pattern (S125): all its levels count as possible, its places are not bounded;
+//   - the birds (t7 of 24 bytes, t8 of 36): one type for the whole dispatch, in b0; all its levels, its places are not bounded;
 //   - every child of a possible parent: all levels.
 // A producer of another shape, or one whose inputs are not whole: everything is possible.
 //
@@ -75,6 +76,7 @@ struct Chain {
   std::unordered_map<uint32_t, uint32_t> recs;  // bucket -> records of all producers
   std::unordered_set<uint32_t> auxB, childB;    // buckets the producers without blocks / the children wrote
   std::vector<Aux> aux;
+  std::string unfit;  // why nothing can be proven from it (MakeList leaves it out; asked once), empty: it can, or was not asked yet
   bool sane = false;  // MakeList asked its own proof about its own draws once: a list along a path made again from it asks no more
 };
 struct Session {
@@ -193,6 +195,10 @@ struct Use {
   bool rest = false;       // every entry recorded of the ground details' list, not only the ones in use
   double move = 25;
 };
+inline void All(Result& r, const char* why) {
+  r.all = true;
+  if (!r.why) r.why = why;
+}
 inline void MarkType(const Tables& t, int32_t type, Result& r) {
   if (type < 0 || static_cast<size_t>(type) >= t.nObj) return;
   MarkAllLods(t, type, r);
@@ -217,15 +223,16 @@ inline void FromBlocks(Session& s, const Chain& c, const Tables& t, const Block*
     if (!u.around && !listed.count(e.first)) continue;
     if (e.first >= n8) continue;
     const std::vector<Rec>* recs = s.Recs(c.layout, e.second, t8[e.first]);
-    if (!recs) {
-      r.all = true;
-      return;
-    }
+    if (!recs) return All(r, "a block whose instances are not whole");
     seen += listed.count(e.first);
     for (const Rec& rec : *recs) eregion::EvalRecRegion(t, at, g, t8[e.first], rec, r, band);
   }
-  if (!blocks && seen != want) r.all = true;  // a listed block was not recorded (along a path the frame's own list is asked live: eilist::Usable)
+  if (!blocks && seen != want) All(r, "a block of its list was not recorded");  // a listed block was not recorded (along a path the frame's own list is asked live: eilist::Usable)
 }
+// The birds' producer (12 kernels of 2.9.31, all with birdRoute): t7 of 24 bytes, t8 of 36. The type is parseInstance__object, word 2 of b0, for the whole
+// dispatch: every record it writes is one of that type's levels (t4 from lodStart to lodCount), every parent that type [S, all 12].
+using eilist::kBirdStride;
+constexpr uint32_t kBirdType = 8;
 // What the producers without blocks of chain c can fill, for a camera near `cam` (or near its path).
 inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& u, Result& r, const double* path = nullptr) {
   eregion::Tests band;
@@ -235,10 +242,7 @@ inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& 
     if (a.stride == 52 && a.cb0.size() >= 16) {
       memcpy(&n, a.cb0.data() + 8, 4);
       n = (std::min)(n, a.x * 128);
-      if (a.list.size() < n * 52ull) {
-        r.all = true;
-        return;
-      }
+      if (a.list.size() < n * 52ull) return All(r, "the CPU's object list (52 bytes) is cut");
       for (uint32_t i = 0; i < n; ++i) {
         float f[13];
         memcpy(f, a.list.data() + i * 52ull, 52);
@@ -265,24 +269,26 @@ inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& 
       continue;
     } else if (a.stride == 32 && a.cb0.size() >= 52) {
       memcpy(&n, a.cb0.data() + 48, 4);
-      if (a.list.size() < n * 32ull) {
-        r.all = true;
-        return;
-      }
+      if (a.list.size() < n * 32ull) return All(r, "the ground details' list (32 bytes) is cut");
       if (u.rest) n = static_cast<uint32_t>(a.list.size() / 32);
       for (uint32_t i = 0; i < n; ++i) {
         int32_t type;
         memcpy(&type, a.list.data() + i * 32ull + 24, 4);
         MarkType(t, type, r);
       }
+    } else if (a.stride == kBirdStride && a.cb0.size() >= 16) {
+      int32_t type;
+      memcpy(&type, a.cb0.data() + kBirdType, 4);
+      if (type < 0 || static_cast<size_t>(type) >= t.nObj) return All(r, "the birds' type is not in the table");
+      MarkType(t, type, r);
     } else {
-      r.all = true;  // a shape nobody has read
-      return;
+      return All(r, a.stride ? "a producer of a shape nobody has read" : "a producer with another camera, other tables or a list read from its middle");
     }
   }
 }
 inline void Join(Result& a, const Result& b) {
   a.all = a.all || b.all;
+  if (!a.why) a.why = b.why;
   auto orv = [](std::vector<uint8_t>& x, const std::vector<uint8_t>& y) {
     if (x.size() < y.size()) x.resize(y.size(), 0);
     for (size_t i = 0; i < y.size(); ++i) x[i] |= y[i];
@@ -340,14 +346,21 @@ inline Result Prove(Session& s, const Chain& c, const Use& u, const Cam* cam = n
   const Block* t8 = nullptr;
   size_t n8 = 0;
   if (!s.TabsOf(c, t, t8, n8)) {
-    r.all = true;
+    All(r, "the tables cannot be read");
     return r;
   }
-  if (u.aux && c.num("foreign")) r.all = true;  // a producer nobody knows wrote into this chain
+  if (u.aux && c.num("foreign")) All(r, "a kernel nobody knows wrote into it");  // a producer nobody knows wrote into this chain
   FromBlocks(s, c, t, t8, n8, u, r, cam, path);
   if (u.aux) FromAux(c, cam ? *cam : c.cam, t, u, r, path);
   if (!r.all) CloseChildren(t, r);
+  if (r.all && !r.why) r.why = "a parent without its children";
   return r;
+}
+// The shapes of a chain's other producers, for the log: stride x groups.
+inline std::string AuxOf(const Chain& c) {
+  std::string o;
+  for (const Aux& a : c.aux) o += (o.empty() ? "" : " ") + std::to_string(a.stride) + "x" + std::to_string(a.x);
+  return o.empty() ? "none" : o;
 }
 // May the proof made for chain a answer for chain b? "" or why not.
 inline const char* Usable(Session& s, const Chain& a, const Chain& b, double move) {
@@ -384,6 +397,8 @@ struct Made {
   std::vector<uint8_t> harmless;  // by type
   std::vector<uint32_t> tab[3];   // the tables
   uint32_t gen = 0, roles = 0;
+  size_t used = 0;       // the recordings it is made from
+  std::string left;      // those left out, and why
   eiview::View view;    // MakeView; empty: none
   std::string noView;   // ... and why
 };
@@ -426,7 +441,7 @@ inline void MakeView(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, 
   eiview::Masks all;
   std::vector<const Chain*> per;
   for (const auto& c : ch)
-    if (!c->cam.ortho) per.push_back(c.get());
+    if (!c->cam.ortho && c->unfit.empty()) per.push_back(c.get());
   const auto no = [&](const std::string& why) { m.noView = why; };
   if (per.empty()) return no("no view was recorded");
   Cam p0 = per[0]->cam;
@@ -512,6 +527,13 @@ struct Path {
   double seg[3] = {};                     // the way ahead: the proof holds for lodZeroPos within a tier of lodZero .. lodZero + seg
   std::vector<double> tiers;
 };
+// A recording nothing can be proven from is left out whole: its places, camera, blocks and producers, as if that chain had not been recorded. Sound,
+// because no part of a list speaks of a chain by its number: the live guard takes a chain only by what it reads (empty_item_guard.h, eilist::Usable: the
+// zoom, layout, origin and distance of a kept recording's camera, only blocks a kept recording had or that were judged since, the tables of the watch,
+// and every other producer by its shape and types: OnAux, OnSub, GuardOther), and that is all the kept proofs rest on. So such a chain is DCS's while it
+// has what the proof could not read, and may be used without it, by a proof that covers it. Two things of it still count: a place it had with another
+// bucket, and a ground details' list that is cut (the guard knows that producer by its shape alone): both end the whole list, as before.
+// A recording whose own draws or counts contradict its proof still ends the list: that speaks against the proof.
 // move: metres from each recorded camera the proof must hold for (the measurement's lists: 25, eilist::kMove). path: the list is made for it instead
 // (each recording is still asked first whether its own proof, at its own camera, is right about its own draws).
 inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove, const Path* path = nullptr, bool view = false) {
@@ -533,6 +555,35 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     if (std::sqrt(len) > 1e5) return "a path out of range";
     m.move = static_cast<float>(path->tiers.back());
   }
+  // Which recordings can be used at all: each is asked by its own proof at its own camera, once for lists along a path.
+  std::vector<Chain*> keep;
+  std::vector<Result> r;
+  for (const auto& c : ch) {
+    for (const char* k : {"t3", "t4", "sub"})
+      if (c->meta.at(k) != ch[0]->meta.at(k)) return "the tables changed between the recordings";
+    if (WatchOf(*c) != WatchOf(*ch[0])) return "recordings of two watches";
+    for (const Aux& a : c->aux) {
+      uint32_t n = 0;
+      if (a.stride == 32 && a.cb0.size() >= 52) memcpy(&n, a.cb0.data() + 48, 4);
+      if (a.stride == 32 && (a.list.size() >= kCut || a.cb0.size() < 52 || a.list.size() < n * 32ull)) return "the ground details' list is cut";
+    }
+    if (!path || (!c->sane && c->unfit.empty())) {
+      Result x = Prove(s, *c, u);
+      c->unfit = x.all ? std::string(x.why ? x.why : "every bucket is possible") : "";
+      if (!x.all) {
+        const Count n = CountOf(*c, x);
+        if (n.badCount) return c->name + ": counts and records do not agree";
+        for (const PassCount& p : n.p)
+          if (p.wrong) return c->name + ": a draw its proof calls empty is not";
+        c->sane = true;
+        r.push_back(std::move(x));
+      }
+    }
+    if (c->unfit.empty()) keep.push_back(c.get());
+    else m.left += (m.left.empty() ? "" : "; ") + c->name + ": " + c->unfit + " (producers " + AuxOf(*c) + ")";
+  }
+  m.used = keep.size();
+  if (keep.empty()) return ch.empty() ? "no recording" : "nothing can be proven: " + m.left;
   std::vector<std::vector<Result>> tiered;  // by recording: the proof at each tier of the path
   std::map<std::string, std::vector<Result>> blockPart;
   // Along a path every recording is proven over the blocks of all of them (a cascade's recording has only those of its 40 km; in flight it lists
@@ -543,7 +594,7 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     std::unordered_set<uint32_t> bad;
     const Block* ref = nullptr;
     size_t nRef = 0;
-    for (const auto& c : ch) {
+    for (Chain* c : keep) {
       Tables t;
       const Block* t8 = nullptr;
       size_t n8 = 0;
@@ -556,7 +607,7 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
         if (a == s.pool.end() || b == s.pool.end() || a->second != b->second) bad.insert(e.first);
       }
     }
-    for (const auto& c : ch) {
+    for (Chain* c : keep) {
       Tables t;
       const Block* t8 = nullptr;
       size_t n8 = 0;
@@ -568,25 +619,10 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
       if (!bad.count(e.first)) uni.push_back(e);
   }
   std::map<uint32_t, uint32_t> at;  // place -> bucket
-  std::vector<Result> r;
-  for (const auto& c : ch) {
-    for (const char* k : {"t3", "t4", "sub"})
-      if (c->meta.at(k) != ch[0]->meta.at(k)) return "the tables changed between the recordings";
-    if (WatchOf(*c) != WatchOf(*ch[0])) return "recordings of two watches";
-    for (const Aux& a : c->aux) {
-      if (a.stride == 32 && a.list.size() >= kCut) return "the ground details' list is cut";
+  for (Chain* c : keep) {
+    for (const Aux& a : c->aux)
       if (a.stride == 32) m.roles |= eilist::kGroundSeen;
-    }
     if (c->meta.at("sub").find_first_not_of('0') != std::string::npos) m.roles |= eilist::kSubSeen;
-    if (!path || !c->sane) {
-      r.push_back(Prove(s, *c, u));
-      if (r.back().all) return c->name + ": nothing can be proven";
-      const Count n = CountOf(*c, r.back());
-      if (n.badCount) return c->name + ": counts and records do not agree";
-      for (const PassCount& p : n.p)
-        if (p.wrong) return c->name + ": a draw its proof calls empty is not";
-      c->sane = true;
-    }
     if (path) {
       Cam at = c->cam;  // the recording's zoom, projection, lights and sun; the place of now
       memcpy(at.origin, path->origin, 12), memcpy(at.lodZero, path->lodZero, 12);
@@ -612,10 +648,9 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
       for (size_t i = 0; i < path->tiers.size(); ++i) {
         Result x = part[i], a;
         v.move = path->tiers[i];
-        if (c->num("foreign")) x.all = true;
         if (!x.all) FromAux(*c, at, t, v, a, path->seg), Join(x, a);
         if (!x.all) CloseChildren(t, x);
-        if (x.all) return c->name + ": nothing can be proven along the path";
+        if (x.all) return c->name + ": nothing can be proven along the path: " + (x.why ? x.why : "a parent without its children");
         tiered.back().push_back(std::move(x));
       }
     }
@@ -640,6 +675,9 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     if (!have) cams.push_back(std::move(k));
   }
   if (at.empty()) return "no recording";
+  for (const auto& c : ch)
+    for (const Draw& d : c->draws)
+      if (const auto i = at.find(d.off / 4); !c->unfit.empty() && i != at.end() && i->second != d.bucket) return "one place with two buckets";
   for (const auto& e : at) {
     bool ok = true;
     for (const Result& x : r) ok = ok && !x.Possible(e.second);
@@ -693,6 +731,12 @@ inline bool OthersOk(const Chain& c, const eilist::List& l) {
   for (const Aux& a : c.aux) {
     if (a.stride == 32 && !(l.roles & eilist::kGroundSeen)) return false;
     if (a.stride == 32) continue;
+    if (a.stride == kBirdStride && a.cb0.size() >= 16) {
+      int32_t t;
+      memcpy(&t, a.cb0.data() + kBirdType, 4);
+      if (t < 0 || !l.Harmless(static_cast<uint32_t>(t))) return false;
+      continue;
+    }
     if (a.stride != 52 || a.list.size() >= kCut) return false;
     for (size_t at = 0; at + 52 <= a.list.size(); at += 52) {
       int32_t t;

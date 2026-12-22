@@ -69,7 +69,7 @@ namespace eiskip {
 void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& in, int layout);
 std::atomic<int> g_passIx{-1};     // rt_measure.h pass index of the pass that runs (vb_spread.h PassBegin), while g_quiet
 void Producer(eilist::Why why);    // of a later producer of the chain: not kOk = its items are DCS's
-void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb);
+void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, ID3D11Buffer* b0 = nullptr);
 void Sub(ID3D11Buffer* t1);
 bool ChainOpen();                  // from a chain's start to the frame's last terrain call, while its items may be left out: every kernel is looked at
 void Filled(const void* b);  // a kernel after the chain's producers writes this buffer
@@ -1170,6 +1170,11 @@ void ItemsUninstall() {
 }
 
 // EmptyItemsSkip's guard looks at each producer before it runs (empty_item_guard.h), also while the recordings are made.
+// An aux producer's shape: the stride of its list (t7). Of 24 bytes only the birds' is known, by its t8 too; another one: 0, nobody has read it.
+UINT AuxStride(ID3D11ShaderResourceView* const* sr) {
+  const UINT s = Stride(sr[7]);
+  return s == eilist::kBirdStride && Stride(sr[8]) != eilist::kBirdRoute ? 0 : s;
+}
 void GuardProducer(Ctx* c, uint8_t k, ID3D11ComputeShader* cs, UINT x, ID3D11ShaderResourceView* const* sr, ID3D11UnorderedAccessView* const* u) {
   ID3D11Buffer *b[10] = {}, *cb[2] = {};
   const auto first = [&](int i) -> UINT {
@@ -1185,7 +1190,13 @@ void GuardProducer(Ctx* c, uint8_t k, ID3D11ComputeShader* cs, UINT x, ID3D11Sha
     c->CSGetConstantBuffers(10, 2, cb);
   }
   if (k == kAsub) eiskip::Sub(b[1]);
-  else if (k == kParseAux) eiskip::Aux(x, Stride(sr[7]), first(7), b[3], b[4], b[7], cb);
+  else if (k == kParseAux) {
+    const uint32_t stride = AuxStride(sr);
+    ID3D11Buffer* c0 = nullptr;
+    if (stride == eilist::kBirdStride) c->CSGetConstantBuffers(0, 1, &c0);
+    eiskip::Aux(x, stride, first(7), b[3], b[4], b[7], cb, c0);
+    Rel(c0);
+  }
   else {
     int layout = -1;
     AcquireSRWLockShared(&fastp::g_varLock);
@@ -1383,7 +1394,7 @@ void ObsDispatch(Ctx* c, ID3D11ComputeShader* hinted, UINT x, UINT y, UINT z) {
       if (g_countOn.load(std::memory_order_relaxed)) {
         ID3D11Buffer* c0 = nullptr;
         c->CSGetConstantBuffers(0, 1, &c0);
-        p.a7stride = Stride(sr[7]);
+        p.a7stride = AuxStride(sr);
         // a list not read from its first element, or other tables than the Parse's: no proof is made from it (stride 0)
         D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
         if (sr[7]) sr[7]->GetDesc(&vd);
