@@ -25,6 +25,7 @@ namespace eiimg {
 constexpr uint64_t kPoolMost = 384ull << 20;  // of our textures; one call larger than that alone may still be made when nothing else is held
 constexpr uint32_t kStripBytes = 2u << 20;    // of one image in one copy
 constexpr int kMakeMost = 2;                  // textures made in one frame (0.06 to 0.12 ms each)
+constexpr uint64_t kBig = 8u << 20;           // a texture of more than that is the first one of its frame or waits
 constexpr int kStrips = 12;                   // on their way at once
 constexpr uint64_t kAhead = 2;                // frames before a strip is asked for the first time
 constexpr int kLost = 240;                    // frames after which it is not waited for any more (as the counts' read-back)
@@ -88,8 +89,8 @@ Tex* Take(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC& d, bool any, const D3D1
   if (!init)
     for (auto& t : g_pool)
       if (!t->busy && Same(t->d, d)) return t->busy = true, t.get();
-  if (!dev || (!any && g_madeNow >= kMakeMost)) return nullptr;
   const uint64_t bytes = static_cast<uint64_t>(d.Width) * d.Height * Texel(d.Format);
+  if (!dev || (!any && g_madeNow >= (bytes > kBig ? 1 : kMakeMost))) return nullptr;
   while (g_held + bytes > kPoolMost) {  // the free one used longest ago goes
     size_t old = g_pool.size();
     for (size_t i = 0; i < g_pool.size(); ++i)

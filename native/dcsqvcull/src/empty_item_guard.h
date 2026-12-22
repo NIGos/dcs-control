@@ -69,6 +69,7 @@ constexpr int32_t kUnknownType = INT32_MIN;
 
 SRWLOCK g_lock = SRWLOCK_INIT;
 std::atomic<bool> g_live{false};            // between Begin and the end of the hooks
+std::atomic<bool> g_lightReq{false}, g_light{false};  // the next Begin's; the one that stands is light: only the camera is followed (the lever rests), no chain is ever good
 std::atomic<uint32_t> g_req{0}, g_gen{0};   // asked for by the worker; begun by the render thread
 qvbusy::InFlight g_inHook;                  // busy_lanes.h: two locked adds per call, or with [D3D] PayloadLean (kPlGuard) this thread's lane
 std::atomic<uint64_t> g_passes{0};          // calls of the three hooks (a lost count under two threads does not matter)
@@ -84,12 +85,17 @@ struct New {                                // what DCS wrote into a block since
   bool entry = false;                       // its entry is known
   bool entryW = false, instW = false;       // its entry, its instances were written to (what was not is still the recorded one)
   uint64_t ver = 0;
+  uint64_t instVer = 0;                     // ver of the last write to its instances
 };
 std::unordered_map<uint32_t, New> g_new;
-// Full blocks of 4 KB: at most 96 MB. A list along the way takes these contents over (empty_item_proof.h MakeList), so in flight they are what keeps the
-// recordings current. One more block than that stays unknown (c_full), and the chains that list it are DCS's until the next recordings.
+// Contents kept here: full blocks of 4 KB, at most 96 MB. A list along the way takes them over (empty_item_proof.h MakeList), so in flight they are what keeps
+// the recordings current; once the lever has them they go from here (Release), and only what was written since counts: before 2026-12-22 the room was full for
+// good after 13 minutes of flight (round 20261222-1504). A block with no room stays unknown (c_full), and the chains that list it are DCS's until it is
+// written to again or the next recordings. What was written of a block (its flags, its entry) is kept whatever the room: it says what is not as recorded.
 constexpr size_t kNewMax = 24576, kJudgeMost = 64;  // of them judged at once
 uint64_t g_newSeq = 0;
+std::atomic<size_t> g_kept{0};
+size_t g_relAt = 0;             // blocks of g_new with contents; up to which of g_marks they were let go (Release)
 std::deque<uint32_t> g_marks;               // every block written to since Begin, in order: a list says up to which of them it has the contents (List::markAt)
 constexpr size_t kMarksMost = 4u << 20;     // 16 MB: some hours of flight
 // What one list says of the blocks written to. Two: the lever checks a new list while the one before is still used, and each is asked with its own.
@@ -202,10 +208,6 @@ void KeepNew(bool entries, uint64_t off, const uint8_t* p, uint64_t n, uint64_t 
   for (uint64_t at = off; at < off + n;) {
     const uint64_t b = at / each, in = at - b * each, len = (std::min)(each - in, off + n - at);
     at += len;
-    if (g_new.size() >= kNewMax && !g_new.count(static_cast<uint32_t>(b))) {  // it stays unknown
-      c_full.fetch_add(1, std::memory_order_relaxed);
-      continue;
-    }
     const uint8_t* const from = p + (at - len - off);
     New& x = g_new[static_cast<uint32_t>(b)];
     x.ver = ++g_newSeq;
@@ -214,10 +216,12 @@ void KeepNew(bool entries, uint64_t off, const uint8_t* p, uint64_t n, uint64_t 
       if (x.entry = !in && len == each; x.entry) memcpy(&x.blk, from, sizeof(x.blk));
       continue;
     }
-    x.instW = true;
+    x.instW = true, x.instVer = x.ver;
     const size_t had = x.w ? x.w->size() : 0;
-    if (in % 4 || len % 4 || in / 4 > had) x.w.reset();
+    if (in % 4 || len % 4 || in / 4 > had) g_kept -= x.w != nullptr, x.w.reset();
+    else if (!x.w && g_kept >= kNewMax) c_full.fetch_add(1, std::memory_order_relaxed);  // it stays unknown
     else {
+      g_kept += !x.w;
       if (!x.w || x.w.use_count() > 1) x.w = std::make_shared<std::vector<uint32_t>>(!in && len == each || !x.w ? std::vector<uint32_t>{} : *x.w);  // a list maker reads the old one
       else std::atomic_thread_fence(std::memory_order_acquire);
       if (x.w->size() < (in + len) / 4) x.w->resize((in + len) / 4);
@@ -410,7 +414,7 @@ bool Uninstall(int waitMs) {  // false: a call is still inside
   if (!Left(waitMs)) return false;
   Lock lock;
   Clear(), Keys();
-  g_in = false, g_req = 0, g_gen = 0;
+  g_in = false, g_req = 0, g_gen = 0, g_lightReq = g_light = false;
   return true;
 }
 // The first bytes of one of DCS's functions hold all of these: it is the one read in 2.9.33, with the same place of D3D's buffer.
@@ -511,7 +515,7 @@ void Clear() {  // under g_lock
   for (ID3D11Buffer*& b : g_old) Drop(b);
   for (Up* u : {&g_list, &g_cb10, &g_cb11}) Drop(u->buf), *u = Up{};
   for (Objs& o : g_objs) Drop(o.buf);
-  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_marks.clear();
+  g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_marks.clear(), g_kept = g_relAt = 0;
   for (Judged& j : g_judged) j.at = 0, j.fits.clear(), j.fitsView.clear();
   g_haveCam = false, g_main = nullptr, g_listSeen = 0;
 }
@@ -524,12 +528,13 @@ void Begin(uint32_t gen) {
     was[r] = std::exchange(g_buf[r], nullptr);
   }
   const bool live = gen != 0 && g_hooked.load();  // without the hooks no mission event would let go of them
+  const bool light = live && g_lightReq.load(), wasLight = g_light.exchange(light);
   const bool lost = g_live.load() && !g_broken.empty();  // the watch before broke off: a write after that was not seen, and may have been one of these
   std::vector<Objs> objs;
-  if (live && g_live.load() && !lost) objs.swap(g_objs);  // every upload was seen so far: what is known of them stays known
+  if (live && !light && !wasLight && g_live.load() && !lost) objs.swap(g_objs);  // every upload was seen so far: what is known of them stays known
   Clear();
   g_objs.swap(objs);
-  for (int r = 0; r < kRoles; ++r) live ? g_old[r] = was[r] : (Drop(was[r]), nullptr);
+  for (int r = 0; r < kRoles; ++r) live && !light ? g_old[r] = was[r] : (Drop(was[r]), nullptr);
   Keys();
   g_before = c_blocks.exchange(0) + c_tables.exchange(0) + lost;
   c_lists = c_cbs = c_fits = c_fitsNot = c_lowered = c_unknown = c_full = 0;
@@ -589,7 +594,8 @@ size_t MarksNow() {
 }
 // The blocks written to since `from`, each once, as DCS left them: for the list maker (worker). Their contents are shared, not copied. Returns where it is through.
 // In parts: an upload of DCS's waits for the lock, and there are thousands of them. A block written to again behind its part is marked again, further on.
-size_t Marked(size_t from, std::unordered_map<uint32_t, New>& out) {
+// seq: every content with a ver up to it is in `out` or was handed out before (Release).
+size_t Marked(size_t from, std::unordered_map<uint32_t, New>& out, uint64_t* seq = nullptr) {
   constexpr size_t kPart = 128;
   const uint32_t gen = g_gen.load();
   for (size_t i = from;;) {
@@ -597,9 +603,12 @@ size_t Marked(size_t from, std::unordered_map<uint32_t, New>& out) {
     if (!g_live.load() || !g_broken.empty() || g_gen.load() != gen) return from;
     for (const size_t end = (std::min)(i + kPart, g_marks.size()); i < end; ++i) {
       const auto it = g_new.find(g_marks[i]);
-      out[g_marks[i]] = it == g_new.end() ? New{{}, nullptr, false, true, true, 0} : it->second;  // not kept: written to, and nothing known of it
+      out[g_marks[i]] = it == g_new.end() ? New{{}, nullptr, false, true, true, 0, 0} : it->second;  // not kept: written to, and nothing known of it
     }
-    if (i >= g_marks.size()) return i;
+    if (i >= g_marks.size()) {
+      if (seq) *seq = g_newSeq;
+      return i;
+    }
   }
 }
 // The blocks written to since the last call, by the proof's own test (the lever's judge thread, else the worker). One written to meanwhile is judged the next
@@ -609,6 +618,23 @@ Judged* Mine(uint64_t id) {
   for (Judged& j : g_judged)
     if (j.id == id) return &j;
   return nullptr;
+}
+// The lever has the contents of every block written to up to `upTo` of the writes and `seq` (Marked): they go from here. Not while a list in use (a, b; ~0:
+// none) has still to judge one of them. A block written to again since keeps what it has. Of the ones let go only the content is gone: a later write to the
+// entry alone leaves the instances unknown here, and the lever puts them back by their instVer.
+void Release(size_t upTo, uint64_t seq, uint64_t a, uint64_t b) {
+  constexpr size_t kPart = 128;
+  const uint32_t gen = g_gen.load();
+  for (;;) {
+    OwnLock lock;
+    if (!g_live.load() || g_gen.load() != gen || g_adoptReq.load()) return;
+    for (const uint64_t id : {a, b})
+      if (const Judged* const j = id == ~0ull ? nullptr : Mine(id); id != ~0ull && (!j || j->at < upTo)) return;
+    if (upTo > g_marks.size()) return;
+    for (const size_t end = (std::min)(g_relAt + kPart, upTo); g_relAt < end; ++g_relAt)
+      if (const auto it = g_new.find(g_marks[g_relAt]); it != g_new.end() && it->second.w && it->second.ver <= seq) it->second.w.reset(), --g_kept;
+    if (g_relAt >= upTo) return;
+  }
 }
 bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
   struct Todo {
@@ -737,6 +763,11 @@ void OnParse(uint64_t frame, uint32_t x, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3
   g_main = main, g_haveCam = false, g_past.clear();
   if (!g_live.load() || !g_broken.empty()) return c.why = eilist::kTables, use(c);
   g_frame = frame;
+  if (g_light.load(std::memory_order_relaxed)) {
+    Learn(g_cb10, cb[0]), Learn(g_cb11, cb[1]);
+    g_haveCam = g_cb10.ok && g_cb11.ok && eoracle::CamFrom(g_cb10.bytes.data(), g_cb10.bytes.size(), g_cb11.bytes.data(), g_cb11.bytes.size(), g_cam);
+    return c.why = eilist::kTables, use(c);
+  }
   Adopt(kInst, t7), Adopt(kObj, t3), Adopt(kLod, t4), Adopt(kBlk, t8);
   Learn(g_list, t9), Learn(g_cb10, cb[0]), Learn(g_cb11, cb[1]);
   c.gen = g_gen.load(), c.cb10 = &g_cb10.bytes, c.cb11 = &g_cb11.bytes, c.bad = &g_bad;
@@ -755,7 +786,7 @@ inline bool SameCam(const eoracle::Cam& a, const eoracle::Cam& b) {
 // view: set to false when one of its objects could fill a place of the list's view part. bird: the type in b0 of the birds' producer (empty_item_skip.h
 // CsGlobals, as DCS's Apply uploaded it for this very dispatch); null: not known.
 eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l, bool* view = nullptr, const int32_t* bird = nullptr) {
-  if (!g_live.load()) return eilist::kTables;
+  if (!g_live.load() || g_light.load(std::memory_order_relaxed)) return eilist::kTables;
   Lock lock;
   if (!g_live.load() || !g_broken.empty()) return eilist::kTables;
   Adopt(kObj, t3), Adopt(kLod, t4);
@@ -820,7 +851,7 @@ std::vector<int32_t> Open() {
   return v;
 }
 eilist::Why OnSub(ID3D11Buffer* t1, const eilist::List* l) {
-  if (!g_live.load()) return eilist::kTables;
+  if (!g_live.load() || g_light.load(std::memory_order_relaxed)) return eilist::kTables;
   Lock lock;
   if (!g_live.load() || !g_broken.empty()) return eilist::kTables;
   Adopt(kSub, t1);

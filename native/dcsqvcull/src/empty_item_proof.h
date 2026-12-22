@@ -417,6 +417,12 @@ struct Made {
   std::string noView;   // ... and why
   std::vector<uint32_t> newFits;             // along a path: a bit for each block of Path::news that is in the proof
   size_t newIn = 0, newOut = 0, blocks = 0;  // ... how many are, and how many are not known whole; the blocks proven over
+  // Path::explain: the draws of the recordings, those without an instance, those of them the list calls empty at some reach, and what could fill each of the
+  // others within the least reach (the first that applies): an instance of the blocks, an object of the CPU's list, a ground detail, a child of one of them;
+  // other: nothing in this chain, but in another one that draws from the same place.
+  struct {
+    uint32_t drawn = 0, empty = 0, proven = 0, blocks = 0, objects = 0, ground = 0, children = 0, other = 0;
+  } why;
 };
 // The types none of whose levels, nor any of their children's, fills a proven bucket.
 inline std::vector<uint8_t> Harmless(const Tables& t, const std::unordered_set<uint32_t>& proven) {
@@ -550,6 +556,8 @@ struct Path {
   // What DCS wrote into the blocks since the recordings (empty_item_guard.h Marked): it stands in the place of what a recording had, and a block that came
   // since is one of the list's. Of one whose content is not known whole nothing is said: it is no block of the list, and a chain that lists it is DCS's.
   const std::unordered_map<uint32_t, struct NewBlock>* news = nullptr;
+  bool explain = false;  // Made::why
+  const std::map<uint32_t, struct UBlock>* carry = nullptr;  // blocks no recording here has, as earlier ones under the same watch had them: they stand unless DCS wrote to them (news)
   const std::map<uint32_t, uint32_t>* places = nullptr;  // more places (place -> bucket) than the recordings drew: those made while a list was in use have none of its items
 };
 struct NewBlock {
@@ -557,6 +565,7 @@ struct NewBlock {
   std::shared_ptr<const std::vector<uint32_t>> w;
   bool entry = false, entryW = false, instW = false;  // its entry is known; its entry, its instances were written to
   uint64_t ver = 0;                                   // never the same twice
+  uint64_t instVer = 0;                               // of its instances: the pool has them by it, and then w may be empty
 };
 constexpr uint64_t kNewFetch = 1ull << 63;  // Session::pool and built: instances DCS wrote, by their version; a recording's fetches count from 1
 // A recording nothing can be proven from is left out whole: its places, camera, blocks and producers, as if that chain had not been recorded. Sound,
@@ -632,13 +641,20 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     std::unordered_set<uint32_t> bad;
     const Block* ref = nullptr;
     size_t nRef = 0;
+    if (path->carry)
+      for (const auto& e : *path->carry) pick.emplace(e.first, e.second.fetch);
     const auto isNew = [&](uint32_t b) { return path->news && path->news->count(b); };
     for (Chain* c : keep) {
       Tables t;
       const Block* t8 = nullptr;
       size_t n8 = 0;
       if (!s.TabsOf(*c, t, t8, n8)) return c->name + ": the tables cannot be read";
-      if (!ref) ref = t8, nRef = n8;
+      if (!ref) {
+        ref = t8, nRef = n8;
+        if (path->carry)
+          for (const auto& e : *path->carry)
+            if (!isNew(e.first) && (e.first >= n8 || memcmp(&e.second.blk, &t8[e.first], sizeof(Block)))) bad.insert(e.first);
+      }
       for (const auto& e : c->near3) {
         const auto [it, fresh] = pick.emplace(e.first, e.second);
         if (fresh || it->second == e.second || isNew(e.first)) continue;
@@ -661,15 +677,17 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
       std::unordered_set<uint64_t> have;
       for (const auto& e : *path->news) {
         const NewBlock& x = e.second;
-        UBlock nb{e.first, kNewFetch | x.ver, x.blk};
+        UBlock nb{e.first, kNewFetch | x.instVer, x.blk};
+        if (x.instW) have.insert(nb.fetch);  // it may be all there is of them (NewBlock::w), whatever is known of the entry now
         bool ok = true;
         if (!x.entryW) ok = e.first < nRef, nb.blk = ok ? ref[e.first] : Block{};  // the entry stands since the watch began: every recording has it
         else ok = x.entry;
         const size_t words = (std::min)(nb.blk.count, 128u) * size_t{8};
         if (ok && words) {
           if (x.instW) {
-            ok = x.w && x.w->size() >= words;
-            if (ok && !s.pool.count(nb.fetch)) s.pool[nb.fetch] = *x.w;
+            auto p = s.pool.find(nb.fetch);
+            if (p == s.pool.end() && x.w && x.w->size() >= words) p = s.pool.emplace(nb.fetch, *x.w).first;
+            ok = p != s.pool.end() && p->second.size() >= words;
           } else {  // its instances stand: as a recording read them
             const auto it = pick.find(e.first);
             const auto p = it == pick.end() ? s.pool.end() : s.pool.find(it->second);
@@ -691,6 +709,7 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     }
     m.blocks = uni.size();
   }
+  std::vector<std::array<Result, 3>> input;  // Path::explain, by recording: what the blocks, the CPU's objects, the ground details fill within the least tier
   std::map<uint32_t, uint32_t> at;  // place -> bucket
   for (Chain* c : keep) {
     for (const Aux& a : c->aux)
@@ -718,6 +737,13 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
           part.emplace_back();
           FromBlocks(s, *c, t, t8, n8, v, part.back(), &at, path->seg, &uni);
         }
+      if (path->explain) {
+        input.emplace_back();
+        input.back()[0] = part[0], v.move = path->tiers[0], v.ground = false;
+        FromAux(*c, at, t, v, input.back()[1], path->seg);
+        v.ground = true;
+        FromAux(*c, at, t, v, input.back()[2], path->seg);
+      }
       tiered.emplace_back();
       for (size_t i = 0; i < path->tiers.size(); ++i) {
         Result x = part[i], a;
@@ -774,6 +800,23 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
       ok = reach > 0;
     }
     places.push_back({e.first, e.second, ok ? 1u : 0u, reach});
+  }
+  if (path && path->explain) {
+    std::unordered_map<uint32_t, bool> is;
+    for (const eilist::Place& p : places) is[p.place] = p.proven != 0;
+    for (size_t i = 0; i < keep.size(); ++i)
+      for (const Draw& d : keep[i]->draws) {
+        auto& y = m.why;
+        ++y.drawn;
+        if (d.count) continue;
+        ++y.empty;
+        if (is[d.off / 4]) ++y.proven;
+        else if (input[i][0].Possible(d.bucket)) ++y.blocks;
+        else if (input[i][1].Possible(d.bucket)) ++y.objects;
+        else if (input[i][2].Possible(d.bucket)) ++y.ground;
+        else if (tiered[i][0].Possible(d.bucket)) ++y.children;
+        else ++y.other;
+      }
   }
   std::unordered_set<uint32_t> proven;
   for (const eilist::Place& p : places)

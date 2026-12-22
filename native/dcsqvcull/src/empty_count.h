@@ -257,6 +257,8 @@ struct LeverRec {
   eitems::Session s;
   std::unordered_map<uint32_t, eitems::NewBlock> news;  // flight: what DCS wrote into the blocks since (empty_item_guard.h Marked), up to newsAt of the writes
   size_t newsAt = 0;
+  uint64_t newsSeq = 0;                                 // ... and the guard's count of contents then (empty_item_guard.h Release)
+  std::map<uint32_t, eitems::UBlock> carry;             // flight: blocks only the recordings before these had, not written to since (this session's pool has their instances)
   std::map<uint32_t, uint32_t> places;                  // flight: place -> bucket of the recordings before these, made while no list was in use
   std::vector<std::unique_ptr<eitems::Chain>> ch;
   uint64_t written = 0, failed = 0, noLayout = 0;
@@ -381,8 +383,17 @@ std::string LeverRecord(int n) {
   uint32_t watch = static_cast<uint32_t>(t.QuadPart >> 10) | 1u;
   if (watch == eiguard::g_gen.load()) watch += 2;  // another one than the watch that stands
   LeverStarts(watch);
+  eiguard::g_lightReq = false;
   eiguard::g_req.store(g_countWatch, std::memory_order_release);
   return "";
+}
+// The lever rests: the watch goes, and a light one that knows the camera only takes its place. Nothing is recorded, kept or judged.
+void LeverRest() {
+  LeverForget(0);
+  g_countOn = false, g_leverCount = false, g_countWatch = 0, g_wantOn = false, g_want = 0, g_moreReq = false;
+  eiguard::g_lightReq = true;
+  uint32_t gen = eiguard::g_gen.load() + 2;
+  eiguard::g_req.store(gen ? gen : 2, std::memory_order_release);
 }
 // One more of every chain under the watch that stands (flight: a zoom or a producer the recordings do not know, blocks nobody knows whole). The list in use
 // stays. All of it from copies made after this, so a block not written to since is as recorded, whatever was known of it before.

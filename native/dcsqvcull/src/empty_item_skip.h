@@ -72,6 +72,7 @@ constexpr int kTries = 10;  // a call of a judged pass whose chain the list may 
 // still costs 16 x 2 steps (2 s at 60 frames/s), beside the others.
 constexpr int kUnsettled = 16;
 constexpr double kControlSec = 15, kCheckSec = 45;  // a check that takes longer ends the start: the second look comes 70 s after the key
+constexpr double kGentleSec = 10;  // of the lever's first check: so long it reads back as little a frame as the later ones
 inline bool BlockOn(int b) { return b >= kNoise && ((b - kNoise) % 4 == 0 || (b - kNoise) % 4 == 3); }
 
 enum Phase : int { kOff, kCheck, kWaitBlocks, kBlocksRun, kWaitCheck, kCheck2, kDrain, kDone,  // kDrain: the last copies are read
@@ -280,6 +281,7 @@ std::vector<uint32_t> g_typeAt;  // by place / kStep: the type DCS's table had t
 bool g_leverRt = false;          // render thread's copy of the mode: the lever, not the measurement
 double g_chainD = 0;             // render thread: how far the chain's camera is from the path of the list camera that holds for it (a place is left out only up to its reach)
 // May DCS's call for this item be left out? All reads; nothing is done yet.
+uint64_t g_placeWhy[3] = {};  // render thread, kPlace: not in the list, in it but not proven, farther than it is proven for
 Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const uint8_t* item, const void* ctx, Walk& w, Found& f) {
   if (Rd<const void*>(mat, 0) != g_env.vtInst) return kShader;
   if (ctx != p.ctx || Rd<const uint8_t*>(ctx, 0x370) != p.rc) return kNumber;
@@ -293,7 +295,7 @@ Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const u
     if (!(p.loaded[type >> 5] >> (type & 31) & 1)) continue;  // DCS does not draw this level
     const uint32_t place = Rd<uint32_t>(e, 12);
     if (!l.ProvenAt(place, g_chainD)) {
-      if (!Hidden(l, p.args, place)) return kPlace;
+      if (!Hidden(l, p.args, place)) return ++g_placeWhy[l.Bucket(place) == ~0u ? 0 : !l.Proven(place) ? 1 : 2], kPlace;
       f.view = true;
     }
     uint32_t& was = g_typeAt[place / eilist::List::kStep];
@@ -392,6 +394,12 @@ struct Split {
 Split g_split;
 constexpr uint64_t kSplitFrames = 32, kSplitSettle = 2;
 std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0}, c_chainsBlock{0}, c_chainsZoom{0}, c_chainsOther{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
+// The same of a new list that is checked beside the one in use, in the frames its chains are asked in; and whether the last one was compared in no call (Promote).
+std::atomic<uint64_t> c_sideFrames{0}, c_sideBlock{0}, c_sideZoom{0}, c_sideOther{0};
+std::atomic<int> g_sideDone{0};       // 1: it took the place of the one in use, 2: it was compared in no call
+std::atomic<double> g_checkTook{0};   // seconds the last check beside a list took
+// What the lever brings and costs, for its account (empty_item_lever.h Pays): frames, items left out, ticks of the watch, ticks of the checks, checks ended.
+std::atomic<uint64_t> c_payFrames{0}, c_payLeft{0}, c_payWatch{0}, c_payCheck{0}, c_payLists{0};
 inline unsigned long long U(uint64_t x) { return x; }
 uint64_t g_noBlocks = 0;                    // render thread, of the lever's log window: chains without blocks (empty_live.h), DCS's
 constexpr int kMisses = 5;
@@ -1159,11 +1167,17 @@ void Settle(Wait& w) {
     at.tries = 0;
   }
 }
+// Bytes of images read back a frame. No list in use: that one is waited for, but no faster than the later ones as long as there is time (two strips a frame made
+// 100 to 164 frames of a first check dearer than 0.5 ms: rounds 20261222-1436 and -1504).
+uint32_t StripNow() {
+  const bool gentle = g_running || (g_leverRt && static_cast<double>(__rdtsc() - g_checkT0) < kGentleSec * g_tscUs * 1e6);
+  return gentle ? eiimg::kStripBytes : 2 * eiimg::kStripBytes;
+}
 // Each frame: the answers that have come.
 void PumpImages(uint64_t frame) {
   if (g_waits.empty() && eiimg::g_jobs.empty()) return void(eiimg::g_madeNow = 0);
   const Paid paid;
-  eiimg::Pump(g_ctx, frame, g_running ? eiimg::kStripBytes : 2 * eiimg::kStripBytes);  // no list in use: that one is waited for
+  eiimg::Pump(g_ctx, frame, StripNow());
   for (size_t i = 0; i < g_waits.size();) {
     if (g_waits[i]->job && !g_waits[i]->job->done) {
       ++i;
@@ -1220,10 +1234,13 @@ Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site
     return kNotMade;
   }
   // 0: as it was before the call; the measurement's stays so, the lever's then takes DCS's image. 1: with items left out. 2: DCS's. 3: DCS's once more.
-  if (!TakeCopies(c, tg, 0, sync ? 3 : 2, sync)) {
+  // Not in a frame that made textures (33 MB for a cascade): that is a cost of its own, and the next frame finds them there. At most 16 frames in a row.
+  static int put = 0;
+  if (!TakeCopies(c, tg, 0, sync ? 3 : 2, sync) || (!sync && eiimg::g_madeNow && ++put <= 16)) {
     free();
     return kNoCopies;
   }
+  put = 0;
   const unsigned long long depthId = deep ? static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(tg[0].res)) : 0;  // which view or cascade this call fills
   const UINT depthSub = deep ? tg[0].sub : 0;
   auto keep = [&](int image) {
@@ -1379,6 +1396,8 @@ bool NotJudged(Site& at, Made made) {
 }
 void SayCost(const char* how) {
   Cost& k = g_cost;
+  if (g_cand.load()) g_checkTook = static_cast<double>(__rdtsc() - g_checkT0) / (g_tscUs * 1e6);
+  c_payCheck.fetch_add(k.ticks, std::memory_order_relaxed), c_payLists.fetch_add(1, std::memory_order_relaxed);
   const eilist::List* const l = g_cand.load() ? g_cand.load() : g_list.load();
   const double ms = g_tscUs * 1000;
   Say("check cost list=%llu %s beside_a_list=%d frames=%llu calls_made=%llu render_ms=%.2f worst_frame_ms=%.3f worst_call=%d frames_over_half_ms=%llu read_back_mb=%.0f waited_frames=%.1f most=%llu not_waited_for=%llu textures_made=%llu pool_mb=%.0f",
@@ -1423,6 +1442,7 @@ void Promote() {
   if (!l) return;
   bool any = false;
   for (int i = 0; i < g_nSites; ++i) any = any || g_site[i].next;
+  g_sideDone = any ? 1 : 2;
   if (!any) return Say("list %llu was compared in no call: list %llu stays", U(l->id), U(g_adopted.load())), Retire(l);
   SayRun(), g_leverT0 = __rdtsc();
   Retire(g_list.exchange(l));
@@ -1578,14 +1598,16 @@ void SayRun() {
     for (int i = 0; i < kMisses; ++i)
       if (g_missed[i]) miss += std::string(miss.empty() ? "" : ", ") + kMissNames[i] + "=" + std::to_string(g_missed[i]);
     using namespace eiguard;
-    Say("own frames=%llu watch_ms=%.4f writes_seen=%.0f chains_without_blocks=%.2f blocks written=%llu fit=%llu places_given_back_for=%llu not=%llu not_whole=%llu no_room=%llu missed: %s", U(a.frames), a.watch / (g_tscUs * 1000) / static_cast<double>(a.frames), a.passes / static_cast<double>(a.frames),
-        g_noBlocks / static_cast<double>(a.frames), U(c_blocks.load()), U(c_fits.load()), U(c_lowered.load()), U(c_fitsNot.load()), U(c_unknown.load()), U(c_full.load()), miss.empty() ? "-" : miss.c_str());
+    Say("own frames=%llu watch_ms=%.4f writes_seen=%.0f chains_without_blocks=%.2f blocks written=%llu fit=%llu places_given_back_for=%llu not=%llu not_whole=%llu no_room=%llu not_listed=%.1f not_proven=%.1f too_far=%.1f missed: %s", U(a.frames), a.watch / (g_tscUs * 1000) / static_cast<double>(a.frames), a.passes / static_cast<double>(a.frames),
+        g_noBlocks / static_cast<double>(a.frames), U(c_blocks.load()), U(c_fits.load()), U(c_lowered.load()), U(c_fitsNot.load()), U(c_unknown.load()), U(c_full.load()), g_placeWhy[0] / static_cast<double>(a.frames), g_placeWhy[1] / static_cast<double>(a.frames), g_placeWhy[2] / static_cast<double>(a.frames), miss.empty() ? "-" : miss.c_str());
   }
   if (const Split& s = g_split; s.frames[0] && s.frames[1]) {
     const double ms = g_tscUs * 1000, on = s.loop[1] / ms / static_cast<double>(s.frames[1]), off = s.loop[0] / ms / static_cast<double>(s.frames[0]), own = a.frames ? a.watch / ms / static_cast<double>(a.frames) : 0;
     Say("split frames=%llu/%llu loop_ms on=%.4f dcs=%.4f saved=%.4f watch_ms=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, off - on, own, off - on - own, s.left[1] / static_cast<double>(s.frames[1]),
         s.left[0] / static_cast<double>(s.frames[0]));
   }
+  c_payFrames.fetch_add(a.frames, std::memory_order_relaxed), c_payLeft.fetch_add(a.skipped, std::memory_order_relaxed), c_payWatch.fetch_add(a.watch, std::memory_order_relaxed);
+  std::fill(std::begin(g_placeWhy), std::end(g_placeWhy), uint64_t{0});
   g_split = Split{};
   g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   if (g_birds) Say("birds producers=%llu type_not_known=%llu chains_kept=%llu", U(g_birds), U(g_birdsBlind), U(g_birdsKept));
@@ -1608,6 +1630,7 @@ void CheckFrame(int ph, uint64_t fc, uint64_t now, bool all) {
   }
   // Not while enough calls wait for their images, nor when there is none to ask for (an answer may ask for one again).
   g_checkThis = g_ords && fc >= g_checkFrame && g_waits.size() < (g_running ? 1 : kWaitsMost) && (g_waits.empty() || std::any_of(g_site, g_site + g_nSites, [](const Site& s) { return Open(s); }));
+  if (g_checkThis && g_cand.load()) c_sideFrames.fetch_add(1, std::memory_order_relaxed);
 }
 void NewFrame(uint64_t fc) {
   const uint64_t now = __rdtsc();
@@ -1619,7 +1642,7 @@ void NewFrame(uint64_t fc) {
     g_acc.watch += static_cast<uint64_t>(static_cast<double>(g_acc.skipped - g_acc.charged) * kApplyUs * g_tscUs), g_acc.charged = g_acc.skipped;
     g_acc.passes += seen, ++g_acc.frames, g_acc.t1 = now;
   }
-  if (g_frame != ~0ull && g_running && g_acc.t0) g_acc.watch += g_watchTicks.exchange(0) + static_cast<uint64_t>(static_cast<double>(seen) * kPassUs * g_tscUs);
+  if (g_frame != ~0ull && g_running && g_acc.t0) g_acc.passes += seen, g_acc.watch += g_watchTicks.exchange(0) + static_cast<uint64_t>(static_cast<double>(seen) * kPassUs * g_tscUs);
   g_watchTicks = 0, g_watch = false;
   const uint64_t last = g_frame;
   const bool all = g_checkThis && g_ord && g_waits.empty() && !g_call && std::all_of(g_site, g_site + g_nSites, [&](const Site& s) { return !Open(s) || last - s.frame > kAbsent; });
@@ -1696,7 +1719,7 @@ void Refused(eilist::Why why) {  // of the list in hand
   InHook in;
   if (!Live()) return;
   g_chainOk = false, g_whyNot = eilist::kWhyNames[why], ++g_chainSerial;
-  if (g_onSide) return;
+  if (g_onSide) return why == eilist::kProducer ? void(c_sideOther.fetch_add(1, std::memory_order_relaxed)) : void();
   if (g_acc.chains[eilist::kOk]) --g_acc.chains[eilist::kOk];
   ++g_acc.chains[why];
   if (why == eilist::kProducer && g_running) c_chainsOther.fetch_add(1, std::memory_order_relaxed);
@@ -1797,7 +1820,11 @@ void ChainFor(const eilist::List& l, const eiguard::Chain& from, int layout) {  
   }
   g_chainOk = why == eilist::kOk, g_whyNot = eilist::kWhyNames[why];
   if (g_chainOk) ViewStarts(l, from, own, cam);
-  if (g_onSide) return;
+  if (g_onSide) {
+    if (why == eilist::kZoom) c_sideZoom.fetch_add(1, std::memory_order_relaxed);
+    if (why == eilist::kBlock || why == eilist::kWritten) c_sideBlock.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
   ++g_acc.chains[why];
   if (!g_running) return;  // the worker's question whether the camera has left the list's cells
   c_chainsAll.fetch_add(1, std::memory_order_relaxed);
@@ -2018,6 +2045,11 @@ void NoteMission() {
   if (g_phase.load() != kOff) Kill("a mission event");
 }
 void Quiesce() { g_dead = true, g_phase = kOff, g_watch = false, eiguard::g_hooked = false, eiguard::g_live = false; }  // DCS is closing: the hooks only pass on
+// Before a mission is loaded DCS has no terrain module: nothing is missing, it is not there yet (round 20261222-1504: "not started", and no try for 60 s).
+const char* const kNotThere = "DCS's terrain is not loaded yet";
+bool ModulesThere() { return GetModuleHandleW(L"edterrainGraphics41.dll") && GetModuleHandleW(L"metaShader.dll") && GetModuleHandleW(L"dx11backend.dll"); }
+bool (*g_terrainThere)() = &ModulesThere;  // the tests put their own in
+inline bool TerrainThere() { return g_terrainThere(); }
 std::string Classes() {
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   if (!etg || !trec::InitEnv(g_env) || !g_env.texOk) return "DCS's classes are not where this build knows them";
@@ -2096,6 +2128,7 @@ void ResetState() {  // no hook is in
   g_plans.clear();
   g_ordsMost = g_starts = 0;
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
+  std::fill(std::begin(g_placeWhy), std::end(g_placeWhy), uint64_t{0});
   g_split = Split{};
   g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   g_cs = CsGlobals{}, g_birds = g_birdsBlind = g_birdsKept = 0;
@@ -2104,6 +2137,8 @@ void ResetState() {  // no hook is in
   g_viewWanted = false, g_viewAsked = g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;
   g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
   g_watchTicks = 0;
+  c_sideFrames = c_sideBlock = c_sideZoom = c_sideOther = 0, g_sideDone = 0, g_checkTook = 0;
+  c_payFrames = c_payLeft = c_payWatch = c_payCheck = c_payLists = 0;
 }
 bool Stop(int waitMs) {  // false: a call is still inside; asked again at the next tick
   g_phase = kOff, g_watch = false;
@@ -2167,6 +2202,7 @@ void Ask(bool on, bool lever = false) {
 std::string StartLever(double tscHz) {
   if (g_dead.load()) return "it was ended in this session";
   if (g_in) return "the measurement EmptyItemsSkip runs";
+  if (!TerrainThere()) return kNotThere;
   if (thold::Wanted()) return "TerrainHold is on";
   if (tscHz <= 0) return "no TSC rate";
   if (std::string why = Classes(); !why.empty()) return why;

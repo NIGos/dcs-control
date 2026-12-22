@@ -218,7 +218,7 @@ void Beside() {
   whole = Second(234);
   g_how = kFails;
   RunCheck();
-  good = g_list.load() && g_list.load()->id == 234 && !g_cand.load() && Say1("list 235 was compared in no call: list 234 stays");
+  good = g_list.load() && g_list.load()->id == 234 && !g_cand.load() && g_sideDone.exchange(0) == 2 && Say1("list 235 was compared in no call: list 234 stays");
   g_how = kReal, Use(), Frame();
   Say(good && Frame() == whole && !g_dead.load(), "empty items check: a new list that was compared in no call does not take over");
   // a chain the new one does not hold for says nothing of the one before, and the other way round
