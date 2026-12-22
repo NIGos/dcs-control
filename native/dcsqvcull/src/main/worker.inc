@@ -145,8 +145,8 @@ void TickEngineParts() {
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
   vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass,
               g_cfg.submitThread != 0);
-  // r10 vbpin gate: N4 judges with the pinned cost set while every billboard VB is pinned (perf_mon.h TreesByLimitTick).
-  perfmon::g_treesPinned.store(vbpin::CoversNow(), std::memory_order_relaxed);
+  // r10 vbpin gate: N4 judges with the pinned cost set while the billboard VBs are pinned, all but 1 in 100 (perf_mon.h TreesByLimitTick).
+  perfmon::g_treesPinned.store(vbpin::CoversLimitNow(), std::memory_order_relaxed);
   perfmon::g_treesMissing = vbpin::MissingNow();  // for the waiting line (this thread reads it too: perfmon::Tick)
   const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) || pinBypass ? 0 : vbCfg;
   bbpk::g_shippedOnly.store(g_cfg.billboardPackShippedOnly != 0, std::memory_order_relaxed);  // dev: read when a scan starts

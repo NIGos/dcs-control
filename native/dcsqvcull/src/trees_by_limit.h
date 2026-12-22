@@ -62,7 +62,7 @@
 // Flown as GO on 2026-12-14 (2.9.33, vg_cpu 20261214-1434, vg_dlss and vg_fg 20261214-1544) with the margin at 0.5 ms, so
 // that is the default again. Mode 3 (what the app writes) is mode 1 only while the pin covers every billboard VB: the
 // unpinned cost set has no gain verdict, and a VB that missed its fast address (start-up race, a run of slow slots) leaves
-// the trees on as without the rule. The "waiting" line says how many are missing and why (WaitingLine), again whenever the
+// the trees on as without the rule; since 2026-12-22 up to 1 in 100 may miss it (vb_pin.h CoversForLimit). The "waiting" line says how many are missing and why (WaitingLine), again whenever the
 // count changes.
 // Included from main.cpp after gov.h (pure: the offline tests drive it with synthetic seconds).
 #pragma once

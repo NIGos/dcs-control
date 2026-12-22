@@ -101,6 +101,14 @@ inline int ClassOfVa(uint64_t va, UINT bytes) {
 inline bool Covers(int mode, bool installed, bool gap, bool disabled, uint64_t missed, uint64_t pinned, int pending, bool was) {
   return mode == 1 && installed && !gap && !disabled && missed == 0 && pinned > 0 && (pending == 0 || was);
 }
+// The same for TreesByLimit=3, which weighs milliseconds and not addresses: up to 1 in 100 checked VBs may be slow. One of
+// 499 held the rule back for a whole flight (2026-12-22): its count never goes down again in a session.
+// The image is the same either way; a slow VB costs GPU time while the trees are stock.
+constexpr uint64_t kSlowOneIn = 100;
+inline bool FewSlow(uint64_t missed, uint64_t pinned) { return missed * kSlowOneIn <= missed + pinned; }
+inline bool CoversForLimit(int mode, bool installed, bool gap, bool disabled, uint64_t missed, uint64_t pinned, int pending, bool was) {
+  return Covers(mode, installed, gap, disabled, FewSlow(missed, pinned) ? 0 : missed, pinned, pending, was);
+}
 // Whether the worker gives the spread stride 0 although its key is on: covered, and nothing else rides on its hook
 // (BillboardPack needs the spread's arm: with packing configured nothing changes).
 inline bool SpreadBypass(bool covers, int spreadKey, int packKey) {
@@ -345,8 +353,8 @@ struct Prepared {
 };
 Prepared g_prepared;  // written before g_prepares
 
-// Every billboard VB so far noted and none slow: the pin can still cover this session (both are for the session).
-inline bool CanStillCover() { return !g_gap.load() && c_slow.load() + c_failed.load() == 0; }
+// Every billboard VB so far noted and at most a few slow: the pin can still be worth its places (both are for the session).
+inline bool CanStillCover() { return !g_gap.load() && FewSlow(c_slow.load() + c_failed.load(), c_fast.load()); }
 inline uint64_t UsedPlaces() {
   const uint64_t then = g_usedAtPrepare.load();  // first: a preparation meanwhile must not make it negative
   return c_seen.load() + c_others.load() - then;
@@ -626,7 +634,7 @@ inline Totals Diff(Totals a, const Totals& b) {  // a - b (pending and parked ar
 struct WorkerState {
   int lastKey = 0;
   bool heldLogged = false, gapLogged = false, offLogged = false, lastBypass = false, drawLogged = false;
-  std::atomic<bool> covered{false};  // at the last Tick
+  std::atomic<bool> covered{false}, coveredLimit{false};  // at the last Tick
   uint32_t preparesLogged = 0, movedLogged = 0;
   DWORD workTidLogged = 0;
   uint64_t actSeen = 0, actOthers = 0, actChecked = 0;  // at the last activity line
@@ -655,6 +663,10 @@ inline treelim::Missing MissingNow() {
 inline bool CoversNow() {
   const int waiting = PendingNow();  // before the counts: a VB leaves it only after it was counted
   return Covers(g_mode.load(), g_installed.load(), g_gap.load(), g_disabled.load(), Missed(), c_fast.load(), waiting, g_w.covered);
+}
+inline bool CoversLimitNow() {
+  const int waiting = PendingNow();
+  return CoversForLimit(g_mode.load(), g_installed.load(), g_gap.load(), g_disabled.load(), Missed(), c_fast.load(), waiting, g_w.coveredLimit);
 }
 
 // main/exports.inc OnMissionEvent (the loader's thread): 2 = a mission load begins.
@@ -841,7 +853,7 @@ void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
     Log("vb pin: spread per-draw hook %s", bypass ? "out: every billboard VB is pinned (DCS's binding, fast address)"
                                                   : "back in: not every billboard VB is pinned");
   }
-  g_w.covered = CoversNow();
+  g_w.covered = CoversNow(), g_w.coveredLimit = CoversLimitNow();
   // the activity line: every second with creates or checks (a crash loses at most the last second)
   const uint64_t seen = c_seen.load(), others = c_others.load(), checked = c_fast.load() + Missed();
   if (seen != g_w.actSeen || checked != g_w.actChecked) {
