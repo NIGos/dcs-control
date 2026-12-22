@@ -38,7 +38,7 @@ public static partial class BoostPlanner
 {
     /// <summary>Describes what CPU Boost would do; never changes processes.</summary>
     public static BoostPlan Describe(VrProfile profile, string? dcsLogPath = null) =>
-        Compose(profile, CpuTopology.Detect(dcsLogPath), CaptureProcesses(), FreeVram.DedicatedVideoMemory(), new WindowsDisplayModes());
+        Compose(profile, CpuTopology.Detect(dcsLogPath), CaptureProcesses(), VramCensusReader.PerProcess(), new WindowsDisplayModes());
 }
 
 /// <summary>A plan for the CPU Boost page. <paramref name="ReadAt"/>: while DCS runs, when its running programs and video
@@ -50,7 +50,7 @@ public sealed record BoostPlanReading(BoostPlan Plan, bool DcsRunning, DateTimeO
 /// started found (or nothing, when the app opened during the flight). Everything else is read as before.</summary>
 public sealed class BoostPlanReader(Func<BoostSnapshot> capture, Func<IReadOnlyDictionary<int, long>?> videoMemory, Func<IDisplayModes?> displays, Func<DateTimeOffset> now)
 {
-    public BoostPlanReader() : this(() => BoostPlanner.CaptureProcesses(), FreeVram.DedicatedVideoMemory, () => new WindowsDisplayModes(), () => DateTimeOffset.Now) { }
+    public BoostPlanReader() : this(() => BoostPlanner.CaptureProcesses(), VramCensusReader.PerProcess, () => new WindowsDisplayModes(), () => DateTimeOffset.Now) { }
     private readonly Lock _lock = new();
     private (BoostSnapshot Processes, IReadOnlyDictionary<int, long>? VideoMemory, DateTimeOffset At)? _beforeFlight;
 
