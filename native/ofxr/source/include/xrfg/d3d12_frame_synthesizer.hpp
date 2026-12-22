@@ -877,6 +877,29 @@ inline constexpr std::uint32_t kNvidiaVendorId = 0x10DEU;
     return release_state == D3D12_RESOURCE_STATE_COMMON && vendor_id != 0U && vendor_id != kNvidiaVendorId;
 }
 
+// DCS Control (0267): how often a prime runs the FidelityFX flow. The engine
+// gives no flow for its first six frames, and its scene-change history holds
+// a few frames: six runs of the same frame pass both. Needed for a new
+// context and after a break (captures it never saw, a cleared continuity, a
+// pause), not while captures follow each other, as at 1X, where every frame
+// is a prime: there one run leaves the frame as the next pair's previous one.
+struct FidelityFxSeed {
+    static constexpr std::uint32_t kRuns = 6;
+    static constexpr std::int64_t kPauseNs = 250'000'000;
+    std::uint64_t serial{}; // the last capture whose flow ran, 0 none
+    std::int64_t at_ns{};
+    [[nodiscard]] constexpr std::uint32_t runs(std::uint64_t capture, std::int64_t now_ns) const noexcept {
+        // The next capture, or the same one again.
+        return serial != 0U && (capture == serial || capture == serial + 1U) && now_ns - at_ns <= kPauseNs
+            ? 1U : kRuns;
+    }
+    constexpr void ran(std::uint64_t capture, std::int64_t now_ns) noexcept {
+        serial = capture;
+        at_ns = now_ns;
+    }
+    constexpr void broken() noexcept { serial = 0; }
+};
+
 // DCS Control (0057): 0038's D3D12OpticalFlowChain (`[ofxr]
 // parallel_eye_synthesis=2`, the eyes' optical-flow jobs in one order) is
 // gone with that level.
@@ -982,7 +1005,11 @@ public:
 
     // Relinquishes the retained rolling source against its last GPU-use fence.
     // This is nonblocking and is required before history invalidation.
-    [[nodiscard]] HRESULT retire_previous() noexcept;
+    // DCS Control (0267): `continuity_broken`: the frames to come do not
+    // follow the ones before (FidelityFxSeed).
+    [[nodiscard]] HRESULT retire_previous(bool continuity_broken = false) noexcept;
+    // DCS Control (0267): FidelityFX flow runs recorded so far (tests).
+    [[nodiscard]] std::uint64_t fidelityfx_runs() const noexcept;
     // DCS Control (0042): a fence and value that complete every GPU read of
     // the history this synthesizer has submitted (a held-back current copy
     // is submitted first, so the value is sure to be signalled). Nonblocking.

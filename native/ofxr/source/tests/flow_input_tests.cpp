@@ -497,6 +497,50 @@ void test_synthetic_draw_states() {
     std::cout << "synthetic images in COMMON: drawn into without a state error\n";
 }
 
+// DCS Control (0267): FidelityFxSeed, and the runs a prime records with it.
+void test_fidelityfx_seed() {
+    using Seed = xrfg::FidelityFxSeed;
+    constexpr std::int64_t kMs = 1'000'000;
+    Seed seed;
+    require(seed.runs(1, 0) == 6U, "seed: a new context takes six");
+    seed.ran(1, 0);
+    require(seed.runs(2, 28 * kMs) == 1U, "seed: the next capture takes one");
+    require(seed.runs(1, 28 * kMs) == 1U, "seed: the same capture again takes one");
+    require(seed.runs(3, 28 * kMs) == 6U && seed.runs(0, 28 * kMs) == 6U, "seed: a capture it never saw is a break");
+    require(seed.runs(2, 1'000 * kMs) == 6U, "seed: a pause is a break");
+    seed.broken();
+    require(seed.runs(2, 28 * kMs) == 6U && seed.runs(1, 28 * kMs) == 6U, "seed: a cleared continuity is a break");
+
+    FidelityFxRun run(D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const auto runs = [&] { return run.synthesizer.fidelityfx_runs(); };
+    // The GPU's (WARP's) own time between two frames is no pause here: the
+    // count is taken again if one of them took too long.
+    std::uint64_t ten = 0;
+    for (int attempt = 0; attempt < 5 && ten != 15U; ++attempt) {
+        require_hresult(run.synthesizer.retire_previous(true), "seed: break");
+        const std::uint64_t before = runs();
+        for (int i = 0; i < 10; ++i) run.prime();
+        ten = runs() - before;
+    }
+    require(ten == 15U, "seed: ten primes in a row ran the flow " + std::to_string(ten) + " times, not 15");
+    require_hresult(run.synthesizer.retire_previous(true), "seed: break");
+    std::uint64_t before = runs();
+    run.prime();
+    require(runs() - before == 6U, "seed: six after a break");
+    // A pair's own run counts as seen, a repeated capture runs none.
+    before = runs();
+    run.pair();
+    run.pair(true);
+    require(runs() - before == 1U, "seed: a pair runs the flow once");
+    // A capture the engine never got.
+    run.capture();
+    before = runs();
+    run.prime();
+    require(runs() - before == 6U, "seed: six after a missed capture");
+    require_hresult(run.synthesizer.wait_for_idle(), "seed: idle");
+    std::cout << "FidelityFX seed: ten primes in a row run the flow 15 times, six again after a break\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -506,6 +550,7 @@ int main(int argc, char** argv) {
         test_flow_input_fill(fixture);
         test_flow_input_srgb(fixture); // DCS Control (0261)
         test_synthetic_draw_states(); // DCS Control (0266)
+        test_fidelityfx_seed(); // DCS Control (0267)
         std::cout << "D3D12 flow input tests passed\n";
         return 0;
     } catch (const std::exception& error) {

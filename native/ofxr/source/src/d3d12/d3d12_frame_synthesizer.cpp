@@ -368,6 +368,12 @@ constexpr D3D12_RESOURCE_STATES kShaderReadState =
            expected_luid.LowPart == actual_luid.LowPart;
 }
 
+// DCS Control (0267): FidelityFxSeed's clock.
+[[nodiscard]] std::int64_t steady_now_ns() noexcept {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 // DCS Control (0266): the vendor of the device's adapter, 0 when it cannot be
 // told.
 [[nodiscard]] UINT adapter_vendor(ID3D12Device* device) noexcept {
@@ -2816,6 +2822,10 @@ struct D3D12FrameSynthesizer::Impl {
     bool completion_unknown{};
     bool ffx_context_created{};
     bool flow_output_consumed{};
+    // DCS Control (0267): what the FidelityFX context has seen; the runs
+    // recorded, for the tests.
+    FidelityFxSeed fidelityfx_seed;
+    std::uint64_t fidelityfx_runs{};
     bool nvidia_gpu_timing_enabled{};
 
     // DCS VR Control (0010): the smooth cursor (smooth_cursor.hlsl). The
@@ -10248,7 +10258,9 @@ struct D3D12FrameSynthesizer::Impl {
         // FidelityFX suppresses optical flow through frame index five. Seed
         // its temporal history with the prime frame so the first real A/B pair
         // reaches the first usable B dispatch without presenting warm-up flow.
-        for (UINT seed_index = 0; seed_index < 6U; ++seed_index) {
+        // DCS Control (0267): once per context and after a break; else one run.
+        const std::uint32_t runs = fidelityfx_seed.runs(source.ticket.serial, steady_now_ns());
+        for (std::uint32_t seed_index = 0; seed_index < runs; ++seed_index) {
             const HRESULT seed_result = dispatch_fidelityfx(
                 slot.command_list.Get(),
                 FFX_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -10314,6 +10326,7 @@ struct D3D12FrameSynthesizer::Impl {
         dispatch.backbufferTransferFunction =
             FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
         dispatch.minMaxLuminance = {0.0F, 1.0F};
+        ++fidelityfx_runs; // DCS Control (0267)
         return ffx_result(ffxOpticalflowContextDispatch(
             &ffx_context,
             &dispatch));
@@ -11874,6 +11887,9 @@ struct D3D12FrameSynthesizer::Impl {
             }
             return result;
         }
+        if (backend == D3D12OpticalFlowBackend::fidelity_fx) {
+            fidelityfx_seed.ran(current.serial, steady_now_ns()); // DCS Control (0267)
+        }
         next.last_use_fence_value = fence_value;
         previous = std::move(next);
         // DCS Control (0031): this capture's mask, for the pair that follows.
@@ -12281,6 +12297,9 @@ struct D3D12FrameSynthesizer::Impl {
             return result;
         }
         if (used_game_motion) report_dlss_motion_vector_use();
+        if (backend == D3D12OpticalFlowBackend::fidelity_fx && !used_game_motion) {
+            fidelityfx_seed.ran(current.serial, steady_now_ns()); // DCS Control (0267)
+        }
 
         next.last_use_fence_value = fence_value;
         result = history->retire_consumer(
@@ -12334,7 +12353,8 @@ struct D3D12FrameSynthesizer::Impl {
         return S_OK;
     }
 
-    [[nodiscard]] HRESULT retire_previous() noexcept {
+    [[nodiscard]] HRESULT retire_previous(bool continuity_broken = false) noexcept {
+        if (continuity_broken) fidelityfx_seed.broken(); // DCS Control (0267)
         if (completion_unknown || untracked_source.active()) {
             synthesis_enabled = false;
             return HRESULT_FROM_WIN32(ERROR_IO_INCOMPLETE);
@@ -12694,10 +12714,20 @@ HRESULT D3D12FrameSynthesizer::flush_current_copy(
     }
 }
 
-HRESULT D3D12FrameSynthesizer::retire_previous() noexcept {
+// DCS Control (0267)
+std::uint64_t D3D12FrameSynthesizer::fidelityfx_runs() const noexcept {
     try {
         std::scoped_lock lock(mutex_);
-        return impl_ == nullptr ? S_OK : impl_->retire_previous();
+        return impl_ == nullptr ? 0U : impl_->fidelityfx_runs;
+    } catch (...) {
+        return 0;
+    }
+}
+
+HRESULT D3D12FrameSynthesizer::retire_previous(bool continuity_broken) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ == nullptr ? S_OK : impl_->retire_previous(continuity_broken);
     } catch (...) {
         return E_FAIL;
     }

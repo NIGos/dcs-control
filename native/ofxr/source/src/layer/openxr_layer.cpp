@@ -20472,7 +20472,7 @@ void clear_generation_continuity(
                 continue;
             }
             std::scoped_lock gpu_lock(state->gpu_mutex);
-            static_cast<void>(generation->synthesizer->retire_previous());
+            static_cast<void>(generation->synthesizer->retire_previous(true)); // DCS Control (0267)
         }
     } catch (...) {
     }
