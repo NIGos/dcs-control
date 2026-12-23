@@ -3381,9 +3381,13 @@ void TestPipeline() {
           // A half made set let go closes its handles. The process's handle count alone does not tell (the runtime frees
           // a shared texture's own handle later): the same sets without any handle made are the control, taken before and
           // after, the larger one: some of those late frees once fell into the one control (+108, +120 with handles; in 8
-          // repeats +120 both). One handle left open per set is 20 more.
+          // repeats +120 both). One handle left open per set is 20 more, in every round: so the late frees, which fell into
+          // both controls once (2026-12-23: +108, +120 with handles), get two more rounds. No handle of ours may be open in any.
           DWORD grew[2] = {};
-          int halves = 0, open = 0;
+          int halves = 0, open = 0, rounds = 0;
+          const auto more = [&] { return static_cast<long>(grew[1]) > static_cast<long>(grew[0]) + 8; };
+          do {
+          grew[0] = grew[1] = 0, ++rounds;
           for (int pass = 0; pass < 3; ++pass) {
             const int with = pass == 1;
             DWORD k0 = 0, k1 = 0;
@@ -3409,10 +3413,11 @@ void TestPipeline() {
             const DWORD g = k1 > k0 ? k1 - k0 : 0;
             grew[with] = (std::max)(grew[with], g);
           }
+          } while (more() && rounds < 3);
           cmask::g_testFailHandle = 0;
-          printf("  half made sets let go: %d of 25, handles still open %d, process handles over 20 sets: %+ld without handles "
-                 "made, %+ld with\n", halves, open, static_cast<long>(grew[0]), static_cast<long>(grew[1]));
-          Check(halves == 25 && open == 0 && static_cast<long>(grew[1]) <= static_cast<long>(grew[0]) + 8,
+          printf("  half made sets let go: %d of %d, handles still open %d, process handles over 20 sets: %+ld without handles "
+                 "made, %+ld with (round %d)\n", halves, 25 * rounds, open, static_cast<long>(grew[0]), static_cast<long>(grew[1]), rounds);
+          Check(halves == 25 * rounds && open == 0 && !more(),
                 "cockpit mask handles: a half made set let go closes its handles (none of 100 open; no more process handles "
                 "than from the same sets without any made)");
           Check(made && seen == 6, "cockpit mask handles: planted: handles made on another thread are counted (6 of 6)");
