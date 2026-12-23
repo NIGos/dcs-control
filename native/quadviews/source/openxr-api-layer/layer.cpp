@@ -868,6 +868,7 @@ namespace openxr_api_layer {
                     m_projectionPS.Reset();
                     m_sharpeningCSConstants.Reset();
                     m_sharpeningCS.Reset();
+                    m_dcsvrSharedSharp[0] = m_dcsvrSharedSharp[1] = {};
                     // DCSVR periphery stability: the next session starts over.
                     m_dcsvrTemporalCS.Reset();
                     m_dcsvrTemporalConstants.Reset();
@@ -2501,6 +2502,13 @@ namespace openxr_api_layer {
             std::map<std::pair<ID3D11Texture2D*, uint32_t>, ComPtr<ID3D11RenderTargetView>> rtv;
         };
 
+        // DCSVR a sharpened picture (a focus view or a periphery) and its views.
+        struct DcsvrSharpened {
+            ComPtr<ID3D11Texture2D> image;
+            ComPtr<ID3D11UnorderedAccessView> uav;
+            ComPtr<ID3D11ShaderResourceView> srv;
+        };
+
         struct Swapchain {
             std::deque<uint32_t> acquiredIndex;
             uint32_t lastReleasedIndex{0};
@@ -2509,16 +2517,12 @@ namespace openxr_api_layer {
             XrSwapchainCreateInfo createInfo{};
             XrSwapchain fullFovSwapchain[xr::StereoView::Count]{XR_NULL_HANDLE, XR_NULL_HANDLE};
             ComPtr<ID3D11Texture2D> flatImage[xr::QuadView::Count];
-            ComPtr<ID3D11Texture2D> sharpenedImage[xr::StereoView::Count];
-            // DCSVR cached views of this swapchain's images and of the sharpened textures.
+            // DCSVR cached views of this swapchain's images, and the sharpened textures with theirs.
             std::map<ID3D11Texture2D*, ComPtr<ID3D11ShaderResourceView>> dcsvrSourceSrv;
             std::map<ID3D11Texture2D*, ComPtr<ID3D11RenderTargetView>> dcsvrRtv;
-            ComPtr<ID3D11UnorderedAccessView> dcsvrSharpenedUav[xr::StereoView::Count];
-            ComPtr<ID3D11ShaderResourceView> dcsvrSharpenedSrv[xr::StereoView::Count];
-            // DCSVR periphery contrast: the sharpened periphery of each eye and its views.
-            ComPtr<ID3D11Texture2D> dcsvrPeripheryImage[xr::StereoView::Count];
-            ComPtr<ID3D11UnorderedAccessView> dcsvrPeripheryUav[xr::StereoView::Count];
-            ComPtr<ID3D11ShaderResourceView> dcsvrPeripherySrv[xr::StereoView::Count];
+            DcsvrSharpened dcsvrSharpened[xr::StereoView::Count];
+            // DCSVR periphery contrast: the sharpened periphery of each eye.
+            DcsvrSharpened dcsvrPeriphery[xr::StereoView::Count];
 
             std::vector<ID3D11Texture2D*> images;
             std::vector<ID3D11Texture2D*> fullFovSwapchainImages[xr::StereoView::Count];
@@ -3746,46 +3750,18 @@ namespace openxr_api_layer {
             }
 
             // Sharpen if needed.
+            DcsvrSharpened* sharp = nullptr;
             if (m_sharpenFocusView) {
                 TraceLocalActivity(local);
                 TraceLoggingWriteStart(local, "xrEndFrame_Sharpen");
 
-                {
-                    D3D11_TEXTURE2D_DESC desc{};
-                    if (swapchainForFocusView.sharpenedImage[viewIndex]) {
-                        swapchainForFocusView.sharpenedImage[viewIndex]->GetDesc(&desc);
-                    }
-                    if (!swapchainForFocusView.sharpenedImage[viewIndex] ||
-                        desc.Width != focusView.subImage.imageRect.extent.width ||
-                        desc.Height != focusView.subImage.imageRect.extent.height) {
-                        desc = {};
-                        desc.ArraySize = 1;
-                        desc.Width = focusView.subImage.imageRect.extent.width;
-                        desc.Height = focusView.subImage.imageRect.extent.height;
-                        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                        desc.MipLevels = 1;
-                        desc.SampleDesc.Count = 1;
-                        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-                        CHECK_HRCMD(m_applicationDevice->CreateTexture2D(
-                            &desc, nullptr, swapchainForFocusView.sharpenedImage[viewIndex].ReleaseAndGetAddressOf()));
-                        swapchainForFocusView.dcsvrSharpenedUav[viewIndex].Reset();
-                        swapchainForFocusView.dcsvrSharpenedSrv[viewIndex].Reset();
-                    }
-                }
+                sharp = &dcsvrSharpenedTarget(swapchainForFocusView.dcsvrSharpened[viewIndex], m_dcsvrSharedSharp[0], viewIndex,
+                                              (UINT)focusView.subImage.imageRect.extent.width,
+                                              (UINT)focusView.subImage.imageRect.extent.height, "focus");
 
                 // Create ephemeral SRV/UAV.
                 ComPtr<ID3D11ShaderResourceView> srv = focusSourceSrv;
-                ComPtr<ID3D11UnorderedAccessView>& uav = swapchainForFocusView.dcsvrSharpenedUav[viewIndex];
-                if (!uav) {
-                    D3D11_UNORDERED_ACCESS_VIEW_DESC desc{};
-                    desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-                    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                    CHECK_HRCMD(m_applicationDevice->CreateUnorderedAccessView(
-                        swapchainForFocusView.sharpenedImage[viewIndex].Get(), &desc, uav.ReleaseAndGetAddressOf()));
-                    // A new sharpened texture: zero where the sharpening may skip.
-                    const float zero[4] = {0.f, 0.f, 0.f, 0.f};
-                    m_renderContext->ClearUnorderedAccessViewFloat(uav.Get(), zero);
-                }
+                ComPtr<ID3D11UnorderedAccessView>& uav = sharp->uav;
 
                 // Set up the shader.
                 SharpeningCSConstants sharpening{};
@@ -3919,39 +3895,8 @@ namespace openxr_api_layer {
             if (m_dcsvrPeripherySharpen > 0.f && !m_debugFocusView && !(layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT)) {
                 const UINT width = (UINT)stereoView.subImage.imageRect.extent.width;
                 const UINT height = (UINT)stereoView.subImage.imageRect.extent.height;
-                ComPtr<ID3D11Texture2D>& image = swapchainForStereoView.dcsvrPeripheryImage[viewIndex];
-                D3D11_TEXTURE2D_DESC desc{};
-                if (image) {
-                    image->GetDesc(&desc);
-                }
-                if (!image || desc.Width != width || desc.Height != height) {
-                    desc = {};
-                    desc.ArraySize = 1;
-                    desc.Width = width;
-                    desc.Height = height;
-                    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                    desc.MipLevels = 1;
-                    desc.SampleDesc.Count = 1;
-                    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-                    CHECK_HRCMD(m_applicationDevice->CreateTexture2D(&desc, nullptr, image.ReleaseAndGetAddressOf()));
-                    swapchainForStereoView.dcsvrPeripheryUav[viewIndex].Reset();
-                    swapchainForStereoView.dcsvrPeripherySrv[viewIndex].Reset();
-                }
-                ComPtr<ID3D11UnorderedAccessView>& uav = swapchainForStereoView.dcsvrPeripheryUav[viewIndex];
-                if (!uav) {
-                    D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-                    uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-                    uavDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                    CHECK_HRCMD(m_applicationDevice->CreateUnorderedAccessView(image.Get(), &uavDesc, uav.ReleaseAndGetAddressOf()));
-                }
-                ComPtr<ID3D11ShaderResourceView>& srv = swapchainForStereoView.dcsvrPeripherySrv[viewIndex];
-                if (!srv) {
-                    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-                    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                    srvDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                    srvDesc.Texture2D.MipLevels = 1;
-                    CHECK_HRCMD(m_applicationDevice->CreateShaderResourceView(image.Get(), &srvDesc, srv.ReleaseAndGetAddressOf()));
-                }
+                DcsvrSharpened& target = dcsvrSharpenedTarget(swapchainForStereoView.dcsvrPeriphery[viewIndex],
+                                                              m_dcsvrSharedSharp[1], viewIndex, width, height, "periphery");
                 SharpeningCSConstants periphery{};
                 CasSetup(periphery.Const0, periphery.Const1, std::clamp(m_dcsvrPeripherySharpen, 0.f, 1.f),
                          (AF1)width, (AF1)height, (AF1)width, (AF1)height);
@@ -3967,13 +3912,13 @@ namespace openxr_api_layer {
                 m_renderContext->PSSetShaderResources(0, 2, nullSRV);
                 m_renderContext->CSSetConstantBuffers(0, 1, m_sharpeningCSConstants.GetAddressOf());
                 m_renderContext->CSSetShaderResources(0, 1, stereoSourceSrv.GetAddressOf());
-                m_renderContext->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+                m_renderContext->CSSetUnorderedAccessViews(0, 1, target.uav.GetAddressOf(), nullptr);
                 m_renderContext->CSSetShader(m_sharpeningCS.Get(), nullptr, 0);
                 m_renderContext->Dispatch((width + 15) / 16, (height + 15) / 16, 1);
                 ID3D11UnorderedAccessView* nullUAV[] = {nullptr};
                 m_renderContext->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
                 m_renderContext->CSSetShaderResources(0, 1, nullSRV);
-                dcsvrPeripherySource = srv;
+                dcsvrPeripherySource = target.srv;
             }
 
             {
@@ -3984,18 +3929,7 @@ namespace openxr_api_layer {
                 ComPtr<ID3D11ShaderResourceView> srvForStereoView = dcsvrPeripherySource ? dcsvrPeripherySource : stereoSourceSrv;
                 ComPtr<ID3D11ShaderResourceView> srvForFocusView = focusSourceSrv;
                 if (m_sharpenFocusView) {
-                    ComPtr<ID3D11ShaderResourceView>& sharpenedSrv = swapchainForFocusView.dcsvrSharpenedSrv[viewIndex];
-                    if (!sharpenedSrv) {
-                        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
-                        desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                        desc.Texture2D.MipLevels = 1;
-                        CHECK_HRCMD(m_applicationDevice->CreateShaderResourceView(
-                            swapchainForFocusView.sharpenedImage[viewIndex].Get(),
-                            &desc,
-                            sharpenedSrv.ReleaseAndGetAddressOf()));
-                    }
-                    srvForFocusView = sharpenedSrv;
+                    srvForFocusView = sharp->srv;
                 }
                 // DCSVR two layers: no composition. The periphery (when it has a pass) and the focus go out each at its
                 // own size, with Far depth's displacement and the debug outputs of the composition.
@@ -4305,6 +4239,48 @@ namespace openxr_api_layer {
             Log(fmt::format("DCSVR two layers: {} swapchain {}x{} x{} format {}\n", what, createInfo.width, createInfo.height,
                             createInfo.arraySize, createInfo.format));
             return true;
+        }
+
+        // DCSVR one sharpened picture: the picture `viewIndex` is sharpened into, made or remade at this size. Each eye is
+        // sharpened and composed before the next one starts, so with dcsvr_shared_sharpening both eyes write the same
+        // texture; the left eye's size decides, a right eye of another size keeps one of its own. Made zeroed: the focus
+        // pass skips tiles by size, focus shape and margin alone, the same ones for both eyes.
+        DcsvrSharpened& dcsvrSharpenedTarget(
+            DcsvrSharpened& own, DcsvrSharpened& shared, uint32_t viewIndex, UINT width, UINT height, const char* which) {
+            const auto fits = [&](const DcsvrSharpened& picture) {
+                D3D11_TEXTURE2D_DESC desc{};
+                if (picture.image) {
+                    picture.image->GetDesc(&desc);
+                }
+                return desc.Width == width && desc.Height == height;
+            };
+            const bool both = m_dcsvrSharedSharpening && (viewIndex == xr::StereoView::Left || fits(shared));
+            if (both) {
+                own = {};
+            }
+            DcsvrSharpened& picture = both ? shared : own;
+            if (!fits(picture)) {
+                DcsvrSharpened made;
+                D3D11_TEXTURE2D_DESC desc{};
+                desc.ArraySize = 1;
+                desc.Width = width;
+                desc.Height = height;
+                desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                desc.MipLevels = 1;
+                desc.SampleDesc.Count = 1;
+                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+                CHECK_HRCMD(m_applicationDevice->CreateTexture2D(&desc, nullptr, made.image.ReleaseAndGetAddressOf()));
+                CHECK_HRCMD(m_applicationDevice->CreateUnorderedAccessView(made.image.Get(), nullptr, made.uav.ReleaseAndGetAddressOf()));
+                CHECK_HRCMD(m_applicationDevice->CreateShaderResourceView(made.image.Get(), nullptr, made.srv.ReleaseAndGetAddressOf()));
+                const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                m_renderContext->ClearUnorderedAccessViewFloat(made.uav.Get(), zero);
+                picture = made;
+                if (m_dcsvrSharedSharpening) {
+                    Log(fmt::format("Sharpened {} picture made: {}x{}, {}\n", which, width, height,
+                                    both ? "one for both eyes" : "the right eye's own (another size)"));
+                }
+            }
+            return picture;
         }
 
         // DCSVR two layers: both eyes' output swapchains for this projection layer. False (and the mode off for the
@@ -5615,6 +5591,9 @@ namespace openxr_api_layer {
                     } else if (name == "dcsvr_periphery_sharpen") {
                         m_dcsvrPeripherySharpen = std::clamp(std::stof(value), 0.f, 1.f);
                         parsed = true;
+                    } else if (name == "dcsvr_shared_sharpening") {
+                        m_dcsvrSharedSharpening = std::stoi(value);
+                        parsed = true;
                     } else if (name == "dcsvr_sharpen_taper") {
                         m_dcsvrSharpenTaper = std::stoi(value);
                         parsed = true;
@@ -5759,6 +5738,9 @@ namespace openxr_api_layer {
         float m_focusViewShape{0.f};
         float m_dcsvrEdgeMatch{0.f};
         bool m_dcsvrSharpenTaper{false};
+        // DCSVR one sharpened picture for both eyes (dcsvr_shared_sharpening=1; read at start, off without the key).
+        bool m_dcsvrSharedSharpening{false};
+        DcsvrSharpened m_dcsvrSharedSharp[2];  // the focus view, the periphery
         float m_dcsvrPeripherySharpen{0.f};
         // DCSVR periphery stability: settings, the gaze of each located display time, the per-frame decision, each
         // eye's history (two textures written in turn) and the pass.
