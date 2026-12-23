@@ -1525,7 +1525,10 @@ void LeverFrame(int ph, uint64_t now) {
     std::fill(g_typeLearn.begin(), g_typeLearn.end(), 0u);  // learnt again with the next recordings
     NoChain(), g_on = g_running = false, g_checkThis = false, g_started = false;
     eiimg::Trim();
-    if (ph != kLvWait) Go(ph, kLvWait);  // not when Stop has ended the phase meanwhile
+    // From whatever phase it is in now: the worker may have gone from kWaitCheck to the check since `ph` was read, and a check without a list reads one that is not
+    // there. Not when Stop has ended the phase meanwhile.
+    for (int at = g_phase.load(); at != kOff && at != kLvWait && !g_phase.compare_exchange_weak(at, kLvWait);) {
+    }
     return;
   }
   if (ph != kLvWait && ph != kLvRun) return;

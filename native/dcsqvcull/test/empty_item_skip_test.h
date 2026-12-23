@@ -2204,6 +2204,17 @@ void OutOfTime() {
           control ? "empty items lever: a control that runs out of time takes the list, not the lever, and nothing is left out"
                   : "empty items lever: a check that runs out of time takes the list, not the lever, and nothing is left out");
   }
+  // a list dropped while the worker puts the check's hooks in: the render thread read the phase before the worker's step. No check goes on without a list
+  for (const int now : {kCheck, kCheck2, kLvRun, kOff}) {
+    start(kCheck);
+    g_phase = now, g_dropReq = true;
+    LeverFrame(kWaitCheck, __rdtsc());
+    const int after = g_phase.load();
+    bool calm = after == (now == kOff ? kOff : kLvWait) && !g_list.load() && !g_cand.load() && !g_checkThis;
+    if (calm && now != kOff)  // else the frames below would read a list that is not there
+      for (int n = 0; n < 60; ++n) calm = calm && !LvFrame() && !g_checkThis;
+    Check(calm && !g_dead.load(), "empty items lever: a list dropped beside the worker's step to the check leaves no check behind, and a stop stays one");
+  }
   // a difference is still the end, whatever the clock says
   start(kCheck);
   run(40);
