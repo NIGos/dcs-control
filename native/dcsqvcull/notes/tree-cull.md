@@ -207,7 +207,9 @@ The draw: the packing's swap, with our lists in t5-t7 and our arguments. DCS's t
 | `TreesByLimit` | – | when the render thread limits it takes packing and hook away: no cull, same image |
 
 **GPU gate of its own**, in the same second and style as `TreesByLimit`: on while GPU minus render thread is at least 0.5 ms + gain + price, off
-under 0.25.
+under 0.25. `ComputeCull=2` has the same gate and takes its gain off the same difference. When one of the two switches, the other starts its 10 s and
+its mean anew: until 0.8 both opened in the same second between 0.85 and about 0.95 ms, closed the difference together, shut, and so on every
+11 s (`all_levers_test.h`, `Gates`).
 
 ## Depth and stencil
 

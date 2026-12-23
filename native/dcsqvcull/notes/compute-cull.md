@@ -32,6 +32,8 @@ entries belong to the billboard spread (two setters) and fixation depth (uploads
 - an entry of those owners stays, and the owner calls our note;
 - anything else, or the submit thread: stock.
 - d3d11 rewrites two when it submits work: put back after each call; a draw whose upload may be missed is stock.
+  TreeCull's own calls can be where it submits (WARP: 99 of 5,892 batches): the view's remaining terrain is then DCS's. Not
+  measured on a graphics card (`all_levers_test.h`, quiet frames).
 
 Behind the surface the window closes after 4 foreign DrawIndexed or 2 command lists, or at the pass end. Only executions that
 had surface get one.
