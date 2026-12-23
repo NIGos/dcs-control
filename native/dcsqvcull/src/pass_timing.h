@@ -146,6 +146,21 @@ std::atomic<InterceptFn> g_intercept2{nullptr};
 // W1: while a block of DCS's water passes runs under a GPU predicate, that predicate; every UpdateSubresource on DCS's
 // context is then handled by UnpredUpload (in gpu_pass_timing.h's hook or W1's own).
 std::atomic<ID3D11Predicate*> g_unpred{nullptr};
+// DCS's buffer classes (empty_item_guard.h hooks their update, map and copy functions) for the length of such a block:
+// each tells of its write before it makes it. role: whose buffer (kBlockRoles). data null: a map or a copy.
+enum BlockRole : int { kBrConst = 0, kBrCamera, kBrStruct, kBrTerrain, kBrOther, kBrs };
+const char* const kBlockRoles[kBrs] = {"constants", "terrain camera", "structured", "terrain tables", "other"};
+std::atomic<void (*)(ID3D11Buffer* b, int role, uint32_t off, const void* data, int32_t size)> g_blockWrite{nullptr};
+// The hooks of the classes: in (true) or out (worker; "" or why not), and whether they stand (render thread, per block).
+std::string (*g_classWant)(bool in) = nullptr;
+bool (*g_classStands)() = nullptr;
+// What becomes of the block, for the guard that watches DCS's uploads (render thread): it begins; the kept uploads are issued
+// again now (whole: each is DCS's newest; else one may have been lost); it is over.
+enum BlockStep { kBlockBegin, kBlockAgain, kBlockAgainLost, kBlockEnd };
+void (*g_blockTell)(BlockStep) = nullptr;
+inline void TellBlock(BlockStep s) {
+  if (g_blockTell) g_blockTell(s);
+}
 // Uploads under the predicate: a buffer upload goes through predicated (the draws of a view with water need it in
 // place) and its bytes are kept; after the predicate is cleared the last upload of each (buffer, subresource, box) is
 // issued again unpredicated (w1::EndUnpred), so every buffer ends as without W1 in both outcomes. No predicate

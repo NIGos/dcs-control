@@ -499,13 +499,25 @@ struct Rig {
   float waterDepth = 0.3f;  // reversed Z, GREATER_EQUAL: visible above the terrain's 0.5
   bool unknownDraw = false;
   bool flushInM = false;  // bugfix-07: M uploads, Flushes (d3d11 toggles its table), uploads twice more
+  bool flushBeforeM = false;  // the table is in its "after flush" state as M's block begins
+  bool viaClass = false;  // the uploads come from DCS's constant buffer class, with the guard's hooks on it
   uint32_t tag = 0;  // this frame's value: M's colour, R's clear, the uploads
 };
 Rig g_rig;
 
 void Upload(ID3D11Buffer* b, float d, uint32_t tag) {
   const float v[4] = {d, (tag & 0xff) / 255.0f, ((tag >> 8) & 0xff) / 255.0f, 0.5f};
+  if (g_rig.viaClass) {
+    alignas(16) uint8_t cb[0x60] = {};
+    memcpy(cb + eiguard::kCbBuf, &b, sizeof(b));
+    eiguard::CbUpdate(cb, v, sizeof(v));
+    return;
+  }
   g_rig.ctx->UpdateSubresource(b, 0, nullptr, v, 0, 0);
+}
+bool __fastcall ClassUpdate(void* self, const void* data, int32_t) {  // what DCS's does with a buffer the GPU keeps
+  g_rig.ctx->UpdateSubresource(eiguard::At(self, eiguard::kCbBuf), 0, nullptr, data, 0, 0);
+  return true;
 }
 void Draw(ID3D11Buffer* cb) {
   ID3D11DeviceContext* c = g_rig.ctx;
@@ -653,6 +665,7 @@ void Frame(bool otherBetween = false) {
   };
   pass(&g_pTerrain);
   for (int v = 0; v < 4; ++v) {
+    if (g_rig.flushBeforeM) g_rig.ctx->Flush();
     pass(&g_pM);
     pass(&g_pR);
     if (otherBetween) pass(&g_pOther);
@@ -684,6 +697,8 @@ void Device() {
   ID3D11Device* devSave = shadowinst::g_device;
   const uint32_t opSave = sfilt::g_opMask.load();
   ptiming::g_orig = &FakeExec;
+  bool (*const standsSave)() = ptiming::g_classStands;
+  ptiming::g_classStands = [] { return true; };  // checked with the real slots in empty_item_skip_test.h Slots
   shadowinst::g_device = r.dev;
   sfilt::g_opMask = sfilt::kDefaultOps;
   w1::g_vtKind[g_pTerrain.vt] = w1::kOther;
@@ -935,6 +950,70 @@ void Device() {
           "W1 device: another hook in the upload entry: a tested view's mask pass is drawn for real and counted");
   }
 
+  // 8e. DCS's uploads come from its buffer class, and d3d11 switches its table inside the mask pass or just before it:
+  //     nothing is lost, the buffer holds DCS's last upload right after the frame, and no start guard is needed. With and
+  //     without the empty items' capture; with it, the real guard watches the buffer and stands. A frame at a time from a
+  //     tested state, so that each view is the frame's last probe at some time (a view drawn after it uploads again).
+  {
+    const auto cbSave = eiguard::g_cbUpdate;
+    eiguard::g_cbUpdate = &ClassUpdate;
+    r.viaClass = true;
+    const bool hookedSave = eiguard::g_hooked.exchange(true);
+    for (const bool capture : {false, true})
+      for (const bool inside : {true, false}) {
+        r.waterDepth = 0.3f;
+        w1::g_mode = 3;
+        w1::g_sawOther = false;
+        std::unique_ptr<UploadCapture> cap;
+        if (capture) {
+          cap = std::make_unique<UploadCapture>(r.ctx);
+          asubg::g_obsUpload = [](ID3D11DeviceContext*, ID3D11Resource* b, const D3D11_BOX* box, const void* p) { eiguard::Direct(b, box, p); };
+          g_capture = cap.get();
+          eiguard::Begin(77);
+          eiguard::Lock lock;
+          eiguard::Learn(eiguard::g_cb10, r.cbM);
+        }
+        Frame();
+        untilTested();
+        const auto sum = [](std::atomic<uint64_t>* a) { return Sum(a, ptiming::kBrs); };
+        const uint64_t saved = sum(w1::g_cUpSaved), missed = sum(w1::g_cUpMissed), old = sum(w1::g_cUpOld), lost = w1::g_cUpdLost.load(), again = eiguard::c_again.load(),
+                       probes = Sum(w1::g_cTested), real = w1::g_cMaskReal.load();
+        int right = 0;
+        for (int i = 0; i < 8; ++i) {
+          untilTested();
+          (inside ? r.flushInM : r.flushBeforeM) = true;
+          Frame();
+          r.flushInM = r.flushBeforeM = false;
+          float m[4] = {};
+          right += ReadBuffer(r.cbM, m) && fabsf(m[1] - (r.tag & 0xff) / 255.0f) < 1e-6f;
+        }
+        const bool own = d3dsub::Installed() && vt == d3dsub::g_own;  // the private table never switches
+        const uint64_t s = sum(w1::g_cUpSaved) - saved;
+        const std::string guard = capture ? eiguard::Broken() : "";
+        const bool ok = right == 8 && sum(w1::g_cUpMissed) == missed && sum(w1::g_cUpOld) == old && w1::g_cUpdLost.load() == lost && Sum(w1::g_cTested) > probes &&
+                        w1::g_cMaskReal.load() == real && (own || !inside || s >= 8) && guard.empty() && (!capture || eiguard::c_again.load() > again);
+        char what[256];
+        snprintf(what, sizeof(what), "W1 device: d3d11 switches its table %s the mask pass%s: DCS's last upload is in the buffer, no block is lost%s", inside ? "inside" : "just before",
+                 capture ? " (beside the empty items' capture)" : "", capture ? ", and the empty items' guard stands" : "");
+        Check(ok, what);
+        if (!ok)
+          printf("     right %d of 8, saved %llu missed %llu old %llu lost %llu, again %llu, guard: %s\n", right, (unsigned long long)s, (unsigned long long)(sum(w1::g_cUpMissed) - missed),
+                 (unsigned long long)(sum(w1::g_cUpOld) - old), (unsigned long long)(w1::g_cUpdLost.load() - lost), (unsigned long long)(eiguard::c_again.load() - again), guard.c_str());
+        g_capture = nullptr;
+        if (capture) eiguard::Begin(0);
+      }
+    // Without the buffer classes there is no predicated block: the mask pass is drawn for real.
+    ptiming::g_classStands = [] { return false; };
+    untilTested();
+    const uint64_t real = w1::g_cMaskReal.load();
+    Frame();
+    const bool drawn = w1::g_cMaskReal.load() > real && MaskTag(ReadTexel(r.mask)) == (r.tag & 0xffff);
+    ptiming::g_classStands = [] { return true; };
+    Check(drawn, "W1 device: without the hooks of DCS's buffer classes a tested view's mask pass is drawn for real and counted");
+    r.viaClass = false;
+    eiguard::g_cbUpdate = cbSave, eiguard::g_hooked = hookedSave;
+  }
+
   // 9. Verify of no-submit (mode 4): the stock picture; the frame water appears in is counted as mode 3's error.
   bool v9 = false;
   for (int attempt = 0; attempt < 3; ++attempt) {
@@ -1033,6 +1112,7 @@ void Device() {
 
   // Restore the module's state.
   ptiming::g_orig = origSave;
+  ptiming::g_classStands = standsSave;
   shadowinst::g_device = devSave;
   sfilt::g_opMask = opSave;
   w1::g_vtKind.clear();

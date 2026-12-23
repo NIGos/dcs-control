@@ -555,6 +555,9 @@ inline void* g_csUavHook = nullptr;
 // while [D3D] EmptyItemSkip is on, unless another hook of ours is on top. It never forwards to a hook of ours (ArmUpload
 // takes d3d11's entries only), so another part may put its hook over it for a pass and forward to it.
 inline void* g_upCaptureHook = nullptr;
+// d3d11 changed its table under a hook that lies over the capture: what the capture forwards to is the new entry (asub_grid.h).
+// False: another program's.
+inline bool (*g_upCaptureOver)(void* cur) = nullptr;
 
 // R48: p is code of this payload image (any hook of ours). A module that puts
 // its hook back into a context-table slot "taking whatever is there as

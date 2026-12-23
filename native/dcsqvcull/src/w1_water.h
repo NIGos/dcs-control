@@ -22,6 +22,9 @@
 // Uploads inside a predicated block (UpdateSubresource on a buffer) go through predicated and their bytes are kept;
 // after the block the last upload of each (buffer, box) is issued again unpredicated, so every buffer ends as without
 // W1 in both outcomes (DCS's effect framework caches what it uploaded). Other uploads are issued unpredicated in place.
+// d3d11 rewrites its table inside such a block now and then, and the hook that keeps the uploads is out then: DCS's own
+// buffer classes tell of every write before they make it, and the hook goes back in first (BlockWrite). Without them
+// there is no predicated block.
 //
 // Falls back to stock (runs everything unpredicated, reason in the counters): a depth-stencil state during the test
 // that is not a water-marking one ("unknown draw"), a context-table slot W1 needs held by another hook of ours ("hook
@@ -541,13 +544,29 @@ ID3D11BlendState* MaskedBs(ID3D11BlendState* s) {
 // ---------------------------------------------------------------------------
 int g_slotDss = -1, g_slotBs = -1, g_slotUpd = -1;
 bool g_updOurs = false;                   // H_Upd holds the UpdateSubresource slot (a predicated block, render thread)
-// bugfix-07: blocks whose upload hook was gone at their end. A Flush (also GetData, ExecuteCommandList or a waiting
-// Map) inside the block makes d3d11 switch its table to its "after flush" entries at once (offline: a Flush in the
-// mask pass; the offline rig also sees it about once in ten runs without any Flush, from the runtime itself); the
-// block's later uploads then went out predicated and unrecorded (dropped under a FALSE predicate, never replayed).
-// Such a block cannot be repaired afterwards: the start guard runs (this frame's later views and the next 3 frames
-// drawn unpredicated, as after a camera cut), the first one is logged and every one counted.
+// bugfix-07: a Flush (also GetData, ExecuteCommandList or a waiting Map) inside the block makes d3d11 switch its table to
+// its "after flush" entries at once (offline: a Flush in the mask pass; the offline rig also sees it about once in ten
+// runs without any Flush, from the runtime itself); an upload made then goes out predicated and unrecorded (dropped
+// under a FALSE predicate, never replayed), and an older one of the same buffer is put back over it. Until 0.8 that
+// happened (622 blocks in flight 20261223-0322). Now BlockWrite puts the hook back before each write of DCS's buffer
+// classes. g_cUpdLost: blocks where an upload may still have been lost: the hook could not go back, or the table switched
+// in a block and an upload that comes from no buffer class was ever seen in one. Then the start guard runs (this frame's
+// later views and the next 3 frames drawn unpredicated, as after a camera cut); the first one is logged.
 std::atomic<uint64_t> g_cUpdLost{0};
+// By the buffer's role (ptiming::kBlockRoles). saved: writes that came while the hook was out, and went through it after all
+// (before 0.8 each was lost). missed: the hook could not go back. old: put back with other bytes than DCS's newest.
+std::atomic<uint64_t> g_cUpSaved[ptiming::kBrs], g_cUpMissed[ptiming::kBrs], g_cUpOld[ptiming::kBrs], g_cUpOther{0};
+struct Newest {  // DCS's last write of the block into this place of a buffer (a key only)
+  const ID3D11Buffer* b;
+  int role;
+  uint32_t off;
+  std::vector<uint8_t> bytes;
+};
+std::vector<Newest> g_newest;             // render thread, while a block is open
+const ID3D11Resource* g_said = nullptr;   // the buffer whose class spoke last
+bool g_blkSwitched = false, g_blkMissed = false;  // this block: the hook was found out; it could not go back
+bool g_sawOther = false;                  // an upload that no buffer class announced was made in some block
+DWORD g_blkTid = 0;
 std::atomic<uint64_t> g_cMaskReal{0};  // mask passes of a tested view drawn for real: the upload entry held another hook (MPrepass)
 void* volatile g_origDss = nullptr;
 void* volatile g_origBs = nullptr;
@@ -582,13 +601,49 @@ void STDMETHODCALLTYPE H_Bs(Ctx* c, ID3D11BlendState* s, const FLOAT f[4], UINT 
   }
   reinterpret_cast<BsFn>(g_origBs)(c, s, f, mask);
 }
+bool HookBack();
 // Installed only while a block is predicated and no gpu_pass_timing.h session holds the slot (that hook does the same).
 void STDMETHODCALLTYPE H_Upd(Ctx* c, ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
   ID3D11Predicate* unp = c == g_ctx ? ptiming::g_unpred.load(std::memory_order_relaxed) : nullptr;
+  if (unp && d != g_said) g_sawOther = true, g_cUpOther.fetch_add(1, std::memory_order_relaxed);
+  const bool open = unp != nullptr;
   if (unp && !ptiming::UnpredUpload(d, ds, b, p, rp, dp)) unp = nullptr;  // kept, issued again after the block
   if (unp) c->SetPredication(nullptr, FALSE);
   reinterpret_cast<UpdFn>(g_origUpd)(c, d, ds, b, p, rp, dp);
   if (unp) c->SetPredication(unp, FALSE);
+  if (open) HookBack();  // an "after flush" entry writes the whole table back
+}
+// The hook in the entry again when d3d11 rewrote its table (render thread, inside a block). False: another hook is there.
+bool HookBack() {
+  void** vt = *reinterpret_cast<void***>(g_ctx);
+  void* const u = vt[g_slotUpd];
+  if (!g_updOurs || u == reinterpret_cast<void*>(&H_Upd)) return true;
+  g_blkSwitched = true;
+  if (u != d3ds::g_upCaptureHook) {
+    if (d3ds::InPayload(u)) return false;
+    if (g_origUpd != d3ds::g_upCaptureHook) g_origUpd = u;
+    else if (!d3ds::g_upCaptureOver || !d3ds::g_upCaptureOver(u)) return false;  // the capture stays below, over the new entry
+  } else {
+    g_origUpd = u;
+  }
+  d3ds::WriteTablePointer(&vt[g_slotUpd], reinterpret_cast<void*>(&H_Upd));
+  return vt[g_slotUpd] == reinterpret_cast<void*>(&H_Upd);
+}
+// ptiming::g_blockWrite: one of DCS's buffer classes is about to write into b.
+void BlockWrite(ID3D11Buffer* b, int role, uint32_t off, const void* data, int32_t size) {
+  if (!b || GetCurrentThreadId() != g_blkTid) return;
+  g_said = b;
+  const bool in = !g_updOurs || (*reinterpret_cast<void***>(g_ctx))[g_slotUpd] == reinterpret_cast<void*>(&H_Upd);
+  if (!in) {
+    const bool back = HookBack();
+    (back ? g_cUpSaved : g_cUpMissed)[role].fetch_add(1, std::memory_order_relaxed);
+    g_blkMissed = g_blkMissed || !back;
+  }
+  for (size_t i = 0; i < g_newest.size(); ++i)
+    if (g_newest[i].b == b && (!data || g_newest[i].off == off)) g_newest.erase(g_newest.begin() + i--);
+  if (!data || size <= 0) return;  // a map or a copy: its bytes are not known
+  const auto* p = static_cast<const uint8_t*>(data);
+  g_newest.push_back({b, role, off, std::vector<uint8_t>(p, p + size)});
 }
 
 // Puts the two state hooks in DCS's context table; false (nothing changed) when a slot holds another hook of ours or
@@ -636,16 +691,18 @@ void EndTest() {
 // Predicated block: every UpdateSubresource on DCS's context goes through gpu_pass_timing.h's hook (when its session
 // holds the slot) or ours, which also goes over the empty items' upload capture (d3dstate.h g_upCaptureHook: in the slot at
 // every pass with [D3D] EmptyItemSkip) and forwards to it. False (nothing set) when the slot holds another hook of ours:
-// the block then runs unpredicated ("hook taken").
+// the block then runs unpredicated ("hook taken"); the same without the hooks of DCS's buffer classes.
 bool BeginUnpred(ID3D11Predicate* p) {
   if (g_slotUpd < 0) g_slotUpd = DcsQv_ContextSlot("UpdateSubresource");
-  if (g_slotUpd < 0) return false;
+  if (g_slotUpd < 0 || !ptiming::g_classStands || !ptiming::g_classStands()) return false;
+  g_ctx->SetPredication(p, FALSE);  // first: a table in its "after flush" state is written back by this call, not over the hook
   void** vt = *reinterpret_cast<void***>(g_ctx);
   void* u = vt[g_slotUpd];
   g_updOurs = false;
   if (u == gpt::kHooks[gpt::kUpdateSubresource]) {
     // gpu_pass_timing.h's hook: it reads ptiming::g_unpred.
   } else if (d3ds::InPayload(u) && u != d3ds::g_upCaptureHook) {
+    g_ctx->SetPredication(nullptr, FALSE);
     return false;
   } else {
     g_origUpd = u;
@@ -653,34 +710,61 @@ bool BeginUnpred(ID3D11Predicate* p) {
     g_updOurs = true;
   }
   ptiming::g_upRec.clear();
+  g_newest.clear(), g_said = nullptr, g_blkSwitched = g_blkMissed = false, g_blkTid = GetCurrentThreadId();
+  ptiming::TellBlock(ptiming::kBlockBegin);
   ptiming::g_unpred.store(p, std::memory_order_relaxed);
-  g_ctx->SetPredication(p, FALSE);
+  ptiming::g_blockWrite.store(&BlockWrite, std::memory_order_relaxed);
   return true;
 }
+// Whether an upload would be put back with other bytes than DCS's newest in that place; counted by role.
+void CountOld() {
+  for (const ptiming::UpRec& r : ptiming::g_upRec)
+    for (const Newest& n : g_newest) {
+      if (n.b != r.d || n.off != (r.hasBox ? r.box.left : 0)) continue;
+      if (memcmp(n.bytes.data(), r.bytes.data(), (std::min)(n.bytes.size(), r.bytes.size())))
+        g_cUpOld[n.role].fetch_add(1, std::memory_order_relaxed), g_blkMissed = true;
+    }
+}
 void EndUnpred() {
+  if (g_updOurs && (*reinterpret_cast<void***>(g_ctx))[g_slotUpd] != reinterpret_cast<void*>(&H_Upd)) g_blkSwitched = true;
   g_ctx->SetPredication(nullptr, FALSE);
+  ptiming::g_blockWrite.store(nullptr, std::memory_order_relaxed);
   ptiming::g_unpred.store(nullptr, std::memory_order_relaxed);
+  CountOld();
+  const bool lost = g_blkMissed || (g_blkSwitched && g_sawOther);
+  ptiming::TellBlock(lost ? ptiming::kBlockAgainLost : ptiming::kBlockAgain);
   // The last upload of each buffer again, unpredicated: the buffers hold what they hold without W1, water or not.
   for (ptiming::UpRec& r : ptiming::g_upRec) {
     if (g_updOurs) reinterpret_cast<UpdFn>(g_origUpd)(g_ctx, r.d, r.sub, r.hasBox ? &r.box : nullptr, r.bytes.data(), r.rp, r.dp);
     else g_ctx->UpdateSubresource(r.d, r.sub, r.hasBox ? &r.box : nullptr, r.bytes.data(), r.rp, r.dp);
     r.d->Release();
   }
+  ptiming::TellBlock(ptiming::kBlockEnd);
   ptiming::g_upRec.clear();
+  g_newest.clear();
   if (g_updOurs) {
     void** vt = *reinterpret_cast<void***>(g_ctx);
-    if (vt[g_slotUpd] == reinterpret_cast<void*>(&H_Upd)) {
-      d3ds::WriteTablePointer(&vt[g_slotUpd], g_origUpd);
-    } else {  // lost inside the block (g_cUpdLost above): the start guard (this frame's later views and 3 frames)
-      if (g_cUpdLost.fetch_add(1, std::memory_order_relaxed) == 0)
-        Log("water skip: d3d11 switched its context table inside a predicated block (a Flush or a read-back in DCS's "
-            "water passes, or the runtime's own submit): its later uploads were not kept; the start guard runs "
-            "(views drawn for 3 frames); counted in the water skip line");
-      g_gate.Arm();
-      g_gate.forced = true;
-    }
+    if (vt[g_slotUpd] == reinterpret_cast<void*>(&H_Upd)) d3ds::WriteTablePointer(&vt[g_slotUpd], g_origUpd);
     g_updOurs = false;
   }
+  if (lost) {  // the start guard (this frame's later views and 3 frames)
+    if (g_cUpdLost.fetch_add(1, std::memory_order_relaxed) == 0)
+      Log("water skip: d3d11 switched its context table inside a predicated block (a Flush or a read-back in DCS's "
+          "water passes, or the runtime's own submit), and an upload may not have been kept; the start guard runs "
+          "(views drawn for 3 frames); counted in the water skip line");
+    g_gate.Arm();
+    g_gate.forced = true;
+  }
+}
+// Worker: DCS's buffer classes tell of their writes while the key is on (each second until they do).
+bool g_classIn = false;
+std::string g_classWhy;
+void WantClasses(bool on) {
+  if (!ptiming::g_classWant || (on ? g_classIn && ptiming::g_classStands() : !g_classIn)) return;
+  const std::string why = ptiming::g_classWant(on);
+  g_classIn = on && why.empty();
+  if (on && why != g_classWhy) Log("water skip: DCS's buffer classes %s%s", why.empty() ? "tell of their writes" : "do not tell of their writes, tested views draw their mask: ", why.c_str());
+  g_classWhy = on ? why : "";
 }
 
 // ---------------------------------------------------------------------------
@@ -1236,6 +1320,7 @@ void Status(const char* text) { g_status.Set(text); }
 void Apply(int m, int probe, const std::wstring& csvPath) {
   m = SanitizeMode(m);
   probe = SanitizeProbe(probe);
+  WantClasses(m != 0);
   if (probe != g_probeEvery.load()) {
     g_probeEvery = probe;
     if (NoSubmit(m)) Log("water skip: [Water] NoSubmitProbe=%d (a dry view is probed one frame in %d)", probe, probe);
@@ -1290,6 +1375,10 @@ void LogCounters() {
       t, u(g_cReasons[kRsUnknownDraw]), u(g_cReasons[kRsHookTaken]), u(g_cReasons[kRsPassOrder]), u(g_cReasons[kRsStart]),
       u(g_cArms), u(g_cSwitchStock), u(g_cSwitchTest), kDryFrames, u(g_cViolR[0]), u(g_cViolR[1]), u(g_cViolR[2]),
       u(g_cViolR[3]), u(g_cViolS[0]), u(g_cViolS[1]), u(g_cViolS[2]), u(g_cViolS[3]), u(g_cUpdLost), u(g_cMaskReal));
+  char up[ptiming::kBrs * 96] = "";
+  for (int i = 0, at = 0; i < ptiming::kBrs; ++i)
+    at += snprintf(up + at, sizeof(up) - at, "%s %s %llu/%llu/%llu", i ? "," : "", ptiming::kBlockRoles[i], u(g_cUpSaved[i]), u(g_cUpMissed[i]), u(g_cUpOld[i]));
+  Log("water skip: uploads in a block, by buffer, kept although d3d11 switched its table / not kept / put back old:%s; from no buffer class %llu", up, u(g_cUpOther));
   if (g_mode.load() == 4)
     Log("water skip: no-submit verify (probe every %d): view-frames with real water mode 3 would not draw: skipped "
         "%llu/%llu/%llu/%llu, probed %llu/%llu/%llu/%llu; frames with any: %llu in %llu episodes, longest %llu frames",
@@ -1485,12 +1574,13 @@ void TimingPhase(int pairs, int cfgMode, int frames, std::atomic<uint64_t>& fram
 
 // Payload stop: the intercept out after the render thread flushed any view in flight, then our D3D objects.
 void Shutdown() {
-  if (!ptiming::g_intercept.load()) return;
+  if (!ptiming::g_intercept.load()) return WantClasses(false);
   g_mode = 0;
   g_benchMode = -1;
   for (int i = 0; i < 20 && (g_rMode || g_st != kIdle); ++i) Sleep(10);  // the render thread flushes at its next pass
   ptiming::g_intercept.store(nullptr);
   Sleep(50);  // a render thread still inside Intercept finishes
+  WantClasses(false);
   if (g_csv) fclose(g_csv), g_csv = nullptr;
   if (g_rMode || g_st != kIdle) return;  // the render thread never came back: its objects stay (never freed under it)
   auto rel = [](auto*& p) {

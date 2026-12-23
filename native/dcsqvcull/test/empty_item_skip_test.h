@@ -1503,6 +1503,9 @@ void OnDcs() {
     ok = ok && eiguard::Uninstall(100) && eiguard::InSlots() && eiguard::Install().empty() && eiguard::AlsoStop(100) && eiguard::InSlots() && eiguard::g_hooked.load();
     ok = ok && eiguard::Uninstall(100) && !eiguard::InSlots() && eiguard::AlsoStart(f).empty() && eiguard::AlsoStop(100) && !eiguard::InSlots();
     Check(ok && *slot == reinterpret_cast<void*>(eiguard::g_sbUpdate), "empty items guard: a second listener keeps the slots taken, and the last to go gives them back");
+    ok = slot && ptiming::g_classWant(true).empty() && ptiming::g_classStands() && eiguard::Install().empty() && eiguard::Uninstall(100) && ptiming::g_classStands() && eiguard::AlsoStart(f).empty() && eiguard::AlsoStop(100) &&
+         ptiming::g_classStands() && ptiming::g_classWant(false).empty() && !ptiming::g_classStands();
+    Check(ok && *slot == reinterpret_cast<void*>(eiguard::g_sbUpdate), "empty items guard: ... and so does the water skip's");
   }
   if (slot) {
     void* const was = *slot;
@@ -3018,6 +3021,99 @@ void DarkWord() {
     if (ok != 3) printf("   %d of 3\n", ok);
   }
 }
+// [Water] SkipHiddenWater=3 beside the lever, as in the default keys: in each frame a predicated block in which DCS writes the camera's constants, its replay,
+// and the upload capture in the table. The lever leaves out what it leaves out without the block (flight 20261223-0322: nothing at all).
+void BesideWater() {
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC ud{DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_BUFFER, {{0, 64}}};
+  if (!g_argsU) Check(SUCCEEDED(rig::g.dev->CreateUnorderedAccessView(g_argsBuf, &ud, &g_argsU)), "empty items beside water: a view to fill the arguments through");
+  for (int i = 0; i < kN; i += 2) g_ball[i] = Ball{i % 4 ? eiview::kPi : 0.0, 30};
+  LvBuild();
+  g_viewWanted = true;
+  g_learn = true, LvFrame(), g_learn = false;
+  g_next = ViewListOf(50);
+  LvFrame();
+  ViewChecked();
+  g_phase = kLvRun;
+  ID3D11DeviceContext* const ctxWas = w1::g_ctx;
+  bool (*const standsWas)() = ptiming::g_classStands;
+  const auto cbWas = eiguard::g_cbUpdate;
+  w1::g_ctx = rig::g.ctx, ptiming::g_classStands = [] { return true; };
+  static ID3D11Predicate* never;
+  never = nullptr;
+  const D3D11_QUERY_DESC q{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  if (SUCCEEDED(rig::g.dev->CreatePredicate(&q, &never))) rig::g.ctx->Begin(never), rig::g.ctx->End(never);
+  eiguard::g_cbUpdate = [](void* self, const void* data, int32_t size) {
+    ID3D11Buffer* const b = eiguard::At(self, eiguard::kCbBuf);
+    D3D11_BUFFER_DESC d{};
+    b->GetDesc(&d);
+    std::vector<uint8_t> v(d.ByteWidth);
+    memcpy(v.data(), data, (std::min<size_t>)(v.size(), size));
+    rig::g.ctx->UpdateSubresource(b, 0, nullptr, v.data(), 0, 0);
+    return true;
+  };
+  static UploadCapture* cap;
+  static int blocks;
+  UploadCapture capture(rig::g.ctx);
+  cap = &capture, blocks = 0;
+  asubg::g_obsUpload = [](ID3D11DeviceContext*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) { eiguard::Direct(r, b, p); };
+  const auto water = [] {
+    cap->Arm();
+    if (!never || !w1::BeginUnpred(never)) return;
+    UpCam(), rig::g.ctx->Flush(), UpCam();
+    w1::EndUnpred();
+    ++blocks;
+  };
+  const auto look = [&](bool with) {
+    g_mid = [with, water] {
+      if (with) water();
+      Others(), Fill(g_argsU);
+      if (with) water();
+    };
+    ViewCam(0), Args();
+    return LvFrame();
+  };
+  const uint64_t again = eiguard::c_again.load();
+  uint64_t least = ~0ull;
+  const uint64_t without = look(false);
+  for (int i = 0; i < 20; ++i) least = (std::min)(least, look(true));
+  const bool ok = without == 30 && least == without && blocks == 40 && !g_dead.load() && eiguard::Broken().empty() && eiguard::c_again.load() >= again + 80 && !eiguard::c_againOther.load();
+  Check(ok, "empty items beside water: with the water skip's blocks and their replays in each frame the lever leaves out as much as without them");
+  if (!ok) printf("   without %llu, least with %llu, blocks %d, again %llu, guard: %s\n", eiskip::U(without), eiskip::U(least), blocks, eiskip::U(eiguard::c_again.load() - again), eiguard::Broken().c_str());
+  // bytes that are not the known ones: the camera is not known until DCS writes it again, and then it is
+  const uint64_t other = eiguard::c_againOther.load();
+  g_mid = [] {
+    eiguard::Block(ptiming::kBlockBegin), UpCam(), eiguard::Block(ptiming::kBlockAgain);
+    std::vector<uint8_t> v(65536, 1);
+    eiguard::Direct(g_b[bCb10], nullptr, v.data());
+    eiguard::Block(ptiming::kBlockEnd), Others(), Fill(g_argsU);
+  };
+  ViewCam(0), Args();
+  const uint64_t odd = LvFrame(), then = look(true);
+  Check(odd == 0 && then == without && eiguard::c_againOther.load() == other + 1 && eiguard::Broken().empty(), "empty items beside water: a replay with other bytes than DCS's last: that chain is DCS's, the next one the lever's again");
+  // an upload may have been lost: the same
+  g_mid = [] { eiguard::Block(ptiming::kBlockBegin), UpCam(), eiguard::Block(ptiming::kBlockAgainLost), eiguard::Block(ptiming::kBlockEnd), Others(), Fill(g_argsU); };
+  ViewCam(0), Args();
+  const uint64_t lost = LvFrame(), after = look(true);
+  Check(lost == 0 && after == without && eiguard::Broken().empty(), "empty items beside water: a block that may have lost an upload: that chain is DCS's, the next one the lever's again");
+  if (odd || then != without || lost || after != without) printf("   other bytes %llu then %llu, lost %llu then %llu, guard: %s\n", eiskip::U(odd), eiskip::U(then), eiskip::U(lost), eiskip::U(after), eiguard::Broken().c_str());
+  // a write from elsewhere ends it still, and is named: outside a replay, and in one when the block did not write that buffer
+  capture.Arm();
+  std::vector<uint8_t> zero(65536);
+  rig::g.ctx->UpdateSubresource(g_b[bCb10], 0, nullptr, zero.data(), 0, 0);
+  const std::string named = eiguard::Broken();
+  Check(named.find("buffer classes: the camera constants b10 (") != named.npos && named.find("called from ") != named.npos && named.find(".exe+0x") != named.npos && !look(false),
+        "empty items beside water: a write from elsewhere still ends the guard, with the buffer, its size and the caller in the line");
+  printf("   %s\n", named.c_str());
+  LvBuild();
+  eiguard::Block(ptiming::kBlockBegin), UpCam(), eiguard::Block(ptiming::kBlockAgain), eiguard::Direct(g_b[bObj], nullptr, zero.data()), eiguard::Block(ptiming::kBlockEnd);
+  const bool table = !eiguard::Broken().empty();
+  LvBuild();
+  eiguard::Block(ptiming::kBlockBegin), Up(bBlk, 3 * 20, zero.data(), 20), eiguard::Block(ptiming::kBlockAgainLost), eiguard::Block(ptiming::kBlockEnd);
+  Check(table && !eiguard::Broken().empty(), "empty items beside water: ... also inside a replay when the block had not written it; and a terrain block that may have been lost ends it");
+  eiguard::g_cbUpdate = cbWas, ptiming::g_classStands = standsWas, w1::g_ctx = ctxWas, g_mid = {}, g_viewWanted = false;
+  if (never) never->Release(), never = nullptr;
+  LvEnd();
+}
 // The view part at the speeds of taxi, hover and a slow approach: lists as the worker makes them (Along, PathDue, SlowDue: once a second, each in use after a
 // check of 2.6 s), 10 frames a second, turns all the time, a head that never rests. The truth is the kernel's own test of each frame's camera (EvalRec): an
 // item with something to draw has to be drawn, and the masks are used only within their 100 m.
@@ -3192,7 +3288,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), SlowView(), Ride();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), BesideWater(), SlowView(), Ride();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();

@@ -70,6 +70,7 @@ of processor and graphics card sets your frame rate, so not every saving shows a
   can happen on Iraq. Before, that grass could stay unpacked for the whole flight.
 - Faster object culling is no longer given up for the whole flight when its check falls into a loading screen.
 - Skip hidden water draws the water at once after the camera jumps to another place.
+- Skip hidden water no longer lets DCS draw with outdated values after one of its uploads was lost.
 - Skip unused effects keeps saving without Quad Views after heat haze was in view once.
 
 **App, setup and other programs:**

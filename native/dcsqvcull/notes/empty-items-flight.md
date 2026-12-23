@@ -477,3 +477,17 @@ That is safe and can prove less; how much is for the parked pair to say.
 **Test** (`SlowView`, WARP): 5 to 30 m/s, straight and in turns of 6 and 17 degrees a second, a restless head, every frame against the kernel's own test of its camera. No
 item with something to draw is left out; the masks are used in 95 to 100 % of the frames up to 20 m/s and never beyond 100 m; from 25 m/s there are none. After 120 m/s and a stop
 they are back within 9 s and stay. Masks of a place 800 m off make it fail.
+
+## 15. Beside Skip hidden water (2026-12-23)
+
+Round `20261223-0322` (parked, the default keys, no water in view): no list in 5 minutes, "a watched buffer was written to past DCS's buffer classes" at each of 14 recordings.
+The writer was ours: [Water] SkipHiddenWater keeps DCS's uploads during the mask pass of a tested view and issues the last of each buffer once more behind it. Since 949a1bd9 that
+goes through the upload capture, and the guard took it for a strange write. With water in view the skip rests: round `20261223-0243` had one break, at its only new tests.
+
+- **The replay is known** (`eiguard::Block`, `Again`): it is taken only for a buffer that DCS's classes wrote in that block. Constants and the block list are compared with the bytes known here;
+  if they differ, that buffer is not known until DCS writes it again.
+- **A block that may have lost an upload**: what was written in it is not known until DCS writes it again; a table or a terrain block ends the guard.
+- **The line names** the buffer, its size, what was written and the callers.
+- The water skip itself no longer loses uploads: DCS's buffer classes tell it of each write first, and its hook goes back when d3d11 took it out (`w1_water.h` BlockWrite, HookBack).
+
+**Tests** (`BesideWater`; `w1_water_test.h` 8e): two blocks in each frame, a flush inside each: 30 items left out, as without them. Without the guard's part: none, and the guard's line names b10.

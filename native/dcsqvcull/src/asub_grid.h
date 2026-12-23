@@ -1666,6 +1666,11 @@ void STDMETHODCALLTYPE H_TpUpdate(Ctx* c, ID3D11Resource* r, UINT s, const D3D11
 void* const kTpHooks[kTps] = {reinterpret_cast<void*>(&H_TpMap), reinterpret_cast<void*>(&H_TpFlush),
                               reinterpret_cast<void*>(&H_TpGetData), reinterpret_cast<void*>(&H_TpUpdate)};
 const bool g_upCaptureNamed = (d3ds::g_upCaptureHook = reinterpret_cast<void*>(&H_TpUpdate), true);
+const bool g_upCaptureOverNamed = (d3ds::g_upCaptureOver = [](void* cur) {
+  if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[kTpUpdate])) return false;
+  g_tpOrig[kTpUpdate] = cur;
+  return true;
+}, true);
 void ArmTp(Ctx* c) {
   void** vt = *reinterpret_cast<void***>(c);
   if (g_tpSlot[0] < 0)

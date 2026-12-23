@@ -234,12 +234,21 @@ void Past(const Objs& o) {
   if (!o.ok || g_past.size() > (1u << 20)) g_past.push_back(kUnknownType);
   else g_past.insert(g_past.end(), o.types.begin(), o.types.end());
 }
+// A predicated block of [Water] SkipHiddenWater (w1_water.h; render thread): what DCS wrote in it is issued once more behind it, from here on
+// and not from DCS's classes. That is no strange write: the bytes are the ones Wrote and WroteCb were told.
+bool g_blkOpen = false, g_blkAgain = false;
+std::vector<const void*> g_blkWrote;  // the watched buffers written to in it
+std::atomic<uint64_t> c_again{0}, c_againOther{0};  // such writes; of those, with other bytes than known here
+inline void InBlock(const void* b) {
+  if (g_blkOpen && std::find(g_blkWrote.begin(), g_blkWrote.end(), b) == g_blkWrote.end()) g_blkWrote.push_back(b);
+}
 std::atomic<uint64_t> g_lists{0};   // uploads of the block list: a new chain comes, whether or not its parser is seen
 std::atomic<uint64_t> g_writes{0};  // of watched buffers: two dispatches with one between them are not the same one seen twice (empty_live.h ObsDispatch)
 void Wrote(ID3D11Buffer* b, uint32_t off, const void* data, int32_t size) {
   const eiskip::Watch watch;
   g_writes.fetch_add(1, std::memory_order_relaxed);
   Lock lock;
+  InBlock(b);
   if (b == g_list.buf) {
     c_lists.fetch_add(1, std::memory_order_relaxed), g_lists.fetch_add(1, std::memory_order_relaxed);
     if (data && size > 0) Put(g_list, off, data, static_cast<size_t>(size), false);
@@ -280,10 +289,21 @@ thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynam
 // A second listener ([D3D] ComputeCull, compute_cull_lever.h): told of every buffer these functions write to, before the write and (after) behind it,
 // on whatever thread. The hooks stay in while either needs them.
 std::atomic<void (*)(ID3D11Buffer* b, bool after)> g_also{nullptr};
+// A third ([Water] SkipHiddenWater, w1_water.h): while one of its predicated blocks is open it is told of each write before it is made.
+bool g_forWater = false;  // worker: it needs the hooks
+int BlockRole(const ID3D11Buffer* b, bool constants) {
+  Lock lock;
+  if (b == g_cb10.buf || b == g_cb11.buf) return ptiming::kBrCamera;
+  if (constants) return ptiming::kBrConst;
+  return Watched(b) ? ptiming::kBrTerrain : ptiming::kBrStruct;
+}
 struct Also {
   void (*const f)(ID3D11Buffer*, bool) = g_also.load(std::memory_order_acquire);
   ID3D11Buffer* const b;
-  explicit Also(ID3D11Buffer* x) : b(x) { if (f) f(b, false); }
+  explicit Also(ID3D11Buffer* x, bool constants = false, uint32_t off = 0, const void* data = nullptr, int32_t size = 0) : b(x) {
+    if (const auto w = ptiming::g_blockWrite.load(std::memory_order_relaxed)) w(b, BlockRole(b, constants), off, data, size);
+    if (f) f(b, false);
+  }
   ~Also() { if (f) f(b, true); }
 };
 struct InUpdate {
@@ -305,7 +325,7 @@ inline ID3D11Buffer* At(const void* self, size_t off) {
 bool __fastcall SbUpdate(void* self, uint32_t off, const void* data, int32_t size) {
   InHook in;
   const InUpdate up;
-  const Also also(At(self, kSbBuf));
+  const Also also(At(self, kSbBuf), false, off, data, size);
   ID3D11Buffer* b = g_live.load(std::memory_order_relaxed) ? At(self, kSbBuf) : nullptr;
   if (!Watched(b)) b = nullptr;
   if (b) Foreign(), Wrote(b, off, data, size);
@@ -324,6 +344,7 @@ void WroteCb(ID3D11Buffer* b, const void* data, int32_t size) {  // data null: n
   const eiskip::Watch watch;
   g_writes.fetch_add(1, std::memory_order_relaxed);
   Lock lock;
+  InBlock(b);
   for (Up* u : {&g_cb10, &g_cb11}) {
     if (u->buf != b) continue;
     if (data && size > 0) Put(*u, 0, data, static_cast<size_t>(size), true), c_cbs.fetch_add(1, std::memory_order_relaxed);
@@ -333,7 +354,7 @@ void WroteCb(ID3D11Buffer* b, const void* data, int32_t size) {  // data null: n
 bool __fastcall CbUpdate(void* self, const void* data, int32_t size) {
   InHook in;
   const InUpdate up;
-  const Also also(At(self, kCbBuf));
+  const Also also(At(self, kCbBuf), true, 0, data, size);
   ID3D11Buffer* b = g_live.load(std::memory_order_relaxed) ? At(self, kCbBuf) : nullptr;
   if (!Watched(b)) b = nullptr;
   if (b) Foreign(), WroteCb(b, data, size);
@@ -343,7 +364,7 @@ bool __fastcall CbUpdate(void* self, const void* data, int32_t size) {
 }
 void* __fastcall CbMap(void* self, void* a, void* b, void* c) {
   InHook in;
-  const Also also(At(self, kCbBuf));
+  const Also also(At(self, kCbBuf), true);
   if (!t_inUpdate && g_live.load(std::memory_order_relaxed))
     if (ID3D11Buffer* x = At(self, kCbBuf); Watched(x)) Foreign(), WroteCb(x, nullptr, 0);
   return g_cbMap(self, a, b, c);
@@ -370,16 +391,65 @@ bool __fastcall CountTo(void* self, const void* to, uint32_t at) {
 }
 void __fastcall CopyCb(void* self, const void* from, const void* to) {
   InHook in;
-  const Also also(to ? At(to, kCbBuf) : nullptr);
+  const Also also(to ? At(to, kCbBuf) : nullptr, true);
   if (to && g_live.load(std::memory_order_relaxed))
     if (ID3D11Buffer* b = At(to, kCbBuf); Watched(b)) Foreign(), WroteCb(b, nullptr, 0);
   g_copyCb(self, from, to);
 }
+// ptiming::g_blockTell. An upload that may have been lost: what was written in the block is not known until DCS writes it again; a table ends the proof.
+void Block(ptiming::BlockStep s) {
+  std::vector<const void*> lost;
+  {
+    Lock lock;
+    g_blkOpen = s == ptiming::kBlockBegin, g_blkAgain = s == ptiming::kBlockAgain || s == ptiming::kBlockAgainLost;
+    if (s == ptiming::kBlockBegin || s == ptiming::kBlockEnd) g_blkWrote.clear();
+    if (s == ptiming::kBlockAgainLost && g_live.load(std::memory_order_relaxed)) lost = g_blkWrote;
+  }
+  for (const void* const p : lost) {
+    auto* const b = static_cast<ID3D11Buffer*>(const_cast<void*>(p));
+    Wrote(b, 0, nullptr, 0), WroteCb(b, nullptr, 0);
+  }
+}
+const bool g_blockNamed = (ptiming::g_blockTell = &Block, true);
+bool Again(const ID3D11Resource* r, const D3D11_BOX* box, const void* p) {  // under the lock
+  if (!g_blkAgain || std::find(g_blkWrote.begin(), g_blkWrote.end(), static_cast<const void*>(r)) == g_blkWrote.end()) return false;
+  c_again.fetch_add(1, std::memory_order_relaxed);
+  for (Up* const u : {&g_list, &g_cb10, &g_cb11}) {
+    if (u->buf != r || !u->ok) continue;
+    const size_t off = box ? box->left : 0, most = u->bytes.size() > off ? u->bytes.size() - off : 0, n = box ? (std::min<size_t>)(most, box->right - box->left) : most;
+    if (!p || memcmp(u->bytes.data() + off, p, n)) u->ok = false, c_againOther.fetch_add(1, std::memory_order_relaxed);
+  }
+  return true;
+}
+std::string Named(const ID3D11Resource* r) {  // under the lock: which of the watched buffers
+  for (int i = 0; i < kRoles; ++i)
+    if (r == g_buf[i] || r == g_old[i]) return std::string("the ") + kRoleNames[i] + (r == g_buf[i] ? "" : " of the watch before");
+  return r == g_list.buf ? "the block list" : r == g_cb10.buf ? "the camera constants b10" : r == g_cb11.buf ? "the camera constants b11" : "a list of objects";
+}
+std::string Callers() {  // the code that made the call, the nearest first
+  void* at[12];
+  const USHORT n = CaptureStackBackTrace(2, 12, at, nullptr);
+  std::string s;
+  for (USHORT i = 0; i < n && i < 7; ++i) {
+    HMODULE m = nullptr;
+    char path[MAX_PATH] = "", one[96];
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<const char*>(at[i]), &m)) GetModuleFileNameA(m, path, MAX_PATH);
+    const char* const name = strrchr(path, '\\');
+    snprintf(one, sizeof(one), "%s%.60s+0x%llx", i ? " < " : "", m ? (name ? name + 1 : "?") : "?", static_cast<unsigned long long>(static_cast<const char*>(at[i]) - reinterpret_cast<const char*>(m)));
+    s += one;
+  }
+  return s;
+}
 // The capture at D3D's UpdateSubresource (empty_live.h ObsUpload) saw an update: of a watched buffer it must have come through the functions above.
-void Direct(ID3D11Resource* r) {
+void Direct(ID3D11Resource* r, const D3D11_BOX* box = nullptr, const void* p = nullptr) {
   if (t_inUpdate || !g_live.load(std::memory_order_relaxed) || !Watched(r)) return;
   Lock lock;
-  Break("a watched buffer was written to past DCS's buffer classes");
+  if (Again(r, box, p) || !g_broken.empty()) return;
+  D3D11_BUFFER_DESC d{};
+  static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
+  char at[96];
+  snprintf(at, sizeof(at), " (%u bytes, %s %u to %u), called from ", d.ByteWidth, box ? "written" : "whole,", box ? box->left : 0, box ? box->right : d.ByteWidth);
+  Break("a watched buffer was written to past DCS's buffer classes: " + Named(r) + at + Callers());
 }
 struct SlotHook {
   void** slot = nullptr;
@@ -410,7 +480,7 @@ bool Left(int waitMs) {  // false: a call is still inside
 }
 bool Uninstall(int waitMs) {  // false: a call is still inside
   g_hooked = false, g_live = false;
-  if (!g_also.load()) SlotsOut();
+  if (!g_also.load() && !g_forWater) SlotsOut();
   if (!Left(waitMs)) return false;
   Lock lock;
   Clear(), Keys();
@@ -502,9 +572,20 @@ std::string AlsoStart(void (*f)(ID3D11Buffer*, bool)) {
 }
 bool AlsoStop(int waitMs) {
   g_also = nullptr;
-  if (!g_in) SlotsOut();
+  if (!g_in && !g_forWater) SlotsOut();
   return Left(waitMs);
 }
+std::string ForWater(bool in) {  // worker: ptiming::g_classWant
+  if (in) {
+    const std::string why = SlotsPut();
+    g_forWater = why.empty();
+    return why;
+  }
+  g_forWater = false;
+  if (!g_in && !g_also.load()) SlotsOut();
+  return Left(1000) ? "" : "a call is still inside";
+}
+const bool g_forWaterNamed = (ptiming::g_classWant = &ForWater, ptiming::g_classStands = &InSlots, true);
 std::string (*g_install)() = &Install;  // the tests put their own in
 
 // ---------------------------------------------------------------------------

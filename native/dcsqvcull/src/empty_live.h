@@ -688,7 +688,7 @@ double g_tscHz = 0;
 void ObsUpload(Ctx*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) {
   using namespace fastp;
   if (!On() || !r || !p) return;
-  eiguard::Direct(r);  // no clock on it: two reads of it cost more than the look, thousands of times a frame. Its time is in what a guard's call is charged (kPassUs)
+  eiguard::Direct(r, b, p);  // no clock on it: two reads of it cost more than the look, thousands of times a frame. Its time is in what a guard's call is charged (kPassUs)
   if (eskiplive::g_v2.load(std::memory_order_relaxed)) return;  // v2: the write watch sees these (V2OnWrite)
   Shadow* s = r == g_list.buf ? &g_list : r == g_cb10.buf ? &g_cb10 : r == g_cb11.buf ? &g_cb11 : nullptr;
   if (!s) {  // levers audit E2: DCS writing a table we mirror, or the instance buffer
