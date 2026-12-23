@@ -1066,6 +1066,13 @@ std::atomic<std::uint32_t> g_composed_two_layer_before{0};
 // after them (g_composed_after_two_layer): a refusal that passes no longer
 // turns the single layer off for the session.
 std::uint32_t g_composed_refusals_expected = 0;
+// DCS Control (0279): XRFG_TEST_COMPOSED_WAIT_TIMEOUTS=<n>: the runtime does not
+// give the composed image at waits 10 to 10 + n - 1. Until it does, that image
+// must not be acquired over or released, and only be asked for (no long wait).
+std::uint32_t g_composed_wait_timeouts = 0;
+std::atomic<std::uint32_t> g_composed_waits{0};
+std::atomic<bool> g_composed_not_given{false};
+std::atomic<std::uint32_t> g_composed_wait_misuse{0};
 std::atomic<std::uint32_t> g_composed_after_two_layer{0};
 
 [[nodiscard]] bool is_application_swapchain(XrSwapchain swapchain) {
@@ -2596,6 +2603,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
     const XrSwapchainImageAcquireInfo*,
     std::uint32_t* index) {
     if (swapchain == g_composed_swapchain) { // DCS Control (0099)
+        if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0279
         *index = g_composed_acquires.fetch_add(1, std::memory_order_relaxed) % 3U;
         g_composed_acquired.store(static_cast<int>(*index), std::memory_order_release);
         return XR_SUCCESS;
@@ -2649,7 +2657,14 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
 
 XRAPI_ATTR XrResult XRAPI_CALL fake_wait_swapchain_image(
     XrSwapchain swapchain,
-    const XrSwapchainImageWaitInfo*) {
+    const XrSwapchainImageWaitInfo* wait_info) {
+    if (swapchain == g_composed_swapchain && g_composed_wait_timeouts != 0) { // DCS Control (0279)
+        if (g_composed_not_given.load() && wait_info->timeout > 20'000'000) g_composed_wait_misuse.fetch_add(1);
+        const std::uint32_t wait = g_composed_waits.fetch_add(1);
+        const bool late = wait >= 10 && wait < 10 + g_composed_wait_timeouts;
+        g_composed_not_given.store(late);
+        return late ? XR_TIMEOUT_EXPIRED : XR_SUCCESS;
+    }
     if (is_current_swapchain(swapchain)) {
         g_current_wait_calls.fetch_add(1, std::memory_order_relaxed);
     } else if (is_synthetic_swapchain(swapchain)) {
@@ -2662,6 +2677,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageReleaseInfo*) {
     if (swapchain == g_composed_swapchain) { // DCS Control (0099)
+        if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0279
         g_composed_released.store(g_composed_acquired.load(std::memory_order_acquire), std::memory_order_release);
         return XR_SUCCESS;
     }
@@ -4275,6 +4291,10 @@ int main(int argc, char** argv) {
             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
                 g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
             }
+            if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_WAIT_TIMEOUTS", refusals, sizeof(refusals)) != 0) { // 0279
+                g_composed_wait_timeouts = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
+                g_composed_refusals_expected += g_composed_wait_timeouts; // two layers, then composed again
+            }
         }
     }
     const int result = call_chain_main(argc, argv);
@@ -4368,7 +4388,9 @@ int main(int argc, char** argv) {
         if (frames == 0 || g_composed_frames.load() == 0 || g_composed_synthetics.load() == 0 ||
             g_composed_creates.load() != 1 || shape != 0 || mixed != 0 || fov != 0 ||
             g_composed_alpha_checked.load() == 0 || g_composed_alpha_wrong.load() != 0 ||
-            !refusals_ok) {
+            !refusals_ok || g_composed_wait_misuse.load() != 0) {
+            std::cerr << "composed image acquired over, released or waited long for before it was given: "
+                      << g_composed_wait_misuse.load() << '\n'; // 0279
             std::cerr << "two layers composed: validation failed\n";
             return EXIT_FAILURE;
         }

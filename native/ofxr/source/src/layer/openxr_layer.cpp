@@ -2196,6 +2196,12 @@ struct SessionState {
     // refused as a timed-out slot wait would be.
     std::uint32_t test_compose_refusals{};
     std::uint64_t composed_attempts{};
+    // DCS Control (0279): an image of the composed swapchain acquired and not
+    // yet given by the runtime (its wait timed out), its index, and how many
+    // waits did. The next composition waits for it again, without acquiring.
+    bool composed_image_held{};
+    std::uint32_t composed_held_index{};
+    std::uint64_t composed_wait_timeouts{};
     std::filesystem::path cursor_templates_directory;
     std::mutex cursor_templates_mutex;
     std::optional<xrfg::CursorTemplateSet> cursor_templates;
@@ -12437,6 +12443,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             session.retired_composed_swapchains.push_back(session.composed_swapchain);
         }
         session.composed_swapchain = handle;
+        session.composed_image_held = false; // DCS Control (0279): it was the old one's
         session.composed_images.clear();
         for (const auto& image : images) {
             session.composed_images.push_back(image.texture);
@@ -12610,20 +12617,35 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         const auto& dispatch = session.dispatch;
         const XrSwapchain composed = session.composed_swapchain;
-        std::uint32_t index = 0;
+        const bool held_over = session.composed_image_held; // DCS Control (0279)
+        std::uint32_t index = held_over ? session.composed_held_index : 0;
         XrSwapchainImageAcquireInfo acquire_info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        if (XR_FAILED(with_runtime_entry(&session, [&] {
+        if (!held_over && (XR_FAILED(with_runtime_entry(&session, [&] {
                 return dispatch->acquire_swapchain_image(composed, &acquire_info, &index);
-            })) || index >= session.composed_images.size()) {
+            })) || index >= session.composed_images.size())) {
             session.foveated_composer_failed = true;
             note_single_layer(session, 2, 3);
             return false;
         }
         XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-        wait_info.timeout = 500'000'000; // 500 ms: the runtime gives an image back within a frame
+        // 500 ms: the runtime gives an image back within a frame. An image it
+        // did not give in that time is only asked for after that (0279): the
+        // presenter stalls once, not at every frame.
+        wait_info.timeout = held_over ? 0 : 500'000'000;
         const XrResult waited = with_runtime_entry(&session, [&] {
             return dispatch->wait_swapchain_image(composed, &wait_info);
         });
+        if (waited == XR_TIMEOUT_EXPIRED) {
+            // DCS Control (0279): not given yet, and not lost: the image stays
+            // acquired, this frame goes down as its two layers, and the next
+            // composition waits for the same image again.
+            session.composed_image_held = true;
+            session.composed_held_index = index;
+            ++session.composed_wait_timeouts;
+            note_single_layer(session, 2, 6, session.composed_wait_timeouts);
+            return false;
+        }
+        session.composed_image_held = false;
         if (waited != XR_SUCCESS) {
             // Still acquired and not waited for: it cannot be released, so the
             // swapchain is out of use for the session.

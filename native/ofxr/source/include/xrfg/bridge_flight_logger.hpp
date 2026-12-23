@@ -1052,7 +1052,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     before (the key off, live or at the start), 2 not possible for this
     //     frame (b says why: 1 not a D3D12 session, 2 an image the layer does
     //     not hold, 3 the composition could not be prepared (composer,
-    //     swapchain or its image), 4 the views do not pair up); b= the reason
+    //     swapchain or its image), 4 the views do not pair up, 5 (0101) a
+    //     refusal that passes, 6 (0279) the runtime has not given the composed
+    //     image back in time: waited for again at the next frame, c= the waits
+    //     that ran out so far); b= the reason
     //     (0 none); c= the composed swapchain's width << 32 | height (0 none
     //     yet), for b=2 instead the images the frame still held << 32 | 1
     //     with a binding queue of the layer's own.

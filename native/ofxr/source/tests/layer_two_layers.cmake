@@ -78,6 +78,11 @@ endif()
 if(DEFINED REFUSALS)
     set(ENV{XRFG_TEST_FOVEATED_COMPOSE_REFUSALS} "${REFUSALS}")
 endif()
+# DCS Control (0279): WAIT_TIMEOUTS=<n>, the runtime does not give the composed
+# image at waits 10 to 10 + n - 1 (XRFG_TEST_COMPOSED_WAIT_TIMEOUTS).
+if(DEFINED WAIT_TIMEOUTS)
+    set(ENV{XRFG_TEST_COMPOSED_WAIT_TIMEOUTS} "${WAIT_TIMEOUTS}")
+endif()
 # DCS Control (0258): TINT=1, every frame's focus image has a colour of its
 # own and every image shown is judged by it. TEXTURES=1, with
 # `private_ring_textures=1` in EXTRA_KEYS: the rings are the layer's textures
@@ -162,6 +167,7 @@ set(single_off 0)
 set(single_refused 0)
 set(single_made 0)
 set(single_passing 0)
+set(single_waiting 0)
 set(textures_made 0)
 set(textures_again 0)
 set(textures_refused 0)
@@ -187,6 +193,9 @@ foreach(line IN LISTS mode_lines)
         elseif(line MATCHES " b=5 ")
             # 0101: a refusal that passes (the frame went as two layers).
             math(EXPR single_passing "${single_passing} + 1")
+        elseif(line MATCHES " b=6 ")
+            # 0279: the composed image not given yet (the frame went as two layers).
+            math(EXPR single_waiting "${single_waiting} + 1")
         elseif(single_on GREATER 0 OR NOT line MATCHES " b=2 ")
             math(EXPR single_refused "${single_refused} + 1")
         endif()
@@ -255,6 +264,16 @@ if(DEFINED REFUSALS)
     endif()
 elseif(single_passing GREATER 0)
     message(FATAL_ERROR "foveated single layer: a refusal that passes without REFUSALS: ${mode_lines}")
+endif()
+# 0279: the late waits logged once per run of them, composing again after.
+if(DEFINED WAIT_TIMEOUTS)
+    if(NOT single_waiting EQUAL 1 OR single_on LESS 2)
+        message(FATAL_ERROR
+            "foveated single layer: late waits logged ${single_waiting}, 'composing' records ${single_on} "
+            "(1, 2 or more expected): ${mode_lines}")
+    endif()
+elseif(single_waiting GREATER 0)
+    message(FATAL_ERROR "foveated single layer: a late wait without WAIT_TIMEOUTS: ${mode_lines}")
 endif()
 if(DEFINED COMPOSED)
     if(NOT single_made EQUAL 1 OR single_on LESS 1 OR NOT single_refused EQUAL 0)

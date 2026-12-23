@@ -1746,6 +1746,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "off_modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-DMODES=1"
             "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DMODES=1,-DFALLBACK_IDLE_MS=1"
             "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1"
+            # 0279: the runtime gives the composed image late: the same image waited for again, then composed again.
+            "off_wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DWAIT_TIMEOUTS=5"
+            "wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DWAIT_TIMEOUTS=5,-DFALLBACK_IDLE_MS=1"
             # 0258: with a refused prime every 60th frame, passed through or kept by cold_busy_wait_us (0256).
             "off_late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|cold_busy_wait_us=10000|-DREFUSE_US=2000,-DEXPECT_KEPT=1"
             "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
