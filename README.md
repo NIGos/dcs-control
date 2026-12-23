@@ -33,7 +33,7 @@ Ranges from tests, as a guide: they depend on your PC, the mission and the view.
 The gains of single parts overlap. Don’t add them together.
 
 <p align="center">
-  <a href="https://github.com/NIGos/dcs-control/releases/download/v0.8.0-preview/DcsControl-0.8.0-User-Manual.pdf"><img src="docs/screenshots/manual-cover.jpg" alt="DCS Control User Manual (PDF)" width="300"></a><br>
+  <a href="https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf"><img src="docs/screenshots/manual-cover.jpg" alt="DCS Control User Manual (PDF)" width="300"></a><br>
   <sub><b>User Manual (PDF)</b>: Quick Start, engine optimizations, VR and 3D headphone audio</sub>
 </p>
 
@@ -129,7 +129,7 @@ Engine Optimizations then stay on whenever DCS starts. The VR features, CPU Boos
 
 - **[User Guide](docs/USER_GUIDE.md)**: every page of the app in order, what each feature costs, the in-flight keys, and what to do when something goes wrong.
 - **[Release notes](docs/RELEASE_NOTES.md)**: what changed in each version.
-- **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.0-preview/DcsControl-0.8.0-User-Manual.pdf)**: the illustrated manual for 0.8.0.
+- **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf)**: the illustrated manual for 0.8.1.
 - **[Video tour](https://youtu.be/-GRmRwiYnNg)** (10 minutes): the whole app, page by page, with the 0.8 interface.
 
 ## Good to know
