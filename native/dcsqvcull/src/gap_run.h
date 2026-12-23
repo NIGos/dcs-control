@@ -22,6 +22,9 @@
 //   run                               runs the steps listed so far: per round and step one OFF block, one ON block
 //                                     (a last OFF block closes it) -> blocks.csv (appended); forgets the steps
 //   hold <frames> <name> <spec>       keeps one ablation on for that many frames; hold_<name>.txt exists meanwhile
+//   zero <frames> [every N] [min MB]  zero_tiles.h: which 64 KiB tiles of DCS's resources of MB and above are zero, every
+//                                     N frames -> zero.csv
+//   hdr <frames>                      zero_tiles.h: Far depth's second HDR copy against DCS's texture after xrEndFrame
 //   done <file>                       creates that file (the rest of the line) when the plan reaches it (also after an
 //                                     early stop)
 // blocks.csv: run,block,round,step,name,on,kind,occ,n,ms_mean,ms_sd,stat_n,ia,vs,cprims,ps,samples. Per block and
@@ -931,6 +934,37 @@ DWORD WINAPI RunThread(void*) {
           static_cast<unsigned long long>(g_degenMiss.load()));
       ++runNo;
       steps.clear();
+    } else if (cmd == "zero" || cmd == "hdr") {  // zero_tiles.h
+      const bool hdr = cmd == "hdr";
+      int n = 0;
+      zerotiles::Settings zs;
+      sscanf_s(rest.c_str(), "%d every %d min %d", &n, &zs.every, &zs.minMb);
+      n = std::clamp(n, 1, 200000), zs.every = std::clamp(zs.every, 1, 100000), zs.minMb = std::clamp(zs.minMb, 1, 4096);
+      if (!zerotiles::Start(zs, hdr)) {
+        Log("gap: %s not started: %s", cmd.c_str(), zerotiles::g_error.c_str());
+        continue;
+      }
+      const uint64_t f0 = g_frames.load();
+      const ULONGLONG t0 = GetTickCount64();
+      while (g_frames.load() - f0 < static_cast<uint64_t>(n) && GetTickCount64() - t0 < static_cast<ULONGLONG>(n) * 250 + 20000 &&
+             gpt::g_active.load() && !(hdr ? zerotiles::g_hdrIdle : zerotiles::g_idle).load() && g_on.load()) {
+        Sleep(100);
+        gpt::TakeDone();
+      }
+      if (!zerotiles::Finish()) {  // the render thread may still use the results: they are not read
+        Log("gap: %s: no frame came to end the run; no report", cmd.c_str());
+      } else if (hdr) {
+        zerotiles::HdrReport([](const char* t) { Log("gap: %s", t); });
+      } else {
+        std::vector<std::string> kinds;
+        {
+          std::lock_guard<std::mutex> lock(g_kindMutex);
+          kinds = g_kindNames;
+        }
+        FILE* f = OpenOut(out, L"zero.csv", L"w");
+        zerotiles::Report(f, [](const char* t) { Log("gap: %s", t); }, kinds);
+        if (f) fclose(f);
+      }
     } else if (cmd == "hold") {
       int n = 0;
       char name[128] = {}, spec[4096] = {};

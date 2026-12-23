@@ -297,6 +297,7 @@ inline uint32_t ScheduleStep() {
   return b < len ? static_cast<uint32_t>(b + 1) << 10 | static_cast<uint32_t>((std::min)(g_frameInBlock, 1023)) : 0;
 }
 
+Ctx* FrameCtx();  // g_ctx, below
 // gpu_pass_timing.h's OpenFrame (render thread).
 inline void FrameOpen(uint64_t serial) {
   if (!g_on.load(std::memory_order_relaxed)) return;
@@ -309,6 +310,7 @@ inline void FrameOpen(uint64_t serial) {
   g_prevSerial = serial;
   g_frames.fetch_add(1, std::memory_order_relaxed);
   if (g_w2On.load(std::memory_order_relaxed)) W2Frame();
+  zerotiles::Frame(FrameCtx());  // plan lines "zero" and "hdr" (two relaxed loads otherwise)
   g_tag[serial & (kTagRing - 1)].store(ScheduleStep(), std::memory_order_relaxed);
 }
 
@@ -316,6 +318,7 @@ inline void FrameOpen(uint64_t serial) {
 // Draw entries of DCS's immediate context
 // ---------------------------------------------------------------------------
 Ctx* g_ctx = nullptr;  // set by Repatch's caller (gpu_pass_timing.h's context)
+Ctx* FrameCtx() { return g_ctx; }
 int g_slot[kSlotCount] = {-1, -1, -1, -1, -1, -1, -1};
 void* volatile g_orig[kSlotCount] = {};
 void** g_table = nullptr;
@@ -431,6 +434,7 @@ inline void Rearm(Ctx* c, int s) {
 inline void AfterEcl(void* ctx) {
   if (ctx != g_ctx || !g_on.load(std::memory_order_relaxed)) return;
   Repatch(g_table, g_ctx);
+  ++zerotiles::g_lists;
   if (g_curKind)
     if (Class* k = Find(Meta(g_curKind, kList, false), nullptr, nullptr)) k->draws.fetch_add(1, std::memory_order_relaxed);
 }
@@ -551,6 +555,7 @@ inline F O(int s) {
   if (m_ == kCull) {                                    \
     g_skips.fetch_add(1, std::memory_order_relaxed);    \
   } else {                                              \
+    if (zerotiles::Wanted() && c == g_ctx) zerotiles::OnDraw(c, g_curKind); \
     Alt alt_(c, m_, INDEXED);                           \
     O<decltype(&H_##SLOT)>(SLOT)(__VA_ARGS__);          \
   }                                                     \

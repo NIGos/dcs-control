@@ -7353,6 +7353,7 @@ void FarPostOverlay(int view) {
     p.scratch = -1;
   } else {
     c->CopySubresourceRegion(p.postDst, 0, w, 0, 0, p.postSrc, p.postSub, &p.postBox);
+    zerotiles::NoteHdr(view - 2, p.postDst, w, p.postSrc, p.postSub, p.postBox);  // GPU map plan line "hdr" only
     if (p.maskDst) {
       // 5f: the overlay mask from the scratch pair into the view's ring texture; the scratch is free again after it.
       masked = RunOverlayMask(p.postDst, p.maskViewFmt, p.maskDst, w, p.postBox.bottom - p.postBox.top);
@@ -7929,6 +7930,7 @@ void EndFrame() {
   s.content = false;
   g_dlssSeen[0] = g_dlssSeen[1] = false;
   if (fdexport::g_on.load(std::memory_order_relaxed)) {
+    zerotiles::HdrEnd(g_s.ctx);  // GPU map plan line "hdr" only
     fdexport::EndFrame();
     HdrWatchFrame();
   }
