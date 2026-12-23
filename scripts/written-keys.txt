@@ -389,6 +389,7 @@ Ofxr	ofxr	dcs_motion_sky_occlusion
 Ofxr	ofxr	deep_pipeline
 Ofxr	ofxr	diag_vram
 Ofxr	ofxr	enabled
+Ofxr	ofxr	flow_fence_per_eye
 Ofxr	ofxr	flow_input_fill
 Ofxr	ofxr	flow_input_srgb
 Ofxr	ofxr	foveated_layers

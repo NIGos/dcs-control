@@ -22,6 +22,7 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 - Frame generation in busy moments: when the graphics card is still working as the next frame comes in, that frame waits a
   few milliseconds and the picture keeps moving. Before, it could stop for a moment.
 - Foveated frame generation needs about 0.5 GB less video memory (Quad Views, NVIDIA RTX cards).
+- Foveated frame generation at 2× skips fewer generated images when the graphics card is at its limit.
 - With DLSS 5 on: several hundred MB less video memory from the second mission of a session on. A restart or mission change
   gives the finished mission's DLSS memory back at once.
 - CPU Boost also moves Razer programs and SimHaptic off the cores DCS renders on, where the processor has enough other
