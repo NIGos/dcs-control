@@ -10,6 +10,7 @@
 // segment lodZero .. lodZero + path (0 0 0: of the point). recording: the number the write watch had (empty_item_guard.h); 0 = recorded without it, and then never used live. A place is proven only if the proof of EVERY recorded chain calls its bucket empty (the CPU's object list taken as
 // able to fill every level of its types), so one set serves the cascades, the flat shadow and the views.
 #pragma once
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -18,6 +19,7 @@
 
 #include "empty_region.h"
 #include "empty_item_view.h"
+#include "empty_item_cells.h"
 
 namespace eilist {
 
@@ -87,13 +89,21 @@ struct List {
   uint32_t places = 0, proven = 0, gen = 0, types = 0, roles = 0;
   float move = kMove;  // the proof holds this far from a recorded camera's path, for the places of the largest reach; the same radius made it (tools/empty_items, empty_item_proof.h MakeList)
   eiview::View view;   // the lever's with [D3D] EmptyItemSkipView: places that are empty only where the view does not reach (not in the file); empty: none
+  eicell::Cells cells;  // the lever's with [D3D] EmptyItemSkipCascade: places that are empty only where the cascade's box does not reach (not in the file); empty: none
   uint64_t id = 0;     // the lever's: which proof the guard's judgments of rewritten blocks belong to (empty_item_guard.h Judge)
+  uint32_t vertFrom = kMaxPlaces;  // the lever's with [D3D] EmptyItemSkipVert: from here on the places are records of the third class (empty_item_skip.h kVertAt)
   static constexpr uint32_t kStep = 8;  // the words of one draw's arguments
   bool Proven(uint32_t place) const { return (place >> 5) < bits.size() && (bits[place >> 5] >> (place & 31) & 1); }
   // Proven for a camera d metres from the path of the list camera Usable chose (d <= move there).
   // A reach of 0 is a place taken back (Lower): not proven on the path either.
   bool ProvenAt(uint32_t place, double d) const {
     if (!Proven(place) || place / kStep >= reach.size()) return false;
+    const float r = *static_cast<const volatile float*>(&reach[place / kStep]);
+    return r > 0 && d <= r;
+  }
+  // The same answer without the bits: only a proven place has a reach (Read), and Lower only takes it down.
+  bool ProvenBy(uint32_t place, double d) const {
+    if (place % kStep || place / kStep >= reach.size()) return false;
     const float r = *static_cast<const volatile float*>(&reach[place / kStep]);
     return r > 0 && d <= r;
   }
@@ -271,6 +281,11 @@ inline bool FitsView(const List& l, const eoracle::Block& blk, const uint32_t* w
   return l.view.On() && !l.tab[0].empty() && eiview::Fits(l.view, TablesOf(l), blk, w, words);
 }
 
+// ... and the cascade part? It gives the places such a block could fill from elsewhere back to DCS (eicell::Take): no only when nothing can be said of the block.
+inline bool FitsCells(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
+  return l.cells.On() && !l.tab[0].empty() && eicell::Take(l.cells, TablesOf(l), blk, w, words);
+}
+
 // kWritten: a block written to since the recordings began. kTables: the guard does not stand (a table written to or exchanged, another recording).
 // kProducer: another writer of the chain that the proof does not cover.
 enum Why : int { kOk = 0, kNoInput, kLayout, kZoom, kOrigin, kCell, kBlock, kWritten, kTables, kProducer, kWhys };
@@ -296,6 +311,7 @@ inline bool AllGood(const std::vector<uint32_t>& set, const std::vector<uint32_t
 // May the list be used for a chain with this camera, this layout and this list of blocks? bad: a bit for each block written to; fits: for each whose new
 // content was judged since (Fits). dist: with kOk, how far the camera is from the path of the list camera that holds (the least of them); a place is used
 // only up to its reach (List::ProvenAt).
+inline std::atomic<bool> g_lean{false};  // [D3D] EmptyItemSkipLean (worker): the same answers for less, here and in the guard
 inline Why Usable(const List& l, const CamKey& k, int layout, const uint32_t* blocks, size_t n, const std::vector<uint32_t>& bad, const std::vector<uint32_t>& fits,
                   double* dist = nullptr) {
   double best = HUGE_VAL;
@@ -318,6 +334,7 @@ inline Why Usable(const List& l, const CamKey& k, int layout, const uint32_t* bl
       up(kCell);
       continue;
     }
+    if (why == kOk && !(d < best) && g_lean.load(std::memory_order_relaxed)) continue;  // it could change neither the answer nor the distance
     if (AllGood(c.blocks, bad, fits, blocks, n)) {  // nearly always: a third of the time of the walk below, which finds the reason
       if (!dist) return kOk;
       why = kOk, best = (std::min)(best, d);

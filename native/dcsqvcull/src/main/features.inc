@@ -91,6 +91,8 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "diag_kit.h"        // Fable audit G3 / G8b ([Diag] BlackBox / FrameMarks, measure only): pass classifier, black box, frame marks
 #include "terrain_slots.h"   // the one hook on DCS's terrain item slots: [D3D] TerrainPrefetch (default 0), its span timer, one observer
 #include "terrain_items.h"   // Fable audit B1 ([Diag] TerrainItems, measure only, default 0): terrain item cost per class and view, empty items
+#include "vert_slot.h"       // the one hook on the third class of terrain items (VertInstancer2)
+#include "vert_items.h"      // [Diag] VertItems (measure only, default 0): its items, how many are empty, what a call costs
 #include "terrain_own.h"     // [OwnCensus] On (measure only, default 0): could our own code draw the terrain items from kept records (Q64)
 #include "terrain_hold.h"  // [TerrainHold] On (measure only, default 0): what share of the later views' terrain commands repeats an earlier view's of the same frame
 #include "empty_item_skip.h"  // [RtMeasure] EmptyItemsSkip (measure only, default 0): what leaving out the proven empty terrain items saves

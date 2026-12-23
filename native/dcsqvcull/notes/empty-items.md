@@ -474,3 +474,11 @@ today. Sharing would need the proof extended to the billboard path; left for lat
 
 **In flight: `notes/empty-items-flight.md`.** Lists along a predicted path (list v5: a reach per place, a path and an origin slack per
 camera), `[D3D] EmptyItemSkipFlight=1`, default off; offline 88-92 % of the parked count kept on the path at 500 kt low, not flown yet.
+
+**Round `20261223-0653`: the third class ended itself after 12 s** ([D3D] EmptyItemSkipVert). `third class: off for this session: the check: diff=0 order=0 blind=0 rows_other=0 moved=0 end=vb0`, call 16, flat shadow. Same draws, same image; vertex buffer slot 0 was another one when the call ended.
+
+- *Cause.* [S] An item's vertex streams are its own (GeometryBinder's sub-item, +8), and a draw sets as many slots as it has streams (setVertexBuffers 0x1ad10); without any it leaves what stands there. The last item of a run was DCS's, but an item with fewer streams than one left out before it does not bring that one's buffer back. [inferred: the log names the slot, not the items]
+- *Mended.* An item is left out only when one behind it in its run, drawn for certain, binds every slot it binds (`Covers`): same shader, the same technique of each level, as many streams, no buffer of the shader missing. That one is DCS's or is covered in turn, so the run ends with DCS's own bindings. `another_shape=` in the `vert` line counts what this costs; it has not flown.
+- *The check* now compares stride and offset of the 32 vertex buffer slots too.
+- *Tests* (`QV_EMPTYSKIP_ONLY`): ten lists of mixed shapes, each made twice and compared; four planted calls that bind more than their items say (slot 0 as flown, only the stride, slot 1, a texture) are seen by the check. The stand-in's draws had bound slot 0 for every item, which hid the fault; they now set the item's own streams only.
+- *What no count or flight has reached for this class:* its read-back during the blocks (the round ended in the first check), its records once DCS rewrites the table, the calls behind number 24.

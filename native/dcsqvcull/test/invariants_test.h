@@ -101,7 +101,7 @@ const NotParts kNotParts[] = {
      "computeCull computeCullFloor"},
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
-     "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipMove emptyItemSkipLogSec"},
+     "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipVert emptyItemSkipLean emptyItemSkipCascade emptyItemSkipMove emptyItemSkipLogSec"},
     {"cube overlap (cube_overlap.h): the same dispatches without waits nothing needs, or one dispatch checked bit for bit on this GPU, exact, off for the session when runs break or the check differs; the "
      "worker passes 0 under the kill switch, SetEngineOff clears it at once; off by default",
      "cubeOverlap"},
@@ -134,6 +134,7 @@ const NotParts kNotParts[] = {
      "suiteSrvTailTrimVerify suiteSrvTailTrimVerifySec suiteBenchSrvTailTrim suiteBenchFxApplySkip "
      "suiteWaterSkipTiming suiteWaterSkipTimingFrames suiteBenchPrefetch benchPassMs frameAb frameAbLever frameAbMask "
      "frameAbFrames frameAbGuard frameAbPassMs frameAbLogSec diagBlackBox diagBlackBoxSec diagBlackBoxGpuEvery "
+     "diagVertItems diagVertItemsSec "
      "diagTerrainItems diagTerrainItemsSec diagTerrainItemsEmptyEvery diagTerrainItemsScope diagTerrainPhases diagTerrainPhasesSec "
      "diagFrameMarks contractEnable contractLogSec contractLuaCrossCheck contractRawModelTime diagShaderCatalog diagShaderCatalogDir suitePassTimelineSec "
      "suiteChainCensusSec suiteGpuBundleTiming suiteGpuBundlePairs suiteBenchPrefetchTableBits "
@@ -143,7 +144,7 @@ const NotParts kNotParts[] = {
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
-     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmEmptyItemSkipSplit rtmTerrainRt "
+     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmEmptyItemSkipSplit rtmEmptyItemSkipVertSplit rtmEmptyItemSkipLeanSplit rtmEmptyItemSkipCascadeSplit rtmTerrainRt "
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "

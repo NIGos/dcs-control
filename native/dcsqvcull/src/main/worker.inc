@@ -713,6 +713,9 @@ DWORD WINAPI WorkerThread(void*) {
         lk.on = !po && !g_engineOff.load() && !g_benchRunningFlag.load() && g_cfg.emptyItemSkip;
         lk.move = static_cast<float>(g_cfg.emptyItemSkipMove), lk.logSec = g_cfg.emptyItemSkipLogSec;
         lk.flight = g_cfg.emptyItemSkipFlight, lk.ahead = static_cast<float>(g_cfg.emptyItemSkipAhead), lk.view = g_cfg.emptyItemSkipView, lk.split = g_cfg.rtmEmptyItemSkipSplit;
+        lk.vert = g_cfg.emptyItemSkipVert, lk.vertSplit = g_cfg.rtmEmptyItemSkipVertSplit;
+        lk.lean = g_cfg.emptyItemSkipLean, lk.leanSplit = g_cfg.rtmEmptyItemSkipLeanSplit;
+        lk.casc = g_cfg.emptyItemSkipCascade, lk.cascSplit = g_cfg.rtmEmptyItemSkipCascadeSplit;
         if (!lk.on) {
         } else if (g_cfg.rtmEmptyOracle || g_cfg.rtmEmptyItemsSkip || g_cfg.rtmEmptyItemsCount || g_cfg.rtmEmptySkip || g_cfg.rtmEmptySkip2 || g_cfg.rtmEmptyOracleDump)
           lk.refuse = "a measurement key of the empty items is on ([RtMeasure] EmptyOracle, EmptyItemsSkip, EmptyItemsCount, EmptySkip, EmptySkip2, EmptyOracleDump)";

@@ -169,6 +169,10 @@ void OnRtChange();
 void AddSelf(uint64_t ticks);
 }  // namespace fbud
 
+namespace vitem {  // vert_items.h ([Diag] VertItems): which cascade runs
+void OnPass(const void* pass, bool begin, int depth);
+}
+
 namespace town {  // terrain_own.h ([OwnCensus] On): the frame boundary
 void OnFrame(uint64_t t);
 void OnPass(const void* pass, bool begin, int depth);
@@ -323,6 +327,7 @@ int BucketOf(const void* pass) {
 // Consumers (bits of g_users): the boundary callback is in pass_timing.h's chain while any is set.
 constexpr uint32_t kUserBox = 1, kUserMarks = 2, kUserItems = 4;
 constexpr uint32_t kUserContract = 8;  // contract_frame.h ([Contract] Enable)
+constexpr uint32_t kUserVert = 128;    // vitem ([Diag] VertItems): the current pass and cascade
 constexpr uint32_t kUserBudget = 16;   // fbud ([Log] FrameBudget): top-level passes only
 constexpr uint32_t kUserOwn = 64;      // town ([OwnCensus] On): the frame boundary and the current pass
 constexpr uint32_t kUserHold = 32;     // thold ([TerrainHold] On): the frame boundary and the current pass
@@ -383,6 +388,7 @@ void OnBoundary(void* pass, bool begin, int depth) {
     g_cur = nb;
   }
   if (users & kUserContract) fct::OnPass(pass, begin, depth, t0);
+  if (users & kUserVert) vitem::OnPass(pass, begin, depth);
   if (users & kUserOwn) town::OnPass(pass, begin, depth);
   if (users & kUserItems) scopec::OnPass(pass, begin, depth);
   TakeSelf(t0);

@@ -61,9 +61,12 @@ struct Keys {
   bool flight = false;  // [D3D] EmptyItemSkipFlight
   float ahead = 15;     // [D3D] EmptyItemSkipAhead: seconds of the way ahead a list is proven for
   bool view = false;    // [D3D] EmptyItemSkipView
+  bool casc = false, cascSplit = false;  // [D3D] EmptyItemSkipCascade, [RtMeasure] EmptyItemSkipCascadeSplit
   float move = 250;
   int logSec = 10;
   bool split = false;   // [RtMeasure] EmptyItemSkipSplit
+  bool lean = false, leanSplit = false;  // [D3D] EmptyItemSkipLean, [RtMeasure] EmptyItemSkipLeanSplit
+  bool vert = false, vertSplit = false;  // [D3D] EmptyItemSkipVert, [RtMeasure] EmptyItemSkipVertSplit
   std::string refuse;  // a prerequisite that is missing (worker.inc)
 };
 constexpr double kStillSec = 3, kAgainSec = 20, kSettleSec = 20, kRecordSec = 40, kBeginSec = 10, kRetrySec = 60;
@@ -116,10 +119,53 @@ std::string g_notYet;  // flight: why the next list waits, said once
 double g_notBefore = -1e9, g_gaveUpWait = kGaveUpSec;  // no list before: a check ran out of time
 uint64_t g_ids = 0, g_lastFrames = 0, g_recFrame0 = 0;
 int g_movedTicks = 0;
-bool g_madeView = false;  // the last list was made with the view part asked for
+bool g_madeView = false, g_madeCasc = false;  // the last list was made with the view part, the cascade part asked for
 bool g_viewSlow = false;  // flight: ... and slow enough for one (ViewAt)
 void SayView(const Keys& k, const eitems::Made& m, uint64_t id) {
   if (k.view) Log("empty items lever: list %llu view part: %s%s places=%zu", static_cast<unsigned long long>(id), m.view.On() ? "on" : "none: ", m.view.On() ? "" : m.noView.empty() ? "no place" : m.noView.c_str(), m.view.places.size());
+  if (k.casc) Log("empty items lever: list %llu cascade part: %s%s places=%zu buckets=%zu boxes=%zu cams=%zu", static_cast<unsigned long long>(id), m.cells.On() ? "on" : "none: ", m.cells.On() ? "" : m.noCells.empty() ? "no place" : m.noCells.c_str(), m.cells.places, m.cells.buckets.size(), m.cells.cell.size(), m.cells.cams.size());
+}
+// [D3D] EmptyItemSkipVert: the records of the third class DCS's table has now, as places of a new list; none when a recorded place stands where they would.
+std::map<uint32_t, uint32_t> VertFor(const eolive::LeverRec& rec) {
+  auto v = eiskip::VertPlaces();
+  bool room = rec.places.empty() || rec.places.rbegin()->first < eiskip::kVertAt;
+  for (const auto& c : rec.ch)
+    for (const eitems::Draw& d : c->draws) room = room && d.off / 4 < eiskip::kVertAt;
+  if (!room) v.clear();
+  return v;
+}
+void VertIn(eilist::List& l, const std::map<uint32_t, uint32_t>& v) {
+  if (v.empty()) return;
+  l.vertFrom = eiskip::kVertAt;
+  size_t n = 0;
+  for (const auto& e : v) n += l.Proven(e.first);
+  Log("empty items lever: list %llu third class: records=%zu proven=%zu", static_cast<unsigned long long>(l.id), v.size(), n);
+}
+// The hook of the third class in or out, by the key. Out only between DCS's render calls: one that saw the class owes it to its end.
+std::string g_vertSaid;
+double g_vertNext = 0;
+bool VertSlot(bool want, double now, int waitMs = 2000) {
+  using namespace eiskip;
+  if (g_vertIn.load() && !vslot::Held()) VertStop("its slot was taken by another part"), want = false;
+  want = want && !g_vertOff.load();
+  if (want == (vslot::g_skip.load() != nullptr)) return true;
+  if (want) {
+    if (now < g_vertNext) return true;
+    static vslot::Slots slots;
+    const std::string why = vslot::Set(vslot::g_skip, &VertItem, &slots);
+    if (why.empty()) g_vertForget = true, g_vertIn = true;
+    else g_vertNext = now + kRetrySec;
+    if (why != g_vertSaid || why.empty()) Log("empty items lever: third class: %s%s", why.empty() ? "on" : "not installed: ", why.c_str());
+    return g_vertSaid = why, true;
+  }
+  g_vertIn = false;
+  for (int i = 0; g_inHook.load(); ++i) {
+    if (i >= waitMs) return false;  // asked again
+    Sleep(1);
+  }
+  if (!vslot::Clear(vslot::g_skip, waitMs)) return false;
+  Log("empty items lever: third class: off");
+  return true;
 }
 void SayLeft(const eitems::Made& m, uint64_t id) {  // the recordings the list stands without
   if (!m.left.empty()) Log("empty items lever: list %llu stands on %zu recordings, without %s", static_cast<unsigned long long>(id), m.used, m.left.substr(0, 1200).c_str());
@@ -229,6 +275,7 @@ bool Off(const char* why) {
       g_ending = true;
       return false;
     }
+    VertSlot(false, 0);
     thold::Unhook();
     eiguard::Uninstall(200);
     Log("empty items lever: off%s%s", why ? ": " : "", why ? why : "");
@@ -239,7 +286,7 @@ bool Off(const char* why) {
 }
 // From now on recordings into memory, under a new watch; the list in use goes at the next frame.
 void Record(const Keys& k, double now) {
-  eiskip::g_dropReq = true;
+  eiskip::g_dropReq = true, eiskip::g_vertForget = true;
   g_mem.reset(), g_more = false;
   if (const std::string why = eolive::LeverRecord(1); !why.empty()) {
     Log("empty items lever: no recordings: %s", why.c_str());
@@ -418,8 +465,9 @@ void Prove(const Keys& k, double now) {
   }
   const auto t0 = std::chrono::steady_clock::now();
   eitems::Made m;
-  std::string why = rec.ch.empty() ? "no recording" : eitems::MakeList(rec.s, rec.ch, m, k.move, nullptr, k.view);
-  g_madeView = k.view;
+  const auto vert = VertFor(rec);
+  std::string why = rec.ch.empty() ? "no recording" : eitems::MakeList(rec.s, rec.ch, m, k.move, nullptr, k.view, &vert, k.casc);
+  g_madeView = k.view, g_madeCasc = k.casc;
   auto l = std::make_unique<eilist::List>();
   if (why.empty())
     if (const char* w = eitems::ListOf(m, *l)) why = w;
@@ -438,6 +486,7 @@ void Prove(const Keys& k, double now) {
       l->proven, l->cams.size(), l->move, rec.ch.size(), chains.c_str(), static_cast<unsigned long long>(rec.failed));
   SayLeft(m, l->id);
   SayView(k, m, l->id);
+  VertIn(*l, vert);
   delete eiskip::g_next.exchange(l.release());
   g_backoff = kBackoff;
 }
@@ -537,8 +586,9 @@ bool Along(const Keys& k, double now) {
   p.news = &g_mem->news, p.places = &g_mem->places, p.carry = &g_mem->carry, p.explain = !g_mem->said;
   const auto t0 = std::chrono::steady_clock::now();
   eitems::Made m;
-  std::string why = eitems::MakeList(g_mem->s, g_mem->ch, m, k.move, &p, k.view);
-  g_madeView = k.view, g_viewSlow = p.viewAt >= 0, g_newMem = false;
+  const auto vert = VertFor(*g_mem);
+  std::string why = eitems::MakeList(g_mem->s, g_mem->ch, m, k.move, &p, k.view, &vert, k.casc);
+  g_madeView = k.view, g_madeCasc = k.casc, g_viewSlow = p.viewAt >= 0, g_newMem = false;
   if (why.empty()) DropOld();
   auto l = std::make_unique<eilist::List>();
   if (why.empty())
@@ -570,6 +620,7 @@ bool Along(const Keys& k, double now) {
         static_cast<unsigned long long>(l->id), l->places, y.drawn, y.empty, y.proven, y.blocks, y.objects, y.ground, y.children, y.other, words >> 18);
   }
   SayView(k, m, l->id);
+  VertIn(*l, vert);
   delete eiskip::g_next.exchange(l.release());
   return true;
 }
@@ -771,9 +822,10 @@ void Tick(const Keys& k, double tscHz) {
     if (k.flight) JudgeStart();
     g_saidWait = false;
     g_started = true, g_nextRecAt = now + 5, g_backoff = FirstBackoff(k);
-    Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s view=%d build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), k.view ? 1 : 0, DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
+    Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s view=%d cascade=%d build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), k.view ? 1 : 0, k.casc ? 1 : 0, DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
   }
-  eiskip::g_viewWanted = k.view;
+  eiskip::g_cascWanted = k.casc, eiskip::g_cascSplit = k.cascSplit;
+  eiskip::g_viewWanted = k.view, eiskip::g_vertSplit = k.vertSplit, eiskip::g_lean = k.lean, eilist::g_lean = k.lean, eiskip::g_leanSplit = k.leanSplit;
   eiskip::Print();
   FreeLists();
   k.flight ? JudgeStart() : JudgeStop();
@@ -783,6 +835,7 @@ void Tick(const Keys& k, double tscHz) {
     g_retryAt = now + kThereSec;
     return;
   }
+  VertSlot(k.vert, now);
   const int ph = g_phase.load();
   if (!Phases(k)) return;
   if (g_gaveUp.exchange(false)) {
@@ -813,7 +866,7 @@ void Tick(const Keys& k, double tscHz) {
     return;
   }
   if (!frames || mission) return;
-  const bool wantView = k.view && !g_madeView && inUse && ph == kLvRun && !g_next.load();  // switched on later: the list has no view part yet
+  const bool wantView = ((k.view && !g_madeView) || (k.casc && !g_madeCasc)) && inUse && ph == kLvRun && !g_next.load();  // switched on later: the list has no view or cascade part yet
   if (g_resting && !k.flight) Wake(now, "the flight mode is off");
   if (k.flight) {
     Track(now);

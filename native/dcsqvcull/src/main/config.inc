@@ -348,6 +348,8 @@ struct Config {
   int diagTerrainItemsSec = 10;
   int diagTerrainItemsEmptyEvery = 8;
   bool diagTerrainItemsScope = false;    // [Diag] TerrainItemsScope: with TerrainItems, what an own renderer could leave out or reorder
+  bool diagVertItems = false;            // [Diag] VertItems (vert_items.h): the third class of terrain items: how many, how many empty, their price
+  int diagVertItemsSec = 10;             // ... a summary every N s
   int diagTerrainPhases = 0;
   // [D3D] TreeCull (live), compute cull of the distant trees: 0 = nothing, 1 = the observer (tree_cull_observe.h, measure only),
   // 2 = the cull while the GPU limits (tree_cull.h; same image), 3 = the cull always (for measuring). TreeCullCheck: 0 = off, N = every
@@ -366,6 +368,9 @@ struct Config {
   int emptyItemSkipAhead = 15;
   // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
   bool emptyItemSkipView = false;
+  bool emptyItemSkipVert = false, rtmEmptyItemSkipVertSplit = false, emptyItemSkipLean = false, rtmEmptyItemSkipLeanSplit = false;
+  // EmptyItemSkipCascade (live, default 0): also the cascades' items whose objects all lie outside the cascade's own box (notes/empty-items-cascade.md).
+  bool emptyItemSkipCascade = false, rtmEmptyItemSkipCascadeSplit = false;
   // [D3D] CubeOverlap (cube_overlap.h, live): the cockpit reflection cube's seven filter passes without the waits between
   // them (NVIDIA: NvAPI's overlap; other GPUs: one dispatch, checked on that GPU first): 0 = nothing installed, 1 = on, 2 = measure
   // (every second run DCS's way, both timed), 3 / 4 = 1 / 2 with the one dispatch on NVIDIA too. CubeOverlapLogSec (2-600, 10).

@@ -16,7 +16,7 @@ struct alignas(16) Fake {
   uint8_t head[16], first[16];
 };
 Fake g_it[kN];
-alignas(16) uint8_t g_ctxObj[0x400], g_rcObj[16], g_mgr[0x400], g_argsObj[0x40], g_dispObj[16], g_loadedRef[8];
+alignas(16) uint8_t g_ctxObj[0x400], g_rcObj[0x400], g_mgr[0x400], g_argsObj[0x40], g_dispObj[16], g_loadedRef[8];
 void *g_rcVt[4], *g_mgrVt[4], *g_dispVt[16], *g_texVt[32], *g_matVt[4];
 struct alignas(16) FakeTex {
   uint8_t b[0x1c0], next[0x60];
@@ -118,10 +118,11 @@ void SetCam(const eilist::CamKey& k) {
   memcpy(&g_cb10[144], k.lodZero, 12), memcpy(&g_cb10[792], &k.rtLights, 4);
   memcpy(&g_cb11[560], k.origin, 12), memcpy(&g_cb11[704], &k.ortho, 4), memcpy(&g_cb11[708], &k.orthoDist, 4), memcpy(&g_cb11[992], &k.factor, 4);
 }
-std::vector<uint32_t> File() {  // items with an odd number are proven, both levels
+std::vector<uint32_t> File(const std::vector<eilist::Place>& more = {}) {  // items with an odd number are proven, both levels
   std::vector<eilist::Place> p;
   for (int i = 0; i < kN; ++i)
     for (int l = 0; l < 2; ++l) p.push_back({Place(i, l), static_cast<uint32_t>(1000 + i * 2 + l), static_cast<uint32_t>(i & 1)});
+  p.insert(p.end(), more.begin(), more.end());
   std::vector<uint8_t> harmless(100, 1);
   harmless[50] = 0;
   // DCS's tables: type 50 has a level up to 100 (217 m at this zoom) whose bucket is the one of item 1, a proven one; type 49 one of item 0
@@ -1223,9 +1224,9 @@ void Twice() {
   // what differs at the end is named
   {
     End a, b;
-    a.slots.assign(32 + 5 * 158, 1), b = a;
+    a.slots.assign(64 + 5 * 158, 1), b = a;
     const bool same = EndNames(a, b) == "-";
-    b.fixed[13] = 5, b.slots[2] = 0, b.slots[32 + 13] = 0, b.slots[32 + 158 * 4 + 14] = 0, b.slots[32 + 158 * 4 + 157] = 0;
+    b.fixed[13] = 5, b.slots[2] = 0, b.slots[64 + 13] = 0, b.slots[64 + 158 * 4 + 14] = 0, b.slots[64 + 158 * 4 + 157] = 0;
     const std::string n = EndNames(a, b);
     for (auto& s : b.slots) s = 2;
     const std::string m = EndNames(a, b);
@@ -3288,8 +3289,10 @@ void FlightRound() {
 
 void Late();  // empty_item_late_test.h
 void Ride();  // terrain_hold_ride_test.h
-void Run() {
-  ListTest();
+void Vert();  // empty_item_vert_test.h
+void Cascade();  // empty_item_cascade_test.h
+void Run(bool cascade = false) {  // cascade: that part alone
+  if (!cascade) ListTest();
   Check(rig::Create(), "empty items skip: WARP device for the test");
   if (!rig::g.ok) {
     rig::Destroy();
@@ -3314,7 +3317,8 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), BesideWater(), SlowView(), Ride();
+  if (ok && made && !cascade) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), BesideWater(), SlowView(), Ride(), Vert();
+  if (ok && made) Cascade();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();

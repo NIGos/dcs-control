@@ -923,6 +923,19 @@ inline constexpr Mask kMasks_NG_glassRoute[] = {
     {0x470, 4, 2, 0}, {0x474, 4, 2, 0}, {0x478, 4, 2, 0}, {0x47c, 4, 2, 0}, {0x480, 4, 2, 0},
 };
 inline constexpr FnSig kSig_NG_glassRoute = {0x484u, 0xb2889ecedc197e47ull, kMasks_NG_glassRoute, 47};
+inline constexpr Mask kMasks_ETG_vertInstancerRender[] = {
+    {0x2c, 4, 1, 0}, {0x3e, 4, 1, 0}, {0xbf, 4, 0, 0}, {0xcc, 4, 0, 0}, {0xf5, 4, 0, 0}, {0x106, 4, 0, 0},
+    {0x114, 4, 0, 0}, {0x1f1, 4, 0, 0}, {0x258, 4, 1, 0}, {0x268, 4, 0, 0}, {0x33c, 4, 0, 0}, {0x350, 4, 0, 0},
+};
+inline constexpr FnSig kSig_ETG_vertInstancerRender = {0x3b3u, 0x16fdfdee109e2b69ull, kMasks_ETG_vertInstancerRender, 12};
+inline constexpr Mask kMasks_ETG_im2VertLoaded[] = {
+    {0x4c, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_im2VertLoaded = {0xafu, 0xecb8698b6625ee22ull, kMasks_ETG_im2VertLoaded, 1};
+inline constexpr Mask kMasks_ETG_im2VertArgs[] = {
+    {0x53, 4, 1, 0},
+};
+inline constexpr FnSig kSig_ETG_im2VertArgs = {0xbbu, 0xd5fbbdb61f614a88ull, kMasks_ETG_im2VertArgs, 1};
 
 enum DepId : uint16_t {
   VIS_getInstance = 0,
@@ -1334,7 +1347,11 @@ enum DepId : uint16_t {
   MS_staticBinderVtbl = 406,
   NG_glassDraw = 407,
   NG_glassRoute = 408,
-  kDepCount = 409
+  ETG_vertInstancerVtbl = 409,
+  ETG_vertInstancerRender = 410,
+  ETG_im2VertLoaded = 411,
+  ETG_im2VertArgs = 412,
+  kDepCount = 413
 };
 inline constexpr Use kUses[] = {
     {VIS_instanceStaticGetter, 0x21, 4, 0, 8, 0, 0},
@@ -2038,6 +2055,10 @@ inline constexpr Dep kDeps[] = {
     VtableByRtti("ms.staticBinder.vtable", 5, ".?AVStaticBinder@@", 0x0, 6, 0, 0xdc420u),
     FunctionBySlot("ng.glassMaterialMT.draw", 4, NG_glassVtbl, 4, kSig_NG_glassDraw, 0, 0x13330u),
     FunctionByCall("ng.glassMaterialMT.drawRoute", 4, NG_glassDraw, 0x331, kSig_NG_glassRoute, 0, 0x12d60u),
+    VtableByRtti("etg.metaMaterialVertInstancer2.vtable", 3, ".?AVMetaMaterial_VertInstancer2@edtg41@@", 0x0, 14, 0, 0x151168u),
+    FunctionBySlot("etg.metaMaterialVertInstancer2.render", 3, ETG_vertInstancerVtbl, 8, kSig_ETG_vertInstancerRender, kWrite, 0xb2970u),
+    FunctionBySlot("etg.instanceManager2.vertLoaded", 3, ETG_periphLodVtbl, 31, kSig_ETG_im2VertLoaded, 0, 0xa1db0u),
+    FunctionBySlot("etg.instanceManager2.vertArgs", 3, ETG_periphLodVtbl, 36, kSig_ETG_im2VertArgs, 0, 0xa0200u),
 };
 static_assert(sizeof(kDeps) / sizeof(kDeps[0]) == kDepCount, "one kDeps row per DepId");
 
@@ -2111,7 +2132,8 @@ enum LeverId : uint16_t {
   kLeverGBufferBatch = 66,
   kLeverOwnCensus = 67,
   kLeverLateRuns = 68,
-  kLeverCount = 69
+  kLeverVertItems = 69,
+  kLeverCount = 70
 };
 inline constexpr uint16_t kLeverDeps_CockpitMaskXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_endFrame};
 inline constexpr uint16_t kLeverDeps_ContentTimeXr[] = {VIS_getInstance, VIS_instanceStaticGetter, VIS_instanceStatic, VIS_xr_all, VIS_dispatchField, VIS_xr_locateViews};
@@ -2182,6 +2204,7 @@ inline constexpr uint16_t kLeverDeps_MotionDrain[] = {VIS_taskDrainVtbl, VIS_tas
 inline constexpr uint16_t kLeverDeps_GBufferBatch[] = {NG_matVtbl, NG_draw, NG_route, NG_submit, NG_srVtbl, NG_srRender, NG_srLock, NG_globals, NG_sbLeaf, NG_gbbSbCall, NG_gbbEvalAnim, NG_gbbTexLoop, DX_shaderVtbl, DX_gbbShaderSb, DX_gbbApiRef, DX_gbbApiImport, DX_gbbSrvVarVtbl, DX_gbbSetResource, DX_rendererVtbl, DX_rendererFbGetter, DX_rendererVpGetter, DX_rendererFlags, DX_rendererDbg, DX_drawIndirect, MD_prop0Vtbl, MD_prop0Eval, MD_prop0Keys, MD_prop1Vtbl, MD_prop1Eval, MD_prop1Keys, MD_prop2Vtbl, MD_prop2Eval, MD_prop2Keys, MD_prop3Vtbl, MD_prop3Eval, MD_prop3Keys, MD_prop4Vtbl, MD_prop4Eval};
 inline constexpr uint16_t kLeverDeps_OwnCensus[] = {ETG_matItemVtbl, ETG_matItemDtor, ETG_instItemVtbl, ETG_instItemDtor, ETG_geoAsynchVtbl, ETG_geoAsynchLoad, ETG_geoAsynchUnload, ETG_geoStructAsynchVtbl, ETG_geoStructAsynchLoad, ETG_geoStructAsynchUnload, MS_vtbl, MS_shaderLoad, MS_shaderTeardown, ETG_geometryBinderVtbl, ETG_subGeometryBinderVtbl, ETG_materialBinderVtbl, ETG_paramsArrayBinderVtbl, MS_staticBinderVtbl, ETG_metaMaterialVtbl, ETG_instancerVtbl, DX_textureVtbl};
 inline constexpr uint16_t kLeverDeps_LateRuns[] = {NG_matVtbl, NG_draw, NG_route, NG_submit, NG_srVtbl, NG_srRender, NG_gbbEvalAnim, NG_gbbTexLoop, NG_glassVtbl, NG_glassDraw, NG_glassRoute};
+inline constexpr uint16_t kLeverDeps_VertItems[] = {ETG_vertInstancerVtbl, ETG_vertInstancerRender, ETG_periphLodVtbl, ETG_im2VertLoaded, ETG_im2VertArgs};
 inline constexpr Lever kLevers[] = {
     {"cockpit mask xrEndFrame", kLeverDeps_CockpitMaskXr, 6},
     {"cockpit mask xrLocateViews", kLeverDeps_ContentTimeXr, 6},
@@ -2252,6 +2275,7 @@ inline constexpr Lever kLevers[] = {
     {"g-buffer batching", kLeverDeps_GBufferBatch, 38},
     {"own terrain renderer census (item, geometry and shader events)", kLeverDeps_OwnCensus, 21},
     {"late draw runs (NGModel)", kLeverDeps_LateRuns, 11},
+    {"terrain items of the third class (VertInstancer2)", kLeverDeps_VertItems, 5},
 };
 
 // edterrainGraphics41's zone check: hard ranges of the analysed builds, and anchors found by content.
@@ -2326,7 +2350,7 @@ inline constexpr LeafBytes kLeaves[] = {
     {ETG_im2ArgsEntry, kLeaf_ETG_im2ArgsEntry, static_cast<uint8_t>(sizeof(kLeaf_ETG_im2ArgsEntry))},
     {kNoDep, nullptr, 0},
 };
-constexpr uint64_t kVersion = 0x830b77b88305af8dull;
+constexpr uint64_t kVersion = 0x30113f29f446ec3cull;
 inline constexpr Manifest kManifest = {kModules, kModuleCount, kDeps, kDepCount, kUses,
                                        static_cast<uint16_t>(sizeof(kUses) / sizeof(kUses[0])), kLevers,
                                        kLeverCount, kForbids, 1, kVersion};

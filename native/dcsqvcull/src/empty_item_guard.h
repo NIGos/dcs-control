@@ -104,6 +104,7 @@ struct Judged {
   size_t at = 0;                            // up to which of g_marks it has judged them
   std::vector<uint32_t> fits;               // a bit for each block of them that the proof covers
   std::vector<uint32_t> fitsView;           // ... and that the list's view part covers too (empty_item_view.h); cleared wherever fits is
+  std::vector<uint32_t> fitsCells;          // ... and its cascade part (empty_item_cells.h), the same
 };
 Judged g_judged[2] = {{0, 0, {}, {}}, {}};
 const Judged g_noneJudged;
@@ -197,6 +198,7 @@ void MarkBlocks(uint64_t a, uint64_t b) {  // [a, b)
     for (Judged& j : g_judged) {
       if (i >> 5 < j.fits.size()) j.fits[i >> 5] &= ~(1u << (i & 31));
       if (i >> 5 < j.fitsView.size()) j.fitsView[i >> 5] &= ~(1u << (i & 31));
+      if (i >> 5 < j.fitsCells.size()) j.fitsCells[i >> 5] &= ~(1u << (i & 31));
     }
     if (g_marks.size() >= kMarksMost) return Break("more writes into the blocks than are followed");
     g_marks.push_back(static_cast<uint32_t>(i));
@@ -283,8 +285,12 @@ void Wrote(ID3D11Buffer* b, uint32_t off, const void* data, int32_t size) {
 // Both who wait on the count write first what a hook reads after it counted itself in (busy_lanes.h's order): Uninstall g_live, Adopt the keys.
 struct InHook {
   qvbusy::Scope in;
-  InHook() : in(g_inHook, PayloadLean(kPlGuard)) { g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+  InHook() : in(g_inHook, PayloadLean(kPlGuard)) {
+    if (!in.OnLane() || !eilist::g_lean.load(std::memory_order_relaxed)) g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);  // for the log's watch_ms; several threads write it, beside what every upload reads
+  }
 };
+// The calls so far. Lean: those on a lane are counted there already.
+inline uint64_t Passes(bool lean) { return g_passes.load(std::memory_order_relaxed) + (lean ? g_inHook.Entered() : 0); }
 thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynamic buffer's maps itself, and both end in D3D's
 // A second listener ([D3D] ComputeCull, compute_cull_lever.h): told of every buffer these functions write to, before the write and (after) behind it,
 // on whatever thread. The hooks stay in while either needs them.
@@ -597,7 +603,7 @@ void Clear() {  // under g_lock
   for (Up* u : {&g_list, &g_cb10, &g_cb11}) Drop(u->buf), *u = Up{};
   for (Objs& o : g_objs) Drop(o.buf);
   g_objs.clear(), g_past.clear(), g_bad.clear(), g_broken.clear(), g_brokeOff.store(false), g_seen.clear(), g_new.clear(), g_marks.clear(), g_kept = g_relAt = 0;
-  for (Judged& j : g_judged) j.at = 0, j.fits.clear(), j.fitsView.clear();
+  for (Judged& j : g_judged) j.at = 0, j.fits.clear(), j.fitsView.clear(), j.fitsCells.clear();
   g_haveCam = false, g_main = nullptr, g_listSeen = 0;
 }
 std::atomic<uint64_t> g_before{0};  // blocks and tables written to under the watch that ended with the last Begin; one more when that had broken off
@@ -654,13 +660,13 @@ void TakeAdopted() {  // under the lock
   const bool second = g_judged[0].id == keep && keep != ~0ull;
   Judged& j = g_judged[second];
   if (!second && g_judged[1].id != keep) g_judged[1] = Judged{};
-  j.id = id, j.fits.clear(), j.fitsView.clear();
+  j.id = id, j.fits.clear(), j.fitsView.clear(), j.fitsCells.clear();
   j.at = (std::min)(at, g_marks.size());
   if (!fits || at > g_marks.size()) return void(j.at = 0);
   j.fits = *fits;
   for (size_t i = j.at; i < g_marks.size(); ++i)
     if (const uint32_t b = g_marks[i]; b >> 5 < j.fits.size()) j.fits[b >> 5] &= ~(1u << (b & 31));
-  j.fitsView = j.fits;  // its view part was made over the same blocks
+  j.fitsView = j.fitsCells = j.fits;  // its view and cascade parts were made over the same blocks
 }
 // The calling thread ends by a fault. Its half-made changes are not looked at any more: the hooks only pass on, and no chain is held for good.
 void LetGo() {
@@ -751,7 +757,7 @@ bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
     bool ok = eilist::Fits(l, t.x.blk, w, n);
     const bool lowered = !ok && l.lower && eilist::Lower(l, t.x.blk, w, n);  // the reach goes down first: whoever sees the block as fitting sees that too
     ok = ok || lowered;
-    const bool view = ok && eilist::FitsView(l, t.x.blk, w, n);
+    const bool view = ok && eilist::FitsView(l, t.x.blk, w, n), cells = ok && eilist::FitsCells(l, t.x.blk, w, n);
     OwnLock lock;
     const auto it = g_new.find(t.b);
     TakeAdopted();  // one for the other list takes nothing from this one
@@ -762,9 +768,11 @@ bool Judge(const eilist::List& l, size_t most = kJudgeMost) {
     if (lowered) c_lowered.fetch_add(1, std::memory_order_relaxed);
     if (j->fits.size() <= t.b >> 5) j->fits.resize((t.b >> 5) + 1, 0);
     j->fits[t.b >> 5] |= 1u << (t.b & 31);
-    if (!view) continue;
-    if (j->fitsView.size() <= t.b >> 5) j->fitsView.resize((t.b >> 5) + 1, 0);
-    j->fitsView[t.b >> 5] |= 1u << (t.b & 31);
+    for (const auto& [part, fits] : {std::pair{view, &j->fitsView}, std::pair{cells, &j->fitsCells}}) {
+      if (!part) continue;
+      if (fits->size() <= t.b >> 5) fits->resize((t.b >> 5) + 1, 0);
+      (*fits)[t.b >> 5] |= 1u << (t.b & 31);
+    }
   }
   return more;
 }
@@ -864,9 +872,15 @@ inline bool SameCam(const eoracle::Cam& a, const eoracle::Cam& b) {
          a.rtLights == b.rtLights;
 }
 // Another producer of the same chain: its groups of 128 objects, stride and first element of its list (t7). l: null while only recordings are made.
-// view: set to false when one of its objects could fill a place of the list's view part. bird: the type in b0 of the birds' producer (empty_item_skip.h
+int32_t g_partType[2] = {-1, -1};  // render thread, for the log: the last type that ended the view part, the cascade part
+inline bool PartHarmless(const eilist::List& l, bool casc, int32_t t) {
+  const bool ok = casc ? l.cells.Harmless(static_cast<uint32_t>(t)) : l.view.Harmless(static_cast<uint32_t>(t));
+  if (!ok) g_partType[casc] = t;
+  return ok;
+}
+// view: set to false when one of its objects could fill a place of the list's view part (casc: of its cascade part). bird: the type in b0 of the birds' producer (empty_item_skip.h
 // CsGlobals, as DCS's Apply uploaded it for this very dispatch); null: not known.
-eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l, bool* view = nullptr, const int32_t* bird = nullptr) {
+eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l, bool* view = nullptr, const int32_t* bird = nullptr, bool casc = false) {
   if (!g_live.load() || g_light.load(std::memory_order_relaxed)) return eilist::kTables;
   Lock lock;
   if (!g_live.load() || !g_broken.empty()) return eilist::kTables;
@@ -891,11 +905,11 @@ eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3,
     if (l)
       for (int32_t t : o->types) {
         if (t == kUnknownType || (t >= 0 && !l->Harmless(static_cast<uint32_t>(t)))) return eilist::kProducer;
-        if (view && t >= 0 && !l->view.Harmless(static_cast<uint32_t>(t))) *view = false;
+        if (view && t >= 0 && !PartHarmless(*l, casc, t)) *view = false;
       }
   } else if (stride == eilist::kBirdStride) {  // the proof's rule (empty_item_proof.h FromAux): all levels of its one type
     if (l && (!bird || *bird < 0 || !l->Harmless(static_cast<uint32_t>(*bird)))) return eilist::kProducer;
-    if (l && view && !l->view.Harmless(static_cast<uint32_t>(*bird))) *view = false;
+    if (l && view && !PartHarmless(*l, casc, *bird)) *view = false;
   } else if (stride != 32) return eilist::kProducer;  // a shape nobody has read
   else if (l && !(l->roles & eilist::kGroundSeen)) return eilist::kProducer;  // the recordings had none: nothing is proven of it
   if (first) return eilist::kProducer;
@@ -906,9 +920,9 @@ eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3,
   return g_broken.empty() ? eilist::kOk : eilist::kTables;
 }
 // Objects uploaded whose dispatch was not seen, and which the list does not know as harmless: that dispatch may have gone past the hook.
-bool Unjudged(const eilist::List& l, bool* view = nullptr) {  // view: as OnAux
+bool Unjudged(const eilist::List& l, bool* view = nullptr, bool casc = false) {  // view: as OnAux
   Lock lock;
-  const auto look = [&](int32_t t) { if (view && t >= 0 && !l.view.Harmless(static_cast<uint32_t>(t))) *view = false; };
+  const auto look = [&](int32_t t) { if (view && t >= 0 && !PartHarmless(l, casc, t)) *view = false; };
   const auto harm = [&](int32_t t) { return t == kUnknownType || (t >= 0 && !l.Harmless(static_cast<uint32_t>(t))); };
   if (std::any_of(g_past.begin(), g_past.end(), harm)) return true;
   std::for_each(g_past.begin(), g_past.end(), look);

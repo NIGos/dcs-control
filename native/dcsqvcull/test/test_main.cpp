@@ -546,6 +546,7 @@ struct NgBuildPin {
 #include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench
 #include "terrain_hold_test.h"  // [TerrainHold] On: the census of terrain item copies and its challenge tests
 #include "empty_item_skip_test.h"  // [RtMeasure] EmptyItemsSkip: the list, each guard, the check and the read-back
+#include "empty_item_vert_test.h"  // ... the third class of terrain items in the same lever
 #include "empty_item_late_test.h"  // ... its images read back without a wait, and a new list checked beside the one in use
 #include "empty_item_skip_bench_test.h"  // QV_EIF_BENCH
 #include "terrain_hold_ride_test.h"  // [TerrainHold] WithSkip: the census beside [D3D] EmptyItemSkip (in QV_EMPTYSKIP_ONLY)
@@ -662,6 +663,7 @@ struct NgBuildPin {
 #include "bb_pack_test.h"  // billboard packing (args, layout, VS patch, cache scan, status; WARP: identification + packed draw = stock, latches)
 #include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
 #include "empty_oracle_test.h"  // empty indirect draws (L2 step 1): the proof on DCS's Parse kernels, the read-only live check
+#include "empty_item_cascade_test.h"  // [D3D] EmptyItemSkipCascade in the engine (QV_EICASC_ONLY)
 #include "rt_measure_test.h"  // rt-audit 2026-12-05 measurement round: [RtMeasure] keys off = stock, the counters on the existing rigs
 #include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
 #include "trees_by_limit_test.h"  // N4: distant trees by what limits (pure rule, perf_mon wiring; QV_TREES_ONLY=1: only these)
@@ -675,6 +677,7 @@ struct NgBuildPin {
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "scope_counters_test.h"  // [Diag] TerrainItemsScope: empty items that fill again, trees, draw order (QV_SCOPE_ONLY=1)
+#include "vert_items_test.h"  // [Diag] VertItems: the third class of terrain items (QV_VERT_ONLY=1)
 #include "terrain_slots_test.h"  // [D3D] TerrainPrefetch and the one hook on the terrain item slots (QV_TSLOTS_ONLY=1)
 #include "terrain_own_test.h"  // [OwnCensus] On: what our own terrain renderer would need, with planted changes (QV_TOWN_ONLY=1)
 #include "compute_cull_observe_test.h"  // [D3D] ComputeCull: the observer (QV_CCULL_ONLY=1: only these)
@@ -1028,6 +1031,11 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+  if (getenv("QV_VERT_ONLY")) {  // [Diag] VertItems
+    verttest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
   if (getenv("QV_SCOPE_ONLY")) {  // [Diag] TerrainItemsScope
     scopetest::Run();
     PrintSummary();
@@ -1035,6 +1043,11 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_EIF_BENCH")) {  // [D3D] EmptyItemSkip: what a check costs a frame, on the GPU
     eiskiptest::perf::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_EICASC_ONLY")) {  // [D3D] EmptyItemSkipCascade
+    eotest::RunCells(), eiskiptest::Run(true);
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2973,6 +2986,7 @@ int main(int argc, char** argv) {
     subvar::NoWrap noWrap;  // as diagtest
     scopetest::Run();  // [Diag] TerrainItemsScope
   }
+  if (QvGroup("verttest")) verttest::Run();  // [Diag] VertItems
   if (QvGroup("towntest")) towntest::Run();  // [OwnCensus]: the own terrain renderer census
   if (QvGroup("tslotstest")) tslotstest::Run();  // [D3D] TerrainPrefetch: what it reads, one hook with several readers
   if (QvGroup("cculltest")) {
