@@ -85,9 +85,9 @@ public static class ProfileValidation
         Range("fovea-width", profile.FoveaWidth, .1, 1);
         Range("fovea-height", profile.FoveaHeight, .1, 1);
         if (!double.IsFinite(profile.QuadVerticalOffset) || profile.QuadVerticalOffset is < -.5 or > .5)
-            Error("quad-vertical-offset", "Vertical offset: allowed range -100 to 100.");
+            Error("quad-vertical-offset", "Vertical position: allowed range -100 to 100.");
         if (!double.IsFinite(profile.QuadHorizontalOffset) || profile.QuadHorizontalOffset is < -.5 or > .5)
-            Error("quad-horizontal-offset", "Horizontal offset: allowed range -100 to 100.");
+            Error("quad-horizontal-offset", "Horizontal position: allowed range -100 to 100.");
         Range("peripheral-scale", profile.PeripheralScale, .15, 1);
         // Foveated Super Resolution's own periphery and presets (Cheeky's ranges and presets: settings.cpp).
         Range("foveated-sr-periphery", profile.FoveatedDlssPeripheralScale, .2, 1);
@@ -117,16 +117,16 @@ public static class ProfileValidation
         // Optical flow is NVIDIA frame generation's only: with FidelityFX or Off its fold is hidden and OFXR ignores it.
         if (profile.FrameGen == FrameGeneration.Nvidia)
         {
-            if (profile.NvidiaFlowScale is not (50 or 75 or 100)) Error("flow-scale", "Optical flow resolution must be 50%, 75%, or 100%.");
-            if (!Enum.IsDefined(profile.FlowPreset)) Error("flow-preset", "Select fast, medium, or slow optical flow.");
+            if (profile.NvidiaFlowScale is not (50 or 75 or 100)) Error("flow-scale", "Motion resolution must be 50%, 75%, or 100%.");
+            if (!Enum.IsDefined(profile.FlowPreset)) Error("flow-preset", "Select a Motion quality from the list.");
         }
-        if (!Enum.IsDefined(profile.FrameGenPassThrough)) Error("framegen-pass-through", "Select Steady, Balanced or Prefer refresh rate for Stop generating.");
+        if (!Enum.IsDefined(profile.FrameGenPassThrough)) Error("framegen-pass-through", "Select a choice from the list for Stop generating.");
         if (!Enum.IsDefined(profile.FrameGenHelmetSymbols)) Error("framegen-helmet-symbols", "Select Best, Faster or Off for Helmet symbols.");
         if (!Enum.IsDefined(profile.FpsLimit)) Error("fps-mode", "Select a recognized DCS frame limit.");
         Range("refresh-rate", profile.HeadsetRefreshHz, 50, 240);
         Range("rendered-fps-cap", profile.RenderedFpsCap, 30, 300);
         if (profile.Runtime != RuntimeKind.Pimax && profile.QuadViews == QuadProvider.PimaxNative)
-            Error("quad-runtime", "Pimax native Quad Views works only with Pimax headset. Choose Bundled as the Quad Views provider, or Pimax headset under Headset.");
+            Error("quad-runtime", "Pimax native Quad Views works only with Pimax headset. Choose Bundled under Quad Views, or Pimax headset under Headset.");
         if (profile.HeadsetWithoutGaze && profile.Gaze == GazeMode.EyeTracked)
             Error("vd-gaze", "The Meta Quest 3 has no eye tracking. Choose Fixed under Focus movement, or Meta Quest Pro under Headset.");
         // Quest 3 in Virtual Desktop runs at 72, 80, 90 or 120 Hz; a higher value (e.g. 144 from another headset) would
@@ -134,22 +134,22 @@ public static class ProfileValidation
         if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && !QuestRefreshHz(profile).Contains(profile.HeadsetRefreshHz))
             Error("vd-refresh", (profile.QuestPro ? "Quest Pro runs at 72, 80 or 90 Hz." : "Quest 3 runs at 72, 80, 90 or 120 Hz.") + " Pick the rate set in Virtual Desktop.");
         if (profile.UsesCheeky && profile.QuadViews != QuadProvider.None && !profile.UsesQuadFocus)
-            Error("quad-cheeky", "DLSS 5 with Quad Views needs Bundled Quad Views as the Quad Views provider.");
+            Error("quad-cheeky", "DLSS 5 with Quad Views needs the bundled Quad Views. Choose Bundled under Quad Views.");
         if (profile.UsesQuadFocus && !string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory))
-            Error("quad-adapter-provider", "DLSS 5 with Quad Views needs the bundled Quad Views provider. Clear the Alternative Quad Views provider folder.");
+            Error("quad-adapter-provider", "DLSS 5 with Quad Views needs the bundled Quad Views. Clear the Alternative Quad Views folder.");
         if (profile.UsesQuadFocus)
             issues.Add(new("quad-focus", IssueSeverity.Info, "DLSS 5 runs only on the focus area of Quad Views, on top of DCS's own DLSS. The periphery keeps DCS's normal image."));
         if (profile.Runtime == RuntimeKind.Pimax && profile.QuadViews == QuadProvider.QuadViewsFoveated)
             issues.Add(new("pimax-native-replaced", IssueSeverity.Info, "Bundled Quad Views takes over from Pimax's own Quad Views for DCS. Keep Quad Views turned on in Pimax Play." + (PimaxFovea.UsesPimaxPlay(profile)
                 ? "" : " The focus area comes from this profile, not from Pimax Play's Quad View settings.")));
-        if (!Enum.IsDefined(profile.FoveaSource)) Error("fovea-source", "Select Pimax Play or this profile as the focus area source.");
+        if (!Enum.IsDefined(profile.FoveaSource)) Error("fovea-source", "Select Pimax Play or Set here under Focus area settings.");
         if (profile.CpuBoost || profile.FreeVram)
         {
             // Names are process names without ".exe". Moving or closing a process that starts DCS (or DCS itself) would
             // slow down or end the game it is meant to help.
             static string Normalize(string name) => name.Trim() is var n && n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? n[..^4] : n.Trim();
             var lists = new List<(string Feature, string Verb, string List, IReadOnlyList<string>? Names)>();
-            if (profile.FreeVram) lists.Add(("Free VRAM", "close", "Programs to close", profile.FreeVramApps));
+            if (profile.FreeVram) lists.Add(("Free video memory", "close", "Programs to close", profile.FreeVramApps));
             if (profile.CpuBoost && profile.BoostMoveBackgroundApps) lists.Add(("CPU Boost", "move", "Background apps", profile.BoostBackgroundApps));
             foreach (var (feature, label, list, names) in lists)
             {
@@ -188,7 +188,7 @@ public static class ProfileValidation
         if (profile.FarDepth && !profile.Desktop && !profile.UsesFarDepth)
             issues.Add(new("far-depth-needs", IssueSeverity.Warning, "Far depth needs Bundled Quad Views. With these settings it does not run."));
         if (profile.FarDepth && !Enum.IsDefined(profile.FarDepthPreset)) Error("far-depth-preset", "Select Subtle, Default or Strong for Far depth.");
-        if (!Enum.IsDefined(profile.PeripheryDlssPreset)) Error("periphery-preset", "Select Off, E, F, K or M for the periphery DLSS preset.");
+        if (!Enum.IsDefined(profile.PeripheryDlssPreset)) Error("periphery-preset", "Select a Periphery DLSS preset from the list.");
         else if (profile.PeripheryDlssPreset != PeripheryDlssPreset.Off && !profile.Desktop && !profile.UsesPeripheryDlssPreset)
             issues.Add(new("periphery-preset-needs", IssueSeverity.Warning, "Periphery DLSS preset needs Bundled Quad Views. With these settings it does not run."));
         // DLSS improvements need nothing but DCS's DLSS upscaling (the inventory check below, "dlss-improvements-dlss"): no
@@ -275,22 +275,22 @@ public static class ProfileValidation
                 else if (!File.Exists(path.Trim()))
                     issues.Add(new("engine-dev-missing", IssueSeverity.Warning, $"The {what} does not exist yet ({path.Trim()}); until it does, the module uses its installed copy."));
             }
-            DevPath(profile.EngineDevPayloadPath, ".dll", "developer payload");
-            DevPath(profile.EngineDevIniPath, ".ini", "developer settings file");
+            DevPath(profile.EngineDevPayloadPath, ".dll", "test module");
+            DevPath(profile.EngineDevIniPath, ".ini", "test settings file");
         }
         if (profile.UsesLowerMonitor && (profile.FlightDisplayWidth is < 640 or > 15360 || profile.FlightDisplayHeight is < 480 or > 8640 || profile.FlightDisplayRefresh is < 24 or > 1000))
-            Error("monitor-mode", "Select a monitor mode from the list for Switch monitor mode during flight.");
+            Error("monitor-mode", "Select a monitor mode from the list for Change the monitor mode.");
         if (profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && (profile.FoveaWidth > .9 || profile.FoveaHeight > .9))
-            issues.Add(new("quad-coverage-cap", IssueSeverity.Warning, "Bundled Quad Views renders a focus area of at most 90% of the view. Horizontal FOV and Vertical FOV below 10 are rendered as 10."));
+            issues.Add(new("quad-coverage-cap", IssueSeverity.Warning, "Bundled Quad Views renders a focus area of at most 90% of the view. Focus width and Focus height below 10 are rendered as 10."));
         // The focus area is fully sharp up to 1 - 2 x edge blending of its half-height (Quad Views' composition), and the
         // offset is in the same units as that half-height: beyond it the point looked at is in the fading edge or outside.
         if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && double.IsFinite(profile.QuadVerticalOffset)
             && Math.Abs(profile.QuadVerticalOffset) is > 0 and <= .5 && Math.Abs(profile.QuadVerticalOffset) >= VrProfile.QuadSharpHalfHeight(profile) - 1e-9)
-            issues.Add(new("quad-offset-gaze", IssueSeverity.Warning, FormattableString.Invariant($"Vertical offset {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadVerticalOffset))} moves the focus area so far that {(profile.Gaze == GazeMode.EyeTracked ? "the point you look at" : "the middle of the view")} is no longer in full detail. With this Vertical FOV and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfHeight(profile)) - 1e-6) - 1)}.")));
+            issues.Add(new("quad-offset-gaze", IssueSeverity.Warning, FormattableString.Invariant($"Vertical position {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadVerticalOffset))} moves the focus area so far that {(profile.Gaze == GazeMode.EyeTracked ? "the point you look at" : "the middle of the view")} is no longer in full detail. With this Focus height and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfHeight(profile)) - 1e-6) - 1)}.")));
         // The same across, for a fixed focus moved sideways: beyond the sharp half-width the middle of the view is not sharp.
         if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && profile.Gaze == GazeMode.Fixed && double.IsFinite(profile.QuadHorizontalOffset)
             && Math.Abs(profile.QuadHorizontalOffset) is > 0 and <= .5 && Math.Abs(profile.QuadHorizontalOffset) >= VrProfile.QuadSharpHalfWidth(profile) - 1e-9)
-            issues.Add(new("quad-offset-side", IssueSeverity.Warning, FormattableString.Invariant($"Horizontal offset {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadHorizontalOffset))} moves the focus area so far that the middle of the view is no longer in full detail. With this Horizontal FOV and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfWidth(profile)) - 1e-6) - 1)}.")));
+            issues.Add(new("quad-offset-side", IssueSeverity.Warning, FormattableString.Invariant($"Horizontal position {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadHorizontalOffset))} moves the focus area so far that the middle of the view is no longer in full detail. With this Focus width and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfWidth(profile)) - 1e-6) - 1)}.")));
         if (profile.FrameGenFactor is not (VrProfile.FrameGenAuto or VrProfile.FrameGenNative or 2 or 3))
             Error("framegen-factor", "Select Native, Auto, 2× or 3× for Generated frames.");
         // In-flight keys: any key with Ctrl/Alt/Shift (or an F-key, Pause, Scroll Lock … alone). A key DCS binds by
@@ -413,7 +413,7 @@ public static class ProfileValidation
             if (!(profile.HeadCircumferenceCm is >= Binaural.HeadCircumferenceMin and <= Binaural.HeadCircumferenceMax))
                 Error("audio-head-size", string.Format(inv, "Head size must be between {0} and {1} cm.", Binaural.HeadCircumferenceMin, Binaural.HeadCircumferenceMax));
             if (profile.BinauralMaxObjects is < Binaural.MaxObjectsMin or > Binaural.MaxObjectsMax)
-                Error("audio-max-sounds", string.Format(inv, "Most 3D sounds must be between {0} and {1}.", Binaural.MaxObjectsMin, Binaural.MaxObjectsMax));
+                Error("audio-max-sounds", string.Format(inv, "Maximum 3D sounds must be between {0} and {1}.", Binaural.MaxObjectsMin, Binaural.MaxObjectsMax));
             if (!(profile.BinauralLevelTrimDb is >= Binaural.LevelTrimMin and <= Binaural.LevelTrimMax))
                 Error("audio-level", string.Format(inv, "3D sound level must be between {0} and +{1} dB.", Binaural.LevelTrimMin, Binaural.LevelTrimMax));
             if (profile.BinauralCpuBudgetPercent is < Binaural.CpuBudgetMin or > Binaural.CpuBudgetMax)
@@ -574,7 +574,7 @@ public static class ProfileValidation
     {
         var name = forced.Name == "latest" ? "the latest DLSS preset" : "DLSS preset " + forced.Name;
         var option = !profile.UsesPeripheryDlssPreset
-            ? "the Periphery DLSS preset option (DLSS page) can lighten the periphery without changing NVIDIA settings."
+            ? "the Periphery DLSS preset can lighten the periphery without changing NVIDIA settings."
             : profile.PeripheryDlssPreset == PeripheryDlssPreset.M
                 ? "the Periphery DLSS preset you turned on sets M in the periphery without changing NVIDIA settings."
                 : "the Periphery DLSS preset you turned on lightens the periphery without changing NVIDIA settings.";

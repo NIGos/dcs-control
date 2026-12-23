@@ -196,15 +196,44 @@ std::wstring LogTail(size_t maxBytes, bool lastLineOnly) {
     return line;
 }
 
+// Whether a DCS.exe was started as a dedicated server (--server or --norender), as the app reads it
+// (DcsProcess.ParseCommandLine, GitHub #62). One whose command line cannot be read is a game DCS.
+bool DedicatedServer(DWORD pid) {
+    using Query = LONG(NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query = ntdll ? reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationProcess"))) : nullptr;
+    const HANDLE process = query ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!process) return false;
+    struct Text { USHORT length, capacity; wchar_t* text; };  // UNICODE_STRING, its characters behind it
+    alignas(Text) static thread_local BYTE buffer[sizeof(Text) + 65536 + 2];
+    ULONG needed = 0;
+    const LONG status = query(process, 60 /* ProcessCommandLineInformation */, buffer, sizeof(buffer), &needed);
+    CloseHandle(process);
+    const Text* value = reinterpret_cast<const Text*>(buffer);
+    if (status != 0 || !value->text || value->length == 0) return false;
+    const std::wstring line(value->text, value->length / sizeof(wchar_t));
+    int count = 0;
+    LPWSTR* args = CommandLineToArgvW(line.c_str(), &count);
+    if (!args) return false;
+    bool server = false;
+    for (int i = 0; i < count; ++i) {
+        const auto is = [&](const wchar_t* word) { return _wcsicmp(args[i], word) == 0; };
+        if (is(L"-w") || is(L"--w")) ++i;  // the name of the Saved Games folder follows
+        else if (is(L"--server") || is(L"-server") || is(L"--norender") || is(L"-norender")) server = true;
+    }
+    LocalFree(args);
+    return server;
+}
 // A process that has exited stays listed, with no threads, while another program keeps a handle to it (OpenKneeboard
 // holds DCS's, GitHub #49): that one is not running.
-bool Running(const wchar_t* name) {
+// <ignored>: says which processes of that name do not count.
+bool Running(const wchar_t* name, bool (*ignored)(DWORD) = nullptr) {
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W entry{sizeof(entry)};
     bool found = false;
     for (BOOL more = Process32FirstW(snapshot, &entry); more && !found; more = Process32NextW(snapshot, &entry))
-        found = entry.th32ProcessID != GetCurrentProcessId() && entry.cntThreads > 0 && _wcsicmp(entry.szExeFile, name) == 0;
+        found = entry.th32ProcessID != GetCurrentProcessId() && entry.cntThreads > 0 && _wcsicmp(entry.szExeFile, name) == 0 && !(ignored && ignored(entry.th32ProcessID));
     CloseHandle(snapshot);
     return found;
 }
@@ -215,9 +244,11 @@ bool AppRunning() { return Running(L"DcsControl.exe") || Running(L"DcsVrControl.
 // <binHelpers>: only an uninstall that puts DCS back to stock writes to DCS's bin folder, so only it waits for the updater
 // and the server. The setup cannot tell which DCS install they belong to (the app compares their image paths), so the
 // install and an uninstall that leaves DCS as it is never wait for them: a server of another install stops neither.
+// A DCS.exe started as a dedicated server is such a server, not DCS itself (GitHub #62).
 std::wstring DcsBusy(const std::wstring& then, bool binHelpers) {
-    if (Running(L"DCS.exe")) return L"DCS is running. Close DCS, then " + then + L".";
+    if (Running(L"DCS.exe", DedicatedServer)) return L"DCS is running. Close DCS, then " + then + L".";
     if (!binHelpers) return std::wstring();
+    if (Running(L"DCS.exe")) return L"DCS.exe (DCS's dedicated server) is running. Close it, then " + then + L".";
     if (Running(L"DCS_updater.exe")) return L"DCS_updater.exe is running: DCS is being updated or repaired. Let it finish, then " + then + L".";
     if (Running(L"DCS_server.exe")) return L"DCS_server.exe (DCS's dedicated server) is running. Close it, then " + then + L".";
     return std::wstring();

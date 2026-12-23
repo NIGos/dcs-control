@@ -151,9 +151,9 @@ release 0.7.8-preview.2, next 0.8.0-preview):
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
 - **MEASUREMENTS, 0.7.8 waivers**: 0.7.8-preview shipped on 12-21 with the pilot's waivers for the release matrix, Q48,
   Q81 and Q82. The Q82 row says so; the [Q48](MEASUREMENTS.md#q48) and [Q81](MEASUREMENTS.md#q81) rows do not yet.
-- **USER_GUIDE, PICO headsets**: "Optimizations only" is still the advice for a PICO. GitHub #80 reports frame
-  generation and Quad Views on a Pico 4 through the Meta Quest 3 choice with OpenXR runtime file set to PICO Connect's own
-  OpenXR runtime. Update the guide when a PICO route exists or the setup is confirmed here.
+- **USER_GUIDE, PICO headsets**: the entry "Pico 4" gives two ways, Optimizations only and the Meta Quest 3 choice (with
+  OpenXR runtime file for PICO Connect), as reported in GitHub #80. Update it when a PICO route exists or the setup is
+  confirmed here.
 - **User manual**: README and USER_GUIDE link the 0.7.7 manual (the guide says it was made for 0.7.7). When a 0.8
   edition is made, update both links.
 

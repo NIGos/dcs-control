@@ -4,7 +4,7 @@ A free Windows app that makes DCS World run faster when the CPU holds it back, o
 
 - **Every pilot** (monitor or headset) can use **Engine Optimizations**. They take work off the CPU and the graphics card. [What you gain](#what-to-expect) depends on what limits your frame rate. Once applied, they stay on even when you start DCS from Steam or a desktop shortcut.
 - **Pimax pilots** (Pimax Play, or SteamVR with the Sboys driver) get the full VR pipeline: **Quad Views** (eye-tracked foveated rendering), **DLSS 5** (NVIDIA neural rendering on the area you look at) and **frame generation** (OFXR, only while DCS falls behind), working together, with an in-headset panel that shows what each one does.
-- **Quest 3 pilots** streaming with Virtual Desktop get Quad Views with a fixed focus area, frame generation and the engine optimizations.
+- **Quest 3 and Quest Pro pilots** streaming with Virtual Desktop get Quad Views (fixed on the Quest 3, eye-tracked on the Quest Pro), frame generation, DLSS 5 and the engine optimizations.
 
 Everything the app changes in DCS is backed up and comes back with one button, **Back to stock DCS**.
 
@@ -85,14 +85,14 @@ The gains of single parts overlap. Don’t add them together.
 
 Another headset, or none? Choose **Optimizations only**: DCS runs exactly as you set it up and the app adds only these.
 
-**For Pimax headsets (Pimax Play, or SteamVR with the Sboys driver), and a Quest 3 through Virtual Desktop**
+**For Pimax headsets (Pimax Play, or SteamVR with the Sboys driver), and a Quest 3 or Quest Pro through Virtual Desktop**
 
 - **Quad Views (foveated rendering):** sharp where you look, lighter in the periphery, eye-tracked. It uses the focus area you set in Pimax Play. Keep Quad Views on there: the bundled Quad Views takes over from it for DCS.
 - **Frame generation (OFXR):** DCS's own frames pass straight through while DCS keeps up with the headset. When it falls behind, the app picks 2× or 3×. **Sharp HUD** keeps HUD symbols from smearing; **Foveated frame generation** frees graphics card time and video memory with a small focus area.
 - **DLSS 5 (neural rendering)** on the focus area, or just its central part to save time, with a key in flight to compare. **DLSS presets** choose the DLSS model for the focus area and for the periphery.
 - **Color and vision** (off by default): color fixes for DCS in VR, a correction for the Crystal Super's wide-gamut panels, night vision, light glare, eye-focus blur and G vision.
 - **Depth** (off by default): Far depth, Depth boost and Pupil shift, for more natural depth.
-- **On the Quest 3** the focus area stays in the center, because the headset has no eye tracking.
+- **On the Quest 3** the focus area stays in the center, because the headset has no eye tracking. On the Quest Pro it follows your eyes.
 - **Headset panel:** frame rate, frame generation mode, DLSS 5 state and video memory, shown in the headset.
 
 **Around the flight**
@@ -104,8 +104,8 @@ Another headset, or none? Choose **Optimizations only**: DCS runs exactly as you
 
 - **Windows 10 or 11, 64-bit** (tested on 11) and **DCS World 2.9**, Steam or standalone. Tested on Steam with **2.9.33.31054** and **2.9.34.31370**.
 - **Engine Optimizations and CPU Boost** run with any graphics card. On AMD Radeon cards the driver lacks D3D11 command lists, so the multi-threaded shadows and G-buffer run on lists Windows emulates (on by default), with a smaller gain than on NVIDIA.
-- **For the VR features:** an NVIDIA RTX graphics card, and either a Pimax headset with Pimax Play (or SteamVR with the Sboys driver), or a Meta Quest 3 with Virtual Desktop.
-- **For DLSS 5:** your own NVIDIA-signed `nvngx_dlssnr.dll`, version 310.8 (tested most) or 310.9. It is not included: NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one.
+- **For the VR features:** a Pimax headset with Pimax Play (or SteamVR with the Sboys driver), or a Meta Quest 3 or Quest Pro with Virtual Desktop. DLSS 5 and NVIDIA frame generation need an NVIDIA RTX card; FidelityFX frame generation works on any card.
+- **For DLSS 5:** your own `nvngx_dlssnr.dll` from NVIDIA, version 310.8 or 310.9. It runs on RTX 50 cards; on RTX 20, 30 and 40 cards a file changed by a community patch is accepted too. It is not included: NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one.
 - The setup installs the Microsoft WebView2 Runtime and the Visual C++ x64 runtime from Microsoft if they are missing.
 
 ## Install
@@ -117,11 +117,11 @@ From 0.6.3 or later, open **Help → Updates and notices** to install this relea
 
 ## First flight
 
-1. **Choose your headset** in the top bar: **Pimax headset**, **Pimax through SteamVR**, **Meta Quest 3**, or **Optimizations only** (any headset or monitor). **Guided setup** or **Read settings from this PC** can do it for you.
+1. **Choose your headset** in the top bar: **Pimax headset**, **Pimax through SteamVR**, **Meta Quest 3**, **Meta Quest Pro**, or **Optimizations only** (any headset or monitor). **Guided setup** or **Read settings from this PC** can do it for you.
 2. **Switch on the features** you want on **Home**. Click a name to adjust it.
 3. **Start your headset software** and press **Launch DCS**.
 
-Engine Optimizations then stay on whenever DCS starts. The VR features and CPU Boost need DCS to be started from the app.
+Engine Optimizations then stay on whenever DCS starts. The VR features, CPU Boost and the flight helpers need DCS to be started from the app.
 
 ## Documentation
 

@@ -1299,7 +1299,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "openSboys":
                     EnsureInteractive(); if (_sboys is null || !File.Exists(_sboys)) throw new InvalidOperationException("Press Download / verify first.");
                     if (_sboysHashes is null || _sboysHashes.Any(f => !File.Exists(f.Key) || Hashing.FileSha256(f.Key) != f.Value))
-                        throw new InvalidDataException("The Sboys files changed since they were verified. Press Download / verify again.");
+                        throw new InvalidDataException("The Sboys files changed since they were verified. Press Download and verify again.");
                     using (var process = FlightPriority.App.Start(new ProcessStartInfo(_sboys) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(_sboys)! })) { } break;
                 case "hrtfImport":
                 {

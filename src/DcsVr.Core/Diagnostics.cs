@@ -36,7 +36,7 @@ public static partial class Diagnostics
     /// <summary>NVIDIA's result when the loaded nvngx_dlssnr.dll created the feature but cannot evaluate it: in GitHub #56
     /// the file was nvngx_dlss.dll (Super Resolution) renamed.</summary>
     internal const string WrongRuntimeResult = "0xBAD00005";
-    internal const string WrongRuntimeHint = "The selected file is not the DLSS 5 runtime. On the DLSS page select NVIDIA's nvngx_dlssnr.dll, a file of 170–270 MB.";
+    internal const string WrongRuntimeHint = "The selected file is not the DLSS 5 runtime. Under DLSS 5, select NVIDIA's nvngx_dlssnr.dll, a file of 170–270 MB.";
 
     /// <summary>Reads the last session of CheekyFoveatedDLSS-Standalone.log in <paramref name="dcsBin"/>\CheekyFoveatedDLSS.</summary>
     public static DlssFocusReport DiagnoseDlssFocus(string? dcsBin)
@@ -117,14 +117,14 @@ public static partial class Diagnostics
     /// <summary>What a Cheeky focus rejection means for the pilot.</summary>
     public static string Explain(string reason, string? dlssSize, string? focusSize) => reason switch
     {
-        "snapshot-unavailable" => "DLSS 5 could not find the focus area. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer, such as a separately installed Quad-Views-Foveated.",
+        "snapshot-unavailable" => "DLSS 5 could not find the focus area. Choose Bundled under Quad Views and turn off any other Quad Views layer, such as a separately installed Quad-Views-Foveated.",
         "snapshot-not-ready" => "Quad Views did not report the focus area in time. This is normal for a moment after loading. If it lasts, check that eye tracking runs and the headset is awake.",
         "ambiguous-match" => "More than one image matched the focus area, so none was used. Please send a diagnostic package.",
-        "no-proof/output-not-focus-size" => "DCS did not run DLSS on the focus area, so DLSS 5 had nothing to work on. Set Quad Views provider to Bundled Quad Views and remove any other Quad Views layer."
+        "no-proof/output-not-focus-size" => "DCS did not run DLSS on the focus area, so DLSS 5 had nothing to work on. Choose Bundled under Quad Views and remove any other Quad Views layer."
             + (dlssSize is null ? "" : $" DCS ran DLSS on {dlssSize.Replace('x', '×')} images.") + (focusSize is null ? "" : $" The focus area is {focusSize.Replace('x', '×')}."),
         "no-proof/handle-census" => "DCS used DLSS on more images than the four of Quad Views, such as a mirror or a second view, so the focus area could not be told apart. Turn off DLSS anywhere else DCS uses it, or send a diagnostic package.",
         "no-proof/handle-census-eyes" => "DLSS 5 saw two images of one eye and none of the other, so it waited. This is normal for a moment when a mission loads. If it lasts, please send a diagnostic package.",
-        "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "Quad Views did not tell DLSS 5 where the focus area is. Set Quad Views provider to Bundled Quad Views and turn off any other Quad Views layer.",
+        "no-proof/layout-unavailable" or "no-proof/layout-stale" or "no-proof/layout-session-mismatch" => "Quad Views did not tell DLSS 5 where the focus area is. Choose Bundled under Quad Views and turn off any other Quad Views layer.",
         "no-proof/layout-invalid" => "Another OpenXR layer changed the focus images, so DLSS 5 could not use them. Keep Bundled Quad Views as the only Quad Views layer and turn off layers that change the image.",
         "no-proof/eye-identity-required" => "DCS's images could not be matched to the left and right eye. Please send a diagnostic package.",
         // From 0.7.7 on only an empty image gives these two; before, also eyes of different sizes (GitHub #78).
@@ -345,6 +345,11 @@ public static partial class Diagnostics
                 foreach (var left in OlderOfxrLogs(managedProfile, ofxrKept))
                     entries.Add(new(EntryName("dcs-control/applied-profile/" + Path.GetRelativePath(managedProfile, left).Replace('\\', '/'), redactor) + " (left out: only the newest 2 OFXR flight logs go in)", redactor(left), 0, true));
 
+            // The applied profile with every setting: profile.json leaves out what is at its default, and which value that
+            // was depends on the version (the helmet symbols in GitHub #79).
+            if (sources.ManagedProfile is { } applied && Path.Combine(applied, "profile.json") is var saved && File.Exists(saved))
+                try { Text("dcs-control/applied-settings.json", saved, JsonData.ProfileNode(JsonData.Deserialize<VrProfile>(File.ReadAllText(saved))).ToJsonString(JsonData.Options)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException or NotSupportedException) { }
             // 3D headphone audio: the HRTF sets in the library (names and facts; never a SOFA file or where it was) and the
             // module's audio lines of the last DCS start. The deployed .dcshrtf files are binary and stay out. Not written when
             // 3D audio never ran (the module logs no audio line while it is off) and the pilot has no set of their own.

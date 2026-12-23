@@ -259,7 +259,7 @@ public static class EngineOptimizations
         ("early shaders", "Skip unused effects"), ("water skip", "Skip hidden water"), ("billboard spread", "Faster distant trees"), ("billboard pack", "Packed distant trees"), ("asub grid", "Faster object culling")];
 
     private static readonly (string Key, string Name)[] CpuOptKeys = [("zlib", "Faster asset decompression"), ("terrain", "Alternative terrain lookup"),
-        ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing (AMD)"), ("sound", "Reduce sound update frequency")];
+        ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing"), ("sound", "Fewer sound updates")];
 
     /// <summary>The CPU optimizations at the last DCS start, from Scripts\DcsQvCull\cpu-opt\DcsCpuOpt.log
     /// (native/dcs-cpu-opt, appended at every start): its last <c>event=init</c> line (one value per part: on, disabled,
@@ -286,7 +286,7 @@ public static class EngineOptimizations
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         // A value may hold spaces (a refusal's reason): it runs to the next known key.
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(lines[start],
-                     @"(?:^| )(sound|pacer|terrain|route|zlib)=(.*?)(?= (?:version|sound|mode|max_hz|cull_div|safe_margin_m|log_interval_s|pacer|terrain|route|zlib)=|$)"))
+                     @"(?:^| )(sound|pacer|terrain|route|zlib)=(.*?)(?= (?:version|sound|mode|max_hz|cull_div|safe_margin_m|log_interval_s|pacer|terrain|terrain_mode|route|zlib)=|$)"))
             values[m.Groups[1].Value] = m.Groups[2].Value.Trim();
         for (var i = start + 1; i < lines.Count; i++)
             foreach (var key in new[] { "terrain", "route", "zlib" })

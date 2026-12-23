@@ -60,9 +60,33 @@ $vcFile = Join-Path $env:SystemRoot 'System32/vcruntime140.dll'
 # The numeric parts, not FileVersion: older runtimes report "14.29.30139.0 built by: vcwrkspc", which [Version] rejects.
 $vcVersion = if (Test-Path -LiteralPath $vcFile) { $vcInfo = (Get-Item -LiteralPath $vcFile).VersionInfo; [Version]::new($vcInfo.FileMajorPart, $vcInfo.FileMinorPart, $vcInfo.FileBuildPart, $vcInfo.FilePrivatePart) } else { [Version]'0.0' }
 $needsCpp = $missingCpp.Count -gt 0 -or $vcVersion -lt [Version]'14.50'
+# DCS that an update or Back to stock DCS has to wait for. A DCS.exe that has exited stays listed while another program
+# holds a handle to it (GitHub #49): there is nothing to close then. One started as a dedicated server (--server or
+# --norender, GitHub #62) uses nothing of this installation, so only -Servers (Back to stock DCS) counts it. As in the setup
+# and the app (DcsProcess.ParseCommandLine); one that cannot be read (it runs as administrator) counts.
+function Test-DcsRunning([switch]$Servers) {
+    foreach ($dcs in @(Get-Process -Name DCS -ErrorAction SilentlyContinue)) {
+        $ignored = $false
+        try {
+            $ignored = $dcs.HasExited -eq $true
+            if (-not $ignored -and -not $Servers) {
+                $line = [string](Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($dcs.Id)" -ErrorAction Stop).CommandLine
+                $isFolder = $false
+                foreach ($token in [regex]::Matches($line, '(?:[^\s"]|"[^"]*"?)+')) {
+                    $word = $token.Value.Replace('"', '')
+                    # The word after -w is the name of the Saved Games folder.
+                    if ($isFolder) { $isFolder = $false } elseif ($word -in '-w', '--w') { $isFolder = $true }
+                    elseif ($word -in '--server', '-server', '--norender', '-norender') { $ignored = $true }
+                }
+            }
+        } catch { }
+        if (-not $ignored) { return $true }
+    }
+    return $false
+}
 if ($Action -eq 'Install') {
     # DCS keeps the CPU Boost helper and the engine optimizations of the installed version in use while it runs.
-    if (Get-Process -Name DCS -ErrorAction SilentlyContinue) { throw 'Close DCS before installing or updating DCS Control.' }
+    if (Test-DcsRunning) { throw 'Close DCS before installing or updating DCS Control.' }
     & (Join-Path $filesRoot 'DcsVr.Cli.exe') app-verify --source $payloadRoot
     # The program has just said why, and that stays the last line. Nothing was installed, no prerequisite either.
     if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -85,7 +109,7 @@ if ($Action -eq 'Install') {
 if ($Action -eq 'Uninstall' -and $RestoreDcs) {
     # Without this, the engine hook in Saved Games\DCS\Scripts\Hooks and the DLSS 5 loader in DCS's bin stay active after
     # the app is gone. Run from the installation itself: Back to stock DCS needs its components to know its own files.
-    if (Get-Process -Name DCS -ErrorAction SilentlyContinue) { throw 'DCS is running. Close DCS, then uninstall again. Nothing was removed.' }
+    if (Test-DcsRunning -Servers) { throw 'DCS is running. Close DCS, then uninstall again. Nothing was removed.' }
     Write-Output 'Putting DCS back to stock...'
     $restored = & (Join-Path $filesRoot 'DcsVr.Cli.exe') restore | Out-String
     if ($LASTEXITCODE -ne 0) {

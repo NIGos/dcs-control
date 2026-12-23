@@ -49,7 +49,7 @@ function navigate(place, block) {
   if (before === 'live' && page !== 'live') returnRows();
   UI.sections.forEach(s => { const on = s === section, b = $('nav-'+s.id); $('page-'+s.id).hidden = !on; b.classList.toggle('selected',on); if (on) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
   section.tabs.forEach(t => { const on = t === tab, b = $('tab-'+t); $('panel-'+t).hidden = !on; if (b) { b.setAttribute('aria-selected',String(on)); b.tabIndex = on ? 0 : -1; } });
-  $('pageTitle').textContent = section.id === 'live' ? 'Live settings' : section.name;
+  $('pageTitle').textContent = section.name;
   $('pages').dataset.page = page;
   // The status of Pupil shift and Depth boost is one block on both tabs, as the plan of CPU Boost and the flight helpers.
   if (['far','depthboost','pupil'].includes(tab)) $('panel-'+tab).querySelector('.tab-body').append($('pupilBlock'));
@@ -433,7 +433,7 @@ function renderDashboard() {
   const html = `<div class="dash-main"><p class="sub">${escape(blocked ? blocked.text ?? blocked.detail ?? sentence : sentence)}${out ? ` <span id="homeOutput">In the headset: up to ${out.fps} FPS at ${out.hz} Hz.</span>` : ''}</p>${vram}</div><div class="dash-side">`
     + (stuck ? `<button type="button" class="button secondary" data-end-dcs>${endDcsLabel()}</button>` : '')
     + (fix ? `<button type="button" class="link-button fix" data-open-page="checks">${fix} to fix</button>` : '') + (check ? `<button type="button" class="link-button check" data-open-page="checks">${check} to check</button>` : '')
-    + (mode === 'running' && !stuck ? '<button type="button" class="link-button" data-open-page="live">Live settings</button>' : '')
+    + (mode === 'running' && !stuck ? '<button type="button" class="link-button" data-open-page="live">In flight</button>' : '')
     + (first ? '<button type="button" id="guidedSetup" class="button secondary">Guided setup</button>' : '') + '</div>';
   if ($('dashStatus').dataset.html !== html) { $('dashStatus').dataset.html = html; $('dashStatus').innerHTML = html; }
 }

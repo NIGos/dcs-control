@@ -194,7 +194,7 @@ public sealed class TransactionStore(string stateDirectory)
                 VerifyExpected(file);
                 // Intent is persisted before replacement so an interrupted write is recoverable.
                 journal.Entries[index].Applied = true; Save(root, journal);
-                if (file.Delete) File.Delete(file.Path); else file.Source.WriteTo(file.Path);
+                if (file.Delete) AtomicFile.Delete(file.Path); else file.Source.WriteTo(file.Path);
             }
             journal.Status = "applied"; Save(root, journal);
             return journal;
@@ -319,7 +319,7 @@ public sealed class TransactionStore(string stateDirectory)
                 if (Hashing.BytesSha256(bytes) != entry.PreviousSha256) throw new InvalidDataException("Backup integrity failed: restore stopped.");
                 AtomicFile.Write(entry.Path, bytes);
             }
-            else File.Delete(entry.Path);
+            else AtomicFile.Delete(entry.Path);
             // Runtime files first, so the folder a removed file leaves empty goes too.
             RuntimeFiles.Remove(entry.Path, entry.RuntimeLogs);
             if (entry.BackupFile is null) RuntimeFiles.RemoveEmptyCreatedFolder(entry.Path, entry.Root);
