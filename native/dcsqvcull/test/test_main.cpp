@@ -514,6 +514,7 @@ struct NgBuildPin {
 #include "deferred_rec_test.h"
 #include "shadow_rec_test.h"
 #include "gpu_pass_timing_test.h"
+#include "upload_capture.h"
 #include "w1_water_test.h"  // W1: [Water] SkipHiddenWater (decision logic, recorded-frame replay, the device path)
 #include "water_merge_test.h"  // F9: [Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait (containment, decisions, guard, lines)
 #include "gb_rec_count_test.h"

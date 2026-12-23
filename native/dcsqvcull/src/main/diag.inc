@@ -48,6 +48,7 @@ struct State {
   uint32_t cullGapSeen = 0, cullMission = 0;
   ULONGLONG cullRest = 0;          // under its floor: out until then
   std::string cullStatus, cullNo;  // the last ones logged
+  ccull::TakenWatch cullTaken;
   // G6 (also the frame budget's terrain update read)
   bool phases = false;
   bool phasesLines = false;  // the "terrain phases:" lines are wanted (else the hook serves the frame budget only)
@@ -450,7 +451,7 @@ void CullTick(bool want) {
     }
     s.cull = true;
     s.cullMode = mode;
-    s.cullLast = now;
+    s.cullLast = now, s.cullTaken.since = 0;
     if (!s.cullTotals) s.cullStart = now, s.cullTotal = ccull::Acc{}, s.cullTotals = true;
     Log("compute cull: observer on (lines every %d s; %s; timer floor %.1f ns, forwarded call %.1f "
         "ns; pool cap %.0f MB)", g_cfg.computeCullLogSec, mode >= 2 ? "the lever hangs on it" : "nothing is drawn differently", g_tscHz > 0 ? ccull::g_floorTicks * 1e9 / g_tscHz : 0.0,
@@ -467,6 +468,9 @@ void CullTick(bool want) {
     ccull::Merge(s.cullTotal, ccull::g_taken);
     CullLog(ccull::g_taken, "window", (now - s.cullLast) / 1000.0);
     CullLog(s.cullTotal, "total", (now - s.cullStart) / 1000.0);
+    if (const void* const by = ccull::g_takenBy.load(); s.cullTaken.Step(s.cullLast, now, ccull::g_taken.windows, ccull::g_taken.taken, by))
+      Log("compute cull: IDLE: no window opened for %llu s: the %s entry is held by %s", static_cast<unsigned long long>((now - s.cullTaken.since) / 1000),
+          ccull::kSlotNames[ccull::g_takenAt.load()], ccull::Holder(by).c_str());
     bool rest = false;
     if (mode >= 2 && s.cullLever) {
       const std::string st = ccull::LeverStatus(ccull::g_taken);

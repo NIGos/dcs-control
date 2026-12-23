@@ -38,7 +38,8 @@
 //              with its earlier hash.
 //
 // Table rules. An entry is taken only when it holds d3d11's own code. The billboard spread's setter hooks
-// (early_shaders.h R_VsSrv / R_IaIb) and fixation depth's upload hook stay where they are and call the notes. Anything
+// (early_shaders.h R_VsSrv / R_IaIb) and fixation depth's upload hook stay where they are and call the notes. The upload
+// capture of the empty items (asub_grid.h H_TpUpdate, in at every pass with [D3D] EmptyItemSkip): ours goes over it. Anything
 // else in a slot: the window is refused ("taken"). The table is settled first, as every arm of this payload does. An entry
 // is given back only where it is still ours; a lost one is counted. d3d11 rewriting its own entries: KeepEntries. A hook of ours met outside a window forwards.
 // Submit thread, a timing session on the table, a D3D proxy: no window.
@@ -685,6 +686,39 @@ inline uint64_t HashBytes(const void* p, size_t n) {
 }
 
 inline bool OwnEntry(const void* p) { return fixdepth::InD3d11(p) && !d3dsub::IsBase(p) && !d3ds::InPayload(p); }
+// What ours goes over in entry k and forwards to: d3d11's own, or the empty items' upload capture, which sees the uploads as before.
+inline bool Chains(int k, const void* p) { return OwnEntry(p) || (k == kUpd && p && p == d3ds::g_upCaptureHook); }
+// The capture put back below ours where d3d11 has written its own entry over it: else ours, over d3d11's entry, would keep
+// it out for the rest of the window (it re-arms only from its own calls and at a pass begin).
+inline void KeepCapture(void** vt) {
+  if (asubg::g_upWanted && OwnEntry(vt[g_slot[kUpd]])) asubg::ArmUpload(g_ctx);
+}
+// Who holds an entry, for the log: the hooks of ours by name, any other by module and offset.
+std::string Holder(const void* p) {
+  char at[300];
+  d3ds::DescribeAddress(const_cast<void*>(p), at, sizeof(at));
+  const char* const who = p == d3ds::g_upCaptureHook                             ? "EmptyItemSkip's upload capture, "
+                          : p == reinterpret_cast<const void*>(&fixdepth::UsHook) ? "fixation depth's upload hook, "
+                          : d3ds::InPayload(p)                                    ? "another hook of this module, "
+                                                                                  : "";
+  return who + std::string(at);
+}
+std::atomic<const void*> g_takenBy{nullptr};  // the last one that kept a window from opening, and its entry
+std::atomic<int> g_takenAt{0};
+// Every window refused for kMs on end: said once for each holder.
+struct TakenWatch {
+  static constexpr uint64_t kMs = 30000;
+  uint64_t since = 0;
+  const void* said = nullptr;
+  // One count of the worker's, begun at from: windows opened and refused in it. True: to be said now.
+  bool Step(uint64_t from, uint64_t now, uint64_t opened, uint64_t taken, const void* by) {
+    if (opened || !taken) return since = 0, false;
+    if (!since) since = from;
+    if (now - since < kMs || !by || by == said) return false;
+    said = by;
+    return true;
+  }
+};
 
 void DrainDeaths() {
   const uint32_t n = g_deathN.load(std::memory_order_acquire);
@@ -965,11 +999,12 @@ inline bool KeepEntries(bool afterOurs) {  // true: something was put back
     return false;
   }
   ++g_acc.repairs;
-  if (g_w.owner[kUpd] && OwnEntry(upd)) fixdepth::UsRearm();
+  KeepCapture(vt);
+  if (g_w.owner[kUpd] && Chains(kUpd, vt[g_slot[kUpd]])) fixdepth::UsRearm();
   for (int k : {int(kUpd), int(kDraw)}) {
     void* const cur = vt[g_slot[k]];
     if (!g_w.mine[k] || cur == kHooks[k]) continue;
-    if (!OwnEntry(cur)) {  // somebody else's now: the rest of the pass is not seen
+    if (!Chains(k, cur)) {  // somebody else's now: the rest of the pass is not seen
       g_w.gap = true;
       continue;
     }
@@ -1300,6 +1335,7 @@ void* Owners(int k) {  // the hook of another lever that may hold this entry and
 // after a command list (some entries are still ours).
 bool Take(bool again = false) {
   void** vt = *reinterpret_cast<void***>(g_ctx);
+  KeepCapture(vt);
   bool mine[kSlots] = {}, owner[kSlots] = {};
   for (int k = 0; k < kSlots; ++k) {
     void* const cur = vt[g_slot[k]];
@@ -1308,17 +1344,17 @@ bool Take(bool again = false) {
       mine[k] = true;
     } else if (k != kDraw && cur == Owners(k)) {
       owner[k] = true;
-    } else if (OwnEntry(cur)) {
+    } else if (Chains(k, cur)) {
       mine[k] = true;
     } else {
-      if (!again) ++g_acc.takenSlot[k];
+      if (!again) ++g_acc.takenSlot[k], g_takenAt = k, g_takenBy = cur;
       return false;
     }
   }
   if (owner[kUpd]) {
     ptiming::UploadObserverFn was = nullptr;
     if (!ptiming::g_uploadObserver.compare_exchange_strong(was, &O_Upd) && was != &O_Upd) {  // the VRS probe's
-      if (!again) ++g_acc.takenSlot[kUpd];
+      if (!again) ++g_acc.takenSlot[kUpd], g_takenAt = kUpd, g_takenBy = reinterpret_cast<const void*>(was);
       return false;
     }
   }

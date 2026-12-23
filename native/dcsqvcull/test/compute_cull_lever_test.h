@@ -55,6 +55,7 @@ struct Rig : ccoretest::Scene {
   ID3D11PixelShader* usePs = nullptr;
   int at = -1;                                 // in the first view, before this draw: inside()
   std::function<void()> inside;
+  UploadCapture* capture = nullptr;            // the empty items' upload capture, in at every pass begin
 
   template <class T>
   void Tag(ComPtr<T>& o, ID3DBlob* b) { TagShader(o.Get(), b->GetBufferPointer(), b->GetBufferSize()); }
@@ -99,6 +100,7 @@ struct Rig : ccoretest::Scene {
     c->DrawIndexed(x.count, 0, 0);
   }
   void Pass(int v, bool observed) {
+    if (observed && capture) capture->Arm();
     const float zero[4] = {};
     c->ClearRenderTargetView(rv[v].Get(), zero), c->ClearDepthStencilView(dv[v].Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0, 0);
     // the second eye a little to the side
@@ -252,6 +254,25 @@ void Images(Rig& r) {
   See(!bad && !g_dead.load(), "ccull lever: colour, depth and stencil are the same bits as without it, whatever the camera");
   const uint64_t all = uint64_t(cams) * 16;
   See((cut == all || (OnGpu() && cut <= all && cut * 100 >= all * 97)) && g_acc.lev.sampledTris && g_acc.lev.sampledLeft * 2 < g_acc.lev.sampledTris, "ccull lever: in every frame all large draws of both views come from the cull, and most triangles are gone");
+}
+
+// The default ini: EmptyItemSkip's upload capture holds the upload entry at every pass begin (flight of 2026-12-23: every window refused).
+void Captured(Rig& r) {
+  UploadCapture cap(r.c.Get());
+  uint64_t seen = 0;
+  UploadCapture::see = [&](ID3D11Resource* b, const void*) { seen += b == r.b0.Get(); };
+  r.capture = &cap;
+  r.Frames(8);
+  Clean();
+  int bad = 0;
+  uint64_t cut = 0;
+  for (int i = 0; i < 6; ++i) {
+    uint64_t n = 0;
+    bad += r.Differ(&n) != 0, cut += n;
+  }
+  r.capture = nullptr;
+  See(!bad && !g_dead.load() && !g_acc.taken && seen && (cut == 6 * 16 || (OnGpu() && cut >= 6 * 16 * 9 / 10)),
+      "ccull lever: with the empty items' upload capture in the table every large draw still comes from the cull, same bits");
 }
 
 // A list longer than one cull has room for: it is culled in parts, in the draws' order. Same picture, every draw still replaced.
@@ -743,6 +764,9 @@ void Run() {
     r.Frames(12);
     See(g_acc.lev.cut > 0, "ccull lever: draws are replaced");
     Images(r);
+    r.draws = was;
+    ccoretest::Aim(r, u, 0, was);
+    Captured(r);
     r.draws = was;
     Batches(r);
     r.draws = was;

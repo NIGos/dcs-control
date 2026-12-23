@@ -250,6 +250,7 @@ struct Rig {
   std::vector<Patch> patches;
   bool hw = false;       // the PC's GPU (Perf)
   int flushAt = -1;      // a Flush before this patch: d3d11 rewrites its entries
+  int flushAgain = -1;   // and before this one
   int cl = 0;            // command lists between the surface and the rest of the pass
   // DCS's frame as flown on 2026-12-15: the cockpit's own execution first; then the world's, where the recorder's lists
   // and / or model draws (b0 of 304 bytes) come before the surface; a second surface shader with a b0 buffer of its own
@@ -258,6 +259,8 @@ struct Rig {
   int leadLists = 0, lead = 0;
   bool eshdArm = false;  // the billboard spread's setter hooks around the pass
   bool usArm = false;    // fixation depth's upload hook around the pass
+  UploadCapture* capture = nullptr;  // the empty items' upload capture, in at the pass begin and left in
+  uint64_t uploads = 0;  // of constants, by the draws
   int tail = 6;          // other draws after the surface
   std::vector<Patch> smalls;  // drawn behind patches[i] in the main run, with its shader and b0 (DCS: half of its draws are small)
   int smallMid = -1;     // 110: wireframe set right before smalls[3], no other draw between
@@ -378,14 +381,14 @@ struct Rig {
     c->VSSetShader(other, nullptr, 0);
     SetB0(model);
     c->IASetIndexBuffer(plain, DXGI_FORMAT_R16_UINT, 0);
-    for (int i = 0; i < n; ++i) c->UpdateSubresource(model, 0, nullptr, m, 0, 0), c->DrawIndexed(3, 0, 0);
+    for (int i = 0; i < n; ++i) ++uploads, c->UpdateSubresource(model, 0, nullptr, m, 0, 0), c->DrawIndexed(3, 0, 0);
     c->VSSetShader(vs, nullptr, 0);
     SetB0(cb);
   }
   void DrawPatch(const Patch& p, ID3D11Buffer* b0 = nullptr) {
     uint8_t m[176];
     SetMats(m, p.nx, p.wx);
-    c->UpdateSubresource(b0 ? b0 : cb, 0, nullptr, m, 0, 0);
+    ++uploads, c->UpdateSubresource(b0 ? b0 : cb, 0, nullptr, m, 0, 0);
     c->VSSetShaderResources(0, 2, p.srv);
     c->IASetIndexBuffer(p.ib, DXGI_FORMAT_R32_UINT, 0);
     c->DrawIndexed(p.n, 0, 0);
@@ -418,6 +421,7 @@ struct Rig {
     }
     void* const plainSrv = (*reinterpret_cast<void***>(c))[DcsQv_ContextSlot(kSlotNames[kSrv])];
     void** vt = *reinterpret_cast<void***>(c);
+    if (capture) capture->Arm();
     if (eshdArm) eshd::g_ctx = c, eshd::g_vt = vt, eshd::ArmRearmPoints();
     if (usArm) fixdepth::g_s.ctx = c, fixdepth::g_armTable = vt, fixdepth::UsSlots(), fixdepth::ArmUsEntries(vt);
     void* before[kSlots] = {};
@@ -433,7 +437,7 @@ struct Rig {
     if (lead) Models(lead);
     c->VSSetShader(vs, nullptr, 0);
     for (size_t i = 0; i < patches.size(); ++i) {
-      if (static_cast<int>(i) == flushAt) c->Flush();
+      if (static_cast<int>(i) == flushAt || static_cast<int>(i) == flushAgain) c->Flush();
       if (mid == 100 && i == 4) c->RSSetState(wire);
       if (mid == 101 && i == 4) {
         const uint8_t z[1280] = {1};
@@ -845,6 +849,41 @@ void Warp() {
   See(a.owner[kUpd] == a.windows && a.owner[kSrv] == a.windows && a.owner[kIb] == a.windows && !a.owner[kDraw] && !a.taken && !a.lost &&
             !a.badB0 && !a.badSrv && !a.badIb && a.v[0].n[kOk] == 6 * a.v[0].windows && !ptiming::g_uploadObserver.load() && !eshd::g_noteVsSrv, a,
         "ccull: other levers' hooks keep their entries and report the calls");
+  // The default ini: EmptyItemSkip's upload capture in the upload entry at every pass begin, alone, below the billboard
+  // spread's hooks, and also below fixation depth's; a table d3d11 rewrites in the middle. Every window opens.
+  for (int n = 0; n < 5; ++n) {
+    const bool flush = n >= 3;
+    UploadCapture cap(r.c);
+    uint64_t seen = 0;
+    UploadCapture::see = [&](ID3D11Resource* b, const void*) { seen += b == r.cb || b == r.cb2 || b == r.model; };
+    r.capture = &cap, r.eshdArm = n != 0, r.usArm = n == 2 || n == 4, r.flushAt = flush ? 3 : -1, r.flushAgain = flush ? 5 : -1;
+    for (int i = 0; i < 3; ++i) r.Frame();
+    r.Take();
+    const uint64_t s0 = seen, u0 = r.uploads;
+    for (int i = 0; i < 8; ++i) r.Frame();
+    a = r.Take();
+    const uint64_t missed = r.uploads - u0 - (seen - s0);
+    const bool all = !missed, stays = flush || r.tableClean;
+    r.capture = nullptr, r.eshdArm = r.usArm = false, r.flushAt = r.flushAgain = -1;
+    const uint64_t w = a.v[0].windows;
+    const bool open = w >= 9 && !a.taken && !a.lost && !a.badB0 && !a.badSrv && !a.badIb && a.owner[kUpd] == (n == 2 || n == 4 ? a.windows : 0) &&
+                      a.owner[kSrv] == (n ? a.windows : 0) && a.owner[kIb] == a.owner[kSrv];
+    if (!flush) See(open && all && stays && a.v[0].n[kOk] == 6 * w && a.v[1].n[kOk] == 6 * a.v[1].windows, a,
+                    n == 0 ? "ccull: the empty items' upload capture in the table: every window opens, it sees every upload and is given back"
+                    : n == 1 ? "ccull: the default ini's order (upload capture, billboard hooks): every window opens"
+                             : "ccull: upload capture, billboard hooks and fixation depth's upload hook together: every window opens");
+    // Two rewrites a view. Without a window the capture is out from the first one to the end of the pass: four uploads. With
+    // one it goes back below ours each time: the two that ran past every hook, no more.
+    else {
+      const uint64_t views = 4 * 9, whole = a.windows - a.notView, most = whole * 2 + (views - whole) * 4;  // another pass: closed at once
+      printf("     upload capture, two rewrites a view: %llu of %llu uploads missed, at most %llu\n", (unsigned long long)missed, (unsigned long long)(r.uploads - u0), (unsigned long long)most);
+      See(open && missed <= most && a.v[0].n[kShape] <= 2 * w && a.v[0].n[kOk] + a.v[0].n[kState] >= 4 * w, a,
+          n == 3 ? "ccull: the default ini's order, the table rewritten twice by d3d11: the capture goes back below ours, two draws not trusted"
+                 : "ccull: the same with fixation depth's upload hook on top");
+    }
+  }
+  for (int i = 0; i < 3; ++i) r.Frame();
+  r.Take();
   // an owner's hook that is gone in the middle: what was drawn since then was not told
   r.eshdArm = true, r.mid = 109;
   for (int i = 0; i < 6; ++i) r.Frame();
@@ -891,6 +930,14 @@ void Warp() {
     a = r.Take();
     See(kept && g_foreignDraws > 0 && a.taken == 1 && a.takenSlot[kDraw] == 1, a,
         "ccull: another module's hook is left alone, the window refused");
+    Check(g_takenBy.load() == reinterpret_cast<void*>(&Foreign) && g_takenAt.load() == kDraw && Holder(&Foreign).find("another hook of this module, ") == 0 &&
+              Holder(d3ds::g_upCaptureHook).find("EmptyItemSkip") == 0 && Holder(reinterpret_cast<void*>(g_foreignOrig)).find("d3d11") == 0,
+          "ccull: the holder of a refused entry is kept and named");
+    TakenWatch t;
+    const void* const x = &t;
+    const bool quiet = !t.Step(1000, 11000, 0, 5, x) && !t.Step(11000, 21000, 1, 5, x) && !t.Step(21000, 31000, 0, 5, x) && !t.Step(31000, 50999, 0, 5, x);
+    const bool once = t.Step(50999, 51000, 0, 5, x) && !t.Step(51000, 90000, 0, 5, x);
+    Check(quiet && once && !t.Step(90000, 91000, 0, 0, x) && !t.since, "ccull: said once, after 30 s without an open window");
   }
 
   // a vertex buffer rewritten in place

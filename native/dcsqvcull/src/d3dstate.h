@@ -551,6 +551,10 @@ std::atomic<bool> g_hooksWanted{true};
 inline std::atomic<uint64_t> g_omTouch{0};
 inline void OmTouched() { g_omTouch.fetch_add(1, std::memory_order_relaxed); }
 inline void* g_csUavHook = nullptr;
+// The upload capture of the empty terrain items (asub_grid.h H_TpUpdate): in the UpdateSubresource entry at every pass
+// while [D3D] EmptyItemSkip is on, unless another hook of ours is on top. It never forwards to a hook of ours (ArmUpload
+// takes d3d11's entries only), so another part may put its hook over it for a pass and forward to it.
+inline void* g_upCaptureHook = nullptr;
 
 // R48: p is code of this payload image (any hook of ours). A module that puts
 // its hook back into a context-table slot "taking whatever is there as
