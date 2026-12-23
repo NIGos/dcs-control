@@ -1070,6 +1070,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     be: a= 1 no runtime swapchain, 2 its image, 3 the copy; result=10 a
     //     runtime swapchain given back, unused for 3 s: a= it, b= its images,
     //     c= copies so far.
+    //   result=11 (DCS Control 0277), `[ofxr] composed_ring_textures`: the one
+    //     runtime swapchain a swapchain's texture slots are shown through: a=
+    //     it, b= an image's bytes, c= its images; results 7 to 10 as above
+    //     (7 with c= 0).
     foveated_mode,
     // DCS Control (0145): a pair synthesis (0255: or a prime, flag 8, with
     // checks 1 and 4 only) refused as busy (ERROR_BUSY from

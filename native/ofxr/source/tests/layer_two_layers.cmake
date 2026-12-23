@@ -37,7 +37,7 @@ file(MAKE_DIRECTORY "${WORK_DIR}")
 file(COPY "${LAYER_DLL}" DESTINATION "${WORK_DIR}")
 file(READ "${BASE_INI}" ini_text)
 set(added "")
-if(TWO)
+if(TWO AND NOT DEFINED FLAT) # DCS Control (0277): FLAT=1, two layers without the foveated key
     string(APPEND added "foveated_layers=1\n")
     # DCS Control (0099): COMPOSED=1, the foveated single layer
     # (`foveated_single_layer=1`, XRFG_TEST_TWO_LAYER_COMPOSED: the fake
@@ -85,6 +85,14 @@ endif()
 # an unused runtime swapchain beside a texture goes back.
 if(DEFINED TINT)
     set(ENV{XRFG_TEST_TWO_LAYER_TINT} "1")
+endif()
+# DCS Control (0277): SHARED=1, with FLAT=1 and `composed_ring_textures=1`: one
+# runtime swapchain per application swapchain shows all its slots.
+if(DEFINED SHARED)
+    set(ENV{XRFG_TEST_TWO_LAYER_SHARED} "1")
+endif()
+if(DEFINED FLAT)
+    set(ENV{XRFG_TEST_OWN_BINDING_QUEUE} "1") # as DCS's session has it
 endif()
 if(DEFINED TEXTURES)
     set(ENV{XRFG_TEST_TWO_LAYER_TEXTURES} "1")
@@ -158,6 +166,7 @@ set(textures_made 0)
 set(textures_again 0)
 set(textures_refused 0)
 set(textures_back 0)
+set(shared_made 0)
 foreach(line IN LISTS mode_lines)
     if(line MATCHES " op=foveated_mode result=1 ")
         math(EXPR active "${active} + 1")
@@ -192,12 +201,29 @@ foreach(line IN LISTS mode_lines)
         math(EXPR textures_refused "${textures_refused} + 1")
     elseif(line MATCHES " op=foveated_mode result=10 ")
         math(EXPR textures_back "${textures_back} + 1")
+    elseif(line MATCHES " op=foveated_mode result=11 ")
+        math(EXPR shared_made "${shared_made} + 1") # 0277
     elseif(line MATCHES " op=foveated_mode result=6 ")
         # 0099: the composition's GPU time.
     else()
         math(EXPR not_applied "${not_applied} + 1")
     endif()
 endforeach()
+# DCS Control (0277): two shared swapchains at least and three textures each, no
+# copy refused, and what the first frames needed besides given back.
+if(DEFINED FLAT)
+    message(STATUS "Two layers '${scenario}': shared swapchains ${shared_made}, textures ${textures_made}, "
+        "made for the first frames ${textures_again}, given back ${textures_back}, copies refused ${textures_refused}")
+    if(DEFINED SHARED)
+        if(shared_made LESS 2 OR textures_made LESS 6 OR NOT textures_refused EQUAL 0 OR
+           NOT textures_back EQUAL textures_again)
+            message(FATAL_ERROR "composed ring textures: ${mode_lines}")
+        endif()
+    elseif(mode_lines)
+        message(FATAL_ERROR "composed ring textures without the key: ${mode_lines}")
+    endif()
+    return()
+endif()
 if(TWO)
     if(active LESS 1 OR NOT not_applied EQUAL 0)
         message(FATAL_ERROR

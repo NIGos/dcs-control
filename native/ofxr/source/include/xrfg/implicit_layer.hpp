@@ -526,6 +526,14 @@ inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
 [[nodiscard]] bool read_private_ring_textures(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0277). `[ofxr] composed_ring_textures`: without foveated_layers,
+// the same textures for the one composed layer, shown through one runtime
+// swapchain per application swapchain (SharedShown in openxr_layer.cpp). A copy
+// per image shown for five images less per eye at 3X or the deeper pipeline.
+// Off unless set to 1. Read once per session.
+[[nodiscard]] bool read_composed_ring_textures(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0008). `[ofxr] visibility_mask`: the generated frame's
 // final draw skips what the runtime's visibility mask (XR_KHR_visibility_mask)
 // says the lens never shows. On unless set to 0. Read once per instance.

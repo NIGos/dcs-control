@@ -1792,6 +1792,47 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             # The scenarios wait up to 120 s for each other (a machine-wide mutex).
             set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
         endforeach()
+        # DCS Control (0277): `[ofxr] composed_ring_textures`: the same judge without
+        # foveated layers: every image reaches the runtime through one swapchain per
+        # application swapchain. The flat_ cases run it with the key off.
+        foreach(two_layer_case IN ITEMS
+                "flat_2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|0"
+                "2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|1"
+                "shallow|dcs|ofxr_bridge_shallow_pipeline.ini|1"
+                "flat_3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|0"
+                "3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|1"
+                "auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|1"
+                "second_slot|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|1"
+                "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|1M")
+            string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
+            list(GET two_layer_fields 0 two_layer_name)
+            list(GET two_layer_fields 1 two_layer_mode)
+            list(GET two_layer_fields 2 two_layer_ini)
+            list(GET two_layer_fields 3 two_layer_key)
+            set(two_layer_define "")
+            if(NOT two_layer_key STREQUAL "0")
+                set(two_layer_define "-DSHARED=1" "-DEXTRA_KEYS=composed_ring_textures=1")
+            endif()
+            if(two_layer_key STREQUAL "1M")
+                list(APPEND two_layer_define "-DMODES=1")
+            endif()
+            set(two_layer_test xrfg_layer_composed_ring_textures_${two_layer_name})
+            add_test(
+                NAME ${two_layer_test}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${two_layer_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${two_layer_test}"
+                    "-DMODE=${two_layer_mode}"
+                    "-DTWO=1"
+                    "-DFLAT=1"
+                    "-DTINT=1"
+                    "-DFALLBACK_IDLE_MS=1"
+                    ${two_layer_define}
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
+        endforeach()
         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
         # in the two-layer shape, where the tree has that patch: the flight
         # that showed the stale offset was a two-layer one.

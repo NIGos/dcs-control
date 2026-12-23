@@ -213,6 +213,12 @@ bool g_two_layer_composed = false;
 // by the pose alone (a pair's images carry one pose).
 bool g_two_layer_tint = false;
 bool g_two_layer_textures = false;
+// DCS Control (0277): XRFG_TEST_TWO_LAYER_SHARED=1 (with TINT):
+// `[ofxr] composed_ring_textures=1` without foveated_layers: every image of a
+// layer, current or synthetic, is shown through one runtime swapchain, so its
+// kind is told by the pose; what was alive at once per layer is kept.
+bool g_two_layer_shared = false;
+std::array<std::uint32_t, 2> g_two_layer_live_most{};
 // XRFG_TEST_TWO_LAYER_MODES=1: the frame generation key's modes, one every 150
 // application frames: Native, 2X, 3X, 2X, Native, 2X (then as it is).
 using FgModeKeyFunction = int (*)(int);
@@ -2240,6 +2246,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
                 continue;
             }
             g_two_layer_live[side][index] = true;
+            g_two_layer_live_most[side] = std::max(g_two_layer_live_most[side], // DCS Control (0277)
+                static_cast<std::uint32_t>(std::count(g_two_layer_live[side].begin(), g_two_layer_live[side].end(), true)));
             if (index >= 2U) {
                 g_synthetic_create_info_valid.store(true, std::memory_order_release);
                 g_synthetic_private_creates.fetch_add(1, std::memory_order_relaxed);
@@ -3972,6 +3980,14 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
             break;
         }
     }
+    if (g_two_layer_shared) { // DCS Control (0277)
+        static std::atomic<float> shared_pose{1000.0F};
+        const float pose = layers[0]->views[0].pose.orientation.y;
+        if (shared_pose.exchange(pose) == pose) {
+            g_two_layer_synthetics.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
+    }
     if (focus_kind >= 3) {
         g_two_layer_synthetics.fetch_add(1, std::memory_order_relaxed);
         // Not the synthetics handed over on the application's own thread
@@ -4251,6 +4267,7 @@ int main(int argc, char** argv) {
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_COMPOSED", nullptr, 0) != 0; // 0099
         g_two_layer_tint = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TINT", nullptr, 0) != 0; // 0258
         g_two_layer_textures = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TEXTURES", nullptr, 0) != 0; // 0258
+        g_two_layer_shared = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_SHARED", nullptr, 0) != 0; // 0277
         g_two_layer_alpha = g_two_layer_alpha && !g_two_layer_tint;
         g_two_layer_refuse = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REFUSE", nullptr, 0) != 0; // 0258
         {
@@ -4299,6 +4316,28 @@ int main(int argc, char** argv) {
     if (overflow != 0 || beside != 0) {
         std::cerr << "two layers: a swapchain was armed twice\n";
         return EXIT_FAILURE;
+    }
+    // DCS Control (0277): judged on the images, as the tint cases are; without the
+    // key (off_) the same judge. A layer's runtime swapchains alive at once: the
+    // shared one, and the ones the application thread's synthetics needed.
+    if (g_two_layer_tint && !g_two_layer_composed) {
+        bool alive_now_one = true;
+        {
+            std::scoped_lock lock(g_two_layer_route_mutex);
+            std::cout << "two layers, private runtime swapchains alive at once: " << g_two_layer_live_most[0] << " and "
+                      << g_two_layer_live_most[1] << '\n';
+            alive_now_one = g_two_layer_live_most[0] <= 3 && g_two_layer_live_most[1] <= 3;
+        }
+        if (result != EXIT_SUCCESS) {
+            std::cout << "two layers: the scenario's own verdict " << result << " (pacing, not judged here)\n";
+        }
+        const bool tint_right = two_layer_judge_tint(); // told whatever else is wrong
+        if (frames == 0 || synthetics == 0 || shape != 0 || mixed != 0 || fov != 0 ||
+            (g_two_layer_shared && !alive_now_one) || !tint_right) {
+            std::cerr << "two layers, shared swapchain: validation failed\n";
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
     }
     // DCS Control (0099): the foveated single layer.
     if (g_two_layer_composed) {

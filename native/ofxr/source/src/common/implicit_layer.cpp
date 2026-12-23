@@ -689,6 +689,10 @@ bool read_private_ring_textures(const std::filesystem::path& module_directory) n
     return read_ofxr_switch(module_directory, L"private_ring_textures", false);
 }
 
+bool read_composed_ring_textures(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"composed_ring_textures", false);
+}
+
 bool read_visibility_mask(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"visibility_mask", true);
 }
