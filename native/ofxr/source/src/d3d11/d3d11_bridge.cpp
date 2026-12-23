@@ -159,12 +159,13 @@ struct D3D11BridgeSwapchain::Impl {
     std::uint32_t last_copied_index{kNoStaleIndex};
     // `skipping` is the one make_virtual starts in.
     bool initial_skip{};
-    // note_external_read: per shared texture, the last read on another queue.
+    // note_external_read: per shared texture, the last read on each other
+    // queue (DCS Control 0278: a hand-over reads one beside the synthesis).
     struct ExternalRead {
         ComPtr<ID3D12Fence> fence;
         std::uint64_t value{};
     };
-    std::vector<ExternalRead> external_reads;
+    std::vector<std::vector<ExternalRead>> external_reads;
 
     ~Impl() {
         if (fence_event != nullptr) {
@@ -1035,9 +1036,11 @@ struct D3D11BridgeSwapchain::Impl {
             last_copied_index = kNoStaleIndex;
         }
         // DCS VR Control (0008): a read on another queue still running.
-        if (index < external_reads.size() && external_reads[index].fence) {
-            ExternalRead read = std::move(external_reads[index]);
-            external_reads[index] = {};
+        std::vector<ExternalRead> reads;
+        if (index < external_reads.size()) {
+            reads.swap(external_reads[index]);
+        }
+        for (const ExternalRead& read : reads) { // DCS Control (0278)
             const std::uint64_t completed = read.fence->GetCompletedValue();
             // DCS Control (0016): UINT64_MAX is the removed-device answer, not
             // a pending read; queuing a Wait on it would never resolve.
@@ -1320,12 +1323,18 @@ void D3D11BridgeSwapchain::note_external_read(
         if (impl_->external_reads.size() < impl_->image_total()) {
             impl_->external_reads.resize(impl_->image_total());
         }
-        auto& read = impl_->external_reads[index];
+        auto& reads = impl_->external_reads[index];
         // Fences only move forward: a later read on the same fence supersedes.
-        if (read.fence.Get() != fence || value > read.value) {
-            read.fence = fence;
-            read.value = value;
+        for (auto& read : reads) {
+            if (read.fence.Get() == fence) {
+                read.value = std::max(read.value, value);
+                return;
+            }
         }
+        // Another fence's read stands beside it (DCS Control 0278). One already
+        // complete says nothing any more.
+        std::erase_if(reads, [](const auto& read) { return read.fence->GetCompletedValue() >= read.value; });
+        reads.push_back({fence, value});
     } catch (...) {
     }
 }

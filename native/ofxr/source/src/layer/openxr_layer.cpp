@@ -1379,6 +1379,7 @@ struct SessionState {
     // swapchain, when a frame last needed one (steady clock, ms) and the copies made.
     bool private_ring_textures{};
     bool composed_ring_textures{}; // DCS Control (0277): see SharedShown
+    bool current_in_place{};       // DCS Control (0278): see PrivateTexture::borrowed
     std::mutex private_textures_mutex;
     std::vector<std::weak_ptr<PrivateTexture>> private_textures;
     std::atomic<bool> private_fallbacks{false};
@@ -3512,8 +3513,24 @@ struct SharedShown {
     std::vector<ID3D12Resource*> images;
     std::size_t slots{}; // textures using it; the last one's end destroys it
 };
+//
+// DCS Control (0278): `[ofxr] current_in_place`: a real frame's slot has no
+// texture. Its picture is the application's frame, unchanged, and the history
+// holds that already: the slot points at the history's texture (`borrowed`)
+// from the submission to the hand-over, and the history keeps it that long
+// (D3D12SwapchainHistory::hold). Should the application need the texture
+// earlier (acquire_lazy_image), it waits a little and then takes it: the frame
+// then shows what was shown last, never a picture written over.
 struct PrivateTexture {
     std::mutex mutex;
+    struct Borrowed {
+        std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+        std::uint32_t slot{};
+        std::uint64_t hold{};
+        bool reading{};
+    };
+    bool borrows{};    // DCS Control (0278): `texture` is null between frames
+    Borrowed borrowed; // guarded by `mutex`, as `texture` is then
     std::shared_ptr<SharedShown> shared; // DCS Control (0277), or null
     Microsoft::WRL::ComPtr<ID3D12Resource> texture;
     D3D12_RESOURCE_STATES resting_state{D3D12_RESOURCE_STATE_COMMON};
@@ -3535,6 +3552,7 @@ struct PrivateTexture {
     // The runtime's queue may still read the texture: waited for, and kept
     // alive for good when it does not get there.
     ~PrivateTexture() {
+        give_back(); // DCS Control (0278)
         const bool used = queue && fence;
         if (used && (FAILED(queue->Signal(fence.Get(), fence_value + 1)) ||
                      FAILED(xrfg::wait_fence_event(fence.Get(), event, fence_value + 1, 2000)))) {
@@ -3553,6 +3571,35 @@ struct PrivateTexture {
     // bridged swapchain's).
     [[nodiscard]] XrSwapchain own_handle() const noexcept {
         return reinterpret_cast<XrSwapchain>(reinterpret_cast<std::uintptr_t>(this) | 2U);
+    }
+
+    // DCS Control (0278), all with `mutex` held. Whether the texture may be
+    // read now (always, for one of its own): asked before a read is queued.
+    [[nodiscard]] bool readable() noexcept {
+        if (!borrows || borrowed.reading) {
+            return texture != nullptr;
+        }
+        if (!borrowed.history || !borrowed.history->begin_hold_read(borrowed.slot, borrowed.hold)) {
+            if (borrowed.history) {
+                xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 12, 3, borrowed.slot, 0);
+            }
+            return false;
+        }
+        borrowed.reading = true;
+        return true;
+    }
+    // The frame has been shown, or never will be: every read is queued.
+    void give_back() noexcept {
+        if (!borrowed.history) {
+            return;
+        }
+        std::uint64_t value = 0;
+        if (borrowed.reading && queue && fence && SUCCEEDED(queue->Signal(fence.Get(), fence_value + 1))) {
+            value = ++fence_value;
+        }
+        borrowed.history->end_hold(borrowed.slot, borrowed.hold, borrowed.reading, fence.Get(), value);
+        borrowed = {};
+        texture.Reset();
     }
 };
 
@@ -4771,6 +4818,10 @@ void drain_swapchain_gpu(const std::shared_ptr<SwapchainState>& state) noexcept 
     PrivateSwapchainState& image) noexcept {
     try {
         if (image.texture) { // DCS Control (0258): no runtime image behind it
+            if (image.texture->borrows) { // DCS Control (0278)
+                std::scoped_lock lock(image.texture->mutex);
+                image.texture->give_back();
+            }
             // What read it is queued: seen by the thread that takes it next.
             std::atomic_ref(image.phase).store(PrivateOwnershipPhase::idle, std::memory_order_release);
             return true;
@@ -5095,6 +5146,42 @@ void destroy_private_image(
         session.d3d12_synthesis_queue && session.binding_queue != nullptr;
 }
 
+// DCS Control (0278): the history's textures as the real frames' images, or
+// none: where the slots are textures (0258), never with free cadence (it draws
+// the real frame anew) or hud_symbology (0055 takes the symbols out of the
+// history's texture itself while the next pair is made, which may be when the
+// frame is composed), and only textures two queues may read at once.
+[[nodiscard]] std::vector<ID3D12Resource*> current_in_place_images(
+    const SwapchainState& state, const xrfg::D3D12SwapchainHistory& history) {
+    const SessionState& session = *state.session;
+    if (!session.current_in_place) {
+        return {};
+    }
+    const auto refused = [&](std::uint64_t why) {
+        xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 12, 0,
+            handle_value(state.handle), why);
+        return std::vector<ID3D12Resource*>{};
+    };
+    if (!private_textures_apply(state)) {
+        return refused(1);
+    }
+    if (session.free_cadence_configured.load() || session.free_slots_configured.load()) {
+        return refused(2);
+    }
+    if (session.nvidia_options.hud_symbology) {
+        return refused(3);
+    }
+    std::vector<ID3D12Resource*> images = history.slot_resources();
+    constexpr D3D12_RESOURCE_FLAGS kNeeded =
+        D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    for (ID3D12Resource* const image : images) {
+        if (image == nullptr || (image->GetDesc().Flags & kNeeded) != kNeeded) {
+            return refused(4);
+        }
+    }
+    return images;
+}
+
 // DCS Control (0258): turns a runtime swapchain just made for a slot into the
 // slot's texture with that swapchain beside it. False: the slot stays the
 // runtime swapchain it is.
@@ -5102,7 +5189,8 @@ void destroy_private_image(
 // their description alone, and the texture is shown through it.
 [[nodiscard]] bool make_private_texture(
     SwapchainState& state, const XrSwapchainCreateInfo& info, CreatedPrivateSwapchain& created,
-    const std::shared_ptr<SharedShown>& shared = nullptr) noexcept {
+    const std::shared_ptr<SharedShown>& shared = nullptr,
+    bool borrows = false) noexcept { // DCS Control (0278)
     try {
         SessionState& session = *state.session;
         if (created.d3d12_resources.empty()) {
@@ -5121,9 +5209,10 @@ void destroy_private_image(
         texture->category = xrfg::vram::t_category;
         texture->role = xrfg::vram::t_role;
         texture->info = info;
+        texture->borrows = borrows;
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        {
+        if (!borrows) {
             const xrfg::vram::Bracket vram_bracket(texture->category, texture->role);
             if (FAILED(session.d3d12_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
                     texture->resting_state, nullptr, IID_PPV_ARGS(texture->texture.GetAddressOf())))) {
@@ -5174,7 +5263,8 @@ void destroy_private_image(
         // foveated_mode result=7: a slot is a texture: a= the swapchain, b=
         // the image's bytes, c= the images of the runtime swapchain beside it.
         xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 7,
-            handle_value(state.handle), xrfg::vram::resource_bytes(created.d3d12_resources.front()),
+            handle_value(state.handle),
+            borrows ? 0U : xrfg::vram::resource_bytes(created.d3d12_resources.front()), // 0278
             shown_images);
         return true;
     } catch (...) {
@@ -5310,6 +5400,7 @@ struct CreatedPrivateRing {
     std::vector<VkImage> vulkan_resources;
     std::uint32_t images_per_slot{};
     std::size_t slot_count{};
+    bool borrows{}; // DCS Control (0278): the slots have no textures of their own
 };
 
 void destroy_private_ring(
@@ -5333,7 +5424,9 @@ void destroy_private_ring(
     CreatedPrivateRing* output,
     XrResult* refusal = nullptr,
     // DCS Control (0180): what the registry counts these under.
-    xrfg::vram::Category category = xrfg::vram::Category::ring_current) {
+    xrfg::vram::Category category = xrfg::vram::Category::ring_current,
+    // DCS Control (0278): the history's textures the slots will point at.
+    std::span<ID3D12Resource* const> in_place = {}) {
     if (refusal != nullptr) {
         *refusal = XR_SUCCESS;
     }
@@ -5416,9 +5509,19 @@ void destroy_private_ring(
         const xrfg::vram::Scope vram_scope(category,
             state->foveated_periphery.load(std::memory_order_relaxed) ? 1U : 2U);
         std::size_t made = 0;
-        while (made < slot_count && make_private_texture(*state, create_info, output->slots[made])) {
+        // DCS Control (0278): only for the very image the runtime would show.
+        const bool borrows = !in_place.empty() && [&] {
+            const D3D12_RESOURCE_DESC own = in_place.front()->GetDesc();
+            const D3D12_RESOURCE_DESC shown = output->slots[0].d3d12_resources.front()->GetDesc();
+            return own.Width == shown.Width && own.Height == shown.Height && own.Format == shown.Format &&
+                own.DepthOrArraySize == shown.DepthOrArraySize && own.MipLevels == shown.MipLevels &&
+                own.SampleDesc.Count == shown.SampleDesc.Count;
+        }();
+        while (made < slot_count &&
+               make_private_texture(*state, create_info, output->slots[made], nullptr, borrows)) {
             ++made;
         }
+        output->borrows = borrows && made == slot_count;
         if (made == slot_count) {
             output->images_per_slot = 1;
             output->d3d12_resources.clear();
@@ -5743,7 +5846,9 @@ template <typename Initialize>
                   state->session->d3d12_device.Get(),
                   state->session->d3d12_queue.Get(),
                   std::span<ID3D12Resource* const>(resources.data(), resources.size()),
-                  *release_state);
+                  *release_state,
+                  nullptr,
+                  state->session->current_in_place && private_textures_apply(*state)); // 0278
         if (FAILED(result)) {
             return result;
         }
@@ -5892,8 +5997,10 @@ create_d3d12_frame_generation_swapchains(
             private_info.mipCount = 1;
         }
         XrResult refusal = XR_SUCCESS;
+        const std::vector<ID3D12Resource*> in_place = current_in_place_images(*state, *history); // 0278
         if (!create_private_ring(
-                state, private_info, kCurrentSlotCount, &current, &refusal)) {
+                state, private_info, kCurrentSlotCount, &current, &refusal,
+                xrfg::vram::Category::ring_current, in_place)) {
             if (failure_reason != nullptr) {
                 *failure_reason =
                     SwapchainEligibilityReason::current_private_swapchain_failed;
@@ -5904,6 +6011,9 @@ create_d3d12_frame_generation_swapchains(
             }
             destroy_private_ring(dispatch, &current);
             return nullptr;
+        }
+        if (current.borrows) {
+            current.d3d12_resources = in_place;
         }
         if (!create_private_ring(
                 state,
@@ -6009,6 +6119,11 @@ create_d3d12_frame_generation_swapchains(
         // DCS Control (0258): one image per slot, reused in queue order.
         if (generation->current[0].texture && generation->synthetic[0].texture) {
             synthesizer->set_queue_ordered_destinations();
+        }
+        if (current.borrows) { // DCS Control (0278)
+            synthesizer->set_current_in_place();
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 12, 1,
+                handle_value(state->handle), in_place.size());
         }
         // DCS Control (0050): with `async`, set when the generation is taken
         // in. DCS Control (0057): 0038's optical-flow order (level 2) is gone.
@@ -8695,6 +8810,8 @@ XrResult layer_create_session_impl(
             xrfg::implicit_layer::read_private_ring_textures(current_layer_directory());
         state->composed_ring_textures = // DCS Control (0277)
             xrfg::implicit_layer::read_composed_ring_textures(current_layer_directory());
+        state->current_in_place = // DCS Control (0278)
+            xrfg::implicit_layer::read_current_in_place(current_layer_directory());
     }
     // Decided here, once the binding is final: a D3D11 session the bridge
     // took over is a D3D12 one by now. One left on the D3D11 interop stays
@@ -10950,13 +11067,14 @@ XrResult layer_enumerate_swapchain_images_impl(
              acquire_info->type != XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO)) {
             return XR_ERROR_VALIDATION_FAILURE;
         }
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        for (int attempt = 0, held = 0; attempt < 3; ++attempt) {
             std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
             std::shared_ptr<FrameGenerationSwapchainState> generation;
             // DCS Control (0042): the image handed out regardless while
             // synthesis still holds it, and the bridge that guards its writes.
             std::optional<std::uint32_t> still_read;
             std::shared_ptr<xrfg::D3D11BridgeSwapchain> still_read_bridge;
+            std::optional<std::uint32_t> handed_over_next; // DCS Control (0278)
             {
                 std::scoped_lock lock(state.mutex);
                 const std::uint32_t count =
@@ -10979,7 +11097,18 @@ XrResult layer_enumerate_swapchain_images_impl(
                         state.last_released_capture->source_index == candidate;
                 };
                 std::optional<std::uint32_t> chosen;
-                for (int strictness = 0; strictness < 2 && !chosen; ++strictness) {
+                // DCS Control (0278): held only by a frame not handed over yet:
+                // waited for (below) before a capture still to be paired is
+                // written over or the synthesis asked to give up its pair.
+                if (in_place && held < 3) {
+                    for (std::uint32_t step = 0; step < count && !handed_over_next; ++step) {
+                        const std::uint32_t candidate = (state.lazy.next_acquire + step) % count;
+                        if (!held_by_application(candidate) && history->source_only_held(candidate)) {
+                            handed_over_next = candidate;
+                        }
+                    }
+                }
+                for (int strictness = 0; strictness < (handed_over_next ? 1 : 2) && !chosen; ++strictness) {
                     for (std::uint32_t step = 0; step < count; ++step) {
                         const std::uint32_t candidate =
                             (state.lazy.next_acquire + step) % count;
@@ -10992,7 +11121,10 @@ XrResult layer_enumerate_swapchain_images_impl(
                         break;
                     }
                 }
-                if (!chosen && attempt == 2) {
+                if (chosen) {
+                    handed_over_next.reset();
+                }
+                if (!chosen && !handed_over_next && attempt == 2) {
                     // Nothing synthesis could let go of: the image in turn,
                     // whatever holds it.
                     for (std::uint32_t step = 0; step < count && !chosen; ++step) {
@@ -11030,6 +11162,20 @@ XrResult layer_enumerate_swapchain_images_impl(
                 } else {
                     generation = state.frame_generation;
                 }
+            }
+            if (handed_over_next) { // DCS Control (0278): 20 ms for its hand-over, then without it
+                const auto waited_from = std::chrono::steady_clock::now();
+                bool revoked = false;
+                while (!history->wait_or_revoke_holds(*handed_over_next, 20, &revoked) &&
+                       std::chrono::steady_clock::now() - waited_from < std::chrono::milliseconds(100)) {
+                }
+                xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 12, 2,
+                    *handed_over_next,
+                    static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - waited_from).count()) | (revoked ? 1ULL << 32 : 0ULL));
+                ++held;
+                --attempt; // not one of the three
+                continue;
             }
             if (still_read) {
                 // DCS Control (0042): synthesis could not let go of it
@@ -12393,6 +12539,12 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             if (pending == nullptr) {
                 return false;
             }
+            if (pending->image->texture) { // DCS Control (0278): still the frame's
+                std::scoped_lock lock(pending->image->texture->mutex);
+                if (!pending->image->texture->readable()) {
+                    return false;
+                }
+            }
             // DCS Control (0271): a texture of the layer's (0258) and, under a
             // synthesis queue, a private swapchain's image rest in COMMON;
             // one frame may hold both.
@@ -12595,11 +12747,15 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         std::scoped_lock lock(texture.mutex);
         const auto refused = [&](std::uint64_t why) {
             // foveated_mode result=9: a texture not copied: a= why (1 no
-            // runtime swapchain, 2 its image, 3 the copy), b= copies so far.
+            // runtime swapchain, 2 its image, 3 the copy, 4 (0278) the
+            // application took the texture back), b= copies so far.
             xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 9, why,
                 session.private_publishes.load(), 0);
             return XrSwapchain{XR_NULL_HANDLE};
         };
+        if (!texture.readable()) { // DCS Control (0278)
+            return refused(4);
+        }
         const std::shared_ptr<SharedShown> shared = last ? texture.shared : nullptr; // DCS Control (0277)
         std::unique_lock<std::mutex> shared_lock;
         if (shared) {
@@ -19168,10 +19324,13 @@ void fetch_output_fence(
             }
         }
 
-        const std::uint32_t current_destination_index =
-            static_cast<std::uint32_t>(current_slot) *
-                generation->current_images_per_slot +
-            current_image.acquired_index;
+        // DCS Control (0278): shown from the history's texture itself.
+        const bool current_borrows = current_image.texture && current_image.texture->borrows;
+        const std::uint32_t current_destination_index = current_borrows
+            ? capture->slot
+            : static_cast<std::uint32_t>(current_slot) *
+                  generation->current_images_per_slot +
+                  current_image.acquired_index;
         const std::uint32_t synthetic_destination_index =
             static_cast<std::uint32_t>(synthetic_slot) *
                 generation->synthetic_images_per_slot +
@@ -19476,6 +19635,25 @@ void fetch_output_fence(
                                           motion_vectors);
             }
             synthesis_submitted = std::chrono::steady_clock::now(); // 0059
+            if (SUCCEEDED(submit_result) && current_borrows) { // DCS Control (0278)
+                std::shared_ptr<xrfg::D3D12SwapchainHistory> history;
+                {
+                    std::scoped_lock lock(state->mutex);
+                    history = state->d3d12_history;
+                }
+                PrivateTexture& texture = *current_image.texture;
+                std::scoped_lock lock(texture.mutex);
+                texture.give_back();
+                const std::uint64_t hold = history ? history->hold(*capture) : 0;
+                const auto images = history ? history->slot_resources() : std::vector<ID3D12Resource*>{};
+                if (hold != 0 && capture->slot < images.size()) {
+                    texture.borrowed = {std::move(history), capture->slot, hold, false};
+                    texture.texture = images[capture->slot];
+                } else {
+                    static_cast<void>(generation->synthesizer->retire_previous());
+                    submit_result = E_UNEXPECTED;
+                }
+            }
             if (SUCCEEDED(submit_result) && generation->interop) {
                 const auto publish_token = xrfg::bridge_flight_logger().begin(
                     xrfg::BridgeFlightOperation::d3d11_publish,

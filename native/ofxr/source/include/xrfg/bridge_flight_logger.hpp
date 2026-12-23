@@ -1074,6 +1074,14 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     runtime swapchain a swapchain's texture slots are shown through: a=
     //     it, b= an image's bytes, c= its images; results 7 to 10 as above
     //     (7 with c= 0).
+    //   result=12 (DCS Control 0278), `[ofxr] current_in_place`: a= 1 the
+    //     swapchain b's real frames are shown from the history's c textures
+    //     (its 7s then have b= 0); a= 2 the application wanted a texture a
+    //     frame not yet handed over holds: b= the texture, c= the wait in
+    //     microseconds, plus 1 << 32 when the frame lost it (it then shows
+    //     what was shown last); a= 3 a frame that had lost it; a= 0 the key
+    //     does not apply to swapchain b: c= 1 no texture slots (0258), 2 free
+    //     cadence, 3 hud_symbology, 4 textures one queue at a time may use.
     foveated_mode,
     // DCS Control (0145): a pair synthesis (0255: or a prime, flag 8, with
     // checks 1 and 4 only) refused as busy (ERROR_BUSY from

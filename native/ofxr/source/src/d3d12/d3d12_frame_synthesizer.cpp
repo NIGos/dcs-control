@@ -1882,6 +1882,7 @@ struct D3D12FrameSynthesizer::Impl {
     std::vector<Destination> synthetic_destinations;
     // DCS Control (0258): see set_queue_ordered_destinations.
     bool queue_ordered_destinations{};
+    bool current_in_place{}; // DCS Control (0278): see set_current_in_place
     std::array<WorkSlot, kWorkSlotCount> work_slots;
     ComPtr<ID3D12DescriptorHeap> rtv_heap;
     UINT current_rtv_base{};
@@ -7527,7 +7528,8 @@ struct D3D12FrameSynthesizer::Impl {
         hud_pair = {};
         slot.hud_restore_recorded = false; // DCS Control (0055)
         hud_track = {}; // DCS Control (0056)
-        if (!hud_enabled() || foveated_feature_bypass()) {
+        if (!hud_enabled() || foveated_feature_bypass() ||
+            current_in_place) { // DCS Control (0278): the frame may be on its way to the headset
             return;
         }
         D3D12CockpitMaskFrame* const current = pair_mask_current.get();
@@ -10028,7 +10030,8 @@ struct D3D12FrameSynthesizer::Impl {
         UINT after_count = 0;
         // DCS Control (0210): with the current output drawn above, no copy:
         // the real frame back to COMMON, as the copy would leave it.
-        const bool current_drawn = current_output_fraction.has_value();
+        // DCS Control (0278): nor with the real frame shown from where it is.
+        const bool current_drawn = current_output_fraction.has_value() || current_in_place;
         after[after_count++] = transition_barrier(previous_resource,
             kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
         after[after_count++] = transition_barrier(current_resource,
@@ -10184,6 +10187,9 @@ struct D3D12FrameSynthesizer::Impl {
         const RollingSource& source,
         ID3D12Resource* destination) noexcept {
         if (backend == D3D12OpticalFlowBackend::nvidia) {
+            if (current_in_place) { // DCS Control (0278): nothing to copy
+                return slot.synthesis_command_list->Close();
+            }
             dred_marker(slot.command_list.Get(), "OFXR NVIDIA prime copy");
             const std::array<D3D12_RESOURCE_BARRIER, 2> before_copy{
                 transition_barrier(
@@ -10235,7 +10241,7 @@ struct D3D12FrameSynthesizer::Impl {
                 D3D12_RESOURCE_STATE_COPY_DEST),
         };
         slot.command_list->ResourceBarrier(
-            static_cast<UINT>(before_copy.size()),
+            current_in_place ? 1U : static_cast<UINT>(before_copy.size()), // 0278: the source alone
             before_copy.data());
         if (packed_color_read) { // DCS Control (0268): as record_pair
             const D3D12_RESOURCE_BARRIER before_pack = transition_barrier(
@@ -10311,6 +10317,13 @@ struct D3D12FrameSynthesizer::Impl {
             if (FAILED(seed_result)) {
                 return seed_result;
             }
+        }
+        if (current_in_place) { // DCS Control (0278)
+            const D3D12_RESOURCE_BARRIER done = transition_barrier(
+                source.resource.Get(), kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
+            slot.command_list->ResourceBarrier(1, &done);
+            dred_marker(slot.command_list.Get(), "OFXR FidelityFX prime complete");
+            return S_OK;
         }
         const D3D12_RESOURCE_BARRIER before_source_copy = transition_barrier(
             source.resource.Get(),
@@ -10879,7 +10892,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         // DCS Control (0210): the current output drawn above (free cadence's
         // slots): no copy; the real frame back to COMMON, as the copy leaves it.
-        if (current_output_fraction) {
+        if (current_output_fraction || current_in_place) { // 0278
             if (!current_cleaned) {
                 const D3D12_RESOURCE_BARRIER done = transition_barrier(
                     current_copy_resource, kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
@@ -11279,7 +11292,7 @@ struct D3D12FrameSynthesizer::Impl {
         }
         // DCS Control (0210): the current output drawn above (free cadence's
         // slots): no copy; the real frame back to COMMON, as the copy leaves it.
-        if (current_output_fraction) {
+        if (current_output_fraction || current_in_place) { // 0278
             if (!current_cleaned) {
                 const D3D12_RESOURCE_BARRIER done = transition_barrier(
                     current_copy_resource, kShaderReadState, D3D12_RESOURCE_STATE_COMMON);
@@ -11385,35 +11398,41 @@ struct D3D12FrameSynthesizer::Impl {
         create_source_views(slot, source, source);
         dred_marker(slot.command_list.Get(), "OFXR repeated pair begin");
 
-        const std::array<D3D12_RESOURCE_BARRIER, 2> before_current_copy{
-            transition_barrier(
-                source,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_SOURCE),
-            transition_barrier(
-                current_destination,
-                release_state,
-                D3D12_RESOURCE_STATE_COPY_DEST),
-        };
-        const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::repeat); // 0156
-        slot.command_list->ResourceBarrier(
-            static_cast<UINT>(before_current_copy.size()),
-            before_current_copy.data());
-        slot.command_list->CopyResource(current_destination, source);
-        const std::array<D3D12_RESOURCE_BARRIER, 2> before_synthesis{
-            transition_barrier(
-                source,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                kShaderReadState),
-            transition_barrier(
-                current_destination,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                release_state),
-        };
-        slot.command_list->ResourceBarrier(
-            static_cast<UINT>(before_synthesis.size()),
-            before_synthesis.data());
-        copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination)); // 0156
+        if (current_in_place) { // DCS Control (0278): shown from where it is
+            const D3D12_RESOURCE_BARRIER readable = transition_barrier(
+                source, D3D12_RESOURCE_STATE_COMMON, kShaderReadState);
+            slot.command_list->ResourceBarrier(1, &readable);
+        } else {
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before_current_copy{
+                transition_barrier(
+                    source,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE),
+                transition_barrier(
+                    current_destination,
+                    release_state,
+                    D3D12_RESOURCE_STATE_COPY_DEST),
+            };
+            const std::uint32_t copy_token = copy_time_begin(slot, slot.command_list.Get(), CopyGpuKind::repeat); // 0156
+            slot.command_list->ResourceBarrier(
+                static_cast<UINT>(before_current_copy.size()),
+                before_current_copy.data());
+            slot.command_list->CopyResource(current_destination, source);
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before_synthesis{
+                transition_barrier(
+                    source,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    kShaderReadState),
+                transition_barrier(
+                    current_destination,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    release_state),
+            };
+            slot.command_list->ResourceBarrier(
+                static_cast<UINT>(before_synthesis.size()),
+                before_synthesis.data());
+            copy_time_end(slot, slot.command_list.Get(), copy_token, copy_time_bytes(current_destination)); // 0156
+        }
 
         ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
         slot.command_list->SetDescriptorHeaps(1, heaps);
@@ -11934,8 +11953,8 @@ struct D3D12FrameSynthesizer::Impl {
             history->cancel_consumer(next.lease);
             next.clear();
         };
-        if (next.resource.Get() ==
-            current_destinations[current_destination_index].resource.Get()) {
+        if ((next.resource.Get() ==
+             current_destinations[current_destination_index].resource.Get()) != current_in_place) { // 0278
             cancel_next();
             return E_INVALIDARG;
         }
@@ -12027,7 +12046,9 @@ struct D3D12FrameSynthesizer::Impl {
         extra_synthetic_destination.reset();
         current_output_fraction.reset(); // DCS Control (0210)
         if (slots && slots->current_fraction) {
-            current_output_fraction = usable_fraction(*slots->current_fraction);
+            if (!current_in_place) { // DCS Control (0278)
+                current_output_fraction = usable_fraction(*slots->current_fraction);
+            }
             current_output_destination = current_destination_index;
         }
         // DCS Control (0031): consumed by this submission whatever happens.
@@ -12152,7 +12173,7 @@ struct D3D12FrameSynthesizer::Impl {
             ID3D12Resource* const current_destination =
                 current_destinations[current_destination_index].resource.Get();
             if (repeated_resource == synthetic_destination ||
-                repeated_resource == current_destination ||
+                (repeated_resource == current_destination) != current_in_place || // 0278
                 repeated_resource == extra_destination) {
                 return E_INVALIDARG;
             }
@@ -12236,7 +12257,7 @@ struct D3D12FrameSynthesizer::Impl {
             previous.resource.Get() == synthetic_destination ||
             previous.resource.Get() == current_destination ||
             next.resource.Get() == synthetic_destination ||
-            next.resource.Get() == current_destination ||
+            (next.resource.Get() == current_destination) != current_in_place || // 0278
             (extra_destination != nullptr &&
              (previous.resource.Get() == extra_destination ||
               next.resource.Get() == extra_destination))) {
@@ -12601,6 +12622,16 @@ HRESULT D3D12FrameSynthesizer::initialize(
     }
 }
 
+void D3D12FrameSynthesizer::set_current_in_place() noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_) {
+            impl_->current_in_place = true;
+        }
+    } catch (...) {
+    }
+}
+
 void D3D12FrameSynthesizer::set_queue_ordered_destinations() noexcept {
     try {
         std::scoped_lock lock(mutex_);
@@ -12640,6 +12671,7 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
             backend, options, impl_->nvidia_gpu_timing_enabled);
         if (FAILED(result)) return result;
         candidate->queue_ordered_destinations = impl_->queue_ordered_destinations; // 0258
+        candidate->current_in_place = impl_->current_in_place; // 0278
         // DCS Control (0059): the old Impl goes with consumer_mutex_ held,
         // so no join is still using its fence or queue.
         std::scoped_lock consumer_lock(consumer_mutex_);

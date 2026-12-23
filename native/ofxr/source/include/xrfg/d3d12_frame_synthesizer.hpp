@@ -1162,6 +1162,14 @@ public:
     // slots still bound what is in flight). Kept by reconfigure.
     void set_queue_ordered_destinations() noexcept;
 
+    // DCS Control (0278): the current destinations given to initialize are the
+    // history's own slots, in slot order: the current output is the captured
+    // image itself. Nothing is copied or drawn for it (free cadence's current
+    // fraction is not used); a submission's current_destination_index must be
+    // its ticket's slot, and the caller holds that slot
+    // (D3D12SwapchainHistory::hold) until it has been shown. Kept by reconfigure.
+    void set_current_in_place() noexcept;
+
     // DCS Control (0034): more synthetic destination images, after the ones
     // initialize took (a second synthetic slot made when it is first needed):
     // they take the next flat indices, in the order given. The same checks

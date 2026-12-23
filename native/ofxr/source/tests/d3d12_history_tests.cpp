@@ -2239,6 +2239,132 @@ void test_in_place_history_matches_copies(
               << ")\n";
 }
 
+// DCS Control (0278): `[ofxr] current_in_place`. A prime, two pairs and a pair of
+// a repeated capture, once with current outputs of their own and once with the
+// in-place sources as the current outputs: the synthetics are byte for byte the
+// same, every source still holds the application's frame, and a hold keeps a
+// source after synthesis let go of it, until it ends or is revoked.
+void test_current_in_place(
+    D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    const std::array<StereoPattern, 3> frames{
+        translated_motion_pattern(kWidth, kHeight, {0, 0}),
+        translated_motion_pattern(kWidth, kHeight, {6, 4}),
+        translated_motion_pattern(kWidth, kHeight, {12, 8}),
+    };
+    const D3D12_HEAP_PROPERTIES properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+    D3D12_RESOURCE_DESC shared = stereo_texture_description();
+    shared.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+    std::array<std::array<StereoPattern, 3>, 2> synthetics;
+    for (std::size_t run = 0; run < 2; ++run) {
+        const bool borrows = run == 1;
+        std::array<ComPtr<ID3D12Resource>, 3> sources, current, synthetic;
+        std::array<ID3D12Resource*, 3> source_pointers{}, current_pointers{}, synthetic_pointers{};
+        for (std::size_t index = 0; index < 3; ++index) {
+            require_hresult(
+                fixture.device()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &shared,
+                    D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(sources[index].GetAddressOf())),
+                "ID3D12Device::CreateCommittedResource(current in place)");
+            upload_pattern(fixture, sources[index].Get(), frames[index], true);
+            current[index] = create_source_texture(fixture);
+            synthetic[index] = create_source_texture(fixture);
+            source_pointers[index] = sources[index].Get();
+            current_pointers[index] = borrows ? sources[index].Get() : current[index].Get();
+            synthetic_pointers[index] = synthetic[index].Get();
+        }
+        auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require(operation_succeeded(history->initialize_in_place(fixture.device(), fixture.queue(),
+                    std::span<ID3D12Resource* const>(source_pointers), D3D12_RESOURCE_STATE_COMMON)),
+            "current in place: history");
+        const auto slots = history->slot_resources();
+        require(slots.size() == 3 && slots[2] == source_pointers[2], "current in place: the slots are the sources");
+        std::vector<std::uint32_t> retired;
+        history->set_read_retired_hook([&](std::uint32_t source, ID3D12Fence* fence, std::uint64_t value) {
+            require(fence != nullptr && value != 0, "current in place: the hook carries a completion");
+            retired.push_back(source);
+        });
+        xrfg::D3D12FrameSynthesizer synthesizer;
+        require(operation_succeeded(synthesizer.initialize(fixture.device(), fixture.queue(), history,
+                    std::span<ID3D12Resource* const>(current_pointers),
+                    std::span<ID3D12Resource* const>(synthetic_pointers), kFormat,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET, backend)),
+            "current in place: synthesizer");
+        if (borrows) {
+            synthesizer.set_current_in_place();
+        }
+        const ReprojectionViews views = make_reprojection_views();
+        xrfg::D3D12HistoryCaptureTicket capture{};
+        xrfg::D3D12HistoryCaptureTicket first{};
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        const auto take = [&](std::uint32_t frame) {
+            require(operation_succeeded(history->capture(frame, &capture)) &&
+                        operation_succeeded(history->commit(capture)),
+                "current in place: capture");
+        };
+        take(0);
+        first = capture;
+        require(operation_succeeded(synthesizer.submit_prime(capture, views, 0, &ticket)), "current in place: prime");
+        const std::uint64_t hold = history->hold(first);
+        require(hold != 0, "current in place: a captured slot can be held");
+        if (borrows) {
+            require(FAILED(synthesizer.submit_pair(capture, views, views, 0, 1, &ticket)),
+                "current in place: another slot than the ticket's is refused");
+        }
+        for (std::uint32_t frame = 1; frame < 3; ++frame) {
+            take(frame);
+            require(operation_succeeded(synthesizer.submit_pair(capture, views, views, frame - 1, frame, &ticket)),
+                "current in place: pair");
+        }
+        // Its outputs are the last pair's: busy until that is through.
+        require(operation_succeeded(synthesizer.wait_for_previous_submission(2000)), "current in place: the last pair");
+        require(operation_succeeded(synthesizer.submit_pair(capture, views, views, 2, 2, &ticket)),
+            "current in place: a repeated capture");
+        // The synthesis let go of source 0; the frame showing it has not.
+        require(history->source_leased(0) && history->source_only_held(0) && !history->source_leased(1) &&
+                    !history->source_only_held(2),
+            "current in place: a held source stays leased");
+        xrfg::D3D12HistoryCaptureTicket refused{};
+        require(history->capture(0, &refused) == HRESULT_FROM_WIN32(ERROR_BUSY),
+            "current in place: a held source is not captured over");
+        bool revoked = true;
+        if (borrows) {
+            require(history->begin_hold_read(0, hold), "current in place: a read begins");
+            require(!history->wait_or_revoke_holds(0, 1, &revoked) && !revoked,
+                "current in place: nothing is taken from a read being queued");
+            ComPtr<ID3D12Fence> fence;
+            require_hresult(fixture.device()->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+                                IID_PPV_ARGS(fence.GetAddressOf())), "CreateFence(current in place)");
+            require_hresult(fixture.queue()->Signal(fence.Get(), 7), "Signal(current in place)");
+            retired.clear();
+            history->end_hold(0, hold, true, fence.Get(), 7);
+            require(retired == std::vector<std::uint32_t>{0}, "current in place: the hook hears of the read");
+            require(history->wait_or_revoke_holds(0, 0, &revoked) && !revoked, "current in place: nothing left to revoke");
+        } else {
+            require(history->wait_or_revoke_holds(0, 1, &revoked) && revoked, "current in place: an idle hold is revoked");
+            require(!history->begin_hold_read(0, hold), "current in place: a revoked hold is not read");
+            history->end_hold(0, hold, false, nullptr, 0);
+        }
+        require(!history->source_leased(0), "current in place: the source is free again");
+        require(operation_succeeded(synthesizer.wait_for_idle()), "current in place: idle");
+        for (std::size_t index = 0; index < 3; ++index) {
+            require(readback_pattern(fixture, sources[index].Get(), D3D12_RESOURCE_STATE_COMMON) == frames[index],
+                "current in place: a source is no longer the application's frame");
+            if (!borrows) {
+                require(readback_pattern(fixture, current[index].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET) ==
+                            frames[index],
+                    "current in place: a copied current output is not the application's frame");
+            }
+            synthetics[run][index] =
+                readback_pattern(fixture, synthetic[index].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
+        require(operation_succeeded(synthesizer.retire_previous()), "current in place: retire");
+        require(operation_succeeded(history->wait_for_idle()), "current in place: history idle");
+    }
+    require(synthetics[0] == synthetics[1], "current in place: a synthetic output differs");
+    std::cout << "current in place: synthetics byte for byte the same, holds keep their source ("
+              << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX") << ")\n";
+}
+
 // DCS VR Control (0008): the visibility mask. The same pair is synthesized
 // with and without a mask covering the left half of each view's field of
 // view (two triangles, given as tangents); with the mask every pixel whose
@@ -7185,6 +7311,7 @@ int main() {
         test_depth_private_history_allows_shader_resource_views(fixture);
         test_rolling_frame_synthesizer(fixture);
         test_in_place_history_matches_copies(fixture); // DCS VR Control (0008)
+        test_current_in_place(fixture); // DCS Control (0278)
         test_visibility_mask_draws_only_the_visible_area(fixture); // 0008
         test_cockpit_mask_composition(fixture); // DCS Control (0031)
         test_cockpit_mask_pupil_relabel(fixture); // DCS Control (0132)

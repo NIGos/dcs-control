@@ -91,7 +91,7 @@ endif()
 if(DEFINED SHARED)
     set(ENV{XRFG_TEST_TWO_LAYER_SHARED} "1")
 endif()
-if(DEFINED FLAT)
+if(DEFINED FLAT OR DEFINED IN_PLACE)
     set(ENV{XRFG_TEST_OWN_BINDING_QUEUE} "1") # as DCS's session has it
 endif()
 if(DEFINED TEXTURES)
@@ -167,6 +167,9 @@ set(textures_again 0)
 set(textures_refused 0)
 set(textures_back 0)
 set(shared_made 0)
+set(in_place 0)
+set(in_place_lost 0)
+set(borrowed_slots 0)
 foreach(line IN LISTS mode_lines)
     if(line MATCHES " op=foveated_mode result=1 ")
         math(EXPR active "${active} + 1")
@@ -195,6 +198,9 @@ foreach(line IN LISTS mode_lines)
         endif()
     elseif(line MATCHES " op=foveated_mode result=7 ")
         math(EXPR textures_made "${textures_made} + 1") # 0258
+        if(line MATCHES " b=0 ") # 0278: no texture of its own
+            math(EXPR borrowed_slots "${borrowed_slots} + 1")
+        endif()
     elseif(line MATCHES " op=foveated_mode result=8 .* b=([01]) ")
         math(EXPR textures_again "${textures_again} + ${CMAKE_MATCH_1}")
     elseif(line MATCHES " op=foveated_mode result=9 ")
@@ -203,6 +209,10 @@ foreach(line IN LISTS mode_lines)
         math(EXPR textures_back "${textures_back} + 1")
     elseif(line MATCHES " op=foveated_mode result=11 ")
         math(EXPR shared_made "${shared_made} + 1") # 0277
+    elseif(line MATCHES " op=foveated_mode result=12 .* a=1 ")
+        math(EXPR in_place "${in_place} + 1") # 0278
+    elseif(line MATCHES " op=foveated_mode result=12 ")
+        math(EXPR in_place_lost "${in_place_lost} + 1")
     elseif(line MATCHES " op=foveated_mode result=6 ")
         # 0099: the composition's GPU time.
     else()
@@ -262,6 +272,18 @@ message(STATUS "Two layers '${scenario}': single layer on ${single_on}, off ${si
 # made again where a composition was refused after that (REFUSALS).
 message(STATUS "Two layers '${scenario}': textures ${textures_made}, runtime swapchains given back "
     "${textures_back}, made again ${textures_again}, copies refused ${textures_refused}")
+# DCS Control (0278): both swapchains' real frames from the history, two slots
+# each without a texture, and none of them lost to the application.
+message(STATUS "Two layers '${scenario}': in place ${in_place}, slots without a texture ${borrowed_slots}, "
+    "waited for or lost ${in_place_lost}")
+if(DEFINED IN_PLACE)
+    math(EXPR in_place_slots "2 * ${in_place}")
+    if(in_place LESS 2 OR NOT borrowed_slots EQUAL in_place_slots OR NOT in_place_lost EQUAL 0)
+        message(FATAL_ERROR "current in place: ${mode_lines}")
+    endif()
+elseif(NOT in_place EQUAL 0 OR NOT borrowed_slots EQUAL 0 OR NOT in_place_lost EQUAL 0)
+    message(FATAL_ERROR "current in place without the key: ${mode_lines}")
+endif()
 if(DEFINED TEXTURES)
     if(textures_made LESS 6 OR NOT textures_refused EQUAL 0 OR
        (DEFINED FALLBACK_IDLE_MS AND textures_back LESS textures_made) OR

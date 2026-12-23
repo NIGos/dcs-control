@@ -534,6 +534,13 @@ inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
 [[nodiscard]] bool read_composed_ring_textures(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0278). `[ofxr] current_in_place`: with private_ring_textures, a
+// real frame is composed from the history's texture itself: no texture and no
+// copy for its slots (PrivateTexture::borrowed in openxr_layer.cpp). Not with
+// free cadence or hud_symbology. Off unless set to 1. Read once per session.
+[[nodiscard]] bool read_current_in_place(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0008). `[ofxr] visibility_mask`: the generated frame's
 // final draw skips what the runtime's visibility mask (XR_KHR_visibility_mask)
 // says the lens never shows. On unless set to 0. Read once per instance.

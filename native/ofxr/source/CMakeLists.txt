@@ -1762,7 +1762,15 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             # 0270: the second synthetic slot's first two textures fail: tried again, and 3X comes later.
             "second_slot|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|private_ring_textures=1|-DTEXTURES=1,-DSECOND_TEXTURE_FAILS=2"
             # And with triple_depth_keep (0257), every 40th release a slot late.
-            "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1")
+            "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1"
+            # DCS Control (0278): `[ofxr] current_in_place`: real frames composed from the history's texture itself.
+            "in_place_shallow|dcs|ofxr_bridge_shallow_pipeline.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1"
+            "in_place_2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1"
+            "in_place_3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1,-DFALLBACK_IDLE_MS=1"
+            "in_place_auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1,-DFALLBACK_IDLE_MS=1"
+            "in_place_modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1,-DMODES=1,-DFALLBACK_IDLE_MS=1"
+            "in_place_refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1"
+            "in_place_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1")
         foreach(two_layer_case IN LISTS two_layer_tint_cases)
             string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
             list(GET two_layer_fields 0 two_layer_name)

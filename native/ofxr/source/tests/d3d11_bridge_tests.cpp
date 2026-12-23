@@ -943,6 +943,41 @@ void test_gpu_timing(const Devices& devices) {
     }
 }
 
+// DCS Control (0278): one texture read on two other queues at once (the
+// synthesis and a hand-over): the application's next write waits for both,
+// whichever was noted last.
+void test_two_external_reads(const Devices& devices) {
+    ComPtr<ID3D12Resource> runtime =
+        create_runtime_image(devices.d3d12.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, false, 2);
+    std::vector<ID3D12Resource*> images{runtime.Get()};
+    xrfg::D3D11BridgeSwapchain bridge;
+    xrfg::D3D11BridgeSwapchainDescription requested{};
+    requested.requested_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    requested.requested_sample_count = 1;
+    std::uint32_t stage = 0;
+    std::array<ComPtr<ID3D12Fence>, 3> fences;
+    bool made = runtime && SUCCEEDED(bridge.initialize(devices.d3d11.Get(), devices.context.Get(),
+        devices.d3d12.Get(), devices.queue.Get(), images, requested, &stage));
+    for (auto& fence : fences) {
+        made = made && SUCCEEDED(devices.d3d12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())));
+    }
+    expect(made, "two reads: set up");
+    if (!made) {
+        return;
+    }
+    bridge.note_external_read(0, fences[0].Get(), 1);
+    bridge.note_external_read(0, fences[1].Get(), 1);
+    expect(SUCCEEDED(bridge.before_write(0)), "two reads: before_write");
+    expect(SUCCEEDED(devices.queue->Signal(fences[2].Get(), 1)), "two reads: marker");
+    expect(SUCCEEDED(fences[1]->Signal(1)), "two reads: the later read ends");
+    Sleep(50);
+    expect(fences[2]->GetCompletedValue() == 0, "two reads: the write still waits for the earlier one");
+    expect(SUCCEEDED(fences[0]->Signal(1)), "two reads: the earlier read ends");
+    expect(SUCCEEDED(fences[2]->SetEventOnCompletion(1, nullptr)) && fences[2]->GetCompletedValue() == 1,
+        "two reads: the write goes on after both");
+    expect(SUCCEEDED(bridge.release(0)) && SUCCEEDED(bridge.wait_for_idle()), "two reads: idle");
+}
+
 // DCS Control (0234): a bridge destroyed while its copy is still on the
 // layer's queue (the queue held by a wait on a fence nobody has signalled
 // yet, as a GPU stall holds it) keeps its objects: the runtime images it
@@ -1044,6 +1079,7 @@ int main() {
     test_virtual(devices); // DCS VR Control (0008)
     test_skipped_release_is_no_read(devices); // DCS Control (0236)
     test_outstanding_read_survives_skip(devices); // DCS Control (0236)
+    test_two_external_reads(devices); // DCS Control (0278)
     test_gpu_timing(devices);
     test_destroyed_busy_keeps_objects(devices); // DCS Control (0234)
     if (g_failures != 0) {

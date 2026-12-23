@@ -2,11 +2,13 @@
 
 #include <d3d12.h>
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <vector>
 
 namespace xrfg {
 
@@ -54,7 +56,9 @@ public:
         // Native OpenXR resources use their attachment state. Same-adapter
         // D3D11 interop mirrors use COMMON at both API ownership boundaries.
         D3D12_RESOURCE_STATES release_state,
-        D3D12HistoryInitializationStage* failure_stage = nullptr) noexcept;
+        D3D12HistoryInitializationStage* failure_stage = nullptr,
+        // DCS Control (0278): slots several queues may read at once (hold).
+        bool simultaneous_slots = false) noexcept;
 
     // DCS VR Control (0008): a history read straight from its sources, for
     // sources the layer owns and the application never writes while a
@@ -79,6 +83,28 @@ public:
     // In place: a consumer holds this source (an active lease) - it must not
     // be written.
     [[nodiscard]] bool source_leased(std::uint32_t source_index) const noexcept;
+
+    // DCS Control (0278): `[ofxr] current_in_place`: the frame that shows a
+    // captured image reads it from its slot when it is handed over, which may
+    // be after the consumer's lease has ended. A hold keeps the slot until
+    // then: in place it is source_leased, otherwise a capture that would need
+    // it is refused as busy. Several frames may hold one capture.
+    // hold: the hold's number, 0 when the ticket is no longer in its slot.
+    [[nodiscard]] std::uint64_t hold(const D3D12HistoryCaptureTicket& ticket) noexcept;
+    // Before the read is queued: false when the hold was revoked, and then the
+    // slot must not be read.
+    [[nodiscard]] bool begin_hold_read(std::uint32_t slot, std::uint64_t hold) noexcept;
+    // Ends a hold. `reading`: begin_hold_read answered true; then the fence
+    // that completes the read (told to the read-retired hook).
+    void end_hold(std::uint32_t slot, std::uint64_t hold, bool reading,
+        ID3D12Fence* completion_fence, std::uint64_t completion_value) noexcept;
+    // Whether nothing but holds keeps this source.
+    [[nodiscard]] bool source_only_held(std::uint32_t source_index) const noexcept;
+    // Waits up to `timeout_ms` for the slot's holds to end by themselves, then
+    // revokes them; false while one of them is being read right now.
+    [[nodiscard]] bool wait_or_revoke_holds(std::uint32_t slot, std::uint32_t timeout_ms, bool* revoked) noexcept;
+    // The slots' textures, in slot order.
+    [[nodiscard]] std::vector<ID3D12Resource*> slot_resources() const;
     using ReadRetiredHook = std::function<void(
         std::uint32_t source_index, ID3D12Fence* completion_fence,
         std::uint64_t completion_value)>;
@@ -136,6 +162,7 @@ private:
     struct Impl;
 
     mutable std::mutex mutex_;
+    std::condition_variable holds_changed_; // DCS Control (0278)
     std::unique_ptr<Impl> impl_;
 };
 

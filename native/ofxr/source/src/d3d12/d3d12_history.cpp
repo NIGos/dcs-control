@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -103,6 +104,13 @@ struct D3D12SwapchainHistory::Impl {
         ComPtr<ID3D12Fence> consumer_fence;
         std::uint64_t consumer_fence_value{};
         bool valid{};
+        // DCS Control (0278): holds of the epoch, those being read, the fence
+        // of the last read that ended.
+        std::uint32_t holds{};
+        std::uint32_t hold_readers{};
+        std::uint64_t hold_epoch{1};
+        ComPtr<ID3D12Fence> hold_fence;
+        std::uint64_t hold_fence_value{};
     };
 
     ComPtr<ID3D12Device> device;
@@ -202,7 +210,8 @@ struct D3D12SwapchainHistory::Impl {
         std::span<ID3D12Resource* const> inputs,
         D3D12_RESOURCE_STATES input_release_state,
         D3D12HistoryInitializationStage* failure_stage,
-        bool input_in_place = false) {
+        bool input_in_place = false,
+        bool simultaneous_slots = false) {
         if (failure_stage != nullptr) {
             *failure_stage = D3D12HistoryInitializationStage::complete;
         }
@@ -274,6 +283,9 @@ struct D3D12SwapchainHistory::Impl {
         D3D12_RESOURCE_DESC history_description = source_description;
         history_description.Flags = static_cast<D3D12_RESOURCE_FLAGS>(
             history_description.Flags & ~D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+        if (simultaneous_slots) { // DCS Control (0278)
+            history_description.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+        }
         in_place = input_in_place;
         if (in_place) {
             // DCS VR Control (0008): the sources are the slots; a consumer
@@ -411,8 +423,16 @@ struct D3D12SwapchainHistory::Impl {
     }
 
     [[nodiscard]] HRESULT prepare_slot_for_capture(HistorySlot& slot) noexcept {
-        if (slot.active_lease_serial != 0) {
+        if (slot.active_lease_serial != 0 || slot.holds != 0 || slot.hold_readers != 0) { // 0278
             return HRESULT_FROM_WIN32(ERROR_BUSY);
+        }
+        if (slot.hold_fence_value != 0) { // DCS Control (0278)
+            const HRESULT held = fence_status(slot.hold_fence.Get(), slot.hold_fence_value);
+            if (held != S_OK) {
+                return held == S_FALSE ? HRESULT_FROM_WIN32(ERROR_BUSY) : held;
+            }
+            slot.hold_fence.Reset();
+            slot.hold_fence_value = 0;
         }
         if (slot.consumer_fence_value != 0) {
             const HRESULT consumer_status =
@@ -713,7 +733,7 @@ struct D3D12SwapchainHistory::Impl {
         std::uint32_t source_index,
         D3D12HistoryCaptureTicket* output_ticket) noexcept {
         HistorySlot& slot = slots[source_index];
-        if (slot.active_lease_serial != 0) {
+        if (slot.active_lease_serial != 0 || slot.holds != 0 || slot.hold_readers != 0) { // 0278
             return HRESULT_FROM_WIN32(ERROR_BUSY);
         }
         slot.valid = false;
@@ -778,6 +798,9 @@ struct D3D12SwapchainHistory::Impl {
         }
         for (const HistorySlot& slot : slots) {
             result = wait_for_fence(slot.consumer_fence.Get(), slot.consumer_fence_value);
+            if (SUCCEEDED(result)) { // DCS Control (0278)
+                result = wait_for_fence(slot.hold_fence.Get(), slot.hold_fence_value);
+            }
             if (FAILED(result)) {
                 disable(result);
                 return result;
@@ -827,7 +850,8 @@ HRESULT D3D12SwapchainHistory::initialize(
     ID3D12CommandQueue* queue,
     std::span<ID3D12Resource* const> source_images,
     D3D12_RESOURCE_STATES release_state,
-    D3D12HistoryInitializationStage* failure_stage) noexcept {
+    D3D12HistoryInitializationStage* failure_stage,
+    bool simultaneous_slots) noexcept {
     try {
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
@@ -835,7 +859,7 @@ HRESULT D3D12SwapchainHistory::initialize(
         }
         auto candidate = std::make_unique<Impl>();
         const HRESULT result = candidate->initialize(
-            device, queue, source_images, release_state, failure_stage);
+            device, queue, source_images, release_state, failure_stage, false, simultaneous_slots);
         if (FAILED(result)) {
             return result;
         }
@@ -888,10 +912,127 @@ bool D3D12SwapchainHistory::source_leased(std::uint32_t source_index) const noex
         std::scoped_lock lock(mutex_);
         return impl_ != nullptr && impl_->in_place &&
             source_index < impl_->slots.size() &&
-            impl_->slots[source_index].active_lease_serial != 0;
+            (impl_->slots[source_index].active_lease_serial != 0 ||
+             impl_->slots[source_index].holds != 0 || impl_->slots[source_index].hold_readers != 0); // 0278
     } catch (...) {
         return true;
     }
+}
+
+// DCS Control (0278): see the header.
+std::uint64_t D3D12SwapchainHistory::hold(const D3D12HistoryCaptureTicket& ticket) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ == nullptr || ticket.serial == 0 || ticket.slot >= impl_->slots.size()) {
+            return 0;
+        }
+        auto& slot = impl_->slots[ticket.slot];
+        if (!slot.valid || !Impl::matching_ticket(slot.ticket, ticket)) {
+            return 0;
+        }
+        ++slot.holds;
+        return slot.hold_epoch;
+    } catch (...) {
+        return 0;
+    }
+}
+
+bool D3D12SwapchainHistory::begin_hold_read(std::uint32_t index, std::uint64_t hold) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ == nullptr || index >= impl_->slots.size() || hold == 0 ||
+            impl_->slots[index].hold_epoch != hold) {
+            return false;
+        }
+        ++impl_->slots[index].hold_readers;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void D3D12SwapchainHistory::end_hold(std::uint32_t index, std::uint64_t hold, bool reading,
+    ID3D12Fence* completion_fence, std::uint64_t completion_value) noexcept {
+    try {
+        {
+            std::scoped_lock lock(mutex_);
+            if (impl_ == nullptr || index >= impl_->slots.size() || hold == 0) {
+                return;
+            }
+            auto& slot = impl_->slots[index];
+            if (reading) {
+                if (completion_fence != nullptr && completion_value != 0) {
+                    slot.hold_fence = completion_fence;
+                    slot.hold_fence_value = completion_value;
+                    if (impl_->in_place && impl_->read_retired_hook) {
+                        try {
+                            impl_->read_retired_hook(index, completion_fence, completion_value);
+                        } catch (...) {
+                        }
+                    }
+                }
+                if (slot.hold_readers != 0) {
+                    --slot.hold_readers;
+                }
+            }
+            if (slot.hold_epoch == hold && slot.holds != 0) {
+                --slot.holds;
+            }
+        }
+        holds_changed_.notify_all();
+    } catch (...) {
+    }
+}
+
+bool D3D12SwapchainHistory::source_only_held(std::uint32_t source_index) const noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        return impl_ != nullptr && source_index < impl_->slots.size() &&
+            impl_->slots[source_index].active_lease_serial == 0 &&
+            (impl_->slots[source_index].holds != 0 || impl_->slots[source_index].hold_readers != 0);
+    } catch (...) {
+        return false;
+    }
+}
+
+bool D3D12SwapchainHistory::wait_or_revoke_holds(
+    std::uint32_t index, std::uint32_t timeout_ms, bool* revoked) noexcept {
+    try {
+        if (revoked != nullptr) {
+            *revoked = false;
+        }
+        std::unique_lock lock(mutex_);
+        if (impl_ == nullptr || index >= impl_->slots.size()) {
+            return false;
+        }
+        const auto over = [&] { return impl_->slots[index].holds == 0 && impl_->slots[index].hold_readers == 0; };
+        if (holds_changed_.wait_for(lock, std::chrono::milliseconds(timeout_ms), over)) {
+            return true;
+        }
+        auto& slot = impl_->slots[index];
+        if (slot.hold_readers != 0) {
+            return false;
+        }
+        slot.holds = 0;
+        ++slot.hold_epoch;
+        if (revoked != nullptr) {
+            *revoked = true;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::vector<ID3D12Resource*> D3D12SwapchainHistory::slot_resources() const {
+    std::scoped_lock lock(mutex_);
+    std::vector<ID3D12Resource*> resources;
+    if (impl_ != nullptr) {
+        for (const auto& slot : impl_->slots) {
+            resources.push_back(slot.resource.Get());
+        }
+    }
+    return resources;
 }
 
 void D3D12SwapchainHistory::set_read_retired_hook(ReadRetiredHook hook) noexcept {
