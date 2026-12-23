@@ -48,8 +48,10 @@ public sealed class BoostRuntime
     private ulong _vrMask, _bgMask, _allCpus;
     /// <summary>The CPU sets <see cref="BoostPlanner.OtherPrograms"/> are moved to; empty: they are not moved.</summary>
     private uint[] _otherSets = [];
-    /// <summary>Other programs left where they are; each is logged once.</summary>
-    private readonly HashSet<(int Pid, string Name)> _othersLeft = [];
+    /// <summary>Other programs left where they are, by PID and start time (0: it could not be read); each is logged once.</summary>
+    internal readonly HashSet<(int Pid, long StartTicks)> _othersLeft = [];
+    /// <summary>Other programs whose folder could not be read, logged once and tried again at every scan.</summary>
+    private readonly HashSet<(int Pid, string Name)> _othersUnread = [];
 
     private readonly List<ClosedProcess> _closedForVram = [];
     /// <summary>Dedicated video memory per process when the helper started (Free VRAM on); null when not read.</summary>
@@ -77,6 +79,13 @@ public sealed class BoostRuntime
         _dcsPid = dcsPid;
         _dcsLog = dcsLog;
         _boostDir = Path.Combine(stateRoot, "boost");
+    }
+
+    /// <summary>For the tests: a helper that only moves other programs, with the record an earlier one left.</summary>
+    internal static BoostRuntime ForOtherPrograms(VrProfile profile, string stateRoot, CpuTopology topology, ulong allCpus, uint[] sets)
+    {
+        Directory.CreateDirectory(Path.Combine(stateRoot, "boost"));
+        return new(profile, stateRoot, null, null, null) { _topology = topology, _allCpus = allCpus, _otherSets = sets, _leftover = ReadLedger(LedgerPath(stateRoot)) };
     }
 
     /// <summary>The marker of a monitor mode the helper changed and has not yet set back.</summary>
@@ -820,25 +829,34 @@ public sealed class BoostRuntime
     /// <summary>Moves <see cref="BoostPlanner.OtherPrograms"/> to DCS's common cores through their CPU sets; affinity and
     /// priority stay, and programs they start inherit nothing. Recorded before the change: undoing one that did not
     /// happen changes nothing. One that may not be changed from here (it runs as administrator), or whose CPUs the user
-    /// or another program chose, is left alone and logged once.</summary>
-    private void MoveOthers(BoostSnapshot snapshot, HashSet<int> excluded)
+    /// or another program chose (also when they are these), is left alone and logged once.</summary>
+    internal void MoveOthers(BoostSnapshot snapshot, HashSet<int> excluded)
     {
-        void Leave(BoostProcessFact fact, string why) { if (_othersLeft.Add((fact.Pid, fact.Name))) Log($"{fact.Name} (PID {fact.Pid}) stays where it is: {why}."); }
-        const string administrator = "it runs as administrator";
+        void Leave(BoostProcessFact fact, long start, string why) { if (_othersLeft.Add((fact.Pid, start))) Log($"{fact.Name} (PID {fact.Pid}) stays where it is: {why}."); }
+        const string administrator = "it runs as administrator", chosen = "its CPUs were chosen outside CPU Boost";
         var hint = _profile.BoostElevated ? "" : "; CPU Boost moves it with Administrator rights on";
         foreach (var fact in snapshot.Processes.Where(p => p.ImagePath is null && BoostPlanner.IsOtherProgramName(p.Name) && !snapshot.OtherSession(p)))
-            Leave(fact, "its folder cannot be read");
+            if (_othersUnread.Add((fact.Pid, fact.Name))) Log($"{fact.Name} (PID {fact.Pid}) is not moved for now: its folder cannot be read.");
         var ready = new List<(BoostProcessFact Fact, long Start)>();
         foreach (var fact in BoostPlanner.OtherTargets(_profile, _topology, snapshot, excluded))
         {
-            if (_othersLeft.Contains((fact.Pid, fact.Name))) continue;
-            switch (ProcessCpuSets.Inspect(fact.Pid, _allCpus, _otherSets, out var start))
+            var state = ProcessCpuSets.Inspect(fact.Pid, _allCpus, _otherSets, out var start);
+            if (_othersLeft.Contains((fact.Pid, start))) continue;
+            switch (state)
             {
                 case ProcessCpuSets.State.Free when _ledger.RecordCpuSets(fact.Pid, fact.Name, start, _otherSets): ready.Add((fact, start)); break;
-                // Moved by an earlier helper whose record was lost: recorded again, so it is put back.
-                case ProcessCpuSets.State.Moved when _ledger.RecordCpuSets(fact.Pid, fact.Name, start, _otherSets): SaveLedger(); break;
-                case ProcessCpuSets.State.Denied: Leave(fact, administrator + hint); break;
-                case ProcessCpuSets.State.Pinned when !_ledger.Contains(fact.Pid, start): Leave(fact, "its CPUs were chosen outside CPU Boost"); break;
+                // Ours only when an earlier helper's record says so: it is put back at the end. Otherwise someone chose these CPUs.
+                case ProcessCpuSets.State.Moved when !_ledger.Contains(fact.Pid, start):
+                    if (_leftover.FirstOrDefault(c => c.CpuSets is { } sets && BoostLedger.SameProcess(c, fact.Name, start) && ProcessCpuSets.Same(sets, _otherSets)) is { } earlier)
+                    {
+                        _leftover = [.. _leftover.Where(c => c != earlier)];
+                        _ledger.RecordCpuSets(fact.Pid, fact.Name, start, _otherSets);
+                        SaveLedger();
+                    }
+                    else Leave(fact, start, chosen);
+                    break;
+                case ProcessCpuSets.State.Denied: Leave(fact, start, administrator + hint); break;
+                case ProcessCpuSets.State.Pinned when !_ledger.Contains(fact.Pid, start): Leave(fact, start, chosen); break;
             }
         }
         if (ready.Count == 0) return;
@@ -846,7 +864,7 @@ public sealed class BoostRuntime
         var moved = new List<string>();
         foreach (var (fact, start) in ready)
             if (ProcessCpuSets.Set(fact.Pid, start, _otherSets)) moved.Add($"{fact.Name} ({fact.Pid})");
-            else { _ledger.Forget(fact.Pid, start); Leave(fact, "it ended or Windows refused the change"); }
+            else { _ledger.Forget(fact.Pid, start); Leave(fact, start, "it ended or Windows refused the change"); }
         if (moved.Count < ready.Count) SaveLedger();
         if (moved.Count > 0) Log("Moved to DCS's common cores, priority unchanged: " + string.Join(", ", moved) + ".");
     }
@@ -1085,17 +1103,19 @@ public sealed class BoostRuntime
     }
 
     /// <summary>Restores everything recorded, once, whichever path (DCS exit, signal, error) gets here first.</summary>
-    private int RestoreOnce()
+    internal int RestoreOnce()
     {
         lock (_restoreLock)
         {
             if (_restoreDone) return _restoredCount;
             _restoreDone = true;
-            foreach (var change in _ledger.Changes) if (RestoreChange(change) == true) _restoredCount++;
+            foreach (var change in _ledger.Changes)
+                if (RestoreChange(change) is not { } restored) _leftover = [.. _leftover, change];
+                else if (restored) _restoredCount++;
             var path = LedgerPath(Path.GetDirectoryName(_boostDir)!);
             try
             {
-                // Leftovers of an earlier elevated helper wait for one with rights; nothing else stays recorded.
+                // What may not be changed from here (an elevated helper moved it) waits for a helper with rights.
                 if (_leftover.Length == 0) File.Delete(path);
                 else AtomicFile.WriteText(path, JsonData.Serialize(_leftover));
             }

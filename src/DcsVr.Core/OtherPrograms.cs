@@ -130,7 +130,7 @@ internal static class ProcessCpuSets
         return GetProcessDefaultCpuSets(handle, sets, count, out _) ? sets : null;
     }
 
-    static bool Same(IReadOnlyCollection<uint> a, IReadOnlyCollection<uint> b) => a.Count == b.Count && a.Order().SequenceEqual(b.Order());
+    internal static bool Same(IReadOnlyCollection<uint> a, IReadOnlyCollection<uint> b) => a.Count == b.Count && a.Order().SequenceEqual(b.Order());
 
     /// <summary>Start time in UTC ticks, as the ledger keeps it; null when the process has ended.</summary>
     static long? Start(IntPtr handle) =>

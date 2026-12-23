@@ -422,6 +422,64 @@ static class HardwareTests
             Require(!plain.Contains("cpuSets", StringComparison.OrdinalIgnoreCase) && JsonData.Deserialize<BoostChange>(plain).CpuSets is null, "an older record");
         });
 
+        test("CPU Boost's other programs: CPUs someone chose stay, an earlier helper's are put back, and a program skipped once is tried again", () =>
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            var affinity = (ulong)(long)self.ProcessorAffinity;
+            var all = CpuTopology.CpuSetIds([.. Enumerable.Range(0, 64).Where(c => (affinity & (1UL << c)) != 0)]);
+            if (all.Length < 2 || ProcessCpuSets.Read(self.Id) is not { Length: 0 }) return; // several processor groups, one CPU, or this run has CPU sets of its own
+            var sets = all[..(all.Length / 2)];
+            var start = BoostRuntime.StartTicks(self.StartTime);
+            var topology = CpuTopology.None("planted") with { OtherProgramCores = [0] };
+            // This process stands in for SimHaptic.
+            BoostSnapshot Scan(string? path = @"C:\Program Files\SimHaptic\SimHaptic.exe") => new([new(self.Id, "SimHaptic", 1, true, 1, path)], null, OwnSession: 1);
+            string Root(string name, params BoostChange[] record) => Path.GetDirectoryName(Path.GetDirectoryName(Make($"boost-others-{name}/boost/ledger.json", JsonData.Serialize(record)))!)!;
+            BoostRuntime Helper(string root) => BoostRuntime.ForOtherPrograms(new VrProfile { CpuBoost = true }, root, topology, affinity, sets);
+            string[] Lines(string root) => File.Exists(Path.Combine(root, "boost", "boost.log")) ? File.ReadAllLines(Path.Combine(root, "boost", "boost.log")) : [];
+            bool Has(uint[] wanted) => ProcessCpuSets.Read(self.Id) is { } now && now.Order().SequenceEqual(wanted.Order());
+            var ours = new BoostChange(self.Id, "SimHaptic", start, 0, "Unchanged", 0, "Unchanged", sets);
+            try
+            {
+                // Someone chose exactly these CPUs: not recorded, logged once, and still there after the flight. A record of
+                // another process with this PID, or of other CPUs, does not make them ours.
+                foreach (var (name, record) in new (string, BoostChange[])[] { ("chosen", []), ("other-start", [ours with { StartTicks = start - 1 }]), ("other-sets", [ours with { CpuSets = all }]) })
+                {
+                    Require(ProcessCpuSets.Set(self.Id, start, sets), "planted");
+                    var root = Root(name, record);
+                    var helper = Helper(root);
+                    helper.MoveOthers(Scan(), []); helper.MoveOthers(Scan(), []);
+                    Require(Lines(root).Count(l => l.Contains("chosen outside CPU Boost")) == 1 && Lines(root).Length == 1, name + ": logged once");
+                    Require(helper.RestoreOnce() == 0 && Has(sets), name + ": the chosen CPUs stay");
+                }
+                // The same CPUs with an earlier helper's record of this very process: put back at the end.
+                var leftover = Root("leftover", ours);
+                var later = Helper(leftover);
+                later.MoveOthers(Scan(), []); later.MoveOthers(Scan(), []);
+                Require(Lines(leftover).Length == 0 && Has(sets) && JsonData.Deserialize<BoostChange[]>(File.ReadAllText(BoostRuntime.LedgerPath(leftover))).Length == 1, "taken over once");
+                Require(later.RestoreOnce() == 1 && Has([]) && !File.Exists(BoostRuntime.LedgerPath(leftover)), "put back");
+
+                // Its folder could not be read at first, and this PID was another process that was skipped: moved at a later scan.
+                var retried = Root("retried");
+                var retry = Helper(retried);
+                retry._othersLeft.Add((self.Id, start - 1));
+                retry.MoveOthers(Scan(null), []); retry.MoveOthers(Scan(null), []);
+                Require(Has([]) && Lines(retried).Length == 1 && Lines(retried)[0].Contains("not moved for now"), "unreadable: logged once");
+                retry.MoveOthers(Scan(), []); retry.MoveOthers(Scan(), []);
+                Require(Has(sets) && Lines(retried).Length == 2 && Lines(retried)[1].Contains("Moved to DCS's common cores"), "moved once it can be read");
+                Require(retry.RestoreOnce() == 1 && Has([]), "and put back");
+
+                // Skipped as this very process: left alone also when its CPUs are free again.
+                var skipped = Root("skipped");
+                var skip = Helper(skipped);
+                Require(ProcessCpuSets.Set(self.Id, start, all[^1..]), "planted elsewhere");
+                skip.MoveOthers(Scan(), []);
+                Require(ProcessCpuSets.Set(self.Id, start, []), "free again");
+                skip.MoveOthers(Scan(), []);
+                Require(Has([]) && Lines(skipped).Length == 1, "still left alone");
+            }
+            finally { ProcessCpuSets.Set(self.Id, start, []); }
+        });
+
         test("CPU Boost gives up waiting once the launched DCS is gone and none started within the restart window; a launcher window keeps it waiting", () =>
         {
             var exe = @"C:\DCS World\bin\DCS.exe";
