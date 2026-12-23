@@ -91,6 +91,7 @@ struct Scene {
     return ct && zt && cs && zs && SUCCEEDED(d->CreateRenderTargetView(ct.Get(), nullptr, &rtv)) && SUCCEEDED(d->CreateDepthStencilView(zt.Get(), nullptr, &dsv));
   }
   bool Device() {
+    if (d) return chainfast::LoadCompiler();  // another rig's device (all_levers_test.h)
     const bool hw = getenv("QV_CCULL_HW") != nullptr;
     return SUCCEEDED(D3D11CreateDevice(nullptr, hw ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d, nullptr, &c)) && chainfast::LoadCompiler();
   }

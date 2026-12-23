@@ -261,7 +261,7 @@ void TreeLeverTick() {
   }
   if (seq != s.treeGapSeen) {
     s.treeGapSeen = seq;
-    if (s.treeGate.Step(perfmon::g_gapMs.load())) Log("tree cull gate: %s (GPU minus render thread %.2f ms, mean of %d s)", s.treeGate.on ? "open" : "closed", s.treeGate.mean, tcull::Gate::kWindow);
+    if (s.treeGate.Step(perfmon::g_gapMs.load())) s.cullGate.Settle(), Log("tree cull gate: %s (GPU minus render thread %.2f ms, mean of %d s)", s.treeGate.on ? "open" : "closed", s.treeGate.mean, tcull::Gate::kWindow);
   }
   tcull::g_gateOpen = s.treeGate.on;
 }
@@ -373,7 +373,7 @@ void CullGateTick() {
   if (seq == s.cullGapSeen) return;
   s.cullGapSeen = seq;
   if (s.cullGate.Step(perfmon::g_gapMs.load()))
-    Log("compute cull gate: %s (GPU minus render thread %.2f ms, mean of %d s)", s.cullGate.on ? "open" : "closed", s.cullGate.mean, tcull::Gate::kWindow);
+    s.treeGate.Settle(), Log("compute cull gate: %s (GPU minus render thread %.2f ms, mean of %d s)", s.cullGate.on ? "open" : "closed", s.cullGate.mean, tcull::Gate::kWindow);
 }
 // The lever's own objects, video memory and device, once a second while the observer is in.
 void CullLeverTick() {

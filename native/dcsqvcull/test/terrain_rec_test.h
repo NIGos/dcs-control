@@ -453,7 +453,7 @@ bool Compile(const char* src, const char* target, ID3DBlob** out) {
 D3D_DRIVER_TYPE g_driver = D3D_DRIVER_TYPE_WARP;  // a bench asks for the GPU
 bool Create() {
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, g_driver, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g.dev, nullptr,
+  if (!g.dev && FAILED(D3D11CreateDevice(nullptr, g_driver, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g.dev, nullptr,
                                &g.ctx)))
     return false;
   D3D11_TEXTURE2D_DESC td = {};
