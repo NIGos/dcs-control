@@ -34,12 +34,18 @@ struct Gate {
   bool on = false;
   double gap[kWindow] = {}, mean = 0;
   int n = 0, since = kDwell, unknown = 0;
+  // What its own lever took off the gap when it last came in and when it last went out (the last mean within the dwell). The smaller of the two counts:
+  // a load that changed in the same seconds is in one of them only. A lever that takes most of the room between kOn and kOff, or more, as on a slower
+  // card, would shut its own gate and open it again every 11 s: it goes when the gap without it is under 0.75.
+  double before = 0, took[2] = {};
+  bool known = false;
+  double ShutAt() const { return kOff - (std::max)(0.0, (std::min)(took[0], took[1]) - 0.5); }
   // True: it switched. NaN: not known this second.
   bool Step(double g) {
     ++since;
     if (!std::isfinite(g)) {  // not known for long: shut
       if (!on || ++unknown < kDwell) return false;
-      on = false, since = n = unknown = 0;
+      on = known = false, since = n = unknown = 0;
       return true;
     }
     unknown = 0;
@@ -47,14 +53,15 @@ struct Gate {
     if (n < kWindow) return false;
     mean = 0;
     for (const double x : gap) mean += x / kWindow;
-    const bool want = on ? mean >= kOff : mean >= kOn;
+    if (known && since <= kDwell) took[on] = (std::max)(0.0, on ? before - mean : mean - before);
+    const bool want = mean >= (on ? ShutAt() : kOn);
     if (want == on || since <= kDwell) return false;
-    on = want, since = 0, n = 0;
+    on = want, before = mean, known = true, since = 0, n = 0;
     return true;
   }
   // Another lever that takes its gain off the same gap has just switched: what was read so far is of before. Without this both opened in the
   // same second, together closed the gap, shut, and so on for as long as the load stayed.
-  void Settle() { since = 0, n = 0; }
+  void Settle() { since = 0, n = 0, known = false; }
 };
 
 // The tree vertex shaders that are culled, by the hash of their code: those of speedtree5.1.fx (DCS 2.9.33; the same five in 2.9.34's shipped map caches of 2026-12-17) with which the culled

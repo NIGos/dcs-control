@@ -211,6 +211,12 @@ under 0.25. `ComputeCull=2` has the same gate and takes its gain off the same di
 its mean anew: until 0.8 both opened in the same second between 0.85 and about 0.95 ms, closed the difference together, shut, and so on every
 11 s (`all_levers_test.h`, `Gates`).
 
+The room between 0.85 and 0.25 holds for a lever that takes less than 0.60 ms off the difference, as both do on an RTX 5090 (0.35 and 0.37). On a card
+of about 57 % of its speed or less one alone takes more, shuts its own gate and opens it again: in the closed loop up to 65 switches in 11 minutes
+and 0.4 to 0.5 ms a frame lost at the loads where it happens, 0.03 to 0.08 with the rule below (derived: the saving scaled with the card, not flown). Since 2026-12-23 a gate remembers what its own
+lever took when it came in and when it went out, the smaller of the two; over 0.5 ms the shutting line goes down by the rest (`Gate::ShutAt`), so
+the lever goes when the difference without it is under 0.75 ms.
+
 ## Depth and stencil
 
 Hidden: every sample the card can touch holds strictly nearer depth (DCS tests GREATER_EQUAL, equal depth is kept). Trees hide trees too.
