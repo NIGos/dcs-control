@@ -351,6 +351,7 @@ void Lean() {
     return a.calls == b.calls && a.vert == b.vert && a.dead == b.dead && !memcmp(a.why, b.why, sizeof(a.why)) && !memcmp(a.vWhy, b.vWhy, sizeof(a.vWhy)) && !memcmp(a.place, b.place, sizeof(a.place)) &&
            std::set<void*>(a.asked.begin(), a.asked.end()) == std::set<void*>(b.asked.begin(), b.asked.end());
   };
+  const int sec = g_leverLogSec.exchange(1000000);  // no line of the log in between: it begins the counts anew
   const bool timer = timercache::g_on.exchange(true);  // the tick is a count: it stands or goes on as said here
   uint32_t seed = 12345;
   const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
@@ -409,7 +410,7 @@ void Lean() {
   g_leanSplit = false;
   Check(s.kind == 2 && s.frames[0] >= 58 && s.frames[1] >= 58 && s.left[0] * s.frames[1] == s.left[1] * s.frames[0], "cheaper look: split: with it and without, as many left out");
   g_lean = false;
-  timercache::g_on = timer;
+  timercache::g_on = timer, g_leverLogSec = sec;
 }
 // ... and what the key takes out beside the look: the walk of cameras that are farther away, the guard's own count, one query of an interface.
 void LeanRest() {
