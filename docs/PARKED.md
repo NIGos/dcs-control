@@ -1,8 +1,8 @@
 # Parked work
 
 Work that exists only outside the integration branch: local branches with commits that `integ/0.8` does not hold,
-the tooling that lives on them, and features that were planned but never built. State: `integ/0.8` b9131b9c,
-2026-12-22; the unmerged table was regenerated from git against it that day. The merged table below is the record of
+the tooling that lives on them, and features that were planned but never built. State: `integ/0.8` 0a9bf2da,
+2026-12-23; the unmerged table was regenerated from git against it that day. The merged table below is the record of
 the archived `r12/integ`.
 
 How it was checked: `git rev-list integ/0.8..<branch>` plus `git cherry integ/0.8 <branch>` (a
@@ -21,6 +21,9 @@ left the unmerged table when their branch was merged there; the branches themsel
 
 | Branch | Head | Merged as |
 |---|---|---|
+| `research/r1222-k` | 9b442fbf | the finished mission's private DLSS 5 memory given back at a restart ([row](MEASUREMENTS.md#r1222-k1)) |
+| `research/r1222-I`, `-j`, `-l`; H's locks | cdf0c153, b34ee390, d1d6859b, 95b3ae5b | compute cull floor and memory, trees by limit, OFXR 0275 and 0276, CPU Boost helper and Free VRAM figures, upload statistics without locks ([round](MEASUREMENTS.md#research-round-2026-12-22)) |
+| `fix/r1222-*`, `fix/80-*`, `fix/64-3x`, `feat/ui-080`, `fix/ui-080-rest` | see git | the 0.8 fixes, GitHub #80 and #64, the new interface |
 | `fix/64-helmet-3x` | 6f6fe512 | helmet symbols and Sharp HUD taken again when DCS runs an OverlayHDRPassDLSS before the OverlayHDRPass (GitHub #64); live check: [Q84](MEASUREMENTS.md#q84) |
 | `docs/levers-079-records` | 06c4577f | merged 2026-12-21 (659c080a): the ledger of the 12-21 battery and its reader fixes |
 | `fix/flaky-timing-tests` | 0c69517c | merged 2026-12-21 (6c42b6c0): DcsQvCull's timing tests run alone after the parallel builds; audio slow-core check waits for the back-off |
@@ -70,6 +73,14 @@ there.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
+| `research/night-1223` | e4d8978f | 8 | The rig line of the 12-23 night: the branches below merged, flown as a package of its own; it still moves. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
+| `research/r1222-a` | 4c1601ee | 1 | TerrainHold counter: one walk over the four views. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
+| `research/r1222-B` | 5811ecc7 | 1 | Worker placement: a thread's ideal processor put back between modes. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
+| `research/r1222-C` | 41f05a37 | 2 | Merged shadow cascades: card bench and flight counters. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
+| `research/r1222-D` | 0e3c5f6e | 1 | Simplified index lists for models: counter and shadow lever. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
+| `research/r1222-E` | f7b42256 | 2 | Video memory census on 2.9.34; which top mips the picture needs. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
+| `research/r1222-F` | b4eca572 | 4 | Far world once for both eyes: counter, capture, offline prototype. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
+| `research/r1222-H` | 3a61d1e0 | 2 | Counter for the third class of terrain items. Off by default | none | [Q85](MEASUREMENTS.md#q85) | Merge a lead only with its GO |
 | `codex/building-packets` | 8092cb41 | 1 | Codex's experiment in its own worktree (outside this repository folder), branched from 93e9b705 | In work | Its owner decides | **Not to touch** (see "In work elsewhere") |
 | `research/fable-2026-12-13` | c98d5dec | 1 | Another agent's research of 2026-12-12 / 13 (shadow order / retry, building, terrain and tree probes, water / SSAO, passive budgets; docs/DCS_*_2026-12-1*.md, scripts, patches against 686262a7) and the 2026-12-11 code review | No GO in any item | Nothing to merge | Keep as research; read there |
 | `dev/empty-skip-measure` | e734932d | 193 | Research line: measures what leaving out the proven empty terrain items saves (`[RtMeasure]`); on top of `integ/research-2026-12-20` | Measure only | Its record is kept | Keep as the record of the renderer / census work; tag before any deletion |
