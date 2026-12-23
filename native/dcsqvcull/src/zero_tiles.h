@@ -125,7 +125,7 @@ const char kCs[] =
 
 // Plan thread: compiles only (objects are made on the render thread).
 inline bool Compile() {
-  HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
+  HMODULE m = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   auto f = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
   if (!f) return g_error = "d3dcompiler_47.dll not available", false;
   for (int i = 0; i < 3; ++i) {
