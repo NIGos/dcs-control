@@ -7,7 +7,7 @@ namespace DcsVr.Core;
 /// <summary>
 /// The separate <c>DcsVr.Cli boost</c> process. It survives the app closing: it waits for the real DCS (following the
 /// Steam edition's self-restart), applies the CPU Boost plan (DCS priority and all CPUs; VR runtime and background
-/// apps confined), rescans for late starters, and restores exactly what it changed when DCS exits, on Ctrl+C, when its
+/// apps confined; a few other programs moved to DCS's common cores), rescans for late starters, and restores exactly what it changed when DCS exits, on Ctrl+C, when its
 /// console is closed, and at logoff or shutdown. It never touches DCS's affinity beyond all CPUs, DCS's ancestors, this
 /// helper, its parent or a protected process. All process work is guarded; the pure parts live in
 /// <see cref="BoostLedger"/>, <see cref="BoostAttach"/> and <see cref="BoostPlanner"/>, which are unit-tested.
@@ -46,6 +46,10 @@ public sealed class BoostRuntime
     private int? _attachedPid;
     private CpuTopology _topology = CpuTopology.None("not yet detected");
     private ulong _vrMask, _bgMask, _allCpus;
+    /// <summary>The CPU sets <see cref="BoostPlanner.OtherPrograms"/> are moved to; empty: they are not moved.</summary>
+    private uint[] _otherSets = [];
+    /// <summary>Other programs left where they are; each is logged once.</summary>
+    private readonly HashSet<(int Pid, string Name)> _othersLeft = [];
 
     private readonly List<ClosedProcess> _closedForVram = [];
     /// <summary>Dedicated video memory per process when the helper started (Free VRAM on); null when not read.</summary>
@@ -224,6 +228,7 @@ public sealed class BoostRuntime
     /// when that process is gone, null when it may not be changed from here (access denied).</summary>
     private static bool? RestoreChange(BoostChange change)
     {
+        if (change.CpuSets is { } sets) return ProcessCpuSets.Clear(change.Pid, change.StartTicks, sets);
         try
         {
             using var process = Process.GetProcessById(change.Pid);
@@ -537,7 +542,13 @@ public sealed class BoostRuntime
                         _allCpus = _topology.AllCpusMask != 0 ? _topology.AllCpusMask : Mask(Enumerable.Range(0, Math.Min(64, _topology.LogicalCount)));
                         _vrMask = Mask(_topology.VrRuntimeCores) & _allCpus;
                         _bgMask = Mask(_topology.BackgroundCores) & _allCpus;
-                        Log($"DCS found (PID {dcs.Id}). {_topology.Description}." + (_topology.HasRanking ? "" : " No process is moved between cores; only DCS priority changes."));
+                        Log($"DCS found (PID {dcs.Id}). {_topology.Description}." + (_topology.HasRanking ? "" : " Headset services and background apps are not moved between cores."));
+                        if (_profile.CpuBoost && _profile.BoostMoveBackgroundApps)
+                        {
+                            _otherSets = CpuTopology.CpuSetIds(_topology.OtherProgramCores);
+                            Log(_otherSets.Length > 0 ? $"Other programs ({BoostPlanner.OtherProgramLabels}) go to logical CPUs {string.Join(",", _topology.OtherProgramCores)}, priority unchanged."
+                                : $"Other programs ({BoostPlanner.OtherProgramLabels}) stay where they are: this CPU has too few cores apart from DCS's render and IO cores, or dcs.log does not name them.");
+                        }
                     }
 
                     // The helper's own scan (every RescanInterval) keeps off the cores DCS renders on as well.
@@ -785,10 +796,9 @@ public sealed class BoostRuntime
 
     private void ApplyToOthers(int dcsPid)
     {
-        if (!_topology.HasRanking) return;
-        var moveVr = _profile.BoostMoveVrRuntime && !_profile.Desktop && _vrMask != 0;
-        var moveBackground = _profile.BoostMoveBackgroundApps && _bgMask != 0;
-        if (!moveVr && !moveBackground) return;
+        var moveVr = _topology.HasRanking && _profile.BoostMoveVrRuntime && !_profile.Desktop && _vrMask != 0;
+        var moveBackground = _topology.HasRanking && _profile.BoostMoveBackgroundApps && _bgMask != 0;
+        if (!moveVr && !moveBackground && _otherSets.Length == 0) return;
         var vrPatterns = moveVr ? BoostPlanner.VrRuntimeServices(_profile, _topology) : [];
         var backgroundPatterns = moveBackground ? _profile.BoostBackgroundApps.Where(n => !string.IsNullOrWhiteSpace(n)).ToArray() : [];
         var ourMasks = new[] { _vrMask, _bgMask };
@@ -804,6 +814,41 @@ public sealed class BoostRuntime
             else if (backgroundPatterns.Any(p => BoostPlanner.MatchesProcessName(p, fact.Name))) Confine(fact, _bgMask, ProcessPriorityClass.BelowNormal, ourMasks);
         }
         RecordInherited(snapshot, excluded);
+        if (_otherSets.Length > 0) MoveOthers(snapshot, excluded);
+    }
+
+    /// <summary>Moves <see cref="BoostPlanner.OtherPrograms"/> to DCS's common cores through their CPU sets; affinity and
+    /// priority stay, and programs they start inherit nothing. Recorded before the change: undoing one that did not
+    /// happen changes nothing. One that may not be changed from here (it runs as administrator), or whose CPUs the user
+    /// or another program chose, is left alone and logged once.</summary>
+    private void MoveOthers(BoostSnapshot snapshot, HashSet<int> excluded)
+    {
+        void Leave(BoostProcessFact fact, string why) { if (_othersLeft.Add((fact.Pid, fact.Name))) Log($"{fact.Name} (PID {fact.Pid}) stays where it is: {why}."); }
+        const string administrator = "it runs as administrator";
+        var hint = _profile.BoostElevated ? "" : "; CPU Boost moves it with Administrator rights on";
+        foreach (var fact in snapshot.Processes.Where(p => p.ImagePath is null && BoostPlanner.IsOtherProgramName(p.Name) && !snapshot.OtherSession(p)))
+            Leave(fact, "its folder cannot be read");
+        var ready = new List<(BoostProcessFact Fact, long Start)>();
+        foreach (var fact in BoostPlanner.OtherTargets(_profile, _topology, snapshot, excluded))
+        {
+            if (_othersLeft.Contains((fact.Pid, fact.Name))) continue;
+            switch (ProcessCpuSets.Inspect(fact.Pid, _allCpus, _otherSets, out var start))
+            {
+                case ProcessCpuSets.State.Free when _ledger.RecordCpuSets(fact.Pid, fact.Name, start, _otherSets): ready.Add((fact, start)); break;
+                // Moved by an earlier helper whose record was lost: recorded again, so it is put back.
+                case ProcessCpuSets.State.Moved when _ledger.RecordCpuSets(fact.Pid, fact.Name, start, _otherSets): SaveLedger(); break;
+                case ProcessCpuSets.State.Denied: Leave(fact, administrator + hint); break;
+                case ProcessCpuSets.State.Pinned when !_ledger.Contains(fact.Pid, start): Leave(fact, "its CPUs were chosen outside CPU Boost"); break;
+            }
+        }
+        if (ready.Count == 0) return;
+        SaveLedger();
+        var moved = new List<string>();
+        foreach (var (fact, start) in ready)
+            if (ProcessCpuSets.Set(fact.Pid, start, _otherSets)) moved.Add($"{fact.Name} ({fact.Pid})");
+            else { _ledger.Forget(fact.Pid, start); Leave(fact, "it ended or Windows refused the change"); }
+        if (moved.Count < ready.Count) SaveLedger();
+        if (moved.Count > 0) Log("Moved to DCS's common cores, priority unchanged: " + string.Join(", ", moved) + ".");
     }
 
     /// <summary>Processes a confined program started inherit its CPUs (and the priority CPU Boost gave it): they are
@@ -814,7 +859,7 @@ public sealed class BoostRuntime
         // Each pass adds the next generation (a child's own children).
         for (var pass = 0; pass < 4; pass++)
         {
-            var parents = _ledger.Changes.Select(c => c.Pid).ToHashSet();
+            var parents = _ledger.Changes.Where(c => c.CpuSets is null).Select(c => c.Pid).ToHashSet();
             var added = false;
             foreach (var fact in snapshot.Processes)
             {
@@ -1087,7 +1132,7 @@ public sealed class BoostRuntime
 
     private void WriteStatus(string state, int restored = 0)
     {
-        var changed = _dcsChanges.Concat(_ledger.Changes.Select(c => $"{c.Name} (PID {c.Pid}): {c.AppliedPriority}, affinity 0x{c.AppliedAffinity:X}")).ToArray();
+        var changed = _dcsChanges.Concat(_ledger.Changes.Select(c => $"{c.Name} (PID {c.Pid}): " + (c.CpuSets is null ? $"{c.AppliedPriority}, affinity 0x{c.AppliedAffinity:X}" : "DCS's common cores, priority unchanged"))).ToArray();
         var status = new BoostStatus
         {
             State = state,

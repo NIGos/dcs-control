@@ -694,7 +694,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             var running = DcsRunning();
             var key = JsonData.Serialize(new { draftProfile.Desktop, draftProfile.CpuBoost, draftProfile.BoostDcsPriority, draftProfile.BoostMoveVrRuntime, draftProfile.BoostMoveBackgroundApps,
                 draftProfile.BoostBackgroundApps, draftProfile.BoostElevated, draftProfile.Runtime, log,
-                draftProfile.FreeVramApps, draftProfile.FlightDisplayWidth, draftProfile.FlightDisplayHeight, draftProfile.FlightDisplayRefresh, running });
+                draftProfile.FreeVram, draftProfile.FreeVramApps, draftProfile.FlightDisplayWidth, draftProfile.FlightDisplayHeight, draftProfile.FlightDisplayRefresh, running });
             lock (_boostCacheLock)
                 if (_boostCache is { } cached && cached.Key == key && DateTime.UtcNow - cached.At < TimeSpan.FromSeconds(3)) return Task.FromResult(Reply(id, cached.Reply));
             return Describe();

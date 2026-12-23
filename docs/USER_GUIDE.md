@@ -267,8 +267,8 @@ DCS goes first while you fly. Off by default, and undone when DCS exits.
 
 - **DCS priority**: Above normal (default), Normal or High. High can leave too little processor time for sound, input and headset services.
 - **Move Pimax services** keeps them off the main DCS cores.
-- **Move background apps** runs the programs in your list, such as browsers or OneDrive, on slower cores at lower priority.
-- **Administrator rights** lets it move system services too. Windows asks at launch. DCS still runs under your user account.
+- **Move background apps** runs the programs in your list, such as browsers or OneDrive, on slower cores at lower priority. It also moves Razer programs and SimHaptic off the cores DCS renders on, with their priority unchanged, where the processor has enough other cores.
+- **Administrator rights** lets it move system services too, and SimHaptic when it runs as administrator. Windows asks at launch. DCS still runs under your user account.
 - **At launch on this PC** shows the plan before you launch: which programs, which cores and what needs administrator rights.
 
 DCS needs to have run once on this PC, because the ranking of the cores comes from its log. Until then only DCS's priority changes.

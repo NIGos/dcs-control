@@ -35,6 +35,18 @@ public sealed partial record CpuTopology(
     /// did not say; <see cref="Detect"/> then asks Windows.</summary>
     public bool? MixedCoreTypes { get; init; }
 
+    /// <summary>DCS's own core sets as its log names them, also on a CPU without a ranking; null when the log does not name
+    /// its render, common and IO cores.</summary>
+    internal DcsCoreSets? DcsCores { get; init; }
+
+    /// <summary>Where CPU Boost moves <see cref="BoostPlanner.OtherPrograms"/>: DCS's common cores, when they are apart from
+    /// its render and IO cores (<see cref="ApartCores"/>). Empty: those programs stay where Windows puts them.</summary>
+    public IReadOnlyList<int> OtherProgramCores { get; init; } = [];
+
+    /// <summary>Fewer physical cores than this are never given to <see cref="BoostPlanner.OtherPrograms"/>: DCS's own
+    /// workers run on the common cores too, and haptics have to keep up.</summary>
+    internal const int MinimumOtherCores = 3;
+
     /// <summary>True when there is a usable ranking: without one, CPU Boost moves nothing by affinity.</summary>
     public bool HasRanking => Source != CoreRankingSource.None && RenderCores.Count > 0 && BackgroundCores.Count > 0;
 
@@ -48,15 +60,45 @@ public sealed partial record CpuTopology(
     {
         var system = ReadSystemAffinity();
         var topology = DetectUnlimited(dcsLogPath);
-        // dcs.log did not say whether the cores are of one kind: Windows' CPU sets do (efficiency classes).
-        if (topology.MixedCoreTypes is null)
-            try { topology = topology with { MixedCoreTypes = ReadCpuSets().Select(s => s.EfficiencyClass).Distinct().Count() > 1 }; }
-            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException) { }
-        return LimitToSystem(topology, system.Groups, system.Mask, Environment.ProcessorCount);
+        IReadOnlyList<CpuSet> sets = [];
+        try
+        {
+            sets = ReadCpuSets();
+            // dcs.log did not say whether the cores are of one kind: Windows' CPU sets do (efficiency classes).
+            if (topology.MixedCoreTypes is null) topology = topology with { MixedCoreTypes = sets.Select(s => s.EfficiencyClass).Distinct().Count() > 1 };
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException) { }
+        var limited = LimitToSystem(topology, system.Groups, system.Mask, Environment.ProcessorCount);
+        return limited with { OtherProgramCores = ApartCores(limited, sets.Where(s => s.Group == 0).DistinctBy(s => s.LogicalProcessor).ToDictionary(s => s.LogicalProcessor, s => s.Core)) };
+    }
+
+    /// <summary>DCS's common cores, when DCS named them and they really are apart from its render and IO cores: no CPU of
+    /// theirs shares a physical core with one of those, and at least <see cref="MinimumOtherCores"/> physical cores are
+    /// left. Empty otherwise, also when the log names a CPU this PC does not have, or when a CPU with two kinds of cores
+    /// has no IO cores in it. <paramref name="physicalCore"/>: the physical core of each logical CPU. Pure.</summary>
+    internal static IReadOnlyList<int> ApartCores(CpuTopology topology, IReadOnlyDictionary<int, int> physicalCore)
+    {
+        if (topology.DcsCores is not { } dcs || topology.AllCpusMask == 0 || (topology.MixedCoreTypes == true && dcs.Io.Count == 0)) return [];
+        bool Known(int cpu) => cpu is >= 0 and < 64 && (topology.AllCpusMask & (1UL << cpu)) != 0 && physicalCore.ContainsKey(cpu);
+        if (!dcs.Render.Concat(dcs.Io).Concat(dcs.Common).All(Known)) return [];
+        var taken = dcs.Render.Concat(dcs.Io).Select(cpu => physicalCore[cpu]).ToHashSet();
+        var apart = dcs.Common.Where(cpu => !taken.Contains(physicalCore[cpu]) && !dcs.Unavailable.Contains(cpu)).Order().ToArray();
+        return apart.Select(cpu => physicalCore[cpu]).Distinct().Count() >= MinimumOtherCores ? apart : [];
+    }
+
+    /// <summary>The core sets in dcs.log's CPU block; null unless it names render, common and IO cores ("IO cores: {}"
+    /// names none, which is an answer).</summary>
+    internal static DcsCoreSets? ParseCoreSets(string text)
+    {
+        var sets = new Dictionary<string, IReadOnlyList<int>>();
+        foreach (Match match in CoreSetLine().Matches(text)) sets[match.Groups[1].Value.ToLowerInvariant()] = ParseSet(match.Groups[2].Value);
+        return sets.GetValueOrDefault("render") is { Count: > 0 } render && sets.GetValueOrDefault("common") is { Count: > 0 } common && sets.GetValueOrDefault("io") is { } io
+            ? new(render, common, io, sets.GetValueOrDefault("unavailable") ?? []) : null;
     }
 
     static CpuTopology DetectUnlimited(string? dcsLogPath)
     {
+        DcsCoreSets? cores = null;
         foreach (var log in CandidateLogs(dcsLogPath))
         {
             try
@@ -65,11 +107,11 @@ public sealed partial record CpuTopology(
                 if (ParseDcsLog(head) is { } fromLog) return fromLog with { Description = fromLog.Description + " (" + log + ")" };
                 // The newest log describes this CPU even when it gives no ranking (one performance class): an older log
                 // may come from the CPU before an upgrade, so it is not used.
-                if (PerformanceClassLine().IsMatch(head) || CoreSetLine().IsMatch(head)) break;
+                if (PerformanceClassLine().IsMatch(head) || CoreSetLine().IsMatch(head)) { cores = ParseCoreSets(head); break; }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        return FromWindows();
+        return FromWindows() with { DcsCores = cores };
     }
 
     /// <summary>Reads at most <paramref name="maxBytes"/> from the start of a log that DCS may be writing (shared
@@ -168,7 +210,7 @@ public sealed partial record CpuTopology(
         var vrRuntime = common.Count > 0 ? common : all.Where(c => !render.Contains(c)).ToArray();
         return new CpuTopology(CoreRankingSource.DcsLog,
             $"DCS classified {render.Count} render and {vrRuntime.Count} common logical CPUs across {classes.Count} performance classes",
-            logicalCount, render, vrRuntime, background) { MixedCoreTypes = MixedFromLog(text) };
+            logicalCount, render, vrRuntime, background) { MixedCoreTypes = MixedFromLog(text), DcsCores = ParseCoreSets(text) };
     }
 
     /// <summary>Restricts a ranking to what affinity masks can express on this PC. Several processor groups (or more
@@ -210,11 +252,15 @@ public sealed partial record CpuTopology(
         if (cores.Count == 0) return false;
         try
         {
-            var ids = ReadCpuSets().Where(s => s.Group == 0 && cores.Contains(s.LogicalProcessor)).Select(s => s.Id).ToArray();
+            var ids = CpuSetIds(cores);
             return ids.Length > 0 && SetProcessDefaultCpuSets(GetCurrentProcess(), ids, (uint)ids.Length);
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException) { return false; }
     }
+
+    /// <summary>Windows' CPU set ids of these logical CPUs.</summary>
+    internal static uint[] CpuSetIds(IReadOnlyList<int> cores) =>
+        cores.Count == 0 ? [] : [.. ReadCpuSets().Where(s => s.Group == 0 && cores.Contains(s.LogicalProcessor)).Select(s => s.Id)];
 
     static (int Groups, ulong Mask) ReadSystemAffinity()
     {
@@ -261,7 +307,7 @@ public sealed partial record CpuTopology(
         }
     }
 
-    private readonly record struct CpuSet(int Group, int LogicalProcessor, int EfficiencyClass, uint Id);
+    private readonly record struct CpuSet(int Group, int LogicalProcessor, int EfficiencyClass, uint Id, int Core);
 
     static IReadOnlyList<CpuSet> ReadCpuSets()
     {
@@ -282,7 +328,7 @@ public sealed partial record CpuTopology(
                 if (size <= 0 || offset + size > length) break;
                 var type = Marshal.ReadInt32(buffer, offset + 4);
                 if (type == 0 && size >= 19)
-                    result.Add(new CpuSet(Marshal.ReadInt16(buffer, offset + 12), Marshal.ReadByte(buffer, offset + 14), Marshal.ReadByte(buffer, offset + 18), (uint)Marshal.ReadInt32(buffer, offset + 8)));
+                    result.Add(new CpuSet(Marshal.ReadInt16(buffer, offset + 12), Marshal.ReadByte(buffer, offset + 14), Marshal.ReadByte(buffer, offset + 18), (uint)Marshal.ReadInt32(buffer, offset + 8), Marshal.ReadByte(buffer, offset + 15)));
                 offset += size;
             }
             return result;
@@ -299,3 +345,6 @@ public sealed partial record CpuTopology(
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessAffinityMask(IntPtr process, out UIntPtr processMask, out UIntPtr systemMask);
 }
+
+/// <summary>The logical CPUs DCS's log names per role.</summary>
+internal sealed record DcsCoreSets(IReadOnlyList<int> Render, IReadOnlyList<int> Common, IReadOnlyList<int> Io, IReadOnlyList<int> Unavailable);

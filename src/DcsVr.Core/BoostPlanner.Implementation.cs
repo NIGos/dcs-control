@@ -4,8 +4,9 @@ namespace DcsVr.Core;
 
 /// <summary>One running process as CPU Boost sees it. <paramref name="AccessibleForSetInfo"/> is false when the
 /// process is owned by another account or session and cannot be opened for PROCESS_SET_INFORMATION without
-/// administrator rights. <paramref name="SessionId"/> is its Windows session (0: services), -1 when unknown.</summary>
-public sealed record BoostProcessFact(int Pid, string Name, int ParentPid, bool AccessibleForSetInfo, int SessionId = -1);
+/// administrator rights. <paramref name="SessionId"/> is its Windows session (0: services), -1 when unknown.
+/// <paramref name="ImagePath"/> is read only for names in <see cref="BoostPlanner.OtherPrograms"/>.</summary>
+public sealed record BoostProcessFact(int Pid, string Name, int ParentPid, bool AccessibleForSetInfo, int SessionId = -1, string? ImagePath = null);
 
 /// <summary>A snapshot of running processes plus the real DCS PID, if any. Pure input to plan building, so plans can be
 /// tested without touching real processes. <paramref name="OwnSession"/> is the session of the process that took it:
@@ -112,7 +113,8 @@ public static partial class BoostPlanner
 
         var canMove = topology.HasRanking;
         if (!canMove)
-            notes.Add($"No CPU core ranking available ({topology.Description}). Only DCS priority is applied; no process is moved between cores.");
+            notes.Add($"No CPU core ranking available ({topology.Description}). " + (topology.OtherProgramCores.Count == 0
+                ? "Only DCS priority is applied; no process is moved between cores." : "Headset services and background apps are not moved between cores."));
 
         // VR runtime services.
         if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop)
@@ -153,6 +155,8 @@ public static partial class BoostPlanner
                     $"Slowest cores ({Format(topology.BackgroundCores)}), below normal priority",
                     Running: match is not null, NeedsAdministrator: match is { AccessibleForSetInfo: false }));
             }
+
+        processes.AddRange(DescribeOthers(profile, topology, snapshot, ancestors));
 
         if (profile.BoostElevated && processes.Any(p => p.NeedsAdministrator))
             notes.Add("Some targets run under another account; they can be changed only with the administrator rights this profile requests.");
@@ -207,7 +211,7 @@ public static partial class BoostPlanner
                 var pid = (int)entry.th32ProcessID;
                 var accessible = !testAccess || IsAccessibleForSetInfo(pid);
                 var session = ProcessIdToSessionId(entry.th32ProcessID, out var id) ? (int)id : -1;
-                facts.Add(new BoostProcessFact(pid, name, (int)entry.th32ParentProcessID, accessible, session));
+                facts.Add(new BoostProcessFact(pid, name, (int)entry.th32ParentProcessID, accessible, session, IsOtherProgramName(name) ? SystemPaths.ProcessImagePath(pid) : null));
                 // An exited DCS that another program still holds a handle to stays listed with no threads (GitHub #49): not the DCS flying.
                 if (entry.cntThreads > 0 && string.Equals(name, DcsProcessName, StringComparison.OrdinalIgnoreCase)) dcsPid ??= pid;
             }

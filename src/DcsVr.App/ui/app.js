@@ -1740,7 +1740,7 @@ function renderBoostPlan({plan:b, dcsLog, dcsRunning, readAt}) {
   // CPU Boost: priority and cores for DCS, and how many headset services and apps move away, then the full plan.
   const rows = [['DCS main and render threads',b.renderCores],['VR runtime and headset services',b.vrRuntimeCores],['Background apps',b.backgroundCores]];
   const processes = b.processes.length ? `<table class="boost-table"><thead><tr><th>Process</th><th>Change</th><th>Running</th><th>Admin</th></tr></thead><tbody>${b.processes.map(p => `<tr><td><b>${escape(p.name)}</b><small>${escape(p.category)}</small></td><td>${escape(p.action)}</td><td>${p.running ? 'Yes' : 'No'}</td><td>${p.needsAdministrator ? (profile.boostElevated ? 'Yes · asked at launch' : 'Needed · left as is') : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="fine">No processes would change.</p>';
-  const count = category => b.processes.filter(p => p.category === category).length, vr = count('VR runtime'), background = count('Background');
+  const count = category => b.processes.filter(p => p.category === category).length, vr = count('VR runtime'), background = count('Background') + count('Other programs');
   const priority = {Normal:'Normal',AboveNormal:'Above normal',High:'High'}[profile.boostDcsPriority] || profile.boostDcsPriority;
   const moved = [vr ? plural(vr,'headset service','headset services') : '', background ? plural(background,'app','apps') : ''].filter(Boolean);
   const cpu = profile.cpuBoost

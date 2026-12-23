@@ -140,9 +140,9 @@ window.UI = (() => {
     cpuBoost: {name:'CPU Boost', lead:'Raises the priority of DCS and moves other programs to other cores.', needs:[], words:'stutter faster background slow cores'},
     boostDcsPriority: {name:'DCS priority', choices:[['Normal','Normal','As Windows runs it.'],['AboveNormal','Above normal','DCS goes first.','Recommended'],['High','High','Can leave too little CPU time for sound, input and headset services.']]},
     boostMoveVrRuntime: {name:'Move Pimax services', was:'Move Pimax services to other cores', lead:'Keeps them off the main DCS cores.'},
-    boostMoveBackgroundApps: {name:'Move background apps', lead:'Runs the listed programs on slower cores at lower priority.', needs:['cpuBoost']},
+    boostMoveBackgroundApps: {name:'Move background apps', lead:'Runs the listed programs on slower cores at lower priority.', more:'Razer programs and SimHaptic also leave the main DCS cores, at their own priority.', needs:['cpuBoost']},
     boostBackgroundApps: {name:'Background apps', lead:'Process names from Task Manager, one per line, without .exe.', more:'Wildcards * and ? work.'},
-    boostElevated: {name:'Administrator rights', lead:'Lets CPU Boost move system services.', more:'DCS still runs under your user account.', cost:'Windows asks at launch.', needs:['cpuBoost'], words:'uac admin'},
+    boostElevated: {name:'Administrator rights', lead:'Lets CPU Boost move system services, and SimHaptic when it runs as administrator.', more:'DCS still runs under your user account.', cost:'Windows asks at launch.', needs:['cpuBoost'], words:'uac admin'},
 
     /* ---- Flight helpers ---- */
     freeVram: {name:'Free video memory', was:'Free VRAM before flight', lead:'Closes the listed programs at launch.', needs:[], words:'stutter vram full slow close programs'},

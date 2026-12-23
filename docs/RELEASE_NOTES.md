@@ -21,6 +21,8 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 - Foveated frame generation needs about 0.5 GB less video memory (Quad Views, NVIDIA RTX cards).
 - With DLSS 5 on: several hundred MB less video memory from the second mission of a session on. A restart or mission change
   gives the finished mission's DLSS memory back at once.
+- CPU Boost also moves Razer programs and SimHaptic off the cores DCS renders on, where the processor has enough other
+  cores. Their priority stays the same. SimHaptic running as administrator needs Administrator rights in CPU Boost.
 
 ## New interface
 

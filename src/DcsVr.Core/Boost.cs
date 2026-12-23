@@ -81,11 +81,13 @@ public static class BoostAttach
 }
 
 /// <summary>One process state CPU Boost changed, so it can be put back exactly. Matched on restore by PID, name and
-/// start time, so a recycled PID is never touched.</summary>
+/// start time, so a recycled PID is never touched. <paramref name="CpuSets"/>: only the process's CPU sets were changed, from
+/// none to these (<see cref="ProcessCpuSets"/>); its affinity and priority were not, and the other values say nothing.</summary>
 public sealed record BoostChange(
     int Pid, string Name, long StartTicks,
     ulong OriginalAffinity, string OriginalPriority,
-    ulong AppliedAffinity, string AppliedPriority);
+    ulong AppliedAffinity, string AppliedPriority,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<uint>? CpuSets = null);
 
 /// <summary>Bookkeeping of exactly what CPU Boost changed. Pure: it performs no process operations, so the
 /// record/restore accounting is unit-testable without real processes.</summary>
@@ -136,6 +138,18 @@ public sealed class BoostLedger
         _changes[(pid, startTicks)] = new BoostChange(pid, name, startTicks, affinity ? allCpusMask : currentAffinity, priority ? "Normal" : currentPriority, currentAffinity, currentPriority);
         return true;
     }
+
+    /// <summary>Records a process whose CPU sets are about to be set to <paramref name="cpuSets"/>. False when it is recorded.</summary>
+    public bool RecordCpuSets(int pid, string name, long startTicks, IReadOnlyList<uint> cpuSets)
+    {
+        if (_changes.ContainsKey((pid, startTicks))) return false;
+        foreach (var stale in _changes.Keys.Where(k => k.Pid == pid).ToArray()) _changes.Remove(stale);
+        _changes[(pid, startTicks)] = new BoostChange(pid, name, startTicks, 0, "Unchanged", 0, "Unchanged", cpuSets);
+        return true;
+    }
+
+    /// <summary>Drops a record whose change did not happen.</summary>
+    public void Forget(int pid, long startTicks) => _changes.Remove((pid, startTicks));
 
     /// <summary>A recorded change may be restored only onto the same process it was taken from.</summary>
     public static bool SameProcess(BoostChange change, string name, long startTicks) =>

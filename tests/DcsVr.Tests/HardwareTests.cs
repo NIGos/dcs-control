@@ -307,6 +307,121 @@ static class HardwareTests
                 Require(detected.HasRanking && detected.Source == CoreRankingSource.DcsLog && detected.BackgroundCores.SequenceEqual(Range(24, 8)), "Detect on this PC: " + detected.Description);
         });
 
+        test("CPU Boost moves other programs only where DCS's common cores are apart from its render and IO cores, per CPU", () =>
+        {
+            // Core sets as stored dcs.logs of these CPUs name them; the physical cores as Windows numbers them (two threads each unless said).
+            IReadOnlyList<int> Apart(string log, int cpus, bool? mixed = false, Func<int, int>? core = null, bool ranking = false)
+            {
+                var topology = CpuTopology.ParseDcsLog(log) ?? CpuTopology.None("no ranking") with { DcsCores = CpuTopology.ParseCoreSets(log) };
+                Require(topology.HasRanking == ranking, "ranking: " + topology.Description);
+                var limited = CpuTopology.LimitToSystem(topology with { MixedCoreTypes = mixed }, 1, cpus == 64 ? ulong.MaxValue : (1UL << cpus) - 1, cpus);
+                return CpuTopology.ApartCores(limited, Enumerable.Range(0, cpus).ToDictionary(c => c, core ?? (c => c / 2)));
+            }
+            static string Sets(string common, string render, string io = "", string unavailable = "") =>
+                $"common cores: {{{common}}}\nrender cores: {{{render}}}\nIO cores: {{{io}}}\nunavailable cores: {{{unavailable}}}\n";
+            void Is(IReadOnlyList<int> cores, int[] expected, string cpu) => Require(cores.SequenceEqual(expected), cpu + ": " + string.Join(",", cores));
+            int[] Range(int from, int count) => [.. Enumerable.Range(from, count)];
+            int Hybrid(int cpu) => cpu < 16 ? cpu / 2 : cpu;
+            Is(Apart(Ryzen9800X3DCpuInfo, 16, ranking: true), [0, 1, 10, 11, 12, 13, 14, 15], "9800X3D");
+            Is(Apart(DualCcdX3dCpuInfo, 32, ranking: true), Range(16, 16), "dual-CCD X3D: the other chiplet");
+            // One performance class (11900KF): no ranking, but DCS names its cores.
+            Is(Apart(Sets("8, 9, 10, 11, 12, 13, 14, 15", "0, 1, 2, 3, 4, 5, 6, 7"), 16), Range(8, 8), "11900KF");
+            // Efficiency cores are DCS's IO cores: the common ones are performance cores.
+            Is(Apart(Sets("6, 7, 8, 9, 10, 11, 14, 15", "4, 5, 12, 13, 0, 1, 2, 3", "16, 17, 18, 19"), 20, true, Hybrid), [6, 7, 8, 9, 10, 11, 14, 15], "12700KF");
+            Is(Apart(Sets("12, 13, 22, 23", "1, 10, 0, 11", "2, 3, 4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 18, 19, 20, 21"), 24, true, c => c), [12, 13, 22, 23], "285K, one thread per core");
+            Is(Apart(IntelHybridCpuInfo, 32, true, Hybrid, ranking: true), [], "two kinds of cores and no IO cores named");
+            // Six cores: three are left. Two are too few (13600KF's performance cores, 4790K).
+            Is(Apart(Sets("2, 3, 10, 11, 0, 1", "4, 5, 6, 7, 8, 9", "", "12, 13, 14, 15"), 16), [0, 1, 2, 3, 10, 11], "six cores");
+            Is(Apart(Sets("8, 9, 10, 11", "0, 1, 2, 3, 4, 5, 6, 7", "12, 13, 14, 15, 16, 17, 18, 19"), 20, true, c => c < 12 ? c / 2 : c), [], "13600KF");
+            Is(Apart(Sets("4, 5, 6, 7", "0, 1, 2, 3"), 8), [], "4790K");
+            // Common CPUs that are the second thread of a render or IO core are not apart from it.
+            Is(Apart(Sets("1, 3, 5, 7, 9, 11", "0, 2, 4, 6, 8, 10"), 12), [], "second threads of the render cores");
+            Is(Apart(Sets("4, 5, 6, 7, 8, 9, 11", "0, 1, 2, 3", "10"), 12), [4, 5, 6, 7, 8, 9], "second thread of an IO core");
+            // A log of another CPU, one that names no IO or common cores, several processor groups, no log: nothing.
+            Is(Apart(Sets("8, 9, 10, 11, 12, 13, 14, 15", "0, 1, 2, 3, 4, 5, 6, 7"), 12), [], "a CPU this PC does not have");
+            Require(CpuTopology.ParseCoreSets("common cores: {8, 9}\nrender cores: {0, 1}\n") is null && CpuTopology.ParseCoreSets(Sets("", "0, 1")) is null && CpuTopology.ParseCoreSets("") is null, "not named");
+            var groups = CpuTopology.LimitToSystem(CpuTopology.ParseDcsLog(DualCcdX3dCpuInfo)!, 2, ulong.MaxValue, 128);
+            Require(CpuTopology.ApartCores(groups, new Dictionary<int, int>()).Count == 0 && CpuTopology.ApartCores(CpuTopology.None("test") with { AllCpusMask = 0xFFFF }, new Dictionary<int, int>()).Count == 0, "groups, no log");
+        });
+
+        test("CPU Boost's other programs: Razer and SimHaptic by folder, late starters, no rights, and never next to another list", () =>
+        {
+            const string razer = @"C:\Program Files\Razer\RazerAppEngine\RazerAppEngine.exe", cef = @"C:\Program Files (x86)\Razer\Razer Services\Razer Central\CefSharp.BrowserSubprocess.exe", haptic = @"C:\Program Files\SimHaptic\SimHaptic.exe";
+            var topology = CpuTopology.LimitToSystem(CpuTopology.ParseDcsLog(Ryzen9800X3DCpuInfo)!, 1, 0xFFFF, 16) with { OtherProgramCores = [0, 1, 10, 11] };
+            var profile = new VrProfile { CpuBoost = true };
+            BoostProcessFact[] facts =
+            [
+                new(100, "DCS", 1, true, 1), new(200, "RazerAppEngine", 1, true, 1, razer), new(201, "CefSharp.BrowserSubprocess", 200, true, 1, cef),
+                new(202, "CefSharp.BrowserSubprocess", 1, true, 1, @"C:\Program Files\Other\CefSharp.BrowserSubprocess.exe"), new(203, "RazerAppEngine", 1, true, 1),
+                new(204, "RazerAppEngine", 1, true, 2, razer), new(205, "FanatecService", 1, true, 1), new(206, "TobiiGameHub", 1, true, 1)
+            ];
+            var before = new BoostSnapshot(facts, 100, OwnSession: 1);
+            int[] Targets(VrProfile p, BoostSnapshot s, CpuTopology? t = null) => [.. BoostPlanner.OtherTargets(p, t ?? topology, s, new HashSet<int>()).Select(f => f.Pid)];
+            BoostProcess[] Rows(VrProfile p, BoostSnapshot s, CpuTopology? t = null) => [.. BoostPlanner.Compose(p, t ?? topology, s).Processes.Where(r => r.Category == BoostPlanner.OtherCategory)];
+            Require(Targets(profile, before).SequenceEqual([200, 201]), "Razer's own only; not another maker's CefSharp, an unreadable folder, another user's, force feedback or tracking");
+            Require(Rows(profile, before) is [{ Name: "Razer", Running: true, NeedsAdministrator: false, Action: "Common cores (0, 1, 10, 11), priority unchanged" }, { Name: "SimHaptic", Running: false }], "one row per program");
+            // SimHaptic starts with the mission: the next scan has it. The ledger takes each process once.
+            var later = before with { Processes = [.. facts, new(300, "SimHaptic", 100, true, 1, haptic)] };
+            Require(Targets(profile, later).SequenceEqual([200, 201, 300]) && Rows(profile, later).Single(r => r.Name == "SimHaptic").Running, "late start");
+            var ledger = new BoostLedger();
+            Require(ledger.RecordCpuSets(300, "SimHaptic", 5, [256]) && !ledger.RecordCpuSets(300, "SimHaptic", 5, [256]) && ledger.RecordCpuSets(300, "SimHaptic", 6, [256]) && ledger.Changes.Count == 1, "once; a new process with the same PID anew");
+            Require(!ledger.TryRecordInherited(301, "child", 7, 300, 0xFFFF, "Normal", 0xFFFF), "its children inherit nothing");
+            ledger.Forget(300, 6); Require(ledger.Changes.Count == 0, "forgotten");
+            // As administrator without the rights: no row, no question. With them: a row that says so.
+            var elevated = before with { Processes = [.. facts, new(300, "SimHaptic", 100, false, 1, haptic)] };
+            Require(!Rows(profile, elevated).Any(r => r.Name == "SimHaptic") && Rows(profile with { BoostElevated = true }, elevated).Single(r => r.Name == "SimHaptic") is { Running: true, NeedsAdministrator: true }, "administrator");
+            // In the user's Background apps list: that list decides. Move background apps off, or no cores: nothing.
+            var listed = profile with { BoostBackgroundApps = ["simhaptic.exe", "Razer*", "CefSharp*"] };
+            Require(Targets(listed, later).Length == 0 && Rows(listed, later).Length == 0 && BoostPlanner.Compose(listed, topology, later).Processes.Single(r => r.Name == "simhaptic.exe") is { Category: "Background", Running: true }, "listed as background app");
+            Require(Targets(profile with { BoostMoveBackgroundApps = false }, later).Length == 0 && Rows(profile with { BoostMoveBackgroundApps = false }, later).Length == 0, "Move background apps off");
+            Require(Targets(profile, later, topology with { OtherProgramCores = [] }).Length == 0 && Rows(profile, later, topology with { OtherProgramCores = [] }).Length == 0, "no cores apart");
+            // Free VRAM closes Razer first: the row says what is moved is what stays open.
+            Require(Rows(profile with { FreeVram = true }, later) is [{ Name: "Razer" } closes, { Name: "SimHaptic" } stays] && closes.Action.EndsWith("if Free video memory leaves it open", StringComparison.Ordinal) && stays.Action.EndsWith("unchanged", StringComparison.Ordinal), "Free VRAM");
+            // DCS's ancestors stay out, and no headset service is in both groups.
+            Require(!BoostPlanner.OtherTargets(profile, topology, later, new HashSet<int> { 300 }).Any(f => f.Pid == 300), "excluded");
+            Require(!BoostPlanner.VrRuntimeServices(profile).Any(s => BoostPlanner.OtherPrograms.Any(p => BoostPlanner.MatchesProcessName(s, p.Process))), "headset services");
+            // One performance class: no ranking, only these programs move.
+            var oneClass = CpuTopology.None("one class") with { OtherProgramCores = [8, 9, 10, 11, 12, 13] };
+            var plan = BoostPlanner.Compose(profile, oneClass, later);
+            Require(plan.Processes.Count(p => p.Category == BoostPlanner.OtherCategory) == 2 && !plan.Processes.Any(p => p.Category is "Background" or "VR runtime") && plan.Notes.Any(n => n.Contains("No CPU core ranking") && !n.Contains("no process is moved")), "one class");
+        });
+
+        test("CPU Boost sets and takes back CPU sets on the same process only, also from the record of a helper that was ended", () =>
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            var affinity = (ulong)(long)self.ProcessorAffinity;
+            var sets = CpuTopology.CpuSetIds([.. Enumerable.Range(0, 64).Where(c => (affinity & (1UL << c)) != 0)]);
+            if (sets.Length == 0 || ProcessCpuSets.Read(self.Id) is not { Length: 0 }) return; // several processor groups, or this run has CPU sets of its own
+            var priority = self.PriorityClass;
+            try
+            {
+                Require(ProcessCpuSets.Inspect(self.Id, affinity, sets, out var start) == ProcessCpuSets.State.Free && start == BoostRuntime.StartTicks(self.StartTime), "free, and the ledger's start time");
+                Require(!ProcessCpuSets.Set(self.Id, start - 1, sets) && ProcessCpuSets.Read(self.Id) is { Length: 0 }, "another process with this PID is left alone");
+                Require(ProcessCpuSets.Set(self.Id, start, sets) && ProcessCpuSets.Read(self.Id)!.Order().SequenceEqual(sets.Order()), "set");
+                Require(ProcessCpuSets.Inspect(self.Id, affinity, sets, out _) == ProcessCpuSets.State.Moved, "ours already");
+                Require(ProcessCpuSets.Inspect(self.Id, affinity, [uint.MaxValue], out _) == ProcessCpuSets.State.Pinned, "CPU sets chosen elsewhere");
+                // Something else chose CPU sets since: they stay.
+                Require(ProcessCpuSets.Clear(self.Id, start, [uint.MaxValue]) == true && ProcessCpuSets.Read(self.Id)!.Length == sets.Length, "not ours any more");
+                var ledger = new BoostLedger(); ledger.RecordCpuSets(self.Id, self.ProcessName, start, sets);
+                var path = Make("boost-cpusets/ledger.json", JsonData.Serialize(ledger.Changes.Append(new BoostChange(self.Id, self.ProcessName, start - 1, 0, "Unchanged", 0, "Unchanged", sets)).ToArray()));
+                Require(BoostRuntime.RestoreLedgerFile(path) == 1 && !File.Exists(path) && ProcessCpuSets.Read(self.Id) is { Length: 0 }, "restored from the record");
+                self.Refresh();
+                Require((ulong)(long)self.ProcessorAffinity == affinity && self.PriorityClass == priority, "affinity and priority never changed");
+                Require(ProcessCpuSets.Clear(self.Id, start, sets) == true && ProcessCpuSets.Clear(self.Id, start - 1, sets) == false, "nothing left to do; another process");
+            }
+            finally { ProcessCpuSets.Set(self.Id, BoostRuntime.StartTicks(self.StartTime), []); }
+            // A process this user may not change (System): left alone, and its record waits for a helper with rights.
+            if (!FreeVram.IsElevated())
+            {
+                Require(ProcessCpuSets.Inspect(4, affinity, sets, out _) == ProcessCpuSets.State.Denied, "denied");
+                var path = Make("boost-cpusets/denied.json", JsonData.Serialize(new[] { new BoostChange(4, "System", 1, 0, "Unchanged", 0, "Unchanged", sets) }));
+                Require(BoostRuntime.RestoreLedgerFile(path) == 0 && JsonData.Deserialize<BoostChange[]>(File.ReadAllText(path)).Single().CpuSets!.SequenceEqual(sets), "kept");
+            }
+            // The other changes are written as before, and a ledger without CPU sets loads.
+            var plain = JsonData.Serialize(new BoostChange(1, "a", 2, 3, "Normal", 4, "BelowNormal"));
+            Require(!plain.Contains("cpuSets", StringComparison.OrdinalIgnoreCase) && JsonData.Deserialize<BoostChange>(plain).CpuSets is null, "an older record");
+        });
+
         test("CPU Boost gives up waiting once the launched DCS is gone and none started within the restart window; a launcher window keeps it waiting", () =>
         {
             var exe = @"C:\DCS World\bin\DCS.exe";
