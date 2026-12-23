@@ -31,8 +31,9 @@ if ($LASTEXITCODE -ne 0) { throw 'A [Perception] key is dead with Engine Optimiz
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
 $dev = [bool]$Research
 $build = Join-Path $workspaceRoot ($dev ? 'artifacts/native/dcsqvcull-dev' : 'artifacts/native/dcsqvcull')
-# Both flags passed every time: CMake keeps an option's last value in the cache.
-$flags = @("-DDCSQV_DEV_RESEARCH=$($Research ? 'ON' : 'OFF')", '-DDCSQV_DEV_SRVTRIM=ON')
+# Every flag passed every time: CMake keeps an option's last value in the cache. The linker maps stay beside the build (they are not part of the
+# package): a crash in the module can be read with our function names (round 20261223-0357 had none).
+$flags = @("-DDCSQV_DEV_RESEARCH=$($Research ? 'ON' : 'OFF')", '-DDCSQV_DEV_SRVTRIM=ON', '-DDCSQV_LINK_MAP=ON')
 if ($dev) { Write-Host "DcsQvCull developer build ($($flags -join ' ')) in $build" }
 # Binaural audio: the payload compiles BinauralCore from native/binaural/src (its own harness: scripts/build-binaural.ps1).
 & $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @flags

@@ -445,6 +445,11 @@ struct Call {
   int learnPass = 0;    // ... and the pass is read: 1, -1 not read
 };
 Call* g_call = nullptr;
+struct Beyond {  // what lies beyond the table of calls (kSites): drawn as DCS does it, never checked, so nothing is left out in it
+  uint64_t calls = 0, items = 0;
+};
+Beyond g_beyond;         // since the last run line
+bool g_noPlace = false;  // such a call runs
 bool g_cutByDcs = false;  // the call that runs was cut by DCS (Applied)
 thold::Shot* g_shot = nullptr;
 Acc g_acc;
@@ -674,8 +679,12 @@ __declspec(noinline) void Learn(Call& c, const void* item, const void* ctx) {
   }
 }
 void Item(MatFn next, int cls, void* mat, void* item, void* ctx, void* rend) {
-  Call* c = OnRt() ? g_call : nullptr;
-  if (!c) return next(mat, item, ctx, rend);
+  const bool rt = OnRt();
+  Call* c = rt ? g_call : nullptr;
+  if (!c) {
+    if (rt && g_noPlace) ++g_beyond.items;
+    return next(mat, item, ctx, rend);
+  }
   if (c->learn && cls == 1) Learn(*c, item, ctx);
   if (c->leave && g_leverRt && (!g_chainOk.load(std::memory_order_relaxed) || g_chainSerial != c->serial)) c->leave = 0;  // another chain since the call began
   if (c->leave && g_leverRt && g_readFault.load(std::memory_order_relaxed)) Kill("a read failed");
@@ -1604,6 +1613,9 @@ void SayRun() {
     Say("own frames=%llu watch_ms=%.4f writes_seen=%.0f chains_without_blocks=%.2f blocks written=%llu fit=%llu places_given_back_for=%llu not=%llu not_whole=%llu no_room=%llu not_listed=%.1f not_proven=%.1f too_far=%.1f missed: %s", U(a.frames), a.watch / (g_tscUs * 1000) / static_cast<double>(a.frames), a.passes / static_cast<double>(a.frames),
         g_noBlocks / static_cast<double>(a.frames), U(c_blocks.load()), U(c_fits.load()), U(c_lowered.load()), U(c_fitsNot.load()), U(c_unknown.load()), U(c_full.load()), g_placeWhy[0] / static_cast<double>(a.frames), g_placeWhy[1] / static_cast<double>(a.frames), g_placeWhy[2] / static_cast<double>(a.frames), miss.empty() ? "-" : miss.c_str());
   }
+  if (a.frames && g_beyond.calls)  // a line of its own: is a larger table worth its checks?
+    Say("beyond the table of %d calls: frames=%llu calls=%.2f items=%.1f a frame, all DCS's", kSites, U(a.frames), g_beyond.calls / static_cast<double>(a.frames), g_beyond.items / static_cast<double>(a.frames));
+  g_beyond = Beyond{};
   if (const Split& s = g_split; s.frames[0] && s.frames[1]) {
     const double ms = g_tscUs * 1000, on = s.loop[1] / ms / static_cast<double>(s.frames[1]), off = s.loop[0] / ms / static_cast<double>(s.frames[0]), own = a.frames ? a.watch / ms / static_cast<double>(a.frames) : 0;
     Say("split frames=%llu/%llu loop_ms on=%.4f dcs=%.4f saved=%.4f watch_ms=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, off - on, own, off - on - own, s.left[1] / static_cast<double>(s.frames[1]),
@@ -1918,7 +1930,8 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     return;
   }
   const bool dead = g_dead.load(std::memory_order_relaxed);
-  Site* const at = SiteOf(g_passIx.load(std::memory_order_relaxed), shading, g_frame);
+  const int pass = g_passIx.load(std::memory_order_relaxed);
+  Site* const at = SiteOf(pass, shading, g_frame);
   if (at) at->starts = g_starts;
   const bool beside = g_checkThis && g_cand.load();
   for (int side = 0; side < (beside ? 2 : 1); ++side) {
@@ -1942,12 +1955,15 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     const On on(beside);
     made = CheckedCall(next, self, shading, ctx, flags, *at);
   }
+  // Taken before the call: DCS starts a cascade's chain inside its first call, and g_chainOk is the next call's once this one returns. Read behind the call it
+  // was true again for one without a place, and `at` is null there (round 20261223-0357: C0000005).
+  const bool uncompared = at && g_on && g_chainOk && !at->compared, zoom = g_leverRt && g_on && at && !g_chainOk && !strcmp(g_whyNot, "zoom");
   const auto usual = [&](uint64_t ticks) {
     g_acc.loop += ticks;
     if (at) at->usual = at->usual ? (7 * at->usual + ticks) / 8 : ticks;
   };
   if (made) {
-  } else if (g_on && g_chainOk && !g_dead.load(std::memory_order_relaxed) && at->compared && !g_split.dcs) {
+  } else if (at && g_on && g_chainOk && !g_dead.load(std::memory_order_relaxed) && at->compared && !g_split.dcs) {
     static std::vector<uint32_t> places;
     const bool back = Sampled(g_frame);
     const eilist::List& list = *g_list.load();
@@ -1960,14 +1976,16 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     usual(__rdtsc() - t);
     if (back && p.args && g_ctx) CopyBack(g_ctx, p.args, places, list);
   } else {
+    g_noPlace = !at && g_running, g_beyond.calls += g_noPlace;
     const uint64_t t = __rdtsc();
     next(self, shading, ctx, flags);
     usual(__rdtsc() - t);
+    g_noPlace = false;
   }
-  g_acc.unchecked += g_on && g_chainOk && !at->compared;
-  if (g_leverRt && g_on && at && !g_chainOk && !strcmp(g_whyNot, "zoom")) ++at->zoom;  // which call stands aside for "zoom" (one chain a frame in the scene of round 20261221-1400)
+  g_acc.unchecked += uncompared;
+  if (zoom) ++at->zoom;  // which call stands aside for "zoom" (one chain a frame in the scene of round 20261221-1400)
   ++g_acc.calls, ++g_ord;
-  g_acc.judged += g_passIx.load(std::memory_order_relaxed) >= 0;
+  g_acc.judged += pass >= 0;
   if (g_ord >= g_ordsMost && g_ordsMost) NoChain();  // as many calls as any frame had: from here no kernel is looked at, and one more call is DCS's
 }
 const tslots::Observer kObserver = {"empty items skip", &Render, &Item};
@@ -2135,6 +2153,7 @@ void ResetState() {  // no hook is in
   g_split = Split{};
   g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   g_cs = CsGlobals{}, g_birds = g_birdsBlind = g_birdsKept = 0;
+  g_beyond = Beyond{}, g_noPlace = false;
   g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;
   g_typeAt.clear();
   g_viewWanted = false, g_viewAsked = g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;

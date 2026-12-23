@@ -1246,6 +1246,8 @@ inline void RunCotenants() {
   if (pr) c->Begin(pr), c->End(pr);
   w1::Ctx* const saveW1 = w1::g_ctx;
   w1::g_ctx = c;
+  bool (*const standsSave)() = ptiming::g_classStands;
+  ptiming::g_classStands = [] { return true; };  // W1 opens a block only with DCS's buffer classes hooked (empty_item_skip_test.h Slots)
   {
     using namespace eskiplive;
     ResetForTests();
@@ -1275,6 +1277,7 @@ inline void RunCotenants() {
           "empty skip2 co-tenants: W1's block closed: our thunk back at the head, covered");
     ResetForTests();
   }
+  ptiming::g_classStands = standsSave;
   // GPU pass timing's hooks over CopyResource / CopySubresourceRegion / UpdateSubresource (its re-arm takes the slot's
   // entry, our thunk, as its original)
   {

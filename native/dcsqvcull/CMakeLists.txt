@@ -65,13 +65,14 @@ target_include_directories(DcsQvCullPayload PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullPayload PRIVATE DcsQvBinauralCore)
 target_link_options(DcsQvCullPayload PRIVATE /Brepro)
 target_compile_definitions(DcsQvCullPayload PRIVATE DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
-# Measurement builds only (rt-audit 2026-12-05 measure): the linker map next to the payload, so a render-thread profile
-# (profile_*.txt: "active_<n>.dll+0x...") can be read with our function names offline
-# (artifacts/rt-audit-2026-12-05/measure/tools/symbolize_profile.py). /MAP writes a text file only: the DLL's bytes are
-# the same with or without it. Off by default (the shipped build never writes it).
-option(DCSQV_LINK_MAP "Write DcsQvCullPayload.map next to the payload (measurement builds)" OFF)
+# The linker maps next to the module's two DLLs: a crash or a render-thread profile (profile_*.txt: "active_<n>.dll+0x...") can be read with our
+# function names (artifacts/rt-audit-2026-12-05/measure/tools/symbolize_profile.py). /MAP writes a text file only: the DLLs' bytes are the same with or
+# without it. On in every build of scripts/build-dcsqvcull.ps1; no map is in the package.
+option(DCSQV_LINK_MAP "Write DcsQvCull.map and DcsQvCullPayload.map next to the DLLs" OFF)
 if(DCSQV_LINK_MAP)
-  target_link_options(DcsQvCullPayload PRIVATE /MAP:$<TARGET_FILE_DIR:DcsQvCullPayload>/DcsQvCullPayload.map)
+  foreach(t DcsQvCull DcsQvCullPayload)
+    target_link_options(${t} PRIVATE /MAP:$<TARGET_FILE_DIR:${t}>/${t}.map)
+  endforeach()
 endif()
 # Measurement builds only (levers audit 2026-12-06 C5): the payload logs the git commit it was built from (EmptyOracle
 # lines "build="). Off by default: with it the payload's bytes change with every commit (the shipped build keeps /Brepro's

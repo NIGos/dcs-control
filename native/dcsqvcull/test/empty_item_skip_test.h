@@ -1325,6 +1325,30 @@ void Twice() {
     Check(ok, "empty items skip: a call inside which DCS starts its chain is given up after its tries and not counted as compared");
     if (!ok) printf("   %d frames, phase %d, dead %d, %s\n", frames, g_phase.load(), g_dead.load() ? 1 : 0, g_lines.empty() ? "" : g_lines.back().c_str());
   }
+  // round 20261223-0357: every place for a call is taken, the list is in use, and DCS starts a chain inside a call that got no place: that chain holds
+  // when the call returns, and what was counted then read the place that is not there (C0000005 at 0x31).
+  {
+    Build(), Unchecked();
+    g_perCall = kN / 2;
+    for (int i = 0; i < kSites; ++i) SiteOf(7, 100 + i, 1);
+    const bool full = g_nSites == kSites && !SiteOf(-1, 15, 1);
+    tslots::g_terrOrig = [](void* a, int b, void* c, uint32_t d) {
+      if (b == 15) Chain();
+      DcsTerr(a, b, c, d);
+    };
+    g_started = true, g_phase = kBlocksRun, g_block = kNoise, g_blockT0 = __rdtsc(), g_calls.clear();
+    NextFrame();
+    const uint64_t left = g_acc.skipped, unchecked = g_acc.unchecked;
+    g_running = true;
+    tslots::TerrHook(g_self, 15, nullptr, 0);
+    const bool inside = g_on && g_chainOk;  // as in that round: else this shows nothing
+    tslots::TerrHook(g_self, 20, nullptr, 0);
+    Check(full && inside && g_calls.size() == kN && g_acc.skipped == left && g_acc.unchecked == unchecked && !g_dead.load(),
+          "empty items skip: a call without a place, inside which DCS starts its chain, is DCS's whole");
+    g_lines.clear(), g_acc.frames = 1, SayRun();
+    Check(Say1(("beyond the table of 64 calls: frames=1 calls=2.00 items=" + std::to_string(kN) + ".0 a frame").c_str()) && !g_beyond.calls && !g_noPlace,
+          "empty items skip: the calls beyond the table and their items are told");
+  }
   // the time a check may take
   for (int second = 0; second < 2; ++second) {
     Build();

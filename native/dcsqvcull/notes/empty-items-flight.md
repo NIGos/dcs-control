@@ -491,3 +491,40 @@ goes through the upload capture, and the guard took it for a strange write. With
 - The water skip itself no longer loses uploads: DCS's buffer classes tell it of each write first, and its hook goes back when d3d11 took it out (`w1_water.h` BlockWrite, HookBack).
 
 **Tests** (`BesideWater`; `w1_water_test.h` 8e): two blocks in each frame, a flush inside each: 30 items left out, as without them. Without the guard's part: none, and the guard's line names b10.
+
+## 16. A crash with a full table of calls (2026-12-23)
+
+Round `20261223-0357`: C0000005, read of 0x31, six seconds after the flight began. `Render` read `at->compared` for its log count behind DCS's call, and `at` was null.
+
+- The table of calls has 64 places (`kSites`) and all were taken. A call without one leaves nothing out: `g_chainOk` is cleared before it.
+- DCS starts a cascade's chain inside its first call (shading 15). When that call returned, `g_chainOk` was true again: it was the next call's.
+- `g_on` was true: the first check had just gone through.
+
+What is counted for a call is now taken before it. **Test** (`Twice`): a full table, a list in use, a chain started inside a call without a place. Without the change the test program
+ends with the same exception. A line of the log, `beyond the table of 64 calls`, gives the calls and items a frame that have no place; without it there were none.
+
+**What DCS's own call can change on the same thread before it returns** (its chains, producers, dispatches and passes run our hooks inside it):
+
+| State | Changed by | Read behind the call |
+|---|---|---|
+| `g_chainOk`, `g_chainSerial`, `g_whyNot`, `g_viewOn`, `g_side` | a chain that starts, a producer that refuses | `uncompared` and `zoom` were, both are taken before now; the check takes `proven` before and compares the serial for the view part; `Item` stops at another serial |
+| `g_passIx` | a pass inside a pass | `judged` was; taken before now |
+| `g_on`, `g_running`, `g_checkThis` | a frame's start (`Step`), which only follows DCS's frame count | `usual` and the counts do not read them |
+| `g_list`, `g_cand` | `LeverFrame`, `GiveUp`, `RoundOver`, at a frame's start | not while `g_call` is set, and it is set for each call that leaves items out or is checked; the plain call holds no list |
+| `g_call` | a terrain call inside another | with `g_call` set the inner one only passes on; without it the inner one takes a place of its own, and the outer one uses only `at` and its own values |
+| `g_ord`, `g_starts` | calls, chains, a frame's start | counts only: a wrong one refuses the next call |
+
+**Every use of a place in the table**: `SiteOf` is the only source and the only one that can be null. `Render` tests it at each use; `CheckedCall`, `Check`, `NotJudged`, `Settle` and the verdicts
+take a reference and are reached only with a place. The images that wait keep a pointer into the table: it is a fixed array, and `ForgetSites` and `ResetState` drop them. `Mine` (the guard's judgments of a
+list) can be null and is tested at its three uses; `JudgedFor` gives an empty one.
+
+**What another thread may replace while the render thread reads it**:
+
+| Pointer | Replaced by | Why the reader is safe |
+|---|---|---|
+| `g_list`, `g_cand` | the render thread only, at a frame's start | a list put aside is freed by the worker when no hook is in (`g_inHook`); one that comes in later finds the new one. The judge thread reads under the lock the lists are freed under |
+| `g_next` | the worker; the render thread takes it | both by exchange: each list has one owner |
+| all of them at the end (`ResetState`) | the worker | the phase is off first, then no hook is in; each hook looks at the phase again after it has counted itself in |
+| the guard's buffers, bytes, judgments (`g_buf`, `g_cb10`, `g_judged`) | uploads of any thread, the judge | the guard's lock, held through `OnParse` and the chain it hands on; `Chain` points into it and is not kept |
+| `g_ctx`, the arguments buffer of a pass (`Pass::args`) | DCS | the context lives as long as the device; the buffer is read within the call that named it |
+| `g_applyOrig`, `g_drawOrig`, `g_checkSlots` | the worker, before the hooks go in | never changed while they are in |
