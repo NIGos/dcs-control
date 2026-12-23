@@ -3,10 +3,10 @@
 // Measure only: DCS's resources and bindings are left as they were; a scanned frame is a hitch.
 //
 // zero: every N frames the resources of MB and above that DCS's draws bind to the vertex or pixel stage are listed, and
-// over the next frames (one resource a frame) every 64 KiB tile of them is read: all zero or not. D3D fills new memory
-// with zeros as a rule (not promised for textures: WARP's depth is not), so a tile that was zero in every scan is one a
-// tiled resource (D3D11.2) need not back. A tile that is not zero may still never have been written. "zero in every
-// scan" is what the leads can save; "zero now" also counts tiles that were used and cleared.
+// over the next frames (one resource a frame) every 64 KiB tile of them is read: all zero or not. A tile that was zero in
+// every scan is one a tiled resource (D3D11.2) need not back. D3D does not promise that a new texture is zero, so a tile
+// that is not zero may still never have been written. "zero in every scan" is what the leads can save; "zero now" also
+// counts tiles that were used and cleared.
 // Not covered: resources bound to compute alone, draws replayed from command lists (recorders off for this), formats
 // without an unsigned twin to copy into (counted), mips smaller than a tile (counted as used).
 //
@@ -25,6 +25,10 @@ constexpr int kReadRing = 4;
 // {5B0E7C1A-6D0B-4B6E-9C55-0E4A1223E100}: our number on a resource (a pointer can be reused after a release)
 constexpr GUID kIdGuid = {0x5b0e7c1a, 0x6d0b, 0x4b6e, {0x9c, 0x55, 0x0e, 0x4a, 0x12, 0x23, 0xe1, 0x00}};
 
+inline bool HasAlpha(DXGI_FORMAT f) {  // of the unsigned twins; a load fills a missing alpha with 1, not 0
+  return f == DXGI_FORMAT_R32G32B32A32_UINT || f == DXGI_FORMAT_R16G16B16A16_UINT || f == DXGI_FORMAT_R10G10B10A2_UINT ||
+         f == DXGI_FORMAT_R8G8B8A8_UINT;
+}
 struct Shape {  // how a format is read: `fmt` unsigned twin, `bits` per element, `block` texels per element side
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
   UINT bits = 0, block = 1;
@@ -107,10 +111,10 @@ inline void Rel(T*& p) {
 }
 
 const char kCs[] =
-    "RWByteAddressBuffer o:register(u0);cbuffer k:register(b0){uint first;uint tx;uint tw;uint th;uint w;uint h;uint2 pad;}"
+    "RWByteAddressBuffer o:register(u0);cbuffer k:register(b0){uint first;uint tx;uint tw;uint th;uint w;uint h;uint alpha;uint pad;}"
     "\n#if MODE==0\n"
     "Texture2D<uint4> A:register(t0);[numthreads(8,8,1)]void main(uint3 i:SV_DispatchThreadID){"
-    "if(i.x<w&&i.y<h&&any(A[i.xy])){uint x;o.InterlockedOr((first+i.y/th*tx+i.x/tw)*4,1,x);}}"
+    "if(i.x<w&&i.y<h&&any(A[i.xy]*uint4(1,1,1,alpha))){uint x;o.InterlockedOr((first+i.y/th*tx+i.x/tw)*4,1,x);}}"
     "\n#elif MODE==1\n"
     "ByteAddressBuffer A:register(t0);[numthreads(64,1,1)]void main(uint3 i:SV_DispatchThreadID){"
     "uint a=i.x*16;if(a<w&&any(A.Load4(a))){uint x;o.InterlockedOr((first+a/65536)*4,1,x);}}"
@@ -274,7 +278,7 @@ inline bool Scan(Ctx* c, uint32_t id, ID3D11Resource* src) {
           const UINT rx = (x + w) * k, ry = (y + h) * k;
           const D3D11_BOX b{x * k, y * k, 0, k > 1 ? rx : (std::min)(rx, mw), k > 1 ? ry : (std::min)(ry, mh), 1};
           c->CopySubresourceRegion(t, 0, 0, 0, 0, src, p.sub, whole ? nullptr : &b);
-          Go(c, 0, v, nullptr, {p.first + y / th * p.tx + x / tw, p.tx, tw, th, w, h, 0, 0}, (w + 7) / 8, (h + 7) / 8);
+          Go(c, 0, v, nullptr, {p.first + y / th * p.tx + x / tw, p.tx, tw, th, w, h, HasAlpha(r.shape.fmt) ? 1u : 0u, 0}, (w + 7) / 8, (h + 7) / 8);
         }
     }
     Rel(v), Rel(t);

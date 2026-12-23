@@ -33,7 +33,7 @@ void Run() {
   // 2. a block-compressed array as the terrain clipmap: BC3 4096, 2 slices, 2 mips; two tiles of slice 1 used, one in mip 1
   D3D11_TEXTURE2D_DESC td{4096, 4096, 2, 2, DXGI_FORMAT_BC3_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
   std::vector<D3D11_SUBRESOURCE_DATA> ts(4, {none.data(), 4096 * 4, 0});
-  ID3D11Texture2D *clip = nullptr, *depth = nullptr, *r11 = nullptr, *hdr = nullptr, *pair = nullptr;
+  ID3D11Texture2D *clip = nullptr, *depth = nullptr, *r11 = nullptr, *hdr = nullptr, *pair = nullptr, *bc1 = nullptr;
   dev->CreateTexture2D(&td, ts.data(), &clip), own.push_back(clip);
   b = {4092, 4092, 0, 4096, 4096, 1};  // the last block of mip 0
   c->UpdateSubresource(clip, D3D11CalcSubresource(0, 1, 2), &b, ones.data(), 4096, 0);
@@ -42,22 +42,25 @@ void Run() {
   // 3. a depth array as the secondary shadow maps: slice 2 of 4 is cleared to 1 in the second round only
   td = {2048, 2048, 1, 4, DXGI_FORMAT_R16_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL, 0, 0};
   dev->CreateTexture2D(&td, nullptr, &depth), own.push_back(depth);
+  // (no clear before the first round: a missing alpha that counts as used showed here as "0 of 512")
   D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
   dd.Format = DXGI_FORMAT_D16_UNORM, dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY, dd.Texture2DArray = {0, 2, 1};
   ID3D11DepthStencilView* dsv = nullptr;
   dev->CreateDepthStencilView(depth, &dd, &dsv), own.push_back(dsv);
-  dd.Texture2DArray = {0, 0, 4};
-  ID3D11DepthStencilView* all = nullptr;
-  dev->CreateDepthStencilView(depth, &dd, &all), own.push_back(all);
-  if (all) c->ClearDepthStencilView(all, D3D11_CLEAR_DEPTH, 0, 0);  // WARP's new depth texture is not zero
   // 4. a format without an unsigned twin
   td = {2048, 2048, 1, 2, DXGI_FORMAT_R11G11B10_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
   dev->CreateTexture2D(&td, nullptr, &r11), own.push_back(r11);
+  // 5. BC1, read through a two-channel format: 256 tiles, one used
+  td = {4096, 4096, 1, 2, DXGI_FORMAT_BC1_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  for (auto& d : ts) d.SysMemPitch = 4096 * 2;
+  dev->CreateTexture2D(&td, ts.data(), &bc1), own.push_back(bc1);
+  b = {512, 256, 0, 516, 260, 1};  // the first block of tile 9
+  c->UpdateSubresource(bc1, 0, &b, ones.data(), 4096, 0);
   D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
   vd.Format = DXGI_FORMAT_R16_UNORM, vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, vd.Texture2DArray = {0, 1, 0, 4};
   ID3D11ShaderResourceView *vPool = view(pool, nullptr), *vSmall = view(tiny, nullptr), *vClip = view(clip, nullptr), *vDepth = view(depth, &vd),
-                           *vR11 = view(r11, nullptr);
-  if (!vPool || !vSmall || !vClip || !vDepth || !vR11 || !dsv) return Check(false, "zero: test resources");
+                           *vR11 = view(r11, nullptr), *vBc1 = view(bc1, nullptr);
+  if (!vPool || !vSmall || !vClip || !vDepth || !vR11 || !vBc1 || !dsv) return Check(false, "zero: test resources");
 
   void** vt = *reinterpret_cast<void***>(c);
   for (int s = 0; s < gap::kSlotCount; ++s) gap::g_orig[s] = vt[DcsQv_ContextSlot(gap::kSlotNames[s])];
@@ -65,7 +68,8 @@ void Run() {
   gap::g_ctx = c, gap::g_on = true;
   gap::BoundaryKind(gap::RegisterKind("zerotilestest:Pass"), true);
   c->VSSetShaderResources(120, 1, &vPool), c->VSSetShaderResources(1, 1, &vSmall);
-  c->PSSetShaderResources(0, 1, &vClip), c->PSSetShaderResources(121, 1, &vDepth), c->PSSetShaderResources(127, 1, &vR11);
+  c->PSSetShaderResources(0, 1, &vClip), c->PSSetShaderResources(121, 1, &vDepth), c->PSSetShaderResources(126, 1, &vR11);
+  c->PSSetShaderResources(127, 1, &vBc1);
   ID3D11ShaderResourceView* mine = vSmall;
   c->CSSetShaderResources(0, 1, &mine);
   auto frame = [&] { zerotiles::Frame(c), gap::H_kDraw(c, 0, 0); };
@@ -75,7 +79,7 @@ void Run() {
   s.every = 12, s.minMb = 8;
   Check(zerotiles::Start(s, false), "zero: the shaders compile");
   auto settle = [&](uint32_t scans) {
-    for (int i = 0; i < 4000 && (zerotiles::g_res.size() < 4 || zerotiles::g_res[0].scans < scans || zerotiles::g_res[1].scans < scans ||
+    for (int i = 0; i < 4000 && (zerotiles::g_res.size() < 5 || zerotiles::g_res[4].scans < scans || zerotiles::g_res[0].scans < scans || zerotiles::g_res[1].scans < scans ||
                                  zerotiles::g_res[2].scans < scans); ++i)
       frame(), Sleep(1);
   };
@@ -92,9 +96,9 @@ void Run() {
   zerotiles::g_stop = true;
   for (int i = 0; i < 2000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
   Check(zerotiles::g_idle.load() && !zerotiles::g_uav && zerotiles::g_todo.empty(), "zero: the run ends and frees its objects");
-  Check(zerotiles::g_res.size() == 4, "zero: the small buffer is left out, the other four are listed");
-  if (zerotiles::g_res.size() == 4) {
-    const zerotiles::Res &p = zerotiles::g_res[0], &t = zerotiles::g_res[1], &d = zerotiles::g_res[2], &x = zerotiles::g_res[3];
+  Check(zerotiles::g_res.size() == 5, "zero: the small buffer is left out, the other five are listed");
+  if (zerotiles::g_res.size() == 5) {
+    const zerotiles::Res &p = zerotiles::g_res[0], &t = zerotiles::g_res[1], &d = zerotiles::g_res[2], &x = zerotiles::g_res[3], &y = zerotiles::g_res[4];
     char m[200];
     snprintf(m, sizeof(m), "zero: buffer: %u of %u tiles never used (expected 509 of 512)", zerotiles::NeverUsed(p), p.tiles);
     Check(p.buffer && p.tiles == 512 && zerotiles::NeverUsed(p) == 509 && p.ever[3] && p.ever[4] && p.ever[511], m);
@@ -103,9 +107,11 @@ void Run() {
     snprintf(m, sizeof(m), "zero: depth array: %u of %u tiles never used (expected 384 of 512)", zerotiles::NeverUsed(d), d.tiles);
     Check(d.tiles == 512 && zerotiles::NeverUsed(d) == 384 && d.firstZero[2] == 128 && d.lastZero[2] == 0 && d.lastZero[0] == 128, m);
     Check(x.skipped && !x.scans, "zero: a format that cannot be read is counted, not guessed");
+    snprintf(m, sizeof(m), "zero: BC1 array: %u of %u tiles never used (expected 255 of 256)", zerotiles::NeverUsed(y), y.tiles);
+    Check(y.tiles == 256 && zerotiles::NeverUsed(y) == 255 && y.ever[9], m);
     int lines = 0;
     zerotiles::Report(nullptr, [&](const char*) { ++lines; }, {});
-    Check(lines == 4, "zero: three lines for the resources with 10 MB never used, and the sum");
+    Check(lines == 5, "zero: four lines for the resources with 10 MB never used, and the sum");
   }
 
   // hdr: a pair texture whose right half is a copy of a box of the source; then one texel of the source changes
