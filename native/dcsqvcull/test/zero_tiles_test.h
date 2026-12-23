@@ -4,6 +4,62 @@
 
 namespace zerotilestest {
 
+// Structured buffers whose stride does not divide the 16 MB step (DCS has 92, 96, 100, 1536), writes and who made them.
+void Strides(ID3D11Device* dev, ID3D11DeviceContext* c) {
+  for (UINT stride : {92u, 96u, 100u, 1536u, 2048u}) {
+    const UINT bytes = (40u << 20) / stride * stride;
+    std::vector<uint8_t> none(bytes, 0), ones(stride, 1);
+    D3D11_BUFFER_DESC d{bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, stride};
+    D3D11_SUBRESOURCE_DATA sd{none.data(), 0, 0};
+    ID3D11Buffer* b = nullptr;
+    dev->CreateBuffer(&d, &sd, &b);
+    ID3D11ShaderResourceView* v = nullptr;
+    if (b) dev->CreateShaderResourceView(b, nullptr, &v);
+    if (!v) return Check(false, "zero: strides: buffer");
+    auto put = [&](UINT at) {
+      const D3D11_BOX x{at, 0, 0, at + stride, 1, 1};
+      c->UpdateSubresource(b, 0, &x, ones.data(), 0, 0);
+      return at;
+    };
+    std::set<UINT> want;
+    auto used = [&](UINT at) { want.insert(at / 65536), want.insert((at + stride - 1) / 65536); };
+    used(put(0)), used(put((16u << 20) / stride * stride)), used(put(bytes - stride));  // the second lies across the step
+    c->CSSetShaderResources(3, 1, &v);  // bound to compute alone
+    zerotiles::Settings s;
+    s.every = 6, s.minMb = 8;
+    bool ok = zerotiles::Start(s, false);
+    zerotiles::Res* r = nullptr;
+    auto run = [&](uint32_t scans) {
+      for (int i = 0; i < 2000 && (!r || r->scans < scans); ++i) {
+        zerotiles::Frame(c), zerotiles::OnDispatch(c, 0), Sleep(1);
+        for (auto& x : zerotiles::g_res)
+          if (x.buffer && x.stride == stride) r = &x;
+      }
+    };
+    run(1);
+    ok = ok && r && r->tiles - zerotiles::NeverUsed(*r) == want.size();
+    for (UINT t : want) ok = ok && r->ever[t];
+    const UINT seen = 20u * 65536 / stride * stride, missed = 40u * 65536 / stride * stride;
+    if (r) {
+      zerotiles::OnWrite(c, b, 0, seen, 0, stride, 1, false, reinterpret_cast<const void*>(&GetTickCount));
+      put(seen), put(missed);
+      run(r->scans + 2);
+      ok = ok && r->writes == 1 && r->from.size() == 1;
+      const UINT lost = (missed + stride - 1) / 65536 - missed / 65536 + 1;
+      ok = ok && r->unseen == lost;
+    }
+    char m[160];
+    snprintf(m, sizeof(m), "zero: stride %u, bound to compute: used tiles found, a write seen is not 'unseen', one past the hooks is", stride);
+    Check(ok, m);
+    zerotiles::g_stop = true;
+    for (int i = 0; i < 2000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
+    zerotiles::g_res.clear();
+    ID3D11ShaderResourceView* no = nullptr;
+    c->CSSetShaderResources(3, 1, &no);
+    v->Release(), b->Release();
+  }
+}
+
 void Run() {
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* c = nullptr;
@@ -111,9 +167,10 @@ void Run() {
     Check(y.tiles == 256 && zerotiles::NeverUsed(y) == 255 && y.ever[9], m);
     int lines = 0;
     zerotiles::Report(nullptr, [&](const char*) { ++lines; }, {});
-    Check(lines == 5, "zero: four lines for the resources with 10 MB never used, and the sum");
+    Check(lines == 6 && zerotiles::g_tier >= 1, "zero: four lines for the resources with 10 MB never used, the sum, the device");
   }
 
+  Strides(dev, c);
   // hdr: a pair texture whose right half is a copy of a box of the source; then one texel of the source changes
   td = {256, 128, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
   std::vector<uint32_t> noise(256 * 128 * 2);
@@ -147,6 +204,13 @@ void Run() {
   zerotiles::g_hdrStop = true;
   for (int i = 0; i < 2000 && !zerotiles::g_hdrIdle.load(); ++i) zerotiles::Frame(c), Sleep(1);
   Check(zerotiles::g_hdrIdle.load() && !zerotiles::g_twin[1].src, "hdr: the run ends");
+  // without the pass timer: HdrEnd alone drives it, from the first frame to the end
+  Check(zerotiles::Start(s, true, true), "hdr alone: started");
+  for (int i = 0; i < 2000 && zerotiles::g_hdrPairs < 5; ++i) copy(), zerotiles::HdrEnd(c), Sleep(1);
+  Check(zerotiles::g_hdrPairs >= 5 && !zerotiles::g_hdrDiffPairs && zerotiles::HdrFrames() >= 5, "hdr alone: compared without a frame open of the pass timer");
+  zerotiles::g_hdrStop = true;
+  for (int i = 0; i < 2000 && !zerotiles::g_hdrIdle.load(); ++i) zerotiles::HdrEnd(c), Sleep(1);
+  Check(zerotiles::g_hdrIdle.load(), "hdr alone: the run ends");
   zerotiles::g_res.clear();
   gap::BoundaryKind(0, false);
   gap::g_on = false, gap::g_ctx = oldCtx;

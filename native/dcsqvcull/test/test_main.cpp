@@ -697,6 +697,7 @@ struct NgBuildPin {
 #include "gap_attrib_test.h"  // GPU map (G1): gap_attrib.h's analysis (calibration, gap = ops + starve + rest, causality)
 #include "pass_ident_test.h"  // audit 2026-12-14 T1 / 1.6 A+B: pass identity at execute time, GPU pass timing timestamps mode (WARP)
 #include "zero_tiles_test.h"  // GPU map: what large resources really hold (WARP)
+#include "clip_tiles_test.h"  // E1: memory only for written tiles of a ground array (WARP; the lever is not wired)
 #include "gap_test.h"  // GPU map (G1): gap_ablate.h / gap_run.h (specs, schedule, blocks, W2, WARP hook path); QV_GAP_W2_PERF=1: the W2 GPU bench
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
 
@@ -3063,6 +3064,7 @@ int main(int argc, char** argv) {
   if (QvGroup("gatest")) gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
   if (QvGpuGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   if (QvGroup("zerotiles")) zerotilestest::Run();  // GPU map: tiles never used, Far depth's second copy (WARP)
+  if (QvGroup("cliptiles")) cliptilestest::Run();  // E1: tiled ground array against a plain one, byte for byte (WARP)
   if (QvGroup("gaptest")) gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   if (QvGroup("estest")) {

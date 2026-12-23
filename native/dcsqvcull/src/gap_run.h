@@ -767,6 +767,33 @@ void WriteW2(const std::wstring& out, int run) {
       static_cast<unsigned long long>(g_foreign.load()));
 }
 
+// A plan of "hdr" lines alone runs without the pass timer: its context hooks make Far depth stand aside (ForeignTableHooks), so there
+// was nothing to compare (round 20261223-0640). Far depth's own frame end drives the counter then. False: the plan has other lines.
+bool RunHdrAlone(const std::vector<std::string>& lines) {
+  bool any = false;
+  for (const std::string& s : lines) {
+    if (s.rfind("hdr ", 0) == 0) any = true;
+    else if (s.rfind("out ", 0) != 0 && s.rfind("done ", 0) != 0) return false;
+  }
+  if (!any) return false;
+  for (const std::string& s : lines) {
+    if (s.rfind("done ", 0) == 0) {
+      Touch(std::wstring(s.begin() + 5, s.end()));
+    } else if (s.rfind("hdr ", 0) == 0) {
+      const int n = std::clamp(atoi(s.c_str() + 4), 1, 200000);
+      if (!zerotiles::Start({}, true, true)) {
+        Log("gap: hdr not started: %s", zerotiles::g_error.c_str());
+        continue;
+      }
+      const ULONGLONG t0 = GetTickCount64();
+      while (zerotiles::HdrFrames() < static_cast<uint32_t>(n) && GetTickCount64() - t0 < static_cast<ULONGLONG>(n) * 250 + 20000 && !zerotiles::g_hdrIdle.load()) Sleep(100);
+      if (!zerotiles::Finish()) Log("gap: hdr: no frame of Far depth came to end the run (is it on?); no report");
+      else zerotiles::HdrReport([](const char* t) { Log("gap: %s", t); });
+    }
+  }
+  Log("gap: plan finished");
+  return true;
+}
 DWORD WINAPI RunThread(void*) {
   struct Clear {
     ~Clear() { g_running = false; }
@@ -785,6 +812,7 @@ DWORD WINAPI RunThread(void*) {
     DeleteFileW(g_planPath.c_str());
   }
   Log("gap: plan with %zu lines (DEVELOPMENT ONLY: the picture is wrong on purpose while a class is ablated)", lines.size());
+  if (RunHdrAlone(lines)) return 0;
   for (auto& t : g_tag) t.store(0, std::memory_order_relaxed);
   for (auto& t : g_tagSkips) t.store(0, std::memory_order_relaxed);
   g_prevSerial = ~0ull;

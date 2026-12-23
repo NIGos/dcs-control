@@ -7,7 +7,11 @@
 // every scan is one a tiled resource (D3D11.2) need not back. D3D does not promise that a new texture is zero, so a tile
 // that is not zero may still never have been written. "zero in every scan" is what the leads can save; "zero now" also
 // counts tiles that were used and cleared.
-// Not covered: resources bound to compute alone, draws replayed from command lists (recorders off for this), formats
+// Writes: every copy, upload and depth clear of DCS's context into a listed resource (gpu_pass_timing.h's hooks call OnWrite
+// and OnClear) marks its tiles, with the DCS module that made the call. A tile that held zeros in one scan and data in the next
+// without a write seen in between is counted ("unseen"): a lever that gives tiles memory at their first write would lose it.
+// Resources bound to compute are listed at a dispatch; what a shader writes through a UAV has no tile (uav_dispatches only).
+// Not covered: draws replayed from command lists (recorders off for this), formats
 // without an unsigned twin to copy into (counted), mips smaller than a tile (counted as used).
 //
 // hdr: Far depth's second copy of a focus view's HDR picture (fixation_depth.h, at the ToneMappingPass begin) against
@@ -21,6 +25,7 @@ namespace zerotiles {
 using Ctx = ID3D11DeviceContext;
 constexpr UINT kTile = 65536, kRegion = 2048, kChunk = 16u << 20;
 constexpr UINT kMaxTiles = 1u << 17;  // 8 GB in one resource
+constexpr UINT kMaxStride = 2048;  // D3D11's limit for a structured buffer
 constexpr int kReadRing = 4;
 // {5B0E7C1A-6D0B-4B6E-9C55-0E4A1223E100}: our number on a resource (a pointer can be reused after a release)
 constexpr GUID kIdGuid = {0x5b0e7c1a, 0x6d0b, 0x4b6e, {0x9c, 0x55, 0x0e, 0x4a, 0x12, 0x23, 0xe1, 0x00}};
@@ -71,6 +76,11 @@ struct Res {
   uint32_t scans = 0, zeroNow = 0, draws = 0, lastFrame = ~0u;
   std::set<int> kinds;
   std::string name;
+  int usage = 0;
+  std::vector<uint8_t> wrote, since, zeroBefore;  // per tile: written in this run; since the last scan's copies; zero in the last result
+  uint32_t writes = 0, clears = 0, clearsZero = 0, depthDraws = 0, uavs = 0, unseen = 0;
+  uint32_t frame = ~0u, frameTiles = 0, frameCalls = 0, mostTiles = 0, mostCalls = 0, framesWritten = 0;  // fresh tiles (not written before in this run) and calls a frame
+  std::set<std::string> from;  // the modules that wrote
   bool skipped = false;
 };
 
@@ -78,8 +88,12 @@ struct Settings {
   int every = 600, minMb = 32;
 };
 Settings g_set;
+std::atomic<uint32_t> g_hdrFrames{0};
+inline uint32_t HdrFrames() { return g_hdrFrames.load(std::memory_order_relaxed); }
 std::atomic<bool> g_run{false}, g_stop{false}, g_idle{true}, g_hdrRun{false}, g_hdrStop{false}, g_hdrIdle{true};
 std::string g_error;
+bool g_own = false;       // our own copies pass the same hooks
+bool g_hdrAlone = false;  // hdr without the pass timer: its hooks keep Far depth from copying (round 20261223-0640). HdrEnd drives the frames
 bool g_list = false;  // this frame's draws are looked at
 uint32_t g_frame = 0, g_listed = 0, g_scans = 0, g_lost = 0, g_drain = 0;
 uint64_t g_lists = 0;
@@ -95,7 +109,9 @@ struct Read {
   ID3D11Buffer* b = nullptr;
   bool busy = false;
   uint32_t id = 0;  // the resource; ~0u: hdr
+  std::vector<uint8_t> judge;  // the resource's tiles written between the scan before and this one
 } g_read[kReadRing];
+int g_level = 0, g_tier = -1;  // what a tiled lever would have to work with
 ID3D11Device* g_dev = nullptr;  // borrowed: alive while DCS renders
 // hdr
 struct Twin {
@@ -117,7 +133,7 @@ const char kCs[] =
     "if(i.x<w&&i.y<h&&any(A[i.xy]*uint4(1,1,1,alpha))){uint x;o.InterlockedOr((first+i.y/th*tx+i.x/tw)*4,1,x);}}"
     "\n#elif MODE==1\n"
     "ByteAddressBuffer A:register(t0);[numthreads(64,1,1)]void main(uint3 i:SV_DispatchThreadID){"
-    "uint a=i.x*16;if(a<w&&any(A.Load4(a))){uint x;o.InterlockedOr((first+a/65536)*4,1,x);}}"
+    "uint a=i.x*16;if(a<w&&any(A.Load4(a+tx))){uint x;o.InterlockedOr((first+a/65536)*4,1,x);}}"  // tx: where the chunk starts in the copy
     "\n#else\n"
     "Texture2D<uint4> A:register(t0),B:register(t1);[numthreads(8,8,1)]void main(uint3 i:SV_DispatchThreadID){"
     "if(i.x<w&&i.y<h&&any(A[i.xy]!=B[i.xy])){uint x;o.InterlockedAdd(first*4,1,x);}}"
@@ -146,6 +162,8 @@ inline bool Prepare(Ctx* c) {
   c->GetDevice(&g_dev);
   if (!g_dev) return false;
   g_dev->Release();
+  D3D11_FEATURE_DATA_D3D11_OPTIONS1 o1{};
+  g_level = g_dev->GetFeatureLevel(), g_tier = SUCCEEDED(g_dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS1, &o1, sizeof(o1))) ? o1.TiledResourcesTier : -1;
   bool ok = true;
   for (int i = 0; i < 3; ++i)
     ok = ok && SUCCEEDED(g_dev->CreateComputeShader(g_code[i]->GetBufferPointer(), g_code[i]->GetBufferSize(), nullptr, &g_cs[i]));
@@ -155,11 +173,11 @@ inline bool Prepare(Ctx* c) {
   for (Read& r : g_read) ok = ok && SUCCEEDED(g_dev->CreateBuffer(&s, nullptr, &r.b));
   D3D11_BUFFER_DESC k{32, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
   ok = ok && SUCCEEDED(g_dev->CreateBuffer(&k, nullptr, &g_cb));
-  D3D11_BUFFER_DESC r{kChunk, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+  D3D11_BUFFER_DESC r{kChunk + 2 * kMaxStride + 16, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
   ok = ok && SUCCEEDED(g_dev->CreateBuffer(&r, nullptr, &g_raw));
   D3D11_SHADER_RESOURCE_VIEW_DESC v{};
   v.Format = DXGI_FORMAT_R32_TYPELESS, v.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-  v.BufferEx.NumElements = kChunk / 4, v.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+  v.BufferEx.NumElements = (kChunk + 2 * kMaxStride + 16) / 4, v.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
   ok = ok && SUCCEEDED(g_dev->CreateShaderResourceView(g_raw, &v, &g_rawSrv));
   D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
   u.Format = DXGI_FORMAT_R32_TYPELESS, u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
@@ -237,10 +255,15 @@ inline Read* FreeRead() {
   return nullptr;
 }
 
+struct Own {
+  Own() { g_own = true; }
+  ~Own() { g_own = false; }
+};
 inline bool Scan(Ctx* c, uint32_t id, ID3D11Resource* src) {
   Read* to = FreeRead();
   if (!to) return false;
   Res& r = g_res[id];
+  const Own own;
   Keep keep(c);
   const UINT zero[4] = {};
   c->ClearUnorderedAccessViewUint(g_uav, zero);
@@ -248,9 +271,12 @@ inline bool Scan(Ctx* c, uint32_t id, ID3D11Resource* src) {
   if (r.buffer) {
     for (UINT at = 0; at < r.w; at += kChunk) {
       const UINT n = (std::min)(kChunk, r.w - at);
-      const D3D11_BOX b{at, 0, 0, at + n, 1, 1};
+      // a box off a structured buffer's stride is dropped without a word: strides of 92, 96, 100 and 1536 read as all zero (round 20261223-0640)
+      const UINT st = (r.misc & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) && r.stride ? r.stride : 1, from = at / st * st;
+      const UINT to2 = (std::min)((at + n + st - 1) / st * st, r.w);
+      const D3D11_BOX b{from, 0, 0, to2, 1, 1};
       c->CopySubresourceRegion(g_raw, 0, 0, 0, 0, src, 0, &b);
-      Go(c, 1, g_rawSrv, nullptr, {at / kTile, 0, 0, 0, n, 0, 0, 0}, (n + 1023) / 1024, 1);
+      Go(c, 1, g_rawSrv, nullptr, {at / kTile, at - from, 0, 0, n, 0, 0, 0}, (n + 1023) / 1024, 1);
     }
   } else {
     UINT tw, th;
@@ -286,6 +312,7 @@ inline bool Scan(Ctx* c, uint32_t id, ID3D11Resource* src) {
   if (!ok) return r.skipped = true, true;
   c->CopyResource(to->b, g_out);
   to->busy = true, to->id = id;
+  to->judge.swap(r.since), r.since.assign(r.tiles, 0);
   ++g_scans;
   return true;
 }
@@ -304,8 +331,12 @@ inline void Take(const Read& rd, const uint32_t* v) {
   r.zeroNow = 0;
   for (const Part& p : r.parts)
     for (UINT i = p.first; i < p.first + p.tx * p.ty; ++i)
-      if (v[i]) r.ever[i] = 1;
-      else ++z[p.slice], ++r.zeroNow;
+      if (v[i]) {
+        if (r.scans && r.zeroBefore[i] && !rd.judge[i]) ++r.unseen;
+        r.ever[i] = 1, r.zeroBefore[i] = 0;
+      } else {
+        ++z[p.slice], ++r.zeroNow, r.zeroBefore[i] = 1;
+      }
   if (!r.scans++) r.firstZero = z;
   r.lastZero = z;
 }
@@ -326,14 +357,14 @@ inline uint32_t IdOf(ID3D11Resource* s, bool* fresh) {
     D3D11_BUFFER_DESC d;
     static_cast<ID3D11Buffer*>(s)->GetDesc(&d);
     if (d.ByteWidth < least) return ~0u;
-    r.buffer = true, r.w = d.ByteWidth, r.h = 1, r.bind = d.BindFlags, r.misc = d.MiscFlags, r.stride = d.StructureByteStride, r.bytes = d.ByteWidth;
+    r.buffer = true, r.usage = d.Usage, r.w = d.ByteWidth, r.h = 1, r.bind = d.BindFlags, r.misc = d.MiscFlags, r.stride = d.StructureByteStride, r.bytes = d.ByteWidth;
     r.tiles = (d.ByteWidth + kTile - 1) / kTile;
     r.parts.push_back({0, 0, d.ByteWidth, 1, r.tiles, 1, 0});
   } else if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
     D3D11_TEXTURE2D_DESC d;
     static_cast<ID3D11Texture2D*>(s)->GetDesc(&d);
     if (static_cast<uint64_t>(d.Width) * d.Height * d.ArraySize * 16 < least) return ~0u;  // 128 bits a texel at most
-    r.w = d.Width, r.h = d.Height, r.arr = d.ArraySize, r.mips = d.MipLevels, r.fmt = d.Format, r.bind = d.BindFlags, r.misc = d.MiscFlags;
+    r.usage = d.Usage, r.w = d.Width, r.h = d.Height, r.arr = d.ArraySize, r.mips = d.MipLevels, r.fmt = d.Format, r.bind = d.BindFlags, r.misc = d.MiscFlags;
     r.shape = ShapeOf(d.Format);
     if (!r.shape.bits || d.SampleDesc.Count != 1) {
       r.skipped = true;
@@ -361,7 +392,8 @@ inline uint32_t IdOf(ID3D11Resource* s, bool* fresh) {
   UINT ns = sizeof(nm);
   static const GUID kName = {0x429b8c22, 0x9188, 0x4b0c, {0x87, 0x42, 0xac, 0xb0, 0xbf, 0x85, 0xc2, 0x00}};
   if (SUCCEEDED(s->GetPrivateData(kName, &ns, nm))) r.name.assign(nm, ns);
-  r.ever.assign(r.tiles, 0);
+  if (r.skipped) r.tiles = 0, r.parts.clear();
+  for (auto* m : {&r.ever, &r.wrote, &r.since, &r.zeroBefore}) m->assign(r.tiles, 0);
   const uint32_t id = static_cast<uint32_t>(g_res.size());
   g_res.push_back(std::move(r));
   tag[0] = id, tag[1] = g_run_no;
@@ -371,12 +403,77 @@ inline uint32_t IdOf(ID3D11Resource* s, bool* fresh) {
 }
 
 inline bool Wanted() { return g_list; }  // render thread
-// One draw of DCS's context.
-inline void OnDraw(Ctx* c, int kind) {
-  ID3D11ShaderResourceView* v[256] = {};
-  c->VSGetShaderResources(0, 128, v);
-  c->PSGetShaderResources(0, 128, v + 128);
-  for (auto* p : v) {
+inline void MarkRect(Res& r, const Part& p, UINT x0, UINT y0, UINT x1, UINT y1) {  // elements of a part, ends not in
+  UINT tw = kTile, th = 1;
+  if (!r.buffer) TileOf(r.shape.bits, &tw, &th);
+  x1 = (std::min)(x1, p.w), y1 = (std::min)(y1, p.h);
+  if (x0 >= x1 || y0 >= y1) return;
+  for (UINT y = y0 / th; y <= (y1 - 1) / th; ++y)
+    for (UINT x = x0 / tw; x <= (x1 - 1) / tw; ++x) {
+      const UINT i = p.first + y * p.tx + x;
+      if (!r.wrote[i]) ++r.frameTiles;
+      r.wrote[i] = r.since[i] = 1;
+    }
+  r.mostTiles = (std::max)(r.mostTiles, r.frameTiles);
+}
+inline Res* Written(ID3D11Resource* d, const void* caller) {
+  if (!g_run.load(std::memory_order_relaxed) || g_own || !d || !g_uav) return nullptr;
+  bool fresh;
+  const uint32_t id = IdOf(d, &fresh);
+  if (id == ~0u) return nullptr;
+  Res& r = g_res[id];
+  if (r.frame != g_frame) r.frame = g_frame, r.frameTiles = r.frameCalls = 0, ++r.framesWritten;
+  r.mostCalls = (std::max)(r.mostCalls, ++r.frameCalls);
+  static const void* last = nullptr;  // render thread
+  static std::string name;
+  if (caller != last || name.empty()) {
+    HMODULE m = nullptr;
+    char path[MAX_PATH] = {};
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<const char*>(caller), &m);
+    if (m) GetModuleFileNameA(m, path, MAX_PATH);
+    const char* const f = strrchr(path, '\\');
+    name = m ? (f ? f + 1 : path) : "?", last = caller;
+  }
+  r.from.insert(name);
+  return &r;
+}
+// A copy or an upload into (sub, x, y): w, h of the box in texels (bytes of a buffer), 0 = the whole subresource. all: CopyResource.
+inline void OnWrite(Ctx*, ID3D11Resource* d, UINT sub, UINT x, UINT y, UINT w, UINT h, bool all, const void* caller) {
+  Res* const r = Written(d, caller);
+  if (!r) return;
+  ++r->writes;
+  for (const Part& p : r->parts) {
+    if (!all && p.sub != sub) continue;
+    const UINT k = r->shape.block;
+    if (all || !w) MarkRect(*r, p, 0, 0, p.w, p.h);
+    else MarkRect(*r, p, x / k, y / k, (x + w + k - 1) / k, (y + h + k - 1) / k);
+  }
+}
+inline void MarkSlices(Res& r, const D3D11_DEPTH_STENCIL_VIEW_DESC& d) {
+  const bool arr = d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+  const UINT a = arr ? d.Texture2DArray.FirstArraySlice : 0, n = arr ? d.Texture2DArray.ArraySize : 1, mip = arr ? d.Texture2DArray.MipSlice : d.Texture2D.MipSlice;
+  for (const Part& p : r.parts)
+    if (p.slice >= a && p.slice - a < n && p.sub % r.mips == mip) MarkRect(r, p, 0, 0, p.w, p.h);
+}
+inline void OnClear(Ctx*, ID3D11DepthStencilView* v, float depth, const void* caller) {
+  if (!v || !g_run.load(std::memory_order_relaxed) || g_own) return;
+  ID3D11Resource* s = nullptr;
+  v->GetResource(&s);
+  if (Res* const r = Written(s, caller)) {
+    D3D11_DEPTH_STENCIL_VIEW_DESC d;
+    v->GetDesc(&d);
+    ++r->clears, r->clearsZero += depth == 0.0f;
+    MarkSlices(*r, d);
+  }
+  if (s) s->Release();
+}
+
+// One dispatch of DCS's context: what compute reads and writes is listed as a draw's textures are (kind: the pass).
+inline void OnDispatch(Ctx* c, int kind);
+
+inline void List(ID3D11View* const* v, int n, int kind, bool uav) {
+  for (int i = 0; i < n; ++i) {
+    ID3D11View* const p = v[i];
     if (!p) continue;
     ID3D11Resource* s = nullptr;
     p->GetResource(&s);
@@ -385,7 +482,7 @@ inline void OnDraw(Ctx* c, int kind) {
     const uint32_t id = IdOf(s, &fresh);
     if (id != ~0u) {
       Res& r = g_res[id];
-      ++r.draws, r.kinds.insert(kind);
+      ++r.draws, r.kinds.insert(kind), r.uavs += uav;
       if (r.lastFrame != g_frame) {
         r.lastFrame = g_frame;
         if (!r.skipped) g_todo.push_back({id, s}), s->AddRef();
@@ -393,6 +490,32 @@ inline void OnDraw(Ctx* c, int kind) {
     }
     s->Release();
   }
+}
+inline void OnDraw(Ctx* c, int kind) {
+  ID3D11ShaderResourceView* v[256] = {};
+  c->VSGetShaderResources(0, 128, v);
+  c->PSGetShaderResources(0, 128, v + 128);
+  List(reinterpret_cast<ID3D11View* const*>(v), 256, kind, false);
+  ID3D11DepthStencilView* z = nullptr;
+  c->OMGetRenderTargets(0, nullptr, &z);
+  if (!z) return;
+  ID3D11Resource* s = nullptr;
+  z->GetResource(&s);
+  D3D11_DEPTH_STENCIL_VIEW_DESC d;
+  z->GetDesc(&d);
+  bool fresh;
+  const uint32_t id = d.Flags & D3D11_DSV_READ_ONLY_DEPTH ? ~0u : IdOf(s, &fresh);
+  if (id != ~0u) ++g_res[id].depthDraws, MarkSlices(g_res[id], d);
+  s->Release(), z->Release();
+}
+inline void OnDispatch(Ctx* c, int kind) {
+  if (!g_list || g_own) return;
+  ID3D11ShaderResourceView* v[128] = {};
+  ID3D11UnorderedAccessView* u[8] = {};
+  c->CSGetShaderResources(0, 128, v);
+  c->CSGetUnorderedAccessViews(0, 8, u);
+  List(reinterpret_cast<ID3D11View* const*>(v), 128, kind, false);
+  List(reinterpret_cast<ID3D11View* const*>(u), 8, kind, true);
 }
 
 // gap_ablate.h FrameOpen (render thread).
@@ -444,9 +567,11 @@ inline void NoteHdr(int view, ID3D11Texture2D* ours, UINT x, ID3D11Resource* src
 // Far depth's EndFrame: after xrEndFrame, before the next frame's first pass writes anything.
 inline void HdrEnd(Ctx* c) {
   if (!g_hdrRun.load(std::memory_order_relaxed)) return;
+  if (g_hdrAlone) Frame(c), g_hdrFrames.fetch_add(1, std::memory_order_relaxed);
   if (!g_uav || !c || !(g_twin[0].src || g_twin[1].src)) return DropTwins();
   Read* to = FreeRead();
   if (!to) return ++g_hdrSkipped, DropTwins();
+  const Own own;
   Keep keep(c);
   const UINT zero[4] = {};
   c->ClearUnorderedAccessViewUint(g_uav, zero);
@@ -480,7 +605,7 @@ inline void HdrEnd(Ctx* c) {
   DropTwins();
 }
 
-inline bool Start(const Settings& s, bool hdr) {
+inline bool Start(const Settings& s, bool hdr, bool alone = false) {
   if (g_run.load() || g_hdrRun.load()) return g_error = "still running", false;
   g_error.clear();
   if (!Compile()) return false;
@@ -488,6 +613,7 @@ inline bool Start(const Settings& s, bool hdr) {
   g_stop = g_hdrStop = false;
   if (hdr) {
     g_hdrPairs = g_hdrDiffPairs = g_hdrDiffTexels = g_hdrSkipped = 0;
+    g_frame = 0, g_hdrAlone = alone, g_hdrFrames = 0;
     g_hdrIdle = false, g_hdrRun = true;
   } else {
     g_set = s;
@@ -514,7 +640,8 @@ inline std::string Slices(const std::vector<uint32_t>& z) {
 template <class L>
 void Report(FILE* csv, L&& log, const std::vector<std::string>& kinds) {
   if (csv) fprintf(csv, "id,kind,w,h,slices,mips,format,bind,misc,stride,mb,tiles,scans,zero_now,zero_always,zero_always_mb,draws,"
-                        "zero_first_by_slice,zero_last_by_slice,passes,name\n");
+                        "zero_first_by_slice,zero_last_by_slice,passes,name,usage,writes,tiles_written,written_still_zero,unseen,clears,clears_zero,"
+                        "depth_draws,uav_dispatches,frames_written,most_tiles_a_frame,most_calls_a_frame,written_by\n");
   double mb = 0, zero = 0;
   uint32_t skipped = 0;
   char b[640];
@@ -523,12 +650,17 @@ void Report(FILE* csv, L&& log, const std::vector<std::string>& kinds) {
     const uint32_t never = NeverUsed(r);
     std::string ks;
     for (int k : r.kinds) ks += (ks.empty() ? "" : " | ") + (k >= 0 && k < static_cast<int>(kinds.size()) ? kinds[k] : std::to_string(k));
+    uint32_t wrote = 0, still = 0;
+    for (size_t t = 0; t < r.wrote.size(); ++t) wrote += r.wrote[t], still += r.wrote[t] && r.zeroBefore[t];
+    std::string by;
+    for (const auto& f : r.from) by += (by.empty() ? "" : " ") + f;
     for (char& ch : ks)
       if (ch == '"') ch = '\'';
     if (csv)
-      fprintf(csv, "%zu,%s,%u,%u,%u,%u,%d,0x%x,0x%x,%u,%.2f,%u,%u,%u,%u,%.2f,%u,\"%s\",\"%s\",\"%s\",\"%s\"\n", i, r.buffer ? "buffer" : "texture", r.w,
+      fprintf(csv, "%zu,%s,%u,%u,%u,%u,%d,0x%x,0x%x,%u,%.2f,%u,%u,%u,%u,%.2f,%u,\"%s\",\"%s\",\"%s\",\"%s\",%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,\"%s\"\n", i, r.buffer ? "buffer" : "texture", r.w,
               r.h, r.arr, r.mips, static_cast<int>(r.fmt), r.bind, r.misc, r.stride, r.bytes / 1048576.0, r.tiles, r.scans, r.zeroNow, never,
-              never / 16.0, r.draws, Slices(r.firstZero).c_str(), Slices(r.lastZero).c_str(), ks.c_str(), r.name.c_str());
+              never / 16.0, r.draws, Slices(r.firstZero).c_str(), Slices(r.lastZero).c_str(), ks.c_str(), r.name.c_str(), r.usage, r.writes, wrote, still, r.unseen, r.clears, r.clearsZero, r.depthDraws, r.uavs, r.framesWritten,
+              r.mostTiles, r.mostCalls, by.c_str());
     if (r.skipped || !r.scans) {
       ++skipped;
       continue;
@@ -544,6 +676,8 @@ void Report(FILE* csv, L&& log, const std::vector<std::string>& kinds) {
            "lists executed %llu (their draws are not seen)%s%s",
            g_res.size(), g_set.minMb, mb, zero, g_scans, skipped, g_lost, static_cast<unsigned long long>(g_lists), g_error.empty() ? "" : ", error: ",
            g_error.c_str());
+  log(b);
+  snprintf(b, sizeof(b), "zero: DCS's device: feature level 0x%x, tiled resources tier %d", g_level, g_tier);
   log(b);
 }
 template <class L>

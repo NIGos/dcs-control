@@ -343,6 +343,7 @@ struct OpStamp {
 void STDMETHODCALLTYPE H_CopyResource(Ctx* c, ID3D11Resource* d, ID3D11Resource* s) {
   CountOp(c, kCopyResource);
   OpStamp os(c, kCopyResource);
+  if (c == g_ctx) zerotiles::OnWrite(c, d, 0, 0, 0, 0, 0, true, _ReturnAddress());  // GPU map plan line "zero" only, as below
   Orig<decltype(&H_CopyResource)>(kCopyResource)(c, d, s);
   Rearm(c, kCopyResource);
 }
@@ -350,6 +351,7 @@ void STDMETHODCALLTYPE H_CopySubresourceRegion(Ctx* c, ID3D11Resource* d, UINT d
                                                ID3D11Resource* s, UINT ss, const D3D11_BOX* b) {
   CountOp(c, kCopySubresourceRegion);
   OpStamp os(c, kCopySubresourceRegion);
+  if (c == g_ctx) zerotiles::OnWrite(c, d, ds, x, y, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, false, _ReturnAddress());
   Orig<decltype(&H_CopySubresourceRegion)>(kCopySubresourceRegion)(c, d, ds, x, y, z, s, ss, b);
   Rearm(c, kCopySubresourceRegion);
 }
@@ -371,6 +373,7 @@ void STDMETHODCALLTYPE H_UpdateSubresource(Ctx* c, ID3D11Resource* d, UINT ds, c
     OpStamp cal(c, kOpCount);
   }
   OpStamp os(c, sample_ ? static_cast<int>(kUpdateSubresource) : -1);
+  if (c == g_ctx) zerotiles::OnWrite(c, d, ds, b ? b->left : 0, b ? b->top : 0, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, false, _ReturnAddress());
   if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, d, ds, b, p);  // R139 (VRS probe)
   // W1 (w1_water.h): inside a predicated water block a buffer upload is kept for the replay after it, anything else
   // goes through unpredicated.
@@ -390,6 +393,7 @@ void STDMETHODCALLTYPE H_ClearRenderTargetView(Ctx* c, ID3D11RenderTargetView* v
 void STDMETHODCALLTYPE H_ClearDepthStencilView(Ctx* c, ID3D11DepthStencilView* v, UINT f, FLOAT d, UINT8 s) {
   CountOp(c, kClearDSV);
   OpStamp os(c, kClearDSV);
+  if (c == g_ctx && f & D3D11_CLEAR_DEPTH) zerotiles::OnClear(c, v, d, _ReturnAddress());
   Orig<decltype(&H_ClearDepthStencilView)>(kClearDSV)(c, v, f, d, s);
   Rearm(c, kClearDSV);
 }
@@ -414,6 +418,7 @@ void STDMETHODCALLTYPE H_GenerateMips(Ctx* c, ID3D11ShaderResourceView* v) {
 void STDMETHODCALLTYPE H_Dispatch(Ctx* c, UINT x, UINT y, UINT z) {
   CountOp(c, kDispatch);
   OpStamp os(c, kDispatch);
+  if (c == g_ctx) zerotiles::OnDispatch(c, gap::g_curKind);
   const bool cfv = chainfast::g_verify.load(std::memory_order_relaxed);
   if (cfv) chainfast::PreDispatch(c);
   if (!sfast::g_live.load(std::memory_order_relaxed) ||
@@ -425,6 +430,7 @@ void STDMETHODCALLTYPE H_Dispatch(Ctx* c, UINT x, UINT y, UINT z) {
 void STDMETHODCALLTYPE H_DispatchIndirect(Ctx* c, ID3D11Buffer* b, UINT o) {
   CountOp(c, kDispatchIndirect);
   OpStamp os(c, kDispatchIndirect);
+  if (c == g_ctx) zerotiles::OnDispatch(c, gap::g_curKind);
   const bool cfv = chainfast::g_verify.load(std::memory_order_relaxed);
   if (cfv) chainfast::PreDispatch(c);
   Orig<decltype(&H_DispatchIndirect)>(kDispatchIndirect)(c, b, o);
