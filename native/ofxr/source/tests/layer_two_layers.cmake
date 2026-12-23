@@ -108,6 +108,11 @@ endif()
 if(DEFINED FALLBACK_IDLE_MS)
     set(ENV{XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS} "${FALLBACK_IDLE_MS}")
 endif()
+# DCS Control (0280): REMAKE_REFUSE_MS=<ms>, the runtime refuses a private
+# swapchain made again for that long (XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS).
+if(DEFINED REMAKE_REFUSE_MS)
+    set(ENV{XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS} "${REMAKE_REFUSE_MS}")
+endif()
 # DCS Control (0258): REFUSE_US=<us>, every 60th application frame is a prime
 # the GPU is that late for, and cold_busy_wait_us (0256) takes every frame.
 if(DEFINED REFUSE_US)
@@ -304,7 +309,9 @@ elseif(NOT in_place EQUAL 0 OR NOT borrowed_slots EQUAL 0 OR NOT in_place_lost E
     message(FATAL_ERROR "current in place without the key: ${mode_lines}")
 endif()
 if(DEFINED TEXTURES)
-    if(textures_made LESS 6 OR NOT textures_refused EQUAL 0 OR
+    if(textures_made LESS 6 OR
+       (NOT DEFINED REMAKE_REFUSE_MS AND NOT textures_refused EQUAL 0) OR
+       (DEFINED REMAKE_REFUSE_MS AND (textures_refused LESS 1 OR textures_again LESS 1)) OR
        (DEFINED FALLBACK_IDLE_MS AND textures_back LESS textures_made) OR
        (DEFINED FALLBACK_IDLE_MS AND DEFINED REFUSALS AND textures_again LESS 1))
         message(FATAL_ERROR "private ring textures: ${mode_lines}")

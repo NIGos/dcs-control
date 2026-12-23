@@ -1385,6 +1385,10 @@ struct SessionState {
     std::atomic<bool> private_fallbacks{false};
     std::atomic<std::int64_t> private_fallback_used_ms{0};
     std::atomic<std::uint64_t> private_publishes{0};
+    // DCS Control (0280): the runtime refused such a swapchain this many times
+    // in a row; none is asked for before private_create_retry_ms (the same clock).
+    std::atomic<std::uint32_t> private_create_refusals{0};
+    std::atomic<std::int64_t> private_create_retry_ms{0};
     // How long unused before one goes back; tests shorten it
     // (XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS=<ms>, read at the session's creation).
     std::int64_t private_fallback_idle_ms{3000};
@@ -12767,13 +12771,23 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         PrivateTexture& texture = *image.texture;
         const auto& dispatch = session.dispatch;
         std::scoped_lock lock(texture.mutex);
-        const auto refused = [&](std::uint64_t why) {
+        const auto refused = [&](std::uint64_t why, std::uint64_t again_ms = 0) {
             // foveated_mode result=9: a texture not copied: a= why (1 no
             // runtime swapchain, 2 its image, 3 the copy, 4 (0278) the
-            // application took the texture back), b= copies so far.
+            // application took the texture back), b= copies so far,
+            // c= (0280) for a=1 the ms until one is asked for again.
             xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 9, why,
-                session.private_publishes.load(), 0);
+                session.private_publishes.load(), again_ms);
             return XrSwapchain{XR_NULL_HANDLE};
+        };
+        // DCS Control (0280): a runtime that refuses a swapchain is not asked
+        // again at every frame: after 100 ms, doubling up to 1 s, so a refusal
+        // that ends is noticed within about the time it lasted.
+        const auto refused_swapchain = [&] {
+            const std::uint32_t doublings = std::min(session.private_create_refusals.fetch_add(1), 4U);
+            const std::int64_t wait_ms = std::min<std::int64_t>(100LL << doublings, 1000);
+            session.private_create_retry_ms.store(private_fallback_now_ms() + wait_ms);
+            return refused(1, static_cast<std::uint64_t>(wait_ms));
         };
         if (!texture.readable()) { // DCS Control (0278)
             return refused(4);
@@ -12789,12 +12803,16 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         const std::vector<ID3D12Resource*>& shown_images = shared ? shared->images : texture.shown_images;
         bool made = false;
         if (!shared && texture.shown.handle == XR_NULL_HANDLE) {
+            if (session.private_create_refusals.load() != 0 &&
+                private_fallback_now_ms() < session.private_create_retry_ms.load()) {
+                return XR_NULL_HANDLE; // DCS Control (0280): refused a moment ago
+            }
             const xrfg::vram::Scope vram_scope(texture.category, texture.role);
             XrSwapchain handle = XR_NULL_HANDLE;
             if (XR_FAILED(with_runtime_entry(&session, [&] {
                     return dispatch->create_swapchain(session.handle, &texture.info, &handle);
                 })) || handle == XR_NULL_HANDLE) {
-                return refused(1);
+                return refused_swapchain();
             }
             std::vector<ID3D12Resource*> images;
             const D3D12_RESOURCE_DESC own = texture.texture->GetDesc();
@@ -12816,8 +12834,9 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
                 static_cast<void>(with_runtime_entry(&session, [&] {
                     return dispatch->destroy_swapchain(handle);
                 }));
-                return refused(1);
+                return refused_swapchain();
             }
+            session.private_create_refusals.store(0); // DCS Control (0280)
             texture.shown = {};
             texture.shown.handle = handle;
             texture.shown_images = std::move(images);

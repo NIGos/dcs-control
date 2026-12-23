@@ -1075,6 +1075,14 @@ std::atomic<bool> g_composed_not_given{false};
 std::atomic<std::uint32_t> g_composed_wait_misuse{0};
 std::atomic<std::uint32_t> g_composed_after_two_layer{0};
 
+// DCS Control (0280): XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS=<ms>: once a private
+// swapchain has gone back, every creation of one is refused for that long from
+// the first; how often the layer asked meanwhile.
+std::int64_t g_two_layer_remake_refuse_ms = 0;
+std::atomic<bool> g_two_layer_given_back{false};
+std::atomic<std::int64_t> g_two_layer_remake_refused_at{0};
+std::atomic<std::uint32_t> g_two_layer_remakes_refused{0};
+
 [[nodiscard]] bool is_application_swapchain(XrSwapchain swapchain) {
     return swapchain == g_application_swapchain ||
            swapchain == g_application_swapchain_right;
@@ -2243,6 +2251,16 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
             *swapchain = side == 1U ? g_application_swapchain_right : g_application_swapchain;
             return XR_SUCCESS;
         }
+        if (g_two_layer_remake_refuse_ms != 0 && g_two_layer_given_back.load()) { // DCS Control (0280)
+            const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::int64_t first = 0;
+            if (g_two_layer_remake_refused_at.compare_exchange_strong(first, now)) first = now;
+            if (now - first < g_two_layer_remake_refuse_ms) {
+                g_two_layer_remakes_refused.fetch_add(1);
+                return XR_ERROR_RUNTIME_FAILURE;
+            }
+        }
         const std::array<std::array<XrSwapchain, 4>, 2> routes{{
             {g_current_swapchain, g_current_swapchain_b, g_synthetic_swapchain, g_synthetic_swapchain_b},
             {g_current_swapchain_right, g_current_swapchain_right_b, g_synthetic_swapchain_right,
@@ -2481,7 +2499,10 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_destroy_swapchain(XrSwapchain swapchain) {
         std::scoped_lock lock(g_two_layer_route_mutex);
         for (std::size_t side = 0; side < 2; ++side) {
             for (std::size_t index = 0; index < 4; ++index) {
-                if (routes[side][index] == swapchain) g_two_layer_live[side][index] = false;
+                if (routes[side][index] == swapchain) {
+                    g_two_layer_live[side][index] = false;
+                    g_two_layer_given_back.store(true); // 0280
+                }
             }
         }
     }
@@ -4291,6 +4312,9 @@ int main(int argc, char** argv) {
             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
                 g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
             }
+            if (GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS", refusals, sizeof(refusals)) != 0) { // 0280
+                g_two_layer_remake_refuse_ms = std::max(0, std::atoi(refusals));
+            }
             if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_WAIT_TIMEOUTS", refusals, sizeof(refusals)) != 0) { // 0279
                 g_composed_wait_timeouts = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
                 g_composed_refusals_expected += g_composed_wait_timeouts; // two layers, then composed again
@@ -4393,6 +4417,16 @@ int main(int argc, char** argv) {
                       << g_composed_wait_misuse.load() << '\n'; // 0279
             std::cerr << "two layers composed: validation failed\n";
             return EXIT_FAILURE;
+        }
+        // DCS Control (0280): asked again after 100 ms, doubling: not every frame.
+        if (g_two_layer_remake_refuse_ms != 0) {
+            const std::uint32_t asked = g_two_layer_remakes_refused.load();
+            std::cout << "two layers: private swapchains refused for " << g_two_layer_remake_refuse_ms
+                      << " ms, asked for " << asked << " time(s) meanwhile\n";
+            if (asked < 1 || asked > 6) {
+                std::cerr << "two layers composed: a refused swapchain asked for " << asked << " times (1 to 6)\n";
+                return EXIT_FAILURE;
+            }
         }
         if (g_two_layer_tint && !two_layer_judge_tint()) { // DCS Control (0258)
             std::cerr << "two layers composed: an image that is not its frame's\n";

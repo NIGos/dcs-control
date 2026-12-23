@@ -1746,6 +1746,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "off_modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-DMODES=1"
             "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DMODES=1,-DFALLBACK_IDLE_MS=1"
             "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1"
+            # 0280: the runtime refuses the swapchains made again for 250 ms: not asked at every frame.
+            "refused_create|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DWAIT_TIMEOUTS=90,-DREMAKE_REFUSE_MS=250,-DFALLBACK_IDLE_MS=1"
             # 0279: the runtime gives the composed image late: the same image waited for again, then composed again.
             "off_wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DWAIT_TIMEOUTS=5"
             "wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DWAIT_TIMEOUTS=5,-DFALLBACK_IDLE_MS=1"

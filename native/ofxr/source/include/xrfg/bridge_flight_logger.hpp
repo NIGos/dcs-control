@@ -1070,7 +1070,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     result=8 a texture copied to a runtime swapchain for a frame that
     //     was not composed (the first copy, and whenever that swapchain had to
     //     be made again: b= 1), c= copies so far; result=9 one that could not
-    //     be: a= 1 no runtime swapchain, 2 its image, 3 the copy; result=10 a
+    //     be: a= 1 no runtime swapchain (c= the ms until one is asked for
+    //     again, 0280), 2 its image, 3 the copy; result=10 a
     //     runtime swapchain given back, unused for 3 s: a= it, b= its images,
     //     c= copies so far.
     //   result=11 (DCS Control 0277), `[ofxr] composed_ring_textures`: the one
