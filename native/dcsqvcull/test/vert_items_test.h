@@ -17,6 +17,7 @@ Rig* g_r = nullptr;
 struct Rig {
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ctx = nullptr;
+  ID3D11Query* end = nullptr;
   ID3D11Texture2D* tex[4] = {};
   ID3D11DepthStencilView* dsv[4] = {};
   BufObj args, bucketOf, count;
@@ -28,6 +29,7 @@ struct Rig {
   std::vector<uint8_t> loaded = std::vector<uint8_t>(kRecs, 1);
   std::function<bool(uint32_t rec, int col)> filled = [](uint32_t r, int) { return r % 3 == 0; };
   bool wrongBucket = false, oddWord = false;
+  int wrongCol = -1;  // -1: in every run
   uint64_t frame = 64 * 50 + 10, made = 0, asked = 0;
   int tech = 0;
   int wasCur = dpass::g_cur;
@@ -84,6 +86,7 @@ struct Rig {
     for (auto* x : dsv) if (x) x->Release();
     for (auto* x : tex) if (x) x->Release();
     for (auto* x : {args.b, bucketOf.b, count.b}) if (x) x->Release();
+    if (end) end->Release();
     if (ctx) ctx->Release();
     if (dev) dev->Release();
     g_r = nullptr;
@@ -100,7 +103,7 @@ struct Rig {
       a[r * 8] = on ? 36 : 0, a[r * 8 + 1] = on, a[r * 8 + 7] = 0xdead;
       if (on) n[r + 50] = 2;
     }
-    if (wrongBucket) n[50] = 0;
+    if (wrongBucket && (wrongCol < 0 || wrongCol == col)) n[50] = 0;
     if (oddWord) a[0] = 0;
     ctx->UpdateSubresource(args.b, 0, nullptr, a.data(), 0, 0), ctx->UpdateSubresource(bucketOf.b, 0, nullptr, f.data(), 0, 0), ctx->UpdateSubresource(count.b, 0, nullptr, n.data(), 0, 0);
     for (Item& it : items) vslot::Hook(mat, it.raw, dctx, this), ++asked;
@@ -110,7 +113,15 @@ struct Rig {
     for (int c = 0; c < 4; ++c) Run(dpass::kCascade, 0, c);
     Run(dpass::kFlat, 0, -1);
     for (int v = 0; v < 4; ++v) Run(dpass::kGBuffer, v, -1);
-    ctx->Flush(), ++frame;
+    Done(), ++frame;
+  }
+  void Done() {  // the copies of a frame are there for the next one: on a busy PC the clean one of the part before came into the planted part (night of 2026-12-23)
+    if (!end) {
+      const D3D11_QUERY_DESC d{D3D11_QUERY_EVENT, 0};
+      if (FAILED(dev->CreateQuery(&d, &end))) return;
+    }
+    ctx->End(end), ctx->Flush();
+    while (ctx->GetData(end, nullptr, 0, 0) == S_FALSE) Sleep(0);
   }
   void Settle(int frames) {
     for (int i = 0; i < frames; ++i) Frame(), Sleep(0);
@@ -143,7 +154,9 @@ void Pure() {
   Acc b;
   w[25] = 0;
   Against(w.data(), w.size(), of, 4, n, 8, b);
-  Check(b.bothEmpty == 1 && b.bothFilled == 1 && b.against == 1 && b.wider == 1, "vert items: a record that draws though its bucket is empty is told from one that is only wider");
+  Check(b.bothEmpty == 1 && b.bothFilled == 1 && b.against == 1 && b.wider == 1 && !b.outside, "vert items: a record that draws though its bucket is empty is told from one that is only wider");
+  Against(w.data(), w.size(), of, 1, n, 8, b);
+  Check(b.outside == 2 && b.checks == 2, "vert items: records drawn beyond the end of record -> bucket are counted, not passed over");
 }
 
 void Live() {
@@ -168,12 +181,23 @@ void Live() {
     share = share && a.c[i].n[kEmpty] && a.c[i].n[kFilled] && a.c[i].n[kIdle] && a.c[i].ticks[kEmpty] >= 3000 * a.c[i].n[kEmpty];
   }
   Check(cols && share, "vert items: by column: the items, the empty ones, none filled again, each kind timed");
-  Check(!a.odd && !a.outside && !a.fault && !a.against && !a.wider && a.checks >= 3 && a.bothEmpty && a.bothFilled && !a.noCopy && !a.lost, "vert items: no complaint, the records agree with their buckets");
+  Check(!a.odd && !a.outside && !a.fault && !a.against && !a.wider && a.checks == 6 && a.bothEmpty && a.bothFilled && !a.noCopy && !a.lost, "vert items: no complaint, the records agree with their buckets");
   for (const std::string& l : Lines(a, 10, 3e9, 20)) printf("  %s\n", l.c_str());
   vitem::g_acc = Acc{}, r.wrongBucket = true;
   r.Settle(70);
   Check(vitem::g_acc.against == vitem::g_acc.checks && vitem::g_acc.checks, "vert items: planted: a record that draws under an empty bucket is seen");
-  vitem::g_acc = Acc{}, r.wrongBucket = false, r.oddWord = true;
+  if (vitem::g_acc.against != vitem::g_acc.checks || !vitem::g_acc.checks) printf("   checks=%llu against=%llu lost=%llu\n", static_cast<unsigned long long>(vitem::g_acc.checks), static_cast<unsigned long long>(vitem::g_acc.against), static_cast<unsigned long long>(vitem::g_acc.lost));
+  // in one pass or view only: each has its turn
+  bool turn = true;
+  for (const int col : {0, 1, 2, 3, 5, 6, 7, 8, 10}) {
+    vitem::g_acc = Acc{}, r.wrongCol = col;
+    r.Settle(64 * 6);
+    const Acc& p = vitem::g_acc;
+    turn = turn && p.against && p.against == p.c[col].against && p.c[col].against == p.c[col].checks;
+    for (const int o : {0, 1, 2, 3, 5, 6, 7, 8, 10}) turn = turn && p.c[o].checks;
+  }
+  Check(turn, "vert items: planted in one pass or view only: seen there, and every other one was asked");
+  vitem::g_acc = Acc{}, r.wrongCol = -1, r.wrongBucket = false, r.oddWord = true;
   r.Settle(70);
   Check(vitem::g_acc.odd > 0, "vert items: planted: instances without vertices are seen");
   r.oddWord = false;

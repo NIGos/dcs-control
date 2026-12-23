@@ -10,7 +10,8 @@
 // that column, since a frame that is copied is not timed.
 // Checked on the way: a record's instances are 1 exactly when it has vertices ("odd" counts the others), and in one run of a read frame whether every
 // record whose bucket has count 0 in the chain's count buffer is empty (mgr +0x3c0 record -> bucket, +0x320 the counts): "bucket: against" must stay 0,
-// it is what a skip by the existing proof of buckets rests on.
+// it is what a skip by the existing proof of buckets rests on. The run it is asked of is the next one in each read frame, so that every pass and view
+// has its turn (checks= and against= of each column); a record drawn beyond the end of record -> bucket counts as "outside".
 //
 // Lines (every VertItemsSec): "vert items: ..." and one "vert items <column>: ..." for each column that had items.
 // Included once from main.cpp (main/features.inc) after vert_slot.h, inside its anonymous namespace.
@@ -40,6 +41,7 @@ struct Col {
   uint64_t items = 0, idle = 0;                               // all frames
   uint64_t n[kKinds] = {}, ticks[kKinds] = {};                // timed frames
   uint64_t reads = 0, readItems = 0, emptyItems = 0, draws = 0, emptyDraws = 0;  // read runs
+  uint64_t checks = 0, against = 0;                           // runs whose records were held against their buckets
   uint64_t was[2] = {}, refilled[2] = {};                     // empty at the last read 3 / 61 frames before, and drawn now
 };
 struct Acc {
@@ -92,6 +94,7 @@ void Against(const uint32_t* args, size_t argWords, const int32_t* bucketOf, siz
     const bool full = b >= 0 && static_cast<size_t>(b) < nCount && count[b], on = args[r * kWords] && args[r * kWords + 1];
     ++(full ? (on ? a.bothFilled : a.wider) : (on ? a.against : a.bothEmpty));
   }
+  for (size_t r = recs; r < argWords / kWords && r < kMaxRecords; ++r) a.outside += args[r * kWords] && args[r * kWords + 1];
   ++a.checks;
 }
 inline int KindOf(const Rec& it, const Known& k) {
@@ -139,6 +142,7 @@ struct Copy {
 constexpr int kCopies = 64, kLostFrames = 240;
 Copy g_copy[kCopies];
 Copy g_side[3];  // of one run: the arguments, record -> bucket, the counts
+int g_runN = 0, g_checkAt = 0;  // runs copied in this frame; which of them is held against its buckets next
 uint64_t g_serial = 0, g_order[kCopies] = {};
 
 // Pass begins and ends (diag_kit.h, render thread). A pass inside a cascade belongs to it.
@@ -261,14 +265,20 @@ void Poll() {
   D3D11_MAPPED_SUBRESOURCE m[3] = {};
   int n = 0;
   while (n < 3 && MapOf(g_side[n], &m[n]) == S_OK) ++n;
-  if (n == 3) Against(static_cast<const uint32_t*>(m[0].pData), g_side[0].bytes / 4, static_cast<const int32_t*>(m[1].pData), g_side[1].bytes / 4, static_cast<const uint32_t*>(m[2].pData), g_side[2].bytes / 4, g_acc);
+  if (n == 3) {
+    const uint64_t was = g_acc.against;
+    Against(static_cast<const uint32_t*>(m[0].pData), g_side[0].bytes / 4, static_cast<const int32_t*>(m[1].pData), g_side[1].bytes / 4, static_cast<const uint32_t*>(m[2].pData), g_side[2].bytes / 4, g_acc);
+    Col& c = g_acc.c[g_side[0].col];
+    ++c.checks, c.against += g_acc.against - was;
+  }
   for (int i = 0; i < n; ++i) g_ctx->Unmap(g_side[i].st, 0);
   if (n == 3)
     for (Copy& c : g_side) c.pending = false;
 }
 void NewFrame(uint64_t fc) {
   g_map.Learn(g_ftex, g_fw, g_nf);
-  g_nf = 0, g_runCol = -1, g_open = -1, g_checked = false;
+  if (g_runN && g_checkAt >= g_runN) g_checkAt = 0;  // past the last run of a read frame: from the first again
+  g_nf = 0, g_runCol = -1, g_open = -1, g_checked = false, g_runN = 0;
   if (g_mission.exchange(false)) {  // records are of the mission that was
     for (Known& k : g_known) k = Known{};
     for (Copy& c : g_copy) c.pending = false;
@@ -295,8 +305,9 @@ void Note(int col, const Look& k) {
         break;
       }
     if (g_open < 0) return void(++g_acc.noCopy);
-    if (!g_checked && k.bucketOf && k.count && !g_side[0].pending) {
-      g_checked = true;
+    const int run = g_runN++;
+    if (!g_checked && run == g_checkAt && k.bucketOf && k.count && !g_side[0].pending) {
+      g_checked = true, ++g_checkAt, g_side[0].col = col;
       ID3D11Buffer* const b[3] = {k.args, k.bucketOf, k.count};
       for (int i = 0; i < 3; ++i)
         if (!CopyTo(g_side[i], b[i])) break;
@@ -335,6 +346,7 @@ void Free() {
     c = Copy{};
   }
   for (Known& k : g_known) k = Known{};
+  g_runN = g_checkAt = 0;
   g_acc = Acc{}, g_frame = ~0ull, g_map = titem::ViewMap{}, g_nf = 0, g_runCol = g_open = -1, g_cascade = -1, g_mission = false, g_swapReq = g_swapDone = false;
   if (g_ctx) g_ctx->Release(), g_ctx = nullptr;
   if (g_dev) g_dev->Release(), g_dev = nullptr;
@@ -379,16 +391,17 @@ std::vector<std::string> Lines(const Acc& a, double sec, double tscHz, double fl
     const Col& c = i < kCols ? a.c[i] : s;
     if (i < kCols) {
       if (!c.items) continue;
+      s.checks += c.checks, s.against += c.against;
       s.items += c.items, s.idle += c.idle, s.reads += c.reads, s.readItems += c.readItems, s.emptyItems += c.emptyItems, s.draws += c.draws, s.emptyDraws += c.emptyDraws;
       for (int k = 0; k < kKinds; ++k) s.n[k] += c.n[k], s.ticks[k] += c.ticks[k], all += mean(c.ticks[k], c.n[k]) * static_cast<double>(c.n[k]) / timed / 1000;
       for (int k = 0; k < 2; ++k) s.was[k] += c.was[k], s.refilled[k] += c.refilled[k];
       gain += mean(c.ticks[kEmpty], c.n[kEmpty]) * static_cast<double>(c.n[kEmpty]) / timed / 1000;
     }
     snprintf(b, sizeof(b),
-             "vert items %s: items=%.1f idle=%.1f read_items=%llu empty=%.1f%% draws=%llu empty_draws=%.1f%% again_3=%llu refilled_3=%.2f%% again_61=%llu refilled_61=%.2f%% us: empty=%.3f filled=%.3f idle=%.3f unknown=%.3f n=%llu/%llu/%llu/%llu",
+             "vert items %s: items=%.1f idle=%.1f read_items=%llu empty=%.1f%% draws=%llu empty_draws=%.1f%% again_3=%llu refilled_3=%.2f%% again_61=%llu refilled_61=%.2f%% us: empty=%.3f filled=%.3f idle=%.3f unknown=%.3f n=%llu/%llu/%llu/%llu checks=%llu against=%llu",
              i < kCols ? kColNames[i] : "all", static_cast<double>(c.items) / f, static_cast<double>(c.idle) / f, U(c.readItems), pct(c.emptyItems, c.readItems), U(c.draws), pct(c.emptyDraws, c.draws), U(c.was[0]),
              pct(c.refilled[0], c.was[0]), U(c.was[1]), pct(c.refilled[1], c.was[1]), mean(c.ticks[kEmpty], c.n[kEmpty]), mean(c.ticks[kFilled], c.n[kFilled]), mean(c.ticks[kIdle], c.n[kIdle]), mean(c.ticks[kUnknown], c.n[kUnknown]),
-             U(c.n[kEmpty]), U(c.n[kFilled]), U(c.n[kIdle]), U(c.n[kUnknown]));
+             U(c.n[kEmpty]), U(c.n[kFilled]), U(c.n[kIdle]), U(c.n[kUnknown]), U(c.checks), U(c.against));
     out.push_back(b);
   }
   snprintf(b, sizeof(b),
