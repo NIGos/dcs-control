@@ -830,6 +830,9 @@ std::atomic<uint32_t> g_symViews{0};
 constexpr int kSymLate = 4;
 void (*g_symRec)(int view, int c9) = nullptr;
 void (*g_symReplayEnd)(int view) = nullptr;
+// The element of the HELMET record being reported (its two object pointers, the record's +0 / +8, as RecId): which
+// element draws an overlay (symbology.h, SceneVeil). Render thread; not touched for the other types.
+uint64_t g_symObj[2] = {};
 std::atomic<uint64_t> g_symFaults{0};
 // R115: the export's fault latch (symbology.h's sym::g_fault refers to it): set by the SEH handlers below, cleared at
 // the export's next install (sym::NoteInstall). While set, sym::Ready() is false: no view bit, no record, no E.
@@ -1371,6 +1374,7 @@ void SymRecordSeh(int view, const uint8_t* ro) {
     int c9 = -1;
     const uint8_t* recp = *reinterpret_cast<const uint8_t* const*>(ro + kRoRec);
     if (recp) c9 = recp[-static_cast<ptrdiff_t>(kRecFromRo) + kRecC9];
+    if (c9 == 2) memcpy(g_symObj, recp - kRecFromRo, sizeof(g_symObj));
     g_symRec(view, c9);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_symFaults++;

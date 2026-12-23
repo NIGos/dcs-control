@@ -256,7 +256,7 @@ two cards' box, the draw's candidate); the Q82 rules stay as they are. **The cul
 state 2 with a candidate): a shader whose rounds are down to one candidate and wait for DCS's draws with trees is state 0, and
 its batches are DCS's own; a planted test (`tree_cull_test.h`) puts the packing back to that state, sees nothing culled and the
 image DCS's, then culled again, the same image, once DCS's draws commit it again. App: `engineTreeCull` (Engine page, GPU
-savings, off, shown with Developer options) writes `TreeCull=2` beside Packed distant trees' `TreesByLimit=3`.
+savings; since 0.8 on by default and shown to all) writes `TreeCull=2` beside Packed distant trees' `TreesByLimit=3`.
 
 **Why the flight of 2026-12-17 12:45 (`20261217-1245`) culled nothing (2,129 batches "unknown shader"):** not the Q82 cause (a
 shader whose draws hold no tree never proving itself). The flown payload (built 12-17 09:33) knew one tree vertex shader code,
