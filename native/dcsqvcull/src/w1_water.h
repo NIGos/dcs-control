@@ -548,6 +548,7 @@ bool g_updOurs = false;                   // H_Upd holds the UpdateSubresource s
 // Such a block cannot be repaired afterwards: the start guard runs (this frame's later views and the next 3 frames
 // drawn unpredicated, as after a camera cut), the first one is logged and every one counted.
 std::atomic<uint64_t> g_cUpdLost{0};
+std::atomic<uint64_t> g_cMaskReal{0};  // mask passes of a tested view drawn for real: the upload entry held another hook (MPrepass)
 void* volatile g_origDss = nullptr;
 void* volatile g_origBs = nullptr;
 void* volatile g_origUpd = nullptr;
@@ -633,8 +634,9 @@ void EndTest() {
 }
 
 // Predicated block: every UpdateSubresource on DCS's context goes through gpu_pass_timing.h's hook (when its session
-// holds the slot) or ours. False (nothing set) when the slot holds another hook of ours: the block then runs
-// unpredicated ("hook taken").
+// holds the slot) or ours, which also goes over the empty items' upload capture (d3dstate.h g_upCaptureHook: in the slot at
+// every pass with [D3D] EmptyItemSkip) and forwards to it. False (nothing set) when the slot holds another hook of ours:
+// the block then runs unpredicated ("hook taken").
 bool BeginUnpred(ID3D11Predicate* p) {
   if (g_slotUpd < 0) g_slotUpd = DcsQv_ContextSlot("UpdateSubresource");
   if (g_slotUpd < 0) return false;
@@ -643,7 +645,7 @@ bool BeginUnpred(ID3D11Predicate* p) {
   g_updOurs = false;
   if (u == gpt::kHooks[gpt::kUpdateSubresource]) {
     // gpu_pass_timing.h's hook: it reads ptiming::g_unpred.
-  } else if (d3ds::InPayload(u)) {
+  } else if (d3ds::InPayload(u) && u != d3ds::g_upCaptureHook) {
     return false;
   } else {
     g_origUpd = u;
@@ -832,6 +834,7 @@ void MPrepass(void* pass, uint64_t frame) {
     EndUnpred();
   } else {
     // No unpredicated uploads possible: M runs for real (a correct, slower view).
+    g_cMaskReal.fetch_add(1, std::memory_order_relaxed);
     ptiming::g_orig(pass, frame);
   }
 }
@@ -1283,10 +1286,10 @@ void LogCounters() {
                   u(g_cKept[v]), u(g_cForced[v]), u(g_cStock[v]));
   Log("%s; forced: unknown draw %llu, hook taken %llu, pass order %llu, start %llu; start guard armed %llu (cut or "
       "pause); switches to stock %llu (water seen), to test %llu (%d dry frames); verify: real water while the test "
-      "saw none, rivers %llu/%llu/%llu/%llu, sea %llu/%llu/%llu/%llu; upload hook lost in a block %llu",
+      "saw none, rivers %llu/%llu/%llu/%llu, sea %llu/%llu/%llu/%llu; upload hook lost in a block %llu; mask drawn for real in a tested view, upload entry taken %llu",
       t, u(g_cReasons[kRsUnknownDraw]), u(g_cReasons[kRsHookTaken]), u(g_cReasons[kRsPassOrder]), u(g_cReasons[kRsStart]),
       u(g_cArms), u(g_cSwitchStock), u(g_cSwitchTest), kDryFrames, u(g_cViolR[0]), u(g_cViolR[1]), u(g_cViolR[2]),
-      u(g_cViolR[3]), u(g_cViolS[0]), u(g_cViolS[1]), u(g_cViolS[2]), u(g_cViolS[3]), u(g_cUpdLost));
+      u(g_cViolR[3]), u(g_cViolS[0]), u(g_cViolS[1]), u(g_cViolS[2]), u(g_cViolS[3]), u(g_cUpdLost), u(g_cMaskReal));
   if (g_mode.load() == 4)
     Log("water skip: no-submit verify (probe every %d): view-frames with real water mode 3 would not draw: skipped "
         "%llu/%llu/%llu/%llu, probed %llu/%llu/%llu/%llu; frames with any: %llu in %llu episodes, longest %llu frames",

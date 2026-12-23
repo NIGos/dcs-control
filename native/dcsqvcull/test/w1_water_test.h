@@ -638,6 +638,7 @@ bool Setup() {
 
 // The cameras the collect hook would publish (modes 3 / 4): a still head unless a check turns it.
 double g_camPitch = 0;
+UploadCapture* g_capture = nullptr;  // armed at every pass begin
 void Frame(bool otherBetween = false) {
   ++g_rig.tag;
   ++g_quadFrame;
@@ -646,13 +647,17 @@ void Frame(bool otherBetween = false) {
     for (int v = 0; v < 4; ++v) cams[v] = MakeCam(0, g_camPitch, kSpec1957[v]);
     w1cam::Publish(g_quadFrame.load(), cams);
   }
-  ptiming::Hook(&g_pTerrain, 0);
+  const auto pass = [](void* p) {
+    if (g_capture) g_capture->Arm();
+    ptiming::Hook(p, 0);
+  };
+  pass(&g_pTerrain);
   for (int v = 0; v < 4; ++v) {
-    ptiming::Hook(&g_pM, 0);
-    ptiming::Hook(&g_pR, 0);
-    if (otherBetween) ptiming::Hook(&g_pOther, 0);
-    ptiming::Hook(&g_pRiv, 0);
-    ptiming::Hook(&g_pSea, 0);
+    pass(&g_pM);
+    pass(&g_pR);
+    if (otherBetween) pass(&g_pOther);
+    pass(&g_pRiv);
+    pass(&g_pSea);
   }
   gpttest::WaitGpuIdle(g_rig.dev, g_rig.ctx);  // the next frame reads this one's queries (latency 1)
 }
@@ -866,6 +871,68 @@ void Device() {
     const int mode = proofs();
     printf("     no-submit: proofs %d, after a cut %d, a frame later %d, after a mode change %d\n", had, cut, after, mode);
     Check(had > 0 && !cut && after == 4 && !mode, "W1 device no-submit: a dry frame from before a cut or a mode change is no proof after it, a dry frame behind it is");
+  }
+
+  // 8c. The upload capture of the empty terrain items holds the upload entry at every pass begin (the default ini): the
+  //     mask pass still runs its CPU side alone (mode 3), the predicated blocks still run (mode 1), the capture sees every
+  //     upload and the buffers end with the last ones.
+  bool cap3 = false, cap1 = false;
+  for (int attempt = 0; attempt < 3 && !(cap3 && cap1); ++attempt) {
+    UploadCapture cap(r.ctx);
+    uint64_t seen = 0;
+    UploadCapture::see = [&](ID3D11Resource* b, const void*) { seen += b == r.cbM || b == r.cbW; };
+    g_capture = &cap;
+    r.waterDepth = 0.3f;
+    const auto last = [&] {
+      float m[4] = {};
+      return ReadBuffer(r.cbM, m) && fabsf(m[1] - (r.tag & 0xff) / 255.0f) < 1e-6f;
+    };
+    const uint64_t lost = w1::g_cUpdLost.load();
+    w1::g_mode = 3;
+    Frame();
+    untilTested();
+    const uint32_t mask = MaskTag(ReadTexel(r.mask));
+    const uint64_t taken = w1::g_cReasons[w1::kRsHookTaken].load(), sk = Sum(w1::g_cSkipped), real = w1::g_cMaskReal.load();
+    uint64_t s0 = seen;
+    for (int i = 0; i < 8; ++i) Frame();
+    cap3 = MaskTag(ReadTexel(r.mask)) == mask && mask != (r.tag & 0xffff) && Sum(w1::g_cSkipped) >= sk + 21 && seen > s0 && w1::g_cMaskReal.load() == real;
+    w1::g_mode = 1;
+    Frame();
+    untilTested();
+    const uint32_t mask1c = MaskTag(ReadTexel(r.mask));
+    const uint64_t sk1 = Sum(w1::g_cSkipped);
+    s0 = seen;
+    for (int i = 0; i < 8; ++i) Frame();
+    cap1 = MaskTag(ReadTexel(r.mask)) == mask1c && mask1c != (r.tag & 0xffff) && Sum(w1::g_cSkipped) >= sk1 + 28 && last() &&
+           seen >= s0 + 8 * 4 * 5 && w1::g_cReasons[w1::kRsHookTaken].load() == taken &&
+           vt[sUpd] != reinterpret_cast<void*>(&w1::H_Upd);
+    g_capture = nullptr;
+    if (!(cap3 && cap1))
+      printf("     upload capture: mode 3 ok %d, mode 1 ok %d, hook taken +%llu, uploads seen %llu, upload hook lost +%llu\n", cap3, cap1,
+             (unsigned long long)(w1::g_cReasons[w1::kRsHookTaken].load() - taken), (unsigned long long)(seen - s0),
+             (unsigned long long)(w1::g_cUpdLost.load() - lost));
+  }
+  Check(cap3, "W1 device: with the empty items' upload capture in the table the mask pass is not drawn in tested views (mode 3)");
+  Check(cap1, "W1 device: with the capture in the table the hidden views are skipped (mode 1), it sees every upload, the buffers hold the last ones");
+
+  // 8d. A hook that is not known in the upload entry: the mask pass is drawn for real, and counted.
+  {
+    w1::g_mode = 3;
+    Frame();
+    untilTested();
+    const uint64_t real = w1::g_cMaskReal.load();
+    void* const cap = d3ds::g_upCaptureHook;
+    {
+      UploadCapture held(r.ctx);
+      g_capture = &held;
+      d3ds::g_upCaptureHook = nullptr;  // as if it were any other hook of ours
+      Frame();
+      d3ds::g_upCaptureHook = cap;
+      g_capture = nullptr;
+    }
+    const uint64_t n = w1::g_cMaskReal.load() - real;
+    Check(n >= 1 && n <= 4 && MaskTag(ReadTexel(r.mask)) == (r.tag & 0xffff),
+          "W1 device: another hook in the upload entry: a tested view's mask pass is drawn for real and counted");
   }
 
   // 9. Verify of no-submit (mode 4): the stock picture; the frame water appears in is counted as mode 3's error.
