@@ -150,6 +150,8 @@ void TickEngineParts() {
   perfmon::g_treesMissing = vbpin::MissingNow();  // for the waiting line (this thread reads it too: perfmon::Tick)
   const int vbNow = perfmon::g_treesStock.load(std::memory_order_relaxed) || pinBypass ? 0 : vbCfg;
   bbpk::g_shippedOnly.store(g_cfg.billboardPackShippedOnly != 0, std::memory_order_relaxed);  // dev: read when a scan starts
+  if (const bool on = g_cfg.billboardSmallMeshes != 0; vbsp::g_small.exchange(on, std::memory_order_relaxed) != on)
+    Log("vb spread: the smaller far meshes of DCS's trees (8, 6 and 4 vertices): %s", on ? "taken too" : "left to DCS");
   vbsp::g_sizeAssocWant.store(g_cfg.billboardPrefilterCache != 0 && !g_engineOff.load(), std::memory_order_relaxed);  // R2
   vbsp::Configure(g_engineOff.load() ? 0 : vbNow, g_cfg.billboardVbSpreadPasses,
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,

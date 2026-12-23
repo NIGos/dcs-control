@@ -32,6 +32,7 @@ struct State {
   int treeMode = 0;
   std::string treeStatus;  // the last one logged
   uint32_t treeGapSeen = 0, treeMission = 0;
+  bool treeNo41 = false;  // the shaders for speedtree4.1 did not build (logged)
   bool treeLever = false, treeNoLever = false;  // its objects made; why not was logged
   bool treeRefused = false;
   // the compute cull's observer
@@ -252,6 +253,7 @@ void TreeLeverTick() {
       Log("tree cull lever: cannot run: %s", why);
     }
   }
+  if (s.treeLever && !s.treeNo41 && vbsp::g_small.load(std::memory_order_relaxed)) s.treeNo41 = !tcull::StartLever41(eshd::g_dev);
   if (s.treeMode != 2) return;
   const uint32_t ev = perfmon::g_missionEvents.load(std::memory_order_acquire), seq = perfmon::g_gapSeq.load(std::memory_order_acquire);
   if (ev != s.treeMission) {

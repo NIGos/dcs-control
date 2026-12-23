@@ -199,23 +199,23 @@ inline bool operator==(const Args& a, const Args& b) {
 }
 // Our arguments from DCS's (the compute shader's rule, kArgsCs). anomaly: DCS's draw is not one the packed draw can
 // reproduce (an empty draw is written instead).
-inline Args PackArgs(const Args& d, uint32_t K, bool* anomaly = nullptr) {
+inline Args PackArgs(const Args& d, uint32_t K, bool* anomaly = nullptr, uint32_t nIdx = kIdx) {
   if (anomaly) *anomaly = false;
   Args o;
   o.startInst = d.startInst;
   if (d.idx == 0 || d.inst == 0) return o;  // DCS draws nothing: neither do we
-  if (d.idx != kIdx || d.startIdx != 0 || d.baseVtx != 0) {
+  if (d.idx != nIdx || d.startIdx != 0 || d.baseVtx != 0) {
     if (anomaly) *anomaly = true;
     return o;
   }
-  o.idx = kIdx * K;
+  o.idx = nIdx * K;
   o.inst = d.inst / K + (d.inst % K ? 1u : 0u);
   return o;
 }
 // v2 (live 2026-12-03: one dispatch per draw = ~68 graphics/compute switches per frame cost ~3 ms in F1): ONE dispatch
 // per G-buffer pass execution converts every billboard argument record the pass drew last frame. DCS's argument
 // buffers are mirrored first (whole-buffer copies, raw views t0..t3); ents (t4): [0] = (count, first ring slot), then
-// per record (mirror index, byte offset). Record i goes to ring slot base + i of dst.
+// per record (mirror index + 256 x the indices of its mesh, byte offset). Record i goes to ring slot base + i of dst.
 constexpr char kArgsCs[] = R"(
 ByteAddressBuffer m0 : register(t0);
 ByteAddressBuffer m1 : register(t1);
@@ -236,15 +236,17 @@ uint L(uint m, uint a) {
   uint2 h = ents[0];
   if (t.x >= h.x) return;
   uint2 e = ents[1 + t.x];
+  uint want = e.x >> 8;
+  e.x &= 255;
   uint idx = L(e.x, e.y), n = L(e.x, e.y + 4), si = L(e.x, e.y + 8), bv = L(e.x, e.y + 12), sk = L(e.x, e.y + 16);
   uint oi = 0, on = 0, was;
   InterlockedAdd(anom[1], n, was);  // statistics: DCS's billboard instances converted, the largest N
   InterlockedMax(anom[2], n, was);
   if (idx != 0 && n != 0) {
-    if (idx != 18 || si != 0 || bv != 0) {
+    if (idx != want || si != 0 || bv != 0) {
       InterlockedAdd(anom[0], 1u, was);
     } else {
-      oi = 18u * PACK_K;
+      oi = want * PACK_K;
       on = n / PACK_K + ((n % PACK_K) != 0 ? 1u : 0u);
     }
   }
@@ -253,33 +255,36 @@ uint L(uint m, uint a) {
 })";
 
 // The packed IB: index t of copy j = DCS's index t + 10j. False (out empty) unless DCS's 18 indices are all < 10.
-inline bool PackedIndices(const uint32_t* dcs, UINT n, UINT K, std::vector<uint32_t>& out) {
+// A smaller mesh (vb_spread.h kSmallShapes; nVtx, nIdx) keeps the ten places a copy has, the last ones empty and never indexed:
+// the patched vertex shaders, which divide the vertex number by 10, are the same for every shape.
+inline bool PackedIndices(const uint32_t* dcs, UINT n, UINT K, std::vector<uint32_t>& out, UINT nVtx = kVtx, UINT nIdx = kIdx) {
   out.clear();
-  if (n != kIdx || K == 0) return false;
+  if (n != nIdx || K == 0 || nVtx > kVtx || nIdx > kIdx) return false;
   for (UINT t = 0; t < n; ++t)
-    if (dcs[t] >= kVtx) return false;
-  out.resize(static_cast<size_t>(kIdx) * K);
+    if (dcs[t] >= nVtx) return false;
+  out.resize(static_cast<size_t>(nIdx) * K);
   for (UINT j = 0; j < K; ++j)
-    for (UINT t = 0; t < kIdx; ++t) out[j * kIdx + t] = dcs[t] + kVtx * j;
+    for (UINT t = 0; t < nIdx; ++t) out[j * nIdx + t] = dcs[t] + kVtx * j;
   return true;
 }
 // The packed VB plan: vertex i of copy j (DCS's bytes [72i, 72i + 72)) at (10j + i) x stride.
 struct Box {
   UINT src0, dst;
 };
-inline std::vector<Box> PackPlan(UINT stride, UINT K) {
+inline std::vector<Box> PackPlan(UINT stride, UINT K, UINT nVtx = kVtx) {
   std::vector<Box> v;
   if (stride < kVBytes || K == 0) return v;
   for (UINT j = 0; j < K; ++j)
-    for (UINT i = 0; i < kVtx; ++i) v.push_back({i * kVBytes, (kVtx * j + i) * stride});
+    for (UINT i = 0; i < nVtx; ++i) v.push_back({i * kVBytes, (kVtx * j + i) * stride});
   return v;
 }
 inline UINT PackedVbBytes(UINT stride, UINT K) { return kVtx * K * stride; }
 // The read-back check of a packed VB against DCS's 720 bytes. firstBad: the first differing destination byte.
-inline bool PackedLayoutEqual(const uint8_t* src720, const uint8_t* dst, UINT dstBytes, UINT stride, UINT K, UINT* firstBad) {
+inline bool PackedLayoutEqual(const uint8_t* src720, const uint8_t* dst, UINT dstBytes, UINT stride, UINT K, UINT* firstBad,
+                              UINT nVtx = kVtx) {
   if (firstBad) *firstBad = ~0u;
   if (stride < kVBytes || dstBytes < PackedVbBytes(stride, K)) return false;
-  for (const Box& b : PackPlan(stride, K))
+  for (const Box& b : PackPlan(stride, K, nVtx))
     for (UINT i = 0; i < kVBytes; ++i)
       if (src720[b.src0 + i] != dst[b.dst + i]) {
         if (firstBad) *firstBad = b.dst + i;
@@ -764,6 +769,7 @@ struct Cand {
   ID3D11GeometryShader* so = nullptr;  // pass-through GS with stream output of the candidate's outputs
   UINT soStride = 0;
   uint64_t vsCode = 0; // tree_cull.h VsCode
+  int kin = 0;          // tree_cull.h CardKin
   tcull::VsSlots cull;  // tree_cull.h: set if the compute cull has bounds for what it does with a tree
   int posAt = -1;             // the dword of a streamed vertex where SV_Position starts (4 components); -1: not found
   OutMask outs;               // OutputsOf
@@ -841,7 +847,7 @@ bool AddCand(ID3D11Device* d, std::vector<uint8_t> blob, std::string where, std:
   std::unique_ptr<Cand> c(new Cand);
   c->blob = std::move(blob);
   c->where = std::move(where);
-  c->vsCode = tcull::VsCode(c->blob.data(), c->blob.size()), c->cull = tcull::SlotsOfVs(c->vsCode);
+  c->vsCode = tcull::VsCode(c->blob.data(), c->blob.size()), c->cull = tcull::SlotsOfVs(c->vsCode), c->kin = tcull::CardKin(c->vsCode);
   if (!ReadSig(c->blob.data(), c->blob.size(), FourCC('O', 'S', 'G', 'N'), c->osgn)) return *why = "no output signature", false;
   std::vector<D3D11_SO_DECLARATION_ENTRY> decl;
   HRESULT hr = E_FAIL;
@@ -1240,6 +1246,7 @@ struct VsEntry {
   bool proven = true;  // this round: every equal candidate was read and had a tree that is not collapsed
   int rounds = 0;      // rounds finished
   int proofs = 0;      // of them proven, with one left or several
+  bool cardsOnly = false;  // state 2 by CardKin: packed for meshes of cards only, where every candidate left does the same
   bool dropped = false;  // a candidate could not be compared (no patched shader for this K): it may be DCS's
   OutMask writes;      // the outputs DCS's shader was seen to write: a candidate without one of them is not it
   std::vector<std::pair<const void*, UINT>> used;  // the draws compared so far (DCS's argument record)
@@ -1275,8 +1282,9 @@ struct Mesh {
   ID3D11Buffer *pvb = nullptr, *pib = nullptr;
   ID3D11Buffer *stIb = nullptr, *stVb = nullptr, *stPvb = nullptr;
   int state = 0;  // 0 read-back pending, 1 ready, 2 off
+  UINT nv = kVtx, ni = kIdx;  // DCS's vertices and indices
   int cards = -1;  // tree_cull.h BoxOfMesh of DCS's bytes; -1 not read yet
-  float box[12] = {};  // its bounds (cards 1)
+  float box[16] = {};  // its bounds (cards 1)
   int tries = 0;
   uint64_t lastCopy = ~0ull;
 };
@@ -1302,6 +1310,7 @@ struct Probe {
   int tries = 0;
   bool fill = false;  // compared with DCS's list count raised (VsEntry::fill)
   bool args = false;  // DCS's argument record copied (g_probeArgsSt)
+  UINT tris = kIdx / 3;  // of the mesh it was drawn with
 };
 Probe g_probe;
 std::atomic<bool> g_fillOn{true};  // the raised count of VsEntry::fill (tests turn it off: the 2026-12-17 case)
@@ -1364,6 +1373,7 @@ struct ArgsCheck {
   ID3D11Buffer* st = nullptr;  // 40 bytes: DCS's 20 at the draw, ours
   int K = 0;
   int tries = 0;
+  UINT ni = kIdx;     // the mesh's indices
   bool flat = false;  // a draw of the flat shadow pass (k16flat): its own budget, counters and " flat" in the log line
 };
 std::vector<ArgsCheck> g_argChecks;
@@ -1390,7 +1400,7 @@ constexpr size_t kMaxMirrors = 16;
 // (converted by one dispatch at its first billboard draw this frame) and the ones it draws this frame.
 struct Ent {
   ID3D11Buffer* buf;
-  UINT off;
+  UINT off, ni = kIdx;
 };
 struct PassSt {
   void* pass = nullptr;
@@ -1421,6 +1431,7 @@ struct Rt {
   bool vsSwapped = false, ibSwapped = false;
   tcull::VsSlots cullVs;  // the packed draw's candidate: Cand::cull
   int cand = -1;          // ... and which it is
+  UINT ni = kIdx;         // the mesh's indices
 };
 Rt g_rt;
 
@@ -1435,7 +1446,7 @@ Mesh* FindMesh(ID3D11Buffer* vb, ID3D11Buffer* ib, int K, UINT stride) {
   return nullptr;
 }
 void CopyPacked(Ctx* c, Mesh& m) {
-  for (const Box& b : PackPlan(m.stride, static_cast<UINT>(m.K))) {
+  for (const Box& b : PackPlan(m.stride, static_cast<UINT>(m.K), m.nv)) {
     const D3D11_BOX box{b.src0, 0, 0, b.src0 + kVBytes, 1, 1};
     c->CopySubresourceRegion(m.pvb, 0, b.dst, 0, 0, m.vb, 0, &box);
   }
@@ -1453,12 +1464,12 @@ const float* MeshBox(const void* vb) {
   return nullptr;
 }
 // The mesh of this draw (made on first sight; its IB read back before it is used). Null: not ready / off.
-Mesh* GetMesh(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, ID3D11Buffer* ib, int K, UINT stride, uint64_t frame) {
+Mesh* GetMesh(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, ID3D11Buffer* ib, int K, UINT stride, uint64_t frame, UINT nVtx, UINT nIdx) {
   Mesh* m = FindMesh(vb, ib, K, stride);
   if (!m) {
     if (g_meshes_.size() >= kMaxMeshes) return nullptr;
     Mesh n;
-    n.K = K, n.stride = stride;
+    n.K = K, n.stride = stride, n.nv = nVtx, n.ni = nIdx;
     D3D11_BUFFER_DESC sd{};
     vb->GetDesc(&sd);
     n.usage = sd.Usage;
@@ -1466,10 +1477,10 @@ Mesh* GetMesh(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, ID3D11Buffer* ib, int K
     std::vector<uint8_t> zero(bytes, 0);
     D3D11_BUFFER_DESC od{bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
     D3D11_SUBRESOURCE_DATA init{zero.data(), 0, 0};
-    D3D11_BUFFER_DESC st{kIdx * 4, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    D3D11_BUFFER_DESC st{nIdx * 4, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
     bool ok = SUCCEEDED(d->CreateBuffer(&od, &init, &n.pvb));
     ok = ok && SUCCEEDED(d->CreateBuffer(&st, nullptr, &n.stIb));
-    st.ByteWidth = kVtx * kVBytes;
+    st.ByteWidth = nVtx * kVBytes;
     ok = ok && SUCCEEDED(d->CreateBuffer(&st, nullptr, &n.stVb));
     st.ByteWidth = bytes;
     ok = ok && SUCCEEDED(d->CreateBuffer(&st, nullptr, &n.stPvb));
@@ -1487,7 +1498,7 @@ Mesh* GetMesh(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, ID3D11Buffer* ib, int K
     g_meshes.fetch_add(1, std::memory_order_relaxed);
     CopyPacked(c, *m);
     m->lastCopy = frame;
-    const D3D11_BOX ibox{0, 0, 0, kIdx * 4, 1, 1};
+    const D3D11_BOX ibox{0, 0, 0, nIdx * 4, 1, 1};
     c->CopySubresourceRegion(m->stIb, 0, 0, 0, 0, ib, 0, &ibox);
     c->CopyResource(m->stVb, vb);
     c->CopyResource(m->stPvb, m->pvb);
@@ -1520,17 +1531,17 @@ void PollMeshes(Ctx* c, ID3D11Device* d) {
       RelP(m.stIb), RelP(m.stVb), RelP(m.stPvb);
       continue;
     }
-    uint32_t idx[kIdx];
-    memcpy(idx, mi.pData, sizeof(idx));
+    uint32_t idx[kIdx] = {};
+    memcpy(idx, mi.pData, m.ni * 4);
     UINT bad = ~0u;
     const bool vOk = PackedLayoutEqual(static_cast<const uint8_t*>(mv.pData), static_cast<const uint8_t*>(mp.pData),
-                                       PackedVbBytes(m.stride, static_cast<UINT>(m.K)), m.stride, static_cast<UINT>(m.K), &bad);
-    m.cards = tcull::BoxOfMesh(static_cast<const uint8_t*>(mv.pData), m.box) ? 1 : 0;
+                                       PackedVbBytes(m.stride, static_cast<UINT>(m.K)), m.stride, static_cast<UINT>(m.K), &bad, m.nv);
+    m.cards = tcull::BoxOfMesh(static_cast<const uint8_t*>(mv.pData), m.box, m.nv, m.ni) ? 1 : 0;
     c->Unmap(m.stPvb, 0);
     c->Unmap(m.stVb, 0);
     c->Unmap(m.stIb, 0);
     std::vector<uint32_t> pi;
-    const bool iOk = PackedIndices(idx, kIdx, static_cast<UINT>(m.K), pi);
+    const bool iOk = PackedIndices(idx, m.ni, static_cast<UINT>(m.K), pi, m.nv, m.ni);
     if (vOk && iOk) {
       D3D11_BUFFER_DESC bd{static_cast<UINT>(pi.size() * 4), D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0};
       D3D11_SUBRESOURCE_DATA sd{pi.data(), 0, 0};
@@ -1545,11 +1556,11 @@ void PollMeshes(Ctx* c, ID3D11Device* d) {
       vbsp::Note("bb pack: mesh VB %p IB %p K=%d stride %u: packed VB %u bytes verified (%u vertices equal), IB of %u "
                  "indices (DCS's %u %u %u %u %u %u ...), usage %d%s",
                  static_cast<void*>(m.vb), static_cast<void*>(m.ib), m.K, m.stride, PackedVbBytes(m.stride, m.K),
-                 kVtx * m.K, kIdx * m.K, idx[0], idx[1], idx[2], idx[3], idx[4], idx[5], static_cast<int>(m.usage),
+                 m.nv * m.K, m.ni * m.K, idx[0], idx[1], idx[2], idx[3], idx[4], idx[5], static_cast<int>(m.usage),
                  m.usage == D3D11_USAGE_IMMUTABLE ? " (immutable: copied once)" : " (copied again every frame)");
     } else if (m.state == 2) {
       vbsp::Note("bb pack: mesh VB %p IB %p K=%d: %s: stays unpacked", static_cast<void*>(m.vb), static_cast<void*>(m.ib), m.K,
-                 !vOk ? "packed VB read-back differs from DCS's bytes (FAIL)" : !iOk ? "DCS's IB has an index >= 10" : "IB not created");
+                 !vOk ? "packed VB read-back differs from DCS's bytes (FAIL)" : !iOk ? "DCS's IB has an index past its vertices" : "IB not created");
     }
     RelP(m.stIb), RelP(m.stVb), RelP(m.stPvb);
   }
@@ -1686,6 +1697,17 @@ void EndRound(VsEntry& v) {
                v.rounds, more);
     return;
   }
+  // Several, but shaders that do the same with a card (CardKin; 4.1 as Caucasus has it and as Nevada and the Persian Gulf do): no
+  // draw of cards can tell them apart, so the choice does not matter there, and for any other mesh it is not made.
+  if (codes > 1 && !v.dropped && v.proofs >= kProofs && cands[v.left[0]]->kin &&
+      std::all_of(v.left.begin(), v.left.end(), [&](int i) { return cands[i]->kin == cands[v.left[0]]->kin; })) {
+    v.cand = v.left[0], v.state = 2, v.cardsOnly = true;
+    (v.flat ? g_vsIdentFlat : g_vsIdent).fetch_add(1, std::memory_order_relaxed);
+    vbsp::Note("bb pack%s: DCS VS %p: %zu candidates (%d different codes) stream the same after %d round(s) and move a card alike: "
+               "candidate #%d (%s) for card meshes only", v.flat ? " flat" : "", static_cast<void*>(v.dcs), v.left.size(), codes, v.rounds,
+               v.cand, cands[v.cand]->where.c_str());
+    return;
+  }
   if (codes == 1 && v.fillRounds && !v.oneNoted) {
     v.oneNoted = true;
     vbsp::Note("bb pack%s: DCS VS %p: candidate #%d is the only one left after %d round(s) with the count raised; taken "
@@ -1756,7 +1778,7 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
   }
   Probe& p = g_probe;
   p = Probe();
-  p.vs = vsIdx;
+  p.vs = vsIdx, p.tris = m.ni / 3;
   if (!v.begun) {
     v.begun = true;
     for (int ci = 0; ci < n; ++ci) v.todo.push_back(ci);
@@ -1837,7 +1859,7 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
     c->GSSetShader(cd.so, nullptr, 0);
     c->SOSetTargets(1, &g_soRef[i], &zero);
     c->Begin(g_qRef[i]);
-    c->DrawIndexedInstanced(kIdx, kProbeM, 0, 0, 0);  // DCS's VS, VB, IB
+    c->DrawIndexedInstanced(m.ni, kProbeM, 0, 0, 0);  // DCS's VS, VB, IB
     c->End(g_qRef[i]);
     c->VSSetShader(cd.vs[ki].load(), nullptr, 0);
     const UINT ps = m.stride, po = 0;
@@ -1845,7 +1867,7 @@ void IssueProbe(Ctx* c, ID3D11Device* d, int vsIdx, int ki, Mesh& m, ID3D11Buffe
     c->IASetIndexBuffer(m.pib, DXGI_FORMAT_R32_UINT, 0);
     c->SOSetTargets(1, &g_soCand[i], &zero);
     c->Begin(g_qCand[i]);
-    c->DrawIndexedInstanced(kIdx * K, kProbeM / K, 0, 0, 0);  // the packed draw
+    c->DrawIndexedInstanced(m.ni * K, kProbeM / K, 0, 0, 0);  // the packed draw
     c->End(g_qCand[i]);
     c->VSSetShader(v.dcs, nullptr, 0);
     c->IASetVertexBuffers(0, 1, &vb, &stride, &off);
@@ -1886,7 +1908,7 @@ void PollProbe(Ctx* c) {
   }
   VsEntry& v = g_vs[p.vs];
   std::vector<std::unique_ptr<Cand>>& cands = Cands(v.flat);
-  const UINT64 want = 6ull * kProbeM;
+  const UINT64 want = static_cast<UINT64>(p.tris) * kProbeM;
   // the staging copies: all mappable without waiting, or try again at a later boundary
   for (int i = 0; i < p.n; ++i) {
     D3D11_MAPPED_SUBRESOURCE a{}, b{};
@@ -1964,7 +1986,7 @@ void PollArgs(Ctx* c) {
       c->Unmap(a.st, 0);
       Args dcs{w[0], w[1], w[2], static_cast<int32_t>(w[3]), w[4]}, ours{w[5], w[6], w[7], static_cast<int32_t>(w[8]), w[9]};
       bool anom = false;
-      const Args want = PackArgs(dcs, static_cast<uint32_t>(a.K), &anom);
+      const Args want = PackArgs(dcs, static_cast<uint32_t>(a.K), &anom, a.ni);
       const bool ok = want == ours;
       if (a.flat) (ok ? g_argsOkFlat : g_argsFailFlat).fetch_add(1, std::memory_order_relaxed);
       else (ok ? g_argsOk : g_argsFail).fetch_add(1, std::memory_order_relaxed);
@@ -1999,7 +2021,7 @@ void PollAnomalies(Ctx* c, uint64_t frame) {
       if (v[0] && g_off.load(std::memory_order_relaxed) == kOffNone) {
         LatchOff(kOffAnomaly);
         vbsp::Note("bb pack: anomalies: %u argument records were not a billboard draw the packed draw reproduces (index "
-                   "count other than 18, a start index or a base vertex)", v[0]);
+                   "count other than the mesh's, a start index or a base vertex)", v[0]);
       }
       static uint32_t lastInst = 0;
       c_inst.fetch_add(static_cast<uint32_t>(v[1] - lastInst), std::memory_order_relaxed);  // 32-bit wrap safe
@@ -2101,7 +2123,7 @@ void Convert(Ctx* c, ID3D11Device* d, PassSt& ps, int ki, bool flat) {
       if (nm >= kMirrors) continue;
       local[nm] = m, l = nm++;
     }
-    table.push_back(static_cast<uint32_t>(l));
+    table.push_back(static_cast<uint32_t>(l) | e.ni << 8);
     table.push_back(e.off);
     ps.conv.push_back(e);
   }
@@ -2154,7 +2176,7 @@ void FrameStep(Ctx* c, ID3D11Device* d, uint64_t frame) {
 // True: the draw is packed (VS, IB, VB swapped, *argsOut / *argsOutOff = our slot); DrawPost puts DCS's back.
 bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11Buffer* vb, UINT vbStride, UINT vbOff,
              ID3D11Buffer* ib, DXGI_FORMAT ibFmt, UINT ibOff, ID3D11Buffer* args, UINT argsOff, ID3D11Buffer** argsOut,
-             UINT* argsOutOff, bool flat) {
+             UINT* argsOutOff, bool flat, UINT nVtx, UINT nIdx) {
   g_rt.active = g_rt.vsSwapped = g_rt.ibSwapped = false;
   const int ki = KIndex(K);
   if (ki < 0 || !args || g_off.load(std::memory_order_relaxed) != kOffNone) return false;
@@ -2240,12 +2262,14 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   if (!ps.tried) Convert(c, d, ps, ki, flat);
   int rec = -1;
   for (size_t i = 0; i < ps.conv.size(); ++i)
-    if (ps.conv[i].buf == args && ps.conv[i].off == argsOff) rec = static_cast<int>(i);
+    if (ps.conv[i].buf == args && ps.conv[i].off == argsOff && ps.conv[i].ni == nIdx) rec = static_cast<int>(i);
   bool kept = false;
-  for (const Ent& e : ps.cur) kept = kept || (e.buf == args && e.off == argsOff);
-  if (!kept && ps.cur.size() < static_cast<size_t>(kMaxEnt) && MirrorOf(d, args) >= 0) ps.cur.push_back({args, argsOff});
+  for (const Ent& e : ps.cur) kept = kept || (e.buf == args && e.off == argsOff && e.ni == nIdx);
+  // A smaller mesh's record only once its shader is known as a tree's: another mesh of that size with other arguments would count as an
+  // anomaly and turn the packing off.
+  if (!kept && (nIdx == kIdx || g_vs[vi].state == 2) && ps.cur.size() < static_cast<size_t>(kMaxEnt) && MirrorOf(d, args) >= 0) ps.cur.push_back({args, argsOff, nIdx});
   VsEntry& v = g_vs[vi];
-  Mesh* m = GetMesh(c, d, vb, ib, K, stride, frame);
+  Mesh* m = GetMesh(c, d, vb, ib, K, stride, frame, nVtx, nIdx);
   if (!m) {
     vs->Release();
     Stock(c_stockMesh, flat);
@@ -2255,6 +2279,11 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
     IssueProbe(c, d, vi, ki, *m, vb, vbStride, vbOff, ib, ibFmt, ibOff, args, argsOff);
   ID3D11VertexShader* ours = v.state == 2 && v.cand >= 0 ? Cands(v.flat)[v.cand]->vs[ki].load() : nullptr;
   if (!ours) {
+    vs->Release();
+    Stock(c_stockVs, flat);
+    return false;
+  }
+  if (v.cardsOnly && MeshCards(vb) != 1) {
     vs->Release();
     Stock(c_stockVs, flat);
     return false;
@@ -2278,7 +2307,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
     g_lastCheckFrame[flat] = frame;
     g_lastCheckedRec[flat] = rec;
     ArgsCheck a;
-    a.K = K;
+    a.K = K, a.ni = nIdx;
     a.flat = flat;
     D3D11_BUFFER_DESC sd{40, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
     if (SUCCEEDED(d->CreateBuffer(&sd, nullptr, &a.st))) {
@@ -2293,7 +2322,7 @@ bool DrawPre(Ctx* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11
   g_rt.dcsVs = vs;  // the reference VSGetShader took
   ib->AddRef();
   g_rt.dcsIb = ib, g_rt.ibFmt = ibFmt, g_rt.ibOff = ibOff;
-  g_rt.cullVs = Cands(v.flat)[v.cand]->cull, g_rt.cand = v.cand;
+  g_rt.cullVs = Cands(v.flat)[v.cand]->cull, g_rt.cand = v.cand, g_rt.ni = nIdx;
   g_rt.active = true;
   c->VSSetShader(ours, nullptr, 0);
   g_rt.vsSwapped = true;

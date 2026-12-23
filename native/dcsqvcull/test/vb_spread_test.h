@@ -31,6 +31,19 @@ void IdentifyTests() {
         "vbsp: the 60-byte meshes of c_f1 (classes 205-209): no match, counted as near miss");
   Check(Identify(with([](DrawIa& d) { d.vbBytes = 576; })) == kVbSize && !NearMiss(with([](DrawIa& d) { d.vbBytes = 576; })),
         "vbsp: c_f1's 8-vertex mesh (VB 576 B, stride 72, IB 72 B): no match");
+  int three = 0, others = 0;  // [D3D] BillboardSmallMeshes: three pairs of sizes, only when asked, nothing else of the state looser
+  for (UINT ib = 12; ib <= 120; ib += 12)
+    for (UINT vtx = 2; vtx <= 12; ++vtx) {
+      const DrawIa d = with([&](DrawIa& x) { x.ibBytes = ib, x.vbBytes = vtx * 72; });
+      const bool one = (ib == 48 && (vtx == 8 || vtx == 6)) || (ib == 24 && vtx == 4), big = ib == 72 && vtx == 10;
+      three += one && Identify(d, true) == kMatch && Identify(d) != kMatch;
+      others += (Identify(d, true) == kMatch) != (one || big);
+    }
+  Check(three == 3 && others == 0, "vbsp: the smaller far meshes: exactly 8 vertices with 12 indices, 6 with 12 and 4 with 6, and only with the key");
+  Check(Identify(with([](DrawIa& d) { d.ibBytes = 48, d.vbBytes = 432, d.vbStride = 24; }), true) == kVbStride &&
+            Identify(with([](DrawIa& d) { d.ibBytes = 48, d.vbBytes = 432, d.vbOff = 72; }), true) == kVbOffset &&
+            Identify(with([](DrawIa& d) { d.ibBytes = 48, d.vbBytes = 432, d.ibFmt = DXGI_FORMAT_R16_UINT; }), true) == kIbFormat,
+        "vbsp: the smaller far meshes: another stride, offset or index format: no match");
   Check(Identify(with([](DrawIa& d) { d.vbStride = 20, d.vbBytes = 15360; })) == kVbStride,
         "vbsp: c_f1's stride-20 VB of 15360 B with a 72 B IB: no match");
   Check(Identify(with([](DrawIa& d) { d.vbOff = 72; })) == kVbOffset, "vbsp: a VB offset: no match");

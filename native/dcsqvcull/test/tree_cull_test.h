@@ -49,6 +49,49 @@ VO main(VI i) {
   if (i.iid >= cnts[b]) o.pos = 0;
   return o;
 })";
+// The same tree as speedtree4.1 moves it (DCS's own shaders are in Small below): its own rows, pull and slots.
+std::string Forest41() {
+  std::string s = kForestVs;
+  const auto put = [&](const char* a, const char* b) {
+    for (size_t i = s.find(a); i != std::string::npos; i = s.find(a, i + strlen(b))) s.replace(i, strlen(a), b);
+  };
+  put("uint4 c0[33]", "uint4 c0[34]"), put("c0[31].z", "c0[32].z"), put("float4 c10[10]", "float4 c10[60]"), put("c10[9]", "c10[8]");
+  put("if (asuint(c11[44].x) == 1) d = P - c11[38].xyz;", "if (asuint(c11[44].x)) d = c10[44].xyz;");
+  put("s = lerp(i.pv.xz, i.p.xy, saturate(1.2 - side)) * max(lx, lz);", "s = i.p.xy * float2(lx, lz) * min(1, pow(1.7 - side, 8));");
+  put("i.p.z * lx,", "i.p.z * lx * min(1, pow(1.7 - side, 8)),");
+  put("pow(side + .3, 8)", "pow(side + .3, 1.5)");
+  put("ax * lerp(i.pv.x, i.p.x, k) + up * i.p.y + az * lerp(i.pv.z, i.p.z, k)", "(ax * i.p.x + up * i.p.y + az * i.p.z) * k");
+  return s;
+}
+// Every output of DCS's 4.1 shaders in the targets. OUTS: 1 with two colours, 2 with one, 3 with an integer.
+const char kAll41Ps[] = R"(
+struct VO {
+  float4 c0 : COLOR0;
+#if OUTS == 1
+  float4 c1 : COLOR1;
+#endif
+  float4 pos : SV_Position; float3 t0 : TEXCOORD0; float t5 : TEXCOORD5; float3 t1 : TEXCOORD1; float t6 : TEXCOORD6;
+  float3 t2 : TEXCOORD2; float t7 : TEXCOORD7; float2 t3 : TEXCOORD3; float t4 : TEXCOORD4;
+#if OUTS == 3
+  nointerpolation int t8 : TEXCOORD8;
+#else
+  float4 t8 : TEXCOORD8;
+#endif
+  float4 t9 : TEXCOORD9;
+};
+struct PO { float4 a : SV_Target0; float4 b : SV_Target1; uint2 c : SV_Target2; };
+PO main(VO i) {
+  if (((uint)i.pos.x * 7 + (uint)i.pos.y * 13) % 11 < 3) discard;
+  PO o;
+  float4 s = i.c0;
+#if OUTS == 1
+  s += i.c1 * 3;
+#endif
+  o.a = float4(frac(i.t3 * 5), frac(s.x + s.w), 1);
+  o.b = float4(i.t0 + i.t1 * 7, i.t4 + i.t5 * 3 + i.t6 * 5 + i.t7 * 7 + s.y);
+  o.c = uint2(asuint(dot(i.t2, float3(1, 3, 5)) + dot(i.t9, float4(1, 2, 3, 4)) + s.z), asuint(dot(i.t8, float4(1, 3, 5, 7)) + i.pos.z));
+  return o;
+})";
 const char kForestPs[] = R"(
 struct VO { float4 pos : SV_Position; float4 uv : U; nointerpolation uint h : H; };
 struct PO { float4 a : SV_Target0; float4 b : SV_Target1; uint2 c : SV_Target2; };
@@ -170,6 +213,13 @@ struct Forest {
   UINT W = 300, H = 251, trees = 20000, nb = kBatches;  // trees: the lists' room; the focus views are 120 wider
   float far_ = 1.0f / 900;  // the wall's depth
   VsSlots at{4, 7};         // where the tree shader reads its records, ids, offsets and counts
+  int mesh = 0;             // 0: ten vertices; 1: eight, both cards; 2: one card a batch, as speedtree4.1's two draws
+  std::vector<uint8_t> dcs;  // one of DCS's 4.1 shaders in place of the test's own
+  int outs = 1;              // ... kAll41Ps
+  ID3D11Buffer* sib[2] = {};  // the index buffers of the smaller meshes
+  UINT Nv(UINT b) const { return !mesh ? 10 : mesh == 1 ? 8 : b & 1 ? 4 : 6; }
+  UINT Ni(UINT b) const { return !mesh ? 18 : mesh == 2 && (b & 1) ? 6 : 12; }
+  ID3D11Buffer* Ib(UINT b) const { return grassIb ? grassIb : !mesh ? g.r.ib : sib[mesh == 2 && (b & 1)]; }
   struct Ground {
     ID3D11ShaderResourceView* v = nullptr;
     ID3D11Buffer* ib = nullptr;
@@ -227,7 +277,7 @@ struct Forest {
       std::vector<uint32_t> o(20000), k(20000), id(trees), rec = real ? std::vector<uint32_t>(static_cast<size_t>(trees) * 16) : Records();
       uint32_t a[15] = {}, next = 100;
       for (UINT b = 0; b < nb; ++b) {
-        o[Bucket(b)] = next, k[Bucket(b)] = n[v][b], a[b * 5] = 18, a[b * 5 + 1] = n[v][b];
+        o[Bucket(b)] = next, k[Bucket(b)] = n[v][b], a[b * 5] = Ni(b), a[b * 5 + 1] = n[v][b];
         for (uint32_t i = 0; i < n[v][b]; ++i, ++next) {
           const uint32_t key = real ? next : static_cast<uint32_t>((next * 7919ull) % trees);  // prime to trees
           id[next] = key;
@@ -274,7 +324,7 @@ struct Forest {
     for (int i = 20; i < 24; ++i)
       for (int q = 0; q < 3; ++q) m[i][3] -= m[i][q] * mv.by[q];
     for (int q = 0; q < 4; ++q) m[20][q] = m[20][q] * mv.zoom + mv.x * m[23][q], m[21][q] = m[21][q] * mv.zoom + mv.y * m[23][q];
-    for (int q = 0; q < 3; ++q) e[9][q] += mv.by[q];
+    for (int q = 0; q < 3; ++q) e[at.st4 ? 8 : 9][q] += mv.by[q];
   }
   // The batches of an eye that are worth a cull.
   uint64_t Worth(int v) const {
@@ -310,8 +360,11 @@ struct Forest {
       for (int k = 0; k < 3; ++k) {
         m[20][k] = R[k], m[21][k] = 1.2f * U[k], m[23][k] = F[k];
         m[20][3] -= R[k] * E[k], m[21][3] -= 1.2f * U[k] * E[k], m[23][3] -= F[k] * E[k];
-        e[9][k] = E[k], m[38][k] = E[k] + 700;
+        e[at.st4 ? 8 : 9][k] = E[k], m[38][k] = E[k] + 700;
+        e[44][k] = k == 1 ? -.9f : .3f;  // speedtree4.1's other camera: a direction
       }
+      for (int i = 0; at.st4 && i < 35; ++i)  // the last frame's matrices and whatever else its outputs are made of
+        for (int q = 0; q < 4 && (i < 20 || i > 23); ++q) m[i][q] = .001f * static_cast<float>(i * 5 + q * 3 - 40);
       m[22][3] = 1;
       if (other) reinterpret_cast<uint32_t&>(m[44][0]) = 1;
       Move(m, e);
@@ -321,14 +374,15 @@ struct Forest {
   }
   bool Make() {
     ID3D11Device* d = Dev();
-    std::string src = kForestVs;
+    std::string src = at.st4 ? Forest41() : kForestVs;
     const std::string from[4] = {"inst : register(t4)", "ids : register(t5)", "offs : register(t6)", "cnts : register(t7)"};
     for (int k = 0; k < 4; ++k) {
       const size_t i = src.find(from[k]);
       src.replace(i, from[k].size(), from[k].substr(0, from[k].find('(') + 2) + std::to_string(k < 3 ? at.records + k : at.counts) + ")");
     }
-    blob = real ? real->vs : bbpktest::Compile(src.c_str(), "vs_5_0");
-    const std::vector<uint8_t> p = real ? real->ps : bbpktest::Compile(kForestPs, "ps_5_0"), wv = bbpktest::Compile(kWallVs, "vs_5_0"),
+    blob = real ? real->vs : !dcs.empty() ? dcs : bbpktest::Compile(src.c_str(), "vs_5_0");
+    const std::string all = "#define OUTS " + std::to_string(outs) + "\n" + kAll41Ps;
+    const std::vector<uint8_t> p = real ? real->ps : bbpktest::Compile(!dcs.empty() ? all.c_str() : kForestPs, "ps_5_0"), wv = bbpktest::Compile(kWallVs, "vs_5_0"),
                                cc = bbpktest::Compile("[numthreads(1,1,1)] void main() {}", "cs_5_0");
     if (blob.empty() || p.empty() || wv.empty() || cc.empty()) return false;
     d->CreateVertexShader(blob.data(), blob.size(), nullptr, &vs), d->CreateVertexShader(wv.data(), wv.size(), nullptr, &wallVs);
@@ -336,9 +390,9 @@ struct Forest {
     d->CreateComputeShader(cc.data(), cc.size(), nullptr, &cs);
     Ctx()->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1));
     uint8_t m[720] = {};
-    const float at[10][3] = {{-.3f, 0, 0}, {-.3f, 0, 1}, {0, .05f, 1}, {0, .05f, 0}, {.3f, 0, 1}, {.3f, 0, 0}, {-.4f, .5f, -.4f}, {-.4f, .5f, .4f}, {.4f, .6f, .4f}, {.4f, .6f, -.4f}};
+    const float corner[10][3] = {{-.3f, 0, 0}, {-.3f, 0, 1}, {0, .05f, 1}, {0, .05f, 0}, {.3f, 0, 1}, {.3f, 0, 0}, {-.4f, .5f, -.4f}, {-.4f, .5f, .4f}, {.4f, .6f, .4f}, {.4f, .6f, -.4f}};
     for (int k = 0; k < 10; ++k) {
-      float f[18] = {at[k][0], at[k][1], at[k][2], .1f * k, .7f, .2f, 0, at[k][0] + .5f, at[k][2], k < 6 ? .02f : .03f, 0, k < 6 ? -.01f : .02f, 0, k < 6 ? 4.f : 5.f, .3f, .1f * k, 0, 0};
+      float f[18] = {corner[k][0], corner[k][1], corner[k][2], .1f * k, .7f, .2f, 0, corner[k][0] + .5f, corner[k][2], k < 6 ? .02f : .03f, 0, k < 6 ? -.01f : .02f, 0, k < 6 ? 4.f : 5.f, .3f, .1f * k, 0, 0};
       const uint32_t op = 7 | 64;
       memcpy(m + k * 72, f, 72), memcpy(m + k * 72 + 24, &op, 4), memcpy(m + k * 72 + 68, &k, 4);
     }
@@ -347,7 +401,21 @@ struct Forest {
       grassIb = Buf(72, D3D11_BIND_INDEX_BUFFER, real->grass.data() + 720);
       for (UINT b = 0; b < nb; ++b) memcpy(const_cast<Recorded*>(real)->mesh[b], real->grass.data(), 720);
     }
-    for (UINT b = 0; b < nb; ++b) vb[b] = Buf(720, D3D11_BIND_VERTEX_BUFFER, real ? real->mesh[b] : m, 0, 0, D3D11_USAGE_IMMUTABLE);
+    for (UINT b = 0; b < nb; ++b) {
+      uint8_t x[720];
+      memcpy(x, real ? real->mesh[b] : m, 720);
+      if (mesh == 1) memmove(x + 4 * 72, x + 6 * 72, 4 * 72);      // the standing card's first four, the flat card
+      if (mesh == 2 && (b & 1)) memmove(x, x + 6 * 72, 4 * 72);  // the flat card alone (else: the standing one, the first six)
+      vb[b] = Buf(Nv(b) * 72, D3D11_BIND_VERTEX_BUFFER, x, 0, 0, D3D11_USAGE_IMMUTABLE);
+    }
+    if (mesh) {
+      const uint32_t i8[12] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 6, 7, 4}, i6[12] = {0, 1, 2, 0, 2, 3, 3, 2, 4, 3, 4, 5}, i4[6] = {0, 1, 2, 2, 3, 0};
+      sib[0] = Buf(48, D3D11_BIND_INDEX_BUFFER, mesh == 1 ? i8 : i6, 0, 0, D3D11_USAGE_IMMUTABLE), sib[1] = Buf(24, D3D11_BIND_INDEX_BUFFER, i4, 0, 0, D3D11_USAGE_IMMUTABLE);
+      std::vector<float> atlas(64 * 4);
+      for (size_t k = 0; k < atlas.size(); ++k) atlas[k] = .1f + .01f * static_cast<float>(k);
+      ID3D11Buffer* t1 = Buf(1024, srvB, atlas.data(), D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16);
+      also.push_back(t1), ViewS(d, t1, DXGI_FORMAT_UNKNOWN, 64, &vsT[1]), also.push_back(vsT[1]);
+    }
     for (int v = 0; v < 2; ++v) {
       inst[v] = Buf(trees * 64, srvB, nullptr, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 64);
       ids[v] = Buf(trees * 4, srvB, nullptr), offs[v] = Buf(80000, srvB, nullptr), cnts[v] = Buf(80000, srvB, nullptr);
@@ -358,9 +426,11 @@ struct Forest {
       ViewS(d, offs[v], DXGI_FORMAT_R32_UINT, 20000, &srv[v][2]), ViewS(d, cnts[v], DXGI_FORMAT_R32_UINT, 20000, &srv[v][3]);
     }
     for (int b = 0; b < kBatches; ++b) {
-      uint32_t c0[132] = {};
-      c0[31 * 4 + 2] = Bucket(b);
-      cb0[b] = Buf(528, cbB, c0);
+      uint32_t c0[192] = {};
+      const float one = 1, eight = 8;
+      c0[(at.st4 ? 32 : 31) * 4 + 2] = Bucket(b);
+      if (at.st4) memcpy(&c0[32 * 4 + 1], &one, 4), memcpy(&c0[31 * 4 + 3], &eight, 4);  // the wind's scale; pictures in the atlas
+      cb0[b] = Buf(768, cbB, c0);
     }
     if (real && !StandIns()) return false;
     if (real && !real->draws.empty()) {
@@ -486,7 +556,7 @@ struct Forest {
     for (auto*& x : dsv) Rel(x);
     for (IUnknown* x : also) x->Release();
     for (Ground& x : ground) Rel(x.v), Rel(x.ib);
-    Rel(surf), Rel(surf0), Rel(surf10), Rel(grassIb);
+    Rel(surf), Rel(surf0), Rel(surf10), Rel(grassIb), Rel(sib[0]), Rel(sib[1]);
     Rel(clk.dis), Rel(clk.idle);
     for (auto*& q : clk.q) Rel(q);
     Rel(c1), Rel(vs), Rel(wallVs), Rel(ps), Rel(cs), Rel(appU), Rel(ds), Rel(smp);
@@ -555,7 +625,6 @@ struct Forest {
     c->IASetInputLayout(g.r.il);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     c->OMSetDepthStencilState(g.dss, 29);
-    c->IASetIndexBuffer(grassIb ? grassIb : g.r.ib, DXGI_FORMAT_R32_UINT, 0);
     c->VSSetShader(vs, nullptr, 0), c->PSSetShader(ps, nullptr, 0);
     if (real) {
       c->VSSetShaderResources(0, 9, vsT), c->PSSetShaderResources(0, 5, psT);
@@ -564,7 +633,8 @@ struct Forest {
       c->PSSetConstantBuffers(6, 1, &cb6), c->PSSetConstantBuffers(7, 1, &cb7);
       c->PSSetConstantBuffers(10, 1, &eye[v & 1]), c->PSSetConstantBuffers(11, 1, &cam[v & 1]);
     }
-    if (at.counts == 8) c->VSSetShaderResources(7, 1, &srv[v & 1][0]);  // DCS's matrices of the last frame: not the cull's
+    if (at.st4) c->VSSetShaderResources(1, 1, &vsT[1]);
+    if (at.counts == 8 || (at.st4 && at.counts == 6)) c->VSSetShaderResources(at.counts - 1, 1, &srv[v & 1][0]);  // DCS's matrices of the last frame: not the cull's
     c->VSSetShaderResources(at.records, 3, srv[v & 1]), c->VSSetShaderResources(at.counts, 1, &srv[v & 1][3]);
     c->VSSetConstantBuffers(10, 1, &eye[v & 1]), c->VSSetConstantBuffers(11, 1, &cam[v & 1]);
     // something of DCS's on the compute stage
@@ -610,7 +680,7 @@ struct Forest {
         // a focus view needs one draw to be known as one
         for (UINT b = v < 2 ? 0 : nb - 1; b < nb; ++b) {
           const UINT f = 0, nc = 48, s = 72, o = 0;
-          c->IASetVertexBuffers(0, 1, &vb[b], &s, &o);
+          c->IASetVertexBuffers(0, 1, &vb[b], &s, &o), c->IASetIndexBuffer(Ib(b), DXGI_FORMAT_R32_UINT, 0);
           c1->VSSetConstantBuffers1(0, 1, &cb0[b], &f, &nc);
           const std::vector<uint64_t> was = Bound();
           c->DrawIndexedInstancedIndirect(args[v & 1], b * 20);
@@ -660,7 +730,7 @@ struct Forest {
       eshd::OnBoundaryBody(pass, true, 0);
       for (UINT b = v < 2 ? 0 : nb - 1; b < nb; ++b) {
         const UINT f = 0, nc = 48, s = 72, o = 0;
-        c->IASetVertexBuffers(0, 1, &vb[b], &s, &o);
+        c->IASetVertexBuffers(0, 1, &vb[b], &s, &o), c->IASetIndexBuffer(Ib(b), DXGI_FORMAT_R32_UINT, 0);
         c1->VSSetConstantBuffers1(0, 1, &cb0[b], &f, &nc);
         c->DrawIndexedInstancedIndirect(args[v & 1], b * 20);
       }
@@ -722,6 +792,11 @@ struct Forest {
     return r;
   }
 };
+const char* StartAll(ID3D11Device* d) {
+  const char* const why = StartLever(d);
+  if (!why && vbsp::g_small.load() && !StartLever41(d)) return "its 4.1 shaders did not build";
+  return why;
+}
 size_t Differ(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
   if (a.size() != b.size() || a.empty()) return ~size_t{0};
   size_t n = 0;
@@ -838,13 +913,16 @@ void GatePure() {
   Check(!BoxOfMesh(m, b), "tcull: a mesh without a flat card: no bounds");
 }
 
-void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
+void Lever(const char* dev, bool large, const Recorded* real = nullptr, int mesh = 0, bool st4 = false) {
   Keep keep;
   Rig g;
   if (!g.Make()) return QvSkip("tcull lever: no device or no compiler\n");
   auto made = std::make_unique<Forest>(g, large, real);
   Forest& f = *made;
   if (real) f.at = VsKnown(real->vs.data(), real->vs.size());
+  f.mesh = mesh;
+  if (st4) f.at = {2, 5, true};
+  g_testSlots = f.at, vbsp::g_small = mesh != 0;
   if (!f.Make()) return QvSkip("tcull lever: the forest could not be made\n");
   const auto see = [&](bool ok, const std::string& what) {
     Check(ok, ("tcull lever (" + std::string(dev) + "): " + what).c_str());
@@ -862,7 +940,7 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   vbsp::ReleaseAll();
   vbsp::g_passes = 1, vbsp::g_timing = 0;
   if (!real) g_testVs = VsCode(f.blob.data(), f.blob.size());
-  see(*StartLever(f.Dev()) == 0, "before the packing's argument ring exists: not yet");
+  see(*StartAll(f.Dev()) == 0, "before the packing's argument ring exists: not yet");
   std::vector<std::vector<uint8_t>> cands{g.r.vsDecoy};
   for (std::stringstream also(real && getenv("QV_TCULL_ALSO") ? getenv("QV_TCULL_ALSO") : ""); also.good();) {  // others of DCS's, met before the right one
     std::string one;
@@ -875,7 +953,7 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   g_acc = Acc{}, g_frame = ~0ull, g_seq = 0;
   g_pairNeed = 0;  // the pairs' proof has its own part below
   if (!large && !real) g_floorTrees = 4000, g_drawTrees = 1000;
-  const char* const why = StartLever(f.Dev());
+  const char* const why = StartAll(f.Dev());
   if (why) return see(false, std::string("starts: ") + why);
 
   const uint64_t p0 = bbpk::c_packed.load();
@@ -1023,7 +1101,7 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
     g_acc = Acc{};
     const bool same = Differ(f.Run(2), ref) == 0;
     see(g_acc.v[0].why[kShader] == 2 * big && g_acc.v[0].cut == 0 && same, k ? "planted: a tree pixel shader that writes depth: not culled" : "planted: a vertex shader it does not know: not culled");
-    bbpk::g_scan.psDepth = 0, bbpk::g_psDepth = 0, cand.cull = {4, 7};
+    bbpk::g_scan.psDepth = 0, bbpk::g_psDepth = 0, cand.cull = f.at;
   }
   {  // planted: the packing back to "one left, waiting for DCS's draws" (bb_pack.h EndRound, Q82): not committed, so no packed
      // draw and nothing culled, even with the candidate's place still noted; the cull follows again once the packing commits
@@ -1165,7 +1243,7 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
     see(g_fault.load() && same && again && f.stateKept && !eshd::g_fault.load(), "planted: a fault at place " + std::to_string(at) + ": the packed trees that frame and after, DCS's state back, only the cull off");
     g_tripAt = 0, g_checkEvery = 0, g_fault = false;
     ReleaseLever();
-    StartLever(f.Dev());
+    StartAll(f.Dev());
   }
 
   // behind DCS's draw, with a batch the shaders refused: only the second draw brings its trees
@@ -1189,12 +1267,12 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   g_fault = false;
   f.Camera(false);
   ReleaseLever();
-  StartLever(f.Dev());
+  StartAll(f.Dev());
 
   // trees dropped that can be seen: the test and the identity check both find it
   ReleaseLever();
   g_plant = 1;
-  StartLever(f.Dev());
+  StartAll(f.Dev());
   see(f.Serve() && Differ(f.Run(1), ref) > 100, "planted: the shader drops trees that can be seen: the image differs");
   g_checkEvery = 2;
   for (int i = 0; i < 200 && !g_latch.load(); ++i) f.Run(1);
@@ -1206,7 +1284,7 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   // the spread's own part behind a culled draw faults: everything of DCS's back as well, the trees drawn; that whole hook is off from then on
   f.Camera(true);
   ReleaseLever();
-  StartLever(f.Dev());
+  StartAll(f.Dev());
   f.Serve();
   g_tripAt = 5;
   bool there = true;
@@ -1217,7 +1295,7 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   eshd::g_fault = false, vbsp::g_disabled = false, bbpk::g_off = 0;
 
   vbsp::ReleaseAll();
-  see(!g_ready.load() && !g_gpu.id && !g_gpu.cs[0] && g_boxes.empty() && !g_depth[0].v && !g_latch.load(), "the levers' release lets go of everything");
+  see(!g_ready.load() && !g_gpu.id && !g_gpu.cs[0][0] && !g_gpu.cs[1][0] && g_boxes.empty() && !g_depth[0].v && !g_latch.load(), "the levers' release lets go of everything");
   eshd::g_passLabel.erase(pass), eshd::g_passSsao.erase(pass);
 }
 
@@ -1227,8 +1305,12 @@ void KnownPure() {
   size_t n = 0;
   for (uint64_t h : all) n += SlotsOfVs(h).records == 4 && SlotsOfVs(h).counts == 7;
   Check(n == 5 && all.size() == 5 && std::size(kVs47) == 5, "tcull: the five tree shaders compared on the GPU, each with its slots");
+  std::set<uint64_t> old;
+  bool same = true;
+  for (const Vs41& v : kVs41) old.insert(v.code), same = same && SlotsOfVs(v.code).records == 2 && SlotsOfVs(v.code).counts == v.counts && SlotsOfVs(v.code).st4 && CardKin(v.code) == v.kin;
+  Check(old.size() == 12 && same && !CardKin(*all.begin()) && !SlotsOfVs(*all.begin()).st4, "tcull: speedtree4.1's twelve, each with its slots and kin");
   Check(!SlotsOfVs(0) && !SlotsOfVs(0x5a3b232f40d59eb6ull) && !SlotsOfVs(0x90ad553c25d8a9d4ull) && !SlotsOfVs(0x93533184b00ea337ull) && !SlotsOfVs(0xd5575920a720ecf5ull),
-        "tcull: not known: none, the one for moving trees, one not compared, one of speedtree4.1, one bit off");
+        "tcull: not known: none, the one for moving trees, one not compared, one of speedtree4.1 for another pass, one bit off");
   const auto is = [](const std::string& s, const char* start) { return s.rfind(start, 0) == 0; };
   Acc a;
   Check(is(LeverStatus(a, nullptr, false, 0, 0), "idle: no packed"), "tcull status: nothing seen");
@@ -1275,7 +1357,7 @@ void Slots(const char* dev) {
     const bool in = bbpk::InjectCandidates(f.Dev(), {g.r.vsDecoy, f.blob}, {16});
     vbsp::g_stride = 256, vbsp::g_packK = 16;
     g_acc = Acc{}, g_frame = ~0ull, g_seq = 0;
-    const bool ready = in && !StartLever(f.Dev());
+    const bool ready = in && !StartAll(f.Dev());
     const uint64_t p0 = bbpk::c_packed.load();
     for (int i = 0; i < 100 && bbpk::c_packed.load() < p0 + 48; ++i) f.Run(1);
     const std::vector<uint8_t> ref = f.Run(1);
@@ -1311,11 +1393,172 @@ void Slots(const char* dev) {
   }
 }
 
+// The smaller far meshes ([D3D] BillboardSmallMeshes): the packing and the cull against DCS's own draw without any hook of ours at work,
+// over many cameras. With DCS's own twelve 4.1 shaders out of the installed maps' caches where this PC has them, every output of theirs in the
+// targets and all maps' tree shaders as candidates, as the engine has them in flight.
+void Small() {
+  struct Case {
+    std::string name;
+    int mesh;
+    uint64_t code;  // 0: the test's own shader
+    bool st4;
+  };
+  std::vector<Case> cases = {{"eight vertices", 1, 0, false}, {"one card a draw, speedtree5.1", 2, 0, false}, {"one card a draw, speedtree4.1", 2, 0, true}};
+  std::vector<std::vector<uint8_t>> all;
+  {
+    Keep keep;
+    Rig g;
+    if (!g.Make()) return QvSkip("tcull small: no device or no compiler\n");
+    const std::wstring root = dcsinstall::Root();
+    vbsp::ReleaseAll();
+    bbpk::g_metaDir = L"C:\\none\\", bbpk::g_installRoot = root;
+    if (!root.empty()) bbpk::Scan(g.r.w.d);
+    for (const auto& c : bbpk::g_cands) all.push_back(c->blob);
+    vbsp::ReleaseAll();
+    bbpk::g_metaDir.clear(), bbpk::g_installRoot.clear();
+  }
+  const auto blobOf = [&](uint64_t code) {
+    for (const auto& b : all)
+      if (VsCode(b.data(), b.size()) == code) return b;
+    return std::vector<uint8_t>();
+  };
+  size_t have = 0;
+  for (const Vs41& v : kVs41)
+    if (!blobOf(v.code).empty()) ++have, cases.push_back({"DCS's 4.1 shader " + std::to_string(cases.size() - 2), 2, v.code, true});
+  if (!have) QvSkip("tcull small: no speedtree4.1 shaders of DCS's on this PC\n");
+  else Check(have == std::size(kVs41), "tcull small: all twelve of speedtree4.1's shaders are in the installed maps' caches");
+  for (const Case& k : cases) {
+    Keep keep;
+    Rig g;
+    if (!g.Make()) return;
+    auto made = std::make_unique<Forest>(g, false, nullptr);
+    Forest& f = *made;
+    f.mesh = k.mesh;
+    if (k.code) f.dcs = blobOf(k.code), f.at = SlotsOfVs(k.code), f.outs = CardKin(k.code) < 3 ? 1 : CardKin(k.code) - 1;
+    else if (k.st4) f.at = {2, 5, true};
+    if (!f.Make()) return Check(false, "tcull small: the forest");
+    g_quadFrame = 1;
+    eshd::g_ctx = f.Ctx(), eshd::g_dev = f.Dev();
+    for (int i = 0; i < eshd::kDkCount; ++i) eshd::g_slot[i] = DcsQv_ContextSlot(eshd::kDkNames[i]);
+    eshd::g_stopping = false, eshd::g_fault = false;
+    ptiming::g_topTid = GetCurrentThreadId();
+    void* pass = &f.gb;
+    eshd::g_passLabel[pass] = "GBufferPassData:GBufferPass", eshd::g_passSsao[pass] = false;
+    vbsp::g_disabled = false, vbsp::g_resetReq = false;
+    vbsp::ReleaseAll();
+    vbsp::g_passes = 1, vbsp::g_timing = 0, vbsp::g_small = true;
+    g_testVs = k.code ? 0 : VsCode(f.blob.data(), f.blob.size()), g_testSlots = f.at;
+    g_pairNeed = kPairChecks, g_floorTrees = 4000, g_drawTrees = 1000;
+    const auto see = [&](bool ok, const std::string& what) {
+      Check(ok, ("tcull small (" + k.name + "): " + what).c_str());
+      if (!ok) printf("  %s latch=%s\n", LeverLine(g_acc, "test", g_mode, 1, 0, 1e9).c_str(), g_latch.load() ? g_latch.load() : "-");
+    };
+    const std::vector<std::vector<uint8_t>> cands = k.code ? all : std::vector<std::vector<uint8_t>>{g.r.vsDecoy, f.blob};
+    if (!bbpk::InjectCandidates(f.Dev(), cands, {16})) { see(false, "the candidates"); continue; }
+    g_acc = Acc{}, g_frame = ~0ull, g_seq = 0;
+    const int last = 36;
+    const auto way = [&](const std::vector<std::vector<uint8_t>>* want) {  // the images of the way, or how many differ
+      std::vector<std::vector<uint8_t>> img;
+      size_t bad = 0;
+      for (int s = 0; s <= last; ++s) {
+        f.Step(s);
+        img.push_back(f.Run(1));
+        if (want && Differ(img.back(), (*want)[s])) ++bad;
+      }
+      return std::make_pair(std::move(img), bad);
+    };
+    vbsp::g_stride = 0, vbsp::g_packK = 0;
+    f.Run(2);
+    const std::vector<std::vector<uint8_t>> own = way(nullptr).first;
+    size_t moved = 0, lit = 0;
+    for (int s = 1; s <= last; ++s) moved += Differ(own[s], own[s - 1]) != 0;
+    for (size_t i = 3; i < static_cast<size_t>(f.W) * f.H * 4; i += 4) lit += own[0][i] != 0;
+    f.Step(0);
+    const std::vector<uint8_t> bare = f.Bare();
+    see(moved == static_cast<size_t>(last) && Differ(bare, own[0]) > 20000, "DCS's own draws: every camera another image, with trees in it");
+
+    vbsp::g_small = false, vbsp::g_stride = 256, vbsp::g_packK = 16;
+    const uint64_t seen0 = vbsp::c_drawsSeen.load();
+    see(way(&own).second == 0 && vbsp::c_drawsSeen.load() == seen0 && bbpk::g_vs.empty(), "key 0: none of these draws is taken");
+    vbsp::g_small = true;
+    const uint64_t p0 = bbpk::c_packed.load();
+    int frames = 0;
+    size_t bad = 0;
+    for (; frames < 400 && bbpk::c_packed.load() < p0 + 200; ++frames) f.Step(frames % (last + 1)), bad += Differ(f.Run(1), own[frames % (last + 1)]) != 0;
+    int took = -1;
+    bool only = false;
+    for (const auto& v : bbpk::g_vs) took = std::max(took, v.cand), only = only || v.cardsOnly;
+    const uint64_t code = took < 0 ? 0 : bbpk::g_cands[took]->vsCode;
+    printf("  small (%s): %zu candidates; packed after %d frames with #%d, code %016llx%s; lit %zu\n", k.name.c_str(), cands.size(), frames, took, static_cast<unsigned long long>(code), only ? ", for cards only" : "", lit);
+    see(bbpk::c_packed.load() >= p0 + 200 && !bad, "the packing takes them, DCS's image all along");
+    see(k.code ? code && CardKin(code) == CardKin(k.code) : took == 1, "... with DCS's shader or one of its kin");
+    const auto packed = way(&own);
+    see(packed.second == 0 && f.stateKept && !bbpk::Off() && bbpk::g_argsOk.load() > 0 && !bbpk::g_argsFail.load() && !bbpk::g_meshFail.load(), "packed: every target, depth and stencil DCS's own bit for bit, " + std::to_string(last + 1) + " cameras; arguments and meshes checked");
+    if (k.code) {  // CardKin: each of the kin in the packed draw gives DCS's own image, every output of the shader in it
+      int kin = 0;
+      size_t off = 0;
+      for (size_t i = 0; i < bbpk::g_cands.size(); ++i) {
+        if (!bbpk::g_cands[i]->kin || bbpk::g_cands[i]->kin != CardKin(k.code)) continue;
+        for (auto& v : bbpk::g_vs)
+          if (v.state == 2) v.cand = static_cast<int>(i);
+        off += way(&own).second, ++kin;
+      }
+      for (auto& v : bbpk::g_vs)
+        if (v.state == 2) v.cand = took;
+      see(kin >= 2 && !off, "each of its " + std::to_string(kin) + " kin draws DCS's own image");
+    }
+
+    if (k.code) {  // CardKin holds for cards only: a mesh that is not known as cards stays DCS's
+      for (auto& m : bbpk::g_meshes_) m.cards = 0;
+      const uint64_t p1 = bbpk::c_packed.load();
+      see(way(&own).second == 0 && only && bbpk::c_packed.load() == p1, "planted: meshes that are not cards: not packed, DCS's image");
+      for (auto& m : bbpk::g_meshes_) m.cards = 1;
+    }
+
+    f.Step(0);
+    see(!StartAll(f.Dev()), "the cull starts");
+    Start(3);
+    for (int i = 0; i < 400 && f.Cuts() < 2; ++i) bad += Differ(f.Run(1), own[0]) != 0;
+    see(f.Cuts() >= 2 && !bad && g_pairsProven > 0, "proven by its own comparison, then culled");
+    g_acc = Acc{};
+    const auto culled = way(&own);
+    see(culled.second == 0 && g_acc.v[0].cut >= 2ull * last && g_acc.v[1].cut >= 2ull * last && f.stateKept, "culled: DCS's own image bit for bit, " + std::to_string(last + 1) + " cameras");
+    f.Step(0), f.Run(140);
+    printf("  %s\n", LeverLine(g_acc, "small", 3, 1, 0, 1e9).c_str());
+    see(g_acc.gpu[0] > 0 && !g_acc.gpu[1] && g_acc.gpu[3] > 0 && g_acc.gpu[3] < g_acc.gpu[2] && !g_latch.load() && !g_fault.load(), "trees dropped, no batch refused, no latch");
+    if (k.st4) {  // the bounds are the shader's own: with those of speedtree5.1's flat card trees go missing
+      g_pairNeed = 0;
+      ReleaseLever();
+      g_plant = 4;
+      StartAll(f.Dev());
+      f.Serve();
+      size_t gone = way(&own).second;
+      see(gone > 0, "planted: speedtree5.1's pull for the flat card: trees that can be seen are missing (" + std::to_string(gone) + " images)");
+      ReleaseLever();
+      g_plant = 0;
+      auto& cand = *bbpk::g_cands[took];
+      const VsSlots was = cand.cull;
+      cand.cull.st4 = false;  // planted: taken for a 5.1 shader: another bucket's row
+      StartAll(f.Dev());
+      g_acc = Acc{};
+      f.Step(0), f.Serve();
+      see(way(&own).second == 0 && (f.Run(140), g_acc.gpu[1] > 0 && !g_acc.gpu[3]), "planted: taken for a shader of speedtree5.1: refused, DCS's image");
+      cand.cull = was;
+    }
+    Stop(), f.Run(1);
+    vbsp::ReleaseAll();
+    eshd::g_passLabel.erase(pass), eshd::g_passSsao.erase(pass);
+  }
+}
+
 void RunLever() {
   GatePure();
   KnownPure();
   Slots("WARP");
   Lever("WARP", false);
+  Lever("WARP, eight vertices", false, nullptr, 1);
+  Lever("WARP, speedtree4.1's two draws", false, nullptr, 2, true);
+  Small();
 }
 void RunLeverGpu() {
   estest::g_hardware = true;

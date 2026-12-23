@@ -270,6 +270,44 @@ Fixed before this port by the packing's tie fix (main) and by the table of five 
 map caches of 2026-12-17 (`0xd557...` 22 blobs, `0xc416...` 22, `0x0068...` 11, `0x661a...` 2, `0x037d...` 1); four other vertex codes of
 that cache file are not in the table: a batch drawn with one of them stays with the packing (status: unknown shader).
 
+## Which maps it reaches, and the smaller far meshes (2026-12-23, offline)
+
+What DCS 2.9.34 draws far away, read from the maps' own shader caches and tree models. The levers knew one mesh only: 10 vertices, 18 indices.
+
+| Map | Tree shader | Far meshes (species) | Reached before | With BillboardSmallMeshes |
+|---|---|---|---|---|
+| Caucasus | speedtree4.1 | 6 and 4 vertices, two draws a tree (11) | no | yes |
+| Persian Gulf | speedtree4.1 | the same (11) | no | yes |
+| Nevada | speedtree4.1 | 12 vertices of 24 bytes | no | no: under 2,000 trees a view |
+| Sinai | speedtree5.1 | 10 (5), 8 (9) | in part | yes |
+| Normandy | speedtree5.1 | 10 (14), 8 (3) | in part | yes |
+| Germany | speedtree5.1 | 10 (15), 8 (2) | in part | yes |
+| Syria | speedtree5.1 | 10 (8), 8 (1), 12 (1) | in part | all but the 12 |
+| Afghanistan | speedtree5.1 | 10 (39), 8 (1) | in part | yes |
+| Iraq | speedtree5.1 | 10 (5), 6 (1) | in part | yes |
+| South Atlantic | speedtree5.1 | 10 (47), 6 (9) | in part | yes |
+| Marianas WWII | speedtree5.1 | 10 (13), 6 (1) | in part | yes |
+| Kola, Marianas, the Channel | speedtree5.1 | 10 (39, 12, 20) | yes | no change |
+
+`[D3D] BillboardSmallMeshes=1` (default 0) admits the pairs of buffer sizes 48/576, 48/432 and 24/288 bytes (indices/vertices, stride 72) in the
+G-buffer passes, not in the flat shadow pass. A packed copy keeps ten vertex places, so the patched vertex shaders stay the same.
+
+**speedtree4.1** (`ST4` in `tree_cull_hlsl.h`): the bucket is `cb0[32].z`, the camera `cb10[8]`; any nonzero `cb11[44].x` gives another view
+direction, so the batch is refused then. The standing card is pulled by `min(1, (1.7 - |d.y|)^8)`, the flat one by `min(1, (|d.y| + .3)^1.5)`, both whole
+and towards the root. Twelve vertex shader codes; slots {2,5}, with last frame's records {2,6}.
+
+**Shaders that no card can tell apart** (`CardKin`): the packing reads all maps' caches and commits a shader only when one is left. The 4.1 shader of
+Caucasus and that of Nevada and the Persian Gulf stream the same bytes for every card, so on these maps it would never have committed. They are now
+taken as equal, for immutable meshes of cards only.
+
+**Checked** on WARP (`QV_TCULL_ONLY=1`), DCS's own twelve shaders with all maps' shaders as candidates: packed and culled against DCS's own
+draw without a hook, 37 cameras each, every shader output in the targets, depth and stencil: bit for bit. Planted: the 5.1 pull for the flat card (trees missing),
+a 4.1 shader taken for a 5.1 one (refused), a mesh that is not cards (not packed).
+
+**Not known until a flight:** the buffer sizes DCS binds for these meshes at run time (computed from the model files; 229 logs of Caucasus with the spread
+on say `seen=0`), the counts and the hidden share there. Model estimate of trees in a 110 degree view at this PC's distances: Caucasus 78,000 to
+447,000, Persian Gulf 19,000 to 230,000, Nevada under 2,000. The model gives about half to two thirds of what Germany measured.
+
 ## Left for later
 
 The flat shadow pass draws the same lists, laid along the sun onto the height map. Ours are separate, so it stays DCS's; its cull needs bounds

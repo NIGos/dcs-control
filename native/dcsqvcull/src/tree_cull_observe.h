@@ -34,7 +34,7 @@ uint32_t g_floorTrees = 100000;         // a view with fewer: no cull (a variabl
 // A draw with fewer: left to the packing. A batch costs the render thread the same whatever its size and saves GPU time by the tree;
 // from about here on it saves five times its price (notes/tree-cull.md).
 uint32_t g_drawTrees = 65000;
-constexpr UINT kBucketRow = 31 * 16;      // b0, row 31: z is the bucket
+UINT BucketRow() { return (bbpk::g_rt.cullVs.st4 ? 32 : 31) * 16; }  // b0, row 31 (speedtree4.1: 32): z is the bucket
 std::atomic<int> g_mode{1};               // 1 observer, 2 lever with the gate, 3 lever
 std::atomic<bool> g_gateOpen{false};
 bool Lever() { return g_mode.load(std::memory_order_relaxed) >= 2; }
@@ -88,10 +88,10 @@ inline uint32_t JudgeViewport(UINT n, const D3D11_VIEWPORT& p, float w, float h)
 inline uint32_t JudgeTarget(const D3D11_TEXTURE2D_DESC& t, const D3D11_DEPTH_STENCIL_VIEW_DESC& v, UINT nVp, const D3D11_VIEWPORT& p) {
   return JudgeTexture(t, v) | JudgeViewport(nVp, p, static_cast<float>(t.Width), static_cast<float>(t.Height));
 }
-// The ten vertices of a tree mesh (72 bytes each): two cards, standing (type 4) and flat (type 5), finite. Else the cull has
+// The vertices of a tree mesh (72 bytes each): two cards, standing (type 4) and flat (type 5), finite. Else the cull has
 // no bounds for it.
-bool CardsKnown(const uint8_t* v) {
-  for (int k = 0; k < 10; ++k) {
+bool CardsKnown(const uint8_t* v, unsigned nVtx = 10) {
+  for (unsigned k = 0; k < nVtx; ++k) {
     float f[18];
     memcpy(f, v + k * 72, sizeof(f));
     if (f[13] != 4.0f && f[13] != 5.0f) return false;
@@ -263,6 +263,7 @@ static_assert(sizeof(Row) == 1088);
 constexpr int kRows = 128, kStaging = 4, kMaxPasses = 16;
 struct RowInfo {
   int rec = -1, view = 0, pass = 0, why = kOk;
+  uint32_t ni = 18;  // the indices its mesh has
   bool deep = false, bucket = false;
   uint32_t list = 0, first = 0, num = 0;  // the list's length (0: none that could be read) and which counts were copied
 };
@@ -481,7 +482,7 @@ bool Copy(Ctx* c, Stage& s, int row, size_t at, ID3D11Buffer* from, uint64_t byt
   c->CopySubresourceRegion(s.b, 0, static_cast<UINT>(row * sizeof(Row) + at), 0, 0, from, 0, &b);
   return true;
 }
-// Row 31 of the draw's own b0.
+// The bucket's row of the draw's own b0.
 bool CopyBucket(Ctx* c, Stage& s, int row) {
   ID3D11Buffer* cb = nullptr;
   UINT first = 0, num = 0;
@@ -493,8 +494,8 @@ bool CopyBucket(Ctx* c, Stage& s, int row) {
     c->VSGetConstantBuffers(0, 1, &cb);
   }
   if (!cb) return false;
-  if (num && num * 16 < kBucketRow + 16) return cb->Release(), false;  // the shader would read 0 there
-  const bool ok = Copy(c, s, row, offsetof(Row, cb), cb, first * 16ull + kBucketRow, 16);
+  if (num && num * 16 < BucketRow() + 16) return cb->Release(), false;  // the shader would read 0 there
+  const bool ok = Copy(c, s, row, offsetof(Row, cb), cb, first * 16ull + BucketRow(), 16);
   cb->Release();
   return ok;
 }
@@ -550,7 +551,7 @@ void ReadStage(Ctx* c, Stage& s) {
       ++g_acc.samples;
       if (ri.why != kUnpacked) {  // the rest may be no trees at all
         ++g_acc.packedSamples;
-        if (w.args[0] != 18 || w.args[2] || w.args[3] || w.args[4]) ++g_acc.badArgs;
+        if (w.args[0] != ri.ni || w.args[2] || w.args[3] || w.args[4]) ++g_acc.badArgs;
         if (ri.list && bucket != kNoBucket && bucket >= ri.list) {
           ++g_acc.counted, ++g_acc.badCount;  // outside what the shader can read
         } else if (ri.list && bucket >= ri.first && bucket < static_cast<uint64_t>(ri.first) + ri.num) {
@@ -792,7 +793,7 @@ void AskCount(Ctx* c, ID3D11Device* d, int me, int why) {
   } else {
     ++g_acc.asks;
   }
-  q.rec = me, q.view = g_p.view, q.why = why;
+  q.rec = me, q.view = g_p.view, q.why = why, q.ni = bbpk::g_rt.ni;
   r.waiting = true;
 }
 

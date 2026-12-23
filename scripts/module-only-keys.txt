@@ -23,6 +23,7 @@ Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
 Contract	*	measure only (frame contract, contract_frame.h): off by default since the audit 2026-12-08 (I4, 20-30 us/frame in flight); dev ini
 D3D	BillboardFastReject	dev A/B (audit 2026-12-14 O2: rejected billboard-prefilter draws bypass the spread hook, exact; written 2026-12-14, not flown); default 0 ships until its ABBA verdict (MEASUREMENTS q-new-dev-rt-savings)
 D3D	BillboardPackShippedOnly	dev only (Packed distant trees: 1 = the tree shader scan skips Saved Games\DCS\metashaders2 and reads only the maps' shipped caches, a stock install's view); default 0 ships (every folder read, dev ini)
+D3D	BillboardSmallMeshes	not flown yet (offline 2026-12-23, notes/tree-cull.md: the tree levers also take DCS's 8, 6 and 4 vertex far tree meshes: Caucasus, Persian Gulf, most of Sinai); default 0 ships (dev ini)
 D3D	BillboardVbSpreadBlock	measure only (Faster distant trees A/B block tag, dev ini)
 D3D	BillboardVbSpreadLogSec	tuning of BillboardVbSpread (summary line period; default 60)
 D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); default 5 = G-buffer + flat shadows (both measured live), the cascades bit stays off
