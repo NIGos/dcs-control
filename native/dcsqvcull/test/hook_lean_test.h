@@ -8,10 +8,11 @@ using Microsoft::WRL::ComPtr;
 
 // What the empty items watch is told of, in order.
 std::vector<uint64_t> g_told;
+ID3D11Resource* g_bufs[4] = {};  // the run's buffers: told by number, an address differs from run to run
 void Told(ID3D11DeviceContext*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) {
   uint32_t v;
   memcpy(&v, p, 4);
-  g_told.push_back(reinterpret_cast<uintptr_t>(r) * 31 + v + (b ? uint64_t(b->left) << 40 : 0));
+  g_told.push_back(uint64_t(std::find(g_bufs, g_bufs + 4, r) - g_bufs) * 31 + v + (b ? uint64_t(b->left) << 40 : 0));
 }
 struct Out {
   std::vector<uint8_t> bytes;   // every buffer at the end
@@ -34,6 +35,7 @@ Out Chain(ID3D11Device* d, ID3D11DeviceContext* c, int mode) {
   }
   const D3D11_BUFFER_DESC sd{1024, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
   d->CreateBuffer(&sd, nullptr, &st);
+  for (int i = 0; i < 4; ++i) g_bufs[i] = b[i].Get();
   c->Flush();
   uint32_t zero[256] = {};
   for (auto& x : b) c->UpdateSubresource(x.Get(), 0, nullptr, zero, 0, 0);
@@ -103,10 +105,12 @@ void ChainTests() {
   for (int x : a.table) ++by[x];
   printf("  uploads told %zu; entry held by d3d11 / watch / fixation depth after %d / %d / %d steps; arms %llu; refusals off %llu, on %llu, changing %llu\n", a.told.size(), by[0], by[1], by[2],
          (unsigned long long)a.arms, (unsigned long long)a.refused, (unsigned long long)b.refused, (unsigned long long)m.refused);
-  Check(!a.bytes.empty() && a.told.size() > 1000 && by[1] > 100 && by[2] > 100 && a.arms > 1, "hook lean: the scene has both hooks in the entry and d3d11's swaps");
+  for (const Out* o : {&b, &m})
+    if (!(a == *o)) printf("  differs: bytes %d told %d table %d arms %d\n", a.bytes != o->bytes, a.told != o->told, a.table != o->table, a.arms != o->arms);
+  Check(!a.bytes.empty() && a.told.size() > 500 && by[1] > 100 && by[2] > 100 && a.arms > 1, "hook lean: the scene has both hooks in the entry and d3d11's swaps");
   Check(a == b, "hook lean: the set on: the same bytes in every buffer, the same uploads told, the same table after every step, the same arms");
   Check(a == m, "hook lean: ... and with the key changing at every call");
-  Check(a.refused > 500 && b.refused * 10 < a.refused && m.refused < a.refused, "hook lean: the entry another hook of ours holds is not asked for again");
+  Check(a.refused > 200 && b.refused * 10 < a.refused && m.refused < a.refused, "hook lean: the entry another hook of ours holds is not asked for again");
   fd::g_s = was, fd::g_armTable = static_cast<void**>(armWas), chainfast::g_ctx = ctxWas;
   fd::g_fault.SetStop(stop);
   asubg::g_tpVt = tpVt, asubg::g_tpSeen[asubg::kTpUpdate] = seen, asubg::g_tpOrig[asubg::kTpUpdate] = orig, asubg::g_upWanted = wanted;

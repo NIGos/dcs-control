@@ -8445,6 +8445,18 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
   OnBoundaryInner(pass, begin);
 }
 
+// Its own function: no destructor beside a __try (OnBoundary's Scope).
+void OnBoundaryGuarded(void* pass, bool begin, int depth, bool faulted) {
+  __try {
+    if (faulted)
+      CockpitIpdBoundary(pass, begin, plod::KindRaw(pass));
+    else
+      OnBoundaryBody(pass, begin, depth);
+  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+    g_fault = true;
+  }
+}
+
 void OnBoundary(void* pass, bool begin, int depth) {
   if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) return;
   // After a fault only a cockpit ipd pass that is still open is closed (its
@@ -8455,14 +8467,7 @@ void OnBoundary(void* pass, bool begin, int depth) {
   // A pass that loaded the callback before Uninstall took it out (its end
   // still arrives here): nothing may be created or bound any more.
   if (!g_installed.load()) return;
-  __try {
-    if (faulted)
-      CockpitIpdBoundary(pass, begin, plod::KindRaw(pass));
-    else
-      OnBoundaryBody(pass, begin, depth);
-  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
-    g_fault = true;
-  }
+  OnBoundaryGuarded(pass, begin, depth, faulted);
 }
 // ---------------------------------------------------------------------------
 // Control (config thread)
