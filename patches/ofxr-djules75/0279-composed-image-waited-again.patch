@@ -12,21 +12,21 @@ over nor released meanwhile nor waited long for, and composing comes back; both 
 XRFG_TEST_COMPOSED_WAIT_TIMEOUTS is for tests alone (the fake runtime reads it).
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 6096c6d..32b1591 100644
+index 4814ed2..e658ad7 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -1746,6 +1746,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
              "off_modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-DMODES=1"
              "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DMODES=1,-DFALLBACK_IDLE_MS=1"
              "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1"
-+            # 0277: the runtime gives the composed image late: the same image waited for again, then composed again.
++            # 0279: the runtime gives the composed image late: the same image waited for again, then composed again.
 +            "off_wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DWAIT_TIMEOUTS=5"
 +            "wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DWAIT_TIMEOUTS=5,-DFALLBACK_IDLE_MS=1"
              # 0258: with a refused prime every 60th frame, passed through or kept by cold_busy_wait_us (0256).
              "off_late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|cold_busy_wait_us=10000|-DREFUSE_US=2000,-DEXPECT_KEPT=1"
              "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
 diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
-index 3b79f83..65d5396 100644
+index a4ad403..1e5cb7b 100644
 --- a/include/xrfg/bridge_flight_logger.hpp
 +++ b/include/xrfg/bridge_flight_logger.hpp
 @@ -1052,7 +1052,10 @@ enum class BridgeFlightOperation : std::uint32_t {
@@ -35,21 +35,21 @@ index 3b79f83..65d5396 100644
      //     not hold, 3 the composition could not be prepared (composer,
 -    //     swapchain or its image), 4 the views do not pair up); b= the reason
 +    //     swapchain or its image), 4 the views do not pair up, 5 (0101) a
-+    //     refusal that passes, 6 (0277) the runtime has not given the composed
++    //     refusal that passes, 6 (0279) the runtime has not given the composed
 +    //     image back in time: waited for again at the next frame, c= the waits
 +    //     that ran out so far); b= the reason
      //     (0 none); c= the composed swapchain's width << 32 | height (0 none
      //     yet), for b=2 instead the images the frame still held << 32 | 1
      //     with a binding queue of the layer's own.
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index 77c80b3..916acb5 100644
+index cd14ef3..10cf0a1 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
-@@ -2194,6 +2194,12 @@ struct SessionState {
+@@ -2196,6 +2196,12 @@ struct SessionState {
      // refused as a timed-out slot wait would be.
      std::uint32_t test_compose_refusals{};
      std::uint64_t composed_attempts{};
-+    // DCS Control (0277): an image of the composed swapchain acquired and not
++    // DCS Control (0279): an image of the composed swapchain acquired and not
 +    // yet given by the runtime (its wait timed out), its index, and how many
 +    // waits did. The next composition waits for it again, without acquiring.
 +    bool composed_image_held{};
@@ -58,20 +58,20 @@ index 77c80b3..916acb5 100644
      std::filesystem::path cursor_templates_directory;
      std::mutex cursor_templates_mutex;
      std::optional<xrfg::CursorTemplateSet> cursor_templates;
-@@ -12146,6 +12152,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+@@ -12437,6 +12443,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
              session.retired_composed_swapchains.push_back(session.composed_swapchain);
          }
          session.composed_swapchain = handle;
-+        session.composed_image_held = false; // DCS Control (0277): it was the old one's
++        session.composed_image_held = false; // DCS Control (0279): it was the old one's
          session.composed_images.clear();
          for (const auto& image : images) {
              session.composed_images.push_back(image.texture);
-@@ -12313,20 +12320,35 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+@@ -12610,20 +12617,35 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
          }
          const auto& dispatch = session.dispatch;
          const XrSwapchain composed = session.composed_swapchain;
 -        std::uint32_t index = 0;
-+        const bool held_over = session.composed_image_held; // DCS Control (0277)
++        const bool held_over = session.composed_image_held; // DCS Control (0279)
 +        std::uint32_t index = held_over ? session.composed_held_index : 0;
          XrSwapchainImageAcquireInfo acquire_info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
 -        if (XR_FAILED(with_runtime_entry(&session, [&] {
@@ -86,14 +86,14 @@ index 77c80b3..916acb5 100644
          XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
 -        wait_info.timeout = 500'000'000; // 500 ms: the runtime gives an image back within a frame
 +        // 500 ms: the runtime gives an image back within a frame. An image it
-+        // did not give in that time is only asked for after that (0277): the
++        // did not give in that time is only asked for after that (0279): the
 +        // presenter stalls once, not at every frame.
 +        wait_info.timeout = held_over ? 0 : 500'000'000;
          const XrResult waited = with_runtime_entry(&session, [&] {
              return dispatch->wait_swapchain_image(composed, &wait_info);
          });
 +        if (waited == XR_TIMEOUT_EXPIRED) {
-+            // DCS Control (0277): not given yet, and not lost: the image stays
++            // DCS Control (0279): not given yet, and not lost: the image stays
 +            // acquired, this frame goes down as its two layers, and the next
 +            // composition waits for the same image again.
 +            session.composed_image_held = true;
@@ -107,14 +107,14 @@ index 77c80b3..916acb5 100644
              // Still acquired and not waited for: it cannot be released, so the
              // swapchain is out of use for the session.
 diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
-index 0b3d92a..b023016 100644
+index 01049bf..3211bb5 100644
 --- a/tests/layer_call_chain.cpp
 +++ b/tests/layer_call_chain.cpp
-@@ -1060,6 +1060,13 @@ std::atomic<std::uint32_t> g_composed_two_layer_before{0};
+@@ -1066,6 +1066,13 @@ std::atomic<std::uint32_t> g_composed_two_layer_before{0};
  // after them (g_composed_after_two_layer): a refusal that passes no longer
  // turns the single layer off for the session.
  std::uint32_t g_composed_refusals_expected = 0;
-+// DCS Control (0277): XRFG_TEST_COMPOSED_WAIT_TIMEOUTS=<n>: the runtime does not
++// DCS Control (0279): XRFG_TEST_COMPOSED_WAIT_TIMEOUTS=<n>: the runtime does not
 +// give the composed image at waits 10 to 10 + n - 1. Until it does, that image
 +// must not be acquired over or released, and only be asked for (no long wait).
 +std::uint32_t g_composed_wait_timeouts = 0;
@@ -124,21 +124,21 @@ index 0b3d92a..b023016 100644
  std::atomic<std::uint32_t> g_composed_after_two_layer{0};
  
  [[nodiscard]] bool is_application_swapchain(XrSwapchain swapchain) {
-@@ -2588,6 +2595,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
+@@ -2596,6 +2603,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
      const XrSwapchainImageAcquireInfo*,
      std::uint32_t* index) {
      if (swapchain == g_composed_swapchain) { // DCS Control (0099)
-+        if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0277
++        if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0279
          *index = g_composed_acquires.fetch_add(1, std::memory_order_relaxed) % 3U;
          g_composed_acquired.store(static_cast<int>(*index), std::memory_order_release);
          return XR_SUCCESS;
-@@ -2641,7 +2649,14 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
+@@ -2649,7 +2657,14 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
  
  XRAPI_ATTR XrResult XRAPI_CALL fake_wait_swapchain_image(
      XrSwapchain swapchain,
 -    const XrSwapchainImageWaitInfo*) {
 +    const XrSwapchainImageWaitInfo* wait_info) {
-+    if (swapchain == g_composed_swapchain && g_composed_wait_timeouts != 0) { // DCS Control (0277)
++    if (swapchain == g_composed_swapchain && g_composed_wait_timeouts != 0) { // DCS Control (0279)
 +        if (g_composed_not_given.load() && wait_info->timeout > 20'000'000) g_composed_wait_misuse.fetch_add(1);
 +        const std::uint32_t wait = g_composed_waits.fetch_add(1);
 +        const bool late = wait >= 10 && wait < 10 + g_composed_wait_timeouts;
@@ -148,45 +148,45 @@ index 0b3d92a..b023016 100644
      if (is_current_swapchain(swapchain)) {
          g_current_wait_calls.fetch_add(1, std::memory_order_relaxed);
      } else if (is_synthetic_swapchain(swapchain)) {
-@@ -2654,6 +2669,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
+@@ -2662,6 +2677,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
      XrSwapchain swapchain,
      const XrSwapchainImageReleaseInfo*) {
      if (swapchain == g_composed_swapchain) { // DCS Control (0099)
-+        if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0277
++        if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0279
          g_composed_released.store(g_composed_acquired.load(std::memory_order_acquire), std::memory_order_release);
          return XR_SUCCESS;
      }
-@@ -4258,6 +4274,10 @@ int main(int argc, char** argv) {
+@@ -4275,6 +4291,10 @@ int main(int argc, char** argv) {
              if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
                  g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
              }
-+            if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_WAIT_TIMEOUTS", refusals, sizeof(refusals)) != 0) { // 0277
++            if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_WAIT_TIMEOUTS", refusals, sizeof(refusals)) != 0) { // 0279
 +                g_composed_wait_timeouts = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
 +                g_composed_refusals_expected += g_composed_wait_timeouts; // two layers, then composed again
 +            }
          }
      }
      const int result = call_chain_main(argc, argv);
-@@ -4329,7 +4349,9 @@ int main(int argc, char** argv) {
+@@ -4368,7 +4388,9 @@ int main(int argc, char** argv) {
          if (frames == 0 || g_composed_frames.load() == 0 || g_composed_synthetics.load() == 0 ||
              g_composed_creates.load() != 1 || shape != 0 || mixed != 0 || fov != 0 ||
              g_composed_alpha_checked.load() == 0 || g_composed_alpha_wrong.load() != 0 ||
 -            !refusals_ok) {
 +            !refusals_ok || g_composed_wait_misuse.load() != 0) {
 +            std::cerr << "composed image acquired over, released or waited long for before it was given: "
-+                      << g_composed_wait_misuse.load() << '\n'; // 0277
++                      << g_composed_wait_misuse.load() << '\n'; // 0279
              std::cerr << "two layers composed: validation failed\n";
              return EXIT_FAILURE;
          }
 diff --git a/tests/layer_two_layers.cmake b/tests/layer_two_layers.cmake
-index ea74460..d0eddd6 100644
+index b2faf01..79463bf 100644
 --- a/tests/layer_two_layers.cmake
 +++ b/tests/layer_two_layers.cmake
 @@ -78,6 +78,11 @@ endif()
  if(DEFINED REFUSALS)
      set(ENV{XRFG_TEST_FOVEATED_COMPOSE_REFUSALS} "${REFUSALS}")
  endif()
-+# DCS Control (0277): WAIT_TIMEOUTS=<n>, the runtime does not give the composed
++# DCS Control (0279): WAIT_TIMEOUTS=<n>, the runtime does not give the composed
 +# image at waits 10 to 10 + n - 1 (XRFG_TEST_COMPOSED_WAIT_TIMEOUTS).
 +if(DEFINED WAIT_TIMEOUTS)
 +    set(ENV{XRFG_TEST_COMPOSED_WAIT_TIMEOUTS} "${WAIT_TIMEOUTS}")
@@ -194,7 +194,7 @@ index ea74460..d0eddd6 100644
  # DCS Control (0258): TINT=1, every frame's focus image has a colour of its
  # own and every image shown is judged by it. TEXTURES=1, with
  # `private_ring_textures=1` in EXTRA_KEYS: the rings are the layer's textures
-@@ -154,6 +159,7 @@ set(single_off 0)
+@@ -162,6 +167,7 @@ set(single_off 0)
  set(single_refused 0)
  set(single_made 0)
  set(single_passing 0)
@@ -202,21 +202,21 @@ index ea74460..d0eddd6 100644
  set(textures_made 0)
  set(textures_again 0)
  set(textures_refused 0)
-@@ -175,6 +181,9 @@ foreach(line IN LISTS mode_lines)
+@@ -187,6 +193,9 @@ foreach(line IN LISTS mode_lines)
          elseif(line MATCHES " b=5 ")
              # 0101: a refusal that passes (the frame went as two layers).
              math(EXPR single_passing "${single_passing} + 1")
 +        elseif(line MATCHES " b=6 ")
-+            # 0277: the composed image not given yet (the frame went as two layers).
++            # 0279: the composed image not given yet (the frame went as two layers).
 +            math(EXPR single_waiting "${single_waiting} + 1")
          elseif(single_on GREATER 0 OR NOT line MATCHES " b=2 ")
              math(EXPR single_refused "${single_refused} + 1")
          endif()
-@@ -220,6 +229,16 @@ if(DEFINED REFUSALS)
+@@ -256,6 +265,16 @@ if(DEFINED REFUSALS)
  elseif(single_passing GREATER 0)
      message(FATAL_ERROR "foveated single layer: a refusal that passes without REFUSALS: ${mode_lines}")
  endif()
-+# 0277: the late waits logged once per run of them, composing again after.
++# 0279: the late waits logged once per run of them, composing again after.
 +if(DEFINED WAIT_TIMEOUTS)
 +    if(NOT single_waiting EQUAL 1 OR single_on LESS 2)
 +        message(FATAL_ERROR
