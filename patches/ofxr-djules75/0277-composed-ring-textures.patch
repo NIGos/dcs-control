@@ -1,0 +1,616 @@
+Composed frame generation: the layer's own textures behind one runtime swapchain (DCS Control, 2026-12-23, research N, J3).
+
+New [ofxr] key composed_ring_textures, 0 (off), read once per session. Applies without foveated_layers, on D3D12 sessions
+with a synthesis queue and a queue of the layer's own (binding_queue).
+
+Each slot of the private rings was a runtime swapchain of three images. With the key a slot is one texture of the
+layer's, and one runtime swapchain per application swapchain shows them all: the presenter copies a slot's texture into
+it right before the frame that names it goes down. At 3X or in the deeper pipeline that is 7 images an eye instead of 12.
+The price is one copy per image shown. Frames submitted on the application's thread (before the presenter runs) name
+several slots at once: there a synthetic gets a runtime swapchain of its own, given back after 3 s unused, as in 0258.
+
+Not flown, and not run on a card.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6096c6d..154c9eb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1792,6 +1792,47 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+             # The scenarios wait up to 120 s for each other (a machine-wide mutex).
+             set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
+         endforeach()
++        # DCS Control (0277): `[ofxr] composed_ring_textures`: the same judge without
++        # foveated layers: every image reaches the runtime through one swapchain per
++        # application swapchain. The flat_ cases run it with the key off.
++        foreach(two_layer_case IN ITEMS
++                "flat_2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|0"
++                "2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|1"
++                "shallow|dcs|ofxr_bridge_shallow_pipeline.ini|1"
++                "flat_3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|0"
++                "3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|1"
++                "auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|1"
++                "second_slot|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|1"
++                "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|1M")
++            string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
++            list(GET two_layer_fields 0 two_layer_name)
++            list(GET two_layer_fields 1 two_layer_mode)
++            list(GET two_layer_fields 2 two_layer_ini)
++            list(GET two_layer_fields 3 two_layer_key)
++            set(two_layer_define "")
++            if(NOT two_layer_key STREQUAL "0")
++                set(two_layer_define "-DSHARED=1" "-DEXTRA_KEYS=composed_ring_textures=1")
++            endif()
++            if(two_layer_key STREQUAL "1M")
++                list(APPEND two_layer_define "-DMODES=1")
++            endif()
++            set(two_layer_test xrfg_layer_composed_ring_textures_${two_layer_name})
++            add_test(
++                NAME ${two_layer_test}
++                COMMAND "${CMAKE_COMMAND}"
++                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
++                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
++                    "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${two_layer_ini}"
++                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${two_layer_test}"
++                    "-DMODE=${two_layer_mode}"
++                    "-DTWO=1"
++                    "-DFLAT=1"
++                    "-DTINT=1"
++                    "-DFALLBACK_IDLE_MS=1"
++                    ${two_layer_define}
++                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
++            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
++        endforeach()
+         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
+         # in the two-layer shape, where the tree has that patch: the flight
+         # that showed the stale offset was a two-layer one.
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 3b79f83..58e6593 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1070,6 +1070,10 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //     be: a= 1 no runtime swapchain, 2 its image, 3 the copy; result=10 a
+     //     runtime swapchain given back, unused for 3 s: a= it, b= its images,
+     //     c= copies so far.
++    //   result=11 (DCS Control 0277), `[ofxr] composed_ring_textures`: the one
++    //     runtime swapchain a swapchain's texture slots are shown through: a=
++    //     it, b= an image's bytes, c= its images; results 7 to 10 as above
++    //     (7 with c= 0).
+     foveated_mode,
+     // DCS Control (0145): a pair synthesis (0255: or a prime, flag 8, with
+     // checks 1 and 4 only) refused as busy (ERROR_BUSY from
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index afa243b..7cfd0a0 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -526,6 +526,14 @@ inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
+ [[nodiscard]] bool read_private_ring_textures(
+     const std::filesystem::path& module_directory) noexcept;
+ 
++// DCS Control (0277). `[ofxr] composed_ring_textures`: without foveated_layers,
++// the same textures for the one composed layer, shown through one runtime
++// swapchain per application swapchain (SharedShown in openxr_layer.cpp). A copy
++// per image shown for five images less per eye at 3X or the deeper pipeline.
++// Off unless set to 1. Read once per session.
++[[nodiscard]] bool read_composed_ring_textures(
++    const std::filesystem::path& module_directory) noexcept;
++
+ // DCS VR Control (0008). `[ofxr] visibility_mask`: the generated frame's
+ // final draw skips what the runtime's visibility mask (XR_KHR_visibility_mask)
+ // says the lens never shows. On unless set to 0. Read once per instance.
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index 34fd143..e63738f 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -689,6 +689,10 @@ bool read_private_ring_textures(const std::filesystem::path& module_directory) n
+     return read_ofxr_switch(module_directory, L"private_ring_textures", false);
+ }
+ 
++bool read_composed_ring_textures(const std::filesystem::path& module_directory) noexcept {
++    return read_ofxr_switch(module_directory, L"composed_ring_textures", false);
++}
++
+ bool read_visibility_mask(const std::filesystem::path& module_directory) noexcept {
+     return read_ofxr_switch(module_directory, L"visibility_mask", true);
+ }
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 77c80b3..0173f93 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1378,6 +1378,7 @@ struct SessionState {
+     // runtime swapchains beside them), whether there may be such a runtime
+     // swapchain, when a frame last needed one (steady clock, ms) and the copies made.
+     bool private_ring_textures{};
++    bool composed_ring_textures{}; // DCS Control (0277): see SharedShown
+     std::mutex private_textures_mutex;
+     std::vector<std::weak_ptr<PrivateTexture>> private_textures;
+     std::atomic<bool> private_fallbacks{false};
+@@ -3493,8 +3494,27 @@ struct PrivateSwapchainState {
+ // 3 s (reclaim_private_fallback); made again when needed.
+ //
+ // `mutex` guards `shown`, `shown_images` and the copy's objects.
++//
++// DCS Control (0277): `[ofxr] composed_ring_textures`: the same for one composed
++// layer (foveated_layers off), where every slot's image is shown by the runtime
++// itself. One runtime swapchain per application swapchain, SharedShown, stands
++// for all its slots: the presenter copies a slot's texture into it right before
++// the frame that names it goes down. The runtime shows the image released last,
++// and what the presenter re-presents is always its last fresh submission
++// (presenter_skip_repeat, presenter_last_frame), so that is the right one.
++// Frames submitted on the application's thread name two slots or more before
++// either is shown: there a synthetic is copied into a runtime swapchain of its
++// slot's own (`shown`, made then and given back as above); a real frame goes
++// last and takes the shared one.
++struct SharedShown {
++    std::mutex mutex; // taken after a PrivateTexture's
++    PrivateSwapchainState shown;
++    std::vector<ID3D12Resource*> images;
++    std::size_t slots{}; // textures using it; the last one's end destroys it
++};
+ struct PrivateTexture {
+     std::mutex mutex;
++    std::shared_ptr<SharedShown> shared; // DCS Control (0277), or null
+     Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+     D3D12_RESOURCE_STATES resting_state{D3D12_RESOURCE_STATE_COMMON};
+     XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+@@ -4382,6 +4402,8 @@ struct SwapchainState {
+     // DCS Control (0258): armed by a frame whose two layers the presenter
+     // composes into one: its rings may be textures (PrivateTexture).
+     std::atomic<bool> private_textures_wanted{false};
++    // DCS Control (0277): under the session's private_textures_mutex.
++    std::weak_ptr<SharedShown> shared_shown;
+     // DCS Control (0089): the role last written to the flight log for this
+     // swapchain (0 none, 1 periphery, 2 focus); under `mutex`.
+     std::uint32_t foveated_role_logged{};
+@@ -5022,6 +5044,16 @@ void destroy_private_image(
+                 shown = std::exchange(texture->shown.handle, XrSwapchain{XR_NULL_HANDLE});
+                 texture->shown_images.clear();
+             }
++            if (const auto shared = std::move(texture->shared)) { // DCS Control (0277)
++                std::scoped_lock lock(shared->mutex);
++                if (shared->slots != 0 && --shared->slots == 0 && shared->shown.handle != XR_NULL_HANDLE) {
++                    if (dispatch && dispatch->destroy_swapchain != nullptr) {
++                        static_cast<void>(dispatch->destroy_swapchain(shared->shown.handle));
++                    }
++                    shared->shown = {};
++                    shared->images.clear();
++                }
++            }
+             if (shown != XR_NULL_HANDLE && dispatch && dispatch->destroy_swapchain != nullptr) {
+                 static_cast<void>(dispatch->destroy_swapchain(shown));
+             }
+@@ -5052,11 +5084,25 @@ void destroy_private_image(
+         state.private_textures_wanted.load(std::memory_order_relaxed);
+ }
+ 
++// DCS Control (0277): whether this swapchain's slots are textures shown through
++// one runtime swapchain. Only where the presenter hands frames over on a queue
++// of the layer's own (binding_queue): there every image is released, and so
++// copied, right before its frame.
++[[nodiscard]] bool shared_textures_apply(const SwapchainState& state) noexcept {
++    const SessionState& session = *state.session;
++    return session.composed_ring_textures && !session.foveated_layers &&
++        session.graphics_binding == SessionGraphicsBinding::d3d12 && session.d3d12_device &&
++        session.d3d12_synthesis_queue && session.binding_queue != nullptr;
++}
++
+ // DCS Control (0258): turns a runtime swapchain just made for a slot into the
+ // slot's texture with that swapchain beside it. False: the slot stays the
+ // runtime swapchain it is.
++// DCS Control (0277): with `shared`, `created` holds that swapchain's images for
++// their description alone, and the texture is shown through it.
+ [[nodiscard]] bool make_private_texture(
+-    SwapchainState& state, const XrSwapchainCreateInfo& info, CreatedPrivateSwapchain& created) noexcept {
++    SwapchainState& state, const XrSwapchainCreateInfo& info, CreatedPrivateSwapchain& created,
++    const std::shared_ptr<SharedShown>& shared = nullptr) noexcept {
+     try {
+         SessionState& session = *state.session;
+         if (created.d3d12_resources.empty()) {
+@@ -5099,9 +5145,11 @@ void destroy_private_image(
+         }
+         texture->queue = runtime_queue(session);
+         std::vector<ID3D12Resource*> resources{texture->texture.Get()};
+-        const std::size_t shown_images = created.d3d12_resources.size();
+-        texture->shown = created.state;
+-        texture->shown_images = created.d3d12_resources;
++        const std::size_t shown_images = shared ? 0U : created.d3d12_resources.size();
++        if (!shared) {
++            texture->shown = created.state;
++            texture->shown_images = created.d3d12_resources;
++        }
+         // Whole before it is known: the give-back walks this list.
+         try {
+             std::scoped_lock lock(session.private_textures_mutex);
+@@ -5114,9 +5162,15 @@ void destroy_private_image(
+         created.d3d12_resources = std::move(resources);
+         created.state = {};
+         created.state.handle = texture->own_handle();
++        if (shared) { // DCS Control (0277): counted once nothing can fail
++            std::scoped_lock lock(shared->mutex);
++            ++shared->slots;
++            texture->shared = shared;
++        } else {
++            session.private_fallback_used_ms.store(private_fallback_now_ms());
++            session.private_fallbacks.store(true);
++        }
+         created.state.texture = std::move(texture);
+-        session.private_fallback_used_ms.store(private_fallback_now_ms());
+-        session.private_fallbacks.store(true);
+         // foveated_mode result=7: a slot is a texture: a= the swapchain, b=
+         // the image's bytes, c= the images of the runtime swapchain beside it.
+         xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 7,
+@@ -5128,6 +5182,64 @@ void destroy_private_image(
+     }
+ }
+ 
++// DCS Control (0277): the runtime swapchain this swapchain's slots are shown
++// through, made with the first of them. Null: refused by the runtime.
++[[nodiscard]] std::shared_ptr<SharedShown> take_shared_shown(
++    const std::shared_ptr<SwapchainState>& state, const XrSwapchainCreateInfo& info,
++    XrResult* refusal) {
++    SessionState& session = *state->session;
++    {
++        std::scoped_lock lock(session.private_textures_mutex);
++        if (auto known = state->shared_shown.lock()) {
++            std::scoped_lock known_lock(known->mutex);
++            if (known->shown.handle != XR_NULL_HANDLE) {
++                return known;
++            }
++        }
++    }
++    auto shared = std::make_shared<SharedShown>();
++    CreatedPrivateSwapchain created;
++    if (!create_private_swapchain(state, info, &created, refusal)) {
++        return nullptr;
++    }
++    shared->shown = created.state;
++    shared->images = std::move(created.d3d12_resources);
++    // foveated_mode result=11: the shared runtime swapchain: a= it, b= an
++    // image's bytes, c= its images.
++    xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 11,
++        handle_value(shared->shown.handle),
++        shared->images.empty() ? 0U : xrfg::vram::resource_bytes(shared->images.front()), shared->images.size());
++    std::scoped_lock lock(session.private_textures_mutex);
++    state->shared_shown = shared;
++    return shared;
++}
++
++// DCS Control (0277): one more slot, a texture shown through `shared`.
++[[nodiscard]] bool make_shared_slot(
++    SwapchainState& state, const XrSwapchainCreateInfo& info,
++    const std::shared_ptr<SharedShown>& shared, CreatedPrivateSwapchain& created) {
++    created = {};
++    {
++        std::scoped_lock lock(shared->mutex);
++        created.d3d12_resources = shared->images;
++    }
++    if (make_private_texture(state, info, created, shared)) {
++        return true;
++    }
++    created = {};
++    return false;
++}
++
++// DCS Control (0277): a swapchain no slot took (its first slot failed).
++void drop_unused_shared(const SessionState& session, const std::shared_ptr<SharedShown>& shared) noexcept {
++    std::scoped_lock lock(shared->mutex);
++    if (shared->slots == 0 && shared->shown.handle != XR_NULL_HANDLE) {
++        static_cast<void>(session.dispatch->destroy_swapchain(shared->shown.handle));
++        shared->shown = {};
++        shared->images.clear();
++    }
++}
++
+ // DCS Control (0034): the second synthetic slot of a ring made with one,
+ // created on a thread of its own so that no application thread ever waits on
+ // a swapchain creation (a full-size image set takes the runtime tens of
+@@ -5230,6 +5342,34 @@ void destroy_private_ring(
+         return false;
+     }
+     output->slot_count = slot_count;
++    // DCS Control (0277): textures behind one runtime swapchain, or, when that
++    // cannot be made, the slots as without the key.
++    if (shared_textures_apply(*state)) {
++        const xrfg::vram::Scope vram_scope(category);
++        const std::shared_ptr<SharedShown> shared = take_shared_shown(state, create_info, refusal);
++        std::size_t made = 0;
++        while (shared && made < slot_count &&
++               make_shared_slot(*state, create_info, shared, output->slots[made])) {
++            ++made;
++        }
++        if (made == slot_count) {
++            output->images_per_slot = 1;
++            for (std::size_t slot = 0; slot < slot_count; ++slot) {
++                output->d3d12_resources.push_back(output->slots[slot].d3d12_resources.front());
++            }
++            return true;
++        }
++        for (std::size_t slot = 0; slot < made; ++slot) {
++            destroy_private_image(state->session->dispatch, output->slots[slot].state);
++            output->slots[slot] = {};
++        }
++        if (shared) {
++            drop_unused_shared(*state->session, shared);
++        }
++        if (refusal != nullptr) {
++            *refusal = XR_SUCCESS;
++        }
++    }
+     for (std::size_t slot = 0; slot < slot_count; ++slot) {
+         {
+             const xrfg::vram::Scope vram_scope(category,
+@@ -8553,6 +8693,8 @@ XrResult layer_create_session_impl(
+             xrfg::vram::read_residency_priority(current_layer_directory());
+         state->private_ring_textures = // DCS Control (0258)
+             xrfg::implicit_layer::read_private_ring_textures(current_layer_directory());
++        state->composed_ring_textures = // DCS Control (0277)
++            xrfg::implicit_layer::read_composed_ring_textures(current_layer_directory());
+     }
+     // Decided here, once the binding is final: a D3D11 session the bridge
+     // took over is a D3D12 one by now. One left on the D3D11 interop stays
+@@ -12437,8 +12579,10 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+ // synthesis already waited for on the runtime's queue) into the runtime
+ // swapchain beside it, on the runtime's queue, and returns that swapchain; made
+ // again when it had been given back. XR_NULL_HANDLE: it could not be.
++// DCS Control (0277): `last` says the image is the frame's last one shown (or
++// its only one): it may go through the slots' shared swapchain.
+ [[nodiscard]] XrSwapchain publish_private_texture(
+-    SessionState& session, PrivateSwapchainState& image) noexcept {
++    SessionState& session, PrivateSwapchainState& image, bool last = true) noexcept {
+     try {
+         if (!image.texture || !session.dispatch) {
+             return XR_NULL_HANDLE;
+@@ -12453,9 +12597,17 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+                 session.private_publishes.load(), 0);
+             return XrSwapchain{XR_NULL_HANDLE};
+         };
+-        session.private_fallback_used_ms.store(private_fallback_now_ms());
++        const std::shared_ptr<SharedShown> shared = last ? texture.shared : nullptr; // DCS Control (0277)
++        std::unique_lock<std::mutex> shared_lock;
++        if (shared) {
++            shared_lock = std::unique_lock(shared->mutex);
++        } else {
++            session.private_fallback_used_ms.store(private_fallback_now_ms());
++        }
++        PrivateSwapchainState& shown = shared ? shared->shown : texture.shown;
++        const std::vector<ID3D12Resource*>& shown_images = shared ? shared->images : texture.shown_images;
+         bool made = false;
+-        if (texture.shown.handle == XR_NULL_HANDLE) {
++        if (!shared && texture.shown.handle == XR_NULL_HANDLE) {
+             const xrfg::vram::Scope vram_scope(texture.category, texture.role);
+             XrSwapchain handle = XR_NULL_HANDLE;
+             if (XR_FAILED(with_runtime_entry(&session, [&] {
+@@ -12491,11 +12643,11 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+             session.private_fallbacks.store(true);
+             made = true;
+         }
+-        if (!acquire_and_wait_private_image(&session, dispatch, texture.shown) ||
+-            texture.shown.acquired_index >= texture.shown_images.size()) {
++        if (!acquire_and_wait_private_image(&session, dispatch, shown) ||
++            shown.acquired_index >= shown_images.size()) {
+             return refused(2);
+         }
+-        ID3D12Resource* const target = texture.shown_images[texture.shown.acquired_index];
++        ID3D12Resource* const target = shown_images[shown.acquired_index];
+         bool copied = SUCCEEDED(xrfg::wait_fence_event(
+                 texture.fence.Get(), texture.event, texture.fence_value, 250)) &&
+             SUCCEEDED(texture.allocator->Reset()) &&
+@@ -12530,7 +12682,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+                 copied = SUCCEEDED(texture.queue->Signal(texture.fence.Get(), ++texture.fence_value));
+             }
+         }
+-        const bool released = release_private_image(&session, dispatch, texture.shown);
++        const bool released = release_private_image(&session, dispatch, shown);
+         if (!copied || !released) {
+             return refused(3);
+         }
+@@ -12540,9 +12692,9 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+             // composed, the first time and whenever its runtime swapchain had
+             // to be made again: a= that swapchain, b= 1 made now, c= copies.
+             xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 8,
+-                handle_value(texture.shown.handle), made ? 1U : 0U, publishes);
++                handle_value(shown.handle), made ? 1U : 0U, publishes);
+         }
+-        return texture.shown.handle;
++        return shown.handle;
+     } catch (...) {
+         return XR_NULL_HANDLE;
+     }
+@@ -12586,7 +12738,7 @@ void publish_frame_textures(SessionState& session, GeneratedFrameEndInfo& frame)
+         // Nor one the frame no longer holds (its releases were taken back when
+         // queueing the rest of its pair failed): by the slots known, not by the
+         // tag, which a runtime's own handle may carry too.
+-        if (session.private_ring_textures) {
++        if (session.private_ring_textures || session.composed_ring_textures) { // 0277
+             std::scoped_lock lock(session.private_textures_mutex);
+             for (const auto& known : session.private_textures) {
+                 const auto texture = known.lock();
+@@ -15278,7 +15430,11 @@ void continuous_presenter_main(
+                 // the runtime.
+                 if (!composed) {
+                     publish_frame_textures(*state, *request->owned_frame);
+-                } else if (state->private_fallbacks.load(std::memory_order_relaxed)) {
++                }
++                // DCS Control (0277): every frame there: the runtime swapchains
++                // the application thread's first frames needed.
++                if ((composed || state->composed_ring_textures) &&
++                    state->private_fallbacks.load(std::memory_order_relaxed)) {
+                     reclaim_private_fallback(state);
+                 }
+                 const bool joined =
+@@ -19424,12 +19580,12 @@ void fetch_output_fence(
+             // DCS Control (0258): copied to the runtime swapchains this frame
+             // names, the wait above ahead of the copies.
+             if (publish_textures && SUCCEEDED(submit_result)) {
+-                const auto shown = [&](PrivateSwapchainState& image) {
+-                    return image.texture ? publish_private_texture(*state->session, image) : image.handle;
++                const auto shown = [&](PrivateSwapchainState& image, bool last) {
++                    return image.texture ? publish_private_texture(*state->session, image, last) : image.handle;
+                 };
+-                published_current = shown(current_image);
+-                published_synthetic = request_pair ? shown(synthetic_image) : XrSwapchain{XR_NULL_HANDLE};
+-                published_extra = request_extra ? shown(extra_image) : XrSwapchain{XR_NULL_HANDLE};
++                published_current = shown(current_image, true);
++                published_synthetic = request_pair ? shown(synthetic_image, false) : XrSwapchain{XR_NULL_HANDLE};
++                published_extra = request_extra ? shown(extra_image, false) : XrSwapchain{XR_NULL_HANDLE};
+                 published = published_current != XR_NULL_HANDLE &&
+                     (!request_pair || published_synthetic != XR_NULL_HANDLE) &&
+                     (!request_extra || published_extra != XR_NULL_HANDLE);
+@@ -21885,8 +22041,17 @@ void start_second_synthetic(
+                 bool texture_failed = false; // DCS Control (0270)
+                 try {
+                     const xrfg::vram::Scope vram_scope(xrfg::vram::Category::ring_synthetic); // 0180
+-                    succeeded = create_private_swapchain(swapchain, info, &created, &refusal);
+-                    if (succeeded && textures) { // DCS Control (0258): as the first slot
++                    if (textures && shared_textures_apply(*swapchain)) { // DCS Control (0277)
++                        const auto shared = take_shared_shown(swapchain, info, &refusal);
++                        succeeded = shared != nullptr;
++                        texture_failed = succeeded && !make_shared_slot(*swapchain, info, shared, created);
++                        if (texture_failed) {
++                            drop_unused_shared(*swapchain->session, shared);
++                        }
++                    } else {
++                        succeeded = create_private_swapchain(swapchain, info, &created, &refusal);
++                    }
++                    if (succeeded && textures && !created.state.texture && !texture_failed) { // DCS Control (0258): as the first slot
+                         std::atomic<std::uint32_t>& test_failures = swapchain->session->test_second_texture_failures;
+                         if (test_failures.load() != 0) {
+                             test_failures.fetch_sub(1);
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index 0b3d92a..249a3c4 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -213,6 +213,12 @@ bool g_two_layer_composed = false;
+ // by the pose alone (a pair's images carry one pose).
+ bool g_two_layer_tint = false;
+ bool g_two_layer_textures = false;
++// DCS Control (0277): XRFG_TEST_TWO_LAYER_SHARED=1 (with TINT):
++// `[ofxr] composed_ring_textures=1` without foveated_layers: every image of a
++// layer, current or synthetic, is shown through one runtime swapchain, so its
++// kind is told by the pose; what was alive at once per layer is kept.
++bool g_two_layer_shared = false;
++std::array<std::uint32_t, 2> g_two_layer_live_most{};
+ // XRFG_TEST_TWO_LAYER_MODES=1: the frame generation key's modes, one every 150
+ // application frames: Native, 2X, 3X, 2X, Native, 2X (then as it is).
+ using FgModeKeyFunction = int (*)(int);
+@@ -2240,6 +2246,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
+                 continue;
+             }
+             g_two_layer_live[side][index] = true;
++            g_two_layer_live_most[side] = std::max(g_two_layer_live_most[side], // DCS Control (0277)
++                static_cast<std::uint32_t>(std::count(g_two_layer_live[side].begin(), g_two_layer_live[side].end(), true)));
+             if (index >= 2U) {
+                 g_synthetic_create_info_valid.store(true, std::memory_order_release);
+                 g_synthetic_private_creates.fetch_add(1, std::memory_order_relaxed);
+@@ -3972,6 +3980,14 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
+             break;
+         }
+     }
++    if (g_two_layer_shared) { // DCS Control (0277)
++        static std::atomic<float> shared_pose{1000.0F};
++        const float pose = layers[0]->views[0].pose.orientation.y;
++        if (shared_pose.exchange(pose) == pose) {
++            g_two_layer_synthetics.fetch_add(1, std::memory_order_relaxed);
++        }
++        return;
++    }
+     if (focus_kind >= 3) {
+         g_two_layer_synthetics.fetch_add(1, std::memory_order_relaxed);
+         // Not the synthetics handed over on the application's own thread
+@@ -4251,6 +4267,7 @@ int main(int argc, char** argv) {
+             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_COMPOSED", nullptr, 0) != 0; // 0099
+         g_two_layer_tint = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TINT", nullptr, 0) != 0; // 0258
+         g_two_layer_textures = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TEXTURES", nullptr, 0) != 0; // 0258
++        g_two_layer_shared = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_SHARED", nullptr, 0) != 0; // 0277
+         g_two_layer_alpha = g_two_layer_alpha && !g_two_layer_tint;
+         g_two_layer_refuse = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REFUSE", nullptr, 0) != 0; // 0258
+         {
+@@ -4300,6 +4317,27 @@ int main(int argc, char** argv) {
+         std::cerr << "two layers: a swapchain was armed twice\n";
+         return EXIT_FAILURE;
+     }
++    // DCS Control (0277): judged on the images, as the tint cases are; without the
++    // key (off_) the same judge. A layer's runtime swapchains alive at once: the
++    // shared one, and the ones the application thread's synthetics needed.
++    if (g_two_layer_tint && !g_two_layer_composed) {
++        bool alive_now_one = true;
++        {
++            std::scoped_lock lock(g_two_layer_route_mutex);
++            std::cout << "two layers, private runtime swapchains alive at once: " << g_two_layer_live_most[0] << " and "
++                      << g_two_layer_live_most[1] << '\n';
++            alive_now_one = g_two_layer_live_most[0] <= 3 && g_two_layer_live_most[1] <= 3;
++        }
++        if (result != EXIT_SUCCESS) {
++            std::cout << "two layers: the scenario's own verdict " << result << " (pacing, not judged here)\n";
++        }
++        if (frames == 0 || synthetics == 0 || shape != 0 || mixed != 0 || fov != 0 ||
++            (g_two_layer_shared && !alive_now_one) || !two_layer_judge_tint()) {
++            std::cerr << "two layers, shared swapchain: validation failed\n";
++            return EXIT_FAILURE;
++        }
++        return EXIT_SUCCESS;
++    }
+     // DCS Control (0099): the foveated single layer.
+     if (g_two_layer_composed) {
+         std::cout << "two layers composed into one: " << g_composed_frames.load() << " composed frames ("
+diff --git a/tests/layer_two_layers.cmake b/tests/layer_two_layers.cmake
+index ea74460..19f827e 100644
+--- a/tests/layer_two_layers.cmake
++++ b/tests/layer_two_layers.cmake
+@@ -37,7 +37,7 @@ file(MAKE_DIRECTORY "${WORK_DIR}")
+ file(COPY "${LAYER_DLL}" DESTINATION "${WORK_DIR}")
+ file(READ "${BASE_INI}" ini_text)
+ set(added "")
+-if(TWO)
++if(TWO AND NOT DEFINED FLAT) # DCS Control (0277): FLAT=1, two layers without the foveated key
+     string(APPEND added "foveated_layers=1\n")
+     # DCS Control (0099): COMPOSED=1, the foveated single layer
+     # (`foveated_single_layer=1`, XRFG_TEST_TWO_LAYER_COMPOSED: the fake
+@@ -86,6 +86,11 @@ endif()
+ if(DEFINED TINT)
+     set(ENV{XRFG_TEST_TWO_LAYER_TINT} "1")
+ endif()
++# DCS Control (0277): SHARED=1, with FLAT=1 and `composed_ring_textures=1`: one
++# runtime swapchain per application swapchain shows all its slots.
++if(DEFINED SHARED)
++    set(ENV{XRFG_TEST_TWO_LAYER_SHARED} "1")
++endif()
+ if(DEFINED TEXTURES)
+     set(ENV{XRFG_TEST_TWO_LAYER_TEXTURES} "1")
+ endif()
+@@ -158,6 +163,7 @@ set(textures_made 0)
+ set(textures_again 0)
+ set(textures_refused 0)
+ set(textures_back 0)
++set(shared_made 0)
+ foreach(line IN LISTS mode_lines)
+     if(line MATCHES " op=foveated_mode result=1 ")
+         math(EXPR active "${active} + 1")
+@@ -192,12 +198,28 @@ foreach(line IN LISTS mode_lines)
+         math(EXPR textures_refused "${textures_refused} + 1")
+     elseif(line MATCHES " op=foveated_mode result=10 ")
+         math(EXPR textures_back "${textures_back} + 1")
++    elseif(line MATCHES " op=foveated_mode result=11 ")
++        math(EXPR shared_made "${shared_made} + 1") # 0277
+     elseif(line MATCHES " op=foveated_mode result=6 ")
+         # 0099: the composition's GPU time.
+     else()
+         math(EXPR not_applied "${not_applied} + 1")
+     endif()
+ endforeach()
++# DCS Control (0277): two shared swapchains at least and three textures each, no
++# copy refused, and what the first frames needed besides given back.
++if(DEFINED FLAT)
++    message(STATUS "Two layers '${scenario}': shared swapchains ${shared_made}, textures ${textures_made}, "
++        "given back ${textures_back}, copies refused ${textures_refused}")
++    if(DEFINED SHARED)
++        if(shared_made LESS 2 OR textures_made LESS 6 OR NOT textures_refused EQUAL 0)
++            message(FATAL_ERROR "composed ring textures: ${mode_lines}")
++        endif()
++    elseif(mode_lines)
++        message(FATAL_ERROR "composed ring textures without the key: ${mode_lines}")
++    endif()
++    return()
++endif()
+ if(TWO)
+     if(active LESS 1 OR NOT not_applied EQUAL 0)
+         message(FATAL_ERROR
