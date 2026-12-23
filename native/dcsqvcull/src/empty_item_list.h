@@ -7,7 +7,8 @@
 // children ("harmless"); the words of the tables of objects, levels and sub-objects, and these tables: with them a block DCS writes later is judged
 // by the proof's own test (Fits). reach (version 5): 0 = not proven, else the float of the metres around the camera's path the proof holds for this place
 // (the tiers of notes/empty-items-flight.md); version 4 had 1 = proven at the list's one radius. path: the camera may be anywhere within reach of the
-// segment lodZero .. lodZero + path (0 0 0: of the point). recording: the number the write watch had (empty_item_guard.h); 0 = recorded without it, and then never used live. A place is proven only if the proof of EVERY recorded chain calls its bucket empty (the CPU's object list taken as
+// segment lodZero .. lodZero + path (0 0 0: of the point). recording: the number the write watch had (empty_item_guard.h); 0 = recorded without it, and then never used live. Version 6, written only for a way that
+// turns: behind each camera's path and slack the number of further pieces and room for eregion::kBends ends (3 floats each, from lodZero). A place is proven only if the proof of EVERY recorded chain calls its bucket empty (the CPU's object list taken as
 // able to fill every level of its types), so one set serves the cascades, the flat shadow and the views.
 #pragma once
 #include <atomic>
@@ -23,7 +24,7 @@
 
 namespace eilist {
 
-constexpr uint32_t kMagic = 0x4B534945, kVersion = 5, kHead = 8;
+constexpr uint32_t kMagic = 0x4B534945, kVersion = 5, kVersionBent = 6, kHead = 8;
 constexpr uint32_t kSubSeen = 1, kGroundSeen = 2;  // the recordings had such a producer, so its tables are in the proof
 constexpr uint32_t kBirdStride = 24, kBirdRoute = 36;  // the birds' producer by its t7 and t8 (empty_item_proof.h FromAux; notes/empty-items-flight.md)
 constexpr uint32_t kMaxPlaces = 1u << 20, kMaxCams = 256, kMaxBlockWords = 1u << 16, kMaxTypes = 1u << 24;
@@ -43,6 +44,7 @@ struct Cam {
   int32_t layout = -1;           // of the instances, as the parser reads them
   std::vector<uint32_t> blocks;  // a bit for each block the proof knew
   float path[3] = {};            // the segment lodZero .. lodZero + path the proof was made for (version 5; a point before)
+  eregion::Bends bend;           // ... and on in these pieces, when the way turns (version 6)
   float slack = 0;               // version 5: the origin may differ by this much on each axis (kOriginSlack for a list along a path); 0: equal to the bit
 };
 // Distance of p from the segment a .. a + d (the camera of a chain from a list camera's path), all relative to one origin.
@@ -61,6 +63,15 @@ inline double PathDist(const float p[3], const float a[3], const float d[3]) {
   const double q[3] = {p[0], p[1], p[2]};
   return PathDistD(q, a, d);
 }
+// ... from one piece of a way that turns, from .. to. at: how far along it the nearest place is, len: its length.
+inline double PieceDist(const double p[3], const float from[3], const float to[3], double* at = nullptr, double* len = nullptr) {
+  double d[3], dd = 0, pd = 0, s = 0;
+  for (int i = 0; i < 3; ++i) d[i] = static_cast<double>(to[i]) - from[i], dd += d[i] * d[i], pd += (p[i] - from[i]) * d[i];
+  const double t = dd > 0 ? (std::min)(1.0, (std::max)(0.0, pd / dd)) : 0.0;
+  for (int i = 0; i < 3; ++i) s += (p[i] - (from[i] + t * d[i])) * (p[i] - (from[i] + t * d[i]));
+  if (len) *len = std::sqrt(dd), *at = t * *len;
+  return std::sqrt(s);
+}
 // The frame's camera k against list camera c: the distance from c's path, with k's lodZeroPos moved to c's origin; NaN when the origins differ by more
 // than c allows (or are no numbers).
 inline double CamDist(const CamKey& k, const Cam& c) {
@@ -70,7 +81,34 @@ inline double CamDist(const CamKey& k, const Cam& c) {
     if (!(std::fabs(o) <= c.slack)) return std::nan("");
     q[i] = static_cast<double>(k.lodZero[i]) + o;
   }
-  return PathDistD(q, c.k.lodZero, c.path);
+  double best = PathDistD(q, c.k.lodZero, c.path);
+  float from[3] = {c.path[0], c.path[1], c.path[2]};
+  const double p[3] = {q[0] - c.k.lodZero[0], q[1] - c.k.lodZero[1], q[2] - c.k.lodZero[2]};
+  for (int i = 0; i < c.bend.n; ++i) {
+    if (const double d = PieceDist(p, from, c.bend.at[i]); !(d >= best)) best = d;  // the nearest of all pieces; no number stays none
+    memcpy(from, c.bend.at[i], 12);
+  }
+  return best;
+}
+// How long c's way is, and how much of it lies behind the place nearest to k (0 .. 1; of two pieces as near the later one: a turn that comes round again).
+inline double WayGone(const CamKey& k, const Cam& c, double* whole = nullptr) {
+  double p[3], best = HUGE_VAL, gone = 0, sum = 0;
+  for (int i = 0; i < 3; ++i) p[i] = static_cast<double>(k.lodZero[i]) + (static_cast<double>(k.origin[i]) - c.k.origin[i]) - c.k.lodZero[i];
+  float from[3] = {};
+  for (int i = -1; i < c.bend.n; ++i) {
+    const float* const to = i < 0 ? c.path : c.bend.at[i];
+    double at = 0, len = 0;
+    if (const double d = PieceDist(p, from, to, &at, &len); d <= best) best = d, gone = sum + at;
+    sum += len;
+    memcpy(from, to, 12);
+  }
+  if (whole) *whole = sum;
+  return sum > 0 ? gone / sum : 0;
+}
+inline double WayLen(const Cam& c) {
+  double len = 0;
+  WayGone(c.k, c, &len);
+  return len;
 }
 struct List {
   std::vector<uint32_t> bits;     // by place: proven
@@ -129,7 +167,8 @@ inline std::vector<uint32_t> Write(uint32_t gen, const std::vector<Place>& p, co
                                    const std::vector<uint32_t> (&tab)[3], float move = kMove) {
   size_t bw = 0;
   for (const Cam& x : c) bw = x.blocks.size() > bw ? x.blocks.size() : bw;
-  std::vector<uint32_t> w = {kMagic, kVersion, gen, static_cast<uint32_t>(p.size()), static_cast<uint32_t>(c.size()), static_cast<uint32_t>(bw), static_cast<uint32_t>(harmless.size()), roles};
+  const bool bent = std::any_of(c.begin(), c.end(), [](const Cam& x) { return x.bend.n != 0; });
+  std::vector<uint32_t> w = {kMagic, bent ? kVersionBent : kVersion, gen, static_cast<uint32_t>(p.size()), static_cast<uint32_t>(c.size()), static_cast<uint32_t>(bw), static_cast<uint32_t>(harmless.size()), roles};
   // a list proven at its camera only (move 0) is used to 1 mm: the proof's own slack (eoracle::kAbs) covers that much
   for (const Place& x : p) w.insert(w.end(), {x.place, x.bucket, x.proven ? AsU((std::max)(x.reach > 0 ? x.reach : move, 1e-3f)) : 0u});
   for (const Cam& x : c) {
@@ -139,6 +178,11 @@ inline std::vector<uint32_t> Write(uint32_t gen, const std::vector<Place>& p, co
     w.push_back(static_cast<uint32_t>(x.layout));
     for (float f : x.path) w.push_back(AsU(f));
     w.push_back(AsU(x.slack));
+    if (bent) {
+      w.push_back(static_cast<uint32_t>(x.bend.n));
+      for (const auto& e : x.bend.at)
+        for (float f : e) w.push_back(AsU(f));
+    }
     w.insert(w.end(), x.blocks.begin(), x.blocks.end());
     w.resize(w.size() + bw - x.blocks.size());
   }
@@ -153,9 +197,10 @@ inline std::vector<uint32_t> Write(uint32_t gen, const std::vector<Place>& p, co
 inline const char* Read(const std::vector<uint32_t>& w, List& l, float move = kMove) {
   l = List{};
   if (w.size() < kHead || w[0] != kMagic) return "not a list";
-  if (w[1] != kVersion && w[1] != 4) return "another version";
-  const bool v5 = w[1] == kVersion;
-  const size_t cw = v5 ? 15 : 11;  // words of a camera before its block set
+  const bool bent = w[1] == kVersionBent;
+  if (w[1] != kVersion && w[1] != 4 && !bent) return "another version";
+  const bool v5 = w[1] != 4;
+  const size_t cw = bent ? 16 + 3 * eregion::kBends : v5 ? 15 : 11;  // words of a camera before its block set
   const size_t np = w[3], nc = w[4], bw = w[5], nt = w[6];
   if (np > kMaxPlaces || !nc || nc > kMaxCams || !bw || bw > kMaxBlockWords || !nt || nt > kMaxTypes || w[7] > 3) return "sizes out of range";
   const size_t tabs = kHead + np * 3 + nc * (cw + bw) + (nt + 31) / 32;
@@ -188,6 +233,13 @@ inline const char* Read(const std::vector<uint32_t>& w, List& l, float move = kM
       for (int k = 0; k < 3; ++k)
         if (x.path[k] = AsF(c[11 + k]); !std::isfinite(x.path[k]) || std::fabs(x.path[k]) > 1e5f) return "a path out of range";
       if (x.slack = AsF(c[14]); !(x.slack >= 0 && x.slack <= kOriginSlack)) return "an origin slack out of range";
+    }
+    if (bent) {
+      if (c[15] > static_cast<uint32_t>(eregion::kBends)) return "a way of too many pieces";
+      x.bend.n = static_cast<int>(c[15]);
+      for (int e = 0; e < x.bend.n; ++e)
+        for (int k = 0; k < 3; ++k)
+          if (x.bend.at[e][k] = AsF(c[16 + e * 3 + k]); !std::isfinite(x.bend.at[e][k]) || std::fabs(x.bend.at[e][k]) > 1e5f) return "a path out of range";
     }
     x.blocks.assign(c + cw, c + cw + bw);
     l.cams.push_back(std::move(x));
@@ -227,7 +279,7 @@ inline bool WalkBlock(const List& l, const std::vector<float>& tiers, const eora
       const bool dark = !a.rtLights && b.rtLights;
       a.rtLights = b.rtLights = 0;
       had = (dark || (k < i && (l.cams[k].k.rtLights != 0) == (c.k.rtLights != 0))) && l.cams[k].layout == c.layout && !memcmp(&a, &b, sizeof(CamKey)) &&
-            !memcmp(l.cams[k].path, c.path, sizeof c.path) && l.cams[k].slack == c.slack;
+            !memcmp(l.cams[k].path, c.path, sizeof c.path) && eregion::Same(l.cams[k].bend, c.bend) && l.cams[k].slack == c.slack;
     }
     if (had) continue;
     eoracle::Cam cam;
@@ -237,6 +289,7 @@ inline bool WalkBlock(const List& l, const std::vector<float>& tiers, const eora
     for (float tier : tiers) {
       eregion::Region g{tier, 0, 0};
       for (int k = 0; k < 3; ++k) g.seg[k] = c.path[k];
+      g.bend = c.bend;
       g.originSlack = c.slack;
       eoracle::Result r;
       for (const eoracle::Rec& x : recs) eregion::EvalRecRegion(t, cam, g, blk, x, r, band);

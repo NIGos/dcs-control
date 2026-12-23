@@ -52,7 +52,7 @@ EVENTS = {'rerecord': re.compile(r'empty items lever: (?:most chains list blocks
           'call_not_used': re.compile(r'empty items skip: call=\d+ .* is not used with this list'),
           'cut_by_dcs': re.compile(r'empty items skip: cut by DCS: '),
           'list_not_taken': re.compile(r'empty items skip: list \d+ was compared in no call')}
-COST = re.compile(r'empty items skip: check cost list=(\d+) (through|given up) (.*)')
+COST = re.compile(r'empty items skip: check cost list=(\d+) (through|given up|left behind) (.*)')
 RESTS = re.compile(r'empty items lever: ((?:quiet: |back after ).*)')
 WHY = re.compile(r'empty items lever: (list \d+ places=\d+ of the recorded draws .*)')
 DIFFERS = re.compile(r'empty items skip: (differs call=.*)')

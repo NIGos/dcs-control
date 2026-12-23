@@ -216,12 +216,12 @@ inline void MarkType(const Tables& t, int32_t type, Result& r) {
 }
 // What the blocks of chain c can fill, children not yet closed. cam / path: another camera than the recorded one, the region a path around it
 // (notes/empty-items-flight.md: the lever's lists for an aircraft in flight are proven along its way, from the same recordings).
-inline void FromBlocks(Session& s, const Chain& c, const Tables& t, const Block* t8, size_t n8, const Use& u, Result& r, const Cam* cam = nullptr, const double* path = nullptr,
+inline void FromBlocks(Session& s, const Chain& c, const Tables& t, const Block* t8, size_t n8, const Use& u, Result& r, const Cam* cam = nullptr, const eregion::Way* path = nullptr,
                        const std::vector<UBlock>* blocks = nullptr) {
   eregion::Tests band;
   band.frustum = false;
   eregion::Region g{u.move, 0, 0};
-  if (path) g.seg[0] = path[0], g.seg[1] = path[1], g.seg[2] = path[2], g.originSlack = eilist::kOriginSlack;
+  if (path) g.Along(*path), g.originSlack = eilist::kOriginSlack;
   const Cam& at = cam ? *cam : c.cam;
   if (blocks) {  // along a path the frame's own list is asked live (eilist::Usable)
     for (const UBlock& e : *blocks) {
@@ -249,7 +249,7 @@ inline void FromBlocks(Session& s, const Chain& c, const Tables& t, const Block*
 using eilist::kBirdStride;
 constexpr uint32_t kBirdType = 8;
 // What the producers without blocks of chain c can fill, for a camera near `cam` (or near its path).
-inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& u, Result& r, const double* path = nullptr) {
+inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& u, Result& r, const eregion::Way* path = nullptr) {
   eregion::Tests band;
   band.frustum = false;
   for (const Aux& a : c.aux) {
@@ -277,7 +277,7 @@ inline void FromAux(const Chain& c, const Cam& cam, const Tables& t, const Use& 
         Block blk{};  // its places are already relative to the origin
         memcpy(blk.pos, cam.origin, 12);
         eregion::Region g{u.move, 0, 0};
-        if (path) g.seg[0] = path[0], g.seg[1] = path[1], g.seg[2] = path[2], g.originSlack = eilist::kOriginSlack;
+        if (path) g.Along(*path), g.originSlack = eilist::kOriginSlack;
         eregion::EvalRecRegion(t, cam, g, blk, rec, r, band);
       }
     } else if (a.stride == 32 && !u.ground) {
@@ -355,7 +355,7 @@ inline Count CountOf(const Chain& c, const Result& r) {
   return o;
 }
 // cam / path: as FromBlocks; nullptr = the recorded camera, a point.
-inline Result Prove(Session& s, const Chain& c, const Use& u, const Cam* cam = nullptr, const double* path = nullptr) {
+inline Result Prove(Session& s, const Chain& c, const Use& u, const Cam* cam = nullptr, const eregion::Way* path = nullptr) {
   Result r;
   Tables t;
   const Block* t8 = nullptr;
@@ -549,9 +549,9 @@ inline void MakeView(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, 
   m.view = std::move(v);
 }
 // The cascade part of a list (empty_item_cells.h): the places the distance does not prove as far as the widest tier, with the cells around P0 that hold something that could fill
-// them. For the chains of the cascades only, around P0: the first such recording's lodZeroPos, or `at` (origin, lodZero) and the way ahead `seg` for a list along a path, whose
+// them. For the chains of the cascades only, around P0: the first such recording's lodZeroPos, or `at` (origin, lodZero) and the way ahead for a list along a path, whose
 // blocks are `uni`. Every input that is not whole ends it. A place the CPU's objects (of any chain) or the ground details could fill is none of it. m.places is made (the third class's too).
-inline void MakeCells(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, const float* origin = nullptr, const float* lodZero = nullptr, const double* seg = nullptr,
+inline void MakeCells(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, const float* origin = nullptr, const float* lodZero = nullptr, const eregion::Way* way = nullptr,
                       const std::vector<UBlock>* uni = nullptr) {
   m.cells = eicell::Cells{}, m.noCells.clear();
   eicell::Cells v;
@@ -563,7 +563,7 @@ inline void MakeCells(Session& s, const std::vector<std::unique_ptr<Chain>>& ch,
   Cam p0 = per[0]->cam;
   p0.rtLights = 0;  // see Dark (MakeList)
   if (origin) memcpy(p0.origin, origin, 12), memcpy(p0.lodZero, lodZero, 12), v.slack = eilist::kOriginSlack;
-  for (int k = 0; seg && k < 3; ++k) v.seg[k] = seg[k];
+  if (way) v.way = *way;
   for (const Chain* c : per) v.sunLen = (std::max)(v.sunLen, eiview::SunLen(c->cam.sun));
   v.sunLen = v.sunLen * 1.1 + 0.05;  // the sun may go on for some minutes
   if (!std::isfinite(v.sunLen)) return no("a sun that is no number");
@@ -637,7 +637,7 @@ inline void MakeCells(Session& s, const std::vector<std::unique_ptr<Chain>>& ch,
       const auto p = s.pool.find(e.fetch);
       const size_t n = (std::min)(e.blk.count, 128u);
       if (n && (p == s.pool.end() || p->second.size() < n * 8)) return no(c->name + ": a block whose instances are not whole");
-      if (n) eicell::AddBlock(own, v.cams[k], v.seg, c->layout, v.sunLen, v.slack, v.useful, e.blk, p->second.data(), all);
+      if (n) eicell::AddBlock(own, v.cams[k], v.way, c->layout, v.sunLen, v.slack, v.useful, e.blk, p->second.data(), all);
     }
   }
   eicell::Children(t, all);
@@ -666,15 +666,14 @@ inline uint32_t WatchOf(const Chain& c) { return static_cast<uint32_t>((std::max
 // A list for an aircraft in flight (notes/empty-items-flight.md): proven not around the recorded cameras but along a path from a camera of now, with the
 // zoom, layout and blocks of each recording, in tiers: each place carries the largest of `tiers` (metres around the path, ascending) at which the proof
 // of every recording calls its bucket empty, and that of every smaller tier too.
-struct Path {
+struct Path : eregion::Way {              // the way ahead (seg, bend): the proof holds for lodZeroPos within a tier of lodZero .. lodZero + seg and the pieces behind it
   float origin[3] = {}, lodZero[3] = {};  // TerrainContext_Origin and SharedParams_lodZeroPos of now
-  double seg[3] = {};                     // the way ahead: the proof holds for lodZeroPos within a tier of lodZero .. lodZero + seg
   std::vector<double> tiers;
   // What DCS wrote into the blocks since the recordings (empty_item_guard.h Marked): it stands in the place of what a recording had, and a block that came
   // since is one of the list's. Of one whose content is not known whole nothing is said: it is no block of the list, and a chain that lists it is DCS's.
   const std::unordered_map<uint32_t, struct NewBlock>* news = nullptr;
   bool explain = false;  // Made::why
-  double viewAt = -1;    // the view part's place P0 (MakeView): so many metres ahead along seg; below 0: none. The render thread asks each chain for eiview::kMove of it (Holds)
+  double viewAt = -1;    // the view part's place P0 (MakeView): so many metres ahead along the way; below 0: none. The render thread asks each chain for eiview::kMove of it (Holds)
   const std::map<uint32_t, struct UBlock>* carry = nullptr;  // blocks no recording here has, as earlier ones under the same watch had them: they stand unless DCS wrote to them (news)
   const std::map<uint32_t, uint32_t>* places = nullptr;  // more places (place -> bucket) than the recordings drew: those made while a list was in use have none of its items
 };
@@ -716,6 +715,10 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
       len += path->seg[k] * path->seg[k];
     }
     if (std::sqrt(len) > 1e5) return "a path out of range";
+    if (path->bend.n < 0 || path->bend.n > eregion::kBends) return "a way of too many pieces";
+    for (int i = 0; i < path->bend.n; ++i)
+      for (float x : path->bend.at[i])
+        if (!(std::fabs(x) <= 1e5f)) return "a path out of range";
     m.move = static_cast<float>(path->tiers.back());
   }
   // Which recordings can be used at all: each is asked by its own proof at its own camera, once for lists along a path.
@@ -854,20 +857,20 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
         for (double tier : path->tiers) {
           v.move = tier;
           part.emplace_back();
-          FromBlocks(s, *c, t, t8, n8, v, part.back(), &at, path->seg, &uni);
+          FromBlocks(s, *c, t, t8, n8, v, part.back(), &at, path, &uni);
         }
       if (path->explain) {
         input.emplace_back();
         input.back()[0] = part[0], v.move = path->tiers[0], v.ground = false;
-        FromAux(*c, at, t, v, input.back()[1], path->seg);
+        FromAux(*c, at, t, v, input.back()[1], path);
         v.ground = true;
-        FromAux(*c, at, t, v, input.back()[2], path->seg);
+        FromAux(*c, at, t, v, input.back()[2], path);
       }
       tiered.emplace_back();
       for (size_t i = 0; i < path->tiers.size(); ++i) {
         Result x = part[i], a;
         v.move = path->tiers[i];
-        if (!x.all) FromAux(*c, at, t, v, a, path->seg), Join(x, a);
+        if (!x.all) FromAux(*c, at, t, v, a, path), Join(x, a);
         if (!x.all) CloseChildren(t, x);
         if (x.all) return c->name + ": nothing can be proven along the path: " + (x.why ? x.why : "a parent without its children");
         tiered.back().push_back(std::move(x));
@@ -882,6 +885,7 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     if (path) {
       memcpy(k.k.lodZero, path->lodZero, 12), memcpy(k.k.origin, path->origin, 12);
       for (int i = 0; i < 3; ++i) k.path[i] = static_cast<float>(path->seg[i]);
+      k.bend = path->bend;
       k.slack = eilist::kOriginSlack;
     }
     const auto knows = [&](uint32_t b) {
@@ -892,7 +896,7 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     else for (const auto& b : c->near3) knows(b.first);
     bool have = false;
     for (const eilist::Cam& x : cams) have = have || (x.layout == k.layout && x.k.ortho == k.k.ortho && (x.k.rtLights != 0) == (k.k.rtLights != 0) && !memcmp(x.k.lodZero, k.k.lodZero, 12) &&
-                                                     !memcmp(x.k.origin, k.k.origin, 12) && !memcmp(&x.k.orthoDist, &k.k.orthoDist, 8) && !memcmp(x.path, k.path, 12) && x.slack == k.slack && x.blocks == k.blocks);
+                                                     !memcmp(x.k.origin, k.k.origin, 12) && !memcmp(&x.k.orthoDist, &k.k.orthoDist, 8) && !memcmp(x.path, k.path, 12) && eregion::Same(x.bend, k.bend) && x.slack == k.slack && x.blocks == k.blocks);
     if (have) continue;
     const bool dark = k.k.ortho != 0;
     cams.push_back(k);
@@ -955,13 +959,21 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     if (!path) MakeView(s, ch, m);
     else if (!(path->viewAt >= 0)) m.noView = "too fast: the camera is past what the masks hold for before their check is through";
     else {  // any P0 is right: the masks are made for it, over the blocks of the whole list, and used only within eiview::kMove of it
-      const double len = std::sqrt(path->seg[0] * path->seg[0] + path->seg[1] * path->seg[1] + path->seg[2] * path->seg[2]), part = len > 0 ? (std::min)(path->viewAt / len, 1.0) : 0;
       float p0[3];
-      for (int i = 0; i < 3; ++i) p0[i] = static_cast<float>(path->lodZero[i] + path->seg[i] * part);
+      double from[3] = {}, left = path->viewAt;
+      for (int j = -1; j < path->bend.n; ++j) {
+        double d[3], len = 0;
+        for (int i = 0; i < 3; ++i) d[i] = (j < 0 ? path->seg[i] : static_cast<double>(path->bend.at[j][i])) - from[i], len += d[i] * d[i];
+        len = std::sqrt(len);
+        const double part = len > 0 ? (std::min)(left / len, 1.0) : 0;
+        for (int i = 0; i < 3; ++i) from[i] += d[i] * part;
+        if ((left -= len) <= 0) break;
+      }
+      for (int i = 0; i < 3; ++i) p0[i] = static_cast<float>(path->lodZero[i] + from[i]);
       MakeView(s, ch, m, path->origin, p0, &uni);
     }
   }
-  if (cells) path ? MakeCells(s, ch, m, path->origin, path->lodZero, path->seg, &uni) : MakeCells(s, ch, m);
+  if (cells) path ? MakeCells(s, ch, m, path->origin, path->lodZero, path, &uni) : MakeCells(s, ch, m);
   return "";
 }
 // The list as the engine reads it (the file's words, so that the same checks of eilist::Read stand), with the radius it was proven for.

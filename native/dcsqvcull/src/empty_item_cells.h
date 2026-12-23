@@ -98,14 +98,14 @@ inline int RingOf(double d) {
   return r;
 }
 // The records of one block. cam: the zoom, projection and lights of a chain, with P0's origin and lodZeroPos. useful: by type, whether it or a child of it has a bucket
-// asked for. seg: the path of lodZeroPos from P0.
-inline void AddRecs(const eoracle::Tables& t, const eoracle::Cam& cam, const double seg[3], double sunLen, double slack, const std::vector<uint8_t>& useful, const eoracle::Block& blk,
+// asked for. way: the path of lodZeroPos from P0.
+inline void AddRecs(const eoracle::Tables& t, const eoracle::Cam& cam, const eregion::Way& way, double sunLen, double slack, const std::vector<uint8_t>& useful, const eoracle::Block& blk,
                     const std::vector<eoracle::Rec>& recs, Marks& m) {
   eregion::Tests band;
   band.frustum = false;
   eregion::Region g;
   g.originSlack = slack;
-  for (int k = 0; k < 3; ++k) g.seg[k] = seg[k];
+  g.Along(way);
   for (const eoracle::Rec& r : recs) {
     if (r.type < 0 || static_cast<size_t>(r.type) >= t.nObj || !useful[static_cast<size_t>(r.type)]) continue;
     const eoracle::Obj& o = t.obj[r.type];
@@ -144,21 +144,23 @@ inline void AddRecs(const eoracle::Tables& t, const eoracle::Cam& cam, const dou
   }
 }
 // The near blocks one instance at a time: the box around all of a type's in a block is as large as the block.
-inline void AddBlock(const eoracle::Tables& t, const eoracle::Cam& cam, const double seg[3], int layout, double sunLen, double slack, const std::vector<uint8_t>& useful, const eoracle::Block& blk,
+inline void AddBlock(const eoracle::Tables& t, const eoracle::Cam& cam, const eregion::Way& way, int layout, double sunLen, double slack, const std::vector<uint8_t>& useful, const eoracle::Block& blk,
                      const uint32_t* w, Marks& m) {
   const auto v = layout == 1 ? eoracle::kPacked : eoracle::kSimple;
   std::vector<eoracle::Rec> recs, one;
   double a[3], lo[3];
   for (int k = 0; k < 3; ++k) a[k] = cam.lodZero[k], lo[k] = k == 1 ? cam.lodZero[1] : static_cast<double>(blk.pos[k]) - cam.origin[k];
-  const double flat[3] = {seg[0], 0, seg[2]};
-  if (!(eregion::SegBoxMin(a, flat, lo, lo) < eiview::kNear)) eoracle::BuildBlockW(v, w, blk, recs);
+  eregion::Way flat = way;
+  flat.seg[1] = 0;
+  for (auto& e : flat.bend.at) e[1] = 0;
+  if (!(eregion::WayBoxMin(a, flat.seg, flat.bend, lo, lo) < eiview::kNear)) eoracle::BuildBlockW(v, w, blk, recs);
   else
     for (uint32_t i = 0; i < (std::min)(blk.count, 128u); ++i) {
       eoracle::Block x = blk;
       x.count = 1, eoracle::BuildBlockW(v, w + static_cast<size_t>(i) * 8, x, one);
       recs.insert(recs.end(), one.begin(), one.end());
     }
-  AddRecs(t, cam, seg, sunLen, slack, useful, blk, recs, m);
+  AddRecs(t, cam, way, sunLen, slack, useful, blk, recs, m);
 }
 struct OrInto {  // eoracle::MarkAllLods into every level's bucket: the parent's cells
   Marks& m;
@@ -239,7 +241,7 @@ struct Cells {
   std::vector<uint16_t> cell;
   std::vector<float> c[3], h[3], r;
   eoracle::Cam p0;
-  double seg[3] = {};
+  eregion::Way way;
   std::vector<eoracle::Cam> cams;  // P0 with the zoom of each cascade recorded: what a later block is judged for
   std::vector<int> layouts;
   double sunLen = 0, slack = 0;
@@ -297,7 +299,7 @@ inline const char* Holds(const Cells& v, const eoracle::Cam& c, int* tier) {
     at[i] = static_cast<double>(c.lodZero[i]) + o, a[i] = v.p0.lodZero[i];
     if (!std::isfinite(at[i])) return "place";
   }
-  const double d = eregion::SegBoxMin(a, v.seg, at, at);
+  const double d = eregion::WayBoxMin(a, v.way.seg, v.way.bend, at, at);
   for (*tier = 0; *tier < kTiers && !(d <= kTier[*tier]); ++*tier) {
   }
   if (*tier == kTiers) return "place";
@@ -343,7 +345,7 @@ inline bool Take(const Cells& v, const eoracle::Tables& t, const eoracle::Block&
   if (!w || words < static_cast<size_t>((std::min)(blk.count, 128u)) * 8) return false;
   const auto m = std::make_unique<Marks>();
   m->Begin(v.want, v.buckets.size(), t.nObj);
-  for (size_t i = 0; i < v.cams.size(); ++i) AddBlock(t, v.cams[i], v.seg, v.layouts[i], v.sunLen, v.slack, v.useful, blk, w, *m);
+  for (size_t i = 0; i < v.cams.size(); ++i) AddBlock(t, v.cams[i], v.way, v.layouts[i], v.sunLen, v.slack, v.useful, blk, w, *m);
   Children(t, *m);
   if (m->all) return false;
   Set in;  // cells whose new objects lie within what is there already

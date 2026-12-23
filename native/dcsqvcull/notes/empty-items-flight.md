@@ -528,3 +528,78 @@ list) can be null and is tested at its three uses; `JudgedFor` gives an empty on
 | the guard's buffers, bytes, judgments (`g_buf`, `g_cb10`, `g_judged`) | uploads of any thread, the judge | the guard's lock, held through `OnParse` and the chain it hands on; `Chain` points into it and is not kept |
 | `g_ctx`, the arguments buffer of a pass (`Pass::args`) | DCS | the context lives as long as the device; the buffer is read within the call that named it |
 | `g_applyOrig`, `g_drawOrig`, `g_checkSlots` | the worker, before the hooks go in | never changed while they are in |
+
+## 17. In a lasting turn (2026-12-23)
+
+Rounds `20261223-1815` and `-1827`, scene `low`: the camera circles at 2,400 m radius, 250 m/s, 6 deg/s, 30 real frames a second. Nothing was left out, every chain refused for "cell", and
+the watch cost 0.22 to 0.26 ms a frame.
+
+**Not the camera.** `orbit.tsv` shows an even circle (5.96 deg/s, 2,399.9 m), and the lists had its speed right (249 to 251 m/s). Three things together:
+
+- **The straight way.** At this radius the circle leaves it by 250 m after 4 s and by 1,000 m, the widest reach, after 9 s.
+- **The slow check.** List 3 began with the control again (DCS's own call made twice, which says nothing of a list): 15 s of its 18. The first round that asked for the list came when the camera was
+  more than 1,000 m off. Each new list did the same, because no check had been through with four full rounds: list 1 had three of them at 45 s, was given up, and all three were forgotten.
+- **No quiet.** The account began only after a first check was through. And the refusals had every chain recorded once more each time, which could not help.
+
+**Now:**
+
+- **The way ahead follows the turn** (`empty_item_way.h`): the headings of two chords of the last 4 s give the rate; from 0.6 to 34 deg/s the way is the turn's arc in straight pieces of up to 30
+  degrees (at most 12, once round, 8 km), the corners a little outside, so that no place of the arc is more than 41 m off at 2,400 m, on the first piece, which begins at the camera, 61 m. A jump of the camera is no turn.
+- **The same proof** (`eregion::Way`): a place is proven only if it is empty within its reach of every piece. A chain's distance is the one from the nearest piece, a new block is judged along all of
+  them. A list still has one camera a zoom, not one a piece. The guess is never relied on: only the distance of the frame's own camera counts.
+- **What was compared stays compared.** A call that passed the control is not asked for it again. The first four full rounds may be those of several lists; each list still has at least one of its own
+  before it is used, as every later list had.
+- **A list left behind ends its check** after 30 frames beyond its widest reach (`LeftBehind`, log: `check ended: the camera has left the way`, `left behind`), without the pause of a check that ran
+  out of time and without new recordings.
+- **Three lists one after another that held for no call: quiet** (`HoldsNowhere`), 30 s, then twice as long each time up to 4 minutes, unless the list in use pays. The guard then follows the camera
+  only. Another turn (by 2 deg/s) wakes it like another height, place or speed.
+
+**Replay** (`EmptyItemsFlight --turn --fly`, recordings of `20261221-1400`; no DCS): the lever's own steps, a check of 235 frames as measured in round `20261223-0230`. Items a frame left out, and the
+share of frames with none:
+
+| Way at 250 m/s | 30 fps straight | 30 fps turn | 45 fps straight | 45 fps turn |
+|---|---|---|---|---|
+| straight | 4,272 (0 %) | 4,272 (0 %) | 4,386 (0 %) | 4,386 (0 %) |
+| 2 deg/s | 3,158 (20 %) | 4,081 (0 %) | 4,073 (0 %) | 4,196 (0 %) |
+| 3 deg/s | 1,615 (53 %) | 3,587 (0 %) | 3,552 (0 %) | 3,717 (0 %) |
+| 4 deg/s | 727 (73 %) | 2,758 (0 %) | 2,178 (23 %) | 2,972 (0 %) |
+| 6 deg/s | 42 (98 %) | 2,291 (0 %) | 965 (54 %) | 2,508 (0 %) |
+| 10 deg/s | 0 (100 %) | 1,900 (0 %) | 257 (84 %) | 2,062 (0 %) |
+| flown, `20261223-1827` | 53 (97 %) | 1,906 (0 %) | 861 (54 %) | 2,149 (0 %) |
+
+"straight" is a list for the straight way with the *short* check; as flown, with the control each time, it was 0. The recordings are of one dense place: the counts say what a turn keeps of a straight
+flight, not what another scene has. A tight circle stays near that place, so part of the fall with the rate is the scene's.
+
+At 90 fps the check is short enough for the straight way too; what a turn keeps there is less checking (7.8 lists a minute instead of up to 16) and some items. "Bound" is what a list for the
+camera's own place would leave out in every frame. The second recording is `20261216-2201`:
+
+| Way at 250 m/s | 90 fps straight | 90 fps turn | Bound | Second: 30 fps straight | 30 fps turn | 90 fps straight | 90 fps turn | Bound |
+|---|---|---|---|---|---|---|---|---|
+| straight | 4,441 | 4,441 | 4,557 | 4,178 | 4,178 | 4,333 | 4,333 | 4,456 |
+| 3 deg/s | 3,688 | 3,713 | 4,051 | 1,623 (53 %) | 3,609 | 3,714 | 3,743 | 4,055 |
+| 6 deg/s | 2,307 | 2,511 | 3,183 | 44 (98 %) | 2,412 | 2,386 | 2,610 | 3,208 |
+| 10 deg/s | 1,577 (10 %) | 2,089 | 2,884 | 0 (100 %) | 2,074 | 1,707 (10 %) | 2,243 | 2,940 |
+| flown | 1,964 | 2,052 | 2,873 | 55 (97 %) | 2,072 | 2,047 | 2,172 | 2,896 |
+
+(No percentage: no frame without items.) Of the bound the turn's way has 89 % at 3 deg/s, 74 % at 6 and 68 % at 10 at 30 fps, and 92, 80 and 74 % at 90 fps; a straight flight has 94 and 97 %.
+
+**Expected render time, an estimate and not measured in flight.** That share of the live count times 0.4 us an item, less the watch (0.24 ms a frame at 30 fps, 0.10 at 90) and the check (26 ms a list,
+at 30 fps up to 55; 5.6 lists a minute at 30 fps, 7.8 at 90, so 0.08 to 0.17 ms and 0.04 ms a frame). Net ms a frame, for two live counts: 2,400 items (scene `low`, parked) and 1,100 (the split of
+round `20261223-0230`):
+
+| Way | 30 fps, 2,400 | 30 fps, 1,100 | 90 fps, 2,400 | 90 fps, 1,100 |
+|---|---|---|---|---|
+| straight | 0.49 to 0.58 | 0.00 to 0.09 | 0.80 | 0.29 |
+| 3 deg/s | 0.44 to 0.53 | -0.02 to 0.07 | 0.75 | 0.27 |
+| 6 deg/s | 0.30 to 0.39 | -0.09 to 0.00 | 0.63 | 0.21 |
+| 10 deg/s | 0.24 to 0.33 | -0.11 to -0.02 | 0.57 | 0.19 |
+
+The same sum for the straight way at 6 deg/s: -0.47 to -0.34 at 30 fps, 0.53 and 0.15 at 90. So the gain of the arc itself is large at 30 fps and 0.06 to 0.10 ms at 90. At 30 fps with few items a turn
+does not pay; there the account's quiet has to end it.
+
+**Tests** (WARP): soundness on every piece of a turning way with a planted fault, the way ahead at 1 to 10 deg/s, a reversal, straight again, a jump, the lever in a turn of 6 deg/s with the check of 30
+fps, a list left behind, and the quiet after three lists. In the turn of 6 deg/s, with the check of 30 fps (7.8 s), items were left out in every frame; after a reversal they were back after 5.5 s,
+straight again after 6.5 s (with a check of 2.6 s: 0.2 s and at once). They found a deadlock before any flight: a frame's start runs inside the guard's lock, and `LeftBehind` asked for the camera under the same
+lock. It now uses the camera of the last chain, copied where the lock is held.
+
+OPEN: no flight with it yet.
