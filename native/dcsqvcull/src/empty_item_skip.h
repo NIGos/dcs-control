@@ -100,6 +100,10 @@ struct Plan {
   const uint8_t* first = nullptr;
   bool ok = false;
   std::vector<Req> req;
+  struct Geo {
+    uint32_t sub, n50, n68;  // GeometryBinder: its sub-item, and how many buffers of the shader it can set beside the item's vertex streams
+  };
+  std::vector<Geo> geo;
 };
 trec::Env g_env;
 const void* g_vtMgr = nullptr;
@@ -126,9 +130,11 @@ const Plan& PlanOf(uint8_t* impl, const uint8_t* head, const uint8_t* first) {
   p.head = head, p.first = first;
   trec::ShaderPlan sp;
   if (PlanRaw(impl, sp) != trec::kGOk) return p;
-  for (uint32_t i = 0; i < sp.b.size(); ++i)
+  for (uint32_t i = 0; i < sp.b.size(); ++i) {
+    if (sp.b[i].kind == trec::kBkGeo) p.geo.push_back({i, sp.b[i].n50, sp.b[i].n68});
     for (const trec::ParamPlan& q : sp.b[i].params)
       if (q.kind >= 2) p.req.push_back(Req{i, q.off, static_cast<uint32_t>(q.idx) * q.size, q.kind == 2});
+  }
   p.ok = p.req.size() <= static_cast<size_t>(kMaxTex);
   return p;
 }
@@ -258,15 +264,64 @@ Fate FateOf(const uint8_t* it, const uint8_t* mat, const void* vt, const Walk& w
   // loaded, without conditions, and its call has something to draw (MetaMaterial: the number +0xd8 it hands to MetaShader::render, 0xb9bdb)
   return (hooked || vert) && (inst || vert || Rd<uint32_t>(it, 0xd8)) && it[0xa0] && Rd<const void*>(it, 0x70) == Rd<const void*>(it, 0x78) && Rd<uint32_t>(it, 0xb8) ? kDraws : kMaybe;
 }
+// Third class: does item y's call bind every slot that x's binds (round 20261223-0653: vertex buffer slot 0 was an older one's at the end of a call)? Its
+// shader's slots are the same with the same shader and the same technique of each level [S 0xb85d0]; a texture that is not there clears its slot. The vertex
+// streams are the item's: GeometryBinder hands over those of its sub-item (+8), and the draw sets as many slots, no more (setVertexBuffers 0x1ad10); an item
+// without any leaves what stands there. What it sets is then y's own, as in DCS: buffer, stride, offset, layout, topology, format.
+int Techniques(const Pass& p, const uint8_t* mat, const uint8_t* item, int64_t* t) {
+  const uint8_t* e = p.vTable + static_cast<size_t>(Rd<int32_t>(item, 0x108)) * 48 + p.vKind * 4;  // the number was looked at
+  int n = 0;
+  for (size_t lod = 0; lod < 2; ++lod) {
+    const int32_t type = Rd<int32_t>(e, lod * 24);
+    if (type < 0 || !(p.vLoaded[type >> 5] >> (type & 31) & 1)) continue;
+    const size_t at = p.tech ? 1 + static_cast<size_t>(p.tech) : (Rd<float>(p.rc, 0x328) == 0.0f ? 0x26u : 0x28u) + lod + static_cast<size_t>(Rd<int32_t>(p.rc, 0x350)) * 4;
+    t[n++] = Rd<int64_t>(mat, at * 8);
+  }
+  return n;
+}
+bool Covers(const Pass& p, const uint8_t* x, const uint8_t* y) {
+  const auto *mx = Rd<const uint8_t*>(x, tahead::kItemMat), *my = Rd<const uint8_t*>(y, tahead::kItemMat);
+  auto* impl = Rd<uint8_t*>(mx, 0x188);
+  if (!impl || impl != Rd<uint8_t*>(my, 0x188)) return false;
+  int64_t tx[2] = {}, ty[2] = {};
+  const int nx = Techniques(p, mx, x, tx), ny = Techniques(p, my, y, ty);
+  for (int i = 0; i < nx; ++i)
+    if (!(ny > 0 && ty[0] == tx[i]) && !(ny > 1 && ty[1] == tx[i])) return false;
+  auto* head = Rd<const uint8_t*>(impl, 0x3c8);
+  const Plan& q = PlanOf(impl, head, Rd<const uint8_t*>(head, 0));
+  if (!q.ok) return false;
+  const auto *sx = Rd<const uint8_t*>(x, 0xa8 + 0x18), *sy = Rd<const uint8_t*>(y, 0xa8 + 0x18);
+  size_t streams[2] = {};
+  for (const Plan::Geo& g : q.geo) {
+    const uint8_t* s[2] = {Rd<const uint8_t*>(sx, static_cast<size_t>(g.sub) * 16), Rd<const uint8_t*>(sy, static_cast<size_t>(g.sub) * 16)};
+    if (!s[0] || !s[1]) return false;
+    for (int k = 0; k < 2; ++k) {
+      const auto *b = Rd<const uint8_t*>(s[k], 8), *e = Rd<const uint8_t*>(s[k], 0x10);
+      if (e < b || e - b > 0x10 * 8) return false;  // more than an item has slots for: not read
+      for (; b < e; b += 0x10) {
+        const auto* o = Rd<const uint8_t*>(b, 0);
+        streams[k] += o && Rd<const void*>(o, 8);
+      }
+    }
+    for (int which = 0; which < 2; ++which) {
+      const auto *ax = Rd<const uint8_t*>(s[0], which ? 0x38 : 0x20), *ay = Rd<const uint8_t*>(s[1], which ? 0x38 : 0x20);
+      for (size_t k = 0, n = which ? g.n68 : g.n50; ax && k < n; ++k)
+        if (Rd<const void*>(ax, k * 8) && !(ay && Rd<const void*>(ay, k * 8))) return false;
+    }
+  }
+  return streams[1] >= streams[0];
+}
+uint64_t g_vertShape = 0;  // render thread: items of the third class that are DCS's because none behind them in the run binds all they bind
 // Is the item DCS draws next behind `item` one whose call is seen here, for certain? One that may or may not be drawn must be of a seen class, and so must
 // those behind it, up to the first that is drawn for certain. False too when there is none, or `item` is not found.
 // vert: asked for an item of the third class: the next one must be of it too. Its draws have no index buffer and its shaders other slots, so behind another
-// class the state would not be DCS's: the last of each run is DCS's, and an item in front of the run is, as without the key.
+// class the state would not be DCS's: the last of each run is DCS's, and an item in front of the run is, as without the key. And one behind it in the run
+// must bind all that it binds (Covers): that one is drawn, or left out for one behind it that binds all of its own, so the run ends with DCS's bindings.
 bool SeenBehind(Walk& w, const void* item, const void* ctx, const Pass& p, bool vert = false) {
   using namespace tahead;
   if (!w.self || !w.view) return false;
   const auto* skip = Rd<const uint8_t*>(ctx, kCtxSkip);
-  bool found = false;
+  bool found = false, other = false;
   size_t g = w.group, i = w.next;
   for (const uint8_t* at; (at = Rd<const uint8_t*>(w.self, kGroups) + g * kGroupSize) < Rd<const uint8_t*>(w.self, kGroups + 8); ++g, i = 0) {
     if (skip && g < kSkipGroups && skip[g]) continue;
@@ -280,12 +335,14 @@ bool SeenBehind(Walk& w, const void* item, const void* ctx, const Pass& p, bool 
         const void* vt = Rd<const void*>(mat, 0);
         const Fate f = FateOf(static_cast<const uint8_t*>(it), mat, vt, w, p);
         if (f == kOver) continue;
-        if (vert ? vt != g_vtKin[0] : vt != g_env.vtInst && vt != g_env.vtMat) return false;
-        if (f == kDraws) return w.sure = static_cast<const uint8_t*>(it), true;
+        if (vert ? vt != g_vtKin[0] : vt != g_env.vtInst && vt != g_env.vtMat) return g_vertShape += other, false;
+        if (f != kDraws) continue;
+        if (!vert || Covers(p, static_cast<const uint8_t*>(item), static_cast<const uint8_t*>(it))) return w.sure = static_cast<const uint8_t*>(it), true;
+        other = true;
       }
     }
   }
-  return false;
+  return g_vertShape += other, false;
 }
 struct Found {
   uint8_t* tex[kMaxTex];
@@ -983,6 +1040,7 @@ void TakeEnd(ID3D11DeviceContext* c, End& e) {
   c->IAGetVertexBuffers(0, 32, b, st, of);
   e.slots.clear();
   for (auto* x : b) e.slots.push_back(Id(x));
+  for (int i = 0; i < 32; ++i) e.slots.push_back(b[i] ? static_cast<uint64_t>(st[i]) << 32 | of[i] : 0);
   auto stage = [&](auto cb, auto sm, auto sr) {
     ID3D11Buffer* k[14] = {};
     ID3D11SamplerState* s[16] = {};
@@ -1015,8 +1073,12 @@ std::string EndNames(const End& a, const End& b) {
       add("vb" + std::to_string(i));
       continue;
     }
-    const size_t k = (i - 32) % 158;
-    const std::string st = kFixedNames[(i - 32) / 158];
+    if (i < 64) {
+      add("vb" + std::to_string(i - 32) + " stride/offset");
+      continue;
+    }
+    const size_t k = (i - 64) % 158;
+    const std::string st = kFixedNames[(i - 64) / 158];
     add(st + (k < 14 ? "b" + std::to_string(k) : k < 30 ? "s" + std::to_string(k - 14) : "t" + std::to_string(k - 30)));
   }
   return s.empty() ? "-" : more ? s + ",+" + std::to_string(more) : s;
@@ -1828,13 +1890,14 @@ void SayRun() {
   }
   if (a.frames && (a.cascOn || a.cascOff)) {
     const double f = static_cast<double>(a.frames);
-    Say("cascade frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s boxes_us=%.1f", U(a.frames), U(g_adopted.load()), a.casc / f, a.cascOn / f, a.cascOff / f, *g_cascNot ? g_cascNot : "-", static_cast<double>(g_cascTicks) / g_tscUs / f);
+    Say("cascade frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s boxes_us=%.1f off_type=%d", U(a.frames), U(g_adopted.load()), a.casc / f, a.cascOn / f, a.cascOff / f, *g_cascNot ? g_cascNot : "-", static_cast<double>(g_cascTicks) / g_tscUs / f, eiguard::g_partType[1]);
   }
   if (a.frames && g_again) Say("lean frames=%llu textures_again=%.1f reqs=%.1f", U(a.frames), static_cast<double>(g_again) / static_cast<double>(a.frames), a.reqs / static_cast<double>(a.frames)), g_again = 0;
   if (a.frames && a.vItems) {
     const double f = static_cast<double>(a.frames);
-    Say("vert frames=%llu items=%.1f left_out=%.1f late=%.2f refused place/idle/number/shader/texture/swap/behind=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f another_type=%llu", U(a.frames), a.vItems / f, a.vLeft / f, a.vLate / f, a.vWhy[kPlace] / f, a.vWhy[kIdle] / f,
-        a.vWhy[kNumber] / f, a.vWhy[kShader] / f, a.vWhy[kTexture] / f, a.vWhy[kSwap] / f, a.vWhy[kBehind] / f, U(g_vertMiss));
+    Say("vert frames=%llu items=%.1f left_out=%.1f late=%.2f refused place/idle/number/shader/texture/swap/behind=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f another_type=%llu another_shape=%.1f", U(a.frames), a.vItems / f, a.vLeft / f, a.vLate / f, a.vWhy[kPlace] / f, a.vWhy[kIdle] / f,
+        a.vWhy[kNumber] / f, a.vWhy[kShader] / f, a.vWhy[kTexture] / f, a.vWhy[kSwap] / f, a.vWhy[kBehind] / f, U(g_vertMiss), static_cast<double>(g_vertShape) / f);
+    g_vertShape = 0;
   }
   if (a.frames) {  // the lever's own price beside loop_ms (what looks at the items is in there), what DCS wrote into the blocks, and what became of it
     std::string miss;

@@ -12,6 +12,13 @@ void* g_vtVert[4];
 alignas(16) uint8_t g_vTab[(kV + 1) * 48], g_vArgsObj[0x40], g_vRef[8];
 uint32_t g_vBits[16];
 ID3D11Buffer* g_vBuf = nullptr;
+ID3D11Buffer* g_vStream[kV] = {};                // each item's own vertex buffer
+ID3D11ShaderResourceView* g_vView = nullptr;     // what the other shader's items bind at DS t9
+int g_vStreams[kV];                              // how many slots its call sets
+bool g_vBare = false;                            // as DCS: a draw sets its item's own streams and no more, and the run is the end of the call
+int g_vNoView = -1;                              // an item of the other shader that does not bind its texture after all
+int g_vNow = -1;                                 // the item whose call runs; -1: another class's
+alignas(16) uint8_t g_vGeo[kV][3 * 16], g_vGeoObj[16], g_vImpl2[sizeof(Fake::impl)];
 bool g_vInst[kV];
 std::vector<int> g_vCalls;
 int g_wrongPlace = -1;
@@ -23,6 +30,25 @@ int VOf(const void* item) { return static_cast<int>(reinterpret_cast<const Fake*
 int32_t& Type(int i, int lod, int kind = 0) { return *reinterpret_cast<int32_t*>(g_vTab + i * 48 + lod * 24 + kind * 4); }
 int32_t& Record(int i, int lod, int kind = 0) { return *reinterpret_cast<int32_t*>(g_vTab + i * 48 + lod * 24 + 12 + kind * 4); }
 
+uint64_t* StreamsOf() { return reinterpret_cast<uint64_t*>(Rd<uint8_t*>(rig::g_renderer.data(), 0xe0) + 0x1b0); }  // of the shader the renderer holds
+void BindStreams(int i) {
+  ID3D11Buffer* b[3] = {g_vStream[i], g_vStream[i], g_vStream[i]};
+  const UINT st[3] = {16u + i * 4u, 16u, 16u}, of[3] = {};
+  if (g_vStreams[i]) rig::g.ctx->IASetVertexBuffers(0, static_cast<UINT>(g_vStreams[i]), b, st, of);
+}
+uint64_t __fastcall BareDraw(void* r, uint64_t a, uint64_t b, uint64_t prim, uint64_t d, uint64_t e, uint64_t f, uint64_t g) {
+  if (g_vNow < 0) return *StreamsOf() = 1, tholdtest::FakeDraw(r, a, b, prim, d, e, f, g);
+  *StreamsOf() = static_cast<uint64_t>(g_vStreams[g_vNow]);
+  rig::g.ctx->IASetInputLayout(rig::g.il);
+  rig::g.ctx->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(static_cast<uint32_t>(prim)));
+  return BindStreams(g_vNow), uint64_t{0};
+}
+void Unbind() {
+  ID3D11Buffer* no[3] = {};
+  ID3D11ShaderResourceView* none = nullptr;
+  const UINT zero[3] = {};
+  rig::g.ctx->IASetVertexBuffers(0, 3, no, zero, zero), rig::g.ctx->DSSetShaderResources(9, 1, &none);
+}
 void __fastcall DcsVert(void*, void* item, void*, void*) {
   const int i = VOf(item), kind = g_tech == 4 ? 1 : g_tech == 0xe ? 2 : 0;
   g_vCalls.push_back(i);
@@ -30,9 +56,12 @@ void __fastcall DcsVert(void*, void* item, void*, void*) {
   tholdtest::g_cbv[0] = static_cast<float>(1000 + i);
   tholdtest::g_vbNow = rig::g.vb, tholdtest::g_drawArg = 0;
   eiskip::ApplyHook(tholdtest::g_pass, 0, nullptr, 0);
+  g_vNow = g_vBare ? i : -1;
   for (int l = 0; l < 2; ++l)
     if (const int32_t t = Type(i, l, kind); t >= 0 && g_vBits[t >> 5] >> (t & 31) & 1)
       eiskip::IndHook(rig::g_renderer.data(), 0, reinterpret_cast<uint64_t>(&tholdtest::g_shader), 4, reinterpret_cast<uint64_t>(g_vArgsObj), static_cast<uint64_t>(Record(i, l, kind)) * 8 + (i == g_wrongPlace ? 8 : 0), 0, 0);
+  g_vNow = -1;
+  if (*reinterpret_cast<uint8_t**>(g_vi[i].mat + 0x188) == g_vImpl2 && i != g_vNoView) rig::g.ctx->DSSetShaderResources(9, 1, &g_vView);
   if (!g_vInst[i]) return;
   const D3D11_BOX box{static_cast<UINT>(i), 1, 0, static_cast<UINT>(i) + 1, 2, 1};
   const uint32_t px = 0xff000100u + static_cast<uint32_t>(i);
@@ -40,19 +69,20 @@ void __fastcall DcsVert(void*, void* item, void*, void*) {
 }
 void __fastcall VTerr(void*, int, void*, uint32_t) {
   if (g_first) g_first();
+  if (g_vBare) Unbind();  // DCS's other passes came between: nothing stands there from the call's last making
   memset(g_groups, 0, sizeof(g_groups)), memset(g_recs, 0, sizeof(g_recs)), memset(g_skips, 0, sizeof(g_skips));
   size_t n = 0;
   auto add = [&](const void* item) { P(g_recs[n++] + tahead::kRecItem, item); };
   for (int i = 0; i < kFront; ++i) add(g_it[i].item);
   for (Fake& f : g_vi) add(f.item);
   if (g_vSlack) add(g_itOther);
-  for (int i = kFront; i < kAll; ++i) add(g_it[i].item);
+  for (int i = kFront; i < kAll && !g_vBare; ++i) add(g_it[i].item);
   P(g_groups + tahead::kGroupItems, g_recs[0]), P(g_groups + tahead::kGroupItems + 8, g_recs[n]);
   P(g_self + tahead::kGroups, g_groups), P(g_self + tahead::kGroups + 8, g_groups + tahead::kGroupSize);
   P(g_ctxObj + tahead::kCtxSkip, g_skips);
   for (int i = 0; i < kFront; ++i) tslots::ItemHook<1>(g_it[i].mat, g_it[i].item, g_ctxObj, g_view);
   for (Fake& f : g_vi) vslot::Hook(f.mat, f.item, g_ctxObj, g_view);
-  for (int i = kFront; i < kAll; ++i) tslots::ItemHook<1>(g_it[i].mat, g_it[i].item, g_ctxObj, g_view);
+  for (int i = kFront; i < kAll && !g_vBare; ++i) tslots::ItemHook<1>(g_it[i].mat, g_it[i].item, g_ctxObj, g_view);
 }
 void Words(int filled = -1) {  // DCS's arguments: words 5 to 7 are never written
   std::vector<uint32_t> w(kV * 2 * 8, 0xcdcdcdcd);
@@ -89,18 +119,24 @@ void Set() {  // the lever with a list that was checked with the class seen
   for (int i = 0; i < kV; ++i) {
     Fake& f = g_vi[i];
     memset(f.mat + 0x1f0, 0xff, 8), memset(f.item + 0xdc, 1, 37), f.item[0xa0] = 1;
-    P(f.item + 8, f.mat), P(f.mat, g_vtVert), P(f.mat + 0x188, f.impl), f.impl[0x10] = 1, P(f.impl + 0x3c8, f.head), P(f.head, f.first);
+    P(f.item + 8, f.mat), P(f.mat, g_vtVert), P(f.mat + 0x188, g_vi[0].impl), f.impl[0x10] = 1, P(f.impl + 0x3c8, f.head), P(f.head, f.first);
     U(f.item + 0x108, static_cast<uint32_t>(i)), U(f.item + 0xb8, 1), P(f.item + 0xc0, f.subs), P(f.subs, f.sub), P(f.sub + 0xc8, f.arr9), P(f.sub + 0xe0, f.arr10);
     const int64_t whole = -1;
     memcpy(f.arr9, &whole, 8), P(f.arr9 + 8, g_tex[i % kTexs].b), P(f.arr10, g_tex[(i + 1) % kTexs].b);
     for (int l = 0; l < 2; ++l) Type(i, l) = static_cast<int32_t>(kType + Rec(i, l)), Record(i, l) = static_cast<int32_t>(Rec(i, l));
     Plan& p = g_plans[f.impl];
-    p.head = f.head, p.first = f.first, p.ok = true, p.req = {Req{0, 0xc8, 0, true}, Req{0, 0xe0, 0, false}};
+    p.head = f.head, p.first = f.first, p.ok = true, p.req = {Req{0, 0xc8, 0, true}, Req{0, 0xe0, 0, false}}, p.geo = {{0, 1, 0}};
+    P(f.sub + 8, g_vGeo[i]), P(f.sub + 0x10, g_vGeo[i]), g_vStreams[i] = 0;
     g_vInst[i] = i % 4 == 0;
   }
+  memcpy(g_vImpl2, g_vi[0].impl, sizeof(g_vImpl2));
+  g_plans[g_vImpl2] = g_plans[g_vi[0].impl];
+  g_planOf = nullptr, g_planWas = nullptr;
+  Unbind();
   g_vertForget = true;
   Words();
-  g_wrongPlace = -1, g_first = {}, g_vSlack = 0, g_vCalls.clear();
+  g_wrongPlace = -1, g_first = {}, g_vSlack = 0, g_vCalls.clear(), g_vNow = -1;
+  g_indOrig = g_vBare ? &BareDraw : &tholdtest::FakeDraw;
   tslots::g_terrOrig = &VTerr, vslot::g_orig = &DcsVert, vslot::g_skip = &VertItem;
   g_vertIn = true, g_vertOff = false, g_vertRest = false, g_vertSplit = false;
 }
@@ -245,12 +281,17 @@ void Table() {
   if (first != kV * 2 || soon != first || again != first - 1) printf("   first=%zu soon=%zu again=%zu fault=%d rt=%d\n", first, soon, again, g_readFault.load(), g_leverRt);
   g_vertIn = true;
 }
+void Streams(int i, int n) {  // as GeometryBinder's sub-item has them, and as the stand-in's call sets them
+  P(g_vGeoObj + 8, g_vGeoObj);
+  for (int k = 0; k < n; ++k) P(g_vGeo[i] + k * 16, g_vGeoObj);
+  P(g_vi[i].sub + 0x10, g_vGeo[i] + n * 16), g_vStreams[i] = n;
+}
 uint64_t CheckV(const std::function<void()>& set, int frames = 1) {  // one checked call; returns the items of the class left out in it
   Set();
   delete g_list.exchange(ListV(5));
   g_typeAt = g_typeLearn;
   FrameV(), Checked();
-  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = false;
+  for (int i = 0; i < g_nSites; ++i) g_site[i].compared = g_site[i].comparedVert = false;
   g_phase = kCheck, g_started = true, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = 0, g_ords = 1, g_ord = 1, ++g_roundNow, g_checkT0 = __rdtsc();
   if (set) set();
   const float zero[4] = {};
@@ -293,6 +334,94 @@ void Twice() {
   }
   CheckV([] { g_vInst[3] = true, g_inst[3] = true; }, 160);
   Check(g_dead.load() && g_vertOff.load(), "third class: a difference that stays without it ends the lever as ever");
+}
+// Round 20261223-0653: "end=vb0". What the last items of a run bind less than one left out in front of them would stay an older one's.
+void EndState() {
+  const uint64_t streams = *StreamsOf();
+  g_vBare = true;
+  static const void* buf[1] = {g_vGeoObj};
+  struct Case {
+    const char* what;
+    std::function<void()> set;
+    uint64_t left;  // of the class, in a frame of a block
+    int dcs;        // an item that has to be DCS's
+    int out = -1;   // ... and one that has not
+  };
+  const Case cases[] = {
+      {"as many streams each", [] { for (int i = 0; i < kV; ++i) Streams(i, 1); }, 5, 11, 9},
+      {"the last ones have no vertex stream", [] { for (int i = 0; i < 8; ++i) Streams(i, 1); }, 4, 7, 5},
+      {"only one has a vertex stream", [] { Streams(3, 1); }, 4, 3, 5},
+      {"one has a second one", [] { for (int i = 0; i < kV; ++i) Streams(i, i == 5 ? 2 : 1); }, 4, 5, 7},
+      {"one behind the next has as many", [] { Streams(3, 2), Streams(8, 3); }, 5, 11, 3},
+      {"another shader", [] { P(g_vi[5].mat + 0x188, g_vImpl2); }, 4, 5, 7},
+      {"another shader, and one more of it behind", [] { P(g_vi[5].mat + 0x188, g_vImpl2), P(g_vi[8].mat + 0x188, g_vImpl2); }, 5, 11, 5},
+      {"another technique", [] { U(g_vi[5].mat + 8 + 16, 77); }, 4, 5, 7},
+      {"a buffer of the shader the others have not", [] { P(g_vi[5].sub + 0x20, buf); }, 4, 5, 7},
+      {"streams that are not read", [] { P(g_vi[5].sub + 0x10, g_vGeo[5] + 16 * 16); }, 4, 5, 7},
+  };
+  for (const Case& c : cases) {
+    Go1();
+    c.set();
+    const uint64_t v0 = g_acc.vLeft;
+    FrameV();
+    const uint64_t left = g_acc.vLeft - v0;
+    const std::string what = std::string("third class: what stays bound: ") + c.what;
+    const bool good = left == c.left && CalledV(c.dcs) && !CalledV(c.out) && !g_dead.load();
+    Check(good, what.c_str());
+    if (!good) printf("   left out %llu, not %llu; called %d/%d dead=%d\n", LL(left), LL(c.left), CalledV(c.dcs), CalledV(c.out), g_dead.load()), Dump();
+    CheckV(c.set, 160);
+    bool with = false;
+    for (int i = 0; i < g_nSites; ++i) with = with || (g_site[i].compared && g_site[i].comparedVert);
+    const bool same = with && !g_dead.load() && !g_vertOff.load();
+    Check(same, (what + ": the check finds the call's end equal").c_str());
+    if (!same) printf("   with=%d dead=%d off=%d\n", with, g_dead.load(), g_vertOff.load()), Dump();
+  }
+  // ... and planted: calls that bind more than their items say. The check has to see what an item left out took with it: as flown, and in other slots.
+  struct Planted {
+    const char* what;
+    const char* end;
+    std::function<void()> set;
+  };
+  const Planted planted[] = {
+      {"the first slot, as flown", "end=vb0,vb0 stride/offset", [] { g_vStreams[7] = 1; }},
+      {"only the buffer's stride", "end=vb0 stride/offset", [] { for (int i = 0; i < kV; ++i) Streams(i, 0); g_vStreams[7] = 1, g_vStreams[6] = 1; ID3D11Buffer* b = g_vStream[6]; b->AddRef(), g_vStream[7]->Release(), g_vStream[7] = b; }},
+      {"the second slot", "end=vb1,vb1 stride/offset", [] { for (int i = 0; i < kV; ++i) Streams(i, 1); g_vStreams[7] = 2; }},
+      {"a texture", "end=DSt9", [] { P(g_vi[7].mat + 0x188, g_vImpl2), P(g_vi[11].mat + 0x188, g_vImpl2), g_vNoView = 11; }},
+  };
+  for (const Planted& c : planted) {
+    CheckV(c.set, 160);
+    const bool seen = g_vertOff.load() && !g_dead.load() && Say1("third class: off for this session: the check") && Say1(c.end);
+    Check(seen, (std::string("third class: what stays bound: planted: the check sees ") + c.what).c_str());
+    if (!seen) printf("   dead=%d off=%d\n", g_dead.load(), g_vertOff.load()), Dump();
+    g_vNoView = -1;
+  }
+  g_vBare = false, *StreamsOf() = streams;
+  // technique 0 reads the levels' own columns: which ones, the context says
+  Set();
+  g_tech = 0;
+  Pass p;
+  const bool read = PassRaw(g_ctxObj, p, true) && p.vert;
+  memset(g_rcObj + 0x328, 0, 0x30);
+  bool right = read && Covers(p, g_vi[1].item, g_vi[2].item);
+  U(g_vi[1].mat + 0x27 * 8, 5);
+  right = right && !Covers(p, g_vi[1].item, g_vi[2].item);
+  const float one = 1;
+  memcpy(g_rcObj + 0x328, &one, 4);
+  right = right && Covers(p, g_vi[1].item, g_vi[2].item);
+  U(g_rcObj + 0x350, 1), U(g_vi[1].mat + (0x28 + 4) * 8, 6);
+  right = right && !Covers(p, g_vi[1].item, g_vi[2].item);
+  U(g_vi[2].mat + (0x28 + 5) * 8, 6);
+  right = right && Covers(p, g_vi[1].item, g_vi[2].item);  // the same two, whichever level has which
+  U(g_vi[2].mat + (0x28 + 4) * 8, 6);
+  right = right && !Covers(p, g_vi[1].item, g_vi[2].item);
+  Check(right, "third class: what stays bound: the shadow technique of each level");
+  memset(g_rcObj + 0x328, 0, 0x30), g_tech = 2;
+  End a, b;
+  UINT st = 16, of = 0;
+  rig::g.ctx->IASetVertexBuffers(0, 1, &g_vStream[0], &st, &of), TakeEnd(rig::g.ctx, a);
+  st = 20, rig::g.ctx->IASetVertexBuffers(0, 1, &g_vStream[0], &st, &of), TakeEnd(rig::g.ctx, b);
+  Check(EndNames(a, b) == "vb0 stride/offset", "empty items skip: the check's end state has strides and offsets too");
+  Set();
 }
 void Read() {
   const std::vector<uint32_t> at = {kVertAt + 8}, b = {kType + 1};
@@ -474,8 +603,14 @@ void LeanRest() {
 void Run() {
   D3D11_BUFFER_DESC bd{kV * 2 * 32, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
   const bool made = SUCCEEDED(rig::g.dev->CreateBuffer(&bd, nullptr, &g_vBuf));
-  Check(made, "third class: its argument buffer");
-  if (made) Items(), Table(), Twice(), Read(), SplitV(), Lean(), LeanRest();
+  bool all = made;
+  for (auto*& b : g_vStream) all = all && SUCCEEDED(rig::g.dev->CreateBuffer(&bd, nullptr, &b));
+  D3D11_TEXTURE2D_DESC td{4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  ID3D11Texture2D* t = nullptr;
+  all = all && SUCCEEDED(rig::g.dev->CreateTexture2D(&td, nullptr, &t)) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(t, nullptr, &g_vView));
+  if (t) t->Release();
+  Check(all, "third class: its argument buffer");
+  if (all) Items(), Table(), Twice(), EndState(), Read(), SplitV(), Lean(), LeanRest();
   g_lean = g_leanSplit = g_leanNow = false;
   g_vertIn = g_vertOff = g_vertSplit = false, g_vertRest = false, g_vertCall = true, g_vtKin[0] = nullptr;
   vslot::g_skip = nullptr, vslot::g_orig = nullptr;
@@ -483,6 +618,9 @@ void Run() {
   LvEnd();
   g_gaveUp = false;
   if (g_vBuf) g_vBuf->Release(), g_vBuf = nullptr;
+  for (auto*& b : g_vStream)
+    if (b) b->Release(), b = nullptr;
+  if (g_vView) g_vView->Release(), g_vView = nullptr;
 }
 }  // namespace vert
 void Vert() { vert::Run(); }

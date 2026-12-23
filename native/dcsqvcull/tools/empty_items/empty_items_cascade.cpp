@@ -25,7 +25,17 @@ Sum CountIt(const std::vector<std::unique_ptr<Chain>>& ch, const eilist::List& l
     const bool ortho = c->cam.ortho != 0;
     int tier = 0;
     if (ortho && l.cells.On()) {
-      if (eicell::Holds(l.cells, c->cam, &tier)) ++o.off;
+      // the live guard's rule (OnAux, Unjudged): one type that could fill a place of the part, dispatched here or uploaded for a later chain of the frame, ends it for this chain
+      bool own = true;
+      for (int32_t t : c->open) own = own && t != INT32_MIN && (t < 0 || l.cells.Harmless(static_cast<uint32_t>(t)));
+      for (const auto& x : ch)
+        for (const Aux& a : x->aux)
+          for (size_t at = 0; a.stride == 52 && x->chain >= c->chain && at + 52 <= a.list.size(); at += 52) {
+            int32_t t;
+            memcpy(&t, &a.list[at + 36], 4);
+            own = own && (t < 0 || l.cells.Harmless(static_cast<uint32_t>(t)));
+          }
+      if (!own || eicell::Holds(l.cells, c->cam, &tier)) ++o.off;
       else {
         eicell::Set see;
         out.resize(l.cells.buckets.size());

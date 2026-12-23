@@ -791,7 +791,12 @@ inline bool SameCam(const eoracle::Cam& a, const eoracle::Cam& b) {
          a.rtLights == b.rtLights;
 }
 // Another producer of the same chain: its groups of 128 objects, stride and first element of its list (t7). l: null while only recordings are made.
-inline bool PartHarmless(const eilist::List& l, bool casc, int32_t t) { return casc ? l.cells.Harmless(static_cast<uint32_t>(t)) : l.view.Harmless(static_cast<uint32_t>(t)); }
+int32_t g_partType[2] = {-1, -1};  // render thread, for the log: the last type that ended the view part, the cascade part
+inline bool PartHarmless(const eilist::List& l, bool casc, int32_t t) {
+  const bool ok = casc ? l.cells.Harmless(static_cast<uint32_t>(t)) : l.view.Harmless(static_cast<uint32_t>(t));
+  if (!ok) g_partType[casc] = t;
+  return ok;
+}
 // view: set to false when one of its objects could fill a place of the list's view part (casc: of its cascade part). bird: the type in b0 of the birds' producer (empty_item_skip.h
 // CsGlobals, as DCS's Apply uploaded it for this very dispatch); null: not known.
 eilist::Why OnAux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Buffer* t4, ID3D11Buffer* t7, ID3D11Buffer* const* cb, const eilist::List* l, bool* view = nullptr, const int32_t* bird = nullptr, bool casc = false) {

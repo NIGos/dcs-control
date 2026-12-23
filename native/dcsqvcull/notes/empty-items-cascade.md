@@ -1,6 +1,6 @@
 # Empty terrain items outside a cascade ([D3D] EmptyItemSkipCascade)
 
-State 2026-12-23: tested offline and on WARP, off by default, not flown. Code: `src/empty_item_cells.h` (the proof), `empty_item_proof.h` MakeCells, `empty_item_skip.h` CascStarts and Hidden,
+State 2026-12-23: tested offline and on WARP, off by default. Its first flight left nothing out (see "Flight 20261223-0633"); the fix is not built yet. Code: `src/empty_item_cells.h` (the proof), `empty_item_proof.h` MakeCells, `empty_item_skip.h` CascStarts and Hidden,
 `empty_item_guard.h` fitsCells. Tests: `QV_EICASC_ONLY=1`. Offline count: target `EmptyItemsCascade`.
 
 ## Why
@@ -55,3 +55,12 @@ Children (written by another dispatch, so the Parse kernel's test does not see t
 - 76,800 random balls against the kernel's test of a ball and six planes: none kept by it is hidden, 116 of them within 0.1 m of a side. Boxes without their radius (832 wrong) or width (245) are seen.
 - DCS's own Parse kernels on WARP, 300 cascade scenes: no bucket written and no parent appended is hidden. Planted and seen: a set for a nearer camera, the shadow's reach forgotten, the near side cut to the visible slice.
 - The list: children, lights, the third class, a contradicting recording, the way ahead, a new block. The engine: each thing that has to take the part away, the split, four cascades a frame with the read-back, wrong boxes end in KILLED.
+
+## Flight 20261223-0633: the part was never on
+- Stopped by its gate after 161 s: `left_out=0.0 chains_on=0.00 chains_off=4.00 last_off=objects without their dispatch`, all 29 windows of the log but one (0.71 chains on, a list just taken in).
+- Cause: DCS uploads the 52-byte object lists of all of a frame's chains before the first cascade draws. The later chains' lists then stand there without a dispatch, and the guard cannot tell them from this chain's own list whose dispatch went past the hook. Their types could fill places of the part, so it stood aside, as it must. The recordings that name such objects show it: 19-22 types open in cascades 0-2, 10-12 in cascade 3, none in the frame's last chain.
+- The list left out only what the cascades' own objects could fill. The offline count did not apply this rule of the guard, so its 664-708 items a frame were too many.
+- Fix: what the objects of any chain of the frame could fill, with children, is none of the part. The count now applies the guard's rule (`not_asked`).
+- Counted again [M], 8 recordings: with the list as flown the part is refused in every cascade chain (0 items, as in the flight); with the fix in none, 664-708 items a frame, 0 wrong. The part has 528-595 places instead of 547-614: 19 are gone. One more recording (20261216_211008) has no list at all, its ground details are cut.
+- What the count does not apply, so only a flight can say: whether the arguments were seen filled, blocks written or streamed since the recordings ("a new block", `Gone`), a chain's start that was missed. In that flight the last chain passed the camera, tier and block tests, for its last reason is a later one [D].
+- Still open: whether the draws' arguments of a cascade are seen filled after its chain. In that flight the question was never reached; for the views it works.

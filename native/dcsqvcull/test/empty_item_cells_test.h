@@ -215,6 +215,25 @@ void CellList() {
         "empty items cascade: a list's places are hidden in the cascade that does not reach them, a child with its parent, the ground details' never");
   Check(made && !hid(l, 32, e) && hid(l, 32, w) && !l.cells.At(1032) && !hid(l, 1024, e) && hid(l, 1024, w), "empty items cascade: ... a light is taken for there whatever the word for the lights says, and a record of the third class goes with its bucket");
   Check(made && !l.cells.Harmless(0) && !l.cells.Harmless(1) && l.cells.Harmless(2) && !l.cells.Harmless(3) && !l.cells.Harmless(5), "empty items cascade: ... with its own list of the types another producer may bring");
+  {  // objects of the frame's later chains, uploaded and not dispatched while this one draws (flight 20261223-0633)
+    auto more = chains();
+    eitems::Made a, b, u;
+    a.places = b.places = u.places = m.places, a.move = b.move = u.move = m.move;
+    more[0]->open = {0};
+    eitems::MakeCells(s, more, a);
+    more[0]->open = {INT32_MIN};
+    eitems::MakeCells(s, more, u);
+    more[0]->open.clear();
+    auto v = std::make_unique<eitems::Chain>();  // a view's: only its objects count here
+    v->name = "v", v->chain = 5, v->cam.ortho = 0;
+    eitems::Aux o;
+    o.x = 1, o.stride = 52, o.cb0.assign(16, 0), o.list.assign(52, 0), o.cb0[8] = 1, o.list[36] = 1;
+    v->aux.push_back(o);
+    more.push_back(std::move(v));
+    eitems::MakeCells(s, more, b);
+    Check(a.cells.On() && !a.cells.At(0) && a.cells.Harmless(0) && a.cells.At(8) && !u.cells.On() && b.cells.On() && b.cells.At(0) && !b.cells.At(8) && !b.cells.At(24) && b.cells.Harmless(1),
+          "empty items cascade: what the objects of any chain of the frame could fill, with its children, is none of the part: they stand there while the cascades draw");
+  }
   ch[0]->draws[1].count = 1, ch[0]->recs[11] = 1;
   eitems::Made bad;
   const bool still = eitems::MakeList(s, ch, bad, 250, nullptr, false, nullptr, true).empty();

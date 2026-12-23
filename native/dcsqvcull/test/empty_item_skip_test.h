@@ -16,7 +16,7 @@ struct alignas(16) Fake {
   uint8_t head[16], first[16];
 };
 Fake g_it[kN];
-alignas(16) uint8_t g_ctxObj[0x400], g_rcObj[16], g_mgr[0x400], g_argsObj[0x40], g_dispObj[16], g_loadedRef[8];
+alignas(16) uint8_t g_ctxObj[0x400], g_rcObj[0x400], g_mgr[0x400], g_argsObj[0x40], g_dispObj[16], g_loadedRef[8];
 void *g_rcVt[4], *g_mgrVt[4], *g_dispVt[16], *g_texVt[32], *g_matVt[4];
 struct alignas(16) FakeTex {
   uint8_t b[0x1c0], next[0x60];
@@ -1224,9 +1224,9 @@ void Twice() {
   // what differs at the end is named
   {
     End a, b;
-    a.slots.assign(32 + 5 * 158, 1), b = a;
+    a.slots.assign(64 + 5 * 158, 1), b = a;
     const bool same = EndNames(a, b) == "-";
-    b.fixed[13] = 5, b.slots[2] = 0, b.slots[32 + 13] = 0, b.slots[32 + 158 * 4 + 14] = 0, b.slots[32 + 158 * 4 + 157] = 0;
+    b.fixed[13] = 5, b.slots[2] = 0, b.slots[64 + 13] = 0, b.slots[64 + 158 * 4 + 14] = 0, b.slots[64 + 158 * 4 + 157] = 0;
     const std::string n = EndNames(a, b);
     for (auto& s : b.slots) s = 2;
     const std::string m = EndNames(a, b);

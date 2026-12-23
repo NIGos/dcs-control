@@ -550,7 +550,7 @@ inline void MakeView(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, 
 }
 // The cascade part of a list (empty_item_cells.h): the places the distance does not prove as far as the widest tier, with the cells around P0 that hold something that could fill
 // them. For the chains of the cascades only, around P0: the first such recording's lodZeroPos, or `at` (origin, lodZero) and the way ahead `seg` for a list along a path, whose
-// blocks are `uni`. Every input that is not whole ends it. A place the CPU's objects or the ground details could fill is none of it. m.places is made (the third class's too).
+// blocks are `uni`. Every input that is not whole ends it. A place the CPU's objects (of any chain) or the ground details could fill is none of it. m.places is made (the third class's too).
 inline void MakeCells(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, const float* origin = nullptr, const float* lodZero = nullptr, const double* seg = nullptr,
                       const std::vector<UBlock>* uni = nullptr) {
   m.cells = eicell::Cells{}, m.noCells.clear();
@@ -582,6 +582,20 @@ inline void MakeCells(Session& s, const std::vector<std::unique_ptr<Chain>>& ch,
     if (far1.all) return no(c->name + ": nothing can be proven of another producer");
   }
   if (!s.TabsOf(*per[0], t, t8, n8)) return no("the tables cannot be read");
+  // DCS uploads the objects of all of a frame's chains before the first of them draws: while a cascade draws, the later chains' stand there without their dispatch, and the
+  // guard cannot tell them from this chain's own gone past it (Unjudged). So what any chain's objects could fill is none of the part (flight 20261223-0633: it was never on).
+  for (const auto& c : ch) {
+    std::vector<int32_t> types = c->open;
+    for (const Aux& a : c->aux) {
+      if (a.stride != 52) continue;
+      if (a.list.size() >= kCut) return no(c->name + ": the objects of a chain are cut");
+      for (size_t at = 0; at + 52 <= a.list.size(); at += 52) types.push_back(0), memcpy(&types.back(), &a.list[at + 36], 4);  // the whole list, as the guard: also what an earlier, longer one left
+    }
+    for (int32_t type : types) {
+      if (type == INT32_MIN) return no(c->name + ": objects nobody could read");
+      MarkType(t, type, far1);
+    }
+  }
   CloseChildren(t, far1);
   if (far1.all) return no("a parent without its children");
   std::vector<uint32_t> buckets;
