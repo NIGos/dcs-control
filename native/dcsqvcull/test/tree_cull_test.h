@@ -817,6 +817,20 @@ void GatePure() {
   for (int i = 0; i < 40; ++i) h.Step(0.86);
   for (int i = 0; i < 60; ++i) h.Step(0.86 - 0.35);
   Check(h.on, "tcull gate: its own effect on the gap does not shut it");
+  Gate wide;  // a lever that takes 1.0 ms, more than the gate's room
+  int switches = 0;
+  for (int i = 0; i < 300; ++i) switches += wide.Step(wide.on ? 0.1 : 1.1);
+  Check(wide.on && switches == 3, "tcull gate: a lever that takes more than its room: out once, then it stays");
+  for (int i = 0; i < 12; ++i) wide.Step(-0.4);  // without it 0.6
+  Check(!wide.on, "tcull gate: ... and goes when the load falls");
+  Gate q;  // 0.35 ms, and the load falls by 1.5 ms as it comes in
+  for (int i = 0; i < 5; ++i) q.Step(1.2);
+  for (int i = 0; i < 11; ++i) q.Step(-0.65);
+  const bool out = !q.on;
+  for (int i = 0; i < 30; ++i) q.Step(-0.3);
+  for (int i = 0; i < 20 && !q.on; ++i) q.Step(1.2);
+  for (int i = 0; i < 20; ++i) q.Step(0.2);
+  Check(out && !q.on, "tcull gate: a load that fell in the same seconds is not taken for the lever's own");
   Gate k;
   for (int i = 0; i < 40; ++i) k.Step(std::numeric_limits<double>::quiet_NaN());
   Check(!k.on, "tcull gate: nothing known: shut");
