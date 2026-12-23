@@ -91,6 +91,8 @@ const NotParts kNotParts[] = {
      "terrainPrefetch terrainPrefetchAhead"},
     {"small payload savings as one set (config.inc kPl*): how our own hooks count, check and signal, exact; off by default",
      "payloadLean"},
+    {"the hooks' locks as one set (config.inc kHl*): how our own hooks count, exact; off by default",
+     "hookLean"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
      "cockpitIpdLearnSparse"},
     {"cull of the distant trees (tree_cull.h): 1 only counts; 2 and 3 drop trees that cannot be seen, exact; the kill switch stops it "
@@ -98,7 +100,7 @@ const NotParts kNotParts[] = {
      "treeCull"},
     {"cull of the periphery terrain (compute_cull_lever.h): 1 only counts; 2 and 3 drop triangles that touch no sample, exact; the kill "
      "switch stops it (diag.inc CullTick); off by default",
-     "computeCull computeCullFloor"},
+     "computeCull computeCullFloor computeCullFocus computeCullFocusFloor computeCullMB"},
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
      "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipVert emptyItemSkipLean emptyItemSkipCascade emptyItemSkipMove emptyItemSkipLogSec"},

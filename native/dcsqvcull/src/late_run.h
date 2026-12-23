@@ -373,7 +373,7 @@ void Remember(State& s, uint8_t* pass, uint32_t rs, void* ctx, uint8_t* r) {
     s.last = p;
     s.ctx = ctx;
     s.r = r;
-    s.touch = d3ds::g_omTouch.load(std::memory_order_relaxed);
+    s.touch = d3ds::OmTouches();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     s.last = nullptr;
     Off("late runs: a fault reading an FX pass; off for the session");
@@ -385,7 +385,7 @@ No Decide(const State& s, const uint8_t* pass, uint32_t rs, const void* ctx, con
     if (!s.last || s.last->pass != pass || s.last->rs != rs) return kNoFirst;
     if (g_openEpoch != g_epoch.load(std::memory_order_relaxed)) return kNoFirst;  // hooks out and in again meanwhile
     if (ctx != s.ctx || r != s.r || !r || At<void*>(r, fs::kRCtx) != ctx) return kNoContext;
-    if (d3ds::g_omTouch.load(std::memory_order_relaxed) != s.touch) return kNoTouch;
+    if (d3ds::OmTouches() != s.touch) return kNoTouch;
     if (!s.last->ok) return kNoShape;
     return May(*s.last, r);
   } __except (EXCEPTION_EXECUTE_HANDLER) {

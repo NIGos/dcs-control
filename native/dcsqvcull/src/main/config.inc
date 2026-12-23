@@ -392,6 +392,12 @@ struct Config {
   int stereoTerrain = 0;
   bool stereoTerrainArm = false;
   int computeCullFloor = 3000;  // [D3D] ComputeCullFloor: thousand triangles in one view's list; under it the lever steps aside (compute_cull_lever.h)
+  // [D3D] ComputeCullFocus: 1 = the lever also culls the two focus views' terrain (default 0; live; only with ComputeCull=2 or 3, under their gate).
+  // ComputeCullFocusFloor: their own floor, thousand triangles in one view's list. Bench RTX 5090, 2026-12-15, both views: +0.123 ms at 3.4 M a view,
+  // +0.056 at 2.7, +0.029 at 2.3, -0.044 at 0.8: no gain under about 1.7.
+  int computeCullFocus = 0;
+  int computeCullFocusFloor = 2000;
+  int computeCullMB = 156;      // [D3D] ComputeCullMB: the lever's video memory, read when it starts (kLeverBytes)
   int computeCullCheck = 0;     // [D3D] ComputeCullCheck=N: every Nth frame some culled draws are compared with DCS's own
   int diagTerrainPhasesSec = 10;
   int diagFrameMarks = 0;
@@ -509,6 +515,8 @@ struct Config {
   int billboardFastReject = 1;
   // Small payload savings as one set (2026-12-14, kPl* below): [D3D] PayloadLean 1 = all on, 2 = with kPlOneCheck too. Exact; live; default 0.
   int payloadLean = 0;
+  // The hooks' remaining locked adds and one double check, as one set (kHl* below): [D3D] HookLean 1 = all on. Exact; live; default 0.
+  int hookLean = 0;
   // VB pinned at creation (fable audit 2026-12-07 REVIEW-2 §1.2, vb_pin.h): [D3D] BillboardPinAtCreation 0 off (default:
   // nothing installed), 1 = DCS's 720-byte IMMUTABLE VBs get a fast GPU address at CreateBuffer (exact: DCS's bytes,
   // another allocation; the spread's per-draw hook goes out once every billboard VB is pinned and BillboardPack is
@@ -692,6 +700,23 @@ inline void SetPayloadLean(uint32_t bits) { g_payloadLean.store(bits & kPlSet3, 
 // The key's value -> the parts.
 constexpr uint32_t PayloadLeanBits(int key) {
   return key >= 256 ? static_cast<uint32_t>(key) & kPlSet3 : key >= 3 ? kPlSet3 : key == 2 ? kPlAll | kPlOneCheck : key == 1 ? kPlAll : 0u;
+}
+// The hooks' locked instructions and one repeated check as one set, [D3D] HookLean (0 = the old code, the default; 1 = every part; 256 + bits = only
+// those parts, for measuring; live, applied by perception_tick.inc). No D3D call, table entry or decision differs. The parts:
+//   1 kHlCounts  asub_grid.h, cockpit_ipd.h: the upload and setter hooks' statistics without a lock (Bump, two that nobody reads left out); the
+//                eye distance's upload callers on a lane (only with PayloadLean's kPlBusy, which is that kind of count's own switch)
+//   2 kHlLocks   the mask replay's and the table writes' statistics, the compute UAV setter's mark, the two pass boundaries' in-flight marks, the
+//                in-pass table writes of the render thread
+//   4 kHlChain   asub_grid.h H_TpUpdate under fixation depth's upload hook: it does not ask for the table entry that hook holds
+enum : uint32_t { kHlCounts = 1, kHlLocks = 2, kHlChain = 4, kHlAll = 7 };
+std::atomic<uint32_t> g_hookLean{0};
+inline bool HookLean(uint32_t bit) { return (g_hookLean.load(std::memory_order_relaxed) & bit) != 0; }
+inline void SetHookLean(uint32_t bits) { g_hookLean.store(bits & kHlAll, std::memory_order_relaxed); }
+constexpr uint32_t HookLeanBits(int key) { return key >= 256 ? static_cast<uint32_t>(key) & kHlAll : key >= 1 ? kHlAll : 0u; }
+// A statistic with one writer at a time (the render thread): read from anywhere, never written by a reader.
+inline void LeanAdd(std::atomic<uint64_t>& c, uint32_t bit) {
+  if (HookLean(bit)) c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  else c.fetch_add(1, std::memory_order_relaxed);
 }
 // Small RT 2's scope timers ([D3D] SmallRt2Timing). Render-thread scopes: one writer, a plain load and store (Bump).
 namespace srt2 {

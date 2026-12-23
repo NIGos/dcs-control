@@ -550,6 +550,13 @@ std::atomic<bool> g_hooksWanted{true};
 // hook (asub_grid.h is included later), so a pass can tell a slot whose hook counts here from any other entry.
 inline std::atomic<uint64_t> g_omTouch{0};
 inline void OmTouched() { g_omTouch.fetch_add(1, std::memory_order_relaxed); }
+// The same mark by the one thread that also reads it (`reader`: the caller is the render thread), without a lock ([D3D] HookLean, kHlLocks).
+inline std::atomic<uint64_t> g_omTouchOwn{0};
+inline void OmTouched(bool reader) {
+  if (reader) g_omTouchOwn.store(g_omTouchOwn.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  else OmTouched();
+}
+inline uint64_t OmTouches() { return g_omTouch.load(std::memory_order_relaxed) + g_omTouchOwn.load(std::memory_order_relaxed); }  // both only grow
 inline void* g_csUavHook = nullptr;
 // The upload capture of the empty terrain items (asub_grid.h H_TpUpdate): in the UpdateSubresource entry at every pass
 // while [D3D] EmptyItemSkip is on, unless another hook of ours is on top. It never forwards to a hook of ours (ArmUpload
@@ -672,7 +679,8 @@ std::atomic<uint64_t> g_protectWrites{0}, g_protectRetries{0};
 // Per thread: no lock, no shared state (the render thread and chain fast's 1 s re-arm on a worker both write).
 constexpr uint32_t kLeanTableWrite = 16;
 std::atomic<bool> g_tableWriteCache{true};
-std::atomic<uint64_t> g_tableWrites{0}, g_tableQueries{0};  // all writes, writes that asked VirtualQuery
+qvbusy::LaneCount g_tableWrites;          // all writes (render thread and worker)
+std::atomic<uint64_t> g_tableQueries{0};  // writes that asked VirtualQuery
 struct RwRegion {
   uintptr_t base = 0, end = 0;
 };
@@ -684,7 +692,7 @@ thread_local uint64_t t_tableQueries = 0;  // this thread's (the offline test re
 // heap (writable), other contexts may point into d3d11.dll's read-only data
 // (or a device proxy's: d3d_proxy.h).
 void WriteTablePointer(void** slot, void* value) {
-  g_tableWrites.fetch_add(1, std::memory_order_relaxed);
+  g_tableWrites.Add(HookLean(kHlLocks));
   const uintptr_t a = reinterpret_cast<uintptr_t>(slot);
   const bool cache = g_tableWriteCache.load(std::memory_order_relaxed);
   if (cache)

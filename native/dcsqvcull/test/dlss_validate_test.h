@@ -2010,11 +2010,10 @@ void UninstallHarness() {
       std::thread t([&] {
         ptiming::g_topTid = GetCurrentThreadId();
         if (!armOnly) return fd::OnBoundary(&tp, true, 1);
-        fd::g_busy.fetch_add(1);
+        const qvbusy::Scope inside(fd::g_busy, HookLean(kHlLocks));
         fd::ArmOm(true);
-        fd::g_busy.fetch_sub(1);
       });
-      const bool in = waitFor(ParkedGetter::inside) && fd::g_busy.load() == 1;
+      const bool in = waitFor(ParkedGetter::inside) && fd::g_busy.Count() == 1;
       d3ds::WriteTablePointer(&vt[ParkedGetter::kSlot], reinterpret_cast<void*>(ParkedGetter::orig));
       fd::Uninstall();
       const bool kept = fd::g_keptInside.load() && fd::g_s.ctx == c && fd::g_lmMask.Any() && !fd::FinishUninstall(true);

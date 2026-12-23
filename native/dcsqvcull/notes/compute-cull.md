@@ -229,6 +229,32 @@ and the same with `QV_CCULL_SCENE=<scene.ccr>` and `QV_CCULL_SCENE_VS=<77c7e37c.
 `ccull_lever_20261221.json`. In the flights of 12-16 a view had 2.7-2.8 M triangles: with the default floor the lever would have
 stood aside there.
 
+## The focus views (2026-12-23)
+
+`[D3D] ComputeCullFocus=1` (default 0, live, only while the lever runs): the observer's window opens on all four views (`g_views`), taken over at
+a frame's start; the next frame looks at every execution again, so that the focus views' are found. Nothing else is new: one cull a view at its
+first large draw, the same pool (a patch is keyed by its buffers, a view that draws one the other views have needs no second box), the same
+verdict at each draw, the same check, the same stop for every view. The list of a view is what it drew in the last frame and what the other eye
+of the same pair drew in this one.
+
+**Its floor**, `ComputeCullFocusFloor` = 2000 thousand triangles in one view's list. Bench of 2026-12-15, both focus views, arm c8, and the
+triangles of the same recorded frames (`artifacts/research-2026-12-22/C/sim_*.txt`):
+
+| Frame | triangles a focus view | GPU, both |
+|---|---:|---:|
+| low, F1 | 3.4 M | +0.123 ms |
+| low, F2 | 2.7 M | +0.056 |
+| ramp, F2 | 2.3 M | +0.029 |
+| ramp, F1 | 0.8 M | −0.044 |
+
+A line through the two lowest crosses zero near 1.7 M. When every focus window of a log interval is under it, they stay shut for 60 s: the notes
+cost render-thread time too.
+
+**Memory.** `ComputeCullMB` (156). Not known before a flight: how many of the focus views' patches the periphery has already. `no_room` tells.
+
+**Not covered.** The water mask draws the terrain in four views with another vertex shader (bench: +0.06, +0.11, 0.00, −0.04 ms): another pass, a
+window of its own and a second proof of the position code. Occlusion on top (C3) needs a depth pyramid in the middle of the G-buffer pass: another lever, not an arm of this one.
+
 ## Review
 
 `artifacts/fable-audit-2026-12-07/audit-2026-12-14/second-opinion/SO6-*`: Codex's answer, accepted.

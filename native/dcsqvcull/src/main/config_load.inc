@@ -598,6 +598,9 @@ void LoadConfig(bool initial) {
   c.computeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCull", 0, ini.c_str()));  // 1 the observer, 2 the lever while the GPU limits, 3 always (compute_cull_lever.h)
   if (c.computeCull < 0 || c.computeCull > 3) c.computeCull = 0;
   c.computeCullFloor = (std::max)(0, (std::min)(20000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullFloor", 3000, ini.c_str()))));
+  c.computeCullFocus = GetPrivateProfileIntW(L"D3D", L"ComputeCullFocus", 0, ini.c_str()) == 1 ? 1 : 0;
+  c.computeCullFocusFloor = (std::max)(0, (std::min)(20000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullFocusFloor", 2000, ini.c_str()))));
+  c.computeCullMB = (std::max)(64, (std::min)(512, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullMB", 156, ini.c_str()))));
   c.computeCullCheck = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullCheck", 0, ini.c_str()))));
   c.computeCullLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullLogSec", 10, ini.c_str()))));
   {  // Field instruments of the Fable audit (main/diag.inc): measure only.
@@ -751,6 +754,7 @@ void LoadConfig(bool initial) {
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
     c.billboardFastReject = clampInt(L"D3D", L"BillboardFastReject", 1, 0, 1);  // audit 2026-12-14 O2 (vb_spread.h)
     c.payloadLean = clampInt(L"D3D", L"PayloadLean", 0, 0, 256 + kPlSet3);  // small payload savings, one set (config.inc kPl*)
+    c.hookLean = clampInt(L"D3D", L"HookLean", 0, 0, 256 + kHlAll);  // the hooks' locks, one set (config.inc kHl*)
     // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there
     c.billboardPinAtCreation = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPinAtCreation", 0, ini.c_str()));
     c.cockpitIpdLearnSparse = clampInt(L"D3D", L"CockpitIpdLearnSparse", 0, 0, 1) != 0;  // extended IPD dormancy

@@ -1721,7 +1721,10 @@ uintptr_t g_rwBase = 0, g_rwEnd = 0;
 void FdWriteSlot(void** slot, void* value) {
   const uintptr_t a = reinterpret_cast<uintptr_t>(slot);
   if (a >= g_rwBase && a + sizeof(void*) <= g_rwEnd) {
-    InterlockedExchangePointer(slot, value);
+    // [D3D] HookLean kHlLocks: the render thread's writes as plain stores. Only it calls through the table; what an uninstall waits for is the hook's
+    // own in-flight count, whose exit comes after the store. Another thread (the uninstall itself) keeps the exchange.
+    if (HookLean(kHlLocks) && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed)) WritePointerRelease(slot, value);
+    else InterlockedExchangePointer(slot, value);
     return;
   }
   MEMORY_BASIC_INFORMATION mbi{};
@@ -5863,11 +5866,11 @@ T0Shape T0ShapeOf(ID3D11ShaderResourceView* t0) {
       if (::dmask::g_replayLegacy.load(std::memory_order_relaxed)) {
         sh = T0ShapeOf(t0);
       } else if (g_clsT0.Find(t0, &sh)) {
-        ::dmask::g_clsHits.fetch_add(1, std::memory_order_relaxed);
+        LeanAdd(::dmask::g_clsHits, kHlLocks);
       } else {
         sh = T0ShapeOf(t0);
         g_clsT0.Put(t0, sh);
-        ::dmask::g_clsMisses.fetch_add(1, std::memory_order_relaxed);
+        LeanAdd(::dmask::g_clsMisses, kHlLocks);
       }
       sg.vsT0Structured = sh.structured;
       sg.vsT0Stride = sh.stride;
@@ -5928,10 +5931,10 @@ void MaskDrawBody(int kind, UINT count, ID3D11BlendState* bs) {
     rb = RtBlendOf(d.RenderTarget[0]);
     if (!::dmask::g_replayLegacy.load(std::memory_order_relaxed)) {
       g_clsBlend.Put(bs, rb);
-      ::dmask::g_clsMisses.fetch_add(1, std::memory_order_relaxed);
+      LeanAdd(::dmask::g_clsMisses, kHlLocks);
     }
   } else {
-    ::dmask::g_clsHits.fetch_add(1, std::memory_order_relaxed);
+    LeanAdd(::dmask::g_clsHits, kHlLocks);
   }
   // (bs: released or handed on by the caller, MaskDraw)
   if (g_mkCockpit) {  // TransparentCockpitPass: only the glass (dmask::IsGlassBlend)
@@ -6190,7 +6193,7 @@ void MaskKeepVerify(ID3D11DeviceContext* c, MaskSaved& sv);
 bool MaskKeepTake(MaskSaved& sv, int cls) {
   MaskKeep& k = g_mkKeep;
   const bool watched = MaskKeepWatched();
-  const uint64_t touch = d3ds::g_omTouch.load(std::memory_order_relaxed);
+  const uint64_t touch = d3ds::OmTouches();
   if (k.have && watched && k.epoch == g_mkOmEpoch && k.touch == touch) {
     for (int i = 0; i < 8; ++i) sv.rtv[i] = k.rtv[i];
     sv.dsv = k.dsv;
@@ -6355,7 +6358,7 @@ bool MaskReplayFxDepthBegin() {
   g_omOrig(s.ctx, 1, &mine, sv.dsv);
   s.ctx->OMSetBlendState(g_fxDepthBlend, nullptr, 0xffffffffu);
   s.ctx->PSSetShader(g_fxDepthPs, nullptr, 0);
-  ::dmask::g_pmDepthDraws.fetch_add(1, std::memory_order_relaxed);
+  LeanAdd(::dmask::g_pmDepthDraws, kHlLocks);
   return true;
 }
 // R1: the same depth replay inside the first replay's swap. The alpha-effect replay left the mask bound (g_pmMask's RTV
@@ -6369,7 +6372,7 @@ bool MaskReplayFxDepthSwitch() {
     return false;
   g_s.ctx->OMSetBlendState(g_fxDepthBlend, nullptr, 0xffffffffu);
   g_s.ctx->PSSetShader(g_fxDepthPs, nullptr, 0);
-  ::dmask::g_pmDepthDraws.fetch_add(1, std::memory_order_relaxed);
+  LeanAdd(::dmask::g_pmDepthDraws, kHlLocks);
   return true;
 }
 bool MaskReplayBegin() {
@@ -6597,7 +6600,7 @@ bool MaskReplayBegin() {
     g_mkBound = true;
     g_omOrig(s.ctx, 1, &mine, sv.dsv);
     s.ctx->OMSetBlendState(g_gmBlend, nullptr, 0xffffffffu);
-    ::dmask::g_gmDraws.fetch_add(1, std::memory_order_relaxed);
+    LeanAdd(::dmask::g_gmDraws, kHlLocks);
     return true;
   }
   if (::dmask::IsAlphaEffectKind(g_mkKind)) {
@@ -6606,7 +6609,7 @@ bool MaskReplayBegin() {
     g_mkBound = true;
     g_omOrig(s.ctx, 1, &mine, sv.dsv);
     s.ctx->OMSetBlendState(g_pmBlend[::dmask::AlphaBlendIndex(g_mkKind, g_mkFxCh)], nullptr, 0xffffffffu);
-    ::dmask::g_pmDraws.fetch_add(1, std::memory_order_relaxed);
+    LeanAdd(::dmask::g_pmDraws, kHlLocks);
     return true;
   }
   ID3D11RenderTargetView* mine = g_lmMask.rtv[v];
@@ -6614,7 +6617,7 @@ bool MaskReplayBegin() {
   g_omOrig(s.ctx, 1, &mine, sv.dsv);  // DCS's own entry: not recorded as DCS's bind
   s.ctx->OMSetBlendState(g_lmBlend, nullptr, 0xffffffffu);
   s.ctx->PSSetShader(g_lmPs, nullptr, 0);
-  ::dmask::g_lmDraws.fetch_add(1, std::memory_order_relaxed);
+  LeanAdd(::dmask::g_lmDraws, kHlLocks);
   return true;
 }
 void MaskReplayEnd() {
@@ -8389,8 +8392,8 @@ void OnBoundaryInner(void* pass, bool begin) {
   s.run = nr;
 }
 
-std::atomic<int> g_busy{0};
-std::atomic<bool> g_installed{false};
+qvbusy::InFlight g_busy;  // OnBoundary: two locked adds a pass boundary, or with [D3D] HookLean (kHlLocks) this thread's lane
+std::atomic<bool> g_installed{false};  // written before g_busy is asked, read after a boundary counted itself in (busy_lanes.h)
 
 // Uninstall (config thread): a cockpit ipd pass of ours still open is closed
 // on the render thread at its next pass boundary (its restore and its arm),
@@ -8448,13 +8451,10 @@ void OnBoundary(void* pass, bool begin, int depth) {
   // restore, its class and its arm); everything else stops as before.
   const bool faulted = g_fault.load(std::memory_order_relaxed);
   if (faulted && !(ckipd::g_on.load(std::memory_order_relaxed) && ckipd::PassOpen())) return;
-  g_busy.fetch_add(1);
+  const qvbusy::Scope in(g_busy, HookLean(kHlLocks));
   // A pass that loaded the callback before Uninstall took it out (its end
   // still arrives here): nothing may be created or bound any more.
-  if (!g_installed.load()) {
-    g_busy.fetch_sub(1);
-    return;
-  }
+  if (!g_installed.load()) return;
   __try {
     if (faulted)
       CockpitIpdBoundary(pass, begin, plod::KindRaw(pass));
@@ -8463,7 +8463,6 @@ void OnBoundary(void* pass, bool begin, int depth) {
   } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
     g_fault = true;
   }
-  g_busy.fetch_sub(1);
 }
 // ---------------------------------------------------------------------------
 // Control (config thread)
@@ -8742,11 +8741,11 @@ void LogFaultOnce() {
 // What an uninstall kept for a call still inside goes once that call has left. True: nothing is kept.
 bool FinishUninstall(bool keepExports) {
   if (!g_keptInside.load()) return true;
-  if (g_busy.load() || cmask::XrInside() || !ckipd::NoneInside() || !StopRearmsAndWait(0)) return false;
+  if (g_busy.Count() || cmask::XrInside() || !ckipd::NoneInside() || !StopRearmsAndWait(0)) return false;
   // Again: the first one kept what the call may have been using, and its open pass.
   if (!ckipd::Stop(true)) return false;
   // A callback that was inside may have armed since (it had read the stop bit before it was set).
-  if (!EntriesOutAndWait(0) || g_busy.load()) return false;
+  if (!EntriesOutAndWait(0) || g_busy.Count()) return false;
   SweepEntries();
   LogFaultOnce();  // one latched since the uninstall: the next install clears it
   Log("fixation depth: the call still running at the uninstall has ended: its objects released");
@@ -8775,8 +8774,8 @@ void Uninstall(bool keepExports = true) {
   ckipd::g_on = false;  // the upload hooks forward DCS's bytes from now on
   ptiming::BoundaryFn me = &OnBoundary;
   ptiming::g_depthBoundary.compare_exchange_strong(me, nullptr);
-  for (int i = 0; i < 200 && g_busy.load(); ++i) Sleep(5);
-  const bool cbDrained = !g_busy.load();
+  for (int i = 0; i < 200 && g_busy.Count(); ++i) Sleep(5);
+  const bool cbDrained = !g_busy.Count();
   if (!cbDrained) Log("fixation depth: the boundary callback was still running at the uninstall (1 s)");
   Sleep(50);  // a callback that loaded the pointer but had not entered yet (one later still finds g_installed false)
   const bool ckOut = ckipd::Stop(cbDrained);  // gbpass observer out and drained, BoostOut unmapped, phase-2 objects released (C4: if drained)

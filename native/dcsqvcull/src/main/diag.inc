@@ -47,6 +47,8 @@ struct State {
   bool cullLever = false, cullLow = false, cullKilled = false, cullTotals = false, cullRecord = false;
   tcull::Gate cullGate;
   uint32_t cullGapSeen = 0, cullMission = 0;
+  ULONGLONG cullFocusRest = 0;     // ComputeCullFocus: the focus views under theirs
+  bool cullFocus = false;          // the key as last logged
   ULONGLONG cullRest = 0;          // under its floor: out until then
   std::string cullStatus, cullNo;  // the last ones logged
   ccull::TakenWatch cullTaken;
@@ -335,6 +337,7 @@ constexpr ULONGLONG kCullRestMs = 60000;
 void CullLog(const ccull::Acc& a, const char* what, double sec) {
   for (const std::string& l : ccull::Format(a, what, sec, g_tscHz)) Log("%s", l.c_str());
   if (g_s.cullMode >= 2) Log("%s", ccull::LeverLine(a, what, g_s.cullMode, sec, g_tscHz).c_str());
+  if (const std::string f = ccull::FocusLine(a, what, sec); !f.empty()) Log("%s", f.c_str());
 }
 // What the lever cannot run beside. SubmitThread, a D3D proxy, the command-list probe (GapAttrib, the VRS probe): Install refuses them.
 const char* CullRefused(const Config& c) {
@@ -370,7 +373,7 @@ void CullGateTick() {
   if (ev != s.cullMission) {
     s.cullMission = ev;
     if (s.cullGate.on) Log("compute cull gate: closed (mission event)");
-    s.cullGate = tcull::Gate{}, s.cullRest = 0;
+    s.cullGate = tcull::Gate{}, s.cullRest = s.cullFocusRest = 0;
   }
   if (seq == s.cullGapSeen) return;
   s.cullGapSeen = seq;
@@ -388,6 +391,14 @@ void CullLeverTick() {
   }
   ccull::g_floorTris = static_cast<uint32_t>(g_cfg.computeCullFloor) * 1000u;
   ccull::g_checkEvery = g_cfg.computeCullCheck;
+  ccull::g_focusFloorTris = static_cast<uint32_t>(g_cfg.computeCullFocusFloor) * 1000u;
+  const bool focus = g_cfg.computeCullFocus != 0;
+  if (!focus) s.cullFocusRest = 0;
+  ccull::g_focusWant = focus && GetTickCount64() >= s.cullFocusRest;
+  if (focus != s.cullFocus) {
+    s.cullFocus = focus;
+    Log("compute cull focus: ComputeCullFocus=%d (own floor %d thousand triangles a view)", focus ? 1 : 0, g_cfg.computeCullFocusFloor);
+  }
   const uint64_t freeNow = g_cullFree();
   const bool low = freeNow == ~0ull || freeNow < (s.cullLow || !s.cullLever ? kCullFreeOk : kCullFreeLow);
   if (low || (s.cullLever && s.cullLow)) {  // a pause once begun is finished, whatever is free by now
@@ -400,10 +411,12 @@ void CullLeverTick() {
   s.cullLow = false;
   if (s.cullLever) return;
   const ULONGLONG t0 = GetTickCount64();
-  const char* const why = ccull::StartLever();
+  const uint64_t mem = static_cast<uint64_t>(g_cfg.computeCullMB) << 20;
+  ccull::g_cap = mem > ccull::kLeverBytes ? mem / 4 * 5 : ccull::kCapBytes;
+  const char* const why = ccull::StartLever(mem);
   if (!why) {
     s.cullLever = true;
-    Log("compute cull lever: ready after %llu ms (%.0f MB of video memory)", static_cast<unsigned long long>(GetTickCount64() - t0), ccull::kLeverBytes / 1048576.0);
+    Log("compute cull lever: ready after %llu ms (%.0f MB of video memory)", static_cast<unsigned long long>(GetTickCount64() - t0), mem / 1048576.0);
   } else if (s.cullNo != why) {
     s.cullNo = why;
     Log("compute cull lever: cannot run: %s", why);
@@ -426,7 +439,7 @@ void CullTick(bool want) {
   if (!want) {
     CullStop("");
     s.cullWhy.clear(), s.cullNo.clear(), s.cullStatus.clear();
-    s.cullGate = tcull::Gate{}, s.cullRest = 0, s.cullTotals = s.cullLow = false;
+    s.cullGate = tcull::Gate{}, s.cullRest = s.cullFocusRest = 0, s.cullTotals = s.cullLow = false;
     return;
   }
   if (s.cull && s.cullMode != mode) CullStop("another ComputeCull"), s.cullTotals = false;
@@ -457,7 +470,7 @@ void CullTick(bool want) {
     if (!s.cullTotals) s.cullStart = now, s.cullTotal = ccull::Acc{}, s.cullTotals = true;
     Log("compute cull: observer on (lines every %d s; %s; timer floor %.1f ns, forwarded call %.1f "
         "ns; pool cap %.0f MB)", g_cfg.computeCullLogSec, mode >= 2 ? "the lever hangs on it" : "nothing is drawn differently", g_tscHz > 0 ? ccull::g_floorTicks * 1e9 / g_tscHz : 0.0,
-        g_tscHz > 0 ? ccull::g_callTicks * 1e9 / g_tscHz : 0.0, (mode >= 2 ? ccull::kLeverBytes : ccull::kCapBytes) / 1048576.0);
+        g_tscHz > 0 ? ccull::g_callTicks * 1e9 / g_tscHz : 0.0, (mode >= 2 ? static_cast<uint64_t>(g_cfg.computeCullMB) << 20 : ccull::kCapBytes) / 1048576.0);
     if (mode >= 2) CullLeverTick();
     return;
   }
@@ -478,6 +491,10 @@ void CullTick(bool want) {
       const std::string st = ccull::LeverStatus(ccull::g_taken);
       if (st != s.cullStatus) Log("compute cull status: %s", st.empty() ? "culling" : st.c_str()), s.cullStatus = st;
       rest = mode == 2 && ccull::g_taken.lev.floor && !ccull::g_taken.lev.culls;
+      if (mode == 2 && ccull::g_taken.lev.fFloor && !ccull::g_taken.lev.fCulls) {  // the windows of the focus views alone cost too
+        if (!rest) Log("compute cull focus: under ComputeCullFocusFloor: looked at again in 60 s");
+        s.cullFocusRest = now + kCullRestMs, ccull::g_focusWant = false;
+      }
     }
     ccull::g_swapReq.store(false, std::memory_order_release);
     ccull::g_swapDone.store(false, std::memory_order_release);

@@ -165,6 +165,16 @@ void ConfigurePerception() {
           (b & kPlGuard) ? "on" : "off");
     }
   }
+  {
+    static int logged = 0;
+    SetHookLean(HookLeanBits(g_cfg.hookLean));
+    if (logged != g_cfg.hookLean) {
+      logged = g_cfg.hookLean;
+      const uint32_t b = g_hookLean.load(std::memory_order_relaxed);
+      Log("hook lean: HookLean=%d (upload statistics %s, other locks %s, one upload chain %s; PayloadLean's own counts %s)", g_cfg.hookLean, (b & kHlCounts) ? "on" : "off",
+          (b & kHlLocks) ? "on" : "off", (b & kHlChain) ? "on" : "off", PayloadLean(kPlBusy) ? "on" : "off");
+    }
+  }
 }
 void TickFixationDepth() {
   // R65: the cockpit mask export rides on fixation depth's callback (fixdepth::Tick installs it).

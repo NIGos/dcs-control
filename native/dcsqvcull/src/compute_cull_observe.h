@@ -37,6 +37,9 @@
 //   writes     vertex buffers are DEFAULT: every kAuditMs one pooled buffer is copied, hashed on the worker and compared
 //              with its earlier hash.
 //
+// The two focus views ([D3D] ComputeCullFocus, default 0; only with the lever): g_views 4 instead of 2, taken over at a frame's start. They get the
+// same window, pool, rules and verdicts; what the lines say of the periphery (coverage, heavy frames, seen_tris) stays the periphery's.
+//
 // Table rules. An entry is taken only when it holds d3d11's own code. The billboard spread's setter hooks
 // (early_shaders.h R_VsSrv / R_IaIb) and fixation depth's upload hook stay where they are and call the notes. The upload
 // capture of the empty items (asub_grid.h H_TpUpdate, in at every pass with [D3D] EmptyItemSkip): ours goes over it. Anything
@@ -59,6 +62,7 @@ constexpr int kMaxExec = 32;        // G-buffer executions of a frame told apart
 constexpr uint64_t kLearnEvery = 8;  // without a surface execution: every execution is looked at this often (frames)
 constexpr uint64_t kTimeEvery = 16, kDeepEvery = 64, kWasteEvery = 16;
 constexpr uint32_t kFillTris = 1000000, kHeavyTris = 4000000;
+constexpr int kViews = 4;            // ViewMap's: 0 / 1 the periphery (left, right), 2 / 3 the focus; view ^ 1 is the other eye
 constexpr uint64_t kCapBytes = 192ull << 20, kEvictFrames = 600;
 constexpr ULONGLONG kAuditMs = 2000;
 constexpr uint32_t kAuditMaxBytes = 8u << 20;
@@ -209,7 +213,7 @@ struct Entry {
   float n[3] = {};
   Mats last{};                 // constants of its last draw
   uint64_t first = 0, seen = 0;  // frames
-  uint64_t drawn[2] = {}, drawnPrev[2] = {};  // frames per periphery view (+1, 0 = never)
+  uint64_t drawn[kViews] = {}, drawnPrev[kViews] = {};  // frames per view (+1, 0 = never)
   uint8_t frames = 0;          // frames it was drawn in, up to 2
   enum State : uint8_t { kFree, kWaiting, kReady, kRefused } state = kFree;
   uint32_t serial = 0;         // which patch holds this place (the audit's identity)
@@ -380,6 +384,7 @@ struct LevAcc {
   uint64_t batches = 0;                   // culls behind a view's first one
   uint64_t why[kWhys] = {};
   uint64_t builds = 0, buildTris = 0, badPatch = 0, noRoom = 0, dropped = 0, writes = 0, gaps = 0, watched = 0;
+  uint64_t fWindows = 0, fOffered = 0, fCut = 0, fCutTris = 0, fCulls = 0, fFloor = 0, fFloorTris = 0;  // the focus views' part of the above; fFloorTris: of the lists under it
   uint64_t sampledTris = 0, sampledLeft = 0;                         // read back from some culls: triangles before, after
   uint64_t checks = 0, controls = 0, controlBad = 0, unable = 0;
 };
@@ -402,7 +407,7 @@ struct Acc {
   uint64_t live = 0, bytes = 0, outBytes = 0, maxBytes = 0;  // levels
   uint64_t owner[4] = {};      // windows in which another lever's hook called the note, per entry
   uint64_t takenSlot[4] = {};  // windows refused, per entry that was somebody else's
-  ViewAcc v[2];
+  ViewAcc v[kViews];
 };
 inline void Merge(Acc& a, const Acc& b) {
   uint64_t* const x[] = {&a.frames, &a.qvFrames, &a.heavyFrames, &a.windows, &a.notView, &a.taken, &a.lost, &a.stale,
@@ -425,7 +430,7 @@ inline void Merge(Acc& a, const Acc& b) {
   for (int k = 0; k < kStateBits; ++k) a.stBad[k] += b.stBad[k];
   if (b.stReads) a.st = b.st;
   a.live = b.live, a.bytes = b.bytes, a.outBytes = b.outBytes, a.maxBytes = std::max(a.maxBytes, b.maxBytes);
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < kViews; ++i) {
     ViewAcc& p = a.v[i];
     const ViewAcc& q = b.v[i];
     p.windows += q.windows, p.surf += q.surf, p.surfTris += q.surfTris, p.foreign += q.foreign;
@@ -479,7 +484,7 @@ inline std::vector<std::string> Format(const Acc& a, const char* what, double se
            U(a.owner[1]), U(a.owner[2]), U(a.checks), U(a.badB0), U(a.badSrv), U(a.badIb), MainCoverage(a), MainShare(a), U(a.skipped),
            U(a.retakes), U(a.byList), U(a.b0Reads), U(a.smallOdd), U(a.smallMiss), U(a.badVs));
   out.push_back(b);
-  for (int v = 0; v < 2; ++v) {
+  for (int v = 0; v < kViews; ++v) {
     const ViewAcc& x = a.v[v];
     if (!x.windows) continue;
     const double w = static_cast<double>(x.windows);
@@ -584,8 +589,11 @@ class Notice final : public IUnknown {  // d3d11's private data holds the last r
 
 Pool g_pool;
 uint32_t g_gen = 0;
-std::vector<Row> g_rows[2][2];  // [view][this frame's parity]
+std::vector<Row> g_rows[kViews][2];  // [view][this frame's parity]
 titem::ViewMap g_map;
+std::atomic<bool> g_focusWant{false};  // worker: the focus views too, while the lever hangs on the window
+int g_views = 2;                       // render thread: the views with windows this frame, 2 or kViews
+std::atomic<uint64_t> g_cap{kCapBytes};  // the bookkeeping's cap: more than the lever's memory needs, so that the lever's own no_room says when that is short
 const void* g_ftex[8] = {};
 uint32_t g_fw[8] = {};
 int g_nf = 0;
@@ -1120,7 +1128,7 @@ void NoteDraw(UINT n, UINT start, INT base) {
   ++g_w.draws;
   if (g_w.view < 0) {
     const int at = ViewBound();
-    g_w.view = at < 2 ? at : -1;
+    g_w.view = at < g_views ? at : -1;
     if (g_w.view < 0) {
       ++g_acc.notView;
       g_w.deep = false;
@@ -1129,6 +1137,7 @@ void NoteDraw(UINT n, UINT start, INT base) {
     }
     ViewAcc& v = g_acc.v[g_w.view];
     ++v.windows;
+    if (g_w.view >= 2) ++g_acc.lev.fWindows;
     g_w.checkAt = 2 + g_checkSeq++ % 128;
   }
   ViewAcc& v = g_acc.v[g_w.view];
@@ -1151,7 +1160,7 @@ void NoteDraw(UINT n, UINT start, INT base) {
       g_w.run = g_w.stKnown;
       ++v.fastMain, v.fastMainTris += tris;
       ++v.surf, v.surfTris += tris, ++v.n[kSmall], v.tris[kSmall] += tris;
-      g_frameTris += tris;
+      if (g_w.view < 2) g_frameTris += tris;
       g_w.surf = true, g_w.lists = g_w.foreign = 0;
       if (g_w.exec < kMaxExec) g_sawSurf[g_w.exec] = true;
       return;
@@ -1160,7 +1169,7 @@ void NoteDraw(UINT n, UINT start, INT base) {
     g_w.stKnown = false;
     if (g_w.fmt == DXGI_FORMAT_R32_UINT && !g_w.off && g_w.t[0] && g_w.t[1]) {  // likely another surface shader's: its triangles count
       ++v.surf, v.surfTris += tris, ++v.n[kSmall], v.tris[kSmall] += tris;  // towards a heavy frame as the whole reading counts them
-      g_frameTris += tris;
+      if (g_w.view < 2) g_frameTris += tris;
     }
     if (!g_w.surf) return;
     if (++g_w.foreign >= kForeignClose) return EndRun();
@@ -1228,7 +1237,7 @@ void NoteDraw(UINT n, UINT start, INT base) {
   if (surface) {
     ++v.surf, v.surfTris += tris;
     ++v.n[r], v.tris[r] += tris;
-    g_frameTris += tris;
+    if (g_w.view < 2) g_frameTris += tris;
   } else {
     ++v.foreign;
   }
@@ -1295,7 +1304,7 @@ void STDMETHODCALLTYPE H_Draw(Ctx* c, UINT n, UINT s, INT b) {
       if (l && g_w.open) done = l->draw(n), pre = l->pre();
     });
     if (!l)
-      if (auto f = g_drawAsk.load(std::memory_order_relaxed)) ask = f(c, n, g_w.open && g_w.run && !g_w.stBad && !g_w.deep);
+      if (auto f = g_drawAsk.load(std::memory_order_relaxed)) ask = f(c, n, g_w.open && g_w.view < 2 && g_w.run && !g_w.stBad && !g_w.deep);
   }
   if (!done && ask != 1) reinterpret_cast<DrawFn>(g_orig[kDraw])(c, n, s, b);
   if (ask == 2)
@@ -1499,14 +1508,14 @@ void NewFrame(uint64_t fc) {
     }
     g_map.Learn(g_ftex, g_fw, g_nf);
     uint64_t out = 0;
-    for (int v = 0; v < 2; ++v) {
+    for (int v = 0; v < kViews; ++v) {
       uint64_t t = 0;
       for (const Row& r : g_rows[v][g_seq & 1])
         if (r.entry < g_pool.e.size() && g_pool.e[r.entry].state == Entry::kReady) t += g_pool.e[r.entry].tris;
       out = std::max(out, t * 12);
     }
     g_pool.outBytes = std::max(g_pool.outBytes, out);  // the lever's output buffer only grows
-    g_pool.Fill(g_seq, kCapBytes);
+    g_pool.Fill(g_seq, g_cap.load(std::memory_order_relaxed));
     if (g_seq % 64 == 0) g_pool.Evict(g_seq);
     g_acc.live = g_pool.live, g_acc.bytes = g_pool.bytes, g_acc.outBytes = g_pool.outBytes;
     g_acc.maxBytes = std::max(g_acc.maxBytes, g_pool.bytes + g_pool.outBytes);
@@ -1537,10 +1546,11 @@ void NewFrame(uint64_t fc) {
   }
   g_frame = fc;
   ++g_seq;
+  if (const int views = g_focusWant.load(std::memory_order_relaxed) && g_ops.load(std::memory_order_relaxed) ? kViews : 2; views != g_views) g_views = views, g_relearn = true;
   g_whole = g_relearn || !g_map.learnt || g_seq % kDeepEvery == kDeepEvery / 2 + 3 || (!any && g_seq % kLearnEvery == 3);
   g_relearn = false;
   g_exec = 0;
-  for (int v = 0; v < 2; ++v) g_rows[v][g_seq & 1].clear();
+  for (int v = 0; v < kViews; ++v) g_rows[v][g_seq & 1].clear();
   g_frameTris = 0, g_frameTicks = 0, g_frameCalls = 0;
   g_nf = 0;
   DrainDeaths();
@@ -1635,8 +1645,8 @@ void RetakeBody() {
   if (g_w.st0Set && !g_w.frameWritten)
     g_w.frameWritten = !defrec::t_ownedWritesEcl || ListWrites(g_w.st0.b10) || ListWrites(g_w.st0.b11);
   const bool done = ++g_w.lists >= (g_w.surf ? kListsAfter : kListsBefore);
-  // A focus view's window ends at its first list; the targets are asked for once, the first draw asks for itself.
-  const bool focus = !g_w.deep && !done && g_w.view < 0 && g_w.lists == 1 && g_map.learnt && ViewBound() >= 2;
+  // A focus view's window (not served: g_views 2) ends at its first list; the targets are asked for once, the first draw asks for itself.
+  const bool focus = g_views == 2 && !g_w.deep && !done && g_w.view < 0 && g_w.lists == 1 && g_map.learnt && ViewBound() >= 2;
   if (!g_w.deep && (done || focus)) {
     GiveBack(true);
     return;
@@ -1753,7 +1763,7 @@ std::string Install(ID3D11Device* dev = nullptr, bool hookPass = true) {
   DropCbs();
   DropRs();
   for (int i = 0; i < kMaxExec; ++i) g_hot[i] = g_sawSurf[i] = false;
-  g_exec = 0, g_whole = true, g_relearn = false;
+  g_exec = 0, g_whole = true, g_relearn = false, g_views = 2;
   g_w = Window{};
   g_acc = Acc{};
   g_auState = 0, g_auTick = GetTickCount64(), g_auNext = 0, g_auPick = false;

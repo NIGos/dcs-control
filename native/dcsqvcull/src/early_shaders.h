@@ -1893,17 +1893,27 @@ void OnBoundaryGuarded(void* pass, bool begin, int depth) {
   }
 }
 
+// The mark (render thread only). True: this call set it, so it takes it back.
+// Lean ([D3D] HookLean, kHlLocks): only this thread writes the mark, so a plain store; Drained() interrupts every processor before it reads
+// (busy_lanes.h's argument: the mark was made visible, or the caller reads the stop after it).
+inline bool EnterBoundary() {
+  if (!HookLean(kHlLocks)) return !g_inBoundary.exchange(true);
+  if (g_inBoundary.load(std::memory_order_relaxed)) return false;
+  g_inBoundary.store(true, std::memory_order_relaxed);
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+  return true;
+}
 void OnBoundary(void* pass, bool begin, int depth) {
   if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) return;
   // The mark first, then the stop (both in one total order): either Drained() sees the mark or this sees the stop.
-  const bool outer = !g_inBoundary.exchange(true);  // only who set it takes it back
+  const bool outer = EnterBoundary();  // only who set it takes it back
   if (!g_stopping.load() && g_ctx) OnBoundaryGuarded(pass, begin, depth);  // a fault in it does not leave it
   if (outer) g_inBoundary.store(false, std::memory_order_release);
 }
 // Shutdown (the loader's thread, hooks and callback out, g_stopping set): nothing of ours is under way on the render
 // thread; false after a second. Only reads and sleeps.
 bool Drained() {
-  const auto busy = [] { return g_inIndirect.load() != 0 || g_inBoundary.load(); };
+  const auto busy = [] { return FlushProcessWriteBuffers(), g_inIndirect.load() != 0 || g_inBoundary.load(); };
   for (int i = 0; i < 200 && busy(); ++i) Sleep(5);
   return !busy();
 }

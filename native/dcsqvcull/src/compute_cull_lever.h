@@ -95,6 +95,7 @@ std::atomic<Core*> g_core{nullptr};   // ready to use; the worker takes it back 
 std::atomic<bool> g_want{false};      // it may be used
 std::atomic<bool> g_idle{true};       // render thread: nothing of it is in use, and none will be until g_want
 std::atomic<uint32_t> g_floorTris{0};
+std::atomic<uint32_t> g_focusFloorTris{0};  // the same for a focus view's list
 std::atomic<int> g_checkEvery{0};
 std::atomic<bool> g_dead{false};      // off for this session; g_deadWhy is written before it
 char g_deadWhy[240] = "";
@@ -449,7 +450,12 @@ void CullView(Core* core) {
   for (const Row& r : g_rows[g_w.view][(g_seq + 1) & 1]) add(r);
   for (const Row& r : g_rows[g_w.view ^ 1][g_seq & 1]) add(r);
   if (g_list.empty()) return;
-  if (tris < g_floorTris.load(std::memory_order_relaxed)) return (void)++g_acc.lev.floor;
+  const bool focus = g_w.view >= 2;
+  if (tris < (focus ? g_focusFloorTris : g_floorTris).load(std::memory_order_relaxed)) {
+    ++g_acc.lev.floor;
+    if (focus) ++g_acc.lev.fFloor, g_acc.lev.fFloorTris += tris;
+    return;
+  }
   g_cutNow = g_cut;
 }
 // The part of the list that holds `slot`, which lies behind the part culled now: one Cull has room for only so much. DCS draws
@@ -467,6 +473,7 @@ void CullPart(Core* core, uint32_t slot) {
   uint64_t tris = 0;
   for (uint32_t i = g_lo; i < g_hi; ++i) tris += g_list[i].tris;
   ++g_acc.lev.culls, g_acc.lev.cullTris += tris;
+  if (g_w.view >= 2) ++g_acc.lev.fCulls;
   if (!first) ++g_acc.lev.batches;
   if (!g_smp.asked && g_seq >= g_smp.frame + kSampleEvery) {
     g_smp.n = g_hi - g_lo, g_smp.tris = tris, g_smp.frame = g_seq, g_smp.asked = true;
@@ -524,6 +531,7 @@ bool DrawBody(UINT n) {
   const uint32_t i = static_cast<uint32_t>(g_w.entry);
   const uint32_t tris = n / 3;
   ++a.offered, a.offeredTris += tris;
+  if (g_w.view >= 2) ++a.fOffered;
   const auto leave = [&](Why w) { return ++a.why[w], false; };
   if (g_dead.load(std::memory_order_relaxed)) return leave(kWKilled);
   Core* const core = g_core.load(std::memory_order_acquire);
@@ -565,6 +573,7 @@ bool DrawBody(UINT n) {
   if (!core->DrawOne(g_ctx, b.slot - g_lo, g_w.ib, g_w.fmt, g_w.off)) return leave(kWList);
   g_issued = true;
   ++a.cut, a.cutTris += tris;
+  if (g_w.view >= 2) ++a.fCut, a.fCutTris += tris;
   return true;
 }
 // A fault in the middle: everything of ours is unbound, DCS's bindings are back, and its own draw follows.
@@ -799,12 +808,24 @@ inline std::string LeverLine(const Acc& a, const char* what, int mode, double se
     if (l.why[k]) snprintf(b, sizeof(b), " %s=%llu", kWhyNames[k], U(l.why[k])), s += b;
   return s;
 }
+// The focus views' own line; "" = none had a window.
+inline std::string FocusLine(const Acc& a, const char* what, double sec) {
+  const LevAcc& l = a.lev;
+  if (!l.fWindows) return "";
+  char b[400];
+  const auto U = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+  const double f = a.qvFrames ? static_cast<double>(a.qvFrames) : 1;
+  snprintf(b, sizeof(b), "compute cull focus %s: v=1 sec=%.1f windows=%llu seen_tris=%.0f offered_draws=%.1f focus_replaced_draws=%.1f focus_replaced_tris=%.0f focus_culls=%llu focus_under_floor=%llu floor_list_tris=%.0f",
+           what, sec, U(l.fWindows), static_cast<double>(a.v[2].surfTris + a.v[3].surfTris) / f, l.fOffered / f, l.fCut / f, l.fCutTris / f, U(l.fCulls), U(l.fFloor),
+           l.fFloor ? static_cast<double>(l.fFloorTris) / static_cast<double>(l.fFloor) : -1.0);
+  return b;
+}
 // What keeps it from acting, in words; "" = it acts.
 inline std::string LeverStatus(const Acc& a) {
   const LevAcc& l = a.lev;
   if (g_dead.load(std::memory_order_acquire)) return std::string("KILLED: ") + g_deadWhy;
   if (l.cut) return "";
-  if (!l.offered) return "no large terrain surface draw in the periphery views";
+  if (!l.offered) return "no large terrain surface draw in its views";
   if (l.floor && !l.culls) return "stands aside: under ComputeCullFloor";
   int w = 0;
   for (int k = 1; k < kWhys; ++k)

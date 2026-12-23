@@ -1583,7 +1583,8 @@ std::atomic<void (*)(ID3D11DeviceContext*)> g_obsSetter{nullptr};  // EmptyOracl
 // Statistics of the hooks below. One writer (the render thread: DCS's immediate context only), so a plain load and store: a locked add straight
 // after an upload waits until the bytes the driver wrote have left the processor (about 60 ns, artifacts/research-2026-12-22/H/lockbench.cpp),
 // thousands of times a frame. The log reads them and never writes: a plain store would bring back what an exchange(0) had taken.
-inline void Bump(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+// [D3D] HookLean (kHlCounts) off: the locked adds, and the two counters nobody reads (c_tpCalls, c_upCalls), as before.
+inline void Bump(std::atomic<uint64_t>& c) { LeanAdd(c, kHlCounts); }
 std::atomic<uint64_t> g_setterCalls{0};  // CS setter calls seen (empty_live.h: a dispatch observed twice has none between)
 
 // EmptyOracle's toggle points (measure only, only while the observer wants the bound object). d3d11 toggles its table
@@ -1605,7 +1606,7 @@ void* g_tpSeen[kTps] = {};  // F1: each slot's entry at the first arm
 void** g_tpVt = nullptr;
 bool g_tpIn = false;  // render thread
 ID3D11Buffer* g_tpTiny = nullptr;
-std::atomic<uint64_t> c_tpRepairs{0}, c_tpRefused{0};
+std::atomic<uint64_t> c_tpRepairs{0}, c_tpRefused{0}, c_tpCalls{0};
 using MapFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
 using FlushFn = void(STDMETHODCALLTYPE*)(Ctx*);
 using GetDataFn = HRESULT(STDMETHODCALLTYPE*)(Ctx*, ID3D11Asynchronous*, void*, UINT, UINT);
@@ -1615,6 +1616,7 @@ bool g_upWanted = false;  // render thread: EmptyOracle's upload capture wants t
 void ArmUpload(Ctx* c);  // the repair's own upload comes back through H_TpUpdate: not repaired again
 void AfterTogglePoint(Ctx* c) {
   if (c != chainfast::g_ctx || t_inTp) return;
+  if (!HookLean(kHlCounts)) c_tpCalls.fetch_add(1, std::memory_order_relaxed);
   void** vt = sfast::g_vt;
   if (!vt || sfast::g_slot < 0 || *reinterpret_cast<void***>(c) != vt) return;
   if (vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch)) return;  // nothing toggled
@@ -1651,17 +1653,21 @@ HRESULT STDMETHODCALLTYPE H_TpGetData(Ctx* c, ID3D11Asynchronous* a, void* p, UI
 // uploads to the observer. Armed at every top-level pass begin while the oracle is on (ArmUpload), so it stays in across
 // the binds of the chain's other kernels (WithdrawTp leaves it); a d3d11 toggle takes it out until the next arm point.
 std::atomic<void (*)(Ctx*, ID3D11Resource*, const D3D11_BOX*, const void*)> g_obsUpload{nullptr};
-std::atomic<uint64_t> c_upArms{0}, c_upRefused{0};
+std::atomic<uint64_t> c_upArms{0}, c_upRefused{0}, c_upCalls{0};
 void STDMETHODCALLTYPE H_TpUpdate(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
   reinterpret_cast<UpdFn>(g_tpOrig[kTpUpdate])(c, r, s, b, p, rp, dp);
+  if (!HookLean(kHlCounts)) c_upCalls.fetch_add(1, std::memory_order_relaxed);
   if (c == chainfast::g_ctx && s == 0 && !t_inTp)
     if (auto f = g_obsUpload.load(std::memory_order_acquire)) f(c, r, b, p);
   if (g_tpIn) AfterTogglePoint(c);
   // armed over a toggled table, the call above went through d3d11's "after flush" entry, which wrote the normal
   // entries back over this one: in again at once (the normal entry is now the one forwarded to)
   if (g_upWanted && g_tpVt && g_tpVt[g_tpSlot[kTpUpdate]] != reinterpret_cast<void*>(&H_TpUpdate) &&
-      c == chainfast::g_ctx && !t_inTp)
+      c == chainfast::g_ctx && !t_inTp) {
+    // Fixation depth's upload hook holds the entry and forwards here: ArmUpload would find a hook of ours and leave it (c_upRefused), every time.
+    if (HookLean(kHlChain) && g_tpVt[g_tpSlot[kTpUpdate]] == reinterpret_cast<void*>(&fixdepth::UsHook)) return;
     ArmUpload(c);
+  }
 }
 void* const kTpHooks[kTps] = {reinterpret_cast<void*>(&H_TpMap), reinterpret_cast<void*>(&H_TpFlush),
                               reinterpret_cast<void*>(&H_TpGetData), reinterpret_cast<void*>(&H_TpUpdate)};
@@ -1752,7 +1758,7 @@ void STDMETHODCALLTYPE H_SetSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView
 }
 void STDMETHODCALLTYPE H_SetUav(Ctx* c, UINT s, UINT n, ID3D11UnorderedAccessView* const* v, const UINT* ic) {
   reinterpret_cast<UavFn>(g_setOrig[kSetUav])(c, s, n, v, ic);
-  d3ds::OmTouched();  // d3d11 unbinds an output-merger view of the same resource with no OM call (fixation_depth.h MaskKeep)
+  d3ds::OmTouched(HookLean(kHlLocks) && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed));  // d3d11 unbinds an output-merger view of the same resource with no OM call (fixation_depth.h MaskKeep)
   AfterSetter(c);
 }
 const bool g_csUavHookNamed = (d3ds::g_csUavHook = reinterpret_cast<void*>(&H_SetUav), true);

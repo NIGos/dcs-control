@@ -96,4 +96,20 @@ class Scope {
   Lane* l_;
 };
 
+// A statistic of several threads: each adds on its own lane, the reader sums. `lanes` may change between adds.
+struct LaneCount {
+  Lane lane[kLanes];
+  std::atomic<uint64_t> shared{0};
+  void Add(bool lanes) {
+    const int ix = lanes ? LaneIndex() : -2;
+    if (ix >= 0) lane[ix].enter.store(lane[ix].enter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    else shared.fetch_add(1, std::memory_order_relaxed);
+  }
+  uint64_t Sum() const {
+    uint64_t n = shared.load(std::memory_order_relaxed);
+    for (const Lane& l : lane) n += l.enter.load(std::memory_order_relaxed);
+    return n;
+  }
+};
+
 }  // namespace qvbusy

@@ -672,6 +672,7 @@ struct NgBuildPin {
 #include "dlss_validate_test.h"  // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
 #include "rt_lean_test.h"  // render-thread efficiency round: [D3D] RtLeanOff levers = the old code (QV_RT_LEAN_PERF=1: timings)
 #include "small_rt2_test.h"  // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 = the old code (QV_SRT2_ONLY=1: only these)
+#include "hook_lean_test.h"  // [D3D] HookLean: the set against the old code (WARP; in QV_PLEAN_ONLY=1)
 #include "payload_lean_test.h"  // [D3D] PayloadLean: each part = the old code, the uninstall's drain sees every thread (QV_PLEAN_ONLY=1; QV_PLEAN_PERF=1: costs)
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
@@ -791,6 +792,7 @@ int main(int argc, char** argv) {
   g_dir = L"./";
   g_testGazeReader = 1;  // FixationDepth's cone runs as if the pupil shift layer published a gaze
   if (const char* v = getenv("QV_PAYLOAD_LEAN")) g_cfg.payloadLean = atoi(v), SetPayloadLean(PayloadLeanBits(g_cfg.payloadLean));  // every group on the paths of that [D3D] PayloadLean
+  if (const char* v = getenv("QV_HOOK_LEAN")) g_cfg.hookLean = atoi(v), SetHookLean(HookLeanBits(g_cfg.hookLean));  // ... of that [D3D] HookLean
   cpass::g_idAssumeForTests = true;  // update-robust F3: the colour rigs' stand-in DCS shader is not a tone map
   resolve::cache::g_disabled = true;  // update-robust: no resolver cache in the user's folder from the tests
   if (getenv("QV_RESOLVE_ONLY")) {  // only the resolver's mutation suites (wave 0, streams S1-S5) and the safety fixes
@@ -1094,6 +1096,7 @@ int main(int argc, char** argv) {
   if (getenv("QV_PLEAN_ONLY") || getenv("QV_PLEAN_PERF")) {  // [D3D] PayloadLean against the old code (perf: no DCS running)
     if (getenv("QV_PLEAN_PERF")) pleantest::Perf();
     pleantest::Run();
+    hleantest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2972,7 +2975,7 @@ int main(int argc, char** argv) {
   if (QvGroup("dlssval")) dlssval::Run();        // the DLSS improvements offline: off path = 0.7.3, mask replays through the draw hooks, lifecycle (fake NGX)
   if (QvGroup("rtlean")) rtlean::Run();         // render-thread efficiency round: each [D3D] RtLeanOff lever equals the old code
   if (QvGroup("srt2test")) srt2test::Run();       // small RT 2: RtLeanOff 512 / 1024 / 2048 / 4096 each equal the old code
-  if (QvGroup("pleantest")) pleantest::Run();     // [D3D] PayloadLean: each part equals the old code; no thread inside a hook is missed
+  if (QvGroup("pleantest")) pleantest::Run(), hleantest::Run();     // [D3D] PayloadLean: each part equals the old code; no thread inside a hook is missed
   if (QvTimingGroup("phygtest")) phygtest::Run();       // payload hygiene: RtLeanOff 16384 / 32768 and the off-thread levers each equal the old code
   if (QvGroup("treestest")) treestest::Run();      // N4: distant trees by what limits (pure rule on synthetic seconds, perf_mon wiring)
   if (QvGroup("ipdsparsetest")) ipdsparsetest::Run();  // extended IPD dormancy (CockpitIpdLearnSparse) and the R2 / sparse keys' defaults

@@ -113,12 +113,14 @@ void BusyUninstallTests() {
 void BusyCockpitTests() {
   namespace ck = ::fixdepth::ckipd;
   const uint32_t lean0 = g_payloadLean.load();
+  const uint32_t hooks0 = g_hookLean.load();
+  SetHookLean(kHlCounts);
   const bool clear0 = ck::NoneInside();
   bool held = true, left = true;
   for (int mode = 0; mode < 4; ++mode) {
     SetPayloadLean(mode & 1 ? kPlBusy : 0);
     Parked p;
-    p.Add([&](auto park) { qvbusy::Scope s(ck::g_upBusy, PayloadLean(kPlBusy)); park(); });
+    p.Add([&](auto park) { qvbusy::Scope s(ck::g_upBusy, PayloadLean(kPlBusy) && HookLean(kHlCounts)); park(); });
     p.WaitInside(1);
     if (mode & 2) SetPayloadLean(mode & 1 ? 0 : kPlBusy);
     held = held && !ck::NoneInside();
@@ -126,6 +128,7 @@ void BusyCockpitTests() {
     left = left && ck::NoneInside();
   }
   g_payloadLean = lean0;
+  g_hookLean = hooks0;
   ck::g_busy.fetch_add(1);
   const bool other = !ck::NoneInside();
   ck::g_busy.fetch_sub(1);

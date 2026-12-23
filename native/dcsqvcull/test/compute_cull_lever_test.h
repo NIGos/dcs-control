@@ -43,7 +43,7 @@ void Put(ID3D11Buffer* b, const void* p, size_t n) {
 const Source kTestSource = {[]() -> std::string { return eiguard::g_also = &Wrote, ""; }, [] { return eiguard::g_also = nullptr, true; }, [] { return g_stands; }};
 
 struct Rig : ccoretest::Scene {
-  ComPtr<ID3D11Texture2D> rt[4], ds[4], rst, dst;
+  ComPtr<ID3D11Texture2D> rt[4], ds[4], rst, dst, rstF, dstF;
   ComPtr<ID3D11RenderTargetView> rv[4];
   ComPtr<ID3D11DepthStencilView> dv[4];
   ComPtr<ID3D11VertexShader> tailVs, newVs;    // newVs: the surface's, made before the record
@@ -53,7 +53,10 @@ struct Rig : ccoretest::Scene {
   ComPtr<ID3D11DeviceContext> other;           // a deferred context, for lists
   ID3D11VertexShader* useVs = nullptr;
   ID3D11PixelShader* usePs = nullptr;
-  int at = -1;                                 // in the first view, before this draw: inside()
+  int at = -1;                                 // in view atView, before this draw: inside()
+  int atView = 0;
+  size_t focusDraws = 2;                       // how many of the draws the focus views have
+  bool all = false;                            // Differ compares all four views, not the periphery alone
   std::function<void()> inside;
   UploadCapture* capture = nullptr;            // the empty items' upload capture, in at every pass begin
 
@@ -86,13 +89,17 @@ struct Rig : ccoretest::Scene {
     d->CreateTexture2D(&t, nullptr, &rst);
     t.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
     d->CreateTexture2D(&t, nullptr, &dst);
+    t.Width = w * 2;
+    d->CreateTexture2D(&t, nullptr, &dstF);
+    t.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d->CreateTexture2D(&t, nullptr, &rstF);
     D3D11_DEPTH_STENCIL_DESC zs{TRUE, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_COMPARISON_GREATER, TRUE, 0xff, 0xff};  // the stencil counts what passes
     zs.FrontFace = zs.BackFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_COMPARISON_ALWAYS};
     dss.Reset();
     d->CreateDepthStencilState(&zs, &dss);
     useVs = vs.Get(), usePs = ps.Get();
     d->CreateDeferredContext(0, &other);
-    return rst && dst && dss && other && tailVs && tailPs && tailIb && uavPs && newVs && newPs;
+    return rst && dst && rstF && dstF && dss && other && tailVs && tailPs && tailIb && uavPs && newVs && newPs;
   }
   void One(const SDraw& x) {
     ID3D11ShaderResourceView* s[2] = {p[x.patch].srv.Get(), p[x.next].srv.Get()};
@@ -115,8 +122,8 @@ struct Rig : ccoretest::Scene {
     const auto obs = gbpass::g_obs3.load();
     if (observed && obs) obs(nullptr, nullptr, true);
     for (size_t i = 0; i < draws.size(); ++i) {
-      if (v == 0 && int(i) == at && inside) inside();
-      if (v < 2 || i < 2) One(draws[i]);
+      if (v == atView && int(i) == at && inside) inside();
+      if (v < 2 || i < focusDraws) One(draws[i]);
     }
     c->VSSetShader(tailVs.Get(), nullptr, 0), c->PSSetShader(tailPs.Get(), nullptr, 0), c->IASetIndexBuffer(tailIb.Get(), DXGI_FORMAT_R32_UINT, 0);
     for (int i = 0; i < 6; ++i) c->DrawIndexed(3, 0, 0);
@@ -124,14 +131,15 @@ struct Rig : ccoretest::Scene {
   }
   std::vector<uint32_t> Read2() {
     std::vector<uint32_t> o;
-    for (int v = 0; v < 2; ++v)
-      for (auto [a, s, n] : {std::tuple{rt[v].Get(), rst.Get(), w}, std::tuple{ds[v].Get(), dst.Get(), w * 2}}) {
+    for (int v = 0; v < (all ? 4 : 2); ++v)
+      for (auto [a, s, z] : {std::tuple{rt[v].Get(), v < 2 ? rst.Get() : rstF.Get(), false}, std::tuple{ds[v].Get(), v < 2 ? dst.Get() : dstF.Get(), true}}) {
+        const UINT n = (v < 2 ? w : w * 2) * (z ? 2 : 1);
         c->CopyResource(s, a);
         D3D11_MAPPED_SUBRESOURCE m{};
         if (FAILED(c->Map(s, 0, D3D11_MAP_READ, 0, &m))) return {};
         for (UINT y = 0; y < h; ++y) {
           const auto* r = reinterpret_cast<const uint32_t*>(static_cast<const char*>(m.pData) + size_t(y) * m.RowPitch);
-          for (UINT x = 0; x < n; ++x) o.push_back(n == w ? r[x] : x & 1 ? r[x] & 0xff : r[x]);
+          for (UINT x = 0; x < n; ++x) o.push_back(!z ? r[x] : x & 1 ? r[x] & 0xff : r[x]);
         }
         c->Unmap(s, 0);
       }
@@ -602,6 +610,118 @@ void Checks(Rig& r) {
   Alive();
 }
 
+// [D3D] ComputeCullFocus: the two focus views through the same lever, all four views compared.
+void Focus(Rig& r) {
+  r.focusDraws = r.draws.size(), r.all = true;
+  const std::vector<SDraw> was = r.draws;
+  uint64_t n = 0;
+  r.Frames(10), Clean();
+  size_t diff = r.Differ(&n);
+  See(!diff && n == 16 && !g_acc.lev.fWindows && !g_acc.lev.fOffered && FocusLine(g_acc, "test", 1).empty(), "ccull lever focus: the key off: the focus views are DCS's, no window on them");
+  g_focusWant = true;
+  r.Frames(10);
+  ccoretest::Rand u;
+  int bad = 0, full = 0;
+  uint64_t covered = 0;
+  Clean();
+  const int cams = 16;
+  for (int k = 0; k < cams; ++k) {
+    ccoretest::Aim(r, u, k, was);
+    r.Frames(8);
+    const LevAcc l = g_acc.lev;
+    diff = r.Differ(&n);
+    bad += diff != 0, full += n == 32 && g_acc.lev.fCut - l.fCut == 16 && g_acc.lev.fCulls - l.fCulls == 2 && g_acc.lev.culls - l.culls == 4;
+    r.all = false;
+    const size_t half = r.Frame(true, true).size();
+    r.all = true;
+    const auto p = r.Frame(true, true);
+    for (size_t i = half; i < p.size(); ++i) covered += p[i] != 0;
+  }
+  printf("     focus: %d cameras, %d differ, %d with every large draw of the four views replaced; %llu samples drawn in the focus views\n     %s\n", cams, bad, full, static_cast<unsigned long long>(covered), FocusLine(g_acc, "test", 1).c_str());
+  See(!bad && full == cams && covered > 100000 && !g_dead.load(), "ccull lever focus: on: colour, depth and stencil of all four views are the same bits, every large draw from the cull");
+  r.draws = was;
+  ccoretest::Aim(r, u, 0, was), r.Frames(10);
+
+  bad = 0;
+  uint32_t rng = 7;
+  for (int i = 0; i < 60; ++i) {
+    rng = rng * 1664525 + 1013904223;
+    g_focusWant = (rng >> 20) & 1;
+    if ((rng >> 24) & 1) r.Frames(1 + (rng >> 26) % 3);
+    bad += r.Differ() != 0;
+  }
+  See(!bad && !g_dead.load(), "ccull lever focus: the key going on and off all the time: the same bits");
+  g_focusWant = true;
+  r.Frames(70);
+
+  g_focusFloorTris = 300000;  // a view's list has 262,120
+  Clean();
+  diff = r.Differ(&n);
+  See(!diff && n == 16 && g_acc.lev.fFloor == 2 && !g_acc.lev.fCulls && g_acc.lev.culls == 2, "ccull lever focus: under its own floor: the focus views are DCS's, the periphery is culled");
+  g_focusFloorTris = 0, g_floorTris = 300000;
+  Clean();
+  diff = r.Differ(&n);
+  See(!diff && n == 16 && g_acc.lev.fCut == 16 && g_acc.lev.floor == 2 && !g_acc.lev.fFloor, "ccull lever focus: the periphery under its floor: only the focus views are culled");
+  g_floorTris = 0;
+
+  // A patch written between two draws of a focus view.
+  r.Frames(8);
+  ccoretest::SPatch& q = r.p[r.draws[5].patch];
+  std::vector<ccoretest::Vtx> moved = q.v;
+  for (auto& x : moved) x.P[1] += 40 * std::sin(x.P[0] * .05f);
+  Clean();
+  r.at = 5, r.atView = 2;
+  r.inside = [&] { Put(q.vb.Get(), moved.data(), moved.size() * 36); };
+  const auto a = r.Frame(true, true);
+  n = g_acc.lev.cut;
+  Put(q.vb.Get(), q.v.data(), q.v.size() * 36);
+  const auto b = r.Frame(false, true);
+  r.inside = nullptr;
+  See(!ccoretest::Diff(a, b) && n >= 24 && n < 32 && g_acc.lev.writes && !g_dead.load(), "ccull lever focus: a buffer written inside a focus view: the draws behind it are right");
+  Put(q.vb.Get(), q.v.data(), q.v.size() * 36);
+  for (Boxed& x : g_box) x.rewrites = 0;
+  r.Frames(10);
+
+  Clean();
+  g_checkEvery = 1;
+  bad = 0;
+  for (int i = 0; i < 60; ++i) r.Frames(4), bad += r.Differ() != 0;
+  g_checkEvery = 0;
+  See(!bad && g_acc.lev.checks >= 12 && g_acc.lev.controls >= 4 && !g_acc.lev.controlBad && !g_acc.lev.unable && !g_dead.load(), "ccull lever focus: the live check over targets of both sizes: no difference");
+  r.Frames(8);
+
+  // A list in parts, four views.
+  Stop();
+  const std::string why = Install(r.d.Get(), false);
+  Check(why.empty() && !StartLever(11ull << 20), "ccull lever focus: a small memory is made");
+  r.Frames(12), Clean();
+  diff = r.Differ(&n);
+  See(!diff && n == 32 && g_acc.lev.batches == 4 && !g_acc.lev.noRoom, "ccull lever focus: a memory too small for a view: in parts, the same bits, no draw lost");
+  Stop(), Start(r);
+  r.Frames(10);
+
+  // A fault in the middle of a focus view.
+  r.at = 3, r.atView = 2, r.inside = [] { g_tripAt = 1; };
+  Clean();
+  const auto f = r.Frame(true, true);
+  n = g_acc.lev.cut;
+  r.inside = nullptr, g_tripAt = 0;
+  See(!ccoretest::Diff(f, r.Frame(false, true)) && n >= 19 && n <= 20 && g_dead.load() && strstr(g_deadWhy, "fault"), "ccull lever focus: a fault inside a focus view: DCS's picture, KILLED for every view");
+  Alive();
+
+  // The stop, with focus windows in use, and the worker's keys.
+  r.Frames(10);
+  bool gone = false;
+  for (int i = 0; i < 5 && !(gone = PauseLever()); ++i) r.Frame();
+  Clean();
+  diff = r.Differ(&n);
+  See(gone && !diff && !n && !g_acc.lev.fWindows && g_views == 2, "ccull lever focus: the lever's memory given back: no window on the focus views either");
+  Check(!StartLever(48ull << 20), "ccull lever focus: memory again");
+  g_focusWant = false;
+  r.atView = 0, r.at = -1, r.focusDraws = 2, r.all = false, r.draws = was;
+  r.Frames(10);
+}
+
 void Life(Rig& r) {
   uint64_t n = 0;
   r.Frames(10);
@@ -727,6 +847,23 @@ void Worker(Rig& r) {
   back = back && ticks(4000);
   r.Frames(8);
   Check(back && !r.Differ(&n) && n == 16, "ccull lever worker: memory again: it stands aside under the default floor, and culls without one");
+  {  // the focus views' key, its floor and its own rest
+    r.focusDraws = r.draws.size(), r.all = true;
+    g_cfg.computeCullFocus = 1, g_cfg.computeCullFocusFloor = 0;
+    ticks(4000), r.Frames(8);
+    const bool four = !r.Differ(&n) && n == 32;
+    const int logSec = g_cfg.computeCullLogSec;
+    g_cfg.computeCullFocusFloor = 2000, g_cfg.computeCullLogSec = 0, g_cfg.computeCull = s.cullMode = 2, s.cullGate.on = true;
+    ticks(4000), r.Frames(8), ticks(4000), ticks(4000);
+    const bool rests = s.cullFocusRest > GetTickCount64() && s.cullLever && !g_focusWant.load();
+    r.Frames(8), Clean();
+    const bool two = !r.Differ(&n) && n == 16 && !g_acc.lev.fWindows;
+    g_cfg.computeCullLogSec = logSec, g_cfg.computeCullFocus = 0;
+    ticks(4000);
+    Check(four && rests && two && !s.cullFocusRest && !g_focusWant.load(), "ccull lever worker: ComputeCullFocus: four views; all under their floor: only the focus views rest; the key off: done");
+    r.focusDraws = 2, r.all = false, g_cfg.computeCull = s.cullMode = 3;
+    r.Frames(8);
+  }
   const auto tick = [&](uint64_t mb) { freeMb = mb, diagw::CullTick(true), r.Frame(); };
   tick(1400), tick(1800), tick(1800);
   Check(!g_core.load() && s.cullLow && !s.cullLever, "ccull lever worker: a dip of one second: the pause it began is finished");
@@ -776,6 +913,7 @@ void Run() {
     Rereads(r);
     Refusals(r);
     Checks(r);
+    Focus(r);
     Life(r);
     r.draws = was;
     ccoretest::Aim(r, u, 0, was);
