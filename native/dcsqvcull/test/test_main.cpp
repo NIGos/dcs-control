@@ -702,6 +702,7 @@ struct NgBuildPin {
 #include "clip_tiles_test.h"  // E1: memory only for written tiles of a ground array (WARP; the lever is not wired)
 #include "gap_test.h"  // GPU map (G1): gap_ablate.h / gap_run.h (specs, schedule, blocks, W2, WARP hook path); QV_GAP_W2_PERF=1: the W2 GPU bench
 #include "audio_test.h"       // binaural audio module (fake ed_sound image, real ed_sound checks, ownership, null test)
+#include "all_levers_test.h"  // after every fixture it uses
 
 // R60: QV_TEST_LOAD=<n> (off by default): n busy threads of normal priority inside this process for the whole run.
 // An in-process stand-in for a machine loaded by another program (as DCS loading a mission); never an external load
@@ -1039,6 +1040,12 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_VERT_ONLY")) {  // [Diag] VertItems
     verttest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_ALL080_ONLY")) {  // every lever of a new 0.8 user at once (WARP; QV_ALL080_SEED, QV_ALL080_FRAMES)
+    subvar::NoWrap noWrap;
+    alltest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -3013,6 +3020,10 @@ int main(int argc, char** argv) {
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("tculltest")) tculltest::Run(), tculltest::RunLever();   // [D3D] TreeCull: the distant trees' compute cull, observer and lever
+  if (QvGroup("alltest")) {
+    subvar::NoWrap noWrap;  // as cculltest
+    alltest::Run();         // every lever of a new 0.8 user at once: random scenes, random events, against DCS's plain drawing
+  }
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)

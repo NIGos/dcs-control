@@ -27,7 +27,7 @@ namespace tcull {
 // Pure
 // ---------------------------------------------------------------------------
 // By the second: GPU minus render thread, ms a frame. On at 0.5 + gain + price, off under 0.25. The lever itself takes gain + price
-// (0.35 at most) off that gap, so it never turns itself off.
+// (0.35 at most) off that gap, so it never turns itself off. Two levers have one each ([D3D] ComputeCull): Settle.
 struct Gate {
   static constexpr double kOn = 0.5 + 0.30 + 0.05, kOff = 0.25;
   static constexpr int kWindow = 5, kDwell = 10;
@@ -52,6 +52,9 @@ struct Gate {
     on = want, since = 0, n = 0;
     return true;
   }
+  // Another lever that takes its gain off the same gap has just switched: what was read so far is of before. Without this both opened in the
+  // same second, together closed the gap, shut, and so on for as long as the load stayed.
+  void Settle() { since = 0, n = 0; }
 };
 
 // The tree vertex shaders that are culled, by the hash of their code: those of speedtree5.1.fx (DCS 2.9.33; the same five in 2.9.34's shipped map caches of 2026-12-17) with which the culled

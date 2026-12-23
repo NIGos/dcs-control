@@ -595,7 +595,7 @@ inline uint32_t MaskTag(uint32_t texel) { return texel & 0xffff; }  // M draws (
 bool Setup() {
   Rig& r = g_rig;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-  if ((getenv("QV_W1_WARP") ||  // no hardware device: beside a user of the GPU
+  if (!r.dev && (getenv("QV_W1_WARP") ||  // no hardware device: beside a user of the GPU
        FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr,
                                 &r.ctx))) &&
       FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr,
