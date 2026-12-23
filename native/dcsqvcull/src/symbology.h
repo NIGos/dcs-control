@@ -48,6 +48,11 @@
 // OverlayHDRPass (or at the OverlayLDRPass when it had none); the helmet's extent is learnt by the same scans. COLLIMATOR
 // and COMMON records of that pass stay in the image. The contract's emission_flags::ldr_overlay stays unset (readers do
 // not need it: E and the class mean the same). E.a is 0 there, and counted as no coverage alpha.
+// Scene overlays (GitHub #79): a HELMET indicator need not be symbols. The tinted visor of the F-4E, F-14, OH-58D, JF-17,
+// F-15E and M-2000C, the helmet glass of the C-101, Mirage F1 and F-104 and the SA342's sunglasses are full-view quads of
+// that type. Their E is the scene's own light times -(1 - k): taken out and put back head-locked it leaves a ghost of the
+// scene in the generated frames, up to the window's edge. Such an element belongs to the scene and stays in the image
+// (SceneVeil below): found by what it does to the picture, never by the aircraft.
 // Included from cockpit_mask.h inside namespace fixdepth::cmask (after cockpit_overlay.h: covl::RunOv).
 #pragma once
 #include "cost_timing.h"  // [Log] CostTiming
@@ -63,6 +68,10 @@ constexpr uint32_t kMaxWide = 4096;    // the widest whole-view window (the atla
 constexpr bool ViewFits(uint32_t w, uint32_t h) { return w && h && w <= kScanTiles * kTile && h <= kScanTiles * kTile; }
 constexpr int kStatU = 32;             // statistics words per view
 constexpr int kRing = 4;               // statistics / timing frames in flight
+constexpr int kVeilSlots = 8;          // elements judged in one frame
+constexpr int kVeilU = 2;              // statistics words per slot: tinted tiles, their columns (a bit each)
+constexpr int kStatVeil = kViews * kStatU;                    // the slots' first word, after the views'
+constexpr int kStatAll = kStatVeil + kVeilSlots * kVeilU;
 // Tests only (never set by the module): the poll below waits for each older frame's statistics copy instead of
 // skipping one not ready, so the learning sees every frame one frame late whatever the GPU's pace (WARP under CPU load
 // lagged several frames and the pipeline tests' "learnt after N frames" checks failed, GitHub #31).
@@ -1425,19 +1434,105 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 )";
 // cs[0..3]: accumulation type 1 first run, type 1, type 2 first run, type 2; cs[4] scan start; cs[5 / 6] scan end
 // of a type 1 / 2 run; cs[7] E from DCS's bytes after the tone-map draw (t0 = its target).
-constexpr int kCsN = 12;  // 8/9: sampled class 1/2 counts; 10/11: a late helmet's run, first of the view without E / later
+constexpr int kCsN = 15;  // 8/9: sampled class 1/2 counts; 10/11: a late helmet's run, first of the view without E / later;
+                          // 12..14: kVeilHlsl's modes 0..2
+// Scene overlays: MODE 0 keeps kGrid x kGrid tiles of 8 x 8 texels, spread evenly over the view, before an element is
+// drawn; MODE 1 counts, after it, the tiles it tinted: (almost) every texel changed, and one k and one colour explain the
+// change, after = k * before + b, with k clearly below 1 and above 0. Lines and characters change a part of a tile, light
+// added to the scene has k = 1, an opaque picture k = 0 or no common k. MODE 2: a tint drawn over symbols already in acc
+// dims them by the same k.
+const char kVeilHlsl[] = R"(
+cbuffer V : register(b0) { uint4 box; uint4 slot; uint4 winBox; };
+Texture2D<float4> hdr : register(t0);
+Texture2D<float4> pre : register(t1);
+#if MODE == 0
+RWTexture2D<float4> keep : register(u0);
+#elif MODE == 1
+RWBuffer<uint> st : register(u1);
+#else
+RWTexture2D<float4> acc : register(u0);
+#endif
+#if MODE != 2
+uint2 Src(uint2 g, uint2 t) {  // the view texel of tile g's texel t
+  uint2 room = uint2(max(box.z, 8u), max(box.w, 8u)) - 8u;
+  return box.xy + min(g * room / 31u + t, box.zw - 1u);
+}
+#endif
+#if MODE != 0
+groupshared float4 a4[64], b4[64];
+// after = k * before + b over the group's texels. ok: k is known from the scene's own contrast, else the plain ratio.
+float Fit(uint n, out float err, out bool sure) {
+  float3 ma = 0, mb = 0;
+  uint i;
+  for (i = 0; i < 64; ++i) ma += a4[i].rgb * a4[i].w, mb += b4[i].rgb * a4[i].w;
+  ma /= max(n, 1u), mb /= max(n, 1u);
+  float va = 0, cab = 0, vb = 0, ea = 0;
+  for (i = 0; i < 64; ++i) {
+    float3 x = (a4[i].rgb - ma) * a4[i].w, y = (b4[i].rgb - mb) * a4[i].w;
+    va += dot(x, x), cab += dot(x, y), vb += dot(y, y), ea += dot(a4[i].rgb, a4[i].rgb) * a4[i].w;
+  }
+  sure = va > 1e-4 * ea;
+  float k = sure ? cab / va : dot(mb, float3(1, 1, 1)) / max(dot(ma, float3(1, 1, 1)), 1e-6);
+  float r = sure ? max(vb - k * cab, 0) : vb;
+  err = r / max(k * k * ea, 1e-12);
+  return k;
+}
+#endif
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
+#if MODE == 0
+  keep[id.xy] = hdr.Load(int3(Src(grp.xy, id.xy & 7u), 0));
+#elif MODE == 1
+  float4 a = pre.Load(int3(id.xy, 0)), b = hdr.Load(int3(Src(grp.xy, id.xy & 7u), 0));
+  // w: the texel tells something (a black one stays black under a dark glass)
+  bool lit = dot(a.rgb, float3(1, 1, 1)) > 1e-4;
+  a4[gi] = float4(a.rgb, lit ? 1 : 0);
+  b4[gi] = float4(b.rgb, any(asuint(a.rgb) != asuint(b.rgb)) ? 1 : 0);
+  GroupMemoryBarrierWithGroupSync();
+  if (gi == 0) {
+    uint n = 0, ch = 0;
+    for (uint i = 0; i < 64; ++i) n += a4[i].w > 0, ch += a4[i].w > 0 && b4[i].w > 0;
+    if (n >= 32 && ch * 16 >= n * 15) {
+      float err;
+      bool sure;
+      float k = Fit(n, err, sure);
+      if (k > 0.02 && k < 0.985 && err < 4e-4) {
+        InterlockedAdd(st[slot.x], 1u);
+        InterlockedOr(st[slot.x + 1], 1u << grp.x);
+      }
+    }
+  }
+#else
+  bool in_ = id.x < winBox.z && id.y < winBox.w;
+  float4 a = in_ ? pre.Load(int3(id.xy, 0)) : 0, b = in_ ? hdr.Load(int3(winBox.xy + id.xy, 0)) : 0;
+  a4[gi] = float4(a.rgb, in_ ? 1 : 0);
+  b4[gi] = float4(b.rgb, 0);
+  GroupMemoryBarrierWithGroupSync();
+  if (in_) {
+    uint n = 0;
+    for (uint i = 0; i < 64; ++i) n += a4[i].w > 0;
+    float err;
+    bool sure;
+    float k = saturate(Fit(n, err, sure));
+    float4 v = acc[id.xy];
+    if (any(v.rgb != 0)) acc[id.xy] = float4(v.rgb * k, v.a);
+  }
+#endif
+}
+)";
 std::vector<uint8_t> g_blob[kCsN];
 
 bool CompileRange(pD3DCompile compile, std::string& err, int begin, int end) {
-  const char* mode[kCsN] = {"0", "0", "0", "0", "1", "2", "2", "3", "4", "4", "5", "5"};
-  const char* type[kCsN] = {"1", "1", "2", "2", "1", "1", "2", "1", "1", "2", "2", "2"};
-  const char* init[kCsN] = {"1", "0", "1", "0", "0", "0", "0", "0", "0", "0", "1", "0"};
+  const char* mode[kCsN] = {"0", "0", "0", "0", "1", "2", "2", "3", "4", "4", "5", "5", "0", "1", "2"};
+  const char* type[kCsN] = {"1", "1", "2", "2", "1", "1", "2", "1", "1", "2", "2", "2", "0", "0", "0"};
+  const char* init[kCsN] = {"1", "0", "1", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0", "0", "0"};
   for (int i = begin; i < end; ++i) {
     const D3D_SHADER_MACRO defs[] = {{"MODE", mode[i]}, {"TYPE", type[i]}, {"INIT", init[i]}, {nullptr, nullptr}};
     ID3DBlob* code = nullptr;
     ID3DBlob* e = nullptr;
-    const HRESULT hr = compile(kCsHlsl, sizeof(kCsHlsl) - 1, "symbology", defs, nullptr, "main", "cs_5_0",
-                               D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &e);
+    const bool veil = i >= 12;
+    const HRESULT hr = compile(veil ? kVeilHlsl : kCsHlsl, veil ? sizeof(kVeilHlsl) - 1 : sizeof(kCsHlsl) - 1, "symbology",
+                               defs, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &e);
     if (FAILED(hr) || !code) {
       err = e ? std::string(static_cast<const char*>(e->GetBufferPointer()), e->GetBufferSize())
               : std::string("D3DCompile failed (symbology)");
@@ -1476,6 +1571,10 @@ bool PrepareSamples() {
 // ---------------------------------------------------------------------------
 constexpr UINT kCbBytes = 128;  // the compute constants P (8 x 16 bytes; R97: + the FOV and the rotation)
 struct Base {
+  ID3D11Texture2D* veil = nullptr;  // scene overlays: the sampled tiles before an element (kVeilHlsl)
+  ID3D11ShaderResourceView* veilSrv = nullptr;
+  ID3D11UnorderedAccessView* veilUav = nullptr;
+  ID3D11Buffer* veilCb = nullptr;
   ID3D11Texture2D* diag = nullptr;
   ID3D11ShaderResourceView* diagSrv = nullptr;
   uint32_t diagW = 0, diagH = 0;
@@ -1513,6 +1612,10 @@ void MakeQueriesB(ID3D11Device* dev) {
   }
 }
 void ReleaseBase() {
+  RelP(g_b.veilSrv);
+  RelP(g_b.veilUav);
+  RelP(g_b.veil);
+  RelP(g_b.veilCb);
   RelP(g_b.diagSrv);
   RelP(g_b.diag);
   for (auto*& c : g_b.cs) RelP(c);
@@ -1539,14 +1642,24 @@ bool MakeBase(ID3D11Device* dev) {
   for (int v = 0; v < kViews; ++v)
     if (FAILED(dev->CreateBuffer(&bd, nullptr, &g_b.cb[v])) || FAILED(dev->CreateBuffer(&pd, nullptr, &g_b.psCb[v])))
       return false;
+  D3D11_TEXTURE2D_DESC vt{};
+  vt.Width = vt.Height = 256;
+  vt.MipLevels = vt.ArraySize = vt.SampleDesc.Count = 1;
+  vt.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  vt.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  D3D11_BUFFER_DESC vc = bd;
+  vc.ByteWidth = 48;
+  if (FAILED(dev->CreateTexture2D(&vt, nullptr, &g_b.veil)) || FAILED(dev->CreateShaderResourceView(g_b.veil, nullptr, &g_b.veilSrv)) ||
+      FAILED(dev->CreateUnorderedAccessView(g_b.veil, nullptr, &g_b.veilUav)) || FAILED(dev->CreateBuffer(&vc, nullptr, &g_b.veilCb)))
+    return false;
   D3D11_BUFFER_DESC sd{};
-  sd.ByteWidth = kViews * kStatU * 4;
+  sd.ByteWidth = kStatAll * 4;
   sd.Usage = D3D11_USAGE_DEFAULT;
   sd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
   D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
   ud.Format = DXGI_FORMAT_R32_UINT;
   ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-  ud.Buffer.NumElements = kViews * kStatU;
+  ud.Buffer.NumElements = kStatAll;
   if (FAILED(dev->CreateBuffer(&sd, nullptr, &g_b.stat)) || FAILED(dev->CreateUnorderedAccessView(g_b.stat, &ud, &g_b.statUav)))
     return false;
   D3D11_BUFFER_DESC rd = sd;
@@ -1643,7 +1756,68 @@ struct FrameView {
   bool empty = false;      // nothing to take out, published all the same (PadSiblings)
   bool lateOnly = false;   // the view had no OverlayHDRPass: its record began at the OverlayLDRPass
   int toneOp = -1;         // R97: the timestamp pair of the tone-map draw with the second evaluation
+  bool probe = false;      // scene overlays: the view's helmet runs are judged this frame
+  bool dim = false;        // a tint over symbols already accumulated is open (type kVeil)
+  int slot = -1;           // the open run's statistics slot
+  uint64_t next = 0;       // the record's element while searching
+  uint64_t elem = 0;       // the open helmet run's element (told apart only while searching)
 };
+// The elements that tint the scene (render thread). A helmet run that tints a quarter of a periphery view or more, over
+// three quarters of its width, starts the search: for a few frames nothing is published and each element is judged by
+// itself. What is found stays out of the symbology while DCS draws it; the rest is taken as ever. Judged on every 8th
+// frame and with the scans, in the periphery views (a helmet display's own picture, about 40 x 30 degrees, can fill a
+// focus view, never a periphery one). No work per record while nothing is known but one comparison.
+constexpr int kVeil = 3;                     // Record's type of such an element: in the image, no symbols
+constexpr uint64_t kVeilEvery = 8;           // frames between two probes of the helmet runs
+constexpr uint64_t kVeilForget = 600;        // frames without the element's records before it is judged afresh
+constexpr uint64_t kVeilSearchMax = 60;      // frames a search may last
+struct SceneVeil {
+  uint64_t key[kVeilSlots] = {}, seen[kVeilSlots] = {};
+  int n = 0;
+  bool search = false;
+  uint64_t since = 0, notBefore = 0;
+  uint64_t clean[256] = {};                  // the search's elements judged as symbols
+  int nClean = 0, found = 0;
+  unsigned done = 0;                         // the periphery views whose elements are all judged (bits 0 / 1)
+  bool more = false;                         // this frame: an element without a slot
+  uint64_t slotKey[kVeilSlots] = {};         // this frame's slots
+  int nSlot = 0;
+  bool Known(uint64_t k, uint64_t frame) {
+    for (int i = 0; i < n; ++i)
+      if (key[i] == k) return seen[i] = frame, true;
+    return false;
+  }
+  bool Clean(uint64_t k) const {
+    for (int i = 0; i < nClean; ++i)
+      if (clean[i] == k) return true;
+    return false;
+  }
+  void Add(uint64_t k, uint64_t frame) {
+    if (Known(k, frame)) return;
+    int at = n;
+    if (n < kVeilSlots) ++n;
+    else for (int i = at = 0; i < kVeilSlots; ++i) if (seen[i] < seen[at]) at = i;
+    key[at] = k, seen[at] = frame;
+    ++found;
+  }
+  void Expire(uint64_t frame) {
+    for (int i = 0; i < n;)
+      if (frame - seen[i] > kVeilForget) --n, key[i] = key[n], seen[i] = seen[n];
+      else ++i;
+  }
+};
+SceneVeil g_veil;
+bool g_testNoVeil = false;  // tests: as before GitHub #79
+std::atomic<uint64_t> g_veilFound{0}, g_veilSearches{0}, g_veilRuns{0}, g_veilDims{0};
+inline uint64_t VeilKey() { return ckipd::ocpu::ElemBase(ckipd::ocpu::g_symObj[0], ckipd::ocpu::g_symObj[1], 2, 0); }
+// The verdict on a slot's words: `tiles` of 1024 tinted, and the columns they span of 32.
+inline bool VeilTinted(uint32_t tiles, uint32_t cols, uint32_t least) {
+  if (tiles < least || !cols) return false;
+  int lo = 0, hi = 31;
+  while (!(cols >> lo & 1)) ++lo;
+  while (!(cols >> hi & 1)) --hi;
+  return hi - lo + 1 >= 24;
+}
 FrameView g_fv[kViews];
 uint64_t g_frameN = 0;     // frames begun with the symbology (render thread)
 int64_t g_lastDt = 0;      // the last committed paired displayTime
@@ -1672,6 +1846,11 @@ struct RingMeta {
   uint8_t cat[kTsOps] = {};
   bool armed[kViews] = {}, seen[kViews] = {};
   StatMeta sm[kViews];
+  // Scene overlays: the slots' elements (searching: -1 view-wide probes in slots 0 / 1 otherwise)
+  int veilView = -1, veilN = 0;
+  unsigned veilProbe = 0;
+  bool veilMore = false;
+  uint64_t veilKey[kVeilSlots] = {};
 };
 RingMeta g_ring[kRing];
 int g_ringCur = 0;          // this frame's ring entry
@@ -1802,6 +1981,7 @@ void ReleaseTargets() {
 // Everything learnt dropped (a mission event, the install). R97: the alpha flag's latch stays (it lasts the
 // generation); its qualifying run restarts.
 void ResetLearn() {
+  g_veil = SceneVeil{};
   g_helmetViews.store(0);
   g_learnResets.fetch_add(1, std::memory_order_release);
   RelP(g_b.diagSrv);
@@ -1856,6 +2036,9 @@ void FrameBegin() {
   g_lateView = -1;
   ckipd::ocpu::g_symViews = 0;
   if (g_f.sym) ++g_frameN;
+  if (g_veil.n) g_veil.Expire(g_frameN);
+  g_veil.more = false;
+  g_veil.nSlot = 0;
   g_timed = qvcost::On() && g_frameN % kTimeEvery == 0;  // [Log] CostTiming: GPU stamps (cost line only)
 }
 
@@ -2058,6 +2241,9 @@ void PassBegin(int v, bool late = false) {
     L.lastScan = g_frameN;
     g_scans++;
   }
+  // Scene overlays: with every scan and every 8th frame; one periphery view per frame while searching.
+  fv.probe = v < 2 && !g_testNoVeil && (g_veil.search ? (g_frameN & 1) == static_cast<uint64_t>(v)
+                                     : fv.scan || (g_frameN + static_cast<uint64_t>(v) * 4) % kVeilEvery == 0);
   double head[3], centre[3];
   const bool headOk = FrameHeadDir(head);  // R2 #3: the cut window's centre
   // REVIEW_R3 #1: a focus view with eye tracking centres it on the gaze (the periphery stays on the head)
@@ -2067,6 +2253,7 @@ void PassBegin(int v, bool late = false) {
   WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, g_r.sCap[g_two || v >= 2], g_frameN, ctr);
   const bool whole = (g_frameFlags & kWhole) && WholeView(g_frameFlags, g_helmetViews.load(), v, L, pk.cap[v]);
   if (whole) w = {true, false, 0, 0, L.bw, L.bh};
+  if (g_veil.search) w = WinOut{};  // (nothing is published until the overlay is known)
   if ((g_frameN + static_cast<uint64_t>(v)) % 64 == 0) {  // the centre for the log, sampled (a projection per view)
     int cx = -1, cy = -1;
     bool onAxis = false;
@@ -2092,7 +2279,7 @@ void PassBegin(int v, bool late = false) {
     if (L.recent) g_recentViews++;
   }
   fv.obsWinL = L.obsWinL, fv.obsViewL = L.obsViewL, fv.obsWinR = L.obsWinR, fv.obsViewR = L.obsViewR;  // R101
-  fv.armed = fv.win || fv.scan;
+  fv.armed = fv.win || fv.scan || (g_veil.search && fv.probe);
   if (!fv.armed) return;
   if (g_frameFlags & kDiag) SampleStrip(fv, g_frameN, v, L.bh);
   WriteConstants(v, fv, L, pk);
@@ -2252,6 +2439,62 @@ void RunSym(ID3D11ComputeShader* cs, ID3D11Buffer* cb, ID3D11ShaderResourceView*
 // R97: a helmet (type 2) run is accumulated only outside the HUD-only fallback; its scan runs either way (the helmet's
 // extent is learnt from the scans while it is left out).
 // #64 R2 #4: a HUD (type 1) run likewise only outside the helmet-first fallback.
+// Scene overlays: the view's box and the slot (or the window) for one dispatch of kVeilHlsl.
+void VeilCb(const Learn& L, const FrameView& fv, int slot) {
+  const uint32_t c[12] = {L.bx, L.by, L.bw, L.bh, static_cast<uint32_t>(kStatVeil + slot * kVeilU), 0, 0, 0,
+                          L.bx + fv.wx, L.by + fv.wy, fv.ww, fv.wh};
+  g_s.ctx->UpdateSubresource(g_b.veilCb, 0, nullptr, c, 0, 0);
+}
+void VeilStart(int v) {
+  FrameView& fv = g_fv[v];
+  fv.slot = -1;
+  if (!fv.probe) return;
+  if (g_veil.search) {
+    if (g_veil.Clean(fv.elem)) return;
+    for (int i = 0; i < g_veil.nSlot; ++i)
+      if (g_veil.slotKey[i] == fv.elem) return;  // (drawn twice: judged by its first run)
+    if (g_veil.nSlot >= kVeilSlots) {
+      g_veil.more = true;
+      return;
+    }
+    fv.slot = g_veil.nSlot;
+    g_veil.slotKey[g_veil.nSlot++] = fv.elem;
+  } else {
+    fv.slot = v;
+  }
+  int op;
+  TsBegin(op, kGScan);
+  VeilCb(g_l[v], fv, fv.slot);
+  RunSym(g_b.cs[12], g_b.veilCb, g_l[v].srv, nullptr, g_b.veilUav, nullptr, nullptr, 32, 32, true);
+  TsEnd(op);
+}
+void VeilEnd(int v) {
+  FrameView& fv = g_fv[v];
+  if (fv.slot < 0) return;
+  int op;
+  TsBegin(op, kGScan);
+  RunSym(g_b.cs[13], g_b.veilCb, g_l[v].srv, g_b.veilSrv, nullptr, g_b.statUav, nullptr, 32, 32, true);
+  TsEnd(op);
+  fv.slot = -1;
+}
+// A tint over symbols the view has already accumulated: they are in the image dimmed by it.
+void DimStart(int v) {
+  FrameView& fv = g_fv[v];
+  const Learn& L = g_l[v];
+  g_veilRuns++;
+  fv.dim = fv.win && fv.accInit;
+  if (!fv.dim) return;
+  const D3D11_BOX b{L.bx + fv.wx, L.by + fv.wy, 0, L.bx + fv.wx + fv.ww, L.by + fv.wy + fv.wh, 1};
+  g_s.ctx->CopySubresourceRegion(g_r.sPre, 0, 0, 0, 0, L.tex, L.sub, &b);
+}
+void DimEnd(int v) {
+  FrameView& fv = g_fv[v];
+  if (!fv.dim) return;
+  fv.dim = false;
+  g_veilDims++;
+  VeilCb(g_l[v], fv, 0);
+  RunSym(g_b.cs[14], g_b.veilCb, g_l[v].srv, g_r.sPreSrv, g_r.sAccUav, nullptr, nullptr, (fv.ww + 7) / 8, (fv.wh + 7) / 8, true);
+}
 inline bool AccRun(const FrameView& fv, int t) { return fv.win && (t == 1 ? !fv.helFirst : !fv.hudOnly); }
 // Staggered diagnostic strips only. Grow only, never wait on a
 // readback. The four unused words of the existing stats ring carry counts.
@@ -2279,6 +2522,7 @@ bool DiagSnapshot(const Learn& l, const FrameView& f) {
   return true;
 }
 void RunStart(int v, int t) {
+  if (t == kVeil) return DimStart(v);
   FrameView& fv = g_fv[v];
   const Learn& L = g_l[v];
   ID3D11DeviceContext* c = g_s.ctx;
@@ -2296,11 +2540,14 @@ void RunStart(int v, int t) {
     RunSym(g_b.cs[4], g_b.cb[v], L.srv, nullptr, g_r.sSigUav, g_b.statUav, nullptr, (tx + 7) / 8, (ty + 7) / 8, true);
     TsEnd(op);
   }
+  if (t == 2) VeilStart(v);
 }
 void RunEnd(int v, int t) {
+  if (t == kVeil) return DimEnd(v);
   FrameView& fv = g_fv[v];
   const Learn& L = g_l[v];
   int op;
+  if (t == 2) VeilEnd(v);
   if (AccRun(fv, t)) {
     TsBegin(op, kGAcc);
     RunSym(g_b.cs[(t == 2 ? 2 : 0) + (fv.accInit ? 1 : 0)], g_b.cb[v], L.srv, g_r.sPreSrv, g_r.sAccUav, g_b.statUav,
@@ -2435,7 +2682,7 @@ void RunEndLate(int v) {
 // A record of the view's OverlayLDRPass: helmet runs only.
 void RecordLate(int v, int c9) {
   FrameView& fv = g_fv[v];
-  const int t = c9 == 2 ? 2 : 0;
+  const int t = c9 == 2 && !(g_veil.n && g_veil.Known(VeilKey(), g_frameN)) ? 2 : 0;
   if (t == fv.cur || fv.lateBad || !Ready()) return;
   CpuScope cpu(kCRec);
   if (t) {
@@ -2469,14 +2716,21 @@ void Record(int v, int c9) {
   if (v == g_lateView) return RecordLate(v, c9);
   FrameView& fv = g_fv[v];
   // #64: with SymbologyHelmetOnly a COLLIMATOR record counts as COMMON (left in the image: no run, no scan, no field)
-  const int t = c9 == 2 ? 2 : (c9 == 1 && !g_symHelmetOnly.load(std::memory_order_relaxed)) ? 1 : 0;
-  if (!fv.armed || (fv.tgtChecked && (fv.tgtBad || t == fv.cur))) return;  // most records: the same run (no QPC)
+  int t = c9 == 2 ? 2 : (c9 == 1 && !g_symHelmetOnly.load(std::memory_order_relaxed)) ? 1 : 0;
+  bool next = false;  // another element of the same type while searching: a run of its own
+  if (t == 2 && (g_veil.n || g_veil.search)) {
+    const uint64_t k = VeilKey();
+    if (g_veil.n && g_veil.Known(k, g_frameN)) t = kVeil;
+    else if (g_veil.search && fv.probe) next = fv.cur == 2 && k != fv.elem, fv.next = k;
+  }
+  if (!fv.armed || (fv.tgtChecked && (fv.tgtBad || (t == fv.cur && !next)))) return;  // most records: the same run (no QPC)
   if (!Ready()) return;
   CpuScope cpu(kCRec);
   if (!fv.tgtChecked) CheckTarget(v);
   if (fv.tgtBad) return;
-  if (t == fv.cur) return;
+  if (t == fv.cur && !next) return;
   if (fv.cur) RunEnd(v, fv.cur);
+  fv.elem = fv.next;
   if (t) RunStart(v, t);
   fv.cur = t;
 }
@@ -2628,6 +2882,46 @@ void ToneDone(int v, bool written) {
   g_finalized++;
 }
 
+// The search's end: what the helmet's runs taught with the overlay among them is dropped, and scanned again without it.
+void VeilFinish() {
+  SceneVeil& s = g_veil;
+  s.search = false;
+  s.notBefore = s.found ? 0 : g_frameN + kVeilForget;
+  if (s.found) {
+    g_helmetViews.store(0);
+    for (Learn& l : g_l) {
+      ForgetHelmet(l);
+      l.hold = Hold{};
+      l.extra = 0, l.emptyScans = 0;
+      l.scanReq = true;
+    }
+    ++g_learnEpoch;  // (the frames in flight still hold it)
+  }
+  if (g_veilFound.fetch_add(s.found) < 32)
+    Log("symbology: a helmet indicator tints the view: %d element(s) left in the image, %d taken as symbols (GitHub #79)",
+        s.found, s.nClean);
+}
+// The slots of a read-back frame (before its boxes are learnt).
+void ProcessVeil(const RingMeta& m, const uint32_t* w) {
+  SceneVeil& s = g_veil;
+  if (m.veilView < 0) {  // the helmet runs as a whole
+    for (int v = 0; v < 2 && !s.search; ++v)
+      if ((m.veilProbe >> v & 1) && m.frame >= s.notBefore && VeilTinted(w[v * kVeilU], w[v * kVeilU + 1], 256)) {
+        s.search = true;
+        s.since = g_frameN;
+        s.nClean = s.found = 0;
+        s.done = 0;
+        g_veilSearches++;
+      }
+    return;
+  }
+  if (!s.search || m.frame <= s.since) return;
+  for (int i = 0; i < m.veilN; ++i) {
+    if (VeilTinted(w[i * kVeilU], w[i * kVeilU + 1], 100)) s.Add(m.veilKey[i], g_frameN);
+    else if (s.nClean < 256 && !s.Clean(m.veilKey[i])) s.clean[s.nClean++] = m.veilKey[i];
+  }
+  if (!m.veilMore) s.done |= 1u << m.veilView;
+}
 // ---- Learning from a read-back frame ----
 void ProcessStats(const RingMeta& m, const uint32_t* w) {
   g_readbacks++;
@@ -2635,6 +2929,7 @@ void ProcessStats(const RingMeta& m, const uint32_t* w) {
     g_staleReadbacks++;
     return;
   }
+  ProcessVeil(m, w + kStatVeil);
   bool seen[kViews] = {}, win[kViews] = {}, same[kViews] = {};
   int verdict[kViews] = {};
   for (int v = 0; v < kViews; ++v) {
@@ -2655,6 +2950,10 @@ void ProcessStats(const RingMeta& m, const uint32_t* w) {
       const auto* d = w + v * kStatU + 28;
       Log("helmet sample frame=%llu view=%d flags=%u cut=%u class1=%u outside1=%u class2=%u outside2=%u strip=%u",
           static_cast<unsigned long long>(sm.frame), v, sm.diag, unsigned(sm.clip), d[0], d[1], d[2], d[3], sm.strip);
+    }
+    if (g_veil.search) {  // (the overlay is in this frame's helmet boxes: nothing of it is learnt)
+      win[v] = false;
+      continue;
     }
     verdict[v] = LearnStats(L, sm, w + v * kStatU, n);
     // A type-2 record can be empty, even with no visible helmet display.
@@ -2694,6 +2993,11 @@ void FrameEnd(bool committed) {
       m.ops = g_tsOps;
       m.frame = g_frameN;
       m.epoch = g_learnEpoch;
+      m.veilView = g_veil.search ? static_cast<int>(g_frameN & 1) : -1;
+      m.veilN = g_veil.nSlot;
+      m.veilMore = g_veil.more;
+      memcpy(m.veilKey, g_veil.slotKey, sizeof(m.veilKey));
+      for (int v = 0; v < 2; ++v) m.veilProbe |= (g_fv[v].probe ? 1u : 0u) << v;
       for (int v = 0; v < kViews; ++v) {
         const FrameView& f = g_fv[v];
         StatMeta& s = m.sm[v];
@@ -2731,6 +3035,11 @@ void FrameEnd(bool committed) {
   g_tsOps = 0;
   g_posed = false;
   g_posedN = 0;
+  if (g_veil.search) {
+    const int v = static_cast<int>(g_frameN & 1);
+    if (g_fv[v].seen && !g_fv[v].runs) g_veil.done |= 1u << v;  // no element left to judge there
+    if (g_veil.done == 3 || g_frameN - g_veil.since > kVeilSearchMax) VeilFinish();
+  }
   const bool pushed = c && g_b.ok && any;
   // Older frames, oldest first, never waiting: their statistics (learning) and timing. R97: the first one not ready
   // ends the poll (the later ones were submitted after it).
@@ -2742,7 +3051,7 @@ void FrameEnd(bool committed) {
       D3D11_MAPPED_SUBRESOURCE mp{};
       const UINT mapFlags = g_waitReadbacks.load(std::memory_order_relaxed) ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT;
       if (c->Map(g_b.stage[i], 0, D3D11_MAP_READ, mapFlags, &mp) != S_OK) break;
-      uint32_t w[kViews * kStatU];
+      uint32_t w[kStatAll];
       memcpy(w, mp.pData, sizeof(w));
       c->Unmap(g_b.stage[i], 0);
       double us[kGCats] = {};
@@ -3166,7 +3475,7 @@ std::string StatsText(std::string* extra = nullptr) {
   const double gOps = g[kGCopy] + g[kGAcc] + g[kGScan] + g[kGFinal];
   double cTot = 0;
   for (double x : c) cTot += x;
-  char b[1100], x[1900];
+  char b[1100], x[2100];
   sprintf_s(b,
             "symbology: %llu commits, views present %llu (window %llu, overflow %llu), alpha valid %llu / not %llu; "
             "type runs %llu, scans %llu, learnt rectangle %llu / helmet %llu, edge hits %llu, read-backs %llu; not "
@@ -3189,14 +3498,14 @@ std::string StatsText(std::string* extra = nullptr) {
             "views without a submitted pose %llu, record render point faults %llu%s (R115); helmet windows cut to the "
             "capacity %llu view-frames, helmet kept over the HUD %llu view-frames, %s (#64); helmet drawn after the tone "
             "map: runs %llu (%llu with records after), view-frames %llu, target not taken %llu; views published empty beside their "
-            "other eye's %llu; cut-window centre by view (REVIEW_R3 #1) %s",
+            "other eye's %llu; scene overlays (#79): searches %llu, found %llu, runs left in the image %llu, over symbols %llu; cut-window centre by view (REVIEW_R3 #1) %s",
             g[kGCopy], g[kGAcc], g[kGScan], g[kGFinal], g[kGTone], gOps + g[kGTone], c[kCWin], c[kCRec], c[kCTone],
             c[kCCommit], c[kCEnd], u(g_cbWrites), u(g_hudOnlyViews), u(g_alphaVotes[2]), u(g_alphaVotes[1]),
             u(g_alphaVotes[0]), g_alphaHold.flips, g_alphaHold.latched ? ", latched off for this generation" : "",
             u(g_recentViews), u(g_staleReadbacks), u(g_noPoseViews), u(ckipd::ocpu::g_symFaults),
             g_fault.load() ? ", latched off until the next install" : "", u(g_helClipViews), u(g_helFirstViews),
             g_symHelmetOnly.load() ? "helmet symbols only" : "HUD and helmet symbols", u(g_lateRuns), u(g_lateAfter), u(g_lateViews),
-            u(g_lateBad), u(g_viewsEmpty), CentresText().c_str());
+            u(g_lateBad), u(g_viewsEmpty), u(g_veilSearches), u(g_veilFound), u(g_veilRuns), u(g_veilDims), CentresText().c_str());
   if (extra) *extra = x;
   return b;
 }

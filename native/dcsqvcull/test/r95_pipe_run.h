@@ -27,6 +27,8 @@ bool Contains(const csy::EmissionView& m, const cmask::sym::Box& b) {
   return b.ok && int(m.winX) <= b.x0 && int(m.winY) <= b.y0 && int(m.winX + m.winW) >= b.x1 && int(m.winY + m.winH) >= b.y1;
 }
 
+#include "visor_test.h"
+
 void Test(D3D_DRIVER_TYPE drv, bool hw) {
   Pipe p;
   const auto lateRuns0 = cmask::sym::g_lateRuns.load();  // (a second run, on the GPU, starts from the first one's count)
@@ -1141,6 +1143,7 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
               !cmask::sym::g_fault.load(),
           what);
   }
+  if (!hw) VisorTest(p, dt);
   // L7 the stop (fixation_depth.h Shutdown's Uninstall(false)): R76's record, released.
   {
     const SetRec before = Rec(p);
