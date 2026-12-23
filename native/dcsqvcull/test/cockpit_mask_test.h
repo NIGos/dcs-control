@@ -2181,8 +2181,21 @@ void TestPipeline() {
     // R107: the same fixed-count pattern as R91's dump folder: under CPU load WARP may not have finished the staging
     // copies after 8 frames. More frames (each with its Tick, which writes the mapped copies) until every dump is
     // out, at most 2000 (about 10 s: 2026-12-14, 60 were not enough next to builds and an ETW export).
+    // The counters go down when a copy is issued, not when its file is written: wait for the files as well (the
+    // text of a dump is written last).
+    const auto written = [&](const wchar_t* sub) {
+      WIN32_FIND_DATAW wd{};
+      const HANDLE wh = FindFirstFileW((std::wstring(dir) + L"\\" + sub + L"\\*.txt").c_str(), &wd);
+      if (wh == INVALID_HANDLE_VALUE) return 0;
+      int n = 1;
+      while (FindNextFileW(wh, &wd)) ++n;
+      FindClose(wh);
+      return n;
+    };
     for (int f = 8; f < 2000 && (cmask::g_dumpLeft.load() > 0 || cmask::g_logLeft.load() > 0 ||
-                               cmask::g_ddumpLeft.load() > 0 || cmask::g_mdumpLeft.load() > 0);
+                               cmask::g_ddumpLeft.load() > 0 || cmask::g_mdumpLeft.load() > 0 ||
+                               written(L"cockpit_mask") < 2 || written(L"cockpit_depth") < 2 ||
+                               written(L"cockpit_motion") < 2);
          ++f) {
       frame(4000 + f, true);
       c->Flush();
