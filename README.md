@@ -128,7 +128,7 @@ Engine Optimizations then stay on whenever DCS starts. The VR features, CPU Boos
 - **[User Guide](docs/USER_GUIDE.md)**: every page of the app in order, what each feature costs, the in-flight keys, and what to do when something goes wrong.
 - **[Release notes](docs/RELEASE_NOTES.md)**: what changed in each version.
 - **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.0-preview/DcsControl-0.8.0-User-Manual.pdf)**: the illustrated manual for 0.8.0.
-- From 0.6 (the pages have changed since): the [5-minute video tour](https://youtu.be/hPQD7im2VKc) and [What's new in 0.6](https://youtu.be/m8BVXMIsXN8) on YouTube.
+- **[Video tour](https://youtu.be/-GRmRwiYnNg)** (10 minutes): the whole app, page by page, with the 0.8 interface.
 
 ## Good to know
 
