@@ -11,7 +11,7 @@ const FEATURES = [
 // <uses-rules>
 /** The engine optimizations a profile turns on (Engine Optimizations page). */
 const ENGINE_PARTS = ['engineShaderTimeCache','enginePartitionBoost','engineCostWeights','engineShadowInstancing','engineFrameHeap','engineTaskQueueClock','engineModelAllocator','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineStateFilter','engineEmptyItemSkip','engineShadowRecorder','engineGBufferRecorder'];
-// The GPU savings among the engine's parts: Cache distant shadows and Cull hidden distant trees are off by default. Leave out tiny
+// The GPU savings among the engine's parts: Cache distant shadows and Skip hidden water are off by default. Leave out tiny
 // terrain triangles is not one of them: it is a bool or null and always comes with State filter.
 const GPU_SAVINGS = ['engineShadowCache','engineWaterSkip','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineIdleEffectSkip'];
 // </uses-rules>

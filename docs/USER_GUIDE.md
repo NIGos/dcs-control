@@ -242,6 +242,7 @@ The gains of single parts don't add up: the slower of processor and graphics car
   - **Faster terrain and shader paths**: shortcuts for the graphics card with the same picture. It also works on the blurred copies for the cockpit reflections at the same time, about **0.2 ms per frame** less graphics card time (tested on NVIDIA cards only).
 - **Trees and objects**
   - **Faster distant trees** and **Packed distant trees**: up to about 0.8 ms less graphics card time per frame, most over wooded ground.
+  - **Cull hidden distant trees**: trees behind hills or other trees are left out while the graphics card is the slower one, with the same picture. About **0.2 to 0.3 ms per frame** less graphics card time with a lot of forest in view. On Caucasus, Nevada and Persian Gulf DCS draws them as usual. It needs Faster distant trees and Packed distant trees. Tested on NVIDIA cards only.
   - **Faster object culling**: about 0.4–1.1 ms less graphics card time per frame, most on a busy ramp.
   - **Skip unused effects**: leaves out water and heat-haze work that is not on screen.
 - **Several threads**

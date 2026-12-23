@@ -29,8 +29,8 @@ static class EngineKeysTests
     [
         // The master switch: off, the module runs Perception-only; the GPU savings that need it and the prefetch fix go to 0 / off.
         Bool("engineOptimizations", (p, v) => p with { EngineOptimizations = v },
-            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.PayloadLean", "3"), ("D3D.CubeOverlap", "1"), ("Water.SkipHiddenWater", null), .. EmptyItems("1", "1", "1"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
-            [("General.PerceptionOnly", "1"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("ChainFast.AsubGpuGrid", "0"), ("D3D.PayloadLean", null), ("D3D.CubeOverlap", null), ("Water.SkipHiddenWater", null), .. EmptyItems(null, null, null), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")]),
+            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("D3D.TreeCull", "2"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.PayloadLean", "3"), ("D3D.CubeOverlap", "1"), ("Water.SkipHiddenWater", null), .. EmptyItems("1", "1", "1"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
+            [("General.PerceptionOnly", "1"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.TreeCull", null), ("ChainFast.AsubGpuGrid", "0"), ("D3D.PayloadLean", null), ("D3D.CubeOverlap", null), ("Water.SkipHiddenWater", null), .. EmptyItems(null, null, null), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")]),
         // Written only where it can matter (no driver command lists) and only with a recorder on; null = automatic, off on NVIDIA.
         new("engineRecordersEmulatedLists", IniKind.DcsQvCull,
         [
@@ -94,14 +94,14 @@ static class EngineKeysTests
             [("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0"), ("D3D.CubeOverlap", null), .. EmptyItems(null, null, null)]),
         // Packed distant trees rides on Faster distant trees.
         Bool("engineBillboardSpread", (p, v) => p with { EngineBillboardSpread = v },
-            [("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3")],
-            [("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0")]),
+            [("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("D3D.TreeCull", "2")],
+            [("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.TreeCull", null)]),
         new("engineBillboardPack", IniKind.DcsQvCull,
         [
-            S("on", p => p with { EngineBillboardPack = true }, ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("D3D.BillboardVbSpread", "256")),
-            S("off", p => p with { EngineBillboardPack = false }, ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.BillboardVbSpread", "256")),
+            S("on", p => p with { EngineBillboardPack = true }, ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("D3D.TreeCull", "2"), ("D3D.BillboardVbSpread", "256")),
+            S("off", p => p with { EngineBillboardPack = false }, ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.TreeCull", null), ("D3D.BillboardVbSpread", "256")),
             S("on, Faster distant trees off", p => p with { EngineBillboardPack = true, EngineBillboardSpread = false },
-                ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0")),
+                ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.TreeCull", null), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0")),
         ]),
         // Cull hidden distant trees rides on Packed distant trees and is written with its TreesByLimit=3; off writes nothing.
         new("engineTreeCull", IniKind.DcsQvCull,
@@ -162,7 +162,7 @@ static class EngineKeysTests
                 ("D3D.ChainFast", null), ("D3D.ShaderFast", null), ("Governor.Enabled", null), ("Suite.Quick", null)),
             S("on, Engine Optimizations off", p => p with { EngineOptimizations = false, EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
                 ("General.PerceptionOnly", "1"), ("D3D.PayloadLean", null), ("Water.SkipHiddenWater", null), ("Dev.PayloadPath", ""), ("Dev.IniPath", ""), ("Cull.Enabled", null), ("D3D.ChainFast", null),
-                ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("ChainFast.AsubGpuGrid", "0"), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")),
+                ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("D3D.TreeCull", null), ("ChainFast.AsubGpuGrid", "0"), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")),
         ], DevConstants: true),
         new("engineDevPayloadPath", IniKind.DcsQvCull,
         [
