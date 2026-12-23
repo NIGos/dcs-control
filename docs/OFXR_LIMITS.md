@@ -237,7 +237,7 @@ line each, and the off arm is what the `*_off` tests run) unless marked otherwis
 | `cockpit_depth` | 0035 | `1` | constant |
 | `[diagnostics] flush_each_event` | upstream | `0` | constant |
 | `parallel_eye_synthesis` | 0038 | `0` | app option *Generate both eyes in parallel*, Developer options only since 0.7.5 (writes `1`). Flown 2026-12: the two eyes' syntheses never overlapped on the GPU (0 of 11,120 pairs; one optical-flow engine) and a pair cost 0.09-0.29 ms more at the same 2X/3X; off |
-| `flow_fence_per_eye` | 0276 | 0 if absent | The app writes 1 with foveated frame generation: with both eyes in one image (foveated frame generation, NVIDIA) each eye's optical flow signals a fence of its own, so the second eye's flow does not wait for the first; the composition waits for both. Read once per session. Before a flight: bench `STEREO_LAYERS` must give equal hashes |
+| `flow_fence_per_eye` | 0276 | 0 if absent | The app writes 1 with foveated frame generation: with both eyes in one image (foveated frame generation, NVIDIA) each eye's optical flow signals a fence of its own, so the second eye's flow does not wait for the first; the composition waits for both. Read once per session. Bench `STEREO_LAYERS`: equal bytes at 2X and 3X on an RTX 5090 (2026-12-23). First flight [OPEN](MEASUREMENTS.md#r1222-j1) |
 | `foveated_periphery_flow_scale` | 0080 | `100` | the reader accepts 50, 75 and 100; only 100 is written |
 
 **Written from a profile field that has no control in the app:** `pipelined_deep_hold`, `diag_vram`,
