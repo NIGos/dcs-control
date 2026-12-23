@@ -355,6 +355,151 @@ void VisorTest(Pipe& p, int64_t& dt) {
                     "a mission event forgets it (%d)", ghost, last, known, sy::g_veil.n);
     Check(ghost <= 14 && last < 24 && known == 1 && sy::g_veil.n == 0, what);
   }
+  // ---- The review of 2eae4f0e: each fault planted again (g_testVeil) and seen, and gone without it. ----
+  auto run = [&](int n) { for (int f = 0; f < n; ++f) Frame(p, dt++); };
+  auto windows = [&](unsigned eye) {  // bit v: view v of that eye published with a window in the last frame
+    const SymRec s = ReadSym(p);
+    const int sl = s.ok ? csy::find_slot(s.h, dt - 1) : -1;
+    unsigned o = 0;
+    for (unsigned v = eye; v < 4 && sl >= 0; v += 2) o |= (s.h.slot[sl].view[v].flags & csy::view_flags::present) ? 1u << v : 0u;
+    return o;
+  };
+  // 5. A mission with the visor moved up and down: Best's shared set is never made again; also without any symbols (F-4E).
+  for (int old = 1; old >= 0; --old)
+    for (int symbols = 1; symbols >= old; --symbols) {
+      sy::g_testVeil = old ? 1 : 0;
+      p.helmetOn = p.hasHelmet = symbols != 0;
+      start(true, true, 0);
+      sy::g_capFocus = 160;
+      run(20);
+      const uint32_t g0 = MaskGen(p);
+      const auto b0 = cmask::g_buildN.load();
+      int gens = 0, noHel = 0;
+      uint32_t g = g0;
+      for (int cycle = 0; cycle < 4; ++cycle)
+        for (int down = 1; down >= 0; --down) {
+          for (int f = 0; f < 30; ++f) {  // (moving over 10 frames)
+            const double at = std::min(1.0, (f + 1) / 10.0);
+            p.veilPart = down ? at : 1 - at;
+            p.veil = p.veilPart > 0 ? 1 : 0;
+            Frame(p, dt++);
+            const uint32_t now = MaskGen(p);
+            gens += now != g, g = now;
+          }
+          noHel += symbols && windows(1) != 0xa;
+        }
+      sprintf_s(what, "#79 visor down and up 4 times, Best, %s%s: %d new generations (%llu builds), helmet views 0x%x, %d ends of a "
+                      "move without the symbols' windows", symbols ? "with symbols" : "no symbols", old ? ", the old fault" : "", gens,
+                static_cast<unsigned long long>(cmask::g_buildN.load() - b0), sy::g_helmetViews.load(), noHel);
+      Check(old ? gens > 0 : gens == 0 && noHel == 0 && (symbols != 0) == (sy::g_helmetViews.load() != 0), what);
+    }
+  sy::g_testVeil = 0;
+  p.helmetOn = p.hasHelmet = true, p.veilPart = 1;
+  // 6. The search among 200 helmet elements: the HUD published in every frame, no element asked twice, the overlay found
+  //    wherever it is drawn, a later search shorter by what the first one learnt.
+  p.hudOn = true;
+  p.helElems = 200;
+  for (int k = 0; k < 4; ++k) {
+    const int where[] = {1, 1, 2, 3};
+    sy::g_testVeil = k ? 0 : 2;
+    start(false, false, 0);
+    p.veil = where[k];
+    int gaps = 0, frames = 0, asked = 0;
+    const uint64_t f0 = sy::g_veilFound.load();
+    for (int f = 0; f < 90; ++f) {
+      Frame(p, dt++);
+      gaps += windows(0) != 0x5 || windows(1) != 0xa;
+      if (sy::g_veil.search) ++frames, asked = std::max(asked, sy::g_veil.asked);
+    }
+    sprintf_s(what, "#79 search among 201 elements, the overlay %s%s: %llu found, %d frames of search, %d elements asked, %d frames "
+                    "without the HUD's windows", where[k] == 1 ? "last" : where[k] == 2 ? "first" : "in the middle",
+              k ? "" : ", the old fault", static_cast<unsigned long long>(sy::g_veilFound.load() - f0), frames, asked, gaps);
+    if (k == 3) {  // another overlay there: only what no search has asked yet comes first
+      const uint64_t f1 = sy::g_veilFound.load();
+      int again = 0;
+      p.veilId = 0x7b00;
+      for (int f = 0; f < 60; ++f) Frame(p, dt++), again += sy::g_veil.search;
+      p.veilId = 0x7900;
+      char more[120];
+      sprintf_s(more, "; a second overlay there: %llu found, %d frames of search", static_cast<unsigned long long>(sy::g_veilFound.load() - f1), again);
+      strcat_s(what, more);
+      Check(sy::g_veilFound.load() == f1 + 1 && again < frames, "#79 a later search does not ask the first one's elements first");
+      sy::g_veilFound = f0 + 1;
+    }
+    Check(sy::g_veilFound.load() == f0 + 1 && (k ? gaps == 0 && frames <= (where[k] == 3 ? 40 : 12) && asked <= 203 : gaps > 0), what);
+  }
+  p.helElems = 0;
+  // 7. A symbol wrongly taken for an overlay comes back after three checks, a real overlay never does; meanwhile it stays out.
+  sy::g_veilCheck = 12;
+  for (int old = 1; old >= 0; --old) {
+    sy::g_testVeil = old ? 4 : 0;
+    start(true, false, 0);
+    p.hudOn = false;
+    run(60);
+    ckipd::ocpu::g_symObj[0] = ckipd::ocpu::g_symObj[1] = 0;
+    sy::g_veil.Add(sy::VeilKey(), sy::g_frameN);  // the helmet display's own element
+    int back = -1, flick = 0;
+    for (int f = 0; f < 120; ++f) {
+      Frame(p, dt++);
+      const bool in = !sy::g_veil.n;
+      if (in && back < 0) back = f;
+    }
+    run(30);
+    const unsigned now = windows(1);
+    p.veil = 1;
+    run(120);
+    const int kept = sy::g_veil.n;
+    flick = windows(0) != 0;
+    sprintf_s(what, "#79 a wrong verdict%s: taken back after %d frames, the symbols' windows then 0x%x; the real overlay asked "
+                    "ten times: %d known, left-eye windows %d", old ? ", the old fault" : "", back, now, kept, flick);
+    Check(old ? back < 0 : back >= 24 && back < 60 && now == 0xa && kept == 1 && !flick, what);
+  }
+  sy::g_veilCheck = 300;
+  // 8. The overlay's first frames do not switch the coverage alpha off for the generation.
+  const int keepRun = sy::g_alphaOnRun;
+  sy::g_alphaOnRun = 4;
+  for (int old = 1; old >= 0; --old) {
+    sy::g_testVeil = old ? 8 : 0;
+    p.hudOn = true;
+    start(false, false, 0);
+    sy::g_capPeri = old ? 117 : 116;  // (another capacity: a new generation, its latch open)
+    run(60);
+    const bool before = sy::g_alphaHold.on;
+    p.veil = 1;
+    run(60);
+    p.veil = 0;
+    run(40);
+    sprintf_s(what, "#79 coverage alpha%s: valid before the visor %d, latched off by it %d, valid after it %d", old ? ", the old fault" : "",
+              before, sy::g_alphaHold.latched, sy::g_alphaHold.on);
+    Check(before && (old ? sy::g_alphaHold.latched : !sy::g_alphaHold.latched && sy::g_alphaHold.on), what);
+  }
+  sy::g_alphaOnRun = keepRun;
+  sy::g_capPeri = 116;
+  p.hudOn = false;
+  // 9. A visor resting barely lowered (the F-4E has an axis for it), and one drawn as two halves (F-15E, M-2000C).
+  for (int k = 0; k < 4; ++k) {
+    sy::g_testVeil = k ? 0 : 16;
+    start(true, false, 0);
+    p.veilPart = k == 3 ? 1 : k == 2 ? 0.5 : 0.12;
+    p.veil = k >= 2 ? 4 : 1;
+    run(60);
+    const int known = sy::g_veil.n;
+    sprintf_s(what, "#79 visor %.0f %% down%s%s: %d element(s) left in the image, left-eye windows 0x%x", p.veilPart * 100,
+              p.veil == 4 ? " in two halves" : "", k ? "" : ", the old start", known, windows(0));
+    Check(k ? known == (p.veil == 4 ? 2 : 1) && !windows(0) : known == 0, what);
+  }
+  p.veil = 0, p.veilPart = 1;
+  // 10. After the tone map (OverlayLDRPass): the overlay left in the image, the late helmet's symbols still taken.
+  p.lateHelmet = p.lateScene = true;
+  start(true, false, 0);
+  run(30);
+  const unsigned lateBefore = windows(1);
+  p.lateVeil = true;
+  run(80);
+  sprintf_s(what, "#79 after the tone map: right-eye windows 0x%x before the overlay, 0x%x with it; %d element known, left-eye windows 0x%x",
+            lateBefore, windows(1), sy::g_veil.n, windows(0));
+  Check(lateBefore == 0xa && windows(1) == 0xa && sy::g_veil.n == 1 && !windows(0), what);
+  p.lateHelmet = p.lateScene = p.lateVeil = false;
   p.veil = 0;
   p.hudOn = p.mfdOn = true;
   sy::g_helmetFlags = 0;

@@ -264,10 +264,13 @@ struct Pipe {
   int lateCut = 0;          // the OverlayLDRPass's viewport smaller by this much (a box that is not the view's)
   int lateLost = 0;         // records after which the target was not bound as DCS left it
   // GitHub #79: a full-view scene overlay (a tinted visor) typed HELMET, an element of its own: 1 drawn after the
-  // helmet's symbols, 2 before them; its colour, and the part of the view it covers from the top.
+  // helmet's symbols, 2 before them, 3 in the middle of helElems, 4 after them in two halves; its colour, and the part of the view it covers from the top.
   int veil = 0;
   float veilCol[4] = {0, 0, 0, 160 / 255.0f};
   double veilPart = 1;
+  uint64_t veilId = 0x7900;  // its element
+  int helElems = 0;       // the helmet display draws this many more elements, each its own (an AH-64D: up to 176)
+  bool lateVeil = false;  // the overlay in the OverlayLDRPass, after the late helmet
   int sceneShift = 0;     // the scene moved right by this many pixels in every view (wrapped)
   int video = 0;          // a helmet display with a picture in it: 1 an opaque one, 2 light added to the scene
   double yaw = 0;
@@ -397,21 +400,32 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
       const cmask::sym::Box m{true, fo.hud[v].x1 + 1, fo.hud[v].y1 - 8, fo.hud[v].x1 + 6, fo.hud[v].y1 + 3};
       DrawRect(r, v, cmask::sym::Clip(m, int(kOW[v]), int(kOH[v])), 1, mfdCol, r.bMfd);
     }
-    auto Veil = [&] {
+    auto Elem = [&](uint64_t id, const cmask::sym::Box& b, const float* col) {
       const uint64_t keep[2] = {ckipd::ocpu::g_symObj[0], ckipd::ocpu::g_symObj[1]};
-      ckipd::ocpu::g_symObj[0] = 0x7900, ckipd::ocpu::g_symObj[1] = 0x7908;
+      ckipd::ocpu::g_symObj[0] = id, ckipd::ocpu::g_symObj[1] = id + 8;
       cmask::sym::Record(v, 2);
-      DrawRect(r, v, {true, 0, 0, int(kOW[v]), int(kOH[v] * p.veilPart)}, 1, p.veilCol, r.bHud);
+      DrawRect(r, v, b, 1, col, r.bHud);
       memcpy(ckipd::ocpu::g_symObj, keep, sizeof(keep));
+    };
+    auto Veil = [&] {
+      const int w = int(kOW[v]), h = int(kOH[v] * p.veilPart);
+      Elem(p.veilId, {true, 0, 0, p.veil == 4 ? w / 2 : w, h}, p.veilCol);
+      if (p.veil == 4) Elem(0x7a00, {true, w / 2, 0, w, h}, p.veilCol);
     };
     if (p.veil == 2) Veil();
     if (p.hasHelmet && !p.lateHelmet && (v & 1)) {
+      const cmask::sym::Box hb = HelBox(v);
+      for (int i = 0; i < p.helElems; ++i) {
+        const int x = hb.x0 + i % std::max(1, hb.x1 - hb.x0 - 1), y = hb.y0 + i / std::max(1, hb.x1 - hb.x0 - 1) % std::max(1, hb.y1 - hb.y0 - 1);
+        if (p.helmetOn) Elem(0x100000 + uint64_t(i) * 64, {true, x, y, x + 1, y + 1}, helCol);
+        if (p.veil == 3 && i == p.helElems / 2) Veil();
+      }
       cmask::sym::Record(v, 2);
       cmask::sym::Record(v, 2);
       if (p.helmetOn && p.video) DrawRect(r, v, HelBox(v), 1, helCol, p.video == 1 ? r.bHud : r.bMfd);
       if (p.helmetOn) DrawRect(r, v, HelBox(v), 2, helCol, r.bHud);
     }
-    if (p.veil == 1) Veil();
+    if (p.veil == 1 || p.veil == 4) Veil();
     if (!p.preDlss) cmask::sym::ReplayEnd(v);
     BindDefault(r);
     OnBoundary(&hdrPass, false, 0);
@@ -470,6 +484,12 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
           if (p.helmetOn) DrawRect(r, v, {true, part ? mid : b.x0, b.y0, part ? b.x1 : mid + 4, b.y1}, 2, hel, r.bHud);
           LateRec(0);
         }
+      }
+      if (p.lateVeil) {
+        ckipd::ocpu::g_symObj[0] = 0x7900, ckipd::ocpu::g_symObj[1] = 0x7908;
+        LateRec(2);
+        DrawRect(r, v, {true, 0, 0, int(kOW[v]), int(kOH[v])}, 1, p.veilCol, r.bHud);
+        ckipd::ocpu::g_symObj[0] = ckipd::ocpu::g_symObj[1] = 0;
       }
       if (on) cmask::sym::ReplayEnd(v);
       BindDefault(r);
