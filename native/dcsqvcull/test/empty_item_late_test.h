@@ -141,7 +141,7 @@ void NeverCounted() {
     for (int n = 0; n < 40; ++n) Frame();
     const bool waits = !g_waits.empty() && !eiimg::g_jobs.empty();
     if (way == 0) g_dropReq = true;
-    if (way == 1) g_checkT0 = __rdtsc() - static_cast<uint64_t>(46 * g_tscUs * 1e6);
+    if (way == 1) g_clockStands = false, g_checkT0 = __rdtsc() - static_cast<uint64_t>(46 * g_tscUs * 1e6);
     if (way == 2) eiskip::Kill("test");
     if (way == 3) g_phase = kOff, ResetState();
     g_how = kReal;
@@ -209,7 +209,7 @@ void Beside() {
   whole = Second(232);
   g_how = kStill;
   for (int n = 0; n < 20; ++n) Frame();
-  g_checkT0 = __rdtsc() - static_cast<uint64_t>(46 * g_tscUs * 1e6);
+  g_clockStands = false, g_checkT0 = __rdtsc() - static_cast<uint64_t>(46 * g_tscUs * 1e6);
   Frame();
   good = g_phase.load() == kLvToRun && g_list.load() && g_list.load()->id == 232 && !g_cand.load() && g_waits.empty() && Say1("check cost list=233 given up beside_a_list=1") && g_gaveUp.exchange(false);
   g_how = kReal, Use(), Frame();
