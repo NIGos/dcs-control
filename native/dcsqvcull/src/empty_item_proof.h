@@ -580,7 +580,8 @@ constexpr uint64_t kNewFetch = 1ull << 63;  // Session::pool and built: instance
 // lights when it is not 0, so a proof with a 0 covers both (eregion::EvalRecRegion). A cascade is proven with 0, and its list holds for either word.
 // move: metres from each recorded camera the proof must hold for (the measurement's lists: 25, eilist::kMove). path: the list is made for it instead
 // (each recording is still asked first whether its own proof, at its own camera, is right about its own draws).
-inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove, const Path* path = nullptr, bool view = false) {
+inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove, const Path* path = nullptr, bool view = false,
+                            const std::map<uint32_t, uint32_t>* more = nullptr) {  // more: places no recording has draws of, with their buckets ([D3D] EmptyItemSkipVert)
   auto& places = m.places;
   auto& cams = m.cams;
   Use u;
@@ -783,6 +784,9 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     for (const auto& e : *path->places)
       if (!at.insert(e).second && at[e.first] != e.second) return "one place with two buckets";
   if (at.empty()) return "no recording";
+  if (more)
+    for (const auto& e : *more)
+      if (!at.insert(e).second) return "a place of the third class is taken";
   for (const auto& c : ch)
     for (const Draw& d : c->draws)
       if (const auto i = at.find(d.off / 4); !c->unfit.empty() && i != at.end() && i->second != d.bucket) return "one place with two buckets";

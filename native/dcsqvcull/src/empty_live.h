@@ -130,6 +130,17 @@ inline ID3D11Buffer* BufOf(ID3D11View* v) {
   if (r) r->QueryInterface(__uuidof(ID3D11Buffer), reinterpret_cast<void**>(&b)), r->Release();
   return b;  // AddRef'd
 }
+// The same without asking for the interface: a resource whose type is a buffer is one (d3d11.h: ID3D11Buffer has no other base).
+inline ID3D11Buffer* BufIn(ID3D11View* v) {
+  if (!v) return nullptr;
+  ID3D11Resource* r = nullptr;
+  v->GetResource(&r);
+  if (!r) return nullptr;
+  D3D11_RESOURCE_DIMENSION d = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+  r->GetType(&d);
+  if (d == D3D11_RESOURCE_DIMENSION_BUFFER) return static_cast<ID3D11Buffer*>(r);  // AddRef'd
+  return r->Release(), nullptr;
+}
 inline UINT Bytes(ID3D11Buffer* b) {
   D3D11_BUFFER_DESC d{};
   if (b) b->GetDesc(&d);
@@ -1253,8 +1264,9 @@ void GuardOther(Ctx* c) {
   ID3D11UnorderedAccessView* uu[8] = {};
   c->CSGetUnorderedAccessViews(0, 8, uu);
   bool hit = false;
+  const bool lean = eilist::g_lean.load(std::memory_order_relaxed);
   for (auto* v : uu) {
-    ID3D11Buffer* b = BufOf(v);
+    ID3D11Buffer* b = lean ? BufIn(v) : BufOf(v);
     hit = hit || (b && b == eiguard::g_main);
     eiskip::Filled(b);  // the arguments of the draws are filled so
     Rel(b), Rel(v);

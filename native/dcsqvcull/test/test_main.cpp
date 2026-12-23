@@ -545,6 +545,7 @@ struct NgBuildPin {
 #include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench
 #include "terrain_hold_test.h"  // [TerrainHold] On: the census of terrain item copies and its challenge tests
 #include "empty_item_skip_test.h"  // [RtMeasure] EmptyItemsSkip: the list, each guard, the check and the read-back
+#include "empty_item_vert_test.h"  // ... the third class of terrain items in the same lever
 #include "empty_item_late_test.h"  // ... its images read back without a wait, and a new list checked beside the one in use
 #include "empty_item_skip_bench_test.h"  // QV_EIF_BENCH
 #include "terrain_hold_ride_test.h"  // [TerrainHold] WithSkip: the census beside [D3D] EmptyItemSkip (in QV_EMPTYSKIP_ONLY)

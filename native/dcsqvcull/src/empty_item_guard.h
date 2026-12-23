@@ -274,8 +274,12 @@ void Wrote(ID3D11Buffer* b, uint32_t off, const void* data, int32_t size) {
 // Both who wait on the count write first what a hook reads after it counted itself in (busy_lanes.h's order): Uninstall g_live, Adopt the keys.
 struct InHook {
   qvbusy::Scope in;
-  InHook() : in(g_inHook, PayloadLean(kPlGuard)) { g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+  InHook() : in(g_inHook, PayloadLean(kPlGuard)) {
+    if (!in.OnLane() || !eilist::g_lean.load(std::memory_order_relaxed)) g_passes.store(g_passes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);  // for the log's watch_ms; several threads write it, beside what every upload reads
+  }
 };
+// The calls so far. Lean: those on a lane are counted there already.
+inline uint64_t Passes(bool lean) { return g_passes.load(std::memory_order_relaxed) + (lean ? g_inHook.Entered() : 0); }
 thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynamic buffer's maps itself, and both end in D3D's
 // A second listener ([D3D] ComputeCull, compute_cull_lever.h): told of every buffer these functions write to, before the write and (after) behind it,
 // on whatever thread. The hooks stay in while either needs them.

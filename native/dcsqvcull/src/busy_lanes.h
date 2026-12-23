@@ -52,6 +52,13 @@ struct InFlight {
   Lane lane[kLanes];
   std::atomic<int> shared{0};
 
+  // Calls that came in on a lane, ever. No order with anything: for a count in a log.
+  uint64_t Entered() const {
+    uint64_t n = 0;
+    for (const Lane& l : lane) n += l.enter.load(std::memory_order_relaxed);
+    return n;
+  }
+
   // Threads inside now. flush = false only in the tests (they show what the interrupt is for).
   int64_t Count(bool flush = true) {
     if (flush) FlushProcessWriteBuffers();
@@ -80,6 +87,7 @@ class Scope {
     else
       f_.shared.fetch_sub(1);
   }
+  bool OnLane() const { return l_ != nullptr; }
   Scope(const Scope&) = delete;
   Scope& operator=(const Scope&) = delete;
 

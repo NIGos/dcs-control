@@ -118,10 +118,11 @@ void SetCam(const eilist::CamKey& k) {
   memcpy(&g_cb10[144], k.lodZero, 12), memcpy(&g_cb10[792], &k.rtLights, 4);
   memcpy(&g_cb11[560], k.origin, 12), memcpy(&g_cb11[704], &k.ortho, 4), memcpy(&g_cb11[708], &k.orthoDist, 4), memcpy(&g_cb11[992], &k.factor, 4);
 }
-std::vector<uint32_t> File() {  // items with an odd number are proven, both levels
+std::vector<uint32_t> File(const std::vector<eilist::Place>& more = {}) {  // items with an odd number are proven, both levels
   std::vector<eilist::Place> p;
   for (int i = 0; i < kN; ++i)
     for (int l = 0; l < 2; ++l) p.push_back({Place(i, l), static_cast<uint32_t>(1000 + i * 2 + l), static_cast<uint32_t>(i & 1)});
+  p.insert(p.end(), more.begin(), more.end());
   std::vector<uint8_t> harmless(100, 1);
   harmless[50] = 0;
   // DCS's tables: type 50 has a level up to 100 (217 m at this zoom) whose bucket is the one of item 1, a proven one; type 49 one of item 0
@@ -2963,6 +2964,7 @@ void FlightRound() {
 
 void Late();  // empty_item_late_test.h
 void Ride();  // terrain_hold_ride_test.h
+void Vert();  // empty_item_vert_test.h
 void Run() {
   ListTest();
   Check(rig::Create(), "empty items skip: WARP device for the test");
@@ -2989,7 +2991,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), Ride();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), Ride(), Vert();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();
