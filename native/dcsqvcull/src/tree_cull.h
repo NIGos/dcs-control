@@ -63,6 +63,26 @@ constexpr uint64_t kVs47[] = {  // records at t4, the count at t7
     0xc4160441786e0688ull, 0x0068150f348815beull,  // FinalColor_Technique
     0x661a3a17acaa3affull, 0x037d761cda9a905eull,  // ... of the second variant of the file
 };
+// Those of speedtree4.1.fx (Caucasus; Nevada and the Persian Gulf; 2.9.34's shipped map caches), compared on WARP only, and seen at a
+// draw only with [D3D] BillboardSmallMeshes: no 4.1 tree has the ten-vertex mesh.
+struct Vs41 {
+  uint64_t code;
+  int counts, kin;
+};
+constexpr Vs41 kVs41[] = {  // records at t2; kin: CardKin
+    {0x23a5d3d09f807d70ull, 5, 1}, {0x39b8f88d8755d569ull, 5, 1}, {0x4a7a4b3d81083ea8ull, 5, 1},  // Caucasus
+    {0x2b3b763bee2f143dull, 5, 1}, {0x756058b7c056ca55ull, 5, 1}, {0x7fcf5d08321d8657ull, 5, 1},  // Nevada, Persian Gulf
+    {0x4d49a0ce5d7f6603ull, 6, 2}, {0x3b8647bc579cf28full, 6, 2},                                  // with the last frame's records at t5
+    {0xe2ccdb652fcf3d1full, 6, 3}, {0x401049e840f2cc4dull, 6, 3},
+    {0xafe3f096d331b467ull, 5, 4}, {0x714001b7ee58473cull, 5, 4},
+};
+// Shaders that move every vertex of a card (types 4 and 5) alike, bit for bit, whatever they do with other meshes: the packing may take
+// one for another on a card mesh (bb_pack.h EndRound). 0: none known. tree_cull_test.h compares them on WARP.
+int CardKin(uint64_t code) {
+  for (const Vs41& v : kVs41)
+    if (v.code == code) return v.kin;
+  return 0;
+}
 std::atomic<uint64_t> g_testVs{0};  // tests: one more, with these slots
 VsSlots g_testSlots{4, 7};
 uint64_t VsCode(const uint8_t* blob, size_t n) {
@@ -72,6 +92,8 @@ uint64_t VsCode(const uint8_t* blob, size_t n) {
 }
 VsSlots SlotsOfVs(uint64_t h) {
   const auto in = [h](const auto& list) { return std::find(std::begin(list), std::end(list), h) != std::end(list); };
+  for (const Vs41& v : kVs41)
+    if (v.code == h) return VsSlots{2, v.counts, true};
   return !h ? VsSlots{} : h == g_testVs.load() ? g_testSlots : in(kVs47) ? VsSlots{4, 7} : VsSlots{};
 }
 VsSlots VsKnown(const uint8_t* blob, size_t n) { return SlotsOfVs(VsCode(blob, n)); }
@@ -81,12 +103,13 @@ struct Box {
   float card[4] = {0, 1e9f, -1e9f, 1};  // standing card: largest reach sideways, lowest, highest point; 1: the fade scales every axis
   float flat[4] = {0, 0, 1e9f, -1e9f};  // flat card: half size x, z, lowest, highest
   float pivot[4] = {};                  // x: the pivot's largest offset
+  float shape[4] = {};                  // x: the indices of a packed instance
 };
-bool BoxOfMesh(const uint8_t* v, float* out) {
-  if (!CardsKnown(v)) return false;
+bool BoxOfMesh(const uint8_t* v, float* out, unsigned nVtx, unsigned nIdx) {
+  if (!CardsKnown(v, nVtx)) return false;
   Box b;
   int kinds = 0;
-  for (int k = 0; k < 10; ++k) {
+  for (unsigned k = 0; k < nVtx; ++k) {
     float f[18];
     uint32_t op;
     memcpy(f, v + k * 72, sizeof(f));
@@ -101,9 +124,13 @@ bool BoxOfMesh(const uint8_t* v, float* out) {
       b.pivot[0] = std::max({b.pivot[0], std::fabs(f[9]), std::fabs(f[11])}), kinds |= 2;
     }
   }
-  static_assert(sizeof(Box) == 12 * sizeof(float));
+  // The shader joins the bounds of both cards. A mesh of one card (vb_spread.h kSmallShapes): the other is a point at the root.
+  if (nVtx <= 6 && kinds == 1) b.flat[2] = b.flat[3] = 0, kinds = 3;
+  if (nVtx <= 6 && kinds == 2) b.card[1] = b.card[2] = 0, kinds = 3;
+  b.shape[0] = static_cast<float>(nIdx * 16);
+  static_assert(sizeof(Box) == 16 * sizeof(float));
   memcpy(out, &b, sizeof(b));
-  return kinds == 3;  // the shader joins the bounds of both cards
+  return kinds == 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -113,7 +140,7 @@ constexpr UINT kBuckets = 65536;      // our offset and count list (DCS's has ab
 constexpr UINT kMinTrees = 1u << 19;  // room of our list; it grows with the batches
 constexpr UINT kSlotConst = 16;       // constants of one entry of the slot table (the smallest range that can be bound)
 enum { kArgs, kTree, kScan, kScatter, kCutCs };
-std::atomic<bool> g_ready{false};
+std::atomic<bool> g_ready{false}, g_ready41{false};
 std::atomic<const char*> g_latch{nullptr};  // why it is off for the session
 std::atomic<int> g_checkEvery{0};           // [D3D] TreeCullCheck
 int g_plant = 0;                            // tests: 1 = shaders that drop trees which can be seen
@@ -124,7 +151,7 @@ void Trip(int at) {
 struct Gpu {
   ID3D11Device* d = nullptr;  // compared only
   ID3D11DeviceContext1* c1 = nullptr;
-  ID3D11ComputeShader *cs[kCutCs] = {}, *cmpF = nullptr, *cmpU = nullptr;
+  ID3D11ComputeShader *cs[2][kCutCs] = {}, *cmpF = nullptr, *cmpU = nullptr;
   ID3D11Buffer *off = nullptr, *cnt = nullptr, *args = nullptr, *disp = nullptr, *stats = nullptr, *statSt = nullptr, *slots = nullptr;
   ID3D11Buffer *id = nullptr, *mask = nullptr, *pre = nullptr, *bad = nullptr, *badSt = nullptr;
   ID3D11UnorderedAccessView *uId = nullptr, *uOff = nullptr, *uCnt = nullptr, *uArgs = nullptr, *uMask = nullptr, *uPre = nullptr;
@@ -360,6 +387,7 @@ ID3D11ShaderResourceView* DepthFor(ID3D11Device* d) {
 // The four dispatches, on what DCS has bound at this draw. The targets must be off; the compute stage is as before afterwards.
 void Dispatches(Ctx* c, ID3D11Buffer* box, ID3D11ShaderResourceView* depth, UINT slot) {
   Gpu& g = g_gpu;
+  ID3D11ComputeShader* const* const cs = g.cs[g_was.at.st4];
   TakeStage(c);
   ID3D11Buffer* b[5] = {};
   UINT f[5] = {}, n[5] = {};
@@ -377,17 +405,17 @@ void Dispatches(Ctx* c, ID3D11Buffer* box, ID3D11ShaderResourceView* depth, UINT
   c->CSSetUnorderedAccessViews(0, 8, u, nullptr);
   g.c1->CSSetConstantBuffers1(0, 5, b, f, n);
   for (int k = 0; k < 3; ++k) Rel(b[k]);  // the stage holds them
-  c->CSSetShader(g.cs[kArgs], nullptr, 0);
+  c->CSSetShader(cs[kArgs], nullptr, 0);
   Trip(1);
   c->Dispatch(1, 1, 1);
   ID3D11UnorderedAccessView* none = nullptr;
   c->CSSetUnorderedAccessViews(6, 1, &none, nullptr);
   c->CSSetShaderResources(13, 1, &g.sDisp);
-  c->CSSetShader(g.cs[kTree], nullptr, 0);
+  c->CSSetShader(cs[kTree], nullptr, 0);
   c->DispatchIndirect(g.disp, 0);
-  c->CSSetShader(g.cs[kScan], nullptr, 0);
+  c->CSSetShader(cs[kScan], nullptr, 0);
   c->Dispatch(1, 1, 1);
-  c->CSSetShader(g.cs[kScatter], nullptr, 0);
+  c->CSSetShader(cs[kScatter], nullptr, 0);
   c->DispatchIndirect(g.disp, 0);
   StageBack(c);
 }
@@ -621,6 +649,7 @@ ID3D11DeviceContext1* CutCtx() { return g_gpu.c1; }  // null before the first cu
 bool Cut(Ctx* c, ID3D11Device* d, ID3D11Buffer* vb, uint32_t trees) {
   Gpu& g = g_gpu;
   if (!g_ready.load(std::memory_order_acquire) || g_latch.load(std::memory_order_relaxed) || d != g.d) return false;
+  if (bbpk::g_rt.cullVs.st4 && !g_ready41.load(std::memory_order_acquire)) return false;
   ID3D11Buffer* const args = vbsp::g_rt.argsOverride;
   const UINT off = vbsp::g_rt.argsOffset;
   if (!args || args != bbpk::g_argsOut || off % 20 || off / 20 >= static_cast<UINT>(bbpk::kSlots)) return false;
@@ -736,9 +765,10 @@ void ResetCut() {
 
 // --- worker -----------------------------------------------------------------
 void ReleaseGpu() {
-  g_ready = false;
+  g_ready = g_ready41 = false;
   Gpu& g = g_gpu;
-  for (auto*& x : g.cs) Rel(x);
+  for (auto& set : g.cs)
+    for (auto*& x : set) Rel(x);
   Rel(g.cmpF), Rel(g.cmpU), Rel(g.c1);
   for (auto** x : {&g.uId, &g.uOff, &g.uCnt, &g.uArgs, &g.uMask, &g.uPre, &g.uDisp, &g.uStats, &g.uBad[0], &g.uBad[1], &g.uBad[2]}) Rel(*x);
   for (auto** x : {&g.sId, &g.sOff, &g.sCnt, &g.sDisp, &g.sPacked}) Rel(*x);
@@ -751,8 +781,8 @@ void ReleaseLever() {  // nothing of ours is under way (ReleaseAll)
   ReleaseGpu();
   g_latch = nullptr;
 }
-ID3D11ComputeShader* MakeCs(ID3D11Device* d, const char* src, const char* entry, const char* macro, const char* value, std::string* err) {
-  const D3D_SHADER_MACRO m[2] = {{macro, value}, {nullptr, nullptr}};
+ID3D11ComputeShader* MakeCs(ID3D11Device* d, const char* src, const char* entry, const char* macro, const char* value, std::string* err, bool st4 = false) {
+  const D3D_SHADER_MACRO m[3] = {{macro, value}, {"ST4", st4 ? "1" : "0"}, {nullptr, nullptr}};
   ID3DBlob *b = nullptr, *e = nullptr;
   ID3D11ComputeShader* s = nullptr;
   if (SUCCEEDED(chainfast::g_compile(src, strlen(src), "tree_cull", m, nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &e)) && b)
@@ -763,6 +793,24 @@ ID3D11ComputeShader* MakeCs(ID3D11Device* d, const char* src, const char* entry,
   if (e) e->Release();
   return s;
 }
+bool MakeSet(ID3D11Device* d, bool st4, std::string* err) {
+  const char* const entry[kCutCs] = {"csArgs", "csTree", "csScan", "csScatter"};
+  for (int i = 0; i < kCutCs; ++i)
+    if (!(g_gpu.cs[st4][i] = MakeCs(d, kCutHlsl, entry[i], "PLANT", std::to_string(g_plant).c_str(), err, st4))) return false;
+  return true;
+}
+// The shaders for speedtree4.1's trees, once BillboardSmallMeshes is on and the lever is ready (worker). False: they did not build:
+// those trees stay packed.
+bool StartLever41(ID3D11Device* d) {
+  if (g_ready41.load() || !g_ready.load() || d != g_gpu.d) return true;
+  std::string err;
+  if (!MakeSet(d, true, &err)) {
+    for (auto*& x : g_gpu.cs[1]) Rel(x);  // not published: the render thread has not seen them
+    return Log("tree cull: shaders for speedtree4.1: %s", err.c_str()), false;
+  }
+  g_ready41.store(true, std::memory_order_release);
+  return true;
+}
 // What the lever needs before the first tree. Null: there; "": not yet, the packing has no argument ring; else why it cannot run.
 const char* StartLever(ID3D11Device* d) {
   Gpu& g = g_gpu;
@@ -772,9 +820,7 @@ const char* StartLever(ID3D11Device* d) {
   if (FAILED(d->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &o, sizeof(o))) || !o.ConstantBufferOffsetting) return "no constant buffer offsets on this device";
   if (!chainfast::LoadCompiler()) return "no shader compiler";
   std::string err;
-  const char* const entry[kCutCs] = {"csArgs", "csTree", "csScan", "csScatter"};
-  bool ok = true;
-  for (int i = 0; i < kCutCs && ok; ++i) ok = (g.cs[i] = MakeCs(d, kCutHlsl, entry[i], "PLANT", std::to_string(g_plant).c_str(), &err)) != nullptr;
+  bool ok = MakeSet(d, false, &err);
   ok = ok && (g.cmpF = MakeCs(d, kCompareHlsl, "csCompare", "T", "float4", &err)) && (g.cmpU = MakeCs(d, kCompareHlsl, "csCompare", "T", "uint4", &err));
   if (!ok) {
     Log("tree cull: shaders: %s", err.c_str());

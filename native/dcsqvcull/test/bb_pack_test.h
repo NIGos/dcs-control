@@ -127,6 +127,14 @@ void PureTests() {
   Check(PackedIndices(dcs, 18, 16, pi) && pi.size() == 288 && pi[0] == 0 && pi[17] == 6 && pi[18] == 10 && pi[287] == 156 &&
             pi[18 * 7 + 4] == 70 + 2,
         "bbpk: packed IB: 18 x 16 indices, copy j offset by 10 j");
+  // The smaller far meshes: their own counts, ten places a copy all the same.
+  Check(PackArgs({12, 37, 0, 0, 5}, 16, &an, 12) == Args{192, 3, 0, 0, 5} && !an && PackArgs({6, 37, 0, 0, 0}, 16, &an, 6) == Args{96, 3, 0, 0, 0} && !an &&
+            PackArgs({18, 37, 0, 0, 0}, 16, &an, 12) == Args{} && an && PackArgs({12, 37, 0, 0, 0}, 16, &an) == Args{} && an,
+        "bbpk: args of the smaller meshes: 12 and 6 indices, another count than the mesh's is an anomaly");
+  const uint32_t six[12] = {0, 1, 2, 0, 2, 3, 3, 2, 4, 3, 4, 5};
+  Check(PackedIndices(six, 12, 16, pi, 6, 12) && pi.size() == 192 && pi[12] == 10 && pi[191] == 155 && !PackedIndices(six, 12, 16, pi, 5, 12) &&
+            PackPlan(256, 16, 6).size() == 96 && PackPlan(256, 16, 6)[6].dst == 2560,
+        "bbpk: packed IB and VB of six vertices: copy j at 10 j, an index past its vertices refused");
   uint32_t bad[18];
   memcpy(bad, dcs, sizeof(bad));
   bad[5] = 10;

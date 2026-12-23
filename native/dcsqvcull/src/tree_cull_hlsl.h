@@ -1,6 +1,6 @@
 // The shaders of tree_cull.h: from tools/compute_cull_bench (tree_shaders.h, cull_shaders.h), for one batch. What the bench puts in
 // constants of its own is read here from the buffers DCS has bound: b0 row 31 z the bucket, b10 row 9 the camera, b11 rows 20-23
-// view-projection.
+// view-projection. ST4 = 1: for the shaders of speedtree4.1.fx: b0 row 32 z the bucket, b10 row 8 the camera, another flat card.
 #pragma once
 
 namespace tcull {
@@ -9,7 +9,7 @@ constexpr char kCutHlsl[] = R"H(
 cbuffer C0 : register(b0) { uint4 c0[33]; };
 cbuffer C10 : register(b1) { float4 c10[10]; };
 cbuffer C11 : register(b2) { float4 c11[45]; };
-cbuffer CBox : register(b3) { float4 card, flatc, pivot; };
+cbuffer CBox : register(b3) { float4 card, flatc, pivot, shape; };  // shape.x: the indices of a packed instance
 cbuffer CSlot : register(b4) { uint recAt; };
 struct Inst { uint4 a,b,c,d; };
 StructuredBuffer<Inst> inst : register(t8);
@@ -31,7 +31,15 @@ RWByteAddressBuffer stats : register(u7);    // batches, refused, trees, kept
 #define Y c11[21]
 #define Z c11[22]
 #define W c11[23]
+#if ST4
+#define BUCKET c0[32].z
+#define EYE c10[8].xyz
+#define OTHER_CAMERA (asuint(c11[44].x)!=0)
+#else
 #define BUCKET c0[31].z
+#define EYE c10[9].xyz
+#define OTHER_CAMERA (asuint(c11[44].x)==1)
+#endif
 static float VWF, VHF;
 static const float EPS=1.0/1048576;          // 16 times the largest relative rounding error of one float operation
 // What is bound must be what the cull was made for, else our draw is empty and the second one is the packed draw as it is: the
@@ -40,7 +48,7 @@ static const float EPS=1.0/1048576;          // 16 times the largest relative ro
 [numthreads(1,1,1)] void csArgs() {
   uint b=BUCKET, N, B, O, M, C; ids.GetDimensions(N); cnts.GetDimensions(B); offs.GetDimensions(O); oCnt.GetDimensions(M); oId.GetDimensions(C);
   uint4 r=uint4(packed[recAt],packed[recAt+1],packed[recAt+2],packed[recAt+3]); uint r4=packed[recAt+4], n=cnts[b], o=offs[b];
-  bool ok=b<B && b<O && b<M && r.x==288 && r.y==(n+15)/16 && !r.z && !r.w && !r4 && n<=C && o<=N && n<=N-o && asuint(c11[44].x)!=1;
+  bool ok=b<B && b<O && b<M && r.x==(uint)shape.x && r.y==(n+15)/16 && !r.z && !r.w && !r4 && n<=C && o<=N && n<=N-o && !OTHER_CAMERA;
   oDisp.Store4(0,uint4(ok?(n+255)/256:0,1,1,0)); oDisp.Store4(16,ok?0:r); oDisp.Store(32,ok?0:r4);
   uint was; stats.InterlockedAdd(0,1,was); if (!ok && (r.x|n)) stats.InterlockedAdd(4,1,was); else if (ok) stats.InterlockedAdd(8,n,was);
 }
@@ -88,6 +96,8 @@ bool hidden(float3 l0, float3 h0, float3 T) {
 // x the larger scale, whatever the camera. Flat card (type 5): pulled by min(1, (|d.y| + .3)^8), d the direction from the
 // camera: seen from the side it shrinks to its pivot; then the full matrix. The fade word scales all three axes when its
 // flag is set. No wind on either (types 4 and 5 skip it). 1.0001: far above the rounding of these few operations.
+// speedtree4.1: the standing card is pulled by min(1, (1.7 - |d.y|)^8), the flat one by min(1, (|d.y| + .3)^1.5), both with their
+// height and towards the root, no pivot: the box reaches down to the root.
 bool dropTree(uint key) {
   Inst t=inst[key]; if ((t.a.x&0xffffff)!=BUCKET) return false;
 #if PLANT == 1
@@ -95,10 +105,10 @@ bool dropTree(uint key) {
 #endif
   uint4 ex=0x7f800000; if (any((t.b&ex)==ex) || any((uint4(t.a.zw,t.c.xy)&ex)==ex) || any((uint2(t.c.z,t.d.x)&ex.xy)==ex.xy)) return false;   // min and max hide a NaN
   float3 p=asfloat(uint3(t.a.zw,t.b.x)), ax=asfloat(t.b.yzw), az=asfloat(t.c.xyz), up=cross(az,ax); float lx=length(ax), lz=length(az), fw=abs(asfloat(t.d.x));
-  bool flag=asfloat(t.d.x)<0||(t.d.w>>31); float f=1.0001*(flag?(card.w==1?fw:max(1,fw)):1), low=flag&&card.w!=1?0:1;
+  bool flag=asfloat(t.d.x)<0||(t.d.w>>31); float f=1.0001*(flag?(card.w==1?fw:max(1,fw)):1), low=ST4||(flag&&card.w!=1)?0:1, pv=ST4?0:pivot.x;
   up*=lx/max(length(up),1e-20); if (!(up.y>=0) || !(min(lx,lz)>1e-6) || !(dot(up,up)>.5*lx*lx)) return false;
-  float3 d=p-c10[9].xyz; if (!(dot(d,d)>1)) return false; float k=min(1,pow(abs(d.y)/length(d)+.3001,8)*1.001);
-  float s=max(lx,lz)*card.x; float3 q=float3(k*flatc.x+pivot.x,max(abs(flatc.z),abs(flatc.w)),k*flatc.y+pivot.x);
+  float3 d=p-EYE; if (!(dot(d,d)>1)) return false; float k=min(1,pow(abs(d.y)/length(d)+.3001,ST4&&PLANT!=4?1.5:8)*1.001);
+  float s=max(lx,lz)*card.x; float3 q=float3(k*flatc.x+pv,max(abs(flatc.z),abs(flatc.w)),k*flatc.y+pv);
   float gx=abs(ax.x)*q.x+abs(up.x)*q.y+abs(az.x)*q.z, gz=abs(ax.z)*q.x+abs(up.z)*q.y+abs(az.z)*q.z, gy=abs(ax.y)*q.x+abs(az.y)*q.z;
   float3 hi=f*float3(max(s,gx),max(lx*max(card.z,0),gy+up.y*max(flatc.w,0)),max(s,gz));
   float3 lo=-f*float3(max(s,gx),max(lx*max(-card.y,0),gy-up.y*low*max(flatc.z,0)+up.y*max(-flatc.z,0)),max(s,gz));
@@ -131,7 +141,7 @@ groupshared uint ts[1024];
   for (i=b;i<e;++i) { uint n=tPre[i]; tPre[i]=run; run+=n; }
   if (gi==0) {
     uint B=BUCKET, M, was; oCnt.GetDimensions(M); if (B<M) { oOff[B]=0; oCnt[B]=total; }
-    oArgs.Store4(0,uint4(288,(total+15)/16,0,0)); oArgs.Store(16,0); stats.InterlockedAdd(12,total,was);
+    oArgs.Store4(0,uint4((uint)shape.x,(total+15)/16,0,0)); oArgs.Store(16,0); stats.InterlockedAdd(12,total,was);
   }
 }
 [numthreads(256,1,1)] void csScatter(uint3 gid:SV_GroupID, uint gi:SV_GroupIndex) {

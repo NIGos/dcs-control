@@ -81,7 +81,7 @@ struct Window;
 namespace bbpk {  // bb_pack.h (included after per_eye_pass.h)
 bool DrawPre(ID3D11DeviceContext* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11Buffer* vb, UINT vbStride,
              UINT vbOff, ID3D11Buffer* ib, DXGI_FORMAT ibFmt, UINT ibOff, ID3D11Buffer* args, UINT argsOff,
-             ID3D11Buffer** argsOut, UINT* argsOutOff, bool flat);
+             ID3D11Buffer** argsOut, UINT* argsOutOff, bool flat, UINT nVtx = 10, UINT nIdx = 18);
 void DrawPost(ID3D11DeviceContext* c);
 void Abort(ID3D11DeviceContext* c);
 void FrameStep(ID3D11DeviceContext* c, ID3D11Device* d, uint64_t frame);
@@ -109,11 +109,13 @@ void ReleaseAll();
 // Where a tree vertex shader reads its records, ids, offsets (one after the other) and counts. records < 0: no bounds for that shader.
 struct VsSlots {
   int records = -1, counts = -1;
+  bool st4 = false;  // a shader of speedtree4.1.fx: its bucket, camera and card motion are its own (tree_cull_hlsl.h, ST4)
   explicit operator bool() const { return records >= 0; }
 };
 uint64_t VsCode(const uint8_t* blob, size_t n);
 VsSlots SlotsOfVs(uint64_t code);
-bool BoxOfMesh(const uint8_t* v, float* out);
+int CardKin(uint64_t code);
+bool BoxOfMesh(const uint8_t* v, float* out, unsigned nVtx = 10, unsigned nIdx = 18);
 }  // namespace tcull
 
 namespace vbsp {
@@ -125,6 +127,26 @@ constexpr UINT kVertexBytes = 72;                          // the billboard vert
 constexpr UINT kVertexCount = 10;                          // cap_draws.csv c_f1: vb_bytes 720
 constexpr UINT kSrcBytes = kVertexBytes * kVertexCount;    // 720
 constexpr UINT kIndexBytes = 72;                           // 18 R32 indices: 0,1,2 0,2,3 3,2,4 3,4,5 6,7,8 8,9,6
+// [D3D] BillboardSmallMeshes (default 0): the other far meshes of DCS's trees, all with the same 72-byte vertex. 8 vertices, 12
+// indices: both cards, most of Sinai's trees and a few elsewhere. 6 and 12, 4 and 6: one card each, the two draws of every distant
+// tree of speedtree4.1 (Caucasus, Persian Gulf). G-buffer passes only.
+struct CardShape {
+  UINT vtx, idx;
+};
+constexpr CardShape kSmallShapes[] = {{8, 12}, {6, 12}, {4, 6}};
+std::atomic<bool> g_small{false};
+inline bool SmallShape(UINT ibBytes, UINT vbBytes) {
+  for (const CardShape& s : kSmallShapes)
+    if (ibBytes == s.idx * 4 && vbBytes == s.vtx * kVertexBytes) return true;
+  return false;
+}
+// For the prefilter, which knows one buffer at a time: a size that no billboard has.
+inline bool IbSizeBad(UINT n) {
+  return n && n != kIndexBytes && !(g_small.load(std::memory_order_relaxed) && (n == 48 || n == 24));
+}
+inline bool VbSizeBad(UINT n) {
+  return n && n != kSrcBytes && !(g_small.load(std::memory_order_relaxed) && (n == 576 || n == 432 || n == 288));
+}
 constexpr int kMaxStride = 4096;
 constexpr int kAppStride = 256;                            // what DCS Control writes with the option on (K1P)
 
@@ -145,14 +167,16 @@ inline const char* MatchName(Match m) {
 }
 // The billboard draw, exactly (c_f1 capture: 68 of 964 G-buffer DrawIndexedInstancedIndirect calls, 17 per view,
 // 15 distinct VBs; every other draw differs in at least one of these). Pure function of the IA state.
-inline Match Identify(const DrawIa& d) {
+// smallToo: the shapes of kSmallShapes too.
+inline Match Identify(const DrawIa& d, bool smallToo = false) {
+  smallToo = smallToo && SmallShape(d.ibBytes, d.vbBytes);
   if (!d.ib) return kNoIb;
   if (d.ibFmt != DXGI_FORMAT_R32_UINT) return kIbFormat;
-  if (d.ibBytes != kIndexBytes) return kIbSize;
+  if (d.ibBytes != kIndexBytes && !smallToo) return kIbSize;
   if (d.ibOff != 0) return kIbOffset;
   if (!d.vb) return kNoVb;
   if (d.vbStride != kVertexBytes) return kVbStride;
-  if (d.vbBytes != kSrcBytes) return kVbSize;
+  if (d.vbBytes != kSrcBytes && !smallToo) return kVbSize;
   if (d.vbOff != 0) return kVbOffset;
   if (d.topo != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return kTopology;
   return kMatch;
@@ -1113,11 +1137,11 @@ inline int PrefilterVerdict(bool sizeCache) {
   if (sizeCache) {
     if (g_rt.ibKnown) {
       const UINT n = KnownSize(g_rt.ibSet, g_sizePass);
-      if (n && n != kIndexBytes) return kPfSize;
+      if (IbSizeBad(n)) return kPfSize;
     }
     if (g_rt.vbKnown) {
       const UINT n = KnownSize(g_rt.vbSet, g_sizePass);
-      if (n && n != kSrcBytes) return kPfSize;
+      if (VbSizeBad(n)) return kPfSize;
     }
   }
   return kPfPass;
@@ -1146,7 +1170,7 @@ inline bool FastSizeRejects() {
   if (g_rt.ibKnown) {
     if (g_rt.fastIb != g_rt.ibSet) {
       const UINT n = KnownSize(g_rt.ibSet, g_sizePass);
-      g_rt.fastIb = g_rt.ibSet, g_rt.fastIbBad = n && n != kIndexBytes;
+      g_rt.fastIb = g_rt.ibSet, g_rt.fastIbBad = IbSizeBad(n);
       ++g_rt.fastLookups;
     }
     if (g_rt.fastIbBad) return true;
@@ -1154,7 +1178,7 @@ inline bool FastSizeRejects() {
   if (g_rt.vbKnown) {
     if (g_rt.fastVb != g_rt.vbSet) {
       const UINT n = KnownSize(g_rt.vbSet, g_sizePass);
-      g_rt.fastVb = g_rt.vbSet, g_rt.fastVbBad = n && n != kSrcBytes;
+      g_rt.fastVb = g_rt.vbSet, g_rt.fastVbBad = VbSizeBad(n);
       ++g_rt.fastLookups;
     }
     if (g_rt.fastVbBad) return true;
@@ -1316,7 +1340,7 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
     vbUsage = bd.Usage;
   }
   c->IAGetPrimitiveTopology(&ia.topo);
-  const Match m = Identify(ia);
+  const Match m = Identify(ia, g_rt.passKind == kPairGBuffer && g_small.load(std::memory_order_relaxed));
   const bool flatPass = g_rt.passKind == kPairFlat;
   CountRt(flatPass ? c_flatIndirect : c_indirect);
   ++g_rt.passIndirect;
@@ -1338,7 +1362,8 @@ bool DrawPreBody(Ctx* c, ID3D11Device* d) {
   g_rt.restore = g_rt.packK > 0;
   if (g_rt.packK > 0 && g_rt.stride > 0 && vbUsage == D3D11_USAGE_IMMUTABLE &&  // R8 #1: packed copies come from the VB too
       bbpk::DrawPre(c, d, g_rt.packK, static_cast<UINT>(g_rt.stride), g_rt.frame, vb, ia.vbStride, ia.vbOff, ib, ia.ibFmt,
-                    ia.ibOff, g_rt.dcsArgs, g_rt.dcsArgsOff, &g_rt.argsOverride, &g_rt.argsOffset, flatPass)) {
+                    ia.ibOff, g_rt.dcsArgs, g_rt.dcsArgsOff, &g_rt.argsOverride, &g_rt.argsOffset, flatPass, ia.vbBytes / kVertexBytes,
+                    ia.ibBytes / 4)) {
     // packed: DCS's slot-0 binding back in Post (bb_pack.h's DrawPost puts VS and IB back first)
   } else if (g_rt.stride > 0 && !FlatSpreadAllowed(g_rt.passKind, vbUsage)) {
     // a VB DCS may update within the frame: DCS's own binding, no copy made or refreshed (REVIEW_R7 #4, R8 #1)

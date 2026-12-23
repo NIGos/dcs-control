@@ -304,6 +304,7 @@ void LoadConfig(bool initial) {
   // billboard packing (bb_pack.h, "Packed distant trees"; acts only with the spread on); live
   c.billboardPack = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPack", 0, ini.c_str()));
   c.billboardPackShippedOnly = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPackShippedOnly", 0, ini.c_str()));  // dev
+  c.billboardSmallMeshes = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardSmallMeshes", 0, ini.c_str()));
   c.threeViews = GetPrivateProfileIntW(L"Views", L"ThreeViews", 0, ini.c_str()) != 0;  // 0.7 three_views.h
   c.threeViewsStripNdc = std::clamp(ReadDouble(L"Views", L"ThreeViewsStripNdc", 0.55, ini), 0.2, 0.9);
   c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 31;
