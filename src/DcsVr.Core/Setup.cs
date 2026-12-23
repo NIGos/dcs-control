@@ -82,7 +82,7 @@ public static class Readiness
             if (!profile.BinauralHrtf.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase) && Binaural.IsValidHrtfName(profile.BinauralHrtf) && !service.Hrtf.Contains(profile.BinauralHrtf))
                 Add("audio-hrtf-missing", CheckState.Warning, "3D headphone audio", $"Your ear profile \"{profile.BinauralHrtf}\" is missing, so the generic one is used. Import the SOFA file again under Sound, or choose Generic.");
             if (profile.UsesHeadPosePublish && !File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
-                Add("audio-head-pose", CheckState.Manual, "3D headphone audio", "Update head tracking between frames is not available in this version of DCS Control. Sounds follow DCS's own head position.");
+                Add("audio-head-pose", CheckState.Manual, "3D headphone audio", "Head tracking between frames is not available in this version of DCS Control. Sounds follow DCS's own head position.");
             // Only about a DCS start that had it on (the applied profile's), never one from before it was turned on.
             if (inventory.OptionsPath is { } audioOptions && File.Exists(audioOptions) && service.ReadAppliedProfile()?.Profile.ForLaunch().UsesBinauralAudio == true
                 && Binaural.ReadStatus(audioOptions, inventory.DcsRunning) is { } audio)
@@ -142,7 +142,7 @@ public static class Readiness
         {
             var driver = inventory.Drivers.FirstOrDefault(d => d.Name.Contains("customheadset", StringComparison.OrdinalIgnoreCase));
             Add("sboys-registration", driver is { LibraryExists: true, Blocked: false } ? CheckState.Pass : CheckState.Error,
-                "Sboys SteamVR driver", driver is null ? "The Sboys driver is not installed. On DCS & headset press Download / verify, then Open Sboys tool and choose About → Install driver. Then press Check this PC." : driver.Blocked ? "SteamVR has disabled or blocked this driver. Enable it in SteamVR Manage Add-ons." : driver.LibraryExists ? driver.Directory : "The registered driver DLL is missing or is not x64.", "sboys");
+                "Sboys SteamVR driver", driver is null ? "The Sboys driver is not installed. Under Setup, DCS and headset, press Download and verify, then Open Sboys tool and choose About → Install driver. Then press Check this PC." : driver.Blocked ? "SteamVR has disabled or blocked this driver. Enable it in SteamVR Manage Add-ons." : driver.LibraryExists ? driver.Directory : "The registered driver DLL is missing or is not x64.", "sboys");
             if (driver is not null)
                 Add("sboys-version", GazeBridge.RuntimeProvidesGaze(inventory) ? CheckState.Pass : driver.Version is null ? CheckState.Warning : CheckState.Error,
                     "Sboys driver version", "Found " + (driver.Version is { } found ? "driver " + found : "a driver without a version") + ". DCS Control works with 1.3.0. To install it, open the Sboys tool and choose About → Install driver.", "sboys");

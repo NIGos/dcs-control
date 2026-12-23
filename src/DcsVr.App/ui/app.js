@@ -403,7 +403,7 @@ function featureSummary(key, p) {
   }
   if (key === 'dlss') {
     if (!p.neuralRendering) return foveatedSr(p) ? 'Foveated Super Resolution on · DLSS 5 off' : usesAnyDlssImprovement(p) ? 'DLSS 5 off · DLSS improvements on' : 'Original image';
-    const area = p.quadFocusAdapter ? (p.neuralFocusArea < 100 ? `Middle ${p.neuralFocusArea}% of the focus area` : 'Whole focus area') : 'Whole view';
+    const area = p.quadFocusAdapter ? (p.neuralFocusArea < 100 ? `Central ${p.neuralFocusArea}% of the focus area` : 'Whole focus area') : 'Whole view';
     // A missing runtime file is the note under it.
     return [area, p.neuralStyle, foveatedSr(p) ? 'Foveated Super Resolution' : null].filter(Boolean).join(' · ');
   }
@@ -1325,7 +1325,7 @@ function renderEngine() {
   const CPU_STATE = {on: 'On', off: 'Off', waiting: 'Waiting'};
   // A part the running DCS still has on although it is now off here (issue 76): the status is from the last DCS start.
   const CPU_KEY = {'Faster asset decompression': 'engineCpuOptInflate', 'Alternative terrain lookup': 'engineCpuOptTerrain', 'Faster ground vehicle routes': 'engineCpuOptGroundRoutes',
-    'Low-power frame pacing (AMD)': 'engineCpuOptLowPowerPacer', 'Reduce sound update frequency': 'engineCpuOptSoundCull'};
+    'Low-power frame pacing': 'engineCpuOptLowPowerPacer', 'Fewer sound updates': 'engineCpuOptSoundCull'};
   const cpuLater = p => p.state !== 'off' && profile && CPU_KEY[p.name] && profile[CPU_KEY[p.name]] === false ? ' · off from the next DCS start' : '';
   const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}${cpuLater(p)}</dd>`).join('');
   // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
@@ -1848,11 +1848,11 @@ function updateControls() {
     $('coveragePeriphery').hidden = $('focusBox').hidden; }
   // Pimax Play's units for Quad Views; fractions of the view for stereo Cheeky without Quad Views.
   const pimaxFound = state?.pimax?.found;
-  $('coverageDetail').textContent = quad(profile) ? (e.pimax ? `Pimax ${state.pimax.preset ? '' : 'Play '}${state.pimax.short} · focus ${focusShare(e.w,e.h)}` : `Horizontal FOV ${whole(PIMAX.quickFromShare(profile.foveaWidth))}% · Vertical FOV ${whole(PIMAX.quickFromShare(profile.foveaHeight))}% · Center ${whole(PIMAX.centerFromDensity(profile.quadFocusScale))}% · Peripheral ${whole(PIMAX.peripheralPercent(profile.peripheralScale))}%${e.offset ? ' · Vertical offset '+whole(PIMAX.offsetFromStored(e.offset)) : ''}${e.side ? ' · Horizontal offset '+whole(PIMAX.offsetFromStored(e.side)) : ''} (Pimax Quick units)`)
-    : owns ? `${Math.round(e.w*100)}% width · ${Math.round(e.h*100)}% height · ${Math.round(e.periphery*100)}% peripheral scale` : profile.quadViews === 'PimaxNative' && pimaxFound ? `Pimax native · ${state.pimax.preset ? 'Pimax' : 'Pimax Play'} ${state.pimax.short}` + (state.pimax.converted?.nativeWidth > 0 && !pimaxUnreadable(state.pimax) ? ` · focus ${focusShare(state.pimax.converted.nativeWidth,state.pimax.converted.nativeHeight)}` : '') : 'Coverage is controlled by the selected provider.';
+  $('coverageDetail').textContent = quad(profile) ? (e.pimax ? `Pimax ${state.pimax.preset ? '' : 'Play '}${state.pimax.short} · focus ${focusShare(e.w,e.h)}` : `Focus width ${whole(PIMAX.quickFromShare(profile.foveaWidth))}% · height ${whole(PIMAX.quickFromShare(profile.foveaHeight))}% · resolution ${whole(PIMAX.centerFromDensity(profile.quadFocusScale))}% · periphery ${whole(PIMAX.peripheralPercent(profile.peripheralScale))}%${e.offset ? ' · vertical position '+whole(PIMAX.offsetFromStored(e.offset)) : ''}${e.side ? ' · horizontal position '+whole(PIMAX.offsetFromStored(e.side)) : ''}`)
+    : owns ? `${Math.round(e.w*100)}% width · ${Math.round(e.h*100)}% height · ${Math.round(e.periphery*100)}% periphery` : profile.quadViews === 'PimaxNative' && pimaxFound ? `Pimax native · ${state.pimax.preset ? 'Pimax' : 'Pimax Play'} ${state.pimax.short}` + (state.pimax.converted?.nativeWidth > 0 && !pimaxUnreadable(state.pimax) ? ` · focus ${focusShare(state.pimax.converted.nativeWidth,state.pimax.converted.nativeHeight)}` : '') : 'Your Quad Views sets the focus area.';
   // Pixels DCS renders for the four views, against normal stereo at the same resolution (before DLSS; overlap counts twice).
   const pixels = quad(profile) ? e.periphery**2 + e.w*e.h*e.focus**2 : null;
-  $('coverageNote').textContent = pixels !== null ? `DCS renders about ${Math.round(pixels*100)}% of the pixels of normal stereo rendering (before DLSS upscaling).` : owns ? '' : 'Pimax native and alternative providers set their coverage in their own tools.';
+  $('coverageNote').textContent = pixels !== null ? `DCS renders about ${Math.round(pixels*100)}% of the pixels of normal stereo rendering (before DLSS upscaling).` : owns ? '' : 'Its own tool sets the focus area.';
   renderPimax(); renderFeatures(); renderSavedRuntime();
   // Inside a job that forbids breakaway the DCS launcher cannot start the game (LaunchSafety.CurrentJob).
   const launcher = fields.find(f => f.path === 'keepDcsLauncher'), blocked = Boolean(state?.launcherBlocked);
@@ -1896,7 +1896,7 @@ function renderHeadsetSoftware() {
   const other = state?.inventory?.otherOpenXrRuntime, otherLine = $('otherRuntime');
   // The Quest 3 VD route runs on VDXR by design: the line is for headsets without a route of their own.
   otherLine.hidden = !other || vdRoute(profile);
-  otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features are made for Pimax Play and SteamVR.` : '';
+  otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR or Virtual Desktop.` : '';
 }
 /** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation shows only then,
  *  or while it is on, so it can be turned off. */
@@ -1922,7 +1922,7 @@ function renderCadence() {
   const metrics = [
     ['DCS needs to render',target ? n(target)+' FPS' : 'Unknown',native ? 'The full refresh rate; no generated frames until you switch.' : adaptive ? 'The full refresh rate; generated frames only while DCS falls behind.' : fg ? (profile.frameGenFactor === 0 ? 'Half the refresh rate; a third while DCS falls behind.' : multiplier === 3 ? 'A third of the refresh rate.' : 'Half the refresh rate.') : 'The full refresh rate; frame generation is off.'],
     ['DCS frame limit',cap === null ? 'Not set' : n(cap)+' FPS',limit === 'Preserve' ? (cap === null ? 'DCS has no limit set; left as it is.' : 'DCS\'s own limit, left as it is.') : limit === 'MatchRefresh' && !hz ? (cap === null ? 'You have none set; the' : 'Your own limit: the') + ' headset\'s refresh rate is not known now.' : profile.fpsLimit === 'Preserve' ? (native ? 'Set to the refresh rate for Native.' : 'Set to the refresh rate for Only when needed.') : 'Set in DCS at launch.'],
-    !hz ? ['Headset','Unknown','The refresh rate is read while the headset is on. To enter it yourself, turn off Use the headset\'s refresh rate.']
+    !hz ? ['Headset','Unknown','The refresh rate is read while the headset is on. To enter it yourself, turn off Read the refresh rate.']
       : ['Headset',n(hz)+' Hz' + (profile.refreshFromHeadset && state?.headsetRefresh ? ' · '+escape(state.headsetRefresh.source) : ''),fg ? `Up to ${n(cap === null ? hz : Math.min(hz,cap*multiplier))} FPS with generated frames.` : 'Set this refresh rate in ' + routeOf(profile).software + '.']
   ];
   $('cadenceMetrics').innerHTML = metrics.map(b => `<div class="budget"><span>${b[0]}</span><b>${b[1]}</b><p>${b[2]}</p></div>`).join('');
@@ -2125,7 +2125,7 @@ document.addEventListener('visibilitychange', () => {
 const CHECK_INFO = {
   'neural-runtime':['DLSS 5 file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}], 'neural-runtime-identity':['DLSS 5 file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}],
   'originals-damaged':['Original files',{page:'recovery',label:'Stock DCS'}], 'leftovers':['Original files',{page:'recovery',label:'Stock DCS'}],
-  'vd-not-found':['Virtual Desktop',{page:'setup',label:'Open'}], 'vd-gaze':['Focus movement',{reveal:'gaze',label:'Open'}], 'vd-refresh':['Headset refresh rate',{reveal:'headsetRefreshHz',label:'Open'}],
+  'vd-not-found':['Virtual Desktop',{page:'setup',label:'Open'}], 'vd-gaze':['Focus movement',{reveal:'gaze',label:'Open'}], 'vd-refresh':['Refresh rate',{reveal:'headsetRefreshHz',label:'Open'}],
   'depth-agl':['Depth boost',{reveal:'depthBoostMinAglM',label:'Open'}], 'framegen-pass-through':['Stop generating',{reveal:'frameGenPassThrough',label:'Open'}],
   'framegen-helmet-symbols':['Helmet symbols',{reveal:'frameGenHelmetSymbols',label:'Open'}],
   'dcs-not-found':['DCS program',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
@@ -2138,9 +2138,9 @@ const CHECK_INFO = {
   'neural-hotkey':['DLSS 5 key',{reveal:'neuralToggleKey',label:'Change'}], 'neural-hotkey-dcs':['DLSS 5 key',{reveal:'neuralToggleKey',label:'Change'}],
   'diagnostic-hotkey':['Headset panel key',{reveal:'diagnosticOverlayKey',label:'Change'}], 'diagnostic-hotkey-dcs':['Headset panel key',{reveal:'diagnosticOverlayKey',label:'Change'}],
   'engine-hotkey':['Engine Optimizations key',{reveal:'engineToggleKey',label:'Change'}], 'engine-hotkey-dcs':['Engine Optimizations key',{reveal:'engineToggleKey',label:'Change'}],
-  'engine-timer':['Streaming timer refresh',{reveal:'engineTimerRefreshUs',label:'Open'}], 'engine-compile-threads':['Compile threads',{reveal:'engineShaderCompileWorkers',label:'Open'}], 'engine-dev':['Developer mode',{reveal:'engineDevMode',label:'Open'}], 'engine-dev-missing':['Developer mode',{reveal:'engineDevMode',label:'Open'}],
+  'engine-timer':['Streaming timer refresh',{reveal:'engineTimerRefreshUs',label:'Open'}], 'engine-compile-threads':['Shader compile threads',{reveal:'engineShaderCompileWorkers',label:'Open'}], 'engine-dev':['Developer mode',{reveal:'engineDevMode',label:'Open'}], 'engine-dev-missing':['Developer mode',{reveal:'engineDevMode',label:'Open'}],
   'nvidia-mfaa':['NVIDIA MFAA',null], 'eye-distance':['Eye distance',{reveal:'eyeDistanceMm',label:'Open'}],
-  'smooth-cursor-images':['Smooth mouse cursor',{reveal:'smoothCursor',label:'Open'}], 'fps-cap':['Frame limit',{reveal:'fpsLimit',label:'Open'}], 'dcs-vsync':['Desktop VSync',{reveal:'disableDcsVSync',label:'Open'}],
+  'smooth-cursor-images':['Smooth mouse cursor',{reveal:'smoothCursor',label:'Open'}], 'fps-cap':['Frame limit',{reveal:'fpsLimit',label:'Open'}], 'dcs-vsync':['Turn off VSync',{reveal:'disableDcsVSync',label:'Open'}],
   'hotkey-conflict':['In-flight keys',{reveal:'diagnosticOverlayKey',label:'Change'}],
   // 3D headphone audio (ProfileValidation and Readiness: the module's ranges, its key, DCS's sound output, the log).
   'audio-hrtf':['Ear profile',{reveal:'binauralHrtf',label:'Choose'}], 'audio-hrtf-missing':['Ear profile',{reveal:'binauralHrtf',label:'Choose'}],
@@ -2153,15 +2153,15 @@ const CHECK_INFO = {
   'audio-backoff':['CPU budget',{reveal:'binauralCpuBudgetPercent',label:'Open'}],
   'audio-cockpit-space':['Cockpit space',{reveal:'cockpitSpace',label:'Open'}], 'audio-cockpit-type':['Cockpit type',{reveal:'cockpitSpaceFamily',label:'Choose'}],
   'audio-space-early':['Cockpit space',{reveal:'cockpitSpace',label:'Open'}],
-  'pimax-fovea':['Focus area from Pimax Play',{page:'foveation',label:'Open'}], 'quad-coverage-cap':['Focus area size',{page:'foveation',label:'Open'}], 'quad-vertical-offset':['Vertical offset',{reveal:'pimaxVerticalOffset',label:'Open'}], 'quad-offset-gaze':['Vertical offset',{reveal:'pimaxVerticalOffset',label:'Open'}], 'quad-horizontal-offset':['Horizontal offset',{reveal:'pimaxHorizontalOffset',label:'Open'}], 'quad-offset-side':['Horizontal offset',{reveal:'pimaxHorizontalOffset',label:'Open'}],
+  'pimax-fovea':['Focus area from Pimax Play',{page:'foveation',label:'Open'}], 'quad-coverage-cap':['Focus area size',{page:'foveation',label:'Open'}], 'quad-vertical-offset':['Vertical position',{reveal:'pimaxVerticalOffset',label:'Open'}], 'quad-offset-gaze':['Vertical position',{reveal:'pimaxVerticalOffset',label:'Open'}], 'quad-horizontal-offset':['Horizontal position',{reveal:'pimaxHorizontalOffset',label:'Open'}], 'quad-offset-side':['Horizontal position',{reveal:'pimaxHorizontalOffset',label:'Open'}],
   'quad-cheeky':['Quad Views and DLSS',{page:'foveation',label:'Open'}], 'quad-runtime':['Quad Views',{reveal:'quadViews',label:'Open'}], 'quad-adapter-provider':['Quad Views',{reveal:'quadViewsLayerDirectory',label:'Open'}],
-  'quad-focus':['Focus adapter',null], 'pimax-native-replaced':['Quad Views',null], 'fovea-source':['Focus area settings',{reveal:'foveaSource',label:'Open'}],
+  'quad-focus':['DLSS 5 on the focus area',null], 'pimax-native-replaced':['Quad Views',null], 'fovea-source':['Focus area settings',{reveal:'foveaSource',label:'Open'}],
   'boost-choice':['CPU Boost',{page:'boost',label:'Open'}], 'engine-prefetch':['Terrain prefetch fix',{reveal:'boostPrefetch',label:'Open'}], 'monitor-mode':['Monitor mode',{reveal:'flightDisplayMode',label:'Open'}], 'boost-high-priority':['DCS priority',{reveal:'boostDcsPriority',label:'Open'}],
-  'framegen-factor':['Generated frames',{reveal:'frameGenFactor',label:'Open'}], 'flow-preset':['Optical flow',{reveal:'flowPreset',label:'Open'}], 'flow-scale':['Optical flow',{reveal:'nvidiaFlowScale',label:'Open'}],
+  'framegen-factor':['Generated frames',{reveal:'frameGenFactor',label:'Open'}], 'flow-preset':['Motion quality',{reveal:'flowPreset',label:'Open'}], 'flow-scale':['Motion resolution',{reveal:'nvidiaFlowScale',label:'Open'}],
   'fps-mode':['Frame limit',{reveal:'fpsLimit',label:'Open'}], 'fps-under-target':['Frame limit',{reveal:'fpsLimit',label:'Open'}], 'adaptive-cadence-cap':['Frame limit',{reveal:'fpsLimit',label:'Open'}],
   'refresh-rate':['Refresh rate',{reveal:'refreshFromHeadset',label:'Open'}], 'external-limiters':['Other FPS limits',null], 'runtime-reprojection':['Motion smoothing',null], 'native-quad-buffer':['Smoothness buffer',{reveal:'frameGenDeepPipeline',label:'Open'}],
   'route-mismatch':['Headset',{page:'setup',label:'Open'}], 'steamvr-not-found':['SteamVR',{guide:'steamvr',label:'Guide'}],
-  'gaze-bridge-missing':['Eye tracking on Sboys',{guide:'gaze',label:'Guide'}], 'runtime':['OpenXR runtime',{page:'setup',label:'Open'}],
+  'gaze-bridge-missing':['Eye tracking',{guide:'gaze',label:'Guide'}], 'runtime':['OpenXR runtime',{page:'setup',label:'Open'}],
   'active-backup':['Applied profile',{page:'recovery',label:'Stock DCS'}], 'deployment':['Files and components',{page:'diagnostics',label:'Review',review:true}],
   'write-access':['Write access to game folders',{action:'grantWriteAccess',label:'Grant access'}], 'write-blocked':['Write access to game folders',null],
   'dlss-gpu':['DLSS 5 graphics card',{page:'dlss',label:'Open'}], 'framegen-gpu':['Frame generation graphics card',{reveal:'frameGen',label:'Open'}],
@@ -2180,10 +2180,10 @@ const CHECK_INFO = {
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'periphery-preset-dlss':['DLSS preset',null], 'dlss-improvements-dlss':['DLSS improvements',null], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
-  'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth convention',{reveal:'neuralDepth',label:'Open'}],
-  'fovea-width':['Focus width',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Peripheral resolution',{reveal:'pimaxPeripheral',label:'Open'}],
-  'foveated-sr-periphery':['Periphery resolution',{reveal:'foveatedDlssPeripheralScale',label:'Open'}], 'foveated-sr-center-preset':['Focus preset',{reveal:'foveatedDlssCenterPreset',label:'Open'}],
-  'foveated-sr-periphery-preset':['Periphery preset',{reveal:'foveatedDlssPeripheryPreset',label:'Open'}], 'quad-focus-scale':['Center resolution',{reveal:'quadFocusScale',label:'Open'}], 'quad-sharpening':['Focus sharpening',{reveal:'quadSharpening',label:'Open'}], 'quad-periphery-contrast':['Periphery contrast',{reveal:'quadPeripheryContrast',label:'Open'}], 'quad-edge-blend':['Focus edge blending',{reveal:'quadEdgeBlend',label:'Open'}], 'quad-gaze-glide':['Smooth small moves',{reveal:'quadGazeGlideMs',label:'Open'}], 'quad-focus-fade-in':['Fade in',{reveal:'quadFocusFadeIn',label:'Open'}], 'quad-band-match':['Match brightness at the edge',{reveal:'quadBandMatch',label:'Open'}], 'neural-scale':['Working scale',{reveal:'neuralWorkingScale',label:'Open'}], 'neural-intensity':['Intensity',{reveal:'neuralIntensity',label:'Open'}], 'neural-local-tone':['Local tone',{reveal:'neuralLocalTone',label:'Open'}], 'neural-local-structure':['Local structure',{reveal:'neuralLocalStructure',label:'Open'}], 'neural-skin-structure':['Skin structure',{reveal:'neuralSkinStructure',label:'Open'}], 'neural-color':['Color strength',{reveal:'neuralColorStrength',label:'Open'}], 'neural-transfer':['Transfer strength',{reveal:'neuralTransferStrength',label:'Open'}], 'neural-paper-white':['Paper white scale',{reveal:'neuralPaperWhiteScale',label:'Open'}], 'neural-motion-x':['Motion scale X',{reveal:'neuralMotionScaleX',label:'Open'}], 'neural-motion-y':['Motion scale Y',{reveal:'neuralMotionScaleY',label:'Open'}], 'rendered-fps-cap':['Custom limit',{reveal:'renderedFpsCap',label:'Open'}], 'far-depth-hotkey':['Far depth key',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-hotkey-dcs':['Far depth key',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-preset':['Far depth',{reveal:'farDepthPreset',label:'Open'}], 'schema':['Profile file',null], 'profile-id':['Profile name',null], 'profile-name':['Profile name',null], 'enum':['Profile file',null]
+  'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth direction',{reveal:'neuralDepth',label:'Open'}],
+  'fovea-width':['Focus width in stereo',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height in stereo',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Periphery resolution',{reveal:'pimaxPeripheral',label:'Open'}],
+  'foveated-sr-periphery':['Super Resolution periphery',{reveal:'foveatedDlssPeripheralScale',label:'Open'}], 'foveated-sr-center-preset':['Focus preset',{reveal:'foveatedDlssCenterPreset',label:'Open'}],
+  'foveated-sr-periphery-preset':['Periphery preset',{reveal:'foveatedDlssPeripheryPreset',label:'Open'}], 'quad-focus-scale':['Focus resolution',{reveal:'quadFocusScale',label:'Open'}], 'quad-sharpening':['Focus sharpening',{reveal:'quadSharpening',label:'Open'}], 'quad-periphery-contrast':['Periphery contrast',{reveal:'quadPeripheryContrast',label:'Open'}], 'quad-edge-blend':['Focus edge blending',{reveal:'quadEdgeBlend',label:'Open'}], 'quad-gaze-glide':['Smooth small gaze movements',{reveal:'quadGazeGlideMs',label:'Open'}], 'quad-focus-fade-in':['Focus fade-in',{reveal:'quadFocusFadeIn',label:'Open'}], 'quad-band-match':['Match brightness at the edge',{reveal:'quadBandMatch',label:'Open'}], 'neural-scale':['Working scale',{reveal:'neuralWorkingScale',label:'Open'}], 'neural-intensity':['Intensity',{reveal:'neuralIntensity',label:'Open'}], 'neural-local-tone':['Local contrast',{reveal:'neuralLocalTone',label:'Open'}], 'neural-local-structure':['Fine detail',{reveal:'neuralLocalStructure',label:'Open'}], 'neural-skin-structure':['Skin detail',{reveal:'neuralSkinStructure',label:'Open'}], 'neural-color':['Color strength',{reveal:'neuralColorStrength',label:'Open'}], 'neural-transfer':['Transfer strength',{reveal:'neuralTransferStrength',label:'Open'}], 'neural-paper-white':['White level',{reveal:'neuralPaperWhiteScale',label:'Open'}], 'neural-motion-x':['Horizontal motion scale',{reveal:'neuralMotionScaleX',label:'Open'}], 'neural-motion-y':['Vertical motion scale',{reveal:'neuralMotionScaleY',label:'Open'}], 'rendered-fps-cap':['Custom limit',{reveal:'renderedFpsCap',label:'Open'}], 'far-depth-hotkey':['Far depth key',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-hotkey-dcs':['Far depth key',{reveal:'farDepthToggleKey',label:'Change'}], 'far-depth-preset':['Far depth',{reveal:'farDepthPreset',label:'Open'}], 'schema':['Profile file',null], 'profile-id':['Profile name',null], 'profile-name':['Profile name',null], 'enum':['Profile file',null]
 };
 /** A key conflict opens the key its message names first (ProfileValidation's wording). */
 function conflictInfo(text) {
@@ -2191,11 +2191,11 @@ function conflictInfo(text) {
     ['Engine Optimizations switch','engineToggleKey'],['DLSS 5 toggle','neuralToggleKey']].find(([name]) => String(text).startsWith('The '+name))?.[1] || 'diagnosticOverlayKey';
   return ['In-flight keys',{reveal:key,label:'Change'}];
 }
-/** An app-list check (ProfileValidation: "Free VRAM cannot close …", "Programs to close has …", "CPU Boost cannot move …",
+/** An app-list check (ProfileValidation: "Free video memory cannot close …", "Programs to close has …", "CPU Boost cannot move …",
  *  "Background apps has …") opens the list it names, inside its fold if need be. */
 const APP_LIST_CHECKS = ['boost-launcher','boost-vd-stream','boost-app-name','boost-app-wildcard'];
 function listInfo(text) {
-  return ['CPU Boost app lists',{reveal:/^(Free VRAM|Programs to close)/.test(String(text)) ? 'freeVramApps' : 'boostBackgroundApps',label:'Open'}];
+  return ['App lists',{reveal:/^(Free video memory|Programs to close)/.test(String(text)) ? 'freeVramApps' : 'boostBackgroundApps',label:'Open'}];
 }
 /** Visual realism's range checks are "visual-" + the field (ProfileValidation): they open that field. */
 function visualInfo(id) {
@@ -2304,7 +2304,7 @@ function renderFlight() {
     // CPU and GPU time per frame stays under a share of one refresh period, set by Stop generating
     // (FramegenShare.PassThroughShare: Steady 80%, Balanced 110%, Prefer refresh rate 125%; the estimate reads high).
     const flightHz = Math.round(f.headset?.compositorFps || f.cap?.refreshHz || refreshHz(profile) || 0), passShare = g.passThroughShare || 0.8, limitMs = flightHz ? 1000 * passShare / flightHz : 0;
-    const passWord = {Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Prefer refresh rate'}[g.preference] || 'Steady';
+    const passWord = {Steady:'Steady',Balanced:'Balanced',PreferRefresh:'Early'}[g.preference] || 'Steady';
     const why = g.cadence && total && one / total < 0.5 && g.gpuAt1xMs && limitMs
       ? (g.gpuAt1xMs > limitMs ? ` · GPU needed ${fmt(g.gpuAt1xMs,1)} ms per frame; generation stops below ${fmt(limitMs,1)} ms (Stop generating: ${passWord})`
         // GPU time within its limit: DCS's CPU frame time beside its own limit (FlightSummary.FramegenCpuNote), when OFXR logged it.

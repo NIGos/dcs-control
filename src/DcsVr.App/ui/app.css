@@ -512,7 +512,8 @@ dialog::backdrop{background:#000a}
   .nav .n:not(.warn):not(.fly):not(.fix){display:none}
   .top{gap:8px;padding-left:14px}
   .tb{max-width:176px}
-  .status p{max-width:170px}
+  .status{flex-shrink:20}
+  .status p{max-width:200px;font-size:11px;line-height:1.2;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
   .launch{padding:0 14px}
   .window-controls button{width:32px}
   .live-switch{font-size:0;gap:0}
@@ -527,7 +528,7 @@ dialog::backdrop{background:#000a}
   .fly{grid-template-columns:minmax(0,1fr) 220px;gap:22px}
   .fly input[type=range]{width:100px}
 }
-@media(max-width:900px){.tb b i{display:none}}
+@media(max-width:900px){.tb b i,.tb>.ic:first-child{display:none} .tb{flex-shrink:0} #presetButton{max-width:130px} #routeButton{max-width:165px}}
 @media(max-width:820px){
   .home-columns,.fly,.setup-grid,.setup-features,.budget-grid{grid-template-columns:minmax(0,1fr)}
   .status p{display:none}

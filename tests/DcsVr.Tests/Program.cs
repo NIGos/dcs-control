@@ -3985,7 +3985,7 @@ Test("Diagnostics and Last flight report DLSS 5 stopped by NVIDIA's runtime, wit
     const string stopped = "16:01:44.969 [T9576] DLSS-NR stopped for this session after 30 consecutive failed evaluations view=2182437446128 result=0xBAD00005 deviceRemovedReason=0x00000000; the game's DLSS image is used without DLSS 5";
     var report = Diagnostics.DiagnoseDlssFocus([start, init, accepted, failed, failed, stopped]);
     Require(report.State == "failed" && report.Summary == "DLSS 5 failed: NVIDIA's runtime rejected every frame." && !report.Summary.Contains("Applied"), report.Summary);
-    Require(report.Explanation!.Contains("0xBAD00005") && report.Explanation.Contains("The selected file is not the DLSS 5 runtime. On the DLSS page select NVIDIA's nvngx_dlssnr.dll") && report.Version is null && report.Evidence[0].Contains("stopped for this session"), report.Explanation);
+    Require(report.Explanation!.Contains("0xBAD00005") && report.Explanation.Contains("The selected file is not the DLSS 5 runtime. Under DLSS 5, select NVIDIA's nvngx_dlssnr.dll") && report.Version is null && report.Evidence[0].Contains("stopped for this session"), report.Explanation);
     // Another result: still failed, without the wrong-runtime hint.
     var other = Diagnostics.DiagnoseDlssFocus([start, init, accepted, stopped.Replace("0xBAD00005", "0xBAD00002")]);
     Require(other.State == "failed" && other.Explanation!.Contains("0xBAD00002") && !other.Explanation.Contains("not the DLSS 5 runtime"), other.Explanation ?? "");
@@ -5453,7 +5453,7 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
     {
         NvidiaSettings.DlssPresetForDcs = () => new(13, true, true);
         var note = ProfileValidation.Validate(qv, With("\"DLSS\"")).SingleOrDefault(i => i.Code == "nvidia-dlss-preset");
-        Require(note is { Severity: IssueSeverity.Info } && note.Message == "The NVIDIA App forces DLSS preset M for DCS. At Quad Views sizes, K costs about 0.6 ms less; the Periphery DLSS preset option (DLSS page) can lighten the periphery without changing NVIDIA settings.", note?.Message ?? "no note");
+        Require(note is { Severity: IssueSeverity.Info } && note.Message == "The NVIDIA App forces DLSS preset M for DCS. At Quad Views sizes, K costs about 0.6 ms less; the Periphery DLSS preset can lighten the periphery without changing NVIDIA settings.", note?.Message ?? "no note");
         Require(ProfileValidation.Validate(on, With("\"DLSS\"")).Single(i => i.Code == "nvidia-dlss-preset").Message.EndsWith("the Periphery DLSS preset you turned on lightens the periphery without changing NVIDIA settings.", StringComparison.Ordinal), "with the option on");
         Require(ProfileValidation.Validate(on with { PeripheryDlssPreset = PeripheryDlssPreset.M }, With("\"DLSS\"")).Single(i => i.Code == "nvidia-dlss-preset").Message.EndsWith("sets M in the periphery without changing NVIDIA settings.", StringComparison.Ordinal), "with M: not 'lightens'");
         Require(!Has(qv, "nvidia-dlss-preset", With("\"TAA\"")) && !Has(qv, "nvidia-dlss-preset", With(null)) && !Has(qv with { Desktop = true }, "nvidia-dlss-preset", With("\"DLSS\"")) && !Has(qv, "nvidia-dlss-preset"), "only while DCS uses DLSS in VR");
@@ -5464,7 +5464,7 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
             Require(!Has(qv, "nvidia-dlss-preset", With("\"DLSS\"")), "no note when nothing is forced: " + notForced);
         }
         NvidiaSettings.DlssPresetForDcs = () => new(11, false);
-        Require(ProfileValidation.Validate(qv, With("\"DLSS\"")).Single(i => i.Code == "nvidia-dlss-preset").Message == "The NVIDIA App forces DLSS preset K for DCS; the Periphery DLSS preset option (DLSS page) can lighten the periphery without changing NVIDIA settings.", "K: no cost sentence");
+        Require(ProfileValidation.Validate(qv, With("\"DLSS\"")).Single(i => i.Code == "nvidia-dlss-preset").Message == "The NVIDIA App forces DLSS preset K for DCS; the Periphery DLSS preset can lighten the periphery without changing NVIDIA settings.", "K: no cost sentence");
         Require(new DlssPresetSetting(5, true).Name == "E" && new DlssPresetSetting(DlssPresetSetting.Latest, true) is { Name: "latest", Forced: true } && !new DlssPresetSetting(DlssPresetSetting.Default, true).Forced, "names");
     }
     finally { NvidiaSettings.DlssPresetForDcs = previous; }
@@ -7468,8 +7468,8 @@ Test("The Engine page shows each CPU optimization as DcsCpuOpt.log started it, a
         "event=stats mode=cull60 dt_s=30.0",
         "event=terrain_init err(guarded patch refused at 0x7ff812345678: thread suspension failed, thread_id=4242, status=0x00000005)"]);
     Require(parts.Count == 4 && parts.All(p => p.Name != "Faster asset decompression"), "disabled parts are left out: " + string.Join(" | ", parts));
-    Require(parts.Single(p => p.Name == "Reduce sound update frequency") is { State: "on", Reason: null }, "sound on");
-    Require(parts.Single(p => p.Name == "Low-power frame pacing (AMD)") is { State: "off", Reason: "needs an AMD CPU" }, "pacer on an Intel CPU");
+    Require(parts.Single(p => p.Name == "Fewer sound updates") is { State: "on", Reason: null }, "sound on");
+    Require(parts.Single(p => p.Name == "Low-power frame pacing") is { State: "off", Reason: "needs an AMD CPU" }, "pacer on an Intel CPU");
     Require(parts.Single(p => p.Name == "Faster ground vehicle routes") is { State: "off", UnknownBuild: true }, "route on another DCS build");
     Require(parts.Single(p => p.Name == "Alternative terrain lookup") is { State: "off", UnknownBuild: false } terrain && terrain.Reason!.Contains("another program", StringComparison.Ordinal), "the deferred terrain part, refused later");
     // A refusal reads the same whether the module appends ", thread_id=N, status=0x..." to every reason (older) or only to
@@ -7677,7 +7677,7 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
     var deferred = Parts(head + "sound=disabled mode=cull60 max_hz=60 cull_div=16 safe_margin_m=2000 log_interval_s=30 pacer=no_monitorx terrain=deferred route=deferred zlib=deferred",
         "event=terrain_init flat_hash@0x15870(ins=0x105f0)", "event=zlib_init skip(unverified_dcs_build)");
     Require(deferred.Single(p => p.Name == "Alternative terrain lookup").State == "on" && deferred.Single(p => p.Name == "Faster ground vehicle routes").State == "waiting"
-        && deferred.Single(p => p.Name == "Faster asset decompression") is { State: "off", UnknownBuild: true } && deferred.Single(p => p.Name == "Low-power frame pacing (AMD)").Reason == "needs an AMD CPU",
+        && deferred.Single(p => p.Name == "Faster asset decompression") is { State: "off", UnknownBuild: true } && deferred.Single(p => p.Name == "Low-power frame pacing").Reason == "needs an AMD CPU",
         string.Join(" | ", deferred.Select(p => p.Name + "=" + p.State + " " + p.Reason)));
     var status2 = EngineOptimizations.Read(options, null, false);
     Require(status2.VersionWarnings.Count == 1 && status2.VersionWarnings[0].Contains("CPU optimizations", StringComparison.Ordinal), "an unverified part is the one version warning");
@@ -8130,13 +8130,13 @@ Test("Vertical focus offset (GitHub #24): 0 as before, Pimax Play's -100 to 100,
     // Range: the layer's -0.5 to 0.5.
     foreach (var ok in new[] { -.5, -.1, 0, .5 }) Require(!ProfileValidation.Validate(own with { QuadVerticalOffset = ok }).Any(i => i.Code == "quad-vertical-offset"), "allowed: " + ok);
     foreach (var bad in new[] { -.505, .51, 3, double.NaN, double.PositiveInfinity })
-        Require(ProfileValidation.Validate(own with { QuadVerticalOffset = bad }).Any(i => i.Code == "quad-vertical-offset" && i.Severity == IssueSeverity.Error && i.Message == "Vertical offset: allowed range -100 to 100."), "refused: " + bad);
+        Require(ProfileValidation.Validate(own with { QuadVerticalOffset = bad }).Any(i => i.Code == "quad-vertical-offset" && i.Severity == IssueSeverity.Error && i.Message == "Vertical position: allowed range -100 to 100."), "refused: " + bad);
     // Beyond the fully sharp part of the focus area (half-height 0.34 less the 2 x 0.2 edge band: 0.204, Vertical offset 40.8) the point looked at loses detail.
     Require(Math.Abs(VrProfile.QuadSharpHalfHeight(own) - .204) < 1e-12 && Math.Abs(VrProfile.QuadSharpHalfHeight(own with { FoveaHeight = 1, QuadEdgeBlend = 0 }) - .891) < 1e-12);
     Require(!ProfileValidation.Validate(own with { QuadVerticalOffset = PimaxPlayUnits.StoredFromOffset(-40) }).Any(i => i.Code == "quad-offset-gaze"), "-40 keeps the gaze in full detail");
     var far = ProfileValidation.Validate(own with { QuadVerticalOffset = PimaxPlayUnits.StoredFromOffset(-41) }).Single(i => i.Code == "quad-offset-gaze");
-    Require(far.Severity == IssueSeverity.Warning && far.Message == "Vertical offset -41 moves the focus area so far that the point you look at is no longer in full detail. With this Vertical FOV and Focus edge blending, stay within ±40.", far.Message);
-    Require(ProfileValidation.Validate(own with { Gaze = GazeMode.Fixed, QuadVerticalOffset = .3 }).Single(i => i.Code == "quad-offset-gaze").Message.StartsWith("Vertical offset 60 moves the focus area so far that the middle of the view is no longer in full detail."), "a fixed focus area: the middle of the view");
+    Require(far.Severity == IssueSeverity.Warning && far.Message == "Vertical position -41 moves the focus area so far that the point you look at is no longer in full detail. With this Focus height and Focus edge blending, stay within ±40.", far.Message);
+    Require(ProfileValidation.Validate(own with { Gaze = GazeMode.Fixed, QuadVerticalOffset = .3 }).Single(i => i.Code == "quad-offset-gaze").Message.StartsWith("Vertical position 60 moves the focus area so far that the middle of the view is no longer in full detail."), "a fixed focus area: the middle of the view");
     Require(!ProfileValidation.Validate(own with { QuadVerticalOffset = -.3, FoveaSource = FoveaSource.PimaxPlay }).Any(i => i.Code == "quad-offset-gaze")
         && !ProfileValidation.Validate(own with { QuadVerticalOffset = -.3, QuadViews = QuadProvider.PimaxNative }).Any(i => i.Code == "quad-offset-gaze"), "only where the offset is written");
     Require(!ProfileValidation.Validate(down).Any(i => i.Message.Contains("experimental", StringComparison.OrdinalIgnoreCase)), "no warning for using it");
@@ -8187,9 +8187,9 @@ Test("Horizontal fixed offset (GitHub #58): mirrored per eye by the layer, writt
     Require(ConfigurationWriters.QuadViews(inward with { QuadHorizontalOffset = .9 }).Contains("horizontal_fixed_offset=0.5\n"), "never more than the layer takes");
     // Range and the warning when the middle of the view leaves the sharp part (width 0.57, blending 0.2: sharp to 0.342).
     foreach (var bad in new[] { -.51, .6, double.NaN })
-        Require(ProfileValidation.Validate(own with { QuadHorizontalOffset = bad }).Any(i => i.Code == "quad-horizontal-offset" && i.Severity == IssueSeverity.Error && i.Message == "Horizontal offset: allowed range -100 to 100."), "refused: " + bad);
+        Require(ProfileValidation.Validate(own with { QuadHorizontalOffset = bad }).Any(i => i.Code == "quad-horizontal-offset" && i.Severity == IssueSeverity.Error && i.Message == "Horizontal position: allowed range -100 to 100."), "refused: " + bad);
     Require(!ProfileValidation.Validate(own with { QuadHorizontalOffset = PimaxPlayUnits.StoredFromOffset(-68) }).Any(i => i.Code == "quad-offset-side"), "-68 keeps the middle sharp");
-    Require(ProfileValidation.Validate(own with { QuadHorizontalOffset = PimaxPlayUnits.StoredFromOffset(-69) }).Single(i => i.Code == "quad-offset-side").Message.StartsWith("Horizontal offset -69 moves the focus area so far"), "-69 warns");
+    Require(ProfileValidation.Validate(own with { QuadHorizontalOffset = PimaxPlayUnits.StoredFromOffset(-69) }).Single(i => i.Code == "quad-offset-side").Message.StartsWith("Horizontal position -69 moves the focus area so far"), "-69 warns");
     Require(!ProfileValidation.Validate(own with { QuadHorizontalOffset = -.4, Gaze = GazeMode.EyeTracked }).Any(i => i.Code == "quad-offset-side"), "eye tracked: no warning, nothing written");
     Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(inward)) == inward && JsonData.Serialize(inward).Contains("\"quadHorizontalOffset\": -0.1"), "profile.json round trip");
 });
@@ -8727,7 +8727,7 @@ Test("Import settles feature combinations exactly like the interface checklist",
     // Messages name controls that exist: the Quad Views provider and the alternative provider folder.
     var messages = string.Join("\n", new[] { new VrProfile { Runtime = RuntimeKind.SboysSteamVr }, new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, NeuralRendering = true },
         new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, NeuralRendering = true, QuadFocusAdapter = true, QuadViewsLayerDirectory = "alt" } }.SelectMany(p => ProfileValidation.Validate(p)).Where(i => i.Code.StartsWith("quad-")).Select(i => i.Message));
-    Require(messages.Contains("Bundled Quad Views as the Quad Views provider") && messages.Contains("Alternative Quad Views provider folder") && !messages.Contains("enable the focus adapter"), messages);
+    Require(messages.Contains("Choose Bundled under Quad Views") && messages.Contains("Alternative Quad Views folder") && !messages.Contains("enable the focus adapter"), messages);
 });
 Test("Pimax notes say when the focus resolution or periphery is clamped", () =>
 {
@@ -12249,7 +12249,7 @@ Test("3D audio: without the pupil shift layer in the distribution, 3D audio stil
     var profile = ProfileValidation.ResolveFeatures(new VrProfile { Id = "e2e-audio2", Name = "Audio", QuadViews = QuadProvider.None, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false, BinauralAudio = true });
     var plan = f.Service.Preview(profile, E2eInventory(f));
     Require(plan.Files.Any(p => p.Path.EndsWith("DcsQvCull.ini", StringComparison.Ordinal)) && !plan.Files.Any(p => p.Path.Contains("pupilshift", StringComparison.OrdinalIgnoreCase)), "module without the layer");
-    Require(Readiness.Check(profile, E2eInventory(f), f.Service).Checks.Any(c => c.Id == "audio-head-pose" && c.State == CheckState.Manual && c.Detail.StartsWith("Update head tracking between frames is not available")), "Checks says Update head tracking between frames is not available");
+    Require(Readiness.Check(profile, E2eInventory(f), f.Service).Checks.Any(c => c.Id == "audio-head-pose" && c.State == CheckState.Manual && c.Detail.StartsWith("Head tracking between frames is not available")), "Checks says Head tracking between frames is not available");
     // Pupil shift still needs it: refused as before.
     Throws<InvalidDataException>(() => f.Service.Preview(profile with { PupilShift = true, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked }, E2eInventory(f)));
 });
