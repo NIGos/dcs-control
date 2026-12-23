@@ -45,10 +45,12 @@ public static class TobiiDesktop
         return [.. found.OrderBy(n => n.Equals(ExperienceService, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(n => n, StringComparer.OrdinalIgnoreCase)];
     }
 
-    /// <summary>Stops the running desktop services; returns the ones it stopped (to start again) and what went wrong.</summary>
-    public static (IReadOnlyList<string> Stopped, IReadOnlyList<string> Errors) Pause()
+    /// <summary>Stops the running desktop services; returns the ones it stopped (to start again) and what went wrong.
+    /// <paramref name="record"/> gets them before each stop, so a helper ended while a service stops leaves its name behind.
+    /// <paramref name="earlier"/>: stopped by an earlier helper and not started again since; they stay recorded.</summary>
+    public static (IReadOnlyList<string> Stopped, IReadOnlyList<string> Errors) Pause(IReadOnlyList<string> earlier, Action<IReadOnlyList<string>> record)
     {
-        var (stopped, errors) = Pause(InstalledServices(), State, Sc, ControlWait);
+        var (stopped, errors) = Pause(InstalledServices(), State, Sc, ControlWait, earlier, record);
         // Tobii Experience's user-session processes end with its service; any left over would keep the device open.
         if (stopped.Any(s => s.Equals(ExperienceService, StringComparison.OrdinalIgnoreCase)))
             foreach (var name in new[] { "Tobii.EyeX.Engine", "Tobii.EyeX.Interaction" })
@@ -61,12 +63,13 @@ public static class TobiiDesktop
     /// One that accepted the stop counts as stopped, also when it takes longer than <paramref name="wait"/>: it stops a
     /// moment later, and nothing else would start it again.</summary>
     internal static (IReadOnlyList<string> Stopped, IReadOnlyList<string> Errors) Pause(IReadOnlyList<string> services, Func<string, string?> state,
-        Func<string, string, (int Exit, string Output)> sc, TimeSpan wait)
+        Func<string, string, (int Exit, string Output)> sc, TimeSpan wait, IReadOnlyList<string>? earlier = null, Action<IReadOnlyList<string>>? record = null)
     {
-        var stopped = new List<string>(); var errors = new List<string>();
+        var stopped = new List<string>((earlier ?? []).Where(e => services.Contains(e, StringComparer.OrdinalIgnoreCase) && state(e) != "RUNNING")); var errors = new List<string>();
         foreach (var service in services)
         {
             if (state(service) != "RUNNING") continue;
+            record?.Invoke([.. stopped, service]);
             var (ok, message, accepted) = Control("stop", service, "STOPPED", state, sc, wait);
             if (accepted) stopped.Add(service);
             if (!ok) errors.Add($"Stop {service}: {message}");

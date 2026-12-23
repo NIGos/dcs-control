@@ -159,6 +159,8 @@ public static class AtomicFile
             { Thread.Sleep(50 * attempt); }
         }
     }
+    /// <summary>Deletes a file (nothing when it is not there), also one that is read-only or held for a moment (<see cref="Retry"/>).</summary>
+    public static void Delete(string path) => Retry(() => { if (!File.Exists(path)) return; File.SetAttributes(path, FileAttributes.Normal); File.Delete(path); });
     public static void WriteText(string path, string content, bool durable = true) => Write(path, new UTF8Encoding(false).GetBytes(content), durable);
 }
 

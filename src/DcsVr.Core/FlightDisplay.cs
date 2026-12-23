@@ -109,17 +109,20 @@ public sealed class FlightDisplay(IDisplayModes displays, string markerPath)
     /// Null when there is no marker.</summary>
     public static string? RestoreLeftover(IDisplayModes displays, string markerPath)
     {
-        DisplayMarker? marker;
-        try { marker = File.Exists(markerPath) ? JsonData.Deserialize<DisplayMarker>(File.ReadAllText(markerPath)) : null; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException) { marker = null; TryDelete(markerPath); return "An unreadable monitor mode record was removed."; }
-        if (marker is null) return null;
+        if (!File.Exists(markerPath)) return null;
+        DisplayMarker marker; var text = "";
+        try { AtomicFile.Retry(() => text = File.ReadAllText(markerPath)); marker = JsonData.Deserialize<DisplayMarker>(text); }
+        // Held by another program (an antivirus scan): kept for the next start, never deleted unread.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "The monitor mode record could not be read (" + e.Message + "); it is tried again at the next start."; }
+        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException) { TryDelete(markerPath); return "An unreadable monitor mode record was removed."; }
         return PutBack(displays, marker.Device, marker.Previous, marker.Applied, () => TryDelete(markerPath));
     }
 
     private static string PutBack(IDisplayModes displays, string device, SavedDisplayMode previous, DisplayMode applied, Action done)
     {
         var now = displays.Current(device);
-        if (now is null || now.Mode != applied)
+        // 1 Hz apart is the same mode: a display with TV timings takes 60 Hz and reports 59, and the record can still say 60.
+        if (now is null || (now.Width, now.Height) != (applied.Width, applied.Height) || Math.Abs(now.Refresh - applied.Refresh) > 1)
         {
             done();
             return now is null ? $"{device} is not connected; nothing to set back." : $"{device} runs {now.Mode}, not the flight mode; left as it is.";

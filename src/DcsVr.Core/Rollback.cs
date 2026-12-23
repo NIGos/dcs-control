@@ -170,14 +170,18 @@ public sealed class Rollback
     /// <summary>Puts everything back as it was before <see cref="Prepare"/>: the setup could not start, or it did not install.</summary>
     public void Undo(PendingRollback pending, AppSettingsStore settings)
     {
+        string? returned = null;
         if (pending.SetAside is null) ClearProfile(_state);
         else if (Path.Combine(VersionsRoot, Path.GetFileName(pending.SetAside)) is var folder && Info(folder) is not null)
         {
-            ClearProfile(_state); CopyProfile(folder, _state); Directory.Delete(folder, true);
+            ClearProfile(_state); CopyProfile(folder, _state); returned = folder;
         }
         settings.TryUpdate(s => s with { SkippedVersion = null, LastSeenVersion = pending.LastSeenVersion });
         File.Delete(Path.Combine(_state, "updates.json"));
-        File.Delete(PendingPath);
+        AtomicFile.Delete(PendingPath);
+        // Last, once nothing is pending: a copy that can only be deleted in part (a held file, a power cut) would otherwise be
+        // put back again at the next start, over the whole one.
+        if (returned is not null) try { Directory.Delete(returned, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>
@@ -286,7 +290,7 @@ public sealed class Rollback
         try { File.SetLastWriteTimeUtc(to, written); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
-    private static void ClearProfile(string root) { foreach (var file in ProfileFiles(root).ToList()) File.Delete(Path.Combine(root, file)); }
+    private static void ClearProfile(string root) { foreach (var file in ProfileFiles(root).ToList()) AtomicFile.Delete(Path.Combine(root, file)); }
     private static StateCopy? Info(string folder) => Read<StateCopy>(Path.Combine(folder, "info.json")) is { Version: not null } info ? info : null;
     private static IEnumerable<(string Folder, StateCopy Info)> Copies(string stateRoot)
     {

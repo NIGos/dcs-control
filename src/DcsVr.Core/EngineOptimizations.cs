@@ -286,7 +286,7 @@ public static class EngineOptimizations
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         // A value may hold spaces (a refusal's reason): it runs to the next known key.
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(lines[start],
-                     @"(?:^| )(sound|pacer|terrain|route|zlib)=(.*?)(?= (?:version|sound|mode|max_hz|cull_div|safe_margin_m|log_interval_s|pacer|terrain|route|zlib)=|$)"))
+                     @"(?:^| )(sound|pacer|terrain|route|zlib)=(.*?)(?= (?:version|sound|mode|max_hz|cull_div|safe_margin_m|log_interval_s|pacer|terrain|terrain_mode|route|zlib)=|$)"))
             values[m.Groups[1].Value] = m.Groups[2].Value.Trim();
         for (var i = start + 1; i < lines.Count; i++)
             foreach (var key in new[] { "terrain", "route", "zlib" })
