@@ -31,10 +31,10 @@
 
 ## New in 0.8.0
 
-- **Less work on the terrain.** Pieces of terrain that are empty or out of view are no longer sent to the graphics card. See [Engine Optimizations](#engine-optimizations).
-- **Faster cockpit reflections**, and with Quad Views fewer tiny terrain triangles outside the sharp area.
-- **Steadier frame generation.** Fixed 2× no longer waits when DCS can't hold half the headset's refresh rate, and the picture keeps moving when the graphics card is busy. Foveated frame generation needs about 0.5 GB less video memory. See [Frame generation](#frame-generation).
-- **A simpler interface.** Fewer pages, with the settings you rarely touch under **Advanced**. Home shows what ran in your last flight, **In flight** holds what you can change live, every change can be undone, and presets can be compared side by side.
+- **Better performance in heavy scenes.** Terrain that is empty or out of view is no longer drawn, cockpit reflections are faster, and Quad Views skips terrain detail too small to see. See [Engine Optimizations](#engine-optimizations).
+- **Smoother frame generation.** Fixed 2× is faster in heavy scenes and the picture keeps moving when the graphics card is busy. Foveated frame generation uses about 0.5 GB less video memory. See [Frame generation](#frame-generation).
+- **Redesigned interface.** Fewer pages, with rarely used settings under **Advanced**. **Home** shows what ran in your last flight, **In flight** has the settings you can change while flying, and presets can be compared side by side.
+- **Meta Quest Pro** through Virtual Desktop, with eye tracking.
 
 What changed in earlier versions is in the [release notes](RELEASE_NOTES.md).
 

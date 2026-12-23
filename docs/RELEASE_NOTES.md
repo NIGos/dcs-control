@@ -34,7 +34,7 @@ Savings are per frame, compared with 0.7.8. Graphics card figures were measured 
 
 ## Fixed
 
-**Frame generation**
+**Frame generation:**
 
 - Double images on the AH-64D's helmet symbols when `HUD_MFD_after_DLSS` was not set in `autoexec.cfg` (GitHub #64).
 - Helmet symbols double far less at 3× when you turn your head (GitHub #64).
@@ -42,7 +42,7 @@ Savings are per frame, compared with 0.7.8. Graphics card figures were measured 
 - The smooth mouse cursor and cleaner cockpit edges turned off when you changed a motion setting in flight.
 - FidelityFX frame generation did unnecessary work when DCS was already keeping up with the headset.
 
-**DLSS and Quad Views**
+**DLSS and Quad Views:**
 
 - DCS closed right after starting with DLSS 5 or Foveated Super Resolution on some PCs (GitHub #80).
 - DLSS 5 was shown as applied when it had failed to start, and as not loaded in the headset panel when it was running.
@@ -52,7 +52,7 @@ Savings are per frame, compared with 0.7.8. Graphics card figures were measured 
 - A Quad Views setting changed in flight and then changed back was not applied at the next launch.
 - The sharp area moved when the headset briefly lost tracking.
 
-**Engine Optimizations**
+**Engine Optimizations:**
 
 - DCS could freeze when two optimizations started at the same moment.
 - Packed distant trees could stay off for a whole flight, or skip some grass on maps such as Iraq.
@@ -60,7 +60,7 @@ Savings are per frame, compared with 0.7.8. Graphics card figures were measured 
 - Skip hidden water: water appeared late after the camera jumped, and could be drawn with old data.
 - Skip unused effects stopped saving after heat haze had been in view, without Quad Views.
 
-**App and setup**
+**App and setup:**
 
 - Window, frame limit and V-sync changes made in DCS were lost with Launch in 2D.
 - A preset could be overwritten when your last changes couldn't be read.
