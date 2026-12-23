@@ -49,6 +49,8 @@ Items a frame, the lever's own list at 250 m, four cascades a frame. Eight recor
 
 "wrong": a draw with a count whose item would have been left out; also 0 along the 1,000 m. That is 72-74 % of the 904-962 cascade items that are empty and not proven by distance.
 
+Children (written by another dispatch, so the Parse kernel's test does not see them): 785 cascade draws that children filled lie in the part, 0 of them left out. With the fault planted on the same recordings (no type has children) 773 filled draws would be left out, all of them children's.
+
 ## Tests (`QV_EICASC_ONLY=1`, also in QV_EMPTYSKIP_ONLY and QV_EOR_ONLY)
 - 76,800 random balls against the kernel's test of a ball and six planes: none kept by it is hidden, 116 of them within 0.1 m of a side. Boxes without their radius (832 wrong) or width (245) are seen.
 - DCS's own Parse kernels on WARP, 300 cascade scenes: no bucket written and no parent appended is hidden. Planted and seen: a set for a nearer camera, the shadow's reach forgotten, the near side cut to the visible slice.

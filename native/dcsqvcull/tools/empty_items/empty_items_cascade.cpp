@@ -112,6 +112,59 @@ int main(int argc, char** argv) {
     const std::string whyP = MakeList(s, ch, mp, 250, &path, false, nullptr, true);
     const double msPath = Ms(t0);
     const Sum p = whyP.empty() && !ListOf(mp, lp) ? CountIt(ch, lp) : Sum{};
+    // Children (records a later dispatch writes, not the parser): do these recordings see one left out wrongly? Of the cascades' draws whose bucket the children wrote to: with a count and in the
+    // part (each could be wrong), and hidden. Then the fault itself: the cascade part made from tables in which no type has children, its own look at the recordings switched off by counting here.
+    uint64_t kidFull = 0, kidHidden = 0, kidWrong = 0, faultWrong = 0, faultKid = 0;
+    const auto kids = [&](const eicell::Cells& v, bool fault) {
+      std::unordered_set<uint32_t> types;  // buckets a type that is somebody's child has: also those no child reached here
+      Tables t;
+      const Block* t8 = nullptr;
+      size_t n8 = 0;
+      if (!s.TabsOf(*ch[0], t, t8, n8)) return;
+      for (size_t i = 0; i < t.nSub; ++i)
+        if (const int32_t c = t.sub[i].subobject; c >= 0 && static_cast<size_t>(c) < t.nObj) {
+          Result r;
+          MarkAllLods(t, c, r);
+          for (size_t b = 0; b < r.bucket.size(); ++b)
+            if (r.bucket[b]) types.insert(static_cast<uint32_t>(b));
+        }
+      for (const auto& c : ch) {
+        int tier = 0;
+        if (!c->cam.ortho || !v.On() || eicell::Holds(v, c->cam, &tier)) continue;
+        eicell::Set see;
+        eicell::Seen(v, c->cam, see);
+        for (const Draw& d : c->draws) {
+          const uint32_t i = v.At(d.off / 4);
+          if (!i) continue;
+          const bool hid = eicell::Hides(v, tier, i - 1, see), kid = c->childB.count(d.bucket) != 0;
+          if (fault) faultWrong += hid && d.count, faultKid += hid && d.count && kid;
+          else kidFull += kid && d.count, kidWrong += kid && d.count && hid, kidHidden += hid && types.count(d.bucket);
+        }
+      }
+    };
+    kids(l.cells, false);
+    {
+      Made mf;
+      mf.places = m.places, mf.move = m.move;
+      std::map<std::string, std::vector<uint8_t>> was;
+      std::vector<std::vector<uint32_t>> counts;
+      for (const auto& c : ch) was[c->meta.at("t3")] = s.tab[c->meta.at("t3")];
+      for (const auto& e : was) {
+        auto& b = s.tab[e.first];
+        for (size_t at = 0; at + sizeof(Obj) <= b.size(); at += sizeof(Obj)) reinterpret_cast<Obj*>(&b[at])->subCount = 0;
+      }
+      for (auto& c : ch) {  // without the counts MakeCells has nothing to object to
+        counts.emplace_back();
+        for (Draw& d : c->draws) counts.back().push_back(std::exchange(d.count, 0u));
+      }
+      MakeCells(s, ch, mf);
+      for (size_t i = 0; i < ch.size(); ++i)
+        for (size_t k = 0; k < counts[i].size(); ++k) ch[i]->draws[k].count = counts[i][k];
+      for (const auto& e : was) s.tab[e.first] = e.second;
+      kids(mf.cells, true);
+    }
+    printf("{\"k\":\"children\",\"session\":\"%s\",\"full_in_part\":%llu,\"wrong\":%llu,\"hidden_child_types\":%llu,\"without_children_wrong\":%llu,\"of_children\":%llu}\n", name.c_str(), static_cast<unsigned long long>(kidFull), static_cast<unsigned long long>(kidWrong),
+           static_cast<unsigned long long>(kidHidden), static_cast<unsigned long long>(faultWrong), static_cast<unsigned long long>(faultKid));
     size_t bits = 0;
     for (const auto& b : l.cells.bits) bits += b.size();
     printf("{\"k\":\"cascade\",\"session\":\"%s\",\"recordings\":%zu,\"items\":%s,\"empty\":%s,\"distance\":%s,\"view\":%s,\"cascade\":%s,\"chains\":[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f],\"judged\":%llu,\"wrong\":%llu,\"asked\":%d,\"not_asked\":%d,"
