@@ -709,6 +709,40 @@ void Focus(Rig& r) {
   See(!ccoretest::Diff(f, r.Frame(false, true)) && n >= 19 && n <= 20 && g_dead.load() && strstr(g_deadWhy, "fault"), "ccull lever focus: a fault inside a focus view: DCS's picture, KILLED for every view");
   Alive();
 
+  // A user's default keys: EmptyItemSkip's upload capture holds the upload entry at every pass begin, no fixation depth. HookLean off and on;
+  // then d3d11 rewriting its table in the middle of a focus view.
+  {
+    const uint32_t lean = g_hookLean.load();
+    UploadCapture cap(r.c.Get());
+    uint64_t seen[2] = {};
+    int on = 0;  // 2 after the loop, while the capture still tells
+    UploadCapture::see = [&](ID3D11Resource* x, const void*) { seen[on & 1] += x == r.b0.Get(); };
+    r.capture = &cap;
+    bad = 0, full = 0;
+    uint64_t taken = 0, windows = 0;
+    for (; on < 2; ++on) {
+      SetHookLean(on ? kHlAll : 0);
+      r.Frames(10), Clean();
+      for (int i = 0; i < 6; ++i) {
+        const uint64_t f0 = g_acc.lev.fCut;
+        bad += r.Differ(&n) != 0, full += n == 32 && g_acc.lev.fCut - f0 == 16;
+      }
+      taken += g_acc.taken, windows += g_acc.lev.fWindows;
+    }
+    printf("     focus, default keys: windows %llu, refused %llu; the capture saw %llu / %llu uploads (HookLean off / on)\n", (unsigned long long)windows, (unsigned long long)taken,
+           (unsigned long long)seen[0], (unsigned long long)seen[1]);
+    See(!bad && full == 12 && !taken && windows && seen[0] && seen[0] == seen[1] && !g_dead.load(),
+        "ccull lever focus: a user's default keys (upload capture in the entry), HookLean off and on: every large draw of the four views from the cull, same bits");
+    bad = 0;
+    uint64_t some = 0;
+    r.at = 4, r.atView = 2, r.inside = [&] { r.c->Flush(); };
+    for (int i = 0; i < 12; ++i) SetHookLean(i & 1 ? kHlAll : 0), bad += r.Differ(&n) != 0, some += n;
+    r.inside = nullptr, r.capture = nullptr;
+    SetHookLean(lean);
+    See(!bad && some && !g_dead.load(), "ccull lever focus: ... and with the table rewritten inside a focus view: the same bits");
+    r.Frames(10);
+  }
+
   // The stop, with focus windows in use, and the worker's keys.
   r.Frames(10);
   bool gone = false;
