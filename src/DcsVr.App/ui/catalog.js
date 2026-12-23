@@ -404,5 +404,9 @@ window.UI = (() => {
 
   const groupOf = {};
   for (const [id, g] of Object.entries(groups)) { g.id = id; for (const level of ['main','adv','dev']) g[level].forEach((path, i) => groupOf[path] = {group:id, level, order:i}); }
-  return {sections, groups, settings, actions, groupOf, tabGroups};
+  /* The section of the user manual about each page, for its ? (the pages of the sections: manual/pages.json). */
+  const manual = {home:'3.1', engine:'4.2', boost:'4.5', helpers:'4.7', quad:'5.1', framegen:'5.4', dlss:'5.6', dlss5:'5.8', fsr:'5.7', color:'6.1', night:'6.2', gvision:'6.3', dof:'6.4',
+    far:'6.5', depthboost:'6.5', eyedist:'6.6', pupil:'6.6', audio:'7.1', keys:'8.4', panel:'8.3', live:'8.2', flight:'8.5', presets:'3.3', dcs:'2.7', addons:'2.7', help:'9.2'};
+
+  return {sections, groups, settings, actions, manual, groupOf, tabGroups};
 })();
