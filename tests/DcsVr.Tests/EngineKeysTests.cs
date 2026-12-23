@@ -29,7 +29,7 @@ static class EngineKeysTests
     [
         // The master switch: off, the module runs Perception-only; the GPU savings that need it and the prefetch fix go to 0 / off.
         Bool("engineOptimizations", (p, v) => p with { EngineOptimizations = v },
-            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.PayloadLean", "3"), ("D3D.CubeOverlap", "1"), ("Water.SkipHiddenWater", "3"), .. EmptyItems("1", "1", "1"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
+            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.PayloadLean", "3"), ("D3D.CubeOverlap", "1"), ("Water.SkipHiddenWater", null), .. EmptyItems("1", "1", "1"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
             [("General.PerceptionOnly", "1"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("ChainFast.AsubGpuGrid", "0"), ("D3D.PayloadLean", null), ("D3D.CubeOverlap", null), ("Water.SkipHiddenWater", null), .. EmptyItems(null, null, null), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")]),
         // Written only where it can matter (no driver command lists) and only with a recorder on; null = automatic, off on NVIDIA.
         new("engineRecordersEmulatedLists", IniKind.DcsQvCull,

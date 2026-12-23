@@ -800,9 +800,8 @@ public sealed record VrProfile
     public bool EngineThreeViews { get; init; }
     /// <summary>[Water] SkipHiddenWater=3 (since 0.7, no-submit; the UI's experimental tag was removed in r12): DCS's water passes are not submitted for a view
     /// that earlier frames found dry (probed one frame in four). Not exact for a few frames when water comes into view.
-    /// On by default since 0.8. 0.7.8 and earlier wrote the key always (off by default then); the one-time update of the
-    /// saved profiles at the first start turns it on there too (<see cref="ProfileMigrations.WaterSkipOn"/>).</summary>
-    public bool EngineWaterSkip { get; init; } = true;
+    /// Off by default: its gain is not shown with the engine as it is now (docs/MEASUREMENTS.md). Always written, so a pilot's own on stays.</summary>
+    public bool EngineWaterSkip { get; init; }
     [JsonIgnore] public bool UsesWaterSkip => EngineWaterSkip && EngineOptimizations;
     /// <summary>[DcsCpuOpt] in cpu-opt\DcsCpuOpt.ini (native/dcs-cpu-opt, CPU optimizations): ZlibInflateOpt,
     /// TerrainLookupOpt, TransportRouteOpt, LowPowerPacer and SoundCull, each off by default. Written to the profile only

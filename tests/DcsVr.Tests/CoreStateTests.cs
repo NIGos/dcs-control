@@ -66,7 +66,6 @@ static class CoreStateTests
             // Peripheral resolution 0.30, as 0.7.5 ran it.
             var node = JsonNode.Parse(File.ReadAllText(Path.Combine(workspace, "tests/DcsVr.Tests/fixtures/profiles-0.7.4/presets/Daily.json")))!.AsObject();
             node["foveatedDlss"] = true; node["quadViews"] = "None"; node["peripheralScale"] = .3;
-            node["engineWaterSkip"] = true; // 0.8's own update (water-skip-on) has nothing to do here
             var by075 = node.ToJsonString();
             double Imported(string json, DateTime writtenUtc) => JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(json, writtenUtc)).FoveatedDlssPeripheralScale;
             DateTime Utc(int day, int hour, int minute, int second = 0) => new(2026, 12, day, hour, minute, second, DateTimeKind.Utc);

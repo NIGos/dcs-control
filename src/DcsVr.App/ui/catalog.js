@@ -97,7 +97,7 @@ window.UI = (() => {
   const settings = {
     /* ---- Engine Optimizations ---- */
     engineOptimizations: {name:'Engine Optimizations', lead:'Also active when DCS starts without DCS Control.', more:'Back to stock DCS removes the module from Saved Games. A part that does not find the DCS code it needs stays off.', words:'faster fps cpu slow stutter processor performance boost'},
-    engineWaterSkip: {name:'Skip hidden water', lead:'Leaves out water that is out of view.', gain:'Less GPU time', needs:ENGINE, words:'gpu fps faster ocean sea'},
+    engineWaterSkip: {name:'Skip hidden water', lead:'Leaves out water that is out of view. It can appear a few frames late as you turn towards it.', gain:'Less GPU time', needs:ENGINE, words:'gpu fps faster ocean sea'},
     engineRecordersEmulatedLists: {name:'Multi-threading without driver support', lead:'For graphics drivers without command lists, such as AMD’s.', more:'Lets Multi-threaded G-buffer and Multi-threaded shadows run there, with a smaller gain. On by default with AMD or Intel graphics. Applies at the next DCS start.', words:'amd radeon intel command lists'},
     engineGBufferRecorder: {name:'Multi-threaded G-buffer', lead:'Records the main scene on several threads.', more:'FPS rose 22–24% in the external view on DCS 2.9.30 with driver command lists.', needs:ENGINE},
     engineModelAllocator: {name:'Model data allocator', lead:'Separate memory pools for the model threads.', needs:ENGINE},

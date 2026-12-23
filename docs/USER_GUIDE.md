@@ -31,7 +31,7 @@
 
 ## New in 0.8.0
 
-- **Less work on the terrain.** Pieces of terrain that are empty or out of view, and water you can't see, are no longer sent to the graphics card. See [Engine Optimizations](#engine-optimizations).
+- **Less work on the terrain.** Pieces of terrain that are empty or out of view are no longer sent to the graphics card. See [Engine Optimizations](#engine-optimizations).
 - **Faster cockpit reflections**, and with Quad Views fewer tiny terrain triangles outside the sharp area.
 - **Steadier frame generation.** Fixed 2× no longer waits when DCS can't hold half the headset's refresh rate, and the picture keeps moving when the graphics card is busy. Foveated frame generation needs about 0.5 GB less video memory. See [Frame generation](#frame-generation).
 - **A simpler interface.** Fewer pages, with the settings you rarely touch under **Advanced**. Home shows what ran in your last flight, **In flight** holds what you can change live, every change can be undone, and presets can be compared side by side.
@@ -235,8 +235,8 @@ The gains of single parts don't add up: the slower of processor and graphics car
 
 - **Terrain**
   - **Leave out empty terrain items**: DCS sends the terrain to the graphics card in many small pieces. Those that are empty or out of view are left out. It works in flight too; you gain most where the scenery is dense. It compares itself with DCS's own drawing and turns itself off if anything differs. It needs Skip duplicate texture requests and Faster terrain and shader paths.
-  - **Skip hidden water**: leaves out water that is out of view. Water can appear a few frames late as it comes into view.
-  - With DCS Control's own work getting lighter too, the two take **0.27 to 0.7 ms per frame** off the processor where the scenery is dense: about 0.27 ms low and fast, about 0.7 ms in a heavy scene. Each time Leave out empty terrain items starts, it first checks itself for some 15 seconds; until then it saves nothing and costs about 0.25 ms per frame.
+  - **Skip hidden water** (off by default): leaves out water that is out of view. Water can appear a few frames late as you turn towards it.
+  - With DCS Control's own work getting lighter too, Leave out empty terrain items takes **0.27 to 0.6 ms per frame** off the processor where the scenery is dense: about 0.27 ms low and fast, about 0.6 ms in a heavy scene. Each time it starts, it first checks itself for some 15 seconds; until then it saves nothing and costs about 0.25 ms per frame.
   - **Leave out tiny terrain triangles**: with Quad Views, terrain triangles too small to show in the periphery are left out while the graphics card is the slower one. About **0.2 ms per frame** less graphics card time. It uses 156 MB of video memory, so it turns itself on only where the card has room. Tested on NVIDIA cards only.
   - **Terrain prefetch fix**: leaves out repeated requests for terrain data.
   - **Faster terrain and shader paths**: shortcuts for the graphics card with the same picture. It also works on the blurred copies for the cockpit reflections at the same time, about **0.2 ms per frame** less graphics card time (tested on NVIDIA cards only).

@@ -670,7 +670,7 @@ window.runWebSmoke = async function(userGuide) {
       const base = {...ui.profile,engineOptimizations:true,desktop:false,quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:'',frameGen:'Off'};
       const why = p => [].concat(typeof ws.why === 'function' ? ws.why(p) : ws.why)[0];
       // Three views ([Views] ThreeViews) is parked since 0.7 (artefacts in the headset): no control, the profile key is ignored.
-      check('0.7 engine options: toggles on the Engine page, Skip hidden water and Skip unused effects on by default, live, and Three views has no control',fs.every(f => f && f.type === 'toggle' && f.page === 'engine') && ui.profile.engineWaterSkip === true && ui.profile.engineIdleEffectSkip === true
+      check('0.7 engine options: toggles on the Engine page, Skip hidden water off and Skip unused effects on by default, live, and Three views has no control',fs.every(f => f && f.type === 'toggle' && f.page === 'engine') && ui.profile.engineWaterSkip === false && ui.profile.engineIdleEffectSkip === true
         && !ui.fields.some(f => f.path === 'engineThreeViews') && !$('setting-engineThreeViews')
         && why({...base,engineOptimizations:false}) === 'Turn on Engine Optimizations first.'
         && fs.every(f => f.condition(base) && !f.condition({...base,engineOptimizations:false}))); }
