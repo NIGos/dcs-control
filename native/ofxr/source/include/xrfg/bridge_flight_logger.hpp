@@ -834,6 +834,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     slot's texture could not be made (video memory full): given back,
     //     the session stays at 2X shapes and tries again; b= failures so far,
     //     c= the time to the next try in ms (5 s, doubling up to 60 s).
+    //   result=6 (DCS Control 0281), an image count unlike the first slot's:
+    //     given back and tried again, as result=5; b= its images, c= the time
+    //     to the next try in ms. After four of them, result=3 with c= 2.
     synthetic_slot,
     // DCS Control (0039): where synthetics were placed in time, with `[ofxr]
     // slot_content_time`. DCS Control (0057): no longer written (the key is

@@ -135,6 +135,12 @@ endif()
 if(DEFINED SECOND_TEXTURE_FAILS)
     set(ENV{XRFG_TEST_SECOND_TEXTURE_FAILS} "${SECOND_TEXTURE_FAILS}")
 endif()
+# DCS Control (0281): SECOND_SLOT_SHORT=<n>: the first n second synthetic slots
+# have two images instead of three; with SECOND_TEXTURE_FAILS (0: only its short
+# pause between tries), judged below.
+if(DEFINED SECOND_SLOT_SHORT)
+    set(ENV{XRFG_TEST_SECOND_SLOT_SHORT} "${SECOND_SLOT_SHORT}")
+endif()
 if(DEFINED HOLD_WAKE_LATE)
     set(ENV{XRFG_TEST_HOLD_WAKE_LATE} "${HOLD_WAKE_LATE}") # triple_depth_keep (0257)
 endif()
@@ -324,14 +330,17 @@ endif()
 # none for good (3), both swapchains' slots taken in after them, then frames of
 # three (adaptive_throughput result=6, a= bits 32-47: those queued in a second).
 if(DEFINED SECOND_TEXTURE_FAILS)
-    file(STRINGS "${flight_log}" slot_lines REGEX " op=synthetic_slot result=[235] | op=adaptive_throughput result=6 ")
+    file(STRINGS "${flight_log}" slot_lines REGEX " op=synthetic_slot result=[2356] | op=adaptive_throughput result=6 ")
     set(slot_again 0)
     set(slot_failed 0)
+    set(slot_short 0) # 0281
     set(slot_ready 0)
     set(three_after 0)
     foreach(line IN LISTS slot_lines)
         if(line MATCHES " op=synthetic_slot result=5 ")
             math(EXPR slot_again "${slot_again} + 1")
+        elseif(line MATCHES " op=synthetic_slot result=6 ")
+            math(EXPR slot_short "${slot_short} + 1")
         elseif(line MATCHES " op=synthetic_slot result=3 ")
             math(EXPR slot_failed "${slot_failed} + 1")
         elseif(line MATCHES " op=synthetic_slot result=2 ")
@@ -346,6 +355,13 @@ if(DEFINED SECOND_TEXTURE_FAILS)
             "second synthetic slot's texture: tried again ${slot_again}, failed for good ${slot_failed}, taken in "
             "${slot_ready}, frames of three after that ${three_after} (${SECOND_TEXTURE_FAILS}, 0, 2, 1 or more "
             "expected)")
+    endif()
+    if(NOT DEFINED SECOND_SLOT_SHORT)
+        set(SECOND_SLOT_SHORT 0)
+    endif()
+    if(NOT slot_short EQUAL SECOND_SLOT_SHORT)
+        message(FATAL_ERROR
+            "second synthetic slot with another image count: tried again ${slot_short} (${SECOND_SLOT_SHORT} expected)")
     endif()
 endif()
 

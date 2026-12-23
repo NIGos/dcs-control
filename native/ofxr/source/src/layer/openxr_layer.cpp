@@ -4248,6 +4248,9 @@ struct FrameGenerationSwapchainState {
     // DCS Control (0270): that slot's texture could not be made this many
     // times (0258): the next try not before `lazy_slot_retry_at`.
     std::uint32_t lazy_texture_failures{};
+    // DCS Control (0281): that slot came with another number of images than the
+    // first this many times: tried again kLazyCountTries times.
+    std::uint32_t lazy_count_mismatches{};
     std::chrono::steady_clock::time_point lazy_slot_retry_at{};
 };
 
@@ -22309,6 +22312,10 @@ void start_second_synthetic(
     }
 }
 
+// DCS Control (0281): how often a second synthetic slot whose number of images
+// is not the first slot's is made again before 3X stays out for the session.
+constexpr std::uint32_t kLazyCountTries = 4;
+
 // DCS Control (0034): takes a made second synthetic slot into the ring - the
 // synthesizer's destinations, then the ring itself - between two frames, so
 // that the next frame may use it. The swapchain's call_mutex is held. True
@@ -22357,11 +22364,11 @@ void start_second_synthetic(
         if (!slot->succeeded || !session) {
             return fail(static_cast<std::uint64_t>(static_cast<std::int64_t>(slot->refusal)), 1);
         }
-        if (slot->texture_failed) {
-            // DCS Control (0270): the memory may be there later, so not
-            // `fail`, which keeps 3X out until the session ends: the slot goes
-            // back and start_second_synthetic makes a new one after a while.
-            const std::uint32_t doublings = std::min(generation.lazy_texture_failures++, 4U);
+        // DCS Control (0270, 0281): not `fail`, which keeps 3X out until the
+        // session ends: the slot goes back and start_second_synthetic makes a
+        // new one after a while.
+        const auto again = [&](std::uint32_t& times, std::uint64_t record, std::uint64_t detail) {
+            const std::uint32_t doublings = std::min(times++, 4U);
             const std::chrono::milliseconds base{session->test_second_texture_soon ? 100 : 5'000};
             const std::chrono::milliseconds wait =
                 std::min<std::chrono::milliseconds>(base * (1U << doublings), std::chrono::seconds(60));
@@ -22371,11 +22378,20 @@ void start_second_synthetic(
             generation.lazy_slot_retry_at = std::chrono::steady_clock::now() + wait;
             generation.lazy_slot.reset();
             xrfg::bridge_flight_logger().event(
-                xrfg::BridgeFlightOperation::synthetic_slot, 5, handle_value(swapchain->handle),
-                generation.lazy_texture_failures, static_cast<std::uint64_t>(wait.count()));
+                xrfg::BridgeFlightOperation::synthetic_slot, static_cast<std::int64_t>(record),
+                handle_value(swapchain->handle), detail, static_cast<std::uint64_t>(wait.count()));
             return false;
+        };
+        if (slot->texture_failed) { // DCS Control (0270): the memory may be there later
+            return again(generation.lazy_texture_failures, 5, generation.lazy_texture_failures + 1U);
         }
         const std::vector<ID3D12Resource*>& resources = slot->created.d3d12_resources;
+        // DCS Control (0281): the runtime may give the first slot's number of
+        // images the next time (it chooses it at every creation).
+        if (!resources.empty() && resources.size() != generation.synthetic_images_per_slot &&
+            generation.synthesizer && generation.lazy_count_mismatches < kLazyCountTries) {
+            return again(generation.lazy_count_mismatches, 6, resources.size());
+        }
         if (resources.empty() || resources.size() != generation.synthetic_images_per_slot ||
             !generation.synthesizer) {
             return fail(resources.size(), 2);

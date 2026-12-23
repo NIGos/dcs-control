@@ -1075,6 +1075,11 @@ std::atomic<bool> g_composed_not_given{false};
 std::atomic<std::uint32_t> g_composed_wait_misuse{0};
 std::atomic<std::uint32_t> g_composed_after_two_layer{0};
 
+// DCS Control (0281): XRFG_TEST_SECOND_SLOT_SHORT=<n>: the first n second
+// synthetic slots come with two images instead of three (per layer: this one).
+std::atomic<int> g_second_slots_short{0};
+std::array<std::atomic<bool>, 2> g_second_slot_short{};
+
 // DCS Control (0280): XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS=<ms>: once a private
 // swapchain has gone back, every creation of one is refused for that long from
 // the first; how often the layer asked meanwhile.
@@ -2279,6 +2284,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
             } else {
                 g_current_create_info_valid.store(true, std::memory_order_release);
             }
+            if (index == 3U) g_second_slot_short[side].store(g_second_slots_short.fetch_sub(1) > 0); // 0281
             *swapchain = routes[side][index];
             return XR_SUCCESS;
         }
@@ -2529,7 +2535,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_swapchain_images(
         !is_synthetic_swapchain(swapchain)) {
         return XR_ERROR_HANDLE_INVALID;
     }
-    constexpr std::uint32_t kImageCount = 3;
+    const std::uint32_t kImageCount = // DCS Control (0281)
+        (swapchain == g_synthetic_swapchain_b && g_second_slot_short[0].load()) ||
+            (swapchain == g_synthetic_swapchain_right_b && g_second_slot_short[1].load()) ? 2 : 3;
     *image_count_output = kImageCount;
     if (image_capacity_input == 0 || images == nullptr) {
         return XR_SUCCESS;
@@ -4311,6 +4319,9 @@ int main(int argc, char** argv) {
             char refusals[16]{};
             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
                 g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
+            }
+            if (GetEnvironmentVariableA("XRFG_TEST_SECOND_SLOT_SHORT", refusals, sizeof(refusals)) != 0) { // 0281
+                g_second_slots_short = std::max(0, std::atoi(refusals));
             }
             if (GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS", refusals, sizeof(refusals)) != 0) { // 0280
                 g_two_layer_remake_refuse_ms = std::max(0, std::atoi(refusals));
