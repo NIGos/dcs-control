@@ -39,6 +39,8 @@ The gains of single parts overlap. Don’t add them together.
 
 ## What's new
 
+**New in 0.8.1:** a small holiday update with snow in the app until 6 January, and the video tour on the Help page.
+
 **New in 0.8.0:** better performance in heavy scenes, smoother frame generation and a redesigned interface with fewer pages, a page for the settings you can change in flight, and side-by-side presets. Foveated frame generation uses less video memory, and Meta Quest Pro is supported through Virtual Desktop. [Release notes](docs/RELEASE_NOTES.md#080-preview).
 
 **New in 0.7.8:** a Helmet symbols setting (Best, Faster or Off) that removes double images on helmet displays during head turns with frame generation: the AH-64D’s IHADSS (#64), the A-10C II’s HMCS and the OH-58D’s ODA; a VR add-ons page that lists the programs adding to VR in every game, such as OpenKneeboard or OpenXR Toolkit, and can turn one off for DCS only; VectorXR’s Quadviews works again next to its Pivot (#82); your own Quad Views no longer runs its Turbo mode under frame generation; and Checks warns when DLSS improvements are off with frame generation, which can cause smearing (#79). [Release notes](docs/RELEASE_NOTES.md#078-preview).
