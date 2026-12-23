@@ -19,6 +19,7 @@
 
 #include "empty_region.h"
 #include "empty_item_view.h"
+#include "empty_item_cells.h"
 
 namespace eilist {
 
@@ -88,6 +89,7 @@ struct List {
   uint32_t places = 0, proven = 0, gen = 0, types = 0, roles = 0;
   float move = kMove;  // the proof holds this far from a recorded camera's path, for the places of the largest reach; the same radius made it (tools/empty_items, empty_item_proof.h MakeList)
   eiview::View view;   // the lever's with [D3D] EmptyItemSkipView: places that are empty only where the view does not reach (not in the file); empty: none
+  eicell::Cells cells;  // the lever's with [D3D] EmptyItemSkipCascade: places that are empty only where the cascade's box does not reach (not in the file); empty: none
   uint64_t id = 0;     // the lever's: which proof the guard's judgments of rewritten blocks belong to (empty_item_guard.h Judge)
   uint32_t vertFrom = kMaxPlaces;  // the lever's with [D3D] EmptyItemSkipVert: from here on the places are records of the third class (empty_item_skip.h kVertAt)
   static constexpr uint32_t kStep = 8;  // the words of one draw's arguments
@@ -277,6 +279,11 @@ inline bool Lower(const List& l, const eoracle::Block& blk, const uint32_t* w, s
 // ... and may the view part of the list (empty_item_view.h) still be used with it?
 inline bool FitsView(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
   return l.view.On() && !l.tab[0].empty() && eiview::Fits(l.view, TablesOf(l), blk, w, words);
+}
+
+// ... and the cascade part? It gives the places such a block could fill from elsewhere back to DCS (eicell::Take): no only when nothing can be said of the block.
+inline bool FitsCells(const List& l, const eoracle::Block& blk, const uint32_t* w, size_t words) {
+  return l.cells.On() && !l.tab[0].empty() && eicell::Take(l.cells, TablesOf(l), blk, w, words);
 }
 
 // kWritten: a block written to since the recordings began. kTables: the guard does not stand (a table written to or exchanged, another recording).

@@ -61,6 +61,7 @@ struct Keys {
   bool flight = false;  // [D3D] EmptyItemSkipFlight
   float ahead = 15;     // [D3D] EmptyItemSkipAhead: seconds of the way ahead a list is proven for
   bool view = false;    // [D3D] EmptyItemSkipView
+  bool casc = false, cascSplit = false;  // [D3D] EmptyItemSkipCascade, [RtMeasure] EmptyItemSkipCascadeSplit
   float move = 250;
   int logSec = 10;
   bool split = false;   // [RtMeasure] EmptyItemSkipSplit
@@ -114,9 +115,10 @@ std::string g_notYet;  // flight: why the next list waits, said once
 double g_notBefore = -1e9, g_gaveUpWait = kGaveUpSec;  // no list before: a check ran out of time
 uint64_t g_ids = 0, g_lastFrames = 0, g_recFrame0 = 0;
 int g_movedTicks = 0;
-bool g_madeView = false;  // the last list was made with the view part asked for
+bool g_madeView = false, g_madeCasc = false;  // the last list was made with the view part, the cascade part asked for
 void SayView(const Keys& k, const eitems::Made& m, uint64_t id) {
   if (k.view) Log("empty items lever: list %llu view part: %s%s places=%zu", static_cast<unsigned long long>(id), m.view.On() ? "on" : "none: ", m.view.On() ? "" : m.noView.empty() ? "no place" : m.noView.c_str(), m.view.places.size());
+  if (k.casc) Log("empty items lever: list %llu cascade part: %s%s places=%zu buckets=%zu boxes=%zu cams=%zu", static_cast<unsigned long long>(id), m.cells.On() ? "on" : "none: ", m.cells.On() ? "" : m.noCells.empty() ? "no place" : m.noCells.c_str(), m.cells.places, m.cells.buckets.size(), m.cells.cell.size(), m.cells.cams.size());
 }
 // [D3D] EmptyItemSkipVert: the records of the third class DCS's table has now, as places of a new list; none when a recorded place stands where they would.
 std::map<uint32_t, uint32_t> VertFor(const eolive::LeverRec& rec) {
@@ -459,8 +461,8 @@ void Prove(const Keys& k, double now) {
   const auto t0 = std::chrono::steady_clock::now();
   eitems::Made m;
   const auto vert = VertFor(rec);
-  std::string why = rec.ch.empty() ? "no recording" : eitems::MakeList(rec.s, rec.ch, m, k.move, nullptr, k.view, &vert);
-  g_madeView = k.view;
+  std::string why = rec.ch.empty() ? "no recording" : eitems::MakeList(rec.s, rec.ch, m, k.move, nullptr, k.view, &vert, k.casc);
+  g_madeView = k.view, g_madeCasc = k.casc;
   auto l = std::make_unique<eilist::List>();
   if (why.empty())
     if (const char* w = eitems::ListOf(m, *l)) why = w;
@@ -545,8 +547,8 @@ bool Along(const Keys& k, double now) {
   const auto t0 = std::chrono::steady_clock::now();
   eitems::Made m;
   const auto vert = VertFor(*g_mem);
-  std::string why = eitems::MakeList(g_mem->s, g_mem->ch, m, k.move, &p, k.view, &vert);
-  g_madeView = k.view, g_newMem = false;
+  std::string why = eitems::MakeList(g_mem->s, g_mem->ch, m, k.move, &p, k.view, &vert, k.casc);
+  g_madeView = k.view, g_madeCasc = k.casc, g_newMem = false;
   if (why.empty()) DropOld();
   auto l = std::make_unique<eilist::List>();
   if (why.empty())
@@ -780,8 +782,9 @@ void Tick(const Keys& k, double tscHz) {
     if (k.flight) JudgeStart();
     g_saidWait = false;
     g_started = true, g_nextRecAt = now + 5, g_backoff = FirstBackoff(k);
-    Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s view=%d build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), k.view ? 1 : 0, DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
+    Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s view=%d cascade=%d build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), k.view ? 1 : 0, k.casc ? 1 : 0, DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
   }
+  eiskip::g_cascWanted = k.casc, eiskip::g_cascSplit = k.cascSplit;
   eiskip::g_viewWanted = k.view, eiskip::g_vertSplit = k.vertSplit, eiskip::g_lean = k.lean, eilist::g_lean = k.lean, eiskip::g_leanSplit = k.leanSplit;
   eiskip::Print();
   FreeLists();
@@ -823,7 +826,7 @@ void Tick(const Keys& k, double tscHz) {
     return;
   }
   if (!frames || mission) return;
-  const bool wantView = k.view && !g_madeView && inUse && ph == kLvRun && !g_next.load();  // switched on later: the list has no view part yet
+  const bool wantView = ((k.view && !g_madeView) || (k.casc && !g_madeCasc)) && inUse && ph == kLvRun && !g_next.load();  // switched on later: the list has no view or cascade part yet
   if (g_resting && !k.flight) Wake(now, "the flight mode is off");
   if (k.flight) {
     Track(now);

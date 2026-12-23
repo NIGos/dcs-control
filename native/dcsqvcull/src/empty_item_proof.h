@@ -15,6 +15,7 @@
 // by the size BEFORE the shrink; only the drawn axes get smaller.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -415,6 +416,8 @@ struct Made {
   std::string left;      // those left out, and why
   eiview::View view;    // MakeView; empty: none
   std::string noView;   // ... and why
+  eicell::Cells cells;  // MakeCells; empty: none
+  std::string noCells;  // ... and why
   std::vector<uint32_t> newFits;             // along a path: a bit for each block of Path::news that is in the proof
   size_t newIn = 0, newOut = 0, blocks = 0;  // ... how many are, and how many are not known whole; the blocks proven over
   // Path::explain: the draws of the recordings, those without an instance, those of them the list calls empty at some reach, and what could fill each of the
@@ -545,6 +548,106 @@ inline void MakeView(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, 
   for (size_t i = 0; i < ok.size(); ++i) v.harmless[i >> 5] |= static_cast<uint32_t>(ok[i] != 0) << (i & 31);
   m.view = std::move(v);
 }
+// The cascade part of a list (empty_item_cells.h): the places the distance does not prove as far as the widest tier, with the cells around P0 that hold something that could fill
+// them. For the chains of the cascades only, around P0: the first such recording's lodZeroPos, or `at` (origin, lodZero) and the way ahead `seg` for a list along a path, whose
+// blocks are `uni`. Every input that is not whole ends it. A place the CPU's objects or the ground details could fill is none of it. m.places is made (the third class's too).
+inline void MakeCells(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, const float* origin = nullptr, const float* lodZero = nullptr, const double* seg = nullptr,
+                      const std::vector<UBlock>* uni = nullptr) {
+  m.cells = eicell::Cells{}, m.noCells.clear();
+  eicell::Cells v;
+  std::vector<const Chain*> per;
+  for (const auto& c : ch)
+    if (c->cam.ortho && c->unfit.empty()) per.push_back(c.get());
+  const auto no = [&](const std::string& why) { m.noCells = why; };
+  if (per.empty()) return no("no cascade was recorded");
+  Cam p0 = per[0]->cam;
+  p0.rtLights = 0;  // see Dark (MakeList)
+  if (origin) memcpy(p0.origin, origin, 12), memcpy(p0.lodZero, lodZero, 12), v.slack = eilist::kOriginSlack;
+  for (int k = 0; seg && k < 3; ++k) v.seg[k] = seg[k];
+  for (const Chain* c : per) v.sunLen = (std::max)(v.sunLen, eiview::SunLen(c->cam.sun));
+  v.sunLen = v.sunLen * 1.1 + 0.05;  // the sun may go on for some minutes
+  if (!std::isfinite(v.sunLen)) return no("a sun that is no number");
+  v.p0 = p0;
+  Use u;
+  u.list52 = false, u.rest = true;
+  // what the other producers could fill, from anywhere
+  Tables t;
+  const Block* t8 = nullptr;
+  size_t n8 = 0;
+  Result far1;
+  for (const Chain* c : per) {
+    if (c->num("foreign") || !s.TabsOf(*c, t, t8, n8)) return no(c->name + ": a producer or a table nobody can read");
+    if (!uni && memcmp(c->cam.origin, p0.origin, 12)) return no(c->name + ": another origin");
+    FromAux(*c, p0, t, u, far1);
+    if (far1.all) return no(c->name + ": nothing can be proven of another producer");
+  }
+  if (!s.TabsOf(*per[0], t, t8, n8)) return no("the tables cannot be read");
+  CloseChildren(t, far1);
+  if (far1.all) return no("a parent without its children");
+  std::vector<uint32_t> buckets;
+  auto want = std::make_shared<std::vector<int32_t>>();
+  const auto useful = [&] {  // the types that could fill one of `buckets`, by themselves or by their children
+    std::vector<uint8_t> x = Harmless(t, std::unordered_set<uint32_t>(buckets.begin(), buckets.end()));
+    for (uint8_t& b : x) b = !b;
+    return x;
+  };
+  for (const eilist::Place& p : m.places) {
+    if ((p.proven && (p.reach > 0 ? p.reach : m.move) >= eicell::kTier[eicell::kTiers - 1]) || far1.Possible(p.bucket) || p.bucket >= eiview::kBuckets || p.place % 8) continue;
+    if (want->size() <= p.bucket) want->resize(p.bucket + 1, -1);
+    if ((*want)[p.bucket] < 0) (*want)[p.bucket] = static_cast<int32_t>(buckets.size()), buckets.push_back(p.bucket);
+  }
+  if (buckets.empty()) return no("no place");
+  const auto marks = std::make_unique<eicell::Marks>();
+  eicell::Marks& all = *marks;
+  all.Begin(want, buckets.size(), t.nObj);
+  v.useful = useful();
+  std::vector<std::unordered_set<uint64_t>> did;  // by camera of v.cams: the blocks' contents it has
+  for (const Chain* c : per) {
+    Tables own;
+    if (!s.TabsOf(*c, own, t8, n8)) return no(c->name + ": the tables cannot be read");
+    Cam at = p0;
+    at.factor = c->cam.factor, at.ortho = c->cam.ortho, at.orthoDist = c->cam.orthoDist;
+    size_t k = 0;  // the parser reads the constant distance for 1 only
+    while (k < v.cams.size() && !(v.layouts[k] == c->layout && !memcmp(&v.cams[k].factor, &at.factor, 4) && (v.cams[k].ortho == 1) == (at.ortho == 1) && (at.ortho != 1 || !memcmp(&v.cams[k].orthoDist, &at.orthoDist, 4)))) ++k;
+    if (k == v.cams.size()) v.cams.push_back(at), v.layouts.push_back(c->layout), did.emplace_back();
+    std::vector<UBlock> mine;
+    if (!uni)
+      for (const auto& e : c->near3) {
+        if (e.first >= n8) return no(c->name + ": a block outside the table");
+        mine.push_back({e.first, e.second, t8[e.first]});
+      }
+    for (const UBlock& e : uni ? *uni : mine) {
+      uint64_t key = e.fetch * 0x9E3779B97F4A7C15ull ^ e.b;
+      for (uint32_t w = 0, x; w < 5; ++w) memcpy(&x, reinterpret_cast<const uint8_t*>(&e.blk) + w * 4, 4), key = (key ^ x) * 0x100000001b3ull;
+      if (!did[k].insert(key).second) continue;
+      const auto p = s.pool.find(e.fetch);
+      const size_t n = (std::min)(e.blk.count, 128u);
+      if (n && (p == s.pool.end() || p->second.size() < n * 8)) return no(c->name + ": a block whose instances are not whole");
+      if (n) eicell::AddBlock(own, v.cams[k], v.seg, c->layout, v.sunLen, v.slack, v.useful, e.blk, p->second.data(), all);
+    }
+  }
+  eicell::Children(t, all);
+  if (all.all) return no("a parent without its children");
+  eicell::Fill(v, all, buckets);
+  if (v.buckets.empty()) return no("no place");
+  buckets = v.buckets, v.useful = useful();
+  for (const eilist::Place& p : m.places) {
+    const int32_t i = p.bucket < v.want->size() ? (*v.want)[p.bucket] : -1;
+    if (i < 0 || p.place % 8) continue;
+    if (v.index.size() <= p.place / 8) v.index.resize(p.place / 8 + 1, 0);
+    v.index[p.place / 8] = static_cast<uint32_t>(i) + 1, ++v.places;
+  }
+  // each recording is asked first: no draw it has may be called hidden for its own cascade
+  for (const Chain* c : per) {
+    int tier;
+    if (eicell::Holds(v, c->cam, &tier)) continue;  // it was made elsewhere
+    eicell::Set see;
+    eicell::Seen(v, c->cam, see);
+    for (const Draw& d : c->draws)
+      if (const uint32_t i = v.At(d.off / 4); d.count && i && d.bucket == v.buckets[i - 1] && eicell::Hides(v, tier, i - 1, see)) return no(c->name + ": a draw outside its cascade is not empty");
+  }
+  m.cells = std::move(v);
+}
 inline uint32_t WatchOf(const Chain& c) { return static_cast<uint32_t>((std::max)(0ll, c.num("watch"))); }
 // A list for an aircraft in flight (notes/empty-items-flight.md): proven not around the recorded cameras but along a path from a camera of now, with the
 // zoom, layout and blocks of each recording, in tiers: each place carries the largest of `tiers` (metres around the path, ascending) at which the proof
@@ -581,7 +684,7 @@ constexpr uint64_t kNewFetch = 1ull << 63;  // Session::pool and built: instance
 // move: metres from each recorded camera the proof must hold for (the measurement's lists: 25, eilist::kMove). path: the list is made for it instead
 // (each recording is still asked first whether its own proof, at its own camera, is right about its own draws).
 inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>>& ch, Made& m, double move = eilist::kMove, const Path* path = nullptr, bool view = false,
-                            const std::map<uint32_t, uint32_t>* more = nullptr) {  // more: places no recording has draws of, with their buckets ([D3D] EmptyItemSkipVert)
+                            const std::map<uint32_t, uint32_t>* more = nullptr, bool cells = false) {  // more: places no recording has draws of, with their buckets ([D3D] EmptyItemSkipVert)
   auto& places = m.places;
   auto& cams = m.cams;
   Use u;
@@ -839,12 +942,13 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
     else if (len <= eiview::kMove) MakeView(s, ch, m, path->origin, path->lodZero, &uni);
     else m.noView = "too fast: the way ahead is longer than the masks hold";
   }
+  if (cells) path ? MakeCells(s, ch, m, path->origin, path->lodZero, path->seg, &uni) : MakeCells(s, ch, m);
   return "";
 }
 // The list as the engine reads it (the file's words, so that the same checks of eilist::Read stand), with the radius it was proven for.
 inline const char* ListOf(const Made& m, eilist::List& l) {
   const char* why = eilist::Read(eilist::Write(m.gen, m.places, m.cams, m.harmless, m.roles, m.tab, m.move), l);
-  if (!why) l.view = m.view;
+  if (!why) l.view = m.view, l.cells = m.cells;
   if (!why && !m.newFits.empty()) l.newFits = std::make_shared<const std::vector<uint32_t>>(m.newFits);
   return why;
 }

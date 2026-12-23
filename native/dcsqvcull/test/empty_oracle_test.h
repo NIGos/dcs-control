@@ -313,6 +313,7 @@ static Scene Make(std::mt19937& g, Variant v, bool ortho, int edge) {
 
 struct Stats {
   uint64_t cases = 0, falseEmpty = 0, falseParent = 0, actualBuckets = 0, emptyCand = 0, caught = 0;
+  uint64_t cCases = 0, cFalse = 0, cHid = 0, cOff = 0, cFault[3] = {};  // the boxes of a cascade (empty_item_cells.h), ortho scenes
   uint64_t vCases = 0, vFalse = 0, vHid = 0;  // the masks of directions (empty_item_view.h), perspective scenes
   uint64_t tCases = 0, tFalseEmpty = 0, tFalseParent = 0, tCaught = 0, tEmpty = 0;  // tables-only proof (ortho)
 };
@@ -431,6 +432,66 @@ static bool Run(Dev& D, ID3D11ComputeShader* cs, Variant v, const Scene& s, Stat
       }
     for (const auto& x : m.bucket) st.vHid += !m.all && !x.None() && !x.Meets(see);
   }
+  // the cells of a cascade's proof, made beside the camera or along a path that goes by it, and asked with the planes this very dispatch had: no bucket written and no parent
+  // appended may be hidden. Three faults planted in it have to show: a set made for a camera nearer than this one is, the reach of a ball's shadow forgotten, another near side than the kernel's.
+  if (s.cam.ortho) {
+    std::mt19937 g(static_cast<uint32_t>(st.cCases) * 7919u + 5u);
+    std::vector<uint32_t> bk;
+    auto want = std::make_shared<std::vector<int32_t>>();
+    for (const Lod& L : s.lod) {
+      const uint32_t b = static_cast<uint32_t>(L.iFragment) & 0xffffff;
+      if (want->size() <= b) want->resize(b + 1, -1);
+      if ((*want)[b] < 0) (*want)[b] = static_cast<int32_t>(bk.size()), bk.push_back(b);
+    }
+    for (int fault = 0; fault < 4; ++fault) {
+      eicell::Cells c;
+      c.p0 = s.cam, c.p0.rtLights = 0, c.sunLen = fault == 2 ? 0 : eiview::SunLen(s.cam.sun);
+      const float at = U(g, 0, 1);
+      for (int k = 0; k < 3; ++k) {
+        if (st.cCases & 1) c.seg[k] = U(g, -900, 900);
+        c.p0.lodZero[k] += U(g, -50, 50) - at * static_cast<float>(c.seg[k]);
+      }
+      c.useful.assign(t.nObj, 1);
+      const auto m = std::make_unique<eicell::Marks>();
+      m->Begin(want, bk.size(), t.nObj);
+      for (uint32_t b : s.list)
+        if (b < s.blocks.size() && s.blocks[b].count) eicell::AddBlock(t, c.p0, c.seg, v == kPacked ? 1 : 0, c.sunLen, 0, c.useful, s.blocks[b], s.t7.data() + static_cast<size_t>(b) * 1024, *m);
+      const std::vector<int32_t> own[eicell::kTiers] = {m->parentAt[0], m->parentAt[1], m->parentAt[2]};
+      eicell::Children(t, *m);  // the children themselves are written by another dispatch: CellList has them
+      if (m->all) break;
+      eicell::Fill(c, *m, bk);
+      int tier = eicell::kTiers;
+      Cam now = s.cam;
+      const char* const no = eicell::Holds(c, now, &tier);
+      if (no && !(fault == 2 && tier < eicell::kTiers)) {
+        ++st.cOff;
+        continue;
+      }
+      if (fault == 1) tier = 0;
+      if (fault == 3) now.planes[0][3] -= 3000;  // the slice from the camera on, without what stands before it
+      eicell::Set see;
+      eicell::Seen(c, now, see);
+      uint64_t wrong = 0;
+      for (uint32_t b : actual) {
+        const int32_t i = b < c.want->size() ? (*c.want)[b] : -1;
+        wrong += i >= 0 && eicell::Hides(c, tier, static_cast<size_t>(i), see);
+      }
+      for (uint32_t ty : actualPar) {
+        bool in = m->everyParent[ty] != 0;
+        if (own[tier][ty] >= 0)
+          for (int w = 0; w < eicell::kWords; ++w) in = in || (m->sets[static_cast<size_t>(own[tier][ty])].w[w] & see.w[w]);
+        wrong += !in;
+      }
+      if (fault) {
+        st.cFault[fault - 1] += wrong;
+        continue;
+      }
+      st.cFalse += wrong, ok = ok && !wrong;
+      if (verbose && wrong) printf("    CELLS FALSE EMPTY: %llu buckets or parents\n", (unsigned long long)wrong);
+      for (size_t i = 0; i < c.buckets.size(); ++i) st.cHid += eicell::Hides(c, tier, i, see);
+    }
+    ++st.cCases;
+  }
   // tables-only proof (ortho cameras): no instance data; must still cover every bucket written and every parent
   if (s.cam.ortho == 1) {
     Result rt;
@@ -484,6 +545,12 @@ std::vector<uint8_t> FindParse(Variant v) {
 // to 60 in each).
 bool KernelOk(const Stats& st, uint64_t scenes) {
   return st.falseEmpty == 0 && st.falseParent == 0 && st.cases == scenes && st.caught > 0 && st.actualBuckets >= scenes * 4;
+}
+void CellsOk(const Stats& st, Variant v, bool faults = false) {  // faults: over all three kinds of scenes each planted fault has to show
+  printf("  empty items cascade: %s: %llu scenes, %llu buckets hidden by the boxes, %llu wrong, %llu not asked; faults planted: nearer %llu, shadow %llu, near side %llu\n", v == kSimple ? "INSTANCER50" : "INSTANCER52",
+         (unsigned long long)st.cCases, (unsigned long long)st.cHid, (unsigned long long)st.cFalse, (unsigned long long)st.cOff, (unsigned long long)st.cFault[0], (unsigned long long)st.cFault[1], (unsigned long long)st.cFault[2]);
+  Check(st.cCases && !st.cFalse && st.cHid && !st.cOff && (!faults || (st.cFault[0] && st.cFault[1] && st.cFault[2])),
+        "empty items cascade: on DCS's Parse kernel no bucket it writes and no parent it appends is hidden by a cascade's boxes, some are, and faults planted in the proof are seen");
 }
 // Negative control: the other layout's kernel on this layout's scenes must not pass KernelTests' check.
 void WrongKernelTest(Dev& D, ID3D11ComputeShader* wrong, Variant v, int perMode) {
@@ -545,6 +612,7 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
       Check(st.vCases == static_cast<uint64_t>(perMode) && !st.vFalse && st.vHid,
             "empty items view: on DCS's Parse kernel no bucket it writes and no parent it appends is hidden by the masks of directions, and some are");
     }
+    if (mode & 1) CellsOk(st, v);
     Check(KernelOk(st, static_cast<uint64_t>(perMode)),
           "empty oracle: DCS's Parse kernel on the test device (WARP, or the adapter with QV_EOR_HW=1): every bucket it writes and every parent it appends is possible "
           "(0 false empty), and some empty buckets are proven");
@@ -565,6 +633,7 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
            v == kSimple ? "INSTANCER50" : "INSTANCER52", (unsigned long long)st.cases, (unsigned long long)st.actualBuckets,
            (unsigned long long)st.emptyCand, (unsigned long long)st.caught, (unsigned long long)st.falseEmpty,
            (unsigned long long)st.falseParent, (unsigned long long)st.tCases);
+    CellsOk(st, v, true);
     Check(KernelOk(st, static_cast<uint64_t>(perMode) * 3) && st.tCases == 0,
           "empty oracle: orthoCamera = 2 (the live cascades' value) on DCS's Parse kernel: 0 false empty, 0 false parent, "
           "and the tables-only proof does not apply (levers audit E8)");
@@ -897,6 +966,7 @@ void ViewList() {
   Check(fits(5000, 0) && !fits(-5000, 0) && fits(-5000, 1) && !fits(5000, 1) && !fits(5000, 3) && fits(-5000, 2) && !fits(5000, 0, 4),
         "empty items view: a block DCS writes later keeps them only if its objects lie where the masks have them");
 }
+#include "empty_item_cells_test.h"  // the cascade part
 // notes/empty-items-flight.md: the proof along a path, its tiers and the origin's slack.
 void Flight() {
   using namespace eoracle;
@@ -2354,10 +2424,29 @@ void FixtureTests(Dev& D, ID3D11ComputeShader* cs, Variant v, const char* root) 
   Check(falseEmpty == 0, "empty oracle fixtures: on live data every bucket DCS's Parse wrote is possible for the oracle");
 }
 
+// [D3D] EmptyItemSkipCascade alone (QV_EICASC_ONLY=1): the pure parts, then DCS's own Parse kernels.
+void RunCells() {
+  eolt::CellBoxes(), eolt::CellList();
+  Dev D;
+  if (!D.Make()) return QvSkip("empty items cascade: WARP not available\n");
+  for (Variant v : {kSimple, kPacked}) {
+    const std::vector<uint8_t> blob = FindParse(v);
+    ID3D11ComputeShader* cs = nullptr;
+    if (blob.empty() || FAILED(D.d->CreateComputeShader(blob.data(), blob.size(), nullptr, &cs)) || !cs) {
+      QvSkip("empty items cascade: DCS's Parse kernel not in this PC's metashaders2 cache\n");
+      continue;
+    }
+    KernelTests(D, cs, v, getenv("QV_EOR_SCENES") ? atoi(getenv("QV_EOR_SCENES")) : 25);
+    cs->Release();
+  }
+}
+
 void Run() {
   eolt::MadeList();
   eolt::ViewCells();
   eolt::ViewList();
+  eolt::CellBoxes();
+  eolt::CellList();
   eolt::Flight();
   // pure parts
   {

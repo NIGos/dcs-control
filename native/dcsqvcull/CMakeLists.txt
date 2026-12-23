@@ -210,6 +210,9 @@ target_compile_options(EmptyItemsFlight PRIVATE /W4 /O2 /EHsc)
 # the count for items out of view (notes/empty-items-view.md), the same
 add_executable(EmptyItemsView EXCLUDE_FROM_ALL tools/empty_items/empty_items_view.cpp)
 target_compile_options(EmptyItemsView PRIVATE /W4 /O2 /EHsc)
+# the count for items outside a cascade (notes/empty-items-cascade.md), the same
+add_executable(EmptyItemsCascade EXCLUDE_FROM_ALL tools/empty_items/empty_items_cascade.cpp)
+target_compile_options(EmptyItemsCascade PRIVATE /W4 /O2 /EHsc)
 
 # Motion contract revision 4 (docs/FOCUS_MOTION.md): the vendored header compiles on its own, keeps the revision 3
 # layout for older readers, and its reader helpers (focus views, depth plane, previous slot) behave as documented.

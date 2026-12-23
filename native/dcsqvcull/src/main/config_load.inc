@@ -582,6 +582,8 @@ void LoadConfig(bool initial) {
   c.rtmEmptyItemSkipLeanSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipLeanSplit", 0, ini.c_str()) == 1;
   c.emptyItemSkipVert = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipVert", 0, ini.c_str()) == 1;  // the third class of terrain items; needs EmptyItemSkip
   c.rtmEmptyItemSkipVertSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipVertSplit", 0, ini.c_str()) == 1;
+  c.emptyItemSkipCascade = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipCascade", 0, ini.c_str()) == 1;  // notes/empty-items-cascade.md; needs EmptyItemSkip
+  c.rtmEmptyItemSkipCascadeSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipCascadeSplit", 0, ini.c_str()) == 1;
   c.emptyItemSkipView = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipView", 0, ini.c_str()) == 1;  // notes/empty-items-view.md
   c.cubeOverlap = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"CubeOverlap", 0, ini.c_str()));  // cube_overlap.h
   if (c.cubeOverlap < 0 || c.cubeOverlap > 4) c.cubeOverlap = 0;

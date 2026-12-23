@@ -297,6 +297,7 @@ struct Found {
   uint32_t place[2];
   int places = 0;
   bool view = false;  // one of them only because it is out of view
+  bool casc = false;  // ... of a cascade's
 };
 // [D3D] EmptyItemSkipView (empty_item_view.h), render thread: which places of the list's view part the frustum of the chain that has just run cannot
 // fill. Set at each chain's start, gone with the next one, with any producer the masks do not cover, and with the chain itself.
@@ -307,6 +308,14 @@ bool g_viewCall = false;                // ... and may be used in the render cal
 bool g_viewLooked = false;              // ... and was asked there
 std::vector<uint8_t> g_viewOut;         // by number in eiview::View::places: hidden
 const char* g_viewNot = "";             // why not
+// [D3D] EmptyItemSkipCascade (empty_item_cells.h): the same for the cascades' chains, by the list's cascade part. A chain has either a perspective or a cascade's box, so all of the
+// above serves both; this says which part of the list it speaks of, and g_viewOut is by the number in eicell::Cells::buckets then.
+std::atomic<bool> g_cascWanted{false};  // the key (worker)
+bool g_cascAsked = false;               // as g_viewAsked
+bool g_casc = false;
+bool g_cascRest = false;                // [RtMeasure] EmptyItemSkipCascadeSplit: this frame's cascades are as without the key
+const char* g_cascNot = "";              // why not
+uint64_t g_cascTicks = 0;               // of the log window: what the boxes and cells of its chains took
 // Buffers a kernel wrote after the chain's last known producer. DCS's draws read their counts from an argument buffer that one of its kernels fills
 // from the chain's own counts: before that it still holds another view's, for which "out of view" means nothing.
 constexpr int kFilled = 32;
@@ -318,12 +327,12 @@ void Filled(const void* b) {
 }
 inline bool IsFilled(const void* b) { return std::find(g_filled, g_filled + g_nFilled, b) != g_filled + g_nFilled; }
 inline bool Hidden(const eilist::List& l, const void* args, uint32_t place) {
-  if (!g_viewCall || !g_viewOn) return false;
-  const uint32_t i = l.view.At(place);
+  if (!g_viewCall || !g_viewOn || (g_casc && g_cascRest)) return false;
+  const uint32_t i = g_casc ? l.cells.At(place) : l.view.At(place);
   if (!i || i > g_viewOut.size()) return false;
-  if (!IsFilled(args)) return g_viewNot = "the draws' arguments were not seen filled", false;
+  if (!IsFilled(args)) return (g_casc ? g_cascNot : g_viewNot) = "the draws' arguments were not seen filled", false;
   g_viewLooked = true;
-  return g_viewOut[i - 1] != 0;
+  return g_viewOut[i - 1] != 0 && !(g_casc && l.cells.Gone(i - 1));  // a block may have taken it back since the chain began
 }
 std::vector<uint32_t> g_typeAt;  // by place / kStep: the type DCS's table had there at the first look + 1; the lever: learnt while its recordings were made, ~0 = two types
 bool g_leverRt = false;          // render thread's copy of the mode: the lever, not the measurement
@@ -401,7 +410,7 @@ Refuse LookVert(const Pass& p, const eilist::List& l, const uint8_t* mat, const 
     if (l.Bucket(place) != static_cast<uint32_t>(type)) return ++g_vertMiss, kPlace;
     if (!(lean ? l.ProvenBy(place, g_chainD) : l.ProvenAt(place, g_chainD))) {
       if (!Hidden(l, p.vArgs, place)) return kPlace;
-      f.view = true;
+      f.view = true, f.casc = g_casc;
     }
     f.place[f.places++] = place;
   }
@@ -425,7 +434,7 @@ Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const u
     if (place >= l.vertFrom) return kNumber;  // those of the list are records of the third class
     if (!(lean ? l.ProvenBy(place, g_chainD) : l.ProvenAt(place, g_chainD))) {
       if (!Hidden(l, p.args, place)) return ++g_placeWhy[l.Bucket(place) == ~0u ? 0 : !l.Proven(place) ? 1 : 2], kPlace;
-      f.view = true;
+      f.view = true, f.casc = g_casc;
     }
     uint32_t& was = g_typeAt[place / eilist::List::kStep];
     if (!was && !g_leverRt) was = type + 1;
@@ -553,10 +562,10 @@ uint64_t g_leverT0 = 0;                            // the lever's log window beg
 std::atomic<int> g_leverLogSec{10};
 // [RtMeasure] EmptyItemSkipSplit=1 (developer ini): while the lever runs, 32 frames with the items left out, 32 with DCS's whole calls (all else alike: the
 // watch, the chains' judging), and the time of the same calls of both: a gain a headset's frame cap hides. Render thread but for the key.
-std::atomic<bool> g_splitKey{false}, g_vertSplit{false}, g_leanSplit{false};
+std::atomic<bool> g_splitKey{false}, g_vertSplit{false}, g_leanSplit{false}, g_cascSplit{false};
 struct Split {
   uint64_t n = 0, frames[2] = {}, loop[2] = {}, left[2] = {}, loop0 = 0, left0 = 0;
-  int kind = 0;       // what arm 0 is without: 0 all items left out, 1 the third class ([RtMeasure] EmptyItemSkipVertSplit), 2 lean (EmptyItemSkipLeanSplit)
+  int kind = 0;       // what arm 0 is without: 0 all items left out, 1 the third class ([RtMeasure] EmptyItemSkipVertSplit), 2 lean (EmptyItemSkipLeanSplit), 3 the cascade part (EmptyItemSkipCascadeSplit)
   int arm = -1;      // of the frame that ran: 1 left out, 0 DCS's; -1 none that counts
   bool dcs = false;  // this frame's calls are DCS's; only Render asks: chains are counted and judged as ever, a guard rests on it
 };
@@ -585,7 +594,7 @@ struct CsGlobals {
 uint64_t g_birds = 0, g_birdsBlind = 0, g_birdsKept = 0;  // of the lever's log window: such producers behind a chain still open, their type not known, the chain kept
 
 struct Acc {
-  uint64_t frames = 0, loop = 0, watch = 0, items = 0, skipped = 0, why[kRefuses] = {}, reqs = 0, late = 0, other = 0, cut = 0, missed = 0, unchecked = 0, view = 0, vItems = 0, vLeft = 0, vLate = 0, vWhy[kRefuses] = {}, viewOn = 0, viewOff = 0, calls = 0, judged = 0, passes = 0, charged = 0, chains[eilist::kWhys] = {};
+  uint64_t frames = 0, loop = 0, watch = 0, items = 0, skipped = 0, why[kRefuses] = {}, reqs = 0, late = 0, other = 0, cut = 0, missed = 0, unchecked = 0, view = 0, casc = 0, cascOn = 0, cascOff = 0, vItems = 0, vLeft = 0, vLate = 0, vWhy[kRefuses] = {}, viewOn = 0, viewOff = 0, calls = 0, judged = 0, passes = 0, charged = 0, chains[eilist::kWhys] = {};
   uint64_t t0 = 0, t1 = 0;  // of its frames
 };
 struct Seen {  // an item call of a checked render call
@@ -613,6 +622,7 @@ struct Call {
   uint32_t in[thold::kInWords] = {};
   bool leftVert = false;  // ... it is one of the third class
   bool view = false;    // ... it was left out for being out of view
+  bool casc = false;    // ... of a cascade's
   uint64_t serial = 0;  // the lever: the chain the call began with; another one started or refused inside it, and nothing more is left out (Codex review 2026-12-21)
   bool learn = false;   // the lever records: the type at each place is noted
   int learnPass = 0;    // ... and the pass is read: 1, -1 not read
@@ -688,7 +698,7 @@ struct Lane {
   bool ok = false;
   const char* whyNot = "";
   double d = 0;
-  bool viewOn = false;
+  bool viewOn = false, casc = false;
   std::vector<uint8_t> viewOut;
   const char* viewNot = "";
 };
@@ -696,7 +706,7 @@ Lane g_side;
 bool g_onSide = false;
 void Flip() {
   g_side.ok = g_chainOk.exchange(g_side.ok);
-  std::swap(g_side.whyNot, g_whyNot), std::swap(g_side.d, g_chainD), std::swap(g_side.viewOn, g_viewOn), std::swap(g_side.viewOut, g_viewOut), std::swap(g_side.viewNot, g_viewNot);
+  std::swap(g_side.whyNot, g_whyNot), std::swap(g_side.d, g_chainD), std::swap(g_side.viewOn, g_viewOn), std::swap(g_side.viewOut, g_viewOut), std::swap(g_side.viewNot, g_viewNot), std::swap(g_side.casc, g_casc);
   g_onSide = !g_onSide;
 }
 struct On {
@@ -877,7 +887,7 @@ void Item(MatFn next, int cls, void* mat, void* item, void* ctx, void* rend) {
     if (r == kGo && g_leverRt && g_readFault.load(std::memory_order_relaxed)) Kill("a read failed");
     if (r == kGo && !Ask(f)) Kill("a texture request failed");  // and this item is DCS's, as every one after it (Codex review 2026-12-21)
     else if (r == kGo) {
-      c->view = f.view, g_acc.view += f.view, c->leftVert = vert, g_acc.vLeft += vert, g_acc.vItems += vert;
+      c->view = f.view, c->casc = f.casc, g_acc.view += f.view && !f.casc, g_acc.casc += f.casc, c->leftVert = vert, g_acc.vLeft += vert, g_acc.vItems += vert;
       ++g_acc.items, ++g_acc.skipped, g_acc.reqs += static_cast<uint64_t>(f.n);
       if (c->places) c->places->insert(c->places->end(), f.place, f.place + f.places);
       if (c->seen) c->at = c->seen->size(), c->seen->push_back(Seen{mat, item, true, false, -1, f.places, {f.place[0], f.place[1]}, vert ? c->p.vArgs : nullptr, vert}), thold::TakeInputs(ctx, c->in);
@@ -915,7 +925,7 @@ void Leaving(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, st
       uint32_t in[thold::kInWords] = {};
       moved = !thold::TakeInputs(c.ctx, in) || memcmp(in, c.in, sizeof(in));
     }
-    ++g_acc.late, --g_acc.skipped, g_acc.view -= c.view, g_acc.vLeft -= c.leftVert, g_acc.vLate += c.leftVert;
+    ++g_acc.late, --g_acc.skipped, g_acc.view -= c.view && !c.casc, g_acc.casc -= c.casc, g_acc.vLeft -= c.leftVert, g_acc.vLate += c.leftVert;
     Draw(c, late, c.mat, c.item, c.ctx, c.rend, moved, c.leftVert);
     if (seen) (*seen)[c.at] = seen->back(), seen->pop_back();  // items that applied nothing may stand behind it
   }
@@ -1695,10 +1705,15 @@ void ForgetSites(bool beside = false) {
 }
 // The view part was switched on after the list in use had its check: that check did not use the masks, and no call may until one has. Asked once each time it goes on.
 bool ViewUnchecked(int ph) {
-  if (!g_viewWanted.load(std::memory_order_relaxed)) return g_viewAsked = false;
   const eilist::List* const l = g_list.load();
-  if (ph != kLvRun || g_viewAsked || !l || !l->view.On()) return false;
-  g_viewAsked = true;
+  bool ask = false;
+  const auto one = [&](bool wanted, bool& asked, bool on) {
+    if (!wanted) asked = false;
+    else if (ph == kLvRun && !asked && l && on) asked = ask = true;
+  };
+  one(g_viewWanted.load(std::memory_order_relaxed), g_viewAsked, l && l->view.On());
+  one(g_cascWanted.load(std::memory_order_relaxed), g_cascAsked, l && l->cells.On());
+  if (!ask) return false;
   for (int i = 0; i < g_nSites; ++i)
     if (g_site[i].comparedView) return false;
   return true;
@@ -1768,7 +1783,7 @@ void LeverFrame(int ph, uint64_t now) {
 void LeverRun(uint64_t now) {
   const bool byVert = g_vertSplit.load(std::memory_order_relaxed) && g_vertIn.load(std::memory_order_relaxed) && !g_vertOff.load(std::memory_order_relaxed);
   const bool lean = g_lean.load(std::memory_order_relaxed);
-  const int kind = byVert ? 1 : lean && g_leanSplit.load(std::memory_order_relaxed) ? 2 : 0;
+  const int kind = byVert ? 1 : lean && g_leanSplit.load(std::memory_order_relaxed) ? 2 : g_cascWanted.load(std::memory_order_relaxed) && g_cascSplit.load(std::memory_order_relaxed) ? 3 : 0;
   const bool split = kind || g_splitKey.load(std::memory_order_relaxed);
   if (kind != g_split.kind) g_split = Split{}, g_split.kind = kind;
   if (g_acc.t0) {
@@ -1777,17 +1792,17 @@ void LeverRun(uint64_t now) {
   } else g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now, g_leverT0 = now;
   c_runFrames.fetch_add(1, std::memory_order_relaxed);
   g_on = g_list.load() != nullptr;
-  g_split.arm = -1, g_split.dcs = g_vertRest = false, g_leanNow = lean;
+  g_split.arm = -1, g_split.dcs = g_vertRest = g_cascRest = false, g_leanNow = lean;
   if (split && g_on) {
     const bool off = (g_split.n / kSplitFrames) % 2 != 0;
     if (kind == 2) g_leanNow = !off;
-    else (kind ? g_vertRest : g_split.dcs) = off;
+    else (kind == 3 ? g_cascRest : kind ? g_vertRest : g_split.dcs) = off;
     if (g_split.n % kSplitFrames >= kSplitSettle) g_split.arm = off ? 0 : 1;
     ++g_split.n;
   }
   g_watch = true;
   if (static_cast<double>(now - g_leverT0) >= g_leverLogSec.load() * g_tscUs * 1e6) SayRun(), g_leverT0 = now;
-  if (g_checkThis) g_split.arm = -1, g_vertRest = false;  // one of its calls is the check's
+  if (g_checkThis) g_split.arm = -1, g_vertRest = g_cascRest = false;  // one of its calls is the check's
   g_split.loop0 = g_acc.loop, g_split.left0 = g_acc.skipped;
 }
 void SayRun() {
@@ -1811,6 +1826,10 @@ void SayRun() {
     if (a.viewOn || a.viewOff)  // a line of its own: the run line's readers take all behind "zoom by call"
       Say("view frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s", U(a.frames), U(g_adopted.load()), a.view / f, a.viewOn / f, a.viewOff / f, *g_viewNot ? g_viewNot : "-");
   }
+  if (a.frames && (a.cascOn || a.cascOff)) {
+    const double f = static_cast<double>(a.frames);
+    Say("cascade frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s boxes_us=%.1f", U(a.frames), U(g_adopted.load()), a.casc / f, a.cascOn / f, a.cascOff / f, *g_cascNot ? g_cascNot : "-", static_cast<double>(g_cascTicks) / g_tscUs / f);
+  }
   if (a.frames && g_again) Say("lean frames=%llu textures_again=%.1f reqs=%.1f", U(a.frames), static_cast<double>(g_again) / static_cast<double>(a.frames), a.reqs / static_cast<double>(a.frames)), g_again = 0;
   if (a.frames && a.vItems) {
     const double f = static_cast<double>(a.frames);
@@ -1827,7 +1846,11 @@ void SayRun() {
   }
   if (const Split& s = g_split; s.frames[0] && s.frames[1]) {
     const double ms = g_tscUs * 1000, on = s.loop[1] / ms / static_cast<double>(s.frames[1]), off = s.loop[0] / ms / static_cast<double>(s.frames[0]), own = a.frames ? a.watch / ms / static_cast<double>(a.frames) : 0;
-    if (s.kind) {  // the watch is the same in both arms: it is the other classes' already
+    if (s.kind == 3) {  // every charge the calls' time does not have: the boxes, and the Apply hook for what is left out besides
+      const double l1 = s.left[1] / static_cast<double>(s.frames[1]), l0 = s.left[0] / static_cast<double>(s.frames[0]);
+      const double boxes = a.frames ? static_cast<double>(g_cascTicks) / ms / static_cast<double>(a.frames) : 0, apply = (l1 - l0) * kApplyUs / 1000;
+      Say("cascade split frames=%llu/%llu loop_ms on=%.4f without=%.4f boxes_ms=%.4f apply_ms=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, boxes, apply, off - on - boxes - apply, l1, l0);
+    } else if (s.kind) {  // the watch is the same in both arms: it is the other classes' already
       Say("%s split frames=%llu/%llu loop_ms on=%.4f without=%.4f net=%.4f left_out=%.1f/%.1f", s.kind == 1 ? "vert" : "lean", U(s.frames[1]), U(s.frames[0]), on, off, off - on, s.left[1] / static_cast<double>(s.frames[1]), s.left[0] / static_cast<double>(s.frames[0]));
     } else
     Say("split frames=%llu/%llu loop_ms on=%.4f dcs=%.4f saved=%.4f watch_ms=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, off - on, own, off - on - own, s.left[1] / static_cast<double>(s.frames[1]),
@@ -1835,7 +1858,7 @@ void SayRun() {
   }
   c_payFrames.fetch_add(a.frames, std::memory_order_relaxed), c_payLeft.fetch_add(a.skipped, std::memory_order_relaxed), c_payWatch.fetch_add(a.watch, std::memory_order_relaxed);
   std::fill(std::begin(g_placeWhy), std::end(g_placeWhy), uint64_t{0});
-  g_split = Split{}, g_vertRest = false;
+  g_split = Split{}, g_vertRest = g_cascRest = false, g_cascTicks = 0;
   g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
   if (g_birds) Say("birds producers=%llu type_not_known=%llu chains_kept=%llu", U(g_birds), U(g_birdsBlind), U(g_birdsKept));
   g_birds = g_birdsBlind = g_birdsKept = 0;
@@ -1938,10 +1961,10 @@ struct InHook {
 bool ChainOpen() { return g_chainOk || g_side.ok; }
 void ViewOff(const char* why) {
   if (!g_viewOn) return;
-  g_viewOn = false, g_viewNot = why;
+  g_viewOn = false, (g_casc ? g_cascNot : g_viewNot) = why;
   if (g_onSide) return;  // the counters are of the list in use
-  ++g_acc.viewOff;
-  if (g_acc.viewOn) --g_acc.viewOn;
+  ++(g_casc ? g_acc.cascOff : g_acc.viewOff);
+  if (uint64_t& on = g_casc ? g_acc.cascOn : g_acc.viewOn) --on;
 }
 void Refused(eilist::Why why) {  // of the list in hand
   if (why == eilist::kOk || !g_chainOk || !Live() || !OnRt()) return;
@@ -1991,7 +2014,7 @@ void Aux(uint32_t x, uint32_t stride, uint32_t first, ID3D11Buffer* t3, ID3D11Bu
   if (!OnRt()) return void(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, nullptr));
   const auto look = [&] {
     view = true;
-    Refused(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow(), g_viewOn ? &view : nullptr, known ? &bird : nullptr));
+    Refused(eiguard::OnAux(x, stride, first, t3, t4, t7, cb, ListNow(), g_viewOn ? &view : nullptr, known ? &bird : nullptr, g_casc));
     if (!view) ViewOff("another producer's objects");
   };
   {
@@ -2019,9 +2042,30 @@ void Sub(ID3D11Buffer* t1) {
   }
   g_nFilled = 0;
 }
+// The same for a cascade: the planes are those DCS's parser tests in this very chain, with whatever DCS does to its near side for the casters towards the sun.
+void CascStarts(const eilist::List& l, const eiguard::Chain& from, const eiguard::Judged& own, const eoracle::Cam& cam) {
+  if (!l.cells.On() || !g_cascWanted.load(std::memory_order_relaxed)) return;
+  const uint64_t t = __rdtsc();
+  int tier = 0;
+  const char* why = eicell::Holds(l.cells, cam, &tier);
+  if (!why && !own.fits.empty())
+    for (size_t i = 0; i < from.n && !why; ++i) {
+      const uint32_t b = from.list[i], w = b >> 5, bit = 1u << (b & 31);
+      if (w < own.fits.size() && own.fits[w] & bit && !(w < own.fitsCells.size() && own.fitsCells[w] & bit)) why = "a new block";
+    }
+  if (why) return g_cascNot = why, g_acc.cascOff += !g_onSide, void();
+  eicell::Set see;
+  eicell::Seen(l.cells, cam, see);
+  g_viewOut.resize(l.cells.buckets.size());
+  for (size_t i = 0; i < g_viewOut.size(); ++i) g_viewOut[i] = eicell::Hides(l.cells, tier, i, see);
+  g_viewOn = true, g_acc.cascOn += !g_onSide;
+  if (!g_onSide) g_cascTicks += __rdtsc() - t;
+}
 // A chain the list holds for: what of its view part is out of this frustum? The camera is what DCS uploaded for this very chain.
 void ViewStarts(const eilist::List& l, const eiguard::Chain& from, const eiguard::Judged& own, const eoracle::Cam& cam) {
-  if (!l.view.On() || cam.ortho || !g_viewWanted.load(std::memory_order_relaxed)) return;
+  g_casc = cam.ortho != 0;
+  if (g_casc) return CascStarts(l, from, own, cam);
+  if (!l.view.On() || !g_viewWanted.load(std::memory_order_relaxed)) return;
   const char* why = eiview::Holds(l.view, cam);
   if (!why && !own.fits.empty())  // blocks that are in the list by the judgment of what DCS wrote: the view part has its own
     for (size_t i = 0; i < from.n && !why; ++i) {
@@ -2158,7 +2202,7 @@ void Render(TerrFn next, void* self, int shading, void* ctx, uint32_t flags) {
     const int no = !at                                      ? 0
                    : g_starts < at->need.v                  ? 1
                    : eiguard::g_lists.load() != g_listsAt   ? 2
-                   : eiguard::Unjudged(*ListUsed(), g_viewOn ? &view : nullptr) ? 3
+                   : eiguard::Unjudged(*ListUsed(), g_viewOn ? &view : nullptr, g_casc) ? 3
                    : eiguard::g_brokeOff.load()             ? 4
                                                             : -1;
     if (no >= 0) g_chainOk = false, g_whyNot = kMissNames[no];
@@ -2367,6 +2411,7 @@ void ResetState() {  // no hook is in
   g_cs = CsGlobals{}, g_birds = g_birdsBlind = g_birdsKept = 0;
   g_ctx = nullptr, g_call = nullptr, g_shot = nullptr, g_frame = ~0ull, g_block = -1, g_acc = Acc{}, g_ord = g_ords = 0;
   g_typeAt.clear();
+  g_cascWanted = g_cascSplit = false, g_cascAsked = g_casc = g_cascRest = false, g_cascNot = "", g_cascTicks = 0;
   g_viewWanted = false, g_viewAsked = g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;
   g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_passesLean = false, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
   g_watchTicks = 0;
