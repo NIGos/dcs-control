@@ -1,7 +1,14 @@
 {
-  "issued": "2026-12-23T19:22:09Z",
+  "issued": "2026-12-23T23:02:11Z",
   "schema": 1,
   "notices": [
+    {
+      "id": "holidays-2026",
+      "severity": "info",
+      "title": "Happy holidays, pilots!",
+      "body": "Thank you for flying with DCS Control, testing it and sending reports this year. Clear skies and soft landings, see you in 2027.",
+      "end": "2027-01-07T00:00:00Z"
+    },
     {
       "id": "launch-after-update-076",
       "severity": "info",
@@ -52,7 +59,7 @@
     {
       "app": {
         "min": "0.8.0",
-        "max": "0.8.0"
+        "max": "0.8.1"
       },
       "builds": [
         "2.9.34.31370"
