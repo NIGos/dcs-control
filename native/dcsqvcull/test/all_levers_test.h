@@ -6,12 +6,17 @@
 // (QV_ALL080_SEED, QV_ALL080_FRAMES for longer runs). Then faults are planted that the comparison must see; 48 missions, after which no
 // more objects and entries may be held than after 24; creations refused at random (QV_ALL080_TIGHT frames), as with no video memory left;
 // and every creation, map and query refused, as with the card lost. First the two GPU gates in a closed loop.
+// Of the levers behind 0.8 also: BillboardSmallMeshes (a batch of eight-vertex trees), ComputeCullFocus (the focus views' targets are compared too),
+// HookLean, EmptyItemSkipVert, EmptyItemSkipCascade and EmptyItemSkipLean (one list, a view's or a cascade's camera in turn). Not reached here:
+// speedtree4.1's own shaders (tree_cull_test.h has them), HookLean's part under fixation depth (kHlChain; its own suite), the third class's slot in
+// DCS's module, the keys' way from the ini.
 // Not in it: the symbology export with the visor search (visor_test.h), PayloadLean, StreamDedupe's own work, EmptyItemSkip's proof.
 #pragma once
 
 namespace alltest {
 namespace ei = eiskiptest;
 namespace co = cubeov;
+namespace ev = eiskiptest::vert;
 using Microsoft::WRL::ComPtr;
 
 struct World {
@@ -34,8 +39,13 @@ struct World {
     int treeAt[tculltest::kBatches] = {}, tableAt = -1, tableHow = 0, writeAt = -1, itemsAt = 0;
     float eye = .015f;
     bool cube = false, compute = false, submit = false, between = false;
+    bool focus = true;  // the focus views draw the whole terrain, and are compared
+    int tableView = 0;
     size_t grassCase = 0;
   } s;
+  ComPtr<ID3D11Texture2D> frt[6], frs[6], fds;  // the focus views' own targets, 120 wider
+  ComPtr<ID3D11RenderTargetView> frtv[6];
+  uint64_t eight = 0;  // batches of eight-vertex trees that were packed
   std::function<void()> write;  // before the first draw of a patch: its new content
   bool observed = false, itemsOn = false;
   shfasttest::GrassOut out;
@@ -77,10 +87,12 @@ void Trees(int v, UINT b) {
   ID3D11DeviceContext* c = W->c;
   f.State(v);
   const UINT first = 0, nc = 48, stride = 72, o = 0;
-  c->IASetVertexBuffers(0, 1, &f.vb[b], &stride, &o);
+  c->IASetVertexBuffers(0, 1, &f.vb[b], &stride, &o), c->IASetIndexBuffer(f.Ib(b), DXGI_FORMAT_R32_UINT, 0);
   f.c1->VSSetConstantBuffers1(0, 1, &f.cb0[b], &first, &nc);
   const std::vector<uint64_t> was = f.Bound();
+  const uint64_t packed = bbpk::c_packed.load();
   c->DrawIndexedInstancedIndirect(f.args[v & 1], b * 20);
+  if (f.Nv(b) == 8) W->eight += bbpk::c_packed.load() - packed;
   if (f.Bound() != was) f.stateKept = false;
 }
 void DrawView(int v) {
@@ -89,6 +101,12 @@ void DrawView(int v) {
   tculltest::Forest& f = *w.f;
   ID3D11DeviceContext* c = w.c;
   f.Wall(v);
+  if (v >= 2) {
+    ID3D11RenderTargetView* rt[6] = {};
+    const float zero[4] = {};
+    for (int i = 0; i < f.nrt; ++i) rt[i] = w.frtv[i].Get(), c->ClearRenderTargetView(rt[i], zero);
+    c->OMSetRenderTargets(f.nrt, rt, f.dsv[v]);
+  }
   if (!w.s.wall) c->ClearDepthStencilView(f.dsv[v], D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0, 0xc2);
   uint8_t cam[784];
   memcpy(cam, t.k11[0], 784);
@@ -106,9 +124,9 @@ void DrawView(int v) {
     if (i == w.s.itemsAt && !v) Items(v), other = true;
     if (other) c->RSSetState(t.rs.Get()), TerrainState(v);
     if (i == n) break;
-    if (i == w.s.tableAt && v == (w.s.tableHow >> 1 & 1)) TableAnew(w.s.tableHow & 1);
+    if (i == w.s.tableAt && v == w.s.tableView) TableAnew(w.s.tableHow & 1);
     if (!v && i == w.s.writeAt && w.observed && w.write) w.write();
-    if (v < 2 || i < 2) t.One(t.draws[i]);
+    if (v < 2 || i < 2 || w.s.focus) t.One(t.draws[i]);
   }
   c->VSSetShader(t.tailVs.Get(), nullptr, 0), c->PSSetShader(t.tailPs.Get(), nullptr, 0), c->IASetIndexBuffer(t.tailIb.Get(), DXGI_FORMAT_R32_UINT, 0);
   for (int i = 0; i < 6; ++i) c->DrawIndexed(3, 0, 0);
@@ -210,8 +228,53 @@ void Pass(void* p) {
   ptiming::Hook(p, 0);
 }
 
+// The focus view's targets, depth and stencil, as Forest::Read has the periphery's.
+std::vector<uint8_t> ReadFocus(int v) {
+  tculltest::Forest& f = *W->f;
+  ID3D11DeviceContext* c = W->c;
+  std::vector<uint8_t> out;
+  for (int k = 0; k <= f.nrt; ++k) {
+    const bool color = k < f.nrt;
+    ID3D11Texture2D* const s = color ? W->frs[k].Get() : W->fds.Get();
+    color ? c->CopySubresourceRegion(s, 0, 0, 0, 0, W->frt[k].Get(), f.slice[k], nullptr) : c->CopyResource(s, f.dt[v]);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(c->Map(s, 0, D3D11_MAP_READ, 0, &m))) return {};
+    for (UINT y = 0; y < f.H; ++y) {
+      const uint8_t* r = static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch;
+      if (color) out.insert(out.end(), r, r + (f.W + 120) * f.px[k]);
+      else
+        for (UINT x = 0; x < f.W + 120; ++x) out.insert(out.end(), r + x * 8, r + x * 8 + 5);
+    }
+    c->Unmap(s, 0);
+  }
+  return out;
+}
+bool FocusTargets() {
+  tculltest::Forest& f = *W->f;
+  ID3D11Device* d = W->g.r.w.d;
+  bool ok = true;
+  const auto wider = [&](ID3D11Texture2D* of, ComPtr<ID3D11Texture2D>& to) {
+    D3D11_TEXTURE2D_DESC td{};
+    of->GetDesc(&td), td.Width = f.W + 120, td.Height = f.H;
+    to.Reset();
+    ok = ok && SUCCEEDED(d->CreateTexture2D(&td, nullptr, &to));
+  };
+  for (int k = 0; k < f.nrt; ++k) {
+    W->frtv[k].Reset(), W->frt[k].Reset();
+    for (int j = 0; j < k && !W->frt[k]; ++j)
+      if (f.rt[j] == f.rt[k]) W->frt[k] = W->frt[j];  // slices of one array, as the periphery's
+    if (!W->frt[k]) wider(f.rt[k], W->frt[k]);
+    wider(f.rs[k], W->frs[k]);
+    D3D11_RENDER_TARGET_VIEW_DESC rd{};
+    f.rtv[k]->GetDesc(&rd);
+    ok = ok && SUCCEEDED(d->CreateRenderTargetView(W->frt[k].Get(), &rd, &W->frtv[k]));
+  }
+  wider(f.ds, W->fds);
+  return ok;
+}
+
 struct Image {
-  std::vector<uint8_t> view[2];
+  std::vector<uint8_t> view[4];
   std::vector<uint32_t> cube, g0, g1, clear, water;
 };
 // One frame. observed: with the levers. The colour targets of the G-buffer are shared by both eyes, so each is read where it was drawn.
@@ -224,7 +287,7 @@ Image Frame(bool observed) {
   if (!observed) co::g_mode = 0, sfast::g_mask = 0;
   w.out = shfasttest::GrassBufs(w.g.r.w.d, w.grass.cases[w.s.grassCase].start);
   if (observed) {
-    if (w.itemsOn) ei::g_asked.clear(), ei::g_calls.clear();
+    if (w.itemsOn) ei::g_asked.clear(), ei::g_calls.clear(), ev::g_vCalls.clear(), timercache::g_refreshes.fetch_add(1);
     ei::NextFrame();
     ++g_quadFrame;
     w1cam::Cam cams[4];
@@ -238,6 +301,7 @@ Image Frame(bool observed) {
     g_view = v;
     Pass(&w.f->gb);
     if (v < 2) m.view[v] = w.f->Read(v);
+    else if (w.s.focus) m.view[v] = ReadFocus(v);
     if (w.s.submit && (v & 1)) w.t.Submit();
     Pass(&w1test::g_pM), Pass(&w1test::g_pR);
     if (w.s.between && v == 1) Pass(&w1test::g_pOther);
@@ -251,10 +315,11 @@ Image Frame(bool observed) {
   if (!observed) co::g_mode = cubeMode, sfast::g_mask = mask;
   return m;
 }
-// What differs, as bits: 1 left eye, 2 right eye, 4 cube, 8 grass, 16 clear, 32 water, 64 a terrain item that is drawn was left out.
+// What differs, as bits: 1 left eye, 2 right eye, 4 cube, 8 grass, 16 clear, 32 water, 64 a terrain item that is drawn was left out, 128 left focus view, 256 right focus view.
 int Differ(const Image& a, const Image& b) {
   int d = 0;
   for (int v = 0; v < 2; ++v) d |= (a.view[v].empty() || a.view[v] != b.view[v]) << v;
+  for (int v = 2; v < 4 && W->s.focus; ++v) d |= (a.view[v].empty() || a.view[v] != b.view[v]) << (v + 5);
   if (W->s.cube) d |= (a.cube.empty() || a.cube != b.cube) << 2;
   if (W->s.compute) {
     d |= (a.g1.size() <= 8 || !sfast::SameGrass(a.g0, a.g1, b.g0, b.g1, W->grass.cases[W->s.grassCase].start)) << 3;
@@ -264,8 +329,10 @@ int Differ(const Image& a, const Image& b) {
 }
 int ItemsLost() {
   if (!W->itemsOn) return 0;
-  for (int i = 0; i < ei::kN; ++i)
+  for (int i = 0; i < ev::kAll; ++i)
     if (ei::g_inst[i] && !ei::Called(i)) return 64;
+  for (int i = 0; i < ev::kV; ++i)
+    if (ev::g_vInst[i] && !ev::CalledV(i)) return 64;
   return 0;
 }
 
@@ -296,12 +363,13 @@ bool Retarget(UINT nw, UINT nh) {
   }
   again(f.ds, nw);
   W->t.w = nw, W->t.h = nh;
-  return ok;
+  return ok && FocusTargets();
 }
 
 // --- the levers, each switched as the worker does it
 struct Keys {
   bool cull = false, tree = false, spread = false, water = false, cube = false, shader = false, items = false;
+  bool eight = false, focus = false, hook = false, vert = false, casc = false, lean = false;
   bool gate = true;
   int treeMode = 3;
 } k;
@@ -328,6 +396,32 @@ void TreeKey(int mode) {
 }
 void SpreadKey(bool on) { k.spread = on, vbsp::g_stride = on ? 256 : 0, vbsp::g_packK = on ? 16 : 0; }
 void WaterKey(bool on) { k.water = on, w1::g_mode = on ? 3 : 0; }
+// The keys behind 0.8, each as its worker sets it.
+const char* TreeMake(ID3D11Device* d) {  // TreeLeverTick
+  const char* const no = tcull::StartLever(d);
+  if (!no && vbsp::g_small.load()) tcull::StartLever41(d);
+  return no;
+}
+void SmallKey(bool on) {
+  k.eight = on, vbsp::g_small = on;
+  const Lever lever;
+  if (on && tcull::g_ready.load()) tcull::StartLever41(W->g.r.w.d);
+}
+void FocusKey(bool on) { k.focus = on, ccull::g_focusWant = on; }
+void HookKey(bool on) { k.hook = on, SetHookLean(HookLeanBits(on ? 1 : 0)); }
+void VertKey(bool on) {
+  if (on) ei::g_vertForget = true;
+  k.vert = on, ei::g_vertIn = on;
+}
+void CascKey(bool on) { k.casc = on, ei::g_cascWanted = on; }
+void LeanKey(bool on) { k.lean = on, ei::g_lean = on, eilist::g_lean = on; }
+void MoreKeys(bool on) { SmallKey(on), FocusKey(on), HookKey(on), VertKey(on), CascKey(on), LeanKey(on); }
+// Where the empty items' camera looks: a view, or a cascade whose box lies there. DCS draws what its planes keep.
+void ItemsLook(double az, double half) {
+  if (half > 0) ei::casc::Cam(az, half);
+  else ei::ViewCam(az);
+  ev::Drawn();
+}
 void CubeKey(bool on) { k.cube = on, co::g_mode = on ? 1 : 0; }
 void ShaderKey(bool on) { k.shader = on, sfast::Apply(on ? 3 : 0); }
 // EmptyItemSkip with View, as its worker leads it: types learnt in one frame, a list, its check, in use.
@@ -347,26 +441,28 @@ void ItemsStep() {  // before a frame
   if (g_itemsStep == 1) {  // as the recordings begin: the guard anew, every buffer known
     eolive::fastp::g_varOf[ei::Parser()] = 1;  // a mission event forgets DCS's shader objects
     eiguard::Begin(ei::kGen);
-    ei::Chain(), ei::Others(), ei::UpObjs({3, 49});
+    ei::Chain(), ei::Others(), ei::UpObjs({3, 3});
     ei::g_learn = true;
   }
-  if (g_itemsStep == 2) ei::g_learn = false, ei::g_next = const_cast<eilist::List*>(ei::ViewListOf(++g_listId));
+  if (g_itemsStep == 2) ei::g_learn = false, ei::g_next = ev::JointList(++g_listId);
   if (g_itemsStep == 3) {
-    ei::ViewChecked();
+    ev::CheckedV();
+    for (int i = 0; i < ei::g_nSites; ++i) ei::g_site[i].comparedView = true;
     if (ei::g_list.load()) ei::g_phase = ei::kLvRun;
   }
   g_itemsStep = g_itemsStep == 3 ? 0 : g_itemsStep + 1;
 }
 
 struct Sum {  // what the levers did, over their restarts
-  uint64_t cull = 0, tree = 0, cube = 0, grass = 0, clear = 0, water = 0, items = 0, packed = 0;
+  uint64_t cull = 0, tree = 0, cube = 0, grass = 0, clear = 0, water = 0, items = 0, packed = 0, eight = 0, focus = 0, view = 0, vert = 0, casc = 0, hook = 0;
 };
 struct Seen : Sum {
   static Sum Now() {
-    return {ccull::g_acc.lev.cut, tcull::g_acc.v[0].cut + tcull::g_acc.v[1].cut, co::g_overlapped.load(), sfast::g_subs[0].load(), sfast::g_subs[1].load(), w1test::Sum(w1::g_cSkipped), ei::g_acc.skipped + ei::g_acc.late, bbpk::c_packed.load()};
+    return {ccull::g_acc.lev.cut, tcull::g_acc.v[0].cut + tcull::g_acc.v[1].cut, co::g_overlapped.load(), sfast::g_subs[0].load(), sfast::g_subs[1].load(), w1test::Sum(w1::g_cSkipped), ei::g_acc.skipped + ei::g_acc.late, bbpk::c_packed.load(),
+            W->eight, ccull::g_acc.lev.fCut, ei::g_acc.view, ei::g_acc.vLeft + ei::g_acc.vLate, ei::g_acc.casc, d3ds::g_tableWrites.Sum() - d3ds::g_tableWrites.shared.load()};
   }
   void Add(const Sum& a, const Sum& b) {
-    const uint64_t Sum::*const m[] = {&Sum::cull, &Sum::tree, &Sum::cube, &Sum::grass, &Sum::clear, &Sum::water, &Sum::items, &Sum::packed};
+    const uint64_t Sum::*const m[] = {&Sum::cull, &Sum::tree, &Sum::cube, &Sum::grass, &Sum::clear, &Sum::water, &Sum::items, &Sum::packed, &Sum::eight, &Sum::focus, &Sum::view, &Sum::vert, &Sum::casc, &Sum::hook};
     for (auto q : m) const_cast<uint64_t&>(this->*q) += b.*q >= a.*q ? b.*q - a.*q : b.*q;
   }
 };
@@ -399,12 +495,12 @@ void NewScene(bool cam) {
   const int n = static_cast<int>(w.t.draws.size());
   w.s.wall = Pick(2) != 0, w.s.eye = .005f * static_cast<float>(1 + Pick(6));
   for (int& x : w.s.treeAt) x = Pick(3) ? n : Pick(n + 1);
-  w.s.itemsAt = Pick(n + 1);
+  w.s.itemsAt = Pick(n + 1), w.s.focus = Pick(4) != 0;
 }
 void NewFrame() {  // what changes from one frame to the next
   World& w = *W;
   const int n = static_cast<int>(w.t.draws.size());
-  w.s.tableAt = Pick(3) ? -1 : Pick(n), w.s.tableHow = Pick(4);
+  w.s.tableAt = Pick(3) ? -1 : Pick(n), w.s.tableHow = Pick(4), w.s.tableView = Pick(w.s.focus ? 4 : 2);
   w.s.cube = Pick(4) == 0, w.s.compute = Pick(3) == 0, w.s.submit = Pick(2) != 0, w.s.between = Pick(8) == 0;
   w.s.grassCase = static_cast<size_t>(Pick(static_cast<int>(w.grass.cases.size())));
   ++w1test::g_rig.tag;
@@ -425,11 +521,11 @@ void NewFrame() {  // what changes from one frame to the next
   }
   if (Pick(20) == 0)
     for (ccull::Boxed& b : ccull::g_box) b.rewrites = 0;
-  if (w.itemsOn) ei::ViewCam(Pick(628) * .01), ei::Args();
+  if (w.itemsOn) ItemsLook(Pick(628) * .01, Pick(2) ? 200 << Pick(4) : 0);
 }
 const char* Event() {
   World& w = *W;
-  switch (Pick(20)) {
+  switch (Pick(26)) {
     case 0: OnMissionEvent(2); if (k.items) g_itemsStep = -1; return "mission";
     case 1: CullKey(!k.cull); return "ComputeCull key";
     case 2: TreeKey(k.tree ? 0 : k.treeMode); return "TreeCull key";
@@ -439,6 +535,12 @@ const char* Event() {
     case 6: CubeKey(!k.cube); return "CubeOverlap key";
     case 7: ShaderKey(!k.shader); return "ShaderFast key";
     case 8: ItemsKey(!k.items); return "EmptyItemSkip key";
+    case 20: SmallKey(!k.eight); return "BillboardSmallMeshes key";
+    case 21: FocusKey(!k.focus); return "ComputeCullFocus key";
+    case 22: HookKey(!k.hook); return "HookLean key";
+    case 23: VertKey(!k.vert); return "EmptyItemSkipVert key";
+    case 24: CascKey(!k.casc); return "EmptyItemSkipCascade key";
+    case 25: LeanKey(!k.lean); return "EmptyItemSkipLean key";
     case 9:  // under 1.5 GB of free video memory, and enough again
       if (!k.cull) return "";
       if (ccull::g_core.load()) {
@@ -453,10 +555,10 @@ const char* Event() {
       return "ComputeCull memory taken";
     case 10: Check(Retarget(400 + Pick(4) * 56, 360 + Pick(4) * 40), "all levers: targets of another resolution"); NewScene(true); return "resolution";
     case 11:  // the kill switch: everything off at once
-      CullKey(false), TreeKey(0), SpreadKey(false), WaterKey(false), CubeKey(false), ShaderKey(false), ItemsKey(false);
+      CullKey(false), TreeKey(0), SpreadKey(false), WaterKey(false), CubeKey(false), ShaderKey(false), ItemsKey(false), MoreKeys(false);
       return "kill switch";
     case 12: case 13: case 14:  // ... and everything on, in another order each time
-      for (int i = Pick(7), j = 0; j < 7; ++j, i = (i + 1) % 7) {
+      for (int i = Pick(8), j = 0; j < 8; ++j, i = (i + 1) % 8) {
         if (i == 0) CullKey(true);
         if (i == 1) TreeKey(k.treeMode);
         if (i == 2) SpreadKey(true);
@@ -464,6 +566,7 @@ const char* Event() {
         if (i == 4) CubeKey(true);
         if (i == 5) ShaderKey(true);
         if (i == 6) ItemsKey(true);
+        if (i == 7) MoreKeys(true);
       }
       return "all keys on";
     default: NewScene(true); return "camera";
@@ -476,10 +579,10 @@ bool Make() {
   ID3D11Device* const d = w.g.r.w.d;
   w.c = w.g.r.w.c;
   w.f = std::make_unique<tculltest::Forest>(w.g, false, nullptr);
-  w.f->W = 512, w.f->H = 440;
+  w.f->W = 512, w.f->H = 440, w.f->mesh = 3;
   if (!w.f->Make()) return false;
   w.t.d = d, w.t.c = w.c, w.cube.d = d, w.cube.c = w.c;
-  if (!w.t.Make() || !w.cube.Make(false)) return false;
+  if (!w.t.Make() || !w.cube.Make(false) || !FocusTargets()) return false;
   w.t.w = w.f->W, w.t.h = w.f->H;
   w.home = w.t.draws;
   cubetest::Rig::Now() = &w.cube;
@@ -506,12 +609,13 @@ bool MakeItems() {
   vd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT, vd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
   const D3D11_UNORDERED_ACCESS_VIEW_DESC ud{DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_BUFFER, {{0, 64}}};
   if (FAILED(d->CreateBuffer(&bd, nullptr, &ei::g_argsBuf)) || FAILED(d->CreateTexture2D(&td, nullptr, &ei::g_dsTex)) || FAILED(d->CreateDepthStencilView(ei::g_dsTex, &vd, &ei::g_dsv)) ||
-      FAILED(d->CreateUnorderedAccessView(ei::g_argsBuf, &ud, &ei::g_argsU)) || !ei::MakeBufs())
+      FAILED(d->CreateUnorderedAccessView(ei::g_argsBuf, &ud, &ei::g_argsU)) || !ei::MakeBufs() || !ev::MakeV())
     return false;
   for (int i = 0; i < ei::kN; i += 2) ei::g_ball[i] = ei::Ball{i % 4 ? eiview::kPi : 0.0, 30};
-  ei::LvBuild();
+  for (int i = 0; i < ev::kV; i += 2) ev::g_vBall[i] = ei::Ball{i % 4 ? eiview::kPi : 0.0, 30};
+  ev::Set();  // LvBuild in it
   ei::g_viewWanted = true;
-  ei::g_mid = [] { ei::Others(), ei::Fill(ei::g_argsU); };
+  ei::g_mid = [] { ei::Others(), ei::Fill(ei::g_argsU), ei::Filled(ev::g_vBuf); };
   // DCS's writes are real ones here: one set of its functions for all levers
   clevertest::SetDcs(W->c);
   eiguard::g_cbUpdate = [](void* self, const void* data, int32_t size) -> bool {
@@ -577,16 +681,17 @@ void Body() {
   NewScene(true);
   SpreadKey(true);
   for (int i = 0; i < 100 && !bbpk::g_ringReady.load(); ++i) Frame(true);
-  if (const char* no = tcull::StartLever(d)) printf("  TreeCull: %s\n", no), Check(false, "all levers: TreeCull's shaders");
-  CullKey(true), TreeKey(3), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true);
+  if (const char* no = TreeMake(d)) printf("  TreeCull: %s\n", no), Check(false, "all levers: TreeCull's shaders");
+  CullKey(true), TreeKey(3), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true), MoreKeys(true);
 
   const int frames = getenv("QV_ALL080_FRAMES") ? atoi(getenv("QV_ALL080_FRAMES")) : 300;
   Seen did;
   int bad = 0, seen = 0;
   std::string ended, last[6];
-  uint64_t restarts = 0;
+  uint64_t restarts = 0, lean = 0;
   {  // nothing happens: each does beside the others what it does alone
-    w1test::g_rig.waterDepth = .3f;  // hidden
+    w1test::g_rig.waterDepth = .3f, w.s.focus = true;  // hidden
+    ItemsLook(0, 0);
     for (int i = 0; i < 40; ++i) ItemsStep(), Frame(true);
     // Fewer beside TreeCull: when d3d11 submits work inside one of its calls (1 to 2 % of the batches on WARP), ComputeCull finds
     // the context's table rewritten, cannot rule out a missed upload of the camera and leaves the view's rest to DCS.
@@ -596,23 +701,25 @@ void Body() {
       return Seen::Now().cull - was;
     };
     const uint64_t with = Terrain();
-    TreeKey(0), WaterKey(false), CubeKey(false), ShaderKey(false), ItemsKey(false);
+    TreeKey(0), WaterKey(false), CubeKey(false), ShaderKey(false), ItemsKey(false), MoreKeys(false), FocusKey(true);
     for (int i = 0; i < 40; ++i) Frame(true);
     const uint64_t alone = Terrain();
-    TreeKey(3), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true);
+    TreeKey(3), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true), MoreKeys(true);
     for (int i = 0; i < 40; ++i) ItemsStep(), Frame(true);
     printf("     all levers: 24 quiet frames: %llu terrain draws from the cull beside the others, %llu alone\n", static_cast<unsigned long long>(with), static_cast<unsigned long long>(alone));
     int full = 0;
-    ei::ViewCam(0), ei::Args();
     for (int i = 0; i < 24; ++i) {
+      ItemsLook(0, i & 1 ? 400 : 0);  // a view's camera and a cascade's in turn
       const Sum a = Seen::Now();
       Frame(true);
       const Sum b = Seen::Now();
-      const bool all = b.cull > a.cull && b.tree - a.tree >= 3 && b.packed - a.packed == 8 && b.water - a.water >= 3 && b.items - a.items == 30;  // a check now and then keeps a view or a batch
-      if (!all) printf("  quiet frame %d: terrain %llu, trees %llu, packed %llu, water %llu, items %llu\n", i, b.cull - a.cull, b.tree - a.tree, b.packed - a.packed, b.water - a.water, b.items - a.items);
+      const bool all = b.cull > a.cull && b.tree - a.tree >= 3 && b.packed - a.packed == 8 && b.water - a.water >= 3 && b.items - a.items >= 9 && b.vert - a.vert >= 5 &&
+                       (i & 1 ? b.casc > a.casc : b.view > a.view) && b.eight - a.eight == 2 && b.focus > a.focus && b.hook > a.hook && ei::g_leanNow.load() && !ItemsLost();  // a check now and then keeps a view or a batch
+      if (!all) printf("  quiet frame %d: terrain %llu, trees %llu, packed %llu, water %llu, items %llu (third class %llu, view %llu, cascade %llu), small trees %llu, focus terrain %llu, table writes without a lock %llu\n", i, b.cull - a.cull, b.tree - a.tree, b.packed - a.packed, b.water - a.water, b.items - a.items,
+                       b.vert - a.vert, b.view - a.view, b.casc - a.casc, b.eight - a.eight, b.focus - a.focus, b.hook - a.hook);
       full += all;
     }
-    Check(full == 24 && alone && with <= alone && with * 4 >= alone * 3, "all levers: together, nothing happening: at least three quarters of the terrain draws the cull takes alone, the trees, the water views and the empty items, in every frame");
+    Check(full == 24 && alone && with <= alone && with * 4 >= alone * 3, "all levers: together, nothing happening: at least three quarters of the terrain draws the cull takes alone, the trees, the water views, the empty items of both classes by view and cascade, the small trees and the focus views, in every frame");
     if (full != 24) printf("  %d of 24; %s\n  %s\n", full, ccull::LeverLine(ccull::g_acc, "test", 3, 1, 1e9).c_str(), tcull::LeverLine(tcull::g_acc, "test", 3, 1, 0, 1e9).c_str());
   }
   for (int i = 0, next = 30; i < frames; ++i) {
@@ -621,11 +728,11 @@ void Body() {
       if (*e) std::rotate(std::begin(last), std::begin(last) + 1, std::end(last)), last[5] = std::to_string(i) + " " + e;
       next = i + 1 + Pick(16);
     }
-    if (!tcull::g_ready.load()) tcull::StartLever(d), ++restarts;  // the worker's tick
+    if (!tcull::g_ready.load()) TreeMake(d), ++restarts;  // the worker's tick
     NewFrame(), ItemsStep();
     const Sum a = Seen::Now();
     const Image on = Frame(true);
-    did.Add(a, Seen::Now());
+    did.Add(a, Seen::Now()), lean += ei::g_leanNow.load() && Seen::Now().items > a.items;
     const int lost = ItemsLost();
     const Image off = Frame(false);
     const int diff = Differ(on, off) | lost;
@@ -644,14 +751,19 @@ void Body() {
   const auto U = [](uint64_t v) { return static_cast<unsigned long long>(v); };
   printf("     all levers: %d frames, %d differ; terrain draws from the cull %llu, tree batches %llu (packed %llu), cubes %llu, grass %llu, clears %llu, water views left out %llu, items left out %llu; TreeCull made anew %llu times\n", seen, bad,
          U(did.cull), U(did.tree), U(did.packed), U(did.cube), U(did.grass), U(did.clear), U(did.water), U(did.items), U(restarts));
+  printf("     all levers: behind 0.8: packed batches of eight-vertex trees %llu, focus views' terrain draws %llu, items left out: third class %llu, by view %llu, by cascade %llu, in %llu frames with the cheaper look; table writes without a lock %llu\n", U(did.eight),
+         U(did.focus), U(did.vert), U(did.view), U(did.casc), U(lean), U(did.hook));
   Check(!bad, "all levers: every frame is DCS's plain drawing bit for bit, whatever came before");
   Check(ended.empty(), "all levers: none ended itself, none faulted");
   Check(w.f->stateKept, "all levers: DCS's state is DCS's behind every tree draw");
   const uint64_t n = static_cast<uint64_t>(frames);
   Check(did.cull > n && did.tree > n / 4 && did.packed > n / 2 && did.cube > n / 40 && did.grass > n / 40 && did.clear > n / 40 && did.water > n / 4 && did.items > n, "all levers: each of them really acted");
 
+  Check(did.eight > n / 4 && did.focus > n / 2 && did.vert > n / 4 && did.view > n / 4 && did.casc > n / 10 && lean > n / 10 && did.hook > n, "all levers: ... and so did each of those behind 0.8");
+
   // planted: the comparison must see both
   ItemsKey(false), WaterKey(false), SpreadKey(true), CullKey(false), TreeKey(0);
+  FocusKey(true), w.s.focus = true;
   ccull::g_checkEvery = tcull::g_checkEvery = 0;
   for (int i = 0; i < 4; ++i) NewFrame(), Frame(true);
   for (ccoretest::SPatch& q : w.t.p) clevertest::Put(q.vb.Get(), q.v.data(), q.v.size() * 36);
@@ -668,27 +780,28 @@ void Body() {
   };
   w.s.tableAt = w.s.writeAt = -1, w.write = {}, w.s.wall = false, w.s.cube = w.s.compute = false;
   for (int& x : w.s.treeAt) x = static_cast<int>(w.t.draws.size());
-  const int fine = differs(6, 3);
+  w.s.focus = true;
+  const int fine = differs(6, 3 | 384);
   for (ccull::Boxed& b : ccull::g_box) b.rewrites = 0;
   for (ccoretest::SPatch& q : w.t.p) {
     auto v = q.v;
     for (auto& x : v) x.P[1] += 90;
     w.c->UpdateSubresource(q.vb.Get(), 0, nullptr, v.data(), 0, 0);  // told to nobody
   }
-  const int stale = differs(12, 3);
+  const int stale = differs(12, 3), staleFocus = differs(12, 384);
   for (ccoretest::SPatch& q : w.t.p) clevertest::Put(q.vb.Get(), q.v.data(), q.v.size() * 36);
   CullKey(false);
   clevertest::Alive();
-  Check(!fine && stale, "all levers: planted: boxes older than their vertices: the comparison sees it");
+  Check(!fine && stale && staleFocus, "all levers: planted: boxes older than their vertices: the comparison sees it, in the focus views too");
   tcull::ReleaseLever();
-  tcull::g_plant = 1, tcull::StartLever(d), TreeKey(3);
+  tcull::g_plant = 1, TreeMake(d), TreeKey(3);
   const int dropped = differs(4, 3);
   tcull::g_plant = 0;
   Check(dropped, "all levers: planted: visible trees dropped: the comparison sees it");
 
   // Missions, resolutions and keys over and over: what they hold must not grow. The device counts every object made on it.
-  CullKey(true), TreeKey(3), SpreadKey(true), WaterKey(true), CubeKey(true), ShaderKey(true);
-  tcull::ReleaseLever(), tcull::StartLever(d);
+  CullKey(true), TreeKey(3), SpreadKey(true), WaterKey(true), CubeKey(true), ShaderKey(true), MoreKeys(true);
+  tcull::ReleaseLever(), TreeMake(d);
   ULONG held[2] = {};
   size_t tables[2][18] = {};
   for (int i = 0; i < 48; ++i) {
@@ -712,7 +825,7 @@ void Body() {
   Check(!grew, "all levers: 48 missions, resolutions and key changes: neither objects nor tables grow");
 
   // Video memory runs out while they start and run: DCS's picture, whatever could not be made.
-  tcull::ReleaseLever(), ItemsKey(true);
+  tcull::ReleaseLever(), ItemsKey(true), MoreKeys(true);
   ccull::g_checkEvery = tcull::g_checkEvery = 4;
   Refusing(d, true);
   int wrong = 0;
@@ -728,7 +841,7 @@ void Body() {
     if (i % 5 == 4) Event();
     if (!tcull::g_ready.load()) {
       const Lever lever;
-      tcull::StartLever(d);
+      TreeMake(d);
     }
     NewFrame(), ItemsStep();
     const Image on = Frame(true);
@@ -745,7 +858,7 @@ void Body() {
     vbsp::g_resetReq = true, tcull::ReleaseLever(), CullKey(false), CullKey(true), TreeKey(3), SpreadKey(true), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true);
     Seen acts;
     for (int i = 0; i < 40; ++i) {
-      if (!tcull::g_ready.load()) tcull::StartLever(d);
+      if (!tcull::g_ready.load()) TreeMake(d);
       NewFrame(), ItemsStep();
       const Sum a = Seen::Now();
       const Image on = Frame(true);
@@ -776,31 +889,61 @@ void Body() {
 
 // Both culls wait for the same thing: a GPU that limits by 0.85 ms. What they gain is taken from that very number (0.30 ms and 0.05 of the
 // render thread, notes/tree-cull.md; 0.31 and 0.06, notes/compute-cull.md): together more than one gate's room of 0.6 ms.
+// A lever that takes more than that room off the gap alone shuts its own gate. What each saves is GPU time of a RTX 5090: on a slower card it is more.
+// The frame here is the longer of the two threads' work, so what the switching loses is known too.
 void Gates() {
   diagw::State& s = diagw::g_s;
   const auto keep = s;
   const int check = g_cfg.treeCullCheck;
   const double gap = perfmon::g_gapMs.load();
-  int most = 0;
-  double at = 0;
-  bool open = true;
-  for (int b = 0; b <= 40; ++b) {
-    const double base = .5 + b * .05;
-    s.treeGate = s.cullGate = tcull::Gate{}, s.treeNoLever = true, s.treeLever = false, s.treeMode = 2;
-    int n = 0;
-    for (int sec = 0; sec < 600; ++sec) {
-      const bool was[2] = {s.treeGate.on, s.cullGate.on};
-      perfmon::g_gapMs = base - (was[0] ? .35 : 0) - (was[1] ? .37 : 0), perfmon::g_gapSeq.fetch_add(1);
-      diagw::TreeLeverTick(), diagw::CullGateTick();  // TickDiag's order
-      n += (s.treeGate.on != was[0]) + (s.cullGate.on != was[1]);
+  struct Own {
+    double gpu, rt;
+    double Both() const { return gpu + rt; }
+  };
+  const struct {
+    Own tree, cull;
+    int atMost;
+    const char* what;
+  } cases[] = {{{.30, .05}, {.31, .06}, 4, "RTX 5090, as measured"},
+               {{.30, .05}, {.43, .12}, 4, "RTX 5090, ComputeCull with the focus views"},
+               {{.45, .05}, {.47, .06}, 4, "a card of 2/3 its speed"},
+               {{.60, .05}, {.62, .06}, 8, "a card of half its speed"},
+               {{.90, .05}, {.93, .06}, 8, "a card of a third of its speed"},
+               {{.90, .05}, {1.29, .12}, 8, "a card of a third of its speed, with the focus views"}};
+  for (const auto& x : cases) {
+    int most = 0;
+    double lo = 0, hi = 0, worst = 0, at = 0, lost = 0;
+    int unsteady = 0;
+    bool open = true;
+    const double enough = tcull::Gate::kOn + x.tree.Both() + x.cull.Both();  // for either, whichever opened first
+    for (int b = 0; b <= 80; ++b) {
+      const double base = .5 + b * .05;
+      s.treeGate = s.cullGate = tcull::Gate{}, s.treeNoLever = true, s.treeLever = false, s.treeMode = 2;
+      const auto frame = [&](bool t, bool c) { return (std::max)((t ? x.tree.rt : 0) + (c ? x.cull.rt : 0), base - (t ? x.tree.gpu : 0) - (c ? x.cull.gpu : 0)); };
+      int n = 0;
+      double sum = 0;
+      bool acts[2] = {};  // a second after its gate, as the worker gets to it
+      for (int sec = 0; sec < 700; ++sec) {
+        const bool was[2] = {s.treeGate.on, s.cullGate.on};
+        perfmon::g_gapMs = base - (acts[0] ? x.tree.Both() : 0) - (acts[1] ? x.cull.Both() : 0), perfmon::g_gapSeq.fetch_add(1);
+        if (sec >= 100) sum += frame(acts[0], acts[1]) / 600;
+        acts[0] = was[0], acts[1] = was[1];
+        diagw::TreeLeverTick(), diagw::CullGateTick();  // TickDiag's order
+        n += (s.treeGate.on != was[0]) + (s.cullGate.on != was[1]);
+      }
+      const double loss = sum - (std::min)({frame(false, false), frame(true, false), frame(false, true), frame(true, true)});
+      most = (std::max)(most, n);
+      if (n > x.atMost) lo = unsteady++ ? lo : base, hi = base, lost += loss;
+      if (base >= tcull::Gate::kOn && loss > worst) worst = loss, at = base;
+      if (base >= enough) open = open && s.treeGate.on && s.cullGate.on;
     }
-    if (n > most) most = n, at = base;
-    if (base >= 1.25) open = open && s.treeGate.on && s.cullGate.on;
+    printf("     all levers: gates over 11 minutes at steady loads, %s: at most %d switches", x.what, most);
+    if (unsteady) printf("; unsteady with the GPU over by %.2f to %.2f ms, there %.2f ms a frame lost on average", lo, hi, lost / unsteady);
+    printf("; most lost %.2f ms (at %.2f)\n", worst, at);
+    Check(most <= x.atMost, (std::string("all levers: gates, ") + x.what + ": neither opens and shuts the other's or its own").c_str());
+    Check(open, (std::string("all levers: gates, ") + x.what + ": both are open where the GPU limits by enough for both").c_str());
   }
   s = keep, g_cfg.treeCullCheck = check, perfmon::g_gapMs = gap, tcull::g_gateOpen = false;
-  printf("     all levers: the two GPU gates over 10 minutes at a steady load: at most %d switches (GPU over by %.2f ms)\n", most, at);
-  Check(most <= 4, "all levers: TreeCull and ComputeCull do not open and shut each other's gate");
-  Check(open, "all levers: ... and both are open where the GPU limits by enough for both");
 }
 
 void Run() {
@@ -817,6 +960,8 @@ void Run() {
   const auto env = thold::g_env;
   const auto varOf = eolive::fastp::g_varOf;
   const auto gap = w1::g_gapMs;
+  const uint32_t hookLean = g_hookLean.load();
+  const bool timer = timercache::g_on.exchange(true);  // StreamDedupe's: the cheaper look asks for a texture once a tick
   chainfast::Shutdown();
   {
     tculltest::Keep keep;
@@ -838,13 +983,15 @@ void Run() {
     ptiming::g_orig = orig, ptiming::g_classStands = stands, ptiming::g_earlyBoundary = early, ptiming::g_intercept = nullptr;
     w1::g_vtKind.clear(), w1::g_gapMs = gap;
     ei::LvEnd();
-    ei::g_viewWanted = false, ei::g_mid = {};
+    ev::EndV();
+    ei::g_viewWanted = ei::g_cascWanted = false, eilist::g_lean = false, ei::g_mid = {};
+    vbsp::g_small = false, ccull::g_focusWant = false, SetHookLean(hookLean), timercache::g_on = timer;
     ei::g_phase = ei::kOff, ei::g_dead = false, ei::g_watch = false, ei::g_quiet = false;
     tslots::g_obs = nullptr;
     ei::ResetState();
     eiguard::Begin(0), eiguard::g_hooked = false, eiguard::g_gen = 0;
     eolive::fastp::g_varOf = varOf;
-    ei::FreeBufs();
+    ei::FreeBufs(), ev::FreeV();
     for (ID3D11Query*& q : ei::g_ends) tculltest::Rel(q);
     tslots::g_terrOrig = terr, tslots::g_matOrig[0] = mat[0], tslots::g_matOrig[1] = mat[1];
     g_hookFlags.texDedupe = dedupe, texbind::g_attached = attached;

@@ -601,7 +601,7 @@ void LeanRest() {
   for (IUnknown* u : std::initializer_list<IUnknown*>{bv, tv, b, t, dev}) eolive::Rel(u);
 }
 void Joint();  // empty_item_joint_test.h
-void Run(bool joint) {
+bool MakeV() {
   D3D11_BUFFER_DESC bd{kV * 2 * 32, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
   const bool made = SUCCEEDED(rig::g.dev->CreateBuffer(&bd, nullptr, &g_vBuf));
   bool all = made;
@@ -610,19 +610,29 @@ void Run(bool joint) {
   ID3D11Texture2D* t = nullptr;
   all = all && SUCCEEDED(rig::g.dev->CreateTexture2D(&td, nullptr, &t)) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(t, nullptr, &g_vView));
   if (t) t->Release();
-  Check(all, "third class: its argument buffer");
-  if (all && !joint) Items(), Table(), Twice(), EndState(), Read(), SplitV(), Lean(), LeanRest();
-  if (all) Joint();
+  return all;
+}
+void EndV() {
   g_lean = g_leanSplit = g_leanNow = false;
   g_vertIn = g_vertOff = g_vertSplit = false, g_vertRest = false, g_vertCall = true, g_vtKin[0] = nullptr;
   vslot::g_skip = nullptr, vslot::g_orig = nullptr;
-  g_phase = kOff, g_dead = false, g_tech = 2;
-  LvEnd();
-  g_gaveUp = false;
+}
+void FreeV() {
   if (g_vBuf) g_vBuf->Release(), g_vBuf = nullptr;
   for (auto*& b : g_vStream)
     if (b) b->Release(), b = nullptr;
   if (g_vView) g_vView->Release(), g_vView = nullptr;
+}
+void Run(bool joint) {
+  const bool all = MakeV();
+  Check(all, "third class: its argument buffer");
+  if (all && !joint) Items(), Table(), Twice(), EndState(), Read(), SplitV(), Lean(), LeanRest();
+  if (all) Joint();
+  EndV();
+  g_phase = kOff, g_dead = false, g_tech = 2;
+  LvEnd();
+  g_gaveUp = false;
+  FreeV();
 }
 }  // namespace vert
 void Vert(bool joint) { vert::Run(joint); }

@@ -213,13 +213,14 @@ struct Forest {
   UINT W = 300, H = 251, trees = 20000, nb = kBatches;  // trees: the lists' room; the focus views are 120 wider
   float far_ = 1.0f / 900;  // the wall's depth
   VsSlots at{4, 7};         // where the tree shader reads its records, ids, offsets and counts
-  int mesh = 0;             // 0: ten vertices; 1: eight, both cards; 2: one card a batch, as speedtree4.1's two draws
+  int mesh = 0;             // 0: ten vertices; 1: eight, both cards; 2: one card a batch, as speedtree4.1's two draws; 3: the second batch eight, the others ten
+  int Of(UINT b) const { return mesh != 3 ? mesh : b == 1 ? 1 : 0; }
   std::vector<uint8_t> dcs;  // one of DCS's 4.1 shaders in place of the test's own
   int outs = 1;              // ... kAll41Ps
   ID3D11Buffer* sib[2] = {};  // the index buffers of the smaller meshes
-  UINT Nv(UINT b) const { return !mesh ? 10 : mesh == 1 ? 8 : b & 1 ? 4 : 6; }
-  UINT Ni(UINT b) const { return !mesh ? 18 : mesh == 2 && (b & 1) ? 6 : 12; }
-  ID3D11Buffer* Ib(UINT b) const { return grassIb ? grassIb : !mesh ? g.r.ib : sib[mesh == 2 && (b & 1)]; }
+  UINT Nv(UINT b) const { return !Of(b) ? 10 : Of(b) == 1 ? 8 : b & 1 ? 4 : 6; }
+  UINT Ni(UINT b) const { return !Of(b) ? 18 : mesh == 2 && (b & 1) ? 6 : 12; }
+  ID3D11Buffer* Ib(UINT b) const { return grassIb ? grassIb : !Of(b) ? g.r.ib : sib[mesh == 2 && (b & 1)]; }
   struct Ground {
     ID3D11ShaderResourceView* v = nullptr;
     ID3D11Buffer* ib = nullptr;
@@ -404,13 +405,13 @@ struct Forest {
     for (UINT b = 0; b < nb; ++b) {
       uint8_t x[720];
       memcpy(x, real ? real->mesh[b] : m, 720);
-      if (mesh == 1) memmove(x + 4 * 72, x + 6 * 72, 4 * 72);      // the standing card's first four, the flat card
+      if (Of(b) == 1) memmove(x + 4 * 72, x + 6 * 72, 4 * 72);      // the standing card's first four, the flat card
       if (mesh == 2 && (b & 1)) memmove(x, x + 6 * 72, 4 * 72);  // the flat card alone (else: the standing one, the first six)
       vb[b] = Buf(Nv(b) * 72, D3D11_BIND_VERTEX_BUFFER, x, 0, 0, D3D11_USAGE_IMMUTABLE);
     }
     if (mesh) {
       const uint32_t i8[12] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 6, 7, 4}, i6[12] = {0, 1, 2, 0, 2, 3, 3, 2, 4, 3, 4, 5}, i4[6] = {0, 1, 2, 2, 3, 0};
-      sib[0] = Buf(48, D3D11_BIND_INDEX_BUFFER, mesh == 1 ? i8 : i6, 0, 0, D3D11_USAGE_IMMUTABLE), sib[1] = Buf(24, D3D11_BIND_INDEX_BUFFER, i4, 0, 0, D3D11_USAGE_IMMUTABLE);
+      sib[0] = Buf(48, D3D11_BIND_INDEX_BUFFER, mesh != 2 ? i8 : i6, 0, 0, D3D11_USAGE_IMMUTABLE), sib[1] = Buf(24, D3D11_BIND_INDEX_BUFFER, i4, 0, 0, D3D11_USAGE_IMMUTABLE);
       std::vector<float> atlas(64 * 4);
       for (size_t k = 0; k < atlas.size(); ++k) atlas[k] = .1f + .01f * static_cast<float>(k);
       ID3D11Buffer* t1 = Buf(1024, srvB, atlas.data(), D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16);
