@@ -41,6 +41,11 @@ D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; 
 D3D	ComputeCullFloor	tuning of ComputeCull=2 / 3 (thousand triangles in one view's list, under it the lever steps aside); default 3000
 D3D	ComputeCullCheck	measure only (ComputeCull=2 / 3: every N-th frame some culled draws compared with DCS's own bit for bit; costs time); default 0 ships
 D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
+D3D	ComputeCullFocus	open: ComputeCull for the focus views too, not flown yet; developer ini, default 0
+D3D	ComputeCullFocusFloor	tuning of ComputeCullFocus (thousand triangles; default 2000)
+D3D	ComputeCullMB	tuning of ComputeCull=2 / 3 (MB its buffers may take, 64-512; default 156)
+D3D	HookLean	open: the hooks' locks, one set (config.inc kHl*), not flown yet; developer ini, default 0
+D3D	TerrainTilesWatch	measure only (writes into DCS's ground texture arrays since their creation, clip_watch.h); default 0 ships
 D3D	CubeOverlapLogSec	measure only (CubeOverlap's line period; default 10)
 D3D	LateDrawRuns	repeated state calls left out in the transparent passes (late_run.h), not flown yet: default 0 ships; no app option until its A/B passes
 D3D	LateDrawRunsVerify	tuning of LateDrawRuns (one short Apply in N compared with DCS's; default 1024)

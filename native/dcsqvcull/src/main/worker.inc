@@ -10,6 +10,7 @@ uint64_t WorldFrames() {
 }
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
+  if (g_cfg.terrainTilesWatch) clipwatch::Tick(true, g_cfg.submitThread != 0, WorldFrames() == 0);
   vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames(), g_cfg.submitThread != 0);
 }
 
@@ -143,6 +144,7 @@ void TickEngineParts() {
   // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
+  clipwatch::Tick(g_cfg.terrainTilesWatch && !g_engineOff.load(), g_cfg.submitThread != 0, false);  // counts only; nothing installed at 0
   vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass,
               g_cfg.submitThread != 0);
   // r10 vbpin gate: N4 judges with the pinned cost set while the billboard VBs are pinned, all but 1 in 100 (perf_mon.h TreesByLimitTick).

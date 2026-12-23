@@ -1782,7 +1782,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
         // reset runs even when nothing wants the step any more (turning the key off makes Wanted() false).
         if (vbsp::Wanted() || vbsp::g_rt.cur >= 0 || vbsp::g_resetReq.load(std::memory_order_relaxed) ||
             vbsp::g_verifyPending.load(std::memory_order_relaxed) ||
-            eskiplive::g_v2UninstallReq.load(std::memory_order_relaxed) ||
+            eskiplive::g_v2UninstallReq.load(std::memory_order_relaxed) || eswatch::g_onTexture.load(std::memory_order_relaxed) ||
             eolive::g_missionReq.load(std::memory_order_relaxed) || eolive::g_upWithdrawReq.load(std::memory_order_relaxed))
           vbsp::FrameStep(g_ctx, g_dev, vbFrame);
       }

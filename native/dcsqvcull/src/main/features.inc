@@ -27,6 +27,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "terrain_census.h"  // terrain recorder feasibility: binder / FX write / draw census ([TerrainCensus] On, measure only, default 0)
 #include "terrain_rec.h"  // terrain shadow recorder, step 1a: observe mode ([TerrainRec] Observe, measure only, default 0)
 #include "pass_flush.h"
+#include "clip_watch.h"  // E1: DCS's ground texture arrays and their writes since creation ([D3D] TerrainTilesWatch, counts only, default 0)
 #include "zero_tiles.h"  // GPU map: what large resources really hold (gap_plan.txt lines "zero" and "hdr", [GapDev] Enable only)
 #include "gap_ablate.h"  // GPU map ([GapDev] Enable, development only, default 0): pass-level draw classes and their ablation
 #include "shadow_rec.h"
@@ -77,6 +78,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
 #include "vb_pin.h"  // billboard VB pinned at creation ([D3D] BillboardPinAtCreation; default 0: nothing installed; 1 pin, 2 observe)
+#include "clip_watch_hook.h"  // its CreateTexture2D hook and its place in the write watch
 #include "gap_run.h"  // GPU map: the plan runner of gap_ablate.h (gap_plan.txt next to the dev ini, [GapDev] Enable only)
 #include "shcat_capture.h"  // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates, written once
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)

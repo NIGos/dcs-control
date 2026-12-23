@@ -511,7 +511,11 @@ inline void FrameStepV2(ID3D11DeviceContext* c, bool newFrame) {
     g_loc.Forget();
   }
   if (c) g_rtThread.store(GetCurrentThreadId(), std::memory_order_relaxed);  // M4: the thread that renders now
-  if (!g_v2.load(std::memory_order_relaxed) || !c) return;
+  if (newFrame) eswatch::g_frames.fetch_add(1, std::memory_order_relaxed);
+  if (!g_v2.load(std::memory_order_relaxed) || !c) {
+    if (c && eswatch::g_onTexture.load(std::memory_order_relaxed) && eswatch::Install(c)) eswatch::Check(c);  // the watch's second client alone
+    return;
+  }
   g_v2Ctx = c;
   if (!eswatch::g_live.load()) eswatch::Install(c), ResetNoArm();  // I2: the no-arm clock starts at the install
   eswatch::Check(c);

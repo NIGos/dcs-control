@@ -93,6 +93,9 @@ const NotParts kNotParts[] = {
      "payloadLean"},
     {"the hooks' locks as one set (config.inc kHl*): how our own hooks count, exact; off by default",
      "hookLean"},
+    {"terrain tiles watch (clip_watch.h): counts the writes into DCS's ground texture arrays, every call forwarded unchanged; the worker "
+     "passes it off under the kill switch; off by default",
+     "terrainTilesWatch"},
     {"extended IPD dormancy (cockpit_ipd.h LearnFrameH0): the learner's sampling rate only; off by default",
      "cockpitIpdLearnSparse"},
     {"cull of the distant trees (tree_cull.h): 1 only counts; 2 and 3 drop trees that cannot be seen, exact; the kill switch stops it "

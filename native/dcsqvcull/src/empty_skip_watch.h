@@ -83,6 +83,12 @@ struct Watched {
 // data: the new bytes of [x0, x1) when known (an upload, an unmapped write), else null.
 void (*g_onWrite)(int idx, int role, int kind, UINT x0, UINT x1, const void* data) = nullptr;
 void (*g_onGap)(const char* why) = nullptr;
+// A second client (clip_watch_hook.h, [D3D] TerrainTilesWatch): every write to any resource, before it is forwarded. sub ~0u: the whole
+// resource; w 0: the whole subresource; kind: kUpdate, kCopy or kDiscard. Null unless that key is on: one load a call.
+using TexFn = void (*)(const void* res, UINT sub, UINT x, UINT y, UINT w, UINT h, int kind, const void* caller);
+std::atomic<TexFn> g_onTexture{nullptr};
+std::atomic<void (*)(const char* why)> g_onGap2{nullptr};
+std::atomic<uint64_t> g_frames{0};  // frames of DCS's passes (empty_skip_live.h FrameStepV2)
 
 std::atomic<bool> g_live{false};
 Ctx* g_ctx = nullptr;  // DCS's immediate context (a key; chain_fast.h holds the reference)
@@ -147,6 +153,7 @@ inline void Gap(const char* why) {
   c_gaps.fetch_add(1, std::memory_order_relaxed);
   g_lastGap = why;
   if (g_onGap) g_onGap(why);
+  if (const auto g = g_onGap2.load(std::memory_order_relaxed)) g(why);
 }
 
 // ---- the watched set (render thread) ----------------------------------------------------------------------------
@@ -440,11 +447,15 @@ void STDMETHODCALLTYPE W_Unmap(Ctx* c, ID3D11Resource* r, UINT s) {
     }
   O<UnmapFn>(wUnmap)(c, r, s);
 }
+inline void Tex(Ctx* c, const void* r, UINT sub, UINT x, UINT y, UINT w, UINT h, int kind, const void* caller) {
+  if (const auto t = g_onTexture.load(std::memory_order_relaxed); t && Mine(c)) t(r, sub, x, y, w, h, kind, caller);
+}
 inline void Range(const D3D11_BOX* b, UINT bytes, UINT& x0, UINT& x1) {
   x0 = b ? b->left : 0;
   x1 = b ? (std::min)(b->right, bytes) : bytes;
 }
 void STDMETHODCALLTYPE W_Update(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
+  Tex(c, r, s, b ? b->left : 0, b ? b->top : 0, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, kUpdate, _ReturnAddress());
   O<UpdFn>(wUpdate)(c, r, s, b, p, rp, dp);
   if (Mine(c))
     if (const int k = Find(r); k >= 0) {
@@ -455,6 +466,7 @@ void STDMETHODCALLTYPE W_Update(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_B
 }
 void STDMETHODCALLTYPE W_Update1(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p,
                                  UINT rp, UINT dp, UINT fl) {
+  Tex(c, r, s, b ? b->left : 0, b ? b->top : 0, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, kUpdate, _ReturnAddress());
   O<Upd1Fn>(wUpdate1)(c, r, s, b, p, rp, dp, fl);
   if (Mine(c))
     if (const int k = Find(r); k >= 0) {
@@ -465,6 +477,7 @@ void STDMETHODCALLTYPE W_Update1(ID3D11DeviceContext1* c, ID3D11Resource* r, UIN
     }
 }
 void STDMETHODCALLTYPE W_Copy(Ctx* c, ID3D11Resource* d, ID3D11Resource* src) {
+  Tex(c, d, ~0u, 0, 0, 0, 0, kCopy, _ReturnAddress());
   O<CopyFn>(wCopy)(c, d, src);
   if (Mine(c))
     if (const int k = Find(d); k >= 0) Note(k, kCopy, 0, g_w[k].bytes, nullptr);
@@ -478,12 +491,14 @@ inline void CopyRange(int k, UINT x, ID3D11Resource* src, const D3D11_BOX* b) {
 }
 void STDMETHODCALLTYPE W_CopyRegion(Ctx* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* src,
                                     UINT ss, const D3D11_BOX* b) {
+  Tex(c, d, ds, x, y, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, kCopy, _ReturnAddress());
   O<CopyRegFn>(wCopyRegion)(c, d, ds, x, y, z, src, ss, b);
   if (Mine(c))
     if (const int k = Find(d); k >= 0) CopyRange(k, x, src, b);
 }
 void STDMETHODCALLTYPE W_CopyRegion1(ID3D11DeviceContext1* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z,
                                      ID3D11Resource* src, UINT ss, const D3D11_BOX* b, UINT fl) {
+  Tex(c, d, ds, x, y, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, kCopy, _ReturnAddress());
   O<CopyReg1Fn>(wCopyRegion1)(c, d, ds, x, y, z, src, ss, b, fl);
   if (Mine(c))
     if (const int k = Find(d); k >= 0) {
@@ -497,6 +512,7 @@ void STDMETHODCALLTYPE W_CopyCount(Ctx* c, ID3D11Buffer* d, UINT off, ID3D11Unor
     if (const int k = Find(d); k >= 0) Note(k, kCopy, off, off + 4, nullptr);
 }
 void STDMETHODCALLTYPE W_DiscardRes(ID3D11DeviceContext1* c, ID3D11Resource* r) {
+  Tex(c, r, ~0u, 0, 0, 0, 0, kDiscard, _ReturnAddress());
   O<DiscResFn>(wDiscardRes)(c, r);
   if (Mine(c))
     if (const int k = Find(r); k >= 0) Note(k, kDiscard, 0, g_w[k].bytes, nullptr);

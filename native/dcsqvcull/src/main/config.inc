@@ -517,6 +517,7 @@ struct Config {
   int payloadLean = 0;
   // The hooks' remaining locked adds and one double check, as one set (kHl* below): [D3D] HookLean 1 = all on. Exact; live; default 0.
   int hookLean = 0;
+  int terrainTilesWatch = 0;  // [D3D] TerrainTilesWatch: 1 counts the writes into DCS's ground texture arrays since their creation (clip_watch.h)
   // VB pinned at creation (fable audit 2026-12-07 REVIEW-2 §1.2, vb_pin.h): [D3D] BillboardPinAtCreation 0 off (default:
   // nothing installed), 1 = DCS's 720-byte IMMUTABLE VBs get a fast GPU address at CreateBuffer (exact: DCS's bytes,
   // another allocation; the spread's per-draw hook goes out once every billboard VB is pinned and BillboardPack is

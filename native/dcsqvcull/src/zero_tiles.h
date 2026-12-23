@@ -76,7 +76,8 @@ struct Res {
   uint32_t scans = 0, zeroNow = 0, draws = 0, lastFrame = ~0u;
   std::set<int> kinds;
   std::string name;
-  int usage = 0;
+  int usage = 0, watch = -1;  // clip_watch.h's number of the array, seen since its creation
+  uint32_t unexplained = 0;    // the most tiles in one scan that hold data although no write since the creation was seen
   std::vector<uint8_t> wrote, since, zeroBefore;  // per tile: written in this run; since the last scan's copies; zero in the last result
   uint32_t writes = 0, clears = 0, clearsZero = 0, depthDraws = 0, uavs = 0, unseen = 0;
   uint32_t frame = ~0u, frameTiles = 0, frameCalls = 0, mostTiles = 0, mostCalls = 0, framesWritten = 0;  // fresh tiles (not written before in this run) and calls a frame
@@ -109,8 +110,10 @@ struct Read {
   ID3D11Buffer* b = nullptr;
   bool busy = false;
   uint32_t id = 0;  // the resource; ~0u: hdr
+  uint64_t no = 0;  // its place in the order of the copies: results are taken in that order (a newer scan judged first counts writes as unseen)
   std::vector<uint8_t> judge;  // the resource's tiles written between the scan before and this one
 } g_read[kReadRing];
+uint64_t g_readNo = 0;
 int g_level = 0, g_tier = -1;  // what a tiled lever would have to work with
 ID3D11Device* g_dev = nullptr;  // borrowed: alive while DCS renders
 // hdr
@@ -311,7 +314,7 @@ inline bool Scan(Ctx* c, uint32_t id, ID3D11Resource* src) {
   }
   if (!ok) return r.skipped = true, true;
   c->CopyResource(to->b, g_out);
-  to->busy = true, to->id = id;
+  to->busy = true, to->id = id, to->no = ++g_readNo;
   to->judge.swap(r.since), r.since.assign(r.tiles, 0);
   ++g_scans;
   return true;
@@ -329,14 +332,17 @@ inline void Take(const Read& rd, const uint32_t* v) {
   Res& r = g_res[rd.id];
   std::vector<uint32_t> z(r.buffer ? 1 : r.arr, 0);
   r.zeroNow = 0;
+  uint32_t lost = 0;
   for (const Part& p : r.parts)
     for (UINT i = p.first; i < p.first + p.tx * p.ty; ++i)
       if (v[i]) {
         if (r.scans && r.zeroBefore[i] && !rd.judge[i]) ++r.unseen;
         r.ever[i] = 1, r.zeroBefore[i] = 0;
+        lost += r.watch >= 0 && !clipwatch::Wrote(r.watch, i);
       } else {
         ++z[p.slice], ++r.zeroNow, r.zeroBefore[i] = 1;
       }
+  r.unexplained = (std::max)(r.unexplained, lost);
   if (!r.scans++) r.firstZero = z;
   r.lastZero = z;
 }
@@ -394,6 +400,7 @@ inline uint32_t IdOf(ID3D11Resource* s, bool* fresh) {
   if (SUCCEEDED(s->GetPrivateData(kName, &ns, nm))) r.name.assign(nm, ns);
   if (r.skipped) r.tiles = 0, r.parts.clear();
   for (auto* m : {&r.ever, &r.wrote, &r.since, &r.zeroBefore}) m->assign(r.tiles, 0);
+  r.watch = clipwatch::Find(s);
   const uint32_t id = static_cast<uint32_t>(g_res.size());
   g_res.push_back(std::move(r));
   tag[0] = id, tag[1] = g_run_no;
@@ -521,11 +528,15 @@ inline void OnDispatch(Ctx* c, int kind) {
 // gap_ablate.h FrameOpen (render thread).
 inline void Frame(Ctx* c) {
   if ((!g_run.load(std::memory_order_relaxed) && !g_hdrRun.load(std::memory_order_relaxed)) || !c) return;
-  for (Read& r : g_read) {
-    if (!r.busy) continue;
+  for (;;) {
+    Read* old = nullptr;
+    for (Read& r : g_read)
+      if (r.busy && (!old || r.no < old->no)) old = &r;
+    if (!old) break;
+    Read& r = *old;
     D3D11_MAPPED_SUBRESOURCE m{};
     const HRESULT hr = c->Map(r.b, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
-    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) continue;
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) break;
     if (SUCCEEDED(hr)) Take(r, static_cast<const uint32_t*>(m.pData)), c->Unmap(r.b, 0);
     else ++g_lost;
     r.busy = false;
@@ -601,7 +612,7 @@ inline void HdrEnd(Ctx* c) {
     for (auto*& p : v) Rel(p);
     for (auto*& p : x) Rel(p);
   }
-  if (any) c->CopyResource(to->b, g_out), to->busy = true, to->id = ~0u;
+  if (any) c->CopyResource(to->b, g_out), to->busy = true, to->id = ~0u, to->no = ++g_readNo;
   DropTwins();
 }
 
@@ -641,7 +652,7 @@ template <class L>
 void Report(FILE* csv, L&& log, const std::vector<std::string>& kinds) {
   if (csv) fprintf(csv, "id,kind,w,h,slices,mips,format,bind,misc,stride,mb,tiles,scans,zero_now,zero_always,zero_always_mb,draws,"
                         "zero_first_by_slice,zero_last_by_slice,passes,name,usage,writes,tiles_written,written_still_zero,unseen,clears,clears_zero,"
-                        "depth_draws,uav_dispatches,frames_written,most_tiles_a_frame,most_calls_a_frame,written_by\n");
+                        "depth_draws,uav_dispatches,frames_written,most_tiles_a_frame,most_calls_a_frame,written_by,watched,unexplained\n");
   double mb = 0, zero = 0;
   uint32_t skipped = 0;
   char b[640];
@@ -657,10 +668,10 @@ void Report(FILE* csv, L&& log, const std::vector<std::string>& kinds) {
     for (char& ch : ks)
       if (ch == '"') ch = '\'';
     if (csv)
-      fprintf(csv, "%zu,%s,%u,%u,%u,%u,%d,0x%x,0x%x,%u,%.2f,%u,%u,%u,%u,%.2f,%u,\"%s\",\"%s\",\"%s\",\"%s\",%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,\"%s\"\n", i, r.buffer ? "buffer" : "texture", r.w,
+      fprintf(csv, "%zu,%s,%u,%u,%u,%u,%d,0x%x,0x%x,%u,%.2f,%u,%u,%u,%u,%.2f,%u,\"%s\",\"%s\",\"%s\",\"%s\",%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,\"%s\",%d,%u\n", i, r.buffer ? "buffer" : "texture", r.w,
               r.h, r.arr, r.mips, static_cast<int>(r.fmt), r.bind, r.misc, r.stride, r.bytes / 1048576.0, r.tiles, r.scans, r.zeroNow, never,
               never / 16.0, r.draws, Slices(r.firstZero).c_str(), Slices(r.lastZero).c_str(), ks.c_str(), r.name.c_str(), r.usage, r.writes, wrote, still, r.unseen, r.clears, r.clearsZero, r.depthDraws, r.uavs, r.framesWritten,
-              r.mostTiles, r.mostCalls, by.c_str());
+              r.mostTiles, r.mostCalls, by.c_str(), r.watch >= 0, r.unexplained);
     if (r.skipped || !r.scans) {
       ++skipped;
       continue;

@@ -276,6 +276,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   eshd::Shutdown();        // 0.7 early shaders: boundary callback, draw arms, creation record out, objects released
   chainfast::Shutdown(); // R34: CSSetShader and CreateComputeShader hooks out, kernel pairs released (no-op unless used)
   pflush::Shutdown();   // pass flush callback and xrBeginFrame hook out, our context reference released
+  clipwatch::Uninstall();  // terrain tiles watch: its CreateTexture2D entry out (no-op unless installed)
   vbpin::Shutdown();    // VB pin: its CreateBuffer entry out of the shared device table (no-op unless installed)
   vramc::Shutdown();    // the VRAM count's device create hooks, if a phase was running
   sfilt::Shutdown();    // call sites, FX call-table entries and context table back to stock

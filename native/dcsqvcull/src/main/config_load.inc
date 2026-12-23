@@ -754,6 +754,7 @@ void LoadConfig(bool initial) {
     c.billboardPrefilterCache = clampInt(L"D3D", L"BillboardPrefilterCache", 0, 0, 1);  // R2 (vb_spread.h)
     c.billboardFastReject = clampInt(L"D3D", L"BillboardFastReject", 1, 0, 1);  // audit 2026-12-14 O2 (vb_spread.h)
     c.payloadLean = clampInt(L"D3D", L"PayloadLean", 0, 0, 256 + kPlSet3);  // small payload savings, one set (config.inc kPl*)
+    c.terrainTilesWatch = clampInt(L"D3D", L"TerrainTilesWatch", 0, 0, 1);
     c.hookLean = clampInt(L"D3D", L"HookLean", 0, 0, 256 + kHlAll);  // the hooks' locks, one set (config.inc kHl*)
     // VB pinned at creation (vb_pin.h); read raw so a value out of 0..2 is logged as refused there
     c.billboardPinAtCreation = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPinAtCreation", 0, ini.c_str()));
