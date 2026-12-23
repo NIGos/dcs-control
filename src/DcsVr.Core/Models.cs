@@ -748,11 +748,11 @@ public sealed record VrProfile
     /// the depth already drawn; the same image, bit for bit (native/dcsqvcull/notes/tree-cull.md). 2 = only while the GPU
     /// limits the frame (the module's own gate). Only with a tree shader the packing has committed to and the cull knows,
     /// and each new pixel shader and input layout proves itself first. Ramp 2026-12-17 (2.9.33): −0.34 ms of GPU in F1,
-    /// −0.20 in F2; the low-flight guard is still owed, so off by default and shown with Developer options (or while on).
+    /// −0.20 in F2; judged usable by the pilot 2026-12-21 after the combined flights. On by default since 0.8.
     /// Needs Packed distant trees, so it goes with TreesByLimit=3 as that writes it (the trees' hook steps aside while
     /// the render thread limits: no cull then). Off writes nothing. Re-read every second. Written to the profile only
     /// when changed (0.7.8 rejects unknown keys).</summary>
-    [WrittenWhenChanged] public bool EngineTreeCull { get; init; }
+    [WrittenWhenChanged] public bool EngineTreeCull { get; init; } = true;
     [JsonIgnore] public bool UsesTreeCull => EngineTreeCull && UsesBillboardPack;
     /// <summary>[D3D] EmptyItemSkip=1 (Leave out empty terrain items): the module records DCS's terrain culling a few seconds at
     /// a time, proves which terrain item calls draw nothing within 250 m of where it recorded, checks DCS's call made twice

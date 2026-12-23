@@ -221,8 +221,10 @@ public static class EngineOptimizations
         if (last.StartsWith("not started: ", StringComparison.Ordinal)) return $"{name} did not start: {SafetyChecksFailed}.{rest}";
         if (last.StartsWith("OFF", StringComparison.Ordinal) || last.StartsWith("a fault", StringComparison.Ordinal))
             return $"{name} turned itself off: {(last.Contains("fault", StringComparison.Ordinal) || last.Contains("another image", StringComparison.Ordinal) ? CaughtProblem : SafetyChecksFailed)}.{rest}";
-        // Said while it still settles, or of one stretch of the flight: the next line can be "culling".
-        if (!last.StartsWith("NOT CULLING: ", StringComparison.Ordinal) || last.Contains("has not settled", StringComparison.Ordinal) || last.Contains("though a pair is proven", StringComparison.Ordinal)) return null;
+        // Said while it still settles, or of one stretch of the flight: the next line can be "culling". Trees of a map whose
+        // shader the cull doesn't know (Caucasus, Nevada, Persian Gulf) are normal: nothing to tell the pilot.
+        if (!last.StartsWith("NOT CULLING: ", StringComparison.Ordinal) || last.Contains("has not settled", StringComparison.Ordinal) || last.Contains("though a pair is proven", StringComparison.Ordinal)
+            || last.Contains("a vertex shader that the cull does not know", StringComparison.Ordinal)) return null;
         return $"{name} leaves nothing out: DCS draws the trees in a way it doesn't recognise.";
     }
 

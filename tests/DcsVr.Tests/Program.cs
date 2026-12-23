@@ -4923,7 +4923,7 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
         // Packed distant trees by limiter (GO 2026-12-14, module defaults 0).
         ("D3D", "BillboardPinAtCreation"), ("D3D", "TreesByLimit"),
         // On by default since 0.8 (GO 2026-12-22, module defaults 0).
-        ("D3D", "EmptyItemSkip"), ("D3D", "EmptyItemSkipView"), ("D3D", "EmptyItemSkipFlight"), ("D3D", "PayloadLean"), ("D3D", "CubeOverlap"), ("Water", "SkipHiddenWater") };
+        ("D3D", "TreeCull"), ("D3D", "EmptyItemSkip"), ("D3D", "EmptyItemSkipView"), ("D3D", "EmptyItemSkipFlight"), ("D3D", "PayloadLean"), ("D3D", "CubeOverlap"), ("Water", "SkipHiddenWater") };
     // Constants whose module default changed on purpose after the trim (old template value, default now): [Model]
     // GBufferRecorderCockpit 0 -> 1 (2026-12-03, GROUND #1: cockpit G-buffer draws recorded, verified exact live).
     // Overhead audit 2026-12-08: [Log] StatsIntervalSec 2 -> 10 and DumpViews 1 -> 0 (the stats line every 10 s; no view dump formatted on the render thread).
@@ -7621,6 +7621,7 @@ Test("The Engine page reads a real DCS 2.9.32 module log and CPU optimization lo
         ("tree cull status: waiting: the GPU does not limit", null, false),
         ("tree cull status: NOT CULLING YET: no pair of pixel shader and input layout is proven", null, false),
         ("tree cull status: NOT CULLING: the packing has not settled which shader DCS draws some trees with, DCS draws those itself", null, false),
+        ("tree cull status: NOT CULLING: the packing draws with a vertex shader that the cull does not know", null, false),
         ("tree cull: lever off", null, false),
         ("tree cull: OFF for this session, the packed trees go on: a culled batch drew another image than the packed one", "Cull hidden distant trees turned itself off", false),
         ("tree cull status: OFF for this session: a culled batch drew another image than the packed one", "Cull hidden distant trees turned itself off", false),
@@ -10193,11 +10194,11 @@ Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written
     Require(LiveSettings.Find("engineThreeViews") is null && LiveSettings.Find("engineWaterSkip") is not null && LiveSettings.Find("engineIdleEffectSkip") is not null
         && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Water.SkipHiddenWater", null, "3") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.EarlyShaders", "3", null), "Live like the other engine parts");
 });
-Test("Cull hidden distant trees (Q66): off by default, saved only when on, TreeCull=2 only on Packed distant trees with its TreesByLimit=3, live", () =>
+Test("Cull hidden distant trees (Q66): on by default since 0.8, saved only when off, TreeCull=2 only on Packed distant trees with its TreesByLimit=3, live", () =>
 {
-    Require(!new VrProfile().EngineTreeCull && !new VrProfile { EngineOptimizations = true }.UsesTreeCull, "Off by default");
-    Require(!ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).Contains("TreeCull"), "A new profile writes no TreeCull (the module's default is off)");
-    var engine = new VrProfile { EngineOptimizations = true, EngineTreeCull = true };
+    Require(new VrProfile().EngineTreeCull && new VrProfile { EngineOptimizations = true }.UsesTreeCull && ProfilePresets.All.All(p => p.EngineTreeCull), "On by default, also in the built-in presets");
+    var engine = new VrProfile { EngineOptimizations = true };
+    Require(!ConfigurationWriters.DcsQvCull(engine with { EngineTreeCull = false }).Contains("TreeCull"), "Off writes nothing (the module's default is off)");
     var on = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
     var d3d = on[on.IndexOf("[D3D]\n", StringComparison.Ordinal)..on.IndexOf("[ChainFast]", StringComparison.Ordinal)];
     Require(d3d.Contains("\nTreeCull=2\n") && d3d.Contains("\nTreesByLimit=3\n") && d3d.Contains("\nBillboardPack=272\n") && on.Split('\n').Count(l => l.StartsWith("TreeCull=", StringComparison.Ordinal)) == 1,
@@ -10207,7 +10208,9 @@ Test("Cull hidden distant trees (Q66): off by default, saved only when on, TreeC
         Require(!p.UsesTreeCull && !ConfigurationWriters.DcsQvCull(p).Contains("TreeCull"), label + ": not written (no packed trees, nothing to cull)");
     var saved = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(new VrProfile()))!.AsObject();
     Require(!saved.ContainsKey("engineTreeCull") && !saved.ContainsKey("usesTreeCull"), "Saved only when changed; the derived value never (earlier versions refuse unknown keys)");
-    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine)) is { EngineTreeCull: true }, "On is saved and read back");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(engine)) is { EngineTreeCull: true } && !JsonData.Serialize(engine).Contains("engineTreeCull", StringComparison.Ordinal), "On is the default: not saved");
+    var off = JsonData.Serialize(engine with { EngineTreeCull = false });
+    Require(off.Contains("\"engineTreeCull\": false", StringComparison.Ordinal) && JsonData.Deserialize<VrProfile>(off) is { EngineTreeCull: false, UsesTreeCull: false }, "Off is saved and stays off");
     Require(LiveSettings.Find("engineTreeCull") is not null && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", null, "2") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, "D3D.TreeCull", "2", null),
         "Live like the other tree levers");
 });
@@ -10298,7 +10301,7 @@ Test("Profiles from 0.7.8 in 0.8: Skip hidden water stays as each one has it, al
     // "water-skip-on": an update of the 0.8 trials that was taken out again before the release.
     File.WriteAllText(ProfileMigrations.MarkerPath(state), JsonData.Serialize(new { done = ProfileMigrations.All.Append("water-skip-on"), pending = new { } }));
     Require(ProfileMigrations.Run(state).Count == 0 && File.ReadAllText(P("Off")) == off && File.ReadAllText(P("On")) == on, "no update: the files stay as they are");
-    Require(Load("Off") is { UsesWaterSkip: false, UsesEmptyItemSkip: true, EngineComputeCull: null }, "off stays off; the other new defaults");
+    Require(Load("Off") is { UsesWaterSkip: false, UsesEmptyItemSkip: true, UsesTreeCull: true, EngineComputeCull: null }, "off stays off; the other new defaults");
     Require(Load("On") is { UsesWaterSkip: true, UsesEmptyItemSkip: true } && ConfigurationWriters.DcsQvCull(Load("On")).Contains("SkipHiddenWater=3"), "the pilot's own on stays on");
     var before = new DateTime(2026, 12, 21, 0, 0, 0, DateTimeKind.Utc);
     Require(ProfileMigrations.ForImport(off, before) == off && ProfileMigrations.ForImport(on, before) == on, "imported: as it is");

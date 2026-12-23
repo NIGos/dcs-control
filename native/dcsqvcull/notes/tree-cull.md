@@ -1,7 +1,7 @@
 # Compute cull of the distant trees: design
 
-The observer is built and passed on the ramp (`src/tree_cull_observe.h`). The lever is built (`src/tree_cull.h`, `src/tree_cull_hlsl.h`), off by
-default and not flown; the rule below was written before its code. Bench: `tools/compute_cull_bench/tree_cull_bench.cpp`, arm `full`;
+The observer is built and passed on the ramp (`src/tree_cull_observe.h`). The lever is built (`src/tree_cull.h`, `src/tree_cull_hlsl.h`), flown (GO on the ramp 2026-12-17) and
+on by default in the app since 0.8; the rule below was written before its code. Bench: `tools/compute_cull_bench/tree_cull_bench.cpp`, arm `full`;
 [ledger](../../../docs/MEASUREMENTS.md#q66); rule: queue row `q-new-dev-tree-cull`.
 
 ## What it does
