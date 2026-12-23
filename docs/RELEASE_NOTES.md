@@ -8,7 +8,7 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 - Terrain: pieces that are empty or out of view are no longer sent to the graphics card (Leave out empty terrain items),
   and neither is water you can't see (Skip hidden water, now on by default). DCS Control itself got lighter too. Together
   about 0.7 ms less processor time per frame in a heavy scene, with any graphics card, on a monitor or in VR. Low and
-  fast over dense scenery it is about 0.3 ms.
+  fast over dense scenery it is about 0.27 ms, after a first check of some 15 seconds that costs about as much.
 - Cockpit reflections: the graphics card works on their blurred copies at the same time instead of one after another.
   About 0.2 ms less graphics card time per frame, same image. Tested on NVIDIA cards only.
 - Quad Views: terrain triangles too small to show outside the sharp area are left out before they are drawn (Leave out
