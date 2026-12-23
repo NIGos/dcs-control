@@ -1,0 +1,208 @@
+A runtime that refuses a swapchain is not asked again at every frame (DCS Control, 2026-12-23).
+
+With private_ring_textures=1 (0258) a frame that is not composed needs the runtime swapchains beside its textures, made
+again when they had gone back. A runtime that refused one was asked again at every frame. Now after 100 ms, doubling up
+to 1 s, for the session's textures together; a success clears it. The picture meanwhile is the last one shown, as
+before. The flight log's foveated_mode result=9 a=1 has the time to the next try in ms (c=), one record a try. Nothing
+changes while the runtime makes them.
+
+Tests: xrfg_layer_private_ring_textures_refused_create: the fake runtime refuses them for 250 ms and is asked at most 6
+times, then they are made and composing comes back; fails without the change.
+XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS is for tests alone (the fake runtime reads it).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 32b1591..517c477 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1746,6 +1746,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+             "off_modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-DMODES=1"
+             "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DMODES=1,-DFALLBACK_IDLE_MS=1"
+             "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1"
++            # 0278: the runtime refuses the swapchains made again for 250 ms: not asked at every frame.
++            "refused_create|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DWAIT_TIMEOUTS=90,-DREMAKE_REFUSE_MS=250,-DFALLBACK_IDLE_MS=1"
+             # 0277: the runtime gives the composed image late: the same image waited for again, then composed again.
+             "off_wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DWAIT_TIMEOUTS=5"
+             "wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DWAIT_TIMEOUTS=5,-DFALLBACK_IDLE_MS=1"
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 65d5396..88eb9e0 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -1070,7 +1070,8 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //     result=8 a texture copied to a runtime swapchain for a frame that
+     //     was not composed (the first copy, and whenever that swapchain had to
+     //     be made again: b= 1), c= copies so far; result=9 one that could not
+-    //     be: a= 1 no runtime swapchain, 2 its image, 3 the copy; result=10 a
++    //     be: a= 1 no runtime swapchain (c= the ms until one is asked for
++    //     again, 0278), 2 its image, 3 the copy; result=10 a
+     //     runtime swapchain given back, unused for 3 s: a= it, b= its images,
+     //     c= copies so far.
+     foveated_mode,
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 916acb5..9f1b71a 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -1383,6 +1383,10 @@ struct SessionState {
+     std::atomic<bool> private_fallbacks{false};
+     std::atomic<std::int64_t> private_fallback_used_ms{0};
+     std::atomic<std::uint64_t> private_publishes{0};
++    // DCS Control (0278): the runtime refused such a swapchain this many times
++    // in a row; none is asked for before private_create_retry_ms (the same clock).
++    std::atomic<std::uint32_t> private_create_refusals{0};
++    std::atomic<std::int64_t> private_create_retry_ms{0};
+     // How long unused before one goes back; tests shorten it
+     // (XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS=<ms>, read at the session's creation).
+     std::int64_t private_fallback_idle_ms{3000};
+@@ -12468,22 +12472,36 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+         PrivateTexture& texture = *image.texture;
+         const auto& dispatch = session.dispatch;
+         std::scoped_lock lock(texture.mutex);
+-        const auto refused = [&](std::uint64_t why) {
++        const auto refused = [&](std::uint64_t why, std::uint64_t again_ms = 0) {
+             // foveated_mode result=9: a texture not copied: a= why (1 no
+-            // runtime swapchain, 2 its image, 3 the copy), b= copies so far.
++            // runtime swapchain, 2 its image, 3 the copy), b= copies so far,
++            // c= (0278) for a=1 the ms until one is asked for again.
+             xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 9, why,
+-                session.private_publishes.load(), 0);
++                session.private_publishes.load(), again_ms);
+             return XrSwapchain{XR_NULL_HANDLE};
+         };
++        // DCS Control (0278): a runtime that refuses a swapchain is not asked
++        // again at every frame: after 100 ms, doubling up to 1 s, so a refusal
++        // that ends is noticed within about the time it lasted.
++        const auto refused_swapchain = [&] {
++            const std::uint32_t doublings = std::min(session.private_create_refusals.fetch_add(1), 4U);
++            const std::int64_t wait_ms = std::min<std::int64_t>(100LL << doublings, 1000);
++            session.private_create_retry_ms.store(private_fallback_now_ms() + wait_ms);
++            return refused(1, static_cast<std::uint64_t>(wait_ms));
++        };
+         session.private_fallback_used_ms.store(private_fallback_now_ms());
+         bool made = false;
+         if (texture.shown.handle == XR_NULL_HANDLE) {
++            if (session.private_create_refusals.load() != 0 &&
++                private_fallback_now_ms() < session.private_create_retry_ms.load()) {
++                return XR_NULL_HANDLE; // DCS Control (0278): refused a moment ago
++            }
+             const xrfg::vram::Scope vram_scope(texture.category, texture.role);
+             XrSwapchain handle = XR_NULL_HANDLE;
+             if (XR_FAILED(with_runtime_entry(&session, [&] {
+                     return dispatch->create_swapchain(session.handle, &texture.info, &handle);
+                 })) || handle == XR_NULL_HANDLE) {
+-                return refused(1);
++                return refused_swapchain();
+             }
+             std::vector<ID3D12Resource*> images;
+             const D3D12_RESOURCE_DESC own = texture.texture->GetDesc();
+@@ -12505,8 +12523,9 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
+                 static_cast<void>(with_runtime_entry(&session, [&] {
+                     return dispatch->destroy_swapchain(handle);
+                 }));
+-                return refused(1);
++                return refused_swapchain();
+             }
++            session.private_create_refusals.store(0); // DCS Control (0278)
+             texture.shown = {};
+             texture.shown.handle = handle;
+             texture.shown_images = std::move(images);
+diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
+index b023016..00f0135 100644
+--- a/tests/layer_call_chain.cpp
++++ b/tests/layer_call_chain.cpp
+@@ -1069,6 +1069,14 @@ std::atomic<bool> g_composed_not_given{false};
+ std::atomic<std::uint32_t> g_composed_wait_misuse{0};
+ std::atomic<std::uint32_t> g_composed_after_two_layer{0};
+ 
++// DCS Control (0278): XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS=<ms>: once a private
++// swapchain has gone back, every creation of one is refused for that long from
++// the first; how often the layer asked meanwhile.
++std::int64_t g_two_layer_remake_refuse_ms = 0;
++std::atomic<bool> g_two_layer_given_back{false};
++std::atomic<std::int64_t> g_two_layer_remake_refused_at{0};
++std::atomic<std::uint32_t> g_two_layer_remakes_refused{0};
++
+ [[nodiscard]] bool is_application_swapchain(XrSwapchain swapchain) {
+     return swapchain == g_application_swapchain ||
+            swapchain == g_application_swapchain_right;
+@@ -2237,6 +2245,16 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
+             *swapchain = side == 1U ? g_application_swapchain_right : g_application_swapchain;
+             return XR_SUCCESS;
+         }
++        if (g_two_layer_remake_refuse_ms != 0 && g_two_layer_given_back.load()) { // DCS Control (0278)
++            const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
++                std::chrono::steady_clock::now().time_since_epoch()).count();
++            std::int64_t first = 0;
++            if (g_two_layer_remake_refused_at.compare_exchange_strong(first, now)) first = now;
++            if (now - first < g_two_layer_remake_refuse_ms) {
++                g_two_layer_remakes_refused.fetch_add(1);
++                return XR_ERROR_RUNTIME_FAILURE;
++            }
++        }
+         const std::array<std::array<XrSwapchain, 4>, 2> routes{{
+             {g_current_swapchain, g_current_swapchain_b, g_synthetic_swapchain, g_synthetic_swapchain_b},
+             {g_current_swapchain_right, g_current_swapchain_right_b, g_synthetic_swapchain_right,
+@@ -2473,7 +2491,10 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_destroy_swapchain(XrSwapchain swapchain) {
+         std::scoped_lock lock(g_two_layer_route_mutex);
+         for (std::size_t side = 0; side < 2; ++side) {
+             for (std::size_t index = 0; index < 4; ++index) {
+-                if (routes[side][index] == swapchain) g_two_layer_live[side][index] = false;
++                if (routes[side][index] == swapchain) {
++                    g_two_layer_live[side][index] = false;
++                    g_two_layer_given_back.store(true); // 0278
++                }
+             }
+         }
+     }
+@@ -4274,6 +4295,9 @@ int main(int argc, char** argv) {
+             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
+                 g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
+             }
++            if (GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS", refusals, sizeof(refusals)) != 0) { // 0278
++                g_two_layer_remake_refuse_ms = std::max(0, std::atoi(refusals));
++            }
+             if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_WAIT_TIMEOUTS", refusals, sizeof(refusals)) != 0) { // 0277
+                 g_composed_wait_timeouts = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
+                 g_composed_refusals_expected += g_composed_wait_timeouts; // two layers, then composed again
+@@ -4355,6 +4379,16 @@ int main(int argc, char** argv) {
+             std::cerr << "two layers composed: validation failed\n";
+             return EXIT_FAILURE;
+         }
++        // DCS Control (0278): asked again after 100 ms, doubling: not every frame.
++        if (g_two_layer_remake_refuse_ms != 0) {
++            const std::uint32_t asked = g_two_layer_remakes_refused.load();
++            std::cout << "two layers: private swapchains refused for " << g_two_layer_remake_refuse_ms
++                      << " ms, asked for " << asked << " time(s) meanwhile\n";
++            if (asked < 1 || asked > 6) {
++                std::cerr << "two layers composed: a refused swapchain asked for " << asked << " times (1 to 6)\n";
++                return EXIT_FAILURE;
++            }
++        }
+         if (g_two_layer_tint && !two_layer_judge_tint()) { // DCS Control (0258)
+             std::cerr << "two layers composed: an image that is not its frame's\n";
+             return EXIT_FAILURE;
+diff --git a/tests/layer_two_layers.cmake b/tests/layer_two_layers.cmake
+index d0eddd6..b1394e6 100644
+--- a/tests/layer_two_layers.cmake
++++ b/tests/layer_two_layers.cmake
+@@ -100,6 +100,11 @@ endif()
+ if(DEFINED FALLBACK_IDLE_MS)
+     set(ENV{XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS} "${FALLBACK_IDLE_MS}")
+ endif()
++# DCS Control (0278): REMAKE_REFUSE_MS=<ms>, the runtime refuses a private
++# swapchain made again for that long (XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS).
++if(DEFINED REMAKE_REFUSE_MS)
++    set(ENV{XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS} "${REMAKE_REFUSE_MS}")
++endif()
+ # DCS Control (0258): REFUSE_US=<us>, every 60th application frame is a prime
+ # the GPU is that late for, and cold_busy_wait_us (0256) takes every frame.
+ if(DEFINED REFUSE_US)
+@@ -256,7 +261,9 @@ message(STATUS "Two layers '${scenario}': single layer on ${single_on}, off ${si
+ message(STATUS "Two layers '${scenario}': textures ${textures_made}, runtime swapchains given back "
+     "${textures_back}, made again ${textures_again}, copies refused ${textures_refused}")
+ if(DEFINED TEXTURES)
+-    if(textures_made LESS 6 OR NOT textures_refused EQUAL 0 OR
++    if(textures_made LESS 6 OR
++       (NOT DEFINED REMAKE_REFUSE_MS AND NOT textures_refused EQUAL 0) OR
++       (DEFINED REMAKE_REFUSE_MS AND (textures_refused LESS 1 OR textures_again LESS 1)) OR
+        (DEFINED FALLBACK_IDLE_MS AND textures_back LESS textures_made) OR
+        (DEFINED FALLBACK_IDLE_MS AND DEFINED REFUSALS AND textures_again LESS 1))
+         message(FATAL_ERROR "private ring textures: ${mode_lines}")
