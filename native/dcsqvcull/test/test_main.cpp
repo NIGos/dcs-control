@@ -664,6 +664,7 @@ struct NgBuildPin {
 #include "bb_pack_flat_test.h"  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (WARP; QV_BBPK_FLAT_PERF=1: the GPU)
 #include "empty_oracle_test.h"  // empty indirect draws (L2 step 1): the proof on DCS's Parse kernels, the read-only live check
 #include "empty_item_cascade_test.h"  // [D3D] EmptyItemSkipCascade in the engine (QV_EICASC_ONLY)
+#include "empty_item_joint_test.h"  // ... the parts of EmptyItemSkip together (in QV_EMPTYSKIP_ONLY; QV_EIJOINT_ONLY: alone)
 #include "rt_measure_test.h"  // rt-audit 2026-12-05 measurement round: [RtMeasure] keys off = stock, the counters on the existing rigs
 #include "small_exact2_test.h"  // small exact 2: pass records = stock maps (seeded sequence), tone-map check cache = CheckBound (WARP)
 #include "trees_by_limit_test.h"  // N4: distant trees by what limits (pure rule, perf_mon wiring; QV_TREES_ONLY=1: only these)
@@ -1053,6 +1054,11 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_EICASC_ONLY")) {  // [D3D] EmptyItemSkipCascade
     eotest::RunCells(), eiskiptest::Run(true);
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_EIJOINT_ONLY")) {  // the parts of [D3D] EmptyItemSkip together
+    eiskiptest::Run(false, true);
     PrintSummary();
     return g_fail ? 1 : 0;
   }

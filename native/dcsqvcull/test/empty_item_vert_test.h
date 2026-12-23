@@ -600,7 +600,8 @@ void LeanRest() {
   Check(query, "cheaper look: a view's buffer is the same one without the query, a texture is none, and no reference is left");
   for (IUnknown* u : std::initializer_list<IUnknown*>{bv, tv, b, t, dev}) eolive::Rel(u);
 }
-void Run() {
+void Joint();  // empty_item_joint_test.h
+void Run(bool joint) {
   D3D11_BUFFER_DESC bd{kV * 2 * 32, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
   const bool made = SUCCEEDED(rig::g.dev->CreateBuffer(&bd, nullptr, &g_vBuf));
   bool all = made;
@@ -610,7 +611,8 @@ void Run() {
   all = all && SUCCEEDED(rig::g.dev->CreateTexture2D(&td, nullptr, &t)) && SUCCEEDED(rig::g.dev->CreateShaderResourceView(t, nullptr, &g_vView));
   if (t) t->Release();
   Check(all, "third class: its argument buffer");
-  if (all) Items(), Table(), Twice(), EndState(), Read(), SplitV(), Lean(), LeanRest();
+  if (all && !joint) Items(), Table(), Twice(), EndState(), Read(), SplitV(), Lean(), LeanRest();
+  if (all) Joint();
   g_lean = g_leanSplit = g_leanNow = false;
   g_vertIn = g_vertOff = g_vertSplit = false, g_vertRest = false, g_vertCall = true, g_vtKin[0] = nullptr;
   vslot::g_skip = nullptr, vslot::g_orig = nullptr;
@@ -623,5 +625,5 @@ void Run() {
   if (g_vView) g_vView->Release(), g_vView = nullptr;
 }
 }  // namespace vert
-void Vert() { vert::Run(); }
+void Vert(bool joint) { vert::Run(joint); }
 }  // namespace eiskiptest

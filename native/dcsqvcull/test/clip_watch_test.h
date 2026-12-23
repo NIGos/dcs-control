@@ -56,7 +56,9 @@ void Run() {
   b = {1024, 1024, 0, 1028, 1028, 1};
   c->UpdateSubresource(a, 5, &b, ones.data(), 4096, 0);
   eswatch::g_onTexture = &clipwatch::FromWatch;
-  Check(scan(zerotiles::g_res[0].scans + 2) && zerotiles::g_res[0].unexplained == 1, "clip watch: a write that was not seen leaves one tile unexplained");
+  // the readings of up to kReadRing scans are still on their way on a loaded PC, all of them from before the write
+  Check(scan(zerotiles::g_res[0].scans + zerotiles::kReadRing + 1) && zerotiles::g_res[0].unexplained == 1, "clip watch: a write that was not seen leaves one tile unexplained");
+  if (zerotiles::g_res[0].unexplained != 1) printf("   unexplained %u scans %u watch %d gaps %llu wrote %lld last %s\n", zerotiles::g_res[0].unexplained, zerotiles::g_res[0].scans, zerotiles::g_res[0].watch, static_cast<unsigned long long>(clipwatch::g_a[0].gaps), static_cast<long long>(wrote()), eswatch::g_lastGap ? eswatch::g_lastGap : "-");
   zerotiles::g_stop = true;
   for (int i = 0; i < 2000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
   zerotiles::g_res.clear();

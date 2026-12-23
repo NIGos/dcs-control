@@ -3289,10 +3289,10 @@ void FlightRound() {
 
 void Late();  // empty_item_late_test.h
 void Ride();  // terrain_hold_ride_test.h
-void Vert();  // empty_item_vert_test.h
+void Vert(bool joint = false);  // empty_item_vert_test.h; joint: empty_item_joint_test.h alone
 void Cascade();  // empty_item_cascade_test.h
-void Run(bool cascade = false) {  // cascade: that part alone
-  if (!cascade) ListTest();
+void Run(bool cascade = false, bool joint = false) {  // cascade, joint: that part alone
+  if (!cascade && !joint) ListTest();
   Check(rig::Create(), "empty items skip: WARP device for the test");
   if (!rig::g.ok) {
     rig::Destroy();
@@ -3317,8 +3317,9 @@ void Run(bool cascade = false) {  // cascade: that part alone
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made && !cascade) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), BesideWater(), SlowView(), Ride(), Vert();
-  if (ok && made) Cascade();
+  if (ok && made && !cascade && !joint) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), BesideWater(), SlowView(), Ride(), Vert();
+  if (ok && made && !joint) Cascade();
+  if (ok && made && joint) Vert(true);
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();
