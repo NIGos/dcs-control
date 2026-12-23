@@ -5,7 +5,7 @@
 # one line to change: its version and GitHub's SHA-256 digest of its ZIP asset, read (not downloaded) with
 #   gh release view v<version> --repo <owner>/<name> --json assets --jq '.assets[] | select(.name | endswith("win-x64.zip")) | .digest'
 # scripts/release-preflight.ps1 compares both with the tags and with GitHub.
-$LatestPublishedRelease = @{ Version = '0.7.8-preview.2'; ZipSha256 = 'c4ae6fdfa591a4649e6f67dbf4cb0b2a613503c9d817b12d5f23a3a39acc7a0f' }
+$LatestPublishedRelease = @{ Version = '0.8.0-preview'; ZipSha256 = 'b3a7329bf16b0acaa775c554b33586ae88a6cf3cf4236d26f167ac2cdefba0cc' }
 # The first release with an installer, kept as the oldest upgrade: its unpacked folder.
 $OldestUpgradeFixture = 'DcsVrControl-0.3.0-preview-win-x64'
 

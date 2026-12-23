@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <title>DCS Control</title><link rel="icon" type="image/svg+xml" href="app-icon.svg"><link rel="stylesheet" href="app.css">
-  <script src="catalog.js" defer></script><script src="layout.js" defer></script><script src="app.js" defer></script><script src="setup.js" defer></script>
+  <script src="catalog.js" defer></script><script src="layout.js" defer></script><script src="app.js" defer></script><script src="setup.js" defer></script><script src="snow.js" defer></script>
 </head>
 <body>
 <div id="shell">
@@ -12,7 +12,7 @@
     <div class="brand"><img src="brand-icon.svg" width="34" height="34" alt="" aria-hidden="true"><div>DCS <b>CONTROL</b></div></div>
     <button type="button" id="searchOpen" class="find" aria-keyshortcuts="Control+K" title="Search (Ctrl K)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Z M15.5 15.5 20.5 20.5"/></svg>Search <kbd>Ctrl K</kbd></button>
     <nav id="navigation" aria-label="Main navigation"></nav>
-    <div class="foot"><button type="button" id="appVersionButton" class="link-button" title="What's new in this version">v<span id="appVersion"></span><span id="railUpdate" class="rail-update" hidden title="An update is available"></span></button><button type="button" id="railSupport" class="link-button" aria-haspopup="menu" aria-expanded="false" aria-controls="supportMenu">Support</button></div>
+    <div class="foot"><button type="button" id="appVersionButton" class="link-button" title="What's new in this version">v<span id="appVersion"></span><span id="railUpdate" class="rail-update" hidden title="An update is available"></span></button><button type="button" id="railSupport" class="link-button" aria-haspopup="menu" aria-expanded="false" aria-controls="supportMenu"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"/></svg>Support</button></div>
   </aside>
   <div class="workspace">
     <header class="top" aria-label="Preset, headset, status and launch">
@@ -79,6 +79,7 @@
         <section class="block" id="updatesCard"><h2>Updates and notices</h2>
           <div class="option"><label for="updateAuto"><b>Check for updates at startup</b><small>Reads the release list on GitHub at most every 6 hours. An installer's signature is verified before it runs.</small></label><input id="updateAuto" class="switch" type="checkbox" role="switch"></div>
           <div class="option"><label for="noticesAuto"><b>Show notices on Home</b><small>Notes from the project, such as a DCS update that needs a new version. Read from GitHub every 6 hours; nothing is sent.</small></label><input id="noticesAuto" class="switch" type="checkbox" role="switch" checked></div>
+          <div class="option" id="snowRow" hidden><label for="snowOn"><b>Holiday snow</b><small>Snow falls over the app until 6 January. It stops while DCS runs.</small></label><input id="snowOn" class="switch" type="checkbox" role="switch" checked></div>
           <p id="updateCheckStatus" class="fine" aria-live="polite"></p><div class="inline-actions"><button type="button" id="updateCheckNow" class="button secondary">Check now</button><button type="button" id="whatsNewOpen" class="button quiet">What's new</button></div>
           <div class="option"><p id="rollbackText" class="fine" role="status" aria-live="polite"></p><button type="button" id="rollbackButton" class="button quiet" data-rollback disabled>Go back to the previous version</button></div></section>
         <section class="block"><h2>More</h2>

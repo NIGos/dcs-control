@@ -2652,7 +2652,7 @@ function newsBullets(markdown) {
   const out = []; let section = '';
   for (const line of String(markdown ?? '').replace(/\r/g,'').split('\n')) {
     const heading = /^#{1,6}\s+(.*)$/.exec(line); if (heading) { section = heading[1].trim().toLowerCase(); continue; }
-    if (!['added','changed','fixed'].includes(section)) continue;
+    if (!['new','added','changed','fixed'].includes(section)) continue;
     const bold = /^\s*[-*+]\s+\*\*([^*]+?)\*\*/.exec(line); if (!bold) continue;
     const name = bold[1].replace(/[.:]$/,'').trim(), text = section === 'changed' ? 'Changed: ' + name : section === 'fixed' ? 'Fixed: ' + name : name;
     if (!out.some(o => o.endsWith(name))) out.push(text);
