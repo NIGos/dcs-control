@@ -29,7 +29,7 @@ static class EngineKeysTests
     [
         // The master switch: off, the module runs Perception-only; the GPU savings that need it and the prefetch fix go to 0 / off.
         Bool("engineOptimizations", (p, v) => p with { EngineOptimizations = v },
-            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.PayloadLean", "3"), ("D3D.CubeOverlap", "1"), ("Water.SkipHiddenWater", "3"), .. EmptyItems("1", "1", "0"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
+            [("General.PerceptionOnly", "0"), ("D3D.BillboardVbSpread", "256"), ("D3D.BillboardPrefilterCache", "1"), ("D3D.BillboardPack", "272"), ("D3D.BillboardPinAtCreation", "1"), ("D3D.TreesByLimit", "3"), ("ChainFast.AsubGpuGrid", "1"), ("D3D.PayloadLean", "3"), ("D3D.CubeOverlap", "1"), ("Water.SkipHiddenWater", "3"), .. EmptyItems("1", "1", "1"), ("D3D.EarlyShaders", "3"), ("Prefetch.Mode", "skip")],
             [("General.PerceptionOnly", "1"), ("D3D.BillboardVbSpread", "0"), ("D3D.BillboardPrefilterCache", "0"), ("D3D.BillboardPack", "0"), ("D3D.BillboardPinAtCreation", "0"), ("D3D.TreesByLimit", "0"), ("ChainFast.AsubGpuGrid", "0"), ("D3D.PayloadLean", null), ("D3D.CubeOverlap", null), ("Water.SkipHiddenWater", null), .. EmptyItems(null, null, null), ("D3D.EarlyShaders", null), ("Prefetch.Mode", "off")]),
         // Written only where it can matter (no driver command lists) and only with a recorder on; null = automatic, off on NVIDIA.
         new("engineRecordersEmulatedLists", IniKind.DcsQvCull,
@@ -67,7 +67,7 @@ static class EngineKeysTests
         Bool("engineCostWeights", (p, v) => p with { EngineCostWeights = v }, [("Scene.CostWeights", "1")], [("Scene.CostWeights", "0")]),
         Bool("enginePartitionBoost", (p, v) => p with { EnginePartitionBoost = v }, [("Scene.PartitionBoost", "1")], [("Scene.PartitionBoost", "0")]),
         Bool("engineTextureDedupe", (p, v) => p with { EngineTextureDedupe = v }, 
-            [("Texture.StreamDedupe", "1"), .. EmptyItems("1", "1", "0")], [("Texture.StreamDedupe", "0"), .. EmptyItems(null, null, null)]),
+            [("Texture.StreamDedupe", "1"), .. EmptyItems("1", "1", "1")], [("Texture.StreamDedupe", "0"), .. EmptyItems(null, null, null)]),
         Bool("engineEffectBufferSkip", (p, v) => p with { EngineEffectBufferSkip = v }, [("Effects.SkipSameConstantBuffer", "1")], [("Effects.SkipSameConstantBuffer", "0")]),
         Bool("enginePlainCounter", (p, v) => p with { EnginePlainCounter = v }, [("Model.PlainTriangleCounter", "1")], [("Model.PlainTriangleCounter", "0")]),
         Bool("engineFrameHeap", (p, v) => p with { EngineFrameHeap = v }, [("Model.FrameHeapSlabs", "1")], [("Model.FrameHeapSlabs", "0")]),
@@ -90,7 +90,7 @@ static class EngineKeysTests
         Bool("engineWaterSkip", (p, v) => p with { EngineWaterSkip = v }, [("Water.SkipHiddenWater", "3")], [("Water.SkipHiddenWater", null)]),
         // On (default) writes nothing for the paths themselves (the module's defaults 7 / 3), and Cockpit cube overlap; Leave
         // out empty terrain items needs it.
-        Bool("engineFastShaderPaths", (p, v) => p with { EngineFastShaderPaths = v }, [("D3D.ChainFast", null), ("D3D.ShaderFast", null), ("D3D.CubeOverlap", "1"), .. EmptyItems("1", "1", "0")],
+        Bool("engineFastShaderPaths", (p, v) => p with { EngineFastShaderPaths = v }, [("D3D.ChainFast", null), ("D3D.ShaderFast", null), ("D3D.CubeOverlap", "1"), .. EmptyItems("1", "1", "1")],
             [("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0"), ("D3D.CubeOverlap", null), .. EmptyItems(null, null, null)]),
         // Packed distant trees rides on Faster distant trees.
         Bool("engineBillboardSpread", (p, v) => p with { EngineBillboardSpread = v },
@@ -116,7 +116,7 @@ static class EngineKeysTests
         // Leave out empty terrain items: written only with Skip duplicate texture requests and Faster terrain and shader paths; off writes nothing.
         new("engineEmptyItemSkip", IniKind.DcsQvCull,
         [
-            S("on", p => p with { EngineEmptyItemSkip = true }, [.. EmptyItems("1", "1", "0"), ("Texture.StreamDedupe", "1"), ("D3D.ShaderFast", null)]),
+            S("on", p => p with { EngineEmptyItemSkip = true }, [.. EmptyItems("1", "1", "1"), ("Texture.StreamDedupe", "1"), ("D3D.ShaderFast", null)]),
             S("off", p => p with { EngineEmptyItemSkip = false }, EmptyItems(null, null, null)),
             S("on, Skip duplicate texture requests off", p => p with { EngineEmptyItemSkip = true, EngineTextureDedupe = false }, [.. EmptyItems(null, null, null), ("Texture.StreamDedupe", "0")]),
             S("on, Faster terrain and shader paths off", p => p with { EngineEmptyItemSkip = true, EngineFastShaderPaths = false }, [.. EmptyItems(null, null, null), ("D3D.ShaderFast", "0"), ("D3D.ChainFast", "0"), ("D3D.CubeOverlap", null)]),
@@ -153,7 +153,7 @@ static class EngineKeysTests
         [
             S("on", p => p with { EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
                 [("Dev.PayloadPath", DevPayload), ("Dev.IniPath", DevIni), ("General.LowPowerPacer", "0"), ("Hotkeys.DeveloperKeys", "0"), ("Cull.Enabled", "0"),
-                ("D3D.ChainFast", "7"), ("D3D.ShaderFast", "3"), ("D3D.CubeOverlap", "1"), .. EmptyItems("1", "1", "0"), ("Governor.Enabled", "1"), ("Suite.Quick", "1")]),
+                ("D3D.ChainFast", "7"), ("D3D.ShaderFast", "3"), ("D3D.CubeOverlap", "1"), .. EmptyItems("1", "1", "1"), ("Governor.Enabled", "1"), ("Suite.Quick", "1")]),
             // Faster terrain and shader paths off in developer mode: the profile's 0 is the only value (it was written after the constant).
             S("on, fast paths off", p => p with { EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni, EngineFastShaderPaths = false },
                 [("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0"), ("D3D.CubeOverlap", null), .. EmptyItems(null, null, null)]),

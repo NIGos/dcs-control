@@ -697,7 +697,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"TreeCull", kNum, L"0", IV(g_cfg.treeCull)},  // the app writes 2 with Cull hidden distant trees (on Packed distant trees)
     {L"D3D", L"EmptyItemSkip", kNum, L"0", IV(g_cfg.emptyItemSkip)},  // the app writes 1 with Leave out empty terrain items (with StreamDedupe and the fast paths)
     {L"D3D", L"EmptyItemSkipView", kNum, L"0", IV(g_cfg.emptyItemSkipView)},  // the app writes 1 with Leave out empty terrain items
-    {L"D3D", L"EmptyItemSkipFlight", kNum, L"0", IV(g_cfg.emptyItemSkipFlight)},  // the app writes 0 with Leave out empty terrain items
+    {L"D3D", L"EmptyItemSkipFlight", kNum, L"0", IV(g_cfg.emptyItemSkipFlight)},  // the app writes 1 with Leave out empty terrain items
     {L"D3D", L"ComputeCull", kNum, L"0", IV(g_cfg.computeCull)},  // the app writes 2 with Leave out tiny terrain triangles
     {L"D3D", L"CubeOverlap", kNum, L"0", IV(g_cfg.cubeOverlap)},  // the app writes 1 with Faster terrain and shader paths
     {L"D3D", L"TerrainPrefetch", kNum, L"0", IV(g_cfg.terrainPrefetch)},  // no app key (terrain item list read ahead)

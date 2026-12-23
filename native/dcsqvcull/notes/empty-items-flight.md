@@ -1,8 +1,8 @@
 # Empty terrain items in flight (`[D3D] EmptyItemSkipFlight`)
 
-Branch `dev/empty-items-flight` (from `integ/levers-079`). Status: built and tested on WARP/CPU only, **default off**.
+Branch `dev/empty-items-flight` (from `integ/levers-079`). Status: **GO in flight 2026-12-23** (round 20261223-0230, `docs/MEASUREMENTS.md#empty-items-flight-levers079`); module default 0, the app writes 1 since 0.8.
 Flown three times: 20261222-0325 (no list ever used, §9), 20261222-0638 (AI aircraft, camera in F11: lists used, most chains refused at speed) and
-20261222-0927 (cockpit: no list at all). Causes of the last two and the changes: §10. The rounds since: §11 to §13; the changes of §13 are not flown.
+20261222-0927 (cockpit: no list at all). Causes of the last two and the changes: §10. The rounds since: §11 to §13.
 The question: make `EmptyItemSkip` (notes/empty-items.md) useful in real flight, on any map, aircraft or view, with the same guarantee —
 the image is identical, and the lever turns itself off at the first difference.
 

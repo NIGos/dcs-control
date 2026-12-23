@@ -403,8 +403,8 @@ public static class ConfigurationWriters
     }
 
     /// <summary>[D3D] EmptyItemSkipFlight, written with Leave out empty terrain items: 1 = also in fast flight, with lists
-    /// made ahead along the way. 0 until its measuring flight has a verdict; this is the one place to change.</summary>
-    internal const int EmptyItemSkipFlight = 0;
+    /// made ahead along the way. GO in flight 2026-12-23; this is the one place to change.</summary>
+    internal const int EmptyItemSkipFlight = 1;
 
     // Two levers without a switch of their own (0.8), each written with the part it belongs to:
     // [D3D] PayloadLean=3 with Multi-threaded G-buffer (exact savings in the module's own code, most of them in that

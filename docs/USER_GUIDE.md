@@ -234,9 +234,9 @@ The gains of single parts don't add up: the slower of processor and graphics car
 **The parts.** All are on by default unless noted.
 
 - **Terrain**
-  - **Leave out empty terrain items**: DCS sends the terrain to the graphics card in many small pieces. Those that are empty or out of view are left out. You gain most when parked, taxiing or flying slowly. It compares itself with DCS's own drawing and turns itself off if anything differs. It needs Skip duplicate texture requests and Faster terrain and shader paths.
+  - **Leave out empty terrain items**: DCS sends the terrain to the graphics card in many small pieces. Those that are empty or out of view are left out. It works in flight too; you gain most where the scenery is dense. It compares itself with DCS's own drawing and turns itself off if anything differs. It needs Skip duplicate texture requests and Faster terrain and shader paths.
   - **Skip hidden water**: leaves out water that is out of view. Water can appear a few frames late as it comes into view.
-  - With DCS Control's own work getting lighter too, the two take about **0.7 ms per frame** off the processor in a heavy scene.
+  - With DCS Control's own work getting lighter too, the two take **0.3 to 0.7 ms per frame** off the processor where the scenery is dense: about 0.3 ms low and fast, about 0.7 ms in a heavy scene.
   - **Leave out tiny terrain triangles**: with Quad Views, terrain triangles too small to show in the periphery are left out while the graphics card is the slower one. About **0.2 ms per frame** less graphics card time. It uses 156 MB of video memory, so it turns itself on only where the card has room. Tested on NVIDIA cards only.
   - **Terrain prefetch fix**: leaves out repeated requests for terrain data.
   - **Faster terrain and shader paths**: shortcuts for the graphics card with the same picture. It also works on the blurred copies for the cockpit reflections at the same time, about **0.2 ms per frame** less graphics card time (tested on NVIDIA cards only).
