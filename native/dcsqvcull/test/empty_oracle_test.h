@@ -864,16 +864,24 @@ void ViewList() {
   for (auto& c : ch) c->near3.push_back({1, 9});
   eitems::Made whole;
   Check(other && !eitems::MakeList(s, ch, whole, 250, nullptr, true).empty() && !whole.view.On(), "empty items view: ... a recording with a block that was not read whole is left out of the masks too; none when all are so");
-  // the way ahead: standing and slow, yes; fast, no
+  // the way ahead: standing and slow, yes; fast, no. Slow, the masks are made for a place ahead on the way: the same as for a camera that stands there
   ch = chains();
   eitems::Path path;
   path.tiers = {25, 250};
-  eitems::Made slow, fast;
-  path.seg[0] = 60;
+  eitems::Made slow, fast, along, stands;
+  path.seg[0] = 60, path.viewAt = 30;
   const bool ps = eitems::MakeList(s, ch, slow, 250, &path, true).empty();
-  path.seg[0] = 3000;
+  path.seg[0] = 300, path.viewAt = 90;
+  bool same = eitems::MakeList(s, ch, along, 250, &path, true).empty() && along.view.p0.lodZero[0] == 90;
+  path.lodZero[0] = 90, path.seg[0] = 0, path.viewAt = 0;
+  same = same && eitems::MakeList(s, ch, stands, 250, &path, true).empty() && along.view.On() && along.view.places.size() == stands.view.places.size() && along.view.mask == stands.view.mask;
+  Cam on = ch[0]->cam;
+  const auto holds = [&](float x) { return on.lodZero[0] = x, !eiview::Holds(along.view, on); };
+  same = same && holds(0) && holds(189) && !holds(191) && !holds(-11);
+  path.lodZero[0] = 0, path.seg[0] = 3000, path.viewAt = -1;
   const bool pf = eitems::MakeList(s, ch, fast, 250, &path, true).empty();
-  Check(ps && slow.view.On() && pf && !fast.view.On(), "empty items view: along a path only while that is no longer than the masks hold");
+  Check(ps && slow.view.On() && pf && !fast.view.On(), "empty items view: along a path only when the lever names a place for the masks");
+  Check(same, "empty items view: ... a place ahead has the masks of a camera that stands there, and they are used within 100 m of it only");
   // a chain's camera, and a block that comes later
   Cam c = ch[0]->cam;
   const bool here = !eiview::Holds(l.view, c);

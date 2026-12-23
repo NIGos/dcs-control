@@ -557,6 +557,7 @@ struct Path {
   // since is one of the list's. Of one whose content is not known whole nothing is said: it is no block of the list, and a chain that lists it is DCS's.
   const std::unordered_map<uint32_t, struct NewBlock>* news = nullptr;
   bool explain = false;  // Made::why
+  double viewAt = -1;    // the view part's place P0 (MakeView): so many metres ahead along seg; below 0: none. The render thread asks each chain for eiview::kMove of it (Holds)
   const std::map<uint32_t, struct UBlock>* carry = nullptr;  // blocks no recording here has, as earlier ones under the same watch had them: they stand unless DCS wrote to them (news)
   const std::map<uint32_t, uint32_t>* places = nullptr;  // more places (place -> bucket) than the recordings drew: those made while a list was in use have none of its items
 };
@@ -830,10 +831,14 @@ inline std::string MakeList(Session& s, const std::vector<std::unique_ptr<Chain>
   const size_t each[3] = {16, 12, 19};
   for (int i = 0; i < 3; ++i) m.tab[i] = Words(*s.Tab(ch[0]->meta.at(names[i]))), m.tab[i].resize(m.tab[i].size() / each[i] * each[i]);
   if (view) {
-    const double len = path ? std::sqrt(path->seg[0] * path->seg[0] + path->seg[1] * path->seg[1] + path->seg[2] * path->seg[2]) : 0;
     if (!path) MakeView(s, ch, m);
-    else if (len <= eiview::kMove) MakeView(s, ch, m, path->origin, path->lodZero, &uni);
-    else m.noView = "too fast: the way ahead is longer than the masks hold";
+    else if (!(path->viewAt >= 0)) m.noView = "too fast: the camera is past what the masks hold for before their check is through";
+    else {  // any P0 is right: the masks are made for it, over the blocks of the whole list, and used only within eiview::kMove of it
+      const double len = std::sqrt(path->seg[0] * path->seg[0] + path->seg[1] * path->seg[1] + path->seg[2] * path->seg[2]), part = len > 0 ? (std::min)(path->viewAt / len, 1.0) : 0;
+      float p0[3];
+      for (int i = 0; i < 3; ++i) p0[i] = static_cast<float>(path->lodZero[i] + path->seg[i] * part);
+      MakeView(s, ch, m, path->origin, p0, &uni);
+    }
   }
   return "";
 }

@@ -1709,6 +1709,51 @@ void Lever() {
     Check(still && soon && none, "empty items lever: in flight a list for the way ahead is due once the camera has left 250 m of the path, at most every 3 s, and only with recordings in memory");
     eilever::g_lastPath = -1e9;
   }
+  // flight, slow: the view part is made for a place ahead and made again before the camera leaves it; a list from a fast time goes when the camera is slow
+  {
+    LvBuild();
+    eilist::List* const l = const_cast<eilist::List*>(NewList(40));
+    eilever::Keys k;
+    k.on = k.flight = k.view = true;
+    eilever::g_mem = std::make_unique<eolive::LeverRec>();
+    const bool once = eilever::g_checkedOnce, made = eilever::g_madeView, slow = eilever::g_viewSlow;
+    const double took = g_checkTook;
+    eilever::g_checkedOnce = eilever::g_madeView = true, eilever::g_lastPath = -1e9, g_checkTook = 2.6;
+    const auto due = [&](double v, float x) {  // at x, with v m/s
+      eilist::CamKey c = Key();
+      c.lodZero[0] += x;
+      SetCam(c), Chain();
+      eilever::g_pos = {{99, {-v, 0, 0}}, {100, {0, 0, 0}}};
+      return eilever::SlowDue(k, l, 100);
+    };
+    const bool line = eilever::ViewAt(0, 0) == 0 && eilever::ViewAt(8, 120) == 60 && eilever::ViewAt(20, 300) == 90 && eilever::ViewAt(22, 330) < 0 && eilever::ViewAt(NAN, 0) < 0;
+    // made at 60 m/s: a way of 900 m, no view part
+    eilever::g_viewSlow = false;
+    l->cams[0].path[0] = 900;
+    const bool landed = due(0, 0) && due(8, 0) && !due(60, 0);
+    l->cams[0].path[0] = 200;
+    const bool taxi = due(8, 0) && due(15, 0) && !due(19, 0) && !due(60, 0);  // 19: slow enough, but not to and fro at the line
+    // made at 8 m/s: the masks around a place 60 m ahead
+    eilever::g_viewSlow = true;
+    l->cams[0].path[0] = 120;
+    l->view.places.resize(1), l->view.mask.resize(1), l->view.slack = eilist::kOriginSlack;
+    memcpy(l->view.p0.origin, Key().origin, 12), memcpy(l->view.p0.lodZero, Key().lodZero, 12), l->view.p0.lodZero[0] += 60;
+    const bool ball = !due(8, 0) && !due(8, 100) && due(8, 130) && !due(0, 155) && due(0, 165) && !due(60, 165);
+    l->view = eiview::View{};
+    const bool noPart = !due(8, 130);  // one that could not be made is not asked for every 3 s
+    l->cams[0].path[0] = 0;
+    const bool parked = !due(0, 0);
+    eilever::g_lastPath = 99;
+    l->cams[0].path[0] = 900;
+    const bool often = !due(0, 0);
+    Check(line && landed && taxi, "empty items lever: in flight a slow camera gets a view part for a place ahead, also after a fast time, whose list goes once its way is far too long");
+    Check(ball && noPart && parked && often, "empty items lever: ... made again before the camera leaves its 100 m, not while it stands, at most every 3 s");
+    if (!line || !landed || !taxi || !ball || !noPart || !parked || !often) printf("   %d %d %d %d %d %d %d\n", line, landed, taxi, ball, noPart, parked, often);
+    eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, g_checkTook = took;
+    eilever::g_checkedOnce = once, eilever::g_madeView = made, eilever::g_viewSlow = slow;
+    SetCam(Key());
+    delete l;
+  }
   // no start while the measurement runs, and its prerequisites refuse it
   LvEnd();
   Build();
@@ -2973,6 +3018,144 @@ void DarkWord() {
     if (ok != 3) printf("   %d of 3\n", ok);
   }
 }
+// The view part at the speeds of taxi, hover and a slow approach: lists as the worker makes them (Along, PathDue, SlowDue: once a second, each in use after a
+// check of 2.6 s), 10 frames a second, turns all the time, a head that never rests. The truth is the kernel's own test of each frame's camera (EvalRec): an
+// item with something to draw has to be drawn, and the masks are used only within their 100 m.
+void SlowView() {
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC ud{DXGI_FORMAT_R32_UINT, D3D11_UAV_DIMENSION_BUFFER, {{0, 64}}};
+  if (!g_argsU) Check(SUCCEEDED(rig::g.dev->CreateUnorderedAccessView(g_argsBuf, &ud, &g_argsU)), "empty items view: a view to fill the arguments through");
+  const uint32_t count = eolive::g_countWatch;
+  const bool once = eilever::g_checkedOnce, made = eilever::g_madeView, slow = eilever::g_viewSlow;
+  std::mt19937 g(23);
+  std::uniform_real_distribution<double> u(0, 1);
+  std::vector<uint32_t> inst;
+  std::vector<eoracle::Rec> recs;
+  std::vector<eoracle::Obj> ob;
+  std::vector<eoracle::Lod> ls;
+  const eoracle::Block whole{{}, 0, kN / 2};
+  struct Out {
+    uint64_t frames = 0, view = 0, wrong = 0, held = 0, left = 0, lists = 0;  // frames after the first list; those with the view part in use; items wrongly left out, items with something to draw
+    double far1 = 0;                                                            // the farthest the masks were used from their place
+    double back = -1;                                                           // s after tStop until the view part is in use
+    uint64_t gone = 0;                                                          // frames without it from then on
+  };
+  const auto fly = [&](const std::function<double(double)>& speed, double turn, double secs, double tStop, bool plant) {
+    LvBuild();
+    g_viewWanted = true, g_mid = [] { Others(), Fill(g_argsU); };
+    UpObjs({98, 98}), LearnTypes();  // a type without a place, over both that Build has there
+    eolive::g_countWatch = 0;
+    // the world: one instance for each even item, half of them of types drawn up to 1,300 m, the others from anywhere
+    auto rec = Recorded(false);
+    auto* o = reinterpret_cast<eoracle::Obj*>(rec->s.tab["3"].data());
+    auto* l0 = reinterpret_cast<eoracle::Lod*>(rec->s.tab["4"].data());
+    auto* bl = reinterpret_cast<eoracle::Block*>(rec->s.tab["8"].data());
+    inst.assign(kN / 2 * 8, 0);
+    for (int i = 0; i < kN; i += 2) {
+      const int t = i * 2;
+      o[t].bs[3] = static_cast<float>(5 + 40 * u(g)), o[t].lodsMaxFar = l0[t].d[3] = i % 4 ? 600.0f : 1e6f;
+      const double az = u(g) * 2 * eiview::kPi, d = 150 + 4000 * u(g) * u(g);
+      const float p[3] = {static_cast<float>(196 + d * std::cos(az)), static_cast<float>(40 * u(g)), static_cast<float>(-50 + d * std::sin(az))};
+      memcpy(&inst[i / 2 * 8], p, 12), inst[i / 2 * 8 + 3] = static_cast<uint32_t>(t);
+    }
+    rec->s.pool[1] = inst, bl[3] = whole;
+    for (auto& c : rec->ch)
+      for (auto& a : c->aux)
+        for (size_t at = 24; at < a.list.size(); at += 32) a.list[at] = 99;  // ground details nothing here is made of
+    ob.assign(o, o + 100), ls.assign(l0, l0 + 100);
+    eoracle::BuildBlockW(eoracle::kPacked, inst.data(), whole, recs);
+    eoracle::Tables tb;
+    tb.obj = ob.data(), tb.nObj = ob.size(), tb.lod = ls.data(), tb.nLod = ls.size();
+    eilever::Keys k;
+    k.on = k.flight = k.view = true;
+    eilever::g_mem = std::move(rec), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_newMem = true, eilever::g_viewSlow = false;
+    eilever::g_checkedOnce = true, g_checkTook = 2.6;
+    const eilist::List* held = nullptr;
+    double heldAt = 0, x = 0, z = 0, head = u(g) * 6, look = 0, tick = 0;
+    Out r;
+    for (int f = 0; f < secs * 10 && !g_dead.load(); ++f) {
+      const double t = f * 0.1, v = speed(t);
+      head += turn * std::sin(t * 0.21) * 0.1, x += v * 0.1 * std::cos(head), z += v * 0.1 * std::sin(head);
+      look += (u(g) - 0.5) * 1.5;
+      eilist::CamKey c = Key();
+      const float ox = static_cast<float>(std::floor(x / 64) * 64), oz = static_cast<float>(std::floor(z / 64) * 64);  // DCS moves the origin in steps
+      c.origin[0] += ox, c.lodZero[0] += static_cast<float>(x - ox), c.origin[2] += oz, c.lodZero[2] += static_cast<float>(z - oz);
+      SetCam(c);
+      float pl[6][4];
+      const double dir[3] = {std::cos(look), 0.2 * std::sin(t), std::sin(look)};
+      Look(pl, dir, 0.1, 0.6, c.lodZero);
+      memcpy(&g_cb11[448], pl, 96);
+      eoracle::Cam cam;
+      eoracle::Result can;
+      eoracle::CamFrom(g_cb10.data(), g_cb10.size(), g_cb11.data(), g_cb11.size(), cam);
+      for (const eoracle::Rec& e : recs) eoracle::EvalRec(tb, cam, whole, e, can);
+      for (int i = 0; i < kN; ++i) g_inst[i] = !(i & 1) && can.Possible(static_cast<uint32_t>(1000 + i * 2));
+      Args();
+      if (held && t >= heldAt) {
+        g_next = const_cast<eilist::List*>(std::exchange(held, nullptr));
+        LvFrame(), ViewChecked(), g_phase = kLvRun, g_started = false, ++r.lists;
+        if (plant && g_list.load()) const_cast<eilist::List*>(g_list.load())->view.p0.lodZero[0] += 800, plant = false, x += 800;  // masks of a place 800 m off
+      }
+      const uint64_t was = g_acc.view, on = g_acc.viewOn;
+      const uint64_t n = LvFrame();
+      if (const eilist::List* const l = g_list.load(); l && r.lists) {
+        ++r.frames, r.left += n;
+        for (int i = 0; i < kN; ++i) r.wrong += g_inst[i] && !Called(i), r.held += g_inst[i];
+        const bool in = g_acc.viewOn > on;
+        r.view += in;
+        if (in || g_acc.view > was) {
+          double d2 = 0;
+          for (int i = 0; i < 3; ++i) d2 += std::pow(static_cast<double>(c.origin[i]) + c.lodZero[i] - l->view.p0.origin[i] - l->view.p0.lodZero[i], 2);
+          r.far1 = (std::max)(r.far1, std::sqrt(d2));
+        }
+        if (tStop > 0 && t >= tStop) {
+          if (in && r.back < 0) r.back = t - tStop;
+          r.gone += !in && r.back >= 0;
+        }
+      }
+      if (t >= tick) {  // the worker
+        tick += 1;
+        eilever::Track(1000 + t);
+        const eilist::List* const inUse = g_list.load();
+        if (!held && (eilever::PathDue(inUse, 1000 + t) || eilever::SlowDue(k, inUse, 1000 + t)) && eilever::Along(k, 1000 + t)) held = g_next.exchange(nullptr), heldAt = t + 2.6;
+      }
+      if (f % 4 == 3) rig::g.ctx->Flush();
+    }
+    delete held;
+    return r;
+  };
+  uint64_t wrong = 0, heldAll = 0, dead = 0;
+  double far1 = 0, least = 1, at20 = 0, few = kN;
+  for (const double v : {5.0, 10.0, 15.0, 20.0, 25.0, 30.0}) {
+    Out s;
+    for (const double turn : {0.0, 0.1, 0.3}) {  // straight; 6 and 17 degrees a second
+      const Out r = fly([v](double) { return v; }, turn, 60, 0, false);
+      dead += g_dead.load(), wrong += r.wrong, heldAll += r.held, far1 = (std::max)(far1, r.far1);
+      const double part = r.frames ? static_cast<double>(r.view) / static_cast<double>(r.frames) : 0;
+      if (v <= 15) least = (std::min)(least, part);
+      if (v <= 20 && r.frames) few = (std::min)(few, static_cast<double>(r.left) / static_cast<double>(r.frames));
+      if (v == 20 && turn == 0) at20 = part;
+      printf("  empty items view, %2.0f m/s, turns of %.0f degrees/s: in use in %.0f %% of %llu frames, %llu lists, %.1f of %d items left out a frame, at most %.0f m from its place\n", v, turn * 180 / eiview::kPi,
+             100 * part, eiskip::U(r.frames), eiskip::U(r.lists), r.frames ? static_cast<double>(r.left) / static_cast<double>(r.frames) : 0.0, kN, r.far1);
+    }
+  }
+  if (wrong || dead) printf("   wrong %llu, dead %llu\n", eiskip::U(wrong), eiskip::U(dead));
+  Check(!wrong && !dead && heldAll > 5000 && few > 28, "empty items view: 5 to 30 m/s with turns: every item DCS's kernel has something for is drawn");
+  Check(far1 > 60 && far1 <= eiview::kMove, "empty items view: ... and the masks are used within the 100 m they hold for, never outside");
+  Check(least > 0.8 && at20 > 0.5, "empty items view: ... up to 15 m/s in more than 80 % of the frames, at 20 m/s in more than half");
+  // a fast time, then the camera stands: the view part comes back, and stays
+  const Out stop = fly([](double t) { return t < 30 ? 120.0 : 0.0; }, 0.1, 60, 30, false);
+  if (stop.wrong || g_dead.load() || stop.back < 0 || stop.back > 9 || stop.gone) printf("   wrong %llu dead %d back %.1f s, gone %llu, %llu lists\n", eiskip::U(stop.wrong), g_dead.load() ? 1 : 0, stop.back, eiskip::U(stop.gone), eiskip::U(stop.lists));
+  Check(!stop.wrong && !g_dead.load() && stop.back >= 0 && stop.back <= 9 && !stop.gone, "empty items view: after 120 m/s the camera stops: the view part is back within 9 s, and stays");
+  // planted: masks of a place 800 m off, used as if they were of here
+  const Out off = fly([](double) { return 0.0; }, 0, 30, 0, true);
+  Check(off.wrong || g_dead.load(), "empty items view: ... planted: masks used outside their 100 m leave out what is drawn, and this test sees it");
+  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_newMem = false, g_checkTook = 0, eolive::g_countWatch = count;
+  eilever::g_checkedOnce = once, eilever::g_madeView = made, eilever::g_viewSlow = slow;
+  g_mid = {}, SetCam(Key());
+  LvEnd();
+  g_viewWanted = false;
+  g_argsU->Release(), g_argsU = nullptr;
+}
 void FlightRound() {
   const bool ok = BirdBufs();
   Check(ok, "empty items guard: the birds' buffers for the test");
@@ -3009,7 +3192,7 @@ void Run() {
   const bool made = MakeBufs();
   Check(made, "empty items guard: buffers for the test");
   const auto varOf = eolive::fastp::g_varOf;
-  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), Ride();
+  if (ok && made) Items(), Chains(), Guard(), Ends(), Twice(), Worker(), Starts(), Lever(), FlightRound(), Late(), View(), SlowView(), Ride();
   g_phase = kOff, g_dead = false, g_watch = false, g_quiet = false;
   tslots::g_obs = nullptr;
   ResetState();

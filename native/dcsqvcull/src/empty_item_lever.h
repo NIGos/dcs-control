@@ -84,6 +84,10 @@ constexpr double kMoreAfterSec = 1, kMoreSec = 15, kMoreAgainSec = 5, kMoreAgain
 constexpr double kEnoughSec = 8;  // flight: recordings of some chains only are used after so long; what is missing is recorded beside the list
 constexpr int kOffPath = 3;       // flight: a list along the way is made anew when the camera has left this tier of its path (250 m: 97-99 % of the items of 25 m on the recordings)
 constexpr double kPathEverySec = 3, kPathMost = 8000, kPathRest = 1;  // at most one list along the way a 3 s; the path at most 8 km; slower than 1 m/s: a point
+// Flight, the view part (empty_item_view.h): its masks hold within 100 m of one place. Slow, that place is put ahead, so that the camera is among them from the list's
+// first moment, through the check and at least kViewLasts s more; too fast for that (at 90 frames a second about 20 m/s): none.
+constexpr double kViewAhead = 90, kViewLasts = 5, kFirstCheckSec = 14, kNextTickSec = 1.5;
+constexpr double kPathShrink = 4, kPathSpare = 250;  // a list whose path is so many times the way of now, and so many m more: slower since, another one
 const std::vector<double> kTiers = {25, 50, 100, 250, 500, 1000};    // the radii around the path a place may be proven for
 std::unique_ptr<eolive::LeverRec> g_mem;  // flight: the recordings the lists along the way are made from
 double g_lastPath = -1e9, g_refusedSince = -1;  // flight: since when chains are refused for something the recordings did not have
@@ -113,6 +117,7 @@ double g_notBefore = -1e9, g_gaveUpWait = kGaveUpSec;  // no list before: a chec
 uint64_t g_ids = 0, g_lastFrames = 0, g_recFrame0 = 0;
 int g_movedTicks = 0;
 bool g_madeView = false;  // the last list was made with the view part asked for
+bool g_viewSlow = false;  // flight: ... and slow enough for one (ViewAt)
 void SayView(const Keys& k, const eitems::Made& m, uint64_t id) {
   if (k.view) Log("empty items lever: list %llu view part: %s%s places=%zu", static_cast<unsigned long long>(id), m.view.On() ? "on" : "none: ", m.view.On() ? "" : m.noView.empty() ? "no place" : m.noView.c_str(), m.view.places.size());
 }
@@ -462,7 +467,54 @@ bool PathDue(const eilist::List* inUse, double now) {
     dd += static_cast<double>(a.path[i]) * a.path[i], pd += (static_cast<double>(c.lodZero[i]) + (static_cast<double>(c.origin[i]) - a.k.origin[i]) - a.k.lodZero[i]) * a.path[i];
   return dd > 0 && pd > 0.5 * dd;
 }
-// Flight: a list for the way ahead from the recordings in memory. The speed from the camera's places of the last seconds. False: none was made.
+// Flight: where the camera goes from here, by its places of the last 1.5 s (a turn shows sooner). False: not known yet.
+struct Way {
+  double seg[3] = {}, len = 0, speed = 0, v[3] = {};  // the way ahead a list is made for, its length; m/s
+};
+bool WayNow(const Keys& k, Way& w) {
+  if (g_pos.size() < 2) return false;
+  const Pos& b = g_pos.back();
+  size_t i0 = 0;
+  while (i0 + 1 < g_pos.size() && b.t - g_pos[i0 + 1].t >= 1.5) ++i0;
+  const Pos& a = g_pos[i0];
+  const double dt = b.t - a.t;
+  if (!(dt >= 0.5)) return false;
+  const double ahead = (std::max)(static_cast<double>(k.ahead), (std::min)(kAheadMost, kCheckAhead * eiskip::g_checkTook.load() + kCheckAheadPlus));  // at 30 frames a second a check takes 9 s
+  for (int i = 0; i < 3; ++i) w.v[i] = (b.p[i] - a.p[i]) / dt, w.seg[i] = w.v[i] * ahead, w.len += w.seg[i] * w.seg[i];
+  w.len = std::sqrt(w.len), w.speed = w.len / (std::max)(ahead, 1e-3);
+  if (!std::isfinite(w.len) || w.speed < kPathRest) w.seg[0] = w.seg[1] = w.seg[2] = 0, w.len = 0;
+  else if (w.len > kPathMost) {
+    for (double& x : w.seg) x *= kPathMost / w.len;
+    w.len = kPathMost;
+  }
+  return true;
+}
+// Seconds until a list made now is in use: its check, and the tick that starts it.
+double CheckLead() { return (g_checkedOnce ? eiskip::g_checkTook.load() : (std::max)(kFirstCheckSec, eiskip::g_checkTook.load())) + kNextTickSec; }
+// The place of the view part for a camera of this speed: metres ahead; below 0: it is too fast.
+double ViewAt(double speed, double len) {
+  if (!(speed * (CheckLead() + kViewLasts) <= kViewAhead + eiview::kMove)) return -1;
+  return (std::min)(kViewAhead, 0.5 * len);
+}
+// Flight: does a slower camera ask for another list than the one in use, which stays for its path (PathDue)? Its path is far longer than the way of now, so
+// it proves less than it could (landed, the camera never comes to its half); or now there can be a view part; or the camera is about to leave the one there is.
+bool SlowDue(const Keys& k, const eilist::List* inUse, double now) {
+  Way w;
+  if (!g_mem || !inUse || inUse->cams.empty() || now - g_lastPath < kPathEverySec || !WayNow(k, w)) return false;
+  const float* const p = inUse->cams[0].path;
+  if (std::sqrt(static_cast<double>(p[0]) * p[0] + static_cast<double>(p[1]) * p[1] + static_cast<double>(p[2]) * p[2]) > kPathShrink * w.len + kPathSpare) return true;
+  if (!k.view || !g_madeView || ViewAt(w.speed, w.len) < 0) return false;
+  if (!g_viewSlow) return ViewAt(1.25 * w.speed, w.len) >= 0;  // not to and fro at the line
+  eoracle::Cam c;
+  if (!inUse->view.On() || !eiguard::CamNow(c)) return false;
+  double d2 = 0;
+  for (int i = 0; i < 3; ++i) {
+    const double q = static_cast<double>(c.lodZero[i]) + (static_cast<double>(c.origin[i]) - inUse->view.p0.origin[i]) - inUse->view.p0.lodZero[i] + (w.len > 0 ? w.v[i] * CheckLead() : 0);
+    d2 += q * q;
+  }
+  return d2 > eiview::kMove * eiview::kMove;
+}
+// Flight: a list for the way ahead (WayNow) from the recordings in memory. False: none was made.
 bool Along(const Keys& k, double now) {
   g_lastPath = now;
   eoracle::Cam c;
@@ -474,23 +526,11 @@ bool Along(const Keys& k, double now) {
   };
   if (!g_mem) return false;
   if (!eiguard::CamNow(c)) return soon("no camera");
-  if (g_pos.size() < 2) return soon("the camera's speed is not known");
-  const Pos& b = g_pos.back();
-  size_t i0 = 0;  // the speed of the last 1.5 s: a turn shows sooner
-  while (i0 + 1 < g_pos.size() && b.t - g_pos[i0 + 1].t >= 1.5) ++i0;
-  const Pos& a = g_pos[i0];
-  const double dt = b.t - a.t;
-  if (!(dt >= 0.5)) return soon("the camera's speed is not known");
+  Way w;
+  if (!WayNow(k, w)) return soon("the camera's speed is not known");
   eitems::Path p;
   memcpy(p.origin, c.origin, 12), memcpy(p.lodZero, c.lodZero, 12);
-  double len = 0;
-  const double ahead = (std::max)(static_cast<double>(k.ahead), (std::min)(kAheadMost, kCheckAhead * eiskip::g_checkTook.load() + kCheckAheadPlus));  // at 30 frames a second a check takes 9 s
-  for (int i = 0; i < 3; ++i) p.seg[i] = (b.p[i] - a.p[i]) / dt * ahead, len += p.seg[i] * p.seg[i];
-  len = std::sqrt(len);
-  const double speed = len / (std::max)(ahead, 1e-3);
-  if (!std::isfinite(len) || speed < kPathRest) p.seg[0] = p.seg[1] = p.seg[2] = 0, len = 0;
-  else if (len > kPathMost)
-    for (double& x : p.seg) x *= kPathMost / len;
+  memcpy(p.seg, w.seg, sizeof p.seg), p.viewAt = ViewAt(w.speed, w.len);
   p.tiers = kTiers;
   const uint32_t watch = g_mem->watch;
   TakeNews();
@@ -498,7 +538,7 @@ bool Along(const Keys& k, double now) {
   const auto t0 = std::chrono::steady_clock::now();
   eitems::Made m;
   std::string why = eitems::MakeList(g_mem->s, g_mem->ch, m, k.move, &p, k.view);
-  g_madeView = k.view, g_newMem = false;
+  g_madeView = k.view, g_viewSlow = p.viewAt >= 0, g_newMem = false;
   if (why.empty()) DropOld();
   auto l = std::make_unique<eilist::List>();
   if (why.empty())
@@ -518,7 +558,7 @@ bool Along(const Keys& k, double now) {
   for (const auto& e : l->bucketReach)
     for (size_t i = 0; i < kTiers.size(); ++i) per[i] += e.second == static_cast<float>(kTiers[i]);
   l->id = ++g_ids;
-  Log("empty items lever: list %llu along the way made in %.0f ms: speed=%.0f m/s path=%.0f m proven=%u by reach 25/50/100/250/500/1000 m: %u/%u/%u/%u/%u/%u", static_cast<unsigned long long>(l->id), ms, speed, len,
+  Log("empty items lever: list %llu along the way made in %.0f ms: speed=%.0f m/s path=%.0f m proven=%u by reach 25/50/100/250/500/1000 m: %u/%u/%u/%u/%u/%u", static_cast<unsigned long long>(l->id), ms, w.speed, w.len,
       l->proven, per[0], per[1], per[2], per[3], per[4], per[5]);
   Log("empty items lever: list %llu blocks=%zu written_since=%zu not_whole=%zu cams=%zu recordings=%zu judge_ms=%.1f", static_cast<unsigned long long>(l->id), m.blocks, m.newIn, m.newOut, l->cams.size(), m.used, g_judgeUs.exchange(0) / 1000.0);
   if (!std::exchange(g_mem->said, true)) {
@@ -790,7 +830,7 @@ void Tick(const Keys& k, double tscHz) {
     if (inUse && ph == kLvRun && !g_next.load()) MoreAsked(now);
     if (g_more) return;
     if (now < g_notBefore) return;
-    if (g_mem && (ph == kLvRun || ph == kLvWait) && !g_next.load() && PathDue(inUse, now)) return static_cast<void>(Along(k, now));
+    if (g_mem && (ph == kLvRun || ph == kLvWait) && !g_next.load() && (PathDue(inUse, now) || SlowDue(k, inUse, now))) return static_cast<void>(Along(k, now));
     if (!listed && !g_mem && now >= g_nextRecAt) Record(k, now);
     return;
   }

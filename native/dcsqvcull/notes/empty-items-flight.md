@@ -458,3 +458,22 @@ recordings were made, inside the copy commands of one fetch; the log cannot say 
 
 **Tests.** `LongWay`: 120 km, 60 origins, 34,000 written blocks, four new sets of recordings, three of them without the zoom flown with, one of those with a chain nothing can be proven from; items are left out in every frame. `Account`: the account, quiet, back.
 Each fails when its change is taken out: room, kept zoom, recordings while standing, the new list's refusals, and the number of a block's last write.
+
+## 14. The view part at slow speed (2026-12-23)
+
+Up to here a list along the way had a view part only when its whole way was 100 m or less: up to about 7 m/s. Its masks were made at the start of the way, so
+half of what they cover lay behind the camera. A list from a fast time stayed after the landing: a parked camera never comes to the half of its way.
+
+- **The place of the masks** is ahead: half the way, at most 90 m (`ViewAt`). Any place is right: the masks are made for it over the blocks of the whole list,
+  and the render thread asks each chain whether it is within 100 m of it (`eiview::Holds`), as before. The length of the way was never part of that proof.
+- **None** when the camera would be past them within its check and 5 s more: about 20 m/s at 90 frames a second, 12 m/s at 30, 9 m/s before the first check.
+- **Another list** (`SlowDue`, at most every 3 s) when the way of the one in use is over four times the way of now and 250 m more, when the camera has become slow
+  enough for a view part (with a quarter to spare), and before it leaves the masks.
+
+Without the flight mode a list with its masks holds from one place and is made again only below about 14 to 20 m/s, 20 s after the last recordings: at 8 m/s the masks
+serve 12 of 31 s. What stays different while parked: a list along the way is proven over the blocks of all recordings together, the other over each recording's own.
+That is safe and can prove less; how much is for the parked pair to say.
+
+**Test** (`SlowView`, WARP): 5 to 30 m/s, straight and in turns of 6 and 17 degrees a second, a restless head, every frame against the kernel's own test of its camera. No
+item with something to draw is left out; the masks are used in 95 to 100 % of the frames up to 20 m/s and never beyond 100 m; from 25 m/s there are none. After 120 m/s and a stop
+they are back within 9 s and stay. Masks of a place 800 m off make it fail.
