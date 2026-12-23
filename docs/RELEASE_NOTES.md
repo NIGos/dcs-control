@@ -1,99 +1,77 @@
 # 0.8.0 preview
 
-Less work on the terrain, steadier frame generation and a simpler interface. Savings are compared with 0.7.8. The slower
-of processor and graphics card sets your frame rate, so not every saving shows at once.
-The graphics card times were measured on NVIDIA RTX cards.
+Better performance in heavy scenes, smoother frame generation and a redesigned interface.
 
 ## Performance
 
-- Terrain: pieces that are empty or out of view are no longer sent to the graphics card (Leave out empty terrain items).
-  DCS Control itself got lighter too. Together about 0.6 ms less processor time per frame in a heavy scene, with any
-  graphics card, on a monitor or in VR. Low and fast over dense scenery it is about 0.2 ms, after a first check of some
-  15 seconds that costs about as much.
-- Fixed 2× frame generation no longer holds frames back when DCS can't reach half the headset's refresh rate. Up to about
-  2 ms less per frame in a heavy scene, more the further DCS falls behind, and fewer frames arrive late.
-- Frame generation in busy moments: when the graphics card is still working as the next frame comes in, that frame waits a
-  few milliseconds and the picture keeps moving. Before, it could stop for a moment.
-- Distant trees behind hills or other trees are left out while the graphics card is the slower one, same image (Cull hidden
-  distant trees). About 0.2 to 0.3 ms less graphics card time per frame with a lot of forest in view. On Caucasus, Nevada
-  and Persian Gulf DCS draws them as usual.
-- Cockpit reflections: the graphics card works on their blurred copies at the same time instead of one after another.
-  About 0.2 ms less graphics card time per frame, same image.
-- Quad Views: terrain triangles too small to show outside the sharp area are left out before they are drawn (Leave out
-  tiny terrain triangles). About 0.2 ms less graphics card time per frame while the graphics card is the slower one. It
-  uses 156 MB of video memory and turns itself on where the card has room for it.
-- Foveated frame generation needs about 0.5 GB less video memory (Quad Views, NVIDIA RTX cards).
-- With DLSS 5 on: several hundred MB less video memory from the second mission of a session on. A restart or mission change
-  gives the finished mission's DLSS memory back at once.
-- CPU Boost also moves Razer programs and SimHaptic off the cores DCS renders on, where the processor has enough other
-  cores. Their priority stays the same, and a program whose cores you chose yourself is left alone. SimHaptic running as
-  administrator needs Administrator rights in CPU Boost.
+Savings are per frame, compared with 0.7.8. Graphics card figures were measured on NVIDIA RTX cards.
 
-## New interface
+- Terrain that is empty or out of view is no longer sent to the graphics card. With a lighter DCS Control, this saves about
+  0.6 ms of processor time in heavy scenes, on a monitor or in VR, and less when you fly low and fast.
+- Fixed 2× frame generation is up to about 2 ms faster in heavy scenes, with fewer late frames.
+- Frame generation no longer pauses for a moment when the graphics card is busy.
+- Distant trees hidden behind hills or other trees are no longer drawn. Saves 0.2 to 0.3 ms of graphics card time over
+  forests. Not available on Caucasus, Nevada and Persian Gulf.
+- Faster cockpit reflections: about 0.2 ms less graphics card time.
+- Quad Views skips terrain detail too small to see outside the sharp area: about 0.2 ms less graphics card time. Uses
+  156 MB of video memory and turns on only if your card has room.
+- Foveated frame generation uses about 0.5 GB less video memory on NVIDIA RTX cards.
+- DLSS 5 frees its video memory when you restart or change mission.
+- CPU Boost now also keeps Razer software and SimHaptic off the cores DCS renders on. If SimHaptic runs as administrator,
+  turn on Administrator rights in CPU Boost.
 
-- Fewer pages, grouped by what you want to change. The settings you rarely touch are under Advanced. Nothing was removed.
-- Home shows for each feature whether it ran in your last flight.
-- A bar names what you changed, with Undo next to it.
-- In flight, a new page, has the settings you can change while you fly and the keys for the headset. Each change can be
-  put back on its own, or all of them with Back to take-off settings.
-- Presets can be compared side by side.
-- **Meta Quest Pro** is a new choice in the headset menu, through Virtual Desktop: the focus area follows your eyes. Turn on
-  Forward tracking data to PC in Virtual Desktop. We have no Quest Pro here, so feedback is welcome.
-- Some settings have clearer names. The search finds the old names too, and everyday words such as stutter or shimmer.
-- Set and ran, on Last flight (before: Configured vs ran), also describes frame generation in its copied text: the mode,
-  the time at each rate, late frames and errors. The report ZIP has it too.
+## New
+
+- Redesigned interface with fewer pages. Settings you rarely need are under Advanced. Nothing was removed.
+- In flight: a new page with the settings you can change while flying. Back to take-off settings restores them all.
+- Home shows which features ran in your last flight.
+- Undo for your latest changes.
+- Compare presets side by side.
+- Meta Quest Pro support through Virtual Desktop, with eye tracking. Turn on Forward tracking data to PC in Virtual Desktop.
+  We don't have this headset, so your feedback is welcome.
+- Clearer names for some settings. Search still finds the old ones, and words like stutter or shimmer.
+- Last flight reports now include frame generation: mode, frame rates, late frames and errors.
 
 ## Fixed
 
-**DLSS and Quad Views:**
+**Frame generation**
 
-- DCS no longer closes right after starting with DLSS 5 or Foveated Super Resolution on some PCs, for example where
-  "Disable fullscreen optimizations" is ticked in the compatibility settings of DCS.exe (GitHub #80).
-- DLSS 5 that failed to start is shown as failed, no longer as applied. The headset panel no longer calls a running DLSS 5
-  "not loaded".
-- DLSS 5 and Foveated Super Resolution follow motion correctly in more cases, and Foveated Super Resolution no longer
-  mixes in an older image after a frame it left out.
-- The video memory of the last mission's motion images is given back, and a DLSS feature that can't start no longer slows
-  every frame.
-- A Quad Views setting changed in flight and set back is applied at the next launch.
-- The focus area keeps its place while the headset has no tracking for a moment.
+- Double images on the AH-64D's helmet symbols when `HUD_MFD_after_DLSS` was not set in `autoexec.cfg` (GitHub #64).
+- Helmet symbols double far less at 3× when you turn your head (GitHub #64).
+- The headset could go black after a single failed frame.
+- The smooth mouse cursor and cleaner cockpit edges turned off when you changed a motion setting in flight.
+- FidelityFX frame generation did unnecessary work when DCS was already keeping up with the headset.
 
-**Frame generation:**
+**DLSS and Quad Views**
 
-- Helmet symbols and Sharp HUD work again without `HUD_MFD_after_DLSS = true` in DCS's `autoexec.cfg`. In 0.7.8 they did
-  nothing there, so the AH-64D's symbols could double in generated frames, most of all at 3× (GitHub #64).
-- Helmet symbols double far less at 3× when you turn your head. Both generated frames now place them where the next real
-  frame shows them. Until now only 2× did that (GitHub #64).
-- A single frame that the headset's software refuses no longer ends frame generation and leaves the headset black. That
-  frame is dropped and the next one is shown.
-- The smooth mouse cursor and the cleaner cockpit edges stay on after you change a motion setting in flight.
-- FidelityFX frame generation does less work while DCS keeps up with the headset.
+- DCS closed right after starting with DLSS 5 or Foveated Super Resolution on some PCs (GitHub #80).
+- DLSS 5 was shown as applied when it had failed to start, and as not loaded in the headset panel when it was running.
+- Motion errors with DLSS 5 and Foveated Super Resolution, and traces of older frames with Foveated Super Resolution.
+- Video memory not released after a mission.
+- Lower performance after a DLSS feature failed to start.
+- A Quad Views setting changed in flight and then changed back was not applied at the next launch.
+- The sharp area moved when the headset briefly lost tracking.
 
-**Engine Optimizations:**
+**Engine Optimizations**
 
-- DCS could hang when two parts of DCS Control changed its code at the same moment.
-- Packed distant trees no longer stays off for a whole flight because a few of its tree buffers are slow.
-- Packed distant trees finds the right shader for a kind of grass that has no plants in view when it is first checked, as
-  can happen on Iraq. Before, that grass could stay unpacked for the whole flight.
-- Faster object culling is no longer given up for the whole flight when its check falls into a loading screen.
-- Skip hidden water draws the water at once after the camera jumps to another place.
-- Skip hidden water no longer lets DCS draw with outdated values after one of its uploads was lost.
-- Skip unused effects keeps saving without Quad Views after heat haze was in view once.
+- DCS could freeze when two optimizations started at the same moment.
+- Packed distant trees could stay off for a whole flight, or skip some grass on maps such as Iraq.
+- Faster object culling could stay off for a whole flight after a loading screen.
+- Skip hidden water: water appeared late after the camera jumped, and could be drawn with old data.
+- Skip unused effects stopped saving after heat haze had been in view, without Quad Views.
 
-**App, setup and other programs:**
+**App and setup**
 
-- Window, frame limit and V-sync changes you make in DCS during a flight with Launch in 2D are kept.
-- The app opens with your active preset when the last edits can't be read. Before, the next edit could overwrite the
-  preset.
-- When an antivirus blocks an update, the app says so and stays open (GitHub #83).
-- Updates and uninstall work after the PC's clock was set back.
-- The setup no longer stops on some PCs while it checks for Microsoft WebView2, and its failure page says when files of
-  two versions were left.
-- Free video memory shows the right amount for the running programs.
-- The monitor returns to its own mode after the flight on displays that report 59 Hz.
-- A desktop Tobii service that is slow to stop is started again after the flight.
-- Ultraleap and VectorXR's Quadviews load in the right order for DCS.
-- 3D headphone audio shows as on again after the sound output went back to stereo.
+- Window, frame limit and V-sync changes made in DCS were lost with Launch in 2D.
+- A preset could be overwritten when your last changes couldn't be read.
+- Updates blocked by an antivirus now show a clear message (GitHub #83).
+- Updates and uninstall failed after the PC's clock was set back.
+- Setup could stop while checking for Microsoft WebView2.
+- Free video memory showed the wrong amount for running programs.
+- 59 Hz monitors did not return to their own mode after a flight.
+- The Tobii service was not always restarted after a flight.
+- Ultraleap and VectorXR's Quadviews loaded in the wrong order.
+- 3D headphone audio was still shown as off after switching the sound output back to stereo.
 
 # 0.7.8 preview.2
 
