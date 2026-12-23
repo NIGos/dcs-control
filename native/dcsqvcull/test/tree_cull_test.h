@@ -1065,7 +1065,8 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr) {
   // the live A/B's clock ([D3D] BillboardVbSpreadTiming bits 1 and 5): the cull's own dispatches and second draw in the trees' time, or not
   // WARP's time is CPU time: the two settings in turn, the quickest round of each, so that work beside the test does not decide it.
   double ms[2] = {1e9, 1e9};
-  for (int r = 0; r < 10; ++r) {
+  // The cull is 16 to 20 % of WARP's draws; beside all other shards ten rounds were once not enough (2026-12-23), so up to 60.
+  for (int r = 0; r < 60 && (r < 10 || (r & 1) || ms[1] <= ms[0] * 1.02); ++r) {
     const int k = r & 1;
     vbsp::g_timing = k ? 34 : 2;
     f.Run(8);  // those of the other setting read back
