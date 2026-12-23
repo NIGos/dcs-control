@@ -277,7 +277,7 @@ window.runWebSmoke = async function(userGuide) {
       check('The Sboys driver card shows on the Sboys route',!$('sboysCard').hidden); document.querySelector('#routeMenu [data-route="Pimax"]').click(); check('The Sboys driver card is hidden on the Pimax route',$('sboysCard').hidden); document.querySelector(`#routeMenu [data-route="${before}"]`).click(); }
     { const inventory = ui.state.inventory; check('No other-runtime line with Pimax\'s or SteamVR\'s runtime',$('otherRuntime').hidden || Boolean(inventory?.otherOpenXrRuntime));
       ui.state.inventory = {...inventory,otherOpenXrRuntime:'Varjo'}; ui.invalidate();
-      check('Another headset\'s OpenXR runtime gets one plain line on the DCS & headset page',!$('otherRuntime').hidden && $('otherRuntime').textContent === 'Your OpenXR runtime is Varjo. Engine Optimizations and CPU Boost work with it; the VR features are made for Pimax Play and SteamVR.');
+      check('Another headset\'s OpenXR runtime gets one plain line on the DCS & headset page',!$('otherRuntime').hidden && $('otherRuntime').textContent === 'Your OpenXR runtime is Varjo. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR or Virtual Desktop.');
       ui.state.inventory = {...inventory,otherOpenXrRuntime:'Virtual Desktop (VDXR)'}; { const runtime = ui.profile.runtime; ui.profile.runtime = 'VirtualDesktop'; ui.invalidate();
         check('No other-runtime line on the Quest 3 VD route, which runs on VDXR',$('otherRuntime').hidden); ui.profile.runtime = runtime; }
       ui.state.inventory = inventory; ui.invalidate(); check('and it goes when the runtime is Pimax\'s again',$('otherRuntime').hidden === !inventory?.otherOpenXrRuntime); }
@@ -486,7 +486,7 @@ window.runWebSmoke = async function(userGuide) {
           ['help-','mean-','why-'].every(prefix => group.getAttribute('aria-describedby').split(' ').includes(prefix+path)) &&
           $('input-'+path).getAttribute('aria-hidden') === 'true' && $('input-'+path).tabIndex === -1 && $('help-'+path).textContent.includes('head turns'));
         for (const b of buttons) { b.click(); said.push(mean.textContent); }
-        check('The line under Helmet symbols says what each choice does, its cost and which one is the default'+' ('+said.join(' | ')+')',said[0].includes('whole focus area') && said[0].includes('Default') && said[1].includes('Saves video memory') && said[1].includes('cut off at the edge') && !said[1].includes('Default') && said[2].includes('0.7.7'));
+        check('The line under Helmet symbols says what each choice does, its cost and which one is the default'+' ('+said.join(' | ')+')',said[0].includes('whole focus area') && said[0].includes('Default') && said[1].includes('Saves video memory') && said[1].includes('cut off at the edge') && !said[1].includes('Default') && said[2].includes('can double'));
         buttons[0].click(); buttons[0].focus();
         for (const [key,index] of [['ArrowLeft',2],['Home',0],['ArrowRight',1],['End',2]]) {
           document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
@@ -860,9 +860,9 @@ window.runWebSmoke = async function(userGuide) {
         show({gaze:'EyeTracked'});
         check('Vertical offset sits right after Vertical FOV under Set here, a slider from -100 to 100 at 0',!f.element.hidden && !f.input.disabled && order.indexOf('setting-pimaxVerticalOffset') === order.indexOf('setting-pimaxVerticalFov') + 1 && f.range.min === '-100' && f.range.max === '100' && f.input.value === '0' && ui.profile.quadVerticalOffset === 0 && f.whyElement.hidden);
         check('Vertical offset says which way is down and what it is for',f.description === 'Negative values move the focus area down.' && f.detail.includes('cockpit gauges') && f.detail.includes('quarter of the view'));
-        check('Without an offset the preview keeps the focus area on the cross',top(50) && $('coverageGaze').textContent === 'Follows your eyes' && !$('coverageDetail').textContent.includes('Vertical offset'));
+        check('Without an offset the preview keeps the focus area on the cross',top(50) && $('coverageGaze').textContent === 'Follows your eyes' && !$('coverageDetail').textContent.includes('vertical position'));
         edit('pimaxVerticalOffset',-20);
-        check('Vertical offset -20 is stored as Quad Views takes it (-0.1) and the preview moves the focus area down',ui.profile.quadVerticalOffset === -.1 && ui.effectiveFovea(ui.profile).offset === -.1 && top(55) && $('coverageGaze').textContent === 'Follows your eyes, 5% below' && $('coverageDetail').textContent.includes(' · Vertical offset -20 (Pimax Quick units)'));
+        check('Vertical offset -20 is stored as Quad Views takes it (-0.1) and the preview moves the focus area down',ui.profile.quadVerticalOffset === -.1 && ui.effectiveFovea(ui.profile).offset === -.1 && top(55) && $('coverageGaze').textContent === 'Follows your eyes, 5% below' && $('coverageDetail').textContent.includes(' · vertical position -20'));
         show({gaze:'Fixed'}); edit('pimaxVerticalOffset',40);
         check('A positive offset moves it up, with a fixed focus area too',ui.profile.quadVerticalOffset === .2 && top(40) && $('coverageGaze').textContent === 'Fixed 10% above the center' && !f.element.hidden && !f.input.disabled);
         f.input.value = '120'; f.input.dispatchEvent(new Event('input',{bubbles:true}));
@@ -882,7 +882,7 @@ window.runWebSmoke = async function(userGuide) {
         check('Horizontal offset sits under Advanced, a slider from -100 to 100 at 0',!f.element.hidden && !f.input.disabled && f.element.closest('#more-quad') && order.includes(f.element.id) && f.range.min === '-100' && f.range.max === '100' && f.input.value === '0' && !ui.profile.quadHorizontalOffset && left(50) && $('coverageGaze').textContent === 'Fixed in the center');
         check('Horizontal offset says which way is inward',f.description === 'Negative values move the fixed focus area toward the nose.' && f.detail.includes('Mirrored for the two eyes') && f.detail.includes('quarter of the view width'));
         edit('pimaxHorizontalOffset',-20);
-        check('Horizontal offset -20 is stored as Quad Views takes it (-0.1) and the left eye\'s focus area moves toward the nose',ui.profile.quadHorizontalOffset === -.1 && ui.effectiveFovea(ui.profile).side === -.1 && left(55) && $('coverageGaze').textContent === 'Fixed 5% toward the nose (left eye shown)' && $('coverageDetail').textContent.includes(' · Horizontal offset -20 (Pimax Quick units)'));
+        check('Horizontal offset -20 is stored as Quad Views takes it (-0.1) and the left eye\'s focus area moves toward the nose',ui.profile.quadHorizontalOffset === -.1 && ui.effectiveFovea(ui.profile).side === -.1 && left(55) && $('coverageGaze').textContent === 'Fixed 5% toward the nose (left eye shown)' && $('coverageDetail').textContent.includes(' · horizontal position -20'));
         edit('pimaxHorizontalOffset',30); check('A positive offset moves it outward',ui.profile.quadHorizontalOffset === .15 && left(42.5) && $('coverageGaze').textContent.startsWith('Fixed 7.5% outward'));
         show({gaze:'EyeTracked'});
         check('With eye tracking it is greyed out, kept and not drawn',f.input.disabled && f.element.classList.contains('inactive') && [].concat(f.why(ui.profile))[0] === 'Needs a fixed focus.' && ui.profile.quadHorizontalOffset === .15 && ui.effectiveFovea(ui.profile).side === 0 && left(50));
@@ -895,18 +895,18 @@ window.runWebSmoke = async function(userGuide) {
     edit('freeVram',true); edit('freeVramApps','notepad\nsteam'); await ui.run('refresh');
     check('Free VRAM refuses to close a process that starts DCS',ui.state.issues.some(i => i.code === 'boost-launcher' && i.severity === 'Error'));
     ui.navigate('diagnostics');
-    { const fix = [...$('checkGroups').querySelectorAll('.check-fix .check-row')], row = fix.find(r => r.textContent.includes('CPU Boost app lists'));
-      check('Checks lists the problem once under To fix, one line with a link to the list it names',row && row.querySelector('[data-reveal=freeVramApps]') && getComputedStyle(row.querySelector('.check-line')).whiteSpace === 'nowrap' && fix.filter(r => r.textContent.includes('CPU Boost app lists')).length === 1);
+    { const fix = [...$('checkGroups').querySelectorAll('.check-fix .check-row')], row = fix.find(r => r.textContent.includes('App lists'));
+      check('Checks lists the problem once under To fix, one line with a link to the list it names',row && row.querySelector('[data-reveal=freeVramApps]') && getComputedStyle(row.querySelector('.check-line')).whiteSpace === 'nowrap' && fix.filter(r => r.textContent.includes('App lists')).length === 1);
       check('Checks groups To fix, To check and OK, with OK folded',$('checkGroups').querySelector('.check-group.check-fix h3').textContent.includes('To fix') && $('checkGroups').querySelector('.check-group.check-check h3').textContent.includes('To check') && (!$('checkGroups').querySelector('details.check-ok') || !$('checkGroups').querySelector('details.check-ok').open));
       row.querySelector('.check-line').click(); check('A click shows the whole text',row.classList.contains('expanded'));
       ui.navigate('home'); check('Home counts what to fix and links to Checks',$('dashStatus').querySelector('.link-button.fix[data-open-page=checks]')?.textContent.match(/^\d+ to fix$/)); }
     // The same message for CPU Boost's Background apps opens that list, inside the closed Other programs fold.
     { const boost = ui.profile.cpuBoost, move = ui.profile.boostMoveBackgroundApps, apps = (ui.profile.boostBackgroundApps || []).join('\n'), fold = $('setting-boostBackgroundApps').closest('details');
       edit('cpuBoost',true); edit('boostMoveBackgroundApps',true); edit('boostBackgroundApps','steam'); await ui.run('refresh');
-      const items = ui.checkItems().filter(c => c.id === 'boost-launcher'), bg = items.find(c => c.text.startsWith('CPU Boost')), vram = items.find(c => c.text.startsWith('Free VRAM'));
+      const items = ui.checkItems().filter(c => c.id === 'boost-launcher'), bg = items.find(c => c.text.startsWith('CPU Boost')), vram = items.find(c => c.text.startsWith('Free video memory'));
       fold.open = false; ui.revealSetting(ui.fields.find(f => f.path === bg?.action?.reveal)); const opened = fold.open && !$('input-boostBackgroundApps').hidden;
       edit('boostBackgroundApps',apps); edit('boostMoveBackgroundApps',move); edit('cpuBoost',boost); fold.open = false; await ui.run('refresh');
-      check('Each CPU Boost app-list check opens the list it names, inside its fold',bg?.action?.reveal === 'boostBackgroundApps' && vram?.action?.reveal === 'freeVramApps' && bg.title === 'CPU Boost app lists' && opened); }
+      check('Each CPU Boost app-list check opens the list it names, inside its fold',bg?.action?.reveal === 'boostBackgroundApps' && vram?.action?.reveal === 'freeVramApps' && bg.title === 'App lists' && opened); }
     edit('freeVramApps',vramDefaults); edit('freeVram',false); const boostPlan = await ui.request('boostPlan',ui.draft());
     // What happens at launch is fetched again for Boost and route edits, not for other edits.
     { const first = ui.boostRequests; ui.navigate('boost'); await until(() => ui.boostRequests > first); }

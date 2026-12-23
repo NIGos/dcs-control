@@ -2,6 +2,7 @@
 
 Less work on the terrain, steadier frame generation and a simpler interface. Savings are compared with 0.7.8. The slower
 of processor and graphics card sets your frame rate, so not every saving shows at once.
+The graphics card times were measured on NVIDIA RTX cards.
 
 ## Performance
 
@@ -9,23 +10,24 @@ of processor and graphics card sets your frame rate, so not every saving shows a
   DCS Control itself got lighter too. Together about 0.6 ms less processor time per frame in a heavy scene, with any
   graphics card, on a monitor or in VR. Low and fast over dense scenery it is about 0.2 ms, after a first check of some
   15 seconds that costs about as much.
-- Cockpit reflections: the graphics card works on their blurred copies at the same time instead of one after another.
-  About 0.2 ms less graphics card time per frame, same image. Tested on NVIDIA cards only.
-- Quad Views: terrain triangles too small to show outside the sharp area are left out before they are drawn (Leave out
-  tiny terrain triangles). About 0.2 ms less graphics card time per frame while the graphics card is the slower one. It
-  uses 156 MB of video memory and turns itself on where the card has room for it. Tested on NVIDIA cards only.
-- Distant trees behind hills or other trees are left out while the graphics card is the slower one, same image (Cull hidden
-  distant trees). About 0.2 to 0.3 ms less graphics card time per frame with a lot of forest in view. On Caucasus, Nevada
-  and Persian Gulf DCS draws them as usual. Tested on NVIDIA cards only.
 - Fixed 2× frame generation no longer holds frames back when DCS can't reach half the headset's refresh rate. Up to about
   2 ms less per frame in a heavy scene, more the further DCS falls behind, and fewer frames arrive late.
 - Frame generation in busy moments: when the graphics card is still working as the next frame comes in, that frame waits a
   few milliseconds and the picture keeps moving. Before, it could stop for a moment.
+- Distant trees behind hills or other trees are left out while the graphics card is the slower one, same image (Cull hidden
+  distant trees). About 0.2 to 0.3 ms less graphics card time per frame with a lot of forest in view. On Caucasus, Nevada
+  and Persian Gulf DCS draws them as usual.
+- Cockpit reflections: the graphics card works on their blurred copies at the same time instead of one after another.
+  About 0.2 ms less graphics card time per frame, same image.
+- Quad Views: terrain triangles too small to show outside the sharp area are left out before they are drawn (Leave out
+  tiny terrain triangles). About 0.2 ms less graphics card time per frame while the graphics card is the slower one. It
+  uses 156 MB of video memory and turns itself on where the card has room for it.
 - Foveated frame generation needs about 0.5 GB less video memory (Quad Views, NVIDIA RTX cards).
 - With DLSS 5 on: several hundred MB less video memory from the second mission of a session on. A restart or mission change
   gives the finished mission's DLSS memory back at once.
 - CPU Boost also moves Razer programs and SimHaptic off the cores DCS renders on, where the processor has enough other
-  cores. Their priority stays the same. SimHaptic running as administrator needs Administrator rights in CPU Boost.
+  cores. Their priority stays the same, and a program whose cores you chose yourself is left alone. SimHaptic running as
+  administrator needs Administrator rights in CPU Boost.
 
 ## New interface
 
@@ -37,7 +39,7 @@ of processor and graphics card sets your frame rate, so not every saving shows a
 - Presets can be compared side by side.
 - **Meta Quest Pro** is a new choice in the headset menu, through Virtual Desktop: the focus area follows your eyes. Turn on
   Forward tracking data to PC in Virtual Desktop. We have no Quest Pro here, so feedback is welcome.
-- The search finds settings by everyday words, such as stutter or shimmer.
+- Some settings have clearer names. The search finds the old names too, and everyday words such as stutter or shimmer.
 - Set and ran, on Last flight (before: Configured vs ran), also describes frame generation in its copied text: the mode,
   the time at each rate, late frames and errors. The report ZIP has it too.
 

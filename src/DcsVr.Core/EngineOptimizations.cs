@@ -259,7 +259,7 @@ public static class EngineOptimizations
         ("early shaders", "Skip unused effects"), ("water skip", "Skip hidden water"), ("billboard spread", "Faster distant trees"), ("billboard pack", "Packed distant trees"), ("asub grid", "Faster object culling")];
 
     private static readonly (string Key, string Name)[] CpuOptKeys = [("zlib", "Faster asset decompression"), ("terrain", "Alternative terrain lookup"),
-        ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing (AMD)"), ("sound", "Reduce sound update frequency")];
+        ("route", "Faster ground vehicle routes"), ("pacer", "Low-power frame pacing"), ("sound", "Fewer sound updates")];
 
     /// <summary>The CPU optimizations at the last DCS start, from Scripts\DcsQvCull\cpu-opt\DcsCpuOpt.log
     /// (native/dcs-cpu-opt, appended at every start): its last <c>event=init</c> line (one value per part: on, disabled,

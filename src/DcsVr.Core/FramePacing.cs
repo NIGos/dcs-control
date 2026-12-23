@@ -46,7 +46,7 @@ public static class FramePacing
         // The output ceiling stays cap × Multiplier: with frame generation only when needed, a lower cap still gets
         // generated frames (DCS is then always "behind").
         if (profile.RefreshUnknown)
-            return new(null, null, cap, null, label, fg, "The refresh rate is read while the headset is on. To use one now, turn off Use the headset's refresh rate and enter it.");
+            return new(null, null, cap, null, label, fg, "The refresh rate is read while the headset is on. To use one now, turn off Read the refresh rate and enter it.");
         return new(profile.HeadsetRefreshHz, profile.HeadsetRefreshHz / CapDivider(profile), cap,
             cap is null ? null : Math.Min(profile.HeadsetRefreshHz, cap.Value * Multiplier(profile)), label, fg,
             "Calculated, not measured: CPU or GPU load and other frame limits can lower it." + (HeadsetRefresh.ReadFor(profile) is { } read ? " Refresh rate read from " + read.Source + "." : " The refresh rate is the one set in DCS Control, not read from the headset."));

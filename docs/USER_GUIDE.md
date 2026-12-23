@@ -12,7 +12,7 @@
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
-- [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)
+- [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop), [Pico 4](#pico-4)
 - [The pages](#the-pages), in the order of the page list:
   - [Home](#home)
   - Performance: [Engine Optimizations](#engine-optimizations), [CPU Boost](#cpu-boost), [Flight helpers](#flight-helpers)
@@ -40,7 +40,7 @@ What changed in earlier versions is in the [release notes](RELEASE_NOTES.md).
 
 ## What the app does
 
-DCS Control takes work off your processor and graphics card in DCS World. With a Pimax headset or a Quest 3 it also runs **DLSS 5, frame generation and Quad Views together in VR**, set up and launched with one button, without you copying files by hand.
+DCS Control takes work off your processor and graphics card in DCS World. With a Pimax headset, a Quest 3 or a Quest Pro it also runs **DLSS 5, frame generation and Quad Views together in VR**, set up and launched with one button, without you copying files by hand.
 
 **For every pilot, on a monitor or with any headset**
 
@@ -54,7 +54,7 @@ DCS Control takes work off your processor and graphics card in DCS World. With a
 
 Another headset, or no headset? Choose **Optimizations only**: DCS runs exactly as you set it up and the app adds only these (see [Optimizations only](#optimizations-only-any-other-headset-or-no-vr)).
 
-**For Pimax headsets (Pimax Play, or SteamVR with the Sboys driver), and a Quest 3 through Virtual Desktop**
+**For Pimax headsets (Pimax Play, or SteamVR with the Sboys driver), and a Quest 3 or Quest Pro through Virtual Desktop**
 
 | Feature | What you get |
 | --- | --- |
@@ -63,9 +63,9 @@ Another headset, or no headset? Choose **Optimizations only**: DCS runs exactly 
 | **DLSS 5** | NVIDIA's neural rendering of light and materials, on the focus area. You bring the NVIDIA file. |
 | **Color and vision, Depth** | Color fixes for DCS in VR, night vision, glare, G vision, and more natural depth. |
 
-On the **Meta Quest 3** the focus area stays in the center and the features that follow your eyes are off (see [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)).
+On the **Meta Quest 3** the focus area stays in the center and the features that follow your eyes are off (see [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)). On the **Meta Quest Pro** it follows your eyes.
 
-You switch on the features you want on Home, adjust them on their pages if you like, and press **Launch DCS**. The app writes the needed files into DCS (backing up the originals the first time), starts DCS, and puts everything back when you press **Back to stock DCS**. Engine Optimizations stay on without the app. The VR features and CPU Boost need DCS to be started from the app.
+You switch on the features you want on Home, adjust them on their pages if you like, and press **Launch DCS**. The app writes the needed files into DCS (backing up the originals the first time), starts DCS, and puts everything back when you press **Back to stock DCS**. Engine Optimizations, DLSS improvements and 3D headphone audio stay on without the app. The VR features, CPU Boost and the flight helpers need DCS to be started from the app.
 
 What it does **not** do: it does not change Windows settings, your graphics driver settings, your global OpenXR runtime or your DCS graphics settings (apart from a few values in `options.lua`, such as the frame limit, which it restores). It does not add NVIDIA DLSS Frame Generation to DCS.
 
@@ -77,7 +77,7 @@ What it does **not** do: it does not change Windows settings, your graphics driv
 - **Pimax headset** (tested: Crystal Super Micro OLED) with either
   - **Pimax Play** (the original Pimax OpenXR runtime), or
   - **SteamVR with the Sboys driver** (CustomHeadsetOpenVR 1.3.0; for SLAM tracking it needs Pimax EVO).
-- Or a **Meta Quest 3** with **Virtual Desktop** and its OpenXR runtime, **VDXR**.
+- Or a **Meta Quest 3** or **Meta Quest Pro** with **Virtual Desktop** and its OpenXR runtime, **VDXR**.
 - **DCS World 2.9**, Steam edition or standalone.
 - **Microsoft Edge WebView2 Runtime** (already on most Windows 10 and 11 PCs) and the **Microsoft Visual C++ x64 runtime 14.50 or newer**. The setup (and `Install DCS Control.cmd`) checks both and installs them from Microsoft if they are missing.
 - For DLSS 5: your own NVIDIA **`nvngx_dlssnr.dll`, version 310.8 or 310.9** (see [DLSS 5](#dlss-5)). It is not included, and NVIDIA does not offer it for download on its own. It runs on RTX 50 cards; on RTX 20, 30 and 40 cards a file changed by a community patch is accepted too.
@@ -106,7 +106,7 @@ If you had **DCS VR Control** installed (the app's name before 0.5.0), the setup
 
 Installing the app does not touch DCS or your VR software. Nothing is written into DCS until you press **Launch DCS** (or **Apply only**).
 
-The preview is not code-signed, so Windows SmartScreen warns you the first time you open it: choose **More info**, then **Run anyway**.
+The preview is not code-signed, so Windows SmartScreen warns you the first time you open it: choose **More info**, then **Run anyway**. If Windows Security blocks the file, see [the FAQ](#windows-security-blocks-the-download-or-the-update).
 
 > **Always open the app from the Start menu or from Explorer**, not from a script runner or another program's terminal. See [the DCS launcher option](#the-dcs-launcher-option) for why.
 
@@ -170,14 +170,14 @@ Everything you change is saved as you change it and kept when you close the app;
 
 ### Optimizations only (any other headset, or no VR)
 
-Another headset (Varjo, Reverb, Bigscreen, a Quest without Virtual Desktop…) or no headset at all? Pick **Optimizations only** in the headset menu. DCS then runs exactly as you set it up, in VR or on the monitor, with your own VR settings, OpenXR runtime and layers (for example your own Quad Views or OpenXR Toolkit). The app adds only what is not VR:
+Another headset (Varjo, Reverb, Bigscreen, a Quest without Virtual Desktop; for a Pico see [Pico 4](#pico-4)) or no headset at all? Pick **Optimizations only** in the headset menu. DCS then runs exactly as you set it up, in VR or on the monitor, with your own VR settings, OpenXR runtime and layers (for example your own Quad Views or OpenXR Toolkit). The app adds only what is not VR:
 
 - **Engine Optimizations** and **CPU Boost**;
 - **Free video memory** under Flight helpers;
 - **DLSS improvements**, when DCS upscales with DLSS;
 - **3D headphone audio**.
 
-The app does not touch DCS's VR, frame limit or vertical sync options. Choosing a Pimax or Quest 3 headset again brings your VR features back as they were.
+The app does not touch DCS's VR, frame limit or vertical sync options. Choosing your Pimax or Quest headset again brings your VR features back as they were.
 
 ### Quest 3 through Virtual Desktop
 
@@ -188,6 +188,15 @@ The app does not touch DCS's VR, frame limit or vertical sync options. Choosing 
 - **Off or hidden**: Focus movement, the eye-tracking settings, Pupil shift, Depth boost, Eye-focus blur, following your eyes in G vision, Read the refresh rate and the desktop Tobii pause.
 - **Refresh rate**: 72, 80, 90 or 120 Hz, the rates Virtual Desktop offers. Set the one you use in Virtual Desktop.
 - In the Virtual Desktop app, set the OpenXR runtime to **VDXR** and keep **Synchronous Spacewarp** off. If DCS runs at half the headset rate, check this first.
+
+### Pico 4
+
+The headset menu has no Pico of its own. There are two ways:
+
+- **Optimizations only** leaves your VR setup as it is and adds Engine Optimizations, CPU Boost and the other features for every headset.
+- **Meta Quest 3** adds the VR features. Users report Quad Views and frame generation working on a Pico 4 this way; we have no Pico here. With Virtual Desktop, set it up as for a [Quest 3](#quest-3-through-virtual-desktop). With PICO Connect, also choose PICO's own OpenXR file (`.json`) under **Setup → DCS and headset → Advanced → OpenXR runtime file**. Checks still asks for Virtual Desktop then; that line does not stop the launch.
+
+The focus area stays in the center. Set **Refresh rate** to the rate your headset runs at.
 
 ### Quest Pro through Virtual Desktop
 
@@ -231,18 +240,18 @@ Less work for your processor and graphics card in DCS, for every pilot, on a mon
 
 The gains of single parts don't add up: the slower of processor and graphics card sets your frame rate. To compare in your own flight, press **Alt+Shift+F11** with the same view, or run the test suite below.
 
-**The parts.** All are on by default unless noted.
+**The parts.** All are on by default unless noted. The graphics card times were measured on NVIDIA cards.
 
 - **Terrain**
   - **Leave out empty terrain items**: DCS sends the terrain to the graphics card in many small pieces. Those that are empty or out of view are left out. It works in flight too; you gain most where the scenery is dense. It compares itself with DCS's own drawing and turns itself off if anything differs. It needs Skip duplicate texture requests and Faster terrain and shader paths.
   - **Skip hidden water** (off by default): leaves out water that is out of view. Water can appear a few frames late as you turn towards it.
   - With DCS Control's own work getting lighter too, Leave out empty terrain items takes **0.2 to 0.6 ms per frame** off the processor where the scenery is dense: about 0.2 ms low and fast, about 0.6 ms in a heavy scene. Each time it starts, it first checks itself for some 15 seconds; until then it saves nothing and costs about 0.25 ms per frame.
-  - **Leave out tiny terrain triangles**: with Quad Views, terrain triangles too small to show in the periphery are left out while the graphics card is the slower one. About **0.2 ms per frame** less graphics card time. It uses 156 MB of video memory, so it turns itself on only where the card has room. Tested on NVIDIA cards only.
+  - **Leave out tiny terrain triangles**: with Quad Views, terrain triangles too small to show in the periphery are left out while the graphics card is the slower one. About **0.2 ms per frame** less graphics card time. It uses 156 MB of video memory, so it turns itself on only where the card has room. It needs Redundant state filter.
   - **Terrain prefetch fix**: leaves out repeated requests for terrain data.
-  - **Faster terrain and shader paths**: shortcuts for the graphics card with the same picture. It also works on the blurred copies for the cockpit reflections at the same time, about **0.2 ms per frame** less graphics card time (tested on NVIDIA cards only).
+  - **Faster terrain and shader paths**: shortcuts for the graphics card with the same picture. It also works on the blurred copies for the cockpit reflections at the same time, about **0.2 ms per frame** less graphics card time.
 - **Trees and objects**
   - **Faster distant trees** and **Packed distant trees**: up to about 0.8 ms less graphics card time per frame, most over wooded ground.
-  - **Cull hidden distant trees**: trees behind hills or other trees are left out while the graphics card is the slower one, with the same picture. About **0.2 to 0.3 ms per frame** less graphics card time with a lot of forest in view. On Caucasus, Nevada and Persian Gulf DCS draws them as usual. It needs Faster distant trees and Packed distant trees. Tested on NVIDIA cards only.
+  - **Cull hidden distant trees**: trees behind hills or other trees are left out while the graphics card is the slower one, with the same picture. About **0.2 to 0.3 ms per frame** less graphics card time with a lot of forest in view. On Caucasus, Nevada and Persian Gulf DCS draws them as usual. It needs Faster distant trees and Packed distant trees.
   - **Faster object culling**: about 0.4–1.1 ms less graphics card time per frame, most on a busy ramp.
   - **Skip unused effects**: leaves out water and heat-haze work that is not on screen.
 - **Several threads**
@@ -370,7 +379,7 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 
 ![Generated picture](screenshots/framegen-image-quality.png)
 
-- The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. **Off** restores the 0.7.7 behavior. Restart DCS after changing this setting.
+- The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. With **Off**, symbols can double in head turns. A change applies at the next DCS start.
 - **Sharp HUD** (off by default): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second.
 - **Smooth mouse cursor** (off): the cursor moves at the headset's rate. Where you click does not change.
 
@@ -430,7 +439,7 @@ Lighter DLSS in the periphery, for stereo **without** Quad Views. With Quad View
 
 Color correction in the headset. Off by default, about 0.05–0.1 ms per frame.
 
-- **Color mode**: **Fix** gives deeper blacks and both eyes the same brightness. **Enhanced** adds film-like color, warmer light at sunrise and sunset, and eyes that adapt to light and dark; it also allows Night vision and Light glare. **Off** is DCS's own picture.
+- **Color mode**: **Fix** gives deeper blacks and both eyes the same brightness. **Enhanced** adds film-like color, warmer light at sunrise and sunset, and eyes that adapt to light and dark; Night vision and Light glare come with it. **Off** is DCS's own picture.
 - Fix and Enhanced each have their own **Brightness**, **Night brightness**, **Saturation**, **Golden-hour warmth** and **Adaptation**.
 - **Panel color correction**: for oversaturated colors on Crystal Super panels. Use this correction or Pimax's, not both.
 - The **Color mode key** (none set; Alt+Shift+F9 is free) goes through Off, Fix and Enhanced.
@@ -439,7 +448,7 @@ Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. Th
 
 ### Night vision and glare
 
-Need **Enhanced**.
+Both work with **Enhanced** and are on there. Turn either off on this page.
 
 - **Night vision**: color fades in the dark, as it does for your eyes. Lights, instruments and the HUD keep theirs. About 0.08 ms per frame.
 - **Light glare**: a halo around bright lights, fires and afterburners. About 0.1 ms per frame.
@@ -506,7 +515,7 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | **Alt+Shift+F6** | 3D headphone audio |
 | **Ctrl+Alt+F11** | Starts or stops the test suite (fixed) |
 
-Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Insert, Home and End. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
+Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
 
 The **headset panel key** and the **frame generation key** can be a joystick or HOTAS button. Of two identical sticks, the first one works.
 
@@ -591,7 +600,7 @@ With DCS closed, **Launch DCS**:
 
 Good to know:
 
-- **Always start DCS with Launch DCS.** A Steam or desktop shortcut starts DCS without the VR features and CPU Boost. Home then names what was not active.
+- **Always start DCS with Launch DCS.** A Steam or desktop shortcut starts DCS without the VR features, CPU Boost and the flight helpers. Home then names what was not active.
 - **Flying on the monitor for a while?** **Launch in 2D** starts DCS on the monitor, with your own window size, frame limit and vertical sync. Your VR settings stay for the next Launch DCS.
 - **A dedicated server on the same PC** does not count as DCS running. If Launch DCS has to change files in DCS's `bin` folder, it asks you to close the server first.
 - **Steam edition: keep Steam running.**
@@ -621,6 +630,42 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 **Show the DCS launcher** (off by default) opens DCS's own launcher; press **Play** there. It works only when DCS Control was opened from the Start menu or from Explorer. Opened by another program, such as a script runner, Windows can stop DCS from starting; the app then turns the option off and says why.
 
 ## Troubleshooting and FAQ
+
+### Windows Security blocks the download or the update
+
+Windows Security (Microsoft Defender) can report a new setup as a threat: the preview is not code-signed, and Defender does not know the file yet. Leave your protection on.
+
+1. Get the setup only from the [Releases page](https://github.com/NIGos/dcs-control/releases). A link in a comment or on another site is not a release.
+2. Open **Windows Security → Virus & threat protection → Check for updates** and update its security intelligence. Then download the setup again.
+3. If it is still blocked, keep the version you have and [report it](#reporting-a-problem) with the name Windows Security gives the threat.
+
+When an update inside the app is blocked, DCS Control says so and stays open with the version you have. Updates downloaded by the app are checked against the release key before they run.
+
+### Why must I start DCS with Launch DCS?
+
+Launch DCS hands Quad Views, frame generation, DLSS 5 on the focus area, Pupil shift and Depth boost to the DCS it starts, and to no other. Started from Steam, a shortcut or another launcher, DCS runs without them, and without CPU Boost and the flight helpers.
+
+To see how the last flight was started:
+
+- **Home** says **DCS was started without Launch DCS** and names what was missing.
+- **Last flight → Set and ran** has a row **DCS start**: with or without Launch DCS.
+- In flight, **Alt+Shift+F12** shows the headset panel, with frame generation or **Headset panel** on. It is there only after Launch DCS.
+
+### Why do I get 45 FPS at 90 Hz?
+
+With frame generation at 2×, DCS renders every second frame and the other one is generated: 45 from DCS make 90 in the headset. At 3× it is 30. A counter that counts only DCS's own frames shows 45 or 30, and the headset panel shows both numbers. This is how frame generation works, not a lock.
+
+- For DCS's own 90 while it can hold them, use **Auto** with **Only when needed** (the default).
+- With frame generation off, a steady 45 points to motion smoothing: check Pimax Smart Smoothing, SteamVR motion smoothing or Virtual Desktop's Synchronous Spacewarp first.
+
+### Quad Views lowers my frame rate
+
+Quad Views saves graphics card work and adds processor work, because DCS then draws four views instead of two. It costs more than it saves when:
+
+- **the processor sets your frame rate**, as in busy missions. Turn on Engine Optimizations first;
+- **the focus area is large or very sharp.** **Coverage preview** says how many pixels DCS renders compared with normal stereo: the closer to 100%, the less you gain. Lower **Focus width**, **Focus height** or **Focus resolution**.
+
+To compare, turn frame generation off, fly the same mission from the same spot once with Quad Views on and once with it off, and start both with Launch DCS. If off is faster, leave it off.
 
 ### Black screen in the headset / DCS hangs at the start of VR
 

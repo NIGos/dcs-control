@@ -38,7 +38,7 @@ public static class OwnQuadTurbo
         if (!profile.Desktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && profile.FrameGen != FrameGeneration.Off
             && !string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && IsOn(profile.QuadViewsLayerDirectory, profile))
             return new("own-quad-turbo", CheckState.Warning, "Alternative Quad Views",
-                $"Turbo mode is on in your alternative Quad Views provider. {why}. To turn it off, {fix}. Or clear the Alternative Quad Views provider folder to use the bundled one.");
+                $"Turbo mode is on in your alternative Quad Views. {why}. To turn it off, {fix}. Or clear the Alternative Quad Views folder to use the bundled one.");
         return null;
     }
 

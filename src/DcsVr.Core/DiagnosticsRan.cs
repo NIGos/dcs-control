@@ -265,7 +265,7 @@ public static partial class Diagnostics
             Set = cpuWanted is null ? null : string.Join(", ", cpuWanted.Select(PageName)),
             Said = cpuParts.Count == 0 ? "No log since the install" : string.Join("; ", cpuParts.Select(c => PageName(c.Name) + ": " + c.State + (c.Reason is null ? "" : " (" + c.Reason + ")"))),
         });
-        static string PageName(string name) => name switch { "ground routes" => "Faster ground vehicle routes", "low-power pacer" => "Low-power frame pacing (AMD)", "sound culling" or "Reduce sound update frequency" => "Fewer sound updates", _ => name };
+        static string PageName(string name) => name switch { "ground routes" => "Faster ground vehicle routes", "low-power pacer" => "Low-power frame pacing", "sound culling" => "Fewer sound updates", _ => name };
 
         // Quad Views: the bundled layer's own log; another provider has no log here.
         var quadWanted = p is null ? noProfile : p.QuadViews switch
