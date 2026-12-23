@@ -110,8 +110,8 @@ Another headset, or none? Choose **Optimizations only**: DCS runs exactly as you
 
 ## Install
 
-1. Download `DcsControl-0.8.0-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. It installs DCS Control for your Windows user (no administrator rights) in the folder you choose, with Start menu and desktop shortcuts, then opens it. Windows SmartScreen says the publisher is unknown (the preview is not code-signed): choose More info, then Run anyway.
-2. Or take `DcsControl-0.8.0-preview-win-x64.zip` for a portable copy: unzip it anywhere and double-click `DcsControl.exe` (keep the `files` folder next to it).
+1. Download `DcsControl-0.8.1-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. It installs DCS Control for your Windows user (no administrator rights) in the folder you choose, with Start menu and desktop shortcuts, then opens it. Windows SmartScreen says the publisher is unknown (the preview is not code-signed): choose More info, then Run anyway.
+2. Or take `DcsControl-0.8.1-preview-win-x64.zip` for a portable copy: unzip it anywhere and double-click `DcsControl.exe` (keep the `files` folder next to it).
 
 From 0.6.3 or later, open **Help → Updates and notices** to install this release. The app checks the release signature before running the setup. Uninstall it from Settings → Apps; press **Back to stock DCS** first. Details: [Install](docs/USER_GUIDE.md#install).
 

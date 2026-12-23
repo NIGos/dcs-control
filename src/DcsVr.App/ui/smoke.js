@@ -439,6 +439,12 @@ window.runWebSmoke = async function(userGuide) {
     $('searchInput').value = 'paper white'; $('searchInput').dispatchEvent(new Event('input')); check('Search filters settings',$('searchResults').querySelectorAll('button').length === 1); $('searchResults').querySelector('button').click(); check('Search opens a folded DLSS 5 setting',page === 'dlss5' && $('more-dlss5').open);
     $('more-dlss5').open = false;
     check('Motion follows Windows only: no Reduce motion toggle, a prefers-reduced-motion rule instead',!$('reducedMotion') && !document.querySelector('.motion') && [...document.styleSheets].some(sheet => [...sheet.cssRules].some(r => r.media?.mediaText?.includes('prefers-reduced-motion'))));
+    { const snow = window.dcsSnow, on = () => Boolean(document.getElementById('snow'));
+      const quiet = !on(), days = [[2026,11,1,true],[2027,0,6,true],[2027,0,7,false],[2026,10,30,false]].every(([y,m,d,want]) => snow.inSeason(new Date(y,m,d,12)) === want);
+      snow.preview(true,2); const falls = on() && snow.flakes > 0 && !$('snowRow').hidden && getComputedStyle($('snow')).pointerEvents === 'none';
+      const was = ui.state.dcsRunning; ui.state.dcsRunning = true; await new Promise(r => setTimeout(r,120)); const stops = !on(); ui.state.dcsRunning = was;
+      $('snowOn').click(); snow.preview(true); const off = !on(); $('snowOn').click(); const again = on(); snow.preview(false);
+      check('Holiday snow: 1 December to 6 January only, never in checks and pictures unasked, clicks go through it, it stops while DCS runs and with its switch',quiet && days && falls && stops && off && again && !on()); }
     let preferencesRefused = false; try { await ui.request('preferences',{reducedMotion:true}); } catch(e) { preferencesRefused = /Unknown interface command/.test(e.message); } check('The motion preference command is gone',preferencesRefused);
     select('Pimax',{quad:true,dlss:true,framegen:true,boost:true});
     check('Smoke runs at the 1320 x 920 verification size',innerWidth === 1320 && innerHeight === 920);

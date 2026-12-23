@@ -1,3 +1,16 @@
+# 0.8.1 preview
+
+A small holiday update. Flying is the same as in 0.8.0.
+
+## New
+
+- **Holiday snow** falls over the app until 6 January and settles on a few buttons. It stops while DCS runs, and you can
+  turn it off under Help, Updates and notices.
+- **Video tour:** the 10-minute tour of the whole app is on the Help page.
+- **Support** has its heart back.
+
+Happy holidays, and thank you for all your reports this year.
+
 # 0.8.0 preview
 
 Better performance in heavy scenes, smoother frame generation and a redesigned interface.

@@ -1,15 +1,15 @@
 {
-  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: the empty values below (YouTube, the video) are filled when the pages exist; until then the app hides those links and the video card. In tips, {engineToggleKey} and {diagnosticOverlayKey} become the profile's keys.",
+  "about": "Links of the Home side column and the Support menu. Change them with a release. A value that is not an https address on patreon.com, ko-fi.com, youtube.com, youtu.be or github.com is not shown: an empty value hides its link, and the video card without an address. In tips, {engineToggleKey} and {diagnosticOverlayKey} become the profile's keys.",
   "patreon": "https://www.patreon.com/NIG0sModding",
   "kofi": "https://ko-fi.com/nigos",
-  "youtube": "",
+  "youtube": "https://www.youtube.com/@NIG0s.x",
   "github": "https://github.com/NIGos/dcs-control",
   "manual": "https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md",
   "releases": "https://github.com/NIGos/dcs-control/releases",
   "video": {
-    "title": "From install to first flight",
-    "length": "",
-    "url": "",
+    "title": "The full tour: every feature in 10 minutes",
+    "length": "10:22",
+    "url": "https://youtu.be/-GRmRwiYnNg",
     "thumbnail": "video-thumb.svg"
   },
   "tips": [

@@ -9824,12 +9824,8 @@ Test("Home's links come only from ui/links.json: https on the allowed sites, pla
     Require(shipped.Urls["kofi"] is not null && shipped.Urls["github"] is not null && shipped.Urls["manual"] is not null && shipped.Urls["releases"] is not null && shipped.Tips.Count >= 3, "links.json sets Ko-fi, GitHub, the manual and the release notes, with tips");
     using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(ui, "links.json"))))
         if (doc.RootElement.GetProperty("video").GetProperty("thumbnail").GetString() is { } thumb) Require(File.Exists(Path.Combine(ui, thumb)), "the video thumbnail ships with the interface: " + thumb);
-    // YouTube and the video stay empty until those pages exist (pilot, 2026-12-08): empty in the file, so the app hides
-    // them (the web smoke checks the page with the same set of keys). Patreon is set since 2026-12-12 (its page is up).
-    using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(ui, "links.json"))))
-        Require(doc.RootElement.GetProperty("youtube").GetString() == ""
-            && doc.RootElement.GetProperty("video").GetProperty("url").GetString() == "" && doc.RootElement.GetProperty("video").GetProperty("length").GetString() == "", "links.json: YouTube and the video's url and length are left empty");
-    Require(shipped.Urls["patreon"] == "https://www.patreon.com/NIG0sModding" && shipped.Urls["youtube"] is null && shipped.Video is null, "Patreon is set; the empty links are not sent to the page");
+    // Patreon is set since 2026-12-12, YouTube and the video tour since 0.8.1.
+    Require(shipped.Urls["patreon"] == "https://www.patreon.com/NIG0sModding" && shipped.Urls["youtube"] == "https://www.youtube.com/@NIG0s.x" && shipped.Video is { Length: "10:22" } && SupportLinks.Url(shipped, "video") == "https://youtu.be/-GRmRwiYnNg", "Patreon, YouTube and the video tour are set");
     var unset = SupportLinks.Keys.Where(k => SupportLinks.Url(shipped, k) is null).ToArray();
     if (unset.Length > 0) Console.WriteLine("    links.json: not set yet (hidden in the app): " + string.Join(", ", unset));
 });
