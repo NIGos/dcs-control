@@ -345,6 +345,11 @@ public static partial class Diagnostics
                 foreach (var left in OlderOfxrLogs(managedProfile, ofxrKept))
                     entries.Add(new(EntryName("dcs-control/applied-profile/" + Path.GetRelativePath(managedProfile, left).Replace('\\', '/'), redactor) + " (left out: only the newest 2 OFXR flight logs go in)", redactor(left), 0, true));
 
+            // The applied profile with every setting: profile.json leaves out what is at its default, and which value that
+            // was depends on the version (the helmet symbols in GitHub #79).
+            if (sources.ManagedProfile is { } applied && Path.Combine(applied, "profile.json") is var saved && File.Exists(saved))
+                try { Text("dcs-control/applied-settings.json", saved, JsonData.ProfileNode(JsonData.Deserialize<VrProfile>(File.ReadAllText(saved))).ToJsonString(JsonData.Options)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException or NotSupportedException) { }
             // 3D headphone audio: the HRTF sets in the library (names and facts; never a SOFA file or where it was) and the
             // module's audio lines of the last DCS start. The deployed .dcshrtf files are binary and stay out. Not written when
             // 3D audio never ran (the module logs no audio line while it is off) and the pilot has no set of their own.

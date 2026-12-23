@@ -92,6 +92,8 @@ DcsVr.Tests.CoreStateTests.Register(Test, Require, root, workspace);
 DcsVr.Tests.StateAuditTests.Register(Test, Require, root, workspace);
 // The 0.7.7 release-note lines that had only a code change behind them (Notes077Tests.cs).
 DcsVr.Tests.Notes077Tests.Register(Test, TestAlone, Require, Skip, root, workspace);
+// Update to 0.8, going back and records of system changes (Update080Tests.cs).
+DcsVr.Tests.Update080Tests.Register(Test, Require, Skip, root, workspace);
 // A DCS started without Launch DCS is said in the app (GitHub #78, LaunchNoticeTests.cs).
 DcsVr.Tests.LaunchNoticeTests.Register(Test, Require, root);
 // The diagnostic summary's frame generation part, from the whole OFXR log of the last session (OfxrSessionTests.cs).
@@ -844,7 +846,9 @@ Test("Setup: deleting the settings needs Back to stock first; DCS's updater and 
         && setup.Contains("DcsBusy(L\"run the setup again\", false)") && setup.Contains("DcsBusy(L\"uninstall again\", restoreDcs)") && setup.Contains("DcsBusy(L\"continue\", restoring)"), "only an uninstall that restores DCS waits for them");
     var busy = setup[setup.IndexOf("std::wstring DcsBusy(", StringComparison.Ordinal)..];
     busy = busy[..busy.IndexOf("\n}\n", StringComparison.Ordinal)];
-    Require(busy.IndexOf("Running(L\"DCS.exe\")", StringComparison.Ordinal) < busy.IndexOf("if (!binHelpers)", StringComparison.Ordinal) && busy.IndexOf("if (!binHelpers)", StringComparison.Ordinal) < busy.IndexOf("DCS_updater.exe", StringComparison.Ordinal), "DCS.exe itself always blocks");
+    Require(busy.IndexOf("Running(L\"DCS.exe\", DedicatedServer)", StringComparison.Ordinal) is > 0 and var game && game < busy.IndexOf("if (!binHelpers)", StringComparison.Ordinal) && busy.IndexOf("if (!binHelpers)", StringComparison.Ordinal) < busy.IndexOf("DCS_updater.exe", StringComparison.Ordinal), "DCS.exe itself always blocks");
+    // GitHub #62: a DCS.exe started as a dedicated server is such a server.
+    Require(busy.IndexOf("if (!binHelpers)", StringComparison.Ordinal) < busy.IndexOf("Running(L\"DCS.exe\"))", StringComparison.Ordinal), "a dedicated server only when DCS is restored");
 });
 Test("Release scripts: a local-only package is refused with -Sign and never signed; the OFXR patch set is hashed in one place", () =>
 {

@@ -1039,9 +1039,19 @@ public sealed class BoostRuntime
     private void PauseTobii()
     {
         if (!FreeVram.IsElevated()) { _tobiiStatus = "not paused: needs administrator rights"; _errors.Add("Desktop Tobii: " + _tobiiStatus + " (the UAC prompt was declined?)."); Log("Desktop Tobii: " + _tobiiStatus); return; }
-        var (stopped, errors) = TobiiDesktop.Pause();
+        // The record is written before each stop (it can take 20 s): a helper ended meanwhile leaves the names to start again.
+        // What an earlier helper left stopped and could not be started above stays in it.
+        IReadOnlyList<string> earlier = [];
+        try { if (File.Exists(TobiiMarker)) earlier = JsonData.Deserialize<string[]>(ReadRecord(TobiiMarker)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException) { }
+        void Record(IReadOnlyList<string> names)
+        {
+            try { if (names.Count > 0) AtomicFile.WriteText(TobiiMarker, JsonData.Serialize(names)); else File.Delete(TobiiMarker); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log("Could not record the paused Tobii services: " + e.Message); }
+        }
+        var (stopped, errors) = TobiiDesktop.Pause(earlier, Record);
         _tobiiPaused = stopped;
-        try { if (stopped.Count > 0) AtomicFile.WriteText(TobiiMarker, JsonData.Serialize(stopped)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        Record(stopped);
         _errors.AddRange(errors.Select(e => "Desktop Tobii: " + e));
         _tobiiStatus = stopped.Count > 0 ? "paused " + string.Join(", ", stopped) : TobiiDesktop.InstalledServices().Count == 0 ? "no desktop Tobii eye tracker installed" : "nothing running to pause";
         Log("Desktop Tobii: " + _tobiiStatus + (errors.Count > 0 ? "; " + string.Join("; ", errors) : ""));
