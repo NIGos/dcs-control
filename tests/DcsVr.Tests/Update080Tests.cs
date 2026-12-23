@@ -166,5 +166,23 @@ static class Update080Tests
             require(Refused("[pscustomobject]@{ CommandLine = $null }", "-Action Install") && Refused("throw 'no WMI'", "-Action Install"), "not readable: counts as DCS");
             require(Refused(Line(" --server"), "-Action Uninstall -RestoreDcs"), "Back to stock DCS writes into bin");
         });
+
+        test("Diagnostic package: the applied profile with every setting, also those left at their default", () =>
+        {
+            // profile.json leaves out what is at its default (the helmet symbols of #79), and the default is the version's.
+            var folder = Fresh("diag-settings"); var managed = Directory.CreateDirectory(Path.Combine(folder, "profiles", "p1")).FullName;
+            var zip = Path.Combine(folder, "package.zip");
+            File.WriteAllText(Path.Combine(managed, "profile.json"), JsonData.Serialize(new VrProfile { FrameGen = FrameGeneration.Nvidia, FreeVramApps = [Environment.UserName + ".exe"] }));
+            void Package() => Diagnostics.CreatePackage(new(null, managed, null, null, RuntimeKind.Pimax, Path.Combine(folder, "local"), Path.Combine(folder, "roaming")), "{}", zip);
+            string? Read(string name) { using var archive = System.IO.Compression.ZipFile.OpenRead(zip); if (archive.GetEntry(name) is not { } entry) return null; using var reader = new StreamReader(entry.Open()); return reader.ReadToEnd(); }
+            Package();
+            var profile = Read("dcs-control/applied-profile/profile.json")!; require(!profile.Contains("frameGenHelmetSymbols"), "profile.json as it is");
+            var all = Read("dcs-control/applied-settings.json"); require(all is not null, "no applied-settings.json");
+            require(all!.Contains("\"frameGenHelmetSymbols\": \"Best\"") && all.Contains("\"engineTreeCull\": true") && all.Contains("\"frameGen\": \"Nvidia\""), all);
+            require(!all.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase), "redacted like the rest");
+            // One that cannot be read never stops the package.
+            File.WriteAllText(Path.Combine(managed, "profile.json"), "{ broken"); Package();
+            require(Read("dcs-control/applied-settings.json") is null && Read("dcs-control/applied-profile/profile.json") is not null, "a broken profile goes in as it is");
+        });
     }
 }
