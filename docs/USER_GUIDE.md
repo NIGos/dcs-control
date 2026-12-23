@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.8.0-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots, made for 0.7.7: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.7.7-preview/DcsControl-0.7.7-User-Manual.pdf)**.
+**Version 0.8.0-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.0-preview/DcsControl-0.8.0-User-Manual.pdf)**.
 
 > **Early beta.** Every file DCS Control changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. The gains in this guide are a guide only: they depend on your PC, the mission and the view. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
