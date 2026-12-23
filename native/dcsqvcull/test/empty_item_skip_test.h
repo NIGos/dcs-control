@@ -1560,12 +1560,13 @@ void LvBuild() {
   Build();
   g_lever = true, g_leverRt = true, g_checkRounds = kRounds;
   g_paceMs = 1e9;  // frames are counted here, whatever the clock says (late::Pace tests the pace)
+  g_leverLogSec = 1000000;  // no line of the log by the clock: it begins the counts anew, and on a loaded PC it fell between two reads of them
   g_typeLearn.assign(eilist::kMaxPlaces / eilist::List::kStep, 0);
   delete g_list.exchange(nullptr);  // the lever begins without a list
   g_phase = kLvWait, g_started = false, g_acc = Acc{};
 }
 void LvEnd() {
-  g_paceMs = kPaceMs;
+  g_paceMs = kPaceMs, g_leverLogSec = 10;
   g_lever = false, g_leverRt = false, g_learn = false, g_dropReq = false, g_leverMission = false;
   FreeRetired();
 }
@@ -1606,6 +1607,7 @@ void Lever() {
     }
     LvFrame();
     const Split s = g_split;
+    if (wrong || s.frames[0] != 60 || s.frames[1] != 60) printf("   wrong %llu left %llu/%llu frames %llu/%llu counted %llu/%llu\n", eiskip::U(wrong), eiskip::U(left[0]), eiskip::U(left[1]), eiskip::U(s.frames[1]), eiskip::U(s.frames[0]), eiskip::U(s.left[1]), eiskip::U(s.left[0]));
     Check(!wrong && left[0] == 64 * run && !left[1] && s.frames[0] == 60 && s.frames[1] == 60 && s.left[1] == 60 * (run - 1) && !s.left[0] && s.loop[0] && s.loop[1] && g_site[0].need.v == 1 && !g_dead.load(),
           "empty items lever: split: 32 frames with the items left out, 32 with DCS's whole calls, each counted for its own (one a frame is made late, not left out); the chains before a call are counted in both");
     g_splitKey = false;
