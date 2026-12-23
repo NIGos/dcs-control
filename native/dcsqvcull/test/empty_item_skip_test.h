@@ -213,7 +213,9 @@ void Checked() {                    // ... and all of them were, a new list's to
   }
   for (int i = 0; i < 4; ++i) g_site[i].frame = perfgov::g_frames.load() - 1000000;
 }
+bool g_clockStands = true;  // NextFrame
 void Build() {
+  g_clockStands = true;
   tholdtest::Build();
   thold::g_on = false;
   thold::g_f = thold::Frame{};
@@ -306,7 +308,12 @@ void Present() {
   }
   rig::g.ctx->End(q), rig::g.ctx->Flush();
 }
-void NextFrame() { Present(), perfgov::g_frames.fetch_add(1); }
+// The tests count frames: a check in them has no time limit (15 s for the control, 45 s in all), or a loaded PC gives a list up that needs 16 tries (night of
+// 2026-12-23, shard 3). A test of the limits lets the clock run and sets it back itself; Build stops it again.
+void NextFrame() {
+  Present(), perfgov::g_frames.fetch_add(1);
+  if (g_clockStands && g_started) g_checkT0 = __rdtsc();
+}
 void Terr() { tslots::TerrHook(g_self, 20, nullptr, 0); }
 // One frame in a block with items left out. Returns how many were.
 uint64_t OnFrame1() {
@@ -1323,6 +1330,7 @@ void Twice() {
     Build();
     g_phase = kCheck;
     for (int i = 0; i < 60; ++i) NextFrame(), Chain(), Terr();
+    g_clockStands = false;
     g_checkRound = second ? 2 : -1, g_checkT0 = __rdtsc() - static_cast<uint64_t>(16 * g_tscUs * 1e6);
     NextFrame(), Chain(), Terr();
     const bool early = g_dead.load();
@@ -2187,6 +2195,7 @@ void OutOfTime() {
     run(control ? 5 : 60);
     const bool at = control == (g_checkRound < 0);
     g_next = NewList(71);
+    g_clockStands = false;
     g_checkT0 = __rdtsc() - static_cast<uint64_t>((control ? 16 : 46) * g_tscUs * 1e6);
     g_calls.clear(), NextFrame(), Chain(), Terr();
     const uint64_t left = LvFrame() + LvFrame();
