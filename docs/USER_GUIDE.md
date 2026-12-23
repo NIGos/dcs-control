@@ -194,7 +194,7 @@ The app does not touch DCS's VR, frame limit or vertical sync options. Choosing 
 The headset menu has no Pico of its own. There are two ways:
 
 - **Optimizations only** leaves your VR setup as it is and adds Engine Optimizations, CPU Boost and the other features for every headset.
-- **Meta Quest 3** adds the VR features. Users report Quad Views and frame generation working on a Pico 4 this way; we have no Pico here. With Virtual Desktop, set it up as for a [Quest 3](#quest-3-through-virtual-desktop). With PICO Connect, also choose PICO's own OpenXR file (`.json`) under **Setup → DCS and headset → Advanced → OpenXR runtime file**. Checks still asks for Virtual Desktop then; that line does not stop the launch.
+- **Meta Quest 3** adds the VR features. We have no Pico here, so feedback is welcome. With Virtual Desktop, set it up as for a [Quest 3](#quest-3-through-virtual-desktop). With PICO Connect, also choose PICO's own OpenXR file (`.json`) under **Setup → DCS and headset → Advanced → OpenXR runtime file**. Checks still asks for Virtual Desktop then; that line does not stop the launch.
 
 The focus area stays in the center. Set **Refresh rate** to the rate your headset runs at.
 
