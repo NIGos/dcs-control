@@ -56,4 +56,23 @@ endforeach()
 if(long_frames LESS 2 OR asleep LESS 2 OR totals LESS 240)
     message(FATAL_ERROR "Long frames ${long_frames} of 2, samples asleep ${asleep}, frames counted ${totals} of 242 or more:\n${notes}")
 endif()
+# DCS Control (0285): the watcher ends with the session, and with an instance
+# destroyed while its session lives: the layer leaves the process both times.
+set(ENV{XRFG_TEST_RELEASE_OFFSET_SHAPE} "12000:60")
+set(ENV{XRFG_TEST_LAYER_UNLOADS} "1")
+foreach(ends IN ITEMS session instance)
+    if(ends STREQUAL "instance")
+        set(ENV{XRFG_TEST_INSTANCE_ENDS_SESSION} "1")
+    endif()
+    execute_process(
+        COMMAND "${CALL_CHAIN}" "${WORK_DIR}/${layer_name}" "${WORK_DIR}/fake-runtime-${ends}.log"
+            dcs-release-offset
+        RESULT_VARIABLE call_chain_result
+        OUTPUT_VARIABLE call_chain_output
+        ERROR_VARIABLE call_chain_error)
+    if(NOT call_chain_result EQUAL 0)
+        message(FATAL_ERROR
+            "Ended by its ${ends} (${call_chain_result}):\n${call_chain_output}\n${call_chain_error}")
+    endif()
+endforeach()
 message(STATUS "OFXR stall note: ${long_frames} long frames, ${asleep} samples asleep, ${totals} frames")

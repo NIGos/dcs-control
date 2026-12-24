@@ -7639,9 +7639,18 @@ int call_chain_main(int argc, char** argv) {
             XR_SUCCEEDED(end_session(session)) &&
             (deep_hold_swapchain_destroyed ||
              XR_SUCCEEDED(destroy_swapchain(swapchain))) &&
-            XR_SUCCEEDED(destroy_session(session)) &&
+            // DCS Control (0285): XRFG_TEST_INSTANCE_ENDS_SESSION=1: the instance
+            // is destroyed with its session, as OpenXR allows.
+            (GetEnvironmentVariableA("XRFG_TEST_INSTANCE_ENDS_SESSION", nullptr, 0) != 0 ||
+             XR_SUCCEEDED(destroy_session(session))) &&
             XR_SUCCEEDED(destroy_instance(instance));
         FreeLibrary(module);
+        // 0285: no thread of the layer's keeps it in the process.
+        if (GetEnvironmentVariableA("XRFG_TEST_LAYER_UNLOADS", nullptr, 0) != 0 &&
+            GetModuleHandleA(argv[1]) != nullptr) {
+            std::cerr << "the layer is still loaded after its last instance\n";
+            return EXIT_FAILURE;
+        }
 
         std::size_t synthetic_after = 0;
         std::size_t current_after = 0;

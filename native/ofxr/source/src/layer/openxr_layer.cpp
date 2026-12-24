@@ -8395,6 +8395,9 @@ XrResult layer_destroy_instance_impl(XrInstance instance) {
         stop_continuous_presenter(session_state);
         session_state->fps_overlay.reset();
     }
+    // DCS Control (0285): a session not destroyed before its instance ends
+    // here; the watcher would keep the layer loaded and awake for good.
+    xrfg::stall_note::stop();
     for (const auto& swapchain_state : find_swapchains(dispatch)) {
         std::scoped_lock call_lock(swapchain_state->call_mutex);
         drain_swapchain_gpu(swapchain_state);
