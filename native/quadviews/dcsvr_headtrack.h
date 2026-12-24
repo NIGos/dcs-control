@@ -19,6 +19,8 @@ struct HeadSettings {
 
 // DCS can center the view on a different thread from xrLocateViews.
 inline std::atomic<bool> headRecenter{};
+// Head angle is on. The engine module's Lua hook reads DCS's input only while this is true.
+inline std::atomic<bool> headFocusOn{};
 
 struct HeadFocus {
     struct Angles { float yaw{}, pitch{}; };
@@ -26,11 +28,27 @@ struct HeadFocus {
     float yawReference{};
     const void* space{};
     std::int64_t time{};
+    bool wasOff{};
+
+    // DCS keeps its own centering for as long as it runs, so the forward direction outlives the session.
+    void NewSession() {
+        shift = {};
+        space = nullptr;
+        time = 0;
+        headRecenter.store(false, std::memory_order_relaxed);
+    }
 
     template <class View>
     Angles Update(const View* views, const void* base, std::int64_t displayTime, const HeadSettings& settings) {
+        headFocusOn.store(settings.enabled, std::memory_order_relaxed);
+        if (!settings.enabled) {
+            wasOff = true;
+            return shift = {};
+        }
+        // Switched on in flight: DCS may have been centered while nobody looked, so the head's direction now is forward.
+        if (wasOff) headRecenter.store(true, std::memory_order_relaxed);
+        wasOff = false;
         if (space == base && displayTime <= time) return shift;
-        if (!settings.enabled && !headRecenter.load(std::memory_order_relaxed)) return shift;
         // Use one forward direction for both eyes, including on canted displays.
         float x = 0.f, y = 0.f, z = 0.f;
         for (int eye = 0; eye < 2; ++eye) {

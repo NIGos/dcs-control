@@ -220,27 +220,55 @@ if ok then
         end
       end
     end
-    -- Fixed focus can be switched on in flight. Track the local DCS command even while it is off.
+    -- Head angle (a fixed focus that moves with the head): both DCS commands that center the VR view also center the
+    -- focus. DCS's input is read only while the layer says head angle is on (asked every 0.2 s, so it can be switched
+    -- on in flight). A failure ends this part only, with one log line; the other callbacks go on.
     local recenter = os.getenv('DCSVR_HEAD_FOCUS') == '1' and native('DcsQvCull_Recenter')
-    if recenter then
+    local recenterWanted = recenter and native('DcsQvCull_RecenterWanted')
+    if recenterWanted then
       local start, frame = cb.onSimulationStart, cb.onSimulationFrame
-      local input, center, held
+      local input, centers, held, wanted, wantedAt, failed = nil, nil, false, false, -1, false
+      local function fail(why)
+        input, failed = nil, true
+        log.write('DcsQvCull', log.WARNING, 'Head angle does not follow DCS view centering: ' .. tostring(why))
+      end
+      local function find()
+        local module = require('Input')
+        local actions = module.getEnvTable().Actions
+        local set, any = {}, false
+        for _, name in ipairs({'iCommandViewCenter', 'iHeadTrackerPosReset'}) do
+          if actions[name] ~= nil then set[actions[name]], any = true, true end
+        end
+        if not any then error('DCS has no such command', 0) end
+        if type(module.getInputActions) ~= 'function' then error('no input list', 0) end
+        input, centers = module, set
+      end
+      local function poll()
+        local now = clock()
+        if wantedAt < 0 or now < wantedAt or now - wantedAt >= 0.2 then
+          wantedAt, wanted = now, recenterWanted() == true
+        end
+        if not wanted then held = false return end
+        -- The command repeats while held. Leave the queue for DCS to process.
+        local down = false
+        for _, event in ipairs(input.getInputActions()) do
+          if event.action ~= nil and centers[event.action] then down = true break end
+        end
+        if down and not held then recenter() end
+        held = down
+      end
       cb.onSimulationStart = function()
         if start then start() end
-        input = require('Input')
-        center = input.getEnvTable().Actions.iCommandViewCenter
-        held = false
+        held, wantedAt = false, -1
+        if input or failed then return end
+        local okI, err = pcall(find)
+        if not okI then fail(err) end
       end
       cb.onSimulationFrame = function()
         if frame then frame() end
         if not input then return end
-        -- The command repeats while held. Leave the queue for DCS to process.
-        local down = false
-        for _, event in ipairs(input.getInputActions()) do
-          if event.action == center then down = true break end
-        end
-        if down and not held then recenter() end
-        held = down
+        local okP, err = pcall(poll)
+        if not okP then fail(err) end
       end
     end
     if aglTick then

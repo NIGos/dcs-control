@@ -1,0 +1,28 @@
+Head angle, on 0047: the centered direction outlives the session (DCS keeps its own for as long as it runs), and an
+export says whether head angle is on, so the engine module's Lua hook reads DCS's input only then.
+Tests: tests/quadviews-gaze (dcsvr_headtrack.h), the Lua hook's in native/dcsqvcull/test/r63_lua_hook_test.h.
+diff --git a/openxr-api-layer/layer.cpp b/openxr-api-layer/layer.cpp
+--- a/openxr-api-layer/layer.cpp
++++ b/openxr-api-layer/layer.cpp
+@@ -852,8 +852,7 @@ namespace openxr_api_layer {
+ 
+             if (XR_SUCCEEDED(result)) {
+                 if (isSessionHandled(session)) {
+-                    m_dcsvrHeadFocus = {};
+-                    dcsvr::headRecenter = false;
++                    m_dcsvrHeadFocus.NewSession();
+                     for (uint32_t i = 0; i < std::size(m_compositionTimer); i++) {
+                         m_compositionTimer[i].reset();
+                     }
+@@ -6016,6 +6015,11 @@ extern "C" __declspec(dllexport) void DcsVr_QuadViewsRecenter() noexcept {
+     dcsvr::headRecenter.store(true, std::memory_order_relaxed);
+ }
+ 
++// Whether head angle is on: the engine module's Lua hook asks before it reads DCS's input.
++extern "C" __declspec(dllexport) int DcsVr_QuadViewsHeadFocusOn() noexcept {
++    return dcsvr::headFocusOn.load(std::memory_order_relaxed) ? 1 : 0;
++}
++
+ // noexcept, with nothing thrown across the C boundary (the history's mutex can throw): 0, no sample, instead.
+ extern "C" __declspec(dllexport) uint32_t DcsVr_QuadViewsGaze(int64_t displayTime, float left[3], float right[3]) noexcept {
+     try {

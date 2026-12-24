@@ -82,6 +82,78 @@ bool RunHook(const Lua& f, const std::wstring& exe, const std::wstring& root, st
   return copied && ok;
 }
 
+// Head angle: DCS's two centering commands reach Quad Views, only while head angle is on, and a failure there never
+// stops the callbacks chained with it (here the CPU optimizations' tick and the height above the ground).
+const char* const kRecenterPrelude = R"LUA(
+now, wantedNow, recenters, agls, starts, reads, LOG, events = 0, true, 0, 0, 0, 0, {}, {}
+os.clock = function() return now end
+os.getenv = function(n) return n == 'DCSVR_HEAD_FOCUS' and '1' or nil end
+lfs = {writedir = function() return 'X:\\none\\' end, attributes = function() return nil end}
+log = {INFO = 1, ERROR = 2, WARNING = 3, write = function(s, l, m) LOG[#LOG + 1] = m end}
+local fns = {
+  luaopen_DcsQvCull = function() return true end,
+  DcsQvCull_Recenter = function() recenters = recenters + 1 end,
+  DcsQvCull_RecenterWanted = function() return wantedNow end,
+  DcsQvCull_AglWanted = function() return true end,
+  DcsQvCull_Agl = function() agls = agls + 1 end,
+  DcsQvCull_AudioWanted = function() starts = starts + 1 return false end,
+  DcsQvCull_AudioAircraft = function() end, DcsQvCull_AudioState = function() end}
+package.loadlib = function(p, n) return fns[n] end
+Export = {LoGetAltitudeAboveGroundLevel = function() return 100 end}
+actions = {iCommandViewCenter = 36, iHeadTrackerPosReset = 216}
+Input = {getEnvTable = function() return {Actions = actions} end,
+         getInputActions = function() reads = reads + 1 return events end}
+package.loaded.Input = Input
+DCS = {setUserCallbacks = function(c) CB = c end}
+function frames(n, action)
+  events = action and {{action = 5}, {action = action}} or {}
+  for i = 1, n do now = now + 0.25 CB.onSimulationFrame() end
+end
+function headLog() local n = 0 for _, m in ipairs(LOG) do if m:find('Head angle', 1, true) then n = n + 1 end end return n end
+)LUA";
+struct RecenterCase { const char* name; const char* before; const char* after; };
+const RecenterCase kRecenterCases[] = {
+    {"both centering commands, once per press",
+     "", "CB.onSimulationStart() frames(3, 36) frames(1) frames(3, 216) frames(2, 7) frames(1) "
+     "return recenters == 2 and agls == 10 and headLog() == 0"},
+    {"DCS's input is not read while head angle is off, and is again once it is on",
+     "wantedNow = false", "CB.onSimulationStart() frames(4, 36) local none = reads == 0 and recenters == 0 wantedNow = true "
+     "frames(1) frames(1, 216) return none and reads == 2 and recenters == 1"},
+    {"one command missing: the other still works",
+     "actions.iCommandViewCenter = nil", "CB.onSimulationStart() frames(1, 36) frames(1) frames(1, 216) "
+     "return recenters == 1 and headLog() == 0"},
+    {"no command in DCS: one log line, nothing read",
+     "actions = {}", "CB.onSimulationStart() frames(3, 36) CB.onSimulationStart() frames(2) "
+     "return reads == 0 and recenters == 0 and headLog() == 1 and agls == 5"},
+    {"no Input module: one log line, the other callbacks go on",
+     "package.loaded.Input = nil package.preload.Input = function() error('gone') end",
+     "CB.onSimulationStart() frames(5) return headLog() == 1 and agls == 5 and starts > 0"},
+    {"a failing input read ends only this part, with one log line",
+     "", "CB.onSimulationStart() frames(1, 36) Input.getInputActions = function() reads = reads + 1 error('broken') end reads = 0 "
+     "frames(5) return recenters == 1 and reads == 1 and headLog() == 1 and agls == 6"},
+    {"an input read that returns nothing ends only this part",
+     "Input.getInputActions = function() end", "CB.onSimulationStart() frames(5) return headLog() == 1 and agls == 5"},
+};
+void RunRecenter(const Lua& f, const std::wstring& exe) {
+  const std::string hook = Narrow(exe) + "..\\lua\\DcsQvCull.lua";
+  for (const RecenterCase& c : kRecenterCases) {
+    State L = f.newState();
+    f.openLibs(L);
+    std::string got = "the hook did not run";
+    const auto run = [&](const std::string& code) {
+      return f.loadString(L, code.c_str()) == 0 && f.pcall(L, 0, 1, 0) == 0;
+    };
+    bool ok = run(std::string(kRecenterPrelude) + c.before) && f.loadFile(L, hook.c_str()) == 0 && f.pcall(L, 0, 0, 0) == 0;
+    ok = ok && run(std::string("local ok = (function() ") + c.after +
+                   " end)() return (ok and 'ok' or 'no') .. ' recenters ' .. recenters .. ' reads ' .. reads .. ' agl ' .. "
+                   "agls .. ' log ' .. tostring(LOG[#LOG])");
+    if (const char* s = f.toLString(L, -1, nullptr)) got = s;
+    Check(ok && got.rfind("ok", 0) == 0, (std::string("Lua hook, view centering: ") + c.name).c_str());
+    if (!ok || got.rfind("ok", 0) != 0) printf("     (%s)\n", got.c_str());
+    f.closeState(L);
+  }
+}
+
 void Run() {
   HMODULE lua = dcsinstall::Found() ? LoadLibraryW((dcsinstall::Bin() + L"lua.dll").c_str()) : nullptr;
   if (!lua) {
@@ -97,6 +169,7 @@ void Run() {
         reinterpret_cast<SetTopFn>(GetProcAddress(lua, "lua_settop")),
         reinterpret_cast<CloseFn>(GetProcAddress(lua, "lua_close"))};
   const std::wstring exe = ExeDir();
+  if (f.newState && f.openLibs && f.loadString && f.loadFile && f.pcall && f.toLString && f.closeState) RunRecenter(f, exe);
   wchar_t tmp[MAX_PATH] = {};
   GetTempPathW(MAX_PATH, tmp);
   if (!f.newState || !f.openLibs || !f.loadString || !f.loadFile || !f.pcall || !f.toLString || !f.setTop ||

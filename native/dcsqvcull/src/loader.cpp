@@ -493,6 +493,25 @@ extern "C" __declspec(dllexport) int DcsQvCull_Recenter(void*) {
   return 0;
 }
 
+// DcsQvCull_RecenterWanted() -> boolean: head angle is on in the Quad Views layer. False without the layer.
+extern "C" __declspec(dllexport) int DcsQvCull_RecenterWanted(void* ls) {
+  using PushBooleanFn = void(__cdecl*)(void*, int);
+  static const PushBooleanFn pushBoolean = [] {
+    HMODULE lua = GetModuleHandleW(L"lua.dll");
+    return lua ? reinterpret_cast<PushBooleanFn>(GetProcAddress(lua, "lua_pushboolean")) : nullptr;
+  }();
+  if (!pushBoolean || !ls) return 0;
+  int on = 0;
+  HMODULE layer;
+  if (GetModuleHandleExW(0, L"XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", &layer)) {
+    using HeadFocusOn = int (*)();
+    if (auto f = reinterpret_cast<HeadFocusOn>(GetProcAddress(layer, "DcsVr_QuadViewsHeadFocusOn"))) on = f();
+    FreeLibrary(layer);
+  }
+  pushBoolean(ls, on);
+  return 1;
+}
+
 // R51 VrFx GVision: the hook's onSimulationFrame passes the ownship's acceleration (Export LoGetAccelerationUnits:
 // x, y, z in G, body axes) and the model time. A Lua 5.1 C function; the numbers are read through DCS's own lua.dll
 // (resolved once, no link dependency). Returns no values.

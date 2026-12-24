@@ -71,6 +71,19 @@ int main() {
         Check(shift.yaw > 0.f && shift.pitch < 0.f && look(3, 0.f, 0.f).yaw == shift.yaw, "One head shift per display time");
         const auto centered = look(4, 1.f, -.4f, true);
         Check(centered.yaw == 0.f && centered.pitch < 0.f && look(5, 1.3f, 0.f).yaw > 0.f, "DCS centers yaw only");
+        // Off: nothing moves, a centering is not kept, and the hook is told not to read DCS's input.
+        settings.enabled = false;
+        const auto off = look(6, 1.3f, .5f, true);
+        Check(off.yaw == 0.f && off.pitch == 0.f && !dcsvr::headFocusOn, "Head angle off: no shift, and the hook hears it");
+        settings.enabled = true;
+        const auto again = look(7, .4f, 0.f);
+        Check(again.yaw == 0.f && dcsvr::headFocusOn && look(8, .8f, 0.f).yaw > 0.f && look(9, .4f, 0.f).yaw == 0.f,
+              "Head angle switched on in flight starts from where the head points");
+        // A new session: DCS keeps its centering, so the forward direction stays; time starts over.
+        dcsvr::headRecenter = true;
+        focus.NewSession();
+        Check(!dcsvr::headRecenter && look(0, .4f, 0.f).yaw == 0.f && look(1, .8f, 0.f).yaw > 0.f,
+              "A new session keeps the centered direction");
         float low = -0.3f, high = 0.1f;
         const float width = std::tan(high) - std::tan(low);
         dcsvr::HeadFocus::Move(low, high, -0.9f, 0.8f, 2.f);
