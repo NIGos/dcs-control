@@ -188,7 +188,7 @@ public static class EngineOptimizations
             Version("Depth boost is off: it does not support this DCS version.");
         if (lines.LastOrDefault(l => l.Contains("symbology: record render point ", StringComparison.Ordinal)) is { } hud && hud.Contains("NOT hooked", StringComparison.Ordinal))
             Version("Sharp HUD is off: it does not support this DCS version. Frame generation still runs.");
-        foreach (var (even, unknownBuild) in EvenLightsWarnings(lines)) { if (unknownBuild) Version(even); else warnings.Add(even); }
+        foreach (var (even, changedDcs) in EvenLightsWarnings(lines)) { if (changedDcs) Version(even); else warnings.Add(even); }
         if (Has("ERROR: Scene.dll exports not found"))
             Version("Culling partition boost is off: it does not support this DCS version. The other optimizations still run.");
         // A suite is running from its start line until its report line (statistics keep arriving after both).

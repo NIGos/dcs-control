@@ -883,7 +883,8 @@ function buildFields() {
   field('quadHideFocusEdge', 'toggle', null, quad);
   // Not only the bundled Quad Views: the engine module tells DCS's four views apart, whoever provides them.
   field('evenLights', 'toggle', null, evenLightsCan);
-  ['evenLightsCity','evenLightsStars','evenLightsSun'].forEach(k => field(k, 'toggle', null, p => evenLightsCan(p) && p.evenLights));
+  const evenLightsPart = p => evenLightsCan(p) && p.evenLights;
+  field('evenLightsCity', 'toggle', null, evenLightsPart); field('evenLightsStars', 'toggle', null, evenLightsPart); field('evenLightsSun', 'toggle', null, evenLightsPart);
   const hiding = p => quad(p) && p.quadHideFocusEdge;
   field('quadGazeGlideMs', 'number', [0,100,5], p => hiding(p) && tracked(p), 'ms', noEyes);
   field('quadEdgeMatch', 'toggle', null, p => hiding(p) && effectiveFovea(p).blend > 0);

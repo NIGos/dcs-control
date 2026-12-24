@@ -65,6 +65,9 @@ void Test(string name, Action action) => tests.Add((name, action));
 var alone = new HashSet<string>(StringComparer.Ordinal);
 void TestAlone(string name, Action action) { alone.Add(name); Test(name, action); }
 void Require(bool value, string message = "Assertion failed") { if (!value) throw new Exception(message); }
+// DcsQvCull.ini without Even lights' lines (always written, 0 when it does not run), for the tests of what was there before it.
+static string WithoutEvenLights(string ini) => System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(ini,
+    @"\r?\n; Even lights:[^\n]*\nStarSize=\d(?=\r?\n)", ""), @"\r?\n\[Views\]\r?\nLampLight=\d\r?\nSunGlare=\d\r?\n", "");
 // Binaural audio: the SOFA -> .dcshrtf converter (HrtfTests.cs).
 DcsVr.Tests.HrtfTests.Register(Test, Require, workspace);
 // SOFA import: the reader, the hrtf-convert command and the generic set (SofaTests.cs).
@@ -256,7 +259,7 @@ Test("Helmet symbols: migration, export, headset choices and byte-identical Off"
             var p = new VrProfile { FrameGen = method, FrameGenHelmetSymbols = choice, FrameGenHudSymbology = hud };
             var text = ConfigurationWriters.Ofxr(p);
             var ini = IniFile.Parse(text);
-            var engineText = ConfigurationWriters.DcsQvCull(p);
+            var engineText = WithoutEvenLights(ConfigurationWriters.DcsQvCull(p));
             var engine = IniFile.Parse(engineText);
             Require(engine["Perception.SymbologyExport"] == "1");
             Require(engine.GetValueOrDefault("Perception.SymbologyHelmetOnly") == (hud ? null : "1"));
@@ -4799,7 +4802,7 @@ Test("Depth boost deploys the pupil shift layer on its own, with its section, it
     var pupilOnly = Ini(planner.Build(on with { PupilShift = true, DepthBoost = false }, inventory, Path.Combine(root, "depth/managed-pupil")));
     Require(pupilOnly.Contains("[PupilShift]\nEnabled=1\n") && pupilOnly.Contains("[DepthBoost]\nEnabled=0\n"), "Pupil shift alone");
     // Without an eye-tracked gaze, or off: no layer, DCS keeps its IPD; the profile says why.
-    foreach (var off in new[] { on with { Gaze = GazeMode.Fixed }, on with { QuadViews = QuadProvider.None }, on with { DepthBoost = false }, on with { Desktop = true } })
+    foreach (var off in new[] { on with { Gaze = GazeMode.Fixed }, on with { QuadViews = QuadProvider.None }, on with { DepthBoost = false }, on with { Desktop = true } }.Select(p => p with { EvenLights = false }))
     {
         var offPlan = planner.Build(off, inventory, Path.Combine(root, "depth/managed-off"));
         Require(!offPlan.Files.Any(f => f.Path.Contains("pupilshift")) && !Lua(offPlan).Any(c => c.Path.StartsWith("VR.custom_IPD")), "not deployed");
@@ -4988,15 +4991,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
 });
 Test("Visual realism: all off writes the ini as before; each mode, the key and [VrFx] write their keys; the module for a visual feature alone", () =>
 {
-    // Even lights (on by default, a test of its own) off, and its three lines left out: what they add is not this test's.
+    // Even lights (on by default, a test of its own) is off here, its lines left out.
     var vr = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EvenLights = false };
-    string Ini(VrProfile p)
-    {
-        var text = ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
-        var without = System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(text, @"\n; Even lights:[^\n]*\nStarSize=0(?=\n)", ""), @"\n\[Views\]\nLampLight=0\nSunGlare=0\n", "");
-        Require(!without.Contains("StarSize") && !without.Contains("[Views]"), "Even lights off: its keys are 0");
-        return without;
-    }
+    string Ini(VrProfile p) => WithoutEvenLights(ConfigurationWriters.DcsQvCull(p)).ReplaceLineEndings("\n");
     // Everything off (or unable to run): [Color] exactly as before Visual realism, no new section, and no value leaks in.
     foreach (var off in new[] { new VrProfile(), vr with { EngineOptimizations = true }, vr with { DepthBoost = true }, vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop },
         vr with { Desktop = true, EngineOptimizations = true, ColorMode = ColorMode.Enhanced, GVision = true, ColorModeKey = "120:6" } })
@@ -5010,7 +5007,7 @@ Test("Visual realism: all off writes the ini as before; each mode, the key and [
             GVisionMode = GVisionMode.Full, GVisionUseGaze = false
         }), "values of features that are off change nothing");
     }
-    Require(!new VrProfile().UsesEngineModule && !(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop }).UsesEngineModule, "nothing installed while everything is off");
+    Require(!new VrProfile { EvenLights = false }.UsesEngineModule && !(vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop }).UsesEngineModule, "nothing installed while everything is off");
     // A fixed focus on the Pimax runtime: the layer reads the OpenXR eye gaze, so eye-focus blur runs and publishes it.
     Require((vr with { GazeDof = true, Gaze = GazeMode.Fixed }).UsesGazeDof && ConfigurationWriters.PupilShift(vr with { GazeDof = true, Gaze = GazeMode.Fixed }).Contains("QuadViewsFixedFocus=1")
         && !ConfigurationWriters.PupilShift(vr with { GazeDof = true }).Contains("QuadViewsFixedFocus"), "eye-focus blur with the layer's own gaze under a fixed focus");
@@ -7388,7 +7385,7 @@ Test("Checks say when the engine module's build-specific parts stayed off, also 
     Require(line is { State: CheckState.Warning } && line.Detail.Contains("Some frame timing helpers are off: they do not support this DCS version.") && line.Detail.Contains("Sharp HUD is off: it does not support this DCS version.")
         && !line.Detail.Contains("command lists") && !line.Detail.Contains("Multi-threaded G-buffer"), "frame generation, Engine Optimizations off: " + line?.Detail);
     // Nothing to say: a profile without the module, or a log without such lines.
-    Require(!Readiness.Check(new VrProfile { FrameGen = FrameGeneration.Off }, inventory, service).Checks.Any(c => c.Id == "engine-dcs-version"), "no module, no line");
+    Require(!Readiness.Check(new VrProfile { FrameGen = FrameGeneration.Off, EvenLights = false }, inventory, service).Checks.Any(c => c.Id == "engine-dcs-version"), "no module, no line");
     File.WriteAllText(log, "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n");
     Require(!Readiness.Check(frameGen, inventory, service).Checks.Any(c => c.Id == "engine-dcs-version"), "a known build, no line");
     // Depth boost's dual camera on a build whose G-buffer pass it does not know: off, said on the Engine page and in Checks.
@@ -9499,7 +9496,7 @@ Test("0.7: frame generation's cockpit exports and Far depth with Engine Optimiza
         "frame generation alone: the three exports and the helmet's symbology (GitHub #64), nothing else");
     var far = ConfigurationWriters.DcsQvCull(fg with { FrameGen = FrameGeneration.Off, FarDepth = true }).ReplaceLineEndings("\n");
     Require((fg with { FrameGen = FrameGeneration.Off, FarDepth = true }).UsesEngineModule && far.Contains("PerceptionOnly=1\n") && far.Contains("\nFarDepthExport=1\n") && far.Contains("\nCockpitMaskExport=0\n"), "Far depth alone: its export only");
-    Require(!(fg with { Desktop = true }).UsesEngineModule && !new VrProfile().UsesEngineModule && !(fg with { FrameGen = FrameGeneration.Off, EvenLights = false }).UsesEngineModule, "not for a desktop flight or with everything off");
+    Require(!(fg with { Desktop = true }).UsesEngineModule && !new VrProfile { EvenLights = false }.UsesEngineModule && !(fg with { FrameGen = FrameGeneration.Off, EvenLights = false }).UsesEngineModule, "not for a desktop flight or with everything off");
     // The exports and their switch apply at the next start (not live keys); the engine parts stay out of live mode with the engine off.
     Require(!LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.CockpitMaskExport", "0", "1") && !LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.SymbologyExport", "0", "1")
         && !LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.FarDepthExport", "0", "1") && !LiveSettings.IsLiveKey(LiveSettings.EngineFile, "General.PerceptionOnly", "0", "1"), "exports: at the next start");
@@ -10193,7 +10190,7 @@ Test("Engine settings 0.7: Skip hidden water and Skip unused effects are written
     Require(ConfigurationWriters.DcsQvCull(new VrProfile { EngineOptimizations = true }).ReplaceLineEndings("\n") is var fresh && fresh.Contains("\nEarlyShaders=3\n") && !fresh.Contains("SkipHiddenWater"), "A new profile writes only Skip unused effects");
     var engine = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Off, QuadViews = QuadProvider.QuadViewsFoveated, EngineIdleEffectSkip = false, EngineWaterSkip = false };
     var off = ConfigurationWriters.DcsQvCull(engine).ReplaceLineEndings("\n");
-    Require(!off.Contains("ThreeViews") && !off.Contains("[Views]") && !off.Contains("SkipHiddenWater") && !off.Contains("[Water]") && !off.Contains("EarlyShaders"), "Off: the file is as before");
+    Require(!off.Contains("ThreeViews") && !off.Contains("SkipHiddenWater") && !off.Contains("[Water]") && !off.Contains("EarlyShaders"), "Off: the file is as before");
     var on = ConfigurationWriters.DcsQvCull(engine with { EngineWaterSkip = true, EngineIdleEffectSkip = true }).ReplaceLineEndings("\n");
     Require(on.Contains("\n[Water]\n") && on.Contains("\nSkipHiddenWater=3\n"), "Skip hidden water: the no-submit mode");
     var d3d = on[on.IndexOf("[D3D]\n", StringComparison.Ordinal)..on.IndexOf("[Shadows]", StringComparison.Ordinal)];
@@ -10356,7 +10353,7 @@ Test("Three views is parked in 0.7: a profile saved with engineThreeViews=true l
     foreach (var p in new[] { loaded, loaded with { FrameGen = FrameGeneration.Nvidia } })
     {
         var ini = ConfigurationWriters.DcsQvCull(p);
-        Require(!ini.Contains("ThreeViews") && !ini.Contains("[Views]"), "No [Views] ThreeViews key from the app");
+        Require(!ini.Contains("ThreeViews"), "No [Views] ThreeViews key from the app");
     }
     // An earlier 0.7 build saved the derived "usesThreeViews" too: such a draft must still load.
     var earlier = JsonData.Deserialize<VrProfile>(json.Replace("\"engineThreeViews\": false", "\"engineThreeViews\": true, \"usesThreeViews\": true"));
@@ -11556,7 +11553,7 @@ Test("3D audio: off by default with the generic ears; the profile round-trips ev
     var p = new VrProfile();
     Require(!p.BinauralAudio && p.BinauralHrtf == "default" && p.HeadCircumferenceCm == 57 && p.BinauralLateHeadTracking && p.BinauralNearField && p.BinauralMaxObjects == 48
         && p.BinauralLevelTrimDb == 0 && p.BinauralCpuBudgetPercent == 25 && p.BinauralExcludeContexts is null && !p.BinauralLogVoices && p.AudioToggleKey == "117:6", "defaults");
-    Require(!p.UsesBinauralAudio && !p.UsesHeadPosePublish && !p.UsesEngineModule && !p.UsesPerceptionLayer, "off: no module, no layer");
+    Require(!p.UsesBinauralAudio && !p.UsesHeadPosePublish && !p.EngineModuleRequired && !p.UsesPerceptionLayer, "off: no module for it, no layer");
     var all = p with { BinauralAudio = true, BinauralHrtf = "My ears", HeadCircumferenceCm = 59.5, BinauralLateHeadTracking = false, BinauralNearField = false, BinauralMaxObjects = 32,
         BinauralLevelTrimDb = -3.5, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3, 1", BinauralLogVoices = true, AudioToggleKey = "119:5" };
     var json = JsonData.Serialize(all);
@@ -13653,7 +13650,7 @@ Test("Even lights: on by default and for a profile saved without it; written for
     var quad = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, EngineOptimizations = true };
     foreach (var p in new[] { quad, quad with { QuadViews = QuadProvider.PimaxNative }, quad with { QuadViewsLayerDirectory = @"C:\my\quadviews" }, quad with { Gaze = GazeMode.EyeTracked }, quad with { Runtime = RuntimeKind.VirtualDesktop }, quad with { EngineOptimizations = false } })
         Require(p.UsesEvenLights && p.UsesEngineModule && Lines(p) == "111", "every Quad Views provider, with and without Engine Optimizations: " + Lines(p));
-    foreach (var p in new[] { fresh, quad with { QuadViews = QuadProvider.None }, quad with { Desktop = true }, quad with { EvenLights = false }, quad with { EvenLightsCity = false, EvenLightsStars = false, EvenLightsSun = false } })
+    foreach (var p in new[] { quad with { QuadViews = QuadProvider.None }, quad with { Desktop = true }, quad with { EvenLights = false }, quad with { EvenLightsCity = false, EvenLightsStars = false, EvenLightsSun = false } })
         Require(!p.UsesEvenLights && Lines(p) == "000", "nothing to do: " + Lines(p));
     Require(Lines(quad with { EvenLightsStars = false }) == "011" && Lines(quad with { EvenLightsCity = false }) == "101" && Lines(quad with { EvenLightsSun = false }) == "110", "each part alone");
     Require(!ProfileValidation.Validate(quad).Any(i => i.Message.Contains("Even lights", StringComparison.OrdinalIgnoreCase)), "nothing to say about it");

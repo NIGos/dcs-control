@@ -63,6 +63,7 @@ DcsQvCull	Color	CheckBoundCache
 DcsQvCull	Color	Mode
 DcsQvCull	Color	ModeKey
 DcsQvCull	Color	PanelGamut
+DcsQvCull	Color	StarSize
 DcsQvCull	Color	SwapProbe
 DcsQvCull	Color	ToneProbe
 DcsQvCull	ColorEnhanced	AdaptBright
@@ -349,6 +350,8 @@ DcsQvCull	Threads	WorkerPlacement
 DcsQvCull	Timing	CacheUs
 DcsQvCull	Timing	ShaderTimeCache
 DcsQvCull	Timing	TaskQueueClock
+DcsQvCull	Views	LampLight
+DcsQvCull	Views	SunGlare
 DcsQvCull	VrFx	GVision
 DcsQvCull	VrFx	GVisionMode
 DcsQvCull	VrFx	GVisionRedout
