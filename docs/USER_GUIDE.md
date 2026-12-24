@@ -175,7 +175,7 @@ Everything you change is saved as you change it and kept when you close the app;
 
 ### Optimizations only (any other headset, or no VR)
 
-Another headset (Varjo, Reverb, Bigscreen, a Quest without Virtual Desktop; for a Pico see [Pico 4](#pico-4)) or no headset at all? Pick **Optimizations only** in the headset menu. DCS then runs exactly as you set it up, in VR or on the monitor, with your own VR settings, OpenXR runtime and layers (for example your own Quad Views or OpenXR Toolkit). The app adds only what is not VR:
+Another headset (Varjo, Reverb, Bigscreen, PS VR2, a Quest without Virtual Desktop; for a Pico see [Pico 4](#pico-4)) or no headset at all? Pick **Optimizations only** in the headset menu. DCS then runs exactly as you set it up, in VR or on the monitor, with your own VR settings, OpenXR runtime and layers (for example your own Quad Views or OpenXR Toolkit). The app adds only what is not VR:
 
 - **Engine Optimizations** and **CPU Boost**;
 - **Free video memory** under Flight helpers;
@@ -649,6 +649,10 @@ Engine Optimizations and the other features for every pilot work with any headse
 Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
 
 With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+
+### Can I use Process Lasso with CPU Boost?
+
+Yes, but let only one of them manage DCS. CPU Boost keeps the cores you chose for DCS in Process Lasso. If Process Lasso also changes DCS's priority while you fly, turn that rule off or leave CPU Boost off.
 
 ### My frame rate stayed the same
 

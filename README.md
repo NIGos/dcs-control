@@ -22,7 +22,7 @@ Engine Optimizations work with every headset. The VR features are made for these
 | **Quest 3** with Virtual Desktop | Meta Quest 3 | Quad Views fixed in the center, frame generation, DLSS 5 |
 | **Quest Pro** with Virtual Desktop | Meta Quest Pro | Quad Views that follow your eyes, frame generation, DLSS 5 (new in 0.8: tell us how it flies) |
 | **Pico 4** | Optimizations only, or [the Quest 3 setting](docs/USER_GUIDE.md#pico-4) | No setting of its own yet |
-| **Any other headset**, or a Quest with Link | Optimizations only | Your own VR setup stays as it is |
+| **Any other headset** (Varjo, Reverb G2, Bigscreen, PS VR2 and others), or a Quest with Link | Optimizations only | Your own VR setup stays as it is |
 
 <p align="center">
   <img src="docs/screenshots/overview-last-flight.png" alt="The Home page of DCS Control: what runs at launch and a summary of the last flight" width="800">
@@ -103,11 +103,17 @@ With 2× frame generation DCS renders 45 frames and the app makes the other 45. 
 **My frame rate didn't change. Why?**
 Your graphics card or the headset's refresh rate is probably the limit: the app mostly saves processor time. Press **Alt+Shift+F11** with one view in sight to compare.
 
-**Can I keep ReShade, OpenKneeboard or VectorXR?**
-Yes. For ReShade with DLSS 5, choose **Keep it working** when the app asks. The [VR add-ons page](docs/USER_GUIDE.md#vr-add-ons) can turn an add-on off for DCS only.
+**Can I keep my own Quad Views or VectorXR?**
+Yes. With **Optimizations only**, your whole VR setup stays as it is. With a Pimax or Quest setting, set **Quad Views** to **Off** to use the Quad-Views-Foveated you installed yourself, and turn on **Keep VectorXR head rotation** for VectorXR's Pivot. [Quad Views](docs/USER_GUIDE.md#quad-views) and [VectorXR](docs/USER_GUIDE.md#vectorxr-head-rotation) in the guide.
 
-**Does it bring NVIDIA DLSS Frame Generation to DCS?**
-No. It has its own frame generation for VR.
+**Can I keep Process Lasso, ReShade or OpenKneeboard?**
+Yes. CPU Boost does a similar job to Process Lasso: let only one of them manage DCS. For ReShade with DLSS 5, choose **Keep it working** when the app asks. The [VR add-ons page](docs/USER_GUIDE.md#vr-add-ons) can turn an add-on off for DCS only.
+
+**Is there frame generation on a monitor?**
+No, only in VR. NVIDIA DLSS Frame Generation is not part of the app.
+
+**How do I see if frame generation is working?**
+Press **Alt+Shift+F12** in flight: the headset panel shows the frames DCS renders and the ones the headset gets.
 
 More answers: [Troubleshooting and FAQ](docs/USER_GUIDE.md#troubleshooting-and-faq).
 
