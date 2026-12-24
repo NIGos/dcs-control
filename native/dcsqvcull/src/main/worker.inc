@@ -741,14 +741,15 @@ DWORD WINAPI WorkerThread(void*) {
         else if (g_cfg.peripheralLodScale)
           lk.refuse = "[Model] PeripheralLodScale is on (it writes the level tables the proof reads)";
         const bool lever = lk.on && lk.refuse.empty();
-        if (!lever) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them)
-        k.lever = lever || eilever::g_ending;  // still going off: the item slot is not free yet
+        if (!lever || eilever::AtRest()) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them); at rest in a turn: is it over?
+        const bool up = lever && !eilever::AtRest();
+        k.lever = up || eilever::g_ending;  // still going off: the item slot is not free yet
         eiskip::Ask(sk.on || k.lever, k.lever);
         k.engineOff = g_engineOff.load() || g_benchRunningFlag.load();
         rtm::Tick(k);
         eiskip::Tick(sk, g_tscHz);
-        if (lever) eilever::Tick(lk, g_tscHz);
-        tride::Tick(lever && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
+        if (up) eilever::Tick(lk, g_tscHz);
+        tride::Tick(up && !eilever::AtRest() && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
       }
       {  // [D3D] LateDrawRuns: off like an engine part, and beside every other user of its two slots
         laterun::Keys rk;

@@ -1,27 +1,32 @@
-// [D3D] EmptyItemSkipFlight: where an aircraft goes from here, by its places of the last seconds (notes/empty-items-flight.md §17). Pure code: no D3D, no hooks.
-// Straight on, or in a turn along the turn's arc, given as straight pieces the proof can take (empty_region.h Way). A guess only: what a list leaves out rests on the
-// distance of each frame's camera from these pieces, never on the guess being right.
+// [D3D] EmptyItemSkipFlight: where an aircraft goes from here, by its places of the last seconds, and whether it is in a lasting turn (notes/empty-items-flight.md §17, §18).
+// Pure code: no D3D, no hooks. The way ahead is straight: a list for a turn's arc (e408b92a, 0.8.2's trial packages) cost more than it saved (round 20261224-1237).
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <vector>
-#include "empty_region.h"
 
 namespace eiway {
 struct Pos {
   double t;
   double p[3];
 };
-struct Way : eregion::Way {
-  double len = 0, speed = 0, v[3] = {}, turn = 0;  // metres along all pieces; m/s; the velocity of now; rad/s about the vertical (0: taken as straight)
+struct Way {
+  double seg[3] = {}, len = 0, speed = 0, v[3] = {}, turn = 0;  // the way ahead a list is made for, its length; m/s; the velocity; rad/s about the vertical (0: none, or none known)
 };
-constexpr double kChord = 1.5, kBefore = 1;             // the velocity over the last 1.5 s, the one it is compared with over at least 1 s before
-constexpr double kTurnLeast = 0.01, kTurnMost = 0.6;    // rad/s: 0.6 deg/s bends 15 s of 250 m/s by 280 m; more than 34 deg/s is no aircraft's lasting turn
-constexpr double kTurnSpeed = 15, kSpeedJump = 1.5;     // m/s over the ground; two speeds further apart than this factor are a jump of the camera, not a turn
-constexpr double kPiece = 3.14159265358979323846 / 6;   // 30 degrees a piece: at 2.4 km radius within 41 m of the arc, the first within 61 (it begins on it)
-constexpr double kMostAngle = (eregion::kBends + 1) * kPiece;
+constexpr double kChord = 1.5, kBefore = 1;           // the velocity over the last 1.5 s, the one it is compared with over at least 1 s before
+constexpr double kTurnLeast = 0.01, kTurnMost = 0.6;  // rad/s: 0.6 deg/s is no turn; more than 34 deg/s is no aircraft's lasting turn
+constexpr double kTurnSpeed = 15, kSpeedJump = 1.5;   // m/s over the ground; two speeds further apart than this factor are a jump of the camera, not a turn
 inline double Turned(double a) { return std::remainder(a, 2 * 3.14159265358979323846); }
-
-// The turn: the headings of two chords one after the other, over the time between their middles. 0: none that can be told.
-inline double TurnOf(const std::vector<Pos>& pos, size_t from) {
+inline size_t ChordFrom(const std::vector<Pos>& pos) {
+  size_t i = 0;
+  while (i + 1 < pos.size() && pos.back().t - pos[i + 1].t >= kChord) ++i;
+  return i;
+}
+// The turn: the headings of two chords one after the other, over the time between their middles. known: false after a jump, or with too few places.
+inline double TurnOf(const std::vector<Pos>& pos, bool* known = nullptr, double* speed = nullptr) {
+  if (known) *known = false;
+  if (pos.size() < 3) return 0;
+  const size_t from = ChordFrom(pos);
   const Pos &a = pos[from], &b = pos.back();
   size_t before = from;
   while (before > 0 && a.t - pos[before].t < kBefore) --before;
@@ -30,52 +35,80 @@ inline double TurnOf(const std::vector<Pos>& pos, size_t from) {
   if (!(d1 >= 0.5 * kBefore) || !(d2 >= 0.5)) return 0;
   const double x1 = (a.p[0] - c.p[0]) / d1, z1 = (a.p[2] - c.p[2]) / d1, x2 = (b.p[0] - a.p[0]) / d2, z2 = (b.p[2] - a.p[2]) / d2;
   const double s1 = std::hypot(x1, z1), s2 = std::hypot(x2, z2);
+  if (!std::isfinite(s1) || !std::isfinite(s2)) return 0;
+  if (speed) *speed = s2;
+  if (s1 < kTurnSpeed && s2 < kTurnSpeed) return known ? *known = true, 0 : 0;  // stands, taxis, hovers
   if (!(s1 >= kTurnSpeed && s2 >= kTurnSpeed && s1 < kSpeedJump * s2 && s2 < kSpeedJump * s1)) return 0;
+  if (known) *known = true;
   const double w = Turned(std::atan2(z2, x2) - std::atan2(z1, x1)) / (0.5 * (d1 + d2));
   return std::fabs(w) >= kTurnLeast && std::fabs(w) <= kTurnMost ? w : 0;
 }
-// `ahead` seconds, at most `most` metres; slower than `rest` m/s: a point. turns: false is the straight way only (the study's comparison). False: not known yet.
-inline bool WayAhead(const std::vector<Pos>& pos, double ahead, double most, double rest, Way& w, bool turns = true) {
+// `ahead` seconds, at most `most` metres; slower than `rest` m/s: a point. False: not known yet.
+inline bool WayAhead(const std::vector<Pos>& pos, double ahead, double most, double rest, Way& w) {
   w = Way{};
   if (pos.size() < 2) return false;
-  const Pos& b = pos.back();
-  size_t i0 = 0;
-  while (i0 + 1 < pos.size() && b.t - pos[i0 + 1].t >= kChord) ++i0;
-  const Pos& a = pos[i0];
+  const Pos &a = pos[ChordFrom(pos)], &b = pos.back();
   const double dt = b.t - a.t;
   if (!(dt >= 0.5)) return false;
   for (int i = 0; i < 3; ++i) w.v[i] = (b.p[i] - a.p[i]) / dt, w.speed += w.v[i] * w.v[i];
   w.speed = std::sqrt(w.speed);
   if (!std::isfinite(w.speed) || w.speed < rest) return true;
-  double sec = (std::min)(ahead, most / w.speed);
-  w.turn = turns ? TurnOf(pos, i0) : 0;
-  if (std::fabs(w.turn) * sec < 0.1) w.turn = 0;  // under 6 degrees over the whole way: a straight one is as near
-  if (w.turn == 0) {
-    for (int i = 0; i < 3; ++i) w.seg[i] = w.v[i] * sec;
-    w.len = w.speed * sec;
-    return true;
-  }
-  // The chord's heading is the one of its middle: on to now, and the chord is a little shorter than the arc.
-  const double half = 0.5 * w.turn * dt, g = std::hypot(w.v[0], w.v[2]) * half / std::sin(half), head = std::atan2(w.v[2], w.v[0]) + half;
-  w.v[0] = g * std::cos(head), w.v[2] = g * std::sin(head);
-  sec = (std::min)(sec, kMostAngle / std::fabs(w.turn));
-  const int n = (std::min)(eregion::kBends + 1, (std::max)(2, static_cast<int>(std::ceil(std::fabs(w.turn) * sec / kPiece - 1e-9))));
-  const double part = w.turn * sec / n, out = 0.5 * (1 - std::cos(0.5 * part)), r = g / w.turn;  // the corners a little outside of the arc, the pieces' middles as much inside
-  double was[3] = {};
-  for (int i = 1; i <= n; ++i) {
-    const double h = head + part * i, k = 1 + out;
-    // the arc's centre is r to the side of the heading of now; each corner lies on the circle around it
-    const double at[3] = {-r * std::sin(head) + k * r * std::sin(h), w.v[1] * sec * i / n, r * std::cos(head) - k * r * std::cos(h)};
-    double d = 0;
-    for (int j = 0; j < 3; ++j) d += (at[j] - was[j]) * (at[j] - was[j]), was[j] = at[j];
-    w.len += std::sqrt(d);
-    for (int j = 0; j < 3; ++j) {  // floats, as a list carries them
-      const float f = static_cast<float>(at[j]);
-      if (i == 1) w.seg[j] = f;
-      else w.bend.at[i - 2][j] = f;
-    }
-  }
-  w.bend.n = n - 1;
+  const double sec = (std::min)(ahead, most / w.speed);
+  for (int i = 0; i < 3; ++i) w.seg[i] = w.v[i] * sec;
+  w.len = w.speed * sec;
+  w.turn = TurnOf(pos);
   return true;
 }
+
+// Is the aircraft in a lasting turn? There the lever rests: its lists hold for a straight way, and each costs its check. By how far a turn takes the aircraft off a straight
+// way, which is half its acceleration times the time squared, not by its rate: at 10 m/s2 (45 degrees of bank; 2.3 deg/s at 250 m/s) that is 250 m after 7 s, about one check.
+constexpr double kTurnAcc = 10, kLevelAcc = 5;  // m/s2: in at the one, out below the other
+constexpr double kTurnWide = 250;               // m: a circle no wider never leaves its list (the lever's kOffPath)
+constexpr double kTurnSec = 10;                 // so long before it rests: about what coming back costs, so a short turn changes nothing
+constexpr double kLevelSec = 4, kLevelMost = 32, kTurnAgain = 60;  // so long straight before it is back; twice as long each time a turn followed within a minute
+// m/s2 across the way; -1: not known (a jump of the camera, too few places).
+inline double Across(const std::vector<Pos>& pos) {
+  bool known = false;
+  double speed = 0;
+  const double w = std::fabs(TurnOf(pos, &known, &speed));
+  if (!known) return -1;
+  return w > 0 && 2 * speed / w > kTurnWide ? speed * w : 0;
+}
+// Flight at speed: there the lever costs more than it saves (round 20261224-2128, 250 m/s: a frame 0.77 ms longer, also with 1,000 items left out).
+constexpr double kFastMps = 100, kFastSec = 3, kSlowSec = 5;  // in at this speed for so long, out below 0.8 of it for so long
+struct Cruise {
+  bool rests = false;
+  double since = -1;
+  // mps: below 0 = not known, nothing changes.
+  bool Step(double now, double mps) {
+    const bool other = mps >= 0 && (rests ? mps < 0.8 * kFastMps : mps >= kFastMps);
+    if (mps >= 0 && !other) since = -1;
+    if (other && since < 0) since = now;
+    if (other && now - since >= (rests ? kSlowSec : kFastSec)) rests = !rests, since = -1;
+    return rests;
+  }
+};
+// The camera's speed over the ground of the last seconds; below 0: not known (too few places, or a jump).
+inline double SpeedNow(const std::vector<Pos>& pos) {
+  bool known = false;
+  double speed = 0;
+  TurnOf(pos, &known, &speed);
+  return known ? speed : -1;
+}
+struct Turning {
+  bool rests = false;
+  double since = -1, left = -1e9, wait = kLevelSec;
+  bool Step(double now, double across) {
+    if (!rests) {
+      if (across >= kTurnAcc && since < 0) since = now;
+      if (across >= 0 && across < kLevelAcc) since = -1;
+      if (since >= 0 && across >= kTurnAcc && now - since >= kTurnSec) wait = now - left < kTurnAgain ? (std::min)(2 * wait, kLevelMost) : kLevelSec, rests = true, since = -1;
+    } else {
+      if (!(across >= 0 && across < kLevelAcc)) since = -1;
+      else if (since < 0) since = now;
+      if (since >= 0 && now - since >= wait) rests = false, left = now, since = -1;
+    }
+    return rests;
+  }
+};
 }  // namespace eiway

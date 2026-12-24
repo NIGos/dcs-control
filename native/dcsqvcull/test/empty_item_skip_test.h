@@ -2924,8 +2924,61 @@ void LongWay() {
   eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear(), eilever::g_moreNext = -1e9, eilever::g_refusedSince = -1;
   LvEnd();
 }
-// A flight that turns at 6 deg/s, turns the other way, and goes straight on, with lists as the worker makes them (Track, PathDue, Along) and a check of `took` seconds.
+// A lasting turn, replayed as the lever sees it: the place once a second. Where does it rest, and how often does it change its mind?
+struct Turned {
+  int changes = 0;
+  double first = -1, last = -1, rested = 0;  // seconds: the first rest, the last way back, the time at rest
+};
+struct TurnLeg {
+  double sec, deg, speed;  // deg/s about the vertical; m/s
+  double jump = 0;         // metres the camera is put aside from here on
+};
+Turned TurnsOn(const std::vector<TurnLeg>& legs) {
+  Turned r;
+  eiway::Turning turning;
+  std::vector<eiway::Pos> pos;
+  double t = 0, x = 3000, z = -700, head = 0.4, aside = 0;
+  for (const TurnLeg& l : legs) {
+    aside += l.jump;
+    for (int i = 0; i < static_cast<int>(l.sec * 50 + 0.5); ++i) {
+      const double w = l.deg / 57.29577951308232;
+      head += w * 0.01, x += l.speed * 0.02 * std::cos(head), z += l.speed * 0.02 * std::sin(head), head += w * 0.01, t += 0.02;
+      if (std::fmod(t + 1e-6, 1.0) > 0.0199) continue;
+      pos.push_back({t, {x + aside, 300, z}});
+      while (t - pos.front().t > 4.5) pos.erase(pos.begin());
+      const bool was = turning.rests, now = turning.Step(t, eiway::Across(pos));
+      r.changes += was != now, r.rested += now;
+      if (now && !was && r.first < 0) r.first = t;
+      if (was && !now) r.last = t;
+    }
+  }
+  return r;
+}
 void Turns() {
+  // what must stay as it is: the lever never rests
+  const std::vector<TurnLeg> stays[] = {{{300, 0, 0}},                                                                // parked
+                                        {{60, 0, 12}, {5, 18, 8}, {60, 0, 12}, {9, -20, 9}, {60, 0, 14}, {3, 30, 18}, {60, 0, 0}},  // taxi
+                                        {{20, 0, 70}, {60, 0, 160}, {300, 0, 250}},                                   // take-off, straight
+                                        {{60, 0, 250}, {200, 2, 250}, {60, 0, 250}},                                  // a gentle turn, 19 degrees of bank a list outlasts
+                                        {{60, 0, 250}, {7, 6, 250}, {60, 0, 250}, {5, -9, 250}, {60, 0, 250}},        // short turns
+                                        {{60, 0, 30}, {120, 16, 30}, {60, 0, 30}},                                    // a helicopter's circle inside the list's reach
+                                        {{60, 0, 250}, {30, 0, 250, 40000}, {60, 0, 250, -39000}}};                   // F2, F1
+  bool none = true;
+  for (const auto& l : stays) none = none && !TurnsOn(l).changes;
+  Check(none, "empty items lever: parked, on the taxiway, straight on, in a gentle or a short turn it never rests for a turn, nor for a jump of the camera");
+  const Turned low = TurnsOn({{30, 0, 250}, {600, 6, 250}});  // rounds 20261223-1815, 20261224-0521 and -1237
+  Check(low.changes == 1 && low.first >= 38 && low.first <= 44 && low.rested > 585, "empty items lever: in the flown circle (6 deg/s, 250 m/s) it rests within 14 s, and stays at rest");
+  const Turned back = TurnsOn({{30, 0, 250}, {60, 6, 250}, {60, 0, 250}}), other = TurnsOn({{30, 0, 250}, {40, 6, 250}, {40, -6, 250}, {40, 0, 250}});
+  Check(back.changes == 2 && back.last >= 93 && back.last <= 99 && other.changes == 2 && other.last >= 113 && other.last <= 119, "empty items lever: ... back within 9 s when the way is straight again, and not for a turn the other way");
+  std::vector<TurnLeg> weave = {{30, 0, 250}}, legs = {{30, 0, 250}};
+  for (int i = 0; i < 20; ++i) weave.push_back({8, i % 2 ? -7.0 : 7.0, 250}), legs.push_back({16, i % 2 ? -7.0 : 7.0, 250}), legs.push_back({9, 0, 250});
+  const Turned a = TurnsOn(weave), c = TurnsOn(legs);
+  printf("  empty items lever: at rest in the flown circle after %.0f s, back %.0f s after a turn; weaving for 160 s %d changes, 20 turns of 16 s with 9 s between them %d\n", low.first - 30, back.last - 90, a.changes, c.changes);
+  Check(a.changes <= 2 && c.changes <= 6, "empty items lever: ... weaving, and one turn after another, do not make it go to and fro");
+  const Turned view = TurnsOn({{30, 0, 250}, {40, 6, 250}, {20, 6, 250, 50000}, {40, 6, 250, -50000}});
+  Check(view.changes == 1, "empty items lever: ... nor does another view during the turn");
+
+  // The rest itself: every hook out, as with the key at 0, and a start of its own after it.
   LvBuild();
   UpObjs({0});
   LearnTypes();
@@ -2933,48 +2986,86 @@ void Turns() {
   k.on = k.flight = true;
   const uint32_t count = eolive::g_countWatch;
   eolive::g_countWatch = 0;
-  const double wasTook = g_checkTook;
-  struct Leg {
-    uint64_t frames = 0, used = 0;
-    double gap = 0;  // the longest time without an item left out
+  const int hooked = thold::g_nHooked;
+  eilever::g_mem = Flying([](int) { return 100.0f; });
+  g_next = NewList(60), LvFrame(), Checked(), g_phase = kLvRun, g_started = false;
+  const bool works = LvFrame() == kHalf;
+  const auto fly = [&](std::vector<eilever::Pos>& pos, double from, int n, double deg) {  // n places, one a second, 250 m/s
+    pos.clear();
+    double x = 0, z = 0, head = 0;
+    for (int i = 0; i < n; ++i) head += deg / 57.3, x += 250 * std::cos(head), z += 250 * std::sin(head), pos.push_back({from + i, {x, 300, z}});
   };
-  const auto fly = [&](double took, std::vector<Leg>& legs) {
-    eilever::g_mem = Flying([](int) { return 100.0f; }), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_newMem = true, g_checkTook = took;
-    g_dropReq = true, LvFrame(), LearnTypes();  // the types at the places go with the list
-    const eilist::List* held = nullptr;
-    double heldAt = 0, x = 0, z = 0, head = 0.7, tick = 0, since = 0;
-    legs.assign(3, {});
-    int most = 0;
-    for (int f = 0; f < 4 * 180 && !g_dead.load(); ++f) {
-      const double t = f * 0.25, w = (t < 70 ? 6 : t < 130 ? -6 : 0) / 57.29577951308232;
-      head += w * 0.125, x += 250 * 0.25 * std::cos(head), z += 250 * 0.25 * std::sin(head), head += w * 0.125;
-      eilist::CamKey c = Key();
-      const float ox = static_cast<float>(std::floor(x / 1984) * 1984), oz = static_cast<float>(std::floor(z / 1984) * 1984);
-      c.origin[0] += ox, c.lodZero[0] += static_cast<float>(x - ox), c.origin[2] += oz, c.lodZero[2] += static_cast<float>(z - oz);
-      SetCam(c);
-      if (held && t >= heldAt) g_next = const_cast<eilist::List*>(std::exchange(held, nullptr)), LvFrame(), Checked(), g_phase = kLvRun, g_started = false;
-      const bool ok = LvFrame() == kHalf;
-      if (ok || t < 20) since = t;
-      if (Leg& l = legs[t < 70 ? 0 : t < 130 ? 1 : 2]; t >= 20) ++l.frames, l.used += ok, l.gap = (std::max)(l.gap, t - since);
-      if (t < tick) continue;
-      tick += 1;
-      eilever::Track(5000 + t);
-      const eilist::List* const inUse = g_list.load();
-      if (!held && eilever::PathDue(inUse, 5000 + t) && eilever::Along(k, 5000 + t)) held = g_next.exchange(nullptr), heldAt = t + took + 0.3, most = (std::max)(most, held->cams[0].bend.n);
-    }
-    delete held;
-    return most;
+  const auto put = [](const eilever::Pos& p) { leftcam::Put(p.p); };
+  const auto out = [] {
+    return g_phase.load() == kOff && !g_in && !g_lever.load() && !g_list.load() && !g_next.load() && !g_cand.load() && !g_watch.load() && !eiguard::g_in.load() && !eiguard::g_live.load() && !eilever::g_mem && !eilever::g_judgeThread && !eilever::g_rec &&
+           !eilever::g_more && !eolive::g_countOn.load() && !g_leverWantsRec.load() && !thold::g_nHooked && !eilever::g_started;
   };
-  std::vector<Leg> slow, fast;
-  const int bends = fly(7.8, slow), bends2 = fly(2.6, fast);  // a check at 30 and at 90 frames a second
-  const auto part = [](const Leg& l) { return l.frames ? static_cast<double>(l.used) / static_cast<double>(l.frames) : 0; };
-  printf("  empty items lever: in turns of 6 deg/s at 250 m/s, a check of 7.8 s: %.0f %% of the frames, the other way round %.0f %% (%.1f s without), straight again %.0f %% (%.1f s); 2.6 s: %.0f, %.0f (%.1f s), %.0f %% (%.1f s)\n",
-         100 * part(slow[0]), 100 * part(slow[1]), slow[1].gap, 100 * part(slow[2]), slow[2].gap, 100 * part(fast[0]), 100 * part(fast[1]), fast[1].gap, 100 * part(fast[2]), fast[2].gap);
-  Check(!g_dead.load() && bends > 1 && bends2 > 1 && part(slow[0]) == 1 && part(fast[0]) == 1, "empty items lever: in a lasting turn of 6 deg/s items are left out in every frame, also with the checks of 30 frames a second");
-  Check(slow[1].gap <= 12 && fast[1].gap <= 5 && slow[2].gap <= 12 && fast[2].gap <= 5, "empty items lever: ... after a turn the other way, and straight again, they are back with the next list");
-  SetCam(Key());
-  eolive::g_countWatch = count, g_checkTook = wasTook;
-  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear(), eilever::g_newMem = false;
+  thold::g_nHooked = 0;
+  leftcam::g_want = true;
+  fly(eilever::g_pos, 5000, 5, 6), put(eilever::g_pos.back());
+  eilever::g_started = g_in = true, g_roundsGood = 4, g_checkTook = 7.5, eilever::g_restWait = 60;
+  eilever::g_turning.rests = true;
+  eilever::TurnRest(5005, 26);
+  const bool rests = eilever::AtRest() && out() && !g_dead.load();
+  const uint64_t dcs = LvFrame() + LvFrame();
+  Check(works && rests && !dcs, "empty items lever: at rest in a turn every hook is out and nothing is kept, as with the key at 0; each call is DCS's own");
+  // the culling hook's camera: on in the turn, then straight
+  std::vector<eilever::Pos> way;
+  fly(way, 5006, 60, 6);
+  bool on = true;
+  for (const auto& p : way) put(p), eilever::TurnTick(k, p.t), on = on && eilever::AtRest();
+  const eilever::Pos end = way.back();
+  int straight = 0;
+  for (; straight < 30 && eilever::AtRest(); ++straight) {
+    eilever::Pos p = end;
+    const double h = 60 * 6 / 57.3;
+    p.t += straight + 1, p.p[0] += 250 * (straight + 1) * std::cos(h), p.p[2] += 250 * (straight + 1) * std::sin(h);
+    put(p), eilever::TurnTick(k, p.t);
+  }
+  Check(on && straight >= 4 && straight <= 9 && eilever::g_turnFrom && eilever::g_turnRounds == 4 && eilever::g_turnTook == 7.5 && eilever::g_turnWait == 60 && eilever::g_retryAt == 0,
+        "empty items lever: ... it follows the camera of the culling hook, and goes on where it was when the way is straight");
+  {  // the first check of the start after it: the calls' own control again, then the one round that is missing
+    const auto hooks = g_checkHooks;
+    g_checkHooks = [] { return std::string(); };
+    g_lever = g_leverRt = true, eilever::g_checkedOnce = false, g_roundsGood = eilever::g_turnRounds, g_phase = kWaitCheck;
+    const bool goes = eilever::Phases(k) && g_phase.load() == kCheck && g_checkRounds == 1;
+    g_checkHooks = hooks, g_checkRounds = kRounds, eilever::g_hooks = false, g_lever = g_leverRt = false, g_phase = kOff;
+    Check(goes, "empty items lever: ... its first check then has one round, after the control, not four");
+  }
+  // switched off at rest, and the flight mode off at rest
+  eilever::g_turnOut = true;
+  k.on = false, eilever::Tick(k, 1e9);
+  const bool off = !eilever::AtRest() && !leftcam::g_want.load() && !eilever::g_turnFrom;
+  k.on = true, k.flight = false, eilever::g_turnOut = true, eilever::TurnTick(k, 5100);
+  const bool noFlight = !eilever::AtRest();
+  Check(off && noFlight, "empty items lever: ... switched off at rest it is off, and without the flight mode it is back");
+  // no camera any more (the mission left): the lever's own start finds out
+  k.flight = true, leftcam::g_ms = GetTickCount64() - 10000;
+  eilever::g_turnOut = true, eilever::g_turnT0 = 5200;
+  eilever::TurnTick(k, 5202);
+  const bool holds = eilever::AtRest();
+  eilever::TurnTick(k, 5204);
+  Check(holds && !eilever::AtRest(), "empty items lever: ... and back when the culling hook sees no camera for 3 s");
+  eilever::g_turnFrom = false, eilever::g_turning = {}, eilever::g_retryAt = 0, eilever::g_restWait = eilever::kQuietSec, thold::g_nHooked = hooked;
+  LvEnd();
+  // no Quad Views: the quiet with the guard's own camera, until it is straight
+  LvBuild();
+  UpObjs({0});
+  LearnTypes();
+  eilever::g_mem = Flying([](int) { return 100.0f; });
+  g_next = NewList(61), LvFrame(), Checked(), g_phase = kLvRun, g_started = false;
+  leftcam::g_ms = 0;
+  fly(eilever::g_pos, 6000, 5, 6);
+  eilever::g_restWait = eilever::kQuietSec, eilever::g_resting = false;
+  eilever::TurnRest(6005, 26);
+  eiguard::Begin(eiguard::g_req.load());
+  const uint64_t left = LvFrame() + LvFrame();
+  const bool quiet = !left && !eilever::AtRest() && eilever::g_resting && eilever::g_restTurn && !eilever::g_mem && !g_list.load();
+  eilever::Wake(6100, "straight again");
+  Check(quiet && !eilever::g_resting && !eilever::g_restTurn && eilever::g_restWait == eilever::kQuietSec, "empty items lever: without Quad Views it is quiet in a turn, and the pause is no longer the next time");
+  eiguard::g_lightReq = false, eiguard::Begin(kGen);
+  eolive::g_countWatch = count;
+  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_pay = eilever::Account{};
   LvEnd();
 }
 // What is left out does not pay: no list, no recordings, no check, the guard follows the camera only; and back.
