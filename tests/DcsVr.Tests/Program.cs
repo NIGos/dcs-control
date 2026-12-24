@@ -8217,9 +8217,9 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
       try
       {
           var rest = Task.Run(async () => { await Task.Delay(250); File.WriteAllText(saving, Saved(0, Q33, Q33, Q33, Q33, Q33)); });
-          Require(PimaxFovea.ResolveSettled(new VrProfile()) is { Pimax.Mismatch: null } settled && Math.Abs(settled.Profile.FoveaWidth - .33) < 1e-6, "the launch waits for the rest"); rest.Wait();
+          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: null } settled && Math.Abs(settled.Profile.FoveaWidth - .33) < 1e-6, "the launch waits for the rest"); rest.Wait();
           File.WriteAllText(saving, Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); File.SetLastWriteTimeUtc(saving, DateTime.UtcNow.AddMinutes(-1)); var watch = System.Diagnostics.Stopwatch.StartNew();
-          Require(PimaxFovea.ResolveSettled(new VrProfile()) is { Pimax.Mismatch: not null } && watch.ElapsedMilliseconds < 200, "an older file is not waited for");
+          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: not null } && watch.ElapsedMilliseconds < 200, "an older file is not waited for");
       }
       finally { PimaxFovea.SettingsPath = before; } }
     // Off is saved two ways: the level −1, or the switch alone with the level kept.
