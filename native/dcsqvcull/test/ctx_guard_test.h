@@ -530,6 +530,132 @@ void ForeignRearmTests() {
     Check(first && leftOnTop && again, "F1 ShaderFast: Dispatch re-arm refuses a foreign hook after ours");
   }
   Check(d3ds::g_foreignRearmRefused.load() == refused0 + 2, "F1: refused re-arms are counted");
+  // #62: another program hooked before us, d3d11 rewrote the slot, that program hooks again (over ours).
+  {
+    void* table[1] = {foreign};
+    void** const saveSlot = chainfast::g_setSlot;
+    void* const saveSeen = chainfast::g_setSeen;
+    const chainfast::SetCsFn saveOrig = chainfast::g_setOrig;
+    chainfast::g_setSlot = table;
+    chainfast::g_setSeen = foreign;
+    chainfast::RearmSet();
+    const bool first = table[0] == reinterpret_cast<void*>(&chainfast::H_CSSetShader);
+    table[0] = d3dB;
+    chainfast::RearmSet();
+    table[0] = foreign;
+    chainfast::RearmSet();
+    const bool left = table[0] == foreign && chainfast::g_setOrig == reinterpret_cast<chainfast::SetCsFn>(d3dB);
+    chainfast::g_setSlot = saveSlot;
+    chainfast::g_setSeen = saveSeen;
+    chainfast::g_setOrig = saveOrig;
+    void* seen = nullptr;
+    const bool arm = d3ds::AdoptOnArm(foreign, seen) && d3ds::AdoptOnArm(foreign, seen) &&
+                     d3ds::AdoptOnArm(d3dB, seen) && !d3ds::AdoptOnArm(foreign, seen);
+    Check(first && left && arm, "#62: a foreign hook seen at install is not adopted again after d3d11's own entry");
+  }
+}
+
+// #62: a program that keeps its own hook in a slot of DCS's context table (a stub outside this image that forwards to
+// whatever it found there) beside the split filter's hooks, on a real WARP context with d3d11's own rewrites. Wherever
+// it goes in, every chain must end in d3d11: a cycle runs the stack out.
+void ForeignHookerTests() {
+  subvar::NoWrap noWrap;
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ic = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ic))) {
+    QvSkip("#62: no WARP device\n");
+    return;
+  }
+  Ctx* c = nullptr;
+  ic->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c));
+  ID3D11Device1* d1 = nullptr;
+  dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1));
+  ID3DDeviceContextState* st = nullptr;
+  if (d1) d1->CreateDeviceContextState(0, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &st);
+  ID3D11RasterizerState* rs = nullptr;
+  D3D11_RASTERIZER_DESC rd{};
+  rd.FillMode = D3D11_FILL_SOLID;
+  rd.CullMode = D3D11_CULL_NONE;
+  dev->CreateRasterizerState(&rd, &rs);
+  // jmp [rip+0]; the original's address
+  auto* const code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+  if (!c || !st || !rs || !code) {
+    Check(false, "#62: test device objects");
+    return;
+  }
+  const uint8_t jmp[6] = {0xFF, 0x25, 0, 0, 0, 0};
+  memcpy(code, jmp, sizeof(jmp));
+  void* const foreign = code;
+  auto foreignOrig = [&] { void* p; memcpy(&p, code + 6, 8); return p; };
+
+  sf::Ctx* const saveCtx = sf::g_ctx.load();
+  const uint32_t saveActive = sf::g_active;
+  ResetGuard();
+  for (int i = 0; i < sf::kHookCount; ++i) sf::g_slot[i] = DcsQv_ContextSlot(sf::kSlotNames[i]);
+  sf::g_ctx = c;
+  sf::g_active = sf::kDefaultOps;
+  void** const vt = *reinterpret_cast<void***>(c);
+  void** const slot = &vt[sf::g_slot[sf::kRS]];
+  void* const ours = sf::kHooks[sf::kRS];
+  auto foreignIn = [&] {  // as such a program does: whatever is there is its original
+    if (*slot == foreign) return;
+    void* const cur = *slot;
+    memcpy(code + 6, &cur, 8);
+    d3ds::WriteTablePointer(slot, foreign);
+  };
+  auto swapRound = [&] {
+    ID3DDeviceContextState* prev = nullptr;
+    c->SwapDeviceContextState(st, &prev);
+    c->SwapDeviceContextState(prev, nullptr);
+    if (prev) prev->Release();
+  };
+  auto ends = [&] {  // the slot's chain ends in d3d11 (followed by address: a cycle must not be run)
+    void* p = *slot;
+    for (int n = 0; n < 8; ++n) {
+      if (p == foreign) p = foreignOrig();
+      else if (p == ours) p = sf::g_orig[sf::kRS];
+      else return d3ds::AdoptableOrig(p, nullptr);
+    }
+    return false;
+  };
+  auto works = [&] {
+    if (!ends()) return false;
+    ID3D11RasterizerState* got = nullptr;
+    c->RSSetState(nullptr);
+    c->RSSetState(rs);
+    c->RSGetState(&got);
+    if (got) got->Release();
+    return got == rs;
+  };
+
+  foreignIn();
+  const bool under = sf::HookTable() && *slot == ours && works();
+  swapRound();
+  const bool rewritten = *slot == ours && works();
+  Check(under && rewritten, "#62: a foreign hook that was there first: ours over it, then over d3d11's entry");
+  foreignIn();
+  sf::Lost();  // a site call finds the slot not ours
+  Check(works(), "#62: the foreign hook goes back in over ours: no cycle at the next site call");
+  sf::UnhookTable();
+  sf::HookTable();
+  Check(works(), "#62: the filter off and on again under a foreign hook: no cycle");
+  swapRound();
+  Check(*slot == ours && works(), "#62: d3d11's next rewrite puts ours back in");
+  sf::UnhookTable();
+  Check(!AnyFilterHook(vt) && d3ds::AdoptableOrig(*slot, nullptr), "#62: d3d11's table after the filter is off");
+
+  ResetGuard();
+  sf::g_ctx = saveCtx;
+  sf::g_active = saveActive;
+  rs->Release();
+  st->Release();
+  d1->Release();
+  c->Release();
+  SettleGpu(dev, ic);
+  ic->Release();
+  dev->Release();
+  VirtualFree(code, 0, MEM_RELEASE);
 }
 
 }  // namespace ctxguardtest

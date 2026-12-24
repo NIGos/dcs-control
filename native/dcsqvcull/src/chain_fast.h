@@ -977,6 +977,7 @@ void RearmSet() {
     return;
   }
   g_setOrig = reinterpret_cast<SetCsFn>(cur);
+  g_setSeen = cur;  // #62: the last entry adopted (d3dstate.h)
   d3ds::WriteTablePointer(slot, reinterpret_cast<void*>(&H_CSSetShader));
   g_setRearms.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1233,7 +1234,7 @@ void RearmId(ID3D11DeviceContext* c) {
       d3ds::g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
-    g_idOrig[i] = cur;
+    g_idOrig[i] = g_idSeen[i] = cur;  // #62: the last entry adopted (d3dstate.h)
     d3ds::WriteTablePointer(&vt[g_idSlot[i]], kIdHooks[i]);
   }
 }
