@@ -17,6 +17,7 @@ ChainFast	AsubGpuGridTiming	measure only (Faster object culling A/B GPU timing a
 ChainFast	AsubGpuGridVerifySec	safety check of AsubGpuGrid (exactness check period; default 300 s ships, a FAIL turns the grid off; 0 only for a dev A/B)
 Color	ArmRepair	dev A/B of the tone-map arm repair (R47); default 3 is the shipped behaviour
 Color	GlareHalfAlloc	VRAM option (f7: glare textures at half the allocation, same image by construction; real-GPU byte compare QV_GLARE_HW=1 pending), default 0 ships until that compare
+Color	StarSize	the stars by angle (star_size.h), not flown yet; developer ini, default 0
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
@@ -219,7 +220,7 @@ TerrainHold	*	measure only: what share of the later views' terrain commands repe
 TerrainRec	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): the archived terrain item recorder (terrain_rec.h), developer ini
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
-Views	*	ThreeViews research part (0.7 three_views.h), default 0 = nothing installed; no app option
+Views	*	ThreeViews research part (0.7 three_views.h), default 0 = nothing installed; no app option; also LampLight, FarGroundShade, SunGlare (view_fix.h): not flown yet, developer ini, default 0
 Water	FrustumLogEvery	measure only (F9 water vs main frustum lines, dev ini), default 0 ships
 Water	MergeLogSec	tuning of MergeWaterSample (window line period; default 10)
 Water	MergeWaterSample	F9 research part (water_merge.h, live key for an ABBA in one start), default 0 = nothing installed; no app option
