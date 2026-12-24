@@ -346,6 +346,26 @@ function effectiveFovea(p) {
     // The horizontal offset moves a fixed focus sideways, mirrored per eye (positive outward): the preview shows the left eye.
     side:quad(p) && p.gaze === 'Fixed' ? Math.max(-.5, Math.min(.5, Number(p.quadHorizontalOffset) || 0)) : 0,pimax:false};
 }
+/** The focus size in use, when it is far larger than usual: {w, h, area, tracked}, else null. Pimax's own presets use up to
+ *  13% of the view with eye tracking and 21% with a fixed focus, the Quest 3's starting values 41%. Your own Quad Views
+ *  layer sets its size itself. */
+const LARGE_FOCUS = {tracked:.36, fixed:.5};
+function largeFocus(p) {
+  if (!p || p.desktop) return null;
+  const c = p.quadViews === 'PimaxNative' && state?.pimax?.found && !pimaxUnreadable(state.pimax) ? state.pimax.converted : null;
+  const size = quad(p) && !p.quadViewsLayerDirectory ? effectiveFovea(p) : c?.nativeWidth > 0 ? {w:c.nativeWidth, h:c.nativeHeight} : null;
+  if (!size) return null;
+  const tracked = p.gaze === 'EyeTracked', area = size.w*size.h;
+  return area > LARGE_FOCUS[tracked ? 'tracked' : 'fixed'] + 1e-9 ? {w:size.w, h:size.h, area, tracked} : null;
+}
+/** The largest area the pilot chose to keep, with eye tracking and without: no notice again up to that size. */
+function keptFocus() { try { const kept = JSON.parse(localStorage.getItem('largeFocusKept') ?? '{}'); return kept && typeof kept === 'object' ? kept : {}; } catch { return {}; } }
+function largeFocusNotice(p) { const f = largeFocus(p); return f && f.area > (Number(keptFocus()[f.tracked ? 'tracked' : 'fixed']) || 0) + .005 ? f : null; }
+function keepLargeFocus() {
+  const f = largeFocus(profile); if (!f) return;
+  try { localStorage.setItem('largeFocusKept', JSON.stringify({...keptFocus(), [f.tracked ? 'tracked' : 'fixed']:f.area})); } catch { }
+  renderPage();
+}
 /** The refresh rate in use: the headset's own when the profile follows it, null while that is not known (no frame limit is
  *  then derived, HeadsetRefresh.Resolve); the profile's when it is set by hand, as always with Virtual Desktop and with a
  *  SteamVR that has no rate set. */
@@ -432,6 +452,7 @@ function featureNotes(p) {
     notes.quad.push(['info',cheeky && p.runtime === 'Pimax' ? 'Pimax native does not run with DLSS 5.' : 'Pimax native needs Pimax Play.']);
   if (p.quadViews === 'QuadViewsFoveated' && cheeky && p.quadViewsLayerDirectory) notes.quad.push(['needs','DLSS 5 needs the bundled Quad Views.','quadViewsLayerDirectory','Open']);
   if (pimaxSource(p) && state?.pimax && !state.pimax.found) notes.quad.push(['needs','Pimax Play values not found.','foveaSource','Open']);
+  { const large = largeFocusNotice(p); if (large) notes.quad.push(['needs',`Very large focus area: ${Math.round(large.w*100)}% × ${Math.round(large.h*100)}%.`,p.quadViews === 'PimaxNative' ? 'quadViews' : 'foveaSource','Open','keepFocus']); }
   // The app keeps a verified copy of the runtime file, so it is asked for only when there is neither that copy nor a file of the profile's own.
   if (p.neuralRendering && !p.neuralRuntimePath && !state?.savedRuntime) notes.dlss.push(['needs','DLSS 5 file missing.','neuralRuntimePath','Select file']);
   if ((p.cpuBoost && p.boostElevated) || (p.pauseTobiiDesktop && !p.desktop && !vdRoute(p))) notes.boost.push(['info','Asks for administrator rights (UAC) at launch.']);
@@ -454,7 +475,7 @@ function renderLaunchNotice() {
   const n = state?.launchNotice, box = $('launchNotice'), html = n ? launchNoticeHtml(n) : '';
   box.hidden = !n; if (box.innerHTML !== html) box.innerHTML = html;
 }
-function noteHtml([kind,text,path,action]) { return `<div class="feature-note ${kind}"><span>${escape(text)}</span>${path ? `<button class="link-button" data-reveal="${path}"${action === 'Select file' ? ' data-browse-after="1"' : ''}>${escape(action)}</button>` : ''}</div>`; }
+function noteHtml([kind,text,path,action,keep]) { return `<div class="feature-note ${kind}"><span>${escape(text)}</span>${path ? `<button class="link-button" data-reveal="${path}"${action === 'Select file' ? ' data-browse-after="1"' : ''}>${escape(action)}</button>` : ''}${keep ? '<button type="button" class="link-button" data-keep-focus>Keep this size</button>' : ''}</div>`; }
 /** Home's rows, the presets and the facts beside the open tab. */
 function renderFeatures() { if (!profile) return; renderHomeRows(); renderPresets(); renderInfo(); }
 /** Back to the applied profile's settings, exactly as Launch DCS would use them. */
@@ -1890,6 +1911,9 @@ function updateControls() {
   // Pixels DCS renders for the four views, against normal stereo at the same resolution (before DLSS; overlap counts twice).
   const pixels = quad(profile) ? e.periphery**2 + e.w*e.h*e.focus**2 : null;
   $('coverageNote').textContent = pixels !== null ? `DCS renders about ${Math.round(pixels*100)}% of the pixels of normal stereo rendering (before DLSS upscaling).` : owns ? '' : 'Its own tool sets the focus area.';
+  { const large = largeFocusNotice(profile), follows = large && (pimaxSource(profile) && e.pimax || profile.quadViews === 'PimaxNative'); $('largeFocus').hidden = !large;
+    $('largeFocusText').textContent = large ? `The focus area is very large: ${focusShare(large.w,large.h)}.` : '';
+    $('largeFocusMore').textContent = large ? `The larger it is, the less performance Quad Views gains. ${follows ? 'In Pimax Play, higher numbers make it smaller.' : 'Lower Focus width or Focus height to make it smaller.'}` : ''; }
   renderPimax(); renderFeatures(); renderSavedRuntime();
   // Inside a job that forbids breakaway the DCS launcher cannot start the game (LaunchSafety.CurrentJob).
   const launcher = fields.find(f => f.path === 'keepDcsLauncher'), blocked = Boolean(state?.launcherBlocked);
@@ -2868,7 +2892,7 @@ function adoptDraft(next) {
   showProfile(); change(); boostChanged();
 }
 // Test hooks exercise the same controls and command bridge; the fixture host never starts DCS or opens dialogs.
-window.dcsUi = {engineRefusals,loadNotices,showLaunchNotice,refreshDlssFocus,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,takeDcsSettings,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,openSearch,searchFor,renderSearch,renderChanges,undoLast,putBack,changesBetween,waitingChanges,groupOn,get page(){return page;},get undoSteps(){return undoSteps;},get flightLog(){return flightLog;},set flightLog(v){flightLog = v;},get presetContents(){return presetContents;},draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,HEADSETS,UI,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
+window.dcsUi = {largeFocus,largeFocusNotice,engineRefusals,loadNotices,showLaunchNotice,refreshDlssFocus,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,takeDcsSettings,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,openSearch,searchFor,renderSearch,renderChanges,undoLast,putBack,changesBetween,waitingChanges,groupOn,get page(){return page;},get undoSteps(){return undoSteps;},get flightLog(){return flightLog;},set flightLog(v){flightLog = v;},get presetContents(){return presetContents;},draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,HEADSETS,UI,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
 // More / Less: shows or hides a setting's (or a card's) detail text; every page load starts with it folded.
 document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;

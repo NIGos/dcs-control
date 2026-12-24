@@ -10,6 +10,7 @@ City lights, stars and sun glare that look the same across Quad Views, and clean
   default, under Advanced (GitHub #84).
 - Quad Views uses less video memory: about 39 MB with a focus area of 1952 × 1928 pixels.
 - The DLSS tab tells you when DLSS is off in DCS (GitHub #87).
+- The app tells you when the focus area is unusually large. **Keep this size** closes the note.
 - Diagnostic packages show long stalls in DCS (GitHub #86).
 
 ## Fixed

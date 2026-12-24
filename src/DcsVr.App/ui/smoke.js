@@ -866,6 +866,17 @@ window.runWebSmoke = async function(userGuide) {
       check('The Coverage preview and Home name the preset and its focus size',$('coverageDetail').textContent === 'Pimax preset Balanced · focus 31% × 32% of the view' && $('coverageFocus').textContent.startsWith('Focus 31% × 32%') && $('featureSummary-quad').textContent.endsWith('Pimax Balanced · focus 31% × 32%'));
       ui.profile.gaze = 'Fixed'; show();
       check('With a fixed focus the preset has its larger size, the one measured without eye tracking',ui.effectiveFovea(ui.profile).w === .4573 && ui.effectiveFovea(ui.profile).h === .4546 && $('pimaxFocusSize').textContent === 'Focus area: 46% × 45% of the view, with a fixed focus.' && $('coverageDetail').textContent === 'Pimax preset Balanced · focus 46% × 45% of the view');
+      // A focus area far larger than usual: said on Home and on the page until the pilot keeps the size; again when it grows.
+      { const conv = ui.state.pimax.converted, at = [conv.width,conv.height,conv.fixedWidth,conv.fixedHeight], kept = localStorage.getItem('largeFocusKept'); localStorage.removeItem('largeFocusKept');
+        const size = (w,h) => { Object.assign(conv,{width:w,height:h,fixedWidth:w,fixedHeight:h}); show(); return !$('largeFocus').hidden && $('featureNotes-quad').textContent.includes('Very large focus area'); };
+        ui.navigate('foveation'); ui.profile.gaze = 'EyeTracked';
+        const usual = size(.39,.33), large = size(.7,.7), text = $('largeFocus').textContent, short = [...document.querySelectorAll('#featureNotes-quad .feature-note span')].every(n => n.textContent.length <= 40);
+        $('largeFocus').querySelector('[data-keep-focus]').click(); const closed = $('largeFocus').hidden && !$('featureNotes-quad').textContent.includes('Very large'), smaller = size(.65,.65), larger = size(.8,.8);
+        ui.profile.gaze = 'Fixed'; const quest = size(.55,.75), fixed = size(.75,.75);
+        document.querySelector('#featureNotes-quad [data-keep-focus]')?.click(); const home = $('largeFocus').hidden;
+        check('A very large focus area is said, and Keep this size closes it until it grows',!usual && large && text.includes('70% × 70% of the view') && text.includes('In Pimax Play, higher numbers') && short && closed && !smaller && larger && !quest && fixed && home,JSON.stringify({usual,large,text,short,closed,smaller,larger,quest,fixed,home}));
+        if (kept === null) localStorage.removeItem('largeFocusKept'); else localStorage.setItem('largeFocusKept',kept);
+        [conv.width,conv.height,conv.fixedWidth,conv.fixedHeight] = at; ui.profile.gaze = 'Fixed'; show(); }
       // The Quest 3's tall focus area on a narrow view, and taller ones: the focus and periphery labels never touch.
       { const conv = ui.state.pimax.converted, at = [conv.fixedWidth,conv.fixedHeight];
         ui.navigate('foveation');

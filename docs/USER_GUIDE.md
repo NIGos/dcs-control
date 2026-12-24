@@ -318,6 +318,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 - **Vertical position** moves the focus area up or down. For cockpit gauges, try −10 to −20. **Horizontal position** moves a fixed focus area toward the nose (negative) or outward. For both, 100 is a quarter of the view.
 - **Move focus with head angle** (off, under **Advanced**), for the Meta Quest 3 with a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
 - **Coverage preview** shows the focus area to scale. Compare the frame rate in the same scene as you change it.
+- If the focus area is unusually large, the app says so on Home and above **Coverage preview**. If you want it that large, choose **Keep this size**: the note comes back only if the area grows further.
 - With a Pimax Play **preset** (Performance, Balanced, Quality, Extreme) the bundled Quad Views draws the preset as Pimax does.
 
 | Pimax Play preset | Focus resolution | Periphery resolution | Focus area, eye tracked | Focus area, fixed |

@@ -553,6 +553,7 @@ function initializeLayout() {
     if (t.dataset.openGroup && !busy) navigate(tabOf(t.dataset.openGroup), UI.sections.some(s => s.tabs.includes(t.dataset.openGroup)) ? undefined : 'group-'+t.dataset.openGroup);
     if (t.dataset.liveUndo) undoLive(t.dataset.liveUndo);
     if (t.dataset.liveKeep) { flightLog.entries = flightLog.entries.filter(x => x.id !== t.dataset.liveKeep); saveFlightLog(); renderFlightChanges(); }
+    if ('keepFocus' in t.dataset && !busy) { keepLargeFocus(); return; }
     if ('troubleSeen' in t.dataset) { try { localStorage.setItem('flightTroubleSeen', flight?.flight?.start ?? ''); } catch { } renderTrouble(); renderNavigation(); }
   });
   document.addEventListener('keydown',e => {
