@@ -4,8 +4,9 @@ using System.Text.RegularExpressions;
 
 namespace DcsVr.Core;
 
-/// <summary>Pimax Play's per-side focus values for one eye (runtime_quadviews_fine_fov_*). This app sizes the focus at the
-/// percentage Pimax Play shows: Quick 25% is a focus 25% of the view, Fine Left + Right → Center 33% + 10% is 43%.</summary>
+/// <summary>Pimax Play's stored per-side values for one eye (runtime_quadviews_fine_fov_*). <see cref="Width"/> and
+/// <see cref="Height"/> are the mean stored values: the focus size in Quick mode, the part left out in Fine mode
+/// (<see cref="PimaxFovea.Convert"/>).</summary>
 public sealed record PimaxEyeFov(double Left, double Right, double Up, double Down)
 {
     public double Width => (Left + Right) / 2;
@@ -14,17 +15,16 @@ public sealed record PimaxEyeFov(double Left, double Right, double Up, double Do
 
 /// <summary>Bundled Quad Views values converted from Pimax Play's settings.</summary>
 /// <param name="Transition">Pimax blends the focus edge (Transition Mode Linear or Alpha, not Off).</param>
-/// <param name="RequestedWidth">Width before the bundled provider's 0.9 cap.</param>
+/// <param name="RequestedWidth">Width before the bundled provider's limits (0.1 to 0.9).</param>
 /// <param name="NativeWidth">The focus share of the view Pimax's own Quad Views renders from the same settings: with
-/// Custom 1 − the stored value per side (as measured, its number is the part left out: 30 gives 70 %; measured on a
-/// stand and in one worn Fine-mode flight, while a small focus is seen at Custom 30 in a worn headset: not settled, see
-/// docs/INTERFACE.md, "Pimax presets and the real focus size"), with a preset the preset's
-/// own (<see cref="PimaxPresets"/>). 0 when unknown.</param>
+/// Custom 1 − the stored value per side (docs/INTERFACE.md, "Pimax presets and the real focus size": what is measured
+/// and what is not), with a preset the preset's own (<see cref="PimaxPresets"/>). 0 when unknown.</param>
 /// <param name="Preset">The name of the Pimax preset these values are (<see cref="PimaxPresets"/>); null for Custom.</param>
 /// <param name="FixedWidth">A preset's focus without eye tracking, used by a profile with a fixed focus (a preset has two
 /// sizes; <see cref="Width"/> is the eye-tracked one). 0 for Custom, whose one size serves both.</param>
+/// <param name="FromEdges">Fine mode: the sliders are distances from the view's edges, and the size is what they leave.</param>
 public sealed record PimaxConversion(double Width, double Height, double FocusScale, double PeripheralScale, bool Transition,
-    double RequestedWidth, double RequestedHeight, bool Clamped, bool Asymmetric, double NativeWidth = 0, double NativeHeight = 0, string? Preset = null, double FixedWidth = 0, double FixedHeight = 0)
+    double RequestedWidth, double RequestedHeight, bool Clamped, bool Asymmetric, double NativeWidth = 0, double NativeHeight = 0, string? Preset = null, double FixedWidth = 0, double FixedHeight = 0, bool FromEdges = false)
 {
     /// <summary>The focus size a profile gets: a preset's fixed-focus size without eye tracking, else the one size.</summary>
     public (double Width, double Height) For(GazeMode gaze) => gaze == GazeMode.Fixed && FixedWidth > 0 && FixedHeight > 0 ? (FixedWidth, FixedHeight) : (Width, Height);
@@ -202,8 +202,8 @@ public sealed record AppliedFovea(string? Stamp, double FoveaWidth, double Fovea
 
 /// <summary>
 /// Pimax Play's units, with Pimax Play's own conversion and rounding, and the Quick-style units a profile's own focus
-/// values are edited in. The focus is the percentage Pimax Play shows: Quick Horizontal FOV q is a focus q % of the view
-/// wide; Fine "Left → Center" p and "Right → Center" p' add up to a focus p + p' % wide.
+/// values are edited in: Quick Horizontal FOV q is a focus q % of the view wide. Fine's sliders count the other way:
+/// "Left → Center" p and "Right → Center" p' leave a focus 100 − p − p' % wide (<see cref="PimaxFovea.Convert"/>).
 /// </summary>
 public static class PimaxPlayUnits
 {
@@ -256,10 +256,12 @@ public static class PimaxPlayUnits
 }
 
 /// <summary>
-/// Converts Pimax Play's Quad View settings to bundled Quad-Views-Foveated values. The focus is the percentage Pimax Play
-/// shows (product rule): width (left + right) / 2 and height (up + down) / 2 of the stored values, so Quick 25 % is 0.25 × 0.25
-/// and Fine 0.66/0.20 (33/10 → Center) is 0.43. Pimax's own runtime renders 1 − that instead ("fine fov left eye: L=0.75" for
-/// Quick 25 %, 4882×4820 at 5424×5356 × 1.2).
+/// Converts Pimax Play's Quad View settings to bundled Quad-Views-Foveated values.
+/// Fine: a slider is how far that edge of the focus sits from the edge of the view, stored × 2, so the focus is
+/// 1 − (left + right) / 2 wide and 1 − (up + down) / 2 high: 0.66/0.20 (33/10 → Center) is 0.57 (GitHub #85). Pimax's
+/// runtime renders the same ("fine fov left eye: L=0.2 R=0.7 U=0.32 D=0.32" and 2440×1714 at 5424×5356 for 40/15 · 34/34).
+/// Quick: the focus is the percentage Pimax Play shows (product rule), so 25 % is 0.25 × 0.25. Pimax's own runtime
+/// renders 1 − that instead ("fine fov left eye: L=0.75" for Quick 25 %, 4882×4820 at 5424×5356 × 1.2).
 /// The focus pixel density is 0.5 + gaze_resolution_scale × 2.5, i.e. Center Resolution / 100 (0.28 → logged
 /// m_focusPixelDensity 1.2 with Pimax Play 2026-10); the periphery is 0.01 + periphery_resolution_scale × 0.98 (0.1414 → 0.148572).
 /// </summary>
@@ -269,12 +271,17 @@ public static class PimaxFovea
     public static string SettingsPath { get; set; } = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Pimax", "AppConfig", "global.json");
     /// <summary>Quad-Views-Foveated caps each focus axis at 90 %.</summary>
     public const double ProviderCap = .9;
+    /// <summary>The smallest focus per axis Quad-Views-Foveated renders, and a profile may have: 10 %.</summary>
+    public const double ProviderFloor = .1;
     /// <summary>The Custom page's values shown when a preset is selected and Pimax Play saved none (Quick 33 %, Center
     /// Resolution 113 %, Peripheral Resolution 20 %, the values <see cref="PimaxPlayUnits.QuickFov"/> also falls back to).
     /// A preset never renders them.</summary>
     public const double DefaultQuickFov = .33, DefaultGaze = .25, DefaultPeriphery = .1919;
-    public const string SameLabelNote = "The focus is the percentage shown in Pimax Play: Quick Horizontal FOV 25% is a focus 25% of the view wide; Fine Left → Center 33% and Right → Center 10% add up to 43%.";
-    public const string Explanation = "The focus is the percentage shown in Pimax Play: Quick, Horizontal and Vertical FOV per axis; Fine, Left → Center + Right → Center (and Top + Bottom). Center Resolution 120% is a 1.2× pixel density, as in Pimax's runtime log, and Peripheral Resolution 15% is 0.149.";
+    /// <summary>How the selected mode's numbers give the focus size.</summary>
+    public static string SizeNote(PimaxQuadViewsSettings pimax) => pimax.Converted.FromEdges
+        ? "Each slider moves one edge of the focus in from the edge of the view, and the focus is what is left: Left → Center 33% and Right → Center 10% leave 57%."
+        : "The focus is the percentage shown in Pimax Play: Horizontal FOV 25% is a focus 25% of the view wide.";
+    public const string Explanation = "Center Resolution 120% is a 1.2× pixel density, as in Pimax's runtime log, and Peripheral Resolution 15% is 0.149.";
 
     public static bool UsesPimaxPlay(VrProfile profile) =>
         profile.FoveaSource == FoveaSource.PimaxPlay && profile.Runtime != RuntimeKind.VirtualDesktop
@@ -309,6 +316,8 @@ public static class PimaxFovea
             var fromQuick = Read("runtime_quadviews_fine_fov_left_left") is null;
             if (Eye("left") is not { } left || Eye("right") is not { } right) return null;
             var type = Read("piplay_quadviews_fine_type") is { } t ? (int)t : (int?)null;
+            // Quick sliders standing in for missing per-side values are sizes, whatever the mode.
+            var perSide = new[] { "left", "right" }.All(eye => new[] { "left", "right", "up", "down" }.All(side => Read($"runtime_quadviews_fine_fov_{eye}_{side}") is not null));
             int? transitionType = Read("runtime_quadviews_focus_transition_type") is { } tt ? (int)tt : null;
             var play = new PimaxPlayView(type == 1 ? "Fine" : "Quick", PimaxPlayUnits.CenterResolution(gaze), PimaxPlayUnits.PeripheralResolution(periphery),
                 PimaxPlayUnits.QuickFov(quickH), PimaxPlayUnits.QuickFov(quickV), PimaxPlayUnits.VerticalOffset(Read("runtime_quadviews_vertical_focus_offset")),
@@ -319,7 +328,7 @@ public static class PimaxFovea
                 PimaxPlayUnits.TransitionCurve(Read("runtime_quadviews_focus_blend_mode") is { } m ? (int)m : null), PimaxPlayUnits.Alpha(Read("runtime_quadviews_focus_transition_opacity_percent")));
             return new(Path.GetFullPath(path), File.GetLastWriteTimeUtc(path), type, quickH, quickV, left, right, fromQuick, gaze, periphery,
                 transitionType ?? 0, Read("runtime_quadviews_focus_blend_area"),
-                PimaxPresets.Find(level) is { } preset ? PimaxPresets.Convert(preset) : Convert(left, right, gaze, periphery, play.TransitionMode != "Off"), play,
+                PimaxPresets.Find(level) is { } preset ? PimaxPresets.Convert(preset) : Convert(left, right, gaze, periphery, play.TransitionMode != "Off", play.Fine && perSide), play,
                 fromQuick || level is { } l && l != PimaxQuadViewsSettings.CustomLevel && l != PimaxQuadViewsSettings.LegacyCustomLevel ? null : Mismatch(play, left, right), level);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException) { return null; }
@@ -353,16 +362,20 @@ public static class PimaxFovea
             : $"Pimax Play's {play.Mode} sliders and the values its runtime uses differ: {string.Join("; ", differences)}. Pimax's runtime renders with its own values, and so does bundled Quad Views. Open Pimax Play's Quad View page, or restart the Pimax service, to bring them back in line.";
     }
 
-    public static PimaxConversion Convert(PimaxEyeFov left, PimaxEyeFov right, double gazeScale, double peripheryScale, bool transition)
+    /// <param name="fine">Fine mode: the stored values are distances from the view's edges, not a size.</param>
+    public static PimaxConversion Convert(PimaxEyeFov left, PimaxEyeFov right, double gazeScale, double peripheryScale, bool transition, bool fine = false)
     {
         // Both eyes normally mirror each other; bundled Quad Views uses one size for both.
-        var width = (left.Width + right.Width) / 2; var height = (left.Height + right.Height) / 2;
-        double Axis(double value) => Math.Clamp(value, .1, ProviderCap);
+        double storedWidth = (left.Width + right.Width) / 2, storedHeight = (left.Height + right.Height) / 2;
+        var width = fine ? 1 - storedWidth : storedWidth; var height = fine ? 1 - storedHeight : storedHeight;
+        double Axis(double value) => Math.Clamp(value, ProviderFloor, ProviderCap);
+        // Fine reaches both limits: 5/5 is exactly 90 % (float32 noise aside), 50/50 leaves 1 %.
+        bool Outside(double value) => fine ? value > ProviderCap + 1e-6 || value < ProviderFloor - 1e-6 : value > ProviderCap;
         var asymmetric = Math.Abs(left.Left - left.Right) > .005 || Math.Abs(right.Left - right.Right) > .005 || Math.Abs(left.Up - left.Down) > .005 || Math.Abs(right.Up - right.Down) > .005;
         return new(Axis(width), Axis(height), Math.Clamp(PimaxPlayUnits.FocusDensity(gazeScale), .5, 2), Math.Clamp(PimaxPlayUnits.PeripheryDensity(peripheryScale), .15, 1), transition,
-            width, height, width > ProviderCap || height > ProviderCap, asymmetric,
+            width, height, Outside(width) || Outside(height), asymmetric,
             // Pimax's own Quad Views: each stored value is the part of the view left outside the focus on that side.
-            Math.Clamp(1 - width, 0, 1), Math.Clamp(1 - height, 0, 1));
+            Math.Clamp(1 - storedWidth, 0, 1), Math.Clamp(1 - storedHeight, 0, 1), FromEdges: fine);
     }
 
     /// <summary>The profile with Pimax Play's converted values when it takes its focus area from Pimax Play.</summary>
@@ -389,15 +402,27 @@ public static class PimaxFovea
     /// <summary>"46% × 45% of the view": the focus size bundled Quad Views renders for these values.</summary>
     public static string FocusShort(PimaxConversion c, GazeMode gaze = GazeMode.EyeTracked) => FocusShort(c.For(gaze).Width, c.For(gaze).Height);
     public static string FocusShort(double width, double height) => FormattableString.Invariant($"{PimaxPlayUnits.JsRound(width * 100)}% × {PimaxPlayUnits.JsRound(height * 100)}% of the view");
+    /// <summary>The values written are what versions up to 0.8.1 made of these same Fine settings (the sum of the sliders
+    /// as the size): the difference is this app's correction (GitHub #85), not a change in Pimax Play.</summary>
+    public static bool WrittenAsFineSum(PimaxQuadViewsSettings pimax, AppliedFovea? written)
+    {
+        static bool Same(double a, double b) => Math.Abs(a - b) < 1e-6;
+        var c = pimax.Converted;
+        return written is not null && c.FromEdges && Same(written.FoveaWidth, Math.Clamp(1 - c.RequestedWidth, ProviderFloor, ProviderCap)) && Same(written.FoveaHeight, Math.Clamp(1 - c.RequestedHeight, ProviderFloor, ProviderCap))
+            && Same(written.QuadFocusScale, c.FocusScale) && Same(written.PeripheralScale, c.PeripheralScale);
+    }
+    private const string FineCorrected = "Pimax Play's Fine mode is now read at its real size";
     /// <summary>What Launch DCS will do about focus values that differ from those written at Apply.</summary>
-    public static string WillUpdate(PimaxQuadViewsSettings pimax, GazeMode gaze = GazeMode.EyeTracked) => pimax.QuadViewsOff ? "Quad View is Off in Pimax: focus will be updated to this profile's own values at launch."
+    public static string WillUpdate(PimaxQuadViewsSettings pimax, GazeMode gaze = GazeMode.EyeTracked, AppliedFovea? written = null) => pimax.QuadViewsOff ? "Quad View is Off in Pimax: focus will be updated to this profile's own values at launch."
         : pimax.Unreadable ? $"Pimax uses its Quad View {pimax.Short}, which cannot be read: focus will be updated to this profile's own values at launch."
         : pimax.Measured is { } preset ? $"Pimax uses its Quad View preset {preset.Name}: focus will be updated to {FocusShort(pimax.Converted, gaze)} at launch."
+        : WrittenAsFineSum(pimax, written) ? $"{FineCorrected}: focus will be updated to {FocusShort(pimax.Converted)} at launch."
         : $"Pimax Play changed: focus will be updated to {pimax.Play.Short} at launch.";
     /// <summary>What Launch DCS did (<see cref="WillUpdate"/>).</summary>
-    public static string Updated(PimaxQuadViewsSettings pimax, GazeMode gaze = GazeMode.EyeTracked) => pimax.QuadViewsOff ? "Quad View is Off in Pimax: focus updated to this profile's own values."
+    public static string Updated(PimaxQuadViewsSettings pimax, GazeMode gaze = GazeMode.EyeTracked, AppliedFovea? written = null) => pimax.QuadViewsOff ? "Quad View is Off in Pimax: focus updated to this profile's own values."
         : pimax.Unreadable ? $"Pimax uses its Quad View {pimax.Short}, which cannot be read: focus updated to this profile's own values."
         : pimax.Measured is { } preset ? $"Pimax uses its Quad View preset {preset.Name}: focus updated to {FocusShort(pimax.Converted, gaze)}."
+        : WrittenAsFineSum(pimax, written) ? $"{FineCorrected}: focus updated to {FocusShort(pimax.Converted)}."
         : $"Pimax Play changed: focus updated to {pimax.Play.Short}.";
 
     /// <summary>A known preset: what bundled Quad Views renders for it. Otherwise why there are no Pimax values to use,
@@ -415,17 +440,17 @@ public static class PimaxFovea
     /// <summary>Above this share Quad Views saves little over normal stereo rendering.</summary>
     public const double HeavyPixelShare = .6;
 
-    /// <summary>The 90 % cap in Pimax Play's units, or null when Pimax's focus fits.</summary>
+    /// <summary>What Pimax asks for where the bundled provider's limits change it, or null when Pimax's focus fits: Quick's
+    /// FOV value above the 90 % cap, or the size Fine's sliders leave outside 10 % to 90 %.</summary>
     public static string? CapNote(PimaxQuadViewsSettings pimax)
     {
         var c = pimax.Converted; if (!c.Clamped) return null;
-        // In Pimax Play's units the focus is Quick's FOV value, or Fine's Left + Right (Top + Bottom) → Center.
-        var p = pimax.Play; var parts = new List<string>();
+        if (c.FromEdges)
+            return $"Pimax Play's sliders leave a focus {FocusShort(c.RequestedWidth, c.RequestedHeight)}. Bundled Quad Views renders 10% to 90% per axis, so it renders {FocusShort(c.Width, c.Height)}.";
+        var parts = new List<string>();
         int Shown(double share) => (int)PimaxPlayUnits.JsRound(share * 100);
-        if (c.RequestedWidth > ProviderCap)
-            parts.Add(p.Fine ? FormattableString.Invariant($"Left + Right → Center add up to {Shown(c.RequestedWidth)}%") : FormattableString.Invariant($"Horizontal FOV is {Shown(c.RequestedWidth)}%"));
-        if (c.RequestedHeight > ProviderCap)
-            parts.Add(p.Fine ? FormattableString.Invariant($"Top + Bottom → Center add up to {Shown(c.RequestedHeight)}%") : FormattableString.Invariant($"Vertical FOV is {Shown(c.RequestedHeight)}%"));
+        if (c.RequestedWidth > ProviderCap) parts.Add(FormattableString.Invariant($"Horizontal FOV is {Shown(c.RequestedWidth)}%"));
+        if (c.RequestedHeight > ProviderCap) parts.Add(FormattableString.Invariant($"Vertical FOV is {Shown(c.RequestedHeight)}%"));
         return $"In Pimax Play {string.Join(" and ", parts)}. Bundled Quad Views renders a focus of at most 90% of the view, so it renders 90%.";
     }
 
@@ -437,7 +462,7 @@ public static class PimaxFovea
         if (pimax.Mismatch is { } mismatch) notes.Add(mismatch);
         var share = PixelShare(c.Width, c.Height, c.FocusScale, c.PeripheralScale);
         if (share >= HeavyPixelShare)
-            notes.Add(FormattableString.Invariant($"With these values bundled Quad Views renders about {Math.Round(share * 100)}% of the pixels of normal stereo rendering, so it saves little. Lower Center Resolution or the focus size in Pimax, or choose Set here."));
+            notes.Add(FormattableString.Invariant($"With these values bundled Quad Views renders about {Math.Round(share * 100)}% of the pixels of normal stereo rendering, so it saves little. Lower Center Resolution {(c.FromEdges ? "or raise the → Center sliders" : "or the focus size")} in Pimax, or choose Set here."));
         if (CapNote(pimax) is { } cap) notes.Add(cap);
         if (c.Asymmetric)
             notes.Add(p.Fine
@@ -480,6 +505,7 @@ public static class PimaxFovea
             ? $"Pimax now uses its Quad View {resolved.Pimax.Short}, which cannot be read. Launch DCS updates the focus area to this profile's own values."
             : resolved.Pimax.Measured is { } preset
             ? $"Pimax uses its Quad View preset {preset.Name}. Launch DCS updates the focus area to it ({FocusShort(resolved.Pimax.Converted, applied.Gaze)})."
+            : WrittenAsFineSum(resolved.Pimax, written) ? $"{FineCorrected}. Launch DCS updates the focus area to it ({FocusShort(resolved.Pimax.Converted)})."
             : $"Pimax Play's Quad View settings changed since Apply (Pimax Play now: {resolved.Pimax.Play.Short}). Launch DCS updates the focus area to these values.";
     }
 

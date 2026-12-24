@@ -614,7 +614,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     private static string? FoveaChanged(AppliedProfile? applied) =>
         applied is not null && PimaxFovea.UsesPimaxPlay(applied.Profile) && PimaxFovea.Resolve(applied.Profile) is { Pimax: { } pimax } resolved
             && !PimaxFovea.SameFovea(resolved.Profile, applied.Fovea ?? AppliedFovea.From(applied.Profile, null))
-            ? PimaxFovea.WillUpdate(pimax, applied.Profile.Gaze) : null;
+            ? PimaxFovea.WillUpdate(pimax, applied.Profile.Gaze, applied.Fovea) : null;
     /// <summary>A running DCS.exe; the offline verification host reports none.</summary>
     private bool DcsRunning() => offline ? _offlineDcs : DcsProcess.AnyRunning();
 
@@ -1622,7 +1622,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             preset = s.Preset, presetName = s.PresetName, level = s.Level, quadViewsOff = s.QuadViewsOff, nativeOffWarning = s.QuadViewsOff ? PimaxFovea.NativeOffWarning : null, presetNote = s.Preset ? PimaxFovea.PresetNote(s) : null,
             capNote = PimaxFovea.CapNote(s), leftEye = s.LeftEye, rightEye = s.RightEye, fromQuickSliders = s.FromQuickSliders, gazeScale = s.GazeResolutionScale,
             peripheryScale = s.PeripheryResolutionScale, transitionMode = s.Play.TransitionMode, converted = c, stamp = s.Stamp, summary = PimaxFovea.Summary(s),
-            notes = PimaxFovea.Notes(s).Skip(1), explanation = PimaxFovea.Explanation, sameLabelNote = PimaxFovea.SameLabelNote,
+            notes = PimaxFovea.Notes(s).Skip(1), explanation = PimaxFovea.Explanation, sizeNote = PimaxFovea.SizeNote(s),
             eyeResolution = eye is { } e ? new { width = e.Width, height = e.Height,
                 focusWidth = PimaxPlayUnits.FocusPixels(e.Width, c.Width, c.FocusScale), focusHeight = PimaxPlayUnits.FocusPixels(e.Height, c.Height, c.FocusScale),
                 pimaxFocusWidth = PimaxPlayUnits.FocusPixels(e.Width, c.RequestedWidth, PimaxPlayUnits.FocusDensity(s.GazeResolutionScale)), pimaxFocusHeight = PimaxPlayUnits.FocusPixels(e.Height, c.RequestedHeight, PimaxPlayUnits.FocusDensity(s.GazeResolutionScale)) } : null };

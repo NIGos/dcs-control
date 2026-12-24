@@ -7847,15 +7847,15 @@ Test("Setup detection reads the Sboys route, tracking, gaze, refresh and Pimax Q
     var result = SetupDetection.Detect(ProfilePresets.All.Single(x => x.Id == "pimax-combined"), inventory, sources);
     var p = result.Profile;
     Require(result.Active.Route == RuntimeKind.SboysSteamVr && p.Runtime == RuntimeKind.SboysSteamVr && result.Detected.Any(d => d.Field == "tracking" && d.Value.StartsWith("SLAM", StringComparison.Ordinal)) && p.Gaze == GazeMode.EyeTracked);
-    // Fine mode 33/10 → Center left and right, 33/33 top and bottom: a focus of the percentages Pimax Play shows, 0.43 × 0.66 at 1.125.
-    Require(p.HeadsetRefreshHz == 72 && Math.Abs(p.QuadFocusScale - 1.125) < 1e-9 && Math.Abs(p.PeripheralScale - .198062) < 1e-9 && Math.Abs(p.FoveaWidth - .43) < 1e-9 && Math.Abs(p.FoveaHeight - .66) < 1e-9 && p.QuadEdgeBlend == .2);
+    // Fine mode 33/10 → Center left and right, 33/33 top and bottom: the focus is what the sliders leave, 0.57 × 0.34 at 1.125.
+    Require(p.HeadsetRefreshHz == 72 && Math.Abs(p.QuadFocusScale - 1.125) < 1e-9 && Math.Abs(p.PeripheralScale - .198062) < 1e-9 && Math.Abs(p.FoveaWidth - .57) < 1e-9 && Math.Abs(p.FoveaHeight - .34) < 1e-9 && p.QuadEdgeBlend == .2);
     Require(p.FoveaSource == FoveaSource.PimaxPlay && p.Id == "pimax-combined" && result.Detected.Count >= 8); // identity is left to the interface's naming
     Require(result.Notes.Any(n => n.StartsWith("Pimax Play · Fine: Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%")) && result.Notes.Any(n => n.Contains("centres the focus on your gaze")));
     // Detection shows Pimax Play's own labels and values, not converted fractions.
     Require(result.Detected.Single(d => d.Label == "L-Eye Right → Center").Value == "10%" && result.Detected.Single(d => d.Label == "Center Resolution").Value == "113%" && result.Detected.All(d => d.Label != "Focus width"));
     Require(!ProfileValidation.Validate(p).Any(i => i.Code == "peripheral-scale"));
 });
-Test("The focus is the percentage Pimax Play shows", () =>
+Test("In Quick mode the focus is the percentage Pimax Play shows", () =>
 {
     // Quick 33 %: the runtime stores 0.33 per side; the focus is 0.33 × 0.33 of the view (Pimax's own runtime renders 0.67).
     var quick = PimaxFovea.Read(Make("pimax-quick/global.json", PimaxJson(0, .33, .33, .33, .33)))!;
@@ -8003,19 +8003,49 @@ Test("Pimax's Quad View presets: the fixed focus as measured, the eye-tracked on
     Require(custom.Measured is null && !custom.Unreadable && custom.Converted.Preset is null && custom.Converted.FixedWidth == 0 && custom.Converted.For(GazeMode.Fixed) == custom.Converted.For(GazeMode.EyeTracked) && Math.Abs(custom.Converted.Width - .30) < 1e-9 && Math.Abs(custom.Converted.Height - .30) < 1e-9 && Math.Abs(custom.Converted.NativeWidth - .70) < 1e-9 && Math.Abs(custom.Converted.NativeHeight - .70) < 1e-9);
     Require(PimaxPlayUnits.FocusPixels(5424, custom.Converted.NativeWidth, custom.Converted.FocusScale) == 4556 && PimaxPlayUnits.FocusPixels(5356, custom.Converted.NativeHeight, custom.Converted.FocusScale) == 4500 && custom.Stamp.StartsWith("0.3|0.3|1.2|", StringComparison.Ordinal), custom.Stamp);
     Require(PimaxFovea.WillUpdate(custom) == "Pimax Play changed: focus will be updated to " + custom.Play.Short + " at launch." && PimaxFovea.Updated(custom) == "Pimax Play changed: focus updated to " + custom.Play.Short + ".", PimaxFovea.WillUpdate(custom));
-    // The reporter's Fine values (GitHub #23): 40 + 15 and 34 + 34 as shown, 55 % x 68 %, unchanged; Pimax native renders 45 % x 32 % (its log: 2440 x 1714 at 1.0).
-    var fine = PimaxFovea.Convert(new(.80, .30, .68, .68), new(.30, .80, .68, .68), .2, .1515, true);
-    Require(Math.Abs(fine.Width - .55) < 1e-9 && Math.Abs(fine.Height - .68) < 1e-9 && Math.Abs(fine.NativeWidth - .45) < 1e-9 && Math.Abs(fine.NativeHeight - .32) < 1e-9 && fine.Asymmetric
+    // Fine 40/15 · 34/34 (GitHub #23) leaves 45 % x 32 %, as Pimax's runtime logs it with eye tracking on (2440 x 1714 at 1.0).
+    var fine = PimaxFovea.Convert(new(.80, .30, .68, .68), new(.30, .80, .68, .68), .2, .1515, true, fine: true);
+    Require(fine.FromEdges && !custom.Converted.FromEdges && Math.Abs(fine.Width - .45) < 1e-9 && Math.Abs(fine.Height - .32) < 1e-9 && Math.Abs(fine.NativeWidth - .45) < 1e-9 && Math.Abs(fine.NativeHeight - .32) < 1e-9 && fine.Asymmetric
         && PimaxPlayUnits.FocusPixels(5424, fine.NativeWidth, fine.FocusScale) == 2440 && PimaxPlayUnits.FocusPixels(5356, fine.NativeHeight, fine.FocusScale) == 1714);
+});
+Test("In Fine mode the focus is what the sliders leave of the view (GitHub #85)", () =>
+{
+    string Fine(double left, double right, double top, double bottom, double gaze = .2, int type = 1) => PimaxJson(type, left, right, top, bottom, gaze: gaze, periphery: .0909).TrimEnd('}')
+        + FormattableString.Invariant($",\"piplay_quadviews_fine_fov_top_to_center\":{top},\"piplay_quadviews_fine_fov_bottom_to_center\":{bottom},\"piplay_quadviews_fine_fov_left_left_to_center\":{left},\"piplay_quadviews_fine_fov_left_right_to_center\":{right},\"piplay_quadviews_fine_fov_right_left_to_center\":{right},\"piplay_quadviews_fine_fov_right_right_to_center\":{left}}}");
+    // Top 41, bottom 38, left 38, right 32: 30 % x 21 % of the view, not 70 % x 79 %.
+    var path = Make("pimax-fine/85.json", Fine(.76, .64, .82, .76)); var reported = PimaxFovea.Read(path)!; var c = reported.Converted;
+    Require(reported.Play.Short == "Fine 38/32 · 41/38 · 100% · 10%" && reported.Mismatch is null && c.FromEdges && !c.Clamped && c.Asymmetric && Math.Abs(c.Width - .30) < 1e-9 && Math.Abs(c.Height - .21) < 1e-9
+        && Math.Abs(c.NativeWidth - c.Width) < 1e-9 && Math.Abs(c.NativeHeight - c.Height) < 1e-9 && PimaxFovea.CapNote(reported) is null && PimaxFovea.SizeNote(reported).Contains("leave 57%"), $"{reported.Play.Short}: {c.Width} x {c.Height}");
+    var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaSource = FoveaSource.PimaxPlay };
+    var cfg = ConfigurationWriters.QuadViews(PimaxFovea.Resolve(p, path).Profile);
+    Require(cfg.Contains("horizontal_focus_section=0.3") && cfg.Contains("vertical_focus_section=0.21"), cfg);
+    // The same stored values with the Quick tab selected keep Quick's rule.
+    Require(PimaxFovea.Read(Make("pimax-fine/quick.json", Fine(.76, .64, .82, .76, type: 0)))! is { Converted: { FromEdges: false } q } && Math.Abs(q.Width - .70) < 1e-9 && Math.Abs(q.Height - .79) < 1e-9, "Quick is unchanged");
+    // Fine without per-side values falls back to the Quick sliders, which are sizes.
+    Require(PimaxFovea.Read(Make("pimax-fine/sliders.json", "{\"piplay_quadviews_fine_type\":1,\"runtime_quadviews_gaze_resolution_scale\":0.25,\"runtime_quadviews_periphery_resolution_scale\":0.1919,\"piplay_quadviews_quick_horizontal_gaze_fov_scale\":0.25,\"piplay_quadviews_quick_vertical_gaze_fov_scale\":0.25}"))!.Converted is { FromEdges: false, Width: .25, Height: .25 }, "Quick sliders stand in");
+    // 50/50 (stored 0.99) leaves 1 %: the smallest focus the provider renders, never an empty one, and the page says so.
+    var closed = PimaxFovea.Read(Make("pimax-fine/closed.json", Fine(.99, .99, .99, .99)))!;
+    Require(closed.Converted is { Width: .1, Height: .1, Clamped: true } && PimaxFovea.CapNote(closed) == "Pimax Play's sliders leave a focus 1% × 1% of the view. Bundled Quad Views renders 10% to 90% per axis, so it renders 10% × 10% of the view."
+        && !ProfileValidation.Validate(PimaxFovea.Resolve(p, closed.Path).Profile).Any(i => i.Severity == IssueSeverity.Error), PimaxFovea.CapNote(closed) ?? "no note");
+    // 5/5, the lowest Pimax Play sets, is exactly the cap (as float32 too); less is capped.
+    var open = PimaxFovea.Read(Make("pimax-fine/open.json", Fine(.10000000149011612, .10000000149011612, .1, .1)))!;
+    Require(!open.Converted.Clamped && Math.Abs(open.Converted.Width - .9) < 1e-6 && open.Converted.Height == .9, "5/5");
+    Require(PimaxFovea.Convert(new(.02, .02, .5, .5), new(.02, .02, .5, .5), .2, .15, true, fine: true) is { Width: .9, Height: .5, Clamped: true }, "below 5");
+    // Applied with the sum of the sliders (up to 0.8.1): the correction is announced as ours, not as a change in Pimax Play.
+    var now = PimaxFovea.Resolve(p, path).Profile; var old = AppliedFovea.From(now with { FoveaWidth = .70, FoveaHeight = .79 }, "0.7|0.79");
+    Require(PimaxFovea.WillUpdate(reported, written: old) == "Pimax Play's Fine mode is now read at its real size: focus will be updated to 30% × 21% of the view at launch."
+        && PimaxFovea.Updated(reported, written: old) == "Pimax Play's Fine mode is now read at its real size: focus updated to 30% × 21% of the view."
+        && PimaxFovea.ChangedSinceApply(p, old, path) == "Pimax Play's Fine mode is now read at its real size. Launch DCS updates the focus area to it (30% × 21% of the view).", PimaxFovea.WillUpdate(reported, written: old));
+    Require(PimaxFovea.ChangedSinceApply(p, AppliedFovea.From(now, reported.Stamp), path) is null && PimaxFovea.WillUpdate(reported, written: old with { FoveaWidth = .6 }).StartsWith("Pimax Play changed", StringComparison.Ordinal), "once, and a real change keeps its own message");
 });
 Test("The focus area follows Pimax Play only for bundled Quad Views with Pimax Play as the source, and is never written to Pimax", () =>
 {
     var path = Make("pimax-resolve/global.json", PimaxJson(1, .66, .20, .66, .66, transition: -1)); var before = File.ReadAllText(path);
     var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = .5, FoveaHeight = .5, QuadEdgeBlend = .25 };
     var resolved = PimaxFovea.Resolve(p, path);
-    Require(resolved.Applies && Math.Abs(resolved.Profile.FoveaWidth - .43) < 1e-9 && Math.Abs(resolved.Profile.FoveaHeight - .66) < 1e-9 && resolved.Profile.QuadFocusScale == 1.125 && resolved.Profile.QuadEdgeBlend == 0, "Pimax transition off means no edge blending");
+    Require(resolved.Applies && Math.Abs(resolved.Profile.FoveaWidth - .57) < 1e-9 && Math.Abs(resolved.Profile.FoveaHeight - .34) < 1e-9 && resolved.Profile.QuadFocusScale == 1.125 && resolved.Profile.QuadEdgeBlend == 0, "Pimax transition off means no edge blending");
     var quad = ConfigurationWriters.QuadViews(resolved.Profile);
-    Require(quad.Contains("horizontal_focus_section=0.43") && quad.Contains("vertical_focus_section=0.66") && quad.Contains("focus_multiplier=1.125") && quad.Contains("peripheral_multiplier=0.198062"), quad);
+    Require(quad.Contains("horizontal_focus_section=0.57") && quad.Contains("vertical_focus_section=0.34") && quad.Contains("focus_multiplier=1.125") && quad.Contains("peripheral_multiplier=0.198062"), quad);
     Require(PimaxFovea.Resolve(p with { FoveaSource = FoveaSource.Profile }, path).Profile == p with { FoveaSource = FoveaSource.Profile });
     Require(PimaxFovea.Resolve(p with { QuadViews = QuadProvider.PimaxNative }, path) is { Applies: false } native && native.Profile.FoveaWidth == .5);
     Require(PimaxFovea.Resolve(p with { QuadViewsLayerDirectory = "alternative" }, path).Profile.FoveaWidth == .5);
@@ -8057,7 +8087,7 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
     string Shows(PimaxQuadViewsSettings s) => string.Join(", ", s.Play.Controls.Select(c => c.Label + " " + c.Value));
     var fine = PimaxFovea.Read(Make("pimax-play-fine/global.json", Saved(1, F33, F10, F10, F33, F33)))!;
     Require(Shows(fine) == "Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%, Bottom → Center 33%, L-Eye Left → Center 33%, L-Eye Right → Center 10%, R-Eye Left → Center 10%, R-Eye Right → Center 33%, Transition Mode Alpha, Transition Range 5%, Alpha 50%", Shows(fine));
-    Require(fine.Play.Short == "Fine 33/10 · 33/33 · 113% · 20%" && fine.Mismatch is null && Math.Abs(fine.Converted.Width - .43) < 1e-6 && Math.Abs(fine.Converted.Height - .66) < 1e-6 && fine.Converted.Transition);
+    Require(fine.Play.Short == "Fine 33/10 · 33/33 · 113% · 20%" && fine.Mismatch is null && Math.Abs(fine.Converted.Width - .57) < 1e-6 && Math.Abs(fine.Converted.Height - .34) < 1e-6 && fine.Converted.Transition);
     Require(PimaxFovea.Summary(fine).StartsWith("Pimax Play · Fine: Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%"));
     var quick = PimaxFovea.Read(Make("pimax-play-quick/global.json", Saved(0, Q33, Q33, Q33, Q33, Q33)))!;
     Require(Shows(quick) == "Center Resolution 113%, Peripheral Resolution 20%, Horizontal FOV 33%, Vertical FOV 33%, Vertical Offset 0, Transition Mode Alpha", Shows(quick));
@@ -8073,7 +8103,7 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
     Require(ShowsBundled(fine) == Shows(fine), "Fine mode has no Vertical Offset");
     // Fine mode selected while the runtime still holds the Quick values (or the reverse): both are shown, the runtime's are used.
     var stale = PimaxFovea.Read(Make("pimax-play-stale/global.json", Saved(1, Q33, Q33, Q33, Q33, Q33)))!;
-    Require(stale.Mismatch is { } m && m.Contains("L-Eye Right → Center shows 10% but the runtime uses 16%") && m.Contains("runtime renders with its own values") && Math.Abs(stale.Converted.Width - .33) < 1e-6, stale.Mismatch ?? "no mismatch");
+    Require(stale.Mismatch is { } m && m.Contains("L-Eye Right → Center shows 10% but the runtime uses 16%") && m.Contains("runtime renders with its own values") && Math.Abs(stale.Converted.Width - .67) < 1e-6, stale.Mismatch ?? "no mismatch");
     var quickStale = PimaxFovea.Read(Make("pimax-play-stale-quick/global.json", Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)))!;
     Require(quickStale.Mismatch is { } q && q.Contains("Horizontal FOV shows 33% but the runtime uses 30%") && !q.Contains("Vertical FOV"), quickStale.Mismatch ?? "no mismatch");
     // The per-eye resolution comes from DCS's stereo views, not the Quad Views block logged before them.
@@ -8711,12 +8741,12 @@ Test("Profiles saved without foveaSource keep their own focus values; new profil
     Require(JsonData.Deserialize<VrProfile>(File.ReadAllText(file)) is { FoveaSource: FoveaSource.Profile, FoveaWidth: .44 }, "Applied profile.json at startup");
     Throws<System.Text.Json.JsonException>(() => JsonData.Deserialize<VrProfile>("{\"foveaSource\":\"PimaxPlay\",\"fakeSetting\":1}"));
 });
-Test("Default focus values keep their stored fractions; Pimax's Center and Peripheral Resolution match them", () =>
+Test("Default focus values are Pimax Play's Fine 33/10 · 33/33 as converted", () =>
 {
     var p = new VrProfile();
     Require(p.FoveaWidth == .57 && p.FoveaHeight == .34 && p.QuadFocusScale == 1.125 && p.PeripheralScale == .19);
-    var converted = PimaxFovea.Convert(new(.66, .20, .66, .66), new(.20, .66, .66, .66), .25, .1919, true);
-    Require(Math.Abs(converted.Width - .43) < 1e-9 && Math.Abs(converted.Height - .66) < 1e-9 && converted.FocusScale == p.QuadFocusScale && Math.Abs(converted.PeripheralScale - p.PeripheralScale) < .01);
+    var converted = PimaxFovea.Convert(new(.66, .20, .66, .66), new(.20, .66, .66, .66), .25, .1919, true, fine: true);
+    Require(Math.Abs(converted.Width - p.FoveaWidth) < 1e-9 && Math.Abs(converted.Height - p.FoveaHeight) < 1e-9 && converted.FocusScale == p.QuadFocusScale && Math.Abs(converted.PeripheralScale - p.PeripheralScale) < .01);
 });
 Test("Import settles feature combinations exactly like the interface checklist", () =>
 {
@@ -8762,9 +8792,9 @@ Test("Applied profile.json keeps the user's focus values; Pimax Play's converted
         var plan = service.Preview(draft, new() { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime });
         string Text(string file) => Encoding.UTF8.GetString(plan.Files.Single(f => Path.GetFileName(f.Path) == file).Content);
         Require(JsonData.Deserialize<VrProfile>(Text("profile.json")) == draft, "profile.json holds the user's own draft");
-        Require(Text("settings.cfg").Contains("horizontal_focus_section=0.43") && Text("settings.cfg").Contains("peripheral_multiplier=0.198062") && Text("settings.cfg").Contains("focus_multiplier=1.125"), "The provider gets Pimax's values");
+        Require(Text("settings.cfg").Contains("horizontal_focus_section=0.57") && Text("settings.cfg").Contains("peripheral_multiplier=0.198062") && Text("settings.cfg").Contains("focus_multiplier=1.125"), "The provider gets Pimax's values");
         var written = JsonData.Deserialize<AppliedFovea>(Text(AppliedFovea.FileName));
-        Require(written.Stamp == PimaxFovea.Read(pimax)!.Stamp && Math.Abs(written.FoveaWidth - .43) < 1e-9 && Math.Abs(written.FoveaHeight - .66) < 1e-9);
+        Require(written.Stamp == PimaxFovea.Read(pimax)!.Stamp && Math.Abs(written.FoveaWidth - .57) < 1e-9 && Math.Abs(written.FoveaHeight - .34) < 1e-9);
         var journal = service.Apply(plan).Current;
         var saved = journal.Entries.Single(e => Path.GetFileName(e.Path) == "profile.json").Path;
         VrProfile Applied() => JsonData.Deserialize<VrProfile>(File.ReadAllText(saved));
@@ -8976,7 +9006,7 @@ Test("Launch updates only Pimax Play's focus values in place, and Back to stock 
         var applied = service.SyncApplied(draft, inventory); var countBefore = service.Originals.Status().Count;
         string Entry(string file) => applied.Journal.Entries.Single(e => Path.GetFileName(e.Path) == file).Path;
         var settings = Entry("settings.cfg"); var fovea = Entry(AppliedFovea.FileName); var launchJson = File.ReadAllText(Entry("launch.json"));
-        Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.43"), "Applied with Pimax Fine 33/10");
+        Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.57"), "Applied with Pimax Fine 33/10");
         Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "Unchanged Pimax values: nothing written");
         File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33));
         var (updated, start) = service.SyncAndPrepareLaunch(draft, inventory);
@@ -8988,9 +9018,16 @@ Test("Launch updates only Pimax Play's focus values in place, and Back to stock 
         var journal = service.Originals.ReadCurrent()!;
         Require(journal.Entries.Where(e => e.Path == settings || e.Path == fovea).All(e => e.InstalledSha256 == Hashing.FileSha256(e.Path)), "The applied profile records the new installed hashes");
         Require(PimaxFovea.ChangedSinceApply(draft, PimaxFovea.ReadApplied(Entry("profile.json"))) is null && service.SyncApplied(null, inventory).Kind == LaunchSyncKind.Unchanged, "Up to date afterwards");
+        // Applied by a version that took Fine's sliders as the size (GitHub #85): corrected in place at the next launch, once, and named as such.
+        File.WriteAllText(pimax, PimaxJson(1, .66, .20, .66, .66)); var fine = PimaxFovea.Resolve(draft).Profile; var sum = fine with { FoveaWidth = .43, FoveaHeight = .66 };
+        service.Originals.UpdateInstalled([(settings, Encoding.UTF8.GetBytes(File.ReadAllText(settings).Replace(ConfigurationWriters.QuadViews(PimaxFovea.Resolve(draft, Make("launch-sync/pimax/quick.json", PimaxJson(0, .33, .33, .33, .33))).Profile), ConfigurationWriters.QuadViews(sum)))),
+            (fovea, Encoding.UTF8.GetBytes(JsonData.Serialize(AppliedFovea.From(sum, "0.43|0.66"))))]);
+        Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.43"), "the earlier size is installed");
+        Require(service.SyncApplied(draft, inventory) is { Kind: LaunchSyncKind.FoveaUpdated, Message: "Pimax Play's Fine mode is now read at its real size: focus updated to 57% × 34% of the view." }
+            && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57") && File.ReadAllText(settings).Contains("vertical_focus_section=0.34") && service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "Fine corrected in place, once");
         // An edited settings.cfg is not updated in place: the profile is written again in full, over the edit.
         File.WriteAllText(pimax, PimaxJson(1, .66, .20, .66, .66)); AtomicFile.WriteText(settings, File.ReadAllText(settings) + "# user\n");
-        Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && !File.ReadAllText(settings).EndsWith("# user\n") && File.ReadAllText(settings).Contains("horizontal_focus_section=0.43"), "Written again");
+        Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && !File.ReadAllText(settings).EndsWith("# user\n") && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57"), "Written again");
         Require(service.RestoreOriginals().Complete && File.ReadAllText(options) == Lua && !File.Exists(settings) && !File.Exists(fovea), "Back to stock DCS after in-place updates completes");
     }
     finally { PimaxFovea.SettingsPath = previous; }
