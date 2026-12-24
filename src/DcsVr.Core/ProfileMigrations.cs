@@ -54,6 +54,14 @@ public static class ProfileMigrations
     /// (not 0.19) keeps what it ran: the new key gets that value, clamped to 0.2-1. Every other profile loads 0.75. 0.7.0-0.7.5
     /// refuse unknown keys, so only a value other than 0.75 is written, as the app itself does ([WrittenWhenChanged]).</summary>
     public const string FoveatedSrPeriphery = "foveated-sr-periphery";
+    /// <summary>Pimax Play's Quick mode is read at its real size after 0.8.1 (GitHub #85): FOV 30 leaves 70 % of the view,
+    /// where earlier versions rendered 30 %. Owner's decision 2026-12-24: nobody's flight changes unasked, so a saved profile
+    /// that follows Quick mode keeps the focus it had, as its own values (<see cref="PimaxFovea.KeepShown(VrProfile, string?)"/>),
+    /// all of them keys and values 0.8.1 reads. Fine mode is not kept (it was plainly wrong), nor are presets (measured).
+    /// With Pimax Play's file missing there is nothing to keep, unless the applied profile flew its values: then the
+    /// update waits for the file. The applied profile itself goes by its pimax-fovea.json (<see cref="AtStart"/>).</summary>
+    public const string PimaxQuickKept = "pimax-quick-size-kept";
+    public const string PimaxQuickKeptStatus = "Your focus area keeps its size and is now under Set here. For Pimax Play's real size, choose From Pimax Play.";
     public const string FileName = "migrations.json";
 
     /// <param name="Key">The profile key (JSON name; any casing, every occurrence in a hand-edited file).</param>
@@ -70,12 +78,17 @@ public static class ProfileMigrations
     /// has one was written by it, whatever its date, and is left alone.</param>
     /// <param name="Set">Instead of From/To: the number <see cref="Key"/> gets in this profile (its JSON object), or null to
     /// leave it alone; the key is added, or replaced when present.</param>
+    /// <param name="SetAll">Instead of From/To: the keys that change in this profile and their values (null: taken out), or
+    /// null to leave it alone. The second argument: the applied profile flew Pimax Play's values.</param>
     private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect, DateTime Since,
-        Func<JsonElement, double?>? Set = null, string[]? NewKeys = null);
+        Func<JsonElement, double?>? Set = null, string[]? NewKeys = null,
+        Func<JsonElement, bool, Dictionary<string, object?>?>? SetAll = null);
 
     /// <summary>Release times (UTC, the tags v0.7.1-preview, v0.7.5-preview, v0.7.6-preview).</summary>
     private static readonly DateTime Released071 = new(2026, 11, 27, 0, 21, 39, DateTimeKind.Utc), Released075 = new(2026, 12, 7, 13, 42, 59, DateTimeKind.Utc),
-        Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc);
+        Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc),
+        // The first release after 0.8.1: set this to its tag's time when it is made.
+        ReleasedAfter081 = new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
     private static readonly Migration[] Migrations =
@@ -98,6 +111,9 @@ public static class ProfileMigrations
             Released076, StereoPeriphery,
             // New in 0.7.6 and written only when changed: 0.7.5 refuses them, so a file with one is 0.7.6's.
             ["foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset", "neuralTransportWorker", "frameGenSharpComposition"]),
+        new(PimaxQuickKept, "foveaSource", JsonValueKind.Undefined, null, null,
+            "The focus size from Pimax Play's Quick mode is kept as the profile's own (Set here)",
+            PimaxQuickKeptStatus, PimaxFovea.UsesPimaxPlay, ReleasedAfter081, SetAll: KeepPimaxQuick),
     ];
 
     /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super
@@ -110,6 +126,21 @@ public static class ProfileMigrations
         if (!read.FoveatedDlss || read.QuadViews != QuadProvider.None || !double.IsFinite(read.PeripheralScale) || read.PeripheralScale == defaults.PeripheralScale) return null;
         var scale = Math.Clamp(read.PeripheralScale, .2, 1);
         return scale == defaults.FoveatedDlssPeripheralScale ? null : scale;
+    }
+    /// <summary><see cref="PimaxQuickKept"/>. Throws IOException while Pimax Play's file cannot be read: tried again at the next start.</summary>
+    private static Dictionary<string, object?>? KeepPimaxQuick(JsonElement profile, bool flown)
+    {
+        if (Read(profile) is not { } read || !PimaxFovea.UsesPimaxPlay(read)) return null;
+        if (!File.Exists(PimaxFovea.SettingsPath)) return flown ? throw new IOException("Pimax Play's settings were not found") : null;
+        using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { }
+        if (PimaxFovea.KeepShown(read) is not { } kept) return null;
+        return new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["foveaSource"] = nameof(FoveaSource.Profile), ["foveaWidth"] = kept.FoveaWidth, ["foveaHeight"] = kept.FoveaHeight,
+            ["quadFocusScale"] = kept.QuadFocusScale, ["peripheralScale"] = kept.PeripheralScale, ["quadEdgeBlend"] = kept.QuadEdgeBlend,
+            // 0, their default: left out, as the app writes them.
+            ["quadVerticalOffset"] = null, ["quadHorizontalOffset"] = null,
+        };
     }
     private static VrProfile? Read(JsonElement profile)
     {
@@ -126,7 +157,7 @@ public static class ProfileMigrations
     /// copy it came from lists as done (<see cref="RollbackReconciled.ReturnedDone"/>): those are left out for it, the
     /// others run on it, also a migration done here before. Never throws for one file: a file that cannot be read as JSON
     /// is left as it is (the app reports it when it loads it).</summary>
-    public static IReadOnlyList<string> Run(string stateRoot, Action<string>? log = null, IReadOnlyDictionary<string, IReadOnlyCollection<string>>? returned = null)
+    public static IReadOnlyList<string> Run(string stateRoot, Action<string>? log = null, IReadOnlyDictionary<string, IReadOnlyCollection<string>>? returned = null, bool flownPimax = false)
     {
         var record = Read(stateRoot, log);
         var ran = new List<string>();
@@ -151,7 +182,7 @@ public static class ProfileMigrations
                 var skip = returned?.Where(r => r.Value.Contains(migration.Id)).Select(r => r.Key).ToList();
                 todo = [.. ProfileFiles(stateRoot).Where(f => skip is null || !IsPreset(f, skip))];
             }
-            record = RunOne(stateRoot, record, migration, todo, log, out var completed);
+            record = RunOne(stateRoot, record, migration, todo, log, flownPimax, out var completed);
             if (completed && !isDone) ran.Add(migration.Id);
         }
         return ran;
@@ -166,12 +197,17 @@ public static class ProfileMigrations
     /// ran, so a later start (the app after a CLI launch) finds them done.</summary>
     public static (IReadOnlyList<string> Ran, VrProfile? MigratedApplied) AtStart(string stateRoot, string? appliedProfilePath, Action<string>? log, IReadOnlyDictionary<string, IReadOnlyCollection<string>>? returned = null)
     {
-        var ran = Run(stateRoot, log, returned);
-        if (appliedProfilePath is null || ran.Count == 0) return (ran, null);
+        var fovea = appliedProfilePath is null ? null : PimaxFovea.ReadApplied(appliedProfilePath);
+        var ran = Run(stateRoot, log, returned, fovea is { AsShown: true });
+        if (appliedProfilePath is null) return (ran, null);
         try
         {
-            var migrated = Applied(File.ReadAllText(appliedProfilePath), ran);
-            if (migrated is not null) log?.Invoke($"Profile update: the applied profile is shown with {string.Join(", ", ran)}; Launch DCS applies it.");
+            var text = File.ReadAllText(appliedProfilePath);
+            var migrated = ran.Count == 0 ? null : Applied(text, [.. ran.Where(id => id != PimaxQuickKept)]);
+            // Until it is applied again it is shown with the size it flies, at every start.
+            try { migrated = PimaxFovea.KeepShown(migrated ?? JsonData.Deserialize<VrProfile>(text), fovea) ?? migrated; }
+            catch (Exception e) when (e is JsonException or InvalidDataException or NotSupportedException) { }
+            if (migrated is not null && ran.Count > 0) log?.Invoke($"Profile update: the applied profile is shown with {string.Join(", ", ran)}; Launch DCS applies it.");
             return (ran, migrated);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -192,12 +228,19 @@ public static class ProfileMigrations
         var text = profileJson;
         var keys = Keys(profileJson);
         foreach (var migration in Migrations.Where(m => writtenUtc.ToUniversalTime() < m.Since && !(m.NewKeys?.Any(keys.Contains) ?? false)))
-            if (Transform(text, inDraft: false, migration) is { } bytes)
+            if (TransformImport(text, migration) is { } bytes)
             {
                 text = System.Text.Encoding.UTF8.GetString(bytes);
                 log?.Invoke($"Profile update ({migration.Id}): {migration.Log} in the imported profile (written before the change).");
             }
         return text;
+    }
+
+    private static byte[]? TransformImport(string text, Migration migration)
+    {
+        // Pimax Play's file locked just now: the import is read as it is.
+        try { return Transform(text, inDraft: false, migration); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>The keys of a profile file's root object, any casing; none when it is not one.</summary>
@@ -216,7 +259,7 @@ public static class ProfileMigrations
 
     /// <summary>One migration on <paramref name="todo"/> (relative paths); the record after it, or null when the record
     /// could not be written (nothing more runs this start). Completed: no file left (the migration is marked done).</summary>
-    private static Record? RunOne(string stateRoot, Record record, Migration migration, List<string> todo, Action<string>? log, out bool completed)
+    private static Record? RunOne(string stateRoot, Record record, Migration migration, List<string> todo, Action<string>? log, bool flownPimax, out bool completed)
     {
         completed = false;
         if (!Write(stateRoot, record with { Pending = new(record.Pending) { [migration.Id] = todo } }, log)) return null;
@@ -232,7 +275,7 @@ public static class ProfileMigrations
                 log?.Invoke($"Profile update ({migration.Id}): {file} was saved after the update could not write it; it is left as it is.");
                 continue;
             }
-            try { if (Rewrite(path, file == "draft.json", migration)) changed.Add(file); }
+            try { if (Rewrite(path, file == "draft.json", migration, flownPimax)) changed.Add(file); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 left.Add(file);
@@ -299,8 +342,11 @@ public static class ProfileMigrations
     /// support on other graphics).</summary>
     public static string? Status(VrProfile applied, VrProfile migrated)
     {
-        var parts = Migrations.Where(m => m.Effect(applied) != m.Effect(migrated)).Select(m => m.Status).ToList();
-        return parts.Count == 0 ? null : string.Join("; ", parts) + (parts.Count == 1 ? "; Launch DCS applies it." : "; Launch DCS applies them.");
+        var parts = Migrations.Where(m => m.Id != PimaxQuickKept && m.Effect(applied) != m.Effect(migrated)).Select(m => m.Status).ToList();
+        var status = parts.Count == 0 ? null : string.Join("; ", parts) + (parts.Count == 1 ? "; Launch DCS applies it." : "; Launch DCS applies them.");
+        // The same focus as before, so there is nothing to apply: its own sentence.
+        if (!PimaxFovea.UsesPimaxPlay(applied) || PimaxFovea.UsesPimaxPlay(migrated)) return status;
+        return status is null ? PimaxQuickKeptStatus : status + " " + PimaxQuickKeptStatus;
     }
 
     private static bool IsPreset(string file, IReadOnlyCollection<string> names) =>
@@ -319,17 +365,17 @@ public static class ProfileMigrations
 
     /// <summary>Applies <paramref name="migration"/> to the file (the draft's "profile" object, or a preset's root); true
     /// when it was rewritten. A file that is gone or not JSON, or a profile without the value, is left alone.</summary>
-    private static bool Rewrite(string path, bool inDraft, Migration migration)
+    private static bool Rewrite(string path, bool inDraft, Migration migration, bool flownPimax)
     {
         if (!File.Exists(path)) return false;
-        if (Transform(File.ReadAllText(path), inDraft, migration) is not { } bytes) return false;
+        if (Transform(File.ReadAllText(path), inDraft, migration, flownPimax) is not { } bytes) return false;
         AtomicFile.Write(path, bytes);
         return true;
     }
 
     /// <summary>The profile with every occurrence of the migration's key at its From value changed (taken out, or set to
     /// To), when the profile has the Requires key; nothing else changes. Null: nothing to change, or not JSON.</summary>
-    private static byte[]? Transform(string text, bool inDraft, Migration migration)
+    private static byte[]? Transform(string text, bool inDraft, Migration migration, bool flownPimax = false)
     {
         JsonDocument document;
         // JsonDocument keeps repeated keys (JsonNode refuses them), so a hand-edited file is handled like any other.
@@ -341,8 +387,9 @@ public static class ProfileMigrations
             if (root.ValueKind != JsonValueKind.Object) return null;
             var profile = inDraft ? root.EnumerateObject().Where(p => p.NameEquals("profile")).Select(p => p.Value).LastOrDefault() : root;
             if (profile.ValueKind != JsonValueKind.Object) return null;
-            double? set = null;
-            if (migration.Set is { } compute) { if ((set = compute(profile)) is null) return null; }
+            double? set = null; Dictionary<string, object?>? all = null;
+            if (migration.SetAll is { } many) { if ((all = many(profile, flownPimax)) is null) return null; }
+            else if (migration.Set is { } compute) { if ((set = compute(profile)) is null) return null; }
             else if (!profile.EnumerateObject().Any(p => Matches(p, migration))) return null;
             if (migration.Requires is { } required && !profile.EnumerateObject().Any(p => p.Name.Equals(required, StringComparison.OrdinalIgnoreCase))) return null;
             using var stream = new MemoryStream();
@@ -352,24 +399,28 @@ public static class ProfileMigrations
                 {
                     writer.WriteStartObject();
                     foreach (var property in root.EnumerateObject())
-                        if (property.NameEquals("profile") && property.Value.ValueKind == JsonValueKind.Object) { writer.WritePropertyName(property.Name); WriteProfile(writer, property.Value, migration, set); }
+                        if (property.NameEquals("profile") && property.Value.ValueKind == JsonValueKind.Object) { writer.WritePropertyName(property.Name); WriteProfile(writer, property.Value, migration, set, all); }
                         else property.WriteTo(writer);
                     writer.WriteEndObject();
                 }
-                else WriteProfile(writer, root, migration, set);
+                else WriteProfile(writer, root, migration, set, all);
             }
             return stream.ToArray();
         }
     }
     private static bool Matches(JsonProperty p, Migration m) => p.Name.Equals(m.Key, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == m.From;
-    private static void WriteProfile(Utf8JsonWriter writer, JsonElement profile, Migration migration, double? set)
+    private static void WriteProfile(Utf8JsonWriter writer, JsonElement profile, Migration migration, double? set, Dictionary<string, object?>? all)
     {
         writer.WriteStartObject();
         foreach (var property in profile.EnumerateObject())
-            if (set is not null) { if (!property.Name.Equals(migration.Key, StringComparison.OrdinalIgnoreCase)) property.WriteTo(writer); }
+            if (all is not null) { if (!all.ContainsKey(property.Name)) property.WriteTo(writer); }
+            else if (set is not null) { if (!property.Name.Equals(migration.Key, StringComparison.OrdinalIgnoreCase)) property.WriteTo(writer); }
             else if (!Matches(property, migration)) property.WriteTo(writer);
             else if (migration.To is { } to) writer.WriteBoolean(property.Name, to == JsonValueKind.True);
         if (set is { } value) writer.WriteNumber(migration.Key, value);
+        foreach (var (key, to) in all ?? [])
+            if (to is double number) writer.WriteNumber(key, number);
+            else if (to is string text) writer.WriteString(key, text);
         writer.WriteEndObject();
     }
 

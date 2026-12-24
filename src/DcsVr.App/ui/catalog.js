@@ -158,7 +158,7 @@ window.UI = (() => {
     quadViews: {name:'Quad Views', was:'Quad Views provider', choices:[['None','Off','One resolution everywhere.'],['QuadViewsFoveated','Bundled','Works with every feature.','Recommended'],['PimaxNative','Pimax native','From Pimax Play. Not with DLSS 5.']], words:'faster fps foveated slow performance gpu eye tracking'},
     gaze: {name:'Focus movement', choices:[['EyeTracked','Eye tracked','The focus area follows your eyes.'],['Fixed','Fixed','The focus area stays in the center.']], words:'eye tracking'},
     quadTurbo: {name:'Turbo mode', lead:'DCS starts the next frame early.', cost:'The picture lags more in head turns.', words:'fps faster cpu'},
-    foveaSource: {name:'Focus area settings', was:'Focus area source', more:'Pimax Play is read at launch. In Set here, 30 means 30% of the view.', choices:[['PimaxPlay','From Pimax Play','Uses the sizes set there.','Recommended'],['Profile','Set here','Uses the values below.']]},
+    foveaSource: {name:'Focus area settings', was:'Focus area source', more:'Pimax Play is read at launch. In Set here, 30 means 30% of the view. In Pimax Play, FOV 30 leaves 70%.', choices:[['PimaxPlay','From Pimax Play','Uses the sizes set there.','Recommended'],['Profile','Set here','Uses the values below.']]},
     quadFocusScale: {name:'Focus resolution', was:'Center resolution', lead:'Above 100% adds detail and GPU load.', words:'blurry sharp unsharp supersampling'},
     pimaxPeripheral: {name:'Periphery resolution', was:'Peripheral resolution', lead:'Lower values reduce GPU load.', more:'Bundled Quad Views needs at least 16%.', words:'blurry edge shimmer fps faster'},
     pimaxHorizontalFov: {name:'Focus width', was:'Horizontal FOV', lead:'Share of the view, as in Pimax Play’s Quick mode.'},

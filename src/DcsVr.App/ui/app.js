@@ -26,7 +26,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;
 const empty = value => value.trim() || null;
 const num = value => String(Number(Number(value).toFixed(4)));
 /** A profile's own focus values in Pimax Play's Quick units, converted exactly like Pimax Quick (Pimax stores 4 decimals):
- *  Horizontal/Vertical FOV q is a focus q of the view (the percentage Pimax Play shows); Center Resolution c is a pixel density of c / 100
+ *  Horizontal/Vertical FOV q is a focus q of the view (the profile's own; Pimax Play's FOV q leaves 100 - q); Center Resolution c is a pixel density of c / 100
  *  (120% → 1.2); Peripheral Resolution r is a density of 0.01 + 0.98 × (r − 1) / 99 (15% → 0.1486). */
 // <uses-rules>
 const fixed4 = v => Number(v.toFixed(4));
@@ -333,9 +333,9 @@ function effectiveFovea(p) {
   const c = state?.pimax?.found && !pimaxUnreadable(state.pimax) ? state.pimax.converted : null;
   // A Pimax preset has two focus sizes: with eye tracking, and without (PimaxConversion.For): Focus movement picks.
   const fixed = Boolean(c && p.gaze === 'Fixed' && c.fixedWidth > 0 && c.fixedHeight > 0);
-  if (pimaxSource(p) && c) return {w:fixed ? c.fixedWidth : c.width,h:fixed ? c.fixedHeight : c.height,focus:c.focusScale,periphery:c.peripheralScale,blend:c.transition ? p.quadEdgeBlend : 0,offset:0,side:0,pimax:true};
+  if (pimaxSource(p) && c) return {w:fixed ? c.fixedWidth : c.width,h:fixed ? c.fixedHeight : c.height,focus:c.focusScale,periphery:c.peripheralScale,blend:c.transition ? p.quadEdgeBlend : 0,offset:c.verticalOffset || 0,side:0,pimax:true};
   // What is written: bundled Quad Views caps each axis at 0.9; stereo Cheeky uses at least 0.2. The vertical offset is
-  // Quad Views' own (up is positive, the view is 2 high) and one of the profile's own values: none with Pimax Play's.
+  // Quad Views' own (up is positive, the view is 2 high): the profile's own, or Quick mode's with Pimax Play's values.
   const cap = quad(p) ? .9 : 1, low = stereoCheeky(p) ? CHEEKY_MIN : 0, fit = v => Math.max(low, Math.min(cap, v));
   return {w:fit(p.foveaWidth),h:fit(p.foveaHeight),focus:p.quadFocusScale,periphery:foveatedSr(p) ? p.foveatedDlssPeripheralScale : Math.max(low,p.peripheralScale),blend:p.quadEdgeBlend,offset:quad(p) ? Math.max(-.5, Math.min(.5, Number(p.quadVerticalOffset) || 0)) : 0,
     // The horizontal offset moves a fixed focus sideways, mirrored per eye (positive outward): the preview shows the left eye.
@@ -1248,9 +1248,18 @@ async function rereadPimax(announce) {
     updateControls();
   } catch (error) { if (announce) showError(error); }
 }
+/** Set here holds the focus that earlier versions made of Pimax Play's Quick numbers (PimaxFovea.ShowsKept). */
+function keepsShownSize(p, pimax) {
+  const s = pimax.shownSize, c = pimax.converted, same = (a,b) => Math.abs((Number(a) || 0) - b) < 1e-6;
+  return Boolean(s) && quad(p) && !vdRoute(p) && p.foveaSource === 'Profile' && same(p.foveaWidth,s.width) && same(p.foveaHeight,s.height)
+    && same(p.quadFocusScale,c.focusScale) && same(p.peripheralScale,c.peripheralScale) && same(p.quadVerticalOffset,0) && same(p.quadHorizontalOffset,0);
+}
 function renderPimax() {
   const box = $('pimaxFovea'), pimax = state?.pimax, mode = profile.quadViews === 'PimaxNative' ? 'native' : pimaxSource(profile) ? 'bundled' : null;
-  box.hidden = !mode; if (!mode || !pimax) return;
+  const kept = !mode && pimax?.found && keepsShownSize(profile, pimax);
+  box.hidden = !mode && !kept; if (!pimax) return;
+  if (kept) { box.innerHTML = `<p class="fine" id="pimaxKept">This is the size you flew with Pimax Play’s numbers before. For its real size, ${focusShare(pimax.converted.width,pimax.converted.height)}, choose From Pimax Play.</p>`; return; }
+  if (!mode) return;
   const reread = '<button type="button" class="button quiet" id="rereadPimax">Re-read</button>';
   if (!pimax.found) { box.innerHTML = `<div class="pimax-head"><div><b>Pimax Play settings not found</b><small>${escape(pimax.path)}</small></div>${reread}</div><p class="fine">${mode === 'bundled' ? "This profile's own focus values are used until Pimax Play's settings can be read. Choose Set here to edit them." : 'Pimax applies its own values.'}</p>`; return; }
   // A preset (Performance, Balanced, Quality, Extreme): its values are built into Pimax and not saved; the measured ones
@@ -1265,9 +1274,7 @@ function renderPimax() {
     box.innerHTML = `<div class="pimax-head"><div><b>${head}</b><small title="${escape(pimax.path)}">Saved ${new Date(pimax.modified).toLocaleString('en-GB')}</small></div>${reread}</div><p class="${warn ? 'pimax-note warn' : mode === 'bundled' ? 'pimax-note' : 'fine'}">${note}</p>${size}`; return; }
   // Exactly what Pimax Play's Quad View page shows for the selected mode: its labels, its order, its rounding.
   const open = Boolean(box.querySelector('details.pimax-details')?.open);
-  // With bundled Quad Views, Pimax Play's Vertical Offset says it is not used (the profile's own offset is rendered).
-  const shown = mode === 'bundled' ? pimax.bundledControls ?? pimax.controls : pimax.controls;
-  const controls = `<dl class="pimax-controls" aria-label="Pimax Play Quad View settings">${shown.map(x => `<dt>${escape(x.label)}</dt><dd>${escape(x.value)}</dd>`).join('')}</dl>`;
+  const controls = `<dl class="pimax-controls" aria-label="Pimax Play Quad View settings">${pimax.controls.map(x => `<dt>${escape(x.label)}</dt><dd>${escape(x.value)}</dd>`).join('')}</dl>`;
   const warnings = [pimax.mismatch, mode === 'bundled' ? pimax.capNote : null].filter(Boolean).map(n => `<p class="pimax-note warn">${escape(n)}</p>`).join('');
   let how = `<p class="fine">Pimax native Quad Views applies these values itself. Nothing is written to Pimax.</p>`;
   if (mode === 'bundled') {
@@ -1279,7 +1286,7 @@ function renderPimax() {
       + (r ? `<p class="fine">${r.width} × ${r.height} is the per-eye resolution the headset runtime recommended in DCS's last session; sizes are rounded to an even pixel count as Pimax's runtime does.</p>` : '')
       + `${notes}<p class="fine">${escape(pimax.explanation)}</p></details>`;
   }
-  box.innerHTML = `<div class="pimax-head"><div><b>Pimax Play · ${escape(pimax.mode)} mode</b><small title="${escape(pimax.path)}">Saved ${new Date(pimax.modified).toLocaleString('en-GB')}</small></div>${reread}</div>${controls}<p class="fine" id="pimaxFocusSize">${mode === 'bundled' ? `Focus area: ${focusShare(pimax.converted.width,pimax.converted.height)}, ${pimax.converted.fromEdges ? 'what the sliders above leave' : 'from the numbers Pimax Play shows'}.` : `Pimax\'s own Quad Views renders a focus ${focusShare(pimax.converted.nativeWidth,pimax.converted.nativeHeight)} with these values.`}</p>${warnings}${how}`;
+  box.innerHTML = `<div class="pimax-head"><div><b>Pimax Play · ${escape(pimax.mode)} mode</b><small title="${escape(pimax.path)}">Saved ${new Date(pimax.modified).toLocaleString('en-GB')}</small></div>${reread}</div>${controls}<p class="fine" id="pimaxFocusSize">${mode === 'bundled' ? `Focus area: ${focusShare(pimax.converted.width,pimax.converted.height)}, what the sliders above leave.` : `Pimax\'s own Quad Views renders a focus ${focusShare(pimax.converted.nativeWidth,pimax.converted.nativeHeight)} with these values.`}</p>${warnings}${how}`;
 }
 // ---- Saved DLSS 5 runtime -----------------------------------------------------------------------------------------
 /** Verifies the file and keeps it as the app's copy; the draft is not changed. */
