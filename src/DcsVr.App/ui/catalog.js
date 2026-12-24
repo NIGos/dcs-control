@@ -17,7 +17,7 @@ window.UI = (() => {
     {id:'home', name:'Home', tabs:[]},
     {id:'performance', name:'Performance', tabs:['engine','boost','helpers']},
     {id:'picture', name:'Picture', tabs:['quad','framegen','dlss','dlss5','fsr']},
-    {id:'vision', name:'Color and vision', tabs:['color','night','gvision','dof']},
+    {id:'vision', name:'Color and vision', tabs:['color','lights','night','gvision','dof']},
     {id:'depth', name:'Depth', tabs:['far','depthboost','eyedist','pupil']},
     {id:'sound', name:'Sound', tabs:['audio']},
     {id:'controls', name:'Keys and panel', tabs:['keys','panel']},
@@ -42,10 +42,10 @@ window.UI = (() => {
       main:['freeVram','freeVramApps','pauseTobiiDesktop','smallDcsWindow','lowerMonitor','flightDisplayMode'], adv:['freeVramReopen','freeVramForce'], dev:[]},
 
     quad: {name:'Quad Views', line:'Full detail in the focus area, less in the periphery.', get:'Usually the biggest gain in VR.', cost:'A softer periphery, where thin lines can shimmer.', picture:'Slightly softer', feature:'quadViews', on:'QuadViewsFoveated', vr:true,
-      main:['quadViews','gaze','quadTurbo','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','quadHideFocusEdge','evenLights','quadSharpening','quadPeripheryContrast'],
-      adv:['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','pimaxHorizontalOffset','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpenTaper','evenLightsCity','evenLightsStars','evenLightsSun',
+      main:['quadViews','gaze','quadTurbo','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','quadHideFocusEdge','quadSharpening','quadPeripheryContrast'],
+      adv:['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','pimaxHorizontalOffset','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpenTaper',
         'quadHeadFocus','quadHeadYawGain','quadHeadPitchGain','quadHeadYawDeadzone','quadHeadPitchDeadzone'],
-      dev:['quadViewsLayerDirectory'], heads:{quadSaccadeLead:'Eye tracking', quadGazeGlideMs:'Focus edge', evenLightsCity:'Even lights', quadHeadFocus:'Head angle'}},
+      dev:['quadViewsLayerDirectory'], heads:{quadSaccadeLead:'Eye tracking', quadGazeGlideMs:'Focus edge', quadHeadFocus:'Head angle'}},
     stability: {name:'Periphery stability', line:'Less shimmer on thin lines in the periphery.', get:'Quieter lines on canopy frames, power lines and the horizon.', cost:'Faint trails at high strength.', picture:'Cleaner', needs:'Bundled Quad Views.', feature:'peripheryStability', vr:true,
       main:['peripheryStability','peripheryStabilityStrength'], adv:[], dev:[]},
     framegen: {name:'Frame generation', line:'Adds frames between those of DCS.', get:'Smooth motion when DCS cannot hold the refresh rate.', cost:'A little latency, more in 3×.', picture:'Slightly softer', key:'frameGenModeKey', feature:'frameGen', on:'Nvidia', vr:true,
@@ -67,6 +67,8 @@ window.UI = (() => {
     color: {name:'Color', line:'Color correction in the headset.', get:'Fix: deeper blacks. Enhanced: film-like color, night vision and glare.', cost:'0.05 ms for Fix, about 0.1 ms for Enhanced.', picture:'Different look', needs:'Color Grading off in the DCS graphics settings.', key:'colorModeKey', feature:'colorMode', on:'Fix', vr:true,
       main:['colorMode','panelGamut','colorFixExposureEv','colorFixNightEv','colorFixSaturation','colorEnhancedExposureEv','colorEnhancedNightEv','colorEnhancedSaturation'],
       adv:['colorFixWarmth','colorFixAdaptBright','colorFixAdaptDark','colorEnhancedWarmth','colorEnhancedAdaptBright','colorEnhancedAdaptDark'], dev:[]},
+    lights: {name:'Lights fix', line:'With Quad Views, city lights look too bright and stars too big outside the focus area, and the sun’s glare is cut off at its edge. This fixes all three.', get:'Lights and stars that no longer change as you look around.', cost:'Nothing you will notice.', picture:'Cleaner', needs:'Quad Views, bundled or Pimax’s own.', feature:'evenLights', vr:true,
+      main:['evenLights','evenLightsCity','evenLightsStars','evenLightsSun'], adv:[], dev:[]},
     night: {name:'Night vision and glare', line:'Color fades in the dark, and bright lights get a halo.', get:'Nights closer to what the eye sees.', cost:'About 0.2 ms with both on.', picture:'Different look', needs:'Color mode Enhanced.', vr:true,
       main:['nightVision','nightVisionStrength','glare','glareStrength'], adv:['nightVisionBlue','nightVisionBlur','nightVisionScotopic','nightVisionPhotopic','glareThresholdEv','glareRadius','glareStreak'], dev:[]},
     gvision: {name:'G vision', line:'Gray-out, tunnel vision and blackout under G.', get:'Vision narrows as G builds up.', cost:'About 0.04 ms while active.', picture:'Different look', feature:'gVision', vr:true,
@@ -167,10 +169,10 @@ window.UI = (() => {
     pimaxVerticalOffset: {name:'Vertical position', was:'Vertical offset', lead:'Negative values move the focus area down.', more:'100 is a quarter of the view height. For cockpit gauges, try −10 to −20. With a fixed focus it counts from the center.'},
     pimaxHorizontalOffset: {name:'Horizontal position', was:'Horizontal offset', lead:'Negative values move the fixed focus area toward the nose.', more:'Mirrored for the two eyes. 100 is a quarter of the view width.'},
     quadHideFocusEdge: {name:'Hide the focus edge', lead:'Fewer visible flashes at the edge after a glance.', words:'flash flicker square rectangle'},
-    evenLights: {name:'Even lights', lead:'City lights, stars and sun glare look the same in the focus and around it.', words:'night lamps city stars bright sun glare flicker periphery'},
-    evenLightsCity: {name:'City lights', lead:'Distant lamps are as bright around the focus as in it.', words:'night lamps city bright flicker periphery'},
-    evenLightsStars: {name:'Stars', lead:'Stars have the same size around the focus as in it.', words:'night stars bright flicker periphery'},
-    evenLightsSun: {name:'Sun glare', lead:'The glare has no edge where the focus begins.', words:'sun glare bright periphery'},
+    evenLights: {name:'Fix lights, stars and sun', lead:'Leave it on, unless you want to compare.', words:'even quad views night lamps city stars bright sun glare flicker periphery'},
+    evenLightsCity: {name:'City lights', lead:'No longer brighter outside the focus area.', words:'night lamps city bright flicker periphery'},
+    evenLightsStars: {name:'Stars', lead:'No longer bigger outside the focus area.', words:'night stars bright flicker periphery'},
+    evenLightsSun: {name:'Sun glare', lead:'No longer cut off at the edge of the focus area.', words:'sun glare bright periphery'},
     quadSharpening: {name:'Focus sharpening', lead:'0 is off.', words:'blurry soft sharp unsharp'},
     quadPeripheryContrast: {name:'Periphery contrast', lead:'0 is off.', cost:'High values add shimmer.'},
     quadSaccadeLead: {name:'Anticipate fast eye movements', lead:'Moves the focus area ahead of a glance.', more:'Less delay after a glance, above all with frame generation. The focus area loses some sharpness for a moment.'},
@@ -415,7 +417,7 @@ window.UI = (() => {
   const groupOf = {};
   for (const [id, g] of Object.entries(groups)) { g.id = id; for (const level of ['main','adv','dev']) g[level].forEach((path, i) => groupOf[path] = {group:id, level, order:i}); }
   /* The section of the user manual about each page, for its ? (the pages of the sections: manual/pages.json). */
-  const manual = {home:'3.1', engine:'4.2', boost:'4.5', helpers:'4.7', quad:'5.1', framegen:'5.4', dlss:'5.6', dlss5:'5.8', fsr:'5.7', color:'6.1', night:'6.2', gvision:'6.3', dof:'6.4',
+  const manual = {home:'3.1', engine:'4.2', boost:'4.5', helpers:'4.7', quad:'5.1', framegen:'5.4', dlss:'5.6', dlss5:'5.8', fsr:'5.7', color:'6.1', lights:'6.1', night:'6.2', gvision:'6.3', dof:'6.4',
     far:'6.5', depthboost:'6.5', eyedist:'6.6', pupil:'6.6', audio:'7.1', keys:'8.4', panel:'8.3', live:'8.2', flight:'8.5', presets:'3.3', dcs:'2.7', addons:'2.7', help:'9.2'};
 
   return {sections, groups, settings, actions, manual, groupOf, tabGroups};

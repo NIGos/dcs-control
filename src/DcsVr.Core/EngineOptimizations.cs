@@ -235,8 +235,8 @@ public static class EngineOptimizations
     private static IEnumerable<(string Text, bool UnknownBuild)> EvenLightsWarnings(IReadOnlyList<string> lines)
     {
         static (string, bool) Off(string part, bool build, string why = SafetyChecksFailed) =>
-            (build ? $"Even lights for {part} is off: it does not support this DCS version. DCS draws that part as usual."
-                   : $"Even lights for {part} turned itself off: {why}. DCS draws that part as usual.", build);
+            (build ? $"The lights fix for {part} is off: it does not support this DCS version. DCS draws that part as usual."
+                   : $"The lights fix for {part} turned itself off: {why}. DCS draws that part as usual.", build);
         int Last(Func<string, bool> of) { for (var i = lines.Count - 1; i >= 0; i--) if (of(lines[i])) return i; return -1; }
         bool Says(string line, string text) => line.Contains(text, StringComparison.Ordinal);
         const string fixes = "view fixes: ";

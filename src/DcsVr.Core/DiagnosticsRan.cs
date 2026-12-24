@@ -303,8 +303,8 @@ public static partial class Diagnostics
             AddVr("Far depth", "on", "not applied: your headset's two eyes have images of different sizes, which Far depth does not support yet", true);
 
         // Even lights: only when a part of it stayed off.
-        if (p?.UsesEvenLights == true && engine?.Warnings.Where(w => w.StartsWith("Even lights for ", StringComparison.Ordinal)).ToArray() is { Length: > 0 } even)
-            AddVr("Even lights", "on", string.Join(" ", even), true);
+        if (p?.UsesEvenLights == true && engine?.Warnings.Where(w => w.StartsWith("The lights fix for ", StringComparison.Ordinal)).ToArray() is { Length: > 0 } even)
+            AddVr("Lights fix", "on", string.Join(" ", even), true);
 
         // Pupil shift and Depth boost: the pupil shift layer's log.
         var pupilWanted = p?.UsesPupilShift;

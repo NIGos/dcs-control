@@ -13936,7 +13936,7 @@ Test("Even lights: on by default and for a profile saved without it; written for
     foreach (var p in new[] { quad with { QuadViews = QuadProvider.None }, quad with { Desktop = true }, quad with { EvenLights = false }, quad with { EvenLightsCity = false, EvenLightsStars = false, EvenLightsSun = false } })
         Require(!p.UsesEvenLights && Lines(p) == "000", "nothing to do: " + Lines(p));
     Require(Lines(quad with { EvenLightsStars = false }) == "011" && Lines(quad with { EvenLightsCity = false }) == "101" && Lines(quad with { EvenLightsSun = false }) == "110", "each part alone");
-    Require(!ProfileValidation.Validate(quad).Any(i => i.Message.Contains("Even lights", StringComparison.OrdinalIgnoreCase)), "nothing to say about it");
+    Require(!ProfileValidation.Validate(quad).Any(i => i.Message.Contains("lights fix", StringComparison.OrdinalIgnoreCase)), "nothing to say about it");
 });
 Test("Even lights without Engine Optimizations: the module comes in its Perception-only mode, a distribution without it flies without them, and Back to stock takes it out", () =>
 {
@@ -13990,9 +13990,9 @@ Test("Even lights on a changed DCS: each part that stayed off is said on the Eng
     IReadOnlyList<string> Said(params string[] lines)
     {
         Make("evenlights-log/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", start + string.Concat(lines.Select(l => "21:08:00.000 " + l + "\n")));
-        return [.. EngineOptimizations.Read(options, null, false).Warnings.Where(w => w.StartsWith("Even lights", StringComparison.Ordinal))];
+        return [.. EngineOptimizations.Read(options, null, false).Warnings.Where(w => w.StartsWith("The lights fix", StringComparison.Ordinal))];
     }
-    static string Version(string part) => $"Even lights for {part} is off: it does not support this DCS version. DCS draws that part as usual.";
+    static string Version(string part) => $"The lights fix for {part} is off: it does not support this DCS version. DCS draws that part as usual.";
     var sun = "view fixes: the sun's glare left as DCS has it: DCS's sun.fx is not the known one";
     var stars = "stars: [Color] StarSize stays off, DCS's stars are drawn stock: Star.fx is not the expected text (gsStar)";
     Require(Said(sun).SequenceEqual([Version("the sun glare")]) && Said(sun, "view fixes: lamps on, far ground's shade off, sun glare off").Count == 0, string.Join(" | ", Said(sun)));
@@ -14007,7 +14007,7 @@ Test("Even lights on a changed DCS: each part that stayed off is said on the Eng
     static string Counts(int n) => $"view fixes: lamps: blocks changed periphery L {n} R {n} (x1.900, x1.900), focus read and left L 5 R 5; stock: no focus yet 0, refused 7";
     Require(Said(block, Counts(0)).SequenceEqual([Version("city lights")]) && Said(block, Counts(1200)).Count == 0, string.Join(" | ", Said(block, Counts(0))));
     var fault = "stars: a fault in our part of the star draw: off for this session, DCS's stars are drawn stock";
-    Require(Said(fault).Single().StartsWith("Even lights for stars turned itself off: ", StringComparison.Ordinal), string.Join(" | ", Said(fault)));
+    Require(Said(fault).Single().StartsWith("The lights fix for stars turned itself off: ", StringComparison.Ordinal), string.Join(" | ", Said(fault)));
     Require(Said().Count == 0, "nothing in the log, nothing said");
     // Checks (also with Engine Optimizations off) and the In flight page's list name them.
     Said(sun, stars);

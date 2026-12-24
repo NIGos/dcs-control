@@ -148,8 +148,7 @@ internal static partial class WebVerification
         // Quad Views' Advanced open: the eye-tracking settings, then the focus edge's.
         await Shot("quad-views-eye-tracking", "quad", CloseFolds() + OpenFoldOf("quadLostGazeEase") + ScrollTo("more-quad", "start"));
         await Shot("quad-views-hide-edge", "quad", CloseFolds() + OpenFoldOf("quadGazeGlideMs") + ScrollTo("setting-quadGazeGlideMs", "start"));
-        await Shot("quad-views-even-lights", "quad", CloseFolds() + ScrollTo("setting-evenLights"));
-        await Shot("quad-views-even-lights-advanced", "quad", CloseFolds() + OpenFoldOf("evenLightsCity") + ScrollTo("setting-evenLightsStars"));
+        await Shot("lights-fix", "lights", CloseFolds() + ScrollTo("setting-evenLights"));
         await Step("(()=>{" + CloseFolds() + EditField + "edit('farDepth',true);edit('colorMode','Enhanced');})()");
         await Shot("perception", "far", "");
         await Shot("visual-realism", "color", "");
@@ -869,7 +868,7 @@ internal static partial class WebVerification
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to app.js without being
             // listed here fails the run, so no page goes without screenshots.
-            string[] shotPages = ["home","engine","boost","helpers","quad","framegen","dlss","dlss5","fsr","color","night","gvision","dof","far","depthboost","eyedist","pupil","audio","keys","panel","live","flight","presets","dcs","addons","help"];
+            string[] shotPages = ["home","engine","boost","helpers","quad","framegen","dlss","dlss5","fsr","color","lights","night","gvision","dof","far","depthboost","eyedist","pupil","audio","keys","panel","live","flight","presets","dcs","addons","help"];
             var railPages = JsonSerializer.Deserialize<string[]>(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("JSON.stringify(window.UI.sections.flatMap(s => s.tabs.length ? s.tabs : [s.id]))"))!)!;
             if (railPages.Except(shotPages).ToArray() is { Length: > 0 } unlisted) throw new IOException("Pages without screenshots: " + string.Join(", ", unlisted));
             await core.ExecuteScriptAsync("window.screenshotDraft=window.dcsUi.draft();");

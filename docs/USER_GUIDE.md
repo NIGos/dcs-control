@@ -17,7 +17,7 @@
   - [Home](#home)
   - Performance: [Engine Optimizations](#engine-optimizations), [CPU Boost](#cpu-boost), [Flight helpers](#flight-helpers)
   - Picture: [Quad Views](#quad-views), [Frame generation](#frame-generation), [DLSS](#dlss), [DLSS 5](#dlss-5), [Foveated Super Resolution](#foveated-super-resolution)
-  - Color and vision: [Color](#color), [Night vision and glare](#night-vision-and-glare), [G vision](#g-vision), [Eye-focus blur](#eye-focus-blur)
+  - Color and vision: [Color](#color), [Lights fix](#lights-fix), [Night vision and glare](#night-vision-and-glare), [G vision](#g-vision), [Eye-focus blur](#eye-focus-blur)
   - Depth: [Far depth](#far-depth), [Depth boost](#depth-boost), [Eye distance](#eye-distance), [Pupil shift](#pupil-shift)
   - Sound: [3D headphone audio](#3d-headphone-audio)
   - Keys and panel: [In-flight keys](#in-flight-keys), [Headset panel](#headset-panel)
@@ -340,7 +340,6 @@ On the **Meta Quest 3** the focus area starts at a width of 55%, a height of 75%
   - **Focus fade-in**: new detail fades in. With foveated frame generation.
   - **Periphery stability during glances** (on).
   - **Match brightness at the edge** and **Match color at the edge**: useful when DLSS 5 changes the brightness of the focus area. With foveated frame generation.
-- **Even lights** (on): city lights, stars and sun glare look the same in the focus area and around it. DCS draws them brighter or larger around the focus, or stops the glare at its edge. **City lights**, **Stars** and **Sun glare** can be set one by one under **Advanced**. It works with the bundled Quad Views and with Pimax's own, also without Engine Optimizations.
 - **Focus edge blending**: wider is softer and leaves a smaller area at full detail.
 - **Round focus area**: off gives a rounded rectangle with more detail in the corners.
 - **Focus sharpening**, **Periphery contrast** (high values add shimmer) and **Less sharpening near the edge**.
@@ -455,6 +454,12 @@ Color correction in the headset. Off by default, about 0.05–0.1 ms per frame.
 - The **Color mode key** (none set; Alt+Shift+F9 is free) goes through Off, Fix and Enhanced.
 
 Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. The effects under Color and vision, and Far depth, don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
+
+### Lights fix
+
+With Quad Views, DCS draws city lights too bright and stars too big outside the focus area, and cuts the sun's glare off at its edge. You notice it most at night, when you look around. **Fix lights, stars and sun** corrects all three. It is on by default and works with the bundled Quad Views and with Pimax's own, also without Engine Optimizations.
+
+**City lights**, **Stars** and **Sun glare** can be switched one by one, also while you fly.
 
 ### Night vision and glare
 
@@ -625,7 +630,7 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | Feature | Changes live | Waits |
 | --- | --- | --- |
 | Engine Optimizations, when DCS started with them | each part, the key and its beeps | turning on Leave out tiny terrain triangles; the CPU optimizations |
-| Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge, Even lights, Move focus with head angle | the size, shape and resolution of the focus area, Soft focus edge |
+| Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge, Move focus with head angle | the size, shape and resolution of the focus area, Soft focus edge |
 | Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
 | DLSS 5 | Intensity, Style and the corrections | the area, the working scale |
@@ -654,7 +659,7 @@ Engine Optimizations and the other features for every pilot work with any headse
 
 Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
 
-With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for Even lights (on by default with Quad Views), Move focus with head angle, frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. While DCS runs, that module changes some of DCS's functions in memory; none of DCS's own files are changed. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for the lights fix (on by default with Quad Views), Move focus with head angle, frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. While DCS runs, that module changes some of DCS's functions in memory; none of DCS's own files are changed. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
 
 ### Can I use Process Lasso with CPU Boost?
 

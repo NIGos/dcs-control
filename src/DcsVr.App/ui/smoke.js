@@ -603,14 +603,14 @@ window.runWebSmoke = async function(userGuide) {
         const glide = why('quadGazeGlideMs',fixed), history = why('quadKeepHistoryOnSaccade',fixed);
         check('Smooth small moves and Steady periphery through eye jumps say why they are greyed out',glide?.[0] === 'Needs eye tracking.' && history?.[0] === 'Turn on Periphery stability first.' && history[1] === 'peripheryStability'
           && parts.every(k => why(k,hideOff)?.[0] === 'Turn on Hide the focus edge first.')); }
-      // Even lights: right below Hide the focus edge, on for a new profile, with any Quad Views provider; its three parts under Advanced.
+      // The lights fix: a tab of its own under Color and vision, on for a new profile, with any Quad Views provider; its three parts below it.
       { const provider = ui.profile.quadViews, even = ui.profile.evenLights, parts = ['evenLightsCity','evenLightsStars','evenLightsSun'], usable = k => !$('input-'+k).disabled;
         const why = (k,q) => { const f = ui.fields.find(x => x.path === k); return f.condition(q) ? null : [].concat(typeof f.why === 'function' ? f.why(q) : f.why)[0]; };
         edit('quadViews','PimaxNative'); edit('evenLights',true); const native = ['evenLights',...parts].every(usable); edit('evenLights',false); const off = usable('evenLights') && !parts.some(usable); edit('evenLights',true);
         edit('quadViews','None'); const none = !['evenLights',...parts].some(usable); const p = ui.profile, noQuad = why('evenLights',p), noSwitch = why('evenLightsSun',Object.assign({},p,{quadViews:'PimaxNative',evenLights:false}));
         edit('evenLights',even); edit('quadViews',provider);
-        check('Even lights sits right below Hide the focus edge, on, for every Quad Views provider; its parts are under Advanced and wait for it, and each says why',$('setting-quadHideFocusEdge').nextElementSibling === $('setting-evenLights') && even === true
-          && parts.every(k => $('setting-'+k).closest('details') === $('more-quad') && ui.profile[k] === true) && native && off && none && noQuad === 'Turn on Quad Views first.' && noSwitch === 'Turn on Even lights first.'); }
+        check('The lights fix has its own tab, on, for every Quad Views provider; its parts are in sight below it and wait for it, and each says why',$('group-lights').contains($('setting-evenLights')) && even === true
+          && parts.every(k => $('group-lights').contains($('setting-'+k)) && !$('setting-'+k).closest('details') && ui.profile[k] === true) && native && off && none && noQuad === 'Turn on Quad Views first.' && noSwitch === 'Turn on Fix lights, stars and sun first.'); }
       // DLSS improvements: one switch on the DLSS card beside the presets, its five parts in its fold, greyed out while it
       // is off (saying why) and counted by it; each part runs on its own: Wing vapour trails alone, with Canopy frame and aircraft
       // trails off, stays usable and counted.

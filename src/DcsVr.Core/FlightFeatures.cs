@@ -23,7 +23,7 @@ public static class FlightFeatures
         if (engineStatus is { LogPath: { } log } && File.Exists(log) && During(flight, File.GetLastWriteTime(log)))
         {
             var off = engineStatus.Warnings.Where(w => w.Contains(" turned itself off: ", StringComparison.Ordinal) || w.Contains(" did not start: ", StringComparison.Ordinal) || w.Contains("not support this DCS version", StringComparison.Ordinal)).ToList();
-            foreach (var (start, setting) in new[] { ("Depth boost is off", "depthBoost"), ("Sharp HUD is off", "frameGenHudSymbology"), ("Even lights for ", "evenLights") })
+            foreach (var (start, setting) in new[] { ("Depth boost is off", "depthBoost"), ("Sharp HUD is off", "frameGenHudSymbology"), ("The lights fix for ", "evenLights") })
                 if (off.FindAll(w => w.StartsWith(start, StringComparison.Ordinal)) is { Count: > 0 } own) { ran[setting] = new("stopped", string.Join(" ", own)); off.RemoveAll(own.Contains); }
             off.RemoveAll(w => w.StartsWith("Own aircraft at true depth", StringComparison.Ordinal) || w.StartsWith("Some frame timing helpers", StringComparison.Ordinal));
             if (off.Count > 0) ran["engineOptimizations"] = new("stopped", string.Join(" ", off));
