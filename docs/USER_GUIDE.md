@@ -457,11 +457,11 @@ Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. Th
 
 ### Light fixes
 
-With Quad Views, DCS draws some lights wrong outside the focus area. You notice it most at night, when you look around. Three fixes, all on by default, each with its own switch:
+With Quad Views, DCS renders some lights differently inside and outside the focus area, most visibly at night. These fixes correct it. All three are on by default:
 
-- **Fix city lights**: they look too bright outside the focus area.
-- **Fix stars**: they look too big outside the focus area.
-- **Fix sun glare**: it is cut off at the edge of the focus area.
+- **Fix city lights**: same brightness inside and outside the focus area.
+- **Fix stars**: same size inside and outside the focus area.
+- **Fix sun glare**: no visible cut at the edge of the focus area.
 
 They work with the bundled Quad Views and with Pimax's own, also without Engine Optimizations, and can be switched while you fly.
 
