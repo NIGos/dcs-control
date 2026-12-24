@@ -8097,6 +8097,18 @@ Test("Profiles saved up to 0.8.1 keep the focus Pimax Play's Quick mode gave the
         using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
             Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept), "locked");
         Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == kept, "back: kept then");
+        // Held open by Pimax Play, which lets others read: read, not taken for a file without values.
+        state = State("open");
+        using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            Require(PimaxFovea.Read() is not null && ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == kept, "open in Pimax Play: kept");
+        // Caught half written: tried again. A preset edited meanwhile keeps the flown size too, with the edit.
+        state = State("half"); var whole = File.ReadAllText(PimaxFovea.SettingsPath); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
+        Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows, "half written: waits");
+        File.WriteAllText(PimaxFovea.SettingsPath, whole); File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows with { QuadSharpening = .4 }));
+        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && new DraftStore(state).Load()!.Profile == kept && Preset(state, "Follows") == kept with { QuadSharpening = .4 }, "whole again: kept, the edit too");
+        // A key only the new version writes: an import from it, whatever its date (a PC clock that is behind).
+        var newer = JsonData.Serialize(follows with { EvenLightsStars = false });
+        Require(ProfileMigrations.ForImport(newer, before) == newer && ProfileMigrations.ForImport(JsonData.Serialize(follows with { QuadHeadPitchGain = .3 }), before).Contains("\"PimaxPlay\""), "written by the new version");
     }
     finally { PimaxFovea.SettingsPath = previous; if (Directory.Exists(folder)) Directory.Delete(folder, true); }
 });
