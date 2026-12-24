@@ -1,6 +1,7 @@
 #include "xrfg/d3d11_bridge.hpp"
 #include "xrfg/bridge_flight_logger.hpp" // DCS Control (0048)
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
+#include "xrfg/stall_note.hpp" // DCS Control (0284)
 
 #include <array>
 #include <limits>
@@ -1066,6 +1067,11 @@ struct D3D11BridgeSwapchain::Impl {
         }
         if (path == D3D11BridgePath::depth_private || last_read[index] == 0) {
             return S_OK;
+        }
+        // DCS Control (0284): whether this makes the application's context
+        // wait on the GPU, for the stall note (GitHub #86).
+        if (stall_note::g_enabled.load(std::memory_order_relaxed)) {
+            stall_note::context_wait(d3d12_fence->GetCompletedValue() < last_read[index]);
         }
         const HRESULT result =
             d3d11_context4->Wait(d3d11_fence.Get(), last_read[index]);

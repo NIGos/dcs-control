@@ -745,6 +745,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
 
     add_library(xrfg_bridge_flight_logger STATIC
         src/layer/bridge_flight_logger.cpp
+        src/layer/stall_note.cpp # DCS Control (0284)
         include/xrfg/bridge_flight_logger.hpp)
     target_include_directories(xrfg_bridge_flight_logger PUBLIC include)
     target_link_libraries(xrfg_d3d12_history PUBLIC xrfg_bridge_flight_logger)
@@ -972,6 +973,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         endif()
         add_test(NAME xrfg_bridge_flight_logger_tests
             COMMAND xrfg_bridge_flight_logger_tests)
+        # DCS Control (0284): the stall note: its rule, and real stalls of a
+        # frame thread (running, asleep, behind a lock, in a layer call, and
+        # with no core), read back from the log.
+        add_executable(xrfg_stall_note_tests tests/stall_note_tests.cpp)
+        target_link_libraries(xrfg_stall_note_tests PRIVATE xrfg_bridge_flight_logger)
+        target_compile_features(xrfg_stall_note_tests PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(xrfg_stall_note_tests PRIVATE /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_stall_note_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        endif()
+        add_test(NAME xrfg_stall_note_rule COMMAND xrfg_stall_note_tests rule)
+        add_test(NAME xrfg_stall_note_off COMMAND xrfg_stall_note_tests off)
+        add_test(NAME xrfg_stall_note_tests COMMAND xrfg_stall_note_tests stalls)
+        set_tests_properties(xrfg_stall_note_tests PROPERTIES TIMEOUT 60)
 
         add_executable(xrfg_layer_smoke tests/layer_smoke.cpp)
         target_include_directories(xrfg_layer_smoke PRIVATE
@@ -1504,6 +1519,16 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set_tests_properties(xrfg_layer_release_offset_deep_hold_${release_offset_name}
                 PROPERTIES TIMEOUT 180)
         endforeach()
+        # DCS Control (0284): the stall note through the real layer.
+        add_test(
+            NAME xrfg_layer_stall_note
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/stall-note"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_stall_note.cmake")
+        set_tests_properties(xrfg_layer_stall_note PROPERTIES TIMEOUT 60)
         set(release_offset_quiet_cases
             "hold|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|release_offset_unfit=1|-"
             "triple|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,release_offset_unfit=1|-"
@@ -2870,6 +2895,8 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_copy_timers
         xrfg_layer_copy_timers_off
         xrfg_bridge_flight_logger_tests
+        xrfg_stall_note_tests
+        xrfg_layer_stall_note
         xrfg_pair_busy_tests
         xrfg_gpu_stats_sampler_tests
         xrfg_cockpit_mask_tests)

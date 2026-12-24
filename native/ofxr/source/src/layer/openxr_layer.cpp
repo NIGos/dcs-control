@@ -62,6 +62,7 @@
 
 #include "xrfg/vram_registry.hpp" // DCS Control (0180)
 #include "xrfg/pose_drift.hpp" // DCS Control (0224)
+#include "xrfg/stall_note.hpp" // DCS Control (0284)
 #include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
 
 namespace xrfg {
@@ -9278,6 +9279,7 @@ XrResult layer_destroy_session_impl(XrSession session) {
     }
 
     stop_continuous_presenter(state);
+    xrfg::stall_note::stop(); // DCS Control (0284)
     state->fps_overlay.reset();
     for (const auto& swapchain_state : find_swapchains(state)) {
         std::scoped_lock call_lock(swapchain_state->call_mutex);
@@ -14187,6 +14189,7 @@ void continuous_presenter_main(
     xrfg::bridge_flight_logger().event(
         xrfg::BridgeFlightOperation::presenter_transition, 960,
         GetCurrentThreadId(), 0, 0);
+    xrfg::stall_note::presenter_thread(GetCurrentThreadId()); // DCS Control (0284)
     // DCS Control (0262): the watcher's value, or the file's before its first
     // read; 0 leaves the thread as it was created.
     int priority = xrfg::embedded::live_presenter_priority();
@@ -25523,6 +25526,9 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_begin_frame(
         xrfg::BridgeFlightOperation::application_begin_frame,
         result,
         handle_value(session));
+    if (XR_SUCCEEDED(result)) { // DCS Control (0284)
+        xrfg::stall_note::frame_open();
+    }
     return result;
 }
 
@@ -25716,6 +25722,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_acquire_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageAcquireInfo* acquire_info,
     std::uint32_t* index) {
+    const xrfg::stall_note::CallScope stall_note_call( // DCS Control (0284)
+        xrfg::stall_note::Call::acquire);
     const auto token = xrfg::bridge_flight_logger().begin(
         xrfg::BridgeFlightOperation::application_swapchain_acquire,
         handle_value(swapchain));
@@ -25735,6 +25743,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_acquire_swapchain_image(
 XRAPI_ATTR XrResult XRAPI_CALL layer_wait_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageWaitInfo* wait_info) {
+    const xrfg::stall_note::CallScope stall_note_call( // DCS Control (0284)
+        xrfg::stall_note::Call::wait);
     const auto token = xrfg::bridge_flight_logger().begin(
         xrfg::BridgeFlightOperation::application_swapchain_wait,
         handle_value(swapchain),
@@ -25754,6 +25764,8 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_wait_swapchain_image(
 XRAPI_ATTR XrResult XRAPI_CALL layer_release_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageReleaseInfo* release_info) {
+    const xrfg::stall_note::CallScope stall_note_call( // DCS Control (0284)
+        xrfg::stall_note::Call::release);
     const auto token = xrfg::bridge_flight_logger().begin(
         xrfg::BridgeFlightOperation::application_swapchain_release,
         handle_value(swapchain));
@@ -25771,6 +25783,7 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_release_swapchain_image(
 XRAPI_ATTR XrResult XRAPI_CALL layer_end_frame(
     XrSession session,
     const XrFrameEndInfo* end_info) {
+    xrfg::stall_note::frame_close(); // DCS Control (0284)
     const auto token = xrfg::bridge_flight_logger().begin(
         xrfg::BridgeFlightOperation::application_end_frame,
         handle_value(session),

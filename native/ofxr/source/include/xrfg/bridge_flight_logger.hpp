@@ -1175,6 +1175,40 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     offsets' restarts since the last record (24-39: stalls, refresh
     //     rate changes, session state changes, recentres).
     pose_drift,
+    // DCS Control (0284, GitHub #86): how the application's frame thread spent
+    // a frame whose own part (xrBeginFrame returned, xrEndFrame not yet
+    // called) went over 1.5 times the median of the 21 before it and over 5 ms
+    // more (xrfg/stall_note.hpp). `[diagnostics] stall_note`, default 1, with
+    // logging only. A session writes 4000 lines of 1 and 2 at most.
+    //   result=1, the frame, at its xrEndFrame: dur_us= the part; a= the time
+    //     its thread ran, us (0-31; the rest it was ready or waiting), the
+    //     median, us (32-63); b= the processor at the start (0-15) and the end
+    //     (16-31), their classes (32-39, 40-47: EfficiencyClass in the low
+    //     four bits, higher is faster, SchedulingClass in the high four), the
+    //     samples taken (48-55), bit 56 the running time could not be read,
+    //     GPU waits this layer queued on the application's context in this
+    //     frame whose fence had not completed (57-63, the D3D11 bridge);
+    //     c= the time inside this layer's swapchain calls, us (0-31), the
+    //     frame's number (32-63).
+    //   result=2, a sample while the frame was still open, two at most, 3 ms
+    //     apart, four frames a second at most: dur_us= the time since the
+    //     part began; a= the thread's KTHREAD_STATE (0-7: 1 ready, 2 running,
+    //     3 standby, 5 waiting, 7 deferred ready), its KWAIT_REASON (8-15,
+    //     while waiting: 4 or 11 Sleep, 6 or 13 a kernel object, 37 a lock or
+    //     WaitOnAddress), priority (16-23), the layer's call it is in (24-31:
+    //     1 acquire, 2 wait, 3 release), the presenter's state (32-39, 0 no
+    //     presenter) and reason (40-47), logical processors (48-63); b= the
+    //     thread's context switches (0-31: the same in both samples is one
+    //     single wait), threads running (32-47) and ready (48-63) in the whole
+    //     system; c= the same in this process (0-15, 16-31), the frame's
+    //     number (32-63).
+    //   result=9, totals each 30 s and at the end, never capped: a= frames
+    //     (0-31), stalled ones (32-63); b= the stalled parts together, us
+    //     (0-31), of it running (32-63); c= samples that saw the thread
+    //     running, ready, waiting, other (16 bits each).
+    //   result=8, beside each 9: a= frames with such a pending GPU wait, b=
+    //     stalled frames with one.
+    stall_note,
 };
 
 struct BridgeFlightToken {
