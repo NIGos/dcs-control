@@ -4860,7 +4860,7 @@ Test("Depth boost modes: Realistic by default (x1 to 150 m, x1.25 from 400 m), E
     Require(ConfigurationWriters.DcsQvCull(realistic with { EngineOptimizations = true, DepthBoost = false }).ReplaceLineEndings("\n").Contains("FixationDepth=0\n"), "off without Depth boost");
     Require(ConfigurationWriters.DcsQvCull(realistic with { EngineOptimizations = true, Gaze = GazeMode.Fixed }).ReplaceLineEndings("\n").Contains("FixationDepth=0\n"), "off when Depth boost cannot run");
     // The dual camera: Depth boost always has the engine module, with Engine Optimizations or in its Perception-only mode.
-    Require(realistic.UsesDepthBoost && realistic.UsesFixationDepth && realistic.UsesEngineModule && !(realistic with { DepthBoost = false }).UsesEngineModule, "Depth boost installs the module");
+    Require(realistic.UsesDepthBoost && realistic.UsesFixationDepth && realistic.UsesEngineModule && !(realistic with { DepthBoost = false, EvenLights = false }).UsesEngineModule, "Depth boost installs the module");
     var perceptionOnly = ConfigurationWriters.DcsQvCull(realistic with { EngineOptimizations = false }).ReplaceLineEndings("\n");
     Require(perceptionOnly.Contains("PerceptionOnly=1\n") && perceptionOnly.Contains("FixationDepth=1\n") && perceptionOnly.Contains("CockpitTrueIpd=1\n")
         && perceptionOnly.Contains("CockpitTrueIpdOwnship=2\n") && !perceptionOnly.Contains("CockpitTrueIpdOverlayPath") && !perceptionOnly.Contains("CockpitTrueIpdToggle"), "Perception-only with the dual camera (overlay path cpu and no pause key: the module's defaults)");
@@ -4988,8 +4988,15 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
 });
 Test("Visual realism: all off writes the ini as before; each mode, the key and [VrFx] write their keys; the module for a visual feature alone", () =>
 {
-    var vr = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked };
-    string Ini(VrProfile p) => ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
+    // Even lights (on by default, a test of its own) off, and its three lines left out: what they add is not this test's.
+    var vr = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EvenLights = false };
+    string Ini(VrProfile p)
+    {
+        var text = ConfigurationWriters.DcsQvCull(p).ReplaceLineEndings("\n");
+        var without = System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(text, @"\n; Even lights:[^\n]*\nStarSize=0(?=\n)", ""), @"\n\[Views\]\nLampLight=0\nSunGlare=0\n", "");
+        Require(!without.Contains("StarSize") && !without.Contains("[Views]"), "Even lights off: its keys are 0");
+        return without;
+    }
     // Everything off (or unable to run): [Color] exactly as before Visual realism, no new section, and no value leaks in.
     foreach (var off in new[] { new VrProfile(), vr with { EngineOptimizations = true }, vr with { DepthBoost = true }, vr with { GazeDof = true, Gaze = GazeMode.Fixed, Runtime = RuntimeKind.VirtualDesktop },
         vr with { Desktop = true, EngineOptimizations = true, ColorMode = ColorMode.Enhanced, GVision = true, ColorModeKey = "120:6" } })
@@ -9492,7 +9499,7 @@ Test("0.7: frame generation's cockpit exports and Far depth with Engine Optimiza
         "frame generation alone: the three exports and the helmet's symbology (GitHub #64), nothing else");
     var far = ConfigurationWriters.DcsQvCull(fg with { FrameGen = FrameGeneration.Off, FarDepth = true }).ReplaceLineEndings("\n");
     Require((fg with { FrameGen = FrameGeneration.Off, FarDepth = true }).UsesEngineModule && far.Contains("PerceptionOnly=1\n") && far.Contains("\nFarDepthExport=1\n") && far.Contains("\nCockpitMaskExport=0\n"), "Far depth alone: its export only");
-    Require(!(fg with { Desktop = true }).UsesEngineModule && !new VrProfile().UsesEngineModule && !(fg with { FrameGen = FrameGeneration.Off }).UsesEngineModule, "not for a desktop flight or with everything off");
+    Require(!(fg with { Desktop = true }).UsesEngineModule && !new VrProfile().UsesEngineModule && !(fg with { FrameGen = FrameGeneration.Off, EvenLights = false }).UsesEngineModule, "not for a desktop flight or with everything off");
     // The exports and their switch apply at the next start (not live keys); the engine parts stay out of live mode with the engine off.
     Require(!LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.CockpitMaskExport", "0", "1") && !LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.SymbologyExport", "0", "1")
         && !LiveSettings.IsLiveKey(LiveSettings.EngineFile, "Perception.FarDepthExport", "0", "1") && !LiveSettings.IsLiveKey(LiveSettings.EngineFile, "General.PerceptionOnly", "0", "1"), "exports: at the next start");

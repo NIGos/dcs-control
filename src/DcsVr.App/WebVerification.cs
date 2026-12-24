@@ -117,6 +117,8 @@ internal static partial class WebVerification
         // Quad Views' Advanced open: the eye-tracking settings, then the focus edge's.
         await Shot("quad-views-eye-tracking", "quad", CloseFolds() + OpenFoldOf("quadLostGazeEase") + ScrollTo("more-quad", "start"));
         await Shot("quad-views-hide-edge", "quad", CloseFolds() + OpenFoldOf("quadGazeGlideMs") + ScrollTo("setting-quadGazeGlideMs", "start"));
+        await Shot("quad-views-even-lights", "quad", CloseFolds() + ScrollTo("setting-evenLights"));
+        await Shot("quad-views-even-lights-advanced", "quad", CloseFolds() + OpenFoldOf("evenLightsCity") + ScrollTo("setting-evenLightsStars"));
         await Step("(()=>{" + CloseFolds() + EditField + "edit('farDepth',true);edit('colorMode','Enhanced');})()");
         await Shot("perception", "far", "");
         await Shot("visual-realism", "color", "");
