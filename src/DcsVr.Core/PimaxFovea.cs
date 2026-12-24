@@ -294,7 +294,7 @@ public static class PimaxFovea
         try
         {
             if (!File.Exists(path)) return null;
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            using var document = JsonDocument.Parse(SharedFile.ReadText(path)); // also while Pimax Play has it open
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
             double? Read(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) ? number : null;

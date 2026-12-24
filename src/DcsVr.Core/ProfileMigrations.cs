@@ -115,7 +115,9 @@ public static class ProfileMigrations
             ["foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset", "neuralTransportWorker", "frameGenSharpComposition"]),
         new(PimaxQuickKept, "foveaSource", JsonValueKind.Undefined, null, null,
             "The focus size from Pimax Play's Quick mode is kept as the profile's own (Set here)",
-            PimaxQuickKeptStatus, PimaxFovea.UsesPimaxPlay, ReleasedAfter081, SetAll: KeepPimaxQuick),
+            PimaxQuickKeptStatus, PimaxFovea.UsesPimaxPlay, ReleasedAfter081, SetAll: KeepPimaxQuick,
+            // New after 0.8.1 and written only when changed: 0.8.1 refuses them.
+            NewKeys: ["evenLights", "evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone"]),
     ];
 
     /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super
@@ -129,12 +131,13 @@ public static class ProfileMigrations
         var scale = Math.Clamp(read.PeripheralScale, .2, 1);
         return scale == defaults.FoveatedDlssPeripheralScale ? null : scale;
     }
-    /// <summary><see cref="PimaxQuickKept"/>. Throws IOException while Pimax Play's file cannot be read: tried again at the next start.</summary>
+    /// <summary><see cref="PimaxQuickKept"/>. Throws IOException while Pimax Play's file cannot be read (locked, or half written): tried again at the next start.</summary>
     private static Dictionary<string, object?>? KeepPimaxQuick(JsonElement profile, bool flown)
     {
         if (Read(profile) is not { } read || !PimaxFovea.UsesPimaxPlay(read)) return null;
         if (!File.Exists(PimaxFovea.SettingsPath)) return flown ? throw new IOException("Pimax Play's settings were not found") : null;
-        using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { }
+        try { using (JsonDocument.Parse(SharedFile.ReadText(PimaxFovea.SettingsPath))) { } }
+        catch (JsonException e) { throw new IOException("Pimax Play's settings are not complete", e); }
         if (PimaxFovea.KeepShown(read) is not { } kept) return null;
         return new(StringComparer.OrdinalIgnoreCase)
         {
@@ -279,7 +282,9 @@ public static class ProfileMigrations
         {
             var path = Path.Combine(stateRoot, file);
             // Tried before and found locked: changed since (the app saved it in that session), it keeps what it has now.
-            if (seenBefore.TryGetValue(file, out var then) && Fingerprint(path, then) is { } now && now != then)
+            // Not the focus size while the applied profile still flies the earlier one: any edit saves the whole file, and
+            // one that follows Pimax Play still followed it before.
+            if (seenBefore.TryGetValue(file, out var then) && !(flownPimax && migration.Id == PimaxQuickKept) && Fingerprint(path, then) is { } now && now != then)
             {
                 log?.Invoke($"Profile update ({migration.Id}): {file} was saved after the update could not write it; it is left as it is.");
                 continue;
