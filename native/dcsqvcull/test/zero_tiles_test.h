@@ -43,7 +43,7 @@ void Strides(ID3D11Device* dev, ID3D11DeviceContext* c) {
     if (r) {
       zerotiles::OnWrite(c, b, 0, seen, 0, stride, 1, false, reinterpret_cast<const void*>(&GetTickCount));
       put(seen), put(missed);
-      run(r->scans + 2);
+      run(r->scans + zerotiles::kReadRing + 1);  // on a loaded PC every copy of the ring can be from before these writes
       ok = ok && r->writes == 1 && r->from.size() == 1;
       const UINT lost = (missed + stride - 1) / 65536 - missed / 65536 + 1;
       ok = ok && r->unseen == lost;

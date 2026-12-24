@@ -799,6 +799,7 @@ const KeyRow kKeys[] = {
     {L"Color", L"CheckBoundCache", kNum, L"0", IV(g_cfg.colorCheckBoundCache)},  // small exact 2; the app writes 1
     {L"Color", L"PanelGamut", kNum, L"0", IVF(panelGamut)},
     {L"Color", L"ModeKey", kHotkey, L"0:0", IV(g_colorKeyVk * 8 + g_colorKeyMods)},
+    {L"Color", L"StarSize", kNum, L"0", IV(g_starSize)},
     {L"ColorFix", L"ExposureEV", kNum, nullptr, IVF(exposureEv)},
     {L"ColorFix", L"NightEV", kNum, nullptr, IVF(nightEv)},
     {L"ColorFix", L"Saturation", kNum, nullptr, IVF(saturation)},
