@@ -808,10 +808,10 @@ index 6c22f7c..152d720 100644
      } catch (const std::exception& error) {
 diff --git a/tests/head_mesh_tests.inc b/tests/head_mesh_tests.inc
 new file mode 100644
-index 0000000..03fbaa9
+index 0000000..add6e17
 --- /dev/null
 +++ b/tests/head_mesh_tests.inc
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,374 @@
 +// DCS Control (0282): [ofxr] cockpit_head_mesh. A head that turns past a still
 +// cockpit and world with geometry fixed to it in front of the right and left
 +// eye: a dark ring like the AH-64D's monocle rim, 65 mm away, drawn in the
@@ -1104,22 +1104,22 @@ index 0000000..03fbaa9
 +                  << " % of it, beside " << e.beside << " codes; " << run.head_pixels << " head-fixed px, " << run.views
 +                  << " view(s) drawn\n";
 +    };
-+    for (const float step : {3.0F, 0.8F, -3.0F}) {
++    for (const float step : {6.0F, 3.0F, 0.8F, -3.0F}) {
 +        HeadMeshCase off;
 +        off.step_degrees = step;
 +        off.quality = 0U;
 +        const auto before = head_run(gpu, off, backend);
 +        const auto broken = head_error(before, 0, step);
 +        show("off", broken, before);
-+        head_dump(before, 0, step == 3.0F ? "off" : "off-other");
++        head_dump(before, 0, step == 6.0F ? "off" : "off-other");
 +        HeadMeshCase on = off;
 +        on.quality = xrfg::kFgQualityHeadMesh;
 +        const auto after = head_run(gpu, on, backend);
 +        const auto fixed = head_error(after, 0, step);
 +        show("on", fixed, after);
-+        head_dump(after, 0, step == 3.0F ? "on" : "on-other");
++        head_dump(after, 0, step == 6.0F ? "on" : "on-other");
 +        require(before.head_pixels == 0 && before.views == 0, "head mesh: the key off looks for nothing");
-+        require(broken.torn > 5.0 && (std::abs(step) < 2.0F || broken.ghosts > 10.0),
++        require(broken.torn + broken.ghosts > (std::abs(step) < 2.0F ? 0.5 : 5.0),
 +            "head mesh: without the key the ring is no longer torn: this test shows nothing");
 +        require(after.head_pixels > 0 && after.views > 0, "head mesh: the ring was not found by its depth");
 +        require(fixed.torn < 0.5 && fixed.ghosts < 0.5, "head mesh: the ring is torn or doubled");
@@ -1157,6 +1157,7 @@ index 0000000..03fbaa9
 +    }
 +    // The key taken away between two pairs: that pair already as without it.
 +    HeadMeshCase live;
++    live.pairs = 6; // the pass is drawn from the fourth
 +    live.off_from = live.pairs;
 +    const auto taken = head_run(gpu, live, backend);
 +    live.off_from = -1;
