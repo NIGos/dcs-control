@@ -79,6 +79,7 @@ function sendChangedSoon(keep = false) {
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
   state.issues = r.issues; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
+  if (r.dcsSettings && state.inventory) state.inventory.dcsSettings = r.dcsSettings;
   if ('addOns' in r) { state.addOns = r.addOns; renderAddOns(); }
   if ('engine' in r) { state.engine = r.engine; renderFeatures(); if (engineStatus) renderEngine(); }
   renderEdits(); updateControls();
@@ -1484,8 +1485,13 @@ const usesVisualRealism = p => colorOn(p) || usesGazeDof(p) || gVisionOn(p);
 /** The layer publishes the gaze for the engine module (VrProfile.UsesGazePublish): eye-focus blur, G vision following the eyes. */
 const usesGazePublish = p => usesGazeDof(p) || Boolean(gVisionOn(p) && p.gVisionUseGaze && layerGaze(p));
 // </uses-rules>
+/** DLSS is known to be off in DCS (ProfileValidation.DcsUsesDlss): neither Upscaling DLSS nor Anti-aliasing DLAA, and
+ *  nothing here that Launch DCS turns it on for. Not read: false. */
+const dcsSetting = key => String(state?.inventory?.dcsSettings?.[key] ?? '').replace(/["']/g,'').trim().toLowerCase();
+const dlssOffInDcs = p => { const upscaling = dcsSetting('graphics.Upscaling'); return Boolean(upscaling && upscaling !== 'dlss' && dcsSetting('graphics.AA') !== 'dlaa' && !nr(p) && !foveatedSr(p)); };
 /** What keeps a feature that is on (or a whole tab) from running: [text, setting to open], else null. */
 function groupNeed(id, p) {
+  if (p && id === 'dlss') return dlssOffInDcs(p) ? ['DLSS is off in DCS, so these settings do nothing now. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS.'] : null;
   if (!p || p.desktop) return null; const vd = noEyes(p), quadNeed = ['Needs the bundled Quad Views.','quadViews'];
   const eyes = p.quadViews === 'None' && id === 'depthboost' ? ['Needs Quad Views.','quadViews'] : vd ? ['Quest 3 has no eye tracking.'] : ['Needs eye tracking.','gaze'];
   if (id === 'fsr') return p.quadViews === 'None' ? null : ['Works without Quad Views only.','quadViews'];
@@ -1791,7 +1797,7 @@ function showReasons() {
   Object.keys(UI.groups).forEach(id => {
     const list = fields.filter(f => f.group === id), shown = list.filter(f => !hiddenOnPage(f)), reasons = shown.map(reasonOf);
     const whole = shown.length && reasons.every(r => r && r[0] === reasons[0][0]) ? reasons[0] : null, on = groupOn(id, profile);
-    setReason($('group-'+id).querySelector('.group-why'), whole ?? (id === 'audio' ? audioNeed(profile) : on || id === 'fsr' ? groupNeed(id, profile) : null));
+    setReason($('group-'+id).querySelector('.group-why'), whole ?? (id === 'audio' ? audioNeed(profile) : on || id === 'fsr' || id === 'dlss' ? groupNeed(id, profile) : null));
     let previous = null, parent = null;
     list.forEach(f => {
       const r = f.element.hidden || (whole && !movedRows.has(f.element)) ? null : reasonOf(f), repeat = r && previous && previous[0] === r[0] && parent === f.element.parentElement;
@@ -2201,7 +2207,7 @@ const CHECK_INFO = {
 
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
-  'periphery-preset-dlss':['DLSS preset',null], 'dlss-improvements-dlss':['DLSS improvements',null], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
+  'periphery-preset-dlss':['DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'dlss-improvements-dlss':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth direction',{reveal:'neuralDepth',label:'Open'}],
   'fovea-width':['Focus width in stereo',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height in stereo',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Periphery resolution',{reveal:'pimaxPeripheral',label:'Open'}],
   'foveated-sr-periphery':['Super Resolution periphery',{reveal:'foveatedDlssPeripheralScale',label:'Open'}], 'foveated-sr-center-preset':['Focus preset',{reveal:'foveatedDlssCenterPreset',label:'Open'}],

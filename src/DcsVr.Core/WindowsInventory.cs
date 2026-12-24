@@ -70,6 +70,15 @@ public sealed class WindowsInventory
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return null; }
     }
 
+    /// <summary>DCS's own settings the checks look at, from its options.lua. Read again on its own after DCS was open
+    /// (WebBridge "changed"): the pilot may have changed them there.</summary>
+    public static Dictionary<string, string> ReadDcsSettings(string options)
+    {
+        var settings = new Dictionary<string, string>(); var lua = new LuaOptions(File.ReadAllText(options));
+        foreach (var path in new[] { "VR.openxr_quadView", "VR.openxr_eyeGaze", "VR.pixel_density", "graphics.Upscaling", "graphics.DLSS_PerfQuality", "graphics.AA", "graphics.MSAA", "views.cockpit.mirrors", "views.cockpit.mirrorsEveryFrame", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD", "sound.main_layout", "sound.driver_name", "difficulty.geffect" })
+            if (lua.Get(path.Split('.')) is { } raw) settings[path] = raw;
+        return settings;
+    }
     /// <param name="hashFiles">Hash DCS.exe and the DLLs in its bin folder now (the CLI). The app passes false and fills the
     /// hashes with <see cref="WithFileHashes"/> only when the PC page or the diagnostic package shows them: they are
     /// hundreds of MB, read at every app start otherwise.</param>
@@ -127,12 +136,7 @@ public sealed class WindowsInventory
         var settings = new Dictionary<string, string>();
         if (options is not null)
         {
-            try
-            {
-                var lua = new LuaOptions(File.ReadAllText(options));
-                foreach (var path in new[] { "VR.openxr_quadView", "VR.openxr_eyeGaze", "VR.pixel_density", "graphics.Upscaling", "graphics.DLSS_PerfQuality", "graphics.AA", "graphics.MSAA", "views.cockpit.mirrors", "views.cockpit.mirrorsEveryFrame", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD", "sound.main_layout", "sound.driver_name", "difficulty.geffect" })
-                    if (lua.Get(path.Split('.')) is { } raw) settings[path] = raw;
-            }
+            try { settings = ReadDcsSettings(options); }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { observations.Add(e.Message); }
         }
         string? autoexecPath = options is null ? null : Path.Combine(Path.GetDirectoryName(options)!, "autoexec.cfg");

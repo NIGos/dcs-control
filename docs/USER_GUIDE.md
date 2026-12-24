@@ -402,7 +402,7 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 
 ### DLSS
 
-DLSS presets, and fewer trails in motion. All of this needs **Upscaling** set to **DLSS** in DCS.
+DLSS presets, and fewer trails in motion. All of this needs DLSS on in DCS: **Upscaling** set to **DLSS**, or **Anti-aliasing** set to **DLAA**. While it is off, the page says so.
 
 - **DLSS improvements** (off by default): fewer trails behind canopy frames, aircraft and lights when you move, mostly at dusk and at night. In VR or on a monitor. Its parts can be turned off one by one:
   - **Canopy frame and aircraft trails**, with **Fix canopy and aircraft trails** below it: **Low light only** (default) at dusk and at night, or **Always**. By day the fix can leave a faint trail behind fast aircraft, and Low light only saves about 0.3–0.4 ms per frame.

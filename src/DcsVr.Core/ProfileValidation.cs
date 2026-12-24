@@ -503,13 +503,13 @@ public static class ProfileValidation
                 Error("steamvr-not-found", "SteamVR was not found on this PC, and Pimax through SteamVR needs it. Install SteamVR and start it once.");
             if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && inventory.VirtualDesktopRuntime is null && profile.RuntimeManifestPath is null)
                 Error("vd-not-found", "Virtual Desktop's OpenXR runtime (VDXR) was not found. Install the Virtual Desktop Streamer.");
-            // The Periphery DLSS preset changes DCS's own DLSS: with another upscaler it does nothing (DCS Control does not
-            // change DCS's Upscaling for it).
+            // The DLSS presets and improvements change DCS's own DLSS (DLAA included): without it they do nothing (DCS Control
+            // does not change DCS's Upscaling or Anti-aliasing for them).
             var dlss = DcsUsesDlss(profile, inventory);
             if (profile.UsesDlssViewPresets && dlss == false)
-                issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset only works when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
+                issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset does nothing now: DLSS is off in DCS. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS."));
             if (profile.UsesAnyDlssImprovement && dlss == false)
-                issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements only work when DCS upscales with DLSS. Set Upscaling to DLSS in DCS's settings."));
+                issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements do nothing now: DLSS is off in DCS. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS."));
             // Frame generation builds its in-between frames from DCS's DLSS image: without DLSS improvements the trails DLSS
             // leaves behind canopy frames and aircraft are stretched into smearing (GitHub #79).
             if (Diagnostics.FrameGenSmearRisk(profile, dlss))
@@ -528,12 +528,16 @@ public static class ProfileValidation
         return issues;
     }
 
-    /// <summary>DCS upscales with DLSS: options.lua's graphics.Upscaling, or DLSS 5 / Foveated SR (Launch DCS sets it for
-    /// them); null when options.lua does not say.</summary>
-    public static bool? DcsUsesDlss(VrProfile profile, InventorySnapshot inventory) =>
-        profile.UsesCheeky ? true
-        : inventory.DcsSettings.TryGetValue("graphics.Upscaling", out var raw) ? raw.Trim().Trim('"').Equals("DLSS", StringComparison.OrdinalIgnoreCase)
-        : null;
+    /// <summary>DCS runs DLSS: options.lua's graphics.Upscaling = "DLSS", or graphics.AA = "DLAA" (the same DLSS at full
+    /// size, so the presets and the improvements work on it too), or DLSS 5 / Foveated SR (Launch DCS sets it for them);
+    /// null when options.lua does not say. The page's dlssOffInDcs (app.js) follows the same rule.</summary>
+    public static bool? DcsUsesDlss(VrProfile profile, InventorySnapshot inventory)
+    {
+        bool? Is(string key, string value) => inventory.DcsSettings.TryGetValue(key, out var raw) ? raw.Trim().Trim('"', '\'').Trim().Equals(value, StringComparison.OrdinalIgnoreCase) : null;
+        if (profile.UsesCheeky) return true;
+        var upscaling = Is("graphics.Upscaling", "DLSS");
+        return upscaling == true || Is("graphics.AA", "DLAA") == true ? true : upscaling;
+    }
 
     /// <summary>DCS renders with MSAA: options.lua's graphics.AA = "MSAA" with graphics.MSAA above 0, or, in the older
     /// layout without graphics.AA, graphics.MSAA above 0. null when options.lua does not say.</summary>

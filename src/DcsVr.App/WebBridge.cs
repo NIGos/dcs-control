@@ -941,9 +941,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     try { ReadDraft(data); }
                     catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { return Reply(id, new { invalidated = true }); }
                     // Off the UI thread: the checks read the applied record (its lock) and the dxgi.dll check hashes files.
-                    var draftNow = _profile;
+                    var draftNow = _profile; await RereadDcsSettings();
                     var (issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns) = await Task.Run(() => (Issues(), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow), OtherLayers.AddOns(draftNow, CurrentInventory)));
-                    return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns, engine = EngineView(draftNow) });
+                    return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns, engine = EngineView(draftNow), dcsSettings = _inventory.DcsSettings });
                 case "detect":
                     EnsureInteractive();
                     // Proposes a profile from the running headset route and existing tool settings. Nothing is applied
@@ -1487,6 +1487,20 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         _dcs ??= _inventory.DcsExecutable;
         await RefreshEyeResolution();
         RefreshVram();
+    }
+    private DateTime _optionsRead;
+    /// <summary>DCS's own settings again when options.lua changed since they were read (the pilot turned DLSS on in DCS),
+    /// so a check about them does not wait for the next scan. An options.lua being written keeps the last values.</summary>
+    private async Task RereadDcsSettings()
+    {
+        if (capture is not null || (_options ?? _inventory.OptionsPath) is not { } path) return;
+        try
+        {
+            var written = await Task.Run(() => File.GetLastWriteTimeUtc(path)); if (written == _optionsRead) return;
+            var settings = await Task.Run(() => WindowsInventory.ReadDcsSettings(path));
+            _inventory = _inventory with { DcsSettings = settings }; _optionsRead = written;
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
     }
     /// <summary>The census shown now: the offline host's stand-in as of its last scan, or the last one that landed.</summary>
     private VramCensus? _vram => offline ? _offlineVramShown : _vramCache.Census;

@@ -5430,12 +5430,19 @@ Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it r
             && Layer(focusOnly).Contains("\n\n; The layer runs only for the Focus DLSS preset: no eye gaze.\nOpenXrEyeGaze=0"), "the Focus DLSS preset alone: its own [DLSS] block and the layer's key");
         foreach (var notHere in new[] { focusOnly with { Desktop = true }, focusOnly with { QuadViews = QuadProvider.PimaxNative }, focusOnly with { QuadViews = QuadProvider.None }, focusOnly with { NeuralRendering = true, QuadFocusAdapter = true }, focusOnly with { FocusDlssPreset = 0 } })
             Require(!notHere.UsesFocusDlssPreset && !Module(notHere).Contains("FocusPreset=") && !Layer(notHere).Contains("DlssPreset"), "the Focus DLSS preset through the module: not here");
-        Require(ProfileValidation.Validate(focusOnly, With("\"TAA\"")).Single(i => i.Code == "periphery-preset-dlss").Message.StartsWith("Focus DLSS preset only works when DCS upscales with DLSS.", StringComparison.Ordinal)
+        Require(ProfileValidation.Validate(focusOnly, With("\"TAA\"")).Single(i => i.Code == "periphery-preset-dlss").Message.StartsWith("Focus DLSS preset does nothing now: DLSS is off in DCS.", StringComparison.Ordinal)
             && !Has(focusOnly, "periphery-preset-dlss", With("\"DLSS\"")), "the Focus DLSS preset alone: warned when DCS does not upscale with DLSS");
     }
     Require(ProfileValidation.Validate(on with { PeripheryDlssPreset = (PeripheryDlssPreset)9 }).Any(i => i.Code == "periphery-preset" && i.Severity == IssueSeverity.Error) && !(on with { PeripheryDlssPreset = (PeripheryDlssPreset)9 }).UsesPeripheryDlssPreset, "not a preset: refused");
     InventorySnapshot With(string? upscaling) => inventory with { DcsSettings = upscaling is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["graphics.Upscaling"] = upscaling } };
     Require(Has(on, "periphery-preset-dlss", With("\"TAA\"")) && !Has(on, "periphery-preset-dlss", With("\"DLSS\"")) && !Has(on, "periphery-preset-dlss", With(null)), "warned only when DCS's Upscaling is known not to be DLSS");
+    // DLAA is DCS's DLSS at full size: presets and improvements work on it. With Upscaling and Anti-aliasing both off they do not
+    // (GitHub #87: presets set, DLSS off in DCS, and only the Checks page said so).
+    InventorySnapshot Aa(string upscaling, string aa) => inventory with { DcsSettings = new Dictionary<string, string> { ["graphics.Upscaling"] = upscaling, ["graphics.AA"] = aa } };
+    Require(!Has(on, "periphery-preset-dlss", Aa("\"OFF\"", "\"DLAA\"")) && Has(on, "periphery-preset-dlss", Aa("\"OFF\"", "\"OFF\"")) && Has(on, "periphery-preset-dlss", Aa("\"FSR\"", "\"TAA\""))
+        && !Has(on, "periphery-preset-dlss", Aa("\"DLSS\"", "\"DLAA\"")) && ProfileValidation.DcsUsesDlss(on with { NeuralRendering = true }, Aa("\"OFF\"", "\"OFF\"")) == true, "DLAA counts as DLSS on; off, TAA or FSR do not; DLSS 5 turns it on at launch");
+    var reread = Make("periphery/reread/options.lua", "options = {\n\t[\"graphics\"] = {\n\t\t[\"AA\"] = \"DLAA\",\n\t\t[\"Upscaling\"] = \"OFF\",\n\t},\n}\n");
+    Require(ProfileValidation.DcsUsesDlss(on, inventory with { DcsSettings = WindowsInventory.ReadDcsSettings(reread) }) == true, "read from options.lua");
     // DLSS improvements: one check for the switch (the same DLSS warning, and Engine Optimizations needed), none per part.
     var fixes = on with { PeripheryDlssPreset = PeripheryDlssPreset.Off, DlssImprovements = true };
     Require(Has(fixes, "dlss-improvements-dlss", With("\"TAA\"")) && !Has(fixes, "dlss-improvements-dlss", With("\"DLSS\"")) && !Has(fixes, "dlss-improvements-dlss", With(null))

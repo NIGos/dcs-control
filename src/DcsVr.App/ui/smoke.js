@@ -641,6 +641,15 @@ window.runWebSmoke = async function(userGuide) {
       { const contents = $('packageCard').querySelector('details.package-contents'), closed = !contents.open;
         check('The diagnostic package says when to create it and, folded, what is in it',closed && $('packageCard').querySelector('p').textContent.includes('before DCS starts again') && contents.textContent.includes('dcs.log') && contents.textContent.includes('<user>')); }
       check('No setting, group or page is called experimental',!/experimental/i.test($('pages').textContent) && !/experimental/i.test(JSON.stringify(ui.UI)));
+      // DLSS off in DCS: the DLSS tab says so by itself, before anything on it is turned on; DLAA counts as on, and
+      // settings that were not read say nothing. The settings stay editable.
+      { const was = {desktop:ui.profile.desktop, nr:ui.profile.neuralRendering, sr:ui.profile.foveatedDlss, on:ui.profile.dlssImprovements}, inventory = ui.state.inventory, kept = inventory?.dcsSettings;
+        Object.assign(ui.profile,{desktop:false,neuralRendering:false,foveatedDlss:false,dlssImprovements:false});
+        const says = values => { inventory.dcsSettings = values; ui.invalidate(); return need('dlss'); };
+        const off = says({'graphics.Upscaling':'"OFF"','graphics.AA':'"OFF"'}), usable = !$('input-dlssImprovements').disabled, dlaa = says({'graphics.Upscaling':'"OFF"','graphics.AA':'"DLAA"'}),
+          on = says({'graphics.Upscaling':'"DLSS"','graphics.AA':'"DLAA"'}), fsr = says({'graphics.Upscaling':'"FSR"','graphics.AA':'"TAA"'}), unread = says({});
+        inventory.dcsSettings = kept; Object.assign(ui.profile,{desktop:was.desktop,neuralRendering:was.nr,foveatedDlss:was.sr,dlssImprovements:was.on}); ui.invalidate();
+        check('The DLSS tab says when DLSS is off in DCS, and only then',off.startsWith('DLSS is off in DCS') && usable && fsr === off && !dlaa && !on && !unread); }
       // Red-out: greyed out unless G vision does the full effect (Full, or Auto with DCS's G-EFFECT read as None; not read,
       // the engine's Auto complements DCS: REVIEW_R5 #11) (options review 2026-12-02).
       { const was = {g:ui.profile.gVision, mode:ui.profile.gVisionMode, desktop:ui.profile.desktop}, editable = () => !$('input-gVisionRedout').disabled;
