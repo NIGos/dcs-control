@@ -141,7 +141,7 @@ Looked at and not done, with the reason:
 
 ## Reproducing the hardware test
 
-Build the source dependencies as in the [README](../README.md#build-and-test), then run:
+Build the source dependencies as in the [README](BUILDING.md#build-and-test), then run:
 
 ```powershell
 scripts/benchmark-gpu.ps1 -NeuralRuntime 'C:\path\nvngx_dlssnr.dll'

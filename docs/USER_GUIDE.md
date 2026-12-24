@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.8.1-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developer documentation lives in the [README](../README.md#for-developers) and the other files in `docs/`. A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf)**.
+**Version 0.8.1-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf)**.
 
 > **Early beta.** Every file DCS Control changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. The gains in this guide are a guide only: they depend on your PC, the mission and the view. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -12,7 +12,7 @@
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
-- [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop), [Pico 4](#pico-4)
+- [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop), [Pico 4](#pico-4), [Quest Pro through Virtual Desktop](#quest-pro-through-virtual-desktop)
 - [The pages](#the-pages), in the order of the page list:
   - [Home](#home)
   - Performance: [Engine Optimizations](#engine-optimizations), [CPU Boost](#cpu-boost), [Flight helpers](#flight-helpers)
@@ -72,7 +72,7 @@ On the **Meta Quest 3** the focus area stays in the center and the features that
 
 You switch on the features you want on Home, adjust them on their pages if you like, and press **Launch DCS**. The app writes the needed files into DCS (backing up the originals the first time), starts DCS, and puts everything back when you press **Back to stock DCS**. Engine Optimizations, DLSS improvements and 3D headphone audio stay on without the app. The VR features, CPU Boost and the flight helpers need DCS to be started from the app.
 
-What it does **not** do: it does not change Windows settings, your graphics driver settings, your global OpenXR runtime or your DCS graphics settings (apart from a few values in `options.lua`, such as the frame limit, which it restores). It does not add NVIDIA DLSS Frame Generation to DCS.
+What it does **not** do: it does not change Windows settings (apart from the monitor mode, if you turn that on, until DCS exits), your graphics driver settings, your global OpenXR runtime or your DCS graphics settings (apart from a few values in `options.lua`, such as the frame limit, which it restores). It does not add NVIDIA DLSS Frame Generation to DCS.
 
 ## Requirements
 
@@ -103,7 +103,7 @@ It waits until DCS and DCS Control are closed (the page says which one is still 
 - **Run it directly:** double-click `DcsControl.exe` in the extracted folder (.NET is included), or
 - **Install it:** double-click `Install DCS Control.cmd`. It does what the setup does, in a console window, with the Start menu entry but no desktop shortcut.
 
-The folder contains only three things: **`DcsControl.exe`** (the app), **`Install DCS Control.cmd`** and a **`files`** folder with everything else (keep it next to `DcsControl.exe`), plus a short `README.txt`. The folder can be anywhere: Desktop, Downloads, another drive. The app keeps its own data (backups, profiles) in `%LOCALAPPDATA%`, so moving the folder loses nothing.
+The folder contains: **`DcsControl.exe`** (the app), **`Install DCS Control.cmd`** and a **`files`** folder with everything else (keep it next to `DcsControl.exe`), plus a short `README.txt`. The folder can be anywhere: Desktop, Downloads, another drive. The app keeps its own data (backups, profiles) in `%LOCALAPPDATA%`, so moving the folder loses nothing.
 
 **How the app finds DCS:** the standalone version from Windows' list of installed programs ("DCS World", also OpenBeta), the Steam version from your Steam libraries, and your settings from `Saved Games\DCS` (or `DCS.openbeta`). If it finds nothing, or you have more than one install, pick `DCS.exe` and `options.lua` under **Setup**.
 
@@ -605,7 +605,7 @@ With DCS closed, **Launch DCS**:
 
 Good to know:
 
-- **Always start DCS with Launch DCS.** A Steam or desktop shortcut starts DCS without the VR features, CPU Boost and the flight helpers. Home then names what was not active.
+- **Start DCS with Launch DCS** for the VR features, CPU Boost and the flight helpers. A Steam or desktop shortcut starts DCS without them; Engine Optimizations, DLSS improvements and 3D headphone audio stay on. Home then names what was not active.
 - **Flying on the monitor for a while?** **Launch in 2D** starts DCS on the monitor, with your own window size, frame limit and vertical sync. Your VR settings stay for the next Launch DCS.
 - **A dedicated server on the same PC** does not count as DCS running. If Launch DCS has to change files in DCS's `bin` folder, it asks you to close the server first.
 - **Steam edition: keep Steam running.**
@@ -635,6 +635,32 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 **Show the DCS launcher** (off by default) opens DCS's own launcher; press **Play** there. It works only when DCS Control was opened from the Start menu or from Explorer. Opened by another program, such as a script runner, Windows can stop DCS from starting; the app then turns the option off and says why.
 
 ## Troubleshooting and FAQ
+
+### Can I use DCS Control without VR?
+
+Yes. Choose **Optimizations only** in the headset menu. Engine Optimizations, CPU Boost, Free video memory, DLSS improvements and 3D headphone audio work on a monitor. This choice does not switch VR off in DCS. To fly on the monitor and keep your VR profile, use **Launch in 2D**.
+
+### Which headsets work?
+
+Engine Optimizations and the other features for every pilot work with any headset. Quad Views, frame generation and DLSS 5 are made for Pimax headsets, and for the Quest 3 and Quest Pro through Virtual Desktop. For a Pico, see [Pico 4](#pico-4). With any other headset, or a Quest with Link, choose **Optimizations only**: your own VR setup stays as it is.
+
+### Multiplayer and Integrity Check
+
+Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
+
+With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+
+### My frame rate stayed the same
+
+Your graphics card or the headset's refresh rate is probably the limit: the app mostly saves processor time. Compare one view with **Alt+Shift+F11**. See [what to expect](#engine-optimizations).
+
+### Do I need DLSS 5 for Quad Views or frame generation?
+
+No. Both work without DLSS 5 and without NVIDIA's file.
+
+### How do I get back to normal DCS?
+
+Close DCS and press **Back to stock DCS** on the Help page. The app can stay installed. Don't delete the backups in `%LOCALAPPDATA%\DcsControl` before you have done this.
 
 ### Windows Security blocks the download or the update
 
@@ -760,12 +786,6 @@ The first flights on a PC take longest. Later flights use what was prepared befo
 - With frame generation, fast turns beyond Pivot's dead zone move the picture further per frame, so generated frames can show a little more blur at edges.
 - **3D headphone audio** follows the turned view, as DCS hears it, also between frames.
 - **XRNeckSafer** works next to DCS Control too, and Checks shows it on its own line. Don't use it together with VectorXR's Pivot: the two turns add up.
-
-### Multiplayer and Integrity Check
-
-Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
-
-With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
 
 ### Quad Views, Pupil shift or frame generation don't start (user name with accents)
 

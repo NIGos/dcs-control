@@ -1,0 +1,15 @@
+name: Idea or request
+description: Something you would like DCS Control to do.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like, and what would it help you with?
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      placeholder: "Monitor or headset, graphics card, DCS Control version"

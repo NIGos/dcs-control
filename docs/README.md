@@ -87,7 +87,7 @@ Rules for keeping it current:
 - [archive/](archive/README.md): historical records kept as written (the October 2026 plan and approach comparison, the
   0.2-0.4 validation evidence); not current.
 - [THIRD_PARTY.md](THIRD_PARTY.md): pinned third-party components, their revisions, licences and local changes.
-- [../README.md#for-developers](../README.md#for-developers): how the pieces fit, build and test commands, the command
+- [BUILDING.md](BUILDING.md): how the pieces fit, build and test commands, the command
   line, documentation screenshots.
 
 ### Component documents
@@ -118,7 +118,7 @@ Rules for keeping it current:
 - `tools/fgpace`, `tools/bench`, `tools/abtest`, `tools/etw`, `tools/vram`, `tools/shaders`, `tools/symbols`: measurement
   and analysis scripts; each script's header says what it does.
 - `scripts/`: build, test, release and check scripts; usage is in [DEVELOPING.md](DEVELOPING.md) and the root
-  [README](../README.md#build-and-test).
+  [README](BUILDING.md#build-and-test).
 
 ## Release
 
