@@ -1,7 +1,7 @@
 # Developing DCS Control
 
 How work is organised in this repository: branches, worktrees, who may build where, the quiet lock, and what a
-release is built from. Building and testing themselves are in the [README](../README.md#build-and-test).
+release is built from. Building and testing themselves are in the [README](BUILDING.md#build-and-test).
 
 ## Branches
 

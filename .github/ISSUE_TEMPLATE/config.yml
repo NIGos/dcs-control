@@ -2,4 +2,10 @@ blank_issues_enabled: true
 contact_links:
   - name: User guide
     url: https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md
-    about: Setup, every page and option, and the usual problems with their fixes.
+    about: Setup, every page and option.
+  - name: Troubleshooting and FAQ
+    url: https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md#troubleshooting-and-faq
+    about: The usual problems with their fixes, and answers on monitors, multiplayer and headsets.
+  - name: Windows or Defender blocks the setup
+    url: https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md#windows-security-blocks-the-download-or-the-update
+    about: What the warning means and what to do.
