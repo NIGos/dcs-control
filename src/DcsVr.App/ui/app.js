@@ -362,7 +362,7 @@ function largeFocusNotice(p) { const f = largeFocus(p); return f && f.area > (Nu
 function keepLargeFocus() {
   const f = largeFocus(profile); if (!f) return;
   try { localStorage.setItem('largeFocusKept', JSON.stringify({...keptFocus(), [f.tracked ? 'tracked' : 'fixed']:f.area})); } catch { }
-  renderPage();
+  updateControls(); renderPage();
 }
 /** The refresh rate in use: the headset's own when the profile follows it, null while that is not known (no frame limit is
  *  then derived, HeadsetRefresh.Resolve); the profile's when it is set by hand, as always with Virtual Desktop and with a
@@ -2898,6 +2898,8 @@ document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;
   const open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded',String(open)); detail.hidden = !open; b.textContent = open ? 'Less' : 'More';
 });
+// Keep this size: on the Coverage preview's warning and on Home's line.
+document.addEventListener('click', e => { if (e.target.closest('[data-keep-focus]')) keepLargeFocus(); });
 document.addEventListener('click', e => { const stage = e.target.closest('[data-open-page]'); if (stage && !busy) navigate(stage.dataset.openPage); });
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-turn-on]'); if (!b || busy) return; const f = fields.find(x => x.path === b.dataset.turnOn); if (!f || f.input.disabled) return;

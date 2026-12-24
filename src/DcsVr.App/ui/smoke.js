@@ -59,7 +59,7 @@ window.checkHelmetProfile = async function({expected,choice,width,height,scale})
 window.runWebSmoke = async function(userGuide) {
   const checks = [], ui = window.dcsUi, $ = id => document.getElementById(id);
   // webSmokeProgress: what the host names when the whole run takes too long.
-  function check(name,value) { if (!value) throw new Error(name); checks.push(name); window.webSmokeProgress = {passed:checks.length,last:name}; }
+  function check(name,value,detail) { if (!value) throw new Error(detail === undefined ? name : name + " " + detail); checks.push(name); window.webSmokeProgress = {passed:checks.length,last:name}; }
   // Every editable profile control, by path (in page order). Adding or removing a control means adding or removing it
   // here; a failure names the paths that differ. frameGenPipelinedDeepHold is deliberately absent: it follows the
   // Smoothness buffer and stays in the profile file only, as does frameGenLeaderLeadFixed (off until a flight shows a gain), and frameGenHelmetSymbologyOff (#64's A/B).
