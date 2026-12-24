@@ -682,6 +682,11 @@ public sealed record VrProfile
     public bool FreeVramForce { get; init; }
     /// <summary>The profile sets DCS's desktop window to 1280×720, windowed (options.lua, restored with the profile).</summary>
     public bool SmallDcsWindow { get; init; }
+    /// <summary>Unload menu hangar: the engine module swaps the VR main menu's scene (a hangar and an aircraft, which DCS
+    /// keeps loaded) for an empty one while a mission runs, and loads it again after it. No DCS file changes.</summary>
+    [WrittenWhenChanged] public bool UnloadMenuHangar { get; init; }
+    /// <summary>It runs: the switch on, in VR (a monitor's menu has no such scene).</summary>
+    [JsonIgnore] public bool UsesMenuHangarUnload => UnloadMenuHangar && !Desktop;
     public const int SmallWindowWidth = 1280, SmallWindowHeight = 720;
     /// <summary>The boost helper switches the main monitor to <see cref="FlightDisplayWidth"/> ×
     /// <see cref="FlightDisplayHeight"/> at <see cref="FlightDisplayRefresh"/> Hz while DCS runs; never saved as a Windows setting.</summary>
@@ -1011,7 +1016,7 @@ public sealed record VrProfile
     /// Even lights (on by default) alone do not: without the component (a development distribution) the flight goes
     /// without them.</summary>
     [JsonIgnore] public bool EngineModuleRequired => EngineOptimizations || UsesHeadFocus || UsesDepthBoost || UsesVisualRealism || UsesFarDepth || UsesBinauralAudio ||
-        UsesAnyDlssImprovement || UsesDlssViewPresets || UsesCpuOpt;
+        UsesAnyDlssImprovement || UsesDlssViewPresets || UsesCpuOpt || UsesMenuHangarUnload;
     /// <summary>The eye distance DCS renders with. Headset (default): the IPD the headset measured or was set to, the
     /// realistic one; DCS's custom IPD is turned off while the profile is applied. DcsCustom: DCS's own custom IPD as it
     /// is (the pupil shift layer applies it itself when it runs). Manual: <see cref="EyeDistanceMm"/>. VR flights only;
@@ -1464,14 +1469,13 @@ public static class JsonData
     /// "frameGenOcclusionFill" (Fill around moving aircraft, OFXR dcs_motion_occlusion_fill: in the 0.7.1 development
     /// builds only, removed before release: in flight it never fired in the cockpit view and made the external view's
     /// halo worse by day; saved as Off / WithSharpHud / Always,
-    /// earlier as a bool), "frameGenOcclusionFillOverHud" (its second bool in the first dev builds) and "unloadMenuHangar"
-    /// (Unload menu hangar, in development builds before 0.7.8).
+    /// earlier as a bool), "frameGenOcclusionFillOverHud" (its second bool in the first dev builds).
     /// Dropped when a profile loads, in any casing.</summary>
     private static readonly HashSet<string> ObsoleteProfileKeys = new(["evenLights", "externalLimiter", "externalLimiterFps", "runtimeReprojection",
         "experimentalAcknowledged", "sboysDriverDirectory", "depthBoostTransition", "depthBoostTransitionKey", "tracking",
         "usesThreeViews", "usesQuadSaccadeTail", "usesQuadLostGazeEase", "usesWaterSkip", "usesIdleEffectSkip", "engineModuleRequired",
         "usesLayerOwnGaze", "usesLayerGaze", "quadSaccadeHoldMs", "quadSaccadeMaxExtend", "frameGenFocusLayer",
-        "engineReleaseIdleDlss", "usesReleaseIdleDlss", "frameGenOcclusionFill", "frameGenOcclusionFillOverHud", "unloadMenuHangar"], StringComparer.OrdinalIgnoreCase);
+        "engineReleaseIdleDlss", "usesReleaseIdleDlss", "frameGenOcclusionFill", "frameGenOcclusionFillOverHud"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Reads a profile with the plain options, without the <see cref="ObsoleteProfileKeys"/> (unknown keys are
     /// refused), then marks a profile saved without "foveaSource" (written before the setting existed) as using its own

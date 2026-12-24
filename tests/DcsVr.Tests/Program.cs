@@ -612,13 +612,13 @@ Test("Leftovers: DCS Control's files without a record go, the pilot's chained dx
     Require(File.Exists(Path.Combine(module, "report_1.txt")) && !Directory.Exists(Path.Combine(module, "payload")) && !File.Exists(Path.Combine(module, "DcsQvCull.ini")), "An unknown file keeps its folder; the emptied payload folder goes");
     Require(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Count == 0, "A second pass finds nothing");
 });
-Test("Leftovers: the empty menu scene of a development build of Unload menu hangar goes too; a scene of the pilot's stays", () =>
+Test("Leftovers: the empty menu scene goes too (its presence alone turns Unload menu hangar on); a scene of the pilot's stays", () =>
 {
     var f = LeftoverFixture("menu-scene");
     var scene = Path.Combine(f.SavedGames, "Scripts", "DcsQvCull", ConfigurationWriters.EmptyMenuScene);
     AtomicFile.WriteText(scene, "-- my own scene");
     Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Any(l => l.Path == scene), "not ours");
-    AtomicFile.WriteText(scene, ConfigurationWriters.EmptyMenuSceneMark + ": the VR menu's scene while a mission runs, without models.\n");
+    AtomicFile.WriteText(scene, ConfigurationWriters.EmptyMenuSceneText());
     Require(!Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [scene]).Any(l => l.Path == scene), "recorded: the record's");
     Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []), _ => { }).Count == 0 && !File.Exists(scene), "removed");
 });
@@ -3243,6 +3243,29 @@ Test("Experimental CPU options deploy independently, leave DCS files alone, and 
     Make("cpu-opt/saved/DCS/Scripts/Hooks/DcsCpuOpt.lua", "-- standalone mod");
     Throws<InvalidDataException>(() => planner.Build(profile, inventory, managed));
 });
+Test("Unload menu hangar in flight: off by default, in VR alone it installs the hook, the module and an empty scene; on a monitor nothing", () =>
+{
+    var exe = Make("hangar/bin/DCS.exe", "fixture");
+    var options = Make("hangar/saved/DCS/Config/options.lua", "options = {\n\t[\"graphics\"] = {\n\t},\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t},\n}\n");
+    var engine = Path.GetDirectoryName(Make("hangar/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+    Make("hangar/runtime.dll", "fixture"); Make("hangar/components/dcsqvcull/DcsQvCullPayload.dll", "payload"); Make("hangar/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+    var planner = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine));
+    var scripts = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(options))!, "Scripts");
+    var scene = Path.Combine(scripts, "DcsQvCull", "empty-menu-scene.lua");
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = Make("hangar/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}") };
+    var managed = Path.Combine(root, "hangar/managed");
+    var files = (VrProfile p) => planner.Build(p, inventory, managed).Files;
+    Require(!new VrProfile().UnloadMenuHangar, "off by default");
+    var off = new VrProfile { QuadViews = QuadProvider.None, FrameGen = FrameGeneration.Off };
+    Require(!files(off).Any(f => f.Path == scene) && !off.UsesEngineModule, "off: nothing");
+    var on = files(off with { UnloadMenuHangar = true });
+    var text = Encoding.UTF8.GetString(on.Single(f => f.Path == scene).Content);
+    Require(text.Contains("function loadScene(scenePtr)") && text.Contains("function sceneVRUpdate(t, dt)") && text.Contains(":setActive()") && !text.Contains("addModel"), "a camera and no model: " + text);
+    Require(on.Any(f => f.Path == Path.Combine(scripts, "Hooks", "DcsQvCull.lua")) && IniFile.Decode(on.Single(f => f.Path.EndsWith("DcsQvCull.ini")).Content).Contains("PerceptionOnly=1"), "the hook, and none of the engine optimizations");
+    Require(!files(off with { UnloadMenuHangar = true, Desktop = true }).Any(f => f.Path.StartsWith(scripts, StringComparison.OrdinalIgnoreCase)), "on a monitor: nothing");
+    // The hook looks for the file by this name.
+    Require(File.ReadAllText(Path.Combine(workspace, "native/dcsqvcull/lua/DcsQvCull.lua")).Contains(@"Scripts\DcsQvCull\empty-menu-scene.lua"), "the hook's name for it");
+});
 Test("Engine Optimizations on with no part on deploys as off and says nothing to run; a part turned on installs the module again (GitHub #34)", () =>
 {
     var exe = Make("engine-none/bin/DCS.exe", "fixture");
@@ -5088,13 +5111,10 @@ Test("Visual realism: the pupil shift layer publishes the gaze for eye-focus blu
     Require((withPupil.Files.Single(f => f.Path.EndsWith("options.lua")).LuaChanges ?? []).Any(c => c.Path == "VR.custom_IPD_enable" && c.InstalledRaw == "false"), "with Pupil shift the layer still takes over DCS's IPD");
     Require(!planner.Build(vr with { GVision = true, GVisionUseGaze = false }, inventory, Path.Combine(root, "publish/managed-g")).Files.Any(f => f.Path.Contains("pupilshift")), "G vision straight ahead needs no layer");
 });
-Test("Unload menu hangar of the 0.7.8 development builds is gone: a profile with it loads without it", () =>
+Test("Unload menu hangar is written only when on: an earlier version still loads the other profiles", () =>
 {
-    foreach (var json in new[] { "{\"unloadMenuHangar\":true}", "{\"UnloadMenuHangar\":false,\"keepVectorXrHeadRotation\":true}" })
-    {
-        var loaded = JsonData.Deserialize<VrProfile>(json);
-        Require(!JsonData.Serialize(loaded).Contains("MenuHangar", StringComparison.OrdinalIgnoreCase) && loaded.KeepVectorXrHeadRotation == json.Contains("keepVectorXr"), json);
-    }
+    var on = JsonData.Serialize(new VrProfile { UnloadMenuHangar = true });
+    Require(on.Contains("\"unloadMenuHangar\"") && JsonData.Deserialize<VrProfile>(on).UnloadMenuHangar && !JsonData.Serialize(new VrProfile()).Contains("MenuHangar", StringComparison.OrdinalIgnoreCase), on);
 });
 Test("The occlusion fill of the 0.7.1 development builds is gone: a profile with it (a mode, a bool, frameGenOcclusionFillOverHud) loads without it", () =>
 {
@@ -6948,7 +6968,9 @@ Test("Launch in 2D: the same contract and environment, the profile stays applied
     var f = LaunchFixture("in-2d"); var before = f.Service.Originals.ReadCurrent()!.Entries.ToDictionary(e => e.Path, e => Hashing.FileSha256(e.Path));
     var vr = f.Service.PrepareLaunchApplied(); var flat = f.Service.PrepareLaunchApplied(in2D: true);
     Require(vr.FileName == flat.FileName && vr.WorkingDirectory == flat.WorkingDirectory && !flat.UseShellExecute, "same executable and folder");
-    Require(vr.Environment.Count == flat.Environment.Count && vr.Environment.All(p => flat.Environment[p.Key] == p.Value), "same environment");
+    Require(!vr.Environment.ContainsKey(LaunchArguments.MonitorVariable) && flat.Environment[LaunchArguments.MonitorVariable] == "1", "the engine hook is told of the monitor start");
+    Require(File.ReadAllText(Path.Combine(workspace, "native/dcsqvcull/lua/DcsQvCull.lua")).Contains("os.getenv('" + LaunchArguments.MonitorVariable + "')"), "by the name the hook reads");
+    Require(vr.Environment.Count == flat.Environment.Count - 1 && vr.Environment.All(p => flat.Environment[p.Key] == p.Value), "otherwise the same environment");
     Require(!vr.ArgumentList.Contains(LaunchArguments.ForceDisableVr) && flat.ArgumentList.Last() == LaunchArguments.ForceDisableVr, "only the 2D start gets the switch");
     Require(!flat.ArgumentList.Contains(LaunchArguments.ForceEnableVr) && flat.ArgumentList.Count(a => a.StartsWith("--force_", StringComparison.Ordinal)) == 1, "never both force switches");
     var inventory = new InventorySnapshot { DcsExecutable = f.Exe, OptionsPath = f.Options, PimaxRuntime = f.Runtime };

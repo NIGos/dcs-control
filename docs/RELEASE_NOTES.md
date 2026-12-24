@@ -6,6 +6,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 
 - **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. On by default,
   under Color and vision, also with Pimax's own Quad Views.
+- **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission, without changing
+  DCS's files. Off by default, under Flight helpers.
 - **Move focus with head angle:** on a Meta Quest 3, the fixed focus area shifts as you turn or tilt your head. Off by
   default, under Advanced (GitHub #84).
 - Quad Views uses less video memory: about 39 MB with a focus area of 1952 × 1928 pixels.

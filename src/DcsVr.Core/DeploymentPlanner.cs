@@ -264,7 +264,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // lights alone it is optional: without the component, the flight goes without them.
         if (profile.UsesEngineModule && (profile.EngineModuleRequired || components.EngineDirectory is not null))
         {
-            var engine = RequireDirectory(components.EngineDirectory, profile.EngineOptimizations ? "The DCS engine optimizations are unavailable." : profile.UsesHeadFocus ? "Head angle needs the DCS engine module." : profile.UsesDepthBoost ? "Depth boost's engine module is unavailable." : profile.UsesVisualRealism ? "Visual realism's engine module is unavailable." : profile.UsesBinauralAudio && !profile.UsesFarDepth ? "3D headphone audio's engine module is unavailable." : profile.UsesFarDepth ? "Far depth's engine module is unavailable." : profile.UsesAnyDlssImprovement || profile.UsesDlssViewPresets ? "The DLSS options' engine module is unavailable." : "The CPU optimizations' engine module is unavailable.");
+            var engine = RequireDirectory(components.EngineDirectory, profile.EngineOptimizations ? "The DCS engine optimizations are unavailable." : profile.UsesHeadFocus ? "Head angle needs the DCS engine module." : profile.UsesDepthBoost ? "Depth boost's engine module is unavailable." : profile.UsesVisualRealism ? "Visual realism's engine module is unavailable." : profile.UsesBinauralAudio && !profile.UsesFarDepth ? "3D headphone audio's engine module is unavailable." : profile.UsesFarDepth ? "Far depth's engine module is unavailable." : profile.UsesAnyDlssImprovement || profile.UsesDlssViewPresets ? "The DLSS options' engine module is unavailable." : !profile.UsesCpuOpt && profile.UsesMenuHangarUnload ? "Unload menu hangar's engine module is unavailable." : "The CPU optimizations' engine module is unavailable.");
             var module = Path.Combine(scripts, "DcsQvCull");
             Add(Path.Combine(module, "DcsQvCull.dll"), Comp(Path.Combine(engine, "DcsQvCull.dll")), "DCS engine optimizations loader",
                 // What the module writes while DCS runs; all of it goes with the module on restore. Its shader cache is
@@ -300,6 +300,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                     "CPU optimization settings");
             }
             AddIni(Path.Combine(module, "DcsQvCull.ini"), ConfigurationWriters.DcsQvCull(profile, shaderCacheDirectory, EngineOptimizations.EmulatedListsMatter(module), hrtf), "DCS engine optimization settings");
+            // Its presence is the switch: the hook loads this scene while a mission runs.
+            if (profile.UsesMenuHangarUnload)
+                AddText(Path.Combine(module, ConfigurationWriters.EmptyMenuScene), ConfigurationWriters.EmptyMenuSceneText(), "Empty scene for the VR menu during a mission");
             // Written last, removed first on restore: the hook never points at a module that is gone.
             Add(Path.Combine(scripts, "Hooks", "DcsQvCull.lua"), Comp(Path.Combine(engine, "DcsQvCull.lua")), "DCS engine optimizations hook");
         }

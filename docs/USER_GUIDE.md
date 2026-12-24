@@ -295,6 +295,7 @@ Changes at launch, undone when DCS exits. All off by default, and usable without
 - **Free video memory** closes the programs in **Programs to close** when DCS starts. They get a normal close request; **Force close** ends the ones that do not close within 5 seconds, and unsaved work in them is lost. **Reopen after DCS exits** starts them again. Leave out voice chat and recording tools you use in flight.
 - **Pause the desktop Tobii**: a Tobii Eye Tracker 5 or 4C on the desk can take hold of the headset's eye tracker, and the focus area then stops following your eyes. This stops the desk tracker's services while DCS runs and starts them again afterwards. Windows asks at launch.
 - **Smaller mirror window** runs the DCS window on the monitor at 1280×720. The picture in the headset stays the same.
+- **Unload the menu hangar** removes the hangar and aircraft of DCS's VR main menu from memory while you fly. They load again when the mission ends, so the menu may take a moment to show them. No DCS file is changed. On an RTX 5090 it changed neither frame rate nor video memory.
 - **Change the monitor mode** uses a smaller mode on your main monitor while DCS runs (1920×1080 at 60 Hz is a good start). Your own mode comes back when DCS exits or the PC restarts.
 
 ### Quad Views
