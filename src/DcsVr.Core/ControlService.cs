@@ -244,7 +244,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // Optimizations only runs none of the VR settings the draft keeps (profile.json still holds them); the refresh
         // rate is the headset's own when it can be read.
         profile = HeadsetRefresh.Resolve(profile.ForLaunch());
-        fovea ??= PimaxFovea.Resolve(profile);
+        fovea ??= PimaxFovea.ResolveSettled(profile);
         // A fovea the caller resolved from the raw draft carries the draft's other settings: they are made launch-ready
         // again (both steps change nothing a second time).
         profile = HeadsetRefresh.Resolve(fovea.Profile.ForLaunch());
@@ -1488,7 +1488,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var profile = applied.Profile;
         // On the monitor nothing of Pimax Play's is written: there is nothing to update.
         if (profile.Desktop || !PimaxFovea.UsesPimaxPlay(profile)) return true;
-        var resolved = PimaxFovea.Resolve(profile);
+        var resolved = PimaxFovea.ResolveSettled(profile);
         // Pimax Play's settings cannot be read now: the applied values stay.
         if (resolved.Pimax is not { } pimax) return true;
         if (applied.Fovea is not { } written) return PimaxFovea.ChangedSinceApply(profile) is null;

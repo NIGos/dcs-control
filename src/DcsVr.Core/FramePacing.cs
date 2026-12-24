@@ -120,6 +120,10 @@ public static class FramePacing
                         : "turn off Smart Smoothing in Pimax Play (or Motion Smoothing in SteamVR)") + why)
             });
         }
+        // Pimax's half refresh rate lock: only said when it is on, with or without frame generation.
+        if (profile.Runtime == RuntimeKind.Pimax && !profile.Desktop && PimaxHalfRate(HeadsetRefresh.PimaxRuntimeFolder, PimaxFovea.SettingsPath))
+            checks.Add(new("pimax-half-rate", CheckState.Warning, "Half refresh rate lock in Pimax",
+                "According to Pimax's settings file, the lock to half the refresh rate is on." + (plan.FrameGeneration ? " It holds back the frames that frame generation adds. Turn it off in Pimax Play or Pimax EVO." : " DCS cannot run faster than half the headset's rate. Turn it off in Pimax Play or Pimax EVO if you did not mean this.")));
         // Pimax's own Quad Views returns from xrEndFrame only when the submitted image is written: without the buffer the
         // first generated frame arrives late and a display period is lost (GitHub #23; measured 2026-11-15: buffer on
         // 45 FPS for 73 % of a flight, buffer off 30 FPS with OFXR patch 0078 and down to 22.5 without it).
@@ -127,6 +131,22 @@ public static class FramePacing
             checks.Add(new("native-quad-buffer", CheckState.Warning, "Smoothness buffer with Pimax native Quad Views",
                 string.Create(CultureInfo.InvariantCulture, $"With Pimax native Quad Views, frame generation holds a higher frame rate with Smoothness buffer on (under Frame generation). With it off, DCS renders {profile.HeadsetRefreshHz / 3:0.#} FPS or less in scenes where it could hold {profile.HeadsetRefreshHz / 2:0.#}.")));
         return checks;
+    }
+
+    /// <summary>Pimax's lock to half the refresh rate is on: dbg_force_framerate_divide_by 2 (1 = off) in the runtime's
+    /// profile.json, or, when that has no such key, runtime_dbg_force_framerate_divide_by in Pimax Play's global.json.</summary>
+    public static bool PimaxHalfRate(string runtimeFolder, string settingsPath) =>
+        (PimaxNumber(Path.Combine(runtimeFolder, "profile.json"), "dbg_force_framerate_divide_by") ?? PimaxNumber(settingsPath, "runtime_dbg_force_framerate_divide_by")) == 2;
+    private static int? PimaxNumber(string path, string key)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using var document = System.Text.Json.JsonDocument.Parse(SharedFile.ReadText(path), new() { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
+            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object && document.RootElement.TryGetProperty(key, out var value)
+                && value.ValueKind == System.Text.Json.JsonValueKind.Number && value.TryGetDouble(out var number) ? (int)number : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 
     /// <summary>Pimax Play's Smart Smoothing switch as its runtime settings hold it: <c>dbg_asw_enable</c> in

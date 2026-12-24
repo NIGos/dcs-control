@@ -151,11 +151,12 @@ public sealed record PimaxPlayView(string Mode, int CenterResolution, int Periph
 /// <param name="FineType">piplay_quadviews_fine_type: 0 Quick, 1 Fine (the tab selected in Pimax Play).</param>
 /// <param name="Play">The page as Pimax Play shows it: sliders from the piplay_* keys, shared values from runtime_*.</param>
 /// <param name="Mismatch">Set when Pimax Play's sliders and the runtime_* values its runtime uses disagree.</param>
+/// <param name="Enabled">runtime_enable_openxr_quadviews_fr: Pimax's own switch for its Quad Views; null when not saved.</param>
 /// <param name="Level">runtime_quadviews_rendering_level: Pimax's Quad View preset (see <see cref="PimaxQuadViewsSettings.Preset"/>); null when not saved.</param>
 public sealed record PimaxQuadViewsSettings(
     string Path, DateTimeOffset Modified, int? FineType, double? QuickHorizontal, double? QuickVertical,
     PimaxEyeFov LeftEye, PimaxEyeFov RightEye, bool FromQuickSliders, double GazeResolutionScale, double PeripheryResolutionScale,
-    int TransitionType, double? BlendArea, PimaxConversion Converted, PimaxPlayView Play, string? Mismatch, int? Level = null)
+    int TransitionType, double? BlendArea, PimaxConversion Converted, PimaxPlayView Play, string? Mismatch, int? Level = null, bool? Enabled = null)
 {
     /// <summary>Pimax's own preset levels (Pimax Play and Pimax EVO, pimaxui QV_PRESET_OPTIONS): −1 Off, 0 Performance,
     /// 1 Balanced, 2 Quality, 3 Extreme, 5 Custom (4 is the older Custom).</summary>
@@ -172,6 +173,10 @@ public sealed record PimaxQuadViewsSettings(
     public bool Unreadable => Preset && Measured is null;
     /// <summary>Quad View is Off in Pimax (level −1): not a preset, Pimax renders no focus area.</summary>
     public bool QuadViewsOff => Level == OffLevel;
+    /// <summary>Pimax's own Quad Views renders no focus area: Off, or its switch alone is off with the level kept (Pimax Play
+    /// and Pimax EVO write either, by the page used, and switch it off themselves with a custom field of view). Bundled
+    /// Quad Views needs neither: with the switch alone off it goes on following the values Pimax keeps.</summary>
+    public bool NativeOff => QuadViewsOff || Enabled == false;
     public string PresetName => Level switch { -1 => "Off", 0 => "Performance", 1 => "Balanced", 2 => "Quality", 3 => "Extreme", { } l => "level " + l.ToString(CultureInfo.InvariantCulture), null => "Custom" };
     public string Mode => FineType == 1 ? "Fine" : "Quick";
     /// <summary>The values in Pimax's units for messages: "Quick 33% × 33% · 113% · 20%", the preset's name, or "Quad View Off".</summary>
@@ -333,6 +338,19 @@ public static class PimaxFovea
             var fromQuick = Read("runtime_quadviews_fine_fov_left_left") is null;
             if (Eye("left") is not { } left || Eye("right") is not { } right) return null;
             var type = Read("piplay_quadviews_fine_type") is { } t ? (int)t : (int?)null;
+            // The mode changed and the runtime still holds the other mode's numbers (Pimax saves key by key): read in the
+            // selected mode, a small focus would become a very large one. The selected mode's own sliders are used then.
+            var (runtimeLeft, runtimeRight) = (left, right); string? leftOver = null;
+            double? FineSlider(string name) => Read("piplay_quadviews_fine_fov_" + name + "_to_center");
+            if (!presetOnly && !fromQuick && quickH is { } qh && quickV is { } qv && FineSlider("left_left") is { } ll && FineSlider("left_right") is { } lr && FineSlider("right_left") is { } rl
+                && FineSlider("right_right") is { } rr && FineSlider("top") is { } top && FineSlider("bottom") is { } bottom)
+            {
+                static bool Same(PimaxEyeFov a, PimaxEyeFov b) => Math.Abs(a.Left - b.Left) < .006 && Math.Abs(a.Right - b.Right) < .006 && Math.Abs(a.Up - b.Up) < .006 && Math.Abs(a.Down - b.Down) < .006;
+                PimaxEyeFov quick = new(qh, qh, qv, qv), fineLeft = new(ll, lr, top, bottom), fineRight = new(rl, rr, top, bottom);
+                var (ownLeft, ownRight, otherLeft, otherRight) = type == 1 ? (fineLeft, fineRight, quick, quick) : (quick, quick, fineLeft, fineRight);
+                if (Same(left, otherLeft) && Same(right, otherRight) && !(Same(left, ownLeft) && Same(right, ownRight)))
+                    (left, right, leftOver) = (ownLeft, ownRight, type == 1 ? "Quick" : "Fine");
+            }
             // Quick sliders standing in for missing per-side values are sizes, whatever the mode.
             var perSide = new[] { "left", "right" }.All(eye => new[] { "left", "right", "up", "down" }.All(side => Read($"runtime_quadviews_fine_fov_{eye}_{side}") is not null));
             int? transitionType = Read("runtime_quadviews_focus_transition_type") is { } tt ? (int)tt : null;
@@ -346,13 +364,13 @@ public static class PimaxFovea
             return new(Path.GetFullPath(path), File.GetLastWriteTimeUtc(path), type, quickH, quickV, left, right, fromQuick, gaze, periphery,
                 transitionType ?? 0, Read("runtime_quadviews_focus_blend_area"),
                 PimaxPresets.Find(level) is { } preset ? PimaxPresets.Convert(preset) : Convert(left, right, gaze, periphery, play.TransitionMode != "Off", play.Fine && perSide), play,
-                fromQuick || level is { } l && l != PimaxQuadViewsSettings.CustomLevel && l != PimaxQuadViewsSettings.LegacyCustomLevel ? null : Mismatch(play, left, right), level);
+                fromQuick || level is { } l && l != PimaxQuadViewsSettings.CustomLevel && l != PimaxQuadViewsSettings.LegacyCustomLevel ? null : Mismatch(play, runtimeLeft, runtimeRight, leftOver), level, Read("runtime_enable_openxr_quadviews_fr") is { } on ? on != 0 : null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException) { return null; }
     }
 
     /// <summary>Compares Pimax Play's sliders for the selected mode with the runtime_* values Pimax's runtime renders with.</summary>
-    private static string? Mismatch(PimaxPlayView play, PimaxEyeFov left, PimaxEyeFov right)
+    private static string? Mismatch(PimaxPlayView play, PimaxEyeFov left, PimaxEyeFov right, string? leftOver)
     {
         var differences = new List<string>();
         void Compare(string label, int shown, double expected, params double[] runtime)
@@ -376,6 +394,7 @@ public static class PimaxFovea
             Compare("Vertical FOV", play.VerticalFov, PimaxPlayUnits.QuickStored(play.VerticalFov), left.Up, left.Down, right.Up, right.Down);
         }
         return differences.Count == 0 ? null
+            : leftOver is not null ? $"Pimax Play is on {play.Mode}, but its runtime still holds the {leftOver} numbers. Bundled Quad Views uses the {play.Mode} sliders shown here. Save the Quad View page in Pimax Play once more to bring them in line."
             : $"Pimax Play's {play.Mode} sliders and the values its runtime uses differ: {string.Join("; ", differences)}. Pimax's runtime renders with its own values, and so does bundled Quad Views. Open Pimax Play's Quad View page, or restart the Pimax service, to bring them back in line.";
     }
 
@@ -393,6 +412,18 @@ public static class PimaxFovea
             width, height, Outside(width) || Outside(height), asymmetric,
             // Pimax's own Quad Views: each stored value is the part of the view left outside the focus on that side.
             Math.Clamp(1 - storedWidth, 0, 1), Math.Clamp(1 - storedHeight, 0, 1), FromEdges: fine);
+    }
+
+    /// <summary>For files written now (Apply, Launch DCS): when Pimax Play saved within the last 2 s and its numbers do not
+    /// fit together yet (it saves key by key), waits up to a second for the rest.</summary>
+    public static FoveaResolution ResolveSettled(VrProfile profile)
+    {
+        var resolved = Resolve(profile);
+        for (var i = 0; i < 5 && resolved.Pimax is { Mismatch: not null } pimax && (DateTimeOffset.UtcNow - pimax.Modified).Duration() < TimeSpan.FromSeconds(2); i++)
+        {
+            Thread.Sleep(200); resolved = Resolve(profile);
+        }
+        return resolved;
     }
 
     /// <summary>The profile with Pimax Play's converted values when it takes its focus area from Pimax Play.</summary>
@@ -462,7 +493,7 @@ public static class PimaxFovea
     /// <summary>A known preset: what bundled Quad Views renders for it. Otherwise why there are no Pimax values to use,
     /// and what is used instead.</summary>
     public static string PresetNote(PimaxQuadViewsSettings pimax) => pimax.Measured is { } known
-        ? FormattableString.Invariant($"Pimax's Quad View preset is {known.Name}. Bundled Quad Views renders it as Pimax's own Quad Views does: with eye tracking a focus {FocusShort(pimax.Converted)}, with a fixed focus {FocusShort(pimax.Converted, GazeMode.Fixed)}, at {known.FocusDensity}× and the periphery at {known.PeripheralDensity}×.")
+        ? FormattableString.Invariant($"Pimax's Quad View preset is {known.Name}. Bundled Quad Views gives it the same focus size: with eye tracking a focus {FocusShort(pimax.Converted)}, with a fixed focus {FocusShort(pimax.Converted, GazeMode.Fixed)}, at {known.FocusDensity}× and the periphery at {known.PeripheralDensity}×.")
         : pimax.QuadViewsOff
         ? "Quad View is Off in Pimax, so there are no Pimax focus values to follow: bundled Quad Views uses this profile's own focus values (Set here)."
         : $"Pimax's Quad View setting is {pimax.PresetName}, which this version of DCS Control has no values for, so bundled Quad Views uses this profile's own focus values (Set here). To follow Pimax, choose a preset or Custom in Pimax's Quad View settings (Pimax Play or Pimax EVO), then Re-read.";

@@ -26,6 +26,9 @@ City lights, stars and sun glare that look the same across Quad Views, and clean
 
 - With Pimax Play in Fine (Detail) mode, a small focus area became a very large one (GitHub #85). Your profile is updated at
   the next launch. If the correct size is larger than the one you flew, you keep yours, now under **Set here**.
+- Switching between Quick and Fine in Pimax Play could give a very large focus area.
+- Pimax native Quad Views: the app now also notices when Quad View was turned off from a game's page in Pimax.
+- Checks warns when Pimax's half refresh rate lock is on.
 - Light glare and night blur did not work at very high resolutions (views over 2560 pixels).
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 

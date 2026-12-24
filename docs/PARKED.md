@@ -27,7 +27,7 @@ developer's local evidence folder, which git ignores.
 | `feat/star-size`, `feat/view-fixes` | 4cc6bed1, abab9b59 | Even lights ([lamps and glare](MEASUREMENTS.md#even-lights), [stars](MEASUREMENTS.md#stars-by-angle)); light glare and night blur in large views |
 | `fix/monocle-rim` | f8f93004 | OFXR 0282 the AH-64D's monocle rim, 0283 options kept after a change in flight ([GO](MEASUREMENTS.md#q-new-fix-monocle-rim)) |
 | `review/pr84` | 4dd39106 | Move focus with head angle (pull request 84) |
-| `fix/pimax-fine-focus`, `fix/pimax-quick-focus` | 6e23e9fa, d4b64bc6 | Pimax Play's focus at its real size (GitHub #85) |
+| `fix/pimax-fine-focus` | 6e23e9fa | Pimax Play's Fine mode at its real size (GitHub #85); a profile it would enlarge keeps its size. `fix/pimax-quick-focus` was taken out again: Quick 30 stays 30% |
 | `feat/dlss-off-note` | 7fd4626f | the DLSS tab says when DLSS is off in DCS (GitHub #87) |
 | `fix/stall-note` | 2eec438c | OFXR 0284, the stall note (GitHub #86) |
 | `docs/github-refresh` | 820c5223 | README and guide for pilots, BUILDING.md |

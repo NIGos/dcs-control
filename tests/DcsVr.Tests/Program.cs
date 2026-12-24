@@ -7216,6 +7216,18 @@ Test("Pimax Smart Smoothing is read from Pimax Play's runtime settings (GitHub #
         }
         File.Delete(file);
         Require(FramePacing.PimaxSmartSmoothing(folder) is null && StateOf(fg) == CheckState.Manual, "no file stays manual");
+        // The lock to half the refresh rate: from the runtime's file, else from Pimax Play's; said only when it is on.
+        var settings = Path.Combine(folder, "global.json"); var settingsBefore = PimaxFovea.SettingsPath; PimaxFovea.SettingsPath = settings;
+        try
+        {
+            bool Said(VrProfile p) => FramePacing.Checks(p, new()).Any(c => c.Id == "pimax-half-rate" && c.State == CheckState.Warning);
+            Require(!Said(fg), "no file");
+            File.WriteAllText(settings, "{\"runtime_dbg_force_framerate_divide_by\":1}"); Require(!Said(fg), "off");
+            File.WriteAllText(settings, "{\"runtime_dbg_force_framerate_divide_by\":2}"); Require(Said(fg) && !Said(fg with { Runtime = RuntimeKind.VirtualDesktop }) && !Said(fg with { Desktop = true }), "on");
+            File.WriteAllText(file, "{\"dbg_force_framerate_divide_by\":1}"); Require(!Said(fg), "the runtime's own value first");
+            File.WriteAllText(settings, "{\"runtime_dbg"); File.Delete(file); Require(!Said(fg), "half written: nothing said");
+        }
+        finally { PimaxFovea.SettingsPath = settingsBefore; }
     }
     finally { HeadsetRefresh.PimaxRuntimeFolder = previous; }
 });
@@ -7892,7 +7904,7 @@ Test("A Pimax Quad View preset is not read as Custom values (issue 19, Pimax EVO
     // A known preset is rendered as measured on Pimax's own Quad Views (PimaxPresets), not with the Custom page's saved values and
     // no longer with the profile's own (until 0.6.6: "built into Pimax and saved nowhere").
     Require(PimaxFovea.Summary(quality) == "Pimax · Quad View preset Quality: focus 33% × 33% of the view with eye tracking, 46% × 45% of the view fixed, center 1.225×, periphery 0.32×." && PimaxFovea.Notes(quality).Count == 2
-        && PimaxFovea.Notes(quality)[1] == "Pimax's Quad View preset is Quality. Bundled Quad Views renders it as Pimax's own Quad Views does: with eye tracking a focus 33% × 33% of the view, with a fixed focus 46% × 45% of the view, at 1.225× and the periphery at 0.32×.", string.Join(" / ", PimaxFovea.Notes(quality)));
+        && PimaxFovea.Notes(quality)[1] == "Pimax's Quad View preset is Quality. Bundled Quad Views gives it the same focus size: with eye tracking a focus 33% × 33% of the view, with a fixed focus 46% × 45% of the view, at 1.225× and the periphery at 0.32×.", string.Join(" / ", PimaxFovea.Notes(quality)));
     var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = .57, FoveaHeight = .34, QuadFocusScale = 1, PeripheralScale = .19, QuadVerticalOffset = -.1 };
     var path = Make("pimax-preset/global.json", Evo(2));
     var resolved = PimaxFovea.Resolve(p, path);
@@ -8026,8 +8038,21 @@ Test("In Fine mode the focus is what the sliders leave of the view (GitHub #85)"
     var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaSource = FoveaSource.PimaxPlay };
     var cfg = ConfigurationWriters.QuadViews(PimaxFovea.Resolve(p, path).Profile);
     Require(cfg.Contains("horizontal_focus_section=0.3") && cfg.Contains("vertical_focus_section=0.21"), cfg);
-    // The same stored values with the Quick tab selected keep Quick's rule.
-    Require(PimaxFovea.Read(Make("pimax-fine/quick.json", Fine(.76, .64, .82, .76, type: 0)))! is { Converted: { FromEdges: false } q } && Math.Abs(q.Width - .70) < 1e-9 && Math.Abs(q.Height - .79) < 1e-9, "Quick is unchanged");
+    // Quick selected while the runtime still holds these Fine numbers: Quick's own sliders, not 70 % x 79 % of the view.
+    Require(PimaxFovea.Read(Make("pimax-fine/quick.json", Fine(.76, .64, .82, .76, type: 0)))! is { Converted: { FromEdges: false } q } && Math.Abs(q.Width - .33) < 1e-9 && Math.Abs(q.Height - .33) < 1e-9, "Quick's own sliders");
+    // Every slider value of Pimax Play and EVO, in both modes: one step never makes the focus jump, and the densities stay in bundled Quad Views' range.
+    double last = 0;
+    for (var v = 10; v <= 100; v++)
+    {
+        var s = PimaxFovea.Read(Make("pimax-fine/sweep.json", PimaxJson(0, v / 100d, v / 100d, v / 100d, v / 100d, gaze: (v - 10) / 90d, periphery: (v - 10) / 90d)))!.Converted;
+        Require(Math.Abs(s.Width - Math.Min(v / 100d, .9)) < 1e-9 && s.FocusScale is >= .5 and <= 2 && s.PeripheralScale is >= .15 and <= 1 && !double.IsNaN(s.FocusScale), "Quick " + v);
+    }
+    for (var v = 5; v <= 50; v++)
+    {
+        var stored = v >= 50 ? .99 : v / 50d; var s = PimaxFovea.Read(Make("pimax-fine/sweep.json", Fine(stored, stored, stored, stored)))!;
+        Require(s.Mismatch is null && s.Converted.Width is >= .1 and <= .9 && Math.Abs(s.Converted.Width - Math.Clamp(1 - stored, .1, .9)) < 1e-9 && (v == 5 || last - s.Converted.Width is >= -1e-9 and <= .02 + 1e-9), "Fine " + v);
+        last = s.Converted.Width;
+    }
     // Fine without per-side values falls back to the Quick sliders, which are sizes.
     Require(PimaxFovea.Read(Make("pimax-fine/sliders.json", "{\"piplay_quadviews_fine_type\":1,\"runtime_quadviews_gaze_resolution_scale\":0.25,\"runtime_quadviews_periphery_resolution_scale\":0.1919,\"piplay_quadviews_quick_horizontal_gaze_fov_scale\":0.25,\"piplay_quadviews_quick_vertical_gaze_fov_scale\":0.25}"))!.Converted is { FromEdges: false, Width: .25, Height: .25 }, "Quick sliders stand in");
     // 50/50 (stored 0.99) leaves 1 %: the smallest focus the provider renders, never an empty one, and the page says so.
@@ -8180,7 +8205,28 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
     Require(ShowsBundled(fine) == Shows(fine), "Fine mode has no Vertical Offset");
     // Fine mode selected while the runtime still holds the Quick values (or the reverse): both are shown, the runtime's are used.
     var stale = PimaxFovea.Read(Make("pimax-play-stale/global.json", Saved(1, Q33, Q33, Q33, Q33, Q33)))!;
-    Require(stale.Mismatch is { } m && m.Contains("L-Eye Right → Center shows 10% but the runtime uses 16%") && m.Contains("runtime renders with its own values") && Math.Abs(stale.Converted.Width - .67) < 1e-6, stale.Mismatch ?? "no mismatch");
+    Require(stale.Mismatch is { } m && m == "Pimax Play is on Fine, but its runtime still holds the Quick numbers. Bundled Quad Views uses the Fine sliders shown here. Save the Quad View page in Pimax Play once more to bring them in line."
+        && Math.Abs(stale.Converted.Width - .57) < 1e-6 && Math.Abs(stale.Converted.Height - .34) < 1e-6 && stale.Stamp == fine.Stamp, stale.Mismatch ?? "no mismatch");
+    // The reverse: Quick again, with Fine's numbers left over (43% × 66%, up to 90% with sliders near the center).
+    var back = PimaxFovea.Read(Make("pimax-play-stale-back/global.json", Saved(0, F33, F10, F10, F33, F33)))!;
+    Require(back.Mismatch is { } b && b.Contains("is on Quick, but its runtime still holds the Fine numbers") && Math.Abs(back.Converted.Width - .33) < 1e-6 && Math.Abs(back.Converted.Height - .33) < 1e-6 && back.Stamp == quick.Stamp, back.Mismatch ?? "no mismatch");
+    // Numbers of neither mode: the runtime's, as before. A file caught while Pimax Play saves is read again for a launch.
+    var other = PimaxFovea.Read(Make("pimax-play-stale-other/global.json", Saved(1, "0.7", "0.5", "0.5", "0.7", Q33)))!;
+    Require(other.Mismatch is { } o && o.Contains("runtime renders with its own values") && Math.Abs(other.Converted.Width - .4) < 1e-6, other.Mismatch ?? "no mismatch");
+    { var before = PimaxFovea.SettingsPath; var saving = Make("pimax-play-saving/global.json", Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); PimaxFovea.SettingsPath = saving;
+      try
+      {
+          var rest = Task.Run(async () => { await Task.Delay(250); File.WriteAllText(saving, Saved(0, Q33, Q33, Q33, Q33, Q33)); });
+          Require(PimaxFovea.ResolveSettled(new VrProfile()) is { Pimax.Mismatch: null } settled && Math.Abs(settled.Profile.FoveaWidth - .33) < 1e-6, "the launch waits for the rest"); rest.Wait();
+          File.WriteAllText(saving, Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); File.SetLastWriteTimeUtc(saving, DateTime.UtcNow.AddMinutes(-1)); var watch = System.Diagnostics.Stopwatch.StartNew();
+          Require(PimaxFovea.ResolveSettled(new VrProfile()) is { Pimax.Mismatch: not null } && watch.ElapsedMilliseconds < 200, "an older file is not waited for");
+      }
+      finally { PimaxFovea.SettingsPath = before; } }
+    // Off is saved two ways: the level −1, or the switch alone with the level kept.
+    PimaxQuadViewsSettings Off(string keys) => PimaxFovea.Read(Make("pimax-play-off/global.json", Saved(0, Q33, Q33, Q33, Q33, Q33).TrimEnd('}') + keys + "}"))!;
+    Require(Off(",\"runtime_enable_openxr_quadviews_fr\":0,\"runtime_quadviews_rendering_level\":5") is { NativeOff: true, QuadViewsOff: false, Preset: false } kept && Math.Abs(kept.Converted.Width - .33) < 1e-6
+        && Off(",\"runtime_enable_openxr_quadviews_fr\":0,\"runtime_quadviews_rendering_level\":-1") is { NativeOff: true, QuadViewsOff: true }
+        && Off(",\"runtime_enable_openxr_quadviews_fr\":1,\"runtime_quadviews_rendering_level\":5") is { NativeOff: false } && quick is { NativeOff: false, Enabled: null }, "Off, both ways");
     var quickStale = PimaxFovea.Read(Make("pimax-play-stale-quick/global.json", Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)))!;
     Require(quickStale.Mismatch is { } q && q.Contains("Horizontal FOV shows 33% but the runtime uses 30%") && !q.Contains("Vertical FOV"), quickStale.Mismatch ?? "no mismatch");
     // The per-eye resolution comes from DCS's stereo views, not the Quad Views block logged before them.

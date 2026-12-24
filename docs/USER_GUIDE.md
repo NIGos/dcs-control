@@ -399,7 +399,7 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 - **Read the refresh rate** (on) takes it from Pimax Play or SteamVR. While it is not known, for example with the headset off, no limit is set for that flight.
 - **Turn off VSync**: the monitor no longer limits DCS. The headset's own sync does not change.
 
-**Before you fly**, turn off other frame limiters and smoothing: *Max Frame Rate* in the NVIDIA settings, RTSS, Pimax Smart Smoothing, SteamVR motion smoothing. The app does not change these; Checks reminds you.
+**Before you fly**, turn off other frame limiters and smoothing: *Max Frame Rate* in the NVIDIA settings, RTSS, Pimax Smart Smoothing and its half refresh rate lock, SteamVR motion smoothing. The app does not change these; Checks reminds you.
 
 ### DLSS
 

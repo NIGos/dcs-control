@@ -128,7 +128,16 @@ The conversion is folded under **How bundled Quad Views reproduces this**: the f
 
 **Pimax Play and Pimax EVO save the same values.** Compared in their interface code (Pimax Play 2.0.5.376, Pimax EVO 2.0.0.164): the same keys, limits and conversions (Quick q is stored as q ÷ 100, Fine p as p ÷ 50, 50 as 0.99) in the same `global.json`, and both runtimes size the focus the same way. The one difference is how a Fine slider is read back: Pimax Play rounds down without a tolerance, so a stored 0.84 (0.83999997 as a float32) can show as 41 there and as 42 here and in Pimax EVO. Their preview cuts half of the stored value from each side.
 
-**Settings for one game.** Pimax can hold Quad View settings for a single game in a file of its own next to `global.json`; without one it uses `global.json`. The app reads `global.json` only, so it does not see such a file for DCS.
+**When Pimax's other settings change.** Read in the interface code of both programs and checked against the settings files of 14 diagnostic packages, where the sliders and the runtime's numbers always agree in Custom:
+
+- **Mode.** Quick and Fine keep their own sliders (`piplay_*`) and share the runtime's eight numbers, saved key by key. When the runtime still holds the other mode's numbers, the selected mode's sliders are used and the page says so: read in the wrong mode, 30% × 21% would become 70% × 79%. At Apply and Launch DCS a file saved within the last 2 s whose numbers do not agree is read again for up to a second (`PimaxFovea.ResolveSettled`).
+- **Off.** One page saves level −1, another only `runtime_enable_openxr_quadviews_fr` 0 and keeps the level; Pimax also switches it off itself with a custom field of view. With Pimax native both show the warning that no focus area is rendered. Bundled Quad Views uses the profile's own values at level −1, and goes on following Pimax's numbers with the switch alone off.
+- **Presets** leave the Custom numbers in the file unused; only the level counts.
+- **Center and Peripheral Resolution** stay within what bundled Quad Views renders (0.5–2×, 0.15–1×); the page says when that limits them. **Transition Mode** Off turns edge blending off; Transition Range, curve and Alpha change nothing in bundled Quad Views. **Vertical Offset** is shown as not used.
+- **Render quality, field of view and refresh rate** are not read from these files: DCS gets the first two from the headset's runtime at start, where the focus is a share of the view, and the refresh rate comes from the running headset's log.
+- **Lock to half the refresh rate** (`runtime_dbg_force_framerate_divide_by` 2): Checks warns while it is on, as it does for Smart Smoothing.
+
+**Settings for one game.** Pimax can hold settings for a single game in a file of its own next to `global.json`, applied when Pimax's program starts the game. The app starts DCS itself and reads `global.json` only.
 
 **Presets with eye tracking.** The densities in the app's table are the ones without eye tracking. With it the runtime's table is, focus / periphery: Performance 0.8 / 0.05, Balanced 1.1 / 0.08 (also in a pilot's log), Quality 1.225 / 0.12, Extreme 1.5 / 0.15. The app keeps the higher peripheral density: changing it would change the picture of profiles that follow a preset.
 

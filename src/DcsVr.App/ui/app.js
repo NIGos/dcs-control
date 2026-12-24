@@ -1301,10 +1301,10 @@ function renderPimax() {
   // (PimaxPresets) are stated, with the focus size. The Custom page's sliders are not in use, so none are shown.
   // Quad View Off in Pimax (level -1) is not a preset: a warning for Pimax native Quad Views (no focus area), a plain
   // note for bundled (it renders this profile's own values).
-  if (pimax.preset) {
-    const off = !!pimax.quadViewsOff, head = off ? 'Pimax · Quad View Off' : `Pimax · Quad View preset ${escape(pimax.presetName)}`;
-    const note = mode === 'bundled' ? escape(pimax.presetNote) : off ? escape(pimax.nativeOffWarning) : 'Pimax native Quad Views applies its preset itself. Nothing is written to Pimax.';
-    const warn = mode === 'bundled' ? pimaxUnreadable(pimax) && !off : off, known = pimax.converted?.preset ? pimax.converted : null;
+  if (pimax.preset || (mode !== 'bundled' && pimax.nativeOff)) {
+    const off = mode === 'bundled' ? !!pimax.quadViewsOff : !!(pimax.nativeOff ?? pimax.quadViewsOff), head = off ? 'Pimax · Quad View Off' : `Pimax · Quad View preset ${escape(pimax.presetName)}`;
+    const note = mode === 'bundled' ? escape(pimax.presetNote) : off ? escape(pimax.nativeOffWarning ?? '') : 'Pimax native Quad Views applies its preset itself. Nothing is written to Pimax.';
+    const warn = mode === 'bundled' ? pimaxUnreadable(pimax) && !off : off, known = !(off && mode !== 'bundled') && pimax.converted?.preset ? pimax.converted : null;
     const size = known ? `<p class="fine" id="pimaxFocusSize">${mode === 'bundled' ? `Focus area: ${focusShare(effectiveFovea(profile).w,effectiveFovea(profile).h)}, ${profile.gaze === 'Fixed' ? 'with a fixed focus' : 'with eye tracking'}.` : `Pimax\'s own Quad Views renders a focus ${focusShare(known.nativeWidth,known.nativeHeight)} with this preset and eye tracking, ${focusShare(known.fixedWidth,known.fixedHeight)} without.`}</p>` : '';
     box.innerHTML = `<div class="pimax-head"><div><b>${head}</b><small title="${escape(pimax.path)}">Saved ${new Date(pimax.modified).toLocaleString('en-GB')}</small></div>${reread}</div><p class="${warn ? 'pimax-note warn' : mode === 'bundled' ? 'pimax-note' : 'fine'}">${note}</p>${size}`; return; }
   // Exactly what Pimax Play's Quad View page shows for the selected mode: its labels, its order, its rounding.

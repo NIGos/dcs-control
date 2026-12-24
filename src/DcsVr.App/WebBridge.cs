@@ -1647,7 +1647,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         var eye = _eyeResolution;
         var c = s.Converted;
         return new { found = true, path = s.Path, modified = s.Modified, mode = s.Play.Mode, controls = s.Play.Controls, bundledControls = s.Play.ControlsFor(bundled: true), shownSize = s.ShownSize is { } was ? new { width = was.Width, height = was.Height } : null, @short = s.Short, mismatch = s.Mismatch,
-            preset = s.Preset, presetName = s.PresetName, level = s.Level, quadViewsOff = s.QuadViewsOff, nativeOffWarning = s.QuadViewsOff ? PimaxFovea.NativeOffWarning : null, presetNote = s.Preset ? PimaxFovea.PresetNote(s) : null,
+            preset = s.Preset, presetName = s.PresetName, level = s.Level, quadViewsOff = s.QuadViewsOff, nativeOff = s.NativeOff, nativeOffWarning = s.NativeOff ? PimaxFovea.NativeOffWarning : null, presetNote = s.Preset ? PimaxFovea.PresetNote(s) : null,
             capNote = PimaxFovea.CapNote(s), leftEye = s.LeftEye, rightEye = s.RightEye, fromQuickSliders = s.FromQuickSliders, gazeScale = s.GazeResolutionScale,
             peripheryScale = s.PeripheryResolutionScale, transitionMode = s.Play.TransitionMode, converted = c, stamp = s.Stamp, summary = PimaxFovea.Summary(s),
             notes = PimaxFovea.Notes(s).Skip(1), explanation = PimaxFovea.Explanation, sizeNote = PimaxFovea.SizeNote(s),
@@ -1668,7 +1668,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 : new("pimax-fovea", IssueSeverity.Warning, resolved.Notes[0]);
         }
         if (profile.QuadViews == QuadProvider.PimaxNative && PimaxFovea.Read() is { } native)
-            return native.QuadViewsOff ? new("pimax-fovea", IssueSeverity.Warning, PimaxFovea.NativeOffWarning) : new("pimax-fovea", native.Mismatch is null ? IssueSeverity.Info : IssueSeverity.Warning, "Pimax native Quad Views applies Pimax Play's settings itself. " + PimaxFovea.Summary(native) + (native.Mismatch is { } m2 ? " " + m2 : ""));
+            return native.NativeOff ? new("pimax-fovea", IssueSeverity.Warning, PimaxFovea.NativeOffWarning) : new("pimax-fovea", native.Mismatch is null ? IssueSeverity.Info : IssueSeverity.Warning, "Pimax native Quad Views applies Pimax Play's settings itself. " + PimaxFovea.Summary(native) + (native.Mismatch is { } m2 ? " " + m2 : ""));
         return null;
     }
     /// <summary>The options.lua the engine optimizations belong to: the applied profile's when one is applied (its files
