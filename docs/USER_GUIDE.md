@@ -652,7 +652,7 @@ Engine Optimizations and the other features for every pilot work with any headse
 
 Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
 
-With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. While DCS runs, that module changes some of DCS's functions in memory; none of DCS's own files are changed. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
 
 ### Can I use Process Lasso with CPU Boost?
 

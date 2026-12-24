@@ -140,13 +140,11 @@ Rules for keeping it current:
 
 ## Needs update
 
-When a document falls behind the app, list it here with what to change. Open on 2026-12-22 (`integ/0.8`; last
-release 0.7.8-preview.2, next 0.8.0-preview):
+When a document falls behind the app, list it here with what to change. Open on 2026-12-24 (`feat/view-angles`; last
+release 0.8.1-preview):
 
-- **0.8.0, new interface**: README, USER_GUIDE and the 0.8.0 release notes describe the interface of `feat/ui-080` and the
-  lever defaults of `feat/levers-080`; both are merged. Before the release compare the texts with the app once more. The
-  list is `artifacts/ui-revamp-2026-12-22/DOCS-TODO.md` (local). The README still links the 0.7.7 PDF manual; the 0.8.0 one
-  is `artifacts/manual-0.8.0` (local) and its link goes in at the release.
+- **Next release**: its notes are under "Unreleased" in [RELEASE_NOTES](RELEASE_NOTES.md). README's "New in 0.8.1", its download names and
+  the manual links change with the release.
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
 - **MEASUREMENTS, 0.7.8 waivers**: 0.7.8-preview shipped on 12-21 with the pilot's waivers for the release matrix, Q48,
@@ -154,8 +152,6 @@ release 0.7.8-preview.2, next 0.8.0-preview):
 - **USER_GUIDE, PICO headsets**: the entry "Pico 4" gives two ways, Optimizations only and the Meta Quest 3 choice (with
   OpenXR runtime file for PICO Connect), as reported in GitHub #80. Update it when a PICO route exists or the setup is
   confirmed here.
-- **User manual**: README and USER_GUIDE link the 0.7.7 manual (the guide says it was made for 0.7.7). When a 0.8
-  edition is made, update both links.
 
 Checked and still accurate:
 the files in [archive/](archive/README.md) and tools/rig/RIG.md carry their historical-record notes; the DCS

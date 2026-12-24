@@ -1,12 +1,35 @@
 # Unreleased
 
+City lights, stars and sun glare that look the same across Quad Views, and cleaner frame generation in the AH-64D.
+
+## New
+
+- **Even lights:** city lights, stars and sun glare look the same in the Quad Views focus area and around it. On by default,
+  also with Pimax's own Quad Views.
+- **Move focus with head angle:** on a Meta Quest 3, the fixed focus area shifts as you turn or tilt your head. Off by
+  default, under Advanced (GitHub #84).
+- Quad Views uses less video memory: about 39 MB with a focus area of 1952 × 1928 pixels.
+- The DLSS tab tells you when DLSS is off in DCS (GitHub #87).
+- Diagnostic packages show long stalls in DCS (GitHub #86).
+
 ## Fixed
 
-- With Pimax Play in Fine (Detail) mode, the bundled Quad Views now uses the focus size set there. Before, a small focus
-  area became a very large one (GitHub #85). Your profile is updated at the next launch.
+**Frame generation:**
+
+- The black rim of the AH-64D's monocle broke into blocks when you turned your head.
+- Changing a frame generation setting in flight turned off some picture improvements until DCS was restarted.
+- 3× could stay off for the rest of the flight after one failed start.
+- Foveated frame generation could lose its video memory savings for the rest of the flight after one late image.
+
+**Quad Views and picture:**
+
+- With Pimax Play in Fine (Detail) mode, a small focus area became a very large one (GitHub #85). Your profile is updated at
+  the next launch.
 - Pimax Play's Quick mode is now read at its real size too: FOV 30 leaves a focus area of 70% of the view, and Vertical
   Offset moves it. Your saved profiles keep the size you flew, now under **Set here**. Choose **From Pimax Play** for
   the real size; it is larger for most settings, so it costs more performance.
+- Light glare and night blur did not work at very high resolutions (views over 2560 pixels).
+- Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 
 # 0.8.1 preview
 
