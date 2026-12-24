@@ -529,7 +529,7 @@ list) can be null and is tested at its three uses; `JudgedFor` gives an empty on
 | `g_ctx`, the arguments buffer of a pass (`Pass::args`) | DCS | the context lives as long as the device; the buffer is read within the call that named it |
 | `g_applyOrig`, `g_drawOrig`, `g_checkSlots` | the worker, before the hooks go in | never changed while they are in |
 
-## 17. In a lasting turn (2026-12-23)
+## 17. In a lasting turn: a list along the arc (2026-12-23; flown, NO-GO, taken out 2026-12-24, see 18)
 
 Rounds `20261223-1815` and `-1827`, scene `low`: the camera circles at 2,400 m radius, 250 m/s, 6 deg/s, 30 real frames a second. Nothing was left out, every chain refused for "cell", and
 the watch cost 0.22 to 0.26 ms a frame.
@@ -541,7 +541,7 @@ the watch cost 0.22 to 0.26 ms a frame.
   more than 1,000 m off. Each new list did the same, because no check had been through with four full rounds: list 1 had three of them at 45 s, was given up, and all three were forgotten.
 - **No quiet.** The account began only after a first check was through. And the refusals had every chain recorded once more each time, which could not help.
 
-**Now:**
+**As tried (e408b92a).** The first two points are out again, the last three stay:
 
 - **The way ahead follows the turn** (`empty_item_way.h`): the headings of two chords of the last 4 s give the rate; from 0.6 to 34 deg/s the way is the turn's arc in straight pieces of up to 30
   degrees (at most 12, once round, 8 km), the corners a little outside, so that no place of the arc is more than 41 m off at 2,400 m, on the first piece, which begins at the camera, 61 m. A jump of the camera is no turn.
@@ -602,4 +602,38 @@ fps, a list left behind, and the quiet after three lists. In the turn of 6 deg/s
 straight again after 6.5 s (with a check of 2.6 s: 0.2 s and at once). They found a deadlock before any flight: a frame's start runs inside the guard's lock, and `LeftBehind` asked for the camera under the same
 lock. It now uses the camera of the last chain, copied where the lock is held.
 
-OPEN: no flight with it yet.
+Flown twice: `20261224-0521` OPEN, `20261224-1237` NO-GO.
+
+## 18. In a lasting turn it rests (2026-12-24)
+
+**Round `20261224-1237`** (scene `low`, circle at 6 deg/s, 250 m/s, 67 fps uncapped, FG off, render thread 95 % busy, 8 circles 0 1 1 0 0 1 1 0): 0.42 ms a frame *worse* with the lever [0.11, 0.72], though its own split says +0.04 net of the watch
+(0.28 ms; checks 0.05).
+
+**Where it goes** [M: the 2 s `perf:` windows compared at the same place of the circle, because the scene around it differs]. Circles 2 and 3 were mostly quiet ("3 lists held for no call") and the round itself got 0.8 to 1 ms faster from the first circle to the fourth, so only circles 6 and 7 say anything of the lever at work:
+
+| Against the circles without it | ms a frame |
+|---|---|
+| a list in use, no check running | +0.04 ± 0.09 |
+| more, while a check runs | +0.47 ± 0.13 |
+| ... in round `20261224-0521`, uncapped | +0.24 ± 0.15 and +0.33 ± 0.20 |
+
+A check ran 62 % of the time (a list every 8 s, its check 5 s). Its own account knows 0.145 ms a frame of it. About 0.35 ms are seen by no account; candidates, which these logs cannot tell apart: the hooks on d3d11's draws, in only during a check; the calls made twice, which the GPU draws twice; 700 to 780 MB a list read back.
+Not the cause: recordings (none in these two circles). Not told apart: making a list (105 to 125 ms of a worker).
+So the arc gains nothing even with free checks, and fewer lists or a cheaper watch would not make it worth keeping.
+
+**The released way (0.8.1) loses there too** [M]. Straight lists, 30 fps: round `20261223-1815` nothing left out once off the way, watch 0.225 to 0.258 ms a frame, checks up to 0.18, quiet after 41 s; `20261223-1827` nothing in 61 s, watch 0.225 to 0.241, checks 0.13 to 0.15, never quiet. Net -0.22 and -0.41 ms by its own account, without
+what that does not see. No uncapped flight of it.
+
+**Now:**
+
+- **The way ahead is straight again.** Of 17 stay: what a list compared stays compared, a list left behind ends its check, quiet after three lists that held for no call.
+- **In a lasting turn the lever rests** (`eiway::Turning`, `TurnRest`). A turn is told by its acceleration across the way, not its rate: that is what takes the aircraft off a straight list. In at 10 m/s2 (45 degrees of bank, 2.3 deg/s at 250 m/s) held for 10 s; out below 5 m/s2 for 4 s, twice as long (up to 32 s) each time a turn followed within a
+  minute. Between the two it stays as it is, and so it does when a jump of the camera makes the turn unknown. A circle no wider than 250 m never leaves its list and is no turn.
+- **At rest every hook is out**, by the way the key's own 0 takes (`Off`): no list, recordings, check or watch, and the oracle's hooks go as well (`main/worker.inc`). The quiet of 11 to 13 keeps its slots and has never been measured, so it was not used. What is left: one store of the camera a frame and a look a second. That it costs nothing follows from the state
+  being that of the key at 0; it is not measured.
+- **The camera at rest** is the one the culling hook decodes in any case (`left_cam.h`). Without Quad Views there is none: there it is the quiet of 13, until the way is straight.
+- **Back** it starts as switched on, with new recordings, but its first check needs one full round, not four, if four had been through. The key or the flight mode at 0 ends the rest, and so does no camera for 3 s (the mission left); after a restart the aircraft stands or flies level, which ends it like any straight way.
+
+**Open: the check's hidden cost in straight flight.** In the round of the GO (`20261223-0230`) a check ran 49 % of the time. If it costs there what it costs in the turn, most of the 0.20 ms net goes. Its block pairs (interval -0.02 [-0.06, +0.02], at the headset's cap) cannot tell; it needs the key 0 and 1 in turn, straight, uncapped, by frame time.
+
+**Tests** (`Turns`, WARP): the flown circle, parked, taxi, take-off, 2 deg/s, turns of 5 and 7 s, a helicopter's circle, F2 and back, a turn the other way, weaving, 20 turns one after another; the rest with every hook out and DCS's own calls, the way back, switched off at rest, no camera, without Quad Views.

@@ -815,7 +815,7 @@ void TurnRest(double now, double across) {
   // Kept: the rounds already compared, so that the first check after it has one round and not four; the calls' own control is made again with the hooks.
   g_turnRounds = eiskip::g_roundsGood.load(), g_turnTook = eiskip::g_checkTook.load(), g_turnWait = g_restWait;
   g_turnOut = true, g_turnT0 = now;
-  Off(nullptr);  // false: a call is still inside; Tick asks again
+  Off("at rest in a turn");  // false: a call is still inside; Tick asks again
   g_pos.clear();  // from here the places are another camera's
 }
 // At rest in a turn. The places come from the culling hook; none for a while: whatever it was, the lever's own start finds out.

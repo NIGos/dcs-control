@@ -2969,7 +2969,7 @@ void Turns() {
   const Turned low = TurnsOn({{30, 0, 250}, {600, 6, 250}});  // rounds 20261223-1815, 20261224-0521 and -1237
   Check(low.changes == 1 && low.first >= 38 && low.first <= 44 && low.rested > 585, "empty items lever: in the flown circle (6 deg/s, 250 m/s) it rests within 14 s, and stays at rest");
   const Turned back = TurnsOn({{30, 0, 250}, {60, 6, 250}, {60, 0, 250}}), other = TurnsOn({{30, 0, 250}, {40, 6, 250}, {40, -6, 250}, {40, 0, 250}});
-  Check(back.changes == 2 && back.last >= 93 && back.last <= 99 && other.changes == 2 && other.last > 150, "empty items lever: ... back within 9 s when the way is straight again, and not for a turn the other way");
+  Check(back.changes == 2 && back.last >= 93 && back.last <= 99 && other.changes == 2 && other.last >= 113 && other.last <= 119, "empty items lever: ... back within 9 s when the way is straight again, and not for a turn the other way");
   std::vector<TurnLeg> weave = {{30, 0, 250}}, legs = {{30, 0, 250}};
   for (int i = 0; i < 20; ++i) weave.push_back({8, i % 2 ? -7.0 : 7.0, 250}), legs.push_back({16, i % 2 ? -7.0 : 7.0, 250}), legs.push_back({9, 0, 250});
   const Turned a = TurnsOn(weave), c = TurnsOn(legs);
@@ -3024,6 +3024,14 @@ void Turns() {
   }
   Check(on && straight >= 4 && straight <= 9 && eilever::g_turnFrom && eilever::g_turnRounds == 4 && eilever::g_turnTook == 7.5 && eilever::g_turnWait == 60 && eilever::g_retryAt == 0,
         "empty items lever: ... it follows the camera of the culling hook, and goes on where it was when the way is straight");
+  {  // the first check of the start after it: the calls' own control again, then the one round that is missing
+    const auto hooks = g_checkHooks;
+    g_checkHooks = [] { return std::string(); };
+    g_lever = g_leverRt = true, eilever::g_checkedOnce = false, g_roundsGood = eilever::g_turnRounds, g_phase = kWaitCheck;
+    const bool goes = eilever::Phases(k) && g_phase.load() == kCheck && g_checkRounds == 1;
+    g_checkHooks = hooks, g_checkRounds = kRounds, eilever::g_hooks = false, g_lever = g_leverRt = false, g_phase = kOff;
+    Check(goes, "empty items lever: ... its first check then has one round, after the control, not four");
+  }
   // switched off at rest, and the flight mode off at rest
   eilever::g_turnOut = true;
   k.on = false, eilever::Tick(k, 1e9);

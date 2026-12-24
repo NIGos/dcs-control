@@ -749,7 +749,7 @@ DWORD WINAPI WorkerThread(void*) {
         rtm::Tick(k);
         eiskip::Tick(sk, g_tscHz);
         if (up) eilever::Tick(lk, g_tscHz);
-        tride::Tick(up && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
+        tride::Tick(up && !eilever::AtRest() && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
       }
       {  // [D3D] LateDrawRuns: off like an engine part, and beside every other user of its two slots
         laterun::Keys rk;

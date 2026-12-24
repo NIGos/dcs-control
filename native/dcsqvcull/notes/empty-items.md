@@ -521,3 +521,6 @@ camera), `[D3D] EmptyItemSkipFlight=1`, default off; offline 88-92 % of the park
 
 At the prices of round `20261223-0534` those 86 calls take 0.080 ms whole. A call left out does not save its whole price: the Instancer2 items saved 0.37-0.48 us each by the engine's own split (5 flights) at a price of 0.72. The same share here is 0.04-0.05 ms, and the class pays more looks for it (8 for each one left out, not 1.5 to 3)
 and read-backs of its own. So heavy and parked it is at or under the 0.05 ms that count [E], not measured. Low flight: 322 empty of 371, 0.226-0.252 ms, and no check has ever run there with the class seen: nothing is known of how many can be left out. 0.05 ms would need about 120 of them.
+
+**Flown with the mend.** `20261224-1059` (key off for the class, long route and restart): PASS, all 274 last compares equal, `end_slots=0` in all 722 lines, `dcs_for_a_vertex_buffer` 0.1 a frame. With the class: `20261224-1210` heavy parked, net -0.036 ms a frame [-0.073, 0.000], 3,090 left out with it and 2,997 without;
+`20261224-1226` low flight -0.015 [-0.046, +0.015], 1,197 and 1,147. It was not stopped, and gains nothing: the reader says OPEN, the pilot's rule (virtually nil is left alone) closes it as NO-GO. The key stays 0.
