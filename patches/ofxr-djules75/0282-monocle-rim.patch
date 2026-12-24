@@ -1,0 +1,1187 @@
+The AH-64D's monocle rim whole in generated frames, `[ofxr] cockpit_head_mesh` (DCS Control, 2026-12-24).
+
+DCS draws the helmet model in the cockpit pass, so the mask and the cockpit depth call the rim cockpit, and the
+compositions take the cockpit for still in tracking space. The rim turns with the head: in a turn it had two places, and
+came out torn along the flow's cells, doubled and see-through. The green symbols (0230) and the real frames were right.
+
+Now the depth's resample marks cockpit cells nearer than 0.12 m in both real frames at the same tangent of the eye. A pass
+after the composition and before the symbology draws that geometry from the current frame alone where its symbols go, and
+behind it the real frame that shows the scene there. Both backends, 2X and 3X. Without such geometry no pass is drawn and
+no byte of the image changes. The key is on where it is missing, 0 turns it off, live (fg_quality bit 256); it needs
+cockpit_depth. The flight log's cockpit_mask result=28 counts the geometry and the views drawn.
+
+Tests: xrfg_cockpit_mask_tests (head_mesh_tests.inc): a ring fixed to the head in a turn past a still scene: whole, single
+and beside its symbols with the key, torn without it; 3X; no display pose; geometry further away and none (same bytes); the
+key taken away between two pairs. XRFG_TEST_HEAD_MESH_NVIDIA=1 runs them on the NVIDIA card's flow, alone.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 140359d..cfb6b94 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -275,13 +275,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
+     # byte for byte as before 0035. Their own command, so the build compiles
+     # them beside the others.
+     set(XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cockpit_mask_resample_depth_shader.hpp")
+-    set(XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}")
++    # DCS Control (0282): and the head-mesh pass over a composed view.
++    set(XRFG_HEAD_MESH_HEADER "${XRFG_GENERATED_SHADER_DIR}/head_mesh_pixel_shader.hpp")
++    set(XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}" "${XRFG_HEAD_MESH_HEADER}")
+     set(XRFG_COCKPIT_DEPTH_COMMANDS
+         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CockpitMaskResampleCS
+             /D XRFG_COCKPIT_DEPTH=1
+             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+             /Fh "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}" /Vn g_xrfg_cockpit_mask_resample_depth_shader
+-            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl")
++            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
++        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E HeadMeshPS
++            /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1
++            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
++            /Fh "${XRFG_HEAD_MESH_HEADER}" /Vn g_xrfg_head_mesh_pixel_shader
++            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
+     foreach(XRFG_INDEX RANGE 0 ${XRFG_COCKPIT_MASK_VARIANT_LAST} 2)
+         math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
+         list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+diff --git a/include/xrfg/bridge_flight_logger.hpp b/include/xrfg/bridge_flight_logger.hpp
+index 4e141c2..551e28b 100644
+--- a/include/xrfg/bridge_flight_logger.hpp
++++ b/include/xrfg/bridge_flight_logger.hpp
+@@ -814,6 +814,12 @@ enum class BridgeFlightOperation : std::uint32_t {
+     //     their vectors, b= those back to the flow; c= pairs held (0-15),
+     //     pairs judged (16-31), the share back to the flow in permille
+     //     (32-47).
++    //   result=28 (DCS Control 0282), with result=8 while `[ofxr]
++    //     cockpit_head_mesh` finds something: cockpit geometry that moves with
++    //     the head (the AH-64D's monocle rim). a= its pixels, b= cockpit pixels
++    //     between its depth limit (0.12 m) and twice that, both counted per
++    //     cell on the GPU over those 10 s; c= generated views the head-mesh
++    //     pass drew.
+     cockpit_mask,
+     // DCS Control (0034): the second synthetic slot of a session that made
+     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second
+diff --git a/include/xrfg/cockpit_mask.hpp b/include/xrfg/cockpit_mask.hpp
+index 8a20de3..b467b94 100644
+--- a/include/xrfg/cockpit_mask.hpp
++++ b/include/xrfg/cockpit_mask.hpp
+@@ -374,6 +374,13 @@ struct CockpitMaskPairCounters {
+     std::atomic<std::uint64_t> depth_pairs{};
+     std::atomic<std::uint64_t> depth_pixels{};
+     std::atomic<std::uint64_t> depth_fallback_pixels{};
++    // DCS Control (0282): cockpit geometry that moves with the head
++    // (`[ofxr] cockpit_head_mesh`, cockpit_mask result=28), counted as above:
++    // its pixels; cockpit pixels between its depth limit and twice that (0
++    // there: the limit takes all of it); generated views the pass drew.
++    std::atomic<std::uint64_t> head_pixels{};
++    std::atomic<std::uint64_t> head_beyond_pixels{};
++    std::atomic<std::uint64_t> head_views{};
+     // DCS Control (0036): DCS's motion vectors (cockpit_mask result=11 and
+     // 12). Pairs that bound them for at least one eye; pairs whose current
+     // frame had them but whose previous capture is not the frame they point
+diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
+index b731be9..b57e14d 100644
+--- a/include/xrfg/d3d12_frame_synthesizer.hpp
++++ b/include/xrfg/d3d12_frame_synthesizer.hpp
+@@ -434,6 +434,13 @@ inline constexpr std::uint32_t kFgQualityFlowInputFill = 64U;
+ // (dark scenes keep their contrast in its 8-bit luma). The pack alone, as
+ // above; nothing on a UNORM view, nothing on the NVIDIA backend.
+ inline constexpr std::uint32_t kFgQualityFlowInputSrgb = 128U;
++// DCS Control (0282): `[ofxr] cockpit_head_mesh`, with cockpit_depth, either
++// backend: cockpit geometry that moves with the head (the AH-64D's monocle
++// rim) is taken from the current frame alone at the helmet symbology's place,
++// by a pass over the composed image; torn and doubled in a head turn without.
++// Not one of kFgQualityAll: no composition shader changes. On by default in
++// the ini (implicit_layer::kFgQualityKeys), off here.
++inline constexpr std::uint32_t kFgQualityHeadMesh = 256U;
+ 
+ 
+ // Foveated layers: the Waits a command queue already has queued, by fence.
+diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
+index b82eec0..7a0fa5f 100644
+--- a/include/xrfg/implicit_layer.hpp
++++ b/include/xrfg/implicit_layer.hpp
+@@ -428,8 +428,9 @@ struct ConfiguredNvidiaOptions {
+ struct FgQualityKey {
+     const wchar_t* name;
+     std::uint32_t bit;
++    std::uint32_t missing{}; // DCS Control (0282): the value of a missing key
+ };
+-inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
++inline constexpr std::array<FgQualityKey, 9> kFgQualityKeys{{
+     {L"dcs_motion_sky_occlusion", 1U},
+     {L"nvidia_edge_choice", 2U},
+     {L"dcs_motion_mask_band", 4U},
+@@ -438,6 +439,7 @@ inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
+     {L"sharp_composition", 32U}, // DCS Control (0141): with foveated_layers only
+     {L"flow_input_fill", 64U}, // DCS Control (0260): NVIDIA's flow input
+     {L"flow_input_srgb", 128U}, // DCS Control (0261): FidelityFX's flow input
++    {L"cockpit_head_mesh", 256U, 1U}, // DCS Control (0282): with cockpit_depth; on unless 0
+ }};
+ [[nodiscard]] std::uint32_t read_fg_quality(
+     const std::filesystem::path& module_directory) noexcept;
+diff --git a/src/common/embedded_control.cpp b/src/common/embedded_control.cpp
+index ac90b27..0e71224 100644
+--- a/src/common/embedded_control.cpp
++++ b/src/common/embedded_control.cpp
+@@ -176,7 +176,7 @@ std::uint64_t live_flow_code(const LiveFlow& flow) noexcept {
+         (flow.scale >= 0 && flow.scale <= 2 ? percent[flow.scale] << 8 : 0ULL) |
+         (flow.backward ? 1ULL << 16 : 0ULL) |
+         (static_cast<std::uint64_t>(flow.occlusion_aware & 0xFFU) << 24) |
+-        (static_cast<std::uint64_t>(flow.fg_quality & 0xFFU) << 32); // DCS Control (0104)
++        (static_cast<std::uint64_t>(flow.fg_quality & 0xFFFFU) << 32); // DCS Control (0104)
+ }
+ 
+ namespace {
+diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
+index 3bb0c42..2b0f305 100644
+--- a/src/common/implicit_layer.cpp
++++ b/src/common/implicit_layer.cpp
+@@ -483,7 +483,7 @@ std::uint32_t read_fg_quality(const std::filesystem::path& module_directory) noe
+         const auto ini_path = module_directory / L"ofxr_bridge.ini";
+         std::uint32_t bits = 0;
+         for (const auto& key : kFgQualityKeys) {
+-            if (GetPrivateProfileIntW(L"ofxr", key.name, 0, ini_path.c_str()) != 0) bits |= key.bit;
++            if (GetPrivateProfileIntW(L"ofxr", key.name, static_cast<INT>(key.missing), ini_path.c_str()) != 0) bits |= key.bit;
+         }
+         return bits;
+     } catch (...) {
+@@ -912,7 +912,7 @@ OfxrSectionValues parse_ofxr_section(std::wstring_view section) {
+     const UINT occlusion = profile_int(find(L"nvidia_occlusion_aware"), 0);
+     values.occlusion_aware = occlusion <= 1U ? occlusion : 0U; // as read_nvidia_occlusion_aware
+     for (const auto& key : kFgQualityKeys) { // DCS Control (0104), as read_fg_quality
+-        if (profile_int(find(key.name), 0) != 0) values.fg_quality |= key.bit;
++        if (profile_int(find(key.name), key.missing) != 0) values.fg_quality |= key.bit;
+     }
+     values.triple_frame_gen = profile_int(find(L"triple_frame_gen"), 0) != 0; // DCS Control (0140)
+     values.adaptive_frame_gen = profile_int(find(L"adaptive_frame_gen"), 0) != 0;
+diff --git a/src/d3d12/cockpit_mask.cpp b/src/d3d12/cockpit_mask.cpp
+index c3e1047..962bb2f 100644
+--- a/src/d3d12/cockpit_mask.cpp
++++ b/src/d3d12/cockpit_mask.cpp
+@@ -2627,6 +2627,13 @@ struct CockpitMaskConsumer::Impl {
+                             saturate24(pairs) |
+                                 (saturate24(stats.depth_paired - stats_at_log.depth_paired) << 24U) |
+                                 (static_cast<std::uint64_t>(stats.depth_last) << 48U));
++                        // DCS Control (0282): head-fixed geometry, where seen.
++                        const std::uint64_t head = pair_counters->head_pixels.exchange(0);
++                        const std::uint64_t beyond = pair_counters->head_beyond_pixels.exchange(0);
++                        const std::uint64_t head_views = pair_counters->head_views.exchange(0);
++                        if (head != 0 || beyond != 0 || head_views != 0) {
++                            log(28, head, beyond, head_views);
++                        }
+                     }
+                     // DCS Control (0036): and the motion vectors' share
+                     // (result=11), and the frames and pairs without them by
+diff --git a/src/d3d12/cockpit_mask.hlsl b/src/d3d12/cockpit_mask.hlsl
+index cd9a6d5..403d4c2 100644
+--- a/src/d3d12/cockpit_mask.hlsl
++++ b/src/d3d12/cockpit_mask.hlsl
+@@ -89,8 +89,10 @@ cbuffer CockpitMaskParameters : register(b0) {
+     // PreviousFocus).
+     // DCS Control (0035): bits 4 and 5, both frames' cockpit depth (t2 the
+     // previous frame's, t3 the current one's; XRFG_COCKPIT_DEPTH only).
++    // DCS Control (0282): bit 6, head-fixed geometry looked for: HeadLimitBits
++    // (asfloat) the depth in metres under which cockpit geometry counts.
+     uint Flags;
+-    uint Padding0;
++    uint HeadLimitBits;
+     uint Padding1;
+     float4 TargetRect;
+     // left, right, up, down tangents of the target view.
+@@ -258,7 +260,61 @@ float solve_cell(float2 tangent, float3 offset, bool previous_frame) {
+     return settled && moved <= tolerance ? 1.0 / depth : 0.0;
+ }
+ 
++// DCS Control (0282): geometry that moves with the head (the AH-64D's monocle,
++// a helmet's visor frame). DCS draws it in the cockpit pass, so the mask calls
++// it cockpit and the compositions take it for still in tracking space; it is
++// not: it stays at the same tangent of the eye in every frame. It is known by
++// its depth: DCS's helmet models end about 8 cm in front of the eye, where no
++// part of a cockpit is. A cell with such depth in BOTH frames at the same raw
++// tangent (not the same place in the cockpit) is written z = w = -1024
++// (never a solution of solve_cell: 1 mm), or -2048 where every texel of the
++// 4 x 4 around it is such geometry (its inside: the depth texel holds the
++// nearest depth of its block, so a border texel is only partly covered). Both
++// are negative, so the 6DoF reprojection leaves the cells alone; only the
++// head-mesh pass (frame_synthesis.hlsl, HeadMeshPS) reads them. Without such
++// depth every texel is what it was.
++bool head_depth(float depth) {
++    return depth > 0.0 && depth < asfloat(HeadLimitBits);
++}
++
++// The four texels around `tangent`, `shift` texels on; 0 outside the view.
++float4 head_gather(Texture2D<float2> depth, float4 rect, float4 fov, float2 tangent, float2 shift) {
++    float2 span = float2(fov.y - fov.x, fov.z - fov.w);
++    float4 result = float4(0.0, 0.0, 0.0, 0.0);
++    if (span.x > 0.0 && span.y > 0.0 && rect.z >= 2.0 && rect.w >= 2.0) {
++        float2 position = float2(tangent.x - fov.x, fov.z - tangent.y) / span * rect.zw - 0.5;
++        if (all(position >= -1.0) && all(position <= rect.zw)) {
++            float width, height;
++            depth.GetDimensions(width, height);
++            float2 corner = clamp(rect.xy + floor(position) + 1.0 + shift, rect.xy + 1.0, rect.xy + rect.zw - 1.0);
++            result = depth.GatherRed(LinearClamp, corner / float2(width, height));
++        }
++    }
++    return result;
++}
++
++bool4 head_texels(float4 depth) {
++    return bool4(head_depth(depth.x), head_depth(depth.y), head_depth(depth.z), head_depth(depth.w));
++}
++
++// 0 none, 1 head-fixed geometry in this cell, 2 its inside.
++uint head_cell(float2 tangent) {
++    uint state = 0u;
++    if (any(head_texels(head_gather(CurrentDepth, CurrentRect, CurrentFov, tangent, float2(0.0, 0.0)))) &&
++        any(head_texels(head_gather(PreviousDepth, PreviousRect, PreviousFov, tangent, float2(0.0, 0.0))))) {
++        bool inside = true;
++        [unroll] for (uint corner = 0; corner < 4; ++corner) {
++            float2 shift = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
++            inside = inside && all(head_texels(head_gather(CurrentDepth, CurrentRect, CurrentFov, tangent, shift)));
++        }
++        state = inside ? 2u : 1u;
++    }
++    return state;
++}
++
+ groupshared uint g_depth_cells;
++groupshared uint g_head_cells;  // DCS Control (0282): head-fixed cells
++groupshared uint g_head_beyond; // and cells between the limit and twice it
+ groupshared uint g_fallback_cells;
+ #endif
+ 
+@@ -297,6 +353,8 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID, uint group_ind
+     if (group_index == 0u) {
+         g_depth_cells = 0u;
+         g_fallback_cells = 0u;
++        g_head_cells = 0u;
++        g_head_beyond = 0u;
+     }
+     GroupMemoryBarrierWithGroupSync();
+     if (thread_id.x < OutputWidth && thread_id.y < OutputHeight) {
+@@ -311,6 +369,20 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID, uint group_ind
+             float t = DepthDelta.w;
+             current_depth = solve_cell(tangent, (1.0 - t) * DepthDelta.xyz, false);
+             previous_depth = solve_cell(tangent, -t * DepthDelta.xyz, true);
++            [branch] if ((Flags & 64u) != 0u) { // DCS Control (0282)
++                uint head = head_cell(tangent);
++                if (head != 0u) {
++                    current_depth = head == 2u ? -2048.0 : -1024.0;
++                    previous_depth = current_depth;
++                    InterlockedAdd(g_head_cells, 1u);
++                } else {
++                    float seen = abs(depth_around(CurrentDepth, CurrentRect, CurrentFov, tangent));
++                    float limit = asfloat(HeadLimitBits);
++                    if (seen >= limit && seen < 2.0 * limit) {
++                        InterlockedAdd(g_head_beyond, 1u);
++                    }
++                }
++            }
+         }
+         // The band as the R8 target holds it: the same composition as 0034.
+         TargetMask[uint3(thread_id.xy, Slice)] = float4(
+@@ -331,6 +403,12 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID, uint group_ind
+         if (g_fallback_cells != 0u) {
+             DepthCounters.InterlockedAdd(4u, g_fallback_cells);
+         }
++        if (g_head_cells != 0u) { // DCS Control (0282)
++            DepthCounters.InterlockedAdd(8u, g_head_cells);
++        }
++        if (g_head_beyond != 0u) {
++            DepthCounters.InterlockedAdd(12u, g_head_beyond);
++        }
+     }
+ }
+ #else
+diff --git a/src/d3d12/d3d12_frame_synthesizer.cpp b/src/d3d12/d3d12_frame_synthesizer.cpp
+index 271d684..3601f3a 100644
+--- a/src/d3d12/d3d12_frame_synthesizer.cpp
++++ b/src/d3d12/d3d12_frame_synthesizer.cpp
+@@ -62,6 +62,7 @@
+ // DCS Control (0035): the cockpit depth's resample and the compositions with
+ // the depth compiled in (XRFG_COCKPIT_DEPTH=1).
+ #include "cockpit_mask_resample_depth_shader.hpp"
++#include "head_mesh_pixel_shader.hpp" // DCS Control (0282)
+ #include "synthesize_midpoint_pixel_shader_masked_depth.hpp"
+ #include "nvidia_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+ #include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
+@@ -615,7 +616,9 @@ struct CockpitMaskParameters {
+     UINT focus_band_bits{};
+     UINT slice{};
+     UINT flags{};
+-    UINT padding0{};
++    // DCS Control (0282): kHeadMeshLimitMetres, as the bits of a float (flags
++    // bit 6).
++    UINT head_limit_bits{};
+     UINT padding1{};
+     std::array<float, 4> target_rect{};
+     std::array<float, 4> target_tangents{};
+@@ -649,6 +652,16 @@ constexpr DXGI_FORMAT kCockpitMaskTargetFormat = DXGI_FORMAT_R8G8_UNORM;
+ // depth's format; the resample's counters (cumulative cells: masked with both
+ // frames' depth, masked without), copied per work slot to a readback region.
+ constexpr UINT kCockpitMaskDepthFlags = 48U;
++// DCS Control (0282): cockpit_mask.hlsl's Flags bit 6: cockpit geometry nearer
++// than this in both frames at one tangent of the eye moves with the head (the
++// AH-64D's monocle). The AH-64D's helmet model reaches 156 mm ahead of its
++// origin, and DCS puts that 81 mm behind the eyes: nothing of it is further
++// than about 75 mm; no part of a cockpit is that near an eye.
++constexpr UINT kCockpitMaskHeadMeshFlag = 64U;
++constexpr float kHeadMeshLimitMetres = 0.12F;
++// Pairs the head-mesh pass stays on after the resample last counted such
++// geometry (read back a pair or two later): without any, no pass is drawn.
++constexpr UINT kHeadMeshHoldPairs = 240U;
+ constexpr DXGI_FORMAT kCockpitDepthTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+ constexpr DXGI_FORMAT kCockpitDepthSourceFormat = DXGI_FORMAT_R16G16_FLOAT;
+ constexpr UINT kCockpitDepthCounterBytes = 16;
+@@ -755,7 +768,9 @@ constexpr UINT kSharpCompositionBit = 1U << 23U;
+ constexpr UINT kPackFillUncoveredBit = 1U;
+ constexpr UINT kPackEncodeSrgbBit = 2U; // DCS Control (0261)
+ // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
+-static_assert(implicit_layer::kFgQualityKeys.size() == 8U &&
++static_assert(implicit_layer::kFgQualityKeys.size() == 9U &&
++    implicit_layer::kFgQualityKeys[8].bit == kFgQualityHeadMesh && // DCS Control (0282)
++    (kFgQualityHeadMesh & kFgQualityAll) == 0U &&
+     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
+     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
+     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
+@@ -2234,7 +2249,12 @@ struct D3D12FrameSynthesizer::Impl {
+     std::array<std::array<float, 4>, kMaxReprojectionViews> pair_depth_constants{};
+     std::uint64_t cockpit_depth_next_order{1};
+     std::uint64_t cockpit_depth_harvested_order{};
+-    std::array<std::uint32_t, 2> cockpit_depth_harvested{};
++    std::array<std::uint32_t, 4> cockpit_depth_harvested{}; // DCS Control (0282): 4, were 2
++    // DCS Control (0282): the head-mesh pass, whether this pair looked for
++    // head-fixed geometry, and the pairs it is still drawn for.
++    ComPtr<ID3D12PipelineState> head_mesh_pipeline;
++    bool pair_head_mesh{};
++    UINT head_mesh_pairs_left{};
+     [[nodiscard]] ID3D12PipelineState* depth_pipeline(ID3D12PipelineState* pipeline) const noexcept {
+         const std::array<std::pair<ID3D12PipelineState*, ID3D12PipelineState*>, 5> pairs{{
+             {graphics_pipeline.Get(), graphics_pipeline_depth.Get()},
+@@ -3419,6 +3439,18 @@ struct D3D12FrameSynthesizer::Impl {
+         if (FAILED(result)) {
+             return result;
+         }
++        // DCS Control (0282): the head-mesh pass (where it cannot be made, the
++        // compositions stay as they are).
++        head_mesh_pipeline.Reset();
++        if (nvidia_options.cockpit_mask && nvidia_options.cockpit_depth) {
++            const D3D12_SHADER_BYTECODE plain = graphics_description.PS;
++            graphics_description.PS = {g_xrfg_head_mesh_pixel_shader, sizeof(g_xrfg_head_mesh_pixel_shader)};
++            if (FAILED(device->CreateGraphicsPipelineState(
++                    &graphics_description, IID_PPV_ARGS(head_mesh_pipeline.GetAddressOf())))) {
++                head_mesh_pipeline.Reset();
++            }
++            graphics_description.PS = plain;
++        }
+ 
+         graphics_description.PS = {
+             g_xrfg_game_motion_synthesize_midpoint_pixel_shader,
+@@ -5683,6 +5715,13 @@ struct D3D12FrameSynthesizer::Impl {
+         pair_mask_previous_bound = false;
+         pair_depth_bound = false; // DCS Control (0035)
+         pair_depth_constants = {};
++        // DCS Control (0282): read per pair, so the key is live.
++        pair_head_mesh = false;
++        const bool head_mesh =
++            (nvidia_options.fg_quality & kFgQualityHeadMesh) != 0U && head_mesh_pipeline != nullptr;
++        if (!head_mesh) {
++            head_mesh_pairs_left = 0U;
++        }
+         D3D12CockpitMaskFrame* const current = pair_mask_current.get();
+         D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
+         // DCS Control (0031): only where the masked composition exists
+@@ -5823,6 +5862,10 @@ struct D3D12FrameSynthesizer::Impl {
+                                        : current->depth_views[current_eye],
+                     delta)) {
+                 parameters.flags |= kCockpitMaskDepthFlags;
++                if (head_mesh) { // DCS Control (0282)
++                    parameters.flags |= kCockpitMaskHeadMeshFlag;
++                    std::memcpy(&parameters.head_limit_bits, &kHeadMeshLimitMetres, sizeof(float));
++                }
+                 pair_depth_constants[index] = {delta.x, delta.y, delta.z, 1.0F};
+                 // The instant: the outputs' middle (3X: between its two;
+                 // the solution moves little with it, and each output's own
+@@ -5924,6 +5967,7 @@ struct D3D12FrameSynthesizer::Impl {
+         pair_mask_bound = true;
+         pair_mask_previous_bound = previous_used;
+         pair_depth_bound = any_depth; // DCS Control (0035)
++        pair_head_mesh = any_depth && head_mesh; // DCS Control (0282)
+         return kSynthesisCockpitMaskFlag |
+             (cockpit_mask_cell_code << kSynthesisCockpitMaskCellShift);
+     }
+@@ -5939,10 +5983,10 @@ struct D3D12FrameSynthesizer::Impl {
+         }
+         const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
+         const SIZE_T begin = static_cast<SIZE_T>(slot_index) * kCockpitDepthReadbackStride;
+-        const D3D12_RANGE read_range{begin, begin + 2U * sizeof(std::uint32_t)};
++        const D3D12_RANGE read_range{begin, begin + 4U * sizeof(std::uint32_t)};
+         void* mapped = nullptr;
+         if (SUCCEEDED(cockpit_depth_readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
+-            std::array<std::uint32_t, 2> values{};
++            std::array<std::uint32_t, 4> values{};
+             std::memcpy(values.data(), static_cast<const std::byte*>(mapped) + begin, sizeof(values));
+             const D3D12_RANGE no_write{0, 0};
+             cockpit_depth_readback->Unmap(0, &no_write);
+@@ -5951,14 +5995,23 @@ struct D3D12FrameSynthesizer::Impl {
+                 const std::uint32_t fallbacks = values[1] - cockpit_depth_harvested[1];
+                 // A region this slot's work never wrote reads as older
+                 // counts: nothing to add then.
+-                if (pixels < 0x80000000U && fallbacks < 0x80000000U) {
++                const std::uint32_t head = values[2] - cockpit_depth_harvested[2]; // DCS Control (0282)
++                const std::uint32_t beyond = values[3] - cockpit_depth_harvested[3];
++                if (pixels < 0x80000000U && fallbacks < 0x80000000U && head < 0x80000000U && beyond < 0x80000000U) {
+                     cockpit_depth_harvested = values;
++                    if (head != 0U) {
++                        head_mesh_pairs_left = kHeadMeshHoldPairs;
++                    }
+                     cockpit_depth_harvested_order = slot.depth_order;
+                     if (slot.depth_sink) {
+                         slot.depth_sink->depth_pixels.fetch_add(
+                             pixels * slot.depth_cell_area, std::memory_order_relaxed);
+                         slot.depth_sink->depth_fallback_pixels.fetch_add(
+                             fallbacks * slot.depth_cell_area, std::memory_order_relaxed);
++                        slot.depth_sink->head_pixels.fetch_add( // DCS Control (0282)
++                            head * slot.depth_cell_area, std::memory_order_relaxed);
++                        slot.depth_sink->head_beyond_pixels.fetch_add(
++                            beyond * slot.depth_cell_area, std::memory_order_relaxed);
+                     }
+                 }
+             }
+@@ -7701,6 +7754,85 @@ struct D3D12FrameSynthesizer::Impl {
+     // DCS Control (0230): or, with the output's display pose
+     // (pair_hud_display), where the runtime's reprojection to that pose puts
+     // it back where it was in its own frame (HudRotation::helmet_rotate).
++    // DCS Control (0282): the turn the helmet symbology of `output` is looked up
++    // through for `eye` (0230/0242/0274), nothing without the output's display
++    // pose: the symbology's own, shared with the head-mesh pass, so the
++    // monocle stands around its symbols.
++    [[nodiscard]] std::optional<helmet_head_lock::Quat> helmet_lookup(
++        UINT output, UINT eye, const Quaternion& target) const noexcept {
++        if (output >= pair_hud_display.valid.size() || !pair_hud_display.valid[output] || eye >= 2U) {
++            return std::nullopt;
++        }
++        const Quaternion& display = pair_hud_display.eyes[output][eye];
++        const Quaternion& real = pair_hud_display.real[eye];
++        const helmet_head_lock::Quat r{real.x, real.y, real.z, real.w};
++        return helmet_head_lock::lookup({display.x, display.y, display.z, display.w},
++            {target.x, target.y, target.z, target.w}, pair_hud_display.relative ? &r : nullptr);
++    }
++
++    // DCS Control (0282): the head-mesh pass (frame_synthesis.hlsl, HeadMeshPS)
++    // over every synthetic, after its composition and before the symbology
++    // goes back in: geometry that moves with the head from the current frame
++    // alone, where the symbology stands. `parameters`: the composition's;
++    // `slice_blocks`: its descriptor block per slice (the NVIDIA path), else
++    // the first. Nothing is recorded without such geometry in the last pairs.
++    void record_head_mesh(ID3D12GraphicsCommandList* list, WorkSlot& slot, SynthesisParameters parameters,
++        std::span<const D3D12ReprojectionView> target_views, std::uint32_t synthetic_destination_index,
++        bool slice_blocks) noexcept {
++        if (!pair_head_mesh || !pair_depth_bound || head_mesh_pairs_left == 0U || head_mesh_pipeline == nullptr) {
++            return;
++        }
++        --head_mesh_pairs_left;
++        const D3D12_CPU_DESCRIPTOR_HANDLE rtv_start = rtv_heap->GetCPUDescriptorHandleForHeapStart();
++        const D3D12_GPU_DESCRIPTOR_HANDLE gpu_start = slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart();
++        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
++        list->SetDescriptorHeaps(1, heaps);
++        list->SetGraphicsRootSignature(root_signature.Get());
++        list->SetPipelineState(head_mesh_pipeline.Get());
++        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        parameters.use_game_motion = srgb_view_format(view_format) ? kQualityLinearInputBit : 0U;
++        for (UINT output = 0; output < synthetic_output_count(); ++output) {
++            if (output_is_current(output)) {
++                continue;
++            }
++            // The whole view (no visibility mask: bit 1 off).
++            parameters.synthesis_flags = ((parameters.synthesis_flags & kSynthesisKeptBits) & ~2U) |
++                packed_synthesis_fraction(synthetic_output_fraction(output));
++            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index);
++            for (UINT index = 0; index < static_cast<UINT>(target_views.size()); ++index) {
++                const UINT slice = resolved_array_slice(
++                    target_views[index], index, target_views.size(), image_description.DepthOrArraySize);
++                if (index >= kMaxReprojectionViews || pair_depth_constants[index][3] <= 0.5F) {
++                    continue;
++                }
++                parameters.slice = slice;
++                parameters.view_index = index;
++                helmet_head_lock::Quat turn{};
++                if (const auto q = helmet_lookup(
++                        output, cockpit_mask_eye(target_views[index], index), target_views[index].pose.orientation)) {
++                    turn = *q;
++                }
++                parameters.game_motion_scale = {turn.x, turn.y};
++                parameters.game_motion_jitter_delta = {turn.z, turn.w};
++                const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
++                    gpu_start, slice_blocks ? slice * kDescriptorBlockSize : 0U, descriptor_increment);
++                list->SetGraphicsRootDescriptorTable(0, block);
++                list->SetGraphicsRootDescriptorTable(
++                    1, offset_gpu_handle(block, kSrvDescriptorCount, descriptor_increment));
++                list->SetGraphicsRoot32BitConstants(2, kSynthesisConstantCount, &parameters, 0);
++                const D3D12_CPU_DESCRIPTOR_HANDLE rtv =
++                    offset_cpu_handle(rtv_start, first_rtv + slice, rtv_increment);
++                list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
++                set_viewport_and_scissor(list, target_views[index].image_rect,
++                    static_cast<UINT>(image_description.Width), image_description.Height);
++                list->DrawInstanced(3, 1, 0, 0);
++                if (pair_mask_current != nullptr && pair_mask_current->counters) {
++                    pair_mask_current->counters->head_views.fetch_add(1U, std::memory_order_relaxed);
++                }
++            }
++        }
++    }
++
+     void record_hud_readd(ID3D12GraphicsCommandList* list, WorkSlot& slot, const RollingSource& previous_source,
+         const RollingSource& current_source, std::span<const D3D12ReprojectionView> target_views,
+         std::uint32_t synthetic_destination_index) noexcept {
+@@ -7787,13 +7919,7 @@ struct D3D12FrameSynthesizer::Impl {
+                 double helmet_angle = 0.0;
+                 if (!output_is_current(output) && output < pair_hud_display.valid.size() &&
+                     pair_hud_display.valid[output] && eye < 2U) {
+-                    const Quaternion& display = pair_hud_display.eyes[output][eye];
+-                    const Quaternion& target = target_views[index].pose.orientation;
+-                    const Quaternion& real = pair_hud_display.real[eye];
+-                    const helmet_head_lock::Quat r{real.x, real.y, real.z, real.w};
+-                    if (const auto q = helmet_head_lock::lookup(
+-                            {display.x, display.y, display.z, display.w}, {target.x, target.y, target.z, target.w},
+-                            pair_hud_display.relative ? &r : nullptr)) {
++                    if (const auto q = helmet_lookup(output, eye, target_views[index].pose.orientation)) { // 0282: shared
+                         rotation.helmet_rotate = true;
+                         rotation.helmet_to_source = {q->x, q->y, q->z, q->w};
+                         rotation.helmet_by_tangents = false;
+@@ -10818,6 +10944,8 @@ struct D3D12FrameSynthesizer::Impl {
+                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
+             }
+         }
++        // DCS Control (0282): the monocle and its like, before its symbology.
++        record_head_mesh(synthesis, slot, parameters, target_views, synthetic_destination_index, true);
+         // DCS Control (0049): the nearest frame's HUD symbology back into
+         // every synthetic, after its composition.
+         record_hud_readd(synthesis, slot, previous_source, current_source, target_views,
+@@ -11236,6 +11364,8 @@ struct D3D12FrameSynthesizer::Impl {
+                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
+             }
+         }
++        // DCS Control (0282): the monocle and its like, before its symbology.
++        record_head_mesh(slot.command_list.Get(), slot, parameters, target_views, synthetic_destination_index, false);
+         // DCS Control (0049): the nearest frame's HUD symbology back.
+         record_hud_readd(slot.command_list.Get(), slot, previous_source, current_source, target_views,
+             synthetic_destination_index);
+diff --git a/src/d3d12/frame_synthesis.hlsl b/src/d3d12/frame_synthesis.hlsl
+index 7a427f4..acf9461 100644
+--- a/src/d3d12/frame_synthesis.hlsl
++++ b/src/d3d12/frame_synthesis.hlsl
+@@ -3110,3 +3110,144 @@ TripleOutputs SynthesizeNvidiaTripleFastBidirectionalMidpointPS(FullscreenVertex
+         synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true))
+     return output;
+ }
++
++// DCS Control (0282): the head-mesh pass (`[ofxr] cockpit_head_mesh`), after a
++// view's composition: geometry that moves with the head (cockpit_mask.hlsl,
++// head_cell: the AH-64D's monocle rim). The compositions take the cockpit for
++// still in tracking space; in a head turn such geometry then has two places
++// (the current frame's, and the previous frame's carried through the head's
++// rotation, 100 px and more apart) and came out cross-faded and torn along the
++// flow's cells. Its place in a generated image is the helmet symbology's
++// (HudRotation::helmet_to_source, 0230/0242/0274): the same tangent of the eye
++// at the image's own display time. So here, and only around such geometry:
++//  - the geometry itself from the current frame alone, read at that tangent
++//    (GameMotionScale, GameMotionJitterDelta: the rotation x y, z w; both
++//    unused by this pass otherwise);
++//  - what it leaves free: the two frames at the very pixel (the cockpit is
++//    still, and the world is after the rotation), each only where it does not
++//    show the geometry itself.
++// Everything else is discarded: the composition's pixel stays.
++// How far geometry covers a border texel of its depth the colours tell: at one
++// raw tangent the two frames agree on it, and what is behind it agrees between
++// the frames at one place of the cockpit instead (head_cover).
++#if XRFG_COCKPIT_DEPTH
++// 0 none, 1 a border texel, 2 inside; `pixel` outside the view: none.
++uint head_state(float2 pixel) {
++    float4 rect = PreviousMappings[ViewIndex].TargetRect;
++    float2 relative = pixel - rect.xy + 0.5;
++    uint state = 0u;
++    [branch] if (all(relative >= 0.0) && all(relative <= rect.zw)) {
++        float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
++        float value = CockpitMask.Load(int4(int2(relative / cell), int(ViewIndex), 0)).z;
++        state = value <= -1536.0 ? 2u : (value <= -512.0 ? 1u : 0u);
++    }
++    return state;
++}
++
++// A direction of this view (its ray, not normalised) as a pixel of it.
++float2 head_pixel(float3 ray) {
++    float4 rect = PreviousMappings[ViewIndex].TargetRect;
++    float4 tangents = PreviousMappings[ViewIndex].TargetTangents;
++    float2 tangent = ray.xy / max(-ray.z, 1.0e-5);
++    return rect.xy + (tangent - tangents.xz) / float2(tangents.y - tangents.x, tangents.w - tangents.z) * rect.zw - 0.5;
++}
++
++float3 head_ray(float2 pixel) {
++    float4 rect = PreviousMappings[ViewIndex].TargetRect;
++    float4 tangents = PreviousMappings[ViewIndex].TargetTangents;
++    float2 uv = (pixel - rect.xy + 0.5) / rect.zw;
++    return float3(lerp(tangents.x, tangents.y, uv.x), lerp(tangents.z, tangents.w, uv.y), -1.0);
++}
++
++// The previous frame at the tangent this view has at `pixel`: where geometry
++// fixed to the head was in it.
++CameraSample head_previous(float2 pixel) {
++    CameraMapping mapping = PreviousMappings[ViewIndex];
++    float2 tangent = head_ray(pixel).xy;
++    float2 uv = (tangent - mapping.SourceTangents.xz) / float2(
++        mapping.SourceTangents.y - mapping.SourceTangents.x, mapping.SourceTangents.w - mapping.SourceTangents.z);
++    CameraSample output = (CameraSample)0;
++    output.color = float4(0.0, 0.0, 0.0, 1.0);
++    if (all(uv >= 0.0) && all(uv <= 1.0)) {
++        output.color = bilinear_previous_source(mapping.SourceRect.xy + uv * mapping.SourceRect.zw - 0.5, Slice);
++        output.valid = 1.0;
++    }
++    return output;
++}
++
++// The largest channel's difference of the encoded values (UseGameMotion bit
++// 17: the view reads linear light).
++float head_error(float4 a, float4 b) {
++    bool linear_view = (UseGameMotion & kQualityLinearInput) != 0u;
++    return max3(abs((linear_view ? quality_srgb_encode(a.rgb) : a.rgb) - (linear_view ? quality_srgb_encode(b.rgb) : b.rgb)));
++}
++
++// How much of what the current frame shows at `pixel` is head-fixed geometry,
++// 0 to 1.
++float head_cover(float2 pixel) {
++    uint state = head_state(pixel);
++    float cover = state == 2u ? 1.0 : 0.0;
++    [branch] if (state == 1u) {
++        static const float2 taps[5] = {
++            float2(0.0, 0.0), float2(1.5, 0.0), float2(-1.5, 0.0), float2(0.0, 1.5), float2(0.0, -1.5)};
++        float fixed_error = 0.0, still_error = 0.0, count = 0.0;
++        [unroll] for (uint tap = 0; tap < 5; ++tap) {
++            CameraSample current = sample_current_target(pixel + taps[tap], Slice, ViewIndex);
++            CameraSample at_tangent = head_previous(pixel + taps[tap]);
++            CameraSample at_place = sample_previous_target(pixel + taps[tap], Slice, ViewIndex);
++            if (current.valid >= 0.5 && at_tangent.valid >= 0.5) {
++                float weight = tap == 0u ? 2.0 : 1.0;
++                fixed_error += weight * head_error(current.color, at_tangent.color);
++                still_error += weight * (at_place.valid >= 0.5 ? head_error(current.color, at_place.color) : 1.0);
++                count += weight;
++            }
++        }
++        fixed_error /= max(count, 1.0);
++        still_error /= max(count, 1.0);
++        cover = count > 0.0
++            ? saturate((still_error - fixed_error) / 0.03 + 1.0) * (1.0 - smoothstep(0.10, 0.25, fixed_error)) : 1.0;
++    }
++    return cover;
++}
++
++float4 HeadMeshPS(FullscreenVertex input) : SV_Target {
++    float2 pixel = float2(uint2(input.position.xy));
++    float3 ray = head_ray(pixel);
++    float3 display = rotate_by_quaternion(float4(GameMotionScale, GameMotionJitterDelta), ray);
++    float3 before = rotate_by_quaternion(PreviousMappings[ViewIndex].TargetToSourceRotation, ray);
++    // Where geometry fixed to the head stands in the current frame's own
++    // tangents, seen here: in the generated image, and in the previous frame.
++    float2 drawn = head_pixel(display);
++    float2 previous = head_pixel(before);
++    bool usable = display.z < -1.0e-5 && before.z < -1.0e-5;
++    uint here = max(head_state(pixel), max(head_state(drawn), head_state(previous)));
++    // And between its two places: a part thinner than the turn passed over.
++    [unroll] for (uint part = 1; part < 6; ++part) {
++        here = max(here, head_state(lerp(pixel, previous, float(part) / 6.0)));
++    }
++    if (!usable || here == 0u) {
++        discard;
++    }
++    float t = synthesis_fraction();
++    CameraSample geometry = sample_current_target(drawn, Slice, ViewIndex);
++    float cover = geometry.valid >= 0.5 ? head_cover(drawn) : 0.0;
++    float4 color = geometry.color;
++    [branch] if (cover < 1.0) {
++        CameraSample current = sample_current_target(pixel, Slice, ViewIndex);
++        CameraSample older = sample_previous_target(pixel, Slice, ViewIndex);
++        float free_current = 1.0 - head_cover(pixel);
++        float free_older = older.valid >= 0.5 ? 1.0 - head_cover(previous) : 0.0;
++        // Free in both: their mix where they agree, the nearer frame alone
++        // where they do not (what moves by itself: never doubled).
++        float agree = saturate(2.0 - head_error(current.color, older.color) * 16.0);
++        float fraction = lerp(t >= 0.5 ? 1.0 : 0.0, t, agree);
++        float current_weight = max(fraction, 1.0e-3) * free_current;
++        float older_weight = max(1.0 - fraction, 1.0e-3) * free_older;
++        float sum = current_weight + older_weight;
++        float4 behind = sum > 1.0e-5
++            ? (current.color * current_weight + older.color * older_weight) / max(sum, 1.0e-5) : current.color;
++        color = lerp(behind, geometry.color, cover);
++    }
++    return foveated_alpha(input.position.xy, saturate(color), 1.0, cover);
++}
++#endif
+diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
+index 8f18366..a15c216 100644
+--- a/src/layer/openxr_layer.cpp
++++ b/src/layer/openxr_layer.cpp
+@@ -4612,7 +4612,7 @@ void log_synthesizer_settings(
+     xrfg::bridge_flight_logger().event(
+         xrfg::BridgeFlightOperation::live_settings,
+         5,
+-        (static_cast<std::uint64_t>(settings.quality & 0xffU)) |
++        (static_cast<std::uint64_t>(settings.quality & 0xffffU)) | // 0282: 16 bits, were 8
+             (static_cast<std::uint64_t>(why & 0xffU) << 16U) |
+             (static_cast<std::uint64_t>(settings.shader_bits) << 32U),
+         handle_value(state.handle),
+diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
+index 6c22f7c..152d720 100644
+--- a/tests/cockpit_mask_tests.cpp
++++ b/tests/cockpit_mask_tests.cpp
+@@ -2734,30 +2734,38 @@ void test_live_ini_section() {
+     // DCS Control (0104): the quality keys, one bit each, as read_fg_quality reads them.
+     write("[ofxr]\ndcs_motion_sky_occlusion=1\nnvidia_edge_choice=0\ndcs_motion_mask_band=1\nnot_a_known_key_test_only=1\n");
+     section = same_as_readers("live ini: as the readers (quality keys)");
+-    require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand) &&
++    // (0282: cockpit_head_mesh is on where the key is missing.)
++    require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand | xrfg::kFgQualityHeadMesh) &&
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality,
+         "live ini: the quality keys' bits");
+     // DCS Control (0141): sharp_composition, a bit of the same set outside kFgQualityAll.
+     write("[ofxr]\nsharp_composition=1\ndcs_motion_cover=1\n");
+     section = same_as_readers("live ini: as the readers (sharp_composition)");
+-    require(section.fg_quality == (xrfg::kFgQualitySharpComposition | xrfg::kFgQualityCover) &&
++    require(section.fg_quality ==
++                (xrfg::kFgQualitySharpComposition | xrfg::kFgQualityCover | xrfg::kFgQualityHeadMesh) &&
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+             (xrfg::kFgQualitySharpComposition & xrfg::kFgQualityAll) == 0U,
+         "live ini: sharp_composition's bit");
+     // DCS Control (0260): flow_input_fill, likewise.
+     write("[ofxr]\nflow_input_fill=1\n");
+     section = same_as_readers("live ini: as the readers (flow_input_fill)");
+-    require(section.fg_quality == xrfg::kFgQualityFlowInputFill &&
++    require(section.fg_quality == (xrfg::kFgQualityFlowInputFill | xrfg::kFgQualityHeadMesh) &&
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+             (xrfg::kFgQualityFlowInputFill & xrfg::kFgQualityAll) == 0U,
+         "live ini: flow_input_fill's bit");
+     // DCS Control (0261): flow_input_srgb, likewise.
+     write("[ofxr]\nflow_input_srgb=1\nflow_input_fill=0\n");
+     section = same_as_readers("live ini: as the readers (flow_input_srgb)");
+-    require(section.fg_quality == xrfg::kFgQualityFlowInputSrgb &&
++    require(section.fg_quality == (xrfg::kFgQualityFlowInputSrgb | xrfg::kFgQualityHeadMesh) &&
+             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+             (xrfg::kFgQualityFlowInputSrgb & xrfg::kFgQualityAll) == 0U,
+         "live ini: flow_input_srgb's bit");
++    // DCS Control (0282): cockpit_head_mesh, off only by 0.
++    write("[ofxr]\ncockpit_head_mesh=0\n");
++    section = same_as_readers("live ini: as the readers (cockpit_head_mesh)");
++    require(section.fg_quality == 0U && xrfg::implicit_layer::read_fg_quality(directory) == 0U &&
++            (xrfg::kFgQualityHeadMesh & xrfg::kFgQualityAll) == 0U,
++        "live ini: cockpit_head_mesh=0");
+     // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
+     // file that cannot be read, an empty one or one without [ofxr] gives
+     // found=false, which the poll skips instead of taking 2X, adaptive off.
+@@ -3055,6 +3063,7 @@ void test_pupil_fov_relabel(Gpu& gpu) {
+ }
+ 
+ #include "hud_symbology_tests.inc" // DCS Control (0049)
++#include "head_mesh_tests.inc" // DCS Control (0282)
+ 
+ }  // namespace
+ 
+@@ -3070,6 +3079,15 @@ int main() {
+                 return run_hud_helmet_bench();
+             }
+         }
++        // DCS Control (0282): the head-mesh tests alone: 1 on the NVIDIA card, 0 on WARP.
++        if (char one[8]{}; getenv_s(&bench_length, one, "XRFG_TEST_HEAD_MESH_NVIDIA") == 0 && bench_length != 0) {
++            if (one[0] == '1') {
++                return run_head_mesh_nvidia();
++            }
++            Gpu alone;
++            test_head_mesh(alone);
++            return 0;
++        }
+         test_ini();
+         test_live_ini_section(); // DCS Control (0066)
+         test_parallax_and_focus_math(); // DCS Control (0034)
+@@ -3102,6 +3120,7 @@ int main() {
+         test_wrapped_rects(gpu); // DCS Control (0040)
+         test_inactive_header_keeps_sets(gpu); // DCS Control (0043), (0044)
+         test_hud_symbology(gpu); // DCS Control (0049)
++        test_head_mesh(gpu); // DCS Control (0282)
+         std::cout << "cockpit mask consumer tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {
+diff --git a/tests/head_mesh_tests.inc b/tests/head_mesh_tests.inc
+new file mode 100644
+index 0000000..03fbaa9
+--- /dev/null
++++ b/tests/head_mesh_tests.inc
+@@ -0,0 +1,373 @@
++// DCS Control (0282): [ofxr] cockpit_head_mesh. A head that turns past a still
++// cockpit and world with geometry fixed to it in front of the right and left
++// eye: a dark ring like the AH-64D's monocle rim, 65 mm away, drawn in the
++// cockpit pass (mask and depth hold it). Several pairs of the turn are composed
++// (the pass starts when the resample's count of such geometry is read back) and
++// the last pair's synthetics are held against the truth: the ring once, whole
++// and opaque where the helmet symbology of that image stands, the still scene
++// everywhere else.
++
++constexpr UINT kHeadWidth = 640;
++constexpr UINT kHeadHeight = 480;
++constexpr UINT kHeadDivisor = 8;
++constexpr float kHeadTanX = 0.7F;
++constexpr float kHeadTanY = 0.525F;
++
++struct HeadMeshCase {
++    float step_degrees{3.0F};  // the turn between two real frames
++    float depth{0.065F};       // the ring's, metres
++    std::uint32_t quality{xrfg::kFgQualityHeadMesh};
++    bool triple{};
++    bool poses{true};          // the synthetics' display poses
++    int pairs{4};
++    int off_from{-1};          // the key taken away live before this pair
++    bool ring{true};
++};
++
++struct HeadMeshRun {
++    std::array<std::vector<std::uint8_t>, 2> synthetic;
++    std::vector<std::uint8_t> current;
++    std::array<float, 2> display_degrees{}; // of the last pair's outputs
++    float current_degrees{};
++    std::uint64_t head_pixels{}, beyond_pixels{}, views{};
++};
++
++struct HeadMeshError {
++    double torn{};    // the ring's pixels that are not the ring, percent
++    double ghosts{};  // pixels beside it as dark as the ring, percent of the ring's
++    double beside{};  // mean absolute error away from the ring, codes
++};
++
++float head_rad(float degrees) {
++    return degrees * 3.14159265358979F / 180.0F;
++}
++
++xrfg::Quaternion head_yaw(float degrees) {
++    return {0.0F, std::sin(head_rad(degrees) * 0.5F), 0.0F, std::cos(head_rad(degrees) * 0.5F)};
++}
++
++// The ring at eye tangents: 0 none, 1 whole; a pixel wide edge.
++float head_ring(float tx, float ty) {
++    const float pixel = 2.0F * kHeadTanX / kHeadWidth;
++    const float r = std::sqrt((tx - 0.03F) * (tx - 0.03F) + ty * ty * 1.2F);
++    return std::clamp(0.5F + (0.035F - std::abs(r - 0.30F)) / pixel, 0.0F, 1.0F);
++}
++
++// The still scene in a direction (x right, y up, z back), encoded 0 to 1:
++// broad shapes, cockpit-like struts, fine texture; never as dark as the ring.
++std::array<float, 3> head_scene(float x, float y, float z) {
++    const float u = std::atan2(x, -z), v = std::atan2(y, std::sqrt(x * x + z * z));
++    std::array<float, 3> c{};
++    const float strut = std::abs(std::sin(u * 9.0F + v * 3.0F)) < 0.16F ? -0.16F : 0.0F;
++    for (int i = 0; i < 3; ++i) {
++        c[static_cast<std::size_t>(i)] = std::clamp(0.62F + 0.10F * std::sin(u * 13.0F + 1.3F * i) * std::cos(v * 11.0F + i) +
++            0.05F * std::sin(u * 70.0F) * std::sin(v * 63.0F + i) + strut, 0.0F, 1.0F);
++    }
++    return c;
++}
++
++constexpr float kHeadRingValue = 0.09F;
++
++// One eye image pair (both eyes alike): the scene from a head at `degrees`,
++// with the ring where a head at `ring_degrees` has it.
++std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool ring) {
++    std::vector<std::uint8_t> image(static_cast<std::size_t>(kHeadWidth) * kHeadHeight * 4U, 255);
++    const float c = std::cos(head_rad(degrees)), s = std::sin(head_rad(degrees));
++    const float turn = head_rad(degrees - ring_degrees);
++    const float rc = std::cos(turn), rs = std::sin(turn);
++    for (UINT y = 0; y < kHeadHeight; ++y) {
++        for (UINT x = 0; x < kHeadWidth; ++x) {
++            const float tx = kHeadTanX * (2.0F * (x + 0.5F) / kHeadWidth - 1.0F);
++            const float ty = kHeadTanY * (1.0F - 2.0F * (y + 0.5F) / kHeadHeight);
++            // Yaw about y: (x, z) -> (c x + s z, -s x + c z).
++            const auto scene = head_scene(c * tx - s, ty, -s * tx - c);
++            const float hx = rc * tx - rs, hz = -rs * tx - rc;
++            const float cover = ring && hz < 0.0F ? head_ring(hx / -hz, ty / -hz) : 0.0F;
++            for (std::size_t i = 0; i < 3; ++i) {
++                const float value = scene[i] * (1.0F - cover) + (kHeadRingValue + 0.01F * i) * cover;
++                image[(static_cast<std::size_t>(y) * kHeadWidth + x) * 4U + i] =
++                    static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
++            }
++        }
++    }
++    std::vector<std::uint8_t> both(image);
++    both.insert(both.end(), image.begin(), image.end());
++    return both;
++}
++
++std::array<xrfg::D3D12ReprojectionView, 2> head_views(float degrees) {
++    std::array<xrfg::D3D12ReprojectionView, 2> views{};
++    for (UINT eye = 0; eye < 2; ++eye) {
++        views[eye].pose.orientation = head_yaw(degrees);
++        views[eye].pose.position.x = eye == 0 ? -0.032F : 0.032F;
++        views[eye].fov = {-std::atan(kHeadTanX), std::atan(kHeadTanX), std::atan(kHeadTanY), -std::atan(kHeadTanY)};
++        views[eye].array_slice = eye;
++    }
++    return views;
++}
++
++// The frame's mask and depth: all cockpit (0.8 m), the ring at its own depth.
++std::shared_ptr<xrfg::D3D12CockpitMaskFrame> head_frame(Gpu& gpu, const HeadMeshCase& test, float degrees,
++    const std::shared_ptr<xrfg::CockpitMaskPairCounters>& counters) {
++    constexpr UINT columns = kHeadWidth / kHeadDivisor, rows = kHeadHeight / kHeadDivisor;
++    auto frame = std::make_shared<xrfg::D3D12CockpitMaskFrame>();
++    require_hresult(gpu.device->CreateFence(1, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(frame->ready_fence.GetAddressOf())),
++        "head mesh: fence");
++    frame->ready_value = 1;
++    frame->counters = counters;
++    std::vector<std::uint8_t> mask(static_cast<std::size_t>(columns) * 2U * rows, 255);
++    std::vector<std::uint8_t> depth(mask.size() * 4U, 0);
++    for (UINT row = 0; row < rows; ++row) {
++        for (UINT column = 0; column < columns; ++column) {
++            float nearest = 0.8F;
++            for (UINT y = row * kHeadDivisor; test.ring && y < (row + 1U) * kHeadDivisor; ++y) {
++                for (UINT x = column * kHeadDivisor; x < (column + 1U) * kHeadDivisor; ++x) {
++                    if (head_ring(kHeadTanX * (2.0F * (x + 0.5F) / kHeadWidth - 1.0F),
++                            kHeadTanY * (1.0F - 2.0F * (y + 0.5F) / kHeadHeight)) >= 0.5F) {
++                        nearest = test.depth;
++                    }
++                }
++            }
++            const std::uint16_t value = hud_half(nearest), far_value = hud_half(0.8F);
++            for (UINT eye = 0; eye < 2; ++eye) {
++                const std::size_t at = (static_cast<std::size_t>(row) * columns * 2U + eye * columns + column) * 4U;
++                std::memcpy(&depth[at], &value, 2);
++                std::memcpy(&depth[at + 2U], &far_value, 2);
++            }
++        }
++    }
++    frame->texture = hud_texture(gpu, columns * 2U, rows, DXGI_FORMAT_R8_UNORM);
++    frame->depth_texture = hud_texture(gpu, columns * 2U, rows, DXGI_FORMAT_R16G16_FLOAT);
++    hud_upload(gpu, frame->texture.Get(), mask, columns * 2U);
++    hud_upload(gpu, frame->depth_texture.Get(), depth, columns * 2U * 4U);
++    frame->depth = true;
++    frame->depth_space = 0x282;
++    const auto views = head_views(degrees);
++    for (UINT eye = 0; eye < 2; ++eye) {
++        frame->views[eye].valid = true;
++        frame->views[eye].x = eye * columns;
++        frame->views[eye].width = columns;
++        frame->views[eye].height = rows;
++        frame->views[eye].fov_tan = {-kHeadTanX, kHeadTanX, kHeadTanY, -kHeadTanY};
++        frame->depth_views[eye].valid = true;
++        frame->depth_views[eye].orientation = views[eye].pose.orientation;
++        frame->depth_views[eye].cockpit_position = views[eye].pose.position;
++    }
++    return frame;
++}
++
++HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
++    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
++    const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
++    const auto image = [&] {
++        return hud_texture(gpu, kHeadWidth, kHeadHeight, format, 2, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
++            D3D12_HEAP_FLAG_NONE, D3D12_RESOURCE_STATE_RENDER_TARGET);
++    };
++    std::array<ComPtr<ID3D12Resource>, 2> sources{image(), image()};
++    auto current = image();
++    std::array<ComPtr<ID3D12Resource>, 2> synthetic{image(), image()};
++    std::array<ID3D12Resource*, 2> input{sources[0].Get(), sources[1].Get()};
++    std::array<ID3D12Resource*, 1> current_out{current.Get()};
++    std::array<ID3D12Resource*, 2> synthetic_out{synthetic[0].Get(), synthetic[1].Get()};
++    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
++    require_hresult(history->initialize(gpu.device.Get(), gpu.queue.Get(), input, D3D12_RESOURCE_STATE_RENDER_TARGET),
++        "head mesh: history");
++    xrfg::D3D12NvidiaOpticalFlowOptions options{};
++    options.cockpit_mask = true;
++    options.cockpit_depth = true;
++    options.fg_quality = test.quality;
++    xrfg::D3D12FrameSynthesizer synth;
++    require_hresult(synth.initialize(gpu.device.Get(), gpu.queue.Get(), history, current_out, synthetic_out, format,
++                        D3D12_RESOURCE_STATE_RENDER_TARGET, backend, options),
++        "head mesh: initialize");
++    auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
++    HeadMeshRun run;
++    for (int n = 0; n <= test.pairs; ++n) {
++        const float degrees = test.step_degrees * (n - test.pairs);
++        const UINT source = static_cast<UINT>(n) % 2U;
++        hud_upload(gpu, sources[source].Get(), head_image(degrees, degrees, test.ring), kHeadWidth * 4U,
++            D3D12_RESOURCE_STATE_RENDER_TARGET);
++        xrfg::D3D12HistoryCaptureTicket ticket{};
++        xrfg::D3D12FrameSynthesisTicket output{};
++        require_hresult(history->capture(source, &ticket), "head mesh: capture");
++        require_hresult(history->commit(ticket), "head mesh: commit");
++        synth.set_cockpit_mask(head_frame(gpu, test, degrees, counters));
++        const auto views = head_views(degrees);
++        if (n == 0) {
++            require_hresult(synth.submit_prime(ticket, views, 0, &output), "head mesh: prime");
++            hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
++            continue;
++        }
++        if (n == test.off_from) {
++            synth.set_fg_quality(0U);
++        }
++        const std::array<float, 2> at = test.triple ? std::array<float, 2>{1.0F / 3.0F, 2.0F / 3.0F}
++                                                    : std::array<float, 2>{0.5F, 0.5F};
++        if (test.poses) {
++            xrfg::D3D12HudDisplayPoses poses{};
++            poses.requested = true;
++            poses.valid = {true, test.triple};
++            for (std::size_t which = 0; which < 2; ++which) {
++                run.display_degrees[which] = degrees - test.step_degrees * (1.0F - at[which]);
++                poses.eyes[which] = {head_yaw(run.display_degrees[which]), head_yaw(run.display_degrees[which])};
++            }
++            synth.set_hud_display_poses(poses);
++        } else {
++            run.display_degrees = {degrees, degrees};
++        }
++        run.current_degrees = degrees;
++        require_hresult(synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {}, false, at[0],
++                            test.triple ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, at[1]})
++                                        : std::nullopt),
++            "head mesh: pair");
++        hud_run(gpu, [](ID3D12GraphicsCommandList*) {}); // done before the next pair reads its counts
++    }
++    require_hresult(synth.wait_for_idle(), "head mesh: idle");
++    for (std::size_t which = 0; which < (test.triple ? 2U : 1U); ++which) {
++        run.synthetic[which] =
++            hud_readback(gpu, synthetic[which].Get(), kHeadWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
++    }
++    run.current = hud_readback(gpu, current.Get(), kHeadWidth * 4U, D3D12_RESOURCE_STATE_RENDER_TARGET);
++    run.head_pixels = counters->head_pixels.load();
++    run.beyond_pixels = counters->head_beyond_pixels.load();
++    run.views = counters->head_views.load();
++    return run;
++}
++
++// The synthetic against the truth, both eyes. The image is submitted with the
++// current frame's pose, so its scene is that frame's; the ring stands where a
++// head at the display pose has it. Not the strip the previous frame misses.
++HeadMeshError head_error(const HeadMeshRun& run, std::size_t which, float step_degrees) {
++    const auto truth = head_image(run.current_degrees, run.display_degrees[which], true);
++    const auto bare = head_image(run.current_degrees, run.display_degrees[which], false);
++    const UINT margin = 8U + static_cast<UINT>(head_rad(std::abs(step_degrees)) * kHeadWidth / (2.0F * kHeadTanX) * 1.6F);
++    HeadMeshError error;
++    std::size_t ring = 0, torn = 0, ghosts = 0, beside = 0;
++    double total = 0.0;
++    for (std::size_t at = 0; at < truth.size(); at += 4U) {
++        const std::size_t pixel = at / 4U;
++        const UINT x = static_cast<UINT>(pixel % kHeadWidth);
++        const UINT y = static_cast<UINT>(pixel / kHeadWidth % kHeadHeight);
++        if (x < margin || x + margin >= kHeadWidth || y < 8U || y + 8U >= kHeadHeight) continue;
++        const auto covered = [&](int dx, int dy) {
++            const std::size_t other = at + (static_cast<std::ptrdiff_t>(dy) * kHeadWidth + dx) * 4;
++            return std::abs(int(truth[other]) - int(bare[other])) > 2;
++        };
++        const auto whole = [&](int dx, int dy) {
++            return truth[at + (static_cast<std::ptrdiff_t>(dy) * kHeadWidth + dx) * 4 + 1] <= 28;
++        };
++        const int value = run.synthetic[which][at + 1U];
++        const bool inside = whole(-2, 0) && whole(2, 0) && whole(0, -2) && whole(0, 2);
++        const bool outside = !covered(0, 0) && !covered(-2, 0) && !covered(2, 0) && !covered(0, -2) && !covered(0, 2);
++        if (inside) {
++            ++ring;
++            torn += value > 45;
++        } else if (outside) {
++            ++beside;
++            ghosts += value < int(truth[at + 1U]) - 40;
++            for (std::size_t i = 0; i < 3; ++i) {
++                total += std::abs(int(run.synthetic[which][at + i]) - int(truth[at + i])) / 3.0;
++            }
++        }
++    }
++    error.torn = 100.0 * double(torn) / double(std::max<std::size_t>(ring, 1U));
++    error.ghosts = 100.0 * double(ghosts) / double(std::max<std::size_t>(ring, 1U));
++    error.beside = total / double(std::max<std::size_t>(beside, 1U));
++    return error;
++}
++
++void head_dump(const HeadMeshRun& run, std::size_t which, const char* name) {
++    char folder[512]{};
++    std::size_t length = 0;
++    if (getenv_s(&length, folder, "XRFG_TEST_HEAD_MESH_DUMP") != 0 || length == 0) return;
++    std::ofstream file(std::filesystem::path(folder) / (std::string(name) + ".rgba"), std::ios::binary);
++    file.write(reinterpret_cast<const char*>(run.synthetic[which].data()), kHeadWidth * kHeadHeight * 4);
++}
++
++void test_head_mesh_with(Gpu& gpu, xrfg::D3D12OpticalFlowBackend backend, const char* name) {
++    const auto show = [&](const char* what, const HeadMeshError& e, const HeadMeshRun& run) {
++        std::cout << "head mesh (" << name << ", " << what << "): ring torn " << e.torn << " %, ghosts " << e.ghosts
++                  << " % of it, beside " << e.beside << " codes; " << run.head_pixels << " head-fixed px, " << run.views
++                  << " view(s) drawn\n";
++    };
++    for (const float step : {3.0F, 0.8F, -3.0F}) {
++        HeadMeshCase off;
++        off.step_degrees = step;
++        off.quality = 0U;
++        const auto before = head_run(gpu, off, backend);
++        const auto broken = head_error(before, 0, step);
++        show("off", broken, before);
++        head_dump(before, 0, step == 3.0F ? "off" : "off-other");
++        HeadMeshCase on = off;
++        on.quality = xrfg::kFgQualityHeadMesh;
++        const auto after = head_run(gpu, on, backend);
++        const auto fixed = head_error(after, 0, step);
++        show("on", fixed, after);
++        head_dump(after, 0, step == 3.0F ? "on" : "on-other");
++        require(before.head_pixels == 0 && before.views == 0, "head mesh: the key off looks for nothing");
++        require(broken.torn > 5.0 && (std::abs(step) < 2.0F || broken.ghosts > 10.0),
++            "head mesh: without the key the ring is no longer torn: this test shows nothing");
++        require(after.head_pixels > 0 && after.views > 0, "head mesh: the ring was not found by its depth");
++        require(fixed.torn < 0.5 && fixed.ghosts < 0.5, "head mesh: the ring is torn or doubled");
++        require(fixed.beside < broken.beside + 0.05, "head mesh: the scene beside the ring got worse");
++        require(after.current == before.current, "head mesh: the real frame's copy changed");
++    }
++    // 3X: each synthetic by its own display pose.
++    HeadMeshCase triple;
++    triple.triple = true;
++    const auto three = head_run(gpu, triple, backend);
++    for (std::size_t which = 0; which < 2; ++which) {
++        const auto e = head_error(three, which, triple.step_degrees);
++        show(which == 0 ? "3X first" : "3X second", e, three);
++        require(e.torn < 0.5 && e.ghosts < 0.5, "head mesh: at 3X the ring is torn or doubled");
++    }
++    // Without display poses: where the current frame has it, as its symbols.
++    HeadMeshCase unposed;
++    unposed.poses = false;
++    const auto still = head_run(gpu, unposed, backend);
++    const auto at_current = head_error(still, 0, unposed.step_degrees);
++    show("no display pose", at_current, still);
++    require(at_current.torn < 0.5 && at_current.ghosts < 0.5, "head mesh: without a display pose the ring is torn");
++    // Nothing fixed to the head: the very bytes of the key off. A ring at
++    // 0.4 m (a cockpit part), at 0.2 m (counted beyond the limit), none.
++    for (const float depth : {0.4F, 0.2F, 0.0F}) {
++        HeadMeshCase none;
++        none.ring = depth > 0.0F;
++        none.depth = depth;
++        const auto with = head_run(gpu, none, backend);
++        none.quality = 0U;
++        const auto without = head_run(gpu, none, backend);
++        require(with.synthetic[0] == without.synthetic[0] && with.views == 0 && with.head_pixels == 0,
++            "head mesh: an image without head-fixed geometry changed");
++        require((with.beyond_pixels != 0) == (depth == 0.2F), "head mesh: the count beyond the limit");
++    }
++    // The key taken away between two pairs: that pair already as without it.
++    HeadMeshCase live;
++    live.off_from = live.pairs;
++    const auto taken = head_run(gpu, live, backend);
++    live.off_from = -1;
++    live.quality = 0U;
++    require(taken.synthetic[0] == head_run(gpu, live, backend).synthetic[0] && taken.views > 0,
++        "head mesh: the key is not live");
++}
++
++void test_head_mesh(Gpu& gpu) {
++    test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::fidelity_fx, "FidelityFX");
++}
++
++// XRFG_TEST_HEAD_MESH_NVIDIA=1: the same on the NVIDIA card and its flow, alone.
++int run_head_mesh_nvidia() {
++    ComPtr<IDXGIFactory6> factory;
++    require_hresult(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())), "head mesh: factory");
++    ComPtr<IDXGIAdapter1> adapter;
++    for (UINT index = 0; factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) == S_OK; ++index) {
++        DXGI_ADAPTER_DESC1 description{};
++        if (SUCCEEDED(adapter->GetDesc1(&description)) && description.VendorId == xrfg::kNvidiaVendorId) {
++            Gpu gpu(adapter.Get());
++            test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::nvidia, "NVIDIA");
++            return 0;
++        }
++    }
++    std::cout << "head mesh: no NVIDIA adapter\n";
++    return 77;
++}

@@ -71,6 +71,29 @@ real head motion, with an assumed 20 ms from handoff to the display: at 20-60°/
 `[ofxr] hud_helmet_head_turn_2x=1` (0274, absent = 0, not written by the app) takes the measured turn there too: median
 0.20° of 0.36° left at 20-60°/s in the same replay. It waits for the pilot's eye ([Q84](MEASUREMENTS.md#q84)).
 
+## The monocle rim (0282)
+
+In a head turn the monocle's black rim was torn into blocks, doubled and see-through in generated frames, while the green
+symbols and every real frame were right. Not new in 0.8: the captures of 2026-12-18 (between 0.7.7 and 0.7.8) show the
+same as those of 2026-12-23 and 12-24. Before 0242 the symbols jumped as well, so the rim stood out less (inferred).
+
+**Why.** DCS draws the helmet model in the cockpit pass, so the mask and the cockpit depth call the rim cockpit. The
+composition takes the cockpit for still in tracking space (0031, 0034, 0035) and gives it none of DCS's motion vectors. The
+rim turns with the head: once the previous frame is carried into the current camera, it has two places, 100 to 140 px
+apart at 75 deg/s. Where the frames disagree, each cell follows the optical flow or a cross-fade.
+
+**What 0282 does.** The resample marks cockpit cells nearer than 0.12 m in both real frames at the same tangent of the
+eye. The AH-64D's helmet model reaches 156 mm ahead of its origin, 81 mm behind the eyes: none of it is further than about
+75 mm, and no part of a cockpit is that near. A pass after the composition draws that geometry from the current frame
+alone at the place its symbols take (the same turn, 0230/0242/0274), and behind it whichever real frame shows the scene
+there. The pass starts a frame or two after such geometry is first counted and is not drawn at all without it.
+
+Left as it is: the tint of the glass (a transparent draw, in no depth) at the rim's inner edge, and head-fixed geometry
+further away than the limit (flight log, `cockpit_mask` result=28, b counts cockpit pixels up to twice the limit).
+
+`[ofxr] cockpit_head_mesh=0` turns it off, live. Measure: `read_monocle.py`, limits in
+[MEASUREMENTS](MEASUREMENTS.md#q-new-fix-monocle-rim).
+
 ## Real helmet evidence gate
 
 The 0244 marker passed 72/72 on the rig. The marker key still selects the
