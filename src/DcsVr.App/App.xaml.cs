@@ -9,6 +9,15 @@ public partial class App : Application
     private System.Threading.Mutex? _single;
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int command);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? type, string? title);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    /// <summary>The app's own window in that process, not the manual's (MainWindowHandle is whichever lies in front).</summary>
+    private static IntPtr AppWindow(System.Diagnostics.Process process)
+    {
+        for (var window = FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, "DCS Control"); window != IntPtr.Zero; window = FindWindowEx(IntPtr.Zero, window, null, "DCS Control"))
+            if (GetWindowThreadProcessId(window, out var owner) != 0 && owner == process.Id) return window;
+        return process.MainWindowHandle;
+    }
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -33,7 +42,7 @@ public partial class App : Application
             try
             {
                 foreach (var other in System.Diagnostics.Process.GetProcessesByName(System.Diagnostics.Process.GetCurrentProcess().ProcessName))
-                    using (other) if (other.Id != Environment.ProcessId && other.MainWindowHandle != IntPtr.Zero) { ShowWindow(other.MainWindowHandle, 9); SetForegroundWindow(other.MainWindowHandle); }
+                    using (other) if (other.Id != Environment.ProcessId && AppWindow(other) is var window && window != IntPtr.Zero) { ShowWindow(window, 9); SetForegroundWindow(window); }
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             Shutdown(0); return;
