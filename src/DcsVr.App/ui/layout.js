@@ -116,19 +116,21 @@ function renderInfo() {
   const html = rows.length > 1 ? `<dl>${rows.map(([k,v,raw]) => `<dt>${k}</dt><dd>${raw ? v : escape(v)}</dd>`).join('')}</dl>` : '';
   if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } box.hidden = !html;
 }
+/** Features made of parts: one that stopped is a part of them. */
+const PARTLY_OFF = ['engineOptimizations','dlssImprovements','evenLights'];
 /** What a feature did in the last flight, only from what its log says (FlightFeatures): [text, tone] or null. */
 function featureRan(path) {
   const r = path && !flight?.running && flight?.ran?.[path]; if (!r) return null;
   if (r.state === 'ran') return ['Ran last flight','good'];
   if (r.state === 'failed') return ['Did not start last flight','bad'];
-  return [path === 'engineOptimizations' || path === 'dlssImprovements' ? 'A part was off last flight' : 'Was off last flight','bad'];
+  return [PARTLY_OFF.includes(path) ? 'A part was off last flight' : 'Was off last flight','bad'];
 }
 /** Features that stopped or failed in the last flight: [{path, group, title, text}], until the pilot said it is fine. */
 function flightTrouble() {
   if (flight?.running || !flight?.ran) return [];
   let seen = null; try { seen = localStorage.getItem('flightTroubleSeen'); } catch { }
   if (seen && seen === flight.flight?.start) return [];
-  return Object.entries(flight.ran).filter(([,r]) => r.state !== 'ran').map(([path, r]) => ({path, group:UI.groupOf[path].group, title:r.state === 'failed' ? `${nameOf(path)} did not start` : ['engineOptimizations','dlssImprovements'].includes(path) ? `Part of ${nameOf(path)} was off` : `${nameOf(path)} was off`, text:r.detail || ''}));
+  return Object.entries(flight.ran).filter(([,r]) => r.state !== 'ran').map(([path, r]) => ({path, group:UI.groupOf[path].group, title:r.state === 'failed' ? `${nameOf(path)} did not start` : PARTLY_OFF.includes(path) ? `Part of ${nameOf(path)} was off` : `${nameOf(path)} was off`, text:r.detail || ''}));
 }
 
 // ---- Menus ---------------------------------------------------------------------------------------------------------
@@ -328,7 +330,7 @@ function backToTakeoff() {
   renderLivePage(); renderFlightChanges();
 }
 const LIVE_TABS = {
-  color:['Color and night', () => ['colorMode', ...(profile.colorMode === 'Off' ? [] : [`color${profile.colorMode}ExposureEv`,`color${profile.colorMode}NightEv`,`color${profile.colorMode}Saturation`]),'nightVision','glare']],
+  color:['Color and night', () => ['colorMode', ...(profile.colorMode === 'Off' ? [] : [`color${profile.colorMode}ExposureEv`,`color${profile.colorMode}NightEv`,`color${profile.colorMode}Saturation`]),'nightVision','glare','evenLights']],
   depth:['Depth', () => ['farDepth','farDepthPreset','depthBoost',profile.depthBoostMode === 'Enhanced' ? 'depthBoostMax' : 'depthBoostRealisticMax','gVision','gazeDof']],
   sharp:['Sharpness', () => ['quadSharpening','peripheryStability','peripheryStabilityStrength','dlssImprovements']],
   smooth:['Smoothness', () => ['frameGenFactor','frameGenAdaptiveCadence','frameGen']]

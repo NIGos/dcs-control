@@ -2099,6 +2099,8 @@ bool AcquireDcs() {
     dev->AddRef();
   } else if (sfilt::Ctx* c = sfilt::g_ctx.load()) {
     c->GetDevice(&dev);
+  } else {
+    dev = pdev::Device();  // [General] PerceptionOnly: none of them is installed
   }
   if (!dev) return false;
   dev->GetImmediateContext(&ctx);

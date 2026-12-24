@@ -188,6 +188,7 @@ public static class EngineOptimizations
             Version("Depth boost is off: it does not support this DCS version.");
         if (lines.LastOrDefault(l => l.Contains("symbology: record render point ", StringComparison.Ordinal)) is { } hud && hud.Contains("NOT hooked", StringComparison.Ordinal))
             Version("Sharp HUD is off: it does not support this DCS version. Frame generation still runs.");
+        foreach (var (even, unknownBuild) in EvenLightsWarnings(lines)) { if (unknownBuild) Version(even); else warnings.Add(even); }
         if (Has("ERROR: Scene.dll exports not found"))
             Version("Culling partition boost is off: it does not support this DCS version. The other optimizations still run.");
         // A suite is running from its start line until its report line (statistics keep arriving after both).
@@ -226,6 +227,33 @@ public static class EngineOptimizations
         if (!last.StartsWith("NOT CULLING: ", StringComparison.Ordinal) || last.Contains("has not settled", StringComparison.Ordinal) || last.Contains("though a pair is proven", StringComparison.Ordinal)
             || last.Contains("a vertex shader that the cull does not know", StringComparison.Ordinal)) return null;
         return $"{name} leaves nothing out: DCS draws the trees in a way it doesn't recognise.";
+    }
+
+    /// <summary>Even lights' parts that stayed off (view_fix.h, star_size_build.h): each says why once, and DCS draws its own
+    /// picture there. A part switched off, or at work, after that line has nothing to tell. Another program's hook, or a
+    /// DCS module not loaded yet, is tried again every second and is not reported.</summary>
+    private static IEnumerable<(string Text, bool UnknownBuild)> EvenLightsWarnings(IReadOnlyList<string> lines)
+    {
+        static (string, bool) Off(string part, bool build, string why = SafetyChecksFailed) =>
+            (build ? $"Even lights for {part} is off: it does not support this DCS version. DCS draws that part as usual."
+                   : $"Even lights for {part} turned itself off: {why}. DCS draws that part as usual.", build);
+        int Last(Func<string, bool> of) { for (var i = lines.Count - 1; i >= 0; i--) if (of(lines[i])) return i; return -1; }
+        bool Says(string line, string text) => line.Contains(text, StringComparison.Ordinal);
+        const string fixes = "view fixes: ";
+        // City lights.
+        var refused = Last(l => Says(l, fixes + "the lamps left as DCS has it: ") || Says(l, fixes + "lamps left as DCS has them for now: ")
+            && (Says(l, "do not match this build") || Says(l, "not where this build knows them")));
+        if (refused >= 0 && Last(l => Says(l, fixes + "lamps off") || Says(l, fixes + "lamps: blocks changed periphery") && !Says(l, "periphery L 0 R 0 ")
+                || Says(lines[refused], "for now: ") && Says(l, fixes + "lamps on")) < refused)
+            yield return Off("city lights", !Says(lines[refused], "the focus is not a closer view"));
+        // The sun's glare.
+        refused = Last(l => Says(l, fixes + "the sun's glare left as DCS has it: "));
+        if (refused >= 0 && Last(l => Says(l, fixes + "lamps ") && Says(l, "sun glare off")) < refused)
+            yield return Off("the sun glare", Says(lines[refused], "is not the known one"));
+        // Stars.
+        refused = Last(l => Says(l, "stars: [Color] StarSize stays off") || Says(l, "stars: a fault in our part"));
+        if (refused >= 0 && Last(l => Says(l, "stars: [Color] StarSize=0")) < refused)
+            yield return Says(lines[refused], "a fault") ? Off("stars", false, CaughtProblem) : Off("stars", Says(lines[refused], "is not the expected text") || Says(lines[refused], "not laid out as expected"));
     }
 
     /// <summary>Leave out empty terrain items, from its last on, off or not-started line (empty_item_lever.h), or null when

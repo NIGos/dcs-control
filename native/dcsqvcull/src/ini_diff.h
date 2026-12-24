@@ -21,6 +21,7 @@
 //     [Threads] [Governor] [Suite] [Bench] [Water] [Views] [ChainFast]: every optimization the kill switch gates (engine.inc SetEngineOff,
 //     worker.inc's retries), the governor that steps them, and the suite / benchmark keys; [GapDev] (the GPU map's
 //     development-only draw ablation, gap_ablate.h);
+//     [Views] LampLight and SunGlare are not (what the picture looks like, as [Color]; worker.inc TickViewFixes);
 //   - [General] LowPowerPacer and LowPowerPacerTimeoutUs (the pacer is gated by the kill switch).
 // Not engine keys (a change keeps the kill switch as it is): [Color] [ColorFix] [ColorEnhanced] [Night] [VrFx]
 // [DLSS] [Perception] [DepthBoost] [Log] [Perf] [Profile] [Hotkeys] [Dev] [Diag] (field instruments, measure only, main/diag.inc)
@@ -168,6 +169,7 @@ inline bool In(const std::wstring& low, std::initializer_list<const wchar_t*> na
 // kUnknown: a section the payload does not read (not an engine key either; reported by the tests).
 inline Class Classify(const std::wstring& sec, const std::wstring& key) {
   const std::wstring s = Lower(sec), k = Lower(key);
+  if (s == L"views" && In(k, {L"lamplight", L"sunglare"})) return kNotEngine;
   if (In(s, {L"cull", L"scene", L"model", L"texture", L"effects", L"d3d", L"shadows", L"shadow", L"timing",
              L"prefetch", L"threads", L"governor", L"suite", L"bench", L"water", L"views", L"chainfast",
              L"gapdev"}))

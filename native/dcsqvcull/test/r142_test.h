@@ -113,6 +113,9 @@ void Classes() {
         "R142 engine key set: every key DCS Control's template writes is classified; [Color] [ColorFix] "
         "[ColorEnhanced] [Night] [VrFx] [DLSS] [Perception] [Hotkeys] [Dev] [Log] [Audio] and [General] PerceptionOnly / "
         "Diagnostics / Beeps / SigScan are not engine keys; the optimization sections are");
+  Check(inidiff::Classify(L"Views", L"LampLight") == inidiff::kNotEngine && inidiff::Classify(L"Views", L"SunGlare") == inidiff::kNotEngine &&
+            inidiff::Classify(L"Views", L"FarGroundShade") == inidiff::kEngine && inidiff::Classify(L"Views", L"ThreeViews") == inidiff::kEngine,
+        "R142 engine key set: [Views] LampLight and SunGlare are not engine keys, the section's others are");
   // Every section literal the payload reads (GetPrivateProfile*W / ReadDouble / qvini::Mask / clampInt) is classified.
   const std::string src = lptest::ReadAllSources();
   std::set<std::string> sections;

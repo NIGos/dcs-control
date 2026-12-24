@@ -827,6 +827,9 @@ const HIDE_PARTS = [
   [p => p.quadFocusFadeIn > 0, p => usesFoveatedFg(p)], [p => p.quadKeepHistoryOnSaccade, usesPeripheryStability],
   [p => p.quadBandMatch > 0, p => usesFoveatedFg(p)], [p => p.quadBandMatchColor, p => usesFoveatedFg(p) && p.quadBandMatch > 0]];
 const usesFarDepth = p => Boolean(p.farDepth && !p.desktop && quad(p));
+/** Even lights can run (any Quad Views provider: the engine module does it), and runs (VrProfile.UsesEvenLights). */
+const evenLightsCan = p => !p.desktop && p.quadViews !== 'None';
+const usesEvenLights = p => Boolean(p.evenLights !== false && evenLightsCan(p) && (p.evenLightsCity !== false || p.evenLightsStars !== false || p.evenLightsSun !== false));
 /** The recorders can run on emulated command lists (a recorder is on), and do (VrProfile.UsesRecordersEmulatedLists). */
 const emulatedListsCan = p => Boolean(p.engineOptimizations && (p.engineShadowRecorder || p.engineGBufferRecorder));
 /** Multi-threading without driver support is on (VrProfile.RecordersEmulatedListsOn): the pilot's choice, or, left
@@ -878,6 +881,9 @@ function buildFields() {
   field('pimaxVerticalOffset', 'number', [-100,100,1], quad, '', ownFocusHidden, {prop:'quadVerticalOffset',get:p => whole(PIMAX.offsetFromStored(Number(p.quadVerticalOffset) || 0)),set:(p,v) => p.quadVerticalOffset = PIMAX.storedFromOffset(v)});
   field('pimaxHorizontalOffset', 'number', [-100,100,1], p => quad(p) && p.gaze === 'Fixed', '', ownFocusHidden, {prop:'quadHorizontalOffset',get:p => whole(PIMAX.offsetFromStored(Number(p.quadHorizontalOffset) || 0)),set:(p,v) => p.quadHorizontalOffset = PIMAX.storedFromOffset(v)});
   field('quadHideFocusEdge', 'toggle', null, quad);
+  // Not only the bundled Quad Views: the engine module tells DCS's four views apart, whoever provides them.
+  field('evenLights', 'toggle', null, evenLightsCan);
+  ['evenLightsCity','evenLightsStars','evenLightsSun'].forEach(k => field(k, 'toggle', null, p => evenLightsCan(p) && p.evenLights));
   const hiding = p => quad(p) && p.quadHideFocusEdge;
   field('quadGazeGlideMs', 'number', [0,100,5], p => hiding(p) && tracked(p), 'ms', noEyes);
   field('quadEdgeMatch', 'toggle', null, p => hiding(p) && effectiveFovea(p).blend > 0);
@@ -1154,6 +1160,7 @@ function buildFields() {
   because(at(...DLSS_PARTS),on('dlssImprovements'));
   because(at('dlssEdgeRepairLight'),p => on(usesDlssImprovements(p) ? 'dlssEdgeRepair' : 'dlssImprovements'));
   because(at('gaze'),p => p.quadViews === 'None' ? on('quadViews') : null);
+  because(at('evenLights','evenLightsCity','evenLightsStars','evenLightsSun'),p => p.desktop ? NEEDS_VR : p.quadViews === 'None' ? on('quadViews') : on('evenLights'));
   because(at('quadTurbo'),p => !quad(p) ? qvWhy(p) : ['Not with frame generation.','frameGen']);
   because(at('quadSaccadeLead','quadGazeStabilize','quadLostGazeEase'),p => !quad(p) ? qvWhy(p) : eyes);
   because(at('quadSaccadeTail'),p => !quad(p) ? qvWhy(p) : p.gaze !== 'EyeTracked' ? eyes : on('quadSaccadeLead'));
@@ -1328,14 +1335,14 @@ function renderEngine() {
     'Low-power frame pacing': 'engineCpuOptLowPowerPacer', 'Fewer sound updates': 'engineCpuOptSoundCull'};
   const cpuLater = p => p.state !== 'off' && profile && CPU_KEY[p.name] && profile[CPU_KEY[p.name]] === false ? ' · off from the next DCS start' : '';
   const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}${cpuLater(p)}</dd>`).join('');
-  // Depth boost, Visual realism, Far depth, frame generation or 3D headphone audio alone installs the module too, with none of the
+  // Depth boost, Visual realism, Far depth, Even lights, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
-  const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
+  const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || usesEvenLights(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
     || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile)));
   const change = profile && moduleUsed !== (s.state !== 'not-installed');
   const frameGenOn = Boolean(profile && profile.frameGen !== 'Off' && !profile.desktop);
   // Every feature VrProfile.UsesEngineModule counts: frame generation takes the cockpit outline, depth and motion from it.
-  const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Color and vision' : null, usesFarDepth(profile) ? 'Far depth' : null,
+  const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Color and vision' : null, usesFarDepth(profile) ? 'Far depth' : null, usesEvenLights(profile) ? 'Even lights' : null,
     frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null,
     usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null].filter(Boolean) : [];
   const users = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');

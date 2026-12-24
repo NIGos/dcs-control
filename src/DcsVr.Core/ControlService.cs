@@ -333,7 +333,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                     throw new InvalidDataException("The OFXR layer is modified or incomplete.");
             }
             string? engine = null;
-            // Frame generation's cockpit exports alone: optional (a distribution without the module flies without them).
+            // Frame generation's cockpit exports or Even lights alone: optional (a distribution without the module flies without them).
             if (profile.UsesEngineModule && (profile.EngineModuleRequired || Directory.Exists(Path.Combine(DistributionRoot, "components/dcsqvcull"))))
             {
                 // DCS engine optimizations (native/dcsqvcull), copied to Saved Games\DCS\Scripts.
@@ -1406,7 +1406,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
 
     /// <summary>The Engine page's facts for a draft, from the profile's own rule (GitHub #34): Runs, Engine Optimizations run
     /// in DCS (<see cref="VrProfile.EngineRuns"/>); NothingToRun, on with no part on; ModuleUsed, Launch DCS installs the
-    /// module (the planner's condition: frame generation's exports alone need the bundled component).</summary>
+    /// module (the planner's condition: frame generation's exports or Even lights alone need the bundled component).</summary>
     public static (bool Runs, bool NothingToRun, bool ModuleUsed) EngineFacts(VrProfile draft, string distributionRoot)
     {
         var launch = draft.ForLaunch();

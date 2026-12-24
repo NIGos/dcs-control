@@ -349,6 +349,20 @@ public sealed record VrProfile
     /// (<see cref="QuadEdgeMatch"/> above and the four below) with their own values; off writes what Quad Views did
     /// before them (no edge match, no glide, no fade-in, the history starts over at a saccade, no band match). Flown by the pilot 2026-11-24 with the defaults below, DLSS 5 Local tone 1.</summary>
     public bool QuadHideFocusEdge { get; init; } = true;
+    /// <summary>Quad Views, whichever provider: DCS draws city lights, stars and the sun's glare larger or brighter in the
+    /// periphery than in the focus area; the engine module makes them the same ([Views] LampLight and SunGlare, [Color]
+    /// StarSize). It knows the four views DCS draws, not the provider. On by default, so a profile saved without these keys
+    /// has them on. The three below are its parts.</summary>
+    [WrittenWhenChanged] public bool EvenLights { get; init; } = true;
+    /// <summary>[Views] LampLight: the periphery's city lights get the focus area's brightness.</summary>
+    [WrittenWhenChanged] public bool EvenLightsCity { get; init; } = true;
+    /// <summary>[Color] StarSize: a star is as large and as bright in both areas.</summary>
+    [WrittenWhenChanged] public bool EvenLightsStars { get; init; } = true;
+    /// <summary>[Views] SunGlare: the focus area's sun glare follows the periphery's, with no step at its edge.</summary>
+    [WrittenWhenChanged] public bool EvenLightsSun { get; init; } = true;
+    /// <summary>Even lights runs: a VR flight with Quad Views and one of its parts on. The engine module carries it, in its
+    /// Perception-only mode when Engine Optimizations are off (<see cref="UsesEngineModule"/>).</summary>
+    [JsonIgnore] public bool UsesEvenLights => EvenLights && !Desktop && QuadViews != QuadProvider.None && (EvenLightsCity || EvenLightsStars || EvenLightsSun);
     /// <summary>Eye-tracked bundled Quad Views: small focus moves outside saccades (the deadzone's steps, drift, slow
     /// pursuit) approach the gaze with this time constant instead of in one frame (dcsvr_gaze_glide_ms, Quad Views 0035;
     /// 0 = off). Saccades and moves over 2 degrees still jump (native/quadviews/dcsvr_gaze.h, GlideMaxDeg). Rig
@@ -982,10 +996,11 @@ public sealed record VrProfile
     /// depth, a Visual realism feature, Far depth's depth, DLSS improvements, the per-view DLSS presets, the CPU
     /// optimizations or frame generation's cockpit exports (mask, depth, DCS's motion vectors, Sharp HUD) alone, in its
     /// Perception-only mode ([General] PerceptionOnly=1: none of the engine
-    /// optimizations, no test suite or engine keys). 3D headphone audio is part of the module too.</summary>
-    public bool UsesEngineModule => EngineModuleRequired || (FrameGen != FrameGeneration.Off && !Desktop);
-    /// <summary>A feature that cannot run without the module wants it. Frame generation's exports alone do not: without
-    /// the component (a development distribution) frame generation runs without them, as before 0.7.</summary>
+    /// optimizations, no test suite or engine keys). 3D headphone audio and Even lights are part of the module too.</summary>
+    public bool UsesEngineModule => EngineModuleRequired || UsesEvenLights || (FrameGen != FrameGeneration.Off && !Desktop);
+    /// <summary>A feature the pilot turned on that cannot run without the module wants it. Frame generation's exports and
+    /// Even lights (on by default) alone do not: without the component (a development distribution) the flight goes
+    /// without them.</summary>
     [JsonIgnore] public bool EngineModuleRequired => EngineOptimizations || UsesDepthBoost || UsesVisualRealism || UsesFarDepth || UsesBinauralAudio ||
         UsesAnyDlssImprovement || UsesDlssViewPresets || UsesCpuOpt;
     /// <summary>The eye distance DCS renders with. Headset (default): the IPD the headset measured or was set to, the

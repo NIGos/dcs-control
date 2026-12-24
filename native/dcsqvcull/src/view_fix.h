@@ -256,7 +256,7 @@ void OnTop(void* pass, bool begin) {
 }
 inline bool Wanted() { return g_keys.load(std::memory_order_relaxed) != 0; }
 
-// Worker, every second, before eshd::Tick (which puts the boundary callback in). keys: what the ini asks for, 0 with the kill switch.
+// Worker, every second, before eshd::Tick (which puts the boundary callback in). keys: what the ini asks for (worker.inc TickViewFixes).
 void Tick(uint32_t keys) {
   static uint32_t said = 0;
   static bool lampsIn = false;

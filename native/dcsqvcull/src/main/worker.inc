@@ -60,6 +60,17 @@ void TickDcsDevice() {
         "found it)");
 }
 
+// [Views] LampLight and SunGlare (view_fix.h): what the picture looks like, not an optimization, so as [Color] in both modes and not under
+// the engine kill switch. FarGroundShade needs the engine's SSAO build: an engine part. Held while a benchmark runs. Before
+// TickEngineParts, whose early shaders tick puts the pass callback in; with PerceptionOnly that tick is here, all its own parts off.
+void TickViewFixes() {
+  static uint32_t cfg = 0;
+  const bool po = g_perceptionOnly.load();
+  if (!g_benchRunningFlag.load()) cfg = (g_cfg.lampLight ? vfix::kLamps : 0) | (g_cfg.farGroundShade ? vfix::kShade : 0) | (g_cfg.sunGlare ? vfix::kGlare : 0);
+  vfix::Tick(cfg & ~(po || g_engineOff.load() ? static_cast<uint32_t>(vfix::kShade) : 0u));
+  if (po && (eshd::g_installed.load() || vfix::Wanted())) eshd::Tick(0, 0, g_dir);
+}
+
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
@@ -159,11 +170,6 @@ void TickEngineParts() {
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
                   g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg, g_cfg.billboardVbSpreadTimePasses,
                   g_cfg.billboardFastReject != 0 && !g_engineOff.load());  // audit 2026-12-14 O2
-  {  // View fixes (view_fix.h): held while a benchmark runs, out with the kill switch, before the tick that puts their pass callback in
-    static uint32_t vfCfg = 0;
-    if (!g_benchRunningFlag.load()) vfCfg = (g_cfg.lampLight ? vfix::kLamps : 0) | (g_cfg.farGroundShade ? vfix::kShade : 0) | (g_cfg.sunGlare ? vfix::kGlare : 0);
-    vfix::Tick(g_engineOff.load() ? 0 : vfCfg);
-  }
   if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted() || vfix::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
@@ -662,6 +668,7 @@ DWORD WINAPI WorkerThread(void*) {
         TickDcsDevice();
       }
       // NGModel.dll may load after the payload: retry until the hook installs.
+      TickViewFixes();  // PerceptionOnly too
       if (!po) TickEngineParts();
       // R139 VRS probe ([Suite] VrsProbe, default 0): only its start gate here (steady frames); the probe itself is
       // a suite phase.

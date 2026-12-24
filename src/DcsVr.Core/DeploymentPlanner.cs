@@ -260,8 +260,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // DCS engine optimizations: a Lua hook in Saved Games loads the module; nothing in the DCS install changes. The
         // loader and the hook are locked while DCS runs, like every file Apply writes (it refuses while DCS is open).
         // Depth boost, a Visual realism feature, Far depth, 3D audio, DLSS improvements, the per-view DLSS presets or the CPU
-        // optimizations alone install it too, in its Perception-only mode. For frame
-        // generation's cockpit exports alone it is optional: without the component, frame generation runs without them.
+        // optimizations alone install it too, in its Perception-only mode. For frame generation's cockpit exports or Even
+        // lights alone it is optional: without the component, the flight goes without them.
         if (profile.UsesEngineModule && (profile.EngineModuleRequired || components.EngineDirectory is not null))
         {
             var engine = RequireDirectory(components.EngineDirectory, profile.EngineOptimizations ? "The DCS engine optimizations are unavailable." : profile.UsesDepthBoost ? "Depth boost's engine module is unavailable." : profile.UsesVisualRealism ? "Visual realism's engine module is unavailable." : profile.UsesBinauralAudio && !profile.UsesFarDepth ? "3D headphone audio's engine module is unavailable." : profile.UsesFarDepth ? "Far depth's engine module is unavailable." : profile.UsesAnyDlssImprovement || profile.UsesDlssViewPresets ? "The DLSS options' engine module is unavailable." : "The CPU optimizations' engine module is unavailable.");

@@ -965,7 +965,7 @@ int g_farCovInvalidLogs = 0;
 // [General] PerceptionOnly=1: the configuration that is applied. A fresh
 // Config (every suite, benchmark and diagnostics key off) with the engine
 // optimizations whose defaults are on switched off, the engine keys off, and
-// the [Perception] keys, the view classification thresholds and the log
+// the [Perception] keys, [Views] LampLight and SunGlare, the view classification thresholds and the log
 // cadence taken from the ini. A new engine feature whose Config default is
 // on must be added to the list below.
 Config PerceptionOnlyConfig(const Config& c) {
@@ -1043,6 +1043,8 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.symbologyAlpha = c.symbologyAlpha;
   p.symbologyPublishAlways = c.symbologyPublishAlways;
   p.symbologyHelmetOnly = c.symbologyHelmetOnly;  // #64
+  p.lampLight = c.lampLight;  // [Views], worker.inc TickViewFixes
+  p.sunGlare = c.sunGlare;
   p.cockpitTrueIpd = c.cockpitTrueIpd;
   p.cockpitTrueIpdLighting = c.cockpitTrueIpdLighting;
   p.cockpitTrueIpdForward = c.cockpitTrueIpdForward;

@@ -483,7 +483,13 @@ public static class ConfigurationWriters
         Mode={(p.UsesPrefetchFix ? p.BoostPrefetch.ToString().ToLowerInvariant() : "off")}
 
         [Color]{ColorModeLine(p)}
-        ModeKey={(p.UsesColorModeKey ? NeuralHotkeys.Environment(p.ColorModeKey, NeuralHotkeys.ColorModeDefault) : "0:0")}{(p.UsesVisualRealism || p.UsesSymbologyLayer ? "\nCheckBoundCache=1" : "")}{VisualSections(p)}
+        ModeKey={(p.UsesColorModeKey ? NeuralHotkeys.Environment(p.ColorModeKey, NeuralHotkeys.ColorModeDefault) : "0:0")}{(p.UsesVisualRealism || p.UsesSymbologyLayer ? "\nCheckBoundCache=1" : "")}
+        ; Even lights: stars, city lights and the sun's glare look the same in the Quad Views focus area and around it.
+        StarSize={(p.UsesEvenLights && p.EvenLightsStars ? 1 : 0)}{VisualSections(p)}
+
+        [Views]
+        LampLight={(p.UsesEvenLights && p.EvenLightsCity ? 1 : 0)}
+        SunGlare={(p.UsesEvenLights && p.EvenLightsSun ? 1 : 0)}
 
         [Perception]
         ; Depth boost's scene depth: DCS's depth buffer sampled around the gaze and published for the pupil shift layer

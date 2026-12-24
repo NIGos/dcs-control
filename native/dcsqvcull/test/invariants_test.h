@@ -167,7 +167,7 @@ const NotParts kNotParts[] = {
      "cockpitTrueIpdOverlays "
      "cockpitTrueIpdOverlayMvp cockpitTrueIpdLog cockpitTrueIpdPrevLog cockpitTrueIpdFrameDump cockpitTrueIpdMvpDump "
      "cockpitTrueIpdFrameDumpViews cockpitTrueIpdOverlayRestore cockpitTrueIpdOverlayPath cockpitTrueIpdTestShiftMm "
-     "cockpitTrueIpdToggleVk cockpitTrueIpdToggleMods nightTone nightFloor nightToe nightEv nightGate colorCheckBoundCache"},
+     "cockpitTrueIpdToggleVk cockpitTrueIpdToggleMods nightTone nightFloor nightToe nightEv nightGate colorCheckBoundCache lampLight sunGlare"},
     {"DLSS part (fixes for DCS's own DLSS: per-view presets, edge repair, light / effect / glass motion, auto exposure, "
      "idle-set release): not an engine optimization since 0.7.4, ticked in PerceptionOnly too and outside the kill "
      "switch, with its own kill input (worker.inc TickDlssParts, toggle_dlss.flag)",
@@ -586,6 +586,9 @@ void KillSwitch(const std::string& onIni) {
       if (p.gate == kGateApplied && p.requested && p.requested()) left += (left.empty() ? "" : ", ") + std::string(p.name);
     timercache::g_orig = timerOrig0;
     if (!left.empty()) printf("     pass %d: still requested under the kill switch: %s\n", pass, left.c_str());
+    Check((vfix::g_keys.load() & (vfix::kLamps | vfix::kShade | vfix::kGlare)) == (vfix::kLamps | vfix::kGlare),
+          "invariants: the kill switch leaves [Views] LampLight and SunGlare on, FarGroundShade goes");
+    vfix::g_keys = 0;
     Check(left.empty(), pass == 0 ? "invariants: every part on (app all-on ini + module-only keys), kill switch on: "
                                     "SetEngineOff(true) + TickEngineParts leave no engine part requested"
                                   : "invariants: the same with [Model] GBufferBatching=1 (its own pass: it excludes "
@@ -656,6 +659,19 @@ void KillSwitch(const std::string& onIni) {
                     callLine.find_first_not_of(' ') == std::string::npos;
     Check(ok, "invariants: the DLSS parts are ticked outside TickEngineParts, in both modes, before TickFixationDepth, with "
               "their own kill input (g_dlssOff), never g_engineOff or the collect-hook latch");
+  }
+  // [Views] LampLight and SunGlare: ticked in both modes, before the engine parts, with only the far ground's shade under the kill switch.
+  {
+    const size_t v = w.find("void TickViewFixes() {"), vEnd = v == std::string::npos ? v : w.find("\n}", v);
+    const std::string tick = vEnd == std::string::npos ? std::string() : w.substr(v, vEnd - v);
+    const size_t te = w.find("void TickEngineParts() {"), teEnd = te == std::string::npos ? te : w.find("\n}", te);
+    const std::string engineTick = teEnd == std::string::npos ? std::string("vfix::Tick") : w.substr(te, teEnd - te);
+    const size_t loop = w.find("DWORD WINAPI WorkerThread(void*) {");
+    const size_t call = loop == std::string::npos ? loop : w.find("TickViewFixes();", loop), parts = loop == std::string::npos ? loop : w.find("if (!po) TickEngineParts();", loop);
+    const std::string line = call == std::string::npos ? std::string("x") : w.substr(w.rfind('\n', call) + 1, call - w.rfind('\n', call) - 1);
+    Check(tick.find("po || g_engineOff.load() ? static_cast<uint32_t>(vfix::kShade) : 0u") != std::string::npos && tick.find("if (po && ") != std::string::npos &&
+              engineTick.find("vfix::Tick") == std::string::npos && call < parts && parts != std::string::npos && line.find_first_not_of(' ') == std::string::npos,
+          "invariants: the lamps and the sun's glare are ticked in both modes before TickEngineParts; the kill switch and PerceptionOnly take only the far ground's shade");
   }
   // Perception only (Engine Optimizations off): the applied config has no engine part at all.
   WriteIni(onIni);

@@ -631,6 +631,13 @@ void Run() {
           "perception only: every [DLSS] key kept (presets, edge repair, light / effect / glass motion, auto exposure, idle "
           "sets, Instrument)");
   }
+  {  // [Views]: the lamps and the sun's glare are kept, the far ground's shade (an engine part) is not
+    Config v;
+    v.lampLight = v.sunGlare = v.farGroundShade = true;
+    const Config k = PerceptionOnlyConfig(v), none = PerceptionOnlyConfig(Config{});
+    Check(k.lampLight && k.sunGlare && !k.farGroundShade && !none.lampLight && !none.sunGlare,
+          "perception only: [Views] LampLight and SunGlare kept, FarGroundShade off, none on by itself");
+  }
   StatusAndKeys();
   Collect();
   Perception();

@@ -83,6 +83,8 @@ public static class LiveSettings
         new("gVisionUseGaze", Kind.Visual, EngineFile, PupilFile), new("gazeDof", Kind.Visual, EngineFile, PupilFile),
         V("gazeDofStrength"), V("gazeDofMaxArcmin"), V("gazeDofSaccadeRelease"), V("gazeDofSettleMs"), V("gazeDofFadeInMs"), V("gazeDofToleranceD"),
         V("gazeDofFoveaGuardDeg"), V("gazeDofPupilMm"), V("ownAircraftTrueDepth"),
+        // Even lights ([Views] LampLight and SunGlare, [Color] StarSize): with a payload that reads them (EvenLightsInstalled).
+        V("evenLights"), V("evenLightsCity"), V("evenLightsStars"), V("evenLightsSun"),
         P("pupilShift"), P("pupilShiftEyeRadiusMm"), P("pupilShiftVirtualImageM"), P("pupilShiftToggleKey"), P("eyeDistanceMm"),
         new("depthBoost", Kind.Pupil, PupilFile, EngineFile), P("depthBoostMode"), P("depthBoostRealisticMax"), P("depthBoostMax"),
         P("depthBoostFarStartM"), P("depthBoostFarFullM"), P("depthBoostNearM"), P("depthBoostToggleKey"),
@@ -163,6 +165,26 @@ public static class LiveSettings
             if (DlssOutsideCache.TryGetValue(info.FullName, out var c) && c.Length == info.Length && c.Written == info.LastWriteTimeUtc) return c.Reads;
             var reads = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(DlssOutsideMarker) >= 0;
             DlssOutsideCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, reads);
+            return reads;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+    /// <summary>The Even lights settings, live only with a payload that reads them.</summary>
+    private static readonly HashSet<string> EvenLightsFields = new(StringComparer.Ordinal) { "evenLights", "evenLightsCity", "evenLightsStars", "evenLightsSun" };
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> EvenLightsCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly byte[] EvenLightsMarker = System.Text.Encoding.Unicode.GetBytes("LampLight");
+    /// <summary>The engine payload the applied profile installed reads the Even lights keys: [Views] LampLight is in its key
+    /// table (wide strings). An earlier one ignores them, so the settings wait for the next launch. Cached by size and time.</summary>
+    public static bool EvenLightsInstalled(TransactionJournal? journal)
+    {
+        if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("DcsQvCullPayload.dll", StringComparison.OrdinalIgnoreCase)) is not { } payload) return false;
+        try
+        {
+            var info = new FileInfo(payload.Path);
+            if (!info.Exists || info.Length > 256L * 1024 * 1024) return false;
+            if (EvenLightsCache.TryGetValue(info.FullName, out var c) && c.Length == info.Length && c.Written == info.LastWriteTimeUtc) return c.Reads;
+            var reads = File.ReadAllBytes(info.FullName).AsSpan().IndexOf(EvenLightsMarker) >= 0;
+            EvenLightsCache[info.FullName] = (info.Length, info.LastWriteTimeUtc, reads);
             return reads;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
@@ -390,7 +412,7 @@ public static class LiveSettings
             // The DLSS page: with Engine Optimizations as before, without them only with a payload that ticks the DLSS parts
             // in its Perception-only mode (0.7.4); in VR or on a monitor.
             Kind.Dlss => (launch.EngineOptimizations || DlssOutsideEngineInstalled(journal)) && (dlssFixes || !DlssFixFields.Contains(f.Name)),
-            Kind.Visual => !launch.Desktop,
+            Kind.Visual => !launch.Desktop && (!EvenLightsFields.Contains(f.Name) || EvenLightsInstalled(journal)),
             // With foveated frame generation, bidirectional flow also picks how the strip a fast eye move uncovers is
             // filled (foveated_uncovered_fill), which OFXR reads at start: the whole file waits.
             // The quality options only with an OFXR that reads them.
@@ -418,6 +440,7 @@ public static class LiveSettings
         "Model.AllocSlabs", "Model.PlainTriangleCounter", "Model.FrameHeapSlabs", "Model.BigModelPages", "Model.ShadowInstancing", "Model.ShadowBatching",
         "Model.ShadowPlanAsync", "Model.ShadowTextureSkip", "Model.ShadowRecorder", "Model.GBufferRecorder", "Model.SrvTailTrim",
         "Texture.StreamDedupe", "Effects.SkipSameConstantBuffer", "Prefetch.Mode",
+        "Color.StarSize", "Views.LampLight", "Views.SunGlare",  // Even lights
         "Color.Mode", "Color.PanelGamut", "Color.ModeKey", "ColorFix.*", "ColorEnhanced.*", "VrFx.*",
         "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.CockpitTrueIpdOwnshipOneRead", "Perception.AltitudeExport",
         "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "Dev.PayloadPath", "Dev.IniPath",

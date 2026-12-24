@@ -905,7 +905,7 @@ void LoadConfig(bool initial) {
         Log("config: %ls could not be read at the start: no engine optimization in this DCS session; the other settings "
             "as soon as it can be read", ini.c_str());
       if (po)
-        Log("config: perception only ([General] PerceptionOnly=1): fixation depth, far depth export, the DLSS parts and the cockpit "
+        Log("config: perception only ([General] PerceptionOnly=1): fixation depth, far depth export, the DLSS parts, the lamps and the sun's glare and the cockpit "
             "ipd options only; no engine optimization, recorder, benchmark, suite, governor action or engine key; "
             "status word 0");
     } else if (po != g_perceptionOnly.load() && !poChangeLogged) {

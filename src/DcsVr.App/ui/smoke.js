@@ -65,7 +65,7 @@ window.runWebSmoke = async function(userGuide) {
   // Smoothness buffer and stays in the profile file only, as does frameGenLeaderLeadFixed (off until a flight shows a gain), and frameGenHelmetSymbologyOff (#64's A/B).
   const PROFILE_FIELDS = [
     'quadViews','gaze','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','quadTurbo','quadViewsLayerDirectory','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset',
-    'quadHideFocusEdge','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpening','quadPeripheryContrast','quadSharpenTaper',
+    'quadHideFocusEdge','evenLights','evenLightsCity','evenLightsStars','evenLightsSun','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpening','quadPeripheryContrast','quadSharpenTaper',
     'neuralRendering','neuralRuntimePath','keepOtherDxgi','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle','quadNeuralEdgeFade','neuralBeforeUpscaling',
     'focusDlssPreset','peripheryDlssPreset','dlssImprovements','dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure','dlssEdgeRepairLight','foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
     'neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch','neuralDepth','neuralMotionScaleX','neuralMotionScaleY',
@@ -577,7 +577,7 @@ window.runWebSmoke = async function(userGuide) {
       { // Where each setting sits is said once, in catalog.js: main in sight, the rest under its group's Advanced.
         const wrong = ui.fields.filter(f => f.group && (f.level === 'main') === Boolean(f.element.closest('details.advanced'))).map(f => f.path), far = ui.fields.filter(f => f.group && f.level !== 'main' && f.element.closest('details.advanced')?.id !== 'more-'+f.group).map(f => f.path);
         check('Each group shows its main settings and keeps the others under its own Advanced'+([...wrong,...far].length ? ' ('+[...wrong,...far].join(', ')+')' : ''),!wrong.length && !far.length);
-        const sight = ['quadViews','gaze','foveaSource','quadHideFocusEdge','quadSharpening','quadPeripheryContrast','neuralRendering','neuralRuntimePath','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle','frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','fpsLimit','headsetRefreshHz','frameGenHudSymbology','smoothCursor','cpuBoost','boostDcsPriority','freeVram','freeVramApps','pauseTobiiDesktop','lowerMonitor','pupilShift','headsetPanel','dcs','options'].filter(k => $('setting-'+k).closest('details'));
+        const sight = ['quadViews','gaze','foveaSource','quadHideFocusEdge','evenLights','quadSharpening','quadPeripheryContrast','neuralRendering','neuralRuntimePath','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle','frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','fpsLimit','headsetRefreshHz','frameGenHudSymbology','smoothCursor','cpuBoost','boostDcsPriority','freeVram','freeVramApps','pauseTobiiDesktop','lowerMonitor','pupilShift','headsetPanel','dcs','options'].filter(k => $('setting-'+k).closest('details'));
         check('The settings pilots change most are in sight'+(sight.length ? ' ('+sight.join(', ')+')' : ''),!sight.length);
         const fg = ui.profile.frameGen, flow = ['nvidiaFlowScale','flowPreset'], hidden = () => flow.every(k => $('setting-'+k).hidden); edit('frameGen','Nvidia'); const nvidia = flow.every(k => !$('setting-'+k).hidden); edit('frameGen','FidelityFx'); const gone = hidden() && !$('setting-smoothCursor').hidden; edit('frameGen',fg);
         check('The optical flow settings are there with NVIDIA and gone with FidelityFX; Smooth mouse cursor stays',nvidia && gone); }
@@ -594,6 +594,14 @@ window.runWebSmoke = async function(userGuide) {
         const glide = why('quadGazeGlideMs',fixed), history = why('quadKeepHistoryOnSaccade',fixed);
         check('Smooth small moves and Steady periphery through eye jumps say why they are greyed out',glide?.[0] === 'Needs eye tracking.' && history?.[0] === 'Turn on Periphery stability first.' && history[1] === 'peripheryStability'
           && parts.every(k => why(k,hideOff)?.[0] === 'Turn on Hide the focus edge first.')); }
+      // Even lights: right below Hide the focus edge, on for a new profile, with any Quad Views provider; its three parts under Advanced.
+      { const provider = ui.profile.quadViews, even = ui.profile.evenLights, parts = ['evenLightsCity','evenLightsStars','evenLightsSun'], usable = k => !$('input-'+k).disabled;
+        const why = (k,q) => { const f = ui.fields.find(x => x.path === k); return f.condition(q) ? null : [].concat(typeof f.why === 'function' ? f.why(q) : f.why)[0]; };
+        edit('quadViews','PimaxNative'); edit('evenLights',true); const native = ['evenLights',...parts].every(usable); edit('evenLights',false); const off = usable('evenLights') && !parts.some(usable); edit('evenLights',true);
+        edit('quadViews','None'); const none = !['evenLights',...parts].some(usable); const p = ui.profile, noQuad = why('evenLights',p), noSwitch = why('evenLightsSun',Object.assign({},p,{quadViews:'PimaxNative',evenLights:false}));
+        edit('evenLights',even); edit('quadViews',provider);
+        check('Even lights sits right below Hide the focus edge, on, for every Quad Views provider; its parts are under Advanced and wait for it, and each says why',$('setting-quadHideFocusEdge').nextElementSibling === $('setting-evenLights') && even === true
+          && parts.every(k => $('setting-'+k).closest('details') === $('more-quad') && ui.profile[k] === true) && native && off && none && noQuad === 'Turn on Quad Views first.' && noSwitch === 'Turn on Even lights first.'); }
       // DLSS improvements: one switch on the DLSS card beside the presets, its five parts in its fold, greyed out while it
       // is off (saying why) and counted by it; each part runs on its own: Wing vapour trails alone, with Canopy frame and aircraft
       // trails off, stays usable and counted.
