@@ -4612,7 +4612,7 @@ void log_synthesizer_settings(
     xrfg::bridge_flight_logger().event(
         xrfg::BridgeFlightOperation::live_settings,
         5,
-        (static_cast<std::uint64_t>(settings.quality & 0xffU)) |
+        (static_cast<std::uint64_t>(settings.quality & 0xffffU)) | // 0282: 16 bits, were 8
             (static_cast<std::uint64_t>(why & 0xffU) << 16U) |
             (static_cast<std::uint64_t>(settings.shader_bits) << 32U),
         handle_value(state.handle),

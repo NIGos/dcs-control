@@ -683,9 +683,10 @@ int main(int argc, char** argv) {
         };
         const std::string unused_handle =
             std::to_string(reinterpret_cast<std::uint64_t>(g_application_unused_swapchain)); // 0123
+        // DCS Control (0282): both with cockpit_head_mesh, on where it is missing.
         const std::string flow = " op=live_settings result=1 dur_us=0 a=" +
-            std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24)) +
-            " b=" + std::to_string(1ULL | (50ULL << 8)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
+            std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24) | (256ULL << 32)) +
+            " b=" + std::to_string(1ULL | (50ULL << 8) | (256ULL << 32)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
         if (count(flow) != 1 || count(" op=live_settings result=1 ") != 1 ||
             count(" op=live_settings result=2 dur_us=0 a=0 b=0 c=2\r\n") != 1 ||
             count(" op=live_settings result=2 ") != 1 ||

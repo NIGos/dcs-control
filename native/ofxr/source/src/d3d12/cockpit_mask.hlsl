@@ -89,8 +89,10 @@ cbuffer CockpitMaskParameters : register(b0) {
     // PreviousFocus).
     // DCS Control (0035): bits 4 and 5, both frames' cockpit depth (t2 the
     // previous frame's, t3 the current one's; XRFG_COCKPIT_DEPTH only).
+    // DCS Control (0282): bit 6, head-fixed geometry looked for: HeadLimitBits
+    // (asfloat) the depth in metres under which cockpit geometry counts.
     uint Flags;
-    uint Padding0;
+    uint HeadLimitBits;
     uint Padding1;
     float4 TargetRect;
     // left, right, up, down tangents of the target view.
@@ -258,7 +260,61 @@ float solve_cell(float2 tangent, float3 offset, bool previous_frame) {
     return settled && moved <= tolerance ? 1.0 / depth : 0.0;
 }
 
+// DCS Control (0282): geometry that moves with the head (the AH-64D's monocle,
+// a helmet's visor frame). DCS draws it in the cockpit pass, so the mask calls
+// it cockpit and the compositions take it for still in tracking space; it is
+// not: it stays at the same tangent of the eye in every frame. It is known by
+// its depth: DCS's helmet models end about 8 cm in front of the eye, where no
+// part of a cockpit is. A cell with such depth in BOTH frames at the same raw
+// tangent (not the same place in the cockpit) is written z = w = -1024
+// (never a solution of solve_cell: 1 mm), or -2048 where every texel of the
+// 4 x 4 around it is such geometry (its inside: the depth texel holds the
+// nearest depth of its block, so a border texel is only partly covered). Both
+// are negative, so the 6DoF reprojection leaves the cells alone; only the
+// head-mesh pass (frame_synthesis.hlsl, HeadMeshPS) reads them. Without such
+// depth every texel is what it was.
+bool head_depth(float depth) {
+    return depth > 0.0 && depth < asfloat(HeadLimitBits);
+}
+
+// The four texels around `tangent`, `shift` texels on; 0 outside the view.
+float4 head_gather(Texture2D<float2> depth, float4 rect, float4 fov, float2 tangent, float2 shift) {
+    float2 span = float2(fov.y - fov.x, fov.z - fov.w);
+    float4 result = float4(0.0, 0.0, 0.0, 0.0);
+    if (span.x > 0.0 && span.y > 0.0 && rect.z >= 2.0 && rect.w >= 2.0) {
+        float2 position = float2(tangent.x - fov.x, fov.z - tangent.y) / span * rect.zw - 0.5;
+        if (all(position >= -1.0) && all(position <= rect.zw)) {
+            float width, height;
+            depth.GetDimensions(width, height);
+            float2 corner = clamp(rect.xy + floor(position) + 1.0 + shift, rect.xy + 1.0, rect.xy + rect.zw - 1.0);
+            result = depth.GatherRed(LinearClamp, corner / float2(width, height));
+        }
+    }
+    return result;
+}
+
+bool4 head_texels(float4 depth) {
+    return bool4(head_depth(depth.x), head_depth(depth.y), head_depth(depth.z), head_depth(depth.w));
+}
+
+// 0 none, 1 head-fixed geometry in this cell, 2 its inside.
+uint head_cell(float2 tangent) {
+    uint state = 0u;
+    if (any(head_texels(head_gather(CurrentDepth, CurrentRect, CurrentFov, tangent, float2(0.0, 0.0)))) &&
+        any(head_texels(head_gather(PreviousDepth, PreviousRect, PreviousFov, tangent, float2(0.0, 0.0))))) {
+        bool inside = true;
+        [unroll] for (uint corner = 0; corner < 4; ++corner) {
+            float2 shift = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
+            inside = inside && all(head_texels(head_gather(CurrentDepth, CurrentRect, CurrentFov, tangent, shift)));
+        }
+        state = inside ? 2u : 1u;
+    }
+    return state;
+}
+
 groupshared uint g_depth_cells;
+groupshared uint g_head_cells;  // DCS Control (0282): head-fixed cells
+groupshared uint g_head_beyond; // and cells between the limit and twice it
 groupshared uint g_fallback_cells;
 #endif
 
@@ -297,6 +353,8 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID, uint group_ind
     if (group_index == 0u) {
         g_depth_cells = 0u;
         g_fallback_cells = 0u;
+        g_head_cells = 0u;
+        g_head_beyond = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
     if (thread_id.x < OutputWidth && thread_id.y < OutputHeight) {
@@ -311,6 +369,20 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID, uint group_ind
             float t = DepthDelta.w;
             current_depth = solve_cell(tangent, (1.0 - t) * DepthDelta.xyz, false);
             previous_depth = solve_cell(tangent, -t * DepthDelta.xyz, true);
+            [branch] if ((Flags & 64u) != 0u) { // DCS Control (0282)
+                uint head = head_cell(tangent);
+                if (head != 0u) {
+                    current_depth = head == 2u ? -2048.0 : -1024.0;
+                    previous_depth = current_depth;
+                    InterlockedAdd(g_head_cells, 1u);
+                } else {
+                    float seen = abs(depth_around(CurrentDepth, CurrentRect, CurrentFov, tangent));
+                    float limit = asfloat(HeadLimitBits);
+                    if (seen >= limit && seen < 2.0 * limit) {
+                        InterlockedAdd(g_head_beyond, 1u);
+                    }
+                }
+            }
         }
         // The band as the R8 target holds it: the same composition as 0034.
         TargetMask[uint3(thread_id.xy, Slice)] = float4(
@@ -330,6 +402,12 @@ void CockpitMaskResampleCS(uint3 thread_id : SV_DispatchThreadID, uint group_ind
         }
         if (g_fallback_cells != 0u) {
             DepthCounters.InterlockedAdd(4u, g_fallback_cells);
+        }
+        if (g_head_cells != 0u) { // DCS Control (0282)
+            DepthCounters.InterlockedAdd(8u, g_head_cells);
+        }
+        if (g_head_beyond != 0u) {
+            DepthCounters.InterlockedAdd(12u, g_head_beyond);
         }
     }
 }

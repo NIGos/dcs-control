@@ -374,6 +374,13 @@ struct CockpitMaskPairCounters {
     std::atomic<std::uint64_t> depth_pairs{};
     std::atomic<std::uint64_t> depth_pixels{};
     std::atomic<std::uint64_t> depth_fallback_pixels{};
+    // DCS Control (0282): cockpit geometry that moves with the head
+    // (`[ofxr] cockpit_head_mesh`, cockpit_mask result=28), counted as above:
+    // its pixels; cockpit pixels between its depth limit and twice that (0
+    // there: the limit takes all of it); generated views the pass drew.
+    std::atomic<std::uint64_t> head_pixels{};
+    std::atomic<std::uint64_t> head_beyond_pixels{};
+    std::atomic<std::uint64_t> head_views{};
     // DCS Control (0036): DCS's motion vectors (cockpit_mask result=11 and
     // 12). Pairs that bound them for at least one eye; pairs whose current
     // frame had them but whose previous capture is not the frame they point

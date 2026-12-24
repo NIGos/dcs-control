@@ -428,8 +428,9 @@ struct ConfiguredNvidiaOptions {
 struct FgQualityKey {
     const wchar_t* name;
     std::uint32_t bit;
+    std::uint32_t missing{}; // DCS Control (0282): the value of a missing key
 };
-inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
+inline constexpr std::array<FgQualityKey, 9> kFgQualityKeys{{
     {L"dcs_motion_sky_occlusion", 1U},
     {L"nvidia_edge_choice", 2U},
     {L"dcs_motion_mask_band", 4U},
@@ -438,6 +439,7 @@ inline constexpr std::array<FgQualityKey, 8> kFgQualityKeys{{
     {L"sharp_composition", 32U}, // DCS Control (0141): with foveated_layers only
     {L"flow_input_fill", 64U}, // DCS Control (0260): NVIDIA's flow input
     {L"flow_input_srgb", 128U}, // DCS Control (0261): FidelityFX's flow input
+    {L"cockpit_head_mesh", 256U, 1U}, // DCS Control (0282): with cockpit_depth; on unless 0
 }};
 [[nodiscard]] std::uint32_t read_fg_quality(
     const std::filesystem::path& module_directory) noexcept;

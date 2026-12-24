@@ -176,7 +176,7 @@ std::uint64_t live_flow_code(const LiveFlow& flow) noexcept {
         (flow.scale >= 0 && flow.scale <= 2 ? percent[flow.scale] << 8 : 0ULL) |
         (flow.backward ? 1ULL << 16 : 0ULL) |
         (static_cast<std::uint64_t>(flow.occlusion_aware & 0xFFU) << 24) |
-        (static_cast<std::uint64_t>(flow.fg_quality & 0xFFU) << 32); // DCS Control (0104)
+        (static_cast<std::uint64_t>(flow.fg_quality & 0xFFFFU) << 32); // DCS Control (0104)
 }
 
 namespace {

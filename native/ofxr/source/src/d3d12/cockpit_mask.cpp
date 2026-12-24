@@ -2627,6 +2627,13 @@ struct CockpitMaskConsumer::Impl {
                             saturate24(pairs) |
                                 (saturate24(stats.depth_paired - stats_at_log.depth_paired) << 24U) |
                                 (static_cast<std::uint64_t>(stats.depth_last) << 48U));
+                        // DCS Control (0282): head-fixed geometry, where seen.
+                        const std::uint64_t head = pair_counters->head_pixels.exchange(0);
+                        const std::uint64_t beyond = pair_counters->head_beyond_pixels.exchange(0);
+                        const std::uint64_t head_views = pair_counters->head_views.exchange(0);
+                        if (head != 0 || beyond != 0 || head_views != 0) {
+                            log(28, head, beyond, head_views);
+                        }
                     }
                     // DCS Control (0036): and the motion vectors' share
                     // (result=11), and the frames and pairs without them by

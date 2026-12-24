@@ -434,6 +434,13 @@ inline constexpr std::uint32_t kFgQualityFlowInputFill = 64U;
 // (dark scenes keep their contrast in its 8-bit luma). The pack alone, as
 // above; nothing on a UNORM view, nothing on the NVIDIA backend.
 inline constexpr std::uint32_t kFgQualityFlowInputSrgb = 128U;
+// DCS Control (0282): `[ofxr] cockpit_head_mesh`, with cockpit_depth, either
+// backend: cockpit geometry that moves with the head (the AH-64D's monocle
+// rim) is taken from the current frame alone at the helmet symbology's place,
+// by a pass over the composed image; torn and doubled in a head turn without.
+// Not one of kFgQualityAll: no composition shader changes. On by default in
+// the ini (implicit_layer::kFgQualityKeys), off here.
+inline constexpr std::uint32_t kFgQualityHeadMesh = 256U;
 
 
 // Foveated layers: the Waits a command queue already has queued, by fence.
@@ -1084,6 +1091,10 @@ public:
     // is in the world is used alone. The submission's queue waits on the GPU
     // for the frame's copy; nothing waits on the CPU. Consumed by the next
     // submission. Without one the composition is as before.
+    // The caller keeps every frame alive until its readers complete
+    // (D3D12CockpitMaskFrame::readers_complete), as the consumer's ring does:
+    // the older frame of a pair is let go here as the pair is submitted, with
+    // the GPU still reading it (0282).
     // DCS Control (0035): with [ofxr] cockpit_depth, a pair whose two frames
     // carry the cockpit depth of an eye (D3D12CockpitMaskFrame::depth, the
     // cameras in one XrSpace) composes that eye's masked pixels inside cockpit

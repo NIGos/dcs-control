@@ -483,7 +483,7 @@ std::uint32_t read_fg_quality(const std::filesystem::path& module_directory) noe
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
         std::uint32_t bits = 0;
         for (const auto& key : kFgQualityKeys) {
-            if (GetPrivateProfileIntW(L"ofxr", key.name, 0, ini_path.c_str()) != 0) bits |= key.bit;
+            if (GetPrivateProfileIntW(L"ofxr", key.name, static_cast<INT>(key.missing), ini_path.c_str()) != 0) bits |= key.bit;
         }
         return bits;
     } catch (...) {
@@ -912,7 +912,7 @@ OfxrSectionValues parse_ofxr_section(std::wstring_view section) {
     const UINT occlusion = profile_int(find(L"nvidia_occlusion_aware"), 0);
     values.occlusion_aware = occlusion <= 1U ? occlusion : 0U; // as read_nvidia_occlusion_aware
     for (const auto& key : kFgQualityKeys) { // DCS Control (0104), as read_fg_quality
-        if (profile_int(find(key.name), 0) != 0) values.fg_quality |= key.bit;
+        if (profile_int(find(key.name), key.missing) != 0) values.fg_quality |= key.bit;
     }
     values.triple_frame_gen = profile_int(find(L"triple_frame_gen"), 0) != 0; // DCS Control (0140)
     values.adaptive_frame_gen = profile_int(find(L"adaptive_frame_gen"), 0) != 0;

@@ -62,6 +62,7 @@
 // DCS Control (0035): the cockpit depth's resample and the compositions with
 // the depth compiled in (XRFG_COCKPIT_DEPTH=1).
 #include "cockpit_mask_resample_depth_shader.hpp"
+#include "head_mesh_pixel_shader.hpp" // DCS Control (0282)
 #include "synthesize_midpoint_pixel_shader_masked_depth.hpp"
 #include "nvidia_synthesize_midpoint_pixel_shader_masked_depth.hpp"
 #include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
@@ -615,7 +616,9 @@ struct CockpitMaskParameters {
     UINT focus_band_bits{};
     UINT slice{};
     UINT flags{};
-    UINT padding0{};
+    // DCS Control (0282): kHeadMeshLimitMetres, as the bits of a float (flags
+    // bit 6).
+    UINT head_limit_bits{};
     UINT padding1{};
     std::array<float, 4> target_rect{};
     std::array<float, 4> target_tangents{};
@@ -649,6 +652,16 @@ constexpr DXGI_FORMAT kCockpitMaskTargetFormat = DXGI_FORMAT_R8G8_UNORM;
 // depth's format; the resample's counters (cumulative cells: masked with both
 // frames' depth, masked without), copied per work slot to a readback region.
 constexpr UINT kCockpitMaskDepthFlags = 48U;
+// DCS Control (0282): cockpit_mask.hlsl's Flags bit 6: cockpit geometry nearer
+// than this in both frames at one tangent of the eye moves with the head (the
+// AH-64D's monocle). The AH-64D's helmet model reaches 156 mm ahead of its
+// origin, and DCS puts that 81 mm behind the eyes: nothing of it is further
+// than about 75 mm; no part of a cockpit is that near an eye.
+constexpr UINT kCockpitMaskHeadMeshFlag = 64U;
+constexpr float kHeadMeshLimitMetres = 0.12F;
+// Pairs the head-mesh pass stays on after the resample last counted such
+// geometry (read back a pair or two later): without any, no pass is drawn.
+constexpr UINT kHeadMeshHoldPairs = 240U;
 constexpr DXGI_FORMAT kCockpitDepthTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr DXGI_FORMAT kCockpitDepthSourceFormat = DXGI_FORMAT_R16G16_FLOAT;
 constexpr UINT kCockpitDepthCounterBytes = 16;
@@ -755,7 +768,9 @@ constexpr UINT kSharpCompositionBit = 1U << 23U;
 constexpr UINT kPackFillUncoveredBit = 1U;
 constexpr UINT kPackEncodeSrgbBit = 2U; // DCS Control (0261)
 // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
-static_assert(implicit_layer::kFgQualityKeys.size() == 8U &&
+static_assert(implicit_layer::kFgQualityKeys.size() == 9U &&
+    implicit_layer::kFgQualityKeys[8].bit == kFgQualityHeadMesh && // DCS Control (0282)
+    (kFgQualityHeadMesh & kFgQualityAll) == 0U &&
     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
     implicit_layer::kFgQualityKeys[1].bit == kFgQualityEdgeChoice &&
     implicit_layer::kFgQualityKeys[2].bit == kFgQualityMaskBand &&
@@ -2234,7 +2249,12 @@ struct D3D12FrameSynthesizer::Impl {
     std::array<std::array<float, 4>, kMaxReprojectionViews> pair_depth_constants{};
     std::uint64_t cockpit_depth_next_order{1};
     std::uint64_t cockpit_depth_harvested_order{};
-    std::array<std::uint32_t, 2> cockpit_depth_harvested{};
+    std::array<std::uint32_t, 4> cockpit_depth_harvested{}; // DCS Control (0282): 4, were 2
+    // DCS Control (0282): the head-mesh pass, whether this pair looked for
+    // head-fixed geometry, and the pairs it is still drawn for.
+    ComPtr<ID3D12PipelineState> head_mesh_pipeline;
+    bool pair_head_mesh{};
+    UINT head_mesh_pairs_left{};
     [[nodiscard]] ID3D12PipelineState* depth_pipeline(ID3D12PipelineState* pipeline) const noexcept {
         const std::array<std::pair<ID3D12PipelineState*, ID3D12PipelineState*>, 5> pairs{{
             {graphics_pipeline.Get(), graphics_pipeline_depth.Get()},
@@ -3418,6 +3438,18 @@ struct D3D12FrameSynthesizer::Impl {
             graphics_pipeline_depth);
         if (FAILED(result)) {
             return result;
+        }
+        // DCS Control (0282): the head-mesh pass (where it cannot be made, the
+        // compositions stay as they are).
+        head_mesh_pipeline.Reset();
+        if (nvidia_options.cockpit_mask && nvidia_options.cockpit_depth) {
+            const D3D12_SHADER_BYTECODE plain = graphics_description.PS;
+            graphics_description.PS = {g_xrfg_head_mesh_pixel_shader, sizeof(g_xrfg_head_mesh_pixel_shader)};
+            if (FAILED(device->CreateGraphicsPipelineState(
+                    &graphics_description, IID_PPV_ARGS(head_mesh_pipeline.GetAddressOf())))) {
+                head_mesh_pipeline.Reset();
+            }
+            graphics_description.PS = plain;
         }
 
         graphics_description.PS = {
@@ -5683,6 +5715,13 @@ struct D3D12FrameSynthesizer::Impl {
         pair_mask_previous_bound = false;
         pair_depth_bound = false; // DCS Control (0035)
         pair_depth_constants = {};
+        // DCS Control (0282): read per pair, so the key is live.
+        pair_head_mesh = false;
+        const bool head_mesh =
+            (nvidia_options.fg_quality & kFgQualityHeadMesh) != 0U && head_mesh_pipeline != nullptr;
+        if (!head_mesh) {
+            head_mesh_pairs_left = 0U;
+        }
         D3D12CockpitMaskFrame* const current = pair_mask_current.get();
         D3D12CockpitMaskFrame* const previous_frame = pair_mask_previous.get();
         // DCS Control (0031): only where the masked composition exists
@@ -5823,6 +5862,10 @@ struct D3D12FrameSynthesizer::Impl {
                                        : current->depth_views[current_eye],
                     delta)) {
                 parameters.flags |= kCockpitMaskDepthFlags;
+                if (head_mesh) { // DCS Control (0282)
+                    parameters.flags |= kCockpitMaskHeadMeshFlag;
+                    std::memcpy(&parameters.head_limit_bits, &kHeadMeshLimitMetres, sizeof(float));
+                }
                 pair_depth_constants[index] = {delta.x, delta.y, delta.z, 1.0F};
                 // The instant: the outputs' middle (3X: between its two;
                 // the solution moves little with it, and each output's own
@@ -5924,6 +5967,7 @@ struct D3D12FrameSynthesizer::Impl {
         pair_mask_bound = true;
         pair_mask_previous_bound = previous_used;
         pair_depth_bound = any_depth; // DCS Control (0035)
+        pair_head_mesh = any_depth && head_mesh; // DCS Control (0282)
         return kSynthesisCockpitMaskFlag |
             (cockpit_mask_cell_code << kSynthesisCockpitMaskCellShift);
     }
@@ -5939,10 +5983,10 @@ struct D3D12FrameSynthesizer::Impl {
         }
         const UINT slot_index = static_cast<UINT>(&slot - work_slots.data());
         const SIZE_T begin = static_cast<SIZE_T>(slot_index) * kCockpitDepthReadbackStride;
-        const D3D12_RANGE read_range{begin, begin + 2U * sizeof(std::uint32_t)};
+        const D3D12_RANGE read_range{begin, begin + 4U * sizeof(std::uint32_t)};
         void* mapped = nullptr;
         if (SUCCEEDED(cockpit_depth_readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
-            std::array<std::uint32_t, 2> values{};
+            std::array<std::uint32_t, 4> values{};
             std::memcpy(values.data(), static_cast<const std::byte*>(mapped) + begin, sizeof(values));
             const D3D12_RANGE no_write{0, 0};
             cockpit_depth_readback->Unmap(0, &no_write);
@@ -5951,14 +5995,23 @@ struct D3D12FrameSynthesizer::Impl {
                 const std::uint32_t fallbacks = values[1] - cockpit_depth_harvested[1];
                 // A region this slot's work never wrote reads as older
                 // counts: nothing to add then.
-                if (pixels < 0x80000000U && fallbacks < 0x80000000U) {
+                const std::uint32_t head = values[2] - cockpit_depth_harvested[2]; // DCS Control (0282)
+                const std::uint32_t beyond = values[3] - cockpit_depth_harvested[3];
+                if (pixels < 0x80000000U && fallbacks < 0x80000000U && head < 0x80000000U && beyond < 0x80000000U) {
                     cockpit_depth_harvested = values;
+                    if (head != 0U) {
+                        head_mesh_pairs_left = kHeadMeshHoldPairs;
+                    }
                     cockpit_depth_harvested_order = slot.depth_order;
                     if (slot.depth_sink) {
                         slot.depth_sink->depth_pixels.fetch_add(
                             pixels * slot.depth_cell_area, std::memory_order_relaxed);
                         slot.depth_sink->depth_fallback_pixels.fetch_add(
                             fallbacks * slot.depth_cell_area, std::memory_order_relaxed);
+                        slot.depth_sink->head_pixels.fetch_add( // DCS Control (0282)
+                            head * slot.depth_cell_area, std::memory_order_relaxed);
+                        slot.depth_sink->head_beyond_pixels.fetch_add(
+                            beyond * slot.depth_cell_area, std::memory_order_relaxed);
                     }
                 }
             }
@@ -7701,6 +7754,85 @@ struct D3D12FrameSynthesizer::Impl {
     // DCS Control (0230): or, with the output's display pose
     // (pair_hud_display), where the runtime's reprojection to that pose puts
     // it back where it was in its own frame (HudRotation::helmet_rotate).
+    // DCS Control (0282): the turn the helmet symbology of `output` is looked up
+    // through for `eye` (0230/0242/0274), nothing without the output's display
+    // pose: the symbology's own, shared with the head-mesh pass, so the
+    // monocle stands around its symbols.
+    [[nodiscard]] std::optional<helmet_head_lock::Quat> helmet_lookup(
+        UINT output, UINT eye, const Quaternion& target) const noexcept {
+        if (output >= pair_hud_display.valid.size() || !pair_hud_display.valid[output] || eye >= 2U) {
+            return std::nullopt;
+        }
+        const Quaternion& display = pair_hud_display.eyes[output][eye];
+        const Quaternion& real = pair_hud_display.real[eye];
+        const helmet_head_lock::Quat r{real.x, real.y, real.z, real.w};
+        return helmet_head_lock::lookup({display.x, display.y, display.z, display.w},
+            {target.x, target.y, target.z, target.w}, pair_hud_display.relative ? &r : nullptr);
+    }
+
+    // DCS Control (0282): the head-mesh pass (frame_synthesis.hlsl, HeadMeshPS)
+    // over every synthetic, after its composition and before the symbology
+    // goes back in: geometry that moves with the head from the current frame
+    // alone, where the symbology stands. `parameters`: the composition's;
+    // `slice_blocks`: its descriptor block per slice (the NVIDIA path), else
+    // the first. Nothing is recorded without such geometry in the last pairs.
+    void record_head_mesh(ID3D12GraphicsCommandList* list, WorkSlot& slot, SynthesisParameters parameters,
+        std::span<const D3D12ReprojectionView> target_views, std::uint32_t synthetic_destination_index,
+        bool slice_blocks) noexcept {
+        if (!pair_head_mesh || !pair_depth_bound || head_mesh_pairs_left == 0U || head_mesh_pipeline == nullptr) {
+            return;
+        }
+        --head_mesh_pairs_left;
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtv_start = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        const D3D12_GPU_DESCRIPTOR_HANDLE gpu_start = slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart();
+        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetGraphicsRootSignature(root_signature.Get());
+        list->SetPipelineState(head_mesh_pipeline.Get());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        parameters.use_game_motion = srgb_view_format(view_format) ? kQualityLinearInputBit : 0U;
+        for (UINT output = 0; output < synthetic_output_count(); ++output) {
+            if (output_is_current(output)) {
+                continue;
+            }
+            // The whole view (no visibility mask: bit 1 off).
+            parameters.synthesis_flags = ((parameters.synthesis_flags & kSynthesisKeptBits) & ~2U) |
+                packed_synthesis_fraction(synthetic_output_fraction(output));
+            const UINT first_rtv = synthetic_output_first_rtv(output, synthetic_destination_index);
+            for (UINT index = 0; index < static_cast<UINT>(target_views.size()); ++index) {
+                const UINT slice = resolved_array_slice(
+                    target_views[index], index, target_views.size(), image_description.DepthOrArraySize);
+                if (index >= kMaxReprojectionViews || pair_depth_constants[index][3] <= 0.5F) {
+                    continue;
+                }
+                parameters.slice = slice;
+                parameters.view_index = index;
+                helmet_head_lock::Quat turn{};
+                if (const auto q = helmet_lookup(
+                        output, cockpit_mask_eye(target_views[index], index), target_views[index].pose.orientation)) {
+                    turn = *q;
+                }
+                parameters.game_motion_scale = {turn.x, turn.y};
+                parameters.game_motion_jitter_delta = {turn.z, turn.w};
+                const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
+                    gpu_start, slice_blocks ? slice * kDescriptorBlockSize : 0U, descriptor_increment);
+                list->SetGraphicsRootDescriptorTable(0, block);
+                list->SetGraphicsRootDescriptorTable(
+                    1, offset_gpu_handle(block, kSrvDescriptorCount, descriptor_increment));
+                list->SetGraphicsRoot32BitConstants(2, kSynthesisConstantCount, &parameters, 0);
+                const D3D12_CPU_DESCRIPTOR_HANDLE rtv =
+                    offset_cpu_handle(rtv_start, first_rtv + slice, rtv_increment);
+                list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+                set_viewport_and_scissor(list, target_views[index].image_rect,
+                    static_cast<UINT>(image_description.Width), image_description.Height);
+                list->DrawInstanced(3, 1, 0, 0);
+                if (pair_mask_current != nullptr && pair_mask_current->counters) {
+                    pair_mask_current->counters->head_views.fetch_add(1U, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
     void record_hud_readd(ID3D12GraphicsCommandList* list, WorkSlot& slot, const RollingSource& previous_source,
         const RollingSource& current_source, std::span<const D3D12ReprojectionView> target_views,
         std::uint32_t synthetic_destination_index) noexcept {
@@ -7787,13 +7919,7 @@ struct D3D12FrameSynthesizer::Impl {
                 double helmet_angle = 0.0;
                 if (!output_is_current(output) && output < pair_hud_display.valid.size() &&
                     pair_hud_display.valid[output] && eye < 2U) {
-                    const Quaternion& display = pair_hud_display.eyes[output][eye];
-                    const Quaternion& target = target_views[index].pose.orientation;
-                    const Quaternion& real = pair_hud_display.real[eye];
-                    const helmet_head_lock::Quat r{real.x, real.y, real.z, real.w};
-                    if (const auto q = helmet_head_lock::lookup(
-                            {display.x, display.y, display.z, display.w}, {target.x, target.y, target.z, target.w},
-                            pair_hud_display.relative ? &r : nullptr)) {
+                    if (const auto q = helmet_lookup(output, eye, target_views[index].pose.orientation)) { // 0282: shared
                         rotation.helmet_rotate = true;
                         rotation.helmet_to_source = {q->x, q->y, q->z, q->w};
                         rotation.helmet_by_tangents = false;
@@ -10818,6 +10944,8 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
         }
+        // DCS Control (0282): the monocle and its like, before its symbology.
+        record_head_mesh(synthesis, slot, parameters, target_views, synthetic_destination_index, true);
         // DCS Control (0049): the nearest frame's HUD symbology back into
         // every synthetic, after its composition.
         record_hud_readd(synthesis, slot, previous_source, current_source, target_views,
@@ -11236,6 +11364,8 @@ struct D3D12FrameSynthesizer::Impl {
                     static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
             }
         }
+        // DCS Control (0282): the monocle and its like, before its symbology.
+        record_head_mesh(slot.command_list.Get(), slot, parameters, target_views, synthetic_destination_index, false);
         // DCS Control (0049): the nearest frame's HUD symbology back.
         record_hud_readd(slot.command_list.Get(), slot, previous_source, current_source, target_views,
             synthetic_destination_index);

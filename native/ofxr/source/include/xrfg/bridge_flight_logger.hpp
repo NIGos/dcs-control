@@ -814,6 +814,12 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     their vectors, b= those back to the flow; c= pairs held (0-15),
     //     pairs judged (16-31), the share back to the flow in permille
     //     (32-47).
+    //   result=28 (DCS Control 0282), with result=8 while `[ofxr]
+    //     cockpit_head_mesh` finds something: cockpit geometry that moves with
+    //     the head (the AH-64D's monocle rim). a= its pixels, b= cockpit pixels
+    //     between its depth limit (0.12 m) and twice that, both counted per
+    //     cell on the GPU over those 10 s; c= generated views the head-mesh
+    //     pass drew.
     cockpit_mask,
     // DCS Control (0034): the second synthetic slot of a session that made
     // its ring with one (adaptive 2X/3X at the shallow depth: 3X's second

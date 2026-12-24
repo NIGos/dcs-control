@@ -2734,30 +2734,38 @@ void test_live_ini_section() {
     // DCS Control (0104): the quality keys, one bit each, as read_fg_quality reads them.
     write("[ofxr]\ndcs_motion_sky_occlusion=1\nnvidia_edge_choice=0\ndcs_motion_mask_band=1\nnot_a_known_key_test_only=1\n");
     section = same_as_readers("live ini: as the readers (quality keys)");
-    require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand) &&
+    // (0282: cockpit_head_mesh is on where the key is missing.)
+    require(section.fg_quality == (xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityMaskBand | xrfg::kFgQualityHeadMesh) &&
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality,
         "live ini: the quality keys' bits");
     // DCS Control (0141): sharp_composition, a bit of the same set outside kFgQualityAll.
     write("[ofxr]\nsharp_composition=1\ndcs_motion_cover=1\n");
     section = same_as_readers("live ini: as the readers (sharp_composition)");
-    require(section.fg_quality == (xrfg::kFgQualitySharpComposition | xrfg::kFgQualityCover) &&
+    require(section.fg_quality ==
+                (xrfg::kFgQualitySharpComposition | xrfg::kFgQualityCover | xrfg::kFgQualityHeadMesh) &&
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
             (xrfg::kFgQualitySharpComposition & xrfg::kFgQualityAll) == 0U,
         "live ini: sharp_composition's bit");
     // DCS Control (0260): flow_input_fill, likewise.
     write("[ofxr]\nflow_input_fill=1\n");
     section = same_as_readers("live ini: as the readers (flow_input_fill)");
-    require(section.fg_quality == xrfg::kFgQualityFlowInputFill &&
+    require(section.fg_quality == (xrfg::kFgQualityFlowInputFill | xrfg::kFgQualityHeadMesh) &&
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
             (xrfg::kFgQualityFlowInputFill & xrfg::kFgQualityAll) == 0U,
         "live ini: flow_input_fill's bit");
     // DCS Control (0261): flow_input_srgb, likewise.
     write("[ofxr]\nflow_input_srgb=1\nflow_input_fill=0\n");
     section = same_as_readers("live ini: as the readers (flow_input_srgb)");
-    require(section.fg_quality == xrfg::kFgQualityFlowInputSrgb &&
+    require(section.fg_quality == (xrfg::kFgQualityFlowInputSrgb | xrfg::kFgQualityHeadMesh) &&
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
             (xrfg::kFgQualityFlowInputSrgb & xrfg::kFgQualityAll) == 0U,
         "live ini: flow_input_srgb's bit");
+    // DCS Control (0282): cockpit_head_mesh, off only by 0.
+    write("[ofxr]\ncockpit_head_mesh=0\n");
+    section = same_as_readers("live ini: as the readers (cockpit_head_mesh)");
+    require(section.fg_quality == 0U && xrfg::implicit_layer::read_fg_quality(directory) == 0U &&
+            (xrfg::kFgQualityHeadMesh & xrfg::kFgQualityAll) == 0U,
+        "live ini: cockpit_head_mesh=0");
     // DCS Control (0140): the 2X/3X keys the session polls, as their readers; a
     // file that cannot be read, an empty one or one without [ofxr] gives
     // found=false, which the poll skips instead of taking 2X, adaptive off.
@@ -3055,6 +3063,7 @@ void test_pupil_fov_relabel(Gpu& gpu) {
 }
 
 #include "hud_symbology_tests.inc" // DCS Control (0049)
+#include "head_mesh_tests.inc" // DCS Control (0282)
 
 }  // namespace
 
@@ -3070,12 +3079,22 @@ int main() {
                 return run_hud_helmet_bench();
             }
         }
+        // DCS Control (0282): the head-mesh tests alone: 1 on the NVIDIA card, 0 on WARP.
+        if (char one[8]{}; getenv_s(&bench_length, one, "XRFG_TEST_HEAD_MESH_NVIDIA") == 0 && bench_length != 0) {
+            if (one[0] == '1') {
+                return run_head_mesh_nvidia();
+            }
+            Gpu alone;
+            test_head_mesh(alone);
+            return 0;
+        }
         test_ini();
         test_live_ini_section(); // DCS Control (0066)
         test_parallax_and_focus_math(); // DCS Control (0034)
         test_rects_and_motion_backoff(); // DCS Control (0040)
         test_foveated_cursor_positions(); // foveated layers, round 4
         Gpu gpu;
+        test_head_mesh(gpu); // DCS Control (0282)
         test_missing_block_retries_once_a_second(gpu);
         test_open_failure_backs_off(gpu); // DCS Control (0097)
         test_pairing_gpu_wait_release_and_heartbeat(gpu);

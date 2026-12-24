@@ -275,13 +275,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     # byte for byte as before 0035. Their own command, so the build compiles
     # them beside the others.
     set(XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cockpit_mask_resample_depth_shader.hpp")
-    set(XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}")
+    # DCS Control (0282): and the head-mesh pass over a composed view.
+    set(XRFG_HEAD_MESH_HEADER "${XRFG_GENERATED_SHADER_DIR}/head_mesh_pixel_shader.hpp")
+    set(XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}" "${XRFG_HEAD_MESH_HEADER}")
     set(XRFG_COCKPIT_DEPTH_COMMANDS
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CockpitMaskResampleCS
             /D XRFG_COCKPIT_DEPTH=1
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}" /Vn g_xrfg_cockpit_mask_resample_depth_shader
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl")
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E HeadMeshPS
+            /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_HEAD_MESH_HEADER}" /Vn g_xrfg_head_mesh_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
     foreach(XRFG_INDEX RANGE 0 ${XRFG_COCKPIT_MASK_VARIANT_LAST} 2)
         math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
         list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
