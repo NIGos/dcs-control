@@ -1,3 +1,10 @@
+# Unreleased
+
+## Fixed
+
+- With Pimax Play in Fine (Detail) mode, the bundled Quad Views now uses the focus size set there. Before, a small focus
+  area became a very large one (GitHub #85). Your profile is updated at the next launch.
+
 # 0.8.1 preview
 
 A small holiday update. Flying is the same as in 0.8.0.
