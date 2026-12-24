@@ -8106,6 +8106,11 @@ Test("Profiles saved up to 0.8.1 keep the focus Pimax Play's Quick mode gave the
         Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows, "half written: waits");
         File.WriteAllText(PimaxFovea.SettingsPath, whole); File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows with { QuadSharpening = .4 }));
         Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && new DraftStore(state).Load()!.Profile == kept && Preset(state, "Follows") == kept with { QuadSharpening = .4 }, "whole again: kept, the edit too");
+        // Whole again within half a second: kept at the first start, before anything can be launched.
+        state = State("moment"); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
+        var written = Task.Run(async () => { await Task.Delay(150); File.WriteAllText(PimaxFovea.SettingsPath, whole); });
+        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == kept, "whole a moment later: kept at once");
+        written.Wait();
         // A key only the new version writes: an import from it, whatever its date (a PC clock that is behind).
         var newer = JsonData.Serialize(follows with { EvenLightsStars = false });
         Require(ProfileMigrations.ForImport(newer, before) == newer && ProfileMigrations.ForImport(JsonData.Serialize(follows with { QuadHeadPitchGain = .3 }), before).Contains("\"PimaxPlay\""), "written by the new version");

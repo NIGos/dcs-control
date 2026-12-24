@@ -136,8 +136,16 @@ public static class ProfileMigrations
     {
         if (Read(profile) is not { } read || !PimaxFovea.UsesPimaxPlay(read)) return null;
         if (!File.Exists(PimaxFovea.SettingsPath)) return flown ? throw new IOException("Pimax Play's settings were not found") : null;
-        try { using (JsonDocument.Parse(SharedFile.ReadText(PimaxFovea.SettingsPath))) { } }
-        catch (JsonException e) { throw new IOException("Pimax Play's settings are not complete", e); }
+        // Pimax Play writes the file in moments: half a second more, so that a launch in this session has the size too.
+        for (var attempt = 1; ; attempt++)
+        {
+            try { using (JsonDocument.Parse(SharedFile.ReadText(PimaxFovea.SettingsPath))) { } break; }
+            catch (Exception e) when (e is JsonException or IOException)
+            {
+                if (attempt == 6) throw e as IOException ?? new IOException("Pimax Play's settings are not complete", e);
+                Thread.Sleep(100);
+            }
+        }
         if (PimaxFovea.KeepShown(read) is not { } kept) return null;
         return new(StringComparer.OrdinalIgnoreCase)
         {
