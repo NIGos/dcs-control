@@ -26,7 +26,7 @@ City lights, stars and sun glare that look the same across Quad Views, and clean
 
 - With Pimax Play in Fine (Detail) mode, a small focus area became a very large one (GitHub #85). Your profile is updated at
   the next launch. If the correct size is larger than the one you flew, you keep yours, now under **Set here**.
-- Leave out empty terrain items cost frame time in fast flight and long turns. It now pauses there.
+- Leave out empty terrain items cost frame time in flight. It now works only while you stand, taxi or hover.
 - Switching between Quick and Fine in Pimax Play could give a very large focus area.
 - Pimax native Quad Views: the app now also notices when Quad View was turned off from a game's page in Pimax.
 - Checks warns when Pimax's half refresh rate lock is on.

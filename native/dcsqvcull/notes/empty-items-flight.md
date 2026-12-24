@@ -657,3 +657,6 @@ the worker writes) is not told apart. The split weighs frames with and without s
 
 **Now** (`eiway::Cruise`): over the ground at `kFastMps` or more for 3 s the lever rests exactly as in a lasting turn (18: every hook out); back below 0.8 of it for 5 s. The speed is the camera's; a jump to another view changes nothing.
 The line is `quiet: fast flight (N m/s), no gain there: ...`, then `off: at rest in fast flight`, and `back after N s: straight again, or slower`.
+
+[M] Round `20261224-2219`, the same line and reader, rules written before: 20 m/s +0.02 ms [-0.16, +0.20], 60 m/s -0.22 [-0.41, -0.02], at work 99 and 100 % of the time, 2,200 items a frame left out. So `kFastMps` is 10: what is left is
+an aircraft that stands, taxis slowly or hovers. The rest in a turn (18) then acts below that speed only, which is never a turn by its rule; it stays as the way out that both use.

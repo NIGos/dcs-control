@@ -74,8 +74,8 @@ inline double Across(const std::vector<Pos>& pos) {
   if (!known) return -1;
   return w > 0 && 2 * speed / w > kTurnWide ? speed * w : 0;
 }
-// Flight at speed: there the lever costs more than it saves (round 20261224-2128, 250 m/s: a frame 0.77 ms longer, also with 1,000 items left out).
-constexpr double kFastMps = 100, kFastSec = 3, kSlowSec = 5;  // in at this speed for so long, out below 0.8 of it for so long
+// In motion the lever does not pay (frame time, rounds 20261224-2128 and -2219): 250 m/s 0.77 ms longer, 60 m/s 0.22 longer, 20 m/s +-0 with 2,200 items left out.
+constexpr double kFastMps = 10, kFastSec = 3, kSlowSec = 5;  // in at this speed for so long, out below 0.8 of it for so long
 struct Cruise {
   bool rests = false;
   double since = -1;
