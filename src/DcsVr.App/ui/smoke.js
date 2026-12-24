@@ -877,7 +877,7 @@ window.runWebSmoke = async function(userGuide) {
         $('largeFocus').querySelector('[data-keep-focus]').click(); const closed = $('largeFocus').hidden && !$('featureNotes-quad').textContent.includes('Very large'), smaller = size(.65,.65), larger = size(.8,.8);
         ui.profile.gaze = 'Fixed'; const quest = size(.55,.75), fixed = size(.75,.75);
         document.querySelector('#featureNotes-quad [data-keep-focus]')?.click(); const home = $('largeFocus').hidden;
-        check('A very large focus area is said, and Keep this size closes it until it grows',!usual && large && text.includes('70% × 70% of the view') && text.includes('In Pimax Play, higher numbers') && short && closed && !smaller && larger && !quest && fixed && home,JSON.stringify({usual,large,text,short,closed,smaller,larger,quest,fixed,home}));
+        check('A very large focus area is said, and Keep this size closes it until it grows',!usual && large && text.includes('70% × 70% of the view') && text.includes(fineFixture ? 'Raise the → Center sliders in Pimax Play' : 'Lower Horizontal and Vertical FOV in Pimax Play') && short && closed && !smaller && larger && !quest && fixed && home,JSON.stringify({usual,large,text,short,closed,smaller,larger,quest,fixed,home}));
         if (kept === null) localStorage.removeItem('largeFocusKept'); else localStorage.setItem('largeFocusKept',kept);
         [conv.width,conv.height,conv.fixedWidth,conv.fixedHeight] = at; ui.profile.gaze = 'Fixed'; show(); }
       // The Quest 3's tall focus area on a narrow view, and taller ones: the focus and periphery labels never touch.

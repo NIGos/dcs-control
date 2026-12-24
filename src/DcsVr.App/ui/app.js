@@ -347,14 +347,12 @@ function effectiveFovea(p) {
     side:quad(p) && p.gaze === 'Fixed' ? Math.max(-.5, Math.min(.5, Number(p.quadHorizontalOffset) || 0)) : 0,pimax:false};
 }
 /** The focus size in use, when it is far larger than usual: {w, h, area, tracked}, else null. Pimax's own presets use up to
- *  13% of the view with eye tracking and 21% with a fixed focus, the Quest 3's starting values 41%. Your own Quad Views
- *  layer sets its size itself. */
+ *  13% of the view with eye tracking and 21% with a fixed focus, the Quest 3's starting values 41%. Bundled Quad Views
+ *  only: the size Pimax's own renders with tracked eyes is not known (docs/INTERFACE.md), and your own layer sets its own. */
 const LARGE_FOCUS = {tracked:.36, fixed:.5};
 function largeFocus(p) {
-  if (!p || p.desktop) return null;
-  const c = p.quadViews === 'PimaxNative' && state?.pimax?.found && !pimaxUnreadable(state.pimax) ? state.pimax.converted : null;
-  const size = quad(p) && !p.quadViewsLayerDirectory ? effectiveFovea(p) : c?.nativeWidth > 0 ? {w:c.nativeWidth, h:c.nativeHeight} : null;
-  if (!size) return null;
+  if (!p || p.desktop || !quad(p) || p.quadViewsLayerDirectory) return null;
+  const size = effectiveFovea(p);
   const tracked = p.gaze === 'EyeTracked', area = size.w*size.h;
   return area > LARGE_FOCUS[tracked ? 'tracked' : 'fixed'] + 1e-9 ? {w:size.w, h:size.h, area, tracked} : null;
 }
@@ -452,7 +450,7 @@ function featureNotes(p) {
     notes.quad.push(['info',cheeky && p.runtime === 'Pimax' ? 'Pimax native does not run with DLSS 5.' : 'Pimax native needs Pimax Play.']);
   if (p.quadViews === 'QuadViewsFoveated' && cheeky && p.quadViewsLayerDirectory) notes.quad.push(['needs','DLSS 5 needs the bundled Quad Views.','quadViewsLayerDirectory','Open']);
   if (pimaxSource(p) && state?.pimax && !state.pimax.found) notes.quad.push(['needs','Pimax Play values not found.','foveaSource','Open']);
-  { const large = largeFocusNotice(p); if (large) notes.quad.push(['needs',`Very large focus area: ${Math.round(large.w*100)}% × ${Math.round(large.h*100)}%.`,p.quadViews === 'PimaxNative' ? 'quadViews' : 'foveaSource','Open','keepFocus']); }
+  { const large = largeFocusNotice(p); if (large) notes.quad.push(['needs',`Very large focus area: ${Math.round(large.w*100)}% × ${Math.round(large.h*100)}%.`,'foveaSource','Open','keepFocus']); }
   // The app keeps a verified copy of the runtime file, so it is asked for only when there is neither that copy nor a file of the profile's own.
   if (p.neuralRendering && !p.neuralRuntimePath && !state?.savedRuntime) notes.dlss.push(['needs','DLSS 5 file missing.','neuralRuntimePath','Select file']);
   if ((p.cpuBoost && p.boostElevated) || (p.pauseTobiiDesktop && !p.desktop && !vdRoute(p))) notes.boost.push(['info','Asks for administrator rights (UAC) at launch.']);
@@ -1904,9 +1902,9 @@ function updateControls() {
   // Pixels DCS renders for the four views, against normal stereo at the same resolution (before DLSS; overlap counts twice).
   const pixels = quad(profile) ? e.periphery**2 + e.w*e.h*e.focus**2 : null;
   $('coverageNote').textContent = pixels !== null ? `DCS renders about ${Math.round(pixels*100)}% of the pixels of normal stereo rendering (before DLSS upscaling).` : owns ? '' : 'Its own tool sets the focus area.';
-  { const large = largeFocusNotice(profile), follows = large && (pimaxSource(profile) && e.pimax || profile.quadViews === 'PimaxNative'); $('largeFocus').hidden = !large;
+  { const large = largeFocusNotice(profile), source = !large || !e.pimax ? 'Lower Focus width or Focus height' : state.pimax.mode === 'Fine' ? 'Raise the → Center sliders in Pimax Play' : 'Lower Horizontal and Vertical FOV in Pimax Play'; $('largeFocus').hidden = !large;
     $('largeFocusText').textContent = large ? `The focus area is very large: ${focusShare(large.w,large.h)}.` : '';
-    $('largeFocusMore').textContent = large ? `The larger it is, the less performance Quad Views gains. ${follows ? 'In Pimax Play, higher numbers make it smaller.' : 'Lower Focus width or Focus height to make it smaller.'}` : ''; }
+    $('largeFocusMore').textContent = large ? `The larger it is, the less performance Quad Views gains. ${source} to make it smaller.` : ''; }
   renderPimax(); renderFeatures(); renderSavedRuntime();
   // Inside a job that forbids breakaway the DCS launcher cannot start the game (LaunchSafety.CurrentJob).
   const launcher = fields.find(f => f.path === 'keepDcsLauncher'), blocked = Boolean(state?.launcherBlocked);
