@@ -660,3 +660,5 @@ The line is `quiet: fast flight (N m/s), no gain there: ...`, then `off: at rest
 
 [M] Round `20261224-2219`, the same line and reader, rules written before: 20 m/s +0.02 ms [-0.16, +0.20], 60 m/s -0.22 [-0.41, -0.02], at work 99 and 100 % of the time, 2,200 items a frame left out. So `kFastMps` is 10: what is left is
 an aircraft that stands, taxis slowly or hovers. The rest in a turn (18) then acts below that speed only, which is never a turn by its rule; it stays as the way out that both use.
+[M] Round `20261224-2248`, parked in the cockpit with the flight mode and the view part on, rules written before: a frame is 0.49 ms shorter [0.27, 0.71], four pairs of four, 2,740 items a frame left out. Behind it 30 s at 60 m/s: at rest
+after 7.6 s with the hooks out, back 5.7 s behind it, at work again after 17.2 s.
