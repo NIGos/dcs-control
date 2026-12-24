@@ -448,14 +448,14 @@ static bool Run(Dev& D, ID3D11ComputeShader* cs, Variant v, const Scene& s, Stat
       c.p0 = s.cam, c.p0.rtLights = 0, c.sunLen = fault == 2 ? 0 : eiview::SunLen(s.cam.sun);
       const float at = U(g, 0, 1);
       for (int k = 0; k < 3; ++k) {
-        if (st.cCases & 1) c.seg[k] = U(g, -900, 900);
-        c.p0.lodZero[k] += U(g, -50, 50) - at * static_cast<float>(c.seg[k]);
+        if (st.cCases & 1) c.way.seg[k] = U(g, -900, 900);
+        c.p0.lodZero[k] += U(g, -50, 50) - at * static_cast<float>(c.way.seg[k]);
       }
       c.useful.assign(t.nObj, 1);
       const auto m = std::make_unique<eicell::Marks>();
       m->Begin(want, bk.size(), t.nObj);
       for (uint32_t b : s.list)
-        if (b < s.blocks.size() && s.blocks[b].count) eicell::AddBlock(t, c.p0, c.seg, v == kPacked ? 1 : 0, c.sunLen, 0, c.useful, s.blocks[b], s.t7.data() + static_cast<size_t>(b) * 1024, *m);
+        if (b < s.blocks.size() && s.blocks[b].count) eicell::AddBlock(t, c.p0, c.way, v == kPacked ? 1 : 0, c.sunLen, 0, c.useful, s.blocks[b], s.t7.data() + static_cast<size_t>(b) * 1024, *m);
       const std::vector<int32_t> own[eicell::kTiers] = {m->parentAt[0], m->parentAt[1], m->parentAt[2]};
       eicell::Children(t, *m);  // the children themselves are written by another dispatch: CellList has them
       if (m->all) break;
@@ -1063,6 +1063,99 @@ void Flight() {
     }
     Check(sound, "empty items flight: a camera anywhere within the radius of the path, under another origin within the slack, fills only what the proof allows");
   }
+  // a way that turns: the same for a camera anywhere within the radius of any of its pieces. A proof that forgets the pieces behind the first is seen
+  {
+    bool sound = true, forgot = false;
+    uint32_t seed = 7;
+    auto rnd = [&](double a, double b) {
+      seed = seed * 1664525u + 1013904223u;
+      return a + (b - a) * ((seed >> 8) / 16777216.0);
+    };
+    for (int n = 0; n < 6000 && sound; ++n) {
+      std::vector<eiway::Pos> pos;
+      const double w = rnd(0.02, 0.5) * (n % 2 ? 1 : -1), v = 60, h = rnd(-3, 3), up = rnd(-10, 10);
+      for (int i = -4; i <= 0; ++i) pos.push_back({static_cast<double>(i), {v / w * (std::sin(w * i + h) - std::sin(h)), up * i, v / w * (std::cos(h) - std::cos(w * i + h))}});
+      eiway::Way way;
+      const bool known = eiway::WayAhead(pos, rnd(6, 20), 8000, 1, way);
+      const Rec r = rec(static_cast<float>(rnd(-500, 500)), static_cast<float>(rnd(-60, 60)), static_cast<float>(rnd(-500, 500)));
+      const double move = rnd(0, 60), tt = rnd(0, 1);
+      const int j = static_cast<int>(rnd(0, way.bend.n + 0.999)) - 1;  // the piece
+      Cam at = cam;
+      at.origin[0] = cam.origin[0] + 64.0f * static_cast<float>(static_cast<int>(rnd(-3, 3)));
+      for (int k = 0; k < 3; ++k) {
+        const double from = j < 0 ? 0 : j == 0 ? way.seg[k] : way.bend.at[j - 1][k], to = j < 0 ? way.seg[k] : way.bend.at[j][k];
+        at.lodZero[k] = static_cast<float>(from + tt * (to - from) + rnd(-move, move) * 0.57 - (static_cast<double>(at.origin[k]) - cam.origin[k]));
+      }
+      Result point, path, first;
+      EvalRec(t, at, blk, r, point);
+      eregion::Region g{move, 0, 0};
+      g.Along(way), g.originSlack = 256;
+      eregion::EvalRecRegion(t, cam, g, blk, r, path, band);
+      g.bend = {};
+      eregion::EvalRecRegion(t, cam, g, blk, r, first, band);
+      sound = known && way.bend.n > 0;
+      for (uint32_t b : {10u, 11u}) sound = sound && (!point.Possible(b) || path.Possible(b)), forgot = forgot || (point.Possible(b) && !first.Possible(b));
+    }
+    Check(sound && forgot, "empty items flight: ... and anywhere within the radius of a way that turns, on each of its pieces");
+  }
+  // where the aircraft goes: along its turn, the other way round when it reverses, straight on when it rolls out; a jump of the camera is no turn
+  {
+    std::vector<eiway::Pos> pos;
+    double head = 0.4, x = 100, z = -50, time = 0;
+    const double v = 250;
+    const auto on = [&](double deg, double sec) {  // flown on in small steps, a look a second
+      const double w = deg / 57.29577951308232;
+      for (int i = 0; i < static_cast<int>(sec * 100 + 0.5); ++i) {
+        head += w * 0.005, x += v * 0.01 * std::cos(head), z += v * 0.01 * std::sin(head), head += w * 0.005, time += 0.01;
+        if (i % 100 == 99) pos.push_back({time, {x, 200, z}});
+      }
+      while (time - pos.front().t > 4.5) pos.erase(pos.begin());
+    };
+    const auto miss = [&](const eiway::Way& w, double deg, double sec) {  // the farthest the aircraft, turning on at deg for sec, comes from the way
+      eilist::Cam c;
+      for (int k = 0; k < 3; ++k) c.path[k] = static_cast<float>(w.seg[k]);
+      c.bend = w.bend, c.slack = 1;
+      double most = 0, h = head, px = 0, pz = 0;
+      for (double s = 0; s < sec; s += 0.05) {
+        eilist::CamKey k;
+        k.lodZero[0] = static_cast<float>(px), k.lodZero[2] = static_cast<float>(pz);
+        most = (std::max)(most, eilist::CamDist(k, c));
+        h += deg / 57.29577951308232 * 0.025, px += v * 0.05 * std::cos(h), pz += v * 0.05 * std::sin(h), h += deg / 57.29577951308232 * 0.025;
+      }
+      return most;
+    };
+    // by the pieces' shape alone: the first one begins on the arc and ends a little outside, so its middle is three quarters of the arc's height inside; and 5 m for the rate
+    const auto shape = [&](const eiway::Way& way, double deg) { return 0.75 * v / (std::fabs(deg) / 57.29577951308232) * (1 - std::cos(0.5 * std::fabs(way.turn) * way.len / way.speed / (way.bend.n + 1))) + 5; };
+    eiway::Way w, s;
+    bool arcs = true, near1 = true, better = true;
+    for (const double deg : {1.0, 3.0, 6.0, 10.0, -6.0}) {
+      on(deg, 6);
+      arcs = arcs && eiway::WayAhead(pos, 15, 8000, 1, w) && std::fabs(w.turn * 57.29577951308232 - deg) < 0.05 * std::fabs(deg) && w.bend.n >= 1 && w.bend.n <= eregion::kBends && std::fabs(w.speed - v) < 0.02 * v;
+      eiway::WayAhead(pos, 15, 8000, 1, s, false);
+      const double a = miss(w, deg, 15), b = miss(s, deg, 15);
+      near1 = near1 && a < shape(w, deg), better = better && b > 4 * a && !s.bend.n && s.turn == 0;
+      if (a >= shape(w, deg) || b <= 4 * a) printf("   %.0f deg/s: %.0f m off the turn's way, %.0f off the straight one\n", deg, a, b);
+    }
+    Check(arcs && near1 && better, "empty items flight: in a turn of 1 to 10 deg/s the way ahead is the turn's for 15 s, as near as its pieces can be; the straight one is left by four times as much and more");
+    on(6, 6), on(-6, 1);
+    const bool between = eiway::WayAhead(pos, 15, 8000, 1, w) && w.turn > -0.1;  // half and half: whatever it says, the next look does better
+    on(-6, 4);
+    const bool other = eiway::WayAhead(pos, 15, 8000, 1, w) && w.turn < -0.1 && miss(w, -6, 15) < shape(w, -6);
+    on(0, 5);
+    const bool level = eiway::WayAhead(pos, 15, 8000, 1, w) && w.turn == 0 && !w.bend.n && std::fabs(w.len - 3750) < 1 && miss(w, 0, 15) < 5;
+    Check(between && other && level, "empty items flight: a turn the other way is followed within 5 s, and straight again the way is one straight piece");
+    for (auto& p : pos) p.p[0] += p.t < time - 2.5 ? 40000 : 0;
+    const bool jump = eiway::WayAhead(pos, 15, 8000, 1, w) && w.turn == 0;
+    on(20, 6);
+    const bool round = eiway::WayAhead(pos, 60, 8000, 1, w) && w.bend.n == eregion::kBends && w.len < 2 * 3.1416 * 250 / 0.349 * 1.03;  // at most once round
+    std::vector<eiway::Pos> one = {pos.back()};
+    const bool none = !eiway::WayAhead(one, 15, 8000, 1, w);
+    for (auto& p : pos) p.p[0] = 5, p.p[2] = 6;
+    const bool stands = eiway::WayAhead(pos, 15, 8000, 1, w) && !w.len && !w.bend.n;
+    pos.back().p[0] = NAN;
+    const bool nan = eiway::WayAhead(pos, 15, 8000, 1, w) && !w.len;
+    Check(jump && round && none && stands && nan, "empty items flight: a jump of the camera is no turn, a way goes round once at most, and a camera that stands has a point");
+  }
   // the list along a path: tiers, the blocks of all recordings, the origin's slack
   eitems::Session s;
   const Block blks[2] = {Block{{6400, 0, -128}, 1, 1}, Block{{6400, 0, -128}, 1, 1}};
@@ -1124,6 +1217,40 @@ void Flight() {
       return eilist::Fits(l, nb, w.data(), w.size());
     };
     Check(fitsAt(500, 400) && !fitsAt(500, 280) && !fitsAt(-260, 0) && fitsAt(1400, 0), "empty items flight: a new block is judged at each proven place's own reach around the path");
+  }
+  // a list along a way that turns: its pieces come through the file, and the distance is the one from the nearest piece
+  {
+    eitems::Path q = p;
+    q.seg[0] = 1000, q.bend.n = 2, q.bend.at[0][0] = 1000, q.bend.at[0][2] = 1000, q.bend.at[1][0] = 0, q.bend.at[1][2] = 1000;  // round the instance: 310 m from the first piece, 500 from the second
+    eitems::Made mb;
+    eilist::List lb;
+    const bool made = eitems::MakeList(s, ch, mb, 250, &q).empty() && !eitems::ListOf(mb, lb);
+    const auto from = [&](float x, float z, double* d) {
+      eilist::CamKey k = eitems::CamOf(*ch[0]).k;
+      k.lodZero[0] = x, k.lodZero[2] = z;
+      std::vector<uint32_t> bad(8, 0), fits;
+      return eilist::Usable(lb, k, 0, listed, 2, bad, fits, d);
+    };
+    double a = -1, b = -1;
+    const bool there = made && lb.cams.size() == 1 && eregion::Same(lb.cams[0].bend, q.bend) && lb.reach[0] == 250;
+    const bool on = there && from(1100, 600, &a) == eilist::kOk && std::fabs(a - 100) < 1e-3 && from(200, 1200, &b) == eilist::kOk && std::fabs(b - 200) < 1e-3 && from(500, 600, nullptr) == eilist::kCell;
+    Check(there && on && std::fabs(eilist::WayLen(lb.cams[0]) - 3000) < 1e-3, "empty items flight: a list along a way that turns holds by the distance from the nearest of its pieces, also read back from its file");
+    eilist::CamKey k = eitems::CamOf(*ch[0]).k;
+    k.lodZero[0] = 900, k.lodZero[2] = 990;
+    Check(there && std::fabs(eilist::WayGone(k, lb.cams[0]) - 0.7) < 1e-3, "empty items flight: ... and how much of it is flown counts all pieces");
+    // a new block is judged along all pieces: one beside the last piece only
+    std::vector<uint32_t> w(8, 0);
+    const float bx = 300, bz = 1200, unit = 1;
+    memcpy(&w[1], &bx, 4), memcpy(&w[3], &bz, 4), memcpy(&w[4], &unit, 4);
+    const eoracle::Block nb{{6400, 0, -128}, 1, 1};
+    Check(there && !eilist::Fits(lb, nb, w.data(), w.size()) && eilist::Fits(l, nb, w.data(), w.size()), "empty items flight: ... and a new block beside a later piece does not fit it");
+    // broken files: more pieces than there is room for, an end that is no number
+    std::vector<uint32_t> file = eilist::Write(mb.gen, mb.places, mb.cams, mb.harmless, mb.roles, mb.tab, mb.move);
+    const size_t at = eilist::kHead + mb.places.size() * 3 + 15;
+    std::vector<uint32_t> many = file, no = file;
+    many[at] = eregion::kBends + 1, no[at + 1] = eilist::AsU(NAN);
+    eilist::List x;
+    Check(file[1] == eilist::kVersionBent && file[at] == 2 && !eilist::Read(file, x) && eilist::Read(many, x) && eilist::Read(no, x), "empty items flight: a file with too many pieces or an end that is no number is refused");
   }
   // the recordings' own proofs are asked once; a list along another path from them again
   p.seg[0] = 0, p.lodZero[0] = 500, p.lodZero[2] = 200;  // 110 m from the instance: its near level empty up to 60 m around

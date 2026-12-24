@@ -529,10 +529,7 @@ list) can be null and is tested at its three uses; `JudgedFor` gives an empty on
 | `g_ctx`, the arguments buffer of a pass (`Pass::args`) | DCS | the context lives as long as the device; the buffer is read within the call that named it |
 | `g_applyOrig`, `g_drawOrig`, `g_checkSlots` | the worker, before the hooks go in | never changed while they are in |
 
-## 17. In a lasting turn (2026-12-23; taken out 2026-12-24)
-
-Flown as NO-GO (round `20261224-1237`: 0.42 ms a frame slower than without the lever [0.11, 0.72]). All of e408b92a is out: the way ahead, the check's rounds and the quiet are those of 0.8.1.
-What follows is the record of what was tried; the code is in the history.
+## 17. In a lasting turn (2026-12-23)
 
 Rounds `20261223-1815` and `-1827`, scene `low`: the camera circles at 2,400 m radius, 250 m/s, 6 deg/s, 30 real frames a second. Nothing was left out, every chain refused for "cell", and
 the watch cost 0.22 to 0.26 ms a frame.

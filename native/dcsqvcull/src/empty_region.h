@@ -26,16 +26,34 @@ using eoracle::Rec;
 using eoracle::Result;
 using eoracle::Tables;
 
+// A path that turns (notes/empty-items-flight.md §17): behind lodZero .. lodZero + seg it goes on in straight pieces, each from the end of the one before to `at`
+// (metres from lodZero; floats, as a list carries them: the proof and the render thread's distance are of the same pieces).
+constexpr int kBends = 11;
+struct Bends {
+  int n = 0;
+  float at[kBends][3] = {};
+};
+inline bool Same(const Bends& a, const Bends& b) { return a.n == b.n && !memcmp(a.at, b.at, sizeof(float) * 3 * static_cast<size_t>(a.n)); }
+struct Way {
+  double seg[3] = {0, 0, 0};
+  Bends bend;
+};
+
 struct Region {
   double move = 0;    // metres: lodZeroPos and plane offsets
   double rot = 0;     // radians: plane normals
   double sunEps = 0;  // sun direction, euclidean
   double seg[3] = {0, 0, 0};  // a path (notes/empty-items-flight.md): lodZeroPos anywhere within `move` of the segment lodZero .. lodZero + seg. Not with the frustum test
+  Bends bend;                 // ... and on, in pieces: anywhere within `move` of any of them
   double originSlack = 0;     // metres: the frame's TerrainContext_Origin may differ from the proof's by this much on each axis (DCS moves it in 64 m steps with the
                               // camera). Positions relative to the origin then differ by exactly the origin's change, which cancels in every distance; what does
                               // not cancel is the GPU's rounding, bounded by padP of the largest magnitude, so the slack is added there
   double NormalEps() const { return 2.0 * std::sin(rot * 0.5); }
-  bool Path() const { return seg[0] != 0 || seg[1] != 0 || seg[2] != 0; }
+  bool Path() const { return seg[0] != 0 || seg[1] != 0 || seg[2] != 0 || bend.n; }
+  void Along(const Way& w) {
+    for (int k = 0; k < 3; ++k) seg[k] = w.seg[k];
+    bend = w.bend;
+  }
 };
 
 // The least distance from a point of the segment a + t d (t in [0, 1]) to the box [lo, hi]. Exact: the square is a quadratic in t between the at most
@@ -81,6 +99,18 @@ inline double SegBoxMin(const double a[3], const double d[3], const double lo[3]
   return std::sqrt((std::max)(best, 0.0));
 }
 
+// ... and over all pieces of a path.
+inline double WayBoxMin(const double a[3], const double seg[3], const Bends& bend, const double lo[3], const double hi[3]) {
+  double best = SegBoxMin(a, seg, lo, hi), from[3] = {a[0] + seg[0], a[1] + seg[1], a[2] + seg[2]};
+  for (int i = 0; i < bend.n && best > 0; ++i) {
+    double d[3];
+    for (int k = 0; k < 3; ++k) d[k] = a[k] + bend.at[i][k] - from[k];
+    best = (std::min)(best, SegBoxMin(from, d, lo, hi));
+    for (int k = 0; k < 3; ++k) from[k] = a[k] + bend.at[i][k];
+  }
+  return best;
+}
+
 // Which tests may prove a bucket impossible (the ablations of the offline study; the live proof uses all).
 struct Tests {
   bool frustum = true;
@@ -103,11 +133,13 @@ inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const 
   }
   double lo[3], hi[3], mag = 0;
   for (int k = 0; k < 3; ++k) {
+    double reach = std::fabs(g.seg[k]);
+    for (int i = 0; i < g.bend.n; ++i) reach = (std::max)(reach, std::fabs(static_cast<double>(g.bend.at[i][k])));
     const double rel = static_cast<double>(blk.pos[k]) - c.origin[k];
     lo[k] = r.pMin[k] + rel, hi[k] = r.pMax[k] + rel;
     mag = (std::max)(mag, std::fabs(static_cast<double>(blk.pos[k])) + std::fabs(c.origin[k]) +
                               (std::max)(std::fabs(static_cast<double>(r.pMin[k])), std::fabs(static_cast<double>(r.pMax[k]))) +
-                              std::fabs(c.lodZero[k]) + std::fabs(g.seg[k]) + g.move + 2 * g.originSlack);
+                              std::fabs(c.lodZero[k]) + reach + g.move + 2 * g.originSlack);
   }
   const double padP = mag * 4e-7 + 1e-4;
   for (int k = 0; k < 3; ++k) lo[k] -= padP, hi[k] += padP;
@@ -125,14 +157,16 @@ inline void EvalRecRegion(const Tables& t, const Cam& c, const Region& g, const 
     dMin = std::sqrt(n2), dMax = std::sqrt(f2);
     if (g.Path()) {  // the path: the least distance over the segment; the farthest is at one of its ends (the distance to a far corner is convex)
       const double a[3] = {c.lodZero[0], c.lodZero[1], c.lodZero[2]};
-      dMin = (std::min)(dMin, SegBoxMin(a, g.seg, lo, hi));
-      double e2 = 0;
-      for (int k = 0; k < 3; ++k) {
-        const double z = c.lodZero[k] + g.seg[k];
-        const double df = (std::max)(std::fabs(z - lo[k]), std::fabs(z - hi[k]));
-        e2 += df * df;
+      dMin = (std::min)(dMin, WayBoxMin(a, g.seg, g.bend, lo, hi));
+      for (int i = -1; i < g.bend.n; ++i) {  // each piece's end
+        double e2 = 0;
+        for (int k = 0; k < 3; ++k) {
+          const double z = c.lodZero[k] + (i < 0 ? g.seg[k] : static_cast<double>(g.bend.at[i][k]));
+          const double df = (std::max)(std::fabs(z - lo[k]), std::fabs(z - hi[k]));
+          e2 += df * df;
+        }
+        dMax = (std::max)(dMax, std::sqrt(e2));
       }
-      dMax = (std::max)(dMax, std::sqrt(e2));
       if (!std::isfinite(dMin) || !std::isfinite(dMax)) dMin = 0, dMax = HUGE_VAL;
     }
     // region: lodZeroPos moves by at most `move` (triangle inequality)
