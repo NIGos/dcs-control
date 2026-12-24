@@ -529,6 +529,42 @@ void Order(std::vector<int> order) {
   g_inside = [](int i) { g_iNow = i, SetupI(i); };
 }
 void NotLoaded(int v) { Type(v, 0) = Type(v, 1) = -1; }
+// What the looks cost with everything in the cache, so at least that in DCS. Printed, no test.
+void Prices() {
+  const auto per = [](const char* what, auto f) {
+    double best = 1e9;
+    LARGE_INTEGER a, b, q;
+    QueryPerformanceFrequency(&q);
+    for (int r = 0; r < 20; ++r) {
+      QueryPerformanceCounter(&a);
+      for (int i = 0; i < 20000; ++i) f(i);
+      QueryPerformanceCounter(&b);
+      best = (std::min)(best, static_cast<double>(b.QuadPart - a.QuadPart) * 1e9 / static_cast<double>(q.QuadPart) / 20000);
+    }
+    printf("   price: %-52s %6.1f ns\n", what, best);
+  };
+  int sum = 0;
+  Go1();
+  Order({});
+  for (int i = 0; i < kN; ++i) StreamsI(i, 1);
+  Walk w;
+  per("slots of an item and the next, each its own shader", [&](int i) { sum += SetsSlotsOf(w, g_it[i % (kN - 1)].item, g_it[i % (kN - 1) + 1].item, true); });
+  for (int i = 0; i < kN; ++i) P(g_it[i].mat + 0x188, g_it[0].impl);
+  per("... one shader for all", [&](int i) { sum += SetsSlotsOf(w, g_it[i % (kN - 1)].item, g_it[i % (kN - 1) + 1].item, true); });
+  Go1();
+  Pass p;
+  if (!PassRaw(g_ctxObj, p, true)) return;
+  FrameV();
+  for (const int v : {2, 3}) {
+    per(v == 2 ? "third class: the look, place not proven" : "third class: the look, left out", [&](int) {
+      Walk k;
+      k.self = g_self, k.view = g_view, k.shading = 20, k.levels = ~0u, k.next = kFront;
+      Found f;
+      sum += LookFault(p, *g_list.load(), g_vi[v].mat, g_vi[v].item, g_ctxObj, k, f, true);
+    });
+  }
+  if (sum == -1) printf("\n");
+}
 void Mixed() {
   const uint64_t streams = *StreamsOf();
   g_vBare = true;
@@ -598,6 +634,16 @@ void Mixed() {
     if (!Through() || g_dead.load() || g_vertOff.load()) ++bad, printf("   list %d (seed %u) through=%d dead=%d off=%d\n", lists, was, Through(), g_dead.load(), g_vertOff.load()), Dump();
   }
   Check(!bad && some > lists / 2, "empty items: what stays bound: 150 lists of both classes in any order: every call ends as DCS's");
+  // the longest look: past kBehindMost items that set fewer slots the item is DCS's
+  {
+    Set();
+    Order({}), StreamsI(5, 1);
+    int on = 0;
+    Walk w;
+    for (int k = 0; k < 100; ++k) on += SetsSlotsOf(w, g_it[5].item, g_it[6 + k % 8].item, true) == kOn;
+    Check(on == 100 && w.bindsOf == g_it[5].item && w.slots == 1, "empty items: what stays bound: an item keeps its own slots while others are looked past");
+  }
+  Prices();
   g_vBare = false, *StreamsOf() = streams, g_inside = {};
   Set();
 }
