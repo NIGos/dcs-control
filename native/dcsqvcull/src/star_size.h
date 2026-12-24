@@ -284,11 +284,31 @@ struct Tally {
 inline Tally g_tally;
 constexpr uint64_t kRefFrames = 30;  // the oldest copy of the focus view's numbers used, frames
 // The eyes must match. A frame in which they do not adds 8, one in which they do takes 1 off; at 24 every view goes back to DCS's stars until
-// they matched for g_holdLen frames in a row (doubled each time, so a fault that comes back does not blink).
+// they matched for EvenNet::len frames in a row (doubled each time, so a fault that comes back does not blink).
 constexpr int kUnevenAdd = 8, kUnevenStop = 24, kHoldFrames = 90, kHoldMost = 5760;
-inline int g_unevenSum = 0, g_evenRun = 0, g_holdLen = kHoldFrames;  // render thread
-inline std::atomic<bool> g_hold{false};
-inline std::atomic<uint64_t> g_uneven{0}, g_holds{0}, g_past[4] = {}, g_passes[4] = {};
+struct EvenNet {  // also the sun's glare (view_fix.h)
+  int sum = 0, run = 0, len = kHoldFrames;  // render thread
+  std::atomic<bool> hold{false};
+  std::atomic<uint64_t> uneven{0}, holds{0};
+  void Frame(bool differs) {
+    if (differs) uneven.fetch_add(1, std::memory_order_relaxed);
+    if (hold.load(std::memory_order_relaxed)) {
+      run = differs ? 0 : run + 1;
+      if (run < len) return;
+      len = len * 2 < kHoldMost ? len * 2 : kHoldMost;
+      hold.store(false, std::memory_order_relaxed);
+      return;
+    }
+    sum = differs ? sum + kUnevenAdd : (sum ? sum - 1 : 0);
+    if (sum < kUnevenStop) return;
+    sum = run = 0;
+    hold.store(true, std::memory_order_relaxed);
+    holds.fetch_add(1, std::memory_order_relaxed);
+  }
+  void Reset() { hold = false, sum = run = 0, len = kHoldFrames; }
+};
+inline EvenNet g_net;
+inline std::atomic<uint64_t> g_past[4] = {}, g_passes[4] = {};
 
 // A constant buffer of the geometry stage and the byte its first constant is at (D3D11.1 offsets).
 inline ID3D11Buffer* GsCb(ID3D11DeviceContext* c, ID3D11DeviceContext1* c1, UINT slot, UINT* first, UINT* num) {
@@ -444,28 +464,14 @@ inline bool FrameOn(uint64_t frame) { return g_tally.on && g_tally.frame == fram
 // The last frame's passes: did both eyes get the same?
 inline void Judge() {
   const Tally& t = g_tally;
-  const bool hold = g_hold.load(std::memory_order_relaxed);
-  if (t.frame == ~0ull || (!t.on && !hold)) return;
+  if (t.frame == ~0ull || (!t.on && !g_net.hold.load(std::memory_order_relaxed))) return;
   uint32_t most = 0;
   for (uint32_t n : t.drawn) most = n > most ? n : most;
   bool uneven = false;
   for (int v = 0; v < 4; v += 2) uneven = uneven || t.star[v] != t.star[v + 1] || (!t.points && t.drawn[v] != t.drawn[v + 1]);
   if (t.on)
     for (int v = 0; v < 4; ++v) g_past[v].fetch_add(most - t.drawn[v], std::memory_order_relaxed);
-  if (uneven) g_uneven.fetch_add(1, std::memory_order_relaxed);
-  if (hold) {
-    g_evenRun = uneven ? 0 : g_evenRun + 1;
-    if (g_evenRun >= g_holdLen) {
-      g_holdLen = g_holdLen * 2 < kHoldMost ? g_holdLen * 2 : kHoldMost;
-      g_hold.store(false, std::memory_order_relaxed);
-    }
-    return;
-  }
-  g_unevenSum = uneven ? g_unevenSum + kUnevenAdd : (g_unevenSum ? g_unevenSum - 1 : 0);
-  if (g_unevenSum < kUnevenStop) return;
-  g_unevenSum = g_evenRun = 0;
-  g_hold.store(true, std::memory_order_relaxed);
-  g_holds.fetch_add(1, std::memory_order_relaxed);
+  g_net.Frame(uneven);
 }
 // A star pass of HMD view v opens, whether or not our entries could go in (armed). points: GSSetShader is ours in it.
 inline void BeginPass(ID3D11DeviceContext* c, int v, uint64_t frame, bool armed, bool points) {
@@ -475,7 +481,7 @@ inline void BeginPass(ID3D11DeviceContext* c, int v, uint64_t frame, bool armed,
     g_tally.frame = frame;
     // Decided at the first view, for the whole frame.
     g_tally.on = v == 0 && armed && Wanted() && g_nIdent.load(std::memory_order_acquire) && g_refValid && frame - g_refFrame <= kRefFrames &&
-                 !g_hold.load(std::memory_order_relaxed);
+                 !g_net.hold.load(std::memory_order_relaxed);
   }
   if (!armed) return;
   g_passes[v].fetch_add(1, std::memory_order_relaxed);
@@ -548,7 +554,7 @@ inline void DrawPre(ID3D11DeviceContext* c, int kind, int v, uint64_t frame) {
     if (c1) c1->Release();
   }
   if (g_held.on) g_swapped[v].fetch_add(1, std::memory_order_relaxed);
-  else if (!g_hold.load(std::memory_order_relaxed)) g_noRef.fetch_add(1, std::memory_order_relaxed);
+  else if (!g_net.hold.load(std::memory_order_relaxed)) g_noRef.fetch_add(1, std::memory_order_relaxed);
   leave();
 }
 // A fault stops the option for the session; the pass end puts DCS's state back.

@@ -27,7 +27,10 @@
 // glare is there in the periphery and gone in the focus: an edge along the focus's border. With the key on the focus draws its glare with the
 // value of the same eye's periphery, which DCS draws first: the periphery's value is copied when its glare is drawn, and put into the buffer
 // before the focus's. Nothing else reads the buffer, and each view writes it anew. The periphery is untouched. A value older than two frames is
-// not used, and the installed sun.fx must have the three lines this rests on.
+// not used, and the installed sun.fx must have the three lines this rests on. It is done where DCS binds the buffer to the pixel shader (it was
+// written by then: D3D11 unbinds a buffer that is bound for writing), a call d3d11 leaves alone, and at the draw when that was not seen: a draw can
+// go past the draw hook (star_size.h). Both focus views get their value or neither: decided at the left one, and a few frames in which only one of
+// them was reached put both back to DCS's own (starsz::EvenNet).
 //
 // Render thread but for Tick / Shutdown (worker).
 #pragma once
@@ -43,9 +46,11 @@ inline void Count(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_r
 struct ViewTrack {
   mkit::FrameTrack frame;
   int ord = 0, last = 0;  // views ended in this frame; in the one before
-  void OnTop(int kind, bool begin) {
-    if (frame.OnTop(kind, begin)) last = ord, ord = 0;
+  bool OnTop(int kind, bool begin) {  // true: a new frame
+    const bool fresh = frame.OnTop(kind, begin);
+    if (fresh) last = ord, ord = 0;
     if (kind == plod::kHmd && !begin) ++ord;
+    return fresh;
   }
   int View() const { return last == 4 && ord < 4 ? ord : -1; }
 };
@@ -143,8 +148,11 @@ struct Glare {
   bool inPass = false, done = false;
   ID3D11Buffer* kept[2] = {};  // the periphery's value per eye
   uint64_t at[2] = {};         // ... and the frame it is of
+  uint64_t pair = ~0ull;       // the frame whose left focus got its value: the right one gets it too
+  uint8_t passes = 0, seen = 0;  // this frame's glare passes, and those in which the value was reached (bit per view)
 };
 Glare g_glare;
+starsz::EvenNet g_glareNet;
 std::atomic<int> g_sunText{0};  // worker: 1 the installed sun.fx is the known one, -1 not, 0 not looked at
 std::atomic<uint64_t> c_glare[4]{};  // per view: values kept (periphery), values put in (focus)
 std::atomic<uint64_t> c_glareWait{0}, c_glareNone{0};
@@ -183,13 +191,20 @@ ID3D11Buffer* SunValue(ID3D11DeviceContext* c) {
   if (two) found->Release(), found = nullptr;
   return found;
 }
-// Before a draw of a view's SunGlarePass.
-void GlareDraw(ID3D11DeviceContext* c, ID3D11Device* dev) {
-  const int v = g_track.View();
-  if (v < 0 || g_glare.done) return;
-  ID3D11Buffer* b = SunValue(c);
-  if (!b) return;
-  g_glare.done = true;
+// A frame begins: did the last one reach both focus views?
+void GlareJudge() {
+  if ((g_glare.passes & 12) == 12) g_glareNet.Frame((g_glare.seen & 4) * 2 != (g_glare.seen & 8));
+  g_glare.passes = g_glare.seen = 0;
+}
+inline bool GlareOpen() { return g_glare.pair == g_track.frame.serial; }  // the key off between the two eyes: the right one still gets it
+// The value b of view v is written and bound.
+void GlareValue(ID3D11DeviceContext* c, ID3D11Device* dev, ID3D11Buffer* b, int v) {
+  if (g_glare.done) {  // bound once more: the same again, not counted
+    if (v < 2 && g_glare.kept[v]) c->CopyResource(g_glare.kept[v], b);
+    if (v >= 2 && GlareOpen()) c->CopyResource(b, g_glare.kept[v & 1]);
+    return;
+  }
+  g_glare.done = true, g_glare.seen |= 1u << v;
   const int eye = v & 1;
   const uint64_t now = g_track.frame.serial;
   if (v < 2) {
@@ -198,22 +213,46 @@ void GlareDraw(ID3D11DeviceContext* c, ID3D11Device* dev) {
       if (FAILED(dev->CreateBuffer(&d, nullptr, &g_glare.kept[eye]))) g_glare.kept[eye] = nullptr, g_glareNo("our buffer could not be made");
     }
     if (g_glare.kept[eye]) c->CopyResource(g_glare.kept[eye], b), g_glare.at[eye] = now, Count(c_glare[v]);
-  } else if (g_glare.kept[eye] && g_glare.at[eye] && now - g_glare.at[eye] <= 2) {
-    c->CopyResource(b, g_glare.kept[eye]), Count(c_glare[v]);
   } else {
-    Count(c_glareWait);
+    const auto fresh = [&](int e) { return g_glare.kept[e] && g_glare.at[e] && now - g_glare.at[e] <= 2; };
+    if (v == 2 && fresh(0) && fresh(1) && !g_glareNet.hold.load(std::memory_order_relaxed)) g_glare.pair = now;
+    if (GlareOpen()) c->CopyResource(b, g_glare.kept[eye]), Count(c_glare[v]);
+    else if (!g_glareNet.hold.load(std::memory_order_relaxed)) Count(c_glareWait);
   }
+}
+// Before a draw of a view's SunGlarePass.
+void GlareDraw(ID3D11DeviceContext* c, ID3D11Device* dev) {
+  const int v = g_track.View();
+  if (v < 0 || g_glare.done) return;
+  ID3D11Buffer* b = SunValue(c);
+  if (b) GlareValue(c, dev, b, v), b->Release();
+}
+// After DCS bound n pixel shader views in that pass: is the value one of them?
+void GlareBound(ID3D11DeviceContext* c, ID3D11Device* dev, UINT n, ID3D11ShaderResourceView* const* views) {
+  const int v = g_track.View();
+  ID3D11Buffer* b = v < 0 || !views ? nullptr : SunValue(c);
+  if (!b) return;
+  bool here = false;
+  for (UINT i = 0; i < n && !here; ++i) {
+    if (!views[i]) continue;
+    ID3D11Resource* r = nullptr;
+    views[i]->GetResource(&r);
+    here = r == b;
+    r->Release();
+  }
+  if (here) GlareValue(c, dev, b, v);
   b->Release();
 }
 
 // --- wiring ----------------------------------------------------------------
 // A top-level pass's begin and end (early_shaders.h's boundary, before its own work).
 void OnTop(void* pass, bool begin) {
-  g_track.OnTop(plod::KindRaw(pass), begin);
+  if (g_track.OnTop(plod::KindRaw(pass), begin)) GlareJudge();
   g_lamps.inPass = begin && (g_keys.load(std::memory_order_relaxed) & kLamps) && g_track.View() >= 0 && fixdepth::PassIs(pass, "TransparentDecalPass");
   if (g_glare.inPass && !g_glare.done) Count(c_glareNone);  // its end: no draw with the value was seen
-  g_glare.inPass = begin && GlareAsked() && g_sunText.load(std::memory_order_relaxed) == 1 && g_track.View() >= 0 && fixdepth::PassIs(pass, "SunGlarePass");
+  g_glare.inPass = begin && (GlareAsked() || GlareOpen()) && g_sunText.load(std::memory_order_relaxed) == 1 && g_track.View() >= 0 && fixdepth::PassIs(pass, "SunGlarePass");
   g_glare.done = false;
+  if (g_glare.inPass) g_glare.passes |= 1u << g_track.View();
 }
 inline bool Wanted() { return g_keys.load(std::memory_order_relaxed) != 0; }
 
@@ -251,8 +290,8 @@ void Tick(uint32_t keys) {
         n(c_lamp[1]), g_lampRatio[0].load(), g_lampRatio[1].load(), n(c_lamp[2]), n(c_lamp[3]), n(c_lampWait), n(g_lampNo.n));
   if (on & kShade) Log("view fixes: far ground's shade: draws changed periphery L %llu R %llu, focus left to DCS L %llu R %llu", n(c_shade[0]), n(c_shade[1]), n(c_shade[2]), n(c_shade[3]));
   if (on & kGlare)
-    Log("view fixes: sun glare: values kept periphery L %llu R %llu, given to the focus L %llu R %llu; stock: no value yet %llu, no such draw %llu", n(c_glare[0]), n(c_glare[1]), n(c_glare[2]),
-        n(c_glare[3]), n(c_glareWait), n(c_glareNone));
+    Log("view fixes: sun glare: values kept periphery L %llu R %llu, given to the focus L %llu R %llu; stock: no value yet %llu, no such draw %llu; both eyes: frames that differed %llu, fell back to DCS's glare %llu times%s", n(c_glare[0]), n(c_glare[1]), n(c_glare[2]),
+        n(c_glare[3]), n(c_glareWait), n(c_glareNone), n(g_glareNet.uneven), n(g_glareNet.holds), g_glareNet.hold.load() ? " (now)" : "");
 }
 // The boundary callback is out (eshd::Shutdown).
 void Shutdown() {
@@ -260,6 +299,7 @@ void Shutdown() {
   eiguard::ForUpload(nullptr);
   for (ID3D11Buffer*& b : g_glare.kept)
     if (b) b->Release(), b = nullptr;
+  g_glare.pair = ~0ull, g_glareNet.Reset();
 }
 
 }  // namespace vfix

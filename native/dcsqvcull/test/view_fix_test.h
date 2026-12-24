@@ -434,6 +434,7 @@ void GlareTests() {
   };
   bool second = false;  // another such buffer is bound too
   std::array<float, 4> got;
+  int secondIn = -1, offAt = -1;  // that, in one view only; the key goes off before this view
   int togView = -1, togAt = -1;  // d3d11's table toggled in this view's glare pass right before this state call (star_size_test.h RawFlush)
   // One frame; what each view's glare was drawn with. only: a bit per view whose glare pass runs.
   const auto frame = [&](Sun s, int views, unsigned only = 15) {
@@ -443,6 +444,7 @@ void GlareTests() {
     w.c->ClearRenderTargetView(rtv.Get(), black);
     pass(height, none);
     for (int v = 0; v < views; ++v) {
+      if (v == offAt) g_keys = 0;
       pass(gb, none);
       if (only & (1u << v)) pass(glare, [&] {
         const View& z = v < 2 ? kPer : kFoc;
@@ -452,7 +454,7 @@ void GlareTests() {
         w.c->Dispatch(1, 1, 1);
         ID3D11UnorderedAccessView* no = nullptr;
         w.c->CSSetUnorderedAccessViews(0, 1, &no, nullptr);
-        ID3D11ShaderResourceView* bind[4] = {nullptr, srv.Get(), nullptr, second ? srv2.Get() : nullptr};
+        ID3D11ShaderResourceView* bind[4] = {nullptr, srv.Get(), nullptr, second || v == secondIn ? srv2.Get() : nullptr};
         const D3D11_VIEWPORT vp{static_cast<float>(v), 0, 1, 1, 0, 1};
         const auto tog = [&](int at) {
           if (v == togView && at == togAt) startest::RawFlush(w.c);
@@ -472,7 +474,7 @@ void GlareTests() {
     return got;
   };
   const auto start = [&](uint32_t keys) {
-    Reset(keys), g_glare.at[0] = g_glare.at[1] = 0, g_glare.inPass = g_glare.done = false, g_sunText = 1;
+    Reset(keys), g_glare.at[0] = g_glare.at[1] = 0, g_glare.pair = ~0ull, g_glare.passes = g_glare.seen = 0, g_glareNet.Reset(), g_glare.inPass = g_glare.done = false, g_sunText = 1;
     for (auto& c : c_glare) c = 0;
     c_glareWait = c_glareNone = 0;
   };
@@ -498,6 +500,22 @@ void GlareTests() {
       apart += got[2] != 1 || got[3] != 1;
     }
   togView = togAt = -1;
+  // The net: the value is never reached in the right focus (its buffer there is another kind of view's: two are bound).
+  start(kGlare);
+  const uint64_t un0 = g_glareNet.uneven, ho0 = g_glareNet.holds;
+  secondIn = 3;
+  for (int i = 0; i < 5; ++i) frame(kSuns[0], 4);  // one that only counts the views, then three apart, each judged as the next begins
+  const bool stockBoth = g_glareNet.hold && g_glareNet.uneven - un0 == 3 && g_glareNet.holds - ho0 == 1 && got[2] == 0 && got[3] == 0;
+  secondIn = -1;
+  for (int i = 0; i < starsz::kHoldFrames - 1; ++i) frame(kSuns[0], 4);
+  const bool stayed = g_glareNet.hold && got[2] == 0 && got[3] == 0;
+  for (int i = 0; i < 3; ++i) frame(kSuns[0], 4);
+  Check(stockBoth && stayed && !g_glareNet.hold && got[2] == 1 && got[3] == 1, "view fixes: glare: eyes apart for a few frames: DCS's own in both until they matched for long enough");
+  secondIn = 2, start(kGlare), frame(kSuns[0], 4), frame(kSuns[0], 4);
+  Check(got[2] == 0 && got[3] == 0, "view fixes: glare: the left focus not reached: the right one stays DCS's too");
+  secondIn = -1;
+  start(kGlare), frame(kSuns[0], 4), offAt = 3, frame(kSuns[0], 4), offAt = -1;
+  Check(got[2] == 1 && got[3] == 1, "view fixes: glare: the key off between the two eyes: the frame ends as it began");
   printf("  view fixes: glare: d3d11's table toggled at a state call of one view's pass: %d of 24 cases with a focus view left stock\n", apart);
   Check(!apart, "view fixes: glare: no glare draw goes past us when d3d11 toggles its table at any state call before it");
   start(kGlare), frame(kSuns[0], 4), frame(kSuns[0], 4);

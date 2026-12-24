@@ -663,17 +663,17 @@ void ToggleTests(Rig& r, const char* name) {
     }
   };
   frame(-1, 0, 0, nullptr);
-  const uint64_t uneven0 = g_uneven.load(), holds0 = g_holds.load();
+  const uint64_t uneven0 = g_net.uneven.load(), holds0 = g_net.holds.load();
   for (int i = 0; i < 3; ++i) lame(nullptr);
   std::vector<std::vector<float>> held, again;
   lame(&held);
-  Check(g_uneven.load() == uneven0 + 3 && g_holds.load() == holds0 + 1 && held[0] == stock[0] && held[1] == stock[0] && held[2] == stock[2] && held[3] == stock[2],
+  Check(g_net.uneven.load() == uneven0 + 3 && g_net.holds.load() == holds0 + 1 && held[0] == stock[0] && held[1] == stock[0] && held[2] == stock[2] && held[3] == stock[2],
         "stars: three frames with the eyes apart, then DCS's stars in every view");
   for (int i = 0; i < kHoldFrames - 1; ++i) frame(-1, 0, 0, nullptr);
-  Check(g_hold.load(), "stars: held until the eyes matched for long enough");
+  Check(g_net.hold.load(), "stars: held until the eyes matched for long enough");
   for (int i = 0; i < 3; ++i) frame(-1, 0, 0, nullptr);
   frame(-1, 0, 0, &again);
-  Check(!g_hold.load() && again[0] == want[0] && again[1] == want[0] && again[2] == want[2] && again[3] == want[2], "stars: by angle again in every view");
+  Check(!g_net.hold.load() && again[0] == want[0] && again[1] == want[0] && again[2] == want[2] && again[3] == want[2], "stars: by angle again in every view");
   // The key goes off between two views: the frame ends as it began.
   std::vector<std::vector<float>> off;
   ++fd::g_s.frame;

@@ -341,11 +341,11 @@ inline void Tick(bool want) {
     }
   }
   static bool holdSaid = false;
-  if (const bool h = g_hold.load(); h != holdSaid) {
+  if (const bool h = g_net.hold.load(); h != holdSaid) {
     holdSaid = h;
     Log(h ? "stars: the two eyes' star draws differ: DCS's own stars in every view until they match again (frames that differed %llu)"
           : "stars: the two eyes' star draws match again: by angle in every view (frames that differed %llu)",
-        static_cast<unsigned long long>(g_uneven.load()));
+        static_cast<unsigned long long>(g_net.uneven.load()));
   }
   if (!want || g_fault.load()) return;
   ID3D11Device* dev = g_devSeen.load(std::memory_order_acquire);
@@ -405,7 +405,7 @@ inline void Tick(bool want) {
     const auto n = [](const std::atomic<uint64_t>& x) { return static_cast<unsigned long long>(x.load(std::memory_order_relaxed)); };
     Log("stars: both eyes: frames that differed %llu, fell back to DCS's stars %llu times%s; star draws past our draw hook, by angle all the same: periphery %llu / "
         "%llu, focus %llu / %llu; star passes %llu / %llu, %llu / %llu",
-        n(g_uneven), n(g_holds), g_hold.load() ? " (now)" : "", n(g_past[0]), n(g_past[1]), n(g_past[2]), n(g_past[3]), n(g_passes[0]), n(g_passes[1]), n(g_passes[2]),
+        n(g_net.uneven), n(g_net.holds), g_net.hold.load() ? " (now)" : "", n(g_past[0]), n(g_past[1]), n(g_past[2]), n(g_past[3]), n(g_passes[0]), n(g_passes[1]), n(g_passes[2]),
         n(g_passes[3]));
   }
 }
@@ -427,7 +427,7 @@ inline void Shutdown() {
   g_search = false, g_kinds = 0, g_passAlso[0] = 0, g_nNotes = 0, g_passesLooked = 0;
   g_refValid = false;
   g_tally = Tally{}, g_lastStar = nullptr;
-  g_hold = false, g_unevenSum = g_evenRun = 0, g_holdLen = kHoldFrames;
+  g_net.Reset();
   g_obj.Release();
   memset(g_cbNow, 0, sizeof(g_cbNow));
   if (ID3D11Device* d = g_devSeen.exchange(nullptr)) d->Release();

@@ -1549,8 +1549,21 @@ void STDMETHODCALLTYPE R_VsSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView*
   reinterpret_cast<SrvFn>(g_rpOrig[kRpVsSrv])(c, s, n, v);
   RearmIndirectSeh(c);
 }
+// view_fix.h: the sun's glare. Our copies may have met a toggled table: the draw hooks back after them.
+void GlareBoundSeh(Ctx* c, UINT n, ID3D11ShaderResourceView* const* v) {
+  if (c != g_ctx || t_inHook || g_stopping.load(std::memory_order_relaxed) || g_fault.load(std::memory_order_relaxed)) return;
+  t_inHook = true;
+  __try {
+    vfix::GlareBound(c, g_dev, n, v);
+    Rearm(c);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_fault = true;
+  }
+  t_inHook = false;
+}
 void STDMETHODCALLTYPE R_PsSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
   reinterpret_cast<SrvFn>(g_rpOrig[kRpPsSrv])(c, s, n, v);
+  if (vfix::g_glare.inPass && s < 8) GlareBoundSeh(c, n, v);
   RearmIndirectSeh(c);
 }
 void STDMETHODCALLTYPE R_IaVb(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* o) {
@@ -1580,10 +1593,10 @@ extern void* const kRpHooks[kRpCount] = {reinterpret_cast<void*>(&R_VsSrv), rein
                                   reinterpret_cast<void*>(&R_IaVb), reinterpret_cast<void*>(&R_IaIb)};
 // At the begin of a pass armed for the spread (after Arm took the indirect entry): the setters' slots that hold
 // d3d11's own entry (or our hook from an earlier arm). Returns how many are armed.
-int ArmRearmPoints() {
+int ArmRearmPoints(int from = 0, int to = kRpCount) {
   if (!g_vt) return 0;
   int n = 0;
-  for (int k = 0; k < kRpCount; ++k) {
+  for (int k = from; k < to; ++k) {
     if (g_rpSlot[k] < 0) g_rpSlot[k] = DcsQv_ContextSlot(kRpNames[k]);
     if (g_rpSlot[k] < 0 || g_rpArmed[k]) {
       n += g_rpArmed[k] ? 1 : 0;
@@ -1813,7 +1826,7 @@ inline uint64_t VbFrame(void* pass) {
 }
 
 void OnBoundaryBody(void* pass, bool begin, int depth) {
-  if (depth == 0 && vfix::Wanted()) vfix::OnTop(pass, begin);  // view_fix.h: which view, its lamps
+  if (depth == 0 && (vfix::Wanted() || vfix::GlareOpen())) vfix::OnTop(pass, begin);  // view_fix.h: which view, its lamps
   {
     if (begin) {
       if (depth != 0) return;
@@ -1868,6 +1881,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
           g_heatUnwatched.fetch_add(1, std::memory_order_relaxed);
         }
         vbsp::g_rt.fast = false;  // BillboardFastReject: the other arms of this pass see every draw
+        if (vfix::g_glare.inPass && armed) ArmRearmPoints(kRpPsSrv, kRpPsSrv + 1);  // where DCS binds the glare's value
         if (vbWanted && armed && g_armed[kDIdxInd]) vbsp::NoteRearmPoints(ArmRearmPoints());
         vbsp::PassArmed(vbWanted, armed && g_armed[kDIdxInd]);
       } else if (vbWanted) {
