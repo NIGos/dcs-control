@@ -153,6 +153,7 @@ struct Config {
   double threeViewsStripNdc = 0.55;      // [Views] ThreeViewsStripNdc (0.2-0.9): the right periphery's world is drawn for NDC x >= it
   int threeViewsIsolate = 0;             // [Views] ThreeViewsIsolate (dev bitmask, default 0): 1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no motion target record, 16 terrain planes in our own constant buffer instead of DCS's
   int threeViewsKeyVk = 0, threeViewsKeyMods = 0;  // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles it in flight
+  bool farGroundShade = false;           // [Views] FarGroundShade (view_fix.h, live): flat far ground no longer shadows itself in the periphery
   bool lampLight = false;                // [Views] LampLight (view_fix.h, live): the periphery's lamps get the focus's brightness
   int suiteThreeViewsTiming = 0;         // [Suite] ThreeViewsTiming: OFF / ON pairs (0 = off), [Suite] WaterSkipTimingFrames frames per block
   int billboardVbSpread = 0;             // [D3D] BillboardVbSpread (vb_spread.h, "Faster distant trees": the SpeedTree billboard draws' 720-byte VB rebound to a copy with this stride, 72..4096 multiple of 4; the app writes 256 on, 0 off; default 0 = nothing installed)

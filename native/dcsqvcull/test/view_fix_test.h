@@ -169,8 +169,200 @@ void TrackTests() {
   Reset(0);
 }
 
+// --- the far ground's shade: DCS's own SSAO.fx on drawn scenes (WARP), in the sizes and zooms of a real flight
+struct View {
+  float p00, p11;
+  UINT w, h;
+};
+constexpr View kPer{0.7807f, 0.7906f, 624, 616}, kFoc{2.6025f, 2.6355f, 1132, 1120};
+struct Pic {
+  std::vector<float> ao;  // w x h, 1 = no shade
+  UINT w = 0;
+};
+// From `height` metres over flat ground (y up), the head level or rolled by `roll` degrees, with a wall across at `wall` metres (0: none) of `top` metres.
+bool Shade(estest::Warp& w, ID3D11VertexShader* vs, ID3D11PixelShader* ps, const View& v, float height, float wall, float top, Pic* out, double roll = 0) {
+  const double sr = sin(roll * 3.14159265358979 / 180), cr = cos(roll * 3.14159265358979 / 180);  // the ground's normal in the view: (sr, cr, 0)
+  constexpr float kNear = 0.02f, kP22 = -7.1429e-8f;
+  std::vector<float> depth(static_cast<size_t>(v.w) * v.h), norm(depth.size() * 4 * 6);
+  std::vector<uint32_t> stencil(depth.size() * 2, 0u);
+  const size_t slice = depth.size() * 4;
+  for (UINT y = 0; y < v.h; ++y)
+    for (UINT x = 0; x < v.w; ++x) {
+      const size_t i = static_cast<size_t>(y) * v.w + x;
+      const double ty = cr * (1 - 2 * (y + 0.5) / v.h) / v.p11 + sr * (2 * (x + 0.5) / v.w - 1) / v.p00;  // up per metre of depth
+      double z = ty < 0 ? -height / ty : 1e30;
+      const bool onWall = wall > 0 && z > wall && wall * ty < top - height;
+      if (onWall) z = wall;
+      depth[i] = z > 2.7e5 ? 0.0f : static_cast<float>(kP22 + kNear / z);
+      float* n4 = &norm[slice * 4 + i * 4];  // t4.xy: normal x and z
+      const double px = onWall ? 0 : sr / (sr + cr), pz = onWall ? -1 : 0;  // packNormal.hlsl: x and z over |x| + |y| + |z|, then their sum and difference
+      n4[0] = static_cast<float>(0.5 + 0.5 * (px + pz)), n4[1] = static_cast<float>(0.5 + 0.5 * (px - pz));
+      norm[slice * 2 + i * 4] = 1.0f;  // t2.x > 0.5: y up
+    }
+  uint32_t cb0[8] = {};
+  cb0[2] = eshd::FBits(3.0f), cb0[6] = v.w, cb0[7] = v.h;
+  std::vector<uint32_t> cb7(eshd::kCb7Bytes / 4, 0u);
+  const double id[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+  const double p[4][4] = {{v.p00, 0, 0, 0}, {0, v.p11, 0, 0}, {0, 0, kP22, 1}, {0, 0, kNear, 0}};  // rows: x y z w of a row vector
+  double inv[4][4];
+  eshd::Inv4(p, inv);
+  eshd::StoreCols(id, &cb7[32]), eshd::StoreCols(p, &cb7[64]), eshd::StoreCols(inv, &cb7[80]);
+  using Microsoft::WRL::ComPtr;
+  ComPtr<ID3D11Texture2D> t[3], rt[2], st;
+  ComPtr<ID3D11ShaderResourceView> srv[3];
+  ComPtr<ID3D11RenderTargetView> rtv[2];
+  ComPtr<ID3D11Buffer> cb[2];
+  D3D11_TEXTURE2D_DESC td{v.w, v.h, 1, 6, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE};
+  D3D11_SUBRESOURCE_DATA sd[6];
+  for (int s = 0; s < 6; ++s) sd[s] = {&norm[slice * s], v.w * 16, 0};
+  bool ok = SUCCEEDED(w.d->CreateTexture2D(&td, sd, &t[0]));
+  td.ArraySize = 1, td.Format = DXGI_FORMAT_R32_FLOAT, sd[0] = {depth.data(), v.w * 4, 0};
+  ok = ok && SUCCEEDED(w.d->CreateTexture2D(&td, sd, &t[1]));
+  td.Format = DXGI_FORMAT_R32G32_UINT, sd[0] = {stencil.data(), v.w * 8, 0};
+  ok = ok && SUCCEEDED(w.d->CreateTexture2D(&td, sd, &t[2]));
+  for (int i = 0; i < 3; ++i) ok = ok && SUCCEEDED(w.d->CreateShaderResourceView(t[i].Get(), nullptr, &srv[i]));
+  td.Format = DXGI_FORMAT_R32_FLOAT, td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  for (int i = 0; i < 2; ++i) ok = ok && SUCCEEDED(w.d->CreateTexture2D(&td, nullptr, &rt[i])) && SUCCEEDED(w.d->CreateRenderTargetView(rt[i].Get(), nullptr, &rtv[i]));
+  td.BindFlags = 0, td.Usage = D3D11_USAGE_STAGING, td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ok = ok && SUCCEEDED(w.d->CreateTexture2D(&td, nullptr, &st));
+  D3D11_BUFFER_DESC bd{32, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER};
+  D3D11_SUBRESOURCE_DATA c0{cb0}, c7{cb7.data()};
+  ok = ok && SUCCEEDED(w.d->CreateBuffer(&bd, &c0, &cb[0]));
+  bd.ByteWidth = eshd::kCb7Bytes;
+  ok = ok && SUCCEEDED(w.d->CreateBuffer(&bd, &c7, &cb[1]));
+  if (!ok) return false;
+  ID3D11RenderTargetView* rts[2] = {rtv[0].Get(), rtv[1].Get()};
+  ID3D11ShaderResourceView* srvs[3] = {srv[0].Get(), srv[1].Get(), srv[2].Get()};
+  ID3D11Buffer* cbs[8] = {cb[0].Get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, cb[1].Get()};
+  D3D11_VIEWPORT vp{0, 0, static_cast<float>(v.w), static_cast<float>(v.h), 0, 1};
+  w.c->ClearState();
+  w.c->OMSetRenderTargets(2, rts, nullptr), w.c->RSSetViewports(1, &vp);
+  Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs;
+  D3D11_RASTERIZER_DESC rd{D3D11_FILL_SOLID, D3D11_CULL_NONE};
+  w.d->CreateRasterizerState(&rd, &rs), w.c->RSSetState(rs.Get());
+  w.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  w.c->VSSetShader(vs, nullptr, 0), w.c->PSSetShader(ps, nullptr, 0);
+  w.c->PSSetShaderResources(0, 3, srvs), w.c->PSSetConstantBuffers(0, 8, cbs);
+  w.c->Draw(4, 0);
+  w.c->ClearState();
+  w.c->CopyResource(st.Get(), rt[0].Get());
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (FAILED(w.c->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+  out->ao.resize(depth.size()), out->w = v.w;
+  for (UINT y = 0; y < v.h; ++y) memcpy(&out->ao[static_cast<size_t>(y) * v.w], static_cast<const uint8_t*>(m.pData) + static_cast<size_t>(y) * m.RowPitch, v.w * 4);
+  w.c->Unmap(st.Get(), 0);
+  return true;
+}
+// Sky light left on the ground within 6 pixels of `z` metres (what DCS's blur averages), after its pow(x, 3).
+double Left(const Pic& p, const View& v, float height, double z, double roll = 0) {
+  const double sr = sin(roll * 3.14159265358979 / 180), cr = cos(roll * 3.14159265358979 / 180);
+  double sum = 0, c = 0;
+  for (UINT x = 0; x < p.w; ++x) {
+    const double ty = (-height / z - sr * (2 * (x + 0.5) / v.w - 1) / v.p00) / cr;  // that distance in this column
+    const int row = static_cast<int>((1 - v.p11 * ty) / 2 * v.h);
+    for (int y = row - 6; y <= row + 6; ++y)
+      if (y >= 0 && y < static_cast<int>(v.h)) sum += p.ao[static_cast<size_t>(y) * p.w + x], ++c;
+  }
+  return c ? pow(sum / c, 3) : 1;
+}
+std::string FixtureLift(const char* text) {
+  std::string out;
+  return eshd::PatchSsaoLift(text, &out) ? out : "refused";
+}
+void ShadeTests() {
+  const std::string line = eshd::kSsaoLift;
+  Check(FixtureLift(("a;\r\n\t" + line + "\r\nb;").c_str()) == "a;\r\n\t" + std::string(eshd::kSsaoLiftPx) + "\r\nb;" && FixtureLift("a") == "refused" && FixtureLift((line + line).c_str()) == "refused",
+        "view fixes: shade: one line changes, and a text without it or with two of it is refused");
+  if (!dcsinstall::Found()) return QvSkip("view fixes: shade: no DCS install\n");
+  eshd::SsaoBuild b;
+  const bool built = eshd::BuildSsao(dcsinstall::Shaders(), &b), lifted = built && eshd::BuildSsaoLift(dcsinstall::Shaders(), &b);
+  if (!lifted) printf("  view fixes: %s %s\n", b.why.c_str(), b.liftWhy.c_str());
+  Check(lifted, "view fixes: shade: our build of DCS's installed SSAO.fx is the tested code (64 and 128)");
+  if (!lifted) {
+    uint32_t len;
+    std::string src, var, lift, why;
+    eshd::TreeInclude::ReadAll(dcsinstall::Shaders() + L"deferred\\SSAO.fx", &src);
+    std::vector<uint8_t> code;
+    if (eshd::PatchSsaoSource(src, &var, &why) && eshd::PatchSsaoLift(var, &lift))
+      for (int k = 0; k < 2; ++k)
+        if (eshd::CompileSsao(lift + eshd::kSsaoEntries, dcsinstall::Shaders(), eshd::kSsaoEntry[k], &code, &why)) {
+          const uint64_t h = eshd::ShexHash(code, &len);
+          printf("  view fixes: code %d: %016llx %u\n", k, static_cast<unsigned long long>(h), len);
+        }
+    return;
+  }
+  estest::Warp w;
+  if (!w.Make()) return QvSkip("view fixes: shade: no WARP\n");
+  ID3D11Device* const dev0 = eshd::g_dev;
+  ID3D11DeviceContext* const ctx0 = eshd::g_ctx;
+  eshd::g_dev = w.d, eshd::g_ssao.blobs = b;
+  Check(eshd::CreateSsaoObjects() && eshd::g_ssao.lift[0] && eshd::g_ssao.lift[1], "view fixes: shade: the builds create on a device");
+  double leastPer = 1, leastNew = 1, leastFoc = 1;
+  bool same = true, drawn = true;
+  for (const double roll : {0.0, 10.0})
+    for (const float h : {150.0f, 500.0f, 1500.0f}) {
+      Pic s, n, f, fn;
+      drawn = drawn && Shade(w, eshd::g_ssao.fpVs, eshd::g_ssao.ours[1], kPer, h, 0, 0, &s, roll) && Shade(w, eshd::g_ssao.fpVs, eshd::g_ssao.lift[1], kPer, h, 0, 0, &n, roll) &&
+              Shade(w, eshd::g_ssao.fpVs, eshd::g_ssao.ours[1], kFoc, h, 0, 0, &f, roll) && Shade(w, eshd::g_ssao.fpVs, eshd::g_ssao.lift[1], kFoc, h, 0, 0, &fn, roll);
+      if (!drawn) break;
+      same = same && f.ao == fn.ao;
+      for (const double z : {3000.0, 10000.0}) {
+        const double ls = Left(s, kPer, h, z, roll), ln = Left(n, kPer, h, z, roll), lf = Left(f, kFoc, h, z, roll);
+        printf("  view fixes: flat ground from %4.0f m at %5.0f m, head rolled %2.0f deg: sky light left: periphery %.3f -> %.3f, focus %.3f\n", h, z, roll, ls, ln, lf);
+        leastPer = (std::min)(leastPer, ls), leastNew = (std::min)(leastNew, ln), leastFoc = (std::min)(leastFoc, lf);
+      }
+    }
+  Check(drawn && leastPer < 0.85 && leastFoc > 0.995, "view fixes: shade: as DCS has it flat ground at 3 and 10 km darkens itself in the periphery and not in the focus (128 samples)");
+  Check(drawn && leastNew > 0.995, "view fixes: shade: with the larger lift it does not in the periphery either");
+  Check(drawn && same, "view fixes: shade: at the focus's pixel size our build gives DCS's picture bit for bit");
+  {  // what must stay: the shade at the foot of a wall
+    for (const float wall : {20.0f, 100.0f, 400.0f}) {
+      Pic s, n, f;
+      const float eye = wall * 0.1f, top = wall * 0.4f;
+      if (!Shade(w, eshd::g_ssao.fpVs, eshd::g_ssao.ours[1], kPer, eye, wall, top, &s) || !Shade(w, eshd::g_ssao.fpVs, eshd::g_ssao.lift[1], kPer, eye, wall, top, &n) ||
+          !Shade(w, eshd::g_ssao.fpVs, eshd::g_ssao.ours[1], kFoc, eye, wall, top, &f))
+        break;
+      const auto dark = [&](const Pic& p, const View& v) { return 1 - Left(p, v, eye, wall); };
+      printf("  view fixes: foot of a wall at %3.0f m: shade periphery %.3f -> %.3f, focus %.3f\n", wall, dark(s, kPer), dark(n, kPer), dark(f, kFoc));
+      if (wall < 50) Check(dark(n, kPer) > 0.75 * dark(s, kPer), "view fixes: shade: the shade at the foot of a near wall stays");
+    }
+  }
+  // the draw: periphery ours, focus DCS's own object, whatever the water skip says
+  eshd::g_ctx = w.c;
+  ID3D11PixelShader *dcs = nullptr, *at = nullptr;
+  w.d->CreatePixelShader(b.stock[1].data(), b.stock[1].size(), nullptr, &dcs);
+  eshd::g_ssao.ident[0] = dcs, eshd::g_ssao.identKind[0] = 1, eshd::g_ssao.nIdent = 1;
+  const uint32_t mask0 = eshd::g_mask.load();
+  std::string got;
+  const auto draws = [&](uint32_t keys, uint32_t mask, int views) {
+    Reset(keys), eshd::g_mask = mask, got.clear();
+    for (auto& c : c_shade) c = 0;
+    Frames(2, views, "SSAOPass", [&](int n, int) {
+      w.c->PSSetShader(dcs, nullptr, 0);
+      ID3D11PixelShader* back = eshd::SsaoPre(w.c);
+      w.c->PSGetShader(&at, nullptr, nullptr);
+      if (n) got += at == dcs ? 'd' : at == eshd::g_ssao.lift[1] ? 'L' : at == eshd::g_ssao.variant[1] ? 'w' : '?';
+      at->Release();
+      if (back) back->Release();
+    });
+    return got;
+  };
+  const bool swaps = draws(kShade, 0, 4) == "LLdd" && c_shade[0] == 1 && c_shade[1] == 1 && c_shade[2] == 1 && c_shade[3] == 1 && draws(kShade, 1, 4) == "LLww" && draws(0, 1, 4) == "wwww" &&
+                     draws(0, 0, 4) == "dddd" && draws(kShade, 0, 2) == "dd" && draws(kLamps, 0, 4) == "dddd";
+  ID3D11PixelShader* const kept = eshd::g_ssao.lift[1];
+  eshd::g_ssao.lift[1] = nullptr;
+  Check(swaps && draws(kShade, 0, 4) == "dddd", "view fixes: shade: the periphery's draws get our build, the focus's DCS's own, plain stereo and a missing build stay stock");
+  eshd::g_ssao.lift[1] = kept;
+  eshd::g_mask = mask0, eshd::g_ssao.nIdent = 0, eshd::g_ssao.ident[0] = nullptr;
+  Reset(0);
+  eshd::ReleaseSsaoObjects();
+  dcs->Release();
+  eshd::g_ctx = ctx0, eshd::g_dev = dev0;
+}
+
 void Run() {
   TrackTests();
   LampTests();
+  ShadeTests();
 }
 }  // namespace vfixtest

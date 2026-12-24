@@ -144,6 +144,19 @@ inline bool PatchSsaoSource(const std::string& src, std::string* out, std::strin
   return true;
 }
 
+// The periphery's build ([Views] FarGroundShade, view_fix.h): the variant's text with the lift of the start point at least 1.25 pixels, the larger
+// side (2 / (gProj x viewport) is a pixel's tangent). The line stands exactly once, or nothing is built.
+constexpr char kSsaoLift[] = "const float bias = vPos.z*0.001;";
+constexpr char kSsaoLiftPx[] = "const float bias = vPos.z*max(0.001, 2.5 / min(abs(gProj._11) * viewport.z, abs(gProj._22) * viewport.w));";
+constexpr Proven kSsaoLiftProven[2] = {{0, 0x19d01c2693bf3e72ull, 0, 5848}, {0, 0x8c1050fbb2e20032ull, 0, 5848}};  // .variant: our build's code
+inline bool PatchSsaoLift(const std::string& variant, std::string* out) {
+  const size_t p = variant.find(kSsaoLift);
+  if (p == std::string::npos || variant.find(kSsaoLift, p + 1) != std::string::npos) return false;
+  *out = variant;
+  out->replace(p, sizeof(kSsaoLift) - 1, kSsaoLiftPx);
+  return true;
+}
+
 // --- identity by output -----------------------------------------------------
 // out[c] = one case's read-back words. Returns the index of the only candidate whose every case equals DCS's bit
 // for bit, -1 when none does, -2 when several do (not discriminated: never taken).
@@ -581,6 +594,8 @@ bool CreatedHash(void* obj, std::array<uint8_t, 16>* h) {
 struct SsaoBuild {
   std::vector<uint8_t> stock[2], variant[2];
   std::string why;  // empty when built and pinned
+  std::vector<uint8_t> lift[2];  // the periphery's (BuildSsaoLift); empty: not built
+  std::string liftWhy;
 };
 // The include handler for DCS's shader tree: "x.hlsl" next to the including file first, then the tree's root (fxc's
 // order with /I <root>). The main file is given as text (the patched or plain SSAO.fx).
@@ -709,6 +724,28 @@ bool BuildSsao(const std::wstring& shaderRoot, SsaoBuild* b) {
   return true;
 }
 
+// After BuildSsao: the periphery's build. A refusal here leaves the rest as it is.
+bool BuildSsaoLift(const std::wstring& shaderRoot, SsaoBuild* b) {
+  std::string src, var, lift, why;
+  b->liftWhy.clear();
+  if (!TreeInclude::ReadAll(shaderRoot + L"deferred\\SSAO.fx", &src) || !PatchSsaoSource(src, &var, &why) || !PatchSsaoLift(var, &lift)) {
+    b->liftWhy = "SSAO.fx does not have the known line";
+    return false;
+  }
+  lift += kSsaoEntries;
+  for (int k = 0; k < 2; ++k) {
+    uint32_t len = 0;
+    if (!CompileSsao(lift, shaderRoot, kSsaoEntry[k], &b->lift[k], &why)) b->liftWhy = "compile failed: " + why.substr(0, 200);
+    else if (const uint64_t h = ShexHash(b->lift[k], &len); h != kSsaoLiftProven[k].variant || len != kSsaoLiftProven[k].variantBytes) {
+      char t[120];
+      snprintf(t, sizeof(t), "%s: code %016llx (%u bytes) is not the tested one", kSsaoName[k], static_cast<unsigned long long>(h), len);
+      b->liftWhy = t;
+    }
+    if (!b->liftWhy.empty()) return b->lift[0].clear(), b->lift[1].clear(), false;
+  }
+  return true;
+}
+
 // The fingerprint VS: a full-screen strip, projPos = position (DCS's own SSAO VS does the same).
 constexpr char kFpVs[] = R"(
 struct VO { float4 pos : SV_POSITION; float4 projPos : TEXCOORD0; };
@@ -776,6 +813,7 @@ struct SsaoState {
   SsaoBuild blobs;
   ID3D11PixelShader* ours[2] = {};     // our stock builds (fingerprint references)
   ID3D11PixelShader* variant[2] = {};  // the water-skip variants
+  ID3D11PixelShader* lift[2] = {};     // ... with the periphery's lift ([Views] FarGroundShade); null: not built
   ID3D11VertexShader* fpVs = nullptr;
   // identified DCS objects (render thread reads; worker appends before publishing g_nIdent)
   ID3D11PixelShader* ident[8] = {};
@@ -1222,6 +1260,10 @@ ID3D11PixelShader* SsaoPre(Ctx* c) {
   int kindIdx = -1;
   for (int i = 0; i < n; ++i)
     if (g_ssao.ident[i] == ps) kindIdx = g_ssao.identKind[i];
+  if (kindIdx >= 0 && vfix::ShadeHere(g_ssao.lift[kindIdx] != nullptr)) {
+    c->PSSetShader(g_ssao.lift[kindIdx], nullptr, 0);
+    return ps;
+  }
   if (kindIdx >= 0 && (g_mask.load(std::memory_order_relaxed) & 1u) && g_ssao.variant[kindIdx]) {
     c->PSSetShader(g_ssao.variant[kindIdx], nullptr, 0);
     g_swaps.fetch_add(1, std::memory_order_relaxed);
@@ -2070,6 +2112,7 @@ bool CreateSsaoObjects() {
         FAILED(g_dev->CreatePixelShader(g_ssao.blobs.variant[k].data(), g_ssao.blobs.variant[k].size(), nullptr,
                                         &g_ssao.variant[k])))
       return false;
+    if (!g_ssao.blobs.lift[k].empty() && FAILED(g_dev->CreatePixelShader(g_ssao.blobs.lift[k].data(), g_ssao.blobs.lift[k].size(), nullptr, &g_ssao.lift[k]))) return false;
   }
   std::vector<uint8_t> vs;
   std::string err;
@@ -2090,6 +2133,7 @@ void ReleaseSsaoObjects() {
   for (int k = 0; k < 2; ++k) {
     if (g_ssao.ours[k]) g_ssao.ours[k]->Release(), g_ssao.ours[k] = nullptr;
     if (g_ssao.variant[k]) g_ssao.variant[k]->Release(), g_ssao.variant[k] = nullptr;
+    if (g_ssao.lift[k]) g_ssao.lift[k]->Release(), g_ssao.lift[k] = nullptr;
   }
   if (g_ssao.fpVs) g_ssao.fpVs->Release(), g_ssao.fpVs = nullptr;
 }
@@ -2179,7 +2223,7 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   if (!(mask & 3u)) Status("disabled");  // the key is 0 or the kill switch is on (review L9)
   // With a census key set, DCS's SSAO shaders are identified too (the census's identity column); nothing is swapped
   // unless bit 0 is on.
-  g_identWanted = (mask & 1u) || censusKey != 0;
+  g_identWanted = (mask & 1u) || censusKey != 0 || vfix::ShadeOn();
   const bool wantCensus = censusKey != 0 && censusKey != g_cKey.load();
   if (!(mask & 2u)) sfilt::GuardDrop(sfilt::kGuardHeat);
   if (!g_identWanted.load() && !wantCensus && !(mask & 2u) && !g_installed.load() && g_cState.load() == 0 &&
@@ -2212,7 +2256,7 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   // SSAO build (once per payload)
   if (g_identWanted.load() && g_ssao.build.load() == 0) {
     const std::wstring root = ShaderRoot();
-    if (BuildSsao(root, &g_ssao.blobs) && CreateSsaoObjects()) {
+    if (BuildSsao(root, &g_ssao.blobs) && (BuildSsaoLift(root, &g_ssao.blobs), true) && CreateSsaoObjects()) {
       g_ssao.build = 1;
       Log("early shaders: SSAO recipe ready: our builds of DCS's deferred\\SSAO.fx reproduce the proven code "
           "(64 %016llx, 128 %016llx), variants pinned; DCS's SSAO shaders are identified by output at their first "
@@ -2225,6 +2269,11 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
       Log("early shaders: SSAO recipe not available (DCS's SSAO stays stock, not identified): %s",
           g_ssao.blobs.why.empty() ? "objects not created" : g_ssao.blobs.why.c_str());
     }
+  }
+  if (vfix::ShadeOn()) {
+    if (g_ssao.build.load() < 0) vfix::g_shadeNo("DCS's SSAO.fx is not the known one");
+    else if (!g_ssao.lift[0]) vfix::g_shadeNo("our build of SSAO.fx is not the tested one");
+    else if (!g_ssao.nIdent.load() && g_ssao.rejected >= 4) vfix::g_shadeNo("none of DCS's shaders in that pass is a known one");
   }
   // fingerprint jobs
   const ULONGLONG now = GetTickCount64();

@@ -535,7 +535,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
     {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"PeripheralLodScale", L"50"}, {L"Model", L"FocusTwin", L"1"},
     {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
-    {L"Views", L"LampLight", L"1"},  // view_fix.h (default 0)
+    {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"},  // view_fix.h (default 0)
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
@@ -551,7 +551,7 @@ void PresetRequested() {
   chainfast::g_mask = 7;
   sfast::g_mask = 3;
   eshd::g_mask = 3;
-  vfix::g_keys = vfix::kLamps;
+  vfix::g_keys = ~0u;
   vbsp::g_stride = 256;
   vbsp::g_packK = 16;
   vbpin::g_want = true;
@@ -693,6 +693,7 @@ const KeyRow kKeys[] = {
     {L"D3D", L"ShaderFast", kNum, L"3", IV(g_cfg.shaderFast)},
     {L"D3D", L"EarlyShaders", kNum, L"0", IV(g_cfg.earlyShaders)},
     {L"Views", L"LampLight", kNum, L"0", IV(g_cfg.lampLight ? 1 : 0)},
+    {L"Views", L"FarGroundShade", kNum, L"0", IV(g_cfg.farGroundShade ? 1 : 0)},
     {L"D3D", L"SmallExactOff", kNum, L"0", IV(g_cfg.smallExactOff)},  // the small exact levers' A/B master (dev ini only)
     {L"D3D", L"RtLeanOff", kNum, L"512", IV(g_cfg.rtLeanOff)},  // default 512: bit 512 (off-thread list release) off; the render-thread efficiency levers' A/B kill bits (dev ini only)
     {L"D3D", L"PassInfoCache", kNum, L"0", IV(g_cfg.passInfoCache)},  // small exact 2; the app writes 1

@@ -13,12 +13,18 @@
 // is changed in a copy on its way through the guard's hook on that upload (empty_item_guard.h). No draw, no GPU cost. Of 15,960 DCS shaders
 // read, 2,809 have the block and only the two lamp shaders use these two values (2.9.34). The focus's zoom is the frame before's.
 //
+// [Views] FarGroundShade. DCS's ambient occlusion (deferred\SSAO.fx) lifts its start point off the surface by 0.001 of its distance, a fixed angle,
+// and compares it with the depth of whole pixels. A pixel of the focus is 0.0007 of the distance, one of the periphery 0.004: there the lift is too
+// small and flat far ground shadows itself. With the key on the periphery's lift is at least 1.25 pixels (the larger side), so the ground is as
+// clear as in the focus. early_shaders.h does it: DCS's shader is known by its output there, and the periphery's draws get our build of the same
+// source with that one line changed (and the exact water skip); the focus's draws keep DCS's own object.
+//
 // Render thread but for Tick / Shutdown (worker).
 #pragma once
 
 namespace vfix {
 
-enum Key : uint32_t { kLamps = 1u };
+enum Key : uint32_t { kLamps = 1u, kShade = 2u };
 std::atomic<uint32_t> g_keys{0};  // as applied
 
 inline void Count(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }  // one writer: the render thread
@@ -107,6 +113,18 @@ const void* LampUpload(const void* data, int32_t size) {
   return g_lamps.block;
 }
 
+// --- the far ground's shade (early_shaders.h swaps) --------------------------
+std::atomic<uint64_t> c_shade[4]{};  // per view: draws with the larger lift (periphery), draws left to DCS (focus)
+Refusal g_shadeNo;
+inline bool ShadeOn() { return (g_keys.load(std::memory_order_relaxed) & kShade) != 0; }
+// At an identified ambient occlusion draw: does it get our build?
+inline bool ShadeHere(bool have) {
+  const int v = ShadeOn() ? g_track.View() : -1;
+  if (v < 0 || (v < 2 && !have)) return false;
+  Count(c_shade[v]);
+  return v < 2;
+}
+
 // --- wiring ----------------------------------------------------------------
 // A top-level pass's begin and end (early_shaders.h's boundary, before its own work).
 void OnTop(void* pass, bool begin) {
@@ -131,17 +149,19 @@ void Tick(uint32_t keys) {
   }
   g_keys = on;
   if (!(keys & kLamps) && lampsIn) eiguard::ForUpload(nullptr), lampsIn = false;
-  if (on != said) Log("view fixes: lamps %s", (on & kLamps) ? "on" : "off"), said = on;
+  if (on != said) Log("view fixes: lamps %s, far ground's shade %s", (on & kLamps) ? "on" : "off", (on & kShade) ? "on" : "off"), said = on;
   if (!on) return;
   static ULONGLONG last = 0;
   const ULONGLONG now = GetTickCount64();
   if (on & kLamps) g_lampNo.Log1("the lamps");
+  if (on & kShade) g_shadeNo.Log1("the far ground's shade");
   if (now - last < 60000) return;
   last = now;
   const auto n = [](const std::atomic<uint64_t>& c) { return static_cast<unsigned long long>(c.load(std::memory_order_relaxed)); };
   if (on & kLamps)
     Log("view fixes: lamps: blocks changed periphery L %llu R %llu (x%.3f, x%.3f), focus read and left L %llu R %llu; stock: no focus yet %llu, refused %llu", n(c_lamp[0]),
         n(c_lamp[1]), g_lampRatio[0].load(), g_lampRatio[1].load(), n(c_lamp[2]), n(c_lamp[3]), n(c_lampWait), n(g_lampNo.n));
+  if (on & kShade) Log("view fixes: far ground's shade: draws changed periphery L %llu R %llu, focus left to DCS L %llu R %llu", n(c_shade[0]), n(c_shade[1]), n(c_shade[2]), n(c_shade[3]));
 }
 // The boundary callback is out (eshd::Shutdown).
 void Shutdown() {
