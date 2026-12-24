@@ -167,6 +167,10 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 
 ## Releases
 
+The app carries the user manual (`src/DcsVr.App/ui/manual`). Before a release with a new manual, run
+`python scripts/set-manual.py <User-Manual.pdf>`: it copies the PDF and lists the page of each section, which the **?**
+next to a page's title opens. `UI.manual` in `catalog.js` names the section of each page.
+
 - **Freeze.** Once the integration branch has what a release will carry, it is frozen: the freeze commit is named in
   `docs/MEASUREMENTS.md` (Retest queue, "Release" part) and the final package is built from it. After the freeze only
   fixes for something a release-blocking check found go in; every other change, however ready, waits for the next

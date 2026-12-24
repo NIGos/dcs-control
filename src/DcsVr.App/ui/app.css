@@ -125,6 +125,9 @@ body.live-mode .status-dot:not(.stuck):not(.error){background:var(--bl)}
 .window-controls button:focus-visible{outline-offset:-2px}
 #scrollArea{overflow:auto;padding:24px 28px 40px;scrollbar-width:thin;scrollbar-color:var(--ln2) transparent}
 #scrollArea>*{max-width:1010px}
+.page-head{display:flex;align-items:center;gap:12px}
+.page-manual{width:24px;height:24px;flex:none;display:grid;place-items:center;border:1px solid var(--ln2);border-radius:50%;color:var(--so);font-weight:600;font-size:13px;line-height:1}
+.page-manual:hover{border-color:var(--am);color:var(--amh)}
 .tray{display:flex;align-items:center;gap:10px;padding:8px 20px 8px 28px;background:var(--s1);border-top:2px solid var(--am);min-width:0}
 .tray.lv{border-color:var(--gr)}
 .tray p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

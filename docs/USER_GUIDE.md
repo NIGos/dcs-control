@@ -582,6 +582,7 @@ Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolk
 - **Headset panel messages**: what each message means.
 - **Detected on this PC**: headset software, versions and OpenXR layers.
 - **Updates and notices**: see [Updates](#updates). **Tour** shows the app again.
+- **User manual** opens the manual in a window of its own. The **?** next to a page's title opens it at the section about that page.
 
 #### Checks
 
@@ -623,7 +624,7 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | Feature | Changes live | Waits |
 | --- | --- | --- |
 | Engine Optimizations, when DCS started with them | each part, the key and its beeps | turning on Leave out tiny terrain triangles; the CPU optimizations |
-| Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge, Even lights | the size, shape and resolution of the focus area, Soft focus edge |
+| Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge, Even lights, Move focus with head angle | the size, shape and resolution of the focus area, Soft focus edge |
 | Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
 | DLSS 5 | Intensity, Style and the corrections | the area, the working scale |

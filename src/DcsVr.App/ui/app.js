@@ -263,12 +263,16 @@ function setFeature(p, key, on) {
 }
 /** The headset routes: the name shown, the profile id prefix and the headset software. */
 const ROUTES = {Pimax:{name:'Pimax',id:'pimax',software:'Pimax Play'}, SboysSteamVr:{name:'Sboys',id:'sboys',software:'SteamVR'}, VirtualDesktop:{name:'Quest 3 VD',id:'vd',software:'Virtual Desktop'}, QuestPro:{name:'Quest Pro VD',id:'vdpro',software:'Virtual Desktop'}};
+// <uses-rules>
 const vdRoute = p => p.runtime === 'VirtualDesktop';
+// </uses-rules>
 /** The entry of the headset menu a profile's route is: Virtual Desktop has two headsets, a Quest 3 and a Quest Pro. */
 const headsetOf = p => vdRoute(p) && p.questPro ? 'QuestPro' : p.runtime;
 const routeOf = p => ROUTES[headsetOf(p)] || ROUTES.Pimax;
 /** A Quest 3 has no eye tracking; a Quest Pro has (C# VrProfile.HeadsetWithoutGaze). */
+// <uses-rules>
 const noEyes = p => vdRoute(p) && !p.questPro;
+// </uses-rules>
 /** The headset menu: [route, name, line]. Optimizations only leaves DCS's VR settings, the runtime and the headset alone. */
 const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['SboysSteamVr','Pimax through SteamVR','Needs the Sboys driver'],['VirtualDesktop','Meta Quest 3','Streamed with Virtual Desktop'],['QuestPro','Meta Quest Pro','Virtual Desktop, with eye tracking'],['Desktop','Optimizations only','Any headset or monitor. DCS keeps its own VR settings.']];
 const routeName = p => HEADSETS.find(h => h[0] === (p.desktop ? 'Desktop' : headsetOf(p)))?.[1] ?? 'Pimax headset';
@@ -635,10 +639,12 @@ function field(path,type,values = null,condition = null,unit = '',hide = null,ma
 function placeFields() {
   const order = f => UI.groupOf[f.path].order;
   fields.sort((a,b) => Object.keys(UI.groups).indexOf(a.group) - Object.keys(UI.groups).indexOf(b.group) || ['main','adv','dev'].indexOf(a.level) - ['main','adv','dev'].indexOf(b.level) || order(a) - order(b));
+  let under = null;
   fields.forEach(f => {
     const head = UI.groups[f.group].heads?.[f.path], box = f.element.parentElement;
-    if (head) { const h = document.createElement('h3'); h.className = 'rows-head'; h.textContent = head; box.append(h); }
-    box.append(f.element);
+    if (under?.parentElement !== box) under = null;
+    if (head) { under = document.createElement('h3'); under.className = 'rows-head'; under.textContent = head; box.append(under); }
+    box.append(f.element); f.head = under;
   });
 }
 /** The section and tab frames, and each group's boxes: rows-<group>, adv-<group> and dev-<group>. What index.html holds
@@ -827,7 +833,9 @@ const HIDE_PARTS = [
   [p => p.quadGazeGlideMs > 0, p => quad(p) && p.gaze === 'EyeTracked' && !noEyes(p)], [p => p.quadEdgeMatch, p => effectiveFovea(p).blend > 0],
   [p => p.quadFocusFadeIn > 0, p => usesFoveatedFg(p)], [p => p.quadKeepHistoryOnSaccade, usesPeripheryStability],
   [p => p.quadBandMatch > 0, p => usesFoveatedFg(p)], [p => p.quadBandMatchColor, p => usesFoveatedFg(p) && p.quadBandMatch > 0]];
+/** The focus can follow the head's angle, and does (VrProfile.SupportsHeadFocus, UsesHeadFocus). */
 const headFocus = p => !p.desktop && noEyes(p) && quad(p) && p.gaze === 'Fixed';
+const usesHeadFocus = p => Boolean(headFocus(p) && p.quadHeadFocus);
 const usesFarDepth = p => Boolean(p.farDepth && !p.desktop && quad(p));
 /** Even lights can run (any Quad Views provider: the engine module does it), and runs (VrProfile.UsesEvenLights). */
 const evenLightsCan = p => !p.desktop && p.quadViews !== 'None';
@@ -1353,12 +1361,12 @@ function renderEngine() {
   const cpuOpt = (s.cpuOpt || []).map(p => `<dt>${escape(p.name)}</dt><dd class="cpu-opt-${escape(p.state)}">${escape(CPU_STATE[p.state] || p.state)}${p.reason ? ': ' + escape(p.reason) : ''}${cpuLater(p)}</dd>`).join('');
   // Depth boost, Visual realism, Far depth, Even lights, frame generation or 3D headphone audio alone installs the module too, with none of the
   // optimizations (its Perception-only mode; VrProfile.UsesEngineModule, EngineModuleRequired).
-  const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || usesEvenLights(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
+  const moduleUsed = engineFacts(profile) ? engineFacts(profile).moduleUsed : Boolean(profile && (engineRuns(profile) || usesDepthBoost(profile) || usesVisualRealism(profile) || usesFarDepth(profile) || usesEvenLights(profile) || usesHeadFocus(profile) || (profile.frameGen !== 'Off' && !profile.desktop) || usesBinauralAudio(profile)
     || usesAnyDlssImprovement(profile) || usesDlssViewPresets(profile) || usesCpuOpt(profile)));
   const change = profile && moduleUsed !== (s.state !== 'not-installed');
   const frameGenOn = Boolean(profile && profile.frameGen !== 'Off' && !profile.desktop);
   // Every feature VrProfile.UsesEngineModule counts: frame generation takes the cockpit outline, depth and motion from it.
-  const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Color and vision' : null, usesFarDepth(profile) ? 'Far depth' : null, usesEvenLights(profile) ? 'Even lights' : null,
+  const names = profile ? [usesDepthBoost(profile) ? 'Depth boost' : null, usesVisualRealism(profile) ? 'Color and vision' : null, usesFarDepth(profile) ? 'Far depth' : null, usesEvenLights(profile) ? 'Even lights' : null, usesHeadFocus(profile) ? 'the head-angle focus' : null,
     frameGenOn ? 'frame generation' : null, usesHudSymbology(profile) ? 'Sharp HUD' : null, usesBinauralAudio(profile) ? '3D headphone audio' : null,
     usesAnyDlssImprovement(profile) ? 'DLSS improvements' : null, usesDlssViewPresets(profile) ? 'the DLSS presets' : null, usesCpuOpt(profile) ? 'the CPU optimizations' : null].filter(Boolean) : [];
   const users = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('');
@@ -1486,9 +1494,9 @@ const usesVisualRealism = p => colorOn(p) || usesGazeDof(p) || gVisionOn(p);
 const usesGazePublish = p => usesGazeDof(p) || Boolean(gVisionOn(p) && p.gVisionUseGaze && layerGaze(p));
 // </uses-rules>
 /** DLSS is known to be off in DCS (ProfileValidation.DcsUsesDlss): neither Upscaling DLSS nor Anti-aliasing DLAA, and
- *  nothing here that Launch DCS turns it on for. Not read: false. */
+ *  nothing here that Launch DCS turns it on for (Optimizations only runs neither DLSS 5 nor Foveated SR). Not read: false. */
 const dcsSetting = key => String(state?.inventory?.dcsSettings?.[key] ?? '').replace(/["']/g,'').trim().toLowerCase();
-const dlssOffInDcs = p => { const upscaling = dcsSetting('graphics.Upscaling'); return Boolean(upscaling && upscaling !== 'dlss' && dcsSetting('graphics.AA') !== 'dlaa' && !nr(p) && !foveatedSr(p)); };
+const dlssOffInDcs = p => { const upscaling = dcsSetting('graphics.Upscaling'); return Boolean(upscaling && upscaling !== 'dlss' && dcsSetting('graphics.AA') !== 'dlaa' && (p.desktop || !nr(p) && !foveatedSr(p))); };
 /** What keeps a feature that is on (or a whole tab) from running: [text, setting to open], else null. */
 function groupNeed(id, p) {
   if (p && id === 'dlss') return dlssOffInDcs(p) ? ['DLSS is off in DCS, so these settings do nothing now. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS.'] : null;
@@ -1805,8 +1813,9 @@ function showReasons() {
     });
   });
 }
-/** Each Advanced line names what is in it; without a setting to show it is gone. */
+/** Each Advanced line names what is in it; without a setting to show it is gone, as a subheading is. */
 function renderAdvanced() {
+  const heads = new Map(); fields.forEach(f => { if (f.head) heads.set(f.head, heads.get(f.head) || !f.element.hidden); }); heads.forEach((shown, h) => h.hidden = !shown);
   Object.values(UI.groups).forEach(g => {
     const box = $('more-'+g.id); if (!box) return; const inside = fields.filter(f => f.group === g.id && f.level !== 'main' && !f.element.hidden && (f.level !== 'dev' || !$('dev-'+g.id).hidden));
     box.hidden = !inside.length; const text = `${inside.length} more: ${inside.map(f => f.title).join(', ')}`, line = $('moreSummary-'+g.id); if (line.textContent !== text) { line.textContent = text; line.title = text; }
@@ -1872,7 +1881,7 @@ function updateControls() {
     // A horizontal offset (fixed focus only): the left eye is drawn, its focus area moves right when it moves inward.
     const side = e.side ? num(Math.abs(e.side)*50)+'% '+(e.side < 0 ? 'toward the nose' : 'outward')+' (left eye shown)' : '';
     const fixed = [shift ? shift+' the center' : '', side].filter(Boolean).join(', ');
-    $('coverageGaze').textContent = quad(profile) || owns ? (profile.gaze === 'EyeTracked' ? (shift ? 'Follows your eyes, '+shift : 'Follows your eyes') : headFocus(profile) && profile.quadHeadFocus ? 'Follows your head'+(fixed ? ', '+fixed : '') : fixed ? 'Fixed '+fixed : 'Fixed in the center') : '';
+    $('coverageGaze').textContent = quad(profile) || owns ? (profile.gaze === 'EyeTracked' ? (shift ? 'Follows your eyes, '+shift : 'Follows your eyes') : usesHeadFocus(profile) ? 'Follows your head'+(fixed ? ', '+fixed : '') : fixed ? 'Fixed '+fixed : 'Fixed in the center') : '';
     $('coveragePeriphery').hidden = $('focusBox').hidden; }
   // Pimax Play's units for Quad Views; fractions of the view for stereo Cheeky without Quad Views.
   const pimaxFound = state?.pimax?.found;
@@ -2118,10 +2127,16 @@ document.addEventListener('change', e => {
 });
 /** The launch notice came or went with a poll: Home, the rows and the open status card follow. */
 function showLaunchNotice() { renderFeatures(); renderDashboard(); if (page === 'dlss5') refreshDlssFocus(); }
+/** DCS's own settings as the poll read them: the pilot can change them in the running DCS (DLSS on: its note goes). */
+function takeDcsSettings(values) {
+  if (!values || !state?.inventory || JSON.stringify(values) === JSON.stringify(state.inventory.dcsSettings)) return;
+  state.inventory.dcsSettings = values; renderFeatures(); updateControls(); sendChangedSoon(true);
+}
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
 async function pollDcs() {
   if (!state || busy || document.hidden) return;
-  try { const {dcsRunning, dcsStuck, dcsStuckIds, vramLine, launchNotice} = await request('dcsStatus');
+  try { const {dcsRunning, dcsStuck, dcsStuckIds, vramLine, launchNotice, dcsSettings} = await request('dcsStatus');
+    takeDcsSettings(dcsSettings);
     if (state && JSON.stringify(launchNotice ?? null) !== JSON.stringify(state.launchNotice ?? null)) { state.launchNotice = launchNotice ?? null; showLaunchNotice(); }
     // The video memory census lands after the scan that started it: its line appears with the next poll.
     if (state && vramLine !== undefined && (vramLine || null) !== (state.vramLine || null)) { state.vramLine = vramLine || null; renderDashboard(); }
@@ -2722,6 +2737,8 @@ document.addEventListener('click', e => {
   const hide = t.closest('[data-hide-card]'); if (hide) { const set = hiddenCards(); set.add(hide.dataset.hideCard); setHiddenCards(set); return; }
   if (t.closest('[data-unhide-cards]')) { setHiddenCards(new Set()); return; }
   if (t.closest('[data-whats-new]')) { showWhatsNew(false); return; }
+  // The manual: the page's ? opens the section about it, the button on Help the cover.
+  if (t.closest('#pageManual,[data-manual]')) { request('manual',{section:t.closest('#pageManual') ? UI.manual[page] ?? null : null}).catch(showError); return; }
   const link = t.closest('[data-link]'); if (link) { request('supportLink',{key:link.dataset.link}).catch(showError); return; }
 });
 /** The rail's Support: a small menu of the links that are set. */
@@ -2851,7 +2868,7 @@ function adoptDraft(next) {
   showProfile(); change(); boostChanged();
 }
 // Test hooks exercise the same controls and command bridge; the fixture host never starts DCS or opens dialogs.
-window.dcsUi = {engineRefusals,loadNotices,showLaunchNotice,refreshDlssFocus,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,openSearch,searchFor,renderSearch,renderChanges,undoLast,putBack,changesBetween,waitingChanges,groupOn,get page(){return page;},get undoSteps(){return undoSteps;},get flightLog(){return flightLog;},set flightLog(v){flightLog = v;},get presetContents(){return presetContents;},draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,HEADSETS,UI,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
+window.dcsUi = {engineRefusals,loadNotices,showLaunchNotice,refreshDlssFocus,renderNotices,get notices(){return notices;},set notices(v){notices = v; renderNotices();},renderHomeSide,renderSupportMenu,tipText,homeOutput,engineFacts,loadEngineFacts,engineRuns,renderFeatures,renderFlight,set flight(v){flight = v;},newsBullets,get homeLinks(){return homeLinks;},set homeLinks(v){homeLinks = v;},set supportPrompt(v){supportPrompt = v; renderHomeSide();},get supportPrompt(){return supportPrompt;},request,run,pollDcs,takeDcsSettings,renderDashboard,setBusy,askDxgiFirst,askDxgiFresh,checkUpdates,installUpdate,goBack,renderUpdates,set updates(v){updates = v;},setUpdateChecks,notesFragment,get updates(){return updates;},saveRuntime,forgetRuntime,adoptDraft,launchState,checkItems,loadFlight,resetToApplied,parseKey,keyLabel,get flight(){return flight;},get savedDraft(){return savedDraftJson;},set hrtfFixture(v){hrtfFixture = v;},importHrtf,removeHrtf,refreshAudio,get audioStatus(){return audioStatus;},refreshWorkflow:() => { renderOriginals(); updateWorkflow(); renderDashboard(); },applyLive,get liveStatus(){return liveStatus;},runsWith,navigate,openSearch,searchFor,renderSearch,renderChanges,undoLast,putBack,changesBetween,waitingChanges,groupOn,get page(){return page;},get undoSteps(){return undoSteps;},get flightLog(){return flightLog;},set flightLog(v){flightLog = v;},get presetContents(){return presetContents;},draft,sync,showProfile,invalidate:change,fields,withFeatures,featureState,featureNotes,featureSummary,deriveIdentity,FEATURES,HEADSETS,UI,ENGINE_PARTS,HIDE_PARTS,DLSS_PARTS,rereadPimax,refreshBoostPlan,renderBoostPlan,matchesApplied,effectiveFovea,revealSetting,get boostRequests(){return boostSequence;},get statusTimers(){return [engineTimer && 'engine',pupilTimer && 'pupil',audioTimer && 'audio'].filter(Boolean);},engineShaderRows:(w,c) => { engineWarmup = w; engineCache = c; return shaderRows(); },get profile(){return profile;},get plan(){return plan;},get invalid(){return invalid;},get state(){return state;}};
 // More / Less: shows or hides a setting's (or a card's) detail text; every page load starts with it folded.
 document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;

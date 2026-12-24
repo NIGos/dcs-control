@@ -68,6 +68,37 @@ internal static partial class WebVerification
         return new(null, pimax, Path.Combine(root, "profiles"), boost, bin);
     }
 
+    /// <summary>The manual as its window shows it, off screen: the PDF opens from the app's folder and a section's page is not
+    /// the cover.</summary>
+    private static async Task ManualView(CoreWebView2Environment env, IntPtr parent, string output, Action<string> log)
+    {
+        var folder = Path.Combine(AppContext.BaseDirectory, "ui", "manual");
+        var manual = ManualPages.Read(folder) ?? throw new IOException("The user manual is not in this package.");
+        var view = await env.CreateCoreWebView2ControllerAsync(parent).WaitAsync(TimeSpan.FromSeconds(30));
+        try
+        {
+            view.Bounds = new(0, 0, 1000, 1000); view.IsVisible = true;
+            ManualWindow.Configure(view.CoreWebView2, folder);
+            var pictures = new List<byte[]>(); var request = 0;
+            foreach (var page in new[] { 1, manual.PageOf("5.4"), manual.PageOf("8.4") })
+            {
+                var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Done(object? _, CoreWebView2NavigationCompletedEventArgs e) => ready.TrySetResult(e.IsSuccess);
+                view.CoreWebView2.NavigationCompleted += Done;
+                view.CoreWebView2.Navigate(ManualWindow.Address(page, ++request));
+                if (!await ready.Task.WaitAsync(TimeSpan.FromSeconds(20))) throw new IOException("The user manual did not open.");
+                view.CoreWebView2.NavigationCompleted -= Done;
+                // The viewer draws the page after the navigation has ended.
+                await Task.Delay(2500);
+                using var stream = new MemoryStream(); await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                pictures.Add(stream.ToArray()); File.WriteAllBytes(output + $"-manual-{page}.png", stream.ToArray());
+            }
+            if (pictures.Any(p => p.Length < 20_000) || pictures[0].AsSpan().SequenceEqual(pictures[1]) || pictures[1].AsSpan().SequenceEqual(pictures[2])) throw new IOException("The user manual shows no page, or the same one for two sections.");
+            log("User manual: opens at the cover, 5.4 and 8.4.");
+        }
+        finally { view.Close(); }
+    }
+
     /// <summary>The documentation views (docs/screenshots) at 1320 × 920, 100 %: a new profile's default values with every
     /// feature checked on the Pimax route and Pimax Play running, then Launch DCS (offline: DCS is never started) for the
     /// applied Home and Recovery, then Back to stock DCS. Written next to <paramref name="output"/> under the names
@@ -742,7 +773,8 @@ internal static partial class WebVerification
         var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter(),linksPath:links,notices:noticeFixture.Notices);
         using var source = new HwndSource(new HwndSourceParameters("DCS Control offline web verification") { Width = 1320, Height = 920, WindowStyle = unchecked((int)0x80000000), PositionX = -32000, PositionY = -32000 });
         var software = SoftwareOnly ? " --disable-gpu --disable-webgl --in-process-gpu --single-process --disable-sync --host-resolver-rules=\"MAP * ~NOTFOUND\"" : "";
-        var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,"browser"),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + software + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
+        Task<CoreWebView2Environment> Browser(string folder, string arguments) => CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,folder),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + arguments + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
+        var env = await Browser("browser", software);
         Log("Environment ready, creating hidden controller (software fixture: " + SoftwareOnly + ")");
         CoreWebView2Controller controller;
         try { controller = await env.CreateCoreWebView2ControllerAsync(source.Handle).WaitAsync(TimeSpan.FromSeconds(30)); }
@@ -832,6 +864,8 @@ internal static partial class WebVerification
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "3") { await CaptureList(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_FOCUS=<file.json>: close-ups of single settings for a UI text review, instead of the page matrix.
             if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_FOCUS") is { Length: > 0 } focusList) { await FocusViews(core, controller, output, focusList, Log); return; }
+            // The browser's PDF viewer needs processes of its own: as one process (the software fixture) the browser ends.
+            await ManualView(SoftwareOnly ? await Browser("browser-manual", software.Replace(" --in-process-gpu --single-process", "")) : env, source.Handle, output, Log);
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to app.js without being
             // listed here fails the run, so no page goes without screenshots.

@@ -162,8 +162,8 @@ window.UI = (() => {
     foveaSource: {name:'Focus area settings', was:'Focus area source', more:'Pimax Play is read at launch. In Set here, 30 means 30% of the view. In Pimax Play, FOV 30 leaves 70%.', choices:[['PimaxPlay','From Pimax Play','Uses the sizes set there.','Recommended'],['Profile','Set here','Uses the values below.']]},
     quadFocusScale: {name:'Focus resolution', was:'Center resolution', lead:'Above 100% adds detail and GPU load.', words:'blurry sharp unsharp supersampling'},
     pimaxPeripheral: {name:'Periphery resolution', was:'Peripheral resolution', lead:'Lower values reduce GPU load.', more:'Bundled Quad Views needs at least 16%.', words:'blurry edge shimmer fps faster'},
-    pimaxHorizontalFov: {name:'Focus width', was:'Horizontal FOV', lead:'Share of the view, as in Pimax Play’s Quick mode.'},
-    pimaxVerticalFov: {name:'Focus height', was:'Vertical FOV', lead:'Share of the view, as in Pimax Play’s Quick mode.'},
+    pimaxHorizontalFov: {name:'Focus width', was:'Horizontal FOV', lead:'Share of the view’s width.'},
+    pimaxVerticalFov: {name:'Focus height', was:'Vertical FOV', lead:'Share of the view’s height.'},
     pimaxVerticalOffset: {name:'Vertical position', was:'Vertical offset', lead:'Negative values move the focus area down.', more:'100 is a quarter of the view height. For cockpit gauges, try −10 to −20. With a fixed focus it counts from the center.'},
     pimaxHorizontalOffset: {name:'Horizontal position', was:'Horizontal offset', lead:'Negative values move the fixed focus area toward the nose.', more:'Mirrored for the two eyes. 100 is a quarter of the view width.'},
     quadHideFocusEdge: {name:'Hide the focus edge', lead:'Fewer visible flashes at the edge after a glance.', words:'flash flicker square rectangle'},
@@ -414,5 +414,9 @@ window.UI = (() => {
 
   const groupOf = {};
   for (const [id, g] of Object.entries(groups)) { g.id = id; for (const level of ['main','adv','dev']) g[level].forEach((path, i) => groupOf[path] = {group:id, level, order:i}); }
-  return {sections, groups, settings, actions, groupOf, tabGroups};
+  /* The section of the user manual about each page, for its ? (the pages of the sections: manual/pages.json). */
+  const manual = {home:'3.1', engine:'4.2', boost:'4.5', helpers:'4.7', quad:'5.1', framegen:'5.4', dlss:'5.6', dlss5:'5.8', fsr:'5.7', color:'6.1', night:'6.2', gvision:'6.3', dof:'6.4',
+    far:'6.5', depthboost:'6.5', eyedist:'6.6', pupil:'6.6', audio:'7.1', keys:'8.4', panel:'8.3', live:'8.2', flight:'8.5', presets:'3.3', dcs:'2.7', addons:'2.7', help:'9.2'};
+
+  return {sections, groups, settings, actions, manual, groupOf, tabGroups};
 })();

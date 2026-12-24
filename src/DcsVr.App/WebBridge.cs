@@ -11,7 +11,8 @@ namespace DcsVr.App;
 /// <summary>One serialized command channel. Web content never owns an approved deployment plan.</summary>
 internal sealed class WebBridge(ControlService service, Window? owner = null,
     Func<string?, string?, InventorySnapshot>? capture = null, bool offline = false, Func<string?, string?, FlightSources>? flightSources = null,
-    Updates? updates = null, string? releaseNotesPath = null, string? setupTemp = null, IHrtfConverter? hrtfConverter = null, string? linksPath = null, Notices? notices = null)
+    Updates? updates = null, string? releaseNotesPath = null, string? setupTemp = null, IHrtfConverter? hrtfConverter = null, string? linksPath = null, Notices? notices = null,
+    Func<string, int, Task>? openManual = null)
 {
     private readonly SemaphoreSlim _commands = new(1);
     private volatile string? _writing;
@@ -197,13 +198,13 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     }
     private Task<string>? UpdateRequest(string json)
     {
-        if (json.Length > 1024 || !(json.Contains("\"update", StringComparison.Ordinal) || json.Contains("\"whatsNew\"", StringComparison.Ordinal) || json.Contains("\"support", StringComparison.Ordinal))) return null;
+        if (json.Length > 1024 || !(json.Contains("\"update", StringComparison.Ordinal) || json.Contains("\"whatsNew\"", StringComparison.Ordinal) || json.Contains("\"support", StringComparison.Ordinal) || json.Contains("\"manual\"", StringComparison.Ordinal))) return null;
         string? id = null, action; JsonElement data;
         try
         {
             using var doc = JsonDocument.Parse(json);
             action = doc.RootElement.GetProperty("action").GetString();
-            if (action is not ("updateStatus" or "updateCheck" or "updateSettings" or "updateInstall" or "updateRollback" or "updateCancel" or "updatePage" or "whatsNew" or "support" or "supportOpen" or "supportOff" or "supportLinks" or "supportLink")) return null;
+            if (action is not ("updateStatus" or "updateCheck" or "updateSettings" or "updateInstall" or "updateRollback" or "updateCancel" or "updatePage" or "whatsNew" or "support" or "supportOpen" or "supportOff" or "supportLinks" or "supportLink" or "manual")) return null;
             id = doc.RootElement.GetProperty("id").GetString();
             data = doc.RootElement.TryGetProperty("data", out var d) ? d.Clone() : default;
         }
@@ -300,6 +301,21 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         EnsureInteractive();
                         using (FlightPriority.App.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
                         return Reply(id, new { });
+                    case "manual":
+                        // The manual shipped with the app, at the section of the page it was asked from; without the file,
+                        // the guide on GitHub.
+                        var section = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("section", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+                        var folder = Path.Combine(AppContext.BaseDirectory, "ui", "manual");
+                        if (ManualPages.Read(folder) is not { } manual)
+                        {
+                            var online = SupportLinks.Url(Links(), "manual") ?? throw new InvalidOperationException("The manual is missing from this installation. Install DCS Control again.");
+                            EnsureInteractive();
+                            using (FlightPriority.App.Start(new ProcessStartInfo(online) { UseShellExecute = true })) { }
+                            return Reply(id, new { });
+                        }
+                        // The offline verification only reads which page it would be.
+                        if (!offline && openManual is not null) await openManual(folder, manual.PageOf(section));
+                        return Reply(id, new { page = manual.PageOf(section), manual.Version });
                     case "supportOff":
                         Settings.Update(s => s with { SupportOff = true });
                         return Reply(id, new { });
@@ -888,8 +904,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
                     // up to 5 seconds), not a second one beside it; gone, the count starts again at once.
                     var stuckFor = runningNow ? DcsStuckLast(true) : DcsStuck(false);
+                    // DCS's own settings too: the pilot can change them while DCS runs (GitHub #87).
+                    await RereadDcsSettings();
                     // The census's line too, which lands after the scan that started it.
-                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow) });
+                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow), dcsSettings = capture is null ? _inventory.DcsSettings : null });
                 }
             }
             catch (Exception e) { return JsonData.Serialize(new { id = statusId, ok = false, error = e.Message }); }
