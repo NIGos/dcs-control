@@ -32,6 +32,24 @@ static class OfxrSessionTests
             return lines;
         }
 
+        test("OFXR summary: stalled DCS frames and how the render thread spent them (stall_note, GitHub #86)", () =>
+        {
+            require(!Diagnostics.FormatOfxrSession(Diagnostics.ParseOfxrSession([Session(60)])).Contains("Stalled DCS frames", StringComparison.Ordinal), "a log without the note says nothing");
+            var calm = Session(60);
+            calm.Add(Rec(9000, 60_000, 'I', "stall_note", 9, 1800));
+            require(Diagnostics.FormatOfxrSession(Diagnostics.ParseOfxrSession([calm])).Contains("Stalled DCS frames: none of 1,800.", StringComparison.Ordinal), "none");
+            var lines = Session(60);
+            // Two half-minutes, 200 stalls of 2,000 frames, 5 s, 0.5 s of it running; the samples: a signal twice, asleep once.
+            lines.Add(Rec(9000, 30_000, 'I', "stall_note", 9, 1000 | 150UL << 32, 4_000_000 | 400_000UL << 32, Pack(1, 2, 30)));
+            lines.Add(Rec(9001, 60_000, 'I', "stall_note", 9, 1000 | 50UL << 32, 1_000_000 | 100_000UL << 32, Pack(0, 1, 10)));
+            foreach (var reason in new ulong[] { 6, 13, 4 }) lines.Add(Rec(9002, 60_001, 'I', "stall_note", 2, 5 | reason << 8, 77, 1));
+            lines.Add(Rec(9003, 60_002, 'I', "stall_note", 2, 2 | 4UL << 8, 77, 1)); // running: its old wait reason does not count
+            var report = Diagnostics.ParseOfxrSession([lines]);
+            require(report.Stalls is { Frames: 2000, Stalled: 200, SawRunning: 1, SawReady: 3, SawWaiting: 40, WaitKind: "for a signal" }, report.Stalls?.ToString() ?? "no stalls");
+            var text = Diagnostics.FormatOfxrSession(report);
+            require(text.Contains("Stalled DCS frames: 200 of 2,000 (10.0 %), 5.0 s; DCS's render thread ran 10 % of it; samples: running 1, no free core 3, waiting 40 (mostly for a signal).", StringComparison.Ordinal), text);
+        });
+
         test("OFXR summary: the whole log is read; mode, refresh, late frames, busy refusals, release offset, errors and warnings", () =>
         {
             var lines = Session(2400);

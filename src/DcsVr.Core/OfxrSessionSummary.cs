@@ -8,6 +8,15 @@ namespace DcsVr.Core;
 /// the log started).</summary>
 public sealed record OfxrEventCount(string What, long Count, TimeSpan First, TimeSpan Last);
 
+/// <summary>DCS frames that took far longer than their neighbours, and how DCS's render thread spent them (OFXR's
+/// stall_note records, GitHub #86).</summary>
+/// <param name="Stalled">Frames over 1.5 times the median of the 21 before them and over 5 ms more, of <paramref name="Frames"/>.</param>
+/// <param name="Time">Those frames' own time together; <paramref name="Running"/> is the part of it the thread ran.</param>
+/// <param name="SawRunning">Samples inside such frames that found the thread running; ready (it wanted a core and had
+/// none); waiting.</param>
+/// <param name="WaitKind">The kind of wait most of the waiting samples saw; null without one.</param>
+public sealed record OfxrStalls(long Frames, long Stalled, TimeSpan Time, TimeSpan Running, long SawRunning, long SawReady, long SawWaiting, string? WaitKind);
+
 /// <summary>The whole OFXR flight log of the last session (both parts when OFXR rotated it), boiled down for a report.</summary>
 /// <param name="Started">The log's start, local time (from its file name).</param>
 /// <param name="StartMissing">The session's first part is gone: OFXR rotated the log more than once.</param>
@@ -23,7 +32,7 @@ public sealed record OfxrEventCount(string What, long Count, TimeSpan First, Tim
 public sealed record OfxrSessionReport(DateTime? Started, TimeSpan Length, bool StartMissing, bool Closed, int Parts, long Records,
     FramegenShare? Share, int? RefreshHz, long RefreshDrops, long LateFrames, long HandOvers, OfxrEventCount? Busy,
     long OffsetDrops, long OffsetStepsRefused, long OffsetPaused, bool GuardOff,
-    IReadOnlyList<OfxrEventCount> Errors, IReadOnlyList<OfxrEventCount> Warnings);
+    IReadOnlyList<OfxrEventCount> Errors, IReadOnlyList<OfxrEventCount> Warnings, OfxrStalls? Stalls = null);
 
 public static partial class Diagnostics
 {
@@ -87,6 +96,8 @@ public static partial class Diagnostics
         double? firstMs = null; double lastMs = 0; long records = 0, late = 0, handOvers = 0, drops = 0, refused = 0, paused = 0, refreshDrops = 0;
         long busy = 0; double busyFirst = 0, busyLast = 0;
         var perSecond = new List<long>();
+        long frames = 0, stalled = 0, stalledUs = 0, stalledRunUs = 0, sawRunning = 0, sawReady = 0, sawWaiting = 0;
+        var waits = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var part in parts)
             foreach (var line in part)
             {
@@ -122,6 +133,15 @@ public static partial class Diagnostics
                         else if (c == 4 && a > 0) Add(warnings, "log lines unfinished at exit", ms, (long)Math.Min(a, int.MaxValue));
                         else if (c == 2 && result < 0) Add(errors, "the log could not start a new part (" + ResultText(result) + ")", ms);
                         break;
+                    case "stall_note" when result == 9:
+                        frames += (long)(a & 0xFFFFFFFF); stalled += (long)(a >> 32);
+                        stalledUs += (long)(b & 0xFFFFFFFF); stalledRunUs += (long)(b >> 32);
+                        sawRunning += (long)(c & 0xFFFF); sawReady += (long)((c >> 16) & 0xFFFF); sawWaiting += (long)((c >> 32) & 0xFFFF);
+                        break;
+                    case "stall_note" when result == 2 && (a & 0xFF) == 5:
+                        var kind = WaitText((int)((a >> 8) & 0xFF));
+                        waits[kind] = waits.GetValueOrDefault(kind) + 1;
+                        break;
                     case "foveated_mode" when result == 2:
                         Add(warnings, "frame generation not applied to a frame", ms);
                         break;
@@ -139,8 +159,20 @@ public static partial class Diagnostics
         return new(started, TimeSpan.FromMilliseconds(Math.Max(0, lastMs - first)), first > 5000, LastFlight.OfxrClosed(kept), parts.Count, records, share,
             perSecond.Count == 0 ? null : (int)perSecond[perSecond.Count / 2], refreshDrops, late, handOvers,
             busy == 0 ? null : new("busy refusals", busy, TimeSpan.FromMilliseconds(busyFirst), TimeSpan.FromMilliseconds(busyLast)),
-            drops, refused, paused, guardOff, List(errors), List(warnings));
+            drops, refused, paused, guardOff, List(errors), List(warnings),
+            frames == 0 ? null : new(frames, stalled, TimeSpan.FromMicroseconds(stalledUs), TimeSpan.FromMicroseconds(stalledRunUs), sawRunning, sawReady, sawWaiting,
+                waits.Count == 0 ? null : waits.OrderByDescending(w => w.Value).ThenBy(w => w.Key, StringComparer.Ordinal).First().Key));
     }
+
+    /// <summary>Windows' reason for a thread's wait (KWAIT_REASON) in words.</summary>
+    private static string WaitText(int reason) => reason switch
+    {
+        4 or 11 => "asleep",
+        0 or 6 or 7 or 13 => "for a signal",
+        37 => "for a lock",
+        1 or 2 or 8 or 9 or 18 or 19 => "for memory",
+        _ => "of kind " + reason.ToString(CultureInfo.InvariantCulture),
+    };
 
     /// <summary>An OpenXR result as a number (-2), a Windows error code in its usual hexadecimal form (0x887A0005).</summary>
     private static string ResultText(long result) => result < -100000 ? "0x" + ((uint)(int)result).ToString("X8", CultureInfo.InvariantCulture) : result.ToString(CultureInfo.InvariantCulture);
@@ -188,6 +220,10 @@ public static partial class Diagnostics
         if (report.HandOvers > 0)
             Line(string.Create(CultureInfo.InvariantCulture, $"Late frames: {report.LateFrames:N0} of {report.HandOvers:N0} ({100.0 * report.LateFrames / report.HandOvers:0.0} %)."));
         Line(report.Busy is { } busy ? string.Create(CultureInfo.InvariantCulture, $"Busy refusals: {busy.Count:N0} ({When(busy)}).") : "Busy refusals: none.");
+        if (report.Stalls is { } stalls)
+            Line(stalls.Stalled == 0 ? string.Create(CultureInfo.InvariantCulture, $"Stalled DCS frames: none of {stalls.Frames:N0}.")
+                : string.Create(CultureInfo.InvariantCulture, $"Stalled DCS frames: {stalls.Stalled:N0} of {stalls.Frames:N0} ({100.0 * stalls.Stalled / stalls.Frames:0.0} %), {stalls.Time.TotalSeconds:0.0} s; DCS's render thread ran {100.0 * stalls.Running.Ticks / Math.Max(1, stalls.Time.Ticks):0} % of it; samples: running {stalls.SawRunning}, no free core {stalls.SawReady}, waiting {stalls.SawWaiting}")
+                    + (stalls.WaitKind is { } wait ? $" (mostly {wait})" : "") + ".");
         var offset = new List<string> { report.GuardOff ? "guard off" : "guard on" };
         if (report.OffsetDrops > 0) offset.Add("dropped to zero " + Times(report.OffsetDrops));
         if (report.OffsetStepsRefused > 0) offset.Add($"{report.OffsetStepsRefused} steps refused");

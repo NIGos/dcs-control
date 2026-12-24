@@ -302,7 +302,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0283; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0284; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -390,6 +390,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | Frame generation log; Log every frame | [diagnostics] logging_enabled, max_file_mb, flush_each_event, frame_records | app 1, 256 (1024 with frame records), 0, off | Async flight log with rotation; per-frame records. | independent | yes | - | shipped |
 | HUD capture | [diagnostics] hud_capture | 0 | Developer HUD capture (0053). | independent | yes | - | diagnostic |
 | Join probe | [diagnostics] join_probe | 0 | Records 913/914/916 (0150). | independent | yes | - | diagnostic |
+| Stall note | [diagnostics] stall_note | 1 | Records `stall_note` (0284, GitHub #86): how DCS's render thread spent a frame far longer than its neighbours. Reader `tools/fgpace/stall_note.py`; one line in summary.txt. | independent | yes | - | diagnostic |
 | Copy GPU timers | [diagnostics] copy_timers | 0 | GPU timestamps around every OFXR copy (0156, 0214). | independent | yes | [0.221 ms normal, 0.077 foveated](MEASUREMENTS.md#copy-gpu-timers) | diagnostic |
 | VRAM registry | [diagnostics] vram_registry, vram_registry_interval_s | 0, 10 | Every runtime swapchain's bytes by category (0180, 0213). | independent | yes | - | diagnostic |
 | Pose drift (GitHub #64) | [diagnostics] pose_drift | 0 | Angle between each image's submitted pose and the runtime's predicted pose at its display time, by place in the pair (real, synthetic 1, 2, repeat), with head speed, per 10 s; parser `tools\rig\pose_drift.py` (0224); never flown ([Q42](MEASUREMENTS.md#q42)). | independent | yes | - | diagnostic |
