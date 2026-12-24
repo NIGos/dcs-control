@@ -46,12 +46,8 @@
 //            The same when a new list's own chains are refused for it (its check says so), whatever the one in use is refused for. What DCS wrote goes from the
 //            guard into the recordings' memory at each list (TakeNews), and what the new recordings do not have of the ones before goes on (KeepOld): notes §13.
 //            While recordings are made and between a list and its check the worker looks every 50 ms (Fast), not once a second.
-//            In a turn the way ahead is the turn's, in straight pieces of up to 30 degrees (empty_item_way.h): the proof covers all of them, and a chain's distance is
-//            the one from the nearest. What a list compared before its end stays compared: a call that passed the control is not asked for it again, and the first four
-//            rounds may be those of several lists. A list whose way the camera has left ends its check at once (LeftBehind). Notes §17.
-//            Quiet too when three lists one after another held for no call (HoldsNowhere), also before a first check was through.
 //            Quiet (Pays, Rest): when over 3 lists or a minute the items left out are worth less than the watch and the checks, there is no list, no recording and
-//            no check, and the guard follows the camera only; back when height, place, speed or turn are others, or later. One line each ("quiet:", "back after").
+//            no check, and the guard follows the camera only; back when height, place or speed are others, or later. One line each ("quiet:", "back after").
 // [D3D] EmptyItemSkipView=1 (default 0, live; notes/empty-items-view.md): each list also says from which directions its other places could be filled, and
 //            the render thread leaves out those the frustum of the chain that has just run does not reach (empty_item_view.h). A head turn needs no new
 //            list. The four perspective chains only, within 100 m of the list's camera; what does not hold turns off this part alone.
@@ -84,8 +80,7 @@ constexpr size_t kKeepOld = 8;        // flight: chains of earlier recordings ke
 constexpr double kItemUs = 0.4;       // DCS's price of an item left out: 0.38 to 0.43 us measured beside the watch (split lines, round 20261222-1436)
 constexpr double kPaySec = 20, kPayLong = 60, kQuietSec = 30, kQuietMost = 240, kQuietLong = 4;  // quiet at least so long, twice as long each time; without a change of scene 4 times that
 constexpr int kPayLists = 3;
-constexpr double kSceneUp = 500, kSceneFar = 20000, kSceneSpeed = 60, kSceneTurn = 2;  // another scene: m of height, m of ground, m/s, deg/s
-constexpr double kDeg = 57.29577951308232;
+constexpr double kSceneUp = 500, kSceneFar = 20000, kSceneSpeed = 60;  // another scene: m of height, m of ground, m/s
 constexpr double kGaveUpSec = 20, kGaveUpMost = 160;  // after a check that ran out of time
 constexpr int kFlightEvery = 4;                       // frames between two calls of a flight's first check: with 30 calls it is through within the 15 s ahead
 constexpr double kMoreAfterSec = 1, kMoreSec = 15, kMoreAgainSec = 5, kMoreAgainMost = 60;  // flight: refused so long, recordings beside the list; given up after; the next ones at the earliest (twice as long each time one did not help)
@@ -105,7 +100,7 @@ bool g_sideBad = false;         // flight: the last new list's own chains were r
 double g_sideZoom = 0, g_sideBlock = 0, g_sideOther = 0;  // ... a frame, by reason
 struct Scene {
   bool ok = false;
-  double p[3] = {}, speed = 0, turn = 0;
+  double p[3] = {}, speed = 0;
 };
 struct Account {
   double t0 = -1, left = 0, watch = 0, check = 0;
@@ -175,8 +170,9 @@ bool VertSlot(bool want, double now, int waitMs = 2000) {
 void SayLeft(const eitems::Made& m, uint64_t id) {  // the recordings the list stands without
   if (!m.left.empty()) Log("empty items lever: list %llu stands on %zu recordings, without %s", static_cast<unsigned long long>(id), m.used, m.left.substr(0, 1200).c_str());
 }
-using eiway::Pos;
-using eiway::Way;
+struct Pos {
+  double t, p[3];
+};
 std::vector<Pos> g_pos;  // the camera at the last ticks
 
 // The next try at recordings; each one without a list waits longer.
@@ -474,7 +470,7 @@ void Prove(const Keys& k, double now) {
   g_madeView = k.view, g_madeCasc = k.casc;
   auto l = std::make_unique<eilist::List>();
   if (why.empty())
-    if (const char* bad = eitems::ListOf(m, *l)) why = bad;
+    if (const char* w = eitems::ListOf(m, *l)) why = w;
   if (why.empty() && (l->gen != watch || eiguard::g_gen.load() != watch)) why = "another watch began meanwhile";
   if (why.empty() && !eiguard::Broken().empty()) why = "the guard ended: " + eiguard::Broken();
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -515,12 +511,32 @@ bool PathDue(const eilist::List* inUse, double now) {
   eilist::CamKey here;
   memcpy(here.lodZero, c.lodZero, 12), memcpy(here.origin, c.origin, 12);
   if (!(eilist::CamDist(here, a) <= kTiers[kOffPath])) return true;  // also another origin than the list allows
-  return eilist::WayGone(here, a) > 0.5;
+  double dd = 0, pd = 0;
+  for (int i = 0; i < 3; ++i)
+    dd += static_cast<double>(a.path[i]) * a.path[i], pd += (static_cast<double>(c.lodZero[i]) + (static_cast<double>(c.origin[i]) - a.k.origin[i]) - a.k.lodZero[i]) * a.path[i];
+  return dd > 0 && pd > 0.5 * dd;
 }
-// Flight: where the camera goes from here, by its places of the last seconds: straight on, or along the turn it is in (empty_item_way.h). False: not known yet.
+// Flight: where the camera goes from here, by its places of the last 1.5 s (a turn shows sooner). False: not known yet.
+struct Way {
+  double seg[3] = {}, len = 0, speed = 0, v[3] = {};  // the way ahead a list is made for, its length; m/s
+};
 bool WayNow(const Keys& k, Way& w) {
+  if (g_pos.size() < 2) return false;
+  const Pos& b = g_pos.back();
+  size_t i0 = 0;
+  while (i0 + 1 < g_pos.size() && b.t - g_pos[i0 + 1].t >= 1.5) ++i0;
+  const Pos& a = g_pos[i0];
+  const double dt = b.t - a.t;
+  if (!(dt >= 0.5)) return false;
   const double ahead = (std::max)(static_cast<double>(k.ahead), (std::min)(kAheadMost, kCheckAhead * eiskip::g_checkTook.load() + kCheckAheadPlus));  // at 30 frames a second a check takes 9 s
-  return eiway::WayAhead(g_pos, ahead, kPathMost, kPathRest, w);
+  for (int i = 0; i < 3; ++i) w.v[i] = (b.p[i] - a.p[i]) / dt, w.seg[i] = w.v[i] * ahead, w.len += w.seg[i] * w.seg[i];
+  w.len = std::sqrt(w.len), w.speed = w.len / (std::max)(ahead, 1e-3);
+  if (!std::isfinite(w.len) || w.speed < kPathRest) w.seg[0] = w.seg[1] = w.seg[2] = 0, w.len = 0;
+  else if (w.len > kPathMost) {
+    for (double& x : w.seg) x *= kPathMost / w.len;
+    w.len = kPathMost;
+  }
+  return true;
 }
 // Seconds until a list made now is in use: its check, and the tick that starts it.
 double CheckLead() { return (g_checkedOnce ? eiskip::g_checkTook.load() : (std::max)(kFirstCheckSec, eiskip::g_checkTook.load())) + kNextTickSec; }
@@ -534,7 +550,8 @@ double ViewAt(double speed, double len) {
 bool SlowDue(const Keys& k, const eilist::List* inUse, double now) {
   Way w;
   if (!g_mem || !inUse || inUse->cams.empty() || now - g_lastPath < kPathEverySec || !WayNow(k, w)) return false;
-  if (eilist::WayLen(inUse->cams[0]) > kPathShrink * w.len + kPathSpare) return true;
+  const float* const p = inUse->cams[0].path;
+  if (std::sqrt(static_cast<double>(p[0]) * p[0] + static_cast<double>(p[1]) * p[1] + static_cast<double>(p[2]) * p[2]) > kPathShrink * w.len + kPathSpare) return true;
   if (!k.view || !g_madeView || ViewAt(w.speed, w.len) < 0) return false;
   if (!g_viewSlow) return ViewAt(1.25 * w.speed, w.len) >= 0;  // not to and fro at the line
   eoracle::Cam c;
@@ -562,7 +579,7 @@ bool Along(const Keys& k, double now) {
   if (!WayNow(k, w)) return soon("the camera's speed is not known");
   eitems::Path p;
   memcpy(p.origin, c.origin, 12), memcpy(p.lodZero, c.lodZero, 12);
-  static_cast<eregion::Way&>(p) = w, p.viewAt = ViewAt(w.speed, w.len);
+  memcpy(p.seg, w.seg, sizeof p.seg), p.viewAt = ViewAt(w.speed, w.len);
   p.tiers = kTiers;
   const uint32_t watch = g_mem->watch;
   TakeNews();
@@ -575,7 +592,7 @@ bool Along(const Keys& k, double now) {
   if (why.empty()) DropOld();
   auto l = std::make_unique<eilist::List>();
   if (why.empty())
-    if (const char* bad = eitems::ListOf(m, *l)) why = bad;
+    if (const char* w = eitems::ListOf(m, *l)) why = w;
   if (why.empty() && (l->gen != watch || eiguard::g_gen.load() != watch)) why = "another watch began meanwhile";
   if (why.empty() && !eiguard::Broken().empty()) why = "the guard ended: " + eiguard::Broken();
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -591,8 +608,8 @@ bool Along(const Keys& k, double now) {
   for (const auto& e : l->bucketReach)
     for (size_t i = 0; i < kTiers.size(); ++i) per[i] += e.second == static_cast<float>(kTiers[i]);
   l->id = ++g_ids;
-  Log("empty items lever: list %llu along the way made in %.0f ms: speed=%.0f m/s path=%.0f m proven=%u by reach 25/50/100/250/500/1000 m: %u/%u/%u/%u/%u/%u turn=%.1f deg/s", static_cast<unsigned long long>(l->id), ms, w.speed, w.len,
-      l->proven, per[0], per[1], per[2], per[3], per[4], per[5], w.turn * kDeg);
+  Log("empty items lever: list %llu along the way made in %.0f ms: speed=%.0f m/s path=%.0f m proven=%u by reach 25/50/100/250/500/1000 m: %u/%u/%u/%u/%u/%u", static_cast<unsigned long long>(l->id), ms, w.speed, w.len,
+      l->proven, per[0], per[1], per[2], per[3], per[4], per[5]);
   Log("empty items lever: list %llu blocks=%zu written_since=%zu not_whole=%zu cams=%zu recordings=%zu judge_ms=%.1f", static_cast<unsigned long long>(l->id), m.blocks, m.newIn, m.newOut, l->cams.size(), m.used, g_judgeUs.exchange(0) / 1000.0);
   if (!std::exchange(g_mem->said, true)) {
     SayLeft(m, l->id);
@@ -637,11 +654,11 @@ bool Phases(const Keys& k) {
   if (ph == kWaitCheck) {  // a list was taken: the check's hooks in, then the check
     const std::string why = g_checkHooks();
     if (!why.empty()) return Kill(("the check could not be hooked: " + why).c_str()), false;
-    g_hooks = true, g_checkRounds = g_checkedOnce ? 1 : (std::max)(1, kRounds - g_roundsGood.load());  // what lists before compared counts: at 30 frames a second four rounds outlast a way
+    g_hooks = true, g_checkRounds = g_checkedOnce ? 1 : kRounds;
     g_checkEvery = k.flight ? (g_checkedOnce ? 2 : kFlightEvery) : kCheckEvery;  // flight: lists come every few seconds
     Go(kWaitCheck, g_checkedOnce ? kCheck2 : kCheck);
   } else if (ph == kLvToRun) {  // the check is through: the draws' hooks go out, Apply's stays (late items, cut)
-    if (g_checkFull.load()) g_checkedOnce = true;  // four rounds compared something; else the next list has those that are missing
+    if (g_checkFull.load()) g_checkedOnce = true;  // the four rounds compared something each; else the next list has them all again
     if (!g_gaveUp.load()) g_gaveUpWait = kGaveUpSec;  // else the list before runs on, and the one checked was given up
     thold::Unhook(1);
     Sleep(20);
@@ -696,7 +713,7 @@ void MoreAsked(double now) {
     const double f = static_cast<double>((std::max)(n, uint64_t{1}));
     g_sideZoom = c_sideZoom.exchange(0) / f, g_sideBlock = c_sideBlock.exchange(0) / f, g_sideOther = c_sideOther.exchange(0) / f;
     const double all = g_sideZoom + g_sideBlock + g_sideOther;
-    g_sideBad = done == 2 ? all > 0 : done == 1 && all > 1.5;  // 3: the camera left its way, which no recording helps
+    g_sideBad = done == 2 ? all > 0 : all > 1.5;
   }
   if (!frames) return;
   const bool refused = 2 * (zoom + block + other) > 3 * frames || g_sideBad;
@@ -715,9 +732,8 @@ void MoreAsked(double now) {
   eolive::LeverMore(g_mem->watch);
   g_leverWantsRec = true, g_quiet = false;
 }
-// Flight, the account: is what is left out worth the watch and the checks? The first check of a session, and the one after a rest, are not in it. ask: said for the time
-// there was, however short.
-bool Pays(const Keys& k, double now, bool ask = false) {
+// Flight, the account: is what is left out worth the watch and the checks? The first check of a session, and the one after a rest, are not in it.
+bool Pays(const Keys& k, double now) {
   using namespace eiskip;
   const double us = g_tscUs > 0 ? g_tscUs : 1;
   const uint64_t frames = c_payFrames.exchange(0);
@@ -728,7 +744,7 @@ bool Pays(const Keys& k, double now, bool ask = false) {
   if (k.split) left *= 2;  // every other stretch of frames is DCS's, for the comparison
   g_pay.frames += frames, g_pay.left += left, g_pay.watch += watch, g_pay.check += check, g_pay.lists += lists;
   const double sec = now - g_pay.t0;
-  if (!(ask ? g_pay.frames : frames) || !(ask || (sec >= kPaySec && (g_pay.lists >= kPayLists || sec >= kPayLong)))) return true;
+  if (!frames || !(sec >= kPaySec && (g_pay.lists >= kPayLists || sec >= kPayLong))) return true;
   const Account a = std::exchange(g_pay, Account{});
   g_pay.t0 = now;
   if (a.left * kItemUs > a.watch + a.check) return g_restWait = kQuietSec, true;
@@ -736,14 +752,6 @@ bool Pays(const Keys& k, double now, bool ask = false) {
   Log("empty items lever: quiet: %.0f items left out a frame are worth %.3f ms, the watch costs %.3f and the checks %.3f (%llu frames, %llu lists in %.0f s): asked again in %.0f s if the scene is another, in %.0f s at the latest", a.left / f,
       a.left * kItemUs / f / 1000, a.watch / f / 1000, a.check / f / 1000, static_cast<unsigned long long>(a.frames), static_cast<unsigned long long>(a.lists), sec, g_restWait, g_restWait * kQuietLong);
   return false;
-}
-// Flight: did several lists one after another hold for no call? Each cost its check, and the watch goes on for nothing: quiet too, before a first check was ever through
-// (rounds 20261223-1815 and -1827: 0.25 ms a frame to the end). Not while the one in use pays.
-bool HoldsNowhere(const Keys& k, const eilist::List* inUse, double now) {
-  const int n = eiskip::g_heldNone.load();
-  if (n < kPayLists || (inUse && Pays(k, now, true))) return false;
-  Log("empty items lever: quiet: %d lists one after another held for no call: asked again in %.0f s if the scene is another, in %.0f s at the latest", n, g_restWait, g_restWait * kQuietLong);
-  return true;
 }
 Scene SceneNow() {
   Scene s;
@@ -753,15 +761,12 @@ Scene SceneNow() {
   double d = 0;
   for (int i = 0; i < 3; ++i) s.p[i] = b.p[i], d += (b.p[i] - a.p[i]) * (b.p[i] - a.p[i]);
   s.speed = std::sqrt(d) / (b.t - a.t), s.ok = std::isfinite(s.speed);
-  Way w;
-  if (s.ok && eiway::WayAhead(g_pos, 15, kPathMost, kPathRest, w)) s.turn = w.turn;
   return s;
 }
 void Rest(double now) {
   eiskip::g_dropReq = true;
   g_mem.reset();
   if (g_more) EndRecording();
-  eiskip::g_heldNone = 0;
   g_newMem = g_sideBad = false, g_refusedSince = -1;
   eolive::LeverRest();
   g_resting = true, g_restT0 = now, g_restScene = SceneNow();
@@ -776,7 +781,6 @@ std::string Woken(double now) {
     if (std::abs(up) > kSceneUp) snprintf(b, sizeof b, "another height (%+.0f m)", up);
     else if (far_ > kSceneFar) snprintf(b, sizeof b, "another place (%.0f km)", far_ / 1000);
     else if (std::abs(fast) > kSceneSpeed) snprintf(b, sizeof b, "another speed (%+.0f m/s)", fast);
-    else if (const double turn = (s.turn - g_restScene.turn) * kDeg; std::abs(turn) > kSceneTurn) snprintf(b, sizeof b, "another turn (%+.0f deg/s)", turn);
   }
   return *b ? b : sec >= g_restWait * kQuietLong ? "it was long ago" : "";
 }
@@ -873,7 +877,6 @@ void Tick(const Keys& k, double tscHz) {
       return Record(k, now);
     }
     if (inUse && ph == kLvRun && g_checkedOnce && !Pays(k, now)) return Rest(now);
-    if ((ph == kLvRun || ph == kLvWait) && HoldsNowhere(k, inUse, now)) return Rest(now);
     if (g_mem && eiguard::g_kept.load() > eiguard::kNewMax / 4) TakeNews();
     if (wantView && g_mem) return static_cast<void>(Along(k, now));
     if (g_more) return MoreTick(now);  // no other list meanwhile: a check would draw each call twice into them

@@ -2924,59 +2924,6 @@ void LongWay() {
   eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear(), eilever::g_moreNext = -1e9, eilever::g_refusedSince = -1;
   LvEnd();
 }
-// A flight that turns at 6 deg/s, turns the other way, and goes straight on, with lists as the worker makes them (Track, PathDue, Along) and a check of `took` seconds.
-void Turns() {
-  LvBuild();
-  UpObjs({0});
-  LearnTypes();
-  eilever::Keys k;
-  k.on = k.flight = true;
-  const uint32_t count = eolive::g_countWatch;
-  eolive::g_countWatch = 0;
-  const double wasTook = g_checkTook;
-  struct Leg {
-    uint64_t frames = 0, used = 0;
-    double gap = 0;  // the longest time without an item left out
-  };
-  const auto fly = [&](double took, std::vector<Leg>& legs) {
-    eilever::g_mem = Flying([](int) { return 100.0f; }), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_newMem = true, g_checkTook = took;
-    g_dropReq = true, LvFrame(), LearnTypes();  // the types at the places go with the list
-    const eilist::List* held = nullptr;
-    double heldAt = 0, x = 0, z = 0, head = 0.7, tick = 0, since = 0;
-    legs.assign(3, {});
-    int most = 0;
-    for (int f = 0; f < 4 * 180 && !g_dead.load(); ++f) {
-      const double t = f * 0.25, w = (t < 70 ? 6 : t < 130 ? -6 : 0) / 57.29577951308232;
-      head += w * 0.125, x += 250 * 0.25 * std::cos(head), z += 250 * 0.25 * std::sin(head), head += w * 0.125;
-      eilist::CamKey c = Key();
-      const float ox = static_cast<float>(std::floor(x / 1984) * 1984), oz = static_cast<float>(std::floor(z / 1984) * 1984);
-      c.origin[0] += ox, c.lodZero[0] += static_cast<float>(x - ox), c.origin[2] += oz, c.lodZero[2] += static_cast<float>(z - oz);
-      SetCam(c);
-      if (held && t >= heldAt) g_next = const_cast<eilist::List*>(std::exchange(held, nullptr)), LvFrame(), Checked(), g_phase = kLvRun, g_started = false;
-      const bool ok = LvFrame() == kHalf;
-      if (ok || t < 20) since = t;
-      if (Leg& l = legs[t < 70 ? 0 : t < 130 ? 1 : 2]; t >= 20) ++l.frames, l.used += ok, l.gap = (std::max)(l.gap, t - since);
-      if (t < tick) continue;
-      tick += 1;
-      eilever::Track(5000 + t);
-      const eilist::List* const inUse = g_list.load();
-      if (!held && eilever::PathDue(inUse, 5000 + t) && eilever::Along(k, 5000 + t)) held = g_next.exchange(nullptr), heldAt = t + took + 0.3, most = (std::max)(most, held->cams[0].bend.n);
-    }
-    delete held;
-    return most;
-  };
-  std::vector<Leg> slow, fast;
-  const int bends = fly(7.8, slow), bends2 = fly(2.6, fast);  // a check at 30 and at 90 frames a second
-  const auto part = [](const Leg& l) { return l.frames ? static_cast<double>(l.used) / static_cast<double>(l.frames) : 0; };
-  printf("  empty items lever: in turns of 6 deg/s at 250 m/s, a check of 7.8 s: %.0f %% of the frames, the other way round %.0f %% (%.1f s without), straight again %.0f %% (%.1f s); 2.6 s: %.0f, %.0f (%.1f s), %.0f %% (%.1f s)\n",
-         100 * part(slow[0]), 100 * part(slow[1]), slow[1].gap, 100 * part(slow[2]), slow[2].gap, 100 * part(fast[0]), 100 * part(fast[1]), fast[1].gap, 100 * part(fast[2]), fast[2].gap);
-  Check(!g_dead.load() && bends > 1 && bends2 > 1 && part(slow[0]) == 1 && part(fast[0]) == 1, "empty items lever: in a lasting turn of 6 deg/s items are left out in every frame, also with the checks of 30 frames a second");
-  Check(slow[1].gap <= 12 && fast[1].gap <= 5 && slow[2].gap <= 12 && fast[2].gap <= 5, "empty items lever: ... after a turn the other way, and straight again, they are back with the next list");
-  SetCam(Key());
-  eolive::g_countWatch = count, g_checkTook = wasTook;
-  eilever::g_mem.reset(), eilever::g_pos.clear(), eilever::g_lastPath = -1e9, eilever::g_nextRecAt = 0, eilever::g_backoff = eilever::kBackoff, eilever::g_notYet.clear(), eilever::g_newMem = false;
-  LvEnd();
-}
 // What is left out does not pay: no list, no recordings, no check, the guard follows the camera only; and back.
 void Account() {
   LvBuild();
@@ -3026,31 +2973,6 @@ void Account() {
   stand(1031, 100, 0, 100);
   const bool speed = !Woken(1031).empty();
   Check(tooSoon && same && late && height && place && speed, "empty items lever: ... it comes back after 30 s when height, place or speed are others, else after 2 minutes");
-  stand(1031, 100, 0, 200);
-  for (int i = 0; i < 5; ++i) {  // the same height, place and speed, but in a turn of 6 deg/s
-    const double w = 0.10472, t = i - 4;
-    if (!i) eilever::g_pos.clear();
-    eilever::Pos p{1031 + t, {200 + 200 / w * std::sin(w * t), 100, 200 / w * (1 - std::cos(w * t))}};
-    eilever::g_pos.push_back(p);
-  }
-  const std::string turn = Woken(1031);
-  Check(turn.find("another turn") == 0 && Woken(1020).empty(), "empty items lever: ... and when it turns where it flew straight on, or the other way round");
-  // lists that hold for no call: quiet after three, also before a first check was through; not while the one in use pays
-  {
-    const eilist::List* const l = NewList(51);
-    const auto asks = [&](int none, const eilist::List* inUse, uint64_t left) {
-      g_heldNone = none;
-      eilever::g_pay = eilever::Account{}, eilever::Pays(k, 2000);
-      c_payFrames = 300, c_payLeft = 300 * left, c_payWatch = static_cast<uint64_t>(300 * 230 * g_tscUs), c_payCheck = static_cast<uint64_t>(80000 * g_tscUs), c_payLists = 1;
-      return eilever::HoldsNowhere(k, inUse, 2010);
-    };
-    const bool two = asks(2, nullptr, 0), three = asks(3, nullptr, 0), idle = asks(3, l, 0), paying = asks(3, l, 2400);
-    g_heldNone = 3, eilever::g_mem.reset();
-    eilever::Rest(2010);
-    const bool anew = !g_heldNone.load() && eilever::g_resting;
-    Check(!two && three && idle && !paying && anew, "empty items lever: quiet as well when three lists one after another held for no call, unless the one in use pays");
-    delete l;
-  }
   double wait[5];
   for (double& w : wait) w = eilever::g_restWait, eilever::g_resting = true, eilever::Wake(1200, "test");
   const bool longer = wait[0] == 30 && wait[1] == 60 && wait[2] == 120 && wait[3] == 240 && wait[4] == 240 && !eilever::g_resting;
@@ -3361,7 +3283,7 @@ void FlightRound() {
   const bool ok = BirdBufs();
   Check(ok, "empty items guard: the birds' buffers for the test");
   if (ok) Birds();
-  Unprovable(), OutOfTime(), Moving(), LostBack(), WayAhead(), Streams(), LongWay(), Turns(), Account(), LowerIsAnew(), DarkWord();
+  Unprovable(), OutOfTime(), Moving(), LostBack(), WayAhead(), Streams(), LongWay(), Account(), LowerIsAnew(), DarkWord();
   BirdFree();
 }
 

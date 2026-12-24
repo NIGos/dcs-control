@@ -24,10 +24,8 @@ void Watch(bool on) {
   if (!on && *slot == reinterpret_cast<void*>(&SeeMap)) *slot = reinterpret_cast<void*>(g_mapWas);
   VirtualProtect(slot, 8, old, &old);
 }
-int g_startPass = -1;  // the pass the calls are in: from the start, a call is known by it
 void Start(uint64_t id) {
   LvBuild();
-  g_passIx = g_startPass;
   UpObjs({3, 49}), LearnTypes();
   g_perCall = kN / 2;
   g_next = NewList(id);
@@ -195,73 +193,6 @@ void Doubt() {
   good = g_phase.load() == kLvToRun && !g_dead.load() && (Say1("DCS's own two calls differ") || Say1("its image alone differs")) && Say1("calls_not_used=1");
   Say(good, "empty items check: ... one that DCS itself changes is no verdict, and that call is not used");
 }
-// What a list compared stays compared: the next one makes no control again and only the rounds that are missing; and a list the camera has left ends its check at once.
-void Behind() {
-  g_startPass = rtm::kPGBuffer;  // a pass that is judged, as in flight: a refused call is asked ten times in a round
-  eiimg::g_map = &MapAs, g_how = kReal;
-  const auto away = [](float x) {
-    eilist::CamKey k = Key();
-    k.lodZero[0] += x;
-    SetCam(k);
-  };
-  const auto along = [](const eilist::List* l) {  // as Along makes them
-    for (eilist::Cam& c : const_cast<eilist::List*>(l)->cams) c.slack = eilist::kOriginSlack;
-    return l;
-  };
-  // nothing in use: the control and two rounds, then the camera is 5 km off
-  Start(250), along(g_list.load());
-  g_roundsGood = g_heldNone = 0;
-  for (int n = 0; n < 1500 && InCheck() && g_checkRound < 2; ++n) Frame();
-  const int good0 = g_roundsGood.load();
-  const bool control = g_nSites && std::all_of(g_site, g_site + g_nSites, [](const Site& s) { return s.control; });
-  const int every = g_checkEvery.load();
-  const auto flight = [&](bool on) { g_checkEvery = on ? kCheckEvery : every; };  // the lever's pace: at the tests' the ten times are over before the 30 frames are
-  flight(true);
-  away(5000);
-  int off = 0;
-  for (; off < 300 && InCheck(); ++off) Frame();
-  bool good = control && good0 == 2 && off >= kLeftFrames && off <= kLeftFrames + 5 && g_phase.load() == kLvWait && !g_list.load() && !g_gaveUp.load() && !g_dead.load() && g_sideDone.exchange(0) == 3 && g_heldNone.load() == 1 &&
-              Say1("check ended: the camera has left the way of list 250") && Say1("check cost list=250 left behind");
-  if (!good) printf("   %d rounds, control %d, %d frames\n", good0, control, off);
-  Say(good, "empty items check: a list whose way the camera has left ends its check within 30 frames, and no pause follows");
-  // the next one, here again
-  flight(false);
-  away(0), g_lines.clear();
-  g_checkRounds = (std::max)(1, kRounds - g_roundsGood.load());  // as Phases
-  g_next = along(NewList(251));
-  Frame();
-  g_phase = kCheck, g_started = false;
-  uint64_t made = ~0ull;
-  for (int n = 0; n < 1500 && InCheck(); ++n) {
-    Frame();
-    if (g_checkRound >= 0 && made == ~0ull) made = g_cost.made;
-  }
-  good = made == 0 && g_phase.load() == kLvToRun && Say1("check done phase=1 calls=2 rounds=2") && g_checkFull.load() && g_heldNone.load() == 0 && g_roundsGood.load() == 4;
-  if (!good) printf("   control made %llu, %d rounds good\n", eiskip::U(made), g_roundsGood.load());
-  Use(), Frame();
-  Say(good && Frame() && !g_dead.load(), "empty items check: ... the next list makes no control again and the two rounds that are missing, and is used");
-  // beside one in use: that one stays
-  const uint64_t whole = Second(252);
-  along(g_list.load()), along(g_cand.load());
-  const_cast<eilist::List*>(g_list.load())->cams[0].path[0] = 6000;  // its way leads there
-  for (int n = 0; n < 3; ++n) Frame();
-  flight(true);
-  away(5000);
-  for (off = 0; off < 300 && InCheck(); ++off) Frame();
-  good = off <= kLeftFrames + 5 && g_phase.load() == kLvToRun && g_list.load() && g_list.load()->id == 252 && !g_cand.load() && g_sideDone.exchange(0) == 3;
-  Use(), Frame();
-  Say(good && Frame() == whole && !g_dead.load(), "empty items check: ... and one in use whose way leads on stays in use");
-  // a few frames elsewhere are no leaving
-  flight(false);
-  Second(254), along(g_cand.load()), along(g_list.load());
-  flight(true);
-  away(5000);
-  for (int n = 0; n < kLeftFrames - 5; ++n) Frame();
-  away(0), flight(false);
-  const bool goes = RunCheck() && g_list.load()->id == 255;
-  Say(goes, "empty items check: ... a camera that is back within 30 frames has left nothing");
-  g_heldNone = 0, g_sideDone = 0, g_startPass = g_passIx = -1;
-}
 void Beside() {
   eiimg::g_map = &MapAs, g_how = kReal;
   // the new one takes over when it is through, not before
@@ -426,7 +357,7 @@ void Images() {
 }  // namespace late
 void Late() {
   late::Seen();
-  late::NeverCounted(), late::Doubt(), late::Behind(), late::Beside(), late::Pace(), late::Good(), late::Images();
+  late::NeverCounted(), late::Doubt(), late::Beside(), late::Pace(), late::Good(), late::Images();
   late::g_each = {}, tslots::g_terrOrig = &DcsTerr;
   LvEnd();
 }
