@@ -896,7 +896,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             && inventory.DcsSettings.TryGetValue("sound.main_layout", out var audioLayout) && Binaural.LayoutValue(audioLayout).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase);
         // DCS may run: the plan is built as for Launch, without the "close DCS" check (nothing outside the live files is written).
         var live = inventory with { DcsRunning = false };
-        var plan = Preview(draft, live, live: !FullLivePlans);
+        // Keep the Lua hook as deployed. Switching head focus live changes only the Quad Views settings.
+        var liveDraft = draft with { QuadHeadFocus = applied.Profile.QuadHeadFocus };
+        var plan = Preview(liveDraft, live, live: !FullLivePlans);
         var atStart = IniFile.Parse(ConfigurationWriters.DcsQvCull(applied.Profile.ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
             EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
         var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -925,9 +927,13 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { blocked.Add(name); continue; }
             var selfWritten = LiveSettings.SelfWritten(name) && entry.IniValues is not null && wanted.IniValues is not null;
             var content = wanted.Content;
-            // Keep other Quad Views changes live on flights started with a layer predating head focus.
-            if (name == LiveSettings.QuadFile && launchDraft.SupportsHeadFocus && !available.Contains("quadHeadFocus"))
-                content = IniFile.Encode(IniFile.Decode(content).Replace(ConfigurationWriters.HeadFocusLines(launchDraft), ""), content);
+            if (name == LiveSettings.QuadFile && launchDraft.SupportsHeadFocus)
+            {
+                var plannedHead = ConfigurationWriters.HeadFocusLines(liveDraft.ForLaunch());
+                var liveHead = available.Contains("quadHeadFocus") ? ConfigurationWriters.HeadFocusLines(launchDraft) : "";
+                if (plannedHead != liveHead)
+                    content = IniFile.Encode(IniFile.Decode(content).Replace(plannedHead, liveHead), content);
+            }
             // PupilShift.ini's Ipd is DCS's custom IPD, which the layer applies while DCS's own option is off. That option
             // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
             // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
@@ -1008,10 +1014,10 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         if (fresh.Count > 0 && !SameSignature(planned, InstalledSignature(journal, blocked, ignoreCap)))
         {
             var all = already.Concat(fresh).ToList();
-            var without = TryNonLiveSignature(Revert(draft, applied.Profile, all), live, blocked, ignoreCap);
+            var without = TryNonLiveSignature(Revert(liveDraft, applied.Profile, all), live, blocked, ignoreCap);
             if (without is null) fresh.Clear();
             else if (!SameSignature(without, planned))
-                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(draft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && SameSignature(one, without))];
+                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(liveDraft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && SameSignature(one, without))];
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();

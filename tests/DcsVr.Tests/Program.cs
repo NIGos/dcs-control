@@ -13315,6 +13315,29 @@ Test("Head angle is live only with a supporting Quest 3 layer; sharpening stays 
             && values.GetValueOrDefault("exe:DCS.dcsvr_head_focus") == (older ? null : "1"), result.Message);
     }
 });
+Test("Head angle alone can switch off and back on with the installed hook", () =>
+{
+    var f = E2e("head-only");
+    var inventory = E2eInventory(f) with { VirtualDesktopRuntime = f.SteamVr };
+    var on = new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated,
+        Gaze = GazeMode.Fixed, QuadHeadFocus = true, FoveaSource = FoveaSource.Profile, EngineOptimizations = false };
+    var off = on with { QuadHeadFocus = false };
+    Require(!off.UsesEngineModule, "Only Head angle needs the hook");
+    f.Service.SyncApplied(off, inventory);
+    var module = Path.Combine(f.Service.DistributionRoot, "components", "dcsqvcull");
+    Directory.Move(module, module + ".offline");
+    var pending = WhileDcsRuns(f, () => f.Service.ApplyLive(on with { QuadSharpening = .45 }, inventory));
+    Directory.Move(module + ".offline", module);
+    Require(pending.Waiting.SequenceEqual(["quadHeadFocus"]) && pending.Applied.Contains("quadSharpening"), pending.Message);
+    f.Service.SyncApplied(on, inventory);
+    var path = LiveEntry(f, LiveSettings.QuadFile).Path;
+    foreach (var draft in new[] { off, on })
+    {
+        var result = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+        var written = IniFile.Parse(File.ReadAllText(path))["exe:DCS.dcsvr_head_focus"];
+        Require(written == (draft.QuadHeadFocus ? "1" : "0") && result.Waiting.Count == 0, written + ": " + result.Message);
+    }
+});
 Test("Live phase 2: Quad Views' sharpening and periphery stability are written live; its sizes and shape wait", () =>
 {
     var f = E2e("live-quad"); var draft = LiveDraft(); var inventory = E2eInventory(f);
