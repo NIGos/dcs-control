@@ -84,6 +84,11 @@ int main() {
         focus.NewSession();
         Check(!dcsvr::headRecenter && look(0, .4f, 0.f).yaw == 0.f && look(1, .8f, 0.f).yaw > 0.f,
               "A new session keeps the centered direction");
+        // A pose that is not finite, also while DCS centers: the focus stays, and the centering takes the next pose.
+        const float before = look(2, .8f, 0.f).yaw;
+        const auto broken = look(3, std::nanf(""), 0.f, true);
+        Check(before > 0.f && broken.yaw == before && look(4, .4f, 0.f).yaw == 0.f && look(5, .8f, 0.f).yaw > 0.f,
+              "A pose that is not finite keeps the focus and the centering");
         float low = -0.3f, high = 0.1f;
         const float width = std::tan(high) - std::tan(low);
         dcsvr::HeadFocus::Move(low, high, -0.9f, 0.8f, 2.f);

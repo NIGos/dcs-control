@@ -13450,7 +13450,7 @@ Test("Head angle is live only with a supporting Quest 3 layer; sharpening stays 
         if (older)
         {
             var layer = LiveEntry(f, "XR_APILAYER_MBUCCHIA_quad_views_foveated.dll").Path;
-            var lines = File.ReadAllLines(settings).Where(line => !line.StartsWith("dcsvr_head_", StringComparison.Ordinal));
+            var lines = File.ReadAllLines(settings).Where(line => !line.StartsWith("dcsvr_head_", StringComparison.Ordinal) && !line.StartsWith("dcsvr_shared_sharpening", StringComparison.Ordinal));
             f.Service.Originals.UpdateInstalled([(layer, "previous layer"u8.ToArray()), (settings, System.Text.Encoding.UTF8.GetBytes(string.Join("\n", lines)))]);
         }
         var result = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { QuadHeadFocus = true, QuadSharpening = .45 }, inventory));
