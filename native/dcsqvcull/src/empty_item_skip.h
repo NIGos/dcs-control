@@ -54,7 +54,6 @@
 
 #include "empty_item_image.h"
 #include "empty_item_list.h"
-#include "empty_item_way.h"
 
 namespace eiskip {
 
@@ -68,7 +67,6 @@ constexpr int kNoise = 4, kQuads = 8, kBlocks = kNoise + kQuads * 4;
 constexpr double kBlockSec = 4.0, kSettleSec = 0.5;
 constexpr int kRounds = 4, kCheckEvery = 7;  // each call in 4 rounds, one a frame, 7 frames apart: the cascades are not all drawn in every frame
 constexpr uint64_t kAbsent = 30;  // a call that no frame had for so long belongs to no round: the rare 30th of a frame
-constexpr int kLeftFrames = 30;  // the lever: frames off a list's way until its check ends
 constexpr int kTries = 10;  // a call of a judged pass whose chain the list may not be used for is asked again so often in a round (a block is judged within a second)
 // A call that differs is made again in a later frame while DCS's own calls differ too. How often: in round 20261222-1052 (300 m/s at 300 m) one of 69 calls
 // checked differed, one of 9 of the G-buffer, which binds the most textures. Even were it six in ten, 16 tries all fail once in 3,500 calls; a call that never stands
@@ -697,9 +695,7 @@ std::atomic<bool> g_lever{false};                  // the mode, set by the worke
 std::atomic<const eilist::List*> g_cand{nullptr};  // a list that is checked while the one before (g_list) goes on: it takes its place when it is through (RoundOver)
 std::atomic<const eilist::List*> g_next{nullptr};  // a new list from the worker: taken by the render thread at a frame's start, outside any call
 std::atomic<bool> g_gaveUp{false};                 // a check ran out of time and took its list with it (the worker waits before the next one)
-std::atomic<bool> g_checkFull{false};              // four rounds had compared items left out when the last check was through, of one list or of lists one after another
-std::atomic<int> g_roundsGood{0};                  // ... how many have in this session: what a list compared before the camera left it, or its time was over, stays compared
-std::atomic<int> g_heldNone{0};                    // lists one after another that no call could be compared with, or whose way the camera left during their check
+std::atomic<bool> g_checkFull{false};              // the last check through had compared items left out in every round
 std::atomic<bool> g_dropReq{false};                // the list goes (mission event, the guard's end, a new recording): taken the same way
 std::atomic<bool> g_learn{false};                  // the lever records: the render thread notes the type at each place of the items it sees
 std::atomic<uint64_t> g_adopted{0};                // the id of the list in use (worker reads)
@@ -725,7 +721,7 @@ constexpr uint64_t kSplitFrames = 32, kSplitSettle = 2;
 std::atomic<uint64_t> c_runFrames{0}, c_chainsOk{0}, c_chainsMoved{0}, c_chainsAll{0}, c_chainsBlock{0}, c_chainsZoom{0}, c_chainsOther{0};  // for the worker's decision to record anew: chains refused for cell, origin, block or written
 // The same of a new list that is checked beside the one in use, in the frames its chains are asked in; and whether the last one was compared in no call (Promote).
 std::atomic<uint64_t> c_sideFrames{0}, c_sideBlock{0}, c_sideZoom{0}, c_sideOther{0};
-std::atomic<int> g_sideDone{0};       // 1: it took the place of the one in use, 2: it was compared in no call, 3: the camera left its way
+std::atomic<int> g_sideDone{0};       // 1: it took the place of the one in use, 2: it was compared in no call
 std::atomic<double> g_checkTook{0};   // seconds the last check beside a list took
 // What the lever brings and costs, for its account (empty_item_lever.h Pays): frames, items left out, ticks of the watch, ticks of the checks, checks ended.
 std::atomic<uint64_t> c_payFrames{0}, c_payLeft{0}, c_payWatch{0}, c_payCheck{0}, c_payLists{0};
@@ -1915,14 +1911,9 @@ void SayBlock() {
       g_block, BlockOn(g_block) ? 1 : 0, U(a.frames), a.loop / ms / f, a.watch / ms / f, (a.t1 - a.t0) / ms / f, a.calls / f, a.judged / f, a.passes / f, a.items / f, a.skipped / f, a.late / f, a.other / f, U(a.cut), a.reqs / f, U(a.missed), U(a.unchecked),
       a.why[kPlace] / f, a.why[kIdle] / f, a.why[kNumber] / f, a.why[kShader] / f, a.why[kTexture] / f, a.why[kSwap] / f, a.why[kBehind] / f, chains.c_str());
 }
-uint64_t g_madeBefore = 0, g_leftBefore = 0;  // g_checkMade, g_checkLeft when the round began
-int g_behind = 0;                             // frames one after another the camera was off the checked list's way
-// The camera of the last chain, copied where the guard's lock is held. A chain's start runs a frame's start under that lock (eiguard::OnParse, ChainStarts, Step), and the lock
-// is not taken twice by one thread: nothing below Step may ask eiguard::CamNow, or DCS's render thread stands still for good. Render thread.
-eilist::CamKey g_camLast;
-bool g_camKnown = false;
-// The control (DCS's own call made twice) says nothing of a list: in the lever a call that passed it, or is judged beside it each time (shaky), is not asked for it again.
-inline bool Open(const Site& s) { return s.round != g_roundNow && !s.out && !s.barred && !s.pending && (g_checkRound < 0 ? !g_leverRt || !(s.control || s.shaky) : s.control || s.shaky); }
+bool g_roundsFull = true;    // each round so far has compared a call
+uint64_t g_madeBefore = 0;  // g_checkMade when the round began
+inline bool Open(const Site& s) { return s.round != g_roundNow && !s.out && !s.barred && !s.pending && (g_checkRound < 0 || s.control || s.shaky); }
 void Retire(const eilist::List* l) {
   if (!l) return;
   std::lock_guard<std::mutex> lock(g_retireMu);
@@ -1951,11 +1942,10 @@ bool RoundOver() {
   g_checkCalls = 0;
   for (int i = 0; i < g_nSites; ++i) g_checkCalls += g_site[i].round == g_roundNow;
   ++g_roundNow, g_checkFrame = g_frame + g_checkEvery.load(std::memory_order_relaxed);
-  if (g_checkRound >= 0 && g_checkMade > g_madeBefore && g_checkLeft > g_leftBefore) g_roundsGood.fetch_add(1, std::memory_order_relaxed);
-  g_madeBefore = g_checkMade, g_leftBefore = g_checkLeft;
+  if (g_checkRound >= 0) g_roundsFull = g_roundsFull && g_checkMade > g_madeBefore;
+  g_madeBefore = g_checkMade;
   if (++g_checkRound < (g_leverRt ? g_checkRounds : kRounds)) return false;
-  g_checkFull = g_roundsGood.load(std::memory_order_relaxed) >= kRounds && g_checkLeft && g_checkTokens;
-  if (g_leverRt) g_heldNone = g_checkMade ? 0 : g_heldNone.load() + 1;
+  g_checkFull = g_roundsFull && g_checkLeft && g_checkTokens;
   int out = 0;
   for (int i = 0; i < g_nSites; ++i) out += g_site[i].out;
   Say("check done phase=%d calls=%d rounds=%d made=%llu left_out=%llu not_judged=%llu calls_not_used=%d", g_phase.load(), g_checkCalls, g_checkRound, U(g_checkMade), U(g_checkLeft), U(g_checkAgain), out);
@@ -1993,9 +1983,15 @@ bool ViewUnchecked(int ph) {
     if (g_site[i].comparedView) return false;
   return true;
 }
-// The list that is checked goes, before its check is through; the one used beside it stays.
-void LetGo(int ph) {
-  g_checkThis = false, g_started = false;
+// The check of a list ran out of time (the calls it waited for did not come, a pause, few frames): no evidence of a wrong image, and none of a right one.
+// The list goes, nothing is left out, and the worker makes another one later (empty_item_lever.h). A difference has ended the session before this is asked.
+void GiveUp(int ph, double sec) {
+  int open = 0;
+  for (int i = 0; i < g_nSites; ++i) open += Open(g_site[i]);
+  Say("check given up after %.0f s: phase=%d round=%d calls=%d still_open=%d made=%llu left_out=%llu not_judged=%llu last_refused=%s: the list goes, another one later", sec, ph, g_checkRound, g_nSites, open, U(g_checkMade), U(g_checkLeft), U(g_checkAgain),
+      *g_whyNot ? g_whyNot : "-");
+  SayCost("given up");
+  g_gaveUp = true, g_checkThis = false, g_started = false;
   Retire(g_next.exchange(nullptr));
   if (g_cand.load()) {  // the one before is still used
     ForgetSites(true);
@@ -2008,31 +2004,6 @@ void LetGo(int ph) {
   NoChain(), g_on = g_running = false;
   ForgetSites();
   Go(ph, kLvWait);
-}
-// The check of a list ran out of time (the calls it waited for did not come, a pause, few frames): no evidence of a wrong image, and none of a right one.
-// The list goes, nothing is left out, and the worker makes another one later (empty_item_lever.h). A difference has ended the session before this is asked.
-void GiveUp(int ph, double sec) {
-  int open = 0;
-  for (int i = 0; i < g_nSites; ++i) open += Open(g_site[i]);
-  Say("check given up after %.0f s: phase=%d round=%d calls=%d still_open=%d made=%llu left_out=%llu not_judged=%llu last_refused=%s: the list goes, another one later", sec, ph, g_checkRound, g_nSites, open, U(g_checkMade), U(g_checkLeft), U(g_checkAgain),
-      *g_whyNot ? g_whyNot : "-");
-  SayCost("given up");
-  g_gaveUp = true;
-  LetGo(ph);
-}
-// ... or the camera is further from its way than any place of it holds (a turn the way ahead did not have, a jump), and has been for some frames: no call could be
-// compared any more, and each would be asked ten times (rounds 20261223-1815 and -1827: 18 s a list, one after another). The next list comes at once.
-bool LeftBehind(int ph) {
-  const eilist::List* const l = g_cand.load() ? g_cand.load() : g_list.load();
-  if (!l || l->cams.empty() || l->cams[0].slack == 0 || !g_camKnown) return g_behind = 0, false;
-  const double d = eilist::CamDist(g_camLast, l->cams[0]);
-  if (d <= l->move) return g_behind = 0, false;
-  if (++g_behind < kLeftFrames) return false;
-  Say("check ended: the camera has left the way of list %llu (%.0f m): round=%d made=%llu left_out=%llu", U(l->id), d, g_checkRound, U(g_checkMade), U(g_checkLeft));
-  SayCost("left behind");
-  g_sideDone = 3, g_heldNone.fetch_add(1);
-  LetGo(ph);
-  return true;
 }
 // Taken at a frame's start: a list that goes, a new one. One that comes while another is used is checked beside it: that one stays in use until the new one is through.
 void LeverFrame(int ph, uint64_t now) {
@@ -2166,13 +2137,12 @@ void SayRun() {
 void CheckFrame(int ph, uint64_t fc, uint64_t now, bool all) {
   if (!g_started.exchange(true)) {
     DropWaits();
-    g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, g_madeBefore = g_leftBefore = 0, g_behind = 0, g_camKnown = false, g_checkAgain = 0;
+    g_checkRound = ph == kCheck ? -1 : 0, g_checkLeft = g_checkMade = g_checkTokens = 0, g_checkFrame = fc + 30, g_checkT0 = now, ++g_roundNow, g_roundsFull = true, g_madeBefore = 0, g_checkAgain = 0;
     std::for_each(g_site, g_site + g_nSites, [](Site& s) { s.tries = 0, s.tryAt = 0, s.unsettled = 0, s.again = 0, s.out = s.doubt = false; });
     g_cost = Cost{}, g_cost.textures = eiimg::g_made;
   } else if (all && RoundOver()) {
     return;
   }
-  if (g_leverRt && !g_call && LeftBehind(ph)) return;
   const double sec = static_cast<double>(now - g_checkT0) / (g_tscUs * 1e6);
   if (!g_call && (sec > kCheckSec || (g_checkRound < 0 && sec > kControlSec))) {
     if (!g_leverRt) return Kill("the check took too long");
@@ -2412,7 +2382,6 @@ void ChainStarts(ID3D11DeviceContext* c, const eiguard::Chain& from, int layout)
   InHook in;
   if (!Live()) return;
   Step();
-  if (g_leverRt && eiguard::g_haveCam) memcpy(g_camLast.lodZero, eiguard::g_cam.lodZero, 12), memcpy(g_camLast.origin, eiguard::g_cam.origin, 12), g_camKnown = true;  // the lock is held
   ++g_starts, g_listsAt = eiguard::g_lists.load();
   g_ctx = c, NoChain(), ++g_chainSerial;
   g_viewOn = g_side.viewOn = g_viewSide = false, g_nFilled = 0;
@@ -2723,7 +2692,7 @@ void ResetState() {  // no hook is in
   g_viewWanted = false, g_viewAsked = g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;
   g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_passesLean = false, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
   g_watchTicks = 0;
-  c_sideFrames = c_sideBlock = c_sideZoom = c_sideOther = 0, g_sideDone = 0, g_checkTook = 0, g_roundsGood = g_heldNone = 0, g_behind = 0, g_camKnown = false;
+  c_sideFrames = c_sideBlock = c_sideZoom = c_sideOther = 0, g_sideDone = 0, g_checkTook = 0;
   c_payFrames = c_payLeft = c_payWatch = c_payCheck = c_payLists = 0;
 }
 bool Stop(int waitMs) {  // false: a call is still inside; asked again at the next tick

@@ -707,8 +707,8 @@ constexpr uint32_t PayloadLeanBits(int key) {
 }
 // The hooks' locked instructions and one repeated check as one set, [D3D] HookLean (0 = the old code, the default; 1 = every part; 256 + bits = only
 // those parts, for measuring; live, applied by perception_tick.inc). No D3D call, table entry or decision differs. The parts:
-//   1 kHlCounts  asub_grid.h, cockpit_ipd.h: the upload and setter hooks' statistics without a lock (Bump, two that nobody reads left out); the
-//                eye distance's upload callers on a lane (only with PayloadLean's kPlBusy, which is that kind of count's own switch)
+//   1 kHlCounts  nothing any more: the upload and setter hooks' statistics have no lock and the eye distance's upload callers have their lane
+//                (PayloadLean's kPlBusy) without this key, as in 0.8
 //   2 kHlLocks   the mask replay's and the table writes' statistics, the compute UAV setter's mark, the two pass boundaries' in-flight marks, the
 //                in-pass table writes of the render thread
 //   4 kHlChain   asub_grid.h H_TpUpdate under fixation depth's upload hook: it does not ask for the table entry that hook holds

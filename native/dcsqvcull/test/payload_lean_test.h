@@ -114,13 +114,20 @@ void BusyCockpitTests() {
   namespace ck = ::fixdepth::ckipd;
   const uint32_t lean0 = g_payloadLean.load();
   const uint32_t hooks0 = g_hookLean.load();
-  SetHookLean(kHlCounts);
+  SetHookLean(0);  // PayloadLean alone decides, as in 0.8: the app writes no HookLean
+  SetPayloadLean(kPlBusy);
+  const uint64_t lane0 = ck::g_upBusy.Entered();
+  ck::OnUploadSeh(nullptr, 0, nullptr, nullptr, false);
+  const bool onLane = ck::g_upBusy.Entered() == lane0 + 1;
+  SetPayloadLean(0);
+  ck::OnUploadSeh(nullptr, 0, nullptr, nullptr, false);
+  Check(onLane && ck::g_upBusy.Entered() == lane0 + 1, "payload lean (busy): the eye distance's uploads count on a lane with PayloadLean alone, HookLean off");
   const bool clear0 = ck::NoneInside();
   bool held = true, left = true;
   for (int mode = 0; mode < 4; ++mode) {
     SetPayloadLean(mode & 1 ? kPlBusy : 0);
     Parked p;
-    p.Add([&](auto park) { qvbusy::Scope s(ck::g_upBusy, PayloadLean(kPlBusy) && HookLean(kHlCounts)); park(); });
+    p.Add([&](auto park) { qvbusy::Scope s(ck::g_upBusy, PayloadLean(kPlBusy)); park(); });
     p.WaitInside(1);
     if (mode & 2) SetPayloadLean(mode & 1 ? 0 : kPlBusy);
     held = held && !ck::NoneInside();
