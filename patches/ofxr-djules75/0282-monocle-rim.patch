@@ -13,7 +13,7 @@ cockpit_depth. The flight log's cockpit_mask result=28 counts the geometry and t
 Tests: xrfg_cockpit_mask_tests (head_mesh_tests.inc): a ring fixed to the head in a turn past a still scene: whole, single
 and beside its symbols with the key, torn without it; 3X; no display pose; geometry further away and none (same bytes); the
 key taken away between two pairs. XRFG_TEST_HEAD_MESH_NVIDIA=1 runs them on the NVIDIA card's flow, alone: not
-passed yet (an MMU fault in the first pair, key off; the software device is lost there at times, without 0282 as well).
+passed yet (its one run was before the test kept its frames alive until the GPU was done with them).
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 140359d..cfb6b94 100644
@@ -78,7 +78,7 @@ index 8a20de3..b467b94 100644
      // 12). Pairs that bound them for at least one eye; pairs whose current
      // frame had them but whose previous capture is not the frame they point
 diff --git a/include/xrfg/d3d12_frame_synthesizer.hpp b/include/xrfg/d3d12_frame_synthesizer.hpp
-index b731be9..b57e14d 100644
+index b731be9..b592682 100644
 --- a/include/xrfg/d3d12_frame_synthesizer.hpp
 +++ b/include/xrfg/d3d12_frame_synthesizer.hpp
 @@ -434,6 +434,13 @@ inline constexpr std::uint32_t kFgQualityFlowInputFill = 64U;
@@ -95,6 +95,17 @@ index b731be9..b57e14d 100644
  
  
  // Foveated layers: the Waits a command queue already has queued, by fence.
+@@ -1084,6 +1091,10 @@ public:
+     // is in the world is used alone. The submission's queue waits on the GPU
+     // for the frame's copy; nothing waits on the CPU. Consumed by the next
+     // submission. Without one the composition is as before.
++    // The caller keeps every frame alive until its readers complete
++    // (D3D12CockpitMaskFrame::readers_complete), as the consumer's ring does:
++    // the older frame of a pair is let go here as the pair is submitted, with
++    // the GPU still reading it (0282).
+     // DCS Control (0035): with [ofxr] cockpit_depth, a pair whose two frames
+     // carry the cockpit depth of an eye (D3D12CockpitMaskFrame::depth, the
+     // cameras in one XrSpace) composes that eye's masked pixels inside cockpit
 diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
 index b82eec0..7a0fa5f 100644
 --- a/include/xrfg/implicit_layer.hpp
@@ -729,7 +740,7 @@ index 8f18366..a15c216 100644
              (static_cast<std::uint64_t>(settings.shader_bits) << 32U),
          handle_value(state.handle),
 diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
-index 6c22f7c..647c0a2 100644
+index 6c22f7c..30d21b6 100644
 --- a/tests/cockpit_mask_tests.cpp
 +++ b/tests/cockpit_mask_tests.cpp
 @@ -2734,30 +2734,38 @@ void test_live_ini_section() {
@@ -783,7 +794,7 @@ index 6c22f7c..647c0a2 100644
  
  }  // namespace
  
-@@ -3070,11 +3079,20 @@ int main() {
+@@ -3070,12 +3079,22 @@ int main() {
                  return run_hud_helmet_bench();
              }
          }
@@ -792,7 +803,8 @@ index 6c22f7c..647c0a2 100644
 +            if (one[0] == '1') {
 +                return run_head_mesh_nvidia();
 +            }
-+            test_head_mesh();
++            Gpu alone;
++            test_head_mesh(alone);
 +            return 0;
 +        }
          test_ini();
@@ -800,16 +812,17 @@ index 6c22f7c..647c0a2 100644
          test_parallax_and_focus_math(); // DCS Control (0034)
          test_rects_and_motion_backoff(); // DCS Control (0040)
          test_foveated_cursor_positions(); // foveated layers, round 4
-+        test_head_mesh(); // DCS Control (0282): before the device the others share
          Gpu gpu;
++        test_head_mesh(gpu); // DCS Control (0282)
          test_missing_block_retries_once_a_second(gpu);
          test_open_failure_backs_off(gpu); // DCS Control (0097)
+         test_pairing_gpu_wait_release_and_heartbeat(gpu);
 diff --git a/tests/head_mesh_tests.inc b/tests/head_mesh_tests.inc
 new file mode 100644
-index 0000000..7e07926
+index 0000000..2f0e916
 --- /dev/null
 +++ b/tests/head_mesh_tests.inc
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,378 @@
 +// DCS Control (0282): [ofxr] cockpit_head_mesh. A head that turns past a still
 +// cockpit and world with geometry fixed to it in front of the right and left
 +// eye: a dark ring like the AH-64D's monocle rim, 65 mm away, drawn in the
@@ -968,8 +981,6 @@ index 0000000..7e07926
 +    return frame;
 +}
 +
-+int head_runs_done = 0;
-+
 +HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
 +    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
 +    const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -990,6 +1001,9 @@ index 0000000..7e07926
 +    options.cockpit_mask = true;
 +    options.cockpit_depth = true;
 +    options.fg_quality = test.quality;
++    // As the consumer's ring in the layer: the frames live until the GPU is done
++    // with them (the synthesizer lets the older one go as the pair is submitted).
++    std::vector<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>> frames;
 +    xrfg::D3D12FrameSynthesizer synth;
 +    require_hresult(synth.initialize(gpu.device.Get(), gpu.queue.Get(), history, current_out, synthetic_out, format,
 +                        D3D12_RESOURCE_STATE_RENDER_TARGET, backend, options),
@@ -1005,7 +1019,8 @@ index 0000000..7e07926
 +        xrfg::D3D12FrameSynthesisTicket output{};
 +        require_hresult(history->capture(source, &ticket), "head mesh: capture");
 +        require_hresult(history->commit(ticket), "head mesh: commit");
-+        synth.set_cockpit_mask(head_frame(gpu, test, degrees, counters));
++        frames.push_back(head_frame(gpu, test, degrees, counters));
++        synth.set_cockpit_mask(frames.back());
 +        const auto views = head_views(degrees);
 +        if (n == 0) {
 +            require_hresult(synth.submit_prime(ticket, views, 0, &output), "head mesh: prime");
@@ -1045,7 +1060,6 @@ index 0000000..7e07926
 +    run.head_pixels = counters->head_pixels.load();
 +    run.beyond_pixels = counters->head_beyond_pixels.load();
 +    run.views = counters->head_views.load();
-+    ++head_runs_done;
 +    return run;
 +}
 +
@@ -1167,26 +1181,8 @@ index 0000000..7e07926
 +        "head mesh: the key is not live");
 +}
 +
-+// On a WARP device of its own. The first pair with these frames loses that
-+// device (0x887A0005) in about one process of five, cause unknown: only with
-+// cockpit_depth (9 of 40 runs; 0 of 40 without it), and with the unchanged
-+// 0281 as well (6 of 40); on the NVIDIA card an MMU fault. This fixture or the
-+// depth's path (0035). Then a new device, but only for a loss in the first run,
-+// which has the key off; a later one fails.
-+void test_head_mesh() {
-+    for (int attempt = 0;; ++attempt) {
-+        Gpu gpu;
-+        head_runs_done = 0;
-+        try {
-+            test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::fidelity_fx, "FidelityFX");
-+            return;
-+        } catch (const std::exception&) {
-+            if (gpu.device->GetDeviceRemovedReason() == S_OK || head_runs_done != 0 || attempt == 9) {
-+                throw;
-+            }
-+        }
-+        std::cout << "head mesh: the software device was lost before the first result: again\n";
-+    }
++void test_head_mesh(Gpu& gpu) {
++    test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::fidelity_fx, "FidelityFX");
 +}
 +
 +// XRFG_TEST_HEAD_MESH_NVIDIA=1: the same on the NVIDIA card and its flow, alone.
