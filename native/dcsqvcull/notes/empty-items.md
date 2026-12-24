@@ -482,3 +482,19 @@ camera), `[D3D] EmptyItemSkipFlight=1`, default off; offline 88-92 % of the park
 - *The check* now compares stride and offset of the 32 vertex buffer slots too.
 - *Tests* (`QV_EMPTYSKIP_ONLY`): ten lists of mixed shapes, each made twice and compared; four planted calls that bind more than their items say (slot 0 as flown, only the stride, slot 1, a texture) are seen by the check. The stand-in's draws had bound slot 0 for every item, which hid the fault; they now set the item's own streams only.
 - *What no count or flight has reached for this class:* its read-back during the blocks (the round ended in the first check), its records once DCS rewrites the table, the calls behind number 24.
+
+**Round `20261224-0430`: the same end again, with `Covers` in** (`third class: off ... end=vb0`, all else 0; fix on `fix/third-class-end`, not flown).
+
+- *Which call* [inferred from the order of the log]: 16, the flat shadow of the first view (shading 4), as in round 0653. In both logs 13-15 and 17 come around the line, 16 itself comes behind it, made again without the class (104 of 189 items left out, equal). Call 8 has no line at all, in the control neither, so it is not the one. The
+  cascades and the first G-buffer view had passed with the class seen.
+- *Not DCS's own.* A verdict that speaks against the class needs the call made five times and DCS's own two calls around it equal in everything, slots included (`Verdict`); where they differ it was always "not judged".
+- *How DCS binds* [S, 2.9.34, by the bytes]. The entries at a sub-item's +8 are vertex elements, not streams: {stream, number}. GeometryBinder 0xc3405 leaves out one whose number is -1; DX11Shader vt[37] 0x1dd90 puts a buffer on the shader's list once, however many elements it has. The list lives in the shader and is emptied by the first thing put on
+  it behind a draw, or by the index buffer call (0x1a9c0, 0x1dfd0) that setupParams (metaShader 0x723a0) ends with when the item has the word +0xa8. A draw with an empty list sets no slot.
+- *Cause* [likely, not certain]. `Covers` counted every element. An item whose elements are all unused counted as one that binds slot 0 and binds nothing, so the one left out in front of it was the last to set the slot. It gives this line exactly (`diff=0`, only vb0) and it is the only way found in the code that does; that such items stand in the flat shadow is not
+  seen in any recording: none holds them.
+- *Mended.* `BindsOf` reads what the code reads: the elements used, the buffers they are in, whether the item sets a list of its own. An item is left out only for one behind it with as many slots, the same kind of list, and an index buffer if it has one; and not at all when one that may be drawn in between would draw with the list it leaves (`Hangs`). A sub-item missing for
+  any binder: not certain to draw. What this costs is in `another_shape=`; it cannot be counted offline.
+- *The log names it.* When the class is dropped: `third class: failed in call=.. pass=.. nth=.. shading=.. items=.. left_out=.. of_the_class=..; dcs against dcs: ..`, whose item each vertex buffer 0 is, and the last ten items: slots, elements and buffers as judged beside what DCS's draw had. `items do not bind what was judged` (8 lines at most) names an item the rule reads wrong
+  even where the call's end is equal: if that line comes, the rule above is wrong. Where DCS's own two calls differ the log says that it does not count against the class.
+- *The drop for the session stays*: a second difference would mean the rule is still wrong, and then no call is safe by one check.
+- *Tests* (`QV_EMPTYSKIP_ONLY`): the stand-in now binds as DCS's code does, by the item's bytes and with a list per shader; eight more shapes, each made twice and compared. With the old count the case of the two rounds ends in `end=vb0`.

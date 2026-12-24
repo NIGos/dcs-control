@@ -14,7 +14,14 @@ uint32_t g_vBits[16];
 ID3D11Buffer* g_vBuf = nullptr;
 ID3D11Buffer* g_vStream[kV] = {};                // each item's own vertex buffer
 ID3D11ShaderResourceView* g_vView = nullptr;     // what the other shader's items bind at DS t9
-int g_vStreams[kV];                              // how many slots its call sets
+int g_vStreams[kV];                              // planted: how many slots its call sets, whatever its bytes say; -1: as DCS's code does it with them
+struct ShaderList {                              // DCS's shader object: the buffers its next draw sets, and that it has drawn since (+0x1a8, +0x1b0, +0x200)
+  std::vector<const uint8_t*> b;
+  bool drawn = false;
+};
+std::map<const void*, ShaderList> g_vLists;      // by shader
+alignas(16) uint8_t g_vBufObj[kV][3][0x140], g_vElem[kV][3][16], g_vIndex[2][8];  // buffer objects, what an element names, the word at the item's +0xa8 (without, with an index buffer)
+int g_vOther = 0;                                // the stride that DCS's calls add, one making after the other (0: none)
 bool g_vBare = false;                            // as DCS: a draw sets its item's own streams and no more, and the run is the end of the call
 int g_vNoView = -1;                              // an item of the other shader that does not bind its texture after all
 int g_vNow = -1;                                 // the item whose call runs; -1: another class's
@@ -31,17 +38,37 @@ int32_t& Type(int i, int lod, int kind = 0) { return *reinterpret_cast<int32_t*>
 int32_t& Record(int i, int lod, int kind = 0) { return *reinterpret_cast<int32_t*>(g_vTab + i * 48 + lod * 24 + 12 + kind * 4); }
 
 uint64_t* StreamsOf() { return reinterpret_cast<uint64_t*>(Rd<uint8_t*>(rig::g_renderer.data(), 0xe0) + 0x1b0); }  // of the shader the renderer holds
-void BindStreams(int i) {
+// GeometryBinder and the end of setupParams, by the item's bytes.
+void SetupStreams(int i) {
+  ShaderList& l = g_vLists[*reinterpret_cast<uint8_t**>(g_vi[i].mat + 0x188)];
+  const auto fresh = [&] { if (l.drawn) l.b.clear(), l.drawn = false; };
+  const auto *at = Rd<const uint8_t*>(g_vi[i].sub, 8), *end = Rd<const uint8_t*>(g_vi[i].sub, 0x10);
+  for (; at < end && end - at <= 0x10 * 3; at += 0x10) {
+    if (Rd<int64_t>(at, 8) == -1) continue;
+    const auto* v = Rd<const uint8_t*>(Rd<const uint8_t*>(at, 0), 8);
+    fresh();
+    if (std::find(l.b.begin(), l.b.end(), v) == l.b.end()) l.b.push_back(v);
+  }
+  if (Rd<const void*>(g_vi[i].item, 0xa8)) fresh();
+}
+uint64_t BindStreams(int i) {
   ID3D11Buffer* b[3] = {g_vStream[i], g_vStream[i], g_vStream[i]};
-  const UINT st[3] = {16u + i * 4u, 16u, 16u}, of[3] = {};
-  if (g_vStreams[i]) rig::g.ctx->IASetVertexBuffers(0, static_cast<UINT>(g_vStreams[i]), b, st, of);
+  UINT st[3] = {16u + i * 4u, 16u, 16u}, of[3] = {};
+  int n = g_vStreams[i];
+  if (n < 0) {
+    ShaderList& l = g_vLists[*reinterpret_cast<uint8_t**>(g_vi[i].mat + 0x188)];
+    n = static_cast<int>(l.b.size()), l.drawn = true;
+    for (int k = 0; k < n; ++k) b[k] = Rd<ID3D11Buffer*>(l.b[k], 0x130), st[k] = Rd<uint32_t>(l.b[k], 0x120);
+  }
+  st[0] += static_cast<UINT>(g_vOther);
+  if (n) rig::g.ctx->IASetVertexBuffers(0, static_cast<UINT>(n), b, st, of);
+  return static_cast<uint64_t>(n);
 }
 uint64_t __fastcall BareDraw(void* r, uint64_t a, uint64_t b, uint64_t prim, uint64_t d, uint64_t e, uint64_t f, uint64_t g) {
   if (g_vNow < 0) return *StreamsOf() = 1, tholdtest::FakeDraw(r, a, b, prim, d, e, f, g);
-  *StreamsOf() = static_cast<uint64_t>(g_vStreams[g_vNow]);
   rig::g.ctx->IASetInputLayout(rig::g.il);
   rig::g.ctx->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(static_cast<uint32_t>(prim)));
-  return BindStreams(g_vNow), uint64_t{0};
+  return *StreamsOf() = BindStreams(g_vNow), uint64_t{0};
 }
 void Unbind() {
   ID3D11Buffer* no[3] = {};
@@ -57,6 +84,7 @@ void __fastcall DcsVert(void*, void* item, void*, void*) {
   tholdtest::g_vbNow = rig::g.vb, tholdtest::g_drawArg = 0;
   eiskip::ApplyHook(tholdtest::g_pass, 0, nullptr, 0);
   g_vNow = g_vBare ? i : -1;
+  if (g_vBare) SetupStreams(i);
   for (int l = 0; l < 2; ++l)
     if (const int32_t t = Type(i, l, kind); t >= 0 && g_vBits[t >> 5] >> (t & 31) & 1)
       eiskip::IndHook(rig::g_renderer.data(), 0, reinterpret_cast<uint64_t>(&tholdtest::g_shader), 4, reinterpret_cast<uint64_t>(g_vArgsObj), static_cast<uint64_t>(Record(i, l, kind)) * 8 + (i == g_wrongPlace ? 8 : 0), 0, 0);
@@ -115,6 +143,7 @@ void Set() {  // the lever with a list that was checked with the class seen
   LearnTypes();
   memset(g_vi, 0, sizeof(g_vi)), memset(g_vTab, 0xff, sizeof(g_vTab)), memset(g_vBits, 0xff, sizeof(g_vBits)), memset(g_vArgsObj, 0, sizeof(g_vArgsObj));
   g_vtKin[0] = g_vtVert;
+  memset(g_vGeo, 0, sizeof(g_vGeo)), memset(g_vIndex, 0, sizeof(g_vIndex)), P(g_vIndex[1], g_vGeoObj), g_vLists.clear(), g_vOther = 0;
   P(g_mgr + 8, g_vTab), P(g_mgr + 0x10, g_vTab + kV * 48), P(g_mgr + 0x218, g_vRef), P(g_vRef, g_vBits), P(g_mgr + 0x3b0, g_vArgsObj), P(g_vArgsObj + 0x20, g_vBuf);
   for (int i = 0; i < kV; ++i) {
     Fake& f = g_vi[i];
@@ -126,7 +155,8 @@ void Set() {  // the lever with a list that was checked with the class seen
     for (int l = 0; l < 2; ++l) Type(i, l) = static_cast<int32_t>(kType + Rec(i, l)), Record(i, l) = static_cast<int32_t>(Rec(i, l));
     Plan& p = g_plans[f.impl];
     p.head = f.head, p.first = f.first, p.ok = true, p.req = {Req{0, 0xc8, 0, true}, Req{0, 0xe0, 0, false}}, p.geo = {{0, 1, 0}};
-    P(f.sub + 8, g_vGeo[i]), P(f.sub + 0x10, g_vGeo[i]), g_vStreams[i] = 0;
+    P(f.sub + 8, g_vGeo[i]), P(f.sub + 0x10, g_vGeo[i]), g_vStreams[i] = -1;
+    P(f.item + 0xa8, g_vIndex[0]);
     g_vInst[i] = i % 4 == 0;
   }
   memcpy(g_vImpl2, g_vi[0].impl, sizeof(g_vImpl2));
@@ -138,6 +168,7 @@ void Set() {  // the lever with a list that was checked with the class seen
   g_wrongPlace = -1, g_first = {}, g_vSlack = 0, g_vCalls.clear(), g_vNow = -1;
   g_indOrig = g_vBare ? &BareDraw : &tholdtest::FakeDraw;
   tslots::g_terrOrig = &VTerr, vslot::g_orig = &DcsVert, vslot::g_skip = &VertItem;
+  g_vertTold = 0;
   g_vertIn = true, g_vertOff = false, g_vertRest = false, g_vertSplit = false;
 }
 uint64_t FrameV() {
@@ -282,10 +313,15 @@ void Table() {
   g_vertIn = true;
 }
 void Streams(int i, int n) {  // as GeometryBinder's sub-item has them, and as the stand-in's call sets them
-  P(g_vGeoObj + 8, g_vGeoObj);
-  for (int k = 0; k < n; ++k) P(g_vGeo[i] + k * 16, g_vGeoObj);
-  P(g_vi[i].sub + 0x10, g_vGeo[i] + n * 16), g_vStreams[i] = n;
+  for (int k = 0; k < n; ++k) {
+    P(g_vGeo[i] + k * 16, g_vElem[i][k]), memset(g_vGeo[i] + k * 16 + 8, 0, 8);
+    P(g_vElem[i][k] + 8, g_vBufObj[i][k]), P(g_vBufObj[i][k] + 0x130, g_vStream[i]), U(g_vBufObj[i][k] + 0x120, k ? 16u : 16u + static_cast<uint32_t>(i) * 4u);
+  }
+  P(g_vi[i].sub + 0x10, g_vGeo[i] + n * 16);
 }
+void Unused(int i, int k) { memset(g_vGeo[i] + k * 16 + 8, 0xff, 8); }          // the element's number is -1: DCS leaves it out
+void SameBuffer(int i) { P(g_vElem[i][1] + 8, g_vBufObj[i][0]); }               // its second element is in the buffer of the first
+void NoWord(int i) { P(g_vi[i].item + 0xa8, static_cast<void*>(nullptr)); }     // without elements it draws with what the shader has
 uint64_t CheckV(const std::function<void()>& set, int frames = 1) {  // one checked call; returns the items of the class left out in it
   Set();
   delete g_list.exchange(ListV(5));
@@ -358,6 +394,14 @@ void EndState() {
       {"another technique", [] { U(g_vi[5].mat + 8 + 16, 77); }, 4, 5, 7},
       {"a buffer of the shader the others have not", [] { P(g_vi[5].sub + 0x20, buf); }, 4, 5, 7},
       {"streams that are not read", [] { P(g_vi[5].sub + 0x10, g_vGeo[5] + 16 * 16); }, 4, 5, 7},
+      {"rounds 20261223-0653 and 20261224-0430: the last ones have elements, none of them used", [] { for (int i = 0; i < kV; ++i) { Streams(i, 1); if (i >= 8) Unused(i, 0); } }, 4, 7, 9},
+      {"a used element behind one that is not", [] { for (int i = 0; i < kV; ++i) Streams(i, 2), Unused(i, 0); }, 5, 11, 9},
+      {"two elements in one buffer are one slot", [] { for (int i = 0; i < kV; ++i) { Streams(i, 2); if (i != 5) SameBuffer(i); } }, 4, 5, 7},
+      {"one behind it draws with what the shader has", [] { for (int i = 0; i < kV; ++i) Streams(i, i == 6 ? 0 : 1); NoWord(6); }, 4, 5, 7},
+      {"... and all of them do", [] { for (int i = 0; i < kV; ++i) NoWord(i); }, 5, 11, 9},
+      {"one that does, between others", [] { for (int i = 0; i < kV; ++i) Streams(i, i == 5 ? 0 : 1); NoWord(5); }, 4, 5, 7},
+      {"an index buffer the others have not", [] { P(g_vi[5].item + 0xa8, g_vIndex[1]); }, 4, 5, 7},
+      {"a binder without its sub-item", [] { for (Fake& f : g_vi) g_plans[f.impl].subs = 1; P(g_vi[10].subs, static_cast<void*>(nullptr)); }, 4, 9, 7},
   };
   for (const Case& c : cases) {
     Go1();
@@ -393,8 +437,19 @@ void EndState() {
     const bool seen = g_vertOff.load() && !g_dead.load() && Say1("third class: off for this session: the check") && Say1(c.end);
     Check(seen, (std::string("third class: what stays bound: planted: the check sees ") + c.what).c_str());
     if (!seen) printf("   dead=%d off=%d\n", g_dead.load(), g_vertOff.load()), Dump();
+    if (&c == planted) {  // the log names the call, DCS's own two makings, and whose buffer stayed
+      const bool named = Say1("third class: failed in call=0 pass=other nth=0 shading=20 round=0 items=20 left_out=8 of_the_class=5 late=0 cut=0; dcs against dcs: diff=0 order=0 blind=0 rows_other=0 moved=0 end=- first=-") &&
+                         Say1("vb0 at the end: dcs ") && Say1(" of item=15, left out ") && Say1(" of item=7") && Say1("third class: item=15 left_out") && Say1("judged: slots=0 index=0 elements=0 unused=0; dcs: slots=1 ") && Say1("items do not bind what was judged, the first: item=15");
+      Check(named, "third class: what stays bound: ... and names the call, its items and whose buffer it is");
+      if (!named) Dump();
+    }
     g_vNoView = -1;
   }
+  // DCS's own two makings differ in the same slot: no verdict on the class, and the log says so
+  CheckV([] { for (int i = 0; i < kV; ++i) Streams(i, 1); g_first = [] { g_vOther += 4; }; }, 60);
+  const bool own = !g_vertOff.load() && !g_dead.load() && Say1("DCS's own two calls differ (") && Say1("that does not count against the class");
+  Check(own, "third class: what stays bound: a slot that DCS's own two calls leave differently does not count against the class");
+  if (!own) printf("   dead=%d off=%d\n", g_dead.load(), g_vertOff.load()), Dump();
   g_vBare = false, *StreamsOf() = streams;
   // technique 0 reads the levels' own columns: which ones, the context says
   Set();
