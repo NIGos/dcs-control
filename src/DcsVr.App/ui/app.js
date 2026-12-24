@@ -826,6 +826,7 @@ const HIDE_PARTS = [
   [p => p.quadGazeGlideMs > 0, p => quad(p) && p.gaze === 'EyeTracked' && !noEyes(p)], [p => p.quadEdgeMatch, p => effectiveFovea(p).blend > 0],
   [p => p.quadFocusFadeIn > 0, p => usesFoveatedFg(p)], [p => p.quadKeepHistoryOnSaccade, usesPeripheryStability],
   [p => p.quadBandMatch > 0, p => usesFoveatedFg(p)], [p => p.quadBandMatchColor, p => usesFoveatedFg(p) && p.quadBandMatch > 0]];
+const headFocus = p => !p.desktop && noEyes(p) && quad(p) && p.gaze === 'Fixed';
 const usesFarDepth = p => Boolean(p.farDepth && !p.desktop && quad(p));
 /** The recorders can run on emulated command lists (a recorder is on), and do (VrProfile.UsesRecordersEmulatedLists). */
 const emulatedListsCan = p => Boolean(p.engineOptimizations && (p.engineShadowRecorder || p.engineGBufferRecorder));
@@ -885,6 +886,12 @@ function buildFields() {
   field('quadKeepHistoryOnSaccade', 'toggle', null, p => hiding(p) && usesPeripheryStability(p));
   field('quadBandMatch', 'number', [0,1,.05], p => hiding(p) && usesFoveatedFg(p), 'ratio');
   field('quadBandMatchColor', 'toggle', null, p => hiding(p) && usesFoveatedFg(p) && p.quadBandMatch > 0);
+  field('quadHeadFocus', 'toggle', null, headFocus, '', p => !headFocus(p));
+  const hideHeadAngles = p => !headFocus(p) || !p.quadHeadFocus;
+  field('quadHeadYawGain', 'number', [-1,1,.01], headFocus, '×', hideHeadAngles);
+  field('quadHeadPitchGain', 'number', [-1,1,.01], headFocus, '×', hideHeadAngles);
+  field('quadHeadYawDeadzone', 'number', [0,10,.5], headFocus, '°', hideHeadAngles);
+  field('quadHeadPitchDeadzone', 'number', [0,10,.5], headFocus, '°', hideHeadAngles);
   field('quadEdgeBlend', 'number', [0,.5,.01], quad, 'ratio');
   field('quadRoundFocus', 'toggle', null, quad);
   field('quadSharpening', 'number', [0,1,.01], quad, 'ratio');
@@ -1844,7 +1851,7 @@ function updateControls() {
     // A horizontal offset (fixed focus only): the left eye is drawn, its focus area moves right when it moves inward.
     const side = e.side ? num(Math.abs(e.side)*50)+'% '+(e.side < 0 ? 'toward the nose' : 'outward')+' (left eye shown)' : '';
     const fixed = [shift ? shift+' the center' : '', side].filter(Boolean).join(', ');
-    $('coverageGaze').textContent = quad(profile) || owns ? (profile.gaze === 'EyeTracked' ? (shift ? 'Follows your eyes, '+shift : 'Follows your eyes') : fixed ? 'Fixed '+fixed : 'Fixed in the center') : '';
+    $('coverageGaze').textContent = quad(profile) || owns ? (profile.gaze === 'EyeTracked' ? (shift ? 'Follows your eyes, '+shift : 'Follows your eyes') : headFocus(profile) && profile.quadHeadFocus ? 'Follows head angle · centered pose' : fixed ? 'Fixed '+fixed : 'Fixed in the center') : '';
     $('coveragePeriphery').hidden = $('focusBox').hidden; }
   // Pimax Play's units for Quad Views; fractions of the view for stereo Cheeky without Quad Views.
   const pimaxFound = state?.pimax?.found;

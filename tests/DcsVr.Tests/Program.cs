@@ -8164,6 +8164,20 @@ Test("Vertical focus offset (GitHub #24): 0 as before, Pimax Play's -100 to 100,
     var fg = down with { FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true };
     Require(fg.UsesFoveatedFrameGen && ConfigurationWriters.QuadViews(fg).Contains("dcsvr_two_layers=2") && ConfigurationWriters.QuadViews(fg).Contains("vertical_focus_offset=-0.1\n") && !ProfileValidation.Validate(fg).Any(i => i.Code is "quad-vertical-offset" or "quad-offset-gaze"), "with foveated frame generation too");
 });
+Test("Head angle moves fixed focus only and keeps the pilot's offsets", () =>
+{
+    var fixedView = new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed,
+        QuadVerticalOffset = -.1, QuadHorizontalOffset = .05 };
+    var on = fixedView with { QuadHeadFocus = true, QuadHeadYawGain = -.2, QuadHeadPitchDeadzone = 3 };
+    var text = ConfigurationWriters.QuadViews(on);
+    Require(!fixedView.UsesHeadFocus && !(on with { Gaze = GazeMode.EyeTracked }).UsesHeadFocus
+        && !(on with { QuestPro = true }).UsesHeadFocus && !(on with { QuadViewsLayerDirectory = "custom" }).UsesHeadFocus,
+        "fixed focus on Quest 3 with bundled Quad Views only");
+    foreach (var line in new[] { "vertical_fixed_offset=-0.1", "horizontal_fixed_offset=0.05", "dcsvr_head_focus=1",
+        "dcsvr_head_yaw_gain=-0.2", "dcsvr_head_pitch_deadzone=3" })
+        Require(text.Contains(line, StringComparison.Ordinal), line);
+    Require((on with { EngineOptimizations = false }).EngineModuleRequired, "The DCS view command needs the Lua hook");
+});
 Test("Horizontal fixed offset (GitHub #58): mirrored per eye by the layer, written for a fixed focus only when set, 0 as before", () =>
 {
     // The bundled layer (external/quadviews layer.cpp, populateFovTables): the left eye's resting point gets -offset, the right
@@ -9946,6 +9960,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
         ColorMode = ColorMode.Enhanced, QuadVerticalOffset = -10, QuadHorizontalOffset = -.05, FocusDlssPreset = 11, EngineDevPayloadPath = "C:/dev/p.dll", EngineDevIniPath = "C:/dev/p.ini" });
     var profiles = new[]
     {
+        vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed },
         new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
         vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr },
         vr with { FrameGenHudSymbology = false, FrameGenHelmetSymbologyOff = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
@@ -10049,7 +10064,7 @@ Test("Every value the profile checks accept is written inside the range its comp
     }
     else missing.Add("Cheeky (external/cheeky)");
     var vr = AllOn(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax, ColorMode = ColorMode.Enhanced });
-    VrProfile[] bases = [vr, vr with { DepthBoostMode = DepthBoostMode.Enhanced, Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }];
+    VrProfile[] bases = [vr, vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed }, vr with { DepthBoostMode = DepthBoostMode.Enhanced, Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }];
     double[] grid = [-1000, -100, -20, -10, -5, -4, -3, -2, -1.5, -1, -0.6, -0.5, -0.25, -0.1, 0, 0.0004, 0.0005, 0.001, 0.01, 0.05, 0.1, 0.12, 0.15, 0.19, 0.2, 0.25, 0.3, 0.45,
         0.5, 0.6, 0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 1000, 2000, 3000, 5000, 10000];
     var numbers = typeof(VrProfile).GetProperties().Where(x => (x.PropertyType == typeof(double) || x.PropertyType == typeof(int)) && x.SetMethod is { IsPublic: true }).ToArray();
@@ -13206,7 +13221,8 @@ Test("Live phase 2: the key lists match the components, and the tags follow the 
     // 0.7 (Quad Views 0026): the eye-tracking filter, Far depth's curve and key; only with a 0.7 install.
     var hpp07 = File.ReadAllText(Path.Combine(workspace, "native/quadviews/dcsvr_live.h"));
     foreach (var key in new[] { "dcsvr_saccade_widening", "dcsvr_saccade_speed", "dcsvr_saccade_lead_ms", "dcsvr_saccade_max_extend", "dcsvr_saccade_hold_ms", "dcsvr_saccade_end_speed", "dcsvr_saccade_tail", "dcsvr_gaze_deadzone", "dcsvr_lost_ease_ms", "dcsvr_far_depth_preset", "dcsvr_far_depth_world_ipd", "dcsvr_far_depth_z0_m", "dcsvr_far_depth_gamma", "dcsvr_far_depth_toggle",
-        "dcsvr_temporal_saccade_reset", "dcsvr_gaze_glide_ms", "dcsvr_focus_fade_in", "dcsvr_band_match", "dcsvr_band_match_color" })
+        "dcsvr_temporal_saccade_reset", "dcsvr_gaze_glide_ms", "dcsvr_focus_fade_in", "dcsvr_band_match", "dcsvr_band_match_color",
+        "dcsvr_head_focus", "dcsvr_head_yaw_gain", "dcsvr_head_pitch_gain", "dcsvr_head_yaw_deadzone", "dcsvr_head_pitch_deadzone" })
         Require(LiveSettings.IsLiveKey(LiveSettings.QuadFile, "exe:DCS." + key, "1", null) && !LiveSettings.IsLiveKey(LiveSettings.QuadFile, "exe:DCS." + key, "1", null, current07: false) && hpp07.Contains('"' + key + '"'), key);
     // The text Quad Views gets has every live key the profile writes.
     var quadKeys = IniFile.Parse(ConfigurationWriters.QuadViews(new VrProfile())).Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.QuadFile, k, "1", null)).Count();
@@ -13277,6 +13293,50 @@ Test("Live phase 2: the key lists match the components, and the tags follow the 
     var set = IniFile.SetValues(text, new Dictionary<string, string> { ["CheekyFoveatedDLSS.NrIntensity"] = "0.42", ["CheekyFoveatedDLSS.NrStyle"] = "2" });
     Require(set == "; c\r\n[CheekyFoveatedDLSS]\r\nNrIntensity=0.42\r\nEyeCalibrationLearnedYaw=0.1\r\nNrStyle=2\r\n", set);
     Require(IniFile.Encode("a", [0xFF, 0xFE]) is [0xFF, 0xFE, (byte)'a', 0] && IniFile.Encode("a", [(byte)'x']) is [(byte)'a']);
+});
+Test("Head angle is live only with a supporting Quest 3 layer; sharpening stays live on older flights", () =>
+{
+    var draft = LiveDraft() with { Runtime = RuntimeKind.VirtualDesktop, Gaze = GazeMode.Fixed, DepthBoost = false };
+    foreach (var older in new[] { false, true })
+    {
+        var f = E2e(older ? "head-old" : "head-current");
+        var inventory = E2eInventory(f) with { VirtualDesktopRuntime = f.SteamVr };
+        f.Service.SyncApplied(draft, inventory);
+        var settings = LiveEntry(f, LiveSettings.QuadFile).Path;
+        if (older)
+        {
+            var layer = LiveEntry(f, "XR_APILAYER_MBUCCHIA_quad_views_foveated.dll").Path;
+            var lines = File.ReadAllLines(settings).Where(line => !line.StartsWith("dcsvr_head_", StringComparison.Ordinal));
+            f.Service.Originals.UpdateInstalled([(layer, "previous layer"u8.ToArray()), (settings, System.Text.Encoding.UTF8.GetBytes(string.Join("\n", lines)))]);
+        }
+        var result = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { QuadHeadFocus = true, QuadSharpening = .45 }, inventory));
+        var values = IniFile.Parse(File.ReadAllText(settings));
+        Require(values["exe:DCS.sharpen_focus_view"] == "0.45" && result.Waiting.Contains("quadHeadFocus") == older
+            && values.GetValueOrDefault("exe:DCS.dcsvr_head_focus") == (older ? null : "1"), result.Message);
+    }
+});
+Test("Head angle alone can switch off and back on with the installed hook", () =>
+{
+    var f = E2e("head-only");
+    var inventory = E2eInventory(f) with { VirtualDesktopRuntime = f.SteamVr };
+    var on = new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated,
+        Gaze = GazeMode.Fixed, QuadHeadFocus = true, FoveaSource = FoveaSource.Profile, EngineOptimizations = false };
+    var off = on with { QuadHeadFocus = false };
+    Require(!off.UsesEngineModule, "Only Head angle needs the hook");
+    f.Service.SyncApplied(off, inventory);
+    var module = Path.Combine(f.Service.DistributionRoot, "components", "dcsqvcull");
+    Directory.Move(module, module + ".offline");
+    var pending = WhileDcsRuns(f, () => f.Service.ApplyLive(on with { QuadSharpening = .45 }, inventory));
+    Directory.Move(module + ".offline", module);
+    Require(pending.Waiting.SequenceEqual(["quadHeadFocus"]) && pending.Applied.Contains("quadSharpening"), pending.Message);
+    f.Service.SyncApplied(on, inventory);
+    var path = LiveEntry(f, LiveSettings.QuadFile).Path;
+    foreach (var draft in new[] { off, on })
+    {
+        var result = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+        var written = IniFile.Parse(File.ReadAllText(path))["exe:DCS.dcsvr_head_focus"];
+        Require(written == (draft.QuadHeadFocus ? "1" : "0") && result.Waiting.Count == 0, written + ": " + result.Message);
+    }
 });
 Test("Live phase 2: Quad Views' sharpening and periphery stability are written live; its sizes and shape wait", () =>
 {

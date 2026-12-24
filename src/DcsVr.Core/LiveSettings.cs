@@ -90,6 +90,7 @@ public static class LiveSettings
         // altitude_export.h: configured by the worker every second), so both files go together.
         new("depthBoostMinAglM", Kind.Pupil, PupilFile, EngineFile),
         Q("quadSharpening"), Q("quadEdgeBlend"), Q("quadSharpenTaper"), Q("quadPeripheryContrast"), Q("peripheryStability"), Q("peripheryStabilityStrength"),
+        Q("quadHeadFocus"), Q("quadHeadYawGain"), Q("quadHeadPitchGain"), Q("quadHeadYawDeadzone"), Q("quadHeadPitchDeadzone"),
         // 0.7 (Quad Views 0026): the eye-tracking refinements, Far depth's strength and its key. Far depth on/off waits. The
         // key's name on OFXR's panel (DCSVR_FARDEPTH_HOTKEY, read at launch) keeps the old key until the next launch.
         Q("quadSaccadeLead"), Q("quadSaccadeTail"), Q("quadGazeStabilize"), Q("quadLostGazeEase"), Q("farDepthPreset"), Q("farDepthToggleKey"),
@@ -254,17 +255,18 @@ public static class LiveSettings
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> FgModeCache = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The OFXR layer the applied profile installed switches between Auto, 2X and 3X from a live write
     /// (<see cref="FgModeMarker"/> in its bytes). Cached by size and time.</summary>
-    public static bool FgModeInstalled(TransactionJournal? journal) => OfxrHas(journal, FgModeBytes, FgModeCache);
+    public static bool FgModeInstalled(TransactionJournal? journal) => LayerHas(journal, OfxrLayerFile, FgModeBytes, FgModeCache);
     /// <summary>The export OFXR 0228 adds (src/common/embedded_control.cpp, GitHub #68): the layer takes `[ofxr]
     /// native_frame_gen` live (Native: generation paused) and reads the frame generation key.</summary>
     public const string FgNativeMarker = "OFXR_FgModeV1";
     private static readonly byte[] FgNativeBytes = System.Text.Encoding.ASCII.GetBytes(FgNativeMarker);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> FgNativeCache = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The installed OFXR layer pauses and resumes for Native live (<see cref="FgNativeMarker"/>).</summary>
-    public static bool FgNativeInstalled(TransactionJournal? journal) => OfxrHas(journal, FgNativeBytes, FgNativeCache);
-    private static bool OfxrHas(TransactionJournal? journal, byte[] marker, System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> cache)
+    public static bool FgNativeInstalled(TransactionJournal? journal) => LayerHas(journal, OfxrLayerFile, FgNativeBytes, FgNativeCache);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> HeadFocusCache = new(StringComparer.OrdinalIgnoreCase);
+    private static bool LayerHas(TransactionJournal? journal, string file, ReadOnlySpan<byte> marker, System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> cache)
     {
-        if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(OfxrLayerFile, StringComparison.OrdinalIgnoreCase)) is not { } layer) return false;
+        if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(file, StringComparison.OrdinalIgnoreCase)) is not { } layer) return false;
         try
         {
             var info = new FileInfo(layer.Path);
@@ -368,6 +370,8 @@ public static class LiveSettings
         var launch = applied.ForLaunch();
         var installed = journal.Entries.Select(e => Path.GetFileName(e.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var current07 = Current07(journal);
+        var headFocus = current07 && launch.SupportsHeadFocus && installed.Contains("DcsQvCull.lua") &&
+            LayerHas(journal, "XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "dcsvr_head_focus"u8, HeadFocusCache);
         var audio = AudioInstalled(journal);
         var cockpitSpace = audio && CockpitSpaceInstalled(journal);
         var fgQuality = FgQualityInstalled(journal);
@@ -399,6 +403,7 @@ public static class LiveSettings
             // Generated frames: only where OFXR switches live (FgModeSwitchable, FgModeInstalled). Whether a change goes
             // live also depends on DCS's frame limit, read at start (ControlService.ApplyLive): a tag, not a promise.
             Kind.FgMode => fgMode,
+            Kind.Quad when f.Name.StartsWith("quadHead", StringComparison.Ordinal) => headFocus,
             // With Soft focus edge on, Hide the focus edge also switches dcsvr_edge_match, which Quad Views reads at start.
             Kind.Quad => f.Name != "quadHideFocusEdge" || !launch.QuadEdgeMatch,
             _ => true
@@ -479,6 +484,7 @@ public static class LiveSettings
     // Quad Views 0026 (0.7): the eye-tracking filter, Far depth's curve and key. The engine module's mirror reads none of them.
     private static readonly HashSet<string> Quad07Keys = new(StringComparer.OrdinalIgnoreCase)
     {
+        "dcsvr_head_focus", "dcsvr_head_yaw_gain", "dcsvr_head_pitch_gain", "dcsvr_head_yaw_deadzone", "dcsvr_head_pitch_deadzone",
         "dcsvr_saccade_widening", "dcsvr_saccade_speed", "dcsvr_saccade_lead_ms", "dcsvr_saccade_max_extend", "dcsvr_saccade_hold_ms",
         "dcsvr_saccade_end_speed", "dcsvr_saccade_tail", "dcsvr_gaze_deadzone", "dcsvr_lost_ease_ms",
         "dcsvr_temporal_saccade_reset", "dcsvr_gaze_glide_ms", "dcsvr_focus_fade_in", "dcsvr_band_match", "dcsvr_band_match_color",

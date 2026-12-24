@@ -317,6 +317,16 @@ public sealed record VrProfile
     /// focus follows the gaze); one of the profile's own focus values; 0, the default, writes nothing (to the layer's
     /// settings and to the profile: 0.7.0-0.7.4 reject unknown keys).</summary>
     [WrittenWhenChanged] public double QuadHorizontalOffset { get; init; }
+
+    /// <summary>Move the fixed focus with head rotation using DCS view centering for yaw. Dead zones are in degrees.</summary>
+    [WrittenWhenChanged] public bool QuadHeadFocus { get; init; }
+    [WrittenWhenChanged] public double QuadHeadYawGain { get; init; } = .15;
+    [WrittenWhenChanged] public double QuadHeadPitchGain { get; init; } = .15;
+    [WrittenWhenChanged] public double QuadHeadYawDeadzone { get; init; } = 5;
+    [WrittenWhenChanged] public double QuadHeadPitchDeadzone { get; init; } = 5;
+    [JsonIgnore] public bool SupportsHeadFocus => HeadsetWithoutGaze && !Desktop && UsesBundledQuadViews && Gaze == GazeMode.Fixed;
+    [JsonIgnore] public bool UsesHeadFocus => SupportsHeadFocus && QuadHeadFocus;
+
     /// <summary>How far from the focus area's centre, left or right, the image is still fully the focus view's, in the units
     /// of <see cref="QuadHorizontalOffset"/> (<see cref="QuadSharpHalfHeight"/> across).</summary>
     public static double QuadSharpHalfWidth(VrProfile p) => Math.Min(p.FoveaWidth, .9) * (1 - Math.Clamp(2 * p.QuadEdgeBlend, .01, .95));
@@ -986,7 +996,7 @@ public sealed record VrProfile
     public bool UsesEngineModule => EngineModuleRequired || (FrameGen != FrameGeneration.Off && !Desktop);
     /// <summary>A feature that cannot run without the module wants it. Frame generation's exports alone do not: without
     /// the component (a development distribution) frame generation runs without them, as before 0.7.</summary>
-    [JsonIgnore] public bool EngineModuleRequired => EngineOptimizations || UsesDepthBoost || UsesVisualRealism || UsesFarDepth || UsesBinauralAudio ||
+    [JsonIgnore] public bool EngineModuleRequired => EngineOptimizations || UsesHeadFocus || UsesDepthBoost || UsesVisualRealism || UsesFarDepth || UsesBinauralAudio ||
         UsesAnyDlssImprovement || UsesDlssViewPresets || UsesCpuOpt;
     /// <summary>The eye distance DCS renders with. Headset (default): the IPD the headset measured or was set to, the
     /// realistic one; DCS's custom IPD is turned off while the profile is applied. DcsCustom: DCS's own custom IPD as it

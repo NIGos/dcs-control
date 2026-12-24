@@ -710,6 +710,15 @@ public static class ConfigurationWriters
         }
     });
 
+    internal static string HeadFocusLines(VrProfile p) => !p.SupportsHeadFocus ? "" : $"""
+
+        dcsvr_head_focus={(p.UsesHeadFocus ? 1 : 0)}
+        dcsvr_head_yaw_gain={Number(p.QuadHeadYawGain)}
+        dcsvr_head_pitch_gain={Number(p.QuadHeadPitchGain)}
+        dcsvr_head_yaw_deadzone={Number(p.QuadHeadYawDeadzone)}
+        dcsvr_head_pitch_deadzone={Number(p.QuadHeadPitchDeadzone)}
+        """;
+
     public static string QuadViews(VrProfile p) => $"""
         [exe:DCS]
         peripheral_multiplier={Number(p.PeripheralScale)}
@@ -725,7 +734,7 @@ public static class ConfigurationWriters
         vertical_fixed_section={Number(Math.Min(p.FoveaHeight, .9))}
         horizontal_focus_section={Number(Math.Min(p.FoveaWidth, .9))}
         vertical_focus_section={Number(Math.Min(p.FoveaHeight, .9))}{QuadOffsetLines(p)}
-        force_no_eye_tracking={(p.Gaze == GazeMode.Fixed ? 1 : 0)}
+        force_no_eye_tracking={(p.Gaze == GazeMode.Fixed ? 1 : 0)}{HeadFocusLines(p)}
         turbo_mode={(p.UsesQuadTurbo ? 1 : 0)}
         dcsvr_two_layers={TwoLayers(p)}{FocusAlphaLine(p)}
         dcsvr_saccade_widening={(p.QuadSaccadeLead && p.Gaze == GazeMode.EyeTracked ? 1 : 0)}

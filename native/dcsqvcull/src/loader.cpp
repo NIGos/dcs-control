@@ -482,6 +482,17 @@ extern "C" __declspec(dllexport) int DcsQvCull_SlotChange(void* /*lua_State*/) {
   return 0;
 }
 
+// DCS view centering reaches Quad Views even when engine optimizations are off.
+extern "C" __declspec(dllexport) int DcsQvCull_Recenter(void*) {
+  HMODULE layer;
+  if (GetModuleHandleExW(0, L"XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", &layer)) {
+    using Recenter = void (*)();
+    if (auto center = reinterpret_cast<Recenter>(GetProcAddress(layer, "DcsVr_QuadViewsRecenter"))) center();
+    FreeLibrary(layer);
+  }
+  return 0;
+}
+
 // R51 VrFx GVision: the hook's onSimulationFrame passes the ownship's acceleration (Export LoGetAccelerationUnits:
 // x, y, z in G, body axes) and the model time. A Lua 5.1 C function; the numbers are read through DCS's own lua.dll
 // (resolved once, no link dependency). Returns no values.

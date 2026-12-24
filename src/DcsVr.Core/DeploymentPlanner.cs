@@ -264,7 +264,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // generation's cockpit exports alone it is optional: without the component, frame generation runs without them.
         if (profile.UsesEngineModule && (profile.EngineModuleRequired || components.EngineDirectory is not null))
         {
-            var engine = RequireDirectory(components.EngineDirectory, profile.EngineOptimizations ? "The DCS engine optimizations are unavailable." : profile.UsesDepthBoost ? "Depth boost's engine module is unavailable." : profile.UsesVisualRealism ? "Visual realism's engine module is unavailable." : profile.UsesBinauralAudio && !profile.UsesFarDepth ? "3D headphone audio's engine module is unavailable." : profile.UsesFarDepth ? "Far depth's engine module is unavailable." : profile.UsesAnyDlssImprovement || profile.UsesDlssViewPresets ? "The DLSS options' engine module is unavailable." : "The CPU optimizations' engine module is unavailable.");
+            var engine = RequireDirectory(components.EngineDirectory, profile.EngineOptimizations ? "The DCS engine optimizations are unavailable." : profile.UsesHeadFocus ? "Head angle needs the DCS engine module." : profile.UsesDepthBoost ? "Depth boost's engine module is unavailable." : profile.UsesVisualRealism ? "Visual realism's engine module is unavailable." : profile.UsesBinauralAudio && !profile.UsesFarDepth ? "3D headphone audio's engine module is unavailable." : profile.UsesFarDepth ? "Far depth's engine module is unavailable." : profile.UsesAnyDlssImprovement || profile.UsesDlssViewPresets ? "The DLSS options' engine module is unavailable." : "The CPU optimizations' engine module is unavailable.");
             var module = Path.Combine(scripts, "DcsQvCull");
             Add(Path.Combine(module, "DcsQvCull.dll"), Comp(Path.Combine(engine, "DcsQvCull.dll")), "DCS engine optimizations loader",
                 // What the module writes while DCS runs; all of it goes with the module on restore. Its shader cache is
@@ -332,6 +332,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 var settings = PathPolicy.UnderRoot(profileRoot, "quadviews/settings.cfg");
                 AddText(settings, File.ReadAllText(PathPolicy.UnderRoot(provider, "settings.cfg")) + "\n" + ConfigurationWriters.QuadViews(profile), "Profile Quad Views settings");
                 environment["DCSVR_QUAD_SETTINGS"] = settings;
+                if (profile.SupportsHeadFocus && profile.UsesEngineModule) environment["DCSVR_HEAD_FOCUS"] = "1";
             }
             AddText(PathPolicy.UnderRoot(layersRoot, "quad-views.json"), explicitManifest, ownQuadViews is not null ? "Your own Quad Views, in its place among the profile's layers" : "Profile Quad Views manifest");
             layerNames.Add("XR_APILAYER_MBUCCHIA_quad_views_foveated");
