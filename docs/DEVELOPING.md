@@ -185,7 +185,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 - **Runbook.** One release, in this order; each step ends before the next starts:
   1. Set the version (see below), write the release notes and the "New in" texts, and after the previous release was
      published change the one line in `scripts/release-fixtures.ps1` (its version and ZIP digest) and put its
-     published ZIP in `artifacts/release/published-<version>`. Commit. Close DCS and DCS Control.
+     published ZIP in `artifacts/release/published-<version>`. When this version has a one-time profile update, its
+     release time in `ProfileMigrations.cs` (`ReleasedAfter<last version>`) is the hour of the build; the preflight stops
+     a signed build while it is not, and prints the line to write. Commit. Close DCS and DCS Control.
   2. `scripts/release-preflight.ps1`: fix every `FAIL`, commit, run it again.
   3. `scripts/build-release.ps1 -Sign` (add `-Priority BelowNormal` while the PC is in use; the timing tests still
      measure at Normal). When it stops with new `KnownComponents.txt` lines (it compiles the engine and compares the

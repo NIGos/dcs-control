@@ -143,6 +143,50 @@ function ConvertTo-QueueIds([string]$Text) { @([regex]::Matches("$Text", '(?i)\b
 
 # Writes an override into the build record (artifacts/release/DcsControl-<version>-build.json, "waivers"): what was
 # lifted, why, by whom (git user.name), when, and at which step. The same kind and reason is written once.
+# ---- The dates of the one-time profile updates -------------------------------------------------------------------------
+# An imported profile file gets an update when it was last written before the update's release (ProfileMigrations.cs), so
+# each release time there must be right. In that file ReleasedNNN is the time of the tag v<N.N.N>-preview, to the second;
+# ReleasedAfterNNN is for the version being made after N.N.N, whose tag does not exist yet. The names carry the version
+# (Released082, Released0_10_0), so a time that was left behind is found here instead of being remembered by hand:
+#   - ReleasedNNN differs from its tag, or has no tag;
+#   - ReleasedAfterNNN, but another version was released since: it was that one, and gets its name and its tag's time;
+#   - ReleasedAfterNNN is not after N.N.N's tag, or (-Building: a build to publish) more than a day from now.
+# -Now: UTC. Returns one text per problem, none when all are right.
+function Get-MigrationDateProblems([string]$Root, [string]$Version, [datetime]$Now = [DateTime]::UtcNow, [switch]$Building) {
+    . (Join-Path $PSScriptRoot 'release-version.ps1')
+    $file = 'src/DcsVr.Core/ProfileMigrations.cs'
+    $text = [IO.File]::ReadAllText((Join-Path $Root $file))
+    $tagTime = {
+        param([string]$Name)
+        $seconds = "$(& git -C $Root for-each-ref '--format=%(creatordate:unix)' "refs/tags/v$Name")".Trim()
+        if ($seconds) { [DateTimeOffset]::FromUnixTimeSeconds([long]$seconds).UtcDateTime }
+    }
+    $code = { param([datetime]$At) 'new(' + $At.ToString('yyyy, M, d, H, m, s', [Globalization.CultureInfo]::InvariantCulture) + ', DateTimeKind.Utc)' }
+    $older = @(& git -C $Root tag --list 'v*' | ForEach-Object { "$_".Trim() -replace '^v', '' } | Where-Object { (ConvertTo-ReleaseVersion $_) -and (Compare-ReleaseVersion $_ $Version) -lt 0 })
+    $newest = $null; foreach ($candidate in $older) { if (-not $newest -or (Compare-ReleaseVersion $candidate $newest) -gt 0) { $newest = $candidate } }
+    $names = @([regex]::Matches($text, '\bReleased(?:After)?\d\w*(?=\s*=\s*new\()') | ForEach-Object Value)
+    $dates = @([regex]::Matches($text, '\b(Released(After)?(\d+(?:_\d+_\d+)?))\s*=\s*new\((\d+), (\d+), (\d+), (\d+), (\d+), (\d+), DateTimeKind\.Utc\)'))
+    if (-not $names.Count -or $names.Count -ne $dates.Count) { return "$file`: $($names.Count) release times, of which $($dates.Count) can be read (Released082 = new(year, month, day, hour, minute, second, DateTimeKind.Utc))" }
+    foreach ($date in $dates) {
+        $name = $date.Groups[1].Value; $digits = $date.Groups[3].Value
+        $of = if ($digits -match '^\d{3}$') { $digits.ToCharArray() -join '.' } elseif ($digits -match '_') { $digits.Replace('_', '.') } else { $null }
+        if (-not $of) { "$file`: $name does not say its version (Released082, or Released0_10_0)"; continue }
+        $of += '-preview'
+        $n = @(4..9 | ForEach-Object { [int]$date.Groups[$_].Value })
+        $at = [DateTime]::new($n[0], $n[1], $n[2], $n[3], $n[4], $n[5], [DateTimeKind]::Utc)
+        $tagged = & $tagTime $of
+        if (-not $tagged) { "$file`: $name names v$of, which is no tag of this checkout (git fetch --tags, or the wrong name)"; continue }
+        if (-not $date.Groups[2].Success) {
+            if ($at -ne $tagged) { "$file`: $name is not the time of the tag v$of`: set it to $(& $code $tagged)" }
+            continue
+        }
+        if ((Compare-ReleaseVersion $of $Version) -ge 0) { "$file`: $name is for a version after $of, and this is $Version`: raise the version in Directory.Build.props"; continue }
+        if ($newest -ne $of) { "$file`: $name was released with $newest`: rename it Released$(($newest -replace '-.*$') -replace '^(\d)\.(\d)\.(\d)$', '$1$2$3' -replace '\.', '_') and set it to $(& $code (& $tagTime $newest)), its tag's time"; continue }
+        if ($at -le $tagged) { "$file`: $name is not after the tag v$of`: set it to the hour of this release, $(& $code $Now)"; continue }
+        if ($Building -and [Math]::Abs(($at - $Now).TotalHours) -gt 24) { "$file`: $name is more than a day from now: set it to the hour of this release, $(& $code $Now), and commit" }
+    }
+}
+
 function New-ReleaseWaiver([string]$Kind, [string]$Reason, [string]$Stage, [string]$Detail) {
     $by = try { "$(& git config user.name 2>$null)".Trim() } catch { '' }
     [ordered]@{ kind = $Kind; reason = $Reason; detail = $Detail; stage = $Stage; by = $(if ($by) { $by } else { 'unknown' }); date = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz') }

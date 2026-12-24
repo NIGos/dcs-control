@@ -35,6 +35,32 @@ try {
     Check 'the real fixture is the newest tag below 0.8.1' (-not (Throws { Assert-LatestPublishedFixture $checkout '0.8.1-preview' }))
     Check 'a missing fixture is named with its file' ((Get-ReleaseFixtureHelp @($scratch)).Contains("DcsControl-$($real.Version)-win-x64.zip"))
 
+    # ---- The release times of the one-time profile updates ------------------------------------------------------------
+    $dated = Join-Path $scratch 'dated'; $dates = Join-Path $dated 'src/DcsVr.Core/ProfileMigrations.cs'
+    & git init -q $dated
+    function Add-DatedTag([string]$Tag, [string]$At) {
+        $env:GIT_COMMITTER_DATE = $At; $env:GIT_AUTHOR_DATE = $At
+        try { & git -C $dated -c user.name=test -c user.email=test@localhost commit -q --allow-empty -m $Tag; & git -C $dated tag $Tag } finally { Remove-Item env:GIT_COMMITTER_DATE, env:GIT_AUTHOR_DATE }
+    }
+    function Get-DateProblems([string]$Line, [string]$Version, [string]$Now, [switch]$Building) {
+        Write-File $dates "private static readonly DateTime $Line;"
+        ,@(Get-MigrationDateProblems $dated $Version ([DateTime]::Parse($Now, [Globalization.CultureInfo]::InvariantCulture, 'AdjustToUniversal, AssumeUniversal')) -Building:$Building)
+    }
+    Add-DatedTag 'v0.8.0-preview' '2026-12-20T10:00:00+01:00'; Add-DatedTag 'v0.8.1-preview' '2026-12-23T21:45:11+01:00'
+    $after = 'Released080 = new(2026, 12, 20, 9, 0, 0, DateTimeKind.Utc), ReleasedAfter081 = new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc)'
+    Check 'update dates: a tag time and one for the version being made: taken on the day' (-not (Get-DateProblems $after '0.8.2-preview' '2026-12-25T20:00:00Z' -Building).Count)
+    $late = Get-DateProblems $after '0.8.2-preview' '2027-01-05T18:30:00Z' -Building
+    Check 'update dates: a placeholder left behind stops the build and gets the date to write' ($late.Count -eq 1 -and $late[0].Contains('ReleasedAfter081') -and $late[0].Contains('new(2027, 1, 5, 18, 30, 0, DateTimeKind.Utc)')) "$late"
+    Check 'update dates: after the build the clock no longer counts' (-not (Get-DateProblems $after '0.8.2-preview' '2027-01-05T18:30:00Z').Count)
+    Check 'update dates: one not after the last tag' ("$(Get-DateProblems 'ReleasedAfter081 = new(2026, 12, 23, 20, 45, 11, DateTimeKind.Utc)' '0.8.2-preview' '2026-12-23T21:00:00Z' -Building)".Contains('is not after the tag v0.8.1-preview'))
+    Check 'update dates: the version was not raised' ("$(Get-DateProblems $after '0.8.1-preview' '2026-12-25T00:00:00Z')".Contains('raise the version'))
+    Check 'update dates: a released time that is not its tag''s' ("$(Get-DateProblems 'Released080 = new(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc)' '0.8.2-preview' '2026-12-25T00:00:00Z')".Contains('new(2026, 12, 20, 9, 0, 0, DateTimeKind.Utc)'))
+    Check 'update dates: a version without a tag' ("$(Get-DateProblems 'Released079 = new(2026, 12, 20, 9, 0, 0, DateTimeKind.Utc)' '0.8.2-preview' '2026-12-25T00:00:00Z')".Contains('v0.7.9-preview, which is no tag'))
+    Check 'update dates: one that cannot be read is not passed over' ("$(Get-DateProblems 'Released080 = new(2026, 12, 20)' '0.8.2-preview' '2026-12-25T00:00:00Z')".Contains('can be read'))
+    Add-DatedTag 'v0.8.2-preview' '2026-12-26T12:00:00Z'
+    Check 'update dates: the release after it renames the time and takes the tag''s' ("$(Get-DateProblems $after '0.9.0-preview' '2027-02-01T00:00:00Z')".Contains('rename it Released082 and set it to new(2026, 12, 26, 12, 0, 0, DateTimeKind.Utc)'))
+    Check 'update dates: this checkout''s are read, and right for the version after the last release' (-not @(Get-MigrationDateProblems $checkout '99.0.0-preview' | Where-Object { $_ -notmatch 'was released with' }).Count) "$(Get-MigrationDateProblems $checkout '99.0.0-preview')"
+
     # ---- Retest queue ---------------------------------------------------------------------------------------------
     $queue = Join-Path $scratch 'MEASUREMENTS.md'
     Write-File $queue @'

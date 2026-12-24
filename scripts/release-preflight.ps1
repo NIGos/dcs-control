@@ -241,6 +241,15 @@ if ($forBuild) {
     }
 }
 
+# ---- The release times of the one-time profile updates (release-gates.ps1) --------------------------------------------------
+Check 'migration-dates' {
+    . (Join-Path $PSScriptRoot 'release-gates.ps1')
+    # The clock counts only before the build: afterwards the commit is fixed.
+    $wrong = @(Get-MigrationDateProblems $root $version -Building:$forBuild)
+    foreach ($problem in $wrong) { FailRelease $problem }
+    if (-not $wrong.Count) { Pass 'the profile updates carry the right release times (ProfileMigrations.cs)' }
+}
+
 # ---- Upgrade fixtures of the release test ------------------------------------------------------------------------------
 if ($forTest) {
     Check 'fixtures' {
