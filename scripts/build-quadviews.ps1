@@ -120,6 +120,17 @@ if ($PatchOnly) {
     return
 }
 if ($Checkout) { throw '-Checkout is for -PatchOnly: a build always uses external/quadviews.' }
+# dispatch.gen.cpp and .h are made by the layer's generator (patch 0038 is in it) and ignored by git, so the reset above
+# leaves an old one. The project's pre-build step runs it with plain "python": where that is the Microsoft Store's stub,
+# the step fails without stopping the build, and on 2026-12-24 a file of November was built in without 0038's guard.
+# So they are made here, by the Python the scripts use, and their hash is part of the build record below.
+. (Join-Path $PSScriptRoot 'python.ps1')
+$dispatchFiles = @('dispatch.gen.cpp', 'dispatch.gen.h' | ForEach-Object { Join-Path $quadRoot "openxr-api-layer/framework/$_" })
+Remove-Item -LiteralPath $dispatchFiles -Force -ErrorAction SilentlyContinue
+Invoke-Python (Join-Path $quadRoot 'openxr-api-layer/framework/dispatch_generator.py')
+if ($LASTEXITCODE -ne 0 -or @($dispatchFiles | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) { throw 'The Quad Views dispatch code was not generated (dispatch_generator.py).' }
+if (-not [IO.File]::ReadAllText($dispatchFiles[0]).Contains('XR_ERROR_FUNCTION_UNSUPPORTED')) { throw 'The generated Quad Views dispatch code lacks the guard of patch 0038.' }
+$dispatchHash = @($dispatchFiles | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ' '
 # The error-check macros compile __FILE__ in: /d1trimfile keeps the build machine's folder (a user name) out of the DLL.
 # The flag reaches every compile through a props file MSBuild imports (it ignores the CL/_CL_ variables' changes).
 # /PDBALTPATH: the DLL names its symbols file without the folder.
@@ -148,7 +159,7 @@ $msbuildArguments = @("$quadRoot/openxr-api-layer/openxr-api-layer.vcxproj", '/t
 $quadIntermediate = Join-Path $quadRoot 'obj'
 $quadOutput = Join-Path $quadRoot 'bin/x64/Release'
 $buildRecordPath = Join-Path $quadIntermediate 'dcs-control-build.txt'
-$buildInputs = @("folder $quadRoot", "inputs $patchInputs", "props $trimText", "msbuild $($msbuildArguments -join ' ')", "toolset $(Get-BuildToolset)")
+$buildInputs = @("folder $quadRoot", "inputs $patchInputs", "props $trimText", "dispatch $dispatchHash", "msbuild $($msbuildArguments -join ' ')", "toolset $(Get-BuildToolset)")
 function Get-QuadBuildOutputs {
     $outputs = @(if (Test-Path -LiteralPath $quadOutput) { Get-ChildItem -LiteralPath $quadOutput -Recurse -File | Where-Object Name -ne 'tests-passed.stamp' })
     $shaderHeader = Join-Path $quadIntermediate 'x64/Release/ProjectionPS.h'
