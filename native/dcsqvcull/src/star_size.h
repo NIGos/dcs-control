@@ -20,11 +20,17 @@
 // TransparentDecalPass; looking at Draw only was why the first flight found none. Until it is found, one frame in 16 the other
 // passes of the HMD views are looked at too, and the pass it is in is kept. Not found: the log names every geometry shader draw seen.
 // The focus view's numbers are copied on the GPU at its own star draw (bytes of DCS's constant buffers), so nothing
-// is assumed about how DCS fills them; the periphery, drawn first, uses the last frame's.
+// is assumed about how DCS fills them; every view uses the last frame's.
+//
+// The swap is made where DCS sets the shader (GSSetShader), not at the draw, and stays until DCS sets another one or the pass ends. Flight
+// 20261224-0835: DCS makes two star draws a view, and one of the left periphery's went past our draw hook for minutes (d3d11 submits inside
+// a state call and rewrites its draw entries, fixation_depth.h TogglePoint): the left eye's stars were 4.15 times the focus's light, the
+// right's 1.75. GSSetShader is not an entry d3d11 rewrites, and with our shader bound a draw past the hook is drawn by angle all the same.
+// Ours or DCS's is decided once a frame, for all four views. If the two eyes still differ (Judge), all views go back to DCS's stars.
 // Drawn stock: no Quad Views (plain stereo), no focus star draw in the last frames, a Star.fx whose text or layout is
 // not the expected one, a geometry shader that does not give our stock build's output bit for bit.
 //
-// Render thread: fixation_depth.h arms the draw entries in each HMD view's pass with the stars and calls DrawPre / DrawPost. Worker: star_size_build.h (compiles, identifies, logs).
+// Render thread: fixation_depth.h arms the draw entries and the geometry stage's setters in each HMD view's pass with the stars and calls BeginPass / SetGs / KeepSlots / DrawPre / EndPass. Worker: star_size_build.h (compiles, identifies, logs).
 #pragma once
 
 #include <d3d11_1.h>
@@ -252,9 +258,10 @@ inline uint64_t g_refFrame = 0;  // render thread: the frame of the last copy of
 inline bool g_refValid = false;
 inline StarCb g_cbNow[4] = {};   // what each view's constant buffer holds
 
-// The draw in flight (render thread).
-struct Saved {
+// DCS's star shader and what it had in our two slots, while ours are bound in their place (render thread).
+struct Held {
   bool on = false;
+  int view = -1;
   ID3D11GeometryShader* gs = nullptr;
   ID3D11ClassInstance* inst[8] = {};
   UINT ninst = 0;
@@ -262,7 +269,26 @@ struct Saved {
   UINT first = 0, num = 0;
   ID3D11ShaderResourceView* srv = nullptr;
 };
-inline Saved g_saved;
+inline Held g_held;
+inline ID3D11GeometryShader* g_lastStar = nullptr;  // DCS's shader ours last stood for (one of g_ident: alive)
+inline bool g_busy = false;                         // our own state calls, which pass our hooks too
+
+// One frame's star passes, per HMD view.
+struct Tally {
+  uint64_t frame = ~0ull;
+  bool on = false;       // this frame's stars are drawn by angle, in every view
+  bool points = true;    // GSSetShader was ours in every pass
+  bool star[4] = {};     // DCS set (or had set) its star shader: ours stood for it, or would have
+  uint32_t drawn[4] = {};  // star draws our draw hook saw
+};
+inline Tally g_tally;
+constexpr uint64_t kRefFrames = 30;  // the oldest copy of the focus view's numbers used, frames
+// The eyes must match. A frame in which they do not adds 8, one in which they do takes 1 off; at 24 every view goes back to DCS's stars until
+// they matched for g_holdLen frames in a row (doubled each time, so a fault that comes back does not blink).
+constexpr int kUnevenAdd = 8, kUnevenStop = 24, kHoldFrames = 90, kHoldMost = 5760;
+inline int g_unevenSum = 0, g_evenRun = 0, g_holdLen = kHoldFrames;  // render thread
+inline std::atomic<bool> g_hold{false};
+inline std::atomic<uint64_t> g_uneven{0}, g_holds{0}, g_past[4] = {}, g_passes[4] = {};
 
 // A constant buffer of the geometry stage and the byte its first constant is at (D3D11.1 offsets).
 inline ID3D11Buffer* GsCb(ID3D11DeviceContext* c, ID3D11DeviceContext1* c1, UINT slot, UINT* first, UINT* num) {
@@ -325,93 +351,217 @@ inline void Offer(ID3D11DeviceContext* c, ID3D11GeometryShader* gs, int kind) {
   g_cands.push_back(gs);
 }
 
-inline void DrawPost(ID3D11DeviceContext* c) {
-  if (!g_saved.on) return;
-  Saved s = g_saved;
-  g_saved = Saved{};
-  c->GSSetShader(s.gs, s.ninst ? s.inst : nullptr, s.ninst);
-  ID3D11DeviceContext1* c1 = nullptr;
-  if (s.cb && s.num) c->QueryInterface(IID_PPV_ARGS(&c1));
-  if (c1) c1->GSSetConstantBuffers1(kCbSlot, 1, &s.cb, &s.first, &s.num), c1->Release();
-  else c->GSSetConstantBuffers(kCbSlot, 1, &s.cb);
-  c->GSSetShaderResources(kSrvSlot, 1, &s.srv);
+inline void DropHeld() {  // the references only
+  Held s = g_held;
+  g_held = Held{};
   if (s.gs) s.gs->Release();
   for (UINT i = 0; i < s.ninst; ++i)
     if (s.inst[i]) s.inst[i]->Release();
   if (s.cb) s.cb->Release();
   if (s.srv) s.srv->Release();
 }
-
-// Before a draw (call `kind`) of HMD view v in a pass looked at, frame `frame`: DCS's star draw gets our geometry shader.
-// quad: the last frame had four HMD views (2 and 3 the focus views).
-inline void DrawPre(ID3D11DeviceContext* c, int kind, int v, uint64_t frame, bool quad) {
-  if (v < 0 || v > 3 || !quad || !g_ready.load(std::memory_order_acquire)) return;
-  const uint32_t kinds = g_kinds.load(std::memory_order_relaxed);
-  if (kinds && !(kinds >> kind & 1)) return;
-  ID3D11GeometryShader* gs = nullptr;
-  Saved s;
-  s.ninst = 8;
-  c->GSGetShader(&gs, s.inst, &s.ninst);
-  if (!gs) return;
-  s.gs = gs;
-  auto leave = [&] {
-    gs->Release();
-    for (UINT i = 0; i < s.ninst; ++i)
-      if (s.inst[i]) s.inst[i]->Release();
-  };
-  if (!IsStarGs(gs)) {
-    Offer(c, gs, kind);
-    return leave();
-  }
-  if (!kinds) {  // found: this call only, and this pass from here on
-    g_kinds.store(1u << kind, std::memory_order_relaxed);
-    if (strcmp(g_passNow, kStarPass) != 0) memcpy(g_passAlso, g_passNow, sizeof(g_passAlso));
-  }
-  ID3D11DeviceContext1* c1 = nullptr;
-  c->QueryInterface(IID_PPV_ARGS(&c1));
-  if (v == 2 && (!g_refValid || g_refFrame != frame)) {
-    // One reference for both eyes: the left focus view's.
-    g_refValid = CopyBytes(c, c1, 7, kProjOff, 64, 0) && CopyBytes(c, c1, 0, kGlobOff, 16, 64);
-    g_refFrame = frame;
-    if (g_refValid) g_refCopies.fetch_add(1, std::memory_order_relaxed);
-  }
+// This view's constants: where the viewport is.
+inline void ViewportNow(ID3D11DeviceContext* c, int v) {
   D3D11_VIEWPORT vp{};
   UINT nvp = 1;
   c->RSGetViewports(&nvp, &vp);
-  if (!g_refValid || frame - g_refFrame > 2 || !nvp || vp.Width < 1 || vp.Height < 1) {
-    g_noRef.fetch_add(1, std::memory_order_relaxed);
-    if (c1) c1->Release();
-    return leave();
-  }
+  if (!nvp) vp = D3D11_VIEWPORT{};  // width 0: the shader leaves DCS's size
   const StarCb want{{vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height}, {kMinHalfPx}};
-  if (memcmp(&want, &g_cbNow[v], sizeof(want)) != 0) {
-    c->UpdateSubresource(g_obj.cb[v], 0, nullptr, &want, 0, 0);
-    g_cbNow[v] = want;
-  }
-  s.cb = GsCb(c, c1, kCbSlot, &s.first, &s.num);
-  c->GSGetShaderResources(kSrvSlot, 1, &s.srv);
+  if (memcmp(&want, &g_cbNow[v], sizeof(want)) == 0) return;
+  c->UpdateSubresource(g_obj.cb[v], 0, nullptr, &want, 0, 0);
+  g_cbNow[v] = want;
+}
+// Our constants and view in our slots; what DCS has put there (again) is kept for it.
+inline void KeepSlots(ID3D11DeviceContext* c) {
+  Held& h = g_held;
+  ID3D11DeviceContext1* c1 = nullptr;
+  c->QueryInterface(IID_PPV_ARGS(&c1));
+  UINT first, num;
+  ID3D11Buffer* cb = GsCb(c, c1, kCbSlot, &first, &num);
   if (c1) c1->Release();
-  s.on = true;
-  g_saved = s;
+  if (cb != g_obj.cb[h.view]) {
+    if (h.cb) h.cb->Release();
+    h.cb = cb, h.first = first, h.num = num;
+    c->GSSetConstantBuffers(kCbSlot, 1, &g_obj.cb[h.view]);
+  } else if (cb) {
+    cb->Release();
+  }
+  ID3D11ShaderResourceView* srv = nullptr;
+  c->GSGetShaderResources(kSrvSlot, 1, &srv);
+  if (srv != g_obj.refSrv) {
+    if (h.srv) h.srv->Release();
+    h.srv = srv;
+    c->GSSetShaderResources(kSrvSlot, 1, &g_obj.refSrv);
+  } else if (srv) {
+    srv->Release();
+  }
+}
+// Ours in place of DCS's star shader gs (class instances ci), for view v.
+inline void Take(ID3D11DeviceContext* c, ID3D11GeometryShader* gs, ID3D11ClassInstance* const* ci, UINT n, int v) {
+  Held& h = g_held;
+  gs->AddRef();
+  if (h.gs) h.gs->Release();
+  for (UINT i = 0; i < h.ninst; ++i)
+    if (h.inst[i]) h.inst[i]->Release();
+  h.gs = g_lastStar = gs;
+  h.ninst = ci ? (n < 8 ? n : 8) : 0;
+  for (UINT i = 0; i < h.ninst; ++i)
+    if ((h.inst[i] = ci[i]) != nullptr) h.inst[i]->AddRef();
+  h.view = v, h.on = true;
   c->GSSetShader(g_obj.gs, nullptr, 0);
-  c->GSSetConstantBuffers(kCbSlot, 1, &g_obj.cb[v]);
-  c->GSSetShaderResources(kSrvSlot, 1, &g_obj.refSrv);
-  g_swapped[v].fetch_add(1, std::memory_order_relaxed);
+  ViewportNow(c, v);
+  KeepSlots(c);
 }
-// A fault stops the option for the session: DCS's state back for the draw about to run.
-inline void DrawPreSeh(ID3D11DeviceContext* c, int kind, int v, uint64_t frame, bool quad) {
+// Out again: DCS's own back wherever ours is still bound. shader: false when DCS is setting its next one.
+inline void GiveBack(ID3D11DeviceContext* c, bool shader) {
+  if (!g_held.on) return;
+  Held& h = g_held;
+  h.on = false;
+  if (shader) {
+    ID3D11GeometryShader* now = nullptr;
+    c->GSGetShader(&now, nullptr, nullptr);
+    if (now == g_obj.gs) c->GSSetShader(h.gs, h.ninst ? h.inst : nullptr, h.ninst);
+    if (now) now->Release();
+  }
+  ID3D11DeviceContext1* c1 = nullptr;
+  c->QueryInterface(IID_PPV_ARGS(&c1));
+  UINT first, num;
+  ID3D11Buffer* cb = GsCb(c, c1, kCbSlot, &first, &num);
+  if (cb == g_obj.cb[h.view]) {
+    if (c1 && h.cb && h.num) c1->GSSetConstantBuffers1(kCbSlot, 1, &h.cb, &h.first, &h.num);
+    else c->GSSetConstantBuffers(kCbSlot, 1, &h.cb);
+  }
+  if (cb) cb->Release();
+  if (c1) c1->Release();
+  ID3D11ShaderResourceView* srv = nullptr;
+  c->GSGetShaderResources(kSrvSlot, 1, &srv);
+  if (srv == g_obj.refSrv) c->GSSetShaderResources(kSrvSlot, 1, &h.srv);
+  if (srv) srv->Release();
+  DropHeld();
+}
+inline bool FrameOn(uint64_t frame) { return g_tally.on && g_tally.frame == frame && !g_fault.load(std::memory_order_relaxed); }
+
+// The last frame's passes: did both eyes get the same?
+inline void Judge() {
+  const Tally& t = g_tally;
+  const bool hold = g_hold.load(std::memory_order_relaxed);
+  if (t.frame == ~0ull || (!t.on && !hold)) return;
+  uint32_t most = 0;
+  for (uint32_t n : t.drawn) most = n > most ? n : most;
+  bool uneven = false;
+  for (int v = 0; v < 4; v += 2) uneven = uneven || t.star[v] != t.star[v + 1] || (!t.points && t.drawn[v] != t.drawn[v + 1]);
+  if (t.on)
+    for (int v = 0; v < 4; ++v) g_past[v].fetch_add(most - t.drawn[v], std::memory_order_relaxed);
+  if (uneven) g_uneven.fetch_add(1, std::memory_order_relaxed);
+  if (hold) {
+    g_evenRun = uneven ? 0 : g_evenRun + 1;
+    if (g_evenRun >= g_holdLen) {
+      g_holdLen = g_holdLen * 2 < kHoldMost ? g_holdLen * 2 : kHoldMost;
+      g_hold.store(false, std::memory_order_relaxed);
+    }
+    return;
+  }
+  g_unevenSum = uneven ? g_unevenSum + kUnevenAdd : (g_unevenSum ? g_unevenSum - 1 : 0);
+  if (g_unevenSum < kUnevenStop) return;
+  g_unevenSum = g_evenRun = 0;
+  g_hold.store(true, std::memory_order_relaxed);
+  g_holds.fetch_add(1, std::memory_order_relaxed);
+}
+// A star pass of HMD view v opens, whether or not our entries could go in (armed). points: GSSetShader is ours in it.
+inline void BeginPass(ID3D11DeviceContext* c, int v, uint64_t frame, bool armed, bool points) {
+  if (g_tally.frame != frame) {
+    Judge();
+    g_tally = Tally{};
+    g_tally.frame = frame;
+    // Decided at the first view, for the whole frame.
+    g_tally.on = v == 0 && armed && Wanted() && g_nIdent.load(std::memory_order_acquire) && g_refValid && frame - g_refFrame <= kRefFrames &&
+                 !g_hold.load(std::memory_order_relaxed);
+  }
+  if (!armed) return;
+  g_passes[v].fetch_add(1, std::memory_order_relaxed);
+  g_tally.points = g_tally.points && points;
+  if (!g_nIdent.load(std::memory_order_acquire)) return;
+  ID3D11GeometryShader* gs = nullptr;  // bound from before: DCS need not set it again
+  ID3D11ClassInstance* ci[8] = {};
+  UINT n = 8;
+  c->GSGetShader(&gs, ci, &n);
+  if (gs && IsStarGs(gs)) {
+    g_tally.star[v] = true;
+    if (FrameOn(frame)) Take(c, gs, ci, n, v);
+  }
+  if (gs) gs->Release();
+  for (UINT i = 0; i < n && i < 8; ++i)
+    if (ci[i]) ci[i]->Release();
+}
+// DCS sets a geometry shader in view v's star pass. True: ours is bound for it, nothing to forward. False: forward gs.
+inline bool SetGs(ID3D11DeviceContext* c, ID3D11GeometryShader*& gs, ID3D11ClassInstance* const* ci, UINT n, int v, uint64_t frame) {
+  if (gs && gs == g_obj.gs && g_lastStar) gs = g_lastStar;  // read while ours was bound, put back now
+  if (!gs || !IsStarGs(gs)) {
+    GiveBack(c, false);
+    return false;
+  }
+  g_tally.star[v] = true;
+  if (!FrameOn(frame)) return false;
+  Take(c, gs, ci, n, v);
+  return true;
+}
+
+// Before a draw (call `kind`) of HMD view v in a pass looked at, frame `frame`. The shader is ours already where it should be: the draw is
+// counted, and the focus view's numbers are copied. Until the star draw is known this finds it.
+inline void DrawPre(ID3D11DeviceContext* c, int kind, int v, uint64_t frame) {
+  if (v < 0 || v > 3 || !g_ready.load(std::memory_order_acquire)) return;
+  const uint32_t kinds = g_kinds.load(std::memory_order_relaxed);
+  if (!g_held.on && kinds && !(kinds >> kind & 1)) return;
+  ID3D11GeometryShader* gs = nullptr;
+  ID3D11ClassInstance* ci[8] = {};
+  UINT n = 8;
+  c->GSGetShader(&gs, ci, &n);
+  if (g_held.on && gs != g_obj.gs) GiveBack(c, false);  // DCS's state was cleared or restored by another way
+  const auto leave = [&] {
+    if (gs) gs->Release();
+    for (UINT i = 0; i < n && i < 8; ++i)
+      if (ci[i]) ci[i]->Release();
+  };
+  if (!gs) return;
+  if (!g_held.on) {
+    if (!IsStarGs(gs)) {
+      Offer(c, gs, kind);
+      return leave();
+    }
+    if (!kinds) {  // found: this call only, and this pass from here on
+      g_kinds.store(1u << kind, std::memory_order_relaxed);
+      if (strcmp(g_passNow, kStarPass) != 0) memcpy(g_passAlso, g_passNow, sizeof(g_passAlso));
+    }
+    g_tally.star[v] = true;
+    if (FrameOn(frame)) Take(c, gs, ci, n, v);
+  } else {
+    KeepSlots(c);
+  }
+  ++g_tally.drawn[v];
+  if (v >= 2 && (!g_refValid || g_refFrame != frame)) {
+    // One reference for both eyes: the left focus view's; the right's when none of the left's draws was seen.
+    ID3D11DeviceContext1* c1 = nullptr;
+    c->QueryInterface(IID_PPV_ARGS(&c1));
+    g_refValid = CopyBytes(c, c1, 7, kProjOff, 64, 0) && CopyBytes(c, c1, 0, kGlobOff, 16, 64);
+    g_refFrame = frame;
+    if (g_refValid) g_refCopies.fetch_add(1, std::memory_order_relaxed);
+    if (c1) c1->Release();
+  }
+  if (g_held.on) g_swapped[v].fetch_add(1, std::memory_order_relaxed);
+  else if (!g_hold.load(std::memory_order_relaxed)) g_noRef.fetch_add(1, std::memory_order_relaxed);
+  leave();
+}
+// A fault stops the option for the session; the pass end puts DCS's state back.
+template <class F>
+inline void Guarded(const F& f) {
+  if (g_busy) return;  // our own calls
+  g_busy = true;
   __try {
-    DrawPre(c, kind, v, frame, quad);
+    f();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_fault = true;
   }
-}
-inline void DrawPostSeh(ID3D11DeviceContext* c) {
-  __try {
-    DrawPost(c);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    g_fault = true;
-  }
+  g_busy = false;
 }
 inline void NoteDevice(ID3D11Device* d) {
   if (!d || g_devSeen.load(std::memory_order_relaxed)) return;

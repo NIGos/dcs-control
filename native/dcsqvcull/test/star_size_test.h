@@ -339,10 +339,11 @@ struct FdKeep {
   uint64_t frame = fd::g_s.frame;
   int hmdOrd = fd::g_s.hmdOrd, last = fd::g_s.lastHmdCount;
   bool synced = fd::g_cpSynced;
+  DWORD tid = ptiming::g_topTid.exchange(GetCurrentThreadId());  // the render thread is this one
   ~FdKeep() {
     fd::StarClose();
     fd::g_s.dev = dev, fd::g_s.ctx = ctx, fd::g_s.frame = frame, fd::g_s.hmdOrd = hmdOrd, fd::g_s.lastHmdCount = last;
-    fd::g_cpSynced = synced;
+    fd::g_cpSynced = synced, ptiming::g_topTid = tid;
   }
 };
 
@@ -400,10 +401,11 @@ void HookTests(Rig& r, const char* name) {
     frame(&one), frame(&two);
     const std::vector<float> stockP = r.Draw(kPeriph, 0.0002f, 0.0003f, 1, -1), wantF = r.Draw(kFocus, 0.0002f, 0.0003f, 1, kMinHalfPx);
     const std::vector<float> wantP = r.Draw(kPeriph, 0.0002f, 0.0003f, 1, kMinHalfPx);
-    Check(one[0] == stockP && one[1] == stockP && one[2] == wantF, "stars: stock until the focus view's size was copied, ours from there");
+    const std::vector<float> stockF = r.Draw(kFocus, 0.0002f, 0.0003f, 1, -1);
+    Check(one[0] == stockP && one[1] == stockP && one[2] == stockF && one[3] == stockF, "stars: every view stock in the frame that copies the focus view's size");
     Check(two[0] == wantP && two[1] == wantP && two[2] == wantF && two[3] == wantF && wantP != stockP,
           "stars: from the next frame every view is drawn by angle, with the sizes copied from the focus view's own constants");
-    Check(g_noRef.load() >= noRef0 + 2 && g_swapped[0].load() == was[0] + 1 && g_swapped[3].load() >= was[3] + 2,
+    Check(g_noRef.load() >= noRef0 + 4 && g_swapped[0].load() == was[0] + 1 && g_swapped[3].load() == was[3] + 1,
           "stars: the counters per view");
     ToggleTests(r, name);
     fd::g_s.lastHmdCount = 2;
@@ -602,7 +604,90 @@ void ToggleTests(Rig& r, const char* name) {
   printf("  %s: d3d11's table toggled at a state call of view 0's star pass: %d of %d cases with another picture%s%s\n", name, bad, cases, bad ? ": " : "", where.c_str());
   Check(!bad, "stars: no star draw goes past us when d3d11 toggles its table at any state call before either draw: both eyes the same");
   Check(back, "stars: DCS's shader, our slots and the table are DCS's after every such pass");
-//NET
+
+  // A pass that starts with the star shader bound, DCS binding something of its own in our slots, and another shader after the stars.
+  ID3D11Buffer* mine = nullptr;
+  const D3D11_BUFFER_DESC md{256, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER};
+  r.d->CreateBuffer(&md, nullptr, &mine);
+  bool kept = true, slots = true;
+  std::vector<float> pic;
+  ++fd::g_s.frame;
+  for (int v = 0; v < 4; ++v) {
+    fd::g_s.hmdOrd = v;
+    r.Set(v < 2 ? kPeriph : kFocus, 0.0002f, 0.0003f, 1);
+    r.c->GSSetShader(r.gs, nullptr, 0);
+    fd::StarBoundary(&pass, true, plod::kOther);
+    r.c->DrawIndexed(1, 0, 0);
+    r.c->GSSetConstantBuffers(kCbSlot, 1, &mine), r.c->GSSetShaderResources(kSrvSlot, 1, &ap.white);
+    // What another part of ours does round its own draw: reads the shader, takes it out, puts it back.
+    ID3D11GeometryShader* g = nullptr;
+    r.c->GSGetShader(&g, nullptr, nullptr);
+    r.c->GSSetShader(nullptr, nullptr, 0), r.c->GSSetShader(g, nullptr, 0);
+    kept = kept && g == g_obj.gs;
+    if (g) g->Release();
+    RawFlush(r.c), r.c->DrawIndexed(1, 0, 0);  // past the draw hook
+    r.c->GSSetShader(nullptr, nullptr, 0);
+    ID3D11Buffer* cb = nullptr;
+    ID3D11ShaderResourceView* sv = nullptr;
+    r.c->GSGetShader(&g, nullptr, nullptr), r.c->GSGetConstantBuffers(kCbSlot, 1, &cb), r.c->GSGetShaderResources(kSrvSlot, 1, &sv);
+    slots = slots && !g && cb == mine && sv == ap.white;
+    if (cb) cb->Release();
+    if (sv) sv->Release();
+    fd::StarBoundary(&pass, false, plod::kOther);
+    ID3D11Buffer* noB = nullptr;
+    ID3D11ShaderResourceView* noV = nullptr;
+    r.c->GSSetConstantBuffers(kCbSlot, 1, &noB), r.c->GSSetShaderResources(kSrvSlot, 1, &noV), r.c->GSSetShader(r.gs, nullptr, 0);
+    pic = r.Read();
+    kept = kept && pic == want[v];
+  }
+  if (mine) mine->Release();
+  Check(kept, "stars: a shader bound before the pass, a save and restore of it and DCS's own binds in our slots change nothing");
+  Check(slots, "stars: DCS's own binds are back in our slots as soon as it sets another shader");
+
+  // The net: the left periphery's pass never reaches us.
+  const auto lame = [&](std::vector<std::vector<float>>* pics) {
+    ++fd::g_s.frame;
+    for (int v = 0; v < 4; ++v) {
+      fd::g_s.hmdOrd = v;
+      D3D11_VIEWPORT vp{};
+      UINT n = 1;
+      r.Set(v < 2 ? kPeriph : kFocus, 0.0002f, 0.0003f, 1), r.c->RSGetViewports(&n, &vp);
+      r.c->GSSetShader(nullptr, nullptr, 0);
+      if (v != 1) fd::StarBoundary(&pass, true, plod::kOther);
+      for (int d = 0; d < 2; ++d) {
+        for (int k = 0; k < Apply::kCalls; ++k) ap.Call(r.c, k, vp);
+        r.c->DrawIndexed(1, 0, 0);
+      }
+      if (v != 1) fd::StarBoundary(&pass, false, plod::kOther);
+      if (pics) pics->push_back(r.Read());
+    }
+  };
+  frame(-1, 0, 0, nullptr);
+  const uint64_t uneven0 = g_uneven.load(), holds0 = g_holds.load();
+  for (int i = 0; i < 3; ++i) lame(nullptr);
+  std::vector<std::vector<float>> held, again;
+  lame(&held);
+  Check(g_uneven.load() == uneven0 + 3 && g_holds.load() == holds0 + 1 && held[0] == stock[0] && held[1] == stock[0] && held[2] == stock[2] && held[3] == stock[2],
+        "stars: three frames with the eyes apart, then DCS's stars in every view");
+  for (int i = 0; i < kHoldFrames - 1; ++i) frame(-1, 0, 0, nullptr);
+  Check(g_hold.load(), "stars: held until the eyes matched for long enough");
+  for (int i = 0; i < 3; ++i) frame(-1, 0, 0, nullptr);
+  frame(-1, 0, 0, &again);
+  Check(!g_hold.load() && again[0] == want[0] && again[1] == want[0] && again[2] == want[2] && again[3] == want[2], "stars: by angle again in every view");
+  // The key goes off between two views: the frame ends as it began.
+  std::vector<std::vector<float>> off;
+  ++fd::g_s.frame;
+  for (int v = 0; v < 4; ++v) {
+    if (v == 1) g_want = false;
+    fd::g_s.hmdOrd = v;
+    r.Set(v < 2 ? kPeriph : kFocus, 0.0002f, 0.0003f, 1);
+    fd::StarBoundary(&pass, true, plod::kOther);
+    r.c->DrawIndexed(1, 0, 0), r.c->DrawIndexed(1, 0, 0);
+    fd::StarBoundary(&pass, false, plod::kOther);
+    off.push_back(r.Read());
+  }
+  g_want = true;
+  Check(off[0] == want[0] && off[1] == want[0] && off[3] == want[2], "stars: a frame begun by angle ends by angle in every view");
 }
 
 int g_outs = 0;

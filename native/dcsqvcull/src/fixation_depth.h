@@ -2165,6 +2165,7 @@ bool ArmNotOurs(void** vt) {
   return false;
 }
 extern int g_cpView;  // R47 (colour pass, below): a ToneMappingPass armed, its tone-map draw still to come
+extern int g_szView;  // [Color] StarSize (below): the view of the open star pass, -1 none
 // A toggle point found the arm "normal, not ours": put back right there (counted per call, so the live run names
 // the call d3d11 submits in).
 void RepairNormal(int point) {
@@ -2239,8 +2240,8 @@ void AfterToggle(bool sure, int point = -1) {
     // second finds our hook back in the slot and does nothing more.)
     if (sure)
       InPassRearm();
-    else if ((CkArm() || (g_cpView >= 0 && (cpass::g_armRepair.load(std::memory_order_relaxed) & 2))) &&
-             ArmNotOurs(vt))  // R47: the colour pass's tone-map arm too
+    else if ((CkArm() || g_szView >= 0 || (g_cpView >= 0 && (cpass::g_armRepair.load(std::memory_order_relaxed) & 2))) &&
+             ArmNotOurs(vt))  // R47: the colour pass's tone-map arm too; [Color] StarSize
       RepairNormal(point);  // R32 4.5: a toggled entry was called since the toggle: normal entries over our hooks
     return;
   }
@@ -2317,7 +2318,7 @@ void TpAfter(ID3D11DeviceContext* c, int k) {
   void** vt = *reinterpret_cast<void***>(c);
   const bool tog = UsToggled(vt);
   const bool cpRep = g_cpView >= 0 && (cpass::g_armRepair.load(std::memory_order_relaxed) & 2);  // R47
-  if ((tog || ((CkArm() || cpRep) && ArmNotOurs(vt))) && OnRenderCtx(c)) {
+  if ((tog || ((CkArm() || cpRep || g_szView >= 0) && ArmNotOurs(vt))) && OnRenderCtx(c)) {
     if (tog) {
       AfterToggleSeh(false, k);
     } else {
@@ -2345,8 +2346,6 @@ FD_TP_HOOK(TpIASetVB, kTpIASetVB,
            (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11Buffer* const* b, const UINT* st, const UINT* of),
            (c, s0, n, b, st, of))
 FD_TP_HOOK(TpIASetIB, kTpIASetIB, (ID3D11DeviceContext * c, ID3D11Buffer * b, DXGI_FORMAT f, UINT o), (c, b, f, o))
-FD_TP_HOOK(TpGSSetShader, kTpGSSetShader,
-           (ID3D11DeviceContext * c, ID3D11GeometryShader * g, ID3D11ClassInstance* const* ci, UINT n), (c, g, ci, n))
 FD_TP_HOOK(TpBegin, kTpBegin, (ID3D11DeviceContext * c, ID3D11Asynchronous * a), (c, a))
 FD_TP_HOOK(TpEnd, kTpEnd, (ID3D11DeviceContext * c, ID3D11Asynchronous * a), (c, a))
 FD_TP_HOOK(TpVSSetCB, kTpVSSetCB, (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11Buffer* const* b), (c, s0, n, b))
@@ -2361,8 +2360,6 @@ FD_TP_HOOK(TpVSSetSamplers, kTpVSSetSamplers,
            (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11SamplerState* const* sm), (c, s0, n, sm))
 FD_TP_HOOK(TpIASetLayout, kTpIASetLayout, (ID3D11DeviceContext * c, ID3D11InputLayout * l), (c, l))
 FD_TP_HOOK(TpIASetTopo, kTpIASetTopo, (ID3D11DeviceContext * c, D3D11_PRIMITIVE_TOPOLOGY t), (c, t))
-FD_TP_HOOK(TpGSSetSRV, kTpGSSetSRV, (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11ShaderResourceView* const* v),
-           (c, s0, n, v))
 FD_TP_HOOK(TpOMSetBlend, kTpOMSetBlend, (ID3D11DeviceContext * c, ID3D11BlendState * b, const FLOAT f[4], UINT m),
            (c, b, f, m))
 FD_TP_HOOK(TpOMSetDepth, kTpOMSetDepth, (ID3D11DeviceContext * c, ID3D11DepthStencilState * d, UINT r), (c, d, r))
@@ -2373,14 +2370,43 @@ FD_TP_HOOK(TpVSSetCB1, kTpVSSetCB1,
 FD_TP_HOOK(TpPSSetCB1, kTpPSSetCB1,
            (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11Buffer* const* b, const UINT* f, const UINT* m),
            (c, s0, n, b, f, m))
-FD_TP_HOOK(TpGSSetCB1, kTpGSSetCB1,
-           (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11Buffer* const* b, const UINT* f, const UINT* m),
-           (c, s0, n, b, f, m))
 FD_TP_HOOK(TpRSSetScissor, kTpRSSetScissor, (ID3D11DeviceContext * c, UINT n, const D3D11_RECT* r), (c, n, r))
-FD_TP_HOOK(TpGSSetCB, kTpGSSetCB, (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11Buffer* const* b), (c, s0, n, b))
 FD_TP_HOOK(TpGSSetSamplers, kTpGSSetSamplers,
            (ID3D11DeviceContext * c, UINT s0, UINT n, ID3D11SamplerState* const* sm), (c, s0, n, sm))
 #undef FD_TP_HOOK
+// The geometry stage's setters: toggle points as the others, and in an open star pass ([Color] StarSize, star_size.h) where DCS's star
+// shader is replaced and our two slots are kept.
+inline bool StarHere(ID3D11DeviceContext* c) {
+  return g_szView >= 0 && !starsz::g_busy && HookMine(c) && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed);
+}
+inline void StarSlots(ID3D11DeviceContext* c, UINT s0, UINT n, UINT slot) {
+  if (starsz::g_held.on && s0 <= slot && slot - s0 < n && StarHere(c)) starsz::Guarded([&] { starsz::KeepSlots(c); });
+}
+void STDMETHODCALLTYPE TpGSSetShader(ID3D11DeviceContext* c, ID3D11GeometryShader* g, ID3D11ClassInstance* const* ci, UINT n) {
+  HookBusy busy;
+  bool done = false;
+  if (StarHere(c)) starsz::Guarded([&] { done = starsz::SetGs(c, g, ci, n, g_szView, g_s.frame); });
+  if (!done) reinterpret_cast<decltype(&TpGSSetShader)>(g_tpOrig[kTpGSSetShader])(c, g, ci, n);
+  if (HookMine(c)) TpAfter(c, kTpGSSetShader);
+}
+void STDMETHODCALLTYPE TpGSSetSRV(ID3D11DeviceContext* c, UINT s0, UINT n, ID3D11ShaderResourceView* const* v) {
+  HookBusy busy;
+  reinterpret_cast<decltype(&TpGSSetSRV)>(g_tpOrig[kTpGSSetSRV])(c, s0, n, v);
+  StarSlots(c, s0, n, starsz::kSrvSlot);
+  if (HookMine(c)) TpAfter(c, kTpGSSetSRV);
+}
+void STDMETHODCALLTYPE TpGSSetCB(ID3D11DeviceContext* c, UINT s0, UINT n, ID3D11Buffer* const* b) {
+  HookBusy busy;
+  reinterpret_cast<decltype(&TpGSSetCB)>(g_tpOrig[kTpGSSetCB])(c, s0, n, b);
+  StarSlots(c, s0, n, starsz::kCbSlot);
+  if (HookMine(c)) TpAfter(c, kTpGSSetCB);
+}
+void STDMETHODCALLTYPE TpGSSetCB1(ID3D11DeviceContext* c, UINT s0, UINT n, ID3D11Buffer* const* b, const UINT* f, const UINT* m) {
+  HookBusy busy;
+  reinterpret_cast<decltype(&TpGSSetCB1)>(g_tpOrig[kTpGSSetCB1])(c, s0, n, b, f, m);
+  StarSlots(c, s0, n, starsz::kCbSlot);
+  if (HookMine(c)) TpAfter(c, kTpGSSetCB1);
+}
 void* TogglePointHook(int k) {
   static void* const hooks[kTpCount] = {
       reinterpret_cast<void*>(&FlushHook),  reinterpret_cast<void*>(&MapHook),     reinterpret_cast<void*>(&GetDataHook),
@@ -2533,6 +2559,7 @@ void STDMETHODCALLTYPE VpHook(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPO
   } else {
     g_vpOrig(c, n, v);
   }
+  if (starsz::g_held.on && StarHere(c)) starsz::Guarded([&] { starsz::ViewportNow(c, g_szView); });  // [Color] StarSize
   if (mine) InPassRearm(), g_lastCall = 5;
   if (auto o = ptiming::g_vpObserver.load(std::memory_order_relaxed)) o(c, n, v);  // R140 (DCS's viewports)
 }
@@ -2766,6 +2793,27 @@ void ArmTpExtendedD3d11Only(void** vt) {
     g_tpAddedExt = true;
   }
 }
+// [Color] StarSize: the geometry stage's setters into the star pass's arm, whoever's it is; out again at the pass end (DisarmOmEntries too,
+// when it comes first). True when GSSetShader is our hook's.
+uint32_t g_tpAddedGs = 0;  // the points added, bits of TogglePoint
+bool ArmTpGs(void** vt) {
+  for (int k : {kTpGSSetShader, kTpGSSetCB, kTpGSSetCB1, kTpGSSetSRV}) {
+    if (g_tpArmed[k] || !TpSlotFree(vt, k)) continue;
+    g_tpOrig[k] = vt[g_tpSlot[k]];
+    FdWriteSlot(&vt[g_tpSlot[k]], TogglePointHook(k));
+    g_tpArmed[k] = true;
+    g_tpAddedGs |= 1u << k;
+  }
+  return g_tpArmed[kTpGSSetShader];
+}
+void DisarmTpGs(void** vt) {
+  for (int k = 0; k < kTpCount; ++k) {
+    if (!(g_tpAddedGs >> k & 1) || !g_tpArmed[k]) continue;
+    if (vt && vt[g_tpSlot[k]] == TogglePointHook(k)) FdWriteSlot(&vt[g_tpSlot[k]], g_tpOrig[k]);
+    g_tpArmed[k] = false;
+  }
+  g_tpAddedGs = 0;
+}
 // R32's Unmap toggle point into another feature's arm while a cockpit pass is nested in it (the cpu path's
 // observer reads a mapped effect buffer at its Unmap); out again at the nested pass's end.
 void ArmTpUnmap(void** vt) {
@@ -2808,6 +2856,7 @@ bool DisarmOmEntries(void** vt) {
   }
   g_tpAddedExt = false;
   g_tpAddedUnmap = false;
+  g_tpAddedGs = 0;
   return !missed;
 }
 
@@ -5497,7 +5546,6 @@ void EffectsTraceDraw(int kind, UINT count, UINT inst, ID3D11RenderTargetView* r
 // hook gives those pixels the motion of the object they sit on, the neighbour nearest the emitter's own depth
 // (dlss_repair.h, injection). DCS's own draw and image are untouched.
 bool g_mkPass = false;     // a transparent pass of an HMD view is open with the draw arm
-extern int g_szView;       // [Color] StarSize (below)
 extern bool g_szArmOwn;
 extern bool g_cpSynced;
 // #61: the masks refused under a D3D wrapper (Tick, config thread; read by MaskBoundary on the render thread).
@@ -6934,6 +6982,8 @@ bool StarPass(void* pass) {
   return n[0] && strncmp(n, "Overlay", 7) != 0;
 }
 void StarClose() {
+  if (starsz::g_held.on && g_s.ctx) starsz::Guarded([] { starsz::GiveBack(g_s.ctx, true); });  // DCS's geometry shader back
+  DisarmTpGs(g_armTable);
   g_szView = -1, g_szPass = nullptr;
   if (g_szArmOwn && g_mkPass) g_mkArmOwn = true;  // the masks still use this arm: their end takes it out
   else if (g_szArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
@@ -6951,13 +7001,17 @@ void StarBoundary(void* pass, bool begin, int k) {
   }
   if (g_szView >= 0 || !StarPass(pass)) return;
   const int v = s.hmdOrd;
-  if (g_szView >= 0 || v < 0 || v > 3 || !s.ctx || !g_cpSynced || s.lastHmdCount != 4 || !starsz::Wanted()) return;
+  if (g_szView >= 0 || v < 0 || v > 3 || !s.ctx || !g_cpSynced || s.lastHmdCount != 4 || !(starsz::Wanted() || starsz::FrameOn(s.frame))) return;  // a frame begun by angle ends so
   starsz::NoteDevice(s.dev);
   if (!starsz::g_ready.load(std::memory_order_acquire)) return;
   if (starsz::g_refused.load(std::memory_order_relaxed) || WrappedTableForMasks()) return;  // #61: a D3D wrapper
   if (!g_armTable) g_szArmOwn = ArmOm(true);
   ArmDraws();
+  bool points = false;
+  if (g_drawArmed) UsSlots(), points = ArmTpGs(g_armTable);
+  starsz::Guarded([&] { starsz::BeginPass(s.ctx, v, s.frame, g_drawArmed, points); });
   if (g_drawArmed) {
+    InPassRearm();  // our own calls above may have met a toggled table
     g_szView = v, g_szPass = pass;
     PassName(pass, starsz::g_passNow, sizeof(starsz::g_passNow));
     starsz::g_passesLooked.fetch_add(1, std::memory_order_relaxed);
@@ -6972,7 +7026,7 @@ void StarBoundary(void* pass, bool begin, int k) {
 int DrawPre(int kind, UINT count, UINT inst) {
   State& s = g_s;
   // First: the masks' replay of this draw (MaskDraw, FD_DRAW_BODY) then has the same geometry shader.
-  if (g_szView >= 0 && s.ctx) starsz::DrawPreSeh(s.ctx, kind, g_szView, s.frame, s.lastHmdCount == 4);
+  if (g_szView >= 0 && s.ctx) starsz::Guarded([&] { starsz::DrawPre(s.ctx, kind, g_szView, s.frame); });
   if (!s.ctx || (!g_cmp.pending && !g_trOpen && g_hdrLearnView < 0 && g_tpView < 0 && g_spView < 0 && g_cpView < 0 &&
                  g_cpLearnView < 0 && g_fgView < 0 && g_stTmView < 0 && !g_etrPass && !g_mkPass))
     return 0;
@@ -7061,7 +7115,6 @@ int DrawPre(int kind, UINT count, UINT inst) {
 }
 
 void DrawPost(int act) {
-  if (starsz::g_saved.on) starsz::DrawPostSeh(g_s.ctx);  // DCS's geometry shader back
   if (g_cpDrawView >= 0) {  // R42: DCS's pixel shader back first
     ColorPostSeh(g_cpDrawView, g_cpAct);
     g_cpDrawView = -1;
@@ -8252,7 +8305,7 @@ void OnBoundaryInner(void* pass, bool begin) {
     EffectsTraceBoundary(pass, begin, k);  // fg-ghosting effects trace (dev, measure only)
   if (::dmask::g_masksOn.load(std::memory_order_relaxed) || g_mkPass || g_mkArmOwn)
     MaskBoundary(pass, begin, k);  // [DLSS] EdgeRepairLightMask
-  if (starsz::Wanted() || g_szView >= 0 || g_szArmOwn) StarBoundary(pass, begin, k);  // [Color] StarSize
+  if (starsz::Wanted() || g_szView >= 0 || g_szArmOwn || starsz::FrameOn(s.frame)) StarBoundary(pass, begin, k);  // [Color] StarSize
   if (cpass::Wanted() || g_cpView >= 0 || g_cpLearnView >= 0 || g_cpArmOwn || g_cpLearnArmOwn || cpass::g_tp.open)
     ColorBoundary(pass, begin, k);  // R42 colour modes
   if (ckipd::g_dumpActive && k == plod::kOther && s.hmdOrd >= 0 && s.hmdOrd <= 3) {  // CockpitTrueIpdFrameDump
@@ -8744,7 +8797,8 @@ void ReleaseAfterUninstall(bool keepExports) {
   g_stTmView = -1;  // R94
   g_stArmOwn = false;
   g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
-  g_szView = -1, g_szArmOwn = false, g_szPass = nullptr;  // [Color] StarSize
+  g_szView = -1, g_szArmOwn = false, g_szPass = nullptr, g_tpAddedGs = 0;  // [Color] StarSize
+  starsz::DropHeld();
   g_etrArmOwn = false;  // the effects trace
   MaskKeepDrop();
   auto drop = [](auto*& p) {

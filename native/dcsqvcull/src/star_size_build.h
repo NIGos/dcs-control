@@ -340,6 +340,13 @@ inline void Tick(bool want) {
       delete j;
     }
   }
+  static bool holdSaid = false;
+  if (const bool h = g_hold.load(); h != holdSaid) {
+    holdSaid = h;
+    Log(h ? "stars: the two eyes' star draws differ: DCS's own stars in every view until they match again (frames that differed %llu)"
+          : "stars: the two eyes' star draws match again: by angle in every view (frames that differed %llu)",
+        static_cast<unsigned long long>(g_uneven.load()));
+  }
   if (!want || g_fault.load()) return;
   ID3D11Device* dev = g_devSeen.load(std::memory_order_acquire);
   if (!dev) return;
@@ -395,6 +402,11 @@ inline void Tick(bool want) {
         static_cast<unsigned long long>(s[0]), static_cast<unsigned long long>(s[1]), static_cast<unsigned long long>(s[2]),
         static_cast<unsigned long long>(s[3]), static_cast<unsigned long long>(g_noRef.load()),
         static_cast<unsigned long long>(g_noArm.load()), static_cast<unsigned long long>(g_refCopies.load()));
+    const auto n = [](const std::atomic<uint64_t>& x) { return static_cast<unsigned long long>(x.load(std::memory_order_relaxed)); };
+    Log("stars: both eyes: frames that differed %llu, fell back to DCS's stars %llu times%s; star draws past our draw hook, by angle all the same: periphery %llu / "
+        "%llu, focus %llu / %llu; star passes %llu / %llu, %llu / %llu",
+        n(g_uneven), n(g_holds), g_hold.load() ? " (now)" : "", n(g_past[0]), n(g_past[1]), n(g_past[2]), n(g_past[3]), n(g_passes[0]), n(g_passes[1]), n(g_passes[2]),
+        n(g_passes[3]));
   }
 }
 // The payload's stop, after fixation depth's hooks are out and drained.
@@ -414,6 +426,8 @@ inline void Shutdown() {
   g_nSeen = 0;
   g_search = false, g_kinds = 0, g_passAlso[0] = 0, g_nNotes = 0, g_passesLooked = 0;
   g_refValid = false;
+  g_tally = Tally{}, g_lastStar = nullptr;
+  g_hold = false, g_unevenSum = g_evenRun = 0, g_holdLen = kHoldFrames;
   g_obj.Release();
   memset(g_cbNow, 0, sizeof(g_cbNow));
   if (ID3D11Device* d = g_devSeen.exchange(nullptr)) d->Release();
