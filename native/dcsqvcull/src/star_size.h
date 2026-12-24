@@ -528,14 +528,14 @@ inline void DrawPre(ID3D11DeviceContext* c, int kind, int v, uint64_t frame) {
       Offer(c, gs, kind);
       return leave();
     }
-    if (!kinds) {  // found: this call only, and this pass from here on
-      g_kinds.store(1u << kind, std::memory_order_relaxed);
-      if (strcmp(g_passNow, kStarPass) != 0) memcpy(g_passAlso, g_passNow, sizeof(g_passAlso));
-    }
     g_tally.star[v] = true;
     if (FrameOn(frame)) Take(c, gs, ci, n, v);
   } else {
     KeepSlots(c);
+  }
+  if (!kinds) {  // found: this call only, and this pass from here on
+    g_kinds.store(1u << kind, std::memory_order_relaxed);
+    if (strcmp(g_passNow, kStarPass) != 0) memcpy(g_passAlso, g_passNow, sizeof(g_passAlso));
   }
   ++g_tally.drawn[v];
   if (v >= 2 && (!g_refValid || g_refFrame != frame)) {

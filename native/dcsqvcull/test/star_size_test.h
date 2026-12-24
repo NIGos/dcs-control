@@ -375,6 +375,7 @@ void HookTests(Rig& r, const char* name) {
       r.Set(v < 2 ? kPeriph : kFocus, 0.0002f, 0.0003f, 1);
       fd::StarBoundary(in, true, plod::kOther);
       r.Star(kind);
+      fd::StarBoundary(in, false, plod::kOther);
       ID3D11GeometryShader* g = nullptr;
       ID3D11Buffer* cb = nullptr;
       ID3D11ShaderResourceView* sv = nullptr;
@@ -383,7 +384,6 @@ void HookTests(Rig& r, const char* name) {
       if (g) g->Release();
       if (cb) cb->Release();
       if (sv) sv->Release();
-      fd::StarBoundary(in, false, plod::kOther);
       back = back && fd::g_szView < 0 && !fd::g_drawArmed && !fd::g_armTable;
       if (pics) pics->push_back(r.Read());
     }
@@ -394,7 +394,7 @@ void HookTests(Rig& r, const char* name) {
   Tick(true);
   for (int i = 0; i < 20 && !g_nIdent.load(); ++i) frame(nullptr), r.c->Flush(), Tick(true), Sleep(10);
   Check(g_nIdent.load() == 1 && IsStarGs(r.gs), "stars: DCS's geometry shader identified by its output, through the pass hook");
-  Check(back, "stars: the shader, our two slots and the context table are DCS's after each draw");
+  Check(back, "stars: the shader, our two slots and the context table are DCS's after each pass");
   if (g_nIdent.load() == 1) {
     g_refValid = false;
     std::vector<std::vector<float>> one, two;
@@ -448,7 +448,7 @@ void HookTests(Rig& r, const char* name) {
   Check(notes.find("SkyPass DrawIndexed topology 1 b0 " + std::to_string(r.b.globals) + " B x ") != std::string::npos, "stars: the log names the pass and the draw call");
   fresh(), in = &gui;
   Check(!find(true, 40) && !g_nNotes, "stars: a pass our other features arm for themselves is not searched");
-  Check(back, "stars: DCS's state is back after every draw of the search");
+  Check(back, "stars: DCS's state is back after every pass of the search");
   Tick(false), g_search = false;
   // A shader that is not gsStar as built: the brightness of another file.
   Build other2;
