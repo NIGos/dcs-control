@@ -311,7 +311,9 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 **Focus area**
 
 - **Focus area settings**: **From Pimax Play** (default) reads your values at every launch and shows them as Pimax Play does. It follows the tab that is active there, Quick or Fine. **Set here** uses the values below.
-- **Focus width** and **Focus height** are shares of the view, as in Pimax Play's Quick mode: 25 is a quarter of the view.
+- In Pimax Play, higher numbers make the focus area smaller. **Quick**: FOV 30 leaves a focus area 70% of the view wide. **Fine** (Detail): each slider moves one edge of the focus area in from the edge of the view, so left 33 and right 10 leave a focus area 57% wide. The page shows the resulting size.
+- **Focus width** and **Focus height** are shares of the view: 25 is a quarter of the view. (Pimax Play's FOV 25 leaves out a quarter.)
+- **Updated from 0.8.1 or earlier** with Quick values? Your focus area kept its size and is now under **Set here**. Choose **From Pimax Play** for the size Pimax renders.
 - **Focus resolution** above 100% adds detail and load. **Periphery resolution** lowers the load; the bundled Quad Views needs at least 16%.
 - **Vertical position** moves the focus area up or down. For cockpit gauges, try −10 to −20. **Horizontal position** moves a fixed focus area toward the nose (negative) or outward. For both, 100 is a quarter of the view.
 - **Move focus with head angle** (off, under **Advanced**), for the Meta Quest 3 with a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
