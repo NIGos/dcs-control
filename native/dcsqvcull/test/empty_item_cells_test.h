@@ -75,23 +75,12 @@ void CellBoxes() {
     c.p0 = now, c.slack = 20000, c.sunLen = sun * 1.1 + 0.05;
     for (int k = 0; k < 3; ++k) {
       const float o = std::floor(U(g, -100, 100)) * 64;
-      c.p0.origin[k] += o, c.way.seg[k] = n % 4 ? U(g, -2000, 2000) : 0, c.p0.lodZero[k] += U(g, -100, 100) - o - static_cast<float>(0.5 * c.way.seg[k]);
-    }
-    if (n % 4 == 2) {  // a way that turns: the camera is somewhere on a later piece, the ones before lead there from anywhere
-      double end[3] = {c.p0.lodZero[0] + c.way.seg[0], c.p0.lodZero[1] + c.way.seg[1], c.p0.lodZero[2] + c.way.seg[2]};
-      c.way.bend.n = 2;
-      for (int k = 0; k < 3; ++k) {
-        const float back = U(g, -3000, 3000), on = U(g, -2000, 2000);
-        const double was = c.p0.lodZero[k];
-        c.p0.lodZero[k] += back;  // the old piece is now the second one
-        c.way.bend.at[0][k] = static_cast<float>(end[k] - c.p0.lodZero[k]), c.way.bend.at[1][k] = c.way.bend.at[0][k] + on;
-        c.way.seg[k] = was - c.p0.lodZero[k];
-      }
+      c.p0.origin[k] += o, c.seg[k] = n % 4 ? U(g, -2000, 2000) : 0, c.p0.lodZero[k] += U(g, -100, 100) - o - static_cast<float>(0.5 * c.seg[k]);
     }
     c.useful.assign(kObjs, 1);
     const auto m = std::make_unique<eicell::Marks>();
     m->Begin(want, kObjs, kObjs);
-    for (int b = 0; b < 2; ++b) eicell::AddBlock(t, c.p0, c.way, 1, c.sunLen, c.slack, c.useful, blk[b], &inst[static_cast<size_t>(b) * 1024], *m);
+    for (int b = 0; b < 2; ++b) eicell::AddBlock(t, c.p0, c.seg, 1, c.sunLen, c.slack, c.useful, blk[b], &inst[static_cast<size_t>(b) * 1024], *m);
     eicell::Fill(c, *m, bk);
     int tier = 0;
     if (eicell::Holds(c, now, &tier)) {

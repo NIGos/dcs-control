@@ -1,5 +1,6 @@
 #include "gpu.h"
 #include "scene_cut.h"  // [Perception] SceneCutReset: Quad Views history reset on camera cuts
+#include "left_cam.h"
 #include "bench.h"
 #include "profiler.h"
 #include "timer_cache.h"
@@ -486,6 +487,7 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
       const double pos[3] = {v.fr.apex.x, v.fr.apex.y, v.fr.apex.z};
       const double fwd[3] = {v.fr.forward.x, v.fr.forward.y, v.fr.forward.z};
       scenecut::OnCamera(pos, fwd);
+      leftcam::Put(pos);
       break;
     }
   // W1 no-submit's spatial guard: the four HMD cameras of this frame (w1cam above). Not ok unless both periphery views

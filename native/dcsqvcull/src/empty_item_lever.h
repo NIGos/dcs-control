@@ -46,9 +46,10 @@
 //            The same when a new list's own chains are refused for it (its check says so), whatever the one in use is refused for. What DCS wrote goes from the
 //            guard into the recordings' memory at each list (TakeNews), and what the new recordings do not have of the ones before goes on (KeepOld): notes §13.
 //            While recordings are made and between a list and its check the worker looks every 50 ms (Fast), not once a second.
-//            In a turn the way ahead is the turn's, in straight pieces of up to 30 degrees (empty_item_way.h): the proof covers all of them, and a chain's distance is
-//            the one from the nearest. What a list compared before its end stays compared: a call that passed the control is not asked for it again, and the first four
-//            rounds may be those of several lists. A list whose way the camera has left ends its check at once (LeftBehind). Notes §17.
+//            What a list compared before its end stays compared: a call that passed the control is not asked for it again, and the first four rounds may be those of
+//            several lists. A list whose way the camera has left ends its check at once (LeftBehind). Notes §17.
+//            In a lasting turn (eiway::Turning, about 45 degrees of bank for 10 s) the lever rests (TurnRest): every hook is out, as with the key at 0, and the camera
+//            is the one the culling hook decodes in any case (left_cam.h). Straight again for 4 s it starts anew. Without Quad Views the quiet below. Notes §18.
 //            Quiet too when three lists one after another held for no call (HoldsNowhere), also before a first check was through.
 //            Quiet (Pays, Rest): when over 3 lists or a minute the items left out are worth less than the watch and the checks, there is no list, no recording and
 //            no check, and the guard follows the camera only; back when height, place, speed or turn are others, or later. One line each ("quiet:", "back after").
@@ -57,6 +58,7 @@
 //            list. The four perspective chains only, within 100 m of the list's camera; what does not hold turns off this part alone.
 // Worker thread. Included once from main.cpp (main/features.inc) after empty_item_skip.h, inside its anonymous namespace.
 #pragma once
+#include "left_cam.h"
 
 namespace eilever {
 
@@ -114,6 +116,12 @@ struct Account {
 bool g_resting = false;  // flight: quiet: no list, no recording, no check; the guard follows the camera only
 double g_restT0 = 0, g_restWait = kQuietSec;
 Scene g_restScene;
+eiway::Turning g_turning;       // flight: a lasting turn?
+bool g_turnOut = false;         // ... at rest for it, with every hook out (AtRest); g_restTurn: quiet for it, where nothing else tells the camera
+bool g_restTurn = false;
+double g_turnT0 = 0, g_turnTook = 0, g_turnWait = kQuietSec;  // since when; what the start after it goes on with
+int g_turnRounds = 0;
+bool g_turnFrom = false;        // the next start is the one after a turn
 double g_moreT0 = 0, g_moreNext = -1e9, g_moreWait = kMoreAgainSec, g_lastSays = 0;
 
 bool g_started = false, g_rec = false, g_hooks = false, g_checkedOnce = false;
@@ -270,7 +278,7 @@ int g_offWaitMs = 2000;
 bool Off(const char* why) {
   JudgeStop();
   g_mem.reset();
-  g_newMem = g_sideBad = g_resting = false, g_pay = Account{}, g_restWait = kQuietSec;
+  g_newMem = g_sideBad = g_resting = g_restTurn = false, g_pay = Account{}, g_restWait = kQuietSec;
   if (g_rec || g_more) EndRecording();
   eiskip::g_leverWantsRec = false, eiskip::g_learn = false;
   if (g_started) {
@@ -285,6 +293,7 @@ bool Off(const char* why) {
     Log("empty items lever: off%s%s", why ? ": " : "", why ? why : "");
   }
   g_started = g_hooks = g_checkedOnce = g_ending = false;
+  if (!g_turnOut) g_turning.rests = false, g_turning.since = -1;
   g_pos.clear(), g_movedTicks = 0, g_lastPath = -1e9, g_refusedSince = -1, g_moreNext = -1e9, g_moreWait = kMoreAgainSec, g_notBefore = -1e9, g_gaveUpWait = kGaveUpSec;
   return true;
 }
@@ -515,9 +524,12 @@ bool PathDue(const eilist::List* inUse, double now) {
   eilist::CamKey here;
   memcpy(here.lodZero, c.lodZero, 12), memcpy(here.origin, c.origin, 12);
   if (!(eilist::CamDist(here, a) <= kTiers[kOffPath])) return true;  // also another origin than the list allows
-  return eilist::WayGone(here, a) > 0.5;
+  double dd = 0, pd = 0;
+  for (int i = 0; i < 3; ++i)
+    dd += static_cast<double>(a.path[i]) * a.path[i], pd += (static_cast<double>(c.lodZero[i]) + (static_cast<double>(c.origin[i]) - a.k.origin[i]) - a.k.lodZero[i]) * a.path[i];
+  return dd > 0 && pd > 0.5 * dd;
 }
-// Flight: where the camera goes from here, by its places of the last seconds: straight on, or along the turn it is in (empty_item_way.h). False: not known yet.
+// Flight: where the camera goes from here, by its places of the last seconds (empty_item_way.h). False: not known yet.
 bool WayNow(const Keys& k, Way& w) {
   const double ahead = (std::max)(static_cast<double>(k.ahead), (std::min)(kAheadMost, kCheckAhead * eiskip::g_checkTook.load() + kCheckAheadPlus));  // at 30 frames a second a check takes 9 s
   return eiway::WayAhead(g_pos, ahead, kPathMost, kPathRest, w);
@@ -534,7 +546,8 @@ double ViewAt(double speed, double len) {
 bool SlowDue(const Keys& k, const eilist::List* inUse, double now) {
   Way w;
   if (!g_mem || !inUse || inUse->cams.empty() || now - g_lastPath < kPathEverySec || !WayNow(k, w)) return false;
-  if (eilist::WayLen(inUse->cams[0]) > kPathShrink * w.len + kPathSpare) return true;
+  const float* const p = inUse->cams[0].path;
+  if (std::sqrt(static_cast<double>(p[0]) * p[0] + static_cast<double>(p[1]) * p[1] + static_cast<double>(p[2]) * p[2]) > kPathShrink * w.len + kPathSpare) return true;
   if (!k.view || !g_madeView || ViewAt(w.speed, w.len) < 0) return false;
   if (!g_viewSlow) return ViewAt(1.25 * w.speed, w.len) >= 0;  // not to and fro at the line
   eoracle::Cam c;
@@ -562,7 +575,7 @@ bool Along(const Keys& k, double now) {
   if (!WayNow(k, w)) return soon("the camera's speed is not known");
   eitems::Path p;
   memcpy(p.origin, c.origin, 12), memcpy(p.lodZero, c.lodZero, 12);
-  static_cast<eregion::Way&>(p) = w, p.viewAt = ViewAt(w.speed, w.len);
+  memcpy(p.seg, w.seg, sizeof p.seg), p.viewAt = ViewAt(w.speed, w.len);
   p.tiers = kTiers;
   const uint32_t watch = g_mem->watch;
   TakeNews();
@@ -782,7 +795,42 @@ std::string Woken(double now) {
 }
 void Wake(double now, const char* why) {
   Log("empty items lever: back after %.0f s: %s", now - g_restT0, why);
-  g_resting = false, g_restWait = (std::min)(g_restWait * 2, kQuietMost), g_pay = Account{};
+  g_resting = false;
+  if (std::exchange(g_restTurn, false)) return void(g_pay = Account{});  // it was not for want of items
+  g_restWait = (std::min)(g_restWait * 2, kQuietMost), g_pay = Account{};
+}
+// Flight, in a lasting turn: is it at rest with every hook out? Then the worker takes the oracle's out too (main/worker.inc): all is as with the key at 0.
+bool AtRest() { return g_turnOut; }
+// What a list needs in a turn is not worth its price (round 20261224-1237: +0.04 ms a frame with a list in use, +0.51 while one is checked, which is half of the time).
+void TurnRest(double now, double across) {
+  double p[3];
+  const bool seen = leftcam::Get(p, 1000);
+  Log("empty items lever: quiet: in a lasting turn (%.1f deg/s, %.0f m/s2): %s until it flies straight again", eiway::TurnOf(g_pos) * kDeg, across, seen ? "every hook out, DCS's own calls" : "no list, no recordings, no check");
+  if (!seen) {  // no Quad Views: the guard's own camera is the only one
+    const bool was = g_resting;
+    if (!was) Rest(now);
+    g_restTurn = true, g_turnT0 = now;
+    return;
+  }
+  // Kept: the rounds already compared, so that the first check after it has one round and not four; the calls' own control is made again with the hooks.
+  g_turnRounds = eiskip::g_roundsGood.load(), g_turnTook = eiskip::g_checkTook.load(), g_turnWait = g_restWait;
+  g_turnOut = true, g_turnT0 = now;
+  Off(nullptr);  // false: a call is still inside; Tick asks again
+  g_pos.clear();  // from here the places are another camera's
+}
+// At rest in a turn. The places come from the culling hook; none for a while: whatever it was, the lever's own start finds out.
+void TurnTick(const Keys& k, double now) {
+  double p[3];
+  const char* why = nullptr;
+  if (!k.flight) why = "the flight mode is off";
+  else if (leftcam::Get(p, 3000)) {
+    if (g_pos.empty() || now > g_pos.back().t) g_pos.push_back(Pos{now, {p[0], p[1], p[2]}});
+    while (now - g_pos.front().t > kStillSec + 1.5) g_pos.erase(g_pos.begin());
+    if (!g_turning.Step(now, eiway::Across(g_pos))) why = "straight again";
+  } else if (now - g_turnT0 > 3) why = "no camera is seen";
+  if (!why) return;
+  Log("empty items lever: back after %.0f s: %s", now - g_turnT0, why);
+  g_turnOut = false, g_pos.clear(), g_turning.rests = false, g_turning.since = -1, g_turnFrom = true, g_retryAt = 0;
 }
 // The worker's loop, every 50 ms (main/worker.inc), between the ticks: only what waits for nothing but the worker.
 void Fast(double tscHz);
@@ -791,7 +839,10 @@ void Tick(const Keys& k, double tscHz) {
   const double now = Now();
   g_keys = k;
   if (g_ending && !Off(nullptr)) return;
+  leftcam::g_want = k.on && k.flight && k.refuse.empty();
   if (!k.on || !k.refuse.empty()) {
+    if (std::exchange(g_turnOut, false)) Log("empty items lever: off"), g_pos.clear();
+    g_turnFrom = false, g_turning = {};
     if (g_started || g_rec) Off(k.on ? k.refuse.c_str() : nullptr);
     if (k.on && k.refuse != g_saidRefuse) Log("empty items lever: not started: %s", k.refuse.c_str());
     g_saidRefuse = k.on ? k.refuse : "";
@@ -804,6 +855,7 @@ void Tick(const Keys& k, double tscHz) {
     if (g_started) Off("ended for this session (the line KILLED says why)");
     return;
   }
+  if (g_turnOut) return TurnTick(k, now);
   if (!g_started) {
     if (now < g_retryAt) return;
     const std::string why = eiskip::StartLever(tscHz);
@@ -818,6 +870,7 @@ void Tick(const Keys& k, double tscHz) {
     if (k.flight) JudgeStart();
     g_saidWait = false;
     g_started = true, g_nextRecAt = now + 5, g_backoff = FirstBackoff(k);
+    if (std::exchange(g_turnFrom, false)) g_nextRecAt = now, eiskip::g_roundsGood = g_turnRounds, eiskip::g_checkTook = g_turnTook, g_restWait = g_turnWait;
     Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s view=%d cascade=%d build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), k.view ? 1 : 0, k.casc ? 1 : 0, DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
   }
   eiskip::g_cascWanted = k.casc, eiskip::g_cascSplit = k.cascSplit;
@@ -842,6 +895,7 @@ void Tick(const Keys& k, double tscHz) {
   const bool mission = g_leverMission.exchange(false);
   if (mission) {
     if (g_resting) Wake(now, "a mission event");
+    g_turning = {};
     g_mem.reset(), g_newMem = g_sideBad = false, g_pay = Account{}, g_restWait = kQuietSec;
     if (g_rec || g_more) EndRecording();
     g_nextRecAt = now + kSettleSec, g_pos.clear(), g_movedTicks = 0;
@@ -849,6 +903,11 @@ void Tick(const Keys& k, double tscHz) {
   }
   const bool frames = perfgov::g_frames.load() != g_lastFrames && eolive::g_chainsLast > 0;
   g_lastFrames = perfgov::g_frames.load();
+  if (k.flight && frames && !mission) {
+    Track(now);
+    const double across = eiway::Across(g_pos);
+    if (g_turning.Step(now, across) && !g_restTurn) return TurnRest(now, across);
+  }
   if (g_rec) return Recording(k, now);
   const eilist::List* inUse = g_list.load();
   if (inUse && !g_judgeThread) eiguard::Judge(*inUse);
@@ -867,7 +926,7 @@ void Tick(const Keys& k, double tscHz) {
   if (k.flight) {
     Track(now);
     if (g_resting) {
-      const std::string why = Woken(now);
+      const std::string why = !g_restTurn ? Woken(now) : g_turning.rests ? "" : "straight again";
       if (why.empty()) return;
       Wake(now, why.c_str());
       return Record(k, now);

@@ -9,17 +9,12 @@
 //   {"k":"stream",...}  --stream: 300 kt; a part of the blocks nobody listed is taken out of the recordings and comes back while the list is in use, as DCS
 //                       streams them (eilist::Fits, Lower): places whose reach then differs from a list made with all of them (must be 0), items a frame
 //                       before and after, ms a block for the judge thread, us a chain for the render thread's question (eilist::Usable)
-//   {"k":"turn",...}    --turn: a whole flight in circles, by turn rate and frame rate, with lists for the way straight on and along the turn: the lever's own steps
-//                       (a look a second, WayAhead, a list due, its check, the camera leaving its way), items a frame left out, lists a minute
-//   --fly <file>        the same along a flown way: lines "seconds x y z" (metres from the recorded camera), e.g. from a round's orbit.tsv
 // One recording per chain (the first); --all: every recording. The proof is empty_item_proof.h's (the CPU's object list refused, as MakeList).
 #define NOMINMAX
 #include <windows.h>
 #include <chrono>
-#include <functional>
 #include <set>
 #include "count.h"
-#include "../../src/empty_item_way.h"
 using namespace eitems;
 
 namespace {
@@ -190,109 +185,11 @@ std::vector<Result> ProveAll(Session& s, const std::vector<std::unique_ptr<Chain
   }
   return r;
 }
-// The lever's steps of a flight at `at` (metres from the recorded camera), without DCS: what empty_item_lever.h Tick does with a list along the way.
-struct Flown {
-  double items = 0, most = 0, off = 0, dist = 0;  // items a frame, the share of frames without any, the mean distance from the way of the list in use
-  int lists = 0, left = 0;                        // begun; left behind before their check was through
-  double makeMs = 0, sec = 0;
-  double point = 0;                               // items a frame by lists for the places themselves, every 5 s: what no way ahead can be better than
-};
-constexpr double kCheckFrames = 235;  // of a later list's check, 31 calls (round 20261223-0230, lists 2 to 40)
-Flown FlyOn(Session& s, const std::vector<std::unique_ptr<Chain>>& every, const std::function<void(double, double*)>& at, double from, double to, double fps, bool turns) {
-  const std::vector<double> tiers = {25, 50, 100, 250, 500, 1000};
-  struct One {
-    eilist::List l;
-    double items[6] = {};
-  };
-  std::map<int, int> per;
-  for (const auto& c : every) ++per[c->chain];
-  const Cam& c0 = every[0]->cam;
-  const auto key = [&](double t) {
-    double p[3];
-    at(t, p);
-    eilist::CamKey k;
-    memcpy(k.origin, c0.origin, 12);
-    for (int i = 0; i < 3; ++i) k.lodZero[i] = static_cast<float>(c0.lodZero[i] + p[i]);
-    return k;
-  };
-  const auto count = [&](One& o) {
-    for (const auto& c : every)
-      for (const Item& it : c->items) {
-        if (!it.n || static_cast<size_t>(it.draw0) + it.n > c->draws.size() || c->draws[it.draw0].pass >= kPasses) continue;
-        for (int q = 0; q < 6; ++q) {
-          bool ok = true;
-          for (uint32_t j = it.draw0; j < it.draw0 + it.n; ++j) ok = ok && o.l.ProvenAt(c->draws[j].off / 4, tiers[static_cast<size_t>(q)]);
-          o.items[q] += ok ? 1.0 / per[c->chain] : 0.0;
-        }
-      }
-  };
-  std::unique_ptr<One> use, next;
-  std::vector<eiway::Pos> pos;
-  const double took = kCheckFrames / fps, ahead = (std::max)(15.0, (std::min)(60.0, 2.5 * took + 2));
-  double last = -1e9, ready = 0, behind = 0, tick = from;
-  Flown f;
-  uint64_t frames = 0;
-  for (double t = from; t < to; t += 0.05) {
-    const eilist::CamKey k = key(t);
-    if (next && !(eilist::CamDist(k, next->l.cams[0]) <= next->l.move)) behind += 0.05;
-    else behind = 0;
-    if (next && behind * fps >= 30) next.reset(), ++f.left;
-    if (next && t >= ready) use = std::move(next);
-    if (t >= tick) {
-      tick += 1;
-      eiway::Pos p{t, {}};
-      at(t, p.p), pos.push_back(p);
-      while (t - pos.front().t > 4.5) pos.erase(pos.begin());
-      eiway::Way w;
-      if (!next && t - last >= 3 && (!use || !(eilist::CamDist(k, use->l.cams[0]) <= 250) || eilist::WayGone(k, use->l.cams[0]) > 0.5) && eiway::WayAhead(pos, ahead, 8000, 1, w, turns)) {
-        last = t;
-        Path p1;
-        static_cast<eregion::Way&>(p1) = w, p1.tiers = tiers;
-        memcpy(p1.origin, k.origin, 12), memcpy(p1.lodZero, k.lodZero, 12);
-        Made m;
-        auto n = std::make_unique<One>();
-        const auto t0 = std::chrono::steady_clock::now();
-        const std::string why = MakeList(s, every, m, 250, &p1);
-        f.makeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), ++f.lists;
-        if (!why.empty() || ListOf(m, n->l)) continue;
-        count(*n);
-        next = std::move(n), ready = t + 0.15 + took, behind = 0;
-      }
-    }
-    if (t - from < 25) continue;  // the first lists are the start's
-    ++frames;
-    const double d = use ? eilist::CamDist(k, use->l.cams[0]) : 1e9;
-    int q = 0;
-    while (q < 6 && !(d <= tiers[static_cast<size_t>(q)])) ++q;
-    const double n = q < 6 ? use->items[q] : 0;
-    f.items += n, f.off += n == 0, f.dist += (std::min)(d, 5000.0), f.most = (std::max)(f.most, n);
-  }
-  int at5 = 0;
-  for (double t = from + 25; turns && t < to; t += 5) {
-    const eilist::CamKey k = key(t);
-    Path p1;
-    p1.tiers = tiers, memcpy(p1.origin, k.origin, 12), memcpy(p1.lodZero, k.lodZero, 12);
-    Made m;
-    One o;
-    if (!MakeList(s, every, m, 250, &p1).empty() || ListOf(m, o.l)) continue;
-    count(o), f.point += o.items[0], ++at5;
-  }
-  if (at5) f.point /= at5;
-  f.sec = to - from;
-  if (frames) f.items /= frames, f.off /= frames, f.dist /= frames;
-  return f;
-}
-void SayFlown(const char* name, const char* what, double fps, bool turns, const Flown& f) {
-  printf("{\"k\":\"turn\",\"session\":\"%s\",\"way\":\"%s\",\"fps\":%.0f,\"lists\":\"%s\",\"items\":%.1f,\"point\":%.1f,\"most\":%.1f,\"none\":%.3f,\"off_m\":%.0f,\"lists_a_minute\":%.1f,\"left_behind\":%d,\"make_ms\":%.0f}\n", name, what, fps,
-         turns ? "turn" : "straight", f.items, f.point, f.most, f.off, f.dist, f.lists * 60 / f.sec, f.left, f.lists ? f.makeMs / f.lists : 0);
-  fflush(stdout);
-}
 }  // namespace
 
 int main(int argc, char** argv) {
   SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-  bool all = false, quick = false, pathMode = false, stream = false, turn = false;
-  std::string fly;
+  bool all = false, quick = false, pathMode = false, stream = false;
   for (int a = 1; a < argc; ++a) {
     if (!strcmp(argv[a], "--all")) {
       all = true;
@@ -300,14 +197,6 @@ int main(int argc, char** argv) {
     }
     if (!strcmp(argv[a], "--path")) {
       pathMode = true;
-      continue;
-    }
-    if (!strcmp(argv[a], "--turn")) {
-      turn = true;
-      continue;
-    }
-    if (!strcmp(argv[a], "--fly") && a + 1 < argc) {
-      fly = argv[++a];
       continue;
     }
     if (!strcmp(argv[a], "--stream")) {
@@ -326,33 +215,6 @@ int main(int argc, char** argv) {
     const auto ch = LoadAll(s, all);
     if (ch.empty()) continue;
     const std::string name = std::string(argv[a]).substr(std::string(argv[a]).find_last_of("\\/") + 1);
-    if (turn || !fly.empty()) {
-      const std::vector<std::unique_ptr<Chain>> every = LoadAll(s, true);
-      for (double fps : {30.0, 45.0, 90.0}) {
-        for (double deg : {0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0}) {
-          if (!turn) break;
-          const double w = deg * 3.14159265358979323846 / 180, v = 250;
-          const auto at = [&](double t, double* p) { p[1] = 0, p[0] = w > 0 ? v / w * std::sin(w * t) : v * t, p[2] = w > 0 ? v / w * (1 - std::cos(w * t)) : 0; };
-          for (const bool turns : {false, true}) SayFlown(name.c_str(), (std::to_string(static_cast<int>(deg)) + " deg/s").c_str(), fps, turns, FlyOn(s, every, at, 0, 85, fps, turns));
-        }
-        if (!fly.empty()) {
-          std::vector<eiway::Pos> way;
-          if (FILE* f = nullptr; !fopen_s(&f, fly.c_str(), "r") && f) {
-            for (eiway::Pos p; fscanf_s(f, "%lf %lf %lf %lf", &p.t, &p.p[0], &p.p[1], &p.p[2]) == 4;) way.push_back(p);
-            fclose(f);
-          }
-          if (way.size() < 2) break;
-          const auto at = [&](double t, double* p) {
-            auto i = std::lower_bound(way.begin() + 1, way.end() - 1, t, [](const eiway::Pos& x, double y) { return x.t < y; });
-            const eiway::Pos &a1 = *(i - 1), &b1 = *i;
-            const double u = b1.t > a1.t ? (t - a1.t) / (b1.t - a1.t) : 0;
-            for (int k = 0; k < 3; ++k) p[k] = a1.p[k] + u * (b1.p[k] - a1.p[k]);
-          };
-          for (const bool turns : {false, true}) SayFlown(name.c_str(), "flown", fps, turns, FlyOn(s, every, at, way.front().t, way.back().t, fps, turns));
-        }
-      }
-      continue;
-    }
     if (stream) {
       using Clock = std::chrono::steady_clock;
       const auto since = [](Clock::time_point t) { return std::chrono::duration<double, std::micro>(Clock::now() - t).count(); };
