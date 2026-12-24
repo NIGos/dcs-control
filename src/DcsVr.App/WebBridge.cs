@@ -904,8 +904,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
                     // up to 5 seconds), not a second one beside it; gone, the count starts again at once.
                     var stuckFor = runningNow ? DcsStuckLast(true) : DcsStuck(false);
+                    // DCS's own settings too: the pilot can change them while DCS runs (GitHub #87).
+                    await RereadDcsSettings();
                     // The census's line too, which lands after the scan that started it.
-                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow) });
+                    return Reply(statusId, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow), dcsSettings = capture is null ? _inventory.DcsSettings : null });
                 }
             }
             catch (Exception e) { return JsonData.Serialize(new { id = statusId, ok = false, error = e.Message }); }

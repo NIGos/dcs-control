@@ -18,22 +18,28 @@ internal sealed class ManualWindow : Window
     internal const string Host = "dcs-manual.example";
     private static ManualWindow? _open;
     private readonly WebView2 _view = new();
-    private int _request;
+    private int _request, _page;
+    private bool _ready, _closed;
 
     /// <summary>Opens the manual at a page, in the browser environment of the main window.</summary>
     public static async Task ShowPage(CoreWebView2Environment environment, string folder, int page)
     {
         if (_open is not { } window)
         {
-            _open = window = new ManualWindow();
+            _open = window = new ManualWindow { _page = page };
             window.Show();
             try { await window.Prepare(environment, folder); }
+            // Closed while the browser was starting: nothing to say.
+            catch when (window._closed) { return; }
             catch { window.Close(); throw; }
+            if (window._closed) return;
+            window._ready = true;
         }
+        else window._page = page;
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
-        // Closed while the browser was starting.
-        if (window._view.CoreWebView2 is { } core) core.Navigate(window.Address(page));
+        // Asked again while the browser starts: the first request opens the page asked for last.
+        if (window._ready) window._view.CoreWebView2.Navigate(window.Address(window._page));
     }
 
     public static void CloseOpen() => _open?.Close();
@@ -52,13 +58,15 @@ internal sealed class ManualWindow : Window
         Background = new SolidColorBrush(Color.FromRgb(17, 17, 17));
         _view.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 38, 38, 38);
         Content = _view;
-        Closed += (_, _) => { if (_open == this) _open = null; _view.Dispose(); };
+        Closed += (_, _) => { _closed = true; if (_open == this) _open = null; _view.Dispose(); };
     }
 
     private async Task Prepare(CoreWebView2Environment environment, string folder)
     {
         await _view.EnsureCoreWebView2Async(environment);
         Configure(_view.CoreWebView2, folder);
+        // Without its browser the window is dead: closed, so the next request opens a new one.
+        _view.CoreWebView2.ProcessFailed += (_, e) => { if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) Dispatcher.BeginInvoke(Close); };
     }
 
     internal static void Configure(CoreWebView2 core, string folder)

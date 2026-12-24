@@ -11552,6 +11552,8 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
         new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.None, PupilShift = true }, new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, GazeDof = true },
         new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true },
         new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None, PupilShift = true },
+        // The focus that follows the head: a Quest 3 with a fixed focus.
+        new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true }, new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true, QuestPro = true }, new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true, Desktop = true },
     ];
     var dir = PathPolicy.UnderRoot(root, "uses-rules"); Directory.CreateDirectory(dir);
     var profiles = Path.Combine(dir, "profiles.json"); File.WriteAllText(profiles, "[" + string.Join(",", table.Select(p => JsonData.ProfileNode(p).ToJsonString())) + "]"); // as the bridge sends them (every key)
@@ -11571,7 +11573,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             usesColorKey:usesColorKey(p), colorOn:Boolean(colorOn(p)), usesGazeDof:usesGazeDof(p), gVisionOn:gVisionOn(p), usesVisualRealism:Boolean(usesVisualRealism(p)),
             usesGazePublish:Boolean(usesGazePublish(p)), usesPeripheryDlssPreset:usesPeripheryDlssPreset(p), foveatedSr:foveatedSr(p), dlss:featureState(p).dlss, stereoCheeky:stereoCheeky(p), quad:Boolean(quad(p)),
             nativeAllowed:Boolean(nativeAllowed(p)), depthMax:depthMax(p), usesAdaptiveCadence:usesAdaptiveCadence(p), capDivider:capDivider(p), resolvedFoveatedDlss:Boolean(r.foveatedDlss), resolvedQuadViews:r.quadViews, resolvedQuadFocusAdapter:r.quadFocusAdapter,
-            usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesEvenLights:usesEvenLights(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
+            usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesEvenLights:usesEvenLights(p), usesHeadFocus:usesHeadFocus(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
             usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p), usesFgModeKey:usesFgModeKey(p), startsNative:startsNative(p),
             usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), usesFrameGenFineTune:usesFrameGenFineTune(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)])),
             usesQuadFocus:usesQuadFocus(p), usesFocusDlssPreset:usesFocusDlssPreset(p), usesDlssViewPresets:Boolean(usesDlssViewPresets(p)), usesCpuOpt:usesCpuOpt(p)};
@@ -11628,7 +11630,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             ["usesGazePublish"] = p.UsesGazePublish, ["usesPeripheryDlssPreset"] = p.UsesPeripheryDlssPreset, ["foveatedSr"] = p.UsesFoveatedDlss, ["dlss"] = p.UsesCheeky, ["stereoCheeky"] = p.UsesCheeky && p.QuadViews == QuadProvider.None,
             ["quad"] = p.UsesBundledQuadViews, ["nativeAllowed"] = ProfileValidation.ResolveFeatures(p with { QuadViews = QuadProvider.PimaxNative }).QuadViews == QuadProvider.PimaxNative,
             ["depthMax"] = p.DepthBoostActiveMax, ["usesAdaptiveCadence"] = p.UsesAdaptiveCadence, ["capDivider"] = (double)FramePacing.CapDivider(p), ["resolvedFoveatedDlss"] = resolved.FoveatedDlss, ["resolvedQuadViews"] = resolved.QuadViews.ToString(), ["resolvedQuadFocusAdapter"] = resolved.QuadFocusAdapter,
-            ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth, ["usesEvenLights"] = p.UsesEvenLights,
+            ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth, ["usesEvenLights"] = p.UsesEvenLights, ["usesHeadFocus"] = p.UsesHeadFocus,
             ["usesRecordersEmulatedLists"] = p.UsesRecordersEmulatedLists, ["usesBinauralAudio"] = p.UsesBinauralAudio, ["usesHeadPosePublish"] = p.UsesHeadPosePublish,
             ["usesFgModeKey"] = p.UsesFrameGenModeKey, ["startsNative"] = p.StartsNative,
             ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement, ["usesFrameGenFineTune"] = p.UsesFrameGenFineTune,

@@ -296,7 +296,7 @@ window.runWebSmoke = async function(userGuide) {
       check('Switching to Virtual Desktop loads the Quest 3 focus values with a fixed focus',p.runtime === 'VirtualDesktop' && p.quadViews === 'QuadViewsFoveated' && p.gaze === 'Fixed' && p.foveaSource === 'Profile' && p.foveaWidth === .55 && p.foveaHeight === .75 && p.peripheralScale === .4 && p.quadFocusScale === 1);
       check('Virtual Desktop hides eye tracking, the Pimax Play source and the Sboys card',$('setting-gaze').hidden && $('setting-foveaSource').hidden && $('setting-refreshFromHeadset').hidden && $('sboysCard').hidden && p.name.startsWith('Quest 3 VD · '));
       edit('quadHeadFocus',true);
-      check('Head angle under Advanced enables both axes', $('more-quad').contains($('setting-quadHeadFocus')) && !$('setting-quadHeadFocus').hidden && !$('setting-quadHeadYawGain').hidden && !$('setting-quadHeadPitchDeadzone').hidden);
+      check('Head angle under Advanced enables both axes', [...document.querySelectorAll('.rows-head')].some(h => h.textContent === 'Head angle' && !h.hidden) && $('more-quad').contains($('setting-quadHeadFocus')) && !$('setting-quadHeadFocus').hidden && !$('setting-quadHeadYawGain').hidden && !$('setting-quadHeadPitchDeadzone').hidden);
       check('The preview says a head-angle focus follows the head',$('coverageGaze').textContent === 'Follows your head');
       edit('quadHeadFocus',false);
       document.querySelector('#routeMenu [data-route="QuestPro"]').click(); { const q = ui.profile, shown = ['gaze','quadSaccadeLead','quadGazeStabilize','quadLostGazeEase','gazeDof','gVisionUseGaze'].filter(k => $('setting-'+k).hidden);
@@ -652,7 +652,18 @@ window.runWebSmoke = async function(userGuide) {
         const off = says({'graphics.Upscaling':'"OFF"','graphics.AA':'"OFF"'}), usable = !$('input-dlssImprovements').disabled, dlaa = says({'graphics.Upscaling':'"OFF"','graphics.AA':'"DLAA"'}),
           on = says({'graphics.Upscaling':'"DLSS"','graphics.AA':'"DLAA"'}), fsr = says({'graphics.Upscaling':'"FSR"','graphics.AA':'"TAA"'}), unread = says({});
         inventory.dcsSettings = kept; Object.assign(ui.profile,{desktop:was.desktop,neuralRendering:was.nr,foveatedDlss:was.sr,dlssImprovements:was.on}); ui.invalidate();
-        check('The DLSS tab says when DLSS is off in DCS, and only then',off.startsWith('DLSS is off in DCS') && usable && fsr === off && !dlaa && !on && !unread); }
+        check('The DLSS tab says when DLSS is off in DCS, and only then',off.startsWith('DLSS is off in DCS') && usable && fsr === off && !dlaa && !on && !unread);
+        // Optimizations only keeps DLSS 5 in the profile for the next VR flight, but does not run it: DCS's DLSS stays off.
+        Object.assign(ui.profile,{desktop:true,neuralRendering:true}); const monitor = says({'graphics.Upscaling':'"OFF"','graphics.AA':'"OFF"'});
+        // Changed in the running DCS: the poll brings the new values, and the note goes without an edit here.
+        Object.assign(ui.profile,{desktop:false,neuralRendering:false}); const before = says({'graphics.Upscaling':'"OFF"','graphics.AA':'"OFF"'}); ui.takeDcsSettings?.({'graphics.Upscaling':'"OFF"','graphics.AA':'"DLAA"'}); const polled = need('dlss');
+        inventory.dcsSettings = kept; Object.assign(ui.profile,{desktop:was.desktop,neuralRendering:was.nr,foveatedDlss:was.sr,dlssImprovements:was.on}); ui.invalidate();
+        check('The DLSS note also shows with Optimizations only while the profile keeps DLSS 5',monitor === off);
+        check('DLSS turned on in the running DCS takes the note away',before === off && !polled); }
+      // A subheading goes with its settings: Head angle has none on a Pimax headset.
+      { const orphans = () => [...document.querySelectorAll('.rows-head')].filter(h => { if (h.hidden) return false; for (let e = h.nextElementSibling; e && !e.classList.contains('rows-head'); e = e.nextElementSibling) if (e.classList.contains('setting') && !e.hidden) return false; return true; }).map(h => h.textContent);
+        check('No subheading stands without a setting'+(orphans().length ? ' ('+orphans().join(', ')+')' : ''),!orphans().length); }
+      check('Focus width and height do not call a share of the view Pimax Play\'s number',['pimaxHorizontalFov','pimaxVerticalFov'].every(k => !/Pimax/.test($('help-'+k).textContent) && $('help-'+k).textContent.includes('of the view’s')));
       // Red-out: greyed out unless G vision does the full effect (Full, or Auto with DCS's G-EFFECT read as None; not read,
       // the engine's Auto complements DCS: REVIEW_R5 #11) (options review 2026-12-02).
       { const was = {g:ui.profile.gVision, mode:ui.profile.gVisionMode, desktop:ui.profile.desktop}, editable = () => !$('input-gVisionRedout').disabled;
