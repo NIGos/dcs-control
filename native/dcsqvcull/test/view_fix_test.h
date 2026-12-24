@@ -360,9 +360,154 @@ void ShadeTests() {
   eshd::g_ctx = ctx0, eshd::g_dev = dev0;
 }
 
+// --- the sun's glare: frames through the armed context (WARP). The occlusion shader is sun.fx's rule (30 looks round the sun in the view's own
+// picture), the "glare" a pixel that shows the value it was drawn with.
+constexpr char kSunCs[] = R"(
+cbuffer B : register(b0) { float2 sun; float2 zoom; float frame; };
+RWStructuredBuffer<float> o : register(u0);
+[numthreads(1, 1, 1)] void main() {
+  float acc = 0, r = 1;
+  for (int i = 0; i < 30; ++i) {
+    r += 1.0 / r;
+    float2 d; sincos(i * 2.39996323, d.y, d.x);
+    float2 uv = sun * zoom + (r - 1) * d * 0.1 * 0.025;
+    if (!any(step(1, abs(uv)))) acc += uv.x / zoom.x < frame;  // free sky left of the canopy's frame
+  }
+  o[0] = acc / 30;
+})";
+constexpr char kSunVs[] = "float4 main(uint v : SV_VertexID) : SV_Position { return float4(v == 2 ? 3 : -1, v == 1 ? 3 : -1, 0, 1); }";
+constexpr char kSunPs[] = "Texture2D t : register(t0); StructuredBuffer<float> o : register(t1); float4 main() : SV_Target { return o[0]; }";
+void GlareTests() {
+  using Microsoft::WRL::ComPtr;
+  std::string text;
+  for (const char* l : kSunLines) text += std::string("  ") + l + "\n";
+  Check(SunText(text) && !SunText(text + text) && !SunText(estest::Replace(text, "acc/COUNT", "acc/32")), "view fixes: glare: a sun.fx without the known lines is refused");
+  if (dcsinstall::Found()) {
+    std::string sun;
+    Check(eshd::TreeInclude::ReadAll(dcsinstall::Shaders() + L"enlight\\sun.fx", &sun) && SunText(sun), "view fixes: glare: the installed sun.fx is the known one");
+  } else {
+    QvSkip("view fixes: glare: no DCS install\n");
+  }
+  estest::Warp w;
+  if (!w.Make() || !chainfast::LoadCompiler()) return QvSkip("view fixes: glare: no WARP\n");
+  const auto code = [](const char* src, const char* to) {
+    ComPtr<ID3DBlob> b;
+    chainfast::g_compile(src, strlen(src), "x", nullptr, nullptr, "main", to, 0, 0, &b, nullptr);
+    return b;
+  };
+  const auto ccs = code(kSunCs, "cs_5_0"), cvs = code(kSunVs, "vs_5_0"), cps = code(kSunPs, "ps_5_0");
+  ComPtr<ID3D11ComputeShader> cs;
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  ComPtr<ID3D11Buffer> cb, value, other;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  ComPtr<ID3D11ShaderResourceView> srv, srv2;
+  ComPtr<ID3D11Texture2D> rt, st;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  bool ok = ccs && cvs && cps && SUCCEEDED(w.d->CreateComputeShader(ccs->GetBufferPointer(), ccs->GetBufferSize(), nullptr, &cs)) &&
+            SUCCEEDED(w.d->CreateVertexShader(cvs->GetBufferPointer(), cvs->GetBufferSize(), nullptr, &vs)) && SUCCEEDED(w.d->CreatePixelShader(cps->GetBufferPointer(), cps->GetBufferSize(), nullptr, &ps));
+  D3D11_BUFFER_DESC bd{32, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER};
+  ok = ok && SUCCEEDED(w.d->CreateBuffer(&bd, nullptr, &cb));
+  bd = {4, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4};  // DCS's: 4 bytes, 0x88, stride 4
+  ok = ok && SUCCEEDED(w.d->CreateBuffer(&bd, nullptr, &value)) && SUCCEEDED(w.d->CreateBuffer(&bd, nullptr, &other)) && SUCCEEDED(w.d->CreateUnorderedAccessView(value.Get(), nullptr, &uav)) &&
+       SUCCEEDED(w.d->CreateShaderResourceView(value.Get(), nullptr, &srv)) && SUCCEEDED(w.d->CreateShaderResourceView(other.Get(), nullptr, &srv2));
+  D3D11_TEXTURE2D_DESC td{4, 1, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET};
+  ok = ok && SUCCEEDED(w.d->CreateTexture2D(&td, nullptr, &rt)) && SUCCEEDED(w.d->CreateRenderTargetView(rt.Get(), nullptr, &rtv));
+  td.Usage = D3D11_USAGE_STAGING, td.BindFlags = 0, td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ok = ok && SUCCEEDED(w.d->CreateTexture2D(&td, nullptr, &st));
+  if (!ok) return Check(false, "view fixes: glare: the test's objects");
+  ID3D11Device* const dev0 = eshd::g_dev;
+  ID3D11DeviceContext* const ctx0 = eshd::g_ctx;
+  const bool stop0 = eshd::g_stopping.load(), fault0 = eshd::g_fault.load();
+  const uint32_t mask0 = eshd::g_mask.load();
+  eshd::g_dev = w.d, eshd::g_ctx = w.c, eshd::g_stopping = false, eshd::g_fault = false, eshd::g_mask = 0;
+  for (int k = 0; k < eshd::kDkCount; ++k) eshd::g_slot[k] = DcsQv_ContextSlot(eshd::kDkNames[k]);
+  FakePass height = Named("HeightMapPass"), gb = Named("GBufferPass"), glare = Named("SunGlarePass"), hmd = Named("CopyToHMDPass");
+  FakePass* const all[4] = {&height, &gb, &glare, &hmd};
+  for (FakePass* p : all) eshd::g_passLabel[p] = p->name, eshd::g_passSsao[p] = false;
+  struct Sun {
+    float x, y, frame;  // tangents: the sun from the middle of the gaze (which the focus is on), the canopy's frame
+  };
+  bool second = false;  // another such buffer is bound too
+  std::array<float, 4> got;
+  // One frame; what each view's glare was drawn with. only: a bit per view whose glare pass runs.
+  const auto frame = [&](Sun s, int views, unsigned only = 15) {
+    const auto pass = [&](FakePass& p, auto&& body) { eshd::OnBoundaryBody(&p, true, 0), body(), eshd::OnBoundaryBody(&p, false, 0); };
+    const auto none = [] {};
+    const float black[4] = {-1, -1, -1, -1};
+    w.c->ClearRenderTargetView(rtv.Get(), black);
+    pass(height, none);
+    for (int v = 0; v < views; ++v) {
+      pass(gb, none);
+      if (only & (1u << v)) pass(glare, [&] {
+        const View& z = v < 2 ? kPer : kFoc;
+        const float b[8] = {s.x + (v & 1) * 0.001f, s.y, z.p00, z.p11, s.frame};
+        w.c->UpdateSubresource(cb.Get(), 0, nullptr, b, 0, 0);
+        w.c->CSSetShader(cs.Get(), nullptr, 0), w.c->CSSetConstantBuffers(0, 1, cb.GetAddressOf()), w.c->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+        w.c->Dispatch(1, 1, 1);
+        ID3D11UnorderedAccessView* no = nullptr;
+        w.c->CSSetUnorderedAccessViews(0, 1, &no, nullptr);
+        ID3D11ShaderResourceView* bind[4] = {nullptr, srv.Get(), nullptr, second ? srv2.Get() : nullptr};
+        const D3D11_VIEWPORT vp{static_cast<float>(v), 0, 1, 1, 0, 1};
+        w.c->VSSetShader(vs.Get(), nullptr, 0), w.c->PSSetShader(ps.Get(), nullptr, 0), w.c->PSSetShaderResources(0, 4, bind), w.c->RSSetViewports(1, &vp);
+        w.c->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr), w.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        w.c->Draw(3, 0);
+        ID3D11ShaderResourceView* off[4] = {};
+        w.c->PSSetShaderResources(0, 4, off);
+      });
+      pass(hmd, none);
+    }
+    w.c->CopyResource(st.Get(), rt.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(w.c->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) memcpy(got.data(), m.pData, 16), w.c->Unmap(st.Get(), 0);
+    return got;
+  };
+  const auto start = [&](uint32_t keys) {
+    Reset(keys), g_glare.at[0] = g_glare.at[1] = 0, g_glare.inPass = g_glare.done = false, g_sunText = 1;
+    for (auto& c : c_glare) c = 0;
+    c_glareWait = c_glareNone = 0;
+  };
+  // the sun outside the focus (its half width is 0.384), on its border, inside, behind the canopy's frame in part
+  const Sun kSuns[4] = {{0.5f, 0, 9}, {0.384f, 0, 9}, {0.1f, 0.1f, 9}, {0.2f, 0, 0.2f}};
+  const char* const kNames[4] = {"0.5 outside the middle (focus ends at 0.384)", "on the focus's border", "in the focus", "half behind the canopy's frame"};
+  bool equal = true, untouched = true, edge = false;
+  for (int i = 0; i < 4; ++i) {
+    start(0), frame(kSuns[i], 4);
+    const auto dcs = frame(kSuns[i], 4);
+    start(kGlare), frame(kSuns[i], 4);
+    const auto now = frame(kSuns[i], 4);
+    equal = equal && now[2] == now[0] && now[3] == now[1], untouched = untouched && now[0] == dcs[0] && now[1] == dcs[1] && now[0] > 0.3f, edge = edge || (dcs[0] == 1 && dcs[2] == 0);
+    printf("  view fixes: sun %s: free sun periphery %.3f, focus %.3f -> %.3f\n", kNames[i], dcs[0], dcs[2], now[2]);
+  }
+  Check(edge, "view fixes: glare: as DCS has it the glare is full in the periphery and gone in the focus with the sun outside it");
+  Check(equal && untouched, "view fixes: glare: the focus's glare has its own eye's periphery value, the periphery's is DCS's to the bit");
+  start(kGlare), frame(kSuns[0], 4), frame(kSuns[0], 4);
+  const bool counted = c_glare[0] == 1 && c_glare[1] == 1 && c_glare[2] == 1 && c_glare[3] == 1 && c_glareWait == 0 && c_glareNone == 0;
+  frame(kSuns[0], 4, 12);
+  const bool one = got[2] == 1;
+  frame(kSuns[0], 4, 12), frame(kSuns[0], 4, 12);
+  Check(counted && one && got[2] == 0 && c_glareWait == 2, "view fixes: glare: without a periphery value the last one serves two frames, then DCS's own");
+  start(kGlare), frame(kSuns[0], 4, 12), frame(kSuns[0], 4, 12);
+  const bool never = got[2] == 0;
+  start(kGlare), frame(kSuns[2], 2), frame(kSuns[2], 2);
+  Check(never && !c_glare[0], "view fixes: glare: no value yet, or plain stereo: DCS's own");
+  second = true, start(kGlare), frame(kSuns[0], 4), frame(kSuns[0], 4);
+  const bool unsure = got[2] == 0 && c_glareNone == 4;
+  second = false, start(kGlare), g_sunText = -1, frame(kSuns[0], 4), frame(kSuns[0], 4);
+  Check(unsure && got[2] == 0 && !c_glare[0], "view fixes: glare: two such buffers at the draw, or another sun.fx: DCS's own");
+  Check(!eshd::AnyArmed() && !eshd::g_fault.load(), "view fixes: glare: nothing stays in the context's table");
+  for (FakePass* p : all) eshd::g_passLabel.erase(p), eshd::g_passSsao.erase(p);
+  for (ID3D11Buffer*& b : g_glare.kept)
+    if (b) b->Release(), b = nullptr;
+  Reset(0), g_sunText = 0;
+  if (eshd::g_tiny) eshd::g_tiny->Release(), eshd::g_tiny = nullptr;
+  eshd::g_dev = dev0, eshd::g_ctx = ctx0, eshd::g_stopping = stop0, eshd::g_fault = fault0, eshd::g_mask = mask0;
+}
+
 void Run() {
   TrackTests();
   LampTests();
   ShadeTests();
+  GlareTests();
 }
 }  // namespace vfixtest

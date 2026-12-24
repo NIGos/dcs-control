@@ -1283,6 +1283,7 @@ ID3D11PixelShader* SsaoPre(Ctx* c) {
 ID3D11PixelShader* PreBody(Ctx* c, int kind, UINT count, UINT inst) {
   if (g_cState.load(std::memory_order_relaxed) == 2) Record(c, kind, count, inst);
   if (g_heatPass && kind < kDDisp) ++g_heatDraws;
+  if (vfix::g_glare.inPass && kind < kDDisp) vfix::GlareDraw(c, g_dev);  // view_fix.h: the sun's glare
   if (kind == kDIdxInd && vbsp::g_rt.inPass) vbsp::DrawPre(c, g_dev);  // billboard VB spread (vb_spread.h)
   return g_swapPass && kind < kDDisp ? SsaoPre(c) : nullptr;
 }
@@ -1853,7 +1854,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
         g_heatEclWatched = eclSlot >= 0 && vt[eclSlot] == reinterpret_cast<void*>(&sfilt::H_ExecuteCommandList);
         g_heatEcl0 = sfilt::g_eclCount.load(std::memory_order_relaxed);
       }
-      if (census || ssao || heat) {
+      if (census || ssao || heat || vfix::g_glare.inPass) {
         const bool armed = Arm(0, census ? kDkCount : kDDisp);
         if (census && !armed) ++g_cRefusedPasses;
         g_swapPass = ssao && armed;
@@ -2269,6 +2270,11 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
       Log("early shaders: SSAO recipe not available (DCS's SSAO stays stock, not identified): %s",
           g_ssao.blobs.why.empty() ? "objects not created" : g_ssao.blobs.why.c_str());
     }
+  }
+  if (vfix::GlareAsked() && !vfix::g_sunText.load()) {
+    std::string sun;
+    vfix::g_sunText = TreeInclude::ReadAll(ShaderRoot() + L"enlight\\sun.fx", &sun) && vfix::SunText(sun) ? 1 : -1;
+    if (vfix::g_sunText.load() < 0) vfix::g_glareNo("DCS's sun.fx is not the known one");
   }
   if (vfix::ShadeOn()) {
     if (g_ssao.build.load() < 0) vfix::g_shadeNo("DCS's SSAO.fx is not the known one");

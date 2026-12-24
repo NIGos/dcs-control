@@ -73,6 +73,7 @@ const EnginePart kEngineParts[] = {
     QV_PART("early shaders", "[D3D] EarlyShaders", c.earlyShaders != 0, QV_REQ(eshd::g_mask.load() != 0), kGateApplied),
     QV_PART("lamp light", "[Views] LampLight", c.lampLight, QV_REQ(vfix::g_keys.load() & vfix::kLamps), kGateApplied),
     QV_PART("far ground shade", "[Views] FarGroundShade", c.farGroundShade, QV_REQ(vfix::g_keys.load() & vfix::kShade), kGateApplied),
+    QV_PART("sun glare", "[Views] SunGlare", c.sunGlare, QV_REQ(vfix::g_keys.load() & vfix::kGlare), kGateApplied),
     QV_PART("billboard VB spread", "[D3D] BillboardVbSpread", c.billboardVbSpread != 0, QV_REQ(vbsp::g_stride.load() != 0),
             kGateApplied),
     QV_PART("billboard VB pin", "[D3D] BillboardPinAtCreation", c.billboardPinAtCreation != 0, QV_REQ(vbpin::g_want.load()),

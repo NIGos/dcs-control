@@ -161,7 +161,7 @@ void TickEngineParts() {
                   g_cfg.billboardFastReject != 0 && !g_engineOff.load());  // audit 2026-12-14 O2
   {  // View fixes (view_fix.h): held while a benchmark runs, out with the kill switch, before the tick that puts their pass callback in
     static uint32_t vfCfg = 0;
-    if (!g_benchRunningFlag.load()) vfCfg = (g_cfg.lampLight ? vfix::kLamps : 0) | (g_cfg.farGroundShade ? vfix::kShade : 0);
+    if (!g_benchRunningFlag.load()) vfCfg = (g_cfg.lampLight ? vfix::kLamps : 0) | (g_cfg.farGroundShade ? vfix::kShade : 0) | (g_cfg.sunGlare ? vfix::kGlare : 0);
     vfix::Tick(g_engineOff.load() ? 0 : vfCfg);
   }
   if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted() || vfix::Wanted()) {

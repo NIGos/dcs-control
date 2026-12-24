@@ -19,12 +19,19 @@
 // clear as in the focus. early_shaders.h does it: DCS's shader is known by its output there, and the periphery's draws get our build of the same
 // source with that one line changed (and the exact water skip); the focus's draws keep DCS's own object.
 //
+// [Views] SunGlare. DCS's SunGlarePass measures how much of the sun is free (enlight\sun.fx csCameraOcclusion: 30 looks at the view's depth round the
+// sun, into a buffer of one float) and draws the glare with it. Looks outside the view count as covered, so with the sun outside the focus the
+// glare is there in the periphery and gone in the focus: an edge along the focus's border. With the key on the focus draws its glare with the
+// value of the same eye's periphery, which DCS draws first: the periphery's value is copied when its glare is drawn, and put into the buffer
+// before the focus's. Nothing else reads the buffer, and each view writes it anew. The periphery is untouched. A value older than two frames is
+// not used, and the installed sun.fx must have the three lines this rests on.
+//
 // Render thread but for Tick / Shutdown (worker).
 #pragma once
 
 namespace vfix {
 
-enum Key : uint32_t { kLamps = 1u, kShade = 2u };
+enum Key : uint32_t { kLamps = 1u, kShade = 2u, kGlare = 4u };
 std::atomic<uint32_t> g_keys{0};  // as applied
 
 inline void Count(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }  // one writer: the render thread
@@ -125,11 +132,83 @@ inline bool ShadeHere(bool have) {
   return v < 2;
 }
 
+// --- the sun's glare (early_shaders.h arms the pass's draws) -----------------
+constexpr const char* kSunLines[3] = {"writeCameraOcclusion[0] = acc/COUNT * SampleShadowClouds(gCameraPos).x;", "acc += 1 - (depth > 0);", "res.a *= cameraOcclusion[0];"};
+struct Glare {
+  bool inPass = false, done = false;
+  ID3D11Buffer* kept[2] = {};  // the periphery's value per eye
+  uint64_t at[2] = {};         // ... and the frame it is of
+};
+Glare g_glare;
+std::atomic<int> g_sunText{0};  // worker: 1 the installed sun.fx is the known one, -1 not, 0 not looked at
+std::atomic<uint64_t> c_glare[4]{};  // per view: values kept (periphery), values put in (focus)
+std::atomic<uint64_t> c_glareWait{0}, c_glareNone{0};
+Refusal g_glareNo;
+inline bool GlareAsked() { return (g_keys.load(std::memory_order_relaxed) & kGlare) != 0; }
+inline bool SunText(const std::string& s) {
+  for (const char* l : kSunLines) {
+    const size_t p = s.find(l);
+    if (p == std::string::npos || s.find(l, p + 1) != std::string::npos) return false;
+  }
+  return true;
+}
+// The one buffer of one float (structured) among the pixel shader's first eight. AddRef'd; null: none or two.
+ID3D11Buffer* SunValue(ID3D11DeviceContext* c) {
+  ID3D11ShaderResourceView* srv[8] = {};
+  c->PSGetShaderResources(0, 8, srv);
+  ID3D11Buffer* found = nullptr;
+  bool two = false;
+  for (ID3D11ShaderResourceView* s : srv) {
+    if (!s) continue;
+    ID3D11Resource* r = nullptr;
+    s->GetResource(&r), s->Release();
+    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    r->GetType(&dim);
+    if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+      ID3D11Buffer* b = static_cast<ID3D11Buffer*>(r);
+      D3D11_BUFFER_DESC d;
+      b->GetDesc(&d);
+      if (d.ByteWidth == 4 && d.StructureByteStride == 4 && d.Usage == D3D11_USAGE_DEFAULT && (d.BindFlags & D3D11_BIND_UNORDERED_ACCESS)) {
+        two = two || (found && found != b);
+        if (!found) found = b, b->AddRef();
+      }
+    }
+    r->Release();
+  }
+  if (two) found->Release(), found = nullptr;
+  return found;
+}
+// Before a draw of a view's SunGlarePass.
+void GlareDraw(ID3D11DeviceContext* c, ID3D11Device* dev) {
+  const int v = g_track.View();
+  if (v < 0 || g_glare.done) return;
+  ID3D11Buffer* b = SunValue(c);
+  if (!b) return;
+  g_glare.done = true;
+  const int eye = v & 1;
+  const uint64_t now = g_track.frame.serial;
+  if (v < 2) {
+    if (!g_glare.kept[eye]) {
+      const D3D11_BUFFER_DESC d{4, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4};
+      if (FAILED(dev->CreateBuffer(&d, nullptr, &g_glare.kept[eye]))) g_glare.kept[eye] = nullptr, g_glareNo("our buffer could not be made");
+    }
+    if (g_glare.kept[eye]) c->CopyResource(g_glare.kept[eye], b), g_glare.at[eye] = now, Count(c_glare[v]);
+  } else if (g_glare.kept[eye] && g_glare.at[eye] && now - g_glare.at[eye] <= 2) {
+    c->CopyResource(b, g_glare.kept[eye]), Count(c_glare[v]);
+  } else {
+    Count(c_glareWait);
+  }
+  b->Release();
+}
+
 // --- wiring ----------------------------------------------------------------
 // A top-level pass's begin and end (early_shaders.h's boundary, before its own work).
 void OnTop(void* pass, bool begin) {
   g_track.OnTop(plod::KindRaw(pass), begin);
   g_lamps.inPass = begin && (g_keys.load(std::memory_order_relaxed) & kLamps) && g_track.View() >= 0 && fixdepth::PassIs(pass, "TransparentDecalPass");
+  if (g_glare.inPass && !g_glare.done) Count(c_glareNone);  // its end: no draw with the value was seen
+  g_glare.inPass = begin && GlareAsked() && g_sunText.load(std::memory_order_relaxed) == 1 && g_track.View() >= 0 && fixdepth::PassIs(pass, "SunGlarePass");
+  g_glare.done = false;
 }
 inline bool Wanted() { return g_keys.load(std::memory_order_relaxed) != 0; }
 
@@ -149,12 +228,16 @@ void Tick(uint32_t keys) {
   }
   g_keys = on;
   if (!(keys & kLamps) && lampsIn) eiguard::ForUpload(nullptr), lampsIn = false;
-  if (on != said) Log("view fixes: lamps %s, far ground's shade %s", (on & kLamps) ? "on" : "off", (on & kShade) ? "on" : "off"), said = on;
+  if (on != said) {
+    const auto is = [&](Key k) { return (on & k) ? "on" : "off"; };
+    Log("view fixes: lamps %s, far ground's shade %s, sun glare %s", is(kLamps), is(kShade), is(kGlare)), said = on;
+  }
   if (!on) return;
   static ULONGLONG last = 0;
   const ULONGLONG now = GetTickCount64();
   if (on & kLamps) g_lampNo.Log1("the lamps");
   if (on & kShade) g_shadeNo.Log1("the far ground's shade");
+  if (on & kGlare) g_glareNo.Log1("the sun's glare");
   if (now - last < 60000) return;
   last = now;
   const auto n = [](const std::atomic<uint64_t>& c) { return static_cast<unsigned long long>(c.load(std::memory_order_relaxed)); };
@@ -162,11 +245,16 @@ void Tick(uint32_t keys) {
     Log("view fixes: lamps: blocks changed periphery L %llu R %llu (x%.3f, x%.3f), focus read and left L %llu R %llu; stock: no focus yet %llu, refused %llu", n(c_lamp[0]),
         n(c_lamp[1]), g_lampRatio[0].load(), g_lampRatio[1].load(), n(c_lamp[2]), n(c_lamp[3]), n(c_lampWait), n(g_lampNo.n));
   if (on & kShade) Log("view fixes: far ground's shade: draws changed periphery L %llu R %llu, focus left to DCS L %llu R %llu", n(c_shade[0]), n(c_shade[1]), n(c_shade[2]), n(c_shade[3]));
+  if (on & kGlare)
+    Log("view fixes: sun glare: values kept periphery L %llu R %llu, given to the focus L %llu R %llu; stock: no value yet %llu, no such draw %llu", n(c_glare[0]), n(c_glare[1]), n(c_glare[2]),
+        n(c_glare[3]), n(c_glareWait), n(c_glareNone));
 }
 // The boundary callback is out (eshd::Shutdown).
 void Shutdown() {
   g_keys = 0;
   eiguard::ForUpload(nullptr);
+  for (ID3D11Buffer*& b : g_glare.kept)
+    if (b) b->Release(), b = nullptr;
 }
 
 }  // namespace vfix
