@@ -1,6 +1,6 @@
 # DCS Control
 
-**A free, open source Windows app that gives DCS World more frames when your processor is the limit, on a monitor or in any VR headset.** For Pimax headsets, and for Quest 3 and Quest Pro through Virtual Desktop, it also runs Quad Views, frame generation and DLSS 5 together.
+**A free, open source Windows app that gives DCS World more frames when your processor is the limit, on a monitor or in any VR headset.** For Pimax headsets, and for Quest 3 and Quest Pro through Virtual Desktop, it also runs Quad Views, frame generation and DLSS 5 together plus other stuff (Better Colors, Night Sky & Banding Fixes, 3D Audio, Perceptual Depth Boost, etc.)
 
 **[Download](https://github.com/NIGos/dcs-control/releases)** · [Video tour](https://youtu.be/-GRmRwiYnNg) (10 min) · [Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf) · [User Guide](docs/USER_GUIDE.md) · [Report a problem](docs/USER_GUIDE.md#reporting-a-problem)
 
