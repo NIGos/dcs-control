@@ -297,6 +297,9 @@ thread_local bool t_inUpdate = false;  // inside one of the two updates: a dynam
 std::atomic<void (*)(ID3D11Buffer* b, bool after)> g_also{nullptr};
 // A third ([Water] SkipHiddenWater, w1_water.h): while one of its predicated blocks is open it is told of each write before it is made.
 bool g_forWater = false;  // worker: it needs the hooks
+// A fourth ([Views] LampLight, view_fix.h): what a constant buffer's update sends. It gives back the data itself or a copy of its own with a value changed.
+using UploadFn = const void* (*)(const void* data, int32_t size);
+std::atomic<UploadFn> g_upload{nullptr};
 int BlockRole(const ID3D11Buffer* b, bool constants) {
   Lock lock;
   if (b == g_cb10.buf || b == g_cb11.buf) return ptiming::kBrCamera;
@@ -359,6 +362,7 @@ void WroteCb(ID3D11Buffer* b, const void* data, int32_t size) {  // data null: n
 }
 bool __fastcall CbUpdate(void* self, const void* data, int32_t size) {
   InHook in;
+  if (const UploadFn f = g_upload.load(std::memory_order_acquire)) data = f(data, size);  // first: the guard and the listeners see what the buffer gets
   const InUpdate up;
   const Also also(At(self, kCbBuf), true, 0, data, size);
   ID3D11Buffer* b = g_live.load(std::memory_order_relaxed) ? At(self, kCbBuf) : nullptr;
@@ -486,7 +490,7 @@ bool Left(int waitMs) {  // false: a call is still inside
 }
 bool Uninstall(int waitMs) {  // false: a call is still inside
   g_hooked = false, g_live = false;
-  if (!g_also.load() && !g_forWater) SlotsOut();
+  if (!g_also.load() && !g_forWater && !g_upload.load()) SlotsOut();
   if (!Left(waitMs)) return false;
   Lock lock;
   Clear(), Keys();
@@ -578,7 +582,7 @@ std::string AlsoStart(void (*f)(ID3D11Buffer*, bool)) {
 }
 bool AlsoStop(int waitMs) {
   g_also = nullptr;
-  if (!g_in && !g_forWater) SlotsOut();
+  if (!g_in && !g_forWater && !g_upload.load()) SlotsOut();
   return Left(waitMs);
 }
 std::string ForWater(bool in) {  // worker: ptiming::g_classWant
@@ -588,7 +592,17 @@ std::string ForWater(bool in) {  // worker: ptiming::g_classWant
     return why;
   }
   g_forWater = false;
-  if (!g_in && !g_also.load()) SlotsOut();
+  if (!g_in && !g_also.load() && !g_upload.load()) SlotsOut();
+  return Left(1000) ? "" : "a call is still inside";
+}
+std::string ForUpload(UploadFn f) {  // worker: vfix::Tick; null: out
+  if (f) {
+    const std::string why = SlotsPut();
+    if (why.empty()) g_upload = f;
+    return why;
+  }
+  if (!g_upload.exchange(nullptr)) return "";
+  if (!g_in && !g_also.load() && !g_forWater) SlotsOut();
   return Left(1000) ? "" : "a call is still inside";
 }
 const bool g_forWaterNamed = (ptiming::g_classWant = &ForWater, ptiming::g_classStands = &InSlots, true);

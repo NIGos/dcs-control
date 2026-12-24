@@ -159,7 +159,12 @@ void TickEngineParts() {
                   g_engineOff.load() ? 0 : static_cast<int>(g_cfg.billboardVbSpreadTiming), g_cfg.billboardVbSpreadLogSec,
                   g_cfg.billboardVbSpreadBlock, g_engineOff.load() ? 0 : pkCfg, g_cfg.billboardVbSpreadTimePasses,
                   g_cfg.billboardFastReject != 0 && !g_engineOff.load());  // audit 2026-12-14 O2
-  if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted()) {
+  {  // View fixes (view_fix.h): held while a benchmark runs, out with the kill switch, before the tick that puts their pass callback in
+    static uint32_t vfCfg = 0;
+    if (!g_benchRunningFlag.load()) vfCfg = g_cfg.lampLight ? vfix::kLamps : 0;
+    vfix::Tick(g_engineOff.load() ? 0 : vfCfg);
+  }
+  if (g_cfg.earlyShaders || g_cfg.suiteEarlyShaderCensus || eshd::g_installed.load() || vbsp::Wanted() || vfix::Wanted()) {
     static uint32_t esCfg = 0;
     if (!g_benchRunningFlag.load()) esCfg = g_cfg.earlyShaders;
     const uint32_t esMask = EarlyShadersMask(g_engineOff.load() || g_cfg.smallExactOff, esCfg);
@@ -332,6 +337,7 @@ void OnPayloadThreadFault(const void* body) {
   directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
+  vfix::g_keys = 0;  // view fixes
   vbsp::g_disabled = true;  // billboard VB spread: DCS's own VB binding from the next draw on
   bbpk::LatchOff(bbpk::kOffFault);  // billboard packing: DCS's own tree draws from the next draw on
   cubeov::g_mode = 0;  // a run under way ends itself

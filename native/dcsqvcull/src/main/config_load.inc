@@ -306,6 +306,7 @@ void LoadConfig(bool initial) {
   c.billboardPackShippedOnly = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPackShippedOnly", 0, ini.c_str()));  // dev
   c.billboardSmallMeshes = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardSmallMeshes", 0, ini.c_str()));
   c.threeViews = GetPrivateProfileIntW(L"Views", L"ThreeViews", 0, ini.c_str()) != 0;  // 0.7 three_views.h
+  c.lampLight = GetPrivateProfileIntW(L"Views", L"LampLight", 0, ini.c_str()) != 0;  // view_fix.h, live
   c.threeViewsStripNdc = std::clamp(ReadDouble(L"Views", L"ThreeViewsStripNdc", 0.55, ini), 0.2, 0.9);
   c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 31;
   {

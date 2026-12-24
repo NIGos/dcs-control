@@ -653,6 +653,7 @@ struct NgBuildPin {
 #include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
 #include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
+#include "view_fix_test.h"  // what the periphery draws differently from the focus (WARP, CPU)
 #include "vb_spread_test.h"  // billboard VB spread (identification, copy layout, the WARP draw path through the arm)
 #include "vb_pin_test.h"     // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
 #include "vb_pin_hw_test.h"  // ... the k1ppin criterion on the GPU (QV_VBPIN_HW=1)
@@ -900,6 +901,11 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_EARLY_ONLY")) {  // 0.7: only the early-shader tests (QV_EARLY_OUT=<folder>: the SSAO blobs too)
     estest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_VFIX_ONLY")) {  // only the view fixes' tests
+    vfixtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -3109,6 +3115,10 @@ int main(int argc, char** argv) {
     subvar::NoWrap noWrap;
     eotest::Run();
   }  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
+  if (QvGroup("vfixtest")) {
+    subvar::NoWrap noWrap;  // submit variant: direct, as estest
+    vfixtest::Run();
+  }
   if (QvGroup("shcattest")) shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
   if (QvGroup("rtmtest")) rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
   if (QvGroup("tcentest")) tcentest::Run();  // [TerrainCensus]: the terrain binder census

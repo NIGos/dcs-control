@@ -76,6 +76,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
 #include "rt_measure.h"  // rt-audit 2026-12-05 measurement round ([RtMeasure] keys; measure only, developer ini, default 0)
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
+#include "view_fix.h"  // what the periphery draws differently from the focus: the view tracker, the lamps ([Views] LampLight, default 0)
 #include "early_shaders.h"  // 0.7: shaders DCS creates before load: identity by output, SSAO water skip, census ([D3D] EarlyShaders / [Suite] EarlyShaderCensus, default 0)
 #include "vb_pin.h"  // billboard VB pinned at creation ([D3D] BillboardPinAtCreation; default 0: nothing installed; 1 pin, 2 observe)
 #include "clip_watch_hook.h"  // its CreateTexture2D hook and its place in the write watch

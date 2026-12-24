@@ -1770,6 +1770,7 @@ inline uint64_t VbFrame(void* pass) {
 }
 
 void OnBoundaryBody(void* pass, bool begin, int depth) {
+  if (depth == 0 && vfix::Wanted()) vfix::OnTop(pass, begin);  // view_fix.h: which view, its lamps
   {
     if (begin) {
       if (depth != 0) return;
@@ -2182,7 +2183,7 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   const bool wantCensus = censusKey != 0 && censusKey != g_cKey.load();
   if (!(mask & 2u)) sfilt::GuardDrop(sfilt::kGuardHeat);
   if (!g_identWanted.load() && !wantCensus && !(mask & 2u) && !g_installed.load() && g_cState.load() == 0 &&
-      !vbsp::Wanted())
+      !vbsp::Wanted() && !vfix::Wanted())
     return;
   if (!Install()) return;
   // The hot-air watch counts command lists through split_filter.h's ExecuteCommandList hook: its context table guard
