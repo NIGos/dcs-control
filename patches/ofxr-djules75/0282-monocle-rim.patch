@@ -728,7 +728,7 @@ index 8f18366..a15c216 100644
              (static_cast<std::uint64_t>(settings.shader_bits) << 32U),
          handle_value(state.handle),
 diff --git a/tests/cockpit_mask_tests.cpp b/tests/cockpit_mask_tests.cpp
-index 6c22f7c..152d720 100644
+index 6c22f7c..647c0a2 100644
 --- a/tests/cockpit_mask_tests.cpp
 +++ b/tests/cockpit_mask_tests.cpp
 @@ -2734,30 +2734,38 @@ void test_live_ini_section() {
@@ -782,7 +782,7 @@ index 6c22f7c..152d720 100644
  
  }  // namespace
  
-@@ -3070,6 +3079,15 @@ int main() {
+@@ -3070,11 +3079,20 @@ int main() {
                  return run_hud_helmet_bench();
              }
          }
@@ -791,27 +791,24 @@ index 6c22f7c..152d720 100644
 +            if (one[0] == '1') {
 +                return run_head_mesh_nvidia();
 +            }
-+            Gpu alone;
-+            test_head_mesh(alone);
++            test_head_mesh();
 +            return 0;
 +        }
          test_ini();
          test_live_ini_section(); // DCS Control (0066)
          test_parallax_and_focus_math(); // DCS Control (0034)
-@@ -3102,6 +3120,7 @@ int main() {
-         test_wrapped_rects(gpu); // DCS Control (0040)
-         test_inactive_header_keeps_sets(gpu); // DCS Control (0043), (0044)
-         test_hud_symbology(gpu); // DCS Control (0049)
-+        test_head_mesh(gpu); // DCS Control (0282)
-         std::cout << "cockpit mask consumer tests passed\n";
-         return 0;
-     } catch (const std::exception& error) {
+         test_rects_and_motion_backoff(); // DCS Control (0040)
+         test_foveated_cursor_positions(); // foveated layers, round 4
++        test_head_mesh(); // DCS Control (0282): before the device the others share
+         Gpu gpu;
+         test_missing_block_retries_once_a_second(gpu);
+         test_open_failure_backs_off(gpu); // DCS Control (0097)
 diff --git a/tests/head_mesh_tests.inc b/tests/head_mesh_tests.inc
 new file mode 100644
-index 0000000..add6e17
+index 0000000..8dc538c
 --- /dev/null
 +++ b/tests/head_mesh_tests.inc
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,393 @@
 +// DCS Control (0282): [ofxr] cockpit_head_mesh. A head that turns past a still
 +// cockpit and world with geometry fixed to it in front of the right and left
 +// eye: a dark ring like the AH-64D's monocle rim, 65 mm away, drawn in the
@@ -970,6 +967,8 @@ index 0000000..add6e17
 +    return frame;
 +}
 +
++int head_runs_done = 0;
++
 +HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
 +    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
 +    const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -1045,6 +1044,7 @@ index 0000000..add6e17
 +    run.head_pixels = counters->head_pixels.load();
 +    run.beyond_pixels = counters->head_beyond_pixels.load();
 +    run.views = counters->head_views.load();
++    ++head_runs_done;
 +    return run;
 +}
 +
@@ -1166,8 +1166,24 @@ index 0000000..add6e17
 +        "head mesh: the key is not live");
 +}
 +
-+void test_head_mesh(Gpu& gpu) {
-+    test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::fidelity_fx, "FidelityFX");
++// On a WARP device of its own. FidelityFX's first pair loses that device
++// (0x887A0005) in about one process of six, as it does without 0282 (6 of 40
++// runs of the unchanged 0281): then a new device. Only for a loss in the first
++// run, which has the key off; a later one fails.
++void test_head_mesh() {
++    for (int attempt = 0;; ++attempt) {
++        Gpu gpu;
++        head_runs_done = 0;
++        try {
++            test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::fidelity_fx, "FidelityFX");
++            return;
++        } catch (const std::exception&) {
++            if (gpu.device->GetDeviceRemovedReason() == S_OK || head_runs_done != 0 || attempt == 9) {
++                throw;
++            }
++        }
++        std::cout << "head mesh: the software device was lost before the first result: again\n";
++    }
 +}
 +
 +// XRFG_TEST_HEAD_MESH_NVIDIA=1: the same on the NVIDIA card and its flow, alone.
