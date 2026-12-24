@@ -19,7 +19,7 @@ to measure the app choices. Modes 4 and 5 are diagnostics.
 
 **0.7.8 and 0.7.8 preview.2: off without `HUD_MFD_after_DLSS`** (GitHub #64, 2026-12-21). DCS then runs an
 OverlayHDRPassDLSS before each view's OverlayHDRPass. 915ed93a kept its mark, and the tone map refused every view
-(`views present 0`, `pre-DLSS HUD` = every window in DcsQvCull.log). Fixed on `fix/64-helmet-3x`, not flown: [Q84](MEASUREMENTS.md#q84).
+(`views present 0`, `pre-DLSS HUD` = every window in DcsQvCull.log). Fixed in 0.8.0 and flown: [Q84](MEASUREMENTS.md#q84).
 
 The AH-64D pilot reported no doubling with 2 or 3 on 18 December and saw no
 difference between 2, 3 and 5. On the 04:24 rig run the right focus window

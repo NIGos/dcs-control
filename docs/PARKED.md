@@ -1,17 +1,36 @@
 # Parked work
 
-Work that exists only outside the integration branch: local branches with commits that `integ/0.8` does not hold,
-the tooling that lives on them, and features that were planned but never built. State: `integ/0.8` 0a9bf2da,
-2026-12-23; the unmerged table was regenerated from git against it that day. The merged table below is the record of
+Work that exists only outside the integration branch: local branches with commits that `feat/view-angles` does not hold,
+the tooling that lives on them, and features that were planned but never built. State: `feat/view-angles` e64b0773,
+2026-12-24; the unmerged table was regenerated from git against it that day. The merged table below is the record of
 the archived `r12/integ`.
 
-How it was checked: `git rev-list integ/0.8..<branch>` plus `git cherry integ/0.8 <branch>` (a
-patch-equivalent or rebased copy counts as merged), then a search of the tree and log for each lever's keys. `main`,
-`v0.7.8-preview` and `v0.7.8-preview.2` are ancestors of `integ/0.8`: nothing shipped in 0.7.8 is missing from it.
+How it was checked: `git rev-list feat/view-angles..<branch>` plus `git cherry feat/view-angles <branch>` (a
+patch-equivalent or rebased copy counts as merged), then a search of the tree and log for each lever's keys. `main`
+and the tags up to `v0.8.1-preview` (f99a905f) are ancestors of `feat/view-angles`: nothing shipped is missing from it.
 
 The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md) (what is still owed: its
 [Retest queue](MEASUREMENTS.md#retest-queue)); the keys in [LEVERS.md](LEVERS.md). Paths under `artifacts/` are in the
 developer's local evidence folder, which git ignores.
+
+## Merged into feat/view-angles
+
+`feat/view-angles` starts at `integ/next`, which starts at 0.8.1 (f99a905f). Merged since 0.8.1:
+
+| Branch | Head | Merged as |
+|---|---|---|
+| `integ/next` with `fix/third-class-end2` | 9715d43a | the engine, frame generation and Quad Views work after 0.8.1; an empty item is left out only when one behind it sets its vertex buffer slots |
+| `feat/quadviews-one-sharpened` | 67f75949 | Quad Views 0046, one sharpened picture for both eyes ([K4](MEASUREMENTS.md#r1222-k4)) |
+| `fix/layers-next` | 78be5afa | OFXR 0279 to 0281: a late composed image, a refused swapchain and a second generated slot are tried again |
+| `research/r1222-H`, `research/r1222-a`, `research/r1223-trees` | 5c7b4468, 4c1601ee, 0dba724d | levers and counters, all off by default: `EmptyItemSkipCascade` [GO](MEASUREMENTS.md#r1223-cascade-empties), `EmptyItemSkipLean` [NO-GO](MEASUREMENTS.md#r1223-lean), `EmptyItemSkipVert` [NO-GO](MEASUREMENTS.md#r1223-vert), `BillboardSmallMeshes` [NO-GO](MEASUREMENTS.md#r1223-treemaps), A1's counter |
+| `feat/flow-fence-default`, `feat/treecull-default`, `rc/080-cand` | e0f7edab, efdfd6b9, 04f56fdf | the defaults of 0.8.0; the cull's own gate on slower cards (4a5af025) came after 0.8.1 |
+| `feat/star-size`, `feat/view-fixes` | 4cc6bed1, abab9b59 | Even lights ([lamps and glare](MEASUREMENTS.md#even-lights), [stars](MEASUREMENTS.md#stars-by-angle)); light glare and night blur in large views |
+| `fix/monocle-rim` | f8f93004 | OFXR 0282 the AH-64D's monocle rim, 0283 options kept after a change in flight ([GO](MEASUREMENTS.md#q-new-fix-monocle-rim)) |
+| `review/pr84` | 4dd39106 | Move focus with head angle (pull request 84) |
+| `fix/pimax-fine-focus`, `fix/pimax-quick-focus` | 6e23e9fa, d4b64bc6 | Pimax Play's focus at its real size (GitHub #85) |
+| `feat/dlss-off-note` | 7fd4626f | the DLSS tab says when DLSS is off in DCS (GitHub #87) |
+| `fix/stall-note` | 2eec438c | OFXR 0284, the stall note (GitHub #86) |
+| `docs/github-refresh` | 820c5223 | README and guide for pilots, BUILDING.md |
 
 ## Merged into integ/0.8
 
@@ -69,18 +88,16 @@ there.
 
 ## Branches with unmerged work
 
-"Unique" counts the commits `git cherry` reports as not in `integ/0.8`.
+"Unique" counts the commits `git cherry` reports as not in `feat/view-angles`.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
-| `research/night-1223` | c8c97595 | 13 | The rig line of the 12-23 night: the 12-22 branches merged and flown as a package of their own (6d4494b5 flies `fgfence2`). Off by default | by lead: [round](MEASUREMENTS.md#research-round-2026-12-22) | [fgfence2](MEASUREMENTS.md#q-new-r1223-fgfence2) | Keep until `fgfence2` has flown; merge a lead only with its GO |
-| `research/r1222-a` | 4c1601ee | 1 | TerrainHold counter: one walk over the four views. Off by default | [OPEN](MEASUREMENTS.md#r1222-a1) | [rtcorea](MEASUREMENTS.md#q-new-r1223-rtcorea) | Merge a lead only with its GO |
+| `research/night-1223` | c8c97595 | 6 | The rig line of the 12-23 night: the 12-22 branches merged and flown as a package of their own (6d4494b5 flies `fgfence2`). Off by default | by lead: [round](MEASUREMENTS.md#research-round-2026-12-22) | [fgfence2](MEASUREMENTS.md#q-new-r1223-fgfence2) | Keep until `fgfence2` has flown; merge a lead only with its GO |
 | `research/r1222-B` | 5811ecc7 | 1 | Worker placement: a thread's ideal processor put back between modes. Off by default | [NO-GO](MEASUREMENTS.md#r1222-b1) 12-23 | Nothing | Archive tag, then delete |
 | `research/r1222-C` | 41f05a37 | 2 | Merged shadow cascades: card bench and flight counters. Off by default | C2 [NO-GO](MEASUREMENTS.md#r1222-c2), C1 [OPEN](MEASUREMENTS.md#r1222-c1) | [Q85](MEASUREMENTS.md#q85) | Keep for C1 |
 | `research/r1222-D` | 0e3c5f6e | 1 | Simplified index lists for models: counter and shadow lever. Off by default | [NO-GO](MEASUREMENTS.md#r1222-d1) 12-23, all cases | Nothing | Archive tag, then delete |
 | `research/r1222-E` | f7b42256 | 2 | Video memory census on 2.9.34; which top mips the picture needs. Off by default | E4 dropped, E1 / E2 / E7 [OPEN](MEASUREMENTS.md#r1222-e1) | [memcount](MEASUREMENTS.md#q-new-r1223-memcount) | Merge a lead only with its GO |
 | `research/r1222-F` | b4eca572 | 4 | Far world once for both eyes: counter, capture, offline prototype. Off by default | [NO-GO](MEASUREMENTS.md#r1222-f1) 12-23, F1b too | Nothing | Archive tag, then delete, once `research/r1223-F1` is settled |
-| `research/r1222-H` | 5c7b4468 | 7 | Third class of terrain items, cascade empties, cheaper look (`EmptyItemSkipVert`, `EmptyItemSkipCascade`, `EmptyItemSkipLean`), with their tests. Off by default. Its fix for a dropped list is in 0.8 | [OPEN](MEASUREMENTS.md#r1223-cascade-empties), all three | [cascskip](MEASUREMENTS.md#q-new-r1223-cascskip), [vertskip](MEASUREMENTS.md#q-new-r1223-vertskip), [leanskip](MEASUREMENTS.md#q-new-r1223-leanskip) | Merge a lead only with its GO; largest expected gain |
 | `codex/building-packets` | 8092cb41 | 1 | Codex's experiment in its own worktree (outside this repository folder), branched from 93e9b705 | In work | Its owner decides | **Not to touch** (see "In work elsewhere") |
 | `research/fable-2026-12-13` | c98d5dec | 1 | Another agent's research of 2026-12-12 / 13 (shadow order / retry, building, terrain and tree probes, water / SSAO, passive budgets; docs/DCS_*_2026-12-1*.md, scripts, patches against 686262a7) and the 2026-12-11 code review | No GO in any item | Nothing to merge | Keep as research; read there |
 | `dev/empty-skip-measure` | e734932d | 193 | Research line: measures what leaving out the proven empty terrain items saves (`[RtMeasure]`); on top of `integ/research-2026-12-20` | Measure only | Its record is kept | Keep as the record of the renderer / census work; tag before any deletion |
@@ -90,13 +107,16 @@ there.
 | `research/dlss-cost` | 2b3424af | 2 | Research 12-21: why DLSS went from 0.8 to 2.3-2.7 ms per focus view (DLSS 5 on, its own cost, not a regression); the Cheeky interop study found no exact win of 0.2 ms or more | Closed 12-21: explained | Nothing | Keep as the record; tag before any deletion |
 | `dev/focus-corners` | 448ce400 | 1 | `[D3D] FocusCorners`: DCS does not shade the corners that Quad Views cuts from a round focus view | Built, WARP/CPU tests pass, unflown. About 0.1-0.25 ms GPU estimated with a round focus shape, nothing with the rounded rectangle; near-exact (SSAO, reflections, bloom and DLSS reach past the margin); steps aside under Far depth, frame generation's cockpit exports, the colour mode's focus meter and DLSS 5 | One flight with a round focus shape, a GPU limit and those features off | keep parked |
 | `dev/ofxr-stutters` | 04e184ab | 1 | The app writes `cold_busy_wait_us=10000` with frame generation | Superseded by `feat/levers-080`, which writes it together with `prime_busy_wait_us` ([GO](MEASUREMENTS.md#ofxr-0256-cold-wait)) | nothing | archive |
-| `feat/flow-fence-default` | e0f7edab | 1 | The app writes `flow_fence_per_eye=1` with foveated frame generation | [OPEN](MEASUREMENTS.md#r1222-j1) | [fgfence2](MEASUREMENTS.md#q-new-r1223-fgfence2) | Merged into `rc/080-cand`; a NO-GO takes it out again |
-| `feat/treecull-default` | efdfd6b9 | 1 | Hidden distant trees left out by default | [GO](MEASUREMENTS.md#r1223-treecull-default) | [soak080](MEASUREMENTS.md#q-new-r1223-soak080) | Merged into `rc/080-cand` |
-| `rc/080-cand` | a11232bd | 2 | The 0.8 candidate: `integ/0.8` with the two branches above | none | [soak080](MEASUREMENTS.md#q-new-r1223-soak080) | Merge into `integ/0.8` with the soak |
-| `research/r1223-F1` | d811ab58 | 32 | Far share and cascade merge counters take the depth from the view's terrain draws. Diagnostics, off by default | F1 [NO-GO](MEASUREMENTS.md#r1222-f1), F1b [NO-GO](MEASUREMENTS.md#r1223-f1b) | Nothing | Its counters are in `research/r1223-n`; archive with it |
-| `research/r1223-m` | 6594ab1a | 16 | `HookLean` and `ComputeCullFocus`. Off by default | OPEN: [hooks](MEASUREMENTS.md#r1222-h1), [focus](MEASUREMENTS.md#r1222-i5) | [hooks](MEASUREMENTS.md#q-new-r1223-hooks), [focus](MEASUREMENTS.md#q-new-r1223-focus) | Merge a lead only with its GO |
-| `research/r1223-n` | 3e653ab5 | 32 | Memory: tile and picture counters, OFXR 0277 / 0278, Quad Views 0046. Holds `research/night-1223`, `r1222-H`, `r1223-F1` and `r1223-m`; the package of eleven of the twelve [prepared flights](MEASUREMENTS.md#q-new-r1223-fgfence2). Off by default | K4 [GO](MEASUREMENTS.md#r1222-k4) on the bench, the rest OPEN | [memcount](MEASUREMENTS.md#q-new-r1223-memcount), [j7k4](MEASUREMENTS.md#q-new-r1223-j7k4), [j3](MEASUREMENTS.md#q-new-r1223-j3) | Merge a lead only with its GO; K4 can go in by itself |
-| `research/r1223-trees` | 0dba724d | 1 | `BillboardSmallMeshes`: packing and cull for the trees of Caucasus and Persian Gulf. Off by default | [OPEN](MEASUREMENTS.md#r1223-treemaps); Nevada [NO-GO](MEASUREMENTS.md#r1223-nevada) | [treemaps](MEASUREMENTS.md#q-new-r1223-treemaps) | Merge only with a GO |
+| `research/r1223-F1` | d811ab58 | 14 | Far share and cascade merge counters take the depth from the view's terrain draws. Diagnostics, off by default | F1 [NO-GO](MEASUREMENTS.md#r1222-f1), F1b [NO-GO](MEASUREMENTS.md#r1223-f1b) | Nothing | Its counters are in `research/r1223-n`; archive with it |
+| `research/r1223-m` | 6594ab1a | 7 | `HookLean` and `ComputeCullFocus`. Off by default | OPEN: [hooks](MEASUREMENTS.md#r1222-h1), [focus](MEASUREMENTS.md#r1222-i5) | [hooks](MEASUREMENTS.md#q-new-r1223-hooks), [focus](MEASUREMENTS.md#q-new-r1223-focus) | Merge a lead only with its GO |
+| `research/r1223-n` | 3e653ab5 | 14 | Memory: tile and picture counters, OFXR 0277 / 0278, Quad Views 0046. Holds `research/night-1223`, `r1222-H`, `r1223-F1` and `r1223-m`; the package of eleven of the twelve [prepared flights](MEASUREMENTS.md#q-new-r1223-fgfence2). Off by default | K4 [GO](MEASUREMENTS.md#r1222-k4) on the bench, the rest OPEN | [memcount](MEASUREMENTS.md#q-new-r1223-memcount), [j7k4](MEASUREMENTS.md#q-new-r1223-j7k4), [j3](MEASUREMENTS.md#q-new-r1223-j3) | Merge a lead only with its GO; K4 can go in by itself |
+| `feat/manual-in-app` | 9248824b | 1 | The user manual opens inside the app, at the section of the page it is asked from | Built, not merged | nothing | Merge with the 0.8.1 round's review (`fix/rev-app-ui`) |
+| `feat/sharp-mirror` | 0ea07ca4 | 5 | Sharp window for recordings, under Flight helpers (Quad Views 0050, `dcsvr_sharp_window`) | Built, not merged | the pilot's look at a recording | Merge after it |
+| `fix/empty-items-turn` | 88de9c4c | 4 | `EmptyItemSkipFlight` rests in a lasting turn; takes the arc (e408b92a) out | The arc is NO-GO; the rest is not flown | [turn rest](MEASUREMENTS.md#q-new-turn-rest) | Merge with its GO; before a release without it, take e408b92a out |
+| `fix/periphery-stability-fade` | 3ad89449 | 3 | Periphery stability: the far fade can be held at a lower frame rate (Quad Views 0049, `dcsvr_temporal_fade_hz`) | Built, not merged | the pilot's look | Merge after it |
+| `fix/rev-app-ui` | 950e3228 | 1 | Review of the app's interface before the release; holds `feat/manual-in-app` | In work | nothing | Merge with the review |
+| `integ/0.8` | 67b47c14 | 1 | One README sentence (the engine module changes DCS's functions in memory), now in the [user guide](USER_GUIDE.md) | Superseded | nothing | archive |
+| `trial/look-1224` | e610a8f2 | 8 | `feat/sharp-mirror` and `fix/periphery-stability-fade` merged for a trial | Trial only | as those two | archive when they are merged |
 
 ## Archive tags (closed work)
 
