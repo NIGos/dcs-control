@@ -58,6 +58,8 @@ struct HeadFocus {
             z += 2.f * (q.x * q.x + q.y * q.y) - 1.f;
         }
         const Angles current{std::atan2(x, -z), std::atan2(y, std::hypot(x, z))};
+        // A pose that is not finite: the focus stays, and a centering waits for the next pose.
+        if (!std::isfinite(current.yaw) || !std::isfinite(current.pitch)) return shift;
         // DCS centers yaw only. A headset space change keeps the DCS offset.
         if (headRecenter.exchange(false, std::memory_order_relaxed)) yawReference = current.yaw;
         space = base;
