@@ -22,7 +22,8 @@ $list = Join-Path $Root 'scripts/written-keys.txt'
 if (-not (Test-Path -LiteralPath $list)) { Write-Host "PROBLEM: $list is missing"; exit 1 }
 $extensions = @('.h', '.hpp', '.inc', '.cpp', '.c')
 # $checkout: the external checkout the component is built from. Without it the component is skipped, whatever else is
-# here (its patches and own sources alone are not what it reads).
+# here (its patches and own sources alone are not what it reads). For Quad Views the layer's source itself: a folder with
+# only its DLL and shaders (copied for the app's tests) made its eleven upstream keys look unread (2026-12-24).
 function Sources([string[]]$folders, [string[]]$patchFolders, [string]$checkout) {
   if ($checkout -and -not (Test-Path -LiteralPath (Join-Path $Root $checkout))) { return $null }
   $text = [Text.StringBuilder]::new(); $found = $false
@@ -51,8 +52,8 @@ $readers = [ordered]@{
   DcsQvCull  = @{ Text = Sources @('native/dcsqvcull/src', 'native/binaural/include') @(); Pair = $true }
   PupilShift = @{ Text = Sources @('native/pupil_shift', 'native/binaural/include') @(); Pair = $false }
   Ofxr       = @{ Text = Sources @('external/ofxr-djules75/src', 'external/ofxr-djules75/include') @() 'external/ofxr-djules75'; Pair = $true }
-  QuadViews  = @{ Text = Sources @('external/quadviews/openxr-api-layer', 'native/quadviews') @('patches/quadviews') 'external/quadviews'; Pair = $false }
-  Cheeky     = @{ Text = Sources @('external/cheeky/src', 'patches/cheeky') @() 'external/cheeky'; Pair = $false }
+  QuadViews  = @{ Text = Sources @('external/quadviews/openxr-api-layer', 'native/quadviews') @('patches/quadviews') 'external/quadviews/openxr-api-layer/layer.cpp'; Pair = $false }
+  Cheeky     = @{ Text = Sources @('external/cheeky/src', 'patches/cheeky') @() 'external/cheeky/src'; Pair = $false }
 }
 # The OFXR checkout counts only when it carries the current patch set (the marker build-ofxr-djules75.ps1 writes after
 # its patches, scripts/build-stamp.ps1): a fresh, partly patched or mid-rebuild checkout would make every other
