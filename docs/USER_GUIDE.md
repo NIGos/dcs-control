@@ -17,7 +17,7 @@
   - [Home](#home)
   - Performance: [Engine Optimizations](#engine-optimizations), [CPU Boost](#cpu-boost), [Flight helpers](#flight-helpers)
   - Picture: [Quad Views](#quad-views), [Frame generation](#frame-generation), [DLSS](#dlss), [DLSS 5](#dlss-5), [Foveated Super Resolution](#foveated-super-resolution)
-  - Color and vision: [Color](#color), [Lights fix](#lights-fix), [Night vision and glare](#night-vision-and-glare), [G vision](#g-vision), [Eye-focus blur](#eye-focus-blur)
+  - Color and vision: [Color](#color), [Light fixes](#light-fixes), [Night vision and glare](#night-vision-and-glare), [G vision](#g-vision), [Eye-focus blur](#eye-focus-blur)
   - Depth: [Far depth](#far-depth), [Depth boost](#depth-boost), [Eye distance](#eye-distance), [Pupil shift](#pupil-shift)
   - Sound: [3D headphone audio](#3d-headphone-audio)
   - Keys and panel: [In-flight keys](#in-flight-keys), [Headset panel](#headset-panel)
@@ -455,11 +455,15 @@ Color correction in the headset. Off by default, about 0.05–0.1 ms per frame.
 
 Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. The effects under Color and vision, and Far depth, don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
 
-### Lights fix
+### Light fixes
 
-With Quad Views, DCS draws city lights too bright and stars too big outside the focus area, and cuts the sun's glare off at its edge. You notice it most at night, when you look around. **Fix lights, stars and sun** corrects all three. It is on by default and works with the bundled Quad Views and with Pimax's own, also without Engine Optimizations.
+With Quad Views, DCS draws some lights wrong outside the focus area. You notice it most at night, when you look around. Three fixes, all on by default, each with its own switch:
 
-**City lights**, **Stars** and **Sun glare** can be switched one by one, also while you fly.
+- **Fix city lights**: they look too bright outside the focus area.
+- **Fix stars**: they look too big outside the focus area.
+- **Fix sun glare**: it is cut off at the edge of the focus area.
+
+They work with the bundled Quad Views and with Pimax's own, also without Engine Optimizations, and can be switched while you fly.
 
 ### Night vision and glare
 
@@ -659,7 +663,7 @@ Engine Optimizations and the other features for every pilot work with any headse
 
 Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
 
-With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for the lights fix (on by default with Quad Views), Move focus with head angle, frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. While DCS runs, that module changes some of DCS's functions in memory; none of DCS's own files are changed. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for the light fixes (on by default with Quad Views), Move focus with head angle, frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. While DCS runs, that module changes some of DCS's functions in memory; none of DCS's own files are changed. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
 
 ### Can I use Process Lasso with CPU Boost?
 

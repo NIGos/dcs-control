@@ -362,17 +362,16 @@ public sealed record VrProfile
     /// <summary>Quad Views, whichever provider: DCS draws city lights, stars and the sun's glare larger or brighter in the
     /// periphery than in the focus area; the engine module makes them the same ([Views] LampLight and SunGlare, [Color]
     /// StarSize). It knows the four views DCS draws, not the provider. On by default, so a profile saved without these keys
-    /// has them on. The three below are its parts.</summary>
-    [WrittenWhenChanged] public bool EvenLights { get; init; } = true;
-    /// <summary>[Views] LampLight: the periphery's city lights get the focus area's brightness.</summary>
+    /// has them on. Three fixes, each with its own switch.</summary>
+    /// <remarks>[Views] LampLight: the periphery's city lights get the focus area's brightness.</remarks>
     [WrittenWhenChanged] public bool EvenLightsCity { get; init; } = true;
     /// <summary>[Color] StarSize: a star is as large and as bright in both areas.</summary>
     [WrittenWhenChanged] public bool EvenLightsStars { get; init; } = true;
     /// <summary>[Views] SunGlare: the focus area's sun glare follows the periphery's, with no step at its edge.</summary>
     [WrittenWhenChanged] public bool EvenLightsSun { get; init; } = true;
-    /// <summary>Even lights runs: a VR flight with Quad Views and one of its parts on. The engine module carries it, in its
+    /// <summary>Even lights runs: a VR flight with Quad Views and one of the three on. The engine module carries it, in its
     /// Perception-only mode when Engine Optimizations are off (<see cref="UsesEngineModule"/>).</summary>
-    [JsonIgnore] public bool UsesEvenLights => EvenLights && !Desktop && QuadViews != QuadProvider.None && (EvenLightsCity || EvenLightsStars || EvenLightsSun);
+    [JsonIgnore] public bool UsesEvenLights => !Desktop && QuadViews != QuadProvider.None && (EvenLightsCity || EvenLightsStars || EvenLightsSun);
     /// <summary>Eye-tracked bundled Quad Views: small focus moves outside saccades (the deadzone's steps, drift, slow
     /// pursuit) approach the gaze with this time constant instead of in one frame (dcsvr_gaze_glide_ms, Quad Views 0035;
     /// 0 = off). Saccades and moves over 2 degrees still jump (native/quadviews/dcsvr_gaze.h, GlideMaxDeg). Rig
@@ -1468,7 +1467,7 @@ public static class JsonData
     /// earlier as a bool), "frameGenOcclusionFillOverHud" (its second bool in the first dev builds) and "unloadMenuHangar"
     /// (Unload menu hangar, in development builds before 0.7.8).
     /// Dropped when a profile loads, in any casing.</summary>
-    private static readonly HashSet<string> ObsoleteProfileKeys = new(["externalLimiter", "externalLimiterFps", "runtimeReprojection",
+    private static readonly HashSet<string> ObsoleteProfileKeys = new(["evenLights", "externalLimiter", "externalLimiterFps", "runtimeReprojection",
         "experimentalAcknowledged", "sboysDriverDirectory", "depthBoostTransition", "depthBoostTransitionKey", "tracking",
         "usesThreeViews", "usesQuadSaccadeTail", "usesQuadLostGazeEase", "usesWaterSkip", "usesIdleEffectSkip", "engineModuleRequired",
         "usesLayerOwnGaze", "usesLayerGaze", "quadSaccadeHoldMs", "quadSaccadeMaxExtend", "frameGenFocusLayer",

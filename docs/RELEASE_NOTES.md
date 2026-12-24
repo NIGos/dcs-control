@@ -4,8 +4,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 
 ## New
 
-- **Lights fix:** with Quad Views, city lights looked too bright and stars too big outside the focus area, and the sun's glare
-  was cut off at its edge. On by default, under Color and vision, also with Pimax's own Quad Views.
+- **Light fixes:** with Quad Views, city lights looked too bright and stars too big outside the focus area, and the sun's glare
+  was cut off at its edge. Three switches, on by default, under Color and vision, also with Pimax's own Quad Views.
 - **Move focus with head angle:** on a Meta Quest 3, the fixed focus area shifts as you turn or tilt your head. Off by
   default, under Advanced (GitHub #84).
 - Quad Views uses less video memory: about 39 MB with a focus area of 1952 × 1928 pixels.

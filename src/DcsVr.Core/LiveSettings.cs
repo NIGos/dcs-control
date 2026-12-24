@@ -86,7 +86,7 @@ public static class LiveSettings
         V("gazeDofStrength"), V("gazeDofMaxArcmin"), V("gazeDofSaccadeRelease"), V("gazeDofSettleMs"), V("gazeDofFadeInMs"), V("gazeDofToleranceD"),
         V("gazeDofFoveaGuardDeg"), V("gazeDofPupilMm"), V("ownAircraftTrueDepth"),
         // Even lights ([Views] LampLight and SunGlare, [Color] StarSize): with a payload that reads them (EvenLightsInstalled).
-        V("evenLights"), V("evenLightsCity"), V("evenLightsStars"), V("evenLightsSun"),
+        V("evenLightsCity"), V("evenLightsStars"), V("evenLightsSun"),
         P("pupilShift"), P("pupilShiftEyeRadiusMm"), P("pupilShiftVirtualImageM"), P("pupilShiftToggleKey"), P("eyeDistanceMm"),
         new("depthBoost", Kind.Pupil, PupilFile, EngineFile), P("depthBoostMode"), P("depthBoostRealisticMax"), P("depthBoostMax"),
         P("depthBoostFarStartM"), P("depthBoostFarFullM"), P("depthBoostNearM"), P("depthBoostToggleKey"),
@@ -173,7 +173,7 @@ public static class LiveSettings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
     /// <summary>The Even lights settings, live only with a payload that reads them.</summary>
-    private static readonly HashSet<string> EvenLightsFields = new(StringComparer.Ordinal) { "evenLights", "evenLightsCity", "evenLightsStars", "evenLightsSun" };
+    private static readonly HashSet<string> EvenLightsFields = new(StringComparer.Ordinal) { "evenLightsCity", "evenLightsStars", "evenLightsSun" };
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Reads)> EvenLightsCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly byte[] EvenLightsMarker = System.Text.Encoding.Unicode.GetBytes("LampLight");
     /// <summary>The engine payload the applied profile installed reads the Even lights keys: [Views] LampLight is in its key

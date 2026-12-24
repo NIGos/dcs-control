@@ -37,6 +37,7 @@ const sectionHidden = (s, p) => s.tabs.length > 0 && s.tabs.every(t => tabHidden
 function groupOn(id, p) {
   const path = UI.groups[id].feature; if (!path || !p || groupHidden(id, p)) return false;
   if (path === 'foveatedDlss') return foveatedSr(p);
+  if (id === 'lights') return usesEvenLights(p);
   const v = p[path]; return Boolean(v) && v !== 'Off' && v !== 'None';
 }
 function navigate(place, block) {
@@ -111,13 +112,13 @@ function renderNavigation() {
 /** Beside the settings: gain, cost, picture, needs, key and what the last flight's log says. */
 function renderInfo() {
   const tab = page, box = $('info-'+tab); if (!box || !profile) return;
-  const g = UI.groups[tab], ran = featureRan(g.feature), key = g.key ? hotkeyText(profile[g.key], HOTKEYS[g.key].fallback) : '';
+  const g = UI.groups[tab], ran = tab === 'lights' ? g.main.some(featureRan) && ['One was off last flight','bad'] : featureRan(g.feature), key = g.key ? hotkeyText(profile[g.key], HOTKEYS[g.key].fallback) : '';
   const rows = [['You get',g.get],['It costs',g.cost],['Picture',g.picture],['Needs',g.needs],['Key in flight',key && escape(key)+` <button type="button" class="link-button" data-reveal="${g.key}">Change</button>`,true],['Last flight',ran && `<span class="${ran[1]}">${escape(ran[0])}</span>`,true]].filter(([,v]) => v);
   const html = rows.length > 1 ? `<dl>${rows.map(([k,v,raw]) => `<dt>${k}</dt><dd>${raw ? v : escape(v)}</dd>`).join('')}</dl>` : '';
   if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } box.hidden = !html;
 }
 /** Features made of parts: one that stopped is a part of them. */
-const PARTLY_OFF = ['engineOptimizations','dlssImprovements','evenLights'];
+const PARTLY_OFF = ['engineOptimizations','dlssImprovements'];
 /** What a feature did in the last flight, only from what its log says (FlightFeatures): [text, tone] or null. */
 function featureRan(path) {
   const r = path && !flight?.running && flight?.ran?.[path]; if (!r) return null;
@@ -330,7 +331,7 @@ function backToTakeoff() {
   renderLivePage(); renderFlightChanges();
 }
 const LIVE_TABS = {
-  color:['Color and night', () => ['colorMode', ...(profile.colorMode === 'Off' ? [] : [`color${profile.colorMode}ExposureEv`,`color${profile.colorMode}NightEv`,`color${profile.colorMode}Saturation`]),'nightVision','glare','evenLights']],
+  color:['Color and night', () => ['colorMode', ...(profile.colorMode === 'Off' ? [] : [`color${profile.colorMode}ExposureEv`,`color${profile.colorMode}NightEv`,`color${profile.colorMode}Saturation`]),'nightVision','glare','evenLightsCity','evenLightsStars','evenLightsSun']],
   depth:['Depth', () => ['farDepth','farDepthPreset','depthBoost',profile.depthBoostMode === 'Enhanced' ? 'depthBoostMax' : 'depthBoostRealisticMax','gVision','gazeDof']],
   sharp:['Sharpness', () => ['quadSharpening','peripheryStability','peripheryStabilityStrength','dlssImprovements']],
   smooth:['Smoothness', () => ['frameGenFactor','frameGenAdaptiveCadence','frameGen']]

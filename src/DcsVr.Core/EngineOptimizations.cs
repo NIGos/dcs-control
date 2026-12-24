@@ -229,14 +229,16 @@ public static class EngineOptimizations
         return $"{name} leaves nothing out: DCS draws the trees in a way it doesn't recognise.";
     }
 
+    /// <summary>The light fixes: how their warnings start (the names the interface gives them), and their settings.</summary>
+    public static readonly (string Name, string Setting)[] LightFixes = [("Fix city lights ", "evenLightsCity"), ("Fix stars ", "evenLightsStars"), ("Fix sun glare ", "evenLightsSun")];
     /// <summary>Even lights' parts that stayed off (view_fix.h, star_size_build.h): each says why once, and DCS draws its own
     /// picture there. A part switched off, or at work, after that line has nothing to tell. Another program's hook, or a
     /// DCS module not loaded yet, is tried again every second and is not reported.</summary>
     private static IEnumerable<(string Text, bool UnknownBuild)> EvenLightsWarnings(IReadOnlyList<string> lines)
     {
         static (string, bool) Off(string part, bool build, string why = SafetyChecksFailed) =>
-            (build ? $"The lights fix for {part} is off: it does not support this DCS version. DCS draws that part as usual."
-                   : $"The lights fix for {part} turned itself off: {why}. DCS draws that part as usual.", build);
+            (build ? $"Fix {part} is off: it does not support this DCS version. DCS draws that part as usual."
+                   : $"Fix {part} turned itself off: {why}. DCS draws that part as usual.", build);
         int Last(Func<string, bool> of) { for (var i = lines.Count - 1; i >= 0; i--) if (of(lines[i])) return i; return -1; }
         bool Says(string line, string text) => line.Contains(text, StringComparison.Ordinal);
         const string fixes = "view fixes: ";
@@ -249,7 +251,7 @@ public static class EngineOptimizations
         // The sun's glare.
         refused = Last(l => Says(l, fixes + "the sun's glare left as DCS has it: "));
         if (refused >= 0 && Last(l => Says(l, fixes + "lamps ") && Says(l, "sun glare off")) < refused)
-            yield return Off("the sun glare", Says(lines[refused], "is not the known one"));
+            yield return Off("sun glare", Says(lines[refused], "is not the known one"));
         // Stars.
         refused = Last(l => Says(l, "stars: [Color] StarSize stays off") || Says(l, "stars: a fault in our part"));
         if (refused >= 0 && Last(l => Says(l, "stars: [Color] StarSize=0")) < refused)

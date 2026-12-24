@@ -48,7 +48,7 @@ The rail has twelve pages; one with several features has a tab for each. The ids
 | **Home** (`home`) | features with their switch, how each is set and whether it ran last flight; what turned itself off; the last flight in one line |
 | **Performance** (`performance`) | Engine Optimizations (`engine`, with its status and test suite), CPU Boost (`boost`, with At launch on this PC), Flight helpers (`helpers`) |
 | **Picture** (`picture`) | Quad Views (`quad`, with Periphery stability), Frame generation (`framegen`, with Generated picture and DCS frame limit), DLSS (`dlss`), DLSS 5 (`dlss5`), Foveated Super Resolution (`fsr`) |
-| **Color and vision** (`vision`) | Color (`color`), Lights fix (`lights`), Night vision and glare (`night`), G vision (`gvision`), Eye-focus blur (`dof`) |
+| **Color and vision** (`vision`) | Color (`color`), Light fixes (`lights`), Night vision and glare (`night`), G vision (`gvision`), Eye-focus blur (`dof`) |
 | **Depth** (`depth`) | Far depth (`far`), Depth boost (`depthboost`), Eye distance (`eyedist`), Pupil shift (`pupil`) |
 | **Sound** (`sound`) | 3D headphone audio (`audio`) |
 | **Keys and panel** (`controls`) | In-flight keys (`keys`), Headset panel (`panel`) |

@@ -117,7 +117,7 @@ public static class ProfileMigrations
             "The focus size from Pimax Play's Fine mode is kept as the profile's own (Set here)",
             PimaxFineKeptStatus, PimaxFovea.UsesPimaxPlay, ReleasedAfter081, SetAll: KeepPimaxFine,
             // New after 0.8.1 and written only when changed: 0.8.1 refuses them.
-            NewKeys: ["evenLights", "evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone"]),
+            NewKeys: ["evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone"]),
     ];
 
     /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super
