@@ -2978,6 +2978,25 @@ void Turns() {
   const Turned view = TurnsOn({{30, 0, 250}, {40, 6, 250}, {20, 6, 250, 50000}, {40, 6, 250, -50000}});
   Check(view.changes == 1, "empty items lever: ... nor does another view during the turn");
 
+  // Fast flight: rests at the line for 3 s, back well below it for 5 s, never to and fro at the line, and an unknown speed changes nothing.
+  const auto cruise = [](std::initializer_list<std::pair<int, double>> legs) {
+    eiway::Cruise q;
+    std::string at;
+    int t = 0;
+    for (const auto& [n, x] : legs)
+      for (int i = 0; i < n; ++i, ++t)
+        if (const bool was = q.rests; q.Step(t, x < 0 ? -1 : x * eiway::kFastMps) != was) at += (at.empty() ? "" : " ") + std::to_string(t);
+    return at;
+  };
+  Check(cruise({{60, 0}, {60, 0.99}}).empty() && cruise({{10, 0.5}, {30, 1.1}, {30, 0.7}}) == "13 45" && cruise({{10, 0.5}, {30, 1.1}, {60, 0.9}}) == "13" && cruise({{10, 0.5}, {30, 1.1}, {30, -1}}) == "13" &&
+            cruise({{10, 0.5}, {2, 1.1}, {10, 0.5}, {2, 1.1}, {10, 0.5}}).empty(),
+        "empty items lever: in fast flight it rests after 3 s, is back after 5 s below 0.8 of that speed, and does not go to and fro");
+  std::vector<eiway::Pos> line;
+  for (int i = 0; i < 5; ++i) line.push_back({100.0 + i, {80.0 * i, 300, 0}});
+  const double known = eiway::SpeedNow(line);
+  line.back().p[0] += 40000;
+  Check(std::fabs(known - 80) < 1 && eiway::SpeedNow(line) < 0 && eiway::SpeedNow({}) < 0, "empty items lever: ... the speed is the camera's over the ground, and a jump to another view is none");
+
   // The rest itself: every hook out, as with the key at 0, and a start of its own after it.
   LvBuild();
   UpObjs({0});
@@ -3014,16 +3033,25 @@ void Turns() {
   fly(way, 5006, 60, 6);
   bool on = true;
   for (const auto& p : way) put(p), eilever::TurnTick(k, p.t), on = on && eilever::AtRest();
-  const eilever::Pos end = way.back();
+  // straight on as fast as before: too fast for a gain, it stays at rest; slower: back
+  bool fast = true;
+  eilever::Pos end = way.back();
+  for (int i = 1; i <= 20; ++i) {
+    const double h = 60 * 6 / 57.3;
+    eilever::Pos p = way.back();
+    p.t += i, p.p[0] += 250 * i * std::cos(h), p.p[2] += 250 * i * std::sin(h);
+    put(p), eilever::TurnTick(k, p.t), fast = fast && eilever::AtRest(), end = p;
+  }
+  const double slow = 0.5 * eiway::kFastMps;
   int straight = 0;
   for (; straight < 30 && eilever::AtRest(); ++straight) {
     eilever::Pos p = end;
     const double h = 60 * 6 / 57.3;
-    p.t += straight + 1, p.p[0] += 250 * (straight + 1) * std::cos(h), p.p[2] += 250 * (straight + 1) * std::sin(h);
+    p.t += straight + 1, p.p[0] += slow * (straight + 1) * std::cos(h), p.p[2] += slow * (straight + 1) * std::sin(h);
     put(p), eilever::TurnTick(k, p.t);
   }
-  Check(on && straight >= 4 && straight <= 9 && eilever::g_turnFrom && eilever::g_turnRounds == 4 && eilever::g_turnTook == 7.5 && eilever::g_turnWait == 60 && eilever::g_retryAt == 0,
-        "empty items lever: ... it follows the camera of the culling hook, and goes on where it was when the way is straight");
+  Check(on && fast && straight >= 4 && straight <= 14 && eilever::g_turnFrom && eilever::g_turnRounds == 4 && eilever::g_turnTook == 7.5 && eilever::g_turnWait == 60 && eilever::g_retryAt == 0,
+        "empty items lever: ... it follows the camera of the culling hook, and goes on where it was when the way is straight and slow; straight and fast it stays at rest");
   {  // the first check of the start after it: the calls' own control again, then the one round that is missing
     const auto hooks = g_checkHooks;
     g_checkHooks = [] { return std::string(); };

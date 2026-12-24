@@ -648,3 +648,12 @@ Parked is not in this doubt: no check ran in the parked stretches of rounds `202
 hooks in for the checked call only; the compare on the card, bit for bit, with a few bytes read back, not the pictures.
 
 **Tests** (`Turns`, WARP): the flown circle, parked, taxi, take-off, 2 deg/s, turns of 5 and 7 s, a helicopter's circle, F2 and back, a turn the other way, weaving, 20 turns one after another; the rest with every hook out and DCS's own calls, the way back, switched off at rest, no camera, without Quad Views.
+
+## 19. Fast flight: it rests there too (2026-12-24)
+
+[M] Round `20261224-2128`, 250 m/s, no cap: a frame is 0.77 ms longer with the lever [0.47, 1.06], in four pairs of four. By what it was doing, against the passes without it at the same place: items left out and a check running
++0.87, items left out and no check +0.82, no list in use +0.5 to +0.8. In the same stretches the engine's split said 0.22 ms saved. The cost is there whenever the lever is in, whatever it does; which part of it (hooks, watch, what
+the worker writes) is not told apart. The split weighs frames with and without skipping while everything else stays in, so it cannot see it.
+
+**Now** (`eiway::Cruise`): over the ground at `kFastMps` or more for 3 s the lever rests exactly as in a lasting turn (18: every hook out); back below 0.8 of it for 5 s. The speed is the camera's; a jump to another view changes nothing.
+The line is `quiet: fast flight (N m/s), no gain there: ...`, then `off: at rest in fast flight`, and `back after N s: straight again, or slower`.
