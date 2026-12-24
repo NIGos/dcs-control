@@ -91,7 +91,7 @@ static class SettingsMatrixTests
         var manifest = File.Exists(Path.Combine(quadSource, "openxr-api-layer.json")) ? File.ReadAllText(Path.Combine(quadSource, "openxr-api-layer.json"))
             : "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_quad_views_foveated\",\"library_path\":\".\\\\XR_APILAYER_MBUCCHIA_quad_views_foveated.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_quad_views_foveated\"}}";
         var settings = File.Exists(Path.Combine(quadSource, "settings.cfg")) ? File.ReadAllText(Path.Combine(quadSource, "settings.cfg")) : "[exe:DCS]\n";
-        Component("quadviews/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "MZ quad views (fixture)");
+        Component("quadviews/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll", "MZ quad views (fixture) dcsvr_head_focus");
         Component("quadviews/openxr-api-layer.json", manifest); Component("quadviews/settings.cfg", settings);
         // An alternative Quad Views provider folder (Developer options).
         var alt = Path.Combine(root, name, "alt-quadviews");

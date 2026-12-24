@@ -314,6 +314,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 - **Focus width** and **Focus height** are shares of the view, as in Pimax Play's Quick mode: 25 is a quarter of the view.
 - **Focus resolution** above 100% adds detail and load. **Periphery resolution** lowers the load; the bundled Quad Views needs at least 16%.
 - **Vertical position** moves the focus area up or down. For cockpit gauges, try −10 to −20. **Horizontal position** moves a fixed focus area toward the nose (negative) or outward. For both, 100 is a quarter of the view.
+- **Move focus with head angle** (off, under **Advanced**), for the Meta Quest 3 with a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
 - **Coverage preview** shows the focus area to scale. Compare the frame rate in the same scene as you change it.
 - With a Pimax Play **preset** (Performance, Balanced, Quality, Extreme) the bundled Quad Views draws the preset as Pimax does.
 
