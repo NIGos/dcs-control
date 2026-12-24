@@ -682,6 +682,8 @@ inline uint8_t ToUnorm8(float v) { return static_cast<uint8_t>(std::lround(std::
 // checks. Images are RGB float, row-major; the levels as the GPU holds them (used part of the allocation).
 // ---------------------------------------------------------------------------
 constexpr int kGlareAllocRef = 640;
+// The night low-pass's sigma as a tangent: half a 4 px texel of the pilot's periphery (1074 px, P00 0.7807), 0.27 deg.
+constexpr double kLowSigmaTan = 0.5 / (1074 * 0.7807 * 0.5 / 4);
 // DCS's gProj (a perspective projection, row-vector convention) as its cbuffer holds it: P[r][c] at raw[c * 4 + r].
 inline void PackProj(float p00, float p11, float ox, float oy, float raw[16]) {
   float P[4][4] = {{p00, 0, 0, 0}, {0, p11, 0, 0}, {ox, oy, 0, 1}, {0, 0, 0.1f, 0}};  // reverse-Z, infinite far
@@ -709,7 +711,7 @@ inline void FocusToPeriUv(const ProjQ& f, const ProjQ& p, float u, float v, floa
   *pv = 0.5f - (ty * p.p11 + p.oy) * 0.5f;
 }
 struct GlareLevels {
-  int W = 0, H = 0;           // periphery size
+  int W = 0, H = 0;           // periphery size (over 2560 px a side: / 2 or / 4, rounded up)
   int w[3] = {}, h[3] = {};   // used level sizes
   std::vector<float> g[3], low, streak;
 };
@@ -742,6 +744,8 @@ inline void SampleRef(const std::vector<float>& img, int w, int h, int alloc, fl
 // The chain for one eye: hdr (W x H, scene-linear), its exposure, the periphery projection's P00 / P11.
 inline void GlareChainRef(const float* hdr, int W, int H, float exposure, const ColorCb& c, float p00, float p11,
                           GlareLevels& L) {
+  const int srcW = W, srcH = H, wide = std::max(W, H) <= 2560 ? 1 : std::max(W, H) <= 5120 ? 2 : 4, f = 4 * wide;
+  W = (W + wide - 1) / wide, H = (H + wide - 1) / wide;  // as the state holds it: all below sees this size
   L.W = W, L.H = H;
   L.w[0] = (W + 3) / 4, L.h[0] = (H + 3) / 4;
   for (int l = 1; l < 3; ++l) L.w[l] = (L.w[l - 1] + 1) / 2, L.h[l] = (L.h[l - 1] + 1) / 2;
@@ -751,13 +755,13 @@ inline void GlareChainRef(const float* hdr, int W, int H, float exposure, const 
   for (int y = 0; y < L.h[0]; ++y)
     for (int x = 0; x < L.w[0]; ++x) {
       float b[3] = {0, 0, 0}, n[3] = {0, 0, 0};
-      for (int j = 0; j < 4; ++j)
-        for (int i = 0; i < 4; ++i) {
-          const int sx = std::min(x * 4 + i, W - 1), sy = std::min(y * 4 + j, H - 1);
+      for (int j = 0; j < f; ++j)
+        for (int i = 0; i < f; ++i) {
+          const int sx = std::min(x * f + i, srcW - 1), sy = std::min(y * f + j, srcH - 1);
           float px[3], br[3];
           bool fin = true;
           for (int k = 0; k < 3; ++k) {
-            px[k] = hdr[(static_cast<size_t>(sy) * W + sx) * 3 + k] * exposure;
+            px[k] = hdr[(static_cast<size_t>(sy) * srcW + sx) * 3 + k] * exposure;
             fin = fin && px[k] >= 0 && px[k] < 1e30f;
           }
           if (!fin) px[0] = px[1] = px[2] = 0;
@@ -765,8 +769,8 @@ inline void GlareChainRef(const float* hdr, int W, int H, float exposure, const 
           for (int k = 0; k < 3; ++k) n[k] += px[k], b[k] += br[k];
         }
       for (int k = 0; k < 3; ++k) {
-        L.g[0][(static_cast<size_t>(y) * L.w[0] + x) * 3 + k] = b[k] * (1.0f / 16);
-        L.low[(static_cast<size_t>(y) * L.w[0] + x) * 3 + k] = n[k] * (1.0f / 16);
+        L.g[0][(static_cast<size_t>(y) * L.w[0] + x) * 3 + k] = b[k] / static_cast<float>(f * f);
+        L.low[(static_cast<size_t>(y) * L.w[0] + x) * 3 + k] = n[k] / static_cast<float>(f * f);
       }
     }
   for (int l = 1; l < 3; ++l)
@@ -782,6 +786,24 @@ inline void GlareChainRef(const float* hdr, int W, int H, float exposure, const 
           L.g[l][(static_cast<size_t>(y) * L.w[l] + x) * 3 + k] = a;
         }
   auto ppt = [&](int l, int d) { return (d == 0 ? p00 * W : std::fabs(p11) * H) * 0.5f / static_cast<float>(4 << l); };
+  for (int d = 0; d < 2; ++d) {  // the night low-pass to its angle
+    const float sig = static_cast<float>(kLowSigmaTan) * ppt(0, d), v = sig * sig - 0.25f;
+    if (!(v >= 0.02f)) continue;
+    const int r = v < 0.5f ? 1 : std::min(static_cast<int>(std::ceil(4 * std::sqrt(v))), 32);
+    std::vector<float> out(L.low.size());
+    for (int y = 0; y < L.h[0]; ++y)
+      for (int x = 0; x < L.w[0]; ++x)
+        for (int i = 0; i < 3; ++i) {
+          float a = 0, ws = 0;
+          for (int k = -r; k <= r; ++k) {
+            const float wk = v < 0.5f ? (k == 0 ? 1 - v : 0.5f * v) : std::exp(k * k * (-0.5f / v));
+            const int sx = d == 0 ? std::clamp(x + k, 0, L.w[0] - 1) : x, sy = d == 1 ? std::clamp(y + k, 0, L.h[0] - 1) : y;
+            a += L.low[(static_cast<size_t>(sy) * L.w[0] + sx) * 3 + i] * wk, ws += wk;
+          }
+          out[(static_cast<size_t>(y) * L.w[0] + x) * 3 + i] = a / ws;
+        }
+    L.low.swap(out);
+  }
   const float sigT[3] = {c.sig0, c.sig1, c.sig2};
   for (int l = 0; l < 3; ++l)
     for (int d = 0; d < 2; ++d) {

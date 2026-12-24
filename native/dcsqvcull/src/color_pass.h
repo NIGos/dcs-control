@@ -51,7 +51,13 @@ static_assert(kStProj + 4 * 64 <= vrfx::kStFxProj && kStStamp >= vrfx::kStFxLum 
 static_assert(vrfx::kPsFxCbSlot != kPsViewSlot && vrfx::kPsFxCbSlot != kPsCbSlot &&
                   vrfx::kPsFxSrvSlot >= kPsAuxSlot + kPsAuxN,
               "R50 / R51 PS slots");
-constexpr UINT kGlareAlloc = 640;  // level 0 allocation (periphery up to 4 x 640 px)
+constexpr UINT kGlareAlloc = 640;  // level 0 allocation (periphery up to 4 x 640 px a texel's 4 px; wider: GlareWide)
+// A periphery over 2560 px a side: the first reduction takes 8 or 16 px a texel and the state holds the size / 2 or / 4
+// (rounded up), so all later steps and the tone map see a periphery of at most 2560 px. 1: the plain chain.
+inline UINT GlareWide(UINT W, UINT H) {
+  const UINT m = W > H ? W : H, full = 4 * kGlareAlloc;
+  return m <= full ? 1 : m <= 2 * full ? 2 : 4;
+}
 constexpr ULONGLONG kGlareUpsizeRetryMs = 5000;  // a failed switch from the half allocation: tried again after this
 // f7 vram-engine-2: [Color] GlareHalfAlloc=1 (default 0) makes the glare / low-pass textures at half this (level 0
 // 320 x 320: a periphery up to 1280 px; 21.5 -> 5.4 MB, -16.1 MB) with the shaders compiled for it (QV_GLARE_ALLOC).
@@ -472,7 +478,7 @@ void main() {
 //  3 streak: 6 spikes (3 lines at 15 / 75 / 135 deg) from the blurred 1/8 level (so a spike's width is angular,
 //            sigma 0.35 x radius, not a texel), exponential fall-off over qStreakLen (tangent units),
 //            energy-normalised.
-// Allocation: level 0 is 640 x 640 (a periphery up to 2560 px), level 1 320, level 2 160; level l texel i covers
+// Allocation: level 0 is 640 x 640 (a periphery up to 2560 px; a wider one: GlareWide), level 1 320, level 2 160; level l texel i covers
 // periphery pixels [i, i + 1) x 4 x 2^l, so a periphery uv maps to uv x W / 2560 in every level (QV_GLARE_ALLOC = the
 // level 0 allocation: 640, or 320 with [Color] GlareHalfAlloc: uv x W / 1280).
 inline const char kGlareHlsl[] = R"(
@@ -530,6 +536,9 @@ float2 PxPerTan(uint l) {
   ProjOk(qEye, q);
   return float2(q.x, abs(q.y)) * float2(PeriSize()) * 0.5 / float(4u << l);
 }
+#ifndef QV_WIDE
+#define QV_WIDE 1
+#endif
 #if KERNEL == 0
 float3 Bright(float3 c) {
   float e = dot(c, REC);
@@ -553,12 +562,30 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x == 0 && id.y == 0) {
     float4 q;
     st.Store(64 + qEye * 4, asuint(ProjOk(qEye, q) ? qFrame : -1.0));
+#if QV_WIDE > 1
+    st.Store(72 + qEye * 8, asuint(float((w + QV_WIDE - 1) / QV_WIDE)));
+    st.Store(76 + qEye * 8, asuint(float((h + QV_WIDE - 1) / QV_WIDE)));
+#else
     st.Store(72 + qEye * 8, asuint(float(w)));
     st.Store(76 + qEye * 8, asuint(float(h)));
+#endif
   }
+  float3 b = 0, n = 0;
+#if QV_WIDE > 1  // a texel takes 8 x 8 or 16 x 16 px
+  const uint f = 4 * QV_WIDE;
+  uint2 o = uint2((w + f - 1) / f, (h + f - 1) / f);
+  if (id.x >= o.x || id.y >= o.y) return;
+  [loop] for (uint m = 0; m < f * f; ++m) {
+    float3 c = src.Load(int3(min(id.xy * f + uint2(m % f, m / f), uint2(w - 1, h - 1)), 0)).rgb * ex;
+    c = (c.r >= 0 && c.g >= 0 && c.b >= 0 && c.r < 1e30 && c.g < 1e30 && c.b < 1e30) ? c : 0;
+    n += c;
+    b += Bright(c);
+  }
+  dst[id.xy] = float4(b / (f * f), 1);
+  dstLow[id.xy] = float4(n / (f * f), 1);
+#else
   uint2 o = uint2((w + 3) / 4, (h + 3) / 4);
   if (id.x >= o.x || id.y >= o.y) return;
-  float3 b = 0, n = 0;
   [unroll] for (uint j = 0; j < 4; ++j)
   [unroll] for (uint i = 0; i < 4; ++i) {
     float3 c = src.Load(int3(min(id.xy * 4 + uint2(i, j), uint2(w - 1, h - 1)), 0)).rgb * ex;
@@ -568,6 +595,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   dst[id.xy] = float4(b * (1.0 / 16), 1);
   dstLow[id.xy] = float4(n * (1.0 / 16), 1);
+#endif
 }
 #elif KERNEL == 1
 [numthreads(8, 8, 1)]
@@ -603,6 +631,30 @@ void main(uint3 id : SV_DispatchThreadID) {
     float wk = exp(k * k * k2);
     int2 p = clamp(int2(id.xy) + d * k, int2(0, 0), int2(o) - 1);
     a += src.Load(int3(p, 0)).rgb * wk;
+    ws += wk;
+  }
+  dst[id.xy] = float4(a / ws, 1);
+}
+#elif KERNEL == 4
+// The night low-pass as an angle: the 4 px box at 1074 px (P00 0.781) is right as it is; more pixels per angle add the
+// missing variance (texel^2; a box and the bilinear read are 0.25). Under half a texel^2 three taps hold it exactly.
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  uint2 o = LevelSize(0);
+  if (id.x >= o.x || id.y >= o.y) return;
+  float sig = QV_LOW_SIGMA * PxPerTan(0)[qDir];
+  float v = sig * sig - 0.25;
+  if (!(v >= 0.02)) {
+    dst[id.xy] = src.Load(int3(id.xy, 0));
+    return;
+  }
+  int2 d = qDir == 0 ? int2(1, 0) : int2(0, 1);
+  int r = v < 0.5 ? 1 : min((int)ceil(4 * sqrt(v)), 32);
+  float3 a = 0;
+  float ws = 0;
+  for (int k = -r; k <= r; ++k) {
+    float wk = v < 0.5 ? (k == 0 ? 1 - v : 0.5 * v) : exp(k * k * (-0.5 / v));
+    a += src.Load(int3(clamp(int2(id.xy) + d * k, int2(0, 0), int2(o) - 1), 0)).rgb * wk;
     ws += wk;
   }
   dst[id.xy] = float4(a / ws, 1);
@@ -656,7 +708,7 @@ struct Blobs {
   std::vector<uint8_t> psFx, prep;  // R51: the tone map with the VrFx block; the DoF prep CS
   std::vector<uint8_t> psFxStock;   // R57: psFx with vrfx::StockCb's values as constants (Mode 0 + effects)
   std::vector<uint8_t> ps, meterPeri, meterFocus, adapt;
-  std::vector<uint8_t> glare[4];  // R50: down, half, blur, streak
+  std::vector<uint8_t> glare[7];  // R50: down, half, blur, streak; the night low-pass; down at 8 and at 16 px a texel
   std::vector<uint8_t> psSym[3];  // R95: ps, psFx, psFxStock with QV_SYM (CompileSym; only while the export is wanted)
   // f7 [Color] GlareHalfAlloc: the shaders that read the glare allocation, compiled for half of it (empty: key off)
   UINT halfAlloc = 0;
@@ -701,6 +753,11 @@ inline bool CompileAll(Blobs& b, std::string& err, UINT halfAlloc = 0) {
   const D3D_SHADER_MACRO foc[] = {{"CENTER", "1"}, {"SLOT", "20"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO gk[4][2] = {{{"KERNEL", "0"}, {nullptr, nullptr}}, {{"KERNEL", "1"}, {nullptr, nullptr}},
                                      {{"KERNEL", "2"}, {nullptr, nullptr}}, {{"KERNEL", "3"}, {nullptr, nullptr}}};
+  char low[32];
+  snprintf(low, sizeof(low), "%.8f", cgrade::kLowSigmaTan);
+  const D3D_SHADER_MACRO gLow[] = {{"KERNEL", "4"}, {"QV_LOW_SIGMA", low}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO gWide2[] = {{"KERNEL", "0"}, {"QV_WIDE", "2"}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO gWide4[] = {{"KERNEL", "0"}, {"QV_WIDE", "4"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO fx[] = {{"VRFX", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO fxStock[] = {{"VRFX", "1"}, {"QV_STOCK", "1"}, {nullptr, nullptr}};
   const std::string psFx = PsFxSource(), prep = vrfx::PrepSource();
@@ -729,6 +786,9 @@ inline bool CompileAll(Blobs& b, std::string& err, UINT halfAlloc = 0) {
          CompileOne(compile, kGlareHlsl, "cs_5_0", gk[1], b.glare[1], err) &&
          CompileOne(compile, kGlareHlsl, "cs_5_0", gk[2], b.glare[2], err) &&
          CompileOne(compile, kGlareHlsl, "cs_5_0", gk[3], b.glare[3], err) &&
+         CompileOne(compile, kGlareHlsl, "cs_5_0", gLow, b.glare[4], err) &&
+         CompileOne(compile, kGlareHlsl, "cs_5_0", gWide2, b.glare[5], err) &&
+         CompileOne(compile, kGlareHlsl, "cs_5_0", gWide4, b.glare[6], err) &&
          CompileOne(compile, psFx.c_str(), "ps_5_0", fx, b.psFx, err) &&
          CompileOne(compile, psFx.c_str(), "ps_5_0", fxStock, b.psFxStock, err) &&
          CompileOne(compile, prep.c_str(), "cs_5_0", nullptr, b.prep, err);
@@ -860,7 +920,7 @@ struct Objects {
   ID3D11Texture2D* tmp[3] = {};
   ID3D11ShaderResourceView* tmpSrv[3] = {};
   ID3D11UnorderedAccessView* tmpUav[3] = {};
-  ID3D11ComputeShader* glare[4] = {};
+  ID3D11ComputeShader* glare[7] = {};
   ID3D11SamplerState* linClamp = nullptr;
   ID3D11Buffer* viewCb[5] = {};     // PS b12: uint view 0..4
   ID3D11Buffer* dispCb[2][8] = {};  // CS b2: (eye, level, dir) at [e][level * 2 + dir]; [e][6] down / streak
@@ -1055,7 +1115,7 @@ struct Objects {
     }
     // R50 glare / night-vision objects: the shaders here; the textures (about 21 MB of VRAM at the full allocation,
     // 5 MB at the half one) on first use of Glare or NightVisionBlur (EnsureGlareTextures, render thread)
-    for (int k = 0; k < 4; ++k)
+    for (int k = 0; k < 7; ++k)
       if (FAILED(d->CreateComputeShader(b.glare[k].data(), b.glare[k].size(), nullptr, &glare[k])))
         return fail("glare compute shaders");
     // f7 [Color] GlareHalfAlloc (b.halfAlloc != 0): the half-allocation shaders in place, the full ones kept aside.
@@ -1215,7 +1275,7 @@ inline std::atomic<float> g_rbAdapted{0}, g_rbDcs{0}, g_rbTarget{0}, g_rbPeri{0}
 // R50: glare / night-vision low-pass runs per eye, skips (periphery too large for the allocation), projection
 // copies per view (copied from VS / PS b7, or missing: zeros written, the view gets no glare); the read-back
 // projections (P00, P11, ox, oy) and eye stamps for the 10 s log; debug output (dev / tests / preview).
-inline std::atomic<uint64_t> g_glareRuns[2] = {}, g_glareTooBig{0}, g_projCopied[4] = {}, g_projMissing[4] = {};
+inline std::atomic<uint64_t> g_glareRuns[2] = {}, g_glareTooBig{0}, g_glareWide{0}, g_projCopied[4] = {}, g_projMissing[4] = {};
 inline std::atomic<float> g_rbProj[4][4] = {}, g_rbStamp[2] = {};
 inline std::atomic<int> g_glareDebug{0};
 // f7 [Color] GlareHalfAlloc: switches to the full allocation (a periphery wider than 1280 px) and failed switches.
@@ -1315,7 +1375,7 @@ struct Rt {
   ID3D11Buffer* oldViewCb = nullptr;
   ID3D11ShaderResourceView* oldAux[kPsAuxN] = {};
   ID3D11SamplerState* oldSampler = nullptr;
-  bool auxOn = false, glareOn = false, streakOn = false;  // this frame's constant buffer
+  bool auxOn = false, glareOn = false, streakOn = false, lowOn = false;  // this frame's constant buffer
   bool cbStock = false;  // R57: this frame's constant buffer is vrfx::StockCb (Mode 0 + effects, no debug)
   // R95: the symbology's slots saved around the swapped draw (symView >= 0: bound for that view)
   int symView = -1;
@@ -1841,10 +1901,11 @@ inline void CopyProj(ID3D11DeviceContext* c, Objects* o, int v) {
 // R50: the glare / low-pass chain of eye e (its periphery view, W x H), inside WithCs.
 inline void RunGlare(ID3D11DeviceContext* c, Objects* o, int e, UINT W, UINT H, ID3D11ShaderResourceView* hdr,
                      ID3D11ShaderResourceView* lum, ID3D11Buffer* dcsB0) {
-  const UINT w0 = (W + 3) / 4, h0 = (H + 3) / 4;
+  const UINT wide = GlareWide(W, H), f0 = 4 * wide;
+  const UINT w0 = (W + f0 - 1) / f0, h0 = (H + f0 - 1) / f0;
   if ((w0 > o->LevelAlloc(0) || h0 > o->LevelAlloc(0)) && o->LevelAlloc(0) < kGlareAlloc && w0 <= kGlareAlloc &&
       h0 <= kGlareAlloc) {
-    // f7: on a failure the half allocation is kept and this frame has no glare (as a periphery > 2560 px); the
+    // f7: on a failure the half allocation is kept and this frame has no glare (as a periphery > 10240 px); the
     // switch is tried again after kGlareUpsizeRetryMs, not at every draw.
     const ULONGLONG now = GetTickCount64();
     if (o->UpsizeDue(now) && !o->UpsizeGlare()) {
@@ -1881,12 +1942,20 @@ inline void RunGlare(ID3D11DeviceContext* c, Objects* o, int e, UINT W, UINT H, 
   c->CSSetConstantBuffers(0, 1, &o->cb);
   c->CSSetConstantBuffers(1, 1, &dcsB0);
   // down: level 0 glare + low-pass
-  c->CSSetShader(o->glare[0], nullptr, 0);
+  c->CSSetShader(o->glare[wide == 1 ? 0 : wide == 2 ? 5 : 6], nullptr, 0);
+  if (wide > 1) g_glareWide++;
   bindIo(hdr, o->texUav[e][O::kTxG0], o->dispCb[e][6]);
   c->CSSetShaderResources(1, 1, &lum);
   c->CSSetUnorderedAccessViews(2, 1, &o->texUav[e][O::kTxLow], keep);
   c->Dispatch(g8(w0), g8(h0), 1);
   c->CSSetShaderResources(0, 2, noSrv);
+  if (g_rt.lowOn) {  // the night low-pass to its angle, through the level 0 temporary
+    c->CSSetShader(o->glare[4], nullptr, 0);
+    bindIo(o->texSrv[e][O::kTxLow], o->tmpUav[0], o->dispCb[e][0]);
+    c->Dispatch(g8(w0), g8(h0), 1);
+    bindIo(o->tmpSrv[0], o->texUav[e][O::kTxLow], o->dispCb[e][1]);
+    c->Dispatch(g8(w0), g8(h0), 1);
+  }
   if (g_rt.glareOn) {
     c->CSSetShader(o->glare[1], nullptr, 0);  // levels 1 and 2
     bindIo(o->texSrv[e][O::kTxG0], o->texUav[e][O::kTxG1], o->dispCb[e][2]);
@@ -2523,6 +2592,7 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
     g_rt.auxOn = cgrade::UsesAux(cb);
     g_rt.glareOn = cb.glareOn > 0;
     g_rt.streakOn = cb.glareOn > 0 && cb.glareStreak > 0;
+    g_rt.lowOn = cb.nvW > 0 && cb.nvBlur > 0;
     D3D11_MAPPED_SUBRESOURCE m{};
     if (SUCCEEDED(c->Map(o->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
       memcpy(m.pData, &cb, sizeof(cb));
@@ -2880,12 +2950,13 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
       const cgrade::ModeParams& lp = cfg.mode == 2 ? cfg.enh : cfg.fix;
       const cgrade::ColorCb lc = cgrade::BuildCb(lp, sunValid, sunY, 0, 0, false);
       g_log("colour: night vision rod share %.2f (adaptation %.4g cd/m2 from the sun), glare %s: runs per eye %llu/%llu, "
-            "periphery too large %llu; projection copies per view %llu/%llu/%llu/%llu, missing %llu/%llu/%llu/%llu; "
+            "periphery over 2560 px (coarser first step) %llu, too large %llu; projection copies per view %llu/%llu/%llu/%llu, missing %llu/%llu/%llu/%llu; "
             "read back P00/P11/ox/oy v0 %.3f/%.3f/%+.3f/%+.3f v1 %.3f/%.3f/%+.3f/%+.3f v2 %.3f/%.3f/%+.3f/%+.3f "
             "v3 %.3f/%.3f/%+.3f/%+.3f, eye stamps %.0f/%.0f (-1 = projection not usable)",
             lc.nvW, sunValid ? cgrade::AdaptationCdm2(sunY) : 0.0, lp.glare ? "on" : "off",
             static_cast<unsigned long long>(runs[0]), static_cast<unsigned long long>(runs[1]),
-            static_cast<unsigned long long>(big), static_cast<unsigned long long>(cp[0]),
+            static_cast<unsigned long long>(g_glareWide.exchange(0)), static_cast<unsigned long long>(big),
+            static_cast<unsigned long long>(cp[0]),
             static_cast<unsigned long long>(cp[1]), static_cast<unsigned long long>(cp[2]),
             static_cast<unsigned long long>(cp[3]), static_cast<unsigned long long>(cm[0]),
             static_cast<unsigned long long>(cm[1]), static_cast<unsigned long long>(cm[2]),

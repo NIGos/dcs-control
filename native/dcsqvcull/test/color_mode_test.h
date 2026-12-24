@@ -1976,6 +1976,161 @@ inline void GlareHalfAddressing() {
   dev->Release();
 }
 
+// The glare and night low-pass textures of one periphery size on WARP against the CPU reference, and in tangents: a
+// strip 0.3 tangents high, P00 of the pilot's headset, a small bright source left of the centre, a slanted step edge right of it (slanted: every texel phase).
+struct WideRun {
+  bool ok = false;
+  double worstRef = 0;      // largest difference to the reference, relative to the level's largest value
+  double lowSigma = 0;      // width of the step edge in the night low-pass (standard deviation, tangent)
+  double halo[3] = {};      // glare 0.05 / 0.1 / 0.2 tangents from the source
+  std::vector<float> low;   // the raw low-pass
+};
+inline std::vector<float> ReadLevel(Rig& r, ID3D11Texture2D* t, int w, int h) {
+  std::vector<float> out(static_cast<size_t>(w) * h * 3, -1.0f);
+  D3D11_TEXTURE2D_DESC d{};
+  t->GetDesc(&d);
+  d.Usage = D3D11_USAGE_STAGING, d.BindFlags = 0, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D* st = nullptr;
+  if (FAILED(r.dev->CreateTexture2D(&d, nullptr, &st))) return out;
+  r.ctx->CopyResource(st, t);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (SUCCEEDED(r.ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        for (int k = 0; k < 3; ++k)
+          out[(static_cast<size_t>(y) * w + x) * 3 + k] = cgrade::HalfToFloat(
+              reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData) + y * m.RowPitch)[x * 4 + k]);
+    r.ctx->Unmap(st, 0);
+  }
+  st->Release();
+  return out;
+}
+inline WideRun RunWide(Rig& r, const cgrade::ColorCb& cb, float exposure, int W, bool lowOn = true) {
+  using namespace cgrade;
+  using O = cpass::Objects;
+  WideRun out;
+  const double p00 = 0.7807, ppt = W * p00 / 2;
+  const int H = static_cast<int>(std::lround(0.3 * ppt));
+  const float p11 = static_cast<float>(2 * ppt / H);
+  std::vector<uint16_t> half(static_cast<size_t>(W) * H * 4);
+  std::vector<float> img(static_cast<size_t>(W) * H * 3);
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      const double tx = (x + 0.5 - W * 0.5) / ppt, ty = (y + 0.5 - H * 0.5) / ppt;
+      const float v = std::fabs(tx + 0.5) < 0.02 && std::fabs(ty) < 0.02 ? 40.0f / exposure : tx > 0.5 + 0.3 * ty ? 0.1f / exposure : 0.0f;
+      for (int k = 0; k < 4; ++k) half[(static_cast<size_t>(y) * W + x) * 4 + k] = FloatToHalf(v);
+      for (int k = 0; k < 3; ++k) img[(static_cast<size_t>(y) * W + x) * 3 + k] = HalfToFloat(FloatToHalf(v));
+    }
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = W, td.Height = H, td.MipLevels = 1, td.ArraySize = 1, td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA sd{half.data(), static_cast<UINT>(W) * 8, 0};
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  if (FAILED(r.dev->CreateTexture2D(&td, &sd, &tex)) || FAILED(r.dev->CreateShaderResourceView(tex, nullptr, &srv))) {
+    if (tex) tex->Release();
+    return out;
+  }
+  float raw[16];
+  PackProj(static_cast<float>(p00), p11, 0, 0, raw);
+  const D3D11_BOX box{cpass::kStProj, 0, 0, cpass::kStProj + 64, 1, 1};
+  r.ctx->UpdateSubresource(r.obj.state, 0, &box, raw, 0, 0);
+  cpass::g_rt.glareOn = cpass::g_rt.streakOn = true, cpass::g_rt.lowOn = lowOn;
+  const uint64_t runs = cpass::g_glareRuns[0].load();
+  cpass::RunGlare(r.ctx, &r.obj, 0, W, H, srv, r.lumSrv, r.b0[0]);
+  out.ok = cpass::g_glareRuns[0].load() == runs + 1;
+  ID3D11ShaderResourceView* none = nullptr;
+  r.ctx->CSSetShaderResources(0, 1, &none);
+  srv->Release(), tex->Release();
+  if (!out.ok) return out;
+  GlareLevels ref, got;
+  GlareChainRef(img.data(), W, H, exposure, cb, static_cast<float>(p00), p11, ref);
+  const std::vector<float> s = ReadState(r);
+  out.ok = s[cpass::kStPeriSize / 4] == ref.W && s[cpass::kStPeriSize / 4 + 1] == ref.H;  // what the tone map reads
+  got = ref;
+  got.g[0] = ReadLevel(r, r.obj.tex[0][O::kTxG0], ref.w[0], ref.h[0]);
+  got.g[1] = ReadLevel(r, r.obj.tex[0][O::kTxG1], ref.w[1], ref.h[1]);
+  got.g[2] = ReadLevel(r, r.obj.tex[0][O::kTxG2], ref.w[2], ref.h[2]);
+  got.low = ReadLevel(r, r.obj.tex[0][O::kTxLow], ref.w[0], ref.h[0]);
+  got.streak = ReadLevel(r, r.obj.tex[0][O::kTxStreak], ref.w[1], ref.h[1]);
+  auto diff = [&](const std::vector<float>& a, const std::vector<float>& b) {
+    double top = 1e-9, d = 0;
+    for (size_t i = 0; i < a.size(); ++i) top = std::max<double>(top, b[i]), d = std::max<double>(d, std::fabs(a[i] - b[i]));
+    out.worstRef = std::max(out.worstRef, d / top);
+  };
+  for (int l = 0; l < 3; ++l) diff(got.g[l], ref.g[l]);
+  if (lowOn) diff(got.low, ref.low);
+  diff(got.streak, ref.streak);
+  auto at = [&](double tx, float* glare, float* low, double ty = 0) {
+    GlareAtRef(got, cb, static_cast<float>(tx * p00 / 2 + 0.5), static_cast<float>(ty / 0.3 + 0.5), glare, low);
+  };
+  float g[3], l[3];
+  const double off[3] = {0.05, 0.1, 0.2};
+  for (int i = 0; i < 3; ++i) at(-0.5 + off[i], g, l), out.halo[i] = g[1];
+  double sum = 0, m1 = 0, m2 = 0;
+  const double dt = 0.0002;
+  for (double ty = -0.1; ty < 0.1; ty += 0.0031) {  // the derivative of the edge: its spread
+    double prev = 0;
+    for (double t = -0.05; t < 0.05; t += dt) {
+      at(0.5 + 0.3 * ty + t, g, l, ty);
+      const double w = l[1] - prev, x = t - dt / 2;
+      prev = l[1], sum += w, m1 += w * x, m2 += w * x * x;
+    }
+  }
+  out.lowSigma = std::sqrt(std::max(m2 / sum - (m1 / sum) * (m1 / sum), 0.0));
+  out.low = got.low;
+  return out;
+}
+inline void WideGlareTests() {
+  using namespace cgrade;
+  using cpass::GlareWide;
+  Check(GlareWide(1074, 1060) == 1 && GlareWide(2560, 2560) == 1 && GlareWide(2561, 100) == 2 && GlareWide(100, 5120) == 2 &&
+            GlareWide(5121, 5000) == 4,
+        "wide periphery: 4 px a texel up to 2560 px, 8 up to 5120, 16 above");
+  Rig r;
+  const bool made = MakeRig(r);
+  Check(made, "wide periphery: rig (WARP)");
+  if (!made) return;
+  GlareSequence(r);  // the pass's own frames first, as in the game
+  cpass::g_rt = cpass::Rt{};
+  for (int v = 0; v < 4; ++v) cpass::NoteLdr(v, kW, kH);
+  cpass::g_obj.store(&r.obj);
+  ModeParams p = EnhancedDefaults();
+  p.adaptBright = p.adaptDark = p.meterFocus = 0;
+  p.glare = 1, p.glareStreak = 0.3, p.dither = 0;
+  SetParams(p, 2);
+  cpass::g_mode = 2, cpass::g_sunValid = true, cpass::g_sunY = -0.31f;
+  for (int f = 0; f < 2; ++f)
+    for (int v = 0; v < 4; ++v) DrawView(r, v);
+  const ColorCb cb = BuildCb(p, true, -0.31, cpass::g_rt.frame, 0, false, true);
+  const std::vector<float> s = ReadState(r);
+  const float ec = std::fabs(s[cpass::kStEcRow / 4]) > 0 ? s[cpass::kStEcRow / 4 + 3] : 0.861f;
+  const float ex = std::exp2(ec + cb.evOffset);  // no adaptation of ours: DCS's adapted luminance, 0.18 (SetLum)
+  Check(cpass::g_rt.lowOn && cpass::g_rt.glareOn, "wide periphery: the frame's constants ask for glare and the night low-pass");
+  // The low-pass and all counters below run with the pass's CS constants bound as in the hook.
+  WideRun base = RunWide(r, cb, ex, 1074), plain = RunWide(r, cb, ex, 1074, false);
+  Check(base.ok && base.low == plain.low && !base.low.empty(),
+        "night blur: at the pilot's periphery size the low-pass is bit for bit the plain 4 px one");
+  bool ran = true, ref = true, sameLow = true, sameHalo = true;
+  for (int W : {1074, 1400, 2048, 2560, 2562, 3400, 5120, 5424}) {
+    const WideRun a = W == 1074 ? base : RunWide(r, cb, ex, W);
+    printf("     (periphery %d px: ran %d, against the reference %.5f, night blur %.4f deg, halo %.5f %.5f %.5f)\n", W, a.ok,
+           a.worstRef, a.lowSigma * 57.29578, a.halo[0], a.halo[1], a.halo[2]);
+    ran = ran && a.ok && a.halo[0] > 1e-4 && a.halo[2] > 1e-5;
+    ref = ref && a.worstRef < 0.005;
+    sameLow = sameLow && std::fabs(a.lowSigma / base.lowSigma - 1) < 0.05;
+    for (int i = 0; i < 3; ++i) sameHalo = sameHalo && std::fabs(a.halo[i] / base.halo[i] - 1) < 0.10;
+  }
+  Check(ran, "wide periphery: glare and night blur run over 2560 px too (they switched off before)");
+  Check(ref, "wide periphery: WARP = the CPU reference at every size (< 0.5 %)");
+  Check(sameLow, "night blur: the same angle at every size from 1074 to 5424 px (< 5 %)");
+  Check(sameHalo, "wide periphery: the halo has the same strength at the same angle as at 1074 px (< 10 %)");
+  cpass::g_sunValid = false, cpass::g_sunY = 0.0f;
+  SetParams(EnhancedDefaults(), 2);
+  cpass::g_obj.store(nullptr);
+  r.Release();
+}
+
 // Two parts (main() runs each as its own group). kClock: the colour pass on WARP, whose eye adaptation goes by the real
 // time between frames; kFunctional: the rest.
 enum Part { kFunctional = 1, kClock = 2, kEverything = 3 };
@@ -1987,6 +2142,7 @@ inline void Run(int part = kEverything) {
   GlareHalfBytecode();  // f7 vram-engine-2
   GlareHalfRig();
   GlareHalfAddressing();
+  WideGlareTests();
 }
 
 }  // namespace cmtest
