@@ -97,6 +97,10 @@ public static class ProfileValidation
         Range("quad-sharpening", profile.QuadSharpening, 0, 1);
         Range("quad-periphery-contrast", profile.QuadPeripheryContrast, 0, 1);
         Range("quad-edge-blend", profile.QuadEdgeBlend, 0, .5);
+        Range("quad-head-yaw-gain", profile.QuadHeadYawGain, -1, 1);
+        Range("quad-head-pitch-gain", profile.QuadHeadPitchGain, -1, 1);
+        Range("quad-head-yaw-deadzone", profile.QuadHeadYawDeadzone, 0, 10);
+        Range("quad-head-pitch-deadzone", profile.QuadHeadPitchDeadzone, 0, 10);
         Range("quad-gaze-glide", profile.QuadGazeGlideMs, 0, 100);
         Range("quad-focus-fade-in", profile.QuadFocusFadeIn, 0, 3);
         Range("quad-band-match", profile.QuadBandMatch, 0, 1);

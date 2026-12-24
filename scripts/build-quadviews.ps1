@@ -26,7 +26,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Quad Views dependencies failed.' }
 # sources, plus whole files of its own from native/quadviews (see below).
 $quadPatches = @(Get-ChildItem -LiteralPath (Join-Path $workspaceRoot 'patches/quadviews') -Filter '*.patch' -File -ErrorAction SilentlyContinue | Sort-Object Name)
 if ($quadPatches.Count -eq 0) { throw 'No Quad Views patches found in patches/quadviews: the build would ship Quad Views without DCS Control''s changes.' }
-$ownSources = @('dcsvr_gaze.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
+$ownSources = @('dcsvr_gaze.h', 'dcsvr_headtrack.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
     'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_twolayer_ps.hlsl',
     'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h')
 # What the patched tree is made from: every patch (name and LF text) and every own source, as one hash.

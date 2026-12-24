@@ -220,6 +220,29 @@ if ok then
         end
       end
     end
+    -- Fixed focus can be switched on in flight. Track the local DCS command even while it is off.
+    local recenter = os.getenv('DCSVR_HEAD_FOCUS') == '1' and native('DcsQvCull_Recenter')
+    if recenter then
+      local start, frame = cb.onSimulationStart, cb.onSimulationFrame
+      local input, center, held
+      cb.onSimulationStart = function()
+        if start then start() end
+        input = require('Input')
+        center = input.getEnvTable().Actions.iCommandViewCenter
+        held = false
+      end
+      cb.onSimulationFrame = function()
+        if frame then frame() end
+        if not input then return end
+        -- The command repeats while held. Leave the queue for DCS to process.
+        local down = false
+        for _, event in ipairs(input.getInputActions()) do
+          if event.action == center then down = true break end
+        end
+        if down and not held then recenter() end
+        held = down
+      end
+    end
     if aglTick then
       local before = cb.onSimulationFrame
       cb.onSimulationFrame = function()

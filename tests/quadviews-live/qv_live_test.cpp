@@ -106,6 +106,15 @@ int main() {
         Check(effective.size() == 2 && effective["focus_multiplier"] == "1.25", "parser: every active key is recorded");
     }
 
+    {
+        Values v;
+        dcsvr::live::ParseText("[exe:DCS]\ndcsvr_head_focus=1\ndcsvr_head_yaw_gain=-0.2\ndcsvr_head_pitch_deadzone=3\n"
+                               "dcsvr_far_depth_toggle=122:6\n", Dcs, v);
+        Check(v.head.enabled && Near(v.head.yawGain, -.2f) && Near(v.head.pitchDeadzone, 3.f) &&
+                  v.farKeyVk == 122 && v.farKeyMods == 6,
+              "Head angle settings reload independently of Far depth");
+    }
+
     // --- 0026: the eye-tracking filter's keys, Far depth's curve and key, as the layer's start-up parse reads them.
     {
         Values g;
