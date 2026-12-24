@@ -7,6 +7,7 @@
 #include <random>
 
 #include "dcsvr_gaze.h"
+#include "dcsvr_headtrack.h"
 #include "reference/dcsvr_gaze_before_tail.h"
 
 namespace {
@@ -49,6 +50,33 @@ Frame Locate(dcsvr::GazeFilter& f, const dcsvr::GazeSettings& s, int64_t t, floa
 } // namespace
 
 int main() {
+    {
+        struct View { struct { struct { float x, y, z, w; } orientation; } pose; } eyes[2]{};
+        dcsvr::HeadFocus focus;
+        dcsvr::HeadSettings settings;
+        const auto look = [&](int time, float yaw, float pitch, bool down = false) {
+            for (auto& eye : eyes) {
+                float a = yaw * 0.5f, b = pitch * 0.5f;
+                eye.pose.orientation = {std::cos(a) * std::sin(b), -std::sin(a) * std::cos(b),
+                                        std::sin(a) * std::sin(b), std::cos(a) * std::cos(b)};
+            }
+            if (down) dcsvr::headRecenter = true;
+            return focus.Update(eyes, eyes, time, settings);
+        };
+        settings.enabled = true;
+        Check(look(0, .5f, -.5f).yaw > 0.f, "Head angle starts relative to OpenXR forward");
+        look(1, 3.1f, 0.f, true);
+        Check(look(2, -3.12f, 0.f).yaw == 0.f, "Head yaw wraps inside the deadzone");
+        const auto shift = look(3, -2.9f, -0.2f);
+        Check(shift.yaw > 0.f && shift.pitch < 0.f && look(3, 0.f, 0.f).yaw == shift.yaw, "One head shift per display time");
+        const auto centered = look(4, 1.f, -.4f, true);
+        Check(centered.yaw == 0.f && centered.pitch < 0.f && look(5, 1.3f, 0.f).yaw > 0.f, "DCS centers yaw only");
+        float low = -0.3f, high = 0.1f;
+        const float width = std::tan(high) - std::tan(low);
+        dcsvr::HeadFocus::Move(low, high, -0.9f, 0.8f, 2.f);
+        Check(std::abs(high - 0.8f) < 1e-5f && std::abs(std::tan(high) - std::tan(low) - width) < 1e-5f,
+              "Head offset keeps the inset width at the edge");
+    }
     dcsvr::GazeSettings on;
     on.widening = true;
     on.deadzoneDeg = 0.5f;

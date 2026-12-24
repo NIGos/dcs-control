@@ -332,6 +332,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 var settings = PathPolicy.UnderRoot(profileRoot, "quadviews/settings.cfg");
                 AddText(settings, File.ReadAllText(PathPolicy.UnderRoot(provider, "settings.cfg")) + "\n" + ConfigurationWriters.QuadViews(profile), "Profile Quad Views settings");
                 environment["DCSVR_QUAD_SETTINGS"] = settings;
+                if (profile.SupportsHeadFocus && profile.UsesEngineModule) environment["DCSVR_HEAD_FOCUS"] = "1";
             }
             AddText(PathPolicy.UnderRoot(layersRoot, "quad-views.json"), explicitManifest, ownQuadViews is not null ? "Your own Quad Views, in its place among the profile's layers" : "Profile Quad Views manifest");
             layerNames.Add("XR_APILAYER_MBUCCHIA_quad_views_foveated");

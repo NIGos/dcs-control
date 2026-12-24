@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "dcsvr_gaze.h"
+#include "dcsvr_headtrack.h"
 
 namespace dcsvr::live {
 
@@ -70,7 +71,9 @@ inline constexpr const char* Keys[] = {"sharpen_focus_view",      "smoothen_focu
                                        "dcsvr_far_depth_world_ipd", "dcsvr_far_depth_z0_m",    "dcsvr_far_depth_gamma",
                                        "dcsvr_far_depth_toggle",  "dcsvr_two_layers_opaque_ramp",
                                        "dcsvr_temporal_saccade_reset", "dcsvr_gaze_glide_ms", "dcsvr_focus_fade_in",
-                                       "dcsvr_band_match",        "dcsvr_band_match_color",    "dcsvr_band_stats"};
+                                       "dcsvr_band_match",        "dcsvr_band_match_color",    "dcsvr_band_stats",
+                                       "dcsvr_head_focus", "dcsvr_head_yaw_gain", "dcsvr_head_pitch_gain",
+                                       "dcsvr_head_yaw_deadzone", "dcsvr_head_pitch_deadzone"};
 
 inline bool IsLiveKey(const std::string& name) {
     for (const char* key : Keys) {
@@ -91,6 +94,7 @@ struct Values {
     bool temporalSaccadeReset{true};
     // The eye-tracking filter's settings, as m_dcsvrGaze holds them.
     dcsvr::GazeSettings gaze{};
+    HeadSettings head{};
     // Far depth's curve as the parse leaves it (layer.cpp ParseConfigurationStatement): the last valid preset line (-1:
     // none, Quad Views' defaults, which are the Default preset's curve), a world_ipd line after it (a preset line resets
     // it), an explicit Z0 or gamma from any line (0: none; it wins over the preset). FarCurve applies them.
@@ -143,7 +147,7 @@ inline bool operator==(const Values& a, const Values& b) {
     return a.sharpen == b.sharpen && a.smoothing == b.smoothing && a.taper == b.taper &&
            a.peripherySharpen == b.peripherySharpen && a.temporal == b.temporal && a.tauMs == b.tauMs &&
            a.rampDeg == b.rampDeg && a.clip == b.clip && a.temporalSaccadeReset == b.temporalSaccadeReset &&
-           SameGaze(a.gaze, b.gaze) && SameFarCurve(a, b) &&
+           a.head == b.head && SameGaze(a.gaze, b.gaze) && SameFarCurve(a, b) &&
            a.farKeyVk == b.farKeyVk && a.farKeyMods == b.farKeyMods && a.opaqueRamp == b.opaqueRamp &&
            a.focusFadeIn == b.focusFadeIn &&
            a.bandMatch == b.bandMatch && a.bandMatchColor == b.bandMatchColor && a.bandStats == b.bandStats;
@@ -260,6 +264,15 @@ inline bool ApplyKey(const std::string& name, const std::string& value, Values& 
     } else if (name == "dcsvr_gaze_glide_ms") {
         if (!ToFloat(value, f)) return false;
         io.gaze.glideMs = std::clamp(f, 0.f, 200.f);
+    } else if (name == "dcsvr_head_focus") {
+        if (!ToInt(value, i)) return false;
+        io.head.enabled = i != 0;
+    } else if (name == "dcsvr_head_yaw_gain" || name == "dcsvr_head_pitch_gain") {
+        if (!ToFloat(value, f)) return false;
+        (name == "dcsvr_head_yaw_gain" ? io.head.yawGain : io.head.pitchGain) = std::clamp(f, -1.f, 1.f);
+    } else if (name == "dcsvr_head_yaw_deadzone" || name == "dcsvr_head_pitch_deadzone") {
+        if (!ToFloat(value, f)) return false;
+        (name == "dcsvr_head_yaw_deadzone" ? io.head.yawDeadzone : io.head.pitchDeadzone) = std::clamp(f, 0.f, 10.f);
     } else if (name == "dcsvr_far_depth_preset") {
         // subtle, default, strong, near or 0-3 (anything else is skipped, as Quad Views' parse throws on it).
         const std::string word = Word(value);
@@ -428,6 +441,11 @@ inline std::string Changes(const Values& before, const Values& after) {
     add("dcsvr_gaze_deadzone", before.gaze.deadzoneDeg, after.gaze.deadzoneDeg, "%.2f");
     add("dcsvr_lost_ease_ms", before.gaze.lostEaseMs, after.gaze.lostEaseMs, "%.0f");
     add("dcsvr_gaze_glide_ms", before.gaze.glideMs, after.gaze.glideMs, "%.0f");
+    add("dcsvr_head_focus", before.head.enabled, after.head.enabled, "%.0f");
+    add("dcsvr_head_yaw_gain", before.head.yawGain, after.head.yawGain, "%.2f");
+    add("dcsvr_head_pitch_gain", before.head.pitchGain, after.head.pitchGain, "%.2f");
+    add("dcsvr_head_yaw_deadzone", before.head.yawDeadzone, after.head.yawDeadzone, "%.1f");
+    add("dcsvr_head_pitch_deadzone", before.head.pitchDeadzone, after.head.pitchDeadzone, "%.1f");
     add("dcsvr_far_depth_preset", before.farPreset, after.farPreset, "%.0f");
     add("dcsvr_far_depth_world_ipd", before.farWorldIpdSet ? before.farWorldIpd : -1.f,
         after.farWorldIpdSet ? after.farWorldIpd : -1.f, "%.2f");

@@ -925,6 +925,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { blocked.Add(name); continue; }
             var selfWritten = LiveSettings.SelfWritten(name) && entry.IniValues is not null && wanted.IniValues is not null;
             var content = wanted.Content;
+            // Keep other Quad Views changes live on flights started with a layer predating head focus.
+            if (name == LiveSettings.QuadFile && launchDraft.SupportsHeadFocus && !available.Contains("quadHeadFocus"))
+                content = IniFile.Encode(IniFile.Decode(content).Replace(ConfigurationWriters.HeadFocusLines(launchDraft), ""), content);
             // PupilShift.ini's Ipd is DCS's custom IPD, which the layer applies while DCS's own option is off. That option
             // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
             // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
