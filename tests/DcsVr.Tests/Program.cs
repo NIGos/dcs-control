@@ -8979,6 +8979,29 @@ Test("Hashing the PC page's files never puts an older inventory back over a scan
     field = older;
     Require(WindowsInventory.HashLatestAsync(() => field, h => field = h, hash: i => i with { OptionsPath = "hashed" }).GetAwaiter().GetResult() && field is { DcsExecutable: "older", OptionsPath: "hashed" });
 });
+Test("DCS's settings are read again after DCS changed them, also when a scan that began before ends later (GitHub #87)", () =>
+{
+    string Options(string name, string aa) => Make("dcs-reread/" + name + "/options.lua", "options = {\n\t[\"graphics\"] = {\n\t\t[\"AA\"] = \"" + aa + "\",\n\t},\n}\n");
+    var path = Options("a", "TAA"); var t = new DateTime(2026, 12, 24, 10, 0, 0, DateTimeKind.Utc); File.SetLastWriteTimeUtc(path, t);
+    var chosen = path; var scan = new InventorySnapshot { DcsExecutable = "scan 1", DcsSettings = WindowsInventory.ReadDcsSettings(path) }; var held = scan; var reads = 0;
+    var refresh = new DcsSettingsRefresh(); Action? during = null;
+    void Changed() => refresh.RefreshAsync(() => chosen, () => held, i => held = i, p => { reads++; var s = WindowsInventory.ReadDcsSettings(p); during?.Invoke(); return s; }).GetAwaiter().GetResult();
+    string? Aa() => held.DcsSettings.GetValueOrDefault("graphics.AA")?.Trim('"');
+    Changed(); Changed();
+    Require(ReferenceEquals(held, scan) && reads == 1, "nothing changed: read once, the inventory stays the same object");
+    Options("a", "DLAA"); File.SetLastWriteTimeUtc(path, t.AddMinutes(1)); Changed();
+    Require(Aa() == "DLAA" && held.DcsExecutable == "scan 1", "DLAA set in DCS: " + Aa());
+    held = scan with { DcsExecutable = "scan 2" }; Changed();
+    Require(Aa() == "DLAA" && held.DcsExecutable == "scan 2", "a scan with the values from before ended later: " + Aa());
+    // Another install's options.lua with the same write time (a copied Saved Games folder).
+    chosen = Options("b", "MSAA"); File.SetLastWriteTimeUtc(chosen, t.AddMinutes(1)); Changed();
+    Require(Aa() == "MSAA", "another options.lua: " + Aa());
+    // Chosen while the first one is being read: its values are not taken for the other's.
+    File.SetLastWriteTimeUtc(chosen, t.AddMinutes(2)); var before = held; during = () => chosen = path; Options("b", "OFF"); Changed();
+    Require(ReferenceEquals(held, before), "options.lua chosen anew during the reading");
+    // Being written: the last values stay, and it is read once it is whole.
+    during = null; Changed(); Require(Aa() == "DLAA", Aa() ?? "none"); File.Delete(path); Changed(); Require(Aa() == "DLAA", "missing: the last values stay");
+});
 Test("baseline.json after an apply and a restore holds only members 0.5.10 knows (it refuses unknown ones)", () =>
 {
     var f = SyncFixture("baseline-0510");

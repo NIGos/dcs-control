@@ -1488,19 +1488,12 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         await RefreshEyeResolution();
         RefreshVram();
     }
-    private DateTime _optionsRead;
+    private readonly DcsSettingsRefresh _dcsSettings = new();
     /// <summary>DCS's own settings again when options.lua changed since they were read (the pilot turned DLSS on in DCS),
     /// so a check about them does not wait for the next scan. An options.lua being written keeps the last values.</summary>
     private async Task RereadDcsSettings()
     {
-        if (capture is not null || (_options ?? _inventory.OptionsPath) is not { } path) return;
-        try
-        {
-            var written = await Task.Run(() => File.GetLastWriteTimeUtc(path)); if (written == _optionsRead) return;
-            var settings = await Task.Run(() => WindowsInventory.ReadDcsSettings(path));
-            _inventory = _inventory with { DcsSettings = settings }; _optionsRead = written;
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
+        if (capture is null) await _dcsSettings.RefreshAsync(() => _options ?? _inventory.OptionsPath, () => _inventory, fresh => _inventory = fresh);
     }
     /// <summary>The census shown now: the offline host's stand-in as of its last scan, or the last one that landed.</summary>
     private VramCensus? _vram => offline ? _offlineVramShown : _vramCache.Census;

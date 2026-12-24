@@ -5,6 +5,32 @@ using System.Text.RegularExpressions;
 
 namespace DcsVr.Core;
 
+/// <summary>DCS's own settings in the inventory the app holds, read again when options.lua changed since they were read
+/// (<see cref="WindowsInventory.ReadDcsSettings"/>). Remembers the file, its write time and the settings it left in the
+/// inventory: a scan that began before the change and ended after the reading, or an inventory put back, holds other
+/// settings, so the file is read again. Called on one thread (the app's window).</summary>
+public sealed class DcsSettingsRefresh
+{
+    private (string Path, DateTime Written, IReadOnlyDictionary<string, string> Settings)? _read;
+    public async Task RefreshAsync(Func<string?> options, Func<InventorySnapshot> current, Action<InventorySnapshot> store, Func<string, Dictionary<string, string>>? read = null)
+    {
+        if (options() is not { } path) return;
+        try
+        {
+            // The time first: a write during the reading is seen at the next call.
+            var written = await Task.Run(() => File.GetLastWriteTimeUtc(path));
+            if (_read is { } last && last.Path == path && last.Written == written && ReferenceEquals(last.Settings, current().DcsSettings)) return;
+            var settings = await Task.Run(() => (read ?? WindowsInventory.ReadDcsSettings)(path));
+            if (options() != path) return; // another options.lua was chosen meanwhile
+            var now = current();
+            // The same values keep the inventory as it is (HashLatestAsync hashes a replaced one again).
+            if (now.DcsSettings.Count != settings.Count || settings.Any(s => now.DcsSettings.GetValueOrDefault(s.Key) != s.Value)) store(now with { DcsSettings = settings });
+            _read = (path, written, current().DcsSettings);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { } // being written: the last values stay
+    }
+}
+
 public sealed class WindowsInventory
 {
     /// <summary>"DCS" or "DCS.&lt;variant&gt;" from &lt;install&gt;\dcs_variant.txt, the Saved Games folder that install uses;
