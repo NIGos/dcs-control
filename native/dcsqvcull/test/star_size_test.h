@@ -346,6 +346,7 @@ struct FdKeep {
   }
 };
 
+void ToggleTests(Rig& r, const char* name);  // below
 // Identity by output, then frames of four views through StarBoundary and the armed draw entries.
 void HookTests(Rig& r, const char* name) {
   if (fd::g_armTable || fd::g_drawArmed || fd::ForeignTableHooks()) {
@@ -404,6 +405,7 @@ void HookTests(Rig& r, const char* name) {
           "stars: from the next frame every view is drawn by angle, with the sizes copied from the focus view's own constants");
     Check(g_noRef.load() >= noRef0 + 2 && g_swapped[0].load() == was[0] + 1 && g_swapped[3].load() >= was[3] + 2,
           "stars: the counters per view");
+    ToggleTests(r, name);
     fd::g_s.lastHmdCount = 2;
     std::vector<std::vector<float>> plain;
     frame(&plain);
@@ -462,6 +464,145 @@ void HookTests(Rig& r, const char* name) {
     Check(false, "stars: the other stand-in builds");
   }
   printf("  %s: hook path done\n", name);
+}
+
+// Flight 20261224-0835: view 0 lost one of its two star draws a frame. d3d11 submits inside a state call and puts its "after flush" entries
+// into the context's table; the next draw through them went past our draw hook. WARP does not submit there, so d3d11's own Flush is called right
+// before the state call: the table the hooks find after the call is the same.
+void RawFlush(ID3D11DeviceContext* c) {
+  using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*);
+  void** vt = *reinterpret_cast<void***>(c);
+  void* own = fd::g_tpArmed[fd::kTpFlush] ? fd::g_tpOrig[fd::kTpFlush] : vt[DcsQv_ContextSlot("Flush")];
+  reinterpret_cast<Fn>(own)(c);
+}
+// The state calls an effect makes before a draw, each setting what is bound.
+struct Apply {
+  static constexpr int kCalls = 20;
+  static const char* Name(int k) {
+    static const char* const n[kCalls] = {"GSSetShader", "GSSetConstantBuffers", "GSSetShaderResources", "GSSetSamplers", "PSSetShader", "VSSetShader", "PSSetConstantBuffers",
+                                          "PSSetShaderResources", "VSSetShaderResources", "VSSetConstantBuffers", "IASetVertexBuffers", "IASetIndexBuffer", "IASetInputLayout",
+                                          "IASetPrimitiveTopology", "OMSetBlendState", "OMSetDepthStencilState", "RSSetState", "RSSetViewports", "OMSetRenderTargets", "Map"};
+    return n[k];
+  }
+  ID3D11GeometryShader* gs = nullptr;
+  ID3D11Buffer *b0 = nullptr, *b6 = nullptr, *b7 = nullptr, *ib = nullptr, *vb = nullptr, *dyn = nullptr;
+  ID3D11ShaderResourceView* white = nullptr;
+  ID3D11SamplerState* smp = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11InputLayout* il = nullptr;
+  ID3D11BlendState* bs = nullptr;
+  ID3D11RasterizerState* rs = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  explicit Apply(Rig& r) : gs(r.gs), b0(r.b0), b6(r.b6), b7(r.b7), vb(r.vb), ps(r.ps), vs(r.vs), rtv(r.rtv) {
+    DXGI_FORMAT f;
+    UINT o;
+    r.c->GSGetShaderResources(125, 1, &white), r.c->GSGetSamplers(0, 1, &smp), r.c->IAGetInputLayout(&il), r.c->IAGetIndexBuffer(&ib, &f, &o);
+    r.c->OMGetBlendState(&bs, nullptr, nullptr), r.c->RSGetState(&rs);
+    const D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE};
+    r.d->CreateBuffer(&bd, nullptr, &dyn);
+  }
+  ~Apply() {
+    for (IUnknown* p : std::initializer_list<IUnknown*>{white, smp, il, ib, bs, rs, dyn})
+      if (p) p->Release();
+  }
+  void Call(ID3D11DeviceContext* c, int k, const D3D11_VIEWPORT& vp) {
+    const UINT stride = sizeof(StarVertex), off = 0;
+    ID3D11Buffer* two[2] = {b6, b7};
+    ID3D11Buffer* noB = nullptr;
+    ID3D11ShaderResourceView* noV = nullptr;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    switch (k) {
+      case 0: c->GSSetShader(gs, nullptr, 0); break;
+      case 1: c->GSSetConstantBuffers(0, 1, &b0), c->GSSetConstantBuffers(6, 2, two); break;
+      case 2: c->GSSetShaderResources(125, 1, &white); break;
+      case 3: c->GSSetSamplers(0, 1, &smp); break;
+      case 4: c->PSSetShader(ps, nullptr, 0); break;
+      case 5: c->VSSetShader(vs, nullptr, 0); break;
+      case 6: c->PSSetConstantBuffers(0, 1, &b0); break;
+      case 7: c->PSSetShaderResources(0, 1, &noV); break;
+      case 8: c->VSSetShaderResources(0, 1, &noV); break;
+      case 9: c->VSSetConstantBuffers(0, 1, &noB); break;
+      case 10: c->IASetVertexBuffers(0, 1, &vb, &stride, &off); break;
+      case 11: c->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0); break;
+      case 12: c->IASetInputLayout(il); break;
+      case 13: c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST); break;
+      case 14: c->OMSetBlendState(bs, nullptr, 0xffffffffu); break;
+      case 15: c->OMSetDepthStencilState(nullptr, 0); break;
+      case 16: c->RSSetState(rs); break;
+      case 17: c->RSSetViewports(1, &vp); break;
+      case 18: c->OMSetRenderTargets(1, &rtv, nullptr); break;
+      case 19:
+        if (SUCCEEDED(c->Map(dyn, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) c->Unmap(dyn, 0);
+        break;
+    }
+  }
+};
+
+// Two star draws per view, d3d11's table toggled in view 0 at one state call before the first or the second. The right eye's view is never touched.
+void ToggleTests(Rig& r, const char* name) {
+  Apply ap(r);
+  Pass pass("TransparentDecalPass");
+  bool back = true;
+  // how: 0 the whole effect before each draw; 1 before the second draw the one call only; 2 as 0, and $Globals uploaded anew before the draw.
+  auto frame = [&](int at, int draw, int how, std::vector<std::vector<float>>* pics) {
+    ++fd::g_s.frame;
+    for (int v = 0; v < 4; ++v) {
+      fd::g_s.hmdOrd = v;
+      const View& w = v < 2 ? kPeriph : kFocus;
+      r.Set(w, 0.0002f, 0.0003f, 1);
+      D3D11_VIEWPORT vp{};
+      UINT n = 1;
+      r.c->RSGetViewports(&n, &vp);
+      const D3D11_VIEWPORT old{0, 0, 64, 64, 0, 1};  // another pass's
+      r.c->RSSetViewports(1, &old), r.c->GSSetShader(nullptr, nullptr, 0);
+      fd::StarBoundary(&pass, true, plod::kOther);
+      for (int d = 0; d < 2; ++d) {
+        for (int k = 0; k < Apply::kCalls; ++k) {
+          const bool here = v == 0 && d == draw && k == at;
+          if (d == 1 && how == 1 && !here) continue;
+          if (here) RawFlush(r.c);
+          ap.Call(r.c, k, vp);
+        }
+        if (how == 2) {
+          std::vector<uint8_t> g(r.b.globals);
+          Put(g, r.b.off.matWorld, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+          Put(g, r.b.off.uScale, {1.0f, 1.0f / w.w, 1.0f / w.h});
+          r.c->UpdateSubresource(r.b0, 0, nullptr, g.data(), 0, 0);
+        }
+        r.c->DrawIndexed(1, 0, 0);
+      }
+      fd::StarBoundary(&pass, false, plod::kOther);
+      ID3D11GeometryShader* g = nullptr;
+      ID3D11Buffer* cb = nullptr;
+      ID3D11ShaderResourceView* sv = nullptr;
+      r.c->GSGetShader(&g, nullptr, nullptr), r.c->GSGetConstantBuffers(kCbSlot, 1, &cb), r.c->GSGetShaderResources(kSrvSlot, 1, &sv);
+      back = back && g == r.gs && !cb && !sv && fd::g_szView < 0 && !fd::g_drawArmed && !fd::g_armTable;
+      if (g) g->Release();
+      if (cb) cb->Release();
+      if (sv) sv->Release();
+      if (pics) pics->push_back(r.Read());
+    }
+  };
+  std::vector<std::vector<float>> want, stock;
+  g_want = false, frame(-1, 0, 0, &stock), g_want = true;
+  frame(-1, 0, 0, nullptr), frame(-1, 0, 0, nullptr), frame(-1, 0, 0, &want);
+  Check(want[0] == want[1] && want[2] == want[3] && want[0] != stock[0] && want[2] != stock[2], "stars: two draws a view, all by angle");
+  int bad = 0, cases = 0;
+  std::string where;
+  for (int how = 0; how < 3; ++how)
+    for (int draw = 0; draw < 2; ++draw)
+      for (int at = 0; at < Apply::kCalls; ++at) {
+        std::vector<std::vector<float>> p;
+        frame(at, draw, how, &p);
+        ++cases;
+        if (p[0] == want[0] && p[1] == want[0] && p[2] == want[2] && p[3] == want[2]) continue;
+        if (++bad <= 12) where += std::string(where.empty() ? "" : ", ") + Apply::Name(at) + " before draw " + std::to_string(draw + 1) + " way " + std::to_string(how);
+      }
+  printf("  %s: d3d11's table toggled at a state call of view 0's star pass: %d of %d cases with another picture%s%s\n", name, bad, cases, bad ? ": " : "", where.c_str());
+  Check(!bad, "stars: no star draw goes past us when d3d11 toggles its table at any state call before either draw: both eyes the same");
+  Check(back, "stars: DCS's shader, our slots and the table are DCS's after every such pass");
+//NET
 }
 
 int g_outs = 0;
