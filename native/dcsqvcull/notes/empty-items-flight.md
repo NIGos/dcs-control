@@ -634,6 +634,17 @@ what that does not see. No uncapped flight of it.
 - **The camera at rest** is the one the culling hook decodes in any case (`left_cam.h`). Without Quad Views there is none: there it is the quiet of 13, until the way is straight.
 - **Back** it starts as switched on, with new recordings, but its first check needs one full round, not four, if four had been through. The key or the flight mode at 0 ends the rest, and so does no camera for 3 s (the mission left); after a restart the aircraft stands or flies level, which ends it like any straight way.
 
-**Open: the check's hidden cost in straight flight.** In the round of the GO (`20261223-0230`) a check ran 49 % of the time. If it costs there what it costs in the turn, most of the 0.20 ms net goes. Its block pairs (interval -0.02 [-0.06, +0.02], at the headset's cap) cannot tell; it needs the key 0 and 1 in turn, straight, uncapped, by frame time.
+**Open: the check's hidden cost in straight flight.** In the round of the GO (`20261223-0230`) a check ran 49 % of the time. If it costs there what it costs in the turn, most of the 0.20 ms net goes. Its block pairs (interval -0.02 [-0.06, +0.02], at the headset's cap) cannot tell; it needs the key 0 and 1 in turn, straight, uncapped, by frame time: `ewstraight` in the ledger's row.
+Parked is not in this doubt: no check ran in the parked stretches of rounds `20261223-0427` (130 s) and `20261224-1210` (368 s).
+
+**Where a check's time goes, by the code and the logs** (nothing built for it).
+
+- In its account (0.126 to 0.155 ms a frame): the calls made twice, the copies' commands, the compares and the read-back, all on the render thread, spread by `kPaceMs`.
+- Not the cause: the watch's second question while two lists stand (watch_ms with a check in the line 0.101, 0.279, 0.223 against 0.099, 0.272, 0.227 without; rounds `20261223-0230`, `20261224-1237`, `-0521`).
+- In no account, and not told apart by these logs: the card's side of it (each checked call draws twice, copies whole targets four times and reads two back, 2.3 to 3 MB a frame); the caches after that; the hooks on every draw of DCS during the whole check, though only the checked call needs them.
+
+**Fewer checks with the proof whole** [estimate, not flown]. Fewer calls or items a list: no, each list is new and each of its calls has to be compared before it leaves anything out. Fewer lists: yes, by a key there is, `EmptyItemSkipAhead=30`
+(the path is made anew at its half: every 12 to 15 s, not 7.5): about half the checks for about 2 % fewer items on the recordings (500 kt), 0.08 to 0.12 ms a frame if a running check costs 0.47. A longer path meets more blocks written since. Two more, not built: the draw
+hooks in for the checked call only; the compare on the card, bit for bit, with a few bytes read back, not the pictures.
 
 **Tests** (`Turns`, WARP): the flown circle, parked, taxi, take-off, 2 deg/s, turns of 5 and 7 s, a helicopter's circle, F2 and back, a turn the other way, weaving, 20 turns one after another; the rest with every hook out and DCS's own calls, the way back, switched off at rest, no camera, without Quad Views.
