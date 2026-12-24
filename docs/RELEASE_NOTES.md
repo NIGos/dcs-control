@@ -4,6 +4,9 @@
 
 - With Pimax Play in Fine (Detail) mode, the bundled Quad Views now uses the focus size set there. Before, a small focus
   area became a very large one (GitHub #85). Your profile is updated at the next launch.
+- Pimax Play's Quick mode is now read at its real size too: FOV 30 leaves a focus area of 70% of the view, and Vertical
+  Offset moves it. Your saved profiles keep the size you flew, now under **Set here**. Choose **From Pimax Play** for
+  the real size; it is larger for most settings, so it costs more performance.
 
 # 0.8.1 preview
 
