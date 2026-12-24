@@ -171,7 +171,7 @@ void ConfigurePerception() {
     if (logged != g_cfg.hookLean) {
       logged = g_cfg.hookLean;
       const uint32_t b = g_hookLean.load(std::memory_order_relaxed);
-      Log("hook lean: HookLean=%d (upload statistics %s, other locks %s, one upload chain %s; PayloadLean's own counts %s)", g_cfg.hookLean, (b & kHlCounts) ? "on" : "off",
+      Log("hook lean: HookLean=%d (locks %s, one upload chain %s; PayloadLean's own counts %s)", g_cfg.hookLean,
           (b & kHlLocks) ? "on" : "off", (b & kHlChain) ? "on" : "off", PayloadLean(kPlBusy) ? "on" : "off");
     }
   }

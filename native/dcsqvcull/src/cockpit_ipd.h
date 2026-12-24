@@ -279,7 +279,7 @@ std::atomic<int> g_prevLogLeft{0};  // [Perception] CockpitTrueIpdPrevLog: frame
 std::atomic<bool> g_on{false};     // started: the render-thread paths run
 std::atomic<bool> g_fault{false};  // SEH: off for this load
 std::atomic<int> g_busy{0};
-qvbusy::InFlight g_upBusy;  // OnUploadSeh's callers, the same for DCS's uploads: a lane each with [D3D] PayloadLean (kPlBusy) and HookLean (kHlCounts), else two locked adds
+qvbusy::InFlight g_upBusy;  // OnUploadSeh's callers, the same for DCS's uploads: a lane each with [D3D] PayloadLean (kPlBusy), else two locked adds
 // None inside. The flag they read after they counted themselves in (g_on) is written before this is asked (busy_lanes.h).
 inline bool NoneInside() { return g_busy.load() == 0 && g_upBusy.Count() == 0; }
 // In-flight A/B ([Perception] CockpitTrueIpdToggle): true leaves the cockpit at
@@ -3078,7 +3078,7 @@ const void* OnUploadGuarded(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, c
   return out;
 }
 const void* OnUploadSeh(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* src, bool us1) {
-  const qvbusy::Scope in(g_upBusy, PayloadLean(kPlBusy) && HookLean(kHlCounts));
+  const qvbusy::Scope in(g_upBusy, PayloadLean(kPlBusy));
   return OnUploadGuarded(r, sub, box, src, us1);
 }
 
