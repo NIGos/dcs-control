@@ -105,7 +105,7 @@ try {
         # -RunId: the first call's pass of the functional tests (its run id and the inputs they ran).
         $functionalStamp = Join-Path $build 'functional-passed.stamp'
         $functionalRun = "$RunId $testFingerprint"
-        $functionalPassed = $RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun
+        $functionalPassed = $RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -in @($functionalRun; if ((Get-TimingSkipReason) -match '^pilot-busy') { "$functionalRun no-gpu" })
         Remove-Item -LiteralPath $functionalStamp -Force -ErrorAction SilentlyContinue
         $testRun = Join-Path $build 'test-run'
         # The second call keeps the folder as the first left it: the timing run starts from the state it has in one call.
@@ -144,8 +144,9 @@ try {
             & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone @gpuSkip --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
             $testExit = $LASTEXITCODE
             & $readSkips
-            # Only a pass with the GPU groups lets the second call leave the functional tests out.
-            if ($testExit -eq 0 -and $RunId -and -not $gpuSkip) { Set-Content -LiteralPath $functionalStamp -Value $functionalRun -Encoding ascii }
+            # A pass without the GPU groups counts for the second call only while the pilot still uses the PC (it would leave
+            # them out again, and records no pass); otherwise that call runs everything.
+            if ($testExit -eq 0 -and $RunId) { Set-Content -LiteralPath $functionalStamp -Value ($functionalRun + $(if ($gpuSkip) { ' no-gpu' })) -Encoding ascii }
         }
         if ($FunctionalOnly) {
             if ($testExit -ne 0) {

@@ -98,11 +98,16 @@ void Run() {
   // 3. a depth array as the secondary shadow maps: slice 2 of 4 is cleared to 1 in the second round only
   td = {2048, 2048, 1, 4, DXGI_FORMAT_R16_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL, 0, 0};
   dev->CreateTexture2D(&td, nullptr, &depth), own.push_back(depth);
-  // (no clear before the first round: a missing alpha that counts as used showed here as "0 of 512")
+  // All of it is cleared to 0 first: without initial data its content is undefined, and on WARP a few tiles then held an earlier
+  // test's bytes (376 of 512, 12-24). A missing alpha that counts as used still shows here as "0 of 512".
   D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
   dd.Format = DXGI_FORMAT_D16_UNORM, dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY, dd.Texture2DArray = {0, 2, 1};
   ID3D11DepthStencilView* dsv = nullptr;
   dev->CreateDepthStencilView(depth, &dd, &dsv), own.push_back(dsv);
+  D3D11_DEPTH_STENCIL_VIEW_DESC all = dd;
+  all.Texture2DArray = {0, 0, 4};
+  ID3D11DepthStencilView* whole = nullptr;
+  if (SUCCEEDED(dev->CreateDepthStencilView(depth, &all, &whole))) c->ClearDepthStencilView(whole, D3D11_CLEAR_DEPTH, 0, 0), whole->Release();
   // 4. a format without an unsigned twin
   td = {2048, 2048, 1, 2, DXGI_FORMAT_R11G11B10_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
   dev->CreateTexture2D(&td, nullptr, &r11), own.push_back(r11);
