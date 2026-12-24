@@ -293,6 +293,20 @@ inline void Refuse(const std::string& why) {
   g_buildState = -1;
   Log("stars: [Color] StarSize stays off, DCS's stars are drawn stock: %s", why.c_str());
 }
+// The geometry shader draws seen, by pass: "TransparentPass DrawIndexed topology 1 b0 160 B x 12; ...".
+inline std::string NotesText() {
+  static const char* const kinds[] = {"Draw", "DrawIndexed", "DrawInstanced", "DrawIndexedInstanced", "DrawAuto", "DrawIndexedInstancedIndirect", "DrawInstancedIndirect"};
+  std::lock_guard<std::mutex> lock(g_candMu);
+  std::string s;
+  for (int i = 0; i < g_nNotes; ++i) {
+    const GsNote& x = g_notes[i];
+    char b[160];
+    snprintf(b, sizeof(b), "%s%s %s topology %d b0 %u B x %llu", i ? "; " : "", x.pass, x.kind >= 0 && x.kind < 7 ? kinds[x.kind] : "?", x.topo, x.b0,
+             static_cast<unsigned long long>(x.n));
+    s += b;
+  }
+  return s.empty() ? "none" : s;
+}
 inline void Tick(bool want) {
   static bool last = false;
   if (want != last) {
@@ -314,7 +328,8 @@ inline void Tick(bool want) {
         const int n = g_nIdent.load();
         g_ident[n] = j->gs;  // the reference goes with it
         g_nIdent.store(n + 1, std::memory_order_release);
-        Log("stars: DCS's geometry shader %p gives our build of gsStar's output bit for bit: taken", static_cast<void*>(j->gs));
+        Log("stars: DCS's geometry shader %p gives our build of gsStar's output bit for bit: taken; geometry shader draws seen: %s", static_cast<void*>(j->gs),
+            NotesText().c_str());
       } else {
         ++g_rejected;
         Log("stars: geometry shader %p is not gsStar as we build it (%s): left stock", static_cast<void*>(j->gs),
@@ -358,12 +373,15 @@ inline void Tick(bool want) {
       }
     }
   }
+  // Not found 3 s after the build: the other passes are looked at too, until the draw is found.
   static ULONGLONG readyAt = 0;
   if (!readyAt) readyAt = GetTickCount64();
   static bool noneLogged = false;
-  if (!noneLogged && !g_nIdent.load() && !g_job.load() && GetTickCount64() - readyAt > 60000) {
+  g_search.store(!g_kinds.load() && GetTickCount64() - readyAt > 3000, std::memory_order_relaxed);
+  if (!noneLogged && !g_nIdent.load() && !g_job.load() && GetTickCount64() - readyAt > 20000 && g_passesLooked.load()) {
     noneLogged = true;
-    Log("stars: no star draw found in TransparentDecalPass yet (%d geometry shaders judged): stock so far", g_rejected);
+    Log("stars: no star draw found yet (%d geometry shaders judged, %llu passes looked at): stock so far; geometry shader draws seen: %s",
+        g_rejected, static_cast<unsigned long long>(g_passesLooked.load()), NotesText().c_str());
   }
   static ULONGLONG lineAt = 0;
   static uint64_t lineSum = 0;
@@ -394,6 +412,7 @@ inline void Shutdown() {
   g_cands.clear();
   for (int i = 0; i < g_nSeen; ++i) g_seen[i]->Release(), g_seen[i] = nullptr;
   g_nSeen = 0;
+  g_search = false, g_kinds = 0, g_passAlso[0] = 0, g_nNotes = 0, g_passesLooked = 0;
   g_refValid = false;
   g_obj.Release();
   memset(g_cbNow, 0, sizeof(g_cbNow));

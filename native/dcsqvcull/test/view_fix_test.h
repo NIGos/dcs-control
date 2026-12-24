@@ -94,16 +94,20 @@ void LampTests() {
     }
   }
   Check(g_sent.size() == 16 && stock && focus && only, "view fixes: lamps: the focus's block goes out byte for byte, the periphery's with one value changed, from the third frame on");
-  double worst = 0, was = 0;
+  // What is left of the periphery's extra light: up to the zooms' ratio ^ 0.4, and never less light than the focus.
+  double least = 1e9, most = 0, was = 0, off = 0;
   if (g_sent.size() == 16)
     for (int e = 0; e < 2; ++e)
       for (const double d : {20.0, 200.0, 1000.0, 5000.0, 20000.0, 60000.0})
         for (const double size : {0.05, 0.5, 5.0}) {
           const double f = Light(foc[e].data(), size, d);
-          worst = (std::max)(worst, fabs(Light(g_sent[12 + e].data(), size, d) / f - 1)), was = (std::max)(was, Light(per[e].data(), size, d) / f);
+          const double now = Light(g_sent[12 + e].data(), size, d) / f, r = F32(foc[e].data(), kProj) / F32(per[e].data(), kProj);
+          least = (std::min)(least, now), most = (std::max)(most, now), off = (std::max)(off, now - pow(r, 0.4));
+          was = (std::max)(was, Light(per[e].data(), size, d) / f);
           if (e == 0 && size == 0.5) printf("  view fixes: lamp at %5.0f m: light periphery / focus %.3f before, %.6f after\n", d, Light(per[e].data(), size, d) / f, Light(g_sent[12].data(), size, d) / f);
         }
-  Check(worst < 1e-5 && was > 3.2, "view fixes: lamps: equal light in the periphery and the focus from 20 m to 60 km (it was up to 3.3 times)");
+  Check(least >= 1 && most > 1.55 && most < 1.65 && off < 1e-5 && was > 3.2,
+        "view fixes: lamps: a far lamp keeps 1.6 times the focus's scene light in the periphery, the same light on the screen (it was up to 3.3 times)");
   Check(c_lamp[0] == 2 && c_lamp[1] == 2 && c_lamp[2] == 3 && c_lamp[3] == 3 && c_lampWait == 2, "view fixes: lamps: the counts say what was done per view");
   const auto same = [&] {
     for (size_t i = 0; i < g_sent.size(); ++i)

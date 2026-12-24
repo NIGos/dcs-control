@@ -8,8 +8,11 @@
 // [Views] LampLight. DCS's lamp vertex shaders (omni and spot) make a lamp brighter by f = 1 + distance / (lampsDoubleBrightnessDistance *
 // gProj00). gProj00 is the zoom of the view, so a far lamp is up to focus/periphery gProj00 (about 3.3) times brighter in the periphery.
 // The lamp's smallest size (lampsMinPixelSize) changes no light: the shader takes the growth out of the brightness again. With the key on
-// the periphery's lampsDoubleBrightnessDistance is multiplied by focus gProj00 / periphery gProj00 of the same eye, so f is the focus's at
-// every distance. DCS uploads its terrain constants (b11, 2176 bytes) anew in each view's TransparentDecalPass, before the lamps: the value
+// the periphery's lampsDoubleBrightnessDistance is multiplied by (focus gProj00 / periphery gProj00 of the same eye) ^ 0.6: a far lamp keeps
+// about 1.6 times the focus's scene light. Not 1: DCS's tone curve goes with about the square of the light in the dark, so the same scene
+// light spread over the periphery's larger pixels shows much darker. Flown 2026-12-24 over a town at night (round 20261224-0621), light on the
+// screen 2 to 20 degrees under the horizon, periphery / focus: 2.79 as DCS has it, 0.55 with the same scene light (power 1). Between those two
+// pictures the screen's light is equal at 1.6; the curve on the focus's picture gives 1.3 to 1.5. One scene, one exposure. DCS uploads its terrain constants (b11, 2176 bytes) anew in each view's TransparentDecalPass, before the lamps: the value
 // is changed in a copy on its way through the guard's hook on that upload (empty_item_guard.h). No draw, no GPU cost. Of 15,960 DCS shaders
 // read, 2,809 have the block and only the two lamp shaders use these two values (2.9.34). The focus's zoom is the frame before's.
 //
@@ -62,6 +65,7 @@ struct Refusal {
 
 // --- the lamps -------------------------------------------------------------
 constexpr int32_t kTerrainBytes = 2176;
+constexpr float kLampPower = 0.6f;  // of the zooms' ratio (above)
 constexpr size_t kProj = 256, kOrtho = 704, kSize = 712, kLampScale = 928, kLampMinPx = 936, kLampDouble = 952;
 inline float F32(const void* p, size_t off) {
   float f;
@@ -113,9 +117,10 @@ const void* LampUpload(const void* data, int32_t size) {
   const float ratio = g_lamps.focus[v] / p;
   if (!(ratio >= 1 && ratio <= 20)) return g_lampNo("the focus is not a closer view than the periphery"), data;
   memcpy(g_lamps.block, data, kTerrainBytes);
-  const float far2 = F32(data, kLampDouble) * ratio;
+  const float times = powf(ratio, kLampPower);
+  const float far2 = F32(data, kLampDouble) * times;
   memcpy(g_lamps.block + kLampDouble, &far2, 4);
-  g_lampRatio[v].store(ratio, std::memory_order_relaxed);
+  g_lampRatio[v].store(times, std::memory_order_relaxed);
   Count(c_lamp[v]);
   return g_lamps.block;
 }

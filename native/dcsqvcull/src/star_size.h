@@ -10,15 +10,21 @@
 //   on the view's plane it is a length: x sec^1.5 of the star's angle from the axis (radially sec^2, tangentially sec:
 //                 their geometric mean, so the area is exact and the outline is off by sqrt(sec) at most), x its gProj;
 //   drawn size  = that, but kMinHalfPx pixels at least;
-//   brightness  = DCS's x (wanted area / drawn area). The drawn area is the sum of DCS's disc profile over the pixel
-//                 centres the sprite really covers, so a small star gives the same light wherever it falls on the grid.
+//   brightness  = DCS's x sqrt(wanted / drawn), each the area under the SQUARE of DCS's disc profile, the drawn one summed
+//                 over the pixel centres the sprite really covers, so a small star gives the same light wherever it falls.
+//                 The square: DCS's tone curve goes with about the square of the light in the dark (its toe; the lamps'
+//                 flight of 2026-12-24, view_fix.h). A star spread over more pixels at the same scene light would show
+//                 3 to 50 % of the focus's light on the screen; the squares keep the light on the SCREEN.
+// The star draw is found by what it is: a point list with a geometry shader that gives gsStar's output (star_size_build.h), by
+// any draw call. DCS 2.9.34 draws the stars with DrawIndexed (41,475 points of 20 bytes, 16 bit indices) in each view's
+// TransparentDecalPass; looking at Draw only was why the first flight found none. Until it is found, one frame in 16 the other
+// passes of the HMD views are looked at too, and the pass it is in is kept. Not found: the log names every geometry shader draw seen.
 // The focus view's numbers are copied on the GPU at its own star draw (bytes of DCS's constant buffers), so nothing
 // is assumed about how DCS fills them; the periphery, drawn first, uses the last frame's.
 // Drawn stock: no Quad Views (plain stereo), no focus star draw in the last frames, a Star.fx whose text or layout is
 // not the expected one, a geometry shader that does not give our stock build's output bit for bit.
 //
-// Render thread: fixation_depth.h arms the draw entries in each HMD view's TransparentDecalPass (where DCS draws the
-// stars) and calls DrawPre / DrawPost. Worker: star_size_build.h (compiles, identifies, logs).
+// Render thread: fixation_depth.h arms the draw entries in each HMD view's pass with the stars and calls DrawPre / DrawPost. Worker: star_size_build.h (compiles, identifies, logs).
 #pragma once
 
 #include <d3d11_1.h>
@@ -64,7 +70,7 @@ void QvStarSize(float4 clip, inout float2 halfNdc, inout float light)
 		float2 want = tanHalf * abs(p) * 0.5 * qvStarVp.zw;
 		float2 h = max(want, qvStarPar.x);
 		float2 c = qvStarVp.xy + float2(0.5 + 0.5 * clip.x, 0.5 - 0.5 * clip.y) * qvStarVp.zw;
-		float drawn = 1.5707963 * h.x * h.y;
+		float drawn = 1.0471976 * h.x * h.y;
 		if (max(h.x, h.y) < 4)
 		{
 			float s = 0;
@@ -73,11 +79,12 @@ void QvStarSize(float4 clip, inout float2 halfNdc, inout float light)
 				[loop] for (int x = a.x; x <= b.x; ++x)
 				{
 					float2 d = (float2(x, y) + 0.5 - c) / h;
-					s += saturate(1 - dot(d, d));
+					float g = saturate(1 - dot(d, d));
+					s += g * g;
 				}
 			drawn = max(s, 0.25);
 		}
-		light *= 1.5707963 * want.x * want.y / drawn;
+		light *= sqrt(1.0471976 * want.x * want.y / drawn);
 		halfNdc = h * 2 / qvStarVp.zw;
 	}
 }
@@ -219,6 +226,26 @@ inline std::vector<ID3D11GeometryShader*> g_cands;  // AddRef'd, render thread -
 inline ID3D11GeometryShader* g_seen[kMaxSeen] = {};  // render thread: offered once each, AddRef'd (no address reuse)
 inline int g_nSeen = 0;
 
+// Where to look (fixation_depth.h StarBoundary). Render thread but for g_search.
+constexpr char kStarPass[] = "TransparentDecalPass";
+constexpr uint64_t kSearchEvery = 16;       // frames
+inline std::atomic<bool> g_search{false};   // worker: not found so far, look in the other passes too
+inline char g_passNow[40] = {};             // the open pass
+inline char g_passAlso[40] = {};            // the pass a star draw was found in, when it is another one
+inline std::atomic<uint32_t> g_kinds{0};    // the draw calls the star draws came by (bits); 0: none seen yet, look at every call
+// The geometry shader draws seen before the stars were found, for the log. Under g_candMu.
+struct GsNote {
+  char pass[40];
+  int kind;
+  int topo;
+  UINT b0;  // bytes of the geometry stage's buffer 0
+  uint64_t n;
+};
+constexpr int kMaxNotes = 16;
+inline GsNote g_notes[kMaxNotes] = {};
+inline int g_nNotes = 0;
+inline std::atomic<uint64_t> g_passesLooked{0};
+
 inline std::atomic<uint64_t> g_swapped[4] = {}, g_noRef{0}, g_noArm{0}, g_refCopies{0};
 
 inline uint64_t g_refFrame = 0;  // render thread: the frame of the last copy of the focus view's numbers
@@ -267,19 +294,31 @@ inline bool IsStarGs(ID3D11GeometryShader* gs) {
     if (g_ident[i] == gs) return true;
   return false;
 }
-// A geometry shader not judged yet, drawing points with a $Globals of the star effect's size: the worker's.
-inline void Offer(ID3D11DeviceContext* c, ID3D11GeometryShader* gs) {
-  if (g_nSeen >= kMaxSeen) return;
-  for (int i = 0; i < g_nSeen; ++i)
-    if (g_seen[i] == gs) return;
+inline void Note(int kind, int topo, UINT b0) {
+  std::lock_guard<std::mutex> lock(g_candMu);
+  for (int i = 0; i < g_nNotes; ++i) {
+    GsNote& x = g_notes[i];
+    if (x.kind == kind && x.topo == topo && x.b0 == b0 && strcmp(x.pass, g_passNow) == 0) return void(++x.n);
+  }
+  if (g_nNotes >= kMaxNotes) return;
+  GsNote& x = g_notes[g_nNotes++];
+  memcpy(x.pass, g_passNow, sizeof(x.pass));
+  x.kind = kind, x.topo = topo, x.b0 = b0, x.n = 1;
+}
+// A geometry shader not judged yet, drawing points with a $Globals the star effect's fits in: the worker's.
+inline void Offer(ID3D11DeviceContext* c, ID3D11GeometryShader* gs, int kind) {
+  if (g_nIdent.load(std::memory_order_relaxed)) return;
   D3D11_PRIMITIVE_TOPOLOGY t{};
   c->IAGetPrimitiveTopology(&t);
-  if (t != D3D11_PRIMITIVE_TOPOLOGY_POINTLIST) return;
   ID3D11Buffer* b = nullptr;
   c->GSGetConstantBuffers(0, 1, &b);
   D3D11_BUFFER_DESC d{};
   if (b) b->GetDesc(&d), b->Release();
-  if (d.ByteWidth != g_obj.globalsBytes) return;
+  Note(kind, static_cast<int>(t), d.ByteWidth);
+  if (g_nSeen >= kMaxSeen) return;
+  for (int i = 0; i < g_nSeen; ++i)
+    if (g_seen[i] == gs) return;
+  if (t != D3D11_PRIMITIVE_TOPOLOGY_POINTLIST || d.ByteWidth < g_obj.globalsBytes) return;
   gs->AddRef(), g_seen[g_nSeen++] = gs;
   gs->AddRef();
   std::lock_guard<std::mutex> lock(g_candMu);
@@ -303,10 +342,12 @@ inline void DrawPost(ID3D11DeviceContext* c) {
   if (s.srv) s.srv->Release();
 }
 
-// Before a Draw of HMD view v's TransparentDecalPass, frame `frame`: DCS's star draw gets our geometry shader.
+// Before a draw (call `kind`) of HMD view v in a pass looked at, frame `frame`: DCS's star draw gets our geometry shader.
 // quad: the last frame had four HMD views (2 and 3 the focus views).
-inline void DrawPre(ID3D11DeviceContext* c, int v, uint64_t frame, bool quad) {
+inline void DrawPre(ID3D11DeviceContext* c, int kind, int v, uint64_t frame, bool quad) {
   if (v < 0 || v > 3 || !quad || !g_ready.load(std::memory_order_acquire)) return;
+  const uint32_t kinds = g_kinds.load(std::memory_order_relaxed);
+  if (kinds && !(kinds >> kind & 1)) return;
   ID3D11GeometryShader* gs = nullptr;
   Saved s;
   s.ninst = 8;
@@ -319,8 +360,12 @@ inline void DrawPre(ID3D11DeviceContext* c, int v, uint64_t frame, bool quad) {
       if (s.inst[i]) s.inst[i]->Release();
   };
   if (!IsStarGs(gs)) {
-    Offer(c, gs);
+    Offer(c, gs, kind);
     return leave();
+  }
+  if (!kinds) {  // found: this call only, and this pass from here on
+    g_kinds.store(1u << kind, std::memory_order_relaxed);
+    if (strcmp(g_passNow, kStarPass) != 0) memcpy(g_passAlso, g_passNow, sizeof(g_passAlso));
   }
   ID3D11DeviceContext1* c1 = nullptr;
   c->QueryInterface(IID_PPV_ARGS(&c1));
@@ -354,9 +399,9 @@ inline void DrawPre(ID3D11DeviceContext* c, int v, uint64_t frame, bool quad) {
   g_swapped[v].fetch_add(1, std::memory_order_relaxed);
 }
 // A fault stops the option for the session: DCS's state back for the draw about to run.
-inline void DrawPreSeh(ID3D11DeviceContext* c, int v, uint64_t frame, bool quad) {
+inline void DrawPreSeh(ID3D11DeviceContext* c, int kind, int v, uint64_t frame, bool quad) {
   __try {
-    DrawPre(c, v, frame, quad);
+    DrawPre(c, kind, v, frame, quad);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_fault = true;
   }

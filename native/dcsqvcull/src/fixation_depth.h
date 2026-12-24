@@ -6918,12 +6918,23 @@ void ColorPostSeh(int v, int act) {
   }
 }
 
-// [Color] StarSize (star_size.h): the draw entries armed in each HMD view's TransparentDecalPass, where DCS draws the stars.
+// [Color] StarSize (star_size.h): the draw entries armed in each HMD view's TransparentDecalPass, where DCS draws the stars; until they
+// are found, one frame in kSearchEvery also in the view's other passes, but for those our other features arm for themselves.
 bool PassIs(void* pass, const char* name);
 int g_szView = -1;  // the view of the open pass, -1 none
 bool g_szArmOwn = false;
+void* g_szPass = nullptr;  // the open pass
+bool StarPass(void* pass) {
+  if (PassIs(pass, starsz::kStarPass) || (starsz::g_passAlso[0] && PassIs(pass, starsz::g_passAlso))) return true;
+  if (!starsz::g_search.load(std::memory_order_relaxed) || g_s.frame % starsz::kSearchEvery || g_armTable) return false;
+  char n[48];
+  PassName(pass, n, sizeof(n));
+  for (const char* own : {"ToneMappingPass", "GBufferLightingPass", "TransparentCockpitPass", "GUIPass"})
+    if (strcmp(n, own) == 0) return false;
+  return n[0] && strncmp(n, "Overlay", 7) != 0;
+}
 void StarClose() {
-  g_szView = -1;
+  g_szView = -1, g_szPass = nullptr;
   if (g_szArmOwn && g_mkPass) g_mkArmOwn = true;  // the masks still use this arm: their end takes it out
   else if (g_szArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
            !g_fgArmOwn && !g_cpArmOwn && !g_cpLearnArmOwn && !g_stArmOwn && !g_etrArmOwn && !g_mkArmOwn)
@@ -6934,8 +6945,11 @@ void StarBoundary(void* pass, bool begin, int k) {
   if (k != plod::kOther) return;
   State& s = g_s;
   if (begin && !g_armTable && s.ctx && starsz::g_jobStep) starsz::g_jobStep(s.ctx);
-  if (!PassIs(pass, "TransparentDecalPass")) return;
-  if (!begin) return StarClose();
+  if (!begin) {
+    if (pass == g_szPass) StarClose();
+    return;
+  }
+  if (g_szView >= 0 || !StarPass(pass)) return;
   const int v = s.hmdOrd;
   if (g_szView >= 0 || v < 0 || v > 3 || !s.ctx || !g_cpSynced || s.lastHmdCount != 4 || !starsz::Wanted()) return;
   starsz::NoteDevice(s.dev);
@@ -6944,7 +6958,9 @@ void StarBoundary(void* pass, bool begin, int k) {
   if (!g_armTable) g_szArmOwn = ArmOm(true);
   ArmDraws();
   if (g_drawArmed) {
-    g_szView = v;
+    g_szView = v, g_szPass = pass;
+    PassName(pass, starsz::g_passNow, sizeof(starsz::g_passNow));
+    starsz::g_passesLooked.fetch_add(1, std::memory_order_relaxed);
   } else {
     starsz::g_noArm.fetch_add(1, std::memory_order_relaxed);
     StarClose();
@@ -6956,7 +6972,7 @@ void StarBoundary(void* pass, bool begin, int k) {
 int DrawPre(int kind, UINT count, UINT inst) {
   State& s = g_s;
   // First: the masks' replay of this draw (MaskDraw, FD_DRAW_BODY) then has the same geometry shader.
-  if (g_szView >= 0 && kind == fdexport::kDkDraw && s.ctx) starsz::DrawPreSeh(s.ctx, g_szView, s.frame, s.lastHmdCount == 4);
+  if (g_szView >= 0 && s.ctx) starsz::DrawPreSeh(s.ctx, kind, g_szView, s.frame, s.lastHmdCount == 4);
   if (!s.ctx || (!g_cmp.pending && !g_trOpen && g_hdrLearnView < 0 && g_tpView < 0 && g_spView < 0 && g_cpView < 0 &&
                  g_cpLearnView < 0 && g_fgView < 0 && g_stTmView < 0 && !g_etrPass && !g_mkPass))
     return 0;
@@ -8728,7 +8744,7 @@ void ReleaseAfterUninstall(bool keepExports) {
   g_stTmView = -1;  // R94
   g_stArmOwn = false;
   g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
-  g_szView = -1, g_szArmOwn = false;  // [Color] StarSize
+  g_szView = -1, g_szArmOwn = false, g_szPass = nullptr;  // [Color] StarSize
   g_etrArmOwn = false;  // the effects trace
   MaskKeepDrop();
   auto drop = [](auto*& p) {

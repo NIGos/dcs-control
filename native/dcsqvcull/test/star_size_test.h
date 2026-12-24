@@ -125,6 +125,12 @@ struct Rig {
     b0 = Buf(b.globals, D3D11_BIND_CONSTANT_BUFFER), b6 = Buf(b.perFrame, D3D11_BIND_CONSTANT_BUFFER);
     b7 = Buf(b.perView, D3D11_BIND_CONSTANT_BUFFER);
     if (!ok || !vb || !b0 || !b6 || !b7) return false;
+    const D3D11_BUFFER_DESC ibd{4, D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER};
+    const uint16_t first[2] = {};
+    const D3D11_SUBRESOURCE_DATA ibi{first};
+    ID3D11Buffer* ib = nullptr;
+    if (!Keep(d->CreateBuffer(&ibd, &ibi, &ib), ib)) return false;
+    c->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
     const UINT stride = sizeof(StarVertex), off = 0;
     c->IASetInputLayout(il), c->IASetVertexBuffers(0, 1, &vb, &stride, &off);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
@@ -175,6 +181,11 @@ struct Rig {
     c->Unmap(st, 0);
     return o;
   }
+  // One star, by the draw call `kind`. DCS uses DrawIndexed.
+  void Star(int kind) {
+    if (kind == fd::fdexport::kDkIndexed) c->DrawIndexed(1, 0, 0);
+    else c->Draw(1, 0);
+  }
   // minPx < 0: DCS's shader. Else ours, bound by hand with the focus view's numbers.
   std::vector<float> Draw(const View& v, float tx, float ty, float mag, float minPx) {
     Set(v, tx, ty, mag);
@@ -192,6 +203,9 @@ struct Rig {
     }
     c->Draw(1, 0);
     c->GSSetShader(gs, nullptr, 0);
+    ID3D11Buffer* noCb = nullptr;
+    ID3D11ShaderResourceView* noSrv = nullptr;
+    c->GSSetConstantBuffers(kCbSlot, 1, &noCb), c->GSSetShaderResources(kSrvSlot, 1, &noSrv);
     return Read();
   }
 };
@@ -201,7 +215,8 @@ struct Stat {
   int n = 0, wide = 0;  // the widest row, pixels
   double Mean() const { return sum / n; }
 };
-// A star at 8 x 8 sub-pixel positions near (tx, ty). Light: pixel values x the pixel's area on the plane z = 1.
+// A star at 8 x 8 sub-pixel positions near (tx, ty). Light on the screen: pixel values squared (DCS's tone curve in the dark, star_size.h) x
+// the pixel's area on the plane z = 1.
 Stat Measure(Rig& r, const View& v, float tx, float ty, float mag, float minPx) {
   Stat s;
   const float dx = 2 / (v.w * v.px), dy = 2 / (v.h * v.py);
@@ -211,7 +226,7 @@ Stat Measure(Rig& r, const View& v, float tx, float ty, float mag, float minPx) 
       double sum = 0, peak = 0;
       for (int y = 0; y < kN; ++y) {
         int lit = 0;
-        for (int x = 0; x < kN; ++x) sum += p[y * kN + x], peak = (std::max)(peak, static_cast<double>(p[y * kN + x])), lit += p[y * kN + x] > 0;
+        for (int x = 0; x < kN; ++x) sum += static_cast<double>(p[y * kN + x]) * p[y * kN + x], peak = (std::max)(peak, static_cast<double>(p[y * kN + x])), lit += p[y * kN + x] > 0;
         s.wide = (std::max)(s.wide, lit);
       }
       sum *= static_cast<double>(dx) * dy;
@@ -348,14 +363,16 @@ void HookTests(Rig& r, const char* name) {
   const uint64_t noRef0 = g_noRef.load();
   // One frame: per view the picture and whether DCS's state came back.
   bool back = true;
+  Pass* in = &pass;
+  int kind = fd::fdexport::kDkIndexed;
   auto frame = [&](std::vector<std::vector<float>>* pics) {
     ++fd::g_s.frame;
     for (int v = 0; v < 4; ++v) {
       fd::g_s.hmdOrd = v;
       fd::StarBoundary(&other, true, plod::kOther), fd::StarBoundary(&other, false, plod::kOther);
       r.Set(v < 2 ? kPeriph : kFocus, 0.0002f, 0.0003f, 1);
-      fd::StarBoundary(&pass, true, plod::kOther);
-      r.c->Draw(1, 0);
+      fd::StarBoundary(in, true, plod::kOther);
+      r.Star(kind);
       ID3D11GeometryShader* g = nullptr;
       ID3D11Buffer* cb = nullptr;
       ID3D11ShaderResourceView* sv = nullptr;
@@ -364,7 +381,7 @@ void HookTests(Rig& r, const char* name) {
       if (g) g->Release();
       if (cb) cb->Release();
       if (sv) sv->Release();
-      fd::StarBoundary(&pass, false, plod::kOther);
+      fd::StarBoundary(in, false, plod::kOther);
       back = back && fd::g_szView < 0 && !fd::g_drawArmed && !fd::g_armTable;
       if (pics) pics->push_back(r.Read());
     }
@@ -397,6 +414,38 @@ void HookTests(Rig& r, const char* name) {
     frame(&off);
     Check(off[0] == stockP, "stars: key off, DCS's own draw at once");
   }
+  // Found again from the start, by another draw call and in another pass.
+  Pass sky("SkyPass"), gui("GUIPass");
+  const auto fresh = [&] {
+    for (int i = 0; i < g_nIdent.load(); ++i) g_ident[i]->Release(), g_ident[i] = nullptr;
+    g_nIdent = 0;
+    for (int i = 0; i < g_nSeen; ++i) g_seen[i]->Release(), g_seen[i] = nullptr;
+    g_nSeen = 0, g_kinds = 0, g_nNotes = 0, g_passAlso[0] = 0;
+  };
+  const auto find = [&](bool search, int rounds) {
+    for (int i = 0; i < rounds && !(g_nIdent.load() && g_kinds.load()); ++i) {
+      Tick(true), g_search = search;
+      frame(nullptr), r.c->Flush(), Sleep(5);
+    }
+    return g_nIdent.load() == 1 && g_kinds.load() == 1u << kind;
+  };
+  const auto swapped = [&] {
+    std::vector<std::vector<float>> p;
+    g_search = false, frame(nullptr), frame(&p);
+    return p[0] == r.Draw(kPeriph, 0.0002f, 0.0003f, 1, kMinHalfPx);
+  };
+  fresh(), kind = fd::fdexport::kDkDraw;
+  Check(find(false, 40) && swapped() && !g_passAlso[0], "stars: found and drawn by angle by Draw too");
+  fresh(), kind = fd::fdexport::kDkIndexed, in = &sky;
+  Check(!find(false, 40) && !g_nNotes, "stars: another pass is left alone while the search is off");
+  Check(find(true, 200) && !strcmp(g_passAlso, "SkyPass") && swapped(), "stars: the search finds the star draw in another pass, and that pass is kept");
+  const std::string notes = NotesText();
+  printf("  %s: geometry shader draws seen: %s\n", name, notes.c_str());
+  Check(notes.find("SkyPass DrawIndexed topology 1 b0 " + std::to_string(r.b.globals) + " B x ") != std::string::npos, "stars: the log names the pass and the draw call");
+  fresh(), in = &gui;
+  Check(!find(true, 40) && !g_nNotes, "stars: a pass our other features arm for themselves is not searched");
+  Check(back, "stars: DCS's state is back after every draw of the search");
+  Tick(false), g_search = false;
   // A shader that is not gsStar as built: the brightness of another file.
   Build other2;
   if (BuildStar(Replace(kFixture, "starBrightnessMax = 0.04", "starBrightnessMax = 0.05"), L"", &other2)) {
