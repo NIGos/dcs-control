@@ -634,7 +634,7 @@ what that does not see. No uncapped flight of it.
 - **The camera at rest** is the one the culling hook decodes in any case (`left_cam.h`). Without Quad Views there is none: there it is the quiet of 13, until the way is straight.
 - **Back** it starts as switched on, with new recordings, but its first check needs one full round, not four, if four had been through. The key or the flight mode at 0 ends the rest, and so does no camera for 3 s (the mission left); after a restart the aircraft stands or flies level, which ends it like any straight way.
 
-**Open: the check's hidden cost in straight flight.** In the round of the GO (`20261223-0230`) a check ran 49 % of the time. If it costs there what it costs in the turn, most of the 0.20 ms net goes. Its block pairs (interval -0.02 [-0.06, +0.02], at the headset's cap) cannot tell; it needs the key 0 and 1 in turn, straight, uncapped, by frame time: `ewstraight` in the ledger's row.
+**Open: the check's hidden cost in straight flight.** In the round of the GO (`20261223-0230`) a check ran 49 % of the time. If it costs there what it costs in the turn, most of the 0.20 ms net goes. Its block pairs (interval -0.02 [-0.06, +0.02], at the headset's cap) cannot tell; it needs the key 0 and 1 in turn, straight, uncapped, by frame time: `ewflight` in the ledger's row.
 Parked is not in this doubt: no check ran in the parked stretches of rounds `20261223-0427` (130 s) and `20261224-1210` (368 s).
 
 **Where a check's time goes, by the code and the logs** (nothing built for it).
