@@ -635,12 +635,18 @@ inline bool AdoptableOrig(const void* cur, const void* seenAtInstall) {
   const auto in = g_inD3d11;
   return in ? in(cur) : InSystemD3d11Image(cur);
 }
+// #62: "seen" is the last entry adopted. A program that hooked the slot before us is seen at install; once d3d11 rewrote
+// the table and its own entry was adopted, that program may hook again and now hold our hook as its original, so its
+// entry is refused from then on. (A device proxy's table is never rewritten: its entry stays the one seen.)
 inline std::atomic<uint64_t> g_foreignRearmRefused{0};  // F1: re-arms refused over a foreign entry (all modules)
 // F1 for hooks armed again and again (no separate install): the first arm's entry is the one seen at install (kept
 // in `seen`); true when cur may be taken as the original, else counted.
 inline bool AdoptOnArm(void* cur, void*& seen) {
   if (!seen) seen = cur;
-  if (AdoptableOrig(cur, seen)) return true;
+  if (AdoptableOrig(cur, seen)) {
+    seen = cur;  // #62: the last entry adopted, not the first
+    return true;
+  }
   g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
   return false;
 }

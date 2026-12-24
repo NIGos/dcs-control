@@ -2871,6 +2871,7 @@ int main(int argc, char** argv) {
   if (QvGroup("ctxguardtest")) {
     ctxguardtest::Run();
     ctxguardtest::ForeignRearmTests();  // F1: no re-arm over another program's hook
+    ctxguardtest::ForeignHookerTests();  // #62: a program that keeps hooking the same slot (WARP)
   }
   // Deferred-context recording infrastructure (R15 A1): bit-exact cascade, state restore, pool.
   if (QvGpuGroup("drtest")) {

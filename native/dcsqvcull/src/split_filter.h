@@ -231,6 +231,9 @@ void* g_seen[kHookCount] = {};  // F1: each slot's entry when its hook went in (
 // The slots our hooks hold now (bit = Hook): the filter's set while it is hooked, else the guard's three while a lever
 // wants them, else none. Written under g_patchLock.
 std::atomic<uint32_t> g_hookMask{0};
+// #62: slots given back while another hook lay over ours (bit = Hook): that hook may still forward to ours, so ours
+// keeps its original and does not take that hook as one when it is wanted again. Under g_patchLock.
+uint32_t g_buried = 0;
 std::atomic<bool> g_anyHooked{false};  // g_hookMask != 0 (the filter's or the guard's hooks are in g_table)
 std::atomic<bool> g_verify{false};
 std::atomic<bool> g_count{false};
@@ -799,7 +802,8 @@ bool RepatchLocked() {
     if (cur == kHooks[i] || d3ds::InPayload(cur)) continue;  // R48: not over a hook of ours
     if (!d3ds::AdoptableOrig(cur, g_seen[i])) continue;      // F1: nor over another program's (counted above)
     if (cur != g_orig[i]) g_switches.fetch_add(1, std::memory_order_relaxed);
-    g_orig[i] = cur;
+    g_orig[i] = g_seen[i] = cur;  // #62: a foreign hook seen at install is not adopted again after d3d11's entry
+    g_buried &= ~(1u << i);
     d3ds::WriteTablePointer(&vt[g_slot[i]], kHooks[i]);
   }
   if (auto f = g_afterRewrite.load(std::memory_order_acquire)) f();
@@ -809,8 +813,13 @@ bool RepatchLocked() {
 // d3d11's entries back in the given slots where ours is (another hook on top keeps ours in its chain).
 void WithdrawLocked(uint32_t mask) {
   void** vt = g_table;
-  for (int i = 0; i < kHookCount; ++i)
-    if (((mask >> i) & 1) && vt[g_slot[i]] == kHooks[i]) d3ds::WriteTablePointer(&vt[g_slot[i]], g_orig[i]);
+  for (int i = 0; i < kHookCount; ++i) {
+    if (!((mask >> i) & 1)) continue;
+    if (vt[g_slot[i]] == kHooks[i])
+      d3ds::WriteTablePointer(&vt[g_slot[i]], g_orig[i]);
+    else if (!d3ds::AdoptableOrig(vt[g_slot[i]], nullptr))
+      g_buried |= 1u << i;
+  }
 }
 
 // The table hooks become exactly `want` on `table`: slots left out are given back, new ones take the slot's entry as
@@ -826,12 +835,17 @@ void SetHooksLocked(void** table, uint32_t want) {
   g_hookMask = have & want;
   g_anyHooked = (have & want) != 0;
   if (!want) return;
+  if (table != g_table) g_buried = 0;
   g_table = table;
   const uint32_t add = want & ~have;
   for (int i = 0; i < kHookCount; ++i) {
     if (!((add >> i) & 1)) continue;
     void** slot = &table[g_slot[i]];
     if (g_api) g_api->restore(slot);  // drop stale registry entries an older payload made here
+    if (((g_buried >> i) & 1) && !d3ds::AdoptableOrig(*slot, nullptr)) {
+      g_seen[i] = nullptr;  // #62: still over ours: left on top (RepatchLocked), our original stays
+      continue;
+    }
     if (*slot != kHooks[i]) g_seen[i] = g_orig[i] = *slot;
   }
   g_hookMask = want;
