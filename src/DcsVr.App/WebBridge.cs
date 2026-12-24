@@ -44,10 +44,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // lock, never while Go back has the earlier version's settings in place, and never in the way of opening the app.
         // The applied profile's own file is part of the install record and stays as it is: the editor shows it with this
         // start's updates, keeps that as the draft, and Launch DCS applies it (the CLI's launch runs the same start).
-        VrProfile? migratedApplied = null;
+        VrProfile? migratedApplied = null; var keptPimaxFine = false;
         lock (_draftLock)
             if (!_stateFrozen)
-                try { migratedApplied = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, AppLog.Info, _start.ReturnedDone).MigratedApplied; }
+                try { (var ran, migratedApplied) = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, AppLog.Info, _start.ReturnedDone); keptPimaxFine = ran.Contains(ProfileMigrations.PimaxFineKept); }
                 catch (Exception e) when (e is not OutOfMemoryException) { AppLog.Error("Profile update at start", e); }
         // A draft that cannot be used: the active preset instead, after the updates above and before the page can save.
         SavedDraft? draft; string? fromPreset = null;
@@ -57,6 +57,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         if (start.Dcs is { } dcs) _dcs = dcs;
         if (start.Options is { } options) _options = options;
         _status = fromPreset is not null && start.Status != StartProfile.AppliedStatus ? $"Your last draft could not be read, so your preset {fromPreset} is shown." : start.Status;
+        // Another draft than the applied one, or none applied: said here too when its focus was kept at this start.
+        if (keptPimaxFine && _profile.FoveaSource == FoveaSource.Profile && !_status.Contains(ProfileMigrations.PimaxFineKeptStatus, StringComparison.Ordinal)
+            && PimaxFovea.ShowsKept(_profile)) _status += " " + ProfileMigrations.PimaxFineKeptStatus;
         if (start.SaveDraft) lock (_draftLock) if (!_stateFrozen) Drafts.Save(_profile, _dcs, _options);
     }
     private DraftStore Drafts => new(service.StateRoot);
@@ -628,7 +631,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>"Pimax Play changed …" while the applied profile follows Pimax Play and its values changed since Apply;
     /// Launch DCS updates the focus area first.</summary>
     private static string? FoveaChanged(AppliedProfile? applied) =>
-        applied is not null && PimaxFovea.UsesPimaxPlay(applied.Profile) && PimaxFovea.Resolve(applied.Profile) is { Pimax: { } pimax } resolved
+        applied is { Profile.Desktop: false } && PimaxFovea.KeepShown(applied.Profile, applied.Fovea) is null && PimaxFovea.UsesPimaxPlay(applied.Profile) && PimaxFovea.Resolve(applied.Profile) is { Pimax: { } pimax } resolved
             && !PimaxFovea.SameFovea(resolved.Profile, applied.Fovea ?? AppliedFovea.From(applied.Profile, null))
             ? PimaxFovea.WillUpdate(pimax, applied.Profile.Gaze, applied.Fovea) : null;
     /// <summary>A running DCS.exe; the offline verification host reports none.</summary>
@@ -1614,7 +1617,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             originals = new { count = originals.Count + leftovers.Count, files = originals.Files.Concat(leftovers.Select(l => new OriginalItem(l.Path, l.RenameTo is null ? "remove" : "restore", false, l.Detail + "; not in the record of originals"))).ToArray(), state = originals.State, problem = originals.Problem, lastAction = originals.LastAction, lastActionAt = originals.LastActionAt, folder = originals.Folder },
             launchReady = applied is not null, appliedProfile = applied?.Journal.ProfileId, appliedName = applied?.Profile?.Name ?? applied?.Journal.ProfileId,
             // The applied profile.json content, so the page labels a draft "Applied" only when it matches it.
-            appliedDraft = applied?.Profile is { } appliedProfile ? JsonData.ProfileNode(appliedProfile) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), updateNotInstalled = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = dcsNow }), dcsRunning = dcsNow, launchNotice = LaunchNoticeNow(dcsNow), dcsStuck = DcsStuckLast(dcsNow), dcsStuckIds = DcsStuckIds(DcsStuckLast(dcsNow)), vramLine = dcsNow ? null : _vramLine,
+            appliedDraft = applied?.Profile is { } appliedProfile ? JsonData.ProfileNode(PimaxFovea.KeepShown(appliedProfile, applied.Fovea) ?? appliedProfile) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), updateNotInstalled = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = dcsNow }), dcsRunning = dcsNow, launchNotice = LaunchNoticeNow(dcsNow), dcsStuck = DcsStuckLast(dcsNow), dcsStuckIds = DcsStuckIds(DcsStuckLast(dcsNow)), vramLine = dcsNow ? null : _vramLine,
             // The settings Live mode writes while DCS runs (LiveSettings): the page tags them.
             liveFields = LiveSettings.AvailableFields(applied?.Profile, applied?.Journal),
             savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), sboysReady = _sboys is not null, launcherBlocked, launcherUnknown = LaunchSafety.LauncherRestartUnknown, dcsDefaultKeys, readiness,
@@ -1643,7 +1646,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // The per-eye resolution the headset runtime recommended in DCS's last session, for the focus size in pixels.
         var eye = _eyeResolution;
         var c = s.Converted;
-        return new { found = true, path = s.Path, modified = s.Modified, mode = s.Play.Mode, controls = s.Play.Controls, bundledControls = s.Play.ControlsFor(bundled: true), @short = s.Short, mismatch = s.Mismatch,
+        return new { found = true, path = s.Path, modified = s.Modified, mode = s.Play.Mode, controls = s.Play.Controls, bundledControls = s.Play.ControlsFor(bundled: true), shownSize = s.ShownSize is { } was ? new { width = was.Width, height = was.Height } : null, @short = s.Short, mismatch = s.Mismatch,
             preset = s.Preset, presetName = s.PresetName, level = s.Level, quadViewsOff = s.QuadViewsOff, nativeOffWarning = s.QuadViewsOff ? PimaxFovea.NativeOffWarning : null, presetNote = s.Preset ? PimaxFovea.PresetNote(s) : null,
             capNote = PimaxFovea.CapNote(s), leftEye = s.LeftEye, rightEye = s.RightEye, fromQuickSliders = s.FromQuickSliders, gazeScale = s.GazeResolutionScale,
             peripheryScale = s.PeripheryResolutionScale, transitionMode = s.Play.TransitionMode, converted = c, stamp = s.Stamp, summary = PimaxFovea.Summary(s),

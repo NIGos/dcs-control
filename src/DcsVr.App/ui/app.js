@@ -1283,9 +1283,18 @@ async function rereadPimax(announce) {
     updateControls();
   } catch (error) { if (announce) showError(error); }
 }
+/** Set here holds the focus that earlier versions made of Pimax Play's Fine numbers (PimaxFovea.ShowsKept). */
+function keepsShownSize(p, pimax) {
+  const s = pimax.shownSize, c = pimax.converted, same = (a,b) => Math.abs((Number(a) || 0) - b) < 1e-6;
+  return Boolean(s) && quad(p) && !vdRoute(p) && p.foveaSource === 'Profile' && same(p.foveaWidth,s.width) && same(p.foveaHeight,s.height)
+    && same(p.quadFocusScale,c.focusScale) && same(p.peripheralScale,c.peripheralScale) && same(p.quadVerticalOffset,0) && same(p.quadHorizontalOffset,0);
+}
 function renderPimax() {
   const box = $('pimaxFovea'), pimax = state?.pimax, mode = profile.quadViews === 'PimaxNative' ? 'native' : pimaxSource(profile) ? 'bundled' : null;
-  box.hidden = !mode; if (!mode || !pimax) return;
+  const kept = !mode && pimax?.found && keepsShownSize(profile, pimax);
+  box.hidden = !mode && !kept; if (!pimax) return;
+  if (kept) { box.innerHTML = `<p class="fine" id="pimaxKept">This is the size you flew with Pimax Play’s numbers before. For its real size, ${focusShare(pimax.converted.width,pimax.converted.height)}, choose From Pimax Play.</p>`; return; }
+  if (!mode) return;
   const reread = '<button type="button" class="button quiet" id="rereadPimax">Re-read</button>';
   if (!pimax.found) { box.innerHTML = `<div class="pimax-head"><div><b>Pimax Play settings not found</b><small>${escape(pimax.path)}</small></div>${reread}</div><p class="fine">${mode === 'bundled' ? "This profile's own focus values are used until Pimax Play's settings can be read. Choose Set here to edit them." : 'Pimax applies its own values.'}</p>`; return; }
   // A preset (Performance, Balanced, Quality, Extreme): its values are built into Pimax and not saved; the measured ones

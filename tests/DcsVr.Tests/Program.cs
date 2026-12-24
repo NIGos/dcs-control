@@ -6260,7 +6260,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxFineKept]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
@@ -6326,7 +6326,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
 });
 Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-exposure-off (retired) starts without error, nothing runs again, auto exposure stays as the pilot set it", () =>
 {
-    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]),
+    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxFineKept]),
         "retired: no longer in the list");
     var state = Path.GetFullPath(Path.Combine(root, "migration-trial-075")); if (Directory.Exists(state)) Directory.Delete(state, true);
     Directory.CreateDirectory(Path.Combine(state, "presets"));
@@ -6337,7 +6337,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     new DraftStore(state).Save(JsonData.Deserialize<VrProfile>(mineOn), @"C:\DCS\bin\DCS.exe", null);
     File.WriteAllText(Path.Combine(state, "presets", "Night.json"), leftOff);
     var draftText = File.ReadAllText(Path.Combine(state, "draft.json"));
-    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"water-skip-on\"], \"pending\": {}, \"seen\": {}}";
+    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-fine-size-kept\", \"water-skip-on\"], \"pending\": {}, \"seen\": {}}";
     File.WriteAllText(ProfileMigrations.MarkerPath(state), trialRecord);
     var log = new List<string>();
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && log.Count == 0, "nothing runs, nothing logged: " + string.Join(" | ", log));
@@ -6348,7 +6348,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     var started = ProfileMigrations.AtStart(state, null, log.Add);
     Require(started is { Ran.Count: 0, MigratedApplied: null }, "the app's and the CLI's start: nothing");
     // The trial left it pending (a locked file then): no error, and the retired update never runs on that file.
-    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"water-skip-on\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-fine-size-kept\", \"water-skip-on\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
     var day = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     File.WriteAllText(Path.Combine(state, "presets", "Day.json"), day);
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Day.json")) == day, "a retired update left pending: never run");
@@ -8008,7 +8008,7 @@ Test("Pimax's Quad View presets: the fixed focus as measured, the eye-tracked on
     // (its log, same folder: "fine fov left eye: L=0.700000 ...", focus 4556 x 4500 at 1.2).
     var custom = PimaxFovea.Read(Make("pimax-presets/custom30.json", PimaxJson(0, .30, .30, .30, .30, gaze: .28, periphery: .1919).TrimEnd('}') + ",\"runtime_quadviews_rendering_level\":5}"))!;
     Require(custom.Measured is null && !custom.Unreadable && custom.Converted.Preset is null && custom.Converted.FixedWidth == 0 && custom.Converted.For(GazeMode.Fixed) == custom.Converted.For(GazeMode.EyeTracked) && Math.Abs(custom.Converted.Width - .30) < 1e-9 && Math.Abs(custom.Converted.Height - .30) < 1e-9 && Math.Abs(custom.Converted.NativeWidth - .70) < 1e-9 && Math.Abs(custom.Converted.NativeHeight - .70) < 1e-9);
-    Require(PimaxPlayUnits.FocusPixels(5424, custom.Converted.NativeWidth, custom.Converted.FocusScale) == 4556 && PimaxPlayUnits.FocusPixels(5356, custom.Converted.NativeHeight, custom.Converted.FocusScale) == 4500 && custom.Stamp.StartsWith("0.3|0.3|1.2|", StringComparison.Ordinal), custom.Stamp);
+    Require(PimaxPlayUnits.FocusPixels(5424, custom.Converted.NativeWidth, custom.Converted.FocusScale) == 4556 && PimaxPlayUnits.FocusPixels(5356, custom.Converted.NativeHeight, custom.Converted.FocusScale) == 4500 && custom.Stamp.StartsWith("real|0.3|0.3|1.2|", StringComparison.Ordinal), custom.Stamp);
     Require(PimaxFovea.WillUpdate(custom) == "Pimax Play changed: focus will be updated to " + custom.Play.Short + " at launch." && PimaxFovea.Updated(custom) == "Pimax Play changed: focus updated to " + custom.Play.Short + ".", PimaxFovea.WillUpdate(custom));
     // Fine 40/15 · 34/34 (GitHub #23) leaves 45 % x 32 %, as Pimax's runtime logs it with eye tracking on (2440 x 1714 at 1.0).
     var fine = PimaxFovea.Convert(new(.80, .30, .68, .68), new(.30, .80, .68, .68), .2, .1515, true, fine: true);
@@ -8044,6 +8044,76 @@ Test("In Fine mode the focus is what the sliders leave of the view (GitHub #85)"
         && PimaxFovea.Updated(reported, written: old) == "Pimax Play's Fine mode is now read at its real size: focus updated to 30% × 21% of the view."
         && PimaxFovea.ChangedSinceApply(p, old, path) == "Pimax Play's Fine mode is now read at its real size. Launch DCS updates the focus area to it (30% × 21% of the view).", PimaxFovea.WillUpdate(reported, written: old));
     Require(PimaxFovea.ChangedSinceApply(p, AppliedFovea.From(now, reported.Stamp), path) is null && PimaxFovea.WillUpdate(reported, written: old with { FoveaWidth = .6 }).StartsWith("Pimax Play changed", StringComparison.Ordinal), "once, and a real change keeps its own message");
+});
+Test("Profiles saved up to 0.8.1 keep the focus Pimax Play's Fine mode gave them where its real size is larger, once (GitHub #85)", () =>
+{
+    var previous = PimaxFovea.SettingsPath; var folder = Path.GetFullPath(Path.Combine(root, "fine-kept")); if (Directory.Exists(folder)) Directory.Delete(folder, true);
+    var before = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc);
+    var follows = new VrProfile { Name = "Follows", QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = .5, FoveaHeight = .5, QuadEdgeBlend = .15, QuadVerticalOffset = -.2 };
+    var own = follows with { Name = "Own", FoveaSource = FoveaSource.Profile }; var native = follows with { Name = "Native", QuadViews = QuadProvider.PimaxNative };
+    string State(string name)
+    {
+        var state = Path.Combine(folder, name); Directory.CreateDirectory(Path.Combine(state, "presets"));
+        new DraftStore(state).Save(follows, null, null);
+        foreach (var p in new[] { follows, own, native }) File.WriteAllText(Path.Combine(state, "presets", p.Name + ".json"), JsonData.Serialize(p));
+        return state;
+    }
+    VrProfile Preset(string state, string name) => JsonData.Deserialize<VrProfile>(File.ReadAllText(Path.Combine(state, "presets", name + ".json")));
+    try
+    {
+        PimaxFovea.SettingsPath = Make("fine-kept-pimax/fine.json", PimaxJson(1, .30, .30, .25, .25, gaze: .28).TrimEnd('}') + ",\"runtime_quadviews_vertical_focus_offset\":-0.05}");
+        var state = State("grows"); var log = new List<string>();
+        Require(ProfileMigrations.Run(state, log.Add).Contains(ProfileMigrations.PimaxFineKept), "runs");
+        var kept = Preset(state, "Follows");
+        Require(kept is { FoveaSource: FoveaSource.Profile, FoveaWidth: .30, FoveaHeight: .25, QuadEdgeBlend: .15, QuadVerticalOffset: 0 } && Math.Abs(kept.QuadFocusScale - 1.2) < 1e-9 && Math.Abs(kept.PeripheralScale - .198062) < 1e-9
+            && new DraftStore(state).Load()!.Profile == kept && kept == PimaxFovea.KeepShown(follows) && PimaxFovea.ShowsKept(kept), "the draft and the preset: focus, density, periphery, blending and no offset, as flown: " + JsonData.Serialize(kept));
+        Require(Preset(state, "Own") == own && Preset(state, "Native") == native && log.Any(l => l.Contains("draft.json") && l.Contains("Follows.json") && !l.Contains("Own.json")), "own values and Pimax native stay: " + string.Join(" | ", log));
+        // An earlier version reads it: no key it did not write itself.
+        var keys = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(follows))!.AsObject().Select(k => k.Key).ToHashSet();
+        Require(System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(state, "presets", "Follows.json")))!.AsObject().All(k => keys.Contains(k.Key)), "only keys of the earlier format");
+        // Once: From Pimax Play chosen again stays, at the real size.
+        File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows));
+        Require(!ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows && PimaxFovea.Resolve(follows).Profile is { FoveaWidth: .70, FoveaHeight: .75, QuadVerticalOffset: 0 }, "never again");
+        // Imports: a file from before the change is kept, a later one follows Pimax Play.
+        var text = JsonData.Serialize(follows);
+        Require(JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(text, before)) == kept && ProfileMigrations.ForImport(text, new DateTime(2027, 2, 1, 0, 0, 0, DateTimeKind.Utc)) == text, "exported profiles, by their date");
+        Require(ProfileMigrations.Status(follows, kept) == "Your focus area keeps its size and is now under Set here. For Pimax Play's real size, choose From Pimax Play." && ProfileMigrations.Status(own, own) is null, "one line");
+        // A real size that is no larger is followed, and Quick mode is read as before: neither is kept.
+        PimaxFovea.SettingsPath = Make("fine-kept-pimax/smaller.json", PimaxJson(1, .66, .20, .66, .66)); state = State("smaller");
+        Require(ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows, "Fine 33/10 · 33/33: 43% × 66% becomes 57% × 33%, a smaller area");
+        PimaxFovea.SettingsPath = Make("fine-kept-pimax/quick.json", PimaxJson(0, .30, .30, .30, .30)); state = State("quick");
+        Require(ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows
+            && PimaxFovea.Resolve(follows).Profile is { FoveaWidth: .30, FoveaHeight: .30 } && PimaxFovea.KeepShown(follows) is null, "Quick 30 stays 30% and keeps following Pimax Play");
+        PimaxFovea.SettingsPath = Make("fine-kept-pimax/preset.json", PimaxJson(0, .30, .30, .30, .30).TrimEnd('}') + ",\"runtime_quadviews_rendering_level\":2}"); state = State("preset");
+        Require(ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows, "a Pimax preset");
+        // No Pimax Play file: nothing flew its values, done. Flown before and missing (or locked) now: tried again.
+        PimaxFovea.SettingsPath = Path.Combine(folder, "none.json"); state = State("missing");
+        Require(ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows, "no Pimax Play");
+        state = State("waiting");
+        Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows, "flown, but missing now");
+        File.WriteAllText(PimaxFovea.SettingsPath, PimaxJson(1, .30, .30, .25, .25, gaze: .28));
+        using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept), "locked");
+        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == kept, "back: kept then");
+        // Held open by Pimax Play, which lets others read: read, not taken for a file without values.
+        state = State("open");
+        using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            Require(PimaxFovea.Read() is not null && ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == kept, "open in Pimax Play: kept");
+        // Caught half written: tried again. A preset edited meanwhile keeps the flown size too, with the edit.
+        state = State("half"); var whole = File.ReadAllText(PimaxFovea.SettingsPath); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
+        Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows, "half written: waits");
+        File.WriteAllText(PimaxFovea.SettingsPath, whole); File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows with { QuadSharpening = .4 }));
+        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && new DraftStore(state).Load()!.Profile == kept && Preset(state, "Follows") == kept with { QuadSharpening = .4 }, "whole again: kept, the edit too");
+        // Whole again within half a second: kept at the first start, before anything can be launched.
+        state = State("moment"); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
+        var written = Task.Run(async () => { await Task.Delay(150); File.WriteAllText(PimaxFovea.SettingsPath, whole); });
+        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == kept, "whole a moment later: kept at once");
+        written.Wait();
+        // A key only the new version writes: an import from it, whatever its date (a PC clock that is behind).
+        var newer = JsonData.Serialize(follows with { EvenLightsStars = false });
+        Require(ProfileMigrations.ForImport(newer, before) == newer && ProfileMigrations.ForImport(JsonData.Serialize(follows with { QuadHeadPitchGain = .3 }), before).Contains("\"PimaxPlay\""), "written by the new version");
+    }
+    finally { PimaxFovea.SettingsPath = previous; if (Directory.Exists(folder)) Directory.Delete(folder, true); }
 });
 Test("The focus area follows Pimax Play only for bundled Quad Views with Pimax Play as the source, and is never written to Pimax", () =>
 {
@@ -9069,6 +9139,29 @@ Test("Launch updates only Pimax Play's focus values in place, and Back to stock 
         Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.43"), "the earlier size is installed");
         Require(service.SyncApplied(draft, inventory) is { Kind: LaunchSyncKind.FoveaUpdated, Message: "Pimax Play's Fine mode is now read at its real size: focus updated to 57% × 34% of the view." }
             && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57") && File.ReadAllText(settings).Contains("vertical_focus_section=0.34") && service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "Fine corrected in place, once");
+        // Fine with a larger real size, applied by a version up to 0.8.1: the start shows that profile with the size it flies, as its own values, and
+        // the launch writes the same settings.cfg (GitHub #85). Choosing From Pimax Play afterwards gives the real size.
+        File.WriteAllText(pimax, PimaxJson(1, .33, .33, .33, .33)); Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.FoveaUpdated, "Fine 16/16");
+        var flew = PimaxFovea.KeepShown(draft)!; var real = PimaxFovea.Resolve(draft).Profile;
+        service.Originals.UpdateInstalled([(settings, Encoding.UTF8.GetBytes(File.ReadAllText(settings).Replace(ConfigurationWriters.QuadViews(real), ConfigurationWriters.QuadViews(flew)))),
+            (fovea, Encoding.UTF8.GetBytes(JsonData.Serialize(AppliedFovea.From(flew, "0.33|0.33|1.125|0.198062|1"))))]);
+        var flownBytes = File.ReadAllText(settings); Require(flownBytes.Contains("horizontal_focus_section=0.33"), "the earlier Fine size is installed");
+        var keep = ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null);
+        Require(keep.Ran.Contains(ProfileMigrations.PimaxFineKept) && keep.MigratedApplied == flew && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null) is { Ran.Count: 0 } later && later.MigratedApplied == flew, "kept, and still so until it is applied");
+        applied = service.SyncApplied(keep.MigratedApplied, inventory); settings = Entry("settings.cfg");
+        Require(File.ReadAllText(settings) == flownBytes && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null).MigratedApplied is null, "the flight is byte for byte the same; applied once");
+        applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
+        Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.67") && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null).MigratedApplied is null, "From Pimax Play again: the real size, not turned back");
+        // On the monitor no record of Pimax Play's values is written: the size of before is kept at the start the update
+        // runs, once; From Pimax Play chosen after it stays, for the next VR flight.
+        var monitor = draft with { Desktop = true, QuadFocusAdapter = false }; var monitorState = Path.Combine(root, "fine-monitor"); if (Directory.Exists(monitorState)) Directory.Delete(monitorState, true);
+        applied = service.SyncApplied(monitor, inventory);
+        Require(!applied.Journal.Entries.Any(e => e.Path.EndsWith(AppliedFovea.FileName, StringComparison.OrdinalIgnoreCase)), "the monitor: no record");
+        Require(ProfileMigrations.AtStart(monitorState, Entry("profile.json"), null).MigratedApplied is { Desktop: true, FoveaSource: FoveaSource.Profile, FoveaWidth: .33 }, "the monitor: kept with the update");
+        Require(ProfileMigrations.AtStart(monitorState, Entry("profile.json"), null).MigratedApplied is null && PimaxFovea.KeepShown(monitor, written: null) is null, "the monitor: From Pimax Play is not turned back at a later start");
+        Require(service.SyncApplied(monitor, inventory).Kind == LaunchSyncKind.Unchanged, "the monitor: nothing to update");
+        Directory.Delete(monitorState, true);
+        applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
         // An edited settings.cfg is not updated in place: the profile is written again in full, over the edit.
         File.WriteAllText(pimax, PimaxJson(1, .66, .20, .66, .66)); AtomicFile.WriteText(settings, File.ReadAllText(settings) + "# user\n");
         Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && !File.ReadAllText(settings).EndsWith("# user\n") && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57"), "Written again");

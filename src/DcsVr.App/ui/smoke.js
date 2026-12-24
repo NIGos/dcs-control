@@ -908,6 +908,14 @@ window.runWebSmoke = async function(userGuide) {
       check('Quick 33% × 33% · 120% · 20% maps exactly like Pimax Quick',ui.profile.foveaWidth === .33 && ui.profile.foveaHeight === .33 && ui.profile.quadFocusScale === 1.2 && ui.profile.peripheralScale === .1981 && $('featureSummary-quad').textContent.endsWith('focus 33% × 33%'));
       edit('pimaxHorizontalFov',43); edit('pimaxVerticalFov',66); check('Focus width 43% and height 66% are stored as shares of the view',ui.profile.foveaWidth === .43 && ui.profile.foveaHeight === .66);
       check('The focus fields reach no further than the 90% bundled Quad Views renders',ui.effectiveFovea(ui.profile).w <= .9);
+      // A smaller size earlier versions made of Fine's sliders, kept under Set here: one line says so and names the way back (GitHub #85).
+      { const box = $('pimaxFovea'), pimax = ui.state.pimax, c = pimax.converted, was = pimax.shownSize, had = {foveaWidth:ui.profile.foveaWidth,foveaHeight:ui.profile.foveaHeight,quadFocusScale:ui.profile.quadFocusScale,peripheralScale:ui.profile.peripheralScale};
+        const show = () => { ui.invalidate(); ui.showProfile(); };
+        Object.assign(ui.profile,{foveaWidth:.3,foveaHeight:.25,quadFocusScale:c.focusScale,peripheralScale:c.peripheralScale}); show(); const none = !was && box.hidden;
+        pimax.shownSize = {width:.3,height:.25}; show();
+        check('A focus kept from Fine mode says so and how to go back',none && !box.hidden && box.textContent === 'This is the size you flew with Pimax Play’s numbers before. For its real size, '+Math.round(c.width*100)+'% × '+Math.round(c.height*100)+'% of the view, choose From Pimax Play.',box.textContent);
+        ui.profile.foveaWidth = .4; show(); check('Another size has no such line',box.hidden);
+        pimax.shownSize = was; Object.assign(ui.profile,had); show(); }
       // Vertical offset (GitHub #24): next to Vertical FOV under Set here, in Pimax Play's Vertical Offset units; the preview moves the focus area.
       { const f = ui.fields.find(x => x.path === 'pimaxVerticalOffset'), box = $('focusBox'), order = [...$('group-quad').querySelectorAll('.setting')].map(x => x.id), top = v => Math.abs(parseFloat(box.style.top) - v) < 1e-6, gaze = ui.profile.gaze;
         const show = values => { Object.assign(ui.profile,values); ui.invalidate(); ui.showProfile(); };

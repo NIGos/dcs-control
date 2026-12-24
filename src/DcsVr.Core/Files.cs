@@ -240,6 +240,9 @@ internal static class SharedFile
         return Encoding.UTF8.GetString(buffer);
     }
 
+    /// <summary>The whole file as text (a byte order mark is left out).</summary>
+    public static string ReadText(string path) { using var reader = new StreamReader(Open(path)); return reader.ReadToEnd(); }
+
     private static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 }
 

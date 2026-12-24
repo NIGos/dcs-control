@@ -180,8 +180,20 @@ public sealed record PimaxQuadViewsSettings(
     /// (or Off) only the level counts: the saved Custom values are not used, and Pimax EVO rewrites them at start-up, which
     /// must not read as a change.</summary>
     public string Stamp => Preset ? "preset " + Level!.Value.ToString(CultureInfo.InvariantCulture)
-        : string.Join('|', new[] { Converted.Width, Converted.Height, Converted.FocusScale, Converted.PeripheralScale, Converted.Transition ? 1 : 0 }
+        : AppliedFovea.RealSize + string.Join('|', new[] { Converted.Width, Converted.Height, Converted.FocusScale, Converted.PeripheralScale, Converted.Transition ? 1 : 0 }
             .Select(v => v.ToString("G9", CultureInfo.InvariantCulture)));
+    /// <summary>Fine mode where its real size is a larger area than versions up to 0.8.1 rendered (the sum of the sliders as
+    /// the size): that earlier size. Null when the real size is no larger, in Quick mode and with a preset.</summary>
+    public (double Width, double Height)? ShownSize
+    {
+        get
+        {
+            if (Preset || !Converted.FromEdges) return null;
+            double Axis(double left, double right) => Math.Clamp((left + right) / 2, PimaxFovea.ProviderFloor, PimaxFovea.ProviderCap);
+            var (width, height) = (Axis(LeftEye.Width, RightEye.Width), Axis(LeftEye.Height, RightEye.Height));
+            return Converted.Width * Converted.Height > width * height + 1e-6 ? (width, height) : null;
+        }
+    }
 }
 
 /// <summary>The profile that will be written, after taking the focus area from Pimax Play when the profile asks for it.</summary>
@@ -190,12 +202,17 @@ public sealed record FoveaResolution(VrProfile Profile, bool Applies, PimaxQuadV
 
 /// <summary>The Pimax Play values converted and written to bundled Quad Views at Apply (pimax-fovea.json in the profile
 /// folder). profile.json keeps the user's own values; this keeps what DCS actually uses, for "changed since Apply".</summary>
+/// <param name="Stamp">Starts with <see cref="RealSize"/> when Custom values were written with Fine mode at its real size;
+/// versions up to 0.8.1 wrote none (they read the file the same, the stamp is only text). Null: the profile's own values.</param>
 /// <param name="QuadVerticalOffset">The vertical offset written: 0 with Pimax Play's values, the profile's own when its own
 /// values were written (Quad View Off in Pimax). A file saved before the setting existed has none, which is 0 as written then.</param>
 /// <param name="QuadHorizontalOffset">The same for the horizontal offset of a fixed focus (GitHub #58).</param>
 public sealed record AppliedFovea(string? Stamp, double FoveaWidth, double FoveaHeight, double QuadFocusScale, double PeripheralScale, double QuadEdgeBlend, double QuadVerticalOffset = 0, double QuadHorizontalOffset = 0)
 {
     public const string FileName = "pimax-fovea.json";
+    public const string RealSize = "real|";
+    /// <summary>Pimax Play's Custom values as versions up to 0.8.1 read them.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool AsShown => Stamp is { } s && !s.StartsWith(RealSize, StringComparison.Ordinal) && !s.StartsWith("preset ", StringComparison.Ordinal);
     public static AppliedFovea From(VrProfile written, string? stamp) =>
         new(stamp, written.FoveaWidth, written.FoveaHeight, written.QuadFocusScale, written.PeripheralScale, written.QuadEdgeBlend, written.QuadVerticalOffset, written.QuadHorizontalOffset);
 }
@@ -293,7 +310,7 @@ public static class PimaxFovea
         try
         {
             if (!File.Exists(path)) return null;
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            using var document = JsonDocument.Parse(SharedFile.ReadText(path)); // also while Pimax Play has it open
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
             double? Read(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) ? number : null;
@@ -412,6 +429,23 @@ public static class PimaxFovea
             && Same(written.QuadFocusScale, c.FocusScale) && Same(written.PeripheralScale, c.PeripheralScale);
     }
     private const string FineCorrected = "Pimax Play's Fine mode is now read at its real size";
+
+    /// <summary>The profile with the focus versions up to 0.8.1 gave it from Pimax Play's Fine mode, as its own values (Set
+    /// here), where the real size is larger: nobody's focus grows unasked. Null in every other case (Quick, a preset, no
+    /// Pimax Play, or a real size that is no larger, which it then follows). It follows Pimax Play again when the pilot
+    /// chooses From Pimax Play.</summary>
+    public static VrProfile? KeepShown(VrProfile profile, string? path = null)
+    {
+        if (!UsesPimaxPlay(profile) || Read(path) is not { ShownSize: { } size } pimax) return null;
+        var c = pimax.Converted;
+        return profile with { FoveaSource = FoveaSource.Profile, FoveaWidth = size.Width, FoveaHeight = size.Height, QuadFocusScale = c.FocusScale, PeripheralScale = c.PeripheralScale, QuadEdgeBlend = c.Transition ? profile.QuadEdgeBlend : 0, QuadVerticalOffset = 0, QuadHorizontalOffset = 0 };
+    }
+    /// <summary>The profile's own focus is the one <see cref="KeepShown(VrProfile, string?)"/> gives for Pimax Play's numbers now.</summary>
+    public static bool ShowsKept(VrProfile p) => p.FoveaSource == FoveaSource.Profile && KeepShown(p with { FoveaSource = FoveaSource.PimaxPlay }) is { } kept
+        && SameFovea(p with { QuadEdgeBlend = 0 }, AppliedFovea.From(kept with { QuadEdgeBlend = 0 }, null));
+    /// <summary><see cref="KeepShown(VrProfile, string?)"/> for the applied profile while it is still the one a version up to 0.8.1 applied; null after that,
+    /// and on the monitor, where no version leaves a record of Pimax Play's values (<see cref="ProfileMigrations.AtStart"/> keeps those once).</summary>
+    public static VrProfile? KeepShown(VrProfile applied, AppliedFovea? written) => !applied.Desktop && (written is null or { AsShown: true }) ? KeepShown(applied) : null;
     /// <summary>What Launch DCS will do about focus values that differ from those written at Apply.</summary>
     public static string WillUpdate(PimaxQuadViewsSettings pimax, GazeMode gaze = GazeMode.EyeTracked, AppliedFovea? written = null) => pimax.QuadViewsOff ? "Quad View is Off in Pimax: focus will be updated to this profile's own values at launch."
         : pimax.Unreadable ? $"Pimax uses its Quad View {pimax.Short}, which cannot be read: focus will be updated to this profile's own values at launch."
