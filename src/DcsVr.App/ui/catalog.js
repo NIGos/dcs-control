@@ -153,7 +153,7 @@ window.UI = (() => {
     freeVramReopen: {name:'Reopen after DCS exits', needs:['freeVram']},
     freeVramForce: {name:'Force close', was:'Force close unresponsive programs', lead:'Ends programs that do not close within 5 seconds.', cost:'Unsaved work in them is lost.', needs:['freeVram']},
     pauseTobiiDesktop: {name:'Pause the desktop Tobii', was:'Pause the desktop Tobii eye tracker', lead:'Keeps an Eye Tracker 5 or 4C from disturbing the eye tracking of the headset.', cost:'Windows asks at launch.', words:'eye tracker 5 4c'},
-    unloadMenuHangar: {name:'Unload the menu hangar', lead:'Removes the VR menu hangar while you fly.', more:'It loads again when the mission ends. No DCS file is changed. On an RTX 5090, frame rate and video memory stayed the same.', cost:'Same picture in flight.', words:'vr hangar remove menu scene vram fps memory'},
+    unloadMenuHangar: {name:'Unload the menu hangar', lead:'Removes the VR menu hangar while you fly.', more:'It loads again when the mission ends. No DCS file is changed.', cost:'Same picture in flight.', words:'vr hangar remove menu scene vram fps memory'},
     smallDcsWindow: {name:'Smaller mirror window', was:'Smaller VR mirror window', lead:'The DCS window on the monitor runs at 1280×720.', cost:'Same picture in the headset.', words:'mirror faster vram fps'},
     lowerMonitor: {name:'Change the monitor mode', was:'Switch monitor mode during flight', lead:'Uses the mode below while DCS runs.', more:'Windows restores the original mode when DCS exits or the PC restarts. HDR does not change.', words:'resolution refresh rate desktop'},
     flightDisplayMode: {name:'Monitor mode', was:'Monitor mode in flight', lead:'1920×1080 at 60 Hz is a good start.', choices:[['1920x1080@60','1920×1080 at 60 Hz']]},
