@@ -32,7 +32,7 @@ try {
     $LatestPublishedRelease = @{ Version = '1.2.0-preview.2'; ZipSha256 = '' }
     Check 'fixture of the newest tag below the version: taken' (-not (Throws { Assert-LatestPublishedFixture $tagged '1.3.0-preview' }))
     $LatestPublishedRelease = $real
-    Check 'the real fixture is the newest tag below 0.8.1' (-not (Throws { Assert-LatestPublishedFixture $checkout '0.8.1-preview' }))
+    Check 'the real fixture is the newest tag below this version' (-not (Throws { Assert-LatestPublishedFixture $checkout (& (Join-Path $PSScriptRoot 'version.ps1')) }))
     Check 'a missing fixture is named with its file' ((Get-ReleaseFixtureHelp @($scratch)).Contains("DcsControl-$($real.Version)-win-x64.zip"))
 
     # ---- The release times of the one-time profile updates ------------------------------------------------------------
@@ -271,6 +271,10 @@ Intro text | not a table.
     $quadBefore = Get-BuildInputsFingerprint 'quadviews'
     Write-File (Join-Path $ws 'tests/quadviews-live/b.cpp') 'a new test'
     Check 'stamp: a new Quad Views test is an input of its stamp' ((Get-BuildInputsFingerprint 'quadviews') -ne $quadBefore)
+    # Every test folder build-quadviews.ps1 compiles is one of those inputs.
+    $quadTests = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-quadviews.ps1') -Raw), "Source = '(tests/[\w-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    $unstamped = @($quadTests | Where-Object { $BuildStampInputs.quadviews -notcontains $_ })
+    Check 'stamp: every test build-quadviews.ps1 runs is an input of its stamp' ($quadTests.Count -ge 8 -and -not $unstamped.Count) "$($quadTests.Count) found, not in the stamp: $($unstamped -join ', ')"
     # A stamp written before hashes existed: fingerprint and toolset only.
     $stampPath = Get-BuildStampPath 'ofxr'
     Set-Content -LiteralPath $stampPath -Value @((Get-BuildInputsFingerprint 'ofxr'), 'toolset old') -Encoding ascii
