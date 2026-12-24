@@ -1073,6 +1073,12 @@ std::uint32_t g_composed_wait_timeouts = 0;
 std::atomic<std::uint32_t> g_composed_waits{0};
 std::atomic<bool> g_composed_not_given{false};
 std::atomic<std::uint32_t> g_composed_wait_misuse{0};
+// DCS Control (0286): XRFG_TEST_COMPOSED_LATE_IMAGES=<n>: from the tenth wait on,
+// n composed images are each not given at their first wait, and given at the
+// next. Those first waits, and how many of them would have taken over 100 ms.
+std::uint32_t g_composed_late_images = 0;
+std::atomic<std::uint32_t> g_composed_late_waits{0};
+std::atomic<std::uint32_t> g_composed_late_long{0};
 std::atomic<std::uint32_t> g_composed_after_two_layer{0};
 
 // DCS Control (0281): XRFG_TEST_SECOND_SLOT_SHORT=<n>: the first n second
@@ -2687,6 +2693,17 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
 XRAPI_ATTR XrResult XRAPI_CALL fake_wait_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageWaitInfo* wait_info) {
+    if (swapchain == g_composed_swapchain && g_composed_late_images != 0) { // DCS Control (0286)
+        const bool asked_again = g_composed_not_given.load();
+        const bool late = !asked_again && g_composed_waits.fetch_add(1) >= 10 &&
+            g_composed_late_waits.load() < g_composed_late_images;
+        if (late) {
+            g_composed_late_waits.fetch_add(1);
+            if (wait_info->timeout > 100'000'000) g_composed_late_long.fetch_add(1);
+        }
+        g_composed_not_given.store(late);
+        return late ? XR_TIMEOUT_EXPIRED : XR_SUCCESS;
+    }
     if (swapchain == g_composed_swapchain && g_composed_wait_timeouts != 0) { // DCS Control (0279)
         if (g_composed_not_given.load() && wait_info->timeout > 20'000'000) g_composed_wait_misuse.fetch_add(1);
         const std::uint32_t wait = g_composed_waits.fetch_add(1);
@@ -4330,6 +4347,9 @@ int main(int argc, char** argv) {
                 g_composed_wait_timeouts = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
                 g_composed_refusals_expected += g_composed_wait_timeouts; // two layers, then composed again
             }
+            if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_LATE_IMAGES", refusals, sizeof(refusals)) != 0) { // 0286
+                g_composed_late_images = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
+            }
         }
     }
     const int result = call_chain_main(argc, argv);
@@ -4416,7 +4436,14 @@ int main(int argc, char** argv) {
         // DCS Control (0101): with refusals, their frames (and repeats of them)
         // go down as two layers, and composing comes back after them.
         const std::uint32_t two_after = g_composed_two_layer_private.load();
-        const bool refusals_ok = g_composed_refusals_expected == 0
+        if (g_composed_late_images != 0) { // DCS Control (0286)
+            std::cout << "two layers composed: images given late " << g_composed_late_waits.load()
+                      << ", of them waited long for " << g_composed_late_long.load() << '\n';
+        }
+        const bool refusals_ok = g_composed_late_images != 0
+            ? two_after != 0 && g_composed_late_long.load() == 1 &&
+                g_composed_late_waits.load() == std::min(g_composed_late_images, 10U)
+            : g_composed_refusals_expected == 0
             ? two_after == 0
             : two_after >= 1 && two_after <= g_composed_refusals_expected * 4 &&
                 g_composed_after_two_layer.load() != 0;

@@ -1064,7 +1064,7 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     swapchain or its image), 4 the views do not pair up, 5 (0101) a
     //     refusal that passes, 6 (0279) the runtime has not given the composed
     //     image back in time: waited for again at the next frame, c= the waits
-    //     that ran out so far); b= the reason
+    //     that ran out so far; the tenth image so late: 3 (0286)); b= the reason
     //     (0 none); c= the composed swapchain's width << 32 | height (0 none
     //     yet), for b=2 instead the images the frame still held << 32 | 1
     //     with a binding queue of the layer's own.

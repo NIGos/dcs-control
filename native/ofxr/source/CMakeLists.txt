@@ -1783,6 +1783,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             # 0279: the runtime gives the composed image late: the same image waited for again, then composed again.
             "off_wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DWAIT_TIMEOUTS=5"
             "wait_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DWAIT_TIMEOUTS=5,-DFALLBACK_IDLE_MS=1"
+            # 0286: several composed images late: one long wait a session, and after ten of them two layers for good.
+            "off_images_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DLATE_IMAGES=3"
+            "off_always_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DLATE_IMAGES=10000"
+            "always_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DLATE_IMAGES=10000"
             # 0258: with a refused prime every 60th frame, passed through or kept by cold_busy_wait_us (0256).
             "off_late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|cold_busy_wait_us=10000|-DREFUSE_US=2000,-DEXPECT_KEPT=1"
             "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"

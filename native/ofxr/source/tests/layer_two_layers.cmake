@@ -83,6 +83,11 @@ endif()
 if(DEFINED WAIT_TIMEOUTS)
     set(ENV{XRFG_TEST_COMPOSED_WAIT_TIMEOUTS} "${WAIT_TIMEOUTS}")
 endif()
+# DCS Control (0286): LATE_IMAGES=<n>, n composed images are each given one wait
+# late (XRFG_TEST_COMPOSED_LATE_IMAGES).
+if(DEFINED LATE_IMAGES)
+    set(ENV{XRFG_TEST_COMPOSED_LATE_IMAGES} "${LATE_IMAGES}")
+endif()
 # DCS Control (0258): TINT=1, every frame's focus image has a colour of its
 # own and every image shown is judged by it. TEXTURES=1, with
 # `private_ring_textures=1` in EXTRA_KEYS: the rings are the layer's textures
@@ -283,6 +288,20 @@ if(DEFINED WAIT_TIMEOUTS)
             "foveated single layer: late waits logged ${single_waiting}, 'composing' records ${single_on} "
             "(1, 2 or more expected): ${mode_lines}")
     endif()
+elseif(DEFINED LATE_IMAGES)
+    # 0286: up to nine late images composing goes on; with the tenth the single
+    # layer is off (refused, once) and the frames stay two layers.
+    if(LATE_IMAGES LESS 10)
+        set(late_expected "${LATE_IMAGES};0")
+    else()
+        set(late_expected "9;1")
+    endif()
+    if(NOT "${single_waiting};${single_refused}" STREQUAL "${late_expected}")
+        message(FATAL_ERROR
+            "foveated single layer: late images and refusals ${single_waiting};${single_refused} "
+            "(${late_expected} expected): ${mode_lines}")
+    endif()
+    set(single_refused 0)
 elseif(single_waiting GREATER 0)
     message(FATAL_ERROR "foveated single layer: a late wait without WAIT_TIMEOUTS: ${mode_lines}")
 endif()

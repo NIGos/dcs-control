@@ -2207,6 +2207,8 @@ struct SessionState {
     bool composed_image_held{};
     std::uint32_t composed_held_index{};
     std::uint64_t composed_wait_timeouts{};
+    // DCS Control (0286): images whose first wait timed out.
+    std::uint32_t composed_late_images{};
     std::filesystem::path cursor_templates_directory;
     std::mutex cursor_templates_mutex;
     std::optional<xrfg::CursorTemplateSet> cursor_templates;
@@ -12648,7 +12650,9 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         // 500 ms: the runtime gives an image back within a frame. An image it
         // did not give in that time is only asked for after that (0279): the
         // presenter stalls once, not at every frame.
-        wait_info.timeout = held_over ? 0 : 500'000'000;
+        // 0286: and once a session: a runtime late before gets 50 ms.
+        constexpr std::uint32_t kMostLateImages = 10;
+        wait_info.timeout = held_over ? 0 : session.composed_late_images != 0 ? 50'000'000 : 500'000'000;
         const XrResult waited = with_runtime_entry(&session, [&] {
             return dispatch->wait_swapchain_image(composed, &wait_info);
         });
@@ -12659,6 +12663,14 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             session.composed_image_held = true;
             session.composed_held_index = index;
             ++session.composed_wait_timeouts;
+            // DCS Control (0286): a runtime that is late again and again would
+            // stall the presenter at every image: two layers from here on, as
+            // before 0279 after the first.
+            if (!held_over && ++session.composed_late_images >= kMostLateImages) {
+                session.foveated_composer_failed = true;
+                note_single_layer(session, 2, 3);
+                return false;
+            }
             note_single_layer(session, 2, 6, session.composed_wait_timeouts);
             return false;
         }
