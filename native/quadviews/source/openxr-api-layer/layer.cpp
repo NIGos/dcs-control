@@ -852,8 +852,7 @@ namespace openxr_api_layer {
 
             if (XR_SUCCEEDED(result)) {
                 if (isSessionHandled(session)) {
-                    m_dcsvrHeadFocus = {};
-                    dcsvr::headRecenter = false;
+                    m_dcsvrHeadFocus.NewSession();
                     for (uint32_t i = 0; i < std::size(m_compositionTimer); i++) {
                         m_compositionTimer[i].reset();
                     }
@@ -6014,6 +6013,11 @@ extern "C" __declspec(dllexport) void DcsVr_QuadViewsTemporalReset() noexcept {
 
 extern "C" __declspec(dllexport) void DcsVr_QuadViewsRecenter() noexcept {
     dcsvr::headRecenter.store(true, std::memory_order_relaxed);
+}
+
+// Whether head angle is on: the engine module's Lua hook asks before it reads DCS's input.
+extern "C" __declspec(dllexport) int DcsVr_QuadViewsHeadFocusOn() noexcept {
+    return dcsvr::headFocusOn.load(std::memory_order_relaxed) ? 1 : 0;
 }
 
 // noexcept, with nothing thrown across the C boundary (the history's mutex can throw): 0, no sample, instead.
