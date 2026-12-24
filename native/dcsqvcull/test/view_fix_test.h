@@ -434,6 +434,7 @@ void GlareTests() {
   };
   bool second = false;  // another such buffer is bound too
   std::array<float, 4> got;
+  int togView = -1, togAt = -1;  // d3d11's table toggled in this view's glare pass right before this state call (star_size_test.h RawFlush)
   // One frame; what each view's glare was drawn with. only: a bit per view whose glare pass runs.
   const auto frame = [&](Sun s, int views, unsigned only = 15) {
     const auto pass = [&](FakePass& p, auto&& body) { eshd::OnBoundaryBody(&p, true, 0), body(), eshd::OnBoundaryBody(&p, false, 0); };
@@ -453,8 +454,12 @@ void GlareTests() {
         w.c->CSSetUnorderedAccessViews(0, 1, &no, nullptr);
         ID3D11ShaderResourceView* bind[4] = {nullptr, srv.Get(), nullptr, second ? srv2.Get() : nullptr};
         const D3D11_VIEWPORT vp{static_cast<float>(v), 0, 1, 1, 0, 1};
-        w.c->VSSetShader(vs.Get(), nullptr, 0), w.c->PSSetShader(ps.Get(), nullptr, 0), w.c->PSSetShaderResources(0, 4, bind), w.c->RSSetViewports(1, &vp);
-        w.c->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr), w.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const auto tog = [&](int at) {
+          if (v == togView && at == togAt) startest::RawFlush(w.c);
+        };
+        tog(0), w.c->VSSetShader(vs.Get(), nullptr, 0), tog(1), w.c->PSSetShader(ps.Get(), nullptr, 0);
+        tog(2), w.c->PSSetShaderResources(0, 4, bind), tog(3), w.c->RSSetViewports(1, &vp);
+        tog(4), w.c->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr), tog(5), w.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         w.c->Draw(3, 0);
         ID3D11ShaderResourceView* off[4] = {};
         w.c->PSSetShaderResources(0, 4, off);
@@ -485,6 +490,16 @@ void GlareTests() {
   }
   Check(edge, "view fixes: glare: as DCS has it the glare is full in the periphery and gone in the focus with the sun outside it");
   Check(equal && untouched, "view fixes: glare: the focus's glare has its own eye's periphery value, the periphery's is DCS's to the bit");
+  int apart = 0;
+  for (togView = 0; togView < 4; ++togView)
+    for (togAt = 0; togAt < 6; ++togAt) {
+      start(kGlare);
+      for (int i = 0; i < 5; ++i) frame(kSuns[0], 4);
+      apart += got[2] != 1 || got[3] != 1;
+    }
+  togView = togAt = -1;
+  printf("  view fixes: glare: d3d11's table toggled at a state call of one view's pass: %d of 24 cases with a focus view left stock\n", apart);
+  Check(!apart, "view fixes: glare: no glare draw goes past us when d3d11 toggles its table at any state call before it");
   start(kGlare), frame(kSuns[0], 4), frame(kSuns[0], 4);
   const bool counted = c_glare[0] == 1 && c_glare[1] == 1 && c_glare[2] == 1 && c_glare[3] == 1 && c_glareWait == 0 && c_glareNone == 0;
   frame(kSuns[0], 4, 12);
