@@ -8,7 +8,7 @@ Seen in flight 20261224-1037: after the first switch of cockpit_head_mesh both s
 (live_settings result=5), and no later switch reached them, as 0 stayed 0. flow_input_fill, on by default, was lost the same
 way; a rebuild or a swapchain armed later also took the other shifted values.
 
-Now the options are the session's own, and the control's five fields are set by name.
+Now the options are the session's own, and the control's five fields are set by name; so are those at session start.
 
 Tests: xrfg_live_flow_ini_*: the rebuild keeps the quality keys, and cockpit_head_mesh alone, off and on again, reaches the
 synthesizer without a rebuild (live_settings result=5); fails without the change.
@@ -32,10 +32,54 @@ index 551e28b..919d69a 100644
      //     swapchain; c= 1 a foveated periphery layer's swapchain, else 0.
      live_settings,
 diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
-index a15c216..9174b1e 100644
+index a15c216..67ac708 100644
 --- a/src/layer/openxr_layer.cpp
 +++ b/src/layer/openxr_layer.cpp
-@@ -21340,27 +21340,24 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+@@ -8479,22 +8479,27 @@ XrResult layer_create_session_impl(
+     }
+     const auto initial_control = xrfg::embedded::snapshot();
+     state->optical_flow_backend = static_cast<xrfg::D3D12OpticalFlowBackend>(initial_control.desired.backend);
+-    state->nvidia_options = {
+-        static_cast<xrfg::D3D12NvidiaPerformancePreset>(initial_control.desired.preset),
+-        static_cast<xrfg::D3D12NvidiaInputScale>(initial_control.desired.scale),
+-        initial_control.desired.backward,
+-        // DCS Control (0030): fixed for the session.
+-        xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory()),
+-        // DCS Control (0031): fixed for the session.
+-        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()),
+-        // DCS Control (0034): fixed for the session.
+-        xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory()),
+-        // DCS Control (0035): fixed for the session (with cockpit_mask).
+-        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()) &&
+-            xrfg::implicit_layer::read_cockpit_depth(current_layer_directory()),
+-        // DCS Control (0036): fixed for the session (with cockpit_mask).
+-        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()) &&
+-            xrfg::implicit_layer::read_dcs_motion(current_layer_directory())};
++    // DCS Control (0283): by name, as in apply_embedded_control.
++    state->nvidia_options = {};
++    state->nvidia_options.preset =
++        static_cast<xrfg::D3D12NvidiaPerformancePreset>(initial_control.desired.preset);
++    state->nvidia_options.input_scale =
++        static_cast<xrfg::D3D12NvidiaInputScale>(initial_control.desired.scale);
++    state->nvidia_options.bidirectional = initial_control.desired.backward;
++    // DCS Control (0030): fixed for the session.
++    state->nvidia_options.occlusion_aware =
++        xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory());
++    // DCS Control (0031): fixed for the session.
++    state->nvidia_options.cockpit_mask = xrfg::implicit_layer::read_cockpit_mask(current_layer_directory());
++    // DCS Control (0034): fixed for the session.
++    state->nvidia_options.cockpit_parallax_limit_pixels =
++        xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory());
++    // DCS Control (0035): fixed for the session (with cockpit_mask).
++    state->nvidia_options.cockpit_depth = state->nvidia_options.cockpit_mask &&
++        xrfg::implicit_layer::read_cockpit_depth(current_layer_directory());
++    // DCS Control (0036): fixed for the session (with cockpit_mask).
++    state->nvidia_options.dcs_motion = state->nvidia_options.cockpit_mask &&
++        xrfg::implicit_layer::read_dcs_motion(current_layer_directory());
+     // DCS Control (0104): the quality keys, followed live as the flow keys.
+     state->nvidia_options.fg_quality = xrfg::implicit_layer::read_fg_quality(current_layer_directory());
+     // DCS Control (0128): fixed for the session (with dcs_motion).
+@@ -21340,27 +21345,24 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
          state->nvidia_backend_unavailable) {
          backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
      }
@@ -82,10 +126,10 @@ index a15c216..9174b1e 100644
          options.preset != state->nvidia_options.preset ||
          options.input_scale != state->nvidia_options.input_scale ||
 diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
-index 3342fd1..1cdbfbe 100644
+index 3342fd1..0c98c65 100644
 --- a/tests/layer_manual_disarm_tests.cpp
 +++ b/tests/layer_manual_disarm_tests.cpp
-@@ -574,6 +574,38 @@ int main(int argc, char** argv) {
+@@ -574,6 +574,43 @@ int main(int argc, char** argv) {
                  require(wait_for_queue_idle(), "rebuilt GPU retirement");
              }
              require(g_synthetic_release_calls.load() > synthetic_before_live, "live ini: synthesis goes on after the rebuild");
@@ -98,9 +142,14 @@ index 3342fd1..1cdbfbe 100644
 +                require(control_snapshot(&held) != 0, "control snapshot before the quality key");
 +                const auto temporary = root / L"ofxr_bridge.ini.tmp";
 +                { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << text; }
-+                require(MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
-+                            MOVEFILE_REPLACE_EXISTING) != FALSE,
-+                    "live ini: replace the ini (0283)");
++                // The watcher may have the file open for its read: tried again.
++                bool replaced = false;
++                for (int attempt = 0; attempt < 50 && !replaced; ++attempt) {
++                    replaced = MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
++                        MOVEFILE_REPLACE_EXISTING) != FALSE;
++                    if (!replaced) Sleep(20);
++                }
++                require(replaced, "live ini: replace the ini (0283)");
 +                bool applied = false;
 +                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 +                while (!applied && std::chrono::steady_clock::now() < until) {
@@ -124,7 +173,17 @@ index 3342fd1..1cdbfbe 100644
              require(g_create_swapchain_calls.load() == creates_before_live,
                  "live ini: the live change made no private swapchain (the unused swapchain stays unarmed)");
              std::ifstream read_back(root / L"ofxr_bridge.ini", std::ios::binary);
-@@ -687,7 +719,7 @@ int main(int argc, char** argv) {
+@@ -681,13 +718,17 @@ int main(int argc, char** argv) {
+             for (auto at = log.find(needle); at != std::string::npos; at = log.find(needle, at + 1)) ++found;
+             return found;
+         };
++        for (auto at = log.find(" op=live_settings result=5 "); at != std::string::npos; // 0283
++             at = log.find(" op=live_settings result=5 ", at + 1)) {
++            std::cout << "synthesizer" << log.substr(at, log.find('\r', at) - at) << '\n';
++        }
+         const std::string unused_handle =
+             std::to_string(reinterpret_cast<std::uint64_t>(g_application_unused_swapchain)); // 0123
+         // DCS Control (0282): both with cockpit_head_mesh, on where it is missing.
          const std::string flow = " op=live_settings result=1 dur_us=0 a=" +
              std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24) | (256ULL << 32)) +
              " b=" + std::to_string(1ULL | (50ULL << 8) | (256ULL << 32)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
@@ -133,7 +192,7 @@ index 3342fd1..1cdbfbe 100644
              count(" op=live_settings result=2 dur_us=0 a=0 b=0 c=2\r\n") != 1 ||
              count(" op=live_settings result=2 ") != 1 ||
              // 0095: diag_vram 0 -> 1 is its own record, not a start-only key.
-@@ -701,7 +733,13 @@ int main(int argc, char** argv) {
+@@ -701,7 +742,13 @@ int main(int argc, char** argv) {
              count(" op=swapchain_eligibility result=17 dur_us=0 a=" + unused_handle + " ") != 1 ||
              count(" op=swapchain_eligibility result=0 dur_us=0 a=" + unused_handle + " ") != 0 ||
              count(" op=swapchain_eligibility result=24 dur_us=0 a=" + unused_handle + " ") != 0 ||
