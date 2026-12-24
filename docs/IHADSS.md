@@ -91,7 +91,11 @@ there. The pass starts a frame or two after such geometry is first counted and i
 Left as it is: the tint of the glass (a transparent draw, in no depth) at the rim's inner edge, and head-fixed geometry
 further away than the limit (flight log, `cockpit_mask` result=28, b counts cockpit pixels up to twice the limit).
 
-`[ofxr] cockpit_head_mesh=0` turns it off, live. Measure: `read_monocle.py`, limits in
+The limit is a depth, not a speed: how far the head turns between two real frames does not decide what is marked. Tested
+with 0.8 to 6 degrees a real frame (75 deg/s is 1.7 at 45 fps, 2.5 at 30).
+
+`[ofxr] cockpit_head_mesh=0` turns it off, live (needs 0283: before it, the first live change of any key switched it off
+for the session, seen in flight 20261224-1037). Measure: `read_monocle.py`, limits in
 [MEASUREMENTS](MEASUREMENTS.md#q-new-fix-monocle-rim).
 
 ## Real helmet evidence gate
