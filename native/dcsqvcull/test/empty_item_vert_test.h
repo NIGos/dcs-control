@@ -643,6 +643,12 @@ void Mixed() {
     for (int k = 0; k < 100; ++k) on += SetsSlotsOf(w, g_it[5].item, g_it[6 + k % 8].item, true) == kOn;
     Check(on == 100 && w.bindsOf == g_it[5].item && w.slots == 1, "empty items: what stays bound: an item keeps its own slots while others are looked past");
   }
+  {  // planted: a call that sets a slot its item does not name. The check ends the lever and says whose buffer stayed
+    CheckV([] { Order({3, 5, 6, 7, 8}), StreamsI(5, 1), P(g_it[5].sub + 0x10, g_iGeo[5]), g_vertIn = false; g_inside = [](int i) { g_iNow = i, SetupI(i); if (i == 5) g_vLists[g_it[5].impl].b = {g_iBuf[5][0]}; }; }, 160);
+    const bool named = g_dead.load() && Say1("KILLED: the check: other slots at the end of a call") && Say1("other slots at the end: vb0 at the end: dcs ") && Say1(" of item=1, left out ") && Say1("other slots at the end: item=1 left_out");
+    Check(named, "empty items: what stays bound: planted: a slot no item names ends the lever, and the log names the item");
+    if (!named) Dump();
+  }
   Prices();
   g_vBare = false, *StreamsOf() = streams, g_inside = {};
   Set();

@@ -14,7 +14,8 @@
 //   FX Apply, vertex and index buffers, draws with no instance                       left out: nothing is drawn
 //   the state it leaves to what follows                                              only an item that stands in front of another seen one in DCS's list is
 //       left out. The list also holds materials of classes whose call is not seen here (VertInstancer2, Instancer21, Compute2 and others); such a one
-//       may keep what the item in front of it set (index buffer, blend, raster), so that item is DCS's, and so is the last of the list. The tests by
+//       may keep what the item in front of it set (index buffer, blend, raster), so that item is DCS's, and so is the last of the list. A draw sets as many vertex
+//       buffer slots as its item has, down to none: one behind it, before any of an unseen class, must set all the slots it sets (SetsSlotsOf). The tests by
 //       which DCS's loop passes over an item are read as the loop reads them (FateOf; none of the functions is protected); where one is a call, not
 //       read here, the item behind that one must be of a seen class too, and so on. Should DCS still pass over the one behind, the call left out last is made when the loop is done, if nothing was applied after it: behind the loop 0x12c6e0
 //       only counts, and ends two scopes whose end is an empty function (0x144e0); context and view (the dispatcher's own objects, asked for once a
@@ -371,7 +372,7 @@ bool Hangs(const uint8_t* x, const uint8_t* z) {
 // The same for an Instancer2 item x, whose shader need not be the one behind it: is z, drawn for certain (sure) or perhaps, the item that sets every vertex buffer
 // slot x sets? x may be left out when one is, up to the next item of a class that is not seen. Every item left out has then one behind it with as many slots that
 // is drawn, or is left out for a later one again: the last item of a call that sets a slot is never left out, so each slot ends as DCS's calls leave it, whatever
-// the third class is (round 20261224-0944: behind the last item with a vertex buffer stood 95 without one). kNot: x is DCS's.
+// the third class is (round 20261224-0944: behind the last item with a vertex buffer stood 104 without one). kNot: x is DCS's.
 enum Behind1 : int { kNot, kOn, kSets };
 Behind1 SetsSlotsOf(Walk& w, const uint8_t* x, const uint8_t* z, bool sure) {
   const uint8_t *ix = ShaderOf(x), *iz = ShaderOf(z);
@@ -1616,6 +1617,8 @@ Made Verdict(Wait& w) {
   if (v.rows) Kill("the check: another image");
   if (v.fixed) Kill("the check: another state at the end of a call");
   if (v.Blind()) Kill("the check could not read everything");
+  if (g_leverRt && v.slots)
+    for (const std::string& l : w.last) Say("other slots at the end: %s", l.c_str());
   if (g_leverRt && v.slots) Kill("the check: other slots at the end of a call");       // counted only by the measurement; 0 in every check flown
   if (g_leverRt && v.d.moved) Kill("the check: a late item whose inputs had moved");  // its constants are not compared
   return made;
@@ -1724,6 +1727,7 @@ Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site
   };
   keep(0);
   const Acc before = g_acc;
+  const uint64_t shape = g_shape;
   Making(&m)[5] = g_mk;
   for (Making& x : m) x.Clear();
   Pass pass;
@@ -1830,14 +1834,14 @@ Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site
     snprintf(s, sizeof(s), "call=%d pass=%s nth=%d shading=%d round=%d items=%zu left_out=%llu of_the_class=%llu late=%llu cut=%llu", static_cast<int>(&at - g_site), PassName(), at.nth, shading, g_checkRound, by->seen.size(), U(v.d.left), U(judged->did.vLeft),
              U(judged->did.late), U(judged->did.cut));
     w->call = s;
-    if (w->full && !w->dcs.Differs()) w->last = LastItems(*by, *judged);
   }
+  if (w->full && !w->dcs.Differs() && (w->vert || w->v.slots)) w->last = LastItems(*by, *judged);
   if (size_t i = 0; w->vertSeen && g_vertTold < 8)
     if (const size_t n = Misread(*by, &i)) ++g_vertTold, Say("third class: call=%d pass=%s nth=%d shading=%d: %zu items do not bind what was judged, the first: %s", static_cast<int>(&at - g_site), PassName(), at.nth, shading, n, ItemSays(*by, *judged, i).c_str());
   LetGo();
   free();
   thold::g_f = thold::Frame{};
-  g_acc = before;
+  g_acc = before, g_shape = shape;
   if (g_leverRt) g_acc.loop += at.usual ? at.usual : once;  // the frame has DCS's one call; what is beside it is the check's
   w->proven = proven && g_chainOk;
   w->view = w->proven && g_viewOn && g_viewLooked && g_chainSerial == serial;
