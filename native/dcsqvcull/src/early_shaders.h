@@ -1826,7 +1826,8 @@ inline uint64_t VbFrame(void* pass) {
 }
 
 void OnBoundaryBody(void* pass, bool begin, int depth) {
-  if (depth == 0 && (vfix::Wanted() || vfix::GlareOpen())) vfix::OnTop(pass, begin);  // view_fix.h: which view, its lamps
+  // view_fix.h: which view, its lamps. A glare pass that is open still ends when the keys go off inside it.
+  if (depth == 0 && (vfix::Wanted() || vfix::GlareOpen() || vfix::g_glare.inPass)) vfix::OnTop(pass, begin);
   {
     if (begin) {
       if (depth != 0) return;

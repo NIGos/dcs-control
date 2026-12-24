@@ -435,6 +435,7 @@ void GlareTests() {
   bool second = false;  // another such buffer is bound too
   std::array<float, 4> got;
   int secondIn = -1, offAt = -1;  // that, in one view only; the key goes off before this view
+  int offIn = -1, armedGb = 0;    // the key goes off inside this view's glare pass; G-buffer passes with a draw entry of ours in the table
   int togView = -1, togAt = -1;  // d3d11's table toggled in this view's glare pass right before this state call (star_size_test.h RawFlush)
   // One frame; what each view's glare was drawn with. only: a bit per view whose glare pass runs.
   const auto frame = [&](Sun s, int views, unsigned only = 15) {
@@ -445,7 +446,7 @@ void GlareTests() {
     pass(height, none);
     for (int v = 0; v < views; ++v) {
       if (v == offAt) g_keys = 0;
-      pass(gb, none);
+      pass(gb, [&] { armedGb += eshd::AnyArmed(); });
       if (only & (1u << v)) pass(glare, [&] {
         const View& z = v < 2 ? kPer : kFoc;
         const float b[8] = {s.x + (v & 1) * 0.001f, s.y, z.p00, z.p11, s.frame};
@@ -465,6 +466,7 @@ void GlareTests() {
         w.c->Draw(3, 0);
         ID3D11ShaderResourceView* off[4] = {};
         w.c->PSSetShaderResources(0, 4, off);
+        if (v == offIn) g_keys = 0;
       });
       pass(hmd, none);
     }
@@ -516,6 +518,14 @@ void GlareTests() {
   secondIn = -1;
   start(kGlare), frame(kSuns[0], 4), offAt = 3, frame(kSuns[0], 4), offAt = -1;
   Check(got[2] == 1 && got[3] == 1, "view fixes: glare: the key off between the two eyes: the frame ends as it began");
+  bool clean = true;
+  for (int in = 0; in < 4; ++in) {
+    start(kGlare), frame(kSuns[0], 4), offIn = in, frame(kSuns[0], 4), offIn = -1;
+    armedGb = 0, frame(kSuns[0], 4);
+    clean = clean && !g_glare.inPass && !armedGb && !eshd::AnyArmed();
+    printf("  view fixes: glare: the key off inside view %d's pass: G-buffer passes armed after it %d\n", in, armedGb);
+  }
+  Check(clean, "view fixes: glare: the key off inside a glare pass: that pass still ends, and no later pass is armed for it");
   printf("  view fixes: glare: d3d11's table toggled at a state call of one view's pass: %d of 24 cases with a focus view left stock\n", apart);
   Check(!apart, "view fixes: glare: no glare draw goes past us when d3d11 toggles its table at any state call before it");
   start(kGlare), frame(kSuns[0], 4), frame(kSuns[0], 4);
