@@ -14,7 +14,8 @@
 //   FX Apply, vertex and index buffers, draws with no instance                       left out: nothing is drawn
 //   the state it leaves to what follows                                              only an item that stands in front of another seen one in DCS's list is
 //       left out. The list also holds materials of classes whose call is not seen here (VertInstancer2, Instancer21, Compute2 and others); such a one
-//       may keep what the item in front of it set (index buffer, blend, raster), so that item is DCS's, and so is the last of the list. The tests by
+//       may keep what the item in front of it set (index buffer, blend, raster), so that item is DCS's, and so is the last of the list. A draw sets as many vertex
+//       buffer slots as its item has, down to none: one behind it, before any of an unseen class, must set all the slots it sets (SetsSlotsOf). The tests by
 //       which DCS's loop passes over an item are read as the loop reads them (FateOf; none of the functions is protected); where one is a call, not
 //       read here, the item behind that one must be of a seen class too, and so on. Should DCS still pass over the one behind, the call left out last is made when the loop is done, if nothing was applied after it: behind the loop 0x12c6e0
 //       only counts, and ends two scopes whose end is an empty function (0x144e0); context and view (the dispatcher's own objects, asked for once a
@@ -209,6 +210,9 @@ struct Walk {
   uint32_t levels = 0;         // of the items this run of the loop draws, a bit each (item +0x24)
   size_t group = 0, next = 0;  // the first record not passed yet
   const uint8_t* sure = nullptr;  // the item behind the one left out last that was read as drawn for certain
+  const uint8_t* bindsOf = nullptr;  // the item whose binds are below: the one looked at as the next is often the one asked for next
+  int slots = 0;
+  bool bindsKnown = false, bindsOwn = false;
 };
 // DCS runs its loop once for each entry of the renderable's list of levels, with that level's bit, or once for all levels when there is none
 // (0x12e3e0; read as terrain_count.h does). False: several runs, which one walk of the list cannot follow, or not read.
@@ -307,7 +311,8 @@ Binds BindsOf(const Plan& q, const uint8_t* item) {
     }
   }
   const auto* index = Rd<const uint8_t*>(item, 0xa8);
-  b.own = b.n || index, b.ib = index && Rd<const void*>(index, 0);
+  b.own = b.n || index || q.geo.empty();  // without a GeometryBinder nothing is ever put on the shader's list
+  b.ib = index && Rd<const void*>(index, 0);
   return b.known = true, b;
 }
 // Does item y's call bind every slot that x's binds? The shader's slots are the same with the same shader and the same technique of each level [S 0xb85d0]; a
@@ -347,31 +352,60 @@ bool Covers(const Pass& p, const uint8_t* x, const uint8_t* y) {
   }
   return true;
 }
+Binds BindsAt(const uint8_t* impl, const uint8_t* item) {
+  auto* head = Rd<const uint8_t*>(impl, 0x3c8);
+  auto* first = Rd<const uint8_t*>(head, 0);
+  const Plan& q = g_planOf == impl && g_planWas->head == head && g_planWas->first == first ? *g_planWas : PlanOf(const_cast<uint8_t*>(impl), head, first);
+  return q.ok ? BindsOf(q, item) : Binds{};
+}
+inline const uint8_t* ShaderOf(const uint8_t* item) { return Rd<const uint8_t*>(Rd<const uint8_t*>(item, tahead::kItemMat), 0x188); }
+inline bool OneList(const uint8_t* ix, const uint8_t* iz) { return ix == iz || (Rd<const void*>(ix, 0x50) && Rd<const void*>(ix, 0x50) == Rd<const void*>(iz, 0x50)); }  // another shader has a list of its own
 // Would item z, which may be drawn behind x, draw with the shader's list as x leaves it (then x is DCS's), or, with x drawing with a list it only found, put
 // another one there?
 bool Hangs(const uint8_t* x, const uint8_t* z) {
-  auto *ix = Rd<uint8_t*>(Rd<const uint8_t*>(x, tahead::kItemMat), 0x188), *iz = Rd<uint8_t*>(Rd<const uint8_t*>(z, tahead::kItemMat), 0x188);
+  const uint8_t *ix = ShaderOf(x), *iz = ShaderOf(z);
   if (!ix || !iz) return true;
-  if (ix != iz && (!Rd<const void*>(ix, 0x50) || Rd<const void*>(ix, 0x50) != Rd<const void*>(iz, 0x50))) return false;  // another shader has a list of its own
-  const auto binds = [](uint8_t* impl, const uint8_t* item) {
-    auto* head = Rd<const uint8_t*>(impl, 0x3c8);
-    const Plan& q = PlanOf(impl, head, Rd<const uint8_t*>(head, 0));
-    return q.ok ? BindsOf(q, item) : Binds{};
-  };
-  const Binds a = binds(ix, x), b = binds(iz, z);
+  if (!OneList(ix, iz)) return false;
+  const Binds a = BindsAt(ix, x), b = BindsAt(iz, z);
   return !a.known || !b.known || a.own != b.own;
 }
+// The same for an Instancer2 item x, whose shader need not be the one behind it: is z, drawn for certain (sure) or perhaps, the item that sets every vertex buffer
+// slot x sets? x may be left out when one is, up to the next item of a class that is not seen. Every item left out has then one behind it with as many slots that
+// is drawn, or is left out for a later one again: the last item of a call that sets a slot is never left out, so each slot ends as DCS's calls leave it, whatever
+// the third class is (round 20261224-0944: behind the last item with a vertex buffer stood 104 without one). kNot: x is DCS's.
+enum Behind1 : int { kNot, kOn, kSets };
+Behind1 SetsSlotsOf(Walk& w, const uint8_t* x, const uint8_t* z, bool sure) {
+  const uint8_t *ix = ShaderOf(x), *iz = ShaderOf(z);
+  if (!ix || !iz) return kNot;
+  if (w.bindsOf != x) {
+    const Binds b = BindsAt(ix, x);
+    w.bindsOf = x, w.slots = b.n, w.bindsKnown = b.known, w.bindsOwn = b.own;
+  }
+  if (!w.bindsKnown) return kNot;
+  const bool one = OneList(ix, iz);
+  if (!one && !sure) return kOn;
+  if (!one && !w.slots && w.bindsOwn) return kSets;  // x sets none
+  const Binds b = BindsAt(iz, z);
+  if (one && (!b.known || b.own != w.bindsOwn)) return kNot;  // Hangs
+  if (!sure || !b.known || b.n < w.slots || (!w.bindsOwn && !one)) return kOn;  // x drawing with a list it found: what it sets is known only to be what z sets with the same list
+  w.bindsOf = z, w.slots = b.n, w.bindsOwn = b.own;
+  return kSets;
+}
+constexpr int kBehindMost = 64;  // items drawn for certain that are looked at for one: past that the item is DCS's
+uint64_t g_shape = 0;      // render thread: Instancer2 items that are DCS's because none behind them sets all the slots they set
 uint64_t g_vertShape = 0;  // render thread: items of the third class that are DCS's because none behind them in the run binds all they bind
 // Is the item DCS draws next behind `item` one whose call is seen here, for certain? One that may or may not be drawn must be of a seen class, and so must
 // those behind it, up to the first that is drawn for certain. False too when there is none, or `item` is not found.
 // vert: asked for an item of the third class: the next one must be of it too. Its draws have no index buffer and its shaders other slots, so behind another
 // class the state would not be DCS's: the last of each run is DCS's, and an item in front of the run is, as without the key. And one behind it in the run
-// must bind all that it binds (Covers): that one is drawn, or left out for one behind it that binds all of its own, so the run ends with DCS's bindings.
+// must bind all that it binds (Covers; the others: SetsSlotsOf): that one is drawn, or left out for one behind it that binds all of its own, so the run ends with DCS's bindings.
 bool SeenBehind(Walk& w, const void* item, const void* ctx, const Pass& p, bool vert = false) {
   using namespace tahead;
   if (!w.self || !w.view) return false;
   const auto* skip = Rd<const uint8_t*>(ctx, kCtxSkip);
   bool found = false, other = false;
+  int drawn = 0;
+  uint64_t& shape = vert ? g_vertShape : g_shape;
   size_t g = w.group, i = w.next;
   for (const uint8_t* at; (at = Rd<const uint8_t*>(w.self, kGroups) + g * kGroupSize) < Rd<const uint8_t*>(w.self, kGroups + 8); ++g, i = 0) {
     if (skip && g < kSkipGroups && skip[g]) continue;
@@ -385,15 +419,22 @@ bool SeenBehind(Walk& w, const void* item, const void* ctx, const Pass& p, bool 
         const void* vt = Rd<const void*>(mat, 0);
         const Fate f = FateOf(static_cast<const uint8_t*>(it), mat, vt, w, p);
         if (f == kOver) continue;
-        if (vert ? vt != g_vtKin[0] : vt != g_env.vtInst && vt != g_env.vtMat) return g_vertShape += other, false;
-        if (vert && Hangs(static_cast<const uint8_t*>(item), static_cast<const uint8_t*>(it))) return ++g_vertShape, false;
+        if (vert ? vt != g_vtKin[0] : vt != g_env.vtInst && vt != g_env.vtMat) return shape += other, false;
+        if (!vert) {
+          const Behind1 b = SetsSlotsOf(w, static_cast<const uint8_t*>(item), static_cast<const uint8_t*>(it), f == kDraws);
+          if (b == kSets) return w.sure = static_cast<const uint8_t*>(it), true;
+          if (b == kNot || (f == kDraws && ++drawn >= kBehindMost)) return ++shape, false;
+          other = other || f == kDraws;
+          continue;
+        }
+        if (Hangs(static_cast<const uint8_t*>(item), static_cast<const uint8_t*>(it))) return ++g_vertShape, false;
         if (f != kDraws) continue;
-        if (!vert || Covers(p, static_cast<const uint8_t*>(item), static_cast<const uint8_t*>(it))) return w.sure = static_cast<const uint8_t*>(it), true;
+        if (Covers(p, static_cast<const uint8_t*>(item), static_cast<const uint8_t*>(it))) return w.sure = static_cast<const uint8_t*>(it), true;
         other = true;
       }
     }
   }
-  return g_vertShape += other, false;
+  return shape += other, false;
 }
 struct Found {
   uint8_t* tex[kMaxTex];
@@ -1576,6 +1617,8 @@ Made Verdict(Wait& w) {
   if (v.rows) Kill("the check: another image");
   if (v.fixed) Kill("the check: another state at the end of a call");
   if (v.Blind()) Kill("the check could not read everything");
+  if (g_leverRt && v.slots)
+    for (const std::string& l : w.last) Say("other slots at the end: %s", l.c_str());
   if (g_leverRt && v.slots) Kill("the check: other slots at the end of a call");       // counted only by the measurement; 0 in every check flown
   if (g_leverRt && v.d.moved) Kill("the check: a late item whose inputs had moved");  // its constants are not compared
   return made;
@@ -1684,6 +1727,7 @@ Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site
   };
   keep(0);
   const Acc before = g_acc;
+  const uint64_t shape = g_shape;
   Making(&m)[5] = g_mk;
   for (Making& x : m) x.Clear();
   Pass pass;
@@ -1790,14 +1834,14 @@ Made Check(TerrFn next, void* self, int shading, void* ctx, uint32_t flags, Site
     snprintf(s, sizeof(s), "call=%d pass=%s nth=%d shading=%d round=%d items=%zu left_out=%llu of_the_class=%llu late=%llu cut=%llu", static_cast<int>(&at - g_site), PassName(), at.nth, shading, g_checkRound, by->seen.size(), U(v.d.left), U(judged->did.vLeft),
              U(judged->did.late), U(judged->did.cut));
     w->call = s;
-    if (w->full && !w->dcs.Differs()) w->last = LastItems(*by, *judged);
   }
+  if (w->full && !w->dcs.Differs() && (w->vert || w->v.slots)) w->last = LastItems(*by, *judged);
   if (size_t i = 0; w->vertSeen && g_vertTold < 8)
     if (const size_t n = Misread(*by, &i)) ++g_vertTold, Say("third class: call=%d pass=%s nth=%d shading=%d: %zu items do not bind what was judged, the first: %s", static_cast<int>(&at - g_site), PassName(), at.nth, shading, n, ItemSays(*by, *judged, i).c_str());
   LetGo();
   free();
   thold::g_f = thold::Frame{};
-  g_acc = before;
+  g_acc = before, g_shape = shape;
   if (g_leverRt) g_acc.loop += at.usual ? at.usual : once;  // the frame has DCS's one call; what is beside it is the check's
   w->proven = proven && g_chainOk;
   w->view = w->proven && g_viewOn && g_viewLooked && g_chainSerial == serial;
@@ -2080,6 +2124,7 @@ void SayRun() {
     const double f = static_cast<double>(a.frames);
     Say("cascade frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s boxes_us=%.1f off_type=%d", U(a.frames), U(g_adopted.load()), a.casc / f, a.cascOn / f, a.cascOff / f, *g_cascNot ? g_cascNot : "-", static_cast<double>(g_cascTicks) / g_tscUs / f, eiguard::g_partType[1]);
   }
+  if (a.frames && g_shape) Say("bound frames=%llu dcs_for_a_vertex_buffer=%.1f", U(a.frames), static_cast<double>(g_shape) / static_cast<double>(a.frames)), g_shape = 0;
   if (a.frames && g_again) Say("lean frames=%llu textures_again=%.1f reqs=%.1f", U(a.frames), static_cast<double>(g_again) / static_cast<double>(a.frames), a.reqs / static_cast<double>(a.frames)), g_again = 0;
   if (a.frames && a.vItems) {
     const double f = static_cast<double>(a.frames);

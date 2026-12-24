@@ -484,7 +484,7 @@ void Items() {
         {"it has conditions of its own", seen([] { P(g_itSeen + 0x78, g_itSeen); }), kN / 2 - 1, 1},
         {"its call draws nothing", seen([] { U(g_itSeen + 0xb8, 0); }), kN / 2 - 1, 1},
         {"a MetaMaterial without a number to draw", seen([] { static void* mv[4]; eiskip::g_env.vtMat = mv, P(g_matOther, mv), P(g_itSeen + 8, g_matOther); }), kN / 2 - 1, 1},
-        {"a MetaMaterial that draws", seen([] { static void* mv[4]; eiskip::g_env.vtMat = mv, P(g_matOther, mv), P(g_itSeen + 8, g_matOther), U(g_itSeen + 0xd8, 1); }), kN / 2, 0},
+        {"a MetaMaterial that draws", seen([] { static void* mv[4]; eiskip::g_env.vtMat = mv, P(g_matOther, mv), P(g_matOther + 0x188, g_it[0].impl), P(g_itSeen + 8, g_matOther), U(g_itSeen + 0xd8, 1); }), kN / 2, 0},
         {"one in the middle may be passed over, the one behind it is certain", [] { g_it[8].item[0xa0] = 0; }, kN / 2, 0},
         {"... the one behind it is of another class", [] { g_it[8].item[0xa0] = 0, g_unseenAt = 9; }, kN / 2 - 1, 1},
         {"another view in the middle of the loop", [] { static uint8_t v[0x900]; g_viewAt5 = v; }, 2, kN / 2 - 2},

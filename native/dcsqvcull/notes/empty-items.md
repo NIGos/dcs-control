@@ -498,3 +498,26 @@ camera), `[D3D] EmptyItemSkipFlight=1`, default off; offline 88-92 % of the park
   even where the call's end is equal: if that line comes, the rule above is wrong. Where DCS's own two calls differ the log says that it does not count against the class.
 - *The drop for the session stays*: a second difference would mean the rule is still wrong, and then no call is safe by one check.
 - *Tests* (`QV_EMPTYSKIP_ONLY`): the stand-in now binds as DCS's code does, by the item's bytes and with a list per shader; eight more shapes, each made twice and compared. With the old count the case of the two rounds ends in `end=vb0`.
+
+**Round `20261224-0944`: the third drop, and what it says of the lever itself** (fix on `fix/third-class-end2`, not flown).
+
+- *What the log says* [M]. Flat shadow of the first view: DCS ends with item 119's vertex buffer, we with item 118's. 119 is an Instancer2 item we left out; none of the 104 items behind it sets a slot.
+- *Why not without the class.* Not another comparison: both checks are the same code and compare all 32 slots with stride and offset. Another set of items: with the class seen 106 Instancer2 items are left out in that call, without it 104. With the key off the same call ended equal (`end_slots=0`), which it could not have with 119 left out,
+  so 119 was DCS's there. Likely how [inferred]: behind it in DCS's list stands an item of the third class that DCS passes over because no level of it is loaded. Unseen, that class makes the item in front DCS's; seen, its bits are read, it is looked past, and the next Instancer2 item drawn for certain lets 119 go.
+- *The fault is the lever's, not the class's.* [S, reproduced on WARP] The rule for Instancer2 items asked only that the next one be drawn, taking it that a draw sets the vertex buffer. A draw sets as many slots as its item has, down to none. Two lists with no third class in them end in
+  `KILLED: the check: other slots at the end of a call` with the rule as shipped in 0.8. In flight it was never seen: no check line of any round without the class has a slot that differs (about 19,700 lines, 2,423 of flat shadows; one more, round `20261217-0523`, was the fault mended then). Not covered by that: the view and cascade parts choose other items every frame, and a block is not checked for its end.
+  What it could do to a picture: only a later draw that reads slot 0 without setting it would notice; none is known.
+- *Mended.* `SetsSlotsOf`: an Instancer2 item is left out only when one behind it, before any of an unseen class, is drawn for certain and sets at least as many slots; past 64 drawn ones it is DCS's. That one is DCS's or has such a one behind it again, so the last item of a call to set a slot is always DCS's, for all classes together.
+  An item whose list cannot be read, or one in between that would draw with the shader's list as the item left it, makes it DCS's too. Nothing is bound by us. The other way, binding DCS's last buffer at the end, was not taken: it goes around DCS's own class.
+- *Price.* 12 to 18 ns an item left out with all in the cache (test, CPU), so 0.02-0.04 ms a frame at 1,500-2,000 items, more with cold memory; and the items it gives back. Line `bound frames=.. dcs_for_a_vertex_buffer=..` counts those; no recording can.
+- *Not covered.* An item without vertex elements and without an index buffer word draws with the list its shader has; if one stands behind the item that sets the slots, and the item left out had put that list there, it draws with an older one. Instancer2 draws are indexed, so none is expected; a check would name it as another command.
+- *Tests* (`QV_EMPTYSKIP_ONLY`): the round's order with the class, without it and without any item of it; two slots before one; a list not read; 150 lists of both classes in any order, each made twice and compared; a planted call that sets a slot its item does not name ends the lever, and the log now names the item (`other slots at the end:`) for the lever too.
+
+**What the third class can gain, from the checks of rounds 0430 and 0944** (heavy, parked). Left out of the class = left out, less the Instancer2 items not refused:
+
+| cascade 0 / 1 / 2 / 3 | G-buffer, first view | flat shadow, first view | a frame, the other three views taken as the first [E] |
+|---|---|---|---|
+| 10 / 11 / 10 / 7 | 11 | 1 | 86 of 727, of 389 empty |
+
+At the prices of round `20261223-0534` those 86 calls take 0.080 ms whole. A call left out does not save its whole price: the Instancer2 items saved 0.37-0.48 us each by the engine's own split (5 flights) at a price of 0.72. The same share here is 0.04-0.05 ms, and the class pays more looks for it (8 for each one left out, not 1.5 to 3)
+and read-backs of its own. So heavy and parked it is at or under the 0.05 ms that count [E], not measured. Low flight: 322 empty of 371, 0.226-0.252 ms, and no check has ever run there with the class seen: nothing is known of how many can be left out. 0.05 ms would need about 120 of them.
