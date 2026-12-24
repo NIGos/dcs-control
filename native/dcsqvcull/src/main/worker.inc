@@ -749,6 +749,7 @@ DWORD WINAPI WorkerThread(void*) {
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
+      starsz::Tick(g_starSize);  // stars by angle, opt-in ([Color] StarSize, default 0)
       if (!po) {  // [Suite] GBufferRecVerifyLive (test only): the recorder's same-frame verify while flying, logged when off
         gbrec::g_verifyNoLatch = g_cfg.suiteGBufferRecVerifyNoLatch;
         gbrec::ArmVerifyDump(g_cfg.suiteGBufferRecVerifyDump, g_cfg.suiteGBufferRecVerifyDumpAll, g_dir);  // R133
