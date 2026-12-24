@@ -74,6 +74,27 @@ inline double Across(const std::vector<Pos>& pos) {
   if (!known) return -1;
   return w > 0 && 2 * speed / w > kTurnWide ? speed * w : 0;
 }
+// Flight at speed: there the lever costs more than it saves (round 20261224-2128, 250 m/s: a frame 0.77 ms longer, also with 1,000 items left out).
+constexpr double kFastMps = 100, kFastSec = 3, kSlowSec = 5;  // in at this speed for so long, out below 0.8 of it for so long
+struct Cruise {
+  bool rests = false;
+  double since = -1;
+  // mps: below 0 = not known, nothing changes.
+  bool Step(double now, double mps) {
+    const bool other = mps >= 0 && (rests ? mps < 0.8 * kFastMps : mps >= kFastMps);
+    if (mps >= 0 && !other) since = -1;
+    if (other && since < 0) since = now;
+    if (other && now - since >= (rests ? kSlowSec : kFastSec)) rests = !rests, since = -1;
+    return rests;
+  }
+};
+// The camera's speed over the ground of the last seconds; below 0: not known (too few places, or a jump).
+inline double SpeedNow(const std::vector<Pos>& pos) {
+  bool known = false;
+  double speed = 0;
+  TurnOf(pos, &known, &speed);
+  return known ? speed : -1;
+}
 struct Turning {
   bool rests = false;
   double since = -1, left = -1e9, wait = kLevelSec;

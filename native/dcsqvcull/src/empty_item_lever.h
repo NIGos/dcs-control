@@ -117,6 +117,7 @@ bool g_resting = false;  // flight: quiet: no list, no recording, no check; the 
 double g_restT0 = 0, g_restWait = kQuietSec;
 Scene g_restScene;
 eiway::Turning g_turning;       // flight: a lasting turn?
+eiway::Cruise g_cruise;         // flight: too fast for a gain? It rests as in a turn
 bool g_turnOut = false;         // ... at rest for it, with every hook out (AtRest); g_restTurn: quiet for it, where nothing else tells the camera
 bool g_restTurn = false;
 double g_turnT0 = 0, g_turnTook = 0, g_turnWait = kQuietSec;  // since when; what the start after it goes on with
@@ -293,7 +294,7 @@ bool Off(const char* why) {
     Log("empty items lever: off%s%s", why ? ": " : "", why ? why : "");
   }
   g_started = g_hooks = g_checkedOnce = g_ending = false;
-  if (!g_turnOut) g_turning.rests = false, g_turning.since = -1;
+  if (!g_turnOut) g_turning.rests = false, g_turning.since = -1, g_cruise = {};
   g_pos.clear(), g_movedTicks = 0, g_lastPath = -1e9, g_refusedSince = -1, g_moreNext = -1e9, g_moreWait = kMoreAgainSec, g_notBefore = -1e9, g_gaveUpWait = kGaveUpSec;
   return true;
 }
@@ -805,7 +806,9 @@ bool AtRest() { return g_turnOut; }
 void TurnRest(double now, double across) {
   double p[3];
   const bool seen = leftcam::Get(p, 1000);
-  Log("empty items lever: quiet: in a lasting turn (%.1f deg/s, %.0f m/s2): %s until it flies straight again", eiway::TurnOf(g_pos) * kDeg, across, seen ? "every hook out, DCS's own calls" : "no list, no recordings, no check");
+  const char* const how = seen ? "every hook out, DCS's own calls" : "no list, no recordings, no check";
+  if (g_cruise.rests) Log("empty items lever: quiet: fast flight (%.0f m/s), no gain there: %s until it is slower", eiway::SpeedNow(g_pos), how);
+  else Log("empty items lever: quiet: in a lasting turn (%.1f deg/s, %.0f m/s2): %s until it flies straight again", eiway::TurnOf(g_pos) * kDeg, across, how);
   if (!seen) {  // no Quad Views: the guard's own camera is the only one
     const bool was = g_resting;
     if (!was) Rest(now);
@@ -815,7 +818,7 @@ void TurnRest(double now, double across) {
   // Kept: the rounds already compared, so that the first check after it has one round and not four; the calls' own control is made again with the hooks.
   g_turnRounds = eiskip::g_roundsGood.load(), g_turnTook = eiskip::g_checkTook.load(), g_turnWait = g_restWait;
   g_turnOut = true, g_turnT0 = now;
-  Off("at rest in a turn");  // false: a call is still inside; Tick asks again
+  Off(g_cruise.rests ? "at rest in fast flight" : "at rest in a turn");  // false: a call is still inside; Tick asks again
   g_pos.clear();  // from here the places are another camera's
 }
 // At rest in a turn. The places come from the culling hook; none for a while: whatever it was, the lever's own start finds out.
@@ -826,11 +829,12 @@ void TurnTick(const Keys& k, double now) {
   else if (leftcam::Get(p, 3000)) {
     if (g_pos.empty() || now > g_pos.back().t) g_pos.push_back(Pos{now, {p[0], p[1], p[2]}});
     while (now - g_pos.front().t > kStillSec + 1.5) g_pos.erase(g_pos.begin());
-    if (!g_turning.Step(now, eiway::Across(g_pos))) why = "straight again";
+    const bool turns = g_turning.Step(now, eiway::Across(g_pos)), fast = g_cruise.Step(now, eiway::SpeedNow(g_pos));
+    if (!turns && !fast) why = "straight again, or slower";
   } else if (now - g_turnT0 > 3) why = "no camera is seen";
   if (!why) return;
   Log("empty items lever: back after %.0f s: %s", now - g_turnT0, why);
-  g_turnOut = false, g_pos.clear(), g_turning.rests = false, g_turning.since = -1, g_turnFrom = true, g_retryAt = 0;
+  g_turnOut = false, g_pos.clear(), g_turning.rests = false, g_turning.since = -1, g_cruise = {}, g_turnFrom = true, g_retryAt = 0;
 }
 // The worker's loop, every 50 ms (main/worker.inc), between the ticks: only what waits for nothing but the worker.
 void Fast(double tscHz);
@@ -842,7 +846,7 @@ void Tick(const Keys& k, double tscHz) {
   leftcam::g_want = k.on && k.flight && k.refuse.empty();
   if (!k.on || !k.refuse.empty()) {
     if (std::exchange(g_turnOut, false)) Log("empty items lever: off"), g_pos.clear();
-    g_turnFrom = false, g_turning = {};
+    g_turnFrom = false, g_turning = {}, g_cruise = {};
     if (g_started || g_rec) Off(k.on ? k.refuse.c_str() : nullptr);
     if (k.on && k.refuse != g_saidRefuse) Log("empty items lever: not started: %s", k.refuse.c_str());
     g_saidRefuse = k.on ? k.refuse : "";
@@ -895,7 +899,7 @@ void Tick(const Keys& k, double tscHz) {
   const bool mission = g_leverMission.exchange(false);
   if (mission) {
     if (g_resting) Wake(now, "a mission event");
-    g_turning = {};
+    g_turning = {}, g_cruise = {};
     g_mem.reset(), g_newMem = g_sideBad = false, g_pay = Account{}, g_restWait = kQuietSec;
     if (g_rec || g_more) EndRecording();
     g_nextRecAt = now + kSettleSec, g_pos.clear(), g_movedTicks = 0;
@@ -906,7 +910,8 @@ void Tick(const Keys& k, double tscHz) {
   if (k.flight && frames && !mission) {
     Track(now);
     const double across = eiway::Across(g_pos);
-    if (g_turning.Step(now, across) && !g_restTurn) return TurnRest(now, across);
+    const bool turns = g_turning.Step(now, across), fast = g_cruise.Step(now, eiway::SpeedNow(g_pos));
+    if ((turns || fast) && !g_restTurn) return TurnRest(now, across);
   }
   if (g_rec) return Recording(k, now);
   const eilist::List* inUse = g_list.load();
@@ -926,7 +931,7 @@ void Tick(const Keys& k, double tscHz) {
   if (k.flight) {
     Track(now);
     if (g_resting) {
-      const std::string why = !g_restTurn ? Woken(now) : g_turning.rests ? "" : "straight again";
+      const std::string why = !g_restTurn ? Woken(now) : g_turning.rests || g_cruise.rests ? "" : "straight again, or slower";
       if (why.empty()) return;
       Wake(now, why.c_str());
       return Record(k, now);
