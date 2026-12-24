@@ -47,7 +47,7 @@ internal sealed class WebWindow : Window
                     new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments));
                 await _view.EnsureCoreWebView2Async(environment);
                 _view.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = true;
-                _bridge = new WebBridge(service, this);
+                _bridge = new WebBridge(service, this, openManual: (folder, manualPage) => Dispatcher.InvokeAsync(() => ManualWindow.ShowPage(environment, folder, manualPage)).Task.Unwrap());
                 // While DCS runs the app and its browser run below normal priority, normal again once DCS has exited
                 // (FlightPriority; audit 2026-12-14). The watch tells also while the window is minimised.
                 _bridge.DcsRunningWatched += running => FlightPriority.App.Set(running);
@@ -102,7 +102,7 @@ internal sealed class WebWindow : Window
             _closeFlushing = true;
             _ = FlushThenClose(core);
         };
-        Closed += (_, _) => { _closed = true; _view.Dispose(); };
+        Closed += (_, _) => { _closed = true; ManualWindow.CloseOpen(); _view.Dispose(); };
     }
 
     /// <summary>The browser's processes (its own, the page's, its GPU and utility processes), all this app's: the browser

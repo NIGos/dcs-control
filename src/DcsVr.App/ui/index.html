@@ -23,7 +23,7 @@
       <div class="launch-pair"><button type="button" id="launch" class="launch" disabled>Launch DCS</button><button type="button" id="launchMore" class="launch-more" aria-label="More ways to launch" aria-haspopup="menu" aria-expanded="false" aria-controls="launchMenu"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg></button></div>
       <div class="window-controls" role="group" aria-label="Window"><button type="button" data-window="minimize" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5.5H9"/></svg></button><button type="button" data-window="maximize" aria-label="Maximize" title="Maximize"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5H8.5V8.5H1.5Z"/></svg></button><button type="button" data-window="close" class="close" aria-label="Close" title="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5 8.5 8.5M8.5 1.5 1.5 8.5"/></svg></button></div>
     </header>
-    <div id="scrollArea" tabindex="-1"><h1 id="pageTitle">Home</h1><main id="pages">
+    <div id="scrollArea" tabindex="-1"><div class="page-head"><h1 id="pageTitle">Home</h1><button type="button" id="pageManual" class="page-manual" aria-label="About this page, in the user manual" title="About this page, in the user manual">?</button></div><main id="pages">
       <section id="page-home" class="page" aria-labelledby="pageTitle">
         <div class="dash-status" id="dashStatus" aria-live="polite"></div>
         <div class="banner" id="updateBanner" role="status" hidden><span id="updateBannerText"></span><span class="banner-links"><button type="button" id="updateNotesOpen" class="link-button">What's new</button><button type="button" id="updateOpen" class="link-button">Update</button></span><button type="button" id="updateHide" class="icon-button" aria-label="Hide until the next start" title="Hide until the next start">×</button></div>
@@ -84,7 +84,7 @@
           <div class="option"><p id="rollbackText" class="fine" role="status" aria-live="polite"></p><button type="button" id="rollbackButton" class="button quiet" data-rollback disabled>Go back to the previous version</button></div></section>
         <section class="block"><h2>More</h2>
           <div class="option"><label for="developerToggle"><b>Developer options</b><small>Shows settings for testing DCS Control. Turned off, they go back to their defaults.</small></label><input id="developerToggle" class="switch" type="checkbox" role="switch"></div>
-          <div class="inline-actions"><button type="button" id="tourOpen" class="button quiet">Tour</button><button type="button" class="button quiet" data-link="manual">User manual</button><button type="button" class="button quiet" data-link="github">GitHub</button><button type="button" class="button quiet" id="supportCardOpen" data-support title="Opens ko-fi.com in your browser">Ko-fi</button></div></section>
+          <div class="inline-actions"><button type="button" id="tourOpen" class="button quiet">Tour</button><button type="button" id="manualOpen" class="button quiet" data-manual>User manual</button><button type="button" class="button quiet" data-link="github">GitHub</button><button type="button" class="button quiet" id="supportCardOpen" data-support title="Opens ko-fi.com in your browser">Ko-fi</button></div></section>
         <aside class="help-cards" id="homeSide" aria-label="News, video and tips"></aside>
       </section>
     </main></div>

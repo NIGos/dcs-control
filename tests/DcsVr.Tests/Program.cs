@@ -9987,6 +9987,21 @@ Test("Home's links come only from ui/links.json: https on the allowed sites, pla
     var unset = SupportLinks.Keys.Where(k => SupportLinks.Url(shipped, k) is null).ToArray();
     if (unset.Length > 0) Console.WriteLine("    links.json: not set yet (hidden in the app): " + string.Join(", ", unset));
 });
+Test("The user manual ships with the app: every page's ? names a section the PDF has, and an unknown one opens the cover", () =>
+{
+    var ui = Path.Combine(workspace, "src/DcsVr.App/ui"); var folder = Path.Combine(ui, "manual");
+    var manual = ManualPages.Read(folder) ?? throw new Exception("ui/manual is incomplete: python scripts/set-manual.py <User-Manual.pdf>");
+    var pdf = File.ReadAllBytes(Path.Combine(folder, ManualPages.FileName));
+    Require(pdf.AsSpan(0, 5).SequenceEqual("%PDF-"u8) && manual.Sections.Count >= 40 && manual.Sections.Values.All(p => p > 1 && p <= manual.Pages), "a PDF, with every section on one of its pages");
+    var catalog = File.ReadAllText(Path.Combine(ui, "catalog.js"));
+    var map = System.Text.RegularExpressions.Regex.Matches(System.Text.RegularExpressions.Regex.Match(catalog, @"const manual = \{(.*?)\};", System.Text.RegularExpressions.RegexOptions.Singleline).Groups[1].Value, @"(\w+):'([\d.]+)'").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+    foreach (System.Text.RegularExpressions.Match section in System.Text.RegularExpressions.Regex.Matches(catalog, @"\{id:'(\w+)', name:'[^']+', tabs:\[([^\]]*)\]"))
+        foreach (var page in section.Groups[2].Value.Length > 0 ? section.Groups[2].Value.Split(',').Select(t => t.Trim().Trim('\'')) : [section.Groups[1].Value])
+            Require(map.TryGetValue(page, out var number) && manual.Sections.ContainsKey(number), $"the page {page} has a section in the manual");
+    Require(manual.PageOf(null) == 1 && manual.PageOf("99.9") == 1 && manual.PageOf("5.4") == manual.Sections["5.4"]);
+    var empty = Directory.CreateDirectory(Path.Combine(root, "no-manual")).FullName; Require(ManualPages.Read(empty) is null);
+    File.WriteAllText(Path.Combine(empty, ManualPages.FileName), "x"); File.WriteAllText(Path.Combine(empty, "pages.json"), "{ not json"); Require(ManualPages.Read(empty) is null, "a damaged list counts as no manual");
+});
 Test("Code review 2026-12-11: Undo leaves the active preset, close saves the last edit first, a failed save stops a preset switch, a busy Live edit waits, the restarted gaze sampler starts empty", () =>
 {
     // The behaviour itself is checked by the web smoke (Undo with an active preset, close order, refused save, busy Live

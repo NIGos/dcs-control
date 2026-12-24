@@ -2722,6 +2722,8 @@ document.addEventListener('click', e => {
   const hide = t.closest('[data-hide-card]'); if (hide) { const set = hiddenCards(); set.add(hide.dataset.hideCard); setHiddenCards(set); return; }
   if (t.closest('[data-unhide-cards]')) { setHiddenCards(new Set()); return; }
   if (t.closest('[data-whats-new]')) { showWhatsNew(false); return; }
+  // The manual: the page's ? opens the section about it, the button on Help the cover.
+  if (t.closest('#pageManual,[data-manual]')) { request('manual',{section:t.closest('#pageManual') ? UI.manual[page] ?? null : null}).catch(showError); return; }
   const link = t.closest('[data-link]'); if (link) { request('supportLink',{key:link.dataset.link}).catch(showError); return; }
 });
 /** The rail's Support: a small menu of the links that are set. */
