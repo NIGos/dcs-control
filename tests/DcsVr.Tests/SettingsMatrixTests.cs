@@ -518,6 +518,9 @@ static class SettingsMatrixTests
             Expect(engine, "General.PerceptionOnly", launch.EngineOptimizations ? "0" : "1");
             Expect(engine, "Perception.CockpitTrueIpd", launch.UsesDepthBoost ? "1" : "0");
             Expect(engine, "Perception.SymbologyExport", launch.UsesSymbologyLayer ? "1" : "0");
+            Expect(engine, "Views.LampLight", launch.UsesEvenLights && launch.EvenLightsCity ? "1" : "0");
+            Expect(engine, "Color.StarSize", launch.UsesEvenLights && launch.EvenLightsStars ? "1" : "0");
+            Expect(engine, "Views.SunGlare", launch.UsesEvenLights && launch.EvenLightsSun ? "1" : "0");
             // GitHub #64: the helmet's symbols alone with frame generation in VR and Sharp HUD off.
             if (engine.GetValueOrDefault("Perception.SymbologyHelmetOnly") != (launch.UsesHelmetSymbology ? "1" : null)) problem($"{what}: SymbologyHelmetOnly does not follow frame generation without Sharp HUD");
             if (launch.UsesDepthBoost && pupil is null) problem($"{what}: Depth boost's engine half without the pupil shift layer");

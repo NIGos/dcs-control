@@ -336,6 +336,7 @@ On the **Meta Quest 3** the focus area starts at a width of 55%, a height of 75%
   - **Focus fade-in**: new detail fades in. With foveated frame generation.
   - **Periphery stability during glances** (on).
   - **Match brightness at the edge** and **Match color at the edge**: useful when DLSS 5 changes the brightness of the focus area. With foveated frame generation.
+- **Even lights** (on): city lights, stars and sun glare look the same in the focus area and around it. DCS draws them brighter or larger around the focus, or stops the glare at its edge. **City lights**, **Stars** and **Sun glare** can be set one by one under **Advanced**. It works with the bundled Quad Views and with Pimax's own, also without Engine Optimizations.
 - **Focus edge blending**: wider is softer and leaves a smaller area at full detail.
 - **Round focus area**: off gives a rounded rectangle with more detail in the corners.
 - **Focus sharpening**, **Periphery contrast** (high values add shimmer) and **Less sharpening near the edge**.
@@ -619,7 +620,7 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | Feature | Changes live | Waits |
 | --- | --- | --- |
 | Engine Optimizations, when DCS started with them | each part, the key and its beeps | turning on Leave out tiny terrain triangles; the CPU optimizations |
-| Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge | the size, shape and resolution of the focus area, Soft focus edge |
+| Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge, Even lights | the size, shape and resolution of the focus area, Soft focus edge |
 | Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
 | DLSS 5 | Intensity, Style and the corrections | the area, the working scale |

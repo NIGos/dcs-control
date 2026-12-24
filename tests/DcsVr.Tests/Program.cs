@@ -4928,7 +4928,9 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
         // Packed distant trees by limiter (GO 2026-12-14, module defaults 0).
         ("D3D", "BillboardPinAtCreation"), ("D3D", "TreesByLimit"),
         // On by default since 0.8 (GO 2026-12-22, module defaults 0).
-        ("D3D", "TreeCull"), ("D3D", "EmptyItemSkip"), ("D3D", "EmptyItemSkipView"), ("D3D", "EmptyItemSkipFlight"), ("D3D", "PayloadLean"), ("D3D", "CubeOverlap"), ("Water", "SkipHiddenWater") };
+        ("D3D", "TreeCull"), ("D3D", "EmptyItemSkip"), ("D3D", "EmptyItemSkipView"), ("D3D", "EmptyItemSkipFlight"), ("D3D", "PayloadLean"), ("D3D", "CubeOverlap"), ("Water", "SkipHiddenWater"),
+        // Even lights, on by default with Quad Views (GOOD 2026-12-24, module defaults 0).
+        ("Color", "StarSize"), ("Views", "LampLight"), ("Views", "SunGlare") };
     // Constants whose module default changed on purpose after the trim (old template value, default now): [Model]
     // GBufferRecorderCockpit 0 -> 1 (2026-12-03, GROUND #1: cockpit G-buffer draws recorded, verified exact live).
     // Overhead audit 2026-12-08: [Log] StatsIntervalSec 2 -> 10 and DumpViews 1 -> 0 (the stats line every 10 s; no view dump formatted on the render thread).
@@ -11398,7 +11400,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             usesColorKey:usesColorKey(p), colorOn:Boolean(colorOn(p)), usesGazeDof:usesGazeDof(p), gVisionOn:gVisionOn(p), usesVisualRealism:Boolean(usesVisualRealism(p)),
             usesGazePublish:Boolean(usesGazePublish(p)), usesPeripheryDlssPreset:usesPeripheryDlssPreset(p), foveatedSr:foveatedSr(p), dlss:featureState(p).dlss, stereoCheeky:stereoCheeky(p), quad:Boolean(quad(p)),
             nativeAllowed:Boolean(nativeAllowed(p)), depthMax:depthMax(p), usesAdaptiveCadence:usesAdaptiveCadence(p), capDivider:capDivider(p), resolvedFoveatedDlss:Boolean(r.foveatedDlss), resolvedQuadViews:r.quadViews, resolvedQuadFocusAdapter:r.quadFocusAdapter,
-            usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
+            usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesEvenLights:usesEvenLights(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
             usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p), usesFgModeKey:usesFgModeKey(p), startsNative:startsNative(p),
             usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), usesFrameGenFineTune:usesFrameGenFineTune(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)])),
             usesQuadFocus:usesQuadFocus(p), usesFocusDlssPreset:usesFocusDlssPreset(p), usesDlssViewPresets:Boolean(usesDlssViewPresets(p)), usesCpuOpt:usesCpuOpt(p)};
@@ -11455,7 +11457,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
             ["usesGazePublish"] = p.UsesGazePublish, ["usesPeripheryDlssPreset"] = p.UsesPeripheryDlssPreset, ["foveatedSr"] = p.UsesFoveatedDlss, ["dlss"] = p.UsesCheeky, ["stereoCheeky"] = p.UsesCheeky && p.QuadViews == QuadProvider.None,
             ["quad"] = p.UsesBundledQuadViews, ["nativeAllowed"] = ProfileValidation.ResolveFeatures(p with { QuadViews = QuadProvider.PimaxNative }).QuadViews == QuadProvider.PimaxNative,
             ["depthMax"] = p.DepthBoostActiveMax, ["usesAdaptiveCadence"] = p.UsesAdaptiveCadence, ["capDivider"] = (double)FramePacing.CapDivider(p), ["resolvedFoveatedDlss"] = resolved.FoveatedDlss, ["resolvedQuadViews"] = resolved.QuadViews.ToString(), ["resolvedQuadFocusAdapter"] = resolved.QuadFocusAdapter,
-            ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth,
+            ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth, ["usesEvenLights"] = p.UsesEvenLights,
             ["usesRecordersEmulatedLists"] = p.UsesRecordersEmulatedLists, ["usesBinauralAudio"] = p.UsesBinauralAudio, ["usesHeadPosePublish"] = p.UsesHeadPosePublish,
             ["usesFgModeKey"] = p.UsesFrameGenModeKey, ["startsNative"] = p.StartsNative,
             ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement, ["usesFrameGenFineTune"] = p.UsesFrameGenFineTune,
@@ -13626,6 +13628,108 @@ Test("Live 0.7: Quad Views' eye-tracking refinements and Far depth's strength ar
     Require(flow.Written.Count == 0, flow.Message);
     var cursor = WhileDcsRuns(g, () => g.Service.ApplyLive(ffx with { SmoothCursor = !ffx.SmoothCursor }, E2eInventory(g)));
     Require(cursor.Written.Count == 0 && cursor.Waiting.Contains("smoothCursor"), cursor.Message);
+});
+Test("Even lights: on by default and for a profile saved without it; written for any Quad Views provider, 0 on a monitor or without Quad Views", () =>
+{
+    static string Lines(VrProfile p)
+    {
+        var ini = IniFile.Parse(ConfigurationWriters.DcsQvCull(p));
+        return ini["Color.StarSize"] + ini["Views.LampLight"] + ini["Views.SunGlare"];
+    }
+    string[] keys = ["evenLights", "evenLightsCity", "evenLightsStars", "evenLightsSun"];
+    var fresh = new VrProfile(); var json = JsonData.Serialize(fresh);
+    Require(fresh is { EvenLights: true, EvenLightsCity: true, EvenLightsStars: true, EvenLightsSun: true } && !keys.Any(k => json.Contains('"' + k + '"')), "on, and not written while it is: an earlier version still loads the profile");
+    Require(JsonData.Deserialize<VrProfile>(json) is { EvenLights: true, EvenLightsCity: true, EvenLightsStars: true, EvenLightsSun: true }, "a profile saved without the keys reads as on");
+    var off = JsonData.Deserialize<VrProfile>(JsonData.Serialize(fresh with { EvenLights = false, EvenLightsSun = false }));
+    Require(off is { EvenLights: false, EvenLightsCity: true, EvenLightsStars: true, EvenLightsSun: false }, "switched off stays off");
+    Require(ProfilePresets.All.All(p => p.EvenLights && p.EvenLightsCity && p.EvenLightsStars && p.EvenLightsSun), "on in every preset");
+    var quad = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, EngineOptimizations = true };
+    foreach (var p in new[] { quad, quad with { QuadViews = QuadProvider.PimaxNative }, quad with { QuadViewsLayerDirectory = @"C:\my\quadviews" }, quad with { Gaze = GazeMode.EyeTracked }, quad with { Runtime = RuntimeKind.VirtualDesktop }, quad with { EngineOptimizations = false } })
+        Require(p.UsesEvenLights && p.UsesEngineModule && Lines(p) == "111", "every Quad Views provider, with and without Engine Optimizations: " + Lines(p));
+    foreach (var p in new[] { fresh, quad with { QuadViews = QuadProvider.None }, quad with { Desktop = true }, quad with { EvenLights = false }, quad with { EvenLightsCity = false, EvenLightsStars = false, EvenLightsSun = false } })
+        Require(!p.UsesEvenLights && Lines(p) == "000", "nothing to do: " + Lines(p));
+    Require(Lines(quad with { EvenLightsStars = false }) == "011" && Lines(quad with { EvenLightsCity = false }) == "101" && Lines(quad with { EvenLightsSun = false }) == "110", "each part alone");
+    Require(!ProfileValidation.Validate(quad).Any(i => i.Message.Contains("Even lights", StringComparison.OrdinalIgnoreCase)), "nothing to say about it");
+});
+Test("Even lights without Engine Optimizations: the module comes in its Perception-only mode, a distribution without it flies without them, and Back to stock takes it out", () =>
+{
+    var engine = Path.GetDirectoryName(Make("evenlights/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+    Make("evenlights/components/dcsqvcull/DcsQvCullPayload.dll", "payload"); Make("evenlights/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+    var exe = Make("evenlights/game/bin/DCS.exe", "fixture"); var runtime = Make("evenlights/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("evenlights/runtime.dll", "fixture");
+    var inventory = new InventorySnapshot { DcsExecutable = exe, OptionsPath = Make("evenlights/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n\t},\n}\n"), PimaxRuntime = runtime };
+    var native = new VrProfile { Id = "even", QuadViews = QuadProvider.PimaxNative, EngineOptimizations = false };
+    Require(native.UsesEngineModule && !native.EngineModuleRequired, "wanted, not required");
+    var plan = new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(native, inventory, Path.Combine(root, "evenlights/managed"));
+    var ini = plan.Files.Single(f => f.Path.EndsWith("DcsQvCull.ini")); var text = Encoding.Unicode.GetString(ini.Content.AsSpan(2)).ReplaceLineEndings("\n");
+    Require(text.Contains("\nPerceptionOnly=1\n") && text.Contains("\nStarSize=1\n") && text.Contains("\n[Views]\nLampLight=1\nSunGlare=1\n"), text);
+    var hook = plan.Files.Single(f => f.Path.EndsWith(Path.Combine("Hooks", "DcsQvCull.lua"))).Path;
+    Require(!new DeploymentPlanner(new(null, null, null, EngineDirectory: engine)).Build(native with { EvenLights = false }, inventory, Path.Combine(root, "evenlights/managed")).Files.Any(f => f.Path == ini.Path || f.Path == hook), "switched off: no module for it");
+    Require(!new DeploymentPlanner(new(null, null, null)).Build(native, inventory, Path.Combine(root, "evenlights/managed")).Files.Any(f => f.Path == ini.Path || f.Path == hook), "a distribution without the module: the flight goes without");
+    var store = new OriginalsStore(Path.Combine(root, "evenlights/originals")); store.Apply(plan);
+    Require(File.Exists(ini.Path) && File.Exists(hook) && store.RestoreOriginals().Complete && !File.Exists(ini.Path) && !File.Exists(hook), "Back to stock");
+});
+Test("Even lights Live: the switch and its parts are written while DCS runs, with and without Engine Optimizations; an earlier module makes them wait", () =>
+{
+    string[] fields = ["evenLights", "evenLightsCity", "evenLightsStars", "evenLightsSun"];
+    foreach (var optimizations in new[] { true, false })
+    {
+        // Color keeps the module in the plan with Engine Optimizations off: turning Even lights off is live then.
+        var f = E2e("live-evenlights-" + optimizations); var draft = LiveDraft() with { EngineOptimizations = optimizations }; var inventory = E2eInventory(f);
+        var payload = Path.Combine(f.Service.DistributionRoot, "components/dcsqvcull/DcsQvCullPayload.dll");
+        File.WriteAllBytes(payload, [.. File.ReadAllBytes(payload), .. Encoding.Unicode.GetBytes("LampLight")]); File.WriteAllText(payload + ".sha256", Hashing.FileSha256(payload));
+        Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied, "applied");
+        var journal = f.Service.Originals.ReadCurrent()!;
+        Require(LiveSettings.EvenLightsInstalled(journal) && fields.All(LiveSettings.AvailableFields(draft, journal).Contains) && !LiveSettings.AvailableFields(draft with { Desktop = true }, journal).Any(fields.Contains), "offered live, not on a monitor");
+        var engine = LiveEntry(f, LiveSettings.EngineFile).Path;
+        string Lines() { var ini = IniFile.Parse(IniFile.Decode(File.ReadAllBytes(engine))); return ini["Color.StarSize"] + ini["Views.LampLight"] + ini["Views.SunGlare"]; }
+        Require(Lines() == "111", "at the start: " + Lines());
+        var part = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { EvenLightsCity = false }, inventory));
+        Require(part.Applied.SequenceEqual(["evenLightsCity"]) && part.Waiting.Count == 0 && part.Written.SequenceEqual([engine]) && Lines() == "101", part.Message + " " + Lines());
+        var all = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { EvenLights = false }, inventory));
+        Require(all.Waiting.Count == 0 && all.Applied.Contains("evenLights") && Lines() == "000", all.Message + " " + Lines());
+        var back = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+        Require(back.Waiting.Count == 0 && Lines() == "111", back.Message + " " + Lines());
+        var oldPayload = Path.Combine(root, "live-evenlights-old-" + optimizations, "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, PayloadFixture());
+        var old = journal with { Entries = [.. journal.Entries.Select(e => Path.GetFileName(e.Path) == "DcsQvCullPayload.dll" ? e with { Path = oldPayload } : e)] };
+        Require(!LiveSettings.EvenLightsInstalled(old) && !LiveSettings.AvailableFields(draft, old).Any(fields.Contains), "an earlier module: they wait");
+    }
+});
+Test("Even lights on a changed DCS: each part that stayed off is said on the Engine page, in Checks and for the last flight; one switched off or at work says nothing", () =>
+{
+    var options = Make("evenlights-log/sg/DCS/Config/options.lua", Lua);
+    var loader = Make("evenlights-log/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"); Make("evenlights-log/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+    File.SetLastWriteTimeUtc(loader, DateTime.UtcNow.AddHours(-3));
+    const string start = "21:07:00.000 loader: starting payload active_1.dll (generation 1)\n";
+    IReadOnlyList<string> Said(params string[] lines)
+    {
+        Make("evenlights-log/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", start + string.Concat(lines.Select(l => "21:08:00.000 " + l + "\n")));
+        return [.. EngineOptimizations.Read(options, null, false).Warnings.Where(w => w.StartsWith("Even lights", StringComparison.Ordinal))];
+    }
+    static string Version(string part) => $"Even lights for {part} is off: it does not support this DCS version. DCS draws that part as usual.";
+    var sun = "view fixes: the sun's glare left as DCS has it: DCS's sun.fx is not the known one";
+    var stars = "stars: [Color] StarSize stays off, DCS's stars are drawn stock: Star.fx is not the expected text (gsStar)";
+    Require(Said(sun).SequenceEqual([Version("the sun glare")]) && Said(sun, "view fixes: lamps on, far ground's shade off, sun glare off").Count == 0, string.Join(" | ", Said(sun)));
+    Require(Said(stars).SequenceEqual([Version("stars")]) && Said(stars, "stars: [Color] StarSize=0").Count == 0, string.Join(" | ", Said(stars)));
+    // The lamps' upload hook: DCS's classes moved. The status line after it says "not yet"; "lamps off" is the pilot's switch.
+    var classes = "view fixes: lamps left as DCS has them for now: the buffer classes do not match this build";
+    Require(Said(classes, "view fixes: lamps not yet, far ground's shade off, sun glare on").SequenceEqual([Version("city lights")]), string.Join(" | ", Said(classes)));
+    Require(Said(classes, "view fixes: lamps on, far ground's shade off, sun glare on").Count == 0 && Said(classes, "view fixes: lamps off, far ground's shade off, sun glare on").Count == 0, "in after all, or switched off");
+    Require(Said("view fixes: lamps left as DCS has them for now: a module is missing").Count == 0, "DCS still loading is no fault");
+    // The terrain constants: refused, and at work again when blocks were changed later.
+    var block = "view fixes: the lamps left as DCS has it: the lamp values of the terrain constants are not the known ones";
+    static string Counts(int n) => $"view fixes: lamps: blocks changed periphery L {n} R {n} (x1.900, x1.900), focus read and left L 5 R 5; stock: no focus yet 0, refused 7";
+    Require(Said(block, Counts(0)).SequenceEqual([Version("city lights")]) && Said(block, Counts(1200)).Count == 0, string.Join(" | ", Said(block, Counts(0))));
+    var fault = "stars: a fault in our part of the star draw: off for this session, DCS's stars are drawn stock";
+    Require(Said(fault).Single().StartsWith("Even lights for stars turned itself off: ", StringComparison.Ordinal), string.Join(" | ", Said(fault)));
+    Require(Said().Count == 0, "nothing in the log, nothing said");
+    // Checks (also with Engine Optimizations off) and the In flight page's list name them.
+    Said(sun, stars);
+    var profile = new VrProfile { QuadViews = QuadProvider.PimaxNative };
+    var line = Readiness.Check(profile, new InventorySnapshot { OptionsPath = options }, new ControlService(root, Path.Combine(root, "evenlights-log/state"))).Checks.SingleOrDefault(c => c.Id == "engine-dcs-version");
+    Require(line is { State: CheckState.Warning } && line.Detail.Contains(Version("stars")) && line.Detail.Contains(Version("the sun glare")), "Checks: " + line?.Detail);
+    var end = DateTimeOffset.Now.AddMinutes(-1); File.SetLastWriteTimeUtc(Path.Combine(Path.GetDirectoryName(loader)!, "DcsQvCull.log"), end.UtcDateTime);
+    var ran = FlightFeatures.Read(new FlightSummary(end.AddMinutes(-30), end, true, 1, null, null, null, null, null, null, Engine: new EngineFlight(17, 17, [], [], false, 0, 1800, false, 0, null, false)), engineStatus: EngineOptimizations.Read(options, null, false));
+    Require(ran["evenLights"] is { State: "stopped" } off && off.Detail!.Contains(Version("stars")) && off.Detail.Contains(Version("the sun glare")) && ran["engineOptimizations"].State == "ran", "last flight");
 });
 Test("Live 0.7: Hide the focus edge and its parts switch live with a 0.7 install; an install by 0.6.6 keeps them for the next launch", () =>
 {

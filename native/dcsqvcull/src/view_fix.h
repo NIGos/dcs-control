@@ -274,7 +274,8 @@ void Tick(uint32_t keys) {
   if (!(keys & kLamps) && lampsIn) eiguard::ForUpload(nullptr), lampsIn = false;
   if (on != said) {
     const auto is = [&](Key k) { return (on & k) ? "on" : "off"; };
-    Log("view fixes: lamps %s, far ground's shade %s, sun glare %s", is(kLamps), is(kShade), is(kGlare)), said = on;
+    // "not yet": asked for, and left as DCS has it for the reason logged above ("lamps off" is the pilot's switch: the app reads it so).
+    Log("view fixes: lamps %s, far ground's shade %s, sun glare %s", (keys & kLamps) && !(on & kLamps) ? "not yet" : is(kLamps), is(kShade), is(kGlare)), said = on;
   }
   if (!on) return;
   static ULONGLONG last = 0;
