@@ -574,6 +574,43 @@ int main(int argc, char** argv) {
                 require(wait_for_queue_idle(), "rebuilt GPU retirement");
             }
             require(g_synthetic_release_calls.load() > synthetic_before_live, "live ini: synthesis goes on after the rebuild");
+            // DCS Control (0283): a quality key alone, off and on again: each
+            // reaches the synthesizer without a rebuild (read from the log below).
+            for (const bool key_on : {false, true}) {
+                std::string text = live_ini_written;
+                if (!key_on) text.insert(text.find("[ofxr]\n") + 7, "cockpit_head_mesh=0\n");
+                OFXR_ControlSnapshotV1 held{}, now_held{};
+                require(control_snapshot(&held) != 0, "control snapshot before the quality key");
+                const auto temporary = root / L"ofxr_bridge.ini.tmp";
+                { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << text; }
+                // The watcher may have the file open for its read: tried again.
+                bool replaced = false;
+                for (int attempt = 0; attempt < 50 && !replaced; ++attempt) {
+                    replaced = MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
+                        MOVEFILE_REPLACE_EXISTING) != FALSE;
+                    if (!replaced) Sleep(20);
+                }
+                require(replaced, "live ini: replace the ini (0283)");
+                bool applied = false;
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!applied && std::chrono::steady_clock::now() < until) {
+                    XrFrameState frame{XR_TYPE_FRAME_STATE};
+                    require(XR_SUCCEEDED(begin(session, nullptr)), "quality key begin");
+                    capture();
+                    if (g_flight_simulator_mode) {
+                        require(XR_SUCCEEDED(wait(session, nullptr, &frame)), "quality key overlapping wait");
+                        submit(current.predictedDisplayTime + kFakeDisplayPeriod);
+                        current = frame;
+                    } else {
+                        submit(current.predictedDisplayTime);
+                        require(XR_SUCCEEDED(wait(session, nullptr, &current)), "quality key wait");
+                    }
+                    require(wait_for_queue_idle(), "quality key GPU retirement");
+                    require(control_snapshot(&now_held) != 0, "control snapshot after the quality key");
+                    applied = now_held.revision > held.revision && now_held.pending == 0;
+                }
+                require(applied && now_held.errors == 0, "live ini: a quality key alone was applied within 5 s (0283)");
+            }
             require(g_create_swapchain_calls.load() == creates_before_live,
                 "live ini: the live change made no private swapchain (the unused swapchain stays unarmed)");
             std::ifstream read_back(root / L"ofxr_bridge.ini", std::ios::binary);
@@ -681,13 +718,17 @@ int main(int argc, char** argv) {
             for (auto at = log.find(needle); at != std::string::npos; at = log.find(needle, at + 1)) ++found;
             return found;
         };
+        for (auto at = log.find(" op=live_settings result=5 "); at != std::string::npos; // 0283
+             at = log.find(" op=live_settings result=5 ", at + 1)) {
+            std::cout << "synthesizer" << log.substr(at, log.find('\r', at) - at) << '\n';
+        }
         const std::string unused_handle =
             std::to_string(reinterpret_cast<std::uint64_t>(g_application_unused_swapchain)); // 0123
         // DCS Control (0282): both with cockpit_head_mesh, on where it is missing.
         const std::string flow = " op=live_settings result=1 dur_us=0 a=" +
             std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24) | (256ULL << 32)) +
             " b=" + std::to_string(1ULL | (50ULL << 8) | (256ULL << 32)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
-        if (count(flow) != 1 || count(" op=live_settings result=1 ") != 1 ||
+        if (count(flow) != 1 || count(" op=live_settings result=1 ") != 3 || // 0283: and the quality key off and on
             count(" op=live_settings result=2 dur_us=0 a=0 b=0 c=2\r\n") != 1 ||
             count(" op=live_settings result=2 ") != 1 ||
             // 0095: diag_vram 0 -> 1 is its own record, not a start-only key.
@@ -701,7 +742,13 @@ int main(int argc, char** argv) {
             count(" op=swapchain_eligibility result=17 dur_us=0 a=" + unused_handle + " ") != 1 ||
             count(" op=swapchain_eligibility result=0 dur_us=0 a=" + unused_handle + " ") != 0 ||
             count(" op=swapchain_eligibility result=24 dur_us=0 a=" + unused_handle + " ") != 0 ||
-            count(" op=live_settings result=5 ") < 2) {
+            count(" op=live_settings result=5 ") < 2 ||
+            // DCS Control (0283): what the synthesizer then holds is what the
+            // ini says: kept by the rebuild (why 3), off and on by the key
+            // alone (why 2). FidelityFX: no composition bits.
+            count(" op=live_settings result=5 dur_us=0 a=" + std::to_string(256ULL | (3ULL << 16)) + " ") != 1 ||
+            count(" op=live_settings result=5 dur_us=0 a=" + std::to_string(2ULL << 16) + " ") != 1 ||
+            count(" op=live_settings result=5 dur_us=0 a=" + std::to_string(256ULL | (2ULL << 16)) + " ") != 1) {
             std::cerr << mode << ": live ini: the flight log lacks the live_settings records\n" << log << '\n';
             result = 1;
         }

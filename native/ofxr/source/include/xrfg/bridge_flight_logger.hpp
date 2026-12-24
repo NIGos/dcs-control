@@ -1019,10 +1019,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     taken in live: a= the new value (0 or 1), b= the old. Each session
     //     follows it at its next release.
     //   result=5 (DCS Control 0123), what one synthesizer composes with, each
-    //     time that is set: a= the quality keys it holds (bits 0-7,
-    //     kFgQuality*), why (16-23: 1 made, 2 a quality key set live without
+    //     time that is set: a= the quality keys it holds (bits 0-15 since
+    //     0282, before 0-7, kFgQuality*), why (16-23: 1 made, 2 a quality key set live without
     //     a rebuild, 3 rebuilt), the composition's quality bits those keys
-    //     give it (32-63, 0 off the NVIDIA backend; bits 8-15 and 24-31 are
+    //     give it (32-63, 0 off the NVIDIA backend; bits 24-31 are
     //     0); b= the application's
     //     swapchain; c= 1 a foveated periphery layer's swapchain, else 0.
     live_settings,

@@ -8479,22 +8479,27 @@ XrResult layer_create_session_impl(
     }
     const auto initial_control = xrfg::embedded::snapshot();
     state->optical_flow_backend = static_cast<xrfg::D3D12OpticalFlowBackend>(initial_control.desired.backend);
-    state->nvidia_options = {
-        static_cast<xrfg::D3D12NvidiaPerformancePreset>(initial_control.desired.preset),
-        static_cast<xrfg::D3D12NvidiaInputScale>(initial_control.desired.scale),
-        initial_control.desired.backward,
-        // DCS Control (0030): fixed for the session.
-        xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory()),
-        // DCS Control (0031): fixed for the session.
-        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()),
-        // DCS Control (0034): fixed for the session.
-        xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory()),
-        // DCS Control (0035): fixed for the session (with cockpit_mask).
-        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()) &&
-            xrfg::implicit_layer::read_cockpit_depth(current_layer_directory()),
-        // DCS Control (0036): fixed for the session (with cockpit_mask).
-        xrfg::implicit_layer::read_cockpit_mask(current_layer_directory()) &&
-            xrfg::implicit_layer::read_dcs_motion(current_layer_directory())};
+    // DCS Control (0283): by name, as in apply_embedded_control.
+    state->nvidia_options = {};
+    state->nvidia_options.preset =
+        static_cast<xrfg::D3D12NvidiaPerformancePreset>(initial_control.desired.preset);
+    state->nvidia_options.input_scale =
+        static_cast<xrfg::D3D12NvidiaInputScale>(initial_control.desired.scale);
+    state->nvidia_options.bidirectional = initial_control.desired.backward;
+    // DCS Control (0030): fixed for the session.
+    state->nvidia_options.occlusion_aware =
+        xrfg::implicit_layer::read_nvidia_occlusion_aware(current_layer_directory());
+    // DCS Control (0031): fixed for the session.
+    state->nvidia_options.cockpit_mask = xrfg::implicit_layer::read_cockpit_mask(current_layer_directory());
+    // DCS Control (0034): fixed for the session.
+    state->nvidia_options.cockpit_parallax_limit_pixels =
+        xrfg::implicit_layer::read_cockpit_parallax_limit(current_layer_directory());
+    // DCS Control (0035): fixed for the session (with cockpit_mask).
+    state->nvidia_options.cockpit_depth = state->nvidia_options.cockpit_mask &&
+        xrfg::implicit_layer::read_cockpit_depth(current_layer_directory());
+    // DCS Control (0036): fixed for the session (with cockpit_mask).
+    state->nvidia_options.dcs_motion = state->nvidia_options.cockpit_mask &&
+        xrfg::implicit_layer::read_dcs_motion(current_layer_directory());
     // DCS Control (0104): the quality keys, followed live as the flow keys.
     state->nvidia_options.fg_quality = xrfg::implicit_layer::read_fg_quality(current_layer_directory());
     // DCS Control (0128): fixed for the session (with dcs_motion).
@@ -21340,27 +21345,24 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
         state->nvidia_backend_unavailable) {
         backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx;
     }
-    const xrfg::D3D12NvidiaOpticalFlowOptions options{
-        static_cast<xrfg::D3D12NvidiaPerformancePreset>(control.desired.preset),
-        static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale), control.desired.backward,
-        // DCS Control (0030): the session's; DCS Control (0066): or the ini's,
-        // once taken in live (a shader flag only: the rebuild below takes it).
-        control.occlusion_aware >= 0 ? static_cast<std::uint32_t>(control.occlusion_aware)
-                                     : state->nvidia_options.occlusion_aware,
-        state->nvidia_options.cockpit_mask, // DCS Control (0031): the session's
-        state->nvidia_options.cockpit_parallax_limit_pixels, // DCS Control (0034): the session's
-        state->nvidia_options.cockpit_depth, // DCS Control (0035): the session's
-        state->nvidia_options.dcs_motion, // DCS Control (0036): the session's
-        state->nvidia_options.hud_symbology, // DCS Control (0049): the session's
-        state->nvidia_options.hud_full_clean_copies, // (0055: never set by the layer)
-        state->nvidia_options.foveated_layers, // Foveated layers: the session's
-        state->nvidia_options.foveated_uncovered_alpha,
-        state->nvidia_options.foveated_uncovered_exact, // round 6: the session's
-        state->nvidia_options.foveated_uncovered_fill, // (round 7: a number)
-        // DCS Control (0104): the session's, or the ini's once taken in live.
-        control.fg_quality >= 0 ? static_cast<std::uint32_t>(control.fg_quality)
-                                : state->nvidia_options.fg_quality,
-        state->nvidia_options.dcs_motion_focus}; // DCS Control (0128): the session's
+    // DCS Control (0283): the session's options, and by name what the control
+    // sets. They were listed by position; 0276 put a field in the middle, and
+    // from then on every revision gave fg_quality dcs_motion_focus's value
+    // (0) and moved the other fields from there on by one.
+    const xrfg::D3D12NvidiaOpticalFlowOptions options = [&] {
+        xrfg::D3D12NvidiaOpticalFlowOptions wanted = state->nvidia_options;
+        wanted.preset = static_cast<xrfg::D3D12NvidiaPerformancePreset>(control.desired.preset);
+        wanted.input_scale = static_cast<xrfg::D3D12NvidiaInputScale>(control.desired.scale);
+        wanted.bidirectional = control.desired.backward;
+        // DCS Control (0066, 0104): the ini's, once taken in live.
+        if (control.occlusion_aware >= 0) {
+            wanted.occlusion_aware = static_cast<std::uint32_t>(control.occlusion_aware);
+        }
+        if (control.fg_quality >= 0) {
+            wanted.fg_quality = static_cast<std::uint32_t>(control.fg_quality);
+        }
+        return wanted;
+    }();
     const bool changed = state->control_reconfigure_required || backend != state->optical_flow_backend ||
         options.preset != state->nvidia_options.preset ||
         options.input_scale != state->nvidia_options.input_scale ||
