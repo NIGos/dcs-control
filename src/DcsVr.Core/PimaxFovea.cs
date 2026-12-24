@@ -429,8 +429,9 @@ public static class PimaxFovea
     /// <summary>The profile's own focus is the one <see cref="KeepShown(VrProfile, string?)"/> gives for Pimax Play's numbers now.</summary>
     public static bool ShowsKept(VrProfile p) => p.FoveaSource == FoveaSource.Profile && KeepShown(p with { FoveaSource = FoveaSource.PimaxPlay }) is { } kept
         && SameFovea(p with { QuadEdgeBlend = 0 }, AppliedFovea.From(kept with { QuadEdgeBlend = 0 }, null));
-    /// <summary><see cref="KeepShown(VrProfile, string?)"/> for the applied profile while it is still the one a version up to 0.8.1 applied; null after that.</summary>
-    public static VrProfile? KeepShown(VrProfile applied, AppliedFovea? written) => written is null or { AsShown: true } ? KeepShown(applied) : null;
+    /// <summary><see cref="KeepShown(VrProfile, string?)"/> for the applied profile while it is still the one a version up to 0.8.1 applied; null after that,
+    /// and on the monitor, where no version leaves a record of Pimax Play's values (<see cref="ProfileMigrations.AtStart"/> keeps those once).</summary>
+    public static VrProfile? KeepShown(VrProfile applied, AppliedFovea? written) => !applied.Desktop && (written is null or { AsShown: true }) ? KeepShown(applied) : null;
     /// <summary>What Launch DCS will do about focus values that differ from those written at Apply.</summary>
     public static string WillUpdate(PimaxQuadViewsSettings pimax, GazeMode gaze = GazeMode.EyeTracked, AppliedFovea? written = null) => pimax.QuadViewsOff ? "Quad View is Off in Pimax: focus will be updated to this profile's own values at launch."
         : pimax.Unreadable ? $"Pimax uses its Quad View {pimax.Short}, which cannot be read: focus will be updated to this profile's own values at launch."

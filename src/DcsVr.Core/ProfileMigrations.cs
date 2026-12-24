@@ -84,10 +84,12 @@ public static class ProfileMigrations
         Func<JsonElement, double?>? Set = null, string[]? NewKeys = null,
         Func<JsonElement, bool, Dictionary<string, object?>?>? SetAll = null);
 
-    /// <summary>Release times (UTC, the tags v0.7.1-preview, v0.7.5-preview, v0.7.6-preview).</summary>
+    /// <summary>Release times (UTC). scripts/release-gates.ps1 (Get-MigrationDateProblems) reads this statement and stops a
+    /// signed build while a time is wrong: Released076 is the time of the tag v0.7.6-preview; ReleasedAfter081 is for the
+    /// version being made after 0.8.1, and is the hour of its signed build. After that release it is renamed to
+    /// Released and its version, with its tag's time.</summary>
     private static readonly DateTime Released071 = new(2026, 11, 27, 0, 21, 39, DateTimeKind.Utc), Released075 = new(2026, 12, 7, 13, 42, 59, DateTimeKind.Utc),
         Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc),
-        // The first release after 0.8.1: set this to its tag's time when it is made.
         ReleasedAfter081 = new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
@@ -141,6 +143,11 @@ public static class ProfileMigrations
             // 0, their default: left out, as the app writes them.
             ["quadVerticalOffset"] = null, ["quadHorizontalOffset"] = null,
         };
+    }
+    private static bool OnMonitor(string text)
+    {
+        try { using var document = JsonDocument.Parse(text); return Read(document.RootElement) is { Desktop: true }; }
+        catch (JsonException) { return false; }
     }
     private static VrProfile? Read(JsonElement profile)
     {
@@ -203,7 +210,9 @@ public static class ProfileMigrations
         try
         {
             var text = File.ReadAllText(appliedProfilePath);
-            var migrated = ran.Count == 0 ? null : Applied(text, [.. ran.Where(id => id != PimaxQuickKept)]);
+            // On the monitor nothing of Pimax Play's is written, so no record says which version applied the profile: its
+            // focus is kept at the start this update runs, and never again (From Pimax Play chosen later stays).
+            var migrated = ran.Count == 0 ? null : Applied(text, [.. ran.Where(id => id != PimaxQuickKept || OnMonitor(text))]);
             // Until it is applied again it is shown with the size it flies, at every start.
             try { migrated = PimaxFovea.KeepShown(migrated ?? JsonData.Deserialize<VrProfile>(text), fovea) ?? migrated; }
             catch (Exception e) when (e is JsonException or InvalidDataException or NotSupportedException) { }

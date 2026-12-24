@@ -9099,6 +9099,16 @@ Test("Launch updates only Pimax Play's focus values in place, and Back to stock 
         Require(File.ReadAllText(settings) == flownBytes && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null).MigratedApplied is null, "the flight is byte for byte the same; applied once");
         applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
         Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.67") && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null).MigratedApplied is null, "From Pimax Play again: the real size, not turned back");
+        // On the monitor no record of Pimax Play's values is written: the size of before is kept at the start the update
+        // runs, once; From Pimax Play chosen after it stays, for the next VR flight.
+        var monitor = draft with { Desktop = true, QuadFocusAdapter = false }; var monitorState = Path.Combine(root, "quick-monitor"); if (Directory.Exists(monitorState)) Directory.Delete(monitorState, true);
+        applied = service.SyncApplied(monitor, inventory);
+        Require(!applied.Journal.Entries.Any(e => e.Path.EndsWith(AppliedFovea.FileName, StringComparison.OrdinalIgnoreCase)), "the monitor: no record");
+        Require(ProfileMigrations.AtStart(monitorState, Entry("profile.json"), null).MigratedApplied is { Desktop: true, FoveaSource: FoveaSource.Profile, FoveaWidth: .33 }, "the monitor: kept with the update");
+        Require(ProfileMigrations.AtStart(monitorState, Entry("profile.json"), null).MigratedApplied is null && PimaxFovea.KeepShown(monitor, written: null) is null, "the monitor: From Pimax Play is not turned back at a later start");
+        Require(service.SyncApplied(monitor, inventory).Kind == LaunchSyncKind.Unchanged, "the monitor: nothing to update");
+        Directory.Delete(monitorState, true);
+        applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
         // An edited settings.cfg is not updated in place: the profile is written again in full, over the edit.
         File.WriteAllText(pimax, PimaxJson(1, .66, .20, .66, .66)); AtomicFile.WriteText(settings, File.ReadAllText(settings) + "# user\n");
         Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && !File.ReadAllText(settings).EndsWith("# user\n") && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57"), "Written again");

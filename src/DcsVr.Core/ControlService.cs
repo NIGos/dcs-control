@@ -1486,7 +1486,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     {
         message = null;
         var profile = applied.Profile;
-        if (!PimaxFovea.UsesPimaxPlay(profile)) return true;
+        // On the monitor nothing of Pimax Play's is written: there is nothing to update.
+        if (profile.Desktop || !PimaxFovea.UsesPimaxPlay(profile)) return true;
         var resolved = PimaxFovea.Resolve(profile);
         // Pimax Play's settings cannot be read now: the applied values stay.
         if (resolved.Pimax is not { } pimax) return true;

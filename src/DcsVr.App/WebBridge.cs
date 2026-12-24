@@ -615,7 +615,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
     /// <summary>"Pimax Play changed …" while the applied profile follows Pimax Play and its values changed since Apply;
     /// Launch DCS updates the focus area first.</summary>
     private static string? FoveaChanged(AppliedProfile? applied) =>
-        applied is not null && PimaxFovea.KeepShown(applied.Profile, applied.Fovea) is null && PimaxFovea.UsesPimaxPlay(applied.Profile) && PimaxFovea.Resolve(applied.Profile) is { Pimax: { } pimax } resolved
+        applied is { Profile.Desktop: false } && PimaxFovea.KeepShown(applied.Profile, applied.Fovea) is null && PimaxFovea.UsesPimaxPlay(applied.Profile) && PimaxFovea.Resolve(applied.Profile) is { Pimax: { } pimax } resolved
             && !PimaxFovea.SameFovea(resolved.Profile, applied.Fovea ?? AppliedFovea.From(applied.Profile, null))
             ? PimaxFovea.WillUpdate(pimax, applied.Profile.Gaze, applied.Fovea) : null;
     /// <summary>A running DCS.exe; the offline verification host reports none.</summary>
