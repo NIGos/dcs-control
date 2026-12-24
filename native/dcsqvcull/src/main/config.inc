@@ -868,6 +868,7 @@ bool ParseHotkey(const wchar_t* text, int& vk, int& mods) {
 // R42 colour modes (color_pass.h): the ini's [Color] values (config thread) and the ModeKey's choice
 // (-1 = none; it cycles 0 -> 1 -> 2 -> 0 until the ini's Mode changes).
 cpass::Cfg g_colorCfg;
+bool g_starSize = false;  // [Color] StarSize (star_size.h), config thread
 int g_colorKeyVk = 0, g_colorKeyMods = 0;  // [Color] ModeKey, off unless set
 std::atomic<int> g_colorKeyMode{-1};
 std::atomic<int> g_d3dMode{0};  // D3D11 filter mode, see d3dstate.h

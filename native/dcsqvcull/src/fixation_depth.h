@@ -130,6 +130,7 @@
 
 #include "perception_suffix.h"  // R79: DCSVR_PERCEPTION_SHM_SUFFIX, one rule for every block
 #include "far_depth_mask.h"     // [Perception] FarDepthOverlayMask: MaskMain (far_depth.h 5f)
+#include "star_size.h"          // [Color] StarSize: the star draws by angle (StarBoundary)
 
 namespace fixdepth {
 
@@ -5496,6 +5497,9 @@ void EffectsTraceDraw(int kind, UINT count, UINT inst, ID3D11RenderTargetView* r
 // hook gives those pixels the motion of the object they sit on, the neighbour nearest the emitter's own depth
 // (dlss_repair.h, injection). DCS's own draw and image are untouched.
 bool g_mkPass = false;     // a transparent pass of an HMD view is open with the draw arm
+extern int g_szView;       // [Color] StarSize (below)
+extern bool g_szArmOwn;
+extern bool g_cpSynced;
 // #61: the masks refused under a D3D wrapper (Tick, config thread; read by MaskBoundary on the render thread).
 std::atomic<bool> g_masksRefused{false};
 bool g_masksRefusedLogged = false;  // config thread
@@ -5639,7 +5643,8 @@ void MaskTexFailLog(const char* which, UINT w, UINT h) {
   Log("dlss masks: the %s mask (%ux%u) could not be created: no %s mask for that view this frame", which, w, h, which);
 }
 void MaskDisarm() {
-  if (g_mkArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
+  if (g_mkArmOwn && g_szView >= 0) g_szArmOwn = true;  // [Color] StarSize still uses this arm: its end takes it out
+  else if (g_mkArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
       !g_fgArmOwn && !g_cpArmOwn && !g_cpLearnArmOwn && !g_stArmOwn && !g_etrArmOwn)
     DisarmOm();
   g_mkArmOwn = false;
@@ -6913,10 +6918,45 @@ void ColorPostSeh(int v, int act) {
   }
 }
 
+// [Color] StarSize (star_size.h): the draw entries armed in each HMD view's TransparentDecalPass, where DCS draws the stars.
+bool PassIs(void* pass, const char* name);
+int g_szView = -1;  // the view of the open pass, -1 none
+bool g_szArmOwn = false;
+void StarClose() {
+  g_szView = -1;
+  if (g_szArmOwn && g_mkPass) g_mkArmOwn = true;  // the masks still use this arm: their end takes it out
+  else if (g_szArmOwn && !g_trOpen && !g_overlayArm && !g_hdrArmOwn && !g_dumpPass && !g_tpArmOwn && !g_spArmOwn &&
+           !g_fgArmOwn && !g_cpArmOwn && !g_cpLearnArmOwn && !g_stArmOwn && !g_etrArmOwn && !g_mkArmOwn)
+    DisarmOm();
+  g_szArmOwn = false;
+}
+void StarBoundary(void* pass, bool begin, int k) {
+  if (k != plod::kOther) return;
+  State& s = g_s;
+  if (begin && !g_armTable && s.ctx && starsz::g_jobStep) starsz::g_jobStep(s.ctx);
+  if (!PassIs(pass, "TransparentDecalPass")) return;
+  if (!begin) return StarClose();
+  const int v = s.hmdOrd;
+  if (g_szView >= 0 || v < 0 || v > 3 || !s.ctx || !g_cpSynced || s.lastHmdCount != 4 || !starsz::Wanted()) return;
+  starsz::NoteDevice(s.dev);
+  if (!starsz::g_ready.load(std::memory_order_acquire)) return;
+  if (starsz::g_refused.load(std::memory_order_relaxed) || WrappedTableForMasks()) return;  // #61: a D3D wrapper
+  if (!g_armTable) g_szArmOwn = ArmOm(true);
+  ArmDraws();
+  if (g_drawArmed) {
+    g_szView = v;
+  } else {
+    starsz::g_noArm.fetch_add(1, std::memory_order_relaxed);
+    StarClose();
+  }
+}
+
 // Before a draw DCS issues while the draw entries are ours. Returns 1 when the
 // pre-overlay copy is due right after it.
 int DrawPre(int kind, UINT count, UINT inst) {
   State& s = g_s;
+  // First: the masks' replay of this draw (MaskDraw, FD_DRAW_BODY) then has the same geometry shader.
+  if (g_szView >= 0 && kind == fdexport::kDkDraw && s.ctx) starsz::DrawPreSeh(s.ctx, g_szView, s.frame, s.lastHmdCount == 4);
   if (!s.ctx || (!g_cmp.pending && !g_trOpen && g_hdrLearnView < 0 && g_tpView < 0 && g_spView < 0 && g_cpView < 0 &&
                  g_cpLearnView < 0 && g_fgView < 0 && g_stTmView < 0 && !g_etrPass && !g_mkPass))
     return 0;
@@ -7005,6 +7045,7 @@ int DrawPre(int kind, UINT count, UINT inst) {
 }
 
 void DrawPost(int act) {
+  if (starsz::g_saved.on) starsz::DrawPostSeh(g_s.ctx);  // DCS's geometry shader back
   if (g_cpDrawView >= 0) {  // R42: DCS's pixel shader back first
     ColorPostSeh(g_cpDrawView, g_cpAct);
     g_cpDrawView = -1;
@@ -8195,6 +8236,7 @@ void OnBoundaryInner(void* pass, bool begin) {
     EffectsTraceBoundary(pass, begin, k);  // fg-ghosting effects trace (dev, measure only)
   if (::dmask::g_masksOn.load(std::memory_order_relaxed) || g_mkPass || g_mkArmOwn)
     MaskBoundary(pass, begin, k);  // [DLSS] EdgeRepairLightMask
+  if (starsz::Wanted() || g_szView >= 0 || g_szArmOwn) StarBoundary(pass, begin, k);  // [Color] StarSize
   if (cpass::Wanted() || g_cpView >= 0 || g_cpLearnView >= 0 || g_cpArmOwn || g_cpLearnArmOwn || cpass::g_tp.open)
     ColorBoundary(pass, begin, k);  // R42 colour modes
   if (ckipd::g_dumpActive && k == plod::kOther && s.hmdOrd >= 0 && s.hmdOrd <= 3) {  // CockpitTrueIpdFrameDump
@@ -8296,6 +8338,7 @@ void OnBoundaryInner(void* pass, bool begin) {
         if (g_dumpArm) DisarmOm();
         g_dumpArm = false;
       }
+      if (g_szView >= 0 || g_szArmOwn) StarClose();  // [Color] StarSize: a pass whose end did not come
       if (g_mkPass || g_mkArmOwn) {  // [DLSS] EdgeRepair's masks: a transparent pass whose end did not come
         g_mkPass = false;
         g_mkView = -1;
@@ -8685,6 +8728,7 @@ void ReleaseAfterUninstall(bool keepExports) {
   g_stTmView = -1;  // R94
   g_stArmOwn = false;
   g_mkArmOwn = false;   // [DLSS] EdgeRepairLightMask
+  g_szView = -1, g_szArmOwn = false;  // [Color] StarSize
   g_etrArmOwn = false;  // the effects trace
   MaskKeepDrop();
   auto drop = [](auto*& p) {
@@ -9023,6 +9067,7 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   const bool lmCfg = ::dmask::g_masksCfg.load(std::memory_order_relaxed);
   const bool lmRefused = lmCfg && d3dproxy::MasksRefused(GetTickCount64());
   g_masksRefused.store(lmRefused, std::memory_order_relaxed);
+  if (starsz::Wanted()) starsz::g_refused.store(d3dproxy::MasksRefused(GetTickCount64()), std::memory_order_relaxed);
   if (lmRefused && !g_masksRefusedLogged) {
     g_masksRefusedLogged = true;
     const std::wstring name = d3dproxy::WrapperName();
@@ -9031,7 +9076,8 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
         name.empty() ? L"(unnamed)" : name.c_str());
   }
   const bool lmOn = lmCfg && !lmRefused;
-  const bool on = coneOn || gridOn || farOn || ckOn || maskOn || cpass::Wanted() || tvOn || lmOn;  // R42: the colour modes use the pass hooks too
+  const bool on = coneOn || gridOn || farOn || ckOn || maskOn || cpass::Wanted() || tvOn || lmOn ||
+                  starsz::Wanted();  // R42: the colour modes use the pass hooks too; [Color] StarSize
   // A change of which outputs are on: reinstall (mappings and state follow).
   static bool tvWith = false;
   static bool lmWith = false;  // [DLSS] EdgeRepair's masks

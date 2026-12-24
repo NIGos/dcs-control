@@ -930,6 +930,7 @@ void LoadConfig(bool initial) {
         Log("config: [Color] GlareHalfAlloc=%d (glare textures at %s allocation; applies when the colour shaders are "
             "first made: at DCS start)", half, half ? "half the" : "the full");
     }
+    g_starSize = GetPrivateProfileIntW(L"Color", L"StarSize", 0, ini.c_str()) == 1;  // star_size.h, live
     g_colorCfg.fix = cgrade::ReadModeIni(ini.c_str(), 1);
     g_colorCfg.enh = cgrade::ReadModeIni(ini.c_str(), 2);
     wchar_t hk[64] = {};

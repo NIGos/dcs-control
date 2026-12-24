@@ -652,6 +652,7 @@ struct NgBuildPin {
 #include "measure_kit_test.h"  // Perf audit 2026-11-10: the measurement kit's pure parts (measure_kit.h, bench.h)
 #include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
 #include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
+#include "star_size_test.h"  // [Color] StarSize: the stars by angle
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "view_fix_test.h"  // what the periphery draws differently from the focus (WARP, CPU)
 #include "vb_spread_test.h"  // billboard VB spread (identification, copy layout, the WARP draw path through the arm)
@@ -906,6 +907,11 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_VFIX_ONLY")) {  // only the view fixes' tests
     vfixtest::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  if (getenv("QV_STAR_ONLY")) {  // only the star size tests (QV_STAR_FX=<file>: another Star.fx than the installed one)
+    startest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -3095,6 +3101,10 @@ int main(int argc, char** argv) {
   if (QvGroup("estest")) {
     subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     estest::Run();
+  }
+  if (QvGroup("startest")) {  // [Color] StarSize: the stars by angle (WARP, the draw through the arm)
+    subvar::NoWrap noWrap;
+    startest::Run();
   }
   if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   if (QvGroup("vbpintest")) vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
