@@ -12,7 +12,8 @@ cockpit_depth. The flight log's cockpit_mask result=28 counts the geometry and t
 
 Tests: xrfg_cockpit_mask_tests (head_mesh_tests.inc): a ring fixed to the head in a turn past a still scene: whole, single
 and beside its symbols with the key, torn without it; 3X; no display pose; geometry further away and none (same bytes); the
-key taken away between two pairs. XRFG_TEST_HEAD_MESH_NVIDIA=1 runs them on the NVIDIA card's flow, alone.
+key taken away between two pairs. XRFG_TEST_HEAD_MESH_NVIDIA=1 runs them on the NVIDIA card's flow, alone: not
+passed yet (an MMU fault in the first pair, key off; the software device is lost there at times, without 0282 as well).
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 140359d..cfb6b94 100644
@@ -805,10 +806,10 @@ index 6c22f7c..647c0a2 100644
          test_open_failure_backs_off(gpu); // DCS Control (0097)
 diff --git a/tests/head_mesh_tests.inc b/tests/head_mesh_tests.inc
 new file mode 100644
-index 0000000..8dc538c
+index 0000000..7e07926
 --- /dev/null
 +++ b/tests/head_mesh_tests.inc
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,395 @@
 +// DCS Control (0282): [ofxr] cockpit_head_mesh. A head that turns past a still
 +// cockpit and world with geometry fixed to it in front of the right and left
 +// eye: a dark ring like the AH-64D's monocle rim, 65 mm away, drawn in the
@@ -1166,10 +1167,12 @@ index 0000000..8dc538c
 +        "head mesh: the key is not live");
 +}
 +
-+// On a WARP device of its own. FidelityFX's first pair loses that device
-+// (0x887A0005) in about one process of six, as it does without 0282 (6 of 40
-+// runs of the unchanged 0281): then a new device. Only for a loss in the first
-+// run, which has the key off; a later one fails.
++// On a WARP device of its own. The first pair with these frames loses that
++// device (0x887A0005) in about one process of five, cause unknown: only with
++// cockpit_depth (9 of 40 runs; 0 of 40 without it), and with the unchanged
++// 0281 as well (6 of 40); on the NVIDIA card an MMU fault. This fixture or the
++// depth's path (0035). Then a new device, but only for a loss in the first run,
++// which has the key off; a later one fails.
 +void test_head_mesh() {
 +    for (int attempt = 0;; ++attempt) {
 +        Gpu gpu;
@@ -1202,3 +1205,20 @@ index 0000000..8dc538c
 +    std::cout << "head mesh: no NVIDIA adapter\n";
 +    return 77;
 +}
+diff --git a/tests/layer_manual_disarm_tests.cpp b/tests/layer_manual_disarm_tests.cpp
+index fcf4377..3342fd1 100644
+--- a/tests/layer_manual_disarm_tests.cpp
++++ b/tests/layer_manual_disarm_tests.cpp
+@@ -683,9 +683,10 @@ int main(int argc, char** argv) {
+         };
+         const std::string unused_handle =
+             std::to_string(reinterpret_cast<std::uint64_t>(g_application_unused_swapchain)); // 0123
++        // DCS Control (0282): both with cockpit_head_mesh, on where it is missing.
+         const std::string flow = " op=live_settings result=1 dur_us=0 a=" +
+-            std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24)) +
+-            " b=" + std::to_string(1ULL | (50ULL << 8)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
++            std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24) | (256ULL << 32)) +
++            " b=" + std::to_string(1ULL | (50ULL << 8) | (256ULL << 32)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
+         if (count(flow) != 1 || count(" op=live_settings result=1 ") != 1 ||
+             count(" op=live_settings result=2 dur_us=0 a=0 b=0 c=2\r\n") != 1 ||
+             count(" op=live_settings result=2 ") != 1 ||
