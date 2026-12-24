@@ -26,9 +26,6 @@ City lights, stars and sun glare that look the same across Quad Views, and clean
 
 - With Pimax Play in Fine (Detail) mode, a small focus area became a very large one (GitHub #85). Your profile is updated at
   the next launch.
-- Pimax Play's Quick mode is now read at its real size too: FOV 30 leaves a focus area of 70% of the view, and Vertical
-  Offset moves it. Your saved profiles keep the size you flew, now under **Set here**. Choose **From Pimax Play** for
-  the real size; it is larger for most settings, so it costs more performance.
 - Light glare and night blur did not work at very high resolutions (views over 2560 pixels).
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 

@@ -6260,7 +6260,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxQuickKept]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
@@ -6326,7 +6326,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
 });
 Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-exposure-off (retired) starts without error, nothing runs again, auto exposure stays as the pilot set it", () =>
 {
-    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxQuickKept]),
+    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery]),
         "retired: no longer in the list");
     var state = Path.GetFullPath(Path.Combine(root, "migration-trial-075")); if (Directory.Exists(state)) Directory.Delete(state, true);
     Directory.CreateDirectory(Path.Combine(state, "presets"));
@@ -6337,7 +6337,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     new DraftStore(state).Save(JsonData.Deserialize<VrProfile>(mineOn), @"C:\DCS\bin\DCS.exe", null);
     File.WriteAllText(Path.Combine(state, "presets", "Night.json"), leftOff);
     var draftText = File.ReadAllText(Path.Combine(state, "draft.json"));
-    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-quick-size-kept\", \"water-skip-on\"], \"pending\": {}, \"seen\": {}}";
+    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"water-skip-on\"], \"pending\": {}, \"seen\": {}}";
     File.WriteAllText(ProfileMigrations.MarkerPath(state), trialRecord);
     var log = new List<string>();
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && log.Count == 0, "nothing runs, nothing logged: " + string.Join(" | ", log));
@@ -6348,7 +6348,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     var started = ProfileMigrations.AtStart(state, null, log.Add);
     Require(started is { Ran.Count: 0, MigratedApplied: null }, "the app's and the CLI's start: nothing");
     // The trial left it pending (a locked file then): no error, and the retired update never runs on that file.
-    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-quick-size-kept\", \"water-skip-on\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"water-skip-on\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
     var day = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     File.WriteAllText(Path.Combine(state, "presets", "Day.json"), day);
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Day.json")) == day, "a retired update left pending: never run");
@@ -7862,34 +7862,29 @@ Test("Setup detection reads the Sboys route, tracking, gaze, refresh and Pimax Q
     Require(result.Detected.Single(d => d.Label == "L-Eye Right → Center").Value == "10%" && result.Detected.Single(d => d.Label == "Center Resolution").Value == "113%" && result.Detected.All(d => d.Label != "Focus width"));
     Require(!ProfileValidation.Validate(p).Any(i => i.Code == "peripheral-scale"));
 });
-Test("In Quick mode the focus is what Pimax Play's FOV leaves of the view (GitHub #85)", () =>
+Test("In Quick mode the focus is the percentage Pimax Play shows", () =>
 {
-    // Quick 33 %: the runtime stores 0.33 per side; the focus is 0.67 × 0.67 of the view, as in Pimax's own runtime.
+    // Quick 33 %: the runtime stores 0.33 per side; the focus is 0.33 × 0.33 of the view (Pimax's own runtime renders 0.67).
     var quick = PimaxFovea.Read(Make("pimax-quick/global.json", PimaxJson(0, .33, .33, .33, .33)))!;
-    Require(quick.Mode == "Quick" && Math.Abs(quick.Converted.Width - .67) < 1e-9 && Math.Abs(quick.Converted.Height - .67) < 1e-9 && quick.ShownSize == (.33, .33) && quick.Converted.FocusScale == 1.125 && !quick.Converted.Asymmetric && !quick.Converted.Clamped);
-    // The user's Pimax Play 2026-10 page: Quick 25 %, Center 120 %, Peripheral 15 % → 0.75 × 0.75 at 1.2, periphery 0.15 (0.1486 clamped).
+    Require(quick.Mode == "Quick" && Math.Abs(quick.Converted.Width - .33) < 1e-9 && Math.Abs(quick.Converted.Height - .33) < 1e-9 && quick.Converted.FocusScale == 1.125 && !quick.Converted.Asymmetric && !quick.Converted.Clamped);
+    // The user's Pimax Play 2026-10 page: Quick 25 %, Center 120 %, Peripheral 15 % → 0.25 × 0.25 at 1.2, periphery 0.15 (0.1486 clamped).
     var user = PimaxFovea.Read(Make("pimax-user/global.json", PimaxJson(0, .25, .25, .25, .25, gaze: .28, periphery: .1414)))!;
-    Require(user.Play.CenterResolution == 120 && user.Play.PeripheralResolution == 15 && user.Converted.Width == .75 && user.Converted.Height == .75 && Math.Abs(user.Converted.FocusScale - 1.2) < 1e-9 && user.Converted.PeripheralScale == .15, user.Play.Short);
-    Require(PimaxPlayUnits.FocusPixels(5424, user.Converted.Width, 1.2) == 4882 && PimaxPlayUnits.FocusPixels(5356, user.Converted.Height, 1.2) == 4820, "as its runtime logs");
+    Require(user.Play.CenterResolution == 120 && user.Play.PeripheralResolution == 15 && user.Converted.Width == .25 && user.Converted.Height == .25 && Math.Abs(user.Converted.FocusScale - 1.2) < 1e-9 && user.Converted.PeripheralScale == .15, user.Play.Short);
+    Require(PimaxPlayUnits.FocusPixels(5424, .25, 1.2) == 1628 && PimaxPlayUnits.FocusPixels(5356, .25, 1.2) == 1606);
     // Without saved per-side values the Quick sliders are used; the stale runtime_*_fov_scale pair (0.26/0.37) never is.
     var sliders = PimaxFovea.Read(Make("pimax-sliders/global.json", "{\"runtime_quadviews_gaze_resolution_scale\":0.25,\"runtime_quadviews_periphery_resolution_scale\":0.1919,\"runtime_quadviews_horizontal_fov_scale\":0.26,\"runtime_quadviews_vertical_fov_scale\":0.37,\"piplay_quadviews_quick_horizontal_gaze_fov_scale\":0.33,\"piplay_quadviews_quick_vertical_gaze_fov_scale\":0.33}"))!;
     // Without a transition key Pimax Play shows Linear, so the transition is on.
-    Require(sliders.FromQuickSliders && Math.Abs(sliders.Converted.Width - .67) < 1e-9 && sliders.Converted.Transition && sliders.Play.TransitionMode == "Linear" && sliders.Mismatch is null);
-    // Outside the 10 % to 90 % the bundled provider renders: limited, and said so.
-    var narrow = PimaxFovea.Read(Make("pimax-narrow/global.json", PimaxJson(0, .95, .95, .05, .05)))!;
-    Require(narrow.Converted is { Clamped: true, Width: .1, Height: .9 } && PimaxFovea.CapNote(narrow) == "Pimax Play's sliders leave a focus 5% × 95% of the view. Bundled Quad Views renders 10% to 90% per axis, so it renders 10% × 90% of the view."
-        && PimaxFovea.Notes(narrow).Contains(PimaxFovea.CapNote(narrow)!) && PimaxFovea.CapNote(quick) is null, PimaxFovea.CapNote(narrow) ?? "no note");
-    // Vertical Offset, as Pimax's preview draws it: a share of the view's height, up positive, never past the view's edge. The layer counts half views.
-    PimaxConversion Offset(double fov, double offset, int type = 0) => PimaxFovea.Read(Make("pimax-offset/global.json", PimaxJson(type, fov, fov, fov, fov).TrimEnd('}') + FormattableString.Invariant($",\"runtime_quadviews_vertical_focus_offset\":{offset}}}")))!.Converted;
-    Require(Offset(.33, -.05).VerticalOffset == -.1 && Offset(.33, .5).VerticalOffset == .33 && Offset(.8, -.5).VerticalOffset == -.5 && Offset(.33, 0).VerticalOffset == 0 && quick.Converted.VerticalOffset == 0 && Offset(.33, -.05, 1).VerticalOffset == 0, "vertical offset");
-    var moved = PimaxFovea.Resolve(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, Make("pimax-offset/global.json", PimaxJson(0, .33, .33, .33, .33).TrimEnd('}') + ",\"runtime_quadviews_vertical_focus_offset\":-0.05}")).Profile;
-    Require(ConfigurationWriters.QuadViews(moved).Contains("vertical_focus_offset=-0.1") && !ProfileValidation.Validate(moved).Any(i => i.Severity == IssueSeverity.Error), "written");
+    Require(sliders.FromQuickSliders && Math.Abs(sliders.Converted.Width - .33) < 1e-9 && sliders.Converted.Transition && sliders.Play.TransitionMode == "Linear" && sliders.Mismatch is null);
+    // A focus larger than the bundled provider's 90 % cap is capped and reported in Pimax Play's units.
+    var wide = PimaxFovea.Read(Make("pimax-wide/global.json", PimaxJson(0, .95, .95, .95, .95)))!;
+    Require(wide.Converted.Clamped && wide.Converted.Width == .9 && Math.Abs(wide.Converted.Height - .9) < 1e-9 && Math.Abs(wide.Converted.RequestedWidth - .95) < 1e-9);
+    Require(PimaxFovea.CapNote(wide) is { } cap && cap.Contains("Horizontal FOV is 95% and Vertical FOV is 95%") && cap.Contains("so it renders 90%") && PimaxFovea.Notes(wide).Contains(cap) && PimaxFovea.CapNote(quick) is null);
     Require(PimaxFovea.Read(Path.Combine(root, "pimax-missing.json")) is null && PimaxFovea.Read(Make("pimax-bad/global.json", "{\"runtime_quadviews_gaze_resolution_scale\":\"x\"}")) is null);
 });
 Test("A Pimax Quad View preset is not read as Custom values (issue 19, Pimax EVO 2.0)", () =>
 {
     // Pimax EVO 2.0 on a preset (Quality, level 2) rewrites the Custom page's runtime_* values at start-up (Fine 33/10 · 33/33,
-    // Center 175%): they are not the preset's values.
+    // Center 175%): read as Custom they gave a 0.43 × 0.67 focus at 1.75× (5166×7586 per eye at 6812×6502), ~90% of stereo.
     string Evo(int? level) => PimaxJson(0, .6666667, .2, .6666667, .6666667, gaze: .5, periphery: .09, transition: 0).TrimEnd('}')
         + (level is { } l ? ",\"runtime_quadviews_rendering_level\":" + l : "") + "}";
     var quality = PimaxFovea.Read(Make("pimax-preset/global.json", Evo(2)))!;
@@ -7915,7 +7910,7 @@ Test("A Pimax Quad View preset is not read as Custom values (issue 19, Pimax EVO
     foreach (var level in new int?[] { 5, 4, null })
     {
         var custom = PimaxFovea.Read(Make("pimax-custom/global.json", Evo(level)))!;
-        Require(!custom.Preset && Math.Abs(custom.Converted.Width - .5666667) < 1e-6 && Math.Abs(custom.Converted.Height - .3333333) < 1e-6 && custom.Converted.FocusScale == 1.75);
+        Require(!custom.Preset && Math.Abs(custom.Converted.Width - .4333333) < 1e-6 && Math.Abs(custom.Converted.Height - .6666667) < 1e-6 && custom.Converted.FocusScale == 1.75);
         // So large a focus at 1.75× is about as heavy as stereo; the notes say so.
         Require(PimaxFovea.Notes(custom).Any(n => n.Contains("% of the pixels of normal stereo rendering")), string.Join(" / ", PimaxFovea.Notes(custom)));
     }
@@ -8009,15 +8004,15 @@ Test("Pimax's Quad View presets: the fixed focus as measured, the eye-tracked on
     }
     Require(PimaxFovea.FocusShort(PimaxPresets.Convert(PimaxPresets.Performance)) == "27% × 30% of the view" && PimaxFovea.FocusShort(PimaxPresets.Convert(PimaxPresets.Balanced)) == "31% × 32% of the view"
         && PimaxFovea.FocusShort(PimaxPresets.Convert(PimaxPresets.Quality)) == "33% × 33% of the view" && PimaxFovea.FocusShort(PimaxPresets.Convert(PimaxPresets.Extreme)) == "39% × 33% of the view");
-    // Custom 30 leaves 70 % of the view, as Pimax's own Quad Views renders it
+    // Custom keeps the number Pimax Play shows (30 is 30 % of the view, as up to 0.6.6); Pimax's own Quad Views renders 100 minus it
     // (its log, same folder: "fine fov left eye: L=0.700000 ...", focus 4556 x 4500 at 1.2).
     var custom = PimaxFovea.Read(Make("pimax-presets/custom30.json", PimaxJson(0, .30, .30, .30, .30, gaze: .28, periphery: .1919).TrimEnd('}') + ",\"runtime_quadviews_rendering_level\":5}"))!;
-    Require(custom.Measured is null && !custom.Unreadable && custom.Converted.Preset is null && custom.Converted.FixedWidth == 0 && custom.Converted.For(GazeMode.Fixed) == custom.Converted.For(GazeMode.EyeTracked) && Math.Abs(custom.Converted.Width - .70) < 1e-9 && Math.Abs(custom.Converted.Height - .70) < 1e-9 && Math.Abs(custom.Converted.NativeWidth - .70) < 1e-9 && Math.Abs(custom.Converted.NativeHeight - .70) < 1e-9);
-    Require(PimaxPlayUnits.FocusPixels(5424, custom.Converted.NativeWidth, custom.Converted.FocusScale) == 4556 && PimaxPlayUnits.FocusPixels(5356, custom.Converted.NativeHeight, custom.Converted.FocusScale) == 4500 && custom.Stamp.StartsWith("real|0.7|0.7|1.2|", StringComparison.Ordinal), custom.Stamp);
+    Require(custom.Measured is null && !custom.Unreadable && custom.Converted.Preset is null && custom.Converted.FixedWidth == 0 && custom.Converted.For(GazeMode.Fixed) == custom.Converted.For(GazeMode.EyeTracked) && Math.Abs(custom.Converted.Width - .30) < 1e-9 && Math.Abs(custom.Converted.Height - .30) < 1e-9 && Math.Abs(custom.Converted.NativeWidth - .70) < 1e-9 && Math.Abs(custom.Converted.NativeHeight - .70) < 1e-9);
+    Require(PimaxPlayUnits.FocusPixels(5424, custom.Converted.NativeWidth, custom.Converted.FocusScale) == 4556 && PimaxPlayUnits.FocusPixels(5356, custom.Converted.NativeHeight, custom.Converted.FocusScale) == 4500 && custom.Stamp.StartsWith("0.3|0.3|1.2|", StringComparison.Ordinal), custom.Stamp);
     Require(PimaxFovea.WillUpdate(custom) == "Pimax Play changed: focus will be updated to " + custom.Play.Short + " at launch." && PimaxFovea.Updated(custom) == "Pimax Play changed: focus updated to " + custom.Play.Short + ".", PimaxFovea.WillUpdate(custom));
     // Fine 40/15 · 34/34 (GitHub #23) leaves 45 % x 32 %, as Pimax's runtime logs it with eye tracking on (2440 x 1714 at 1.0).
     var fine = PimaxFovea.Convert(new(.80, .30, .68, .68), new(.30, .80, .68, .68), .2, .1515, true, fine: true);
-    Require(fine.Fine && !custom.Converted.Fine && Math.Abs(fine.Width - .45) < 1e-9 && Math.Abs(fine.Height - .32) < 1e-9 && Math.Abs(fine.NativeWidth - .45) < 1e-9 && Math.Abs(fine.NativeHeight - .32) < 1e-9 && fine.Asymmetric
+    Require(fine.FromEdges && !custom.Converted.FromEdges && Math.Abs(fine.Width - .45) < 1e-9 && Math.Abs(fine.Height - .32) < 1e-9 && Math.Abs(fine.NativeWidth - .45) < 1e-9 && Math.Abs(fine.NativeHeight - .32) < 1e-9 && fine.Asymmetric
         && PimaxPlayUnits.FocusPixels(5424, fine.NativeWidth, fine.FocusScale) == 2440 && PimaxPlayUnits.FocusPixels(5356, fine.NativeHeight, fine.FocusScale) == 1714);
 });
 Test("In Fine mode the focus is what the sliders leave of the view (GitHub #85)", () =>
@@ -8026,15 +8021,15 @@ Test("In Fine mode the focus is what the sliders leave of the view (GitHub #85)"
         + FormattableString.Invariant($",\"piplay_quadviews_fine_fov_top_to_center\":{top},\"piplay_quadviews_fine_fov_bottom_to_center\":{bottom},\"piplay_quadviews_fine_fov_left_left_to_center\":{left},\"piplay_quadviews_fine_fov_left_right_to_center\":{right},\"piplay_quadviews_fine_fov_right_left_to_center\":{right},\"piplay_quadviews_fine_fov_right_right_to_center\":{left}}}");
     // Top 41, bottom 38, left 38, right 32: 30 % x 21 % of the view, not 70 % x 79 %.
     var path = Make("pimax-fine/85.json", Fine(.76, .64, .82, .76)); var reported = PimaxFovea.Read(path)!; var c = reported.Converted;
-    Require(reported.Play.Short == "Fine 38/32 · 41/38 · 100% · 10%" && reported.Mismatch is null && c.Fine && !c.Clamped && c.Asymmetric && Math.Abs(c.Width - .30) < 1e-9 && Math.Abs(c.Height - .21) < 1e-9
+    Require(reported.Play.Short == "Fine 38/32 · 41/38 · 100% · 10%" && reported.Mismatch is null && c.FromEdges && !c.Clamped && c.Asymmetric && Math.Abs(c.Width - .30) < 1e-9 && Math.Abs(c.Height - .21) < 1e-9
         && Math.Abs(c.NativeWidth - c.Width) < 1e-9 && Math.Abs(c.NativeHeight - c.Height) < 1e-9 && PimaxFovea.CapNote(reported) is null && PimaxFovea.SizeNote(reported).Contains("leave 57%"), $"{reported.Play.Short}: {c.Width} x {c.Height}");
     var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaSource = FoveaSource.PimaxPlay };
     var cfg = ConfigurationWriters.QuadViews(PimaxFovea.Resolve(p, path).Profile);
     Require(cfg.Contains("horizontal_focus_section=0.3") && cfg.Contains("vertical_focus_section=0.21"), cfg);
-    // The same stored values with the Quick tab selected give the same size.
-    Require(PimaxFovea.Read(Make("pimax-fine/quick.json", Fine(.76, .64, .82, .76, type: 0)))! is { Converted: { Fine: false } q } && Math.Abs(q.Width - .30) < 1e-9 && Math.Abs(q.Height - .21) < 1e-9, "one rule");
-    // Fine without per-side values falls back to the Quick sliders.
-    Require(PimaxFovea.Read(Make("pimax-fine/sliders.json", "{\"piplay_quadviews_fine_type\":1,\"runtime_quadviews_gaze_resolution_scale\":0.25,\"runtime_quadviews_periphery_resolution_scale\":0.1919,\"piplay_quadviews_quick_horizontal_gaze_fov_scale\":0.25,\"piplay_quadviews_quick_vertical_gaze_fov_scale\":0.25}"))!.Converted is { Fine: false, Width: .75, Height: .75 }, "Quick sliders stand in");
+    // The same stored values with the Quick tab selected keep Quick's rule.
+    Require(PimaxFovea.Read(Make("pimax-fine/quick.json", Fine(.76, .64, .82, .76, type: 0)))! is { Converted: { FromEdges: false } q } && Math.Abs(q.Width - .70) < 1e-9 && Math.Abs(q.Height - .79) < 1e-9, "Quick is unchanged");
+    // Fine without per-side values falls back to the Quick sliders, which are sizes.
+    Require(PimaxFovea.Read(Make("pimax-fine/sliders.json", "{\"piplay_quadviews_fine_type\":1,\"runtime_quadviews_gaze_resolution_scale\":0.25,\"runtime_quadviews_periphery_resolution_scale\":0.1919,\"piplay_quadviews_quick_horizontal_gaze_fov_scale\":0.25,\"piplay_quadviews_quick_vertical_gaze_fov_scale\":0.25}"))!.Converted is { FromEdges: false, Width: .25, Height: .25 }, "Quick sliders stand in");
     // 50/50 (stored 0.99) leaves 1 %: the smallest focus the provider renders, never an empty one, and the page says so.
     var closed = PimaxFovea.Read(Make("pimax-fine/closed.json", Fine(.99, .99, .99, .99)))!;
     Require(closed.Converted is { Width: .1, Height: .1, Clamped: true } && PimaxFovea.CapNote(closed) == "Pimax Play's sliders leave a focus 1% × 1% of the view. Bundled Quad Views renders 10% to 90% per axis, so it renders 10% × 10% of the view."
@@ -8049,73 +8044,6 @@ Test("In Fine mode the focus is what the sliders leave of the view (GitHub #85)"
         && PimaxFovea.Updated(reported, written: old) == "Pimax Play's Fine mode is now read at its real size: focus updated to 30% × 21% of the view."
         && PimaxFovea.ChangedSinceApply(p, old, path) == "Pimax Play's Fine mode is now read at its real size. Launch DCS updates the focus area to it (30% × 21% of the view).", PimaxFovea.WillUpdate(reported, written: old));
     Require(PimaxFovea.ChangedSinceApply(p, AppliedFovea.From(now, reported.Stamp), path) is null && PimaxFovea.WillUpdate(reported, written: old with { FoveaWidth = .6 }).StartsWith("Pimax Play changed", StringComparison.Ordinal), "once, and a real change keeps its own message");
-});
-Test("Profiles saved up to 0.8.1 keep the focus Pimax Play's Quick mode gave them, once (GitHub #85)", () =>
-{
-    var previous = PimaxFovea.SettingsPath; var folder = Path.GetFullPath(Path.Combine(root, "quick-kept")); if (Directory.Exists(folder)) Directory.Delete(folder, true);
-    var before = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc);
-    var follows = new VrProfile { Name = "Follows", QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = .5, FoveaHeight = .5, QuadEdgeBlend = .15, QuadVerticalOffset = -.2 };
-    var own = follows with { Name = "Own", FoveaSource = FoveaSource.Profile }; var native = follows with { Name = "Native", QuadViews = QuadProvider.PimaxNative };
-    string State(string name)
-    {
-        var state = Path.Combine(folder, name); Directory.CreateDirectory(Path.Combine(state, "presets"));
-        new DraftStore(state).Save(follows, null, null);
-        foreach (var p in new[] { follows, own, native }) File.WriteAllText(Path.Combine(state, "presets", p.Name + ".json"), JsonData.Serialize(p));
-        return state;
-    }
-    VrProfile Preset(string state, string name) => JsonData.Deserialize<VrProfile>(File.ReadAllText(Path.Combine(state, "presets", name + ".json")));
-    try
-    {
-        PimaxFovea.SettingsPath = Make("quick-kept-pimax/quick.json", PimaxJson(0, .30, .30, .25, .25, gaze: .28).TrimEnd('}') + ",\"runtime_quadviews_vertical_focus_offset\":-0.05}");
-        var state = State("quick"); var log = new List<string>();
-        Require(ProfileMigrations.Run(state, log.Add).Contains(ProfileMigrations.PimaxQuickKept), "runs");
-        var kept = Preset(state, "Follows");
-        Require(kept is { FoveaSource: FoveaSource.Profile, FoveaWidth: .30, FoveaHeight: .25, QuadEdgeBlend: .15, QuadVerticalOffset: 0 } && Math.Abs(kept.QuadFocusScale - 1.2) < 1e-9 && Math.Abs(kept.PeripheralScale - .198062) < 1e-9
-            && new DraftStore(state).Load()!.Profile == kept && kept == PimaxFovea.KeepShown(follows) && PimaxFovea.ShowsKept(kept), "the draft and the preset: focus, density, periphery, blending and no offset, as flown: " + JsonData.Serialize(kept));
-        Require(Preset(state, "Own") == own && Preset(state, "Native") == native && log.Any(l => l.Contains("draft.json") && l.Contains("Follows.json") && !l.Contains("Own.json")), "own values and Pimax native stay: " + string.Join(" | ", log));
-        // An earlier version reads it: no key it did not write itself.
-        var keys = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(follows))!.AsObject().Select(k => k.Key).ToHashSet();
-        Require(System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(state, "presets", "Follows.json")))!.AsObject().All(k => keys.Contains(k.Key)), "only keys of the earlier format");
-        // Once: From Pimax Play chosen again stays, at the real size.
-        File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows));
-        Require(!ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows && PimaxFovea.Resolve(follows).Profile is { FoveaWidth: .70, FoveaHeight: .75, QuadVerticalOffset: -.1 }, "never again");
-        // Imports: a file from before the change is kept, a later one follows Pimax Play.
-        var text = JsonData.Serialize(follows);
-        Require(JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(text, before)) == kept && ProfileMigrations.ForImport(text, new DateTime(2027, 2, 1, 0, 0, 0, DateTimeKind.Utc)) == text, "exported profiles, by their date");
-        Require(ProfileMigrations.Status(follows, kept) == "Your focus area keeps its size and is now under Set here. For Pimax Play's real size, choose From Pimax Play." && ProfileMigrations.Status(own, own) is null, "one line");
-        // Fine and a preset are not kept.
-        PimaxFovea.SettingsPath = Make("quick-kept-pimax/fine.json", PimaxJson(1, .66, .20, .66, .66)); state = State("fine");
-        Require(ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows, "Fine: the real size at the next read");
-        PimaxFovea.SettingsPath = Make("quick-kept-pimax/preset.json", PimaxJson(0, .30, .30, .30, .30).TrimEnd('}') + ",\"runtime_quadviews_rendering_level\":2}"); state = State("preset");
-        Require(ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows, "a Pimax preset");
-        // No Pimax Play file: nothing flew its values, done. Flown before and missing (or locked) now: tried again.
-        PimaxFovea.SettingsPath = Path.Combine(folder, "none.json"); state = State("missing");
-        Require(ProfileMigrations.Run(state).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows, "no Pimax Play");
-        state = State("waiting");
-        Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows, "flown, but missing now");
-        File.WriteAllText(PimaxFovea.SettingsPath, PimaxJson(0, .30, .30, .25, .25, gaze: .28));
-        using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
-            Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept), "locked");
-        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == kept, "back: kept then");
-        // Held open by Pimax Play, which lets others read: read, not taken for a file without values.
-        state = State("open");
-        using (new FileStream(PimaxFovea.SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
-            Require(PimaxFovea.Read() is not null && ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == kept, "open in Pimax Play: kept");
-        // Caught half written: tried again. A preset edited meanwhile keeps the flown size too, with the edit.
-        state = State("half"); var whole = File.ReadAllText(PimaxFovea.SettingsPath); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
-        Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == follows, "half written: waits");
-        File.WriteAllText(PimaxFovea.SettingsPath, whole); File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows with { QuadSharpening = .4 }));
-        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && new DraftStore(state).Load()!.Profile == kept && Preset(state, "Follows") == kept with { QuadSharpening = .4 }, "whole again: kept, the edit too");
-        // Whole again within half a second: kept at the first start, before anything can be launched.
-        state = State("moment"); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
-        var written = Task.Run(async () => { await Task.Delay(150); File.WriteAllText(PimaxFovea.SettingsPath, whole); });
-        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxQuickKept) && Preset(state, "Follows") == kept, "whole a moment later: kept at once");
-        written.Wait();
-        // A key only the new version writes: an import from it, whatever its date (a PC clock that is behind).
-        var newer = JsonData.Serialize(follows with { EvenLightsStars = false });
-        Require(ProfileMigrations.ForImport(newer, before) == newer && ProfileMigrations.ForImport(JsonData.Serialize(follows with { QuadHeadPitchGain = .3 }), before).Contains("\"PimaxPlay\""), "written by the new version");
-    }
-    finally { PimaxFovea.SettingsPath = previous; if (Directory.Exists(folder)) Directory.Delete(folder, true); }
 });
 Test("The focus area follows Pimax Play only for bundled Quad Views with Pimax Play as the source, and is never written to Pimax", () =>
 {
@@ -8170,8 +8098,16 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
     Require(PimaxFovea.Summary(fine).StartsWith("Pimax Play · Fine: Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%"));
     var quick = PimaxFovea.Read(Make("pimax-play-quick/global.json", Saved(0, Q33, Q33, Q33, Q33, Q33)))!;
     Require(Shows(quick) == "Center Resolution 113%, Peripheral Resolution 20%, Horizontal FOV 33%, Vertical FOV 33%, Vertical Offset 0, Transition Mode Alpha", Shows(quick));
-    Require(quick.Play.Short == "Quick 33% × 33% · 113% · 20%" && quick.Mismatch is null && Math.Abs(quick.Converted.Width - .67) < 1e-6);
+    Require(quick.Play.Short == "Quick 33% × 33% · 113% · 20%" && quick.Mismatch is null && Math.Abs(quick.Converted.Width - .33) < 1e-6);
     Require(PimaxFovea.Read(Make("pimax-play-offset/global.json", Saved(0, Q33, Q33, Q33, Q33, Q33, offset: null)))!.Play.VerticalOffset == -10, "A missing offset shows Pimax Play's default");
+    // Review D4: bundled Quad Views renders the profile's own offset, so Pimax Play's Vertical Offset says it is not used.
+    var defaultOffset = PimaxFovea.Read(Make("pimax-play-offset/global.json", Saved(0, Q33, Q33, Q33, Q33, Q33, offset: null)))!;
+    string ShowsBundled(PimaxQuadViewsSettings s) => string.Join(", ", s.Play.ControlsFor(bundled: true).Select(c => c.Label + " " + c.Value));
+    Require(ShowsBundled(defaultOffset) == "Center Resolution 113%, Peripheral Resolution 20%, Horizontal FOV 33%, Vertical FOV 33%, Vertical Offset -10 (not used by bundled Quad Views), Transition Mode Alpha", ShowsBundled(defaultOffset));
+    Require(defaultOffset.Play.ControlsFor(bundled: false).Any(c => c.Label == "Vertical Offset" && c.Value == "-10"), "Pimax native Quad Views uses it: shown as Pimax Play shows it");
+    Require(PimaxFovea.Summary(defaultOffset).Contains("Vertical Offset -10,") && PimaxFovea.Summary(defaultOffset, bundled: true).Contains("Vertical Offset -10 (not used by bundled Quad Views),")
+        && PimaxFovea.Notes(defaultOffset)[0] == PimaxFovea.Summary(defaultOffset, bundled: true), PimaxFovea.Summary(defaultOffset, bundled: true));
+    Require(ShowsBundled(fine) == Shows(fine), "Fine mode has no Vertical Offset");
     // Fine mode selected while the runtime still holds the Quick values (or the reverse): both are shown, the runtime's are used.
     var stale = PimaxFovea.Read(Make("pimax-play-stale/global.json", Saved(1, Q33, Q33, Q33, Q33, Q33)))!;
     Require(stale.Mismatch is { } m && m.Contains("L-Eye Right → Center shows 10% but the runtime uses 16%") && m.Contains("runtime renders with its own values") && Math.Abs(stale.Converted.Width - .67) < 1e-6, stale.Mismatch ?? "no mismatch");
@@ -8201,12 +8137,12 @@ Test("This profile's focus is edited in Pimax Play's Quick units and maps exactl
     for (var q = 10; q <= 90; q++) Require(PimaxPlayUnits.JsRound(PimaxPlayUnits.QuickFovFromShare(PimaxPlayUnits.ShareFromQuickFov(q))) == q, "FOV " + q);
     for (var c = 50; c <= 200; c++) Require(PimaxPlayUnits.JsRound(PimaxPlayUnits.CenterFromDensity(PimaxPlayUnits.DensityFromCenter(c))) == c && PimaxPlayUnits.CenterResolution((PimaxPlayUnits.DensityFromCenter(c) - .5) / 2.5) == c, "Center " + c);
     for (var r = 16; r <= 100; r++) Require(PimaxPlayUnits.JsRound(PimaxPlayUnits.PeripheralPercent(PimaxPlayUnits.PeripheryFromPercent(r))) == r && PimaxPlayUnits.PeripheralResolution((PimaxPlayUnits.PeripheryFromPercent(r) - .01) / .98) == r, "Peripheral " + r);
-    // Pimax Play's Quick slider at the same number leaves the rest of the view.
+    // What Pimax Play would store for the same slider gives the same focus through the converter.
     foreach (var q in new[] { 10, 33, 50, 90 })
     {
         var share = PimaxPlayUnits.QuickStored(q);
         var converted = PimaxFovea.Convert(new(share, share, share, share), new(share, share, share, share), .25, .1919, true);
-        Require(Math.Abs(1 - converted.RequestedWidth - PimaxPlayUnits.ShareFromQuickFov(q)) < 1e-9, "Quick " + q);
+        Require(Math.Abs(converted.RequestedWidth - PimaxPlayUnits.ShareFromQuickFov(q)) < 1e-9, "Quick " + q);
     }
     // Every bundled Quad Views value the editor can produce stays within the profile's validated ranges.
     Require(!ProfileValidation.Validate(p with { QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = PimaxPlayUnits.ShareFromQuickFov(90), FoveaHeight = PimaxPlayUnits.ShareFromQuickFov(10), QuadFocusScale = PimaxPlayUnits.DensityFromCenter(200), PeripheralScale = PimaxPlayUnits.PeripheryFromPercent(16) })
@@ -8248,15 +8184,15 @@ Test("Vertical focus offset (GitHub #24): 0 as before, Pimax Play's -100 to 100,
     Require(!ProfileValidation.Validate(own with { QuadVerticalOffset = -.3, FoveaSource = FoveaSource.PimaxPlay }).Any(i => i.Code == "quad-offset-gaze")
         && !ProfileValidation.Validate(own with { QuadVerticalOffset = -.3, QuadViews = QuadProvider.PimaxNative }).Any(i => i.Code == "quad-offset-gaze"), "only where the offset is written");
     Require(!ProfileValidation.Validate(down).Any(i => i.Message.Contains("experimental", StringComparison.OrdinalIgnoreCase)), "no warning for using it");
-    // One of the profile's own focus values: with Pimax Play's Quick mode its Vertical Offset is written instead; written when the profile's own are (Quad View Off in Pimax, or no Pimax Play settings). A Pimax preset has no offset either.
+    // One of the profile's own focus values: not written with Pimax Play's values, written when the profile's own are (Quad View Off in Pimax, or no Pimax Play settings). A Pimax preset has no offset either.
     var follows = down with { FoveaSource = FoveaSource.PimaxPlay };
-    var custom = PimaxFovea.Resolve(follows with { QuadVerticalOffset = .2 }, Make("pimax-offset/custom.json", PimaxJson(0, .33, .33, .33, .33).TrimEnd('}') + ",\"runtime_quadviews_vertical_focus_offset\":-0.05}"));
-    Require(custom.Applies && custom.Pimax!.Play.VerticalOffset == -10 && custom.Profile.QuadVerticalOffset == -.1 && ConfigurationWriters.QuadViews(custom.Profile with { QuadVerticalOffset = 0 }).Contains("_offset", StringComparison.Ordinal) == false, "Pimax Play's Vertical Offset, not the profile's own");
+    var custom = PimaxFovea.Resolve(follows, Make("pimax-offset/custom.json", PimaxJson(0, .33, .33, .33, .33).TrimEnd('}') + ",\"runtime_quadviews_vertical_focus_offset\":-0.05}"));
+    Require(custom.Applies && custom.Pimax!.Play.VerticalOffset == -10 && custom.Profile.QuadVerticalOffset == 0 && !ConfigurationWriters.QuadViews(custom.Profile).Contains("_offset", StringComparison.Ordinal), "Pimax Play's values: no offset, Pimax Play's own is shown and not converted");
     var preset = PimaxFovea.Resolve(follows, Make("pimax-offset/preset.json", PimaxJson(0, .33, .33, .33, .33).TrimEnd('}') + ",\"runtime_quadviews_rendering_level\":-1}"));
     Require(PimaxFovea.Resolve(follows, Make("pimax-offset/balanced.json", PimaxJson(0, .33, .33, .33, .33).TrimEnd('}') + ",\"runtime_quadviews_rendering_level\":1}")).Profile.QuadVerticalOffset == 0, "a Pimax preset: its measured focus has no vertical offset");
     Require(preset.Pimax is { Preset: true } && preset.Profile.QuadVerticalOffset == -.1 && PimaxFovea.Resolve(follows, Path.Combine(root, "pimax-offset/none.json")).Profile.QuadVerticalOffset == -.1, "the profile's own values: its offset too");
     var writtenCustom = AppliedFovea.From(custom.Profile, "s");
-    Require(writtenCustom.QuadVerticalOffset == -.1 && AppliedFovea.From(preset.Profile, "s").QuadVerticalOffset == -.1 && PimaxFovea.SameFovea(custom.Profile, writtenCustom) && !PimaxFovea.SameFovea(custom.Profile with { QuadVerticalOffset = 0 }, writtenCustom), "pimax-fovea.json records the offset written");
+    Require(writtenCustom.QuadVerticalOffset == 0 && AppliedFovea.From(preset.Profile, "s").QuadVerticalOffset == -.1 && PimaxFovea.SameFovea(custom.Profile, writtenCustom) && !PimaxFovea.SameFovea(custom.Profile with { QuadVerticalOffset = -.1 }, writtenCustom), "pimax-fovea.json records the offset written");
     Require(JsonData.Deserialize<AppliedFovea>("{\"stamp\":null,\"foveaWidth\":0.43,\"foveaHeight\":0.66,\"quadFocusScale\":1.125,\"peripheralScale\":0.198,\"quadEdgeBlend\":0.2}")!.QuadVerticalOffset == 0
         && JsonData.Deserialize<AppliedFovea>(JsonData.Serialize(AppliedFovea.From(preset.Profile, "s"))) == AppliedFovea.From(preset.Profile, "s"), "a pimax-fovea.json from before the setting wrote none");
     // profile.json and a preset file keep it.
@@ -9120,8 +9056,8 @@ Test("Launch updates only Pimax Play's focus values in place, and Back to stock 
         var (updated, start) = service.SyncAndPrepareLaunch(draft, inventory);
         Require(updated.Kind == LaunchSyncKind.FoveaUpdated && updated.Message == "Pimax Play changed: focus updated to Quick 33% × 33% · 113% · 20%." && start.FileName == exe, updated.Message);
         Require(updated.Journal.Id == applied.Journal.Id && service.Originals.Status().Count == countBefore, "Same applied profile, no new backup");
-        Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.67") && File.ReadAllText(settings).Contains("vertical_focus_section=0.67"), "settings.cfg holds Quick 33%");
-        Require(PimaxFovea.ReadApplied(Entry("profile.json")) is { } written && Math.Abs(written.FoveaWidth - .67) < 1e-9 && written.Stamp == PimaxFovea.Read(pimax)!.Stamp, "pimax-fovea.json updated");
+        Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.33") && File.ReadAllText(settings).Contains("vertical_focus_section=0.33"), "settings.cfg holds Quick 33%");
+        Require(PimaxFovea.ReadApplied(Entry("profile.json")) is { } written && Math.Abs(written.FoveaWidth - .33) < 1e-9 && written.Stamp == PimaxFovea.Read(pimax)!.Stamp, "pimax-fovea.json updated");
         Require(File.ReadAllText(Entry("launch.json")) == launchJson && JsonData.Deserialize<VrProfile>(File.ReadAllText(Entry("profile.json"))) == draft, "Nothing else changed");
         var journal = service.Originals.ReadCurrent()!;
         Require(journal.Entries.Where(e => e.Path == settings || e.Path == fovea).All(e => e.InstalledSha256 == Hashing.FileSha256(e.Path)), "The applied profile records the new installed hashes");
@@ -9133,29 +9069,6 @@ Test("Launch updates only Pimax Play's focus values in place, and Back to stock 
         Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.43"), "the earlier size is installed");
         Require(service.SyncApplied(draft, inventory) is { Kind: LaunchSyncKind.FoveaUpdated, Message: "Pimax Play's Fine mode is now read at its real size: focus updated to 57% × 34% of the view." }
             && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57") && File.ReadAllText(settings).Contains("vertical_focus_section=0.34") && service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, "Fine corrected in place, once");
-        // Quick, applied by a version up to 0.8.1: the start shows that profile with the size it flies, as its own values, and
-        // the launch writes the same settings.cfg (GitHub #85). Choosing From Pimax Play afterwards gives the real size.
-        File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33)); Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.FoveaUpdated, "Quick again");
-        var flew = PimaxFovea.KeepShown(draft)!; var real = PimaxFovea.Resolve(draft).Profile;
-        service.Originals.UpdateInstalled([(settings, Encoding.UTF8.GetBytes(File.ReadAllText(settings).Replace(ConfigurationWriters.QuadViews(real), ConfigurationWriters.QuadViews(flew)))),
-            (fovea, Encoding.UTF8.GetBytes(JsonData.Serialize(AppliedFovea.From(flew, "0.33|0.33|1.125|0.198062|1"))))]);
-        var flownBytes = File.ReadAllText(settings); Require(flownBytes.Contains("horizontal_focus_section=0.33"), "the earlier Quick size is installed");
-        var keep = ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null);
-        Require(keep.Ran.Contains(ProfileMigrations.PimaxQuickKept) && keep.MigratedApplied == flew && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null) is { Ran.Count: 0 } later && later.MigratedApplied == flew, "kept, and still so until it is applied");
-        applied = service.SyncApplied(keep.MigratedApplied, inventory); settings = Entry("settings.cfg");
-        Require(File.ReadAllText(settings) == flownBytes && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null).MigratedApplied is null, "the flight is byte for byte the same; applied once");
-        applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
-        Require(File.ReadAllText(settings).Contains("horizontal_focus_section=0.67") && ProfileMigrations.AtStart(service.StateRoot, Entry("profile.json"), null).MigratedApplied is null, "From Pimax Play again: the real size, not turned back");
-        // On the monitor no record of Pimax Play's values is written: the size of before is kept at the start the update
-        // runs, once; From Pimax Play chosen after it stays, for the next VR flight.
-        var monitor = draft with { Desktop = true, QuadFocusAdapter = false }; var monitorState = Path.Combine(root, "quick-monitor"); if (Directory.Exists(monitorState)) Directory.Delete(monitorState, true);
-        applied = service.SyncApplied(monitor, inventory);
-        Require(!applied.Journal.Entries.Any(e => e.Path.EndsWith(AppliedFovea.FileName, StringComparison.OrdinalIgnoreCase)), "the monitor: no record");
-        Require(ProfileMigrations.AtStart(monitorState, Entry("profile.json"), null).MigratedApplied is { Desktop: true, FoveaSource: FoveaSource.Profile, FoveaWidth: .33 }, "the monitor: kept with the update");
-        Require(ProfileMigrations.AtStart(monitorState, Entry("profile.json"), null).MigratedApplied is null && PimaxFovea.KeepShown(monitor, written: null) is null, "the monitor: From Pimax Play is not turned back at a later start");
-        Require(service.SyncApplied(monitor, inventory).Kind == LaunchSyncKind.Unchanged, "the monitor: nothing to update");
-        Directory.Delete(monitorState, true);
-        applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
         // An edited settings.cfg is not updated in place: the profile is written again in full, over the edit.
         File.WriteAllText(pimax, PimaxJson(1, .66, .20, .66, .66)); AtomicFile.WriteText(settings, File.ReadAllText(settings) + "# user\n");
         Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && !File.ReadAllText(settings).EndsWith("# user\n") && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57"), "Written again");
