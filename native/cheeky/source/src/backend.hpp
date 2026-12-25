@@ -62,6 +62,8 @@ void skip_d3d12_history(DlssViewId view_id) noexcept;
     const CropGeometry& crop,
     const Settings& settings
 ) noexcept;
+// DCS VR Control: drops the composite's cached views (a new mission's features).
+void dcs_flush_composite_views() noexcept;
 
 [[nodiscard]] D3D11Evaluation* prepare_d3d11(
     ID3D11DeviceContext* context,

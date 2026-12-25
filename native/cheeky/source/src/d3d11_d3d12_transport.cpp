@@ -1,3 +1,4 @@
+#include "dcs_vram_probe.hpp"
 #include "depth_formats.hpp"
 #include "d3d11_write_bindings.hpp"
 #include "dlss_nr_input.hpp"
@@ -152,12 +153,21 @@ const void* private_feature_common_info() {
 struct SharedTexture {
     ID3D12Resource* resource12{};
     ID3D11Texture2D* texture11{};
+    ID3D11UnorderedAccessView* uav11{}; // Cached R32_FLOAT UAV for depth conversion.
     std::uint32_t width{}, height{};
     DXGI_FORMAT format{DXGI_FORMAT_UNKNOWN};
     D3D12_RESOURCE_FLAGS flags{};
 };
 
-struct TransportSlot {
+// DCS VR Control: one shared texture set per view. D3D11 and the private D3D12
+// queue are serialized by the shared fence on every frame: D3D11 writes the
+// inputs, signals, D3D12 waits; D3D12 signals and D3D11 waits before any later
+// D3D11 command (composite, NR copies, the next frame's input copies). A second
+// or third texture copy therefore never overlapped. Only CPU-reset objects
+// (command allocators, timing queries) need one copy per in-flight ring slot.
+// Error paths that could not queue the D3D11 wait mark the view unordered and
+// the next frame waits on the CPU (TransportView::unordered).
+struct TransportTextures {
     SharedTexture color;
     SharedTexture depth;
     SharedTexture motion_vectors;
@@ -170,20 +180,8 @@ struct TransportSlot {
     SharedTexture nr_color;
     SharedTexture nr_depth;
     SharedTexture nr_motion_vectors;
-    ID3D12CommandAllocator* allocator{};
-    ID3D12CommandAllocator* nr_allocator{};
-    ID3D11Query* timing_disjoint{};
-    ID3D11Query* timing_begin{};
-    ID3D11Query* timing_end{};
-    bool timing_pending{};
-    ID3D12QueryHeap* dlss_timing_heap{};
-    ID3D12Resource* dlss_timing_readback{};
-    bool dlss_timing_initialized{};
-    bool dlss_timing_pending{};
-    std::uint32_t dlss_timing_query_count{};
-    bool dlss_peripheral_timing_recorded{};
-    bool dlss_nr_timing_foveated{};
-    std::uint64_t done_value{};
+    bool native_sr{}; // NR-only on the game's own DX11 DLSS: no SR textures.
+    bool nr_in_place{}; // NR before upscaling runs on the SR input textures.
     std::uint32_t input_width{};
     std::uint32_t input_height{};
     std::uint32_t sr_motion_width{}, sr_motion_height{};
@@ -207,10 +205,30 @@ struct TransportSlot {
     DXGI_FORMAT output_format{DXGI_FORMAT_UNKNOWN};
 };
 
+struct TransportSlot {
+    bool nr_before{}; // Processing order of this slot's pending timing queries.
+    ID3D12CommandAllocator* allocator{};
+    ID3D12CommandAllocator* nr_allocator{};
+    ID3D11Query* timing_disjoint{};
+    ID3D11Query* timing_begin{};
+    ID3D11Query* timing_end{};
+    bool timing_pending{};
+    ID3D12QueryHeap* dlss_timing_heap{};
+    ID3D12Resource* dlss_timing_readback{};
+    bool dlss_timing_initialized{};
+    bool dlss_timing_pending{};
+    std::uint32_t dlss_timing_query_count{};
+    bool dlss_peripheral_timing_recorded{};
+    bool dlss_nr_timing_foveated{};
+    std::uint64_t done_value{};
+};
+
 struct TransportView {
     DlssViewId view_id{};
     std::array<TransportSlot, transport_slot_count> slots{};
     std::uint32_t next_slot{};
+    TransportTextures textures{};
+    bool unordered{};
 };
 
 struct TransportDevice {
@@ -231,6 +249,9 @@ struct TransportDevice {
     ID3D12Fence* fence12{};
     HANDLE slot_ready_event{};
     std::uint64_t slot_waits{};
+    struct DepthSourceView { ID3D11Resource* source{}; DXGI_FORMAT format{}; ID3D11ShaderResourceView* srv{}; };
+    std::array<DepthSourceView, 4> depth_source_views{};
+    std::uint32_t next_depth_source_view{};
     ID3D11ComputeShader* depth_shader{};
     ID3D11Buffer* depth_constants{};
     NgxParameters* ngx_parameters{};
@@ -257,6 +278,7 @@ void Main(uint3 id : SV_DispatchThreadID) {
 )";
 
 void release_shared_texture(SharedTexture& texture) noexcept {
+    release(texture.uav11);
     release(texture.texture11);
     release(texture.resource12);
     texture = {};
@@ -268,20 +290,24 @@ void release_slot(TransportSlot& slot) noexcept {
     release(slot.timing_end);
     release(slot.timing_begin);
     release(slot.timing_disjoint);
-    release_shared_texture(slot.output);
-    release_shared_texture(slot.motion_vectors);
-    release_shared_texture(slot.depth);
-    release_shared_texture(slot.color);
-    release_shared_texture(slot.peripheral_output);
-    release_shared_texture(slot.peripheral_motion_vectors);
-    release_shared_texture(slot.peripheral_depth);
-    release_shared_texture(slot.peripheral_color);
-    release_shared_texture(slot.nr_motion_vectors);
-    release_shared_texture(slot.nr_depth);
-    release_shared_texture(slot.nr_color);
     release(slot.nr_allocator);
     release(slot.allocator);
     slot = {};
+}
+
+void release_textures(TransportTextures& textures) noexcept {
+    release_shared_texture(textures.output);
+    release_shared_texture(textures.motion_vectors);
+    release_shared_texture(textures.depth);
+    release_shared_texture(textures.color);
+    release_shared_texture(textures.peripheral_output);
+    release_shared_texture(textures.peripheral_motion_vectors);
+    release_shared_texture(textures.peripheral_depth);
+    release_shared_texture(textures.peripheral_color);
+    release_shared_texture(textures.nr_motion_vectors);
+    release_shared_texture(textures.nr_depth);
+    release_shared_texture(textures.nr_color);
+    textures = {};
 }
 
 // Slots' allocators and textures, and the view's private DX12 features, may
@@ -371,12 +397,14 @@ void release_device(TransportDevice& device) noexcept {
     }
     for (auto& view : device.views) {
         for (auto& slot : view.slots) release_slot(slot);
+        release_textures(view.textures);
     }
     device.views.clear();
     if (device.ngx_initialized && device.shutdown != nullptr &&
         device.device12 != nullptr) {
         static_cast<void>(device.shutdown(device.device12));
     }
+    for (auto& cached : device.depth_source_views) { release(cached.srv); cached = {}; }
     release(device.depth_constants);
     release(device.depth_shader);
     if (device.slot_ready_event) CloseHandle(device.slot_ready_event);
@@ -573,8 +601,35 @@ void release_device(TransportDevice& device) noexcept {
 ) noexcept {
     if (texture.resource12 && texture.texture11 && texture.width == width &&
         texture.height == height && texture.format == format && texture.flags == flags) return true;
+    // DCS VR Control: another view's texture in the same role (the same member
+    // of TransportTextures), size, format and flags, shared with one more
+    // reference instead of a new allocation.
+    const TransportTextures* own{};
+    for (const auto& view : device.views) {
+        const auto* begin = reinterpret_cast<const char*>(&view.textures);
+        const auto* at = reinterpret_cast<const char*>(&texture);
+        if (at >= begin && at < begin + sizeof(TransportTextures)) { own = &view.textures; break; }
+    }
+    if (own) {
+        const auto offset = reinterpret_cast<const char*>(&texture) - reinterpret_cast<const char*>(own);
+        for (const auto& view : device.views) {
+            if (&view.textures == own) continue;
+            const auto& other = *reinterpret_cast<const SharedTexture*>(
+                reinterpret_cast<const char*>(&view.textures) + offset);
+            if (!other.resource12 || !other.texture11 || other.width != width || other.height != height ||
+                other.format != format || other.flags != flags) continue;
+            release_shared_texture(texture);
+            texture = other;
+            texture.resource12->AddRef();
+            texture.texture11->AddRef();
+            if (texture.uav11) texture.uav11->AddRef();
+            trace_event("Transport texture %s %ux%u shared with view=%llu", label, width, height,
+                static_cast<unsigned long long>(view.view_id));
+            return true;
+        }
+    }
 
-    // Only called after the slot's completion fence has passed. Release the
+    // Only called after the view's last private submission completed. Release the
     // resized texture before allocating to avoid doubling its VRAM footprint.
     release_shared_texture(texture);
     TransportDevice::SharingPreference* preference{};
@@ -825,7 +880,13 @@ void trace_format_support(
         device11->AddRef();
     }
     TransportDevice created{};
-    if (!create_transport_device(device11, ngx, created)) {
+    const double dcs_vram_before = dcs_process_vram_mb();
+    const bool dcs_device_created = create_transport_device(device11, ngx, created);
+    const double dcs_vram_after = dcs_process_vram_mb();
+    if (dcs_device_created) // Failed attempts retry every 5 s; only the one that succeeds is measured.
+        trace_event("VRAM_STAGE private D3D12 device + NGX init vram_before_mb=%.1f vram_after_mb=%.1f delta_mb=%+.1f",
+            dcs_vram_before, dcs_vram_after, dcs_vram_after - dcs_vram_before);
+    if (!dcs_device_created) {
         // Device/NGX initialization can take tens of milliseconds. Retrying
         // every frame makes even the native DX11 fallback unusably slow.
         entry->initialization_retry_after = GetTickCount64() + 5000ULL;
@@ -851,7 +912,7 @@ void trace_format_support(
 }
 
 [[nodiscard]] bool slot_matches(
-    const TransportSlot& slot,
+    const TransportTextures& slot,
     const CropGeometry& crop,
     const std::uint32_t sr_motion_width,
     const std::uint32_t sr_motion_height,
@@ -910,6 +971,7 @@ void trace_format_support(
 [[nodiscard]] bool initialize_slot(
     TransportDevice& device,
     TransportSlot& slot,
+    TransportTextures& textures,
     const CropGeometry& crop,
     const std::uint32_t sr_motion_width,
     const std::uint32_t sr_motion_height,
@@ -930,7 +992,9 @@ void trace_format_support(
     const DXGI_FORMAT color_format,
     const DXGI_FORMAT motion_format,
     const DXGI_FORMAT output_format,
-    const bool nr_before
+    const bool nr_before,
+    const bool textures_ready,
+    const bool nr_in_place
 ) noexcept {
     // Slot is idle; preserve textures with matching descriptors and all
     // size-independent allocator/query objects instead of tearing it all down.
@@ -1010,87 +1074,115 @@ void trace_format_support(
             );
         }
     }
+    // Matching textures may still be in use by queued work: never touch them.
+    if (textures_ready) return true;
     // Disabled groups must not retain stale textures behind newly written
     // geometry metadata; re-enabling must allocate for the current dimensions.
     if (!nr_enabled) {
-        release_shared_texture(slot.nr_color);
-        release_shared_texture(slot.nr_depth);
-        release_shared_texture(slot.nr_motion_vectors);
+        release_shared_texture(textures.nr_color);
+        release_shared_texture(textures.nr_depth);
+        release_shared_texture(textures.nr_motion_vectors);
     }
     if (!peripheral_enabled) {
-        release_shared_texture(slot.peripheral_color);
-        release_shared_texture(slot.peripheral_depth);
-        release_shared_texture(slot.peripheral_motion_vectors);
-        release_shared_texture(slot.peripheral_output);
+        release_shared_texture(textures.peripheral_color);
+        release_shared_texture(textures.peripheral_depth);
+        release_shared_texture(textures.peripheral_motion_vectors);
+        release_shared_texture(textures.peripheral_output);
     }
     if (!create_shared_texture(device, "color",
             crop.input_width, crop.input_height, color_format,
-            D3D12_RESOURCE_FLAG_NONE, slot.color) ||
+            D3D12_RESOURCE_FLAG_NONE, textures.color) ||
         !create_shared_texture(device, "depth",
             crop.input_width, crop.input_height, DXGI_FORMAT_R32_FLOAT,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, slot.depth) ||
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.depth) ||
         !create_shared_texture(device, "motion vectors",
             sr_motion_width, sr_motion_height, motion_format,
-            D3D12_RESOURCE_FLAG_NONE, slot.motion_vectors) ||
+            D3D12_RESOURCE_FLAG_NONE, textures.motion_vectors) ||
         !create_shared_texture(device, "output",
             crop.output_width, crop.output_height, output_format,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, slot.output) ||
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.output) ||
         (peripheral_enabled && (
             !create_shared_texture(device, "peripheral DLAA color",
                 peripheral_render_width, peripheral_render_height, color_format,
-                D3D12_RESOURCE_FLAG_NONE, slot.peripheral_color) ||
+                D3D12_RESOURCE_FLAG_NONE, textures.peripheral_color) ||
             !create_shared_texture(device, "peripheral DLAA depth",
                 peripheral_render_width, peripheral_render_height,
                 DXGI_FORMAT_R32_FLOAT,
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                slot.peripheral_depth) ||
+                textures.peripheral_depth) ||
             !create_shared_texture(device, "peripheral DLAA motion vectors",
                 peripheral_motion_width, peripheral_motion_height, motion_format,
-                D3D12_RESOURCE_FLAG_NONE, slot.peripheral_motion_vectors) ||
+                D3D12_RESOURCE_FLAG_NONE, textures.peripheral_motion_vectors) ||
             !create_shared_texture(device, "peripheral DLAA output",
                 peripheral_output_width, peripheral_output_height, output_format,
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                slot.peripheral_output)
+                textures.peripheral_output)
         )) ||
         (nr_enabled && (
             !create_shared_texture(device, "NR composited color",
                 output_width, output_height, nr_before ? color_format : output_format,
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, slot.nr_color) ||
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.nr_color) ||
             !create_shared_texture(device, "NR depth",
                 render_width, render_height, DXGI_FORMAT_R32_FLOAT,
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, slot.nr_depth) ||
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.nr_depth) ||
             !create_shared_texture(device, "NR motion vectors",
                 motion_width, motion_height, motion_format,
-                D3D12_RESOURCE_FLAG_NONE, slot.nr_motion_vectors)
+                D3D12_RESOURCE_FLAG_NONE, textures.nr_motion_vectors)
         ))) {
-        release_slot(slot);
+        release_textures(textures);
         return false;
     }
-    slot.input_width = crop.input_width;
-    slot.input_height = crop.input_height;
-    slot.output_width = crop.output_width;
-    slot.output_height = crop.output_height;
-    slot.sr_motion_width = sr_motion_width; slot.sr_motion_height = sr_motion_height;
-    slot.peripheral_render_width = peripheral_render_width;
-    slot.peripheral_render_height = peripheral_render_height;
-    slot.peripheral_output_width = peripheral_output_width;
-    slot.peripheral_output_height = peripheral_output_height;
-    slot.peripheral_motion_width = peripheral_motion_width;
-    slot.peripheral_motion_height = peripheral_motion_height;
-    slot.peripheral_enabled = peripheral_enabled;
-    slot.nr_before = nr_before;
-    slot.nr_input_width = render_width;
-    slot.nr_input_height = render_height;
-    slot.nr_output_width = output_width;
-    slot.nr_output_height = output_height;
-    slot.nr_motion_width = motion_width;
-    slot.nr_motion_height = motion_height;
-    slot.color_format = color_format;
-    slot.motion_format = motion_format;
-    slot.output_format = output_format;
+    textures.input_width = crop.input_width;
+    textures.input_height = crop.input_height;
+    textures.output_width = crop.output_width;
+    textures.output_height = crop.output_height;
+    textures.sr_motion_width = sr_motion_width; textures.sr_motion_height = sr_motion_height;
+    textures.peripheral_render_width = peripheral_render_width;
+    textures.peripheral_render_height = peripheral_render_height;
+    textures.peripheral_output_width = peripheral_output_width;
+    textures.peripheral_output_height = peripheral_output_height;
+    textures.peripheral_motion_width = peripheral_motion_width;
+    textures.peripheral_motion_height = peripheral_motion_height;
+    textures.peripheral_enabled = peripheral_enabled;
+    textures.nr_before = nr_before;
+    textures.nr_input_width = render_width;
+    textures.nr_input_height = render_height;
+    textures.nr_output_width = output_width;
+    textures.nr_output_height = output_height;
+    textures.nr_motion_width = motion_width;
+    textures.nr_motion_height = motion_height;
+    textures.color_format = color_format;
+    textures.motion_format = motion_format;
+    textures.output_format = output_format;
     return true;
 }
 
+
+[[nodiscard]] HRESULT cached_depth_srv(TransportDevice& device, ID3D11Resource* const depth,
+    const D3D11_SHADER_RESOURCE_VIEW_DESC& desc, ID3D11ShaderResourceView*& srv) noexcept {
+    for (auto& cached : device.depth_source_views) {
+        if (cached.srv && cached.source == depth && cached.format == desc.Format) {
+            srv = cached.srv; srv->AddRef(); return S_OK;
+        }
+    }
+    const auto result = device.device11->CreateShaderResourceView(depth, &desc, &srv);
+    if (FAILED(result)) return result;
+    auto& slot = device.depth_source_views[device.next_depth_source_view++ % device.depth_source_views.size()];
+    release(slot.srv);
+    slot = {depth, desc.Format, srv};
+    srv->AddRef();
+    return result;
+}
+
+[[nodiscard]] HRESULT cached_shared_uav(TransportDevice& device, SharedTexture& texture,
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC& desc, ID3D11UnorderedAccessView*& uav) noexcept {
+    if (!texture.uav11) {
+        const auto result = device.device11->CreateUnorderedAccessView(texture.texture11, &desc, &texture.uav11);
+        if (FAILED(result)) return result;
+    }
+    uav = texture.uav11; uav->AddRef();
+    return S_OK;
+}
 
 [[nodiscard]] bool convert_depth_crop(
     TransportDevice& device,
@@ -1125,9 +1217,9 @@ void trace_format_support(
     uav_desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
     ID3D11ShaderResourceView* srv{};
     ID3D11UnorderedAccessView* uav{};
-    const auto srv_result=device.device11->CreateShaderResourceView(depth, &srv_desc, &srv);
+    const auto srv_result=cached_depth_srv(device, depth, srv_desc, srv);
     if(FAILED(srv_result))return fail("create depth SRV",srv_result);
-    const auto uav_result=device.device11->CreateUnorderedAccessView(destination.texture11, &uav_desc, &uav);
+    const auto uav_result=cached_shared_uav(device, destination, uav_desc, uav);
     if (FAILED(uav_result)) {
         release(uav);
         release(srv);
@@ -1208,9 +1300,10 @@ void resolve_timing(
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
     std::uint64_t begin{};
     std::uint64_t end{};
-    if (context->GetData(slot.timing_disjoint, &disjoint, sizeof(disjoint), 0U) != S_OK ||
-        context->GetData(slot.timing_begin, &begin, sizeof(begin), 0U) != S_OK ||
-        context->GetData(slot.timing_end, &end, sizeof(end), 0U) != S_OK) {
+    constexpr UINT no_flush = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+    if (context->GetData(slot.timing_disjoint, &disjoint, sizeof(disjoint), no_flush) != S_OK ||
+        context->GetData(slot.timing_begin, &begin, sizeof(begin), no_flush) != S_OK ||
+        context->GetData(slot.timing_end, &end, sizeof(end), no_flush) != S_OK) {
         return;
     }
     slot.timing_pending = false;
@@ -1324,12 +1417,12 @@ struct TimingScope {
     return false;
 }
 
-[[nodiscard]] bool wait_for_slot(TransportDevice& device,
-    ID3D11DeviceContext* context, const TransportSlot& slot) noexcept {
-    if (!slot.done_value) return true;
+[[nodiscard]] bool wait_for_value(TransportDevice& device,
+    ID3D11DeviceContext* context, const std::uint64_t done_value) noexcept {
+    if (!done_value) return true;
     auto completed = device.fence12->GetCompletedValue();
     if (completed == UINT64_MAX) return false; // Device removed.
-    if (completed >= slot.done_value) return true;
+    if (completed >= done_value) return true;
 
     // The ring limits overlapping work, not which frames receive NR/SR.
     // Flush the DX11 signals that the private DX12 queue is waiting on before
@@ -1338,14 +1431,14 @@ struct TimingScope {
     if (!device.slot_ready_event)
         device.slot_ready_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!device.slot_ready_event || FAILED(device.fence12->SetEventOnCompletion(
-            slot.done_value, device.slot_ready_event))) return false;
+            done_value, device.slot_ready_event))) return false;
     const auto start = GetTickCount64();
     constexpr DWORD timeout_ms = 1000U;
     bool ready{};
     for (;;) {
         completed = device.fence12->GetCompletedValue();
         if (completed == UINT64_MAX) break;
-        if (completed >= slot.done_value) { ready = true; break; }
+        if (completed >= done_value) { ready = true; break; }
         const auto elapsed = GetTickCount64() - start;
         if (elapsed >= timeout_ms) break;
         // Check the fence after every wake: a previously timed-out registration
@@ -1356,8 +1449,22 @@ struct TimingScope {
     const auto count = ++device.slot_waits;
     if (!ready || count <= 8U || (count & (count - 1U)) == 0U)
         trace_event("DX11 transport slot wait ready=%s elapsedMs=%llu target=%llu completed=%llu waits=%llu",
-            ready ? "yes" : "no", GetTickCount64() - start, slot.done_value, completed, count);
+            ready ? "yes" : "no", GetTickCount64() - start, done_value, completed, count);
     return ready;
+}
+
+[[nodiscard]] bool wait_for_slot(TransportDevice& device,
+    ID3D11DeviceContext* context, const TransportSlot& slot) noexcept {
+    return wait_for_value(device, context, slot.done_value);
+}
+
+// After a frame whose D3D11 wait was not queued (or whose Signal failed), fence
+// the queue again and wait on the CPU before D3D11 touches the shared textures.
+[[nodiscard]] bool wait_for_transport_idle(TransportDevice& device,
+    ID3D11DeviceContext* context) noexcept {
+    const auto target = device.next_fence_value++;
+    if (FAILED(device.queue12->Signal(device.fence12, target))) return false;
+    return wait_for_value(device, context, target);
 }
 
 [[nodiscard]] bool recover_init_contract(
@@ -1806,14 +1913,25 @@ bool evaluate_d3d11_via_d3d12(
 
     auto* const view = find_or_create_view(*device, contract.view_id);
     auto& slot = view->slots[view->next_slot++ % transport_slot_count];
+    auto& textures = view->textures;
+    // Shared textures (create_shared_texture): any unordered view orders them all.
+    const bool device_unordered = std::any_of(device->views.begin(), device->views.end(),
+        [](const TransportView& other) { return other.unordered; });
+    if (device_unordered) {
+        if (!wait_for_transport_idle(*device, context)) {
+            release(context4);
+            return reject_transport(D3D11TransportStatus::transport_slot_busy);
+        }
+        for (auto& other : device->views) other.unordered = false;
+    }
     if (!wait_for_slot(*device, context, slot)) {
         release(context4);
         return reject_transport(D3D11TransportStatus::transport_slot_busy);
     }
     resolve_timing(context, slot);
     resolve_dlss_timing(*device, slot);
-    if (!slot_matches(
-            slot, reconstruction, mv_width, mv_height, nr_depth_capacity_x, nr_depth_capacity_y,
+    const bool textures_match = textures.native_sr == native_sr && slot_matches(
+            textures, reconstruction, mv_width, mv_height, nr_depth_capacity_x, nr_depth_capacity_y,
             nr_geometry.width, nr_geometry.height,
             nr_mv_capacity_x, nr_mv_capacity_y, settings.nr_enabled,
             render_width, render_height,
@@ -1821,8 +1939,16 @@ bool evaluate_d3d11_via_d3d12(
             nr_motion_width, nr_motion_height,
             settings.peripheral_dlaa_enabled,
             color_desc.Format, motion_desc.Format, output_desc.Format, nr_before
-        ) && !initialize_slot(
-            *device, slot, reconstruction, mv_width, mv_height, nr_depth_capacity_x, nr_depth_capacity_y,
+        );
+    // Resizing frees textures the previous frame (any slot) may still use.
+    if (!textures_match && !wait_for_value(*device, context, pending_work(*view))) {
+        release(context4);
+        return reject_transport(D3D11TransportStatus::transport_slot_busy);
+    }
+    if (!textures_match) textures.native_sr = native_sr;
+    if ((!textures_match || !slot.allocator || !slot.timing_end || (settings.nr_enabled && !slot.nr_allocator)) &&
+        !initialize_slot(
+            *device, slot, textures, reconstruction, mv_width, mv_height, nr_depth_capacity_x, nr_depth_capacity_y,
             nr_geometry.width, nr_geometry.height,
             nr_mv_capacity_x, nr_mv_capacity_y,
             settings.nr_enabled,
@@ -1830,13 +1956,14 @@ bool evaluate_d3d11_via_d3d12(
             peripheral_dimensions.width, peripheral_dimensions.height,
             nr_motion_width, nr_motion_height,
             settings.peripheral_dlaa_enabled,
-            color_desc.Format, motion_desc.Format, output_desc.Format, nr_before
+            color_desc.Format, motion_desc.Format, output_desc.Format, nr_before, textures_match, nr_in_place
         )) {
         release(context4);
         return reject_transport(
             D3D11TransportStatus::resource_initialization_failed
         );
     }
+    slot.nr_before = nr_before;
     TimingScope timing{context, slot};
 
     D3D11_BOX color_box{
@@ -1844,11 +1971,11 @@ bool evaluate_d3d11_via_d3d12(
         color_x + crop.input_base_x + crop.input_width,
         color_y + crop.input_base_y + crop.input_height, 1U
     };
-    context->CopySubresourceRegion(slot.color.texture11, 0U, 0U, 0U, 0U,
+    context->CopySubresourceRegion(textures.color.texture11, 0U, 0U, 0U, 0U,
         color, 0U, &color_box);
     if (!convert_depth_crop(*device, context, depth, depth_desc.Format,
             depth_x + crop.input_base_x, depth_y + crop.input_base_y,
-            crop.input_width, crop.input_height, slot.depth)) {
+            crop.input_width, crop.input_height, textures.depth)) {
         release(context4);
         return reject_transport(D3D11TransportStatus::depth_conversion_failed);
     }
@@ -1856,7 +1983,7 @@ bool evaluate_d3d11_via_d3d12(
         mv_x + mv_crop_x, mv_y + mv_crop_y, 0U,
         mv_x + mv_crop_x + mv_width, mv_y + mv_crop_y + mv_height, 1U
     };
-    context->CopySubresourceRegion(slot.motion_vectors.texture11, 0U,
+    context->CopySubresourceRegion(textures.motion_vectors.texture11, 0U,
         0U, 0U, 0U, motion, 0U, &mv_box);
 
     if (settings.peripheral_dlaa_enabled) {
@@ -1867,14 +1994,14 @@ bool evaluate_d3d11_via_d3d12(
             1U
         };
         context->CopySubresourceRegion(
-            slot.peripheral_color.texture11, 0U,
+            textures.peripheral_color.texture11, 0U,
             0U, 0U, 0U, color, 0U, &peripheral_color_box
         );
         if (!convert_depth_crop(
                 *device, context, depth, depth_desc.Format,
                 depth_x, depth_y,
                 render_width, render_height,
-                slot.peripheral_depth
+                textures.peripheral_depth
             )) {
             release(context4);
             return reject_transport(
@@ -1888,7 +2015,7 @@ bool evaluate_d3d11_via_d3d12(
             1U
         };
         context->CopySubresourceRegion(
-            slot.peripheral_motion_vectors.texture11, 0U,
+            textures.peripheral_motion_vectors.texture11, 0U,
             0U, 0U, 0U, motion, 0U, &peripheral_mv_box
         );
     }
@@ -1900,7 +2027,7 @@ bool evaluate_d3d11_via_d3d12(
                 depth_y + nr_depth_y.base,
                 nr_depth_x.extent,
                 nr_depth_y.extent,
-                slot.nr_depth
+                textures.nr_depth
             )) {
             release(context4);
             return reject_transport(
@@ -1916,7 +2043,7 @@ bool evaluate_d3d11_via_d3d12(
             1U
         };
         context->CopySubresourceRegion(
-            slot.nr_motion_vectors.texture11, 0U,
+            textures.nr_motion_vectors.texture11, 0U,
             0U, 0U, 0U, motion, 0U, &nr_mv_box
         );
     }
@@ -1924,7 +2051,7 @@ bool evaluate_d3d11_via_d3d12(
     if (nr_before) {
         const D3D11_BOX nr_box{color_x, color_y, 0U,
             color_x + render_width, color_y + render_height, 1U};
-        context->CopySubresourceRegion(slot.nr_color.texture11, 0U, 0U, 0U, 0U, color, 0U, &nr_box);
+        context->CopySubresourceRegion(textures.nr_color.texture11, 0U, 0U, 0U, 0U, color, 0U, &nr_box);
     }
 
     const auto ready_value = device->next_fence_value++;
@@ -1936,13 +2063,13 @@ bool evaluate_d3d11_via_d3d12(
         return reject_transport(D3D11TransportStatus::synchronization_failed);
     }
 
-    transition(device->command_list12, slot.color.resource12,
+    transition(device->command_list12, textures.color.resource12,
         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(device->command_list12, slot.depth.resource12,
+    transition(device->command_list12, textures.depth.resource12,
         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(device->command_list12, slot.motion_vectors.resource12,
+    transition(device->command_list12, textures.motion_vectors.resource12,
         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(device->command_list12, slot.output.resource12,
+    transition(device->command_list12, textures.output.resource12,
         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
     const bool measure_dlss = slot.dlss_timing_heap != nullptr &&
@@ -1963,15 +2090,15 @@ bool evaluate_d3d11_via_d3d12(
     } else if (nr_before) {
         if (measure_dlss) device->command_list12->EndQuery(slot.dlss_timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, 4U);
         slot.dlss_nr_timing_foveated = settings.nr_foveated;
-        transition(device->command_list12, slot.nr_color.resource12,
+        transition(device->command_list12, textures.nr_color.resource12,
             D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        transition(device->command_list12, slot.nr_depth.resource12,
+        transition(device->command_list12, textures.nr_depth.resource12,
             D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        transition(device->command_list12, slot.nr_motion_vectors.resource12,
+        transition(device->command_list12, textures.nr_motion_vectors.resource12,
             D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         DlssNrFrame nr_frame{contract.view_id, DlssNrRoute::d3d11_transport,
-            device->command_list12, slot.nr_color.resource12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            slot.nr_depth.resource12, slot.nr_motion_vectors.resource12,
+            device->command_list12, textures.nr_color.resource12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            textures.nr_depth.resource12, textures.nr_motion_vectors.resource12,
             render_width, render_height, out_width, out_height,
             0U, 0U, render_width, render_height, 0U, 0U, nr_motion_width, nr_motion_height,
             dlss_nr_ngx_motion_uv_scale(contract.motion_vector_scale_x, render_width),
@@ -1991,26 +2118,26 @@ bool evaluate_d3d11_via_d3d12(
         processing_settings.nr_alignment_border_enabled = false;
         nr_attempt.attempted = true;
         nr_before_succeeded = evaluate_dlss_nr(nr_frame, processing_settings);
-        transition(device->command_list12, slot.nr_depth.resource12,
+        transition(device->command_list12, textures.nr_depth.resource12,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-        transition(device->command_list12, slot.nr_motion_vectors.resource12,
+        transition(device->command_list12, textures.nr_motion_vectors.resource12,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-        transition(device->command_list12, slot.nr_color.resource12,
+        transition(device->command_list12, textures.nr_color.resource12,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         if (nr_before_succeeded) {
-            transition(device->command_list12, slot.color.resource12,
+            transition(device->command_list12, textures.color.resource12,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
             D3D12_TEXTURE_COPY_LOCATION source{}, destination{};
-            source.pResource = slot.nr_color.resource12;
-            destination.pResource = slot.color.resource12;
+            source.pResource = textures.nr_color.resource12;
+            destination.pResource = textures.color.resource12;
             source.Type = destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             const D3D12_BOX box{crop.input_base_x, crop.input_base_y, 0U,
                 crop.input_base_x + crop.input_width, crop.input_base_y + crop.input_height, 1U};
             device->command_list12->CopyTextureRegion(&destination, 0U, 0U, 0U, &source, &box);
-            transition(device->command_list12, slot.color.resource12,
+            transition(device->command_list12, textures.color.resource12,
                 D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
-        transition(device->command_list12, slot.nr_color.resource12,
+        transition(device->command_list12, textures.nr_color.resource12,
             D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     if (nr_before && measure_dlss) {
@@ -2034,17 +2161,17 @@ bool evaluate_d3d11_via_d3d12(
     bool peripheral_ready{};
     if (settings.peripheral_dlaa_enabled) {
         transition(
-            device->command_list12, slot.peripheral_color.resource12,
+            device->command_list12, textures.peripheral_color.resource12,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         );
         transition(
-            device->command_list12, slot.peripheral_depth.resource12,
+            device->command_list12, textures.peripheral_depth.resource12,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         );
         transition(
-            device->command_list12, slot.peripheral_motion_vectors.resource12,
+            device->command_list12, textures.peripheral_motion_vectors.resource12,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         );
@@ -2057,12 +2184,12 @@ bool evaluate_d3d11_via_d3d12(
         PeripheralDlaaRequest peripheral_request{};
         peripheral_request.view_id = contract.view_id;
         peripheral_request.command_list = device->command_list12;
-        peripheral_request.color = nr_before_succeeded ? slot.nr_color.resource12 : slot.peripheral_color.resource12;
-        peripheral_request.depth = slot.peripheral_depth.resource12;
+        peripheral_request.color = nr_before_succeeded ? textures.nr_color.resource12 : textures.peripheral_color.resource12;
+        peripheral_request.depth = textures.peripheral_depth.resource12;
         peripheral_request.motion_vectors =
-            slot.peripheral_motion_vectors.resource12;
-        peripheral_request.output_template = slot.peripheral_output.resource12;
-        peripheral_request.output_override = slot.peripheral_output.resource12;
+            textures.peripheral_motion_vectors.resource12;
+        peripheral_request.output_template = textures.peripheral_output.resource12;
+        peripheral_request.output_override = textures.peripheral_output.resource12;
         peripheral_request.motion_state =
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         peripheral_request.output_state = D3D12_RESOURCE_STATE_COMMON;
@@ -2114,27 +2241,27 @@ bool evaluate_d3d11_via_d3d12(
         }
 
         transition(
-            device->command_list12, slot.peripheral_motion_vectors.resource12,
+            device->command_list12, textures.peripheral_motion_vectors.resource12,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_COMMON
         );
         transition(
-            device->command_list12, slot.peripheral_depth.resource12,
+            device->command_list12, textures.peripheral_depth.resource12,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_COMMON
         );
         transition(
-            device->command_list12, slot.peripheral_color.resource12,
+            device->command_list12, textures.peripheral_color.resource12,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_COMMON
         );
     }
 
     D3D12DlssInputs inputs{};
-    inputs.color = slot.color.resource12;
-    inputs.depth = slot.depth.resource12;
-    inputs.motion_vectors = slot.motion_vectors.resource12;
-    inputs.output = slot.output.resource12;
+    inputs.color = textures.color.resource12;
+    inputs.depth = textures.depth.resource12;
+    inputs.motion_vectors = textures.motion_vectors.resource12;
+    inputs.output = textures.output.resource12;
     mirror_transport_parameters(device->ngx_parameters, parameters, contract);
     if (measure_dlss) {
         device->command_list12->EndQuery(
@@ -2170,15 +2297,15 @@ bool evaluate_d3d11_via_d3d12(
             nr_before ? 6U : slot.dlss_peripheral_timing_recorded ? 4U : 2U;
     }
 
-    transition(device->command_list12, slot.output.resource12,
+    transition(device->command_list12, textures.output.resource12,
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    transition(device->command_list12, slot.motion_vectors.resource12,
+    transition(device->command_list12, textures.motion_vectors.resource12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-    transition(device->command_list12, slot.depth.resource12,
+    transition(device->command_list12, textures.depth.resource12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-    transition(device->command_list12, slot.color.resource12,
+    transition(device->command_list12, textures.color.resource12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-    if (nr_before) transition(device->command_list12, slot.nr_color.resource12,
+    if (nr_before) transition(device->command_list12, textures.nr_color.resource12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if (FAILED(device->command_list12->Close())) {
         release(context4);
@@ -2191,6 +2318,7 @@ bool evaluate_d3d11_via_d3d12(
     slot.done_value = device->next_fence_value++;
     if (FAILED(device->queue12->Signal(device->fence12, slot.done_value)) ||
         FAILED(context4->Wait(device->fence11, slot.done_value))) {
+        view->unordered = true;
         release(context4);
         return reject_transport(D3D11TransportStatus::synchronization_failed);
     }
@@ -2200,13 +2328,13 @@ bool evaluate_d3d11_via_d3d12(
         return reject_transport(D3D11TransportStatus::ngx_evaluation_failed);
     }
     auto composite_contract = contract;
-    ID3D11Resource* composite_base = nr_before_succeeded ? slot.nr_color.texture11 : color;
+    ID3D11Resource* composite_base = nr_before_succeeded ? textures.nr_color.texture11 : color;
     if (nr_before_succeeded) {
         composite_contract.color_base_x = 0U;
         composite_contract.color_base_y = 0U;
     }
     if (peripheral_ready) {
-        composite_base = slot.peripheral_output.texture11;
+        composite_base = textures.peripheral_output.texture11;
         composite_contract.color_base_x = 0U;
         composite_contract.color_base_y = 0U;
         composite_contract.render_width = peripheral.working_width;
@@ -2228,7 +2356,7 @@ bool evaluate_d3d11_via_d3d12(
             context,
             composite_base,
             output,
-            slot.output.texture11,
+            textures.output.texture11,
             composite_contract,
             crop,
             composite_settings
@@ -2249,7 +2377,7 @@ bool evaluate_d3d11_via_d3d12(
             1U
         };
         context->CopySubresourceRegion(
-            slot.nr_color.texture11, 0U, 0U, 0U, 0U,
+            textures.nr_color.texture11, 0U, 0U, 0U, 0U,
             output, 0U, &output_box
         );
 
@@ -2263,17 +2391,17 @@ bool evaluate_d3d11_via_d3d12(
             ));
         if (nr_ready) {
             transition(
-                device->command_list12, slot.nr_color.resource12,
+                device->command_list12, textures.nr_color.resource12,
                 D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS
             );
             transition(
-                device->command_list12, slot.nr_depth.resource12,
+                device->command_list12, textures.nr_depth.resource12,
                 D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
             );
             transition(
-                device->command_list12, slot.nr_motion_vectors.resource12,
+                device->command_list12, textures.nr_motion_vectors.resource12,
                 D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
             );
@@ -2290,10 +2418,10 @@ bool evaluate_d3d11_via_d3d12(
                 contract.view_id,
                 DlssNrRoute::d3d11_transport,
                 device->command_list12,
-                slot.nr_color.resource12,
+                textures.nr_color.resource12,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                slot.nr_depth.resource12,
-                slot.nr_motion_vectors.resource12,
+                textures.nr_depth.resource12,
+                textures.nr_motion_vectors.resource12,
                 nr_depth_x.extent,
                 nr_depth_y.extent,
                 out_width,
@@ -2349,17 +2477,17 @@ bool evaluate_d3d11_via_d3d12(
                 slot.dlss_nr_timing_foveated = nr_settings.nr_foveated;
             }
             transition(
-                device->command_list12, slot.nr_motion_vectors.resource12,
+                device->command_list12, textures.nr_motion_vectors.resource12,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_COMMON
             );
             transition(
-                device->command_list12, slot.nr_depth.resource12,
+                device->command_list12, textures.nr_depth.resource12,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_COMMON
             );
             transition(
-                device->command_list12, slot.nr_color.resource12,
+                device->command_list12, textures.nr_color.resource12,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COMMON
             );
@@ -2372,21 +2500,24 @@ bool evaluate_d3d11_via_d3d12(
                         device->fence12, nr_done_value
                     ))) {
                     slot.done_value = nr_done_value;
-                    if (SUCCEEDED(context4->Wait(
+                    const bool nr_ordered = SUCCEEDED(context4->Wait(
                             device->fence11, nr_done_value
-                        )) && nr_succeeded) {
+                        ));
+                    if (!nr_ordered) view->unordered = true;
+                    if (nr_ordered && nr_succeeded) {
                         context->CopySubresourceRegion(
                             output,
                             0U,
                             output_x + nr_geometry.base_x,
                             output_y + nr_geometry.base_y,
                             0U,
-                            slot.nr_color.texture11, 0U, nullptr
+                            textures.nr_color.texture11, 0U, nullptr
                         );
                     } else {
                         nr_succeeded = false;
                     }
                 } else {
+                    view->unordered = true;
                     nr_succeeded = false;
                     slot.dlss_timing_query_count = 2U;
                 }
@@ -2421,6 +2552,7 @@ bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std:
             release_peripheral_dlaa_view(view_id);
             release_d3d12_view(view_id);
             for (auto& slot : iterator->slots) release_slot(slot);
+            release_textures(iterator->textures);
             device.views.erase(iterator);
             break;
         }

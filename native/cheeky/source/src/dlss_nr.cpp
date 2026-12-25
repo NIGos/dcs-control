@@ -1,4 +1,5 @@
 #include "dlss_nr_input.hpp"
+#include "dcs_vram_probe.hpp"
 #include "dlss_nr_lifetime.hpp"
 #include "eye_calibration_d3d12.hpp"
 #include "dlss_nr.hpp"
@@ -333,6 +334,7 @@ void evict_retired_features(ViewState& view) noexcept {
 
     constexpr unsigned long long application_id = 0x0876232cULL;
     constexpr std::uint32_t ngx_sdk_version = 0x15U;
+    const double dcs_vram_before = dcs_process_vram_mb();
     const auto result = initialize(
         application_id,
         directory.data(),
@@ -353,6 +355,9 @@ void evict_retired_features(ViewState& view) noexcept {
     runtime.device->AddRef();
     runtime.state = 1U;
     trace_event("DLSS-NR 310.8 feature-18 runtime initialized");
+    const double dcs_vram_after = dcs_process_vram_mb();
+    trace_event("VRAM_STAGE DLSS-NR runtime init vram_before_mb=%.1f vram_after_mb=%.1f delta_mb=%+.1f",
+        dcs_vram_before, dcs_vram_after, dcs_vram_after - dcs_vram_before);
     return true;
 }
 
@@ -477,6 +482,7 @@ void evict_retired_features(ViewState& view) noexcept {
 
     NgxHandle* handle{};
     constexpr std::uint32_t neural_feature_id = 18U;
+    const double dcs_vram_before_feature = dcs_process_vram_mb();
     result = runtime.create_feature(
         frame.command_list,
         neural_feature_id,
@@ -511,6 +517,10 @@ void evict_retired_features(ViewState& view) noexcept {
     view.feature_failed = false;
     view.was_enabled = false;
     view.settings_signature = 0U;
+    const double dcs_vram_after_feature = dcs_process_vram_mb();
+    trace_event("VRAM_STAGE DLSS-NR feature create view=%llu input=%ux%u vram_before_mb=%.1f vram_after_mb=%.1f delta_mb=%+.1f",
+        static_cast<unsigned long long>(frame.view_id), working_width, working_height, dcs_vram_before_feature,
+        dcs_vram_after_feature, dcs_vram_after_feature - dcs_vram_before_feature);
     trace_event(
         "DLSS-NR feature 18 created view=%llu input=%ux%u output=%ux%u "
         "scale=%.2f flags=0x%X preset=%u",

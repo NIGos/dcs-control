@@ -1,4 +1,5 @@
 #include "backend.hpp"
+#include "dcs_vram_probe.hpp"
 #include "rr_contract.hpp"
 #include "d3d12_output_contract.hpp"
 #include "d3d_shaders.hpp"
@@ -1693,12 +1694,17 @@ NgxResult evaluate_d3d12_backend(
 
         if (view->private_handle == nullptr) {
             NgxHandle* created{};
+            const double dcs_vram_before = dcs_process_vram_mb();
             result = callbacks.create_feature(
                 command_list,
                 contract.feature_id,
                 parameters,
                 &created
             );
+            const double dcs_vram_after = dcs_process_vram_mb();
+            trace_event("VRAM_STAGE private SR feature create view=%llu output=%ux%u vram_before_mb=%.1f "
+                "vram_after_mb=%.1f delta_mb=%+.1f", static_cast<unsigned long long>(contract.view_id),
+                crop.output_width, crop.output_height, dcs_vram_before, dcs_vram_after, dcs_vram_after - dcs_vram_before);
             trace_event(
                 "D3D12 canonical create view=%llu feature=%u "
                 "input=%ux%u output=%ux%u flags=0x%08X quality=%u "

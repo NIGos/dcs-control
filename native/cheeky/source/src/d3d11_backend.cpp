@@ -1340,6 +1340,47 @@ void finish_d3d11(
     destroy_evaluation(evaluation);
 }
 
+// DCS VR Control: cached default views for composite_d3d11_crop.
+template<class View>
+struct DcsCompositeViewRing {
+    struct Entry { ID3D11Resource* resource{}; View* view{}; std::uint64_t last_use{}; };
+    std::array<Entry, 8> entries{};
+    std::size_t next{};
+    std::uint64_t uses{};
+};
+std::mutex dcs_composite_view_mutex;
+DcsCompositeViewRing<ID3D11ShaderResourceView> dcs_composite_srvs;
+DcsCompositeViewRing<ID3D11UnorderedAccessView> dcs_composite_uavs;
+
+template<class View, class Create>
+[[nodiscard]] HRESULT dcs_cached_composite_view(DcsCompositeViewRing<View>& ring, ID3D11Resource* const resource,
+    View*& view, Create create) noexcept {
+    std::lock_guard lock(dcs_composite_view_mutex);
+    const std::uint64_t now = ++ring.uses;
+    View* found{};
+    for (auto& entry : ring.entries) {
+        if (!entry.view) continue;
+        if (entry.resource == resource) { entry.last_use = now; found = entry.view; continue; }
+        // A view unused for 64 composites (a few frames) lets its resource go:
+        // the game recreates its targets between missions.
+        if (now - entry.last_use > 64U) { entry.view->Release(); entry = {}; }
+    }
+    if (found) { view = found; view->AddRef(); return S_OK; }
+    const HRESULT result = create(&view);
+    if (FAILED(result)) return result;
+    auto& slot = ring.entries[ring.next++ % ring.entries.size()];
+    if (slot.view) slot.view->Release();
+    slot = {resource, view, now};
+    view->AddRef();
+    return result;
+}
+
+void dcs_flush_composite_views() noexcept {
+    std::lock_guard lock(dcs_composite_view_mutex);
+    for (auto& entry : dcs_composite_srvs.entries) { if (entry.view) entry.view->Release(); entry = {}; }
+    for (auto& entry : dcs_composite_uavs.entries) { if (entry.view) entry.view->Release(); entry = {}; }
+}
+
 bool composite_d3d11_crop(
     ID3D11DeviceContext* const context,
     ID3D11Resource* const game_color,
@@ -1371,9 +1412,12 @@ bool composite_d3d11_crop(
     ID3D11UnorderedAccessView* output_uav{};
     context->GetDevice(&device);
     const bool views_ready = device != nullptr &&
-        SUCCEEDED(device->CreateShaderResourceView(game_color, nullptr, &color_srv)) &&
-        SUCCEEDED(device->CreateShaderResourceView(packed_dlss_output, nullptr, &dlss_srv)) &&
-        SUCCEEDED(device->CreateUnorderedAccessView(game_output, nullptr, &output_uav));
+        SUCCEEDED(dcs_cached_composite_view(dcs_composite_srvs, game_color, color_srv,
+            [&](ID3D11ShaderResourceView** created) { return device->CreateShaderResourceView(game_color, nullptr, created); })) &&
+        SUCCEEDED(dcs_cached_composite_view(dcs_composite_srvs, packed_dlss_output, dlss_srv,
+            [&](ID3D11ShaderResourceView** created) { return device->CreateShaderResourceView(packed_dlss_output, nullptr, created); })) &&
+        SUCCEEDED(dcs_cached_composite_view(dcs_composite_uavs, game_output, output_uav,
+            [&](ID3D11UnorderedAccessView** created) { return device->CreateUnorderedAccessView(game_output, nullptr, created); }));
     release(device);
     if (!views_ready) {
         release(output_uav);
