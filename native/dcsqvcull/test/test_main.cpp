@@ -3160,7 +3160,10 @@ int main(int argc, char** argv) {
     startest::Run();
   }
   if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
-  if (QvGroup("vbpintest")) vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
+  if (QvGroup("vbpintest")) {
+    subvar::NoWrap noWrap;  // VbPin works only on d3d11's own context (pdev::CheckContextSeh): with the submission thread it does nothing
+    vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
+  }
   if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
   if (QvGroup("eskiptest")) eskiptest::Run();  // empty terrain buckets: region proof and skip gate
   if (QvGroup("eskiplivetest")) eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
