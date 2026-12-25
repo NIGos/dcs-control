@@ -43,7 +43,7 @@ const Cost kCosts[] = {
     {"cktest::r128t", 3900}, {"potest", 380}, {"cctest", 1000}, {"cdtest", 9}, {"asubtest", 2900}, {"nttest", 2}, {"cgtest", 0}, {"r122test", 45},
     {"r130test", 9}, {"r132test", 29}, {"dlsspartstest", 0}, {"dlssbench", 10000}, {"drqtest", 5300}, {"dlsscosttest", 4400}, {"dlsslifetest", 9600},
     {"dlssval", 39000}, {"rtlean", 6100}, {"srt2test", 1100}, {"pleantest", 6300}, {"treestest", 13}, {"ipdsparsetest", 0}, {"diagtest", 380},
-    {"cculltest", 210000}, {"alltest", 237000}, {"spsttest", 25000}, {"fbtest", 1}, {"contracttest", 1500}, {"dlssperf", 34000}, {"r133test", 63},
+    {"cculltest", 210000}, {"alltest", 237000}, {"fbtest", 1}, {"contracttest", 1500}, {"dlssperf", 34000}, {"r133test", 63},
     {"vfxtest", 4000}, {"tptest", 920}, {"ftltest", 230}, {"r59stop", 1}, {"r59map", 290}, {"r59helmet", 1},
     {"r59tls", 0}, {"r59xr", 480}, {"r59pflog", 7}, {"r62dev", 21}, {"r62log", 19}, {"r62gbl", 0}, {"r62fx", 31}, {"r62nt", 0}, {"r63scene", 4},
     {"r63sr", 0}, {"r63tick", 0}, {"r63big", 18}, {"r63lua", 81}, {"r63env", 1}, {"r77", 4800}, {"r79", 1}, {"agltest", 0}, {"r83", 3600},
@@ -60,7 +60,7 @@ const char* const kOnce[] = {
     // the shards
     "frame heap", "iktest", "audiotest", "audiotest stress", "benchmark", "sitest 1", "sitest cache", "sitest prewarm",
     "sttest", "dutest", "ctxguardtest", "d2933test", "rs1test", "rs2test", "s3test", "rs45test", "rw1btest", "rw2test",
-    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "writerstest", "grtex", "sctest", "cktest", "potest", "diagtest", "cculltest", "alltest", "spsttest",
+    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "writerstest", "grtex", "sctest", "cktest", "potest", "diagtest", "cculltest", "alltest",
     "contracttest", "tptest", "r59map", "r59xr", "r77", "r101test", "estest", "vfixtest", "vbpintest", "eskiptest", "eotest", "invtest", "suite",
     // the sources and GPU groups (their device only creates shaders, or they check d3d11's own tables)
     "sitest model", "gbtest sources", "r146test",

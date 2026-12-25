@@ -323,7 +323,7 @@ void RetiredKeysLogged() {
   Check(none == 0 && written0 > 0 && read0 == written0 && first == 1 && again == 0,
         "R107 retired keys: the template's constant 0s are silent (each section once, every key read back); a "
         "non-zero retired key is logged once per session and ignored");
-  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 34 && nTuning == 13 &&
+  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 35 && nTuning == 13 &&
             allOn == nSwitch && allAgain == 0,
         "R115 retired keys: the dev ini's old tuning defaults (GpuDedupWarm=30 ... PeriphInstCoreShape=8) log "
         "nothing; every retired key switched on logs exactly the switch keys, once");

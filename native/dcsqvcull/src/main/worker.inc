@@ -28,8 +28,6 @@ void ChainFastAtStart() {
   eshd::AtStart(g_cfg.suiteEarlyShaderCensus);
   // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates from now on, written once.
   shcat::AtStart(g_cfg.diagShaderCatalog, g_cfg.diagShaderCatalogDir, g_dir);
-  // Stereo terrain, timing only ([D3D] StereoTerrainArm, dev ini only, default 0): the terrain shaders' bytes as DCS creates them.
-  if (g_cfg.stereoTerrainArm) Log("stereo terrain: armed at payload start: shader creation record %s", spst::Arm() ? "in" : "NOT installed (it cannot run)");
   // GPU map ([GapDev] Enable, dev ini only, default 0): the same creation record, for classes.csv's shader ids.
   if (g_cfg.gapDev && !eshd::g_createHooked.load())
     Log("gap: [GapDev] Enable=1 at payload start: shader creation record %s",
@@ -335,7 +333,6 @@ void OnPayloadThreadFault(const void* body) {
   laterun::g_mode = 0;                     // late draw runs: stock at the next pass
   eskiplive::Tick(false, false, false);    // EmptySkip / EmptySkip2: flag stores when off, as in SetEngineOff
   ccull::g_want = false;                   // compute cull: the render thread lets go of it at its next frame
-  spst::g_dead = true;                     // stereo terrain: a run under way ends itself
   tslots::g_want = 0;                      // terrain prefetch
   d3dsub::Kill("the worker thread died");  // submission thread: closed at the render thread's next check
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on

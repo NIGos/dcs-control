@@ -365,11 +365,6 @@ struct Config {
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;
   int computeCullLogSec = 10;
-  // [D3D] StereoTerrain (sps_terrain.h, live): 1 = both periphery views' terrain surface in one pass, TIMING ONLY: the right eye's
-  // picture is wrong while it runs. Never for flying. StereoTerrainArm (read at the start of DCS): 1 = keep the bytes of the
-  // terrain's shaders as DCS creates them; without it StereoTerrain does nothing.
-  int stereoTerrain = 0;
-  bool stereoTerrainArm = false;
   int computeCullFloor = 3000;  // [D3D] ComputeCullFloor: thousand triangles in one view's list; under it the lever steps aside (compute_cull_lever.h)
   // [D3D] ComputeCullFocus: 1 = the lever also culls the two focus views' terrain (default 0; live; only with ComputeCull=2 or 3, under their gate).
   // ComputeCullFocusFloor: their own floor, thousand triangles in one view's list. Bench RTX 5090, 2026-12-15, both views: +0.123 ms at 3.4 M a view,
@@ -1103,6 +1098,7 @@ constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R2
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
 constexpr const char* kRetView = "three views and periphery LOD, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetRes = "focus twin, per-eye pass, VRS probe, old texture table, tag archive/2026-12-25/before-cleanup";
+constexpr const char* kRetStereo = "stereo terrain (timing only), tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
@@ -1151,6 +1147,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"PerEyeC7", kRetRes, kSwitch},
     {L"Suite", L"VrsProbe", kRetRes, kSwitch},
     {L"Suite", L"BenchTexTable", kRetRes, kSwitch},
+    {L"D3D", L"StereoTerrain", kRetStereo, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:
