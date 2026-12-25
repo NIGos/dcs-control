@@ -32,6 +32,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 
 **Quad Views and picture:**
 
+- The sharp area now sits where each eye looks, tracked or fixed. It was about 4 degrees too far outward in each eye. If you
+  had set **Horizontal position**, its number is converted once and your focus area stays where you put it.
 - With Pimax Play in Fine (Detail) mode, a small focus area became a very large one (GitHub #85). Your profile is updated at
   the next launch. If the correct size is larger than the one you flew, you keep yours, now under **Set here**.
 - Leave out empty terrain items cost frame time in flight. It now works only while you stand, taxi or hover.
@@ -41,6 +43,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - Light glare and night blur did not work at very high resolutions (views over 2560 pixels).
 - Several performance optimizations did nothing when your eyes get images of different sizes, as with a lens offset in
   Pimax Play (GitHub #78), or with a focus area of about 60% or more.
+- With eyes of different image sizes, both eyes now get the same focus area, and Far depth works (GitHub #78).
+- Turbo mode could freeze DCS for a second or hang it.
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 
 # 0.8.1 preview

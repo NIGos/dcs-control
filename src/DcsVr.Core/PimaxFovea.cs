@@ -407,6 +407,13 @@ public static class PimaxFovea
             : $"Pimax Play's {play.Mode} sliders and the values its runtime uses differ: {string.Join("; ", differences)}. Pimax's runtime renders with its own values, and so does bundled Quad Views. Open Pimax Play's Quad View page, or restart the Pimax service, to bring them back in line.";
     }
 
+    /// <summary>How far outward of the bundled layer's centre Pimax's runtime (and the bundled layer up to 0.8.1) centres the
+    /// focus, in halves of the view (<see cref="VrProfile.QuadHorizontalOffset"/>). Both took the metres of the eye's place
+    /// for halves of the view: 0.033 outward with eyes 65.5 mm apart. The bundled layer now aims at a point 1 m away
+    /// (dcsvr_focus_distance, patch 0049): 0.026 toward the nose in a Crystal Super's view. 0.053 to 0.064 for eyes 60 to 72 mm
+    /// apart: within half a degree of this.</summary>
+    public const double PimaxCentreOutward = .058;
+
     /// <param name="fine">Fine mode: the stored values are distances from the view's edges, not a size.</param>
     /// <param name="vertical">Pimax Play's Vertical Offset as stored, -0.5 to 0.5, up positive.</param>
     public static PimaxConversion Convert(PimaxEyeFov left, PimaxEyeFov right, double gazeScale, double peripheryScale, bool transition, bool fine = false, double vertical = 0)
@@ -421,7 +428,9 @@ public static class PimaxFovea
         // Pimax's runtime puts each edge 1 - its stored value from the point looked at, in halves of the view: sides that are
         // not equal move the centre by half their difference (docs/INTERFACE.md, "Where the focus sits").
         static double Place(double value) => Math.Round(Math.Clamp(value, -.5, .5), 6);
-        double side = fine ? Place((left.Right - left.Left) / 2) : 0, rightSide = fine ? Place((right.Left - right.Right) / 2) : 0;
+        // Sides that are not equal are a place the pilot chose in the headset, seen from Pimax's own centre: kept there.
+        var chosen = fine && (Math.Abs(left.Right - left.Left) > 1e-4 || Math.Abs(right.Left - right.Right) > 1e-4) ? PimaxCentreOutward : 0;
+        double side = fine ? Place((left.Right - left.Left) / 2 + chosen) : 0, rightSide = fine ? Place((right.Left - right.Right) / 2 + chosen) : 0;
         var up = Place(vertical + (fine ? (left.Down - left.Up + right.Down - right.Up) / 4 : 0));
         return new(Axis(width), Axis(height), Math.Clamp(PimaxPlayUnits.FocusDensity(gazeScale), .5, 2), Math.Clamp(PimaxPlayUnits.PeripheryDensity(peripheryScale), .15, 1), transition,
             width, height, Outside(width) || Outside(height), asymmetric,

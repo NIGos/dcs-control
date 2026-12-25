@@ -62,6 +62,11 @@ public static class ProfileMigrations
     /// update waits for the file. The applied profile itself goes by its pimax-fovea.json (<see cref="AtStart"/>).</summary>
     public const string PimaxFineKept = "pimax-fine-size-kept";
     public const string PimaxFineKeptStatus = "Your focus area keeps its size and is now under Set here. For Pimax Play's real size, choose From Pimax Play.";
+    /// <summary>The bundled focus area is centred on straight ahead after 0.8.1 (Quad Views 0049), where earlier versions
+    /// centred it 2.4 degrees outward. A Horizontal position saved by an earlier version was set by eye from there (GitHub
+    /// #58): it gets the number that keeps the focus area in its place, to the step of the slider
+    /// (<see cref="PimaxFovea.PimaxCentreOutward"/>). 0 stays 0: nobody placed that one.</summary>
+    public const string HorizontalFromAhead = "horizontal-position-from-ahead";
     public const string FileName = "migrations.json";
 
     /// <param name="Key">The profile key (JSON name; any casing, every occurrence in a hand-edited file).</param>
@@ -80,7 +85,7 @@ public static class ProfileMigrations
     /// leave it alone; the key is added, or replaced when present.</param>
     /// <param name="SetAll">Instead of From/To: the keys that change in this profile and their values (null: taken out), or
     /// null to leave it alone. The second argument: the applied profile flew Pimax Play's values.</param>
-    private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, bool> Effect, DateTime Since,
+    private sealed record Migration(string Id, string Key, JsonValueKind From, JsonValueKind? To, string? Requires, string Log, string Status, Func<VrProfile, object> Effect, DateTime Since,
         Func<JsonElement, double?>? Set = null, string[]? NewKeys = null,
         Func<JsonElement, bool, Dictionary<string, object?>?>? SetAll = null);
 
@@ -91,6 +96,9 @@ public static class ProfileMigrations
     private static readonly DateTime Released071 = new(2026, 11, 27, 0, 21, 39, DateTimeKind.Utc), Released075 = new(2026, 12, 7, 13, 42, 59, DateTimeKind.Utc),
         Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc),
         ReleasedAfter081 = new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc);
+
+    private static readonly string[] KeysAfter081 =
+        ["evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone"];
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
     private static readonly Migration[] Migrations =
@@ -115,9 +123,13 @@ public static class ProfileMigrations
             ["foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset", "neuralTransportWorker", "frameGenSharpComposition"]),
         new(PimaxFineKept, "foveaSource", JsonValueKind.Undefined, null, null,
             "The focus size from Pimax Play's Fine mode is kept as the profile's own (Set here)",
-            PimaxFineKeptStatus, PimaxFovea.UsesPimaxPlay, ReleasedAfter081, SetAll: KeepPimaxFine,
+            PimaxFineKeptStatus, p => PimaxFovea.UsesPimaxPlay(p), ReleasedAfter081, SetAll: KeepPimaxFine,
             // New after 0.8.1 and written only when changed: 0.8.1 refuses them.
-            NewKeys: ["evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone"]),
+            NewKeys: KeysAfter081),
+        new(HorizontalFromAhead, "quadHorizontalOffset", JsonValueKind.Undefined, null, null,
+            "Horizontal position now counts from straight ahead: the number changes, the focus area stays in its place",
+            "Horizontal position now counts from straight ahead, so its number changed and your focus area stays in its place",
+            p => p.UsesBundledQuadViews && p.Gaze == GazeMode.Fixed && !PimaxFovea.UsesPimaxPlay(p) ? p.QuadHorizontalOffset : 0d, ReleasedAfter081, FromAhead, KeysAfter081),
     ];
 
     /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super
@@ -155,6 +167,10 @@ public static class ProfileMigrations
             ["quadVerticalOffset"] = null, ["quadHorizontalOffset"] = null,
         };
     }
+    /// <summary><see cref="HorizontalFromAhead"/>.</summary>
+    private static double? FromAhead(JsonElement profile) =>
+        Read(profile) is { QuadHorizontalOffset: var old } && double.IsFinite(old) && old != 0 && Math.Abs(old) <= .5
+            ? Math.Round(Math.Min(old + PimaxFovea.PimaxCentreOutward, .5) * 200) / 200 + 0.0 : null; // + 0.0: never -0
     private static bool OnMonitor(string text)
     {
         try { using var document = JsonDocument.Parse(text); return Read(document.RootElement) is { Desktop: true }; }
@@ -364,7 +380,7 @@ public static class ProfileMigrations
     /// support on other graphics).</summary>
     public static string? Status(VrProfile applied, VrProfile migrated)
     {
-        var parts = Migrations.Where(m => m.Id != PimaxFineKept && m.Effect(applied) != m.Effect(migrated)).Select(m => m.Status).ToList();
+        var parts = Migrations.Where(m => m.Id != PimaxFineKept && !m.Effect(applied).Equals(m.Effect(migrated))).Select(m => m.Status).ToList();
         var status = parts.Count == 0 ? null : string.Join("; ", parts) + (parts.Count == 1 ? "; Launch DCS applies it." : "; Launch DCS applies them.");
         // The same focus as before, so there is nothing to apply: its own sentence.
         if (!PimaxFovea.UsesPimaxPlay(applied) || PimaxFovea.UsesPimaxPlay(migrated)) return status;

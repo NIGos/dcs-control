@@ -6277,7 +6277,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
         var log = new List<string>();
 
         var ran = ProfileMigrations.Run(state, log.Add);
-        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxFineKept]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
+        Require(ran.SequenceEqual([ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxFineKept, ProfileMigrations.HorizontalFromAhead]), version + ": the new updates run (the Foveated SR one changes none of these Quad Views profiles), the 0.7.1 one stays done: " + string.Join(",", ran));
         Require(File.ReadAllText(appliedPath) == appliedText, version + ": the applied profile's own file is never rewritten (part of the install record)");
         foreach (var file in files)
         {
@@ -6343,7 +6343,7 @@ Test("Profile migrations of 0.7.5: real 0.7.3 and 0.7.4 files (draft, presets, t
 });
 Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-exposure-off (retired) starts without error, nothing runs again, auto exposure stays as the pilot set it", () =>
 {
-    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxFineKept]),
+    Require(!ProfileMigrations.All.Contains(ProfileMigrations.DlssAutoExposureOff) && ProfileMigrations.All.SequenceEqual([ProfileMigrations.EmulatedListsOn, ProfileMigrations.IdleEffectSkipOn, ProfileMigrations.ParallelEyesOff, ProfileMigrations.FoveatedSrPeriphery, ProfileMigrations.PimaxFineKept, ProfileMigrations.HorizontalFromAhead]),
         "retired: no longer in the list");
     var state = Path.GetFullPath(Path.Combine(root, "migration-trial-075")); if (Directory.Exists(state)) Directory.Delete(state, true);
     Directory.CreateDirectory(Path.Combine(state, "presets"));
@@ -6354,7 +6354,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     new DraftStore(state).Save(JsonData.Deserialize<VrProfile>(mineOn), @"C:\DCS\bin\DCS.exe", null);
     File.WriteAllText(Path.Combine(state, "presets", "Night.json"), leftOff);
     var draftText = File.ReadAllText(Path.Combine(state, "draft.json"));
-    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-fine-size-kept\", \"water-skip-on\"], \"pending\": {}, \"seen\": {}}";
+    var trialRecord = "{\"done\": [\"recorders-emulated-lists-on\", \"dlss-auto-exposure-off\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-fine-size-kept\", \"horizontal-position-from-ahead\", \"water-skip-on\"], \"pending\": {}, \"seen\": {}}";
     File.WriteAllText(ProfileMigrations.MarkerPath(state), trialRecord);
     var log = new List<string>();
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && log.Count == 0, "nothing runs, nothing logged: " + string.Join(" | ", log));
@@ -6365,7 +6365,7 @@ Test("Profile migration: a state folder of the 0.7.5 trial that ran dlss-auto-ex
     var started = ProfileMigrations.AtStart(state, null, log.Add);
     Require(started is { Ran.Count: 0, MigratedApplied: null }, "the app's and the CLI's start: nothing");
     // The trial left it pending (a locked file then): no error, and the retired update never runs on that file.
-    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-fine-size-kept\", \"water-skip-on\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
+    File.WriteAllText(ProfileMigrations.MarkerPath(state), "{\"done\": [\"recorders-emulated-lists-on\", \"idle-effect-skip-on\", \"parallel-eyes-off\", \"foveated-sr-periphery\", \"pimax-fine-size-kept\", \"horizontal-position-from-ahead\", \"water-skip-on\"], \"pending\": {\"dlss-auto-exposure-off\": [\"presets\\\\Day.json\"]}, \"seen\": {}}");
     var day = JsonData.Serialize(new VrProfile { EngineOptimizations = true, DlssImprovements = true, DlssAutoExposure = true });
     File.WriteAllText(Path.Combine(state, "presets", "Day.json"), day);
     Require(ProfileMigrations.Run(state, log.Add).Count == 0 && File.ReadAllText(Path.Combine(state, "presets", "Day.json")) == day, "a retired update left pending: never run");
@@ -7933,7 +7933,7 @@ Test("Setup detection reads the Sboys route, tracking, gaze, refresh and Pimax Q
     // Fine mode 33/10 → Center left and right, 33/33 top and bottom: the focus is what the sliders leave, 0.57 × 0.34 at 1.125.
     Require(p.HeadsetRefreshHz == 72 && Math.Abs(p.QuadFocusScale - 1.125) < 1e-9 && Math.Abs(p.PeripheralScale - .198062) < 1e-9 && Math.Abs(p.FoveaWidth - .57) < 1e-9 && Math.Abs(p.FoveaHeight - .34) < 1e-9 && p.QuadEdgeBlend == .2);
     Require(p.FoveaSource == FoveaSource.PimaxPlay && p.Id == "pimax-combined" && result.Detected.Count >= 8); // identity is left to the interface's naming
-    Require(result.Notes.Any(n => n.StartsWith("Pimax Play · Fine: Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%")) && result.Notes.Any(n => n.StartsWith("The focus sits where Pimax Play puts it: 11.5% toward the nose from the point you look at", StringComparison.Ordinal)));
+    Require(result.Notes.Any(n => n.StartsWith("Pimax Play · Fine: Center Resolution 113%, Peripheral Resolution 20%, Top → Center 33%")) && result.Notes.Any(n => n.StartsWith("The focus sits where Pimax Play puts it: 8.6% toward the nose from the point you look at", StringComparison.Ordinal)));
     // Detection shows Pimax Play's own labels and values, not converted fractions.
     Require(result.Detected.Single(d => d.Label == "L-Eye Right → Center").Value == "10%" && result.Detected.Single(d => d.Label == "Center Resolution").Value == "113%" && result.Detected.All(d => d.Label != "Focus width"));
     Require(!ProfileValidation.Validate(p).Any(i => i.Code == "peripheral-scale"));
@@ -8142,24 +8142,30 @@ Test("The focus sits where Pimax Play's Fine sliders and Vertical Offset put it"
     PimaxEyeFov Mirror(PimaxEyeFov e) => new(e.Right, e.Left, e.Up, e.Down);
     var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaSource = FoveaSource.PimaxPlay, Gaze = GazeMode.EyeTracked, QuadVerticalOffset = .3, QuadHorizontalOffset = .2 }; var still = p with { Gaze = GazeMode.Fixed };
     string Offsets(VrProfile profile, string path) => string.Join(" ", ConfigurationWriters.QuadViews(PimaxFovea.Resolve(profile, path).Profile).Split('\n').Where(x => x.Contains("_offset=", StringComparison.Ordinal)));
-    // 33/10 across, as Pimax starts with: each edge 1 - its stored value from the point looked at, so the middle is 0.23 toward the nose.
+    // 33/10 across, as Pimax starts with: each edge 1 - its stored value from the point looked at, so the middle is 0.23 toward the nose of Pimax's centre, which lies 0.058 outward of ours.
     PimaxEyeFov start = new(.66, .20, .66, .66); var path = Make("pimax-place/start.json", Fine(start, Mirror(start)));
     var c = PimaxFovea.Read(path)!.Converted;
-    Require(c is { SideOffset: -.23, RightSideOffset: null, VerticalOffset: 0 } && Math.Abs(c.Width - .57) < 1e-9 && PimaxFovea.Place(c) == "11.5% toward the nose from the point you look at" && PimaxFovea.Place(c, GazeMode.Fixed) == "11.5% toward the nose from the middle of the view", $"{c.SideOffset} {PimaxFovea.Place(c)}");
-    Require(Offsets(p, path) == "horizontal_fixed_offset=-0.23 horizontal_focus_offset=-0.23" && Offsets(still, path) == "horizontal_fixed_offset=-0.23", Offsets(p, path));
+    Require(c is { SideOffset: -.172, RightSideOffset: null, VerticalOffset: 0 } && Math.Abs(c.Width - .57) < 1e-9 && PimaxFovea.Place(c) == "8.6% toward the nose from the point you look at" && PimaxFovea.Place(c, GazeMode.Fixed) == "8.6% toward the nose from the middle of the view", $"{c.SideOffset} {PimaxFovea.Place(c)}");
+    Require(Offsets(p, path) == "horizontal_fixed_offset=-0.172 horizontal_focus_offset=-0.172" && Offsets(still, path) == "horizontal_fixed_offset=-0.172", Offsets(p, path));
     // As Pimax saves it (float32) the place is the same number.
     PimaxEyeFov saved = new(0.6600000262260437, 0.2000000029802322, 0.6600000262260437, 0.6600000262260437);
-    Require(PimaxFovea.Convert(saved, Mirror(saved), .25, .19, true, fine: true) is { SideOffset: -.23, RightSideOffset: null, VerticalOffset: 0 }, "float32");
+    Require(PimaxFovea.Convert(saved, Mirror(saved), .25, .19, true, fine: true) is { SideOffset: -.172, RightSideOffset: null, VerticalOffset: 0 }, "float32");
     // Top 41, bottom 38 lowers it by 0.03; Vertical Offset -10 (stored -0.05) comes on top, in Fine mode too.
     PimaxEyeFov reported = new(.76, .64, .82, .76); path = Make("pimax-place/85.json", Fine(reported, Mirror(reported), -.05)); var read = PimaxFovea.Read(path)!;
-    Require(read.Converted is { SideOffset: -.06, RightSideOffset: null, VerticalOffset: -.08 } && PimaxFovea.Place(read.Converted) == "3% toward the nose and 4% below the point you look at", PimaxFovea.Place(read.Converted) ?? "centred");
-    Require(Offsets(p, path) == "vertical_fixed_offset=-0.08 vertical_focus_offset=-0.08 horizontal_fixed_offset=-0.06 horizontal_focus_offset=-0.06" && PimaxFovea.Notes(read).Any(n => n.StartsWith("Vertical Offset -10 from Pimax Play's Quick page also counts", StringComparison.Ordinal)), Offsets(p, path));
+    Require(read.Converted is { SideOffset: -.002, RightSideOffset: null, VerticalOffset: -.08 } && PimaxFovea.Place(read.Converted) == "0.1% toward the nose and 4% below the point you look at", PimaxFovea.Place(read.Converted) ?? "centred");
+    Require(Offsets(p, path) == "vertical_fixed_offset=-0.08 vertical_focus_offset=-0.08 horizontal_fixed_offset=-0.002 horizontal_focus_offset=-0.002" && PimaxFovea.Notes(read).Any(n => n.StartsWith("Vertical Offset -10 from Pimax Play's Quick page also counts", StringComparison.Ordinal)), Offsets(p, path));
     // Two eyes that do not mirror each other: the right eye has its own.
     PimaxEyeFov left = new(.66, .20, .66, .66), right = new(.40, .40, .66, .66); path = Make("pimax-place/two.json", Fine(left, right)); read = PimaxFovea.Read(path)!;
-    Require(read.Converted is { SideOffset: -.23, RightSideOffset: 0 } && Offsets(p, path) == "horizontal_fixed_offset=-0.23 horizontal_focus_offset=-0.23 dcsvr_right_horizontal_offset=0" && Offsets(still, path) == "horizontal_fixed_offset=-0.23 dcsvr_right_horizontal_offset=0"
-        && PimaxFovea.Place(read.Converted) == "11.5% toward the nose in the left eye and centered in the right eye", Offsets(p, path) + " / " + PimaxFovea.Place(read.Converted));
+    Require(read.Converted is { SideOffset: -.172, RightSideOffset: .058 } && Offsets(p, path) == "horizontal_fixed_offset=-0.172 horizontal_focus_offset=-0.172 dcsvr_right_horizontal_offset=0.058" && Offsets(still, path) == "horizontal_fixed_offset=-0.172 dcsvr_right_horizontal_offset=0.058"
+        && PimaxFovea.Place(read.Converted) == "8.6% toward the nose in the left eye and 2.9% outward in the right eye", Offsets(p, path) + " / " + PimaxFovea.Place(read.Converted));
     path = Make("pimax-place/right.json", Fine(right, new(.20, .66, .70, .62))); read = PimaxFovea.Read(path)!;
-    Require(Offsets(p, path) == "vertical_fixed_offset=-0.02 vertical_focus_offset=-0.02 dcsvr_right_horizontal_offset=-0.23", "only the right eye moves: " + Offsets(p, path));
+    Require(Offsets(p, path) == "vertical_fixed_offset=-0.02 vertical_focus_offset=-0.02 horizontal_fixed_offset=0.058 horizontal_focus_offset=0.058 dcsvr_right_horizontal_offset=-0.172", "one eye placed: both as Pimax shows them: " + Offsets(p, path));
+    // Equal sides were never placed: centred where the eyes look, not on Pimax's own centre.
+    PimaxEyeFov even = new(.66, .66, .66, .66); Require(Offsets(p, Make("pimax-place/even.json", Fine(even, Mirror(even)))) == "", "equal sides");
+    // The distance between the two centres: the eye's place in metres taken for halves of the view (Pimax, and the bundled layer
+    // up to 0.8.1), and a point 1 m ahead. A Crystal Super's view, tangents 1.5293 and 1.0324; eyes 60 to 72 mm apart.
+    foreach (var apart in new[] { .060, .0655, .072 })
+        Require(Math.Abs(apart / 2 + apart / 2 / ((1.5293 + 1.0324) / 2) - PimaxFovea.PimaxCentreOutward) < .0062, "centres, eyes " + apart);
     // Quick: the size is a percentage around the point looked at, moved by Vertical Offset alone. Equal numbers write nothing: the file of 0.8.1.
     PimaxEyeFov quick = new(.3, .3, .3, .3); path = Make("pimax-place/quick.json", Fine(quick, quick, 0, 0));
     Require(Offsets(p, path) == "" && PimaxFovea.Place(PimaxFovea.Read(path)!.Converted) is null, Offsets(p, path));
@@ -8167,7 +8173,7 @@ Test("The focus sits where Pimax Play's Fine sliders and Vertical Offset put it"
     for (var a = 5; a <= 50; a += 5) for (var b = 5; b <= 50; b += 5) foreach (var v in new[] { -.5, 0, .5 })
     {
         PimaxEyeFov side = new(PimaxPlayUnits.FineStored(a), PimaxPlayUnits.FineStored(b), PimaxPlayUnits.FineStored(b), PimaxPlayUnits.FineStored(a)); var s = PimaxFovea.Convert(side, Mirror(side), .25, .19, true, fine: true, vertical: v);
-        Require(Math.Abs(s.SideOffset) <= .5 && Math.Abs(s.VerticalOffset) <= .5 && s.RightSideOffset is null && Math.Sign(s.SideOffset) == Math.Sign(b - a), $"{a}/{b} {v}: {s.SideOffset} {s.VerticalOffset}");
+        Require(Math.Abs(s.SideOffset) <= .5 && Math.Abs(s.VerticalOffset) <= .5 && s.RightSideOffset is null && Math.Abs(s.SideOffset - (a == b ? 0 : Math.Clamp((side.Right - side.Left) / 2 + PimaxFovea.PimaxCentreOutward, -.5, .5))) < 1e-6, $"{a}/{b} {v}: {s.SideOffset} {s.VerticalOffset}");
     }
     // A place that leaves the point looked at in the fading edge is said; Pimax's own starting values are not one.
     PimaxEyeFov extreme = new(.96, .10, .66, .66); path = Make("pimax-place/far.json", Fine(extreme, Mirror(extreme))); var far = PimaxFovea.Resolve(p, path);
@@ -8175,9 +8181,9 @@ Test("The focus sits where Pimax Play's Fine sliders and Vertical Offset put it"
     var usual = PimaxFovea.Resolve(p, Make("pimax-place/start.json", Fine(start, Mirror(start)))); Require(PimaxFovea.PlaceWarning(usual.Profile, usual.Pimax!) is null, "33/10 stays sharp");
     // Applied by 0.8.1, which centred it: said as this app's change, once; a slider moved later is a change in Pimax Play.
     path = usual.Pimax!.Path; var centred = new AppliedFovea("real|0.57|0.34|1.125|0.198062|1", usual.Profile.FoveaWidth, usual.Profile.FoveaHeight, usual.Profile.QuadFocusScale, usual.Profile.PeripheralScale, usual.Profile.QuadEdgeBlend);
-    Require(PimaxFovea.ChangedSinceApply(p, centred, path) == "Pimax Play's focus position is now followed. Launch DCS moves the focus area: 11.5% toward the nose from the point you look at."
-        && PimaxFovea.WillUpdate(usual.Pimax, written: centred) == "Pimax Play's focus position is now followed: from the next launch the focus sits 11.5% toward the nose from the point you look at."
-        && PimaxFovea.Updated(usual.Pimax, GazeMode.Fixed, centred) == "Pimax Play's focus position is now followed: the focus now sits 11.5% toward the nose from the middle of the view.", PimaxFovea.WillUpdate(usual.Pimax, written: centred));
+    Require(PimaxFovea.ChangedSinceApply(p, centred, path) == "Pimax Play's focus position is now followed. Launch DCS moves the focus area: 8.6% toward the nose from the point you look at."
+        && PimaxFovea.WillUpdate(usual.Pimax, written: centred) == "Pimax Play's focus position is now followed: from the next launch the focus sits 8.6% toward the nose from the point you look at."
+        && PimaxFovea.Updated(usual.Pimax, GazeMode.Fixed, centred) == "Pimax Play's focus position is now followed: the focus now sits 8.6% toward the nose from the middle of the view.", PimaxFovea.WillUpdate(usual.Pimax, written: centred));
     var written = AppliedFovea.From(usual.Profile, usual.Pimax.Stamp);
     Require(written.Placed && PimaxFovea.ChangedSinceApply(p, written, path) is null && JsonData.Deserialize<AppliedFovea>(JsonData.Serialize(written)) == written && !JsonData.Serialize(centred).Contains("quadGaze", StringComparison.Ordinal), JsonData.Serialize(written));
     Require(PimaxFovea.Read(Make("pimax-place/moved.json", Fine(new(.70, .16, .66, .66), new(.16, .70, .66, .66))))! is { } moved && moved.Stamp != usual.Pimax.Stamp && PimaxFovea.WillUpdate(moved, written: written).StartsWith("Pimax Play changed", StringComparison.Ordinal), "a change of the place alone is seen");
@@ -8447,6 +8453,31 @@ Test("Head angle moves fixed focus only and keeps the pilot's offsets", () =>
         "dcsvr_head_yaw_gain=-0.2", "dcsvr_head_pitch_deadzone=3" })
         Require(text.Contains(line, StringComparison.Ordinal), line);
     Require((on with { EngineOptimizations = false }).EngineModuleRequired, "The DCS view command needs the Lua hook");
+});
+Test("Profile migration: a Horizontal position set by hand keeps the focus area in its place on the corrected centre", () =>
+{
+    var state = Path.GetFullPath(Path.Combine(root, "migration-horizontal")); Directory.CreateDirectory(Path.Combine(state, "presets"));
+    var own = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaSource = FoveaSource.Profile, Gaze = GazeMode.Fixed, QuadVerticalOffset = -.1 };
+    string Saved(string name) => File.ReadAllText(Path.Combine(state, "presets", name + ".json"));
+    void Put(string name, double offset, GazeMode gaze = GazeMode.Fixed) => File.WriteAllText(Path.Combine(state, "presets", name + ".json"), JsonData.Serialize(own with { QuadHorizontalOffset = offset, Gaze = gaze }));
+    // -20 on the slider is 5% of the view toward the nose of the old centre: 2.1% of the new one, -8 on the slider.
+    Put("inward", -.1); Put("outward", .05); Put("mended by hand", -.06); Put("far", .48); Put("eyes", -.2, GazeMode.EyeTracked); Put("centred", 0); Put("broken", .9);
+    var centred = Saved("centred"); var broken = Saved("broken");
+    new DraftStore(state).Save(own with { QuadHorizontalOffset = -.1 }, @"C:\DCS\bin\DCS.exe", null);
+    var applied = Path.Combine(state, "applied.json"); File.WriteAllText(applied, JsonData.Serialize(own with { QuadHorizontalOffset = -.1 })); var appliedText = File.ReadAllText(applied);
+    var log = new List<string>(); var start = ProfileMigrations.AtStart(state, applied, log.Add);
+    double Now(string name) => JsonData.Deserialize<VrProfile>(Saved(name)).QuadHorizontalOffset;
+    Require(start.Ran.Contains(ProfileMigrations.HorizontalFromAhead) && Now("inward") == -.04 && Now("outward") == .11 && Now("mended by hand") == 0 && Now("far") == .5 && Now("eyes") == -.14, $"{Now("inward")} {Now("outward")} {Now("mended by hand")} {Now("far")} {Now("eyes")}");
+    Require(!Saved("mended by hand").Contains("-0", StringComparison.Ordinal) || Saved("mended by hand").Contains("-0.1", StringComparison.Ordinal), "never -0");
+    Require(Saved("centred") == centred && Saved("broken") == broken, "0 was never placed; a value out of range is left to the page");
+    Require(new DraftStore(state).Load()!.Profile == own with { QuadHorizontalOffset = -.04 } && PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(-.04)) == -8, "the draft: -8 on the slider");
+    Require(start.MigratedApplied is { QuadHorizontalOffset: -.04 } shown && File.ReadAllText(applied) == appliedText && ProfileMigrations.Status(own with { QuadHorizontalOffset = -.1 }, shown)!.StartsWith("Horizontal position now counts from straight ahead", StringComparison.Ordinal), "said with the applied profile");
+    Require(ProfileMigrations.Status(own with { Gaze = GazeMode.EyeTracked, QuadHorizontalOffset = -.1 }, own with { Gaze = GazeMode.EyeTracked, QuadHorizontalOffset = -.04 }) is null, "not in use: nothing to say");
+    Require(!ProfileMigrations.Run(state).Contains(ProfileMigrations.HorizontalFromAhead) && Now("inward") == -.04, "once");
+    // An imported file: by its date; one with a key of this version is its own.
+    var file = JsonData.Serialize(own with { QuadHorizontalOffset = -.1 }); DateTime before = new(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc), after = new(2027, 1, 20, 0, 0, 0, DateTimeKind.Utc);
+    double Import(string json, DateTime when) => JsonData.Deserialize<VrProfile>(ProfileMigrations.ForImport(json, when)).QuadHorizontalOffset;
+    Require(Import(file, before) == -.04 && Import(file, after) == -.1 && Import(JsonData.Serialize(own with { QuadHorizontalOffset = -.1, QuadHeadFocus = true }), before) == -.1, "imported");
 });
 Test("Horizontal fixed offset (GitHub #58): mirrored per eye by the layer, written for a fixed focus only when set, 0 as before", () =>
 {
