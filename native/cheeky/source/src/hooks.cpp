@@ -1,7 +1,9 @@
 #include "vulkan_observer.hpp"
 #include "dcs_log_roll.hpp"
+#include "dcs_near_block.hpp"
 #include "dcs_quad_focus_env.hpp"
 #include "dcs_key_handover.hpp"
+#include "dcs_hook_scan_policy.hpp"
 #include "dcs_nr_failure_latch.hpp"
 #include "ngx_frame_contract.hpp"
 #include "exposure_diagnostics.hpp"
@@ -55,6 +57,7 @@
 #include <iterator>
 #include <mutex>
 #include <vector>
+extern "C" IMAGE_DOS_HEADER __ImageBase; // DCS Control: this DLL (log_memory_below_runtime)
 
 namespace cheeky::foveated_dlss {
 
@@ -687,6 +690,10 @@ VOID NTAPI hook_debug_loader_notification(
     ];
     event.ready.store(false, std::memory_order_release);
     const auto& entry = reason == 1U ? data->loaded : data->unloaded;
+    // DCS Control: under the loader lock, VirtualQuery / VirtualAlloc / VirtualFree only; logged by the worker's drain.
+    if (entry.base_dll_name != nullptr)
+        cheeky::dcsvr::dcs_near_blocks.on_loader(reason, entry.base_dll_name->buffer,
+            entry.base_dll_name->length / sizeof(wchar_t), entry.dll_base, entry.size_of_image);
     event.sequence = sequence;
     event.reason = reason;
     event.dll_base = entry.dll_base;
@@ -720,6 +727,25 @@ void drain_hook_debug_loader_events() noexcept {
             static_cast<unsigned long>(event.size_of_image)
         );
     }
+    const char* low_name{};
+    void* low_image{};
+    unsigned kept_blocks{};
+    while (cheeky::dcsvr::dcs_near_blocks.take_log(low_name, low_image, kept_blocks)) // DCS Control
+        trace_event("%s is loaded at %p, outside the usual DLL range: %u of 2 address blocks of 64 KB kept near it for the %s",
+            low_name, low_image, kept_blocks, low_name == cheeky::dcsvr::dcs_d3d12core ? "D3D12 observer" : "DLSS hooks");
+}
+
+// DCS Control: D3D12Core.dll is low, so something held a part of its place just below this DLL: what lies there now.
+void log_memory_below_runtime() noexcept {
+    const auto runtime = reinterpret_cast<std::uintptr_t>(&__ImageBase);
+    trace_event("Memory map of the 4 MB below Cheeky's runtime at %p, lowest first (D3D12Core.dll is loaded low)",
+        static_cast<void*>(&__ImageBase));
+    cheeky::dcsvr::dcs_memory_map(runtime - 0x400000U, runtime, [](const cheeky::dcsvr::DcsMemoryPiece& piece) noexcept {
+        trace_event("Memory map: %p to %p %s, %llu KB, committed %llu KB, allocation %p, protection 0x%lX %ls",
+            reinterpret_cast<void*>(piece.from), reinterpret_cast<void*>(piece.to), piece.kind(),
+            static_cast<unsigned long long>((piece.to - piece.from) / 1024U),
+            static_cast<unsigned long long>(piece.committed / 1024U), piece.allocation, piece.protect, piece.file);
+    });
 }
 
 void install_hook_debug_diagnostics() noexcept {
@@ -756,6 +782,7 @@ void install_hook_debug_diagnostics() noexcept {
     );
     if (status >= 0) {
         hook_debug_loader_cookie.store(cookie, std::memory_order_release);
+        cheeky::dcsvr::dcs_near_blocks.check_loaded(); // DCS Control: the DLLs may be there already
     }
     trace_event(
         "HOOKDBG DLL notification register status=0x%08lX cookie=%p",
@@ -786,6 +813,7 @@ void uninstall_hook_debug_diagnostics() noexcept {
         }
     }
     drain_hook_debug_loader_events();
+    cheeky::dcsvr::dcs_near_blocks.forget(); // DCS Control: no notification, no news of an unload
     const auto veh = hook_debug_veh.exchange(nullptr, std::memory_order_acq_rel);
     if (veh != nullptr) {
         static_cast<void>(RemoveVectoredExceptionHandler(veh));
@@ -5907,12 +5935,18 @@ template <typename T>
     }
 
     void* trampoline{};
-    const auto create_result = MH_CreateHook(target, detour, &trampoline);
+    // DCS Control: without room near a low DLL, a block kept since it was loaded is given back for the hook.
+    unsigned released_blocks{};
+    const auto create_result = cheeky::dcsvr::dcs_near_blocks.create_hook(target, released_blocks, [&]() noexcept {
+        return MH_CreateHook(target, detour, &trampoline);
+    });
     trace_event(
         "HOOKDBG MinHook create export=%s target=%p result=%d(%s) trampoline=%p",
         export_name, target, static_cast<int>(create_result),
         hook_debug_minhook_status_name(create_result), trampoline
     );
+    if (released_blocks)
+        trace_event("DLSS hooks: %u kept address block(s) given back for the hook at %p", released_blocks, target);
     if (create_result != MH_OK) {
         trace_event(
             "Direct detour create failed export=%s module=%p target=%p result=%d",
@@ -6790,12 +6824,25 @@ DWORD WINAPI interception_worker(void*) noexcept {
     bool announced{};
     bool streamline_announced{};
     std::uint32_t worker_tick{};
+    cheeky::dcsvr::DcsHookScanPolicy dcs_scan_policy{}; // DCS Control (P1): module rescans only when needed.
     while (event != nullptr &&
            WaitForSingleObject(event, 250U) == WAIT_TIMEOUT) {
         drain_hook_debug_loader_events();
+        if (cheeky::dcsvr::dcs_near_blocks.take_map()) log_memory_below_runtime(); // DCS Control: once per session
         poll_openvr_hooks();
-        poll_libovr_hooks();
+        const bool dcs_scan = dcs_scan_policy.due(hook_debug_loader_cookie.load(std::memory_order_acquire) != nullptr,
+            hook_debug_loader_event_sequence.load(std::memory_order_acquire), GetTickCount64());
+        poll_libovr_hooks(dcs_scan);
         if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
+        if (!dcs_scan) {
+            if (dcs_scan_policy.skipped == 1U || dcs_scan_policy.skipped % 14400U == 0U)
+                trace_event("Module rescan idle: no DLL loaded or unloaded (scans=%llu skipped=%llu; safety rescan every %llu s)",
+                    static_cast<unsigned long long>(dcs_scan_policy.scans),
+                    static_cast<unsigned long long>(dcs_scan_policy.skipped),
+                    static_cast<unsigned long long>(cheeky::dcsvr::dcs_hook_scan_safety_ms / 1000U));
+            ++worker_tick;
+            continue;
+        }
         if (streamline_loaded()) {
             if (!streamline_inline_mode.load(std::memory_order_acquire) &&
                 !streamline_inline_install_failed.load(

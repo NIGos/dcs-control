@@ -10,6 +10,7 @@
 #include <d3d12sdklayers.h>
 #include <wrl/client.h>
 #include <chrono>
+#include <mutex>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -18,11 +19,25 @@
 // This executable links the real native observer and NR lifetime/input code.
 // Unrelated gaze/timing/calibration consumers are inert; NVIDIA evaluation is
 // substituted only for the copy test. Lifetime assertions use NrLifetime itself.
+#include <cstdarg>
+#include <string>
+#include <vector>
+std::vector<std::string> dcs_test_log; // DCS Control: the trace lines, for tests/dcs_near_block_tests.cpp
+int run_dcs_near_block_tests(const char* mode);
 namespace cheeky::foveated_dlss {
 void log_info(const char*) noexcept {}
 void log_warning(const char*) noexcept {}
 void log_error(const char*) noexcept {}
-void trace_event(const char*, ...) noexcept {}
+void trace_event(const char* format, ...) noexcept {
+    char line[1024]{};
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    if (dcs_test_log.size() < 1000U) dcs_test_log.emplace_back(line);
+}
 void record_gaze_copy(std::uint64_t, GazeCopyEdge) noexcept {}
 void submit_gaze_copies(std::uint64_t) noexcept {}
 void reset_gaze_copies(std::uint64_t) noexcept {}
@@ -356,6 +371,7 @@ int run_probe_tests() {
 }
 }
 int main(int argc, char** argv) {
+    if (argc==2 && std::strncmp(argv[1],"--near-block",12)==0) return run_dcs_near_block_tests(argv[1]);
     if (argc==2 && std::strcmp(argv[1],"--opaque-vr")==0) return run_legacy_tests();
     if (argc==2 && std::strcmp(argv[1],"--wrapped-reshade")==0) return run_wrapped_tests(false);
     if (argc==2 && std::strcmp(argv[1],"--wrapped-streamline")==0) return run_wrapped_tests(true);

@@ -5,10 +5,12 @@
 #include "dlss_nr_lifetime.hpp"
 #include "d3d12_ngx_dispatch.hpp"
 #include "d3d12_native.hpp"
+#include "dcs_near_block.hpp"
 #include <MinHook.h>
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <new>
 
@@ -46,6 +48,23 @@ struct MethodHook { void* target{}; void* handler{}; bool enabled{}; };
 std::array<MethodHook, max_method_hooks> method_hooks{};
 std::array<std::atomic<void*>, max_method_hooks> continuations{};
 std::size_t method_count{}; // Protected by install_mutex; callbacks use atomics.
+// DCS Control: why the last installation failed, for one log line per change. Protected by install_mutex.
+struct InstallFailure {
+    void* target{};
+    const char* step{};
+    const char* reason{};
+    unsigned released{}; // kept blocks given back for it (dcs_near_block.hpp)
+    bool operator==(const InstallFailure& other) const noexcept {
+        return target == other.target && step == other.step && std::strcmp(reason ? reason : "", other.reason ? other.reason : "") == 0;
+    }
+};
+InstallFailure install_failure{}, logged_failure{};
+unsigned failed_tries{};
+std::atomic<bool> install_no_room{}; // the last installation failed for want of address space near the target
+bool install_failed(void* target, const char* step, const char* reason, unsigned released = 0U) noexcept {
+    install_failure = {target, step, reason, released};
+    return false;
+}
 template<auto Handler, class Signature> struct MethodEntry;
 template<auto Handler, class Result, class... Args>
 struct MethodEntry<Handler, Result(STDMETHODCALLTYPE*)(Args...)> {
@@ -63,15 +82,25 @@ template<class Signature, auto Handler> bool install_method(void* target) {
     std::size_t index{};
     for (; index < method_count; ++index) {
         if (method_hooks[index].target != target) continue;
-        if (method_hooks[index].handler != handler) return false;
+        if (method_hooks[index].handler != handler) return install_failed(target, "lookup", "already hooked as another method");
         if (method_hooks[index].enabled) return true;
         break;
     }
     if (index == method_count) {
-        if (method_count == max_method_hooks) return false;
+        if (method_count == max_method_hooks) return install_failed(target, "lookup", "no hook slot left");
         static const auto entries = MethodEntry<Handler, Signature>::entries(std::make_index_sequence<max_method_hooks>{});
         void* trampoline{};
-        if (MH_CreateHook(target, reinterpret_cast<void*>(entries[index]), &trampoline) != MH_OK) return false;
+        // DCS Control: without room near the target, a block kept since D3D12Core.dll was loaded is given back for it.
+        unsigned released{};
+        const auto created = cheeky::dcsvr::dcs_near_blocks.create_hook(target, released, [&]() noexcept {
+            return MH_CreateHook(target, reinterpret_cast<void*>(entries[index]), &trampoline);
+        });
+        if (released && created == MH_OK)
+            trace_event("D3D12 observer: %u kept address block(s) given back for the hook at %p", released, target);
+        if (created != MH_OK) {
+            if (created == MH_ERROR_MEMORY_ALLOC) install_no_room = true;
+            return install_failed(target, "create", MH_StatusToString(created), released);
+        }
         // Publish before enabling; game threads may enter immediately. Retain
         // partial installations on failure and retry them without allocating
         // another slot or disturbing an already-working observer family.
@@ -80,7 +109,7 @@ template<class Signature, auto Handler> bool install_method(void* target) {
         ++method_count;
     }
     const auto result = MH_EnableHook(target);
-    if (result != MH_OK && result != MH_ERROR_ENABLED) return false;
+    if (result != MH_OK && result != MH_ERROR_ENABLED) return install_failed(target, "enable", MH_StatusToString(result));
     method_hooks[index].enabled = true;
     return true;
 }
@@ -104,6 +133,7 @@ public:
         std::array<void*, 3> methods{};
         ULONGLONG attempted_at{}, used_at{};
         bool attempted{}, succeeded{}, hooks_ready{};
+        std::uint64_t retry_ms{1000U}; // DCS Control: dcs_observer_retry_ms
     };
     // Wrappers can share private data with the native device while exposing
     // different queue/list factories. Never transfer a successful probe across
@@ -386,15 +416,31 @@ bool initialize_native_observer(ID3D12Device* device, ID3D12CommandQueue* queue)
     if (mh != MH_OK && mh != MH_ERROR_ALREADY_INITIALIZED)
         return false;
     const auto before = method_count;
+    install_no_room = false;
     if (!install_method<ExecuteFn, &execute>(targets[0]) ||
         !install_method<ResetFn, &reset>(targets[1]) ||
         !install_method<CopyFn, &copy_resource>(targets[2]) ||
         !install_method<CopyTextureFn, &copy_texture>(targets[3]) ||
         !install_method<ResolveFn, &resolve>(targets[4])) {
-        log_error("Could not install all D3D12 observer methods for this object family");
+        // DCS Control: once per change (it was the same line at every try, without the reason).
+        ++failed_tries;
+        if (!(install_failure == logged_failure)) {
+            logged_failure = install_failure;
+            constexpr std::array<const char*, 5> names{"ExecuteCommandLists", "Reset", "CopyResource", "CopyTextureRegion", "ResolveSubresource"};
+            std::size_t failed{};
+            while (failed + 1U < targets.size() && targets[failed] != install_failure.target) ++failed;
+            log_error("Could not install all D3D12 observer methods for this object family");
+            trace_event("D3D12 observer: method %zu of 5 (%s) at %p not hooked: %s: %s; kept address blocks given back: %u; next try in %llu s",
+                failed + 1U, names[failed], install_failure.target, install_failure.step, install_failure.reason, install_failure.released,
+                static_cast<unsigned long long>(cheeky::dcsvr::dcs_observer_retry_ms(install_no_room.load()) / 1000U));
+        }
         return false;
     }
     ready = true;
+    cheeky::dcsvr::dcs_near_blocks.release_rest(targets[0]);
+    if (failed_tries) trace_event("D3D12 observer: installed after %u failed tries", failed_tries);
+    failed_tries = 0U;
+    logged_failure = {};
     if (before != method_count)
         trace_event("D3D12 observer family ready methods=%zu execute=%p reset=%p copy=%p texture=%p resolve=%p untracked_unlocked=1",
             method_count, targets[0], targets[1], targets[2], targets[3], targets[4]);
@@ -444,15 +490,17 @@ bool ensure_native_observer(ID3D12GraphicsCommandList* list) noexcept {
     cached->methods = factories;
     cached->used_at = now;
     if (cached->succeeded) return true;
-    if (cached->attempted && cached->hooks_ready == ready.load() && now - cached->attempted_at < 1000U)
+    if (cached->attempted && cached->hooks_ready == ready.load() && now - cached->attempted_at < cached->retry_ms)
         return false;
     ComPtr<ID3D12CommandQueue> queue;
     D3D12_COMMAND_QUEUE_DESC desc{};
     cached->attempted = true;
     cached->attempted_at = now;
+    install_no_room = false;
     cached->succeeded = SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))) &&
         initialize_native_observer(device.Get(), queue.Get());
     cached->hooks_ready = ready.load();
+    cached->retry_ms = cheeky::dcsvr::dcs_observer_retry_ms(!cached->succeeded && install_no_room.load());
     return cached->succeeded;
 }
 NativeObserverStatus native_observer_status() noexcept {

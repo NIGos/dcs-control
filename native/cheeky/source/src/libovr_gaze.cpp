@@ -40,6 +40,7 @@ constexpr ULONGLONG pvr_stall_ms = 200;
 std::mutex hook_mutex;
 std::atomic<bool> stopping{}, armed{};
 ULONGLONG next_scan{};
+std::atomic<unsigned long long> module_searches{}; // DCS Control (P1), in the snapshot
 bool arm_failed{};
 char module_name[64]{};
 std::vector<void*> inline_hooks;
@@ -839,15 +840,16 @@ void observe_pvr_implementations() {
 }
 }  // namespace
 
-void poll_libovr_hooks() noexcept {
+void poll_libovr_hooks(const bool search) noexcept {
     if (stopping.load()) return;
     std::lock_guard lock(hook_mutex);
     if (stopping.load()) return;
     try {
         if (!armed.load() && !arm_failed) {
             const auto now = GetTickCount64();
-            if (now < next_scan) return;
+            if (!search || now < next_scan) return;
             next_scan = now + 1000;
+            module_searches.fetch_add(1);
             if (const auto module = find_runtime_module()) arm_runtime(module);
         }
         // PVR is observed only for a LibOVR game on the Pimax runtime.
@@ -983,6 +985,7 @@ std::string libovr_gaze_json() {
             << ",\"projection_frames\":" << projection_frames << ",\"projection_layers\":" << projection_layers
             << ",\"submission_api\":" << submission_api << ",\"submitted_eye_rotation\":" << submitted_rotation;
     }
+    out << ",\"module_searches\":" << module_searches.load();
     out << ",\"calibration_pair_deferrals\":" << calibration_deferrals.load();
     out << ",\"pvr\":{\"client\":" << sample.attached << ",\"interface_minor\":" << (sample.attached ? pvr_client.minor : 0)
         << ",\"session_captured\":" << sample.session << ",\"session_route\":\""

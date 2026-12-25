@@ -235,7 +235,7 @@ set_tests_properties(CheekyNrLifetimeTestsNoDebugLayer PROPERTIES
     ENVIRONMENT "CHEEKY_NR_TEST_NO_DEBUG_LAYER=1")
 
 add_executable(CheekyNrObserverTests
-    tests/nr_observer_tests.cpp tests/nr_lifetime_tests.cpp tests/d3d12_composite_tests.cpp
+    tests/nr_observer_tests.cpp tests/dcs_near_block_tests.cpp tests/nr_lifetime_tests.cpp tests/d3d12_composite_tests.cpp
     src/dlss_nr_lifetime.cpp src/dlss_nr_input.cpp src/dlss_nr_contract.cpp
     src/d3d12_output_contract.cpp src/foveation.cpp src/settings.cpp src/graphics_observer.cpp
     src/d3d12_ngx_dispatch.cpp
@@ -253,6 +253,11 @@ if(MSVC)
 endif()
 add_test(NAME CheekyNrObserverTests COMMAND CheekyNrObserverTests)
 add_test(NAME CheekyNrObserverOpaqueVR COMMAND CheekyNrObserverTests --opaque-vr)
+# DCS Control: hooks near a D3D12Core.dll that Windows mapped among the heaps (77: Windows mapped it as usual).
+foreach(mode near-block near-block-low near-block-none)
+    add_test(NAME DcsObserver-${mode} COMMAND CheekyNrObserverTests --${mode})
+endforeach()
+set_tests_properties(DcsObserver-near-block-low DcsObserver-near-block-none PROPERTIES SKIP_RETURN_CODE 77)
 foreach(proxy reshade streamline)
     add_test(NAME CheekyNrObserver-${proxy} COMMAND CheekyNrObserverTests --wrapped-${proxy})
 endforeach()

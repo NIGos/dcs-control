@@ -8,7 +8,8 @@ namespace cheeky::foveated_dlss {
 // LibOVR runtime the game has already loaded (identified by its exports) and,
 // on Pimax, the game's existing PVR session for eye tracking. Never loads,
 // initializes or creates a VR runtime or session.
-void poll_libovr_hooks() noexcept;
+// DCS Control (P1): search = false leaves out the search for a runtime that is not found yet.
+void poll_libovr_hooks(bool search) noexcept;
 // Called after worker exit and before global MinHook teardown.
 void stop_libovr_hooks() noexcept;
 bool read_libovr_gaze(const Settings&, IUnknown*, CheekyGazeSnapshotV1&, std::uint64_t native_identity = 0) noexcept;

@@ -276,14 +276,17 @@ bool install_graphics_hooks() {
     desc.BufferCount=2; desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
     ComPtr<ID3D11Device> d11;
     bool observed{};
-    if (SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d11,nullptr,nullptr)) ||
-        SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d11,nullptr,nullptr))) {
+    if (SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d11,nullptr,nullptr))) {
         ComPtr<IDXGISwapChain1> chain;
         if (SUCCEEDED(factory->CreateSwapChainForHwnd(d11.Get(),window,&desc,nullptr,nullptr,&chain)))
             observed = observe_chain(chain.Get(),d11.Get());
     }
     ComPtr<ID3D12Device> d12;
-    if (SUCCEEDED(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d12)))) {
+    ComPtr<IDXGIFactory4> software_factory;
+    ComPtr<IDXGIAdapter> software_adapter;
+    if (SUCCEEDED(factory.As(&software_factory)) &&
+        SUCCEEDED(software_factory->EnumWarpAdapter(IID_PPV_ARGS(&software_adapter))) &&
+        SUCCEEDED(D3D12CreateDevice(software_adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d12)))) {
         ComPtr<ID3D12CommandQueue> queue;
         D3D12_COMMAND_QUEUE_DESC qdesc{};
         if (SUCCEEDED(d12->CreateCommandQueue(&qdesc,IID_PPV_ARGS(&queue)))) {

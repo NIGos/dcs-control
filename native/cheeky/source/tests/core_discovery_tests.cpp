@@ -172,6 +172,7 @@ struct Calls12 {
             releases() == before_release + 1, "DX12 callbacks must stay with their owning module");
     }
 };
+#include "dcs_low_ngx_test.inc"
 void test_dx12_ota(const wchar_t* runtime_path, const wchar_t* fixture_path) {
     const auto directory = fs::absolute(fs::path(runtime_path)).parent_path() /
         (L"dx12-ota-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -320,6 +321,7 @@ int wmain(int argc, wchar_t** argv) {
         if (std::wstring(argv[1]) == L"dx11-ota") {
             test_dx11_ota(argv[2], argv[3]); return 0;
         }
+        if (std::wstring(argv[1]) == L"low-ngx") return test_low_ngx(argv[2], argv[3]);
         if (std::wstring(argv[1]) == L"dx12-ota") {
             test_dx12_ota(argv[2], argv[3]); return 0;
         }

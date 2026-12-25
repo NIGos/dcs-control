@@ -30,6 +30,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include "../src/dcs_hook_scan_policy.hpp"
 #include "../src/dcs_log_roll.hpp"
 #include <filesystem>
 #include <fstream>
@@ -2051,12 +2052,12 @@ int run_dcs_nr_focus_tests() {
     catch (const std::exception& e) { std::cerr << "DCS NR focus shape: " << e.what() << '\n'; return 1; }
 }
 #include "dcs_status_tests.inc"
+#include "dcs_efficiency_tests.inc"
 #include "../src/dcs_transport_worker.hpp"
 #include "dcs_transport_worker_unit_tests.inc"
 #include "../src/dcs_feature_reuse.hpp"
 #include "dcs_feature_reuse_unit_tests.inc"
 int run_dcs_status_tests() {
-    try { dcs_status_block_test(); return 0; }
     try { dcs_status_block_test(); dcs_hook_scan_policy_test(); dcs_transport_worker_unit_test(); dcs_feature_reuse_unit_test(); return 0; }
     catch (const std::exception& e) { std::cerr << "DCS VR status block: " << e.what() << '\n'; return 1; }
 }

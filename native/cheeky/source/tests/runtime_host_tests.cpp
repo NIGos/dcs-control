@@ -1,5 +1,6 @@
 #include "runtime_host_api.hpp"
 #include "runtime_api.hpp"
+#include "dcs_hook_scan_policy.hpp"
 #include "processing_owner.hpp"
 #include "mock_ngx_parameters.hpp"
 #include <Windows.h>
@@ -673,6 +674,7 @@ int main(int argc, char** argv) {
         bool ota_transport{}, ota_only{};
         bool uevr{}, dx11{}, conflict{}, optiscaler{}, transport{}, forwarded_transport{},depth24{},backpressure{},init_failure{},release_drain{};
         unsigned openvr_version{}, libovr_mode{};
+        bool dcs_libovr_idle{};
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg == "--dx11") dx11 = true;
@@ -681,6 +683,7 @@ int main(int argc, char** argv) {
             else if (arg == "--libovr-borrowed") libovr_mode = 3;
             else if (arg == "--libovr-copied-table") libovr_mode = 4;
             else if (arg == "--libovr-late") libovr_mode = 5;
+            else if (arg == "--libovr-idle") dcs_libovr_idle = true; // DCS Control (P1)
             else if (arg == "--conflict") conflict = true;
             else if (arg == "--uevr") uevr = true;
             else if (arg == "--optiscaler") optiscaler = true;
@@ -884,6 +887,23 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (uevr) require(contains(snapshot(get), "\"D3D11D3D12Transport\":true"), "UEVR loads saved transport preference");
+        if (dcs_libovr_idle) {
+            const auto searches = [&] { return field(snapshot(get), "module_searches"); };
+            Sleep(cheeky::dcsvr::dcs_hook_scan_startup_ms + 1000U);
+            const auto quiet = searches();
+            require(quiet >= 15, "LibOVR is searched for every second after the start");
+            Sleep(8000);
+            require(searches() <= quiet + 1, "No DLL loaded: at most the safety search in 8 s, not one a second");
+            require(LoadLibraryW((bin / "test-fixtures" / "LibPVRClient64.dll").c_str()) &&
+                LoadLibraryW((bin / "test-fixtures" / "LibOVRRT64_1.dll").c_str()), "Load the LibOVR fixtures late");
+            const auto loaded = GetTickCount64();
+            while (!contains(snapshot(get), "\"hooked\":true") && GetTickCount64() - loaded < 5000U) Sleep(20);
+            require(contains(snapshot(get), "\"hooked\":true"), "A LibOVR loaded in flight is found and hooked");
+            detach(attachment);
+            printf("PASS: LibOVR searched %.0f times in 21 s, then idle; hooked %llu ms after it loaded\n",
+                static_cast<double>(quiet), GetTickCount64() - loaded);
+            return 0;
+        }
         if (libovr_mode) {
             verify_libovr(libovr_mode, fake_libovr, fake_pvr, get, command, attachment);
             detach(attachment);
