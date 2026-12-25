@@ -22,6 +22,7 @@ docs/notices/notices.json.sig -text
 *.webp binary
 src/DcsVr.App/ui/**/*.png binary
 src/DcsVr.App/ui/**/*.jpg binary
-# The files DCS Control changes in, or adds to, the layers it builds from pinned upstream sources: LF here, CRLF in external/.
-native/ofxr/** text eol=lf
-native/quadviews/source/** text eol=lf
+# The files DCS Control changes in, or adds to, the layers it builds from pinned upstream sources: LF here, whatever scripts/layer-source.ps1 gives them in external/.
+native/ofxr/** text=auto eol=lf
+native/quadviews/source/** text=auto eol=lf
+native/cheeky/source/** text=auto eol=lf
