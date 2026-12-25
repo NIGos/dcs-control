@@ -27,7 +27,7 @@ using dcsvr::live::Reloader;
 using dcsvr::live::Result;
 using dcsvr::live::Values;
 
-const Context Dcs{"DCS World", "DCS.exe", "Pimax OpenXR", "Pimax Crystal Super"};
+const Context Dcs{"DCS", "DCS.exe", "Pimax OpenXR", "Pimax Crystal Super"};
 
 void WriteText(const std::wstring& path, const std::string& text) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -74,8 +74,10 @@ int main() {
                                "dcsvr_periphery_sharpen=0.4\r\n"
                                "[exe:Other]\r\n"
                                "sharpen_focus_view=0.9\r\n"
-                               "[app:DCS World]\r\n"
+                               "[app:DCS]\r\n"
                                "dcsvr_sharpen_taper=1\r\n"
+                               "[app:DCS World]\r\n"  // not the name DCS gives itself
+                               "sharpen_focus_view=0.8\r\n"
                                "[Pimax]\r\n"  // a runtime or system name: active
                                "dcsvr_temporal=1\r\n"
                                "[Varjo]\r\n"
@@ -86,10 +88,10 @@ int main() {
                                "dcsvr_temporal_ramp_deg=nan\r\n"  // not finite: kept
                                "dcsvr_temporal_clip= 2.5\r\n",
                                Dcs, v);
-        Check(Near(v.sharpen, 0.3f), "parser: a key before any section is active; [exe:Other] is not");
+        Check(Near(v.sharpen, 0.3f), "parser: a key before any section is active; [exe:Other] and [app:DCS World] are not");
         Check(Near(v.smoothing, 0.5f), "parser: [exe:DCS] active, smoothen_focus_view_edges clamped to 0.5");
         Check(Near(v.peripherySharpen, 0.4f), "parser: '#' and '//' comments skipped");
-        Check(v.taper, "parser: [app:DCS World] matches the application name");
+        Check(v.taper, "parser: [app:DCS] matches the application name");
         Check(v.temporal, "parser: [Pimax] matches the runtime name, CRLF lines");
         Check(Near(v.tauMs, 200.f), "parser: [Varjo] inactive, [Crystal Super] matches the system name, tau clamped");
         Check(Near(v.clip, 2.5f), "parser: a value that does not parse is skipped, leading blanks parse");
@@ -326,6 +328,21 @@ int main() {
                   !dcsvr::live::SameGaze(Values{}.gaze, glide.gaze) &&
                   dcsvr::live::Changes(Values{}, glide) == "dcsvr_gaze_glide_ms 0 -> 40",
               "fovea temporal: each is a reload's change and named in the log; the glide is a gaze setting");
+        // Focus distance (0049): the default is the constant's, a negative value is -1, 0 is 0, above 0 it is metres, 0.1
+        // to 1000; a gaze setting too, and named in the log.
+        const auto distance = [](const char* value) {
+            Values v;
+            dcsvr::live::ApplyKey("dcsvr_focus_distance", value, v);
+            return v;
+        };
+        Check(Values{}.gaze.focusDistance == dcsvr::FocusDistanceDefault && distance("x").gaze.focusDistance == dcsvr::FocusDistanceDefault &&
+                  dcsvr::FocusDistance(std::nanf("")) == dcsvr::FocusDistanceDefault && distance("-7").gaze.focusDistance == -1.f &&
+                  distance("0").gaze.focusDistance == 0.f && Near(distance("1.5").gaze.focusDistance, 1.5f) &&
+                  Near(distance("0.01").gaze.focusDistance, 0.1f) && Near(distance("5000").gaze.focusDistance, 1000.f),
+              "focus distance: the default, a value that does not parse, below, at and above 0, and the limits");
+        Check(!dcsvr::live::SameGaze(distance("-1").gaze, distance("1").gaze) && !(distance("0") == distance("1")) &&
+                  dcsvr::live::Changes(distance("-1"), distance("1.5")) == "dcsvr_focus_distance -1 -> 1.5" && dcsvr::live::IsLiveKey("dcsvr_focus_distance"),
+              "focus distance: a reload's change, handed on with the gaze settings and named in the log");
         Values fade, fadeHigh;
         const bool fadeParsed = dcsvr::live::ApplyKey("dcsvr_focus_fade_in", "2", fade);
         dcsvr::live::ApplyKey("dcsvr_focus_fade_in", "9", fadeHigh);

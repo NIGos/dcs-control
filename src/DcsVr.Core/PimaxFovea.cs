@@ -72,8 +72,8 @@ public sealed record PimaxPreset(int Level, string Name, double FocusDensity, do
 /// worn headset has confirmed these, nor whether the runtime widens the focus near the view's edge as Quad Views does.
 /// The view's angles are a Crystal Super's; another headset's differ a little.
 /// The focus centre without a gaze is at tangent −0.042 in the left eye, 2.4 degrees outwards of straight ahead, in
-/// presets and Custom alike; whether the bundled layer's fixed focus already sits there was not measured, so no
-/// horizontal offset is written.
+/// presets and Custom alike. The bundled layer's fixed focus sits there too with dcsvr_focus_distance=-1 (the built layer
+/// before a pretend runtime, eyes 65.5 mm apart), by default 1.9 degrees toward the nose; no horizontal offset is written.
 /// </summary>
 public static class PimaxPresets
 {

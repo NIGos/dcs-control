@@ -49,6 +49,16 @@ struct GazeVec2 {
     float x{}, y{};
 };
 
+// dcsvr_focus_distance (patch 0049): where each eye's focus is aimed, tracked and fixed. Above 0: at the point that many
+// metres along the gaze (or straight ahead), from the eye's own place (0.1 to 1000); the default lies between a cockpit's
+// panels and the outside. 0: along the gaze itself, the same direction for both eyes. Negative (-1): outward by the eye's
+// place, as Quad Views 1.1.3 does.
+inline constexpr float FocusDistanceDefault = 1.f;
+inline float FocusDistance(float value) {
+    if (std::isnan(value)) return FocusDistanceDefault;
+    return value > 0.f ? std::clamp(value, 0.1f, 1000.f) : value < 0.f ? -1.f : 0.f;
+}
+
 // The defaults are the filter without the tail and without the lost-gaze ease.
 struct GazeSettings {
     bool widening{false};
@@ -61,6 +71,7 @@ struct GazeSettings {
     float endSpeed{50.f};   // with `tail`: deg/s below which a lead saccade ends (at most `speed`)
     float lostEaseMs{0.f};  // 0: the focus jumps to the fixed one when the gaze is lost
     float glideMs{0.f};     // 0: a focus move outside saccades is shown in one frame (see "Glide")
+    float focusDistance{FocusDistanceDefault};  // read by the layer, not by the filter
 };
 
 struct GazeStats {
@@ -218,6 +229,17 @@ class GazeFilter {
         out = {e.lostFrom.x + (to.x - e.lostFrom.x) * k, e.lostFrom.y + (to.y - e.lostFrom.y) * k};
         if (progress) *progress = k;
         return true;
+    }
+
+    // The focus lies at another place on the views from the next frame on (dcsvr_focus_distance changed in flight). The
+    // filter lets go of the points it holds of the old one: the step is neither a saccade's lead nor held back by the
+    // deadzone or the glide.
+    void PlaceChanged() {
+        for (EyeState& e : m_eyes) {
+            e.time = 0;
+            e.stableValid = e.shownValid = false;
+            for (Box& b : e.boxes) b.time = 0;
+        }
     }
 
     // The focus box's half size (NDC) while the focus eases: the tracked size (with its widening) at progress 0, the

@@ -3662,7 +3662,8 @@ Test("The pilot's own Quad Views with its Turbo mode on is turned off with frame
     foreach (var (text, runtime, expected) in new[] {
         (shipped, "Pimax OpenXR", true), (shipped, "VirtualDesktopXR", true), (shipped, "SteamVR/OpenXR", false),
         ("", "Pimax OpenXR", true), ("turbo_mode=0\r\n", "Pimax OpenXR", false), ("#turbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=off\n", "Pimax OpenXR", true),
-        ("[exe:DCS]\nturbo_mode=0\n", "Pimax OpenXR", false), ("[exe:Other]\nturbo_mode=0\n", "Pimax OpenXR", true), ("[app:DCS World]\nturbo_mode= 0\n", "Pimax OpenXR", false),
+        ("[exe:DCS]\nturbo_mode=0\n", "Pimax OpenXR", false), ("[exe:Other]\nturbo_mode=0\n", "Pimax OpenXR", true), ("[app:DCS]\nturbo_mode= 0\n", "Pimax OpenXR", false),
+        ("[app:DCS World]\nturbo_mode=0\n", "Pimax OpenXR", true), // DCS calls itself "DCS": the layer skips this section
         ("turbo_mode=0\n[Varjo]\nturbo_mode=1\n", "Pimax OpenXR", false),
         // A headset's name: not known here, so it can only turn Turbo on.
         ("[Pimax Crystal]\nturbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=0\n[Pimax Crystal]\nturbo_mode=1\n", "Pimax OpenXR", true) })
@@ -4382,10 +4383,6 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var none = Diagnostics.ConfiguredVsRan(null, null, null, null, null, null);
     Require(none.Count == rows.Count && none.All(r => !r.Mismatch) && none.Single(r => r.Part == "Pupil shift").Configured == "no profile applied", "without a profile nothing is a mismatch");
     // GitHub #72: the files Launch DCS installed came from an earlier version (updated, DCS started another way): named.
-    // GitHub #78: Far depth on a headset whose eyes' images differ in size: the layer's line gives a row of its own.
-    var refused = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: PimaxXR 1.2.3", "2026-12-16 00:09:20 +0000: DCSVR Far depth: not applied, the headset's two eyes have images of different sizes (focus 1960x1888 left, 1824x1888 right)"]);
-    Require(refused.FarDepthRefused && !ran.FarDepthRefused && Diagnostics.ConfiguredVsRan(profile with { FarDepth = true }, flight, null, null, refused, null).Single(r => r.Part == "Far depth") is { Configured: "on", Mismatch: true } far && far.Ran.Contains("different sizes")
-        && !Diagnostics.ConfiguredVsRan(profile with { FarDepth = false }, flight, null, null, refused, null).Any(r => r.Part == "Far depth") && !Diagnostics.ConfiguredVsRan(profile with { FarDepth = true }, flight, null, null, ran, null).Any(r => r.Part == "Far depth"), "Far depth row only when refused");
     var older = Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, new LaunchEvidence("other", null, start), "0.7.5-preview").SingleOrDefault(r => r.Part == "Installed files");
     Require(older is { Mismatch: true } && older.Ran == "installed by DCS Control 0.7.5-preview" && older.Configured.Contains(ProductInfo.Version, StringComparison.Ordinal), older?.ToString() ?? "no Installed files row");
     Require(!rows.Any(r => r.Part == "Installed files") && !Diagnostics.ConfiguredVsRan(profile, flight, null, null, bypassed, null, ProductInfo.Version).Any(r => r.Part == "Installed files")

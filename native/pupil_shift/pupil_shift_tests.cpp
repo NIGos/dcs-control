@@ -22,6 +22,7 @@
 #include "pupil_math.hpp"
 #include "pvr_gaze.hpp"
 #include "settings_io.hpp"
+#include "../../tests/quadviews-locate/view_layouts.h"
 
 using namespace pupil_shift;
 
@@ -1757,6 +1758,45 @@ int main() {
         check(length(pupil_offset(rest, {0, 0, -1}, 0.0105f)) > 0.0005f, "view-axis reference moves it", length(pupil_offset(rest, {0, 0, -1}, 0.0105f)), 0);
         const Vec3 limited = clamp_gaze(normalized(Vec3{1, 0, -1}), rest, 30);
         check(std::fabs(std::acos(std::clamp(dot(limited, rest), -1.0f, 1.0f)) * 57.29578f - 30) < 1e-3f, "clamp about rest", 0, 30);
+    }
+    // Every view layout Quad Views is tested with (uneven, off centre, cropped, canted): one gaze moves both pupils by the
+    // same vector in the head's frame, straight ahead moves none, and each eye's shifted FOV still shows every object in
+    // its true direction.
+    for (const auto& layout : layouts::All) {
+        Quat turned[2];
+        for (int e = 0; e < 2; ++e) {
+            const float half = float((e ? -layout.cant : layout.cant) * 3.14159265358979 / 360);
+            turned[e] = {0, std::sin(half), 0, std::cos(half)};
+        }
+        const Vec3 head = head_forward(turned[0], turned[1]);
+        const float D = 1.5f, r = 0.0105f;
+        float apart = 0, resting = 0, wrong = 0;
+        for (const auto& look : {Vec3{0, 0, -1}, Vec3{0.3f, 0.1f, -1}, Vec3{-0.45f, -0.3f, -1}, Vec3{0.1f, 0.35f, -1}}) {
+            const Vec3 gaze = normalized(look);
+            Vec3 moved[2];
+            for (int e = 0; e < 2; ++e) {
+                const layouts::Tangents& t = layout.eye[e];
+                const Fov fo{std::atan(float(t.left)), std::atan(float(t.right)), std::atan(float(t.up)), std::atan(float(t.down))};
+                const Vec3 rest = rotate(conjugate(turned[e]), head);
+                const Vec3 P = pupil_offset(rotate(conjugate(turned[e]), gaze), rest, r);
+                moved[e] = rotate(turned[e], P);
+                resting = std::max(resting, length(pupil_offset(rest, rest, r)));
+                const Fov fr = shifted_fov(fo, P, D);
+                for (float across : {0.05f, 0.5f, 0.95f})
+                    for (float down : {0.05f, 0.5f, 0.95f})
+                        for (float z : {0.6f, 3.0f, 1000.0f}) {
+                            const Vec3 X{float(t.left + (t.right - t.left) * across) * z, float(t.up + (t.down - t.up) * down) * z, -z};
+                            float tx, ty;
+                            displayed_tangent(fr, fo, P, X, tx, ty);
+                            const Vec3 seen = normalized(Vec3{tx * D, ty * D, -D} - P), truth = normalized(X - P);
+                            wrong = std::max(wrong, length(seen - truth));
+                        }
+            }
+            apart = std::max(apart, length(moved[0] - moved[1]));
+        }
+        std::printf("view layout %s: pupils %.2g mm apart, objects at most %.4f deg off\n", layout.what, apart * 1000, wrong * 57.29578f);
+        check(apart < 1e-7f && resting < 1e-9f, "both pupils move alike in every view layout", apart, resting);
+        check(wrong < 3e-5f, "every view layout shows objects in their direction", wrong, 0);
     }
     // DCS's custom IPD applied by the layer: both eyes move by the same amount along the line between them.
     {

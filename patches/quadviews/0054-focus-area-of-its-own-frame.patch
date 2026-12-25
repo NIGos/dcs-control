@@ -1,0 +1,224 @@
+The focus is shown where its picture was drawn when DCS hands back another frame's focus area.
+
+DCS locates the next frame's views on its simulation thread while its render thread still draws this one, so the field
+of view it hands back for the focus views in xrEndFrame can be another frame's, where the gaze is by then. Upstream's
+remedy, a record per display time, asked for the application name "DCS World". DCS calls itself "DCS", so it never ran.
+
+- DCS is known by either name or by DCS.exe.
+- Every focus area handed out is kept for a second (dcsvr_focus_area.h: 256 places, no allocation). An area handed back
+  that is one of its display time's stands: DCS may locate one time more than once, and the record alone took the last.
+  For any other the last one of its display time is taken; without one, what DCS says stands.
+- dcsvrFocusDrawn decides once per layer, for the composition, the two layers, the edge match and Far depth.
+- The log tells after 30 s, and then every 30 s in which it was not all the frame's own, how many areas and poses were
+  another frame's, by how many degrees and frames.
+
+Another application's focus area is taken as it says, as before.
+
+Upstream accepts "DCS" since 2024-07-15 (mbucchia/Quad-Views-Foveated, commit 6e9df75f).
+
+Tests: tests/quadviews-frame, tests/quadviews-gaze.
+diff --git a/openxr-api-layer/layer.cpp b/openxr-api-layer/layer.cpp
+--- a/openxr-api-layer/layer.cpp
++++ b/openxr-api-layer/layer.cpp
+@@ -35,6 +35,7 @@
+ 
+ #include "views.h"
+ #include "dcsvr_gaze.h"
++#include "dcsvr_focus_area.h"
+ #include "dcsvr_perception.h"
+ #include "dcsvr_depthwarp.h"
+ #include "dcsvr_depth_import.h"
+@@ -232,7 +233,9 @@ namespace openxr_api_layer {
+             m_needDeferredSwapchainReleaseQuirk = runtimeName.find("Varjo") != std::string::npos;
+ 
+             // Game-specific quirks.
+-            m_needFocusFovCorrectionQuirk = GetApplicationName() == "DCS World";
++            // DCSVR focus area (0054): DCS calls itself "DCS".
++            m_needFocusFovCorrectionQuirk = GetApplicationName() == "DCS" || GetApplicationName() == "DCS World" ||
++                                            GetApplicationExecutableName() == "DCS.exe";
+ 
+             return XR_SUCCESS;
+         }
+@@ -1371,20 +1374,6 @@ namespace openxr_api_layer {
+                                             }
+                                         }
+                                     }
+-
+-                                    // Quirk for DCS World: the application does not pass the correct FOV for the focus
+-                                    // views in xrEndFrame(). We must keep track of the correct values for each frame.
+-                                    if (m_needFocusFovCorrectionQuirk) {
+-                                        TraceLocalActivity(local);
+-                                        TraceLoggingWriteStart(local, "xrLocateViews_StoreFovForQuirk");
+-                                        std::unique_lock lock(m_focusFovMutex);
+-
+-                                        m_focusFovForDisplayTime.insert_or_assign(
+-                                            viewLocateInfo->displayTime,
+-                                            std::make_pair(views[xr::QuadView::FocusLeft].fov,
+-                                                           views[xr::QuadView::FocusRight].fov));
+-                                        TraceLoggingWriteStop(local, "xrLocateViews_StoreFovForQuirk");
+-                                    }
+                                 } else {
+                                     // DCSVR (0045): success without a valid view pose (tracking lost). The focus views
+                                     // are filled here too, never left as the caller's buffer held them: their eye's pose
+@@ -1393,15 +1382,8 @@ namespace openxr_api_layer {
+                                         views[i].pose = views[i - xr::StereoView::Count].pose;
+                                         views[i].fov = m_cachedEyeFov[i];
+                                     }
+-                                    // The same quirk for DCS World as above: this frame's focus FOV for xrEndFrame().
+-                                    if (m_needFocusFovCorrectionQuirk) {
+-                                        std::unique_lock lock(m_focusFovMutex);
+-                                        m_focusFovForDisplayTime.insert_or_assign(
+-                                            viewLocateInfo->displayTime,
+-                                            std::make_pair(views[xr::QuadView::FocusLeft].fov,
+-                                                           views[xr::QuadView::FocusRight].fov));
+-                                    }
+                                 }
++                                dcsvrFocusHandOut(viewLocateInfo->displayTime, views);
+                             }
+                         } else {
+                             result = OpenXrApi::xrLocateViews(
+@@ -1899,6 +1881,7 @@ namespace openxr_api_layer {
+ 
+                             projectionViewAllocator.push_back(
+                                 {proj->views[xr::StereoView::Left], proj->views[xr::StereoView::Right]});
++                            dcsvrFocusDrawn(proj, frameEndInfo->displayTime);
+ 
+                             // DCSVR periphery stability: one decision per frame for both eyes (a reset in one eye
+                             // resets both), from the poses DCS rendered with and the gaze of this display time.
+@@ -2001,23 +1984,7 @@ namespace openxr_api_layer {
+                                 }
+ 
+                                 XrCompositionLayerProjectionView focusView = proj->views[focusViewIndex];
+-                                if (m_needFocusFovCorrectionQuirk) {
+-                                    // Quirk for DCS World: the application does not pass the correct FOV for the
+-                                    // focus views in xrEndFrame(). We must keep track of the correct values for
+-                                    // each frame.
+-                                    TraceLocalActivity(local);
+-                                    TraceLoggingWriteStart(local, "xrEndFrame_LookupFovForQuirk");
+-                                    std::unique_lock lock(m_focusFovMutex);
+-
+-                                    bool found = false;
+-                                    const auto& cit = m_focusFovForDisplayTime.find(frameEndInfo->displayTime);
+-                                    if (cit != m_focusFovForDisplayTime.cend()) {
+-                                        focusView.fov = focusViewIndex == xr::QuadView::FocusLeft ? cit->second.first
+-                                                                                                  : cit->second.second;
+-                                        found = true;
+-                                    }
+-                                    TraceLoggingWriteStop(local, "xrEndFrame_LookupFovForQuirk", TLArg(found, "Found"));
+-                                }
++                                focusView.fov = m_dcsvrFocusFov[viewIndex];
+ 
+                                 // DCSVR two layers: the outputs of this eye, its own or (dcsvr_two_layers=2) the
+                                 // arrays on the left eye's entries.
+@@ -2057,7 +2024,7 @@ namespace openxr_api_layer {
+                                         patchedView.subImage.imageRect.offset = {0, 0};
+                                         patchedView.subImage.imageRect.extent = m_dcsvrEyeOut[0]->extent;
+                                     }
+-                                    // The focus: the periphery's pose, the focus FOV (after the DCS quirk), the whole
++                                    // The focus: the periphery's pose, the focus FOV (dcsvrFocusDrawn), the whole
+                                     // image. No depth chain.
+                                     XrCompositionLayerProjectionView& dcsvrFocusOutView = dcsvrFocusViews[viewIndex];
+                                     dcsvrFocusOutView = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+@@ -2189,21 +2156,6 @@ namespace openxr_api_layer {
+                     chainFrameEndInfo.layers = layers.data();
+                     chainFrameEndInfo.layerCount = (uint32_t)layers.size();
+ 
+-                    if (m_needFocusFovCorrectionQuirk) {
+-                        TraceLocalActivity(local);
+-                        TraceLoggingWriteStart(local, "xrEndFrame_AgeFovForQuirk");
+-                        std::unique_lock lock(m_focusFovMutex);
+-
+-                        // Delete all entries older than 1s.
+-                        while (!m_focusFovForDisplayTime.empty() &&
+-                               m_focusFovForDisplayTime.cbegin()->first < frameEndInfo->displayTime - 1'000'000'000) {
+-                            m_focusFovForDisplayTime.erase(m_focusFovForDisplayTime.begin());
+-                        }
+-                        TraceLoggingWriteStop(local,
+-                                              "xrEndFrame_AgeFovForQuirk",
+-                                              TLArg(m_focusFovForDisplayTime.size(), "DictionarySize"));
+-                    }
+-
+                     // Perform deferred swapchains release now.
+                     for (auto swapchain : swapchainsToRelease) {
+                         TraceLoggingWrite(
+@@ -2851,21 +2803,14 @@ namespace openxr_api_layer {
+                                                    [&](const DcsvrDepthViews& views) { return views.used + 8 < m_dcsvrFarFrames; }),
+                                     m_dcsvrDepthViews.end());
+ 
+-            // This frame's eyes: the orientation DCS rendered with and the focus frustum Quad Views handed it (for DCS,
+-            // the quirk's record of this display time, as the composition uses).
++            // This frame's eyes: the orientation DCS rendered with and the focus frustum it drew (dcsvrFocusDrawn), as the
++            // composition uses.
+             dcsvr::Quat eyes[xr::StereoView::Count];
+             dcsvr::TanFov focus[xr::StereoView::Count];
+             for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                 const XrQuaternionf& orientation = proj->views[eye].pose.orientation;
+                 eyes[eye] = {orientation.x, orientation.y, orientation.z, orientation.w};
+-                XrFovf fov = proj->views[xr::StereoView::Count + eye].fov;
+-                if (m_needFocusFovCorrectionQuirk) {
+-                    std::unique_lock lock(m_focusFovMutex);
+-                    const auto it = m_focusFovForDisplayTime.find(displayTime);
+-                    if (it != m_focusFovForDisplayTime.cend()) {
+-                        fov = eye == xr::StereoView::Left ? it->second.first : it->second.second;
+-                    }
+-                }
++                const XrFovf& fov = m_dcsvrFocusFov[eye];
+                 focus[eye] = {std::tan(fov.angleLeft), std::tan(fov.angleRight), std::tan(fov.angleUp), std::tan(fov.angleDown)};
+             }
+ 
+@@ -5738,6 +5683,41 @@ namespace openxr_api_layer {
+             return systemId == m_systemId;
+         }
+ 
++        // DCSVR focus area (0054): the focus views as DCS gets them, kept for the frame's end.
++        void dcsvrFocusHandOut(XrTime displayTime, const XrView* views) {
++            if (!m_needFocusFovCorrectionQuirk) {
++                return;
++            }
++            dcsvr::FocusArea area[xr::StereoView::Count];
++            dcsvr::FocusTurn turn[xr::StereoView::Count];
++            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
++                const XrView& view = views[xr::StereoView::Count + eye];
++                const XrQuaternionf& q = view.pose.orientation;
++                area[eye] = {view.fov.angleLeft, view.fov.angleRight, view.fov.angleUp, view.fov.angleDown};
++                turn[eye] = {q.x, q.y, q.z, q.w};
++            }
++            m_dcsvrFocusAreas.HandOut(displayTime, area, turn);
++        }
++
++        // The field of view each focus picture of this layer was drawn with, for everything that places one: DCS can hand
++        // back another frame's (dcsvr_focus_area.h).
++        void dcsvrFocusDrawn(const XrCompositionLayerProjection* proj, XrTime displayTime) {
++            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
++                const XrCompositionLayerProjectionView& view = proj->views[xr::StereoView::Count + eye];
++                m_dcsvrFocusFov[eye] = view.fov;
++                if (m_needFocusFovCorrectionQuirk) {
++                    const XrQuaternionf& q = view.pose.orientation;
++                    const dcsvr::FocusArea drawn = m_dcsvrFocusAreas.Drawn(
++                        displayTime, (int)eye, {view.fov.angleLeft, view.fov.angleRight, view.fov.angleUp, view.fov.angleDown}, {q.x, q.y, q.z, q.w});
++                    m_dcsvrFocusFov[eye] = {drawn.left, drawn.right, drawn.up, drawn.down};
++                }
++            }
++            char text[320];
++            if (m_needFocusFovCorrectionQuirk && m_dcsvrFocusAreas.Report(std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(), text)) {
++                Log(fmt::format("{}\n", text));
++            }
++        }
++
+         // DCSVR turbo (0053): the background wait for a frame. Under m_frameMutex, and only when no other xrWaitFrame is in
+         // the runtime.
+         void dcsvrTurboWait(XrSession session, uint64_t frame) {
+@@ -6080,10 +6060,10 @@ namespace openxr_api_layer {
+ 
+         bool m_needDeferredSwapchainReleaseQuirk{false};
+ 
+-        // FOV submission quirk.
++        // FOV submission quirk. DCSVR focus area (0054): what DCS was given, and what it drew the layer at hand with.
+         bool m_needFocusFovCorrectionQuirk{false};
+-        std::mutex m_focusFovMutex;
+-        std::map<XrTime, std::pair<XrFovf, XrFovf>> m_focusFovForDisplayTime;
++        dcsvr::FocusAreas m_dcsvrFocusAreas;
++        XrFovf m_dcsvrFocusFov[xr::StereoView::Count]{};
+ 
+         bool m_isSupportedGraphicsApi{false};
+ 

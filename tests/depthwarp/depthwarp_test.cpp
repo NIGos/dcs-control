@@ -40,6 +40,7 @@
 
 #include "dcsvr_depthwarp.h"
 #include "dcsvr_depth_import.h"
+#include "../quadviews-locate/view_layouts.h"
 #include "../../native/dcsqvcull/src/far_depth_mask.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1504,6 +1505,7 @@ struct EyeSetup {
     bool c0Override = false;  // the layer's estimate of the unjittered centre
     float c0x = 0.f, c0y = 0.f;
     bool coverage = false;    // the engine pushes its pre-overlay copy: CoverageMain pins what the overlays drew
+    float baseline[3]{1.f, 0.f, 0.f};  // toward the right eye, in this eye's frame
 };
 
 struct EyeRun {
@@ -1539,6 +1541,7 @@ dcsvr::DisparityConstants MakeConstants(const Rig& rig, const EyeSetup& e, const
     in.eye = e.eye;
     in.ipdM = rig.ipd;
     in.gazeValid = e.gazeValid;
+    std::copy(e.baseline, e.baseline + 3, in.baseline);
     const float l = std::sqrt(e.gx * e.gx + e.gy * e.gy + 1.f);
     in.gaze[0] = e.gx / l;
     in.gaze[1] = e.gy / l;
@@ -1838,6 +1841,85 @@ void ShaderChecks(const std::filesystem::path& native, const std::filesystem::pa
         }
         Check(ok, Fmt("S7 added left/right offset within 0.03 px of the curve at 300 m, 600 m and 1 km (worst per eye %.4f px)", worst));
         Check(signs, "S7 crossed: the left eye's image moves right, the right eye's left (nearer), the cyclopean position stays");
+    }
+
+    // ---- Eyes with uneven views (view_layouts.h): each eye with its own view, focus, field and image size. Three
+    // aircraft measured in both eyes' images and turned back into directions in space: both eyes' must move by the same
+    // angle, toward each other, along the line between the eyes and not up or down. ----
+    std::printf("\nUneven eyes: three aircraft (300 m, 600 m, 1 km) in both eyes' images, as angles in space\n");
+    std::printf("| Layout | Field left / right | Worst error per eye (arcmin) | Left against right (arcmin) | Out of the eyes' plane (arcmin) |\n|---|---|---|---|---|\n");
+    if (Want("eyes")) {
+        const float density = 700.f, keep = g_pxPerTan;  // px per tangent of every image here
+        g_pxPerTan = density;
+        constexpr float At[3][3] = {{0.03f, 0.02f, 300.f}, {-0.09f, -0.06f, 600.f}, {0.11f, 0.09f, 1000.f}};
+        for (const auto& layout : layouts::All) {
+            if (layout.ipd == 0) continue;
+            Scene sc;
+            sc.quads.push_back(Wall(3000.f, 0.3f));
+            for (const auto& a : At) sc.quads.push_back(Object(a[0], a[1], a[2], 6.f, 3.f, 0.95f));
+            Rig rigs[2];
+            float turned[2][3]{}, lifted[2][3]{}, off[2][3]{};
+            bool finite = true;
+            for (int eye = 0; eye < 2; ++eye) {
+                const layouts::Tangents& v = layout.eye[eye];
+                Rig& r = rigs[eye];
+                r.ipd = float(layout.ipd / 1000);
+                r.periph = {float(v.left), float(v.right), float(v.up), float(v.down)};
+                r.orient = Yaw(float(eye ? -layout.cant : layout.cant));
+                // The focus: 34% of this eye's own view around straight ahead, a little down (the two eyes' then have
+                // different sizes, as an application may submit them).
+                const float ahead[3] = {0.f, -0.02f, -1.f}, across[3] = {1.f, 0.f, 0.f};
+                float c[3], b[3];
+                dcsvr::Rotate(dcsvr::Conjugate(r.orient), ahead, c);
+                dcsvr::Rotate(dcsvr::Conjugate(r.orient), across, b);
+                const float cx = c[0] / -c[2], cy = c[1] / -c[2];
+                const float hx = std::floor(0.17f * float(v.right - v.left) * density) / density, hy = std::floor(0.17f * float(v.up - v.down) * density) / density;
+                r.focus = {cx - hx, cx + hx, cy + hy, cy - hy};
+                r.cw = int(std::lround(2 * hx * density)), r.ch = int(std::lround(2 * hy * density));
+                r.dw = int(std::lround(r.cw * 0.58)), r.dh = int(std::lround(r.ch * 0.58));
+                r.texW = r.dw + 16, r.texH = r.dh + 12;
+                r.compW = int(std::lround((v.right - v.left) * density)), r.compH = int(std::lround((v.up - v.down) * density));
+                r.pw = r.compW / 3, r.ph = r.compH / 3;
+                EyeSetup e;
+                e.eye = eye;
+                e.gx = cx, e.gy = cy;
+                std::copy(b, b + 3, e.baseline);
+                const EyeRun run = RunEye(gpu, sc, r, e, s, RenderImages(gpu, sc, r, eye));
+                finite = finite && run.on.finite && run.off.finite;
+                for (int i = 0; i < 3; ++i) {
+                    const float P[3] = {At[i][0] * At[i][2] - EyeX(r, eye), At[i][1] * At[i][2], -At[i][2]};
+                    float p[3];
+                    dcsvr::Rotate(dcsvr::Conjugate(r.orient), P, p);
+                    const float tx = p[0] / -p[2], ty = p[1] / -p[2], range = std::sqrt(P[0] * P[0] + P[1] * P[1] + P[2] * P[2]);
+                    const auto moved = Shift(run.off, run.on, r.CompX(tx), r.CompY(ty), 10);
+                    const auto expect = Expected(r, run.k, tx, ty, range);
+                    off[eye][i] = float(std::hypot(moved.first - expect.first, moved.second - expect.second)) / density;
+                    // The moved ray back in space, split along the line between the eyes and out of the plane it spans
+                    // with the aircraft.
+                    const float ray[3] = {tx + float(moved.first) / density, ty - float(moved.second) / density, -1.f};
+                    float w[3];
+                    dcsvr::Rotate(r.orient, ray, w);
+                    const float n = std::sqrt(P[1] * P[1] + P[2] * P[2]), length = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                    lifted[eye][i] = std::asin((w[1] * -P[2] + w[2] * P[1]) / (n * length));
+                    turned[eye][i] = std::asin(w[0] / length) - std::asin(P[0] / range);
+                }
+            }
+            float worst = 0, apart = 0, plane = 0, least = 1;
+            for (int i = 0; i < 3; ++i) {
+                for (int eye = 0; eye < 2; ++eye) {
+                    worst = std::max(worst, ToArcmin(off[eye][i]));
+                    plane = std::max(plane, ToArcmin(std::fabs(lifted[eye][i])));
+                }
+                apart = std::max(apart, ToArcmin(std::fabs(turned[0][i] + turned[1][i])));
+                least = std::min({least, turned[0][i], -turned[1][i]});
+            }
+            std::string name;
+            for (const wchar_t* c = layout.name; *c; ++c) name += char(*c);
+            std::printf("| %s | %dx%d / %dx%d | %.3f | %.3f | %.3f |\n", name.c_str(), rigs[0].dw, rigs[0].dh, rigs[1].dw, rigs[1].dh, worst, apart, plane);
+            Check(finite && worst <= 0.05f && apart <= 0.05f && plane <= 0.05f && ToArcmin(least) > 0.5f,
+                  "uneven eyes, " + name + Fmt(": both eyes' aircraft move by one angle toward each other, level (worst %.3f arcmin)", std::max({worst, apart, plane})));
+        }
+        g_pxPerTan = keep;
     }
 
     // ---- S7 calibration on a plane: field against the CPU reference, and the fovea falloff ----
@@ -3321,11 +3403,21 @@ void ImportChecks(bool forceWarp) {
         Check(a.reject == DepthReject::None && b.reject == DepthReject::None && b.view[0] == a.view[0] && b.view[1] && g.Rejects(DepthReject::None) == 1 &&
                   next.reject == DepthReject::Missing,
               "M8 Validate twice for one display time (two layers): the same frame, counted once; the next display time needs new pushes");
-        // The two eyes' viewports must be one size (one field size), even when both have the focus image's aspect.
+        // Eyes of different sizes (GitHub #78: focus 1960x1888 left, 1824x1888 right): each against its own focus image.
         l = view(2, engineL.Get(), 51), r = view(3, engineR.Get(), 51);
-        r.viewport[2] = 1174, r.viewport[3] = 1159;
+        l.viewport[2] = 1137, l.viewport[3] = 1095, r.viewport[2] = 1058, r.viewport[3] = 1095;
+        const FocusAspect uneven(1960.f / 1888.f, 1824.f / 1888.f);
         g.Push(&l), g.Push(&r);
-        Check(g.Validate(5044, aspect).reject == DepthReject::Viewport, "M8 the eyes' viewports of different sizes (1176x1161, 1174x1159): skipped");
+        const DepthFrame both = g.Validate(5044, uneven);
+        Check(both.reject == DepthReject::None && both.view[0]->desc.viewport[2] == 1137.f && both.view[1]->desc.viewport[2] == 1058.f,
+              "M8 the eyes' viewports of different sizes (1137x1095, 1058x1095), each of its own focus image's aspect: accepted");
+        l.engineFrame = r.engineFrame = 52;
+        g.Push(&l), g.Push(&r);
+        const bool leftWrong = g.Validate(5066, 1824.f / 1888.f).reject == DepthReject::Aspect;
+        l.engineFrame = r.engineFrame = 53;
+        g.Push(&l), g.Push(&r);
+        Check(leftWrong && g.Validate(5088, 1960.f / 1888.f).reject == DepthReject::Aspect,
+              "M8 either eye's viewport of another aspect than its own focus image: skipped");
     }
     // A device proxy (ReShade): Quad Views gets the proxy, the engine's textures report the inner device.
     {

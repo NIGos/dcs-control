@@ -67,7 +67,7 @@ public static class OwnQuadTurbo
             {
                 var name = line[1..^1];
                 headset = false;
-                if (name.StartsWith("app:", StringComparison.Ordinal)) active = "DCS World".Contains(name[4..], StringComparison.Ordinal);
+                if (name.StartsWith("app:", StringComparison.Ordinal)) active = "DCS".Contains(name[4..], StringComparison.Ordinal);
                 else if (name.StartsWith("exe:", StringComparison.Ordinal)) active = "DCS.exe".Contains(name[4..], StringComparison.Ordinal);
                 else if (runtime.Contains(name, StringComparison.Ordinal)) active = true;
                 else active = headset = !RuntimeSections.Contains(name, StringComparer.Ordinal);

@@ -4,10 +4,10 @@
 // Upstream reads settings.cfg once, when the system is set up. DCS Control changes some settings while DCS runs, so the
 // layer now re-reads its files when they change and applies the keys that only feed per-frame work: the post-process
 // passes (sharpening, edge blend, periphery contrast, periphery stability), the eye-tracking filter (saccade lead and
-// tail, gaze deadzone, lost-gaze ease: read by xrLocateViews from one settings struct) and Far depth's curve (preset,
-// world eye distance, Z0, gamma: constant-buffer values) and its in-flight key. Every other key keeps its start value
-// until the next start: sizes, multipliers, sections, shape, turbo, eye tracking itself and Far depth on/off decide
-// swapchains, views and resources.
+// tail, gaze deadzone, lost-gaze ease, focus distance: read by xrLocateViews from one settings struct) and Far depth's
+// curve (preset, world eye distance, Z0, gamma: constant-buffer values) and its in-flight key. Every other key keeps its
+// start value until the next start: sizes, multipliers, sections, shape, turbo, eye tracking itself and Far depth on/off
+// decide swapchains, views and resources.
 //
 //  - Off the hot path: the render thread (xrEndFrame) only reads a clock and an atomic. At most once per second it
 //    hands a poll to the Windows thread pool, which compares each file's write time and size and parses only when one
@@ -53,6 +53,7 @@ namespace dcsvr::live {
 //   dcsvr_temporal_saccade_reset m_dcsvrTemporal.saccadeReset  a saccade starts the history over (default 1)
 //   dcsvr_saccade_* , dcsvr_gaze_deadzone, dcsvr_lost_ease_ms, dcsvr_gaze_glide_ms
 //                              m_dcsvrGaze (dcsvr_gaze.h GazeSettings), handed to xrLocateViews' thread
+//   dcsvr_focus_distance       m_dcsvrGaze too: where the focus is aimed, fixed and tracked (0049)
 //   dcsvr_far_depth_preset, dcsvr_far_depth_world_ipd, dcsvr_far_depth_z0_m, dcsvr_far_depth_gamma
 //                              m_dcsvrFarDepth's curve (preset, world IPD, near guard, Z0, gamma)
 //   dcsvr_far_depth_toggle     m_dcsvrFarKeyVk, m_dcsvrFarKeyMods
@@ -73,7 +74,7 @@ inline constexpr const char* Keys[] = {"sharpen_focus_view",      "smoothen_focu
                                        "dcsvr_temporal_saccade_reset", "dcsvr_gaze_glide_ms", "dcsvr_focus_fade_in",
                                        "dcsvr_band_match",        "dcsvr_band_match_color",    "dcsvr_band_stats",
                                        "dcsvr_head_focus", "dcsvr_head_yaw_gain", "dcsvr_head_pitch_gain",
-                                       "dcsvr_head_yaw_deadzone", "dcsvr_head_pitch_deadzone"};
+                                       "dcsvr_head_yaw_deadzone", "dcsvr_head_pitch_deadzone", "dcsvr_focus_distance"};
 
 inline bool IsLiveKey(const std::string& name) {
     for (const char* key : Keys) {
@@ -135,7 +136,7 @@ inline std::string OpaqueRampText(float ramp) {
 inline bool SameGaze(const dcsvr::GazeSettings& a, const dcsvr::GazeSettings& b) {
     return a.widening == b.widening && a.speed == b.speed && a.leadMs == b.leadMs && a.maxExtend == b.maxExtend &&
            a.holdMs == b.holdMs && a.deadzoneDeg == b.deadzoneDeg && a.tail == b.tail && a.endSpeed == b.endSpeed &&
-           a.lostEaseMs == b.lostEaseMs && a.glideMs == b.glideMs;
+           a.lostEaseMs == b.lostEaseMs && a.glideMs == b.glideMs && a.focusDistance == b.focusDistance;
 }
 
 inline bool SameFarCurve(const Values& a, const Values& b) {
@@ -176,7 +177,7 @@ inline std::string Word(std::string value) {
 
 // What the section rules compare against (layer.cpp ParseConfigurationStatement).
 struct Context {
-    std::string application;  // XrApplicationInfo's name ("DCS World")
+    std::string application;  // XrApplicationInfo's name ("DCS")
     std::string executable;   // "DCS.exe"
     std::string runtime;      // the runtime's name
     std::string system;       // the system's name
@@ -264,6 +265,9 @@ inline bool ApplyKey(const std::string& name, const std::string& value, Values& 
     } else if (name == "dcsvr_gaze_glide_ms") {
         if (!ToFloat(value, f)) return false;
         io.gaze.glideMs = std::clamp(f, 0.f, 200.f);
+    } else if (name == "dcsvr_focus_distance") {
+        if (!ToFloat(value, f)) return false;
+        io.gaze.focusDistance = dcsvr::FocusDistance(f);
     } else if (name == "dcsvr_head_focus") {
         if (!ToInt(value, i)) return false;
         io.head.enabled = i != 0;
@@ -441,6 +445,7 @@ inline std::string Changes(const Values& before, const Values& after) {
     add("dcsvr_gaze_deadzone", before.gaze.deadzoneDeg, after.gaze.deadzoneDeg, "%.2f");
     add("dcsvr_lost_ease_ms", before.gaze.lostEaseMs, after.gaze.lostEaseMs, "%.0f");
     add("dcsvr_gaze_glide_ms", before.gaze.glideMs, after.gaze.glideMs, "%.0f");
+    add("dcsvr_focus_distance", before.gaze.focusDistance, after.gaze.focusDistance, "%g");
     add("dcsvr_head_focus", before.head.enabled, after.head.enabled, "%.0f");
     add("dcsvr_head_yaw_gain", before.head.yawGain, after.head.yawGain, "%.2f");
     add("dcsvr_head_pitch_gain", before.head.pitchGain, after.head.pitchGain, "%.2f");

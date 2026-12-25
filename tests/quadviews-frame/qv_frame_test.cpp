@@ -1,11 +1,19 @@
 // Whole frames through the built Quad Views DLL, on a WARP device before a pretend runtime: one sharpened picture for
 // both eyes (dcsvr_shared_sharpening, patch 0046) against a picture per eye. Every image the layer submits must be the
 // same to the byte, and the sharpened pictures must take the memory the key promises.
+// And a scene of directions in space seen through each view layout of view_layouts.h, the head turning, the gaze moving
+// and the lenses drifting apart: every texel submitted must show the colour of its own direction, in both eyes, and
+// neither eye may get fewer pixels than its view asks for (patches 0049-0050). With Far depth, the right focus image a
+// little narrower than the left one: the warp must run on every frame that has depth (patch 0052). And with the focus
+// views' field of view handed back as DCS can: the next frame's, located while this one was drawn (patch 0054).
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
+#include "dcsvr_depth_export.h"
+#include "dcsvr_depthwarp.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -17,6 +25,16 @@ namespace {
     struct Size {
         uint32_t w, h;
     };
+    // The field of view the application hands back for the focus views in xrEndFrame. The pictures are drawn with the
+    // frame's own, except where it says so.
+    enum class Back {
+        Own,
+        Next,         // the next frame's, located before this one ends; the next frame draws with it
+        FirstOfTwo,   // the frame located twice, the gaze elsewhere the second time: drawn with and handed back the first
+        SecondOfTwo,  // or the second
+        Unknown,      // the frame ends with a display time that was never located
+        DrawnNext,    // the next frame's, and drawn with it (no DCS): it stands
+    };
     struct Case {
         const wchar_t* name;
         const char* settings;
@@ -24,6 +42,10 @@ namespace {
         bool resize;        // the swapchains made again at another size after three frames, and back after six
         uint64_t saved;     // bytes of sharpened pictures the key saves in the last frame
         const char* says;   // what the log says with the key on ("" nothing)
+        bool scene = false; // the scene of directions: its layout is the name's part before the '+'
+        bool tracked = false;
+        Back back = Back::Own;
+        const char* application = "DCS";
     };
 #define COMMON "smoothen_focus_view_edges=0.2\ndcsvr_sharpen_taper=1\n"
     constexpr uint64_t Texels(Size s) { return uint64_t(s.w) * s.h * 8; }
@@ -48,8 +70,25 @@ namespace {
          {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes"},
         {L"two-layers", COMMON "sharpen_focus_view=0.7\nfocus_view_shape=2\ndcsvr_periphery_sharpen=0.3\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n",
          {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes"},
+#define SCENE COMMON "turbo_mode=0\nfocus_multiplier=1.1\nperipheral_multiplier=0.5\nfocus_view_shape=2\nsharpen_focus_view=0.7\n" \
+              "dcsvr_periphery_sharpen=0.3\ndcsvr_shared_sharpening=1\nhorizontal_fixed_section=0.4\nvertical_fixed_section=0.36\n"
+#define STEADY SCENE "dcsvr_temporal=1\ndcsvr_temporal_tau_ms=40\ndcsvr_edge_match=1\n"
+#define LAYERS SCENE "dcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\ndcsvr_focus_distance=-1\n"  // the others: the default
+#define FAR_DEPTH SCENE "dcsvr_far_depth=1\ndcsvr_far_depth_allow_unmasked=1\ndcsvr_far_depth_gating=immediate\n"
+#define THROUGH(layout) {L##layout "+fixed", SCENE "force_no_eye_tracking=1\n", {}, {}, false, 0, "", true, false}, \
+                        {L##layout "+tracked", STEADY, {}, {}, false, 0, "", true, true},                          \
+                        {L##layout "+layers", LAYERS, {}, {}, false, 0, "", true, true},                          \
+                        {L##layout "+far", FAR_DEPTH, {}, {}, false, 0, "", true, true}
+        THROUGH("a"), THROUGH("b"), THROUGH("b-right"), THROUGH("c"), THROUGH("c-heights"), THROUGH("d"), THROUGH("e"), THROUGH("f"),
+        THROUGH("f-uneven"), THROUGH("g"),
+#define BACK(how, settings, back, ...) {L"a+tracked-" how, settings, {}, {}, false, 0, "", true, true, back, ##__VA_ARGS__}
+        BACK(L"next", STEADY, Back::Next), BACK(L"next-layers", LAYERS, Back::Next), BACK(L"next-far", FAR_DEPTH, Back::Next),
+        BACK(L"next-dcs-world", STEADY, Back::Next, "DCS World"), BACK(L"first-of-two", STEADY, Back::FirstOfTwo),
+        BACK(L"second-of-two", STEADY, Back::SecondOfTwo), BACK(L"unknown", STEADY, Back::Unknown),
+        BACK(L"other-application", STEADY, Back::DrawnNext, "Another"),
     };
     constexpr int Frames = 9;
+    const Case* g_test = nullptr;
 
     ComPtr<ID3D11Device> g_device;
     ComPtr<ID3D11DeviceContext> g_context;
@@ -162,8 +201,71 @@ namespace {
         }
         g_context->Unmap(staging.Get(), 0);
     }
+
+    // ---- The scene of directions ---------------------------------------------------------------------------------
+    // The colour of a direction in the world, smooth: a picture resampled, sharpened or blended keeps it, one put in the
+    // wrong place does not (a degree is 5 levels).
+    void Colour(const XrPosef& pose, double x, double y, double (&rgb)[3]) {
+        const double n = std::sqrt(x * x + y * y + 1);
+        const XrVector3f d = Turn(pose.orientation, {float(x / n), float(y / n), float(-1 / n)});
+        const double across = std::atan2(double(d.x), -double(d.z)), up = std::asin(std::clamp(double(d.y), -1.0, 1.0));
+        rgb[0] = 128 + 100 * std::sin(3 * across);
+        rgb[1] = 128 + 100 * std::sin(3 * up);
+        rgb[2] = 128 + 100 * std::sin(2 * (across - up));
+    }
+    struct Tangent {
+        double left, right, down, up;
+        explicit Tangent(const XrFovf& f)
+            : left(std::tan(double(f.angleLeft))), right(std::tan(double(f.angleRight))), down(std::tan(double(f.angleDown))), up(std::tan(double(f.angleUp))) {}
+        double X(uint32_t x, uint32_t w) const { return left + (right - left) * (x + 0.5) / w; }
+        double Y(uint32_t y, uint32_t h) const { return up + (down - up) * (y + 0.5) / h; }
+    };
+    std::vector<uint8_t> View(const XrView& view, Size s) {
+        const Tangent t(view.fov);
+        std::vector<uint8_t> p(size_t(s.w) * s.h * 4, 255);
+        for (uint32_t y = 0; y < s.h; y++)
+            for (uint32_t x = 0; x < s.w; x++) {
+                double rgb[3];
+                Colour(view.pose, t.X(x, s.w), t.Y(y, s.h), rgb);
+                for (int c = 0; c < 3; c++) p[(size_t(y) * s.w + x) * 4 + c] = static_cast<uint8_t>(std::lround(rgb[c]));
+            }
+        return p;
+    }
+    double g_worst[2]{};     // the farthest texel of each eye, in levels
+    uint64_t g_far[2]{}, g_texels[2]{};
+    bool g_small = false;
+    // Against the eye's true place in this frame, not what the layer says of it: both must be right.
+    void CheckScene(uint32_t eye, const XrCompositionLayerProjectionView& view, bool whole) {
+        const XrSwapchainSubImage& sub = view.subImage;
+        g_out.clear();
+        ReadImage(sub);
+        const Chain& c = *g_chains.at(sub.swapchain);
+        const uint32_t w = static_cast<uint32_t>(sub.imageRect.extent.width), h = static_cast<uint32_t>(sub.imageRect.extent.height);
+        Need(w == c.info.width && h == c.info.height, "the whole image is shown");
+        if (whole) g_small = g_small || w < uint32_t(1.1 * g_eyes.size[eye].width) || h < uint32_t(1.1 * g_eyes.size[eye].height);
+        const Tangent t(view.fov);
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const uint8_t* texel = &g_out[(size_t(y) * w + x) * 4];
+                if (!whole && texel[3] != 255) continue;  // the focus layer's soft edge
+                double rgb[3], off = 0;
+                Colour(EyePose(eye), t.X(x, w), t.Y(y, h), rgb);
+                for (int k = 0; k < 3; k++) off = std::max(off, std::fabs(texel[k] - rgb[k]));
+                g_worst[eye] = std::max(g_worst[eye], off);
+                g_far[eye] += off > 4;
+                g_texels[eye]++;
+            }
+    }
+
     XrResult XRAPI_CALL Submit(XrSession, const XrFrameEndInfo* frame) {
         g_submitted++;
+        if (g_test->scene) {
+            for (uint32_t i = 0; i < frame->layerCount; i++) {
+                const auto* layer = reinterpret_cast<const XrCompositionLayerProjection*>(frame->layers[i]);
+                for (uint32_t v = 0; v < layer->viewCount; v++) CheckScene(v, layer->views[v], frame->layerCount == 1);
+            }
+            return XR_SUCCESS;
+        }
         for (uint32_t i = 0; i < frame->layerCount; i++) {
             const auto* layer = reinterpret_cast<const XrCompositionLayerProjection*>(frame->layers[i]);
             for (uint32_t v = 0; v < layer->viewCount; v++) ReadImage(layer->views[v].subImage);
@@ -187,11 +289,63 @@ namespace {
         return p;
     }
 
+    // The engine's part of Far depth: both focus views' depth, everything 1 km away, in a texture larger than the view.
+    void PushDepth(const wchar_t* dll, const XrView (&located)[4], const Size (&sizes)[4], uint64_t frame) {
+        const auto push = reinterpret_cast<PFN_DcsVr_QuadViewsDepth>(GetProcAddress(GetModuleHandleW(dll), "DcsVr_QuadViewsDepth"));
+        Need(push, "the depth export");
+        for (int v = 2; v < 4; v++) {
+            const Size view{sizes[v].w * 58 / 100, sizes[v].h * 58 / 100};
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = view.w + 16;
+            desc.Height = view.h + 12;
+            desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+            desc.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            struct Texel {
+                float depth;
+                uint32_t stencil;
+            };
+            const std::vector<Texel> texels(size_t(desc.Width) * desc.Height, {0.02f / 1000.f, 0});
+            const D3D11_SUBRESOURCE_DATA data{texels.data(), UINT(desc.Width * sizeof(Texel)), 0};
+            ComPtr<ID3D11Texture2D> depth;
+            Need(SUCCEEDED(g_device->CreateTexture2D(&desc, &data, depth.GetAddressOf())), "a depth texture");
+            const Tangent t(located[v].fov);
+            const auto proj = dcsvr::ProjectionParams::Make(float(t.left), float(t.right), float(t.up), float(t.down), 0.02f);
+            DcsVrDepthView d{};
+            d.structSize = sizeof(d);
+            d.version = 1;
+            d.hmdView = uint32_t(v);
+            d.flags = DCSVR_DEPTH_VALID | DCSVR_DEPTH_REVERSE_Z | DCSVR_DEPTH_INFINITE_FAR | DCSVR_DEPTH_HAS_STENCIL;
+            d.engineFrame = frame;
+            d.generation = 1;
+            d.format = desc.Format;
+            d.texture = depth.Get();
+            d.texWidth = desc.Width;
+            d.texHeight = desc.Height;
+            d.sampleCount = 1;
+            const float viewport[6] = {8, 6, float(view.w), float(view.h), 0, 1};
+            std::copy(viewport, viewport + 6, d.viewport);
+            std::copy(proj.begin(), proj.end(), d.proj);
+            Need(push(&d) == DCSVR_DEPTH_PUSH_ACCEPTED, "the layer takes the depth");
+        }
+    }
+
     int One(wchar_t** argv) {
         const Case* test = nullptr;
         for (const Case& c : Cases)
             if (!wcscmp(c.name, argv[3])) test = &c;
         Need(test, "a known case");
+        g_test = test;
+        bool farDepth = false;
+        int warped = 0;
+        if (test->scene) {
+            const std::wstring name(test->name);
+            for (const auto& layout : layouts::All)
+                if (name.substr(0, name.find(L'+')) == layout.name) SetEyes(layout, 200);
+            farDepth = test->settings == std::string(FAR_DEPTH);
+            g_tracker = test->tracked;
+            g_gazeValid = true;
+        }
         SetEnvironmentVariableW(L"LOCALAPPDATA", argv[2]);
         SetEnvironmentVariableW(L"DCSVR_QUAD_SETTINGS", (std::wstring(argv[2]) + L"\\settings.cfg").c_str());
         g_createSwapchain = MakeChain;
@@ -201,6 +355,7 @@ namespace {
         g_waitImage = WaitImage;
         g_releaseImage = ReleaseImage;
         g_endFrame = Submit;
+        g_application = test->application;
         const Layer layer = StartLayer(argv[1]);
         GET(xrGetSystem);
         GET(xrEnumerateViewConfigurationViews);
@@ -241,6 +396,7 @@ namespace {
             for (int v = 0; v < 4; v++) {
                 if (chains[v]) Need(xrDestroySwapchain(chains[v]) == XR_SUCCESS, "a swapchain is destroyed");
                 sizes[v] = v < 2 ? test->periphery[v] : test->focus[v - 2];
+                if (test->scene) sizes[v] = {config[v].recommendedImageRectWidth - (farDepth && v == 3 ? 24 : 0), config[v].recommendedImageRectHeight};
                 if (other) sizes[v] = {sizes[v].w - 60, sizes[v].h - 44};
                 XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
                 info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
@@ -252,17 +408,52 @@ namespace {
             }
         };
         makeChains(false);
+        const float apart[2] = {g_eyes.inHead[0].position.x, g_eyes.inHead[1].position.x};
+        // The head turns 1.5 degrees a frame, the gaze goes the other way, the lenses drift apart by 1 mm.
+        const auto pose = [&](int f, float aside) {
+            const float turn = 0.0131f * float(f), look = -0.02f * float(f - 3) + aside;
+            g_head.orientation = Times({0.f, std::sin(turn), 0.f, std::cos(turn)}, {std::sin(turn / 2), 0.f, 0.f, std::cos(turn / 2)});
+            g_gaze.orientation = {0.f, std::sin(look), 0.f, std::cos(look)};
+            for (int e = 0; e < 2; e++) g_eyes.inHead[e].position.x = apart[e] + (e ? 1.f : -1.f) * 0.0000625f * float(f + 1);
+        };
+        const auto timeOf = [](int f) { return XrTime(1'000'000'000 + f * 11'000'000ll); };
+        struct Four {
+            XrView view[4];
+        };
+        const auto locateViews = [&](int f) {
+            XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO, timeOf(f), (XrSpace)3};
+            XrViewState state{XR_TYPE_VIEW_STATE};
+            Four four;
+            for (XrView& v : four.view) v = {XR_TYPE_VIEW};
+            uint32_t count = 0;
+            Need(xrLocateViews(session, &locate, &state, 4, &count, four.view) == XR_SUCCESS && count == 4, "four views located");
+            return four;
+        };
+        const auto focusApart = [](const Four& a, const Four& b) { return std::fabs(a.view[2].fov.angleLeft - b.view[2].fov.angleLeft); };
+        const bool ahead = test->back == Back::Next || test->back == Back::DrawnNext, twice = test->back == Back::FirstOfTwo || test->back == Back::SecondOfTwo;
+        Four next{};
         for (int f = 0; f < Frames; f++) {
             if (test->resize && (f == 3 || f == 6)) makeChains(f == 3);
             XrFrameState frameState{XR_TYPE_FRAME_STATE};
             Need(xrWaitFrame(session, nullptr, &frameState) == XR_SUCCESS && xrBeginFrame(session, nullptr) == XR_SUCCESS, "a frame begins");
-            const XrTime time = 1'000'000'000 + f * 11'000'000ll;
-            XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO, time, (XrSpace)3};
-            XrViewState state{XR_TYPE_VIEW_STATE};
-            XrView located[4];
-            for (XrView& v : located) v = {XR_TYPE_VIEW};
-            uint32_t count = 0;
-            Need(xrLocateViews(session, &locate, &state, 4, &count, located) == XR_SUCCESS && count == 4, "four views located");
+            if (test->scene) pose(f, 0);
+            Four own = ahead && f ? next : locateViews(f);
+            if (twice) {
+                // Elsewhere by more than the gaze filter holds still.
+                pose(f, 0.06f);
+                const Four second = locateViews(f);
+                Need(focusApart(own, second) > 0.02f, "the second time the focus is elsewhere");
+                if (test->back == Back::SecondOfTwo) own = second;
+            }
+            if (ahead) {
+                pose(f + 1, 0);
+                next = locateViews(f + 1);
+                Need(f == 0 || focusApart(own, next) > 0.01f, "the next frame's focus is elsewhere");
+            }
+            if (test->scene) pose(f, 0);
+            XrView (&located)[4] = own.view;
+            if (test->back == Back::DrawnNext)
+                for (int v = 2; v < 4; v++) located[v].fov = next.view[v].fov;
             XrCompositionLayerProjectionView submitted[4];
             for (int v = 0; v < 4; v++) {
                 uint32_t index = 0;
@@ -271,15 +462,18 @@ namespace {
                 uint32_t images = 0;
                 XrSwapchainImageD3D11KHR textures[3]{{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}};
                 Need(xrEnumerateSwapchainImages(chains[v], 3, &images, reinterpret_cast<XrSwapchainImageBaseHeader*>(textures)) == XR_SUCCESS && index < images, "its images");
-                g_context->UpdateSubresource(textures[index].texture, 0, nullptr, Picture(sizes[v], uint32_t(f * 4 + v)).data(), sizes[v].w * 4, 0);
+                const std::vector<uint8_t> picture = test->scene ? View(located[v], sizes[v]) : Picture(sizes[v], uint32_t(f * 4 + v));
+                g_context->UpdateSubresource(textures[index].texture, 0, nullptr, picture.data(), sizes[v].w * 4, 0);
                 Need(xrReleaseSwapchainImage(chains[v], nullptr) == XR_SUCCESS, "it is released");
-                submitted[v] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, located[v].pose, located[v].fov,
+                submitted[v] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, located[v].pose, (ahead && v > 1 ? next.view : located)[v].fov,
                                 {chains[v], {{0, 0}, {int32_t(sizes[v].w), int32_t(sizes[v].h)}}, 0}};
             }
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, (XrSpace)3, 4, submitted};
             const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
-            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, time, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, timeOf(f) + (test->back == Back::Unknown ? 3'000'000 : 0), XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
+            if (farDepth) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
+            if (farDepth) warped += (reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus"))() & 2) != 0;
             g_context->Flush();
         }
         Need(g_submitted == Frames, "every frame reached the runtime");
@@ -291,6 +485,18 @@ namespace {
         uint64_t left = 0;
         for (const auto& texture : g_live) left += texture.second;
         std::ofstream file(argv[4], std::ios::binary);
+        if (test->scene) {
+            // For the process that started this one: what it saw, and whether it is right.
+            char text[200];
+            for (int e = 0; e < 2; e++) {
+                snprintf(text, sizeof(text), "%s eye %llu texels, %llu off by more than 4 levels, the farthest by %.1f; ", e ? "right" : "left",
+                         static_cast<unsigned long long>(g_texels[e]), static_cast<unsigned long long>(g_far[e]), g_worst[e]);
+                file << text;
+            }
+            if (farDepth) file << warped << " of " << Frames << " frames with the Far depth warp, focus " << sizes[2].w << "x" << sizes[2].h << " and " << sizes[3].w << "x" << sizes[3].h << "; ";
+            file << (g_small ? "an eye's picture is smaller than its view asks for" : "each eye has the pixels its view asks for");
+            return file.good() && !g_small && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
+        }
         file.write(reinterpret_cast<const char*>(&live), sizeof(live));
         file.write(reinterpret_cast<const char*>(&left), sizeof(left));
         file.write(reinterpret_cast<const char*>(g_out.data()), std::streamsize(g_out.size()));
@@ -333,6 +539,10 @@ namespace {
         r.log = ReadAll(log);
         const std::string bytes = ReadAll(result);
         DeleteFileW(result.c_str());
+        if (c.scene) {
+            r.log = bytes;
+            return code == 0;
+        }
         if (code != 0 || bytes.size() < 16) {
             printf("the run ended with %lu; its log:\n%s\n", code, r.log.c_str());
             return false;
@@ -354,6 +564,12 @@ int wmain(int argc, wchar_t** argv) {
         char name[64]{};
         WideCharToMultiByte(CP_UTF8, 0, c.name, -1, name, sizeof(name), nullptr, nullptr);
         const std::string n = std::string(name) + ": ";
+        if (c.scene) {
+            Result r;
+            const bool right = Run(argv[1], argv[2], c, 0, r);
+            Check(right, n + r.log);
+            continue;
+        }
         Result off, on;
         if (!Run(argv[1], argv[2], c, 0, off) || !Run(argv[1], argv[2], c, 1, on)) {
             Check(false, n + "both runs end well");

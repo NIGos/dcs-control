@@ -1,11 +1,15 @@
 // Offline checks of native/quadviews/dcsvr_gaze.h: the saccade lead and the fixation deadzone of the eye-tracked
 // focus area, on simulated gaze at DCS's rendered frame rates with frame generation (45 FPS in 2X, 30 FPS in 3X), and the
 // saccade tail and lost-gaze ease (GitHub PR #26), checked against the filter before them when switched off.
+// And dcsvr_focus_area.h: which focus area a frame was drawn with, given what DCS hands back, and the log's line on it.
 // Built and run by scripts/build-quadviews.ps1.
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <random>
+#include <string>
 
+#include "dcsvr_focus_area.h"
 #include "dcsvr_gaze.h"
 #include "dcsvr_headtrack.h"
 #include "reference/dcsvr_gaze_before_tail.h"
@@ -94,6 +98,12 @@ int main() {
         dcsvr::HeadFocus::Move(low, high, -0.9f, 0.8f, 2.f);
         Check(std::abs(high - 0.8f) < 1e-5f && std::abs(std::tan(high) - std::tan(low) - width) < 1e-5f,
               "Head offset keeps the inset width at the edge");
+        // An inset as large as its view, as the narrower of two uneven eyes can have: no room, so it stays.
+        for (const float angle : {0.4f, -0.4f}) {
+            float all[2]{-0.6194f, 1.0f};
+            dcsvr::HeadFocus::Move(all[0], all[1], -0.6194f, 1.0f, angle);
+            Check(std::abs(all[0] + 0.6194f) < 1e-5f && std::abs(all[1] - 1.0f) < 1e-5f, "Head offset leaves an inset as large as the view");
+        }
     }
     dcsvr::GazeSettings on;
     on.widening = true;
@@ -714,6 +724,72 @@ int main() {
         std::printf("     %d frames compared\n", frames);
         Check(same && frames == 24000, "off: the tail and the lost-gaze ease switched off give exactly the filter before them");
         Check(plain, "tail on: the plain saccade (InSaccade) is still the one before the tail on every frame");
+    }
+    {
+        using dcsvr::FocusArea;
+        using dcsvr::FocusTurn;
+        constexpr int64_t Step = 22'000'000, Begin = 5'000'000'000, Second = 1'000'000'000;
+        // The focus of frame f, a degree further to the right each time, and an eye's turn in that frame.
+        const auto area = [](float f, int eye) { return FocusArea{(f - 10.f + 5.f * eye) * Rad, (f + 10.f + 5.f * eye) * Rad, 9.f * Rad, -9.f * Rad}; };
+        const auto turn = [](float f) { return FocusTurn{0.f, std::sin(f * 0.01f), 0.f, std::cos(f * 0.01f)}; };
+        const auto handOut = [&](dcsvr::FocusAreas& a, int64_t time, float f) { a.HandOut(time, {area(f, 0), area(f, 1)}, {turn(f), turn(f)}); };
+        const auto is = [](const FocusArea& a, const FocusArea& b) { return a.left == b.left && a.right == b.right && a.up == b.up && a.down == b.down; };
+        char line[320] = "";
+        const auto says = [&](const char* text) {
+            if (text != std::string(line)) std::printf("     %s\n", line);
+            return text == std::string(line);
+        };
+
+        auto areas = std::make_unique<dcsvr::FocusAreas>();
+        bool right = true, quiet = true;
+        int64_t now = 7;
+        for (int f = 0; f < 200; ++f) {
+            handOut(*areas, Begin + f * Step, float(f));
+            for (int eye = 0; eye < 2; ++eye) right = right && is(areas->Drawn(Begin + f * Step, eye, area(float(f), eye), turn(float(f))), area(float(f), eye));
+            quiet = quiet && !areas->Report(now + f * Step, line);
+        }
+        Check(right && quiet, "focus area: the frame's own stands, and the log says nothing before 30 s");
+        now += 30 * Second;
+        Check(areas->Report(now, line) && says("DCSVR focus views: DCS handed back its own frame's area 400, another frame's 0, none known 0; pose of another frame 0"),
+              "focus area: the first 30 s are told in any case");
+        FocusArea near = area(199.f, 0);
+        near.left += 5e-6f;
+        FocusTurn turned = turn(199.f);
+        turned = {-turned.x, -turned.y, -turned.z, -turned.w};
+        Check(is(areas->Drawn(Begin + 199 * Step, 0, near, turned), near), "focus area: rounding (1e-5 rad) and the quaternion's sign are no other frame");
+        now += 30 * Second;
+        Check(!areas->Report(now, line), "focus area: after that nothing is said while every area is the frame's own");
+
+        right = true;
+        for (int f = 200; f < 210; ++f) {
+            handOut(*areas, Begin + f * Step, float(f));
+            handOut(*areas, Begin + f * Step, float(f));
+        }
+        for (int eye = 0; eye < 2; ++eye) {
+            right = right && is(areas->Drawn(Begin + 205 * Step, eye, area(206.f, eye), turn(205.f)), area(205.f, eye));
+            right = right && is(areas->Drawn(Begin + 205 * Step, eye, area(203.f, eye), turn(203.f)), area(205.f, eye));
+        }
+        right = right && is(areas->Drawn(Begin + 205 * Step, 0, area(205.5f, 0), turn(205.f)), area(205.f, 0));
+        now += 30 * Second;
+        Check(right, "focus area: another frame's or a strange one gives way to the frame's own");
+        Check(areas->Report(now, line) && says("DCSVR focus views: DCS handed back its own frame's area 0, another frame's 5 (up to 2.00 deg, -2 to +1 frames away), "
+                                               "none known 0; pose of another frame 2"), "focus area: the log tells how far away in degrees and frames");
+
+        // One display time twice, the gaze elsewhere the second time.
+        handOut(*areas, Begin + 300 * Step, 300.f);
+        handOut(*areas, Begin + 300 * Step, 304.f);
+        Check(is(areas->Drawn(Begin + 300 * Step, 1, area(300.f, 1), turn(300.f)), area(300.f, 1)) &&
+                  is(areas->Drawn(Begin + 300 * Step, 1, area(304.f, 1), turn(304.f)), area(304.f, 1)) &&
+                  is(areas->Drawn(Begin + 300 * Step, 1, area(302.f, 1), turn(304.f)), area(304.f, 1)),
+              "focus area: located twice, either one stands, and the last one stands for a strange one");
+        Check(is(areas->Drawn(Begin + 300 * Step + 1, 1, area(300.f, 1), turn(300.f)), area(300.f, 1)) &&
+                  is(areas->Drawn(Begin + 100 * Step, 1, area(300.f, 1), turn(100.f)), area(100.f, 1)),
+              "focus area: with no record of the display time what DCS says stands");
+        now += 30 * Second;
+        Check(areas->Report(now, line) && says("DCSVR focus views: DCS handed back its own frame's area 2, another frame's 2 (up to 200.00 deg, not one handed out), "
+                                               "none known 1; pose of another frame 0"), "focus area: the log tells of an area it never handed out");
+        for (int f = 0; f < 1000; ++f) handOut(*areas, Begin + (400 + f) * Step, float(f));
+        Check(is(areas->Drawn(Begin + 300 * Step, 0, area(1.f, 0), turn(1.f)), area(1.f, 0)), "focus area: the history is bounded");
     }
     std::printf("%d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;
