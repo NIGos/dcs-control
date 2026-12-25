@@ -66,7 +66,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "focus_twin.h"  // R123: [Model] FocusTwin (opt-in, default 0): focus terrain patches replayed from the periphery
 #include "vrs_probe.h"  // R139: [Suite] VrsProbe (measure only, default 0): NvAPI variable rate shading A/B probe
 #include "measure_kit.h"  // Perf audit 2026-11-10: pass timeline, chain census, GPU bundle (measure only, default 0)
-#include "periph_census.h"  // Perf audit B6: periphery instance census ([Suite] PeriphCensus, measure only, default 0)
 #include "asub_grid.h"  // "Faster object culling": addsubobjects with a GPU-sized grid ([ChainFast] AsubGpuGrid; the app writes 1 on, 0 off; module default 0)
 #include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
 #include "rt_measure.h"  // rt-audit 2026-12-05 measurement round ([RtMeasure] keys; measure only, developer ini, default 0)

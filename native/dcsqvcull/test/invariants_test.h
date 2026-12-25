@@ -127,7 +127,7 @@ const NotParts kNotParts[] = {
      "suiteGapAttribDump gapDev suitePeriphLodTiming "
      "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean suiteCascadeCacheTiming suiteChainFastTiming "
      "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
-     "suitePeriphCensus suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
+     "suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
      "suiteVramCountCreates suiteSplitFilterVerify suiteBenchSplitFilter suiteShadowInstVerify suiteBenchShadowInst "
      "suiteBenchShadowPlanAsync suiteShadowRecVerify suiteShadowRecVerifySec suiteBenchShadowRecorder "
      "suiteGBufferInstVerify suiteBenchGBufferInst suiteGBufferRecVerify suiteGBufferRecVerifySec "

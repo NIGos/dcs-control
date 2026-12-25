@@ -134,9 +134,6 @@ void TickEngineParts() {
   // Audit A2/B4 census (measure only, default 0: nothing installed); needs chain fast's CSSetShader hook.
   if (g_cfg.suiteChainDeriveCensus || chainderive::g_state.load())
     chainderive::Tick(g_cfg.suiteChainDeriveCensus, g_cfg.suiteChainDeriveCensusMB);
-  // Audit B6 periphery instance census (measure only, default 0: nothing installed).
-  if (g_cfg.suitePeriphCensus || pcensus::g_installed.load() || pcensus::g_releasePending.load())
-    pcensus::Tick(g_cfg.suitePeriphCensus, g_benchRunningFlag.load());
   // 0.7 early shaders (default 0: nothing installed): SSAO water skip, hot-air idle skip (kill switch: off), census.
   // While a benchmark / suite runs the mask is held as it was (like every other feature's Apply above), so a
   // suite measures with the configured features instead of silently without them.

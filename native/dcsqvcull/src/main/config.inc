@@ -164,7 +164,6 @@ struct Config {
   int billboardPackShippedOnly = 0;      // [D3D] BillboardPackShippedOnly (bb_pack.h, dev, default 0): 1 = the tree shader scan skips Saved Games\DCS\metashaders2 and reads only the maps' shipped caches (a stock install's view on a PC whose Saved Games cache is full); read when a scan starts
   int billboardSmallMeshes = 0;          // [D3D] BillboardSmallMeshes (vb_spread.h kSmallShapes, default 0, live): 1 = the spread, the packing and the trees' cull also take DCS's other far tree meshes (8, 6 and 4 vertices: Caucasus, Persian Gulf, most of Sinai) in the G-buffer passes
   int suiteEarlyShaderCensus = 0;        // [Suite] EarlyShaderCensus (early_shaders.h: each new non-zero value runs one census of one frame, early_census_<N>.csv; measure only; non-zero at payload start also installs the shader creation record)
-  int suitePeriphCensus = 0;             // [Suite] PeriphCensus (periph_census.h, audit B6: zero-coverage periphery instances, instance and triangle share; measure only; seconds per log line, 0 = off)
   int asubGpuGrid = 0;                   // [ChainFast] AsubGpuGrid (asub_grid.h, "Faster object culling": DCS's addsubobjects chain kernel dispatched with a GPU-sized grid, DispatchIndirect, DCS's own shader; the app writes 1 on, 0 off; module default 0 = nothing installed; live)
   int asubGpuGridTiming = 0;             // [ChainFast] AsubGpuGridTiming (measure only): bit 0 GPU ms of every addsubobjects dispatch, of the frame and of the G-buffer passes (the hook takes the dispatches at AsubGpuGrid=0 too)
   int asubGpuGridVerifySec = 300;        // [ChainFast] AsubGpuGridVerifySec: every N s (and ~20 s after each mission event) one dispatch also run stock on copies, outputs compared as sets; a FAIL latches the grid off (default 300; 0 = off; dev key)
@@ -1150,6 +1149,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"ForwardSplit", kRetFwd, kSwitch},
     {L"Suite", L"ForwardRecCount", kRetFwd, kSwitch},
     {L"Suite", L"JoinTailCount", kRetFwd, kSwitch},
+    {L"Suite", L"PeriphCensus", kRetFwd, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };

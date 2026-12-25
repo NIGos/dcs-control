@@ -82,9 +82,6 @@ std::atomic<BoundaryFn> g_vrsBoundary{nullptr};
 // chain_derive.h ([Suite] ChainDeriveCensus, measure only): called after every other one but g_vrsBoundary at a pass
 // start and right after g_vrsBoundary at an end; nullptr unless the census key is non-zero.
 std::atomic<BoundaryFn> g_censusBoundary{nullptr};
-// periph_census.h ([Suite] PeriphCensus, audit B6, measure only): called after g_censusBoundary at a pass start and
-// right before it at an end; nullptr unless the census key is non-zero.
-std::atomic<BoundaryFn> g_pcBoundary{nullptr};
 // early_shaders.h (0.7: [D3D] EarlyShaders, [Suite] EarlyShaderCensus): called before every other callback at a pass
 // start and after every other one at an end (except asub_grid.h's callback below, which arms nothing), so its
 // draw arm encloses every other feature's per-pass arm.
@@ -244,13 +241,12 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   BoundaryFn db = g_depthBoundary.load(std::memory_order_relaxed);
   BoundaryFn vr = g_vrsBoundary.load(std::memory_order_relaxed);  // R139
   BoundaryFn cs = g_censusBoundary.load(std::memory_order_relaxed);  // chain_derive.h
-  BoundaryFn pc = g_pcBoundary.load(std::memory_order_relaxed);      // periph_census.h
   BoundaryFn eb = g_earlyBoundary.load(std::memory_order_relaxed);   // early_shaders.h
   BoundaryFn ab = g_asubBoundary.load(std::memory_order_relaxed);    // asub_grid.h
   BoundaryFn dg = g_diagBoundary.load(std::memory_order_relaxed);    // diag_kit.h
   if (!g_recording.load(std::memory_order_relaxed)) {
     AfterTopFn after = g_afterTop.load(std::memory_order_relaxed);
-    if (!after && !each && !bnd && !fl && !vb && !db && !vr && !cs && !pc && !eb && !ab && !dg) {
+    if (!after && !each && !bnd && !fl && !vb && !db && !vr && !cs && !eb && !ab && !dg) {
       if (run_ == g_orig) return g_orig(pass, frame);
       ++t_depth;  // W1's replacement runs DCS executes itself: their nested passes stay nested
       run_(pass, frame);
@@ -268,13 +264,11 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (vb) vb(pass, true, t_depth);
     if (db) db(pass, true, t_depth);
     if (cs) cs(pass, true, t_depth);
-    if (pc) pc(pass, true, t_depth);
     if (vr) vr(pass, true, t_depth);
     ++t_depth;
     run_(pass, frame);
     const bool top = --t_depth == 0;
     if (vr) vr(pass, false, t_depth);
-    if (pc) pc(pass, false, t_depth);
     if (cs) cs(pass, false, t_depth);
     if (vb) vb(pass, false, t_depth);
     if (bnd) bnd(pass, false, t_depth);
@@ -300,7 +294,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   if (vb) vb(pass, true, t_depth);
   if (db) db(pass, true, t_depth);
   if (cs) cs(pass, true, t_depth);
-  if (pc) pc(pass, true, t_depth);
   if (vr) vr(pass, true, t_depth);
   int d = t_depth++;
   if (d < 64) t_childUs[d] = 0;
@@ -324,7 +317,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
           {pass, static_cast<uint32_t>(g_execFrame.load(std::memory_order_relaxed)), static_cast<float>(excl), id_});
   }
   if (vr) vr(pass, false, d);
-  if (pc) pc(pass, false, d);
   if (cs) cs(pass, false, d);
   if (vb) vb(pass, false, d);
   if (bnd) bnd(pass, false, d);

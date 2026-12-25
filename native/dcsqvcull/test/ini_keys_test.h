@@ -123,7 +123,7 @@ const AppKey kAppKeys[] = {
     {L"Suite", L"BenchSplitFilter", true}, {L"Suite", L"CascadeCacheTiming", true},
     {L"Suite", L"ChainFastTiming", true}, {L"Suite", L"ChainFastVerify", true},
     {L"Suite", L"ShaderFastTiming", true}, {L"Suite", L"ShaderFastVerify", true}, {L"Suite", L"GeoOnlyProbe", true},
-    {L"Suite", L"PeriphCensus", true}, {L"Suite", L"PeriphInstTiming", true}, {L"Suite", L"PeriphInstVerify", true},
+    {L"Suite", L"PeriphInstTiming", true}, {L"Suite", L"PeriphInstVerify", true},
     {L"Suite", L"FocusGeomProbe", true}, {L"Suite", L"FocusVsCensus", true}, {L"Suite", L"FocusBcastProbe", true},
     {L"Suite", L"FocusBcastTiming", true}, {L"Suite", L"FocusBcastVerify", true},
     {L"Suite", L"SrvSpanCount", true}, {L"Suite", L"FxApplyCount", true},
@@ -305,7 +305,7 @@ void RetiredKeysLogged() {
                           GetPrivateProfileIntW(L"D3D", L"PeriphInstCoreShape", 0, ini.c_str()) == 8;
   const int tuning = NoteRetiredKeys(ini);
   // R115 I2/I3: every retired key switched on (7, a value not used above): each switch key logged once, the tuning
-  // keys never; a second call logs nothing. 26 switch + 12 tuning keys (R115; [Suite] PeriphCensus live again for audit B6, 2026-11-11;
+  // keys never; a second call logs nothing. 27 switch + 13 tuning keys (R115;
   // [Suite] GapAttrib / GapAttribCalEvery / GapAttribDump live again for the GPU map, G1 2026-12-07; [General] SigScan
   // retired as a tuning key in S6).
   DeleteFileW(ini.c_str());
@@ -323,7 +323,7 @@ void RetiredKeysLogged() {
   Check(none == 0 && written0 > 0 && read0 == written0 && first == 1 && again == 0,
         "R107 retired keys: the template's constant 0s are silent (each section once, every key read back); a "
         "non-zero retired key is logged once per session and ignored");
-  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 26 && nTuning == 13 &&
+  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 27 && nTuning == 13 &&
             allOn == nSwitch && allAgain == 0,
         "R115 retired keys: the dev ini's old tuning defaults (GpuDedupWarm=30 ... PeriphInstCoreShape=8) log "
         "nothing; every retired key switched on logs exactly the switch keys, once");

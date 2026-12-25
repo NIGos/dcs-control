@@ -647,7 +647,6 @@ struct NgBuildPin {
 #include "ctx_guard_test.h"  // research/ctx-table-guard: the split filter's context table guard with SplitFilter off (WARP)
 #include "measure_kit_test.h"  // Perf audit 2026-11-10: the measurement kit's pure parts (measure_kit.h, bench.h)
 #include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
-#include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "star_size_test.h"  // [Color] StarSize: the stars by angle
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "view_fix_test.h"  // what the periphery draws differently from the focus (WARP, CPU)
@@ -968,9 +967,8 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_PC_ONLY")) {  // audit B6: only the periphery census and measurement kit tests
+  if (getenv("QV_PC_ONLY")) {  // only the measurement kit tests
     mktest::Run();
-    pctest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -3107,7 +3105,6 @@ int main(int argc, char** argv) {
   if (QvGroup("r144test")) r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
   if (QvGroup("mktest")) mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
   if (QvGroup("bsgate")) bsgate::Run();  // blind-spot audit B3: bench / census gating
-  if (QvGroup("pctest")) pctest::Run();  // audit B6 periphery instance census
   if (QvGroup("gatest")) gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
   if (QvGpuGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   if (QvGroup("zerotiles")) zerotilestest::Run();  // GPU map: tiles never used, Far depth's second copy (WARP)

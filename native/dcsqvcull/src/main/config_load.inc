@@ -315,10 +315,6 @@ void LoadConfig(bool initial) {
       Log("config: [Views] ThreeViewsKey=%ls is invalid; key disabled", hk);
   }
   c.suiteThreeViewsTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ThreeViewsTiming", 0, ini.c_str()))));
-  {  // periph_census.h (audit B6): seconds per census line, 0 = off (values 1..4 are taken as 5)
-    const int s = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphCensus", 0, ini.c_str()));
-    c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));
-  }
   c.shaderFast = qvini::Mask(L"D3D", L"ShaderFast", 3, 0x3, ini.c_str());  // R36, decimal or 0x hex
   // addsubobjects grid (asub_grid.h, "Faster object culling"); live (the worker applies a change within a second)
   c.asubGpuGrid = GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGrid", 0, ini.c_str()) != 0 ? 1 : 0;

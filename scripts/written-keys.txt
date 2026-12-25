@@ -312,7 +312,6 @@ DcsQvCull	Suite	MotionProfile
 DcsQvCull	Suite	MotionSeconds
 DcsQvCull	Suite	MotionSweep
 DcsQvCull	Suite	MotionTaxi
-DcsQvCull	Suite	PeriphCensus
 DcsQvCull	Suite	PeriphInstTiming
 DcsQvCull	Suite	PeriphInstVerify
 DcsQvCull	Suite	Profile

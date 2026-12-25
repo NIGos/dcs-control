@@ -44,7 +44,7 @@
 // drawn when idle; hot air is: bit 1 of [D3D] EarlyShaders is the hot-air idle skip (below). Bits 2-4 are refused and
 // logged.
 //
-// Included once from main.cpp (main/features.inc) after periph_census.h (uses ptiming, fixdepth, chainfast, gpt,
+// Included once from main.cpp (main/features.inc) after measure_kit.h (uses ptiming, fixdepth, chainfast, gpt,
 // d3ds, sfilt, shadowinst, HookSlot, Log).
 #pragma once
 
