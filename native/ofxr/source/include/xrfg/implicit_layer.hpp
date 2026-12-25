@@ -504,6 +504,13 @@ inline constexpr std::array<FgQualityKey, 6> kFgQualityKeys{{
 [[nodiscard]] bool read_history_in_place(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0258). `[ofxr] private_ring_textures`: under the foveated single
+// layer, the private rings' outputs are one texture of the layer's per slot
+// instead of a runtime swapchain of three images (PrivateTexture in
+// openxr_layer.cpp). Off unless set to 1. Read once per session.
+[[nodiscard]] bool read_private_ring_textures(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0008). `[ofxr] visibility_mask`: the generated frame's
 // final draw skips what the runtime's visibility mask (XR_KHR_visibility_mask)
 // says the lens never shows. On unless set to 0. Read once per instance.

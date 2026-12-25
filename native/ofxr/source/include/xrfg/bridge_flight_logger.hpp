@@ -1032,6 +1032,15 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     b= the runtime's result).
     //   result=6 (0099), every 900 compositions: a= how many so far, b= the
     //     mean GPU time of the last ones in microseconds, c= the largest.
+    //   results 7-10 (DCS Control 0258), `[ofxr] private_ring_textures`:
+    //     result=7 a ring slot is a texture of the layer's: a= the swapchain,
+    //     b= its bytes, c= the images of the runtime swapchain beside it;
+    //     result=8 a texture copied to a runtime swapchain for a frame that
+    //     was not composed (the first copy, and whenever that swapchain had to
+    //     be made again: b= 1), c= copies so far; result=9 one that could not
+    //     be: a= 1 no runtime swapchain, 2 its image, 3 the copy; result=10 a
+    //     runtime swapchain given back, unused for 3 s: a= it, b= its images,
+    //     c= copies so far.
     foveated_mode,
     // DCS Control (0145): a pair synthesis (0255: or a prime, flag 8, with
     // checks 1 and 4 only) refused as busy (ERROR_BUSY from

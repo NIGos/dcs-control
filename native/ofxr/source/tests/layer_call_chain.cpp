@@ -33,6 +33,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -201,6 +202,63 @@ bool g_two_layer_opaque_focus = false;
 // layers on private swapchains once composition has begun is counted
 // (g_composed_two_layer_private) and fails the run.
 bool g_two_layer_composed = false;
+// DCS Control (0258): XRFG_TEST_TWO_LAYER_TINT=1 (with COMPOSED): the
+// application fills the focus image of every frame with a red of its own
+// (two_layer_focus_alpha, alpha 255), and the red at the middle of the focus
+// area of every image that reaches the runtime, composed or not, is kept with
+// its frame's pose (two_layer_judge_tint). A slot written again before its
+// image was read, a frame missed or an image never written shows there.
+// XRFG_TEST_TWO_LAYER_TEXTURES=1: `[ofxr] private_ring_textures=1`: a
+// composed frame's private images never pass the runtime, so its kind is told
+// by the pose alone (a pair's images carry one pose).
+bool g_two_layer_tint = false;
+bool g_two_layer_textures = false;
+// XRFG_TEST_TWO_LAYER_MODES=1: the frame generation key's modes, one every 150
+// application frames: Native, 2X, 3X, 2X, Native, 2X (then as it is).
+using FgModeKeyFunction = int (*)(int);
+FgModeKeyFunction g_two_layer_mode_key = nullptr;
+int g_two_layer_mode_frames = 0;
+int g_two_layer_mode_presses = 0;
+void two_layer_press_mode() {
+    constexpr int kModes[]{1, 3, 4, 3, 1, 3};
+    if (g_two_layer_mode_key != nullptr && ++g_two_layer_mode_frames % 150 == 0 &&
+        g_two_layer_mode_presses < static_cast<int>(std::size(kModes)) &&
+        g_two_layer_mode_key(kModes[g_two_layer_mode_presses]) == 1) {
+        ++g_two_layer_mode_presses;
+    }
+}
+// DCS Control (0258): XRFG_TEST_TWO_LAYER_REFUSE=1 (with XRFG_TEST_PRIME_BUSY):
+// every 60 application frames one is a prime the GPU is late for.
+bool g_two_layer_refuse = false;
+int g_two_layer_refuse_frames = 0;
+void two_layer_press_refuse() {
+    if (!g_two_layer_refuse || ++g_two_layer_refuse_frames % 60 != 0) {
+        return;
+    }
+    if (HANDLE busy = CreateEventW(nullptr, TRUE, FALSE,
+            (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+        busy != nullptr) {
+        SetEvent(busy);
+        CloseHandle(busy);
+    }
+}
+struct TwoLayerTint {
+    float pose{};
+    int expected{};
+    int found{};
+};
+std::mutex g_two_layer_tint_mutex;
+std::vector<TwoLayerTint> g_two_layer_tints;
+std::unordered_map<XrSwapchain, std::pair<int, int>> g_two_layer_image_of; // acquired, released
+void two_layer_note_handle(XrSwapchain swapchain, int acquired) {
+    std::scoped_lock lock(g_two_layer_tint_mutex);
+    auto& image = g_two_layer_image_of.try_emplace(swapchain, -1, -1).first->second;
+    if (acquired >= 0) {
+        image.first = acquired;
+    } else {
+        image.second = image.first;
+    }
+}
 std::atomic<int> g_two_layer_creating{0};
 std::atomic<std::uint32_t> g_two_layer_single_submitted{0};
 std::atomic<std::uint32_t> g_two_layer_single_seen{0};
@@ -220,8 +278,12 @@ std::array<std::atomic<int>, 2> g_two_layer_side_creating{};
         48U + static_cast<std::uint32_t>(std::abs(pose.orientation.y) * 8192.0F) % 160U);
 }
 [[nodiscard]] bool d3d12_image_first_alpha(
-    ID3D12Resource* image, std::uint8_t* alpha, bool application_queue = false);
-[[nodiscard]] bool d3d12_fill_image(ID3D12Resource* image, std::uint8_t alpha);
+    ID3D12Resource* image, std::uint8_t* alpha, bool application_queue = false,
+    std::uint32_t x = 0, std::uint32_t y = 0, std::uint8_t* red = nullptr); // 0258
+[[nodiscard]] bool d3d12_fill_image(
+    ID3D12Resource* image, std::uint8_t alpha, std::uint8_t red = 64);
+void two_layer_note_tint(
+    ID3D12Resource* image, const XrCompositionLayerProjectionView& eye, bool focus_image, std::uint8_t* alpha);
 void two_layer_check(const XrFrameEndInfo* end_info);
 // Whether the layer under test runs the deeper pipeline. Read from the same
 // ofxr_bridge.ini the layer reads, beside the layer DLL, so the fake runtime
@@ -2505,12 +2567,14 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
         const std::uint32_t call =
             g_current_acquire_calls.fetch_add(1, std::memory_order_relaxed);
         *index = call % static_cast<std::uint32_t>(g_current_swapchain_images.size());
+        two_layer_note_handle(swapchain, static_cast<int>(*index)); // DCS Control (0258)
         return XR_SUCCESS;
     }
     if (is_synthetic_swapchain(swapchain)) {
         const std::uint32_t call =
             g_synthetic_acquire_calls.fetch_add(1, std::memory_order_relaxed);
         *index = call % static_cast<std::uint32_t>(g_synthetic_swapchain_images.size());
+        two_layer_note_handle(swapchain, static_cast<int>(*index)); // DCS Control (0258)
         if (swapchain == g_synthetic_swapchain_right) {
             g_two_layer_synthetic_acquired[0].store(static_cast<int>(*index), std::memory_order_release);
         } else if (swapchain == g_synthetic_swapchain_right_b) {
@@ -2565,6 +2629,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
     }
     if (is_current_swapchain(swapchain) || is_synthetic_swapchain(swapchain)) {
         const bool synthetic = is_synthetic_swapchain(swapchain);
+        two_layer_note_handle(swapchain, -1); // DCS Control (0258)
         // DCS Control (0099): the periphery image released last (4 wide).
         if (swapchain == g_current_swapchain || swapchain == g_current_swapchain_b ||
             swapchain == g_synthetic_swapchain || swapchain == g_synthetic_swapchain_b) {
@@ -3476,7 +3541,7 @@ template <typename Record>
 
 // Two layers: one frame's alpha into every slice of the application's focus
 // image (a clear, waited for), and the alpha of an image's first pixel.
-[[nodiscard]] bool d3d12_fill_image(ID3D12Resource* image, std::uint8_t alpha) {
+[[nodiscard]] bool d3d12_fill_image(ID3D12Resource* image, std::uint8_t alpha, std::uint8_t red) {
     if (image == nullptr || !g_device || !g_queue) {
         return false;
     }
@@ -3503,7 +3568,8 @@ template <typename Record>
     view.Texture2DArray.ArraySize = description.DepthOrArraySize;
     const D3D12_CPU_DESCRIPTOR_HANDLE target = heap->GetCPUDescriptorHandleForHeapStart();
     g_device->CreateRenderTargetView(image, &view, target);
-    const float colour[4]{0.25F, 0.5F, 0.75F, static_cast<float>(alpha) / 255.0F};
+    const float colour[4]{red == 64 ? 0.25F : static_cast<float>(red) / 255.0F, 0.5F, 0.75F,
+        static_cast<float>(alpha) / 255.0F};
     list->ClearRenderTargetView(target, colour, 0, nullptr);
     if (FAILED(list->Close())) {
         return false;
@@ -3530,7 +3596,8 @@ template <typename Record>
 // own (what the check did before the bugfix round; kept for the diagnostic
 // that tells the two apart).
 [[nodiscard]] bool d3d12_image_first_alpha(
-    ID3D12Resource* image, std::uint8_t* alpha, bool application_queue) {
+    ID3D12Resource* image, std::uint8_t* alpha, bool application_queue,
+    std::uint32_t x, std::uint32_t y, std::uint8_t* red) {
     if (image == nullptr || alpha == nullptr || !g_device || !g_queue) {
         return false;
     }
@@ -3610,9 +3677,91 @@ template <typename Record>
         return false;
     }
     *alpha = static_cast<const std::uint8_t*>(mapped)[3];
+    if (red != nullptr && x < description.Width && y < description.Height) { // DCS Control (0258)
+        *red = static_cast<const std::uint8_t*>(mapped)[
+            static_cast<std::size_t>(y) * footprint.Footprint.RowPitch + static_cast<std::size_t>(x) * 4U];
+    }
     const D3D12_RANGE none{0, 0};
     readback->Unmap(0, &none);
     return true;
+}
+
+// DCS Control (0258): the red at the middle of the focus area, of a composed
+// image (at the periphery view's field of view) or of a focus image.
+void two_layer_note_tint(
+    ID3D12Resource* image, const XrCompositionLayerProjectionView& eye, bool focus_image, std::uint8_t* alpha) {
+    if (image == nullptr) {
+        return;
+    }
+    const D3D12_RESOURCE_DESC description = image->GetDesc();
+    double u = 0.5;
+    double v = 0.5;
+    if (!focus_image) {
+        const XrFovf focus = two_layer_focus_fov(eye.pose, eye.fov);
+        const auto part = [](float low, float high, float from, float to) {
+            const double middle = 0.5 * (std::tan(from) + std::tan(to));
+            return (middle - std::tan(low)) / (std::tan(high) - std::tan(low));
+        };
+        u = part(eye.fov.angleLeft, eye.fov.angleRight, focus.angleLeft, focus.angleRight);
+        v = part(eye.fov.angleUp, eye.fov.angleDown, focus.angleUp, focus.angleDown);
+    }
+    std::uint8_t red = 0;
+    const bool inside = u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0;
+    if (!d3d12_image_first_alpha(image, alpha, false,
+            inside ? static_cast<std::uint32_t>(u * static_cast<double>(description.Width)) : 0U,
+            inside ? static_cast<std::uint32_t>(v * description.Height) : 0U, &red) || !inside) {
+        return;
+    }
+    std::scoped_lock lock(g_two_layer_tint_mutex);
+    g_two_layer_tints.push_back({eye.pose.orientation.y, two_layer_focus_alpha(eye.pose), red});
+}
+
+// DCS Control (0258): the images with one pose are one application frame's:
+// the last of two or more is its real image and has its red exactly; every
+// other one lies between the red of the frame before and its own.
+[[nodiscard]] bool two_layer_judge_tint() {
+    std::scoped_lock lock(g_two_layer_tint_mutex);
+    std::size_t frames = 0;
+    std::size_t pairs = 0;
+    std::size_t real_wrong = 0;
+    std::size_t between_wrong = 0;
+    std::size_t came_back = 0;
+    std::vector<float> seen;
+    int previous = -1;
+    for (std::size_t index = 0; index < g_two_layer_tints.size();) {
+        std::size_t end = index + 1;
+        while (end < g_two_layer_tints.size() && g_two_layer_tints[end].pose == g_two_layer_tints[index].pose) {
+            ++end;
+        }
+        const int own = g_two_layer_tints[index].expected;
+        const int low = previous < 0 ? own : std::min(previous, own);
+        const int high = previous < 0 ? own : std::max(previous, own);
+        for (std::size_t at = index; at < end; ++at) {
+            const int found = g_two_layer_tints[at].found;
+            const bool real = at + 1 == end && end - index >= 2;
+            const bool wrong = real ? std::abs(found - own) > 1 : found < low - 2 || found > high + 2;
+            if (wrong) {
+                (real ? real_wrong : between_wrong) += 1;
+                if (real_wrong + between_wrong <= 8) {
+                    std::cout << "tint: image " << at << " of " << g_two_layer_tints.size() << (real ? " real" : "")
+                              << " found " << found << " own " << own << " before " << previous << '\n';
+                }
+            }
+        }
+        // A frame shown again after a later one.
+        came_back += std::find(seen.begin(), seen.end(), g_two_layer_tints[index].pose) != seen.end() ? 1U : 0U;
+        seen.push_back(g_two_layer_tints[index].pose);
+        ++frames;
+        pairs += end - index >= 2 ? 1U : 0U;
+        previous = own;
+        index = end;
+    }
+    std::cout << "two layers, each frame's own colour: " << g_two_layer_tints.size() << " images of " << frames
+              << " frames (" << pairs << " shown more than once), the real image wrong " << real_wrong
+              << ", another wrong " << between_wrong << ", an older frame shown again " << came_back
+              << "; mode key presses " << g_two_layer_mode_presses << '\n';
+    return pairs >= 2 && real_wrong == 0 && between_wrong == 0 && came_back == 0 &&
+        (g_two_layer_mode_key == nullptr || g_two_layer_mode_presses == 6);
 }
 
 // Two layers: what every xrEndFrame that reaches the runtime must be. A
@@ -3662,7 +3811,12 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
             g_composed_shape_wrong.fetch_add(1, std::memory_order_relaxed);
             g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
         }
-        if (is_synthetic_swapchain(g_last_released_periphery.load(std::memory_order_acquire))) {
+        // DCS Control (0258): see g_two_layer_textures.
+        static std::atomic<float> composed_pose{1000.0F};
+        const float pose = layers[0]->views[0].pose.orientation.y;
+        const bool pose_again = composed_pose.exchange(pose) == pose;
+        if (g_two_layer_textures ? pose_again
+                                 : is_synthetic_swapchain(g_last_released_periphery.load(std::memory_order_acquire))) {
             g_composed_synthetics.fetch_add(1, std::memory_order_relaxed);
             g_two_layer_synthetics.fetch_add(1, std::memory_order_relaxed);
         }
@@ -3670,6 +3824,11 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         // (through the runtime's queue, which the composition was put on).
         const int index = g_composed_released.load(std::memory_order_acquire);
         std::uint8_t alpha = 0;
+        if (g_two_layer_tint && index >= 0 && index < 3 &&
+            GetCurrentThreadId() != g_test_application_thread_id) { // DCS Control (0258)
+            two_layer_note_tint(
+                g_composed_images[static_cast<std::size_t>(index)].Get(), layers[0]->views[0], false, &alpha);
+        }
         if (index >= 0 && index < 3 && GetCurrentThreadId() != g_test_application_thread_id &&
             d3d12_image_first_alpha(g_composed_images[static_cast<std::size_t>(index)].Get(), &alpha)) {
             g_composed_alpha_checked.fetch_add(1, std::memory_order_relaxed);
@@ -3728,6 +3887,23 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         kind(layers[1]->views[1].subImage.swapchain, true) != focus_kind) {
         g_two_layer_shape_wrong.fetch_add(1, std::memory_order_relaxed);
         return;
+    }
+    // DCS Control (0258): and the two layers' focus image, on the presenter's thread.
+    if (g_two_layer_tint && focus_kind > 0 && GetCurrentThreadId() != g_test_application_thread_id) {
+        const std::array<const std::array<ComPtr<ID3D12Resource>, 3>*, 5> images{nullptr,
+            &g_current_swapchain_right_images, &g_current_swapchain_right_b_images,
+            &g_synthetic_swapchain_right_images, &g_synthetic_swapchain_right_b_images};
+        int released = -1;
+        {
+            std::scoped_lock lock(g_two_layer_tint_mutex);
+            const auto found = g_two_layer_image_of.find(layers[1]->views[0].subImage.swapchain);
+            released = found == g_two_layer_image_of.end() ? -1 : found->second.second;
+        }
+        if (released >= 0 && released < 3) {
+            std::uint8_t alpha = 0;
+            two_layer_note_tint((*images[static_cast<std::size_t>(focus_kind)])[static_cast<std::size_t>(released)].Get(),
+                layers[0]->views[0], true, &alpha);
+        }
     }
     // DCS Control (0099): the two layers on private swapchains, not composed.
     if (g_two_layer_composed && periphery_kind > 0) {
@@ -4043,6 +4219,10 @@ int main(int argc, char** argv) {
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_OPAQUE_FOCUS", nullptr, 0) != 0; // 0094
         g_two_layer_composed =
             GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_COMPOSED", nullptr, 0) != 0; // 0099
+        g_two_layer_tint = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TINT", nullptr, 0) != 0; // 0258
+        g_two_layer_textures = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_TEXTURES", nullptr, 0) != 0; // 0258
+        g_two_layer_alpha = g_two_layer_alpha && !g_two_layer_tint;
+        g_two_layer_refuse = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REFUSE", nullptr, 0) != 0; // 0258
         {
             char refusals[16]{};
             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
@@ -4101,7 +4281,12 @@ int main(int argc, char** argv) {
                   << "composed frame " << g_composed_two_layer_before.load() << ", after it "
                   << g_composed_two_layer_private.load() << "; refusals asked " << g_composed_refusals_expected
                   << ", composed frames after a two-layer one " << g_composed_after_two_layer.load() << '\n';
-        if (result != EXIT_SUCCESS) {
+        // DCS Control (0258): the tint cases are judged on the images alone; the
+        // scenario's own verdict is one of pacing.
+        if (g_two_layer_tint && result != EXIT_SUCCESS) {
+            std::cout << "two layers: the scenario's own verdict " << result << " (pacing, not judged here)\n";
+        }
+        if (result != EXIT_SUCCESS && !g_two_layer_tint) {
             return result;
         }
         // DCS Control (0101): with refusals, their frames (and repeats of them)
@@ -4116,6 +4301,10 @@ int main(int argc, char** argv) {
             g_composed_alpha_checked.load() == 0 || g_composed_alpha_wrong.load() != 0 ||
             !refusals_ok) {
             std::cerr << "two layers composed: validation failed\n";
+            return EXIT_FAILURE;
+        }
+        if (g_two_layer_tint && !two_layer_judge_tint()) { // DCS Control (0258)
+            std::cerr << "two layers composed: an image that is not its frame's\n";
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
@@ -4489,6 +4678,14 @@ int call_chain_main(int argc, char** argv) {
     if (module == nullptr) {
         std::cerr << "LoadLibrary failed: " << GetLastError() << '\n';
         return EXIT_FAILURE;
+    }
+    if (GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_MODES", nullptr, 0) != 0) {
+        g_two_layer_mode_key = reinterpret_cast<FgModeKeyFunction>(
+            GetProcAddress(module, "OFXR_FgModeKeyV1"));
+        if (g_two_layer_mode_key == nullptr) {
+            std::cerr << "two layers: the layer has no frame generation key\n";
+            return EXIT_FAILURE;
+        }
     }
 
     const auto negotiate = reinterpret_cast<PFN_xrNegotiateLoaderApiLayerInterface>(
@@ -5343,12 +5540,17 @@ int call_chain_main(int argc, char** argv) {
                         kTwoLayerUnfilledAngle, -kTwoLayerUnfilledAngle};
                 }
             }
+            two_layer_press_mode(); // 0258
+            two_layer_press_refuse(); // 0258
             std::uint32_t focus_index = 0;
             const auto focus_started = std::chrono::steady_clock::now();
             if (XR_FAILED(acquire_image(two_layer_focus, &acquire_info, &focus_index)) ||
                 XR_FAILED(wait_image(two_layer_focus, &image_wait_info)) ||
                 (g_two_layer_alpha && focus_index < g_application_swapchain_right_images.size() &&
                     !d3d12_fill_image(g_application_swapchain_right_images[focus_index].Get(),
+                        two_layer_focus_alpha(projection_views[0].pose))) ||
+                (g_two_layer_tint && focus_index < g_application_swapchain_right_images.size() && // 0258
+                    !d3d12_fill_image(g_application_swapchain_right_images[focus_index].Get(), 255,
                         two_layer_focus_alpha(projection_views[0].pose))) ||
                 XR_FAILED(release_image(two_layer_focus, &release_info))) {
                 std::cerr << "two layers: the focus image could not be handed over\n";

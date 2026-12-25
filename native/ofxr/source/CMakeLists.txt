@@ -1680,6 +1680,59 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
             set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
         endforeach()
+        # DCS Control (0258): `[ofxr] private_ring_textures`: every image shown
+        # has its own frame's colour, with the key off (the judge itself) and
+        # on: 2X, 3X, adaptive (1X to 3X and back), the shallow depth, and
+        # refused compositions whose runtime swapchains had gone back. Judged on
+        # the images alone, never on the scenario's pacing (TINT in
+        # tests/layer_call_chain.cpp): no quiet machine needed, no label.
+        set(two_layer_tint_cases
+            "off_2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DTINT=1"
+            "off_3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1|-DTINT=1"
+            "off_auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-DTINT=1"
+            "shallow|dcs|ofxr_bridge_shallow_pipeline.ini|private_ring_textures=1|-DTEXTURES=1"
+            "2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1"
+            "3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1|-DTEXTURES=1,-DFALLBACK_IDLE_MS=1"
+            "auto|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DFALLBACK_IDLE_MS=1"
+            "off_modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|-|-DMODES=1"
+            "modes|dcs-cadence|ofxr_bridge_adaptive_cadence.ini|private_ring_textures=1|-DTEXTURES=1,-DMODES=1,-DFALLBACK_IDLE_MS=1"
+            "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSALS=3,-DFALLBACK_IDLE_MS=1"
+            # 0258: with a refused prime every 60th frame, passed through or kept by cold_busy_wait_us (0256).
+            "off_late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|cold_busy_wait_us=10000|-DREFUSE_US=2000,-DEXPECT_KEPT=1"
+            "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
+            "late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=2000,-DEXPECT_KEPT=1,-DFALLBACK_IDLE_MS=1"
+            "late_bound|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
+            # And with triple_depth_keep (0257), every 40th release a slot late.
+            "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1")
+        foreach(two_layer_case IN LISTS two_layer_tint_cases)
+            string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
+            list(GET two_layer_fields 0 two_layer_name)
+            list(GET two_layer_fields 1 two_layer_mode)
+            list(GET two_layer_fields 2 two_layer_ini)
+            list(GET two_layer_fields 3 two_layer_extra)
+            list(GET two_layer_fields 4 two_layer_define)
+            string(REPLACE "," ";" two_layer_define "${two_layer_define}")
+            if(two_layer_extra STREQUAL "-")
+                set(two_layer_extra "")
+            endif()
+            set(two_layer_test xrfg_layer_private_ring_textures_${two_layer_name})
+            add_test(
+                NAME ${two_layer_test}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${two_layer_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/${two_layer_test}"
+                    "-DMODE=${two_layer_mode}"
+                    "-DTWO=1"
+                    "-DCOMPOSED=1"
+                    "-DTINT=1"
+                    ${two_layer_define}
+                    "-DEXTRA_KEYS=${two_layer_extra}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+            # The scenarios wait up to 120 s for each other (a machine-wide mutex).
+            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
+        endforeach()
         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
         # in the two-layer shape, where the tree has that patch: the flight
         # that showed the stale offset was a two-layer one.

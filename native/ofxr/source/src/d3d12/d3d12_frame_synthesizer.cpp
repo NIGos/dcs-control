@@ -1850,6 +1850,8 @@ struct D3D12FrameSynthesizer::Impl {
     std::shared_ptr<D3D12SwapchainHistory> history;
     std::vector<Destination> current_destinations;
     std::vector<Destination> synthetic_destinations;
+    // DCS Control (0258): see set_queue_ordered_destinations.
+    bool queue_ordered_destinations{};
     std::array<WorkSlot, kWorkSlotCount> work_slots;
     ComPtr<ID3D12DescriptorHeap> rtv_heap;
     UINT current_rtv_base{};
@@ -9360,6 +9362,9 @@ struct D3D12FrameSynthesizer::Impl {
 
     [[nodiscard]] HRESULT destination_available(
         const Destination& destination) noexcept {
+        if (queue_ordered_destinations) { // DCS Control (0258)
+            return S_OK;
+        }
         const HRESULT status = fence_status(fence.Get(), destination.fence_value);
         if (status == S_FALSE) {
             return HRESULT_FROM_WIN32(ERROR_BUSY);
@@ -9389,6 +9394,10 @@ struct D3D12FrameSynthesizer::Impl {
         for (std::size_t index = 0; index < work_slots.size(); ++index) {
             slot_values[index] = work_slots[index].fence_value;
         }
+        if (queue_ordered_destinations) { // DCS Control (0258): the work slots alone
+            return classify_pair_busy(fence->GetCompletedValue(), 0, 0, std::nullopt,
+                std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
+        }
         return classify_pair_busy(
             fence->GetCompletedValue(),
             current_destinations[current_destination_index].fence_value,
@@ -9411,6 +9420,10 @@ struct D3D12FrameSynthesizer::Impl {
         std::array<std::uint64_t, kWorkSlotCount> slot_values{};
         for (std::size_t index = 0; index < work_slots.size(); ++index) {
             slot_values[index] = work_slots[index].fence_value;
+        }
+        if (queue_ordered_destinations) { // DCS Control (0258): the work slots alone, as submit_prime
+            return classify_pair_busy(fence->GetCompletedValue(), 0, 0, std::nullopt,
+                std::span<const std::uint64_t>(slot_values.data(), slot_values.size()));
         }
         return classify_pair_busy(
             fence->GetCompletedValue(),
@@ -9447,6 +9460,11 @@ struct D3D12FrameSynthesizer::Impl {
             return false;
         }
         current_destinations[current_destination_index].fence_value = next_fence_value;
+        if (queue_ordered_destinations) { // DCS Control (0258): only the work slots refuse then
+            for (auto& slot : work_slots) {
+                slot.fence_value = next_fence_value;
+            }
+        }
         last_submitted_fence_value = next_fence_value;
         ++next_fence_value;
         return true;
@@ -12355,6 +12373,16 @@ HRESULT D3D12FrameSynthesizer::initialize(
     }
 }
 
+void D3D12FrameSynthesizer::set_queue_ordered_destinations() noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_) {
+            impl_->queue_ordered_destinations = true;
+        }
+    } catch (...) {
+    }
+}
+
 HRESULT D3D12FrameSynthesizer::add_synthetic_destinations(
     std::span<ID3D12Resource* const> synthetic_destination_images) noexcept {
     try {
@@ -12383,6 +12411,7 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
             impl_->history, current, synthetic, impl_->view_format, impl_->release_state,
             backend, options, impl_->nvidia_gpu_timing_enabled);
         if (FAILED(result)) return result;
+        candidate->queue_ordered_destinations = impl_->queue_ordered_destinations; // 0258
         // DCS Control (0059): the old Impl goes with consumer_mutex_ held,
         // so no join is still using its fence or queue.
         std::scoped_lock consumer_lock(consumer_mutex_);

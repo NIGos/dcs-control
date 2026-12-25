@@ -667,6 +667,10 @@ bool read_history_in_place(const std::filesystem::path& module_directory) noexce
     return read_ofxr_switch(module_directory, L"history_in_place", true);
 }
 
+bool read_private_ring_textures(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"private_ring_textures", false);
+}
+
 bool read_visibility_mask(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"visibility_mask", true);
 }

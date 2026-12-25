@@ -1099,6 +1099,13 @@ public:
     void set_foveated_link(std::shared_ptr<D3D12FoveatedLink> link, bool two_layers,
         std::uint64_t frame_token) noexcept;
 
+    // DCS Control (0258): the destinations are reused in queue order: whoever
+    // reads one has queued its read, and synchronize_producer_queue was called
+    // for that queue, before a submission that writes it again. A destination
+    // whose last write is still on the GPU then refuses nothing (the work
+    // slots still bound what is in flight). Kept by reconfigure.
+    void set_queue_ordered_destinations() noexcept;
+
     // DCS Control (0034): more synthetic destination images, after the ones
     // initialize took (a second synthetic slot made when it is first needed):
     // they take the next flat indices, in the order given. The same checks

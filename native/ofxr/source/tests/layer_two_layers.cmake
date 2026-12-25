@@ -50,6 +50,7 @@ if(TWO)
     endif()
 endif()
 if(DEFINED EXTRA_KEYS)
+    string(REPLACE "," ";" EXTRA_KEYS "${EXTRA_KEYS}") # or separated by commas (0258)
     foreach(extra_key IN LISTS EXTRA_KEYS)
         string(APPEND added "${extra_key}\n")
     endforeach()
@@ -76,6 +77,33 @@ endif()
 # 10 + n - 1 as a timed-out slot wait (XRFG_TEST_FOVEATED_COMPOSE_REFUSALS).
 if(DEFINED REFUSALS)
     set(ENV{XRFG_TEST_FOVEATED_COMPOSE_REFUSALS} "${REFUSALS}")
+endif()
+# DCS Control (0258): TINT=1, every frame's focus image has a colour of its
+# own and every image shown is judged by it. TEXTURES=1, with
+# `private_ring_textures=1` in EXTRA_KEYS: the rings are the layer's textures
+# (judged on the foveated_mode results 7-10 below). FALLBACK_IDLE_MS: how soon
+# an unused runtime swapchain beside a texture goes back.
+if(DEFINED TINT)
+    set(ENV{XRFG_TEST_TWO_LAYER_TINT} "1")
+endif()
+if(DEFINED TEXTURES)
+    set(ENV{XRFG_TEST_TWO_LAYER_TEXTURES} "1")
+endif()
+if(DEFINED MODES)
+    set(ENV{XRFG_TEST_TWO_LAYER_MODES} "1") # Native, 2X, 3X, 2X, Native, 2X by the key
+endif()
+if(DEFINED FALLBACK_IDLE_MS)
+    set(ENV{XRFG_TEST_PRIVATE_FALLBACK_IDLE_MS} "${FALLBACK_IDLE_MS}")
+endif()
+# DCS Control (0258): REFUSE_US=<us>, every 60th application frame is a prime
+# the GPU is that late for, and cold_busy_wait_us (0256) takes every frame.
+if(DEFINED REFUSE_US)
+    set(ENV{XRFG_TEST_TWO_LAYER_REFUSE} "1")
+    set(ENV{XRFG_TEST_PRIME_BUSY} "${REFUSE_US}")
+    set(ENV{XRFG_TEST_BUSY_COLD} "1")
+endif()
+if(DEFINED HOLD_WAKE_LATE)
+    set(ENV{XRFG_TEST_HOLD_WAKE_LATE} "${HOLD_WAKE_LATE}") # triple_depth_keep (0257)
 endif()
 if(DEFINED SINGLE_SLOW_MS)
     set(ENV{XRFG_TEST_TWO_LAYER_SINGLE} "1")
@@ -111,6 +139,10 @@ set(single_off 0)
 set(single_refused 0)
 set(single_made 0)
 set(single_passing 0)
+set(textures_made 0)
+set(textures_again 0)
+set(textures_refused 0)
+set(textures_back 0)
 foreach(line IN LISTS mode_lines)
     if(line MATCHES " op=foveated_mode result=1 ")
         math(EXPR active "${active} + 1")
@@ -137,6 +169,14 @@ foreach(line IN LISTS mode_lines)
         else()
             math(EXPR single_refused "${single_refused} + 1")
         endif()
+    elseif(line MATCHES " op=foveated_mode result=7 ")
+        math(EXPR textures_made "${textures_made} + 1") # 0258
+    elseif(line MATCHES " op=foveated_mode result=8 .* b=([01]) ")
+        math(EXPR textures_again "${textures_again} + ${CMAKE_MATCH_1}")
+    elseif(line MATCHES " op=foveated_mode result=9 ")
+        math(EXPR textures_refused "${textures_refused} + 1")
+    elseif(line MATCHES " op=foveated_mode result=10 ")
+        math(EXPR textures_back "${textures_back} + 1")
     elseif(line MATCHES " op=foveated_mode result=6 ")
         # 0099: the composition's GPU time.
     else()
@@ -175,6 +215,56 @@ elseif(NOT single_on EQUAL 0 OR NOT single_made EQUAL 0)
     message(FATAL_ERROR "foveated single layer composed with the key off: ${mode_lines}")
 endif()
 message(STATUS "Two layers '${scenario}': single layer on ${single_on}, off ${single_off}, made ${single_made}")
+
+# DCS Control (0258): two swapchains of three slots at least, none refused;
+# with FALLBACK_IDLE_MS every runtime swapchain beside them given back, and
+# made again where a composition was refused after that (REFUSALS).
+message(STATUS "Two layers '${scenario}': textures ${textures_made}, runtime swapchains given back "
+    "${textures_back}, made again ${textures_again}, copies refused ${textures_refused}")
+if(DEFINED TEXTURES)
+    if(textures_made LESS 6 OR NOT textures_refused EQUAL 0 OR
+       (DEFINED FALLBACK_IDLE_MS AND textures_back LESS textures_made) OR
+       (DEFINED FALLBACK_IDLE_MS AND DEFINED REFUSALS AND textures_again LESS 1))
+        message(FATAL_ERROR "private ring textures: ${mode_lines}")
+    endif()
+elseif(NOT textures_made EQUAL 0 OR NOT textures_back EQUAL 0)
+    message(FATAL_ERROR "private ring textures without the key: ${mode_lines}")
+endif()
+
+# DCS Control (0258): the primes refused (synthesis_busy result=1, flag 8) or
+# kept by the wait (2, flags 8 and 16), and by which check: 1 the destination, 4
+# the work slots, the only one for a texture.
+if(DEFINED REFUSE_US)
+    file(STRINGS "${flight_log}" busy_lines REGEX " op=synthesis_busy result=[12] ")
+    set(primes_refused 0)
+    set(primes_kept 0)
+    set(primes_by_destination 0)
+    foreach(line IN LISTS busy_lines)
+        if(line MATCHES " result=([12]) .* b=([0-9]+)")
+            set(busy_result ${CMAKE_MATCH_1})
+            math(EXPR busy_check "${CMAKE_MATCH_2} & 255")
+            math(EXPR busy_prime "(${CMAKE_MATCH_2} >> 8) & 8")
+            if(busy_prime)
+                if(busy_result EQUAL 1)
+                    math(EXPR primes_refused "${primes_refused} + 1")
+                else()
+                    math(EXPR primes_kept "${primes_kept} + 1")
+                endif()
+                if(busy_check EQUAL 1)
+                    math(EXPR primes_by_destination "${primes_by_destination} + 1")
+                endif()
+            endif()
+        endif()
+    endforeach()
+    message(STATUS "Two layers '${scenario}': primes refused ${primes_refused}, kept by the wait ${primes_kept}, "
+        "by the destination ${primes_by_destination}")
+    if((DEFINED EXPECT_KEPT AND primes_kept LESS 4) OR
+       (NOT DEFINED EXPECT_KEPT AND (primes_refused LESS 4 OR
+        (NOT primes_kept EQUAL 0 AND NOT "${EXTRA_KEYS}" MATCHES "cold_busy_wait_us"))) OR
+       (DEFINED TEXTURES AND NOT primes_by_destination EQUAL 0))
+        message(FATAL_ERROR "refused primes: ${busy_lines}")
+    endif()
+endif()
 
 if(DEFINED ROLES)
     # c = width << 32 | height: the periphery swapchain is 4x4, the focus 8x8.
