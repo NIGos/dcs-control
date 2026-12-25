@@ -1,4 +1,5 @@
 #include "dcs_vram_probe.hpp"
+#include "dcs_quad_focus_env.hpp"
 #include "depth_formats.hpp"
 #include "dcs_nr_failure_latch.hpp"
 #include "d3d11_write_bindings.hpp"
@@ -181,6 +182,7 @@ struct TransportTextures {
     SharedTexture nr_color;
     SharedTexture nr_depth;
     SharedTexture nr_motion_vectors;
+    SharedTexture dcs_exposure; // DCS Control: the game's ExposureTexture (auto exposure off, or for DLSS 5).
     bool native_sr{}; // NR-only on the game's own DX11 DLSS: no SR textures.
     bool nr_in_place{}; // NR before upscaling runs on the SR input textures.
     std::uint32_t input_width{};
@@ -230,6 +232,9 @@ struct TransportView {
     std::uint32_t next_slot{};
     TransportTextures textures{};
     bool unordered{};
+    // DCS Control: the last exposure state logged for this view (dcs_transport_exposure.inc).
+    std::uint64_t dcs_exposure_logged{~0ULL};
+    float dcs_exposure_logged_pre{-1.0F}, dcs_exposure_logged_scale{-1.0F};
 };
 
 struct TransportDevice {
@@ -262,6 +267,7 @@ struct TransportDevice {
     NgxD3D12Shutdown1Fn shutdown{};
     bool ngx_initialized{};
     bool format_support_logged{};
+    bool dcs_exposure_named{}; // DCS Control: DLSS.Pre.Exposure / DLSS.Exposure.Scale written to ngx_parameters.
     ULONGLONG initialization_retry_after{};
 };
 
@@ -308,6 +314,7 @@ void release_textures(TransportTextures& textures) noexcept {
     release_shared_texture(textures.nr_motion_vectors);
     release_shared_texture(textures.nr_depth);
     release_shared_texture(textures.nr_color);
+    release_shared_texture(textures.dcs_exposure);
     textures = {};
 }
 
@@ -1516,6 +1523,8 @@ struct TimingScope {
     return true;
 }
 
+#include "dcs_transport_exposure.inc"
+
 void mirror_transport_parameters(
     NgxParameters* const destination,
     const NgxParameters* const source,
@@ -1927,8 +1936,9 @@ bool evaluate_d3d11_via_d3d12(
     contract.jitter_y = get_float(parameters, "Jitter.Offset.Y");
     contract.motion_vector_scale_x = get_float(parameters, "MV.Scale.X", 1.0F);
     contract.motion_vector_scale_y = get_float(parameters, "MV.Scale.Y", 1.0F);
-    contract.pre_exposure = get_float(parameters, "Pre.Exposure", 1.0F);
-    contract.exposure_scale = get_float(parameters, "Exposure.Scale", 1.0F);
+    // DCS Control: the NGX names (DLSS.*); upstream read only the unprefixed ones, so the values were always 1.
+    contract.pre_exposure = dcs_exposure_float(parameters, "DLSS.Pre.Exposure", "Pre.Exposure");
+    contract.exposure_scale = dcs_exposure_float(parameters, "DLSS.Exposure.Scale", "Exposure.Scale");
 
     std::lock_guard lock(transport_mutex);
     if (!recover_init_contract(ngx)) {
@@ -2005,6 +2015,9 @@ bool evaluate_d3d11_via_d3d12(
     slot.nr_before = nr_before;
     TimingScope timing{context, slot};
 
+    // DCS Control: the game's exposure, for DLSS (auto exposure off) and for DLSS 5 (NrGameExposure).
+    ID3D12Resource* dcs_exposure12{};
+    const bool dcs_nr_exposure = settings.nr_enabled && settings.nr_game_exposure && !settings.dcs_nr_suppressed;
     if (!native_sr) { // The game's own DLSS reads its inputs directly.
     D3D11_BOX color_box{
         color_x + crop.input_base_x, color_y + crop.input_base_y, 0U,
@@ -2026,6 +2039,8 @@ bool evaluate_d3d11_via_d3d12(
     context->CopySubresourceRegion(textures.motion_vectors.texture11, 0U,
         0U, 0U, 0U, motion, 0U, &mv_box);
     }
+    if (!native_sr || dcs_nr_exposure) dcs_exposure12 = dcs_copy_transport_exposure(
+        *device, *view, context, parameters, contract, !native_sr, dcs_nr_exposure);
 
     if (settings.peripheral_dlaa_enabled) {
         D3D11_BOX peripheral_color_box{
@@ -2144,6 +2159,8 @@ bool evaluate_d3d11_via_d3d12(
         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(device->command_list12, textures.output.resource12,
         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
     // measure_dlss is decided before the native/private SR split.
     if (measure_dlss) {
@@ -2256,6 +2273,7 @@ bool evaluate_d3d11_via_d3d12(
             parameters,
             contract
         );
+        dcs_mirror_transport_exposure(*device, contract, dcs_exposure12);
         PeripheralDlaaRequest peripheral_request{};
         peripheral_request.view_id = contract.view_id;
         peripheral_request.command_list = device->command_list12;
@@ -2337,7 +2355,9 @@ bool evaluate_d3d11_via_d3d12(
     inputs.depth = textures.depth.resource12;
     inputs.motion_vectors = textures.motion_vectors.resource12;
     inputs.output = textures.output.resource12;
+    inputs.exposure = dcs_sr_exposure(contract, dcs_exposure12);
     mirror_transport_parameters(device->ngx_parameters, parameters, contract);
+    dcs_mirror_transport_exposure(*device, contract, dcs_exposure12);
     if (measure_dlss) {
         device->command_list12->EndQuery(
             slot.dlss_timing_heap,
@@ -2381,6 +2401,8 @@ bool evaluate_d3d11_via_d3d12(
     transition(device->command_list12, textures.color.resource12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if (nr_before && !nr_in_place) transition(device->command_list12, textures.nr_color.resource12,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if (FAILED(device->command_list12->Close())) {
         release(context4);
