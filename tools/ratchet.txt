@@ -1,0 +1,109 @@
+# What is over a limit of tools/ratchet.py today: it may shrink, not grow. Written by --update and --accept.
+# rule	item	value	reason
+patches	patches/ofxr-djules75/	211
+patches	patches/quadviews/	55
+rejected	Collect threads max	1
+rejected	Constant upload skip	1
+rejected	D3D filter and meter	1
+rejected	DXGI trim	1
+rejected	Direct upload	1
+rejected	Empty terrain items of the third class	1
+rejected	Empty terrain items, cheaper look	1
+rejected	FX apply skip	1
+rejected	Fine timer resolution	1
+rejected	Free cadence	1
+rejected	Free cadence slots	1
+rejected	G-buffer batching	1
+rejected	Keep distant aircraft whole	1
+rejected	Late draw runs	1
+rejected	Parallel upload	1
+rejected	Pass flush	1
+rejected	Peripheral LOD scale	1
+rejected	Presenter thread priority	1
+rejected	Render-thread isolation	1
+rejected	Stereo terrain, timing only	1
+rejected	Submit thread	1
+rejected	Terrain item prefetch	1
+rejected	The tree levers on the smaller far meshes	1
+rejected	Three views	1
+rejected	Tight shadow casters	1
+rejected	VRS probe	1
+rejected	Water sample merge	1
+size	native/binaural/src/room.cpp	1902
+size	native/binaural/test/core_test.cpp	1544
+size	native/binaural/test/room_test.cpp	1645
+size	native/dcs-cpu-opt/src/lib.rs	4543
+size	native/dcsqvcull/src/asub_grid.h	2100
+size	native/dcsqvcull/src/bb_pack.h	2582
+size	native/dcsqvcull/src/cascade_cache.h	1683
+size	native/dcsqvcull/src/chain_fast.h	2123
+size	native/dcsqvcull/src/cockpit_ipd.h	7307
+size	native/dcsqvcull/src/cockpit_mask.h	5233
+size	native/dcsqvcull/src/color_pass.h	3015
+size	native/dcsqvcull/src/compute_cull_observe.h	1807
+size	native/dcsqvcull/src/d3d11_submit.h	2552
+size	native/dcsqvcull/src/dlss_repair.h	2894
+size	native/dcsqvcull/src/dlss_views.h	2702
+size	native/dcsqvcull/src/early_shaders.h	2498
+size	native/dcsqvcull/src/empty_item_skip.h	2863
+size	native/dcsqvcull/src/empty_live.h	2741
+size	native/dcsqvcull/src/fixation_depth.h	9384
+size	native/dcsqvcull/src/focus_twin.h	4101
+size	native/dcsqvcull/src/fwd_rec_count.h	2076
+size	native/dcsqvcull/src/gb_batch.h	2295
+size	native/dcsqvcull/src/gb_rec.h	7017
+size	native/dcsqvcull/src/gb_rec_count.h	1897
+size	native/dcsqvcull/src/gpu_pass_timing.h	1572
+size	native/dcsqvcull/src/main/audio.inc	1894
+size	native/dcsqvcull/src/ovl_cpu.h	2258
+size	native/dcsqvcull/src/periph_census.h	1592
+size	native/dcsqvcull/src/shadow_inst.h	5285
+size	native/dcsqvcull/src/shadow_rec.h	6137
+size	native/dcsqvcull/src/symbology.h	3681
+size	native/dcsqvcull/src/terrain_rec.h	3913
+size	native/dcsqvcull/src/vb_spread.h	1683
+size	native/dcsqvcull/src/vrs_probe.h	1930
+size	native/dcsqvcull/src/w1_water.h	1655
+size	native/dcsqvcull/test/audio_test.h	2379
+size	native/dcsqvcull/test/bb_pack_test.h	1941
+size	native/dcsqvcull/test/cockpit_ipd_test.h	6701
+size	native/dcsqvcull/test/cockpit_mask_test.h	4261
+size	native/dcsqvcull/test/color_mode_test.h	2148
+size	native/dcsqvcull/test/dlss_validate_test.h	2796
+size	native/dcsqvcull/test/empty_item_skip_test.h	3539
+size	native/dcsqvcull/test/empty_oracle_test.h	2524
+size	native/dcsqvcull/test/empty_skip2_test.h	1803
+size	native/dcsqvcull/test/far_depth_test.h	2367
+size	native/dcsqvcull/test/focus_twin_test.h	2111
+size	native/dcsqvcull/test/gb_rec_test.h	3578
+size	native/dcsqvcull/test/gov_test.h	2189
+size	native/dcsqvcull/test/ovl_cpu_test.h	2809
+size	native/dcsqvcull/test/shadow_inst_test.h	1721
+size	native/dcsqvcull/test/shadow_rec_test.h	2429
+size	native/dcsqvcull/test/terrain_rec_test.h	1802
+size	native/dcsqvcull/test/test_main.cpp	3230
+size	native/dcsqvcull/test/tree_cull_test.h	1712
+size	native/dcsqvcull/tools/gen_resolve_manifest.py	3442
+size	native/dcsqvcull/tools/vb_pin_bench/bench.cpp	1979
+size	native/pupil_shift/pupil_shift_harness.cpp	3385
+size	native/pupil_shift/pupil_shift_layer.cpp	2706
+size	native/pupil_shift/pupil_shift_tests.cpp	1821
+size	scripts/patch-cheeky.py	5297
+size	src/DcsVr.App/WebBridge.cs	1717
+size	src/DcsVr.App/ui/app.js	3116
+size	src/DcsVr.App/ui/smoke.js	1554
+size	src/DcsVr.Core/ControlService.cs	1754
+size	src/DcsVr.Core/Models.cs	1610
+size	tests/DcsVr.Tests/Program.cs	14723
+size	tests/depthwarp/depthwarp_test.cpp	3472
+size	tools/check_levers_doc.py	1545
+unbuilt	native/dcsqvcull/src/helmet_colour.h	1
+unbuilt	native/dcsqvcull/src/helmet_isolation.h	1
+unbuilt	native/dcsqvcull/src/helmet_raster.h	1
+unused	native/dcsqvcull/tools/guard_bench/guard_bench.cpp	1
+unused	native/dcsqvcull/tools/own_renderer/budget.py	1
+unused	native/dcsqvcull/tools/own_renderer/gbuffer_merge.py	1
+unused	native/dcsqvcull/tools/own_renderer/run_restore.ps1	1
+unused	native/dcsqvcull/tools/shader_exact/run_ssao_proof.ps1	1
+unused	native/dcsqvcull/tools/vb_pin_stress/meter_test.cpp	1
+unused	tools/rig/build-panel-layer.ps1	1
