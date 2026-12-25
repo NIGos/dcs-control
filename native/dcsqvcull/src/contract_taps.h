@@ -7,7 +7,7 @@
 
 namespace fcttap {
 
-// views.inc Prepare (render thread, each collect call): the call's classified views, as FocusTwin's g_collectTap.
+// views.inc Prepare (render thread, each collect call): the call's classified views.
 std::atomic<CollectTapFn> g_collect{nullptr};
 // fixation_depth.h, a G-buffer pass's end (render thread): DCS's depth target of the pass (identity only) and its width.
 using DepthFn = void (*)(const void* tex, uint32_t width);

@@ -374,7 +374,7 @@ void STDMETHODCALLTYPE H_UpdateSubresource(Ctx* c, ID3D11Resource* d, UINT ds, c
   }
   OpStamp os(c, sample_ ? static_cast<int>(kUpdateSubresource) : -1);
   if (c == g_ctx) zerotiles::OnWrite(c, d, ds, b ? b->left : 0, b ? b->top : 0, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, false, _ReturnAddress());
-  if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, d, ds, b, p);  // R139 (VRS probe)
+  if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, d, ds, b, p);  // R139
   // W1 (w1_water.h): inside a predicated water block a buffer upload is kept for the replay after it, anything else
   // goes through unpredicated.
   ID3D11Predicate* unp = c == g_ctx ? ptiming::g_unpred.load(std::memory_order_relaxed) : nullptr;

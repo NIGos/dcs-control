@@ -324,10 +324,8 @@ inline bool ReadLatest(Cam (&out)[4]) {
 }
 }  // namespace w1cam
 
-// R123 (focus_twin.h, [Model] FocusTwin): the classified views of each collect call (this frame's cameras, before
-// the render graph runs). nullptr unless the focus twin is installed.
+// The classified views of each collect call (this frame's cameras, before the render graph runs).
 using CollectTapFn = void (*)(uint32_t count, const uint8_t* infos, const std::vector<ViewInfo>& views);
-std::atomic<CollectTapFn> g_collectTap{nullptr};
 // F9 (water_merge.h, [Water] FrustumLogEvery): the water-vs-main frustum instrument. nullptr unless the key is on.
 std::atomic<CollectTapFn> g_waterTap{nullptr};
 #include "contract_taps.h"  // frame contract ([Contract] Enable, contract_frame.h): the taps its sources call
@@ -337,7 +335,6 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
              int* patchedOut, std::vector<ViewInfo>& views) {
   int pairs = Classify(count, infos, views);
   *pairsOut = pairs;
-  if (const CollectTapFn tap = g_collectTap.load(std::memory_order_acquire)) tap(count, infos, views);
   if (const CollectTapFn ct = fcttap::g_collect.load(std::memory_order_acquire)) ct(count, infos, views);  // contract
   if (const CollectTapFn wt = g_waterTap.load(std::memory_order_acquire)) wt(count, infos, views);  // F9 water frustum
   if (g_dumpsLeft.load() > 0 && views.size() >= 4) {
