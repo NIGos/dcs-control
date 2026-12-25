@@ -326,66 +326,15 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
                     ? "The saved copy is no longer used. Its file stays while the applied settings use it."
                     : "The saved copy was deleted. Select nvngx_dlssnr.dll again to use DLSS 5." });
             case "endDcs": await EndDcs(data); break;
-            case "presetSave":
-                {   // These settings under a new name (or over a preset, when the page asked first); edits follow it from now on.
-                    var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());
-                    var overwrite = data.TryGetProperty("replace", out var r) && r.ValueKind == JsonValueKind.True;
-                    if (presets.Exists(name) && !overwrite) throw new InvalidDataException($"A preset named {name} already exists.");
-                    lock (_draftLock) { Directory.CreateDirectory(presets.Root); service.SaveProfile(_profile, presets.PathOf(name)); presets.SetActive(name); presets.KeepOpened(name); _presetHeld = false; }
-                    _status = $"Preset {name} saved. Your changes are saved into it as you make them."; break;
-                }
-            case "presetLoad":
-                {
-                    var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());
-                    if (!presets.Exists(name)) throw new InvalidDataException($"The preset {name} no longer exists.");
-                    lock (_draftLock) { _profile = service.LoadProfile(presets.PathOf(name), keepDeveloper: _profile.DeveloperOptions); presets.SetActive(name); presets.KeepOpened(name); _presetHeld = false; Drafts.Save(_profile, _dcs, _options); }
-                    Invalidate(); _status = $"Preset {name} loaded. Launch DCS applies it."; break;
-                }
-            case "presetContents":
-                {
-                    // Read-only: what every preset holds, for the comparison, and the active one as it was when opened.
-                    var presets = Presets; var active = _presetHeld ? null : presets.Active; var developer = _profile.DeveloperOptions;
-                    return Reply(id, await Task.Run(() =>
-                    {
-                        object? Content(string? path)
-                        {
-                            try { return path is not null && File.Exists(path) ? JsonData.ProfileNode(service.LoadProfile(path, keepDeveloper: developer)) : null; }
-                            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or NotSupportedException or ArgumentException) { return null; }
-                        }
-                        return new { items = presets.List().Select(name => new { name, profile = Content(presets.PathOf(name)) }).ToArray(), opened = Content(active is null ? null : presets.OpenedPath(active)) };
-                    }));
-                }
-            case "presetRename":
-                {
-                    var to = PresetStore.Clean(data.GetProperty("to").GetString());
-                    lock (_draftLock) Presets.Rename(data.GetProperty("name").GetString() ?? "", to);
-                    _status = $"Preset renamed to {to}."; break;
-                }
-            case "presetDuplicate":
-                {
-                    var to = PresetStore.Clean(data.GetProperty("to").GetString());
-                    lock (_draftLock) Presets.Duplicate(data.GetProperty("name").GetString() ?? "", to);
-                    _status = $"Preset {to} created as a copy."; break;
-                }
-            case "presetDelete":
-                {
-                    var name = PresetStore.Clean(data.GetProperty("name").GetString());
-                    lock (_draftLock) Presets.Delete(name);
-                    _status = $"Preset {name} deleted. Your settings on screen stay as they are."; break;
-                }
+            case "presetSave": SavePreset(data); break;
+            case "presetLoad": LoadPreset(data); break;
+            case "presetContents": return await PresetContents(id);
+            case "presetRename": RenamePreset(data); break;
+            case "presetDuplicate": DuplicatePreset(data); break;
+            case "presetDelete": DeletePreset(data); break;
             case "save":
                 if (ProfileFile(save: true) is { } save) { service.SaveProfile(_profile, save); _status = "Settings exported."; } break;
-            case "import":
-                if (ProfileFile(save: false) is { } import)
-                {
-                    // Paths DCS loads code from are not taken from a file: the pilot selects them on this PC.
-                    var left = new List<string>();
-                    _profile = service.LoadProfile(import, keepDeveloper: _profile.DeveloperOptions, imported: true, log: AppLog.Info, current: _profile, left: left);
-                    lock (_draftLock) Presets.SetActive(null); Invalidate();
-                    _status = "Settings imported. Save them as a preset to keep them by name."
-                        + (left.Count > 0 ? " Not taken from the file: " + string.Join(", ", left) + ". Select " + (left.Count == 1 ? "it" : "them") + " again on this PC." : "");
-                }
-                break;
+            case "import": ImportProfile(); break;
             case "export":
                 EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
                 if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
