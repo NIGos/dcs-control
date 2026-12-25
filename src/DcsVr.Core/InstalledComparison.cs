@@ -91,6 +91,63 @@ internal static class InstalledComparison
         return set is null ? "the headset's refresh rate is known now" : "the headset's refresh rate changed";
     }
 
+    /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky, the
+    /// pupil shift layer and Quad Views.</summary>
+    private static readonly string[] GeneratedConfigs = ["ofxr_bridge.ini", "DcsQvCull.ini", "CheekyFoveatedDLSS.ini", "PupilShift.ini", LiveSettings.QuadFile];
+    /// <summary>Quad Views' settings hold Pimax Play's focus and cannot be compared with the plan's: Pimax Play's values
+    /// cannot be read now (the plan then has the profile's own, and the applied ones stay), or they are newer than the
+    /// installed ones (<see cref="ControlService.SyncApplied"/> writes those at launch).</summary>
+    private static bool KeepsPimaxFocus(VrProfile draft, TransactionJournal journal)
+    {
+        if (!PimaxFovea.UsesPimaxPlay(draft)) return false;
+        if (PimaxFovea.Resolve(draft) is not { Pimax: not null } now) return true;
+        return journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase)) is { } profile
+            && PimaxFovea.ReadApplied(profile.Path) is { } written && !PimaxFovea.SameFovea(now.Profile, written);
+    }
+
+    /// <summary>
+    /// This version's writers would install other component settings for the applied draft than the applied record
+    /// holds: an earlier version wrote them, or a new setting's default (read into the older profile.json) reaches the
+    /// files. Compared with the hash each journal entry recorded of the bytes it installed, records of 0.5.10 included
+    /// (new journal fields would make 0.5.10 refuse baseline.json, and Back to stock DCS after a downgrade must work).
+    /// The writers hold no timestamps and their machine-specific content (the DCS folder, the CPU count) is the same at
+    /// every launch, so the re-apply happens once: it records the new hashes. The same holds for the component files the
+    /// draft copies into place (.dll, and the engine hook .lua): after an app update that changed only those (a fixed OFXR,
+    /// Quad Views or engine module build with the same settings), the earlier version's files would otherwise stay in use
+    /// until a setting changed. Returns which of them it was; null when <paramref name="plan"/>, the draft planned by this
+    /// version, installs what the record holds.
+    /// </summary>
+    internal static string? WritersReason(VrProfile draft, ApplyPlan plan, TransactionJournal journal)
+    {
+        foreach (var name in GeneratedConfigs)
+        {
+            var wanted = plan.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
+            var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (wanted is null && installed is null) continue;
+            if (name == LiveSettings.QuadFile && KeepsPimaxFocus(draft, journal)) continue;
+            // Cheeky rewrites its own INI (formatting, calibration): its owned values count there, not the bytes.
+            var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
+                ? !LiveSettings.SameNeuralValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);
+            if (differs || !Path.GetFullPath(wanted!.Path).Equals(Path.GetFullPath(installed!.Path), StringComparison.OrdinalIgnoreCase))
+                return "this version of DCS Control writes updated settings";
+        }
+        // Copied components, compared by path with what the record says was installed there.
+        foreach (var wanted in plan.Files.Where(f => !f.Delete && f.LuaChanges is null && f.IniValues is null
+            && (Path.GetExtension(f.Path).Equals(".dll", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(f.Path).Equals(".lua", StringComparison.OrdinalIgnoreCase))))
+        {
+            var installed = journal.Entries.FirstOrDefault(e => Path.GetFullPath(e.Path).Equals(Path.GetFullPath(wanted.Path), StringComparison.OrdinalIgnoreCase));
+            if (installed is null || wanted.Source.Sha256 != installed.InstalledSha256)
+                return "this version of DCS Control installs updated components";
+        }
+        // The pilot's HRTF sets next to the engine module: a set imported, replaced or deleted since the launch.
+        static bool IsHrtf(string path) => path.EndsWith(Binaural.HrtfExtension, StringComparison.OrdinalIgnoreCase);
+        var wantedSets = plan.Files.Where(f => !f.Delete && IsHrtf(f.Path)).ToArray();
+        if (wantedSets.Any(w => journal.Entries.FirstOrDefault(e => !e.Deleted && Path.GetFullPath(e.Path).Equals(Path.GetFullPath(w.Path), StringComparison.OrdinalIgnoreCase)) is not { } set || set.InstalledSha256 != w.Source.Sha256)
+            || journal.Entries.Any(e => !e.Deleted && IsHrtf(e.Path) && !wantedSets.Any(w => Path.GetFullPath(w.Path).Equals(Path.GetFullPath(e.Path), StringComparison.OrdinalIgnoreCase))))
+            return "your ear profiles changed";
+        return null;
+    }
+
     /// <summary>The DCS environment the applied launch.json holds; null when it cannot be read.</summary>
     internal static IReadOnlyDictionary<string, string>? InstalledEnvironment(TransactionJournal journal)
     {

@@ -1204,20 +1204,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 
-    /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky, the
-    /// pupil shift layer and Quad Views.</summary>
-    private static readonly string[] GeneratedConfigs = ["ofxr_bridge.ini", "DcsQvCull.ini", "CheekyFoveatedDLSS.ini", "PupilShift.ini", LiveSettings.QuadFile];
-    /// <summary>Quad Views' settings hold Pimax Play's focus and cannot be compared with the plan's: Pimax Play's values
-    /// cannot be read now (the plan then has the profile's own, and the applied ones stay), or they are newer than the
-    /// installed ones (<see cref="TryUpdatePimaxFovea"/> writes those at launch).</summary>
-    private static bool KeepsPimaxFocus(VrProfile draft, TransactionJournal journal)
-    {
-        if (!PimaxFovea.UsesPimaxPlay(draft)) return false;
-        if (PimaxFovea.Resolve(draft) is not { Pimax: not null } now) return true;
-        return journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase)) is { } profile
-            && PimaxFovea.ReadApplied(profile.Path) is { } written && !PimaxFovea.SameFovea(now.Profile, written);
-    }
-
     private (string Key, bool Pending) _updatePending = ("", false);
     /// <summary>The applied profile's files were installed by an earlier DCS Control and this version would install other
     /// ones (<see cref="WritersChanged"/>): until the next Launch DCS or Apply, a DCS started any other way runs the
@@ -1244,18 +1230,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return pending;
     }
 
-    /// <summary>
-    /// This version's writers would install other component settings for the applied draft than the applied record
-    /// holds: an earlier version wrote them, or a new setting's default (read into the older profile.json) reaches the
-    /// files. Compared with the hash each journal entry recorded of the bytes it installed, records of 0.5.10 included
-    /// (new journal fields would make 0.5.10 refuse baseline.json, and Back to stock DCS after a downgrade must work).
-    /// The writers hold no timestamps and their machine-specific content (the DCS folder, the CPU count) is the same at
-    /// every launch, so the re-apply happens once: it records the new hashes. <paramref name="plan"/> is the plan when
-    /// it differs, for that re-apply. The same holds for the component files the draft copies into place (.dll, and the
-    /// engine hook .lua): after an app update that changed only those (a fixed OFXR, Quad Views or engine module build
-    /// with the same settings), the earlier version's files would otherwise stay in use until a setting changed.
-    /// <paramref name="reason"/> says which of the two it was.
-    /// </summary>
+    /// <summary>This version would install other files for the applied draft than the applied record holds
+    /// (<see cref="InstalledComparison.WritersReason"/>). <paramref name="plan"/> is the plan when it differs, for the
+    /// re-apply, and <paramref name="reason"/> says why.</summary>
     /// <param name="preview">The plan built for the check, also when nothing differs; null when it could not be built.</param>
     private bool WritersChanged(VrProfile draft, InventorySnapshot inventory, TransactionJournal journal, out ApplyPlan? plan, out string? reason, out ApplyPlan? preview)
     {
@@ -1265,42 +1242,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // A plan that cannot be built now (a component missing) is not this check's to report: the intact applied profile
         // still launches, as before.
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { return false; }
-        foreach (var name in GeneratedConfigs)
-        {
-            var wanted = next.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
-            var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (wanted is null && installed is null) continue;
-            if (name == LiveSettings.QuadFile && KeepsPimaxFocus(draft, journal)) continue;
-            // Cheeky rewrites its own INI (formatting, calibration): its owned values count there, not the bytes.
-            var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
-                ? !LiveSettings.SameNeuralValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);
-            if (differs || !Path.GetFullPath(wanted!.Path).Equals(Path.GetFullPath(installed!.Path), StringComparison.OrdinalIgnoreCase))
-            {
-                plan = next; reason = "this version of DCS Control writes updated settings";
-                return true;
-            }
-        }
-        // Copied components, compared by path with what the record says was installed there.
-        foreach (var wanted in next.Files.Where(f => !f.Delete && f.LuaChanges is null && f.IniValues is null
-            && (Path.GetExtension(f.Path).Equals(".dll", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(f.Path).Equals(".lua", StringComparison.OrdinalIgnoreCase))))
-        {
-            var installed = journal.Entries.FirstOrDefault(e => Path.GetFullPath(e.Path).Equals(Path.GetFullPath(wanted.Path), StringComparison.OrdinalIgnoreCase));
-            if (installed is null || wanted.Source.Sha256 != installed.InstalledSha256)
-            {
-                plan = next; reason = "this version of DCS Control installs updated components";
-                return true;
-            }
-        }
-        // The pilot's HRTF sets next to the engine module: a set imported, replaced or deleted since the launch.
-        static bool IsHrtf(string path) => path.EndsWith(Binaural.HrtfExtension, StringComparison.OrdinalIgnoreCase);
-        var wantedSets = next.Files.Where(f => !f.Delete && IsHrtf(f.Path)).ToArray();
-        if (wantedSets.Any(w => journal.Entries.FirstOrDefault(e => !e.Deleted && Path.GetFullPath(e.Path).Equals(Path.GetFullPath(w.Path), StringComparison.OrdinalIgnoreCase)) is not { } set || set.InstalledSha256 != w.Source.Sha256)
-            || journal.Entries.Any(e => !e.Deleted && IsHrtf(e.Path) && !wantedSets.Any(w => Path.GetFullPath(w.Path).Equals(Path.GetFullPath(e.Path), StringComparison.OrdinalIgnoreCase))))
-        {
-            plan = next; reason = "your ear profiles changed";
-            return true;
-        }
-        return false;
+        if (InstalledComparison.WritersReason(draft, next, journal) is not { } why) return false;
+        plan = next; reason = why;
+        return true;
     }
 
     /// <summary>The Engine page's facts for a draft, from the profile's own rule (GitHub #34): Runs, Engine Optimizations run
