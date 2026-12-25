@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath "$scratch/fail-$name") { Write-Host "FAIL  the stand-
 '@
 $stand = @{
     'release-preflight.ps1' = ''
-    'test-scripts.ps1' = ''
+    'test-scripts.ps1' = 'if (Test-Path "$scratch/commit-now") { Remove-Item "$scratch/commit-now"; & git -C $root -c user.name=test -c user.email=test@localhost commit -q --allow-empty -m other }'
     'check-personal-data.ps1' = ''
     'known-components.ps1' = @'
 if (Test-Path "$scratch/new-lines") { Remove-Item "$scratch/new-lines"; Add-Content "$root/src/DcsVr.Core/KnownComponents.txt" 'new line'; exit 3 }
@@ -106,7 +106,10 @@ for side in ('', '.sha256'): (root / f'artifacts/release/DcsControl-1.2.3-previe
     Set-Failing 'test-scripts.ps1'
     $run = Run
     Check 'it goes on with the list, then the script tests fail' ($run.Exit -eq 1 -and (Same $run.Calls 'known-components.ps1', 'test-scripts.ps1 -Cached')) "$($run.Calls)"
-    Set-Failing ''
+    Set-Failing ''; Write-File (Join-Path $scratch 'commit-now') ''
+    $run = Run
+    Check 'a commit made while a step runs: the step does not count' ($run.Exit -eq 1 -and $run.Text.Contains('changed while the step ran')) $run.Text
+    & git -C $repo reset -q --soft 'HEAD~1'
     $run = Run
     Check 'without -Sign it stops before the signed build' ($run.Exit -eq 2 -and (Same $run.Calls 'test-scripts.ps1 -Cached') -and $run.Text.Contains('scripts\release.ps1 -Sign')) $run.Text
     Check 'and leaves no signature' (-not (Get-ChildItem -LiteralPath $release -Filter '*.sig'))
@@ -193,7 +196,10 @@ for side in ('', '.sha256'): (root / f'artifacts/release/DcsControl-1.2.3-previe
     $lock = [IO.File]::Open((Join-Path $release 'release.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     try { Check 'two runs at once: the second one refuses' ((Run).Text.Contains('Another run')); Check 'status: a run is going on' ((Run -Status).Text -match 'running now\s+Release test') } finally { $lock.Dispose() }
     Set-Content -LiteralPath (Join-Path $release 'release-state.json') '{ broken'
-    Check 'a record that cannot be read: every step again' ((Run).Calls[0] -eq 'release-preflight.ps1 -NoScriptTests')
+    $run = Run
+    Check 'a record that cannot be read: every step again' ($run.Text.Contains('cannot be read') -and $run.Calls[0] -eq 'release-preflight.ps1 -NoScriptTests') $run.Text
+    Write-File (Join-Path $repo 'src/DcsVr.App/ui/manual/pages.json') '{ "version": "1.2.2" }'; Set-Git commit -q -a -m 'older manual'
+    Check 'a manual of another version does not go with it' ((Run -WhatIf).Text.Contains('No manual goes with it: the one in the app is of 1.2.2'))
 }
 finally { $env:PATH = $oldPath; Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host "release command: $script:pass passed, $script:fail failed"

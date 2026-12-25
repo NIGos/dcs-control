@@ -50,7 +50,7 @@ function Invoke-Program([string]$Program, [string[]]$Arguments, [string]$Shown =
     if ($LASTEXITCODE -eq 0) { return }
     # Its last words, and the lines that say FAIL before them.
     $spoken = @($lines | Where-Object { $_.Trim() }); $end = @($spoken | Select-Object -Last 4)
-    $said = @($spoken | Select-Object -SkipLast 4 | Where-Object { $_ -cmatch '\bFAIL(ED)?\b' } | Select-Object -Last 12) + $end
+    $said = @($spoken | Select-Object -SkipLast 4 | Where-Object { $_ -cmatch '\bFAIL(ED)?\b' } | Select-Object -Last 30) + $end
     throw "$Shown ended with exit code $LASTEXITCODE.`n  $(($said | ForEach-Object { $_.Trim() }) -join "`n  ")"
 }
 function Write-Line([string]$Line) { Write-Host $Line; Add-Content -LiteralPath (Join-Path $root $script:log) -Value $Line -Encoding utf8 }
