@@ -23,11 +23,16 @@ public static class LiveSettings
     /// RecordersEmulatedLists also follows the module's log (<see cref="EngineOptimizations.EmulatedListsMatter(string?)"/>),
     /// which DCS rewrites while it runs: with Multi-threading without driver support itself unchanged, the key is not a
     /// change (the module reads it only when DCS starts), so it never holds back the live settings of that file. Neither does
-    /// Quad Views' dcsvr_shared_sharpening, always written as 1 and read at start: a flight started by 0.8.1 has no such key.</summary>
+    /// Quad Views' dcsvr_shared_sharpening, always written as 1 and read at start: a flight started by 0.8.1 has no such key.
+    /// Nor PupilShift.ini's OpenXrEyeGaze while the layer takes the gaze from Quad Views (<see cref="GazeFromQuadViews"/>):
+    /// it looks at that key only without it.</summary>
     internal static string[] ProfileChanges(string file, IEnumerable<string> changed, VrProfile draft, VrProfile applied) =>
         [.. changed.Where(k => !(file == EngineFile && k.Equals("Model.RecordersEmulatedLists", StringComparison.OrdinalIgnoreCase)
             && draft.EngineRecordersEmulatedLists == applied.EngineRecordersEmulatedLists)
-            && !(file == QuadFile && k.EndsWith(".dcsvr_shared_sharpening", StringComparison.OrdinalIgnoreCase)))];
+            && !(file == QuadFile && k.EndsWith(".dcsvr_shared_sharpening", StringComparison.OrdinalIgnoreCase))
+            && !(file == PupilFile && k.Equals("PupilShift.OpenXrEyeGaze", StringComparison.OrdinalIgnoreCase) && GazeFromQuadViews(applied.ForLaunch())))];
+    /// <summary>The pupil shift layer takes the gaze from the bundled Quad Views' export, whatever its own gaze keys say.</summary>
+    private static bool GazeFromQuadViews(VrProfile launch) => launch.UsesBundledQuadViews && !launch.Desktop && launch.Gaze == GazeMode.EyeTracked;
     /// <summary>The first app version whose bundled Quad Views, OFXR, Cheeky and engine module (R144) reload their files.</summary>
     public const string ReloadVersion = "0.6.2-preview";
     /// <summary>The first app version whose bundled Quad Views (0026) and OFXR (0095) also reload the 0.7 live settings
@@ -96,7 +101,7 @@ public static class LiveSettings
         Q("quadSharpening"), Q("quadEdgeBlend"), Q("quadSharpenTaper"), Q("quadPeripheryContrast"), Q("peripheryStability"), Q("peripheryStabilityStrength"),
         Q("quadHeadFocus"), Q("quadHeadYawGain"), Q("quadHeadPitchGain"), Q("quadHeadYawDeadzone"), Q("quadHeadPitchDeadzone"),
         // 0.7 (Quad Views 0026): the eye-tracking refinements, Far depth's strength and its key. Far depth on/off waits. The
-        // key's name on OFXR's panel (DCSVR_FARDEPTH_HOTKEY, read at launch) keeps the old key until the next launch.
+        // names of this and the other switches' keys on OFXR's panel (PanelKeyNames) stay the old ones until the next launch.
         Q("quadSaccadeLead"), Q("quadSaccadeTail"), Q("quadGazeStabilize"), Q("quadLostGazeEase"), Q("farDepthPreset"), Q("farDepthToggleKey"),
         // 0.7 (Quad Views 0035-0037): how the focus area follows a jump of the eyes and meets the periphery.
         Q("quadHideFocusEdge"), Q("quadGazeGlideMs"), Q("quadFocusFadeIn"), Q("quadKeepHistoryOnSaccade"), Q("quadBandMatch"), Q("quadBandMatchColor"),
@@ -398,8 +403,10 @@ public static class LiveSettings
     /// <summary>The live settings for the applied profile: their components were installed with it (so they run in a DCS
     /// started from it) and reload their files, engine parts only with Engine Optimizations on, the image effects only in
     /// VR. Diagnostic hooks only while the applied profile has them off (turning them off waits for the next launch), Leave
-    /// out tiny terrain triangles only while it has them on (turning it on waits).</summary>
-    public static IReadOnlyList<string> AvailableFields(VrProfile? applied, TransactionJournal? journal)
+    /// out tiny terrain triangles only while it has them on (turning it on waits). A switch that also adds or removes
+    /// something DCS or a layer takes only at start waits with it (<see cref="AtStart"/>).
+    /// <paramref name="dcsSettings"/>: DCS's own settings now (options.lua), for its eye distance and speaker layout.</summary>
+    public static IReadOnlyList<string> AvailableFields(VrProfile? applied, TransactionJournal? journal, IReadOnlyDictionary<string, string>? dcsSettings = null)
     {
         if (applied is null || journal is null) return [];
         var launch = applied.ForLaunch();
@@ -412,15 +419,23 @@ public static class LiveSettings
         var fgQuality = FgQualityInstalled(journal);
         var dlssFixes = DlssFixesInstalled(journal);
         var fgMode = FgModeInstalled(journal) && FgModeSwitchable(launch) && !FgMultiplierHeld();
-        // The pupil shift layer reads OpenXrEyeGaze and QuadViewsFixedFocus only when DCS starts: while the launched
-        // PupilShift.ini turns its gaze off, or turning a gaze user on would add the fixed-focus key, those settings wait.
-        // OpenXrEyeGaze matters only without Quad Views' gaze export: with eye-tracked Quad Views the layer takes the
-        // gaze from it whatever the key says.
-        var (gazeOff, _) = ConfigurationWriters.LayerInstanceKeys(launch);
-        var qvGaze = launch.QuadViews == QuadProvider.QuadViewsFoveated && launch.Gaze == GazeMode.EyeTracked;
-        var gazeWaits = gazeOff && !qvGaze || launch.UsesLayerOwnGaze && launch.QuadViews != QuadProvider.None && !launch.UsesPupilShift && !launch.UsesGazePublish;
+        // What the launch changed in options.lua, or would have to: a switch that needs the other value waits.
+        bool Wrote(string setting) => journal.Entries.Any(e => e.LuaChanges?.Any(c => c.Path == setting) == true);
+        var customIpd = Wrote("VR.custom_IPD_enable") || dcsSettings?.GetValueOrDefault("VR.custom_IPD_enable")?.Trim() == "true";
+        var layout = Wrote("sound.main_layout") || dcsSettings is not null
+            && !(dcsSettings.TryGetValue("sound.main_layout", out var speakers) && Binaural.LayoutValue(speakers).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase));
+        var atStart = AtStart(launch, customIpd, layout);
+        bool Waits(string name) => Switched(applied, name) is { } other && AtStart(other.ForLaunch(), customIpd, layout) != atStart;
+        // What the headset and the focus allow at all: without a gaze for them these settings do nothing, live or not.
+        var depthRuns = (launch with { DepthBoost = true }).UsesDepthBoost;
         return [.. Fields.Where(f => f.In.All(file => installed.Contains(file) && Reloads(file, applied, journal)) && (current07 || !Live07.Contains(f.Name))
-            && !(gazeWaits && LayerGazeFields.Contains(f.Name)) && f.Kind switch
+            && (launch.UsesLayerGaze || !(f.Name.StartsWith("pupilShift", StringComparison.Ordinal) || f.Name.StartsWith("gazeDof", StringComparison.Ordinal) || f.Name == "gVisionUseGaze"))
+            && (depthRuns || !(f.Name.StartsWith("depthBoost", StringComparison.Ordinal) || f.Name == "ownAircraftTrueDepth"))
+            // Set here: the layer has it while it moves the eyes; otherwise it is DCS's own setting.
+            && (f.Name != "eyeDistanceMm" || launch.UsesLayerEyeDistance)
+            // With DLSS 5 on the focus area the focus preset is Cheeky's, read at start.
+            && (f.Name != "focusDlssPreset" || !launch.UsesQuadFocus)
+            && f.Kind switch
         {
             Kind.Audio => audio && (f.Name != "binauralAudio" || !launch.UsesCpuOptSoundCull)
                 && (cockpitSpace || !CockpitSpaceFields.Contains(f.Name)),
@@ -443,11 +458,43 @@ public static class LiveSettings
             // With Soft focus edge on, Hide the focus edge also switches dcsvr_edge_match, which Quad Views reads at start.
             Kind.Quad => f.Name != "quadHideFocusEdge" || !launch.QuadEdgeMatch,
             _ => true
-        }).Select(f => f.Name)];
+        }).Select(f => f.Name).Where(name => !Waits(name))];
     }
 
-    /// <summary>The settings that turn the pupil shift layer's gaze on (<see cref="ConfigurationWriters.LayerInstanceKeys"/>).</summary>
-    private static readonly HashSet<string> LayerGazeFields = new(StringComparer.Ordinal) { "pupilShift", "depthBoost", "gazeDof", "gVisionUseGaze" };
+    /// <summary>What DCS and the layers take from a profile only when DCS starts and a live switch can change: which parts are
+    /// installed at all, the pupil shift layer's keys read once (<see cref="ConfigurationWriters.LayerInstanceKeys"/>, the
+    /// presets, the head pose), the CPU module, and DCS's own eye distance and speaker layout.</summary>
+    private readonly record struct StartState(bool Layer, bool Module, bool Presets, bool HeadPose, bool GazeOff, bool FixedFocus, bool LayerIpd, bool CpuModule, bool FewerSounds, bool Layout);
+    private static StartState AtStart(VrProfile launch, bool customIpd, bool layout)
+    {
+        var (gazeOff, fixedFocus) = ConfigurationWriters.LayerInstanceKeys(launch);
+        return new(launch.UsesPerceptionLayer, launch.UsesEngineModule, launch.UsesDlssViewPresets, launch.UsesHeadPosePublish, gazeOff && !GazeFromQuadViews(launch), fixedFocus,
+            launch.UsesLayerEyeDistance && (launch.EyeDistance == EyeDistanceSource.Manual || launch.EyeDistance == EyeDistanceSource.DcsCustom && customIpd),
+            launch.UsesCpuOpt, launch.UsesCpuOptSoundCull, launch.UsesBinauralAudio && layout);
+    }
+    private static readonly Dictionary<string, System.Reflection.PropertyInfo> Properties = Fields.ToDictionary(f => f.Name, f => typeof(VrProfile).GetProperty(char.ToUpperInvariant(f.Name[0]) + f.Name[1..])!, StringComparer.Ordinal);
+    /// <summary>The profile with this setting switched the other way: a switch, a preset that is off, or a color mode that is
+    /// off. Null for a value (and for a preset or color mode that is on, which takes another value live).</summary>
+    private static VrProfile? Switched(VrProfile profile, string name)
+    {
+        object? other = Properties[name].GetValue(profile) switch
+        {
+            bool on => !on,
+            PeripheryDlssPreset.Off => PeripheryDlssPreset.K,
+            ColorMode.Off => ColorMode.Fix,
+            int preset when preset == 0 && name == "focusDlssPreset" => 11,
+            _ => null
+        };
+        if (other is null) return null;
+        var copy = profile with { };
+        Properties[name].SetValue(copy, other);
+        return copy;
+    }
+
+    /// <summary>launch.json's names of the in-flight keys on OFXR's headset panel: labels only. The parts take a new key from
+    /// their own files at once, and a part turned on or off changes its label with it, so these never hold a live setting
+    /// back; the panel has the new names from the next launch.</summary>
+    internal static readonly string[] PanelKeyNames = ["DCSVR_ENGINE_HOTKEY", "DCSVR_PUPIL_HOTKEY", "DCSVR_DEPTH_HOTKEY", "DCSVR_FARDEPTH_HOTKEY"];
 
     // DcsQvCull.ini keys the module applies within a second (main/config_load.inc); a section ending in ".*" takes every key.
     // DLSS improvements' parts ([DLSS] EdgeRepair* and ForceAutoExposure, DlssParts.All) are added below: the module takes

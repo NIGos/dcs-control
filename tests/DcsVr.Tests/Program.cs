@@ -5875,8 +5875,8 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
     Require(ProfileValidation.Validate(dev with { EngineDevPayloadPath = "relative.dll" }).Any(i => i.Code == "engine-dev"));
     Require(ProfileValidation.Validate(dev with { EngineDevPayloadPath = devPayload + "\nx.dll" }).Any(i => i.Code == "engine-dev"));
     Require(ProfileValidation.Validate(dev with { EngineDevPayloadPath = Path.Combine(root, "engine/none.dll") }).Any(i => i.Code == "engine-dev-missing" && i.Severity == IssueSeverity.Warning));
-    Require(ProfileValidation.Validate(on with { NeuralRendering = true, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
-    Require(!ProfileValidation.Validate(on with { EngineOptimizations = false, NeuralRendering = true, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
+    Require(ProfileValidation.Validate(on with { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
+    Require(!ProfileValidation.Validate(on with { EngineOptimizations = false, NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
     // Without the bundled component the profile cannot be planned.
     Throws<InvalidDataException>(() => new DeploymentPlanner(new(null, null, null)).Build(on, inventory, Path.Combine(root, "engine/managed-missing")));
 
@@ -12215,7 +12215,10 @@ Test("DLSS card Live without Engine Optimizations (0.7.4): live with a payload t
     var journal = f.Service.Originals.ReadCurrent()!;
     string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
     var fields = LiveSettings.AvailableFields(f.Service.ReadAppliedProfile()!.Profile, journal);
-    Require(LiveSettings.DlssOutsideEngineInstalled(journal) && dlss.All(fields.Contains) && !fields.Contains("engineBeeps"),
+    // The switch itself waits here: nothing else needs the module, so turned off it is not installed any more.
+    Require(!fields.Contains("dlssImprovements") && f.Service.ApplyLive(monitor with { DlssImprovements = false }, E2eInventory(f)).Waiting.Contains("dlssImprovements"), "the module goes with DLSS improvements: waits");
+    Require(LiveSettings.AvailableFields(monitor with { BinauralAudio = true }, journal).Contains("dlssImprovements"), "with 3D audio the module stays: live");
+    Require(LiveSettings.DlssOutsideEngineInstalled(journal) && dlss.Skip(1).All(fields.Contains) && !fields.Contains("engineBeeps"),
         "offered live without Engine Optimizations, on a monitor; the engine parts still are not: " + string.Join(",", fields.Where(x => x.StartsWith("dlss", StringComparison.Ordinal) || x.StartsWith("engine", StringComparison.Ordinal))));
     // A 0.7.3 payload reads the keys but ticks the DLSS parts only with Engine Optimizations: they wait for the next launch.
     var oldPayload = Path.Combine(root, "e2e-dlssfix-noengine-old", "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, [.. PayloadFixture(), .. Encoding.Unicode.GetBytes("EdgeRepairLightMotion")]);
@@ -14240,8 +14243,10 @@ Test("Live: the gaze settings wait while the launched pupil shift layer has its 
     TransactionJournal Journal() => new() { Id = "j", ProfileId = "p", AppVersion = ProductInfo.Version, Entries = [.. new[] { LiveSettings.EngineFile, LiveSettings.PupilFile }.Select(n => new JournalEntry { Path = Path.Combine(root, "gaze-live", n), InstalledSha256 = "0" })] };
     string[] gaze = ["pupilShift", "depthBoost", "gazeDof", "gVisionUseGaze"];
     var eyeTracked = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax };
-    // Eye-tracked Quad Views, the layer with its gaze: Live.
-    Require(ConfigurationWriters.LayerInstanceKeys(eyeTracked) == (false, false) && LiveSettings.AvailableFields(eyeTracked, Journal()).Contains("pupilShift"), "eye-tracked: live");
+    // Eye-tracked Quad Views, the layer with its gaze (G vision follows the eyes): Live. As the only thing that needs the
+    // layer, Pupil shift waits: turned off, the layer is not installed any more.
+    Require(ConfigurationWriters.LayerInstanceKeys(eyeTracked) == (false, false) && LiveSettings.AvailableFields(eyeTracked with { GVision = true, GVisionUseGaze = true }, Journal()).Contains("pupilShift"), "eye-tracked: live");
+    Require(!LiveSettings.AvailableFields(eyeTracked with { PupilShift = true }, Journal()).Contains("pupilShift") && LiveSettings.AvailableFields(eyeTracked with { PupilShift = true }, Journal()).Contains("pupilShiftEyeRadiusMm"), "the layer goes with it: waits");
     // The layer runs only for the Periphery DLSS preset: OpenXrEyeGaze=0, but with eye-tracked Quad Views the layer takes
     // the gaze from Quad Views' export whatever that key says, so the gaze settings stay Live.
     var presetOnly = eyeTracked with { PeripheryDlssPreset = PeripheryDlssPreset.K };
@@ -14249,15 +14254,16 @@ Test("Live: the gaze settings wait while the launched pupil shift layer has its 
     Require(ConfigurationWriters.LayerInstanceKeys(presetOnly).GazeOff && ConfigurationWriters.PupilShift(presetOnly).Contains("OpenXrEyeGaze=0") && gaze.All(presetTags.Contains) && presetTags.Contains("pupilShiftEyeRadiusMm"), string.Join(", ", presetTags));
     // Without Quad Views the layer reads the gaze itself: 3D audio's late head tracking alone turns it off (OpenXrEyeGaze=0)
     // until the next launch.
-    var headOnly = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.Pimax, BinauralAudio = true, BinauralLateHeadTracking = true };
+    var headOnly = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.Pimax, BinauralAudio = true, BinauralLateHeadTracking = true, GVision = true, GVisionUseGaze = false };
     var headTags = LiveSettings.AvailableFields(headOnly, Journal());
     Require(ConfigurationWriters.LayerInstanceKeys(headOnly).GazeOff && ConfigurationWriters.PupilShift(headOnly).Contains("OpenXrEyeGaze=0") && !gaze.Any(headTags.Contains), string.Join(", ", headTags));
     // A fixed Quad Views focus on the Pimax route: turning a gaze user on adds QuadViewsFixedFocus=1, read at start.
-    var fixedFocus = eyeTracked with { Gaze = GazeMode.Fixed };
+    var fixedFocus = eyeTracked with { Gaze = GazeMode.Fixed, GVision = true, GVisionUseGaze = false };
     Require(!gaze.Any(LiveSettings.AvailableFields(fixedFocus, Journal()).Contains) && ConfigurationWriters.LayerInstanceKeys(fixedFocus with { PupilShift = true }).FixedFocus, "fixed focus: waits");
-    // Pupil shift already on at launch there: the key is already written, so the others stay Live.
-    var fixedOn = fixedFocus with { PupilShift = true };
-    Require(LiveSettings.AvailableFields(fixedOn, Journal()).Contains("pupilShift") && ConfigurationWriters.PupilShift(fixedOn).Contains("QuadViewsFixedFocus=1"), "fixed focus with pupil shift on: live");
+    // Pupil shift already on at launch there: the key is already written, so the others are Live (not Depth boost, which
+    // does not run with a fixed focus), but turning Pupil shift itself off takes the key away again.
+    var fixedOn = fixedFocus with { PupilShift = true }; var fixedTags = LiveSettings.AvailableFields(fixedOn, Journal());
+    Require(fixedTags.Contains("gazeDof") && fixedTags.Contains("gVisionUseGaze") && !fixedTags.Contains("pupilShift") && !fixedTags.Contains("depthBoost") && ConfigurationWriters.PupilShift(fixedOn).Contains("QuadViewsFixedFocus=1"), "fixed focus with pupil shift on: " + string.Join(", ", fixedTags));
     // Owned INI values compared by meaning: any order, key case, float formatting.
     Require(IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "0.35", ["S.B"] = "1" }, new Dictionary<string, string> { ["s.b"] = "1", ["S.a"] = "0.349999994" })
         && !IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "1" }, new Dictionary<string, string> { ["S.A"] = "1", ["S.B"] = "1" })
