@@ -75,7 +75,7 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - With **Optimizations only**, In flight shows only the settings that work there.
 - **Go back** also works after a setup that was interrupted at the very end and run again.
 - Home tells you when the headset panel is missing because DCS was started without **Launch DCS** (GitHub #90).
-- Engine Optimizations could crash DCS together with some mods that hook its graphics.
+- DCS could close or lose its picture with an overlay, a recorder or a mod that hooks its graphics.
 - Diagnostic packages leave out long PC names too.
 - Diagnostic packages show whether the headset panel was loaded, and which known tools run as administrator.
 
