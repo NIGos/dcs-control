@@ -458,7 +458,8 @@ public static class LiveSettings
             // With Soft focus edge on, Hide the focus edge also switches dcsvr_edge_match, which Quad Views reads at start.
             Kind.Quad => f.Name != "quadHideFocusEdge" || !launch.QuadEdgeMatch,
             _ => true
-        }).Select(f => f.Name).Where(name => !Waits(name))];
+        // A live change of the head focus plans with the module as DCS started with it (ControlService.ApplyLive): it never waits for that.
+        }).Select(f => f.Name).Where(name => name == "quadHeadFocus" || !Waits(name))];
     }
 
     /// <summary>What DCS and the layers take from a profile only when DCS starts and a live switch can change: which parts are

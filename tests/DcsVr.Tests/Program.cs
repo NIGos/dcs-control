@@ -3384,9 +3384,10 @@ Test("Engine Optimizations on with no part on deploys as off and says nothing to
     Require(Ini(cpu) is { } cpuIni && cpuIni.Contains("\nPerceptionOnly=1\n") && Files(cpu).SequenceEqual(Files(cpu with { EngineOptimizations = false })), "with the CPU optimizations: Perception-only, as with them off");
     // Live mode: the engine parts are live only when DCS started with a part on; turning one on waits for the next launch.
     var journal = new TransactionJournal { Id = "t", ProfileId = "p", AppVersion = ProductInfo.Version, Entries = [new() { Path = moduleIni, InstalledSha256 = "x" }] };
-    var one2 = one2Of(nameof(VrProfile.EngineShaderTimeCache));
-    Require(!LiveSettings.AvailableFields(cpu, journal).Contains("engineShaderTimeCache") && LiveSettings.AvailableFields(one2, journal).Contains("engineShaderTimeCache")
-        && LiveSettings.AvailableFields(one2, journal).Contains("engineCostWeights"), "live: not from nothing, still with a part on");
+    // The last part on waits too: off, the next launch has no module to write it for.
+    var one2 = one2Of(nameof(VrProfile.EngineShaderTimeCache)); var two2 = one2 with { EngineCostWeights = true };
+    Require(!LiveSettings.AvailableFields(cpu, journal).Contains("engineShaderTimeCache") && LiveSettings.AvailableFields(one2, journal).Contains("engineCostWeights")
+        && !LiveSettings.AvailableFields(one2, journal).Contains("engineShaderTimeCache") && LiveSettings.AvailableFields(two2, journal).Contains("engineShaderTimeCache"), "live: not from nothing, still with a part on");
     // The diagnostic table: no "!!" for a module not installed for nothing.
     var row = Diagnostics.ConfiguredVsRan(none, null, null, null, null, null).Single(r => r.Part == "Engine Optimizations");
     Require(row is { Configured: "on, no part on", Ran: "nothing to run (installed as with them off)", Mismatch: false }, row.ToString());
