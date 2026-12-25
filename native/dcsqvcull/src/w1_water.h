@@ -571,6 +571,9 @@ std::atomic<uint64_t> g_cMaskReal{0};  // mask passes of a tested view drawn for
 void* volatile g_origDss = nullptr;
 void* volatile g_origBs = nullptr;
 void* volatile g_origUpd = nullptr;
+enum { kUnDss = 0, kUnBs, kUnUpd, kUnCount };
+d3ds::Under g_under[kUnCount];  // #62: what the three hooks go over (d3dstate.h)
+thread_local uint8_t t_below[kUnCount] = {};
 void** g_table = nullptr;
 bool g_testing = false;
 bool g_unknown = false;  // a non-marking depth-stencil state was set during the test
@@ -583,35 +586,72 @@ using DssFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11DepthStencilState*, UINT);
 using BsFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11BlendState*, const FLOAT*, UINT);
 using UpdFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11Resource*, UINT, const D3D11_BOX*, const void*, UINT, UINT);
 
+void TestBack();
+// #62: a call that came back out of the entry it was forwarded to goes to d3d11's; as long as nobody knows that one back to ORIG as it is (what
+// comes back is our masked state, not DCS's request); ends here where it is nowhere to be had.
+#define W1_CAME_BACK(K, SLOT, FN, ORIG, ...)                                                                                       \
+  if (c == g_ctx && g_under[K].foreign && t_below[K]) {                                                                           \
+    const bool known = g_under[K].own != nullptr;                                                                                 \
+    if (void* const own = g_under[K].CameBack(c, SLOT, t_below[K])) {                                                             \
+      if (!known) TestBack();                                                                                                     \
+      return reinterpret_cast<FN>(own)(__VA_ARGS__);                                                                              \
+    }                                                                                                                             \
+    if (t_below[K] >= d3ds::Under::kDeep) return;                                                                                 \
+    const d3ds::Below below(g_under[K], t_below[K]);                                                                              \
+    return reinterpret_cast<FN>(ORIG)(__VA_ARGS__);                                                                               \
+  }
+void DssPast(Ctx* c, ID3D11DepthStencilState* s, UINT ref) {
+  const d3ds::Below below(g_under[kUnDss], t_below[kUnDss]);
+  reinterpret_cast<DssFn>(g_origDss)(c, s, ref);
+}
+void BsPast(Ctx* c, ID3D11BlendState* s, const FLOAT* f, UINT mask) {
+  const d3ds::Below below(g_under[kUnBs], t_below[kUnBs]);
+  reinterpret_cast<BsFn>(g_origBs)(c, s, f, mask);
+}
+void UpdPast(Ctx* c, ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
+  const d3ds::Below below(g_under[kUnUpd], t_below[kUnUpd]);
+  reinterpret_cast<UpdFn>(g_origUpd)(c, d, ds, b, p, rp, dp);
+}
 void STDMETHODCALLTYPE H_Dss(Ctx* c, ID3D11DepthStencilState* s, UINT ref) {
+  W1_CAME_BACK(kUnDss, g_slotDss, DssFn, g_origDss, c, s, ref)
   if (c == g_ctx && g_testing) {
     g_wantDss = s, g_wantRef = ref;
     bool marking = false;
     ID3D11DepthStencilState* m = MaskedDss(s, ref, &marking);
     if (!marking) g_unknown = true;
-    return reinterpret_cast<DssFn>(g_origDss)(c, m, ref);
+    return DssPast(c, m, ref);
   }
-  reinterpret_cast<DssFn>(g_origDss)(c, s, ref);
+  DssPast(c, s, ref);
 }
 void STDMETHODCALLTYPE H_Bs(Ctx* c, ID3D11BlendState* s, const FLOAT f[4], UINT mask) {
+  W1_CAME_BACK(kUnBs, g_slotBs, BsFn, g_origBs, c, s, f, mask)
   if (c == g_ctx && g_testing) {
     g_wantBs = s, g_wantMask = mask;
     if (f) memcpy(g_wantBf, f, sizeof(g_wantBf));
-    return reinterpret_cast<BsFn>(g_origBs)(c, MaskedBs(s), f, mask);
+    return BsPast(c, MaskedBs(s), f, mask);
   }
-  reinterpret_cast<BsFn>(g_origBs)(c, s, f, mask);
+  BsPast(c, s, f, mask);
 }
 bool HookBack();
 // Installed only while a block is predicated and no gpu_pass_timing.h session holds the slot (that hook does the same).
 void STDMETHODCALLTYPE H_Upd(Ctx* c, ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
+  W1_CAME_BACK(kUnUpd, g_slotUpd, UpdFn, g_origUpd, c, d, ds, b, p, rp, dp)
   ID3D11Predicate* unp = c == g_ctx ? ptiming::g_unpred.load(std::memory_order_relaxed) : nullptr;
   if (unp && d != g_said) g_sawOther = true, g_cUpOther.fetch_add(1, std::memory_order_relaxed);
   const bool open = unp != nullptr;
   if (unp && !ptiming::UnpredUpload(d, ds, b, p, rp, dp)) unp = nullptr;  // kept, issued again after the block
   if (unp) c->SetPredication(nullptr, FALSE);
-  reinterpret_cast<UpdFn>(g_origUpd)(c, d, ds, b, p, rp, dp);
+  UpdPast(c, d, ds, b, p, rp, dp);
   if (unp) c->SetPredication(unp, FALSE);
   if (open) HookBack();  // an "after flush" entry writes the whole table back
+}
+// d3d11 wrote its table again to give its entry back: the two state hooks in again, or DCS's next states in this test go past them.
+void TestBack() {
+  if (!g_testing) return;
+  void* const d = g_table[g_slotDss];
+  void* const b = g_table[g_slotBs];
+  if (d3ds::AdoptableOrig(d, nullptr)) g_under[kUnDss].Take(d), g_origDss = d, d3ds::WriteTablePointer(&g_table[g_slotDss], reinterpret_cast<void*>(&H_Dss));
+  if (d3ds::AdoptableOrig(b, nullptr)) g_under[kUnBs].Take(b), g_origBs = b, d3ds::WriteTablePointer(&g_table[g_slotBs], reinterpret_cast<void*>(&H_Bs));
 }
 // The hook in the entry again when d3d11 rewrote its table (render thread, inside a block). False: another hook is there.
 bool HookBack() {
@@ -621,10 +661,10 @@ bool HookBack() {
   g_blkSwitched = true;
   if (u != d3ds::g_upCaptureHook) {
     if (d3ds::InPayload(u)) return false;
-    if (g_origUpd != d3ds::g_upCaptureHook) g_origUpd = u;
+    if (g_origUpd != d3ds::g_upCaptureHook) g_origUpd = u, g_under[kUnUpd].Take(u);
     else if (!d3ds::g_upCaptureOver || !d3ds::g_upCaptureOver(u)) return false;  // the capture stays below, over the new entry
   } else {
-    g_origUpd = u;
+    g_origUpd = u, g_under[kUnUpd].Take(u);
   }
   d3ds::WriteTablePointer(&vt[g_slotUpd], reinterpret_cast<void*>(&H_Upd));
   return vt[g_slotUpd] == reinterpret_cast<void*>(&H_Upd);
@@ -657,6 +697,7 @@ bool BeginTest() {
   void* b = vt[g_slotBs];
   if (d3ds::InPayload(d) || d3ds::InPayload(b)) return false;
   g_table = vt, g_origDss = d, g_origBs = b;
+  g_under[kUnDss].Take(d), g_under[kUnBs].Take(b);
   // What is bound now (a draw before DCS's first set would use it): remembered, swapped.
   ID3D11DepthStencilState* cs = nullptr;
   UINT cref = 0;
@@ -673,8 +714,8 @@ bool BeginTest() {
   d3ds::WriteTablePointer(&vt[g_slotDss], reinterpret_cast<void*>(&H_Dss));
   d3ds::WriteTablePointer(&vt[g_slotBs], reinterpret_cast<void*>(&H_Bs));
   bool marking = false;
-  reinterpret_cast<DssFn>(g_origDss)(g_ctx, MaskedDss(g_wantDss, g_wantRef, &marking), g_wantRef);
-  reinterpret_cast<BsFn>(g_origBs)(g_ctx, MaskedBs(g_wantBs), g_wantBf, g_wantMask);
+  DssPast(g_ctx, MaskedDss(g_wantDss, g_wantRef, &marking), g_wantRef);
+  BsPast(g_ctx, MaskedBs(g_wantBs), g_wantBf, g_wantMask);
   return true;
 }
 void EndTest() {
@@ -683,9 +724,10 @@ void EndTest() {
   void** vt = g_table;
   if (vt[g_slotDss] == reinterpret_cast<void*>(&H_Dss)) d3ds::WriteTablePointer(&vt[g_slotDss], g_origDss);
   if (vt[g_slotBs] == reinterpret_cast<void*>(&H_Bs)) d3ds::WriteTablePointer(&vt[g_slotBs], g_origBs);
+  g_origDss = g_under[kUnDss].Rest(g_origDss), g_origBs = g_under[kUnBs].Rest(g_origBs);
   // DCS's own last requests, so the pipeline holds what DCS believes it holds.
-  reinterpret_cast<DssFn>(g_origDss)(g_ctx, g_wantDss, g_wantRef);
-  reinterpret_cast<BsFn>(g_origBs)(g_ctx, g_wantBs, g_wantBf, g_wantMask);
+  DssPast(g_ctx, g_wantDss, g_wantRef);
+  BsPast(g_ctx, g_wantBs, g_wantBf, g_wantMask);
 }
 
 // Predicated block: every UpdateSubresource on DCS's context goes through gpu_pass_timing.h's hook (when its session
@@ -705,7 +747,7 @@ bool BeginUnpred(ID3D11Predicate* p) {
     g_ctx->SetPredication(nullptr, FALSE);
     return false;
   } else {
-    g_origUpd = u;
+    g_origUpd = u, g_under[kUnUpd].Take(u);
     d3ds::WriteTablePointer(&vt[g_slotUpd], reinterpret_cast<void*>(&H_Upd));
     g_updOurs = true;
   }
@@ -735,7 +777,7 @@ void EndUnpred() {
   ptiming::TellBlock(lost ? ptiming::kBlockAgainLost : ptiming::kBlockAgain);
   // The last upload of each buffer again, unpredicated: the buffers hold what they hold without W1, water or not.
   for (ptiming::UpRec& r : ptiming::g_upRec) {
-    if (g_updOurs) reinterpret_cast<UpdFn>(g_origUpd)(g_ctx, r.d, r.sub, r.hasBox ? &r.box : nullptr, r.bytes.data(), r.rp, r.dp);
+    if (g_updOurs) UpdPast(g_ctx, r.d, r.sub, r.hasBox ? &r.box : nullptr, r.bytes.data(), r.rp, r.dp);
     else g_ctx->UpdateSubresource(r.d, r.sub, r.hasBox ? &r.box : nullptr, r.bytes.data(), r.rp, r.dp);
     r.d->Release();
   }
@@ -745,6 +787,7 @@ void EndUnpred() {
   if (g_updOurs) {
     void** vt = *reinterpret_cast<void***>(g_ctx);
     if (vt[g_slotUpd] == reinterpret_cast<void*>(&H_Upd)) d3ds::WriteTablePointer(&vt[g_slotUpd], g_origUpd);
+    g_origUpd = g_under[kUnUpd].Rest(g_origUpd);
     g_updOurs = false;
   }
   if (lost) {  // the start guard (this frame's later views and 3 frames)

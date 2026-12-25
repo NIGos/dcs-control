@@ -1649,6 +1649,9 @@ bool g_lastArmOk = false;  // our entries were still in the table at the pass en
 OmFn g_omOrig = nullptr;
 OmUavFn g_omUavOrig = nullptr;
 VpFn g_vpOrig = nullptr;
+// Our own binds past our hooks (never recorded as DCS's): through these.
+void STDMETHODCALLTYPE OmPast(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d);
+void STDMETHODCALLTYPE VpPast(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v);
 int g_omSlot = -1, g_omUavSlot = -1, g_vpSlot = -1;
 // Far depth export: DCS's cPerView uploads inside the pass (far_depth.h 3).
 using UsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, const D3D11_BOX*, const void*, UINT,
@@ -1687,19 +1690,45 @@ constexpr int kCycleDepth = 16;
 thread_local int t_hookDepth = 0;
 std::atomic<uint64_t> g_cycleBreaks{0};
 std::atomic<bool> g_cycleLatched{false};  // a cycle was broken: no further upload / draw hooks this session
+void CycleLatch() {
+  g_cycleBreaks.fetch_add(1, std::memory_order_relaxed);
+  g_cycleLatched.store(true, std::memory_order_relaxed);
+  g_fault.store(true, std::memory_order_relaxed);
+}
 struct CycleGuard {
   bool broken;
   CycleGuard() : broken(++t_hookDepth > kCycleDepth) {
-    if (broken) {
-      g_cycleBreaks.fetch_add(1, std::memory_order_relaxed);
-      g_cycleLatched.store(true, std::memory_order_relaxed);
-      g_fault.store(true, std::memory_order_relaxed);
-    }
+    if (broken) CycleLatch();
   }
   ~CycleGuard() { --t_hookDepth; }
   CycleGuard(const CycleGuard&) = delete;
   CycleGuard& operator=(const CycleGuard&) = delete;
 };
+// #62: every slot these arms put over another program's entry (d3ds::Under). Before, a cycle on OM / viewport / Map / Flush / GetData / Unmap ran the
+// stack out, and one on an upload or a draw, broken above, went on for as long as the other program's hook held ours: none of DCS's
+// uploads or draws reached d3d11 any more.
+enum UnderSlot { kUnOm = 0, kUnOmUav, kUnVp, kUnUs, kUnUs1, kUnTp, kUnDraw = kUnTp + 4, kUnCount = kUnDraw + fdexport::kDkCount };
+d3ds::Under g_under[kUnCount];
+thread_local uint8_t t_below[kUnCount] = {};
+std::atomic<uint64_t> g_cameBack{0};  // calls that came back and went to d3d11's entry
+void* CameBack(ID3D11DeviceContext* c, int k, int slot) {
+  if (c != g_s.ctx || slot < 0) return nullptr;
+  void* const own = g_under[k].CameBack(c, slot, t_below[k]);
+  if (own) g_cameBack.fetch_add(1, std::memory_order_relaxed);
+  return own;
+}
+// At the top of a hook: a call that came back goes to d3d11's entry, and as long as nobody knows that one back to ORIG as it is, without the hook's
+// own work (done already for this call); where it is nowhere to be had the call ends here (as #61), with RET.
+#define FD_CAME_BACK(K, SLOT, FN, ORIG, C, RET, ...)                                                                \
+  if (g_under[K].foreign && t_below[K]) {                                                                          \
+    if (void* const own = CameBack(C, K, SLOT)) return reinterpret_cast<FN>(own)(__VA_ARGS__);                      \
+    if (t_below[K] >= d3ds::Under::kDeep) {                                                                        \
+      CycleLatch();                                                                                                \
+      return RET;                                                                                                  \
+    }                                                                                                              \
+    const d3ds::Below below(g_under[K], t_below[K]);                                                               \
+    return reinterpret_cast<FN>(ORIG)(__VA_ARGS__);                                                                \
+  }
 void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                               const void* src, UINT rp, UINT dp);
 void STDMETHODCALLTYPE Us1Hook(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
@@ -1783,12 +1812,14 @@ void UsRearm() {
   if (cur != reinterpret_cast<void*>(&UsHook) && !g_rearmAfterUpload && g_lastCall != 3 && ckipd::t_cls == ckipd::kClsOvl)
     ckipd::NoteOvlMidLoss();
   if (cur != reinterpret_cast<void*>(&UsHook)) {
+    g_under[kUnUs].Take(cur);
     g_usOrig = reinterpret_cast<UsFn>(cur);
     FdWriteSlot(&vt[g_usSlot], reinterpret_cast<void*>(&UsHook));
     fdexport::g_usRearms++;
   }
   cur = vt[g_us1Slot];
   if (cur != reinterpret_cast<void*>(&Us1Hook)) {
+    g_under[kUnUs1].Take(cur);
     g_us1Orig = reinterpret_cast<Us1Fn>(cur);
     FdWriteSlot(&vt[g_us1Slot], reinterpret_cast<void*>(&Us1Hook));
     fdexport::g_usRearms++;
@@ -1820,6 +1851,7 @@ inline const void* CkUpload(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, c
 }
 void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                               const void* src, UINT rp, UINT dp) {
+  FD_CAME_BACK(kUnUs, g_usSlot, UsFn, g_usOrig, c, , c, r, sub, box, src, rp, dp)
   CycleGuard cyc;
   if (cyc.broken) return;  // #61: a hook cycle, not forwarded
   HookBusy busy;
@@ -1829,7 +1861,10 @@ void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT su
     if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, r, sub, box, src);  // R139
   // Cockpit ipd: a patched private copy for a cockpit pass's cPerView; else DCS's pointer.
   const void* fwd = ours ? CkUpload(r, sub, box, src, false) : src;
-  g_usOrig(c, r, sub, box, fwd, rp, dp);
+  {
+    const d3ds::Below below(g_under[kUnUs], t_below[kUnUs]);
+    g_usOrig(c, r, sub, box, fwd, rp, dp);
+  }
   if (ours) {
     g_rearmAfterUpload = true;
     InPassRearm();
@@ -1841,6 +1876,7 @@ void STDMETHODCALLTYPE UsHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT su
 }
 void STDMETHODCALLTYPE Us1Hook(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                const void* src, UINT rp, UINT dp, UINT flags) {
+  FD_CAME_BACK(kUnUs1, g_us1Slot, Us1Fn, g_us1Orig, c, , c, r, sub, box, src, rp, dp, flags)
   CycleGuard cyc;
   if (cyc.broken) return;  // #61
   HookBusy busy;
@@ -1850,7 +1886,10 @@ void STDMETHODCALLTYPE Us1Hook(ID3D11DeviceContext1* c, ID3D11Resource* r, UINT 
   if (ours)  // R139 (VRS probe)
     if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(static_cast<ID3D11DeviceContext*>(c), r, sub, box, src);
   const void* fwd = ours ? CkUpload(r, sub, box, src, true) : src;
-  g_us1Orig(c, r, sub, box, fwd, rp, dp, flags);
+  {
+    const d3ds::Below below(g_under[kUnUs1], t_below[kUnUs1]);
+    g_us1Orig(c, r, sub, box, fwd, rp, dp, flags);
+  }
   if (ours) {
     g_rearmAfterUpload = true;
     InPassRearm();
@@ -1913,8 +1952,12 @@ using DrawAutoFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*);
 using DrawIndFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Buffer*, UINT);
 void* volatile g_dOrig[fdexport::kDkCount] = {};
 // Update-robust F3: the colour pass's identity draws call DCS's Draw past our hook (never through it).
+void STDMETHODCALLTYPE DrawPast(ID3D11DeviceContext* c, UINT n, UINT sv) {
+  const d3ds::Below below(g_under[kUnDraw + fdexport::kDkDraw], t_below[kUnDraw + fdexport::kDkDraw]);
+  reinterpret_cast<DrawFnT>(g_dOrig[fdexport::kDkDraw])(c, n, sv);
+}
 static const bool g_cpDrawOrigWired =
-    (cpass::g_drawOrig = []() { return reinterpret_cast<cpass::DrawFn>(g_dOrig[fdexport::kDkDraw]); }, true);
+    (cpass::g_drawOrig = []() { return g_dOrig[fdexport::kDkDraw] ? reinterpret_cast<cpass::DrawFn>(&DrawPast) : nullptr; }, true);
 int g_dSlot[fdexport::kDkCount] = {-1, -1, -1, -1, -1, -1, -1};
 bool g_drawArmed = false;  // the draw entries are ours in this arm
 void* DrawHookOf(int k);
@@ -1927,6 +1970,7 @@ void DrawRearm() {
   for (int k = 0; k < fdexport::kDkCount; ++k) {
     void* cur = vt[g_dSlot[k]];
     if (cur == DrawHookOf(k)) continue;
+    g_under[kUnDraw + k].Take(cur);
     g_dOrig[k] = cur;
     FdWriteSlot(&vt[g_dSlot[k]], DrawHookOf(k));
     fdexport::g_drawRearms++;
@@ -1958,6 +2002,11 @@ void MaskCostAdd(int64_t t0, bool replay);
 // UAV): only its blend and pixel shader change, then one MaskReplayEnd puts DCS's state back for both (R1; no draw of
 // DCS's in between, so the restore in the middle left nothing). [DLSS] ReplayLegacy=1: the old restore + save between.
 #define FD_DRAW_BODY(KIND, FN, COUNT, INST, ...)                      \
+  FD_CAME_BACK(kUnDraw + KIND, g_dSlot[KIND], FN, g_dOrig[KIND], c, , __VA_ARGS__) \
+  const auto forward = [&] {                                           \
+    const d3ds::Below below(g_under[kUnDraw + KIND], t_below[kUnDraw + KIND]); \
+    reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                  \
+  };                                                                   \
   CycleGuard cyc;                                                      \
   if (cyc.broken) return; /* #61: a hook cycle, not forwarded */      \
   HookBusy busy;                                                       \
@@ -1968,19 +2017,18 @@ void MaskCostAdd(int64_t t0, bool replay);
   if (mine) ckipd::LightDrawSeen();                                    \
   if (mine && ckipd::t_cls == ckipd::kClsOvl) OvlDrawSeh(c);           \
   const int act = ours ? DrawPreSeh(KIND, COUNT, INST) : 0;            \
-  reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                    \
+  forward();                                                           \
   if (ours && g_mkReplay) {                                            \
     const int64_t lmT0 = MaskCostStart();                             \
     if (MaskReplayBeginSeh()) {                                       \
-      reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);                \
+      forward();                                                       \
       if (!::dmask::g_replayLegacy.load(std::memory_order_relaxed)) { \
-        if (g_mkDepthNext && MaskReplayFxDepthSwitchSeh())             \
-          reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);            \
+        if (g_mkDepthNext && MaskReplayFxDepthSwitchSeh()) forward();  \
         MaskReplayEndSeh();                                           \
       } else {                                                         \
         MaskReplayEndSeh();                                           \
         if (g_mkDepthNext && MaskReplayBeginSeh()) {                  \
-          reinterpret_cast<FN>(g_dOrig[KIND])(__VA_ARGS__);            \
+          forward();                                                   \
           MaskReplayEndSeh();                                         \
         }                                                              \
       }                                                                \
@@ -1994,10 +2042,11 @@ void MaskCostAdd(int64_t t0, bool replay);
 bool SplitDrawSeh(ID3D11DeviceContext* c, UINT n, UINT sv);  // below (cockpit ipd phase 2)
 void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
   if (ckipd::t_cls == ckipd::kClsLight && c == g_s.ctx) {
+    FD_CAME_BACK(kUnDraw + fdexport::kDkDraw, g_dSlot[fdexport::kDkDraw], DrawFnT, g_dOrig[fdexport::kDkDraw], c, , c, n, sv)
     CycleGuard cyc;
     if (cyc.broken) return;  // #61
     HookBusy busy;
-    if (g_fault.Stopped()) return reinterpret_cast<DrawFnT>(g_dOrig[fdexport::kDkDraw])(c, n, sv);
+    if (g_fault.Stopped()) return DrawPast(c, n, sv);
     ckipd::LightDrawSeen();
     if (SplitDrawSeh(c, n, sv)) {
       DrawRearm();
@@ -2006,7 +2055,7 @@ void STDMETHODCALLTYPE DhDraw(ID3D11DeviceContext* c, UINT n, UINT sv) {
     // Forwarded once as DCS's (seen above: not counted again by the body).
     const bool ours = !g_fault.load(std::memory_order_relaxed);
     const int act = ours ? DrawPreSeh(fdexport::kDkDraw, n, 1) : 0;
-    reinterpret_cast<DrawFnT>(g_dOrig[fdexport::kDkDraw])(c, n, sv);
+    DrawPast(c, n, sv);
     g_mkReplay = false;  // not replayed on this path
     if (g_mkCarry.bs) MaskCarryDrop();
     if (ours) DrawPostSeh(act);
@@ -2052,7 +2101,7 @@ void ArmDraws() {
     for (int k = 0; k < fdexport::kDkCount; ++k) g_dSlot[k] = DcsQv_ContextSlot(fdexport::kDrawNames[k]);
   for (int k = 0; k < fdexport::kDkCount; ++k)
     if (g_dSlot[k] < 0 || vt[g_dSlot[k]] == DrawHookOf(k)) return;  // unknown slot / a stale arm
-  for (int k = 0; k < fdexport::kDkCount; ++k) g_dOrig[k] = vt[g_dSlot[k]];
+  for (int k = 0; k < fdexport::kDkCount; ++k) g_under[kUnDraw + k].Take(vt[g_dSlot[k]]), g_dOrig[k] = vt[g_dSlot[k]];
   for (int k = 0; k < fdexport::kDkCount; ++k) FdWriteSlot(&vt[g_dSlot[k]], DrawHookOf(k));
   g_drawArmed = true;
   fdexport::g_drawArms++;
@@ -2067,6 +2116,7 @@ void DisarmDraws() {
       FdWriteSlot(&vt[g_dSlot[k]], g_dOrig[k]);
     else
       lost = true;  // d3d11 switched it after our last re-arm: its entry stays
+    g_dOrig[k] = g_under[kUnDraw + k].Rest(g_dOrig[k]);
   }
   if (lost) fdexport::g_drawLost++;
 }
@@ -2132,6 +2182,7 @@ const char* const kTpNames[kTpCount] = {"Flush",               "Map",           
                                         "GSSetConstantBuffers1", "RSSetScissorRects",   "GSSetConstantBuffers",
                                         "GSSetSamplers"};
 void* g_tpOrig[kTpCount] = {};
+static_assert(kUnDraw - kUnTp == kTpBasic, "the basic points go over another program's hook, the others over d3d11's entry only");
 int g_tpSlot[kTpCount] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                           -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static_assert(kTpCount == 29, "g_tpSlot's initializer");
@@ -2276,15 +2327,23 @@ inline bool OnRenderCtx(ID3D11DeviceContext* c) {
   return false;
 }
 void STDMETHODCALLTYPE FlushHook(ID3D11DeviceContext* c) {
+  FD_CAME_BACK(kUnTp + kTpFlush, g_tpSlot[kTpFlush], FlushFn, g_tpOrig[kTpFlush], c, , c)
   HookBusy busy;
-  reinterpret_cast<FlushFn>(g_tpOrig[kTpFlush])(c);
+  {
+    const d3ds::Below below(g_under[kUnTp + kTpFlush], t_below[kUnTp + kTpFlush]);
+    reinterpret_cast<FlushFn>(g_tpOrig[kTpFlush])(c);
+  }
   if (OnRenderCtx(c)) AfterToggleSeh(true, kTpFlush);
 }
 void TpAfter(ID3D11DeviceContext* c, int k);  // below
 HRESULT STDMETHODCALLTYPE MapHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags,
                                   D3D11_MAPPED_SUBRESOURCE* m) {
+  FD_CAME_BACK(kUnTp + kTpMap, g_tpSlot[kTpMap], MapFn, g_tpOrig[kTpMap], c, E_FAIL, c, r, sub, type, flags, m)
   HookBusy busy;
-  const HRESULT hr = reinterpret_cast<MapFn>(g_tpOrig[kTpMap])(c, r, sub, type, flags, m);
+  const HRESULT hr = [&] {
+    const d3ds::Below below(g_under[kUnTp + kTpMap], t_below[kUnTp + kTpMap]);
+    return reinterpret_cast<MapFn>(g_tpOrig[kTpMap])(c, r, sub, type, flags, m);
+  }();
   if (OnRenderCtx(c)) {
     if (ckipd::t_cls == ckipd::kClsOvl && SUCCEEDED(hr)) ckipd::OvlNoteMap(r, sub, type, m);  // diagnostic; cpu observer
     AfterToggleSeh(false, kTpMap);
@@ -2294,18 +2353,26 @@ HRESULT STDMETHODCALLTYPE MapHook(ID3D11DeviceContext* c, ID3D11Resource* r, UIN
 // Unmap: a toggle point like the state calls; a constant buffer an open overlay pass mapped for writing is
 // observed first (the cpu path's learner: DCS's bytes as written).
 void STDMETHODCALLTYPE UnmapHook(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub) {
+  FD_CAME_BACK(kUnTp + kTpUnmap, g_tpSlot[kTpUnmap], void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT), g_tpOrig[kTpUnmap], c, , c, r, sub)
   HookBusy busy;
   // Only the render thread's own Unmap (R32 r3: another thread's Unmap of DCS's context, with an overlay pass
   // open on the render thread, must not consume or observe that pass's mapping).
   if (ckipd::t_cls == ckipd::kClsOvl && HookMine(c) &&
       GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed))
     ckipd::OvlNoteUnmap(r, sub);
-  reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT)>(g_tpOrig[kTpUnmap])(c, r, sub);
+  {
+    const d3ds::Below below(g_under[kUnTp + kTpUnmap], t_below[kUnTp + kTpUnmap]);
+    reinterpret_cast<void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT)>(g_tpOrig[kTpUnmap])(c, r, sub);
+  }
   if (HookMine(c)) TpAfter(c, kTpUnmap);
 }
 HRESULT STDMETHODCALLTYPE GetDataHook(ID3D11DeviceContext* c, ID3D11Asynchronous* a, void* d, UINT n, UINT flags) {
+  FD_CAME_BACK(kUnTp + kTpGetData, g_tpSlot[kTpGetData], GetDataFn, g_tpOrig[kTpGetData], c, E_FAIL, c, a, d, n, flags)
   HookBusy busy;
-  const HRESULT hr = reinterpret_cast<GetDataFn>(g_tpOrig[kTpGetData])(c, a, d, n, flags);
+  const HRESULT hr = [&] {
+    const d3ds::Below below(g_under[kUnTp + kTpGetData], t_below[kUnTp + kTpGetData]);
+    return reinterpret_cast<GetDataFn>(g_tpOrig[kTpGetData])(c, a, d, n, flags);
+  }();
   if (HookMine(c)) g_lastCall = 10 + kTpGetData;
   if (OnRenderCtx(c)) AfterToggleSeh(false, kTpGetData);
   return hr;
@@ -2541,7 +2608,16 @@ bool g_omCapture = true;
 bool g_dumpPass = false, g_dumpArm = false;
 extern bool g_geoActive;  // R41 GeoOnlyProbe (defined with the probes below)
 extern uint64_t g_geoVps;
+void STDMETHODCALLTYPE OmPast(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d) {
+  const d3ds::Below below(g_under[kUnOm], t_below[kUnOm]);
+  g_omOrig(c, n, r, d);
+}
+void STDMETHODCALLTYPE VpPast(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
+  const d3ds::Below below(g_under[kUnVp], t_below[kUnVp]);
+  g_vpOrig(c, n, v);
+}
 void STDMETHODCALLTYPE VpHook(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
+  FD_CAME_BACK(kUnVp, g_vpSlot, VpFn, g_vpOrig, c, , c, n, v)
   HookBusy busy;
   const bool mine = HookMine(c);
   if (g_dumpPass && mine && n && v) ckipd::DumpVpSet(v[0]);
@@ -2555,9 +2631,9 @@ void STDMETHODCALLTYPE VpHook(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPO
     const UINT m = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
     for (UINT i = 0; i < m; ++i) off[i] = D3D11_VIEWPORT{-64.0f, -64.0f, 16.0f, 16.0f, v[i].MinDepth, v[i].MaxDepth};
     ++g_geoVps;
-    g_vpOrig(c, m, off);
+    VpPast(c, m, off);
   } else {
-    g_vpOrig(c, n, v);
+    VpPast(c, n, v);
   }
   if (starsz::g_held.on && StarHere(c)) starsz::Guarded([&] { starsz::ViewportNow(c, g_szView); });  // [Color] StarSize
   if (mine) InPassRearm(), g_lastCall = 5;
@@ -2621,6 +2697,7 @@ extern uint64_t g_cenOmBinds;  // [Log] MaskReplayCensus (defined with the censu
 extern uint64_t g_mkOmEpoch;   // [DLSS] ReplayLean (MaskKeep, below): every bind on DCS's context seen here, every arm
 void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r,
                               ID3D11DepthStencilView* d) {
+  FD_CAME_BACK(kUnOm, g_omSlot, OmFn, g_omOrig, c, , c, n, r, d)
   HookBusy busy;
   const bool mine = HookMine(c);
   void* const ret = _ReturnAddress();  // R140: for the VRS probe's observer
@@ -2631,7 +2708,7 @@ void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTarget
     if (g_overlayArm) OverlayBind(c, n, r);
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
-  g_omOrig(c, n, r, d);
+  OmPast(c, n, r, d);
   if (mine) ++g_mkOmEpoch;
   if (mine && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
   if (g_tvArm && mine && n && r && r[0]) TvOnBind(c, n, r, d);  // 0.7 three views
@@ -2641,6 +2718,7 @@ void STDMETHODCALLTYPE OmHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTarget
 void STDMETHODCALLTYPE OmUavHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r,
                                  ID3D11DepthStencilView* d, UINT us, UINT un, ID3D11UnorderedAccessView* const* u,
                                  const UINT* ic) {
+  FD_CAME_BACK(kUnOmUav, g_omUavSlot, OmUavFn, g_omUavOrig, c, , c, n, r, d, us, un, u, ic)
   HookBusy busy;
   const bool mine = HookMine(c);
   void* const ret = _ReturnAddress();  // R140: for the VRS probe's observer
@@ -2652,7 +2730,10 @@ void STDMETHODCALLTYPE OmUavHook(ID3D11DeviceContext* c, UINT n, ID3D11RenderTar
     if (g_overlayArm) OverlayBind(c, n, r);
     if (g_cmOvlArm) CmOvlBind(c, n, r);  // R74b
   }
-  g_omUavOrig(c, n, r, d, us, un, u, ic);
+  {
+    const d3ds::Below below(g_under[kUnOmUav], t_below[kUnOmUav]);
+    g_omUavOrig(c, n, r, d, us, un, u, ic);
+  }
   if (mine) ++g_mkOmEpoch;
   if (mine && ::dmask::g_census.load(std::memory_order_relaxed)) ++g_cenOmBinds;  // [Log] MaskReplayCensus
   if (g_tvArm && mine && n && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL && r && r[0]) TvOnBind(c, n, r, d);
@@ -2690,6 +2771,7 @@ bool ArmUsEntries(void** vt) {
     NormalizeTable(vt);
     ckipd::g_st.tblNormArm++;
   }
+  g_under[kUnUs].Take(vt[g_usSlot]), g_under[kUnUs1].Take(vt[g_us1Slot]);
   g_usOrig = reinterpret_cast<UsFn>(vt[g_usSlot]);
   g_us1Orig = reinterpret_cast<Us1Fn>(vt[g_us1Slot]);
   FdWriteSlot(&vt[g_usSlot], reinterpret_cast<void*>(&UsHook));
@@ -2709,6 +2791,8 @@ bool DisarmUsEntries(void** vt) {
     FdWriteSlot(&vt[g_us1Slot], reinterpret_cast<void*>(g_us1Orig));
   else
     ok = false;
+  g_usOrig = reinterpret_cast<UsFn>(g_under[kUnUs].Rest(reinterpret_cast<void*>(g_usOrig)));
+  g_us1Orig = reinterpret_cast<Us1Fn>(g_under[kUnUs1].Rest(reinterpret_cast<void*>(g_us1Orig)));
   if (!ok) fdexport::g_usLost++;  // lost after the last re-arm chance (diagnostic)
   g_usArmed = false;
   return ok;
@@ -2736,6 +2820,7 @@ bool ArmOmEntries(void** vt) {
   if (om == reinterpret_cast<void*>(&OmHook) || omu == reinterpret_cast<void*>(&OmUavHook) ||
       vp == reinterpret_cast<void*>(&VpHook))
     return false;  // a stale arm (should not happen)
+  g_under[kUnOm].Take(om), g_under[kUnOmUav].Take(omu), g_under[kUnVp].Take(vp);
   g_omOrig = reinterpret_cast<OmFn>(om);
   g_omUavOrig = reinterpret_cast<OmUavFn>(omu);
   g_vpOrig = reinterpret_cast<VpFn>(vp);
@@ -2751,6 +2836,7 @@ bool ArmOmEntries(void** vt) {
     // R49: the state-call points (an overlay pass's own arm, cockpit ipd's d3d11 overlay path) only over d3d11's
     // own entry: never into a slot the split filter owns (mutual forwarding, see InD3d11 below). R48: TpSlotFree.
     if (!TpSlotFree(vt, k)) continue;
+    if (k < kTpBasic) g_under[kUnTp + k].Take(vt[g_tpSlot[k]]);
     g_tpOrig[k] = vt[g_tpSlot[k]];
     FdWriteSlot(&vt[g_tpSlot[k]], TogglePointHook(k));
     g_tpArmed[k] = true;
@@ -2818,6 +2904,7 @@ void DisarmTpGs(void** vt) {
 // observer reads a mapped effect buffer at its Unmap); out again at the nested pass's end.
 void ArmTpUnmap(void** vt) {
   if (!vt || g_tpArmed[kTpUnmap] || !TpSlotFree(vt, kTpUnmap)) return;  // R48: not over a hook of ours
+  g_under[kUnTp + kTpUnmap].Take(vt[g_tpSlot[kTpUnmap]]);
   g_tpOrig[kTpUnmap] = vt[g_tpSlot[kTpUnmap]];
   FdWriteSlot(&vt[g_tpSlot[kTpUnmap]], TogglePointHook(kTpUnmap));
   g_tpArmed[kTpUnmap] = true;
@@ -2828,6 +2915,7 @@ void DisarmTpUnmap(void** vt) {
   g_tpAddedUnmap = false;
   if (g_tpArmed[kTpUnmap] && vt && vt[g_tpSlot[kTpUnmap]] == TogglePointHook(kTpUnmap))
     FdWriteSlot(&vt[g_tpSlot[kTpUnmap]], g_tpOrig[kTpUnmap]);
+  if (g_tpArmed[kTpUnmap]) g_tpOrig[kTpUnmap] = g_under[kUnTp + kTpUnmap].Rest(g_tpOrig[kTpUnmap]);
   g_tpArmed[kTpUnmap] = false;
 }
 void DisarmTpExtended(void** vt) {
@@ -2852,8 +2940,12 @@ bool DisarmOmEntries(void** vt) {
   for (int k = 0; k < kTpCount; ++k) {
     if (g_tpArmed[k] && vt[g_tpSlot[k]] == TogglePointHook(k))
       FdWriteSlot(&vt[g_tpSlot[k]], g_tpOrig[k]);
+    if (g_tpArmed[k] && k < kTpBasic) g_tpOrig[k] = g_under[kUnTp + k].Rest(g_tpOrig[k]);
     g_tpArmed[k] = false;
   }
+  g_omOrig = reinterpret_cast<OmFn>(g_under[kUnOm].Rest(reinterpret_cast<void*>(g_omOrig)));
+  g_omUavOrig = reinterpret_cast<OmUavFn>(g_under[kUnOmUav].Rest(reinterpret_cast<void*>(g_omUavOrig)));
+  g_vpOrig = reinterpret_cast<VpFn>(g_under[kUnVp].Rest(reinterpret_cast<void*>(g_vpOrig)));
   g_tpAddedExt = false;
   g_tpAddedUnmap = false;
   g_tpAddedGs = 0;
@@ -2864,7 +2956,7 @@ bool DisarmOmEntries(void** vt) {
 // or an arm is held already, by the caller's own feature or another one).
 bool ArmOm(bool overlay = false) {
   State& s = g_s;
-  if (!s.ctx || g_armTable || g_fault.Stopped()) return false;
+  if (!s.ctx || g_armTable || g_fault.Stopped() || g_cycleLatched.load(std::memory_order_relaxed)) return false;
   // The D3D meter re-arms OMSetRenderTargets* itself (ForeignTableHooks; gpu_dedup.h did too until R107):
   // no in-pass arm while it holds the table.
   if (d3ds::g_vtblCount.load(std::memory_order_relaxed) > 0) {
@@ -4048,8 +4140,8 @@ void TvOnBind(ID3D11DeviceContext* c, UINT, ID3D11RenderTargetView* const* r, ID
   in.rSlice = run.slice;
   in.strip = R.stripNdcX;
   in.nearLimit = g_leftDesc.proj[14] > 0 ? g_leftDesc.proj[14] / 1.5f : 0.f;  // samples nearer than 1.5 m: cockpit
-  in.omSet = g_omOrig;  // DCS's own entries: our binds are not recorded as DCS's
-  in.vpSet = g_vpOrig;
+  in.omSet = g_omOrig ? &OmPast : nullptr;  // DCS's own entries: our binds are not recorded as DCS's
+  in.vpSet = g_vpOrig ? &VpPast : nullptr;
   const bool ok = rd2 && g_fill.Run(c, in);
   if (rd2) rd2->Release();
   if (!ok) {
@@ -6408,7 +6500,7 @@ bool MaskReplayFxDepthBegin() {
   s.ctx->PSGetShader(&sv.ps, sv.inst, &sv.nInst);
   ID3D11RenderTargetView* mine = g_pmMask.rtv[v];
   g_mkBound = true;
-  g_omOrig(s.ctx, 1, &mine, sv.dsv);
+  OmPast(s.ctx, 1, &mine, sv.dsv);
   s.ctx->OMSetBlendState(g_fxDepthBlend, nullptr, 0xffffffffu);
   s.ctx->PSSetShader(g_fxDepthPs, nullptr, 0);
   LeanAdd(::dmask::g_pmDepthDraws, kHlLocks);
@@ -6651,7 +6743,7 @@ bool MaskReplayBegin() {
     // The cockpit glass: DCS's own pixel shader again (its second output is the glass's transmittance colour).
     ID3D11RenderTargetView* mine = g_gmMask.rtv[v];
     g_mkBound = true;
-    g_omOrig(s.ctx, 1, &mine, sv.dsv);
+    OmPast(s.ctx, 1, &mine, sv.dsv);
     s.ctx->OMSetBlendState(g_gmBlend, nullptr, 0xffffffffu);
     LeanAdd(::dmask::g_gmDraws, kHlLocks);
     return true;
@@ -6660,14 +6752,14 @@ bool MaskReplayBegin() {
     // An alpha effect: DCS's own pixel shader again (its alpha is the coverage), only the transmittance blend changes.
     ID3D11RenderTargetView* mine = g_pmMask.rtv[v];
     g_mkBound = true;
-    g_omOrig(s.ctx, 1, &mine, sv.dsv);
+    OmPast(s.ctx, 1, &mine, sv.dsv);
     s.ctx->OMSetBlendState(g_pmBlend[::dmask::AlphaBlendIndex(g_mkKind, g_mkFxCh)], nullptr, 0xffffffffu);
     LeanAdd(::dmask::g_pmDraws, kHlLocks);
     return true;
   }
   ID3D11RenderTargetView* mine = g_lmMask.rtv[v];
   g_mkBound = true;
-  g_omOrig(s.ctx, 1, &mine, sv.dsv);  // DCS's own entry: not recorded as DCS's bind
+  OmPast(s.ctx, 1, &mine, sv.dsv);  // DCS's own entry: not recorded as DCS's bind
   s.ctx->OMSetBlendState(g_lmBlend, nullptr, 0xffffffffu);
   s.ctx->PSSetShader(g_lmPs, nullptr, 0);
   LeanAdd(::dmask::g_lmDraws, kHlLocks);
@@ -6695,10 +6787,10 @@ void MaskReplayEnd() {
   if (u1) {
     UINT keep[D3D11_1_UAV_SLOT_COUNT];  // append / consume counters left as they are
     for (UINT& k : keep) k = ~0u;
-    if (g_omUavOrig) g_omUavOrig(s.ctx, n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
+    if (const d3ds::Below below(g_under[kUnOmUav], t_below[kUnOmUav]); g_omUavOrig) g_omUavOrig(s.ctx, n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
     else s.ctx->OMSetRenderTargetsAndUnorderedAccessViews(n, sv.rtv, sv.dsv, u0, u1 - u0, sv.uav + u0, keep);
   } else {
-    g_omOrig(s.ctx, n, sv.rtv, sv.dsv);
+    OmPast(s.ctx, n, sv.rtv, sv.dsv);
   }
   s.ctx->OMSetBlendState(sv.bs, sv.bf, sv.bm);
   if (sv.psRead) {
@@ -7173,7 +7265,7 @@ bool SplitDrawGuarded(ID3D11DeviceContext* c, UINT n, UINT sv) {
   ckipd::SplitCap cap;
   __try {
     return ckipd::SplitDraw(
-        c, n, sv, [c, n, sv] { reinterpret_cast<DrawFnT>(g_dOrig[fdexport::kDkDraw])(c, n, sv); }, &cap);
+        c, n, sv, [c, n, sv] { DrawPast(c, n, sv); }, &cap);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     ckipd::g_fault = true;
     FinishSplitSeh(&cap);
@@ -9221,6 +9313,12 @@ void Tick(bool coneOn, bool gridOn, int verify, const wchar_t* testGaze, bool du
   if (ckOn) ckipd::TickCfg();
   else if (symOn && maskOn) ckipd::TickSymbologyOnly();  // 0.7: Sharp HUD without the dual camera (its render point)
   if (maskOn) cmask::Tick();
+  static bool cameBackSaid = false;
+  if (g_cameBack.load(std::memory_order_relaxed) && !cameBackSaid) {
+    cameBackSaid = true;
+    Log("fixation depth: another program hooked DCS's context over our entries and hands DCS's calls back to them; they go to d3d11 from there (%llu so far)",
+        static_cast<unsigned long long>(g_cameBack.load()));
+  }
   if (g_cycleLatched.load() && !g_cycleLogged) {
     g_cycleLogged = true;
     Log("fixation depth: a hook cycle on DCS's context was broken (%llu calls not forwarded): another module re-arms "

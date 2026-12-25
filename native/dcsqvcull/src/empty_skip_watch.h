@@ -600,7 +600,7 @@ inline bool MakeThunks() {
   DWORD old;
   VirtualProtect(p, 4096, PAGE_EXECUTE_READ, &old);
   FlushInstructionCache(GetCurrentProcess(), p, 4096);
-  g_thunkPage = p;
+  g_thunkPage = p, d3ds::g_ownPage = reinterpret_cast<uintptr_t>(p);
   return true;
 }
 // The payload's hooks that may sit in our slots and forward through a variable (see the header).

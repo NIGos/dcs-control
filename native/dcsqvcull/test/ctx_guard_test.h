@@ -856,6 +856,63 @@ void ForeignHookerTests() {
     ID3D11Buffer* none = nullptr;
     c->CSSetConstantBuffers(0, 1, &none);
     if (call.b) call.b->Release();
+    // Flush and the swap itself d3d11 never writes again: the loops are opened all the same, and with the swap in one the others' too.
+    {
+      void* const saveFlush = ag::g_tpOrig[ag::kTpFlush];
+      const int saveFlushSlot = ag::g_tpSlot[ag::kTpFlush];
+      void* const saveSwap = sf::g_orig[sf::kHSwap];
+      ag::g_tpSlot[ag::kTpFlush] = DcsQv_ContextSlot("Flush");
+      void** const flush = &vt[ag::g_tpSlot[ag::kTpFlush]];
+      void** const swap = &vt[DcsQv_ContextSlot("SwapDeviceContextState")];
+      void *const d3dFlush = *flush, *const d3dSwap = *swap;
+      const auto loop = [&](int at, void** in, void* hook, void* volatile* orig) {
+        uint8_t* const stub = code + 64 * at;
+        memcpy(stub, jmp, sizeof(jmp)), memcpy(stub + 6, &hook, 8);
+        *orig = stub;
+        d3ds::WriteTablePointer(in, stub);
+      };
+      const bool fixed = d3ds::FixedEntry(ag::g_tpSlot[ag::kTpFlush]) == d3dFlush && d3ds::FixedEntry(static_cast<int>(swap - vt)) == d3dSwap && !d3ds::FixedEntry(DcsQv_ContextSlot("Draw"));
+      Check(fixed, "#62: d3d11's own Flush and SwapDeviceContextState are had from a device of our own");
+      uint64_t n = d3ds::g_loopsOpened.load();
+      loop(1, flush, ag::kTpHooks[ag::kTpFlush], &ag::g_tpOrig[ag::kTpFlush]);
+      const auto flushes = [](void* p) { static_cast<Call*>(p)->c->Flush(), static_cast<Call*>(p)->c->Flush(); };
+      runsOut = sftest::R48Cycles(flushes, &call);
+      Check(!runsOut && ag::g_tpOrig[ag::kTpFlush] == d3dFlush && d3ds::g_loopsOpened.load() == n + 1, "#62: a loop on Flush is opened once, for good");
+      if (runsOut) return;
+      d3ds::WriteTablePointer(flush, d3dFlush);
+
+      n = d3ds::g_loopsOpened.load();
+      loop(2, swap, sf::kHooks[sf::kHSwap], &sf::g_orig[sf::kHSwap]);
+      loop(3, &vt[es::g_slot[es::kDDraw]], es::kHooks[es::kDDraw], &es::g_orig[es::kDDraw]);
+      runsOut = sftest::R48Cycles([](void* p) { static_cast<Call*>(p)->c->Draw(0, 0), static_cast<Call*>(p)->c->Draw(0, 0); }, &call);
+      Check(!runsOut && d3ds::AdoptableOrig(es::g_orig[es::kDDraw], nullptr) && sf::g_orig[sf::kHSwap] == d3dSwap && d3ds::g_loopsOpened.load() == n + 2,
+            "#62: a loop beside one on the swap: both opened, once");
+      if (runsOut) return;
+      loop(2, swap, sf::kHooks[sf::kHSwap], &sf::g_orig[sf::kHSwap]);
+      n = d3ds::g_loopsOpened.load();
+      runsOut = sftest::R48Cycles([](void* p) { static_cast<Call*>(p)->mapped = d3ds::HaveTableWritten(static_cast<Call*>(p)->c, false); }, &call);
+      Check(!runsOut && call.mapped && sf::g_orig[sf::kHSwap] == d3dSwap && d3ds::g_loopsOpened.load() == n + 1, "#62: a loop on the swap alone: another context state goes in and back");
+      if (runsOut) return;
+
+      // The other program puts its Draw hook back whenever the swap ran: call [next]; mov rax,[hook]; mov rcx,[slot]; mov [rcx],rax
+      static const uint8_t again[] = {0x48, 0x83, 0xEC, 0x28, 0xFF, 0x15, 0x1E, 0, 0, 0, 0x48, 0x8B, 0x05, 0x1F, 0, 0, 0, 0x48, 0x8B, 0x0D, 0x20, 0, 0, 0, 0x48, 0x89, 0x01, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+      uint8_t* const stub = code + 64 * 2;
+      void* const theirs = code + 64 * 3;
+      void** const draw = &vt[es::g_slot[es::kDDraw]];
+      memset(stub, 0xCC, 64), memcpy(stub, again, sizeof(again));
+      memcpy(stub + 40, &d3dSwap, 8), memcpy(stub + 48, &theirs, 8), memcpy(stub + 56, &draw, 8);
+      d3ds::WriteTablePointer(swap, stub);
+      loop(3, draw, es::kHooks[es::kDDraw], &es::g_orig[es::kDDraw]);
+      n = d3ds::g_loopsOpened.load();
+      const int missed = d3ds::g_entryMissed.load();
+      runsOut = sftest::R48Cycles([](void* p) { static_cast<Call*>(p)->c->Draw(0, 0), static_cast<Call*>(p)->c->Draw(0, 0); }, &call);
+      Check(!runsOut && d3ds::AdoptableOrig(es::g_orig[es::kDDraw], nullptr) && d3ds::g_loopsOpened.load() == n + 1 && d3ds::g_entryMissed.load() == missed,
+            "#62: a program that puts its hooks back within the swap: opened once");
+      if (runsOut) return;
+      d3ds::WriteTablePointer(swap, d3dSwap), d3ds::HaveTableWritten(c, false);
+      sf::g_orig[sf::kHSwap] = saveSwap;
+      ag::g_tpOrig[ag::kTpFlush] = saveFlush, ag::g_tpSlot[ag::kTpFlush] = saveFlushSlot;
+    }
     chainfast::g_setOrig = saveSet, chainfast::g_setSlot = saveSetSlot;
     sfast::g_orig = saveDisp, sfast::g_vt = saveSfVt, sfast::g_slot = saveDispSlot;
     ag::g_tpOrig[ag::kTpMap] = saveMap, ag::g_tpVt = saveTpVt, ag::g_tpSlot[ag::kTpMap] = saveMapSlot;
@@ -874,6 +931,260 @@ void ForeignHookerTests() {
   ic->Release();
   dev->Release();
   VirtualFree(code, 0, MEM_RELEASE);
+}
+
+// #62 in the hooks that go in for a part of the frame and out again (fixation_depth.h's in-pass arms, w1_water.h's blocks), over whatever is in the
+// slot: a program that hooks once more while one of them is in has our hook as its original, and stays in the table behind it. On a real WARP context,
+// the calls made for real, on a thread of its own with a small stack: before the mend each of these ran it out.
+struct Stub {  // the other program's hook: counts and goes on to what it found: lock inc qword [rip+8]; jmp [rip+10]
+  uint8_t* code = nullptr;
+  int slot = -1;
+  void* At() const { return code; }
+  int64_t Calls() const { int64_t n; memcpy(&n, code + 16, 8); return n; }
+  void Make(uint8_t* at, int s) {
+    static const uint8_t k[14] = {0xF0, 0x48, 0xFF, 0x05, 8, 0, 0, 0, 0xFF, 0x25, 10, 0, 0, 0};
+    memset(at, 0, 32), memcpy(at, k, sizeof(k)), code = at, slot = s;
+  }
+  void In(void** vt) const {
+    if (vt[slot] == code) return;
+    memcpy(code + 24, &vt[slot], 8);
+    d3ds::WriteTablePointer(&vt[slot], code);
+  }
+  void Out(void** vt) const {
+    void* was;
+    memcpy(&was, code + 24, 8);
+    if (vt[slot] == code) d3ds::WriteTablePointer(&vt[slot], was);
+  }
+};
+constexpr int kStubs = 8;
+const char* const kStubNames[kStubs] = {"OMSetRenderTargets", "RSSetViewports", "Map", "Flush", "UpdateSubresource", "Draw", "OMSetDepthStencilState", "OMSetBlendState"};
+struct PassRig {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* c = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11Buffer *def = nullptr, *read = nullptr, *dyn = nullptr;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11Query* stats = nullptr;
+  ID3D11DepthStencilState* dss = nullptr;
+  ID3D11BlendState* bs = nullptr;
+  ID3D11Predicate* drawn = nullptr;  // something was drawn: a block under it runs
+  Stub s[kStubs];
+  uint32_t tag = 1;
+  bool ok = false, goOn = false, ends = false;
+  std::string bad;
+  void** Vt() const { return *reinterpret_cast<void***>(c); }
+  void Is(bool good, const char* what, int k) {
+    if (!good) ok = false, bad += std::string(bad.empty() ? "" : "; ") + what + " (" + kStubNames[k] + ")";
+  }
+};
+// One call of each hooked entry, and whether d3d11 did it.
+void PassCalls(PassRig& r, const char* what, int k, int most) {  // most: runs of the other program's hook for one call, 0 not asked
+  int64_t was[kStubs];
+  for (int i = 0; i < kStubs; ++i) was[i] = r.s[i].Calls();
+  ID3D11DeviceContext* const c = r.c;
+  c->OMSetRenderTargets(1, &r.rtv, nullptr);
+  ID3D11RenderTargetView* got = nullptr;
+  c->OMGetRenderTargets(1, &got, nullptr);
+  if (got) got->Release();
+  const D3D11_VIEWPORT vp{0, 0, static_cast<float>(1 + r.tag % 8), 4, 0, 1};
+  c->RSSetViewports(1, &vp);
+  D3D11_VIEWPORT is{};
+  UINT n = 1;
+  c->RSGetViewports(&n, &is);
+  const uint32_t bytes[4] = {++r.tag, 0, 0, 0};
+  c->UpdateSubresource(r.def, 0, nullptr, bytes, 0, 0);
+  c->VSSetShader(r.vs, nullptr, 0);
+  c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  c->Begin(r.stats);
+  c->Draw(3, 0);
+  c->End(r.stats);
+  c->Flush();
+  c->CopyResource(r.read, r.def);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  uint32_t held = 0;
+  const bool mapped = SUCCEEDED(c->Map(r.read, 0, D3D11_MAP_READ, 0, &m));
+  if (mapped) held = *static_cast<const uint32_t*>(m.pData), c->Unmap(r.read, 0);
+  D3D11_QUERY_DATA_PIPELINE_STATISTICS st{};
+  for (int i = 0; i < 2000 && c->GetData(r.stats, &st, sizeof(st), 0) == S_FALSE; ++i) Sleep(1);
+  const bool did = got == r.rtv && is.Width == vp.Width && mapped && held == r.tag && st.IAVertices == 3;
+  if (!did) printf("     %s (%s): target %d viewport %d map %d content %u/%u vertices %llu\n", what, kStubNames[k], got == r.rtv, is.Width == vp.Width, mapped, held, r.tag, static_cast<unsigned long long>(st.IAVertices));
+  r.Is(did, what, k);
+  if (most)
+    for (int i = 0; i < 6; ++i) r.Is(r.s[i].Calls() - was[i] <= most, "the other program's hook ran too often for a call", i);
+}
+void PassForget() {
+  for (auto& u : fixdepth::g_under) u = d3ds::Under{};
+  for (auto& u : w1::g_under) u = d3ds::Under{};
+}
+bool PassArm(PassRig& r) {
+  namespace fd = fixdepth;
+  if (!fd::ArmOm()) return false;
+  const bool us = fd::UsSlots() && fd::ArmUsEntries(fd::g_armTable);
+  fd::ArmDraws();
+  return us && fd::g_drawArmed && r.Vt()[r.s[0].slot] == reinterpret_cast<void*>(&fd::OmHook);
+}
+void InPassArms(void* p) {
+  auto& r = *static_cast<PassRig*>(p);
+  namespace fd = fixdepth;
+  ptiming::g_topTid = GetCurrentThreadId();
+  void** const vt = r.Vt();
+  r.ok = true;
+  void* const flush = vt[r.s[3].slot];  // the one of these entries that d3d11 does not write again (FixedEntry)
+  const uint64_t breaks = fd::g_cycleBreaks.load();
+  // The other program came after our first passes: d3d11's entries were seen. It hooks again in each pass, over ours and its own below: twice in the
+  // chain then, and run twice.
+  PassForget();
+  for (int round = 0; round < 3; ++round) {
+    r.Is(PassArm(r), "not armed", 0);
+    PassCalls(r, round ? "a pass over the other program's hooks" : "a pass on d3d11's table", 0, 1);
+    for (int k = 0; k < 6; ++k) r.s[k].In(vt);
+    PassCalls(r, "the rest of the pass", 0, round ? 2 : 1);
+    fd::DisarmOm();
+    PassCalls(r, "between two passes", 0, 1);
+  }
+  for (int k = 0; k < 6; ++k) r.s[k].Out(vt);
+  d3ds::WriteTablePointer(&vt[r.s[3].slot], flush);
+  // The pass may also have left an entry of ours below: what the other program found when it hooked.
+  fd::DisarmOm();
+  for (int k = 0; k < 6; ++k)
+    if (!d3ds::AdoptableOrig(vt[r.s[k].slot], nullptr)) d3ds::EntryFromD3d11(r.c, r.s[k].slot);
+  // It was there before our first pass, and it alone knew d3d11's entry until it took ours for it.
+  for (int k : {0, 1, 2, 3, 4, 5, -1}) {
+    const bool none = k < 0;  // the last time nobody has d3d11's Flush
+    if (none) k = 3, r.goOn = fd::g_cycleBreaks.load() == breaks && !fd::g_cycleLatched.load() && !fd::g_fault.load();
+    if (none) d3ds::g_entryMissed = d3ds::kEntryTries;
+    PassForget();
+    r.s[k].In(vt);
+    r.Is(PassArm(r), "not armed over a hook that was there first", k);
+    PassCalls(r, "over a hook that was there first", k, 1);
+    r.s[k].In(vt);
+    PassCalls(r, "the first hook in once more, over ours", k, 0);
+    fd::DisarmOm();
+    PassCalls(r, "after that pass", k, 0);
+    if (none) r.ends = fd::g_cycleLatched.load() && !fd::ArmOm() && fd::g_armTable == nullptr, d3ds::g_entryMissed = 0;
+    if (k == 3) d3ds::WriteTablePointer(&vt[r.s[3].slot], flush);
+    if (vt[r.s[k].slot] == r.s[k].At()) d3ds::EntryFromD3d11(r.c, r.s[k].slot);
+    r.Is(d3ds::AdoptableOrig(vt[r.s[k].slot], nullptr), "the table is not d3d11's again", k);
+  }
+}
+void WaterBlocks(void* p) {
+  auto& r = *static_cast<PassRig*>(p);
+  ptiming::g_topTid = GetCurrentThreadId();
+  void** const vt = r.Vt();
+  r.ok = true;
+  auto test = [&](const char* what, const Stub* in) {
+    r.Is(w1::BeginTest(), what, 6);
+    if (in) in[6].In(vt), in[7].In(vt);
+    const UINT want = 7 + r.tag++ % 50;  // not what is bound already
+    r.c->OMSetDepthStencilState(r.dss, want);
+    const float f[4] = {1, 2, 3, 4};
+    r.c->OMSetBlendState(r.bs, f, want);
+    w1::EndTest();
+    ID3D11DepthStencilState* d = nullptr;
+    ID3D11BlendState* b = nullptr;
+    UINT ref = 0, mask = 0;
+    float g[4] = {};
+    r.c->OMGetDepthStencilState(&d, &ref);
+    r.c->OMGetBlendState(&b, g, &mask);
+    r.Is(d == r.dss && ref == want, what, 6), r.Is(b == r.bs && g[1] == 2 && mask == want, what, 7);
+    if (d) d->Release();
+    if (b) b->Release();
+  };
+  auto block = [&](const char* what, const Stub* in) {
+    r.Is(w1::BeginUnpred(r.drawn), what, 4);
+    if (in) in[4].In(vt);
+    const uint32_t bytes[4] = {++r.tag, 0, 0, 0};
+    r.c->UpdateSubresource(r.def, 0, nullptr, bytes, 0, 0);
+    w1::EndUnpred();
+    r.c->CopyResource(r.read, r.def);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(r.c->Map(r.read, 0, D3D11_MAP_READ, 0, &m))) r.Is(*static_cast<const uint32_t*>(m.pData) == r.tag, what, 4), r.c->Unmap(r.read, 0);
+  };
+  for (int first = 0; first < 2; ++first) {
+    PassForget();
+    if (first)
+      for (int k : {4, 6, 7}) r.s[k].In(vt);
+    else test("the sea test on d3d11's table", nullptr), block("a block on d3d11's table", nullptr);
+    test("hooked over in the sea test", r.s), test("the next sea test", nullptr);
+    if (first) r.s[4].In(vt);
+    block("hooked over in a block", r.s), block("the next block", nullptr);
+    d3ds::EntryFromD3d11(r.c, r.s[4].slot);
+  }
+}
+void InPassForeignTests() {
+  namespace fd = fixdepth;
+  subvar::NoWrap noWrap;
+  PassRig r;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr, &r.c))) {
+    QvSkip("#62 in-pass: no WARP device\n");
+    return;
+  }
+  D3D11_TEXTURE2D_DESC td{8, 8, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+  ID3D11Texture2D* t = nullptr;
+  if (SUCCEEDED(r.dev->CreateTexture2D(&td, nullptr, &t))) r.dev->CreateRenderTargetView(t, nullptr, &r.rtv), t->Release();
+  D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  r.dev->CreateBuffer(&bd, nullptr, &r.def);
+  bd = {16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  r.dev->CreateBuffer(&bd, nullptr, &r.read);
+  ID3DBlob* code = nullptr;
+  const HMODULE dll = LoadLibraryW(L"d3dcompiler_47.dll");
+  const auto compile = dll ? reinterpret_cast<pD3DCompile>(GetProcAddress(dll, "D3DCompile")) : nullptr;
+  static const char src[] = "float4 main(uint i : SV_VertexID) : SV_Position { return float4(i, i, 0, 1); }";
+  if (compile && SUCCEEDED(compile(src, sizeof(src) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, nullptr)))
+    r.dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &r.vs), code->Release();
+  const D3D11_QUERY_DESC qs{D3D11_QUERY_PIPELINE_STATISTICS, 0}, qp{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  r.dev->CreateQuery(&qs, &r.stats);
+  r.dev->CreatePredicate(&qp, &r.drawn);
+  D3D11_DEPTH_STENCIL_DESC dd{};
+  dd.DepthEnable = TRUE, dd.DepthFunc = D3D11_COMPARISON_GREATER, dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+  r.dev->CreateDepthStencilState(&dd, &r.dss);
+  D3D11_BLEND_DESC bl{};
+  bl.RenderTarget[0].RenderTargetWriteMask = 3;
+  r.dev->CreateBlendState(&bl, &r.bs);
+  auto* const stubs = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+  if (!r.rtv || !r.def || !r.read || !r.vs || !r.stats || !r.drawn || !r.dss || !r.bs || !stubs || r.c->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    Check(false, "#62 in-pass: test device objects");
+    return;
+  }
+  for (int k = 0; k < kStubs; ++k) r.s[k].Make(stubs + 64 * k, DcsQv_ContextSlot(kStubNames[k]));
+  r.c->Begin(r.drawn), r.c->End(r.drawn);
+
+  ID3D11Device* const devWas = fd::g_s.dev;
+  ID3D11DeviceContext* const ctxWas = fd::g_s.ctx;
+  ID3D11DeviceContext1* const ctx1Was = fd::g_s.ctx1;
+  const auto tidWas = ptiming::g_topTid.load();
+  const bool faultWas = fd::g_fault.load();
+  fd::g_s.dev = r.dev, fd::g_s.ctx = r.c, fd::g_s.ctx1 = nullptr, fd::g_fault = false;
+  bool cyc = sftest::R48Cycles(&InPassArms, &r);
+  if (!r.bad.empty()) printf("     %s\n", r.bad.c_str());
+  Check(!cyc && r.ok, "#62: another program's hook goes in over the in-pass arms' and stays: every call reaches d3d11 once, in and between the passes");
+  Check(r.goOn, "#62: ... and the in-pass hooks go on");
+  Check(r.ends, "#62: ... but where d3d11's own entry is nowhere to be had: the calls end, the in-pass hooks stay out");
+  fd::g_s.dev = devWas, fd::g_s.ctx = ctxWas, fd::g_s.ctx1 = ctx1Was;
+  fd::g_cycleLatched = false, fd::g_fault = faultWas;
+  if (cyc) return;  // the thread and what it held are lost
+
+  ID3D11Device* const instWas = shadowinst::g_device;
+  bool (*const standsWas)() = ptiming::g_classStands;
+  const uint32_t opsWas = sfilt::g_opMask.load();
+  shadowinst::g_device = r.dev, ptiming::g_classStands = [] { return true; }, sfilt::g_opMask = 0;
+  r.bad.clear(), r.ok = false;
+  cyc = !w1::g_ctx && w1::EnsureDevice() && sftest::R48Cycles(&WaterBlocks, &r);
+  if (!r.bad.empty()) printf("     %s\n", r.bad.c_str());
+  Check(!cyc && r.ok, "#62: the same over [Water] SkipHiddenWater's hooks: DCS's states and uploads are what they are without");
+  shadowinst::g_device = instWas, ptiming::g_classStands = standsWas, sfilt::g_opMask = opsWas, ptiming::g_topTid = tidWas;
+  PassForget();
+  if (cyc) return;
+  ptiming::g_intercept = &w1::Intercept;
+  w1::Shutdown();
+  r.c->ClearState();
+  ID3D11DeviceChild* const all[] = {r.rtv, r.def, r.read, r.vs, r.stats, r.dss, r.bs, r.drawn};
+  for (ID3D11DeviceChild* o : all) o->Release();
+  SettleGpu(r.dev, r.c);
+  r.c->Release();
+  r.dev->Release();
+  VirtualFree(stubs, 0, MEM_RELEASE);
 }
 
 }  // namespace ctxguardtest
