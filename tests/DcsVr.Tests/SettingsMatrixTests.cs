@@ -168,7 +168,8 @@ static class SettingsMatrixTests
     static List<(string Label, Func<VrProfile, VrProfile> Change)> Variants(Pc pc, List<string> notes)
     {
         var variants = new List<(string, Func<VrProfile, VrProfile>)> { ("as is", p => p) };
-        var props = typeof(VrProfile).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(x => x.SetMethod is { IsPublic: true }).ToArray();
+        var props = typeof(VrProfile).GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(x => x.SetMethod is { IsPublic: true }
+            && x.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() is not { Condition: System.Text.Json.Serialization.JsonIgnoreCondition.Always }).ToArray(); // values taken from Pimax Play at launch are no settings
         // Where each number is accepted: on profiles that check every range (all switches on, DLSS 5 with its file,
         // Enhanced colour, a manual eye distance, both Depth boost modes), the grid values no base refuses.
         var probe = AllOn(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax,

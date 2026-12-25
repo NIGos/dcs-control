@@ -317,6 +317,13 @@ public sealed record VrProfile
     /// focus follows the gaze); one of the profile's own focus values; 0, the default, writes nothing (to the layer's
     /// settings and to the profile: 0.7.0-0.7.4 reject unknown keys).</summary>
     [WrittenWhenChanged] public double QuadHorizontalOffset { get; init; }
+    /// <summary>Quad Views' horizontal_focus_offset, in the units of <see cref="QuadHorizontalOffset"/>: an eye-tracked focus
+    /// beside the point looked at. Never one of the profile's own values and never saved: it comes from the unequal sides of
+    /// Pimax Play's Fine mode (<see cref="PimaxFovea.Resolve"/>).</summary>
+    [JsonIgnore] public double QuadGazeSideOffset { get; init; }
+    /// <summary>The right eye's horizontal offset where it is not the left eye's mirrored one (dcsvr_right_horizontal_offset),
+    /// from Pimax Play's Fine mode like <see cref="QuadGazeSideOffset"/>; null otherwise.</summary>
+    [JsonIgnore] public double? QuadRightSideOffset { get; init; }
 
     /// <summary>Move the fixed focus with head rotation using DCS view centering for yaw. Dead zones are in degrees.</summary>
     [WrittenWhenChanged] public bool QuadHeadFocus { get; init; }

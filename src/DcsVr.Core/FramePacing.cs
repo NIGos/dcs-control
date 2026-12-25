@@ -124,6 +124,14 @@ public static class FramePacing
         if (profile.Runtime == RuntimeKind.Pimax && !profile.Desktop && PimaxHalfRate(HeadsetRefresh.PimaxRuntimeFolder, PimaxFovea.SettingsPath))
             checks.Add(new("pimax-half-rate", CheckState.Warning, "Half refresh rate lock in Pimax",
                 "According to Pimax's settings file, the lock to half the refresh rate is on." + (plan.FrameGeneration ? " It holds back the frames that frame generation adds. Turn it off in Pimax Play or Pimax EVO." : " DCS cannot run faster than half the headset's rate. Turn it off in Pimax Play or Pimax EVO if you did not mean this.")));
+        // Pimax's upscaling divides the size it asks DCS for and enlarges the finished image; without DLSS that is the pilot's own choice.
+        if (profile.Runtime == RuntimeKind.Pimax && !profile.Desktop && ProfileValidation.DcsUsesDlss(profile, inventory) == true && PimaxSettings.Upscales(HeadsetRefresh.PimaxRuntimeFolder, PimaxFovea.SettingsPath))
+            checks.Add(new("pimax-upscaling", CheckState.Warning, "GPU upscaling in Pimax",
+                "According to Pimax's settings file, GPU upscaling is on. DCS then renders a smaller picture, and Pimax enlarges it again after DLSS. For a sharper picture, turn it off in Pimax Play or Pimax EVO and set the DLSS quality in DCS."));
+        // Center Rendering reaches DCS only through SteamVR; Pimax's own OpenXR runtime leaves it out.
+        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky) && PimaxSettings.CenterRendering(HeadsetRefresh.PimaxRuntimeFolder, PimaxFovea.SettingsPath))
+            checks.Add(new("pimax-center-rendering", CheckState.Warning, "Center Rendering in Pimax",
+                "According to Pimax's settings file, Center Rendering is on. With SteamVR, Pimax can add it to DCS on top of " + (profile.QuadViews != QuadProvider.None ? "Quad Views" : "foveated DLSS") + ". Turn it off in Pimax Play or Pimax EVO."));
         // Pimax's own Quad Views returns from xrEndFrame only when the submitted image is written: without the buffer the
         // first generated frame arrives late and a display period is lost (GitHub #23; measured 2026-11-15: buffer on
         // 45 FPS for 73 % of a flight, buffer off 30 FPS with OFXR patch 0078 and down to 22.5 without it).
@@ -136,18 +144,7 @@ public static class FramePacing
     /// <summary>Pimax's lock to half the refresh rate is on: dbg_force_framerate_divide_by 2 (1 = off) in the runtime's
     /// profile.json, or, when that has no such key, runtime_dbg_force_framerate_divide_by in Pimax Play's global.json.</summary>
     public static bool PimaxHalfRate(string runtimeFolder, string settingsPath) =>
-        (PimaxNumber(Path.Combine(runtimeFolder, "profile.json"), "dbg_force_framerate_divide_by") ?? PimaxNumber(settingsPath, "runtime_dbg_force_framerate_divide_by")) == 2;
-    private static int? PimaxNumber(string path, string key)
-    {
-        try
-        {
-            if (!File.Exists(path)) return null;
-            using var document = System.Text.Json.JsonDocument.Parse(SharedFile.ReadText(path), new() { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
-            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object && document.RootElement.TryGetProperty(key, out var value)
-                && value.ValueKind == System.Text.Json.JsonValueKind.Number && value.TryGetDouble(out var number) ? (int)number : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
-    }
+        PimaxSettings.Number(runtimeFolder, settingsPath, "dbg_force_framerate_divide_by") is >= 2 and < 3;
 
     /// <summary>Pimax Play's Smart Smoothing switch as its runtime settings hold it: <c>dbg_asw_enable</c> in
     /// profile.json in <paramref name="runtimeFolder"/> (%LOCALAPPDATA%\Pimax\runtime; 1 = on, 0 = off; the Pimax

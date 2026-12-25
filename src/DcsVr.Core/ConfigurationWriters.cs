@@ -140,10 +140,17 @@ public static class ConfigurationWriters
         $"\nvertical_fixed_offset={Number(Math.Clamp(p.QuadVerticalOffset, -.5, .5))}\nvertical_focus_offset={Number(Math.Clamp(p.QuadVerticalOffset, -.5, .5))}")
         + QuadHorizontalOffsetLine(p);
     /// <summary>horizontal_fixed_offset (<see cref="VrProfile.QuadHorizontalOffset"/>, mirrored per eye by the layer): with a
-    /// fixed focus and bundled Quad Views only, and only when it is not 0, so the file is otherwise as it was.</summary>
-    private static string QuadHorizontalOffsetLine(VrProfile p) =>
-        p.QuadHorizontalOffset == 0 || !double.IsFinite(p.QuadHorizontalOffset) || !p.UsesBundledQuadViews || p.Gaze != GazeMode.Fixed ? ""
-        : $"\nhorizontal_fixed_offset={Number(Math.Clamp(p.QuadHorizontalOffset, -.5, .5))}";
+    /// fixed focus and bundled Quad Views only, and only when it is not 0, so the file is otherwise as it was. From Pimax
+    /// Play's Fine mode an eye-tracked focus has one too (horizontal_focus_offset, <see cref="VrProfile.QuadGazeSideOffset"/>),
+    /// with the same place while the gaze is lost, and the right eye its own when the two eyes' sliders do not mirror.</summary>
+    private static string QuadHorizontalOffsetLine(VrProfile p)
+    {
+        static string Line(string key, double value) => $"\n{key}={Number(Math.Clamp(value, -.5, .5))}";
+        if (!p.UsesBundledQuadViews || !double.IsFinite(p.QuadHorizontalOffset) || !double.IsFinite(p.QuadGazeSideOffset)) return "";
+        var right = p.QuadRightSideOffset is { } own && double.IsFinite(own) ? Line("dcsvr_right_horizontal_offset", own) : "";
+        if (p.Gaze == GazeMode.Fixed) return (p.QuadHorizontalOffset == 0 ? "" : Line("horizontal_fixed_offset", p.QuadHorizontalOffset)) + right;
+        return p.QuadGazeSideOffset == 0 ? right : Line("horizontal_fixed_offset", p.QuadGazeSideOffset) + Line("horizontal_focus_offset", p.QuadGazeSideOffset) + right;
+    }
     /// <summary>Foveated frame generation always sends the focus as Opaque focus: dcsvr_two_layers=2 with
     /// dcsvr_two_layers_alpha=3 (Quad Views patches 0024/0025: the soft edge composed into the focus image, the runtime
     /// blends only a thin rim). There is no choice in the app; an older draft's frameGenFocusLayer is dropped on load. Quad

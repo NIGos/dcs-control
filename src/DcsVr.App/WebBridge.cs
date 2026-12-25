@@ -1016,7 +1016,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     _status = $"Review · {_plan.Files.Count} files. " + (current is null ? "Launch DCS backs up the originals, then writes them."
                         : ControlService.SameDraft(_profile, current.Profile) ? "This is the applied profile: Launch DCS writes nothing new" + (FoveaChanged(current) is null ? "." : " except Pimax Play's new focus values.")
                         : $"Launch DCS writes them over {current.Profile?.Name ?? current.Journal.ProfileId}; the original files stay backed up.")
-                        + (fovea.Pimax is { } pimax ? " " + PimaxFovea.Summary(pimax, bundled: true) : fovea.Applies ? " " + fovea.Notes[0] : ""); break;
+                        + (fovea.Pimax is { } pimax ? " " + PimaxFovea.Summary(pimax) : fovea.Applies ? " " + fovea.Notes[0] : ""); break;
                 case "grantWriteAccess":
                     EnsureInteractive(); await Capture();
                     _status = await EnsureWritable(LaunchSafety.ProfileFolders(_profile, CurrentInventory), askedByPilot: true)
@@ -1646,8 +1646,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // The per-eye resolution the headset runtime recommended in DCS's last session, for the focus size in pixels.
         var eye = _eyeResolution;
         var c = s.Converted;
-        return new { found = true, path = s.Path, modified = s.Modified, mode = s.Play.Mode, controls = s.Play.Controls, bundledControls = s.Play.ControlsFor(bundled: true), shownSize = s.ShownSize is { } was ? new { width = was.Width, height = was.Height } : null, @short = s.Short, mismatch = s.Mismatch,
-            preset = s.Preset, presetName = s.PresetName, level = s.Level, quadViewsOff = s.QuadViewsOff, nativeOff = s.NativeOff, nativeOffWarning = s.NativeOff ? PimaxFovea.NativeOffWarning : null, presetNote = s.Preset ? PimaxFovea.PresetNote(s) : null,
+        return new { found = true, path = s.Path, modified = s.Modified, mode = s.Play.Mode, controls = s.Play.Controls, shownSize = s.ShownSize is { } was ? new { width = was.Width, height = was.Height } : null, @short = s.Short, mismatch = s.Mismatch,
+            preset = s.Preset, presetName = s.PresetName, level = s.Level, quadViewsOff = s.QuadViewsOff, nativeOff = s.NativeOff, nativeOffWarning = s.NativeOff ? PimaxFovea.NativeOffText() : null, presetNote = s.Preset ? PimaxFovea.PresetNote(s) : null,
             capNote = PimaxFovea.CapNote(s), leftEye = s.LeftEye, rightEye = s.RightEye, fromQuickSliders = s.FromQuickSliders, gazeScale = s.GazeResolutionScale,
             peripheryScale = s.PeripheryResolutionScale, transitionMode = s.Play.TransitionMode, converted = c, stamp = s.Stamp, summary = PimaxFovea.Summary(s),
             notes = PimaxFovea.Notes(s).Skip(1), explanation = PimaxFovea.Explanation, sizeNote = PimaxFovea.SizeNote(s),
@@ -1663,12 +1663,12 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             var resolved = PimaxFovea.Resolve(profile);
             // Quad View Off in Pimax: a plain note (bundled Quad Views renders the profile's own focus either way).
             if (resolved.Pimax is { Preset: true } preset) return new("pimax-fovea", preset.QuadViewsOff || preset.Measured is not null ? IssueSeverity.Info : IssueSeverity.Warning, PimaxFovea.PresetNote(preset));
-            return resolved.Pimax is { } pimax ? new("pimax-fovea", pimax.Mismatch is null ? IssueSeverity.Info : IssueSeverity.Warning, PimaxFovea.Summary(pimax, bundled: true) + " Bundled Quad Views renders the same focus size."
-                    + (PimaxFovea.CapNote(pimax) is { } cap ? " " + cap : "") + (pimax.Mismatch is { } m ? " " + m : ""))
+            return resolved.Pimax is { } pimax ? new("pimax-fovea", pimax.Mismatch is null && PimaxFovea.PlaceWarning(resolved.Profile, pimax) is null ? IssueSeverity.Info : IssueSeverity.Warning, PimaxFovea.Summary(pimax) + (PimaxFovea.Place(pimax.Converted) is null ? " Bundled Quad Views renders the same focus size." : " Bundled Quad Views renders the same focus size in the same place.")
+                    + (PimaxFovea.CapNote(pimax) is { } cap ? " " + cap : "") + (PimaxFovea.PlaceWarning(resolved.Profile, pimax) is { } far ? " " + far : "") + (pimax.Mismatch is { } m ? " " + m : ""))
                 : new("pimax-fovea", IssueSeverity.Warning, resolved.Notes[0]);
         }
         if (profile.QuadViews == QuadProvider.PimaxNative && PimaxFovea.Read() is { } native)
-            return native.NativeOff ? new("pimax-fovea", IssueSeverity.Warning, PimaxFovea.NativeOffWarning) : new("pimax-fovea", native.Mismatch is null ? IssueSeverity.Info : IssueSeverity.Warning, "Pimax native Quad Views applies Pimax Play's settings itself. " + PimaxFovea.Summary(native) + (native.Mismatch is { } m2 ? " " + m2 : ""));
+            return native.NativeOff ? new("pimax-fovea", IssueSeverity.Warning, PimaxFovea.NativeOffText()) : new("pimax-fovea", native.Mismatch is null ? IssueSeverity.Info : IssueSeverity.Warning, "Pimax native Quad Views applies Pimax Play's settings itself. " + PimaxFovea.Summary(native) + (native.Mismatch is { } m2 ? " " + m2 : ""));
         return null;
     }
     /// <summary>The options.lua the engine optimizations belong to: the applied profile's when one is applied (its files
