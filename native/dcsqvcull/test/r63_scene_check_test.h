@@ -56,10 +56,9 @@ void HookGate() {
   const uint32_t def0 = g_defaultThreadsMax.load();
   const int sl0 = g_sceneLayout.load();
   const bool po0 = g_perceptionOnly.load(), pb0 = g_partitionBoost.load();
-  const int as0 = allocslab::g_state.load(), du0 = directupload::g_state.load();
+  const int as0 = allocslab::g_state.load();
   auto* const pw0 = partw::g_orig;
   allocslab::g_state = 0;
-  directupload::g_state = 0;
   partw::g_orig = nullptr;
   g_origCollect = &FakeCollect;
   g_perceptionOnly = false;
@@ -88,7 +87,6 @@ void HookGate() {
   g_partitionBoost = pb0;
   g_perceptionOnly = po0;
   allocslab::g_state = as0;
-  directupload::g_state = du0;
   partw::g_orig = pw0;
   g_scene = scene0;
   g_origCollect = orig0;

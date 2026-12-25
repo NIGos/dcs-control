@@ -16,7 +16,7 @@
 // in proceed's hashed bytes); the four sites are proceed's calls to ED_get_time
 // at their offsets in the verified function, written only through the
 // resolver's grant. kGetTimeRva / kSites are the analysed build's.
-// Included once from main.cpp inside its anonymous namespace, after pacer.h
+// Included once from main.cpp inside its anonymous namespace, after near_alloc.h
 // and pose_sweep.h.
 #pragma once
 

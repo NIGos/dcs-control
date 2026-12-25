@@ -34,7 +34,7 @@
 // DCS's loader threads. Now every query runs inside DX11Renderer::draw on a renderer that holds the immediate context, so on
 // the thread that is using that context; the hook on that entry is put in only while there is work, does it in the first
 // draw and takes itself out (as perception_device.h). Refused: a single-threaded device (its buffers must not be touched
-// from two threads) and [D3D] SubmitThread (another thread then replays the context's calls).
+// from two threads).
 //
 // The spread's per-draw hook goes out only when Covers(): mode 1, the hook in place before any mission began (no billboard
 // VB can predate it), never taken out since, no fault, every checked VB fast, at least one, and at the first time none
@@ -175,7 +175,7 @@ std::atomic<bool> g_want{false};        // requested (parts.inc): key 1 or 2 and
 std::atomic<bool> g_installed{false};   // our entry is in the shared device table
 std::atomic<bool> g_gap{false};         // a billboard VB may have been created unseen (session)
 std::atomic<bool> g_disabled{false};    // fault latch (session)
-std::atomic<int> g_refusal{0};          // 1 a single-threaded device, 2 [D3D] SubmitThread (session; g_disabled is set too)
+std::atomic<int> g_refusal{0};          // 1 a single-threaded device (session; g_disabled is set too)
 std::atomic<bool> g_loadSeen{false};    // a mission load began (any time this session)
 std::atomic<bool> g_loadFresh{false};   // ... since the last Tick: that second's world frames were drawn before it
 std::atomic<bool> g_stopped{false};     // DCS's "simulation stopped" came and no load since (menus, debriefing)
@@ -698,18 +698,13 @@ void BindNow(const char* when) {
   Log("vb pin: %s (%s, NvAPI_Initialize %.3f ms)%s", why, when, double(g_initTicks) * 1e3 / double(Freq()),
       r == 0 ? "" : ": nothing pinned, the spread covers the billboards (as without the key)");
 }
-void RefuseSubmitThread() {
-  g_refusal = 2;
-  g_disabled = true;
-}
 
 // LoadConfig(true), before its Apply chain (worker.inc VbPinAtStart). key: [D3D] BillboardPinAtCreation as loaded (0
 // under the kill switch); frames: world frames so far (a payload started mid-session: an earlier mission's VBs were not
-// seen); submitThread: [D3D] SubmitThread. The hook first (a load that begins during the bind is still seen), then NVAPI
+// seen). The hook first (a load that begins during the bind is still seen), then NVAPI
 // unless a load already runs, then the work for DCS's first draw. Returns whether the hook stays in.
-bool AtStart(int key, uint64_t frames, bool submitThread = false) {
+bool AtStart(int key, uint64_t frames) {
   const int mode = ModeFromKey(key);
-  if (mode > 0 && submitThread) RefuseSubmitThread();
   if (mode <= 0 || g_installed.load() || g_disabled.load()) return false;
   if (frames > 0) g_gap = true;  // DCS already drew a mission: its VBs were not seen
   ID3D11Device* dev = TableDevice(!g_loadSeen.load() && frames == 0);
@@ -735,7 +730,7 @@ bool AtStart(int key, uint64_t frames, bool submitThread = false) {
 // Every second (worker.inc, before the spread's Configure). key: [D3D] BillboardPinAtCreation as applied (0 under the
 // kill switch); frames: world frames so far (g_quadFrame); bypass: what the worker decided for the spread this tick
 // (logged when it changes).
-void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
+void Tick(int key, uint64_t frames, bool bypass) {
   int mode = ModeFromKey(key);
   if (mode < 0) {
     if (key != g_w.lastKey) Log("vb pin: [D3D] BillboardPinAtCreation=%d refused (0 off, 1 pin, 2 observe): taken as 0", key);
@@ -743,14 +738,11 @@ void Tick(int key, uint64_t frames, bool bypass, bool submitThread = false) {
   }
   g_w.lastKey = key;
   g_want = mode != 0;
-  if (mode > 0 && submitThread && !g_disabled.load()) RefuseSubmitThread();
   if (g_disabled.load()) {
     if (!g_w.offLogged && mode != 0) {
       g_w.offLogged = true;
       Log("vb pin: OFF for this session (%s): the spread covers the billboards",
-          g_refusal.load() == 1   ? "DCS's D3D11 device is single-threaded"
-          : g_refusal.load() == 2 ? "[D3D] SubmitThread replays the context on another thread"
-                                  : "a fault in the render thread's part");
+          g_refusal.load() == 1 ? "DCS's D3D11 device is single-threaded" : "a fault in the render thread's part");
     }
     mode = 0;
   }

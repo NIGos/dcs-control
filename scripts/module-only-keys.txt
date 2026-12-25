@@ -16,7 +16,6 @@ ChainFast	AsubGpuGridLogSec	tuning of AsubGpuGrid (summary line period; default 
 ChainFast	AsubGpuGridTiming	measure only (Faster object culling A/B GPU timing and parent counts, dev ini)
 ChainFast	AsubGpuGridVerifySec	safety check of AsubGpuGrid (exactness check period; default 300 s ships, a FAIL turns the grid off; 0 only for a dev A/B)
 Color	ArmRepair	dev A/B of the tone-map arm repair (R47); default 3 is the shipped behaviour
-Color	GlareHalfAlloc	VRAM option (f7: glare textures at half the allocation, same image by construction; real-GPU byte compare QV_GLARE_HW=1 pending), default 0 ships until that compare
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
@@ -34,7 +33,6 @@ D3D	TreeCullCheck	measure only (Cull hidden distant trees: every N-th frame one 
 D3D	TreeCullLogSec	measure only (TreeCull's line period; default 10)
 D3D	EmptyItemSkipMove	Leave out empty terrain items: metres around each recorded camera its proof holds for (25-2000; default 250 ships, notes/empty-items.md)
 D3D	EmptyItemSkipLogSec	measure only (EmptyItemSkip's line period; default 10)
-D3D	EmptyItemSkipLean	open: EmptyItemSkip with the same decisions for less render-thread time, not flown yet; developer ini, default 0
 D3D	EmptyItemSkipCascade	open: EmptyItemSkip for the cascades' items that lie outside the cascade's own box, not flown yet; developer ini, default 0
 D3D	EmptyItemSkipVert	open: EmptyItemSkip for the third class of terrain items (VertInstancer2), not flown yet; developer ini, default 0
 D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; default 15 ships)
@@ -47,7 +45,6 @@ D3D	ComputeCullMB	tuning of ComputeCull=2 / 3 (MB its buffers may take, 64-512; 
 D3D	HookLean	open: the hooks' locks, one set (config.inc kHl*), not flown yet; developer ini, default 0
 D3D	TerrainTilesWatch	measure only (writes into DCS's ground texture arrays since their creation, clip_watch.h); default 0 ships
 D3D	CubeOverlapLogSec	measure only (CubeOverlap's line period; default 10)
-D3D	MtLockBench	measure only (live, needs SubmitThread=1 and the window closed: the render thread times d3d11 context Enter+Leave pairs at its frame boundary, "d3d submit: mtlock probe:" line; default 0, dev ini)
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
 D3D	RtLeanOff	measure only (render-thread efficiency levers A/B: a set bit holds one off, 1..16 first round, 32 mask replay save, 64 texture-check prefetch, 128 pass record cache, 256 pass name compare, 512 recorder lists released off the render thread, 1024 observer lanes, 2048 DrawPre counters, 4096 texture-bind one flag load, 8192 mask replay reuse, 16384 log writer kick, 32768 prefilter size cache; default 512 ships (bit 512 held off), dev ini)
 D3D	SmallExact2Off	measure only (small exact 2 A/B master: 1 holds PassInfoCache / CheckBoundCache off and the census on; default 0 ships, dev ini)
@@ -55,11 +52,6 @@ D3D	SmallExactBlock	measure only (small exact levers A/B block tag, dev ini)
 D3D	SmallExactLogSec	measure only (small exact levers A/B window line period; default 0 = no line)
 D3D	SmallExactOff	measure only (small exact levers A/B master: 1 holds them off; default 0 ships, dev ini)
 D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their "small rt2:" line; default 0, dev ini)
-D3D	SubmitThread	opt-in prototype (f7 d3d11 submission thread, D3D11-SUBMIT-DESIGN.md), default 0 = nothing installed until a rig A/B; no app option
-D3D	SubmitThreadLogSec	measure only (d3d11 submission thread summary line period; default 10)
-D3D	SubmitThreadPause	measure only (live, needs SubmitThread=1: 1 closes the d3d11 submission window at the next xrEndFrame return, 0 opens it; each switch logs "d3d submit: SWITCH ... qpc="; default 0, dev ini)
-D3D	TerrainPrefetch	terrain item list read ahead with prefetch instructions, exact, live; default 0 until a paired flight; dev ini
-D3D	TerrainPrefetchAhead	TerrainPrefetch: items ahead; dev ini
 D3D	TerrainPrefetchSpanSec	measure only (terrain loop time per frame, hooks in for both sides of an A/B), dev ini
 D3D	TreesByLimitDwellSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitGpuMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
@@ -101,7 +93,6 @@ Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for a
 Log	CostTiming	measure only (the render thread's cost timers and counters, overhead audit 2026-12-08); default 0 ships, Diagnostics=1 turns it on
 Log	FrameBudget	measure only (audit 2026-12-14 T2 + T3: the "frame budget:" line after each perf line, diag_kit.h fbud); default kFrameBudgetDefault (0 until its self cost is measured in flight at <= 20 us/frame)
 Log	FrameBudgetMaxUs	tuning of FrameBudget (its self-cost guard, us per frame; 0 = no guard); default 20 ships
-Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
 Log	MaskReplayCensus	measure only (audit 2026-12-14 O1: DLSS mask replay state census, dev ini)
 Model	ShadowPlanWaitUs	tuning of ShadowPlanAsync (R90 H1), default ships
 Model	ShadowRecorderNest	opt-in measurement variant of the shadow recorder (perf audit A6 b), default 0
@@ -134,7 +125,6 @@ RtMeasure	*	measure only (rt-audit 2026-12-05 round) and the EmptySkip research 
 Shadows	CascadeCacheMarginPct	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMask	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMaxAge	tuning of CascadeCache, default ships
-Shadows	CascadeCacheNear	not exact, not flown, open defect (moving scenery casts old shadows); for measuring only, default 0 ships
 Shadows	CascadeCacheVerify	test only (CascadeCache verify), default 0
 Suite	BenchGBufferRecorderCockpit	measure only (suite / bench, dev ini)
 Suite	BenchPrefetchTableBits	measure only (suite / bench, dev ini)
@@ -167,7 +157,4 @@ TerrainHold	*	measure only: what share of the later views' terrain commands repe
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Views	FarGroundShade	clear far ground in the periphery (view_fix.h), under what an eye sees there; developer ini, default 0
-Water	FrustumLogEvery	measure only (F9 water vs main frustum lines, dev ini), default 0 ships
-Water	MergeLogSec	tuning of MergeWaterSample (window line period; default 10)
-Water	MergeWaterSample	F9 research part (water_merge.h, live key for an ABBA in one start), default 0 = nothing installed; no app option
 Water	NoSubmitProbe	tuning of SkipHiddenWater, default 4 ships

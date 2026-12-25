@@ -119,14 +119,13 @@ void Visualizer() {
   const bool noCode = !e.Lever(resolve::gen::kLeverFrameStartXr).ready;
   Check(noCode, "dcs 2.9.33: Visualizer 0x6b127d20's stamp without the code it rests on is no analysed build");
   // Update-robust S2: the per-stamp tables of the other Visualizer levers are gone too (GPU pass timing xrEndFrame,
-  // pass flush xrBeginFrame, the view profile's pacer object, the low-power pacer's site): 2.9.33's stamp (or the one
+  // the view profile's pacer object): 2.9.33's stamp (or the one
   // load of the pacer static at its 2.9.33 place) on an image without the code they rest on gives nothing.
   // test/robust_s2_test.h resolves them on copies of the installed Visualizer.dll (restamped, moved, changed).
   static const uint8_t kLoad[7] = {0x48, 0x8B, 0x0D, 0x72, 0x95, 0x16, 0x00};  // 0x185f96 + 0x169572 = 0x2ef508
   memcpy(vis.p + 0x185f8f, kLoad, sizeof(kLoad));
   std::string why;
-  const bool stampAlone = vprof::PacerObjRva(vis.p) == 0 && !gpt::XrEndSlot(vis.p, &why).slot.ok() &&
-                          !pflush::XrBeginSlot(vis.p, &why).slot.ok() && !pacer::SiteGrant(vis.p, &why).ok();
+  const bool stampAlone = vprof::PacerObjRva(vis.p) == 0 && !gpt::XrEndSlot(vis.p, &why).slot.ok();
   bool pacerInstalled = true;
   if (HMODULE real = dcsinstall::Found() ? dcsinstall::LoadBinary(L"Visualizer.dll") : nullptr) {
     pacerInstalled = vprof::PacerObjRva(reinterpret_cast<const uint8_t*>(real)) ==
@@ -134,8 +133,8 @@ void Visualizer() {
     FreeLibrary(real);
   }
   Check(stampAlone && pacerInstalled,
-        "dcs 2.9.33: Visualizer 0x6b127d20's stamp and the pacer static's load alone give no xrEndFrame / xrBeginFrame "
-        "slot, pacer pointer or pacer site; the installed Visualizer.dll's pacer pointer (2.9.33: 0x2ef508) is found by content");
+        "dcs 2.9.33: Visualizer 0x6b127d20's stamp and the pacer static's load alone give no xrEndFrame "
+        "slot or pacer pointer; the installed Visualizer.dll's pacer pointer (2.9.33: 0x2ef508) is found by content");
 }
 
 void Run() {

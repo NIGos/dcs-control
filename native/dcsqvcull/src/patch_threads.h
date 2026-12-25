@@ -37,7 +37,7 @@
 // suspended thread may hold (fixed arrays; VirtualProtect and FlushInstructionCache are system calls).
 // One writer at a time (review 2026-12-22): two threads that each suspend the other stay suspended for good, with every
 // thread they hold. Whoever suspends a thread of this process holds WriterLock from before the first SuspendThread to
-// after the last ResumeThread: both writers below, pacer.h, profiler.h, and dcs-cpu-opt's copy of this file in the other
+// after the last ResumeThread: both writers below, profiler.h, and dcs-cpu-opt's copy of this file in the other
 // DLL. Hooks other programs install (MinHook suspends too) are not covered.
 // Included once from main.cpp after exit_guard.h.
 #pragma once

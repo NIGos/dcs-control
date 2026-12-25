@@ -110,7 +110,7 @@
 // and table entry is written only through its grant. The RVAs below are the
 // analysed build's (oracles for the tests), never used to patch.
 // Included once from main.cpp inside its anonymous namespace, after
-// d3dstate.h (d3ds::WriteTablePointer, d3ds::g_vtblCount), pacer.h
+// d3dstate.h (d3ds::WriteTablePointer, d3ds::g_vtblCount), near_alloc.h
 // (AllocNear) and alloc_slab.h (ReadBytes).
 #pragma once
 

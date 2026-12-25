@@ -10,8 +10,8 @@ uint64_t WorldFrames() {
 }
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
-  if (g_cfg.terrainTilesWatch) clipwatch::Tick(true, g_cfg.submitThread != 0, WorldFrames() == 0);
-  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames(), g_cfg.submitThread != 0);
+  if (g_cfg.terrainTilesWatch) clipwatch::Tick(true, WorldFrames() == 0);
+  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames());
 }
 
 // Worker start, after LoadConfig(true): [D3D] ChainFast's creation hook and the self tests' private device.
@@ -72,9 +72,8 @@ void TickViewFixes() {
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
-  // Frame heap and pacer: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
+  // Frame heap: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
   if (g_frameHeapOn.load() && frameheap::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyFrameHeap();
-  if (g_pacerLowPowerOn.load() && pacer::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyPacer();
   if (g_shadowTexSkipOn.load() && (shadowtex::g_state.load() == 0 || shadowinst::g_state.load() == 0) &&
       !g_benchRunningFlag.load())
     ApplyShadowTexSkip();
@@ -95,7 +94,6 @@ void TickEngineParts() {
     ApplyShadowRecorder();
   if (g_cfg.gbufferRecorder && !g_engineOff.load() && gbrec::g_state.load() == 0 && !g_benchRunningFlag.load())
     ApplyGBufferRecorder();
-  if (g_cfg.passFlush && !g_engineOff.load() && !pflush::Ready() && !g_benchRunningFlag.load()) ApplyPassFlush();
   if (!g_benchRunningFlag.load() && (g_cfg.cascadeCache || cascache::g_on.load())) ApplyCascadeCache();
   if (!g_benchRunningFlag.load() && (g_cfg.chainFast || chainfast::g_mask.load()))
     chainfast::Apply(g_engineOff.load() ? 0 : g_cfg.chainFast);  // R34 (default 7; off at 0)
@@ -116,11 +114,6 @@ void TickEngineParts() {
       (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_cubeLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
   if (!g_benchRunningFlag.load()) ApplyWaterSkip(g_engineOff.load());  // W1 (default 0: nothing installed)
-  // F9 water merge / frustum instrument / logic wait (default 0: nothing installed): installs once Visualizer.dll is in,
-  // the "water merge:" window line every [Water] MergeLogSec.
-  if (!g_benchRunningFlag.load() && (g_cfg.waterMerge || g_cfg.waterFrustumLog || g_cfg.logicWait || wmerge::g_mode.load()))
-    ApplyWaterMerge(g_engineOff.load());
-  wmerge::WorkerTick();
   {  // W1: the "water skip:" line every 10 s while its intercept is in (only when counters moved)
     static ULONGLONG lastW1 = 0;
     if (ptiming::g_intercept.load() && GetTickCount64() - lastW1 >= 10000) {
@@ -149,9 +142,8 @@ void TickEngineParts() {
   // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
-  clipwatch::Tick(g_cfg.terrainTilesWatch && !g_engineOff.load(), g_cfg.submitThread != 0, false);  // counts only; nothing installed at 0
-  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass,
-              g_cfg.submitThread != 0);
+  clipwatch::Tick(g_cfg.terrainTilesWatch && !g_engineOff.load(), false);  // counts only; nothing installed at 0
+  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass);
   // r10 vbpin gate: N4 judges with the pinned cost set while the billboard VBs are pinned, all but 1 in 100 (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversLimitNow(), std::memory_order_relaxed);
   perfmon::g_treesMissing = vbpin::MissingNow();  // for the waiting line (this thread reads it too: perfmon::Tick)
@@ -319,7 +311,6 @@ void OnPayloadThreadFault(const void* body) {
   // that sets g_on again (suite.inc) still passes through.
   shadowbatch::g_disabled = true;
   gbbatch::g_disabled = true;
-  directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
   vfix::g_keys = 0;  // view fixes
@@ -329,34 +320,27 @@ void OnPayloadThreadFault(const void* body) {
   // The levers only the worker's tick turns off (all off by default), each by its own flag; their hooks stay and pass on.
   eskiplive::Tick(false, false, false);    // EmptySkip / EmptySkip2: flag stores when off, as in SetEngineOff
   ccull::g_want = false;                   // compute cull: the render thread lets go of it at its next frame
-  tslots::g_want = 0;                      // terrain prefetch
-  d3dsub::Kill("the worker thread died");  // submission thread: closed at the render thread's next check
+  tslots::g_want = false;                  // the terrain item loops' timer
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
-  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
-  // VB pin.
+  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, VB pin.
   w1::g_mode = 0;
   w1::g_benchMode = -1;
-  wmerge::SetMode(0);
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
-  g_pacerLowPowerOn = false;
-  pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim: latched as after a verify mismatch (their hooks forward from now on;
   // the call sites stay patched until DcsQvPayload_Stop, which no longer needs the worker).
   if (!sfilt::g_disabled.exchange(true)) sfilt::g_live = nullptr;
   srvtrim::g_disabled = true;
-  // Chain fast, shader fast, uploads and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
+  // Chain fast, shader fast and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
   // SetEngineOff turn them off with these stores; nothing runs that tick any more.
   chainfast::g_mask = 0;
   sfast::g_mask = 0;
   sfast::g_live = false;
-  parupload::g_on = false;
-  directupload::g_on = false;
   cascache::g_on = false;
   // A suite or A/B on its own thread would put the engine back on at its end (SetEngineOff(false)): stop it.
   g_benchAbort = true;
   Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session "
-      "(recorders, batching, split filter, srv trim, pacer, timer cache and task clock pass through)");
+      "(recorders, batching, split filter, srv trim, timer cache and task clock pass through)");
 }
 
 DWORD WINAPI WorkerThread(void*) {
@@ -391,8 +375,8 @@ DWORD WINAPI WorkerThread(void*) {
           ps.files, ps.dirs, ps.bytes / 1048576.0, static_cast<unsigned long long>(GetTickCount64() - t0),
           prune::kKeepFiles, static_cast<unsigned>(prune::kQvcCapBytes >> 20), prune::kQvcCapFiles);
   }
-  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (the pacer installs
-  // with g_tscHz), so a 0 there latched a too-early install.
+  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (what installs there
+  // reads g_tscHz), so a 0 there latched a too-early install.
   {
     LARGE_INTEGER a, b;
     QueryPerformanceCounter(&a);
@@ -406,10 +390,6 @@ DWORD WINAPI WorkerThread(void*) {
   perfmon::Start();  // R30 L3: the env line (DCS, CPU, OpenXR runtime and layers, streamers)
   g_dumpsLeft = g_cfg.dumpViews;
   const bool po = g_perceptionOnly.load();  // latched by LoadConfig(true)
-  // f7 [D3D] SubmitThread: its capture of DCS's first draw goes in before anything of this payload can hook the
-  // context's table (the private table must be under every table hook); retried each tick while dx11backend is absent.
-  const bool submitAtStart = g_cfg.submitThread != 0;  // read at start only (a live 1 -> 0 kills it for the session)
-  if (submitAtStart) d3dsubw::Arm(po, g_cfg.d3dMeter);
   if (!Install()) {  // the collect hook (observer only in PerceptionOnly: HookCollect)
     if (g_stop.load()) return 0;
     if (po) {
@@ -455,11 +435,6 @@ DWORD WINAPI WorkerThread(void*) {
     Sleep(50);
     eilever::Fast(g_tscHz);  // [D3D] EmptyItemSkip: its recordings and the steps around its checks do not wait for the second
     fixdepth::cmask::sym::TickHelmet();  // native switch follows the key poll, not the one-second ini reload
-    if (submitAtStart) {  // f7 [D3D] SubmitThread: capture retry, kill inputs, log
-      if (d3dsubw::g_state.load() == 0 && g_cfg.submitThread) d3dsubw::Arm(po, g_cfg.d3dMeter);
-      d3dsubw::Tick(g_cfg.submitThread != 0, g_engineOff.load(), g_cfg.submitThreadLogSec, g_tscHz, g_cfg.submitThreadPause != 0,
-                    g_cfg.mtLockBench != 0);
-    }
     // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);
@@ -622,10 +597,7 @@ DWORD WINAPI WorkerThread(void*) {
       // frame-block A/B run owns it.
       TickFrameAb(po);
       TickDiag(po);  // [Diag] field instruments (measure only; the black box per kBlackBoxDefault, the rest default 0)
-      {  // [D3D] TerrainPrefetch (default 0: nothing installed): an engine part, stock under the kill switch
-        const bool run = !po && perfgov::g_frames.load() > 0;
-        tslots::Tick(run && g_cfg.terrainPrefetch && !g_engineOff.load(), g_cfg.terrainPrefetchAhead, run ? g_cfg.terrainPrefetchSpanSec : 0, g_tscHz);
-      }
+      tslots::Tick(!po && perfgov::g_frames.load() > 0 ? g_cfg.terrainPrefetchSpanSec : 0, g_tscHz);  // [D3D] TerrainPrefetchSpanSec (default 0: nothing installed)
       cbshare::Tick(!po && g_cfg.suiteCbShareCount && !g_benchRunningFlag.load() && perfgov::g_frames.load() > 0, g_tscHz);  // [Suite] CbShareCount (default 0)
       TickContract(po);  // [Contract] frame contract (passive; default kContractDefault)
       // Fixation depth (Depth boost): not an optimization, so neither the kill
@@ -660,7 +632,6 @@ DWORD WINAPI WorkerThread(void*) {
         lk.move = static_cast<float>(g_cfg.emptyItemSkipMove), lk.logSec = g_cfg.emptyItemSkipLogSec;
         lk.flight = g_cfg.emptyItemSkipFlight, lk.ahead = static_cast<float>(g_cfg.emptyItemSkipAhead), lk.view = g_cfg.emptyItemSkipView, lk.split = g_cfg.rtmEmptyItemSkipSplit;
         lk.vert = g_cfg.emptyItemSkipVert, lk.vertSplit = g_cfg.rtmEmptyItemSkipVertSplit;
-        lk.lean = g_cfg.emptyItemSkipLean, lk.leanSplit = g_cfg.rtmEmptyItemSkipLeanSplit;
         lk.casc = g_cfg.emptyItemSkipCascade, lk.cascSplit = g_cfg.rtmEmptyItemSkipCascadeSplit;
         if (!lk.on) {
         } else if (g_cfg.rtmEmptyOracle || g_cfg.rtmEmptyItemsSkip || g_cfg.rtmEmptyItemsCount || g_cfg.rtmEmptySkip || g_cfg.rtmEmptySkip2 || g_cfg.rtmEmptyOracleDump)

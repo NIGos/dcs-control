@@ -58,9 +58,6 @@ struct Config {
   bool costWeights = false;       // [Scene] CostWeights
   bool suiteBenchCostWeights = false;
   bool suiteTerrain = false;
-  bool pacerLowPower = false;     // [General] LowPowerPacer
-  int pacerTimeoutUs = 10;
-  bool suiteBenchPacer = false;
   bool motionSweep = false;       // [Suite] MotionSweep: synthetic head yaw during run_motion.flag
   bool motionProfile = false;
   bool motionTaxi = false;        // [Suite] MotionTaxi
@@ -70,22 +67,14 @@ struct Config {
   bool suiteBenchShadowTex = false;  // [Suite] BenchShadowTex
   bool suiteBenchBigPages = false;   // [Suite] BenchBigPages
   bool bigPages = true;              // [Model] BigModelPages (big_pages.h)
-  bool parUpload = false;            // [Model] ParallelUpload (par_upload.h)
-  bool suiteBenchParUpload = false;  // [Suite] BenchParallelUpload
-  bool directUpload = false;            // [Model] DirectUpload (direct_upload.h, R16)
-  bool suiteDirectUploadVerify = false;  // [Suite] DirectUploadVerify
-  bool suiteBenchDirectUpload = false;   // [Suite] BenchDirectUpload
   bool motionCounters = true;        // [Suite] MotionCounters
   bool shadowInst = true;            // [Model] ShadowInstancing (shadow_inst.h: compiles the instanced shadow VS variants)
   bool suiteShadowInstCompile = false;  // [Suite] ShadowInstCompile
   bool suiteGBufferInstCompile = false;  // [Suite] GBufferInstCompile (R13 stage 1: main-pass model_vs variants)
   bool suiteGBufferTexCount = false;     // [Suite] GBufferTexCount (R14 lead 3: unread G-buffer texture sets)
-  bool terrainPrefetch = false;          // [D3D] TerrainPrefetch (terrain_slots.h, live): the terrain item list read ahead with prefetch instructions, exact; no app key
-  int terrainPrefetchAhead = 16;         // [D3D] TerrainPrefetchAhead: items ahead (1..32)
   int terrainPrefetchSpanSec = 0;        // [D3D] TerrainPrefetchSpanSec (measure only, live): seconds per "terrain span:" line, 0 = no clock, no line
   bool suiteCbShareCount = false;        // [Suite] CbShareCount (cb_share_count.h, live, measure only): constant uploads repeated in a frame, ns per upload
   bool suiteFxApplyCount = false;        // [Suite] FxApplyCount (R14 lead 4: same-pass FX Apply counter)
-  bool suiteDirectUploadCount = false;   // [Suite] DirectUploadCount (R16 gates G1-G3 for direct page upload)
   bool suiteSrvSpanCount = false;        // [Suite] SrvSpanCount (R15 F2: setShaderResources identical-tail counter)
   bool suiteShadowRecCount = false;      // [Suite] ShadowRecCount (R17 S0: shadow recorder counters)
   bool suiteGBufferRecCount = false;     // [Suite] GBufferRecCount (R18 S0: G-buffer recorder counters and gates)
@@ -120,7 +109,6 @@ struct Config {
   int cascadeCacheMaxAge = 4;            // [Shadows] CascadeCacheMaxAge: frames one capture may serve (1 = refresh every frame)
   int cascadeCacheMarginPct = 3;         // [Shadows] CascadeCacheMarginPct: window margin per side, percent of DCS's cascade extent
   int cascadeCacheVerify = 0;            // [Shadows] CascadeCacheVerify: compare every Nth reuse with a full redraw (test only; 0 = off)
-  bool cascadeCacheNear = false;         // [Shadows] CascadeCacheNear (live; acts only with CascadeCache=1): reuse while the sun moved less than 1/256 shadow texel since the capture. NOT exact: tree sway and turning / swinging scenery parts in far shadows can be up to MaxAge frames old
   bool suiteCascadeCacheTiming = false;  // [Suite] CascadeCacheTiming (cascade_cache.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
   uint32_t chainFast = 7;                // [D3D] ChainFast (chain_fast.h, R34: shorter culling chains; bit 0 calcoffsets, bit 1 calccounters, bit 2 airflow offsets; default 7; 0 = off, nothing installed)
   bool suiteChainFastTiming = false;     // [Suite] ChainFastTiming (chain_fast.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
@@ -152,10 +140,6 @@ struct Config {
   // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): 16 exact levers, one bit each; a set bit holds one
   // off. The default 512 ships 15 on and holds one off (command lists released off the render thread).
   uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (live; 16 exact levers, 15 on by default): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save), 16384 idle log writer woken by queued lines, 32768 prefilter size cache; 65535 = all off
-  int submitThread = 0;                  // [D3D] SubmitThread (f7 d3d11 submission thread, d3d11_submit.h; prototype, default 0 = nothing installed; read at start, 0 live = killed for the session)
-  int submitThreadLogSec = 10;           // [D3D] SubmitThreadLogSec: seconds per "d3d submit:" line (0 = none; 2..3600)
-  int submitThreadPause = 0;             // [D3D] SubmitThreadPause (live, measure only; needs SubmitThread=1): 1 closes the submit window at the next xrEndFrame return (calls go straight to d3d11 through the private table), 0 opens it again; each switch logs "d3d submit: SWITCH ... qpc="
-  int mtLockBench = 0;                   // [D3D] MtLockBench (live, measure only; needs SubmitThread=1 and the window closed): the render thread times d3d11 context Enter+Leave pairs at its frame boundary and the "d3d submit: mtlock probe:" line reports them
   bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
@@ -247,9 +231,6 @@ struct Config {
   bool suiteGBufferRecVerifyDumpAll = false;  // [Suite] GBufferRecVerifyDumpAll: test only, dump any difference
   int suiteGBufferRecVerifyStride = 0;     // [Suite] GBufferRecVerifyStride: every N-th draw residual (R18 T10)
   bool suiteBenchGBufferRecorder = false;  // [Suite] BenchGBufferRecorder (bench mode 29)
-  uint32_t passFlush = 0;                  // [Model] PassFlush: pass_flush.h mask (0 = off)
-  bool suiteBenchPassFlush = false;        // [Suite] BenchPassFlush (bench mode 30)
-  uint32_t suiteBenchPassFlushMask = 0;    // [Suite] BenchPassFlushMask: the ON mask (0 = [Model] PassFlush)
   bool srvTailTrim = false;                // [Model] SrvTailTrim (srv_tail_trim.h, R15 F2)
   bool suiteSrvTailTrimVerify = false;     // [Suite] SrvTailTrimVerify
   int suiteSrvTailTrimVerifySec = 10;      // [Suite] SrvTailTrimVerifySec
@@ -258,10 +239,6 @@ struct Config {
   int waterProbe = 4;                      // [Water] NoSubmitProbe (modes 3 / 4): a dry view is probed one frame in N (1-16)
   int suiteWaterSkipTiming = 0;            // [Suite] WaterSkipTiming: OFF/ON pairs (1-60, 0 = off) of GPU frame period and render-thread time, ON = SkipHiddenWater (1 when 0)
   int suiteWaterSkipTimingFrames = 90;     // [Suite] WaterSkipTimingFrames: frames per block (20-1000)
-  int waterMerge = 0;                      // [Water] MergeWaterSample (water_merge.h, F9; live): 0 off, 1 a view's water sample merged into its main sample when the water frustum is inside the main one, 2 merged only while W1 mode 3 leaves the view out, 3 observe (decisions counted, DCS untouched); other values off
-  int waterMergeLogSec = 10;               // [Water] MergeLogSec: the "water merge:" window line every N s (1-600)
-  int waterFrustumLog = 0;                 // [Water] FrustumLogEvery (measure only): every N frames the water vs main frustum lines per HMD view (0 off)
-  bool logicWait = false;                  // [Log] LogicWait (measure only): DCS's render-waits-for-logic timer, a "logic wait:" line after every perf line
   int prefetchMode = 0;                    // [Prefetch] Mode: off (0) | observe (1) | skip (2), prefetch_fix.h
   uint32_t prefetchWindowMs = 5000;        // [Prefetch] WindowMs: repeat window (1-60000; R107: default as shipped)
   bool suiteBenchPrefetch = false;         // [Suite] BenchPrefetch (bench mode 33: observe vs skip)
@@ -313,7 +290,7 @@ struct Config {
   int emptyItemSkipAhead = 15;
   // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
   bool emptyItemSkipView = false;
-  bool emptyItemSkipVert = false, rtmEmptyItemSkipVertSplit = false, emptyItemSkipLean = false, rtmEmptyItemSkipLeanSplit = false;
+  bool emptyItemSkipVert = false, rtmEmptyItemSkipVertSplit = false;
   // EmptyItemSkipCascade (live, default 0): also the cascades' items whose objects all lie outside the cascade's own box (notes/empty-items-cascade.md).
   bool emptyItemSkipCascade = false, rtmEmptyItemSkipCascadeSplit = false;
   // [D3D] CubeOverlap (cube_overlap.h, live): the cockpit reflection cube's seven filter passes without the waits between
@@ -673,8 +650,6 @@ void Chime(DWORD freq, DWORD ms) {
 double g_tscHz = 0;
 void ApplyTimerConfig(bool startup = false);
 void ApplyBigPages(bool on);
-void ApplyParUpload(bool on);
-void ApplyDirectUpload(bool on);
 void ApplySplitFilter(bool on);
 void ApplyTextureHook();
 void ApplyCostWeights();  // R142: a live enable of [Scene] CostWeights installs its hooks (wiring.inc)
@@ -698,7 +673,6 @@ inline int DiagnosticsLiveAction(bool want, bool prevWant, bool installed, bool 
 void ApplyTriCounter();
 void ApplyCbSkip();
 void ApplyCbUpload();
-void ApplyPacer();
 void ApplyTaskClock();
 void ApplyFrameHeap();
 void ApplyShadowTexSkip();
@@ -707,10 +681,8 @@ void ApplyShadowBatch();
 void ApplyGBufferBatch();
 void ApplyShadowRecorder();
 void ApplyGBufferRecorder();
-void ApplyPassFlush();
 void ApplySrvTailTrim(bool on);
 void ApplyWaterSkip(bool engineOff);  // W1 (wiring.inc)
-void ApplyWaterMerge(bool engineOff);  // F9 (wiring.inc)
 void ApplyPrefetch();
 void ApplyHoldYaw(int deg);
 void ApplyPoseTest(double pitchDeg, double rateDps, bool holdPose, bool wallClock);
@@ -817,7 +789,6 @@ std::atomic<bool> g_triPlainOn{false};         // tricount (alloc_slab.h)
 std::atomic<bool> g_cbSkipOn{false};           // cbskip (tex_bind.h)
 std::atomic<bool> g_costWeightsOn{false};      // part_weights.h
 std::atomic<bool> g_costWeightsSanity{false};
-std::atomic<bool> g_pacerLowPowerOn{false};    // pacer.h
 std::atomic<bool> g_taskClockOn{false};        // edtime.h
 std::atomic<bool> g_frameHeapOn{false};        // frame_heap.h
 // Frame-heap generation: +1 at every TFrameMemoryHeap<1>::reset_memory (frame_heap.h's
@@ -882,7 +853,6 @@ Config PerceptionOnlyConfig(const Config& c) {
   // (tplace::Tick, not guarded) only by the render thread staying unknown without the engine recorders.
   p.chainFast = p.shaderFast = 0;
   p.waterSkip = 0;  // W1
-  p.waterMerge = 0;  // F9 (an engine part)
   p.workerPlacement = 0;
   p.splitFilter = false;  // R49: its Config default is now on (the shipped setting)
   p.suiteBenchEngine = p.suiteQuick = false;  // R107: their Config defaults are now on (shipped); no suite here
@@ -996,7 +966,6 @@ void PerceptionOnlyFlags() {
   g_triPlainOn = false;
   g_cbSkipOn = false;
   g_costWeightsOn = false;
-  g_pacerLowPowerOn = false;
   g_taskClockOn = false;
   g_frameHeapOn = false;
   g_shadowTexSkipOn = false;
@@ -1022,6 +991,7 @@ constexpr const char* kRetFbc = "R53 / R38 rank 2 focus broadcast, research_arch
 constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive\\R38_periph_inst_filter";
 constexpr const char* kRetOld = "closed shadow, thread, timer and D3D11 call experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
+constexpr const char* kRetTil = "closed terrain list, cascade and glare experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetFwd = "closed forward pass, FX Apply and counter experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetTrc = "terrain recorder and its binder census, tag archive/2026-12-25/before-cleanup";
@@ -1029,7 +999,9 @@ constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer 
 constexpr const char* kRetView = "three views and periphery LOD, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetRes = "focus twin, per-eye pass, VRS probe, old texture table, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetStereo = "stereo terrain (timing only), tag archive/2026-12-25/before-cleanup";
+constexpr const char* kRetSub = "f7 D3D11 submission thread (slower), tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
+constexpr const char* kRetR4 = "closed upload, flush, pacer and water merge experiments, tag archive/2026-12-25/before-cleanup";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
     {L"D3D", L"FocusBroadcastArchive", kRetFbc, kTuning},
@@ -1037,6 +1009,10 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcastRelearnFrames", kRetFbc, kTuning},
     {L"D3D", L"FocusBroadcastStartDelay", kRetFbc, kTuning},
     {L"D3D", L"FocusBroadcastTestsPerFrame", kRetFbc, kTuning},
+    {L"D3D", L"TerrainPrefetch", kRetTil, kSwitch},
+    {L"D3D", L"EmptyItemSkipLean", kRetTil, kSwitch},
+    {L"Shadows", L"CascadeCacheNear", kRetTil, kSwitch},
+    {L"Color", L"GlareHalfAlloc", kRetTil, kSwitch},
     {L"Suite", L"FocusGeomProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastTiming", kRetFbc, kSwitch},
@@ -1060,6 +1036,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"BenchTimerRes", kRetOld, kSwitch},
     {L"Suite", L"BenchCbUpload", kRetOld, kSwitch},
     {L"Suite", L"BenchFilter", kRetOld, kSwitch},
+    {L"D3D", L"SubmitThread", kRetSub, kSwitch},
     {L"Color", L"SrgbMatch", kRetR40, kSwitch},
     {L"Color", L"BlackFloor", kRetR40, kSwitch},
     {L"Color", L"Contrast", kRetR40, kSwitch},
@@ -1101,6 +1078,19 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"BenchTexTable", kRetRes, kSwitch},
     {L"D3D", L"StereoTerrain", kRetStereo, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
+    {L"General", L"LowPowerPacer", kRetR4, kSwitch},
+    {L"Model", L"ParallelUpload", kRetR4, kSwitch},
+    {L"Model", L"DirectUpload", kRetR4, kSwitch},
+    {L"Model", L"PassFlush", kRetR4, kSwitch},
+    {L"Water", L"MergeWaterSample", kRetR4, kSwitch},
+    {L"Water", L"FrustumLogEvery", kRetR4, kSwitch},
+    {L"Log", L"LogicWait", kRetR4, kSwitch},
+    {L"Suite", L"BenchPacer", kRetR4, kSwitch},
+    {L"Suite", L"BenchParallelUpload", kRetR4, kSwitch},
+    {L"Suite", L"DirectUploadVerify", kRetR4, kSwitch},
+    {L"Suite", L"BenchDirectUpload", kRetR4, kSwitch},
+    {L"Suite", L"DirectUploadCount", kRetR4, kSwitch},
+    {L"Suite", L"BenchPassFlush", kRetR4, kSwitch},
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:
 // logged now. Returns how many.

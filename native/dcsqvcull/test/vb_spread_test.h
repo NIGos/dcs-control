@@ -1236,7 +1236,7 @@ void WarpPathTests() {
       uint8_t* const code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
       uint64_t seenBy[2] = {};
       bool armed = false;
-      if (code && big && eshd::TableInContext(vt)) {  // (the submit variant arms no table but its own)
+      if (code && big && eshd::TableInContext(vt)) {
         for (int key = 0; key < 2; ++key) {
           g_stride = 256, g_fastReject = key != 0;
           ptiming::g_execFrame = 9801 + key;
@@ -1268,7 +1268,7 @@ void WarpPathTests() {
           Check(seenBy[0] == 3 && seenBy[1] == 3,
                 "vbsp fast reject: armed in front of another module's hook: the billboard draws after a parked one are still taken");
         else
-          printf("  vbsp fast reject: the arm refuses another module's hook on this table, or it is not d3d11's own (submit variant)\n");
+          printf("  vbsp fast reject: the arm refuses another module's hook on this table, or it is not d3d11's own\n");
       }
       if (code) VirtualFree(code, 0, MEM_RELEASE);
     }

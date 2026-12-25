@@ -14,7 +14,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "shadow_batch.h"
 #include "gb_batch.h"
 #include "fx_apply_count.h"
-#include "pacer.h"
+#include "near_alloc.h"
 #include "pose_sweep.h"
 #include "edtime.h"
 #include "srv_span_count.h"
@@ -22,7 +22,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "split_filter.h"
 #include "srv_tail_trim.h"
 #include "terrain_plan.h"  // what a terrain shader's binders read from an item: the walk, the plan, DCS's classes checked (empty_item_skip.h)
-#include "pass_flush.h"
 #include "clip_watch.h"  // E1: DCS's ground texture arrays and their writes since creation ([D3D] TerrainTilesWatch, counts only, default 0)
 #include "zero_tiles.h"  // GPU map: what large resources really hold (gap_plan.txt lines "zero" and "hdr", [GapDev] Enable only)
 #include "gap_ablate.h"  // GPU map ([GapDev] Enable, development only, default 0): pass-level draw classes and their ablation
@@ -41,13 +40,11 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "dlss_views.h"  // R122: per-view DLSS preset ([DLSS] PeripheryPreset / FocusPreset / IgnoreDriverPreset, default 0)
 #include "night_tone.h"   // R37: opt-in night darkening through DCS's tone mapper ([Night] NightTone, default 0)
 #include "run_threads.h"
-#include "d3d11_submit_xr.h"  // r10: the submission thread's OpenXR section wrapper state; our OpenXR hooks chain behind it (HookXr)
+#include "xr_hook.h"  // our hooks on DCS's OpenXR dispatch table: still in place, and out
 #include "frame_start.h"
 #include "frame_heap.h"
 #include "big_pages.h"
-#include "par_upload.h"
-#include "du_count.h"
-#include "direct_upload.h"
+#include "upload_resolve.h"
 #include "motion_probes.h"
 #include "motion.h"
 #include "view_profile.h"
@@ -57,7 +54,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "fixation_depth.h"  // Depth boost: fixation depth publisher ([Perception] FixationDepth)
 #include "cube_overlap.h"  // [D3D] CubeOverlap (default 0, live): the cockpit cube filter's passes without the waits between them
 #include "altitude_export.h"  // Depth boost's low-altitude gate: the Lua hook's height above the ground ([Perception] AltitudeExport)
-#include "water_merge.h"  // F9 ([Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait; default 0): water sample merge, its instrument, DCS's logic wait
 #include "perf_mon.h"  // R30: env/perf/features/warmup/toggle/vram lines and the governor's driver
 #include "thread_place.h"  // R39: [Threads] Census (default off) / WorkerPlacement (R44: default 2, selective)
 #include "frame_timeline.h"  // R52: [Perf] FrameTimeline / PoseProbe / EventLog (measure only, default 0)
@@ -82,7 +78,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "audio_hooks.h"   // binaural audio: ed_sound's call sites found, validated and patched
 #include "audio_config.h"  // binaural audio: the [Audio] keys
 #include "diag_kit.h"        // Fable audit G3 / G8b ([Diag] BlackBox / FrameMarks, measure only): pass classifier, black box, frame marks
-#include "terrain_slots.h"   // the one hook on DCS's terrain item slots: [D3D] TerrainPrefetch (default 0), its span timer, one observer
+#include "terrain_slots.h"   // the one hook on DCS's terrain item slots: the item loops' timer ([D3D] TerrainPrefetchSpanSec, default 0), one observer
 #include "terrain_items.h"   // Fable audit B1 ([Diag] TerrainItems, measure only, default 0): terrain item cost per class and view, empty items
 #include "vert_slot.h"       // the one hook on the third class of terrain items (VertInstancer2)
 #include "vert_items.h"      // [Diag] VertItems (measure only, default 0): its items, how many are empty, what a call costs
@@ -99,4 +95,3 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "terrain_phases.h"  // Fable audit G6 ([Diag] TerrainPhases, measure only, default 0): DCS's own terrain update phase timers
 #include "raw_model_time.h"  // frame contract revision 2: DCS's raw model time ([Contract] RawModelTime, Visualizer's stored sample or World.dll's export)
 #include "contract_frame.h"  // frame contract ([Contract] Enable, passive): views, passes, content time, HUD range, events
-#include "d3d11_submit_wire.h"  // f7 [D3D] SubmitThread (default 0, prototype): d3d11 submission thread wiring

@@ -465,7 +465,6 @@ const char* const kXrName[kXrSlots] = {"xrWaitFrame", "xrBeginFrame", "xrAcquire
                                        "xrWaitSwapchainImage"};
 void* g_xrOrig[kXrSlots] = {};
 void** g_xrSlotPtr[kXrSlots] = {};
-bool g_xrViaWrap[kXrSlots] = {};  // r10: chained behind the d3d11 submission thread's section wrapper (d3d11_submit_xr.h)
 
 int32_t __stdcall H_WaitFrame(void* s, const void* info, void* state) {
   const int64_t t0 = Qpc();
@@ -550,7 +549,7 @@ bool InstallXr() {
   }
   char m[200];
   for (int i = 0; i < kXrSlots; ++i)
-    if (!gpt::ModRva(::d3dsubw::OriginalFor(&disp[kDispIndex[i]]), m, sizeof(m))) {
+    if (!gpt::ModRva(SlotOriginal(&disp[kDispIndex[i]]), m, sizeof(m))) {
       Log("  frame start: dispatch entry %s is not in a loaded image; OpenXR calls not timed", kXrName[i]);
       return false;
     }
@@ -559,10 +558,9 @@ bool InstallXr() {
     const resolve::Grant slotGrant = visxr::Slot(table, kDispIndex[i]);
     resolve::ledger::Register(slotGrant);
     void** slot = &disp[kDispIndex[i]];
-    // r10: behind the d3d11 submission thread's section wrapper where it owns the entry (one chain in either order);
+    g_xrOrig[i] = SlotOriginal(slot);  // before the slot points at the hook
     // r11: only through the slot's grant (update-robust: refused, nothing written, outside it)
-    g_xrOrig[i] = ::d3dsubw::OriginalFor(slot);  // before the slot points at the hook
-    if (!::d3dsubw::HookXrGranted(slotGrant, kXrHook[i], &g_xrOrig[i], &g_xrViaWrap[i], "frame start")) {
+    if (!resolve::ledger::HookSlot(slotGrant, kXrHook[i], nullptr)) {
       Log("  frame start: could not hook %s", kXrName[i]);
       continue;
     }
@@ -578,8 +576,7 @@ bool InstallXr() {
 void UninstallXr() {
   for (int i = 0; i < kXrSlots; ++i)
     if (g_xrSlotPtr[i]) {
-      ::d3dsubw::UnhookXr(g_xrSlotPtr[i], kXrHook[i], g_xrOrig[i], g_xrViaWrap[i]);
-      g_xrViaWrap[i] = false;
+      ::xrhook::Unhook(g_xrSlotPtr[i], kXrHook[i], g_xrOrig[i]);
       g_xrSlotPtr[i] = nullptr;
     }
 }

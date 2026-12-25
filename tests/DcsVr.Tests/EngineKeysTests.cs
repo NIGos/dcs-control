@@ -152,13 +152,13 @@ static class EngineKeysTests
         new("engineDevMode", IniKind.DcsQvCull,
         [
             S("on", p => p with { EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
-                [("Dev.PayloadPath", DevPayload), ("Dev.IniPath", DevIni), ("General.LowPowerPacer", "0"), ("Hotkeys.DeveloperKeys", "0"), ("Cull.Enabled", "0"),
+                [("Dev.PayloadPath", DevPayload), ("Dev.IniPath", DevIni), ("Hotkeys.DeveloperKeys", "0"), ("Cull.Enabled", "0"),
                 ("D3D.ChainFast", "7"), ("D3D.ShaderFast", "3"), ("D3D.CubeOverlap", "1"), .. EmptyItems("1", "1", "1"), ("Governor.Enabled", "1"), ("Suite.Quick", "1")]),
             // Faster terrain and shader paths off in developer mode: the profile's 0 is the only value (it was written after the constant).
             S("on, fast paths off", p => p with { EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni, EngineFastShaderPaths = false },
                 [("D3D.ChainFast", "0"), ("D3D.ShaderFast", "0"), ("D3D.CubeOverlap", null), .. EmptyItems(null, null, null)]),
             S("off, paths set", p => p with { EngineDevMode = false, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
-                ("Dev.PayloadPath", ""), ("Dev.IniPath", ""), ("General.LowPowerPacer", null), ("Hotkeys.DeveloperKeys", null), ("Cull.Enabled", null),
+                ("Dev.PayloadPath", ""), ("Dev.IniPath", ""), ("Hotkeys.DeveloperKeys", null), ("Cull.Enabled", null),
                 ("D3D.ChainFast", null), ("D3D.ShaderFast", null), ("Governor.Enabled", null), ("Suite.Quick", null)),
             S("on, Engine Optimizations off", p => p with { EngineOptimizations = false, EngineDevMode = true, EngineDevPayloadPath = DevPayload, EngineDevIniPath = DevIni },
                 ("General.PerceptionOnly", "1"), ("D3D.PayloadLean", null), ("Water.SkipHiddenWater", null), ("Dev.PayloadPath", ""), ("Dev.IniPath", ""), ("Cull.Enabled", null), ("D3D.ChainFast", null),

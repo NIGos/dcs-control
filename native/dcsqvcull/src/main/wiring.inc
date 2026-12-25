@@ -338,7 +338,6 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   if (!po) {  // never installed in PerceptionOnly; skipped outright
     if (allocslab::g_state.load(std::memory_order_relaxed) > 0) allocslab::OnCollect();
     if (frameheap::g_state.load(std::memory_order_relaxed) == 1) frameheap::OnCollect();  // R3: a new slab generation
-    if (directupload::g_state.load(std::memory_order_relaxed) > 0) directupload::OnCollect();
     // Cost weights: only while on (the census request of a motion profile runs it once while off too); never again
     // after a contained fault (partw::g_faulted).
     if (partw::g_orig && !partw::g_faulted.load(std::memory_order_relaxed) &&
@@ -360,7 +359,6 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
 
   uint64_t us = static_cast<uint64_t>((t1.QuadPart - t0.QuadPart) * g_qpcToUs);
   if (mainFrame) BenchOnWholeFrame(t1.QuadPart, us);  // every frame, quad views or not (the stereo fallback)
-  if (mainFrame) wmerge::lwait::OnFrame();  // F9 [Log] LogicWait: DCS's last render-waits-for-logic time (off: one load)
   CensusRecord(count, infos, us);
   if (g_entryDumpRequest.exchange(false)) DumpEntries(static_cast<uint8_t*>(self));
   if (g_infoSnapRequest.load() && infos && count <= kMaxCollectInfos && layout::Verified()) {
@@ -487,11 +485,6 @@ void ApplyTaskClock() {
   edtime::SetOn(g_taskClockOn.load());
 }
 
-void ApplyPacer() {
-  if (g_pacerLowPowerOn.load() && !pacer::Install(g_tscHz, g_cfg.pacerTimeoutUs)) return;
-  pacer::SetLowPower(g_pacerLowPowerOn.load());
-}
-
 void ApplyCbUpload() {
   if (g_hookMeasure.load() && !cbupload::Install()) return;
   cbupload::SetAttached(g_hookMeasure.load());
@@ -530,7 +523,7 @@ void ApplyCostWeights() {
   }
 }
 // R144: [Model] AllocSlabs likewise. g_allocSlabsOn alone already switched slabs on live when the detour was there
-// (Diagnostics, DirectUpload or a suite had prepared it); now a live enable also prepares it when nothing did. The
+// (Diagnostics or a suite had prepared it); now a live enable also prepares it when nothing did. The
 // patch is written at the next collect (alloc_slab.h OnCollect). Off stays a flag (pass-through to DCS's allocator;
 // slabs handed out this frame stay reserved until the per-frame reset). A refusal (build mismatch) latches -1.
 void ApplyAllocSlabs() {
@@ -540,25 +533,6 @@ void ApplyAllocSlabs() {
   if (allocslab::Prepare())
     Log("model allocator: prepared on a live enable ([Model] AllocSlabs); the detour is written at the next collect");
 }
-void ApplyParUpload(bool on) {
-  if (on && !parupload::Install()) {
-    parupload::g_on = false;
-    return;
-  }
-  parupload::g_on = on;
-}
-
-// Installed on first use (needs the model allocator hooks, written at a
-// collect call: retried every second by LoadConfig); off = pass-through.
-void ApplyDirectUpload(bool on) {
-  if (on && allocslab::g_state.load() == 0) allocslab::Prepare();
-  if (on && !directupload::Install()) {
-    directupload::g_on = false;
-    return;
-  }
-  directupload::g_on = on;
-}
-
 // Installed on first use (dx11backend checks; the first draw then hands it
 // DCS's context: retried every second). Off = sites, call-table entries and
 // context table restored (stock). A verify mismatch latches it off.
@@ -602,15 +576,6 @@ void ApplyWaterSkip(bool engineOff) {
   w1::Apply(engineOff ? 0 : g_cfg.waterSkip, g_cfg.waterProbe, (g_devDir.empty() ? g_dir : g_devDir) + L"DcsQvCull_water.csv");
 }
 
-// F9 (water_merge.h): the merge hook (an engine part: off with the kill switch), its frustum instrument and DCS's logic
-// wait read (measure only). Each installs only once its key is on and its Visualizer.dll code is found by content
-// (resolver levers WaterMerge / LogicWait; the PE stamp decides nothing).
-void ApplyWaterMerge(bool engineOff) {
-  wmerge::Apply(engineOff ? 0 : g_cfg.waterMerge, g_cfg.waterFrustumLog, g_cfg.waterMergeLogSec);
-  wmerge::ApplyTap(g_cfg.waterFrustumLog);
-  wmerge::lwait::Apply(g_cfg.logicWait);
-}
-
 // Suite: installs (whatever [Model] SrvTailTrim says); false (logged) when it cannot run.
 bool SrvTailTrimReady() {
   if (srvtrim::g_disabled.load()) {
@@ -641,16 +606,6 @@ bool SplitFilterReady() {
   if (sfilt::Live()) return true;
   Log("  split filter: DCS's context was not captured (no DX11Renderer::draw seen)");
   ApplySplitFilter(g_cfg.splitFilter && !g_engineOff.load());
-  return false;
-}
-
-// Suite: waits for the allocate detour (written at the next collect) and installs.
-bool DirectUploadReady() {
-  if (allocslab::g_state.load() == 0) allocslab::Prepare();
-  for (int i = 0; i < 40 && allocslab::g_state.load() == 1; ++i) Sleep(50);
-  if (directupload::Install()) return true;
-  Log("  direct upload not ready (model allocator state %d, direct upload state %d)", allocslab::g_state.load(),
-      directupload::g_state.load());
   return false;
 }
 
@@ -852,32 +807,11 @@ void ApplyGBufferRecorder() {
   gbrec::g_on = on;
 }
 
-// pass_flush.h: DCS's immediate context and the pass execute hook. The device
-// comes from shadow_inst ([Model] ShadowInstancing) or the split filter.
-bool PassFlushPrepare() {
-  if (pflush::Ready()) return true;
-  ptiming::Install();
-  ID3D11Device* dev = shadowinst::g_device;
-  if (dev)
-    dev->AddRef();
-  else if (sfilt::Ctx* c = sfilt::g_ctx.load())
-    c->GetDevice(&dev);
-  const bool ok = dev && pflush::Prepare(dev, &g_quadFrame);
-  if (dev) dev->Release();
-  return ok;
-}
-
-std::atomic<bool> g_passFlushPhase{false};  // bench mode 30 running: its xrBeginFrame hook stays
-
-// R20 (h) [Model] PassFlush: Flush at the chosen pass boundaries; waits for
-// DCS's device and GraphicsCore (retried every second). 0 = callback removed,
-// xrBeginFrame hook removed: as without pass_flush.h.
 // R33 [Shadows] CascadeCache (cascade_cache.h, prototype): on/off with the
 // configured parameters; installs on first use (retried every second while
 // GraphicsCore or the terrain module are not loaded). Counters every 60 s.
 void ApplyCascadeCache() {
   const bool on = g_cfg.cascadeCache && !g_engineOff.load();
-  cascache::SetNear(g_cfg.cascadeCacheNear);
   cascache::Apply(on, g_cfg.cascadeCacheMask, static_cast<uint32_t>(g_cfg.cascadeCacheMaxAge),
                   static_cast<uint32_t>(g_cfg.cascadeCacheMarginPct), static_cast<uint32_t>(g_cfg.cascadeCacheVerify));
   static ULONGLONG last = 0;
@@ -888,21 +822,6 @@ void ApplyCascadeCache() {
       last = now;
       cascache::LogCounters("periodic");
     }
-  }
-}
-
-void ApplyPassFlush() {
-  static uint32_t logged = 0;
-  const uint32_t mask = g_engineOff.load() ? 0 : g_cfg.passFlush;
-  if (mask && !PassFlushPrepare()) return;  // retried
-  if (mask & pflush::kAfterXrBegin)
-    pflush::InstallXr();
-  else if (!g_passFlushPhase.load())
-    pflush::UninstallXr();
-  pflush::SetMask(mask);
-  if (pflush::g_mask.load() != logged) {
-    logged = pflush::g_mask.load();
-    Log("pass flush: mask 0x%x (%s)", logged, pflush::MaskText(logged).c_str());
   }
 }
 

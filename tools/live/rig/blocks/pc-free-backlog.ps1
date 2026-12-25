@@ -316,35 +316,6 @@ $Items = @(
       elseif ($t -match 'RESULT INVALID') { New-Verdict 'FAIL' ("INVALID; " + ($short -join '; ')) }
       elseif ($code -eq 2) { New-Verdict 'NOT RUN' (($t -split "`n" | Where-Object { $_ -match 'refused' } | Select-Object -First 1)) }
       else { New-Verdict 'NO DATA' "exit $code" } } }
-  @{ Id = 'glare'; Lock = 'own'; Min = 8; Name = 'Glare 320 allocation on the 5090 (QV_GLARE_HW=1, full f7-integ DcsQvCull suite)'
-    Needs = @((Join-Path $QvInteg 'test\test_main.exe'))
-    Cmd = "QV_GLARE_HW=1 msvc.cmd ctest --test-dir $QvInteg -R DcsQvCullTests$ -V"
-    # B8 (verdict audit): the verdict needs the hardware checks themselves ("GlareHalfAlloc rig (hardware)" and
-    # "addressing (hardware)", color_mode_test.h:1750/1930) and the GPU they ran on: D3D11CreateDevice(nullptr, HARDWARE)
-    # takes the default adapter, so every PCI display controller must be the NVIDIA one (no iGPU that could be adapter 0).
-    # Judged on the GlareHalfAlloc lines only (no glare filter env exists in test_main.cpp; adding one needs a native
-    # build); other suite failures are listed, not counted.
-    Threshold = 'both GlareHalfAlloc hardware checks PASS on the NVIDIA adapter -> [Color] GlareHalfAlloc may default 1 (-16 MB); other suite failures reported apart'
-    Run = { param($dir)
-      $pci = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { "$($_.PNPDeviceID)" -like 'PCI\*' })
-      "display adapters (PCI): $(($pci | ForEach-Object { "$($_.Name) [$(if ("$($_.PNPDeviceID)" -match 'VEN_([0-9A-F]{4})') { $Matches[1] })]" }) -join '; ')"
-      Invoke-QvSuite $QvInteg @{ QV_GLARE_HW = '1' } }
-    Judge = { param($t, $code, $dir)
-      $f = [regex]::Match($t, '(?m)^(?:\d+: )?\s*(\d+) failure\(s\)')
-      # Result lines only: a line that STARTS with PASS / FAIL (after ctest's "N: " prefix), case-sensitive, de-duplicated
-      # (ctest -V echoes each line twice and the suite repeats its failures in the closing list). The run of
-      # 20261208-0157 matched '\bFAIL\b' case-insensitively anywhere: 76 "other" were PASS lines containing "fail".
-      $hw = @($t -split "`n" | Where-Object { $_ -cmatch '^\s*(\d+:\s*)?(PASS|FAIL) .*GlareHalfAlloc (rig|addressing) \(hardware\)' } | ForEach-Object { ($_ -replace '^\s*\d+:\s*', '').Trim() } | Sort-Object -Unique)
-      $glFail = @($hw | Where-Object { $_ -cmatch '^FAIL ' })
-      $other = @($t -split "`n" | Where-Object { $_ -cmatch '^\s*(\d+:\s*)?FAIL ' -and $_ -notmatch 'GlareHalf' } | ForEach-Object { ($_ -replace '^\s*\d+:\s*', '').Trim() } | Sort-Object -Unique)
-      $ad = [regex]::Match($t, 'display adapters \(PCI\): ([^\r\n]*)')
-      $vens = @([regex]::Matches($ad.Groups[1].Value, '\[([0-9A-F]{4})\]') | ForEach-Object { $_.Groups[1].Value })
-      $nv = $ad.Success -and $vens.Count -ge 1 -and -not @($vens | Where-Object { $_ -ne '10DE' }).Count
-      $nums = "adapters $(if ($ad.Success) { $ad.Groups[1].Value } else { 'not recorded' }); GlareHalfAlloc hardware checks $($hw.Count) read, $($glFail.Count) FAIL$(if ($glFail) { ': ' + $glFail[0] }); suite $(if ($f.Success) { $f.Groups[1].Value } else { '?' }) failure(s)$(if ($other) { ", other: $($other.Count) (first: $($other[0]))" })"
-      if (-not $nv) { New-Verdict 'NO DATA' "$nums -> the default adapter is not proven to be the NVIDIA GPU" }
-      elseif ($glFail.Count) { New-Verdict 'FAIL' $nums }
-      elseif ($hw.Count -lt 2) { New-Verdict 'NO DATA' "$nums -> the hardware checks did not run (both rig and addressing needed)" }
-      else { New-Verdict 'PASS' "$nums$(if ($other) { ' (other failures are not GlareHalfAlloc: see log)' })" } } }
   @{ Id = 'fardepth'; Lock = 'own'; Min = 10; Name = 'Far depth HW copy-point test: base a3f5e2e2 (f7-vram-base) vs a993353e (f7-vram-engine)'
     Needs = @((Join-Path $VBase 'artifacts\native\dcsqvcull\test\test_main.exe'), (Join-Path $VEng 'artifacts\native\dcsqvcull\test\test_main.exe'))
     Cmd = 'QV_FIXDEPTH_ONLY=1 QV_FAR_HW=1 ctest DcsQvCullTests in both builds'
@@ -473,15 +444,6 @@ if ($SelfTest) {
     T 'nsys-idle' "__EXIT__ 0" 'PASS'
     T 'copy' "copy fovea 1952x1928 RGBA16F   L2 flushed  28.7 MB  n=240  p10   20.0  p50   22.5  p90   25.0  max   30.0 us   2551 GB/s r+w at p50  `nRESULT VALID`n__EXIT__ 0" 'REPORT' 'p50 22.5 us'
     T 'copy' "RESULT INVALID (a result above the memory bandwidth or a wrong destination)`n__EXIT__ 4" 'FAIL'
-    $ad = "display adapters (PCI): NVIDIA GeForce RTX 5090 [10DE]`n"
-    $glr = "1: PASS f7 GlareHalfAlloc rig (hardware): objects at 640 / 20 / 10`n1: {0} f7 GlareHalfAlloc addressing (hardware): every sample of the 640 and 320 textures bit-identical`n"
-    T 'glare' ($ad + ($glr -f 'PASS') + "1: 0 failure(s)`n__EXIT__ 0") 'PASS' '2 read, 0 FAIL'
-    T 'glare' ($ad + ($glr -f 'FAIL') + "1: 1 failure(s)`n__EXIT__ 8") 'FAIL' '1 FAIL'
-    T 'glare' ($ad + ($glr -f 'PASS') + "1: FAIL far depth: something else`n1: 1 failure(s)`n__EXIT__ 8") 'PASS' 'other: 1'
-    # 20261208-0157: PASS lines with "fail" in them and the echoed failure list are not "other" failures
-    T 'glare' ($ad + ($glr -f 'FAIL') + "1: PASS ovl cpu fail-safe: x`n1:      0 differ or fail`n1: 1 failure(s)`n1:   FAIL f7 GlareHalfAlloc addressing (hardware): every sample of the 640 and 320 textures bit-identical`n__EXIT__ 8") 'FAIL' '2 read, 1 FAIL'
-    T 'glare' ($ad + "1: PASS f7 GlareHalfAlloc rig (WARP): objects at 640 / 20 / 10`n1: 0 failure(s)`n__EXIT__ 0") 'NO DATA' 'did not run'
-    T 'glare' ("display adapters (PCI): Intel UHD [8086]; NVIDIA GeForce RTX 5090 [10DE]`n" + ($glr -f 'PASS') + "1: 0 failure(s)`n__EXIT__ 0") 'NO DATA' 'not proven'
     $fb = "=== base f7-vram-base`n1:      far depth pipeline on the hardware device (QV_FAR_HW)`n1: FAIL far depth: DCS's bindings identical across the hooked composite draw`n1: 1 failure(s)`n__EXIT__ 8`n"
     T 'fardepth' ($fb + ($fb -replace 'base f7-vram-base', 'engine f7-vram-engine')) 'PASS' 'pre-existing'
     T 'fardepth' (($fb -replace '1: FAIL.*', '1: 0 failure(s)') + ($fb -replace 'base f7-vram-base', 'engine f7-vram-engine')) 'FAIL' 'regression'

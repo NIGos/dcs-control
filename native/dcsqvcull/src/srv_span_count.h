@@ -22,7 +22,7 @@
 // its masked hash, at the offsets the analysis found (resolve/manifest_gen.h
 // kLeverSrvSites); written only through their grants. kFn / kSites below are
 // the analysed build's (the tests' oracles), never patched by RVA.
-// Included once from main.cpp inside its anonymous namespace, after pacer.h
+// Included once from main.cpp inside its anonymous namespace, after near_alloc.h
 // (AllocNear), pose_sweep.h (PatchAllSuspended), shadow_tex.h (CodeIs) and
 // pass_timing.h (ptiming::g_topTid).
 #pragma once

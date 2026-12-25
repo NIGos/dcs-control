@@ -101,12 +101,6 @@ struct List {
     const float r = *static_cast<const volatile float*>(&reach[place / kStep]);
     return r > 0 && d <= r;
   }
-  // The same answer without the bits: only a proven place has a reach (Read), and Lower only takes it down.
-  bool ProvenBy(uint32_t place, double d) const {
-    if (place % kStep || place / kStep >= reach.size()) return false;
-    const float r = *static_cast<const volatile float*>(&reach[place / kStep]);
-    return r > 0 && d <= r;
-  }
   bool Harmless(uint32_t type) const { return type < types && (harmless[type >> 5] >> (type & 31) & 1); }
   uint32_t Bucket(uint32_t place) const { return place % kStep == 0 && place / kStep < bucket.size() ? bucket[place / kStep] - 1 : ~0u; }
 };
@@ -311,7 +305,6 @@ inline bool AllGood(const std::vector<uint32_t>& set, const std::vector<uint32_t
 // May the list be used for a chain with this camera, this layout and this list of blocks? bad: a bit for each block written to; fits: for each whose new
 // content was judged since (Fits). dist: with kOk, how far the camera is from the path of the list camera that holds (the least of them); a place is used
 // only up to its reach (List::ProvenAt).
-inline std::atomic<bool> g_lean{false};  // [D3D] EmptyItemSkipLean (worker): the same answers for less, here and in the guard
 inline Why Usable(const List& l, const CamKey& k, int layout, const uint32_t* blocks, size_t n, const std::vector<uint32_t>& bad, const std::vector<uint32_t>& fits,
                   double* dist = nullptr) {
   double best = HUGE_VAL;
@@ -334,7 +327,6 @@ inline Why Usable(const List& l, const CamKey& k, int layout, const uint32_t* bl
       up(kCell);
       continue;
     }
-    if (why == kOk && !(d < best) && g_lean.load(std::memory_order_relaxed)) continue;  // it could change neither the answer nor the distance
     if (AllGood(c.blocks, bad, fits, blocks, n)) {  // nearly always: a third of the time of the walk below, which finds the reason
       if (!dist) return kOk;
       why = kOk, best = (std::min)(best, d);

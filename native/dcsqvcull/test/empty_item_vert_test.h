@@ -687,149 +687,6 @@ void SplitV() {
   Check(Say1("vert split frames=60/60") && Say1("vert frames="), "third class: its lines");
   g_vertSplit = false;
 }
-// [D3D] EmptyItemSkipLean: every decision and every place as without it, in frames whose items, textures and lists change; asked for once a tick.
-struct Frame1 {
-  std::vector<int> calls, vert;
-  std::vector<void*> asked;
-  uint64_t why[kRefuses], vWhy[kRefuses], place[3];
-  bool dead;
-};
-Frame1 One() {
-  const Acc was = g_acc;
-  uint64_t p[3];
-  std::copy(g_placeWhy, g_placeWhy + 3, p);
-  FrameV();
-  Frame1 f{g_calls, g_vCalls, g_asked, {}, {}, {}, g_dead.load()};
-  for (int i = 0; i < kRefuses; ++i) f.why[i] = g_acc.why[i] - was.why[i], f.vWhy[i] = g_acc.vWhy[i] - was.vWhy[i];
-  for (int i = 0; i < 3; ++i) f.place[i] = g_placeWhy[i] - p[i];
-  return f;
-}
-void Lean() {
-  Go1();
-  const auto same = [](const Frame1& a, const Frame1& b) {
-    return a.calls == b.calls && a.vert == b.vert && a.dead == b.dead && !memcmp(a.why, b.why, sizeof(a.why)) && !memcmp(a.vWhy, b.vWhy, sizeof(a.vWhy)) && !memcmp(a.place, b.place, sizeof(a.place)) &&
-           std::set<void*>(a.asked.begin(), a.asked.end()) == std::set<void*>(b.asked.begin(), b.asked.end());
-  };
-  const int sec = g_leverLogSec.exchange(1000000);  // no line of the log in between: it begins the counts anew
-  const bool timer = timercache::g_on.exchange(true);  // the tick is a count: it stands or goes on as said here
-  uint32_t seed = 12345;
-  const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
-  auto* l = const_cast<eilist::List*>(g_list.load());
-  int differ = 0, fewer = 0, frames = 0, left = 0;
-  for (; frames < 3000 && !g_dead.load(); ++frames) {
-    for (uint32_t k = rnd(4); k; --k) {  // what a frame may find changed
-      const int i = static_cast<int>(rnd(kV)), j = static_cast<int>(rnd(kAll));
-      switch (rnd(9)) {
-        case 0: P(g_tex[rnd(kTexs)].b + 0x190, rnd(2) ? static_cast<void*>(g_tex) : nullptr); break;
-        case 1: { FakeTex& t = g_tex[rnd(kTexs)]; *reinterpret_cast<int32_t*>(t.next + 0x40) = rnd(2) ? 5 : 4, P(t.next + 0x20, rnd(2) ? static_cast<void*>(g_tex) : nullptr); } break;
-        case 2: Type(i, 0) = static_cast<int32_t>(rnd(3) ? kType + Rec(i, 0) : 77); break;
-        case 3: g_table[j * 12] = rnd(3) ? static_cast<uint32_t>(j * 2) : 60 + rnd(9); break;
-        case 4: l->reach[Place(j, 0) / 8] = rnd(3) ? (j & 1 ? 25.0f : 0.0f) : (j & 1 ? 0.0f : 0.0f); break;
-        case 5: { const int64_t view = rnd(2) ? -1 : 3; memcpy(g_it[j].arr9, &view, 8), memcpy(g_vi[i].arr9, &view, 8); } break;
-        case 6: g_it[j].item[0xa0] = rnd(2) != 0; break;
-        case 7: P(g_tex[rnd(kTexs)].b, rnd(5) ? static_cast<void*>(g_texVt) : static_cast<void*>(g_vtVert)); break;
-        default: g_it[j].impl[0x10] = rnd(4) != 0; break;
-      }
-    }
-    const auto next = [] { timercache::g_refreshes.fetch_add(1); };
-    g_lean = false, next();
-    const Frame1 a = One();
-    g_lean = true, next();
-    const Frame1 b = One();
-    differ += !same(a, b), fewer += b.asked.size() < a.asked.size(), left += static_cast<int>(b.why[kGo] + b.vWhy[kGo]);
-    for (FakeTex& t : g_tex) if (Rd<void*>(t.b, 0) != g_texVt) P(t.b, g_texVt);
-  }
-  Check(!differ && fewer > frames / 4 && left > 3000 && frames == 3000 && !g_dead.load(), "cheaper look: 3000 frames, each with other textures, loads, types, reaches and items: every decision the same, the same textures asked for, repeats in one tick only once");
-  if (differ || fewer <= frames / 4) printf("   differ=%d fewer=%d frames=%d left=%d dead=%d\n", differ, fewer, frames, left, g_dead.load()), printf("   flags=%08x again=%llu lean=%d/%d\n", HookFlagsWord(), LL(g_again), g_lean.load(), g_leanNow.load()), Dump();
-  // the tick goes on: asked for and looked at again
-  Go1();
-  timercache::g_refreshes.fetch_add(1), g_lean = true;
-  FrameV();
-  const size_t in1 = g_asked.size();
-  g_before = {};
-  FrameV();
-  const size_t in2 = g_asked.size();
-  timercache::g_refreshes.fetch_add(1);
-  FrameV();
-  Check(in2 < in1 && g_asked.size() == in1, "cheaper look: in the next tick each texture is asked for again");
-  // without the filter nobody answers the repeats
-  g_hookFlags.hookMeasure = true;
-  FrameV();
-  const bool whole = g_asked.size() == (kV + kAll) * 2;
-  g_hookFlags.hookMeasure = false;
-  Check(whole, "cheaper look: with the filter measuring every request is made");
-  bool bits = true;
-  auto* q = const_cast<eilist::List*>(g_list.load());
-  for (uint32_t p = 0; p < eilist::kMaxPlaces + 64; ++p)
-    for (double d : {0.0, 24.0, 26.0, std::nan("")}) bits = bits && q->ProvenBy(p, d) == q->ProvenAt(p, d);
-  Check(bits, "cheaper look: the reach alone says what the bit and the reach say, for every place");
-  g_leanSplit = true, g_split = Split{};
-  for (int f = 0; f < 4 * 32 + 1; ++f) FrameV();
-  const Split s = g_split;
-  g_leanSplit = false;
-  Check(s.kind == 2 && s.frames[0] >= 58 && s.frames[1] >= 58 && s.left[0] * s.frames[1] == s.left[1] * s.frames[0], "cheaper look: split: with it and without, as many left out");
-  g_lean = false;
-  timercache::g_on = timer, g_leverLogSec = sec;
-}
-// ... and what the key takes out beside the look: the walk of cameras that are farther away, the guard's own count, one query of an interface.
-void LeanRest() {
-  uint32_t seed = 99;
-  const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
-  int differ = 0, held = 0, tried = 0;
-  for (int f = 0; f < 4000; ++f) {
-    eilist::List l;
-    l.move = 25;
-    for (uint32_t c = 1 + rnd(6); c; --c) {
-      eilist::Cam x;
-      x.k = Key(), x.layout = rnd(8) ? 1 : 2, x.k.lodZero[0] += static_cast<float>(rnd(40)), x.k.factor += rnd(8) ? 0.0f : 1.0f;
-      x.blocks.assign(4, rnd(3) ? ~0u : ~(1u << rnd(32)));
-      l.cams.push_back(x);
-    }
-    std::vector<uint32_t> bad(4, rnd(3) ? 0 : 1u << rnd(32)), fits(4, rnd(2) ? 0 : ~0u), in;
-    for (uint32_t n = rnd(40); n; --n) in.push_back(rnd(128));
-    double d[2] = {-1, -1};
-    eilist::Why w[2], q[2];
-    for (int lean = 0; lean < 2; ++lean) {
-      eilist::g_lean = lean != 0;
-      w[lean] = eilist::Usable(l, Key(), 1, in.data(), in.size(), bad, fits, &d[lean]), q[lean] = eilist::Usable(l, Key(), 1, in.data(), in.size(), bad, fits);
-    }
-    differ += w[0] != w[1] || q[0] != q[1] || memcmp(&d[0], &d[1], 8), held += w[0] == eilist::kOk, ++tried;
-  }
-  Check(!differ && held > 500 && held < tried - 500, "cheaper look: 4000 lists of cameras: the same answer, reason and distance");
-  const auto calls = [](bool lean) {
-    eilist::g_lean = lean;
-    const uint64_t was = eiguard::Passes(lean);
-    std::vector<std::thread> t;
-    for (int i = 0; i < 3; ++i) t.emplace_back([] { for (int k = 0; k < 1000; ++k) eiguard::InHook in; });
-    for (auto& x : t) x.join();
-    return eiguard::Passes(lean) - was;
-  };
-  const uint64_t n = calls(true), one = eiguard::g_passes.load();
-  { eiguard::InHook in; }
-  Check(n == 3000 && eiguard::g_inHook.Count() == 0 && eiguard::g_passes.load() - one <= 1, "cheaper look: the guard's calls are all counted, whether on a lane or not");
-  eilist::g_lean = false;
-  ID3D11Device* dev = nullptr;
-  rig::g.ctx->GetDevice(&dev);
-  D3D11_BUFFER_DESC bd{64, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
-  D3D11_TEXTURE2D_DESC td{8, 8, 1, 1, DXGI_FORMAT_R32_UINT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
-  ID3D11Buffer* b = nullptr;
-  ID3D11Texture2D* t = nullptr;
-  ID3D11UnorderedAccessView *bv = nullptr, *tv = nullptr;
-  D3D11_UNORDERED_ACCESS_VIEW_DESC vd{DXGI_FORMAT_R32_TYPELESS, D3D11_UAV_DIMENSION_BUFFER};
-  vd.Buffer = {0, 16, D3D11_BUFFER_UAV_FLAG_RAW};
-  dev->CreateBuffer(&bd, nullptr, &b), dev->CreateTexture2D(&td, nullptr, &t);
-  if (b) dev->CreateUnorderedAccessView(b, &vd, &bv);
-  if (t) dev->CreateUnorderedAccessView(t, nullptr, &tv);
-  bool query = b && t && bv && tv && !eolive::BufIn(nullptr);
-  if (query) {
-    ID3D11Buffer *x = eolive::BufOf(bv), *y = eolive::BufIn(bv), *z = eolive::BufIn(tv), *o = eolive::BufOf(tv);
-    query = x == b && y == b && !z && !o;
-    eolive::Rel(x), eolive::Rel(y);
-    b->AddRef(), query = query && b->Release() == 1;
-  }
-  Check(query, "cheaper look: a view's buffer is the same one without the query, a texture is none, and no reference is left");
-  for (IUnknown* u : std::initializer_list<IUnknown*>{bv, tv, b, t, dev}) eolive::Rel(u);
-}
 void Joint();  // empty_item_joint_test.h
 bool MakeV() {
   D3D11_BUFFER_DESC bd{kV * 2 * 32, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
@@ -843,7 +700,6 @@ bool MakeV() {
   return all;
 }
 void EndV() {
-  g_lean = g_leanSplit = g_leanNow = false;
   g_vertIn = g_vertOff = g_vertSplit = false, g_vertRest = false, g_vertCall = true, g_vtKin[0] = nullptr;
   vslot::g_skip = nullptr, vslot::g_orig = nullptr;
 }
@@ -856,7 +712,7 @@ void FreeV() {
 void Run(bool joint) {
   const bool all = MakeV();
   Check(all, "third class: its argument buffer");
-  if (all && !joint) Items(), Table(), Twice(), EndState(), Mixed(), Read(), SplitV(), Lean(), LeanRest();
+  if (all && !joint) Items(), Table(), Twice(), EndState(), Mixed(), Read(), SplitV();
   if (all) Joint();
   EndV();
   g_phase = kOff, g_dead = false, g_tech = 2;
