@@ -15,6 +15,7 @@
 namespace tcentest {
 
 using namespace tcen;
+using terrig::FakeCb;
 
 void ResetAll() {
   g_on = false;
@@ -141,15 +142,6 @@ void AnalyzeTests() {
 // ---------------------------------------------------------------------------
 // Fake DCS objects
 // ---------------------------------------------------------------------------
-struct FakeCb {  // SConstantBuffer
-  uint8_t raw[0x60] = {};
-  std::vector<uint8_t> backing;
-  explicit FakeCb(uint32_t size) : backing(size, 0) {
-    uint8_t* b = backing.data();
-    memcpy(raw + 0x20, &b, 8);
-    memcpy(raw + 0x28, &size, 4);
-  }
-};
 struct FakeVar {  // FX variable: +8 data, +0x48 constant buffer (numeric) or null (resource)
   uint8_t raw[0x50] = {};
   void* slot = nullptr;

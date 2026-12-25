@@ -541,6 +541,7 @@ struct NgBuildPin {
 #if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
 #endif
+#include "terrain_rig.h"  // what the terrain item tests share: a WARP target with one triangle, DCS's renderer and constant buffer objects
 #include "terrain_census_test.h"  // terrain binder census: off = nothing, the analysis, hook bodies on fakes, DCS's setupParams
 #include "terrain_rec_test.h"  // terrain shadow recorder observe mode: off, item guard on fakes, comparison, the hook path
 #include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench

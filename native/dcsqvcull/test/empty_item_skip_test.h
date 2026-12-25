@@ -5,7 +5,7 @@
 namespace eiskiptest {
 
 using namespace eiskip;
-namespace rig = trectest::bench;
+namespace rig = terrig;
 using tholdtest::P;
 using tholdtest::U;
 
