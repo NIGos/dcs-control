@@ -9,7 +9,7 @@ $BuildStampInputs = @{
     quadviews = @('scripts/build-quadviews.ps1', 'scripts/build-depthwarp-test.ps1', 'native/quadviews', 'patches/quadviews', 'tests/quadviews-composition',
         'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp')
     ofxr      = @('scripts/build-ofxr-djules75.ps1', 'patches/ofxr-djules75')
-    cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')
+    cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/layer-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')
 }
 $BuildStampInputs['dcsqvcull'] = @('scripts/build-dcsqvcull.ps1', 'native/dcsqvcull', 'native/binaural/src', 'native/binaural/include')
 $BuildStampScripts = @{ quadviews = 'scripts/build-quadviews.ps1'; ofxr = 'scripts/build-ofxr-djules75.ps1'; cheeky = 'scripts/build-upstream.ps1 -Component cheeky'; dcsqvcull = 'scripts/build-dcsqvcull.ps1' }

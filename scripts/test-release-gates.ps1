@@ -286,7 +286,7 @@ Intro text | not a table.
     Remove-Item -LiteralPath $dll
     Save-BuildStamp 'ofxr' -Retries 'none' 3>$null
     Check 'stamp: a DLL missing at stamp time is not vouched for' (Throws { Assert-BuildStampCurrent 'ofxr' -RequireOutputHashes } 'rebuild needed')
-    Check 'stamp: the real Cheeky inputs line is unchanged' ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Raw).Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')"))
+    Check 'stamp: the real Cheeky inputs line is unchanged' ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Raw).Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/layer-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')"))
 
     # ---- OFXR: the retry list the stamp gets ----------------------------------------------------------------------------
     $ofxrAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'build-ofxr-djules75.ps1'), [ref]$null, [ref]$null)

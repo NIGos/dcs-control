@@ -1,12 +1,15 @@
 #Requires -Version 7
 # scripts/cheeky-source.ps1 from a fresh checkout of the pinned Cheeky gives, byte for byte, what external/cheeky holds; a
 # second run writes nothing; a checkout at another commit or with a file edited by hand stops it. external/cheeky is only read.
-# Needs external/cheeky as the script leaves it (a build, or the script itself, was run since the last change) and the Windows SDK.
+# Skipped, and said so, where external/cheeky is not there or not made from the sources of today; the preflight refuses both.
 $ErrorActionPreference = 'Stop'
 $failed = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) { if ($Ok) { Write-Host "ok   $Name" } else { Write-Host "FAIL $Name$(if ($Detail) { ": $Detail" })"; $script:failed++ } }
-$built = Join-Path (Split-Path -Parent $PSScriptRoot) 'external/cheeky'
+. (Join-Path $PSScriptRoot 'layer-source.ps1')
+$layer = Get-CheekyLayer; $built = $layer.Checkout
 if (-not (Test-Path -LiteralPath (Join-Path $built '.git'))) { Write-Host 'SKIP Cheeky''s sources: no external/cheeky here (scripts/fetch-integrations.ps1)'; exit 0 }
+$drift = @(Get-LayerSourceDrift $layer)
+if ($drift.Count) { Write-Host "SKIP Cheeky's sources: external/cheeky is not made from the sources of today, run scripts/cheeky-source.ps1 ($($drift[0]))"; exit 0 }
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "cheeky-source-$([guid]::NewGuid().ToString('N'))"
 $fresh = Join-Path $scratch 'cheeky'
 function Invoke-Script { $said = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'cheeky-source.ps1') -Checkout $fresh 2>&1 | Out-String; [pscustomobject]@{ Exit = $LASTEXITCODE; Said = $said } }
