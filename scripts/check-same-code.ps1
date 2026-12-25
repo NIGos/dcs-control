@@ -1,17 +1,20 @@
 #Requires -Version 7
-# Proves that a change to the engine module's sources is only a move: builds DcsQvCull.dll and DcsQvCullPayload.dll from
-# a git commit and from this working tree (uncommitted files included) and compares them: first their SHA-256; where that
-# differs, the object files, function by function and variable by variable (compare_objects.py).
-#   pwsh scripts/check-same-code.ps1 [-Base <commit, default HEAD>] [-Tests] [-Fresh]
-# Why the second look: cl orders a compile unit's functions and data by its own count of names and files, so one more
-# include file or name can move them about in the DLL, with not one instruction changed.
-# Both builds run in the same folder (artifacts/same-code/tree), one after the other: the compiler names main.cpp's
-# anonymous namespace after a hash of the file's path, and that name is in the DLL (RTTI, function-local statics), so
-# two folders give two payloads from the same sources. __LINE__ gets into the code: a source with it cannot be moved.
-# -Tests: test_main.exe and the audio end-to-end test too (minutes longer). Nothing is run.
-# The base's result is kept (artifacts/same-code/base) and used again for the same sources and compiler; -Fresh builds it anew.
-# Exit 0: the same bytes. 3: the same code and data in another order. 1: different (named). Anything else: no build.
-param([string]$Base = 'HEAD', [switch]$Tests, [switch]$Fresh)
+# Proves that a change to the engine module's sources is only a move, against a git commit; the working tree is taken
+# with its uncommitted files.
+#   pwsh scripts/check-same-code.ps1 [-Base <commit, default HEAD>] [-Build] [-Tests] [-Fresh]
+# Without -Build (a minute): the text the compiler reads for main.cpp after the preprocessor (every include put in, comments
+# out; blank lines left out here) is the same. This is the check for a file split into parts: same text, same program.
+# -Build (minutes): builds DcsQvCull.dll and DcsQvCullPayload.dll of both and compares their SHA-256; where that differs,
+# the object files, function by function and variable by variable (compare_objects.py). It is for a change that adds a name
+# or moves a function. Do not expect the same SHA-256 from a split: cl orders a compile unit's functions and data by its
+# own count of names and files, and one more include file, even an empty one, moves them about in the DLL.
+# Both run in the same folder (artifacts/same-code/tree), one after the other: the compiler names main.cpp's anonymous
+# namespace after a hash of the file's path, and that name is in the DLL, so two folders give two payloads from the same
+# sources. __LINE__ is in the text: a source with it cannot be moved.
+# -Tests: test_main.cpp and the audio end-to-end test too. Nothing is run.
+# The base's result is kept (artifacts/same-code/base) and used again for the same sources and compiler; -Fresh makes it anew.
+# Exit 0: the same (text or bytes). 3 (-Build): the same code and data in another order. 1: different (named). Else: no result.
+param([string]$Base = 'HEAD', [switch]$Build, [switch]$Tests, [switch]$Fresh)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'python.ps1')
@@ -19,27 +22,45 @@ $root = Split-Path -Parent $PSScriptRoot
 $wrapper = Join-Path $PSScriptRoot 'msvc.cmd'
 $folders = 'native/dcsqvcull', 'native/binaural'  # all the engine module is compiled from
 $work = Join-Path $root 'artifacts/same-code'
-$tree = Join-Path $work 'tree'; $build = Join-Path $work 'build'
+$tree = Join-Path $work 'tree'; $buildDir = Join-Path $work 'build'
 $outputs = @('DcsQvCull.dll', 'DcsQvCullPayload.dll') + @(if ($Tests) { 'test/test_main.exe', 'test/DcsQvCullAudioE2ETests.exe' })
+$units = @('src/main.cpp') + @(if ($Tests) { 'test/test_main.cpp', 'test/audio_e2e_test.cpp' })
 $targets = @('DcsQvCull', 'DcsQvCullPayload') + @(if ($Tests) { 'DcsQvCullTests', 'DcsQvCullAudioE2ETests' })
 
 function Clear-Folder([string]$path) {
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $path | Out-Null
 }
+# <keep>/<unit>.txt: what the compiler reads for each unit, by its own command line in this build.
+function Write-Texts([string]$keep) {
+    Clear-Folder $keep
+    $commands = Get-Content -LiteralPath (Join-Path $buildDir 'compile_commands.json') -Raw | ConvertFrom-Json
+    foreach ($u in $units) {
+        $one = @($commands | Where-Object { $_.file.Replace('\', '/').EndsWith("native/dcsqvcull/$u") })[0]
+        if (-not $one) { throw "No compile command for $u." }
+        $text = Join-Path $keep "$(Split-Path -LeafBase $u).txt"; $answers = Join-Path $buildDir 'preprocess.rsp'
+        $options = $one.command -replace '^("[^"]+"|\S+)\s+' -replace '\s/F[od]("[^"]*"|\S*)' -replace '\s[-/]c(?=\s)'
+        Set-Content -LiteralPath $answers -Value "$options /P /EP `"/Fi$text`"" -Encoding utf8BOM
+        Push-Location $buildDir
+        try { $said = @(& $wrapper cl "@$answers" 2>&1) } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $text)) { $said | Select-Object -Last 20 | Out-Host; throw "The preprocessor failed on $u." }
+        [IO.File]::WriteAllLines($text, [string[]]@([IO.File]::ReadLines($text) | Where-Object { $_.Trim() }))
+    }
+}
 # A clean build folder every time: files put back with an older date would look unchanged to ninja.
 function Build-Tree([string]$keep) {
-    Clear-Folder $build
+    Clear-Folder $buildDir
     $flags = if ($Tests) { '-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /EHsc /Brepro', '-DCMAKE_C_FLAGS=/DWIN32 /D_WINDOWS /Brepro', '-DCMAKE_EXE_LINKER_FLAGS=/machine:x64 /Brepro' } else { @() }
     $log = Join-Path $work 'build.log'
-    & $wrapper cmake -S (Join-Path $tree 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDCSQV_DEV_RESEARCH=OFF -DDCSQV_DEV_SRVTRIM=ON @flags *> $log
+    & $wrapper cmake -S (Join-Path $tree 'native/dcsqvcull') -B $buildDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DDCSQV_DEV_RESEARCH=OFF -DDCSQV_DEV_SRVTRIM=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON @flags *> $log
     if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $log -Tail 30; throw "Configuration failed ($log)." }
-    & $wrapper cmake --build $build --parallel (Get-BuildJobs) --target @targets *>> $log
+    if (-not $Build) { Write-Texts $keep; return }
+    & $wrapper cmake --build $buildDir --parallel (Get-BuildJobs) --target @targets *>> $log
     if ($LASTEXITCODE -ne 0) { Select-String -LiteralPath $log -Pattern 'error' | Select-Object -First 20 -ExpandProperty Line; throw "The build failed ($log)." }
     Clear-Folder $keep
-    foreach ($o in $outputs) { Copy-Item -LiteralPath (Join-Path $build $o) -Destination $keep }
-    foreach ($o in Get-ChildItem -LiteralPath $build -Recurse -Filter '*.obj' | Where-Object FullName -NotMatch 'CompilerId|TryCompile') {
-        $to = Join-Path $keep "objects/$([IO.Path]::GetRelativePath($build, $o.FullName))"
+    foreach ($o in $outputs) { Copy-Item -LiteralPath (Join-Path $buildDir $o) -Destination $keep }
+    foreach ($o in Get-ChildItem -LiteralPath $buildDir -Recurse -Filter '*.obj' | Where-Object FullName -NotMatch 'CompilerId|TryCompile') {
+        $to = Join-Path $keep "objects/$([IO.Path]::GetRelativePath($buildDir, $o.FullName))"
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
         Move-Item -LiteralPath $o.FullName -Destination $to
     }
@@ -54,7 +75,7 @@ $commit = (& git -C $root rev-parse --verify "$Base^{commit}"); if ($LASTEXITCOD
 # The base's build is known by its sources (their git tree ids) and the compiler.
 $trees = foreach ($f in $folders) { & git -C $root rev-parse "${commit}:$f"; if ($LASTEXITCODE -ne 0) { throw "$f is not in $Base." } }
 $compiler = @(& $wrapper where cl)[0]
-$key = (@($trees) + $compiler + "tests=$([bool]$Tests)") -join "`n"
+$key = (@($trees) + $compiler + "tests=$([bool]$Tests) build=$([bool]$Build)") -join "`n"
 $baseDir = Join-Path $work 'base'; $keyFile = Join-Path $work 'base.key'
 if ($Fresh -or -not (Test-Path -LiteralPath $keyFile) -or (Get-Content -LiteralPath $keyFile -Raw).Trim() -ne $key) {
     New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -81,6 +102,21 @@ $hereDir = Join-Path $work 'here'
 Build-Tree $hereDir
 
 $name = "$Base ($($commit.Substring(0, 8)))"
+if (-not $Build) {
+    $different = 0
+    foreach ($u in $units) {
+        $n = "$(Split-Path -LeafBase $u).txt"
+        $a = [IO.File]::ReadAllLines((Join-Path $baseDir $n)); $b = [IO.File]::ReadAllLines((Join-Path $hereDir $n))
+        $i = 0; $end = [Math]::Min($a.Length, $b.Length)
+        while ($i -lt $end -and $a[$i] -ceq $b[$i]) { ++$i }
+        if ($i -eq $a.Length -and $i -eq $b.Length) { Write-Host "same text   $u  ($i lines)"; continue }
+        ++$different
+        Write-Host "OTHER TEXT  $u  ($($a.Length) -> $($b.Length) lines), first here:`n  was: $($a[$i])`n  is:  $($b[$i])"
+    }
+    if ($different) { Write-Host "Not the same text as $name; -Build tells whether the code is the same."; exit 1 }
+    Write-Host "The compiler reads the same text as in $name."
+    exit 0
+}
 $was = Get-Hashes $baseDir; $is = Get-Hashes $hereDir
 foreach ($n in $was.Keys) { Write-Host $(if ($was[$n] -eq $is[$n]) { "same bytes   $n  $($is[$n])" } else { "other bytes  $n  $($was[$n]) -> $($is[$n])" }) }
 if (-not @($was.Keys | Where-Object { $was[$_] -ne $is[$_] })) { Write-Host "The same bytes as $name."; exit 0 }
