@@ -117,11 +117,6 @@ void TickEngineParts() {
       (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_cubeLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
   if (!g_benchRunningFlag.load()) ApplyWaterSkip(g_engineOff.load());  // W1 (default 0: nothing installed)
-  // F9 water merge / frustum instrument / logic wait (default 0: nothing installed): installs once Visualizer.dll is in,
-  // the "water merge:" window line every [Water] MergeLogSec.
-  if (!g_benchRunningFlag.load() && (g_cfg.waterMerge || g_cfg.waterFrustumLog || g_cfg.logicWait || wmerge::g_mode.load()))
-    ApplyWaterMerge(g_engineOff.load());
-  wmerge::WorkerTick();
   {  // W1: the "water skip:" line every 10 s while its intercept is in (only when counters moved)
     static ULONGLONG lastW1 = 0;
     if (ptiming::g_intercept.load() && GetTickCount64() - lastW1 >= 10000) {
@@ -353,11 +348,10 @@ void OnPayloadThreadFault(const void* body) {
   d3dsub::Kill("the worker thread died");  // submission thread: closed at the render thread's next check
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
-  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
+  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip,
   // VB pin, three views, focus twin.
   w1::g_mode = 0;
   w1::g_benchMode = -1;
-  wmerge::SetMode(0);
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
   tvc::g_engaged = false;  // three views (research builds): the right periphery drawn whole again (vstrip arms only while engaged)
   ftwin::g_active = false;  // focus twin: DCS draws everything

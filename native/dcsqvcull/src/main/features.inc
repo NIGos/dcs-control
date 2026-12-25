@@ -61,7 +61,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "cube_overlap.h"  // [D3D] CubeOverlap (default 0, live): the cockpit cube filter's passes without the waits between them
 #include "late_run.h"  // [D3D] LateDrawRuns (default 0, live): repeated state left out in DCS's transparent passes; HUD / display cost line
 #include "altitude_export.h"  // Depth boost's low-altitude gate: the Lua hook's height above the ground ([Perception] AltitudeExport)
-#include "water_merge.h"  // F9 ([Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait; default 0): water sample merge, its instrument, DCS's logic wait
 #include "perf_mon.h"  // R30: env/perf/features/warmup/toggle/vram lines and the governor's driver
 #include "thread_place.h"  // R39: [Threads] Census (default off) / WorkerPlacement (R44: default 2, selective)
 #include "frame_timeline.h"  // R52: [Perf] FrameTimeline / PoseProbe / EventLog (measure only, default 0)
