@@ -1197,13 +1197,14 @@ void RealCacheWrongPick(ID3D11Device* d, const std::vector<shsrc::Source>& from)
         "G-buffer set, a G-buffer file for the flat set) and pass on the right one");
 }
 void RealCacheTest() {
-  const std::wstring live = shsrc::LiveDir();
   const std::vector<shsrc::Source> all = shsrc::Sources();
   const shsrc::Source* src = nullptr;  // the first source with both tree sets
   for (const shsrc::Source& s : all)
     if (!src && !shsrc::Find({s}, shsrc::IsTree).empty() && !shsrc::Find({s}, shsrc::IsTreeShadow).empty()) src = &s;
-  if (!src && !shsrc::IsDir(live)) {
-    QvSkip("bbpk: no DCS shader cache on this PC: real cache build test\n");
+  bool shipped = false;
+  for (const shsrc::Source& s : all) shipped = shipped || s.shipped;
+  if (!src && !shipped) {  // DCS's own caches have them all: none known there is a fault, a Saved Games cache may lack them
+    QvSkip("bbpk: no DCS shader cache with the tree shaders on this PC: real cache build test\n");
     return;
   }
   estest::Warp w;
