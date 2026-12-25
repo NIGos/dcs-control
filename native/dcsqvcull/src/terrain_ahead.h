@@ -21,21 +21,13 @@
 
 #include <immintrin.h>
 
-#include <cstdint>
-#include <cstring>
+#include "terrain_list.h"
 
 namespace tahead {
 
-constexpr uint32_t kGroups = 0x10, kGroupSize = 0x38, kGroupItems = 0x20, kRecSize = 0x68, kRecItem = 0x58, kItemMat = 8,
-                   kItemLate = 0xa0, kCtxSkip = 0x380, kSkipGroups = 0x32;
+constexpr uint32_t kItemLate = 0xa0;
 constexpr int kMaxAhead = 32;
 
-template <typename T>
-inline T Rd(const void* p, size_t off) {
-  T v;
-  memcpy(&v, static_cast<const uint8_t*>(p) + off, sizeof(v));
-  return v;
-}
 inline void Hint(const void* p, size_t off = 0) {
   _mm_prefetch(reinterpret_cast<const char*>(reinterpret_cast<uintptr_t>(p) + off), _MM_HINT_T0);
 }

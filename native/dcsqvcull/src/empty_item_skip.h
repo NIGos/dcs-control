@@ -55,6 +55,7 @@
 #include "empty_item_image.h"
 #include "empty_item_list.h"
 #include "empty_item_way.h"
+#include "terrain_list.h"
 
 namespace eiskip {
 
@@ -202,7 +203,7 @@ bool PassRaw(const void* ctx, Pass& p, bool vert = false) {
     return false;
   }
 }
-// DCS's list, as terrain_ahead.h has it: groups of records, an item in each.
+// DCS's list, as terrain_list.h has it: groups of records, an item in each.
 struct Walk {
   const uint8_t* self = nullptr;
   const uint8_t* view = nullptr;  // DCS's view object, as the loop hands it to the items

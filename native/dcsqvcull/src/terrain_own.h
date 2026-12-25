@@ -40,6 +40,8 @@
 // Included once from main.cpp (main/features.inc) after terrain_slots.h and terrain_items.h, inside its anonymous namespace.
 #pragma once
 
+#include "terrain_list.h"
+
 namespace town {
 
 using tahead::Rd;
@@ -889,7 +891,7 @@ int SeeView() {
   return g_map.Lookup(t);
 }
 
-// DCS's two lists of this call, as its own loop reads them (terrain_ahead.h): the instance-layer list, drawn without the loaded test,
+// DCS's two lists of this call, as its own loop reads them (terrain_list.h): the instance-layer list, drawn without the loaded test,
 // and the groups. `ctx` is the context its items get: the render call has another one. Of an item only its vtable, next to the material DCS reads for every listed item.
 constexpr uint32_t kMaxList = 1u << 16;
 constexpr DWORD kTooLong = 0xE0515601;  // ours: such a list counts as not read
