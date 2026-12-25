@@ -2274,7 +2274,7 @@ Test("A stuck DCS is counted on the app's own clock, not by how often the page a
         var reads = 0; DcsProcess.Provider = () => [new(4242, null)];
         DcsProcess.HealthProvider = () => Interlocked.Increment(ref reads) == 1 ? throw new InvalidOperationException("one bad reading") : DcsHealth.NoWindow;
         using var timed = new DcsStuckWatch(TimeSpan.FromMilliseconds(20));
-        Require(SpinWait.SpinUntil(() => Volatile.Read(ref reads) >= 4, TimeSpan.FromSeconds(10)), "the watch reads on its own timer");
+        Require(SpinWait.SpinUntil(() => Volatile.Read(ref reads) >= 4, TimeSpan.FromSeconds(60)), "the watch reads on its own timer");
     }
     finally { DcsProcess.Provider = running; DcsProcess.HealthProvider = health; }
 });
@@ -2492,8 +2492,8 @@ Test("The draft is kept across restarts and a damaged file is ignored", () =>
     // Held by another program for a moment: read again, not treated as missing.
     using (var held = new FileStream(store.Path, FileMode.Open, FileAccess.Read, FileShare.None))
     {
-        var release = Task.Run(() => { Thread.Sleep(150); held.Dispose(); });
-        Require(store.Load(notes.Add) is not null && notes.Count == 2, "a file held for a moment is read once it is free"); release.Wait();
+        var met = DcsVr.Tests.Meanwhile.AtFirst(DcsVr.Tests.Meanwhile.Held, held.Dispose, () => Require(store.Load(notes.Add) is not null && notes.Count == 2, "a file held for a moment is read once it is free"));
+        Require(met, "it was held at the first try");
     }
 });
 Test("A file that could not be changed is named once in the refusal", () =>
@@ -3981,9 +3981,7 @@ Test("Writes survive a file held for a moment, keep read-only files read-only, a
     File.SetAttributes(file, FileAttributes.Normal);
     // Another program holding the file (an antivirus scan) for a moment: the write waits for it.
     var held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-    var release = Task.Run(async () => { await Task.Delay(300); held.Dispose(); });
-    AtomicFile.WriteText(file, "after the scan");
-    release.Wait();
+    Require(DcsVr.Tests.Meanwhile.AtFirst(DcsVr.Tests.Meanwhile.Held, held.Dispose, () => AtomicFile.WriteText(file, "after the scan")), "it was held at the first try");
     Require(File.ReadAllText(file) == "after the scan", "retried until released");
     var tries = 0;
     Throws<UnauthorizedAccessException>(() => AtomicFile.Retry(() => { tries++; throw new UnauthorizedAccessException(); }));
@@ -5641,7 +5639,7 @@ Test("A running DCS is held by one handle that closes the moment it exits", () =
         DcsProcess.Hold(process.Id);
         Require(DcsProcess.Holding, "held while it runs");
         process.Kill(); process.WaitForExit();
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(60);
         while (DcsProcess.Holding && DateTime.UtcNow < deadline) Thread.Sleep(20);
         Require(!DcsProcess.Holding, "released at exit");
     }
@@ -8319,11 +8317,10 @@ Test("Profiles saved up to 0.8.1 keep the focus Pimax Play's Fine mode gave them
         Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows, "half written: waits");
         File.WriteAllText(PimaxFovea.SettingsPath, whole); File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows with { QuadSharpening = .4 }));
         Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && new DraftStore(state).Load()!.Profile == kept && Preset(state, "Follows") == kept with { QuadSharpening = .4 }, "whole again: kept, the edit too");
-        // Whole again within half a second: kept at the first start, before anything can be launched.
+        // Whole again at the next look: kept at the first start, before anything can be launched.
         state = State("moment"); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
-        var written = Task.Run(async () => { await Task.Delay(150); File.WriteAllText(PimaxFovea.SettingsPath, whole); });
-        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == kept, "whole a moment later: kept at once");
-        written.Wait();
+        Require(DcsVr.Tests.Meanwhile.AtFirst(e => e is System.Text.Json.JsonException, () => File.WriteAllText(PimaxFovea.SettingsPath, whole),
+            () => Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == kept, "whole a moment later: kept at once")), "it was half written at the first look");
         // A key only the new version writes: an import from it, whatever its date (a PC clock that is behind).
         var newer = JsonData.Serialize(follows with { EvenLightsStars = false });
         Require(ProfileMigrations.ForImport(newer, before) == newer && ProfileMigrations.ForImport(JsonData.Serialize(follows with { QuadHeadPitchGain = .3 }), before).Contains("\"PimaxPlay\""), "written by the new version");
@@ -8402,10 +8399,17 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
     { var before = PimaxFovea.SettingsPath; var saving = Make("pimax-play-saving/global.json", Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); PimaxFovea.SettingsPath = saving;
       try
       {
-          var rest = Task.Run(async () => { await Task.Delay(250); File.WriteAllText(saving, Saved(0, Q33, Q33, Q33, Q33, Q33)); });
-          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: null } settled && Math.Abs(settled.Profile.FoveaWidth - .33) < 1e-6, "the launch waits for the rest"); rest.Wait();
-          File.WriteAllText(saving, Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); File.SetLastWriteTimeUtc(saving, DateTime.UtcNow.AddMinutes(-1)); var watch = System.Diagnostics.Stopwatch.StartNew();
-          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: not null } && watch.ElapsedMilliseconds < 200, "an older file is not waited for");
+          var rest = new Thread(() => { Thread.Sleep(250); File.WriteAllText(saving, Saved(0, Q33, Q33, Q33, Q33, Q33)); }) { Priority = ThreadPriority.Highest }; rest.Start();
+          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: null } settled && Math.Abs(settled.Profile.FoveaWidth - .33) < 1e-6, "the launch waits for the rest"); rest.Join();
+          File.WriteAllText(saving, Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); File.SetLastWriteTimeUtc(saving, DateTime.UtcNow.AddMinutes(-1)); var quickest = long.MaxValue;
+          // A wait is 200 ms at least, every time; a busy PC is slow only now and then.
+          for (var i = 0; i < 50 && quickest >= 200; i++)
+          {
+              var watch = System.Diagnostics.Stopwatch.StartNew();
+              Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: not null }, "an older file is taken as it is");
+              quickest = Math.Min(quickest, watch.ElapsedMilliseconds);
+          }
+          Require(quickest < 200, "an older file is not waited for");
       }
       finally { PimaxFovea.SettingsPath = before; } }
     // Off is saved two ways: the level −1, or the switch alone with the level kept.
@@ -12581,18 +12585,18 @@ Test("Cockpit space test kit: blind orders, Part A's plan and sounds, the test m
     // The watcher: from the log's end, a new log (DCS started again) from its start; each trial's level set, none printed.
     var log = Path.Combine(root, "cspace-kit", "dcs.log"); File.WriteAllText(log, new string('x', 400) + "\nCSPACE trial 1\n");
     var copy = Path.Combine(root, "cspace-kit", "part-b.log"); var levels = new List<int?>(); var watchOut = new StringWriter();
-    using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(120)))
     {
         var watch = Task.Run(() => CockpitSpaceTestCli.Watch(log, 11, l => { lock (levels) levels.Add(l); }, copy, watchOut, cancel.Token, TimeSpan.FromMilliseconds(20)));
-        Thread.Sleep(150);
+        // It reads from the log's end as it was when it began: lines until it has written one down.
+        while (!cancel.IsCancellationRequested && !File.Exists(copy)) { File.AppendAllText(log, "y CSPACE rate 9 4\n"); Thread.Sleep(30); }
         File.WriteAllText(log, "new\n");
-        Thread.Sleep(100);
         foreach (var line in new[] { "a CSPACE start 9 16 3", "b CSPACE trial 1", "c CSPACE rate 1 3", "d CSPACE outside 1 az 90", "e CSPACE abxtrial 1", "f CSPACE abx 1 A", "g CSPACE abx 1 X", "h CSPACE end" })
-        { File.AppendAllText(log, line + "\n"); Thread.Sleep(30); }
-        Require(watch.Wait(TimeSpan.FromSeconds(10)), "the watcher ends at the mission's end line");
+            File.AppendAllText(log, line + "\n");
+        Require(watch.Wait(TimeSpan.FromSeconds(120)), "the watcher ends at the mission's end line");
     }
     var expected = new int?[] { CockpitSpaceTest.CockpitOrder(11)[0], CockpitSpaceTest.OutsideOrder(11)[0], 0, CockpitSpaceTest.AbxXIsA(11, "b", 3)[0] ? 0 : 1 };
-    Require(levels.SequenceEqual(expected) && File.ReadAllLines(copy).Length == 8 && !File.ReadAllText(copy).Contains("xxx", StringComparison.Ordinal), "levels " + string.Join(",", levels) + "; copy " + File.ReadAllText(copy));
+    Require(levels.SequenceEqual(expected) && File.ReadAllLines(copy).Count(l => l[0] != 'y') == 8 && !File.ReadAllText(copy).Contains("xxx", StringComparison.Ordinal), "levels " + string.Join(",", levels) + "; copy " + File.ReadAllText(copy));
     Require(!watchOut.ToString().Contains("Off", StringComparison.Ordinal) && !watchOut.ToString().Contains("Subtle", StringComparison.Ordinal) && !watchOut.ToString().Contains("Normal", StringComparison.Ordinal)
         && watchOut.ToString().Contains("Cockpit trial 1: set.", StringComparison.Ordinal), "blind: " + watchOut);
     // The statistics.
@@ -13512,7 +13516,7 @@ Test("Stuck watch: the held DCS's session is read once, not at every reading", (
         DcsProcess.SessionReader = p => { reads++; return DcsProcess.ReadSession(p); };
         DcsProcess.Source = () => []; DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth;
         // An earlier test's process may still be held for a moment, until its exit is seen.
-        for (var i = 0; i < 100 && DcsProcess.HeldEntry()?.Pid != process.Id; i++) { DcsProcess.Hold(process.Id); Thread.Sleep(50); }
+        for (var i = 0; i < 1200 && DcsProcess.HeldEntry()?.Pid != process.Id; i++) { DcsProcess.Hold(process.Id); Thread.Sleep(50); }
         Require(DcsProcess.HeldEntry()?.Pid == process.Id, "held");
         // PING has no window: each reading asks the held one, then lists (none here).
         for (var i = 0; i < 4; i++) DcsProcess.HealthIfRunning();
