@@ -2,6 +2,7 @@
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 #include "xrfg/hud_symbology.hpp" // DCS Control (0049)
+#include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
 #include "xrfg/implicit_layer.hpp" // DCS Control (0104): kFgQualityKeys
 
 #include <windows.h>
@@ -2136,6 +2137,10 @@ struct D3D12FrameSynthesizer::Impl {
     // next submission's; previous_cockpit_mask the retained capture's; the
     // pair_ ones are what the pair being recorded binds.
     std::shared_ptr<D3D12CockpitMaskFrame> pending_cockpit_mask;
+    // DCS Control (0230): the display poses (set_hud_display_poses): pending
+    // the next submission's, pair_ what the pair being recorded re-adds by.
+    D3D12HudDisplayPoses pending_hud_display{};
+    D3D12HudDisplayPoses pair_hud_display{};
     std::shared_ptr<D3D12CockpitMaskFrame> previous_cockpit_mask;
     std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_current;
     std::shared_ptr<D3D12CockpitMaskFrame> pair_mask_previous;
@@ -7601,6 +7606,9 @@ struct D3D12FrameSynthesizer::Impl {
     // previous one, never both. Collimated symbology through the head
     // rotation between that frame's camera and the synthetic's (the
     // composition's own camera mapping), helmet symbology where it was.
+    // DCS Control (0230): or, with the output's display pose
+    // (pair_hud_display), where the runtime's reprojection to that pose puts
+    // it back where it was in its own frame (HudRotation::helmet_rotate).
     void record_hud_readd(ID3D12GraphicsCommandList* list, WorkSlot& slot, const RollingSource& previous_source,
         const RollingSource& current_source, std::span<const D3D12ReprojectionView> target_views,
         std::uint32_t synthetic_destination_index) noexcept {
@@ -7679,15 +7687,50 @@ struct D3D12FrameSynthesizer::Impl {
                 // symbology of the previous frame (head-locked: the same
                 // tangent, not the same pixel) is found by its tangents.
                 rotation.helmet_by_tangents = foveated_focus_layer() && !from_current;
+                // DCS Control (0230): the helmet symbology head-locked on the
+                // headset, from the eye's predicted orientation at this
+                // output's display time (none: as above).
+                bool helmet_locked = false;
+                double helmet_angle = 0.0;
+                if (!output_is_current(output) && output < pair_hud_display.valid.size() &&
+                    pair_hud_display.valid[output] && eye < 2U) {
+                    const Quaternion& display = pair_hud_display.eyes[output][eye];
+                    const Quaternion& target = target_views[index].pose.orientation;
+                    if (const auto q = helmet_head_lock::target_to_display(
+                            {display.x, display.y, display.z, display.w}, {target.x, target.y, target.z, target.w})) {
+                        rotation.helmet_rotate = true;
+                        rotation.helmet_to_source = {q->x, q->y, q->z, q->w};
+                        rotation.helmet_by_tangents = false;
+                        helmet_locked = true;
+                        helmet_angle = helmet_head_lock::angle_deg(*q);
+                    }
+                }
                 // DCS Control (0054): the pair's decision, not the frame's own flag.
                 const bool with_alpha = eye < alpha.size() && alpha[eye];
+                bool helmet_rotated = false; // DCS Control (0230)
                 const bool recorded = hud_passes->record_readd(list, slot_index, hud_pair.next_call++, destination,
                     srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
                     hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
-                    clean, rotation, with_alpha);
+                    clean, rotation, with_alpha, &helmet_rotated);
                 if (recorded && current->counters) {
                     (from_current ? current->counters->hud_from_current : current->counters->hud_from_previous)
                         .fetch_add(1U, std::memory_order_relaxed);
+                    // DCS Control (0230): cockpit_mask result=26, only where
+                    // the layer runs the head lock (the key off: nothing
+                    // counted, no record): head-locked where the pass drew
+                    // the rotation, else as before (no pose for the output,
+                    // a rotation the pass refused, or nothing to draw).
+                    if (helmet_locked && helmet_rotated) {
+                        const auto mdeg = static_cast<std::uint64_t>(std::min(helmet_angle * 1000.0, 1.0e9));
+                        current->counters->hud_helmet_locked.fetch_add(1U, std::memory_order_relaxed);
+                        current->counters->hud_helmet_angle_mdeg.fetch_add(mdeg, std::memory_order_relaxed);
+                        std::uint64_t seen = current->counters->hud_helmet_angle_max_mdeg.load(std::memory_order_relaxed);
+                        while (mdeg > seen && !current->counters->hud_helmet_angle_max_mdeg.compare_exchange_weak(
+                                                  seen, mdeg, std::memory_order_relaxed)) {
+                        }
+                    } else if (pair_hud_display.requested) {
+                        current->counters->hud_helmet_unlocked.fetch_add(1U, std::memory_order_relaxed);
+                    }
                     if (with_alpha) { // DCS Control (0054)
                         current->counters->hud_alpha_readds.fetch_add(1U, std::memory_order_relaxed);
                     }
@@ -11553,6 +11596,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0031): consumed by this submission whatever happens.
         std::shared_ptr<D3D12CockpitMaskFrame> prime_mask = std::move(pending_cockpit_mask);
         pending_cockpit_mask.reset();
+        pending_hud_display = {}; // DCS Control (0230)
         // Foveated layers, round 8: the focus layer's scale, for the
         // periphery layer's detection (also said by every pair's plan; here
         // so that the first pair has it). Nothing without a link.
@@ -11700,6 +11744,9 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0031): consumed by this submission whatever happens.
         std::shared_ptr<D3D12CockpitMaskFrame> current_mask = std::move(pending_cockpit_mask);
         pending_cockpit_mask.reset();
+        // DCS Control (0230): likewise the display poses.
+        pair_hud_display = pending_hud_display;
+        pending_hud_display = {};
         if (output_ticket == nullptr) {
             return E_POINTER;
         }
@@ -12483,6 +12530,17 @@ void D3D12FrameSynthesizer::set_cockpit_mask(
         std::scoped_lock lock(mutex_);
         if (impl_ != nullptr) {
             impl_->pending_cockpit_mask = std::move(frame);
+        }
+    } catch (...) {
+    }
+}
+
+// DCS Control (0230).
+void D3D12FrameSynthesizer::set_hud_display_poses(const D3D12HudDisplayPoses& poses) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (impl_ != nullptr) {
+            impl_->pending_hud_display = poses;
         }
     } catch (...) {
     }

@@ -27,7 +27,7 @@
 // copy at the symbol's source pixel), out = B * (1 - a) + S, one draw with
 // dual-source blending (ONE, INV_SRC1_ALPHA). Never a cross-fade of two frames.
 //
-// Root signature: t0-t2 (a table), these 44 constants at b0.
+// Root signature: t0-t2 (a table), these 48 constants at b0 (DCS Control (0230): 44 before).
 //
 // DCS Control (0055): the removal in place. HudRemovePS reads P at the pixel
 // minus SourceOffset in slice SourceSlice of Image: a window-sized backup of
@@ -65,6 +65,11 @@ cbuffer HudParameters : register(b0) {
     int2 SourceOffset;
     uint SourceSlice;
     uint SourcePadding;
+    // DCS Control (0230): the helmet symbology's rotation (Flags bit 6): a
+    // target ray into the eye's camera at the synthetic's display time, where
+    // the runtime's reprojection shows it; the helmet symbology, head-locked,
+    // is read there through the source frame's tangents.
+    float4 HelmetToSource;
 };
 
 struct HudVertex {
@@ -163,11 +168,13 @@ float3 rotate_by_quaternion(float4 quaternion, float3 input_vector) {
 
 // The source frame's eye uv that shows the target uv's direction (the head
 // rotation at infinity); false behind the source camera.
-bool rotated_uv(float2 uv, out float2 source) {
+// DCS Control (0230): by any rotation (the collimated part's TargetToSource,
+// the helmet part's HelmetToSource).
+bool rotated_uv_by(float4 rotation, float2 uv, out float2 source) {
     const float2 tangent = float2(
         lerp(TargetTangents.x, TargetTangents.y, uv.x),
         lerp(TargetTangents.z, TargetTangents.w, uv.y));
-    const float3 ray = rotate_by_quaternion(TargetToSource, float3(tangent, -1.0));
+    const float3 ray = rotate_by_quaternion(rotation, float3(tangent, -1.0));
     const bool ahead = ray.z < -1.0e-5;
     const float2 s = ray.xy / (ahead ? -ray.z : 1.0);
     source = ahead
@@ -175,6 +182,10 @@ bool rotated_uv(float2 uv, out float2 source) {
               (SourceTangents.z - s.y) / (SourceTangents.z - SourceTangents.w))
         : float2(-1.0, -1.0);
     return ahead;
+}
+
+bool rotated_uv(float2 uv, out float2 source) {
+    return rotated_uv_by(TargetToSource, uv, source);
 }
 
 float4 HudRemovePS(HudVertex input) : SV_Target {
@@ -201,7 +212,8 @@ float2 same_tangent_uv(float2 uv) {
 }
 
 // The collimated part (class 1, at `collimated_uv`) and the helmet part
-// (class 2, at `helmet_uv`: the pixel itself, unless Flags bit 5).
+// (class 2, at `helmet_uv`: the pixel itself, unless Flags bit 5, or bit 6:
+// DCS Control (0230), through HelmetToSource; behind the camera, none).
 void readd_parts(float2 uv, out float4 collimated, out float2 collimated_uv, out float4 helmet,
     out float2 helmet_uv) {
     collimated = float4(0.0, 0.0, 0.0, 0.0);
@@ -215,10 +227,16 @@ void readd_parts(float2 uv, out float4 collimated, out float2 collimated_uv, out
         collimated = eye_emission(collimated_uv, 2u);
     }
     helmet_uv = uv;
-    [branch] if ((Flags & 32u) != 0u) {
+    bool helmet_visible = true;
+    [branch] if ((Flags & 64u) != 0u) {
+        helmet_visible = rotated_uv_by(HelmetToSource, uv, helmet_uv);
+    } else if ((Flags & 32u) != 0u) {
         helmet_uv = same_tangent_uv(uv);
     }
-    helmet = eye_emission(helmet_uv, 4u);
+    helmet = float4(0.0, 0.0, 0.0, 0.0);
+    if (helmet_visible) {
+        helmet = eye_emission(helmet_uv, 4u);
+    }
 }
 
 float4 HudReaddPS(HudVertex input) : SV_Target {

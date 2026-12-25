@@ -26,6 +26,7 @@
 #include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
 #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
 #include "xrfg/hud_symbology.hpp"
+#include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
 #include "xrfg/implicit_layer.hpp"
 
 #include <windows.h>
@@ -42,6 +43,7 @@
 #include <chrono> // DCS Control (0040)
 #include <cmath>
 #include <cstdint>
+#include <cstdlib> // DCS Control (0230)
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -93,11 +95,17 @@ constexpr UINT kViewWidth = 24;
 
 class Gpu final {
 public:
-    Gpu() {
+    Gpu() : Gpu(nullptr) {}
+    // DCS Control (0230): on `hardware` (the HUD helmet bench); null: WARP.
+    explicit Gpu(IUnknown* hardware) {
         ComPtr<IDXGIFactory4> factory;
         require_hresult(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())), "CreateDXGIFactory2");
         ComPtr<IDXGIAdapter> adapter;
-        require_hresult(factory->EnumWarpAdapter(IID_PPV_ARGS(adapter.GetAddressOf())), "EnumWarpAdapter");
+        if (hardware == nullptr) {
+            require_hresult(factory->EnumWarpAdapter(IID_PPV_ARGS(adapter.GetAddressOf())), "EnumWarpAdapter");
+        } else {
+            require_hresult(hardware->QueryInterface(IID_PPV_ARGS(adapter.GetAddressOf())), "the bench's adapter");
+        }
         require_hresult(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
                             IID_PPV_ARGS(device.GetAddressOf())),
             "D3D12CreateDevice(WARP)");
@@ -3035,6 +3043,16 @@ void test_pupil_fov_relabel(Gpu& gpu) {
 
 int main() {
     try {
+        // DCS Control (0230): the HUD helmet bench alone (label bench).
+        char* bench = nullptr;
+        std::size_t bench_length = 0;
+        if (_dupenv_s(&bench, &bench_length, "XRFG_TEST_HUD_HELMET_BENCH") == 0 && bench != nullptr) {
+            const bool on = bench[0] == '1';
+            std::free(bench);
+            if (on) {
+                return run_hud_helmet_bench();
+            }
+        }
         test_ini();
         test_live_ini_section(); // DCS Control (0066)
         test_parallax_and_focus_math(); // DCS Control (0034)

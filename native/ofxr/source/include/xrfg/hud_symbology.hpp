@@ -123,16 +123,34 @@ struct HudRotation {
     // source frame and the target. Needs the tangents above; used with or
     // without `enabled`.
     bool helmet_by_tangents{};
+    // DCS Control (0230): the helmet symbology head-locked on the headset
+    // (xrfg/helmet_head_lock.hpp, GitHub #64). The synthetic goes to the
+    // runtime with the current real frame's pose, and the runtime's
+    // reprojection carries it to the head pose at the synthetic's own display
+    // time: that moved 0049's "where it was" with the world. With this, a
+    // target pixel's direction is turned by `helmet_to_source` (the target
+    // camera into the eye's camera at the display time: conj(display) *
+    // target) and the helmet symbology read where that direction lies in the
+    // source frame's tangents, so the reprojection puts it back where it was
+    // in its own frame. Needs the tangents above; takes the place of
+    // `helmet_by_tangents` (identity: the same mapping).
+    bool helmet_rotate{};
+    std::array<float, 4> helmet_to_source{0.0F, 0.0F, 0.0F, 1.0F};
 };
 
 // The shader's mapping on the CPU: the source frame's eye uv showing target
 // eye uv (u, v) (0..1, v down); false behind the source camera.
 [[nodiscard]] bool hud_rotate_uv(const HudRotation& rotation, float u, float v, float& source_u,
     float& source_v) noexcept;
+// DCS Control (0230): the helmet part's mapping on the CPU (helmet_to_source
+// through the same tangents); false behind the source camera.
+[[nodiscard]] bool hud_helmet_rotate_uv(const HudRotation& rotation, float u, float v, float& source_u,
+    float& source_v) noexcept;
 
 // The pixels a pass needs to touch: the eye image's pixels the present views'
 // windows map to (with a re-add's `rotation`, also where the collimated
-// symbology lands), two pixels around, inside `image`. right <= left: none.
+// symbology lands, and with helmet_rotate where the helmet symbology does:
+// DCS Control (0230)), two pixels around, inside `image`. right <= left: none.
 [[nodiscard]] D3D12_RECT hud_pass_rect(
     const HudEyeInput& eye, const HudImageRect& image, const HudRotation* rotation = nullptr) noexcept;
 
@@ -179,10 +197,13 @@ public:
     // synthetic): class 1 through `rotation` (when enabled), class 2 where it
     // was; added, or with `alpha_valid` re-composed over the clean copy
     // `clean_source` (the same frame's, slice `slice`).
+    // DCS Control (0230): `helmet_rotated` (optional) says whether the
+    // helmet rotation was drawn (asked for, valid and the pass not empty).
     [[nodiscard]] bool record_readd(ID3D12GraphicsCommandList* list, std::uint32_t slot, std::uint32_t call,
         ID3D12Resource* destination, DXGI_FORMAT srgb_format, std::uint32_t slice, const HudImageRect& image,
         const HudEyeInput& eye, ID3D12Resource* emission, ID3D12Resource* classes,
-        ID3D12Resource* clean_source, const HudRotation& rotation, bool alpha_valid) noexcept;
+        ID3D12Resource* clean_source, const HudRotation& rotation, bool alpha_valid,
+        bool* helmet_rotated = nullptr) noexcept;
 
 private:
     struct Impl;

@@ -486,6 +486,11 @@ bool read_hud_symbology(const std::filesystem::path& module_directory) noexcept 
     return read_ofxr_switch(module_directory, L"hud_symbology", false);
 }
 
+// DCS Control (0230).
+bool read_hud_helmet_head_lock(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"hud_helmet_head_lock", true);
+}
+
 // Foveated layers.
 bool read_foveated_layers(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"foveated_layers", false);

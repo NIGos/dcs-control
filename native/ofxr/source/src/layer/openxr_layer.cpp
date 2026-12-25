@@ -61,6 +61,7 @@
 
 #include "xrfg/vram_registry.hpp" // DCS Control (0180)
 #include "xrfg/pose_drift.hpp" // DCS Control (0224)
+#include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
 
 namespace xrfg {
 void set_optiscaler_embedded_delegation(bool active) noexcept;
@@ -1370,6 +1371,27 @@ struct SessionState {
     xrfg::pose_drift::Window pose_drift;
     std::uint32_t pose_drift_since_real{};
     bool pose_drift_started{};
+    // DCS Control (0230): `[ofxr] hud_helmet_head_lock` (with hud_symbology;
+    // fixed for the session), the offsets the runtime showed synthetics at by
+    // refreshes before their real frame (note_helmet_shown, any submitting
+    // thread, and the session's state changes: under the mutex), and the
+    // display poses planned for the frame being submitted
+    // (plan_helmet_display_poses and prepare_frame_generation: the
+    // application's xrEndFrame thread only), with their 10 s record
+    // (pose_drift result=10: frames planned, not frames that became a pair).
+    bool hud_helmet_head_lock{};
+    std::mutex helmet_shown_mutex;
+    xrfg::helmet_head_lock::ShownOffsets helmet_shown;
+    XrTime helmet_display_time{};
+    xrfg::D3D12HudDisplayPoses helmet_display{};
+    std::uint64_t helmet_window_start_ms{};
+    std::uint64_t helmet_planned{};
+    std::uint64_t helmet_unplanned{};
+    std::uint64_t helmet_partial{};
+    std::uint32_t helmet_last_reason{};
+    std::array<std::int64_t, 2> helmet_last_offset_ns{};
+    std::uint32_t helmet_last_measured{};
+    std::uint32_t helmet_restarts_logged{};
     std::uint32_t visibility_mask_fetched_version{};
     // DCS Control (0016): fetches at the current version that failed; the
     // version is latched only once both views came back, or after
@@ -3871,6 +3893,40 @@ void note_pose_drift(
             }
         }
         write(pd::pack_speed(record));
+    } catch (...) {
+    }
+}
+
+// DCS Control (0230): the helmet symbology head-locked on the headset
+// (xrfg/helmet_head_lock.hpp). Called next to note_pose_drift, just before a
+// runtime xrEndFrame, with the time the image is shown at, the display time
+// its application frame was rendered for (0 takes the shown time) and the
+// refreshes before its real frame the image was planned at
+// (GeneratedFrameEndInfo::helmet_periods_before: 1 or 2 a pair's synthetic,
+// 0 everything else, which only marks the time for the stall test): the
+// offset by that key, which plan_helmet_display_poses adds to a real frame's
+// display time. Only with the key; one lock, no runtime call.
+void note_helmet_shown(SessionState& state, XrTime shown, XrTime rendered, std::uint32_t periods_before) noexcept {
+    if (!state.hud_helmet_head_lock) {
+        return;
+    }
+    try {
+        std::scoped_lock lock(state.helmet_shown_mutex);
+        state.helmet_shown.note(periods_before, static_cast<std::int64_t>(shown),
+            static_cast<std::int64_t>(rendered != 0 ? rendered : shown));
+    } catch (...) {
+    }
+}
+
+// DCS Control (0230): the shown offsets forgotten (the session's state
+// changed, the reference space is being recentred).
+void reset_helmet_shown(SessionState& state) noexcept {
+    if (!state.hud_helmet_head_lock) {
+        return;
+    }
+    try {
+        std::scoped_lock lock(state.helmet_shown_mutex);
+        state.helmet_shown.reset();
     } catch (...) {
     }
 }
@@ -7861,6 +7917,9 @@ XrResult layer_create_session_impl(
     // DCS Control (0049): fixed for the session (with cockpit_mask).
     state->nvidia_options.hud_symbology = state->nvidia_options.cockpit_mask &&
         xrfg::implicit_layer::read_hud_symbology(current_layer_directory());
+    // DCS Control (0230): fixed for the session (with hud_symbology).
+    state->hud_helmet_head_lock = state->nvidia_options.hud_symbology &&
+        xrfg::implicit_layer::read_hud_helmet_head_lock(current_layer_directory());
     // Foveated layers: fixed for the session.
     state->foveated_layers =
         xrfg::implicit_layer::read_foveated_layers(current_layer_directory());
@@ -11448,6 +11507,12 @@ struct GeneratedFrameEndInfo {
     // DCS Control (0160): the resync level it is judged at: 2 for a frame
     // free cadence planned, its cadence_frames otherwise.
     std::uint32_t cadence_resync_level{};
+    // DCS Control (0230): a synthetic of a pair placed by the cadence: the
+    // refreshes before its real frame it is planned at (1 or 2,
+    // helmet_head_lock::periods_before), the key its shown offset is recorded
+    // by (note_helmet_shown); 0 for everything else (the real frame, a free
+    // cadence slot frame, a prime), which is not recorded.
+    std::uint32_t helmet_periods_before{};
     // DCS Control (0099): under `[ofxr] foveated_layers`, a frame of exactly
     // two projection layers: which of `projections` is the periphery
     // (foveated_periphery_layer); -1 otherwise. The presenter composes the two
@@ -14711,6 +14776,10 @@ void continuous_presenter_main(
                 *state, downstream,
                 source != nullptr ? source->displayTime : submitted.displayTime,
                 request == nullptr ? 'P' : (fresh_synthetic ? 'S' : 'R'));
+            note_helmet_shown( // DCS Control (0230)
+                *state, submitted.displayTime,
+                source != nullptr ? source->displayTime : submitted.displayTime,
+                fresh_synthetic ? request->owned_frame->helmet_periods_before : 0U);
             end_result = with_runtime_entry(state, [&] {
                 return state->fps_overlay
                     // No request is the presenter repeating what it already
@@ -18169,6 +18238,17 @@ void fetch_output_fence(
                 }
                 // DCS Control (0031): for this submission only.
                 generation->synthesizer->set_cockpit_mask(std::move(cockpit_mask));
+                // DCS Control (0230): and the synthetics' display poses, the
+                // ones planned for this frame (none: as before). Not called
+                // with the key off: no second lock of the synthesizer.
+                if (request_pair && state->session->hud_helmet_head_lock) {
+                    xrfg::D3D12HudDisplayPoses poses =
+                        state->session->helmet_display_time == display_time && display_time != 0
+                        ? state->session->helmet_display
+                        : xrfg::D3D12HudDisplayPoses{};
+                    poses.requested = true;
+                    generation->synthesizer->set_hud_display_poses(poses);
+                }
                 submit_result = request_pair
                                     ? generation->synthesizer->submit_pair(
                                           *capture,
@@ -18527,6 +18607,164 @@ void fetch_output_fence(
     }
     return 1.0F - static_cast<float>(period * periods_before_current) /
                       static_cast<float>(interval);
+}
+
+// DCS Control (0230): the head's orientation at each synthetic's display
+// time, for the helmet symbology (D3D12HudDisplayPoses, read by the frame's
+// submit_pair calls through prepare_frame_generation). A synthetic goes down
+// with its real frame's pose and is shown before it: by plan
+// helmet_head_lock::periods_before refreshes earlier (the presenter's display
+// period while it runs, else the runtime's smallest), and by the offsets the
+// runtime actually showed the last pairs' synthetics at for that many
+// refreshes before their real frame once there are enough of them
+// (note_helmet_shown). The runtime is asked where the eyes will be then
+// (xrLocateViews in the frame's projection space), as the application asks
+// for its own frames: not through the runtime entry gate, which serialises
+// the layer's frame and swapchain calls (D3D11 work) with its presenter's
+// xrWaitFrame, and a locate does no D3D11 work. Each output on its own: one
+// that cannot be posed is re-added as before, the other keeps its pose.
+// `skip_led`: a 3X late-skip frame (its one synthetic in the second's slot),
+// `extra`: a second synthetic follows; `slots`: free cadence's slots place
+// the pair, and no pose is given (as before).
+void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& snapshot, std::uint32_t frames,
+    bool skip_led, bool extra, bool slots) noexcept {
+    namespace hl = xrfg::helmet_head_lock;
+    state.helmet_display = {};
+    state.helmet_display_time = 0;
+    if (!state.hud_helmet_head_lock) {
+        return;
+    }
+    try {
+        std::uint32_t reason = 0;
+        std::uint32_t posed_outputs = 0;
+        const std::uint32_t outputs = extra ? 2U : 1U;
+        std::array<std::int64_t, 2> offsets{};
+        std::uint32_t measured = 0;
+        XrSpace space = XR_NULL_HANDLE;
+        bool one_space = !snapshot.layers.empty();
+        for (const ProjectionLayerSnapshot& layer : snapshot.layers) {
+            if (space == XR_NULL_HANDLE) {
+                space = layer.space;
+            } else if (layer.space != space) {
+                one_space = false;
+            }
+        }
+        // The presenter's period while it runs (minimum_runtime_display_period
+        // is kept only while it is off); presenter_mutex as the application's
+        // end-frame reads it elsewhere, never with state.mutex.
+        XrDuration presenter_period = 0;
+        {
+            std::scoped_lock lock(state.presenter_mutex);
+            presenter_period = state.presenter_display_period;
+        }
+        XrDuration runtime_period = 0;
+        {
+            std::scoped_lock lock(state.mutex);
+            runtime_period = state.minimum_runtime_display_period;
+        }
+        const std::int64_t period = hl::planning_period(presenter_period, runtime_period);
+        std::uint32_t restarts = 0;
+        if (slots) {
+            reason = 4;
+        } else if (!one_space || space == XR_NULL_HANDLE) {
+            reason = 3;
+        } else if (state.dispatch == nullptr || state.dispatch->locate_views == nullptr || frames < 2U) {
+            reason = 1;
+        } else {
+            hl::ShownOffsets shown;
+            {
+                std::scoped_lock lock(state.helmet_shown_mutex);
+                state.helmet_shown.set_period(period);
+                shown = state.helmet_shown;
+            }
+            restarts = shown.restarts();
+            const hl::PlannedTimes planned = hl::plan_times(
+                shown, static_cast<std::int64_t>(snapshot.display_time), frames, skip_led, extra, period);
+            for (std::uint32_t output = 0; output < outputs; ++output) {
+                const std::int64_t time = planned.time[output];
+                if (time <= 0) {
+                    reason = reason != 0 ? reason : 2U;
+                    continue;
+                }
+                XrViewLocateInfo locate_info{XR_TYPE_VIEW_LOCATE_INFO};
+                locate_info.viewConfigurationType = state.view_configuration;
+                locate_info.displayTime = static_cast<XrTime>(time);
+                locate_info.space = space;
+                XrViewState view_state{XR_TYPE_VIEW_STATE};
+                std::array<XrView, 8> views{};
+                for (XrView& view : views) {
+                    view.type = XR_TYPE_VIEW;
+                }
+                std::uint32_t located = 0;
+                const XrResult result = state.dispatch->locate_views(state.handle, &locate_info, &view_state,
+                    static_cast<std::uint32_t>(views.size()), &located, views.data());
+                if (XR_FAILED(result) || located < 2U ||
+                    (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0) {
+                    reason = reason != 0 ? reason : 1U;
+                    continue;
+                }
+                for (std::uint32_t eye = 0; eye < 2U; ++eye) {
+                    const XrQuaternionf& q = views[eye].pose.orientation;
+                    state.helmet_display.eyes[output][eye] = {q.x, q.y, q.z, q.w};
+                }
+                state.helmet_display.valid[output] = true;
+                offsets[output] = time - static_cast<std::int64_t>(snapshot.display_time);
+                measured |= planned.measured & (1U << output);
+                ++posed_outputs;
+            }
+        }
+        if (posed_outputs != 0) {
+            state.helmet_display_time = snapshot.display_time;
+            ++state.helmet_planned;
+            if (posed_outputs < outputs) {
+                ++state.helmet_partial;
+                state.helmet_last_reason = reason;
+            }
+            state.helmet_last_offset_ns = offsets;
+            state.helmet_last_measured = measured;
+        } else {
+            state.helmet_display = {};
+            ++state.helmet_unplanned;
+            state.helmet_last_reason = reason;
+        }
+        // pose_drift result=10, every 10 s with logging on: frames planned
+        // (one output or both posed) and not, the last reason, the last
+        // offsets and which were measured, frames posed in part, and the
+        // history's restarts since the last record.
+        const std::uint64_t now = GetTickCount64();
+        if (state.helmet_window_start_ms == 0) {
+            state.helmet_window_start_ms = now;
+        } else if (now - state.helmet_window_start_ms >= 10000U) {
+            const auto saturate24 = [](std::uint64_t value) {
+                return std::min<std::uint64_t>(value, 0xffffffU);
+            };
+            const auto us32 = [](std::int64_t ns) {
+                const std::int64_t us = std::clamp<std::int64_t>(ns / 1000, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max());
+                return static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int32_t>(us)));
+            };
+            if (restarts == 0) {
+                std::scoped_lock lock(state.helmet_shown_mutex);
+                restarts = state.helmet_shown.restarts();
+            }
+            const std::uint32_t new_restarts = restarts - state.helmet_restarts_logged;
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::pose_drift, 10,
+                saturate24(state.helmet_planned) | (saturate24(state.helmet_unplanned) << 24U) |
+                    (static_cast<std::uint64_t>(state.helmet_last_reason & 0xffU) << 48U),
+                us32(state.helmet_last_offset_ns[0]) | (us32(state.helmet_last_offset_ns[1]) << 32U),
+                static_cast<std::uint64_t>(state.helmet_last_measured & 0x3U) |
+                    (std::min<std::uint64_t>(state.helmet_partial, 0xffffU) << 8U) |
+                    (static_cast<std::uint64_t>(std::min<std::uint32_t>(new_restarts, 0xffffU)) << 24U));
+            state.helmet_restarts_logged = restarts;
+            state.helmet_window_start_ms = now;
+            state.helmet_planned = 0;
+            state.helmet_unplanned = 0;
+            state.helmet_partial = 0;
+            state.helmet_last_reason = 0;
+        }
+    } catch (...) {
+        state.helmet_display = {};
+        state.helmet_display_time = 0;
+    }
 }
 
 // DCS Control (0057): 0037's content time (`[ofxr] content_time_fraction`)
@@ -19281,6 +19519,8 @@ struct InternalCycleResult {
         downstream, synthetic ? 'S' : 'R', 2, state->fps_overlay != nullptr);
     note_pose_drift( // DCS Control (0224)
         *state, downstream, current_end_info.displayTime, synthetic ? 'S' : 'R');
+    note_helmet_shown( // DCS Control (0230): the 3X second synthetic is a refresh before its real frame
+        *state, submitted.displayTime, current_end_info.displayTime, synthetic ? 1U : 0U);
     const XrResult end_result = with_runtime_entry(state, [&] {
         return state->fps_overlay
             ? state->fps_overlay->end_frame(downstream, synthetic)
@@ -22161,6 +22401,8 @@ XrResult layer_end_frame_impl(
                     downstream, 'R', 3, state->fps_overlay != nullptr);
                 note_pose_drift( // DCS Control (0224)
                     *state, downstream, end_info ? end_info->displayTime : 0, 'R');
+                note_helmet_shown( // DCS Control (0230): a real frame, for the stall test
+                    *state, downstream != nullptr ? downstream->displayTime : 0, 0, 0U);
             }
             const XrResult end_result = use_continuous_presenter
                 ? submit_borrowed_to_presenter()
@@ -22544,6 +22786,15 @@ XrResult layer_end_frame_impl(
             use_continuous_presenter && !skip_led_frame && previous_snapshot
         ? plan_free_slots(*state, *previous_snapshot, current_snapshot, cadence_record->frames)
         : std::nullopt;
+    // DCS Control (0230): the synthetics' display poses for the helmet
+    // symbology, before the swapchains' submit_pair calls read them.
+    if (metadata_pairable) {
+        plan_helmet_display_poses(*state, current_snapshot, frames_per_frame, skip_led_frame,
+            extra_interpolation_fraction.has_value(), slots_plan.has_value());
+    } else {
+        state->helmet_display = {};
+        state->helmet_display_time = 0;
+    }
     // DCS Control (0050): this frame's number for the private slot its
     // capture writes (begin_capture_epoch), under `[ofxr]
     // pipelined_deep_hold` on the presenter path; 0 otherwise (its real frame
@@ -22793,6 +23044,15 @@ XrResult layer_end_frame_impl(
     first_generated.skip_led = pair_ready && skip_led_frame; // DCS VR Control (0006)
     extra_ready = extra_ready && pair_ready;
     extra_generated.synthetic = extra_ready;
+    // DCS Control (0230): the key the synthetics' shown offsets are recorded
+    // by: the refreshes before the real frame each is planned at (free
+    // cadence's slots place theirs otherwise: not recorded).
+    if (state->hud_helmet_head_lock && !slots_plan) {
+        first_generated.helmet_periods_before =
+            pair_ready ? xrfg::helmet_head_lock::periods_before(frames_per_frame, skip_led_frame, 0U) : 0U;
+        extra_generated.helmet_periods_before =
+            extra_ready ? xrfg::helmet_head_lock::periods_before(frames_per_frame, skip_led_frame, 1U) : 0U;
+    }
     std::shared_ptr<GeneratedFrameEndInfo> presenter_extra_frame;
     std::shared_ptr<GeneratedFrameEndInfo> presenter_current_frame;
     if (use_continuous_presenter &&
@@ -23095,6 +23355,10 @@ XrResult layer_end_frame_impl(
         note_pose_drift( // DCS Control (0224)
             *state, downstream, end_info != nullptr ? end_info->displayTime : 0,
             pair_ready ? 'S' : 'R');
+        note_helmet_shown( // DCS Control (0230): the inline path's first synthetic, or the frame
+            *state, downstream != nullptr ? downstream->displayTime : 0,
+            end_info != nullptr ? end_info->displayTime : 0,
+            pair_ready ? first_generated.helmet_periods_before : 0U);
         result = with_runtime_entry(state, [&] {
             return state->fps_overlay
                 ? state->fps_overlay->end_frame(downstream, pair_ready)
@@ -23629,6 +23893,16 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_poll_event(
             event_data->next = nullptr;
             result = dispatch->poll_event(instance, event_data);
         }
+        // DCS Control (0230): a recentre (the reference space changing)
+        // starts the helmet's shown offsets over.
+        if (result == XR_SUCCESS && event_data != nullptr &&
+            event_data->type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+            const auto* changed =
+                reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(event_data);
+            if (const auto session_state = find_session(changed->session)) {
+                reset_helmet_shown(*session_state);
+            }
+        }
         // XR_EVENT_UNAVAILABLE is the common answer and carries no buffer, so
         // this costs one comparison on the overwhelming majority of calls.
         if (result == XR_SUCCESS && event_data != nullptr &&
@@ -23653,6 +23927,9 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_poll_event(
                     session_state->application_session_ending.store(
                         state_changed->state != XR_SESSION_STATE_READY,
                         std::memory_order_relaxed);
+                    // DCS Control (0230): a stopped or restarted session
+                    // starts the helmet's shown offsets over.
+                    reset_helmet_shown(*session_state);
                 }
             }
             // Reaching VISIBLE is the runtime saying this session is being

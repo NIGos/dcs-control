@@ -828,6 +828,19 @@ struct D3D12ExtraSynthetic {
     float interpolation_fraction{0.5F};
 };
 
+// DCS Control (0230): the head's predicted orientation at each synthetic's display time, for the helmet symbology
+// (HudRotation::helmet_rotate, xrfg/helmet_head_lock.hpp; GitHub #64). Per synthetic output of the pair (0 its first
+// synthetic, 1 its second at 3X; free cadence's current output drawn as a synthetic has none): whether it holds, and
+// per eye (0 left, 1 right: the views' mask_view, else their index) the eye's orientation the runtime predicts for
+// that output's display time, in the space of the views' poses. Without one the helmet symbology is re-added where
+// it was, as before. `requested`: the layer runs the head lock (`[ofxr] hud_helmet_head_lock`), so the re-adds
+// without a pose are counted (cockpit_mask result=26); false (the key off) counts nothing, as before 0230.
+struct D3D12HudDisplayPoses {
+    bool requested{};
+    std::array<bool, 2> valid{};
+    std::array<std::array<Quaternion, 2>, 2> eyes{};
+};
+
 // DCS Control (0210): free cadence's slots (`[ofxr] free_cadence_slots`). Given, the pair's fractions are taken as
 // they are (0..1, clamped; no fallback to half for a fraction near 0 or 1), and with current_fraction the current
 // output is drawn as a synthetic of the pair at that fraction instead of being copied: the slot at the real frame's
@@ -1017,6 +1030,9 @@ public:
     // carry HUD symbology (D3D12CockpitMaskFrame::hud) for each of its views
     // composes clean frames and gets the nearest frame's symbology back.
     void set_cockpit_mask(std::shared_ptr<D3D12CockpitMaskFrame> frame) noexcept;
+    // DCS Control (0230): the display poses of the next submission's synthetics (D3D12HudDisplayPoses), consumed by
+    // it as the cockpit mask is; read only where the pair re-adds helmet symbology. None: as before.
+    void set_hud_display_poses(const D3D12HudDisplayPoses& poses) noexcept;
     // Foveated layers: whether this swapchain belongs to a projection layer
     // other than the periphery layer (the caller decides which that is).
     // Read by the next submissions, and only with

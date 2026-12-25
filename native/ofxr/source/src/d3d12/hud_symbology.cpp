@@ -27,7 +27,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-// hud_symbology.hlsl's HudParameters, 44 constants at b0 (DCS Control (0055): 40 before).
+// hud_symbology.hlsl's HudParameters, 48 constants at b0 (DCS Control (0055): 40 before, 0230: 44).
 struct HudConstants {
     std::array<float, 4> eye_rect{};
     std::array<std::uint32_t, 4> periphery_atlas{};
@@ -47,8 +47,10 @@ struct HudConstants {
     std::array<std::int32_t, 2> source_offset{};
     std::uint32_t source_slice{};
     std::uint32_t source_padding{};
+    // DCS Control (0230): the helmet symbology's rotation (kFlagHelmetRotate).
+    std::array<float, 4> helmet_to_source{0.0F, 0.0F, 0.0F, 1.0F};
 };
-static_assert(sizeof(HudConstants) == 44U * 4U, "HudParameters is 44 constants"); // DCS Control (0055)
+static_assert(sizeof(HudConstants) == 48U * 4U, "HudParameters is 48 constants"); // DCS Control (0055, 0230)
 constexpr UINT kHudConstantCount = sizeof(HudConstants) / 4U;
 constexpr std::uint32_t kFlagPeriphery = 1U;
 constexpr std::uint32_t kFlagFocus = 2U;
@@ -57,6 +59,8 @@ constexpr std::uint32_t kFlagNegative = 8U;
 constexpr std::uint32_t kFlagAlpha = 16U;
 // Foveated layers, round 4: the helmet symbology by its tangents (HudRotation).
 constexpr std::uint32_t kFlagHelmetTangents = 32U;
+// DCS Control (0230): the helmet symbology through helmet_to_source (HudRotation).
+constexpr std::uint32_t kFlagHelmetRotate = 64U;
 constexpr UINT kDescriptorsPerCall = 3;
 constexpr int kMarginPixels = 2;
 
@@ -198,6 +202,11 @@ bool hud_rotate_uv(const HudRotation& rotation, float u, float v, float& source_
         source_v);
 }
 
+bool hud_helmet_rotate_uv(const HudRotation& rotation, float u, float v, float& source_u, float& source_v) noexcept {
+    return map_uv(rotation.helmet_to_source, rotation.target_tangents, rotation.source_tangents, u, v, source_u,
+        source_v);
+}
+
 D3D12_RECT hud_pass_rect(const HudEyeInput& eye, const HudImageRect& image, const HudRotation* rotation) noexcept {
     D3D12_RECT none{0, 0, 0, 0};
     UvBox box = windows_box(eye);
@@ -224,7 +233,24 @@ D3D12_RECT hud_pass_rect(const HudEyeInput& eye, const HudImageRect& image, cons
             box.add(u, v);
         }
     }
-    if (rotation != nullptr && rotation->helmet_by_tangents) {
+    if (rotation != nullptr && rotation->helmet_rotate) {
+        // DCS Control (0230): where the helmet symbology lands when it is
+        // carried by helmet_to_source (the inverse, from the source frame's
+        // tangents into the target's).
+        const std::array<float, 4>& q = rotation->helmet_to_source;
+        const std::array<float, 4> inverse{-q[0], -q[1], -q[2], q[3]};
+        const UvBox source = windows_box(eye);
+        for (int corner = 0; corner < 4; ++corner) {
+            float u = 0.0F, v = 0.0F;
+            if (!map_uv(inverse, rotation->source_tangents, rotation->target_tangents,
+                    (corner & 1) != 0 ? source.u1 : source.u0, (corner & 2) != 0 ? source.v1 : source.v0, u, v)) {
+                box.add(0.0F, 0.0F);
+                box.add(1.0F, 1.0F);
+                break;
+            }
+            box.add(u, v);
+        }
+    } else if (rotation != nullptr && rotation->helmet_by_tangents) {
         // Foveated layers, round 4: where the helmet symbology lands when it
         // is carried by its tangents alone (the source frame's field of view
         // into the target's, no rotation).
@@ -520,7 +546,10 @@ bool D3D12HudSymbologyPasses::record_removal(ID3D12GraphicsCommandList* list, st
 bool D3D12HudSymbologyPasses::record_readd(ID3D12GraphicsCommandList* list, std::uint32_t slot, std::uint32_t call,
     ID3D12Resource* destination, DXGI_FORMAT srgb_format, std::uint32_t slice, const HudImageRect& image,
     const HudEyeInput& eye, ID3D12Resource* emission, ID3D12Resource* classes, ID3D12Resource* clean_source,
-    const HudRotation& rotation, bool alpha_valid) noexcept {
+    const HudRotation& rotation, bool alpha_valid, bool* helmet_rotated) noexcept {
+    if (helmet_rotated != nullptr) {
+        *helmet_rotated = false;
+    }
     if (impl_ == nullptr || list == nullptr || (alpha_valid && clean_source == nullptr)) {
         return false;
     }
@@ -538,6 +567,18 @@ bool D3D12HudSymbologyPasses::record_readd(ID3D12GraphicsCommandList* list, std:
         rotation.source_tangents[1] != rotation.source_tangents[0] &&
         rotation.source_tangents[2] != rotation.source_tangents[3];
     used.helmet_by_tangents = helmet_by_tangents;
+    // DCS Control (0230): the helmet rotation, with the same checks; it takes
+    // the place of helmet_by_tangents (with no rotation the same mapping).
+    const bool helmet_rotate = rotation.helmet_rotate && finite4(rotation.helmet_to_source) &&
+        finite4(rotation.target_tangents) && finite4(rotation.source_tangents) &&
+        rotation.target_tangents[1] != rotation.target_tangents[0] &&
+        rotation.target_tangents[2] != rotation.target_tangents[3] &&
+        rotation.source_tangents[1] != rotation.source_tangents[0] &&
+        rotation.source_tangents[2] != rotation.source_tangents[3];
+    used.helmet_rotate = helmet_rotate;
+    if (helmet_rotate) {
+        used.helmet_by_tangents = false;
+    }
     const D3D12_RECT scissor = hud_pass_rect(eye, image, &used);
     if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) {
         return true;
@@ -556,10 +597,18 @@ bool D3D12HudSymbologyPasses::record_readd(ID3D12GraphicsCommandList* list, std:
         constants.target_tangents = rotation.target_tangents;
         constants.source_tangents = rotation.source_tangents;
     }
-    if (helmet_by_tangents) { // foveated layers, round 4
+    if (helmet_rotate) { // DCS Control (0230)
+        constants.flags |= kFlagHelmetRotate;
+        constants.helmet_to_source = rotation.helmet_to_source;
+        constants.target_tangents = rotation.target_tangents;
+        constants.source_tangents = rotation.source_tangents;
+    } else if (helmet_by_tangents) { // foveated layers, round 4
         constants.flags |= kFlagHelmetTangents;
         constants.target_tangents = rotation.target_tangents;
         constants.source_tangents = rotation.source_tangents;
+    }
+    if (helmet_rotated != nullptr) { // DCS Control (0230): drawn below
+        *helmet_rotated = helmet_rotate;
     }
     if (alpha_valid) {
         constants.flags |= kFlagAlpha;

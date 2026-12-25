@@ -399,6 +399,14 @@ struct CockpitMaskPairCounters {
     // views latched additive (HudAlphaLatch: cockpit_mask result=23).
     std::atomic<std::uint64_t> hud_alpha_readds{};
     std::atomic<std::uint64_t> hud_alpha_latched{};
+    // DCS Control (0230): synthetic views whose helmet symbology was re-added
+    // head-locked on the headset (an eye display pose for the output) and
+    // without one (as before), and the correction angles (milli-degrees)
+    // summed and the largest (cockpit_mask result=26).
+    std::atomic<std::uint64_t> hud_helmet_locked{};
+    std::atomic<std::uint64_t> hud_helmet_unlocked{};
+    std::atomic<std::uint64_t> hud_helmet_angle_mdeg{};
+    std::atomic<std::uint64_t> hud_helmet_angle_max_mdeg{};
 };
 
 // DCS Control (0049): why the synthesis left a pair's symbology alone

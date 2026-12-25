@@ -2380,6 +2380,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # module makes them), and `[ofxr] cockpit_mask`. The masked composition
         # is tested with the synthesis (xrfg_d3d12_history_tests).
         add_executable(xrfg_cockpit_mask_tests tests/cockpit_mask_tests.cpp)
+        # DCS Control (0230): the re-add's GPU time with the helmet rotation
+        # (tests/hud_symbology_tests.inc, run_hud_helmet_bench), hardware only.
+        add_test(NAME xrfg_d3d12_bench_hud_helmet COMMAND xrfg_cockpit_mask_tests)
+        set_tests_properties(xrfg_d3d12_bench_hud_helmet PROPERTIES
+            ENVIRONMENT "XRFG_TEST_HUD_HELMET_BENCH=1" LABELS bench TIMEOUT 600 SKIP_RETURN_CODE 77)
         # DCS Control (0049): with the HUD symbology's tests
         # (tests/hud_symbology_tests.inc), which also run the synthesizer's
         # cockpit mask resample (a generated shader header).

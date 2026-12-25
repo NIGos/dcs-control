@@ -317,6 +317,14 @@ struct ConfiguredNvidiaOptions {
 // once per session.
 [[nodiscard]] bool read_hud_symbology(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0230): `[ofxr] hud_helmet_head_lock`, with hud_symbology: the
+// helmet symbology re-added where the runtime's reprojection to the head pose
+// at each generated frame's display time puts it back on its place in its own
+// frame (xrfg/helmet_head_lock.hpp, GitHub #64), instead of at the same pixel.
+// On (1) by default and when the key is missing; 0 for an A/B. Read once per
+// session.
+[[nodiscard]] bool read_hud_helmet_head_lock(
+    const std::filesystem::path& module_directory) noexcept;
 // Foveated layers. `[ofxr] foveated_layers`: the application above (Quad
 // Views) submits two projection layers per eye pair instead of one composed
 // image: an opaque periphery layer and a focus layer blended by its alpha

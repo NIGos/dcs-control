@@ -749,6 +749,17 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     (0 in place; 1 [ofxr] hud_full_clean_copies, 2 the previous frame's
     //     history cannot be drawn into (no render-target flag), 3 the
     //     current one's).
+    //   result=26 (DCS Control 0230), with result=20 while `[ofxr]
+    //     hud_helmet_head_lock` is on (never with it off: no new record), when
+    //     any synthetic view was re-added: the helmet symbology head-locked on
+    //     the headset (xrfg/helmet_head_lock.hpp, GitHub #64). a= views whose
+    //     re-add drew the rotation to the eye's predicted orientation at the
+    //     synthetic's display time (0-23), views re-added where they were as
+    //     before (24-47: no pose for the output, free cadence's slots, a
+    //     rotation the pass refused, or a pass with nothing to draw); b= the
+    //     correction's mean angle (0-31) and largest (32-63) over the first,
+    //     in milli-degrees; c= 0. Counted per view whatever symbol classes it
+    //     holds: the classes are known only on the GPU (the class atlas).
     //   result=25 (DCS Control 0143), a frame whose lookup found no slot
     //     (no_slot) while frames pair (one paired within the last second),
     //     at most every 100 ms (xrfg::describe_cockpit_mask_miss): what the
@@ -1053,6 +1064,22 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     second); c= failed locates | window number << 32.
     //   result=9, once per session at its first sample: a= the view
     //     configuration, b= views located, c= the projection's views.
+    //   result=10 (DCS Control 0230), not the diagnostic: every 10 s while
+    //     `[ofxr] hud_helmet_head_lock` plans the synthetics' display poses
+    //     (xrfg/helmet_head_lock.hpp), with logging on. Counted when planned
+    //     (the application's xrEndFrame of a pairable frame), not when the
+    //     frame became a pair: a frame that then primes or passes through
+    //     counts too. a= frames planned, one synthetic posed or both (0-23),
+    //     frames with none (24-47), the last reason for an output without a
+    //     pose (48-55: 1 no locate or it failed, 2 no display time, 3
+    //     projection layers in different spaces, 4 free cadence's slots);
+    //     b= the last planned frame's display time minus its real frame's, us
+    //     (int32), 0 for an output without a pose: the first synthetic
+    //     (0-31), the second (32-63); c= bit 0 / bit 1: that synthetic's time
+    //     from the measured offsets (else the plan), frames posed in part
+    //     (8-23: the 3X second synthetic without a pose, say), the shown
+    //     offsets' restarts since the last record (24-39: stalls, refresh
+    //     rate changes, session state changes, recentres).
     pose_drift,
 };
 

@@ -2684,6 +2684,17 @@ struct CockpitMaskConsumer::Impl {
                         log(20, views, fallbacks,
                             saturate24(from_previous) | (saturate24(from_current) << 24U) |
                                 (std::min<std::uint64_t>(reason, 0xffU) << 48U));
+                        // DCS Control (0230): the helmet symbology head-locked on the headset.
+                        const std::uint64_t locked = pair_counters->hud_helmet_locked.exchange(0);
+                        const std::uint64_t unlocked = pair_counters->hud_helmet_unlocked.exchange(0);
+                        const std::uint64_t angle_sum = pair_counters->hud_helmet_angle_mdeg.exchange(0);
+                        const std::uint64_t angle_max = pair_counters->hud_helmet_angle_max_mdeg.exchange(0);
+                        if (locked != 0 || unlocked != 0) {
+                            log(26, saturate24(locked) | (saturate24(unlocked) << 24U),
+                                std::min<std::uint64_t>(locked != 0 ? angle_sum / locked : 0U, 0xffffffffULL) |
+                                    (std::min<std::uint64_t>(angle_max, 0xffffffffULL) << 32U),
+                                0);
+                        }
                     }
                 }
             }

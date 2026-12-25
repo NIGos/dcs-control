@@ -645,7 +645,7 @@ void hud_record_removal(Gpu& gpu, xrfg::D3D12HudSymbologyPasses& passes, const H
 }
 
 void hud_record_readd(Gpu& gpu, xrfg::D3D12HudSymbologyPasses& passes, const HudScene& scene, HudTextures& t,
-    const xrfg::HudRotation& rotation, bool alpha_valid) {
+    const xrfg::HudRotation& rotation, bool alpha_valid, bool* helmet_rotated = nullptr) {
     hud_run(gpu, [&](ID3D12GraphicsCommandList* list) {
         const std::array<D3D12_RESOURCE_BARRIER, 2> before{
             hud_transition(t.clean.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
@@ -653,7 +653,7 @@ void hud_record_readd(Gpu& gpu, xrfg::D3D12HudSymbologyPasses& passes, const Hud
         list->ResourceBarrier(2, before.data());
         require(passes.record_readd(list, 0, 4, t.destination.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0,
                     {0, 0, scene.width, scene.height}, scene.eye, t.emission.Get(), t.classes.Get(), t.clean.Get(),
-                    rotation, alpha_valid),
+                    rotation, alpha_valid, helmet_rotated),
             "hud: re-add recorded");
         const std::array<D3D12_RESOURCE_BARRIER, 2> after{
             hud_transition(t.clean.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
@@ -1252,7 +1252,8 @@ std::shared_ptr<xrfg::D3D12CockpitMaskFrame> hud_synthesis_frame(Gpu& gpu, const
 }
 
 HudSynthesisResult hud_synthesize(Gpu& gpu, const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b,
-    bool key, const std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2>& frames, bool triple = false) {
+    bool key, const std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2>& frames, bool triple = false,
+    const xrfg::D3D12HudDisplayPoses* display_poses = nullptr) { // DCS Control (0230)
     const DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     const auto image = [&] {
         return hud_texture(gpu, kHudSynthWidth, kHudSynthHeight, format, 2, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
@@ -1292,6 +1293,9 @@ HudSynthesisResult hud_synthesize(Gpu& gpu, const std::vector<std::uint8_t>& a, 
     // then the newer one's).
     const std::optional<xrfg::D3D12ExtraSynthetic> extra_synthetic =
         triple ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, 2.0F / 3.0F}) : std::nullopt;
+    if (display_poses != nullptr) { // DCS Control (0230)
+        synth.set_hud_display_poses(*display_poses);
+    }
     require_hresult(synth.submit_pair(cb, views, views, 0, 0, &output, std::nullopt, {}, false,
                         triple ? 1.0F / 3.0F : 0.5F, extra_synthetic),
         "hud synthesis: pair");
@@ -3062,6 +3066,492 @@ void test_hud_two_layers(Gpu& gpu) {
     test_hud_layer_synthesis(gpu);
 }
 
+// DCS Control (0230): the helmet symbology head-locked on the headset
+// (xrfg/helmet_head_lock.hpp). The tracker of the shown offsets by refreshes
+// before the real frame, the planned fallback, the restarts, and the
+// rotation's composition.
+void test_hud_helmet_head_lock_math() {
+    namespace hl = xrfg::helmet_head_lock;
+    hl::ShownOffsets offsets;
+    require(!offsets.offset(1) && !offsets.offset(2) && !offsets.offset(0), "helmet lock: nothing before samples");
+    // The keys: 2X's synthetic 1, 3X's 2 then 1, a 3X late-skip frame's 1; nothing past the frame's synthetics.
+    require(hl::periods_before(2, false, 0) == 1 && hl::periods_before(2, false, 1) == 0, "helmet lock: 2X's key");
+    require(hl::periods_before(3, false, 0) == 2 && hl::periods_before(3, false, 1) == 1, "helmet lock: 3X's keys");
+    require(hl::periods_before(3, true, 0) == 1 && hl::periods_before(3, true, 1) == 0,
+        "helmet lock: a late-skip frame's synthetic is in the second's slot");
+    // 2X at 72 Hz: synthetic 13.9 ms before its frame's time, the real frame on it.
+    const std::int64_t period = 13'888'889;
+    std::int64_t rendered = 1'000'000'000;
+    for (int pair = 0; pair < 2; ++pair) {
+        offsets.note(1, rendered - period, rendered);
+        offsets.note(0, rendered, rendered);
+        rendered += 2 * period;
+    }
+    require(!offsets.offset(1), "helmet lock: two samples are not enough");
+    offsets.note(1, rendered - period - 400'000, rendered);
+    offsets.note(0, rendered + 5, rendered); // a repeat or a real frame: only the time
+    require(offsets.offset(1) && *offsets.offset(1) == -period, "helmet lock: key 1's median");
+    require(!offsets.offset(0) && !offsets.offset(2), "helmet lock: the real frame and key 2 are not recorded");
+    rendered += 2 * period;
+    // An offset out of range is not recorded (and the time itself is no stall).
+    offsets.note(1, rendered - period, rendered + 300'000'000);
+    require(offsets.offset(1) && *offsets.offset(1) == -period, "helmet lock: an offset out of range");
+    // 2X -> 3X: the 3X second synthetic (a refresh before its frame) reads 2X's history at once; the first (two
+    // refreshes) the plan until it has its own.
+    const hl::PlannedTimes switched = hl::plan_times(offsets, rendered, 3, false, true, period);
+    require(switched.time[0] == rendered - 2 * period && switched.time[1] == rendered - period &&
+            switched.measured == 2U,
+        "helmet lock: a 2X -> 3X switch uses 2X's offsets for the second synthetic at once");
+    // A late-skip 3X frame: its one synthetic reads key 1 (where it is shown), not key 2.
+    hl::ShownOffsets skip;
+    for (int pair = 0; pair < 4; ++pair) {
+        skip.note(2, rendered - 2 * period - 1'000'000, rendered); // ordinary 3X frames
+        skip.note(1, rendered - period + 500'000, rendered);
+        skip.note(0, rendered, rendered);
+        rendered += 3 * period;
+    }
+    for (int pair = 0; pair < 3; ++pair) {
+        skip.note(0, rendered - 2 * period, rendered); // the late skip's repeat ('P')
+        skip.note(hl::periods_before(3, true, 0), rendered - period + 500'000, rendered);
+        skip.note(0, rendered, rendered);
+        rendered += 3 * period;
+    }
+    const hl::PlannedTimes skipped = hl::plan_times(skip, rendered, 3, true, false, period);
+    require(skipped.time[0] == rendered - period + 500'000 && skipped.time[1] == 0 && skipped.measured == 1U,
+        "helmet lock: a late-skip frame looks up the slot it is shown in");
+    require(*skip.offset(2) == -2 * period - 1'000'000, "helmet lock: the repeats leave key 2 alone");
+    // 3X's two keys.
+    hl::ShownOffsets triple;
+    for (int pair = 0; pair < 9; ++pair) {
+        triple.note(2, rendered - 2 * period, rendered);
+        triple.note(1, rendered - period, rendered);
+        triple.note(0, rendered, rendered);
+        rendered += 3 * period;
+    }
+    require(*triple.offset(2) == -2 * period && *triple.offset(1) == -period, "helmet lock: 3X's keys' offsets");
+    // The display time: measured, else planned, else nothing.
+    require(hl::display_time(triple, rendered, 2, period) == rendered - 2 * period, "helmet lock: measured time");
+    hl::ShownOffsets empty;
+    require(hl::display_time(empty, rendered, 2, period) == rendered - 2 * period, "helmet lock: planned time");
+    require(hl::display_time(empty, rendered, 1, 0) == 0 && hl::display_time(empty, 0, 1, period) == 0 &&
+            hl::display_time(triple, rendered, 0, period) == 0,
+        "helmet lock: nothing without a period, a time or a synthetic");
+    // The period: the presenter's while it runs (the runtime's smallest is stale or 0 then), else the runtime's.
+    require(hl::planning_period(period, 0) == period && hl::planning_period(period, 2 * period) == period &&
+            hl::planning_period(0, period) == period && hl::planning_period(0, 0) == 0,
+        "helmet lock: the planning period");
+    const hl::PlannedTimes presenter_on = hl::plan_times(empty, rendered, 2, false, false, hl::planning_period(period, 0));
+    require(presenter_on.time[0] == rendered - period && presenter_on.measured == 0U,
+        "helmet lock: the planned fallback with the presenter on is not 0");
+    // Restarts: a stall (shown times 200 ms apart), a refresh rate change, a reset.
+    hl::ShownOffsets restarted = triple;
+    const std::uint32_t before = restarted.restarts();
+    restarted.note(0, rendered + 300'000'000, rendered + 300'000'000);
+    require(!restarted.offset(1) && !restarted.offset(2) && restarted.restarts() == before + 1U,
+        "helmet lock: a stall starts the history over");
+    hl::ShownOffsets rate = triple;
+    rate.set_period(period);
+    rate.set_period(period + period / 32); // jitter: kept
+    require(rate.offset(1).has_value(), "helmet lock: a period within 1/16 keeps the history");
+    rate.set_period(11'111'111); // 72 -> 90 Hz
+    require(!rate.offset(1) && !rate.offset(2), "helmet lock: a refresh rate change starts the history over");
+    hl::ShownOffsets cleared = triple;
+    cleared.reset();
+    require(!cleared.offset(1) && !cleared.offset(2), "helmet lock: reset forgets the history");
+    cleared.note(0, rendered + 900'000'000, rendered); // no stall against the time before the reset
+    require(cleared.restarts() == triple.restarts() + 1U, "helmet lock: reset forgets the last shown time");
+    // The rotation: identity when the display pose is the target's; a yaw's angle.
+    const float pi = 3.14159265358979F;
+    const auto yaw = [&](float degrees) {
+        const float half = degrees * pi / 360.0F;
+        return hl::Quat{0.0F, std::sin(half), 0.0F, std::cos(half)};
+    };
+    const auto same = hl::target_to_display(yaw(30.0F), yaw(30.0F));
+    require(same && std::abs(same->w - 1.0F) < 1.0e-6F && hl::angle_deg(*same) < 1.0e-3,
+        "helmet lock: the same pose is no rotation");
+    const auto turned = hl::target_to_display(yaw(31.5F), yaw(30.0F));
+    require(turned && std::abs(hl::angle_deg(*turned) - 1.5) < 1.0e-3 && turned->y < 0.0F,
+        "helmet lock: a 1.5 degree head turn");
+    require(!hl::target_to_display(hl::Quat{0.0F, 0.0F, 0.0F, 0.0F}, yaw(1.0F)),
+        "helmet lock: a zero quaternion gives nothing");
+    std::cout << "helmet head lock: offsets by refreshes before the real frame (median of the last 8), cadence switch, late skip, planned fallback, restarts, rotation math\n";
+}
+
+// DCS Control (0230): the re-add's helmet rotation on its own: a helmet dot
+// (class 2) and a collimated dot (class 1) as in test_hud_collimated_rotation.
+// helmet_rotate with no rotation gives the same bytes as 0049's "where it
+// was"; with a rotation the helmet dot lands where the CPU mapping puts it
+// (f tan of the angle), and the collimated dot does not move with it.
+void test_hud_helmet_rotation(Gpu& gpu) {
+    xrfg::D3D12HudSymbologyPasses passes;
+    require_hresult(passes.initialize(gpu.device.Get(), 1), "hud passes initialize");
+    constexpr UINT width = 512, height = 256;
+    HudScene scene;
+    scene.width = width;
+    scene.height = height;
+    scene.atlas_width = width;
+    scene.atlas_height = height;
+    scene.frame.assign(static_cast<std::size_t>(width) * height * 4U, 0);
+    for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(width) * height; ++pixel) {
+        scene.frame[pixel * 4U + 3U] = 255;
+    }
+    scene.emission.assign(static_cast<std::size_t>(width) * height * 8U, 0);
+    scene.classes.assign(static_cast<std::size_t>(width) * height, 0);
+    const auto dot = [&](UINT cx, UINT cy, std::uint8_t klass) {
+        for (UINT y = cy - 2; y <= cy + 2; ++y) {
+            for (UINT x = cx - 2; x <= cx + 2; ++x) {
+                const std::size_t at = static_cast<std::size_t>(y) * width + x;
+                const std::uint16_t half = hud_half(0.5F);
+                std::memcpy(&scene.emission[at * 8U + 2U], &half, 2);
+                scene.classes[at] = klass;
+            }
+        }
+    };
+    dot(256, 128, 1);
+    dot(160, 128, 2);
+    // The window: the dots and room around them (the pass rectangle must
+    // reach where the helmet dot lands, outside the window).
+    scene.eye.periphery = {true, 140, 100, width, height, 140, 100, 140, 60, 0};
+    scene.eye.focus_rect = {0.95F, 0.95F, 0.99F, 0.99F};
+    HudTextures t = hud_textures(gpu, scene);
+    const auto run = [&](const xrfg::HudRotation& rotation) {
+        hud_upload(gpu, t.destination.Get(), scene.frame, width * 4U);
+        hud_record_readd(gpu, passes, scene, t, rotation, false);
+        return hud_readback(gpu, t.destination.Get(), width * 4U);
+    };
+    xrfg::HudRotation base{};
+    base.enabled = true;
+    base.target_to_source = {0.0F, 0.0F, 0.0F, 1.0F};
+    base.target_tangents = {-1.0F, 1.0F, 0.5F, -0.5F};
+    base.source_tangents = base.target_tangents;
+    const auto before = run(base);
+    xrfg::HudRotation identity = base;
+    identity.helmet_rotate = true;
+    require(run(identity) == before, "helmet lock: no rotation does not give 0049's bytes");
+    // The pass says whether it drew the rotation: asked and valid yes, not asked or refused no.
+    const auto rotated = [&](const xrfg::HudRotation& rotation) {
+        bool drawn = true;
+        hud_upload(gpu, t.destination.Get(), scene.frame, width * 4U);
+        hud_record_readd(gpu, passes, scene, t, rotation, false, &drawn);
+        return drawn;
+    };
+    xrfg::HudRotation refused = identity;
+    refused.helmet_to_source = {std::numeric_limits<float>::quiet_NaN(), 0.0F, 0.0F, 1.0F};
+    require(rotated(identity) && !rotated(base) && !rotated(refused),
+        "helmet lock: the re-add reports the helmet rotation it drew");
+    require(run(refused) == before, "helmet lock: a refused rotation is not 0049's bytes");
+    const float pi = 3.14159265358979F;
+    // A head turning 30 deg/s, the synthetic shown one 72 Hz refresh early.
+    const float angle = 30.0F * pi / 180.0F / 72.0F;
+    xrfg::HudRotation turned = base;
+    turned.helmet_rotate = true;
+    turned.helmet_to_source = {0.0F, std::sin(-angle * 0.5F), 0.0F, std::cos(-angle * 0.5F)};
+    const auto out = run(turned);
+    const auto centroid = [&](UINT from, UINT to) {
+        double sum = 0.0, weighted = 0.0;
+        for (UINT y = 110; y < 146; ++y) {
+            for (UINT x = from; x < to; ++x) {
+                const double value = hud_decode(out[(static_cast<std::size_t>(y) * width + x) * 4U + 1U]);
+                sum += value;
+                weighted += value * (static_cast<double>(x) + 0.5);
+            }
+        }
+        return sum > 0.0 ? weighted / sum : -1.0;
+    };
+    const double helmet = centroid(100, 210);
+    const double collimated = centroid(210, 300);
+    double expected = -1.0;
+    for (double x = 140.0; x < 180.0; x += 0.001) {
+        float su = 0.0F, sv = 0.0F;
+        require(xrfg::hud_helmet_rotate_uv(turned, static_cast<float>(x / width), 0.5F, su, sv), "helmet rotate");
+        if (su * width >= 160.5F) {
+            expected = x;
+            break;
+        }
+    }
+    // The display pose yawed +angle from the frame's (the head turned left):
+    // the runtime moves the image right by that angle, so the dot is put
+    // left of where it was by f (tan(a - angle) - tan a), f = 256 px.
+    const double analytic = 256.0 + 256.0 * std::tan(std::atan((160.5 - 256.0) / 256.0) - angle);
+    std::cout << "helmet head lock: 30 deg/s over one 72 Hz refresh: helmet dot at " << helmet << " (expected "
+              << expected << ", analytic " << analytic << "), collimated dot at " << collimated << " (256.5)\n";
+    require(std::abs(helmet - expected) < 0.25, "helmet lock: the helmet dot is not where the rotation takes it");
+    require(std::abs(expected - analytic) < 0.05, "helmet lock: the rotation's shift is not the head's angle");
+    require(expected < 160.5 - 2.0, "helmet lock: the test's rotation moves the dot left");
+    require(std::abs(collimated - 256.5) < 0.05, "helmet lock: the collimated dot moved with the helmet");
+}
+
+// DCS Control (0230): the synthesizer end to end (FidelityFX on WARP): a
+// still world with a helmet bar (class 2) in both frames, composed with and
+// without display poses. Without them the synthetic is 0049's (the counters
+// say unlocked); with the eyes' display pose turned from the frames' the bar
+// moves by the CPU mapping's amount, nothing else in the image changes, and
+// where the bar was the world shows again.
+void test_hud_helmet_head_lock_synthesis(Gpu& gpu) {
+    HudScene scene;
+    scene.width = kHudSynthWidth;
+    scene.height = kHudSynthHeight;
+    scene.atlas_width = kHudSynthWidth;
+    scene.atlas_height = kHudSynthHeight;
+    scene.frame.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 4U, 255);
+    scene.emission.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight * 8U, 0);
+    scene.classes.assign(static_cast<std::size_t>(kHudSynthWidth) * kHudSynthHeight, 0);
+    std::vector<std::uint8_t> world(scene.frame.size(), 255);
+    const auto bar = [](UINT x, UINT y) { return x >= 60 && x < 63 && y >= 34 && y < 62; };
+    for (UINT y = 0; y < kHudSynthHeight; ++y) {
+        for (UINT x = 0; x < kHudSynthWidth; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kHudSynthWidth + x;
+            std::array<float, 3> f{};
+            for (int ch = 0; ch < 3; ++ch) {
+                const double value = 0.45 + 0.25 * std::sin(x * 0.11 + ch) * std::cos(y * 0.09 + 0.5 * ch);
+                f[ch] = hud_decode(static_cast<std::uint8_t>(std::clamp(value * 255.0, 0.0, 255.0)));
+                world[at * 4U + ch] = hud_encode(f[ch]);
+            }
+            if (bar(x, y)) {
+                std::array<float, 4> e{};
+                const std::array<float, 3> green{0.1F, 0.95F, 0.2F};
+                for (int ch = 0; ch < 3; ++ch) {
+                    const float mixed = 0.1F * f[ch] + 0.9F * green[ch];
+                    e[ch] = mixed - f[ch];
+                    f[ch] = mixed;
+                }
+                e[3] = 0.9F;
+                for (int ch = 0; ch < 4; ++ch) {
+                    const std::uint16_t half = hud_half(e[ch]);
+                    std::memcpy(&scene.emission[at * 8U + ch * 2U], &half, 2);
+                }
+                scene.classes[at] = 2;
+            }
+            for (int ch = 0; ch < 3; ++ch) {
+                scene.frame[at * 4U + ch] = hud_encode(f[ch]);
+            }
+        }
+    }
+    std::vector<std::uint8_t> frame(scene.frame);
+    frame.insert(frame.end(), scene.frame.begin(), scene.frame.end());
+    const auto frames = [&] {
+        return std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2>{
+            hud_synthesis_frame(gpu, scene, true, 1), hud_synthesis_frame(gpu, scene, true, 2)};
+    };
+    const auto plain_frames = frames();
+    const auto plain = hud_synthesize(gpu, frame, frame, true, plain_frames);
+    require(plain_frames[1]->counters->hud_helmet_locked.load() == 0 &&
+            plain_frames[1]->counters->hud_helmet_unlocked.load() == 0,
+        "helmet lock synthesis: the key off counts nothing (no result=26)");
+    // The key on but no pose for the output: re-added as before, counted as such.
+    xrfg::D3D12HudDisplayPoses none{};
+    none.requested = true;
+    const auto none_frames = frames();
+    const auto unposed = hud_synthesize(gpu, frame, frame, true, none_frames, false, &none);
+    require(unposed.synthetic == plain.synthetic, "helmet lock synthesis: no pose changes the image");
+    require(none_frames[1]->counters->hud_helmet_locked.load() == 0 &&
+            none_frames[1]->counters->hud_helmet_unlocked.load() == 2,
+        "helmet lock synthesis: without poses both views are re-added as before");
+    // No rotation (the display pose is the frames'): the same bytes.
+    xrfg::D3D12HudDisplayPoses same{};
+    same.requested = true;
+    same.valid = {true, true};
+    const auto same_frames = frames();
+    const auto unrotated = hud_synthesize(gpu, frame, frame, true, same_frames, false, &same);
+    require(unrotated.synthetic == plain.synthetic, "helmet lock synthesis: the frames' own pose changes the image");
+    require(same_frames[1]->counters->hud_helmet_locked.load() == 2,
+        "helmet lock synthesis: with poses both views are head-locked");
+    // The eyes 4.5 degrees to the left at the synthetic's display time.
+    const float pi = 3.14159265358979F;
+    const float angle = 4.5F * pi / 180.0F;
+    xrfg::D3D12HudDisplayPoses turned{};
+    turned.requested = true;
+    turned.valid = {true, true};
+    for (auto& eye : turned.eyes[0]) {
+        eye = {0.0F, std::sin(angle * 0.5F), 0.0F, std::cos(angle * 0.5F)};
+    }
+    const auto turned_frames = frames();
+    const auto locked = hud_synthesize(gpu, frame, frame, true, turned_frames, false, &turned);
+    require(locked.current == frame, "helmet lock synthesis: the real frame's copy changed");
+    const auto& counters = *turned_frames[1]->counters;
+    const double mean_mdeg = static_cast<double>(counters.hud_helmet_angle_mdeg.load()) / 2.0;
+    require(counters.hud_helmet_locked.load() == 2 && std::abs(mean_mdeg - 4500.0) < 2.0 &&
+            std::abs(static_cast<double>(counters.hud_helmet_angle_max_mdeg.load()) - 4500.0) < 2.0,
+        "helmet lock synthesis: the counters' angle");
+    // Where the CPU mapping takes the bar's centre (x 61.5), with the views' tangents.
+    xrfg::HudRotation rotation{};
+    rotation.helmet_to_source = {0.0F, -std::sin(angle * 0.5F), 0.0F, std::cos(angle * 0.5F)};
+    rotation.target_tangents = {std::tan(-0.7F), std::tan(0.7F), std::tan(0.55F), std::tan(-0.55F)};
+    rotation.source_tangents = rotation.target_tangents;
+    double expected = -1.0;
+    for (double x = 40.0; x < 90.0; x += 0.001) {
+        float su = 0.0F, sv = 0.0F;
+        require(xrfg::hud_helmet_rotate_uv(rotation, static_cast<float>(x / kHudSynthWidth), 0.5F, su, sv),
+            "helmet rotate");
+        if (su * kHudSynthWidth >= 61.5F) {
+            expected = x;
+            break;
+        }
+    }
+    // The bar's centroid by its green excess over the world, left eye.
+    const auto centroid = [&](const std::vector<std::uint8_t>& image) {
+        double sum = 0.0, weighted = 0.0;
+        for (UINT y = 38; y < 58; ++y) {
+            for (UINT x = 30; x < 100; ++x) {
+                const std::size_t at = static_cast<std::size_t>(y) * kHudSynthWidth + x;
+                const double excess =
+                    std::max(0.0, double(hud_decode(image[at * 4U + 1U])) - double(hud_decode(world[at * 4U + 1U])) - 0.05);
+                sum += excess;
+                weighted += excess * (static_cast<double>(x) + 0.5);
+            }
+        }
+        return sum > 0.0 ? weighted / sum : -1.0;
+    };
+    const double at_plain = centroid(plain.synthetic);
+    const double at_locked = centroid(locked.synthetic);
+    // Nothing moves but the bar: every pixel away from both places is the same.
+    const double shift = expected - 61.5;
+    int changed_elsewhere = 0;
+    int world_where_it_was = 0;
+    for (UINT eye = 0; eye < 2; ++eye) {
+        for (UINT y = 0; y < kHudSynthHeight; ++y) {
+            for (UINT x = 0; x < kHudSynthWidth; ++x) {
+                const std::size_t at = (static_cast<std::size_t>(eye) * kHudSynthHeight + y) * kHudSynthWidth + x;
+                const bool near_old = x + 3 >= 60 && x < 66 && y + 3 >= 34 && y < 65;
+                const double moved = static_cast<double>(x) - shift;
+                const bool near_new = moved + 4.0 >= 60.0 && moved < 67.0 && y + 3 >= 34 && y < 65;
+                if (!near_old && !near_new) {
+                    changed_elsewhere += std::memcmp(&locked.synthetic[at * 4U], &plain.synthetic[at * 4U], 3) != 0;
+                } else if (bar(x, y) && !near_new) {
+                    const std::size_t w = static_cast<std::size_t>(y) * kHudSynthWidth + x;
+                    for (int ch = 0; ch < 3; ++ch) {
+                        world_where_it_was =
+                            std::max(world_where_it_was, std::abs(int(locked.synthetic[at * 4U + ch]) - int(world[w * 4U + ch])));
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "helmet head lock synthesis: 4.5 deg head turn: bar at " << at_locked << " (expected " << expected
+              << "; without poses " << at_plain << "), " << changed_elsewhere << " pixel(s) changed elsewhere, world "
+              << world_where_it_was << " code(s) off where the bar was\n";
+    require(std::abs(at_plain - 61.5) < 0.3, "helmet lock synthesis: without poses the bar is where it was");
+    require(std::abs(at_locked - expected) < 0.4, "helmet lock synthesis: the bar is not where the head turn takes it");
+    require(shift < -4.0, "helmet lock synthesis: a head turned left puts the bar left");
+    require(changed_elsewhere == 0, "helmet lock synthesis: pixels away from the bar changed");
+    // 0049's cleaning through the half-float delta of a 90 % bar leaves up to
+    // ~0.005 linear (the class-1-only test's worst), a few sRGB codes; the bar
+    // itself is ~150 codes of green.
+    require(world_where_it_was <= 4, "helmet lock synthesis: the bar left a trace where it was");
+}
+
+void test_hud_helmet_head_lock(Gpu& gpu) {
+    test_hud_helmet_head_lock_math();
+    test_hud_helmet_rotation(gpu);
+    test_hud_helmet_head_lock_synthesis(gpu);
+}
+
+// DCS Control (0230): XRFG_TEST_HUD_HELMET_BENCH=1 (label bench, hardware
+// GPU; exit 77 without one): the re-add's GPU time with the helmet rotation
+// against 0049's at a Pimax flight's size: one eye image 3200 x 3200, a
+// symbology window 1600 x 1400 (the IHADSS / JHMCS union seen in the R96
+// grabs), 30 % of its texels symbology (two thirds helmet), collimated
+// rotation on in both, additive (two draws). Times printed, nothing required.
+int run_hud_helmet_bench() {
+    ComPtr<IDXGIFactory4> factory;
+    require_hresult(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())), "bench: factory");
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT index = 0; factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND;
+         ++index) {
+        DXGI_ADAPTER_DESC1 description{};
+        adapter->GetDesc1(&description);
+        if ((description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+            break;
+        }
+        adapter.Reset();
+    }
+    if (!adapter) {
+        std::cout << "hud helmet bench: no hardware adapter, skipped\n";
+        return 77;
+    }
+    Gpu gpu(adapter.Get());
+    constexpr UINT width = 3200, height = 3200;
+    const std::array<UINT, 4> window{800, 900, 1600, 1400};
+    HudSymbolModel model;
+    const HudScene scene = hud_symbol_scene(width, height, window, hud_noise_background, model,
+        [](UINT x, UINT y) {
+            const UINT h = (x * 7U + y * 13U) % 10U;
+            return static_cast<std::uint8_t>(h < 2U ? 2U : (h < 3U ? 1U : 0U));
+        });
+    HudTextures t = hud_textures(gpu, scene);
+    xrfg::D3D12HudSymbologyPasses passes;
+    require_hresult(passes.initialize(gpu.device.Get(), 1), "bench: passes");
+    D3D12_QUERY_HEAP_DESC heap_description{};
+    heap_description.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    constexpr UINT kRuns = 64;
+    heap_description.Count = kRuns * 2U;
+    ComPtr<ID3D12QueryHeap> heap;
+    require_hresult(gpu.device->CreateQueryHeap(&heap_description, IID_PPV_ARGS(heap.GetAddressOf())), "bench: heap");
+    D3D12_HEAP_PROPERTIES readback_heap{};
+    readback_heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = heap_description.Count * sizeof(std::uint64_t);
+    buffer.Height = 1;
+    buffer.DepthOrArraySize = 1;
+    buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> readback;
+    require_hresult(gpu.device->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE, &buffer,
+                        D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(readback.GetAddressOf())),
+        "bench: readback");
+    UINT64 frequency = 0;
+    require_hresult(gpu.queue->GetTimestampFrequency(&frequency), "bench: frequency");
+    const float angle = 1.0F * 3.14159265358979F / 180.0F;
+    const auto time = [&](bool helmet) {
+        xrfg::HudRotation rotation{};
+        rotation.enabled = true;
+        rotation.target_to_source = {0.0F, std::sin(0.3F * angle), 0.0F, std::cos(0.3F * angle)};
+        rotation.target_tangents = {-1.2F, 1.2F, 1.2F, -1.2F};
+        rotation.source_tangents = rotation.target_tangents;
+        rotation.helmet_rotate = helmet;
+        rotation.helmet_to_source = {0.0F, std::sin(-0.5F * angle), 0.0F, std::cos(-0.5F * angle)};
+        hud_run(gpu, [&](ID3D12GraphicsCommandList* list) {
+            const std::array<D3D12_RESOURCE_BARRIER, 2> before{
+                hud_transition(t.clean.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+                hud_transition(t.destination.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET)};
+            list->ResourceBarrier(2, before.data());
+            for (UINT run = 0; run < kRuns; ++run) {
+                list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, run * 2U);
+                require(passes.record_readd(list, 0, run % xrfg::D3D12HudSymbologyPasses::kCallsPerSlot,
+                            t.destination.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0, {0, 0, width, height}, scene.eye,
+                            t.emission.Get(), t.classes.Get(), t.clean.Get(), rotation, false),
+                    "bench: re-add");
+                list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, run * 2U + 1U);
+            }
+            list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, kRuns * 2U, readback.Get(), 0);
+            const std::array<D3D12_RESOURCE_BARRIER, 2> after{
+                hud_transition(t.clean.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
+                hud_transition(t.destination.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON)};
+            list->ResourceBarrier(2, after.data());
+        });
+        std::uint64_t* stamps = nullptr;
+        require_hresult(readback->Map(0, nullptr, reinterpret_cast<void**>(&stamps)), "bench: map");
+        std::vector<double> us;
+        for (UINT run = 4; run < kRuns; ++run) { // the first few warm up
+            us.push_back(static_cast<double>(stamps[run * 2U + 1U] - stamps[run * 2U]) * 1e6 /
+                static_cast<double>(frequency));
+        }
+        readback->Unmap(0, nullptr);
+        std::sort(us.begin(), us.end());
+        return std::array<double, 2>{us[us.size() / 2U], us[us.size() * 9U / 10U]};
+    };
+    for (int round = 0; round < 3; ++round) {
+        const auto off = time(false);
+        const auto on = time(true);
+        std::cout << "hud helmet bench round " << round + 1 << ": re-add of one eye (3200^2, window 1600x1400) "
+                  << "median " << off[0] << " us (p90 " << off[1] << ") without the helmet rotation, " << on[0]
+                  << " us (p90 " << on[1] << ") with it: " << on[0] - off[0] << " us\n";
+    }
+    return 0;
+}
+
 void test_hud_symbology(Gpu& gpu) {
     test_hud_alpha_latch(); // DCS Control (0054)
     test_hud_nearest_frame();
@@ -3080,4 +3570,5 @@ void test_hud_symbology(Gpu& gpu) {
     test_hud_in_place(gpu); // DCS Control (0055)
     test_hud_clean_window_vram(gpu);
     test_hud_two_layers(gpu); // foveated layers, round 4
+    test_hud_helmet_head_lock(gpu); // DCS Control (0230)
 }
