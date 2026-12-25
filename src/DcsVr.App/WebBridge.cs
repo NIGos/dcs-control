@@ -974,7 +974,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     _activeRoute = (DateTime.UtcNow, detection.Active);
                     var detectedRefresh = await Task.Run(() => HeadsetRefresh.Detect(detection.Profile.Runtime));
                     return Reply(id, new { profile = JsonData.ProfileNode(detection.Profile), detected = detection.Detected, notes = detection.Notes, active = detection.Active.Summary,
-                        activeRoute = new { route = detection.Active.Route?.ToString(), summary = detection.Active.Summary }, headsetRefresh = detectedRefresh });
+                        activeRoute = new { route = detection.Active.Id, summary = detection.Active.Summary }, headsetRefresh = detectedRefresh });
                 case "refresh": Invalidate(); await Capture(); _status = "PC rescanned."; break;
                 case "inventoryHashes":
                     // The PC page's file list was opened: its files are hashed now, and at every later scan.
@@ -1004,6 +1004,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         "pimax" => "https://pimax.com/pages/downloads",
                         "steamvr" => "https://store.steampowered.com/app/250820/SteamVR/",
                         "virtualdesktop" => "https://www.vrdesktop.net/",
+                        "metalink" => "https://www.meta.com/help/quest/140991407990979/",
+                        "eyetracking" => "https://github.com/mbucchia/Quad-Views-Foveated/wiki/Using-Eye-Tracking",
                         "vcredist" => "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist",
                         "nvidia" => "https://www.nvidia.com/en-us/drivers/", _ => throw new InvalidDataException("Unknown setup guide.") };
                     using (var process = FlightPriority.App.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { } break;
@@ -1085,10 +1087,10 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     var packageDcs = packageApplied?.Executable ?? _dcs ?? CurrentInventory.DcsExecutable;
                     var packageOptions = packageApplied?.OptionsPath ?? _options ?? CurrentInventory.OptionsPath;
                     var packageSources = new DiagnosticSources(service.StateRoot, packageApplied?.Folder,
-                        packageOptions, packageDcs, _profile.Runtime, SteamVrSettings: HeadsetRefresh.SteamVrSettings);
+                        packageOptions, packageDcs, _profile.Runtime, SteamVrSettings: HeadsetRefresh.SteamVrSettings, SteamVrHeadset: _profile.OnSteamVrHeadset);
                     var packageFocus = await Task.Run(() => Diagnostics.DiagnoseDlssFocus(packageDcs is null ? null : Path.GetDirectoryName(packageDcs)));
                     var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(_profile.Runtime));
-                    var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, _profile.Runtime));
+                    var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, _profile.Runtime, _profile.OnSteamVrHeadset));
                     // Which build this is (version, commit, its release record, its files checked as app-verify does) and
                     // what the applied profile asks for against what the logs say ran.
                     var packageBuild = await Task.Run(() => Diagnostics.ReadAppIdentity(offline ? null : AppRoot));
@@ -1580,8 +1582,8 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         var activeRoute = route ?? ActiveRoute();
         // DCS running is read now: the scan's flag would keep "Close DCS" listed after DCS exits.
         var issues = ProfileValidation.Validate(service.ResolveNeuralRuntime(_profile), CurrentInventory with { DcsRunning = DcsRunning() }).ToList();
-        if (!_profile.Desktop && activeRoute.Route is { } running && running != _profile.Runtime)
-            issues.Insert(0, new("route-mismatch", IssueSeverity.Warning, activeRoute.Summary + " This profile uses " + HeadsetRoute.Describe(_profile.Runtime) + ". Change the headset in the top bar or use Read settings from this PC before applying."));
+        if (!_profile.Desktop && activeRoute.Contradicts(_profile))
+            issues.Insert(0, new("route-mismatch", IssueSeverity.Warning, activeRoute.Summary + " This profile uses " + HeadsetRoute.Describe(_profile) + ". Change the headset in the top bar or use Read settings from this PC before applying."));
         if (FoveaFact(_profile) is { } fact) issues.Add(fact);
         // The record of originals cannot be read: Launch and Apply refuse until Back to stock DCS starts a new one.
         if (service.Originals.Status() is { State: "damaged", Problem: { } damaged })
@@ -1613,7 +1615,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         var paced = HeadsetRefresh.Resolve(_profile); var ownCap = service.WithOwnFrameCap(CurrentInventory);
         // Profiles go to the page with every setting (JsonData.ProfileNode): the file leaves out those at their default.
         return new { version = ProductInfo.Version, profile = JsonData.ProfileNode(_profile), presets = PresetsView(), dcs = _dcs, options = _options, inventory = CurrentInventory with { DcsRunning = dcsNow }, pimax = PimaxView(),
-            activeRoute = new { route = activeRoute.Route?.ToString(), summary = activeRoute.Summary },
+            activeRoute = new { route = activeRoute.Id, summary = activeRoute.Summary },
             issues, cadence = Enum.IsDefined(_profile.FpsLimit) ? FramePacing.Describe(paced, service.PacingInventory(paced, CurrentInventory)) : null, ownFrameLimit = FramePacing.PositiveNumber(ownCap.DcsSettings.GetValueOrDefault("graphics.maxFPS")), headsetRefresh = HeadsetRefresh.Detect(_profile.Runtime), foreignDxgi = service.ForeignDxgi(_profile, CurrentInventory), dcsCustomIpd = CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD_enable") == "true" ? CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD")?.Trim('"') : null, gpu = new { nvidiaRtx = GpuInfo.Unknown || GpuInfo.HasNvidiaRtx, names = GpuInfo.Names, vramGb = GpuInfo.DcsAdapter?.MemoryBytes is { } vramBytes ? VramAdvice.Gb(vramBytes) : (int?)null, lowVram = VramAdvice.IsLow(GpuInfo.DcsAdapter?.MemoryBytes), amdOnly = EngineOptimizations.AmdOnly(GpuInfo.Adapters()), autoEmulatedLists = EngineOptimizations.EmulatedListsAutoOn(), amdCpu = CpuInfo.IsAmd() }, status = _status, report = _report,
             plan = _plan is null ? null : new { foveaStamp = _previewFoveaStamp, files = _plan.Files.Select(f => new { f.Path, f.Purpose, bytes = f.Source.Length, replaces = f.ExpectedSha256 is not null, f.LuaChanges }), environment = _plan.LaunchEnvironment },
             // Recovery: one record of original files, restored with one action.

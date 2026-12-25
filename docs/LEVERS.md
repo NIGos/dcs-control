@@ -302,7 +302,7 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0291; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+Fork `patches/ofxr-djules75` (0001-0292; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -328,6 +328,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 | 2X release offset guard | [ofxr] release_offset_guard | 1 | Refuses release-offset raises that do not help (0081, 0084). | independent | yes | [flown: offset 2.3-3.6 ms steady](MEASUREMENTS.md#2x-release-offset-guard) | shipped (kill switch) |
 | No 2X release offset below 45 fps | [ofxr] release_offset_unfit | 0 (app 1 with frame generation) | Does not sleep the release offset, and stops its steps, while a 2X frame does not fit two refreshes by itself (0237, file 0247). Live. | off with release_offset_guard=0 | yes | [GO 2026-12-22 under 45 fps at 2X: −1.97 ms a frame](MEASUREMENTS.md#ofxr-0247-offset-unfit) | shipped |
 | 3X keeps its Smoothness buffer | [ofxr] triple_depth_keep | 0 (app 1 with 3X keeps its Smoothness buffer, off by default) | Fixed 3X with deep_pipeline=1: a release that came a slot late no longer costs a slot of the depth for good (0257). Live. | fixed 3X with deep_pipeline=1, off SteamVR | yes | [2026-12-22: works, no gain claimed](MEASUREMENTS.md#ofxr-0257-depth-keep) | option, off |
+| Hand-over follows the SteamVR compositor | [ofxr] compositor_pacing | 0 (app 1 on the SteamVR headset route) | The hand-over keeps 1 ms after the compositor's own start instead of a fixed 3 ms before the refresh, and takes back a whole refresh of error at once (0292). | SteamVR runtimes only | yes | simulation and fake runtime only, not flown | with the SteamVR headset route |
 | Presenter thread priority | [ofxr] presenter_priority | 0 | The thread that hands frames to the runtime: 0 as created, 1 above normal, 2 highest (0262). Live. | independent | yes | [NO-GO 2026-12-22: nothing to win](MEASUREMENTS.md#ofxr-0262-presenter-priority) | dev-only |
 | Refused frame does not end the session | none | built in | A frame the runtime refuses for its contents is dropped and the next one goes on, up to 120 refused in a row, then as before (0263); empty slots in between do not start the count over (0265). | independent | yes | [fake runtime only](MEASUREMENTS.md#q-new-dev-ofxr-upstream-ports) | branch dev/ofxr-upstream-ports |
 | Smoothness buffer beside panels | [ofxr] pipelined_deep_hold_panels | 1 if absent | With `pipelined_deep_hold`: the held slot also re-presents a frame with quad or cylinder layers (a kneeboard, a performance panel); before, one such layer on every frame turned the hold off (0291, GitHub #79). | independent | yes | not flown; call chain only, [OFXR_LIMITS](OFXR_LIMITS.md) section 6 | built, on (kill switch) |
@@ -482,7 +483,7 @@ in `src/DcsVr.Core/Models.cs`.
 
 | Feature (UI name) | Profile field | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
 |---|---|---|---|---|---|---|---|
-| Headset route | runtime, questPro, desktop | Pimax, false, false | Pimax, Sboys, Quest 3 VD, Quest Pro VD (questPro: eye tracking, not flown) or Optimizations only. | independent | yes | - | shipped |
+| Headset route | runtime, questPro, steamVrHeadset, metaLink, desktop | Pimax, all false | Pimax, Sboys, Quest 3 VD, Quest Pro VD (questPro: eye tracking, not flown), SteamVR headset (steamVrHeadset, not flown), Meta Quest over Link (metaLink, not flown) or Optimizations only. | independent | yes | - | shipped |
 | Engine Optimizations | engineOptimizations | off | Installs the engine module for every DCS launch (Perception-only when off and a perception feature needs it). | independent | yes | - | shipped |
 | Individual engine optimizations | engineGBufferRecorder, engineModelAllocator, engineShaderTimeCache, engineTaskQueueClock, boostPrefetch, engineShadowRecorder, engineShadowInstancing, engineCostWeights, enginePartitionBoost, engineTextureDedupe, engineEffectBufferSkip, enginePlainCounter, engineFrameHeap, engineStateFilter, engineBeeps | on (prefetch Skip) | Each drives the engine keys in its row above. | - | - | - | shipped |
 | GPU savings | engineShadowCache, engineWaterSkip, engineFastShaderPaths, engineBillboardSpread, engineBillboardPack, engineTreeCull, engineAsubGpuGrid, engineIdleEffectSkip | off, off, on, on, on, on, on, on | Each drives the engine keys in its row above. | - | - | - | shipped |

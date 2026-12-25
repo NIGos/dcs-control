@@ -314,7 +314,7 @@ public static class PimaxFovea
     public const string Explanation = "Center Resolution 120% is a 1.2× pixel density, as in Pimax's runtime log, and Peripheral Resolution 15% is 0.149.";
 
     public static bool UsesPimaxPlay(VrProfile profile) =>
-        profile.FoveaSource == FoveaSource.PimaxPlay && profile.Runtime != RuntimeKind.VirtualDesktop
+        profile.FoveaSource == FoveaSource.PimaxPlay && profile.OnPimaxHeadset
         && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory);
 
     public static PimaxQuadViewsSettings? Read(string? path = null)

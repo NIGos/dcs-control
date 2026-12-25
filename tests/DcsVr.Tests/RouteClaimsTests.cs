@@ -29,6 +29,12 @@ static partial class SettingsMatrixTests
         ("Quest Pro, Quad Views", p => HeadsetRoute.WithQuestProFocus(p with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = true, HeadsetRefreshHz = 90, QuadViews = QuadProvider.QuadViewsFoveated })),
         ("Quest Pro, Quad Views, fixed focus", p => HeadsetRoute.WithQuestProFocus(p with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = true, HeadsetRefreshHz = 90, QuadViews = QuadProvider.QuadViewsFoveated }) with { Gaze = GazeMode.Fixed }),
         ("Quest Pro, no Quad Views", p => HeadsetRoute.WithQuestProFocus(p with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = true, HeadsetRefreshHz = 90, QuadViews = QuadProvider.None })),
+        ("SteamVR headset, Quad Views", p => HeadsetRoute.WithSteamVrHeadsetFocus(p with { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated })),
+        ("SteamVR headset, Quad Views, eye tracked", p => HeadsetRoute.WithSteamVrHeadsetFocus(p with { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated }) with { Gaze = GazeMode.EyeTracked }),
+        ("SteamVR headset, no Quad Views", p => HeadsetRoute.WithSteamVrHeadsetFocus(p with { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.None })),
+        ("Meta Link, Quad Views", p => HeadsetRoute.WithMetaLinkFocus(p with { Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 90, QuadViews = QuadProvider.QuadViewsFoveated })),
+        ("Meta Link, Quad Views, eye tracked", p => HeadsetRoute.WithMetaLinkFocus(p with { Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 90, QuadViews = QuadProvider.QuadViewsFoveated }) with { Gaze = GazeMode.EyeTracked }),
+        ("Meta Link, no Quad Views", p => HeadsetRoute.WithMetaLinkFocus(p with { Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 90, QuadViews = QuadProvider.None })),
         ("Optimizations only", p => p with { Desktop = true }),
     ];
     static readonly (string Name, Func<VrProfile, VrProfile> Apply)[] ClaimSets =
@@ -43,7 +49,7 @@ static partial class SettingsMatrixTests
     ];
     static VrProfile Everything(VrProfile p) => AllOn(p) with
     {
-        DeveloperOptions = false, QuestPro = false, NeuralRendering = p.NeuralRendering, FoveatedDlss = p.FoveatedDlss, FrameGen = FrameGeneration.Nvidia, ColorMode = ColorMode.Enhanced, EyeDistance = EyeDistanceSource.Manual, GVisionMode = GVisionMode.Full,
+        DeveloperOptions = false, QuestPro = false, SteamVrHeadset = false, MetaLink = false, NeuralRendering = p.NeuralRendering, FoveatedDlss = p.FoveatedDlss, FrameGen = FrameGeneration.Nvidia, ColorMode = ColorMode.Enhanced, EyeDistance = EyeDistanceSource.Manual, GVisionMode = GVisionMode.Full,
         QuadFocusFadeIn = 1, QuadBandMatch = .5, QuadGazeGlideMs = 20, FoveaSource = FoveaSource.Profile, FpsLimit = FpsLimitMode.Custom, RefreshFromHeadset = false, EngineDevMode = false, EngineDiagnosticHooks = false, EngineCpuOptLowPowerPacer = false, EngineShadowCache = false, FrameGenParallelEyes = false, BidirectionalFlow = false, KeepVectorXrHeadRotation = false,
     };
 

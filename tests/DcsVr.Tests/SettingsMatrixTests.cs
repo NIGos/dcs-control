@@ -32,6 +32,8 @@ static partial class SettingsMatrixTests
         ("Quest 3 VD", p => HeadsetRoute.WithQuest3Focus(p with { Desktop = false, Runtime = RuntimeKind.VirtualDesktop, QuadViews = p.QuadViews == QuadProvider.None ? QuadProvider.None : QuadProvider.QuadViewsFoveated })),
         ("Quest Pro VD", p => HeadsetRoute.WithQuestProFocus(p with { Desktop = false, Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 90, QuadViews = p.QuadViews == QuadProvider.None ? QuadProvider.None : QuadProvider.QuadViewsFoveated })),
         ("Optimizations only", p => p with { Desktop = true }),
+        ("SteamVR headset", p => HeadsetRoute.WithSteamVrHeadsetFocus(p with { Desktop = false, Runtime = RuntimeKind.SboysSteamVr, QuadViews = p.QuadViews == QuadProvider.None ? QuadProvider.None : QuadProvider.QuadViewsFoveated })),
+        ("Meta Link", p => HeadsetRoute.WithMetaLinkFocus(p with { Desktop = false, Runtime = RuntimeKind.VirtualDesktop, HeadsetRefreshHz = 90, QuadViews = p.QuadViews == QuadProvider.None ? QuadProvider.None : QuadProvider.QuadViewsFoveated })),
     ];
 
     /// <summary>"Option needs X" warnings: (option on, what makes it run, the code Checks shows when it does not run).</summary>
@@ -111,7 +113,7 @@ static partial class SettingsMatrixTests
         var lua = new LuaOptions(Lua); var dcsSettings = new Dictionary<string, string>();
         foreach (var key in new[] { "VR.openxr_quadView", "graphics.Upscaling", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD", "sound.main_layout" })
             if (lua.Get(key.Split('.')) is { } raw) dcsSettings[key] = raw;
-        var inventory = new InventorySnapshot { DcsExecutable = Path.GetFullPath(exe), OptionsPath = Path.GetFullPath(options), PimaxRuntime = Runtime("pimax"), SteamVrRuntime = Runtime("steamvr"), VirtualDesktopRuntime = Runtime("vdxr"), DcsSettings = dcsSettings };
+        var inventory = new InventorySnapshot { DcsExecutable = Path.GetFullPath(exe), OptionsPath = Path.GetFullPath(options), PimaxRuntime = Runtime("pimax"), SteamVrRuntime = Runtime("steamvr"), VirtualDesktopRuntime = Runtime("vdxr"), MetaRuntime = Runtime("oculus"), DcsSettings = dcsSettings };
         return new(new ControlService(dist, Path.Combine(root, name, "state")), inventory, Path.Combine(root, name), Path.GetFullPath(neural), alt);
     }
 
@@ -298,7 +300,10 @@ static partial class SettingsMatrixTests
         var clock = Stopwatch.StartNew();
         var known = File.ReadAllLines(Path.Combine(workspace, "scripts/written-keys.txt")).Where(l => l.Length > 0 && l[0] != '#').ToHashSet(StringComparer.Ordinal);
         var notes = new List<string>(); var dump = Environment.GetEnvironmentVariable("DCSVR_WRITTEN_FILES"); List<string>? written = dump is null ? null : [];
-        var variants = Variants(pc, notes);
+        // Compared with an older build: the routes and options it lacks are left out, so both sample the same combinations.
+        var without = (Environment.GetEnvironmentVariable("DCSVR_WRITTEN_WITHOUT") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var routes = Routes.Where(x => !without.Contains(x.Name)).ToArray();
+        var variants = Variants(pc, notes).Where(x => !without.Any(w => x.Label.StartsWith(w + " ", StringComparison.Ordinal))).ToList();
         var presets = ProfilePresets.All.Select(p => p with { NeuralRuntimePath = p.NeuralRendering ? pc.NeuralDll : p.NeuralRuntimePath }).ToArray();
         var problems = new List<string>();
         void Problem(string text) { if (problems.Count < 5000) problems.Add(text); }
@@ -307,13 +312,13 @@ static partial class SettingsMatrixTests
         var combos = new SortedSet<(int Preset, int Route, int Variant, int Second)>();
         for (var v = 0; v < variants.Count; v++)
         {
-            for (var r = 0; r < Routes.Length; r++) combos.Add(((v + r) % presets.Length, r, v, -1));
-            for (var p = 0; p < presets.Length; p++) combos.Add((p, (v + p) % Routes.Length, v, -1));
+            for (var r = 0; r < routes.Length; r++) combos.Add(((v + r) % presets.Length, r, v, -1));
+            for (var p = 0; p < presets.Length; p++) combos.Add((p, (v + p) % routes.Length, v, -1));
         }
-        for (var p = 0; p < presets.Length; p++) for (var r = 0; r < Routes.Length; r++) combos.Add((p, r, 0, -1));
+        for (var p = 0; p < presets.Length; p++) for (var r = 0; r < routes.Length; r++) combos.Add((p, r, 0, -1));
         var switches = Enumerable.Range(0, variants.Count).Where(i => variants[i].Label.EndsWith(" flipped", StringComparison.Ordinal) || (variants[i].Label.Contains('=') && !variants[i].Label.Contains("Key=") && !char.IsDigit(variants[i].Label[variants[i].Label.IndexOf('=') + 1]) && variants[i].Label[variants[i].Label.IndexOf('=') + 1] != '-')).ToArray();
         var random = new Random(20261129);
-        for (var i = 0; i < 400; i++) combos.Add((random.Next(presets.Length), random.Next(Routes.Length), switches[random.Next(switches.Length)], switches[random.Next(switches.Length)]));
+        for (var i = 0; i < 400; i++) combos.Add((random.Next(presets.Length), random.Next(routes.Length), switches[random.Next(switches.Length)], switches[random.Next(switches.Length)]));
         int planned = 0, refused = 0, warned = 0, readiness = 0; var lateRefusals = new SortedSet<string>(StringComparer.Ordinal); var unplanned = 0;
         var invariant = CultureInfo.InvariantCulture; var saved = CultureInfo.CurrentCulture;
         var managed = pc.Service.ManagedRoot;
@@ -321,9 +326,9 @@ static partial class SettingsMatrixTests
         {
             var (label, change) = variants[variantIndex];
             if (second >= 0) label += " + " + variants[second].Label;
-            var what = $"{presets[presetIndex].Id} / {Routes[routeIndex].Name} / {label}";
+            var what = $"{presets[presetIndex].Id} / {routes[routeIndex].Name} / {label}";
             VrProfile raw;
-            try { raw = change(Routes[routeIndex].Apply(presets[presetIndex])); if (second >= 0) raw = variants[second].Change(raw); }
+            try { raw = change(routes[routeIndex].Apply(presets[presetIndex])); if (second >= 0) raw = variants[second].Change(raw); }
             catch (Exception e) { Problem($"{what}: building the profile threw {e.GetType().Name}: {e.Message}"); continue; }
             VrProfile r;
             try
@@ -403,35 +408,45 @@ static partial class SettingsMatrixTests
                 catch (Exception e) { Problem($"{what}: Checks threw {e.GetType().Name}: {e.Message}"); }
             }
             CheckPlan(what, r, launch, plan, pc, managed, known, Problem);
-            written?.Add(what + "\t" + Written(plan, pc.Base));
+            written?.Add(what + "\t" + Written(plan, pc.Base) + "\t" + Said(r, issues, pc, variantIndex == 0));
         }
         clock.Stop();
         if (written is not null) File.WriteAllLines(dump!, written);
-        Console.WriteLine($"Settings matrix: {variants.Count} options x {presets.Length} presets x {Routes.Length} routes sampled to {combos.Count} combinations ({combos.Count(c => c.Second >= 0)} pairs): "
+        Console.WriteLine($"Settings matrix: {variants.Count} options x {presets.Length} presets x {routes.Length} routes sampled to {combos.Count} combinations ({combos.Count(c => c.Second >= 0)} pairs): "
             + $"{planned} planned, {unplanned} checked without a plan, {refused} refused by validation, {warned} not-running warnings, {readiness} Checks runs, {clock.Elapsed.TotalSeconds:0.0} s");
         foreach (var note in notes) Console.WriteLine("Settings matrix: " + note);
         foreach (var late in lateRefusals) Console.WriteLine("Settings matrix: refused by the plan only (Checks shows it): " + late);
         require(problems.Count == 0, problems.Count + " problem(s), by kind:\n" + string.Join("\n", problems.GroupBy(x => x[(x.IndexOf(": ", StringComparison.Ordinal) + 2)..]).Select(g => $"[{g.Count()}x] {g.First()}").Take(80)));
     }
 
+    static int _plain;
+    /// <summary>The fixture's folder and the checkout it is in as "~", however a text spells them (\\, \\\\ or /).</summary>
+    static string Plain(string text, string home)
+    {
+        foreach (var folder in new[] { home, Path.GetFullPath(Path.Combine(home, "..", "..", "..")), AppContext.BaseDirectory.TrimEnd('\\'), Environment.CurrentDirectory })
+            foreach (var spelled in new[] { folder.Replace("\\", "\\\\"), folder.Replace('\\', '/'), folder }) text = text.Replace(spelled, "~", StringComparison.OrdinalIgnoreCase);
+        return System.Text.RegularExpressions.Regex.Replace(text, @"~(\\{1,2}|/)[0-9a-f]{32}(?=[\\/])", "~");  // each run's own folder
+    }
+
+    /// <summary>One hash over what the app says about the profile: its validation, the frame-rate checks and, for a preset as
+    /// it is, the whole Checks page.</summary>
+    static string Said(VrProfile profile, IEnumerable<ValidationIssue> issues, Pc pc, bool report)
+    {
+        var checks = report ? Readiness.Check(profile, pc.Inventory, pc.Service).Checks : FramePacing.Checks(profile, pc.Inventory);
+        var said = string.Join("\n", issues.Select(i => $"{i.Code}|{i.Severity}|{i.Message}").Concat(checks.Select(c => $"{c.Id}|{c.State}|{c.Title}|{c.Detail}|{c.Guide}")));
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Plain(said, pc.Base))))[..16];
+    }
+
     /// <summary>One hash over everything a plan writes and sets (paths, bytes, environment), with the fixture's own folder left
     /// out: two builds of the app write the same files when their lists (DCSVR_WRITTEN_FILES) are the same.</summary>
-    static int _plain;
     static string Written(ApplyPlan plan, string home)
     {
-        // The fixture's folder and the checkout it is in, however a file spells them (\\, \\\\ or /).
-        string Plain(string text)
-        {
-            foreach (var folder in new[] { home, Path.GetFullPath(Path.Combine(home, "..", "..", "..")), AppContext.BaseDirectory.TrimEnd('\\'), Environment.CurrentDirectory })
-                foreach (var spelled in new[] { folder.Replace("\\", "\\\\"), folder.Replace('\\', '/'), folder }) text = text.Replace(spelled, "~", StringComparison.OrdinalIgnoreCase);
-            return System.Text.RegularExpressions.Regex.Replace(text, @"~(\\{1,2}|/)[0-9a-f]{32}(?=[\\/])", "~");  // each run's own folder
-        }
         // UTF-16 files (OFXR's settings) are read as such, or their paths would not be found; the byte count and BOM stay in the text.
         static string Decoded(byte[] bytes) => bytes.Length > 3 && bytes[0] == 0xFF && bytes[1] == 0xFE || bytes.Length > 3 && bytes[1] == 0 && bytes[3] == 0
             ? "utf-16:" + Encoding.Unicode.GetString(bytes) : Encoding.Latin1.GetString(bytes);
         var all = new StringBuilder();
-        foreach (var file in plan.Files.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase)) all.Append(Plain(file.Path)).Append('\n').Append(Plain(Decoded(file.Content))).Append('\0');
-        foreach (var (name, value) in plan.LaunchEnvironment.OrderBy(e => e.Key, StringComparer.Ordinal)) all.Append(name).Append('=').Append(Plain(value ?? "")).Append('\n');
+        foreach (var file in plan.Files.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase)) all.Append(Plain(file.Path, home)).Append('\n').Append(Plain(Decoded(file.Content), home)).Append('\0');
+        foreach (var (name, value) in plan.LaunchEnvironment.OrderBy(e => e.Key, StringComparer.Ordinal)) all.Append(name).Append('=').Append(Plain(value ?? "", home)).Append('\n');
         if (Environment.GetEnvironmentVariable("DCSVR_WRITTEN_PLAIN") is { Length: > 0 } plain && _plain++ % 400 == 0) File.WriteAllText($"{plain}-{_plain - 1}.txt", all.ToString());
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())));
     }
@@ -491,7 +506,8 @@ static partial class SettingsMatrixTests
             if (manifests.Count > 0 || byName.ContainsKey("dxgi.dll")) problem($"{what}: Optimizations only installs OpenXR layers or Cheeky");
             foreach (var key in env.Keys.Where(k => k.StartsWith("XR_", StringComparison.Ordinal))) problem($"{what}: Optimizations only sets {key}");
         }
-        if (r.Runtime == RuntimeKind.VirtualDesktop && (r.Gaze != GazeMode.Fixed && !r.QuestPro || r.FoveaSource != FoveaSource.Profile)) problem($"{what}: Quest 3 VD keeps an eye-tracked focus or Pimax Play's values");
+        if (r.Runtime == RuntimeKind.VirtualDesktop && (r.Gaze != GazeMode.Fixed && !r.QuestPro && !r.MetaLink || r.FoveaSource != FoveaSource.Profile)) problem($"{what}: Quest 3 VD keeps an eye-tracked focus or Pimax Play's values");
+        if (r.SteamVrHeadset && (r.Runtime != RuntimeKind.SboysSteamVr || r.FoveaSource != FoveaSource.Profile) || r.MetaLink && (r.Runtime != RuntimeKind.VirtualDesktop || r.QuestPro)) problem($"{what}: a route's mark is kept off its route, or with another headset's values");
         if (r.Runtime != RuntimeKind.Pimax && r.QuadViews == QuadProvider.PimaxNative) problem($"{what}: Pimax native Quad Views kept on another route");
         if (quad is not null)
         {

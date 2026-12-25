@@ -83,7 +83,8 @@ public sealed record BoostResult(string State, int Moved, int Restored, IReadOnl
 /// <param name="AverageCallsPerSecond">Average over the 10 s reports with any calls.</param>
 /// <param name="SkippedPercent">Share of all calls the fix skipped, weighted by calls.</param>
 /// <summary>Quad Views' "Eye tracking is supported" or "is not supported" for the last session.</summary>
-public sealed record EyeTrackingState(bool Supported);
+/// <param name="NoGaze">Supported, but no gaze ever came: SteamVR offers eye tracking for every headset, with an eye tracker or not.</param>
+public sealed record EyeTrackingState(bool Supported, bool NoGaze = false);
 public sealed record PrefetchResult(double AverageCallsPerSecond, double PeakCallsPerSecond, double SkippedPercent, int Reports);
 /// <summary>How long the frame rate was held by the headset runtime (Virtual Desktop's or Meta's motion smoothing at
 /// half the refresh rate, for example), from the engine optimizations module's 10 s performance reports. While held,
@@ -180,7 +181,7 @@ public static partial class LastFlight
         try
         {
             if (path is null || !File.Exists(path)) return null;
-            return ParseEyeTracking(Cached(path, () => ReadLines(path, 8L * 1024 * 1024, l => l.Contains("Eye tracking is", StringComparison.Ordinal) || l.Contains(" is active", StringComparison.Ordinal))) ?? [], start, end);
+            return ParseEyeTracking(Cached(path, () => ReadLines(path, 8L * 1024 * 1024, l => l.Contains("Eye tracking is", StringComparison.Ordinal) || l.Contains(" is active", StringComparison.Ordinal) || GazeEvidence.Reads(l))) ?? [], start, end);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -189,20 +190,39 @@ public static partial class LastFlight
     /// the last "layer (v…) is active", within the session (a file can hold several DCS starts, or an older one).</summary>
     public static EyeTrackingState? ParseEyeTracking(IEnumerable<string> lines, DateTimeOffset start, DateTimeOffset end)
     {
-        EyeTrackingState? state = null;
+        EyeTrackingState? state = null; var gaze = new GazeEvidence();
         foreach (var line in lines)
         {
             var m = QuadViewsLineRegex().Match(line);
             if (!m.Success || !DateTimeOffset.TryParseExact(m.Groups[1].Value + m.Groups[2].Value.Insert(3, ":"), "yyyy-MM-dd HH:mm:sszzz", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at)) continue;
             if (at < start.AddMinutes(-1) || at > end.AddMinutes(1)) continue;
             var text = m.Groups[3].Value;
-            if (text.Contains(" is active", StringComparison.Ordinal) && text.Contains("layer (v", StringComparison.Ordinal)) state = null;
+            if (text.Contains(" is active", StringComparison.Ordinal) && text.Contains("layer (v", StringComparison.Ordinal)) { state = null; gaze = new(); }
             else if (text.StartsWith("Eye tracking is not supported", StringComparison.Ordinal)) state = new(false);
             else if (text.StartsWith("Eye tracking is supported", StringComparison.Ordinal)) state = new(true);
+            else gaze.Add(text);
         }
-        return state;
+        return state is { Supported: true } && gaze.NeverCame ? state with { NoGaze = true } : state;
     }
     [GeneratedRegex(@"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ([+-]\d{4}): (.*)$")] private static partial Regex QuadViewsLineRegex();
+
+    /// <summary>What Quad Views' log says about the gaze after "Eye tracking is supported": with the saccade widening on it
+    /// writes a "DCSVR gaze:" line every 30 s once a gaze came, and "No data received from the eye tracker in 60 seconds"
+    /// after a minute without one. The second without the first is a flight without a gaze; the second alone also stands for
+    /// a headset that was put down for a minute.</summary>
+    internal sealed class GazeEvidence
+    {
+        private const string Widening = "Found option 'dcsvr_saccade_widening=", Missing = "No data received from the eye tracker", Came = "DCSVR gaze: ";
+        private bool widening, missing, came;
+        public static bool Reads(string line) => line.Contains(Widening, StringComparison.Ordinal) || line.Contains(Missing, StringComparison.Ordinal) || line.Contains(Came, StringComparison.Ordinal);
+        public void Add(string line)
+        {
+            if (line.IndexOf(Widening, StringComparison.Ordinal) is var at and >= 0) widening = line.AsSpan(at + Widening.Length).StartsWith("1");
+            else if (line.Contains(Missing, StringComparison.Ordinal)) missing = true;
+            else if (line.Contains(Came, StringComparison.Ordinal)) came = true;
+        }
+        public bool NeverCame => widening && missing && !came;
+    }
 
     // ---- dcs.log ---------------------------------------------------------------------------------------------------
 

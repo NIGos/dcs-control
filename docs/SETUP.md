@@ -6,7 +6,7 @@ On this development PC the prerequisites are already present. Their missing-prer
 
 Open **Guided setup** on Home (or at the top of the Setup page):
 
-1. **Choose**: the headset (Pimax headset, Pimax through SteamVR, Meta Quest 3 or Meta Quest Pro; the one in use is preselected), the features (Engine Optimizations, CPU Boost, Quad Views, DLSS 5, frame generation; or Optimizations only for a monitor or another headset) and, for pipelines with Quad Views, eye-tracked or fixed focus. Your current quality values are kept. Changing routes clears a runtime override that belonged to the previous route.
+1. **Choose**: the headset (Pimax headset, Pimax through SteamVR, Meta Quest 3, Meta Quest Pro, SteamVR headset or Meta Quest (Link); the one in use is preselected), the features (Engine Optimizations, CPU Boost, Quad Views, DLSS 5, frame generation; or Optimizations only for a monitor or another headset) and, for pipelines with Quad Views, eye-tracked or fixed focus. Your current quality values are kept. Changing routes clears a runtime override that belonged to the previous route.
 2. **Check**: the app checks files, runtime architecture, package hashes, the neural DLL signature/version, Sboys registration, SteamVR add-on blocking and the gaze bridge. Problems are listed first; passed checks and file paths are folded away and open by themselves when a path is the problem. DLSS 5 needs your signed NVIDIA nvngx_dlssnr.dll (tested contract 310.8). NVIDIA does not offer it for download on its own, and the app cannot provide it or point you to one. Nothing is written in this step.
 3. **Fly**: start the headset software and press **Launch DCS** here. It is the same button as in the top bar: the checked profile is written over whatever is applied (originals are backed up the first time a file is written), and DCS starts (DCS skips its own launcher window while a profile is applied) so DCS receives its private OpenXR environment. Keep Steam running for the Steam edition, and run neither DCS nor the app as administrator. The headset checks listed there need your eyes; they are never reported as automatic passes. **Back to stock DCS** (Help, Stock DCS) puts the original files back at any time.
 
@@ -44,6 +44,22 @@ The manager chooses the OpenXR runtime for its DCS process; it does not activate
 4. **Meta Quest Pro** is the same route with eye tracking (profile `questPro`): the focus follows the eyes from 0.50 × 0.50, and the refresh rate ends at 90 Hz. VDXR offers `XR_EXT_eye_gaze_interaction` and `XR_FB_eye_tracking_social`; it has a gaze only while Virtual Desktop forwards the tracking data to the PC. Not tried in the headset yet.
 
 As on the other routes, the manager sets VDXR for its own DCS process only and does not change the global OpenXR runtime.
+
+## SteamVR headset route
+
+For a headset with its own SteamVR driver (profile `steamVrHeadset` on the Sboys runtime kind). It uses SteamVR's OpenXR runtime like the Sboys route, without the Sboys checks, the gaze bridge and Pimax's settings.
+
+1. Start SteamVR with the headset. **Read settings from this PC** names the driver that runs it.
+2. The focus starts fixed at the Quest 3's values. Eye tracked uses SteamVR's own `XR_EXT_eye_gaze_interaction`; SteamVR offers it without an eye tracker too, and then the focus stays in the center.
+3. Frame generation hands its frames over by the compositor's own start (`compositor_pacing` in [OFXR_LIMITS.md](OFXR_LIMITS.md)). Not tried in a headset yet.
+
+## Meta Quest (Link) route
+
+For a Meta headset over the Link cable or Air Link (profile `metaLink` on the Virtual Desktop runtime kind).
+
+1. Install Meta Horizon Link. DCS Control finds Meta's OpenXR runtime (`oculus_openxr_64.json`) from the registered runtimes; without it, Checks says so.
+2. The focus starts fixed at the Quest 3's values. Eye tracked needs a Quest Pro and a Meta developer account.
+3. Set the refresh rate used in Meta Horizon Link, and keep Asynchronous Spacewarp off. Not tried in a headset yet.
 
 ## Readiness and recovery
 

@@ -7,7 +7,8 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 
 - [USER_GUIDE.md](USER_GUIDE.md): every page of the app in order, what each feature costs, the in-flight keys, and what
   to do when something goes wrong. Start here.
-- [SETUP.md](SETUP.md): installing, the guided setup, prerequisites and the Pimax / Sboys routes.
+- [SETUP.md](SETUP.md): installing, the guided setup, prerequisites and the headset routes.
+- [HEADSETS.md](HEADSETS.md): every headset in one table: how it connects, what works with it, and what its software offers.
 - [FIRST_FLIGHT.md](FIRST_FLIGHT.md): a careful first-test checklist for a new PC or headset.
 - [FRAME_PACING.md](FRAME_PACING.md): frame generation (2X / 3X / Auto), FPS limits and how the refresh rate is read.
 - [NEURAL_TUNING.md](NEURAL_TUNING.md): the DLSS 5 page's controls and their mapping from RenoDX settings.

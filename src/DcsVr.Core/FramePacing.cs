@@ -76,7 +76,7 @@ public static class FramePacing
         {
             new("fps-cap", plan.DcsCap is null ? CheckState.Manual : CheckState.Pass, "DCS frame limit", plan.CapDescription + (plan.DcsCap is null ? "." : string.Create(CultureInfo.InvariantCulture, $": {plan.DcsCap:0.###} FPS.")) + " Your original value is backed up and comes back with Back to stock DCS."),
             profile.RefreshUnknown ? new("refresh-rate", CheckState.Manual, "Refresh rate", "Not known now. " + plan.Note) :
-            new("refresh-rate", HeadsetRefresh.ReadFor(profile) is null ? CheckState.Manual : CheckState.Pass, "Refresh rate", (HeadsetRefresh.ReadFor(profile) is { } read ? string.Create(CultureInfo.InvariantCulture, $"{read.Source}: {profile.HeadsetRefreshHz:0.###} Hz.") : string.Create(CultureInfo.InvariantCulture, $"Make sure the headset runs at {profile.HeadsetRefreshHz:0.###} Hz ") + RefreshSoftware(profile.Runtime) + ".") + string.Create(CultureInfo.InvariantCulture, $" DCS needs to render {plan.RequiredRenderedFps:0.###} FPS") + (plan.FrameGeneration ? (profile.StartsNative ? "; Native generates no frames until you switch to Auto or 2×." : profile.UsesAdaptiveCadence ? "; frames are generated only while it falls behind (2×, 3× when needed)." : profile.FrameGenFactor == VrProfile.FrameGenAuto ? ", plus one generated frame per rendered frame (two while DCS falls behind)." : Multiplier(profile) == 3 ? ", plus two generated frames per rendered frame (3×)." : ", plus one generated frame per rendered frame (2×).") : "; frame generation is off.") + " " + plan.Note)
+            new("refresh-rate", HeadsetRefresh.ReadFor(profile) is null ? CheckState.Manual : CheckState.Pass, "Refresh rate", (HeadsetRefresh.ReadFor(profile) is { } read ? string.Create(CultureInfo.InvariantCulture, $"{read.Source}: {profile.HeadsetRefreshHz:0.###} Hz.") : string.Create(CultureInfo.InvariantCulture, $"Make sure the headset runs at {profile.HeadsetRefreshHz:0.###} Hz ") + RefreshSoftware(profile) + ".") + string.Create(CultureInfo.InvariantCulture, $" DCS needs to render {plan.RequiredRenderedFps:0.###} FPS") + (plan.FrameGeneration ? (profile.StartsNative ? "; Native generates no frames until you switch to Auto or 2×." : profile.UsesAdaptiveCadence ? "; frames are generated only while it falls behind (2×, 3× when needed)." : profile.FrameGenFactor == VrProfile.FrameGenAuto ? ", plus one generated frame per rendered frame (two while DCS falls behind)." : Multiplier(profile) == 3 ? ", plus two generated frames per rendered frame (3×)." : ", plus one generated frame per rendered frame (2×).") : "; frame generation is off.") + " " + plan.Note)
         };
         // With frame generation only when needed, a lower limit still reaches the refresh rate (frames are then always
         // generated), so the check says what it costs instead of "too low".
@@ -115,7 +115,9 @@ public static class FramePacing
                 true => new("runtime-reprojection", CheckState.Warning, "Runtime motion smoothing / Smart Smoothing",
                     "According to Pimax's settings file, Smart Smoothing is on in Pimax Play. Turn it off with frame generation" + why),
                 null => new("runtime-reprojection", CheckState.Manual, "Runtime motion smoothing / Smart Smoothing",
-                    "With frame generation, " + (profile.Runtime == RuntimeKind.VirtualDesktop
+                    "With frame generation, " + (profile.OnMetaLink ? "turn off Asynchronous Spacewarp (ASW): in Meta's Oculus Debug Tool, set Asynchronous Spacewarp to Disabled"
+                        : profile.OnSteamVrHeadset ? "turn off Motion Smoothing in SteamVR's video settings"
+                        : profile.Runtime == RuntimeKind.VirtualDesktop
                         ? "turn off Synchronous Spacewarp (SSW) in the Virtual Desktop app"
                         : "turn off Smart Smoothing in Pimax Play (or Motion Smoothing in SteamVR)") + why)
             });
@@ -129,7 +131,7 @@ public static class FramePacing
             checks.Add(new("pimax-upscaling", CheckState.Warning, "GPU upscaling in Pimax",
                 "According to Pimax's settings file, GPU upscaling is on. DCS then renders a smaller picture, and Pimax enlarges it again after DLSS. For a sharper picture, turn it off in Pimax Play or Pimax EVO and set the DLSS quality in DCS."));
         // Center Rendering reaches DCS only through SteamVR; Pimax's own OpenXR runtime leaves it out.
-        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky) && PimaxSettings.CenterRendering(HeadsetRefresh.PimaxRuntimeFolder, PimaxFovea.SettingsPath))
+        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.SteamVrHeadset && !profile.Desktop && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky) && PimaxSettings.CenterRendering(HeadsetRefresh.PimaxRuntimeFolder, PimaxFovea.SettingsPath))
             checks.Add(new("pimax-center-rendering", CheckState.Warning, "Center Rendering in Pimax",
                 "According to Pimax's settings file, Center Rendering is on. With SteamVR, Pimax can add it to DCS on top of " + (profile.QuadViews != QuadProvider.None ? "Quad Views" : "foveated DLSS") + ". Turn it off in Pimax Play or Pimax EVO."));
         // Pimax's own Quad Views returns from xrEndFrame only when the submitted image is written: without the buffer the
@@ -165,8 +167,8 @@ public static class FramePacing
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 
-    private static string RefreshSoftware(RuntimeKind route) =>
-        route == RuntimeKind.VirtualDesktop ? "in the Virtual Desktop app" : "in Pimax Play or SteamVR";
+    private static string RefreshSoftware(VrProfile profile) =>
+        profile.OnMetaLink ? "in Meta Horizon Link" : profile.OnSteamVrHeadset ? "in SteamVR" : profile.Runtime == RuntimeKind.VirtualDesktop ? "in the Virtual Desktop app" : "in Pimax Play or SteamVR";
 
     /// <summary>autoexec.cfg turns on HUD_MFD_after_DLSS: its last assignment outside comments says true.</summary>
     public static bool HudAfterDlss(string text) =>

@@ -7,15 +7,19 @@
   let step = 0, source, candidate, paths, choices, report, checking = false;
   const text = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const opts = (values,current) => values.map(([v,label]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${label}</option>`).join('');
+  /** The headsets, with the tag of a new one behind its name. */
+  const headsets = () => ui().HEADSETS.map(([route,name,,tag]) => [route, tag ? `${name} · ${tag}` : name]);
   const activeProfile = () => ui().state?.appliedName || ui().state?.appliedProfile;
   function open() {
     if (!ui()?.profile || document.body.classList.contains('busy')) return;
     if (ui().invalid.size) { el('status').textContent = 'Correct the marked values first.'; return; }
     step = 0; source = structuredClone(ui().profile); candidate = null; report = null;
     const draft = ui().draft(); paths = {dcs:draft.dcs,options:draft.options,neuralRuntimePath:source.neuralRuntimePath || ''};
-    const running = ui().state?.activeRoute?.route;
+    const running = ui().state?.activeRoute?.route, own = ui().headsetOf(source);
     // The same features as the checklist on Home, starting from the current draft.
-    choices = {route:source.desktop ? 'Desktop' : source.questPro && (!running || running === 'VirtualDesktop') ? 'QuestPro' : running || source.runtime,features:ui().featureState(source),gaze:source.gaze};
+    // Meta's Link service always runs once installed: it decides only while no profile is in use yet.
+    const route = source.desktop ? 'Desktop' : source.questPro && (!running || running === 'VirtualDesktop') ? 'QuestPro' : !running || running === 'MetaLink' && activeProfile() ? own : running;
+    choices = {route,features:ui().featureState(source),gaze:route !== own && ['SteamVr','MetaLink'].includes(route) ? 'Fixed' : source.gaze};
     message(''); render(); el('setupDialog').showModal();
   }
   /** The candidate profile for the current choices; quality values are kept, the alternative Quad Views folder is cleared. */
@@ -48,12 +52,12 @@
     const body = el('setupBody');
     if (step === 0) {
       const live = ui().state?.activeRoute;
-      body.innerHTML = `<p>Choose the headset and the features. Other settings stay as they are.</p><div class="setup-grid"><label>Headset<select id="setupRoute">${opts(ui().HEADSETS,choices.route)}</select><small class="setup-hint">${text(live?.summary || '')}</small></label><label id="setupGazeRow">Focus movement<select id="setupGaze">${opts([['EyeTracked','Eye tracked'],['Fixed','Fixed']],choices.gaze)}</select></label></div><div class="setup-features" id="setupFeatures" role="group" aria-label="Features"></div>`;
+      body.innerHTML = `<p>Choose the headset and the features. Other settings stay as they are.</p><div class="setup-grid"><label>Headset<select id="setupRoute">${opts(headsets(),choices.route)}</select><small class="setup-hint">${text(live?.summary || '')}</small></label><label id="setupGazeRow">Focus movement<select id="setupGaze">${opts([['EyeTracked','Eye tracked'],['Fixed','Fixed']],choices.gaze)}</select></label></div><div class="setup-features" id="setupFeatures" role="group" aria-label="Features"></div>`;
       renderChoose();
       for (const [id,key] of [['setupRoute','route'],['setupGaze','gaze']]) el(id).addEventListener('change',e => {
         choices[key] = e.target.value;
-        // A Quest Pro starts with eye tracking, also after a Quest 3, whose focus is fixed.
-        if (key === 'route' && choices.route === 'QuestPro') { choices.gaze = 'EyeTracked'; el('setupGaze').value = choices.gaze; }
+        // Each route starts with its own focus movement: a Quest Pro follows the eyes, a SteamVR headset or Link is fixed until the pilot chooses.
+        if (key === 'route' && ['QuestPro','SteamVr','MetaLink'].includes(choices.route)) { choices.gaze = choices.route === 'QuestPro' ? 'EyeTracked' : 'Fixed'; el('setupGaze').value = choices.gaze; }
         renderChoose();
       });
       el('setupFeatures').addEventListener('change',e => { const key = e.target.dataset?.feature; if (!key) return; choices.features[key] = e.target.checked; renderChoose(); el('setupFeature-'+key).focus(); });

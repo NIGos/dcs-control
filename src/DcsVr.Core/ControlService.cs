@@ -623,7 +623,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     public void RecordLaunch(bool in2D, InventorySnapshot inventory, VrProfile profile, Action<string> log)
     {
         if (in2D) { log("DCS launch: " + Diagnostics.LaunchIn2DNote); return; }
-        var now = HeadsetRuntime.Read(inventory.PimaxVersion, inventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, StateRoot, profile.Runtime);
+        var now = HeadsetRuntime.Read(inventory.PimaxVersion, inventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, StateRoot, profile.Runtime, profile.OnSteamVrHeadset);
         log("DCS launch: " + now.Line);
         HeadsetRuntime.RememberFlight(now, StateRoot);
     }
