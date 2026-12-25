@@ -461,8 +461,8 @@ Where the implementation differs from or adds to the sections above:
 - **Signatures (§0).** ed_sound has its own table, `src/audio_sigs.h`, written by `tools/gen_audio_sigs.py` from the
   DLL (`--check`: in step with the installed DCS; `--report`: where each location is after a DCS update). Each
   location's masked hash covers its whole function (the `.pdata` entry plus its chained entries). It is not in
-  `hooks_manifest.json` / `hook_sigs.h`: `extract_manifest.py` stops in this tree at `binding pacer.h:pacer::kSiteRva:
-  not found by the source scan`, so the shared manifest cannot be regenerated today.
+  `hooks_manifest.json` / `hook_sigs.h`: `extract_manifest.py` stops in this tree at constants the
+  sources no longer hold, so the shared manifest cannot be regenerated today.
 - **Mono gain rule (§5.1).** A third equation makes the check real: WA + WB/2 = base/2 for any crosstalk, with
   base = speed factor x `sound+0x1c0`, computed exactly as the panner does (`sound+0x178`, `|sound+0x108|`, single
   precision, panner `0x1c208..0x1c2ae`). Lateral sources are solved from the two channels and checked against base;

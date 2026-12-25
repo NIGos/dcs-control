@@ -20,9 +20,9 @@ Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
 Contract	*	measure only (frame contract, contract_frame.h): off by default since the audit 2026-12-08 (I4, 20-30 us/frame in flight); dev ini
-D3D	BillboardFastReject	dev A/B (audit 2026-12-14 O2: rejected billboard-prefilter draws bypass the spread hook, exact; written 2026-12-14, not flown); default 0 ships until its ABBA verdict (MEASUREMENTS q-new-dev-rt-savings)
+D3D	BillboardFastReject	exact (rejected billboard-prefilter draws bypass the spread hook), default 1 ships since its GO of 2026-12-14; 0 only for an A/B in a dev ini
 D3D	BillboardPackShippedOnly	dev only (Packed distant trees: 1 = the tree shader scan skips Saved Games\DCS\metashaders2 and reads only the maps' shipped caches, a stock install's view); default 0 ships (every folder read, dev ini)
-D3D	BillboardSmallMeshes	not flown yet (offline 2026-12-23, notes/tree-cull.md: the tree levers also take DCS's 8, 6 and 4 vertex far tree meshes: Caucasus, Persian Gulf, most of Sinai); default 0 ships (dev ini)
+D3D	BillboardSmallMeshes	flown 2026-12-24 (the tree levers also take DCS's 8, 6 and 4 vertex far tree meshes): no gain on Caucasus, Persian Gulf open; default 0 ships (dev ini)
 D3D	BillboardVbSpreadBlock	measure only (Faster distant trees A/B block tag, dev ini)
 D3D	BillboardVbSpreadLogSec	tuning of BillboardVbSpread (summary line period; default 60)
 D3D	BillboardVbSpreadPasses	tuning of BillboardVbSpread (passes it acts in); default 5 = G-buffer + flat shadows (both measured live), the cascades bit stays off
@@ -33,8 +33,8 @@ D3D	TreeCullCheck	measure only (Cull hidden distant trees: every N-th frame one 
 D3D	TreeCullLogSec	measure only (TreeCull's line period; default 10)
 D3D	EmptyItemSkipMove	Leave out empty terrain items: metres around each recorded camera its proof holds for (25-2000; default 250 ships, notes/empty-items.md)
 D3D	EmptyItemSkipLogSec	measure only (EmptyItemSkip's line period; default 10)
-D3D	EmptyItemSkipCascade	open: EmptyItemSkip for the cascades' items that lie outside the cascade's own box, not flown yet; developer ini, default 0
-D3D	EmptyItemSkipVert	open: EmptyItemSkip for the third class of terrain items (VertInstancer2), not flown yet; developer ini, default 0
+D3D	EmptyItemSkipCascade	EmptyItemSkip for the cascades' items that lie outside the cascade's own box: GO 2026-12-24, not switched by the app yet; developer ini, default 0
+D3D	EmptyItemSkipVert	EmptyItemSkip for the third class of terrain items (VertInstancer2): NO-GO 2026-12-24 (next to nothing); developer ini, default 0
 D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; default 15 ships)
 D3D	ComputeCullFloor	tuning of ComputeCull=2 / 3 (thousand triangles in one view's list, under it the lever steps aside); default 3000
 D3D	ComputeCullCheck	measure only (ComputeCull=2 / 3: every N-th frame some culled draws compared with DCS's own bit for bit; costs time); default 0 ships
@@ -42,7 +42,7 @@ D3D	ComputeCullLogSec	measure only (ComputeCull's line period; default 10)
 D3D	ComputeCullFocus	open: ComputeCull for the focus views too, not flown yet; developer ini, default 0
 D3D	ComputeCullFocusFloor	tuning of ComputeCullFocus (thousand triangles; default 2000)
 D3D	ComputeCullMB	tuning of ComputeCull=2 / 3 (MB its buffers may take, 64-512; default 156)
-D3D	HookLean	open: the hooks' locks, one set (config.inc kHl*), not flown yet; developer ini, default 0
+D3D	HookLean	open: the hooks' locks, one set (config.inc kHl*), flown 2026-12-24 without a verdict; developer ini, default 0
 D3D	TerrainTilesWatch	measure only (writes into DCS's ground texture arrays since their creation, clip_watch.h); default 0 ships
 D3D	CubeOverlapLogSec	measure only (CubeOverlap's line period; default 10)
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
@@ -80,7 +80,7 @@ DLSS	EdgeRepairStrength	tuning of EdgeRepair
 DLSS	Instrument	measure only (R130 read-only DLSS lifetime counters, dev ini)
 DLSS	ReleaseAfterEvals	tuning of ReleaseIdleSets
 DLSS	ReleaseIdleSets	opt-in (R132), never written since 0.7 (released nothing on DCS 2.9.31); default 0
-DLSS	ReplayLean	dev only until flown (mask replays: DCS targets proven unchanged since the last replay of the pass are not read again; pixel-exact, dlss_masks.h g_replayLean); default 0
+DLSS	ReplayLean	exact (mask replays: DCS targets proven unchanged since the last replay of the pass are not read again; dlss_masks.h g_replayLean), default 1 ships since its GO of 2026-12-14; 0 only for an A/B in a dev ini
 DLSS	ReplayLegacy	dev A/B only (perf-ground 2026-12-03: the DLSS mask replays as before R1-R2); default 0 ships
 DLSS	ReplayVerify	dev check only (mask replay reuse, RtLeanOff 8192: the reused state read again and compared, differences logged); default 0 ships
 GapDev	*	research only (gap ablation, gap_ablate.h), default 0 = nothing installed; dev ini
