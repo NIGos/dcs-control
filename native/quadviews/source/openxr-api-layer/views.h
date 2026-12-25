@@ -52,17 +52,32 @@ namespace xr {
             return DecomposeProjectionMatrix(projection);
         }
 
+        // DCSVR focus place (0049): `forward` is where the gaze goes, in the head's frame. With a `distance` this eye aims at
+        // the point that many metres along it, from its own place; without one (0 or less) at the direction itself. The
+        // eye's own turn (a canted display) is taken out either way. `shift` moves the result on the view (NDC).
         static bool ProjectPoint(const XrView& eyeInViewSpace,
                                  const XrVector3f& forward,
+                                 float distance,
+                                 const XrVector2f& shift,
                                  XrVector2f& projectedPosition) {
-            // 1) Compute the view space to camera transform for this eye.
+            // 1) From this eye to the target, then in this eye's frame: the inverse of the eye's rotation.
+            auto toTarget = DirectX::XMVectorSet(forward.x, forward.y, forward.z, 0.f);
+            if (distance > 0.f) {
+                // The eye trackers' vector points backward (the projection of a direction does not mind). No eye looks
+                // behind the head: the point is in front of it.
+                toTarget = DirectX::XMVectorSubtract(
+                    DirectX::XMVectorScale(toTarget, forward.z > 0.f ? -distance : distance),
+                    LoadXrVector3(eyeInViewSpace.pose.position));
+            }
+            const auto viewToEye = DirectX::XMMatrixTranspose(
+                DirectX::XMMatrixRotationQuaternion(LoadXrQuaternion(eyeInViewSpace.pose.orientation)));
             const auto cameraProjection = ComposeProjectionMatrix(eyeInViewSpace.fov, {0.001f, 100.f});
-            const auto cameraView = LoadXrPose(eyeInViewSpace.pose);
-            const auto viewToCamera = DirectX::XMMatrixMultiply(cameraProjection, cameraView);
+            const auto eyeToCamera =
+                DirectX::XMMatrixMultiply(cameraProjection, DirectX::XMMatrixTranslation(shift.x, shift.y, 0.f));
 
-            // 2) Transform the 3D point to camera space.
+            // 2) Transform it to camera space.
             const auto projectedInCameraSpace =
-                DirectX::XMVector3Transform(DirectX::XMVectorSet(forward.x, forward.y, forward.z, 1.f), viewToCamera);
+                DirectX::XMVector3Transform(DirectX::XMVector3TransformNormal(toTarget, viewToEye), eyeToCamera);
 
             // 3) Project the 3D point in camera space to a 2D point in normalized device coordinates.
             // 4) Output NDC (-1,+1)

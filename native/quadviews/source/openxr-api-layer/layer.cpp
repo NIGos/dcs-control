@@ -1284,7 +1284,8 @@ namespace openxr_api_layer {
                                         }
                                         // DCSVR invalid gaze: a gaze that is not finite counts as no gaze.
                                         if (!dcsvrEased && (!isGazeValid ||
-                                            !ProjectPoint(viewForGazeProjection, gazeUnitVector, projectedGaze) ||
+                                            !ProjectPoint(viewForGazeProjection, gazeUnitVector, m_dcsvrGaze.focusDistance,
+                                                          dcsvrEyeShift(stereoViewIndex), projectedGaze) ||
                                             !std::isfinite(projectedGaze.x) || !std::isfinite(projectedGaze.y))) {
                                             views[i].fov = m_cachedEyeFov[i];
 
@@ -2639,6 +2640,14 @@ namespace openxr_api_layer {
             }
         }
 
+        // DCSVR focus place (0049): the way the gaze pose looks (backward). Quad Views adds the pose's position to
+        // it; with a dcsvr_focus_distance of 0 or more the direction alone counts.
+        DirectX::XMVECTOR dcsvrGazeDirection(const DirectX::XMMATRIX& gaze) const {
+            const auto forward = DirectX::XMVectorSet(0.f, 0.f, 1.f, 1.f);
+            return m_dcsvrGaze.focusDistance < 0.f ? DirectX::XMVector3Transform(forward, gaze)
+                                                   : DirectX::XMVector3TransformNormal(forward, gaze);
+        }
+
         bool getEyeTrackerFB(XrTime time, bool getStateOnly, XrVector3f& unitVector) {
             XrEyeGazesInfoFB eyeGazeInfo{XR_TYPE_EYE_GAZES_INFO_FB};
             eyeGazeInfo.baseSpace = m_viewSpace;
@@ -2672,8 +2681,7 @@ namespace openxr_api_layer {
                 // Average the poses from both eyes.
                 const auto gaze = LoadXrPose(Pose::Slerp(
                     eyeGaze.gaze[xr::StereoView::Left].gazePose, eyeGaze.gaze[xr::StereoView::Right].gazePose, 0.5f));
-                const auto gazeProjectedPoint =
-                    DirectX::XMVector3Transform(DirectX::XMVectorSet(0.f, 0.f, 1.f, 1.f), gaze);
+                const auto gazeProjectedPoint = dcsvrGazeDirection(gaze);
 
                 unitVector = Normalize(
                     {gazeProjectedPoint.m128_f32[0], gazeProjectedPoint.m128_f32[1], gazeProjectedPoint.m128_f32[2]});
@@ -2711,8 +2719,7 @@ namespace openxr_api_layer {
 
             if (!getStateOnly) {
                 const auto gaze = LoadXrPose(location.pose);
-                const auto gazeProjectedPoint =
-                    DirectX::XMVector3Transform(DirectX::XMVectorSet(0.f, 0.f, 1.f, 1.f), gaze);
+                const auto gazeProjectedPoint = dcsvrGazeDirection(gaze);
 
                 unitVector = Normalize(
                     {gazeProjectedPoint.m128_f32[0], gazeProjectedPoint.m128_f32[1], gazeProjectedPoint.m128_f32[2]});
@@ -4997,28 +5004,7 @@ namespace openxr_api_layer {
             }
 
             cacheStereoView(session);
-
-            XrView view[xr::StereoView::Count]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
-            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
-                view[eye].fov = m_cachedEyeFov[eye];
-                view[eye].pose = m_cachedEyePoses[eye];
-
-                // Calculate the "resting" gaze position.
-                XrVector2f projectedGaze{};
-                ProjectPoint(view[eye], {0.f, 0.f, -1.f}, projectedGaze);
-                m_eyeGaze[eye] = m_centerOfFov[eye] = projectedGaze;
-                m_eyeGaze[eye] = m_eyeGaze[eye] + XrVector2f{eye == xr::StereoView::Left ? -m_horizontalFixedOffset
-                                                                                         : m_horizontalFixedOffset,
-                                                             m_verticalFixedOffset};
-
-                // Populate the FOV for the focus view (when no eye tracking is used).
-                const XrVector2f min{std::clamp(m_eyeGaze[eye].x - m_horizontalFovSection[0], -1.f, 1.f),
-                                     std::clamp(m_eyeGaze[eye].y - m_verticalFovSection[0], -1.f, 1.f)};
-                const XrVector2f max{std::clamp(m_eyeGaze[eye].x + m_horizontalFovSection[0], -1.f, 1.f),
-                                     std::clamp(m_eyeGaze[eye].y + m_verticalFovSection[0], -1.f, 1.f)};
-                m_cachedEyeFov[eye + xr::StereoView::Count] =
-                    xr::math::ComputeBoundingFov(m_cachedEyeFov[eye], min, max);
-            }
+            dcsvrPlaceFocus();
 
             {
                 XrViewConfigurationView stereoViews[xr::StereoView::Count]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},
@@ -5043,7 +5029,59 @@ namespace openxr_api_layer {
             }
 
             Log(fmt::format("Composited stereo resolution: {}x{}\n", m_fullFovResolution.width, m_fullFovResolution.height));
+            {
+                // DCSVR focus place (0049): once, how far each eye's resting focus lies outward of the plain direction.
+                float outward[xr::StereoView::Count]{};
+                for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                    const XrFovf& fov = m_cachedEyeFov[eye];
+                    const float left = std::tan(fov.angleLeft), right = std::tan(fov.angleRight);
+                    const auto angle = [&](float x) { return std::atan(left + (right - left) * 0.5f * (x + 1.f)) * 57.2957795f; };
+                    XrVector2f plain{};
+                    ProjectPoint(XrView{XR_TYPE_VIEW, nullptr, m_cachedEyePoses[eye], fov}, {0.f, 0.f, -1.f}, 0.f, {}, plain);
+                    outward[eye] = (angle(m_centerOfFov[eye].x) - angle(plain.x)) * (eye == xr::StereoView::Left ? -1.f : 1.f);
+                }
+                const float distance = m_dcsvrGaze.focusDistance;
+                Log(fmt::format("DCSVR focus place: {}, {:.1f} degrees outward in the left eye, {:.1f} in the right (dcsvr_focus_distance={:g})\n",
+                                distance < 0.f    ? std::string("moved by the eyes' places")
+                                : distance > 0.f ? fmt::format("aimed at a point {:g} m away", distance)
+                                                 : std::string("the same direction for both eyes"),
+                                outward[0], outward[1], distance));
+            }
             m_needComputeBaseFov = false;
+        }
+
+        // Where the focus rests on each eye's view (straight ahead) and the fixed focus around it. DCSVR focus place (0049): at
+        // the session's start and when dcsvr_focus_distance changes in flight (dcsvrLiveGazeTake).
+        void dcsvrPlaceFocus() {
+            XrView view[xr::StereoView::Count]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                view[eye].fov = m_cachedEyeFov[eye];
+                view[eye].pose = m_cachedEyePoses[eye];
+
+                // Calculate the "resting" gaze position.
+                XrVector2f projectedGaze{};
+                ProjectPoint(view[eye], {0.f, 0.f, -1.f}, m_dcsvrGaze.focusDistance, dcsvrEyeShift(eye), projectedGaze);
+                m_eyeGaze[eye] = m_centerOfFov[eye] = projectedGaze;
+                m_eyeGaze[eye] = m_eyeGaze[eye] + XrVector2f{eye == xr::StereoView::Left ? -m_horizontalFixedOffset
+                                                                                         : m_horizontalFixedOffset,
+                                                             m_verticalFixedOffset};
+
+                // Populate the FOV for the focus view (when no eye tracking is used).
+                const XrVector2f min{std::clamp(m_eyeGaze[eye].x - m_horizontalFovSection[0], -1.f, 1.f),
+                                     std::clamp(m_eyeGaze[eye].y - m_verticalFovSection[0], -1.f, 1.f)};
+                const XrVector2f max{std::clamp(m_eyeGaze[eye].x + m_horizontalFovSection[0], -1.f, 1.f),
+                                     std::clamp(m_eyeGaze[eye].y + m_verticalFovSection[0], -1.f, 1.f)};
+                m_cachedEyeFov[eye + xr::StereoView::Count] =
+                    xr::math::ComputeBoundingFov(m_cachedEyeFov[eye], min, max);
+            }
+        }
+
+        // DCSVR focus place (0049): with a negative dcsvr_focus_distance each eye's focus lies where Quad Views 1.1.3 puts it:
+        // moved on the view by the eye's place in the head's frame, the metres taken as NDC. 2.4 degrees outward in each eye
+        // at 65.5 mm.
+        XrVector2f dcsvrEyeShift(uint32_t eye) const {
+            const XrVector3f& place = m_cachedEyePoses[eye].position;
+            return m_dcsvrGaze.focusDistance < 0.f ? XrVector2f{place.x, place.y} : XrVector2f{};
         }
 
         void cacheStereoView(XrSession session) {
@@ -5218,8 +5256,15 @@ namespace openxr_api_layer {
             if (!lock.owns_lock()) {
                 return;
             }
+            const bool moved = m_dcsvrGaze.focusDistance != m_dcsvrGazeLive.focusDistance;
             m_dcsvrGaze = m_dcsvrGazeLive;
             m_dcsvrHead = m_dcsvrHeadLive;
+            // DCSVR focus place (0049): another dcsvr_focus_distance in flight places the fixed focus again, and the gaze
+            // filter lets go of the old place.
+            if (moved && !m_needComputeBaseFov) {
+                dcsvrPlaceFocus();
+                m_dcsvrFilter.PlaceChanged();
+            }
             m_dcsvrGazeLiveReady.store(false, std::memory_order_relaxed);
         }
 
@@ -5474,6 +5519,9 @@ namespace openxr_api_layer {
                         parsed = true;
                     } else if (name == "dcsvr_lost_ease_ms") {
                         m_dcsvrGaze.lostEaseMs = std::clamp(std::stof(value), 0.f, 1000.f);
+                        parsed = true;
+                    } else if (name == "dcsvr_focus_distance") {
+                        m_dcsvrGaze.focusDistance = dcsvr::FocusDistance(std::stof(value));
                         parsed = true;
                     } else if (name.rfind("dcsvr_head_", 0) == 0) {
                         parsed = dcsvr::live::ApplyKey(name, value, m_dcsvrLiveLast);
