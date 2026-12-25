@@ -347,11 +347,9 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   }
 
   LARGE_INTEGER t0, t1;
-  const uint32_t joinId = jointail::Begin();  // 0 unless [Suite] JoinTailCount is counting
   QueryPerformanceCounter(&t0);
   g_origCollect(self, count, infos, outs, taskQueue, flags);
   QueryPerformanceCounter(&t1);
-  jointail::End(joinId);
 
   for (int i = 0; i < patched; ++i) *reinterpret_cast<uint8_t**>(patches[i].slot) = patches[i].original;
   if (pairs >= 1 && !po) PublishQuadViews(infos, views, t1.QuadPart);  // the G-buffer recorder's filter
@@ -599,19 +597,6 @@ void ApplySrvTailTrim(bool on) {
   if (srvtrim::g_patched.load() != 1 && srvtrim::Attach(false)) Log("srv tail trim: on");
 }
 
-// A3 [D3D] FxApplySkip: 0 = SPassBlock Apply slot back to stock; 1 count; 2 / 3 lean Apply (fx_skip.h). Installed on
-// first use (dx11backend checks; retried every second until dx11backend is loaded). A verify mismatch latches the lean
-// path off (the counter keeps running).
-void ApplyFxApplySkip(int mode, bool verify, int verifyEvery) {
-  fxskip::g_verify = verify;
-  fxskip::g_verifyEvery = static_cast<uint32_t>(verifyEvery < 1 ? 1 : verifyEvery);
-  if (fxskip::g_bench.load()) return;  // bench mode 34 owns it until it ends
-  const bool was = fxskip::Hooked();
-  if (!fxskip::SetMode(mode)) return;
-  if (mode && !was) Log("fx repeat: on, mode %d%s", mode, fxskip::g_verify.load() ? ", verify" : "");
-  if (!mode && was) Log("fx repeat: off");
-}
-
 // W1 [Water] SkipHiddenWater (w1_water.h), gated by the kill switch like every engine key. The verify CSV goes next
 // to the dev ini when one is used, else next to the log.
 void ApplyWaterSkip(bool engineOff) {
@@ -625,13 +610,6 @@ void ApplyWaterMerge(bool engineOff) {
   wmerge::Apply(engineOff ? 0 : g_cfg.waterMerge, g_cfg.waterFrustumLog, g_cfg.waterMergeLogSec);
   wmerge::ApplyTap(g_cfg.waterFrustumLog);
   wmerge::lwait::Apply(g_cfg.logicWait);
-}
-
-// Bench mode 34 ended: sampled timing back on, the configured mode back.
-void FxApplySkipBenchEnd() {
-  fxskip::g_timing = true;
-  fxskip::g_bench = false;
-  fxskip::SetMode(g_engineOff.load() ? 0 : g_cfg.fxApplySkip);
 }
 
 // Suite: installs (whatever [Model] SrvTailTrim says); false (logged) when it cannot run.

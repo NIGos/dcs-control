@@ -89,11 +89,8 @@ struct Config {
   bool suitePerEyePassCensus = false;    // [Suite] PerEyePassCensus (per_eye_pass.h: shader-cache census, file reads only)
   bool suiteDirectUploadCount = false;   // [Suite] DirectUploadCount (R16 gates G1-G3 for direct page upload)
   bool suiteSrvSpanCount = false;        // [Suite] SrvSpanCount (R15 F2: setShaderResources identical-tail counter)
-  bool suiteJoinTailCount = false;       // [Suite] JoinTailCount (R15 F3: render-thread chunk tail at the culling join)
   bool suiteShadowRecCount = false;      // [Suite] ShadowRecCount (R17 S0: shadow recorder counters)
   bool suiteGBufferRecCount = false;     // [Suite] GBufferRecCount (R18 S0: G-buffer recorder counters and gates)
-  bool suiteForwardRecCount = false;     // [Suite] ForwardRecCount (R21 S0: SimplePassData recorder counters and gates)
-  int suiteForwardSplit = 0;             // [Suite] ForwardSplit: seconds between "fwd split:" lines while flying (fwd_split.h; 0 = off)
   bool suiteGpuPassTiming = false;       // [Suite] GpuPassTiming (gpu_pass_timing.h: GPU ms and context ops per pass)
   bool suiteGpuPassStats = false;        // [Suite] GpuPassStats (with GpuPassTiming: pipeline statistics and samples passed per pass)
   // [Suite] GpuPassTimingMode (audit 2026-12-14 Codex 1.6 B): kGptModeFull (0, default: GpuPassTiming as before, with
@@ -155,7 +152,6 @@ struct Config {
   int billboardPackShippedOnly = 0;      // [D3D] BillboardPackShippedOnly (bb_pack.h, dev, default 0): 1 = the tree shader scan skips Saved Games\DCS\metashaders2 and reads only the maps' shipped caches (a stock install's view on a PC whose Saved Games cache is full); read when a scan starts
   int billboardSmallMeshes = 0;          // [D3D] BillboardSmallMeshes (vb_spread.h kSmallShapes, default 0, live): 1 = the spread, the packing and the trees' cull also take DCS's other far tree meshes (8, 6 and 4 vertices: Caucasus, Persian Gulf, most of Sinai) in the G-buffer passes
   int suiteEarlyShaderCensus = 0;        // [Suite] EarlyShaderCensus (early_shaders.h: each new non-zero value runs one census of one frame, early_census_<N>.csv; measure only; non-zero at payload start also installs the shader creation record)
-  int suitePeriphCensus = 0;             // [Suite] PeriphCensus (periph_census.h, audit B6: zero-coverage periphery instances, instance and triangle share; measure only; seconds per log line, 0 = off)
   int asubGpuGrid = 0;                   // [ChainFast] AsubGpuGrid (asub_grid.h, "Faster object culling": DCS's addsubobjects chain kernel dispatched with a GPU-sized grid, DispatchIndirect, DCS's own shader; the app writes 1 on, 0 off; module default 0 = nothing installed; live)
   int asubGpuGridTiming = 0;             // [ChainFast] AsubGpuGridTiming (measure only): bit 0 GPU ms of every addsubobjects dispatch, of the frame and of the G-buffer passes (the hook takes the dispatches at AsubGpuGrid=0 too)
   int asubGpuGridVerifySec = 300;        // [ChainFast] AsubGpuGridVerifySec: every N s (and ~20 s after each mission event) one dispatch also run stock on copies, outputs compared as sets; a FAIL latches the grid off (default 300; 0 = off; dev key)
@@ -295,11 +291,6 @@ struct Config {
   bool suiteSrvTailTrimVerify = false;     // [Suite] SrvTailTrimVerify
   int suiteSrvTailTrimVerifySec = 10;      // [Suite] SrvTailTrimVerifySec
   bool suiteBenchSrvTailTrim = false;      // [Suite] BenchSrvTailTrim (bench mode 31)
-  int fxApplySkip = 0;                     // [D3D] FxApplySkip (fx_skip.h, A3): 0 off, 1 count, 2 lean on identical repeats, 3 lean on all eligible
-  bool fxApplySkipVerify = false;          // [D3D] FxApplySkipVerify: stock Apply on every N-th lean decision, compared
-  int fxApplySkipVerifyEvery = 64;         // [D3D] FxApplySkipVerifyEvery (1-100000)
-  int fxApplySkipLogSec = 10;              // [D3D] FxApplySkipLogSec: the "fx repeat:" line period (1-600)
-  bool suiteBenchFxApplySkip = false;      // [Suite] BenchFxApplySkip (bench mode 36)
   int waterSkip = 0;                       // [Water] SkipHiddenWater (w1_water.h, W1): 0 off, 1 on (a view's water mask, refraction and water passes drawn only when its same-frame water test sees water), 2 verify (nothing skipped; test and real water logged per view and frame to DcsQvCull_water.csv), 3 no-submit (a view found dry in earlier frames is not submitted while its camera stays inside the directions proven dry, probed one frame in NoSubmitProbe; a camera that moved out of them is drawn), 4 verify of 3; other values off
   int waterProbe = 4;                      // [Water] NoSubmitProbe (modes 3 / 4): a dry view is probed one frame in N (1-16)
   int suiteWaterSkipTiming = 0;            // [Suite] WaterSkipTiming: OFF/ON pairs (1-60, 0 = off) of GPU frame period and render-thread time, ON = SkipHiddenWater (1 when 0)
@@ -367,12 +358,6 @@ struct Config {
   // (every second run DCS's way, both timed), 3 / 4 = 1 / 2 with the one dispatch on NVIDIA too. CubeOverlapLogSec (2-600, 10).
   int cubeOverlap = 0;
   int cubeOverlapLogSec = 10;
-  // [D3D] LateDrawRuns (late_run.h, live): model and glass draws of the transparent passes without the state calls that
-  // repeat the last draw's (same image): 0 = nothing installed, 1 = on, 2 = count only. LateDrawRunsVerify: one short Apply
-  // in N compared with DCS's (0 = never, else 1-100000, 1024). LateDrawRunsLogSec (2-600, 10).
-  int lateDrawRuns = 0;
-  int lateDrawRunsVerify = 1024;
-  int lateDrawRunsLogSec = 10;
   // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;
@@ -529,7 +514,6 @@ struct Config {
   int farDepthCoverageMode = 1;   // [Perception] FarDepthCoverageMode: hdr (1, the default; per-view fallback to overlay) or overlay (0)
   bool farDepthPostOverlay = true; // [Perception] FarDepthPostOverlay: also each focus view's colour after the overlays (at (w, 0))
   bool farDepthOverlayMask = false; // [Perception] FarDepthOverlayMask: push an R8 overlay mask instead of the HDR pair (far_depth.h 5f)
-  int devTrimAfterFlySec = 0;       // [Dev] TrimAfterFlySec: one IDXGIDevice3::Trim after N s of steady flight (dxgi_trim.h; 0 off)
   uint32_t devOffPartsTest = 0;     // [Dev] OffPartsTest: bits reported as turned off to the panel only (status_word.h; 0 off)
   bool farDepthMaskPostInPlace = true; // [Perception] FarDepthMaskPostInPlace: with the mask, read the post colour in place (far_depth.h 5g)
   int farDepthOverlayTrace = 0;   // [Perception] FarDepthOverlayTrace: log the focus views' tone-map..overlay draws for N frames
@@ -768,10 +752,8 @@ void ApplyShadowRecorder();
 void ApplyGBufferRecorder();
 void ApplyPassFlush();
 void ApplySrvTailTrim(bool on);
-void ApplyFxApplySkip(int mode, bool verify, int verifyEvery);
 void ApplyWaterSkip(bool engineOff);  // W1 (wiring.inc)
 void ApplyWaterMerge(bool engineOff);  // F9 (wiring.inc)
-void FxApplySkipBenchEnd();
 void ApplyPrefetch();
 void ApplyHoldYaw(int deg);
 void ApplyPoseTest(double pitchDeg, double rateDps, bool holdPose, bool wallClock);
@@ -981,7 +963,6 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.farDepthPostOverlay = c.farDepthPostOverlay;
   p.farDepthOverlayMask = c.farDepthOverlayMask;
   p.farDepthMaskPostInPlace = c.farDepthMaskPostInPlace;
-  p.devTrimAfterFlySec = c.devTrimAfterFlySec;
   p.devOffPartsTest = c.devOffPartsTest;  // GitHub #73 live check: the panel test bits in PerceptionOnly too
   p.farDepthOverlayTrace = c.farDepthOverlayTrace;
   p.cockpitMaskExport = c.cockpitMaskExport;  // R65
@@ -1085,6 +1066,7 @@ constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive
 constexpr const char* kRetOld = "closed shadow, thread, timer and D3D11 call experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
+constexpr const char* kRetFwd = "closed forward pass, FX Apply and counter experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
@@ -1130,6 +1112,14 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"GpuDedupHashCap", kRetGpu, kTuning},
     {L"Suite", L"GpuDedupSnap", kRetGpu, kSwitch},
     {L"Suite", L"UavOverlap", kRetGpu, kSwitch},
+    {L"D3D", L"LateDrawRuns", kRetFwd, kSwitch},
+    {L"D3D", L"FxApplySkip", kRetFwd, kSwitch},
+    {L"Suite", L"BenchFxApplySkip", kRetFwd, kSwitch},
+    {L"Suite", L"ForwardSplit", kRetFwd, kSwitch},
+    {L"Suite", L"ForwardRecCount", kRetFwd, kSwitch},
+    {L"Suite", L"JoinTailCount", kRetFwd, kSwitch},
+    {L"Suite", L"PeriphCensus", kRetFwd, kSwitch},
+    {L"Dev", L"TrimAfterFlySec", kRetFwd, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };

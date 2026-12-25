@@ -466,10 +466,7 @@ DWORD WINAPI SuiteThread(void*) {
     pep::SuitePhase(g_benchAbort);
   }
   if (ok && !g_benchAbort) pepl::SuitePhase(g_quadFrame);  // per_eye_live.h: returns at once unless a PerEyeC* key is set
-  if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort && fxskip::Hooked()) {
-    Log("-- FX pass Apply counter skipped: [D3D] FxApplySkip holds the same vtable slot (its \"fx repeat:\" line "
-        "reports the repeats every FxApplySkipLogSec) --");
-  } else if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort) {
+  if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort) {
     Log("-- FX pass Apply: same pass again (R14 lead 4 counter, 5 s) --");
     srvtrim::Detach();  // its code check covers the trim's call sites: measured on stock
     fxapply::Measure(5000, g_quadFrame, g_tscHz);
@@ -483,11 +480,6 @@ DWORD WINAPI SuiteThread(void*) {
     ApplySrvTailTrim(g_cfg.srvTailTrim && !g_engineOff.load());
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteJoinTailCount && !g_benchAbort) {
-    Log("-- culling join: render-thread chunk tail after the last worker chunk (R15 F3 counter, 5 s) --");
-    jointail::Measure(5000, g_quadFrame, g_qpcToUs);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteShadowRecCount && !g_benchAbort) {
     Log("-- shadow recorder S0 counters: caster mix and loop time per cascade, pass setup stability, material and "
         "texture checks, driver support (R17, 1 s discovery + 5 s) --");
@@ -499,13 +491,6 @@ DWORD WINAPI SuiteThread(void*) {
         "island, RDEF census, pass setup stability, material bytes, Execute(TRUE) cost, textures (R18, 1 s discovery, "
         "key compiles, 5 s) --");
     gbreccount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteForwardRecCount && !g_benchAbort) {
-    Log("-- forward recorder S0 counters: SimplePassData calls by pass name, item mix and loop time, gb_rec rules per "
-        "model draw, segments per island, blended share, RDEF census, pass setup stability, material bytes (R21, 1 s "
-        "discovery, key compiles, 5 s) --");
-    fwdreccount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteGpuPassTiming && !g_benchAbort) {
@@ -880,15 +865,6 @@ DWORD WINAPI SuiteThread(void*) {
     Log("-- A/B: setShaderResources identical-tail trim (OFF = stock call sites, ON = trim, no counting) --");
     ok = RunBenchmark(31, false);  // ends with ApplySrvTailTrim (the configured state back)
     Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchFxApplySkip && !g_benchAbort) {
-    if (fxskip::Install()) {
-      Log("-- A/B: FX Apply repeat skip (OFF = stock Apply, hook out; ON = lean Apply on identical repeats, no timing) --");
-      ok = RunBenchmark(36, false);  // ends with FxApplySkipBenchEnd (the configured state back)
-      Chime(1000, 60);
-    } else {
-      Log("  fx repeat: not available (install state %d, see the log above): bench skipped", fxskip::g_state.load());
-    }
   }
   if (ok && g_cfg.suiteBenchShadowInst && shadowbatch::Install() && !g_benchAbort) {
     Log("-- A/B: shadow caster instancing --");

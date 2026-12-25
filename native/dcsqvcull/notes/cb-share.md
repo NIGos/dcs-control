@@ -38,7 +38,7 @@ bytes, a table, a CPU copy, and a new bind per stage. Today those binds are drop
 | Our own save and restore pairs (`color_pass.h`: b0 and the effect slot) | they use the form without offsets: the restore binds the ring from byte 0 | every one has to move to the `1` form | nothing to change |
 | Code that copies from the bound buffer (`color_pass.h` copies a row of b0) | a copy from offset 0 of the ring | wrong bytes | right bytes |
 | The recorders' probes (`shadow_rec.h`, `gb_rec.h`: the PS slots whose buffer **equals** the VS material buffer) | every slot that holds the ring is equal | wrong slot mask | right while one DCS buffer is the same pool buffer in every stage |
-| Split filter (`split_filter.h`) and `[Effects] SkipSameConstantBuffer` (`fx_skip.h`) | they know the pointers DCS passed. After a bind of ours behind them, DCS binds its buffer, the filter sees the same pointer and drops it, and our old slice stays | `*SetConstantBuffers1` through the table makes the filter forget the whole stage (its gain goes); below the table it must be told | must be told: bind through the filter, or mark the slot unknown |
+| Split filter (`split_filter.h`) and `[Effects] SkipSameConstantBuffer` (`tex_bind.h`) | they know the pointers DCS passed. After a bind of ours behind them, DCS binds its buffer, the filter sees the same pointer and drops it, and our old slice stays | `*SetConstantBuffers1` through the table makes the filter forget the whole stage (its gain goes); below the table it must be told | must be told: bind through the filter, or mark the slot unknown |
 | Which draws see an upload | UpdateSubresource changes a buffer that is already bound, in every stage and slot that holds it | bind all of them again at each upload | same |
 | Full content of DCS's own buffer | a hit leaves it old. It is needed for a copy out of it, a partial update, a command list that recorded it, a bind the hook does not see, uninstall | write it back at those points (one UpdateSubresource) | same |
 | ExecuteCommandList, ClearState, SwapDeviceContextState | what is bound changes without a Set call; d3d11 also rewrites its table, so hooks are gone until re-armed | drop the slot map; an upload that passes unhooked goes to DCS's buffer while our slice is still bound: every re-arm must bind DCS's buffers back | same |
@@ -64,7 +64,7 @@ by the engine and are the ones the recorders, the fixation depth and the cockpit
 - Of 16 frames two are hashed (repeats of bytes already sent in the frame, any buffer) and one is timed (clock around each
   UpdateSubresource, the clock's cost removed). Its own time in a hashed frame is printed (`self_ms`).
 - The terrain census hooks the same slot and needs it untouched: run the rider after the census's last block, with
-  `[TerrainHold] On=0`. Whoever comes second waits and says so in the log. The same holds for `[D3D] FxApplySkip`.
+  `[TerrainHold] On=0`. Whoever comes second waits and says so in the log.
 - Lines every 10 s: `cb share: ...` and `cb share time: ... net_ms=`, net = repeats a frame x (mean ns - 22).
 - Reader rule (Q62): INVALID under 200 hashed or 100 timed frames, with `table_full` or `unread` above 1 % of the uploads,
   `lost` + `armed` above 20 % of the uploads of the timed frames, or uploads a frame more than 20 % apart between hashed and

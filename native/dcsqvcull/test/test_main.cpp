@@ -536,8 +536,6 @@ struct NgBuildPin {
 #include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
 #include "robust_s7_test.h"  // update-robust S7: the last fixed-address developer levers and counters by content
-#include "fwd_rec_count_test.h"
-#include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
 #endif
@@ -550,9 +548,7 @@ struct NgBuildPin {
 #include "empty_item_late_test.h"  // ... its images read back without a wait, and a new list checked beside the one in use
 #include "empty_item_skip_bench_test.h"  // QV_EIF_BENCH
 #include "terrain_hold_ride_test.h"  // [TerrainHold] WithSkip: the census beside [D3D] EmptyItemSkip (in QV_EMPTYSKIP_ONLY)
-#include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
 #include "cube_overlap_test.h"  // [D3D] CubeOverlap: the run, every refusal, the overlap never left open
-#include "late_run_test.h"  // [D3D] LateDrawRuns: real dx11backend Apply vs the short one, WARP images with planted leaks
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
 #include "periph_lod_test.h"
@@ -563,7 +559,6 @@ struct NgBuildPin {
 #include "r94_test.h"  // R94: [Perception] SymbologyTrace, the dev live HUD trace (its helpers are used by far_depth_test / ovl_cpu_test)
 #include "scene_cut_test.h"
 #include "far_depth_test.h"  // Far depth engine export to Quad Views (layout, fake layer, WARP copy and push)
-#include "dxgi_trim_test.h"  // f7 item H: [Dev] TrimAfterFlySec trigger and one real Trim
 #include "three_views_test.h"  // 0.7 three views: the fill inside the engine on WARP (colour, depth, motion, state restore)
 #include "r84_test.h"  // R84 (R1b): live-object / handle / VRAM probe of the depth-export reinstall (used by the next)
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
@@ -651,7 +646,6 @@ struct NgBuildPin {
 #include "ctx_guard_test.h"  // research/ctx-table-guard: the split filter's context table guard with SplitFilter off (WARP)
 #include "measure_kit_test.h"  // Perf audit 2026-11-10: the measurement kit's pure parts (measure_kit.h, bench.h)
 #include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
-#include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "star_size_test.h"  // [Color] StarSize: the stars by angle
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "view_fix_test.h"  // what the periphery draws differently from the focus (WARP, CPU)
@@ -972,9 +966,8 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_PC_ONLY")) {  // audit B6: only the periphery census and measurement kit tests
+  if (getenv("QV_PC_ONLY")) {  // only the measurement kit tests
     mktest::Run();
-    pctest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1219,7 +1212,6 @@ int main(int argc, char** argv) {
     fdtest::Run();
     sctest::Run();
     fartest::Run();
-    dttest::Run();
     mask65test::Run();
     cktest::Run();
     PrintSummary();
@@ -1262,21 +1254,9 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_FXSKIP_ONLY=1: only the FX Apply repeat / lean Apply tests (A3).
-  if (getenv("QV_FXSKIP_ONLY")) {
-    fxstest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   // QV_CUBE_ONLY=1: only the cube overlap tests ([D3D] CubeOverlap; QV_CUBE_HW=1: with NvAPI on the PC's GPU).
   if (getenv("QV_CUBE_ONLY")) {
     cubetest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_LATERUN_ONLY=1: only the late draw run tests ([D3D] LateDrawRuns).
-  if (getenv("QV_LATERUN_ONLY")) {
-    lrtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1291,18 +1271,6 @@ int main(int argc, char** argv) {
   // QV_PFFIX_ONLY=1: only the terrain prefetch fix tests (prefetch_fix.h).
   if (getenv("QV_PFFIX_ONLY")) {
     pfxtest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_FWDREC_ONLY=1: only the forward recorder S0 counter tests (R21).
-  if (getenv("QV_FWDREC_ONLY")) {
-    frctest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_FWDSPLIT_ONLY=1: only the forward pass split tests (A5).
-  if (getenv("QV_FWDSPLIT_ONLY")) {
-    fstest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2819,25 +2787,17 @@ int main(int argc, char** argv) {
   if (QvGroup("rw2test")) rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
   if (QvGroup("rwmtest")) rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
   if (QvGroup("rs6test")) rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
-  if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
+  if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, direct upload, FX Apply, forward renderer, terrain, motion)
   if (QvGroup("rreport")) rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   if (QvGpuGroup("vctest")) vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.
   if (QvGpuGroup("pftest")) pftest::Run();
-  // Forward recorder S0 counters (R21): pass kinds, FX pass index, rule flags, segments, gates, item walk.
-  if (QvGroup("frctest")) frctest::Run();
-  // A5 forward split ([Suite] ForwardSplit): categories, views, window difference, line, fake items.
-  if (QvGroup("fstest")) fstest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
 #if DCSQV_DEV_SRVTRIM
   if (QvGpuGroup("strtest")) strtest::Run();
 #endif
-  // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
-  if (QvGroup("fxstest")) fxstest::Run();
-  // Late draw runs: DCS's Apply vs the short one, WARP images.
   if (QvGpuGroup("cubetest")) cubetest::Run();
-  if (QvGpuGroup("lrtest")) lrtest::Run();
   // DcsQvCull_Status word (status_word.h): bit layout, feature counting, loader/payload handover.
   if (QvGroup("swtest")) swtest::Run();
   // Terrain prefetch fix: modes, window, spin guard, unload/reload safety, old dxgi2 fix take-over, log line.
@@ -2857,7 +2817,6 @@ int main(int argc, char** argv) {
   if (QvGroup("sctest")) sctest::Run();
   // Far depth engine export (contract layout, CPU gProj capture, WARP copy/push, gating, ring, release, hot reload).
   if (QvGroup("fartest")) fartest::Run();
-  if (QvGpuGroup("dttest")) dttest::Run();  // f7 item H
   // 0.7 three views: the fill inside the engine (WARP).
   if (QvGroup("tvtest")) tvtest::Run();
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
@@ -3003,7 +2962,6 @@ int main(int argc, char** argv) {
   if (QvGroup("r144test")) r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
   if (QvGroup("mktest")) mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
   if (QvGroup("bsgate")) bsgate::Run();  // blind-spot audit B3: bench / census gating
-  if (QvGroup("pctest")) pctest::Run();  // audit B6 periphery instance census
   if (QvGroup("gatest")) gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
   if (QvGpuGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   if (QvGroup("zerotiles")) zerotilestest::Run();  // GPU map: tiles never used, Far depth's second copy (WARP)

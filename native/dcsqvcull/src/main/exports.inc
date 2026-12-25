@@ -248,8 +248,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
   trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)
   tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)
-  laterun::Shutdown();  // [D3D] LateDrawRuns: both slots back, a pass in it waited for (no-op unless it ran)
-  fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
   plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)
   rtm::Shutdown();      // rt-audit measurement round: the counters' hooks to pass-through
   cascache::Shutdown(); // R33 cascade cache: SceneRender slot and the innermost execute out, textures released (no-op unless used)
@@ -271,7 +269,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   sfast::Shutdown();     // R36: Dispatch hook out, identified kernels and variants released (no-op unless used)
   nighttone::Shutdown(); // R37: tone mapper fields and exposure bias back, addToneMappingPass import back (no-op unless used)
   chainderive::Shutdown(); // audit A2/B4 census: callbacks out, analysis thread stopped (no-op unless used)
-  pcensus::Shutdown();     // audit B6 periphery census: boundary callback and table arms out (no-op unless used)
   shcat::Shutdown();       // f7 [Diag] ShaderCatalog: observers and HS / DS hooks out, writer joined (before the record goes)
   eshd::Shutdown(), vfix::Shutdown();  // 0.7 early shaders: boundary callback, draw arms, creation record out, objects released
   chainfast::Shutdown(); // R34: CSSetShader and CreateComputeShader hooks out, kernel pairs released (no-op unless used)
@@ -280,10 +277,7 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   vbpin::Shutdown();    // VB pin: its CreateBuffer entry out of the shared device table (no-op unless installed)
   vramc::Shutdown();    // the VRAM count's device create hooks, if a phase was running
   sfilt::Shutdown();    // call sites, FX call-table entries and context table back to stock
-  jointail::Shutdown();
   shadowrec::Shutdown();  // chained pointers and class slots back before batching's own shutdown
-  fwdsplit::Shutdown();  // A5 forward split: slot 19, override, render observer, TerrainObject slots out (no-op unless on)
-  fwdreccount::Shutdown();  // forward S0: SimplePassData slot 19, chain, class slots, sort observer out
   gbreccount::Shutdown();  // G-buffer S0 chain, class slots, sort observer (and its own sort patch) out
   // Each Shutdown below reports whether it drained its passes; if one did
   // not, shadow_inst's VS objects and results (which they read) stay alive.

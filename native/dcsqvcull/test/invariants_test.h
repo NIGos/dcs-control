@@ -73,7 +73,7 @@ const NotParts kNotParts[] = {
      "suiteFocusTwinEarlyStop suiteFocusTwinShadow suiteFocusTwinAuditEvery suiteFocusTwinTrust suiteFocusTwinIsland "
      "suiteFocusTwinChunk suiteFocusTwinPredTol suiteFocusTwinPatches suiteFocusTwinVerify gbufferRecorderScope "
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
-     "gbufferRecorderCockpit gbufferRecorderByOrdinal fxApplySkipVerify fxApplySkipVerifyEvery fxApplySkipLogSec "
+     "gbufferRecorderCockpit gbufferRecorderByOrdinal "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
      "bigPageBytes billboardVbSpreadPasses billboardPackShippedOnly billboardSmallMeshes asubGpuGridVerifySec passInfoCache waterMergeLogSec"},
     {"N4 trees by limit (trees_by_limit.h): steps the distant-tree spread's key only, nothing of its own; off by default",
@@ -110,9 +110,6 @@ const NotParts kNotParts[] = {
     {"cube overlap (cube_overlap.h): the same dispatches without waits nothing needs, or one dispatch checked bit for bit on this GPU, exact, off for the session when runs break or the check differs; the "
      "worker passes 0 under the kill switch, SetEngineOff clears it at once; off by default",
      "cubeOverlap"},
-    {"late draw runs (late_run.h): state calls of the transparent passes that repeat the last draw's left out, exact, checked and "
-     "off for the session at a difference; the worker passes it off under the kill switch, SetEngineOff clears it at once; off by default",
-     "lateDrawRuns lateDrawRunsVerify lateDrawRunsLogSec"},
     {"governor: steps the recorders' settings only, nothing of its own",
      "govEnabled govGpuBusyPct govRenderIdlePct govCpuBusyPct govGpuFreePct govGpuFullPct govWindowSec govNeedSec "
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
@@ -125,18 +122,18 @@ const NotParts kNotParts[] = {
      "suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
      "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec suitePerEyePassCensus "
-     "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
-     "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
+     "suiteDirectUploadCount suiteSrvSpanCount suiteShadowRecCount suiteGBufferRecCount "
+     "suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
      "suiteGapAttribDump gapDev suitePeriphLodTiming "
      "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean suiteCascadeCacheTiming suiteChainFastTiming "
      "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
-     "suitePeriphCensus suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
+     "suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
      "suiteVramCountCreates suiteSplitFilterVerify suiteBenchSplitFilter suiteShadowInstVerify suiteBenchShadowInst "
      "suiteBenchShadowPlanAsync suiteShadowRecVerify suiteShadowRecVerifySec suiteBenchShadowRecorder "
      "suiteGBufferInstVerify suiteBenchGBufferInst suiteGBufferRecVerify suiteGBufferRecVerifySec "
      "suiteGBufferRecVerifyLive suiteGBufferRecVerifyNoLatch suiteGBufferRecVerifyDump suiteGBufferRecVerifyDumpAll "
      "suiteGBufferRecVerifyStride suiteBenchGBufferRecorder suiteBenchPassFlush suiteBenchPassFlushMask "
-     "suiteSrvTailTrimVerify suiteSrvTailTrimVerifySec suiteBenchSrvTailTrim suiteBenchFxApplySkip "
+     "suiteSrvTailTrimVerify suiteSrvTailTrimVerifySec suiteBenchSrvTailTrim "
      "suiteWaterSkipTiming suiteWaterSkipTimingFrames suiteBenchPrefetch benchPassMs frameAb frameAbLever frameAbMask "
      "frameAbFrames frameAbGuard frameAbPassMs frameAbLogSec diagBlackBox diagBlackBoxSec diagBlackBoxGpuEvery "
      "diagVertItems diagVertItemsSec "
@@ -153,7 +150,7 @@ const NotParts kNotParts[] = {
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
      "suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
-     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest waterFrustumLog logicWait "
+     "reloadFrameTimes vramIntervalSec devOffPartsTest waterFrustumLog logicWait "
      "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec stereoTerrain stereoTerrainArm computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
@@ -530,7 +527,7 @@ struct KeyVal {
 const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
     {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"PeripheralLodScale", L"50"}, {L"Model", L"FocusTwin", L"1"},
-    {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
+    {L"General", L"LowPowerPacer", L"1"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"General", L"Diagnostics", L"0"},
@@ -555,7 +552,6 @@ void PresetRequested() {
   plod::g_swapOn = true;
   w1::g_mode = 3;
   wmerge::g_mode = 1;  // F9 (offline the hook never installs: the kill switch's Apply must still clear the mode)
-  fxskip::g_mode = 2;
   ftwin::g_active = true;
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;  // audit I3 (SetEngineOff leaves g_v2UninstallReq set: cleared after)
 }

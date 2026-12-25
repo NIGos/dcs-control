@@ -18,11 +18,9 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "pose_sweep.h"
 #include "edtime.h"
 #include "srv_span_count.h"
-#include "join_tail_count.h"
 #include "shadow_rec_count.h"
 #include "split_filter.h"
 #include "srv_tail_trim.h"
-#include "fx_skip.h"  // A3: FX pass Apply repeat counter and lean Apply ([D3D] FxApplySkip, default 0)
 #include "terrain_census.h"  // terrain recorder feasibility: binder / FX write / draw census ([TerrainCensus] On, measure only, default 0)
 #include "terrain_rec.h"  // terrain shadow recorder, step 1a: observe mode ([TerrainRec] Observe, measure only, default 0)
 #include "pass_flush.h"
@@ -32,8 +30,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "shadow_rec.h"
 #include "gb_rec_count.h"
 #include "gb_rec.h"
-#include "fwd_rec_count.h"
-#include "fwd_split.h"  // A5: forward pass split glass/terrain/flat/models/other per view ([Suite] ForwardSplit, default 0)
 #include "gpu_pass_timing.h"
 #include "gap_attrib.h"  // GPU map: between-pass gap attribution ([Suite] GapAttrib, measure only, default 0)
 #include "part_status.h"  // the "<part> status:" line the Engine page reads (chain fast, shader fast, early shaders, water skip)
@@ -61,7 +57,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "perception_device.h"  // [General] PerceptionOnly: DCS's D3D11 context without the engine modules
 #include "fixation_depth.h"  // Depth boost: fixation depth publisher ([Perception] FixationDepth)
 #include "cube_overlap.h"  // [D3D] CubeOverlap (default 0, live): the cockpit cube filter's passes without the waits between them
-#include "late_run.h"  // [D3D] LateDrawRuns (default 0, live): repeated state left out in DCS's transparent passes; HUD / display cost line
 #include "altitude_export.h"  // Depth boost's low-altitude gate: the Lua hook's height above the ground ([Perception] AltitudeExport)
 #include "water_merge.h"  // F9 ([Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait; default 0): water sample merge, its instrument, DCS's logic wait
 #include "perf_mon.h"  // R30: env/perf/features/warmup/toggle/vram lines and the governor's driver
@@ -70,7 +65,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "focus_twin.h"  // R123: [Model] FocusTwin (opt-in, default 0): focus terrain patches replayed from the periphery
 #include "vrs_probe.h"  // R139: [Suite] VrsProbe (measure only, default 0): NvAPI variable rate shading A/B probe
 #include "measure_kit.h"  // Perf audit 2026-11-10: pass timeline, chain census, GPU bundle (measure only, default 0)
-#include "periph_census.h"  // Perf audit B6: periphery instance census ([Suite] PeriphCensus, measure only, default 0)
 #include "asub_grid.h"  // "Faster object culling": addsubobjects with a GPU-sized grid ([ChainFast] AsubGpuGrid; the app writes 1 on, 0 off; module default 0)
 #include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
 #include "rt_measure.h"  // rt-audit 2026-12-05 measurement round ([RtMeasure] keys; measure only, developer ini, default 0)

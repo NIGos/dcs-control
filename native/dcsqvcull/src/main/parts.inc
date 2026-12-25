@@ -58,8 +58,6 @@ const EnginePart kEngineParts[] = {
             QV_REQ(sfilt::g_attached.load() || sfilt::g_hooked.load() || sfilt::g_sitesPatched.load()), kGateApplied),
     QV_PART("srv tail trim", "[Model] SrvTailTrim", c.srvTailTrim, QV_REQ(srvtrim::g_patched.load()), kGateApplied),
     QV_PART("pass flush", "[Model] PassFlush", c.passFlush != 0, QV_REQ(pflush::g_mask.load() != 0), kGateApplied),
-    QV_PART("fx apply skip", "[D3D] FxApplySkip", c.fxApplySkip != 0, QV_REQ(fxskip::g_mode.load() != 0 || fxskip::Hooked()),
-            kGateApplied),
     QV_PART("hidden water skip", "[Water] SkipHiddenWater", c.waterSkip != 0, QV_REQ(w1::g_mode.load() != 0),
             kGateApplied),
     QV_PART("water sample merge", "[Water] MergeWaterSample", c.waterMerge != 0, QV_REQ(wmerge::g_mode.load() != 0),

@@ -206,11 +206,8 @@ void LoadConfig(bool initial) {
   c.suitePerEyePassCensus = GetPrivateProfileIntW(L"Suite", L"PerEyePassCensus", 0, ini.c_str()) != 0;
   c.suiteDirectUploadCount = GetPrivateProfileIntW(L"Suite", L"DirectUploadCount", 0, ini.c_str()) != 0;
   c.suiteSrvSpanCount = GetPrivateProfileIntW(L"Suite", L"SrvSpanCount", 0, ini.c_str()) != 0;
-  c.suiteJoinTailCount = GetPrivateProfileIntW(L"Suite", L"JoinTailCount", 0, ini.c_str()) != 0;
   c.suiteShadowRecCount = GetPrivateProfileIntW(L"Suite", L"ShadowRecCount", 0, ini.c_str()) != 0;
   c.suiteGBufferRecCount = GetPrivateProfileIntW(L"Suite", L"GBufferRecCount", 0, ini.c_str()) != 0;
-  c.suiteForwardRecCount = GetPrivateProfileIntW(L"Suite", L"ForwardRecCount", 0, ini.c_str()) != 0;
-  c.suiteForwardSplit = std::max(0, std::min(3600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ForwardSplit", 0, ini.c_str()))));
   c.suiteGpuPassTiming = GetPrivateProfileIntW(L"Suite", L"GpuPassTiming", 0, ini.c_str()) != 0;
   c.suiteGpuPassStats = GetPrivateProfileIntW(L"Suite", L"GpuPassStats", 0, ini.c_str()) != 0;
   {  // audit 2026-12-14 Codex 1.6 B: full (default) or timestamps (the word or 1)
@@ -307,10 +304,6 @@ void LoadConfig(bool initial) {
       Log("config: [Views] ThreeViewsKey=%ls is invalid; key disabled", hk);
   }
   c.suiteThreeViewsTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ThreeViewsTiming", 0, ini.c_str()))));
-  {  // periph_census.h (audit B6): seconds per census line, 0 = off (values 1..4 are taken as 5)
-    const int s = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphCensus", 0, ini.c_str()));
-    c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));
-  }
   c.shaderFast = qvini::Mask(L"D3D", L"ShaderFast", 3, 0x3, ini.c_str());  // R36, decimal or 0x hex
   // addsubobjects grid (asub_grid.h, "Faster object culling"); live (the worker applies a change within a second)
   c.asubGpuGrid = GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGrid", 0, ini.c_str()) != 0 ? 1 : 0;
@@ -508,16 +501,6 @@ void LoadConfig(bool initial) {
   if (c.suiteSrvTailTrimVerifySec < 1) c.suiteSrvTailTrimVerifySec = 1;
   if (c.suiteSrvTailTrimVerifySec > 120) c.suiteSrvTailTrimVerifySec = 120;
   c.suiteBenchSrvTailTrim = GetPrivateProfileIntW(L"Suite", L"BenchSrvTailTrim", 0, ini.c_str()) != 0;
-  c.fxApplySkip = GetPrivateProfileIntW(L"D3D", L"FxApplySkip", 0, ini.c_str());
-  if (c.fxApplySkip < 0 || c.fxApplySkip > 3) c.fxApplySkip = 0;
-  c.fxApplySkipVerify = GetPrivateProfileIntW(L"D3D", L"FxApplySkipVerify", 0, ini.c_str()) != 0;
-  c.fxApplySkipVerifyEvery = GetPrivateProfileIntW(L"D3D", L"FxApplySkipVerifyEvery", 64, ini.c_str());
-  if (c.fxApplySkipVerifyEvery < 1) c.fxApplySkipVerifyEvery = 1;
-  if (c.fxApplySkipVerifyEvery > 100000) c.fxApplySkipVerifyEvery = 100000;
-  c.fxApplySkipLogSec = GetPrivateProfileIntW(L"D3D", L"FxApplySkipLogSec", 10, ini.c_str());
-  if (c.fxApplySkipLogSec < 1) c.fxApplySkipLogSec = 1;
-  if (c.fxApplySkipLogSec > 600) c.fxApplySkipLogSec = 600;
-  c.suiteBenchFxApplySkip = GetPrivateProfileIntW(L"Suite", L"BenchFxApplySkip", 0, ini.c_str()) != 0;
   // W1 (w1_water.h): [Water] SkipHiddenWater 0 off, 1 on, 2 verify, 3 no-submit, 4 verify of 3; any other value is off.
   c.waterSkip = static_cast<int>(GetPrivateProfileIntW(L"Water", L"SkipHiddenWater", 0, ini.c_str()));
   if (c.waterSkip < 1 || c.waterSkip > 4) c.waterSkip = 0;
@@ -581,10 +564,6 @@ void LoadConfig(bool initial) {
   c.cubeOverlap = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"CubeOverlap", 0, ini.c_str()));  // cube_overlap.h
   if (c.cubeOverlap < 0 || c.cubeOverlap > 4) c.cubeOverlap = 0;
   c.cubeOverlapLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"CubeOverlapLogSec", 10, ini.c_str()))));
-  c.lateDrawRuns = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRuns", 0, ini.c_str()));  // late_run.h
-  if (c.lateDrawRuns < 0 || c.lateDrawRuns > 2) c.lateDrawRuns = 0;
-  c.lateDrawRunsVerify = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRunsVerify", 1024, ini.c_str()))));
-  c.lateDrawRunsLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRunsLogSec", 10, ini.c_str()))));
   c.stereoTerrain = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"StereoTerrain", 0, ini.c_str())) == 1 ? 1 : 0;  // TIMING ONLY: a wrong right eye (sps_terrain.h)
   c.stereoTerrainArm = GetPrivateProfileIntW(L"D3D", L"StereoTerrainArm", 0, ini.c_str()) == 1;
   c.computeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCull", 0, ini.c_str()));  // 1 the observer, 2 the lever while the GPU limits, 3 always (compute_cull_lever.h)
@@ -773,7 +752,6 @@ void LoadConfig(bool initial) {
   }
   c.farDepthPostOverlay = GetPrivateProfileIntW(L"Perception", L"FarDepthPostOverlay", 1, ini.c_str()) != 0;
   c.farDepthOverlayMask = GetPrivateProfileIntW(L"Perception", L"FarDepthOverlayMask", 0, ini.c_str()) != 0;
-  c.devTrimAfterFlySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"Dev", L"TrimAfterFlySec", 0, ini.c_str()))));
   // GitHub #73 live check: these DcsQvCull_OffParts bits read as turned off in the panel; nothing is switched off.
   c.devOffPartsTest = static_cast<uint32_t>(GetPrivateProfileIntW(L"Dev", L"OffPartsTest", 0, ini.c_str())) &
                       ((1u << qvstatus::kOffPartCount) - 1);
@@ -1035,7 +1013,6 @@ void ApplyLoadedConfig(const Config& c) {
   ApplyGBufferRecorder();
   ApplyPassFlush();
   ApplySrvTailTrim(c.srvTailTrim && !g_engineOff.load());
-  ApplyFxApplySkip(g_engineOff.load() ? 0 : c.fxApplySkip, c.fxApplySkipVerify, c.fxApplySkipVerifyEvery);
   ApplyWaterSkip(g_engineOff.load());  // W1 (hot reload; nothing installed while the key stays 0)
   ApplyWaterMerge(g_engineOff.load());  // F9 (live; nothing installed while the keys stay 0)
   ApplyPrefetch();

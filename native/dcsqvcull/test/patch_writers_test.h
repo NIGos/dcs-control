@@ -72,7 +72,6 @@ int ChildWriters(int mode) {
 }
 
 int ChildWorkerDead() {
-  laterun::g_mode = 1;
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;
   ccull::g_want = true;
   tslots::g_want = 1;
@@ -82,7 +81,6 @@ int ChildWorkerDead() {
     const char* name;
     bool on;
   } levers[] = {
-      {"LateDrawRuns", laterun::g_mode.load() != 0},
       {"EmptySkip", eskiplive::g_on.load() || eskiplive::g_hookLive.load() || eskiplive::g_v2.load()},
       {"ComputeCull", ccull::g_want.load()},
       {"StereoTerrain", !spst::g_dead.load()},
@@ -174,7 +172,7 @@ void Run() {
              kModeNames[m], rc, rc == -1 ? ": the process hung" : "");
     Check(rc == 0, msg);
   }
-  Check(RunChild(L"workerdead", kHangMs) == 0, "worker's death: every lever's own flag is off (late draw runs, empty skip, compute "
+  Check(RunChild(L"workerdead", kHangMs) == 0, "worker's death: every lever's own flag is off (empty skip, compute "
                                                "cull, stereo terrain, terrain prefetch, submission thread)");
 }
 

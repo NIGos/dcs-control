@@ -279,7 +279,6 @@ DcsQvCull	Suite	FocusBcastTiming
 DcsQvCull	Suite	FocusBcastVerify
 DcsQvCull	Suite	FocusGeomProbe
 DcsQvCull	Suite	FocusVsCensus
-DcsQvCull	Suite	ForwardRecCount
 DcsQvCull	Suite	FrameStartGap
 DcsQvCull	Suite	FrameStartGapSec
 DcsQvCull	Suite	FxApplyCount
@@ -295,13 +294,11 @@ DcsQvCull	Suite	GeoOnlyProbe
 DcsQvCull	Suite	GpuPassStats
 DcsQvCull	Suite	GpuPassTiming
 DcsQvCull	Suite	HoldYawDeg
-DcsQvCull	Suite	JoinTailCount
 DcsQvCull	Suite	MotionCounters
 DcsQvCull	Suite	MotionProfile
 DcsQvCull	Suite	MotionSeconds
 DcsQvCull	Suite	MotionSweep
 DcsQvCull	Suite	MotionTaxi
-DcsQvCull	Suite	PeriphCensus
 DcsQvCull	Suite	PeriphInstTiming
 DcsQvCull	Suite	PeriphInstVerify
 DcsQvCull	Suite	Profile

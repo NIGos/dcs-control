@@ -134,9 +134,6 @@ void TickEngineParts() {
   // Audit A2/B4 census (measure only, default 0: nothing installed); needs chain fast's CSSetShader hook.
   if (g_cfg.suiteChainDeriveCensus || chainderive::g_state.load())
     chainderive::Tick(g_cfg.suiteChainDeriveCensus, g_cfg.suiteChainDeriveCensusMB);
-  // Audit B6 periphery instance census (measure only, default 0: nothing installed).
-  if (g_cfg.suitePeriphCensus || pcensus::g_installed.load() || pcensus::g_releasePending.load())
-    pcensus::Tick(g_cfg.suitePeriphCensus, g_benchRunningFlag.load());
   // 0.7 early shaders (default 0: nothing installed): SSAO water skip, hot-air idle skip (kill switch: off), census.
   // While a benchmark / suite runs the mask is held as it was (like every other feature's Apply above), so a
   // suite measures with the configured features instead of silently without them.
@@ -348,7 +345,6 @@ void OnPayloadThreadFault(const void* body) {
   bbpk::LatchOff(bbpk::kOffFault);  // billboard packing: DCS's own tree draws from the next draw on
   cubeov::g_mode = 0;  // a run under way ends itself
   // The levers only the worker's tick turns off (all off by default), each by its own flag; their hooks stay and pass on.
-  laterun::g_mode = 0;                     // late draw runs: stock at the next pass
   eskiplive::Tick(false, false, false);    // EmptySkip / EmptySkip2: flag stores when off, as in SetEngineOff
   ccull::g_want = false;                   // compute cull: the render thread lets go of it at its next frame
   spst::g_dead = true;                     // stereo terrain: a run under way ends itself
@@ -366,11 +362,10 @@ void OnPayloadThreadFault(const void* body) {
   ftwin::g_active = false;  // focus twin: DCS draws everything
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
-  // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;
+  // Split filter, srv tail trim: latched as after a verify mismatch (their hooks forward from now on;
   // the call sites stay patched until DcsQvPayload_Stop, which no longer needs the worker).
   if (!sfilt::g_disabled.exchange(true)) sfilt::g_live = nullptr;
   srvtrim::g_disabled = true;
-  fxskip::g_disabled = true;
   // Chain fast, shader fast, uploads and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
   // SetEngineOff turn them off with these stores; nothing runs that tick any more.
   chainfast::g_mask = 0;
@@ -382,7 +377,7 @@ void OnPayloadThreadFault(const void* body) {
   // A suite or A/B on its own thread would put the engine back on at its end (SetEngineOff(false)): stop it.
   g_benchAbort = true;
   Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session "
-      "(recorders, batching, split filter, srv trim, FX Apply skip, pacer, timer cache and task clock pass through)");
+      "(recorders, batching, split filter, srv trim, pacer, timer cache and task clock pass through)");
 }
 
 DWORD WINAPI WorkerThread(void*) {
@@ -615,7 +610,6 @@ DWORD WINAPI WorkerThread(void*) {
       ftl::TaskScope ts(ftl::kTPerf);
       perfmon::Tick();  // once per second: samples, governor; perf/features/vram/env lines on their own cadence
     }
-    fxskip::Tick(now, g_quadFrame.load(), g_tscHz, g_cfg.fxApplySkipLogSec);  // A3: the "fx repeat:" line while hooked
     TickReloadFrameTimes();  // R142 [Log] ReloadFrameTimes (default 0): frame times around each ini reload
     {
       ftl::TaskScope ts(ftl::kTPlace);
@@ -742,16 +736,6 @@ DWORD WINAPI WorkerThread(void*) {
         if (up) eilever::Tick(lk, g_tscHz);
         tride::Tick(up && !eilever::AtRest() && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
       }
-      {  // [D3D] LateDrawRuns: off like an engine part, and beside every other user of its two slots
-        laterun::Keys rk;
-        rk.mode = po || g_engineOff.load() ? 0 : g_cfg.lateDrawRuns;
-        rk.verifyEvery = g_cfg.lateDrawRunsVerify, rk.logSec = g_cfg.lateDrawRunsLogSec;
-        if (g_benchRunningFlag.load()) rk.refuse = "a benchmark or suite runs";
-        else if (g_cfg.fxApplySkip) rk.refuse = "[D3D] FxApplySkip is on";
-        else if (g_cfg.suiteForwardSplit || g_cfg.suiteForwardRecCount || g_cfg.suiteFxApplyCount || g_cfg.suiteCbShareCount)
-          rk.refuse = "a [Suite] counter of the same calls is on (ForwardSplit, ForwardRecCount, FxApplyCount, CbShareCount)";
-        laterun::Tick(rk, now, g_quadFrame.load(), g_tscHz);
-      }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
       starsz::Tick(g_starSize);  // stars by angle, opt-in ([Color] StarSize, default 0)
@@ -784,10 +768,6 @@ DWORD WINAPI WorkerThread(void*) {
           ((g_cfg.srvTailTrim && !g_engineOff.load() && srvtrim::g_state.load() == 0) ||
            (srvtrim::g_disabled.load() && srvtrim::g_patched.load())))
         ApplySrvTailTrim(g_cfg.srvTailTrim && !g_engineOff.load());
-      // FX Apply repeat counter / lean Apply ([D3D] FxApplySkip): waits for dx11backend.
-      if (!po && !g_benchRunningFlag.load() && g_cfg.fxApplySkip && !g_engineOff.load() && !fxskip::Hooked() &&
-          fxskip::g_state.load() == 0)
-        ApplyFxApplySkip(g_cfg.fxApplySkip, g_cfg.fxApplySkipVerify, g_cfg.fxApplySkipVerifyEvery);
     }
     // Re-read the Quad-Views-Foveated edge smoothing every 10 s once quad views run.
     static ULONGLONG lastQv = 0;
@@ -934,8 +914,6 @@ DWORD WINAPI WorkerThread(void*) {
         Log("xr: session %s", focused ? "FOCUSED" : first ? "not FOCUSED yet" : "left FOCUSED (headset asleep or not worn)");
       }
     }
-    // A5: forward pass split, one "fwd split:" line every [Suite] ForwardSplit s (0 = never installed).
-    if (!po && g_cfg.suiteForwardSplit > 0) fwdsplit::Tick(now, g_cfg.suiteForwardSplit, g_quadFrame.load(), g_tscHz);
     if (now - lastCensus >= 10000) {
       lastCensus = now;
       ftl::TaskScope ts(ftl::kTCensus);

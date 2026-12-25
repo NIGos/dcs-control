@@ -1103,7 +1103,6 @@ Run g_fxRun[4];
 bool g_fxRunValid[4] = {};
 
 #include "far_depth.h"  // [Perception] FarDepthExport: the focus views' depth for Quad Views' Far depth
-#include "dxgi_trim.h"  // [Dev] TrimAfterFlySec: one IDXGIDevice3::Trim after a load (f7 vram-engine, item H)
 
 // Shared memory (opened by Tick, used by the render thread and the worker).
 HANDLE g_gazeMap = nullptr;
@@ -6846,7 +6845,7 @@ void MaskReplayEndSeh() {
     MaskReplayEnd();
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_mkBroken = true;
-    d3ds::OmTouched();  // what is bound now is not known: nothing kept across it (late_run.h)
+    d3ds::OmTouched();  // what is bound now is not known: nothing kept across it
     MaskFailLog("off for the session: a fault while putting DCS's state back after a mask replay");
     MaskSavedDropSeh();  // what the restore did not reach: released, not leaked
   }
@@ -8142,7 +8141,6 @@ void EndFrame() {
   ++s.frame;
   ::dmask::g_frame.store(s.frame, std::memory_order_relaxed);  // [DLSS] masks: last frame's no longer match (FindViewMasks)
   g_frames++;
-  dxtrim::OnFrameEnd(s.dev, g_quadFrame.load(std::memory_order_relaxed));  // [Dev] TrimAfterFlySec (0: returns)
   symtr::EndFrame();  // R94: the traced frame's text out, its copies polled, the next frame's role (cheap while idle)
   Poll();
   PollGrid();

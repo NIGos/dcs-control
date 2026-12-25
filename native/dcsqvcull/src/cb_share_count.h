@@ -15,9 +15,9 @@
 //           while fixation depth holds the same entry (armed). The clock's own cost is taken off.
 // Every call goes to d3d11 unchanged. Our reads of DCS's effect objects are the ones Apply makes next (guarded).
 //
-// The slot of Apply is taken only when it holds DCS's own function: not with [D3D] FxApplySkip, nor with the terrain
+// The slot of Apply is taken only when it holds DCS's own function: not with the terrain
 // census ([TerrainHold]), which hooks the same slot on its branch; whoever is second waits.
-// Included once from main.cpp (main/features.inc) after fx_skip.h and fixation_depth.h, inside its anonymous namespace.
+// Included once from main.cpp (main/features.inc) after fixation_depth.h, inside its anonymous namespace.
 #pragma once
 
 namespace cbshare {
