@@ -10562,10 +10562,8 @@ Test("Every value the profile checks accept is written inside the range its comp
     var ranges = new Dictionary<string, (double Lo, double Hi)>(StringComparer.OrdinalIgnoreCase);
     void Range(string id, double lo, double hi) => ranges[id] = ranges.TryGetValue(id, out var r) ? (Math.Max(r.Lo, lo), Math.Min(r.Hi, hi)) : (lo, hi);
     var missing = new List<string>();
-    // Quad Views: its start-up parse (layer.cpp, external checkout) and the live reload's mirror (native/quadviews/dcsvr_live.h).
-    var quad = new[] { Read("external/quadviews/openxr-api-layer/layer.cpp"), Read("native/quadviews/dcsvr_live.h") };
-    if (quad[0] is null) missing.Add("Quad Views start-up parse (external/quadviews)");
-    foreach (var text in quad.OfType<string>())
+    // Quad Views: its start-up parse (layer.cpp) and the live reload's mirror (dcsvr_live.h).
+    foreach (var text in new[] { Read("native/quadviews/source/openxr-api-layer/layer.cpp"), Read("native/quadviews/dcsvr_live.h") }.OfType<string>())
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"name == ""(\w+)""\)\s*\{\s*(?:if \(!ToFloat\(value, f\)\) return false;\s*)?[^;{}]*?std::(clamp|max)\(([^;]*?)\);"))
         {
             var args = m.Groups[3].Value.Split(',');
@@ -10646,7 +10644,7 @@ Test("Every value the profile checks accept is written inside the range its comp
     }
     int Count(string writer) => checkedKeys.Count(k => k.StartsWith(writer + "\t", StringComparison.Ordinal));
     // Each source still yields its ranges (a changed source format would otherwise make this test pass on nothing).
-    Require(accepted > 500 && Count("QuadViews") >= (quad[0] is null ? 10 : 15) && Count("PupilShift") >= 15 && Count("DcsQvCull") >= 25 && (missing.Any(m => m.StartsWith("Cheeky")) || Count("Cheeky") >= 15),
+    Require(accepted > 500 && Count("QuadViews") >= 15 && Count("PupilShift") >= 15 && Count("DcsQvCull") >= 25 && (missing.Any(m => m.StartsWith("Cheeky")) || Count("Cheeky") >= 15),
         $"too few values checked: {accepted} accepted; keys QuadViews {Count("QuadViews")}, PupilShift {Count("PupilShift")}, DcsQvCull {Count("DcsQvCull")}, Cheeky {Count("Cheeky")}");
     Require(problems.Count == 0, string.Join("\n", problems.Distinct().Take(30)));
     if (missing.Count > 0) Skip("sources not here, not checked: " + string.Join(", ", missing));
