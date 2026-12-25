@@ -524,7 +524,7 @@ void NewFrame() {  // what changes from one frame to the next
 }
 const char* Event() {
   World& w = *W;
-  switch (Pick(25)) {
+  switch (Pick(26)) {
     case 0: OnMissionEvent(2); if (k.items) g_itemsStep = -1; return "mission";
     case 1: CullKey(!k.cull); return "ComputeCull key";
     case 2: TreeKey(k.tree ? 0 : k.treeMode); return "TreeCull key";
@@ -539,6 +539,7 @@ const char* Event() {
     case 22: HookKey(!k.hook); return "HookLean key";
     case 23: VertKey(!k.vert); return "EmptyItemSkipVert key";
     case 24: CascKey(!k.casc); return "EmptyItemSkipCascade key";
+    case 25: return "";  // a removed key's place: the seed's scenes stay the ones the planted faults below are seen in
     case 9:  // under 1.5 GB of free video memory, and enough again
       if (!k.cull) return "";
       if (ccull::g_core.load()) {
