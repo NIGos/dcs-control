@@ -22,17 +22,17 @@ namespace cheeky::dcsvr {
 // - Read per evaluation, no allocation: NrPaperWhiteScale, NrHdrTransferStrength, NrColorStrength (codec constants),
 //   NrRoundness, NrTransitionWidth (NR region shape constants; the region size comes from NrWidth/NrHeight only),
 //   NrMotionScaleX/YMultiplier and NrDepthConvention (evaluation parameters), NrBrightnessMatch (codec constant; the
-//   match state buffer exists in every codec).
+//   match state buffer exists in every codec), NrGameExposure (codec constant; its buffer exists on the DX11 transport).
 // - Part of the NR FeatureKey at the same working size: NrIntensity, NrLocalToneStrength, NrLocalStructureStrength,
-//   NrSkinStructureStrength, NrStyle, NrAutomaticMask, NrUiCorrection. A change creates one new NGX DLSS-NR feature
+//   NrSkinStructureStrength, NrStyle, NrPreset (the model), NrAutomaticMask, NrUiCorrection. A change creates one new NGX DLSS-NR feature
 //   of the same size; the replaced one stays as the single cached alternate (retired_feature_capacity) and is released
 //   when its GPU work is done. The F8 overlay applies these the same way.
 // - DcsTransportWorker (A1): read per evaluation; turning it off drains the worker before the next frame.
 inline constexpr std::string_view dcs_live_keys[]{
-    "NrIntensity", "NrLocalToneStrength", "NrLocalStructureStrength", "NrSkinStructureStrength", "NrStyle",
+    "NrIntensity", "NrLocalToneStrength", "NrLocalStructureStrength", "NrSkinStructureStrength", "NrStyle", "NrPreset",
     "NrAutomaticMask", "NrUiCorrection", "NrColorStrength", "NrHdrTransferStrength", "NrPaperWhiteScale",
     "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier", "NrTransitionWidth", "NrRoundness",
-    "NrBrightnessMatch", "DcsTransportWorker",
+    "NrBrightnessMatch", "NrGameExposure", "DcsTransportWorker",
 };
 
 inline bool dcs_live_key(std::string_view key) noexcept {

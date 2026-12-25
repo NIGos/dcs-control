@@ -9,7 +9,7 @@ $BuildStampInputs = @{
     quadviews = @('scripts/build-quadviews.ps1', 'scripts/build-depthwarp-test.ps1', 'native/quadviews', 'patches/quadviews', 'tests/quadviews-composition',
         'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp')
     ofxr      = @('scripts/build-ofxr-djules75.ps1', 'patches/ofxr-djules75')
-    cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'patches/cheeky')
+    cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')
 }
 $BuildStampInputs['dcsqvcull'] = @('scripts/build-dcsqvcull.ps1', 'native/dcsqvcull', 'native/binaural/src', 'native/binaural/include')
 $BuildStampScripts = @{ quadviews = 'scripts/build-quadviews.ps1'; ofxr = 'scripts/build-ofxr-djules75.ps1'; cheeky = 'scripts/build-upstream.ps1 -Component cheeky'; dcsqvcull = 'scripts/build-dcsqvcull.ps1' }
@@ -24,7 +24,9 @@ $BuildStampOutputs = @{
     cheeky    = @('artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll', 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll',
         'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
         # The DLSS 5 loader DCS loads as bin\dxgi.dll: DCS Control's build of Cheeky's (GitHub #80, patches/cheeky/dcs_dxgi_proxy.cpp).
-        'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll')
+        'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll',
+        # The pinned release's runtime with one shader corrected, for the profiles without Quad Views (scripts/cheeky-stereo-runtime.py).
+        'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll')
     dcsqvcull = @('artifacts/native/dcsqvcull/DcsQvCull.dll', 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll')
 }
 function Get-StampFileSha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }

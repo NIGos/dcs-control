@@ -12,7 +12,7 @@ void dcs_live_reload_tests() {
     }
     for (const auto key : {"NrIntensity", "NrLocalToneStrength", "NrLocalStructureStrength", "NrColorStrength",
             "NrHdrTransferStrength", "NrPaperWhiteScale", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier",
-            "NrTransitionWidth", "NrRoundness", "NrStyle"})
+            "NrTransitionWidth", "NrRoundness", "NrStyle", "NrPreset"})
         require(dcs_live_key(key), "DLSS 5 tuning keys are live");
     for (const auto key : {"Enabled", "D3D11D3D12Transport", "D3D12LowerHook", "NrEnabled", "NrWidth", "NrHeight",
             "NrFoveated", "NrUseSrFoveation", "NrWorkingScale", "NrProcessingOrder", "CenterPreset", "PeripheralDlaa",

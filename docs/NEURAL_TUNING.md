@@ -8,6 +8,7 @@ RenoDX's DLSS 5 addon uses the `[RenoDX.DLSS5]` names below. The app does not im
 | --- | --- | --- | --- |
 | NRIntensity | Intensity / NrIntensity | 0–1 | 1 |
 | (model style) | Model style / NrStyle | Standard/Natural/Cinematic | Standard |
+| (model preset) | Model / NrPreset | Faster (no key) / Original (1) | Faster |
 | NRLocalTone | Local tone / NrLocalToneStrength | 0–200% | 100% |
 | NRLocalStructure | Local structure / NrLocalStructureStrength | 0–200% | 100% |
 | NRSkinStructure | Skin structure / NrSkinStructureStrength | 0–200% | 100% |
@@ -20,9 +21,11 @@ RenoDX's DLSS 5 addon uses the `[RenoDX.DLSS5]` names below. The app does not im
 | NRMVecScaleX | Motion scale X / NrMotionScaleXMultiplier | −4–4× | 1× |
 | NRMVecScaleY | Motion scale Y / NrMotionScaleYMultiplier | −4–4× | 1× |
 
-Colour and transfer strength tune Cheeky's colour reconstruction, rather than claiming byte-identical RenoDX implementation. Mask and UI settings request model behavior; acceptance/readback does not prove improved HUD quality. Skin structure requires the model's automatic mask path. Leave depth and motion scales at their defaults until captured guides justify changing them.
+Colour and transfer strength tune Cheeky's colour reconstruction, rather than claiming byte-identical RenoDX implementation. DLSS 5 sees the scene up to paper white; what it changes is carried over to the scene's own colour per channel, so lights and sky above paper white keep their hue. With Quad Views the scene is first brought to DCS's own exposure, so DLSS 5 works on the picture as the display shows it, by day and at night; Paper white scale multiplies that. `NrGameExposure=0` in Cheeky's INI feeds the raw scene light, as 0.8.1 did. Mask and UI settings request model behavior; acceptance/readback does not prove improved HUD quality. Skin structure requires the model's automatic mask path. Leave depth and motion scales at their defaults until captured guides justify changing them.
 
-The pinned integration has no verified equivalent for global tone, diffuse-white nits, model preset selection, NR-native upscaling, multipass, screenshot keys or ReShade/Streamline hook toggles. These keys are reported as unmapped. The tool uses working-scale reconstruction to reduce neural cost; this is separate from enabling NR-native upscaling. The source comparison is with the user's actual add-on, whose identity strings identify the DLSS-NR 310.8 contract, and the pinned [Cheeky implementation](https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/tree/d6c18b23d31f7339735114c621bc3f9066e1a32d).
+**Model.** Version 310.9 holds two models. Faster is the one it starts with; Original is the model of version 310.8, picture for picture. For both eyes at 1952×1928 each on an RTX 5090, Original takes 6.3 ms at working scale 0.75 and 8.7 ms at 1, Faster 3.6 ms and 5.1 ms. Version 310.8 has only Original and ignores the key, so the page offers **Model** with a 310.9 file only. Changed in flight, DLSS 5 starts its history again.
+
+The pinned integration has no verified equivalent for global tone, diffuse-white nits, NR-native upscaling, multipass, screenshot keys or ReShade/Streamline hook toggles. These keys are reported as unmapped. The tool uses working-scale reconstruction to reduce neural cost; this is separate from enabling NR-native upscaling. The source comparison is with the user's actual add-on, whose identity strings identify the DLSS-NR 310.8 contract, and the pinned [Cheeky implementation](https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/tree/d6c18b23d31f7339735114c621bc3f9066e1a32d).
 
 ## Hardware evidence
 

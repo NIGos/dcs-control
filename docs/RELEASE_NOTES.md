@@ -11,6 +11,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - **Low-memory frame generation:** up to 2 GB less video memory for a little more GPU time, with the same picture. For cards
   that run out of memory. Off by default, under Flight helpers.
 - **Compare:** see Light fixes off and on in a picture, side by side, before you choose.
+- **DLSS 5 model:** with version 310.9 of the DLSS 5 file you choose between **Faster**, which takes about 40% less GPU time,
+  and **Original**, the model of version 310.8.
 - **Move focus with head angle:** on a Meta Quest 3, the fixed focus area shifts as you turn or tilt your head. Off by
   default, under Advanced (GitHub #84).
 - **From Pimax Play:** the bundled Quad Views now also follows the focus position you set in Pimax Play: Vertical Offset, and
@@ -32,6 +34,14 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - 3× could stay off for the rest of the flight after one failed start.
 - Foveated frame generation could lose its video memory savings for the rest of the flight after one late image.
 - Foveated frame generation drew the right eye too soft when its image is larger than the left one.
+
+**DLSS 5:**
+
+- Bright colours keep their hue. The sky turned pale and greenish, and green HUD symbols turned white.
+- With Quad Views, DLSS 5 now sees dusk and night at DCS's own brightness, for a steadier picture.
+- Without Quad Views, changes to DLSS 5 settings in flight were reported as applied but did nothing. The app now says they
+  apply at the next DCS start, and shows that the DLSS 5 key and **Match brightness** need Quad Views.
+- DLSS 5 starts up to a quarter of a second faster.
 
 **Quad Views and picture:**
 

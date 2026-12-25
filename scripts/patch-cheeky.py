@@ -1655,6 +1655,9 @@ if(MSVC)
 endif()
 add_test(NAME DcsNrCodecTests COMMAND CheekyDcsNrCodecTests)
 set_tests_properties(DcsNrCodecTests PROPERTIES TIMEOUT 300)
+# The runtime of the profiles without Quad Views (scripts/cheeky-stereo-runtime.py, made by scripts/build-upstream.ps1).
+add_test(NAME DcsStereoRuntimeTests COMMAND CheekyDcsNrCodecTests --stereo)
+set_tests_properties(DcsStereoRuntimeTests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 ''')
 
 # Review round 2026-10-19 (DCS Control).
@@ -2394,6 +2397,271 @@ replace(nr, '''    dispatch_codec(
         gpu->decode_pipeline,''')
 # Fixture: the brightness match on WARP and the hardware GPU (dcs_nr_codec_tests.cpp, run_match_tests).
 
+# DLSS 5 colour of bright pixels (DCS Control; the colour half of upstream f94ec4d9). DLSS 5 sees the scene clipped at
+# paper white. The decode put the clipped part back by scaling the model's colour to the scene's luminance, so a bright
+# saturated colour came back pale even where the model changed nothing: (4, 1, 0.5) became (1.66, 1.66, 0.83). Now it
+# keeps the original and carries over what the model changed, per channel: added where the scene is at or above the
+# proxy (upstream's form), as a ratio where it is below. The two are equal at working scale 1 on unclipped pixels.
+# Upstream adds everywhere: below scale 1 the proxy is a blurred copy, so a dark pixel beside a bright one gets the
+# bright one's change (dark fringes, negative colours); the ratio keeps the change in proportion, never below 0.
+replace(nr_codec, '''    float original_y = Luminance(original);
+    float proxy_y = Luminance(proxy);
+    float neural_y = Luminance(neural);
+    float ratio;
+    if (original_y < proxy_y) {
+        ratio = proxy_y > 0.0 ? original_y / proxy_y : 0.0;
+    } else {
+        float new_y = neural_y + max(0.0, original_y - proxy_y);
+        ratio = neural_y > 0.0 ? new_y / neural_y : 0.0;
+    }
+    return lerp(original, max(neural * ratio, 0.0), TransferStrength);
+''', '''    // DCS Control: the original with the model's change, per channel, so a colour above paper white keeps its hue.
+    const float3 below = neural * (original / max(proxy, 1.0e-20));  // proxy > original >= 0
+    const float3 above = neural + (original - proxy);
+    return lerp(original, original < proxy ? below : above, TransferStrength);
+''')
+
+# The game's exposure for DLSS 5 (DCS Control; the exposure half of upstream f94ec4d9, for the D3D11 transport), key
+# NrGameExposure, default 1. The model takes a display picture, and paper white was a constant in DCS's scene-linear
+# colour: at dusk and at night it got a nearly black one. Paper white now follows DCS's exposure texture (why and how:
+# dcs_nr_exposure.hpp): one GPU buffer for all views (root UAV u3), a one-group pass (ExposureMain) before the first
+# encode of a frame, and the encode, the brightness match and the decode of a frame read the same value. Off, or without
+# an exposure, every pass writes the same bits as before. The transport copies the texture for DLSS 5 whatever DLSS's
+# auto exposure does (dcs_transport_exposure.inc; DLSS itself gets what it got before).
+shutil.copyfile(root / 'patches/cheeky/dcs_nr_exposure.hpp', source / 'src/dcs_nr_exposure.hpp')
+shutil.copyfile(root / 'patches/cheeky/dcs_nr_exposure.inc', source / 'src/dcs_nr_exposure.inc')
+replace(nr_codec, '''        float mask_bounds[4][4];
+    };
+    static_assert(sizeof(CodecConstants) == 40U * sizeof(std::uint32_t));
+''', '''        float mask_bounds[4][4];
+        float exposure_multiplier;  // DCS Control: pre-exposure / exposure scale
+        std::uint32_t exposure_flags, exposure_padding[2];  // DCS Control: dcs_nr_exposure.hpp
+    };
+    static_assert(sizeof(CodecConstants) == 44U * sizeof(std::uint32_t));
+''')
+replace(nr_codec, '''RWByteAddressBuffer MatchState : register(u2);
+''', '''RWByteAddressBuffer MatchState : register(u2);
+// DCS Control: the game's exposure (ExposureMain writes it, the others read it): word 0 the factor on paper white,
+// word 1 = 1 once valid; byte 512 on the exposure texel as the game wrote it. A new buffer is zero (not valid).
+RWByteAddressBuffer ExposureState : register(u3);
+''')
+replace(nr_codec, '''    float4 MaskBounds[4];
+};
+''', '''    float4 MaskBounds[4];
+    float ExposureMultiplier;  // DCS Control: pre-exposure / exposure scale
+    uint ExposureFlags;        // DCS Control: bit 0 use the exposure; ExposureMain: 1 texel copied, 2 16-bit, 3 snap
+    uint2 ExposurePadding;
+};
+''')
+replace(nr_codec, '''float3 UpgradeToneMap(''', '''// DCS Control: paper white in the units of the game's colour, the same in every pass of a frame.
+float DcsPaperWhite() {
+    const float white = max(PaperWhiteScale, 0.0001);
+    if ((ExposureFlags & 1U) == 0U) return white;
+    const uint2 state = ExposureState.Load2(0);
+    return state.y == 1U ? white * asfloat(state.x) : white;
+}
+
+float3 UpgradeToneMap(''')
+replace(nr_codec, '''    const float3 original = max(original_rgb / max(PaperWhiteScale, 0.0001), 0.0);
+    const float3 upgraded = UpgradeToneMap(original, SrgbDecode(proxy_rgb), SrgbDecode(neural_rgb));
+    return max(lerp(original, upgraded, ColorStrength) * PaperWhiteScale, 0.0);
+''', '''    const float white = DcsPaperWhite();
+    const float3 original = max(original_rgb / white, 0.0);
+    const float3 upgraded = UpgradeToneMap(original, SrgbDecode(proxy_rgb), SrgbDecode(neural_rgb));
+    return max(lerp(original, upgraded, ColorStrength) * white, 0.0);
+''')
+replace(nr_codec, '''    const float epsilon = 0.002 * (HdrMode != 0 ? max(PaperWhiteScale, 0.0001) : 1.0);
+''', '''    const float epsilon = 0.002 * (HdrMode != 0 ? DcsPaperWhite() : 1.0);
+''')
+replace(nr_codec, '''            proxy_source.rgb / max(PaperWhiteScale, 0.0001),
+''', '''            proxy_source.rgb / DcsPaperWhite(),
+''')
+replace(nr_codec, '''[numthreads(16, 16, 1)]
+void EncodeMain(''', '''static const float DcsExposureGlide = 1.02;  // the largest change per frame
+
+// One thread, once a frame before the first encode.
+[numthreads(1, 1, 1)]
+void ExposureMain() {
+    const uint2 state = ExposureState.Load2(0);
+    const uint texel = ExposureState.Load(512);
+    const float exposure = (ExposureFlags & 4U) != 0U ? f16tof32(texel & 0xFFFFU) : asfloat(texel);
+    const bool usable = (ExposureFlags & 2U) != 0U && (asuint(exposure) & 0x7F800000U) != 0x7F800000U && exposure > 0.0;
+    const bool snap = (ExposureFlags & 8U) != 0U || state.y != 1U;
+    if (!usable) {
+        if (snap) ExposureState.Store2(0, uint2(0U, 0U));
+        return;
+    }
+    const float target = clamp(ExposureMultiplier / exposure, 1.0 / 1024.0, 1024.0);
+    const float last = asfloat(state.x);
+    ExposureState.Store2(0, uint2(asuint(snap ? target : clamp(target, last / DcsExposureGlide, last * DcsExposureGlide)), 1U));
+}
+
+[numthreads(16, 16, 1)]
+void EncodeMain(''')
+replace('scripts/build-d3d-shaders.py', '''    ("nr_match", "src/nr_codec_shader.hpp", "nr_codec_shader", "MatchMain", "cs_5_1", 3),
+''', '''    ("nr_match", "src/nr_codec_shader.hpp", "nr_codec_shader", "MatchMain", "cs_5_1", 3),
+    ("nr_exposure", "src/nr_codec_shader.hpp", "nr_codec_shader", "ExposureMain", "cs_5_1", 3),
+''')
+replace('src/dlss_nr.hpp', '''    std::uint32_t view_output_base_x{}, view_output_base_y{}; // Retained when Before NR switches color to input space.
+''', '''    std::uint32_t view_output_base_x{}, view_output_base_y{}; // Retained when Before NR switches color to input space.
+    // DCS Control (NrGameExposure): the game's exposure texture, in NON_PIXEL_SHADER_RESOURCE, and its pre-exposure
+    // divided by its exposure scale. Read on the D3D11 transport's route only.
+    ID3D12Resource* dcs_exposure{};
+    float dcs_exposure_multiplier{1.0F};
+''')
+replace(nr, '#include "nr_codec_shader.hpp"\n', '#include "nr_codec_shader.hpp"\n#include "dcs_nr_exposure.hpp"\n')
+replace(nr, '#include <deque>\n#include <mutex>\n', '#include <deque>\n#include <memory>\n#include <mutex>\n')
+replace(nr, '''    std::uint32_t dcs_match_mode{};
+''', '''    std::uint32_t dcs_match_mode{};
+    std::shared_ptr<cheeky::dcsvr::DcsNrExposure> dcs_exposure;  // DCS Control: the game's exposure, all views' one
+    ID3D12PipelineState* dcs_exposure_pipeline{};
+    float dcs_exposure_multiplier{1.0F};
+    std::uint32_t dcs_exposure_flags{};  // of the evaluation being recorded
+''')
+replace(nr, '''std::deque<ViewState> views;
+''', '''std::deque<ViewState> views;
+std::weak_ptr<cheeky::dcsvr::DcsNrExposure> dcs_nr_exposure_shared;  // DCS Control: under nr_mutex
+void dcs_attach_nr_exposure(ID3D12Device* device, GpuResources& gpu) noexcept;
+''')
+replace(nr, '''    release(gpu.dcs_match_pipeline);
+''', '''    release(gpu.dcs_match_pipeline);
+    release(gpu.dcs_exposure_pipeline);
+''')
+replace(nr, '''        device->CreateUnorderedAccessView(gpu.dcs_match_state, nullptr, &state_uav, cpu);
+    }
+''', '''        device->CreateUnorderedAccessView(gpu.dcs_match_state, nullptr, &state_uav, cpu);
+        if (!gpu.border_only) dcs_attach_nr_exposure(device, gpu); // DCS Control
+    }
+''')
+replace(nr, '''            if (shared->dcs_match_pipeline) { gpu.dcs_match_pipeline = shared->dcs_match_pipeline; gpu.dcs_match_pipeline->AddRef(); }
+''', '''            if (shared->dcs_match_pipeline) { gpu.dcs_match_pipeline = shared->dcs_match_pipeline; gpu.dcs_match_pipeline->AddRef(); }
+            if (shared->dcs_exposure_pipeline) { gpu.dcs_exposure_pipeline = shared->dcs_exposure_pipeline; gpu.dcs_exposure_pipeline->AddRef(); }
+''')
+replace(nr, '    D3D12_ROOT_PARAMETER root_parameters[3]{};\n', '    D3D12_ROOT_PARAMETER root_parameters[4]{};\n')
+replace(nr, '''    root_parameters[2].Constants.Num32BitValues = 40U;
+''', '''    root_parameters[2].Constants.Num32BitValues = 44U;
+    root_parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; // DCS Control: u3 = the game's exposure
+    root_parameters[3].Descriptor.ShaderRegister = 3U;
+''')
+replace(nr, '    root_desc.NumParameters = 3U;\n    root_desc.pParameters = root_parameters;\n',
+    '    root_desc.NumParameters = 4U;\n    root_desc.pParameters = root_parameters;\n')
+replace(nr, '''        if (FAILED(result)) return fail("CreateComputePipelineState(brightness match)", result);
+''', '''        if (FAILED(result)) return fail("CreateComputePipelineState(brightness match)", result);
+        pipeline.CS = {d3d_shaders::nr_exposure.data, d3d_shaders::nr_exposure.size};
+        result = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&gpu.dcs_exposure_pipeline));
+        if (FAILED(result)) return fail("CreateComputePipelineState(exposure)", result);
+''')
+replace(nr, '''    constants.padding[1] = dcs_match_flags;                               // DCS Control: MatchFlags
+    frame.command_list->SetComputeRoot32BitConstants(2U, 40U, &constants, 0U);
+''', '''    constants.padding[1] = dcs_match_flags;                               // DCS Control: MatchFlags
+    constants.exposure_multiplier = gpu.dcs_exposure_multiplier;          // DCS Control: the game's exposure
+    constants.exposure_flags = gpu.dcs_exposure_flags;
+    frame.command_list->SetComputeRoot32BitConstants(2U, 44U, &constants, 0U);
+    // Always bound: without an exposure the flags keep the passes from reading it.
+    if (auto* const dcs_state = gpu.dcs_exposure ? gpu.dcs_exposure->state.Get() : gpu.dcs_match_state)
+        frame.command_list->SetComputeRootUnorderedAccessView(3U, dcs_state->GetGPUVirtualAddress());
+''')
+replace(nr, '''// Resolve NR independently of SR: changing NR dimensions must not resize the
+''', '''#include "dcs_nr_exposure.inc"
+
+// Resolve NR independently of SR: changing NR dimensions must not resize the
+''')
+replace(nr, '''    dispatch_codec(
+        frame,
+        *gpu,
+        gpu->encode_pipeline,''', '''    // DCS Control: the game's exposure for this evaluation's passes.
+    dcs_begin_nr_exposure(frame, *gpu, settings, codec_region, frame.reset || !view.was_enabled);
+    dispatch_codec(
+        frame,
+        *gpu,
+        gpu->encode_pipeline,''')
+replace(nr, '''    if (!ngx_succeeded(result)) {
+        transition(
+            frame.command_list,
+            gpu->original_output,''', '''    if (!ngx_succeeded(result)) {
+        dcs_finish_nr_exposure(frame, *gpu); // DCS Control
+        transition(
+            frame.command_list,
+            gpu->original_output,''')
+replace(nr, '''        gpu->decode_pipeline,
+        1U,
+        6U,
+        settings,
+        codec_region
+    );
+''', '''        gpu->decode_pipeline,
+        1U,
+        6U,
+        settings,
+        codec_region
+    );
+    dcs_finish_nr_exposure(frame, *gpu); // DCS Control
+''')
+# Turning the key on or off changes the model's picture at once: its history starts afresh, as with NrPaperWhiteScale.
+replace('src/nr_parameters.hpp', '''    append(settings.nr_ui_correction ? 1U : 0U);
+    append(settings.nr_depth_convention);
+''', '''    append(settings.nr_ui_correction ? 1U : 0U);
+    append(settings.nr_depth_convention);
+    append(settings.nr_game_exposure ? 1U : 0U); // DCS Control
+''')
+# Settings: NrGameExposure 0/1, read per evaluation (a live key). At its default (on) it is written to the ini only when
+# the ini already has it.
+replace('src/settings.hpp', '''    // DCS Control: DLSS 5 brightness match (0 off, 1 brightness, 2 brightness per colour channel).
+    std::uint32_t nr_brightness_match{};
+''', '''    // DCS Control: DLSS 5 brightness match (0 off, 1 brightness, 2 brightness per colour channel).
+    std::uint32_t nr_brightness_match{};
+    // DCS Control: DLSS 5 sees the scene with the game's exposure (dcs_nr_exposure.hpp).
+    bool nr_game_exposure{true};
+''')
+replace('src/settings.cpp', '''std::atomic<std::uint32_t> nr_brightness_match{};  // DCS Control
+''', '''std::atomic<std::uint32_t> nr_brightness_match{};  // DCS Control
+std::atomic<bool> nr_game_exposure{true};  // DCS Control
+''')
+replace('src/settings.cpp', '''    settings.nr_brightness_match = nr_brightness_match.load(std::memory_order_acquire);
+''', '''    settings.nr_brightness_match = nr_brightness_match.load(std::memory_order_acquire);
+    settings.nr_game_exposure = nr_game_exposure.load(std::memory_order_acquire);
+''')
+replace('src/settings.cpp', '''    nr_brightness_match.store((std::min)(settings.nr_brightness_match, 2U), std::memory_order_release);
+''', '''    nr_brightness_match.store((std::min)(settings.nr_brightness_match, 2U), std::memory_order_release);
+    nr_game_exposure.store(settings.nr_game_exposure, std::memory_order_release);
+''')
+replace('uevr/settings_fields.inc', '''CHEEKY_SETTING("NrBrightnessMatch", nr_brightness_match)
+''', '''CHEEKY_SETTING("NrBrightnessMatch", nr_brightness_match)
+CHEEKY_SETTING("NrGameExposure", nr_game_exposure)
+''')
+replace('src/addon.cpp', '''    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    ));
+''', '''    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    ));
+    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "NrGameExposure",
+        settings.nr_game_exposure
+    ));
+''')
+replace('src/addon.cpp', '''    reshade::set_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    );
+''', '''    reshade::set_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    );
+    if (bool stored{}; !settings.nr_game_exposure || reshade::get_config_value(
+            nullptr, config_section, "NrGameExposure", stored))
+        reshade::set_config_value(
+            nullptr, config_section, "NrGameExposure",
+            settings.nr_game_exposure
+        );
+''')
+replace('src/support_report.cpp', '''    out << "nr_brightness_match=" << s.nr_brightness_match << '\\n';
+''', '''    out << "nr_brightness_match=" << s.nr_brightness_match << '\\n';
+    out << "nr_game_exposure=" << s.nr_game_exposure << '\\n';
+''')
+
 # Log rotation (dcs_log_roll.hpp): the crash log took no line after 8 MiB, ever (a fault storm of one session hid
 # every later real crash); the first write of each process now rolls one above 1 MiB to .prev.log and writes a header
 # line (time, pid, exe). The runtime logs (-Standalone.log, -Host.log) roll above 8 MiB at runtime start. Tests in
@@ -2446,12 +2714,13 @@ replace('standalone/host.cpp', '''        if (host_log==INVALID_HANDLE_VALUE) ho
 # "Exposure.Scale", names NGX never reads ("DLSS.Pre.Exposure" / "DLSS.Exposure.Scale"). With DLSS auto exposure off
 # DLSS saw DCS's night scene unexposed. Now, with auto exposure off only, the game's exposure texture is copied into a
 # shared texture like the other inputs and passed with the game's pre-exposure and scale; with auto exposure on the
-# private parameter block gets exactly what it got before (dcs_transport_exposure.inc). One log line per view when
+# private parameter block gets exactly what it got before (dcs_transport_exposure.inc). DLSS 5 gets the copy in both
+# cases (NrGameExposure, below). One log line per view when
 # that changes: "DCS transport exposure view=...". Fixture: --transport-dcs-exposure (dcs_transport_exposure_tests.inc).
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_exposure.inc', source / 'src/dcs_transport_exposure.inc')
 replace(transport, '''    SharedTexture nr_motion_vectors;
     bool native_sr{};''', '''    SharedTexture nr_motion_vectors;
-    SharedTexture dcs_exposure; // DCS Control: the game's ExposureTexture (auto exposure off only).
+    SharedTexture dcs_exposure; // DCS Control: the game's ExposureTexture (auto exposure off, or for DLSS 5).
     bool native_sr{};''')
 replace(transport, '''    release_shared_texture(textures.nr_color);
     textures = {};''', '''    release_shared_texture(textures.nr_color);
@@ -2479,14 +2748,17 @@ replace(transport, '''    contract.pre_exposure = get_float(parameters, "Pre.Exp
     contract.pre_exposure = dcs_exposure_float(parameters, "DLSS.Pre.Exposure", "Pre.Exposure");
     contract.exposure_scale = dcs_exposure_float(parameters, "DLSS.Exposure.Scale", "Exposure.Scale");''')
 replace(transport, '''    if (!native_sr) { // The game's own DLSS reads its inputs directly.
-''', '''    ID3D12Resource* dcs_exposure12{}; // DCS Control: the game's exposure, auto exposure off only.
+''', '''    // DCS Control: the game's exposure, for DLSS (auto exposure off) and for DLSS 5 (NrGameExposure).
+    ID3D12Resource* dcs_exposure12{};
+    const bool dcs_nr_exposure = settings.nr_enabled && settings.nr_game_exposure && !settings.dcs_nr_suppressed;
     if (!native_sr) { // The game's own DLSS reads its inputs directly.
 ''')
 replace(transport, '''        0U, 0U, 0U, motion, 0U, &mv_box);
     }
 ''', '''        0U, 0U, 0U, motion, 0U, &mv_box);
-    dcs_exposure12 = dcs_copy_transport_exposure(*device, *view, context, parameters, contract);
     }
+    if (!native_sr || dcs_nr_exposure) dcs_exposure12 = dcs_copy_transport_exposure(
+        *device, *view, context, parameters, contract, !native_sr, dcs_nr_exposure);
 ''')
 replace(transport, '''        D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -2510,7 +2782,7 @@ replace(transport, '''        mirror_transport_parameters(
 replace(transport, '''    inputs.output = textures.output.resource12;
     mirror_transport_parameters(device->ngx_parameters, parameters, contract);
 ''', '''    inputs.output = textures.output.resource12;
-    inputs.exposure = dcs_exposure12;
+    inputs.exposure = dcs_sr_exposure(contract, dcs_exposure12);
     mirror_transport_parameters(device->ngx_parameters, parameters, contract);
     dcs_mirror_transport_exposure(*device, contract, dcs_exposure12);
 ''')
@@ -2525,12 +2797,37 @@ replace(transport, '''    if (FAILED(device->command_list12->Close())) {
         return reject_transport(D3D11TransportStatus::synchronization_failed);
     }
     // lists is declared''')
+# DLSS 5's half (NrGameExposure): the same texture, for the evaluation before and the one after upscaling.
+replace(transport, '''        nr_frame.processing_width = render_width;
+        nr_frame.processing_height = render_height;
+''', '''        nr_frame.processing_width = render_width;
+        nr_frame.processing_height = render_height;
+        nr_frame.dcs_exposure = dcs_exposure12; // DCS Control
+        nr_frame.dcs_exposure_multiplier = dcs_nr_exposure_multiplier(contract);
+''')
+replace(transport, '''            nr_attempt.attempted = true;
+            nr_succeeded = evaluate_dlss_nr(nr_frame, nr_settings);
+''', '''            nr_attempt.attempted = true;
+            nr_frame.dcs_exposure = dcs_exposure12; // DCS Control
+            nr_frame.dcs_exposure_multiplier = dcs_nr_exposure_multiplier(contract);
+            if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+                D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            nr_succeeded = evaluate_dlss_nr(nr_frame, nr_settings);
+            if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+''')
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_exposure_tests.inc', source / 'tests/dcs_transport_exposure_tests.inc')
 replace('tests/runtime_host_tests.cpp', '#include "dcs_live_reload_host_tests.inc"\n',
     '#include "dcs_live_reload_host_tests.inc"\n#include "dcs_transport_exposure_tests.inc"\n')
 replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
 ''', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
-            else if (arg == "--transport-dcs-exposure") { transport = dx11 = dcs_exposure_mode = true; }
+            else if (arg == "--transport-dcs-exposure") {
+                transport = dx11 = dcs_exposure_mode = true;
+                // The transport worker takes over at once (its warm-start gate has its own fixture).
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                if (ComPtr<ID3D12Debug> debug; SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
+            }
 ''')
 replace('tests/runtime_host_tests.cpp', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''', '''        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
             verify_dcs_transport_exposure(command, attachment, get, device11.Get(), context11.Get(), fake_ngx,
@@ -2549,18 +2846,43 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
 # whole session (~2.8 % of a core in DCS, the loader lock thousands of times a second). The hooks depend only on the
 # loaded modules and Cheeky already counts DLL loads/unloads (LdrRegisterDllNotification): scan on every tick for 20 s
 # after start and for 5 s after any load or unload, otherwise every 10 s; every tick as before when the notification
-# is not registered (dcs_hook_scan_policy.hpp). The OpenVR/LibOVR polls and the loader event drain keep their cadence.
-# Tests: dcs_hook_scan_policy_test (--dcs-status); the late-load runtime host fixtures (OTA, deferred) end to end.
+# is not registered (dcs_hook_scan_policy.hpp). The OpenVR poll and the loader event drain keep their cadence.
+# LibOVR's search (poll_libovr_hooks: every loaded module asked for LibOVR's exports once a second for the whole session,
+# on every headset without LibOVR) runs under the same policy, still at most once a second (upstream bda3c6d9 and 84a418fd
+# skip it while the module list is the same). What follows once LibOVR is found keeps its cadence.
+# Tests: dcs_hook_scan_policy_test (--dcs-status); the late-load runtime host fixtures (OTA, deferred) end to end;
+# --libovr-idle: no search while nothing loads, and a LibOVR loaded then is hooked within a second or two.
 shutil.copyfile(root / 'patches/cheeky/dcs_hook_scan_policy.hpp', source / 'src/dcs_hook_scan_policy.hpp')
 replace(hooks, '#include "dcs_log_roll.hpp"\n', '#include "dcs_log_roll.hpp"\n#include "dcs_hook_scan_policy.hpp"\n')
 replace(hooks, '''    std::uint32_t worker_tick{};
 ''', '''    std::uint32_t worker_tick{};
     cheeky::dcsvr::DcsHookScanPolicy dcs_scan_policy{}; // DCS Control (P1): module rescans only when needed.
 ''')
+replace(hooks, '''        poll_libovr_hooks();
+''', '''        const bool dcs_scan = dcs_scan_policy.due(hook_debug_loader_cookie.load(std::memory_order_acquire) != nullptr,
+            hook_debug_loader_event_sequence.load(std::memory_order_acquire), GetTickCount64());
+        poll_libovr_hooks(dcs_scan);
+''')
+libovr = source / 'src/libovr_gaze.cpp'
+replace('src/libovr_gaze.hpp', '''void poll_libovr_hooks() noexcept;
+''', '''// DCS Control (P1): search = false leaves out the search for a runtime that is not found yet.
+void poll_libovr_hooks(bool search) noexcept;
+''')
+replace(libovr, 'ULONGLONG next_scan{};\n', 'ULONGLONG next_scan{};\nstd::atomic<unsigned long long> module_searches{}; // DCS Control (P1), in the snapshot\n')
+replace(libovr, 'void poll_libovr_hooks() noexcept {', 'void poll_libovr_hooks(const bool search) noexcept {')
+replace(libovr, '''            if (now < next_scan) return;
+            next_scan = now + 1000;
+''', '''            if (!search || now < next_scan) return;
+            next_scan = now + 1000;
+            module_searches.fetch_add(1);
+''')
+replace(libovr, '''    out << ",\\"calibration_pair_deferrals\\":" << calibration_deferrals.load();
+''', '''    out << ",\\"module_searches\\":" << module_searches.load();
+    out << ",\\"calibration_pair_deferrals\\":" << calibration_deferrals.load();
+''')
 replace(hooks, '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
 ''', '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
-        if (!dcs_scan_policy.due(hook_debug_loader_cookie.load(std::memory_order_acquire) != nullptr,
-                hook_debug_loader_event_sequence.load(std::memory_order_acquire), GetTickCount64())) {
+        if (!dcs_scan) {
             if (dcs_scan_policy.skipped == 1U || dcs_scan_policy.skipped % 14400U == 0U)
                 trace_event("Module rescan idle: no DLL loaded or unloaded (scans=%llu skipped=%llu; safety rescan every %llu s)",
                     static_cast<unsigned long long>(dcs_scan_policy.scans),
@@ -3257,9 +3579,8 @@ shutil.copyfile(root / 'patches/cheeky/dcs_transport_worker_unit_tests.inc', sou
 replace('tests/runtime_host_tests.cpp', '#include "dcs_transport_exposure_tests.inc"\n',
     '#include "dcs_transport_exposure_tests.inc"\n#include "dcs_transport_worker_tests.inc"\n')
 replace('tests/runtime_host_tests.cpp', '#include <array>\n', '#include <algorithm>\n#include <array>\n')
-replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-exposure") { transport = dx11 = dcs_exposure_mode = true; }
-''', '''            else if (arg == "--transport-dcs-exposure") { transport = dx11 = dcs_exposure_mode = true; }
-            else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-exposure") {
+''', '''            else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
                 transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 6;
                 const auto mode = arg.substr(22);
                 dcs_worker_scenario = mode.empty() ? 0 : mode == "-sr-fail" ? 1 : mode == "-nr-fail" ? 2 : mode == "-timing" ? 3
@@ -3279,6 +3600,7 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transp
                 if (dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_DEFERRED_DELAY_MS", L"300");
                 require(dcs_worker_scenario >= 0, "Known transport worker fixture");
             }
+            else if (arg == "--transport-dcs-exposure") {
 ''')
 replace('tests/runtime_host_tests.cpp', '''        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
 ''', '''        if (dcs_worker_scenario >= 0) { // DCS Control (A1): dcs_transport_worker_tests.inc
@@ -4624,6 +4946,187 @@ replace(nr_source, '''    if (!create_feature(view, frame, settings, working_wid
             view.failed_result = diagnostics.last_result;
             view.failed_reason = diagnostics.skip_reason;
         }
+''')
+
+# LibOVR's search under the scan policy (P1 above), end to end: 21 s without a DLL load, then the LibOVR fixture.
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--libovr-late") libovr_mode = 5;
+''', '''            else if (arg == "--libovr-late") libovr_mode = 5;
+            else if (arg == "--libovr-idle") dcs_libovr_idle = true; // DCS Control (P1)
+''')
+replace('tests/runtime_host_tests.cpp', '''        unsigned openvr_version{}, libovr_mode{};
+''', '''        unsigned openvr_version{}, libovr_mode{};
+        bool dcs_libovr_idle{};
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (libovr_mode) {
+            verify_libovr(''', '''        if (dcs_libovr_idle) {
+            const auto searches = [&] { return field(snapshot(get), "module_searches"); };
+            Sleep(cheeky::dcsvr::dcs_hook_scan_startup_ms + 1000U);
+            const auto quiet = searches();
+            require(quiet >= 15, "LibOVR is searched for every second after the start");
+            Sleep(8000);
+            require(searches() <= quiet + 1, "No DLL loaded: at most the safety search in 8 s, not one a second");
+            require(LoadLibraryW((bin / "test-fixtures" / "LibPVRClient64.dll").c_str()) &&
+                LoadLibraryW((bin / "test-fixtures" / "LibOVRRT64_1.dll").c_str()), "Load the LibOVR fixtures late");
+            const auto loaded = GetTickCount64();
+            while (!contains(snapshot(get), "\\"hooked\\":true") && GetTickCount64() - loaded < 5000U) Sleep(20);
+            require(contains(snapshot(get), "\\"hooked\\":true"), "A LibOVR loaded in flight is found and hooked");
+            detach(attachment);
+            printf("PASS: LibOVR searched %.0f times in 21 s, then idle; hooked %llu ms after it loaded\\n",
+                static_cast<double>(quiet), GetTickCount64() - loaded);
+            return 0;
+        }
+        if (libovr_mode) {
+            verify_libovr(''')
+replace('tests/runtime_host_tests.cpp', '#include "runtime_api.hpp"\n', '#include "runtime_api.hpp"\n#include "dcs_hook_scan_policy.hpp"\n')
+replace('cmake/Standalone.cmake', '''foreach(mode libovr libovr-legacy libovr-late libovr-borrowed libovr-copied-table)
+''', '''add_test(NAME CheekyRuntimeStandalone-libovr-idle COMMAND CheekyRuntimeHostTests --libovr-idle)
+set_tests_properties(CheekyRuntimeStandalone-libovr-idle PROPERTIES TIMEOUT 120)
+foreach(mode libovr libovr-legacy libovr-late libovr-borrowed libovr-copied-table)
+''')
+
+# Upstream e3bbb3ed: the host finds DXGI's Present with software (WARP) devices. It created a hardware D3D11 and a
+# hardware D3D12 device of its own at every start, only to read the swap chain's method table, while DCS's own graphics
+# start. DCS's device and swap chains are seen through the factory hooks as before.
+# Median of 12 host starts on the test PC: 0.65 s before, 0.40 s now; beside a game that has its device already, 0.49 and
+# 0.39 s.
+# Tests: patches/cheeky/dcs_software_discovery_tests.inc.
+replace('standalone/host.cpp', '''    if (SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d11,nullptr,nullptr)) ||
+        SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d11,nullptr,nullptr))) {
+''', '''    if (SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d11,nullptr,nullptr))) {
+''')
+replace('standalone/host.cpp', '''    ComPtr<ID3D12Device> d12;
+    if (SUCCEEDED(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d12)))) {
+''', '''    ComPtr<ID3D12Device> d12;
+    ComPtr<IDXGIFactory4> software_factory;
+    ComPtr<IDXGIAdapter> software_adapter;
+    if (SUCCEEDED(factory.As(&software_factory)) &&
+        SUCCEEDED(software_factory->EnumWarpAdapter(IID_PPV_ARGS(&software_adapter))) &&
+        SUCCEEDED(D3D12CreateDevice(software_adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d12)))) {
+''')
+shutil.copyfile(root / 'patches/cheeky/dcs_software_discovery_tests.inc', source / 'tests/dcs_software_discovery_tests.inc')
+replace('tests/standalone_host_tests.cpp', '#include <string>\n', '#include <string>\n#include <thread>\n')
+replace('tests/standalone_host_tests.cpp', '''"Host snapshot"); return out.data();
+}
+''', '''"Host snapshot"); return out.data();
+}
+#include "dcs_software_discovery_tests.inc"
+''')
+replace('tests/standalone_host_tests.cpp', '''            std::filesystem::copy_file(bin/"CheekyFoveatedDLSS"/name,root/name);
+''', '''            std::filesystem::copy_file(bin/"CheekyFoveatedDLSS"/name,root/name);
+        if(mode.starts_with("startup-time")) { measure_host_start(root,mode.ends_with("-game")); return 0; } // DCS Control
+        if(mode.starts_with("startup-")) { verify_software_discovery(root,dx11,mode.ends_with("-late")); return 0; }
+''')
+replace('cmake/Standalone.cmake', '''            add_test(NAME CheekyHost-${host}-${mode} COMMAND CheekyStandaloneHostTests ${mode} ${host})
+        endforeach()
+    endforeach()
+''', '''            add_test(NAME CheekyHost-${host}-${mode} COMMAND CheekyStandaloneHostTests ${mode} ${host})
+        endforeach()
+    endforeach()
+    foreach(mode dx11-early dx11-late dx12-early dx12-late)
+        add_test(NAME CheekySoftwareDiscovery-${mode} COMMAND CheekyStandaloneHostTests startup-${mode})
+    endforeach()
+''')
+
+# Upstream 303c30a5 (its first part): the layer creates its gaze and menu spaces after their action sets are attached.
+# Virtual Desktop's runtime (VDXR) refuses xrCreateActionSpace before xrAttachSessionActionSets; the space stayed null and
+# with it the gaze for the whole session. Both ways of attaching (DCS's own, and the one for RealVR) create them now.
+# Test: openxr_input_tests.cpp with a runtime that refuses early spaces.
+layer = source / 'openxr_layer/openxr_layer.cpp'
+replace(layer, '''// Called under state_mutex before reading gaze, once per distinct display time.
+''', '''// DCS Control (upstream 303c30a5): called under state_mutex once the action sets are attached.
+void create_attached_spaces_locked(const InstanceState& instance, SessionState& state) noexcept {
+    const auto create = instance.dispatch.create_action_space;
+    if (create == nullptr) return;
+    XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+    space_info.poseInActionSpace.orientation.w = 1.0F;
+    if (state.gaze_space == XR_NULL_HANDLE && state.system_supported && instance.gaze_action != XR_NULL_HANDLE) {
+        space_info.action = instance.gaze_action;
+        state.input.space_result = create(state.session, &space_info, &state.gaze_space);
+    }
+    if (instance.menu_aim_action == XR_NULL_HANDLE) return;
+    space_info.action = instance.menu_aim_action;
+    for (std::size_t hand{}; hand < state.menu_aim_spaces.size(); ++hand) {
+        if (state.menu_aim_spaces[hand] != XR_NULL_HANDLE) continue;
+        space_info.subactionPath = instance.menu_hand_paths[hand];
+        static_cast<void>(create(state.session, &space_info, &state.menu_aim_spaces[hand]));
+    }
+}
+
+// Called under state_mutex before reading gaze, once per distinct display time.
+''')
+replace(layer, '''    const bool gaze_available = state.system_supported && instance.gaze_action != XR_NULL_HANDLE &&
+        state.gaze_space != XR_NULL_HANDLE;
+    const bool menu_available''', '''    const bool gaze_available = state.system_supported && instance.gaze_action != XR_NULL_HANDLE;
+    const bool menu_available''')
+replace(layer, '''        state.action_attached = XR_SUCCEEDED(state.input.attach_result);
+        if (menu_available) report''', '''        state.action_attached = XR_SUCCEEDED(state.input.attach_result);
+        if (state.action_attached) create_attached_spaces_locked(instance, state);
+        if (menu_available) report''')
+replace(layer, '''    if (gaze_available && instance.gaze_binding_submitted) active[count++] = {instance.action_set, XR_NULL_PATH};
+    if (menu_available) active[count++] = {instance.menu_action_set, XR_NULL_PATH};
+''', '''    if (gaze_available && instance.gaze_binding_submitted && state.gaze_space != XR_NULL_HANDLE)
+        active[count++] = {instance.action_set, XR_NULL_PATH};
+    if (menu_available) active[count++] = {instance.menu_action_set, XR_NULL_PATH};
+    if (!count) return;
+''')
+replace(layer, '''    if (session_state.system_supported &&
+        instance_state->gaze_action != XR_NULL_HANDLE &&
+        instance_state->dispatch.create_action_space != nullptr) {
+        XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        space_info.action = instance_state->gaze_action;
+        space_info.poseInActionSpace.orientation.w = 1.0F;
+        session_state.input.space_result = instance_state->dispatch.create_action_space(
+            *session, &space_info, &session_state.gaze_space
+        );
+    }
+''', '')
+replace(layer, '''    if (instance_state->menu_aim_action != XR_NULL_HANDLE &&
+        instance_state->dispatch.create_action_space) {
+        for (std::size_t hand{}; hand < 2; ++hand) {
+            XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+            space_info.action = instance_state->menu_aim_action;
+            space_info.subactionPath = instance_state->menu_hand_paths[hand];
+            space_info.poseInActionSpace.orientation.w = 1.F;
+            static_cast<void>(instance_state->dispatch.create_action_space(
+                *session, &space_info, &session_state.menu_aim_spaces[hand]));
+        }
+    }
+''', '')
+replace(layer, '''            if (XR_SUCCEEDED(result)) iterator->second.action_attached = true;
+''', '''            if (XR_SUCCEEDED(result)) {
+                iterator->second.action_attached = true;
+                if (const auto* instance = find_instance_for_session_locked(session)) create_attached_spaces_locked(*instance, iterator->second);
+            }
+''')
+input_tests = source / 'tests/openxr_input_tests.cpp'
+replace(input_tests, '    inline static bool attached{}, synced{}, injected{};\n',
+    '    inline static bool attached{}, synced{}, injected{};\n    inline static bool strict{}; // DCS Control: VDXR, no action space before the attach\n    inline static unsigned early_spaces{}, spaces{};\n')
+replace(input_tests, '        attached = synced = injected = false;\n', '        attached = synced = injected = strict = false; early_spaces = spaces = 0;\n')
+replace(input_tests, '''            if (XR_SUCCEEDED(space_result)) *space''', '''            early_spaces += !attached; if (strict && !attached) return XR_ERROR_CALL_ORDER_INVALID;
+            ++spaces;
+            if (XR_SUCCEEDED(space_result)) *space''')
+replace(input_tests, '''        // Load the existing version-resource fixture under a supported proxy name.
+''', '''        // DCS Control (upstream 303c30a5): a runtime that refuses a space before the attach (Virtual Desktop's).
+        for (bool strict : {true, false}) {
+            Runtime::reset(); Runtime::strict = strict;
+            Layer layer; const auto host = layer.create_host_set();
+            require(!Runtime::early_spaces && !Runtime::spaces, "No action space before the action sets are attached");
+            require(layer.attach(host) == XR_SUCCESS && Runtime::spaces >= 1, "The gaze space comes with the attach");
+            layer.sync(host);
+            require(valid(layer.locate(1)) && layer.diagnostics().space_result == XR_SUCCESS, "Gaze after the host's attach");
+            const auto made = Runtime::spaces;
+            require(layer.attach(host) == XR_ERROR_ACTIONSETS_ALREADY_ATTACHED && Runtime::spaces == made, "Made once");
+        }
+        // Load the existing version-resource fixture under a supported proxy name.
+''')
+replace(input_tests, '''        Runtime::reset();
+        {
+            Layer layer;
+            require(Runtime::injected, "Layer must enable gaze extension when app did not request it");
+''', '''        Runtime::reset(); Runtime::strict = true;
+        {
+            Layer layer;
+            require(Runtime::injected, "Layer must enable gaze extension when app did not request it");
 ''')
 
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py

@@ -739,7 +739,7 @@ function keyProblem([vk,mods]) {
   return null;
 }
 const HOTKEYS = {
-  neuralToggleKey:{others:['diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => p.neuralRendering,name:'DLSS 5',fallback:'Ctrl+Shift+F12'},
+  neuralToggleKey:{others:['diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => nrLive(p),name:'DLSS 5',fallback:'Ctrl+Shift+F12'},
   diagnosticOverlayKey:{others:['neuralToggleKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => headsetPanelWanted(p),name:'headset panel',fallback:'Alt+Shift+F12'},
   engineToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => engineRuns(p),name:'Engine Optimizations',fallback:'122:6'},
   pupilShiftToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => usesPupilShift(p),name:'Pupil shift',fallback:'121:5'},
@@ -841,6 +841,10 @@ function captureHotkey(f) {
 }
 // <uses-rules>
 /** quad: the bundled Quad Views (VrProfile.UsesBundledQuadViews); a blank layer folder is no folder. */
+/** The DLSS 5 file holds two models: version 310.9 does, 310.8 has one. A file the profile names itself has no version here. */
+const neuralModels = p => Boolean(p.neuralRuntimePath) || /^310[.,]9[.,]/.test(state?.savedRuntime?.version ?? '');
+/** DLSS 5 in the Cheeky build of Quad Views profiles: its key and Match brightness are DCS Control's additions there. */
+function nrLive(p) { return p.neuralRendering && p.quadViews === 'QuadViewsFoveated'; }
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
 // Mirrors VrProfile.UsesSymbologyLayer. The file-only override affects only the helmet-only export.
 const helmetSymbolsAvailable = p => !p.desktop && p.frameGen !== 'Off' && (p.frameGenHudSymbology || !p.frameGenHelmetSymbologyOff);
@@ -949,6 +953,7 @@ function buildFields() {
   field('neuralRendering', 'toggle');
   field('neuralRuntimePath', 'path', null, nr);
   $('setting-neuralRuntimePath').append($('savedRuntime'));
+  field('neuralModel', 'select', null, nr, '', p => !neuralModels(p));
   field('keepOtherDxgi', 'toggle', null, p => Boolean(p.neuralRendering || p.foveatedDlss));
   field('neuralFocusArea', 'select', null, p => nr(p) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter);
   field('neuralWorkingScale', 'number', [.1,1,.01], nr, 'ratio');
@@ -984,6 +989,7 @@ function buildFields() {
   field('neuralColorStrength', 'number', [0,2,.01], nr, '×');
   field('neuralTransferStrength', 'number', [0,2,.01], nr, '×');
   field('neuralPaperWhiteScale', 'number', [.01,8,.01], nr, '×');
+  field('neuralBrightnessMatch', 'toggle', null, nrLive);
   field('neuralDepth', 'select', null, nr);
   field('neuralMotionScaleX', 'number', [-4,4,.01], nr, '×');
   field('neuralMotionScaleY', 'number', [-4,4,.01], nr, '×');
@@ -1272,6 +1278,8 @@ function buildFields() {
   const keyOf = {frameGenModeKey:'frameGen',diagnosticOverlayKey:'headsetPanel',engineToggleKey:'engineOptimizations',neuralToggleKey:'neuralRendering',pupilShiftToggleKey:'pupilShift',farDepthToggleKey:'farDepth',depthBoostToggleKey:'depthBoost',audioToggleKey:'binauralAudio'};
   because(f => f.type === 'hotkey',p => p.desktop ? NEEDS_VR : null);
   Object.entries(keyOf).forEach(([key,path]) => { const f = fields.find(x => x.path === key); f.why = [`Works while ${nameOf(path)} is on.`,path]; });
+  // DLSS 5 on without Quad Views: its key and Match brightness are in the other Cheeky build (nrLive).
+  for (const path of ['neuralToggleKey','neuralBrightnessMatch']) { const f = fields.find(x => x.path === path), off = f.why ?? on('neuralRendering'); f.why = p => p.neuralRendering ? ['Needs Quad Views.','quadViews'] : off; }
   because(f => f.condition && /p\s*=>\s*!p\.desktop|vrOnly/.test(String(f.condition)),NEEDS_VR);
 }
 /** Home: what reaches the headset, from the same values as the Frame generation tab's numbers. Nothing
@@ -2079,7 +2087,7 @@ function updateWorkflow() {
 let liveOn = true, liveTimer = null, liveBase = null, liveBusy = null, liveAgain = false, liveStatus = '';
 const liveMode = () => Boolean(state?.dcsRunning && state.launchReady && liveOn);
 const liveSet = () => new Set(state?.liveFields || []);
-const LIVE_HITCH = new Set(['neuralIntensity','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralStyle','neuralAutomaticMask','neuralUiCorrection','nvidiaFlowScale','bidirectionalFlow']);
+const LIVE_HITCH = new Set(['neuralIntensity','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralStyle','neuralModel','neuralAutomaticMask','neuralUiCorrection','nvidiaFlowScale','bidirectionalFlow']);
 function renderLive() {
   const on = liveMode(), set = liveSet();
   document.body.classList.toggle('live-mode', on);
@@ -2210,6 +2218,7 @@ document.addEventListener('visibilitychange', () => {
 // ---- Checks: one list, grouped Must fix / Check yourself / OK, each line with its way to the fix ---------------------
 // Titles and links for check ids (ProfileValidation codes, Readiness ids). [title, {reveal|page|guide, label, browse}]
 const CHECK_INFO = {
+  'neural-model':['Model',{reveal:'neuralModel',label:'Open'}],
   'neural-runtime':['DLSS 5 file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}], 'neural-runtime-identity':['DLSS 5 file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}],
   'originals-damaged':['Original files',{page:'recovery',label:'Stock DCS'}], 'leftovers':['Original files',{page:'recovery',label:'Stock DCS'}],
   'vd-not-found':['Virtual Desktop',{page:'setup',label:'Open'}], 'vd-gaze':['Focus movement',{reveal:'gaze',label:'Open'}], 'vd-refresh':['Refresh rate',{reveal:'headsetRefreshHz',label:'Open'}],

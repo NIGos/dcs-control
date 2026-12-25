@@ -78,7 +78,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             environment["XR_RUNTIME_JSON"] = Path.GetFullPath(runtime);
         }
         environment["DCSVR_QUAD_FOCUS"] = profile.UsesQuadFocus ? "1" : "0";
-        environment["DCSVR_NR_HOTKEY"] = profile.NeuralRendering ? NeuralHotkeys.Environment(profile.NeuralToggleKey) : "0:0";
+        environment["DCSVR_NR_HOTKEY"] = profile.UsesNeuralToggleKey ? NeuralHotkeys.Environment(profile.NeuralToggleKey) : "0:0";
         // The diagnostic panel is drawn by OFXR: with frame generation, or loaded for the panel alone (HeadsetPanel).
         var framegen = profile.UsesHeadsetPanel;
         // OFXR alone reads it, so it may also be a joystick button (fork patch 0227, GitHub #71).

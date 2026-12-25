@@ -98,7 +98,8 @@ public static class ProfileMigrations
         ReleasedAfter081 = new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc);
 
     private static readonly string[] KeysAfter081 =
-        ["evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone"];
+        ["evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone",
+            "neuralModel", "frameGenLowMemory"];
 
     /// <summary>In the order they run (and are applied to the applied profile).</summary>
     private static readonly Migration[] Migrations =

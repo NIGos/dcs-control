@@ -17,6 +17,9 @@ public enum TrackingKind { Unknown, Slam, Lighthouse }
 public enum NeuralDepthMode { Game, Normal, Reversed }
 /// <summary>DLSS-NR model style (DLSSNR.Style 0..2), the same three modes RenoDX's DLSS 5 add-on offers.</summary>
 public enum NeuralStyle { Standard, Natural, Cinematic }
+/// <summary>The model inside the DLSS 5 file (<see cref="VrProfile.NeuralModel"/>). Version 310.9 holds two; Faster is the
+/// one it starts with, Original is the only one of version 310.8.</summary>
+public enum NeuralModel { Faster, Original }
 public enum NvidiaFlowPreset { Fast, Medium, Slow }
 /// <summary>How readily frame generation only when needed passes DCS's frames through ungenerated
 /// (<see cref="VrProfile.FrameGenPassThrough"/>; OFXR <c>cadence_preference</c> 0, 1, 2, fork patch 0070).</summary>
@@ -489,6 +492,10 @@ public sealed record VrProfile
     [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && NeuralRendering;
     public NeuralDepthMode NeuralDepth { get; init; }
     public NeuralStyle NeuralStyle { get; init; }
+    /// <summary>Cheeky NrPreset (NVIDIA's DLSSNR.Hint.Render.Preset): Original writes 1, Faster writes no key, so the file
+    /// is as before and NVIDIA's own default runs. On 310.9.16 the default gives the same bytes as 2, and 1 the same bytes
+    /// as 310.8, which ignores the key (real GPU, 2026-12-25, MEASUREMENTS #dlss-5-model).</summary>
+    [WrittenWhenChanged] public NeuralModel NeuralModel { get; init; }
     /// <summary>With the Quad Views focus adapter: DLSS 5 covers the central part of each focus view, in percent per axis
     /// (100 = whole focus view, 80, 70 or 50). The NR edge fades out over <see cref="NeuralAreaFeather"/>. One of
     /// <see cref="NeuralAreas"/>.</summary>
@@ -590,6 +597,9 @@ public sealed record VrProfile
     /// <summary>In-flight DLSS 5 toggle: "Off", "virtual-key:modifiers" (recorded by the key capture field) or a label of
     /// earlier versions (<see cref="NeuralHotkeys.All"/>).</summary>
     public string NeuralToggleKey { get; init; } = NeuralHotkeys.Default;
+    /// <summary>The DLSS 5 key switches DLSS 5 in flight: it is DCS Control's addition to Cheeky, in the build of the
+    /// profiles with Quad Views. The release's runtime, which the others run, has no such key.</summary>
+    [JsonIgnore] public bool UsesNeuralToggleKey => NeuralRendering && QuadViews == QuadProvider.QuadViewsFoveated;
     /// <summary>Shows or hides the in-headset diagnostic panel (FPS, DLSS 5, framegen); drawn by OFXR, so framegen profiles only.</summary>
     public string DiagnosticOverlayKey { get; init; } = NeuralHotkeys.DiagnosticDefault;
     public bool DiagnosticOverlayAtStart { get; init; }

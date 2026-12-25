@@ -284,14 +284,15 @@ foreach ($filename in @('dxgi.dll','CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dl
     Copy-StampedOutput 'cheeky' $(if ($filename -eq 'dxgi.dll') { $cheekyLoader } else { "artifacts/native/cheeky/bin/Release/$filename" }) $target
     Write-Sha256Sidecar $target
 }
-# Cheeky stereo routes ship the upstream host and runtime they use, taken from the pinned archive, with the loader
-# built here (above). The archive itself, its dxgi.dll and its version.dll fallback loader (flagged by Microsoft
-# Defender) are not distributed.
+# Cheeky stereo routes ship the upstream host, taken from the pinned archive, that archive's runtime with one shader
+# corrected (scripts/cheeky-stereo-runtime.py: the DLSS 5 decode, colours above paper white), and the loader built here
+# (above). The archive itself, its dxgi.dll and its version.dll fallback loader (flagged by Microsoft Defender) are not
+# distributed.
 $cheekyArchive = Join-Path $workspaceRoot '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cheekyArchive).Hash -ne 'D119A8EDAACF0924FA748F6B7A2D13486BAA39313E965A3EED6E385234F5116C') { throw 'Cheeky archive digest mismatch.' }
 $cheekyZip = [IO.Compression.ZipFile]::OpenRead($cheekyArchive)
 try {
-    foreach ($entryName in @('CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll','CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll')) {
+    foreach ($entryName in @('CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll')) {
         $entry = $cheekyZip.Entries | Where-Object { $_.FullName.Replace('\','/') -eq $entryName } | Select-Object -First 1
         if (-not $entry) { throw "Cheeky archive is missing $entryName." }
         $target = Join-Path $payloadRoot "components/cheeky/$entryName"
@@ -300,6 +301,9 @@ try {
         Write-Sha256Sidecar $target
     }
 } finally { $cheekyZip.Dispose() }
+$target = Join-Path $payloadRoot 'components/cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'
+Copy-StampedOutput 'cheeky' 'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll' $target
+Write-Sha256Sidecar $target
 $target = Join-Path $payloadRoot 'components/cheeky/dxgi.dll'
 Copy-StampedOutput 'cheeky' $cheekyLoader $target
 Write-Sha256Sidecar $target

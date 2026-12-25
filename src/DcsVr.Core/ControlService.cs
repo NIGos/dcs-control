@@ -283,8 +283,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             {
                 if (!profile.UsesQuadFocus)
                 {
-                    // Upstream Cheeky 0.5.4's host and runtime, unmodified, extracted at build time from the pinned archive (without
-                    // version.dll), and DCS Control's build of its dxgi.dll loader (GitHub #80).
+                    // Upstream Cheeky 0.5.4's host, extracted at build time from the pinned archive, its runtime with one shader
+                    // corrected (scripts/cheeky-stereo-runtime.py), and DCS Control's build of its dxgi.dll loader (GitHub #80).
                     cheeky = Path.Combine(DistributionRoot, "components/cheeky");
                     foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                     {
@@ -975,6 +975,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 // Cheeky rewrites its INI (its own keys, float formatting): it is still ours while the owned values hold.
                 if (!IniFile.Matches(IniFile.Decode(bytes), entry.IniValues!)) { blocked.Add(name); continue; }
                 before = new(entry.IniValues!, StringComparer.OrdinalIgnoreCase); after = new(wanted.IniValues!, StringComparer.OrdinalIgnoreCase);
+                LiveSettings.KeepNeuralModel(after, before);
             }
             else
             {
@@ -986,6 +987,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             var changed = LiveSettings.ProfileChanges(name, before.Keys.Union(after.Keys, StringComparer.OrdinalIgnoreCase).Where(k => before.GetValueOrDefault(k) != after.GetValueOrDefault(k)), draft, applied.Profile);
             // Only comments differ: the values are the same, the text is Launch DCS's to rewrite.
             if (changed.Length == 0) continue;
+            // An installed Cheeky from before the model setting reads that key only at start.
+            if (selfWritten && changed.Contains(LiveSettings.NeuralModelKey, StringComparer.OrdinalIgnoreCase) && !available.Contains("neuralModel")) { blocked.Add(name); continue; }
             if (!LiveSettings.Reloads(name, applied.Profile, journal)
                 || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))) { blocked.Add(name); continue; }
             if (!selfWritten) { updates.Add(new(entry.Path, content, entry.InstalledSha256)); continue; }
@@ -1329,7 +1332,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             if (name == LiveSettings.QuadFile && KeepsPimaxFocus(draft, journal)) continue;
             // Cheeky rewrites its own INI (formatting, calibration): its owned values count there, not the bytes.
             var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
-                ? !IniFile.SameValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);
+                ? !LiveSettings.SameNeuralValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);
             if (differs || !Path.GetFullPath(wanted!.Path).Equals(Path.GetFullPath(installed!.Path), StringComparison.OrdinalIgnoreCase))
             {
                 plan = next; reason = "this version of DCS Control writes updated settings";

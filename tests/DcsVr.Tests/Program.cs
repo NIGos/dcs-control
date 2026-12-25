@@ -396,7 +396,7 @@ Test("Profiles for 0.7.0: a profile that changed no setting new since 0.7.0 has 
     string[] newSince070 = ["binauralAudio", "binauralHrtf", "headCircumferenceCm", "binauralLateHeadTracking", "binauralNearField", "binauralMaxObjects",
         "binauralLevelTrimDb", "binauralCpuBudgetPercent", "binauralExcludeContexts", "binauralLogVoices", "audioToggleKey",
         "quadHorizontalOffset", "engineBillboardSpread", "engineBillboardPack", "engineAsubGpuGrid",
-        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols",
+        "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols", "neuralModel",
         "engineTreeCull", "engineEmptyItemSkip", "engineComputeCull", "frameGenTripleDepthKeep", // new in 0.8: 0.7.8 refuses them too
         "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
         "frameGenModeKey", "layersOffForDcs"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
@@ -661,6 +661,9 @@ Test("Leftovers: files identical to Cheeky's public release are ours only with p
     Require(Leftovers.IsUpstreamEntry("cheeky-focus/dxgi.dll", Leftovers.UpstreamLoaderSha256) && Leftovers.IsUpstreamEntry("cheeky/dxgi.dll", Leftovers.UpstreamLoaderSha256.ToUpperInvariant())
         && !Leftovers.IsUpstreamEntry("cheeky-focus/dxgi.dll", new string('a', 64)) && !Leftovers.IsUpstreamEntry("cheeky/dxgi.dll", new string('b', 64))
         && Leftovers.IsUpstreamEntry("cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", new string('c', 64)), "A built loader is DCS Control's own; the archive's loader and host stay upstream");
+    // The stereo route's runtime carries DCS Control's decode shader; the one shipped up to 0.8.1 was the archive's.
+    Require(Leftovers.UpstreamHashes.Contains(Leftovers.UpstreamRuntimeSha256) && Leftovers.IsUpstreamEntry("cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", Leftovers.UpstreamRuntimeSha256)
+        && !Leftovers.IsUpstreamEntry("cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", new string('d', 64)), "The corrected runtime is DCS Control's own; the archive's stays upstream");
 });
 string MarkRuntime() { Make("mark/runtime.dll", "Never load this fixture"); return Make("mark/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); }
 Test("A Cheeky profile writes DCS Control's mark next to Cheeky's runtime, and Back to stock DCS removes it", () =>
@@ -879,7 +882,7 @@ Test("Release scripts: a local-only package is refused with -Sign and never sign
         Require(text.Contains("= Get-OfxrPatchSetHash") && text.Contains("= Get-OfxrPatchMarkerPath ") && !text.Contains("ComputeHash") && !text.Contains("dcs-control-patches"), name + " uses the shared functions and has no hash of its own");
     }
     // Cheeky's build stamp covers scripts/build-upstream.ps1: a line changed there asks for a Cheeky rebuild before a release.
-    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
+    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
 });
 Test("Release scripts: a signed release is uploaded only after test-release.ps1 -Publish passed for exactly those files", () =>
 {
@@ -10360,7 +10363,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
         vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr },
         vr with { FrameGenHudSymbology = false, FrameGenHelmetSymbologyOff = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
         // The keys written only for a non-default value that is not a switch (all switches on leaves them out).
-        vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150 },
+        vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150, NeuralModel = NeuralModel.Original },
     };
     var keys = new SortedSet<string>(StringComparer.Ordinal);
     void Add(string writer, string ini)
@@ -13565,7 +13568,7 @@ Test("Live: a setting changed live and set back is applied again at launch, for 
     })
     {
         var f = E2e("live-back-" + file.ToLowerInvariant().Replace('.', '-')); var inventory = E2eInventory(f);
-        f.Service.SyncApplied(draft, inventory);
+        CheekyRuntime(f, CheekyReloads()); f.Service.SyncApplied(draft, inventory);
         var path = LiveEntry(f, file).Path; var launched = File.ReadAllBytes(path);
         var written = WhileDcsRuns(f, () => f.Service.ApplyLive(live(draft), inventory));
         Require(written.Written.Any(w => w.EndsWith(file)) && !File.ReadAllBytes(path).AsSpan().SequenceEqual(launched), file + " written live: " + written.Message);
@@ -13606,6 +13609,14 @@ void LiveAsOldInstall(E2eFixture f)
     node["current"]!.AsObject().Remove("appVersion");
     AtomicFile.WriteText(path, node.ToJsonString(JsonData.Options));
 }
+// The app tells Cheeky's builds apart by their bytes: the release's runtime (the fixture as it is) reads its INI at start
+// only, DCS Control's own ("DCS Control live reload") while DCS runs. Before SyncApplied.
+void CheekyRuntime(E2eFixture f, string says)
+{
+    foreach (var runtime in Directory.GetFiles(f.Base, "CheekyFoveatedDLSSRuntime.dll", SearchOption.AllDirectories).Where(p => p.Contains("components")))
+        { File.WriteAllText(runtime, "MZ runtime (fixture) " + says); AtomicFile.WriteText(runtime + ".sha256", Hashing.FileSha256(runtime)); }
+}
+string CheekyReloads() => "DCS Control live reload: applied %s";
 VrProfile LiveCheekyDraft() => ProfileValidation.ResolveFeatures(new VrProfile
 {
     Id = "e2e-live-cheeky", Name = "Live Cheeky", QuadViews = QuadProvider.None, FoveatedDlss = true, FrameGen = FrameGeneration.Nvidia,
@@ -13642,11 +13653,11 @@ Test("Live phase 2: the key lists match the components, and the tags follow the 
     Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.smooth_cursor", "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.cursor_follow_mouse", "1", null), "the smooth cursor waits");
     Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null), "the preset waits");
     Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.backend", "nvidia", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.triple_frame_gen", "1", null, fgMode: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null, current: false));
-    // Cheeky: the sixteen keys of dcs_live_keys, each one Cheeky's writer emits; its start-only keys never.
-    var cheeky = IniFile.Parse(ConfigurationWriters.Cheeky(new VrProfile { FoveatedDlss = true }));
+    // Cheeky: the seventeen keys of dcs_live_keys, each one Cheeky's writer emits (the model only for Original); its start-only keys never.
+    var cheeky = IniFile.Parse(ConfigurationWriters.Cheeky(new VrProfile { FoveatedDlss = true, NeuralModel = NeuralModel.Original }));
     var hpp = File.ReadAllText(Path.Combine(workspace, "patches/cheeky/dcs_live_reload.hpp"));
     var liveKeys = cheeky.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.NeuralFile, k, "1", null)).ToArray();
-    Require(liveKeys.Length == 16 && liveKeys.All(k => hpp.Contains('"' + k[(k.IndexOf('.') + 1)..] + '"')), "Cheeky live keys: " + string.Join(", ", liveKeys));
+    Require(liveKeys.Length == 17 && liveKeys.All(k => hpp.Contains('"' + k[(k.IndexOf('.') + 1)..] + '"')), "Cheeky live keys: " + string.Join(", ", liveKeys));
     foreach (var key in new[] { "Enabled", "D3D11D3D12Transport", "NrEnabled", "NrFoveated", "NrUseSrFoveation", "NrProcessingOrder", "PeripheralDlaa", "CenterPreset", "D3D12LowerHook", "NrWidth", "NrHeight", "NrWorkingScale", "Width", "Height", "PeripheralDlaaScale", "CenterMode", "AutoStereoAlignment", "EyeCalibrationContinuous" })
         Require(!LiveSettings.IsLiveKey(LiveSettings.NeuralFile, "CheekyFoveatedDLSS." + key, "1", null), key);
     // Tags: Quad Views, OFXR and Cheeky only for a profile a current app applied; OFXR only with NVIDIA frame generation;
@@ -14251,11 +14262,68 @@ Test("Live: the gaze settings wait while the launched pupil shift layer has its 
         && !IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "1" }, new Dictionary<string, string> { ["S.A"] = "1", ["S.B"] = "1" })
         && !IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "1" }, new Dictionary<string, string> { ["S.A"] = "2" }), "IniFile.SameValues");
 });
+Test("DLSS 5 model: Faster leaves Cheeky's file as it was, Original adds NrPreset=1", () =>
+{
+    foreach (var p in ProfilePresets.All.Append(new VrProfile()).Append(new VrProfile { NeuralRendering = true }).Append(LiveCheekyDraft()))
+    {
+        var ini = ConfigurationWriters.Cheeky(p); var original = ConfigurationWriters.Cheeky(p with { NeuralModel = NeuralModel.Original });
+        Require(p.NeuralModel == NeuralModel.Faster && !ini.Contains("NrPreset"), p.Id + ": NVIDIA's own default, no key");
+        Require(IniFile.Parse(original)["CheekyFoveatedDLSS.NrPreset"] == "1" && original.Split('\n').Where(l => !l.StartsWith("NrPreset=")).SequenceEqual(ini.Split('\n')), p.Id + ": one line more, nothing else changes");
+    }
+    // Earlier versions refuse a key they do not know: only Original names it.
+    var fresh = new VrProfile(); var chosen = fresh with { NeuralModel = NeuralModel.Original };
+    Require(!JsonData.Serialize(fresh).Contains("neuralModel") && JsonData.Serialize(chosen).Contains("\"neuralModel\": \"Original\"") && JsonData.Deserialize<VrProfile>(JsonData.Serialize(chosen)) == chosen, "written when changed, read back");
+    Require(ControlService.ChangedSettings(fresh, chosen).SequenceEqual(["neuralModel"]) && ControlService.ChangedSettings(chosen, fresh).SequenceEqual(["neuralModel"]), "a change each way");
+    Require(ProfileValidation.Validate(fresh with { NeuralModel = (NeuralModel)9 }).Any(i => i.Code == "neural-model") && !ProfileValidation.Validate(chosen).Any(i => i.Code == "neural-model"), "validation");
+});
+Test("DLSS 5 key: only with Quad Views, whose Cheeky build has it; without them it is off for Cheeky and free for others", () =>
+{
+    var quad = ProfileValidation.ResolveFeatures(new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, PupilShift = true, PupilShiftToggleKey = NeuralHotkeys.Default });
+    var stereo = ProfileValidation.ResolveFeatures(quad with { QuadViews = QuadProvider.None });
+    Require(quad.UsesNeuralToggleKey && !stereo.UsesNeuralToggleKey && !(quad with { NeuralRendering = false }).UsesNeuralToggleKey, "who has the key");
+    Require(ProfileValidation.Validate(quad).Any(i => i.Code == "hotkey-conflict") && !ProfileValidation.Validate(stereo).Any(i => i.Code == "hotkey-conflict"), "a conflict only where both are used");
+});
+Test("DLSS 5 model live: Original and back with a Cheeky that takes it, at the next launch with an earlier one", () =>
+{
+    var f = E2e("live-cheeky-model"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f); var original = draft with { NeuralModel = NeuralModel.Original };
+    string Model(string text) => IniFile.Parse(text).GetValueOrDefault(LiveSettings.NeuralModelKey) ?? "none";
+    // An earlier Cheeky reads the model at start: the file waits.
+    CheekyRuntime(f, CheekyReloads()); f.Service.SyncApplied(draft, inventory); var ini = LiveEntry(f, LiveSettings.NeuralFile).Path; var launched = File.ReadAllBytes(ini);
+    var early = WhileDcsRuns(f, () => f.Service.ApplyLive(original, inventory));
+    Require(early.Written.Count == 0 && early.Waiting.SequenceEqual(["neuralModel"]) && File.ReadAllBytes(ini).SequenceEqual(launched), early.Message);
+    // This version's: written live, kept after Cheeky's own save, and the next launch has nothing to write.
+    CheekyRuntime(f, CheekyReloads() + " NrGameExposure"); f.Service.SyncApplied(draft, inventory);
+    foreach (var round in new[] { "first", "second" })
+    {
+        var on = WhileDcsRuns(f, () => f.Service.ApplyLive(original, inventory));
+        Require(on.Written.SequenceEqual([ini]) && on.Applied.SequenceEqual(["neuralModel"]) && Model(File.ReadAllText(ini)) == "1", round + ", Original: " + on.Message);
+        Require(f.Service.RecheckLiveAsync(on.Rechecks!, _ => Task.CompletedTask).GetAwaiter().GetResult().SequenceEqual([LiveRecheckOutcome.Kept]), round + ", Original kept");
+        // Cheeky keeps the running model when its file lacks the key: back to Faster is written as its default.
+        var off = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+        Require(off.Written.SequenceEqual([ini]) && off.Applied.SequenceEqual(["neuralModel"]) && Model(File.ReadAllText(ini)) == "0", round + ", Faster: " + off.Message);
+        Require(f.Service.RecheckLiveAsync(off.Rechecks!, _ => Task.CompletedTask).GetAwaiter().GetResult().SequenceEqual([LiveRecheckOutcome.Kept]), round + ", Faster kept");
+        Require(WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory)) is { Written.Count: 0, Waiting.Count: 0 }, round + ": nothing left to write");
+        var launch = f.Service.SyncApplied(draft, inventory);
+        Require(launch.Kind == LaunchSyncKind.Unchanged, round + ": " + launch.Kind + " " + launch.Message);
+    }
+    // Launched with Original, then Faster in flight, then launched with each.
+    Require(f.Service.SyncApplied(original, inventory).Kind == LaunchSyncKind.Applied && Model(File.ReadAllText(ini)) == "1" && f.Service.SyncApplied(original, inventory).Kind == LaunchSyncKind.Unchanged, "launched with Original");
+    Require(WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory)).Applied.SequenceEqual(["neuralModel"]) && Model(File.ReadAllText(ini)) == "0", "Faster in flight");
+    f.Service.SyncApplied(draft, inventory); Require(Model(File.ReadAllText(ini)) is "0" or "none", "launched with Faster");
+    f.Service.SyncApplied(original, inventory); Require(Model(File.ReadAllText(ini)) == "1", "launched with Original again");
+    Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" });
+});
 Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its saves tolerated, a dropped value written once more", () =>
 {
     var f = E2e("live-cheeky"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f);
     f.Service.SyncApplied(draft, inventory);
     var ini = LiveEntry(f, LiveSettings.NeuralFile).Path;
+    // The release's runtime (profiles without Quad Views) reads its INI at start only: nothing is written or called live.
+    var released = File.ReadAllBytes(ini); var stereo = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NeuralIntensity = 0.42, NeuralBrightnessMatch = true }, inventory));
+    Require(stereo.Written.Count == 0 && stereo.Applied.Count == 0 && stereo.Waiting.Order().SequenceEqual(["neuralBrightnessMatch", "neuralIntensity"]) && File.ReadAllBytes(ini).SequenceEqual(released), "the release's runtime: " + stereo.Message);
+    Require(!LiveSettings.AvailableFields(draft, f.Service.ReadAppliedProfile()!.Journal).Any(n => n.StartsWith("neural", StringComparison.Ordinal)), "no DLSS 5 setting is tagged Live");
+    CheekyRuntime(f, CheekyReloads()); f.Service.SyncApplied(draft, inventory);
+    Require(LiveSettings.AvailableFields(draft, f.Service.ReadAppliedProfile()!.Journal).Contains("neuralIntensity"), "tagged with DCS Control's build");
     // Cheeky saves its INI itself: its own learned calibration, float formatting. The file is still the profile's.
     void CheekySaves(Func<string, string> change) => File.WriteAllText(ini, change(File.ReadAllText(ini)), new UTF8Encoding(false));
     CheekySaves(t => t.Replace("NrColorStrength=" + IniFile.Parse(t)["CheekyFoveatedDLSS.NrColorStrength"], "NrColorStrength=" + (draft.NeuralColorStrength + 1e-9).ToString("R", System.Globalization.CultureInfo.InvariantCulture)) + "EyeCalibrationLearnedYaw=0.0123\n");

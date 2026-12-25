@@ -5,7 +5,12 @@
 //   2. auto exposure off: the game's texture (same size and format, same content, every frame) and its pre-exposure
 //      and scale under the NGX names;
 //   3. auto exposure off without a game texture: none passed, the pre-exposure still is;
-//   4. auto exposure on again on the same device: no texture, the DLSS.* names back to NGX's default 1.
+//   4. auto exposure on again on the same device: no texture, the DLSS.* names back to NGX's default 1;
+//   5. DLSS 5 (NrGameExposure, dcs_nr_exposure.hpp), before upscaling on the render thread and on the transport worker,
+//      after it, and after it behind the game's own DLSS, with auto exposure on and off: the picture the model gets
+//      (DLSSNR.Color, read on the GPU) has the game's exposure, the scene comes back in its own units, DLSS gets what
+//      1-4 say; the exposure glides, snaps on the game's reset, holds without a texture, is one for two views; the key
+//      off gives the picture of before.
 // The game's own parameter block is never changed.
 bool dcs_exposure_mode{};
 
@@ -32,8 +37,22 @@ void dcs_observe_exposure(const cheeky::foveated_dlss::NgxParameters* p) {
     dcs_exposure_seen = std::move(seen);
 }
 
-// The first texel of a D3D12 R32_FLOAT texture, read on its own device (the D3D11 copy into it has completed).
-float dcs_read_d3d12_texel(ID3D12Resource* texture) {
+// What the DLSS 5 model was given (DLSSNR.Color of the fixture runtime's last evaluation).
+struct DcsModelSeen {
+    unsigned evaluations{};
+    Microsoft::WRL::ComPtr<ID3D12Resource> color;
+};
+DcsModelSeen dcs_model_seen;
+void dcs_observe_model(const cheeky::foveated_dlss::NgxParameters* p) {
+    ID3D12Resource* color{};
+    if (p == nullptr || !cheeky::foveated_dlss::ngx_succeeded(p->Get("DLSSNR.Color", &color)) || color == nullptr) return;
+    ++dcs_model_seen.evaluations;
+    dcs_model_seen.color = color;
+}
+
+// The first texel of a D3D12 R32_FLOAT texture, or the red of an R16G16B16A16_FLOAT one, read on its own device (the
+// work that wrote it has completed and left it in `state`).
+float dcs_read_d3d12_texel(ID3D12Resource* texture, const D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON) {
     Microsoft::WRL::ComPtr<ID3D12Device> device;
     require(SUCCEEDED(texture->GetDevice(IID_PPV_ARGS(&device))), "Exposure texture device");
     const auto desc = texture->GetDesc();
@@ -59,7 +78,7 @@ float dcs_read_d3d12_texel(ID3D12Resource* texture) {
         SUCCEEDED(device->CreateFence(0U, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))), "Exposure readback objects");
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition = {texture, 0U, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    barrier.Transition = {texture, 0U, state, D3D12_RESOURCE_STATE_COPY_SOURCE};
     list->ResourceBarrier(1U, &barrier);
     D3D12_TEXTURE_COPY_LOCATION destination{}, source{};
     destination.pResource = buffer.Get(); destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -78,11 +97,23 @@ float dcs_read_d3d12_texel(ID3D12Resource* texture) {
     const D3D12_RANGE range{0U, sizeof(float)};
     require(SUCCEEDED(buffer->Map(0U, &range, &mapped)), "Map exposure readback");
     float value{};
-    std::memcpy(&value, mapped, sizeof(value));
+    if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        std::uint16_t half{};
+        std::memcpy(&half, mapped, sizeof(half));
+        const int exponent = (half >> 10U) & 31;
+        const float mantissa = static_cast<float>(half & 1023U) / 1024.0F;
+        value = exponent == 0 ? std::ldexp(mantissa, -14) : std::ldexp(1.0F + mantissa, exponent - 15);
+        if (half & 0x8000U) value = -value;
+    } else {
+        std::memcpy(&value, mapped, sizeof(value));
+    }
     const D3D12_RANGE none{};
     buffer->Unmap(0U, &none);
     return value;
 }
+
+// A texture's bytes once the frame that wrote it has completed (dcs_transport_worker_tests.inc).
+std::vector<std::uint8_t> dcs_worker_read_all(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* texture);
 
 void verify_dcs_transport_exposure(CheekyRuntimeCommandFn command, std::uint64_t attachment, CheekyRuntimeSnapshotFn get,
     ID3D11Device* device, ID3D11DeviceContext* context, HMODULE ngx, const std::filesystem::path& log_path) {
@@ -211,6 +242,141 @@ void verify_dcs_transport_exposure(CheekyRuntimeCommandFn command, std::uint64_t
     require(dcs_exposure_seen.pre_named && dcs_exposure_seen.pre == 1.0F &&
         dcs_exposure_seen.scale_named && dcs_exposure_seen.scale == 1.0F,
         "Auto exposure on again: the DLSS.* exposure values are back to NGX's default 1");
+
+    // 5. DLSS 5. The scene is a flat grey of 0.01 in DCS's units; the fixture model returns its input.
+    unsigned sequence = 20U;
+    const auto set = [&](const std::string& body) {
+        require(command(attachment, ("1\n" + std::to_string(++sequence) + "\nset\n" + body).c_str()), body.c_str());
+    };
+    set("Enabled=false\nNrEnabled=true\nNrFoveated=false\nNrProcessingOrder=1\nDcsTransportWorker=false");
+    const auto exposure_value = [&](float value) {
+        context->UpdateSubresource(exposure.Get(), 0U, nullptr, &value, sizeof(float), sizeof(float)); };
+    constexpr float grey = 0.01F;
+    const float scene_colour[4]{grey, grey, grey, 1.0F};
+    HMODULE model{};
+    // One evaluation; returns what the model saw, as the display's linear value.
+    const auto evaluate_model = [&](NgxHandle* feature, const char* what) {
+        dcs_clear(device, context, textures[0].Get(), scene_colour);
+        dcs_clear(device, context, textures[3].Get(), scene_colour);
+        const auto seen_before = dcs_model_seen.evaluations;
+        require(ngx_succeeded(evaluate(context, feature, &parameters, nullptr)), what);
+        static_cast<void>(dcs_worker_read_all(device, context, textures[3].Get())); // the frame completes on the GPU
+        if (dcs_model_seen.evaluations == seen_before) return -1.0F;
+        const float encoded = dcs_read_d3d12_texel(dcs_model_seen.color.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        return encoded <= 0.04045F ? encoded / 12.92F : std::pow((encoded + 0.055F) / 1.055F, 2.4F);
+    };
+    const auto settled = [&](NgxHandle* feature, const char* what) {
+        float value = -1.0F;
+        for (unsigned i = 0; i < 200U && value < 0.0F; ++i) {
+            if (!model && (model = GetModuleHandleW(L"nvngx_dlssnr.dll")) != nullptr) {
+                proc<void(*)(void(*)(const NgxParameters*))>(model, "CheekyFakeObserve")(&dcs_observe_model);
+                proc<void(*)(bool)>(model, "CheekyFakeCopyNrColor")(true);
+            }
+            value = evaluate_model(feature, what);
+            if (value < 0.0F) Sleep(10);
+        }
+        require(value >= 0.0F, what);
+        return value;
+    };
+    // The proxy is fp16 sRGB: a linear value comes back within 0.3 %.
+    const auto near_value = [](float value, float expected) { return std::fabs(value / expected - 1.0F) <= 0.004F; };
+    const auto cut = [&](NgxHandle* feature, const char* what) {
+        parameters.Set("Reset", 1);
+        const float value = settled(feature, what);
+        parameters.Set("Reset", 0);
+        return value;
+    };
+    parameters.Set("DLSS.Pre.Exposure", 1.0F); parameters.Set("DLSS.Exposure.Scale", 1.0F);
+    struct Route { const char* name; const char* settings; bool worker; bool native; };
+    for (const Route& route : {Route{"before upscaling", "Enabled=false\nNrProcessingOrder=1\nDcsTransportWorker=false", false, false},
+            Route{"before upscaling, transport worker", "Enabled=false\nNrProcessingOrder=1\nDcsTransportWorker=true", true, false},
+            Route{"after upscaling", "Enabled=true\nNrProcessingOrder=0\nDcsTransportWorker=false", false, false},
+            Route{"after the game's own DLSS", "Enabled=false\nNrProcessingOrder=0\nDcsTransportWorker=false", false, true}}) {
+        set(route.settings);
+        for (const bool auto_exposure : {true, false}) {
+            const auto what = std::string("DLSS 5 ") + route.name + (auto_exposure ? ", auto exposure on" : ", auto exposure off");
+            parameters.Set("DLSS.Feature.Create.Flags", auto_exposure ? 0x43U : 0x03U); // HDR colour
+            exposure_value(night);
+            const auto sr_before = dcs_exposure_seen.evaluations;
+            for (unsigned i = 0; i < 4U; ++i) static_cast<void>(settled(handle, what.c_str()));
+            const float at_night = cut(handle, what.c_str());
+            require(near_value(at_night, grey * night), (what + ": the model gets the night scene as the display shows it").c_str());
+            // The model changed nothing, so the scene is back in DCS's units, wherever the evaluation ran.
+            if (!route.native && dcs_exposure_seen.evaluations != sr_before) {
+                require((dcs_exposure_seen.texture != nullptr) == !auto_exposure,
+                    (what + ": DLSS gets the texture with auto exposure off only").c_str());
+            }
+            if (std::string(route.name).starts_with("after")) {
+                const auto bytes = dcs_worker_read_all(device, context, textures[3].Get());
+                std::uint16_t half{};
+                std::memcpy(&half, bytes.data(), sizeof(half));
+                require(std::abs(static_cast<int>(half) - static_cast<int>(0x211FU)) <= 1, (what + ": the scene comes back unchanged").c_str());
+            }
+            // A new exposure glides, 2 % a frame; the game's reset takes it at once.
+            exposure_value(dusk);
+            const float glided = settled(handle, what.c_str());
+            require(near_value(glided, grey * night / 1.02F), (what + ": a new exposure moves it 2 % in a frame").c_str());
+            require(near_value(cut(handle, what.c_str()), grey * dusk), (what + ": the game's reset takes the exposure at once").c_str());
+            // No texture, a black one: the last value.
+            parameters.values.erase("ExposureTexture");
+            require(near_value(settled(handle, what.c_str()), grey * dusk), (what + ": no texture keeps the last value").c_str());
+            parameters.Set("ExposureTexture", static_cast<ID3D11Resource*>(exposure.Get()));
+            exposure_value(0.0F);
+            require(near_value(settled(handle, what.c_str()), grey * dusk), (what + ": a zero exposure keeps the last value").c_str());
+            exposure_value(dusk);
+            // Pre-exposure 2: the colour is twice as bright as the scene.
+            parameters.Set("DLSS.Pre.Exposure", 2.0F);
+            require(near_value(cut(handle, what.c_str()), grey * dusk / 2.0F), (what + ": the pre-exposure counts").c_str());
+            parameters.Set("DLSS.Pre.Exposure", 1.0F);
+            // The way back, live: the picture of before; on again, the exposure at once.
+            set("NrGameExposure=false");
+            require(near_value(settled(handle, what.c_str()), grey), (what + ": the key off gives the unexposed picture").c_str());
+            set("NrGameExposure=true");
+            require(near_value(settled(handle, what.c_str()), grey * dusk), (what + ": the key on again").c_str());
+        }
+        if (route.worker) require(log_count("DCS transport worker engaged") >= 1U, "The transport worker ran these frames");
+    }
+    require(log_count("DLSS-NR exposure view=") >= 3U && log_count(": from the game (NrGameExposure=1 hdr=1 format=41 multiplier=1)") >= 1U &&
+        log_count(": off (NrGameExposure=0") >= 1U && log_count(": none from the game (") >= 1U, "What DLSS 5 gets is logged");
+    require(log_count("DLSS-NR exposure: paper white x") >= 1U, "The value in use is logged");
+    // Two views whose textures differ (the game updates its exposure in the first one): one value, the first view's.
+    {
+        set("Enabled=false\nNrProcessingOrder=1\nDcsTransportWorker=false");
+        NgxHandle* second{};
+        require(ngx_succeeded(proc<Create>(ngx, "NVSDK_NGX_D3D11_CreateFeature")(context, 1, &parameters, &second)),
+            "Create the second view's feature");
+        for (unsigned frame_index = 0; frame_index < 6U; ++frame_index) {
+            parameters.Set("Reset", frame_index < 3U ? 1 : 0);
+            exposure_value(night);
+            const float left = settled(handle, "First view");
+            exposure_value(dusk);
+            const float right = settled(second, "Second view");
+            if (frame_index >= 2U) require(near_value(left, grey * night) && near_value(right, grey * night),
+                "Both views of a frame get the first view's exposure");
+        }
+        require(ngx_succeeded(proc<Release>(ngx, "NVSDK_NGX_D3D11_ReleaseFeature")(second)), "Release the second view's feature");
+    }
+    proc<void(*)(void(*)(const NgxParameters*))>(model, "CheekyFakeObserve")(nullptr);
+    // The D3D12 debug layer, where Windows has it: no error in the private device's work (resource states above all).
+    {
+        ComPtr<ID3D12Device> private_device;
+        ComPtr<ID3D12InfoQueue> messages;
+        require(SUCCEEDED(dcs_model_seen.color->GetDevice(IID_PPV_ARGS(&private_device))), "Private device");
+        if (SUCCEEDED(private_device.As(&messages))) {
+            unsigned errors{};
+            for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
+                SIZE_T size{};
+                messages->GetMessage(i, nullptr, &size);
+                std::vector<std::uint8_t> storage(size);
+                auto* const message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+                if (FAILED(messages->GetMessage(i, message, &size)) || message->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
+                if (++errors <= 8U) std::fprintf(stderr, "D3D12: %s\n", message->pDescription);
+            }
+            require(errors == 0U, "The D3D12 debug layer reports no error");
+            puts("D3D12 debug layer: no error");
+        }
+    }
+    dcs_model_seen = {};
 
     proc<void(*)(void(*)(const NgxParameters*))>(ngx, "CheekyFakeObserve")(nullptr);
     dcs_exposure_seen = {};

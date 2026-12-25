@@ -222,6 +222,7 @@ if ($forBuild) {
         $inputs = @(
             'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll', 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
             'artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll', 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll',
+            'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll',
             'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll',
             'external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll', 'external/quadviews/bin/x64/Release/openxr-api-layer.json', 'external/quadviews/bin/x64/Release/settings.cfg',
             'native/dcs-cpu-opt/THIRD_PARTY_NOTICES.txt', 'LICENSE', 'distribution-policy.json',
@@ -319,7 +320,7 @@ if ($forBuild) {
         $new = @(); $unknown = @(); $stale = @(); $count = 0
         $sha = [Security.Cryptography.SHA256]::Create()
         $archive = Join-Path $root '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'
-        $entries = 'dxgi.dll', 'CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll', 'CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'
+        $entries = 'dxgi.dll', 'CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'
         if (Test-Path -LiteralPath $archive) {
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             $zip = [IO.Compression.ZipFile]::OpenRead($archive)

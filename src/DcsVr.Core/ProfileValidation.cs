@@ -314,7 +314,7 @@ public static class ProfileValidation
             (profile.FarDepthToggleKey, "far-depth-hotkey", "Far depth switch"), (profile.ColorModeKey, "color-hotkey", "color mode"), (profile.AudioToggleKey, "audio-hotkey", "3D audio switch") })
             if (NeuralHotkeys.TryParseJoystick(value, out _)) Error(code, $"The {what} takes a keyboard key only. Joystick buttons work for the headset panel and frame generation keys.");
         bool Joystick(string? value) => NeuralHotkeys.TryParseJoystick(value, out _);
-        Key(profile.NeuralToggleKey, NeuralHotkeys.Default, profile.NeuralRendering, "neural-hotkey", "DLSS 5 toggle");
+        Key(profile.NeuralToggleKey, NeuralHotkeys.Default, profile.UsesNeuralToggleKey, "neural-hotkey", "DLSS 5 toggle");
         if (!Joystick(profile.DiagnosticOverlayKey))
             Key(profile.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault, profile.UsesHeadsetPanel, "diagnostic-hotkey", "headset panel");
         // The frame generation key (GitHub #68): a key or button of its own, off by default.
@@ -325,7 +325,7 @@ public static class ProfileValidation
             var fgKey = profile.FrameGenModeKey;
             if (profile.EngineOptimizations && NeuralHotkeys.TryParse(fgKey, out var fgSuite) && NeuralHotkeys.EngineModuleKey(fgSuite))
                 Error("fg-mode-hotkey", $"{NeuralHotkeys.Label(fgSuite)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
-            if ((profile.NeuralRendering && NeuralHotkeys.Same(fgKey, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+            if ((profile.UsesNeuralToggleKey && NeuralHotkeys.Same(fgKey, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
                 || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(fgKey, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
                 || (profile.EngineOptimizations && NeuralHotkeys.Same(fgKey, profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault))
                 || (profile.UsesPupilShift && NeuralHotkeys.Same(fgKey, profile.PupilShiftToggleKey ?? NeuralHotkeys.PupilDefault))
@@ -335,12 +335,12 @@ public static class ProfileValidation
                 || (profile.UsesAudioToggleKey && NeuralHotkeys.Same(fgKey, profile.AudioToggleKey ?? NeuralHotkeys.AudioDefault)))
                 Error("hotkey-conflict", "The frame generation key needs a key of its own: another in-flight switch uses it.");
         }
-        if (profile.NeuralRendering && profile.UsesHeadsetPanel && NeuralHotkeys.TryParse(profile.NeuralToggleKey ?? NeuralHotkeys.Default, out var nrKey) && !nrKey.IsOff
+        if (profile.UsesNeuralToggleKey && profile.UsesHeadsetPanel && NeuralHotkeys.TryParse(profile.NeuralToggleKey ?? NeuralHotkeys.Default, out var nrKey) && !nrKey.IsOff
             && NeuralHotkeys.Same(profile.NeuralToggleKey ?? NeuralHotkeys.Default, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
             Error("hotkey-conflict", "The DLSS 5 toggle and the headset panel need different keys.");
         // The module starts its 3-minute test suite on Ctrl+Alt+F11 with any other modifier too: no in-flight key may use
         // its keys while it runs.
-        if (profile.EngineOptimizations && profile.NeuralRendering && NeuralHotkeys.TryParse(profile.NeuralToggleKey ?? NeuralHotkeys.Default, out var nrSuite) && !nrSuite.IsOff && NeuralHotkeys.EngineModuleKey(nrSuite))
+        if (profile.EngineOptimizations && profile.UsesNeuralToggleKey && NeuralHotkeys.TryParse(profile.NeuralToggleKey ?? NeuralHotkeys.Default, out var nrSuite) && !nrSuite.IsOff && NeuralHotkeys.EngineModuleKey(nrSuite))
             Error("neural-hotkey", $"{NeuralHotkeys.Label(nrSuite)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
         if (profile.EngineOptimizations && profile.UsesHeadsetPanel && NeuralHotkeys.TryParse(profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault, out var panelSuite) && !panelSuite.IsOff && NeuralHotkeys.EngineModuleKey(panelSuite))
             Error("diagnostic-hotkey", $"{NeuralHotkeys.Label(panelSuite)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
@@ -350,7 +350,7 @@ public static class ProfileValidation
         {
             if (NeuralHotkeys.EngineModuleKey(engineKey))
                 Error("engine-hotkey", $"{NeuralHotkeys.Label(engineKey)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
-            if ((profile.NeuralRendering && NeuralHotkeys.Same(profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+            if ((profile.UsesNeuralToggleKey && NeuralHotkeys.Same(profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
                 || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault)))
                 Error("hotkey-conflict", "The Engine Optimizations switch needs a key of its own: the DLSS 5 toggle or the headset panel uses it.");
         }
@@ -361,7 +361,7 @@ public static class ProfileValidation
             var pupil = profile.PupilShiftToggleKey ?? NeuralHotkeys.PupilDefault;
             if (profile.EngineOptimizations && NeuralHotkeys.EngineModuleKey(pupilKey))
                 Error("pupil-hotkey", $"{NeuralHotkeys.Label(pupilKey)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
-            if ((profile.NeuralRendering && NeuralHotkeys.Same(pupil, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+            if ((profile.UsesNeuralToggleKey && NeuralHotkeys.Same(pupil, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
                 || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(pupil, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
                 || (profile.EngineOptimizations && NeuralHotkeys.Same(pupil, profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault)))
                 Error("hotkey-conflict", "The Pupil shift switch needs a key of its own: DLSS 5, the headset panel or Engine Optimizations use it.");
@@ -373,7 +373,7 @@ public static class ProfileValidation
             var depth = profile.DepthBoostToggleKey ?? NeuralHotkeys.DepthBoostDefault;
             if (profile.EngineOptimizations && NeuralHotkeys.EngineModuleKey(depthKey))
                 Error("depth-hotkey", $"{NeuralHotkeys.Label(depthKey)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
-            if ((profile.NeuralRendering && NeuralHotkeys.Same(depth, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+            if ((profile.UsesNeuralToggleKey && NeuralHotkeys.Same(depth, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
                 || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(depth, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
                 || (profile.EngineOptimizations && NeuralHotkeys.Same(depth, profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault))
                 || (profile.UsesPupilShift && NeuralHotkeys.Same(depth, profile.PupilShiftToggleKey ?? NeuralHotkeys.PupilDefault)))
@@ -386,7 +386,7 @@ public static class ProfileValidation
             var far = profile.FarDepthToggleKey ?? NeuralHotkeys.FarDepthDefault;
             if (profile.EngineOptimizations && NeuralHotkeys.EngineModuleKey(farKey))
                 Error("far-depth-hotkey", $"{NeuralHotkeys.Label(farKey)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
-            if ((profile.NeuralRendering && NeuralHotkeys.Same(far, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+            if ((profile.UsesNeuralToggleKey && NeuralHotkeys.Same(far, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
                 || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(far, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
                 || (profile.EngineOptimizations && NeuralHotkeys.Same(far, profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault))
                 || (profile.UsesPupilShift && NeuralHotkeys.Same(far, profile.PupilShiftToggleKey ?? NeuralHotkeys.PupilDefault))
@@ -400,7 +400,7 @@ public static class ProfileValidation
             var color = profile.ColorModeKey;
             if (profile.EngineOptimizations && NeuralHotkeys.EngineModuleKey(colorKey))
                 Error("color-hotkey", $"{NeuralHotkeys.Label(colorKey)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
-            if ((profile.NeuralRendering && NeuralHotkeys.Same(color, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+            if ((profile.UsesNeuralToggleKey && NeuralHotkeys.Same(color, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
                 || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(color, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
                 || (profile.EngineOptimizations && NeuralHotkeys.Same(color, profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault))
                 || (profile.UsesPupilShift && NeuralHotkeys.Same(color, profile.PupilShiftToggleKey ?? NeuralHotkeys.PupilDefault))
@@ -435,7 +435,7 @@ public static class ProfileValidation
                 var audio = profile.AudioToggleKey ?? NeuralHotkeys.AudioDefault;
                 if (profile.EngineOptimizations && NeuralHotkeys.EngineModuleKey(audioKey))
                     Error("audio-hotkey", $"{NeuralHotkeys.Label(audioKey)} is reserved by Engine Optimizations (Ctrl+Alt+F8 to F12, Page Up and Page Down). Choose another key.");
-                if ((profile.NeuralRendering && NeuralHotkeys.Same(audio, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
+                if ((profile.UsesNeuralToggleKey && NeuralHotkeys.Same(audio, profile.NeuralToggleKey ?? NeuralHotkeys.Default))
                     || (profile.UsesHeadsetPanel && NeuralHotkeys.Same(audio, profile.DiagnosticOverlayKey ?? NeuralHotkeys.DiagnosticDefault))
                     || (profile.EngineOptimizations && NeuralHotkeys.Same(audio, profile.EngineToggleKey ?? NeuralHotkeys.EngineDefault))
                     || (profile.UsesPupilShift && NeuralHotkeys.Same(audio, profile.PupilShiftToggleKey ?? NeuralHotkeys.PupilDefault))
@@ -470,6 +470,7 @@ public static class ProfileValidation
                 + (profile.RecordersEmulatedListsOn ? "run without driver support, with a smaller gain" : "are off") + $". {mfaa.Fix}, then launch DCS again."));
         if (!profile.Desktop && profile.EyeDistance == EyeDistanceSource.Manual && !(profile.EyeDistanceMm is >= VrProfile.EyeDistanceMin and <= VrProfile.EyeDistanceMax))
             Error("eye-distance", $"Eye distance must be between {VrProfile.EyeDistanceMin:0} and {VrProfile.EyeDistanceMax:0} mm.");
+        if (!Enum.IsDefined(profile.NeuralModel)) Error("neural-model", "Select Faster or Original for the DLSS 5 model.");
         if (profile.NeuralRendering && string.IsNullOrWhiteSpace(profile.NeuralRuntimePath))
             Error("neural-runtime", "DLSS 5 needs NVIDIA's runtime file, nvngx_dlssnr.dll. Select it under DLSS 5: DCS Control keeps a verified copy, so you select it only once.");
         // A selected or saved copy that is another NVIDIA DLL renamed (GitHub #56; one saved before this check too): reported
