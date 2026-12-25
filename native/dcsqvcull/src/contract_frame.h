@@ -10,7 +10,7 @@
 //                       stable id from its inline / RTTI name (PassIdOf, refining dpass::Classify), cached per pass
 //                       object as dpass's own cache does.
 //   views               HMD views by the CopyToHMDPass ordinal (DCS renders periphery L, periphery R, focus L,
-//                       focus R, each a LightsBuffersPass ... CopyToHMDPass run: periph_lod.h, fixation_depth.h),
+//                       focus R, each a LightsBuffersPass ... CopyToHMDPass run: fixation_depth.h),
 //                       checked against DCS's per-view depth target (fixation_depth.h's G-buffer capture through
 //                       fcttap::g_depth; titem::ViewMap, review 3's B1 rule: learnt from a clean QV-shaped frame, then
 //                       authoritative). Shadow views: each top-level CascadeShadowPass (index at pass+0x60,

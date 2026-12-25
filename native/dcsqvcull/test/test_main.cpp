@@ -536,9 +536,7 @@ struct NgBuildPin {
 #include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
 #include "robust_s7_test.h"  // update-robust S7: the last fixed-address developer levers and counters by content
-#if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
-#endif
 #include "terrain_rig.h"  // what the terrain item tests share: a WARP target with one triangle, DCS's renderer and constant buffer objects
 #include "terrain_plan_test.h"  // terrain shader plan: the binder walk, DCS's own order, what has a plan and what has none
 #include "terrain_hold_test.h"  // [TerrainHold] On: the census of terrain item copies and its challenge tests
@@ -550,7 +548,7 @@ struct NgBuildPin {
 #include "cube_overlap_test.h"  // [D3D] CubeOverlap: the run, every refusal, the overlap never left open
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
-#include "periph_lod_test.h"
+#include "pass_kind_test.h"
 #include "robustness_test.h"
 #include "long_session_test.h"
 #include "gov_test.h"
@@ -558,7 +556,6 @@ struct NgBuildPin {
 #include "r94_test.h"  // R94: [Perception] SymbologyTrace, the dev live HUD trace (its helpers are used by far_depth_test / ovl_cpu_test)
 #include "scene_cut_test.h"
 #include "far_depth_test.h"  // Far depth engine export to Quad Views (layout, fake layer, WARP copy and push)
-#include "three_views_test.h"  // 0.7 three views: the fill inside the engine on WARP (colour, depth, motion, state restore)
 #include "r84_test.h"  // R84 (R1b): live-object / handle / VRAM probe of the depth-export reinstall (used by the next)
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
 #include "cockpit_ipd_test.h"  // R31 option 3: cockpit at the true eye distance (patch, matcher, WARP pipeline, split)
@@ -610,9 +607,6 @@ struct NgBuildPin {
 #include "r101_test.h"      // R101: the learnt HUD field recovers after a bank (aging, recent fallback)
 #include "r64_test.h"       // GitHub #64: the helmet's symbology alone (cut windows) for frame generation
 #include "r122_test.h"      // R122: the optional per-view DLSS preset (fake NGX / NvAPI)
-#if DCSQV_DEV_RESEARCH
-#include "focus_twin_test.h"  // R123: the focus twin (census TerrainContexts; WARP pipeline vs stock, byte-exact)
-#endif
 #include "r126_test.h"       // R126: lossless overhead speed-ups (each against the code it replaced)
 #include "overhead_audit_test.h"  // overhead audit 2026-12-08: measure-only costs off by default ([Log] CostTiming)
 #include "r130_test.h"       // R130: read-only DLSS feature lifetime instrumentation (fake NGX core)
@@ -625,14 +619,7 @@ struct NgBuildPin {
 #include "dlss_cost_test.h"  // the DLSS repair's cost round: tiles, in-place read, depth precision, shaders on WARP
 #include "dlss_lifecycle_test.h"  // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
-#include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
-#if DCSQV_DEV_RESEARCH
-#include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
-#endif
-#if DCSQV_DEV_RESEARCH
-#include "vrs_probe_test.h"  // R139: the measure-only VRS probe (keys, schedule, ring map, NvAPI binding, WARP + fake NvAPI)
-#endif
-#include "shelved_build_test.h"  // the shelved research code behind DCSQV_DEV_RESEARCH / DCSQV_DEV_SRVTRIM (stand-ins)
+#include "dxbc_container_test.h"  // DXBC containers: the checksum against the compiler's, take apart and build again
 #include "r111_test.h"      // R111: [Color] PanelGamut (sRGB -> DCI-P3 compensation for a wide-gamut panel)
 #include "log_phrases_test.h"  // R107: the log phrases DCS Control parses stay in the source byte-exact
 #include "fnv_test.h"  // the shared FNV-1a 64 and its known answers per call site
@@ -679,7 +666,6 @@ struct NgBuildPin {
 #include "terrain_slots_test.h"  // [D3D] TerrainPrefetch and the one hook on the terrain item slots (QV_TSLOTS_ONLY=1)
 #include "terrain_own_test.h"  // [OwnCensus] On: what our own terrain renderer would need, with planted changes (QV_TOWN_ONLY=1)
 #include "compute_cull_observe_test.h"  // [D3D] ComputeCull: the observer (QV_CCULL_ONLY=1: only these)
-#include "sps_terrain_test.h"  // [D3D] StereoTerrain: the timing-only prototype on WARP (QV_SPST_ONLY=1: only these)
 #include "compute_cull_test.h"  // ... the GPU core of its lever (QV_CCULL_ONLY=1)
 #include "compute_cull_lever_test.h"  // ... and the lever, through the pass observer (QV_CCULL_ONLY=1)
 #include "cb_share_test.h"  // [Suite] CbShareCount: constant uploads repeated in a frame, their price (QV_CBSHARE_ONLY=1)
@@ -859,13 +845,6 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_R123_ONLY")) {  // R123: only the focus twin tests
-#if DCSQV_DEV_RESEARCH
-    r123test::Run();
-#endif
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   if (getenv("QV_R128_ONLY")) {  // R128: only the dormant-mode tests (QV_R128_HW=1: also the GPU; QV_R128_BENCH=1: cost)
     cktest::r128t::Run(getenv("QV_R128_HW") != nullptr);
     PrintSummary();
@@ -879,14 +858,6 @@ int main(int argc, char** argv) {
   if (getenv("QV_R133_ONLY")) {  // R133: only the recorder motion-vector tests (QV_R95_HW=1: the GPU too)
     r133test::Run();
     if (const char* hw = getenv("QV_R95_HW"); hw && atoi(hw) != 0) r133test::Run(true);
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  if (getenv("QV_PEP_ONLY")) {  // only the per-eye pass tests (QV_PEP_ARCHIVE=<folder>: also the census of that folder)
-    peptest::Run();
-#if DCSQV_DEV_RESEARCH
-    pepltest::Run();
-#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -968,13 +939,6 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_VRS_ONLY")) {  // R139: only the VRS probe tests
-#if DCSQV_DEV_RESEARCH
-    vrstest::Run();
-#endif
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   if (getenv("QV_R130_ONLY")) {  // R130: only the DLSS lifetime instrumentation tests
     r130test::Run();
     PrintSummary();
@@ -1002,11 +966,6 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_SHCAT_ONLY")) {  // f7 [Diag] ShaderCatalog: pure parts and the creation hooks on WARP
     shcattest::Run(true);
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  if (getenv("QV_SPST_ONLY")) {  // [D3D] StereoTerrain
-    spsttest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1185,7 +1144,7 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_PLOD_ONLY=1: only the periph_lod.h tests (R26 13).
+  // QV_PLOD_ONLY=1: only the pass_kind.h tests.
   if (getenv("QV_PLOD_ONLY")) {
     plodtest::Run();
     PrintSummary();
@@ -1259,9 +1218,7 @@ int main(int argc, char** argv) {
   }
   // QV_SRVTRIM_ONLY=1: only the setShaderResources tail trim tests (R15 F2).
   if (getenv("QV_SRVTRIM_ONLY")) {
-#if DCSQV_DEV_SRVTRIM
     strtest::Run();
-#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2791,9 +2748,7 @@ int main(int argc, char** argv) {
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.
   if (QvGpuGroup("pftest")) pftest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
-#if DCSQV_DEV_SRVTRIM
   if (QvGpuGroup("strtest")) strtest::Run();
-#endif
   if (QvGpuGroup("cubetest")) cubetest::Run();
   // DcsQvCull_Status word (status_word.h): bit layout, feature counting, loader/payload handover.
   if (QvGroup("swtest")) swtest::Run();
@@ -2814,8 +2769,6 @@ int main(int argc, char** argv) {
   if (QvGroup("sctest")) sctest::Run();
   // Far depth engine export (contract layout, CPU gProj capture, WARP copy/push, gating, ring, release, hot reload).
   if (QvGroup("fartest")) fartest::Run();
-  // 0.7 three views: the fill inside the engine (WARP).
-  if (QvGroup("tvtest")) tvtest::Run();
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
   if (QvGroup("mask65test")) mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).
@@ -2851,9 +2804,6 @@ int main(int argc, char** argv) {
     r111test::Run();  // R111: PanelGamut (after the R42 tests: same WARP rig helpers)
   }
   if (QvGroup("r122test")) r122test::Run();  // R122: per-view DLSS preset ([DLSS] keys; fake NGX core and NvAPI, no driver call)
-#if DCSQV_DEV_RESEARCH
-  if (QvGroup("r123test")) r123test::Run();  // R123: focus twin ([Model] FocusTwin; census TerrainContexts, WARP pipeline byte-exact vs stock)
-#endif
   if (QvTimingGroup("r126test")) r126test::Run();  // R126: lossless overhead speed-ups (cost scopes on the TSC, MatchWorld)
   if (QvTimingGroup("ohtest")) ohtest::Run();  // overhead audit 2026-12-08: [Log] CostTiming gates (default off)
   if (QvGroup("r130test")) r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
@@ -2893,10 +2843,6 @@ int main(int argc, char** argv) {
     ccoretest::Run();       // ... its lever's GPU core
     clevertest::Run();      // ... and the lever as it runs in DCS
   }
-  if (QvGroup("spsttest")) {
-    subvar::NoWrap noWrap;
-    spsttest::Run();        // [D3D] StereoTerrain: timing only
-  }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("tculltest")) tculltest::Run();   // [D3D] TreeCull: the distant trees' compute cull, the observer
   if (QvGroup("tculltest lever")) tculltest::RunLever();   // ... the lever
@@ -2909,14 +2855,7 @@ int main(int argc, char** argv) {
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   if (QvGroup("r133test")) r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
-#if DCSQV_DEV_RESEARCH
-  if (QvGroup("vrstest")) vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
-#endif
-  if (QvGroup("peptest")) peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
-#if DCSQV_DEV_RESEARCH
-  if (QvGroup("pepltest")) pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
-#endif
-  if (QvGroup("shelvedtest")) shelvedtest::Run();  // the shelved research code: stand-ins in the shipped build (build_flags.h)
+  if (QvGroup("dxbctest")) dxbctest::Run();  // DXBC containers (dxbc_container.h)
   if (QvGroup("vfxtest")) vfxtest::Run();
   // R39 [Threads]: worker placement off DCS's exclusive render core (all keys default 0), census queries.
   if (QvGroup("tptest")) tptest::Run();

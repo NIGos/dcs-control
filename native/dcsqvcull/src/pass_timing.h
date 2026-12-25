@@ -66,21 +66,16 @@ std::atomic<BoundaryFn> g_boundary{nullptr};
 // boundaries), called before g_boundary at a start and after it at an end;
 // nullptr when unused.
 std::atomic<BoundaryFn> g_flushBoundary{nullptr};
-// Optional third boundary callback (periph_lod.h: per-view LOD table swap and
-// the uav_overlap.h probe), called after g_boundary at a start and before it at
-// an end; nullptr unless [Model] PeripheralLodScale or a suite phase set it.
+// Optional third boundary callback (pass_kind.h: the chain census's probe),
+// called after g_boundary at a start and before it at an end; nullptr unless
+// a suite phase set it.
 std::atomic<BoundaryFn> g_viewBoundary{nullptr};
 // Optional fourth boundary callback (fixation_depth.h: the depth window after
 // a view's G-buffer passes), called after every other one at a start and
 // after every other one at an end; nullptr unless [Perception] FixationDepth.
 std::atomic<BoundaryFn> g_depthBoundary{nullptr};
-// R139: vrs_probe.h's two callbacks, only while its suite phase runs (nullptr otherwise): g_vrsPre before every other
-// callback at a pass start; g_vrsBoundary after every other one at a start and before every other one at an end. So
-// no other feature's boundary work runs under the probe's shading-rate state. g_vrsPre is set only with g_vrsBoundary.
-std::atomic<BoundaryFn> g_vrsPre{nullptr};
-std::atomic<BoundaryFn> g_vrsBoundary{nullptr};
-// chain_derive.h ([Suite] ChainDeriveCensus, measure only): called after every other one but g_vrsBoundary at a pass
-// start and right after g_vrsBoundary at an end; nullptr unless the census key is non-zero.
+// chain_derive.h ([Suite] ChainDeriveCensus, measure only): called after every other one at a pass
+// start and before every other one at an end; nullptr unless the census key is non-zero.
 std::atomic<BoundaryFn> g_censusBoundary{nullptr};
 // early_shaders.h (0.7: [D3D] EarlyShaders, [Suite] EarlyShaderCensus): called before every other callback at a pass
 // start and after every other one at an end (except asub_grid.h's callback below, which arms nothing), so its
@@ -97,21 +92,12 @@ std::atomic<BoundaryFn> g_asubBoundary{nullptr};
 std::atomic<BoundaryFn> g_diagBoundary{nullptr};
 // R139: observer of the UpdateSubresource(1) calls on a context, called (before forwarding, with DCS's own bytes) by
 // whichever hook of ours holds the slot: gpu_pass_timing.h's while it measures, fixation_depth.h's in its in-pass
-// arms, vrs_probe.h's one-shot arm. nullptr unless the VRS probe runs.
+// arms. nullptr unless the compute cull's observer runs (compute_cull_observe.h).
 using UploadObserverFn = void (*)(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                   const void* src);
 std::atomic<UploadObserverFn> g_uploadObserver{nullptr};
-// R140: observers of the OMSetRenderTargets(AndUnorderedAccessViews) and RSSetViewports calls, called (after
-// forwarding, with DCS's arguments and its return address) by fixation_depth.h's in-pass OM / viewport hooks. Those
-// hold the slots inside every G-buffer pass, where vrs_probe.h's own hooks (d3d11's entries only) are refused: live
-// R139 the probe never saw a G-buffer bind (no size, no learnt depth, A1 never applied). nullptr unless the probe runs.
-using OmObserverFn = void (*)(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r,
-                              ID3D11DepthStencilView* d, bool uav, void* ret);
-using VpObserverFn = void (*)(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v);
-std::atomic<OmObserverFn> g_omObserver{nullptr};
-std::atomic<VpObserverFn> g_vpObserver{nullptr};
-// Frame id of the last top-level execute: the per-frame boundary of the pass timeline, the chain census and the
-// per-eye live capture. Live DCS passes 0 as execute's frame argument (2026-11-11 s1_airfield: one frame id over
+// Frame id of the last top-level execute: the per-frame boundary of the pass timeline and the chain
+// census. Live DCS passes 0 as execute's frame argument (2026-11-11 s1_airfield: one frame id over
 // 66 s, so every per-frame figure was the window total), so the id is the quad-view frame counter (views.inc
 // g_quadFrame, incremented once per quad-view collect on the render thread, before the frame's first pass); the
 // argument only until that counter starts. Latched at each top-level execute, so a pass tree never spans two ids.
@@ -239,14 +225,13 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   BoundaryFn fl = g_flushBoundary.load(std::memory_order_relaxed);
   BoundaryFn vb = g_viewBoundary.load(std::memory_order_relaxed);
   BoundaryFn db = g_depthBoundary.load(std::memory_order_relaxed);
-  BoundaryFn vr = g_vrsBoundary.load(std::memory_order_relaxed);  // R139
   BoundaryFn cs = g_censusBoundary.load(std::memory_order_relaxed);  // chain_derive.h
   BoundaryFn eb = g_earlyBoundary.load(std::memory_order_relaxed);   // early_shaders.h
   BoundaryFn ab = g_asubBoundary.load(std::memory_order_relaxed);    // asub_grid.h
   BoundaryFn dg = g_diagBoundary.load(std::memory_order_relaxed);    // diag_kit.h
   if (!g_recording.load(std::memory_order_relaxed)) {
     AfterTopFn after = g_afterTop.load(std::memory_order_relaxed);
-    if (!after && !each && !bnd && !fl && !vb && !db && !vr && !cs && !eb && !ab && !dg) {
+    if (!after && !each && !bnd && !fl && !vb && !db && !cs && !eb && !ab && !dg) {
       if (run_ == g_orig) return g_orig(pass, frame);
       ++t_depth;  // W1's replacement runs DCS executes itself: their nested passes stay nested
       run_(pass, frame);
@@ -256,19 +241,15 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (dg) dg(pass, true, t_depth);
     if (ab) ab(pass, true, t_depth);
     if (eb) eb(pass, true, t_depth);
-    BoundaryFn vp = vr ? g_vrsPre.load(std::memory_order_relaxed) : nullptr;
-    if (vp) vp(pass, true, t_depth);
     if (each) each();
     if (fl) fl(pass, true, t_depth);
     if (bnd) bnd(pass, true, t_depth);
     if (vb) vb(pass, true, t_depth);
     if (db) db(pass, true, t_depth);
     if (cs) cs(pass, true, t_depth);
-    if (vr) vr(pass, true, t_depth);
     ++t_depth;
     run_(pass, frame);
     const bool top = --t_depth == 0;
-    if (vr) vr(pass, false, t_depth);
     if (cs) cs(pass, false, t_depth);
     if (vb) vb(pass, false, t_depth);
     if (bnd) bnd(pass, false, t_depth);
@@ -286,15 +267,12 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   if (dg) dg(pass, true, t_depth);
   if (ab) ab(pass, true, t_depth);
   if (eb) eb(pass, true, t_depth);
-  BoundaryFn vp = vr ? g_vrsPre.load(std::memory_order_relaxed) : nullptr;
-  if (vp) vp(pass, true, t_depth);
   if (each) each();
   if (fl) fl(pass, true, t_depth);
   if (bnd) bnd(pass, true, t_depth);
   if (vb) vb(pass, true, t_depth);
   if (db) db(pass, true, t_depth);
   if (cs) cs(pass, true, t_depth);
-  if (vr) vr(pass, true, t_depth);
   int d = t_depth++;
   if (d < 64) t_childUs[d] = 0;
   LARGE_INTEGER a, b;
@@ -316,7 +294,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
       g_tl.push_back(
           {pass, static_cast<uint32_t>(g_execFrame.load(std::memory_order_relaxed)), static_cast<float>(excl), id_});
   }
-  if (vr) vr(pass, false, d);
   if (cs) cs(pass, false, d);
   if (vb) vb(pass, false, d);
   if (bnd) bnd(pass, false, d);

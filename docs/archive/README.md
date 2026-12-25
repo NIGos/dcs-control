@@ -10,6 +10,9 @@ Historical records, kept as they were written. They no longer describe the app; 
   [QUAD_FOCUS_ADAPTER.md](../QUAD_FOCUS_ADAPTER.md).
 - [VALIDATION.md](VALIDATION.md): offline validation evidence of the 0.2-0.4 releases; today's checks are
   `scripts/test-release.ps1` and the verdict ledger [MEASUREMENTS.md](../MEASUREMENTS.md).
+- [PER_EYE_PASS_DESIGN.md](PER_EYE_PASS_DESIGN.md): the design and the live gates of one geometry pass per eye (November
+  2026, was `native/dcsqvcull/`). The code it names was removed on 2026-12-25 and is under the tag
+  `archive/2026-12-25/before-cleanup` (58dc5e5c); a later decision starts from an F1 measurement (MEASUREMENTS W-12).
 - [ihadss-evidence/](ihadss-evidence/): the agent briefs (PHASE11-16) and their reports from the helmet symbols work of
   2026-12-17/18 (was `artifacts/ihadss-evidence/`, force-added into the git-ignored tree); the feature's state is in
   [IHADSS.md](../IHADSS.md). The flight images they cite stay local (`artifacts/ihadss-evidence/flight-1218*`).

@@ -461,11 +461,6 @@ DWORD WINAPI SuiteThread(void*) {
     ducount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suitePerEyePassCensus && !g_benchAbort) {  // per_eye_pass.h: file reads and CPU only, nothing installed
-    Log("-- per-eye pass: which vertex shaders of DCS's shader cache can carry a second (focus) position --");
-    pep::SuitePhase(g_benchAbort);
-  }
-  if (ok && !g_benchAbort) pepl::SuitePhase(g_quadFrame);  // per_eye_live.h: returns at once unless a PerEyeC* key is set
   if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort) {
     Log("-- FX pass Apply: same pass again (R14 lead 4 counter, 5 s) --");
     srvtrim::Detach();  // its code check covers the trim's call sites: measured on stock
@@ -519,19 +514,6 @@ DWORD WINAPI SuiteThread(void*) {
     gpt::g_statsWanted = false;
     Chime(1000, 60);
   }
-  if (ok && vrsp::g_keyBlock.load() > 0 && !g_benchAbort) {  // R139: measure-only VRS probe ([Suite] VrsProbe)
-    vrsp::SuitePhase(g_quadFrame);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suitePeriphLodTiming > 0 && !g_benchAbort) {
-    Log("-- LOSSY prototype: periphery-only instancer LOD tables x %.2f, GPU timing OFF/ON/OFF/ON/OFF (periph_lod.h, "
-        "5 x 5 s) --",
-        g_cfg.suitePeriphLodTiming / 100.0);
-    gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
-    plod::TimingPhase(g_cfg.suitePeriphLodTiming, g_engineOff.load() ? 0 : g_cfg.peripheralLodScale, g_quadFrame);
-    gpt::g_statsWanted = false;
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteCascadeCacheTiming && !g_benchAbort) {
     Log("-- PROTOTYPE: far shadow cascade cache, GPU timing OFF/ON/OFF/ON/OFF (cascade_cache.h, mask 0x%x, max age %d, "
         "margin %d %%, 5 x 5 s) --",
@@ -575,14 +557,6 @@ DWORD WINAPI SuiteThread(void*) {
                     g_devDir.empty() ? g_dir : g_devDir);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteThreeViewsTiming > 0 && !g_benchAbort) {  // 0.7 three views
-    Log("-- three views: OFF / ON blocks (ON = right periphery strip + cockpit, Quad Views' fill included), %d pairs, %d "
-        "frames per block --",
-        g_cfg.suiteThreeViewsTiming, g_cfg.suiteWaterSkipTimingFrames);
-    tviews::TimingPhase(g_cfg.suiteThreeViewsTiming, g_cfg.suiteWaterSkipTimingFrames, g_quadFrame, g_tscHz,
-                        g_devDir.empty() ? g_dir : g_devDir);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteShaderFastVerify > 0 && !g_benchAbort) {
     Log("-- PROTOTYPE: wider grids for single-SM kernels, same-frame check against the stock kernels (shader_fast.h, "
         "mask 0x%x, %d s) --",
@@ -604,29 +578,6 @@ DWORD WINAPI SuiteThread(void*) {
     gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
     mkit::GpuBundlePhase(g_cfg.suiteGpuBundleTiming, g_cfg.suiteGpuBundlePairs, g_quadFrame);
     gpt::g_statsWanted = false;
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suitePeriphLodImage > 0 && !g_benchAbort && !g_devDir.empty()) {
-    const int pct = g_cfg.suitePeriphLodTiming > 0 ? g_cfg.suitePeriphLodTiming : 50;
-    Log("-- LOSSY prototype: final per-view images (CopyToHMDPass targets), periphery LOD x %.2f, OFF/ON/OFF, %d "
-        "frames each, raw files in the dev folder's plod folder (periph_lod.h) --",
-        pct / 100.0, g_cfg.suitePeriphLodImage);
-    plod::ImagePhase(pct, g_engineOff.load() ? 0 : g_cfg.peripheralLodScale, g_cfg.suitePeriphLodImage, g_devDir);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchPeripheralLod && !g_benchAbort) {
-    const int pct = g_cfg.suitePeriphLodTiming > 0 ? g_cfg.suitePeriphLodTiming : 50;
-    Log("-- A/B: periphery-only instancer LOD x %.2f (LOSSY; OFF = stock tables, ON = scaled tables in the peripheral "
-        "views) --",
-        pct / 100.0);
-    plod::Apply(pct);
-    if (plod::WaitReady(3000)) {
-      ok = RunBenchmark(32, false);
-      plod::LogCounters("after the A/B");
-    } else {
-      Log("  periph lod: tables not captured; A/B skipped");
-    }
-    plod::Apply(g_engineOff.load() ? 0 : g_cfg.peripheralLodScale);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteVramCount && !g_benchAbort) {
@@ -987,19 +938,6 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(21, false);
     Chime(1000, 60);
   }
-#if DCSQV_DEV_RESEARCH
-  if (ok && g_cfg.suiteBenchTexTable && texbind::g_attached.load() && g_texDedupeOn.load() && !g_benchAbort) {
-    Log("-- A/B: texture dedupe table, 16-byte entries vs previous 24-byte entries --");
-    ok = RunBenchmark(20, false);
-    Chime(1000, 60);
-  }
-#else
-  if (g_cfg.suiteBenchTexTable) {  // the 24-byte table's A/B is research-build only (tex_bind.h)
-    static bool told = false;
-    if (!told) Log("[Suite] BenchTexTable: not in this build");
-    told = true;
-  }
-#endif
   if (ok && g_cfg.suiteBenchShadowTex && shadowtex::Install() && !g_benchAbort) {
     Log("-- shadow-caster texture sets with the skip on (5 s) --");
     {

@@ -47,10 +47,6 @@ void SetBenchVariant(bool on) {
     pflush::SetMask(on ? g_passFlushBenchMask.load() : 0);
     return;
   }
-  if (g_benchActiveMode.load() == 32) {
-    plod::g_swapOn = on;
-    return;
-  }
   if (g_benchActiveMode.load() == 34) {  // measurement kit: the repeat table size alone (Mode as configured)
     pffix::SetTableBits(on ? static_cast<unsigned>(g_cfg.prefetchTableBits > 16 ? g_cfg.prefetchTableBits : 20) : 16u);
     return;
@@ -80,10 +76,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 21) {
     ApplyBigPages(on);
-    return;
-  }
-  if (g_benchActiveMode.load() == 20) {
-    BenchUseCompactTexTable(on);
     return;
   }
   if (g_benchActiveMode.load() == 19) {

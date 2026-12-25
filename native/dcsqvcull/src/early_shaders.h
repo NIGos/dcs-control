@@ -521,8 +521,6 @@ std::unordered_map<void*, std::array<uint8_t, 16>> g_created;  // shader object 
 std::atomic<bool> g_createHooked{false};
 // shcat_capture.h ([Diag] ShaderCatalog, measure only): told of every PS / VS / GS DCS creates; nullptr unless that key is on.
 std::atomic<void (*)(const void*, SIZE_T)> g_createObs{nullptr};
-// sps_terrain.h ([D3D] StereoTerrainArm): the same with the object; nullptr unless that key was on at payload start.
-std::atomic<void (*)(void*, const void*, SIZE_T)> g_createObjObs{nullptr};
 // compute_cull_lever.h ([D3D] ComputeCull=2 at payload start): writes what the bytecode says onto the new object itself.
 std::atomic<void (*)(void* obj, const void*, SIZE_T)> g_createTag{nullptr};
 using CreatePsFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
@@ -534,7 +532,6 @@ CreateGsFn g_createGs = nullptr;
 void** g_createSlot[3] = {};
 void NoteCreated(void* obj, const void* code, SIZE_T n) {
   if (auto f = g_createObs.load(std::memory_order_relaxed)) f(code, n);
-  if (auto f = g_createObjObs.load(std::memory_order_relaxed)) f(obj, code, n);
   if (!obj || !code || n < 20 || memcmp(code, "DXBC", 4) != 0) return;
   if (auto f = g_createTag.load(std::memory_order_acquire)) f(obj, code, n);
   std::array<uint8_t, 16> h;
@@ -1824,7 +1821,7 @@ inline BeginView BeginViewOf(void* pass, uint32_t mask) {
 
 // R1: the billboard spread / packing frame id. ptiming::g_execFrame counts Quad Views collects (g_quadFrame); without
 // Quad Views it is the pass execute's argument, constant live, and packing never saw a new frame (its per-pass records
-// never turned over). Then frames by pass structure are added (mkit::FrameTrack, as per_eye_live.h); with Quad Views
+// never turned over). Then frames by pass structure are added (mkit::FrameTrack); with Quad Views
 // the id is g_execFrame as before (the track is not even fed).
 inline uint64_t VbFrame(void* pass) {
   const uint64_t f = ptiming::g_execFrame.load(std::memory_order_relaxed);

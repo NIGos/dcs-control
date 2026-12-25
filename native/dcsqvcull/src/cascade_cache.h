@@ -65,7 +65,7 @@
 // copy draws every caster (DCS's list) with that pass's own P', which is the
 // P' its ShadowMatrix holds. A fault while reading DCS memory latches the
 // feature off. Included once from main.cpp after shadow_pass.h,
-// gpu_pass_timing.h and periph_lod.h.
+// gpu_pass_timing.h and pass_kind.h.
 #pragma once
 
 namespace cascache {

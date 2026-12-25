@@ -28,8 +28,6 @@ void ChainFastAtStart() {
   eshd::AtStart(g_cfg.suiteEarlyShaderCensus);
   // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates from now on, written once.
   shcat::AtStart(g_cfg.diagShaderCatalog, g_cfg.diagShaderCatalogDir, g_dir);
-  // Stereo terrain, timing only ([D3D] StereoTerrainArm, dev ini only, default 0): the terrain shaders' bytes as DCS creates them.
-  if (g_cfg.stereoTerrainArm) Log("stereo terrain: armed at payload start: shader creation record %s", spst::Arm() ? "in" : "NOT installed (it cannot run)");
   // GPU map ([GapDev] Enable, dev ini only, default 0): the same creation record, for classes.csv's shader ids.
   if (g_cfg.gapDev && !eshd::g_createHooked.load())
     Log("gap: [GapDev] Enable=1 at payload start: shader creation record %s",
@@ -98,7 +96,6 @@ void TickEngineParts() {
   if (g_cfg.gbufferRecorder && !g_engineOff.load() && gbrec::g_state.load() == 0 && !g_benchRunningFlag.load())
     ApplyGBufferRecorder();
   if (g_cfg.passFlush && !g_engineOff.load() && !pflush::Ready() && !g_benchRunningFlag.load()) ApplyPassFlush();
-  if (!g_benchRunningFlag.load()) plod::Apply(g_engineOff.load() ? 0 : g_cfg.peripheralLodScale);
   if (!g_benchRunningFlag.load() && (g_cfg.cascadeCache || cascache::g_on.load())) ApplyCascadeCache();
   if (!g_benchRunningFlag.load() && (g_cfg.chainFast || chainfast::g_mask.load()))
     chainfast::Apply(g_engineOff.load() ? 0 : g_cfg.chainFast);  // R34 (default 7; off at 0)
@@ -189,21 +186,6 @@ void TickEngineParts() {
     if (tmp) tmp->Release();
   }
   // (The DLSS parts are not engine parts: TickDlssParts below, outside this tick and the engine kill switch.)
-  // R123 focus twin (opt-in, default 0: nothing installed). The kill switch / a benchmark / key 0 take it out.
-  if (g_cfg.focusTwin || ftwin::g_state.load() == 1) {
-    ftwin::g_shadowKey = g_cfg.suiteFocusTwinShadow;
-    ftwin::g_tapBaseline = g_cfg.suiteFocusTwinTapBaseline;
-    ftwin::g_earlyStop = g_cfg.suiteFocusTwinEarlyStop;
-    ftwin::g_auditEvery = g_cfg.suiteFocusTwinAuditEvery;
-    ftwin::g_trustNeeded = g_cfg.suiteFocusTwinTrust;
-    ftwin::g_island = g_cfg.suiteFocusTwinIsland;
-    ftwin::g_chunk = g_cfg.suiteFocusTwinChunk;
-    ftwin::g_predTol = g_cfg.suiteFocusTwinPredTol;
-    ftwin::g_verifyEvery = g_cfg.suiteFocusTwinVerify;
-    ftwin::g_instKey = g_cfg.focusTwinInstancer;    // R125
-    ftwin::g_patchesKey = g_cfg.suiteFocusTwinPatches;
-    ftwin::Tick(g_cfg.focusTwin, g_engineOff.load(), g_benchRunningFlag.load(), g_quadFrame.load());
-  }
 }
 
 // The DLSS parts (dlss_views.h): the per-view presets (PeripheryPreset, FocusPreset, IgnoreDriverPreset), the edge
@@ -347,19 +329,16 @@ void OnPayloadThreadFault(const void* body) {
   // The levers only the worker's tick turns off (all off by default), each by its own flag; their hooks stay and pass on.
   eskiplive::Tick(false, false, false);    // EmptySkip / EmptySkip2: flag stores when off, as in SetEngineOff
   ccull::g_want = false;                   // compute cull: the render thread lets go of it at its next frame
-  spst::g_dead = true;                     // stereo terrain: a run under way ends itself
   tslots::g_want = 0;                      // terrain prefetch
   d3dsub::Kill("the worker thread died");  // submission thread: closed at the render thread's next check
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
   // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
-  // VB pin, three views, focus twin.
+  // VB pin.
   w1::g_mode = 0;
   w1::g_benchMode = -1;
   wmerge::SetMode(0);
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
-  tvc::g_engaged = false;  // three views (research builds): the right periphery drawn whole again (vstrip arms only while engaged)
-  ftwin::g_active = false;  // focus twin: DCS draws everything
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim: latched as after a verify mismatch (their hooks forward from now on;
@@ -539,22 +518,6 @@ DWORD WINAPI WorkerThread(void*) {
       }
       fK = kK;
     }
-    {  // 0.7 three views ([Views] ThreeViews, default 0): engage / disengage, its toggle key, a status line every 10 s
-      if (static_cast<uint32_t>(g_cfg.threeViewsIsolate) != tvc::g_isolate.load()) {
-        tvc::g_isolate = static_cast<uint32_t>(g_cfg.threeViewsIsolate);
-        Log("three views: isolate 0x%x (1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no "
-            "motion target record, 16 terrain planes in our own constant buffer)", tvc::g_isolate.load());
-      }
-      const bool tvKey = g_cfg.threeViewsKeyVk > 0 && KeyDown(g_cfg.threeViewsKeyVk) && ModifiersMatch(g_cfg.threeViewsKeyMods);
-      if (g_cfg.threeViews || tvc::g_cfgOn.load() || tviews::vstrip::CbOnTable())
-        tviews::Tick(g_cfg.threeViews && !g_perceptionOnly.load(), g_cfg.threeViewsStripNdc, g_cfg.threeViewsKeyVk,
-                     g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load(), fixdepth::g_installed.load(), tvKey);
-      static ULONGLONG lastTv = 0;
-      if (tvc::g_cfgOn.load() && GetTickCount64() - lastTv >= 10000) {
-        lastTv = GetTickCount64();
-        tviews::LogStatus();
-      }
-    }
     if (k11 && !f11) {
       if (g_benchRunningFlag.load()) {
         g_benchAbort = true;
@@ -655,9 +618,6 @@ DWORD WINAPI WorkerThread(void*) {
       // NGModel.dll may load after the payload: retry until the hook installs.
       TickViewFixes();  // PerceptionOnly too
       if (!po) TickEngineParts();
-      // R139 VRS probe ([Suite] VrsProbe, default 0): only its start gate here (steady frames); the probe itself is
-      // a suite phase.
-      if (vrsp::g_keyBlock.load(std::memory_order_relaxed) > 0) vrsp::NoteFrames(g_quadFrame.load());
       // [Bench] FrameAb (measure only, default 0): before ConfigurePerception, which applies [D3D] RtLeanOff unless a
       // frame-block A/B run owns it.
       TickFrameAb(po);
@@ -709,8 +669,6 @@ DWORD WINAPI WorkerThread(void*) {
           lk.refuse = "[Texture] StreamDedupe is off (the texture requests of the items left out go through it)";
         else if (!g_cfg.shaderFast || !g_cfg.chainFast)
           lk.refuse = "ShaderFast or ChainFast is off (the culling chains are seen through their hooks)";
-        else if (g_cfg.peripheralLodScale)
-          lk.refuse = "[Model] PeripheralLodScale is on (it writes the level tables the proof reads)";
         const bool lever = lk.on && lk.refuse.empty();
         if (!lever || eilever::AtRest()) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them); at rest in a turn: is it over?
         const bool up = lever && !eilever::AtRest();

@@ -97,7 +97,7 @@ foreach ($line in [IO.File]::ReadAllLines($list)) {
 # (GetPrivateProfileIntW(L"S", L"K", ...), IniD(ini, L"S", L"K", ...), clampInt(L"S", L"K", ...)), or a call of a local
 # lambda that takes the key and names its section itself (auto clampKey = [&](const wchar_t* k, ...) { ...
 # GetPrivateProfileIntW(L"Diag", k, ...) }; clampKey(L"BlackBox", ...)), up to the next lambda of that name in the
-# file. A key the source builds at run time (per_eye_live.h's PerEyeC<n>, color_grade.h's section variable) is not seen.
+# file. A key the source builds at run time (color_grade.h's section variable) is not seen.
 function Get-EngineReads([string]$srcDir) {
   $reads = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   $files = Get-ChildItem -LiteralPath $srcDir -Recurse -File | Where-Object { $extensions -contains $_.Extension -and $_.FullName.Substring($srcDir.Length) -notmatch '(?i)[\\/](tests?|third_party|external)[\\/]|test|harness|fake' }

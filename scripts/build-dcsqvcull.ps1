@@ -1,10 +1,5 @@
 #Requires -Version 7
 # Builds the DCS engine optimizations (native/dcsqvcull: loader and payload DLLs) and runs their offline tests.
-# -Research: a developer build with the shelved research code (native/dcsqvcull/src/build_flags.h: DCSQV_DEV_RESEARCH)
-# and its tests, in artifacts/native/dcsqvcull-dev. Never packaged: the release takes artifacts/native/dcsqvcull, which
-# this script without -Research always builds with the research flag off. The SRV tail trim (DCSQV_DEV_SRVTRIM, W-18)
-# is in every build since 2026-12-13: it shipped on by default with State filter (97c5d53f) but the release payload
-# still had the stand-in (review of 4c7af9b9..7e02de74). -SrvTrim is kept as a no-op for old command lines.
 # -BuildOnly: the two DLLs only, no tests and no stamp (build-release.ps1 -Sign reads their hashes before the long tests).
 # -FunctionalOnly -RunId <id>, then -RunId <id>: the same work in two calls, as build-pupil-shift.ps1 (build-release.ps1
 # runs the first beside its other builds and the app's publish, the second once they have all ended): the first builds
@@ -12,7 +7,7 @@
 # same inputs (the GPU groups included), else it runs everything; only the second runs the timing tests (label alone)
 # and records a pass. The exclusive quiet lock keeps other builds' tests away from the timing run, but not work outside
 # the lane (the app's publish, cargo): the timing verdicts failed with those beside them (2026-12-20/21).
-param([switch]$Research, [switch]$SrvTrim, [switch]$BuildOnly, [switch]$FunctionalOnly, [string]$RunId)
+param([switch]$BuildOnly, [switch]$FunctionalOnly, [string]$RunId)
 $ErrorActionPreference = 'Stop'
 if ($FunctionalOnly -and -not $RunId) { throw '-FunctionalOnly needs -RunId: the second call names the same one.' }
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
@@ -29,12 +24,10 @@ if ($LASTEXITCODE -ne 0) { throw 'A [Perception] key is dead with Engine Optimiz
 # Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
-$dev = [bool]$Research
-$build = Join-Path $workspaceRoot ($dev ? 'artifacts/native/dcsqvcull-dev' : 'artifacts/native/dcsqvcull')
+$build = Join-Path $workspaceRoot 'artifacts/native/dcsqvcull'
 # Every flag passed every time: CMake keeps an option's last value in the cache. The linker maps stay beside the build (they are not part of the
 # package): a crash in the module can be read with our function names (round 20261223-0357 had none).
-$flags = @("-DDCSQV_DEV_RESEARCH=$($Research ? 'ON' : 'OFF')", '-DDCSQV_DEV_SRVTRIM=ON', '-DDCSQV_LINK_MAP=ON')
-if ($dev) { Write-Host "DcsQvCull developer build ($($flags -join ' ')) in $build" }
+$flags = @('-DDCSQV_LINK_MAP=ON')
 # Binaural audio: the payload compiles BinauralCore from native/binaural/src (its own harness: scripts/build-binaural.ps1).
 & $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @flags
 if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull configuration failed.' }
@@ -173,17 +166,17 @@ try {
         . (Join-Path $PSScriptRoot 'build-stamp.ps1')
         if ($timingSkip) {
             Write-TimingTestsSkipped 'DcsQvCull' $timingSkip
-            if (-not $dev) { Remove-Item -LiteralPath (Get-BuildStampPath 'dcsqvcull') -Force -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath (Get-BuildStampPath 'dcsqvcull') -Force -ErrorAction SilentlyContinue
         } else {
             Save-NativeTestsPassed $build $testFingerprint
             # The DLLs these tests ran (their SHA-256): build-release.ps1 packages only these bytes.
-            if (-not $dev) { Save-BuildStamp 'dcsqvcull' }
+            Save-BuildStamp 'dcsqvcull'
         }
         $skips = @($skips | Select-Object -Unique)
         Set-Content -LiteralPath $skipList -Value $skips -Encoding utf8
         if ($skips.Count) { Write-Warning "DcsQvCull tests: $($skips.Count) check(s) SKIPPED (not run, not passed):`n  $($skips -join "`n  ")" }
         else { Write-Host 'DcsQvCull tests: nothing skipped.' }
-    } elseif (-not $dev) {
+    } else {
         # Unchanged since a full pass of these programs: the stamp names the DLLs that pass ran (a stamp of another
         # checkout state, or none, is replaced).
         . (Join-Path $PSScriptRoot 'build-stamp.ps1')

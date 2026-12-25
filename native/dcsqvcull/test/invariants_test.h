@@ -67,11 +67,10 @@ const NotParts kNotParts[] = {
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
      "slabBytes pacerTimeoutUs "
      "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify cascadeCacheNear "
-     "threeViewsStripNdc threeViewsIsolate threeViewsKeyVk threeViewsKeyMods splitFilterOps shadowRecorderScope "
+     "splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
-     "shadowRecorderNest smallGpuBundle recordersEmulatedLists focusTwinInstancer suiteFocusTwinTapBaseline "
-     "suiteFocusTwinEarlyStop suiteFocusTwinShadow suiteFocusTwinAuditEvery suiteFocusTwinTrust suiteFocusTwinIsland "
-     "suiteFocusTwinChunk suiteFocusTwinPredTol suiteFocusTwinPatches suiteFocusTwinVerify gbufferRecorderScope "
+     "shadowRecorderNest smallGpuBundle recordersEmulatedLists "
+     "gbufferRecorderScope "
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
      "gbufferRecorderCockpit gbufferRecorderByOrdinal "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
@@ -119,14 +118,14 @@ const NotParts kNotParts[] = {
      "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition "
      "diagnostics suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
-     "suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
+     "suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex "
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
-     "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec suitePerEyePassCensus "
+     "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec "
      "suiteDirectUploadCount suiteSrvSpanCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
-     "suiteGapAttribDump gapDev suitePeriphLodTiming "
-     "suitePeriphLodImage suiteBenchPeripheralLod dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean suiteCascadeCacheTiming suiteChainFastTiming "
-     "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteThreeViewsTiming suiteEarlyShaderCensus "
+     "suiteGapAttribDump gapDev "
+     "dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean suiteCascadeCacheTiming suiteChainFastTiming "
+     "suiteChainFastVerify suiteChainDeriveCensus suiteChainDeriveCensusMB suiteEarlyShaderCensus "
      "suiteShaderFastTiming suiteShaderFastVerify suiteVramCount suiteVramCountSec "
      "suiteVramCountCreates suiteSplitFilterVerify suiteBenchSplitFilter suiteShadowInstVerify suiteBenchShadowInst "
      "suiteBenchShadowPlanAsync suiteShadowRecVerify suiteShadowRecVerifySec suiteBenchShadowRecorder "
@@ -151,7 +150,7 @@ const NotParts kNotParts[] = {
       "tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
      "suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devOffPartsTest waterFrustumLog logicWait "
-     "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec stereoTerrain stereoTerrainArm computeCullCheck"},
+     "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
      "fixationDepth altitudeExport sceneCutReset depthGrid fixationDepthVerify fixationDepthDump fixationTestGaze farDepthExport "
@@ -526,11 +525,9 @@ struct KeyVal {
 };
 const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
-    {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"PeripheralLodScale", L"50"}, {L"Model", L"FocusTwin", L"1"},
-    {L"General", L"LowPowerPacer", L"1"},
+    {L"Model", L"PassFlush", L"0xff"},    {L"General", L"LowPowerPacer", L"1"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
-    {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
-    {L"General", L"Diagnostics", L"0"},
+    {L"Cull", L"Enabled", L"1"},          {L"General", L"Diagnostics", L"0"},
     {L"D3D", L"BillboardPinAtCreation", L"1"}, {L"Water", L"MergeWaterSample", L"1"},  // F9 (module only, default 0)
     {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3
 };
@@ -548,11 +545,8 @@ void PresetRequested() {
   vbsp::g_packK = 16;
   vbpin::g_want = true;
   asubg::g_on = true;
-  plod::g_pct = 50;
-  plod::g_swapOn = true;
   w1::g_mode = 3;
   wmerge::g_mode = 1;  // F9 (offline the hook never installs: the kill switch's Apply must still clear the mode)
-  ftwin::g_active = true;
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;  // audit I3 (SetEngineOff leaves g_v2UninstallReq set: cleared after)
 }
 
@@ -599,7 +593,6 @@ void KillSwitch(const std::string& onIni) {
   };
   const Needle needles[] = {
       {"worker placement", "g_engineOff.load() ? 0 : g_cfg.workerPlacement"},
-      {"three views", "g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load()"},
   };
   int bad = 0;
   for (const EnginePart& p : kEngineParts) {
@@ -612,7 +605,7 @@ void KillSwitch(const std::string& onIni) {
       printf("     %s: %s\n", p.name, n ? "the worker no longer passes the kill switch as before" : "no source check");
     }
   }
-  Check(w.size() > 10000 && bad == 0, "invariants: the worker passes the kill switch to the worker placement and three views ticks");
+  Check(w.size() > 10000 && bad == 0, "invariants: the worker passes the kill switch to the worker placement tick");
   // Audit 2026-12-08 I3: EmptySkip / EmptySkip2 (kGateApplied: SetEngineOff takes them down at once) are also held off
   // by the worker while the kill switch or a benchmark is on, and PerceptionOnly ticks them with every key off.
   {

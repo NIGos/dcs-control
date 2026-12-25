@@ -101,7 +101,7 @@ const AppKey kAppKeys[] = {
     {L"Suite", L"MotionProfile", true}, {L"Suite", L"MotionTaxi", true}, {L"Suite", L"MotionCounters", true},
     {L"Suite", L"ShadowInstCompile", true}, {L"Suite", L"ShadowInstVerify", true},
     {L"Suite", L"BenchShadowInst", true}, {L"Suite", L"BenchBigPages", true}, {L"Suite", L"BenchShadowTex", true},
-    {L"Suite", L"BenchTexTable", true}, {L"Suite", L"YawScan", true}, {L"Suite", L"HoldYawDeg", true},
+    {L"Suite", L"YawScan", true}, {L"Suite", L"HoldYawDeg", true},
     {L"Suite", L"GBufferInstCompile", true}, {L"Suite", L"GBufferInstVerify", true},
     {L"Suite", L"BenchGBufferInst", true}, {L"Suite", L"BenchParallelUpload", true},
     {L"Suite", L"BenchShadowPlanAsync", true}, {L"Suite", L"DirectUploadCount", true},
@@ -305,7 +305,7 @@ void RetiredKeysLogged() {
                           GetPrivateProfileIntW(L"D3D", L"PeriphInstCoreShape", 0, ini.c_str()) == 8;
   const int tuning = NoteRetiredKeys(ini);
   // R115 I2/I3: every retired key switched on (7, a value not used above): each switch key logged once, the tuning
-  // keys never; a second call logs nothing. 42 switch + 13 tuning keys (R115;
+  // keys never; a second call logs nothing. 57 switch + 13 tuning keys (R115;
   // [Suite] GapAttrib / GapAttribCalEvery / GapAttribDump live again for the GPU map, G1 2026-12-07; [General] SigScan
   // retired as a tuning key in S6; the terrain recorder's three switches, 2026-12-25).
   DeleteFileW(ini.c_str());
@@ -323,7 +323,7 @@ void RetiredKeysLogged() {
   Check(none == 0 && written0 > 0 && read0 == written0 && first == 1 && again == 0,
         "R107 retired keys: the template's constant 0s are silent (each section once, every key read back); a "
         "non-zero retired key is logged once per session and ignored");
-  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 42 && nTuning == 13 &&
+  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 57 && nTuning == 13 &&
             allOn == nSwitch && allAgain == 0,
         "R115 retired keys: the dev ini's old tuning defaults (GpuDedupWarm=30 ... PeriphInstCoreShape=8) log "
         "nothing; every retired key switched on logs exactly the switch keys, once");

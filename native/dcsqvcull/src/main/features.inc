@@ -33,7 +33,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "gap_attrib.h"  // GPU map: between-pass gap attribution ([Suite] GapAttrib, measure only, default 0)
 #include "part_status.h"  // the "<part> status:" line the Engine page reads (chain fast, shader fast, early shaders, water skip)
 #include "w1_water.h"  // W1 ([Water] SkipHiddenWater, default 0): water mask / refraction / water passes only for views with water
-#include "periph_lod.h"
+#include "pass_kind.h"  // DCS's render passes by kind, the boundary probe
 #include "cascade_cache.h"  // R33: far shadow cascade static depth cache ([Shadows] CascadeCache, prototype)
 #include "chain_fast.h"  // R34: shorter terrain/forest culling chains ([D3D] ChainFast, default 7)
 #include "shader_fast.h"  // R36: wider grids for two single-SM kernels ([D3D] ShaderFast, default 0)
@@ -61,11 +61,8 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "perf_mon.h"  // R30: env/perf/features/warmup/toggle/vram lines and the governor's driver
 #include "thread_place.h"  // R39: [Threads] Census (default off) / WorkerPlacement (R44: default 2, selective)
 #include "frame_timeline.h"  // R52: [Perf] FrameTimeline / PoseProbe / EventLog (measure only, default 0)
-#include "focus_twin.h"  // R123: [Model] FocusTwin (opt-in, default 0): focus terrain patches replayed from the periphery
-#include "vrs_probe.h"  // R139: [Suite] VrsProbe (measure only, default 0): NvAPI variable rate shading A/B probe
 #include "measure_kit.h"  // Perf audit 2026-11-10: pass timeline, chain census, GPU bundle (measure only, default 0)
 #include "asub_grid.h"  // "Faster object culling": addsubobjects with a GPU-sized grid ([ChainFast] AsubGpuGrid; the app writes 1 on, 0 off; module default 0)
-#include "three_views.h"  // 0.7 three views ([Views] ThreeViews, default 0): right periphery = strip + cockpit, Quad Views fills the rest
 #include "rt_measure.h"  // rt-audit 2026-12-05 measurement round ([RtMeasure] keys; measure only, developer ini, default 0)
 #include "vb_spread.h"  // billboard VB spread, "Faster distant trees" ([D3D] BillboardVbSpread; the app writes 256 on, 0 off; module default 0)
 #include "view_fix.h"  // what the periphery draws differently from the focus: the view tracker, the lamps ([Views] LampLight, default 0)
@@ -77,9 +74,8 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "shcat_capture.h"  // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates, written once
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)
 #include "small_rt2.h"  // small RT 2's scope line: [D3D] SmallRt2Timing (measure only, default 0) with SmallExactLogSec / Block
-#include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
+#include "dxbc_container.h"  // DXBC containers read and built, their checksum
 #include "bb_pack.h"  // billboard packing, "Packed distant trees", on vb_spread.h's hook ([D3D] BillboardPack; the app writes 16 on, 0 off; module default 0; uses pep)
-#include "per_eye_live.h"  // ... stage 2: live captures C2 / C4 / C5 / C7 ([Suite] PerEyeC2 / C4 / C5 / C7 seconds, measure only, default 0)
 #include "audio_voice.h"   // binaural audio ([Audio] Binaural, default 0): ed_sound structures, mono gain rule, VoiceMeta
 #include "audio_render.h"  // binaural audio: the output rule inside ed_sound's mix, re-pan fallback, budget, events
 #include "audio_sim.h"     // binaural audio: voice ownership and the tag (simulation thread)
@@ -96,7 +92,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "empty_item_lever.h"  // [D3D] EmptyItemSkip (default 0, live): the same, as a lever that makes its own list
 #include "terrain_hold_ride.h"  // [TerrainHold] WithSkip (measure only, default 0): the terrain census beside that lever, of the items it leaves to DCS
 #include "compute_cull_observe.h"  // compute cull of the periphery terrain, step one: the observer ([D3D] ComputeCull=1, measure only, default 0)
-#include "sps_terrain.h"  // stereo terrain, stage 1: a timing-only prototype, the right eye is WRONG while it runs ([D3D] StereoTerrain, default 0)
 #include "cb_share_count.h"  // [Suite] CbShareCount (measure only, default 0): same-frame repeats and price of DCS's constant uploads (Q62)
 #include "tree_cull_observe.h"  // compute cull of the distant trees: the observer ([D3D] TreeCull=1, measure only, default 0)
 #include "tree_cull.h"  // ... and the lever ([D3D] TreeCull=2 or 3, default 0)

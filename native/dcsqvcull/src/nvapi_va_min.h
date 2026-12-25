@@ -3,7 +3,7 @@
 // 2026-12-08): NvAPI_Initialize 0x0150e828, NvAPI_D3D11_GetResourceHandle 0x09d52986,
 // NvAPI_D3D11_GetResourceGPUVirtualAddress 0x1819b423; signatures as in nvapi.h (NVDX_ObjectHandle is an opaque
 // pointer-sized handle, NvAPI_Status an int, 0 = NVAPI_OK, -3 = NVAPI_NO_IMPLEMENTATION). Only what vb_pin.h calls is
-// here, in the style of nvapi_vrs_min.h. Entry points are reached through nvapi64.dll's nvapi_QueryInterface;
+// here. Entry points are reached through nvapi64.dll's nvapi_QueryInterface;
 // nvapi64.lib is never linked. Nothing here creates an NVAPI object or touches driver settings: both calls are
 // queries on a resource that already exists. Whether the driver answers (and whether the address is the one the
 // GPU fetches from) is checked on the hardware by test/vb_pin_hw_test.h (QV_VBPIN_HW=1).

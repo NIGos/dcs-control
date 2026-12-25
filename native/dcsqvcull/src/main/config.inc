@@ -68,7 +68,6 @@ struct Config {
   bool frameHeapSlabs = false;    // [Model] FrameHeapSlabs
   bool shadowTexSkip = true;      // [Model] ShadowTextureSkip (shadow_tex.h; masks from shadow_inst compiles)
   bool suiteBenchShadowTex = false;  // [Suite] BenchShadowTex
-  bool suiteBenchTexTable = false;   // [Suite] BenchTexTable (texture dedupe table layout)
   bool suiteBenchBigPages = false;   // [Suite] BenchBigPages
   bool bigPages = true;              // [Model] BigModelPages (big_pages.h)
   bool parUpload = false;            // [Model] ParallelUpload (par_upload.h)
@@ -86,7 +85,6 @@ struct Config {
   int terrainPrefetchSpanSec = 0;        // [D3D] TerrainPrefetchSpanSec (measure only, live): seconds per "terrain span:" line, 0 = no clock, no line
   bool suiteCbShareCount = false;        // [Suite] CbShareCount (cb_share_count.h, live, measure only): constant uploads repeated in a frame, ns per upload
   bool suiteFxApplyCount = false;        // [Suite] FxApplyCount (R14 lead 4: same-pass FX Apply counter)
-  bool suitePerEyePassCensus = false;    // [Suite] PerEyePassCensus (per_eye_pass.h: shader-cache census, file reads only)
   bool suiteDirectUploadCount = false;   // [Suite] DirectUploadCount (R16 gates G1-G3 for direct page upload)
   bool suiteSrvSpanCount = false;        // [Suite] SrvSpanCount (R15 F2: setShaderResources identical-tail counter)
   bool suiteShadowRecCount = false;      // [Suite] ShadowRecCount (R17 S0: shadow recorder counters)
@@ -101,10 +99,6 @@ struct Config {
   int suiteGapAttribCalEvery = 40;       // [Suite] GapAttribCalEvery (frames between GPU clock calibrations; 0 = none)
   bool suiteGapAttribDump = false;       // [Suite] GapAttribDump (1 = gap_passes.csv in the dev folder: pass intervals on the QPC clock)
   bool gapDev = false;                   // [GapDev] Enable: DEVELOPMENT ONLY (gap_ablate.h / gap_run.h: draw classes and ablation by gap_plan.txt), default 0
-  int peripheralLodScale = 0;            // [Model] PeripheralLodScale (periph_lod.h: LOSSY prototype, periphery instancer LOD factors x percent/100; 0 = off)
-  int suitePeriphLodTiming = 0;          // [Suite] PeriphLodTiming (periph_lod.h: GPU timing OFF/ON x percent; 0 = off)
-  int suitePeriphLodImage = 0;           // [Suite] PeriphLodImage (periph_lod.h: frames of final per-view images per configuration; 0 = off)
-  bool suiteBenchPeripheralLod = false;  // [Suite] BenchPeripheralLod (bench mode 32, scale = PeriphLodTiming or 50)
   std::wstring dlssPeripheryPreset;      // [DLSS] PeripheryPreset (dlss_views.h, R122: LOSSY opt-in; "" / 0 = off, nothing installed; A-F, J-M or the NGX number)
   std::wstring dlssFocusPreset;          // [DLSS] FocusPreset (R122: 0 = the focus keeps DCS's / the driver's preset; with or without PeripheryPreset)
   bool dlssIgnoreDriverPreset = false;   // [DLSS] IgnoreDriverPreset (R122: hide the driver profile's forced preset from DLSS; only before NGX starts)
@@ -134,14 +128,9 @@ struct Config {
   int suiteChainDeriveCensus = 0;        // [Suite] ChainDeriveCensus (chain_derive.h, audit A2/B4: focus chain = filtered periphery chain? measure only; seconds per log line, 0 = off)
   int suiteChainDeriveCensusMB = 24;     // [Suite] ChainDeriveCensusMB: mainBuffer bytes read back per view (1-256 MB)
   uint32_t earlyShaders = 0;             // [D3D] EarlyShaders (early_shaders.h, 0.7: bit 0 SSAO water skip on DCS's SSAO shaders identified at bind time; bit 1 hot-air idle skip (copy / compose passes not run when every HotAirPass of the frame drew nothing); bits 2-4 reserved, refused; default 0 = nothing installed)
-  bool threeViews = false;               // [Views] ThreeViews (three_views.h, 0.7: right periphery = strip + cockpit, the bundled Quad Views fills the rest; default 0)
-  double threeViewsStripNdc = 0.55;      // [Views] ThreeViewsStripNdc (0.2-0.9): the right periphery's world is drawn for NDC x >= it
-  int threeViewsIsolate = 0;             // [Views] ThreeViewsIsolate (dev bitmask, default 0): 1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no motion target record, 16 terrain planes in our own constant buffer instead of DCS's
-  int threeViewsKeyVk = 0, threeViewsKeyMods = 0;  // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles it in flight
   bool farGroundShade = false;           // [Views] FarGroundShade (view_fix.h, live): flat far ground no longer shadows itself in the periphery
   bool sunGlare = false;                 // [Views] SunGlare (view_fix.h, live): the focus's sun glare is covered as in the periphery, no edge at its border
   bool lampLight = false;                // [Views] LampLight (view_fix.h, live): the periphery's lamps get the focus's brightness
-  int suiteThreeViewsTiming = 0;         // [Suite] ThreeViewsTiming: OFF / ON pairs (0 = off), [Suite] WaterSkipTimingFrames frames per block
   int billboardVbSpread = 0;             // [D3D] BillboardVbSpread (vb_spread.h, "Faster distant trees": the SpeedTree billboard draws' 720-byte VB rebound to a copy with this stride, 72..4096 multiple of 4; the app writes 256 on, 0 off; default 0 = nothing installed)
   uint32_t billboardVbSpreadPasses = 5;  // [D3D] BillboardVbSpreadPasses: bit 0 G-buffer passes, bit 1 cascade passes, bit 2 the flat shadow pass (default 5 = G-buffer + flat shadows, live GO 2026-12-05/06: F-14B -0.27 ms, F-4E Germany -0.37 ms GPU; the cascades are unmeasured; live)
   uint32_t billboardVbSpreadTimePasses = 0;  // [D3D] BillboardVbSpreadTimePasses (measure only): passes timed / counted with a timing bit, the spread off in them
@@ -243,19 +232,6 @@ struct Config {
   bool suiteGBufferInstVerify = false;  // [Suite] GBufferInstVerify
   bool suiteBenchGBufferInst = false;   // [Suite] BenchGBufferInst
   bool gbufferRecorder = false;            // [Model] GBufferRecorder (gb_rec.h, R18 S1-S3)
-  // R123 focus twin (focus_twin.h; opt-in, default 0: nothing installed). The [Suite] keys tune / measure it.
-  int focusTwin = 0;                       // [Model] FocusTwin (0 / 1)
-  bool suiteFocusTwinTapBaseline = false;  // [Suite] FocusTwinTapBaseline: every other periphery pass untapped (R151)
-  bool suiteFocusTwinEarlyStop = true;     // [Suite] FocusTwinEarlyStop: stop the tee once the periphery is unusable
-  bool suiteFocusTwinShadow = false;       // [Suite] FocusTwinShadow: audits only, never skips (measure)
-  int suiteFocusTwinAuditEvery = 64;       // [Suite] FocusTwinAuditEvery: focus passes per eye between audits (0 = trust audits only)
-  int suiteFocusTwinTrust = 4;             // [Suite] FocusTwinTrust: passed audits per eye before the twin draws
-  int suiteFocusTwinIsland = 16;           // [Suite] FocusTwinIsland: shortest run of replaced items (last frame)
-  int suiteFocusTwinChunk = 64;            // [Suite] FocusTwinChunk: records per command list
-  double suiteFocusTwinPredTol = 5e-5;     // [Suite] FocusTwinPredTol: prediction tolerance (relative)
-  int focusTwinInstancer = 0;              // R125 [Model] FocusTwinInstancer (0 / 1; needs FocusTwin = 1): instanced trees and buildings too
-  bool suiteFocusTwinPatches = true;       // R125 [Suite] FocusTwinPatches: 0 = terrain patch items stay DCS's (instancer items only)
-  int suiteFocusTwinVerify = 0;            // [Suite] FocusTwinVerify: one same-frame stock-vs-twin compare per N focus passes per eye (0 = off)
   uint32_t gbufferRecorderScope = 0x10055; // R107: default as shipped; [Model] GBufferRecorderScope: bits 0-15 executions by ordinal, 16 A2C
   int gbufferRecorderWaitUs = 300;         // [Model] GBufferRecorderWaitUs: render-thread wait for a job at the pass
   int gbufferRecorderIsland = 30;          // [Model] GBufferRecorderIsland: shortest recorded run
@@ -349,11 +325,6 @@ struct Config {
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;
   int computeCullLogSec = 10;
-  // [D3D] StereoTerrain (sps_terrain.h, live): 1 = both periphery views' terrain surface in one pass, TIMING ONLY: the right eye's
-  // picture is wrong while it runs. Never for flying. StereoTerrainArm (read at the start of DCS): 1 = keep the bytes of the
-  // terrain's shaders as DCS creates them; without it StereoTerrain does nothing.
-  int stereoTerrain = 0;
-  bool stereoTerrainArm = false;
   int computeCullFloor = 3000;  // [D3D] ComputeCullFloor: thousand triangles in one view's list; under it the lever steps aside (compute_cull_lever.h)
   // [D3D] ComputeCullFocus: 1 = the lever also culls the two focus views' terrain (default 0; live; only with ComputeCull=2 or 3, under their gate).
   // ComputeCullFocusFloor: their own floor, thousand triangles in one view's list. Bench RTX 5090, 2026-12-15, both views: +0.123 ms at 3.4 M a view,
@@ -701,7 +672,6 @@ void Chime(DWORD freq, DWORD ms) {
 }
 double g_tscHz = 0;
 void ApplyTimerConfig(bool startup = false);
-void BenchUseCompactTexTable(bool on);
 void ApplyBigPages(bool on);
 void ApplyParUpload(bool on);
 void ApplyDirectUpload(bool on);
@@ -1056,6 +1026,9 @@ constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R2
 constexpr const char* kRetFwd = "closed forward pass, FX Apply and counter experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetTrc = "terrain recorder and its binder census, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
+constexpr const char* kRetView = "three views and periphery LOD, tag archive/2026-12-25/before-cleanup";
+constexpr const char* kRetRes = "focus twin, per-eye pass, VRS probe, old texture table, tag archive/2026-12-25/before-cleanup";
+constexpr const char* kRetStereo = "stereo terrain (timing only), tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
@@ -1112,6 +1085,21 @@ const RetiredKey kRetiredKeys[] = {
     {L"TerrainRec", L"Replay", kRetTrc, kSwitch},
     {L"TerrainCensus", L"On", kRetTrc, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
+    {L"Views", L"ThreeViews", kRetView, kSwitch},
+    {L"Suite", L"ThreeViewsTiming", kRetView, kSwitch},
+    {L"Model", L"PeripheralLodScale", kRetView, kSwitch},
+    {L"Suite", L"PeriphLodTiming", kRetView, kSwitch},
+    {L"Suite", L"PeriphLodImage", kRetView, kSwitch},
+    {L"Suite", L"BenchPeripheralLod", kRetView, kSwitch},
+    {L"Model", L"FocusTwin", kRetRes, kSwitch},
+    {L"Suite", L"PerEyePassCensus", kRetRes, kSwitch},
+    {L"Suite", L"PerEyeC2", kRetRes, kSwitch},
+    {L"Suite", L"PerEyeC4", kRetRes, kSwitch},
+    {L"Suite", L"PerEyeC5", kRetRes, kSwitch},
+    {L"Suite", L"PerEyeC7", kRetRes, kSwitch},
+    {L"Suite", L"VrsProbe", kRetRes, kSwitch},
+    {L"Suite", L"BenchTexTable", kRetRes, kSwitch},
+    {L"D3D", L"StereoTerrain", kRetStereo, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:
@@ -1130,7 +1118,3 @@ int NoteRetiredKeys(const std::wstring& ini) {
   }
   return n;
 }
-
-namespace vrsp { void ReadConfig(const wchar_t* ini); }  // R139: [Suite] VrsProbe* (vrs_probe.h, measure only)
-namespace pepl { void ReadConfig(const wchar_t* ini); }  // [Suite] PerEyeC2 / C4 / C5 / C7 (per_eye_live.h, measure only)
-

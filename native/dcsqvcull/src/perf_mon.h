@@ -594,11 +594,7 @@ LeverSnap TakeLevers() {
   // Any of the hook's variants (Small RT 2: HookOne by default, HookTimed while measured; final audit R1).
   s.texHook = texbind::g_slot && (*texbind::g_slot == reinterpret_cast<void*>(&texbind::Hook) ||
                                   *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookOne) ||
-                                  *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookTimed)
-#if DCSQV_DEV_RESEARCH
-                                  || *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookV1)
-#endif
-                                 );
+                                  *texbind::g_slot == reinterpret_cast<void*>(&texbind::HookTimed));
   s.cbHook = cbskip::g_slot && *cbskip::g_slot == reinterpret_cast<void*>(&cbskip::Hook);
   s.texPassed = *static_cast<volatile uint64_t*>(&texbind::g_passed);  // the render thread's plain counter (aligned)
   s.refreshes = timercache::g_refreshes.load(std::memory_order_relaxed);

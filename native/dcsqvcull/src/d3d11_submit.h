@@ -11,7 +11,7 @@
 // (Install). d3d11 never rewrites the vptr and never calls itself through it (test "vptr"); the worker and every
 // pass-through read d3d11's in-object entry fresh on each call. Every entry of the private table is a small stub in
 // one executable block (IsBase): the payload's own table hooks sit on top of the private table and take these stubs as
-// "d3d11's entry" (fixation_depth.h / focus_twin.h InD3d11 and d3d_proxy.h Classify count them as d3d11's; they are
+// "d3d11's entry" (fixation_depth.h InD3d11 and d3d_proxy.h Classify count them as d3d11's; they are
 // not in the payload image, so d3dstate.h InPayload never takes them for another hook of ours).
 //
 // Getters: answered from a shadow of the context state the producer keeps as it records (no wait). The shadow follows

@@ -234,9 +234,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   allocslab::Invalidate();
   posesweep::Release();  // hold and sweep off, xrLocateViews back to pass-through
   dlssv::Stop();         // R122: CreateFeature (and GetSetting) hooks back to pass-through (no-op unless used)
-  ftwin::Shutdown();     // R123: focus twin hooks out, its workers joined (no-op unless used)
-  pepl::Shutdown();      // per-eye pass live captures: callbacks out (no-op unless a capture ran)
-  vrsp::Shutdown();      // R139: VRS probe state cleared, callbacks and hooks out, surfaces released (no-op unless used)
   d3ds::Uninstall();
   pdev::Uninstall();    // [General] PerceptionOnly: DX11Renderer::draw back to DCS's if the first draw never came
   srvspan::Shutdown();  // restores the ApplyShaderBlock call sites if a count was running
@@ -245,10 +242,9 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   tride::Shutdown();    // [TerrainHold] WithSkip: the slot back to the lever's observer (no-op unless it ran)
   eilever::Shutdown();  // [D3D] EmptyItemSkip: its hooks out (no-op unless it ran)
   eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
-  plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)
+  plod::Shutdown();     // the chain census's boundary callback out (no-op unless used)
   rtm::Shutdown();      // rt-audit measurement round: the counters' hooks to pass-through
   cascache::Shutdown(); // R33 cascade cache: SceneRender slot and the innermost execute out, textures released (no-op unless used)
-  tviews::Shutdown();   // 0.7 three views: disengaged, CSSetConstantBuffers entry and CS bind callback out (no-op unless used)
   fixdepth::Shutdown(); // depth callback out and drained, worker joined, D3D objects and file mappings released
   if (!fixdepth::g_keptInside.load()) cpass::Shutdown();  // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   if (!fixdepth::g_keptInside.load()) starsz::Shutdown();  // [Color] StarSize: the same
