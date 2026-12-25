@@ -215,7 +215,7 @@ Test("Neural ABI compatibility is explicit", () =>
     foreach (var version in new string?[] { null, "310.2.1.0", "310.10.0.0", "311.0.0.0", "junk", "310.80.0.0", "310.90.0.0" }) Require(!NativeBinary.SupportsNeuralContract(version));
 });
 Test("Unknown JSON settings rejected", () => Throws<System.Text.Json.JsonException>(() => JsonData.Deserialize<VrProfile>("{\"fakeSetting\":1}")));
-Test("Cheeky uses real settings schema", () => { var schema = File.ReadAllText(Path.Combine(workspace, "external/cheeky/uevr/settings_fields.inc")); foreach (var key in ConfigurationWriters.Cheeky(new()).Split('\n').Where(l => l.Contains('=')).Select(l => l.Split('=')[0].Trim()).Where(k => k != "SchemaVersion")) Require(schema.Contains(key, StringComparison.Ordinal), key); });
+Test("Cheeky uses real settings schema", () => { var schema = File.ReadAllText(Path.Combine(workspace, "native/cheeky/source/uevr/settings_fields.inc")); foreach (var key in ConfigurationWriters.Cheeky(new()).Split('\n').Where(l => l.Contains('=')).Select(l => l.Split('=')[0].Trim()).Where(k => k != "SchemaVersion")) Require(schema.Contains(key, StringComparison.Ordinal), key); });
 Test("The headset panel's corner is written for OFXR, upper right unless chosen (also for a profile saved without it)", () =>
 {
     Require(ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia }).Contains("panel_position=upper_right"), "the default is where the panel always was");
@@ -884,7 +884,7 @@ Test("Release scripts: a local-only package is refused with -Sign and never sign
         Require(text.Contains("= Get-OfxrPatchSetHash") && text.Contains("= Get-OfxrPatchMarkerPath ") && !text.Contains("ComputeHash") && !text.Contains("dcs-control-patches"), name + " uses the shared functions and has no hash of its own");
     }
     // Cheeky's build stamp covers scripts/build-upstream.ps1: a line changed there asks for a Cheeky rebuild before a release.
-    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
+    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')"), "the inputs of Cheeky's stamp");
 });
 Test("Release scripts: a signed release is uploaded only after test-release.ps1 -Publish passed for exactly those files", () =>
 {
@@ -10595,14 +10595,14 @@ Test("Every value the profile checks accept is written inside the range its comp
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(audioTable, @"\{L""(\w+)"", KeyType::(?:Int|Float), [-\d.]+, ([-\d.]+), ([-\d.]+),"))
             if (Bound(m.Groups[2].Value) is { } lo && Bound(m.Groups[3].Value) is { } hi) Range("DcsQvCull\tAudio\t" + m.Groups[1].Value, lo, hi);
     // Cheeky: addon.cpp reads "Key" into settings.field, settings.cpp stores std::clamp(settings.field, lo, hi).
-    if (Read("external/cheeky/src/addon.cpp") is { } addon && Read("external/cheeky/src/settings.cpp") is { } stored)
+    if (Read("native/cheeky/source/src/addon.cpp") is { } addon && Read("native/cheeky/source/src/settings.cpp") is { } stored)
     {
         var clamps = System.Text.RegularExpressions.Regex.Matches(stored, @"std::clamp\(\s*settings\.(\w+),\s*([-\d.]+F?),\s*([-\d.]+F?)\s*\)").Where(m => Bound(m.Groups[2].Value) is not null && Bound(m.Groups[3].Value) is not null)
             .GroupBy(m => m.Groups[1].Value).ToDictionary(g => g.Key, g => (Bound(g.First().Groups[2].Value)!.Value, Bound(g.First().Groups[3].Value)!.Value));
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(addon, @"get_config_value\(\s*nullptr,\s*config_section,\s*""(\w+)"",\s*settings\.(\w+)\s*\)"))
             if (clamps.TryGetValue(m.Groups[2].Value, out var c)) Range("Cheeky\tCheekyFoveatedDLSS\t" + m.Groups[1].Value, c.Item1, c.Item2);
     }
-    else missing.Add("Cheeky (external/cheeky)");
+    else missing.Add("Cheeky (native/cheeky/source)");
     var vr = AllOn(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax, ColorMode = ColorMode.Enhanced });
     VrProfile[] bases = [vr, vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed }, vr with { DepthBoostMode = DepthBoostMode.Enhanced, Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }];
     double[] grid = [-1000, -100, -20, -10, -5, -4, -3, -2, -1.5, -1, -0.6, -0.5, -0.25, -0.1, 0, 0.0004, 0.0005, 0.001, 0.01, 0.05, 0.1, 0.12, 0.15, 0.19, 0.2, 0.25, 0.3, 0.45,
@@ -13820,7 +13820,7 @@ Test("Live phase 2: the key lists match the components, and the tags follow the 
     Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.backend", "nvidia", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.triple_frame_gen", "1", null, fgMode: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null, current: false));
     // Cheeky: the seventeen keys of dcs_live_keys, each one Cheeky's writer emits (the model only for Original); its start-only keys never.
     var cheeky = IniFile.Parse(ConfigurationWriters.Cheeky(new VrProfile { FoveatedDlss = true, NeuralModel = NeuralModel.Original }));
-    var hpp = File.ReadAllText(Path.Combine(workspace, "patches/cheeky/dcs_live_reload.hpp"));
+    var hpp = File.ReadAllText(Path.Combine(workspace, "native/cheeky/source/uevr/dcs_live_reload.hpp"));
     var liveKeys = cheeky.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.NeuralFile, k, "1", null)).ToArray();
     Require(liveKeys.Length == 17 && liveKeys.All(k => hpp.Contains('"' + k[(k.IndexOf('.') + 1)..] + '"')), "Cheeky live keys: " + string.Join(", ", liveKeys));
     foreach (var key in new[] { "Enabled", "D3D11D3D12Transport", "NrEnabled", "NrFoveated", "NrUseSrFoveation", "NrProcessingOrder", "PeripheralDlaa", "CenterPreset", "D3D12LowerHook", "NrWidth", "NrHeight", "NrWorkingScale", "Width", "Height", "PeripheralDlaaScale", "CenterMode", "AutoStereoAlignment", "EyeCalibrationContinuous" })

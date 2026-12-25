@@ -45,7 +45,7 @@ function Get-CheekyLayer {
     }
 }
 # The layers whose checkout must be exact before a release (scripts/assert-components-current.ps1, the preflight).
-function Get-SourceLayers { Get-OfxrLayer; Get-QuadViewsLayer }
+function Get-SourceLayers { Get-OfxrLayer; Get-QuadViewsLayer; Get-CheekyLayer }
 
 # In the checkout's .git folder: "<sha256> <path>" for every file a sync wrote.
 $LayerSourceRecord = 'dcs-control-source'

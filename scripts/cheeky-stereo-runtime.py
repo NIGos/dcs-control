@@ -3,7 +3,7 @@ one shader corrected, the DLSS 5 decode (colours above paper white keep their hu
 
 Those profiles run upstream's code as it was flown; everything but the bytes of that one shader stays as released. The
 shader is the pinned source's DecodeMain with DCS Control's UpgradeToneMap, the one the Quad Views build uses, taken from
-the patched tree. It is compiled as upstream compiles it (fxc, cs_5_1, /O3) and padded to the old one's size with a
+native/cheeky/source. It is compiled as upstream compiles it (fxc, cs_5_1, /O3) and padded to the old one's size with a
 private-data part, so no offset in the file moves.
 
 The Vulkan copies of the shader in the file stay as they are: DCS is Direct3D 11.
@@ -25,6 +25,7 @@ import zipfile
 
 root = Path(__file__).resolve().parent.parent
 source = root / 'external/cheeky'
+ours_codec = root / 'native/cheeky/source/src/nr_codec_shader.hpp'
 archive = root / '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'
 archive_sha256 = 'd119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c'
 runtime_sha256 = '69ce2e5d79a143580e089502cf776d4ac433923b10afcc2556eb027fd05d864e'
@@ -90,9 +91,9 @@ def main():
     old = compile_decode(hlsl)
     if release.count(old) != 1:
         raise RuntimeError('The pinned source does not compile to the decode shader the runtime holds (another fxc?)')
-    ours = function((source / 'src/nr_codec_shader.hpp').read_text(encoding='utf-8'))
+    ours = function(ours_codec.read_text(encoding='utf-8'))
     if 'DCS Control' not in ours:
-        raise RuntimeError('external/cheeky is not patched: run scripts/patch-cheeky.py first')
+        raise RuntimeError(f'{ours_codec}: UpgradeToneMap does not carry DCS Control\'s change')
     corrected = hlsl.replace(function(hlsl), ours)
     room = len(old) - len(compile_decode(corrected)) - part_header
     if room < len(note):

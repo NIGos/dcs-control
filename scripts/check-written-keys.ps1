@@ -12,7 +12,7 @@
 #                                later one removed is not read by the shipped layer. Without -Require Ofxr, a checkout
 #                                not at the current patch set (its marker, scripts/build-stamp.ps1) is skipped.
 #   QuadViews  settings.cfg      external/quadviews/openxr-api-layer + patches/quadviews + native/quadviews: "<key>"
-#   Cheeky     Cheeky's ini      external/cheeky/src and the sources in patches/cheeky: "<key>"
+#   Cheeky     Cheeky's ini      native/cheeky/source, our whole files, upstream's readers of the ini among them: "<key>"
 # A component whose sources are not here (Ofxr, QuadViews, Cheeky: its external checkout missing) is reported and skipped,
 # unless it is named in -Require: then a skip is a problem (a component build checks its own writer that way).
 # Test sources (test, harness, fake) do not count. Exit 0 = every key is read; 1 = a problem (listed).
@@ -53,7 +53,7 @@ $readers = [ordered]@{
   PupilShift = @{ Text = Sources @('native/pupil_shift', 'native/binaural/include') @(); Pair = $false }
   Ofxr       = @{ Text = Sources @('external/ofxr-djules75/src', 'external/ofxr-djules75/include') @() 'external/ofxr-djules75'; Pair = $true }
   QuadViews  = @{ Text = Sources @('external/quadviews/openxr-api-layer', 'native/quadviews') @('patches/quadviews') 'external/quadviews/openxr-api-layer/layer.cpp'; Pair = $false }
-  Cheeky     = @{ Text = Sources @('external/cheeky/src', 'patches/cheeky') @() 'external/cheeky/src'; Pair = $false }
+  Cheeky     = @{ Text = Sources @('native/cheeky/source') @(); Pair = $false }
 }
 # The OFXR checkout counts only when it carries the current patch set (the marker build-ofxr-djules75.ps1 writes after
 # its patches, scripts/build-stamp.ps1): a fresh, partly patched or mid-rebuild checkout would make every other
