@@ -207,7 +207,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   3. The same with `-Sign`: signed build, sources ZIP, release test (`-Priority BelowNormal` while the PC is in use; the
      timing tests still measure at Normal). The switch is the word for one signature: a build made again needs it again.
   4. Write the text of the GitHub release to `artifacts/release/<number>-release-body.md`, then `-Draft`: tag, draft,
-     files and manual, each file compared with the one here. A waived gate takes the switch of its script (`-MatrixWaiver`, ...).
+     files and manual, each file compared with the one here. A waived gate takes the switch of its script
+     (`-MatrixWaiver`, ...), in each run that needs it.
   5. Check the draft, publish it on GitHub, submit the setup and the ZIP to Microsoft (below), merge to `main`. No script
      does these.
 - The command has no check of its own; what passed is in `artifacts/release/release-state.json`, for one commit and with
