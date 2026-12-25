@@ -10,6 +10,8 @@
 
 #include <openxr/openxr.h>
 #include <openxr/openxr_loader_negotiation.h>
+
+#include "xrfg/provider_api.hpp" // DCS Control (0288): the control snapshot
 #include <openxr/openxr_platform.h>
 
 #include <algorithm>
@@ -592,6 +594,27 @@ bool set_live_free_keys(bool free, bool slots) {
     if (!set("free_cadence", free) || !set("free_cadence_slots", slots)) {
         return false;
     }
+    const std::filesystem::path temporary = g_free_live_ini.wstring() + L".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out << text;
+    }
+    return MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
+// DCS Control (0288): one key's value rewritten in the same way, as the app
+// writes the ini while DCS runs.
+bool set_live_key(const std::string& key, const std::string& value) {
+    std::string text;
+    {
+        std::ifstream in(g_free_live_ini, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const std::size_t at = text.find("\n" + key + "=");
+    if (at == std::string::npos) {
+        return false;
+    }
+    const std::size_t from = at + key.size() + 2;
+    text.replace(from, text.find_first_of("\r\n", from) - from, value);
     const std::filesystem::path temporary = g_free_live_ini.wstring() + L".tmp";
     {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
@@ -1728,7 +1751,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
         }
     }
     // DCS Control (0029): dcs-presenter-stall's one stall.
-    if (g_presenter_stall_mode &&
+    // DCS Control (0288): and those of XRFG_TEST_LIVE_FLOW.
+    if ((g_presenter_stall_mode || g_deep_hold_mode) &&
         GetCurrentThreadId() != g_test_application_thread_id &&
         GetCurrentThreadId() !=
             g_application_wait_thread_id.load(std::memory_order_acquire)) {
@@ -7595,6 +7619,52 @@ int call_chain_main(int argc, char** argv) {
             // The session's end submits no layers; checked up to here.
             std::scoped_lock lock(g_end_records_mutex);
             deep_hold_destroy_from = g_end_records.size();
+        }
+        // DCS Control (0288): XRFG_TEST_LIVE_FLOW=1: the flow resolution
+        // changed twice in flight, each rebuilding the synthesizer in the
+        // xrEndFrame that takes it in. Over the first one the runtime holds
+        // the presenter for longer than the application waits for it (500 ms,
+        // GenerationStall), so a pair queued before the rebuild goes out
+        // behind it. The queue the runtime reads through (the layer's own,
+        // XRFG_TEST_OWN_BINDING_QUEUE, as in DCS) has to finish its work all
+        // the same.
+        if (g_deep_hold_mode && GetEnvironmentVariableA("XRFG_TEST_LIVE_FLOW", nullptr, 0) != 0) {
+            const auto snapshot = reinterpret_cast<int (*)(OFXR_ControlSnapshotV1*)>(
+                GetProcAddress(module, "OFXR_GetControlSnapshotV1"));
+            OFXR_ControlSnapshotV1 before{};
+            OFXR_ControlSnapshotV1 now{};
+            g_simulated_render_us = 12'000;
+            int frames = 0;
+            const auto run = [&](int count) {
+                for (int index = 0; sequence_succeeded && index < count; ++index, ++frames) {
+                    sequence_succeeded = run_frame(true);
+                }
+            };
+            run(200);
+            sequence_succeeded = sequence_succeeded && snapshot != nullptr && snapshot(&before) != 0;
+            g_presenter_stall_ms = 1500;
+            for (const char* scale : {"75", "50"}) {
+                sequence_succeeded = sequence_succeeded && set_live_key("nvidia_input_scale", scale);
+                run(150);
+                ComPtr<ID3D12Fence> drained;
+                sequence_succeeded = sequence_succeeded && g_runtime_queue != nullptr &&
+                    SUCCEEDED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(drained.GetAddressOf()))) &&
+                    SUCCEEDED(g_runtime_queue->Signal(drained.Get(), 1));
+                for (int waited = 0; sequence_succeeded && drained->GetCompletedValue() < 1; waited += 5) {
+                    if (waited >= 3000) {
+                        std::cerr << "live flow: the runtime's queue stands still\n";
+                        sequence_succeeded = false;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            sequence_succeeded = sequence_succeeded && snapshot(&now) != 0;
+            std::cout << "LIVE_FLOW frames=" << frames << " revisions=" << now.revision - before.revision << '\n';
+            if (!sequence_succeeded || now.revision != before.revision + 2 || now.pending != 0 || now.errors != 0) {
+                std::cerr << "live flow: the application stood still at frame " << frames << " of 500, revisions "
+                          << now.revision - before.revision << '\n';
+                sequence_succeeded = false;
+            }
         }
         if (g_deep_hold_mode && !g_release_offset_mode) {
             // The late frames go past the slack the steady ones leave by a

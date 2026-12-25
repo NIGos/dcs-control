@@ -1047,6 +1047,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
 
         add_executable(xrfg_layer_call_chain tests/layer_call_chain.cpp)
         target_include_directories(xrfg_layer_call_chain PRIVATE
+            include
             "${XRFG_OPENXR_SDK_ROOT}/include"
             "${XRFG_VULKAN_INCLUDE_DIR}")
         target_compile_features(xrfg_layer_call_chain PRIVATE cxx_std_20)
@@ -1139,6 +1140,27 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_pipelined_deep_hold_refused_frames PROPERTIES TIMEOUT 120
             ENVIRONMENT "XRFG_TEST_REFUSE_SUBMISSIONS=100,101,150,151,152,300,repeat")
+        # DCS Control (0288): the flow resolution changed twice while the same
+        # scenario runs, once with the runtime holding the presenter, the
+        # smooth cursor on: no frame stands still behind a fence value from
+        # before the rebuild, and every rebuilt synthesizer has the cursor
+        # again (smooth_cursor result=2 c=0, the first one and two rebuilt).
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini" live_flow_ini)
+        string(REPLACE "[ofxr]" "[ofxr]\nsmooth_cursor=1" live_flow_ini "${live_flow_ini}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_live_flow.ini" "${live_flow_ini}")
+        add_test(
+            NAME xrfg_layer_pipelined_deep_hold_live_flow
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_live_flow.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/live-flow"
+                "-DMODE=dcs-deep-hold"
+                "-DEXPECT_FLIGHT=op=smooth_cursor result=2 .* c=0$"
+                "-DEXPECT_FLIGHT_COUNT=3"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_pipelined_deep_hold_live_flow PROPERTIES TIMEOUT 120
+            ENVIRONMENT "XRFG_TEST_LIVE_FLOW=1;XRFG_TEST_OWN_BINDING_QUEUE=1")
         # DCS Control (0262): [ofxr] presenter_priority=2: the presenter's
         # thread runs at the highest normal priority (961 a=2 b=2 c=0). The
         # scenario's own checks hold with it.

@@ -1065,7 +1065,8 @@ public:
         std::uint32_t view, std::span<const float> tangent_xy) noexcept;
     // DCS VR Control (0010): turns the smooth cursor on with its templates
     // (see D3D12SmoothCursorOptions and smooth_cursor.hlsl). Only before the
-    // first submission; E_ILLEGAL_METHOD_CALL afterwards. Off by default.
+    // first submission, or the first after a reconfigure (0288);
+    // E_ILLEGAL_METHOD_CALL afterwards. Off by default.
     [[nodiscard]] HRESULT set_smooth_cursor(
         const D3D12SmoothCursorOptions& options) noexcept;
     // The Windows cursor's position (GetCursorPos, screen pixels) and the
@@ -1189,6 +1190,8 @@ public:
         std::span<ID3D12Resource* const> synthetic_destination_images) noexcept;
 
     // Caller excludes presenter use and new history captures. Keeps XR destinations.
+    // DCS Control (0288): and the fences and where their values stand, so a
+    // ticket from before it can still be waited for.
     [[nodiscard]] HRESULT reconfigure(D3D12OpticalFlowBackend backend,
         D3D12NvidiaOpticalFlowOptions options) noexcept;
 

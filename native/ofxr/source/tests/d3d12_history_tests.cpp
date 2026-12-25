@@ -2654,6 +2654,113 @@ void test_synthesis_on_a_dedicated_queue(D3D12WarpFixture& fixture) {
     // crashed six call-chain tests at process teardown.
 }
 
+// True when everything queued on `queue` so far completes within the timeout.
+bool queue_drains_within(D3D12WarpFixture& fixture, ID3D12CommandQueue* queue, DWORD milliseconds) {
+    ComPtr<ID3D12Fence> fence;
+    require_hresult(fixture.device()->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+        IID_PPV_ARGS(fence.GetAddressOf())), "drain fence creation");
+    require_hresult(queue->Signal(fence.Get(), 1), "drain fence signal");
+    if (fence->GetCompletedValue() >= 1) return true;
+    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    require(event != nullptr, "drain event creation");
+    require_hresult(fence->SetEventOnCompletion(1, event), "drain event");
+    const bool done = WaitForSingleObject(event, milliseconds) == WAIT_OBJECT_0;
+    CloseHandle(event);
+    return done;
+}
+
+// DCS Control (0288, after upstream V499's test): frames handed out before a
+// live rebuild (reconfigure) carry their fence values past it: the presenter
+// joins the runtime's queue on them and asks for their held-back copies.
+// Those joins complete, on the rebuilt synthesizer's fence and with the
+// values going on from where they were.
+void test_reconfigure_keeps_fence_values_in_flight(D3D12WarpFixture& fixture) {
+    D3D12_COMMAND_QUEUE_DESC queue_description{};
+    queue_description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandQueue> synthesis_queue;
+    require_hresult(fixture.device()->CreateCommandQueue(
+        &queue_description, IID_PPV_ARGS(synthesis_queue.GetAddressOf())),
+        "reconfigure test queue creation");
+    std::array<ComPtr<ID3D12Resource>, 3> sources{
+        create_source_texture(fixture), create_source_texture(fixture), create_source_texture(fixture)};
+    std::array<ComPtr<ID3D12Resource>, 2> currents{
+        create_source_texture(fixture), create_source_texture(fixture)};
+    std::array<ComPtr<ID3D12Resource>, 2> synthetics{
+        create_source_texture(fixture), create_source_texture(fixture)};
+    std::array<ID3D12Resource*, 3> source_pointers{sources[0].Get(), sources[1].Get(), sources[2].Get()};
+    std::array<ID3D12Resource*, 2> current_pointers{currents[0].Get(), currents[1].Get()};
+    std::array<ID3D12Resource*, 2> synthetic_pointers{synthetics[0].Get(), synthetics[1].Get()};
+    auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+    require(operation_succeeded(history->initialize(fixture.device(), fixture.queue(),
+        std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+        D3D12_RESOURCE_STATE_RENDER_TARGET)), "reconfigure test history initialization");
+    xrfg::D3D12FrameSynthesizer synthesizer;
+    require(operation_succeeded(synthesizer.initialize(fixture.device(), synthesis_queue.Get(), history,
+        std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+        std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+        kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET)), "reconfigure test synthesizer initialization");
+    const ReprojectionViews views = make_reprojection_views();
+
+    std::uint64_t last_value = 0;
+    std::uint32_t frame = 0;
+    // As the layer's frames: joined to the synthesis queue, primed first,
+    // then pairs whose current copy is held back, two rebuilds one after
+    // the other.
+    for (std::uint32_t round = 0; round < 3; ++round) {
+        std::vector<xrfg::D3D12FrameSynthesisTicket> in_flight;
+        for (std::uint32_t index = 0; index < 4; ++index, ++frame) {
+            require(operation_succeeded(synthesizer.synchronize_producer_queue(fixture.queue())),
+                "reconfigure test producer join");
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            require(operation_succeeded(history->capture(frame % 2, &capture)) &&
+                operation_succeeded(history->commit(capture)), "reconfigure test capture");
+            xrfg::D3D12FrameSynthesisTicket ticket{};
+            if (index == 0) {
+                require(operation_succeeded(synthesizer.submit_prime(capture, views, 0, &ticket)),
+                    "reconfigure test prime");
+            } else {
+                require(operation_succeeded(synthesizer.submit_pair(capture, views, views,
+                    index % 2, (index + 1) % 2, &ticket, std::nullopt, {}, true)),
+                    "reconfigure test pair");
+                in_flight.push_back(ticket);
+                if (index < 3) {
+                    require(operation_succeeded(synthesizer.flush_current_copy(
+                        fixture.queue(), ticket.fence_value)), "reconfigure test copy flush");
+                }
+            }
+            require(ticket.fence_value > last_value &&
+                (ticket.synthetic_fence_value == 0 || ticket.synthetic_fence_value > last_value),
+                "the rebuilt synthesizer began its fence values again");
+            last_value = ticket.fence_value;
+            require(operation_succeeded(synthesizer.wait_for_previous_submission(2000)),
+                "reconfigure test submission");
+        }
+        // The change, the last pair's copy not flushed yet.
+        require(operation_succeeded(synthesizer.reconfigure(
+            xrfg::D3D12OpticalFlowBackend::fidelity_fx, xrfg::D3D12NvidiaOpticalFlowOptions{})),
+            "reconfigure failed");
+        // The presenter, with the frames it still holds.
+        for (const auto& ticket : in_flight) {
+            require(operation_succeeded(synthesizer.synchronize_consumer_queue(fixture.queue(), ticket)),
+                "join on a frame from before the rebuild");
+            require(operation_succeeded(synthesizer.flush_current_copy(fixture.queue(), ticket.fence_value)),
+                "flush for a frame from before the rebuild");
+        }
+        require(queue_drains_within(fixture, fixture.queue(), 5000),
+            "the runtime's queue waits for a fence value from before the rebuild");
+        // Everything submitted has completed: nothing the rebuilt one reports
+        // is still to come.
+        ComPtr<ID3D12Fence> reads;
+        std::uint64_t reads_value = 0;
+        const HRESULT asked = synthesizer.submitted_reads_fence(reads.GetAddressOf(), &reads_value);
+        require(asked == S_FALSE || (asked == S_OK && reads->GetCompletedValue() >= reads_value),
+            "the rebuilt synthesizer names reads that nobody will complete");
+        require(operation_succeeded(synthesizer.wait_for_previous_submission(0)),
+            "the rebuilt synthesizer is busy before its first submission");
+    }
+    require(operation_succeeded(synthesizer.wait_for_idle()), "idle after the rebuilds");
+}
+
 void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
     std::array<ComPtr<ID3D12Resource>, 3> sources{
         create_source_texture(fixture),
@@ -4743,6 +4850,9 @@ struct CursorScenario {
     // view-locked cursor and the previous frame is warped into the current
     // camera.
     float yaw{0.0F};
+    // DCS Control (0288): the synthesizer ran two frames and was rebuilt
+    // (reconfigure) before these.
+    bool rebuilt{false};
 };
 
 struct CursorRun {
@@ -4823,6 +4933,28 @@ struct CursorRun {
         "cursor: synthesizer initialization");
     if (scenario.feature) {
         xrfg::D3D12SmoothCursorOptions options{};
+        if (scenario.rebuilt) {
+            // As the layer does it (0269): set up, frames, a rebuild, set up
+            // again below - with the fence values going on (0288).
+            xrfg::D3D12SmoothCursorOptions before{};
+            before.enabled = true;
+            before.templates.push_back(xrfg::built_in_arrow_template());
+            require(synthesizer.set_smooth_cursor(before) == S_OK, "cursor: before the rebuild");
+            xrfg::D3D12HistoryCaptureTicket earlier{};
+            xrfg::D3D12FrameSynthesisTicket earlier_ticket{};
+            require(operation_succeeded(history->capture(0, &earlier)) &&
+                        operation_succeeded(history->commit(earlier)) &&
+                        operation_succeeded(synthesizer.submit_prime(earlier, previous_views, 0, &earlier_ticket)),
+                "cursor: prime before the rebuild");
+            fixture.drain_queue(60'000);
+            require(operation_succeeded(history->capture(1, &earlier)) &&
+                        operation_succeeded(history->commit(earlier)) &&
+                        operation_succeeded(synthesizer.submit_pair(
+                            earlier, current_views, current_views, 0, 1, &earlier_ticket)),
+                "cursor: pair before the rebuild");
+            fixture.drain_queue(60'000);
+            require(operation_succeeded(synthesizer.reconfigure(backend, nvidia_options)), "cursor: rebuild");
+        }
         options.enabled = true;
         // DCS Control (0082): XRFG_TEST_CURSOR_FOLLOW=1 runs this rig with `cursor_follow_mouse`.
         options.follow_mouse = GetEnvironmentVariableA("XRFG_TEST_CURSOR_FOLLOW", nullptr, 0) != 0;
@@ -5031,6 +5163,15 @@ void test_smooth_cursor(
         off.feature = false;
         const CursorRun with = run_cursor_scenario(fixture, backend, nvidia_options, on);
         const CursorRun without = run_cursor_scenario(fixture, backend, nvidia_options, off);
+        // DCS Control (0288): the same picture from a rebuilt synthesizer.
+        if (variant == 0) {
+            CursorScenario again = on;
+            again.rebuilt = true;
+            const CursorRun rebuilt = run_cursor_scenario(fixture, backend, nvidia_options, again);
+            require(rebuilt.stats.drawn == with.stats.drawn && rebuilt.synthetic == with.synthetic &&
+                    rebuilt.current_output == with.current_output,
+                "cursor: a rebuilt synthesizer draws another picture");
+        }
         // (0011) The NVIDIA path composes 3X's two synthetics in one pass:
         // the same frames as one pass per synthetic.
         if (triple && backend == xrfg::D3D12OpticalFlowBackend::nvidia) {
@@ -7304,6 +7445,14 @@ int main() {
             return 0;
         }
         D3D12WarpFixture fixture;
+        // DCS Control (0288): the live rebuild alone.
+        if (GetEnvironmentVariableA("XRFG_TEST_RECONFIGURE", nullptr, 0)) {
+            test_reconfigure_keeps_fence_values_in_flight(fixture);
+            test_smooth_cursor(fixture);
+            fixture.require_no_debug_errors();
+            std::cout << "D3D12 live rebuild tests passed\n";
+            return 0;
+        }
         test_stereo_capture_ring(fixture);
         test_capture_is_async_and_consumer_fence_blocks_reuse(fixture);
         test_pending_consumer(fixture); // DCS Control (0264)
@@ -7318,6 +7467,7 @@ int main() {
         test_cockpit_depth_composition(fixture); // DCS Control (0035)
         test_focus_edge_band(fixture); // DCS Control (0034)
         test_synthesis_on_a_dedicated_queue(fixture);
+        test_reconfigure_keeps_fence_values_in_flight(fixture); // DCS Control (0288)
         test_double_wide_single_slice_views(fixture);
         test_stereo_motion_synthesis_beats_same_pixel_blend(fixture);
         test_dlss_motion_vector_stereo_stream_pairing(fixture);

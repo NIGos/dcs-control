@@ -1973,6 +1973,9 @@ struct D3D12FrameSynthesizer::Impl {
     UINT flow_height{};
     UINT flow_block_size{};
     std::uint64_t next_fence_value{1};
+    // DCS Control (0288): next_fence_value before this Impl's first
+    // submission: 1, or where the one before it stopped (continue_fences_of).
+    std::uint64_t first_fence_value{1};
     std::uint64_t last_submitted_fence_value{};
     // Set by each submit_pair from the interval its two captures span. Half
     // is only correct when the application runs at exactly half the display
@@ -4404,8 +4407,9 @@ struct D3D12FrameSynthesizer::Impl {
             return E_UNEXPECTED;
         }
         // Before any submission: the templates are uploaded on the queue
-        // ahead of everything that reads them.
-        if (cursor_enabled || next_fence_value != 1U) {
+        // ahead of everything that reads them. DCS Control (0288): this
+        // Impl's own submissions; a rebuilt one starts past the old values.
+        if (cursor_enabled || next_fence_value != first_fence_value) {
             return E_ILLEGAL_METHOD_CALL;
         }
         if (!options.enabled) {
@@ -12632,6 +12636,21 @@ struct D3D12FrameSynthesizer::Impl {
         return S_OK;
     }
 
+    // DCS Control (0288, upstream V499): a live rebuild signals the old
+    // Impl's fences on from where it stopped. A frame handed out before it
+    // still carries the old values, and the presenter joins the runtime's
+    // queue on them afterwards: on a new fence they lay minutes ahead, with
+    // that queue parked until then. `old` is idle; its destructor drains its
+    // queue on the next acquire value, so this one starts behind it.
+    void continue_fences_of(const Impl& old) noexcept {
+        fence = old.fence;
+        next_fence_value = old.next_fence_value;
+        first_fence_value = old.next_fence_value;
+        last_submitted_fence_value = old.last_submitted_fence_value;
+        acquire_fence = old.acquire_fence;
+        next_acquire_fence_value = old.next_acquire_fence_value + 1;
+    }
+
     // DCS Control (0232): keep_on_timeout (wait_for_idle_for_retry): a plain
     // time-out (ERROR_TIMEOUT, the GPU still busy past kFenceWaitBoundMs)
     // leaves synthesis on; any other failure turns it off, as always.
@@ -12802,6 +12821,7 @@ HRESULT D3D12FrameSynthesizer::reconfigure(D3D12OpticalFlowBackend backend,
         if (FAILED(result)) return result;
         candidate->queue_ordered_destinations = impl_->queue_ordered_destinations; // 0258
         candidate->current_in_place = impl_->current_in_place; // 0278
+        candidate->continue_fences_of(*impl_); // 0288
         // DCS Control (0059): the old Impl goes with consumer_mutex_ held,
         // so no join is still using its fence or queue.
         std::scoped_lock consumer_lock(consumer_mutex_);
