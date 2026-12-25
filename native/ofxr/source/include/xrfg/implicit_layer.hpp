@@ -233,6 +233,13 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_steady_2x_deadline(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0292). `[ofxr] compositor_pacing`: on a SteamVR runtime, the
+// hand-over follows the compositor's own start and a whole refresh of error is
+// taken back in one step (xrfg/compositor_pacing.hpp). Off unless set to 1;
+// read once per session.
+[[nodiscard]] bool read_compositor_pacing(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS Control (0079). `[ofxr] cadence_accountable`: adaptive cadence at the
 // shallow depth, off SteamVR (GitHub #23). The application's release is
 // moved a slot earlier when first synthetics keep being handed over late

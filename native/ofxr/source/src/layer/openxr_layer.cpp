@@ -21,6 +21,7 @@
 #include "xrfg/provider_api.hpp"
 #include <atomic>
 #include "xrfg/openxr_fps_overlay.hpp"
+#include "xrfg/compositor_pacing.hpp"
 #include "xrfg/steamvr_delivery.hpp"
 
 #include <windows.h>
@@ -1475,6 +1476,14 @@ struct SessionState {
     // 4.0 and 5.0 ms across three titles on one machine, so 3 ms buys
     // clearance without approaching it.
     std::chrono::nanoseconds presenter_submit_margin{3'000'000};
+    // DCS Control (0292): `[ofxr] compositor_pacing` (off unless 1), read at the
+    // session's creation, SteamVR only: the margin follows the compositor's own
+    // start, and a hand-over a whole refresh early is moved at once. The second
+    // is guarded by presenter_mutex: how much longer than a period the next
+    // hold may be, so that such a step is held and not cut off at one period.
+    bool compositor_pacing_enabled{};
+    xrfg::CompositorPacing compositor_pacing;
+    std::chrono::nanoseconds presenter_extra_hold{};
     std::uint32_t presenter_vsync_tick{};
     // Serializes each generated synthetic/real frame pair atomically with
     // respect to application frame calls. A successful application wait owns
@@ -8933,6 +8942,9 @@ XrResult layer_create_session_impl(
     // DCS Control (0078): see SessionState::leader_lead_enabled.
     state->leader_lead_enabled = !dispatch->steamvr_runtime &&
         xrfg::implicit_layer::read_leader_lead(current_layer_directory());
+    // DCS Control (0292): see SessionState::compositor_pacing_enabled.
+    state->compositor_pacing_enabled = dispatch->steamvr_runtime &&
+        xrfg::implicit_layer::read_compositor_pacing(current_layer_directory());
     // DCS Control (0138): see SessionState::steady_two_deadline_enabled.
     state->steady_two_deadline_enabled =
         xrfg::implicit_layer::read_steady_2x_deadline(current_layer_directory());
@@ -13991,9 +14003,11 @@ void pace_presenter_submission(
                 // Never hold longer than one period, whatever the schedule
                 // says. Pacing exists to stop submissions bunching up; it must
                 // never be able to hold the presenter back instead.
-                ready_at = std::min(ready_at, entered + period);
+                // DCS Control (0292): but for the whole refresh just stepped.
+                ready_at = std::min(ready_at, entered + period + state->presenter_extra_hold);
                 remaining = ready_at - entered;
             }
+            state->presenter_extra_hold = {};
             {
                 // The one restoring force on the grid's phase. Every other
                 // path here moves the deadline later - the catch-up adds whole
@@ -15950,6 +15964,23 @@ void continuous_presenter_main(
                         const auto left_at_submit =
                             std::chrono::microseconds(
                                 static_cast<std::int64_t>(remaining) - 1000);
+                        // DCS Control (0292): 917, a the margin from here on
+                        // and b the one before, in ns; written when it moves
+                        // by a tenth of a millisecond or more.
+                        if (state->compositor_pacing_enabled) {
+                            const auto margin = state->compositor_pacing.margin(scanout);
+                            const auto moved = margin - state->presenter_submit_margin;
+                            if (moved >= std::chrono::microseconds(100) ||
+                                moved <= -std::chrono::microseconds(100)) {
+                                xrfg::bridge_flight_logger().event(
+                                    xrfg::BridgeFlightOperation::presenter_vsync_lock,
+                                    917,
+                                    static_cast<std::uint64_t>(margin.count()),
+                                    static_cast<std::uint64_t>(state->presenter_submit_margin.count()),
+                                    remaining);
+                                state->presenter_submit_margin = margin;
+                            }
+                        }
                         auto error = std::chrono::duration_cast<
                             std::chrono::nanoseconds>(left_at_submit) -
                             state->presenter_submit_margin;
@@ -15981,6 +16012,25 @@ void continuous_presenter_main(
                         // above and never crosses zero into the rollover the
                         // API warns about. The bound is a safety rail for an
                         // absurd reading, not part of the control law.
+                        // DCS Control (0292): a whole refresh early is taken
+                        // back at once; what is left goes the usual way. 918:
+                        // a the error, b the step, in ns.
+                        if (state->compositor_pacing_enabled) {
+                            const auto whole =
+                                state->compositor_pacing.whole_refreshes(error, scanout);
+                            if (whole > std::chrono::nanoseconds::zero()) {
+                                xrfg::bridge_flight_logger().event(
+                                    xrfg::BridgeFlightOperation::presenter_vsync_lock,
+                                    918,
+                                    static_cast<std::uint64_t>(error.count()),
+                                    static_cast<std::uint64_t>(whole.count()),
+                                    remaining);
+                                error -= whole;
+                                std::scoped_lock lock(state->presenter_mutex);
+                                state->presenter_next_submit += whole;
+                                state->presenter_extra_hold = whole;
+                            }
+                        }
                         const auto acquire_step_ceiling = scanout / 2;
                         if (error > kAcquireDeadBand ||
                             error < -kAcquireDeadBand) {
@@ -16622,6 +16672,12 @@ void continuous_presenter_main(
         if (state->steamvr_delivery) {
             if (const auto presented =
                     state->steamvr_delivery->last_presentation()) {
+                if (state->compositor_pacing_enabled) { // DCS Control (0292)
+                    state->compositor_pacing.note_start(
+                        presented->compositor_render_start_ms,
+                        std::chrono::nanoseconds(static_cast<std::int64_t>(
+                            state->presenter_display_period)));
+                }
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::presenter_frame_presented,
                     presented->mispresented,

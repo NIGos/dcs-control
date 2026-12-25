@@ -71,6 +71,14 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_core_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_core_tests COMMAND xrfg_core_tests)
+    # DCS Control (0292): where the SteamVR presenter hands over.
+    add_executable(xrfg_compositor_pacing_tests tests/compositor_pacing_tests.cpp)
+    target_link_libraries(xrfg_compositor_pacing_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_compositor_pacing_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_compositor_pacing_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_compositor_pacing_tests COMMAND xrfg_compositor_pacing_tests)
     add_executable(xrfg_fps_overlay_tests tests/fps_overlay_tests.cpp)
     target_link_libraries(xrfg_fps_overlay_tests PRIVATE xrfg_core)
     add_test(NAME xrfg_fps_overlay_tests COMMAND xrfg_fps_overlay_tests)
@@ -1405,6 +1413,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     "-DMODE=${mode}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
             set_tests_properties(xrfg_layer_shallow_${mode} PROPERTIES TIMEOUT 60)
+        endforeach()
+        # DCS Control (0292): the SteamVR scenarios with compositor_pacing=1
+        # hold as they are; without an OpenVR compositor it changes nothing.
+        foreach(mode steamvr-presenter steamvr-destroy-space dcs)
+            add_test(
+                NAME xrfg_layer_compositor_pacing_${mode}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_compositor_pacing.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/compositor-pacing-${mode}"
+                    "-DMODE=${mode}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+            set_tests_properties(xrfg_layer_compositor_pacing_${mode} PROPERTIES TIMEOUT 60)
         endforeach()
         # "3X Frame Gen": two synthetics per application frame. The bridged
         # D3D11 scenario runs it inline and its own assertions hold whatever

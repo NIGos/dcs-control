@@ -401,6 +401,12 @@ bool read_leader_lead_fixed(
     return read_ofxr_switch(module_directory, L"leader_lead_fixed", false);
 }
 
+// DCS Control (0292): off unless set to 1.
+bool read_compositor_pacing(
+    const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"compositor_pacing", false);
+}
+
 // DCS Control (0138).
 bool read_steady_2x_deadline(
     const std::filesystem::path& module_directory) noexcept {
