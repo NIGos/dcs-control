@@ -8,7 +8,7 @@
 #   pwsh -NoProfile -File test-front.ps1 [-Runner <run-scenario-fgdiag.ps1 or its .next>] [-Desktop]
 param([string]$Runner = (Join-Path $PSScriptRoot 'run-scenario-fgdiag.ps1'), [switch]$Desktop)
 $ErrorActionPreference = 'Stop'
-$script:fails = 0
+$script:fails = 0; $dn = "FrontTestDcs$PID"   # a name of this run's own
 function Check([bool]$Ok, [string]$What, $Detail = '') { if ($Ok) { "PASS $What" } else { $script:fails++; "FAIL $What | $Detail" } }
 $ast = [Management.Automation.Language.Parser]::ParseFile($Runner, [ref]$null, [ref]$null)
 Add-Type -AssemblyName System.Drawing
@@ -16,7 +16,7 @@ foreach ($i in $ast.FindAll({ $args[0] -is [Management.Automation.Language.IfSta
 foreach ($n in 'Get-DcsWin', 'Assert-RigNotStopped', 'Get-ForegroundInfo', 'Focus-Window', 'Stop-ShellHost', 'Keep-DcsFront', 'Wait-DcsFront') {
   $f = $ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
   if (-not $f) { "FAIL the runner has no $n"; exit 1 }
-  $text = $f.Extent.Text.Replace('Get-Process DCS ', 'Get-Process FrontTestDcs ')
+  $text = $f.Extent.Text.Replace('Get-Process DCS ', "Get-Process $dn ")
   if (-not $Desktop) { $text = $text.Replace('[Rig.W]::', '[Sim.W]::').Replace('[Rig.S]::keybd_event', '[void][Sim.W]::Key') }
   . ([scriptblock]::Create($text))
 }
@@ -38,7 +38,7 @@ namespace Sim { public static class W {
   public static void SwitchToThisWindow(IntPtr h, bool a) { SetForegroundWindow(h); } public static int Key(int a, int b, int c, UIntPtr d) { return 0; }
 } }
 '@
-  function Get-DcsWin { $p = Get-Process FrontTestDcs -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { [IntPtr]$p.Id } else { [IntPtr]::Zero } }
+  function Get-DcsWin { $p = Get-Process $dn -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { [IntPtr]$p.Id } else { [IntPtr]::Zero } }
 }
 function Get-Front { if ($Desktop) { [Rig.W]::GetForegroundWindow() } else { [Sim.W]::GetForegroundWindow() } }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "front-$PID"; $shellDir = Join-Path $tmp 'ShellExperienceHost_test'; $else = Join-Path $tmp 'elsewhere'
@@ -60,9 +60,9 @@ class F : Form {
     Application.Run(f); } }
 '@ | Set-Content (Join-Path $tmp 'w.cs')
 $csc = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:winexe "/out:$(Join-Path $tmp 'FrontTestDcs.exe')" (Join-Path $tmp 'w.cs') | Out-Null
+& $csc /nologo /target:winexe "/out:$(Join-Path $tmp "$dn.exe")" (Join-Path $tmp 'w.cs') | Out-Null
 $shell = Join-Path $shellDir 'ShellExperienceHost.exe'; $fake = Join-Path $else 'ShellExperienceHost.exe'; $app = Join-Path $tmp 'FrontTestApp.exe'
-foreach ($x in $shell, $fake, $app) { Copy-Item (Join-Path $tmp 'FrontTestDcs.exe') $x }
+foreach ($x in $shell, $fake, $app) { Copy-Item (Join-Path $tmp "$dn.exe") $x }
 $windows = @(Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | ForEach-Object Id)   # the real one, if it runs
 $mine = [Collections.Generic.List[object]]::new()
 $how = $(if ($Desktop) { 'grab' } else { 'none' })
@@ -72,7 +72,7 @@ function Reset-Front { $Script:KeepFront = $true; $Script:FrontRestores = 0; $Sc
 $job = $null
 try {
   $Script:ShellHostRoot = Join-Path $tmp 'ShellExperienceHost_'
-  $dcs = Start-Process (Join-Path $tmp 'FrontTestDcs.exe') -ArgumentList 'stand-in', $(if ($Desktop) { 'stay' } else { 'none' }) -PassThru; $mine.Add($dcs); Start-Sleep 2
+  $dcs = Start-Process (Join-Path $tmp "$dn.exe") -ArgumentList 'stand-in', $(if ($Desktop) { 'stay' } else { 'none' }) -PassThru; $mine.Add($dcs); Start-Sleep 2
   Reset-Front; Keep-DcsFront -Now; $sw = [Diagnostics.Stopwatch]::StartNew(); $r = Wait-DcsFront 3 20
   Check ($r -eq '' -and $sw.Elapsed.TotalSeconds -lt 6) 'nothing in the way: open after the hold time' "$r $($sw.Elapsed.TotalSeconds) $notes"
 
@@ -84,7 +84,8 @@ try {
   Check (($notes -join "`n") -match "ShellExperienceHost 'New notification', process $($g.Id) stopped \(time 1 in this start\)") 'and the log says so' "$notes"
 
   $job = Start-ThreadJob { param($exe, $ids, $how) while ($true) { if (-not (Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) { $ids.Add((Start-Process $exe -ArgumentList '"New notification"', $how -PassThru)) }; Start-Sleep -Milliseconds 300 } } -ArgumentList $shell, $mine, $how
-  Start-Sleep 2; Reset-Front; Keep-DcsFront -Now; $r = Wait-DcsFront 8 60
+  Start-Sleep 2; Reset-Front; Keep-DcsFront -Now
+  foreach ($i in 1..5) { $r = Wait-DcsFront 8 60; if ($notes -match 'left alone for the rest') { break } }   # one round on a quiet PC; under full load 60 s hold only two or three tries
   Check ($Script:ShellStops -eq 4 -and @($notes -match 'left alone for the rest').Count -eq 1) 'back each time: four tries, then left alone, said once' "$($Script:ShellStops) $($notes -join "`n")"
   Check ($r -match "^DCS not in front for 8 s .*'New notification' of ShellExperienceHost in \d+ %.*4 time\(s\)") 'and the gate names it' $r
   Stop-Job $job; Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $shell } | Stop-Process -Force; Start-Sleep 1

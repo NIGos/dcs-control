@@ -40,9 +40,10 @@ try {
   Run @('-ResCommit', 'cccc') -NoRes; Check ($ran -eq 'rcsmoke,verifyr12,pinblock2,soak,stockall') 'a commit without a package: not flown' $ran
   Good; $stamp = (Get-Date).AddMinutes(5).ToString('s'); Stub 'fly-r12-pinblock2.ps1' 'pinblock2' 'GO' 0 "Set-Content '$ev' '$stamp driver event, nvlddmkm 153'"
   Run; Check ($rc -eq 2 -and $ran -eq 'rcsmoke,verifyr12,pinblock2' -and $log -match 'CHAIN STOPPED: 1 new driver event' -and $log -match 'soak: not started') 'a driver event after a part: stopped, 2' "$rc $ran"
-  Set-Content $ev ''; Good; Stub 'fly-r12-pinblock2.ps1' 'pinblock2' 'GO' 0 "Start-Process ping -ArgumentList '-n 15 127.0.0.1' -WindowStyle Hidden"
-  Run -Dcs 'PING'; Check ($rc -eq 2 -and $ran -eq 'rcsmoke,verifyr12,pinblock2' -and $log -match 'CHAIN STOPPED: DCS still runs after pinblock2') 'DCS left running: the next part does not start, 2' "$rc $ran"
-  Run -Dcs 'PING'; Check ($rc -eq 2 -and -not $ran -and $log -match 'DCS still runs before the first part') 'DCS running at the start: nothing starts, 2' "$rc $ran"
+  $pn = "ChainTestDcs$PID"; Copy-Item "$env:windir\System32\PING.EXE" "$tmp\$pn.exe"   # a name of this run's own: other tests on the PC use ping too
+  Set-Content $ev ''; Good; Stub 'fly-r12-pinblock2.ps1' 'pinblock2' 'GO' 0 "Start-Process '$tmp\$pn.exe' -ArgumentList '-n 90 127.0.0.1' -WindowStyle Hidden"
+  Run -Dcs $pn; Check ($rc -eq 2 -and $ran -eq 'rcsmoke,verifyr12,pinblock2' -and $log -match 'CHAIN STOPPED: DCS still runs after pinblock2') 'DCS left running: the next part does not start, 2' "$rc $ran"
+  Run -Dcs $pn; Check ($rc -eq 2 -and -not $ran -and $log -match 'DCS still runs before the first part') 'DCS running at the start: nothing starts, 2' "$rc $ran"
   Good; Run @('-Background'); Check ($rc -eq 1 -and $ran -eq 'rcsmoke bg,soak bg' -and $log -match 'rcsmoke: REPORT, still owed in front: SMOKE PASS \(background\)' -and $log -match 'soak: REPORT, still owed in front: SOAK PASS \(background\)' -and $log -match 'verify: NOT FLOWN: not in the background' -and $log -match 'pinblock2: NOT FLOWN: not in the background') '-Background: only the smoke and the soak, each with the switch' "$rc $ran"
   Stub 'fly-r12l-queue.ps1' 'rcsmoke' 'SMOKE FAIL'; Run @('-Background'); Check ($ran -eq 'rcsmoke bg' -and $log -match 'rcsmoke: OPEN: SMOKE FAIL') '-Background: a smoke that fails keeps the soak down' "$rc $ran"; Good
   Set-Content (Join-Path $lane 'background-stop.flag') 'x'; Run @('-Background'); Check ($rc -eq 1 -and -not $ran -and $log -match 'the pilot stopped') 'the pilot stopped the background flights: nothing starts' "$rc $ran"; Remove-Item (Join-Path $lane 'background-stop.flag')
@@ -99,5 +100,5 @@ if (`$n) { `$v = '$Then' } else { `$v = '$First'; Set-Content (`$d + '\rig\a\run
   Set-Content (Join-Path $old 'steps-agent.log') 'FINISH DONE'; $x = @(Get-NotReady $lane $runs '' @('no-such')) -join ' | '; Check ($x -notmatch 'last round|no-such') 'and a finished one is no reason' $x
   Check (Start-KeepAwake) 'the PC can be kept awake'
   Check ((Get-StopTime '00:00') -gt (Get-Date) -and $null -eq (Get-StopTime '')) '-StopAt 00:00 is the next midnight; none by default' ''
-} finally { Get-Process ping -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt (Get-Date).AddMinutes(-1) } | Stop-Process -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+} finally { Get-Process $pn -ErrorAction SilentlyContinue | Stop-Process -ErrorAction SilentlyContinue; Start-Sleep 1; Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
 "$script:fails failed"; exit $(if ($script:fails) { 1 } else { 0 })
