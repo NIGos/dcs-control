@@ -16,13 +16,14 @@ $root = Split-Path -Parent $PSScriptRoot
 $python = @(Get-PythonCommand) + '-I'
 $sdk = Join-Path $root '.tools/dotnet/dotnet.exe'
 $dotnet = if (Test-Path -LiteralPath $sdk) { $sdk } else { 'dotnet' }
-$env:NO_COLOR = '1'  # the output of the checks is read and printed again here
 $engine = '^(native|patches|src/DcsVr\.Core|scripts)/'
 $docsHelp = 'Give the new key its row in docs/LEVERS.md, or mend the line it names (tools/check_levers_doc.py explains each check at its top).'
 $keysHelp = 'A key the app writes and nothing reads does nothing for the pilot: take it out, or mend its name. A key only the module reads is a line in scripts/module-only-keys.txt.'
 $trackingDocs = '^docs/(LEVERS|MEASUREMENTS|PARKED)\.md$'
-$files = @(); if ($Staged) { $files = @(& git -C $root diff --cached --name-only --no-renames); if (-not $files.Count) { Write-Host 'check: nothing staged'; exit 0 } }
-# Name; When: the paths that can break it (-Staged; NotRemoved: not by going away); Run: the program, from the root; Next: how to go on when it fails.
+$files = @(if ($Staged) { & git -C $root diff --cached --name-only --no-renames })
+if ($Staged -and -not $files.Count) { Write-Host 'check: nothing staged'; exit 0 }
+# Name; When: the paths that can break it (-Staged; NotRemoved: not by going away); Run: the program, from the root;
+# Next: how to go on when it fails.
 $checks = @(
     @{ Name = 'personal data'; When = '.'; Run = @('scripts/check-personal-data.ps1') + $(if (-not $Staged) { '-All' })
        Next = 'Take it out of the file: git history is public and stays.' }
@@ -62,7 +63,7 @@ $results = @($checks | ForEach-Object -ThrottleLimit 8 -Parallel {
     }) + $check.Run
     Set-Location -LiteralPath $using:root
     $global:LASTEXITCODE = 1  # a program that cannot start has failed
-    $output = @(try { & $command[0] @($command | Select-Object -Skip 1) 2>&1 | ForEach-Object { "$_" } } catch { "$_" })
+    $output = @(try { & $command[0] @($command | Select-Object -Skip 1) 2>&1 | ForEach-Object { "$_" -replace '\e\[[\d;]*m' } } catch { "$_" })
     [pscustomobject]@{ Name = $check.Name; Next = $check.Next; Exit = $LASTEXITCODE; Seconds = $clock.Elapsed.TotalSeconds; Output = $output; Command = $check.Run -join ' ' }
 })
 $failed = @($results | Where-Object Exit -NE 0)
