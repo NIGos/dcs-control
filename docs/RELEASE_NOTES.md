@@ -4,11 +4,12 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 
 ## New
 
+- **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. This fixes a
+  DCS bug: outside the focus area, city lights were too bright and stars too large, and sun glare was cut off at its edge. On
+  by default, under Color and vision, also with Pimax's own Quad Views.
 - **SteamVR headset:** Quad Views, frame generation and DLSS 5 for the Bigscreen Beyond, Valve Index, HTC Vive, PlayStation VR2 and
   other SteamVR headsets. Experimental: tell us how it flies.
 - **Meta Quest (Link):** the same for a Quest or Rift with the Link cable or Air Link. Experimental: tell us how it flies.
-- **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. On by default,
-  under Color and vision, also with Pimax's own Quad Views.
 - **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission, without changing
   DCS's files. Off by default, under Flight helpers.
 - **Low-memory frame generation:** up to 2 GB less video memory for a little more GPU time, with the same picture. For cards
@@ -78,7 +79,7 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - With **Optimizations only**, In flight shows only the settings that work there.
 - **Go back** also works after a setup that was interrupted at the very end and run again.
 - Home tells you when the headset panel is missing because DCS was started without **Launch DCS** (GitHub #90).
-- Engine Optimizations could crash DCS together with some mods that hook its graphics.
+- DCS could close or lose its picture with an overlay, a recorder or a mod that hooks its graphics.
 - Diagnostic packages leave out long PC names too.
 - Diagnostic packages show whether the headset panel was loaded, and which known tools run as administrator.
 

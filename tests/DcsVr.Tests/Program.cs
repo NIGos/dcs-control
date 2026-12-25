@@ -11284,6 +11284,15 @@ Test("App settings: update checks on by default, saved, unknown keys tolerated; 
     var updated = new AppSettingsStore(Path.Combine(root, "app-settings-updated"));
     Require(updated.TakeWhatsNew("0.5.6-preview", usedBefore: true) && !updated.TakeWhatsNew("0.5.6-preview", usedBefore: true));
     Require(updated.TakeWhatsNew("0.5.7-preview", usedBefore: false) && updated.Load() is { LastSeenVersion: "0.5.7-preview", CheckForUpdates: true }, "a later version shows again; the check setting is kept");
+    // The new feature of a version: once, with the first notes shown after an update; not on a new installation; the next feature again.
+    var feature = new AppSettingsStore(Path.Combine(root, "app-settings-feature"));
+    Require(feature.TakeWhatsNew("0.8.2-preview", usedBefore: true, "lights", out var introduce) && introduce && feature.Load().IntroducedFeature == "lights", "presented after the update");
+    Require(!feature.TakeWhatsNew("0.8.2-preview", usedBefore: true, "lights", out introduce) && !introduce, "once");
+    Require(feature.TakeWhatsNew("0.8.3-preview", usedBefore: true, "lights", out introduce) && !introduce, "the next version shows its notes, not the same feature");
+    Require(feature.TakeWhatsNew("0.8.4-preview", usedBefore: true, null, out introduce) && !introduce && feature.Load().IntroducedFeature == "lights", "a version without one");
+    Require(feature.TakeWhatsNew("0.8.5-preview", usedBefore: true, "hangar", out introduce) && introduce, "a new feature again");
+    var first = new AppSettingsStore(Path.Combine(root, "app-settings-feature-first"));
+    Require(!first.TakeWhatsNew("0.8.2-preview", usedBefore: false, "lights", out introduce) && !introduce && first.TakeWhatsNew("0.8.3-preview", usedBefore: true, "lights", out introduce) && !introduce, "a new installation counts it as seen");
 
     // The Ko-fi note: not at the first start, then after a week, then at most once a month; turned off, never again.
     var support = new AppSettingsStore(Path.Combine(root, "app-settings-support")); var start = new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero);

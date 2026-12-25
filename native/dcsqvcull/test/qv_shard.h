@@ -199,7 +199,7 @@ bool Group(const char* name, Kind kind, const char* with = nullptr) {
   g_seen.push_back(name);
   bool run = true;
   if (g_bad) run = false;
-  else if (!g_only.empty()) run = g_only == name;
+  else if (!g_only.empty()) run = ("," + g_only + ",").find(std::string(",") + name + ",") != std::string::npos;  // only:a,b: together in one process
   else if (g_timingOnly) run = kind == kTiming;
   else if (g_gpuOnly) run = kind == kGpu;
   else if (g_sourcesOnly) run = kind == kSources;

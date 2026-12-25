@@ -11,6 +11,7 @@
  *   GPU_SAVINGS in app.js, and a test names it when it is missing there.)
  * `compare` puts Compare beside its text: two pictures of the same moment in a dialog, compare/<pictures>-off.webp and
  *   -on.webp, with one line about them. Real captures only, both treated the same.
+ * `introduction` (at the end) is the new feature the first start after an update presents.
  * A group lists its settings in page order: main on the page, adv behind Advanced, dev there with Developer options. */
 window.UI = (() => {
   const DLSS_PRESETS = [[0,'Same as DCS','','Default'],[11,'K','More detail, more GPU time.'],[12,'L','More detail, more GPU time.'],[13,'M','More detail, more GPU time.'],[5,'E','Lighter on the GPU.']];
@@ -425,5 +426,11 @@ window.UI = (() => {
   const manual = {home:'3.1', engine:'4.2', boost:'4.5', helpers:'4.7', quad:'5.1', framegen:'5.4', dlss:'5.6', dlss5:'5.8', fsr:'5.7', color:'6.1', lights:'6.1', night:'6.2', gvision:'6.3', dof:'6.4',
     far:'6.5', depthboost:'6.5', eyedist:'6.6', pupil:'6.6', audio:'7.1', keys:'8.4', panel:'8.3', live:'8.2', flight:'8.5', presets:'3.3', dcs:'2.7', addons:'2.7', help:'9.2'};
 
-  return {sections, groups, settings, actions, manual, groupOf, tabGroups};
+  /* The one new feature worth a look of its own: shown once, at the first start after an update, with `bug` (what DCS did wrong, or left out) and the Compare pictures
+   * of its settings; the release notes are a click away in it. A new id for each; null: the notes open as usual. */
+  const introduction = {id:'light-fixes', group:'lights', lead:'City lights, stars and sun glare look the same inside and outside the Quad Views focus area.',
+    bug:'Fixes a DCS bug: outside the focus area, city lights were too bright and stars too large, and sun glare was cut off at its edge.',
+    pictures:[['City lights','evenLightsCity'],['Stars','evenLightsStars']], where:'On by default, under Color and vision.'};
+
+  return {sections, groups, settings, actions, manual, groupOf, tabGroups, introduction};
 })();

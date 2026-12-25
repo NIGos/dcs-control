@@ -278,8 +278,11 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     case "whatsNew":
                         // At start: this version's notes once, after an update. From the rail's version number: always.
                         var notes = ReleaseNotes();
-                        var show = !Flag("startup") || (notes is not null && Settings.TakeWhatsNew(ProductInfo.Version, UsedBefore()));
-                        return Reply(id, new { show, version = ProductInfo.Version, @short = ReleaseVersion.Parse(ProductInfo.Version)?.Short ?? ProductInfo.Version, notes });
+                        // With the first start's notes, the version's new feature the page names (catalog.js, introduction), once.
+                        var feature = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("feature", out var f) && f.ValueKind == JsonValueKind.String && f.GetString() is { Length: > 0 and <= 40 } named ? named : null;
+                        var introduce = false;
+                        var show = !Flag("startup") || (notes is not null && Settings.TakeWhatsNew(ProductInfo.Version, UsedBefore(), feature, out introduce));
+                        return Reply(id, new { show, introduce, version = ProductInfo.Version, @short = ReleaseVersion.Parse(ProductInfo.Version)?.Short ?? ProductInfo.Version, notes });
                     case "support":
                         // The support prompt on Home (banner or side card): asked once per start, when neither What's new nor the tour opened.
                         return Reply(id, new { show = Settings.TakeSupport(DateTimeOffset.Now) });

@@ -209,7 +209,7 @@ aside.info dd{color:var(--so);font-size:13px}
 .segmented{display:inline-flex;border:1px solid var(--ln2);border-radius:6px;padding:2px;background:var(--field)}
 .segmented button{padding:4px 12px;border-radius:4px;color:var(--so);font-weight:600;font-size:13px;white-space:nowrap}
 .segmented button:hover:not(:disabled){background:var(--s2)}
-.segmented button[aria-checked=true]{background:var(--am);color:var(--on-am)}
+.segmented button:is([aria-checked=true],[aria-pressed=true]){background:var(--am);color:var(--on-am)}
 .segmented button:disabled{opacity:.5}
 .seg-note{font-size:12px;color:var(--mu);max-width:340px;text-align:right}
 .pick{display:inline-flex;align-items:center;gap:10px;min-height:34px;min-width:150px;max-width:280px;padding:0 10px 0 12px;border:1px solid var(--ln2);border-radius:6px;background:var(--field);font-weight:600;font-size:13px}
@@ -462,6 +462,10 @@ dialog::backdrop{background:#000a}
 .compare-stage input[type=range]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
 .compare-stage:has(input:focus-visible){outline:2px solid var(--am);outline-offset:2px}
 .compare-dialog .fine{margin-top:10px}
+.compare-dialog:not(.introduction) .intro{display:none}
+.introduction .dialog-head h2{flex:none}.introduction .icon-button{margin-left:auto}
+.intro-new{padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;background:var(--am);color:var(--on-am)}
+.introduction .segmented{margin:12px 0;align-self:flex-start;width:fit-content}
 .dialog h2{font-size:23px;margin-bottom:8px}
 .dialog-body{min-height:0;margin:0 -6px;padding:0 6px;overflow:auto;scrollbar-width:thin}
 .dialog-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}
@@ -555,4 +559,4 @@ dialog::backdrop{background:#000a}
 }
 @media(max-height:760px){.nav{min-height:33px}#navigation hr{margin:5px 0}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-@media(forced-colors:active){.switch:checked{background:Highlight}.segmented [aria-checked=true],.mi[aria-checked=true]{outline:2px solid Highlight}}
+@media(forced-colors:active){.switch:checked{background:Highlight}.segmented :is([aria-checked=true],[aria-pressed=true]),.mi[aria-checked=true]{outline:2px solid Highlight}}
