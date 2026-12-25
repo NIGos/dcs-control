@@ -530,7 +530,6 @@ struct Config {
   int farDepthCoverageMode = 1;   // [Perception] FarDepthCoverageMode: hdr (1, the default; per-view fallback to overlay) or overlay (0)
   bool farDepthPostOverlay = true; // [Perception] FarDepthPostOverlay: also each focus view's colour after the overlays (at (w, 0))
   bool farDepthOverlayMask = false; // [Perception] FarDepthOverlayMask: push an R8 overlay mask instead of the HDR pair (far_depth.h 5f)
-  int devTrimAfterFlySec = 0;       // [Dev] TrimAfterFlySec: one IDXGIDevice3::Trim after N s of steady flight (dxgi_trim.h; 0 off)
   uint32_t devOffPartsTest = 0;     // [Dev] OffPartsTest: bits reported as turned off to the panel only (status_word.h; 0 off)
   bool farDepthMaskPostInPlace = true; // [Perception] FarDepthMaskPostInPlace: with the mask, read the post colour in place (far_depth.h 5g)
   int farDepthOverlayTrace = 0;   // [Perception] FarDepthOverlayTrace: log the focus views' tone-map..overlay draws for N frames
@@ -1002,7 +1001,6 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.farDepthPostOverlay = c.farDepthPostOverlay;
   p.farDepthOverlayMask = c.farDepthOverlayMask;
   p.farDepthMaskPostInPlace = c.farDepthMaskPostInPlace;
-  p.devTrimAfterFlySec = c.devTrimAfterFlySec;
   p.devOffPartsTest = c.devOffPartsTest;  // GitHub #73 live check: the panel test bits in PerceptionOnly too
   p.farDepthOverlayTrace = c.farDepthOverlayTrace;
   p.cockpitMaskExport = c.cockpitMaskExport;  // R65
@@ -1150,6 +1148,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"ForwardRecCount", kRetFwd, kSwitch},
     {L"Suite", L"JoinTailCount", kRetFwd, kSwitch},
     {L"Suite", L"PeriphCensus", kRetFwd, kSwitch},
+    {L"Dev", L"TrimAfterFlySec", kRetFwd, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };

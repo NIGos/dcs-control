@@ -559,7 +559,6 @@ struct NgBuildPin {
 #include "r94_test.h"  // R94: [Perception] SymbologyTrace, the dev live HUD trace (its helpers are used by far_depth_test / ovl_cpu_test)
 #include "scene_cut_test.h"
 #include "far_depth_test.h"  // Far depth engine export to Quad Views (layout, fake layer, WARP copy and push)
-#include "dxgi_trim_test.h"  // f7 item H: [Dev] TrimAfterFlySec trigger and one real Trim
 #include "three_views_test.h"  // 0.7 three views: the fill inside the engine on WARP (colour, depth, motion, state restore)
 #include "r84_test.h"  // R84 (R1b): live-object / handle / VRAM probe of the depth-export reinstall (used by the next)
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
@@ -1213,7 +1212,6 @@ int main(int argc, char** argv) {
     fdtest::Run();
     sctest::Run();
     fartest::Run();
-    dttest::Run();
     mask65test::Run();
     cktest::Run();
     PrintSummary();
@@ -2959,7 +2957,6 @@ int main(int argc, char** argv) {
   if (QvGroup("sctest")) sctest::Run();
   // Far depth engine export (contract layout, CPU gProj capture, WARP copy/push, gating, ring, release, hot reload).
   if (QvGroup("fartest")) fartest::Run();
-  if (QvGpuGroup("dttest")) dttest::Run();  // f7 item H
   // 0.7 three views: the fill inside the engine (WARP).
   if (QvGroup("tvtest")) tvtest::Run();
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).

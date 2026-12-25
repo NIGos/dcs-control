@@ -230,6 +230,5 @@ void TickFixationDepth() {
                  g_cfg.farDepthSlots, g_cfg.farDepthLogProj, g_cfg.farDepthPreOverlay, g_cfg.farDepthOverlayTrace,
                  g_cfg.farDepthPostOverlay, g_cfg.farDepthCoverageMode, g_cfg.farDepthOverlayMask);
   fixdepth::fdexport::g_maskInPlace = g_cfg.farDepthMaskPostInPlace;
-  fixdepth::dxtrim::g_afterSec = g_cfg.devTrimAfterFlySec;  // f7 vram-engine item H  // f7 vram-engine (far_depth.h 5g)
 }
 

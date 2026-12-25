@@ -150,7 +150,7 @@ const NotParts kNotParts[] = {
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
      "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
-     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
+     "reloadFrameTimes vramIntervalSec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
      "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec stereoTerrain stereoTerrainArm computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",

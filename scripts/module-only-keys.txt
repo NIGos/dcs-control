@@ -76,7 +76,6 @@ Dev	AudioRoomNoMatch	dev bisection of the cockpit-space level match (audio.inc);
 Dev	EmptySkipResearch	developer key (REVIEW-3 §4: [RtMeasure] EmptySkip needs it too; research only, never shipped)
 Dev	OffPartsTest	developer key (GitHub #73 live check: these bits read as turned off in the in-headset panel; nothing is switched off), default 0
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
-Dev	TrimAfterFlySec	developer key (f7 VRAM item H: one IDXGIDevice3::Trim after a load, live check only), default 0
 Diag	*	measure only (Fable audit field instruments, main/diag.inc): black box per kBlackBoxDefault, the rest default 0; dev ini
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
