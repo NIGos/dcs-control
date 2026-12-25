@@ -25,6 +25,7 @@ Cheeky	CheekyFoveatedDLSS	NrLocalToneStrength
 Cheeky	CheekyFoveatedDLSS	NrMotionScaleXMultiplier
 Cheeky	CheekyFoveatedDLSS	NrMotionScaleYMultiplier
 Cheeky	CheekyFoveatedDLSS	NrPaperWhiteScale
+Cheeky	CheekyFoveatedDLSS	NrPreset
 Cheeky	CheekyFoveatedDLSS	NrProcessingOrder
 Cheeky	CheekyFoveatedDLSS	NrRoundness
 Cheeky	CheekyFoveatedDLSS	NrSkinStructureStrength

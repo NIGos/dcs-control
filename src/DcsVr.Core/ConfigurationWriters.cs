@@ -78,6 +78,9 @@ public static class ConfigurationWriters
     private static int PeripheralDlaa(VrProfile p) =>
         !p.UsesQuadFocus && (p.UsesFoveatedDlss || (p.NeuralRendering && !p.NeuralBeforeUpscaling)) ? 1 : 0;
 
+    /// <summary>The model inside the DLSS 5 file (<see cref="VrProfile.NeuralModel"/>), written only for Original.</summary>
+    private static string NeuralModelLine(VrProfile p) => p.NeuralModel == NeuralModel.Original ? "\nNrPreset=1" : "";
+
     public static string Cheeky(VrProfile p) => $"""
         [CheekyFoveatedDLSS]
         SchemaVersion=1
@@ -117,7 +120,7 @@ public static class ConfigurationWriters
         NrDepthConvention={Int((int)p.NeuralDepth)}
         NrMotionScaleXMultiplier={Number(p.NeuralMotionScaleX)}
         NrMotionScaleYMultiplier={Number(p.NeuralMotionScaleY)}
-        NrStyle={Int((int)p.NeuralStyle)}
+        NrStyle={Int((int)p.NeuralStyle)}{NeuralModelLine(p)}
         NrAutomaticMask={(p.NeuralAutomaticMask ? 1 : 0)}
 
         """;

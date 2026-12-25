@@ -470,6 +470,7 @@ public static class ProfileValidation
                 + (profile.RecordersEmulatedListsOn ? "run without driver support, with a smaller gain" : "are off") + $". {mfaa.Fix}, then launch DCS again."));
         if (!profile.Desktop && profile.EyeDistance == EyeDistanceSource.Manual && !(profile.EyeDistanceMm is >= VrProfile.EyeDistanceMin and <= VrProfile.EyeDistanceMax))
             Error("eye-distance", $"Eye distance must be between {VrProfile.EyeDistanceMin:0} and {VrProfile.EyeDistanceMax:0} mm.");
+        if (!Enum.IsDefined(profile.NeuralModel)) Error("neural-model", "Select Faster or Original for the DLSS 5 model.");
         if (profile.NeuralRendering && string.IsNullOrWhiteSpace(profile.NeuralRuntimePath))
             Error("neural-runtime", "DLSS 5 needs NVIDIA's runtime file, nvngx_dlssnr.dll. Select it under DLSS 5: DCS Control keeps a verified copy, so you select it only once.");
         // A selected or saved copy that is another NVIDIA DLL renamed (GitHub #56; one saved before this check too): reported

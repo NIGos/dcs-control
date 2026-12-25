@@ -427,6 +427,7 @@ NVIDIA's neural rendering of light and materials. With Quad Views it works on th
 
 - **DLSS 5 area**: the whole focus area, or its central 90, 80, 70 or 50%. This decides most of the cost. On a fast RTX 50 card the whole area takes roughly 11 ms per frame for both eyes at full resolution, half of it about 5 ms. The page shows the time for each choice.
 - **Working scale**: lower values reduce load and detail.
+- **Model** (with version 310.9): **Faster** takes about 40% less time. **Original** is the model of version 310.8 and changes the picture more.
 - **Intensity**: 1 is full strength. Lowering it does not save time. **Style**: Standard, Natural or Cinematic.
 - **Process at render resolution** (on): faster. Off gives more detail.
 - **Fade at the focus edge** and **Match brightness**: for a focus area that stands out from the periphery.

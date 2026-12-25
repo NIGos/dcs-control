@@ -832,6 +832,8 @@ function captureHotkey(f) {
 }
 // <uses-rules>
 /** quad: the bundled Quad Views (VrProfile.UsesBundledQuadViews); a blank layer folder is no folder. */
+/** The DLSS 5 file holds two models: version 310.9 does, 310.8 has one. A file the profile names itself has no version here. */
+const neuralModels = p => Boolean(p.neuralRuntimePath) || /^310[.,]9[.,]/.test(state?.savedRuntime?.version ?? '');
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
 // Mirrors VrProfile.UsesSymbologyLayer. The file-only override affects only the helmet-only export.
 const helmetSymbolsAvailable = p => !p.desktop && p.frameGen !== 'Off' && (p.frameGenHudSymbology || !p.frameGenHelmetSymbologyOff);
@@ -940,6 +942,7 @@ function buildFields() {
   field('neuralRendering', 'toggle');
   field('neuralRuntimePath', 'path', null, nr);
   $('setting-neuralRuntimePath').append($('savedRuntime'));
+  field('neuralModel', 'select', null, nr, '', p => !neuralModels(p));
   field('keepOtherDxgi', 'toggle', null, p => Boolean(p.neuralRendering || p.foveatedDlss));
   field('neuralFocusArea', 'select', null, p => nr(p) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter);
   field('neuralWorkingScale', 'number', [.1,1,.01], nr, 'ratio');
@@ -2066,7 +2069,7 @@ function updateWorkflow() {
 let liveOn = true, liveTimer = null, liveBase = null, liveBusy = null, liveAgain = false, liveStatus = '';
 const liveMode = () => Boolean(state?.dcsRunning && state.launchReady && liveOn);
 const liveSet = () => new Set(state?.liveFields || []);
-const LIVE_HITCH = new Set(['neuralIntensity','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralStyle','neuralAutomaticMask','neuralUiCorrection','nvidiaFlowScale','bidirectionalFlow']);
+const LIVE_HITCH = new Set(['neuralIntensity','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralStyle','neuralModel','neuralAutomaticMask','neuralUiCorrection','nvidiaFlowScale','bidirectionalFlow']);
 function renderLive() {
   const on = liveMode(), set = liveSet();
   document.body.classList.toggle('live-mode', on);
@@ -2197,6 +2200,7 @@ document.addEventListener('visibilitychange', () => {
 // ---- Checks: one list, grouped Must fix / Check yourself / OK, each line with its way to the fix ---------------------
 // Titles and links for check ids (ProfileValidation codes, Readiness ids). [title, {reveal|page|guide, label, browse}]
 const CHECK_INFO = {
+  'neural-model':['Model',{reveal:'neuralModel',label:'Open'}],
   'neural-runtime':['DLSS 5 file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}], 'neural-runtime-identity':['DLSS 5 file',{reveal:'neuralRuntimePath',label:'Select file',browse:true}],
   'originals-damaged':['Original files',{page:'recovery',label:'Stock DCS'}], 'leftovers':['Original files',{page:'recovery',label:'Stock DCS'}],
   'vd-not-found':['Virtual Desktop',{page:'setup',label:'Open'}], 'vd-gaze':['Focus movement',{reveal:'gaze',label:'Open'}], 'vd-refresh':['Refresh rate',{reveal:'headsetRefreshHz',label:'Open'}],

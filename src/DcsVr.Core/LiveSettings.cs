@@ -114,7 +114,7 @@ public static class LiveSettings
         // triple_frame_gen and adaptive_frame_gen from the live watcher and switches (a manual switch, or adaptive control
         // turned on or off). Frame generation on or off, Only when needed and Stop generating are read at start.
         new("frameGenFactor", Kind.FgMode, FlowFile),
-        N("neuralIntensity"), N("neuralLocalTone"), N("neuralLocalStructure"), N("neuralSkinStructure"), N("neuralStyle"), N("neuralAutomaticMask"),
+        N("neuralIntensity"), N("neuralLocalTone"), N("neuralLocalStructure"), N("neuralSkinStructure"), N("neuralStyle"), N("neuralModel"), N("neuralAutomaticMask"),
         N("neuralUiCorrection"), N("neuralColorStrength"), N("neuralTransferStrength"), N("neuralPaperWhiteScale"), N("neuralBrightnessMatch"), N("neuralDepth"),
         N("neuralMotionScaleX"), N("neuralMotionScaleY"),
         // 3D headphone audio: every [Audio] key and its in-flight key (binaural_config.h: all Live; a new HRTF set is loaded
@@ -288,6 +288,10 @@ public static class LiveSettings
     /// <summary>The installed OFXR layer pauses and resumes for Native live (<see cref="FgNativeMarker"/>).</summary>
     public static bool FgNativeInstalled(TransactionJournal? journal) => LayerHas(journal, OfxrLayerFile, FgNativeBytes, FgNativeCache);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> HeadFocusCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> NeuralModelCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The installed Cheeky runtime takes the DLSS 5 model (NrPreset) while DCS runs. An earlier one reads it only
+    /// at start; NrGameExposure is the key that came with it.</summary>
+    public static bool NeuralModelInstalled(TransactionJournal? journal) => LayerHas(journal, "CheekyFoveatedDLSSRuntime.dll", "NrGameExposure"u8, NeuralModelCache);
     private static bool LayerHas(TransactionJournal? journal, string file, ReadOnlySpan<byte> marker, System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> cache)
     {
         if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(file, StringComparison.OrdinalIgnoreCase)) is not { } layer) return false;
@@ -428,6 +432,7 @@ public static class LiveSettings
             // live also depends on DCS's frame limit, read at start (ControlService.ApplyLive): a tag, not a promise.
             Kind.FgMode => fgMode,
             Kind.Quad when f.Name.StartsWith("quadHead", StringComparison.Ordinal) => headFocus,
+            Kind.Neural => f.Name != "neuralModel" || NeuralModelInstalled(journal),
             // With Soft focus edge on, Hide the focus edge also switches dcsvr_edge_match, which Quad Views reads at start.
             Kind.Quad => f.Name != "quadHideFocusEdge" || !launch.QuadEdgeMatch,
             _ => true
@@ -561,7 +566,7 @@ public static class LiveSettings
         "CheekyFoveatedDLSS.NrRoundness", "CheekyFoveatedDLSS.NrTransitionWidth", "CheekyFoveatedDLSS.NrMotionScaleXMultiplier",
         "CheekyFoveatedDLSS.NrMotionScaleYMultiplier", "CheekyFoveatedDLSS.NrDepthConvention",
         "CheekyFoveatedDLSS.NrIntensity", "CheekyFoveatedDLSS.NrLocalToneStrength", "CheekyFoveatedDLSS.NrLocalStructureStrength",
-        "CheekyFoveatedDLSS.NrSkinStructureStrength", "CheekyFoveatedDLSS.NrStyle", "CheekyFoveatedDLSS.NrAutomaticMask", "CheekyFoveatedDLSS.NrUiCorrection",
+        "CheekyFoveatedDLSS.NrSkinStructureStrength", "CheekyFoveatedDLSS.NrStyle", "CheekyFoveatedDLSS.NrPreset", "CheekyFoveatedDLSS.NrAutomaticMask", "CheekyFoveatedDLSS.NrUiCorrection",
     };
 
     /// <summary>True when the component applies this key (section-qualified, as <see cref="IniFile.Parse"/> names it) while
@@ -611,6 +616,22 @@ public static class LiveSettings
     /// values decide whether the file is still the one DCS Control installed, and a live write changes only the keys that
     /// change, in the file as it is now.</summary>
     public static bool SelfWritten(string file) => file.Equals(NeuralFile, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The model key: the only one of Cheeky's INI the profile writes just for a value of its own.</summary>
+    public const string NeuralModelKey = "CheekyFoveatedDLSS.NrPreset";
+    /// <summary>Set back to Faster in flight, the model is written as Cheeky's default (0): Cheeky keeps the running value
+    /// of a key its file lacks. <paramref name="owned"/>: the values DCS Control owns in the file now.</summary>
+    public static void KeepNeuralModel(IDictionary<string, string> wanted, IReadOnlyDictionary<string, string> owned)
+    {
+        if (owned.ContainsKey(NeuralModelKey) && !wanted.ContainsKey(NeuralModelKey)) wanted[NeuralModelKey] = "0";
+    }
+    /// <summary>The planned and the installed values of Cheeky's INI are the same; no model key and the default count alike.</summary>
+    public static bool SameNeuralValues(IReadOnlyDictionary<string, string> wanted, IReadOnlyDictionary<string, string> installed)
+    {
+        static Dictionary<string, string> WithoutDefault(IReadOnlyDictionary<string, string> values) =>
+            values.Where(p => !(p.Key.Equals(NeuralModelKey, StringComparison.OrdinalIgnoreCase) && p.Value == "0")).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        return IniFile.SameValues(WithoutDefault(wanted), WithoutDefault(installed));
+    }
 
     /// <summary>How long after a live write to a self-written file it is read again (<see cref="SelfWritten"/>): Cheeky
     /// takes a changed file within about a second; a save of its own that raced the write would have dropped a value.</summary>
