@@ -14,6 +14,10 @@ Without the key, without a compositor to ask, and on every other runtime nothing
 917 (a the new margin, b the old, ns), 918 (a the error, b the step, ns). The upstream project mended the same two faults
 in its versions 0.430, 0.431 and 0.557; this is written anew, not taken from there. Not flown on a headset.
 
+Beside 0290 and 0291: the step leaves one refresh without a hand-over, and SteamVR may report two periods on the wait after
+it; since 0290 fixed 2X and 3X no longer multiply that. The schedule and the margin use the same period as 0290, never longer
+than the measured scanout. A frame shown again, since 0291 also one with panels, is measured like a real one, as before.
+
 Tests: xrfg_compositor_pacing_tests (a compositor at 3.1 ms: 73 % of the frames shown with 3 ms, all of them following it;
 4.0 to 5.0 ms: 3 ms stays exactly; the step; the bounds); xrfg_layer_compositor_pacing_*: the SteamVR scenarios with the key.
 
@@ -24,7 +28,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
          target_compile_definitions(xrfg_core_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
      endif()
      add_test(NAME xrfg_core_tests COMMAND xrfg_core_tests)
-+    # DCS Control (0291): where the SteamVR presenter hands over.
++    # DCS Control (0292): where the SteamVR presenter hands over.
 +    add_executable(xrfg_compositor_pacing_tests tests/compositor_pacing_tests.cpp)
 +    target_link_libraries(xrfg_compositor_pacing_tests PRIVATE xrfg_core)
 +    if(MSVC)
@@ -40,7 +44,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
              set_tests_properties(xrfg_layer_shallow_${mode} PROPERTIES TIMEOUT 60)
 +        endforeach()
-+        # DCS Control (0291): the SteamVR scenarios with compositor_pacing=1
++        # DCS Control (0292): the SteamVR scenarios with compositor_pacing=1
 +        # hold as they are; without an OpenVR compositor it changes nothing.
 +        foreach(mode steamvr-presenter steamvr-destroy-space dcs)
 +            add_test(
@@ -71,7 +75,7 @@ new file mode 100644
 +
 +namespace xrfg {
 +
-+// DCS Control (0291). `[ofxr] compositor_pacing=1`: where the SteamVR presenter
++// DCS Control (0292). `[ofxr] compositor_pacing=1`: where the SteamVR presenter
 +// hands its frames over, for a compositor that does not keep SteamVR's usual
 +// times. Off, the hand-over leaves 3 ms of the refresh, whatever the headset.
 +//
@@ -149,7 +153,7 @@ diff --git a/include/xrfg/implicit_layer.hpp b/include/xrfg/implicit_layer.hpp
  [[nodiscard]] bool read_steady_2x_deadline(
 +    const std::filesystem::path& module_directory) noexcept;
 +
-+// DCS Control (0291). `[ofxr] compositor_pacing`: on a SteamVR runtime, the
++// DCS Control (0292). `[ofxr] compositor_pacing`: on a SteamVR runtime, the
 +// hand-over follows the compositor's own start and a whole refresh of error is
 +// taken back in one step (xrfg/compositor_pacing.hpp). Off unless set to 1;
 +// read once per session.
@@ -166,7 +170,7 @@ diff --git a/src/common/implicit_layer.cpp b/src/common/implicit_layer.cpp
      return read_ofxr_switch(module_directory, L"leader_lead_fixed", false);
 +}
 +
-+// DCS Control (0291): off unless set to 1.
++// DCS Control (0292): off unless set to 1.
 +bool read_compositor_pacing(
 +    const std::filesystem::path& module_directory) noexcept {
 +    return read_ofxr_switch(module_directory, L"compositor_pacing", false);
@@ -188,7 +192,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
      // 4.0 and 5.0 ms across three titles on one machine, so 3 ms buys
      // clearance without approaching it.
      std::chrono::nanoseconds presenter_submit_margin{3'000'000};
-+    // DCS Control (0291): `[ofxr] compositor_pacing` (off unless 1), read at the
++    // DCS Control (0292): `[ofxr] compositor_pacing` (off unless 1), read at the
 +    // session's creation, SteamVR only: the margin follows the compositor's own
 +    // start, and a hand-over a whole refresh early is moved at once. The second
 +    // is guarded by presenter_mutex: how much longer than a period the next
@@ -203,7 +207,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
      // DCS Control (0078): see SessionState::leader_lead_enabled.
      state->leader_lead_enabled = !dispatch->steamvr_runtime &&
          xrfg::implicit_layer::read_leader_lead(current_layer_directory());
-+    // DCS Control (0291): see SessionState::compositor_pacing_enabled.
++    // DCS Control (0292): see SessionState::compositor_pacing_enabled.
 +    state->compositor_pacing_enabled = dispatch->steamvr_runtime &&
 +        xrfg::implicit_layer::read_compositor_pacing(current_layer_directory());
      // DCS Control (0138): see SessionState::steady_two_deadline_enabled.
@@ -214,7 +218,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
                  // says. Pacing exists to stop submissions bunching up; it must
                  // never be able to hold the presenter back instead.
 -                ready_at = std::min(ready_at, entered + period);
-+                // DCS Control (0291): but for the whole refresh just stepped.
++                // DCS Control (0292): but for the whole refresh just stepped.
 +                ready_at = std::min(ready_at, entered + period + state->presenter_extra_hold);
                  remaining = ready_at - entered;
              }
@@ -226,7 +230,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
                          const auto left_at_submit =
                              std::chrono::microseconds(
                                  static_cast<std::int64_t>(remaining) - 1000);
-+                        // DCS Control (0291): 917, a the margin from here on
++                        // DCS Control (0292): 917, a the margin from here on
 +                        // and b the one before, in ns; written when it moves
 +                        // by a tenth of a millisecond or more.
 +                        if (state->compositor_pacing_enabled) {
@@ -250,7 +254,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
                          // above and never crosses zero into the rollover the
                          // API warns about. The bound is a safety rail for an
                          // absurd reading, not part of the control law.
-+                        // DCS Control (0291): a whole refresh early is taken
++                        // DCS Control (0292): a whole refresh early is taken
 +                        // back at once; what is left goes the usual way. 918:
 +                        // a the error, b the step, in ns.
 +                        if (state->compositor_pacing_enabled) {
@@ -276,7 +280,7 @@ diff --git a/src/layer/openxr_layer.cpp b/src/layer/openxr_layer.cpp
          if (state->steamvr_delivery) {
              if (const auto presented =
                      state->steamvr_delivery->last_presentation()) {
-+                if (state->compositor_pacing_enabled) { // DCS Control (0291)
++                if (state->compositor_pacing_enabled) { // DCS Control (0292)
 +                    state->compositor_pacing.note_start(
 +                        presented->compositor_render_start_ms,
 +                        std::chrono::nanoseconds(static_cast<std::int64_t>(
@@ -290,7 +294,7 @@ new file mode 100644
 --- /dev/null
 +++ b/tests/compositor_pacing_tests.cpp
 @@ -0,0 +1,112 @@
-+// DCS Control (0291): xrfg/compositor_pacing.hpp. A compositor that starts to
++// DCS Control (0292): xrfg/compositor_pacing.hpp. A compositor that starts to
 +// compose a fixed time before each refresh, and the presenter's own steps: a
 +// quarter of the error per real frame outside a quarter of a millisecond.
 +#include "xrfg/compositor_pacing.hpp"
