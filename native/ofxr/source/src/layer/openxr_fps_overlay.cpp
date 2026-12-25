@@ -152,6 +152,15 @@ struct OpenXrFpsOverlay::Impl {
     HMODULE engine_module{};
     std::uint64_t next_engine_lookup_ms{};
     DiagnosticHotkey engine_hotkey;
+    // DCS Control (0229, GitHub #73): the parts off by themselves and their
+    // names, from the same module; read at most once a second while the panel
+    // is shown, the names only when the module is first found.
+    EngineStatusFn engine_off_status{};
+    HMODULE engine_off_module{};
+    std::uint64_t next_engine_off_lookup_ms{}, next_engine_off_read_ms{};
+    std::uint64_t engine_off_bits{};
+    std::string engine_off_name_table[64];
+    EngineOffTracker engine_off_tracker;
     // DCS Control (0025): the dual camera's status export in the same module.
     EngineStatusFn dual_camera_status{};
     HMODULE dual_camera_module{};
@@ -208,6 +217,7 @@ struct OpenXrFpsOverlay::Impl {
         if (status_view) UnmapViewOfFile(status_view);
         if (status_mapping) CloseHandle(status_mapping);
         if (engine_module) FreeLibrary(engine_module);
+        if (engine_off_module) FreeLibrary(engine_off_module);
         if (dual_camera_module) FreeLibrary(dual_camera_module);
         if (pupil_module) FreeLibrary(pupil_module);
         if (pupil_ipd_module) FreeLibrary(pupil_ipd_module);
@@ -553,6 +563,37 @@ struct OpenXrFpsOverlay::Impl {
         inputs.engine = {true, engine_status()};
     }
 
+    // DCS Control (0229): what turned itself off. An older DcsQvCull.dll has
+    // neither export; the Engine line then keeps its own count.
+    void read_engine_off(DiagnosticInputs& inputs) {
+        const auto tick = GetTickCount64();
+        if (!engine_off_status) {
+            if (tick < next_engine_off_lookup_ms) return;
+            next_engine_off_lookup_ms = tick + 2000;
+            engine_off_status = lookup_export<EngineStatusFn>(
+                L"DcsQvCull.dll", "DcsQvCull_OffParts", engine_off_module);
+            if (!engine_off_status) return;
+            using NameFn = const char*(__cdecl*)(unsigned);
+            const auto name = reinterpret_cast<NameFn>(GetProcAddress(engine_off_module, "DcsQvCull_OffPartName"));
+            for (unsigned bit = 0; bit < 64; ++bit) {
+                const char* text = name ? name(bit) : nullptr;
+                engine_off_name_table[bit] = text ? std::string(text, strnlen(text, 64)) : std::string();
+            }
+            next_engine_off_read_ms = 0;
+        }
+        if (tick >= next_engine_off_read_ms) {
+            next_engine_off_read_ms = tick + 1000;
+            engine_off_bits = engine_off_status();
+            engine_off_tracker.update(engine_off_bits, tick);
+        }
+        inputs.engine_off.known = true;
+        inputs.engine_off.off = engine_off_names_of(engine_off_bits);
+        inputs.engine_off.message = engine_off_names_of(engine_off_tracker.message(tick));
+    }
+    std::vector<std::string> engine_off_names_of(std::uint64_t bits) const {
+        return bits ? xrfg::engine_off_names(bits, engine_off_name_table) : std::vector<std::string>{};
+    }
+
     // DCS Control (0140): the refresh in three steps, so the presenter's
     // end_frame (which takes this lock for every generated and repeated frame)
     // never waits for file reads, status exports or rasterisation. The lock is
@@ -567,8 +608,11 @@ struct OpenXrFpsOverlay::Impl {
         application_counter.submitted(now, false);
         // Every frame, so a short press is not missed between refreshes.
         // DCS Control (0227): or its joystick button.
-        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground()))
+        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground())) {
             next_refresh = now;
+            engine_off_tracker.panel_toggled(); // 0229: shown or hidden, the message starts over
+            next_engine_off_read_ms = 0;        // and the parts are read at the next refresh
+        }
         // DCS Control (0228): the frame generation key, on its press.
         if (fg_handler && fg_hotkey.set()) {
             const bool down = key_down(fg_hotkey, fg_joystick);
@@ -882,6 +926,9 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
             // The status exports: their lookups are this thread's own (see above).
             impl.read_status(draw.inputs);
             impl.read_engine(draw.inputs);
+            // 0229: not while only the frame generation key's line shows (0228): a part announced
+            // there would start its 10 s unseen and never be named.
+            if (!draw.flash_only) impl.read_engine_off(draw.inputs);
             impl.read_dual_camera(draw.inputs);
             impl.read_pupil(draw.inputs);
             impl.read_periphery(draw.inputs);

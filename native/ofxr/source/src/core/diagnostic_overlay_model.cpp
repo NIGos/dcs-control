@@ -181,6 +181,52 @@ std::string format_vram_line(const VramStatus& vram, DiagnosticColor& color) {
     return text;
 }
 
+std::vector<std::string> engine_off_names(std::uint64_t bits, const std::string (&names)[64]) {
+    std::vector<std::string> out;
+    for (unsigned bit = 0; bit < 64; ++bit) {
+        if (!(bits & (1ULL << bit))) continue;
+        const std::string name = names[bit].empty() ? std::string("another optimization") : names[bit];
+        if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+    }
+    return out;
+}
+
+void EngineOffTracker::update(std::uint64_t bits, std::uint64_t now_ms) noexcept {
+    current_ = bits;
+    announced_ &= bits; // a part back on is announced again when it turns off once more
+    if (const auto fresh = bits & ~announced_) {
+        shown_ = (now_ms < until_ms_ ? shown_ : 0ULL) | fresh;
+        until_ms_ = now_ms + kEngineOffMessageMs;
+        announced_ |= fresh;
+    }
+}
+
+std::uint64_t EngineOffTracker::message(std::uint64_t now_ms) const noexcept {
+    return now_ms < until_ms_ ? shown_ & current_ : 0ULL;
+}
+
+void EngineOffTracker::panel_toggled() noexcept {
+    shown_ = 0;
+    until_ms_ = 0;
+}
+
+std::string format_engine_off_line(const DiagnosticInputs& in, DiagnosticColor& color) {
+    const auto& names = in.engine_off.message;
+    if (!in.engine_off.known || names.empty()) return {};
+    color = DiagnosticColor::amber;
+    const std::size_t columns = diagnostic_panel_columns(kDiagnosticPanelWidth);
+    std::string text = "Turned off: " + names.front();
+    std::size_t used = 1;
+    for (; used < names.size(); ++used) {
+        const auto left = names.size() - used - 1; // still to name after this one
+        const std::string more = left ? " +" + std::to_string(left) + " more" : std::string();
+        if (text.size() + 2 + names[used].size() + more.size() > columns) break;
+        text += ", " + names[used];
+    }
+    if (used < names.size()) text += " +" + std::to_string(names.size() - used) + " more";
+    return text;
+}
+
 std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& color) {
     const auto& e = in.engine;
     if (!e.known || (e.bits & kEnginePerceptionOnly)) return {};
@@ -199,7 +245,9 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
         return "Engine Opt.: warming up";
     }
     const auto active = static_cast<unsigned>((e.bits >> 8) & 0xFFU);
-    const auto latched = static_cast<unsigned>((e.bits >> 16) & 0xFFU);
+    // 0229: the distinct names off, where the module names them.
+    const auto latched = in.engine_off.known ? static_cast<unsigned>(in.engine_off.off.size())
+                                             : static_cast<unsigned>((e.bits >> 16) & 0xFFU);
     // 0014: optimizations switched on in the ini; 0 from a module that does
     // not report it, which keeps the 0013 wording.
     const auto configured = static_cast<unsigned>((e.bits >> 24) & 0xFFU);
@@ -208,9 +256,11 @@ std::string format_engine_line(const DiagnosticInputs& in, DiagnosticColor& colo
         if (active == 0) { color = DiagnosticColor::red; return "Engine Opt.: none on" + off; }
         if (active >= configured && !latched) { color = DiagnosticColor::green; return "Engine Opt.: all " + std::to_string(configured) + " on"; }
         color = DiagnosticColor::amber;
+        // 0229: every counted one on, but a part outside the count (a status-line part) is off.
+        if (active >= configured) return "Engine Opt.: " + std::to_string(active) + " on" + off;
         return "Engine Opt.: " + std::to_string(active) + " of " + std::to_string(configured) + " on" + off;
     }
-    if ((e.bits & kEngineLatched) || latched) {
+    if ((!in.engine_off.known && (e.bits & kEngineLatched)) || latched) {
         color = DiagnosticColor::amber;
         return "Engine Opt.: ON, " + std::to_string(latched ? latched : 1U) + " turned off";
     }
@@ -356,6 +406,9 @@ std::vector<DiagnosticLine> format_diagnostic_lines(const DiagnosticInputs& in) 
     DiagnosticLine engine; // 0013
     engine.text = format_engine_line(in, engine.color);
     if (!engine.text.empty()) lines.push_back(std::move(engine));
+    DiagnosticLine engine_off; // 0229: under the Engine line, the hint goes first when the panel is full
+    engine_off.text = format_engine_off_line(in, engine_off.color);
+    if (!engine_off.text.empty()) lines.push_back(std::move(engine_off));
     DiagnosticLine pupil; // 0015
     pupil.text = format_pupil_line(in, pupil.color);
     if (!pupil.text.empty()) lines.push_back(std::move(pupil));

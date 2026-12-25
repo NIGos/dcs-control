@@ -249,6 +249,36 @@ inline constexpr std::uint64_t kFarDepthOn = 1ULL << 0;
 inline constexpr std::uint64_t kFarDepthValid = 1ULL << 2;
 inline constexpr std::uint64_t kFarDepthHeld = 1ULL << 3;
 
+// DCS Control (0229, GitHub #73): the optimizations that are off by themselves,
+// from DcsQvCull.dll's DcsQvCull_OffParts() (one bit each) and
+// DcsQvCull_OffPartName(bit) (the name the app's Engine page shows; several bits
+// can share one). known is false when the module or its exports are absent.
+struct EngineOffParts {
+    bool known{};
+    std::vector<std::string> off;     // distinct names off now: the Engine line's count
+    std::vector<std::string> message; // distinct names that turned off lately: the timed message line
+};
+// The distinct names of the set bits, in bit order; a bit without a name (a
+// newer module) counts as "another optimization".
+[[nodiscard]] std::vector<std::string> engine_off_names(std::uint64_t bits, const std::string (&names)[64]);
+// Which turned-off parts the panel announces: a part that turns off is shown
+// for kEngineOffMessageMs from the first refresh that sees it with the panel
+// shown, or until the panel is toggled; a part announced once is not shown
+// again unless it came back on and turned off once more. Only the panel's
+// thread uses it.
+inline constexpr std::uint64_t kEngineOffMessageMs = 10'000;
+class EngineOffTracker {
+public:
+    // The off bits read now, at the panel's refresh time `now_ms`.
+    void update(std::uint64_t bits, std::uint64_t now_ms) noexcept;
+    // The bits to name in the message at `now_ms` (0: no message).
+    [[nodiscard]] std::uint64_t message(std::uint64_t now_ms) const noexcept;
+    // The panel was toggled: the message ends; what it named stays announced.
+    void panel_toggled() noexcept;
+private:
+    std::uint64_t current_{}, announced_{}, shown_{}, until_ms_{};
+};
+
 struct DiagnosticInputs {
     float output_fps{};        // what the overlay's counter shows
     float app_fps{};           // distinct application frames
@@ -275,6 +305,7 @@ struct DiagnosticInputs {
     FarDepthStatus far_depth; // 0023
     DiagnosticHotkey far_depth_hotkey; // 0024: DCSVR_FARDEPTH_HOTKEY
     DualCameraStatus dual_camera; // 0025
+    EngineOffParts engine_off; // 0229
 };
 
 [[nodiscard]] std::string format_dlss_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
@@ -286,7 +317,14 @@ struct DiagnosticInputs {
 // turned off" amber. Always "Engine Opt.: OFF (Alt+Shift+F11)" grey when switched
 // off in flight, "Engine Opt.: starting" grey. Empty when the module is not loaded
 // (the line is then left out).
+// DCS Control (0229): with DcsQvCull_OffParts the count of what turned off is
+// the number of distinct names off (the status-line parts included), as the
+// message line names them.
 [[nodiscard]] std::string format_engine_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
+// DCS Control (0229, GitHub #73): "Turned off: Multi-threaded shadows, Skip
+// hidden water" amber, right under the Engine line, while engine_off.message
+// has names; cut to the panel's width with "+2 more". Empty otherwise.
+[[nodiscard]] std::string format_engine_off_line(const DiagnosticInputs& inputs, DiagnosticColor& color);
 // DCS Control (0015): "Pupil shift: ON, 3.2 mm" green, "Pupil shift: no gaze"
 // amber, "Pupil shift: OFF (Ctrl+Shift+F10)" grey. Empty without the layer.
 // 0017: with Depth boost on the same line, "Pupil shift: ON, 3.2 mm; Depth

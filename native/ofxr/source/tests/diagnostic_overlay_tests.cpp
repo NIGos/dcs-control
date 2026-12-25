@@ -104,6 +104,81 @@ int main() {
             require(with(true) == with(false) + 1, "the engine line is added only with the module");
         }
 
+        // DCS Control (0229, GitHub #73): what turned itself off, by name.
+        {
+            std::string names[64];
+            names[1] = names[10] = "Faster shadow drawing";
+            names[14] = "Multi-threaded shadows";
+            names[21] = "Skip hidden water";
+            require(engine_off_names((1ULL << 1) | (1ULL << 10) | (1ULL << 21), names) ==
+                std::vector<std::string>{"Faster shadow drawing", "Skip hidden water"}, "names: distinct, in bit order");
+            require(engine_off_names(1ULL << 40, names) == std::vector<std::string>{"another optimization"},
+                "names: a bit without a name");
+            require(engine_off_names(0, names).empty(), "names: none off");
+
+            // Tracker: shown 10 s from the first refresh that sees it, ended by a toggle, announced once.
+            EngineOffTracker t;
+            t.update(0, 1000);
+            require(t.message(1000) == 0, "tracker: nothing off, no message");
+            t.update(1ULL << 14, 2000);
+            require(t.message(2000) == (1ULL << 14) && t.message(2000 + kEngineOffMessageMs - 1) == (1ULL << 14),
+                "tracker: a part that turns off is shown for 10 s");
+            require(t.message(2000 + kEngineOffMessageMs) == 0, "tracker: the message clears after 10 s");
+            t.update(1ULL << 14, 13000);
+            require(t.message(13000) == 0, "tracker: a part announced once is not shown again while it stays off");
+            t.update((1ULL << 14) | (1ULL << 21), 14000);
+            require(t.message(14000) == (1ULL << 21), "tracker: a second part gets its own message");
+            t.update((1ULL << 14) | (1ULL << 21) | (1ULL << 1), 15000);
+            require(t.message(15000) == ((1ULL << 21) | (1ULL << 1)) && t.message(24999) != 0 && t.message(25000) == 0,
+                "tracker: a part turning off while a message shows joins it and restarts the 10 s");
+            t.update(1ULL << 14, 16000);
+            require(t.message(16000) == 0, "tracker: a part back on leaves the message");
+            t.update((1ULL << 14) | (1ULL << 21), 30000);
+            require(t.message(30000) == (1ULL << 21), "tracker: a part back on is announced again when it turns off again");
+            t.panel_toggled();
+            require(t.message(30001) == 0, "tracker: toggling the panel ends the message");
+            t.update((1ULL << 14) | (1ULL << 21), 31000);
+            require(t.message(31000) == 0, "tracker: what a toggle cleared stays announced");
+
+            // The message line.
+            auto in = inputs();
+            C color{};
+            require(format_engine_off_line(in, color).empty(), "off line: none without the module");
+            in.engine_off = {true, {"Multi-threaded shadows"}, {}};
+            require(format_engine_off_line(in, color).empty(), "off line: none when nothing turned off lately");
+            in.engine_off.message = {"Multi-threaded shadows", "Skip hidden water"};
+            require(format_engine_off_line(in, color) == "Turned off: Multi-threaded shadows, Skip hidden water" &&
+                color == C::amber, "off line: names, amber");
+            in.engine_off.message = {"Multi-threaded G-buffer", "Multi-threaded shadows", "Skip duplicate texture requests",
+                "Faster object culling"};
+            const auto cut = format_engine_off_line(in, color);
+            require(cut == "Turned off: Multi-threaded G-buffer, Multi-threaded shadows +2 more" ||
+                cut == "Turned off: Multi-threaded G-buffer +3 more", "off line: cut with a count: " + cut);
+            require(cut.size() <= diagnostic_panel_columns(kDiagnosticPanelWidth), "off line: fits the panel: " + cut);
+            const auto lines = format_diagnostic_lines(in);
+            in.engine_off.message.clear();
+            require(lines.size() == format_diagnostic_lines(in).size() + 1, "off line: added only while it has names");
+
+            // The Engine line counts distinct names off where the module names them.
+            const auto bits = kEngineRunning | kEngineOn | (17ULL << 8) | (17ULL << 24);
+            in.engine = {true, bits};
+            in.engine_off = {true, {"Skip hidden water"}, {}};
+            require(format_engine_line(in, color) == "Engine Opt.: 17 on, 1 turned off" && color == C::amber,
+                "engine line: a status-line part off makes the count amber");
+            in.engine = {true, kEngineRunning | kEngineOn | kEngineLatched | (14ULL << 8) | (2ULL << 16) | (17ULL << 24)};
+            in.engine_off = {true, {"Faster shadow drawing"}, {}};
+            require(format_engine_line(in, color) == "Engine Opt.: 14 of 17 on, 1 turned off",
+                "engine line: two shadow parts latched are one name");
+            in.engine_off = {true, {}, {}};
+            in.engine = {true, bits};
+            require(format_engine_line(in, color) == "Engine Opt.: all 17 on" && color == C::green,
+                "engine line: nothing off, all on");
+            in.engine_off = {};
+            in.engine = {true, kEngineRunning | kEngineOn | kEngineLatched | (14ULL << 8) | (2ULL << 16) | (17ULL << 24)};
+            require(format_engine_line(in, color) == "Engine Opt.: 14 of 17 on, 2 turned off",
+                "engine line: an older module keeps its own count");
+        }
+
         // DCS Control (0015): the pupil shift line.
         {
             auto in = inputs();
