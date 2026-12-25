@@ -90,6 +90,14 @@ for side in ('', '.sha256'): (root / f'artifacts/release/DcsControl-1.2.3-previe
     # ---- -WhatIf and -Status do nothing ------------------------------------------------------------------------------
     $run = Run -WhatIf
     Check 'what-if: names every step and its command, runs none' ($run.Exit -eq 0 -and -not $run.Calls.Count -and @('release-preflight.ps1 -NoScriptTests', 'known-components.ps1', 'test-scripts.ps1 -Cached', 'build-release.ps1 -Sign', 'package-sources.py', 'test-release.ps1 -Publish', 'git tag v1.2.3-preview', 'gh release create', 'upload-release.ps1 -Tag', 'compare the SHA-256' | Where-Object { -not $run.Text.Contains($_) }).Count -eq 0) $run.Text
+    # The stand-ins take any switch, so the real scripts are asked whether they know the ones they get.
+    $run = Run -WhatIf -Sign -Draft -ForceTests -Priority Normal -AcceptDcsSkips why -AcceptOfxrRetries why -NeuralRuntime file -AcceptOpenBlockers Q1 -MatrixResults file -MatrixWaiver why -TestWaiver why
+    $asked = 0; $unknown = @(foreach ($line in $run.Text -split "`n") {
+            if ($line -notmatch 'would run: pwsh -NoProfile -File scripts\\(\S+)(.*)') { continue }
+            $script = $Matches[1]; $known = (Get-Command (Join-Path $PSScriptRoot $script)).Parameters.Keys
+            foreach ($switch in [regex]::Matches($Matches[2], '(?<=\s-)[A-Za-z]+').Value) { $asked++; if ($switch -notin $known) { "$script -$switch" } }
+        })
+    Check 'every switch it gives is one of the real script' ($run.Exit -eq 0 -and $asked -ge 20 -and -not $unknown.Count) "$asked asked, unknown: $unknown"
     $status = Run -Status
     Check 'status before the first run: the first step and the command' ($status.Exit -eq 0 -and $status.Text -match 'Next step: Preflight' -and -not $status.Calls.Count) $status.Text
     Check 'neither wrote anything' (-not (Test-Path -LiteralPath (Join-Path $repo 'artifacts')))
@@ -146,6 +154,9 @@ for side in ('', '.sha256'): (root / f'artifacts/release/DcsControl-1.2.3-previe
     $status = Run -Status
     Check 'status: a changed file opens its step again, and the ones after it' ($status.Text -match 'again\s+Sources ZIP \(DcsControl-1.2.3-preview-sources.zip was changed since\)' -and $status.Text -match 'to do\s+Release test') $status.Text
     Check 'the step that made it runs again, and the test after it' ((Same (Run).Calls 'package-sources.py', 'release-preflight.ps1 -Stage Test', 'test-release.ps1 -Publish'))
+    Remove-Item -LiteralPath (Join-Path $release 'DcsControl-1.2.3-preview-sources.zip.sha256')
+    $status = Run -Status
+    Check 'status: a file that is gone opens its step again' ($status.Exit -eq 0 -and $status.Text -match 'again\s+Sources ZIP \(DcsControl-1.2.3-preview-sources.zip.sha256 is gone\)') $status.Text
     Add-Content -LiteralPath (Join-Path $release 'DcsControl-1.2.3-preview-Setup.exe') 'x'
     $run = Run
     Check 'a changed setup needs a new signature, so the word for it' ($run.Exit -eq 2 -and -not $run.Calls.Count -and $run.Text.Contains('Setup.exe was changed since')) $run.Text
