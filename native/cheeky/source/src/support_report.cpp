@@ -136,6 +136,8 @@ std::string settings_text(const Settings& s) {
     out << "nr_hdr_transfer_strength=" << s.nr_hdr_transfer_strength << '\n';
     out << "nr_color_strength=" << s.nr_color_strength << '\n';
     out << "nr_depth_convention=" << s.nr_depth_convention << '\n';
+    out << "nr_brightness_match=" << s.nr_brightness_match << '\n';
+    out << "nr_game_exposure=" << s.nr_game_exposure << '\n';
     out << "nr_motion_scale_x_multiplier=" << s.nr_motion_scale_x_multiplier << '\n';
     out << "nr_motion_scale_y_multiplier=" << s.nr_motion_scale_y_multiplier << '\n';
     return out.str();

@@ -5,6 +5,7 @@
 #include "eye_calibration_d3d12.hpp"
 #include "dlss_nr.hpp"
 #include "nr_codec_shader.hpp"
+#include "dcs_nr_exposure.hpp"
 #include "d3d_shaders.hpp"
 #include "nr_parameters.hpp"
 #include "nr_runtime_module.hpp"
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <cwchar>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -140,6 +142,16 @@ struct GpuResources {
     ID3D12PipelineState* encode_pipeline{};
     ID3D12PipelineState* decode_pipeline{};
     ID3D12PipelineState* border_pipeline{};
+    ID3D12PipelineState* dcs_match_pipeline{};  // DCS Control: brightness match
+    ID3D12Resource* dcs_match_state{};
+    ID3D12Resource* dcs_match_readback{};
+    const float* dcs_match_mapped{};
+    std::uint64_t dcs_match_evaluations{};
+    std::uint32_t dcs_match_mode{};
+    std::shared_ptr<cheeky::dcsvr::DcsNrExposure> dcs_exposure;  // DCS Control: the game's exposure, all views' one
+    ID3D12PipelineState* dcs_exposure_pipeline{};
+    float dcs_exposure_multiplier{1.0F};
+    std::uint32_t dcs_exposure_flags{};  // of the evaluation being recorded
     std::uint32_t width{};
     std::uint32_t height{};
     std::uint32_t working_width{};
@@ -185,6 +197,8 @@ struct ViewState {
 std::mutex nr_mutex;
 RuntimeState runtime;
 std::deque<ViewState> views;
+std::weak_ptr<cheeky::dcsvr::DcsNrExposure> dcs_nr_exposure_shared;  // DCS Control: under nr_mutex
+void dcs_attach_nr_exposure(ID3D12Device* device, GpuResources& gpu) noexcept;
 
 DlssNrSnapshot diagnostics;
 // One active feature plus one alternate for full/foveated toggling. Pending
@@ -195,6 +209,11 @@ constexpr std::size_t gpu_resource_cache_capacity = 6U;
 
 void release_gpu(GpuResources& gpu) noexcept {
     release(gpu.border_pipeline);
+    release(gpu.dcs_match_pipeline);
+    release(gpu.dcs_exposure_pipeline);
+    if (gpu.dcs_match_readback && gpu.dcs_match_mapped) gpu.dcs_match_readback->Unmap(0U, nullptr);
+    release(gpu.dcs_match_readback);
+    release(gpu.dcs_match_state);
     release(gpu.decode_pipeline);
     release(gpu.encode_pipeline);
     release(gpu.root_signature);
@@ -666,7 +685,7 @@ void evict_retired_features(ViewState& view) noexcept {
 
     D3D12_DESCRIPTOR_HEAP_DESC descriptor_heap{};
     descriptor_heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    descriptor_heap.NumDescriptors = 8U;
+    descriptor_heap.NumDescriptors = 9U; // DCS Control: 8 = brightness match state
     descriptor_heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     result = device->CreateDescriptorHeap(
         &descriptor_heap,
@@ -715,6 +734,38 @@ void evict_retired_features(ViewState& view) noexcept {
     device->CreateUnorderedAccessView(game_output, nullptr, &game_uav, cpu);
     cpu.ptr += gpu.descriptor_size;
     device->CreateUnorderedAccessView(game_output, nullptr, &game_uav, cpu);
+    {
+        // DCS Control: the brightness match state (u2 of the decode's UAV table), zero (not valid) when created, and
+        // its readback copy for the log.
+        D3D12_RESOURCE_DESC state_desc{};
+        state_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        state_desc.Width = 16U;
+        state_desc.Height = 1U;
+        state_desc.DepthOrArraySize = 1U;
+        state_desc.MipLevels = 1U;
+        state_desc.SampleDesc.Count = 1U;
+        state_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        state_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        result = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &state_desc,
+            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gpu.dcs_match_state));
+        if (FAILED(result)) return fail("CreateCommittedResource(brightness match)", result);
+        D3D12_HEAP_PROPERTIES readback_heap{};
+        readback_heap.Type = D3D12_HEAP_TYPE_READBACK;
+        state_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        if (SUCCEEDED(device->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE, &state_desc,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&gpu.dcs_match_readback)))) {
+            void* mapped{};
+            if (SUCCEEDED(gpu.dcs_match_readback->Map(0U, nullptr, &mapped))) gpu.dcs_match_mapped = static_cast<const float*>(mapped);
+        }
+        cpu.ptr += gpu.descriptor_size;
+        D3D12_UNORDERED_ACCESS_VIEW_DESC state_uav{};
+        state_uav.Format = DXGI_FORMAT_R32_TYPELESS;
+        state_uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        state_uav.Buffer.NumElements = 4U;
+        state_uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        device->CreateUnorderedAccessView(gpu.dcs_match_state, nullptr, &state_uav, cpu);
+        if (!gpu.border_only) dcs_attach_nr_exposure(device, gpu); // DCS Control
+    }
 
     if (shared && shared->root_signature && shared->border_pipeline &&
         (gpu.border_only || (shared->encode_pipeline && shared->decode_pipeline))) {
@@ -723,6 +774,8 @@ void evict_retired_features(ViewState& view) noexcept {
         if (!gpu.border_only) {
             gpu.encode_pipeline = shared->encode_pipeline; gpu.encode_pipeline->AddRef();
             gpu.decode_pipeline = shared->decode_pipeline; gpu.decode_pipeline->AddRef();
+            if (shared->dcs_match_pipeline) { gpu.dcs_match_pipeline = shared->dcs_match_pipeline; gpu.dcs_match_pipeline->AddRef(); }
+            if (shared->dcs_exposure_pipeline) { gpu.dcs_exposure_pipeline = shared->dcs_exposure_pipeline; gpu.dcs_exposure_pipeline->AddRef(); }
         }
         cleanup(); return true;
     }
@@ -731,9 +784,9 @@ void evict_retired_features(ViewState& view) noexcept {
     ranges[0].NumDescriptors = 3U;
     ranges[0].BaseShaderRegister = 0U;
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-    ranges[1].NumDescriptors = 2U;
+    ranges[1].NumDescriptors = 3U; // DCS Control: u2 = brightness match state
     ranges[1].BaseShaderRegister = 0U;
-    D3D12_ROOT_PARAMETER root_parameters[3]{};
+    D3D12_ROOT_PARAMETER root_parameters[4]{};
     root_parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     root_parameters[0].DescriptorTable.NumDescriptorRanges = 1U;
     root_parameters[0].DescriptorTable.pDescriptorRanges = &ranges[0];
@@ -742,9 +795,11 @@ void evict_retired_features(ViewState& view) noexcept {
     root_parameters[1].DescriptorTable.pDescriptorRanges = &ranges[1];
     root_parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     root_parameters[2].Constants.ShaderRegister = 0U;
-    root_parameters[2].Constants.Num32BitValues = 40U;
+    root_parameters[2].Constants.Num32BitValues = 44U;
+    root_parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; // DCS Control: u3 = the game's exposure
+    root_parameters[3].Descriptor.ShaderRegister = 3U;
     D3D12_ROOT_SIGNATURE_DESC root_desc{};
-    root_desc.NumParameters = 3U;
+    root_desc.NumParameters = 4U;
     root_desc.pParameters = root_parameters;
     result = D3D12SerializeRootSignature(
         &root_desc,
@@ -778,6 +833,12 @@ void evict_retired_features(ViewState& view) noexcept {
             IID_PPV_ARGS(&gpu.decode_pipeline)
         );
         if (FAILED(result)) return fail("CreateComputePipelineState(decode)", result);
+        pipeline.CS = {d3d_shaders::nr_match.data, d3d_shaders::nr_match.size};
+        result = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&gpu.dcs_match_pipeline));
+        if (FAILED(result)) return fail("CreateComputePipelineState(brightness match)", result);
+        pipeline.CS = {d3d_shaders::nr_exposure.data, d3d_shaders::nr_exposure.size};
+        result = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&gpu.dcs_exposure_pipeline));
+        if (FAILED(result)) return fail("CreateComputePipelineState(exposure)", result);
     }
     pipeline.CS = {d3d_shaders::nr_border.data, d3d_shaders::nr_border.size};
     result = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&gpu.border_pipeline));
@@ -936,7 +997,9 @@ void dispatch_codec(
     const std::uint32_t source_descriptor,
     const std::uint32_t destination_descriptor,
     const Settings& settings,
-    const NrRegion& region
+    const NrRegion& region,
+    const std::uint32_t dcs_match_flags = 0U,  // DCS Control: brightness match flags (bit 0: NR history reset)
+    const bool dcs_one_group = false           // DCS Control: the brightness match runs one group
 ) noexcept {
     ID3D12DescriptorHeap* heaps[]{gpu.descriptors};
     frame.command_list->SetDescriptorHeaps(1U, heaps);
@@ -971,15 +1034,28 @@ void dispatch_codec(
         region.mask.count, {}, {},
     };
     std::memcpy(constants.mask_bounds, region.mask.bounds, sizeof(constants.mask_bounds));
-    frame.command_list->SetComputeRoot32BitConstants(2U, 40U, &constants, 0U);
+    constants.padding[0] = (std::min)(settings.nr_brightness_match, 2U);  // DCS Control: MatchMode
+    constants.padding[1] = dcs_match_flags;                               // DCS Control: MatchFlags
+    constants.exposure_multiplier = gpu.dcs_exposure_multiplier;          // DCS Control: the game's exposure
+    constants.exposure_flags = gpu.dcs_exposure_flags;
+    frame.command_list->SetComputeRoot32BitConstants(2U, 44U, &constants, 0U);
+    // Always bound: without an exposure the flags keep the passes from reading it.
+    if (auto* const dcs_state = gpu.dcs_exposure ? gpu.dcs_exposure->state.Get() : gpu.dcs_match_state)
+        frame.command_list->SetComputeRootUnorderedAccessView(3U, dcs_state->GetGPUVirtualAddress());
     const auto dispatch_width = (std::max)(width, gpu.working_width);
     const auto dispatch_height = (std::max)(height, gpu.working_height);
+    if (dcs_one_group) {
+        frame.command_list->Dispatch(1U, 1U, 1U);
+        return;
+    }
     frame.command_list->Dispatch(
         (dispatch_width + 15U) / 16U,
         (dispatch_height + 15U) / 16U,
         1U
     );
 }
+
+#include "dcs_nr_exposure.inc"
 
 // Resolve NR independently of SR: changing NR dimensions must not resize the
 // SR history, and NR must keep tracking when foveated SR is disabled.
@@ -1313,6 +1389,8 @@ bool evaluate_dlss_nr(
         frame.color_state,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
     );
+    // DCS Control: the game's exposure for this evaluation's passes.
+    dcs_begin_nr_exposure(frame, *gpu, settings, codec_region, frame.reset || !view.was_enabled);
     dispatch_codec(
         frame,
         *gpu,
@@ -1395,6 +1473,7 @@ bool evaluate_dlss_nr(
         static_cast<std::uint64_t>(region.width) * region.height * 8U +
         static_cast<std::uint64_t>(working_width) * working_height * 28U;
     if (!ngx_succeeded(result)) {
+        dcs_finish_nr_exposure(frame, *gpu); // DCS Control
         transition(
             frame.command_list,
             gpu->original_output,
@@ -1448,6 +1527,37 @@ bool evaluate_dlss_nr(
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS
     );
+    // DCS Control: brightness match, measured on this frame's codec inputs, used by the decode below.
+    if (settings.nr_brightness_match != 0U && gpu->dcs_match_pipeline && gpu->dcs_match_state) {
+        // Turned on again (the live key) or to the other mode: the gain kept from before is another scene's or
+        // another measure's, so the first measurement snaps as on an NR history reset.
+        bool dcs_match_snap = reset;
+        if (gpu->dcs_match_mode != settings.nr_brightness_match) {
+            trace_event("DLSS-NR brightness match on (mode %u) view=%llu", settings.nr_brightness_match,
+                static_cast<unsigned long long>(frame.view_id));
+            gpu->dcs_match_mode = settings.nr_brightness_match;
+            dcs_match_snap = true;
+        }
+        dispatch_codec(frame, *gpu, gpu->dcs_match_pipeline, 1U, 6U, settings, codec_region, dcs_match_snap ? 1U : 0U, true);
+        uav_barrier(frame.command_list, gpu->dcs_match_state);
+        const auto phase = gpu->dcs_match_evaluations++ % 450U;
+        if (phase == 440U && gpu->dcs_match_readback) {
+            transition(frame.command_list, gpu->dcs_match_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE);
+            frame.command_list->CopyBufferRegion(gpu->dcs_match_readback, 0U, gpu->dcs_match_state, 0U, 16U);
+            transition(frame.command_list, gpu->dcs_match_state, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        } else if (phase == 0U && gpu->dcs_match_evaluations > 1U && gpu->dcs_match_mapped) {
+            std::uint32_t valid{};
+            std::memcpy(&valid, gpu->dcs_match_mapped + 3, sizeof(valid));
+            trace_event("DLSS-NR brightness match view=%llu gain=%.4f,%.4f,%.4f valid=%u (10 evaluations ago)",
+                static_cast<unsigned long long>(frame.view_id), gpu->dcs_match_mapped[0], gpu->dcs_match_mapped[1],
+                gpu->dcs_match_mapped[2], valid);
+        }
+    } else if (gpu->dcs_match_mode != 0U) {
+        trace_event("DLSS-NR brightness match off view=%llu", static_cast<unsigned long long>(frame.view_id));
+        gpu->dcs_match_mode = 0U;
+    }
     dispatch_codec(
         frame,
         *gpu,
@@ -1457,6 +1567,7 @@ bool evaluate_dlss_nr(
         settings,
         codec_region
     );
+    dcs_finish_nr_exposure(frame, *gpu); // DCS Control
     uav_barrier(frame.command_list, frame.color);
     transition(
         frame.command_list,

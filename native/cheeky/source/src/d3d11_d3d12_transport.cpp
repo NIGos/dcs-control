@@ -2186,6 +2186,8 @@ bool evaluate_d3d11_via_d3d12(
             settings.nr_processing_order, true, render_width, render_height);
         nr_frame.processing_width = render_width;
         nr_frame.processing_height = render_height;
+        nr_frame.dcs_exposure = dcs_exposure12; // DCS Control
+        nr_frame.dcs_exposure_multiplier = dcs_nr_exposure_multiplier(contract);
         nr_frame.center = nr_center;
         nr_frame.has_center = has_nr_center;
         nr_frame.reset = nr_frame.reset || nr_gaze_reset;
@@ -2533,7 +2535,13 @@ bool evaluate_d3d11_via_d3d12(
             nr_frame.has_center = has_nr_center;
             nr_frame.reset = nr_frame.reset || nr_gaze_reset;
             nr_attempt.attempted = true;
+            nr_frame.dcs_exposure = dcs_exposure12; // DCS Control
+            nr_frame.dcs_exposure_multiplier = dcs_nr_exposure_multiplier(contract);
+            if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+                D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             nr_succeeded = evaluate_dlss_nr(nr_frame, nr_settings);
+            if (dcs_exposure12) transition(device->command_list12, dcs_exposure12,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
             if (measure_dlss && nr_succeeded) {
                 device->command_list12->EndQuery(
                     slot.dlss_timing_heap,

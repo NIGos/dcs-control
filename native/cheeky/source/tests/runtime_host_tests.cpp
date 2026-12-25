@@ -653,6 +653,7 @@ bool dcs_deferred_mode{};
 int dcs_deferred_scenario{};
 #include "dcs_deferred_tests.inc"
 #include "dcs_live_reload_host_tests.inc"
+#include "dcs_transport_exposure_tests.inc"
 
 int main(int argc, char** argv) {
     // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
@@ -686,6 +687,14 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-dcs-deferred-nr-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 3; }
             else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
             else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
+            else if (arg == "--transport-dcs-exposure-focus") transport = dx11 = dcs_exposure_mode = dcs_exposure_focus = true;
+            else if (arg == "--transport-dcs-exposure") {
+                transport = dx11 = dcs_exposure_mode = true;
+                // The transport worker takes over at once (its warm-start gate has its own fixture).
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                if (ComPtr<ID3D12Debug> debug; SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
+            }
             else if (arg == "--dcs-live-reload") dcs_live_reload_mode = true;
             else if (arg.starts_with("--openvr-late-")) {
                 openvr_version = static_cast<unsigned>(std::stoul(arg.substr(14)));
@@ -905,6 +914,15 @@ int main(int argc, char** argv) {
             }
             require(hooked, "OTA hooks ready before transport evaluation");
             require(contains(snapshot(get), "Cached runtime loaded; use not observed"), "Loading alone does not claim override active");
+        }
+        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
+            verify_dcs_transport_exposure(command, attachment, get, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin);
+            detach(attachment);
+            puts(dcs_exposure_focus
+                ? "PASS: DCS transport exposure: auto exposure off passes the game's texture and DLSS.Pre.Exposure, on passes exactly what upstream did"
+                : "PASS: DCS transport exposure without Quad Views: DLSS gets exactly what upstream gave it, DLSS 5 the game's exposure");
+            return 0;
         }
         if (dcs_deferred_mode && dcs_deferred_scenario == 8) { // DCS Control: GitHub #78
             verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,

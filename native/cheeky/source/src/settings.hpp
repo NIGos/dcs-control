@@ -116,6 +116,10 @@ struct Settings {
     std::uint32_t nr_depth_convention{};
     float nr_motion_scale_x_multiplier{1.0F};
     float nr_motion_scale_y_multiplier{1.0F};
+    // DCS Control: DLSS 5 brightness match (0 off, 1 brightness, 2 brightness per colour channel).
+    std::uint32_t nr_brightness_match{};
+    // DCS Control: DLSS 5 sees the scene with the game's exposure (dcs_nr_exposure.hpp).
+    bool nr_game_exposure{true};
     // DCS VR Control (transient, never persisted): the D3D11 transport runs SR only and skips the NR pass.
     bool dcs_nr_suppressed{};
 };

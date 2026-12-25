@@ -30,6 +30,8 @@ SHADERS = [
     ("nr_encode", "src/nr_codec_shader.hpp", "nr_codec_shader", "EncodeMain", "cs_5_1", 3),
     ("nr_decode", "src/nr_codec_shader.hpp", "nr_codec_shader", "DecodeMain", "cs_5_1", 3),
     ("nr_border", "src/nr_codec_shader.hpp", "nr_codec_shader", "BorderMain", "cs_5_0", 1),
+    ("nr_match", "src/nr_codec_shader.hpp", "nr_codec_shader", "MatchMain", "cs_5_1", 3),
+    ("nr_exposure", "src/nr_codec_shader.hpp", "nr_codec_shader", "ExposureMain", "cs_5_1", 3),
     ("debug_marker12", "src/debug_marker12.hpp", "source", "main", "cs_5_0", 3),
 ]
 

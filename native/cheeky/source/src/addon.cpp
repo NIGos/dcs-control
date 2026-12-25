@@ -927,6 +927,14 @@ void load_settings_from_reshade() noexcept {
         settings.nr_depth_convention
     ));
     static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    ));
+    static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "NrGameExposure",
+        settings.nr_game_exposure
+    ));
+    static_cast<void>(reshade::get_config_value(
         nullptr, config_section, "NrMotionScaleXMultiplier",
         settings.nr_motion_scale_x_multiplier
     ));
@@ -1095,6 +1103,16 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
         nullptr, config_section, "NrDepthConvention",
         settings.nr_depth_convention
     );
+    reshade::set_config_value(
+        nullptr, config_section, "NrBrightnessMatch",
+        settings.nr_brightness_match
+    );
+    if (bool stored{}; !settings.nr_game_exposure || reshade::get_config_value(
+            nullptr, config_section, "NrGameExposure", stored))
+        reshade::set_config_value(
+            nullptr, config_section, "NrGameExposure",
+            settings.nr_game_exposure
+        );
     reshade::set_config_value(
         nullptr, config_section, "NrMotionScaleXMultiplier",
         settings.nr_motion_scale_x_multiplier

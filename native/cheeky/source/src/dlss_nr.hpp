@@ -76,6 +76,10 @@ struct DlssNrFrame {
     std::uint32_t motion_full_width{}, motion_full_height{}, depth_full_width{}, depth_full_height{};
     std::uint32_t motion_copy_x{}, motion_copy_y{}, depth_copy_x{}, depth_copy_y{};
     std::uint32_t view_output_base_x{}, view_output_base_y{}; // Retained when Before NR switches color to input space.
+    // DCS Control (NrGameExposure): the game's exposure texture, in NON_PIXEL_SHADER_RESOURCE, and its pre-exposure
+    // divided by its exposure scale. Read on the D3D11 transport's route only.
+    ID3D12Resource* dcs_exposure{};
+    float dcs_exposure_multiplier{1.0F};
 };
 
 struct DlssNrSnapshot {

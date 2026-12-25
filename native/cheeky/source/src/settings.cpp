@@ -70,6 +70,8 @@ std::atomic<std::uint32_t> nr_paper_white_bits{0x3F800000U};
 std::atomic<std::uint32_t> nr_hdr_transfer_bits{0x3F800000U};
 std::atomic<std::uint32_t> nr_color_strength_bits{0x3F800000U};
 std::atomic<std::uint32_t> nr_depth_convention{};
+std::atomic<std::uint32_t> nr_brightness_match{};  // DCS Control
+std::atomic<bool> nr_game_exposure{true};  // DCS Control
 std::atomic<std::uint32_t> nr_motion_scale_x_bits{0x3F800000U};
 std::atomic<std::uint32_t> nr_motion_scale_y_bits{0x3F800000U};
 
@@ -217,6 +219,8 @@ Settings configured_settings() noexcept {
     settings.nr_color_strength = load_float(nr_color_strength_bits);
     settings.nr_depth_convention =
         nr_depth_convention.load(std::memory_order_acquire);
+    settings.nr_brightness_match = nr_brightness_match.load(std::memory_order_acquire);
+    settings.nr_game_exposure = nr_game_exposure.load(std::memory_order_acquire);
     settings.nr_motion_scale_x_multiplier = load_float(nr_motion_scale_x_bits);
     settings.nr_motion_scale_y_multiplier = load_float(nr_motion_scale_y_bits);
     return settings;
@@ -380,6 +384,8 @@ void update_settings(const Settings& settings) noexcept {
         (std::min)(settings.nr_depth_convention, 2U),
         std::memory_order_release
     );
+    nr_brightness_match.store((std::min)(settings.nr_brightness_match, 2U), std::memory_order_release);
+    nr_game_exposure.store(settings.nr_game_exposure, std::memory_order_release);
     store_float(
         nr_motion_scale_x_bits,
         std::clamp(settings.nr_motion_scale_x_multiplier, -4.0F, 4.0F)
