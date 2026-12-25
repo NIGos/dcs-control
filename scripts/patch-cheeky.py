@@ -4681,6 +4681,46 @@ for name, count in (('eye_calibration_tests.cpp', 9), ('openxr_calibration_tests
     if found != count:
         raise RuntimeError(f'tests/{name}: expected {count} waits, found {found}')
     path.write_text(value, encoding='utf-8', newline='\n')
+# The same for the pipelined captures, which counted frames (100 of 2 ms, "Alternating single-eye renders must calibrate
+# across XR intervals", 2026-12-25): at least as many frames as before, and more, for up to a minute, until the result is there.
+replace('tests/openxr_calibration_tests.cpp', '''    auto support = support_images ? request_calibration_images(true) : CalibrationImageRequestPtr{};
+    // Matches the BG3 trace: A, XR release on another thread, B, XR end.
+    for (unsigned i = 0; i < 100; ++i) render(false, false, false);
+''', '''    auto support = support_images ? request_calibration_images(true) : CalibrationImageRequestPtr{};
+    const auto render_until = [](unsigned frames, auto draw, auto done) { // DCS Control
+        const auto end = GetTickCount64() + 60000;
+        for (unsigned i = 0; i < frames || (!done() && GetTickCount64() < end); ++i) draw(i);
+    };
+    // Matches the BG3 trace: A, XR release on another thread, B, XR end.
+    render_until(100, [&](unsigned) { render(false, false, false); }, [] {
+        return eye_calibration_stats().applied > 0 && stereo_eye_assignment(9101).calibrated && stereo_eye_assignment(9101).eye_index == 0; });
+''')
+replace('tests/openxr_calibration_tests.cpp', '''    for (unsigned i = 0; i < 100; ++i) render(true, false, false, 1 + i % 2);
+''', '''    render_until(100, [&](unsigned i) { render(true, false, false, 1 + i % 2); }, [&] {
+        return eye_calibration_stats().valid > warm.valid && stereo_eye_assignment(9101).eye_index == 1; });
+''')
+replace('tests/openxr_calibration_tests.cpp', '''    for (unsigned i = 0; i < 100; ++i) render(false, false, true);
+''', '''    render_until(100, [&](unsigned) { render(false, false, true); }, [] {
+        return eye_calibration_stats().valid && stereo_eye_assignment(9101).shared_source && !stereo_eye_assignment(9102).calibrated; });
+''')
+replace('tests/openxr_calibration_tests.cpp', '''    for (unsigned i = 0; i < 40; ++i) render(false, false, false);
+    require(stereo_eye_assignment(9101).calibrated, ''', '''    render_until(40, [&](unsigned) { render(false, false, false); }, [] { return stereo_eye_assignment(9101).calibrated; });
+    require(stereo_eye_assignment(9101).calibrated, ''')
+replace('tests/openxr_calibration_tests.cpp', '''    for (unsigned i = 0; i < 16; ++i) {
+        layer.projection_mode = i % 3;
+        render(false);
+    }
+''', '''    const auto end = GetTickCount64() + 60000; // DCS Control
+    for (unsigned i = 0; i < 16 || (!stereo_eye_assignment(9101).calibrated && GetTickCount64() < end); ++i) {
+        layer.projection_mode = i % 3;
+        render(false);
+    }
+''')
+replace('tests/openxr_calibration_tests.cpp', '''    for (unsigned i = 0; i < 16; ++i)
+        render(true);
+''', '''    for (unsigned i = 0; i < 16 || (stereo_eye_assignment(9101).eye_index != 1 && GetTickCount64() < end); ++i)
+        render(true);
+''')
 # The DLSS 5 key without Quad Views and without foveated DLSS: the view goes from the private DX12 DLSS to the game's own
 # and back, and either starts its history again (dcs_key_handover.hpp). Fixture: --transport-dcs-exposure.
 shutil.copyfile(root / 'patches/cheeky/dcs_key_handover.hpp', source / 'src/dcs_key_handover.hpp')

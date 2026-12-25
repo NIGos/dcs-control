@@ -120,6 +120,10 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     std::uint64_t session = 1U;
     std::int64_t display_time{};
     bool published = true;
+    // The runtime holds the last gaze for GazeHoldMs, a second at most, then looks straight ahead again. A PC that stops
+    // for longer between two frames therefore changes the areas, rightly; such a profile is flown once more (stalled).
+    bool stalled = false;
+    ULONGLONG shown_at{};
     const auto publish_stereo = [&](float u, float v) {
         if (!published) return publish(nullptr, nullptr);
         CheekyGazeSnapshotV1 sample{};
@@ -174,10 +178,13 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
         parameters.Set("Output", static_cast<ID3D11Resource*>(outputs[eye].Get()));
         parameters.Set("Jitter.Offset.X", static_cast<float>(static_cast<int>(content % 8U) - 4) / 16.0F);
         parameters.Set("Jitter.Offset.Y", static_cast<float>(static_cast<int>(content * 3U % 8U) - 4) / 16.0F);
+        const auto publishing = GetTickCount64();
         publish_stereo(gaze_u, gaze_v);
         dcs_stereo_calls.clear();
         const auto before = parameters.values;
         require(ngx_succeeded(evaluate(context, eyes[eye], &parameters, nullptr)), "Stereo frame");
+        stalled = stalled || (shown_at != 0U && GetTickCount64() - shown_at > 800U);
+        if (published) shown_at = publishing;
         // The release leaves names of its own in the game's block; then DCS Control's runtime has to leave the same.
         for (const auto& [name, value] : parameters.values)
             if (!before.contains(name)) dcs_stereo_calls.push_back("game's parameters: " + name + "=" + dcs_stereo_value(value));
@@ -216,7 +223,8 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     unsigned frames{}, exposed{};
     for (const auto& profile : profiles)
         for (const unsigned flags : {0x2BU, 0x6BU}) // DCS's own, and with DLSS auto exposure
-            for (const bool tracked : {false, true}) {
+            for (const bool tracked : {false, true}) for (unsigned attempt = 0;; ++attempt) {
+                require(attempt < 40U, "A PC that does not stop for a second in the middle of every stereo profile");
                 set(std::string(profile.body) + (tracked ? "\nCenterMode=1" : "\nCenterMode=0"));
                 parameters.Set("DLSS.Feature.Create.Flags", flags);
                 for (auto& eye : eyes) require(ngx_succeeded(create(context, 1, &parameters, &eye)) && eye, "Stereo eye feature");
@@ -238,6 +246,10 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                     if (!active) Sleep(10);
                 }
                 require(settled >= 12U, "The stereo profile settles");
+                const auto end_attempt = [&] {
+                    for (auto& eye : eyes) { require(ngx_succeeded(release(eye)), "Release the stereo eye feature"); eye = nullptr; }
+                };
+                stalled = false; shown_at = 0U;
                 const auto creates = sr_creates();
                 const auto run = [&](std::vector<std::string>& lines, std::vector<std::vector<std::uint8_t>>& pictures) {
                     published = true; session = 1U; gaze_u = gaze_v = 0.5F;
@@ -262,9 +274,11 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                 std::vector<std::string> lines;
                 std::vector<std::vector<std::uint8_t>> pictures;
                 run(lines, pictures);
-                for (const auto& line : lines) record << line << "\n";
-                frames += static_cast<unsigned>(pictures.size());
-                record << "  private DLSS features made while flying: " << sr_creates() - creates << "\n";
+                if (stalled) { end_attempt(); continue; }
+                std::ostringstream flown;
+                for (const auto& line : lines) flown << line << "\n";
+                flown << "  private DLSS features made while flying: " << sr_creates() - creates << "\n";
+                const auto flown_frames = static_cast<unsigned>(pictures.size());
                 if (ours && profile.dlss5) {
                     // The game's exposure for DLSS 5: every DLSS evaluation gets exactly the same as without it, each run
                     // after a run before it.
@@ -275,6 +289,7 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                     std::vector<std::vector<std::uint8_t>> exposed_pictures;
                     run(with_exposure, exposed_pictures);
                     set("NrGameExposure=0");
+                    if (stalled) { end_attempt(); continue; }
                     const auto dlss = [](const std::vector<std::string>& all) {
                         std::vector<std::string> kept;
                         for (const auto& line : all) if (line.starts_with("  SR")) kept.push_back(line);
@@ -286,7 +301,10 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                     require(!without.empty() && without == with, "DLSS 5 with the game's exposure changes nothing DLSS gets");
                     for (std::size_t i = 0; i < pictures.size(); ++i) exposed += pictures[i] != exposed_pictures[i] ? 1U : 0U;
                 }
-                for (auto& eye : eyes) { require(ngx_succeeded(release(eye)), "Release the stereo eye feature"); eye = nullptr; }
+                record << flown.str();
+                frames += flown_frames;
+                end_attempt();
+                break;
             }
     require(!ours || exposed != 0U, "The game's exposure reaches the DLSS 5 model");
     if (model) proc<void(*)(void(*)(const NgxParameters*))>(model, "CheekyFakeObserve")(nullptr);
@@ -312,8 +330,12 @@ int run_dcs_stereo_parity(const std::filesystem::path& bin) {
         std::wstring line = L"\"" + std::wstring(self.data()) + L"\" --transport-dcs-stereo-record";
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
+        startup.dwFlags = STARTF_USESTDHANDLES; // the recording's own failure text belongs in this test's output
+        startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE); startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        SetHandleInformation(startup.hStdOutput, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        SetHandleInformation(startup.hStdError, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
         PROCESS_INFORMATION process{};
-        require(CreateProcessW(self.data(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) != 0,
+        require(CreateProcessW(self.data(), line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) != 0,
             "Start the stereo record");
         const auto waited = WaitForSingleObject(process.hProcess, 600000U);
         if (waited != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 1U);
