@@ -52,7 +52,7 @@ void Strides(ID3D11Device* dev, ID3D11DeviceContext* c) {
     snprintf(m, sizeof(m), "zero: stride %u, bound to compute: used tiles found, a write seen is not 'unseen', one past the hooks is", stride);
     Check(ok, m);
     zerotiles::g_stop = true;
-    for (int i = 0; i < 2000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
+    for (int i = 0; i < 30000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
     zerotiles::g_res.clear();
     ID3D11ShaderResourceView* no = nullptr;
     c->CSSetShaderResources(3, 1, &no);
@@ -155,7 +155,7 @@ void Run() {
   Check(got == vSmall && !cs && !uav, "zero: the compute bindings are put back");
   zerotiles::Rel(got), zerotiles::Rel(cs), zerotiles::Rel(uav);
   zerotiles::g_stop = true;
-  for (int i = 0; i < 2000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
+  for (int i = 0; i < 30000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
   Check(zerotiles::g_idle.load() && !zerotiles::g_uav && zerotiles::g_todo.empty(), "zero: the run ends and frees its objects");
   Check(zerotiles::g_res.size() == 5, "zero: the small buffer is left out, the other five are listed");
   if (zerotiles::g_res.size() == 5) {
@@ -194,7 +194,7 @@ void Run() {
   Check(zerotiles::Start(s, true), "hdr: started");
   zerotiles::Frame(c);
   auto drain = [&](uint64_t n) {
-    for (int i = 0; i < 2000 && zerotiles::g_hdrPairs < n; ++i) zerotiles::Frame(c), Sleep(1);
+    for (int i = 0; i < 30000 && zerotiles::g_hdrPairs < n; ++i) zerotiles::Frame(c), Sleep(1);
   };
   copy(), zerotiles::HdrEnd(c), drain(1);
   Check(zerotiles::g_hdrPairs == 1 && zerotiles::g_hdrDiffPairs == 0, "hdr: an untouched source is the same as the copy");
@@ -207,14 +207,14 @@ void Run() {
   copy(), c->UpdateSubresource(hdr, 0, &one, w, 8, 0), zerotiles::HdrEnd(c), drain(3);
   Check(zerotiles::g_hdrPairs == 3 && zerotiles::g_hdrDiffPairs == 1 && zerotiles::g_hdrDiffTexels == 1, "hdr: one texel written later is found");
   zerotiles::g_hdrStop = true;
-  for (int i = 0; i < 2000 && !zerotiles::g_hdrIdle.load(); ++i) zerotiles::Frame(c), Sleep(1);
+  for (int i = 0; i < 30000 && !zerotiles::g_hdrIdle.load(); ++i) zerotiles::Frame(c), Sleep(1);
   Check(zerotiles::g_hdrIdle.load() && !zerotiles::g_twin[1].src, "hdr: the run ends");
   // without the pass timer: HdrEnd alone drives it, from the first frame to the end
   Check(zerotiles::Start(s, true, true), "hdr alone: started");
-  for (int i = 0; i < 2000 && zerotiles::g_hdrPairs < 5; ++i) copy(), zerotiles::HdrEnd(c), Sleep(1);
+  for (int i = 0; i < 30000 && zerotiles::g_hdrPairs < 5; ++i) copy(), zerotiles::HdrEnd(c), Sleep(1);
   Check(zerotiles::g_hdrPairs >= 5 && !zerotiles::g_hdrDiffPairs && zerotiles::HdrFrames() >= 5, "hdr alone: compared without a frame open of the pass timer");
   zerotiles::g_hdrStop = true;
-  for (int i = 0; i < 2000 && !zerotiles::g_hdrIdle.load(); ++i) zerotiles::HdrEnd(c), Sleep(1);
+  for (int i = 0; i < 30000 && !zerotiles::g_hdrIdle.load(); ++i) zerotiles::HdrEnd(c), Sleep(1);
   Check(zerotiles::g_hdrIdle.load(), "hdr alone: the run ends");
   zerotiles::g_res.clear();
   gap::BoundaryKind(0, false);

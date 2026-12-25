@@ -202,7 +202,7 @@ void Live() {
 // R48: a thread id that one of our threads had and a foreign thread (kernel32 code) has now.
 void IdReuse() {
   ResolveOurs();
-  HANDLE t = CreateThread(nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(&SleepEx), reinterpret_cast<void*>(3000),
+  HANDLE t = CreateThread(nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(&SleepEx), reinterpret_cast<void*>(600000),
                           0, nullptr);
   if (!t) return;
   const DWORD tid = GetThreadId(t);

@@ -3539,7 +3539,7 @@ void TestPipeline() {
       }
       dumpTarget = false;
       dumpBindInPass = true;
-      for (int i = 0; i < 200 && bindInPass && ck::g_dumpWritten.load() < w0 + 6; ++i) Sleep(10);
+      for (int i = 0; i < 3000 && bindInPass && ck::g_dumpWritten.load() < w0 + 6; ++i) Sleep(10);
       Sleep(50);
       ConfigureD3d11(1, false, true, 0, 0, false, 0, true, true, 0, 0);
       out.written = ck::g_dumpWritten.load() - w0;

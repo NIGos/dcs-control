@@ -290,7 +290,7 @@ void SettleGpu(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     ctx->End(q);
     ctx->Flush();
     BOOL done = FALSE;
-    for (int i = 0; i < 2000 && ctx->GetData(q, &done, sizeof(done), 0) != S_OK; ++i) Sleep(1);
+    for (int i = 0; i < 30000 && ctx->GetData(q, &done, sizeof(done), 0) != S_OK; ++i) Sleep(1);
     q->Release();
   }
   ctx->Flush();

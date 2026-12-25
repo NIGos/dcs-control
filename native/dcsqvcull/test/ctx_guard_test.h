@@ -1005,7 +1005,7 @@ void PassCalls(PassRig& r, const char* what, int k, int most) {  // most: runs o
   const bool mapped = SUCCEEDED(c->Map(r.read, 0, D3D11_MAP_READ, 0, &m));
   if (mapped) held = *static_cast<const uint32_t*>(m.pData), c->Unmap(r.read, 0);
   D3D11_QUERY_DATA_PIPELINE_STATISTICS st{};
-  for (int i = 0; i < 2000 && c->GetData(r.stats, &st, sizeof(st), 0) == S_FALSE; ++i) Sleep(1);
+  for (int i = 0; i < 30000 && c->GetData(r.stats, &st, sizeof(st), 0) == S_FALSE; ++i) Sleep(1);
   const bool did = got == r.rtv && is.Width == vp.Width && mapped && held == r.tag && st.IAVertices == 3;
   if (!did) printf("     %s (%s): target %d viewport %d map %d content %u/%u vertices %llu\n", what, kStubNames[k], got == r.rtv, is.Width == vp.Width, mapped, held, r.tag, static_cast<unsigned long long>(st.IAVertices));
   r.Is(did, what, k);

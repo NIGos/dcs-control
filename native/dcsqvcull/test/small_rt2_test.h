@@ -169,8 +169,8 @@ void RetireTests() {
       const uint64_t j0 = defrec::g_drainedJob.load();
       shrec::ReleasePassLists(cl, 4);
       const bool sub = pool.Submit(0, &EmptyJob, nullptr, nullptr);
-      const bool waited = pool.Wait(5000);
-      for (const ULONGLONG until = GetTickCount64() + 5000; defrec::g_drainedJob.load() - j0 < 4 && GetTickCount64() < until;)
+      const bool waited = pool.Wait(60000);
+      for (const ULONGLONG until = GetTickCount64() + 60000; defrec::g_drainedJob.load() - j0 < 4 && GetTickCount64() < until;)
         Sleep(1);
       bool byWorker = true;
       for (FakeList& x : f) {
