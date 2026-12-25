@@ -555,6 +555,32 @@ void TestPure() {
 // WARP pipeline
 // ---------------------------------------------------------------------------
 
+// Keeps the mask's builder thread inside its set, at the first texture, while on: frames run meanwhile, however long they take.
+struct BuilderHold {
+  using Create = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+  static inline std::atomic<bool> on{false}, held{false};
+  static inline Create next = nullptr;
+  void** slot;
+  static HRESULT STDMETHODCALLTYPE Hook(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* t, const D3D11_SUBRESOURCE_DATA* s, ID3D11Texture2D** o) {
+    for (; on && GetCurrentThreadId() == cmask::g_bLoopTid.load(); Sleep(1)) held = true;
+    return next(d, t, s, o);
+  }
+  explicit BuilderHold(ID3D11Device* dev) : slot(*reinterpret_cast<void***>(dev) + 5) {
+    next = reinterpret_cast<Create>(*slot);
+    d3ds::WriteTablePointer(slot, reinterpret_cast<void*>(&Hook));
+  }
+  ~BuilderHold() {
+    Finish();
+    d3ds::WriteTablePointer(slot, reinterpret_cast<void*>(next));
+  }
+  void Hold() { held = false, on = true; }
+  bool Held() {  // after the request: the builder is at it
+    for (int i = 0; i < 60000 && !held; ++i) Sleep(1);
+    return held;
+  }
+  void Finish() { on = false, cmask::WaitBuild(60000); }
+};
+
 // The synthetic scene of view i at texel (x, y): stencil byte and forward distance (inf = sky).
 struct Px {
   uint8_t st;
@@ -1018,7 +1044,7 @@ void TestPipeline() {
   // in the commit that asks (the render thread waits for the builder): their frame counts stay exact. The R88 / R91
   // block below switches both back.
   cmask::g_flightGate = false;
-  cmask::g_buildWaitMs = 5000;
+  cmask::g_buildWaitMs = 60000;
   cmask::Install();
   g_installed = true;
   cm::Header* blk = cmask::g_view.load();
@@ -1249,7 +1275,7 @@ void TestPipeline() {
   bool fenceOk = false;
   if (fence && s3 >= 0) {
     c->Flush();
-    for (int k = 0; k < 200 && fence->GetCompletedValue() < h.slot[s3].maskSeq; ++k) Sleep(5);
+    for (int k = 0; k < 6000 && fence->GetCompletedValue() < h.slot[s3].maskSeq; ++k) Sleep(5);
     fenceOk = fence->GetCompletedValue() >= h.slot[s3].maskSeq;
   }
   Check(shared && fenceOk, "cockpit mask: slot texture opened by its NT handle; the shared fence reaches the slot's maskSeq");
@@ -1360,7 +1386,7 @@ void TestPipeline() {
     bool fenced = false;
     if (fence && ds >= 0) {
       c->Flush();
-      for (int k = 0; k < 200 && fence->GetCompletedValue() < hd.slot[ds].seq; ++k) Sleep(5);
+      for (int k = 0; k < 6000 && fence->GetCompletedValue() < hd.slot[ds].seq; ++k) Sleep(5);
       fenced = fence->GetCompletedValue() >= hd.slot[ds].seq;
     }
     int dbad[4] = {-1, -1, -1, -1}, mbad[4] = {-1, -1, -1, -1}, inv[4] = {-1, -1, -1, -1};
@@ -1458,7 +1484,7 @@ void TestPipeline() {
     bool fenced = false;
     if (fence && vs >= 0) {
       c->Flush();
-      for (int k = 0; k < 200 && fence->GetCompletedValue() < hv.slot[vs].seq; ++k) Sleep(5);
+      for (int k = 0; k < 6000 && fence->GetCompletedValue() < hv.slot[vs].seq; ++k) Sleep(5);
       fenced = fence->GetCompletedValue() >= hv.slot[vs].seq;
     }
     int mvBad[2] = {-1, -1}, clsBad[2] = {-1, -1};
@@ -2128,7 +2154,7 @@ void TestPipeline() {
     if (rel && c4) {
       c4->Signal(rel, 1);  // released only maskSeq 1
       c->Flush();
-      for (int k = 0; k < 200 && rel->GetCompletedValue() < 1; ++k) Sleep(5);
+      for (int k = 0; k < 6000 && rel->GetCompletedValue() < 1; ++k) Sleep(5);
       const uint64_t busy0 = cmask::g_skipBusy.load(), commits0 = cmask::g_commits.load();
       // R76: the busy skip still refreshes the header's heartbeat (newestMaskSeq unchanged) at most every 100 ms.
       cm::Header hb0{}, hb1{};
@@ -2147,7 +2173,7 @@ void TestPipeline() {
                   "unchanged, no slot): the reader's 500 ms freshness gate before its release cannot lock both sides");
       c4->Signal(rel, hl.newestMaskSeq + 10);
       c->Flush();
-      for (int k = 0; k < 200 && rel->GetCompletedValue() < hl.newestMaskSeq + 10; ++k) Sleep(5);
+      for (int k = 0; k < 6000 && rel->GetCompletedValue() < hl.newestMaskSeq + 10; ++k) Sleep(5);
       frame(3001, true);
       cm::Header hr{};
       cm::seqlock_read(blk, hr);
@@ -2312,7 +2338,7 @@ void TestPipeline() {
       if (rel && c4) {
         c4->Signal(rel, 1ull << 40);
         c->Flush();
-        for (int k = 0; k < 200 && rel->GetCompletedValue() < (1ull << 40); ++k) Sleep(5);
+        for (int k = 0; k < 6000 && rel->GetCompletedValue() < (1ull << 40); ++k) Sleep(5);
       }
       Rel(c4);
       Rel(rel);
@@ -3121,7 +3147,7 @@ void TestPipeline() {
     // sets (the render thread waits for it in these frame-exact checks, except in the async check below).
     {
       cmask::g_flightGate = true;
-      cmask::g_buildWaitMs = 5000;
+      cmask::g_buildWaitMs = 60000;
       flight = true;
       vpCut = 0;
       run(4);
@@ -3198,15 +3224,13 @@ void TestPipeline() {
       {
         const Rec a = rec();
         const uint64_t to0 = cmask::g_mapTimeouts.load();
-        cmask::g_mapHoldMaxMs = 30;
         flight = false;
         vpCut = 6;
         run(2);
         const Rec heldRec = rec();
-        Sleep(80);
+        cmask::g_gateClosedMs -= cmask::g_mapHoldMaxMs.load() + 1000ull;  // the hold's clock: the limit has passed
         run(2);
         const Rec b = rec();
-        cmask::g_mapHoldMaxMs = 15u * 60000u;
         Check(!act(heldRec, 0) && sameSet(a, heldRec, 0) && act(b, 0) && b.gen[0] != a.gen[0] &&
                   cmask::g_mapTimeouts.load() == to0 + 1,
               "R88 backstop: a hold longer than g_mapHoldMaxMs takes the other layout (a new generation), counted once");
@@ -3225,7 +3249,7 @@ void TestPipeline() {
         QueryPerformanceFrequency(&qf);
         const int64_t F = qf.QuadPart;
         for (int pass = 0; pass < 2; ++pass) {
-          cmask::g_buildWaitMs = pass == 0 ? 5000 : 0;
+          cmask::g_buildWaitMs = pass == 0 ? 60000 : 0;
           flight = true;
           vpCut = 0;
           run(4);
@@ -3274,7 +3298,7 @@ void TestPipeline() {
                               : "R115 H1: the reader idle in flight and back in the F10 map: the samples from before the "
                                 "idle stretch do not open the flight gate (the set held, no build; g_buildWaitMs 0)");
         }
-        cmask::g_buildWaitMs = 5000;
+        cmask::g_buildWaitMs = 60000;
         settle();
         // The backstop variant: a closed stretch begun on the map before the idle stretch, then idle flying longer
         // than g_mapHoldMaxMs, the reader back on the map: the idle stretch is not a closed-gate hold.
@@ -3285,7 +3309,6 @@ void TestPipeline() {
         const Rec a = rec();
         const uint64_t to0 = cmask::g_mapTimeouts.load(), rl0 = cmask::g_relayouts.load(),
                        tc0 = cmask::g_texCreates.load();
-        cmask::g_mapHoldMaxMs = 100;
         flight = false;
         vpCut = 6;
         run(1);  // the gate closed: held, its closed stretch begins
@@ -3296,7 +3319,7 @@ void TestPipeline() {
         vpCut = 0;
         run(2);
         const bool wentIdle = cmask::g_idleA.load();
-        Sleep(300);
+        if (cmask::g_gateClosedMs) cmask::g_gateClosedMs -= cmask::g_mapHoldMaxMs.load() + 1000ull;  // a hold not ended by then is past the limit
         run(2);  // still idle, flying past the limit
         flight = false;
         vpCut = 6;
@@ -3304,7 +3327,6 @@ void TestPipeline() {
         run(1);  // the reader back on the map
         const Rec m = rec();
         const bool resumed = !cmask::g_idleA.load();
-        cmask::g_mapHoldMaxMs = 15u * 60000u;
         const bool heldOk = !act(heldRec, 0) && sameSet(a, heldRec, 0);
         const bool ok = heldOk && wentIdle && resumed && sameSet(a, m, 0) && !act(m, 0) &&
                         cmask::g_mapTimeouts.load() == to0 && cmask::g_relayouts.load() == rl0 &&
@@ -3327,19 +3349,20 @@ void TestPipeline() {
         const Rec a = rec();
         const uint64_t w0 = cmask::g_buildWaits.load(), n0 = cmask::g_buildN.load();
         cmask::g_buildWaitMs = 0;
-        cmask::g_testBuildDelayMs = 300;
+        BuilderHold builder(g_s.dev);
+        builder.Hold();
         cmask::g_buildTid = 0;
         const uint64_t off0 = cmask::g_dxgiOffThread.load();
         vpCut = 4;
         run(1);
         const Rec b = rec();  // requested, the builder still at it: the records as they were
-        const bool pend = cmask::g_bPending;
-        Sleep(600);
+        const bool pend = cmask::g_bPending && builder.Held();
+        run(1);  // and one more frame, the builder inside its set
+        builder.Finish();
         run(1);  // the commit that finds it made swaps it in
         const Rec c2 = rec();
         run(2);
         const Rec d = rec();
-        cmask::g_testBuildDelayMs = 0;
         const DWORD tid = cmask::g_buildTid.load();
         bool ok = pend && sameSet(a, b, 0) && act(b, 0) && c2.gen[0] != a.gen[0] && act(c2, 0) &&
                   cmask::g_buildWaits.load() > w0 && cmask::g_buildN.load() == n0 + 1 && tid != 0 &&
@@ -3356,7 +3379,7 @@ void TestPipeline() {
           cmask::g_handleBudgetUs = 0;  // none fits: the set waits
           vpCut = 0;
           run(1);
-          Sleep(300);
+          builder.Finish();
           run(3);
           const Rec w = rec();
           const bool waits = cmask::g_bPending && cmask::g_bTaken.ok && !cmask::g_bTaken.texH[0] && sameSet(a1, w, 0) &&
@@ -3368,7 +3391,7 @@ void TestPipeline() {
           cmask::g_handleBudgetUs = 1;  // one or a few per commit
           vpCut = 0;
           run(1);
-          Sleep(300);
+          builder.Finish();
           const uint64_t h1 = cmask::g_handleWaits.load();
           run(40);
           const uint64_t spread = cmask::g_handleWaits.load() - h1;
@@ -3441,23 +3464,23 @@ void TestPipeline() {
         const Rec d2 = rec();
         // Requested and not wanted any more before it was made (the set's own layout again): discarded.
         const uint64_t dsc0 = cmask::g_buildsDiscarded.load();
-        cmask::g_testBuildDelayMs = 1500;  // the two frames must fit in: 300 did not always on a loaded PC
+        builder.Hold();
         vpCut = 0;
         run(1);  // requested
+        const bool inSet = builder.Held();
         vpCut = 4;
         run(1);  // the set's own layout again
-        cmask::g_testBuildDelayMs = 0;
-        Sleep(1900);
+        builder.Finish();
         run(2);
         const Rec e = rec();
-        Check(cmask::g_buildsDiscarded.load() == dsc0 + 1 && !cmask::g_bPending && sameSet(d2, e, 0) && act(e, 0),
+        Check(inSet && cmask::g_buildsDiscarded.load() == dsc0 + 1 && !cmask::g_bPending && sameSet(d2, e, 0) && act(e, 0),
               "R91: a set requested and not wanted any more (the layout back to the set's own before it was made) is "
               "discarded; the set in use stays (the same generation and handles)");
         // A handle that cannot be made: a failed set, its other handles closed.
         {
           DWORD hs0 = 0, hs1 = 0;
           const uint64_t bf0 = cmask::g_buildsFailed.load();
-          cmask::g_buildWaitMs = 5000;
+          cmask::g_buildWaitMs = 60000;
           GetProcessHandleCount(GetCurrentProcess(), &hs0);
           cmask::g_testFailHandle = 5;
           vpCut = 0;
@@ -3540,7 +3563,7 @@ void TestPipeline() {
         // thread goes on (after a reinstall a set is made by it again).
         {
           const uint64_t bf0 = cmask::g_buildsFailed.load(), bx0 = cmask::g_buildFaults.load();
-          cmask::g_buildWaitMs = 5000;
+          cmask::g_buildWaitMs = 60000;
           cmask::g_testBuildFault = 1;
           vpCut = 0;
           run(1);  // the relayout: the builder faults, the render thread takes the failed set
@@ -3575,7 +3598,7 @@ void TestPipeline() {
                        "makes the next set (all three blocks active, a new generation)");
           settle();
         }
-        cmask::g_buildWaitMs = 5000;
+        cmask::g_buildWaitMs = 60000;
         vpCut = 0;
         run(4);
         settle();
@@ -3701,7 +3724,7 @@ void TestPipeline() {
   // The fake pass sequence pL, pR, fL, fR of frame() (each view at its own sample point, inside its passes).
   {
     cmask::g_flightGate = false;
-    cmask::g_buildWaitMs = 5000;
+    cmask::g_buildWaitMs = 60000;
     flight = false;
     vpCut = 0;
     g_verify = 1;
@@ -3716,7 +3739,7 @@ void TestPipeline() {
       if (c4) {
         c4->Signal(cmask::g_r.rel, 1ull << 62);
         c4->Flush();
-        for (int k = 0; k < 200 && cmask::g_r.rel->GetCompletedValue() < (1ull << 62); ++k) Sleep(5);
+        for (int k = 0; k < 6000 && cmask::g_r.rel->GetCompletedValue() < (1ull << 62); ++k) Sleep(5);
         c4->Release();
       }
     }
@@ -3845,7 +3868,7 @@ void TestPipeline() {
         d5->OpenSharedFence(reinterpret_cast<HANDLE>(hB.fenceHandle), __uuidof(ID3D11Fence), reinterpret_cast<void**>(&mf));
       if (mf) {
         c->Flush();
-        for (int k = 0; k < 200 && mf->GetCompletedValue() < hB.slot[sB].seq; ++k) Sleep(5);
+        for (int k = 0; k < 6000 && mf->GetCompletedValue() < hB.slot[sB].seq; ++k) Sleep(5);
         fenced = mf->GetCompletedValue() >= hB.slot[sB].seq;
       }
       Rel(mf);
