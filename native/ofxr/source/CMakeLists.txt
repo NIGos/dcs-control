@@ -3071,7 +3071,9 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_scene_change_adaptive
         # 0096: one presenter stall expected, judged by count; a busy PC adds a second real one (seen in the
         # first phase, two at a time beside other builds: a=1 then a=4 11 s later; alone it passes).
-        xrfg_layer_presenter_stall)
+        xrfg_layer_presenter_stall
+        # An adaptive cadence with a panel (0291): under load it held 3X for 31 of 81 judged frames; alone it passes.
+        xrfg_layer_adaptive_cadence_panel_hold)
 set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_dcs_pipelined_wait
         xrfg_layer_adaptive_frame_gen
@@ -3080,6 +3082,9 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_release_offset_deep_hold_light
         xrfg_layer_release_offset_deep_hold_lasting
         xrfg_layer_release_offset_deep_hold_shallow
+        xrfg_layer_release_offset_deep_hold_unfit
+        xrfg_layer_release_offset_deep_hold_unfit_off
+        xrfg_layer_release_offset_deep_hold_unfit_back
         xrfg_layer_release_offset_adaptive_quiet_hold
         xrfg_layer_release_offset_adaptive_quiet_triple
         xrfg_layer_release_offset_adaptive_quiet_cadence
