@@ -339,7 +339,5 @@ To publish a notice:
   (`[Model] FocusTwin`), the per-eye pass (`[Suite] PerEye*`; its design is in
   [archive/PER_EYE_PASS_DESIGN.md](archive/PER_EYE_PASS_DESIGN.md)) and the VRS probe (`[Suite] VrsProbe`) went on
   2026-12-25 with the build flag that held them (`-Research`). The old state is the tag above; their switches are retired
-  keys, logged once when an ini still turns one on.
-- **Build flag** of DcsQvCull (`native/dcsqvcull/src/build_flags.h`):
-  - The setShaderResources tail trim (`DCSQV_DEV_SRVTRIM`, `[Model] SrvTailTrim`) was shelved until
-    2026-12-13; it is now in every build (W-18 ships on with State filter) and `-SrvTrim` does nothing.
+  keys, logged once when an ini still turns one on. The flag of the setShaderResources tail trim (`-SrvTrim`) went too:
+  the trim has been in every build since 2026-12-13.

@@ -538,9 +538,7 @@ struct NgBuildPin {
 #include "robust_s7_test.h"  // update-robust S7: the last fixed-address developer levers and counters by content
 #include "fwd_rec_count_test.h"
 #include "fwd_split_test.h"
-#if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
-#endif
 #include "terrain_census_test.h"  // terrain binder census: off = nothing, the analysis, hook bodies on fakes, DCS's setupParams
 #include "terrain_rec_test.h"  // terrain shadow recorder observe mode: off, item guard on fakes, comparison, the hook path
 #include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench
@@ -1243,9 +1241,7 @@ int main(int argc, char** argv) {
   }
   // QV_SRVTRIM_ONLY=1: only the setShaderResources tail trim tests (R15 F2).
   if (getenv("QV_SRVTRIM_ONLY")) {
-#if DCSQV_DEV_SRVTRIM
     strtest::Run();
-#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2931,9 +2927,7 @@ int main(int argc, char** argv) {
   // A5 forward split ([Suite] ForwardSplit): categories, views, window difference, line, fake items.
   if (QvGroup("fstest")) fstest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
-#if DCSQV_DEV_SRVTRIM
   if (QvGpuGroup("strtest")) strtest::Run();
-#endif
   // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
   if (QvGroup("fxstest")) fxstest::Run();
   // Late draw runs: DCS's Apply vs the short one, WARP images.

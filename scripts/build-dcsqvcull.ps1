@@ -1,8 +1,5 @@
 #Requires -Version 7
 # Builds the DCS engine optimizations (native/dcsqvcull: loader and payload DLLs) and runs their offline tests.
-# The SRV tail trim (DCSQV_DEV_SRVTRIM, W-18) is in every build since 2026-12-13: it shipped on by default with State
-# filter (97c5d53f) but the release payload still had the stand-in (review of 4c7af9b9..7e02de74). -SrvTrim is kept as a
-# no-op for old command lines.
 # -BuildOnly: the two DLLs only, no tests and no stamp (build-release.ps1 -Sign reads their hashes before the long tests).
 # -FunctionalOnly -RunId <id>, then -RunId <id>: the same work in two calls, as build-pupil-shift.ps1 (build-release.ps1
 # runs the first beside its other builds and the app's publish, the second once they have all ended): the first builds
@@ -10,7 +7,7 @@
 # same inputs (the GPU groups included), else it runs everything; only the second runs the timing tests (label alone)
 # and records a pass. The exclusive quiet lock keeps other builds' tests away from the timing run, but not work outside
 # the lane (the app's publish, cargo): the timing verdicts failed with those beside them (2026-12-20/21).
-param([switch]$SrvTrim, [switch]$BuildOnly, [switch]$FunctionalOnly, [string]$RunId)
+param([switch]$BuildOnly, [switch]$FunctionalOnly, [string]$RunId)
 $ErrorActionPreference = 'Stop'
 if ($FunctionalOnly -and -not $RunId) { throw '-FunctionalOnly needs -RunId: the second call names the same one.' }
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
@@ -30,7 +27,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never read
 $build = Join-Path $workspaceRoot 'artifacts/native/dcsqvcull'
 # Every flag passed every time: CMake keeps an option's last value in the cache. The linker maps stay beside the build (they are not part of the
 # package): a crash in the module can be read with our function names (round 20261223-0357 had none).
-$flags = @('-DDCSQV_DEV_SRVTRIM=ON', '-DDCSQV_LINK_MAP=ON')
+$flags = @('-DDCSQV_LINK_MAP=ON')
 # Binaural audio: the payload compiles BinauralCore from native/binaural/src (its own harness: scripts/build-binaural.ps1).
 & $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @flags
 if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull configuration failed.' }
