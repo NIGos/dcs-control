@@ -44,10 +44,11 @@ Over the D3D11 bridge, DCS's path (a D3D11 application on WARP; the panel's swap
 release painted another colour, the runtime's queue reading the newest image at every submission), xrfg_layer_hold_panel_bridge_*:
 lazy and eager (eager runtime swapchains: a panel hidden for a few frames and for more than 30, still released, then shown
 again; released before a repeat is chosen and while the runtime has one; destroyed beside one), and 3X's held slots, triple_slot
-(403) and triple_skip (the late-frame skip), each also refused by the runtime and with the key at 0. The panel of a repeat was
-always the application's newest. Without the copy at the release of a panel a held frame shows, eager fails: 9 of 10 releases
-beside a repeat left the runtime an uncopied image. Without `behind` a repeat shows one itself. 0290 fails the 3X cases that
-expect a held slot.
+(403) and triple_skip (the late-frame skip), each also refused by the runtime and with the key at 0. The panel of a repeat
+was always the application's newest. The triple_skip runs take 25 ms a frame: after a stall of the machine the application
+runs a slot further ahead, where the 15 ms of the skip's own test make nothing late and nothing is skipped. Without the copy
+at the release of a panel a held frame shows, eager fails: 9 of 10 releases beside a repeat left the runtime an uncopied
+image. Without `behind` a repeat shows one itself. 0290 fails the 3X cases that expect a held slot.
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 --- a/CMakeLists.txt
@@ -1375,7 +1376,19 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                  } else if (g_late_gpu_ms > 0 && g_gpu_simulator) {
                      // DCS VR Control (0009): dcs-triple-scenes' heavy phase.
                      // The frame's GPU work goes in as its CPU part ends and
-@@ -7736,6 +8164,9 @@ int call_chain_main(int argc, char** argv) {
+@@ -6997,7 +7425,10 @@ int call_chain_main(int argc, char** argv) {
+                 std::scoped_lock lock(g_end_records_mutex);
+                 late_skip_heavy_from = g_end_records.size();
+             }
+-            g_simulated_render_ms = 15;
++            // DCS Control (0291): after a stall of the machine the application runs a
++            // slot further ahead and 15 ms make nothing late. The runs with a panel
++            // need the skip, not its limit.
++            g_simulated_render_ms = g_hold_panel != XR_TYPE_UNKNOWN ? 25 : 15;
+             for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                 sequence_succeeded = run_frame(true);
+             }
+@@ -7736,6 +8167,9 @@ int call_chain_main(int argc, char** argv) {
          // for layer_pipelined_deep_hold.cmake to find in the flight log
          // (projection_mapping's a).
          std::size_t deep_hold_destroy_from = 0;
@@ -1385,7 +1398,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
          bool deep_hold_swapchain_destroyed = false;
          // dcs-release-offset (0081): see g_release_offset_mode.
          if (g_release_offset_mode) {
-@@ -7828,19 +8259,92 @@ int call_chain_main(int argc, char** argv) {
+@@ -7828,19 +8262,92 @@ int call_chain_main(int argc, char** argv) {
              constexpr int kSteadyUs = 12'000;
              constexpr int kLateUs = 10'000;
              g_simulated_render_us = kSteadyUs;
@@ -1480,7 +1493,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
              {
                  std::scoped_lock lock(g_end_records_mutex);
                  deep_hold_destroy_from = g_end_records.size();
-@@ -7851,10 +8355,26 @@ int call_chain_main(int argc, char** argv) {
+@@ -7851,10 +8358,26 @@ int call_chain_main(int argc, char** argv) {
                  XR_SUCCEEDED(destroy_space(application_space));
              application_space = fake_handle<XrSpace>(0x405);
              projection.space = application_space;
@@ -1507,7 +1520,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
              // The swapchain: the same, and nothing after it.
              g_swapchain_destroyed.store(false, std::memory_order_release);
              g_deep_hold_destroy_check.store(true, std::memory_order_release);
-@@ -8040,6 +8560,9 @@ int call_chain_main(int argc, char** argv) {
+@@ -8040,6 +8563,9 @@ int call_chain_main(int argc, char** argv) {
              std::size_t empty = 0;
              std::size_t repeats = 0;
              std::size_t repeat_overwritten = 0;
@@ -1517,7 +1530,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
              std::size_t first_empty = 0;
              {
                  std::scoped_lock lock(g_end_records_mutex);
-@@ -8064,6 +8587,11 @@ int call_chain_main(int argc, char** argv) {
+@@ -8064,6 +8590,11 @@ int call_chain_main(int argc, char** argv) {
                              record.poses[0].position.x &&
                          previous_current->current_named == record.current_named) {
                          ++repeats;
@@ -1529,7 +1542,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                          if (previous_current->current_named_acquires !=
                              record.current_named_acquires) {
                              ++repeat_overwritten;
-@@ -8079,6 +8607,12 @@ int call_chain_main(int argc, char** argv) {
+@@ -8079,6 +8610,12 @@ int call_chain_main(int argc, char** argv) {
              valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
                  violations == 0 && g_submission_after_destroy.load() == 0 &&
                  empty == 0 && repeat_overwritten == 0 && synthetic_total > 0 &&
@@ -1542,7 +1555,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                  arm_bound_kept &&
                  (!g_deep_hold_mode || !g_deep_hold_expected ||
                   g_release_offset_mode || repeats > 0); // 0081
-@@ -8089,7 +8623,18 @@ int call_chain_main(int argc, char** argv) {
+@@ -8089,7 +8626,18 @@ int call_chain_main(int argc, char** argv) {
                      << " empty=" << empty << " (first " << first_empty << ")"
                      << " repeats=" << repeats
                      << " repeat-overwritten=" << repeat_overwritten
@@ -1562,7 +1575,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                      << " longest-end-frame-ms=" << g_longest_end_frame_ms
                      << " (frame " << g_longest_end_frame_at << " of "
                      << g_end_frames_timed << ")";
-@@ -8913,6 +9458,57 @@ int call_chain_main(int argc, char** argv) {
+@@ -8913,6 +9461,57 @@ int call_chain_main(int argc, char** argv) {
                        << synthetic_after_stall << " synthetics)\n";
              return EXIT_SUCCESS;
          }
