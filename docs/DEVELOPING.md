@@ -180,7 +180,7 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   needs that does not take a build, and reads only: the version in every file that carries it, a clean tree, the
   signing key, the prebuilt components and the files the package copies, the upgrade fixtures, DCS and DCS Control
   closed, the pilot-busy flag, the tag, the GitHub release, `tools/check_levers_doc.py` (its failure fails a release
-  to publish), the Retest queue's open release blockers (fail at `-Stage Upload`, warn before), whether
+  to publish), `scripts/check.ps1`, the Retest queue's open release blockers (fail at `-Stage Upload`, warn before), whether
   `KnownComponents.txt` will gain lines, and the tests no build runs (`scripts/test-scripts.ps1`: the release scripts,
   the flight matrix, the flight readers, the rig; about a minute, once per commit). One
   line per check (`PASS` / `WARN` / `FAIL`, with what to do); exit 1 on any `FAIL`. `-Stage Build|Test|Upload` runs
@@ -282,7 +282,10 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   Defender stops flagging the new version (GitHub #42). Do it for every release.
 - Before a release is published, the release flight matrix must pass: `tools/release-matrix/run-matrix.ps1` with the
   package's CLI and `-Baseline` set to the previous release's `results.json` (see [its README](../tools/release-matrix/README.md)).
-- Before a commit: `pwsh -File scripts/check-personal-data.ps1` (the pre-commit hook runs it). No user path, e-mail
+- `scripts/check.ps1` is every check that needs no build. The hooks in `.githooks` run the part the staged files need, at a
+  commit and at a merge; a fast-forward and a cherry-pick run none: run it by hand after one. Whoever merges a branch also
+  runs `py -3 -I tools/ratchet.py --update`.
+- One of them is `scripts/check-personal-data.ps1`. No user path, e-mail
   address or key belongs in the repository, in a release or in the sources ZIP. The repository holds only generic
   patterns; the values that identify you (user name, PC name, device serials) go in a local file outside it,
   `%USERPROFILE%\.dcs-control\personal-data.txt` (or `DCSC_PERSONAL_PATTERNS`), as `pattern <name> <regex>` lines.

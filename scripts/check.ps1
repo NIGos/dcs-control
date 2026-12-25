@@ -19,6 +19,8 @@ $dotnet = if (Test-Path -LiteralPath $sdk) { $sdk } else { 'dotnet' }
 $engine = '^(native|patches|src/DcsVr\.Core|scripts)/'
 $docsHelp = 'Give the new key its row in docs/LEVERS.md, or mend the line it names (tools/check_levers_doc.py explains each check at its top).'
 $keysHelp = 'A key the app writes and nothing reads does nothing for the pilot: take it out, or mend its name. A key only the module reads is a line in scripts/module-only-keys.txt.'
+$trackingDocs = '^docs/(LEVERS|MEASUREMENTS|PARKED)\.md$'
+$files = @(); if ($Staged) { $files = @(& git -C $root diff --cached --name-only --no-renames); if (-not $files.Count) { Write-Host 'check: nothing staged'; exit 0 } }
 # Name; When: the paths that can break it (-Staged); Run: the program, from the root; Next: how to go on when it fails.
 $checks = @(
     @{ Name = 'personal data'; When = '.'; Run = @('scripts/check-personal-data.ps1') + $(if (-not $Staged) { '-All' })
@@ -27,7 +29,8 @@ $checks = @(
        Next = 'Mend the line it names. A page or file that moved: git grep its name.' }
     @{ Name = 'ratchet'; When = '\.(h|hpp|inc|cpp|c|cs|js|css|py|ps1|rs|hlsl)$|^docs/LEVERS\.md$'; Run = @('tools/ratchet.py') + $(if ($Staged) { '--staged' })
        Next = 'Each line says what to do; its second line allows the thing after all, with a reason. A good reason is enough.' }
-    @{ Name = 'levers'; When = "$engine|^docs/(LEVERS|MEASUREMENTS|PARKED)\.md$"; Run = @('tools/check_levers_doc.py') + $(if ($Staged) { '--only', 'keys,links' })
+    # Staged code can only lose a key's row; the rules of the tracking pages are for a commit that changes one of them.
+    @{ Name = 'levers'; When = "$engine|$trackingDocs"; Run = @('tools/check_levers_doc.py') + $(if ($Staged -and -not @($files -match $trackingDocs).Count) { '--only', 'keys,links' })
        Next = $docsHelp }
     @{ Name = 'written keys'; When = $engine; Run = @('scripts/check-written-keys.ps1'); Next = $keysHelp }
     @{ Name = 'perception keys'; When = $engine; Run = @('scripts/check-perception-only-keys.ps1')
@@ -44,11 +47,7 @@ $checks = @(
     }
     if ($Tests) { @{ Name = 'script tests'; When = '.'; Run = @('scripts/test-scripts.ps1'); Next = 'Run the one test alone: scripts/test-scripts.ps1 -Only <path>.' } }
 ) | Where-Object { $_.Name -like $Only }
-if ($Staged) {
-    $files = @(& git -C $root diff --cached --name-only --no-renames)
-    if (-not $files.Count) { Write-Host 'check: nothing staged'; exit 0 }
-    $checks = @($checks | Where-Object { $when = $_.When; @($files | Where-Object { $_ -match $when }).Count })
-}
+if ($Staged) { $checks = @($checks | Where-Object { $when = $_.When; @($files | Where-Object { $_ -match $when }).Count }) }
 if (-not @($checks).Count) { Write-Host "check: no check matches '$Only'"; exit 1 }
 
 $results = @($checks | ForEach-Object -ThrottleLimit 8 -Parallel {

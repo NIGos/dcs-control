@@ -78,7 +78,8 @@ Rules for keeping it current:
 - Release notes carry no hedged, pending or untested claim: a claim waiting on a flight is listed under
   [Needs update](#needs-update) instead.
 - State lines name the integration branch and the date.
-- Before a commit, run `py -3 -I tools/check_levers_doc.py` (from the repository root).
+- `scripts/check.ps1` runs `tools/check_levers_doc.py` with the other checks; the commit hook runs it for
+  a commit that changes one of these pages, and its keys and links for one that changes code.
 
 ### Documents
 
