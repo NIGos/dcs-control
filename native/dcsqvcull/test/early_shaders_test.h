@@ -422,8 +422,7 @@ void CensusWarpTest() {
   g_armDepth = -1;
   g_cState = 3;
   for (int i = 0; i < 100 && g_cState.load() == 3; ++i) {
-    w.c->Flush();  // DCS's frames submit; the rig has to
-    Sleep(1);
+    gpttest::WaitGpuIdle(w.d, w.c);  // DCS's frames submit; the rig has to
     CensusFrameStep(w.c, 8);
   }
   Check(g_cState.load() == 4, "early: census read-back done");
@@ -679,6 +678,7 @@ void StopTests(Warp& w) {
   g_inBoundary = true;
   const ULONGLONG t0 = GetTickCount64();
   std::thread leaves([] { Sleep(150), g_inBoundary = false; });
+  SetThreadPriority(leaves.native_handle(), THREAD_PRIORITY_TIME_CRITICAL);  // the stop waits a second at most, however busy the PC (the next one too)
   Check(Drained() && GetTickCount64() - t0 >= 100, "early: stop: a boundary under way is waited for");
   leaves.join();
   // a fault inside a boundary (its first step reads a job that is not one): contained, the mark gone
@@ -705,6 +705,7 @@ void StopTests(Warp& w) {
     g_inBoundary = true;
     bool armed = false;
     std::thread late([&] { Sleep(200), armed = Arm(kDIdxInd, kDIdxInd + 1), Sleep(20), g_inBoundary = false; });
+    SetThreadPriority(late.native_handle(), THREAD_PRIORITY_TIME_CRITICAL);
     const uint32_t m = g_mask.load();
     Shutdown();
     late.join();
