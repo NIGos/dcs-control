@@ -26,6 +26,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'python.ps1')         # Get-PythonCommand
 . (Join-Path $PSScriptRoot 'release-gates.ps1')  # Format-ReleaseWaiver
+. (Join-Path $PSScriptRoot 'source-commit.ps1')  # Read-SourceCommit
 $version = & (Join-Path $PSScriptRoot 'version.ps1')
 $number = $version -replace '-.*$', ''; $tag = "v$version"
 $folder = Join-Path $root 'artifacts/release'
@@ -128,9 +129,8 @@ $manualVersion = if (Test-Path -LiteralPath $manualPages) { (Get-Content -Litera
 $manual = if ($manualVersion -eq $number) { "DcsControl-$number-User-Manual.pdf" } else { $null }
 
 # ---- What it remembers --------------------------------------------------------------------------------------------------
-$commit = "$(& git -C $root rev-parse HEAD 2>$null)".Trim()
-if ($commit -notmatch '^[0-9a-f]{40,64}$') { throw 'A release is made in a git checkout, and the commit of this folder could not be read.' }
-function Get-Changes { $changes = @(& git -C $root status --porcelain); if ($LASTEXITCODE -ne 0) { throw 'git status failed.' }; $changes }
+$source = Read-SourceCommit $root; $commit = $source.Head
+if (-not $commit) { throw 'A release is made in a git checkout, and the commit of this folder could not be read.' }
 $state = $null; $other = ''
 if (Test-Path -LiteralPath $stateFile) {
     $state = try { Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json -AsHashtable } catch { $null }
@@ -215,9 +215,8 @@ if ($Status) {
         else { $what = 'passed'; $why = '{0:yyyy-MM-dd HH:mm}, {1:n0} s' -f $record.started, $record.seconds }
         Write-Host ('  {0,-14} {1}{2}' -f $what, $steps[$id].Title, $(if ($why) { " ($why)" }))
     }
-    $changes = @(Get-Changes)
     if (Test-Running) { Write-Next 'A run is going on. Nothing to do now.' }
-    elseif ($changes.Count) { $advice = Get-CommitAdvice $changes; Write-Next $advice.Message $advice.Type }
+    elseif ($source.Changes.Count) { $advice = Get-CommitAdvice $source.Changes; Write-Next $advice.Message $advice.Type }
     elseif (-not $open.Id) { Write-Done }
     elseif ($open.Reason -eq 'failed') { Write-Next (Get-Failure $open.Id) (Get-NextCommand $open.Id) }
     elseif ($open.Reason -eq 'waits for you') { Write-Next $state.steps[$open.Id].message (Get-NextCommand $open.Id) }
@@ -237,8 +236,7 @@ try {
     }
     Write-Host "Release $version at commit $($commit.Substring(0, 8))$(if ($WhatIf) { ' (-WhatIf: nothing runs)' })"
     if ($other) { Write-Host $other }
-    $changes = @(Get-Changes)
-    if ($changes.Count) { $advice = Get-CommitAdvice $changes; Stop-ForPerson $advice.Message $advice.Type }
+    if ($source.Changes.Count) { $advice = Get-CommitAdvice $source.Changes; Stop-ForPerson $advice.Message $advice.Type }
     $open = Get-OpenStep; if (-not $open.Id) { $open.Id = 'compare' }
     $ids = @($steps.Keys); $first = $ids.IndexOf($open.Id)
     # Told now, not after the build.
@@ -266,8 +264,8 @@ try {
         } catch { $record.result = 'failed'; $record.message = "$($_.Exception.Message)" }
         $record.seconds = [Math]::Round($clock.Elapsed.TotalSeconds)
         # A step counts only for the clean commit it started at.
-        $changes = @(Get-Changes)
-        if ("$(& git -C $root rev-parse HEAD)".Trim() -ne $commit) { $record.result = 'failed'; $record.message = "The commit of this checkout changed while the step ran. $($record.message)" }
+        $now = Read-SourceCommit $root; $changes = @($now.Changes)
+        if ($now.Head -ne $commit) { $record.result = 'failed'; $record.message = "The commit of this checkout changed while the step ran. $($record.message)" }
         elseif ($changes.Count -and ($record.result -eq 'passed' -or $changes[0].EndsWith($knownList))) { $advice = Get-CommitAdvice $changes; Stop-ForPerson $advice.Message $advice.Type }
         Save-State
         if ($record.result -ne 'passed') { Write-Next (Get-Failure $id) (Get-NextCommand $id); Write-Host "RELEASE: FAIL ($($step.Title))"; exit 1 }

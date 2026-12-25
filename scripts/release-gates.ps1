@@ -8,6 +8,7 @@
 #                              (upload-release.ps1 refuses them)
 #   Add-ReleaseWaiver        - an override that was used, written into DcsControl-<version>-build.json ("waivers"), so
 #                              no gate is lifted without a trace
+#   Get-NewKnownComponents   - the lines src/DcsVr.Core/KnownComponents.txt lacks for this release's files
 # Every override has a reason text; nothing here lifts a gate by itself.
 
 # The allowlist: one entry per line, "<regular expression> # <reason>" (the reason is required); # lines and blank
@@ -90,9 +91,18 @@ function Get-SuiteSkipProblems($Suite, [object[]]$Allow) {
     Split-AllowedSkips @($Suite.skipped | Where-Object { $_ } | ForEach-Object { "suite: SKIP $_" }) $Allow
 }
 
-# The component files that can land in DCS's folders and are built here (KnownComponents.txt; build-release.ps1's
-# $recordedComponents, less the pinned Cheeky archive's): name in the list, path in the checkout, sources that make it.
+# Every component of a release that can land in DCS's own folders is in src/DcsVr.Core/KnownComponents.txt, so later
+# versions recognize its files in DCS even when the record of originals that listed them is gone (Leftovers.cs). New
+# lines are written by scripts/known-components.ps1 (its own step, before a signed build) or by a build without -Sign,
+# and go into the release commit.
+# Only these folders are recorded (Leftovers.RecordedComponentFolders, the app's tests compare the two lists). OFXR,
+# Quad Views, pupil shift and CheekyOpenXRLayer.dll are installed only under DCS Control's own profile folder, where
+# nothing consults this list. Their earlier lines stay in the file (harmless).
+$RecordedComponentFolders = @('cheeky/', 'cheeky-focus/', 'dcsqvcull/')
+# Their files that are built here, all but the pinned Cheeky archive's Host: name in the list, path in the checkout,
+# sources that make it. Both Cheeky routes ship the loader built here.
 $RecordedComponentFiles = @(
+    @{ Name = 'cheeky/dxgi.dll'; Path = 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll' }
     @{ Name = 'cheeky-focus/dxgi.dll'; Path = 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll' }
@@ -101,6 +111,45 @@ $RecordedComponentFiles = @(
     @{ Name = 'dcsqvcull/DcsQvCull.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCull.dll'; Sources = @('native/dcsqvcull/src/loader.cpp', 'native/dcsqvcull/CMakeLists.txt') }
     @{ Name = 'dcsqvcull/DcsQvCullPayload.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll'; Sources = @('native/dcsqvcull/src', 'native/dcsqvcull/CMakeLists.txt', 'native/binaural/src', 'native/binaural/include', 'native/binaural/data') }
     @{ Name = 'dcsqvcull/dcs_cpu_opt.dll'; Path = 'artifacts/native/dcs-cpu-opt/x86_64-pc-windows-msvc/release/dcs_cpu_opt.dll'; Sources = @('native/dcs-cpu-opt/src', 'native/dcs-cpu-opt/Cargo.toml', 'native/dcs-cpu-opt/Cargo.lock') })
+# The Cheeky archive the stereo routes' Host comes from (scripts/fetch-integrations.ps1 fetches it).
+$CheekyArchive = @{ Path = '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'; Sha256 = 'd119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c'; Host = 'CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' }
+# Reads one file of a ZIP: & $Read <its stream>, and returns what that gives; nothing when the ZIP has no such file.
+function Read-ZipEntry([string]$Zip, [string]$Name, [scriptblock]$Read) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq $Name } | Select-Object -First 1
+        if (-not $entry) { return }
+        $stream = $entry.Open(); try { & $Read $stream } finally { $stream.Dispose() }
+    } finally { $archive.Dispose() }
+}
+# The recorded components of a checkout as { Name; Path; Sources; Hash }: Hash is empty where the file is not there.
+function Get-RecordedComponents([string]$Root) {
+    foreach ($file in $RecordedComponentFiles) {
+        $path = Join-Path $Root $file.Path
+        [pscustomobject]@{ Name = $file.Name; Path = $path; Sources = $file.Sources
+            Hash = $(if (Test-Path -LiteralPath $path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }) }
+    }
+    $zip = Join-Path $Root $CheekyArchive.Path
+    [pscustomobject]@{ Name = "cheeky/$($CheekyArchive.Host)"; Path = $zip; Sources = $null
+        Hash = "$(if (Test-Path -LiteralPath $zip) { Read-ZipEntry $zip $CheekyArchive.Host { param($stream) (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() } })" }
+}
+# The lines $List lacks for these components ({ Name; Hash }), "<sha256> <component> (<label>)": each hash once, and
+# only those of $RecordedComponentFolders.
+function Get-NewKnownComponents([string]$List, [object[]]$Components, [string]$Label) {
+    $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in [IO.File]::ReadAllText($List) -split "`n") { $token = ($line -split ' ', 2)[0].Trim(); if ($token -match '^[0-9a-fA-F]{64}$') { [void]$known.Add($token) } }
+    foreach ($item in $Components) {
+        if (-not ($RecordedComponentFolders | Where-Object { $item.Name.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
+        if ($item.Hash -match '^[0-9a-f]{64}$' -and $known.Add($item.Hash)) { "$($item.Hash) $($item.Name) ($Label)" }
+    }
+}
+# Adds those lines to $List and returns them.
+function Add-KnownComponents([string]$List, [object[]]$Components, [string]$Label) {
+    $added = @(Get-NewKnownComponents $List $Components $Label)
+    if ($added.Count) { [IO.File]::WriteAllText($List, [IO.File]::ReadAllText($List).TrimEnd("`r", "`n") + "`n" + ($added -join "`n") + "`n") }
+    $added
+}
 # The Retest queue (docs/MEASUREMENTS.md, "## Retest queue" up to the next "## " heading): every table row whose
 # "Blocks release" cell starts with yes and whose State does not start with done, closed or PASS (markdown emphasis
 # ignored: "**PASS 12-13**" is closed, "ready (pre-flight FAIL 0)" is open). Returns { Id; Item; State }.

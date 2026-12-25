@@ -1,12 +1,14 @@
 #Requires -Version 7
 # -Sign: a release for publishing; it fails when the release signing key is missing. Without -Sign the setup and the
-# ZIP are never signed, also when the key is here (a developer build skips the -Sign gates: forced native tests, clean
-# tree), and DcsControl-<version>-build.json says so: scripts/upload-release.ps1 refuses a build without -Sign.
+# ZIP are never signed, also when the key is here (a developer build skips the -Sign gates: script tests, clean tree),
+# and DcsControl-<version>-build.json says so: scripts/upload-release.ps1 refuses a build without -Sign.
 # -LocalOnly: a package for this machine only. It accepts Quad Views and OFXR builds that carry a local-only build stamp
 # (scripts/build-stamp.ps1: built with -LocalOnly, a test failed or was skipped), which a build without it refuses. The
 # setup and the ZIP are then left unsigned, also when the signing key is here, so DCS Control's updater never installs
 # them and they cannot be published by mistake. It cannot be combined with -Sign.
 # -AllowDirty: with -Sign, build although the working tree has uncommitted changes or untracked files (see below).
+# -ForceTests: run every native test again. Without it a suite is left out when nothing it reads changed since it passed
+# whole, functional and timing tests, whatever build ran it (scripts/test-cache.ps1 says what counts).
 # -NoRestore: kept for old command lines; it does nothing (the ReadyToRun publish needs its own restore, see below).
 # -Priority BelowNormal: the script lowers itself (compilers and tests inherit it), so no wrapper is needed to share the
 # PC; the timing tests still measure at Normal (Enter-TimingPriority, scripts/quiet-lock.ps1).
@@ -25,7 +27,7 @@
 #   - every component stamp (Quad Views, OFXR, Cheeky, DcsQvCull) carries the SHA-256 of its DLL, and the packaged copy
 #     must have it (no override: a stamp without one means rebuild the component).
 param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [ValidateSet('', 'Normal', 'BelowNormal')][string]$Priority = '',
-    [string]$AcceptDcsSkips, [string]$AcceptOfxrRetries, [switch]$AllowDirty)
+    [string]$AcceptDcsSkips, [string]$AcceptOfxrRetries, [switch]$ForceTests, [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
 $releaseWaivers = [Collections.Generic.List[object]]::new()
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
@@ -59,13 +61,9 @@ if ($NoRestore) { Write-Warning '-NoRestore does nothing: the ReadyToRun publish
 # files stop the build here, before anything is checked, built or deleted; -AllowDirty builds anyway. The commit goes
 # into release-manifest.json ("commit"), with "-dirty" after it when the tree was not clean; a build outside a git
 # checkout has none.
-$sourceCommit = $null; $sourceChanges = @()
-$sourceHead = try { "$(& git -C $workspaceRoot rev-parse HEAD 2>$null)".Trim() } catch { '' }
-if ($sourceHead -match '^[0-9a-f]{40,64}$') {
-    $sourceChanges = @(& git -C $workspaceRoot status --porcelain)
-    if ($LASTEXITCODE -ne 0) { throw 'git status failed: the state of the working tree could not be read.' }
-    $sourceCommit = if ($sourceChanges.Count) { "$sourceHead-dirty" } else { $sourceHead }
-}
+. (Join-Path $PSScriptRoot 'source-commit.ps1')  # Read-SourceCommit, Get-MissingHrtfFiles
+$checkout = Read-SourceCommit $workspaceRoot
+$sourceCommit = $checkout.Commit; $sourceChanges = $checkout.Changes
 if ($Sign -and -not $AllowDirty) {
     if (-not $sourceCommit) { throw 'A signed release is built from a git checkout, and the commit of this folder could not be read. -AllowDirty builds anyway.' }
     if ($sourceChanges.Count) {
@@ -77,7 +75,7 @@ if ($Sign -and -not $AllowDirty) {
 # SOFA file of their own hear: a release without it would offer 3D audio that cannot run. Its Apache-2.0 licence and
 # NOTICE go with it (section 4). A -LocalOnly package may lack it (the app then greys 3D audio out and says why).
 $hrtfData = Join-Path $workspaceRoot 'native/binaural/data'
-$hrtfMissing = @('sadie2_ku100.dcshrtf', 'SADIE_II_LICENSE.txt', 'NOTICE') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $hrtfData $_)) }
+$hrtfMissing = @(Get-MissingHrtfFiles $workspaceRoot)
 if ($hrtfMissing) {
     $hrtfWhy = "native/binaural/data lacks $($hrtfMissing -join ', ') (scripts/fetch-hrtf.ps1 makes the generic HRTF set)"
     if (-not $LocalOnly) { throw "$hrtfWhy`: a release needs the generic HRTF set and its licence. -LocalOnly builds without 3D audio's set." }
@@ -90,65 +88,40 @@ if ($hrtfMissing) {
 # Each of these used to stop the build where it was first needed, up to 20 minutes in. A build without -Sign gets the
 # release-only ones as warnings. No network: GitHub and the tag are checked by the preflight run by hand.
 $buildStep = 'preflight'
-& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty -AcceptOfxrRetries $AcceptOfxrRetries -AcceptDcsSkips $AcceptDcsSkips
+& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -NoScriptTests -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty -AcceptOfxrRetries $AcceptOfxrRetries -AcceptDcsSkips $AcceptDcsSkips
 if ($LASTEXITCODE -ne 0) { throw 'The release preflight found problems (the FAIL lines above): nothing was built or deleted. Fix them and build again.' }
+. (Join-Path $PSScriptRoot 'release-gates.ps1')
+# The files of this release that can land in DCS's own folders (scripts/known-components.ps1): new ones are lines for the
+# release commit, so a release to publish stops here, before every test and with the last build still in place. A build
+# without -Sign records them below, from the packaged files, and goes on. Each line names the build it came from: the
+# version for a signed release, "dev <commit>" for any other build (an integration or a test build is not that release;
+# Back to stock DCS recognises its files all the same).
+$knownList = Join-Path $workspaceRoot 'src/DcsVr.Core/KnownComponents.txt'
+$knownLabel = if ($Sign) { & (Join-Path $PSScriptRoot 'version.ps1') } else { Get-DeveloperLabel $checkout }
+if ($Sign) {
+    $buildStep = 'KnownComponents.txt'
+    & (Join-Path $PSScriptRoot 'known-components.ps1') -Label $knownLabel -AllowDirty:$AllowDirty
+    if ($LASTEXITCODE -notin 0, 3) { throw 'The files KnownComponents.txt lists could not be built or read (above): nothing was tested or deleted.' }
+    if ($LASTEXITCODE -eq 3) { throw 'src/DcsVr.Core/KnownComponents.txt has new component hashes (above). Commit that file, then build with -Sign again (nothing was tested, packaged or signed).' }
+    # The script and tool tests no build runs; one that passed with what it reads as it is now is left out.
+    $buildStep = 'script tests'
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test-scripts.ps1') -Cached
+    if ($LASTEXITCODE -ne 0) { throw 'Script tests failed (above): nothing was built or deleted. pwsh -NoProfile -File scripts\test-scripts.ps1 -Cached runs the failed ones again.' }
+}
 $buildStep = 'publish (launcher, app and CLI)'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
 $env:NUGET_PACKAGES=Join-Path $workspaceRoot '.cache/nuget'
-# DcsQvCull, dcs-cpu-opt, pupil shift and BinauralCore are built and tested by every release (DcsQvCull's and pupil
-# shift's functional tests and dcs-cpu-opt side by side; then DcsQvCull's and pupil shift's timing tests and BinauralCore,
-# one after the other, alone), each in a PowerShell process of its own
-# (they set and read environment variables, so not two threads of this one), while the app is published here. Their
-# outputs, build folders and checks are separate; each one's whole output goes to artifacts/native/<name>-release.log and
-# is printed below once both have ended, one after the other. Either failing fails the release.
-# A release to publish (-Sign) never trusts the native test cache (scripts/test-cache.ps1): DCSC_FORCE_TESTS=1 for those
-# two builds' own runs only, the caller's session keeps its value. A build without -Sign skips a suite whose programs,
-# sources and environment are exactly those of its last full pass, as a developer build does.
-function Start-NativeBuild([string]$Name, [string]$Script, [hashtable]$Arguments = @{}) {
-    $log = Join-Path $workspaceRoot "artifacts/native/$Name-release.log"
-    New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
-    $previous = $env:DCSC_FORCE_TESTS
-    if ($Sign) { $env:DCSC_FORCE_TESTS = '1' }
-    try {
-        $job = Start-Job -Name $Name -ArgumentList (Join-Path $PSScriptRoot $Script), $log, $Arguments -ScriptBlock {
-            param([string]$Script, [string]$Log, [hashtable]$Arguments)
-            $ErrorActionPreference = 'Stop'
-            try { & $Script @Arguments *>&1 | ForEach-Object { "$_" } | Out-File -LiteralPath $Log -Encoding utf8 }
-            catch { "FAILED: $($_.Exception.Message)" | Out-File -LiteralPath $Log -Append -Encoding utf8; throw }
-        }
-    } finally { $env:DCSC_FORCE_TESTS = $previous }
-    [pscustomobject]@{ Name = $Name; Job = $job; Log = $log }
-}
-# Waits for the builds and prints each one's log when it ends. The first one that fails stops the wait: the others are
-# stopped and the release fails at once (a build that failed in its first second used to surface only after the other
-# had run all its tests). While they run, a line every 30 s says which are still going and the last line of each log.
-function Wait-NativeBuilds([object[]]$Builds) {
-    $script:buildStep = "native builds: $($Builds.Name -join ', ')"
-    $pending = [Collections.Generic.List[object]]::new(); foreach ($build in $Builds) { $pending.Add($build) }
-    $failed = $null; $waited = [Diagnostics.Stopwatch]::StartNew()
-    while ($pending.Count -and -not $failed) {
-        if (-not (Wait-Job -Job @($pending.Job) -Any -Timeout 30)) {
-            foreach ($build in $pending) {
-                $last = try { @(Get-Content -LiteralPath $build.Log -Tail 5 -ErrorAction Stop | Where-Object { "$_".Trim() })[-1] } catch { $null }
-                Write-Host ("[{0:hh\:mm\:ss}] {1} running: {2}" -f $waited.Elapsed, $build.Name, $(if ($last) { "$last".Trim() } else { '(no output yet)' }))
-            }
-            continue
-        }
-        foreach ($build in @($pending | Where-Object { $_.Job.State -notin 'Running', 'NotStarted' })) {
-            [void]$pending.Remove($build)
-            Write-Host "----- $($build.Name) ($($build.Log)) -----"
-            if (Test-Path -LiteralPath $build.Log) { Get-Content -LiteralPath $build.Log | ForEach-Object { Write-Host $_ } }
-            if ($build.Job.State -ne 'Completed' -and -not $failed) { $failed = $build.Name }
-            Remove-Job -Job $build.Job -Force
-        }
-    }
-    if ($failed) {
-        $stopped = @(foreach ($build in $pending) { Stop-Job -Job $build.Job -ErrorAction SilentlyContinue; Remove-Job -Job $build.Job -Force -ErrorAction SilentlyContinue; $build.Name })
-        throw "Native build failed: $failed (full output in artifacts/native/$failed-release.log)$(if ($stopped.Count) { "; stopped without waiting: $($stopped -join ', ')" })."
-    }
-}
+# DcsQvCull, dcs-cpu-opt, pupil shift and BinauralCore are built by every release, beside the app's publish below, and
+# tested (scripts/native-builds.ps1 has the order; each one's whole output goes to artifacts/native/<name>-release.log
+# and is printed when it ends). Any of them failing fails the release, once all have run.
+# Every build leaves a suite out when nothing it reads changed since its last full pass (the user's rule: only the tests
+# a change needs). DCSC_BUILD_KIND tells the test records what this build is (scripts/test-cache.ps1): "release" counts
+# no pass that is only good enough for this PC. -ForceTests runs everything again.
+. (Join-Path $PSScriptRoot 'native-builds.ps1')
+$nativeEnvironment = @{ DCSC_BUILD_KIND = $(if ($Sign) { 'release' } elseif ($LocalOnly) { 'local-only' } else { '' }) }
+if ($ForceTests) { $nativeEnvironment.DCSC_FORCE_TESTS = '1' }
 # A file's SHA-256 next to it as <file>.sha256 (lower case, one line): the components' own hashes, the ZIP's and the setup's.
 function Write-Sha256Sidecar([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -LiteralPath ($Path + '.sha256') -Encoding ascii
@@ -161,37 +134,6 @@ $version = & (Join-Path $PSScriptRoot 'version.ps1')
 # would then take every listed release, older ones included, for an update.
 . (Join-Path $PSScriptRoot 'release-version.ps1')
 if (-not (ConvertTo-ReleaseVersion $version)) { throw "The version $version (Directory.Build.props) is not one DCS Control's updater reads: major.minor.patch, then -suffix of letters and digits in dot-separated parts (0.7.4-preview, 0.7.4-preview.2)." }
-# Every component of this release that can land in DCS's own folders joins src/DcsVr.Core/KnownComponents.txt, so later
-# versions recognize its files in DCS even when the record of originals that listed them is gone (Leftovers.cs). New
-# lines are for the next build and go into the release commit.
-# Only cheeky/, cheeky-focus/ and dcsqvcull/ are recorded (Leftovers.RecordedComponentFolders, the tests compare the two
-# lists). OFXR, Quad Views, pupil shift and CheekyOpenXRLayer.dll are installed only under DCS Control's own profile
-# folder, where nothing consults this list: recording them added lines on every branch for no effect (and on every
-# build, while their builds were not yet reproducible). Their earlier lines stay in the file (harmless).
-$recordedComponents = @('cheeky/', 'cheeky-focus/', 'dcsqvcull/')
-$knownList = Join-Path $workspaceRoot 'src/DcsVr.Core/KnownComponents.txt'
-# Each line names the build it came from: the version for a signed release, "dev <commit>" for any other build (an
-# integration or a test build is not that release; Back to stock DCS recognises its files all the same).
-$knownLabel = if ($Sign) { $version } elseif ($sourceHead -match '^[0-9a-f]{40,64}$') { 'dev ' + $sourceHead.Substring(0, 8) + $(if ($sourceChanges.Count) { '-dirty' } else { '' }) } else { 'dev' }
-function Add-KnownComponents([object[]]$Components) {
-    $knownText = [IO.File]::ReadAllText($knownList)
-    $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($line in $knownText -split "`n") { $token = ($line -split ' ', 2)[0].Trim(); if ($token -match '^[0-9a-fA-F]{64}$') { [void]$known.Add($token) } }
-    $added = foreach ($item in $Components) {
-        $component = $item.Name; $hash = $item.Hash
-        if (-not ($recordedComponents | Where-Object { $component.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { continue }
-        if ($hash -match '^[0-9a-f]{64}$' -and $known.Add($hash)) { "$hash $component ($knownLabel)" }
-    }
-    if (-not $added) { return }
-    [IO.File]::WriteAllText($knownList, $knownText.TrimEnd("`r", "`n") + "`n" + (($added) -join "`n") + "`n")
-    # A release to publish is built at the commit that is tagged, and these lines belong in it: written now (the record
-    # step), a signed build stops here, before the ZIP, the setup and the signatures. Commit the file, then build with
-    # -Sign again; that build finds every hash known and goes on. A build without -Sign records them and goes on.
-    if ($Sign) {
-        throw "$(@($added).Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file, then build with -Sign again (nothing was packaged or signed)."
-    }
-    Write-Warning "$(@($added).Count) new component hash(es) added to src/DcsVr.Core/KnownComponents.txt: commit them before the signed build (build-release.ps1 -Sign refuses until they are committed)."
-}
 $releaseRoot = Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-win-x64"
 # The pilot's real DCS settings are hashed before the pipeline; test-release.ps1 reports a difference at its end (and
 # fails on a change during its own run). A profile applied since, or a flight, changes them too.
@@ -222,24 +164,11 @@ New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
 # alone: its harness (A1-A14 of docs/BINAURAL_AUDIO.md) runs only here, the payload build compiles the same sources, and
 # its real-time test (A12) measures CPU time per block, which the builds and test suites beside it would inflate
 # (REVIEW_R2 #7: the p50 limit failed with DcsQvCull's tests running alongside).
-if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { throw 'DCSC_SKIP_TIMING_TESTS=1 is set: a release runs every test. Remove it and build again.' }
-. (Join-Path $PSScriptRoot 'release-gates.ps1')
-if ($Sign) {
-    # New component hashes stop a signed build (Add-KnownComponents), so they are read before the long forced tests: the
-    # engine DLLs are compiled alone first. The builds below find them up to date and run the tests.
-    $nativeBuilds = @((Start-NativeBuild 'dcsqvcull-compile' 'build-dcsqvcull.ps1' @{ BuildOnly = $true }), (Start-NativeBuild 'dcs-cpu-opt-compile' 'build-dcs-cpu-opt.ps1' @{ BuildOnly = $true }))
-    Wait-NativeBuilds $nativeBuilds
-    $buildStep = 'KnownComponents.txt'
-    Add-KnownComponents @(foreach ($file in $RecordedComponentFiles) { @{ Name = $file.Name; Hash = (Get-FileHash -LiteralPath (Join-Path $workspaceRoot $file.Path) -Algorithm SHA256).Hash.ToLowerInvariant() } })
-}
-# DcsQvCull's and pupil shift's builds and functional tests run side by side; their timing tests come later, each under
-# its first call's run id. The exclusive quiet lock DcsQvCull's timing run takes waits for other builds' tests, not for
-# this script's publish or dcs-cpu-opt's cargo, which hold no part of the lane: its timing verdicts failed with them
-# beside it (the room's p99, the slow-core back-off; 2026-12-20/21) and passed again alone.
-$dcsqvRun = [guid]::NewGuid().ToString('N')
-$pupilRun = [guid]::NewGuid().ToString('N')
-$nativeBuilds = @((Start-NativeBuild 'dcsqvcull-functional' 'build-dcsqvcull.ps1' @{ FunctionalOnly = $true; RunId = $dcsqvRun }), (Start-NativeBuild 'dcs-cpu-opt' 'build-dcs-cpu-opt.ps1'),
-    (Start-NativeBuild 'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = $true; RunId = $pupilRun }))
+if ($env:DCSC_SKIP_TIMING_TESTS -eq '1') { throw 'DCSC_SKIP_TIMING_TESTS=1 is set: a release leaves no test out. Remove it and build again.' }
+# The builds and the functional tests start now, side by side; the timing tests come after the app's publish below, one
+# after the other, alone on the PC (scripts/native-builds.ps1).
+$nativeRun = [guid]::NewGuid().ToString('N')
+$nativeBuilds = @(Start-NativeSuites $nativeRun $nativeEnvironment)
 # A release that stops before collecting them stops them too (the trap at the top of the script).
 # The launcher at the top of the release folder (starts files\DcsControl.exe); the interface render below uses it too.
 $launcher = & (Join-Path $PSScriptRoot 'build-launcher.ps1') | Select-Object -Last 1
@@ -288,11 +217,11 @@ foreach ($filename in @('dxgi.dll','CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dl
 # corrected (scripts/cheeky-stereo-runtime.py: the DLSS 5 decode, colours above paper white), and the loader built here
 # (above). The archive itself, its dxgi.dll and its version.dll fallback loader (flagged by Microsoft Defender) are not
 # distributed.
-$cheekyArchive = Join-Path $workspaceRoot '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cheekyArchive).Hash -ne 'D119A8EDAACF0924FA748F6B7A2D13486BAA39313E965A3EED6E385234F5116C') { throw 'Cheeky archive digest mismatch.' }
-$cheekyZip = [IO.Compression.ZipFile]::OpenRead($cheekyArchive)
+$cheekyPackage = Join-Path $workspaceRoot $CheekyArchive.Path
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cheekyPackage).Hash -ne $CheekyArchive.Sha256) { throw 'Cheeky archive digest mismatch.' }
+$cheekyZip = [IO.Compression.ZipFile]::OpenRead($cheekyPackage)
 try {
-    foreach ($entryName in @('CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll')) {
+    foreach ($entryName in @($CheekyArchive.Host)) {
         $entry = $cheekyZip.Entries | Where-Object { $_.FullName.Replace('\','/') -eq $entryName } | Select-Object -First 1
         if (-not $entry) { throw "Cheeky archive is missing $entryName." }
         $target = Join-Path $payloadRoot "components/cheeky/$entryName"
@@ -315,17 +244,12 @@ New-Item -ItemType Directory -Path (Join-Path $payloadRoot 'components/ofxr') -F
 $deferredOfxr = Join-Path $payloadRoot 'components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll'
 Copy-StampedOutput 'ofxr' 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll' $deferredOfxr
 Write-Sha256Sidecar $deferredOfxr
-# DcsQvCull's and pupil shift's functional parts and dcs-cpu-opt, started at the top; then DcsQvCull alone, pupil shift
-# alone (their timing tests; the functional ones again only if the first call did not pass them), then BinauralCore
-# alone: their timing tests (ctest label alone: DcsQvCull's timing groups and audio clock, the harness's head_pose_cost
-# p99 < 20 us, A12 real time) on a PC this release no longer loads.
-Wait-NativeBuilds $nativeBuilds
-$nativeBuilds = @(Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1' @{ RunId = $dcsqvRun })
-Wait-NativeBuilds $nativeBuilds
-$nativeBuilds = @(Start-NativeBuild 'pupil-shift' 'build-pupil-shift.ps1' @{ RunId = $pupilRun })
-Wait-NativeBuilds $nativeBuilds
-$nativeBuilds = @(Start-NativeBuild 'binaural' 'build-binaural.ps1')
-Wait-NativeBuilds $nativeBuilds
+# The rest of the native suites started above: this release no longer loads the PC, so the timing tests run now. A suite
+# that fails does not keep the others from running: all failures are reported together, and the next build repeats only
+# those.
+$buildStep = 'native builds'
+$nativeFailed = @(Complete-NativeSuites $nativeBuilds $nativeRun $nativeEnvironment)
+if ($nativeFailed.Count) { throw (Get-NativeFailureReport $nativeFailed) }
 $buildStep = 'timing tests verified'
 # Timing tests (ctest label alone) left out because the pilot used the PC: the build printed "TIMING TESTS NOT
 # VERIFIED" (Write-TimingTestsSkipped, scripts/quiet-lock.ps1) and recorded no test pass. A release to publish (-Sign)
@@ -577,12 +501,18 @@ if ($sourceCommit) { $manifest.commit = $sourceCommit }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $releaseRoot 'release-manifest.json') -Encoding utf8
 & (Join-Path $payloadRoot 'scripts/installer.ps1') -Action Verify -Destination (Join-Path $workspaceRoot 'artifacts/installer-verify') -NoShortcut
 if ($LASTEXITCODE -ne 0) { throw 'Release integrity check failed.' }
-# Again on the packaged files: what Add-KnownComponents found before the tests, and any file that check does not name.
+# Again on the packaged files: what the step before the tests found, and any file that step does not name.
 $buildStep = 'KnownComponents.txt'
 $componentsRoot = Join-Path $payloadRoot 'components'
-Add-KnownComponents @(foreach ($sha in Get-ChildItem -LiteralPath $componentsRoot -Recurse -File -Filter '*.sha256' | Sort-Object FullName) {
+$knownAdded = @(Add-KnownComponents $knownList -Label $knownLabel -Components @(foreach ($sha in Get-ChildItem -LiteralPath $componentsRoot -Recurse -File -Filter '*.sha256' | Sort-Object FullName) {
     @{ Name = [IO.Path]::GetRelativePath($componentsRoot, $sha.FullName).Replace('\', '/') -replace '\.sha256$', ''; Hash = (Get-Content -LiteralPath $sha.FullName -Raw).Trim().Split(' ')[0].ToLowerInvariant() }
-})
+}))
+if ($knownAdded.Count) {
+    # A release to publish is built at the commit that is tagged, and these lines belong in it: a signed build stops
+    # here, before the ZIP, the setup and the signatures.
+    if ($Sign) { throw "$($knownAdded.Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file, then build with -Sign again (nothing was signed)." }
+    Write-Warning "$($knownAdded.Count) new component hash(es) added to src/DcsVr.Core/KnownComponents.txt: commit them before the signed build (build-release.ps1 -Sign refuses until they are committed)."
+}
 $buildStep = 'ZIP, setup and signatures'
 $releaseZip = $releaseRoot + '.zip'
 if (Test-Path -LiteralPath $releaseZip) { Remove-Item -LiteralPath $releaseZip }
@@ -597,7 +527,7 @@ if ($LocalOnly) {
     # Signatures of an earlier build were removed at the start; none is made.
     Write-Warning 'LOCAL-ONLY package: the setup and the ZIP are not signed. Not for publishing.'
 } elseif (-not $Sign) {
-    # Only a -Sign build passed the release gates (forced native tests, clean tree): a developer build is not signed.
+    # Only a -Sign build passed the release gates (script tests, clean tree): a developer build is not signed.
     Write-Warning 'Unsigned developer build: not for publishing.'
 } else {
     & (Join-Path $PSScriptRoot 'sign-release.ps1') -Files $setup, $releaseZip -Required:$Sign

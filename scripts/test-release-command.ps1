@@ -67,7 +67,7 @@ exit 0
 '@
 $oldPath = $env:PATH
 try {
-    foreach ($name in 'release.ps1', 'python.ps1', 'release-gates.ps1', 'version.ps1') { Write-File (Join-Path $scripts $name) ([IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))) }
+    foreach ($name in 'release.ps1', 'python.ps1', 'release-gates.ps1', 'source-commit.ps1', 'version.ps1') { Write-File (Join-Path $scripts $name) ([IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))) }
     foreach ($name in $stand.Keys) { Write-File (Join-Path $scripts $name) ($head + $stand[$name]) }
     Write-File (Join-Path $scripts 'package-sources.py') @'
 import pathlib, sys
