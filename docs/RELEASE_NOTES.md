@@ -13,6 +13,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - **From Pimax Play:** the bundled Quad Views now also follows the focus position you set in Pimax Play: Vertical Offset, and
   Fine (Detail) sliders that are not the same on both sides.
 - Checks tells you when Pimax's GPU upscaling runs on top of DLSS, and when Center Rendering runs on top of Quad Views in SteamVR.
+- **Pimax through SteamVR:** the app now gets Sboys 1.3.1, which mends black screens, a few crashes and the older Pimax P2
+  headsets. To update, press **Download and verify**, then **Install driver** in the Sboys tool.
 - Quad Views uses less video memory: about 39 MB with a focus area of 1952 × 1928 pixels.
 - The DLSS tab tells you when DLSS is off in DCS (GitHub #87).
 - The app tells you when the focus area is unusually large. **Keep this size** closes the note.

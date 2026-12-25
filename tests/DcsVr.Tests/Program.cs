@@ -7078,6 +7078,37 @@ Test("Package acquisition verifies an imported official archive and rejects alte
     var bad = Make("acquisition/bad.zip", "bad"); Throws<InvalidDataException>(() => PackageAcquisition.Acquire(package, cache, bad).GetAwaiter().GetResult());
     Require(Hashing.FileSha256(archive) == package.Sha256);
 });
+Test("The Sboys tool keeps one folder: SteamVR runs its driver from there", () =>
+{
+    var package = PackageCatalog.Get("sboys"); var state = Path.GetFullPath(Path.Combine(root, "sboys-tool/state")); var cache = new ComponentCache(Path.Combine(state, "cache"));
+    var archive = Path.Combine(workspace, ".cache/packages", package.ArchiveName);
+    // A test's state folder keeps the tool inside itself; the pilot's own is outside the state folder, which can be deleted.
+    var folder = PackageCatalog.SboysFolder(state);
+    Require(folder == Path.Combine(state, "tools", "CustomHeadset-" + package.Version), folder);
+    Require(!PackageCatalog.SboysFolder(ControlService.DefaultStateRoot).StartsWith(ControlService.DefaultStateRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+        && PackageCatalog.SboysFolder(ControlService.DefaultStateRoot).EndsWith(Path.Combine("Programs", "CustomHeadset-" + package.Version), StringComparison.Ordinal), "outside the state folder");
+    Require(cache.Unpack(package, archive, folder) == folder);
+    var driver = Directory.EnumerateDirectories(folder, "CustomHeadsetOpenVR", SearchOption.AllDirectories).Single();
+    var tool = Directory.EnumerateFiles(folder, "custom-headset-gui.exe", SearchOption.AllDirectories).Single();
+    // The tool looks for the driver next to its own folder, and SteamVR's registration names that folder.
+    Require(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(tool)!, "../CustomHeadsetOpenVR")) == driver);
+    var registration = Make("sboys-tool/openvrpaths.vrpath", JsonData.Serialize(new { external_drivers = new[] { driver } }));
+    var found = WindowsInventory.ReadDrivers(registration, null, []);
+    Require(found.Count == 1 && found[0] is { Name: "CustomHeadsetOpenVR", LibraryExists: true, Blocked: false } && found[0].Version == package.Version
+        && GazeBridge.RuntimeProvidesGaze(new() { Drivers = found }), "registered in place");
+    // Again while SteamVR has the driver open: nothing is written. A changed file is refused while it is in use, mended after.
+    var library = Path.Combine(driver, "bin/win64/driver_CustomHeadsetOpenVR.dll"); var written = File.GetLastWriteTimeUtc(library);
+    using (new FileStream(library, FileMode.Open, FileAccess.Read, FileShare.Read)) cache.Unpack(package, archive, folder);
+    Require(File.GetLastWriteTimeUtc(library) == written && !Directory.EnumerateDirectories(Path.Combine(cache.DirectoryPath, "staging")).Any(), "kept as it is, no copy left");
+    var original = Hashing.FileSha256(library); File.AppendAllText(library, "changed");
+    using (new FileStream(library, FileMode.Open, FileAccess.Read, FileShare.Read)) Throws<InvalidOperationException>(() => cache.Unpack(package, archive, folder));
+    cache.Unpack(package, archive, folder); Require(Hashing.FileSha256(library) == original, "mended");
+    // The clean-up of old copies never reaches it; a library the package does not have is refused.
+    cache.RemoveStaleStaging(TimeSpan.Zero, TimeSpan.Zero); Require(File.Exists(library));
+    var stranger = Make(Path.GetRelativePath(root, Path.Combine(driver, "bin/win64/version.dll")), "x");
+    Throws<InvalidDataException>(() => cache.Unpack(package, archive, folder)); File.Delete(stranger);
+    Throws<InvalidDataException>(() => cache.Unpack(package, Make("sboys-tool/bad.zip", "bad"), folder));
+});
 Test("Downloaded package checks its digest before committing cache bytes", () =>
 {
     var bytes = System.Text.Encoding.UTF8.GetBytes("verified fixture archive");
@@ -8599,6 +8630,7 @@ Test("Sboys versions newer than 1.3.0 pass, betas do not", () =>
     InventorySnapshot With(string version) => new() { Drivers = [new("CustomHeadsetOpenVR", root, true, false, version)] };
     var service = new ControlService(root, Path.Combine(root, "sboys-versions/state"));
     var p = new VrProfile { Runtime = RuntimeKind.SboysSteamVr };
+    Require(Readiness.Check(p, With(PackageCatalog.Get("sboys").Version), service).Checks.Single(c => c.Id == "sboys-version").State == CheckState.Pass);
     Require(Readiness.Check(p, With("1.4.0"), service).Checks.Single(c => c.Id == "sboys-version").State == CheckState.Pass);
     Require(Readiness.Check(p, With("1.3.0-beta.2"), service).Checks.Single(c => c.Id == "sboys-version").State == CheckState.Error);
 });

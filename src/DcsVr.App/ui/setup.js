@@ -71,7 +71,7 @@
         + `<div class="inline-actions"><button id="setupCheck" class="button quiet" ${checking ? 'disabled' : ''}>Check again</button></div>`;
       el('setupCheck').addEventListener('click',check);
       for (const [id,action] of [['setupSboys','prepareSboys'],['setupImportSboys','importSboys']]) el(id)?.addEventListener('click',async () => {
-        checking = true; render(); message(action === 'prepareSboys' ? 'Downloading or checking official Sboys 1.3.0…' : 'Opening the selected file…');
+        checking = true; render(); message(action === 'prepareSboys' ? 'Downloading or checking the official Sboys tool…' : 'Opening the selected file…');
         try { await ui().run(action); message(ui().state.status); } catch(e) { message(e.message); } finally { checking = false; render(); }
         await check();
       });

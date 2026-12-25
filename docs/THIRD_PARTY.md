@@ -7,7 +7,7 @@
 | CheekyFoveatedDLSS | 0.5.4 / `d6c18b23d31f7339735114c621bc3f9066e1a32d` | Original standalone ZIP/loaders; modified source-built host/runtime and matching OpenXR layer for focus profiles; GPL-3.0 |
 | Quad-Views-Foveated | 1.1.3 / `957ff0327185ea29acc41fc86c4cdc3caf428fb9` | Source build by `scripts/build-quadviews.ps1` with DCS Control's changes (`patches/quadviews`, `native/quadviews`); upstream MIT, the changes GPL-3.0-or-later |
 | DCS CPU Opt (Rolln-dev) | `cd757f46a8ea27ee478cd4301925ebaadf0a158d` | Experimental CPU optimizations in `native/dcs-cpu-opt`, included with the author's permission in DCS Control issue #36. Includes libdeflate 1.26 (MIT), with its licence in `licenses/DcsCpuOpt-THIRD-PARTY.txt`. |
-| Sboys CustomHeadsetOpenVR | 1.3.0 / `21185da63a9e4307ae876b3702a43a43044d451c` | Official download/import only; GPL-2.0 source plus separate private binary functionality |
+| Sboys CustomHeadsetOpenVR | 1.3.1 / `858a18f3004c69a6c7a2e847d0da73cab94cc043` | Official download/import only; GPL-2.0 source plus separate private binary functionality |
 | FidelityFX SDK | 1.1.4 / `c6efa6bf7f2027b3ec94f28578bb5965eabb9e55` | OFXR source build dependency; MIT |
 | VectorXR (DienerTech) | compatible, not distributed | Not distributed and no code copied. DCS Control sets `DISABLE_XR_APILAYER_DIENERTECH_VECTORXR=1` for the DCS processes it starts; when the profile keeps its head rotation (Pivot), it loads the installed VectorXR library explicitly below Quad Views and Checks reads its settings file, read-only. Some frame-generation ideas were compared with it; MPL-2.0 |
 | .NET | SDK 10.0.401 | Self-contained application runtime; Microsoft notices included in publish output |

@@ -81,7 +81,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 - **NVIDIA RTX graphics card** for DLSS 5 and for NVIDIA optical-flow frame generation. FidelityFX frame generation works on any graphics card; the tested setup is NVIDIA.
 - **Pimax headset** (tested: Crystal Super Micro OLED) with either
   - **Pimax Play** (the original Pimax OpenXR runtime), or
-  - **SteamVR with the Sboys driver** (CustomHeadsetOpenVR 1.3.0; for SLAM tracking it needs Pimax EVO).
+  - **SteamVR with the Sboys driver** (CustomHeadsetOpenVR 1.3.0 or newer; for SLAM tracking it needs Pimax EVO).
 - Or a **Meta Quest 3** or **Meta Quest Pro** with **Virtual Desktop** and its OpenXR runtime, **VDXR**.
 - **DCS World 2.9**, Steam edition or standalone.
 - **Microsoft Edge WebView2 Runtime** (already on most Windows 10 and 11 PCs) and the **Microsoft Visual C++ x64 runtime 14.50 or newer**. The setup (and `Install DCS Control.cmd`) checks both and installs them from Microsoft if they are missing.
@@ -580,7 +580,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 - **Read settings from this PC** and **Guided setup** (see [First run](#first-run)).
 - **DCS program** and **DCS settings file** are found by themselves. Change them only if you have more than one DCS.
 - **Show the DCS launcher** (off): see [The DCS launcher option](#the-dcs-launcher-option).
-- **Sboys driver**, with Pimax through SteamVR: **Download and verify** gets the official 1.3.0 release. In its tool choose About, Install driver. More in [SETUP.md](SETUP.md#sboys--steamvr-route).
+- **Sboys driver**, with Pimax through SteamVR: **Download and verify** gets the official 1.3.1 release into `%LOCALAPPDATA%\Programs\CustomHeadset-1.3.1`. In its tool choose About, Install driver. SteamVR then runs the driver from that folder, so keep it. More in [SETUP.md](SETUP.md#sboys--steamvr-route).
 - **OpenXR runtime file**: leave it empty to use the runtime registered in Windows.
 
 ### VR add-ons

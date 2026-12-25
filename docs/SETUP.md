@@ -28,8 +28,8 @@ For eye-tracked focus, enable and calibrate eye tracking in Pimax and verify tha
 
 ## Sboys / SteamVR route
 
-1. Install SteamVR and establish a working headset connection. Sboys 1.3.0 requires **Pimax EVO for SLAM/P2 tracking**; Lighthouse can use EVO or Pimax Play.
-2. Choose **Pimax through SteamVR** as the headset, then open Setup, DCS and headset. Under Sboys driver, choose **Download and verify** or **Import ZIP**. The tool pins 1.3.0 and checks the archive SHA-256 before extracting. It downloads directly from the official release; the binary archive is not bundled with this release because it includes private functionality without an established redistribution grant.
+1. Install SteamVR and establish a working headset connection. Sboys requires **Pimax EVO for SLAM/P2 tracking**; Lighthouse can use EVO or Pimax Play.
+2. Choose **Pimax through SteamVR** as the headset, then open Setup, DCS and headset. Under Sboys driver, choose **Download and verify** or **Import ZIP**. The app pins 1.3.1 and checks the archive SHA-256 before extracting it to `%LOCALAPPDATA%\Programs\CustomHeadset-1.3.1`. SteamVR runs the driver from that folder: do not move or delete it while the driver is installed. It downloads directly from the official release; the binary archive is not bundled with this release because it includes private functionality without an established redistribution grant.
 3. Choose **Open Sboys tool**, open its **About** page and install/reinstall its driver. Configure the Crystal Super Micro OLED profile, tracking, IPD and distortion there. This external driver installation has its own lifecycle and is not part of the DCS mod recovery journal.
 4. Confirm CustomHeadsetOpenVR is enabled in SteamVR Manage Add-ons and that tracking works. Press **Check this PC** under Help, Checks; the tool checks registration plus the driver DLL, not merely an extracted directory. Prepared package files are checked again before opening its GUI.
 5. Dynamic OpenXR gaze requires a valid gaze provider. Quad Views documents OpenXR-Eye-Trackers for the original Crystal on SteamVR. That archived guide does **not** establish Crystal Super compatibility. Verify its test application and your hardware/provider combination. If gaze is unavailable, explicitly choose Fixed focus for the initial tests. An enabled DLL alone cannot establish valid eye data.
@@ -61,8 +61,8 @@ Use [FIRST_FLIGHT.md](FIRST_FLIGHT.md) for the detailed live acceptance procedur
 
 - [Microsoft WebView2 deployment](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 - [Microsoft C++ runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-- [Sboys 1.3.0 release and tracking requirements](https://github.com/sboys3/CustomHeadsetOpenVR/releases/tag/1.3.0)
-- [Sboys source and private-component notice](https://github.com/sboys3/CustomHeadsetOpenVR/tree/1.3.0)
+- [Sboys 1.3.1 release and tracking requirements](https://github.com/sboys3/CustomHeadsetOpenVR/releases/tag/1.3.1)
+- [Sboys source and private-component notice](https://github.com/sboys3/CustomHeadsetOpenVR/tree/1.3.1)
 - [Quad Views Pimax setup](https://github.com/mbucchia/Quad-Views-Foveated/wiki/Pimax-Crystal)
 - [Archived OpenXR gaze bridge Crystal setup](https://github.com/mbucchia/_ARCHIVE_OpenXR-Eye-Trackers/wiki/Pimax-Crystal)
 

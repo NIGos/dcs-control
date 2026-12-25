@@ -7,7 +7,7 @@ New-Item -ItemType Directory -Path $cacheRoot,$externalRoot -Force | Out-Null
 $packages = @(
     @{Id='ofxr'; Repo='tig3rmast3r/OFXR-Bridge'; Tag='0.2.1'; Revision='dad56acafc6e1dde219940427738b926cf2ea555'; File='OFXR-Bridge-v0.2.1-V116.zip'; Hash='db224491cbc9553a51fe55d08623d25864c4ec0a3d49bd76e9d6c4d9b2410c67'},
     @{Id='cheeky'; Repo='ClarkCheekyKent/CheekyFoveatedDLSS'; Tag='v0.5.4'; Revision='d6c18b23d31f7339735114c621bc3f9066e1a32d'; File='CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'; Hash='d119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c'},
-    @{Id='sboys'; Repo='sboys3/CustomHeadsetOpenVR'; Tag='1.3.0'; Revision='21185da63a9e4307ae876b3702a43a43044d451c'; File='CustomHeadset-1.3.0-Pimax-UI.zip'; Hash='7e86492148f74b3e6c799bf758979c763c59cd170f59349e6a52cac3f38e99d3'}
+    @{Id='sboys'; Repo='sboys3/CustomHeadsetOpenVR'; Tag='1.3.1'; Revision='858a18f3004c69a6c7a2e847d0da73cab94cc043'; File='CustomHeadset-1.3.1-Pimax-UI.zip'; Hash='b31b362684a3e191a861948eef36636ade402573bebc52b756813c9659fb429f'}
 )
 foreach ($package in $packages) {
     $archive = Join-Path $cacheRoot $package.File

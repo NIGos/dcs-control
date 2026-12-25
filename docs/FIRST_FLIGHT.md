@@ -2,7 +2,7 @@
 
 A checklist for testers: a careful first test on a new PC or headset. For a normal first flight, the [User Guide](USER_GUIDE.md#first-run) is enough.
 
-Run **Guided setup** first. [SETUP.md](SETUP.md) covers prerequisites, the headset (Pimax headset or Pimax through SteamVR) and the automatic preflight. With Pimax through SteamVR, install the pinned Sboys 1.3.0 driver through its About page, select the actual tracking hardware, and validate gaze or choose Fixed focus before its test.
+Run **Guided setup** first. [SETUP.md](SETUP.md) covers prerequisites, the headset (Pimax headset or Pimax through SteamVR) and the automatic preflight. With Pimax through SteamVR, install the pinned Sboys 1.3.1 driver through its About page, select the actual tracking hardware, and validate gaze or choose Fixed focus before its test.
 
 Start with the original Pimax runtime and your existing working headset setup. Confirm refresh rate, gaze calibration, and tracking. Choose a small repeatable mission with readable cockpit displays. Record the runtime, headset resolution, DCS settings, and CPU/GPU frame times.
 

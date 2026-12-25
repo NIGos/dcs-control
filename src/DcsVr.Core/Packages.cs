@@ -4,10 +4,17 @@ namespace DcsVr.Core;
 
 public static class PackageCatalog
 {
+    /// <summary>The Sboys tool's folder: next to the installed programs, not in the app's state folder, which the
+    /// uninstaller can delete while SteamVR still runs the driver from there. A state folder that is not the pilot's own (a
+    /// test's) keeps the tool inside itself.</summary>
+    public static string SboysFolder(string stateRoot) => Path.Combine(
+        Path.GetFullPath(stateRoot).Equals(Path.GetFullPath(ControlService.DefaultStateRoot), StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs") : Path.Combine(stateRoot, "tools"),
+        "CustomHeadset-" + Get("sboys").Version);
     public static IReadOnlyList<ComponentPackage> All { get; } = [
         new("ofxr", "0.2.1", "OFXR-Bridge-v0.2.1-V116.zip", "https://github.com/tig3rmast3r/OFXR-Bridge/releases/download/0.2.1/OFXR-Bridge-v0.2.1-V116.zip", "db224491cbc9553a51fe55d08623d25864c4ec0a3d49bd76e9d6c4d9b2410c67", "LGPL-3.0-or-later", "https://github.com/tig3rmast3r/OFXR-Bridge/tree/0.2.1"),
         new("cheeky", "0.5.4", "CheekyFoveatedDLSS-0.5.4-Standalone-release.zip", "https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/releases/download/v0.5.4/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip", "d119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c", "GPL-3.0", "https://github.com/ClarkCheekyKent/CheekyFoveatedDLSS/tree/v0.5.4", ["version.dll"]),
-        new("sboys", "1.3.0", "CustomHeadset-1.3.0-Pimax-UI.zip", "https://github.com/sboys3/CustomHeadsetOpenVR/releases/download/1.3.0/CustomHeadset-1.3.0-Pimax-UI.zip", "7e86492148f74b3e6c799bf758979c763c59cd170f59349e6a52cac3f38e99d3", "GPL-2.0 and upstream binary terms", "https://github.com/sboys3/CustomHeadsetOpenVR/tree/1.3.0")
+        new("sboys", "1.3.1", "CustomHeadset-1.3.1-Pimax-UI.zip", "https://github.com/sboys3/CustomHeadsetOpenVR/releases/download/1.3.1/CustomHeadset-1.3.1-Pimax-UI.zip", "b31b362684a3e191a861948eef36636ade402573bebc52b756813c9659fb429f", "GPL-2.0 and upstream binary terms", "https://github.com/sboys3/CustomHeadsetOpenVR/tree/1.3.1")
     ];
     public static ComponentPackage Get(string id) => All.Single(p => p.Id == id);
 }
@@ -30,6 +37,36 @@ public sealed class ComponentCache(string directory)
         var staging = PathPolicy.UnderRoot(DirectoryPath, "staging/" + package.Id + "-" + Guid.NewGuid().ToString("N"));
         ExtractZip(cachedArchive, staging, package.ExcludedEntries);
         return staging;
+    }
+
+    /// <summary>Unpacks a verified archive into a folder that stays: SteamVR runs the Sboys driver from the folder its tool
+    /// registered (from 1.3.1, before it was copied into SteamVR), so that folder may never be a passing copy. A folder that
+    /// already holds the archive's files is used as it is, also while SteamVR runs from it; a file that differs is written
+    /// again. A program or library the archive does not have is refused: it would be loaded with the verified ones.</summary>
+    public string Unpack(ComponentPackage package, string archivePath, string folder)
+    {
+        folder = Path.GetFullPath(folder);
+        var verified = Import(package, archivePath);
+        try
+        {
+            var files = Directory.EnumerateFiles(verified, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(verified, f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (Directory.Exists(folder))
+            {
+                PathPolicy.RejectReparsePoints(folder);
+                if (Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).FirstOrDefault(f => Path.GetExtension(f).ToLowerInvariant() is ".exe" or ".dll" && !files.Contains(Path.GetRelativePath(folder, f))) is { } unknown)
+                    throw new InvalidDataException($"{unknown} is not part of the official package. Move it out of the folder, then try again.");
+            }
+            foreach (var file in files)
+            {
+                var source = Path.Combine(verified, file); var target = PathPolicy.UnderRoot(folder, file);
+                if (File.Exists(target) && Hashing.FileSha256(target) == Hashing.FileSha256(source)) continue;
+                try { AtomicFile.Write(target, File.ReadAllBytes(source)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                { throw new InvalidOperationException($"{target} is in use. Close SteamVR and the Sboys tool, then try again.", e); }
+            }
+            return folder;
+        }
+        finally { RemoveStaging(verified); }
     }
 
     /// <summary>Deletes one extraction created by <see cref="Import"/>. Paths outside the staging folder are ignored.</summary>

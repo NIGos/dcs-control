@@ -145,7 +145,7 @@ public static class Readiness
                 "Sboys SteamVR driver", driver is null ? "The Sboys driver is not installed. Under Setup, DCS and headset, press Download and verify, then Open Sboys tool and choose About → Install driver. Then press Check this PC." : driver.Blocked ? "SteamVR has disabled or blocked this driver. Enable it in SteamVR Manage Add-ons." : driver.LibraryExists ? driver.Directory : "The registered driver DLL is missing or is not x64.", "sboys");
             if (driver is not null)
                 Add("sboys-version", GazeBridge.RuntimeProvidesGaze(inventory) ? CheckState.Pass : driver.Version is null ? CheckState.Warning : CheckState.Error,
-                    "Sboys driver version", "Found " + (driver.Version is { } found ? "driver " + found : "a driver without a version") + ". DCS Control works with 1.3.0. To install it, open the Sboys tool and choose About → Install driver.", "sboys");
+                    "Sboys driver version", "Found " + (driver.Version is { } found ? "driver " + found : "a driver without a version") + ". DCS Control works with 1.3.0 or newer. To install it, open the Sboys tool and choose About → Install driver.", "sboys");
             if (profile.Gaze == GazeMode.EyeTracked && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky))
             {
                 var gaze = GazeBridge.Find(inventory);

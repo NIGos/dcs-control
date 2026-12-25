@@ -996,7 +996,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                 case "openGuide":
                     EnsureInteractive(); var guide = data.GetProperty("guide").GetString();
                     var url = guide switch {
-                        "sboys" => "https://github.com/sboys3/CustomHeadsetOpenVR/releases/tag/1.3.0",
+                        "sboys" => "https://github.com/sboys3/CustomHeadsetOpenVR/releases/tag/" + PackageCatalog.Get("sboys").Version,
                         "gaze" => "https://github.com/mbucchia/Quad-Views-Foveated/wiki/Pimax-Crystal",
                         "pimax" => "https://pimax.com/pages/downloads",
                         "steamvr" => "https://store.steampowered.com/app/250820/SteamVR/",
@@ -1298,7 +1298,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                         Diagnostics.WriteReport(export.FileName, JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, inventory = CurrentInventory, profile = _profile, readiness = _readiness,
                             packages = PackageCatalog.All, originals = service.Originals.Status(), leftovers = Leftovers() }), service.StateRoot, Diagnostics.SavedGamesFromOptions(CurrentInventory.OptionsPath)); _status = "Fresh diagnostic and readiness report exported."; } break;
                 case "importSboys":
-                    EnsureInteractive(); var sboysImport = new OpenFileDialog { Title = "Import official Sboys 1.3.0 ZIP", Filter = "Official Sboys archive|*.zip" };
+                    EnsureInteractive(); var sboysImport = new OpenFileDialog { Title = "Import official Sboys " + PackageCatalog.Get("sboys").Version + " ZIP", Filter = "Official Sboys archive|*.zip" };
                     if (sboysImport.ShowDialog(owner) != true) break;
                     await PackageAcquisition.Acquire(PackageCatalog.Get("sboys"), Path.Combine(service.StateRoot, "cache"), sboysImport.FileName);
                     goto case "prepareSboys";
@@ -1310,13 +1310,13 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
                     var archive = await PackageAcquisition.Acquire(sboysPackage, Path.Combine(service.StateRoot, "cache"), File.Exists(bundled) ? bundled : null);
                     _sboys = await Task.Run(() => {
                         var sboysCache = new ComponentCache(Path.Combine(service.StateRoot, "cache"));
-                        // Each Prepare extracts a fresh copy; older ones not in use go after a week.
                         sboysCache.RemoveStaleStaging(TimeSpan.FromHours(1));
-                        var folder = sboysCache.Import(sboysPackage, archive);
+                        // Always the same folder: SteamVR runs the driver from it.
+                        var folder = sboysCache.Unpack(sboysPackage, archive, PackageCatalog.SboysFolder(service.StateRoot));
                         _sboysHashes = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).ToDictionary(p => p, Hashing.FileSha256, StringComparer.OrdinalIgnoreCase);
                         return Directory.EnumerateFiles(folder, "custom-headset-gui.exe", SearchOption.AllDirectories).Single();
                     });
-                    _report = "Verified Sboys configuration tool:\n" + _sboys; _status = "Sboys 1.3.0 is ready. Open the Sboys tool, choose About → Install driver, set up tracking, then press Check this PC."; break;
+                    _report = "Verified Sboys configuration tool:\n" + _sboys; _status = "Sboys " + sboysPackage.Version + " is ready. Open the Sboys tool, choose About → Install driver, set up tracking, then press Check this PC."; break;
                 case "openSboys":
                     EnsureInteractive(); if (_sboys is null || !File.Exists(_sboys)) throw new InvalidOperationException("Press Download / verify first.");
                     if (_sboysHashes is null || _sboysHashes.Any(f => !File.Exists(f.Key) || Hashing.FileSha256(f.Key) != f.Value))
