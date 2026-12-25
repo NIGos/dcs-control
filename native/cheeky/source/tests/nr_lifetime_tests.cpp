@@ -94,6 +94,7 @@ struct Gpu {
 int run_nr_lifetime_tests() {
     try {
         Gpu gpu;
+        const auto fences0 = dlss_nr_fence_objects_created(); // DCS Control (P4)
         // Two stable view owners, with no cache eviction or retirement required
         // to reclaim completed fences. This is the production bookkeeping,
         // independent of the NVIDIA evaluator stub used by input-copy tests.
@@ -121,6 +122,8 @@ int run_nr_lifetime_tests() {
                 require(view.fences_released() == cycle + 1, "Completed fence released twice");
             }
         }
+        // DCS Control (P4): 2000 fence points on one queue, one fence object.
+        require(dlss_nr_fence_objects_created() == fences0 + 1U, "One fence per queue, not one per submission");
         // A cached feature owns a snapshot of past recordings. New work for
         // the same eye must not prevent the old feature from being reclaimed.
         NrLifetime active_cache;
@@ -178,6 +181,7 @@ int run_nr_lifetime_tests() {
         replay.collect();
         require(replay.fences_created() - replay.fences_released() == 1,
             "Independent queue completion was lost");
+        require(dlss_nr_fence_objects_created() == fences0 + 2U, "The second queue has its own fence");
         nr_recording_reset(alias.get(), E_FAIL);
         replay.collect();
         require(!replay.empty(), "Failed Reset retired the recording");

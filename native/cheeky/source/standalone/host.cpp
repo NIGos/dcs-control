@@ -312,6 +312,9 @@ bool start_host(std::uint32_t host,bool vulkan) {
         const auto length=GetModuleFileNameW(module,path,32768);
         if (!length || length>=32768) return false;
         const auto directory=std::filesystem::path(path).parent_path();
+        // DCS VR Control: a host log above 8 MiB is rolled to .prev.log first (dcs_log_roll.hpp).
+        if (host_log==INVALID_HANDLE_VALUE) static_cast<void>(cheeky::dcsvr::dcs_roll_log_above(
+            (directory/L"CheekyFoveatedDLSS-Host.log").c_str(),cheeky::dcsvr::dcs_runtime_log_roll_bytes));
         if (host_log==INVALID_HANDLE_VALUE) host_log=CreateFileW((directory/L"CheekyFoveatedDLSS-Host.log").c_str(),FILE_APPEND_DATA,
             FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
         log_host(host==2 ? "Initializing OptiScaler host" : "Initializing standalone host");

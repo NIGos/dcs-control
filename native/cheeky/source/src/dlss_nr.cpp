@@ -1,5 +1,6 @@
 #include "dlss_nr_input.hpp"
 #include "dcs_vram_probe.hpp"
+#include "dcs_nr_failure_latch.hpp"
 #include "dlss_nr_lifetime.hpp"
 #include "eye_calibration_d3d12.hpp"
 #include "dlss_nr.hpp"
@@ -79,6 +80,7 @@ struct RuntimeState {
     NgxReleaseFeatureFn release_feature{};
     // 0 not attempted, 1 ready, 2 missing DLL, 3 failed.
     std::uint32_t state{};
+    std::uint32_t failed_result{}; // DCS Control: why, for states 2 and 3
 };
 
 struct FeatureKey {
@@ -162,6 +164,8 @@ struct ViewState {
     FeatureKey key{};
     bool has_key{};
     bool feature_failed{};
+    std::uint32_t failed_result{}; // DCS Control: why
+    const char* failed_reason{};
     bool was_enabled{};
     std::uint64_t settings_signature{};
     std::uint64_t reset_generation{};
@@ -175,6 +179,7 @@ struct ViewState {
     std::deque<CachedFeature> retired_features;
     std::deque<GpuResources> gpu_resources;
     std::uint64_t gpu_use_sequence{};
+    std::uint32_t dcs_failed_run{}; // DCS Control: consecutive failed evaluations (dcs_nr_failure_latch.hpp)
 };
 
 std::mutex nr_mutex;
@@ -274,8 +279,14 @@ void evict_retired_features(ViewState& view) noexcept {
         return false;
     }
     if (runtime.state == 2U || runtime.state == 3U || device == nullptr) {
+        if (runtime.state != 0U) { // DCS Control
+            diagnostics.state = runtime.state == 2U ? DlssNrState::runtime_missing : DlssNrState::runtime_failed;
+            diagnostics.last_result = runtime.failed_result;
+            ++diagnostics.failed_calls;
+        }
         return false;
     }
+    runtime.failed_result = 0U; // DCS Control
 
     const auto module=load_nr_runtime_module();
     runtime.module=module.module;
@@ -284,6 +295,7 @@ void evict_retired_features(ViewState& view) noexcept {
         runtime.state=module.error==ERROR_MOD_NOT_FOUND?2U:3U;
         diagnostics.state=runtime.state==2U?DlssNrState::runtime_missing:DlssNrState::runtime_failed;
         diagnostics.last_result=module.error;
+        runtime.failed_result=module.error; // DCS Control
         return false;
     }
 
@@ -346,6 +358,7 @@ void evict_retired_features(ViewState& view) noexcept {
     if (!ngx_succeeded(result)) {
         runtime.state = 3U;
         diagnostics.state = DlssNrState::runtime_failed;
+        runtime.failed_result = result; // DCS Control
         trace_event("DLSS-NR Init_Ext failed result=0x%08X", result);
         return false;
     }
@@ -393,7 +406,13 @@ void evict_retired_features(ViewState& view) noexcept {
         settings.nr_automatic_mask, settings.nr_ui_correction,
     };
     if (view.handle != nullptr && view.has_key && view.key == key) return true;
-    if (view.feature_failed && view.has_key && view.key == key) return false;
+    if (view.feature_failed && view.has_key && view.key == key) {
+        diagnostics.state = DlssNrState::feature_failed; // DCS Control
+        diagnostics.last_result = view.failed_result;
+        diagnostics.skip_reason = view.failed_reason;
+        ++diagnostics.failed_calls;
+        return false;
+    }
     for (auto iterator = view.retired_features.begin();
          iterator != view.retired_features.end(); ++iterator) {
         if (!iterator->reusable || !(iterator->key == key)) continue;
@@ -1017,6 +1036,13 @@ bool evaluate_dlss_nr(
         for (auto& view : views) view.was_enabled = false;
         return false;
     }
+    // DCS Control: DLSS 5 stopped for this session after repeated failures; nothing is recorded.
+    if (dcs_nr_failure_latch().active()) {
+        diagnostics.state = DlssNrState::evaluation_failed;
+        diagnostics.skip_reason = dcs_nr_failure_latch_reason;
+        for (auto& view : views) view.was_enabled = false;
+        return false;
+    }
     diagnostics.output_width = frame.output_width;
     diagnostics.output_height = frame.output_height;
     diagnostics.region_base_x = diagnostics.region_base_y = 0U;
@@ -1119,6 +1145,10 @@ bool evaluate_dlss_nr(
     }
     if (!record_use(view, frame.command_list)) return false;
     if (!create_feature(view, frame, settings, working_width, working_height)) {
+        if (diagnostics.state == DlssNrState::feature_failed) { // DCS Control
+            view.failed_result = diagnostics.last_result;
+            view.failed_reason = diagnostics.skip_reason;
+        }
         return false;
     }
     auto* const gpu = find_or_create_gpu(
@@ -1391,6 +1421,18 @@ bool evaluate_dlss_nr(
             static_cast<unsigned long long>(frame.view_id),
             result
         );
+        // DCS Control: a run of failures or a lost device stops DLSS 5 for the session (dcs_nr_failure_latch.hpp).
+        HRESULT dcs_removed = S_OK;
+        if (ID3D12Device* dcs_device{}; SUCCEEDED(frame.command_list->GetDevice(IID_PPV_ARGS(&dcs_device))) && dcs_device) {
+            dcs_removed = dcs_device->GetDeviceRemovedReason();
+            dcs_device->Release();
+        }
+        if (dcs_nr_failure_latch().failed(++view.dcs_failed_run, static_cast<std::uint32_t>(result),
+                static_cast<std::uint32_t>(dcs_removed)))
+            trace_event("DLSS-NR stopped for this session after %u consecutive failed evaluations view=%llu "
+                "result=0x%08X deviceRemovedReason=0x%08X; the game's DLSS image is used without DLSS 5",
+                view.dcs_failed_run, static_cast<unsigned long long>(frame.view_id), result,
+                static_cast<unsigned>(dcs_removed));
         return false;
     }
 
@@ -1449,6 +1491,7 @@ bool evaluate_dlss_nr(
     view.settings_signature = signature;
     view.reset_generation = reset_generation;
     view.was_enabled = true;
+    view.dcs_failed_run = 0U; // DCS Control: the failure run is consecutive.
     history_guard.succeeded = true;
     diagnostics.state = DlssNrState::active;
     if (diagnostics.evaluation_calls == 1U ||

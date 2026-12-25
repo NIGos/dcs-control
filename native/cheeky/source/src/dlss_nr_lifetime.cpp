@@ -8,9 +8,19 @@
 
 namespace cheeky::foveated_dlss {
 using Microsoft::WRL::ComPtr;
+// DCS Control (P4): one fence per queue; last = the last value signaled on it.
+struct NrQueueFence {
+    ID3D12CommandQueue* queue{}; // Identity only, never dereferenced: points hold the queue.
+    ID3D12Device* device{};      // Identity only: a queue at a reused address on another device gets a new fence.
+    ComPtr<ID3D12Fence> fence;
+    std::uint64_t last{};
+    ULONGLONG used{};
+};
+static std::atomic<std::uint64_t> nr_fence_objects{};
 struct NrRecording {
     struct Point {
         ComPtr<ID3D12CommandQueue> queue;
+        std::shared_ptr<NrQueueFence> shared; // DCS Control (P4): null when no shared fence could be made.
         ComPtr<ID3D12Fence> fence;
         std::uint64_t value{};
         bool needs_signal{};
@@ -59,15 +69,54 @@ ComPtr<RecordingIdentity> identity(ID3D12Object* list) {
 HRESULT signal(ID3D12CommandQueue* queue, ID3D12Fence* fence, std::uint64_t value) {
     return queue->Signal(fence, value);
 }
+// Kept for the process, under calibration12_execution_mutex. Nothing is called on a queue but GetDevice and Signal
+// (opaque VR proxies forward only those; nr_observer_tests --opaque-vr). An entry no point uses for 5 s is dropped,
+// with its fence: a queue that is gone never keeps its device alive for long. A queue with a pending point cannot be
+// destroyed (the point holds it), so a reused address never meets a signal still in flight on the old queue.
+std::vector<std::shared_ptr<NrQueueFence>> queue_fences;
+std::shared_ptr<NrQueueFence> queue_fence(ID3D12CommandQueue* queue) {
+    ComPtr<ID3D12Device> device;
+    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&device)))) return {};
+    const auto now = GetTickCount64();
+    std::erase_if(queue_fences, [&](const std::shared_ptr<NrQueueFence>& entry) {
+        return entry.use_count() == 1 && (entry->queue == queue ? entry->device != device.Get() : now - entry->used > 5000U);
+    });
+    for (const auto& entry : queue_fences) {
+        if (entry->queue != queue || entry->device != device.Get()) continue;
+        entry->used = now;
+        return entry;
+    }
+    auto created = std::make_shared<NrQueueFence>();
+    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&created->fence)))) return {};
+    ++nr_fence_objects;
+    created->queue = queue;
+    created->device = device.Get();
+    created->used = now;
+    queue_fences.push_back(created);
+    return created;
+}
 void signal_point(NrRecording& recording, NrRecording::Point& point, NrSignal submit_signal) {
     if (!point.fence) {
-        ComPtr<ID3D12Device> device;
-        if (FAILED(point.queue->GetDevice(IID_PPV_ARGS(&device))) ||
-            FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&point.fence)))) return;
+        if (auto shared = queue_fence(point.queue.Get())) {
+            point.fence = shared->fence;
+            point.shared = std::move(shared);
+        } else {
+            ComPtr<ID3D12Device> device;
+            if (FAILED(point.queue->GetDevice(IID_PPV_ARGS(&device))) ||
+                FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&point.fence)))) return;
+            ++nr_fence_objects;
+        }
         ++recording.created;
     }
-    if (point.needs_signal && SUCCEEDED(submit_signal(point.queue.Get(), point.fence.Get(), point.value)))
+    if (!point.needs_signal) return;
+    // The next value on this fence: above every value already signaled on it, so the fence never goes backwards and
+    // reaching it means this execution (and everything before it on the queue) completed.
+    const auto value = (point.shared ? point.shared->last : point.value) + 1U;
+    if (SUCCEEDED(submit_signal(point.queue.Get(), point.fence.Get(), value))) {
+        if (point.shared) point.shared->last = value;
+        point.value = value;
         point.needs_signal = false;
+    }
 }
 void collect_recording(NrRecording& recording, NrSignal submit_signal) {
     for (auto it = recording.points.begin(); it != recording.points.end();) {
@@ -130,8 +179,7 @@ void nr_recording_submitted(ID3D12CommandQueue* queue, ID3D12Object* list, NrSig
         found = std::prev(recording.points.end());
         found->queue = queue;
     }
-    ++found->value;
-    found->needs_signal = true;
+    found->needs_signal = true; // DCS Control (P4): signal_point takes the value.
     signal_point(recording, *found, submit_signal ? submit_signal : signal);
 }
 bool nr_recording_tagged(ID3D12Object* list) noexcept {
@@ -158,6 +206,7 @@ void NrLifetime::collect(NrSignal submit_signal) noexcept {
         } else ++it;
     }
 }
+std::uint64_t dlss_nr_fence_objects_created() noexcept { return nr_fence_objects.load(); }
 std::uint64_t NrLifetime::fences_created() const noexcept {
     auto total = created_;
     for (const auto& use : uses_) total += use->created;

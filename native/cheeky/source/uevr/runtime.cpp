@@ -24,6 +24,7 @@
 #include "dcs_trace_ring.hpp"
 #include "dcs_live_reload.hpp"
 #include "../src/dcs_log_roll.hpp"
+#include "dcs_nr_failure_latch.hpp"
 #include <atomic>
 #include <array>
 #include <cstdarg>
@@ -137,6 +138,7 @@ std::string snapshot_locked(State& s) {
         << ",\"applied_request\":" << s.applied_request
         << ",\"attached\":" << adapter_attached.load() << ",\"ready\":" << (s.started && s.graphics_ready)
         << ",\"processing\":" << current_settings().enabled
+        << ",\"DcsNrLatched\":" << dcs_nr_failure_latch().active()
         << ",\"renderer\":" << s.renderer << ",\"message\":\"" << json_escape(s.message)
         << "\",\"settings\":" << settings_json(configured_settings())
         << ",\"setting_groups\":" << setting_groups_json()

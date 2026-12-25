@@ -1,5 +1,6 @@
 #include "dcs_vram_probe.hpp"
 #include "depth_formats.hpp"
+#include "dcs_nr_failure_latch.hpp"
 #include "d3d11_write_bindings.hpp"
 #include "dlss_nr_input.hpp"
 #include "d3d11_d3d12_transport.hpp"
@@ -1581,7 +1582,7 @@ bool evaluate_d3d11_via_d3d12(
     ID3D11DeviceContext* const context,
     const NgxHandle* const game_handle,
     const NgxParameters* const parameters,
-    const Settings& settings,
+    const Settings& dcs_input_settings,
     const D3D11TransportNgx& ngx,
     NgxResult& result,
     const D3D11NativeEvaluate* const native
@@ -1590,6 +1591,13 @@ bool evaluate_d3d11_via_d3d12(
     // Those calls are not new game frames: recursively processing one would
     // re-enter the backend while its non-recursive view mutex is held.
     D3D12NgxInterceptionScope private_dx12_scope;
+    // DCS Control: once DLSS 5 has stopped for the session (dcs_nr_failure_latch.hpp) the transport runs SR only:
+    // the same private SR feature and textures, no NR pass, as with DLSS 5 off.
+    Settings dcs_sr_only{};
+    const bool dcs_nr_stopped = dcs_input_settings.nr_enabled && !dcs_input_settings.dcs_nr_suppressed &&
+        dcs_nr_failure_latch().active();
+    if (dcs_nr_stopped) { dcs_sr_only = dcs_input_settings; dcs_sr_only.dcs_nr_suppressed = true; }
+    const Settings& settings = dcs_nr_stopped ? dcs_sr_only : dcs_input_settings;
     result = 0xBAD00005U;
     if ((!settings.enabled && !settings.nr_enabled) || context == nullptr ||
         game_handle == nullptr ||

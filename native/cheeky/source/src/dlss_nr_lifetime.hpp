@@ -16,6 +16,9 @@ void nr_recording_reset(ID3D12Object*, HRESULT reset_result) noexcept;
 // Whether the list has ever carried a DLSS-NR recording. Private data only, no lock.
 bool nr_recording_tagged(ID3D12Object*) noexcept;
 
+// DCS Control (P4): ID3D12Fence objects created for the lifetime tracking so far (one per queue).
+std::uint64_t dlss_nr_fence_objects_created() noexcept;
+
 // Resources belong to recordings, not their first execution. A use drains only
 // after successful Reset/destruction and completion on every executing queue.
 class NrLifetime {

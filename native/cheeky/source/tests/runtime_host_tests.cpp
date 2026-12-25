@@ -683,6 +683,7 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-dcs-deferred") { transport = dx11 = dcs_deferred_mode = true; }
             else if (arg == "--transport-dcs-deferred-unproven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 1; }
             else if (arg == "--transport-dcs-deferred-nr-off") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 2; }
+            else if (arg == "--transport-dcs-deferred-nr-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 3; }
             else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
             else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
             else if (arg == "--dcs-live-reload") dcs_live_reload_mode = true;
@@ -917,6 +918,13 @@ int main(int argc, char** argv) {
                 directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
             detach(attachment);
             puts("PASS: DCS deferred focus view with a failing transport: brief failures held, only a lasting one creates DCS's own feature");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 3) { // DCS Control: failing DLSS 5 (dcs_nr_failure_latch.hpp)
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts("PASS: DCS focus view with failing DLSS 5: stopped for the session after the failure limit, private D3D12 SR goes on");
             return 0;
         }
         if (dcs_deferred_mode) {
