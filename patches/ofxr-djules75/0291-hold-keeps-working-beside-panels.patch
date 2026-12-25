@@ -1530,11 +1530,12 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
              std::size_t first_empty = 0;
              {
                  std::scoped_lock lock(g_end_records_mutex);
-@@ -8064,6 +8590,11 @@ int call_chain_main(int argc, char** argv) {
+@@ -8064,6 +8590,12 @@ int call_chain_main(int argc, char** argv) {
                              record.poses[0].position.x &&
                          previous_current->current_named == record.current_named) {
                          ++repeats;
-+                        panel_repeats += index >= deep_hold_steady_from && // 0291: not the seed's
++                        panel_repeats += index >= deep_hold_steady_from && // 0291: not the seed's, nor one before the
++                                (!hold_panel_refused() || record.presenter_submission > 400U) && // refusals start
 +                                record.panel_layer_count != 0 ? 1U : 0U;
 +                        panel_back += hold_panel_hidden_from != 0 && index >= hold_panel_hidden_from &&
 +                                record.panel_layer_count != 0 ? 1U : 0U;
@@ -1542,7 +1543,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                          if (previous_current->current_named_acquires !=
                              record.current_named_acquires) {
                              ++repeat_overwritten;
-@@ -8079,6 +8610,12 @@ int call_chain_main(int argc, char** argv) {
+@@ -8079,6 +8611,12 @@ int call_chain_main(int argc, char** argv) {
              valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
                  violations == 0 && g_submission_after_destroy.load() == 0 &&
                  empty == 0 && repeat_overwritten == 0 && synthetic_total > 0 &&
@@ -1555,7 +1556,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                  arm_bound_kept &&
                  (!g_deep_hold_mode || !g_deep_hold_expected ||
                   g_release_offset_mode || repeats > 0); // 0081
-@@ -8089,7 +8626,18 @@ int call_chain_main(int argc, char** argv) {
+@@ -8089,7 +8627,18 @@ int call_chain_main(int argc, char** argv) {
                      << " empty=" << empty << " (first " << first_empty << ")"
                      << " repeats=" << repeats
                      << " repeat-overwritten=" << repeat_overwritten
@@ -1575,7 +1576,7 @@ diff --git a/tests/layer_call_chain.cpp b/tests/layer_call_chain.cpp
                      << " longest-end-frame-ms=" << g_longest_end_frame_ms
                      << " (frame " << g_longest_end_frame_at << " of "
                      << g_end_frames_timed << ")";
-@@ -8913,6 +9461,57 @@ int call_chain_main(int argc, char** argv) {
+@@ -8913,6 +9462,57 @@ int call_chain_main(int argc, char** argv) {
                        << synthetic_after_stall << " synthetics)\n";
              return EXIT_SUCCESS;
          }
