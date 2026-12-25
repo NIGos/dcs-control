@@ -228,7 +228,7 @@ void Build() {
   g_rcVt[0] = reinterpret_cast<void*>(&Tech), g_dispVt[11] = reinterpret_cast<void*>(&Mgr), g_texVt[23] = reinterpret_cast<void*>(&AskTex);
   P(g_rcObj, g_rcVt), P(g_dispObj, g_dispVt), P(g_mgr, g_mgrVt), P(g_ctxObj + 0x370, g_rcObj);
   P(g_mgr + 0xe0, g_table), P(g_mgr + 0xe8, g_table + kN * 12), P(g_mgr + 0x210, g_loadedRef), P(g_loadedRef, g_bits), P(g_mgr + 0x370, g_argsObj), P(g_argsObj + 0x20, g_argsBuf);
-  eiskip::g_env = trec::Env{};
+  eiskip::g_env = tplan::Env{};
   eiskip::g_env.vtInst = g_matVt, eiskip::g_env.tex.texVtbl = g_texVt, eiskip::g_vtMgr = g_mgrVt, eiskip::g_dispatch = &Dispatch;
   memset(g_table, 0xff, sizeof(g_table)), memset(g_bits, 0xff, sizeof(g_bits));
   for (FakeTex& t : g_tex) P(t.b, g_texVt), P(t.b + 0x190, &t), P(t.b + 0x1a0, t.next);
@@ -1504,7 +1504,7 @@ void OnDcs() {
     QvSkip("empty items skip: no DCS install, its classes not looked up\n");
     return;
   }
-  const trec::Env env = eiskip::g_env;
+  const tplan::Env env = eiskip::g_env;
   const std::string why = Classes();
   Check(why.empty(), "empty items skip: DCS's classes and its getter are where this build knows them");
   if (!why.empty()) printf("   %s\n", why.c_str());

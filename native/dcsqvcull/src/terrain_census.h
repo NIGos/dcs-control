@@ -45,6 +45,8 @@
 
 namespace tcen {
 
+using tplan::WalkBindersRaw;
+
 constexpr uint32_t kTerrVtRva = 0x150ec0;  // .?AVTerrainRenderable@edtg41@@ (edterrainGraphics41)
 constexpr int kTerrSlot = 6;
 constexpr uint32_t kImplVtRva = 0xd9cc8;   // .?AVMetaShaderImpl2@render@@ (metaShader)
@@ -231,40 +233,6 @@ int ClassOf(void** vt, bool add) {
   return m;
 }
 
-// The binder map walk, exactly as DCS's loop advances (MSVC tree successor, _Isnil at +0x19) [V 0x723cd-0x7247a].
-// Returns the number of binders (at most max), -1 on a fault or an implausible map (a damaged one can hold a cycle: every
-// walk has a step limit).
-constexpr int kMaxTreeDepth = 64;
-int WalkBindersRaw(void* impl, void** out, int max) {
-  auto* p = static_cast<uint8_t*>(impl);
-  auto* head = *reinterpret_cast<uint8_t**>(p + 0x3c8);
-  auto* node = *reinterpret_cast<uint8_t**>(head);
-  int n = 0;
-  for (int steps = 0; node != head; ++steps) {
-    if (steps > 256) return -1;
-    if (n < max) out[n] = *reinterpret_cast<void**>(node + 0x40);
-    ++n;
-    auto* r = *reinterpret_cast<uint8_t**>(node + 0x10);
-    if (!r[0x19]) {
-      node = r;
-      int down = 0;
-      for (auto* l = *reinterpret_cast<uint8_t**>(node); !l[0x19]; l = *reinterpret_cast<uint8_t**>(node)) {
-        if (++down > kMaxTreeDepth) return -1;
-        node = l;
-      }
-    } else {
-      int up = 0;
-      auto* par = *reinterpret_cast<uint8_t**>(node + 8);
-      while (!par[0x19] && node == *reinterpret_cast<uint8_t**>(par + 0x10)) {
-        if (++up > kMaxTreeDepth) return -1;
-        node = par;
-        par = *reinterpret_cast<uint8_t**>(par + 8);
-      }
-      node = par;
-    }
-  }
-  return n < max ? n : max;
-}
 int WalkBinders(void* impl, void** out, int max) {
   __try {
     return WalkBindersRaw(impl, out, max);

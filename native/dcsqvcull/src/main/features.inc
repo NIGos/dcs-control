@@ -24,6 +24,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "split_filter.h"
 #include "srv_tail_trim.h"
 #include "fx_skip.h"  // A3: FX pass Apply repeat counter and lean Apply ([D3D] FxApplySkip, default 0)
+#include "terrain_plan.h"  // what a terrain shader's binders read from an item: the walk, the plan, DCS's classes checked (empty_item_skip.h)
 #include "terrain_census.h"  // terrain recorder feasibility: binder / FX write / draw census ([TerrainCensus] On, measure only, default 0)
 #include "terrain_rec.h"  // terrain shadow recorder, step 1a: observe mode ([TerrainRec] Observe, measure only, default 0)
 #include "pass_flush.h"
