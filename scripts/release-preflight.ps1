@@ -110,6 +110,18 @@ Check 'leversdoc' {
     if ($code -eq 0) { Pass "tools/check_levers_doc.py passed$(if (@($output | Where-Object { $_ -match '\bWARN\b' }).Count) { ' (with warnings: run it to read them)' })" }
     else { FailRelease "tools/check_levers_doc.py failed (exit $code)$(if ($fails.Count) { ": $(($fails | Select-Object -First 4) -join ' | ')$(if ($fails.Count -gt 4) { " | ... ($($fails.Count) FAIL lines)" })" }): fix the docs, run py -3 -I tools/check_levers_doc.py" }
 }
+# Every check that needs no build, over the whole tree (scripts/check.ps1). The commit hook sees only staged files, and a
+# fast-forward, a cherry-pick or a clone without the hook nothing. What the ratchet says is about the code, not about the
+# package: it warns.
+Check 'checks' {
+    $output = @(& pwsh -NoProfile -File (Join-Path $checkoutScripts 'check.ps1') 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $failed = @($output | Where-Object { $_ -match '^FAILED (.+) \([\d.,]+ s\)$' } | ForEach-Object { $_ -replace '^FAILED (.+) \([\d.,]+ s\)$', '$1' })
+    $say = "scripts/check.ps1 failed$(if ($failed.Count) { " ($($failed -join ', '))" }): run pwsh -NoProfile -File scripts\check.ps1, it says how to go on"
+    if ($code -eq 0) { Pass 'scripts/check.ps1 passed (personal data, syntax, links, ini keys, contracts, ratchet)' }
+    elseif ("$failed" -eq 'ratchet') { Warn $say }
+    else { FailRelease $say }
+}
 # The script and tool tests no build runs (release gates, flight matrix, flight readers, the rig): a release reads its
 # verdicts through them. One that passed with what it reads as it is now is left out (scripts/test-scripts.ps1 -Cached).
 if ($forBuild -and -not $Developer -and -not $NoScriptTests) {

@@ -1,0 +1,39 @@
+# What a hosted runner can check without DCS, a graphics card or NVIDIA's files. It builds nothing that ships: releases
+# are built, tested against DCS and signed on the developer's PC (docs/DEVELOPING.md). No secret is used, so a pull
+# request from a fork runs the same.
+name: checks
+on:
+  push:
+    branches: [main, 'integ/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  static:
+    name: Checks without a build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      DCSC_PERSONAL_PATTERNS: ${{ github.workspace }}\.git\no-local-patterns.txt  # the generic patterns alone
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: New-Item -ItemType File $env:DCSC_PERSONAL_PATTERNS | Out-Null
+      - run: ./scripts/check.ps1
+
+  app:
+    name: App builds without warnings
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          global-json-file: global.json
+      - run: ./scripts/check.ps1 -Build -Only 'app build'
