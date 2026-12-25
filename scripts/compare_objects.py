@@ -1,5 +1,5 @@
-"""Compares two object files (cl /bigobj, x64) by name: the code and data of every function and variable and what they point
-at, whatever their order.
+"""Compares two object files (cl /bigobj, x64) by name: the code and data of every function and variable, its size, alignment
+and flags, what it points at, and the options for the linker (exports, libraries), whatever their order.
 
   py -3 -I -X utf8 scripts/compare_objects.py <before.obj> <after.obj>
 
@@ -7,16 +7,26 @@ cl orders the functions and data of a compile unit by its own count of names and
 include file can give a DLL with other bytes and the same code. This tells the two cases apart. Exit code 0: the same
 bytes; 3: the same code and data in another order; 1: something differs (named); 2: not readable.
 
-The order of the dynamic initializers counts as a difference. Not seen: the zero bytes at the end of a variable or function
-(they are its padding too), and the size of variables without a value.
+The order of the dynamic initializers counts as a difference. Not seen, among variables that share a section (each function
+has its own): a size that changes by less than the padding after the variable, and one variable's alignment while another
+in the section asks for as much. The preprocessed text (check-same-code.ps1) shows both.
 """
 import bisect
 import collections
+import re
 import struct
 import sys
 
 UNINITIALIZED = 0x80
+MANY_RELOCATIONS = 0x01000000
 SKIPPED = (b'.debug', b'.drectve', b'.chks64', b'.llvm')
+Piece = collections.namedtuple('Piece', 'body fixes flags high next')  # high: up to the next one; next: its key, None at the end
+
+
+def alignment(flags):
+    """The section's, from its flags; without one the linker takes 16."""
+    code = flags >> 20 & 15
+    return 1 << code - 1 if code else 16
 
 
 class Object:
@@ -39,10 +49,11 @@ class Object:
         for i in range(count):
             o = 56 + 40 * i
             _, _, size, data, relocs, _, n, _, flags = struct.unpack_from('<IIIIIIHHI', b, o + 8)
-            if flags & 0x01000000 and n == 0xFFFF:  # more than 65534: the first entry holds the count
+            if flags & MANY_RELOCATIONS and n == 0xFFFF:  # more than 65534: the first entry holds the count
                 n, relocs = struct.unpack_from('<I', b, relocs)[0] - 1, relocs + 10
-            self.sections.append((b[o:o + 8].rstrip(b'\0'), size, data, relocs, n, flags))
+            self.sections.append((b[o:o + 8].rstrip(b'\0'), size, data, relocs, n, flags & ~MANY_RELOCATIONS))
         self.symbols = {}
+        self.commons = collections.Counter()  # variables without a section of their own (C): (name, size)
         self.owners = collections.defaultdict(list)  # section -> its (offset, name), without labels and section names
         i = 0
         while i < symbols:
@@ -52,6 +63,8 @@ class Object:
             self.symbols[i] = (name, value, section, kind)
             if section > 0 and kind in (2, 3) and not name.startswith((b'$LN', b'.')):
                 self.owners[section - 1].append((value, name))
+            if section == 0 and kind == 2 and value:
+                self.commons[name, value] += 1
             i += 1 + extra
         for places in self.owners.values():
             places.sort()
@@ -66,9 +79,18 @@ class Object:
                 return places[k][1], value - places[k][0]
         return name, 0
 
-    def pieces(self):
-        """(section name, symbol name) -> its contents, one entry for each of that name."""
-        out = collections.defaultdict(list)
+    def linker_options(self):
+        """What the object asks of the linker: /EXPORT, /DEFAULTLIB, /INCLUDE ..., each once."""
+        text = b' '.join(self.raw[data:data + size].removeprefix(b'\xef\xbb\xbf')
+                         for sec, size, data, _, _, _ in self.sections if sec == b'.drectve')
+        return set(re.findall(rb'(?:"[^"]*"|[^\s"\0])+', text))
+
+    def read(self):
+        """pieces: (section name, symbol name) -> its Piece, one for each of that name; shared: the flags of the sections with
+        several; aligned: the most each place in such a section can be aligned to, by its offset."""
+        self.pieces = collections.defaultdict(list)
+        self.shared = collections.Counter()
+        self.aligned = {}
         for i, (sec, size, data, relocs, n, flags) in enumerate(self.sections):
             if sec.startswith(SKIPPED):
                 continue
@@ -82,14 +104,19 @@ class Object:
             names = collections.defaultdict(list)
             for at, name in places:
                 names[at].append(name)
+            keys = [(sec, b' = '.join(sorted(names.get(at, [b'(start)'])))) for at in starts]
+            alone = len(starts) == 1
+            if not alone:
+                self.shared[sec, flags] += 1
             for k, at in enumerate(starts):
                 end = starts[k + 1] if k + 1 < len(starts) else size
                 body = b'' if flags & UNINITIALIZED or not data else self.raw[data + at:data + end].rstrip(b'\0')
-                key = (sec, b' = '.join(sorted(names.get(at, [b'(start)']))))
-                out[key].append((body, tuple(sorted(fixes.get(at, [])))))
-        for v in out.values():
-            v.sort()
-        return out
+                self.pieces[keys[k]].append(Piece(body, tuple(sorted(fixes.get(at, []))), flags if alone else 0, end - at,
+                                                  keys[k + 1] if k + 1 < len(starts) else None))
+                if not alone:
+                    most = min(at & -at, alignment(flags)) if at else alignment(flags)
+                    self.aligned[keys[k]] = min(most, self.aligned.get(keys[k], most))
+        return self
 
     def initializers(self):
         return [self.target(struct.unpack_from('<I', self.raw, relocs + 10 * k + 4)[0])
@@ -97,8 +124,41 @@ class Object:
 
 
 def compare(a, b):
-    x, y = a.pieces(), b.pieces()
-    return sum(map(len, x.values())), [k for k in sorted(set(x) | set(y)) if x.get(k) != y.get(k)]
+    """The number of functions and data, and what differs: [(section, name, how)]."""
+    a.read(), b.read()
+
+    def least(piece):  # its smallest possible size: the next one's alignment tells how much of it may be padding
+        spare = min(o.aligned.get(piece.next, 1 << 30) for o in (a, b)) - 1 if piece.next else 0
+        return max(piece.high - spare, len(piece.body))
+
+    def how(x, y):
+        if len(x) != len(y):
+            return f'{len(x)} -> {len(y)} of them'
+        for p, q in zip(sorted(x, key=lambda v: v[:4]), sorted(y, key=lambda v: v[:4])):
+            if p.body != q.body:
+                return 'contents'
+            if p.fixes != q.fixes:
+                return 'what it points at'
+            if p.flags != q.flags:
+                was, now = alignment(p.flags), alignment(q.flags)
+                return f'alignment {was} -> {now}' if was != now else f'section flags {p.flags:#x} -> {q.flags:#x}'
+            if p.high < least(q) or q.high < least(p):
+                return f'size {p.high} -> {q.high}'
+        return ''
+
+    different = []
+    for option in sorted(a.linker_options() ^ b.linker_options()):
+        different.append((b'.drectve', option, 'only ' + ('before' if option in a.linker_options() else 'after')))
+    for name, size in sorted((a.commons - b.commons) + (b.commons - a.commons)):
+        different.append((b'(common)', name, f'size {size} on one side only'))
+    for sec, flags in sorted((a.shared - b.shared) + (b.shared - a.shared)):
+        side = 'before' if (a.shared - b.shared)[sec, flags] else 'after'
+        different.append((sec, b'(the section of several variables)', f'{side}: alignment {alignment(flags)}, flags {flags:#x}'))
+    for key in sorted(set(a.pieces) | set(b.pieces)):
+        what = how(a.pieces.get(key, []), b.pieces.get(key, []))
+        if what:
+            different.append((*key, what))
+    return sum(map(len, a.pieces.values())), different
 
 
 def main(argv):
@@ -111,14 +171,14 @@ def main(argv):
                 print('the same bytes')
                 return 0
         a, b = Object(argv[1]), Object(argv[2])
-    except (OSError, ValueError, struct.error) as e:
+        count, different = compare(a, b)
+    except (OSError, ValueError, IndexError, struct.error) as e:
         print(e)
         return 2
-    count, different = compare(a, b)
     if different:
         print(f'DIFFERENT: {len(different)} of {count} functions and data')
-        for sec, name in different[:40]:
-            print(f'  {sec.decode()}  {name.decode(errors="replace")[:200]}')
+        for sec, name, what in different[:40]:
+            print(f'  {sec.decode()}  {name.decode(errors="replace")[:200]}  ({what})')
         return 1
     if a.initializers() != b.initializers():
         print('DIFFERENT: the dynamic initializers run in another order')
