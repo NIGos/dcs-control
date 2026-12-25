@@ -1,7 +1,7 @@
 'use strict';
 /* The frame around the settings: sections and tabs, menus, Home, In flight, Last flight, the list of changes with Undo,
  * the preset comparison and the search. What is shown and how it is called comes from catalog.js; the settings' rows,
- * the profile and the commands are in app.js, which calls initializeLayout(). */
+ * the profile and the commands are in the scripts after it; app.js calls initializeLayout(). */
 const ICONS = {
   home:'M3.5 16.5a8.5 8.5 0 1 1 17 0 M12 16.5l4.2-5.8 M6.3 11.4l1.1.7 M12 8.2v1.3 M17.7 11.4l-1.1.7 M13.3 16.5a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 0 1 2.6 0Z M5 20h14',
   performance:'M12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z M12 3v2.6 M12 18.4V21 M3 12h2.6 M18.4 12H21 M5.6 5.6l1.9 1.9 M16.5 16.5l1.9 1.9 M5.6 18.4l1.9-1.9 M16.5 7.5l1.9-1.9',

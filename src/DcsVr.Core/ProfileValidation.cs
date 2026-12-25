@@ -2,9 +2,9 @@ namespace DcsVr.Core;
 
 public static class ProfileValidation
 {
-    /// <summary>The refresh rates of the Virtual Desktop route (Quest 3), the only ones it accepts; app.js QUEST3_REFRESH.</summary>
+    /// <summary>The refresh rates of the Virtual Desktop route (Quest 3), the only ones it accepts; ui/features.js QUEST3_REFRESH.</summary>
     public static IReadOnlyList<double> Quest3RefreshHz { get; } = [72, 80, 90, 120];
-    /// <summary>The same for a Quest Pro, whose panel ends at 90 Hz; app.js QUESTPRO_REFRESH.</summary>
+    /// <summary>The same for a Quest Pro, whose panel ends at 90 Hz; ui/features.js QUESTPRO_REFRESH.</summary>
     public static IReadOnlyList<double> QuestProRefreshHz { get; } = [72, 80, 90];
     /// <summary>The rates the profile's Virtual Desktop headset accepts.</summary>
     public static IReadOnlyList<double> QuestRefreshHz(VrProfile profile) => profile.QuestPro ? QuestProRefreshHz : Quest3RefreshHz;
@@ -28,7 +28,7 @@ public static class ProfileValidation
         : profile.Runtime == RuntimeKind.VirtualDesktop ? ["VirtualDesktop.Streamer", "VirtualDesktop.Service"] : [];
 
     /// <summary>Settles feature combinations that cannot run, exactly like the interface's checklist (resolveFeatures in
-    /// ui/app.js): Foveated Super Resolution is for stereo only, so Quad Views turns it off (with Quad Views it would redo
+    /// ui/features.js): Foveated Super Resolution is for stereo only, so Quad Views turns it off (with Quad Views it would redo
     /// DCS's DLSS of the focus views instead of DLSS 5 building on it); Pimax native Quad Views exists only on the Pimax
     /// route and cannot host the focus adapter DLSS 5 needs, so it becomes bundled Quad Views there; with bundled Quad
     /// Views, Cheeky always runs through the focus adapter.</summary>
@@ -540,7 +540,7 @@ public static class ProfileValidation
 
     /// <summary>DCS runs DLSS: options.lua's graphics.Upscaling = "DLSS", or graphics.AA = "DLAA" (the same DLSS at full
     /// size, so the presets and the improvements work on it too), or DLSS 5 / Foveated SR (Launch DCS sets it for them);
-    /// null when options.lua does not say. The page's dlssOffInDcs (app.js) follows the same rule.</summary>
+    /// null when options.lua does not say. The page's dlssOffInDcs (ui/panels.js) follows the same rule.</summary>
     public static bool? DcsUsesDlss(VrProfile profile, InventorySnapshot inventory)
     {
         bool? Is(string key, string value) => inventory.DcsSettings.TryGetValue(key, out var raw) ? raw.Trim().Trim('"', '\'').Trim().Equals(value, StringComparison.OrdinalIgnoreCase) : null;

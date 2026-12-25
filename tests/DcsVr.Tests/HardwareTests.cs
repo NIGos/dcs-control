@@ -11,7 +11,7 @@ static class HardwareTests
     const long GiB = 1024L * 1024 * 1024;
 
     // A hybrid Intel CPU (8 performance cores with two threads each, 16 efficiency cores) in the format DcsQvCull's
-    // parser reads from dcs.log's "CPU info" block, as DCS writes it for AMD (see Program.cs's 9800X3D block).
+    // parser reads from dcs.log's "CPU info" block, as DCS writes it for AMD (see BoostTests.cs's 9800X3D block).
     public const string IntelHybridCpuInfo =
         "CPU cores: 24, threads: 32\nCPU: 13th Gen Intel(R) Core(TM) i9-13900K\n" +
         "CPU cores have different efficiency classes: [0-1]\n" +
@@ -293,7 +293,7 @@ static class HardwareTests
             var intel = CpuTopology.ParseDcsLog(IntelHybridCpuInfo)!;
             var intelLimited = CpuTopology.LimitToSystem(intel, 1, 0xFFFFFFFF, 32);
             Require(intel.BackgroundCores.SequenceEqual(Range(16, 16)) && intelLimited.HasRanking && intelLimited.BackgroundCores.SequenceEqual(Range(16, 16)) && intelLimited.RenderCores.SequenceEqual(Range(0, 16)), "Intel unchanged");
-            // Single-CCD 9800X3D (Program.cs's block): the lowest class, two CPUs, as before.
+            // Single-CCD 9800X3D (BoostTests.cs's block): the lowest class, two CPUs, as before.
             var single = CpuTopology.ParseDcsLog(Ryzen9800X3DCpuInfo)!;
             var singleLimited = CpuTopology.LimitToSystem(single, 1, 0xFFFF, 16);
             Require(single.BackgroundCores.SequenceEqual(new[] { 14, 15 }) && singleLimited.HasRanking && singleLimited.BackgroundCores.SequenceEqual(new[] { 14, 15 }), "9800X3D unchanged");
@@ -550,7 +550,7 @@ static class HardwareTests
         });
     }
 
-    // Program.cs's single-CCD 9800X3D block (a top-level const there, so repeated here).
+    // BoostTests.cs's single-CCD 9800X3D block (a const there, so repeated here).
     const string Ryzen9800X3DCpuInfo =
         "CPU cores: 8, threads: 16\nCPU: AMD Ryzen 7 9800X3D 8-Core Processor\n" +
         "logical cores with performance class 6: {4, 5, 6, 7}\nlogical cores with performance class 5: {8, 9}\n" +

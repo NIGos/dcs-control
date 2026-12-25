@@ -161,6 +161,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   `--jobs 1`: one process). Each test runs in the process that claims it first; the run fails unless every test ran
   exactly once. A test that shares something across processes (a named mutex, a fixed registry key) is registered with
   `TestAlone`. `--only`, `--rerun-failed` and `--shard` are partial runs, which an upload refuses.
+  A test goes into the file of its area (`ProfileTests.cs`, `LiveTests.cs`, ...), in its `Register()`; a new file is
+  added to the list in `Program.cs`. A helper of one file stays in it; one that two files use goes into `SuiteFixtures.cs`.
+  Source and page text is read with `SourceOf()` and `PageScript()`, so that a class or script can be split.
 - OFXR's labelled `alone` / `pacing` tests run one at a time, its other tests and Cheeky's two
   at a time (GPU and WARP tests, never checked with more neighbours). A release builds pupil shift and BinauralCore
   each alone, after DcsQvCull and dcs-cpu-opt.

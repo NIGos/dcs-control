@@ -1052,12 +1052,12 @@ file and the header in the same commit. Where two parts touch one file, the owne
   with a payload that has them), `src/DcsVr.Core/CockpitSpaceTest.cs` (`[AudioTest]`, orders, stimuli, the test
   mission, log lines, analysis) and `CockpitSpaceTestCli.cs`; `ControlService.SetAudioTest` (`[AudioTest]` as a live
   write; Launch DCS and Back to stock end it).
-- `src/DcsVr.App/ui/app.js` (+ `smoke.js`): the control, Advanced rows, status line from the log line (8.5).
+- `src/DcsVr.App/ui/` (`fields.js`, `panels.js`, `smoke.js`): the control, Advanced rows, status line from the log line (8.5).
 - CLI verb `audio-test start|level|stop|watch|stimuli|mission|analyze` in the app's CLI.
 - `tools/listening-test/` (kit: `README.md`, `RATING_SHEET.md`, `make-stimuli.ps1` calling `binaural_room_render.exe`,
   `run-part-a.ps1`, `make-mission.ps1`, `part-b.ps1` (the watcher), `analyze.ps1`); results under
   `artifacts\listening\<date>\` and the test mission under `artifacts\cspace-listening\` (not committed).
-- `tests/DcsVr.Tests/Program.cs` (tests P1-P10); `docs/USER_GUIDE.md` (Audio section); `docs/BINAURAL_AUDIO.md`
+- `tests/DcsVr.Tests/AudioTests.cs` (tests P1-P10); `docs/USER_GUIDE.md` (Audio section); `docs/BINAURAL_AUDIO.md`
   (a short pointer to this document; owner of that file stays as before, append only).
 
 ## 13. Test lists

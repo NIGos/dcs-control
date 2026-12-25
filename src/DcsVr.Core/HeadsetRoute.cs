@@ -12,7 +12,7 @@ public static class HeadsetRoute
     };
 
     /// <summary>The two routes that are a mark on another one (<see cref="VrProfile.SteamVrHeadset"/>,
-    /// <see cref="VrProfile.MetaLink"/>), as the interface names them (app.js HEADSETS).</summary>
+    /// <see cref="VrProfile.MetaLink"/>), as the interface names them (ui/features.js HEADSETS).</summary>
     public const string SteamVrHeadsetName = "SteamVR headset", MetaLinkName = "Meta Quest (Link)";
 
     /// <summary>"This profile uses ..." in route messages.</summary>

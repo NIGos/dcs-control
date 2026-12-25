@@ -444,7 +444,7 @@ public static class EngineOptimizations
     /// <summary>The Engine page shows "Multi-threading without driver support" only where it can matter: the GPU is AMD,
     /// or the latest module log says DriverCommandLists=0. Hidden on NVIDIA with command lists, where the module ignores
     /// it (on by default, so showing it while on would show it on every PC). The interface applies the same rule
-    /// (app.js, emulatedListsHidden).</summary>
+    /// (ui/fields.js, emulatedListsHidden).</summary>
     public static bool ShowsEmulatedListsOption(IReadOnlyList<GpuAdapter> adapters, bool logNoDriverCommandLists) =>
         logNoDriverCommandLists || AmdOnly(adapters);
 
