@@ -94,6 +94,12 @@ int main() {
         dcsvr::HeadFocus::Move(low, high, -0.9f, 0.8f, 2.f);
         Check(std::abs(high - 0.8f) < 1e-5f && std::abs(std::tan(high) - std::tan(low) - width) < 1e-5f,
               "Head offset keeps the inset width at the edge");
+        // An inset as large as its view, as the narrower of two uneven eyes can have: no room, so it stays.
+        for (const float angle : {0.4f, -0.4f}) {
+            float all[2]{-0.6194f, 1.0f};
+            dcsvr::HeadFocus::Move(all[0], all[1], -0.6194f, 1.0f, angle);
+            Check(std::abs(all[0] + 0.6194f) < 1e-5f && std::abs(all[1] - 1.0f) < 1e-5f, "Head offset leaves an inset as large as the view");
+        }
     }
     dcsvr::GazeSettings on;
     on.widening = true;

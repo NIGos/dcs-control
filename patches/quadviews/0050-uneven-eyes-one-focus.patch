@@ -1,0 +1,209 @@
+Eyes with views of different sizes: one focus for both.
+
+On 0049. A lens offset or a FOV crop on one eye (GitHub #78, Pimax's Custom FOV) gives the two eyes views of different
+sizes. The settings' sections and offsets are shares of a view, and each eye took them of its own:
+- the focus had two sizes, and moved up, down or to the side it lay on two directions;
+- it widened at different gazes.
+Both eyes take shares of the two views' mean now (dcsvrMeasureEyes), and with dcsvr_focus_distance=-1 the outward way is
+the same angle in both. The focus images are of one size too, from the mean of the two recommended sizes, so the density is
+as before and the log's focus line names no right eye of its own. The periphery stays each eye's own.
+
+The composited picture had the left eye's size for both eyes: a wider or taller right view lost pixels. It takes the
+larger of the two on each axis. The pixel counts in the log are each eye's own. The head-angle focus takes an inset as
+large as its view (dcsvr_headtrack.h).
+
+With two views of one size every factor is exactly 1: nothing changes, to the bit.
+
+Tests: tests/quadviews-locate, tests/quadviews-frame, tests/quadviews-gaze.
+diff --git a/openxr-api-layer/layer.cpp b/openxr-api-layer/layer.cpp
+--- a/openxr-api-layer/layer.cpp
++++ b/openxr-api-layer/layer.cpp
+@@ -583,12 +583,16 @@ namespace openxr_api_layer {
+                                 newHeight = pixelDensityMultiplier *
+                                             stereoViews[i % xr::StereoView::Count].recommendedImageRectHeight;
+                             } else {
++                                // DCSVR uneven eyes (0050): the focus is one size in space for both eyes
++                                // (dcsvrMeasureEyes), so its images are too: of the two views' mean size.
+                                 newWidth = pixelDensityMultiplier *
+                                            m_horizontalFovSection[foveatedRenderingActive ? 1 : 0] *
+-                                           stereoViews[i % xr::StereoView::Count].recommendedImageRectWidth;
++                                           (0.5f * (stereoViews[xr::StereoView::Left].recommendedImageRectWidth +
++                                                    stereoViews[xr::StereoView::Right].recommendedImageRectWidth));
+                                 newHeight = pixelDensityMultiplier *
+                                             m_verticalFovSection[foveatedRenderingActive ? 1 : 0] *
+-                                            stereoViews[i % xr::StereoView::Count].recommendedImageRectHeight;
++                                            (0.5f * (stereoViews[xr::StereoView::Left].recommendedImageRectHeight +
++                                                     stereoViews[xr::StereoView::Right].recommendedImageRectHeight));
+                             }
+ 
+                             views[i] = stereoViews[i % xr::StereoView::Count];
+@@ -620,17 +624,19 @@ namespace openxr_api_layer {
+                                             m_focusPixelDensity,
+                                             rightEye(xr::QuadView::FocusLeft, xr::QuadView::FocusRight)));
+ 
++                            // DCSVR uneven eyes (0050): each eye's own pixels.
++                            const auto pixels = [](const XrViewConfigurationView& view) {
++                                return view.recommendedImageRectWidth * view.recommendedImageRectHeight;
++                            };
+                             const int32_t stereoPixelsCount =
+-                                xr::StereoView::Count * stereoResolution.width * stereoResolution.height;
++                                pixels(stereoViews[xr::StereoView::Left]) + pixels(stereoViews[xr::StereoView::Right]);
+                             Log(fmt::format("  Stereo pixel count was: {:L} ({}x{})\n",
+                                             stereoPixelsCount,
+                                             stereoResolution.width,
+                                             stereoResolution.height));
+                             const uint32_t quadViewsPixelsCount =
+-                                xr::StereoView::Count * (views[xr::StereoView::Left].recommendedImageRectWidth *
+-                                                             views[xr::StereoView::Left].recommendedImageRectHeight +
+-                                                         views[xr::QuadView::FocusLeft].recommendedImageRectWidth *
+-                                                             views[xr::QuadView::FocusLeft].recommendedImageRectHeight);
++                                pixels(views[xr::StereoView::Left]) + pixels(views[xr::StereoView::Right]) +
++                                pixels(views[xr::QuadView::FocusLeft]) + pixels(views[xr::QuadView::FocusRight]);
+                             Log(fmt::format("  Quad views pixel count is: {:L}\n", quadViewsPixelsCount));
+                             Log(fmt::format("  Savings: -{:.1f}%%\n",
+                                             100.f * (1.f - (float)quadViewsPixelsCount / stereoPixelsCount)));
+@@ -1266,9 +1272,8 @@ namespace openxr_api_layer {
+                                             const XrFovf& ff = m_cachedEyeFov[i];
+                                             const float sl = std::tan(sf.angleLeft), sr = std::tan(sf.angleRight);
+                                             const float sd = std::tan(sf.angleDown), su = std::tan(sf.angleUp);
+-                                            const XrVector2f offset{stereoViewIndex == xr::StereoView::Left ? -m_horizontalFocusOffset
+-                                                                                                             : m_horizontalFocusOffset,
+-                                                                    m_verticalFocusOffset};
++                                            const XrVector2f offset =
++                                                dcsvrOffset(stereoViewIndex, m_horizontalFocusOffset, m_verticalFocusOffset);
+                                             const dcsvr::GazeVec2 fixedCentre{
+                                                 (std::tan(ff.angleLeft) + std::tan(ff.angleRight) - sl - sr) / (sr - sl) - offset.x,
+                                                 (std::tan(ff.angleDown) + std::tan(ff.angleUp) - sd - su) / (su - sd) - offset.y};
+@@ -1312,19 +1317,20 @@ namespace openxr_api_layer {
+                                             m_eyeGaze[stereoViewIndex] = projectedGaze;
+                                             m_eyeGaze[stereoViewIndex] =
+                                                 m_eyeGaze[stereoViewIndex] +
+-                                                XrVector2f{stereoViewIndex == xr::StereoView::Left
+-                                                               ? -m_horizontalFocusOffset
+-                                                               : m_horizontalFocusOffset,
+-                                                           m_verticalFocusOffset};
+-                                            const XrVector2f v =
+-                                                m_eyeGaze[stereoViewIndex] - m_centerOfFov[stereoViewIndex];
++                                                dcsvrOffset(stereoViewIndex, m_horizontalFocusOffset, m_verticalFocusOffset);
++                                            // DCSVR uneven eyes (0050): the way from the resting gaze, the sections and
++                                            // the offsets in the unit both eyes share (dcsvrMeasureEyes).
++                                            const XrVector2f& unit = m_dcsvrUnit[stereoViewIndex];
++                                            const XrVector2f v{
++                                                (m_eyeGaze[stereoViewIndex].x - m_centerOfFov[stereoViewIndex].x) / unit.x,
++                                                (m_eyeGaze[stereoViewIndex].y - m_centerOfFov[stereoViewIndex].y) / unit.y};
+                                             // DCSVR lost gaze: while the focus eases, its size eases to the fixed focus's too.
+-                                            const float horizontalFovSection = dcsvr::GazeFilter::EaseSection(
++                                            const float horizontalFovSection = unit.x * dcsvr::GazeFilter::EaseSection(
+                                                 m_horizontalFovSection[1] *
+                                                 (1.f + (std::clamp(abs(v.x) - m_focusWideningDeadzone, 0.f, 1.f) *
+                                                         m_horizontalFocusWideningMultiplier)),
+                                                 m_horizontalFovSection[0], dcsvrEased ? dcsvrEaseProgress : 0.f);
+-                                            const float verticalFovSection = dcsvr::GazeFilter::EaseSection(
++                                            const float verticalFovSection = unit.y * dcsvr::GazeFilter::EaseSection(
+                                                 m_verticalFovSection[1] *
+                                                 (1.f + (std::clamp(abs(v.y) - m_focusWideningDeadzone, 0.f, 1.f) *
+                                                         m_verticalFocusWideningMultiplier)),
+@@ -5004,6 +5010,7 @@ namespace openxr_api_layer {
+             }
+ 
+             cacheStereoView(session);
++            dcsvrMeasureEyes();
+             dcsvrPlaceFocus();
+ 
+             {
+@@ -5016,16 +5023,20 @@ namespace openxr_api_layer {
+                                                                          xr::StereoView::Count,
+                                                                          &count,
+                                                                          stereoViews));
+-                const float newWidth =
+-                    (m_stereoOutputMultiplier > 0.f ? m_stereoOutputMultiplier : m_focusPixelDensity) * stereoViews[xr::StereoView::Left].recommendedImageRectWidth;
+-                const float ratio = (float)stereoViews[xr::StereoView::Left].recommendedImageRectHeight /
+-                                    stereoViews[xr::StereoView::Left].recommendedImageRectWidth;
+-                const float newHeight = newWidth * ratio;
++                // DCSVR uneven eyes (0050): one size for both eyes' pictures, the larger view's on each axis (it was the
++                // left eye's: a wider or taller right view lost pixels).
++                m_fullFovResolution = {};
++                for (const auto& eye : stereoViews) {
++                    const float newWidth =
++                        (m_stereoOutputMultiplier > 0.f ? m_stereoOutputMultiplier : m_focusPixelDensity) * eye.recommendedImageRectWidth;
++                    const float ratio = (float)eye.recommendedImageRectHeight / eye.recommendedImageRectWidth;
++                    const float newHeight = newWidth * ratio;
+ 
+-                m_fullFovResolution.width =
+-                    std::min((uint32_t)newWidth, stereoViews[xr::StereoView::Left].maxImageRectWidth);
+-                m_fullFovResolution.height =
+-                    std::min((uint32_t)newHeight, stereoViews[xr::StereoView::Left].maxImageRectHeight);
++                    m_fullFovResolution.width =
++                        std::max(m_fullFovResolution.width, (int32_t)std::min((uint32_t)newWidth, eye.maxImageRectWidth));
++                    m_fullFovResolution.height =
++                        std::max(m_fullFovResolution.height, (int32_t)std::min((uint32_t)newHeight, eye.maxImageRectHeight));
++                }
+             }
+ 
+             Log(fmt::format("Composited stereo resolution: {}x{}\n", m_fullFovResolution.width, m_fullFovResolution.height));
+@@ -5062,15 +5073,15 @@ namespace openxr_api_layer {
+                 XrVector2f projectedGaze{};
+                 ProjectPoint(view[eye], {0.f, 0.f, -1.f}, m_dcsvrGaze.focusDistance, dcsvrEyeShift(eye), projectedGaze);
+                 m_eyeGaze[eye] = m_centerOfFov[eye] = projectedGaze;
+-                m_eyeGaze[eye] = m_eyeGaze[eye] + XrVector2f{eye == xr::StereoView::Left ? -m_horizontalFixedOffset
+-                                                                                         : m_horizontalFixedOffset,
+-                                                             m_verticalFixedOffset};
++                m_eyeGaze[eye] = m_eyeGaze[eye] + dcsvrOffset(eye, m_horizontalFixedOffset, m_verticalFixedOffset);
+ 
+                 // Populate the FOV for the focus view (when no eye tracking is used).
+-                const XrVector2f min{std::clamp(m_eyeGaze[eye].x - m_horizontalFovSection[0], -1.f, 1.f),
+-                                     std::clamp(m_eyeGaze[eye].y - m_verticalFovSection[0], -1.f, 1.f)};
+-                const XrVector2f max{std::clamp(m_eyeGaze[eye].x + m_horizontalFovSection[0], -1.f, 1.f),
+-                                     std::clamp(m_eyeGaze[eye].y + m_verticalFovSection[0], -1.f, 1.f)};
++                const XrVector2f section{m_dcsvrUnit[eye].x * m_horizontalFovSection[0],
++                                         m_dcsvrUnit[eye].y * m_verticalFovSection[0]};
++                const XrVector2f min{std::clamp(m_eyeGaze[eye].x - section.x, -1.f, 1.f),
++                                     std::clamp(m_eyeGaze[eye].y - section.y, -1.f, 1.f)};
++                const XrVector2f max{std::clamp(m_eyeGaze[eye].x + section.x, -1.f, 1.f),
++                                     std::clamp(m_eyeGaze[eye].y + section.y, -1.f, 1.f)};
+                 m_cachedEyeFov[eye + xr::StereoView::Count] =
+                     xr::math::ComputeBoundingFov(m_cachedEyeFov[eye], min, max);
+             }
+@@ -5078,10 +5089,32 @@ namespace openxr_api_layer {
+ 
+         // DCSVR focus place (0049): with a negative dcsvr_focus_distance each eye's focus lies where Quad Views 1.1.3 puts it:
+         // moved on the view by the eye's place in the head's frame, the metres taken as NDC. 2.4 degrees outward in each eye
+-        // at 65.5 mm.
++        // at 65.5 mm. In the unit both eyes share (0050): the same angle in both.
+         XrVector2f dcsvrEyeShift(uint32_t eye) const {
+             const XrVector3f& place = m_cachedEyePoses[eye].position;
+-            return m_dcsvrGaze.focusDistance < 0.f ? XrVector2f{place.x, place.y} : XrVector2f{};
++            return m_dcsvrGaze.focusDistance < 0.f ? XrVector2f{m_dcsvrUnit[eye].x * place.x, m_dcsvrUnit[eye].y * place.y} : XrVector2f{};
++        }
++
++        // DCSVR uneven eyes (0050): the settings give the focus's size and offsets as shares of a view. With two views of
++        // different sizes (a lens offset or FOV crop on one eye) a share of each eye's own is another angle in each: the
++        // focus then had two sizes and, moved off centre, two directions. Both eyes take shares of the two views' mean.
++        // m_dcsvrUnit: the mean over this eye's own half view, 1 exactly with even eyes.
++        void dcsvrMeasureEyes() {
++            XrVector2f size[xr::StereoView::Count];
++            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
++                const XrFovf& fov = m_cachedEyeFov[eye];
++                size[eye] = {std::tan(fov.angleRight) - std::tan(fov.angleLeft), std::tan(fov.angleUp) - std::tan(fov.angleDown)};
++            }
++            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
++                const XrVector2f unit{0.5f * (size[0].x + size[1].x) / size[eye].x, 0.5f * (size[0].y + size[1].y) / size[eye].y};
++                m_dcsvrUnit[eye] = {std::isfinite(unit.x) && unit.x > 0.f ? unit.x : 1.f,
++                                    std::isfinite(unit.y) && unit.y > 0.f ? unit.y : 1.f};
++            }
++        }
++
++        // An offset of the settings (sideways outward, mirrored per eye; up) in this eye's NDC.
++        XrVector2f dcsvrOffset(uint32_t eye, float horizontal, float vertical) const {
++            return {m_dcsvrUnit[eye].x * (eye == xr::StereoView::Left ? -horizontal : horizontal), m_dcsvrUnit[eye].y * vertical};
+         }
+ 
+         void cacheStereoView(XrSession session) {
+@@ -5924,6 +5957,7 @@ namespace openxr_api_layer {
+         XrFovf m_cachedEyeFov[xr::QuadView::Count]{};
+         XrPosef m_cachedEyePoses[xr::StereoView::Count]{};
+         XrVector2f m_centerOfFov[xr::StereoView::Count]{};
++        XrVector2f m_dcsvrUnit[xr::StereoView::Count]{{1.f, 1.f}, {1.f, 1.f}};  // DCSVR uneven eyes (dcsvrMeasureEyes)
+         XrVector2f m_eyeGaze[xr::StereoView::Count]{};
+         // DCSVR saccade: settings and state (native/quadviews/dcsvr_gaze.h).
+         dcsvr::GazeSettings m_dcsvrGaze{};

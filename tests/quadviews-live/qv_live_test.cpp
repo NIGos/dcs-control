@@ -326,6 +326,21 @@ int main() {
                   !dcsvr::live::SameGaze(Values{}.gaze, glide.gaze) &&
                   dcsvr::live::Changes(Values{}, glide) == "dcsvr_gaze_glide_ms 0 -> 40",
               "fovea temporal: each is a reload's change and named in the log; the glide is a gaze setting");
+        // Focus distance (0049): the default is the constant's, a negative value is -1, 0 is 0, above 0 it is metres, 0.1
+        // to 1000; a gaze setting too, and named in the log.
+        const auto distance = [](const char* value) {
+            Values v;
+            dcsvr::live::ApplyKey("dcsvr_focus_distance", value, v);
+            return v;
+        };
+        Check(Values{}.gaze.focusDistance == dcsvr::FocusDistanceDefault && distance("x").gaze.focusDistance == dcsvr::FocusDistanceDefault &&
+                  dcsvr::FocusDistance(std::nanf("")) == dcsvr::FocusDistanceDefault && distance("-7").gaze.focusDistance == -1.f &&
+                  distance("0").gaze.focusDistance == 0.f && Near(distance("1.5").gaze.focusDistance, 1.5f) &&
+                  Near(distance("0.01").gaze.focusDistance, 0.1f) && Near(distance("5000").gaze.focusDistance, 1000.f),
+              "focus distance: the default, a value that does not parse, below, at and above 0, and the limits");
+        Check(!dcsvr::live::SameGaze(distance("-1").gaze, distance("1").gaze) && !(distance("0") == distance("1")) &&
+                  dcsvr::live::Changes(distance("-1"), distance("1.5")) == "dcsvr_focus_distance -1 -> 1.5" && dcsvr::live::IsLiveKey("dcsvr_focus_distance"),
+              "focus distance: a reload's change, handed on with the gaze settings and named in the log");
         Values fade, fadeHigh;
         const bool fadeParsed = dcsvr::live::ApplyKey("dcsvr_focus_fade_in", "2", fade);
         dcsvr::live::ApplyKey("dcsvr_focus_fade_in", "9", fadeHigh);

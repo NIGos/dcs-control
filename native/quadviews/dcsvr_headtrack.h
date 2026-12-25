@@ -74,13 +74,14 @@ struct HeadFocus {
         return shift;
     }
 
-    // Translate the fixed inset in projection space. Stop at the edge without shrinking it.
+    // Translate the fixed inset in projection space. Stop at the edge without shrinking it: an inset as large as the view
+    // (the narrower of two uneven eyes can have one) stays where it is.
     static void Move(float& low, float& high, float outerLow, float outerHigh, float angle) {
         if (angle == 0.f) return;
         const float a = std::tan(low), b = std::tan(high);
         const float center = (a + b) * 0.5f, half = (b - a) * 0.5f;
-        const float next = std::clamp(std::atan(center) + angle, std::atan(std::tan(outerLow) + half),
-                                      std::atan(std::tan(outerHigh) - half));
+        const float next = std::max(std::min(std::atan(center) + angle, std::atan(std::tan(outerHigh) - half)),
+                                    std::atan(std::tan(outerLow) + half));
         const float target = std::tan(next);
         low = std::atan(target - half);
         high = std::atan(target + half);

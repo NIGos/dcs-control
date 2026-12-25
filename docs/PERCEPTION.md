@@ -252,8 +252,8 @@ shift (PUPIL_SHIFT.md), without `SimulateGaze`:
   saccade (dcsvr_gaze.h's detector). The gaze is Quad Views' one combined gaze, given to each eye in that eye's own
   view frame, so both eyes get the same direction. Quad Views records it for every located display time, whether
   Periphery stability is on or not (one `GazeHistory` for the process, `SharedGazeHistory()`). Without a valid gaze
-  Quad Views shows a fixed focus (the resting gaze plus a per-eye horizontal offset, about 2.4° outwards on the Crystal
-  Super). The focus-view reading took that for a real gaze; the export says it is none, and Depth boost gets **no
+  Quad Views shows a fixed focus (the resting gaze, 1.9° toward the nose per eye at 65.5 mm: `dcsvr_focus_distance`;
+  until 0.8.1 2.4° outwards). The focus-view reading took that for a real gaze; the export says it is none, and Depth boost gets **no
   sample** for that frame (`no_gaze` in the `depth:` line). Quad Views' saccade flag counts as a saccade for the
   estimator (the sample is rejected, as with its own speed rule);
 - without the export (Pimax native Quad Views), from the runtime's eye gaze through `XR_EXT_eye_gaze_interaction`,
@@ -486,7 +486,7 @@ every seventh frame with values rounded differently (1e-6), changes one view its
 frame locates the next frame before ending the current one.
 
 Three more runs behave like the bundled Quad Views (`qv_*`): one combined gaze, its focus area 1° outwards from it,
-and its fixed focus (rest + 2.4° outwards per eye) whenever the gaze drops (blinks, a NaN gaze; a held gaze is its
+and its fixed focus (rest, 1.9° toward the nose per eye; 2.4° outwards without the export) whenever the gaze drops (blinks, a NaN gaze; a held gaze is its
 blink cache, valid). A fake `XR_APILAYER_MBUCCHIA_quad_views_foveated.dll` (`fake_quadviews.cpp`), loaded before the
 layer, exports `DcsVr_QuadViewsGaze` with the scripted flags and directions. With it, the expected pupil shift comes from
 the export's gaze (not the offset focus centre), and every frame without a valid gaze must keep the runtime's FOVs and

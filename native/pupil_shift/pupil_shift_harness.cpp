@@ -19,8 +19,8 @@
 //  - the scale is 1 in the cockpit once the return has had time, and never above 1 before the source is proven;
 //  - the status word fields.
 // Quad Views scenarios (qv_*): the fake runtime behaves like the bundled Quad Views: one combined gaze, the focus area
-// centred on it plus a focus offset, and without a gaze (blinks, a dropped gaze) the fixed focus: the resting gaze plus
-// 2.4 degrees outwards per eye. With the gaze export (a fake XR_APILAYER_MBUCCHIA_quad_views_foveated.dll, fake_quadviews.cpp,
+// centred on it plus a focus offset, and without a gaze (blinks, a dropped gaze) the fixed focus: the resting gaze, 1.9
+// degrees toward the nose per eye with the export, 2.4 outwards without (Pimax's own). With the gaze export (a fake XR_APILAYER_MBUCCHIA_quad_views_foveated.dll, fake_quadviews.cpp,
 // loaded first) the layer must use the export's gaze, move no pupil on the fixed focus (rendered IPD exactly Ipd) and
 // log the source; without it (Pimax native quad views) it reads the focus views, the fixed focus included.
 // OpenXR eye gaze scenarios (xr_*): the fake runtime also offers XR_EXT_eye_gaze_interaction (Pimax native quad views):
@@ -227,9 +227,10 @@ float duration(const Script& s) { float d = 0; for (const auto& seg : s.segments
 
 // ---- Fake runtime ---------------------------------------------------------------------------------------------------
 constexpr float kRuntimeIpd = 0.0655f, kCantDeg = 3.0f, kFocusHalf = 0.35f;
-// Quad Views style: its fixed focus sits 2.4 degrees outwards per eye (the live Pimax log); with a gaze its focus area
-// is offset 1 degree outwards from it (horizontal_focus_offset), so the focus centre is not the gaze.
-constexpr float kQvFixedDeg = 2.4f, kQvFocusOffsetDeg = 1.0f;
+// Quad Views style: Pimax's fixed focus sits 2.4 degrees outwards per eye (the live log), the bundled Quad Views' 1.9
+// toward the nose (dcsvr_focus_distance, 1 m); with a gaze its focus area is offset 1 degree outwards from it
+// (horizontal_focus_offset), so the focus centre is not the gaze.
+constexpr float kPimaxFixedDeg = 2.4f, kQvFixedDeg = -1.9f, kQvFocusOffsetDeg = 1.0f;
 constexpr std::uint32_t kQvSample = 1, kQvValid = 2, kQvSaccade = 4;
 struct RuntimeFrame { std::array<XrView, 4> views{}; };
 // What the fake Quad Views recorded for a display time: flags and the combined gaze in each (canted) eye's frame.
@@ -243,6 +244,7 @@ struct Fake {
     XrTime last_drift_time{};
     std::array<XrFovf, 2> last_focus{};
     bool qv_style{};                          // the runtime behaves like the bundled Quad Views
+    bool qv_export{};                         // it is the bundled one (its gaze export, its fixed focus), not Pimax's own
     std::map<XrTime, QvSample> qv;            // per display time
     Vec3 qv_last_dir{};                       // Quad Views' blink cache: the last valid gaze
     bool qv_have_dir{};
@@ -424,7 +426,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_locate_views(XrSession, const XrViewLocateIn
                 f.fov = focus_fov({l.x / -l.z + side * std::tan(rad(kQvFocusOffsetDeg)), l.y / -l.z, -1});
             } else {
                 const Vec3 rest = rotate(conjugate(cant[eye]), {0, 0, -1});
-                f.fov = focus_fov({rest.x / -rest.z + side * std::tan(rad(kQvFixedDeg)), rest.y / -rest.z, -1});
+                f.fov = focus_fov({rest.x / -rest.z + side * std::tan(rad(fake.qv_export ? kQvFixedDeg : kPimaxFixedDeg)), rest.y / -rest.z, -1});
             }
             fake.last_focus[eye] = f.fov;
             continue;
@@ -1047,6 +1049,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
     fake.script = &o.script;
     fake.rng.seed(o.seed);
     fake.qv_style = o.qv_style;
+    fake.qv_export = o.qv_export;
     fake.xr_offered = o.xr_offered;
     fake.qv_fixed = o.qv_fixed;
     fake.enumerate_fails = o.enumerate_fails;

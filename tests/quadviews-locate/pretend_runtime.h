@@ -1,6 +1,9 @@
 // The pretend runtime under the built Quad Views DLL (no loader, no headset): what the layer needs to begin a quad views
 // session and locate its views, and the start of the layer itself. Used by qv_locate_test and qv_frame_test.
 #pragma once
+#include "view_layouts.h"
+
+#define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -20,8 +23,47 @@
 namespace {
     constexpr const char* LayerName = "XR_APILAYER_MBUCCHIA_quad_views_foveated";
     XrViewStateFlags g_viewState = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
-    const XrFovf RuntimeFov[2] = {{-0.9f, 0.7f, 0.8f, -0.85f}, {-0.7f, 0.9f, 0.8f, -0.85f}};
-    const XrPosef RuntimePose[2] = {{{0.f, 0.6f, 0.f, 0.8f}, {-0.032f, 1.2f, 0.1f}}, {{0.f, 0.6f, 0.f, 0.8f}, {0.032f, 1.2f, 0.1f}}};
+    // What the runtime gives: each eye's field of view, pose in the head's frame and recommended size, the head's pose in
+    // the space DCS locates in, and with g_tracker an eye tracker (XR_FB_eye_tracking_social) that reports g_gaze while
+    // g_gazeValid. A test changes them before (or, as a headset's moving lenses would, during) the session.
+    struct Eyes {
+        XrFovf fov[2];
+        XrPosef inHead[2];
+        XrExtent2Di size[2];
+    };
+    Eyes g_eyes = {{{-0.9f, 0.7f, 0.8f, -0.85f}, {-0.7f, 0.9f, 0.8f, -0.85f}},
+                   {{{0.f, 0.f, 0.f, 1.f}, {-0.032f, 0.f, 0.f}}, {{0.f, 0.f, 0.f, 1.f}, {0.032f, 0.f, 0.f}}},
+                   {{1000, 1000}, {1000, 1000}}};
+    XrPosef g_head = {{0.f, 0.6f, 0.f, 0.8f}, {0.f, 1.2f, 0.1f}};
+    bool g_tracker = false, g_gazeValid = false;
+    XrPosef g_gaze = {{0.f, 0.f, 0.f, 1.f}, {}};
+    const XrSpace BaseSpace = (XrSpace)3, HeadSpace = (XrSpace)4;
+
+    XrVector3f Turn(const XrQuaternionf& q, const XrVector3f& v) {
+        const XrVector3f t{2 * (q.y * v.z - q.z * v.y), 2 * (q.z * v.x - q.x * v.z), 2 * (q.x * v.y - q.y * v.x)};
+        return {v.x + q.w * t.x + q.y * t.z - q.z * t.y, v.y + q.w * t.y + q.z * t.x - q.x * t.z, v.z + q.w * t.z + q.x * t.y - q.y * t.x};
+    }
+    XrQuaternionf Times(const XrQuaternionf& a, const XrQuaternionf& b) {
+        return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+    }
+    // An eye's pose as the runtime answers it in the space DCS locates in.
+    XrPosef EyePose(int eye) {
+        const XrPosef& e = g_eyes.inHead[eye];
+        const XrVector3f p = Turn(g_head.orientation, e.position);
+        return {Times(g_head.orientation, e.orientation), {g_head.position.x + p.x, g_head.position.y + p.y, g_head.position.z + p.z}};
+    }
+    // The runtime with a layout's eyes, at this many pixels per unit of tangent.
+    void SetEyes(const layouts::Layout& layout, double pixels) {
+        for (int e = 0; e < 2; e++) {
+            const layouts::Tangents& t = layout.eye[e];
+            const double outward = e ? 1 : -1, half = outward * -layout.cant * 3.14159265358979 / 360;
+            g_eyes.fov[e] = {float(std::atan(t.left)), float(std::atan(t.right)), float(std::atan(t.up)), float(std::atan(t.down))};
+            g_eyes.inHead[e] = {{0.f, float(std::sin(half)), 0.f, float(std::cos(half))}, {float(outward * layout.ipd / 2000), 0.f, 0.f}};
+            g_eyes.size[e] = {int32_t(std::lround((t.right - t.left) * pixels / 2)) * 2, int32_t(std::lround((t.up - t.down) * pixels / 2)) * 2};
+        }
+        g_head = {{0.f, 0.f, 0.f, 1.f}, {0.f, 1.2f, 0.1f}};
+    }
 
     // The pretend runtime: only what the layer needs to begin a quad views session and locate its views.
     XrResult XRAPI_CALL GetInstanceProperties(XrInstance, XrInstanceProperties* p) {
@@ -29,8 +71,9 @@ namespace {
         strcpy_s(p->runtimeName, "Test runtime");
         return XR_SUCCESS;
     }
-    XrResult XRAPI_CALL EnumerateExtensions(const char*, uint32_t, uint32_t* count, XrExtensionProperties*) {
-        *count = 0;
+    XrResult XRAPI_CALL EnumerateExtensions(const char*, uint32_t capacity, uint32_t* count, XrExtensionProperties* extensions) {
+        *count = g_tracker ? 1 : 0;
+        if (g_tracker && capacity) strcpy_s(extensions[0].extensionName, XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME);
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL GetSystem(XrInstance, const XrSystemGetInfo*, XrSystemId* id) {
@@ -39,14 +82,18 @@ namespace {
     }
     XrResult XRAPI_CALL GetSystemProperties(XrInstance, XrSystemId, XrSystemProperties* p) {
         strcpy_s(p->systemName, "Test headset");
+        for (auto* next = static_cast<XrBaseOutStructure*>(p->next); next; next = next->next)
+            if (next->type == XR_TYPE_SYSTEM_EYE_TRACKING_PROPERTIES_FB)
+                reinterpret_cast<XrSystemEyeTrackingPropertiesFB*>(next)->supportsEyeTracking = g_tracker;
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL EnumerateViews(XrInstance, XrSystemId, XrViewConfigurationType, uint32_t capacity, uint32_t* count,
                                        XrViewConfigurationView* views) {
         *count = 2;
         for (uint32_t i = 0; i < 2 && i < capacity; i++) {
-            views[i].recommendedImageRectWidth = views[i].recommendedImageRectHeight = 1000;
-            views[i].maxImageRectWidth = views[i].maxImageRectHeight = 4000;
+            views[i].recommendedImageRectWidth = g_eyes.size[i].width;
+            views[i].recommendedImageRectHeight = g_eyes.size[i].height;
+            views[i].maxImageRectWidth = views[i].maxImageRectHeight = 16384;
             views[i].recommendedSwapchainSampleCount = views[i].maxSwapchainSampleCount = 1;
         }
         return XR_SUCCESS;
@@ -58,8 +105,8 @@ namespace {
     XrResult XRAPI_CALL BeginSession(XrSession, const XrSessionBeginInfo*) { return XR_SUCCESS; }
     XrResult XRAPI_CALL DestroySession(XrSession) { return XR_SUCCESS; }
     XrResult XRAPI_CALL DestroyInstance(XrInstance) { return XR_SUCCESS; }
-    XrResult XRAPI_CALL CreateReferenceSpace(XrSession, const XrReferenceSpaceCreateInfo*, XrSpace* space) {
-        *space = (XrSpace)3;
+    XrResult XRAPI_CALL CreateReferenceSpace(XrSession, const XrReferenceSpaceCreateInfo* info, XrSpace* space) {
+        *space = info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW ? HeadSpace : BaseSpace;
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL DestroySpace(XrSpace) { return XR_SUCCESS; }
@@ -70,17 +117,27 @@ namespace {
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL BeginFrame(XrSession, const XrFrameBeginInfo*) { return XR_SUCCESS; }
-    XrResult XRAPI_CALL LocateViews(XrSession, const XrViewLocateInfo*, XrViewState* state, uint32_t capacity, uint32_t* count,
+    XrResult XRAPI_CALL LocateViews(XrSession, const XrViewLocateInfo* info, XrViewState* state, uint32_t capacity, uint32_t* count,
                                     XrView* views) {
         state->viewStateFlags = g_viewState;
         *count = 2;
         for (uint32_t i = 0; i < 2 && i < capacity; i++) {
-            views[i].pose = RuntimePose[i];
-            views[i].fov = RuntimeFov[i];
+            views[i].pose = info->space == HeadSpace ? g_eyes.inHead[i] : EyePose(i);
+            views[i].fov = g_eyes.fov[i];
         }
         return XR_SUCCESS;
     }
-    // Swapchains and submitted frames: a test that draws whole frames sets these (qv_frame_test); without them the calls fail.
+    XrResult XRAPI_CALL CreateEyeTracker(XrSession, const XrEyeTrackerCreateInfoFB*, XrEyeTrackerFB* tracker) {
+        *tracker = (XrEyeTrackerFB)5;
+        return XR_SUCCESS;
+    }
+    XrResult XRAPI_CALL DestroyEyeTracker(XrEyeTrackerFB) { return XR_SUCCESS; }
+    XrResult XRAPI_CALL EyeGazes(XrEyeTrackerFB, const XrEyeGazesInfoFB*, XrEyeGazesFB* gazes) {
+        for (auto& gaze : gazes->gaze) gaze = {g_gazeValid, g_gaze, 1.f};
+        return XR_SUCCESS;
+    }
+    // Swapchains and submitted frames: a test that draws whole frames sets these (qv_frame_test), one that only ends its
+    // frames the last (qv_locate_test); without them the calls fail.
     PFN_xrCreateSwapchain g_createSwapchain = nullptr;
     PFN_xrDestroySwapchain g_destroySwapchain = nullptr;
     PFN_xrEnumerateSwapchainImages g_swapchainImages = nullptr;
@@ -107,14 +164,19 @@ namespace {
         FN("xrWaitFrame", WaitFrame)
         FN("xrBeginFrame", BeginFrame)
         FN("xrLocateViews", LocateViews)
-        if (g_endFrame) {
+        if (g_tracker) {
+            FN("xrCreateEyeTrackerFB", CreateEyeTracker)
+            FN("xrDestroyEyeTrackerFB", DestroyEyeTracker)
+            FN("xrGetEyeGazesFB", EyeGazes)
+        }
+        if (g_endFrame) FN("xrEndFrame", g_endFrame)
+        if (g_createSwapchain) {
             FN("xrCreateSwapchain", g_createSwapchain)
             FN("xrDestroySwapchain", g_destroySwapchain)
             FN("xrEnumerateSwapchainImages", g_swapchainImages)
             FN("xrAcquireSwapchainImage", g_acquireImage)
             FN("xrWaitSwapchainImage", g_waitImage)
             FN("xrReleaseSwapchainImage", g_releaseImage)
-            FN("xrEndFrame", g_endFrame)
         }
 #undef FN
         *function = reinterpret_cast<PFN_xrVoidFunction>(Unused);

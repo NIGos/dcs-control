@@ -88,8 +88,8 @@ inline Fov shifted_fov(const Fov& f, Vec3 d, float vid) {
 // ---- Gaze source -------------------------------------------------------------------------------------------------
 // The bundled Quad Views exports DcsVr_QuadViewsGaze (native/quadviews/dcsvr_perception.h): for a display time it has
 // located, flags and its gaze in each eye's view frame. Without a gaze it shows the focus views at a fixed spot (the
-// resting gaze plus a per-eye horizontal offset), which the focus-centre reading takes for a gaze about 2.4 degrees
-// outwards per eye; the export says when the gaze is not real. Its gaze is also the raw one (the focus area carries
+// resting gaze plus a per-eye horizontal offset), which the focus-centre reading takes for a gaze about 1.9 degrees
+// toward the nose per eye (until 0.8.1 2.4 outwards); the export says when the gaze is not real. Its gaze is also the raw one (the focus area carries
 // Quad Views' focus offsets, saccade lead and deadzone). Pimax's native quad views has no export: the layer reads the
 // runtime's eye gaze through XR_EXT_eye_gaze_interaction (XrEyeGaze below), which carries its own validity; only when
 // neither exists does it read the focus centre (Pimax, too, puts the focus at a fixed spot about 2.4 degrees outwards
