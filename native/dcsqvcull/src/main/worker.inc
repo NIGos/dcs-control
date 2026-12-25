@@ -338,7 +338,6 @@ void OnPayloadThreadFault(const void* body) {
   // that sets g_on again (suite.inc) still passes through.
   shadowbatch::g_disabled = true;
   gbbatch::g_disabled = true;
-  directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
   vfix::g_keys = 0;  // view fixes
@@ -367,13 +366,11 @@ void OnPayloadThreadFault(const void* body) {
   if (!sfilt::g_disabled.exchange(true)) sfilt::g_live = nullptr;
   srvtrim::g_disabled = true;
   fxskip::g_disabled = true;
-  // Chain fast, shader fast, uploads and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
+  // Chain fast, shader fast and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
   // SetEngineOff turn them off with these stores; nothing runs that tick any more.
   chainfast::g_mask = 0;
   sfast::g_mask = 0;
   sfast::g_live = false;
-  parupload::g_on = false;
-  directupload::g_on = false;
   cascache::g_on = false;
   // A suite or A/B on its own thread would put the engine back on at its end (SetEngineOff(false)): stop it.
   g_benchAbort = true;

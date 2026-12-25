@@ -62,8 +62,6 @@ void SetEngineOff(bool off) {
   g_shadowTexSkipOn = g_cfg.shadowTexSkip && !off;
   ApplyShadowTexSkip();
   ApplyBigPages(g_cfg.bigPages && !off);
-  ApplyParUpload(g_cfg.parUpload && !off);
-  ApplyDirectUpload(g_cfg.directUpload && !off);
   ApplySplitFilter(g_cfg.splitFilter && !off);
   ApplyShadowInst();
   ApplyShadowBatch();

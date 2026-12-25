@@ -511,7 +511,7 @@ std::string SlotsPut() {
   auto* ng = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"NGModel.dll"));
   if (!dx || !ng) return "a module is missing";
   ducount::Resolved r;
-  if (const char* why = ducount::Resolve(ng, dx, false, &r)) return why;
+  if (const char* why = ducount::Resolve(ng, dx, &r)) return why;
   namespace rg = resolve::gen;
   const uint32_t cbVt = resolve::payload::Ready(rg::kLeverConstantUpload) ? resolve::payload::Rva(rg::DX_constantBufferVtbl) : 0;
   const uint32_t sbUp = resolve::payload::Ready(rg::kLeverParallelUpload) ? resolve::payload::Rva(rg::DX_structuredBufferUpdate) : 0;

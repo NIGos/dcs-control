@@ -351,7 +351,6 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   if (!po) {  // never installed in PerceptionOnly; skipped outright
     if (allocslab::g_state.load(std::memory_order_relaxed) > 0) allocslab::OnCollect();
     if (frameheap::g_state.load(std::memory_order_relaxed) == 1) frameheap::OnCollect();  // R3: a new slab generation
-    if (directupload::g_state.load(std::memory_order_relaxed) > 0) directupload::OnCollect();
     // Cost weights: only while on (the census request of a motion profile runs it once while off too); never again
     // after a contained fault (partw::g_faulted).
     if (partw::g_orig && !partw::g_faulted.load(std::memory_order_relaxed) &&
@@ -540,7 +539,7 @@ void ApplyCostWeights() {
   }
 }
 // R144: [Model] AllocSlabs likewise. g_allocSlabsOn alone already switched slabs on live when the detour was there
-// (Diagnostics, DirectUpload or a suite had prepared it); now a live enable also prepares it when nothing did. The
+// (Diagnostics or a suite had prepared it); now a live enable also prepares it when nothing did. The
 // patch is written at the next collect (alloc_slab.h OnCollect). Off stays a flag (pass-through to DCS's allocator;
 // slabs handed out this frame stay reserved until the per-frame reset). A refusal (build mismatch) latches -1.
 void ApplyAllocSlabs() {
@@ -551,25 +550,6 @@ void ApplyAllocSlabs() {
     Log("model allocator: prepared on a live enable ([Model] AllocSlabs); the detour is written at the next collect");
 }
 void BenchUseCompactTexTable(bool on) { texbind::UseCompactTable(on); }
-void ApplyParUpload(bool on) {
-  if (on && !parupload::Install()) {
-    parupload::g_on = false;
-    return;
-  }
-  parupload::g_on = on;
-}
-
-// Installed on first use (needs the model allocator hooks, written at a
-// collect call: retried every second by LoadConfig); off = pass-through.
-void ApplyDirectUpload(bool on) {
-  if (on && allocslab::g_state.load() == 0) allocslab::Prepare();
-  if (on && !directupload::Install()) {
-    directupload::g_on = false;
-    return;
-  }
-  directupload::g_on = on;
-}
-
 // Installed on first use (dx11backend checks; the first draw then hands it
 // DCS's context: retried every second). Off = sites, call-table entries and
 // context table restored (stock). A verify mismatch latches it off.
@@ -672,16 +652,6 @@ bool SplitFilterReady() {
   if (sfilt::Live()) return true;
   Log("  split filter: DCS's context was not captured (no DX11Renderer::draw seen)");
   ApplySplitFilter(g_cfg.splitFilter && !g_engineOff.load());
-  return false;
-}
-
-// Suite: waits for the allocate detour (written at the next collect) and installs.
-bool DirectUploadReady() {
-  if (allocslab::g_state.load() == 0) allocslab::Prepare();
-  for (int i = 0; i < 40 && allocslab::g_state.load() == 1; ++i) Sleep(50);
-  if (directupload::Install()) return true;
-  Log("  direct upload not ready (model allocator state %d, direct upload state %d)", allocslab::g_state.load(),
-      directupload::g_state.load());
   return false;
 }
 

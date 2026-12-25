@@ -47,8 +47,7 @@
 //         and replay jobs (shadow_rec.h / gb_rec.h; the render thread spins,
 //         then blocks on their done events);
 //       - shadowbatch planners ([Model] ShadowPlanAsync): the render thread
-//         waits for a plan still in kBuilding (shadow_batch.h);
-//       - parupload helpers: the render thread waits for their chunks.
+//         waits for a plan still in kBuilding (shadow_batch.h).
 //     everything else (moved off the render core as in mode 1): payload
 //     worker loop (census, perf_mon lines, config tick, placement itself),
 //     suite / profile threads, timer-cache updater, shadow_inst compile
@@ -267,12 +266,11 @@ bool IsOurs(const void* start) {
 // R44: start addresses of our threads on the render thread's critical path
 // (see the header). g_testRenderPath: one extra entry for the offline test.
 const void* g_testRenderPath = nullptr;
-constexpr int kRenderPathStarts = 4;
+constexpr int kRenderPathStarts = 3;
 inline void RenderPathStarts(const void* out[kRenderPathStarts]) {
   out[0] = defrec::Pool::ThreadStart();
   out[1] = reinterpret_cast<const void*>(&qvexit::Thread<&shadowbatch::PlanWorker>);
-  out[2] = reinterpret_cast<const void*>(&qvexit::Thread<&parupload::Helper>);
-  out[3] = g_testRenderPath;
+  out[2] = g_testRenderPath;
 }
 bool IsRenderPath(const void* start) {
   const void* l[kRenderPathStarts];

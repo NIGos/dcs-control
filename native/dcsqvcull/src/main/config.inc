@@ -80,11 +80,6 @@ struct Config {
   bool suiteBenchTexTable = false;   // [Suite] BenchTexTable (texture dedupe table layout)
   bool suiteBenchBigPages = false;   // [Suite] BenchBigPages
   bool bigPages = true;              // [Model] BigModelPages (big_pages.h)
-  bool parUpload = false;            // [Model] ParallelUpload (par_upload.h)
-  bool suiteBenchParUpload = false;  // [Suite] BenchParallelUpload
-  bool directUpload = false;            // [Model] DirectUpload (direct_upload.h, R16)
-  bool suiteDirectUploadVerify = false;  // [Suite] DirectUploadVerify
-  bool suiteBenchDirectUpload = false;   // [Suite] BenchDirectUpload
   bool motionCounters = true;        // [Suite] MotionCounters
   bool shadowInst = true;            // [Model] ShadowInstancing (shadow_inst.h: compiles the instanced shadow VS variants)
   bool suiteShadowInstCompile = false;  // [Suite] ShadowInstCompile
@@ -96,7 +91,6 @@ struct Config {
   bool suiteCbShareCount = false;        // [Suite] CbShareCount (cb_share_count.h, live, measure only): constant uploads repeated in a frame, ns per upload
   bool suiteFxApplyCount = false;        // [Suite] FxApplyCount (R14 lead 4: same-pass FX Apply counter)
   bool suitePerEyePassCensus = false;    // [Suite] PerEyePassCensus (per_eye_pass.h: shader-cache census, file reads only)
-  bool suiteDirectUploadCount = false;   // [Suite] DirectUploadCount (R16 gates G1-G3 for direct page upload)
   bool suiteSrvSpanCount = false;        // [Suite] SrvSpanCount (R15 F2: setShaderResources identical-tail counter)
   bool suiteJoinTailCount = false;       // [Suite] JoinTailCount (R15 F3: render-thread chunk tail at the culling join)
   bool suiteShadowRecCount = false;      // [Suite] ShadowRecCount (R17 S0: shadow recorder counters)
@@ -742,8 +736,6 @@ double g_tscHz = 0;
 void ApplyTimerConfig(bool startup = false);
 void BenchUseCompactTexTable(bool on);
 void ApplyBigPages(bool on);
-void ApplyParUpload(bool on);
-void ApplyDirectUpload(bool on);
 void ApplySplitFilter(bool on);
 void ApplyTextureHook();
 void ApplyCostWeights();  // R142: a live enable of [Scene] CostWeights installs its hooks (wiring.inc)
@@ -1153,8 +1145,14 @@ const RetiredKey kRetiredKeys[] = {
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
     {L"General", L"LowPowerPacer", kRetR4, kSwitch},
+    {L"Model", L"ParallelUpload", kRetR4, kSwitch},
+    {L"Model", L"DirectUpload", kRetR4, kSwitch},
     {L"Model", L"PassFlush", kRetR4, kSwitch},
     {L"Suite", L"BenchPacer", kRetR4, kSwitch},
+    {L"Suite", L"BenchParallelUpload", kRetR4, kSwitch},
+    {L"Suite", L"DirectUploadVerify", kRetR4, kSwitch},
+    {L"Suite", L"BenchDirectUpload", kRetR4, kSwitch},
+    {L"Suite", L"DirectUploadCount", kRetR4, kSwitch},
     {L"Suite", L"BenchPassFlush", kRetR4, kSwitch},
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:

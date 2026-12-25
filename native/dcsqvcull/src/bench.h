@@ -478,7 +478,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 20 ? "bench: mode texture dedupe table, OFF = previous 24-byte entries, ON = 16-byte entries"
         : mode == 21 ? "bench: mode big model pages, OFF = stock 63.5 KB pages, ON = big pages"
         : mode == 25 ? "bench: mode shadow batching plans, OFF = planned on the render thread, ON = planner threads"
-        : mode == 26 ? "bench: mode direct upload, OFF = stock memcpy upload, ON = model data written into mapped pages"
         : mode == 27 ? "bench: mode split-path D3D11 state filter, OFF = stock (no patch or hook), ON = redundant state calls skipped at the dx11backend sites"
         : mode == 28 ? "bench: mode shadow recorder, OFF = DCS draws every caster, ON = recorded casters from a worker's command list"
         : mode == 29 ? "bench: mode g-buffer recorder, OFF = DCS draws every item, ON = recorded G-buffer draws from command lists"
@@ -630,8 +629,6 @@ bool RunBenchmark(int mode, bool beeps) {
   if (mode == 20) BenchUseCompactTexTable(true);
   if (mode == 21) ApplyBigPages(g_cfg.bigPages && !g_engineOff.load());
   if (mode == 22 || mode == 25) ApplyShadowBatch();
-  if (mode == 24) ApplyParUpload(g_cfg.parUpload && !g_engineOff.load());
-  if (mode == 26) ApplyDirectUpload(g_cfg.directUpload && !g_engineOff.load());
   if (mode == 27) ApplySplitFilter(g_cfg.splitFilter && !g_engineOff.load());
   if (mode == 28) ApplyShadowRecorder();
   if (mode == 29) ApplyGBufferRecorder();
@@ -697,10 +694,8 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 20 ? "texture dedupe: 16-byte table vs previous 24-byte table"
             : mode == 21 ? "big model data pages"
             : mode == 22 ? "shadow caster instancing"
-            : mode == 24 ? "parallel copy for large structured-buffer uploads"
             : mode == 23 ? "g-buffer instancing"
             : mode == 25 ? "shadow batching plans on planner threads"
-            : mode == 26 ? "direct upload into mapped GPU pages"
             : mode == 27 ? "split-path D3D11 state filter"
             : mode == 28 ? "shadow recorder (R17 S3)"
             : mode == 29 ? "g-buffer recorder (R18 S3)"

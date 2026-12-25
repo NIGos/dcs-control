@@ -22,14 +22,6 @@ void SetBenchVariant(bool on) {
     g_d3dMode = on ? 1 : 0;
     return;
   }
-  if (g_benchActiveMode.load() == 24) {
-    ApplyParUpload(on);
-    return;
-  }
-  if (g_benchActiveMode.load() == 26) {
-    directupload::g_on = on;
-    return;
-  }
   if (g_benchActiveMode.load() == 27) {
     if (on)
       sfilt::Attach();

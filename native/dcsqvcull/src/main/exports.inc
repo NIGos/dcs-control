@@ -294,8 +294,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   const bool gbDrained = gbbatch::Shutdown(drained);  // G-buffer batching callbacks first (the recorder uses its context)
   if (gbDrained) gbverify::Shutdown();  // else a pass (maybe inside Verify) still uses its copies
   drained &= gbDrained;
-  directupload::Shutdown();  // waits for mapped pages to be restored; before the update hook goes
-  parupload::Shutdown();
   drained &= shadowbatch::Shutdown();  // unhooks the batching callbacks before the VS objects go
   shadowinst::Shutdown(drained);  // joins the compile workers, then releases our VS objects (if nothing still reads them)
   StopAsyncLog();  // R90: the queued lines out; the next payload starts its own writer

@@ -52,8 +52,6 @@ const EnginePart kEngineParts[] = {
             QV_REQ(shrec::g_on.load()), kGateApplied),
     QV_PART("G-buffer recorder", "[Model] GBufferRecorder", c.gbufferRecorder && !GbBatchingOn(c),
             QV_REQ(gbrec::g_on.load()), kGateApplied),
-    QV_PART("parallel upload", "[Model] ParallelUpload", c.parUpload, QV_REQ(parupload::g_on.load()), kGateApplied),
-    QV_PART("direct upload", "[Model] DirectUpload", c.directUpload, QV_REQ(directupload::g_on.load()), kGateApplied),
     QV_PART("split state filter", "[D3D] SplitFilter", c.splitFilter,
             QV_REQ(sfilt::g_attached.load() || sfilt::g_hooked.load() || sfilt::g_sitesPatched.load()), kGateApplied),
     QV_PART("srv tail trim", "[Model] SrvTailTrim", c.srvTailTrim, QV_REQ(srvtrim::g_patched.load()), kGateApplied),
