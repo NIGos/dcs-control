@@ -65,6 +65,10 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 
 **App:**
 
+- The **Live** tag is now right for every headset and setup, and a new key set in flight works without a "waits" message.
+- Changes that wait for the next launch stay listed while you fly.
+- Greyed-out settings name what is really missing.
+- With **Optimizations only**, In flight shows only the settings that work there.
 - **Go back** also works after a setup that was interrupted at the very end and run again.
 - Home tells you when the headset panel is missing because DCS was started without **Launch DCS** (GitHub #90).
 - Engine Optimizations could crash DCS together with some mods that hook its graphics.

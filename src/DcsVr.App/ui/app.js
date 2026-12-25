@@ -1209,6 +1209,8 @@ function buildFields() {
   // The switches the catalogue describes completely (needs): an engine part needs no line here.
   for (const [path, o] of Object.entries(UI.settings)) if (o.needs) field(path, 'toggle', null, o.needs.length ? p => o.needs.every(k => p[k]) : null, '', o.shown === 'dev' ? p => devHidden(p) && !p[path] : null, null,
     o.needs.length ? p => { const missing = o.needs.find(k => !p[k]); return missing ? [`Turn on ${nameOf(missing)} first.`, missing] : null; } : null);
+  // The Color mode key beeps too, with Engine Optimizations off.
+  { const f = fields.find(x => x.path === 'engineBeeps'), withEngine = f.condition; f.condition = p => withEngine(p) || Boolean(!p.desktop && parseKey(p.colorModeKey ?? HOTKEYS.colorModeKey.fallback)?.[0]); }
   placeFields();
   // Why a greyed-out setting waits: [text, the setting to open]. The first rule that fits a field stays.
   const because = (test,why) => fields.filter(test).forEach(f => { if (!f.why) f.why = why; }), at = (...paths) => f => paths.includes(f.path);

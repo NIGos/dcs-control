@@ -5721,7 +5721,7 @@ Test("The Pupil shift page reads Depth boost from the layer's log: working, prob
     const string dualPath = "10:00:01.000 depth: engine dual camera acknowledged: one world scale, changed at most 20 mm/s\n10:00:01.000 depth: path dual camera (the engine keeps the cockpit at the true eye distance)\n";
     File.WriteAllText(log, settingsLine + waitingPath + Depth("on", "vergence", "far", 1, 1, 0, 90, 0) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth is { State: "no-engine", Path: "waiting" } waiting
-        && waiting.Summary == "Depth boost is waiting for Engine Optimizations' module to start. Until then depth is normal.", "waiting for the engine");
+        && waiting.Summary == "Depth boost is waiting for DCS Control's module in DCS to start. Until then depth is normal.", "waiting for the engine");
     File.WriteAllText(log, settingsLine + waitingPath + dualPath + Depth("on", "vergence", "far", 1.25, 1.25, 0, 90, 80) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth is { State: "working", Path: "dual", EngineEvent: "acknowledged" }, "the dual camera: working");
     File.AppendAllText(log, "10:00:05.000 depth: engine dual camera stopped (pause key, health or option off): x1 at once, the engine draws the cockpit at the boosted eye\n"
