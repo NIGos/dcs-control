@@ -1,6 +1,8 @@
 #!/bin/sh
-# Refuses a commit whose staged files hold personal data (scripts/check-personal-data.ps1).
-# Enable once per clone: git config core.hooksPath .githooks
-# Still a blocking check without PowerShell 7, but with a message saying why.
-command -v pwsh >/dev/null 2>&1 || { echo "pwsh 7 is needed for the personal-data check (or commit with --no-verify)" >&2; exit 1; }
-exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$(git rev-parse --show-toplevel)/scripts/check-personal-data.ps1"
+# Before a commit: the checks the staged files can break (scripts/check.ps1 -Staged: personal data, syntax, ini keys,
+# the ratchet), a few seconds. Enable once per clone: git config core.hooksPath .githooks
+# A checkout from before check.ps1 runs the personal-data check alone.
+command -v pwsh >/dev/null 2>&1 || { echo "pwsh 7 is needed for the checks before a commit" >&2; exit 1; }
+top="$(git rev-parse --show-toplevel)"
+[ -f "$top/scripts/check.ps1" ] && exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$top/scripts/check.ps1" -Staged
+exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$top/scripts/check-personal-data.ps1"
