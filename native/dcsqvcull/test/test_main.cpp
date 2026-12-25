@@ -536,8 +536,6 @@ struct NgBuildPin {
 #include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
 #include "robust_s7_test.h"  // update-robust S7: the last fixed-address developer levers and counters by content
-#include "fwd_rec_count_test.h"
-#include "fwd_split_test.h"
 #if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
 #endif
@@ -1277,18 +1275,6 @@ int main(int argc, char** argv) {
   // QV_PFFIX_ONLY=1: only the terrain prefetch fix tests (prefetch_fix.h).
   if (getenv("QV_PFFIX_ONLY")) {
     pfxtest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_FWDREC_ONLY=1: only the forward recorder S0 counter tests (R21).
-  if (getenv("QV_FWDREC_ONLY")) {
-    frctest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_FWDSPLIT_ONLY=1: only the forward pass split tests (A5).
-  if (getenv("QV_FWDSPLIT_ONLY")) {
-    fstest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2945,16 +2931,12 @@ int main(int argc, char** argv) {
   if (QvGroup("rw2test")) rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
   if (QvGroup("rwmtest")) rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
   if (QvGroup("rs6test")) rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
-  if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
+  if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, direct upload, FX Apply, forward renderer, terrain, motion)
   if (QvGroup("rreport")) rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   if (QvGpuGroup("vctest")) vctest::Run();
   // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.
   if (QvGpuGroup("pftest")) pftest::Run();
-  // Forward recorder S0 counters (R21): pass kinds, FX pass index, rule flags, segments, gates, item walk.
-  if (QvGroup("frctest")) frctest::Run();
-  // A5 forward split ([Suite] ForwardSplit): categories, views, window difference, line, fake items.
-  if (QvGroup("fstest")) fstest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
 #if DCSQV_DEV_SRVTRIM
   if (QvGpuGroup("strtest")) strtest::Run();

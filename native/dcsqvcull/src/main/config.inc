@@ -101,11 +101,8 @@ struct Config {
   bool suitePerEyePassCensus = false;    // [Suite] PerEyePassCensus (per_eye_pass.h: shader-cache census, file reads only)
   bool suiteDirectUploadCount = false;   // [Suite] DirectUploadCount (R16 gates G1-G3 for direct page upload)
   bool suiteSrvSpanCount = false;        // [Suite] SrvSpanCount (R15 F2: setShaderResources identical-tail counter)
-  bool suiteJoinTailCount = false;       // [Suite] JoinTailCount (R15 F3: render-thread chunk tail at the culling join)
   bool suiteShadowRecCount = false;      // [Suite] ShadowRecCount (R17 S0: shadow recorder counters)
   bool suiteGBufferRecCount = false;     // [Suite] GBufferRecCount (R18 S0: G-buffer recorder counters and gates)
-  bool suiteForwardRecCount = false;     // [Suite] ForwardRecCount (R21 S0: SimplePassData recorder counters and gates)
-  int suiteForwardSplit = 0;             // [Suite] ForwardSplit: seconds between "fwd split:" lines while flying (fwd_split.h; 0 = off)
   bool suiteGpuPassTiming = false;       // [Suite] GpuPassTiming (gpu_pass_timing.h: GPU ms and context ops per pass)
   bool suiteGpuPassStats = false;        // [Suite] GpuPassStats (with GpuPassTiming: pipeline statistics and samples passed per pass)
   // [Suite] GpuPassTimingMode (audit 2026-12-14 Codex 1.6 B): kGptModeFull (0, default: GpuPassTiming as before, with
@@ -1150,6 +1147,9 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"LateDrawRuns", kRetFwd, kSwitch},
     {L"D3D", L"FxApplySkip", kRetFwd, kSwitch},
     {L"Suite", L"BenchFxApplySkip", kRetFwd, kSwitch},
+    {L"Suite", L"ForwardSplit", kRetFwd, kSwitch},
+    {L"Suite", L"ForwardRecCount", kRetFwd, kSwitch},
+    {L"Suite", L"JoinTailCount", kRetFwd, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };

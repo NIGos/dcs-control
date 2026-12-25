@@ -360,11 +360,9 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   }
 
   LARGE_INTEGER t0, t1;
-  const uint32_t joinId = jointail::Begin();  // 0 unless [Suite] JoinTailCount is counting
   QueryPerformanceCounter(&t0);
   g_origCollect(self, count, infos, outs, taskQueue, flags);
   QueryPerformanceCounter(&t1);
-  jointail::End(joinId);
 
   for (int i = 0; i < patched; ++i) *reinterpret_cast<uint8_t**>(patches[i].slot) = patches[i].original;
   if (pairs >= 1 && !po) PublishQuadViews(infos, views, t1.QuadPart);  // the G-buffer recorder's filter

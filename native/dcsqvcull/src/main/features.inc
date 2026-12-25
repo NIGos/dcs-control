@@ -19,7 +19,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "pose_sweep.h"
 #include "edtime.h"
 #include "srv_span_count.h"
-#include "join_tail_count.h"
 #include "shadow_rec_count.h"
 #include "split_filter.h"
 #include "srv_tail_trim.h"
@@ -32,8 +31,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "shadow_rec.h"
 #include "gb_rec_count.h"
 #include "gb_rec.h"
-#include "fwd_rec_count.h"
-#include "fwd_split.h"  // A5: forward pass split glass/terrain/flat/models/other per view ([Suite] ForwardSplit, default 0)
 #include "gpu_pass_timing.h"
 #include "gap_attrib.h"  // GPU map: between-pass gap attribution ([Suite] GapAttrib, measure only, default 0)
 #include "part_status.h"  // the "<part> status:" line the Engine page reads (chain fast, shader fast, early shaders, water skip)

@@ -217,11 +217,8 @@ void LoadConfig(bool initial) {
   c.suitePerEyePassCensus = GetPrivateProfileIntW(L"Suite", L"PerEyePassCensus", 0, ini.c_str()) != 0;
   c.suiteDirectUploadCount = GetPrivateProfileIntW(L"Suite", L"DirectUploadCount", 0, ini.c_str()) != 0;
   c.suiteSrvSpanCount = GetPrivateProfileIntW(L"Suite", L"SrvSpanCount", 0, ini.c_str()) != 0;
-  c.suiteJoinTailCount = GetPrivateProfileIntW(L"Suite", L"JoinTailCount", 0, ini.c_str()) != 0;
   c.suiteShadowRecCount = GetPrivateProfileIntW(L"Suite", L"ShadowRecCount", 0, ini.c_str()) != 0;
   c.suiteGBufferRecCount = GetPrivateProfileIntW(L"Suite", L"GBufferRecCount", 0, ini.c_str()) != 0;
-  c.suiteForwardRecCount = GetPrivateProfileIntW(L"Suite", L"ForwardRecCount", 0, ini.c_str()) != 0;
-  c.suiteForwardSplit = std::max(0, std::min(3600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ForwardSplit", 0, ini.c_str()))));
   c.suiteGpuPassTiming = GetPrivateProfileIntW(L"Suite", L"GpuPassTiming", 0, ini.c_str()) != 0;
   c.suiteGpuPassStats = GetPrivateProfileIntW(L"Suite", L"GpuPassStats", 0, ini.c_str()) != 0;
   {  // audit 2026-12-14 Codex 1.6 B: full (default) or timestamps (the word or 1)

@@ -38,7 +38,7 @@ const Cost kCosts[] = {
     {"putest", 39}, {"audiotest", 26000}, {"audiotest stress", 11000}, {"benchmark", 13000}, {"cktest", 18000}, {"cmtest", 21000}, {"r97test", 12000},
     {"vbsptest", 610}, {"dutest", 85}, {"gbbtest", 33}, {"ctxguardtest", 520}, {"wmtest", 1}, {"d2933test", 97}, {"rstest", 3100}, {"rs1test", 540},
     {"rs2test", 920}, {"s3test", 100}, {"rs45test", 200}, {"rw1btest", 240}, {"rw2test", 260}, {"rwmtest", 590}, {"rs6test", 740}, {"rs7test", 1800},
-    {"rreport", 59}, {"frctest", 0}, {"fstest", 0}, {"swtest", 240}, {"plodtest", 29}, {"rbtest", 3500}, {"govtest", 630},
+    {"rreport", 59}, {"swtest", 240}, {"plodtest", 29}, {"rbtest", 3500}, {"govtest", 630},
     {"extest", 50}, {"writerstest", 6300}, {"fdtest", 1100}, {"sctest", 98}, {"fartest", 1600}, {"tvtest", 2300}, {"mask65test", 12000},
     {"cktest::r128t", 3900}, {"potest", 380}, {"cctest", 1000}, {"cdtest", 9}, {"asubtest", 2900}, {"nttest", 2}, {"cgtest", 0}, {"r122test", 45},
     {"r130test", 9}, {"r132test", 29}, {"dlsspartstest", 0}, {"dlssbench", 10000}, {"drqtest", 5300}, {"dlsscosttest", 4400}, {"dlsslifetest", 9600},

@@ -1,8 +1,8 @@
 // Offline tests for update-robust S7: the last developer levers and counters that found DCS by a fixed address, a
 // code hash at a recorded RVA or a PE stamp, now resolved by content (resolve/manifest_gen.h, build_s7a/b/c in
 // tools/gen_resolve_manifest.py). Four parts, one namespace each, run together by rs7test::Run():
-//   S7a  rs7atest  task timing, join tail counter, direct upload (Scene, edCore, GraphicsCore, NGModel, dx11backend)
-//   S7b  rs7btest  FX pass Apply levers, forward pass counters (dx11backend, GraphicsCore)
+//   S7a  rs7atest  task timing, direct upload (Scene, NGModel, dx11backend)
+//   S7b  rs7btest  FX pass Apply counter, the renderer reads of the recorders' counters (dx11backend)
 //   S7c  rs7ctest  terrain counters and diagnostics, empty skip, oracle items, motion probes (edterrainGraphics41,
 //                  dx11backend, Visualizer), with the zone-check refusals
 //   S7d  rs7dtest  g-buffer batching's build check (NGModel, dx11backend, ModelDesc)
@@ -18,8 +18,6 @@
 // Offline tests for update-robust S7a: the developer counters and the direct-upload lever that used fixed RVAs.
 //   TaskTiming         task_timing.h: Scene's seven culling task lambdas (vtables by RTTI, _Do_call by hash), the
 //                      task's group pointer learnt from them.
-//   JoinTailCount      join_tail_count.h: Scene's chunk tasks, thunk, chunk body, launcher and inline call; edCore's
-//                      ThreadPool try-run-one; GraphicsCore's collect wait loop (its return address).
 //   DirectUploadCount  du_count.h / direct_upload.h: StructBufferManager's upload and the Page fields it reads;
 //   / DirectUpload     DX11StructuredBuffer Map (layout learnt), Unmap (exact bytes), update; DX11Renderer's vtable.
 //
@@ -164,129 +162,6 @@ void TaskTiming() {
     for (int i = 0; exact && i < ttiming::kSiteCount; ++i)
       exact = g_written[i] == reinterpret_cast<void**>(img.p + ttiming::kHintVt[i] + 16) && r.slot[i].size() == 8;
     Check(exact && v == 0, "S7a task timing W: the seven writes are the vtables' slot 2 (8 bytes each), no violation");
-  }
-}
-
-// ---------------------------------------------------------------------------
-// JoinTailCount
-// ---------------------------------------------------------------------------
-
-struct Join {
-  Image sc, ed, gc;
-  bool Load() { return sc.Load(L"Scene.dll") && ed.Load(L"edCore.dll") && gc.Load(L"GraphicsCore.dll"); }
-  const char* Verify(jointail::Resolved* r) {
-    resolve::Engine e(rg::kManifest);
-    e.ResolveModule(rg::kScene, sc.p, false);
-    e.ResolveModule(rg::kedCore, ed.p, false);
-    e.ResolveModule(rg::kGraphicsCore, gc.p, false);
-    return jointail::ResolveIn(e, sc.p, ed.p, gc.p, r);
-  }
-};
-bool Analysed(const jointail::Resolved& r) {  // 2.9.33's places, where the installed build has them
-  return r.chunk == rstest::Place{rg::kScene, jointail::kHintChunk} &&
-         r.site == rstest::Place{rg::kScene, jointail::kHintInlineSite} &&
-         r.tryRun == rstest::Place{rg::kedCore, jointail::kHintTryRun} &&
-         r.spinRet == rstest::Place{rg::kGraphicsCore, jointail::kHintSpinRet};
-}
-
-void JoinTail() {
-  {
-    Join j;
-    if (!j.Load()) {
-      Check(false, "S7a: Scene, edCore and GraphicsCore mapped");
-      return;
-    }
-    jointail::Resolved r;
-    const char* why = j.Verify(&r);
-    Check(!why && Analysed(r),
-          "S7a join tail: installed build: chunk 0x17400 through both task vtables' thunk, inline call 0x10547 in the "
-          "launcher, ThreadPool try-run 0x4c190, wait-loop return GraphicsCore+0xbda49 (2.9.30's 0xbda59 moved)");
-    Why(why);
-  }
-  {
-    Join j;
-    j.Load();
-    j.gc.Nt()->FileHeader.TimeDateStamp ^= 0x5a5a5au;
-    jointail::Resolved r;
-    Check(!j.Verify(&r) && Analysed(r), "S7a join tail M0: GraphicsCore restamped: same places");
-  }
-  {
-    Join j;
-    j.Load();
-    int callers = 0;
-    const uint32_t cave = MoveAll(j.sc, jointail::kHintChunk, rg::kSig_SC_chunk, &callers);
-    jointail::Resolved r;
-    const char* why = j.Verify(&r);
-    Check(cave && callers >= 2 && !why && r.chunk == cave && r.site == jointail::kHintInlineSite,
-          "S7a join tail M1: the chunk body moved (thunk jmp and inline call follow): found through the thunk, the "
-          "inline call still reaches it");
-    Why(why);
-  }
-  {
-    Join j;
-    j.Load();
-    int ptrs = 0;
-    const uint32_t cave = MoveAll(j.ed, jointail::kHintTryRun, rg::kSig_ED_poolTryRun, nullptr, &ptrs);
-    jointail::Resolved r;
-    const char* why = j.Verify(&r);
-    Check(cave && ptrs >= 1 && !why && r.tryRun == cave,
-          "S7a join tail M1: ThreadPool's try-run-one moved (slot 8 follows): found at the new place");
-    Why(why);
-  }
-  {
-    Join j;
-    j.Load();
-    j.sc.p[Hint(rg::SC_chunkThunk0) + 3] = 0x10;  // add rcx, 0x10: another capture layout
-    jointail::Resolved r;
-    const char* why = j.Verify(&r);
-    Check(Names(why, "scene.chunkTask0.doCall"), "S7a join tail M2: the thunk's `add rcx, 8` changed: refused, named");
-    Why(why);
-  }
-  {
-    Join j;
-    j.Load();
-    j.gc.p[Hint(rg::GC_collectAggregated) + Unmasked(rg::kSig_GC_collectAggregated, 0x80)] ^= 0x01;
-    jointail::Resolved r;
-    const char* why = j.Verify(&r);
-    Check(Names(why, "gc.collectRenderablesAggregated"),
-          "S7a join tail M2: a hashed byte of collectRenderablesAggregated changed: refused, named");
-    Why(why);
-  }
-  {
-    Join j;
-    j.Load();
-    resolve::Engine clean(rg::kManifest);
-    clean.ResolveModule(rg::kGraphicsCore, j.gc.p, false);
-    const int n = SetField(j.gc, clean, rg::GC_aggTryRunSlot, 0x48);
-    jointail::Resolved r;
-    const char* why = j.Verify(&r);
-    Check(n == 1 && Names(why, "slot 8"), "S7a join tail M3: the wait loop calls slot 9: learnt, refused");
-    Why(why);
-  }
-  {
-    Join j;
-    j.Load();
-    jointail::Resolved r;
-    bool hooked = true;
-    const uint64_t v = WithLedger([&] {
-      if (j.Verify(&r)) return void(hooked = false);
-      for (const resolve::Grant* g : {&r.taskSlot[0], &r.taskSlot[1], &r.trySlot, &r.siteBytes})
-        resolve::ledger::Register(*g);
-      void* orig = nullptr;
-      hooked = resolve::ledger::HookSlot(r.taskSlot[0], &orig, &orig) &&
-               resolve::ledger::HookSlot(r.taskSlot[1], &orig, &orig) &&
-               resolve::ledger::HookSlot(r.trySlot, &orig, &orig) &&
-               resolve::ledger::Check(j.sc.p + jointail::kHintInlineSite, 5) &&
-               !resolve::ledger::Check(j.sc.p + jointail::kHintInlineSite + 1, 5);
-    });
-    const bool exact = hooked && g_written.size() == 3 &&
-                       g_written[0] == reinterpret_cast<void**>(j.sc.p + Hint(rg::SC_chunkTaskVtbl0) + 16) &&
-                       g_written[1] == reinterpret_cast<void**>(j.sc.p + Hint(rg::SC_chunkTaskVtbl1) + 16) &&
-                       g_written[2] == reinterpret_cast<void**>(j.ed.p + Hint(rg::ED_threadPoolVtbl) + 64) &&
-                       r.siteBytes.data() == j.sc.p + jointail::kHintInlineSite && r.siteBytes.size() == 5;
-    Check(exact && v == 1,
-          "S7a join tail W: the writes are both task vtables' slot 2, ThreadPool slot 8 and the inline call's 5 "
-          "bytes; a 5-byte write one byte past the call is a ledger violation");
   }
 }
 
@@ -442,30 +317,27 @@ void DirectUpload() {
 // ---------------------------------------------------------------------------
 
 void Payload() {
-  const wchar_t* names[] = {L"Scene.dll", L"edCore.dll", L"GraphicsCore.dll", L"NGModel.dll", L"dx11backend.dll"};
-  HMODULE m[5] = {};
+  const wchar_t* names[] = {L"Scene.dll", L"NGModel.dll", L"dx11backend.dll"};
+  HMODULE m[3] = {};
   bool all = true;
-  for (int i = 0; i < 5; ++i) all = (m[i] = dcsinstall::LoadBinary(names[i])) != nullptr && all;
+  for (int i = 0; i < 3; ++i) all = (m[i] = dcsinstall::LoadBinary(names[i])) != nullptr && all;
   if (all) {
     auto b = [&](int i) { return reinterpret_cast<const uint8_t*>(m[i]); };
     ttiming::Resolved t;
-    jointail::Resolved j;
     ducount::Resolved d;
-    const char *a, *c, *e;
+    const char *a, *e;
     {
       std::lock_guard<std::mutex> lock(resolve::payload::Mu());
       a = ttiming::ResolveIn(resolve::payload::Get(), b(0), &t);
-      c = jointail::ResolveIn(resolve::payload::Get(), b(0), b(1), b(2), &j);
-      e = ducount::ResolveIn(resolve::payload::Get(), b(3), b(4), true, &d);
+      e = ducount::ResolveIn(resolve::payload::Get(), b(1), b(2), true, &d);
     }
-    Check(!a && !c && !e && t.vt[6] == ttiming::kHintVt[6] && Analysed(j) && Analysed(d),
-          "S7a: on the loader-mapped Scene, edCore, GraphicsCore, NGModel and dx11backend the payload's engine verifies "
-          "task timing, the join tail counter and direct upload (relocated vtables)");
+    Check(!a && !e && t.vt[6] == ttiming::kHintVt[6] && Analysed(d),
+          "S7a: on the loader-mapped Scene, NGModel and dx11backend the payload's engine verifies task timing and direct "
+          "upload (relocated vtables)");
     Why(a);
-    Why(c);
     Why(e);
   } else {
-    Check(false, "S7a: the five modules loaded (payload)");
+    Check(false, "S7a: the three modules loaded (payload)");
   }
   for (HMODULE h : m)
     if (h) FreeLibrary(h);
@@ -475,10 +347,9 @@ void Run() {
   const bool saved = resolve::cache::g_disabled;
   resolve::cache::g_disabled = true;  // never the user's folder from a test
   if (!dcsinstall::Found()) {
-    dcsinstall::Skip("update-robust S7a (task timing, join tail counter, direct upload)");
+    dcsinstall::Skip("update-robust S7a (task timing, direct upload)");
   } else {
     TaskTiming();
-    JoinTail();
     DirectUpload();
     Payload();
   }
@@ -490,12 +361,11 @@ void Run() {
 // ===================================================================================================
 // S7b
 // ===================================================================================================
-// Offline tests for update-robust S7b: the FX pass Apply levers and the forward pass counters, off their fixed RVAs.
+// Offline tests for update-robust S7b: the FX pass Apply counter and the renderer reads, off their fixed RVAs.
 //   FxApplyCount     fx_apply_count.h: SPassBlock vt[13] Apply, ApplyPassBlock, ApplyRenderStateBlock,
 //                    ApplyShaderBlock by content (fxapply::CheckIn).
-//   ForwardPass      fwd_rec_count.h / fwd_split.h: the SimplePassData vtable, slot 19's thunk, the execute body; the
-//                    learnt offsets (fwdreccount::ResolvePassIn).
-//   ForwardRenderer  fwd_rec_count.h's renderer reads: vt[54] / vt[40] leaves, +0xd4 / +0x2120 (RendererIn).
+//   ForwardRenderer  the recorders' counters' renderer reads: vt[54] / vt[40] leaves, +0xd4 / +0x2120
+//                    (gbbatch::RendererIn).
 //
 // On private copies of the installed DLLs (rstest::Image; the install is only read):
 //   identity     every place the analysed build's (2.9.33 = 2.9.32 code), every learnt value the compiled one;
@@ -602,137 +472,12 @@ void FxApply() {
 }
 
 // ---------------------------------------------------------------------------
-// GraphicsCore: the SimplePassData pass
-// ---------------------------------------------------------------------------
-
-const char* Pass(Image& img, resolve::Grant* g, uint32_t* thunk, std::string* line) {
-  resolve::Engine e(rg::kManifest);
-  const char* why = fwdreccount::ResolvePassIn(e, img.p, static_cast<uintptr_t>(img.Nt()->OptionalHeader.ImageBase),
-                                               &fwdreccount::RawSlot, g, thunk);
-  return why ? (*line = why).c_str() : nullptr;
-}
-
-// 2.9.33's places, where the installed build has them.
-constexpr rstest::Place kFwThunk{rg::kGraphicsCore, 0xa9ec0}, kFwVt{rg::kGraphicsCore, 0xd9fc0};
-
-void ForwardPass() {
-  {
-    Image img;
-    if (!img.Load(L"GraphicsCore.dll")) {
-      Check(false, "S7b: GraphicsCore.dll mapped");
-      return;
-    }
-    resolve::Grant g;
-    uint32_t thunk = 0;
-    std::string line;
-    const char* why = Pass(img, &g, &thunk, &line);
-    Check(!why && thunk == kFwThunk && g.data() == img.p + kFwVt + 19 * 8 && g.size() == 8,
-          "S7b forward pass: installed GraphicsCore: SimplePassData vtable by RTTI (0xd9fc0), slot 19 = the verified "
-          "thunk 0xa9ec0 (2.9.30's 0xa9ed0 moved: why ForwardRecCount / ForwardSplit did not start), the execute body "
-          "by hash; every learnt offset the compiled one; W: the grant is vt[19], 8 bytes");
-    Why(why);
-  }
-  {
-    Image img;
-    img.Load(L"GraphicsCore.dll");
-    img.Nt()->FileHeader.TimeDateStamp ^= 0x5a5a5a5au;
-    resolve::Grant g;
-    uint32_t thunk = 0;
-    std::string line;
-    Check(!Pass(img, &g, &thunk, &line) && thunk == kFwThunk, "S7b forward pass M0: GraphicsCore restamped: same thunk");
-  }
-  {
-    // M1: the execute body moved (the thunk's jmp follows): found there, the slot still the thunk.
-    Image img;
-    img.Load(L"GraphicsCore.dll");
-    int callers = 0;
-    const uint32_t cave = MoveAll(img, Hint(rg::GC_simplePassExec), rg::kSig_GC_simplePassExec, &callers);
-    resolve::Grant g;
-    uint32_t thunk = 0;
-    std::string line;
-    const char* why = Pass(img, &g, &thunk, &line);
-    Check(cave && callers >= 1 && !why && thunk == kFwThunk,
-          "S7b forward pass M1: the execute body moved (thunk retargeted): found there, ready");
-    Why(why);
-  }
-  {
-    // The slot pointing at another thunk of the same shape (not the execute body's): refused.
-    Image img;
-    img.Load(L"GraphicsCore.dll");
-    const uint64_t pref = img.Nt()->OptionalHeader.ImageBase;
-    uint64_t v;
-    memcpy(&v, img.p + kFwVt + 19 * 8, 8);
-    v += 0x10;
-    memcpy(img.p + kFwVt + 19 * 8, &v, 8);
-    resolve::Grant g;
-    uint32_t thunk = 0;
-    std::string line;
-    const char* why = Pass(img, &g, &thunk, &line);
-    Check(why && strstr(why, "not a verified thunk") && pref,
-          "S7b forward pass: slot 19 pointing elsewhere: refused (the start-failure check, by content now)");
-    Why(why);
-  }
-  {
-    Image img;
-    img.Load(L"GraphicsCore.dll");
-    img.p[Hint(rg::GC_simplePassExec) + Unmasked(rg::kSig_GC_simplePassExec, 0x100)] ^= 0x01;
-    resolve::Grant g;
-    uint32_t thunk = 0;
-    std::string line;
-    const char* why = Pass(img, &g, &thunk, &line);
-    Check(why && strstr(why, "gc.simplePass.execute"), "S7b forward pass M2: a hashed byte of the execute body: refused");
-    Why(why);
-  }
-  struct FieldCase {
-    uint16_t dep;
-    int32_t value;
-    const char* name;
-  };
-  const FieldCase shifts[] = {
-      {rg::GC_spDataOffset, 0x78, "data offset is not 0x70"},
-      {rg::GC_spResOffset, 0x50, "resource offset is not 0x48"},
-      {rg::GC_spVectors, 0x440, "item vectors are not at 0x438"},
-      {rg::GC_spWireframe, 0x5ae, "first toggle is not at 0x5ac"},
-      {rg::GC_spNodeIndex, 0x3a, "node index offset is not 0x38"},
-  };
-  for (const FieldCase& f : shifts) {
-    Image img;
-    img.Load(L"GraphicsCore.dll");
-    resolve::Engine clean(rg::kManifest);
-    clean.ResolveModule(rg::kGraphicsCore, img.p, false);
-    const int n = SetField(img, clean, f.dep, f.value);
-    resolve::Grant g;
-    uint32_t thunk = 0;
-    std::string line;
-    const char* why = Pass(img, &g, &thunk, &line);
-    Check(n >= 1 && why && strstr(why, f.name),
-          (std::string("S7b forward pass M3: ") + rg::kDeps[f.dep].id + " shifted in every use: learnt, refused (" +
-           f.name + ")")
-              .c_str());
-    Why(why);
-  }
-  {
-    Image img;
-    img.Load(L"GraphicsCore.dll");
-    resolve::Engine clean(rg::kManifest);
-    clean.ResolveModule(rg::kGraphicsCore, img.p, false);
-    SetField(img, clean, rg::GC_spWireframe, 0x5b0, 1);
-    resolve::Grant g;
-    uint32_t thunk = 0;
-    std::string line;
-    const char* why = Pass(img, &g, &thunk, &line);
-    Check(why && strstr(why, "gc.simplePass.wireframe"), "S7b forward pass M3b: a toggle offset in one use only: refused");
-    Why(why);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// dx11backend: the forward counter's renderer reads
+// dx11backend: the counters' renderer reads
 // ---------------------------------------------------------------------------
 
 const char* Renderer(Image& img, std::string* line) {
   resolve::Engine e(rg::kManifest);
-  const char* why = fwdreccount::RendererIn(e, img.p, nullptr);
+  const char* why = gbbatch::RendererIn(e, img.p, nullptr);
   return why ? (*line = why).c_str() : nullptr;
 }
 
@@ -742,12 +487,12 @@ void ForwardRenderer() {
     img.Load(L"dx11backend.dll");
     std::string line;
     resolve::Engine e(rg::kManifest);
-    const char* why = fwdreccount::RendererIn(e, img.p, reinterpret_cast<void* const*>(img.p + 0xb2a60));
+    const char* why = gbbatch::RendererIn(e, img.p, reinterpret_cast<void* const*>(img.p + 0xb2a60));
     Check(!why && e.Dep(rg::DX_rendererFbGetter).rva == 0x15d60 && e.Dep(rg::DX_rendererVpGetter).rva == 0x17010,
           "S7b forward renderer: DX11Renderer vt[54] (0x15d60) / vt[40] (0x17010) by their exact bytes, +0xd4 / "
           "+0x2120 learnt from drawIndirect (= the former fixed checks)");
     Why(why);
-    const char* other = fwdreccount::RendererIn(e, img.p, reinterpret_cast<void* const*>(img.p + 0xb2a60 + 8));
+    const char* other = gbbatch::RendererIn(e, img.p, reinterpret_cast<void* const*>(img.p + 0xb2a60 + 8));
     Check(other && strstr(other, "not DX11Renderer"), "S7b forward renderer: another vtable than DX11Renderer's: refused");
   }
   {
@@ -779,32 +524,25 @@ void ForwardRenderer() {
 
 void Payload() {
   HMODULE dx = dcsinstall::LoadBinary(L"dx11backend.dll");
-  HMODULE gc = dcsinstall::LoadBinary(L"GraphicsCore.dll");
-  if (dx && gc) {
+  if (dx) {
     auto* d = reinterpret_cast<uint8_t*>(dx);
     resolve::Grant slot;
     uint32_t apply = 0;
     const char* a = fxapply::Check(d, &slot, &apply);
     const std::string as = a ? a : "";
-    resolve::Grant g19;
-    const char* b = fwdreccount::VerifyBuild(reinterpret_cast<uint8_t*>(gc), &g19);
-    const std::string bs = b ? b : "";
     const char* c;
     {
       std::lock_guard<std::mutex> lock(resolve::payload::Mu());
-      c = fwdreccount::RendererIn(resolve::payload::Get(), d, nullptr);
+      c = gbbatch::RendererIn(resolve::payload::Get(), d, nullptr);
     }
-    Check(!a && apply == 0x65850 && slot.data() == d + 0xb96b0 + 13 * 8 && !b &&
-              g19.data() == reinterpret_cast<uint8_t*>(gc) + kFwVt + 19 * 8 && !c,
-          "S7b: on the loader-mapped dx11backend and GraphicsCore the payload's engine readies FxApplyCount, "
-          "ForwardPass (relocated slot 19 = the verified thunk) and ForwardRenderer; the grants are the two slots");
+    Check(!a && apply == 0x65850 && slot.data() == d + 0xb96b0 + 13 * 8 && !c,
+          "S7b: on the loader-mapped dx11backend the payload's engine readies FxApplyCount and ForwardRenderer; the grant "
+          "is the one slot");
     if (a) Why(as.c_str());
-    if (b) Why(bs.c_str());
     Why(c);
   } else {
-    Check(false, "S7b: dx11backend and GraphicsCore loaded (payload)");
+    Check(false, "S7b: dx11backend loaded (payload)");
   }
-  if (gc) FreeLibrary(gc);
   if (dx) FreeLibrary(dx);
 }
 
@@ -812,10 +550,9 @@ void Run() {
   const bool saved = resolve::cache::g_disabled;
   resolve::cache::g_disabled = true;  // never the user's folder from a test
   if (!dcsinstall::Found()) {
-    dcsinstall::Skip("update-robust S7b (FX Apply counter, forward pass counters)");
+    dcsinstall::Skip("update-robust S7b (FX Apply counter, renderer reads)");
   } else {
     FxApply();
-    ForwardPass();
     ForwardRenderer();
     Payload();
   }

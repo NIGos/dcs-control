@@ -484,11 +484,6 @@ DWORD WINAPI SuiteThread(void*) {
     ApplySrvTailTrim(g_cfg.srvTailTrim && !g_engineOff.load());
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteJoinTailCount && !g_benchAbort) {
-    Log("-- culling join: render-thread chunk tail after the last worker chunk (R15 F3 counter, 5 s) --");
-    jointail::Measure(5000, g_quadFrame, g_qpcToUs);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteShadowRecCount && !g_benchAbort) {
     Log("-- shadow recorder S0 counters: caster mix and loop time per cascade, pass setup stability, material and "
         "texture checks, driver support (R17, 1 s discovery + 5 s) --");
@@ -500,13 +495,6 @@ DWORD WINAPI SuiteThread(void*) {
         "island, RDEF census, pass setup stability, material bytes, Execute(TRUE) cost, textures (R18, 1 s discovery, "
         "key compiles, 5 s) --");
     gbreccount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteForwardRecCount && !g_benchAbort) {
-    Log("-- forward recorder S0 counters: SimplePassData calls by pass name, item mix and loop time, gb_rec rules per "
-        "model draw, segments per island, blended share, RDEF census, pass setup stability, material bytes (R21, 1 s "
-        "discovery, key compiles, 5 s) --");
-    fwdreccount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteGpuPassTiming && !g_benchAbort) {
