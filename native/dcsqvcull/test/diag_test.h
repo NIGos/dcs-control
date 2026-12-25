@@ -820,12 +820,12 @@ void KeysAtZero() {
     StartReportCapture();
     for (int i = 0; i < 4; ++i) {
       TickDiag(false);
-      tslots::Tick(g_cfg.terrainPrefetch, g_cfg.terrainPrefetchAhead, g_cfg.terrainPrefetchSpanSec, 3e9);
+      tslots::Tick(g_cfg.terrainPrefetchSpanSec, 3e9);
       cbshare::Tick(g_cfg.suiteCbShareCount, 3e9);
     }
     return StopReportCapture();
   };
-  const bool zero = !g_cfg.terrainPrefetch && !g_cfg.terrainPrefetchSpanSec && !g_cfg.ownCensusOn && !g_cfg.tholdOn && !g_cfg.tcenOn && !g_cfg.trecObserve &&
+  const bool zero = !g_cfg.terrainPrefetchSpanSec && !g_cfg.ownCensusOn && !g_cfg.tholdOn && !g_cfg.tcenOn && !g_cfg.trecObserve &&
                     !g_cfg.trecReplay && !g_cfg.suiteCbShareCount && !g_cfg.diagTerrainItems;
   const uint64_t before = look();
   const std::string said = ticks();
@@ -844,10 +844,9 @@ void KeysAtZero() {
     if (!moved || on.empty() || !b) printf("  key %d: moved=%d back=%d: %s\n", n, moved, b, on.c_str());
     ++n, seen += moved && !on.empty(), back = back && b;
   };
-  with([](Config& k) { k.terrainPrefetch = true; });
   with([](Config& k) { k.terrainPrefetchSpanSec = 5; });
   with([](Config& k) { k.suiteCbShareCount = true; });
-  Check(seen == 3 && back, "diag: the same look sees each key that is on, and the images are as before once it is off");
+  Check(seen == 2 && back, "diag: the same look sees each key that is on, and the images are as before once it is off");
   g_cfg = keep, perfgov::g_frames = frames, dpass::g_rt = rt, ptiming::g_topTid = top, diagw::g_s.firstFrameTick = first;
   drop();
 }
@@ -891,12 +890,12 @@ void Installed() {
   std::string refused;
   static const tslots::Observer other = {"other", &titem::Render, &titem::Item};
   const std::string second = tslots::SetObserver(&other);
-  tslots::Tick(true, 16, 0, 3e9);  // [D3D] TerrainPrefetch beside it, on the same hook
+  tslots::Tick(5, 3e9);  // [D3D] TerrainPrefetchSpanSec beside it, on the same hook
   const bool both = tslots::g_want.load() && sl.terr.slot && *sl.terr.slot == tslots::kHooks[0];
   titem::Uninstall();
   const bool stays = tslots::Installed() && sl.mat.slot && *sl.mat.slot == tslots::kHooks[1];
   void* const hooked = sl.terr.slot ? *sl.terr.slot : nullptr;
-  tslots::Tick(false, 16, 0, 3e9);
+  tslots::Tick(0, 3e9);
   const bool gone = !tslots::Installed() && sl.mat.slot && *sl.mat.slot == sl.mat.fn && *sl.inst.slot == sl.inst.fn;
   if (sl.terr.slot) {  // another part's hook in the slot: refused
     DWORD old;
@@ -908,7 +907,7 @@ void Installed() {
     VirtualProtect(sl.terr.slot, 8, old, &old);
   }
   Check(both && stays && gone && hooked == tslots::kHooks[0] && second == "the terrain item slots are watched by terrain items",
-        "diag: B1 and [D3D] TerrainPrefetch share one hook on the installed build: each leaves without the other, the last takes it out");
+        "diag: B1 and [D3D] TerrainPrefetchSpanSec share one hook on the installed build: each leaves without the other, the last takes it out");
   {  // [Diag] TerrainItems through the worker's tick, a slot taken by another part while it runs
     diagw::State& ds = diagw::g_s;
     ds.items = false, ds.itemsRetry = 0;
@@ -949,16 +948,16 @@ void Installed() {
   if (!wp.empty()) printf("  phases: %s\n", wp.c_str());
   FreeLibrary(dx);
   // The terrain module itself unloaded under the hook, as at DCS's exit.
-  tslots::Tick(true, 16, 0, 3e9);
+  tslots::Tick(5, 3e9);
   const bool in = tslots::Installed() && tslots::Held();
   FreeLibrary(etg);
   if (GetModuleHandleW(L"edterrainGraphics41.dll")) {
-    tslots::Tick(false, 16, 0, 3e9);
+    tslots::Tick(0, 3e9);
     QvSkip("diag: the installed terrain module unloaded under the hook: another test still holds it\n");
     return;
   }
   const bool held = tslots::Held();
-  tslots::Tick(false, 16, 0, 3e9);
+  tslots::Tick(0, 3e9);
   tslots::Uninstall();
   Check(in && !held && !tslots::Installed(), "diag: the installed terrain module unloaded under the hook: its slots are given up without a fault");
 }

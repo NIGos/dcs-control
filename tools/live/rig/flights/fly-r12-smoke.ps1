@@ -3,13 +3,12 @@
 # 54 minutes for nothing (their observers met live conditions the test scenes did not have). Two parts, ONE start each, flown apart:
 #  -Part ramp (default)   Germany ramp, census_f4_germany_f2.miz. Each key by itself, 6 s off, the next one:
 #     ccull      [D3D] ComputeCull                              35 s   (an install that is refused is tried again after 10 s)
-#     tprefetch  [D3D] TerrainPrefetch and its timer            35 s
 #     thold      [TerrainHold] On                               40 s
 #     plean      [D3D] PayloadLean                              15 s
 #     tcull      [D3D] TreeCull                                 35 s
 #     scope      [Diag] TerrainItems with TerrainItemsScope         45 s   from cand-res3 on (notes/scope-counters.md)
 #     2026-12-16, before any flight of cand-res3: without -Keys it flies the observers whose long flights are still to come, thold, tcull, ccull and
-#     scope; tprefetch (KILL) and plean (flown) only with -Keys. [Suite] TerrainUpdateCount flew once (20261216-1002), refused to install (the function lies in a
+#     scope; plean (flown) only with -Keys; tprefetch (KILL) left the payload on 2026-12-25. [Suite] TerrainUpdateCount flew once (20261216-1002), refused to install (the function lies in a
 #     range our resolver refuses) and is flown no more.
 #  -Part census           census_f4_germany_f2_terrproof.miz (it destroys buildings at 60 s), one key:
 #     own        [OwnCensus] On   35 s, one mission restart (it freed 1,068 objects in round 20261215-1647), 25 s, then the camera 40 km away
@@ -26,7 +25,6 @@ $Item = 'keysmoke'; $Arm = $(if ($Part -eq 'census') { 'kc' } else { 'ks' }); $R
 # key: seconds on, section, what is written for on and for off, the text its payload must hold
 $All = [ordered]@{
   ccull     = @(35, 'D3D', @{ ComputeCull = '1' }, @{ ComputeCull = '0' }, 'compute cull: observer on')
-  tprefetch = @(35, 'D3D', @{ TerrainPrefetch = '1'; TerrainPrefetchSpanSec = '5' }, @{ TerrainPrefetch = '0'; TerrainPrefetchSpanSec = '0' }, 'terrain prefetch: on=')
   thold     = @(40, 'TerrainHold', @{ On = '1'; Block = '1' }, @{ On = '0'; Block = '0' }, 'terrain hold: on, measure only, same frame, six slots')
   plean     = @(15, 'D3D', @{ PayloadLean = '1' }, @{ PayloadLean = '0' }, 'payload lean: PayloadLean=')
   tcull     = @(35, 'D3D', @{ TreeCull = '1' }, @{ TreeCull = '0' }, 'tree cull: observer on')
@@ -63,8 +61,8 @@ $prof = @{ frameGen = 'Off'; neuralRendering = $false; foveatedDlss = $false }
 $armObj = New-Arm $Arm $Mis $st $prof $(if ($Part -eq 'census') { 40 } else { 0 })   # the restart took 37 s
 $cum = Get-Content -LiteralPath (Join-Path $Live 'block5\cum_heavy.json') -Raw | ConvertFrom-Json
 $d3d = [ordered]@{}; foreach ($p in $cum.engineIniPre.D3D.PSObject.Properties) { $d3d[$p.Name] = [string]$p.Value }
-foreach ($n in 'ComputeCull', 'TreeCull', 'TerrainPrefetch', 'TerrainPrefetchSpanSec', 'PayloadLean') { $d3d[$n] = '0' }
-$d3d['TerrainPrefetchAhead'] = '16'; $d3d['ComputeCullLogSec'] = '5'; $d3d['TreeCullLogSec'] = '5'
+foreach ($n in 'ComputeCull', 'TreeCull', 'TerrainPrefetchSpanSec', 'PayloadLean') { $d3d[$n] = '0' }
+$d3d['ComputeCullLogSec'] = '5'; $d3d['TreeCullLogSec'] = '5'
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' }
   Suite = [ordered]@{ HoldPose = '1'; PoseRotateDps = '0'; CbShareCount = '0' }; Governor = [ordered]@{ Enabled = '0' }; D3D = $d3d; RtMeasure = $cum.engineIniPre.RtMeasure
   Diag = [ordered]@{ TerrainItems = '0'; TerrainItemsScope = '0'; TerrainItemsSec = '10' }; TerrainHold = [ordered]@{ On = '0'; Sample = '64'; LogSec = '5'; Block = '0' }; OwnCensus = [ordered]@{ On = '0'; LogSec = '8'; Block = '0' } }
@@ -80,7 +78,7 @@ $t = Test-Trial $Trial @()
 $bytes = $(if (Test-Path -LiteralPath $t.Payload) { [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($t.Payload)) } else { '' })
 foreach ($k in $want) { Row "payload holds $k" $(if ($bytes.Contains($All[$k][4], [StringComparison]::Ordinal)) { 'OK' } else { 'FAIL' }) "string '$($All[$k][4])'" }
 Test-Tools @{ 'mission' = $Mis; 'rig extension' = $Ext; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } `
-  @($Reader, 'readout_thold.py', 'readout_towncensus.py', 'readout_tprefetch.py', 'readout_block1.py', 'early_generic.py') @('engineini', 'orbit', 'restart')
+  @($Reader, 'readout_thold.py', 'readout_towncensus.py', 'readout_block1.py', 'early_generic.py') @('engineini', 'orbit', 'restart')
 $pl = Write-Filled $Item $s $Out $t.Payload -PreflightOnly:$PreflightOnly
 $min = [double](Get-Content -LiteralPath $pl -Raw | ConvertFrom-Json).items[0].minutes
 Row 'under ten minutes' $(if ($min -le 10) { 'OK' } else { 'WARN' }) "$min min"

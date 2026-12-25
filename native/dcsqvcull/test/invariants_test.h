@@ -86,9 +86,6 @@ const NotParts kNotParts[] = {
     {"R2 prefilter size cache and the 2026-12-14 O2 fast reject (vb_spread.h): the prefilter's own table and where its "
      "rejects go, exact (one-way); off by default",
      "billboardPrefilterCache billboardFastReject"},
-    {"terrain item list read ahead (terrain_slots.h): prefetch instructions in DCS's own item loop, exact; the worker passes 0 "
-     "under the kill switch; off by default",
-     "terrainPrefetch terrainPrefetchAhead"},
     {"small payload savings as one set (config.inc kPl*): how our own hooks count, check and signal, exact; off by default",
      "payloadLean"},
     {"the hooks' locks as one set (config.inc kHl*): how our own hooks count, exact; off by default",
@@ -728,7 +725,6 @@ const KeyRow kKeys[] = {
     {L"D3D", L"EmptyItemSkipFlight", kNum, L"0", IV(g_cfg.emptyItemSkipFlight)},  // the app writes 1 with Leave out empty terrain items
     {L"D3D", L"ComputeCull", kNum, L"0", IV(g_cfg.computeCull)},  // the app writes 2 with Leave out tiny terrain triangles
     {L"D3D", L"CubeOverlap", kNum, L"0", IV(g_cfg.cubeOverlap)},  // the app writes 1 with Faster terrain and shader paths
-    {L"D3D", L"TerrainPrefetch", kNum, L"0", IV(g_cfg.terrainPrefetch)},  // no app key (terrain item list read ahead)
     {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // small payload savings, one set; the app writes 3 with Multi-threaded G-buffer
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},

@@ -94,7 +94,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "audio_hooks.h"   // binaural audio: ed_sound's call sites found, validated and patched
 #include "audio_config.h"  // binaural audio: the [Audio] keys
 #include "diag_kit.h"        // Fable audit G3 / G8b ([Diag] BlackBox / FrameMarks, measure only): pass classifier, black box, frame marks
-#include "terrain_slots.h"   // the one hook on DCS's terrain item slots: [D3D] TerrainPrefetch (default 0), its span timer, one observer
+#include "terrain_slots.h"   // the one hook on DCS's terrain item slots: the item loops' timer ([D3D] TerrainPrefetchSpanSec, default 0), one observer
 #include "terrain_items.h"   // Fable audit B1 ([Diag] TerrainItems, measure only, default 0): terrain item cost per class and view, empty items
 #include "vert_slot.h"       // the one hook on the third class of terrain items (VertInstancer2)
 #include "vert_items.h"      // [Diag] VertItems (measure only, default 0): its items, how many are empty, what a call costs

@@ -592,9 +592,9 @@ void Kinds() {
   s.Run(kTime);
   s.Expect(s.w.spikes == 4 * kN && s.R(1).repN == 0 && s.R(1).items == kN, "terrain hold: an interrupted interval is not a time, the item still counts");
   Build();
-  tslots::g_want = tslots::WantOf(false, 16, true);
+  tslots::g_want = true;
   s.Run(kIdle);
-  tslots::g_want = 0;
+  tslots::g_want = false;
   s.Expect(s.w.prefetch == 1, "terrain hold: a frame with the terrain prefetch or its timer on is counted");
   Schedule p;
   std::string a, b;
@@ -716,7 +716,7 @@ void Guards() {
   g_t.in = true, g_seq = 78;
   thold::Shutdown();
   Check(g_t.in && g_t.leaving && g_seq == 78 && !tslots::g_obs.load() && tslots::Installed(), "terrain hold: a call inside the shared terrain hook: not left yet, nothing is reset");
-  tslots::Unhook();  // as tslots::Tick does when the prefetch key goes to 0
+  tslots::Unhook();  // as tslots::Tick does when the timer key goes to 0
   Check(!thold::Leave(1), "terrain hold: hooks out but a call still in: not left yet");
   tslots::g_inHook = 0;
   thold::Tick(Keys{}, true, 1e9);
@@ -838,7 +838,7 @@ void Run() {
     const DWORD rt = dpass::g_rt.load();
     dpass::g_rt = GetCurrentThreadId();
     g_depthNow = &Depth;
-    tslots::g_want = 0;
+    tslots::g_want = false;
     tslots::g_terrOrig = &FakeTerr, tslots::g_matOrig[0] = tslots::g_matOrig[1] = &FakeItem, g_applyOrig = &FakeApply, g_drawOrig = g_indOrig = &FakeDraw;
     Equal();
     Different();

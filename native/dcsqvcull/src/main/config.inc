@@ -93,8 +93,6 @@ struct Config {
   bool suiteShadowInstCompile = false;  // [Suite] ShadowInstCompile
   bool suiteGBufferInstCompile = false;  // [Suite] GBufferInstCompile (R13 stage 1: main-pass model_vs variants)
   bool suiteGBufferTexCount = false;     // [Suite] GBufferTexCount (R14 lead 3: unread G-buffer texture sets)
-  bool terrainPrefetch = false;          // [D3D] TerrainPrefetch (terrain_slots.h, live): the terrain item list read ahead with prefetch instructions, exact; no app key
-  int terrainPrefetchAhead = 16;         // [D3D] TerrainPrefetchAhead: items ahead (1..32)
   int terrainPrefetchSpanSec = 0;        // [D3D] TerrainPrefetchSpanSec (measure only, live): seconds per "terrain span:" line, 0 = no clock, no line
   bool suiteCbShareCount = false;        // [Suite] CbShareCount (cb_share_count.h, live, measure only): constant uploads repeated in a frame, ns per upload
   bool suiteFxApplyCount = false;        // [Suite] FxApplyCount (R14 lead 4: same-pass FX Apply counter)
@@ -1124,6 +1122,7 @@ struct RetiredKey {
 constexpr const char* kRetFbc = "R53 / R38 rank 2 focus broadcast, research_archive\\R53_R38_focus_broadcast";
 constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive\\R38_periph_inst_filter";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
+constexpr const char* kRetTil = "closed terrain list, cascade and glare experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
@@ -1134,6 +1133,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcastRelearnFrames", kRetFbc, kTuning},
     {L"D3D", L"FocusBroadcastStartDelay", kRetFbc, kTuning},
     {L"D3D", L"FocusBroadcastTestsPerFrame", kRetFbc, kTuning},
+    {L"D3D", L"TerrainPrefetch", kRetTil, kSwitch},
     {L"Suite", L"FocusGeomProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastTiming", kRetFbc, kSwitch},

@@ -683,7 +683,7 @@ struct NgBuildPin {
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "scope_counters_test.h"  // [Diag] TerrainItemsScope: empty items that fill again, trees, draw order (QV_SCOPE_ONLY=1)
 #include "vert_items_test.h"  // [Diag] VertItems: the third class of terrain items (QV_VERT_ONLY=1)
-#include "terrain_slots_test.h"  // [D3D] TerrainPrefetch and the one hook on the terrain item slots (QV_TSLOTS_ONLY=1)
+#include "terrain_slots_test.h"  // the one hook on the terrain item slots, its timer (QV_TSLOTS_ONLY=1)
 #include "terrain_own_test.h"  // [OwnCensus] On: what our own terrain renderer would need, with planted changes (QV_TOWN_ONLY=1)
 #include "compute_cull_observe_test.h"  // [D3D] ComputeCull: the observer (QV_CCULL_ONLY=1: only these)
 #include "sps_terrain_test.h"  // [D3D] StereoTerrain: the timing-only prototype on WARP (QV_SPST_ONLY=1: only these)
@@ -1089,7 +1089,7 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_TSLOTS_ONLY")) {  // [D3D] TerrainPrefetch, the terrain item slots' one hook
+  if (getenv("QV_TSLOTS_ONLY")) {  // the terrain item slots' one hook
     tslotstest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
@@ -3070,7 +3070,7 @@ int main(int argc, char** argv) {
   }
   if (QvGroup("verttest")) verttest::Run();  // [Diag] VertItems
   if (QvGroup("towntest")) towntest::Run();  // [OwnCensus]: the own terrain renderer census
-  if (QvGroup("tslotstest")) tslotstest::Run();  // [D3D] TerrainPrefetch: what it reads, one hook with several readers
+  if (QvGroup("tslotstest")) tslotstest::Run();  // one hook with several readers
   if (QvGroup("cculltest")) {
     subvar::NoWrap noWrap;  // as diagtest: d3d11's own table is checked
     cculltest::Run();       // [D3D] ComputeCull: the compute cull's observer

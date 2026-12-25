@@ -67,8 +67,6 @@ D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their
 D3D	SubmitThread	opt-in prototype (f7 d3d11 submission thread, D3D11-SUBMIT-DESIGN.md), default 0 = nothing installed until a rig A/B; no app option
 D3D	SubmitThreadLogSec	measure only (d3d11 submission thread summary line period; default 10)
 D3D	SubmitThreadPause	measure only (live, needs SubmitThread=1: 1 closes the d3d11 submission window at the next xrEndFrame return, 0 opens it; each switch logs "d3d submit: SWITCH ... qpc="; default 0, dev ini)
-D3D	TerrainPrefetch	terrain item list read ahead with prefetch instructions, exact, live; default 0 until a paired flight; dev ini
-D3D	TerrainPrefetchAhead	TerrainPrefetch: items ahead; dev ini
 D3D	TerrainPrefetchSpanSec	measure only (terrain loop time per frame, hooks in for both sides of an A/B), dev ini
 D3D	TreesByLimitDwellSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitGpuMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)

@@ -352,7 +352,7 @@ void OnPayloadThreadFault(const void* body) {
   eskiplive::Tick(false, false, false);    // EmptySkip / EmptySkip2: flag stores when off, as in SetEngineOff
   ccull::g_want = false;                   // compute cull: the render thread lets go of it at its next frame
   spst::g_dead = true;                     // stereo terrain: a run under way ends itself
-  tslots::g_want = 0;                      // terrain prefetch
+  tslots::g_want = false;                  // the terrain item loops' timer
   d3dsub::Kill("the worker thread died");  // submission thread: closed at the render thread's next check
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
@@ -677,10 +677,7 @@ DWORD WINAPI WorkerThread(void*) {
       // frame-block A/B run owns it.
       TickFrameAb(po);
       TickDiag(po);  // [Diag] field instruments (measure only; the black box per kBlackBoxDefault, the rest default 0)
-      {  // [D3D] TerrainPrefetch (default 0: nothing installed): an engine part, stock under the kill switch
-        const bool run = !po && perfgov::g_frames.load() > 0;
-        tslots::Tick(run && g_cfg.terrainPrefetch && !g_engineOff.load(), g_cfg.terrainPrefetchAhead, run ? g_cfg.terrainPrefetchSpanSec : 0, g_tscHz);
-      }
+      tslots::Tick(!po && perfgov::g_frames.load() > 0 ? g_cfg.terrainPrefetchSpanSec : 0, g_tscHz);  // [D3D] TerrainPrefetchSpanSec (default 0: nothing installed)
       cbshare::Tick(!po && g_cfg.suiteCbShareCount && !g_benchRunningFlag.load() && perfgov::g_frames.load() > 0, g_tscHz);  // [Suite] CbShareCount (default 0)
       TickContract(po);  // [Contract] frame contract (passive; default kContractDefault)
       // Fixation depth (Depth boost): not an optimization, so neither the kill

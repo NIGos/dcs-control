@@ -209,8 +209,6 @@ void LoadConfig(bool initial) {
   c.suiteShadowInstCompile = GetPrivateProfileIntW(L"Suite", L"ShadowInstCompile", 0, ini.c_str()) != 0;
   c.suiteGBufferInstCompile = GetPrivateProfileIntW(L"Suite", L"GBufferInstCompile", 0, ini.c_str()) != 0;
   c.suiteGBufferTexCount = GetPrivateProfileIntW(L"Suite", L"GBufferTexCount", 0, ini.c_str()) != 0;
-  c.terrainPrefetch = GetPrivateProfileIntW(L"D3D", L"TerrainPrefetch", 0, ini.c_str()) != 0;
-  c.terrainPrefetchAhead = (std::max)(1, (std::min)(32, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TerrainPrefetchAhead", 16, ini.c_str()))));
   c.terrainPrefetchSpanSec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TerrainPrefetchSpanSec", 0, ini.c_str()))));
   c.suiteCbShareCount = GetPrivateProfileIntW(L"Suite", L"CbShareCount", 0, ini.c_str()) != 0;
   c.suiteFxApplyCount = GetPrivateProfileIntW(L"Suite", L"FxApplyCount", 0, ini.c_str()) != 0;

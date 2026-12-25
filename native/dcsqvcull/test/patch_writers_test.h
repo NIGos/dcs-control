@@ -75,7 +75,7 @@ int ChildWorkerDead() {
   laterun::g_mode = 1;
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;
   ccull::g_want = true;
-  tslots::g_want = 1;
+  tslots::g_want = true;
   const bool liveBefore = !spst::g_dead.load() && !d3dsub::g_killReq.load();
   OnPayloadThreadFault(reinterpret_cast<const void*>(&WorkerThread));
   const struct {
@@ -86,7 +86,7 @@ int ChildWorkerDead() {
       {"EmptySkip", eskiplive::g_on.load() || eskiplive::g_hookLive.load() || eskiplive::g_v2.load()},
       {"ComputeCull", ccull::g_want.load()},
       {"StereoTerrain", !spst::g_dead.load()},
-      {"TerrainPrefetch", tslots::g_want.load() != 0},
+      {"TerrainPrefetchSpanSec", tslots::g_want.load()},
       {"SubmitThread", !d3dsub::g_killReq.load()},
   };
   int left = 0;
@@ -175,7 +175,7 @@ void Run() {
     Check(rc == 0, msg);
   }
   Check(RunChild(L"workerdead", kHangMs) == 0, "worker's death: every lever's own flag is off (late draw runs, empty skip, compute "
-                                               "cull, stereo terrain, terrain prefetch, submission thread)");
+                                               "cull, stereo terrain, terrain loop timer, submission thread)");
 }
 
 }  // namespace writerstest

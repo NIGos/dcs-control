@@ -1245,7 +1245,7 @@ std::string Install(double tscHz) {
   if (!pin.m[0] || !pin.m[1] || !pin.m[2]) return "a module is being unloaded";
   if (tscHz <= 0) return "no TSC rate";
   if (!dpass::g_rt.load()) return "no pass seen yet";
-  if (tslots::g_want.load()) return "[D3D] TerrainPrefetch or its timer is on";
+  if (tslots::g_want.load()) return "the terrain item loops' timer ([D3D] TerrainPrefetchSpanSec) is on";
   if (g_inHook.load()) return "a hook of the last run is still in";
   Slots s;
   Env env;
