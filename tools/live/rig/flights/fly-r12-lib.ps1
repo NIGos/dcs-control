@@ -74,6 +74,9 @@ function Stamp-At($st) {   # the rig's sequential schedule: "at" only orders the
 # was the length of all legs, so a start with restarts flew on for 5 to 8 minutes. estSeconds: 55 s for each restart (load, awake, the mission's own view key).
 $TailSec = 15
 function New-Arm([string]$Name, [string]$Mission, $St, [hashtable]$Prof, [int]$Extra = 0) {
+  # 2026-12-16 (Q43): with the focus area from Pimax Play these profile keys do nothing. Another resolution: the arm's 'quadviews' keys (focus_multiplier ...).
+  $dead = @(@($Prof.Keys) | Where-Object { $_ -in 'quadFocusScale', 'peripheralScale', 'foveaWidth', 'foveaHeight' })
+  if ($dead.Count -and $Prof.foveaSource -ne 'Profile') { throw "arm $Name sets $($dead -join ', '): no effect while the focus area comes from Pimax Play; use the arm's quadviews keys" }
   $w = Stamp-At $St; $n = @($St | Where-Object do -eq 'restart').Count
   $last = [int](@($St | Where-Object { $_.do -eq 'wait' -and [int]$(if ($_.leg) { $_.leg } else { 1 }) -eq $n + 1 }) | Measure-Object seconds -Sum).Sum
   $a = [pscustomobject][ordered]@{ name = $Name; options = @($false); mission = $Mission; seconds = [int](15 + $last + $Extra + $TailSec); tailSec = $TailSec; schedule = @($St) }
@@ -262,6 +265,7 @@ function Invoke-Flight([string]$Item, [string]$Cli, [string]$Pl, [string]$Out, [
   $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json).verdict } else { 'NO READ-OUT' })
   $scn = $(try { Get-Content -LiteralPath ([string](Get-Content -LiteralPath $Pl -Raw | ConvertFrom-Json).items[0].scenario) -Raw | ConvertFrom-Json } catch { })
   Write-Last (Join-Path $Live "$Item\last-$Item$(if ($Background) { '-background' }).json") $Item $round.FullName $verdict (Split-Path (Split-Path $Cli)) ([string]$scn.profileOverrides.engineDevPayloadPath)
-  Write-Host "VERDICT $Item`: $verdict"; $sn = Get-StallNote $round.FullName; if ($sn) { Write-Host $sn }; $dn = Get-StartNote $round.FullName; if ($dn) { Write-Host $dn; if (Test-Path -LiteralPath $vj) { try { $o = Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json; $o | Add-Member -NotePropertyName startNote -NotePropertyValue $dn -Force; [IO.File]::WriteAllText($vj, ($o | ConvertTo-Json -Depth 50)) } catch { Write-Host "the note is not in $vj ($_)" } } }
+  foreach ($x in (Get-GpuNote $round.FullName), (Get-ModuleNote $round.FullName)) { if ($x) { Write-Host $x } }
+  Write-Host "VERDICT $Item`: $(Get-GpuVerdict $round.FullName $Item $verdict)"; $sn = Get-StallNote $round.FullName; if ($sn) { Write-Host $sn }; $dn = Get-StartNote $round.FullName; if ($dn) { Write-Host $dn; if (Test-Path -LiteralPath $vj) { try { $o = Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json; $o | Add-Member -NotePropertyName startNote -NotePropertyValue $dn -Force; [IO.File]::WriteAllText($vj, ($o | ConvertTo-Json -Depth 50)) } catch { Write-Host "the note is not in $vj ($_)" } } }
   $(if ($rc) { $rc } else { $rr })
 }

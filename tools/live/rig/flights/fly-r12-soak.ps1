@@ -36,7 +36,7 @@ $st += Step 'mark' @{ label = 'end' }
 # 2026-12-13 (before the cand-r12f flights): the pilot's live profile no longer has DLSS 5; the copy flies neuralRendering on,
 # as the scenario was registered (DLSS 5 + Cheeky transport worker). The pilot's own profile is untouched.
 $arm = New-Arm 'soak' $Mission $st @{ neuralRendering = $true } 180
-$pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' } }
+$pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10'; RecorderDetail = '1' } }   # RecorderDetail (2026-12-16): for the REPORT row 'texture tables' only; the release default is 0
 $s = New-Scenario $Item 'soak (F): r12 RC soak, pilot profile, F-16 AP map mission, 3 legs of ~15 min (2 restarts), F2/F1 every 5 min; readout_soak.py: VRAM and handle slopes per leg, worker, no fault / refusal, clean exit.' `
   'Performance; image quality.' @($arm) $pre @('1 DCS start of ~50 min, 2 mission restarts', 'pilot profile copy (freeVram off, lowerMonitor off)', 'outside sampler of the DCS process handle count / private bytes (reads only)')
 

@@ -6,8 +6,9 @@ param([string]$Go = (Join-Path $PSScriptRoot '..\go-fgdiag.ps1'), [string]$Match
 $ErrorActionPreference = 'Stop'; $script:fails = 0
 function Check([bool]$Ok, [string]$What, $Detail = '') { if ($Ok) { "PASS $What" } else { $script:fails++; "FAIL $What | $Detail" } }
 $QuietPs1 = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\scripts\quiet-lock.ps1')).Path
-$names = 'DCSC_QUIET_LOCK_SCRIPT', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC', 'DCSC_QUIET_LOCK_TOKEN', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_SHARED_TOKEN', 'DCSC_PILOT_BUSY', 'NIGHT_PLAN'
+$names = 'DCSC_QUIET_LOCK_SCRIPT', 'DCSC_QUIET_WAIT_SEC', 'DCSC_QUIET_POLL_SEC', 'DCSC_QUIET_LOCK_TOKEN', 'DCSC_LOCK_OWNER', 'DCSC_QUIET_SHARED_TOKEN', 'DCSC_PILOT_BUSY', 'NIGHT_PLAN', 'DCSC_DISTURBERS'
 $was = @{}; foreach ($n in $names) { $was[$n] = [Environment]::GetEnvironmentVariable($n); [Environment]::SetEnvironmentVariable($n, $null) }
+$env:DCSC_DISTURBERS = 'no-such-hub'   # never the pilot's own programs: with one of them open, or a locked screen, the fake rounds did not start (2026-12-16)
 $live = Join-Path ([IO.Path]::GetTempPath()) "night-$(New-Guid)"; $lane = Join-Path $live 'lane'; $lock = Join-Path $lane 'quiet.lock'; $flag = Join-Path $lane 'pilot-busy.flag'
 $ran = Join-Path $live 'ran.txt'; $ev = Join-Path $live 'events.txt'; $inputFile = Join-Path $live 'input.txt'; $appdata = Join-Path $live 'appdata'; $module = Join-Path $live 'module'; $runs = Join-Path $live 'go\runs'; $slotFile = Join-Path $live 'slot.txt'
 $res = 'smoke-ramp', 'owncockpit', 'rampfg', 'scope', 'fgcpu', 'ccull-heavy', 'ccull-low', 'fgoffset-nodlss', 'tcull-low'; $opt = 'smoke-census', 'towncensus', 'tprefetch', 'plean', 'thold', 'fgoffset'; $rel = 'rcsmoke', 'verify', 'defprofile', 'stock', 'soak'; $all = $res + $opt + $rel
@@ -88,7 +89,7 @@ try {
     $stub.Replace('@@', $f[1]) | Set-Content (Join-Path $live "fly-r12-$($f[0]).ps1") }
   # One night. -Parts: the ones to fly (the others by -Skip). Returns its exit code and what flew, in order.
   function Night([hashtable]$Plan = @{}, [string[]]$Parts = $all, [string[]]$More = @(), [hashtable]$Need = @{}, [string]$C12 = 'cccc', [double]$UntilSec = 3000, [string[]]$End = @('-TestUntilSec', $UntilSec), [scriptblock]$Before) {
-    Get-Process NightTestDcs -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process NightTestDcs -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$live\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $ran, (Join-Path $live 'events-looked-at.txt'), $lock, $flag, (Get-SmokeFile $live), $inputFile, $slotFile, (Join-Path $live 'games.txt'), (Join-Path $live 'night-state.json'), (Join-Path $live 'night-headset.json'), (Join-Path $live 'headset.txt'), (Join-Path $live 'task.txt'), $runs, $appdata, $module -Recurse -Force -ErrorAction SilentlyContinue
     Get-ChildItem $live -Directory | Where-Object { Test-Path "$($_.FullName)\last-*.json" } | Remove-Item -Recurse; Get-ChildItem $live -Filter 'night-1215-*' | Remove-Item
     foreach ($k in @('one', 'aaaa1111'), @('two', 'bbbb2222'), @('rel', 'cccc3333')) { New-Package (Join-Path $live $k[0]) $k[1] }
@@ -103,7 +104,11 @@ try {
     $rc = $LASTEXITCODE; $script:sum = @(Get-ChildItem $live -Filter 'night-1215-*.md' | ForEach-Object { Get-Content $_.FullName -Raw }) -join ''
     "$rc $(@(Get-Content $ran | Where-Object { $_ }) -join ' ')"
   }
-  function Case([string]$Name, [scriptblock]$Do) { if ($Name -match $Match) { & $Do } }
+  # 2026-12-16: an error inside a case ended the run with exit 1 and no FAIL line. It is now a FAIL with its place, and the other cases still run.
+  function Case([string]$Name, [scriptblock]$Do) {
+    if ($Name -notmatch $Match) { return }
+    try { & $Do } catch { $script:fails++; "FAIL case $Name stopped by an error | $($_.Exception.Message) | $($_.ScriptStackTrace -replace "\r?\n", " < ")" }
+  }
   function SumRow([string]$Part, [string]$What) { $script:sum -match "\| $([regex]::Escape($Part)) \|[^\n]*$What" }
 
   Case 'good' { $r = Night; Check ($r -eq "0 $(Full ($all | Where-Object { $_ -notin 'fgoffset-nodlss', 'tcull-low' }))" -and -not (Test-Path $lock) -and $sum -match '\*\*ended, every part done\*\*') 'every part in order, each from its own package, inside the lock; the lock given back' "$r $text $sum" }
@@ -206,9 +211,9 @@ try {
     $r = Night @{ scope = @('other') } 'scope', 'fgcpu'; $n = @(Get-Content $h -ErrorAction SilentlyContinue); Check ($n.Count -eq 2) 'and after a part that failed' "$r $n" }
   Case 'disturber' {
     $x = Join-Path $live 'NightTestHub.exe'; Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') $x -Force; $env:DCSC_DISTURBERS = 'NightTestHub'
-    $h = Start-Process $x '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru; $r = Night -Parts 'plean'; Check ($r -eq '3 ' -and $sum -match 'NOT STARTED: NightTestHub is running' -and -not $h.HasExited) 'a program that has to be closed runs: no start, named, not closed' "$r $sum"; $h | Stop-Process -Force
+    $h = Start-Process $x '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru; $r = Night -Parts 'plean'; Check ($r -eq '3 ' -and $sum -match 'NOT STARTED: NightTestHub is running' -and -not $h.HasExited) 'a program that has to be closed runs: no start, named, not closed' "$r $sum"; $h | Stop-Process -Force -ErrorAction SilentlyContinue
     $r = Night -Parts 'plean', 'thold' -Before { Set-Content $slotFile "20 | opens it | Start-Process '$x' '-n 300 127.0.0.1' -WindowStyle Hidden" }; Check ($r -eq '1 ' -and (SumRow 'plean' 'not started \| NightTestHub is running') -and (Get-Process NightTestHub -ErrorAction SilentlyContinue)) 'opened during the night: the part does not start, and says why' "$r $sum"
-    Get-Process NightTestHub -ErrorAction SilentlyContinue | Stop-Process -Force; $env:DCSC_DISTURBERS = $null }
+    Get-Process NightTestHub -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$live\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; $env:DCSC_DISTURBERS = 'no-such-hub' }
   Case 'recover' {
     New-Item -ItemType Directory -Force (Join-Path $live 'v8\tools'), (Join-Path $live 'Minidump'), (Join-Path $live 'saved\Logs') | Out-Null; $task = Join-Path $live 'task.txt'; $state = Join-Path $live 'night-state.json'
     Set-Content (Join-Path $live 'v8\tools\finish.ps1') "param(`$RunRoot) Set-Content '$(Join-Path $appdata 'draft.json')' '{}'; Add-Content (Join-Path `$RunRoot 'steps-agent.log') 'FINISH DONE'"; Set-Content (Join-Path $live 'saved\Logs\dcs.log') 'log'
@@ -233,7 +238,7 @@ try {
       if ($c[4] -eq 'hub') { $x = Join-Path $live 'NightTestHub.exe'; Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') $x -Force -ErrorAction SilentlyContinue; $env:DCSC_DISTURBERS = 'NightTestHub'; $hub = Start-Process $x '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru }
       $r = Recover; $want = $(if ($c[3]) { "2 $(Full 'scope')" } else { "0 $(Full 'scope', 'scope')" })
       Check ($r -eq $want -and $text -match $c[3] -and (Is-Over) -and (Test-Path $task) -and (Get-Content (Join-Path $appdata 'draft.json')) -eq '{}') "recovery, $($c[0]): $(if ($c[3]) { "recover only ($($c[3]))" } else { 'it goes on' })" "$r $text"
-      if ($c[4] -eq 'hub') { Check (-not $hub.HasExited) 'and it is not closed' ''; $hub | Stop-Process -Force; $env:DCSC_DISTURBERS = $null } }
+      if ($c[4] -eq 'hub') { Check (-not $hub.HasExited) 'and it is not closed' ''; $hub | Stop-Process -Force -ErrorAction SilentlyContinue; $env:DCSC_DISTURBERS = 'no-such-hub' } }
     Remove-Item $task; $r = Recover; Check ($text -match 'no open night' -and (Get-Content $task -Raw) -match '^remove') 'no open night: only the task is removed' "$r $text" }
   Case 'startnight' {
     $null = Night -Parts 'plean'; $task = Join-Path $live 'task.txt'; Remove-Item $task -ErrorAction SilentlyContinue; Set-Content $ran ''; $skip = ((@($res) | Where-Object { $_ -ne 'fgcpu' }) -join ',')
@@ -265,7 +270,7 @@ try {
   Case 'rig' {
     $me = Join-Path $live 'rig'; $t = Join-Path $live 'v8\tools'; New-Item -ItemType Directory -Force $me, $t | Out-Null
     $src = Get-Content -LiteralPath $Go -Raw
-    foreach ($x in @("'E:\Storage\Code Projects\DCSControl\artifacts\validation-08'", "'$(Split-Path $t)'"), @("'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'", "'$lock'"), @("'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'", "'no such process'"), @("'xrfg*'", "'no such either*'")) {
+    foreach ($x in @("'E:\Storage\Code Projects\DCSControl\artifacts\validation-08'", "'$(Split-Path $t)'"), @("'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'", "'$lock'"), @("'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'", "'no such process'"), @("'xrfg*'", "'no such either*'"), @('Get-Process LogonUI ', 'Get-Process no-such-logon ')) {
       if (-not $src.Contains($x[0])) { throw "go-fgdiag has no $($x[0])" }; $src = $src.Replace($x[0], $x[1]) }
     Set-Content (Join-Path $me 'go.ps1') $src; foreach ($n in 'backup', 'prep') { Set-Content (Join-Path $t "$n.ps1") 'exit 0' }
     Set-Content (Join-Path $t 'finish.ps1') 'param($RunRoot, $RestoreCli) Add-Content (Join-Path $RunRoot "steps-agent.log") "FINISH DONE"; exit [int]$env:NIGHT_PLAN'
@@ -273,27 +278,30 @@ try {
     Set-Content (Join-Path $me 's.json') '{"seconds":1,"arms":[]}'; Set-Content (Join-Path $me 'cli.cmd') '@echo stub'
     function Round { $o = & pwsh -NoProfile -NonInteractive -File (Join-Path $me 'go.ps1') -Cli (Join-Path $me 'cli.cmd') -Scenario (Join-Path $me 's.json') -NoSteam -IgnoreUnfinished -RunnerPath (Join-Path $me 'runner.ps1') *>&1 | Out-String; "$LASTEXITCODE`n$o" }
     . $QuietPs1; Remove-Item $lock, $flag -ErrorAction SilentlyContinue
-    $o = Round; $seen = Get-Content (Join-Path $live 'seen.txt') -Raw
+    $o = Round; $seen = Get-Content (Join-Path $live 'seen.txt') -Raw -ErrorAction SilentlyContinue
     Check ($o -match '^0\b' -and $seen -match '^fg-diag agent' -and -not (Test-Path $lock)) 'rig alone: takes the lock, writes its line, removes it' "$o $seen"
+    $smi = Join-Path $live 'smi.cmd'; Set-Content $smi '@echo 617.42, 480.00, 600.00, 3090, 14001'; $env:DCSC_TEST_SMI = $smi; $o = Round; $q = [regex]::Match($o, 'round folder: ([^\r\n(]+)').Groups[1].Value.Trim(); . (Join-Path $live 'candidate.ps1')
+    Check ($o -match '^0\b' -and (Get-GpuNote $q) -match '480\.00 W, as expected .*the same at its start and its end') 'the round writes the GPU''s limits at its start and end' "$o $(Get-GpuNote $q)"
+    Set-Content $smi '@exit 9'; $o = Round; $env:DCSC_TEST_SMI = $null; Check ($o -match '^0\b' -and $o -match 'GPU, end: not known') 'a card that does not answer stops nothing' $o
     $env:DCSC_LOCK_OWNER = 'night'; [void](Enter-QuietLock -What 'test' -Owner 'night' -LockPath $lock); $before = Get-Content $lock -Raw
-    $o = Round; $seen = Get-Content (Join-Path $live 'seen.txt') -Raw
+    $o = Round; $seen = Get-Content (Join-Path $live 'seen.txt') -Raw -ErrorAction SilentlyContinue
     Check ($o -match '^0\b' -and $seen -eq $before -and (Test-Path $lock) -and (Get-Content $lock -Raw) -eq $before) 'rig inside the night''s lock: flies, leaves it as it is' "$o $seen"
     $env:NIGHT_PLAN = '1'; $o = Round; $env:NIGHT_PLAN = $null
     Check ($o -match '^4\b' -and (Get-Content $lock -Raw) -match 'round interrupted' -and (Get-Content $lock -Raw) -notmatch 'token') 'a finish that fails: its line is in the lock, the token gone' $o
     # 2026-12-16: no waiting inside a round; programs that have to be closed; the headset between the rounds of a night
-    $seenAt = Join-Path $live 'seen.txt'; Remove-Item $lock, $seenAt -Force; $env:DCSC_QUIET_LOCK_TOKEN = $null; $env:DCSC_LOCK_OWNER = $null; $env:DCSC_TEST_WAIT_SEC = '3'
+    $seenAt = Join-Path $live 'seen.txt'; Remove-Item $lock, $seenAt -Force -ErrorAction SilentlyContinue; $env:DCSC_QUIET_LOCK_TOKEN = $null; $env:DCSC_LOCK_OWNER = $null; $env:DCSC_TEST_WAIT_SEC = '3'
     $j = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', "`$env:DCSC_QUIET_LOCK_TOKEN = `$null; . '$QuietPs1'; [void](Enter-QuietLock -What 'a long timing' -Owner 'other' -LockPath '$lock'); Start-Sleep 60"; for ($i = 0; $i -lt 100 -and -not (Test-Path $lock); $i++) { Start-Sleep -Milliseconds 200 }
     $t0 = Get-Date; $o = Round; $sec = ((Get-Date) - $t0).TotalSeconds; Check ($o -match '^3\b' -and $o -match 'the lane is held by: [^\n]*a long timing' -and $sec -lt 25 -and -not (Test-Path $seenAt)) 'a held lane ends the round at its limit, the holder named, nothing touched' "$sec $o"
-    $j | Stop-Process -Force; $env:DCSC_TEST_WAIT_SEC = $null; Start-Sleep 1; Remove-Item $lock -Force -ErrorAction SilentlyContinue
+    $j | Stop-Process -Force -ErrorAction SilentlyContinue; $env:DCSC_TEST_WAIT_SEC = $null; Start-Sleep 1; Remove-Item $lock -Force -ErrorAction SilentlyContinue
     $x = Join-Path $live 'NightTestHub.exe'; Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') $x -Force -ErrorAction SilentlyContinue; $env:DCSC_DISTURBERS = 'NightTestHub'; $h = Start-Process $x '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru
-    $o = Round; Check ($o -match '^3\b' -and $o -match 'NightTestHub is running: not flying' -and -not $h.HasExited -and -not (Test-Path $seenAt)) 'a program that has to be closed: no round, named, not closed' $o; $h | Stop-Process -Force; $env:DCSC_DISTURBERS = $null
+    $o = Round; Check ($o -match '^3\b' -and $o -match 'NightTestHub is running: not flying' -and -not $h.HasExited -and -not (Test-Path $seenAt)) 'a program that has to be closed: no round, named, not closed' $o; $h | Stop-Process -Force -ErrorAction SilentlyContinue; $env:DCSC_DISTURBERS = 'no-such-hub'
     Set-Content (Join-Path $t 'backup.ps1') 'param($RunRoot) Set-Content (Join-Path $RunRoot "as-found.json") $env:NIGHT_PLAN; exit 0'; $env:DCSC_HEADSET_FILE = Join-Path $live 'rig-headset.json'
     $env:NIGHT_PLAN = '{"screenSaverKey":"180","piServiceLauncher":"Stopped","pimaxClient":false}'; Set-Content (Join-Path $t 'finish.ps1') "param(`$RunRoot, `$RestoreCli) Copy-Item (Join-Path `$RunRoot 'as-found.json') '$(Join-Path $live 'found.json')' -Force; Add-Content (Join-Path `$RunRoot 'steps-agent.log') 'FINISH DONE'; exit 0"
     $o = Round; $f = Get-Content (Join-Path $live 'found.json') -Raw | ConvertFrom-Json; $env:NIGHT_PLAN = '{"screenSaverKey":"0","piServiceLauncher":"Running","pimaxClient":true}'; $o2 = Round; $k = Get-Content $env:DCSC_HEADSET_FILE -Raw | ConvertFrom-Json; $env:NIGHT_PLAN = $env:DCSC_HEADSET_FILE = $null
     Check ($o -match '^0\b' -and $o2 -match '^0\b' -and $f.screenSaverKey -eq '0' -and $f.piServiceLauncher -eq 'Running' -and $f.pimaxClient -and $k.screenSaverKey -eq '180' -and $k.piServiceLauncher -eq 'Stopped' -and -not $k.pimaxClient) 'in a night the headset stays awake after a round, and the first round''s true state is kept' "$o $o2 $f $k" }
 } finally {
-  Get-Process NightTestDcs -ErrorAction SilentlyContinue | Stop-Process -Force
-  foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $was[$n]) }; $env:DCSC_DISTURBERS = $null
+  Get-Process NightTestDcs -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$live\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+  foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $was[$n]) }
   Start-Sleep 1; Remove-Item -LiteralPath $live -Recurse -Force -ErrorAction SilentlyContinue
 }
 "$script:fails failed"

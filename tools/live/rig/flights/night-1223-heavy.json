@@ -1,0 +1,22 @@
+{
+ "how": "2026-12-23, written before the flight. rule net: the user's rule, readout_levers.py; defaults shipped: what a user of 0.8 has, fly-r12-levers.ps1. Set S1, the render thread's small exact parts, all on against all off, one verdict: H6 (the split state filter off; the state it filters is the same either way) is the only member with a live key. H1 is in both sides (no key: its trace is in rtcoreb), H3 cannot join: EmptyItemSkip needs the texture dedupe's hook, and gains more. 9 cycles = 18 pairs, as H6 asks. A GO means: the filter costs more than it saves where the CPU is the limit; the compute cull needs it (UsesComputeCull), so it would go only where the cull is off.",
+ "rule": "net",
+ "defaults": "shipped",
+ "levers": [
+  {
+   "name": "s1",
+   "scene": "heavy",
+   "off": {
+    "D3D/SplitFilter": "1"
+   },
+   "on": {
+    "D3D/SplitFilter": "0"
+   },
+   "minutes": 12,
+   "warmSec": 0,
+   "start": {
+    "D3D/ComputeCull": "0"
+   }
+  }
+ ]
+}

@@ -131,6 +131,12 @@ Check 'queue' {
     elseif ($Stage -eq 'Upload') { FailRelease "the Retest queue has open release blockers: $(& $list $refused). Close them (docs/MEASUREMENTS.md) or upload with -AcceptOpenBlockers `"$(($refused | ForEach-Object Id) -join ', ')`"" }
     else { Warn "the Retest queue has open release blockers (the upload refuses them): $(& $list $refused)" }
 }
+# The rig's scripts are worked on outside git (artifacts\): what was changed there and not brought into tools/live has no history.
+Check 'livetools' {
+    $output = @(& pwsh -NoProfile -File (Join-Path $root 'tools/live/sync-from-artifacts.ps1') -Check 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -eq 0) { Pass "$($output | Select-Object -Last 1)" }
+    else { Warn "$($output | Select-Object -Last 1): run pwsh -NoProfile -File tools\live\sync-from-artifacts.ps1 -Check, it names them" }
+}
 
 # ---- Tree and signing key ---------------------------------------------------------------------------------------------
 $head = ''

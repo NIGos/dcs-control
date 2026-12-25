@@ -56,7 +56,7 @@ The sum includes two real neural histories, the exact Quad Views projection/comp
 
 The comparable set consists of 48 runs / 2,880 successful neural evaluations, with zero neural failures and zero steady-state neural codec recreations. Real-frame output remains bit-identical to the composed source; finite neural output and stereo flow timing are checked. An additional 14-run quality pass also passed correctness checks, but had substantial timing variation and was excluded from the comparison table. Background load and dynamic GPU clocks can affect results; no external programs were stopped or global GPU settings changed. Smaller reductions at low resolutions overlap measurement variation, so lower scale should not be assumed to deliver a useful quality/performance tradeoff in every case.
 
-The recorded per-run timings and GPU state snapshots are in [performance-results.json](performance-results.json).
+The recorded per-run timings and GPU state snapshots are in git's history: `git show eda6a1d2:docs/performance-results.json`.
 
 ## CPU Boost
 

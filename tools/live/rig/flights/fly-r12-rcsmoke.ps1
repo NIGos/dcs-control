@@ -39,10 +39,12 @@ $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIn
 $s = New-Scenario $Item 'rcsmoke (r12 RC robustness): pilot profile (FG on, DLSS 5 + transport worker, 3D audio), F-16 AP map mission, 2 mission restarts, the mission''s F10 map visit in every leg, F2/F1, clean exit. readout_rcsmoke.py: flying, legs, perf, worker in every leg, no refusal, no fault, exit.' `
   'Performance numbers; image quality.' @($arm) $pre @('1 DCS start, 2 mission restarts (VRAM grows per load, at most 3 per flight)', 'pilot profile copy (freeVram off, lowerMonitor off)', 'DCS kept in front; the pilot profile re-applied after')
 
+$s | Add-Member -NotePropertyName listModules -NotePropertyValue $true -Force   # 2026-12-16: which programs put a DLL of theirs into DCS (GPU Tweak III's overlay); a report beside the verdict
+
 Write-Host "== pre-flight $Item (trial $Trial)"
 Test-Machine $soft
 $t = Test-Trial $Trial @('rig autostart')
-Test-Tools @{ "mission $(Split-Path $Mission -Leaf)" = $Mission; 'rig ext rig_orbit.lua' = (Join-Path $Main 'artifacts\validation-08\orbit\rig_orbit.lua') } @('readout_rcsmoke.py', 'readout_verify2933.py') @('restart')
+Test-Tools @{ "mission $(Split-Path $Mission -Leaf)" = $Mission; 'rig ext rig_orbit.lua' = (Join-Path $Main 'artifacts\validation-08\orbit\rig_orbit.lua'); 'rig dcs-modules.ps1' = (Join-Path $FgDiag 'tools\dcs-modules.ps1') } @('readout_rcsmoke.py', 'readout_verify2933.py') @('restart')
 $okExt = Select-String -LiteralPath (Join-Path $Main 'artifacts\validation-08\orbit\rig_orbit.lua') -SimpleMatch "c.restart == '1'" -Quiet
 Row 'rig ext has restart=1' $(if ($okExt) { 'OK' } else { 'WARN' }) 'else the rig sends once=iCommandMissionRestart'
 $pl = Write-Filled $Item $s $Out $t.Payload -PreflightOnly:$PreflightOnly

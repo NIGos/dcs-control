@@ -11,7 +11,11 @@ between neighbouring 20 s blocks they moved by 0.12-0.43 ms (sd) in the low scen
 or more and the upper bound is below 0. NO-GO: at best less than 0.10 ms. OPEN: else. The loop's price stands beside it. An ON block with ComputeCull counts only when
 two or more "compute cull lever window" lines inside it say that draws were replaced and none says that no draw was. A block whose value of EmptyItemSkip is 1 counts from 2 s after its list ran, as in readout_nightgains.py. That the picture is the same is NOT judged here.
 Lost frames (2026-12-22): the share of slow 2 s windows on and off stands beside the gain, and readout_nightgains.py's gate applies: clearly more of them is a NO-GO; at the headset's frame
-cap the loop alone gives neither a GO nor a NO-GO. With an error of the rig a GO is OPEN."""
+cap the loop alone gives neither a GO nor a NO-GO. With an error of the rig a GO is OPEN. A lever with rule = net keeps its own rule below; the slow windows stand beside it.
+2026-12-23, rule = net (the user's rule, written before any flight with it; a lever without it is read as before): any proven net gain counts, no minimum. The deciding quantity is the loop
+(default), the G-buffer's GPU time (judge gbuffer) or the frame interval (judge interval: the GPU is the limit). GO: its one-sided 95 % upper bound is below 0, and neither the interval nor the
+slow end (p95 of the frame times) is proven worse (lower bound above 0). NO-GO: its lower bound is at or above 0, or one of those is proven worse. OPEN: else, with the number of pairs that
+would settle a gain of the size seen. judge cost: COST with bounds, no verdict (what an option costs: ON minus OFF of interval and GPU)."""
 import argparse
 import glob
 import json
@@ -31,8 +35,9 @@ KEY = re.compile(r'(\w+\.\w+) (\S+)->([^\s,]+)')
 KILL = re.compile(r'KILLED: .*|latched off.*', re.I)
 GB = re.compile(r'vb spread: ([\d.]+) s .*? gpu frames=(\d+) .*?\bgbuffer_ms=([\d.]+)')
 CULL = re.compile(r'compute cull lever window: v=1 mode=\d sec=([\d.]+) .*? replaced_draws=([\d.]+)')
+FCULL = re.compile(r'compute cull focus window: v=1 sec=([\d.]+) .*?focus_replaced_draws=([\d.]+)')   # 2026-12-24: the focus views' own line
 GPU_USEFUL = 0.10
-QS = ('rt', 'ft', 'gpu', 'gb')
+QS = ('rt', 'ft', 'gpu', 'gb', 'p95')
 
 
 def same(a, b):
@@ -50,6 +55,28 @@ def gpu_gain(g):
     if b['mean'] <= -GPU_USEFUL and b['up'] < 0:
         return 'GO', said
     return ('NO-GO' if b['dn'] > -GPU_USEFUL else 'OPEN'), said
+
+
+def net_gain(g, judge):
+    q = {'gbuffer': 'gb', 'interval': 'ft', 'cost': 'ft'}.get(judge, 'rt')
+    x, name = g[q], {'gb': 'G-buffer GPU', 'ft': 'interval', 'rt': 'loop'}[q]
+    if x['up'] is None:
+        return 'OPEN', 'fewer than 2 clean pairs'
+    said = '%s %+.3f ms (%+.3f to %+.3f, %d pairs)' % (name, x['mean'], x['dn'], x['up'], x['n'])
+    if judge == 'cost':
+        r = g['gpu']
+        return 'COST', said + (', DCS GPU rough %+.2f (%+.2f to %+.2f)' % (r['mean'], r['dn'], r['up']) if r['up'] is not None else '')
+    if judge == 'interval':   # the GPU's own time stands beside the interval that decides
+        said += ''.join(', %s %+.2f (%+.2f to %+.2f)' % (n, g[k]['mean'], g[k]['dn'], g[k]['up']) for k, n in (('gpu', 'DCS GPU rough'), ('gb', 'G-buffer GPU')) if g[k]['up'] is not None)
+    worse = ['%s proven worse by at least %.2f ms' % (n, g[k]['dn']) for k, n in (('ft', 'interval'), ('p95', 'slow end p95')) if g[k]['dn'] is not None and g[k]['dn'] > 0]
+    if worse:
+        return 'NO-GO', said + '; ' + ', '.join(worse)
+    if x['up'] < 0:
+        return 'GO', said
+    if x['dn'] >= 0:
+        return 'NO-GO', said
+    need = int(x['n'] * ((x['up'] - x['mean']) / x['mean']) ** 2) + 1 if x['mean'] < 0 else None
+    return 'OPEN', said + ('; about %d pairs would settle a saving of this size' % need if need else '; no saving seen')
 
 
 def read_lever(arm, tl, tm, mk, lv, error=None):
@@ -77,6 +104,10 @@ def read_lever(arm, tl, tm, mk, lv, error=None):
             c = [float(x.group(2)) for t, l in tl if s < t <= e for x in [CULL.search(l)] if x and t - ng.S(float(x.group(1))) >= s]
             if len(c) < 2 or min(c) <= 0:
                 why.append('the cull replaced %s draws a frame' % ('/'.join('%.0f' % x for x in c) or 'no'))
+        if str(lv[w].get('D3D/ComputeCullFocus', '0')) == '1':   # without it the block says nothing about the lever
+            c = [float(x.group(2)) for t, l in tl if s < t <= e for x in [FCULL.search(l)] if x and t - ng.S(float(x.group(1))) >= s]
+            if len(c) < 2 or min(c) <= 0:
+                why.append('the focus cull replaced %s draws a frame' % ('/'.join('%.0f' % x for x in c) or 'no'))
         why += list(rb2.dirty(tm, s, e, arm, m))
         b = [(int(x.group(2)), float(x.group(3))) for t, l in tl if s <= t <= e for x in [GB.search(l)] if x and int(x.group(2)) and t - ng.S(float(x.group(1))) >= s]
         if lv.get('judge') == 'gbuffer' and sum(n for n, _ in b) < 100:
@@ -87,7 +118,7 @@ def read_lever(arm, tl, tm, mk, lv, error=None):
             why.append('%d perf lines, loop %s' % (len(p), rt))
         g = [x['dcs'] * 10.0 / x['fps'] for x in rb2.perf_in(tm, s + ng.S(2), e) if x['dcs'] is not None and x['fps']]
         k = int(lab.split()[-2])
-        rows[k] = dict(k=k, w=w, rt=rt, ft=statistics.fmean(x['ft'] for x in p) if p else None, gpu=statistics.fmean(g) if g else None, gb=sum(n * v for n, v in b) / sum(n for n, _ in b) if b else None, why=why)
+        rows[k] = dict(k=k, w=w, p95=statistics.fmean(x['p95'] for x in p) if p else None, rt=rt, ft=statistics.fmean(x['ft'] for x in p) if p else None, gpu=statistics.fmean(g) if g else None, gb=sum(n * v for n, v in b) / sum(n for n, _ in b) if b else None, why=why)
     pairs = []
     for k in range(1, len(rows) + 1, 2):
         a, b = rows.get(k), rows.get(k + 1)
@@ -104,7 +135,7 @@ def read_lever(arm, tl, tm, mk, lv, error=None):
         bad = [l[:200] for t, l in tl if mk[i][0] <= t <= t1 and (KILL.search(l) or ng.FAULT.search(l))]
     g['faults'] = bad
     gpu = lv.get('judge') == 'gbuffer'
-    g['verdict'], g['why'] = ('NO-GO', bad[0]) if bad else ng.gate(*(gpu_gain(g) if gpu else ng.gain(g)), g, loop_only=not gpu)
+    g['verdict'], g['why'] = ('NO-GO', bad[0]) if bad else net_gain(g, lv.get('judge')) if lv.get('rule') == 'net' else ng.gate(*(gpu_gain(g) if gpu else ng.gain(g)), g, loop_only=not gpu)
     if error and g['verdict'] == 'GO':
         g['verdict'], g['why'] = 'OPEN', 'the rig says: %s; %s' % (error, g['why'])
     return g

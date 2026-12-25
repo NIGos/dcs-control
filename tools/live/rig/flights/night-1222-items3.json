@@ -1,0 +1,24 @@
+{
+  "how": "2026-12-22, written before the flight. Round 20261222-1215: the lever ran through, but the scene sits at the headset cap of 90 fps and the render thread time stays at 10.70 ms whatever the lever does: the loop cannot tell. So the engine alternates 32 frames with the items left out and 32 with DCS whole calls (RtMeasure/EmptyItemSkipSplit) and times the same calls. Verdict from its \"split\" lines of the on blocks and warm-ups, one value a line, by list (lines of one list are not independent: averaged first): net = saved - watch_ms (all the lever does outside those calls). GO when the one-sided 95 % lower bound of net over the lists is above 0 and no KILLED line. The loop of off against on blocks is reported, not judged.",
+  "levers": [
+    {
+      "name": "itemsflight",
+      "scene": "low",
+      "off": {
+        "D3D/EmptyItemSkip": "0",
+        "D3D/EmptyItemSkipView": "0",
+        "D3D/EmptyItemSkipFlight": "0",
+        "RtMeasure/EmptyItemSkipSplit": "0"
+      },
+      "on": {
+        "D3D/EmptyItemSkip": "1",
+        "D3D/EmptyItemSkipView": "1",
+        "D3D/EmptyItemSkipFlight": "1",
+        "RtMeasure/EmptyItemSkipSplit": "1"
+      },
+      "minutes": 6.5,
+      "warmSec": 40,
+      "start": {}
+    }
+  ]
+}

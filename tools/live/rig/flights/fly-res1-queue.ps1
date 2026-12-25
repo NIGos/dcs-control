@@ -63,6 +63,7 @@ function Stop-OnEvents([datetime]$Since, [string]$When) {   # $true: stop. The l
   try { $e = @(Get-BadEvents $Since $TestEvents | Where-Object { $_ }) } catch { L "=== res1 queue STOPPED ${When}: the event log cannot be read ($($_.Exception.Message))"; return $true }
   foreach ($x in $e) { L "    $x" }
   if ($e.Count) { L "=== res1 queue STOPPED ${When}: $($e.Count) new driver event(s) or blue screen(s). Look first; then -Acknowledge and -From"; return $true }
+  $x = Get-PowerCut $Since $TestEvents; if ($x) { L "    $x" }
   Set-EventLook $Live $now; $script:since = $now
   L "    no new driver event, no blue screen ($When)"
   $false

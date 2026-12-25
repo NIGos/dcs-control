@@ -336,7 +336,7 @@ def main(argv=None):
     if not a.run:
         ap.error('--run is required')
     res = {}
-    md = [f'# Read-out verify r12 on DCS 2.9.33: {os.path.basename(os.path.normpath(a.run))}', '',
+    md = [f'# Read-out verify r12 on DCS {v33.DCS_BUILD}: {os.path.basename(os.path.normpath(a.run))}', '',
           f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_verify_r12.py (criteria pre-registered in its docstring).', '']
     body = []
     for arm_name, reader, req in (('verify', read_verify, VERIFY_REQ), ('vsound', read_vsound, VSOUND_REQ))[:1 if a.first_start_only else 2]:

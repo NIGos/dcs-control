@@ -7,7 +7,9 @@ import json
 import os
 import sys
 
-ALLOWED = {'readout_rcsmoke', 'readout_soak', 'readout_bgtrial', 'readout_logcheck', 'readout_emptyskip_flight', 'check_pinsafe'}
+ALLOWED = {'readout_rcsmoke', 'readout_soak', 'readout_bgtrial', 'readout_logcheck', 'readout_emptyskip_flight', 'check_pinsafe',
+           'readout_viewfix', 'readout_beta3'}    # 2026-12-24, -25: pictures of one start against each other; without GPU maps they give no cost
+EARLY = {'readout_close080'}  # 2026-12-24: only as the watchdog of fly-r12-monocle.ps1 (our module loaded, DCS alive), never its verdict
 NOTE = 'BACKGROUND flight: the pilot worked at the PC. Frame rates, waits and GPU times below say nothing.'
 
 
@@ -30,7 +32,7 @@ def arms(path):
 def refuse(argv):
     """'' or the flight that this reader may not judge."""
     name = os.path.splitext(os.path.basename(argv[0] if argv else ''))[0]
-    if not name.startswith(('readout_', 'start_check')) or name in ALLOWED:
+    if not name.startswith(('readout_', 'start_check')) or name in ALLOWED or (name in EARLY and '--early' in argv):
         return ''
     for a in argv[1:]:
         a = a.split('=', 1)[-1]

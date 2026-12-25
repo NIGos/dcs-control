@@ -9,20 +9,34 @@
 # that shows: DCS and our worker placement read the process, so they see 12; the recorders' threads are a fixed number and the app writes 3 shadow helpers above 8 threads, as on
 # a real six-core processor. Not as there: the counts read from the whole PC (shader compile threads, perhaps the driver's), this processor's large cache and clock, and two
 # free cores for all other programs. So a loss here stands; no loss here proves nothing for real six cores.
+# 2026-12-23: -Scene glass (F-16C at 450 m under clouds: the GPU is the limit). A list with "defaults": "shipped" starts from what a user of 0.8 has: the app's own engine ini as it
+# writes it (only log intervals, the still pose and the governor off on top), the pilot's extras off (fast decompression, terrain lookup, ground routes, low-power pacer, CPU Boost, colour, glare,
+# G vision, eye-focus blur, 3D audio). -MenuStart: the mission from the menu, so that DCS's prepared places are there (trees, CPU-limited runs). -Tag: a second flight of a scene keeps its own receipt.
+# -Inflate: fast decompression on in this start (H4: only the load time is compared, start against start).
+# -Riders (2026-12-23): behind the last block, where nothing is timed any more: 60 s of [TerrainHold] WithSkip=1 (A1, one frame in 16 judged, 100 wanted: 60 s give about 300).
+# H3's count was dropped on 2026-12-24 (its log line holds no total). Read by readout_riders.py. They were rtcorea's tail (fly-r12-rtcore.ps1).
 #   pwsh -NoProfile -File fly-r12-levers.ps1 -Trial <package> -Commit <sha prefix> -Scene heavy|ramp|low [-List <json>] [-Cores 6] [-PreflightOnly] [-DryRun] [-Force]
-param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][ValidateSet('heavy', 'ramp', 'low')][string]$Scene,
-  [string]$List = (Join-Path $PSScriptRoot 'night-1221-levers.json'), [ValidateSet(0, 6)][int]$Cores = 0, [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+param([Parameter(Mandatory)][string]$Trial, [Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][ValidateSet('heavy', 'ramp', 'low', 'glass')][string]$Scene,
+  [string]$List = (Join-Path $PSScriptRoot 'night-1221-levers.json'), [ValidateSet(0, 6)][int]$Cores = 0, [ValidatePattern('^\w*$')][string]$Tag = '', [switch]$MenuStart, [switch]$Inflate, [switch]$Riders, [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 . (Join-Path $PSScriptRoot 'fly-r12-lib.ps1')
 . (Join-Path $PSScriptRoot 'levers-list.ps1')
-$R12Commit = $Commit; $Item = "levers-$Scene$(if ($Cores) { "-${Cores}cores" })"; $Mask = $(if ($Cores) { '0x{0:X}' -f ((1L -shl (2 * $Cores)) - 1) } else { '' }); $Reader = 'readout_levers.py'
+$R12Commit = $Commit; $Item = "levers-$Scene$(if ($Cores) { "-${Cores}cores" })$(if ($Tag) { "-$Tag" })"; $Mask = $(if ($Cores) { '0x{0:X}' -f ((1L -shl (2 * $Cores)) - 1) } else { '' }); $Reader = 'readout_levers.py'
 $Out = New-OutDir $Item -Pre:$PreflightOnly -Dry:$DryRun
 $soft = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
-$Mission = @{ heavy = $Heavy; ramp = $Ramp; low = (Join-Path $Missions 'census_germany_low.miz') }[$Scene]
+$Mission = @{ heavy = $Heavy; ramp = $Ramp; low = (Join-Path $Missions 'census_germany_low.miz'); glass = (Join-Path $Missions 'census_germany_low_clouds.miz') }[$Scene]
 $pay = Join-Path $Trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'
 $all = @(Read-Levers $List $pay | Where-Object { $_.scene -eq $Scene -or -not $_.scene })
+$Focus = $(try { [string](Get-Content -LiteralPath $List -Raw | ConvertFrom-Json).focus } catch { '' })   # 2026-12-23: the focus views' size (Quad Views' focus_multiplier) of the whole start, to leave the headset's limit
+$Shipped = @($all | Where-Object defaults -eq 'shipped').Count -gt 0
 
 function Get-Set($Keys) { foreach ($g in @($Keys.PSObject.Properties | Group-Object { ($_.Name -split '/')[0] })) { $h = @{}; foreach ($p in $g.Group) { $h[($p.Name -split '/')[1]] = [string]$p.Value }; KeyStep $g.Name $h } }
 function Get-Pre($Levers) {
+  if ($Shipped) {
+    $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Water = [ordered]@{ SkipHiddenWater = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10'; StatsIntervalSec = '10' }; D3D = [ordered]@{ SmallExactLogSec = '2'; EmptyItemSkipLogSec = '5'; ComputeCullLogSec = '2' }
+      Suite = [ordered]@{ HoldPose = '1' }; Governor = [ordered]@{ Enabled = '0' } }
+    $r = Get-Rest $Levers -AtStart; foreach ($n in $r.Keys) { $sec, $key = $n -split '/'; if (-not $pre.Contains($sec)) { $pre[$sec] = [ordered]@{} }; $pre[$sec][$key] = $r[$n] }
+    return $pre
+  }
   $cum = Get-Content -LiteralPath (Join-Path $Live 'block5\cum_heavy.json') -Raw | ConvertFrom-Json
   $d3d = [ordered]@{}; foreach ($p in $cum.engineIniPre.D3D.PSObject.Properties) { $d3d[$p.Name] = [string]$p.Value }
   foreach ($n in 'TreesByLimit', 'TerrainPrefetch', 'TerrainPrefetchSpanSec', 'TreeCull', 'ComputeCull', 'EmptyItemSkip', 'EmptyItemSkipFlight') { $d3d[$n] = '0' }
@@ -45,7 +59,7 @@ function Get-Rest($Levers, [switch]$AtStart) {
 }
 function New-Plan($Levers) {
   $cur = Get-Rest $Levers -AtStart
-  $st = @(Lead) + @(Mark 'settle' 25) + @(Step 'watchdog' @{ item = $Item; reader = '@@LIVE@@\early_generic.py' })
+  $st = @(Lead) + @(Mark 'settle' 25) + @(Step 'watchdog' @{ item = $Item; reader = "@@LIVE@@\$(if ($Shipped -and $cur['D3D/ComputeCull'] -eq '2') { 'early_ccull.py' } elseif ($Focus) { 'early_limit.py' } else { 'early_generic.py' })" })
   foreach ($l in $Levers) {
     $to = Get-Rest $Levers; $own = $false; foreach ($p in $l.off.PSObject.Properties) { $to[$p.Name] = [string]$p.Value }
     $x = [ordered]@{}; foreach ($n in $to.Keys) { if ($cur[$n] -ne $to[$n]) { $x[$n] = $to[$n]; if ($n -in $l.off.PSObject.Properties.Name) { $own = $true } } }; $cur = $to
@@ -56,14 +70,23 @@ function New-Plan($Levers) {
       $st += Mark "$($l.name) $((++$k)) on" 20; $st += Mark "$($l.name) $((++$k)) on" 20; $st += @(Get-Set $l.off); $st += Mark "$($l.name) $((++$k)) off" 20
     }
   }
-  $st + @(Mark 'end' 5)
+  $st += @(Mark 'end' 5)
+  if ($Riders) {
+    $st += @(KeyStep 'TerrainHold' @{ WithSkip = '1' }) + @(Mark 'one walk' 60) + @(KeyStep 'TerrainHold' @{ WithSkip = '0' }) + @(Mark 'one walk over' 3)
+  }
+  $st
 }
 $prof = @{ frameGen = 'Off'; neuralRendering = $false; foveatedDlss = $false }
+if ($Shipped) { foreach ($k in 'engineCpuOptInflate', 'engineCpuOptTerrain', 'engineCpuOptGroundRoutes', 'engineCpuOptLowPowerPacer', 'cpuBoost', 'gazeDof', 'gVision', 'binauralAudio', 'depthBoost', 'farDepth', 'peripheryStability', 'dlssImprovements') { $prof[$k] = $false }; $prof.colorMode = 'Off' }
+if ($Inflate) { $prof.engineCpuOptInflate = $true }
 function New-Flight($Levers) {
   $arm = New-Arm 'lv' $Mission (New-Plan $Levers) $prof 60
+  if ($Focus) { $arm | Add-Member -NotePropertyName quadviews -NotePropertyValue ([pscustomobject]@{ focus_multiplier = $Focus }) -Force }
   if ($Mask) { $arm | Add-Member -NotePropertyName dcsAffinity -NotePropertyValue $Mask -Force }
   $arm | Add-Member -NotePropertyName simHead -NotePropertyValue 'mode=fixed;x=0;y=0' -Force; $arm | Add-Member -NotePropertyName simHeadBase -NotePropertyValue 'origin' -Force
-  $s = New-Scenario $Item "Render-thread loop and frame interval, ON minus OFF, of: $($Levers.name -join ', ') (readout_levers.py)." 'The picture; frame generation and DLSS 5; an aircraft that moves; other scenes.' @($arm) (Get-Pre $Levers) @('1 DCS start', 'keys rewritten live in the developer ini', 'FG off, DLSS 5 off') 'normal'
+  $pre = Get-Pre $Levers
+  if ($Riders) { $pre['TerrainHold'] = [ordered]@{ On = '0'; WithSkip = '0' }; $pre['Diag'] = [ordered]@{ TerrainItems = '0'; TerrainItemsScope = '0' }; $pre['Log']['CostTiming'] = '0' }
+  $s = New-Scenario $Item "Render-thread loop and frame interval, ON minus OFF, of: $($Levers.name -join ', ') (readout_levers.py)." 'The picture; frame generation and DLSS 5; an aircraft that moves; other scenes.' @($arm) $pre @('1 DCS start', 'keys rewritten live in the developer ini', 'FG off, DLSS 5 off') 'normal'
   foreach ($k in $prof.Keys) { $s.profileOverrides | Add-Member -NotePropertyName $k -NotePropertyValue $prof[$k] -Force }
   $s
 }
@@ -83,7 +106,9 @@ $put = @{}; foreach ($l in $all | Where-Object { -not $_.why }) {
 foreach ($l in $all | Where-Object why) { Write-Host "LEVER NOT FLOWN $($l.name): $($l.why)" }
 $fly = @($all | Where-Object { -not $_.why })
 Row 'levers of the list for this scene' $(if ($fly.Count) { 'OK' } else { 'FAIL' }) "$($fly.name -join ', ')$(if ($fly.Count -lt $all.Count) { "; not flown: $(@($all | Where-Object why).name -join ', ')" })"
-Test-Tools @{ 'mission' = $Mission; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @($Reader, 'early_generic.py') @('engineini')
+if ($Riders) { Row 'rider: A1' $(if ((Test-Path -LiteralPath (Join-Path $Live 'readout_riders.py')) -and [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($t.Payload)).Contains('one walk:', [StringComparison]::Ordinal)) { 'OK' } else { 'FAIL' }) 'readout_riders.py; the package counts one walk' }
+Test-Tools @{ 'mission' = $Mission; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @($Reader, 'early_generic.py', 'early_ccull.py', 'early_limit.py')
+if ($Focus) { Row 'focus views larger, both arms' $(if ($Focus -match '^[12](\.\d+)?$') { 'OK' } else { 'FAIL' }) "focus_multiplier $Focus in this start's own copy of Quad Views' settings" } @('engineini')
 if ($Mask) {
   $cpu = @(Get-CimInstance Win32_Processor); $two = $cpu.Count -eq 1 -and $cpu[0].NumberOfLogicalProcessors -eq 2 * $cpu[0].NumberOfCores -and $cpu[0].NumberOfCores -gt $Cores
   Row "six of this processor's cores" $(if ($two) { 'OK' } else { 'FAIL' }) "$Mask of $($cpu[0].NumberOfCores) cores, $($cpu[0].NumberOfLogicalProcessors) threads"
@@ -91,9 +116,10 @@ if ($Mask) {
 }
 if (-not $fly.Count) { Write-Preflight $Item $Out $Trial; exit 2 }
 $s = New-Flight $fly
-$plan = Join-Path $Out 'levers-plan.json'; [IO.File]::WriteAllText($plan, (ConvertTo-Json @($fly | Select-Object name, off, on, minutes, warmSec, judge, @{ n = 'at'; e = { $l = $_; $r = Get-Rest $fly -AtStart; $h = [ordered]@{}; foreach ($n in $l.off.PSObject.Properties.Name) { $h[$n] = $r[$n] }; $h } }) -Depth 6), $Utf8)
+$plan = Join-Path $Out 'levers-plan.json'; [IO.File]::WriteAllText($plan, (ConvertTo-Json @($fly | Select-Object name, off, on, minutes, warmSec, judge, rule, @{ n = 'at'; e = { $l = $_; $r = Get-Rest $fly -AtStart; $h = [ordered]@{}; foreach ($n in $l.off.PSObject.Properties.Name) { $h[$n] = $r[$n] }; $h } }) -Depth 6), $Utf8)
 $pl = Write-Filled $Item $s $Out $t.Payload -PreflightOnly:$PreflightOnly
 Write-Preflight $Item $Out $Trial
 if ($PreflightOnly) { exit $(if ($script:fails) { 2 } else { 0 }) }
 if ($script:fails -and -not $Force -and -not $DryRun) { Write-Host 'not flying (pre-flight FAIL)'; exit 2 }
-exit (Invoke-Flight $Item $t.Cli $pl $Out @((Join-Path $Live $Reader), '--run', '@@ROUND@@', '--plan', $plan) 'readout-levers.json' -DryRun:$DryRun)
+$after = $(if ($Riders) { { param($Round) & py -3 -I (Join-Path $Live 'readout_riders.py') --run $Round } })
+exit (Invoke-Flight $Item $t.Cli $pl $Out @((Join-Path $Live $Reader), '--run', '@@ROUND@@', '--plan', $plan) 'readout-levers.json' -DryRun:$DryRun -AfterRig $after)
