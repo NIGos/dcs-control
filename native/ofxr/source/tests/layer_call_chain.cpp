@@ -44,6 +44,12 @@ using Microsoft::WRL::ComPtr;
 
 constexpr char kLayerName[] = "XR_APILAYER_XRFrameBridge_diagnostic";
 constexpr XrDuration kFakeDisplayPeriod = 10'000'000;
+// DCS Control (0290): XRFG_TEST_RUNTIME_PERIOD=1 with dcs-latency: the period
+// the runtime is on (kFakeDisplayPeriod until the test lowers the refresh
+// rate), and every so many waits a slot missed: that wait takes and reports
+// two periods, as SteamVR does on the wait after a miss (0: none).
+std::atomic<XrDuration> g_fake_period{kFakeDisplayPeriod};
+std::atomic<int> g_fake_miss_every{0};
 constexpr XrDuration kGenerationCooldownDuration = 1'000'000'000;
 
 template <typename Handle>
@@ -1401,7 +1407,7 @@ std::int64_t pace_like_a_display() {
             if (next_tick < now) {
                 next_tick = now;
             }
-            next_tick += std::chrono::nanoseconds(kFakeDisplayPeriod);
+            next_tick += std::chrono::nanoseconds(g_fake_period.load()); // 0290
             target = next_tick;
         }
     }
@@ -1766,9 +1772,16 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
         }
     }
     std::int64_t grid_points = 1; // DCS Control (0059)
+    XrDuration reported_period = g_fake_period.load(); // 0290
     if (g_display_latency_mode &&
         GetCurrentThreadId() != g_test_application_thread_id) {
         grid_points = pace_like_a_display();
+        static int waits = 0;
+        if (const int every = g_fake_miss_every.load(); every > 0 && ++waits % every == 0) { // 0290
+            static_cast<void>(pace_like_a_display());
+            g_next_display_time += reported_period;
+            reported_period *= 2;
+        }
     }
     if (g_flight_simulator_mode &&
         GetCurrentThreadId() != g_test_application_thread_id) {
@@ -1797,14 +1810,14 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
         g_next_display_time += kFakeDisplayPeriod * (grid_points - 1);
     }
     frame_state->predictedDisplayTime = g_next_display_time;
-    frame_state->predictedDisplayPeriod = kFakeDisplayPeriod;
+    frame_state->predictedDisplayPeriod = reported_period;
     frame_state->shouldRender =
         g_next_wait_should_not_render.exchange(false, std::memory_order_acq_rel)
             ? XR_FALSE
             : XR_TRUE;
     g_next_display_time += g_flight_simulator_mode
         ? kFakeDisplayPeriod * 3
-        : g_display_latency_mode ? kFakeDisplayPeriod : 100;
+        : g_display_latency_mode ? g_fake_period.load() : 100;
     {
         std::scoped_lock lock(g_frame_loop_mutex);
         if (!g_waited_display_times.empty()) {
@@ -6791,6 +6804,68 @@ int call_chain_main(int argc, char** argv) {
             !g_cadence_exit_mode && !g_cadence_jitter_shape && // 0059
             !g_c23_mode) { // 0079
             settle_frames = run_until_settled(kSettleBound);
+            // DCS Control (0290): the period the application is told at fixed
+            // 2X or 3X: that many of the display's own while the runtime
+            // reports two of them on the wait after a miss, the new one once
+            // the refresh rate was lowered (DisplayPeriodRise, 90 waits) and at
+            // once when it goes up; and with generation off the runtime's own.
+            if (GetEnvironmentVariableA("XRFG_TEST_RUNTIME_PERIOD", nullptr, 0) != 0) {
+                const XrDuration told = kFakeDisplayPeriod * g_frames_per_application_frame;
+                const XrDuration lowered = kFakeDisplayPeriod + kFakeDisplayPeriod / 4;
+                const auto told_other = [&](int frames, XrDuration expected, int* last) {
+                    int other = 0;
+                    for (int index = 0; sequence_succeeded && index < frames; ++index) {
+                        sequence_succeeded = run_frame(true);
+                        if (pending.predictedDisplayPeriod != expected) {
+                            ++other;
+                            if (last != nullptr) *last = index;
+                        }
+                    }
+                    return other;
+                };
+                const int steady = told_other(60, told, nullptr);
+                g_fake_miss_every = 7;
+                const int missing = told_other(120, told, nullptr);
+                g_fake_miss_every = 0;
+                int lowered_at = 0;
+                g_fake_period = lowered;
+                static_cast<void>(told_other(120, lowered * g_frames_per_application_frame, &lowered_at));
+                int raised_at = 0;
+                g_fake_period = kFakeDisplayPeriod;
+                static_cast<void>(told_other(40, told, &raised_at));
+                // Off: one period, two after a miss, as without the layer.
+                sequence_succeeded = sequence_succeeded && set_live_key("native_frame_gen", "1");
+                for (int index = 0; sequence_succeeded && index < 400 &&
+                     pending.predictedDisplayPeriod != kFakeDisplayPeriod; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+                g_fake_miss_every = 7;
+                int off_one = 0;
+                int off_two = 0;
+                int off_other = 0;
+                for (int index = 0; sequence_succeeded && index < 120; ++index) {
+                    sequence_succeeded = run_frame(true);
+                    ++(pending.predictedDisplayPeriod == kFakeDisplayPeriod ? off_one
+                        : pending.predictedDisplayPeriod == kFakeDisplayPeriod * 2 ? off_two : off_other);
+                }
+                g_fake_miss_every = 0;
+                sequence_succeeded = sequence_succeeded && set_live_key("native_frame_gen", "0");
+                for (int index = 0; sequence_succeeded && index < 400 &&
+                     pending.predictedDisplayPeriod != told; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+                std::cout << "RUNTIME_PERIOD other than " << g_frames_per_application_frame
+                          << " periods: steady " << steady << " of 60, with misses " << missing
+                          << " of 120; a lower rate told after " << lowered_at << " frames, a higher after "
+                          << raised_at << "; off: one " << off_one << ", two " << off_two << ", other "
+                          << off_other << '\n';
+                if (steady != 0 || missing != 0 ||
+                    lowered_at * g_frames_per_application_frame > 90 + 2 * g_frames_per_application_frame ||
+                    raised_at > 3 || off_one < 60 || off_two < 5 || off_other != 0) {
+                    std::cerr << "runtime period: the application was told another one\n";
+                    sequence_succeeded = false;
+                }
+            }
         }
         // dcs-triple-deep (0007): 14 s of a steady application, the last 8
         // of them the stretch checked here. Its frame takes 13 ms of render
@@ -9081,7 +9156,9 @@ int call_chain_main(int argc, char** argv) {
             // waited for it: told == real presentation time. Without the
             // correction no frame is exact in any shape.
             const auto told_and_shown = collect_told_and_shown();
-            const bool settled = settled_exact();
+            // 0290: settled before its stretch, which moves it.
+            const bool settled = settled_exact() ||
+                GetEnvironmentVariableA("XRFG_TEST_RUNTIME_PERIOD", nullptr, 0) != 0;
             // DCS Control (0034): a session that made the second synthetic
             // slot lazily had made it (one swapchain: two synthetic slots)
             // before the application was first handed 3X's period, and 3X

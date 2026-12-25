@@ -9669,6 +9669,13 @@ XrResult layer_wait_frame_impl(
         // before (below). Re-anchored whenever it starts again.
         const bool cadence = !generation_off && state->cadence_running.load();
         const std::uint32_t cadence_level = cadence ? state->cadence_hold.load() : 0;
+        // DCS Control (0290), after upstream V465 and V466: also what fixed 2X
+        // and 3X multiply. The runtime's value for this frame is two periods on
+        // the wait after a missed slot (SteamVR, Virtual Desktop); multiplied,
+        // the application's next display time overshot and the one after hardly
+        // moved. This is the period the presenter paces on: the smallest
+        // reported, and a longer one once it held (DisplayPeriodRise, 0063). With
+        // generation off the application gets the runtime's own.
         const XrDuration cadence_period = state->presenter_display_period > 0
             ? state->presenter_display_period
             : state->presenter_frame_state.predictedDisplayPeriod;
@@ -9689,7 +9696,7 @@ XrResult layer_wait_frame_impl(
             : cadence
             ? virtual_display_period(cadence_period, cadence_level)
             : virtual_display_period(
-                state->presenter_frame_state.predictedDisplayPeriod,
+                cadence_period,
                 state->frames_per_application_frame);
         // The application's timeline is anchored to the runtime's own
         // prediction, one virtual period ahead of the frame the presenter is

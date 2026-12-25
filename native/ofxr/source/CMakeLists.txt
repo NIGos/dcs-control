@@ -1412,6 +1412,23 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     "-DMODE=dcs-latency"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
             set_tests_properties(xrfg_layer_display_time_${shape} PROPERTIES TIMEOUT 120)
+            # DCS Control (0290): the same with a runtime that reports two
+            # periods on the wait after a miss, lowers and raises its refresh
+            # rate, and with generation off meanwhile.
+            file(READ "${shape_ini}" runtime_period_ini)
+            string(REPLACE "[ofxr]" "[ofxr]\nnative_frame_gen=0" runtime_period_ini "${runtime_period_ini}")
+            file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_runtime_period_${shape}.ini" "${runtime_period_ini}")
+            add_test(
+                NAME xrfg_layer_display_time_runtime_period_${shape}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DPIPELINE_INI=${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_runtime_period_${shape}.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime-period-${shape}"
+                    "-DMODE=dcs-latency"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+            set_tests_properties(xrfg_layer_display_time_runtime_period_${shape} PROPERTIES TIMEOUT 120
+                ENVIRONMENT "XRFG_TEST_RUNTIME_PERIOD=1")
         endforeach()
         # Adaptive 2X/3X: 3X -> 2X on headroom, back to 3X when the
         # application turns heavy, through the live switch.
