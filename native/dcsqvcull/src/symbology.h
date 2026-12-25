@@ -138,10 +138,6 @@ std::atomic<uint32_t> g_capPeri{csy::default_capacity_periphery}, g_capFocus{csy
 std::atomic<uint32_t> g_resetGen{0};  // mission events (main.cpp): the learnt fields belong to the previous aircraft
 inline void NoteMissionEvent() { g_resetGen.fetch_add(1, std::memory_order_acq_rel); }
 
-// ---------------------------------------------------------------------------
-// Pure helpers (offline tested)
-// ---------------------------------------------------------------------------
-
 #include "symbology/helmet_control.inc"  // Config thread: the handshake with OFXR's layer about the helmet symbols (TickHelmet)
 #include "symbology/windows.inc"  // Maths, tested offline: directions, the learned field, a view's window, its statistics
 #include "symbology/shaders.inc"  // The accumulation, scan and veil compute shaders and their objects
