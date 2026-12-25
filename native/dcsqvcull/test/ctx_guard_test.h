@@ -1154,7 +1154,8 @@ void InPassForeignTests() {
   ID3D11DeviceContext* const ctxWas = fd::g_s.ctx;
   ID3D11DeviceContext1* const ctx1Was = fd::g_s.ctx1;
   const auto tidWas = ptiming::g_topTid.load();
-  const bool faultWas = fd::g_fault.load();
+  const bool faultWas = fd::g_fault.load(), otherWas = w1::g_sawOther;
+  const uint64_t lostWas = fd::fdexport::g_drawLost.load();
   fd::g_s.dev = r.dev, fd::g_s.ctx = r.c, fd::g_s.ctx1 = nullptr, fd::g_fault = false;
   bool cyc = sftest::R48Cycles(&InPassArms, &r);
   if (!r.bad.empty()) printf("     %s\n", r.bad.c_str());
@@ -1175,6 +1176,7 @@ void InPassForeignTests() {
   Check(!cyc && r.ok, "#62: the same over [Water] SkipHiddenWater's hooks: DCS's states and uploads are what they are without");
   shadowinst::g_device = instWas, ptiming::g_classStands = standsWas, sfilt::g_opMask = opsWas, ptiming::g_topTid = tidWas;
   PassForget();
+  fd::fdexport::g_drawLost = lostWas, w1::g_sawOther = otherWas;  // what the other program did here, not to the groups after this one
   if (cyc) return;
   ptiming::g_intercept = &w1::Intercept;
   w1::Shutdown();
