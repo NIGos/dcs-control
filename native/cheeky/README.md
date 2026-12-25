@@ -16,4 +16,4 @@ DLSS 5 and foveated DLSS are [CheekyFoveatedDLSS](https://github.com/ClarkCheeky
   files that are upstream's: `git diff "$(git log --format=%H --grep "^Cheeky: the upstream files" -1)" HEAD -- native/cheeky/source`
   (`--relative=native/cheeky/source` makes it a patch that applies to Cheeky).
 - Why a line is as it is: `git blame`. Each theme is one commit with its reasons; [CHANGES.md](CHANGES.md) has the short form.
-- A new version of Cheeky: a branch at the "upstream files" commit, those files as the new version has them, then merge.
+- A new version of Cheeky: [docs/DEVELOPING.md](../../docs/DEVELOPING.md#the-three-patched-layers), "Take a new upstream version".
